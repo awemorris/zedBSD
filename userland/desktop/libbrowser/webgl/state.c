@@ -1103,14 +1103,16 @@ static void
 state_restore_bindings(
 	struct webgl_context *context)
 {
+	GLuint vertices;
 	GLuint array;
 	GLuint program;
 	GLuint texture;
 	GLuint renderbuffer;
 	GLuint framebuffer;
 
-	/* The vertex array, which the layer's copy uses its own of. */
-	glBindVertexArray(0U);
+	/* The page's vertex array, which the layer's copy uses its own of. */
+	vertices = webgl_vertex_array_name(context);
+	glBindVertexArray(vertices);
 
 	/* The page's program, or none when it has none that can draw. */
 	program = webgl_program_name_in_use(context);
@@ -1124,7 +1126,7 @@ state_restore_bindings(
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glActiveTexture(context->state.active_texture);
 
-	/* The page's array buffer (the vertex array 0 keeps the rest of its arrays), or none. */
+	/* The page's array buffer (its vertex array keeps the rest of its arrays), or none. */
 	array = 0U;
 	if (context->bindings.array_buffer != NULL)
 		array = context->bindings.array_buffer->name;

@@ -69,6 +69,9 @@ struct webgl_drawbuffer {
 	/* With antialiasing: the page's framebuffer draws into this renderbuffer and is resolved into the texture's framebuffer. */
 	GLuint color_samples;
 	GLuint resolve;
+
+	/* The bytes counted for the buffer and for the images that show it (memory.c). */
+	uint64_t taken;
 };
 
 /* The most texture units and vertex attributes a page is told of. */
@@ -80,6 +83,7 @@ struct webgl_drawbuffer {
  */
 struct webgl_bindings {
 	struct webgl_object *array_buffer;
+	struct webgl_object *vertex_array;	/* NULL for the default arrays */
 	struct webgl_object *program;
 	struct webgl_object *framebuffer;
 	struct webgl_object *renderbuffer;
@@ -111,10 +115,11 @@ struct webgl_limits {
 	uint32_t largest_index;
 };
 
-/* The GL name of an object that went, to be deleted when its context is next used. */
+/* The GL name of an object that went, to be deleted when its context is next used, with the bytes counted for it. */
 struct webgl_dead {
 	enum webgl_kind kind;
 	GLuint name;
+	uint64_t bytes;
 };
 
 /* The most levels a texture has (a side of 16384), and the faces. */
@@ -142,6 +147,7 @@ struct webgl_texture {
 	GLint wrap_s;
 	GLint wrap_t;
 	uint64_t bytes;		/* of all the levels, as OpenGL ES keeps them */
+	uint64_t taken;		/* the bytes counted for them (memory.c) */
 	unsigned attached;	/* the places of framebuffers it is in; a deleted one keeps its name while any is */
 	struct webgl_texture_level levels[WEBGL_FACES][WEBGL_LEVELS];	/* face 0 alone for a 2D one */
 
@@ -187,6 +193,7 @@ struct webgl_renderbuffer {
 	GLsizei width;
 	GLsizei height;
 	uint64_t bytes;		/* as OpenGL ES keeps them */
+	uint64_t taken;		/* the bytes counted for them (memory.c) */
 	unsigned attached;	/* the places of framebuffers it is in; a deleted one keeps its name while any is */
 };
 
@@ -211,6 +218,7 @@ struct webgl_buffer {
 	uint64_t size;
 	GLenum usage;
 	unsigned char *copy;
+	uint64_t taken;		/* the bytes counted for the store and the copy (memory.c) */
 };
 
 /* One vertex attribute's array.  buffer holds its object. */
@@ -236,6 +244,13 @@ struct webgl_vertex_attribute {
 struct webgl_vertex_array {
 	struct webgl_object *element_buffer;
 	struct webgl_vertex_attribute attributes[WEBGL_UNITS];
+};
+
+/* A vertex array object of OES_vertex_array_object; it starts with the object. */
+struct webgl_vertex_array_object {
+	struct webgl_object object;
+	struct webgl_vertex_array arrays;
+	int bound;		/* isVertexArray is false before the first bind */
 };
 
 /*
@@ -381,6 +396,9 @@ struct webgl_context {
 	/* Whether WebGL 1's extension of indices of 32 bits is on. */
 	int element_index_uint;
 
+	/* Whether WebGL 1's extension of vertex array objects is on. */
+	int vertex_arrays;
+
 	/* Whether WebGL 1's extension of the minimum and maximum blend equations is on. */
 	int blend_minmax;
 
@@ -390,6 +408,20 @@ struct webgl_context {
 
 	/* About how many bytes the calls left in the recording since it was last submitted (webgl_context_spend). */
 	uint64_t spent;
+
+	/*
+	 * The bytes of GPU memory counted for the context, those of names that
+	 * could not be kept to delete (both memory.c and object.c), whether a
+	 * call was refused for memory before it changed anything, and whether
+	 * that refusal is left for the caller to report.
+	 */
+	uint64_t held;
+	uint64_t orphaned;
+	int memory_short;
+	int defer_short;
+
+	/* When it was last used: a count over the process, which orders its contexts. */
+	uint64_t used;
 
 	/* The errors not yet asked for (one bit a kind), the reports made, and whether the loss was told. */
 	unsigned errors;
@@ -538,10 +570,15 @@ void webgl_error(struct webgl_context *context, const char *function, GLenum err
 /* Moves the errors OpenGL ES recorded for the page's calls into the context's (error.c). */
 void webgl_error_gather(struct webgl_context *context);
 
-/* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
+/* vertex-array.c: the page's vertex arrays. */
+GLuint webgl_vertex_array_name(const struct webgl_context *context);
+int webgl_arrays_hold_elsewhere(const struct webgl_context *context, const struct webgl_object *buffer);
+void webgl_vertex_array_end(struct webgl_object *object);
+
 /* extension.c: what the page's extensions let the context do. */
 int webgl_derivative_hint_exists(const struct webgl_context *context);
 
+/* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
 struct webgl_object *webgl_object_make(struct webgl_context *context, enum webgl_kind kind, size_t bytes, GLuint name);
 
 /* Whether a call may use the object: of the kind, this context's and not deleted.  Else reports INVALID_OPERATION. */
@@ -611,8 +648,12 @@ void webgl_buffer_end(struct webgl_object *object);
  * attributes in use.
  */
 void webgl_arrays_init(struct webgl_context *context);
+void webgl_arrays_default(struct webgl_vertex_array *arrays);
 void webgl_arrays_release(struct webgl_vertex_array *arrays);
 void webgl_arrays_forget(struct webgl_context *context, const struct webgl_object *buffer);
+
+/* Gives back the bytes counted for a context's objects, whose memory goes with its OpenGL ES context (object.c). */
+void webgl_object_memory_give(struct webgl_context *context);
 
 /* Lets the bindings go and cuts every object loose from a context that ends. */
 void webgl_object_forget(struct webgl_context *context);
@@ -625,6 +666,27 @@ void webgl_context_drawn(struct webgl_context *context);
 
 /* Notes about how many bytes a call leaves in the recording; past the most it may hold, the recording is submitted and waited for (context.c). */
 void webgl_context_spend(struct webgl_context *context, uint64_t bytes);
+
+/*
+ * The GPU memory of WebGL (memory.c): take counts bytes before they are
+ * allocated (0, or ENOMEM and the mark of webgl_context_short), give gives
+ * them back, held is what every context holds together, and refused marks
+ * a call refused before it changed anything and records its OUT_OF_MEMORY
+ * unless it is deferred.
+ */
+int webgl_memory_take(struct webgl_context *context, uint64_t bytes);
+void webgl_memory_give(struct webgl_context *context, uint64_t bytes);
+uint64_t webgl_memory_held(void);
+void webgl_memory_refused(struct webgl_context *context, const char *function, const char *message);
+
+/*
+ * A texture's count of memory (texture.c): bytes_with is what it would hold
+ * with a level of a size, reserve counts that many before OpenGL ES is given
+ * the level (0 or ENOMEM), and settle gives back what the levels do not use.
+ */
+uint64_t webgl_texture_bytes_with(const struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height);
+int webgl_texture_reserve(struct webgl_context *context, struct webgl_texture *texture, uint64_t bytes);
+void webgl_texture_settle(struct webgl_context *context, struct webgl_texture *texture);
 
 /* The object a lost context's create call gives (context.c): of no GL name and already deleted, so that no later call takes it. */
 struct webgl_object *webgl_context_lost_object(struct webgl_context *context, enum webgl_kind kind, size_t bytes);

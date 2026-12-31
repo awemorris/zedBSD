@@ -419,6 +419,11 @@ query_binding(
 	case GL_ELEMENT_ARRAY_BUFFER_BINDING:
 		answer_object(value, context->arrays->element_buffer);
 		return 1;
+	case GL_VERTEX_ARRAY_BINDING:
+		if (context->version != 2U && !context->vertex_arrays)
+			return 0;
+		answer_object(value, bindings->vertex_array);
+		return 1;
 	case GL_CURRENT_PROGRAM:
 		answer_object(value, bindings->program);
 		return 1;

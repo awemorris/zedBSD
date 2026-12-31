@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL under a ceiling of 64 MiB (BROWSER_WEBGL_MEMORY): textures of 8 MiB
+  made and let go without deleteTexture, so that only the collector frees
+  them, never run out; a buffer past the ceiling is OUT_OF_MEMORY, and a
+  canvas whose buffer would not fit has no context.  Prints WEBGL PASS / WEBGL
+  FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS memory ' + name : 'WEBGL FAIL memory ' + name + ' ' + answer);
+}
+
+var canvas = document.createElement('canvas');
+canvas.width = 64;
+canvas.height = 64;
+var gl = canvas.getContext('webgl');
+
+function texture() {
+  var made = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, made);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1024, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  return gl.getError();
+}
+
+check('churn in one task', function () {
+  for (var i = 0; i < 40; i++) {
+    var e = texture();
+    if (e !== 0) return 'texture ' + i + ' ' + e;
+  }
+  return true;
+});
+
+var rounds = 0;
+function step() {
+  for (var i = 0; i < 4; i++) {
+    var e = texture();
+    if (e !== 0) {
+      check('churn across tasks', function () { return 'round ' + rounds + ' ' + e; });
+      finish();
+      return;
+    }
+  }
+  rounds++;
+  if (rounds < 10) {
+    setTimeout(step, 0);
+    return;
+  }
+  check('churn across tasks', function () { return true; });
+  finish();
+}
+
+function finish() {
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  var buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  check('a store past the ceiling', function () {
+    gl.bufferData(gl.ARRAY_BUFFER, 40 * 1024 * 1024, gl.STATIC_DRAW);
+    var e = gl.getError();
+    return e === 1285 || e;
+  });
+  check('the store is kept', function () { return gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE) === 0; });
+  var huge = document.createElement('canvas');
+  huge.width = 4096;
+  huge.height = 4096;
+  var told = '';
+  huge.addEventListener('webglcontextcreationerror', function (event) { told = event.statusMessage; });
+  check('a buffer past the ceiling', function () { return huge.getContext('webgl') === null; });
+  check('and says why', function () { return told.indexOf('WebGL: the context cannot be made') === 0 || told; });
+  console.log('WEBGL DONE');
+}
+
+setTimeout(step, 0);
+</script>
+</body></html>

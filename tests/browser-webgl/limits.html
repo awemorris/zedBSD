@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: sixteen contexts of one page draw at once; one more loses the one
+  used longest ago, which is told by webglcontextlost and cannot be restored.
+  Contexts the collector let go count no more.  Attributes read by getters
+  that allocate are read before and through a collection at the limit.  Prints
+  WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS limits ' + name : 'WEBGL FAIL limits ' + name + ' ' + answer);
+}
+
+var COUNT = 16;
+var canvases = [];
+var contexts = [];
+var lost = [];
+
+var read = 0;
+
+function churn() {
+  var waste = [];
+  for (var j = 0; j < 20000; j++) waste.push({ j: j, text: 'n' + j });
+}
+
+/* Attributes whose getters allocate as getContext reads them. */
+function asking() {
+  return {
+    get alpha() { read++; churn(); return false; },
+    get antialias() { read++; churn(); return false; }
+  };
+}
+
+function make(attributes) {
+  var canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 16;
+  var gl = canvas.getContext('webgl', attributes);
+  if (gl) gl.clear(gl.COLOR_BUFFER_BIT);
+  return { canvas: canvas, gl: gl };
+}
+
+for (var i = 0; i < COUNT; i++) {
+  var made = make();
+  canvases.push(made.canvas);
+  contexts.push(made.gl);
+  (function (at, canvas) {
+    canvas.addEventListener('webglcontextlost', function (event) {
+      lost.push(at);
+      event.preventDefault();
+    });
+  })(i, made.canvas);
+}
+
+check('sixteen made', function () {
+  for (var i = 0; i < COUNT; i++) {
+    if (!contexts[i] || contexts[i].isContextLost()) return i;
+  }
+  return true;
+});
+
+var extension = contexts[1].getExtension('WEBGL_lose_context');
+
+/* The first is used again, so the second is now the one used longest ago. */
+contexts[0].clear(contexts[0].COLOR_BUFFER_BIT);
+var seventeenth = make(asking());
+
+check('the seventeenth is made', function () { return !!seventeenth.gl && !seventeenth.gl.isContextLost(); });
+check('the getters are read', function () {
+  return (read === 2 && seventeenth.gl.getContextAttributes().alpha === false) || 'read ' + read;
+});
+check('the least used is lost', function () {
+  var went = [];
+  for (var i = 0; i < COUNT; i++) {
+    if (contexts[i].isContextLost()) went.push(i);
+  }
+  return went.join() === '1' || 'lost ' + went.join();
+});
+
+setTimeout(function () {
+  check('told once', function () { return lost.join() === '1' || 'told ' + lost.join(); });
+  var gl = contexts[1];
+  check('context lost error', function () { var e = gl.getError(); return e === 37442 || e; });
+  check('not restored', function () {
+    extension.restoreContext();
+    var e = gl.getError();
+    return e === 1282 || e;
+  });
+  setTimeout(function () {
+    check('stays lost', function () { return contexts[1].isContextLost(); });
+    dropped();
+  }, 20);
+}, 20);
+
+/* Half of the contexts are let go and collected, after which new ones lose none that is kept. */
+function dropped() {
+  for (var i = 2; i < 10; i++) {
+    canvases[i] = null;
+    contexts[i] = null;
+  }
+  var times = 0;
+  function step() {
+    var waste = [];
+    for (var j = 0; j < 200000; j++) waste.push({ j: j });
+    waste = null;
+    times++;
+    setTimeout(times < 4 ? step : after, 20);
+  }
+  function after() {
+    var more = [];
+    for (var k = 0; k < 4; k++) more.push(make());
+    check('the new ones are made', function () {
+      return more.every(function (one) { return !!one.gl && !one.gl.isContextLost(); });
+    });
+    check('none that is kept is lost', function () {
+      var went = [];
+      for (var i = 0; i < COUNT; i++) {
+        if (i !== 1 && contexts[i] && contexts[i].isContextLost()) went.push(i);
+      }
+      if (seventeenth.gl.isContextLost()) went.push(16);
+      return went.length === 0 || 'lost ' + went.join();
+    });
+    /* Four more reach the limit again, and one of another canvas reads its getters through the collection there. */
+    var fill = [];
+    for (var f = 0; f < 4; f++) fill.push(make());
+    check('a getter at the limit', function () {
+      read = 0;
+      var gl = new OffscreenCanvas(8, 8).getContext('webgl', asking());
+      return (!!gl && !gl.isContextLost() && read === 2 && gl.getContextAttributes().alpha === false && fill.length === 4) || 'not made';
+    });
+    console.log('WEBGL DONE');
+  }
+  step();
+}
+</script>
+</body></html>
