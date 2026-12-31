@@ -2046,6 +2046,56 @@ test_changes(
 	rf_sftp_backend.close(place);
 }
 
+/*
+ * One request of a write is a whole number of pieces of 32 KiB, whatever the
+ * server says it takes, and 1 MiB written through it arrives whole.
+ */
+static void
+test_write_pieces(
+	struct sshd *server)
+{
+	struct rf_sftp_place *place;
+	struct rf_file *file = NULL;
+	struct rf_info info;
+	char folder[PATH_SIZE];
+	char path[PATH_SIZE];
+	unsigned char *bytes;
+	unsigned char *there;
+	FILE *read_back;
+	size_t index;
+	size_t got;
+
+	path_in(folder, directory, "pieces");
+	(void)mkdir(folder, 0700);
+	place = connect_to(server->port, folder);
+	if (place == NULL)
+		return;
+	check(place->write_size != 0 && place->write_size % 32768U == 0, "a write request ends at a multiple of 32 KiB");
+
+	bytes = malloc(PIECE_MOST);
+	there = malloc(PIECE_MOST + 1U);
+	if (bytes == NULL || there == NULL)
+		exit(2);
+	for (index = 0; index < PIECE_MOST; index++)
+		bytes[index] = (unsigned char)(index * 7U + index / 4096U);
+	check_error(open_to(place, "p", RF_OPEN_WRITE | RF_OPEN_NEW, &file, &info), 0, "make p");
+	if (file != NULL) {
+		check_error(write_in(place, file, 0, bytes, PIECE_MOST, NULL), 0, "write 1 MiB");
+		check_error(close_in(place, file, &info), 0, "close p");
+	}
+	path_in(path, folder, "p");
+	read_back = fopen(path, "rb");
+	got = 0;
+	if (read_back != NULL) {
+		got = fread(there, 1, PIECE_MOST + 1U, read_back);
+		(void)fclose(read_back);
+	}
+	check(got == PIECE_MOST && memcmp(there, bytes, PIECE_MOST) == 0, "the 1 MiB arrived");
+	free(bytes);
+	free(there);
+	rf_sftp_backend.close(place);
+}
+
 /* What a plain answer of the scripted server is told apart into. */
 static void
 test_write_broken(
@@ -2458,6 +2508,7 @@ main(
 	test_write_cut(&servers[0]);
 	test_close_full(&servers[0]);
 	test_left_open(&servers[0]);
+	test_write_pieces(&servers[0]);
 	if (small != 0) {
 		test_full(&servers[5]);
 		test_read_only(&servers[6]);

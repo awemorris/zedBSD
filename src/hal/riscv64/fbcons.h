@@ -14,9 +14,7 @@
 
 #include <hal/types.h>
 
-/* The grid of text cells the console keeps and draws. */
-#define RISCV64_CONSOLE_COLUMNS	80U
-#define RISCV64_CONSOLE_ROWS	25U
+struct drv_text_layout;
 
 /*
  * A screen the early console draws on, as a board describes it.
@@ -52,17 +50,26 @@ void
 riscv64_fbcons_detach(
 	void);
 
+const struct drv_text_layout *
+riscv64_fbcons_layout(
+	void);
+
+void
+riscv64_fbcons_size(
+	uint32_t *width,
+	uint32_t *height);
+
+void
+riscv64_fbcons_clear(
+	uint32_t color);
+
 void
 riscv64_fbcons_cell(
 	unsigned row,
 	unsigned column,
 	int character,
-	uint8_t attribute);
-
-void
-riscv64_fbcons_cursor(
-	unsigned row,
-	unsigned column);
+	uint8_t attribute,
+	int cursor);
 
 void
 riscv64_fbcons_flush_cell(

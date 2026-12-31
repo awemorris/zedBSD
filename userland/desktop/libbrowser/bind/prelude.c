@@ -166,6 +166,7 @@ static void prelude_stop_navigation(struct bind_window *window);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_stored_cloner(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2259,6 +2260,31 @@ prelude_fully_active(
 	/* A window that was detached with its removed frame is not. */
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(!window->detached && !window->unloading);
+	return 0;
+}
+
+/* storedCloner(): the copy of a value to be stored, which the window keeps from the structured clone; undefined without one. */
+static int
+prelude_stored_cloner(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window's, when its structured clone is installed. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window->stored_clone != NULL)
+		*result = vm_value_cell(window->stored_clone);
+
+	/* Succeeded: the function or undefined. */
 	return 0;
 }
 
@@ -17886,6 +17912,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "fullyActive", 0, prelude_fully_active, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "fullyActive", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "storedCloner", 0, prelude_stored_cloner, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "storedCloner", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "initialBlank", 0, prelude_initial_blank, NULL, &function);
 	if (status == 0)
