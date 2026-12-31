@@ -2176,6 +2176,10 @@ extern const struct bind_group_native bind_typed_om_natives[];
 extern const struct bind_group_native bind_typed_om_style_natives[];
 /* The natives of the group "typed-om-reify" (typed-om.c). */
 extern const struct bind_group_native bind_typed_om_reify_natives[];
+/* The natives of the group "typed-om-map", an element's attributeStyleMap, and the style rules' styleMap the prelude asks for (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_map_natives[];
+int bind_typed_om_attribute_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_typed_om_install(struct vm_realm *realm, struct vm_object *natives);
 
 /* The natives of the group "url-pattern" (url-pattern.c). */
 extern const struct bind_group_native bind_url_pattern_natives[];
@@ -2259,6 +2263,10 @@ int bind_style_install(struct bind_window *window);
 int bind_style_property_name(struct vm_realm *realm, struct wb_units *units, struct vm_string **name);
 int bind_style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 int bind_style_is_shorthand(const struct vm_string *name);
+int bind_style_declared_text(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, vm_value *result);
+int bind_style_put(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, struct vm_string *value);
+int bind_style_take_off(struct vm_realm *realm, struct dom_element *element, struct vm_string *name);
+int bind_style_names(struct vm_realm *realm, struct dom_element *element, vm_value *result);
 
 /* The computed style (computed.c). */
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -143,6 +143,12 @@
   function opaque(property, text) {
     return make('CSSStyleValue', { __proto__: null, kind: OPAQUE, property: property, text: text });
   }
+  // A keyword that is a name of the page's, whose spelling is kept when it is written back.
+  function spelled(word) {
+    var value = style().keyword(word);
+    rec(value).exactName = true;
+    return value;
+  }
   // A value that came from a property's declaration, which remembers the property.
   function declared(property, value) {
     rec(value).property = property;
@@ -385,7 +391,7 @@
     if (alone && t[from] === IDENT) {
       word = lower(t[from + 3]);
       if (wide[word]) return style().keyword(word);
-      if (named[property]) return style().keyword(t[from + 3]);
+      if (named[property]) return spelled(t[from + 3]);
     }
     if (untyped[property] || (single[property] !== undefined && word !== single[property]))
       return opaque(property, text);
@@ -397,7 +403,7 @@
       if (isColor(t[from + 1])) return opaque(property, text);
       // A dashed name keeps its spelling.
       source = t[from + 3];
-      return style().keyword(source[0] === '-' && source[1] === '-' ? source : word);
+      return source[0] === '-' && source[1] === '-' ? spelled(source) : style().keyword(word);
     }
     if (property === 'transform') {
       value = transformList(t, from, to);
@@ -455,7 +461,7 @@
   return {
     __proto__: null,
     // What the groups built on these values use.
-    internals: { __proto__: null, reify: reify, parseProperty: parseProperty },
+    internals: { __proto__: null, reify: reify, parseProperty: parseProperty, takesNumber: takesNumber },
     CSSStyleValue: {
       __proto__: null,
       static_parse: function (property, text) {

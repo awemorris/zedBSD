@@ -9,8 +9,9 @@
  * The natives of the script groups of CSS Typed OM: "typed-om"
  * (bind/surface-js/typed-om.js), the numeric values, "typed-om-style"
  * (bind/surface-js/typed-om-style.js), the keywords and the unparsed values,
- * and "typed-om-reify" (bind/surface-js/typed-om-reify.js), the values made
- * from a property's text.  The scripts hold the types, their arithmetic and
+ * "typed-om-reify" (bind/surface-js/typed-om-reify.js), the values made
+ * from a property's text, and "typed-om-map" (bind/surface-js/typed-om-map.js),
+ * the maps of declarations.  The scripts hold the types, their arithmetic and
  * their serialization; they take from here the short form of a number that a
  * value's text shows, the serialization of an identifier, and what the style
  * engine says of a property and a value.
@@ -47,6 +48,13 @@ static int typed_om_parse_property(struct vm_realm *realm, vm_value this_value, 
 static int typed_om_is_color(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int typed_om_takes_number(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int typed_om_url_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_inline_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_inline_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_inline_remove(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_inline_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_rule_style_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_element(vm_value value, struct dom_element **element);
+static int typed_om_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int typed_om_write_url(const struct css_token *tokens, size_t count, struct wb_units *out, int *found);
 static int typed_om_write_quoted(const uint16_t *units, size_t length, struct wb_units *out);
 static int typed_om_property(struct vm_realm *realm, struct wb_units *name, const struct wb_units *value, vm_value *result);
@@ -75,6 +83,78 @@ const struct bind_group_native bind_typed_om_reify_natives[] = {
 	{ "urlText", 1, typed_om_url_text },
 	{ NULL, 0, NULL }
 };
+
+/* The natives the maps' script has besides the common ones.  Constant for the life of the program. */
+const struct bind_group_native bind_typed_om_map_natives[] = {
+	{ "inlineGet", 2, typed_om_inline_get },
+	{ "inlineSet", 3, typed_om_inline_set },
+	{ "inlineRemove", 2, typed_om_inline_remove },
+	{ "inlineNames", 1, typed_om_inline_names },
+	{ NULL, 0, NULL }
+};
+
+/*
+ * The accessor attributeStyleMap of the elements that have a style attribute:
+ * the map the group "typed-om-map" keeps for the element.
+ */
+int
+bind_typed_om_attribute_map(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	vm_value held;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an element has a style attribute. */
+	if (!typed_om_element(this_value, &element)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The element is read after the group is made. */
+	mark = vm_pin_enter(realm->heap);
+	held = this_value;
+	vm_pin_argument(realm->heap, &held);
+	status = bind_surface_group_call(realm, "StylePropertyMap", "attributeMap", &held, 1U, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the element's map. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Gives the prelude its native for a style rule's styleMap. */
+int
+bind_typed_om_install(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	vm_value held;
+	size_t mark;
+	int status;
+
+	/* The natives object is read after the function is made. */
+	mark = vm_pin_enter(realm->heap);
+	held = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &held);
+	status = js_builtin_function(realm, "ruleStyleMap", 2, typed_om_rule_style_map, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(held), "ruleStyleMap", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the prelude has it. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
 
 /*
  * number(value): a finite number with six significant digits, as a value's
@@ -416,6 +496,214 @@ typed_om_write_quoted(
 		return status;
 
 	/* Succeeded: the string is written. */
+	return 0;
+}
+
+/* inlineGet(element, name): a property's value in the element's declarations, or undefined. */
+static int
+typed_om_inline_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	vm_value held_name;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The script passes an element and a name. */
+	if (!typed_om_element(js_argument(args, count, 0), &element))
+		return EINVAL;
+
+	/* The name is read after the declarations are, which may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &held_name);
+	status = typed_om_name(realm, js_argument(args, count, 1), &name);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	held_name = vm_value_cell(&name->cell);
+	status = bind_style_declared_text(realm, element, name, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the value, or undefined. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* inlineSet(element, name, value): declares a property of the element's style, without a priority. */
+static int
+typed_om_inline_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	vm_value held_name;
+	vm_value value;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The script passes an element, a name and the value's text. */
+	value = js_argument(args, count, 2);
+	if (!typed_om_element(js_argument(args, count, 0), &element) || !vm_value_is_string(value))
+		return EINVAL;
+
+	/* The name and the value are read after the write starts, which may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &held_name);
+	status = typed_om_name(realm, js_argument(args, count, 1), &name);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	held_name = vm_value_cell(&name->cell);
+	status = bind_style_put(realm, element, name, (struct vm_string *)(void *)vm_value_as_cell(value));
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the property is declared. */
+	*result = VM_VALUE_UNDEFINED;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* inlineRemove(element, name): takes a property's declarations off the element's style. */
+static int
+typed_om_inline_remove(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	vm_value held_name;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The script passes an element and a name. */
+	if (!typed_om_element(js_argument(args, count, 0), &element))
+		return EINVAL;
+
+	/* The name is read after the removal starts, which may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &held_name);
+	status = typed_om_name(realm, js_argument(args, count, 1), &name);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	held_name = vm_value_cell(&name->cell);
+	status = bind_style_take_off(realm, element, name);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the property is gone. */
+	*result = VM_VALUE_UNDEFINED;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* inlineNames(element): the names of the element's declarations, in their order. */
+static int
+typed_om_inline_names(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The script passes an element. */
+	if (!typed_om_element(js_argument(args, count, 0), &element))
+		return EINVAL;
+	status = bind_style_names(realm, element, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the names. */
+	return 0;
+}
+
+/* ruleStyleMap(rule, scratchOf): the map the group "typed-om-map" keeps for a style rule. */
+static int
+typed_om_rule_style_map(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value given[2];
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The rule and the function are read after the group is made. */
+	mark = vm_pin_enter(realm->heap);
+	given[0] = js_argument(args, count, 0);
+	given[1] = js_argument(args, count, 1);
+	vm_pin_argument(realm->heap, &given[0]);
+	vm_pin_argument(realm->heap, &given[1]);
+	status = bind_surface_group_call(realm, "StylePropertyMap", "ruleMap", given, 2U, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the rule's map. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Tells whether a value is an element, and which. */
+static int
+typed_om_element(
+	vm_value value,
+	struct dom_element **element)
+{
+	struct dom_node *node;
+
+	/* A node that is an element. */
+	node = bind_node_of(value);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* Succeeded: the element. */
+	*element = (struct dom_element *)node;
+	return 1;
+}
+
+/* Reports a property's name, as the style engine keeps it, from a string. */
+static int
+typed_om_name(
+	struct vm_realm *realm,
+	vm_value value,
+	struct vm_string **name)
+{
+	struct wb_units units;
+	int status;
+
+	/* The name's units. */
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, value, &units);
+	if (status == 0)
+		status = bind_style_property_name(realm, &units, name);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the name. */
 	return 0;
 }
 
