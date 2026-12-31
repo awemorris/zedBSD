@@ -11,10 +11,12 @@
  *
  * One native serves every operation and one every attribute.  The number of
  * the member that runs finds its entry in a table made once from the
- * interface's members, so no name is compared at a call.  This file holds the
+ * context's members, so the context's members compare no name at a call.
+ * This file holds the
  * dispatch, the conversions and the members about the context itself; the
- * state's operations are in webgl-state.c and those of buffers, attributes and
- * draws in webgl-buffer.c.
+ * state's operations are in webgl-state.c, those of buffers, attributes and
+ * draws in webgl-buffer.c, those of shaders and programs in webgl-program.c
+ * and those of uniforms in webgl-uniform.c.
  *
  * A call converts its arguments in order, which may run script and collect,
  * and only then takes the addresses of the bytes and lists it was given; from
@@ -45,6 +47,12 @@
 #define WEBGL_TWO_64		18446744073709551616.0
 #define WEBGL_TWO_63		9223372036854775808.0
 
+/* One number of an iterated list, a GLfloat's or a GLint's four bytes. */
+union webgl_number {
+	GLfloat real;
+	GLint integer;
+};
+
 /* What a source of no bytes is read from, for the layer takes NULL for the page's null alone. */
 static const unsigned char webgl_no_bytes = 0U;
 
@@ -54,10 +62,12 @@ static int webgl_call_run(struct webgl_call *call, const struct webgl_method *me
 static void webgl_call_release(struct webgl_call *call);
 static int webgl_argument_read(struct webgl_call *call, char letter, size_t at);
 static void webgl_argument_reach(struct webgl_call *call, char letter, size_t at);
-static int webgl_object_read(struct webgl_call *call, size_t at, int nullable);
-static int webgl_floats_read(struct webgl_call *call, size_t at);
-static int webgl_list_read(struct webgl_call *call, size_t at);
-static int webgl_list_append(struct webgl_call *call, size_t at, size_t count, size_t *room, GLfloat number);
+static int webgl_object_read(struct webgl_call *call, size_t at, enum webgl_kind kind, int nullable);
+static int webgl_location_read(struct webgl_call *call, size_t at, int nullable);
+static int webgl_numbers_read(struct webgl_call *call, size_t at, int integers);
+static int webgl_list_read(struct webgl_call *call, size_t at, int integers);
+static int webgl_list_append(struct webgl_call *call, size_t at, size_t count, size_t *room, union webgl_number number);
+static int webgl_name_read(struct webgl_call *call, size_t at);
 static int webgl_source_read(struct webgl_call *call, size_t at);
 static int webgl_data_read(struct webgl_call *call, size_t at);
 static int64_t webgl_offset(double number);
@@ -82,7 +92,7 @@ static const struct webgl_method webgl_context_methods[] = {
 	{ "getContextAttributes", "", 0, 0, webgl_context_attributes_run },
 	{ "isContextLost", "", 0, 0, webgl_context_lost_run },
 	{ "getSupportedExtensions", "", 0, 0, webgl_extensions_run },
-	{ "getExtension", "s", 0, 0, webgl_extension_run },
+	{ "getExtension", "G", 0, 0, webgl_extension_run },
 	{ "getError", "", 0, 0, webgl_get_error_run },
 	{ NULL, NULL, 0, 0, NULL }
 };
@@ -92,6 +102,8 @@ static const struct webgl_method *const webgl_tables[] = {
 	webgl_context_methods,
 	webgl_state_methods,
 	webgl_buffer_methods,
+	webgl_program_methods,
+	webgl_uniform_methods,
 	NULL
 };
 
@@ -136,9 +148,17 @@ bind_webgl_get(
 	unsigned count,
 	vm_value *result)
 {
+	int answered;
 	int status;
 
-	/* An attribute takes no arguments; its entry answers. */
+	/* WebGLActiveInfo's and WebGLShaderPrecisionFormat's attributes are read from their own objects. */
+	status = bind_webgl_info_get(realm, this_value, &answered, result);
+	if (status != 0)
+		return status;
+	if (answered)
+		return 0;
+
+	/* An attribute of the context takes no arguments; its entry answers. */
 	status = webgl_dispatch(realm, this_value, args, count, result);
 	if (status != 0)
 		return status;
@@ -244,6 +264,8 @@ webgl_dispatch(
 		return status;
 	}
 	memset(&call, 0, sizeof(call));
+	wb_units_init(&call.source);
+	wb_buffer_init(&call.text);
 	call.realm = realm;
 	call.webgl = webgl;
 	call.name = method->name;
@@ -312,7 +334,7 @@ webgl_call_run(
 	return 0;
 }
 
-/* Frees the copies of the lists a call was given. */
+/* Frees the copies of the lists, the source and the name a call was given. */
 static void
 webgl_call_release(
 	struct webgl_call *call)
@@ -322,6 +344,10 @@ webgl_call_release(
 	/* One place each argument, NULL where there was none. */
 	for (at = 0; at < WEBGL_ARGUMENTS; at++)
 		free(call->lists[at]);
+
+	/* The strings' copies, empty when there was none. */
+	wb_units_release(&call->source);
+	wb_buffer_release(&call->text);
 }
 
 /* Converts one argument as its letter says (WebIDL's conversions), which may run script. */
@@ -339,7 +365,7 @@ webgl_argument_read(
 	double number;
 	int status;
 
-	/* Each letter of union webgl_argument, and s for a string that is not kept. */
+	/* Each letter of struct webgl_method. */
 	realm = call->realm;
 	argument = &call->arguments[at];
 	status = 0;
@@ -368,19 +394,46 @@ webgl_argument_read(
 		argument->flag = (GLboolean)vm_to_boolean(call->values[at]);
 		break;
 	case 'B':
-		status = webgl_object_read(call, at, 1);
+		status = webgl_object_read(call, at, WEBGL_BUFFER, 1);
 		break;
 	case 'K':
-		status = webgl_object_read(call, at, 0);
+		status = webgl_object_read(call, at, WEBGL_BUFFER, 0);
+		break;
+	case 'S':
+		status = webgl_object_read(call, at, WEBGL_SHADER, 0);
+		break;
+	case 's':
+		status = webgl_object_read(call, at, WEBGL_SHADER, 1);
+		break;
+	case 'P':
+		status = webgl_object_read(call, at, WEBGL_PROGRAM, 0);
+		break;
+	case 'p':
+		status = webgl_object_read(call, at, WEBGL_PROGRAM, 1);
+		break;
+	case 'U':
+		status = webgl_location_read(call, at, 0);
+		break;
+	case 'u':
+		status = webgl_location_read(call, at, 1);
 		break;
 	case 'F':
-		status = webgl_floats_read(call, at);
+		status = webgl_numbers_read(call, at, 0);
+		break;
+	case 'I':
+		status = webgl_numbers_read(call, at, 1);
 		break;
 	case 'Y':
 		status = webgl_source_read(call, at);
 		break;
 	case 'D':
 		status = webgl_data_read(call, at);
+		break;
+	case 'N':
+		status = webgl_name_read(call, at);
+		break;
+	case 'T':
+		status = bind_value_to_units(realm, call->values[at], &call->source);
 		break;
 	default:
 		status = bind_to_string(realm, call->values[at], &string);
@@ -405,6 +458,7 @@ webgl_argument_reach(
 {
 	struct webgl_list *list;
 	const void *elements;
+	enum js_typed_element type;
 	unsigned char *bytes;
 	size_t length;
 
@@ -421,9 +475,12 @@ webgl_argument_reach(
 	if (call->forms[at] != WEBGL_FORM_VIEW)
 		return;
 
-	/* A Float32Array's floats. */
-	if (letter == 'F') {
-		(void)js_typed_elements(call->values[at], JS_TYPED_FLOAT32, &elements, &length);
+	/* A Float32Array's floats or an Int32Array's integers. */
+	if (letter == 'F' || letter == 'I') {
+		type = JS_TYPED_FLOAT32;
+		if (letter == 'I')
+			type = JS_TYPED_INT32;
+		(void)js_typed_elements(call->values[at], type, &elements, &length);
 		list->data = elements;
 		list->count = length;
 		return;
@@ -439,13 +496,15 @@ webgl_argument_reach(
 	list->count = length;
 }
 
-/* Reads a WebGLBuffer, or null where the operation takes it. */
+/* Reads a WebGLBuffer, WebGLShader or WebGLProgram, or null where the operation takes it. */
 static int
 webgl_object_read(
 	struct webgl_call *call,
 	size_t at,
+	enum webgl_kind kind,
 	int nullable)
 {
+	static const char *const names[] = { "", "WebGLBuffer", "WebGLShader", "WebGLProgram" };
 	struct webgl_object *object;
 	int found;
 	int status;
@@ -455,10 +514,10 @@ webgl_object_read(
 	if (nullable && (call->values[at] == VM_VALUE_NULL || call->values[at] == VM_VALUE_UNDEFINED))
 		return 0;
 
-	/* One of the page's buffers, of any context: the layer refuses one of another. */
-	found = bind_webgl_unwrap(call->values[at], WEBGL_BUFFER, &object);
+	/* One of the page's objects of the kind, of any context: the layer refuses one of another. */
+	found = bind_webgl_unwrap(call->values[at], kind, &object);
 	if (!found) {
-		status = webgl_argument_type(call, at, "WebGLBuffer");
+		status = webgl_argument_type(call, at, names[kind]);
 		return status;
 	}
 	call->arguments[at].object = object;
@@ -467,21 +526,61 @@ webgl_object_read(
 	return 0;
 }
 
-/* Reads a Float32List: a Float32Array itself, or else the numbers another object's iterator gives. */
+/* Reads a WebGLUniformLocation, or null where the operation takes it. */
 static int
-webgl_floats_read(
+webgl_location_read(
 	struct webgl_call *call,
-	size_t at)
+	size_t at,
+	int nullable)
+{
+	struct webgl_uniform_location *location;
+	int found;
+	int status;
+
+	/* Null and undefined are no place. */
+	call->arguments[at].location = NULL;
+	if (nullable && (call->values[at] == VM_VALUE_NULL || call->values[at] == VM_VALUE_UNDEFINED))
+		return 0;
+
+	/* A page's location, of any context: the layer refuses one of another. */
+	found = bind_webgl_unwrap_location(call->values[at], &location);
+	if (!found) {
+		status = webgl_argument_type(call, at, "WebGLUniformLocation");
+		return status;
+	}
+	call->arguments[at].location = location;
+
+	/* Succeeded: the place, which the pinned argument keeps. */
+	return 0;
+}
+
+/*
+ * Reads a Float32List or an Int32List: the typed array of that type itself, or
+ * else the numbers another object's iterator gives.
+ */
+static int
+webgl_numbers_read(
+	struct webgl_call *call,
+	size_t at,
+	int integers)
 {
 	const void *elements;
+	const char *name;
+	enum js_typed_element type;
 	size_t count;
-	int is_floats;
+	int is_typed;
 	int is_object;
 	int status;
 
-	/* A Float32Array is read after the conversions. */
-	is_floats = js_typed_elements(call->values[at], JS_TYPED_FLOAT32, &elements, &count);
-	if (is_floats) {
+	/* The typed array is read after the conversions. */
+	type = JS_TYPED_FLOAT32;
+	name = "Float32List";
+	if (integers) {
+		type = JS_TYPED_INT32;
+		name = "Int32List";
+	}
+	is_typed = js_typed_elements(call->values[at], type, &elements, &count);
+	if (is_typed) {
 		call->forms[at] = WEBGL_FORM_VIEW;
 		return 0;
 	}
@@ -489,10 +588,10 @@ webgl_floats_read(
 	/* Anything else must be an object with an iterator. */
 	is_object = vm_value_is_object(call->values[at]);
 	if (!is_object) {
-		status = webgl_argument_type(call, at, "Float32List");
+		status = webgl_argument_type(call, at, name);
 		return status;
 	}
-	status = webgl_list_read(call, at);
+	status = webgl_list_read(call, at, integers);
 	if (status != 0)
 		return status;
 
@@ -504,12 +603,15 @@ webgl_floats_read(
 static int
 webgl_list_read(
 	struct webgl_call *call,
-	size_t at)
+	size_t at,
+	int integers)
 {
 	struct vm_realm *realm;
+	union webgl_number number;
 	vm_value iterator;
 	vm_value item;
-	double number;
+	int32_t integer;
+	double real;
 	size_t count;
 	size_t room;
 	size_t mark;
@@ -527,7 +629,7 @@ webgl_list_read(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* Each number in turn. */
+	/* Each number in turn, converted as the list's numbers are. */
 	count = 0U;
 	room = 0U;
 	for (;;) {
@@ -535,9 +637,17 @@ webgl_list_read(
 		status = vm_iter_next(realm, iterator, &item, &done);
 		if (status != 0 || done)
 			break;
-		status = vm_to_number(realm, item, &number);
+		if (integers) {
+			status = vm_to_int32(realm, item, &integer);
+			if (status == 0)
+				number.integer = (GLint)integer;
+		} else {
+			status = vm_to_number(realm, item, &real);
+			if (status == 0)
+				number.real = (GLfloat)real;
+		}
 		if (status == 0)
-			status = webgl_list_append(call, at, count, &room, (GLfloat)number);
+			status = webgl_list_append(call, at, count, &room, number);
 		if (status != 0) {
 			if (status == VM_THROWN)
 				(void)vm_iter_close(realm, iterator, 1);
@@ -561,9 +671,10 @@ webgl_list_append(
 	size_t at,
 	size_t count,
 	size_t *room,
-	GLfloat number)
+	union webgl_number number)
 {
-	GLfloat *grown;
+	union webgl_number *numbers;
+	union webgl_number *grown;
 	size_t wanted;
 	int status;
 
@@ -584,9 +695,43 @@ webgl_list_append(
 		call->lists[at] = grown;
 		*room = wanted;
 	}
-	call->lists[at][count] = number;
+	numbers = call->lists[at];
+	numbers[count] = number;
 
 	/* Succeeded: the number. */
+	return 0;
+}
+
+/*
+ * Reads a name: its UTF-8, and whether it has a zero character, which a C
+ * string cannot carry.  A surrogate without its pair becomes U+FFFD, which the
+ * layer refuses as a character GLSL has not.
+ */
+static int
+webgl_name_read(
+	struct webgl_call *call,
+	size_t at)
+{
+	struct wb_units units;
+	size_t index;
+	int status;
+
+	/* The characters of the string the value gives. */
+	wb_units_init(&units);
+	status = bind_value_to_units(call->realm, call->values[at], &units);
+	if (status == 0) {
+		/* A zero character would end the C string early. */
+		for (index = 0U; index < units.length; index++) {
+			if (units.data[index] == 0U)
+				call->zero_text = 1;
+		}
+		status = wb_units_to_utf8(units.data, units.length, &call->text);
+	}
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the name. */
 	return 0;
 }
 

@@ -8,12 +8,11 @@
 /*
  * The calls of WGSL: what a call calls, bitcast, the functions a module
  * declares, and what a call written as a statement may throw away.  The value
- * constructors are in construct.c.
- *
- * A call of a built-in function other than bitcast is not worked out yet: it
- * gets the unknown stage and no type, and makes no error.
+ * constructors are in construct.c, and the other built-in functions in
+ * builtin.c and builtin-texture.c.
  */
 
+#include "wgsl/builtin.h"
 #include "wgsl/check-internal.h"
 
 #include <errno.h>
@@ -71,7 +70,8 @@ wgsl_call_node(
 
 /*
  * Refuses a call written as a statement that throws away a value that must be
- * used: that of a constructor, of bitcast or of a function marked must_use.
+ * used: that of a constructor, of bitcast, of a built-in function that says so
+ * or of a function marked must_use.
  */
 int
 wgsl_call_statement(
@@ -99,6 +99,8 @@ wgsl_call_statement(
 		    row->kind == WGSL_PREDECLARED_GENERATOR ||
 		    number == WGSL_NAME_BITCAST)
 			used = 1;
+		else
+			used = wgsl_builtin_must_use(number);
 	} else if (nodes[target].kind == WGSL_NODE_ALIAS || nodes[target].kind == WGSL_NODE_STRUCT) {
 		used = 1;
 	} else {
@@ -149,11 +151,12 @@ call_predeclared(
 			status = wgsl_type_required(checker, callee, &type);
 		break;
 	case WGSL_PREDECLARED_FUNCTION:
-		status = 0;
 		if (number == WGSL_NAME_BITCAST)
 			status = call_bitcast(checker, node);
+		else if (number >= WGSL_NAME_TEXTURE_DIMENSIONS && number <= WGSL_NAME_TEXTURE_STORE)
+			status = wgsl_builtin_texture(checker, node, number);
 		else
-			wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
+			status = wgsl_builtin_call(checker, node, number);
 		break;
 	default:
 		/* An address space, an access mode or a format is nothing to call. */
@@ -230,17 +233,15 @@ call_function(
 		return status;
 	}
 
-	/* Each argument is taken as its parameter's type; one not worked out is not judged. */
+	/* Each argument is taken as its parameter's type. */
 	parameter = nodes[function].a;
 	for (argument = nodes[node].b; argument != 0U; argument = nodes[argument].next) {
-		if (checker->checked->node_stages[argument] != WGSL_STAGE_UNKNOWN) {
-			status = wgsl_expression_value(checker, argument, &type);
-			if (status != 0)
-				return status;
-			status = wgsl_expression_use(checker, argument, checker->checked->node_types[parameter]);
-			if (status != 0)
-				return status;
-		}
+		status = wgsl_expression_value(checker, argument, &type);
+		if (status != 0)
+			return status;
+		status = wgsl_expression_use(checker, argument, checker->checked->node_types[parameter]);
+		if (status != 0)
+			return status;
 		parameter = nodes[parameter].next;
 	}
 
@@ -270,7 +271,6 @@ call_bitcast(
 	uint32_t callee;
 	uint32_t list;
 	uint32_t argument;
-	uint32_t other;
 	uint32_t type;
 	uint32_t kind;
 	uint32_t rows;
@@ -280,17 +280,9 @@ call_bitcast(
 	uint32_t made;
 	int status;
 
-	/* An argument that is not worked out leaves the whole unjudged. */
+	/* The template list is one type. */
 	module = checker->checked->module;
 	nodes = module->nodes;
-	for (other = nodes[node].b; other != 0U; other = nodes[other].next) {
-		if (checker->checked->node_stages[other] == WGSL_STAGE_UNKNOWN) {
-			wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
-			return 0;
-		}
-	}
-
-	/* The template list is one type. */
 	callee = nodes[node].a;
 	list = nodes[callee].a;
 	if (list == 0U) {

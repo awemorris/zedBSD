@@ -566,9 +566,9 @@ file of wrong attempts that a restart does not clear, not the hash.
 
 **Not used yet.** `passkey-tpm` and `libsecurity` are in the tree, but
 `passkey` does not start the program yet, and no image has it. The program
-signs in with a key's line and answers what the chip is; making a key is not
-implemented yet. This section is the design; it becomes the description as the
-parts are written.
+signs in with a key's line, makes new keys and their lines and answers what the
+chip is. This section is the design; it becomes the description as the parts
+are written.
 
 A Secure PIN is the same four to six digits, checked by a key in the machine's
 security chip (a TPM 2.0) instead of a hash in a file. `/etc/passkey` then

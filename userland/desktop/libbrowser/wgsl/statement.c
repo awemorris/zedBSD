@@ -12,9 +12,8 @@
  * are all different, the value a return gives, and whether a call may stand
  * alone.
  *
- * Where a value is not known yet (a call of a built-in function, for now),
- * what depends on it is not judged.  Whether every way through a function
- * returns, and what a statement may follow, are not judged here.
+ * Whether every way through a function returns, and what a statement may
+ * follow, are not judged here.
  */
 
 #include "wgsl/check-internal.h"
@@ -124,8 +123,6 @@ statement_discard(
 	status = wgsl_expression_value(checker, node, &type);
 	if (status != 0)
 		return status;
-	if (type == 0U)
-		return 0;
 
 	/* It is taken as a concrete type. */
 	status = wgsl_expression_concrete(checker, node, type, &type);
@@ -155,20 +152,16 @@ statement_assign(
 	status = statement_place(checker, left, 0, STATEMENT_NOT_ASSIGNABLE, &store);
 	if (status != 0)
 		return status;
-	if (store != 0U) {
-		found = wgsl_type_at(&checker->checked->types, store);
-		if ((found->flags & WGSL_TYPE_CONSTRUCTIBLE) == 0) {
-			status = wgsl_check_refuse(checker, left, STATEMENT_NOT_ASSIGNABLE);
-			return status;
-		}
+	found = wgsl_type_at(&checker->checked->types, store);
+	if ((found->flags & WGSL_TYPE_CONSTRUCTIBLE) == 0) {
+		status = wgsl_check_refuse(checker, left, STATEMENT_NOT_ASSIGNABLE);
+		return status;
 	}
 
 	/* The right side is taken as what the place holds. */
 	status = wgsl_expression_value(checker, right, &type);
 	if (status != 0)
 		return status;
-	if (type == 0U || store == 0U)
-		return 0;
 	status = wgsl_expression_use(checker, right, store);
 	if (status != 0)
 		return status;
@@ -185,7 +178,6 @@ statement_compound(
 {
 	const struct wgsl_node *statement;
 	uint32_t store;
-	uint32_t type;
 	int status;
 
 	/* The left side is a reference that can be read and written. */
@@ -194,11 +186,6 @@ statement_compound(
 	if (status != 0)
 		return status;
 
-	/* A place that is not known leaves only the right side to check. */
-	if (store == 0U) {
-		status = wgsl_expression_value(checker, statement->b, &type);
-		return status;
-	}
 	status = wgsl_operator_compound(checker, node, store);
 	if (status != 0)
 		return status;
@@ -224,7 +211,7 @@ statement_step(
 		return status;
 
 	/* Only the integers count. */
-	if (store != 0U && store != WGSL_TYPE_I32 && store != WGSL_TYPE_U32) {
+	if (store != WGSL_TYPE_I32 && store != WGSL_TYPE_U32) {
 		status = wgsl_check_refuse(checker, target, STATEMENT_NOT_COUNTER);
 		return status;
 	}
@@ -235,8 +222,7 @@ statement_step(
 
 /*
  * Gives what the reference a statement writes to holds, refusing with text what
- * is no reference that can be written (and, when read is set, read); *store is
- * 0 when the place is not known.
+ * is no reference that can be written (and, when read is set, read).
  */
 static int
 statement_place(
@@ -251,11 +237,9 @@ statement_place(
 	int writable;
 	int status;
 
-	/* What is not known is not judged. */
+	/* The node's stage tells whether it is a value at all. */
 	*store = 0;
 	stage = checker->checked->node_stages[node];
-	if (stage == WGSL_STAGE_UNKNOWN)
-		return 0;
 
 	/* Only a reference is a place, and its access says what may be done. */
 	writable = 0;
@@ -290,8 +274,6 @@ statement_condition(
 	status = wgsl_expression_value(checker, node, &type);
 	if (status != 0)
 		return status;
-	if (type == 0U)
-		return 0;
 
 	/* It must be a single bool. */
 	if (type != WGSL_TYPE_BOOL) {
@@ -329,9 +311,7 @@ statement_switch(
 	if (status != 0)
 		return status;
 
-	/* A value that is not known leaves the type and the values unjudged. */
-	if (type == 0U)
-		return 0;
+	/* The value switched on and those of the cases are taken as one type. */
 	status = wgsl_expression_use(checker, selector, type);
 	if (status != 0)
 		return status;
@@ -343,7 +323,7 @@ statement_switch(
 	return 0;
 }
 
-/* The value switched on is an integer; *selected is its type, or 0 when it is not known. */
+/* The value switched on is an integer; *selected is its type. */
 static int
 statement_selector(
 	struct wgsl_checker *checker,
@@ -358,8 +338,6 @@ statement_selector(
 	if (status != 0)
 		return status;
 	type = *selected;
-	if (type == 0U)
-		return 0;
 
 	/* Only the integers are switched on. */
 	if (type != WGSL_TYPE_I32 && type != WGSL_TYPE_U32 && type != WGSL_TYPE_ABSTRACT_INT) {
@@ -390,14 +368,10 @@ statement_cases(
 	uint32_t value;
 	uint32_t held;
 	uint32_t concrete;
-	int known;
 	int status;
 
 	/* The type the value switched on already has. */
-	known = 1;
 	concrete = selected;
-	if (selected == 0U)
-		known = 0;
 	if (selected == WGSL_TYPE_ABSTRACT_INT)
 		concrete = 0;
 
@@ -411,10 +385,6 @@ statement_cases(
 			status = wgsl_expression_value(checker, value, &held);
 			if (status != 0)
 				return status;
-			if (held == 0U) {
-				known = 0;
-				continue;
-			}
 			status = wgsl_expression_need(checker, value, WGSL_STAGE_CONST, STATEMENT_NOT_CONSTANT);
 			if (status != 0)
 				return status;
@@ -426,8 +396,6 @@ statement_cases(
 	/* What no value says is i32. */
 	if (concrete == 0U)
 		concrete = WGSL_TYPE_I32;
-	if (known == 0)
-		concrete = 0;
 	*type = concrete;
 
 	/* Succeeded: the type is chosen. */
@@ -570,8 +538,6 @@ statement_return(
 	status = wgsl_expression_value(checker, value, &type);
 	if (status != 0)
 		return status;
-	if (type == 0U)
-		return 0;
 
 	/* It is taken as the result's type. */
 	if (checker->result == 0U) {

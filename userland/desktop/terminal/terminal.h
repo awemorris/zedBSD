@@ -155,13 +155,16 @@ struct terminal_connection;
 
 /*
  * The kinds of pointer events the main loop takes: the left button pressed or
- * released, a motion, the middle button's press, and the left button given up
- * for the context menu (its hold ends and what is selected stays).
+ * released, a motion, the middle button's press, the second press of a finger's
+ * long press (a double click held, whose drag grows by words), and the left
+ * button given up for the context menu (its hold ends and what is selected
+ * stays).
  */
 #define TERMINAL_POINTER_PRESS		1U
 #define TERMINAL_POINTER_RELEASE	2U
 #define TERMINAL_POINTER_MOTION		3U
 #define TERMINAL_POINTER_MIDDLE		4U
+#define TERMINAL_POINTER_HOLD		5U
 #define TERMINAL_POINTER_LET_GO		6U
 
 /* What the titlebar asks of the tabs (tabs.c): none, a new tab, one chosen, one to close. */

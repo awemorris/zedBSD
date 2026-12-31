@@ -104,9 +104,12 @@ Whether the account may sign in.
 .TP
 2
 An internal error, or it was not run by root.
+.SH NOTES
+A system whose \fBpasskey\fR does not know the line of kind \fBtpm\fR, such as an older one that the machine was taken back to, cannot sign in with the Secure PIN an account that has no other PIN; the account's password, if it has one, still signs it in.
+.PP
+The hash of an earlier PIN of an account may remain in free blocks of the disk after \fBenroll\-tpm\fR. Whoever is concerned about that chooses digits other than before.
 .SH SEE ALSO
 .BR passkey (8),
 .BR security (4)
 .SH BUGS
 \fBpasskey\fR does not start this program yet, and no image has it.
-\fBenroll\-tpm\fR and \fBmake\-line\fR are not implemented yet: both answer \fBfail chip\-none\fR.
