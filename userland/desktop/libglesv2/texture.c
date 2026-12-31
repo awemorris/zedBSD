@@ -117,6 +117,9 @@ static int texture_level_pixels(struct zegl_context *context, struct gles_level 
 static int texture_copy_device(struct zegl_context *context, struct gles_texture *texture, unsigned face, GLint level, GLint xoffset,
 			       GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height, const struct gles_format *format,
 			       int respecify);
+static int texture_mipmaps_device(struct zegl_context *context, struct gles_texture *texture, GLint last);
+static void texture_level_on_device(struct gles_texture *texture, unsigned face, GLint level, int width, int height, int depth,
+				    const struct gles_format *format);
 static void texture_aspects(const struct gles_format *format, VkImageAspectFlags *copy, VkImageAspectFlags *whole);
 static VkCommandBuffer texture_command(struct gles_state *state, struct gles_texture *texture);
 static int texture_write(struct gles_state *state, struct gles_texture *texture);
@@ -1040,6 +1043,157 @@ texture_copy_device(
 
 	/* Succeeded: the level has the pixels. */
 	return 1;
+}
+
+/*
+ * Makes every level below the base level on the device, each blitted from
+ * the one above it, when the image stands and its format can be blitted with
+ * a linear filter; they are newer on the device then.  Returns 1 when done, 0
+ * when the CPU is to make them.
+ */
+static int
+texture_mipmaps_device(
+	struct zegl_context *context,
+	struct gles_texture *texture,
+	GLint last)
+{
+	struct gles_state *state;
+	struct zegl_surface *surface;
+	const struct gles_level *base;
+	VkCommandBuffer command;
+	uint32_t features;
+	uint32_t needed;
+	uint32_t levels;
+	uint32_t layers;
+	uint32_t faces;
+	uint32_t face;
+	uint32_t index;
+	unsigned shape;
+	int width;
+	int height;
+	int depth;
+	int upload;
+	int status;
+
+	/* A standing image of one sample, not another's. */
+	state = gles_state(context);
+	if (state == NULL || texture->imported != NULL || texture->samples > 1U || texture->image == VK_NULL_HANDLE)
+		return 0;
+
+	/* A format the device blits from and into with a linear filter. */
+	base = &texture->levels[texture->base_level];
+	features = gles_image_features(state, base->format->vk);
+	needed = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+	if ((features & needed) != needed)
+		return 0;
+
+	/* A recording on another surface that may still use the image would run after the blits. */
+	surface = state->context->draw;
+	if (surface == NULL || (texture->use_surface != surface && texture->used > state->done) || texture->spread > state->done)
+		return 0;
+
+	/* The image with every change the CPU made. */
+	if (texture->dirty || texture->partial) {
+		status = gles_texture_sync(state, texture);
+		if (status != 0)
+			return 0;
+	}
+
+	/* Each level below the base one, halved, until 1x1 (and one slice in 3D) or the last one, is the device's to write. */
+	shape = texture_shape(texture);
+	faces = texture_faces(texture);
+	width = base->width;
+	height = base->height;
+	depth = base->depth;
+	for (levels = 1U; texture->base_level + (GLint)levels <= last; levels++) {
+		if (width == 1 && height == 1 && (shape != GLES_SHAPE_3D || depth == 1))
+			break;
+		if (width > 1)
+			width /= 2;
+		if (height > 1)
+			height /= 2;
+		if (shape == GLES_SHAPE_3D && depth > 1)
+			depth /= 2;
+		for (face = 0U; face < faces; face++)
+			texture_level_on_device(texture, face, texture->base_level + (GLint)levels, width, height, depth, base->format);
+	}
+
+	/* A base level with no levels below it. */
+	if (levels == 1U)
+		return 1;
+
+	/* An image without them is made again, which copies what the device drew from the one before. */
+	if (texture->level_count < levels) {
+		texture->dirty = 1;
+		status = gles_texture_sync(state, texture);
+		if (status != 0 || texture->level_count < levels) {
+			/* The levels are let go, for the CPU to make. */
+			for (face = 0U; face < faces; face++) {
+				for (index = 1U; index < levels; index++)
+					texture_level_set(texture, face, texture->base_level + (GLint)index, 0, 0, 0, NULL, NULL);
+			}
+			return 0;
+		}
+	}
+
+	/* The layers each level has: a cube map's faces, an array's layers. */
+	layers = faces;
+	depth = 1;
+	if (shape == GLES_SHAPE_ARRAY || shape == GLES_SHAPE_CUBE_ARRAY)
+		layers = (uint32_t)base->depth;
+	if (shape == GLES_SHAPE_3D)
+		depth = base->depth;
+
+	/* The frame's command buffer, else an upload's. */
+	upload = 0;
+	command = texture_command(state, texture);
+	if (command == VK_NULL_HANDLE) {
+		status = gles_upload_begin(state);
+		if (status != 0) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return 1;
+		}
+		command = state->upload;
+		upload = 1;
+	}
+
+	/* Blitted. */
+	gles_record_mipmaps(command, texture->image, levels, layers, base->width, base->height, depth);
+	if (upload) {
+		status = gles_upload_end(state);
+		if (status != 0)
+			gles_error(context, GL_OUT_OF_MEMORY);
+	}
+
+	/* Succeeded: the chain is on the device. */
+	return 1;
+}
+
+/* Makes a level of a face one of a size the device is to write, newer there, with no texels on the CPU. */
+static void
+texture_level_on_device(
+	struct gles_texture *texture,
+	unsigned face,
+	GLint level,
+	int width,
+	int height,
+	int depth,
+	const struct gles_format *format)
+{
+	struct gles_level *defined;
+
+	/* The CPU's texels and changes go. */
+	defined = &texture->levels[face * GLES_LEVELS + (unsigned)level];
+	free(defined->pixels);
+	defined->pixels = NULL;
+	defined->width = width;
+	defined->height = height;
+	defined->depth = depth;
+	defined->format = format;
+	memset(&texture->boxes[face * GLES_LEVELS + (unsigned)level], 0, sizeof(texture->boxes[0]));
+
+	/* The device's are the newest. */
+	texture->gpu_levels[face] |= 1U << (unsigned)level;
 }
 
 /* Gives a level on the device only texels on the CPU, for a change of some of them; -1 with the error recorded when there is no memory. */
@@ -4000,10 +4154,11 @@ glGenerateMipmap(
 	GLint last;
 	int complete;
 	int status;
+	int made;
 
 	/* The bound texture (a cube map as a whole) with a base level. */
 	context = gles_context();
-	texture = texture_changing(context, target, TEXTURE_MIPMAPS, &face);
+	texture = texture_updating(context, target, TEXTURE_MIPMAPS, &face);
 	if (texture == NULL)
 		return;
 	format = texture->levels[texture->base_level].format;
@@ -4037,6 +4192,16 @@ glGenerateMipmap(
 		last = texture->max_level;
 	if (texture->immutable && texture->immutable_levels - 1 < last)
 		last = texture->immutable_levels - 1;
+
+	/* Blitted on the device when the image can be (nothing is waited for). */
+	made = texture_mipmaps_device(context, texture, last);
+	if (made)
+		return;
+
+	/* What the device drew into the texture, on the CPU before the levels are made. */
+	status = gles_texture_fetch(context, texture);
+	if (status != 0)
+		return;
 
 	/*
 	 * Each face's chain (the other shapes have one face): RGBA8 images

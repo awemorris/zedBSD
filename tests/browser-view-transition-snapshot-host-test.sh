@@ -80,6 +80,34 @@ div div { background: #0f0; transform: translateZ(-500px); view-transition-name:
     # The root's group has one of the user agent's animations, and each of its two images has two (its fade and its blending).
     ('again', '', '<p>x</p>', '',
      'const u = document.startViewTransition(() => {}); u.ready.then(() => console.log("count " + document.getAnimations().length));', [], 'count 5'),
+    # A group's UA animation gives its keyframes, from the old place and size to the new one.
+    ('keyframes', NAMED, '<div id=a></div>', 'a.style.left = "200px"; a.style.width = "50px";',
+     '''const g = document.getAnimations().find(x => x.effect.pseudoElement === "::view-transition-group(a)");
+console.log(g.animationName + " " + g.effect.getKeyframes().map(k => k.offset + " " + k.width + " " + k.transform).join(" / "));''',
+     [], '-ua-view-transition-group-anim-a 0 100px matrix(1, 0, 0, 1, 0, 0) / 1 50px matrix(1, 0, 0, 1, 200, 0)'),
+    # What is captured with a name is on its group once the transition shows, not while the update callback runs.
+    ('captured', NAMED + '#a { mix-blend-mode: multiply; }', '<div id=a></div>',
+     'console.log("in " + getComputedStyle(document.documentElement, "::view-transition-group(a)").mixBlendMode);',
+     'console.log("ready " + getComputedStyle(document.documentElement, "::view-transition-group(a)").mixBlendMode);', [],
+     ['in normal', 'ready multiply']),
+    # A name that is no plain identifier.
+    ('escaped', ''':root { view-transition-name: none; } #a { width: 100px; height: 100px; view-transition-name: a\\ b\\)\\e9 ; }''', '<div id=a></div>', '',
+     'console.log("names " + document.getAnimations().filter(x => x.effect.pseudoElement.startsWith("::view-transition-group")).map(x => x.animationName));',
+     [], 'names -ua-view-transition-group-anim-a b)\u00e9'),
+    # A named element that changes size while its group moves: the group goes to the new size.
+    ('follows', NAMED + 'html::view-transition-group(a) { animation-duration: 1s; animation-timing-function: linear; animation-play-state: paused; }',
+     '<div id=a></div>', 'a.style.width = "200px";', 'document.getAnimations().forEach(x => { x.currentTime = 500; }); a.style.width = "300px";',
+     [(180, 50, '0000ff'), (220, 50, 'ffffff')], ''),
+    # A transition of a frame's document: its names' rules are on its own pseudo-elements' styles.
+    ('framed', '', '''<iframe srcdoc="<style>div { width: 50px; view-transition-name: a; }</style><div></div><script>setTimeout(() => {
+document.startViewTransition(() => { document.querySelector('div').style.width = '80px'; }).ready.then(() =>
+console.log('framed ' + getComputedStyle(document.documentElement, '::view-transition-group(a)').width)); }, 50);</script>"></iframe>''',
+     None, '', [], 'framed 80px'),
+    # The finished promise's reactions run after the tree is gone and before the next frame.
+    ('finished', 'html::view-transition-group(*) { animation-duration: 0s; }', '<p>x</p>', '',
+     '''requestAnimationFrame(() => setTimeout(() => { let same = true; requestAnimationFrame(() => { same = false; });
+t.finished.then(() => console.log("finished " + same + " " + document.activeViewTransition)); }, 0));''',
+     [], 'finished true null'),
     ('blocked', '@keyframes s { from { opacity: 0; } }', '''<div id=a></div><script>let held = 1; onload = () => requestAnimationFrame(() => {
 document.startViewTransition(() => new Promise(r => setTimeout(() => { held = 0; r(); }, 150))); a.style.animation = "s 0.01s";
 a.onanimationend = () => console.log("end held " + held); });</script>''', None, '', [], 'end held 0'),

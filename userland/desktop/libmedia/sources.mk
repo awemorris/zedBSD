@@ -12,7 +12,7 @@
 #   pcm/    PCM
 #   sbc/    SBC
 #   video/  what the video codecs share
-#   vp9/    VP9 frame headers and references
+#   vp9/    VP9 frame headers and references, and VP9 through Vulkan Video
 # Its operating-system layer on a POSIX system (the Windows build has media-os-win32.c in its place).
 LIBMEDIA_OS_SOURCES := userland/desktop/libmedia/media-os-posix.c
 LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c userland/desktop/libmedia/decoder.c \
@@ -82,4 +82,5 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/opus/opus-celt.c \
 	userland/desktop/libmedia/opus/opus-frame.c \
 	userland/desktop/libmedia/opus/opus-decoder.c \
-	userland/desktop/libmedia/vp9/vp9-header.c userland/desktop/libmedia/vp9/vp9-references.c
+	userland/desktop/libmedia/vp9/vp9-header.c userland/desktop/libmedia/vp9/vp9-references.c \
+	userland/desktop/libmedia/vp9/vkvideo-vp9.c

@@ -1089,6 +1089,7 @@ page_destroy(
 	page_styles_retired_release(page);
 	css_engine_destroy(page->query_css);
 	css_motions_destroy(page->motions);
+	page_timeline_table_release(&page->timelines);
 	page_box_index_release(page);
 	page_sheets_release(page);
 	page_render_block_release(page);
@@ -6810,12 +6811,32 @@ struct page_transition_cache {
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
-/* The pass of the layouts being reported, and whether an element of display: contents or inside an svg it reported has a transition (it has no box to tell). */
+/* How many styles a pass of the transitions keeps the keys of. */
+#define PAGE_TRANSITION_KEYED	8U
+
+/*
+ * The keys of a style's values and their kinds for a transition (bind_computed_key's and bind_computed_smooth's), as a pass worked
+ * them out: many elements of a page have the same style, and a transition of "all" asks over a hundred keys of each.  They stand at
+ * the places of a plan's entries; property is the number of the one a place holds, plus 1 (0: none yet).
+ */
+struct page_transition_keyed {
+	struct css_style style;
+	int used;
+	int property[PAGE_TRANSITION_ALL];
+	double key[PAGE_TRANSITION_ALL];
+	uint32_t smooth[PAGE_TRANSITION_ALL];
+};
+
+/*
+ * The pass of the layouts being reported, the styles it keeps the keys of (NULL until the first report, or without memory; keyed_next
+ * is the one the next style takes), and whether an element of display: contents or inside an svg it reported has a transition (it has no box to tell). */
 struct page_transition_pass {
 	const struct page_motion_scope *scope;
 	uint32_t number;
 	struct page_transition_cache *cache;
 	struct page_transition_bases *bases;
+	struct page_transition_keyed *keyed;
+	size_t keyed_next;
 	int contents_found;
 };
 
@@ -7634,6 +7655,68 @@ page_transition_bases_collect(
 }
 
 /*
+ * Finds the keys the pass keeps of a style with the same values, or begins them in the place of the oldest ones; NULL when there is no
+ * memory.  Styles are the same when their bytes are: what they point to does not change within a pass.
+ */
+static struct page_transition_keyed *
+page_transition_keyed_find(
+	struct page_transition_pass *pass,
+	const struct css_style *style)
+{
+	struct page_transition_keyed *keyed;
+	size_t index;
+
+	/* Made by the first report that asks. */
+	if (pass->keyed == NULL)
+		pass->keyed = calloc(PAGE_TRANSITION_KEYED, sizeof(*pass->keyed));
+	if (pass->keyed == NULL)
+		return NULL;
+
+	/* A style seen lately. */
+	for (index = 0; index < PAGE_TRANSITION_KEYED && pass->keyed[index].used; index++) {
+		if (memcmp(&pass->keyed[index].style, style, sizeof(*style)) == 0)
+			return &pass->keyed[index];
+	}
+
+	/* A new one, with no key yet. */
+	keyed = &pass->keyed[pass->keyed_next];
+	pass->keyed_next = (pass->keyed_next + 1U) % PAGE_TRANSITION_KEYED;
+	memcpy(&keyed->style, style, sizeof(*style));
+	memset(keyed->property, 0, sizeof(keyed->property));
+	keyed->used = 1;
+	return keyed;
+}
+
+/* Gives the key and the kind of the value of a property (the plan's entry at index) in a style, from its kept keys (NULL: none); 0 when it has none. */
+static int
+page_transition_key(
+	struct page_transition_keyed *keyed,
+	const struct css_style *style,
+	size_t index,
+	int property,
+	double *key,
+	uint32_t *smooth)
+{
+	/* The kept one. */
+	if (keyed != NULL && index < PAGE_TRANSITION_ALL && keyed->property[index] == property + 1) {
+		*key = keyed->key[index];
+		*smooth = keyed->smooth[index];
+		return 1;
+	}
+
+	/* Worked out, and kept. */
+	if (!bind_computed_key(style, property, key))
+		return 0;
+	*smooth = bind_computed_smooth(style, property);
+	if (keyed != NULL && index < PAGE_TRANSITION_ALL) {
+		keyed->property[index] = property + 1;
+		keyed->key[index] = *key;
+		keyed->smooth[index] = *smooth;
+	}
+	return 1;
+}
+
+/*
  * Reports the properties of one element's transition (with the style its box was given, or the element's own when it has no box): a
  * property that was reported by the pass before and has another value now starts its events; the others are only remembered.  Gives the
  * status of the prelude's call, or ENOMEM when a record cannot be kept.
@@ -7647,6 +7730,8 @@ page_transition_report(
 {
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
+	struct page_transition_keyed *given_keys;
+	struct page_transition_keyed *cascaded_keys;
 	const struct css_style *cascaded;
 	struct css_style unmoved;
 	const struct css_style *style;
@@ -7663,6 +7748,7 @@ page_transition_report(
 	double compared_key;
 	double taken_key;
 	uint32_t smooth;
+	uint32_t style_smooth;
 	uint32_t how;
 	int ticked;
 	int animating;
@@ -7679,6 +7765,8 @@ page_transition_report(
 
 	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
+	cascaded_keys = NULL;
+	given_keys = page_transition_keyed_find(pass, given);
 
 	/*
 	 * So are the frames of an @keyframes animation, which cover the value they give: the value without them (the base) is the one
@@ -7696,10 +7784,12 @@ page_transition_report(
 	ticked = page_transition_ticked(element, pass->number);
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		if (entry->motion >= 0 && cascaded == NULL)
+		if (entry->motion >= 0 && cascaded == NULL) {
 			cascaded = css_motions_cascade_style(pass->scope->motions, element, given, &unmoved) ? &unmoved : given;
+			cascaded_keys = cascaded == given ? given_keys : page_transition_keyed_find(pass, cascaded);
+		}
 		style = entry->motion >= 0 ? cascaded : given;
-		if (!bind_computed_key(style, entry->property, &key))
+		if (!page_transition_key(entry->motion >= 0 ? cascaded_keys : given_keys, style, index, entry->property, &key, &style_smooth))
 			continue;
 		record = page_transition_record(element, entry->property, index, &added);
 		if (record == NULL) {
@@ -7778,7 +7868,7 @@ page_transition_report(
 			changed = record->animated == PAGE_KEY_SHOWN;
 			shown = 1;
 		}
-		smooth = bind_computed_smooth(compared, entry->property);
+		smooth = compared == style ? style_smooth : bind_computed_smooth(compared, entry->property);
 		changed = changed && !added && !ticked && record->pass + 1U == pass->number && record->key != compared_key &&
 		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && !bind_computed_smooth_between(entry->property, record->smooth, smooth))
@@ -8550,6 +8640,7 @@ page_child_motions_make(
 
 	/* Connects the frame's motions table to the page clock. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
+	css_motions_watch_timelines(state->motions, page_child_timelines_changed, state);
 	window->motions_state = state;
 
 	/* Succeeded: the window keeps it. */
@@ -8780,12 +8871,15 @@ page_animations_sync(
 		bases.page = scope->page;
 		bases.css = scope->css;
 		pass.bases = &bases;
+		pass.keyed = NULL;
+		pass.keyed_next = 0U;
 		if (found)
 			page_transition_bases_collect(&pass, scope->layout->root, 0);
 		if (bases.count != 0U)
 			(void)page_lend(scope->page, page_transition_bases_work, &bases);
 		walked = page_transitions_walk(&pass, scope->layout->root, 0);
 		page_transition_bases_clear(&bases);
+		free(pass.keyed);
 		if (walked == 0) {
 			bind_transition_end(scope->window);
 			if (pass.contents_found)
@@ -14158,6 +14252,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
+	page->timelines.serial = 0;
 	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
@@ -14771,6 +14866,7 @@ page_gather_styles(
 	if (page->motions == NULL) {
 		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+			css_motions_watch_timelines(page->motions, page_timelines_changed, page);
 
 			/* A view transition's tree is laid out at every frame by page_view_transition_tick. */
 			css_motions_transition_framed(page->motions);

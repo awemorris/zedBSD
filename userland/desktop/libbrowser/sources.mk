@@ -559,6 +559,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/text-directive.c \
 	$(LIBBROWSER_DIR)/page/find-fold-table.c \
 	$(LIBBROWSER_DIR)/page/find.c \
+	$(LIBBROWSER_DIR)/page/timeline.c \
 	$(LIBBROWSER_DIR)/page/history-edit.c \
 	$(LIBBROWSER_DIR)/page/drag.c \
 	$(LIBBROWSER_DIR)/page/selecting.c \

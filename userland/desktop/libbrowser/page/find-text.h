@@ -22,6 +22,9 @@
 /* Compares the characters as they were typed; only white space and what cannot be seen are taken alike. */
 #define FIND_TEXT_AS_TYPED	1U
 
+/* Keeps a run of white space with a no-break space in it at the ends of a block, as it is drawn. */
+#define FIND_TEXT_HARD_SPACES	2U
+
 /* The most places one search keeps. */
 #define FIND_TEXT_PLACES_MAX	20000U
 
@@ -56,6 +59,7 @@ struct find_folding {
 	uint32_t at;
 	int space;
 	int space_line;
+	int space_hard;
 	uint32_t space_from;
 	uint32_t space_to;
 };

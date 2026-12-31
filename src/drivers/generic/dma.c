@@ -326,6 +326,8 @@ drv_dma_buffer_physical(
 
 	/* Reads the physical address retained by the DMA allocation. */
 	allocation = (const struct dma_allocation *)buffer->private_data[0];
+
+	/* Succeeded: the buffer's first byte as the CPU addresses it. */
 	return (uint64_t)allocation->memory.paddr;
 }
 
