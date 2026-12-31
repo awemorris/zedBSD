@@ -14,6 +14,7 @@
 #include "drivers/kapi/cdev.h"
 #include "drivers/kapi/clock.h"
 #include <drivers/kapi/desktop-balancer.h>
+#include "drivers/kapi/cred.h"
 #include "drivers/kapi/file.h"
 #include "drivers/kapi/input-capability.h"
 #include "drivers/kapi/input-keymap.h"
@@ -54,6 +55,8 @@ struct input_reader {
 	struct input_queue_reader cursor;
 	struct input_reader *next;
 	int producer_opened;
+	/* Another open took the device for itself (EVIOCREVOKEOTHERS): read and written under device->lock, never cleared. */
+	int revoked;
 };
 
 struct input_device {
@@ -229,7 +232,8 @@ static void post_device_event(const struct input_device *device, uint32_t action
 static size_t ioctl_size(unsigned long request);
 static int copy_bits(const uint8_t *bits, size_t bit_size, size_t capacity, uintptr_t argument);
 static int copy_capability_bits(const struct input_device *device, unsigned type, size_t capacity, uintptr_t argument);
-static int copy_key_state(struct input_device *device, size_t capacity, uintptr_t argument);
+static int copy_key_state(struct input_device *device, struct input_reader *reader, size_t capacity, uintptr_t argument);
+static int revoke_others(struct input_device *device, struct input_reader *reader, uintptr_t argument);
 static int copy_abs_info(struct input_device *device, unsigned axis, uintptr_t argument);
 static void input_device_resync_begin(struct input_device *device, uint32_t key_flags);
 static void input_device_resync_snapshot(struct input_device *device, const struct kern_key_event *key_event);
@@ -1995,6 +1999,14 @@ input_read(
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
+		/* An open another one revoked reads nothing, also when it slept. */
+		if (reader->revoked) {
+			spin_unlock_irqrestore(&device->lock, irq);
+
+			/* Failed. */
+			return -ENODEV;
+		}
+
 		/* Handles the grabber availability. */
 		if (device->grabber == NULL || device->grabber == reader) {
 			/* Checks the remaining item count. */
@@ -2080,6 +2092,10 @@ input_poll(
 	/* Handles the device condition. */
 	if (!device->registered)
 		result |= POLLHUP;
+
+	/* A revoked open has nothing to read, only its end to report. */
+	if (reader->revoked)
+		result = POLLERR | POLLHUP;
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
@@ -2248,6 +2264,7 @@ copy_capability_bits(
 static int
 copy_key_state(
 	struct input_device *device,
+	struct input_reader *reader,
 	size_t capacity,
 	uintptr_t argument)
 {
@@ -2258,6 +2275,14 @@ copy_key_state(
 	unsigned long irq;
 
 	irq = spin_lock_irqsave(&device->lock);
+
+	/* The open may have been revoked since the request began. */
+	if (reader->revoked) {
+		spin_unlock_irqrestore(&device->lock, irq);
+
+		/* Failed. */
+		return ENODEV;
+	}
 
 	(void)drv_input_capability_key_state(&device->capability_state, &bits,
 					     &size);
@@ -2306,6 +2331,65 @@ copy_abs_info(
 	return function_result;
 }
 
+/*
+ * Makes this open the device's only one (EVIOCREVOKEOTHERS): every other
+ * open is revoked, a grab another one holds ends, and their sleeping reads
+ * and polls are woken.  The caller's own cursor stays where it is.
+ */
+static int
+revoke_others(
+	struct input_device *device,
+	struct input_reader *reader,
+	uintptr_t argument)
+{
+	struct input_reader *item;
+	unsigned long irq;
+	int value;
+	int error;
+	int superuser;
+
+	/* Only the superuser may end another process's use of a device. */
+	superuser = kern_caller_is_superuser();
+	if (!superuser)
+		return EPERM;
+
+	/* The argument points to 0. */
+	error = copyin(argument, &value, sizeof(value));
+	if (error != 0)
+		return error;
+	if (value != 0)
+		return EINVAL;
+
+	irq = spin_lock_irqsave(&device->lock);
+
+	/* An open revoked meanwhile takes nothing from the others. */
+	if (reader->revoked) {
+		spin_unlock_irqrestore(&device->lock, irq);
+
+		/* Failed. */
+		return ENODEV;
+	}
+
+	/* Every other open of the device ends. */
+	for (item = device->readers; item != NULL; item = item->next) {
+		if (item != reader)
+			item->revoked = 1;
+	}
+
+	/* A grab of one of them ends with it. */
+	if (device->grabber != reader)
+		device->grabber = NULL;
+
+	waitq_wake_all(&device->waitq);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	poll_notify_object(device);
+
+	/* Succeeded: this open alone reads the device. */
+	return 0;
+}
+
 /* Serves one control request against an input device. */
 static int
 input_ioctl(
@@ -2322,10 +2406,25 @@ input_ioctl(
 	unsigned long irq;
 	unsigned long property_request;
 	int value, error = 0;
+	int revoked;
 
 	/* Handles the device availability. */
 	if (device == NULL || reader == NULL)
 		return ENODEV;
+
+	/* A revoked open serves nothing more than its close. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	revoked = reader->revoked;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	if (revoked)
+		return ENODEV;
+
+	/* The request that revokes the others. */
+	if (request == EVIOCREVOKEOTHERS)
+		return revoke_others(device, reader, argument);
 
 	/* Handles the request condition. */
 	if (request == EVIOCGVERSION) {
@@ -2407,7 +2506,7 @@ input_ioctl(
 	if (group == KERN_EVDEV_IOC_GROUP && number == 0x18U &&
 	    request == EVIOCGKEY(size)) {
 		/* Obtains the copy key state result. */
-		function_result = copy_key_state(device, size, argument);
+		function_result = copy_key_state(device, reader, size, argument);
 
 		/* Returns the computed result. */
 		return function_result;
@@ -2446,7 +2545,10 @@ input_ioctl(
 	irq = spin_lock_irqsave(&device->lock);
 
 	/* Validates the current value. */
-	if (value != 0) {
+	if (reader->revoked) {
+		/* Revoked since the request began: neither a grab nor its release. */
+		error = ENODEV;
+	} else if (value != 0) {
 		/* Handles the grabber availability. */
 		if (device->grabber != NULL && device->grabber != reader)
 			error = EBUSY;

@@ -72,7 +72,7 @@ then reads the current key and axis state before trusting later records.
 
 Implemented: `EVIOCGVERSION`, `EVIOCGID`, `EVIOCGNAME`, `EVIOCGPHYS`,
 `EVIOCGUNIQ`, `EVIOCGPROP`, `EVIOCGBIT`, `EVIOCGKEY`, `EVIOCGABS`,
-`EVIOCGRAB`. `EVIOCGREP`, `EVIOCSREP` and `EVIOCGLED` are declared but have no
+`EVIOCGRAB`, `EVIOCREVOKEOTHERS`. `EVIOCGREP`, `EVIOCSREP` and `EVIOCGLED` are declared but have no
 handler. Any other request fails with `ENOTTY` and leaves the caller's memory
 unchanged.
 
@@ -90,6 +90,13 @@ unchanged.
   other readers see no records during the grab and resume at the current
   position when it ends. A grab does not disable the kernel console: keyboard
   text input continues.
+- `EVIOCREVOKEOTHERS` with 0 makes the caller's open the device's only one.
+  Every other open of the device, with its duplicates (`dup`, `fork`,
+  `SCM_RIGHTS`), is revoked: its reads fail with `ENODEV` (a sleeping read is
+  woken), its polls report `POLLERR` and `POLLHUP`, its other requests fail with
+  `ENODEV`, and only `close` is of use to it. A grab one of them held ends.
+  Opens made later are not affected. Only the superuser may (`EPERM`). The
+  kernel console is not an open of the device and keeps its input.
 
 A device registers the capabilities it will use, including `EV_SYN` /
 `SYN_REPORT`. Events a producer did not declare are rejected, so what
@@ -158,6 +165,7 @@ cursor operations. There is no `/dev/mouse`.
 | i386 event size | 20 bytes (64-bit `time_t`); Linux commonly uses 16 |
 | Timestamp clock | fixed monotonic |
 | Grab | excludes other event readers only; console input stays active |
+| Revoke | no `EVIOCREVOKE`; `EVIOCREVOKEOTHERS` revokes every other open of the device |
 | Event codes | the frozen subset in the header |
 | Injection | no `uinput`; root-only bridge and test-only injector as above |
 | Hot-unplug | node unpublished at once; number held until the last descriptor closes |

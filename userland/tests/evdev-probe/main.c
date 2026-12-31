@@ -11,6 +11,7 @@
  * and the Bluetooth devices of /dev/input/bridge).
  *
  *   evdev-probe [-b BUS] [-n NAME] [-p PLACE] [-N] [-t MS] [-r MS] [-l]
+ *               [-F FD] [-R] [-G] [-B]
  *
  * A node matches when its bus is BUS (usb, bluetooth, virtual or a
  * number), its name contains NAME and its physical place contains PLACE;
@@ -22,6 +23,14 @@
  * for -r MS (10000, "EVDEV quiet").  -l lists every matching node instead
  * and ends with "EVDEV count=N".  Lines are written as they come.  The
  * status is 0, or 1 when no node matched ("EVDEV none").
+ *
+ * -F FD reads the descriptor FD it was given instead of finding a node.
+ * -R first makes the open the device's only one (EVIOCREVOKEOTHERS,
+ * "EVDEV revoke errno=N", 0 for done); -G first grabs the device ("EVDEV
+ * grab errno=N").  -B reads with a read that waits instead of a poll.  A
+ * read answered ENODEV is followed, before "EVDEV gone", by
+ * "EVDEV after poll=0xR key=N grab=N": what poll reports then and the
+ * errno of EVIOCGKEY and EVIOCGRAB.
  */
 
 #include <dirent.h>
@@ -63,6 +72,10 @@ struct probe_options {
 	long wait_ms;
 	long quiet_ms;
 	int list;
+	int given;
+	int revoke;
+	int grab;
+	int blocking;
 };
 
 /* The node numbers present when the probe started, for -N. */
@@ -74,7 +87,9 @@ static int probe_find(const struct probe_options *options, char *path, size_t si
 static int probe_matches(const struct probe_options *options, int descriptor);
 static void probe_describe(const char *path, int descriptor);
 static int probe_list(const struct probe_options *options);
-static int probe_read(int descriptor, long quiet_ms);
+static int probe_read(int descriptor, const struct probe_options *options);
+static void probe_prepare(int descriptor, const struct probe_options *options);
+static void probe_after(int descriptor);
 static void probe_note_present(void);
 static int probe_node_number(const char *name);
 static long probe_milliseconds(void);
@@ -99,7 +114,7 @@ main(
 	/* The command line. */
 	status = probe_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: evdev-probe [-b BUS] [-n NAME] [-p PLACE] [-N] [-t MS] [-r MS] [-l]\n");
+		fprintf(stderr, "usage: evdev-probe [-b BUS] [-n NAME] [-p PLACE] [-N] [-t MS] [-r MS] [-l] [-F FD] [-R] [-G] [-B]\n");
 		return 2;
 	}
 
@@ -112,16 +127,22 @@ main(
 		return status;
 	}
 
-	/* The node, within the wait. */
-	found = probe_find(&options, path, sizeof(path), &descriptor);
-	if (!found) {
-		printf("EVDEV none\n");
-		return 1;
+	/* The descriptor given, or the node within the wait. */
+	if (options.given >= 0) {
+		descriptor = options.given;
+		snprintf(path, sizeof(path), "fd%d", descriptor);
+	} else {
+		found = probe_find(&options, path, sizeof(path), &descriptor);
+		if (!found) {
+			printf("EVDEV none\n");
+			return 1;
+		}
 	}
 
-	/* What it is, then its events. */
+	/* What it is, what is asked of it first, then its events. */
 	probe_describe(path, descriptor);
-	status = probe_read(descriptor, options.quiet_ms);
+	probe_prepare(descriptor, &options);
+	status = probe_read(descriptor, &options);
 	(void)close(descriptor);
 	return status;
 }
@@ -140,10 +161,11 @@ probe_parse(
 	options->bus = -1;
 	options->wait_ms = 5000;
 	options->quiet_ms = 10000;
+	options->given = -1;
 
 	/* Each option. */
 	for (;;) {
-		option = getopt(argc, argv, "b:n:p:Nt:r:l");
+		option = getopt(argc, argv, "b:n:p:Nt:r:lF:RGB");
 		if (option == -1)
 			break;
 
@@ -171,6 +193,20 @@ probe_parse(
 			break;
 		case 'l':
 			options->list = 1;
+			break;
+		case 'F':
+			options->given = (int)strtol(optarg, NULL, 10);
+			if (options->given < 0)
+				return 1;
+			break;
+		case 'R':
+			options->revoke = 1;
+			break;
+		case 'G':
+			options->grab = 1;
+			break;
+		case 'B':
+			options->blocking = 1;
 			break;
 		default:
 			return 1;
@@ -418,14 +454,85 @@ probe_list(
 	return 0;
 }
 
+/* Does what the options ask of the device before its events are read. */
+static void
+probe_prepare(
+	int descriptor,
+	const struct probe_options *options)
+{
+	int value;
+	int result;
+	int flags;
+	int error;
+
+	/* This open becomes the device's only one. */
+	if (options->revoke) {
+		value = 0;
+		result = ioctl(descriptor, EVIOCREVOKEOTHERS, &value);
+		error = 0;
+		if (result != 0)
+			error = errno;
+		printf("EVDEV revoke errno=%d\n", error);
+	}
+
+	/* This open takes the device for itself. */
+	if (options->grab) {
+		value = 1;
+		result = ioctl(descriptor, EVIOCGRAB, &value);
+		error = 0;
+		if (result != 0)
+			error = errno;
+		printf("EVDEV grab errno=%d\n", error);
+	}
+
+	/* A read that waits, without a poll before it. */
+	if (options->blocking) {
+		flags = fcntl(descriptor, F_GETFL);
+		if (flags >= 0)
+			(void)fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK);
+	}
+}
+
+/* Says what a revoked open reports: poll's events, and the errno of two requests. */
+static void
+probe_after(
+	int descriptor)
+{
+	uint8_t keys[96];
+	struct pollfd entry;
+	int key_error;
+	int grab_error;
+	int value;
+	int result;
+
+	/* What poll reports, without waiting. */
+	entry.fd = descriptor;
+	entry.events = POLLIN;
+	entry.revents = 0;
+	(void)poll(&entry, 1, 0);
+
+	/* The keys held, and a grab. */
+	key_error = 0;
+	result = ioctl(descriptor, EVIOCGKEY(sizeof(keys)), keys);
+	if (result < 0)
+		key_error = errno;
+	grab_error = 0;
+	value = 1;
+	result = ioctl(descriptor, EVIOCGRAB, &value);
+	if (result != 0)
+		grab_error = errno;
+	printf("EVDEV after poll=0x%x key=%d grab=%d\n", (unsigned)entry.revents, key_error, grab_error);
+}
+
 /*
- * Prints the node's events until it goes or is quiet for quiet_ms.  The
- * status is 0 either way, 1 for a read that failed otherwise.
+ * Prints the node's events until it goes or is quiet for quiet_ms (a read
+ * that waits, -B, has no quiet).  The status is 0 either way, 1 for a read
+ * that failed otherwise.
  */
 static int
 probe_read(
 	int descriptor,
-	long quiet_ms)
+	const struct probe_options *options)
 {
 	struct input_event events[PROBE_EVENTS_READ];
 	struct pollfd entry;
@@ -436,13 +543,16 @@ probe_read(
 
 	/* Events until the device goes or nothing comes. */
 	for (;;) {
-		entry.fd = descriptor;
-		entry.events = POLLIN;
-		entry.revents = 0;
-		ready = poll(&entry, 1, (int)quiet_ms);
-		if (ready == 0) {
-			printf("EVDEV quiet\n");
-			return 0;
+		/* The poll, unless the read is to do the waiting. */
+		if (!options->blocking) {
+			entry.fd = descriptor;
+			entry.events = POLLIN;
+			entry.revents = 0;
+			ready = poll(&entry, 1, (int)options->quiet_ms);
+			if (ready == 0) {
+				printf("EVDEV quiet\n");
+				return 0;
+			}
 		}
 
 		/* The events waiting. */
@@ -450,6 +560,7 @@ probe_read(
 		if (length < 0 && errno == EAGAIN)
 			continue;
 		if (length < 0 && errno == ENODEV) {
+			probe_after(descriptor);
 			printf("EVDEV gone\n");
 			return 0;
 		}
