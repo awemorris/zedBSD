@@ -158,6 +158,10 @@ struct webgpu_compute_pipeline;
 struct webgpu_texture;
 struct webgpu_view;
 struct webgpu_sampler;
+struct webgpu_step;
+struct webgpu_texture_place;
+struct webgpu_texture_write;
+struct webgpu_extent;
 
 /* What one change of use of a resource makes wait, and for what (run-barrier.c). */
 struct webgpu_run_masks {
@@ -209,6 +213,7 @@ struct webgpu_run {
 	uint8_t sliced_views;		/* VK_KHR_maintenance1: a 3d image may be drawn into slice by slice */
 	uint8_t extended_formats;	/* shaderStorageImageExtendedFormats */
 	uint8_t anisotropy;		/* samplerAnisotropy */
+	uint64_t zero_clears;		/* the commands that zeroed parts of textures */
 
 	/* The formats (run-format.c). */
 	VkFormat formats[WEBGPU_FORMAT_COUNT];
@@ -338,6 +343,27 @@ void webgpu_run_handle_release(struct webgpu_run *run, struct webgpu_object *obj
 void webgpu_run_textures_close(struct webgpu_run *run);
 VkImageLayout run_texture_read_layout(const struct webgpu_texture *texture);
 VkImageLayout run_texture_layout(const struct webgpu_texture *texture, uint16_t uses);
+VkImageLayout webgpu_run_part_layout(const struct webgpu_texture *texture, uint32_t level, uint32_t layer, uint32_t aspects);
+
+/*
+ * The copies that name a texture: the steps of the three copies (run-copy.c),
+ * writeTexture (run-write.c), and what the two share: the blocks of a texture
+ * in one aspect, the parts a region writes all of, and the Vulkan region of
+ * one image (one layer of a 2d texture, one slice of a 3d one).
+ */
+struct webgpu_run_block {
+	uint32_t width, height;		/* in texels */
+	uint32_t bytes;
+};
+
+int webgpu_run_copy_buffer_texture(struct webgpu_run *run, const struct webgpu_step *step);
+int webgpu_run_copy_texture_buffer(struct webgpu_run *run, const struct webgpu_step *step);
+int webgpu_run_copy_textures(struct webgpu_run *run, const struct webgpu_step *step);
+void webgpu_run_copy_block(const struct webgpu_texture *texture, uint32_t aspects, struct webgpu_run_block *block);
+int webgpu_run_use_place(struct webgpu_run *run, const struct webgpu_texture_place *place, const struct webgpu_extent *size, uint16_t use);
+const struct webgpu_run_whole *webgpu_run_whole_of(const struct webgpu_texture_place *place, const struct webgpu_extent *size, struct webgpu_run_whole *whole);
+void webgpu_run_copy_region(const struct webgpu_texture_place *place, const struct webgpu_extent *size, uint32_t image, VkImageSubresourceLayers *subresource, VkOffset3D *offset, VkExtent3D *extent);
+int webgpu_run_write_texture(void *native, const struct webgpu_texture_write *write, const void *bytes);
 
 /* The samplers (run-sampler.c). */
 int webgpu_run_sampler_make(struct webgpu_run *run, struct webgpu_sampler *sampler, const char **why);
@@ -357,14 +383,27 @@ void webgpu_run_set_freed(struct webgpu_run *run, VkDescriptorSet set);
 void webgpu_run_sets_close(struct webgpu_run *run);
 
 /*
+ * The parts of one texture a command writes all of, so that they need no
+ * zeros first; webgpu_run_written marks them once the command is recorded.
+ */
+struct webgpu_run_whole {
+	struct webgpu_object *resource;
+	struct webgpu_range range;
+};
+
+/*
  * The uses of a command (run-barrier.c).  webgpu_run_scope_begin empties
- * run->scope and webgpu_run_use adds a buffer to it; webgpu_run_enter records
- * the zeros of the buffers never written and then the barriers: 0, ENOMEM or
- * EIO.  webgpu_run_reads gives every read a resource can be put to.
+ * run->scope, webgpu_run_use adds a buffer to it and webgpu_run_use_texture
+ * some layers of a level of a texture in the WEBGPU_ASPECT bits given;
+ * webgpu_run_enter records the zeros of what was never written, but the parts
+ * in whole (NULL for none), and then the barriers: 0, ENOMEM or EIO.
+ * webgpu_run_reads gives every read a resource can be put to.
  */
 int webgpu_run_scope_begin(struct webgpu_run *run);
 int webgpu_run_use(struct webgpu_run *run, struct webgpu_buffer *buffer, uint16_t use);
-int webgpu_run_enter(struct webgpu_run *run, struct webgpu_scope *scope);
+int webgpu_run_use_texture(struct webgpu_run *run, struct webgpu_texture *texture, uint32_t level, uint32_t base_layer, uint32_t layers, uint32_t aspects, uint16_t use);
+int webgpu_run_enter(struct webgpu_run *run, struct webgpu_scope *scope, const struct webgpu_run_whole *whole);
+void webgpu_run_written(const struct webgpu_run_whole *whole);
 void webgpu_run_reads(const struct webgpu_object *resource, VkPipelineStageFlags *stages, VkAccessFlags *access);
 void webgpu_run_barrier_masks(const struct webgpu_object *resource, uint16_t before, uint16_t after, struct webgpu_run_masks *masks);
 

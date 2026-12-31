@@ -102,6 +102,7 @@ uint16_t webgpu_scope_use(const struct webgpu_scope *scope, uint32_t index, uint
 /* A resource's own record of how it was last used (usage.c). */
 void webgpu_track_init(struct webgpu_track *track, const struct webgpu_shape *shape);
 void webgpu_track_release(struct webgpu_track *track);
+uint16_t webgpu_track_use(const struct webgpu_track *track, uint32_t level, uint32_t layer, uint32_t aspect);
 
 /* Finds a resource's track; the caller knows where it is in the resource. */
 typedef struct webgpu_track *(*webgpu_track_of)(void *resource);

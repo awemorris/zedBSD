@@ -84,10 +84,10 @@ static const struct run_buffer_read run_buffer_reads[] = {
 	{WEBGPU_BUFFER_STORAGE, WEBGPU_USE_STORAGE_READ}
 };
 
-static int run_zero(struct webgpu_run *run, const struct webgpu_scope *scope);
-static int run_zero_texture(struct webgpu_run *run, const struct webgpu_scope *scope, uint32_t index);
-static int run_part_unwritten(const struct webgpu_scope *scope, uint32_t index, const struct webgpu_texture *texture, uint32_t level, uint32_t layer);
-static uint32_t run_layers_unwritten(const struct webgpu_scope *scope, uint32_t index, const struct webgpu_texture *texture, uint32_t level, uint32_t from, uint32_t *first);
+static int run_zero(struct webgpu_run *run, const struct webgpu_scope *scope, const struct webgpu_run_whole *whole);
+static int run_zero_texture(struct webgpu_run *run, const struct webgpu_scope *scope, uint32_t index, const struct webgpu_run_whole *whole);
+static int run_part_unwritten(const struct webgpu_scope *scope, uint32_t index, const struct webgpu_texture *texture, uint32_t level, uint32_t layer, const struct webgpu_run_whole *whole);
+static uint32_t run_layers_unwritten(const struct webgpu_scope *scope, uint32_t index, const struct webgpu_texture *texture, uint32_t level, uint32_t from, const struct webgpu_run_whole *whole, uint32_t *first);
 static int run_clear(struct webgpu_run *run, uint32_t index);
 static int run_clear_layers(struct webgpu_run *run, const struct webgpu_texture *texture, uint32_t level, uint32_t first, uint32_t count);
 static int run_clear_blocks(struct webgpu_run *run, const struct webgpu_texture *texture, uint32_t level, uint32_t first, uint32_t count);
@@ -154,20 +154,90 @@ webgpu_run_use(
 }
 
 /*
+ * Adds one use of some layers of a level of a texture, in the WEBGPU_ASPECT
+ * bits given, to run->scope.  0 or ENOMEM.
+ */
+int
+webgpu_run_use_texture(
+	struct webgpu_run *run,
+	struct webgpu_texture *texture,
+	uint32_t level,
+	uint32_t base_layer,
+	uint32_t layers,
+	uint32_t aspects,
+	uint16_t use)
+{
+	struct webgpu_range range;
+	struct webgpu_conflict conflict;
+	int error;
+
+	/* The box of parts: with two aspects the track keeps depth first, stencil second. */
+	memset(&range, 0, sizeof(range));
+	range.base_level = level;
+	range.levels = 1U;
+	range.base_layer = base_layer;
+	range.layers = layers;
+	range.aspects = 1U;
+	if (texture->track.shape.aspects == 2U) {
+		range.aspects = 0U;
+		if ((aspects & WEBGPU_ASPECT_DEPTH) != 0U)
+			range.aspects |= 1U;
+		if ((aspects & WEBGPU_ASPECT_STENCIL) != 0U)
+			range.aspects |= 2U;
+	}
+
+	/* The device layer refused what could not be together. */
+	error = webgpu_scope_add(run->scope, texture, &texture->track.shape, &range, use, &conflict);
+	assert(error == 0 || error == ENOMEM);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the scope has the use. */
+	return 0;
+}
+
+/* Marks the parts a recorded command wrote all of as written. */
+void
+webgpu_run_written(
+	const struct webgpu_run_whole *whole)
+{
+	struct webgpu_texture *texture;
+	uint32_t level;
+	uint32_t layer;
+	uint32_t bit;
+
+	/* Nothing was written whole. */
+	if (whole == NULL)
+		return;
+
+	/* One bit a level and layer. */
+	texture = (struct webgpu_texture *)whole->resource;
+	for (level = whole->range.base_level; level < whole->range.base_level + whole->range.levels; level++) {
+		for (layer = whole->range.base_layer; layer < whole->range.base_layer + whole->range.layers; layer++) {
+			bit = level * texture->track.shape.layers + layer;
+			texture->cleared[bit / 8U] |= (uint8_t)(1U << (bit % 8U));
+		}
+	}
+}
+
+/*
  * Records what a command's scope needs before it: zeros in each buffer never
  * written (but the one the command writes whole, run->overwritten) and in each
- * texture part never written, then the barriers from each resource's last use, which the tracks move on from.
+ * texture part never written (but the parts in whole, which the command
+ * writes all of; NULL for none), then the barriers from each resource's last
+ * use, which the tracks move on from.
  * Returns 0, ENOMEM with the tracks as they were for the scope, or EIO.
  */
 int
 webgpu_run_enter(
 	struct webgpu_run *run,
-	struct webgpu_scope *scope)
+	struct webgpu_scope *scope,
+	const struct webgpu_run_whole *whole)
 {
 	int error;
 
 	/* The contents of a buffer are zero before its first use. */
-	error = run_zero(run, scope);
+	error = run_zero(run, scope, whole);
 	if (error != 0)
 		return error;
 
@@ -255,7 +325,8 @@ webgpu_run_barrier_masks(
 static int
 run_zero(
 	struct webgpu_run *run,
-	const struct webgpu_scope *scope)
+	const struct webgpu_scope *scope,
+	const struct webgpu_run_whole *whole)
 {
 	VkCommandBuffer command;
 	struct webgpu_object *resource;
@@ -270,7 +341,7 @@ run_zero(
 	for (index = 0; index < count; index++) {
 		resource = webgpu_scope_resource(scope, index);
 		if (resource->kind == WEBGPU_KIND_TEXTURE) {
-			error = run_zero_texture(run, scope, index);
+			error = run_zero_texture(run, scope, index, whole);
 			if (error != 0)
 				return error;
 			continue;
@@ -324,7 +395,8 @@ static int
 run_zero_texture(
 	struct webgpu_run *run,
 	const struct webgpu_scope *scope,
-	uint32_t index)
+	uint32_t index,
+	const struct webgpu_run_whole *whole)
 {
 	struct webgpu_texture *texture;
 	struct webgpu_range range;
@@ -340,7 +412,7 @@ run_zero_texture(
 	for (level = 0U; level < texture->track.shape.levels; level++) {
 		layer = 0U;
 		for (;;) {
-			count = run_layers_unwritten(scope, index, texture, level, layer, &first);
+			count = run_layers_unwritten(scope, index, texture, level, layer, whole, &first);
 			if (count == 0U)
 				break;
 
@@ -368,8 +440,10 @@ run_part_unwritten(
 	uint32_t index,
 	const struct webgpu_texture *texture,
 	uint32_t level,
-	uint32_t layer)
+	uint32_t layer,
+	const struct webgpu_run_whole *whole)
 {
+	const struct webgpu_range *range;
 	uint32_t bit;
 	uint32_t aspect;
 	uint16_t use;
@@ -378,6 +452,14 @@ run_part_unwritten(
 	bit = level * texture->track.shape.layers + layer;
 	if ((texture->cleared[bit / 8U] & (1U << (bit % 8U))) != 0U)
 		return 0;
+
+	/* A part the command writes all of needs none. */
+	if (whole != NULL && whole->resource == &texture->object) {
+		range = &whole->range;
+		if (level >= range->base_level && level - range->base_level < range->levels &&
+		    layer >= range->base_layer && layer - range->base_layer < range->layers)
+			return 0;
+	}
 
 	/* Used in any aspect. */
 	for (aspect = 0U; aspect < texture->track.shape.aspects; aspect++) {
@@ -398,6 +480,7 @@ run_layers_unwritten(
 	const struct webgpu_texture *texture,
 	uint32_t level,
 	uint32_t from,
+	const struct webgpu_run_whole *whole,
 	uint32_t *first)
 {
 	uint32_t layer;
@@ -405,7 +488,7 @@ run_layers_unwritten(
 
 	/* The first that needs them. */
 	for (layer = from; layer < texture->track.shape.layers; layer++) {
-		unwritten = run_part_unwritten(scope, index, texture, level, layer);
+		unwritten = run_part_unwritten(scope, index, texture, level, layer, whole);
 		if (unwritten != 0)
 			break;
 	}
@@ -413,7 +496,7 @@ run_layers_unwritten(
 
 	/* As far as they need them. */
 	for (; layer < texture->track.shape.layers; layer++) {
-		unwritten = run_part_unwritten(scope, index, texture, level, layer);
+		unwritten = run_part_unwritten(scope, index, texture, level, layer, whole);
 		if (unwritten == 0)
 			break;
 	}
@@ -441,7 +524,7 @@ run_clear(
 	for (level = 0U; level < texture->track.shape.levels; level++) {
 		layer = 0U;
 		for (;;) {
-			count = run_layers_unwritten(run->zero_scope, index, texture, level, layer, &first);
+			count = run_layers_unwritten(run->zero_scope, index, texture, level, layer, NULL, &first);
 			if (count == 0U)
 				break;
 
@@ -487,6 +570,7 @@ run_clear_layers(
 	error = webgpu_run_record(run, &command);
 	if (error != 0)
 		return error;
+	run->zero_clears++;
 	native = texture->object.native;
 	memset(&range, 0, sizeof(range));
 	range.aspectMask = native->aspects;
@@ -546,6 +630,7 @@ run_clear_blocks(
 		return error;
 
 	/* Each layer in turn. */
+	run->zero_clears++;
 	native = texture->object.native;
 	memset(&region, 0, sizeof(region));
 	region.bufferOffset = place.offset;

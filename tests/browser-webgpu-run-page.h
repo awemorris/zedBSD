@@ -8,7 +8,8 @@
 /*
  * A page of the checks of the Vulkan code of WebGPU: one run with its client
  * and device, the buffers and handles let go at its end, and the commands a
- * check records.  The compute cases hold them.
+ * check records.  The compute cases hold them, and the texture cases those of
+ * textures.
  */
 
 #ifndef BROWSER_WEBGPU_RUN_PAGE_H
@@ -19,6 +20,7 @@
 #include "webgpu/buffer.h"
 #include "webgpu/command.h"
 #include "webgpu/object.h"
+#include "webgpu/texture-object.h"
 
 #include <stdint.h>
 
@@ -36,6 +38,12 @@ struct webgpu_client_buffer *make_buffer(uint64_t size, uint32_t usage);
 void write_buffer(struct webgpu_client_buffer *buffer, uint64_t offset, const void *bytes, uint64_t size);
 struct webgpu_compute_pipeline *make_pipeline(const char *source, struct webgpu_pipeline_layout *layout, const char *names, const struct webgpu_constant *constants, uint32_t count);
 struct webgpu_group_layout *pipeline_group(struct webgpu_compute_pipeline *pipeline, uint32_t index);
+
+/* Textures, views and groups of a page (browser-webgpu-run-texture-cases.c). */
+struct webgpu_texture *make_texture(enum webgpu_dimension dimension, enum webgpu_format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t levels, uint32_t samples, uint32_t usage, enum webgpu_format viewed);
+struct webgpu_view *make_view(struct webgpu_texture *texture, enum webgpu_format format, enum webgpu_view_dimension dimension, enum webgpu_aspect aspect, uint32_t usage, uint32_t base_level, uint32_t levels);
+struct webgpu_group *resource_group(struct webgpu_compute_pipeline *pipeline, uint32_t index, struct webgpu_object **resources, uint32_t count);
+void destroy_texture(struct webgpu_texture *texture);
 
 /* What a page records, and what comes back. */
 struct webgpu_encoder *make_encoder(void);
