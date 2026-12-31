@@ -216,4 +216,15 @@ int vm_raw_call(struct vm_realm *realm, vm_value function, uint64_t shape, struc
 /* Runs the instructions from run->pc on while the frame is WebAssembly's (interpreter.c's loop calls it). */
 int vm_raw_run(struct interpreter *run);
 
+/*
+ * Runs the one instruction at run->pc as vm_raw_run would: 0 with the run at
+ * the next one (in another frame after a call or a return), or what
+ * vm_raw_run would have returned.  The machine code calls it for every
+ * instruction, and every case of one, that it does not write itself.
+ */
+int vm_raw_one(struct interpreter *run);
+
+/* The length in words of the instruction at an offset: 0, or EINVAL for one that is unknown or not whole. */
+int vm_raw_length(const struct vm_code *code, uint32_t offset, uint32_t *length);
+
 #endif
