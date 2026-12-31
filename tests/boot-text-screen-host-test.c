@@ -571,6 +571,7 @@ fake_allocate_pool(
 	return EFI_SUCCESS;
 }
 
+/* The fake pool's release. */
 static EFI_STATUS EFIAPI
 fake_free_pool(
 	void *pool)
