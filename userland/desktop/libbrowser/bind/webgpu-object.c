@@ -15,7 +15,8 @@
  * no record and no handle, and its end touches no list.
  *
  * A device is an EventTarget, so its body is the payload of its listeners
- * instead of tied to its object; gpu_body_of looks at both.
+ * instead of tied to its object; gpu_body_of looks at both.  A device's
+ * body keeps its own object in its device slot, for the objects made of it.
  */
 
 #include "bind/webgpu-internal.h"
@@ -37,14 +38,26 @@ _Static_assert(offsetof(struct gpu_body, native_object) == offsetof(struct vm_na
 static const char *const gpu_kind_names[GPU_OBJECT_KINDS] = {
 	"GPU",
 	"WGSLLanguageFeatures",
-	"GPUAdapter"
+	"GPUAdapter",
+	"GPUAdapterInfo",
+	"GPUSupportedFeatures",
+	"GPUSupportedLimits",
+	"GPUDevice",
+	"GPUQueue",
+	"GPUDeviceLostInfo"
 };
 
 /* What ends the C values of each kind, by enum gpu_object_kind; NULL for a kind that keeps none. */
 static void (*const gpu_kind_ends[GPU_OBJECT_KINDS])(void *own) = {
-	NULL,
-	NULL,
-	free
+	NULL,		/* GPU */
+	NULL,		/* WGSLLanguageFeatures */
+	free,		/* struct gpu_adapter */
+	NULL,		/* GPUAdapterInfo */
+	free,		/* the mask of GPUSupportedFeatures */
+	free,		/* struct webgpu_limits */
+	free,		/* struct gpu_device */
+	NULL,		/* GPUQueue */
+	free		/* struct gpu_lost */
 };
 
 static void gpu_body_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -87,6 +100,7 @@ gpu_body_make(
 {
 	struct bind_window *window;
 	struct gpu_body *body;
+	struct bind_listeners *listeners;
 	struct vm_object *carrier;
 	vm_value prototype;
 	vm_value object;
@@ -109,6 +123,13 @@ gpu_body_make(
 	if (object == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 
+	/* A device is an EventTarget first, whose listeners are to keep its body. */
+	if (kind == GPU_OBJECT_DEVICE) {
+		status = bind_event_target_init(realm, vm_object_of(object));
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
 	/* The body; nothing collects between its making and the object holding it. */
 #if VM_HEAP_NEW
 	body = (struct gpu_body *)(void *)vm_native_new(realm->heap, &gpu_body_class, sizeof(*body));
@@ -118,10 +139,12 @@ gpu_body_make(
 	if (body == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	window = bind_window_of(realm);
+	if (window->detached || (record == NULL && kind != GPU_OBJECT_GPU))
+		window = NULL;
 	body->kind = kind;
 	body->record = NULL;
 	body->record_number = 0U;
-	body->window = window->detached ? NULL : window;
+	body->window = window;
 	body->next = NULL;
 	body->previous = NULL;
 	body->handle = handle;
@@ -131,15 +154,26 @@ gpu_body_make(
 	body->label = VM_VALUE_UNDEFINED;
 	body->own = NULL;
 	carrier = vm_object_of(object);
-	carrier->kind = VM_KIND_PLATFORM;
-#if VM_HEAP_NEW
-	vm_native_tie(realm->heap, (struct vm_native *)(void *)body, &carrier->cell);
-#else
-	body->native_object = object;
-	vm_heap_barrier(realm->heap, &body->cell, carrier);
-	carrier->internal = vm_value_cell(body);
-	vm_heap_barrier(realm->heap, &carrier->cell, body);
+	if (kind == GPU_OBJECT_DEVICE) {
+		listeners = (struct bind_listeners *)vm_value_as_cell(carrier->internal);
+		listeners->payload = &body->cell;
+		vm_heap_barrier(realm->heap, &listeners->cell, body);
+		vm_write(realm->heap, &body->cell, &body->device, object);
+#if !VM_HEAP_NEW
+		body->native_object = object;
+		vm_heap_barrier(realm->heap, &body->cell, carrier);
 #endif
+	} else {
+		carrier->kind = VM_KIND_PLATFORM;
+#if VM_HEAP_NEW
+		vm_native_tie(realm->heap, (struct vm_native *)(void *)body, &carrier->cell);
+#else
+		body->native_object = object;
+		vm_heap_barrier(realm->heap, &body->cell, carrier);
+		carrier->internal = vm_value_cell(body);
+		vm_heap_barrier(realm->heap, &carrier->cell, body);
+#endif
+	}
 
 	/* Onto the record's list, once the object holds the body. */
 	if (record != NULL)
@@ -203,6 +237,119 @@ gpu_body_of(
 
 	/* Succeeded: the body. */
 	return body;
+}
+
+/*
+ * Gives the device's body of an object of the kind of a device or of one made
+ * of it; NULL when the device is a husk.
+ */
+struct gpu_body *
+gpu_device_of(
+	const struct gpu_body *body)
+{
+	struct gpu_body *device;
+
+	/* The device itself, or the one in the slot. */
+	device = gpu_body_of(body->device, GPU_OBJECT_DEVICE);
+	if (device == NULL)
+		return NULL;
+
+	/* A husk has neither a record nor a handle. */
+	if (device->record == NULL || device->handle == NULL)
+		return NULL;
+
+	/* Succeeded: the live device. */
+	return device;
+}
+
+/*
+ * Gives the body of the device of a token in a record, or NULL when its object
+ * went.
+ */
+struct gpu_body *
+gpu_device_find(
+	struct gpu_record *record,
+	uint64_t token)
+{
+	struct gpu_body *body;
+	const struct gpu_device *own;
+	int error;
+
+	/* The record's devices, under the lock. */
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0)
+		return NULL;
+	for (body = record->bodies; body != NULL; body = body->next) {
+		if (body->kind != GPU_OBJECT_DEVICE)
+			continue;
+		own = body->own;
+		if (own != NULL && own->token == token)
+			break;
+	}
+	wb_static_mutex_unlock(&webgpu_lock);
+
+	/* Succeeded: the body, or NULL. */
+	return body;
+}
+
+/*
+ * Makes the object of a new handle of a device, of the device's record and
+ * window; a device without a record makes a husk.  The handle is taken, also
+ * when this fails.  0, ENOMEM or VM_THROWN.
+ */
+int
+gpu_child_make(
+	struct vm_realm *realm,
+	vm_value device,
+	enum gpu_object_kind kind,
+	struct webgpu_object *handle,
+	vm_value label,
+	struct gpu_body **made,
+	vm_value *result)
+{
+	struct gpu_body *parent;
+	struct gpu_body *body;
+	struct gpu_record *record;
+	struct vm_realm *home;
+	vm_value kept;
+	vm_value text;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	kept = device;
+	text = label;
+	vm_pin_argument(realm->heap, &kept);
+	vm_pin_argument(realm->heap, &text);
+
+	/* The device's record and realm; a husk device takes the handle back at once. */
+	parent = gpu_body_of(kept, GPU_OBJECT_DEVICE);
+	record = NULL;
+	home = realm;
+	if (parent != NULL) {
+		record = parent->record;
+		if (parent->window != NULL)
+			home = parent->window->realm;
+	}
+	if (record == NULL && handle != NULL) {
+		webgpu_object_release(handle);
+		handle = NULL;
+	}
+
+	/* The object, which keeps its device and label. */
+	status = gpu_body_make(home, kind, record, handle, &body, result);
+	if (status != 0) {
+		if (handle != NULL)
+			webgpu_client_release_object(record->client, handle);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	vm_write(realm->heap, &body->cell, &body->device, kept);
+	vm_write(realm->heap, &body->cell, &body->label, text);
+	*made = body;
+
+	/* Succeeded: the child object. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
