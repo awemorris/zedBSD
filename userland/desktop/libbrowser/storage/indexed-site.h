@@ -1,0 +1,136 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The sites of the IndexedDB engine: which databases each storage key has,
+ * and their making, deleting and setting aside.  One store holds every site
+ * of an instance, with the layer over the storage queue and the leaf cache.
+ *
+ * The catalogue C of a storage key lists its databases.  A database is made
+ * by writing its M first and then C; it is deleted by removing its M first,
+ * then writing C, then removing the rest.  Every change of C and every remove
+ * of an M is waited for.  A creation or a deletion that could not remove an M
+ * leaves it to be removed again, and nothing of the site is opened, made or
+ * deleted before it is.  A database that is set aside leaves the list but
+ * keeps every record; until C says so, nothing of the site is opened.
+ *
+ * A database deleted while a checkpoint or a change of version of it still
+ * runs is marked removed (struct wb_idb_database): no M of it is written
+ * after its remove was queued, and the queue carries out what it is given in
+ * order, so an M that was already on its way lands before the remove.
+ *
+ * A store opened without a queue keeps everything in memory only, with no C.
+ *
+ * Every function is called from the one thread of the engine; there is no
+ * lock here.
+ */
+
+#ifndef KEILAND_BROWSER_STORAGE_INDEXED_SITE_H
+#define KEILAND_BROWSER_STORAGE_INDEXED_SITE_H
+
+#include "base/base.h"
+#include "storage/indexed-catalogue.h"
+#include "storage/indexed-database.h"
+#include "storage/indexed-io.h"
+#include "storage/queue.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The collision numbers a catalogue may take: storage keys with the same hash. */
+#define WB_IDB_SITE_CATALOGUES		16U
+
+/* How long after a failed write of C, or a failed remove of an M, the next one is tried, in ms. */
+#define WB_IDB_SITE_AGAIN_MS		2000U
+
+struct wb_idb_store;
+struct wb_idb_site;
+
+/*
+ * Makes the sites of an instance over a queue, which must outlive them; with
+ * queue NULL they live in memory only and calls is not used.  Returns
+ * WB_IDB_OK, WB_IDB_NO_MEMORY or WB_IDB_FAILED (a missing argument).
+ */
+int wb_idb_store_open(struct wb_storage_queue *queue, const struct wb_idb_io_calls *calls, struct wb_idb_store **store);
+
+/*
+ * Goes on with everything that waits: the writes that finished, the
+ * checkpoints and changes of version of the databases, the M to remove again
+ * and the catalogues to write again; a database no connection uses and that
+ * holds nothing back leaves memory.
+ */
+void wb_idb_store_run(struct wb_idb_store *store);
+
+/* How long until wb_idb_store_run has something to do by itself, in ms; 0 for now, UINT32_MAX for never. */
+uint32_t wb_idb_store_wait_ms(struct wb_idb_store *store);
+
+/*
+ * Frees every site and database and the layer under them; what still waits to
+ * be written is dropped and no done runs.  NULL does nothing.
+ */
+void wb_idb_store_close(struct wb_idb_store *store);
+
+/*
+ * Gives the site of a storage key, reading it the first time.  A store on
+ * disk takes only keys of the form of a stored one (an origin of http, https
+ * or file, and for a frame of another site '^' and the top site).  The site
+ * lives as long as the store.  Returns WB_IDB_OK, WB_IDB_NO_MEMORY,
+ * WB_IDB_STOPPED (its records cannot be known now, or a database set aside is
+ * not written yet) or WB_IDB_FAILED (a key of another form).
+ */
+enum wb_idb_result wb_idb_site_open(struct wb_idb_store *store, const unsigned char *key, size_t length, struct wb_idb_site **site);
+
+/*
+ * Opens the database of a name and keeps one use of it, given back with
+ * wb_idb_site_leave; *present is 0 and *database NULL when the site has none
+ * of that name (also when it was found damaged and was set aside).  Returns
+ * WB_IDB_OK, WB_IDB_NO_MEMORY, WB_IDB_STOPPED or WB_IDB_FAILED.
+ */
+enum wb_idb_result wb_idb_site_database(struct wb_idb_site *site, const struct wb_units *name, struct wb_idb_database **database, int *present);
+
+/* Gives back a use of a database wb_idb_site_database or wb_idb_site_new gave. */
+void wb_idb_site_leave(struct wb_idb_site *site, struct wb_idb_database *database);
+
+/*
+ * Makes a new database at version 0, keeping one use of it; it is not listed
+ * until wb_idb_site_created says its first change of version wrote it.
+ * Returns WB_IDB_OK, WB_IDB_EXISTS (the name is taken), WB_IDB_NO_MEMORY,
+ * WB_IDB_STOPPED or WB_IDB_FAILED.
+ */
+enum wb_idb_result wb_idb_site_new(struct wb_idb_site *site, const struct wb_units *name, struct wb_idb_database **database);
+
+/*
+ * Takes how the first change of version of a new database went: on WB_IDB_OK
+ * it is listed in C; otherwise, or when C cannot be written, it is taken away
+ * (its M first).  The use of wb_idb_site_new is still the caller's to leave.
+ * Returns result, WB_IDB_OK once it is listed, WB_IDB_FAILED (C was not
+ * written) or WB_IDB_NO_MEMORY.
+ */
+enum wb_idb_result wb_idb_site_created(struct wb_idb_site *site, struct wb_idb_database *database, enum wb_idb_result result);
+
+/*
+ * Deletes the database of a name; its connections are to be closed first.  A
+ * name the site does not have is deleted already.  Returns WB_IDB_OK,
+ * WB_IDB_NO_MEMORY, WB_IDB_STOPPED (nothing was changed) or WB_IDB_FAILED
+ * (the database is gone from the site, but the disk does not say so yet).
+ */
+enum wb_idb_result wb_idb_site_remove(struct wb_idb_site *site, const struct wb_units *name);
+
+/*
+ * Sets a damaged database aside: out of the page's sight, its records kept.
+ * Returns WB_IDB_OK, WB_IDB_NO_MEMORY (nothing was changed), WB_IDB_STOPPED
+ * (C is not written yet; it is tried again) or WB_IDB_FAILED.
+ */
+enum wb_idb_result wb_idb_site_set_aside(struct wb_idb_site *site, struct wb_idb_database *database);
+
+/* Gives the number of databases a site lists. */
+size_t wb_idb_site_count(const struct wb_idb_site *site);
+
+/* Gives one of the databases a site lists, NULL past the end; it holds until the next call. */
+const struct wb_idb_catalogue_database *wb_idb_site_at(const struct wb_idb_site *site, size_t index);
+
+#endif
