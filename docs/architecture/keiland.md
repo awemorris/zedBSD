@@ -2268,7 +2268,12 @@ is a finger's: a touch that starts there is the swipe's, also over a window.
 The mouse has the launcher for App Home, so its press in the strip goes to the
 window under it (the frame that resizes it, or the body), and starts the swipe
 only where no window is. Over a fullscreen window the same strip takes the
-window back to a window, for a finger and the mouse alike.
+window back to a window, for a finger and the mouse alike. A press there waits
+until it tells what it is: moved up first, it is the swipe, and the window
+hears nothing of it, also when the swipe is given up; let go without moving, or
+moved across or down first, it is the window's, which hears the press at the
+point where it was made and then the rest (`unfullscreen_give`, `shell.c`). The
+other buttons are the window's at once.
 
 A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App
