@@ -1303,7 +1303,9 @@ struct paint_snapshot;
 struct layout_transition_name {
 	struct vm_string *name;
 	struct vm_string *classes;
+	/* Whether the old state's box and the new one's are the root's (another element may take the root's name between them). */
 	int is_root;
+	int new_is_root;
 	int has_old;
 	int has_new;
 	struct layout_rect old_rect;
@@ -1325,10 +1327,13 @@ struct layout_transition {
 	size_t count;
 	size_t capacity;
 	int show;
+	/* Whether the document is a frame's (its canvas is transparent where it has no background). */
+	int framed;
 	/* The heap the generated names (match-element's) are atoms of. */
 	struct vm_heap *heap;
-	/* The seconds the animations of the pseudo-elements have run (they start when the tree is shown). */
+	/* The seconds the animations of the pseudo-elements have run (they start when the tree is shown), and whether a script set them (a paused one is at them too then). */
 	float elapsed;
+	int held;
 };
 
 /*
@@ -2352,11 +2357,14 @@ int layout_style_clone(struct layout_tree *tree, struct layout_box *clone, const
 struct layout_transition_name *layout_transition_find(const struct layout_transition *transition, const struct vm_string *name);
 int layout_transition_measure(const struct layout_tree *tree, struct layout_transition *transition, int old_state);
 const struct layout_box *layout_transition_box(const struct layout_transition *transition, const struct layout_box *box, const struct vm_string *name, int depth);
+int layout_transition_named(const struct layout_box *box);
+int layout_transition_covers(const struct layout_transition *transition);
 struct vm_string *layout_transition_name_of(const struct layout_transition *transition, const struct layout_box *box);
 void layout_transition_release(struct layout_transition *transition);
 float layout_transition_progress(const struct css_style *style, float elapsed);
-float layout_transition_elapsed(const struct layout_transition *transition, const struct layout_transition_name *name, int kind);
+float layout_transition_elapsed(const struct layout_transition *transition, const struct layout_transition_name *name, int kind, const struct css_style *style);
 int layout_transition_box_rect(const struct layout_box *box, struct layout_rect *rect);
+int layout_transition_view_rect(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rect);
 int layout_transition_group_rect(const struct layout_transition_name *name, const struct css_style *style, float elapsed, struct layout_rect *rect);
 
 /*

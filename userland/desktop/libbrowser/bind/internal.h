@@ -627,6 +627,8 @@ struct bind_window {
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
 	int frame_hold;
+	/* Whether the updates of its rendering wait: no animation frame of it runs (a view transition's update callback has not settled). */
+	int frames_suppressed;
 	/* The document's origin, fixed when the document is made; a later change of its URL does not change it. */
 	struct bind_origin origin;
 	/* The document's origin is an opaque one (always the same as the origin's kind): its origin is null. */
@@ -1009,6 +1011,8 @@ struct bind_window {
 	/* The prelude's function of the video frame callbacks (NULL until the prelude sets it), and whether a new picture waits for it. */
 	struct vm_cell *video_frame_hook;
 	int video_frames;
+	/* The function the next update of the rendering calls once at its end (a view transition's capture of the old state; NULL: none). */
+	struct vm_cell *rendering_end;
 	/* The head of the OffscreenCanvases whose pictures wait for the next rendering update (canvas-placeholder.c). */
 	struct vm_cell *canvas_noted;
 	/* The message prelude's function that sends the picture of one whose canvas is in another agent (NULL until set). */

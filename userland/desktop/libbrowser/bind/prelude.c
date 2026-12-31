@@ -321,6 +321,7 @@ static int prelude_frame_time(struct vm_realm *realm, vm_value this_value, const
 static int prelude_animation_catch_up(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timeline_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static float window_media_measure(void *context, int measure, int root);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
@@ -358,6 +359,8 @@ static int prelude_close_call(struct bind_window *window, int op, struct dom_nod
 static int prelude_top_layer_next(void);
 static void prelude_top_layer_reveal(struct dom_node *node);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_rendering_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_rendering_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_duration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8885,9 +8888,29 @@ bind_window_media_matches(
 
 	/* The list tested at the viewport, the resolution and the screen. */
 	bind_window_media_env(window, &env);
+	env.measure = window_media_measure;
+	env.measure_context = window;
 	status = css_media_text_matches(units.data, units.length, &env, matches);
 	wb_units_release(&units);
 	return status;
+}
+
+/* One font unit of a media query of a window, as its host measures it by the initial font (the em and rem forms are alike); negative without one. */
+static float
+window_media_measure(
+	void *context,
+	int measure,
+	int root)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(root);
+	window = context;
+	if (window->host.media_font_unit == NULL)
+		return -1.0f;
+
+	/* Succeeded: the host's answer. */
+	return window->host.media_font_unit(window->host.context, measure);
 }
 
 /*
@@ -10856,6 +10879,65 @@ prelude_frame_hold(
 			parent->host.frame_capture(parent->host.context, window->frame);
 		window->frame_hold = on != 0.0;
 	}
+	return 0;
+}
+
+/* renderingHold(on): the window's animation frames, and what an update of its rendering does before them, wait from now on, or go on. */
+static int
+prelude_rendering_hold(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	double on;
+	int status;
+
+	/* Whether they wait. */
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_number(realm, js_argument(args, count, 0), &on);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: noted. */
+	window->frames_suppressed = on != 0.0;
+	return 0;
+}
+
+/* renderingEnd(f): calls a function once at the end of the window's next rendering update, which is asked for (one that waits already is forgotten). */
+static int
+prelude_rendering_end(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value function;
+	int callable;
+	int status;
+
+	/* The function. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	function = js_argument(args, count, 0);
+	callable = vm_value_is_callable(function);
+	if (!callable)
+		return vm_throw_type_error(realm, "renderingEnd: parameter 1 is not a function.");
+
+	/* The update it waits for. */
+	window = bind_window_of(realm);
+	window->rendering_end = vm_value_as_cell(function);
+	status = bind_rendering_request(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it waits. */
 	return 0;
 }
 
@@ -17330,6 +17412,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameHold", 1, prelude_frame_hold, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "frameHold", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "renderingHold", 1, prelude_rendering_hold, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "renderingHold", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "renderingEnd", 1, prelude_rendering_end, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "renderingEnd", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionActive", 2, prelude_view_transition_active, NULL, &function);
 	if (status == 0)
