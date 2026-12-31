@@ -695,7 +695,9 @@ typed_om_inline_set(
 {
 	struct dom_element *element;
 	struct vm_string *name;
+	struct vm_string *text;
 	vm_value held_name;
+	vm_value held_text;
 	vm_value value;
 	size_t mark;
 	int status;
@@ -711,11 +713,18 @@ typed_om_inline_set(
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &value);
 	vm_pin_local(realm->heap, &held_name);
+	vm_pin_local(realm->heap, &held_text);
 	status = typed_om_name(realm, js_argument(args, count, 1), &name);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	held_name = vm_value_cell(&name->cell);
-	status = bind_style_put(realm, element, name, (struct vm_string *)(void *)vm_value_as_cell(value));
+
+	/* The write keeps the text's address, so it takes a copy that is never moved. */
+	text = vm_string_fix(realm->heap, value);
+	if (text == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	held_text = vm_value_cell(&text->cell);
+	status = bind_style_put(realm, element, name, text);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
