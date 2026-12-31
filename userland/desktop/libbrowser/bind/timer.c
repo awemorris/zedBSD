@@ -894,13 +894,21 @@ bind_timers_trace(
 	/* Each timer's callback and arguments. */
 	young = 0;
 	for (index = 0; index < window->timers.count && !(copying && window->timers_settled); index++) {
-		/* The stored timer owns both callback and argument values until removal. */
 		timer = wb_vector_at(&window->timers, index);
+#if VM_HEAP_NEW
+		/* A copy has nothing to do with one that refers to no young cell (a realm never is one). */
+		if (copying && !vm_value_is_young(heap, timer->callback) && !vm_value_is_young(heap, timer->arguments))
+			continue;
+#endif
+
+		/* The stored timer owns both callback and argument values until removal. */
 		vm_heap_visit_value(heap, &timer->callback);
 		vm_heap_visit_value(heap, &timer->arguments);
 		if (timer->incumbent != NULL && timer->incumbent->managed)
 			vm_heap_mark(heap, &timer->incumbent->cell);
+
 #if VM_HEAP_NEW
+		/* The copy may have left them young, for the next one to move again. */
 		if (vm_value_is_young(heap, timer->callback) || vm_value_is_young(heap, timer->arguments))
 			young = 1;
 #endif
