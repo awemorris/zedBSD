@@ -847,8 +847,11 @@ test_limit_page(
 	struct webgpu_command_errors_push push;
 	struct webgpu_command_promise ask;
 	struct webgpu_client_buffer buffers[3];
+	struct webgpu_client_buffer kept;
+	struct webgpu_client_buffer after;
 	struct webgpu_client *client;
 	struct webgpu_device *device;
+	struct webgpu_device *next;
 	struct webgpu_run *run;
 	struct webgpu_event event;
 	uint8_t word[4];
@@ -892,8 +895,39 @@ test_limit_page(
 		}
 	}
 
+	/* A device destroyed with a buffer the page still holds gives its memory to the next one. */
+	page_buffer(run, &kept, device, 1U, 200U * MIB, WEBGPU_BUFFER_COPY_DST);
+	page_write_copy(run, &kept, device, 0U, word, sizeof(word));
+	webgpu_client_device_destroy(client, device, 1U, NULL);
+	webgpu_client_flush(client);
+	page_adapter(run);
+	next = page_device(run, 2U);
+	push.device = next;
+	webgpu_client_put(client, WEBGPU_OP_ERRORS_PUSH, &push, sizeof(push), NULL, 0);
+	page_buffer(run, &after, next, 2U, 200U * MIB, WEBGPU_BUFFER_COPY_DST);
+	ask.device = next;
+	ask.promise = webgpu_client_promise(client, WEBGPU_REPLY_SCOPE);
+	webgpu_client_put(client, WEBGPU_OP_ERRORS_POP, &ask, sizeof(ask), NULL, 0);
+	webgpu_client_flush(client);
+	for (;;) {
+		given = page_next(run, &event);
+		if (given == 0) {
+			run_check(0, "the second error scope answers");
+			break;
+		}
+		free(event.text);
+		free(event.data);
+		if (event.kind == WEBGPU_REPLY_SCOPE && event.token == ask.promise) {
+			run_check(event.error == WEBGPU_ERROR_NONE, "a destroyed device's buffers leave room for the next device");
+			break;
+		}
+	}
+
 	for (index = 0U; index < 3U; index++)
 		page_release(run, (struct webgpu_object *)buffers[index].handle);
+	page_release(run, (struct webgpu_object *)kept.handle);
+	page_release(run, (struct webgpu_object *)after.handle);
+	page_release(run, (struct webgpu_object *)next);
 	page_release(run, (struct webgpu_object *)device);
 	page_end(run);
 }
