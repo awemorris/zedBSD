@@ -132,6 +132,7 @@
 		glGetFragDataLocation;
 		glGetFramebufferAttachmentParameteriv;
 		glGetFramebufferParameteriv;
+		glGetGraphicsResetStatusEXT;
 		glGetInteger64i_v;
 		glGetInteger64v;
 		glGetIntegeri_v;
