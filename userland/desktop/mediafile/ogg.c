@@ -269,9 +269,13 @@ mf_opus_samples(
 	frames = 1U;
 	if ((data[0] & 3U) == 1U || (data[0] & 3U) == 2U)
 		frames = 2U;
+
+	/* The third code says the count in the next byte. */
 	if ((data[0] & 3U) == 3U) {
 		if (size < 2U)
 			return 0;
+
+		/* The count is its low six bits. */
 		frames = data[1] & 0x3fU;
 	}
 
