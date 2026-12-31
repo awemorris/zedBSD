@@ -162,7 +162,6 @@ struct mse_buffer {
 	size_t generation_capacity;
 	uint64_t next_generation;
 	uint64_t latest_generation;	/* under the lock: the entry of the latest init, for track(kind, 0) */
-	uint64_t last_serial;		/* the serial of the last frame inserted (back eviction keeps its range) */
 	struct mse_buffer *next;
 
 	/* The parse side. */
@@ -229,6 +228,7 @@ static int64_t mse_track_slack(const struct mse_track *track);
 static void mse_track_back_scan(struct mse_track *track);
 static size_t mse_track_upper(const struct mse_track *track, int64_t dts);
 static size_t mse_track_gop_end(const struct mse_track *track, size_t from);
+static size_t mse_track_latest(const struct mse_track *track);
 static void mse_track_take(struct mse_buffer *buffer, struct mse_track *track, size_t from, size_t to);
 static void mse_track_free(struct mse_buffer *buffer, struct mse_track *track);
 static int mse_track_rebuild(struct mse_track *track);
@@ -453,10 +453,12 @@ mse_buffer_remove(
  *
  * The groups of frames that end at or before the position and either lie
  * in a buffered range that does not hold the position or were read by the
- * feed already go first, from the front.  Then, from the far end, the
- * groups of the ranges after the position go, but not the range of the
- * last frame appended.  What was removed stays removed when the room is
- * not enough.
+ * feed already go first, from the front.  Then the groups after the
+ * position go, from the far end back to the group appended to last, which
+ * stays: the next append may go on with it.  Where nothing is buffered at
+ * the position, what the element waits for is what comes, so the groups
+ * after the position up to that one go too.  What was removed stays
+ * removed when the room is not enough.
  */
 int
 mse_buffer_evict(
@@ -492,7 +494,7 @@ mse_buffer_evict(
 		fits = mse_fits(buffer, incoming);
 	}
 
-	/* From the far end: the ranges after the position. */
+	/* From the far end: the groups after the position. */
 	for (kind = 0; kind < MSE_KINDS && !fits; kind++) {
 		mse_evict_back(buffer, &buffer->tracks[kind], incoming, position);
 		fits = mse_fits(buffer, incoming);
@@ -1462,6 +1464,28 @@ mse_track_gop_end(
 }
 
 /*
+ * Finds the index of the frame of a track buffer that was put in last (the
+ * track's count when it has none).
+ */
+static size_t
+mse_track_latest(
+	const struct mse_track *track)
+{
+	size_t latest;
+	size_t i;
+
+	/* The serials go up with each frame put in. */
+	latest = 0;
+	for (i = 1; i < track->count; i++) {
+		if (track->frames[i]->serial > track->frames[latest]->serial)
+			latest = i;
+	}
+
+	/* The frame (0 is also the count of a track of no frame). */
+	return latest;
+}
+
+/*
  * Takes frames from..to-1 out of a track buffer.  A frame the feed holds is
  * marked removed and freed at its release; the others are freed now.
  */
@@ -1743,7 +1767,6 @@ mse_track_insert(
 
 	/* The frame's number in the buffer, which tells a frame's neighbours from a gap the feed would cross. */
 	frame->serial = buffer->next_serial++;
-	buffer->last_serial = frame->serial;
 
 	/* The buffer's account of bytes. */
 	buffer->bytes += sizeof(struct mse_frame) + frame->size;
@@ -2570,7 +2593,9 @@ mse_highest_end(
  *
  * A group goes when every frame of it ends at or before the position and
  * either the range it lies in does not hold the position (the engine
- * left it by a seek) or the feed has read all of it already.
+ * left it by a seek) or the feed has read all of it already.  The group
+ * appended to last stays: without its key frame the frames the next append
+ * brings to it could not be shown.
  */
 static void
 mse_evict_front(
@@ -2582,6 +2607,7 @@ mse_evict_front(
 	int64_t position_us;
 	size_t end;
 	size_t i;
+	size_t latest;
 	size_t range;
 	size_t position_range;
 	int ranges_ok;
@@ -2602,12 +2628,15 @@ mse_evict_front(
 	if (error == 0)
 		ranges_ok = 1;
 
-	/* Takes the front groups while room is wanted. */
+	/* Takes the front groups while room is wanted, up to the one appended to last. */
+	latest = mse_track_latest(track);
 	while (track->count > 0U) {
 		fits = mse_fits(buffer, incoming);
 		if (fits)
 			break;
 		end = mse_track_gop_end(track, 0);
+		if (latest < end)
+			break;
 
 		/* The group must be over: every frame ends at or before the position. */
 		played = 1;
@@ -2642,15 +2671,22 @@ mse_evict_front(
 
 		/* The group goes. */
 		mse_track_take(buffer, track, 0, end);
+		latest -= end;
 	}
 }
 
 /*
- * Removes from the far end of a track buffer the groups of the ranges after
- * the position (coded frame eviction, the second half), farthest range
- * first and the last group of a range first, until incoming bytes fit.
- * The range of the last frame appended stays, and so does the range that
- * holds the position.  The source's lock is held.
+ * Removes from a track buffer groups of frames after the position (coded
+ * frame eviction, the second half) until incoming bytes fit.  The source's
+ * lock is held.
+ *
+ * The groups go from the far end back to the one appended to last, so a
+ * page that fills a hole near the position (the segment a seek back needs)
+ * gets its room from what lies farthest, while one that appends on at the
+ * far end gets none.  Where nothing is buffered at the position, the
+ * groups from the position on up to that one go too: the page has to
+ * append there before the element can go on.  The group that holds the
+ * position stays, and so do the ones the feed is reading.
  */
 static void
 mse_evict_back(
@@ -2659,107 +2695,65 @@ mse_evict_back(
 	size_t incoming,
 	double position)
 {
-	struct mse_frame *frame;
-	double range_start;
-	double range_end;
-	double pts;
-	size_t i;
-	size_t last_index;
-	size_t first_index;
+	int64_t position_us;
+	size_t latest;
+	size_t range;
 	size_t start;
 	size_t end;
-	size_t range;
-	size_t keep_range;
-	size_t position_range;
-	size_t chosen;
-	size_t before;
-	int have_keep;
-	int have_position;
-	int have_chosen;
-	int found_in_range;
+	int buffered;
 	int fits;
 	int error;
 
-	/* Goes on while room is wanted and a range can give some. */
+	/* The buffered ranges, which tell whether the element has something at its position (a stream that begins a little late has). */
+	error = mse_track_rebuild(track);
+	if (error != 0)
+		return;
+	buffered = wb_ranges_find(&track->ranges, position, &range);
+	if (!buffered && track->ranges.count > 0U) {
+		if (track->ranges.items[0] <= MSE_START_SLACK && position < track->ranges.items[0])
+			buffered = 1;
+	}
+	position_us = mse_us(position);
+	latest = mse_track_latest(track);
+
+	/* From the far end, group by group. */
 	for (;;) {
 		fits = mse_fits(buffer, incoming);
-		if (fits)
+		if (fits || track->count == 0U)
+			return;
+		start = track->count - 1U;
+		while (start > 0U && !track->frames[start]->key)
+			start--;
+
+		/* Not the group appended to last, nor one that begins at or before the position. */
+		if (start <= latest || track->frames[start]->pts <= position_us)
 			break;
-		before = track->count;
 
-		/* The ranges as they are now. */
-		error = mse_track_rebuild(track);
-		if (error != 0)
+		/* Nor one the feed is reading, whose place in the stream would be lost. */
+		if (buffered && track->cursor_set && track->frames[start]->dts <= track->cursor_dts)
 			break;
+		mse_track_take(buffer, track, start, track->count);
+	}
 
-		/* The range of the last frame appended (if it is in this track) is kept. */
-		have_keep = 0;
-		keep_range = 0;
-		for (i = 0; i < track->count; i++) {
-			if (track->frames[i]->serial == buffer->last_serial) {
-				pts = (double)track->frames[i]->pts / 1000000.0;
-				have_keep = wb_ranges_find(&track->ranges, pts, &keep_range);
-				break;
-			}
-		}
+	/* What the element has at its position goes on being played. */
+	if (buffered)
+		return;
 
-		/* The range that holds the position is kept too. */
-		position_range = 0;
-		have_position = wb_ranges_find(&track->ranges, position, &position_range);
+	/* The first group after the position. */
+	start = 0;
+	while (start < track->count && (track->frames[start]->pts <= position_us || !track->frames[start]->key))
+		start++;
 
-		/* The farthest range after the position that is neither. */
-		have_chosen = 0;
-		chosen = 0;
-		for (range = track->ranges.count; range > 0U; range--) {
-			if (have_keep && keep_range == range - 1U)
-				continue;
-			if (have_position && position_range == range - 1U)
-				continue;
-			if (track->ranges.items[2U * (range - 1U)] <= position)
-				break;
-			have_chosen = 1;
-			chosen = range - 1U;
+	/* From there on, up to the group appended to last. */
+	for (;;) {
+		fits = mse_fits(buffer, incoming);
+		if (fits || start >= track->count)
 			break;
-		}
-		if (!have_chosen)
+		end = mse_track_gop_end(track, start);
+		if (latest < end)
 			break;
-		range_start = track->ranges.items[2U * chosen];
-		range_end = track->ranges.items[2U * chosen + 1U];
-
-		/* Takes the range's last groups while room is wanted. */
-		for (;;) {
-			fits = mse_fits(buffer, incoming);
-			if (fits)
-				break;
-
-			/* The first and the last frame of the range in decode order. */
-			found_in_range = 0;
-			first_index = 0;
-			last_index = 0;
-			for (i = 0; i < track->count; i++) {
-				frame = track->frames[i];
-				pts = (double)frame->pts / 1000000.0;
-				if (pts < range_start || pts >= range_end)
-					continue;
-				if (!found_in_range)
-					first_index = i;
-				last_index = i;
-				found_in_range = 1;
-			}
-			if (!found_in_range)
-				break;
-
-			/* The group of the last frame: from its key frame on, to the next key frame. */
-			start = last_index;
-			while (start > first_index && !track->frames[start]->key)
-				start--;
-			end = mse_track_gop_end(track, last_index);
-			mse_track_take(buffer, track, start, end);
-		}
-
-		/* A range that gave nothing ends the search. */
-		if (track->count == before)
-			break;
+		mse_track_take(buffer, track, start, end);
+		latest -= end - start;
 	}
 }
 
