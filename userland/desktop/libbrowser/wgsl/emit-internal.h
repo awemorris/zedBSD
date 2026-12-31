@@ -28,7 +28,7 @@
 #include "wgsl/value.h"
 
 /* The texts of the refusals that more than one file gives. */
-#define WGSL_EMIT_LATER		"this part of the shading language is not translated yet"
+#define WGSL_EMIT_UNAVAILABLE	"the shader needs a feature that is not available"
 #define WGSL_EMIT_LARGE		"the shader is too large once its functions are inlined"
 #define WGSL_EMIT_UNBOUND	"a resource of the shader has no binding"
 
@@ -88,6 +88,7 @@ struct wgsl_target {
 	struct wgsl_target *outer;
 	uint32_t leave;			/* where a break goes */
 	uint32_t again;			/* where a continue goes; 0 for a switch */
+	uint64_t trips;			/* a loop's: the turns of it and of the loops around that count none, 1 when it counts turns */
 };
 
 /* The function being written: the entry point's own body or a call written in its place. */

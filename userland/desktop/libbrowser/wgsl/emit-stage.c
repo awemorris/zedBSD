@@ -184,7 +184,7 @@ wgsl_emit_outputs(
 
 	/* The validation lets only a function that returns a value have outputs. */
 	if (emitter->outputs.count != 0U && result == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* One variable for each value, and the write of its part of the result. */
 	emitter->output_variables = glsl_alloc(&emitter->arena, (emitter->outputs.count + 1U) * sizeof(uint32_t));
@@ -645,7 +645,7 @@ stage_workgroup_size(
 		} else {
 			number = emitter->overridden.numbers[node];
 			if (number == 0U)
-				wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+				wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 			slot = wgsl_value_slot(&emitter->overridden.values, number, 0U);
 		}
 		emitter->size[index] = (uint32_t)slot.integer;

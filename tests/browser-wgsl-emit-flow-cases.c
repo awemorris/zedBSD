@@ -153,6 +153,7 @@ static void flow_loop_expected(uint32_t n, uint32_t *words);
 static void flow_loop_whole(void);
 static void flow_forms(void);
 static void flow_switches(void);
+static void flow_turn_sites(const char *name, const char *source, unsigned sites);
 static void flow_switch_large(void);
 static void flow_endless(void);
 static void flow_counts(void);
@@ -591,15 +592,21 @@ flow_switches(void)
 		"fn only(x: u32) -> u32 { var r = x; switch x { default: { r += 1u; } } return r; }\n"
 		"fn fall(x: u32) -> u32 { var r = 0u; switch x { case 2u: { switch x + 1u { case 3u: { r += 1u; break; } default: { r += 100u; } } r += 10u; }\n"
 		"  default: { r += 1000u; } } return r; }\n"
-		"fn lp(x: u32) -> u32 { var r = 0u; for (var k = 0u; k < 8u; k++) { switch k % 4u { case 0u: { continue; } case 1u: { r += 1u; }\n"
+		"fn lp(x: u32) -> u32 { var r = 0u; for (var k = 0u; k < kk; k++) { switch k % 4u { case 0u: { continue; } case 1u: { r += 1u; }\n"
 		"  case 2u: { if x == 1u { return r + 7000u; } r += 20u; break; } default: { if k > x { r += 5u; continue; } } } r += 300u; }\n"
 		"  return r; }\n"
 		"fn ret(x: u32) -> u32 { switch x { case 0u: { return 1u; } case 1u: { switch x { default: { return 2u; } } } default: { } }\n"
 		"  return 3u; }\n"
-		"fn inside(x: u32) -> u32 { var r = 0u; var k = 0u; loop { switch x { case 5u: { for (var j = 0u; j < 3u; j++) { if j == 2u { return r + 40u; }\n"
-		"  r += 1u; } } default: { if k > 2u { break; } r += 2u; } } continuing { k++; break if k >= 5u; } } return r; }\n"
+		"fn inside(x: u32) -> u32 { var r = 0u; var k = 0u; loop { switch x { case 5u: { for (var j = 0u; j < jj; j++) { if j == 2u { return r + 40u; }\n"
+		"  r += 1u; } } default: { if k > 2u { break; } r += 2u; } } continuing { k++; break if k >= 5u; } } return r; }\n";
+	/* The bounds of the loops, known before the run or not. */
+	static const char *bounds[2] = {
+		"const nn = 6u; const kk = 8u; const jj = 3u;\n",
+		"var<private> nn: u32 = 6u; var<private> kk: u32 = 8u; var<private> jj: u32 = 3u;\n"
+	};
+	static const char *tail =
 		"@compute @workgroup_size(1) fn main() {\n"
-		"  for (var n = 0u; n < 6u; n++) { let x = i[n]; let b = n * 8u;\n"
+		"  for (var n = 0u; n < nn; n++) { let x = i[n]; let b = n * 8u;\n"
 		"    o[b] = si(i32(x)); o[b + 1u] = su(x); o[b + 2u] = only(x); o[b + 3u] = fall(x); o[b + 4u] = lp(x);\n"
 		"    o[b + 5u] = ret(x); o[b + 6u] = inside(x); var a = 0u; switch 2 { case 2: { a = 8u; } default: { } } o[b + 7u] = a; }\n"
 		"}\n";
@@ -688,9 +695,68 @@ flow_switches(void)
 		}
 		words[7] = 8U;
 	}
+
+	/* With the bounds in variables every loop takes its turns from the count. */
 	flow_begin();
-	flow_append("%s", source);
+	flow_append("%s%s%s", bounds[1], source, tail);
 	emit_run("flow-switches", flow_text, input, 6U, expected, 48U);
+
+	/*
+	 * With the bounds known only the loop of inside() takes turns.  Its words are
+	 * not run: lavapipe (Mesa 25.0.7) gives a wrong value for one of them.
+	 */
+	flow_begin();
+	flow_append("%s%s%s", bounds[0], source, tail);
+	flow_turn_sites("flow-switches-counted", flow_text, 1U);
+}
+
+/*
+ * The module of a source goes to spirv-val and the front ends, and stores into
+ * the run's count of turns at as many places as it has loops that take turns.
+ */
+static void
+flow_turn_sites(
+	const char *name,
+	const char *source,
+	unsigned sites)
+{
+	struct wgsl_emitted emitted;
+	const uint32_t *words;
+	uint32_t full;
+	uint32_t variable;
+	uint32_t length;
+	uint32_t opcode;
+	unsigned stores;
+	size_t at;
+	int translated;
+
+	/* The module, read as the others are. */
+	translated = emit_only(name, source, "main");
+	if (!translated)
+		return;
+	translated = flow_translate(name, source, &emitted);
+	if (!translated)
+		return;
+
+	/* The constant of the turns, the variable that starts with it, then each store into it. */
+	words = emitted.words;
+	full = 0U;
+	variable = 0U;
+	stores = 0U;
+	for (at = 5U; at < emitted.count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			break;
+		if (opcode == 43U && length == 4U && words[at + 3U] == FLOW_TURNS)
+			full = words[at + 2U];
+		if (opcode == 59U && length == 5U && words[at + 4U] == full && full != 0U)
+			variable = words[at + 2U];
+		if (opcode == 62U && words[at + 1U] == variable && variable != 0U)
+			stores++;
+	}
+	emit_check(name, stores == sites, "not the turns expected");
+	wgsl_emitted_release(&emitted);
 }
 
 /* A switch of 1023 selectors, 1022 values and the default, in several cases, and the values around them. */
@@ -845,12 +911,12 @@ flow_waiting(void)
 	static const uint32_t input[1] = { 0U };
 	static const uint32_t expected[3] = { 600000U, 600000U, 1500000U };
 
-	/* Every loop counts for itself: four loops, four counts set on entry. */
+	/* Every loop counts for itself: three loops, three counts set on entry; the loop of 3 turns is known and counts none. */
 	flow_marking = 1;
 	flow_begin();
 	flow_append("%s", source);
 	emit_run("flow-waiting", flow_text, input, 1U, expected, 3U);
-	flow_waiting_words(flow_text, 4U);
+	flow_waiting_words(flow_text, 3U);
 	flow_marking = 0;
 	flow_waiting_words(flow_text, 0U);
 }

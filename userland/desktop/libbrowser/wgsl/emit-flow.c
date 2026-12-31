@@ -16,6 +16,11 @@
  * same turn whatever the loops before it did.  A loop left this way goes on as
  * after a break.
  *
+ * A for loop whose turns are known before it runs takes none: a variable of
+ * i32 or u32 starting at a constant, compared with a constant, stepped by a
+ * constant and written nowhere in the body, when those turns and the turns of
+ * the loops around it that take none come to at most 65,536 together.
+ *
  * A return inside a loop writes the result, sets a flag of the function and
  * leaves that loop; after the loop the flag is looked at, and the return goes
  * on to the next loop out, or out of the function.  A switch is no loop, so a
@@ -31,9 +36,13 @@
 #include "wgsl/names.h"
 
 #include <errno.h>
+#include <stdint.h>
 
 /* The most turns the loops of one run take in all, or a loop that waits takes each time it is entered. */
 #define FLOW_TURNS		1000000U
+
+/* The most turns of nested loops that take none from the count. */
+#define FLOW_KNOWN_TURNS	65536U
 
 /* The control of a loop that asks for nothing. */
 #define FLOW_CONTROL_NONE	0U
@@ -52,6 +61,11 @@ struct flow_parts {
 };
 
 static void flow_parts_of(const struct wgsl_emitter *emitter, uint32_t node, struct flow_parts *parts);
+static int flow_uncounted(struct wgsl_emitter *emitter, const struct flow_parts *parts, uint64_t *product);
+static int flow_trips(struct wgsl_emitter *emitter, const struct flow_parts *parts, uint64_t *trips);
+static int flow_constant(struct wgsl_emitter *emitter, uint32_t node, int64_t *value);
+static int flow_names(const struct wgsl_emitter *emitter, uint32_t node, uint32_t variable);
+static int flow_written(const struct wgsl_emitter *emitter, uint32_t after, uint32_t last, uint32_t variable);
 static uint32_t flow_counter(struct wgsl_emitter *emitter, uint32_t node);
 static void flow_turn(struct wgsl_emitter *emitter, uint32_t counter, uint32_t leave, uint32_t go);
 static void flow_latch(struct wgsl_emitter *emitter, const struct flow_parts *parts, uint32_t header, uint32_t leave);
@@ -124,7 +138,7 @@ wgsl_emit_discard(
 
 	/* A discard reached from the entry point made the flag. */
 	if (emitter->discarded == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The flag says this invocation writes nothing more. */
 	operands[0] = emitter->discarded;
@@ -230,7 +244,7 @@ wgsl_emit_return(
 
 	/* The frame made the flag for every return inside a loop. */
 	if (frame->returned == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The flag carries the return on after the loop. */
 	operands[0] = frame->returned;
@@ -263,6 +277,8 @@ wgsl_emit_loop(
 	uint32_t again;
 	uint32_t leave;
 	uint32_t value;
+	uint64_t product;
+	int uncounted;
 
 	/* The for's start runs once, before the loop. */
 	nodes = emitter->tree->nodes;
@@ -281,8 +297,11 @@ wgsl_emit_loop(
 		}
 	}
 
-	/* The count of turns this loop takes from. */
-	counter = flow_counter(emitter, node);
+	/* The count of turns this loop takes from, unless its turns are known and few. */
+	uncounted = flow_uncounted(emitter, &parts, &product);
+	counter = 0U;
+	if (!uncounted)
+		counter = flow_counter(emitter, node);
 
 	/* The header, which says where the loop ends and where a continue goes. */
 	header = glsl_module_id(&emitter->module);
@@ -300,7 +319,8 @@ wgsl_emit_loop(
 
 	/* A turn is taken from the count, or the loop is left. */
 	wgsl_emit_block(emitter, check);
-	flow_turn(emitter, counter, leave, go);
+	if (!uncounted)
+		flow_turn(emitter, counter, leave, go);
 
 	/* The condition, when the loop has one. */
 	if (parts.condition != 0U) {
@@ -314,13 +334,20 @@ wgsl_emit_loop(
 	target.outer = emitter->target;
 	target.leave = leave;
 	target.again = again;
+	target.trips = product;
 	emitter->target = &target;
 	wgsl_emit_statements(emitter, nodes[parts.body].a);
 	if (emitter->block_open != 0U)
 		wgsl_emit_branch(emitter, again);
 
-	/* The end of each turn, then back to the header. */
+	/*
+	 * The end of each turn, then back to the header.  When every way through
+	 * the body leaves the loop, the continuing block is never reached and is
+	 * left out: it may name a let of the body that is never written.
+	 */
 	wgsl_emit_block(emitter, again);
+	if ((emitter->validated->flows[parts.body] & (WGSL_FLOW_NEXT | WGSL_FLOW_CONTINUE)) == 0U)
+		parts.continuing = 0U;
 	flow_latch(emitter, &parts, header, leave);
 	emitter->target = target.outer;
 
@@ -393,7 +420,7 @@ wgsl_emit_switch(
 			/* A value is written by its bits, those of an i32 or a u32. */
 			number = emitter->checked->node_constants[value];
 			if (number == 0U)
-				wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+				wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 			slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
 			operands[count] = (uint32_t)slot.integer;
 			operands[count + 1U] = label;
@@ -410,6 +437,7 @@ wgsl_emit_switch(
 	target.outer = emitter->target;
 	target.leave = merge;
 	target.again = 0U;
+	target.trips = 0U;
 	emitter->target = &target;
 	index = 0U;
 	for (clause = nodes[body].a; clause != 0U; clause = nodes[clause].next) {
@@ -434,7 +462,7 @@ wgsl_emit_break(
 {
 	/* The check lets a break stand only where there is one. */
 	if (emitter->target == NULL)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	wgsl_emit_branch(emitter, emitter->target->leave);
 }
 
@@ -454,7 +482,7 @@ wgsl_emit_continue(
 
 	/* The check lets a continue stand only inside a loop. */
 	if (target == NULL)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	wgsl_emit_branch(emitter, target->again);
 }
 
@@ -489,6 +517,284 @@ flow_parts_of(
 		parts->continuing = loop->b;
 		break;
 	}
+}
+
+/*
+ * Whether a loop takes no turn from a count, its turns being known and few
+ * with those of the loops around it that take none; product gets what the
+ * loops inside multiply their turns by.
+ */
+static int
+flow_uncounted(
+	struct wgsl_emitter *emitter,
+	const struct flow_parts *parts,
+	uint64_t *product)
+{
+	const struct wgsl_target *target;
+	uint64_t trips;
+	uint64_t around;
+	int known;
+
+	/* A loop that counts its turns starts the product over. */
+	*product = 1U;
+	known = flow_trips(emitter, parts, &trips);
+	if (!known || trips > FLOW_KNOWN_TURNS)
+		return 0;
+
+	/* The turns around: those of the nearest loop, across calls and switches. */
+	around = 1U;
+	for (target = emitter->target; target != NULL; target = target->outer) {
+		if (target->again != 0U) {
+			around = target->trips;
+			break;
+		}
+	}
+	if (around * trips > FLOW_KNOWN_TURNS)
+		return 0;
+
+	/* Succeeded: no turn is taken, and the loops inside count on from here. */
+	*product = around * trips;
+	if (*product == 0U)
+		*product = 1U;
+	return 1;
+}
+
+/*
+ * How many turns a for takes, when a variable of i32 or u32 starting at a
+ * constant is compared with a constant and stepped by a constant, nothing in
+ * the body writes it, and it ends before it could wrap; 0 turns are known too.
+ */
+static int
+flow_trips(
+	struct wgsl_emitter *emitter,
+	const struct flow_parts *parts,
+	uint64_t *trips)
+{
+	const struct wgsl_node *nodes;
+	const struct wgsl_type *type;
+	const struct wgsl_node *condition;
+	const struct wgsl_node *update;
+	uint32_t variable;
+	uint32_t found;
+	int64_t start;
+	int64_t bound;
+	int64_t step;
+	int64_t low;
+	int64_t high;
+	int64_t turns;
+	int64_t distance;
+	uint16_t operator;
+	int known;
+	int named;
+	int written;
+	int runs;
+
+	/* A variable declared by the for, a condition and an update. */
+	nodes = emitter->tree->nodes;
+	variable = parts->start;
+	if (variable == 0U || parts->condition == 0U || parts->update == 0U || nodes[variable].kind != WGSL_NODE_VAR)
+		return 0;
+
+	/* The variable is an i32 or a u32 of its own range. */
+	found = emitter->checked->node_types[variable];
+	type = wgsl_type_at(&emitter->checked->types, found);
+	if (type->kind == WGSL_TYPE_REFERENCE)
+		type = wgsl_type_at(&emitter->checked->types, type->element);
+	low = INT32_MIN;
+	high = INT32_MAX;
+	if (type->kind == WGSL_TYPE_U32) {
+		low = 0;
+		high = UINT32_MAX;
+	} else if (type->kind != WGSL_TYPE_I32) {
+		return 0;
+	}
+
+	/* It starts at a constant, or at 0 with no value. */
+	start = 0;
+	if (nodes[variable].c != 0U) {
+		known = flow_constant(emitter, nodes[variable].c, &start);
+		if (!known)
+			return 0;
+	}
+
+	/* The condition compares it with a constant, on either side. */
+	condition = &nodes[parts->condition];
+	if (condition->kind != WGSL_NODE_BINARY)
+		return 0;
+	operator = condition->detail;
+	named = flow_names(emitter, condition->a, variable);
+	if (named) {
+		known = flow_constant(emitter, condition->b, &bound);
+	} else {
+		named = flow_names(emitter, condition->b, variable);
+		if (!named)
+			return 0;
+		known = flow_constant(emitter, condition->a, &bound);
+		if (operator == WGSL_TOKEN_LESS)
+			operator = WGSL_TOKEN_GREATER;
+		else if (operator == WGSL_TOKEN_GREATER)
+			operator = WGSL_TOKEN_LESS;
+		else if (operator == WGSL_TOKEN_LESS_EQUAL)
+			operator = WGSL_TOKEN_GREATER_EQUAL;
+		else if (operator == WGSL_TOKEN_GREATER_EQUAL)
+			operator = WGSL_TOKEN_LESS_EQUAL;
+	}
+	if (!known)
+		return 0;
+
+	/* The update steps it by a constant. */
+	update = &nodes[parts->update];
+	if ((update->kind != WGSL_NODE_STEP && update->kind != WGSL_NODE_ASSIGN) || update->a == 0U)
+		return 0;
+	named = flow_names(emitter, update->a, variable);
+	if (!named)
+		return 0;
+	if (update->detail == WGSL_TOKEN_PLUS_PLUS) {
+		step = 1;
+	} else if (update->detail == WGSL_TOKEN_MINUS_MINUS) {
+		step = -1;
+	} else if (update->detail == WGSL_TOKEN_PLUS_ASSIGN || update->detail == WGSL_TOKEN_MINUS_ASSIGN) {
+		known = flow_constant(emitter, update->b, &step);
+		if (!known)
+			return 0;
+		if (update->detail == WGSL_TOKEN_MINUS_ASSIGN)
+			step = -step;
+	} else {
+		return 0;
+	}
+
+	/* Nothing in the body, which comes after the update, writes it. */
+	written = flow_written(emitter, parts->update, parts->body, variable);
+	if (written)
+		return 0;
+
+	/* The distance to the bound, and whether the loop runs at all. */
+	distance = bound - start;
+	switch (operator) {
+	case WGSL_TOKEN_LESS:
+		runs = start < bound;
+		break;
+	case WGSL_TOKEN_LESS_EQUAL:
+		runs = start <= bound;
+		distance++;
+		break;
+	case WGSL_TOKEN_GREATER:
+		runs = start > bound;
+		break;
+	case WGSL_TOKEN_GREATER_EQUAL:
+		runs = start >= bound;
+		distance--;
+		break;
+	case WGSL_TOKEN_NOT_EQUAL:
+		runs = start != bound;
+		break;
+	default:
+		return 0;
+	}
+	*trips = 0U;
+	if (!runs)
+		return 1;
+
+	/* A step toward the bound, which for != must land on it. */
+	if (step == 0 || (distance > 0) != (step > 0))
+		return 0;
+	if (operator == WGSL_TOKEN_NOT_EQUAL && distance % step != 0)
+		return 0;
+	turns = distance / step;
+	if (turns * step != distance)
+		turns++;
+
+	/* The value that ends the loop must be one the type holds, or it wraps and goes on. */
+	if (start + turns * step < low || start + turns * step > high)
+		return 0;
+
+	/* Succeeded: the turns. */
+	*trips = (uint64_t)turns;
+	return 1;
+}
+
+/* The value of a constant expression, or of one the overrides made; 0 when it is neither. */
+static int
+flow_constant(
+	struct wgsl_emitter *emitter,
+	uint32_t node,
+	int64_t *value)
+{
+	union wgsl_slot slot;
+	uint32_t number;
+
+	/* What the check worked out. */
+	number = emitter->checked->node_constants[node];
+	if (number != 0U) {
+		slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+		*value = slot.integer;
+		return 1;
+	}
+
+	/* What the entry point's overrides made of it. */
+	number = emitter->overridden.numbers[node];
+	if (number == 0U)
+		return 0;
+	slot = wgsl_value_slot(&emitter->overridden.values, number, 0U);
+	*value = slot.integer;
+
+	/* Succeeded: the overrides' value. */
+	return 1;
+}
+
+/* Whether an expression is the name of a variable. */
+static int
+flow_names(
+	const struct wgsl_emitter *emitter,
+	uint32_t node,
+	uint32_t variable)
+{
+	uint32_t target;
+
+	/* Only a name stands for the variable itself. */
+	if (emitter->tree->nodes[node].kind != WGSL_NODE_NAME)
+		return 0;
+	target = emitter->checked->names.targets[node];
+	if (target != variable)
+		return 0;
+
+	/* Succeeded: it is the variable. */
+	return 1;
+}
+
+/* Whether a node after one and up to another writes a variable, by the list the validation made in the order of the nodes. */
+static int
+flow_written(
+	const struct wgsl_emitter *emitter,
+	uint32_t after,
+	uint32_t last,
+	uint32_t variable)
+{
+	const struct wgsl_write *writes;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The first write past the place to look from. */
+	writes = (const struct wgsl_write *)emitter->validated->writes.items;
+	low = 0U;
+	high = emitter->validated->writes.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (writes[middle].node <= after)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Each write of the part. */
+	for (; low < emitter->validated->writes.count && writes[low].node <= last; low++) {
+		if (writes[low].root == variable)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*

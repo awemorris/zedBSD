@@ -217,7 +217,7 @@ sync_atomic(
 	wgsl_emit_path(emitter, argument, &path);
 	found = wgsl_type_at(&emitter->checked->types, path.type);
 	if (found->kind != WGSL_TYPE_ATOMIC)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	element = found->element;
 	type_id = wgsl_emit_type(emitter, element, WGSL_FORM_VALUE);
 
@@ -225,7 +225,7 @@ sync_atomic(
 	count = 0U;
 	for (argument = emitter->tree->nodes[argument].next; argument != 0U; argument = emitter->tree->nodes[argument].next) {
 		if (count >= SYNC_VALUES)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		values[count] = wgsl_emit_value(emitter, argument);
 		count++;
 	}
@@ -609,7 +609,7 @@ sync_zero(
 		}
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 	wgsl_emit_leave(emitter);
 }
