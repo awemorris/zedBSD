@@ -95,7 +95,7 @@
 	// The names, their properties, and calls that give nothing usable: none of them throws.
 	function names() {
 		is('names', Object.getOwnPropertyNames(W).join(),
-		    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,CompileError,LinkError,RuntimeError,compileStreaming,instantiateStreaming');
+		    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,Tag,JSTag,Exception,CompileError,LinkError,RuntimeError,compileStreaming,instantiateStreaming');
 		METHODS.forEach(function (method) {
 			var found = Object.getOwnPropertyDescriptor(W, method);
 			var fn = found === undefined ? {} : found.value;

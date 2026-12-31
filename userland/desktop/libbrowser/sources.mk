@@ -237,6 +237,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-table.c \
 	$(LIBBROWSER_DIR)/wasm/api-global.c \
+	$(LIBBROWSER_DIR)/wasm/api-tag.c \
+	$(LIBBROWSER_DIR)/wasm/api-exception.c \
 	$(LIBBROWSER_DIR)/wasm/api-async.c \
 	$(LIBBROWSER_DIR)/wasm/compile-job.c
 endif
@@ -510,6 +512,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
+	$(LIBBROWSER_DIR)/storage/indexed-engine.c \
 	$(LIBBROWSER_DIR)/storage/indexed-request.c \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \

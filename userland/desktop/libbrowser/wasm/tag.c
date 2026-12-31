@@ -80,13 +80,15 @@ wasm_tag_new(
 	if (type.results != 0U)
 		return EINVAL;
 
-	/* How many of the parameters are numbers and how many are references. */
+	/* How many of the parameters are numbers (a vector is two) and how many are references. */
 	numbers = 0U;
 	references = 0U;
 	for (index = 0U; index < type.parameters; index++) {
 		parameter = type.types[index];
-		if (parameter == WASM_TYPE_FUNCREF || parameter == WASM_TYPE_EXTERNREF)
+		if (parameter == WASM_TYPE_FUNCREF || parameter == WASM_TYPE_EXTERNREF || parameter == WASM_TYPE_EXNREF)
 			references++;
+		else if (parameter == WASM_TYPE_V128)
+			numbers += 2U;
 		else
 			numbers++;
 	}
