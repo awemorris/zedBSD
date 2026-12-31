@@ -2295,8 +2295,12 @@ along an edge, or moved again after 1.5 seconds, it is the window's from where
 it was made. That holds beside the other corner's open panel. On an open panel
 the same press is the panel's: the key under it acts when the press is let go,
 or before the key another finger presses next, while the swipe still changes or
-closes the panel. Over other windows and the desktop the corners keep the press
-(`keyboard_contact_give`, `keyboard.c`).
+closes the panel (`keyboard_contact_give`, `keyboard.c`). Over a docked or
+floating window it is that window's in the same way as over a fullscreen one,
+after what the press does in the shell: the window comes to the front, and its
+frame resizes it. The corner keeps the press where another edge's swipe begins,
+within 16 pixels of the side and, for a finger, 20 pixels of the bottom
+(`kwl_glass_corner_window`, `shell.c`), and on the desktop.
 
 A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App

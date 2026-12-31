@@ -21,11 +21,12 @@
  * across, the right button) reaches the window once.  So does a press in a
  * bottom corner that is no swipe of the on-screen keyboard, also while the
  * other corner's panel is open; on the open panel it is the panel's key.
+ * A docked or floating window hears it too, where no other edge's swipe is.
  *
  * The real shell (shell.c), App Home (home.c), on-screen keyboard
  * (keyboard.c) and rules (edge.c), with the
  * rest of the compositor faked; there is no window but in the fullscreen
- * cases, so a button the shell leaves is seen as one not taken.
+ * and the corners' cases, so a button the shell leaves is seen as one not taken.
  *
  *   sh tests/wayland-edge-screens-host-test.sh
  */
@@ -78,9 +79,12 @@ static struct kwl_object *test_top;
  * What the window heard since the case began: the left button's presses and
  * releases, the right's, the motions, where the last press and the last
  * event were, the fingers given back and how, how often a window left
- * fullscreen, and the keys pressed on the on-screen keyboard.
+ * fullscreen, the keys pressed on the on-screen keyboard, and the resizes of a
+ * window begun and ended.
  */
 static struct {
+	unsigned resizes;
+	unsigned resizes_ended;
 	unsigned key_count;
 	uint32_t keys[8];
 	unsigned presses;
@@ -129,6 +133,8 @@ static void case_corner_drag(void);
 static void case_corner_changed(void);
 static void case_corner_swipe(void);
 static void case_corner_panel(void);
+static void case_corner_window(void);
+static void test_windowed(int docked);
 static void test_fullscreen(void);
 static void test_seat_button(uint32_t button, uint32_t state, enum kwl_contact_source source);
 static void test_seat_motion(int32_t x, int32_t y, enum kwl_contact_source source);
@@ -223,6 +229,13 @@ uint64_t kwl_milliseconds(void) { return test_now; }
 
 /* What the on-screen keyboard's panel asks as it opens and closes: nothing is typed or written, and no field is there. */
 struct kwl_hand_ink;
+int kwl_arrange_glide(struct kwl_server *server, const struct kwl_object *surface, int32_t rect[4]) { (void)server; (void)surface; (void)rect; return 0; }
+int kwl_arrange_move_start(struct kwl_server *server, struct kwl_object *surface, int32_t x, int32_t y) { (void)server; (void)surface; (void)x; (void)y; return 0; }
+int kwl_decoration_server(const struct kwl_object *surface) { (void)surface; return 1; }
+int kwl_desktop_is(const struct kwl_object *surface) { (void)surface; return 0; }
+struct kwl_object *kwl_sheet_of(const struct kwl_object *parent) { (void)parent; return NULL; }
+int kwl_window_send_configure(struct kwl_object *surface) { (void)surface; return 0; }
+void kwl_surface_size(const struct kwl_object *surface, uint32_t *width, uint32_t *height) { *width = surface->window_width; *height = surface->window_height; }
 int kwl_ime_choose(struct kwl_server *server, int on) { (void)server; (void)on; return 0; }
 int kwl_ime_key_early(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state) { (void)server; (void)time; (void)key; (void)state; return 0; }
 int kwl_ime_key_grab(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state, int repeat) { (void)server; (void)time; (void)key; (void)state; (void)repeat; return 0; }
@@ -236,6 +249,46 @@ void kwl_keyboard_inset_notify(struct kwl_server *server, const int32_t *panel) 
 struct kwl_text_input *kwl_text_input_current(struct kwl_server *server) { (void)server; return NULL; }
 
 void kwl_seat_frame(struct kwl_server *server) { (void)server; test_heard.frames++; }
+
+/* A window's frame starts a resize, which the seat's release ends. */
+int
+kwl_toplevel_resize_start(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	uint32_t edges)
+{
+	(void)edges;
+	server->resize = surface;
+	test_heard.resizes++;
+	return 0;
+}
+
+/* A button given to the compositor again, as the seat does. */
+int
+kwl_seat_button_shell(
+	struct kwl_server *server,
+	uint32_t time,
+	uint32_t button,
+	uint32_t state)
+{
+	int taken;
+
+	(void)time;
+	server->buttons_down &= ~1U;
+	if (state != 0U)
+		server->buttons_down |= 1U;
+
+	/* A resize takes the release that ends it. */
+	if (state == 0U && server->resize != NULL) {
+		server->resize = NULL;
+		test_heard.resizes_ended++;
+		return 1;
+	}
+
+	/* The shell. */
+	taken = kwl_glass_button(server, button, state);
+	return taken;
+}
 
 /* A key of the on-screen keyboard reaches the window: its press is kept. */
 void
@@ -348,6 +401,7 @@ main(
 	case_corner_changed();
 	case_corner_swipe();
 	case_corner_panel();
+	case_corner_window();
 
 	/* Succeeded when none failed. */
 	fprintf(stderr, "edge-screens host test: %u checks, %u failures\n", test_checks, test_failures);
@@ -1021,6 +1075,98 @@ case_corner_panel(
 	test_seat_motion(TEST_WIDTH - 170, space_y - 150, KWL_CONTACT_TOUCH);
 	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_TOUCH);
 	test_check(!kwl_keyboard_at(TEST_WIDTH - 5, TEST_HEIGHT - 9) && test_heard.key_count == 5U, "the same swipe again closes it", TEST_DESKTOP);
+}
+
+/* A press in a corner over a docked or floating window that is no swipe is that window's, but where the other edges' swipes begin. */
+static void
+case_corner_window(
+	void)
+{
+	/* The mouse's click on the docked window. */
+	test_windowed(1);
+	test_seat_press(20, TEST_HEIGHT - 12, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U, "the press over a docked window waits", TEST_DESKTOP);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 1U && test_heard.releases == 1U, "a corner's click reaches the docked window once", TEST_DESKTOP);
+	test_check(test_heard.press_x == 20 && test_heard.press_y == TEST_HEIGHT - 12, "where it was pressed", TEST_DESKTOP);
+	test_check(test_server.buttons_down == 0U, "and no button stays held", TEST_DESKTOP);
+
+	/* A drag up along the right side, as a scroll bar's. */
+	test_windowed(1);
+	test_seat_press(TEST_WIDTH - 20, TEST_HEIGHT - 12, KWL_CONTACT_POINTER);
+	test_seat_motion(TEST_WIDTH - 20, TEST_HEIGHT - 60, KWL_CONTACT_POINTER);
+	test_seat_motion(TEST_WIDTH - 20, TEST_HEIGHT - 90, KWL_CONTACT_POINTER);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 1U && test_heard.motions == 2U && test_heard.releases == 1U, "a drag up reaches the docked window", TEST_DESKTOP);
+
+	/* A finger's tap above the bottom edge's strip; in the strip it stays the edge's. */
+	test_windowed(1);
+	test_seat_press(20, TEST_HEIGHT - 24, KWL_CONTACT_TOUCH);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_TOUCH);
+	test_check(test_heard.fingers == 1U && test_heard.taps == 1U, "a finger's tap reaches the docked window once", TEST_DESKTOP);
+	test_windowed(1);
+	test_seat_press(20, TEST_HEIGHT - 12, KWL_CONTACT_TOUCH);
+	test_seat_motion(20, TEST_HEIGHT - 60, KWL_CONTACT_TOUCH);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_TOUCH);
+	test_check(test_heard.fingers == 0U && !test_home_open(), "a finger up from the corner's strip opens nothing", TEST_DESKTOP);
+
+	/* At the side edge the desktops' swipe does not begin. */
+	test_windowed(1);
+	test_seat_press(10, TEST_HEIGHT - 12, KWL_CONTACT_POINTER);
+	test_seat_motion(80, TEST_HEIGHT - 12, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U && !test_server.desktop_press, "a drag from the side edge's corner begins nothing", TEST_DESKTOP);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+
+	/* A floating window's frame in the corner resizes it, also when the press lets go at once. */
+	test_windowed(0);
+	test_seat_press(TEST_WIDTH - 20, TEST_HEIGHT - 20, KWL_CONTACT_POINTER);
+	test_seat_motion(TEST_WIDTH - 20, TEST_HEIGHT - 80, KWL_CONTACT_POINTER);
+	test_check(test_heard.resizes == 1U && test_heard.presses == 0U && test_heard.motions == 0U, "a drag of the frame in the corner resizes", TEST_DESKTOP);
+	(void)kwl_seat_button_shell(&test_server, 0U, KWL_BUTTON_LEFT, 0U);
+	test_windowed(0);
+	test_seat_press(TEST_WIDTH - 20, TEST_HEIGHT - 20, KWL_CONTACT_POINTER);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.resizes == 1U && test_heard.resizes_ended == 1U && test_heard.releases == 0U, "a click on the frame leaves no resize", TEST_DESKTOP);
+
+	/* The window went away, or App Home came over it. */
+	test_windowed(1);
+	test_seat_press(20, TEST_HEIGHT - 12, KWL_CONTACT_POINTER);
+	test_window.mapped = 0;
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U, "a window that went away hears nothing", TEST_DESKTOP);
+	test_windowed(1);
+	test_seat_press(20, TEST_HEIGHT - 12, KWL_CONTACT_POINTER);
+	test_server.home = 1.0f;
+	test_server.home_to = 1.0f;
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U && !test_server.home_page_press, "nor does one under App Home", TEST_DESKTOP);
+
+	/* The swipe still opens the keyboard. */
+	test_windowed(1);
+	test_seat_press(TEST_WIDTH - 20, TEST_HEIGHT - 24, KWL_CONTACT_POINTER);
+	test_seat_motion(TEST_WIDTH - 170, TEST_HEIGHT - 174, KWL_CONTACT_POINTER);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(kwl_keyboard_at(TEST_WIDTH - 5, TEST_HEIGHT - 9) && test_heard.presses == 0U && test_heard.motions == 0U, "the swipe over a window opens the panel", TEST_DESKTOP);
+}
+
+/* The desktop with one window, docked or floating with its frame's corner in the right corner, which has heard nothing. */
+static void
+test_windowed(
+	int docked)
+{
+	test_fullscreen();
+	test_window.fullscreen = 0;
+	test_window.mapped = 1;
+	test_window.role = &test_other;
+	test_other.top = &test_other;
+	test_window.output = KWL_PLANE_ANCHOR;
+	test_window.maximized = docked;
+	test_window.window_width = 400U;
+	test_window.window_height = 300U;
+	test_window.x = TEST_WIDTH - 26 - 400;
+	test_window.y = TEST_HEIGHT - 26 - 300;
+	test_client.objects = &test_window;
+	test_server.clients = &test_client;
 }
 
 /* The desktop with a fullscreen window on top, which has heard nothing. */

@@ -20,7 +20,7 @@
  * enough (KEYBOARD_FLICK_DISTANCE at KEYBOARD_FLICK_SPEED).  The corners are the
  * keyboard's before Wiseview's bottom edge and the desktops' side edges
  * (shell.c asks the keyboard first), so those gestures start outside them.
- * Over a fullscreen window a contact that is no swipe is the window's press,
+ * Over a window a contact that is no swipe is the window's press,
  * and over the open panel it is the panel's.
  *
  * The panels are built into the screen's edges (ws102-p021, design §2.3):
@@ -159,7 +159,7 @@
 /* The finger the panel hears for a contact in a corner that is no swipe: no finger of a touch screen has this id. */
 #define KEYBOARD_CORNER_FINGER	0x7fffffffU
 
-/* How far a contact goes along an edge, not armed, before it is a drag of the fullscreen window under it. */
+/* How far a contact goes along an edge, not armed, before it is a drag of the window under it. */
 #define KEYBOARD_SLIP		40
 
 /*
@@ -1582,7 +1582,7 @@ keyboard_contact_begin(
 	keyboard.contact.start_clock_ms = kwl_milliseconds();
 	keyboard.contact.x = x;
 	keyboard.contact.y = y;
-	keyboard.contact.window = kwl_top_window(server);
+	keyboard.contact.window = kwl_glass_corner_window(server, server->shell_source, x, y);
 	keyboard_sample(x, y, time);
 
 	/* Succeeded: the contact is the keyboard's. */
@@ -1624,7 +1624,7 @@ keyboard_contact_move(
 		return 1;
 	}
 
-	/* Too late to arm: the contact is let go (without effect until it ends, unless it is a fullscreen window's). */
+	/* Too late to arm: the contact is let go (without effect until it ends, unless it is a window's). */
 	elapsed = time - keyboard.contact.start_time;
 	if (!keyboard.contact.expired && elapsed > KEYBOARD_ARM_MS) {
 		keyboard.contact.expired = 1;
@@ -1677,7 +1677,7 @@ keyboard_contact_end(
 	keyboard_sample(x, y, time);
 	server->dirty = 1;
 
-	/* A contact that never armed (a timeout was logged then) is a click of a fullscreen window, or ends without effect. */
+	/* A contact that never armed (a timeout was logged then) is a click of a window, or ends without effect. */
 	if (!keyboard.contact.armed) {
 		if (!keyboard.contact.expired)
 			keyboard_say(server, "KWL OSK cancel reason=unarmed\n");
@@ -1717,7 +1717,7 @@ keyboard_contact_end(
 
 /*
  * Gives the corner's contact, which is no swipe, to the open panel under it,
- * or to the fullscreen window it began over (kwl_glass_give_press).  Returns
+ * or to the window it began over (kwl_glass_give_press).  Returns
  * 1 when the contact stays the keyboard's, 0 when it is the window's.
  */
 static int
@@ -1749,13 +1749,17 @@ keyboard_contact_give(
 		return 1;
 	}
 
-	/* No fullscreen window to hear it. */
+	/* No window to hear it. */
 	given = kwl_glass_give_press(server, keyboard.contact.window, keyboard.contact.source, keyboard.contact.start_x, keyboard.contact.start_y, lifted);
 	if (!given)
 		return 1;
 
-	/* Succeeded: what follows is the window's too. */
+	/* What follows is the window's too, or the shell's, which had the event in hand already. */
 	keyboard.contact.active = 0;
+	if (given < 0)
+		return 1;
+
+	/* Succeeded: the window's. */
 	return 0;
 }
 
