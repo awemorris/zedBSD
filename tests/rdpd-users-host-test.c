@@ -8,7 +8,8 @@
 /*
  * Host test of the NTLM users file of rdpd (userland/desktop/rdpd/main.c):
  * adding a user keeps every other line of the file, or leaves the file as it
- * was, and an entry gives its user's hash or nothing.  The file is in the output directory, and its opening and reading can
+ * was, and an entry gives its user's hash or nothing.  It also tests that the
+ * socket of a connection closes on exec.  The file is in the output directory, and its opening and reading can
  * be made to fail.  The hash of a password is faked.
  *
  *   sh tests/rdpd-users-host-test.sh OUTDIR
@@ -17,8 +18,11 @@
 #include "userland/desktop/rdpd/rdpd.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -65,11 +69,14 @@ static int temporary_is_gone(void);
 static int add_user(const char *name, const char *password);
 static void test_add(void);
 static void test_empty_password(void);
+static void test_password_length(void);
 static void test_unreadable(void);
 static void test_read_error(void);
 static void test_long_lines(void);
+static void test_long_lines_read(void);
 static int signs_in(const char *name, const char *password);
 static void test_entries(void);
+static void test_accept(void);
 
 /* The fake library. */
 
@@ -351,6 +358,41 @@ test_empty_password(void)
 	}
 }
 
+/* A password up to 255 bytes is taken whole, and a longer one is refused, not cut. */
+static void
+test_password_length(void)
+{
+	static const char *const endings[] = { "", "\n", "\r\n", "\r\ry\n" };
+	static char input[700];
+	size_t length;
+	size_t i;
+	int status;
+	int same;
+	int wanted;
+
+	/* The lengths about the limit, and one far past it, with each ending. */
+	for (length = 250U; length <= 600U; length++) {
+		if (length == 261U)
+			length = 600U;
+		for (i = 0U; i < sizeof(endings) / sizeof(endings[0]); i++) {
+			memset(input, 'p', length);
+			(void)snprintf(input + length, sizeof(input) - length, "%s", endings[i]);
+			put_file(RDPD_NTLM_USERS_PATH, "alice:old\nbob:secret\n");
+			status = add_user("alice", input);
+
+			/* The last ending is a part of the password, three bytes more. */
+			wanted = length <= 255U;
+			if (i == 3U)
+				wanted = length + 3U <= 255U;
+			same = file_is("alice:old\nbob:secret\n");
+			if (wanted)
+				check(status == 0 && !same, "password length", "taken");
+			else
+				check(status == 1 && same, "password length", "refused");
+		}
+	}
+}
+
 /* A file that is there but cannot be opened stays as it is. */
 static void
 test_unreadable(void)
@@ -427,6 +469,54 @@ test_long_lines(void)
 	}
 }
 
+/* The rest of a line longer than the server's buffer is not read as an entry. */
+static void
+test_long_lines_read(void)
+{
+	static char text[2048];
+	static char filler[1101];
+	size_t length;
+	int status;
+	int found;
+	int usable;
+	int wanted;
+
+	/* Every length about the buffer's and about twice it, for another user's line and for a comment. */
+	for (length = 500U; length <= 1030U; length++) {
+		if (length == 521U)
+			length = 1010U;
+		memset(filler, 'x', sizeof(filler));
+		filler[length] = '\0';
+
+		/* What looks like alice's line lets nobody in, and carol's own line does. */
+		(void)snprintf(text, sizeof(text), "bob:%salice:tail\ncarol:y\n", filler);
+		put_file(RDPD_NTLM_USERS_PATH, text);
+		found = signs_in("alice", "tail");
+		check(!found, "long read", "the end of another's line lets nobody in");
+		status = cmd_has_user("alice");
+		check(status == 1, "long read", "the end of another's line is no user");
+		found = signs_in("carol", "y");
+		check(found, "long read", "the line after it lets its user in");
+		status = cmd_has_user("carol");
+		check(status == 0, "long read", "the line after it is a user");
+
+		/* The end of a comment offers no NLA. */
+		(void)snprintf(text, sizeof(text), "#%salice:tail\n", filler);
+		put_file(RDPD_NTLM_USERS_PATH, text);
+		found = ntlm_users_scan(NULL, NULL);
+		check(!found, "long read", "the end of a comment is no usable entry");
+
+		/* A password whose line does not fit in the buffer is unusable, not cut to what fits. */
+		(void)snprintf(text, sizeof(text), "bob:%s\n", filler);
+		put_file(RDPD_NTLM_USERS_PATH, text);
+		found = signs_in("bob", filler);
+		usable = ntlm_users_scan(NULL, NULL);
+		wanted = length + 5U < 512U;
+		check(found == wanted, "long read", "a password is used only whole");
+		check(usable == wanted, "long read", "a cut password alone is no usable entry");
+	}
+}
+
 /* Tells whether the hash the users file gives for the user is that of the password. */
 static int
 signs_in(
@@ -495,6 +585,51 @@ test_entries(void)
 	}
 }
 
+/* The socket of an accepted connection closes on exec. */
+static void
+test_accept(void)
+{
+	struct sockaddr_in address;
+	socklen_t size;
+	int listening;
+	int client;
+	int accepted;
+	int flags;
+	int rc;
+
+	/* A listening socket of the loopback, on a port of the system's choice. */
+	listening = socket(AF_INET, SOCK_STREAM, 0);
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	rc = bind(listening, (struct sockaddr *)&address, sizeof(address));
+	check(rc == 0, "setup", "bind");
+	rc = listen(listening, 1);
+	check(rc == 0, "setup", "listen");
+	size = sizeof(address);
+	rc = getsockname(listening, (struct sockaddr *)&address, &size);
+	check(rc == 0, "setup", "getsockname");
+
+	/* A client's connection waits in the queue. */
+	client = socket(AF_INET, SOCK_STREAM, 0);
+	rc = connect(client, (struct sockaddr *)&address, sizeof(address));
+	check(rc == 0, "setup", "connect");
+	if (rc != 0)
+		return;
+
+	/* The server takes it. */
+	accepted = accept_client(listening);
+	flags = fcntl(accepted, F_GETFD);
+	check(accepted >= 0 && (flags & FD_CLOEXEC) != 0, "accept", "closes on exec");
+
+	/* A socket that is not listening gives none. */
+	flags = accept_client(client);
+	check(flags == -1, "accept", "an error is told");
+	(void)close(accepted);
+	(void)close(client);
+	(void)close(listening);
+}
+
 /*
  * Runs the groups of checks and reports.
  */
@@ -509,10 +644,13 @@ main(void)
 	/* The groups. */
 	test_add();
 	test_empty_password();
+	test_password_length();
 	test_unreadable();
 	test_read_error();
 	test_long_lines();
+	test_long_lines_read();
 	test_entries();
+	test_accept();
 	printf("rdpd-users: %u checks, %u failures\n", checks, failures);
 	if (failures != 0U) {
 		printf("rdpd-users: FAIL\n");

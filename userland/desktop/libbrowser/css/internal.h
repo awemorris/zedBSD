@@ -1910,8 +1910,14 @@ struct css_custom_metrics {
 	float root_line_height;
 	float viewport_width;
 	float viewport_height;
-	/* The writing mode is a vertical one (vi and vb). */
+	/* The writing mode is a vertical one (vi, vb, cqi and cqb). */
 	int vertical;
+	/*
+	 * One axis of the size the container-relative units are measured against (vertical: the height), asked only for a value
+	 * that has one (NULL: such a value is not computed).
+	 */
+	float (*query_size)(void *context, int vertical);
+	void *query_context;
 	/* The engine that measures a font for ch, ex, cap and ic and the root's for rch, rex, rcap and ric (NULL: ratios of the em), and the zoom the lengths above are divided by. */
 	struct css_engine *engine;
 	float zoom;

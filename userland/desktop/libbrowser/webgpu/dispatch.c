@@ -1,0 +1,366 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Running the commands of a chunk on the device's thread: a table with a row
+ * for each operation, whose function calls the device layer.
+ */
+
+#include "webgpu/command.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void webgpu_dispatch_release(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_label(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_adapter(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_device(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_device_destroy(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_errors_push(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_errors_pop(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_queue_done(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_buffer_map(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_buffer_map_refuse(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_buffer_unmap(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_buffer_destroy(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_write_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
+
+/*
+ * The operations in the order of enum webgpu_op.  The table is constant.  The
+ * flush mark is on the calls after which a page waits for an answer.
+ */
+static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = {
+	{sizeof(struct webgpu_command_release), webgpu_dispatch_release, -1, 0},
+	{sizeof(struct webgpu_command_label), webgpu_dispatch_label, -1, 0},
+	{sizeof(struct webgpu_command_adapter), webgpu_dispatch_adapter, -1, 1},
+	{sizeof(struct webgpu_command_device), webgpu_dispatch_device, -1, 1},
+	{sizeof(struct webgpu_command_device_destroy), webgpu_dispatch_device_destroy, -1, 0},
+	{sizeof(struct webgpu_command_errors_push), webgpu_dispatch_errors_push, -1, 0},
+	{sizeof(struct webgpu_command_promise), webgpu_dispatch_errors_pop, -1, 1},
+	{sizeof(struct webgpu_command_promise), webgpu_dispatch_queue_done, -1, 1},
+	{sizeof(struct webgpu_command_buffer), webgpu_dispatch_buffer, -1, 0},
+	{sizeof(struct webgpu_command_buffer_map), webgpu_dispatch_buffer_map, -1, 1},
+	{sizeof(struct webgpu_command_buffer_name), webgpu_dispatch_buffer_map_refuse, -1, 1},
+	{sizeof(struct webgpu_command_buffer_unmap), webgpu_dispatch_buffer_unmap, (int)offsetof(struct webgpu_command_buffer_unmap, data), 0},
+	{sizeof(struct webgpu_command_buffer_name), webgpu_dispatch_buffer_destroy, -1, 0},
+	{sizeof(struct webgpu_command_write_buffer), webgpu_dispatch_write_buffer, (int)offsetof(struct webgpu_command_write_buffer, data), 0}
+};
+
+/*
+ * Finds the row of an operation.
+ */
+const struct webgpu_command_info *
+webgpu_command_info(
+	enum webgpu_op op)
+{
+	assert(op < WEBGPU_OP_COUNT);
+
+	/* The table is indexed by the operation. */
+	return &webgpu_command_table[op];
+}
+
+/*
+ * Runs the records of one chunk in order, frees the blocks they own and frees
+ * the chunk.  Only the device's thread calls it.
+ */
+void
+webgpu_dispatch(
+	struct webgpu_session *session,
+	struct webgpu_chunk *chunk)
+{
+	const struct webgpu_command_info *info;
+	struct webgpu_record *record;
+	void *command;
+	size_t at;
+
+	/* Each record in turn. */
+	for (at = 0; at < chunk->used; at += (size_t)record->total) {
+		record = webgpu_chunk_record(chunk, at);
+		info = webgpu_command_info((enum webgpu_op)record->op);
+		assert(record->payload == info->size);
+
+		/* Runs the command, after which nothing reads its block. */
+		command = record + 1;
+		info->run(session, command);
+		webgpu_dispatch_free_block(info, command);
+	}
+
+	free(chunk);
+}
+
+/*
+ * Frees a chunk that is not run, with the blocks its records own.
+ */
+void
+webgpu_chunk_discard(
+	struct webgpu_chunk *chunk)
+{
+	const struct webgpu_command_info *info;
+	struct webgpu_record *record;
+	size_t at;
+
+	/* Only the blocks have to be freed besides the chunk itself. */
+	for (at = 0; at < chunk->used; at += (size_t)record->total) {
+		record = webgpu_chunk_record(chunk, at);
+		info = webgpu_command_info((enum webgpu_op)record->op);
+		webgpu_dispatch_free_block(info, record + 1);
+	}
+
+	free(chunk);
+}
+
+/* The page's last hold on a handle goes. */
+static void
+webgpu_dispatch_release(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_release *release;
+
+	UNUSED_PARAMETER(session);
+
+	/* The object goes when nothing else holds it. */
+	release = command;
+	webgpu_object_release(release->object);
+}
+
+/* Sets the label of an object. */
+static void
+webgpu_dispatch_label(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_label *label;
+
+	UNUSED_PARAMETER(session);
+
+	/* The label is in the record; the object keeps a copy. */
+	label = command;
+	webgpu_object_label(label->object, label->label);
+}
+
+/* Answers requestAdapter with what the session's adapter can do. */
+static void
+webgpu_dispatch_adapter(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_adapter *adapter;
+	struct webgpu_capabilities *capabilities;
+	struct webgpu_reply reply;
+
+	/* The reply answers the promise. */
+	adapter = command;
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = WEBGPU_REPLY_ADAPTER;
+	reply.token = adapter->promise;
+
+	/* A lost session has no adapter to give. */
+	if (session->lost != 0) {
+		reply.error = WEBGPU_ERROR_INTERNAL;
+		webgpu_session_reply(session, &reply);
+		return;
+	}
+
+	/* The features and limits go with the reply. */
+	capabilities = malloc(sizeof(*capabilities));
+	if (capabilities == NULL) {
+		reply.error = WEBGPU_ERROR_MEMORY;
+		webgpu_session_reply(session, &reply);
+		return;
+	}
+
+	capabilities->features = session->features;
+	capabilities->limits = session->limits;
+	reply.data = capabilities;
+	reply.size = sizeof(*capabilities);
+	webgpu_session_reply(session, &reply);
+}
+
+/* Opens the device of requestDevice. */
+static void
+webgpu_dispatch_device(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_device *open;
+
+	/* The device layer answers the promise. */
+	open = command;
+	webgpu_device_open(session, open->device, open->token, open->promise, &open->descriptor);
+}
+
+/* Loses a device that the page destroyed. */
+static void
+webgpu_dispatch_device_destroy(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_device_destroy *destroy;
+
+	UNUSED_PARAMETER(session);
+
+	/* A device is lost only once, so a second destroy does nothing. */
+	destroy = command;
+	webgpu_device_lose(destroy->device, 1, "the device was destroyed");
+}
+
+/* Pushes an error scope. */
+static void
+webgpu_dispatch_errors_push(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_errors_push *push;
+
+	UNUSED_PARAMETER(session);
+
+	/* The scope catches one kind of error. */
+	push = command;
+	webgpu_errors_push(push->device, push->filter);
+}
+
+/* Pops an error scope. */
+static void
+webgpu_dispatch_errors_pop(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_promise *pop;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer answers the promise. */
+	pop = command;
+	webgpu_errors_pop(pop->device, pop->promise);
+}
+
+/* Answers onSubmittedWorkDone when the work is over. */
+static void
+webgpu_dispatch_queue_done(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_promise *done;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer waits for the serial. */
+	done = command;
+	webgpu_queue_done(done->device, done->promise);
+}
+
+/* Makes a buffer. */
+static void
+webgpu_dispatch_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_buffer *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes a buffer of the device. */
+	make = command;
+	webgpu_buffer_create(make->device, make->buffer, &make->descriptor);
+}
+
+/* Asks for a mapping. */
+static void
+webgpu_dispatch_buffer_map(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_buffer_map *map;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer answers the promise. */
+	map = command;
+	webgpu_buffer_map(map->buffer, map->mode, map->offset, map->size, map->promise);
+}
+
+/* Raises the error of a mapAsync on a buffer that is mapped or waiting for a map. */
+static void
+webgpu_dispatch_buffer_map_refuse(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_buffer_name *refused;
+	char name[WEBGPU_NAME_ROOM];
+
+	UNUSED_PARAMETER(session);
+
+	/* The page has already rejected the promise. */
+	refused = command;
+	webgpu_object_name(&refused->buffer->object, name, sizeof(name));
+	webgpu_report(refused->buffer->object.device, WEBGPU_ERROR_VALIDATION, "%s: mapAsync of a buffer that is mapped or waiting for a map", name);
+}
+
+/* Gives a mapping back. */
+static void
+webgpu_dispatch_buffer_unmap(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_buffer_unmap *unmap;
+
+	UNUSED_PARAMETER(session);
+
+	/* A mapping for reading comes with no bytes. */
+	unmap = command;
+	webgpu_buffer_unmap(unmap->buffer, unmap->offset, unmap->data.bytes, unmap->data.size);
+}
+
+/* Destroys a buffer. */
+static void
+webgpu_dispatch_buffer_destroy(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_buffer_name *destroy;
+
+	UNUSED_PARAMETER(session);
+
+	/* A second destroy does nothing. */
+	destroy = command;
+	webgpu_buffer_destroy(destroy->buffer);
+}
+
+/* Writes into a buffer in the order of the queue. */
+static void
+webgpu_dispatch_write_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_write_buffer *write;
+
+	UNUSED_PARAMETER(session);
+
+	/* The bytes belong to the command until it has run. */
+	write = command;
+	webgpu_queue_write_buffer(write->device, write->buffer, write->offset, write->data.bytes, write->data.size);
+}
+
+/* Frees the block of a command, if its operation has one. */
+static void
+webgpu_dispatch_free_block(
+	const struct webgpu_command_info *info,
+	const void *command)
+{
+	struct webgpu_block block;
+
+	/* Most operations own no memory. */
+	if (info->block < 0)
+		return;
+
+	memcpy(&block, (const unsigned char *)command + info->block, sizeof(block));
+	free(block.bytes);
+}

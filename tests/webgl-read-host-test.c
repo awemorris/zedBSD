@@ -20,6 +20,7 @@
 
 #include "gpu/share.h"
 #include "paint/shared-image.h"
+#include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -146,6 +147,13 @@ main(
 	uint32_t count;
 	VkResult result;
 	int error;
+
+	/* The program's threads, with which the process's table of GPU sessions is locked. */
+	error = browser_threads_set(browser_threads_posix());
+	if (error != 0) {
+		printf("browser_threads_set: %s\n", strerror(error));
+		return 1;
+	}
 
 	/* The page's instance. */
 	memset(&application, 0, sizeof(application));
@@ -1194,7 +1202,7 @@ test_picture(
 		expect(context, GL_NO_ERROR, "no error after them");
 
 		/* A lost context has none. */
-		webgl_context_lose(context);
+		webgl_session_lose(context->session);
 		error = webgl_read_picture(context, picture, sizeof(picture));
 		check(error == EIO, "a lost context has no picture");
 		webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, picture, 4U, GL_UNSIGNED_BYTE);

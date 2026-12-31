@@ -18,6 +18,7 @@
 
 #include "gpu/share.h"
 #include "paint/shared-image.h"
+#include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -114,6 +115,13 @@ main(
 	uint32_t count;
 	VkResult result;
 	int error;
+
+	/* The program's threads, with which the process's table of GPU sessions is locked. */
+	error = browser_threads_set(browser_threads_posix());
+	if (error != 0) {
+		printf("browser_threads_set: %s\n", strerror(error));
+		return 1;
+	}
 
 	/* The page's instance and the maker on its first device. */
 	memset(&application, 0, sizeof(application));
@@ -1299,6 +1307,7 @@ test_lost(
 	struct webgl_session *session;
 	struct webgl_context *context;
 	struct webgl_object *buffer;
+	struct webgl_object *made;
 	struct webgl_value value;
 	const unsigned char bytes[4] = { 1U, 2U, 3U, 4U };
 	const GLfloat floats[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -1312,11 +1321,14 @@ test_lost(
 	}
 	buffer = webgl_create_buffer(context);
 	webgl_bind_buffer(context, GL_ARRAY_BUFFER, buffer);
-	webgl_context_lose(context);
+	webgl_session_lose(context->session);
 	first = webgl_get_error(context);
 	check(first == WEBGL_CONTEXT_LOST_WEBGL, "the loss is told");
 
-	check(webgl_create_buffer(context) == NULL, "createBuffer gives null");
+	made = webgl_create_buffer(context);
+	check(made != NULL && made->name == 0U, "createBuffer gives an object of no GL name");
+	check(made != NULL && webgl_is_buffer(context, made) == 0, "which is no buffer");
+	webgl_object_drop(made);
 	webgl_delete_buffer(context, buffer);
 	check(!buffer->deleted, "deleteBuffer does nothing");
 	check(webgl_is_buffer(context, buffer) == 0, "isBuffer is false");

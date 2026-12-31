@@ -332,3 +332,16 @@ where the picture puts it: only the elements from the svg down to it are styled
 and transformed, and its bounding box is mapped into the svg's box
 (`page_svg_element_place`).  Its computed width, height and transform are taken
 against the same viewport.
+
+## Container queries
+
+A rule under `@container` is judged only after its selector matched. The size
+features are asked of the box the last layout gave the container, and an
+element whose containers' sizes, fonts or zooms changed is styled again after
+the layout. `style()` compares with the container's computed value: the query's
+value is computed as if it were declared on the container (its references,
+the CSS-wide keywords, and for a registered property its syntax, its lengths
+in the container's font and containers, and its colors in the container's
+color scheme), and `style(--x)` asks whether the value differs from the
+initial one. The `style()` of an `if()` is judged the same way for the element
+itself, before its font is known.

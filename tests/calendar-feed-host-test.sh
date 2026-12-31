@@ -19,6 +19,7 @@ CORE=$CALENDAR/core
 ONLINE=$ROOT/userland/desktop/libonline
 
 mkdir -p "$OUT/shim/crypto" "$OUT/shim/ssl" "$OUT/inc/truetype" "$ROOT/build/tmp" || exit 2
+OUT=$(cd "$OUT" && pwd) || exit 2
 export TMPDIR="$OUT"
 cp "$ROOT/include/libc/truetype/truetype.h" "$OUT/inc/truetype/" || exit 2
 for header in crypto err x509; do
@@ -95,13 +96,16 @@ build() {
 build calendar-feed-host-test -DCF_LOOK_MS=100 -DCF_BEHIND_MS=100 || exit 2
 build calendar-feed-watch-test -DCF_LOOK_MS=10000 -DCF_BEHIND_MS=10000 -DCF_FRONT_MS=200 -DCF_SETTLE_MS=1500 || exit 2
 
-# The control socket's path must be short enough for a socket's name.
-RUN=$(mktemp -d "$ROOT/build/tmp/cf.XXXXXX") || exit 2
-WATCH=$(mktemp -d "$ROOT/build/tmp/cf.XXXXXX") || exit 2
-timeout 600 "$OUT/calendar-feed-host-test" "$RUN" > "$OUT/time.log" 2>&1
+# The control socket's path must be short enough for a socket's name, however
+# long the tree's is, and the stores take only an absolute one, so the
+# programs run beside their directories and name them through the current one.
+cd "$ROOT/build/tmp" || exit 2
+RUN=$(mktemp -d cf.XXXXXX) || exit 2
+WATCH=$(mktemp -d cf.XXXXXX) || exit 2
+timeout 600 "$OUT/calendar-feed-host-test" "/proc/self/cwd/$RUN" > "$OUT/time.log" 2>&1
 timed=$?
 cat "$OUT/time.log" | grep -v '^calendar-feed: PASS$'
-timeout 120 "$OUT/calendar-feed-watch-test" "$WATCH" watch > "$OUT/watch.log" 2>&1
+timeout 120 "$OUT/calendar-feed-watch-test" "/proc/self/cwd/$WATCH" watch > "$OUT/watch.log" 2>&1
 watched=$?
 cat "$OUT/watch.log" | grep -v '^calendar-feed: PASS$'
 if [ "$timed" -ne 0 ] || [ "$watched" -ne 0 ]; then

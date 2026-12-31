@@ -380,6 +380,37 @@ page_node_box(
 }
 
 /*
+ * Gives one font unit of a media query a script asks (measure, CSS_FONT_MEASURE_*) in CSS pixels by the initial font at
+ * its initial size; negative where the page cannot be laid out or has no fonts open.  context is the page.
+ */
+float
+page_media_font_unit(
+	void *context,
+	int measure)
+{
+	struct page *page;
+	struct css_zero_font key;
+	float size;
+	int laid;
+
+	/* The fonts are those the layout opens. */
+	page = context;
+	laid = geometry_layout(page);
+	if (!laid || !page->text_open)
+		return -1.0f;
+
+	/* The initial font's measure, as the styles measure it. */
+	css_media_font_key(measure, &key);
+	if (measure == CSS_FONT_MEASURE_ZERO)
+		size = layout_zero_width(&page->text, page->document->font_scope, &key);
+	else
+		size = layout_font_measure(&page->text, page->document->font_scope, &key);
+
+	/* Succeeded: the measure. */
+	return size;
+}
+
+/*
  * Tells for bind_host.layout_waiting whether the page that shows the document
  * is to be laid out again.  Nothing is styled or laid out to answer.
  */
@@ -4960,6 +4991,7 @@ geometry_tree_box_layout(
 	/* Its borders, in the order top, right, bottom, left. */
 	box->block = block;
 	if (block) {
+		box->table = first->style->display == CSS_DISPLAY_TABLE || first->style->display == CSS_DISPLAY_INLINE_TABLE;
 		box->border_top = layout_to_px(first->border[0]);
 		box->border_right = layout_to_px(first->border[1]);
 		box->border_bottom = layout_to_px(first->border[2]);
@@ -5178,8 +5210,8 @@ page_box_content_origin(
 }
 
 /*
- * Reports what scrollIntoView and focus() read of a box's scroll-margin, scroll-padding and scroll-snap-align, in the
- * layout's pixels.  The root element's scroll-padding is of the viewport, which its document scrolls.
+ * Reports what scrollIntoView and focus() read of a box's scroll-margin and scroll-padding, in the layout's
+ * pixels.  The root element's scroll-padding is of the viewport, which its document scrolls.
  */
 static void
 geometry_scroll_snap(
@@ -5196,8 +5228,6 @@ geometry_scroll_snap(
 	style = first->style;
 	for (side = 0; side < 4; side++)
 		box->scroll_margin[side] = (double)style->scroll_margin[side];
-	box->snap_align[0] = style->scroll_snap_align[0];
-	box->snap_align[1] = style->scroll_snap_align[1];
 	box->scroll_smooth = style->scroll_behavior == CSS_SCROLL_BEHAVIOR_SMOOTH;
 
 	/* The padding box, or for the root element the viewport and the way its document scrolls. */
@@ -6051,6 +6081,7 @@ geometry_child_build(
 	record->tree.frame_remote = page_frame_remote;
 	record->tree.clip_lookup = page_svg_clip_shape;
 	record->tree.clip_cover = page_svg_clip_cover;
+	record->tree.clip_outline = page_svg_clip_outline;
 	record->tree.filter_lookup = page_svg_filter_lookup;
 	record->tree.overlay_lookup = page_media_overlay;
 	record->tree.caption_lookup = page_media_captions;

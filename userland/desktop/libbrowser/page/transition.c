@@ -102,11 +102,14 @@ page_view_transition(
 
 		/* The layout as it is now; nothing of the transition is in it yet. */
 		error = transition_layout(page);
-		if (error != 0 || page->layout.root == NULL)
+		if (error != 0)
 			return 0;
 		page->transition_on = 1;
 		page->transition.heap = page->heap;
-		error = layout_transition_measure(&page->layout, &page->transition, 1);
+
+		/* A page that shows nothing has no old state to capture. */
+		if (page->layout.root != NULL)
+			error = layout_transition_measure(&page->layout, &page->transition, 1);
 		for (index = 0; error == 0 && index < page->transition.count; index++) {
 			entry = &page->transition.names[index];
 			box = NULL;
@@ -140,7 +143,7 @@ page_view_transition(
 	page->transition.show = 1;
 	page->transition.elapsed = 0.0f;
 	page->transition_shown = page->now;
-	page->transition_held = 0;
+	page->transition.held = 0;
 	page->transition_generation++;
 	return 1;
 }
@@ -219,7 +222,7 @@ page_view_transition_time(
 	if (!page->transition_on)
 		return;
 	page->transition.elapsed = (float)(milliseconds / 1000.0);
-	page->transition_held = 1;
+	page->transition.held = 1;
 	page->transition_generation++;
 }
 
@@ -333,7 +336,7 @@ page_view_transition_tick(
 
 	if (!page->transition_on || !page->transition.show)
 		return 0;
-	if (page->transition_held)
+	if (page->transition.held)
 		return 1;
 	elapsed = (float)((page->now - page->transition_shown) / 1000.0);
 	if (elapsed < 0.0f)
@@ -372,10 +375,10 @@ page_view_transition_follow(
 	moved = 0;
 	for (index = 0; index < page->transition.count; index++) {
 		entry = &page->transition.names[index];
-		if (!entry->has_new || entry->is_root)
+		if (!entry->has_new || entry->new_is_root)
 			continue;
 		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
-		if (box == NULL || box->fragmented || !layout_transition_box_rect(box, &rect))
+		if (box == NULL || box->fragmented || !layout_transition_view_rect(&page->layout, box, &rect))
 			continue;
 		if (rect.x == entry->new_rect.x && rect.y == entry->new_rect.y &&
 		    rect.width == entry->new_rect.width && rect.height == entry->new_rect.height)
@@ -420,6 +423,7 @@ page_vt_pseudo_style(
 	int siblings;
 	int count;
 	int changed;
+	int theirs;
 	int error;
 
 	page = page_of_document(context, element->node.document);
@@ -520,8 +524,16 @@ page_vt_pseudo_style(
 			style->mix_blend_mode = 1;
 	}
 
-	/* The UA's animations by the snapshots a name has: the group moves only between two, an image fades by its state, and a group's mix-blend-mode needs both. */
-	if (error == 0 && page->transition_on && style->animation_name != NULL && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW) {
+	/*
+	 * The UA's animations by the snapshots a name has: the group moves only between two, an image fades by its state, and a
+	 * group's mix-blend-mode needs both.  An author's animation-name stands as it is.
+	 */
+	theirs = 0;
+	if (error == 0 && style->animation_name != NULL)
+		theirs = vm_string_equal_ascii(style->animation_name, "-ua-view-transition-group") ||
+		    vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-out") ||
+		    vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-in");
+	if (theirs && page->transition_on && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW) {
 		entry = layout_transition_find(&page->transition, name);
 		if (entry != NULL) {
 			given = NULL;

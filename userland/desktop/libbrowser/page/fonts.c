@@ -2631,6 +2631,7 @@ page_fonts_release_held(
 	size_t index;
 	int arrived;
 	int held;
+	int worker;
 
 	/* The faces whose files the font threads unpacked are arrived (or go on to their next sources). */
 	page_fonts_take(page);
@@ -2660,8 +2661,14 @@ page_fonts_release_held(
 	if (!arrived)
 		return;
 
-	/* They are open at once for a canvas (one that cannot be opened for want of memory is tried again at the next layout). */
-	(void)fonts_open_arrived(page, held);
+	/*
+	 * They are open at once for a canvas (one that cannot be opened for want of memory is tried again at the next layout).
+	 * A worker has no layout to open the text system and to declare the faces its script added, so both are done here.
+	 */
+	worker = page->window != NULL && page->window->worker;
+	if (worker)
+		(void)page_text_system(page);
+	(void)fonts_open_arrived(page, held || worker);
 }
 
 /* Whether a web font of one document (its number for its fonts; 0: it declared none) is still on its way. */
