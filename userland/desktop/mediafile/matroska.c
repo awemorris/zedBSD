@@ -788,7 +788,7 @@ read_laces(
 	if (*offset >= size)
 		return EINVAL;
 
-	/* The count of frames. */
+	/* It is stored less one. */
 	count = data[*offset] + 1U;
 	(*offset)++;
 	total = 0;
@@ -817,8 +817,8 @@ read_laces(
 		}
 	}
 
-	/* EBML lacing: the first size, then signed differences. */
-	if (lacing == 3U) {
+	/* EBML lacing: the first size, then signed differences; the size of a frame that is the last is not told. */
+	if (lacing == 3U && count > 1U) {
 		error = mf_mkv_vint(data, size, offset, &value, 0);
 		if (error != 0 || value > size)
 			return EINVAL;
