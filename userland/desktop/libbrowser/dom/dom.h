@@ -754,6 +754,13 @@ struct dom_element {
 	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
 	char *child_referrer;
 	int child_referrer_policy;
+	/*
+	 * The referrerpolicy attribute (a NET_REFERRER_*, 0: none) as the load of the document the frame shows, or is
+	 * about to, began, which says what of the documents around it location.ancestorOrigins hides; and whether it was
+	 * noted at the insertion for a load that has not begun.
+	 */
+	int child_container_policy;
+	int child_container_noted;
 	/* Whether that navigation is a reload, which asks the server again, not only the cache (the next load takes it). */
 	int child_revalidate;
 	/* The form-action rules the navigation carries, which its redirects are asked of (allocated; NULL: none). */

@@ -1572,6 +1572,9 @@ frame_iframe_inserted(
 	if (element->node.document != owner->document || !dom_is_connected(&element->node))
 		return 0;
 
+	/* The referrerpolicy it was inserted with is the one of its first load, and of the blank document shown until then. */
+	bind_frame_container_note(element, 1);
+
 	/* A srcdoc document loads later. */
 	if (dom_attribute_ascii(element, "srcdoc") != NULL)
 		return 0;
@@ -1601,6 +1604,7 @@ frame_iframe_inserted(
 
 	/* The scan then sees this source as loaded, as after a load of the blank document. */
 	element->child_loaded_epoch = element->child_epoch;
+	element->child_container_noted = 0;
 	dom_embedder_source_take(element, source);
 	element->child_source = source;
 	element->child_load_seen = 1;
@@ -2818,6 +2822,7 @@ frame_load_send(
 	element->child_whole = 0;
 	element->child_load_seen = 1;
 	element->child_epoch++;
+	bind_frame_container_note(element, 0);
 	blank = 0;
 	srcdoc = initiator == NULL && element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL;
 
@@ -5487,13 +5492,15 @@ frame_load_remote(
 	struct bind_origin origin;
 	struct net_url url;
 	struct wb_buffer ancestors;
+	struct wb_buffer listed;
 	struct wb_buffer name;
 	struct bind_window *parent;
 	int gone;
 	int error;
 
-	/* The documents that embed the frame, for it to count against its own iframes. */
+	/* The documents that embed the frame, for it to count against its own iframes, and those its location lists. */
 	wb_buffer_init(&ancestors);
+	wb_buffer_init(&listed);
 
 	/* The document that holds the frame. */
 	parent = load->element->node.document->view;
@@ -5513,6 +5520,7 @@ frame_load_remote(
 		error = vm_string_to_utf8(load->element->frame_name, &name);
 		if (error != 0) {
 			wb_buffer_release(&name);
+			wb_buffer_release(&listed);
 			wb_buffer_release(&ancestors);
 			return error;
 		}
@@ -5528,6 +5536,7 @@ frame_load_remote(
 	response.name_length = name.length;
 	error = frame_ancestor_urls(load->page, load->element, &ancestors);
 	if (error != 0) {
+		wb_buffer_release(&listed);
 		wb_buffer_release(&ancestors);
 		wb_buffer_release(&name);
 		return error;
@@ -5556,12 +5565,18 @@ frame_load_remote(
 	}
 	if (error == 0)
 		error = bind_frame_permissions(load->element, &origin, &response.permissions);
+	if (error == 0)
+		error = bind_frame_ancestor_list(parent, load->element, &origin, &listed);
+	response.ancestor_list = (const char *)listed.data;
+	response.ancestor_list_length = listed.length;
 	if (error != 0) {
+		wb_buffer_release(&listed);
 		wb_buffer_release(&ancestors);
 		wb_buffer_release(&name);
 		return error;
 	}
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
+	wb_buffer_release(&listed);
 	wb_buffer_release(&ancestors);
 	wb_buffer_release(&name);
 	if (error != 0) {
