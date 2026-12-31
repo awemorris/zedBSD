@@ -1167,10 +1167,10 @@ apply_touchpad_actions(
 			/* How a touch from the bottom or the top edge was decided is only told, with --log-frames. */
 			logged = kwl_log_frames(server);
 			if (logged) {
-				printf("KWL PAD edge=%s became=%s speed=%d travel_um=%d held_ms=%u\n",
+				printf("KWL PAD edge=%s became=%s travel_um=%d rest_ms=%u\n",
 				       action->gesture == KWL_TOUCHPAD_GESTURE_TOP2 ? "top" : "bottom",
 				       action->became == KWL_TOUCHPAD_GESTURE_NONE ? "scroll" : "swipe",
-				       action->speed, action->travel_um, action->held_ms);
+				       action->travel_um, action->rest_ms);
 			}
 			break;
 		default:
