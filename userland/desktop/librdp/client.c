@@ -952,7 +952,7 @@ send_mcs_connect_initial(
 
 	rdp_buf_init(&mcs);
 	error = rdp_mcs_encode_connect_initial(&mcs, c->cfg.width, c->cfg.height,
-					       1, c->selected_protocol,
+					       RDP_VC_DRDYNVC, c->selected_protocol,
 					       c->cfg.keyboard_layout);
 	if (error != RDP_OK) {
 		rdp_buf_free(&mcs);

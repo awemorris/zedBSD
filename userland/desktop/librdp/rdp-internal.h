@@ -32,8 +32,16 @@
 #define RDP_VC_CHUNK_SIZE	1600U
 
 /* Static virtual channel flags. */
-#define RDP_CHANNEL_FLAG_FIRST	0x00000001U
-#define RDP_CHANNEL_FLAG_LAST	0x00000002U
+#define RDP_CHANNEL_FLAG_FIRST		0x00000001U
+#define RDP_CHANNEL_FLAG_LAST		0x00000002U
+#define RDP_CHANNEL_FLAG_SHOW_PROTOCOL	0x00000010U
+
+/* The static channels a client asks for, in the order they are named. */
+#define RDP_VC_DRDYNVC		0x00000001U
+#define RDP_VC_CLIPRDR		0x00000002U
+
+/* The most static channel IDs kept from the server's answer. */
+#define RDP_STATIC_CHANNELS	4U
 
 /* MCS static channel IDs assigned by the server. */
 /* Keyboard layout identifiers that the connection describes. */
@@ -188,6 +196,8 @@ struct rdp_mcs_connect_info {
 	int has_drdynvc;
 	int has_client_requested_protocols;
 	uint32_t client_requested_protocols;
+	uint16_t static_ids[RDP_STATIC_CHANNELS];	/* The server's channel IDs, in the order asked. */
+	unsigned static_count;
 };
 
 /*
@@ -243,6 +253,8 @@ struct rdp_dynvc_msg {
 struct rdp_vc_reasm {
 	struct rdp_buf buf;
 	int active;
+	size_t limit;	/* The most bytes kept of one message; 0 sets no limit of its own. */
+	int cut;	/* The message was longer than the limit, and its end was dropped. */
 };
 
 /*
@@ -375,7 +387,7 @@ int rdp_x224_decode(const uint8_t *tpdu, size_t tpdu_len,
 
 /* MCS T.125 and GCC codec (mcs.c). */
 int rdp_mcs_encode_connect_initial(struct rdp_buf *out, uint32_t width,
-				   uint32_t height, int want_drdynvc,
+				   uint32_t height, uint32_t channels,
 				   uint32_t selected_protocol,
 				   uint32_t keyboard_layout);
 void rdp_mcs_keyboard(uint32_t configured, uint32_t *layout, uint32_t *type,
@@ -448,6 +460,11 @@ void rdp_vc_reasm_reset(struct rdp_vc_reasm *reasm);
 int rdp_vc_send_chunked(int (*send_mcs)(void *ctx, const uint8_t *chunk,
 					size_t chunk_len),
 			void *ctx, const uint8_t *msg, size_t msg_len);
+/* The same, with flags that every chunk carries beside FIRST and LAST. */
+int rdp_vc_send_flagged(int (*send_mcs)(void *ctx, const uint8_t *chunk,
+					size_t chunk_len),
+			void *ctx, const uint8_t *msg, size_t msg_len,
+			uint32_t flags);
 int rdp_dynvc_encode_caps(struct rdp_buf *out, uint16_t version);
 int rdp_dynvc_encode_caps_response(struct rdp_buf *out, uint16_t version);
 int rdp_dynvc_encode_create_req(struct rdp_buf *out, uint32_t channel_id,

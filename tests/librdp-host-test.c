@@ -160,6 +160,9 @@ static void gfx_draw_scene(struct gfx_session *g, uint32_t frame_id, uint32_t to
 static void pdu_h264(struct rdp_buf *out, uint16_t id, uint16_t width, uint16_t height, const char *picture);
 static void test_fastpath_output(void);
 static void test_nla_negotiation_and_mcs(void);
+static void test_no_clipboard_bytes(void);
+static void pump_and_keep(struct rdp_client *c, struct loopback_peer *cp, struct rdp_server *s, struct loopback_peer *sp, struct rdp_buf *sent);
+static void test_static_channel_lists(void);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -212,6 +215,10 @@ main(
 	test_graphics_channel_reopen();
 	test_fastpath_output();
 	test_nla_negotiation_and_mcs();
+
+	/* Tests the static channels: none asked keeps the bytes, and the lists. */
+	test_no_clipboard_bytes();
+	test_static_channel_lists();
 	printf("librdp-host-test: all tests passed\n");
 
 	/* Succeeded: all tests passed. */
@@ -491,7 +498,7 @@ test_wire_codecs(
 
 	/* Tests MCS Connect-Initial roundtrip. */
 	rdp_buf_clear(&buf);
-	assert(rdp_mcs_encode_connect_initial(&buf, 1920U, 1080U, 1, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
+	assert(rdp_mcs_encode_connect_initial(&buf, 1920U, 1080U, RDP_VC_DRDYNVC, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
 	assert(rdp_mcs_decode_connect_initial(buf.data, buf.len, &mcs_ci) == RDP_OK);
 	assert(mcs_ci.width == 1920U);
 	assert(mcs_ci.height == 1080U);
@@ -3627,4 +3634,157 @@ test_nla_negotiation_and_mcs(void)
 	rdp_buf_free(&sp.tx);
 	rdp_buf_free(&mcs_rsp);
 	rdp_buf_free(&tpkt);
+}
+
+/* A client that asks for no channel beyond the desktop's sends these very bytes. */
+static void
+test_no_clipboard_bytes(
+	void)
+{
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client_config ccfg;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_buf sent;
+	uint64_t hash;
+	size_t i;
+
+	memset(&cp, 0, sizeof(cp));
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&cp.tx);
+	rdp_buf_init(&sp.tx);
+	rdp_buf_init(&sent);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_connected = peer_on_connected;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_auth_request = peer_on_auth;
+	s = rdp_server_create(&scb, &sp, NULL);
+	assert(s != NULL);
+	sp.srv_handle = s;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+
+	/* Runs the whole connection and keeps everything the client sent. */
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	pump_and_keep(c, &cp, s, &sp, &sent);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	pump_and_keep(c, &cp, s, &sp, &sent);
+	assert(cp.connected == 1);
+
+	/* The length and the FNV-1a hash of the bytes a client sent before channels could be asked. */
+	hash = 0xcbf29ce484222325ULL;
+	for (i = 0U; i < sent.len; i++)
+		hash = (hash ^ sent.data[i]) * 0x100000001b3ULL;
+	assert(sent.len == 1450U);
+	assert(hash == 0xb7eb1d74765adf60ULL);
+
+	rdp_client_destroy(c);
+	rdp_server_destroy(s);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&sp.tx);
+	rdp_buf_free(&sent);
+}
+
+/* The pump of pump_loopback, keeping the client's bytes. */
+static void
+pump_and_keep(
+	struct rdp_client *c,
+	struct loopback_peer *cp,
+	struct rdp_server *s,
+	struct loopback_peer *sp,
+	struct rdp_buf *sent)
+{
+	struct rdp_buf tmp;
+	int progress;
+
+	rdp_buf_init(&tmp);
+	do {
+		progress = 0;
+		if (cp->tx.len > 0U) {
+			rdp_buf_clear(&tmp);
+			assert(rdp_buf_append(&tmp, cp->tx.data, cp->tx.len) == RDP_OK);
+			rdp_buf_clear(&cp->tx);
+			assert(rdp_buf_append(sent, tmp.data, tmp.len) == RDP_OK);
+			assert(rdp_server_feed(s, tmp.data, tmp.len) == RDP_OK);
+			progress = 1;
+		}
+		if (sp->tx.len > 0U) {
+			rdp_buf_clear(&tmp);
+			assert(rdp_buf_append(&tmp, sp->tx.data, sp->tx.len) == RDP_OK);
+			rdp_buf_clear(&sp->tx);
+			assert(rdp_client_feed(c, tmp.data, tmp.len) == RDP_OK);
+			progress = 1;
+		}
+	} while (progress != 0);
+	rdp_buf_free(&tmp);
+}
+
+/* The channel list a client names, and the IDs read from a server's answer. */
+static void
+test_static_channel_lists(
+	void)
+{
+	static const uint8_t cs_net[32] = {
+		0x03U, 0xC0U, 0x20U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U,
+		'd', 'r', 'd', 'y', 'n', 'v', 'c', 0x00U, 0x00U, 0x00U, 0x80U, 0xC0U,
+		'c', 'l', 'i', 'p', 'r', 'd', 'r', 0x00U, 0x00U, 0x00U, 0xA0U, 0xC0U
+	};
+	static const uint8_t ids[4] = { 0xECU, 0x03U, 0xEDU, 0x03U };
+	struct rdp_mcs_connect_info info;
+	struct rdp_buf out;
+	size_t i;
+	int found;
+
+	/* Both channels are named, drdynvc first. */
+	rdp_buf_init(&out);
+	assert(rdp_mcs_encode_connect_initial(&out, 1280U, 720U, RDP_VC_DRDYNVC | RDP_VC_CLIPRDR, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
+	found = 0;
+	for (i = 0U; i + sizeof(cs_net) <= out.len; i++) {
+		if (memcmp(out.data + i, cs_net, sizeof(cs_net)) == 0)
+			found = 1;
+	}
+	assert(found == 1);
+
+	/* No channel, one channel and two channels in the answer. */
+	rdp_buf_clear(&out);
+	assert(rdp_mcs_encode_connect_response(&out, 0U, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_mcs_decode_connect_response(out.data, out.len, &info) == RDP_OK);
+	assert(info.static_count == 0U);
+	assert(info.has_drdynvc == 0);
+	rdp_buf_clear(&out);
+	assert(rdp_mcs_encode_connect_response(&out, 1U, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_mcs_decode_connect_response(out.data, out.len, &info) == RDP_OK);
+	assert(info.static_count == 1U);
+	assert(info.static_ids[0] == 1004U);
+	assert(info.drdynvc_channel == 1004U);
+	rdp_buf_clear(&out);
+	assert(rdp_mcs_encode_connect_response(&out, 2U, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_mcs_decode_connect_response(out.data, out.len, &info) == RDP_OK);
+	assert(info.static_count == 2U);
+	assert(info.static_ids[0] == 1004U);
+	assert(info.static_ids[1] == 1005U);
+
+	/* The clipboard's ID given as 0, drdynvc's kept. */
+	for (i = 0U; i + sizeof(ids) <= out.len; i++) {
+		if (memcmp(out.data + i, ids, sizeof(ids)) == 0) {
+			out.data[i + 2U] = 0U;
+			out.data[i + 3U] = 0U;
+		}
+	}
+	assert(rdp_mcs_decode_connect_response(out.data, out.len, &info) == RDP_OK);
+	assert(info.static_count == 2U);
+	assert(info.static_ids[0] == 1004U);
+	assert(info.static_ids[1] == 0U);
+	rdp_buf_free(&out);
 }
