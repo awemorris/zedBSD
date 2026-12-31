@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks the types and values of WGSL expressions (libbrowser/wgsl/
-# expression.c, operator.c, value.c, scalar.c and the declarations that take
-# values) linked with the parser, the names and the type table, under ASan and
-# UBSan: literals, names, every operator over every pair of types, constant
-# errors, short circuiting, sources of the largest size on a 1 MiB stack, the
+# expression.c, operator.c, access.c, statement.c, value.c, scalar.c and the
+# declarations that take values) linked with the parser, the names and the type
+# table, under ASan and UBSan: literals, names, every operator over every pair
+# of types, constant errors, short circuiting, the parts of values and of
+# memory, the statements, sources of the largest size on a 1 MiB stack, the
 # failure of each allocation and mutated sources.
 # --fuzz SECONDS runs libFuzzer for that long instead.
 # Last line: browser-wgsl-expression-host-test: PASS or FAIL.
@@ -25,7 +26,7 @@ cc=${CC:-clang}
 directory=userland/desktop/libbrowser
 includes="-I. -I$directory"
 cflags="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread"
-wrapped="wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/value.c wgsl/scalar.c wgsl/half.c base/vector.c"
+wrapped="wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 
 # The libFuzzer run: everything compiled for coverage, from a few modules and a dictionary.
@@ -40,8 +41,10 @@ if [ -n "$fuzz" ]; then
 	printf 'const u = ~0u >> 28; const i = -2147483647i - 1i; const f = 0.1f + 0.2f; const x = 1 << 2u;' >"$work/corpus/c"
 	printf 'fn f(a: i32, b: vec3f, m: mat2x3f) { _ = a / 2 + 1; _ = b * 2 - b; _ = a << 3u; _ = !(a > 0) || a == 1; }' >"$work/corpus/d"
 	printf 'var<private> v: i32; fn g() { const k = 4; let l: i32 = v; _ = l %% k + v; const_assert k %% 3 == 1; }' >"$work/corpus/e"
+	printf 'struct S { a: vec3f, b: array<i32, 4> } var<storage, read_write> s: S; fn f(p: ptr<function, i32>) -> i32 { let q = &s.b; var x = 1; x += 2; x++; s.a.x = 1.0; (*q)[x] = *p; switch x { case 1, 2: {} default: {} } if x > 0 { return 1; } return s.b[0]; }' >"$work/corpus/f"
 	: >"$work/dict"
-	for word in alias const override var let const_assert i32 u32 f32 bool true false vec2f vec3f mat2x3f array \
+	for word in if else while for loop continuing break switch case default return fn struct storage read_write function ptr '.' '[' ']' '++' '--' '+=' xyz rgba p q x s m \
+		alias const override var let const_assert i32 u32 f32 bool true false vec2f vec3f mat2x3f array \
 		'@align' '@size' 0 1 2 31 32 4294967295u 2147483647i 9223372036854775807 1.5 2.0f 1e38f n o v a b \
 		'+' '-' '*' '/' '%' '==' '!=' '<=' '>=' '&' '|' '^' '<<' '>>' '&&' '||' '!' '~' '<' '>' '(' ')' \
 		'{' '}' ';' ':' ',' '='; do

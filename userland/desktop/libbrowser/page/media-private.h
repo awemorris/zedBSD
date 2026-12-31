@@ -174,6 +174,8 @@ struct page_media {
 	int local;
 	int answered;
 	int foreign;
+	/* PAGE_CORS_*: how the crossorigin attribute asks for the resource now loading (read once when its fetching starts). */
+	int cors;
 	/* The redirect of this fetching was told to the policies already (a ranged fetching is redirected at every block). */
 	int policy_told;
 	/* The controls the page's list was last made again for (media_overlay_moved): shown, usable, paused, muted, size, played, quarter-second tick, and displayed time seconds. */

@@ -28,6 +28,7 @@ struct wgsl_checker {
 	struct wb_vector members;	/* struct wgsl_member: the members of the structure being made */
 	uint32_t *guards;		/* by node: the innermost && or || whose right side it is in, or 0 */
 	uint8_t *quiet;			/* by && or || node: whether its right side is not evaluated; 0 not known yet */
+	uint32_t result;		/* the type the function being checked returns, or 0 */
 };
 
 /* The scalar kinds some arguments share, as the choice of one kind for all of them needs them. */
@@ -63,6 +64,16 @@ uint32_t wgsl_share_choose(const struct wgsl_share *share, int constant);
 /* The operators (operator.c). */
 int wgsl_operator_unary(struct wgsl_checker *checker, uint32_t node);
 int wgsl_operator_binary(struct wgsl_checker *checker, uint32_t node);
+int wgsl_operator_compound(struct wgsl_checker *checker, uint32_t node, uint32_t store);
+
+/* The parts of values and of memory (access.c). */
+int wgsl_access_member(struct wgsl_checker *checker, uint32_t node);
+int wgsl_access_index(struct wgsl_checker *checker, uint32_t node);
+int wgsl_access_address(struct wgsl_checker *checker, uint32_t node);
+int wgsl_access_indirection(struct wgsl_checker *checker, uint32_t node);
+
+/* What the statements ask of their expressions (statement.c). */
+int wgsl_statement_node(struct wgsl_checker *checker, uint32_t node);
 
 /* A value that must be a constant i32 or u32 (constant.c). */
 int wgsl_constant_required(struct wgsl_checker *checker, uint32_t node, int64_t *value);

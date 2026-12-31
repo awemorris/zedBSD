@@ -223,6 +223,7 @@ main(
 	backend_host.lid_changed = kwl_backend_lid_changed;
 	backend_host.keys_changed = kwl_backend_keys_changed;
 	backend_host.session_admin = kwl_admin_answer;
+	backend_host.session_change = kwl_backend_session_change;
 	backend_host.extend_prepared = kwl_netdisp_extend_prepared;
 	backend_host.extend_attach = kwl_netdisp_extend_attach;
 

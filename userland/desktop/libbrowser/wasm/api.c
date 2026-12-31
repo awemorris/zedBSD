@@ -261,6 +261,30 @@ wasm_api_throw(
 }
 
 /*
+ * Asks the host whether the realm may compile a module from bytes, as a
+ * Content-Security-Policy may forbid.  who heads the message of the refusal.
+ * It may collect.  Returns 0, VM_THROWN with the CompileError the host threw,
+ * or an errno value.
+ */
+int
+wasm_api_allowed(
+	struct vm_realm *realm,
+	const char *who)
+{
+	int status;
+
+	/* A host that checks nothing lets any bytes be compiled. */
+	if (realm->compile_wasm == NULL)
+		return 0;
+
+	/* The host's answer. */
+	status = realm->compile_wasm(realm, who);
+
+	/* Reports whether the bytes may be compiled. */
+	return status;
+}
+
+/*
  * Puts an enumerable function of a name on an object, a slot the collector
  * knows.  Returns 0, or an errno value.
  */

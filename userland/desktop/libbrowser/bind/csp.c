@@ -72,6 +72,7 @@ enum csp_directive {
 #define CSP_HAS_NONCE		0x20U
 #define CSP_HAS_HASH		0x40U
 #define CSP_FOR_SCRIPT		0x80U
+#define CSP_WASM_UNSAFE_EVAL	0x100U
 
 /* The longest chain of directives that answer one kind of action (the first one the policy has decides). */
 #define CSP_CHAIN_MAX		4
@@ -184,7 +185,8 @@ static const struct csp_kind csp_kinds[] = {
 	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } },
 	{ "trusted-types", { CSP_TRUSTED_TYPES, -1, -1, -1 } },
 	{ "require-trusted-types-for", { CSP_REQUIRE_TRUSTED, -1, -1, -1 } },
-	{ "worker-src", { CSP_WORKER, CSP_CHILD, CSP_SCRIPT, CSP_DEFAULT } }
+	{ "worker-src", { CSP_WORKER, CSP_CHILD, CSP_SCRIPT, CSP_DEFAULT } },
+	{ "script-src", { CSP_SCRIPT, CSP_DEFAULT, -1, -1 } }
 };
 
 static int csp_lower(int c);
@@ -1973,6 +1975,63 @@ bind_csp_compile_strings(
 	return error;
 }
 
+/*
+ * Checks that bytes may be compiled as a WebAssembly module.
+ *
+ * A policy that allows neither 'wasm-unsafe-eval' nor 'unsafe-eval' makes the compile throw a CompileError, whose
+ * message who heads.  Returns 0 to let the bytes through, VM_THROWN when the error was thrown, or ENOMEM.
+ */
+int
+bind_csp_compile_wasm(
+	struct vm_realm *realm,
+	const char *who)
+{
+	struct bind_window *window;
+	struct bind_csp_request request;
+	struct wb_buffer directive;
+	struct wb_buffer message;
+	int allowed;
+	int error;
+
+	/* A realm with no window, or a window under no policy, compiles any bytes. */
+	window = realm->host;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* Asks the policies. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_WASM;
+	wb_buffer_init(&directive);
+	allowed = 1;
+	error = bind_csp_check(window, &request, &allowed, &directive);
+	if (error != 0) {
+		wb_buffer_release(&directive);
+		return error;
+	}
+	if (allowed) {
+		wb_buffer_release(&directive);
+		return 0;
+	}
+
+	/* The script gets the error that says which directive refused. */
+	wb_buffer_init(&message);
+	error = wb_buffer_printf(&message, "%s: Compiling or instantiating WebAssembly module violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"", who);
+	if (error == 0)
+		error = wb_buffer_append(&message, directive.data, directive.length);
+	if (error == 0)
+		error = wb_buffer_append_string(&message, "\".");
+	wb_buffer_release(&directive);
+	if (error != 0) {
+		wb_buffer_release(&message);
+		return error;
+	}
+	error = vm_throw_error(realm, VM_ERROR_WASM_COMPILE, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+
+	/* Succeeded in refusing: the error is thrown. */
+	return error;
+}
+
 /* Prepares the state of a check of one request against a window's policies. */
 static void
 csp_check_open(
@@ -2487,6 +2546,8 @@ csp_scan_flags(
 			flags |= CSP_UNSAFE_INLINE;
 		else if (csp_equal(inner, inner_length, "unsafe-eval"))
 			flags |= CSP_UNSAFE_EVAL;
+		else if (csp_equal(inner, inner_length, "wasm-unsafe-eval"))
+			flags |= CSP_WASM_UNSAFE_EVAL;
 		else if (csp_equal(inner, inner_length, "unsafe-hashes"))
 			flags |= CSP_UNSAFE_HASHES;
 		else if (csp_equal(inner, inner_length, "strict-dynamic"))
@@ -3358,6 +3419,13 @@ csp_policy_decide(
 		return 0;
 	}
 
+	/* A module compiled from bytes needs 'wasm-unsafe-eval', or 'unsafe-eval', which covers it. */
+	if (check->request->kind == BIND_CSP_WASM) {
+		if ((flags & (CSP_UNSAFE_EVAL | CSP_WASM_UNSAFE_EVAL)) != 0U)
+			*allowed = 1;
+		return 0;
+	}
+
 	/* An inline attribute (an event handler, a style attribute) or a javascript: URL: a hash only with 'unsafe-hashes', else 'unsafe-inline' when nothing overrides it. */
 	if (check->request->kind == BIND_CSP_SCRIPT_ATTR || check->request->kind == BIND_CSP_STYLE_ATTR ||
 	    check->request->kind == BIND_CSP_JAVASCRIPT_URL) {
@@ -3634,9 +3702,12 @@ csp_message(
 		return error;
 	}
 
-	/* A string made into code. */
-	if (action == BIND_CSP_EVAL) {
-		error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
+	/* A string made into code, or a module compiled from bytes: each has its own first sentence, and the same rest. */
+	if (action == BIND_CSP_EVAL || action == BIND_CSP_WASM) {
+		if (action == BIND_CSP_WASM)
+			error = wb_buffer_printf(message, "Compiling or instantiating a WebAssembly module violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
+		else
+			error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
 		if (error != 0)
 			return error;
 		if (position > 0) {
@@ -3775,6 +3846,12 @@ csp_blocked_uri(
 	/* A string made into code. */
 	if (check->request->kind == BIND_CSP_EVAL) {
 		error = wb_buffer_append_string(out, "eval");
+		return error;
+	}
+
+	/* A module compiled from bytes. */
+	if (check->request->kind == BIND_CSP_WASM) {
+		error = wb_buffer_append_string(out, "wasm-eval");
 		return error;
 	}
 

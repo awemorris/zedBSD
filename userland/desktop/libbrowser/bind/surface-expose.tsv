@@ -1127,11 +1127,11 @@ M	BaseAudioContext	createBufferSource	script:web-audio
 M	BaseAudioContext	createChannelMerger	script:web-audio
 M	BaseAudioContext	createChannelSplitter	script:web-audio
 M	BaseAudioContext	createConstantSource	script:web-audio
-M	BaseAudioContext	createConvolver	absent
+M	BaseAudioContext	createConvolver	script:web-audio
 M	BaseAudioContext	createDelay	script:web-audio
-M	BaseAudioContext	createDynamicsCompressor	absent
+M	BaseAudioContext	createDynamicsCompressor	script:web-audio
 M	BaseAudioContext	createGain	script:web-audio
-M	BaseAudioContext	createIIRFilter	absent
+M	BaseAudioContext	createIIRFilter	script:web-audio
 M	BaseAudioContext	createOscillator	script:web-audio
 M	BaseAudioContext	createPanner	absent
 M	BaseAudioContext	createPeriodicWave	script:web-audio
@@ -1264,6 +1264,21 @@ X	WaveShaperNode	lazy	script:web-audio	wrap
 R	WaveShaperNode	surface:AudioNode
 M	WaveShaperNode	curve	script:web-audio
 M	WaveShaperNode	oversample	script:web-audio
+X	ConvolverNode	lazy	script:web-audio	wrap
+R	ConvolverNode	surface:AudioNode
+M	ConvolverNode	buffer	script:web-audio
+M	ConvolverNode	normalize	script:web-audio
+X	DynamicsCompressorNode	lazy	script:web-audio	wrap
+R	DynamicsCompressorNode	surface:AudioNode
+M	DynamicsCompressorNode	threshold	script:web-audio
+M	DynamicsCompressorNode	knee	script:web-audio
+M	DynamicsCompressorNode	ratio	script:web-audio
+M	DynamicsCompressorNode	reduction	script:web-audio
+M	DynamicsCompressorNode	attack	script:web-audio
+M	DynamicsCompressorNode	release	script:web-audio
+X	IIRFilterNode	lazy	script:web-audio	wrap
+R	IIRFilterNode	surface:AudioNode
+M	IIRFilterNode	getFrequencyResponse	script:web-audio
 
 # WebGL (bind/webgl.c, bind/webgl-call.c): the context a canvas gives.  The members not made yet are left out.
 X	WebGLRenderingContext	lazy	illegal	wrap

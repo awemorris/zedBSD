@@ -87,6 +87,7 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/menu-keys.c \
 	$(UEFI_LOADER)/menu-wait.c \
 	$(UEFI_LOADER)/screen.c \
+	$(UEFI_LOADER)/text-view.c \
 	$(UEFI_LOADER)/menu-run.c \
 	$(UEFI_LOADER)/partitions.c \
 	$(UEFI_LOADER)/boot-entries.c \
@@ -99,6 +100,9 @@ ZEFI_SOURCES := \
 	bootloader/common/boot-config-edit.c \
 	bootloader/common/boot-list.c \
 	bootloader/common/canvas.c \
+	bootloader/common/gallant-font.c \
+	bootloader/common/boot-mark.c \
+	bootloader/common/text-screen.c \
 	bootloader/common/menu-font.c \
 	bootloader/common/menu-font-data.c \
 	bootloader/common/boot-menu.c \
@@ -161,10 +165,14 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/menu-keys.o \
 			   $(BUILD)/uefi/menu-wait.o \
 			   $(BUILD)/uefi/screen.o \
+			   $(BUILD)/uefi/text-view.o \
 			   $(BUILD)/uefi/menu-run.o \
 			   $(BUILD)/uefi/partitions.o \
 			   $(BUILD)/uefi/boot-entries.o \
 			   $(BUILD)/uefi/common-canvas.o \
+			   $(BUILD)/uefi/common-gallant-font.o \
+			   $(BUILD)/uefi/common-boot-mark.o \
+			   $(BUILD)/uefi/common-text-screen.o \
 			   $(BUILD)/uefi/common-menu-font.o \
 			   $(BUILD)/uefi/common-menu-font-data.o \
 			   $(BUILD)/uefi/common-boot-menu.o \
@@ -285,6 +293,10 @@ $(BUILD)/uefi/screen.o: $(UEFI_LOADER)/screen.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 
+$(BUILD)/uefi/text-view.o: $(UEFI_LOADER)/text-view.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
 $(BUILD)/uefi/menu-run.o: $(UEFI_LOADER)/menu-run.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
@@ -298,6 +310,18 @@ $(BUILD)/uefi/boot-entries.o: $(UEFI_LOADER)/boot-entries.c
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/common-canvas.o: bootloader/common/canvas.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-gallant-font.o: bootloader/common/gallant-font.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-mark.o: bootloader/common/boot-mark.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-text-screen.o: bootloader/common/text-screen.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
