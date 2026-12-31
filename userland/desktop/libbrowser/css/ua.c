@@ -40,8 +40,9 @@ const char css_user_agent_sheet[] =
 	"[popover] { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em;"
 	" overflow: auto; color: CanvasText; background-color: Canvas; }\n"
 	"[popover]:not(:popover-open):not(dialog[open]) { display: none; }\n"
+	"dialog:popover-open { display: block; }\n"
 	"dialog::backdrop, [popover]::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; }\n"
-	"dialog::backdrop { background-color: rgba(0, 0, 0, 0.1); }\n"
+	"dialog:modal::backdrop { background-color: rgba(0, 0, 0, 0.1); }\n"
 	"[popover]:not(:modal)::backdrop { pointer-events: none !important; }\n"
 	/* A fullscreen iframe shows its document alone; the root of a document with a fullscreen element does not scroll. */
 	"iframe:fullscreen { border: none !important; padding: 0 !important; }\n"
