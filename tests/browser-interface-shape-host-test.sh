@@ -20,7 +20,7 @@ cat > "$work/test.html" <<'HTML'
 <script>
 var OWN = Object.prototype.hasOwnProperty, operations = 0, interfaces = 0, page = {}, constructed;
 // webkitURL is another name of the URL interface; the others are written without the prelude's define and still have the old shape.
-var KNOWN = /^(window\.(webkitURL|structuredClone)|(FinalizationRegistry|WeakRef)\.prototype|Document\.prototype\.startViewTransition|Animation\.prototype\._finish) /;
+var KNOWN = /^(window\.(webkitURL|structuredClone)|Document\.prototype\.startViewTransition|Animation\.prototype\._finish) /;
 ['OWN', 'operations', 'interfaces', 'page', 'KNOWN', 'constructed', 'check', 'members'].forEach(function (name) { page[name] = 1; });
 function check(label, ok) { if (!ok && !KNOWN.test(label)) console.log('FAIL ' + label); return ok; }
 function members(owner, object) {
