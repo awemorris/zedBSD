@@ -92,6 +92,10 @@ void emit_sync_cases(void);
 void emit_override_cases(void);
 void emit_sample_cases(void);
 void emit_texel_cases(void);
+void emit_whole_cases(void);
+
+/* Keeps a module in the directory spirv-val reads, under a name. */
+void emit_keep(const char *name, const uint32_t *words, size_t count);
 
 /*
  * Gives each translation the places wgsl_emit_bindings numbers, not those of

@@ -9379,31 +9379,18 @@ svg_css_apply(
 	style->anchor = computed->text_anchor;
 	if (computed->dominant_baseline >= 0 && computed->dominant_baseline <= (int)SVG_BASELINE_BOTTOM)
 		style->baseline = (enum svg_baseline)computed->dominant_baseline;
-	if (computed->stroke_width.unit == CSS_UNIT_PX) {
-		style->stroke_width = computed->stroke_width.value / zoom;
-	} else if (computed->stroke_width.unit == CSS_UNIT_PERCENT) {
-		/* A percentage is of the viewport's normalized diagonal. */
-		style->stroke_width = computed->stroke_width.value *
-		    sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
-	}
-	diagonal = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
-	if (computed->stroke_dashoffset.unit == CSS_UNIT_PX)
-		style->dash_offset = computed->stroke_dashoffset.value / zoom;
-	else if (computed->stroke_dashoffset.unit == CSS_UNIT_PERCENT)
-		style->dash_offset = computed->stroke_dashoffset.value * diagonal;
+
+	/* The lengths of the stroke: a percentage is of the viewport's normalized diagonal, under the zoom as the lengths are. */
+	diagonal = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) * zoom;
+	style->stroke_width = css_length_at(&computed->stroke_width, diagonal) / zoom;
+	style->dash_offset = css_length_at(&computed->stroke_dashoffset, diagonal) / zoom;
 	style->dash_count = 0U;
 	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL) {
 		dash_limit = computed->stroke_dash_count;
 		if (dash_limit > SVG_DASHES_MAX)
 			dash_limit = SVG_DASHES_MAX;
-		for (dash_index = 0U; dash_index < dash_limit; dash_index++) {
-			if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PX)
-				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value / zoom;
-			else if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PERCENT)
-				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value * diagonal;
-			else
-				style->dashes[dash_index] = 0.0f;
-		}
+		for (dash_index = 0U; dash_index < dash_limit; dash_index++)
+			style->dashes[dash_index] = css_length_at(&computed->stroke_dashes[dash_index], diagonal) / zoom;
 		style->dash_count = dash_limit;
 	}
 	if (computed->font_size > 0.0f)
@@ -9459,11 +9446,9 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->mask_image, sizeof(computed->mask_image));
 	hash = svg_hash_bytes(hash, &computed->fill_opacity, sizeof(computed->fill_opacity));
 	hash = svg_hash_bytes(hash, &computed->stroke_opacity, sizeof(computed->stroke_opacity));
-	hash = svg_hash_bytes(hash, &computed->stroke_width.value, sizeof(computed->stroke_width.value));
-	hash = svg_hash_bytes(hash, &computed->stroke_width.unit, sizeof(computed->stroke_width.unit));
+	hash = svg_hash_bytes(hash, &computed->stroke_width, sizeof(computed->stroke_width));
 	hash = svg_hash_bytes(hash, &computed->stroke_miterlimit, sizeof(computed->stroke_miterlimit));
-	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.value, sizeof(computed->stroke_dashoffset.value));
-	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.unit, sizeof(computed->stroke_dashoffset.unit));
+	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset, sizeof(computed->stroke_dashoffset));
 	hash = svg_hash_bytes(hash, &computed->stroke_dash_count, sizeof(computed->stroke_dash_count));
 	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL)
 		hash = svg_hash_bytes(hash, computed->stroke_dashes, (size_t)computed->stroke_dash_count * sizeof(*computed->stroke_dashes));
@@ -14643,9 +14628,8 @@ svg_shape_css_length(
 	float reference,
 	float zoom)
 {
-	if (css_length_relative(length))
-		return length->value * reference / 100.0f + length->offset / zoom;
-	return (length->value + length->offset) / zoom;
+	/* The computed lengths are under the zoom; the reference is not. */
+	return css_length_at(length, reference * zoom) / zoom;
 }
 
 /*

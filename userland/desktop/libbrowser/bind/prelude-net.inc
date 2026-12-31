@@ -1002,7 +1002,7 @@ static const char prelude_net_source_3[] =
 	"    get ok() { return this._status >= 200 && this._status < 300; }\n"
 	"    get statusText() { return this._statusText; }\n"
 	"    get headers() { return this._headers; }\n"
-	"    get url() { return this._url; }\n"
+	"    get url() { return shownURL(this._url); }\n"
 	"    get redirected() { return this._redirected; }\n"
 	"    get type() { return this._type; }\n"
 	"    clone() {\n"
@@ -1280,6 +1280,11 @@ static const char prelude_net_source_4[] =
 	"    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });\n"
 	"    return id;\n"
 	"  }\n"
+	"  // A response's URL as a script sees it: without its fragment.\n"
+	"  function shownURL(url) {\n"
+	"    var at = STRING_INDEX_OF(url, '#');\n"
+	"    return at < 0 ? url : STRING_SLICE(url, 0, at);\n"
+	"  }\n"
 	"  function networkError() { return new TypeError('Failed to fetch'); }\n"
 	"  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL\n"
 	"  // first, and of its redirects by the page), whose text is given; null for anything but a response that may be read and succeeded.\n"
@@ -1329,10 +1334,10 @@ static const char prelude_net_source_4[] =
 	"        }\n"
 	"        r._headers._guard = 'immutable';\n"
 	"        return r;\n"
-	"      }\n"
-	"      // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its\n"
-	"      // response comes out once the whole body has been judged.\n";
+	"      }\n";
 static const char prelude_net_source_5[] =
+	"      // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its\n"
+	"      // response comes out once the whole body has been judged.\n"
 	"      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"        if (finished) return;\n"
 	"        finished = true;\n"
@@ -1671,9 +1676,9 @@ static const char prelude_net_source_5[] =
 	"        if (!headed) return;\n"
 	"        bytes = new NET_UINT8_ARRAY(a);\n"
 	"        fed += bytes.length;\n"
-	"        feed(s, c, bytes);\n"
-	"      }, undefined, false, false, /^blob:/i.test(s.url) ? native.objectUrlRecord(s.url) : null, true);\n";
+	"        feed(s, c, bytes);\n";
 static const char prelude_net_source_6[] =
+	"      }, undefined, false, false, /^blob:/i.test(s.url) ? native.objectUrlRecord(s.url) : null, true);\n"
 	"      // A request that ended inside the call has its callback still to come; one refused at its head is cancelled.\n"
 	"      if (s.connection === c) s.id = id;\n"
 	"      else if (id !== undefined) native.cancel(id);\n"
@@ -2117,7 +2122,7 @@ static const char prelude_net_source_7[] =
 	"    get readyState() { return this._state; }\n"
 	"    get status() { return this._status; }\n"
 	"    get statusText() { return this._statusText; }\n"
-	"    get responseURL() { return this._responseUrl; }\n"
+	"    get responseURL() { return shownURL(this._responseUrl); }\n"
 	"    get upload() { return this._upload; }\n"
 	"    get withCredentials() { return this._withCredentials; }\n"
 	"    set withCredentials(v) { this._withCredentials = !!v; }\n"

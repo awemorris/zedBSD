@@ -164,9 +164,9 @@ class Stream:
     def modes(self):
         return sorted(set(packet_mode(packet) for _, packet in self.packets))
 
-    def write_ogg(self, path, lost=()):
+    def write_ogg(self, path, lost=(), renumber=False):
         """One packet a page; each page's granule position is where its packet ends.  Pages of the packets in lost
-        are left out, so that the page sequence shows the loss."""
+        are left out, so that the page sequence shows the loss, or, with renumber, only the granule positions do."""
         out = ogg_page(2, 0, 7, 0, self.head) + ogg_page(0, 0, 7, 1, self.tags)
         for index, (at, packet) in enumerate(self.packets):
             if index in lost:
@@ -175,7 +175,8 @@ class Stream:
             end = at + packet_samples(packet)
             if last:
                 end = self.granule
-            out += ogg_page(4 if last else 0, end, 7, index + 2, packet)
+            left_out = sum(1 for number in lost if number < index) if renumber else 0
+            out += ogg_page(4 if last else 0, end, 7, index + 2 - left_out, packet)
         with open(path, "wb") as stream:
             stream.write(out)
 

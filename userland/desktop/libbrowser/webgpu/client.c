@@ -25,6 +25,7 @@ static void webgpu_client_device_remove(struct webgpu_client *client, size_t ind
 static int webgpu_client_accept(struct webgpu_client *client, struct webgpu_reply *reply);
 static int webgpu_client_synthesize(struct webgpu_client *client, struct webgpu_event *event);
 static int webgpu_client_text_size(const struct webgpu_device_descriptor *descriptor, size_t *size);
+static void webgpu_client_stage_tails(struct webgpu_tail *tails, const struct webgpu_stage_descriptor *stage, uint32_t place);
 
 /*
  * Prepares a client that hands its chunks to flush.
@@ -436,21 +437,7 @@ webgpu_client_compute_pipeline_create(
 	char copy[WEBGPU_CLIENT_LABEL_ROOM];
 	enum webgpu_op op;
 	uint64_t number;
-	size_t text_size;
-	size_t end;
-	uint32_t index;
 	int error;
-
-	/* The text goes as far as the last name in it. */
-	text_size = 0;
-	if (stage->entry_given != 0)
-		text_size = (size_t)stage->entry + stage->entry_length;
-
-	for (index = 0; index < stage->constant_count; index++) {
-		end = (size_t)stage->constants[index].name + stage->constants[index].length;
-		if (end > text_size)
-			text_size = end;
-	}
 
 	/* The Async call answers a promise. */
 	op = WEBGPU_OP_COMPUTE_PIPELINE;
@@ -471,18 +458,87 @@ webgpu_client_compute_pipeline_create(
 	command.layout = layout;
 	command.stage = *stage;
 	command.promise = number;
-	tails[0].bytes = NULL;
-	if (text_size != 0)
-		tails[0].bytes = stage->text;
-	tails[0].size = text_size;
-	tails[0].place = (uint32_t)(offsetof(struct webgpu_command_compute_pipeline, stage) + offsetof(struct webgpu_stage_descriptor, text));
-	tails[1].bytes = NULL;
-	if (stage->constant_count != 0)
-		tails[1].bytes = stage->constants;
-	tails[1].size = stage->constant_count * sizeof(struct webgpu_constant);
-	tails[1].place = (uint32_t)(offsetof(struct webgpu_command_compute_pipeline, stage) + offsetof(struct webgpu_stage_descriptor, constants));
+	webgpu_client_stage_tails(tails, stage, (uint32_t)offsetof(struct webgpu_command_compute_pipeline, stage));
 	webgpu_client_label_tail(&tails[2], label, copy, (uint32_t)offsetof(struct webgpu_command_compute_pipeline, label));
 	error = webgpu_client_put(client, op, &command, sizeof(command), tails, 3);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pipeline is made on the device's thread. */
+	return 0;
+}
+
+/*
+ * Queues createRenderPipeline, or createRenderPipelineAsync when promise is
+ * not NULL (*promise is then the number of the PIPELINE reply): 0, or ENOMEM
+ * when the client has failed.  The pipeline is the page's new handle, layout
+ * NULL for "auto", fragment NULL without a fragment stage.  The descriptor's
+ * buffers and attributes are copied, its fragment_given set here.
+ */
+int
+webgpu_client_render_pipeline_create(
+	struct webgpu_client *client,
+	struct webgpu_render_pipeline *pipeline,
+	struct webgpu_device *device,
+	struct webgpu_pipeline_layout *layout,
+	const struct webgpu_stage_descriptor *vertex,
+	const struct webgpu_stage_descriptor *fragment,
+	const struct webgpu_render_descriptor *descriptor,
+	const char *label,
+	uint64_t *promise)
+{
+	struct webgpu_command_render_pipeline command;
+	struct webgpu_tail tails[7];
+	char copy[WEBGPU_CLIENT_LABEL_ROOM];
+	enum webgpu_op op;
+	uint64_t number;
+	uint32_t base;
+	int error;
+
+	/* The Async call answers a promise. */
+	op = WEBGPU_OP_RENDER_PIPELINE;
+	number = 0;
+	if (promise != NULL) {
+		op = WEBGPU_OP_RENDER_PIPELINE_ASYNC;
+		number = webgpu_client_promise(client, WEBGPU_REPLY_PIPELINE);
+		if (number == 0)
+			return ENOMEM;
+
+		*promise = number;
+	}
+
+	/* The stages' texts and constants, the buffers, the attributes and the label go with the command. */
+	memset(&command, 0, sizeof(command));
+	command.device = device;
+	command.pipeline = pipeline;
+	command.layout = layout;
+	command.vertex = *vertex;
+	command.descriptor = *descriptor;
+	command.descriptor.fragment_given = 0;
+	command.promise = number;
+	webgpu_client_stage_tails(&tails[0], vertex, (uint32_t)offsetof(struct webgpu_command_render_pipeline, vertex));
+	base = (uint32_t)offsetof(struct webgpu_command_render_pipeline, fragment);
+	if (fragment != NULL) {
+		command.fragment = *fragment;
+		command.descriptor.fragment_given = 1;
+		webgpu_client_stage_tails(&tails[2], fragment, base);
+	} else {
+		webgpu_client_stage_tails(&tails[2], &command.fragment, base);
+	}
+
+	base = (uint32_t)offsetof(struct webgpu_command_render_pipeline, descriptor);
+	tails[4].bytes = NULL;
+	if (descriptor->buffer_count != 0U)
+		tails[4].bytes = descriptor->buffers;
+	tails[4].size = descriptor->buffer_count * sizeof(struct webgpu_vertex_buffer);
+	tails[4].place = base + (uint32_t)offsetof(struct webgpu_render_descriptor, buffers);
+	tails[5].bytes = NULL;
+	if (descriptor->attribute_count != 0U)
+		tails[5].bytes = descriptor->attributes;
+	tails[5].size = descriptor->attribute_count * sizeof(struct webgpu_vertex_attribute);
+	tails[5].place = base + (uint32_t)offsetof(struct webgpu_render_descriptor, attributes);
+	webgpu_client_label_tail(&tails[6], label, copy, (uint32_t)offsetof(struct webgpu_command_render_pipeline, label));
+	error = webgpu_client_put(client, op, &command, sizeof(command), tails, 7);
 	if (error != 0)
 		return error;
 
@@ -714,6 +770,42 @@ webgpu_client_break(
 {
 	/* webgpu_client_take does the rest, needing no memory. */
 	client->broken = 1;
+}
+
+/* The two tails of a stage, its text and its constants, to the pointers of the stage at place of the command. */
+static void
+webgpu_client_stage_tails(
+	struct webgpu_tail *tails,
+	const struct webgpu_stage_descriptor *stage,
+	uint32_t place)
+{
+	size_t text_size;
+	size_t end;
+	uint32_t index;
+
+	/* The text goes as far as the last name in it. */
+	text_size = 0;
+	if (stage->entry_given != 0)
+		text_size = (size_t)stage->entry + stage->entry_length;
+
+	for (index = 0; index < stage->constant_count; index++) {
+		end = (size_t)stage->constants[index].name + stage->constants[index].length;
+		if (end > text_size)
+			text_size = end;
+	}
+
+	tails[0].bytes = NULL;
+	if (text_size != 0)
+		tails[0].bytes = stage->text;
+
+	tails[0].size = text_size;
+	tails[0].place = place + (uint32_t)offsetof(struct webgpu_stage_descriptor, text);
+	tails[1].bytes = NULL;
+	if (stage->constant_count != 0)
+		tails[1].bytes = stage->constants;
+
+	tails[1].size = stage->constant_count * sizeof(struct webgpu_constant);
+	tails[1].place = place + (uint32_t)offsetof(struct webgpu_stage_descriptor, constants);
 }
 
 /* Frees the block of a command that is not sent. */

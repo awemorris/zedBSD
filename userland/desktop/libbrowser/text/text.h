@@ -185,7 +185,7 @@ _Static_assert(TEXT_GLYPH_SMALL + TEXT_UPRIGHT_LIMIT <= 0x200000U, "every glyph'
 #define TEXT_VERTICAL_TABLES	8U
 
 /* Whether text_glyph_at places glyphs on quarters of a pixel when BROWSER_TEXT_PHASE does not say (0: on whole pixels). */
-#define TEXT_PHASE_DEFAULT	0
+#define TEXT_PHASE_DEFAULT	1
 
 struct truetype_glyph_outline;
 struct text_glyph_entry;
