@@ -362,6 +362,7 @@ query_pixels(
 	struct webgl_value *value)
 {
 	const struct webgl_state *state;
+	int derivatives;
 
 	/* The hints, the alignments and the layer's own pixel parameters. */
 	state = &context->state;
@@ -370,7 +371,8 @@ query_pixels(
 		answer_uint(value, state->generate_mipmap_hint);
 		return 1;
 	case GL_FRAGMENT_SHADER_DERIVATIVE_HINT:
-		if (context->version != 2U)
+		derivatives = webgl_derivative_hint_exists(context);
+		if (!derivatives)
 			return 0;
 		answer_uint(value, state->fragment_derivative_hint);
 		return 1;

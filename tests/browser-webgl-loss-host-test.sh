@@ -80,7 +80,7 @@ for gc in usual moving; do
 		cd "$work" && timeout 900 "$browser" --render-gpu --gpu-first --settle-ms=20000 --output="loss-$gc.ppm" --width=200 --height=120 \
 			"$root/tests/browser-webgl/loss.html" >"loss-$gc.out" 2>"loss-$gc.log"
 	)
-	judge loss-$gc $? names extension one errors lost event offscreen two declined restore twice handler deaf constructor
+	judge loss-$gc $? names extension one errors lost event offscreen two declined restore twice handler deaf instanced constructor
 done
 
 (
