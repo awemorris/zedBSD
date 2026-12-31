@@ -335,6 +335,8 @@ void view_fill_answers(const struct browser_view *view, struct view_snapshot *sn
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 /* Tells whether the page shown keeps its last picture while a view transition of it waits for the new state. */
 int view_picture_held(const struct browser_view *view);
+/* Whether the page shown holds the view transition of the document shown before it, not revealed yet. */
+int view_picture_carried(const struct browser_view *view);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);
 int view_hidden(const struct browser_view *view);

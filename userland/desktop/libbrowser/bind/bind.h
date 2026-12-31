@@ -1262,6 +1262,8 @@ struct bind_host {
 	int (*scroll_smooth)(void *context, double x, double y);
 	/* Brings the scroll that moves by itself to where it is at the time now; returns whether it goes on (may be NULL). */
 	int (*scroll_motion)(void *context, double now);
+	/* At the first rendering update: whether a view transition carried to the document is revealed, with its types (may be NULL). */
+	int (*transition_reveal)(void *context, struct vm_string **types, size_t capacity, size_t *count);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -2018,7 +2020,14 @@ void bind_window_reveal_arm(struct bind_window *window);
 /* Nonzero broken: a shown view transition cannot go on and is skipped once the next rendering update is done; 0: it has ended (timer.c). */
 void bind_window_view_transition_break(struct bind_window *window, int broken);
 /* Fires pageswap at a window about to be left for next's document (session.c). */
-int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
+/* The most types of a view transition across documents handed to the script side. */
+#define BIND_TRANSITION_TYPES	16U
+int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared, struct vm_string *const *types, size_t type_count,
+    int transition, int running, int *live);
+/* Settles the view transition pageswap gave (failed: the old state could not be taken). */
+int bind_page_swap_done(struct bind_window *window, int failed);
+/* The document has a view transition carried to it: its first rendering update runs, and asks the host (transition_reveal). */
+void bind_window_reveal_transition(struct bind_window *window);
 int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);

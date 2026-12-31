@@ -91,6 +91,7 @@ static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
 static int timer_hook(struct vm_cover cover, struct bind_window *window, struct vm_cell *function, vm_value argument, const char *what);
+static int timer_reveal(struct vm_cover cover, struct bind_window *window, struct vm_string *const *types, size_t count, int revealed);
 static int timer_run_frame(struct vm_cover cover, struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
@@ -1379,8 +1380,8 @@ bind_window_reveal_show(
 	if (!window->reveal_due || window->hidden)
 		return;
 
-	/* Nothing hears it: a listener added later gets none. */
-	listens = bind_window_listens(window, "pagereveal");
+	/* Nothing hears it: a listener added later gets none.  A view transition carried here is revealed all the same. */
+	listens = bind_window_listens(window, "pagereveal") || window->reveal_transition;
 	if (!listens) {
 		window->reveal_due = 0;
 		return;
@@ -1397,9 +1398,17 @@ bind_window_reveal_request(
 
 	if (!window->reveal_due || window->reveal_held || window->hidden)
 		return;
-	listens = bind_window_listens(window, "pagereveal");
+	listens = bind_window_listens(window, "pagereveal") || window->reveal_transition;
 	if (listens)
 		(void)bind_rendering_request(window);
+}
+
+/* The document has a view transition carried to it: its first rendering update runs, and asks the host. */
+void
+bind_window_reveal_transition(
+	struct bind_window *window)
+{
+	window->reveal_transition = 1;
 }
 
 /* The page comes back out of the back/forward cache: its pagereveal is due again. */
@@ -2074,6 +2083,9 @@ timer_run_frame(
 	size_t mark;
 	int rest;
 	int listens;
+	int revealed;
+	struct vm_string *types[BIND_TRANSITION_TYPES];
+	size_t type_count;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -2122,10 +2134,19 @@ timer_run_frame(
 	/* The reveal step: the document's first rendering update fires pagereveal, before the scroll steps and the callbacks. */
 	if (window->reveal_due && !window->reveal_held && !window->hidden) {
 		window->reveal_due = 0;
+		window->reveal_transition = 0;
 		listens = bind_window_listens(window, "pagereveal");
-		if (listens && window->page_hook != NULL) {
+
+		/* Whether a view transition carried to a top-level document is revealed with it, which the event then gives. */
+		revealed = 0;
+		type_count = 0;
+		if (window->frame == NULL && window->host.transition_reveal != NULL)
+			revealed = window->host.transition_reveal(window->host.context, types, BIND_TRANSITION_TYPES, &type_count);
+		if (type_count > BIND_TRANSITION_TYPES)
+			type_count = BIND_TRANSITION_TYPES;
+		if ((listens || revealed) && window->page_hook != NULL) {
 			unit = bind_unit_begin(window, 0);
-			status = timer_hook(cover, window, window->page_hook, vm_value_int32(1), "pagereveal");
+			status = timer_reveal(cover, window, types, type_count, revealed);
 			bind_unit_end(unit);
 			if (status != 0) {
 				if (!window->detached)
@@ -2334,6 +2355,52 @@ timer_run_frame(
 
 	/* Succeeded: the rendering update is done. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Fires pagereveal through the hook's (1, null, 0, types): types lists a
+ * revealed view transition's (else null, and the event has none), which the
+ * hook's (4) then activates, the event's microtasks run.  Returns 0, ENOMEM
+ * or VM_TERMINATED.
+ */
+static int
+timer_reveal(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct vm_string *const *types,
+	size_t count,
+	int revealed)
+{
+	vm_value arguments[4];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = vm_value_int32(1);
+	arguments[1] = VM_VALUE_NULL;
+	arguments[2] = vm_value_int32(0);
+	arguments[3] = VM_VALUE_NULL;
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 4U);
+	vm_pin_local(window->realm->heap, &returned);
+	status = 0;
+	if (revealed)
+		status = bind_type_list(window, types, count, &arguments[3]);
+
+	/* The event, then the transition's animations. */
+	if (status == 0) {
+		status = vm_call(window->realm, vm_value_cell(window->page_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+		status = bind_callback_status(window, status, "pagereveal");
+	}
+	if (status == 0)
+		status = bind_checkpoint_covered(cover, window);
+	if (status == 0 && revealed && !window->detached)
+		status = timer_hook(cover, window, window->page_hook, vm_value_int32(4), "a view transition");
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /*

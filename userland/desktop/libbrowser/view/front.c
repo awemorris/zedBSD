@@ -3789,8 +3789,11 @@ front_commit_held(
 	if (latest->width != width || latest->height != height || latest->scale != scale)
 		return 0;
 
-	/* One of this page: a navigation that has not replaced it keeps it held, and the page before is not kept. */
-	if (latest->page_serial != page_serial)
+	/*
+	 * One of this page: a navigation that has not replaced it keeps it held, and the page before is not kept; but
+	 * one that carried its view transition to this page keeps the old page's picture until the transition shows.
+	 */
+	if (latest->page_serial != page_serial && !view_picture_carried(front->view))
 		return 0;
 
 	/* The latest stays. */

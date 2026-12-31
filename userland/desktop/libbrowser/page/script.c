@@ -2128,6 +2128,7 @@ page_start_scripts(
 	host.pseudo_box = page_pseudo_box;
 	host.frame_capture = page_frame_capture;
 	host.frame_view_transition = page_frame_view_transition;
+	host.transition_reveal = page_transition_reveal;
 	host.frame_removed = page_frame_removed;
 	host.object_url_leaves = page_object_url_leaves;
 	host.node_rects = page_node_rects;
@@ -8926,32 +8927,60 @@ page_fire_load_resume(
  * the navigation: pageswap at its window, of session history type 0 push,
  * 1 replace, 2 reload or 3 traverse, telling where it goes only when shared
  * (the same origin, with no other one on the way).  A page without a window
- * hears nothing.  Returns 0, ENOMEM or VM_TERMINATED.
+ * hears nothing.  With transition the event gives a view transition of the
+ * types of the page's rule, and *live tells whether it is still to be made.
+ * Returns 0, ENOMEM or VM_TERMINATED.
  */
 int
 page_page_swap(
 	struct page *page,
 	struct page *next,
 	int type,
-	int shared)
+	int shared,
+	int transition,
+	int *live)
 {
+	struct vm_string *types[BIND_TRANSITION_TYPES];
 	struct bind_window *window;
+	size_t count;
 	int error;
 
 	/* No window, no listener. */
+	*live = 0;
 	if (page->window == NULL)
 		return 0;
+	count = 0;
+	if (transition) {
+		transition = page_navigation_transition(page, types, BIND_TRANSITION_TYPES, &count);
+		if (count > BIND_TRANSITION_TYPES)
+			count = BIND_TRANSITION_TYPES;
+	}
 	window = NULL;
 	if (next != NULL)
 		window = next->window;
 
 	/* The event. */
-	error = bind_fire_page_swap(page->window, window, type, shared);
+	error = bind_fire_page_swap(page->window, window, type, shared, types, count, transition, page->vt_active, live);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the page was told. */
 	return 0;
+}
+
+/* Settles the view transition pageswap gave the page (bind_page_swap_done).  Returns 0, ENOMEM or VM_TERMINATED. */
+int
+page_page_swap_done(
+	struct page *page,
+	int failed)
+{
+	int error;
+
+	/* No window gave none. */
+	if (page->window == NULL)
+		return 0;
+	error = bind_page_swap_done(page->window, failed);
+	return error;
 }
 
 /*
