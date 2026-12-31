@@ -657,6 +657,8 @@ struct motion_clock {
 	double rate;
 	int forwards;
 	int has_held;
+	/* A script's clock at a time of a progress timeline: held there, and the timeline stands at its boundary. */
+	int held_edge;
 	int has_progress;
 	int cancelled;
 	int seeked;
@@ -5277,7 +5279,8 @@ motion_clock_resolved(
 
 /*
  * Whether a clock's progress timeline stands at its boundary: at 0 or 100
- * percent, or with a view timeline's scroller at its start or end.
+ * percent, or with a view timeline's scroller at its start or end; for a
+ * script's clock, as the script last said.
  */
 static int
 motion_clock_edge(
@@ -5286,7 +5289,9 @@ motion_clock_edge(
 	const struct css_timeline_state *state;
 
 	state = clock->timeline;
-	if (state == NULL || !state->active)
+	if (state == NULL)
+		return clock->held_edge;
+	if (!state->active)
 		return 0;
 	return state->limit || fabs(state->percent) <= MOTION_SLACK || fabs(state->percent - 100.0) <= MOTION_SLACK;
 }
@@ -9903,22 +9908,26 @@ motion_range_keep(
 		*kept = *edge;
 }
 
-/* What a clock on a scroll timeline would show at its sample now (as css_motions_animation_progress shows it). */
+/*
+ * What a clock on a scroll timeline would show at its sample now, or a held clock of a script at its time (as
+ * css_motions_animation_progress shows it).
+ */
 static int
 motion_timeline_shows(
 	const struct motion_clock *clock)
 {
 	double time;
 	double span;
-	double start;
 	float progress;
 	int phase;
 
 	/* One with no time now shows nothing: a change when it showed a value. */
 	if (!motion_clock_ticking(clock) && !clock->has_held)
 		return clock->shown_phase != 0 ? 1 : 0;
-	start = motion_timeline_start(clock);
-	time = clock->has_held ? clock->held : motion_clock_run(clock, clock->timeline->percent, start);
+	if (clock->has_held)
+		time = clock->held;
+	else
+		time = motion_clock_run(clock, clock->timeline->percent, motion_timeline_start(clock));
 	time -= clock->delay;
 	span = motion_clock_span(clock);
 	if (time < 0.0 && time >= -MOTION_SLACK)
@@ -10206,12 +10215,49 @@ css_motions_scripted_set(
 	entry->clock.start = now - current / entry->clock.rate;
 	entry->clock.has_held = !running;
 	entry->clock.held = running ? 0.0 : current;
+	entry->clock.held_edge = 0;
 	entry->clock.end = HUGE_VAL;
 	entry->clock.live = running;
 	record->document = element->node.document;
 	element->animation_scripted = 1;
 	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 	return 0;
+}
+
+/*
+ * Holds an element's script animation of a number at another time current (seconds), its progress timeline standing at its
+ * boundary or not (edge); nothing else of it changes.  The element's style is computed again when it shows another value than
+ * the computation before showed.  Gives whether it did.
+ */
+int
+css_motions_scripted_time(
+	struct css_motions *motions,
+	struct dom_element *element,
+	uint32_t id,
+	double current,
+	int edge)
+{
+	struct motion_record *record;
+	struct motion_clock *clock;
+	int changed;
+	int index;
+
+	record = motion_find(motions, element);
+	index = motion_scripted_find(record, id);
+	if (index < 0)
+		return 0;
+	clock = &record->scripted[index].clock;
+	clock->held = current;
+	clock->has_held = 1;
+	clock->held_edge = edge;
+
+	/* One no computation has shown yet is computed. */
+	changed = !clock->has_progress || motion_timeline_shows(clock) != 0;
+	if (!changed)
+		return 0;
+	motion_bump_revision(motions);
+	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+	return 1;
 }
 
 /*

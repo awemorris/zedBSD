@@ -31,6 +31,7 @@
 #include "confirm-ask.h"
 #include "keymap.h"
 #include "data.h"
+#include "menu.h"
 #include "tablet.h"
 #include "touch.h"
 
@@ -1027,7 +1028,10 @@ lock_pad_gesture(
  * Tells whether a tap drag's button goes nowhere: its press on the login or
  * lock screen, a system dialog or the on-screen keyboard would type the key
  * tapped before once more, when the finger only moves on to the next one.
- * A touch there as short as a tap types once, as it lifts.
+ * A touch there as short as a tap types once, as it lifts.  While a menu is
+ * open, the press where the tap opened it would close it again, and the
+ * lift would choose the row the finger happened to stop on: the finger only
+ * moves the pointer to the rows, and a tap or a click there chooses.
  */
 static int
 pad_drag_taken(
@@ -1036,6 +1040,7 @@ pad_drag_taken(
 	uint32_t time)
 {
 	int typing;
+	int open;
 
 	/* Every other button, and the release of a press the seat had, are the seat's. */
 	if (action->drag == 0U)
@@ -1049,8 +1054,12 @@ pad_drag_taken(
 		typing = kwl_system_dialog_holds(server);
 	if (!typing)
 		typing = kwl_keyboard_at(server->pointer_x, server->pointer_y);
-	if (action->pressed != 0U)
-		return typing;
+
+	/* A press that would type, or that would be an open menu's, is left out. */
+	if (action->pressed != 0U) {
+		open = kwl_menu_is_open();
+		return typing || open;
+	}
 
 	/* The release of a press left out: a short touch is pressed here, and the caller lets it go. */
 	if (typing && action->tapped != 0U) {
@@ -1111,7 +1120,7 @@ apply_touchpad_actions(
 				activity = 1;
 			break;
 		case KWL_TOUCHPAD_BUTTON:
-			/* A button's press or release, but not a tap drag's where a press types. */
+			/* A button's press or release, but not a tap drag's where a press types or while a menu is open. */
 			taken = pad_drag_taken(server, action, time);
 			if (!taken)
 				kwl_seat_button(server, time, action->button, action->pressed);

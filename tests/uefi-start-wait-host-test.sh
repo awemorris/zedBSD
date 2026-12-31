@@ -16,7 +16,7 @@ mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/uefi-start-wait.XXXXXX")}
 mkdir -p "$WORK"
 echo "work directory: $WORK"
-FLAGS="-std=gnu11 -fshort-wchar -fno-builtin -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT -I$ROOT/include -I$ROOT/bootloader/uefi"
+FLAGS="-std=gnu11 -fshort-wchar -fno-builtin -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT -I$ROOT/include -I$ROOT/bootloader/uefi -I$ROOT/src"
 LOADER=$ROOT/bootloader/uefi
 COMMON=$ROOT/bootloader/common
 $CC $FLAGS "$ROOT/tests/uefi-start-wait-host-test.c" \
@@ -27,6 +27,7 @@ $CC $FLAGS "$ROOT/tests/uefi-start-wait-host-test.c" \
     "$LOADER/boot-settings.c" "$LOADER/root-copy.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
     "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" "$LOADER/menu-save.c" \
     "$LOADER/text-view.c" "$LOADER/machine-facts.c" \
+    "$ROOT/src/hal/x86_64/bsp-pcat/handoff-validation.c" "$ROOT/src/drivers/generic/text-draw.c" "$ROOT/src/drivers/platform/pcat/graphics/vgafont.c" \
     "$COMMON/gallant-font.c" "$COMMON/boot-mark.c" "$COMMON/text-screen.c" \
     "$COMMON/smbios.c" "$COMMON/start-screen.c" "$LOADER/screen.c" "$LOADER/partitions.c" "$LOADER/disks.c" "$LOADER/disk-model.c" "$LOADER/disk-directory.c" \
     "$LOADER/boot-entries.c" "$LOADER/menu-run.c" \

@@ -2634,6 +2634,8 @@ bind_event_init_mouse(
  * Copies the pointer of a trusted event into it, in the CSS pixels of the window the event is fired in (the host's
  * places and distances count the window's device pixels); the place on the screen is the place in the viewport, as the
  * window sits at the screen's origin.  A MouseEvent and a WheelEvent tell whole pixels of them, which their getters make.
+ * The movement is the step between the whole CSS pixels of the two places, so that the steps of the moves add up to
+ * the change of the place.
  */
 void
 bind_event_set_mouse(
@@ -2653,6 +2655,10 @@ bind_event_set_mouse(
 	event->mouse.delta_y /= zoom;
 	event->screen_x = event->mouse.client_x;
 	event->screen_y = event->mouse.client_y;
+
+	/* How far the pointer went since the move before. */
+	event->movement_x = (int32_t)(floor(mouse->client_x / zoom) - floor((mouse->client_x - mouse->movement_x) / zoom));
+	event->movement_y = (int32_t)(floor(mouse->client_y / zoom) - floor((mouse->client_y - mouse->movement_y) / zoom));
 }
 
 /*
@@ -2673,6 +2679,7 @@ bind_event_prepare(
 	vm_value *target_value,
 	struct bind_event **event)
 {
+	struct bind_window *view;
 	struct vm_string *name;
 	struct vm_cell *event_root;
 	struct vm_cell *target_root;
@@ -2710,6 +2717,16 @@ bind_event_prepare(
 		(*event)->cancelable = 1;
 	if ((flags & BIND_EVENT_COMPOSED) != 0)
 		(*event)->composed = 1;
+
+	/*
+	 * The view of the user's pointer, keys and focus is the window of the target's document (none when it has no window).
+	 * The surface table's events are made as plain UIEvents, and set a view of their own.
+	 */
+	if (event_is_ui(interface) && interface != BIND_UI_EVENT) {
+		view = target != NULL ? target->document->view : window;
+		if (view != NULL)
+			vm_write(window->realm->heap, &(*event)->cell, &(*event)->view, vm_value_cell(view->realm->global));
+	}
 
 	/* The target: the node's object, or the window. */
 	if (target != NULL) {

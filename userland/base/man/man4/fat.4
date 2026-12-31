@@ -45,8 +45,10 @@ lower case.
 Creating a name that differs from an existing one only in case fails with
 .BR EEXIST ,
 and a file renamed onto such a name replaces it and takes its spelling.
-A rename that changes only the case of a file's own name succeeds and leaves the
-spelling as it was.
+A rename that changes only the case of the own name of a file or a directory
+gives it the new spelling on a FAT32 volume, and needs permission to write the
+directory it is in; on a FAT12 or FAT16 volume, which keeps no spelling, it
+succeeds and changes nothing.
 .PP
 Another system can have left two names on a FAT32 volume that differ only in
 case.

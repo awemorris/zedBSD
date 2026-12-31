@@ -11,7 +11,8 @@
  * format the buffer descriptors fetch (amdrdna_vk_texel_format()).
  *
  * An image is 2D of one or more layers, or 3D, of one sample, laid out
- * pitch linear: each level's rows are its width's bytes rounded up to
+ * pitch linear: each level is stored with its sides halved per level and
+ * rounded up, its rows its stored width's bytes rounded up to
  * AMDRDNA_VK_PITCH_ALIGN, and each slice (a layer, or a 3D image's depth
  * slice) holds every level, one slice after the other, as GFX10's linear
  * surfaces lie (only a colour image, or one of one or two bytes a texel,
@@ -19,8 +20,8 @@
  * A four-byte colour image serves the display, the texture header and the
  * colour target in that one layout, so it is never converted.  An image of
  * one or two bytes a texel is sampled and copied only; an image of a
- * storage format (amdrdna_vk_format_storage()) is a storage image, copied
- * by the command processor's moves.  A two-plane 4:2:0
+ * storage format (amdrdna_vk_format_storage()) is a storage image, sampled
+ * and copied by the command processor's moves.  A two-plane 4:2:0
  * image (NV12) of one level holds its luma plane (one byte a texel) and
  * after it, on AMDRDNA_VK_PLANE_ALIGN, its chroma plane (two bytes a texel,
  * half as wide and half as tall), both at the same row pitch, which is
@@ -72,9 +73,10 @@
 /* The usages an image of one or two bytes a texel may have: copied from and to, and sampled. */
 #define RESOURCE_NARROW_USAGES		(VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
 
-/* The usages of an image of a storage format: a storage image, a colour attachment of one sample, copied. */
+/* The usages of an image of a storage format: a storage image, sampled (also as an input attachment), a colour attachment of one sample, copied. */
 #define RESOURCE_STORAGE_USAGES		(VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT | \
-					 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+					 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | \
+					 VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
 
 /*
  * The usages a depth image is made with: a depth attachment, sampled
@@ -136,6 +138,7 @@ static uint32_t resource_log2(uint32_t value);
 static uint32_t resource_pitch(uint32_t width, uint32_t texel_bytes);
 static uint32_t resource_luma_rows(const struct amdrdna_vk_image *image);
 static uint32_t resource_level_side(uint32_t side, uint32_t level);
+static uint32_t resource_level_stored(uint32_t side, uint32_t level);
 static int resource_layout(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int resource_create_view(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int resource_view_format(const struct amdrdna_vk_image *image, const VkImageViewCreateInfo *info);
@@ -328,10 +331,11 @@ amdrdna_vk_format_narrow(
 }
 
 /*
- * Reports whether a format is one of the formats only a storage image (or
- * a texel buffer) has, and its bytes a texel: the formats of four or
- * eight bytes or of sixteen Vulkan requires for storage images, but the
- * colour format R8G8B8A8_UNORM, which is a colour image's.
+ * Reports whether a format is a storage format, whose images are storage
+ * images and sampled, and are copied only by moves, and its bytes a texel:
+ * the formats of four or eight bytes or of sixteen Vulkan requires for
+ * storage images, but the colour format R8G8B8A8_UNORM, which is a colour
+ * image's; and the 16-bit floats of one and two channels.
  *
  * Values referenced: the Vulkan 1.3 specification (Required Format
  * Support: the formats with VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, which
@@ -342,8 +346,12 @@ amdrdna_vk_format_storage(
 	uint32_t format,
 	uint32_t *texel_bytes)
 {
-	/* Four bytes, eight, or sixteen a texel. */
+	/* Two bytes, four, eight, or sixteen a texel. */
 	switch (format) {
+	case VK_FORMAT_R16_SFLOAT:
+		*texel_bytes = 2U;
+		return true;
+	case VK_FORMAT_R16G16_SFLOAT:
 	case VK_FORMAT_R8G8B8A8_SNORM:
 	case VK_FORMAT_R8G8B8A8_UINT:
 	case VK_FORMAT_R8G8B8A8_SINT:
@@ -417,16 +425,19 @@ amdrdna_vk_image_moved(
 /*
  * Gives one level of a colour image as an image of its own: the level's
  * size and pitch, its offset in the memory, one level.  The levels lie in
- * GFX10's linear mip chain: the smallest first, each level's rows its
- * width's bytes rounded up to 256, its rows not padded.  Returns 0, or
- * EINVAL for a level the image does not have or a depth image.
+ * GFX10's linear mip chain: the smallest first, each level's stored sides
+ * halved per level and rounded up, its row's bytes rounded up to 256, its
+ * rows not padded.  The level's picture keeps its sides halved and rounded
+ * down.  Returns 0, or EINVAL for a level the image does not have or a
+ * depth image.
  *
  * Procedure referenced: Mesa 25.0.7
  * src/amd/addrlib/src/gfx10/gfx10addrlib.cpp
  * (Gfx10Lib::HwlComputeSurfaceInfoLinear: the levels from the last to the
  * first, each at the sum of the ones before, its pitch the width aligned
- * to 256 bytes) and src/amd/addrlib/src/core/addrlib2.h (GetMipSize: a
- * side halved per level, at least 1).
+ * to 256 bytes) and src/amd/addrlib/src/gfx10/gfx10addrlib.h
+ * (Gfx10Lib::GetMipSize: a side of a level shifted down, rounded up:
+ * ShiftCeil).
  */
 int
 amdrdna_vk_image_level(
@@ -438,6 +449,7 @@ amdrdna_vk_image_level(
 	uint32_t smaller;
 	uint32_t width;
 	uint32_t height;
+	uint32_t rows;
 
 	/* A level the linear colour image has (a two-plane image's are its planes; an image of samples has none linear). */
 	if (image->depth || image->planar || image->samples > 1U || level >= image->levels)
@@ -446,17 +458,19 @@ amdrdna_vk_image_level(
 	/* The levels smaller than it lie before it. */
 	offset = 0U;
 	for (smaller = image->levels - 1U; smaller > level; smaller--) {
-		width = resource_level_side(image->width, smaller);
-		height = resource_level_side(image->height, smaller);
+		width = resource_level_stored(image->width, smaller);
+		height = resource_level_stored(image->height, smaller);
 		offset += (uint64_t)resource_pitch(width, image->texel_bytes) * height;
 	}
 
-	/* The level: its size, its pitch, where it starts, one level. */
+	/* The level: its picture's size, its stored pitch and rows, where it starts, one level. */
 	*part = *image;
 	part->width = resource_level_side(image->width, level);
 	part->height = resource_level_side(image->height, level);
-	part->pitch = resource_pitch(part->width, image->texel_bytes);
-	part->bytes = (uint64_t)part->pitch * part->height;
+	width = resource_level_stored(image->width, level);
+	rows = resource_level_stored(image->height, level);
+	part->pitch = resource_pitch(width, image->texel_bytes);
+	part->bytes = (uint64_t)part->pitch * rows;
 	part->offset = image->offset + offset;
 	part->levels = 1U;
 	part->slices = 1U;
@@ -836,8 +850,8 @@ resource_create_image(
  * four bytes or a depth format, drawn into, sampled and resolved),
  * within the largest side, with at least one level and levels down to one
  * pixel at most; a colour format, a format of one or two bytes a texel
- * sampled and copied only, or a storage format a storage image copied
- * only, 2D of up to AMDRDNA_VK_LAYERS_MAX layers (six
+ * sampled and copied only, or a storage format a storage image, sampled
+ * and copied, 2D of up to AMDRDNA_VK_LAYERS_MAX layers (six
  * or more square ones for a cube) or 3D up to AMDRDNA_VK_DEPTH_MAX a
  * side; a depth format 2D of one level and one layer, drawn into,
  * sampled, copied and blitted; or the two-plane format as
@@ -928,7 +942,7 @@ resource_image_supported(
 		return 1;
 	}
 
-	/* A storage format: only a storage image, and copied. */
+	/* A storage format: a storage image, sampled, a colour attachment and copied. */
 	if (amdrdna_vk_format_storage(info->format, &texel_bytes)) {
 		if ((info->usage & ~(uint32_t)RESOURCE_STORAGE_USAGES) != 0U)
 			return 0;
@@ -1220,6 +1234,25 @@ resource_level_side(
 
 	/* Succeeded: the level's side. */
 	return halved;
+}
+
+/*
+ * Reports the side the hardware stores a level at: the side halved per
+ * level and rounded up (the level's picture, the side Vulkan names, is
+ * rounded down).  A side of at least one pixel stores at least one.
+ */
+static uint32_t
+resource_level_stored(
+	uint32_t side,
+	uint32_t level)
+{
+	uint32_t stored;
+
+	/* Halved per level, a part of a pixel taking a whole one. */
+	stored = (side + (1U << level) - 1U) >> level;
+
+	/* Succeeded: the stored side. */
+	return stored;
 }
 
 /*
@@ -1563,6 +1596,11 @@ resource_create_sampler(
 		sampler->unnormalized = info.unnormalizedCoordinates;
 		sampler->compare_enable = info.compareEnable;
 		sampler->compare_op = info.compareOp;
+		sampler->anisotropy_enable = info.anisotropyEnable;
+		kern_memcpy(&sampler->max_anisotropy, &info.maxAnisotropy, sizeof(sampler->max_anisotropy));
+		kern_memcpy(&sampler->min_lod, &info.minLod, sizeof(sampler->min_lod));
+		kern_memcpy(&sampler->max_lod, &info.maxLod, sizeof(sampler->max_lod));
+		kern_memcpy(&sampler->lod_bias, &info.mipLodBias, sizeof(sampler->lod_bias));
 	}
 
 	/* Publishes the sampler and answers. */

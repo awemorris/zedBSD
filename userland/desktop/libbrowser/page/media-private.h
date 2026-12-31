@@ -58,14 +58,16 @@ struct media_fetch {
 
 /*
  * One SourceBuffer of a MediaSource the host knows: the number the script
- * has it by, its store, whether it had an initialization segment, and the
- * kinds its type names (MEDIA_TYPE_VIDEO, MEDIA_TYPE_AUDIO).
+ * has it by, its store, whether it had an initialization segment, the
+ * kinds its type names (MEDIA_TYPE_VIDEO, MEDIA_TYPE_AUDIO), and whether
+ * its latest append was refused for want of room (told in the log once).
  */
 struct media_mse_buffer {
 	uint32_t id;
 	struct mse_buffer *buffer;
 	int has_init;
 	unsigned kinds;
+	int full;
 };
 
 /*

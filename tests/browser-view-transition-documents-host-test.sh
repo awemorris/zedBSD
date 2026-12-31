@@ -26,7 +26,7 @@ lib=$build/lib
 # shellcheck disable=SC2086
 $compiler -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror \
 	-I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser \
-	tests/$name.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c $objects \
+	tests/$name.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c userland/desktop/libbrowser/bind/webgpu-none.c $objects \
 	-L"$lib" -l:libtruetype.so -l:libjpeg.so -l:libpng.so -l:libz.so -l:libgif.so -l:libvulkan.so.1 -lm -ldl -lpthread \
 	-Wl,-rpath,"$root/$lib" -o "$work/program" >"$work/link.log" 2>&1 ||
 	{ cat "$work/link.log"; echo "$name: FAIL (link)"; exit 1; }

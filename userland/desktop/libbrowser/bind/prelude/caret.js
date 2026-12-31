@@ -56,7 +56,7 @@
     OBJECT_DEFINE_PROPERTY(CaretPosition.prototype, Symbol.toStringTag, { value: 'CaretPosition', configurable: true });
     def(CaretPosition.prototype, 'getClientRect', function getClientRect() {
       var range = document.createRange(), r, c = native.caretRect ? native.caretRect(this._node, this._offset) : null;
-      if (c) return new g.DOMRect(c[0], c[1], 0, c[2]);
+      if (c) return new g.DOMRect(c[0], c[1], c[3], c[2]);
       range.setStart(this._node, this._offset);
       range.collapse(true);
       r = range.getBoundingClientRect();

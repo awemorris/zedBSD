@@ -2380,6 +2380,14 @@ The titlebar is Keiland's most visible feature.
   and controls appear in the system bar's application zone, so a small
   screen keeps its full height for the content.
 
+A click or a tap on a menu's name opens the menu, and it stays open until a row
+is chosen, its name is clicked again, or a click falls outside it. On a touch
+pad a finger that comes back right after the tap and moves would be a tap drag;
+while a menu is open it holds no button and only moves the pointer to the rows,
+and lifting it chooses nothing (`pad_drag_taken`, `input.c`). A mouse's button,
+or the pad itself, pressed over an open menu and let go on a row chooses that
+row.
+
 A window without the keyboard is chosen and acted on by the same press: a press
 on a titlebar's text field brings the window forward, gives it the keyboard and
 starts the field at the release (a box's whole text selected), and a button or a

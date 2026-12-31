@@ -216,6 +216,7 @@ static int prelude_method(struct vm_realm *realm, vm_value this_value, const vm_
 static int prelude_publish(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static uint32_t prelude_publish_attributes(void *context, vm_value key, uint32_t attributes);
 static int prelude_define(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_define_operation(struct vm_realm *realm, vm_value value, vm_value key);
 static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, const char *which, const char *prefix, vm_value key);
 static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
 static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -393,6 +394,7 @@ static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, con
 static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_script_animation_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_easing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_ease(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3036,7 +3038,10 @@ prelude_press_extends(
 	return 0;
 }
 
-/* caretRect(node, offset): the caret's [x, y, height] in the viewport at a boundary point, or null when the page has none. */
+/*
+ * caretRect(node, offset): the caret's [x, y, height, width] in the viewport at a boundary point, or null when the
+ * page has none.  In a vertical line the caret lies across it, with a width and no height.
+ */
 static int
 prelude_caret_rect(
 	struct vm_realm *realm,
@@ -3052,7 +3057,7 @@ prelude_caret_rect(
 	double scroll_x;
 	double scroll_y;
 	double offset;
-	double part[3];
+	double part[4];
 	int index;
 	struct vm_object *made;
 	int status;
@@ -3078,11 +3083,12 @@ prelude_caret_rect(
 	part[0] = rect.x - scroll_x;
 	part[1] = rect.y - scroll_y;
 	part[2] = rect.height;
+	part[3] = rect.width;
 	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
 	array = vm_value_cell(made);
-	for (index = 0; index < 3; index++) {
+	for (index = 0; index < 4; index++) {
 		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
@@ -3572,7 +3578,8 @@ prelude_publish_attributes(
  * define(object, key, descriptor): Object.defineProperty(object, key,
  * descriptor), but the getter and setter of an accessor are methods (they
  * cannot be constructed) and those with no name of their own are named
- * "get KEY" and "set KEY", as the browser's own accessors are.
+ * "get KEY" and "set KEY", as the browser's own accessors are.  An operation
+ * (prelude_define_operation) is a method too.
  */
 static int
 prelude_define(
@@ -3634,6 +3641,8 @@ prelude_define(
 		status = prelude_name_accessor(realm, descriptor.getter, "get", "get ", key);
 	if (status == 0 && (descriptor.has & VM_HAS_SET) != 0U)
 		status = prelude_name_accessor(realm, descriptor.setter, "set", "set ", key);
+	if (status == 0 && (descriptor.has & VM_HAS_VALUE) != 0U)
+		status = prelude_define_operation(realm, descriptor.value, key);
 
 	/* The definition, which must be allowed. */
 	done = 0;
@@ -3652,6 +3661,46 @@ cleanup:
 	/* Succeeded: the object. */
 	*result = target;
 	return 0;
+}
+
+/*
+ * Makes a function that is the value of a property an operation of the web
+ * platform, which cannot be constructed and has no prototype property.  An
+ * interface object (a name that starts with a capital letter), a prototype's
+ * constructor and the prelude's own state (a name that starts with _) stay
+ * as they are, as does a value that is no function of the browser's code.
+ */
+static int
+prelude_define_operation(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value key)
+{
+	const struct vm_string *name;
+	vm_value constructor_key;
+	uint32_t first;
+	int callable;
+	int is_string;
+
+	/* Only a function object is changed (a callable Proxy is left as it is). */
+	callable = vm_value_is_callable(value);
+	if (!callable || vm_object_of(value)->kind != VM_KIND_FUNCTION)
+		return 0;
+
+	/* The names whose functions stay as they are. */
+	is_string = vm_value_is_string(key);
+	if (is_string) {
+		constructor_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_CONSTRUCTOR);
+		if (key == constructor_key)
+			return 0;
+		name = (const struct vm_string *)vm_value_as_cell(key);
+		first = name->length != 0U ? vm_string_at(name, 0U) : 0U;
+		if (first == '_' || (first >= 'A' && first <= 'Z'))
+			return 0;
+	}
+
+	/* Succeeded when it is made a method (or left as it is). */
+	return vm_function_make_method(realm->heap, vm_function_of(value));
 }
 
 /*
@@ -13324,6 +13373,54 @@ prelude_script_animation(
 	return status;
 }
 
+/*
+ * scriptAnimationTime(element, id, current, edge): holds what an animation a script gave an element of a number shows at another time
+ * current (milliseconds), its progress timeline standing at its boundary (edge) or not; true when it shows another value.
+ */
+static int
+prelude_script_animation_time(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	double current;
+	uint32_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	if (count < 4U)
+		return 0;
+	node = bind_node_of(args[0]);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+
+	/* The window whose motions keep it, as scriptAnimation's. */
+	window = bind_window_of(realm);
+	if (node->document != NULL && node->document->view != NULL)
+		window = node->document->view;
+	if (window->host.script_animation_time == NULL)
+		window = prelude_top_window(realm, window);
+	if (window == NULL || window->host.script_animation_time == NULL || window->detached)
+		return 0;
+	status = vm_to_uint32(realm, args[1], &id);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, args[2], &current);
+	if (status != 0)
+		return status;
+	if (!isfinite(current))
+		return 0;
+	*result = vm_value_boolean(window->host.script_animation_time(window->host.context, element, id, current / 1000.0, vm_to_boolean(args[3])));
+	return 0;
+}
+
 /* easing(text): the computed text of an easing a script wrote (linear() with every point's position), or null when it is none. */
 static int
 prelude_easing(
@@ -18147,6 +18244,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "scriptAnimation", 13, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "scriptAnimationTime", 4, prelude_script_animation_time, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimationTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "easing", 1, prelude_easing, NULL, &function);
 	if (status == 0)

@@ -56,6 +56,7 @@ static unsigned test_failures;
 /* The fakes of the compositor's parts the actions reach. */
 int kwl_system_dialog_holds(struct kwl_server *server) { (void)server; return test_dialog; }
 int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return test_keyboard; }
+int kwl_menu_is_open(void) { return 0; }
 void kwl_seat_frame(struct kwl_server *server) { (void)server; }
 
 /* The seat's button: a press counts for the key under the pointer. */

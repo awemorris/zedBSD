@@ -1726,7 +1726,102 @@ M	GPU	getPreferredCanvasFormat	native:bind_webgpu_call
 M	GPU	requestAdapter	native:bind_webgpu_call
 X	GPUAdapter	lazy	illegal	wrap
 R	GPUAdapter	object
-M	GPUAdapter	features	absent
-M	GPUAdapter	limits	absent
-M	GPUAdapter	info	absent
-M	GPUAdapter	requestDevice	absent
+M	GPUAdapter	features	native:bind_webgpu_get
+M	GPUAdapter	limits	native:bind_webgpu_get
+M	GPUAdapter	info	native:bind_webgpu_get
+M	GPUAdapter	requestDevice	native:bind_webgpu_call
+X	GPUAdapterInfo	lazy	illegal	wrap
+R	GPUAdapterInfo	object
+M	GPUAdapterInfo	vendor	native:bind_webgpu_get
+M	GPUAdapterInfo	architecture	native:bind_webgpu_get
+M	GPUAdapterInfo	device	native:bind_webgpu_get
+M	GPUAdapterInfo	description	native:bind_webgpu_get
+M	GPUAdapterInfo	subgroupMinSize	native:bind_webgpu_get
+M	GPUAdapterInfo	subgroupMaxSize	native:bind_webgpu_get
+M	GPUAdapterInfo	isFallbackAdapter	native:bind_webgpu_get
+X	GPUDevice	lazy	illegal	wrap
+R	GPUDevice	bind:BIND_EVENT_TARGET
+M	GPUDevice	features	native:bind_webgpu_get
+M	GPUDevice	limits	native:bind_webgpu_get
+M	GPUDevice	adapterInfo	native:bind_webgpu_get
+M	GPUDevice	lost	native:bind_webgpu_get
+M	GPUDevice	queue	native:bind_webgpu_get
+M	GPUDevice	onuncapturederror	absent
+M	GPUDevice	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUDevice	createBindGroup	absent
+M	GPUDevice	createBindGroupLayout	absent
+M	GPUDevice	createBuffer	absent
+M	GPUDevice	createCommandEncoder	absent
+M	GPUDevice	createComputePipeline	absent
+M	GPUDevice	createComputePipelineAsync	absent
+M	GPUDevice	createPipelineLayout	absent
+M	GPUDevice	createQuerySet	absent
+M	GPUDevice	createRenderBundleEncoder	absent
+M	GPUDevice	createRenderPipeline	absent
+M	GPUDevice	createRenderPipelineAsync	absent
+M	GPUDevice	createSampler	absent
+M	GPUDevice	createShaderModule	absent
+M	GPUDevice	createTexture	absent
+M	GPUDevice	destroy	native:bind_webgpu_call
+M	GPUDevice	importExternalTexture	absent
+M	GPUDevice	popErrorScope	absent
+M	GPUDevice	pushErrorScope	absent
+X	GPUDeviceLostInfo	lazy	illegal	wrap
+R	GPUDeviceLostInfo	object
+M	GPUDeviceLostInfo	reason	native:bind_webgpu_get
+M	GPUDeviceLostInfo	message	native:bind_webgpu_get
+X	GPUQueue	lazy	illegal	wrap
+R	GPUQueue	object
+M	GPUQueue	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUQueue	copyExternalImageToTexture	absent
+M	GPUQueue	onSubmittedWorkDone	absent
+M	GPUQueue	submit	absent
+M	GPUQueue	writeBuffer	absent
+M	GPUQueue	writeTexture	absent
+X	GPUSupportedFeatures	lazy	illegal	wrap
+R	GPUSupportedFeatures	object
+M	GPUSupportedFeatures	size	native:bind_webgpu_get
+M	GPUSupportedFeatures	entries	native:bind_webgpu_call
+M	GPUSupportedFeatures	forEach	native:bind_webgpu_call
+M	GPUSupportedFeatures	has	native:bind_webgpu_call
+M	GPUSupportedFeatures	keys	native:bind_webgpu_call
+M	GPUSupportedFeatures	values	native:bind_webgpu_call
+M	GPUSupportedFeatures	@@iterator	native:bind_webgpu_call
+X	GPUSupportedLimits	lazy	illegal	wrap
+R	GPUSupportedLimits	object
+M	GPUSupportedLimits	maxTextureDimension1D	native:bind_webgpu_get
+M	GPUSupportedLimits	maxTextureDimension2D	native:bind_webgpu_get
+M	GPUSupportedLimits	maxTextureDimension3D	native:bind_webgpu_get
+M	GPUSupportedLimits	maxTextureArrayLayers	native:bind_webgpu_get
+M	GPUSupportedLimits	maxBindGroups	native:bind_webgpu_get
+M	GPUSupportedLimits	maxBindGroupsPlusVertexBuffers	native:bind_webgpu_get
+M	GPUSupportedLimits	maxBindingsPerBindGroup	native:bind_webgpu_get
+M	GPUSupportedLimits	maxDynamicUniformBuffersPerPipelineLayout	native:bind_webgpu_get
+M	GPUSupportedLimits	maxDynamicStorageBuffersPerPipelineLayout	native:bind_webgpu_get
+M	GPUSupportedLimits	maxSampledTexturesPerShaderStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxSamplersPerShaderStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxStorageBuffersPerShaderStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxStorageTexturesPerShaderStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxUniformBuffersPerShaderStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxUniformBufferBindingSize	native:bind_webgpu_get
+M	GPUSupportedLimits	maxStorageBufferBindingSize	native:bind_webgpu_get
+M	GPUSupportedLimits	minUniformBufferOffsetAlignment	native:bind_webgpu_get
+M	GPUSupportedLimits	minStorageBufferOffsetAlignment	native:bind_webgpu_get
+M	GPUSupportedLimits	maxVertexBuffers	native:bind_webgpu_get
+M	GPUSupportedLimits	maxBufferSize	native:bind_webgpu_get
+M	GPUSupportedLimits	maxVertexAttributes	native:bind_webgpu_get
+M	GPUSupportedLimits	maxVertexBufferArrayStride	native:bind_webgpu_get
+M	GPUSupportedLimits	maxInterStageShaderVariables	native:bind_webgpu_get
+M	GPUSupportedLimits	maxColorAttachments	native:bind_webgpu_get
+M	GPUSupportedLimits	maxColorAttachmentBytesPerSample	native:bind_webgpu_get
+M	GPUSupportedLimits	maxComputeWorkgroupStorageSize	native:bind_webgpu_get
+M	GPUSupportedLimits	maxComputeInvocationsPerWorkgroup	native:bind_webgpu_get
+M	GPUSupportedLimits	maxComputeWorkgroupSizeX	native:bind_webgpu_get
+M	GPUSupportedLimits	maxComputeWorkgroupSizeY	native:bind_webgpu_get
+M	GPUSupportedLimits	maxComputeWorkgroupSizeZ	native:bind_webgpu_get
+M	GPUSupportedLimits	maxComputeWorkgroupsPerDimension	native:bind_webgpu_get
+M	GPUSupportedLimits	maxImmediateSize	native:bind_webgpu_get
+M	GPUSupportedLimits	maxStorageBuffersInFragmentStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxStorageTexturesInFragmentStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxStorageBuffersInVertexStage	native:bind_webgpu_get
+M	GPUSupportedLimits	maxStorageTexturesInVertexStage	native:bind_webgpu_get

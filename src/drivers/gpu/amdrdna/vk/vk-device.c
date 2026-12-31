@@ -111,11 +111,13 @@
 
 /*
  * The features of a storage format (amdrdna_vk_format_storage()): a
- * storage image's, copied; R32_UINT and R32_SINT with the atomics too.
+ * storage image's, sampled, copied; R32_UINT and R32_SINT with the atomics
+ * too, and the formats that are not integers filtered.
  * The storage formats and R8G8B8A8_UNORM are a storage texel buffer's (R32
  * with the atomics).
  */
 #define DEVICE_STORAGE_FEATURES	(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | \
+				 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | \
 				 VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | \
 				 VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
 
@@ -179,6 +181,7 @@ static void device_core12(struct i915_vkc_core12 *core12);
 static int device_memory(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int device_families(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static void device_format_features(uint32_t format, bool video, VkFormatProperties *properties);
+static bool device_format_integer(uint32_t format);
 static uint32_t device_usage_features(uint32_t usage);
 static int device_format(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int device_image_format(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -602,7 +605,7 @@ device_limits(
 	limits->maxDrawIndexedIndexValue = 0xffffffffU;
 	limits->maxDrawIndirectCount = 1U;
 	device_set_float(&limits->maxSamplerLodBias, DEVICE_F32_16);
-	device_set_float(&limits->maxSamplerAnisotropy, DEVICE_F32_ONE);
+	device_set_float(&limits->maxSamplerAnisotropy, DEVICE_F32_16);
 
 	/* Viewports. */
 	limits->maxViewports = 1U;
@@ -761,7 +764,10 @@ device_features2(
 	return 0;
 }
 
-/* A cleared record of the device's core features from the session's scratch; NULL when it is full. */
+/*
+ * A cleared record of the device's core features from the session's
+ * scratch, the anisotropic filter among them; NULL when it is full.
+ */
 static VkPhysicalDeviceFeatures *
 device_feature_record(
 	struct amdrdna_vk_session *session)
@@ -780,6 +786,7 @@ device_feature_record(
 	features->vertexPipelineStoresAndAtomics = VK_TRUE;
 	features->fragmentStoresAndAtomics = VK_TRUE;
 	features->occlusionQueryPrecise = VK_TRUE;
+	features->samplerAnisotropy = VK_TRUE;
 
 	/* Succeeded: the record lives until the command returns. */
 	return features;
@@ -945,8 +952,8 @@ device_families(
  * so both tilings have the same features; the depth formats (with stencil
  * or without) are drawn into, sampled, copied and blitted, in optimal
  * tiling;
- * the storage formats are a storage image's (R8G8B8A8_UNORM's too); the
- * vertex formats the compositor's quads read are a vertex buffer's, every
+ * the storage formats are a storage image's (R8G8B8A8_UNORM's too) and
+ * sampled; the vertex formats the compositor's quads read are a vertex buffer's, every
  * format a buffer descriptor fetches a uniform texel buffer's, and the
  * storage formats a storage texel buffer's.
  */
@@ -962,6 +969,8 @@ device_format_features(
 	uint32_t layout;
 	bool fetched;
 	bool storage;
+	bool drawn;
+	bool integer;
 
 	kern_memset(properties, 0, sizeof(*properties));
 
@@ -1005,20 +1014,29 @@ device_format_features(
 		properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
 
 	/*
-	 * The storage formats: a storage image's, copied, and a colour
-	 * attachment (blended unless its numbers are integers, whose targets
-	 * bypass the blending); R32 integers with the atomics.
+	 * The storage formats: a storage image's, sampled (filtered unless
+	 * its numbers are integers), copied, and a colour attachment when the
+	 * colour unit draws into it (blended unless its numbers are integers,
+	 * whose targets bypass the blending); R32 integers with the atomics.
 	 *
 	 * Values referenced: Mesa 25.0.7 src/amd/vulkan/radv_formats.c
-	 * (radv_is_colorbuffer_format_blendable: not for NUMBER_UINT and
+	 * (radv_is_sampler_format_supported: linear filtering of every
+	 * normalized and float format, 32-bit floats too;
+	 * radv_is_colorbuffer_format_blendable: not for NUMBER_UINT and
 	 * NUMBER_SINT; radv_physical_device_get_format_properties:
 	 * COLOR_ATTACHMENT for a colour buffer format, COLOR_ATTACHMENT_BLEND
 	 * when blendable).
 	 */
 	storage = amdrdna_vk_format_storage(format, &bytes);
 	if (storage) {
-		properties->optimalTilingFeatures = DEVICE_STORAGE_FEATURES | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
-		if (amdrdna_vk_target_format(format, &layout) && (layout & AMDRDNA_CX_TARGET_BLEND_BYPASS) == 0U)
+		properties->optimalTilingFeatures = DEVICE_STORAGE_FEATURES;
+		integer = device_format_integer(format);
+		if (!integer)
+			properties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+		drawn = amdrdna_vk_target_format(format, &layout);
+		if (drawn)
+			properties->optimalTilingFeatures |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+		if (drawn && (layout & AMDRDNA_CX_TARGET_BLEND_BYPASS) == 0U)
 			properties->optimalTilingFeatures |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
 		properties->linearTilingFeatures = properties->optimalTilingFeatures;
 	}
@@ -1035,6 +1053,32 @@ device_format_features(
 		properties->bufferFeatures |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
 	if (format == VK_FORMAT_R32_UINT || format == VK_FORMAT_R32_SINT)
 		properties->bufferFeatures |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
+}
+
+/* Reports whether a storage format's numbers are integers, which the texture unit fetches but does not filter. */
+static bool
+device_format_integer(
+	uint32_t format)
+{
+	/* The unsigned and the signed integer formats. */
+	switch (format) {
+	case VK_FORMAT_R8G8B8A8_UINT:
+	case VK_FORMAT_R8G8B8A8_SINT:
+	case VK_FORMAT_R16G16B16A16_UINT:
+	case VK_FORMAT_R16G16B16A16_SINT:
+	case VK_FORMAT_R32_UINT:
+	case VK_FORMAT_R32_SINT:
+	case VK_FORMAT_R32G32_UINT:
+	case VK_FORMAT_R32G32_SINT:
+	case VK_FORMAT_R32G32B32A32_UINT:
+	case VK_FORMAT_R32G32B32A32_SINT:
+		return true;
+	default:
+		break;
+	}
+
+	/* Any other storage format is normalized or a float. */
+	return false;
 }
 
 /* Reports the format features an image usage needs. */

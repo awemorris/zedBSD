@@ -520,6 +520,13 @@ struct page_pointer_state {
 	int primary;
 	/* The buttons held (the DOM's bit for each). */
 	unsigned buttons;
+	/* Whether a move of the pointer is kept to measure the next from, and its place in the viewport (device pixels). */
+	int moved;
+	int moved_x;
+	int moved_y;
+	/* How far the move being told went from that one (0 while no move is told). */
+	double movement_x;
+	double movement_y;
 	/* A canceled pointerdown keeps the mouse's own events (mousedown, mousemove, mouseup) from being fired until every button is let go. */
 	int prevent_mouse;
 	/* The element the pointer is over (where its boundary events stand), the one that captures it, and the one asked to. */
@@ -3292,6 +3299,7 @@ int page_css_animation_control(void *context, struct dom_document *document, uin
 int page_css_animation_range(void *context, struct dom_element *element, uint32_t serial, int end, const uint16_t *units, size_t length);
 int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
+int page_script_animation_time(void *context, struct dom_element *element, uint32_t id, double current, int edge);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
 void page_view_transition_active(void *context, int active, struct vm_string **types, size_t count);

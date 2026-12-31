@@ -15,9 +15,10 @@
 #include "webgl/internal.h"
 
 /*
- * Whether a context has an extension.  Those of WebGL 1 beside
- * WEBGL_lose_context are part of WebGL 2's own interface; some of them need
- * OpenGL ES 3 underneath.
+ * Whether a context has an extension.  WEBGL_lose_context is every context's;
+ * the others are offered to WebGL 1 alone (most of them are part of WebGL 2's
+ * own interface).  Some need OpenGL ES 3 underneath, or an ability of the
+ * device.
  */
 int
 webgl_extension_offered(
@@ -36,7 +37,12 @@ webgl_extension_offered(
 	switch (extension) {
 	case WEBGL_EXT_INDEX_UINT:
 	case WEBGL_EXT_DERIVATIVES:
+	case WEBGL_EXT_RENDERER_INFO:
 		return 1;
+	case WEBGL_EXT_ANISOTROPIC:
+		if ((context->device_extensions & WEBGL_DEVICE_ANISOTROPY) != 0U)
+			return 1;
+		return 0;
 	case WEBGL_EXT_VERTEX_ARRAY:
 	case WEBGL_EXT_INSTANCED:
 	case WEBGL_EXT_MINMAX:
@@ -73,6 +79,12 @@ webgl_extension_enable(
 		break;
 	case WEBGL_EXT_MINMAX:
 		context->blend_minmax = 1;
+		break;
+	case WEBGL_EXT_ANISOTROPIC:
+		context->anisotropic = 1;
+		break;
+	case WEBGL_EXT_RENDERER_INFO:
+		context->renderer_info = 1;
 		break;
 	default:
 		break;

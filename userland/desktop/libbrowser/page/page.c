@@ -9363,6 +9363,39 @@ page_script_animation(
 }
 
 /*
+ * Holds an element's animation a script gave it at another time (seconds) of its progress timeline; 1 when it shows another value
+ * (the element's style is computed again at the next layout).
+ */
+int
+page_script_animation_time(
+	void *context,
+	struct dom_element *element,
+	uint32_t id,
+	double current,
+	int edge)
+{
+	struct css_motions *motions;
+	struct bind_window *frames;
+	struct page *page;
+
+	/* A frame's document keeps it in its window's table (none made: it has no animation). */
+	page = page_of_document(context, element->node.document);
+	motions = page->motions;
+	frames = page_frame_window(element->node.document);
+	if (frames != NULL)
+		motions = frames->motions_state != NULL ? frames->motions_state->motions : NULL;
+	if (motions == NULL)
+		return 0;
+	if (!css_motions_scripted_time(motions, element, id, current, edge))
+		return 0;
+
+	/* The next frame of a frame's document lays it out again. */
+	if (frames != NULL && frames->motions_state != NULL)
+		frames->motions_state->wake = 1;
+	return 1;
+}
+
+/*
  * Moves the sticky boxes of the layout for the page's scroll; reports
  * whether any moved.  The display list is kept when the drawing can move
  * its items there by their pins, and dropped to be painted again when not

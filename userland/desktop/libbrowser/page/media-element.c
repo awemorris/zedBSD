@@ -24,6 +24,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -546,6 +547,10 @@ media_element_fail(
 		media->select_next = 1;
 		return;
 	}
+
+	/* The log tells the failure, with the engine's own error behind it. */
+	fprintf(stderr, "BROWSER MEDIA MEDIA fail code=%d reason=\"%s\" position_ms=%lld ready=%d error=%d problem=%d\n",
+		code, message, (long long)(media->current_time * 1000.0), media->ready_state, media->status.error, media->status.problem);
 
 	/* The reason, kept for MediaError.message. */
 	copy = strdup(message);

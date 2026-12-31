@@ -1639,13 +1639,20 @@ geometry_target(
 			geometry_span(window, caret, 0, &rect);
 			geometry_span(window, caret, 1, &painted);
 		}
+		/* The caret is a bar across its line, a pixel thick: a vertical line's has a width and no height. */
 		box->x = rect.x;
 		box->y = rect.y;
-		box->width = 1;
+		box->width = rect.width;
+		if (box->width < 1.0)
+			box->width = 1.0;
 		box->height = rect.height;
+		if (box->height < 1.0)
+			box->height = 1.0;
 		box->drawn = painted;
 		if (box->drawn.width < 1.0)
 			box->drawn.width = 1.0;
+		if (box->drawn.height < 1.0)
+			box->drawn.height = 1.0;
 	} else if (part != NULL) {
 		box->x += part[0];
 		box->y += part[1];
@@ -1655,7 +1662,10 @@ geometry_target(
 	return 1;
 }
 
-/* Grows the start caret's rectangle down to the caret at the end of a span of text (one not laid out leaves it). */
+/*
+ * Grows the start caret's rectangle down to the caret at the end of a span of text (one not laid out leaves it), and
+ * in vertical lines, whose carets have a width, also across to it.
+ */
 static void
 geometry_span(
 	struct bind_window *window,
@@ -1666,6 +1676,8 @@ geometry_span(
 	struct bind_rect end;
 	double top;
 	double bottom;
+	double left;
+	double right;
 	int found;
 
 	memset(&end, 0, sizeof(end));
@@ -1680,6 +1692,16 @@ geometry_span(
 		bottom = end.y + end.height;
 	rect->y = top;
 	rect->height = bottom - top;
+
+	/* A vertical line's carets have a width: the span also goes from the leftmost side to the rightmost. */
+	if (rect->width <= 0.0 && end.width <= 0.0)
+		return;
+	left = rect->x < end.x ? rect->x : end.x;
+	right = rect->x + rect->width;
+	if (end.x + end.width > right)
+		right = end.x + end.width;
+	rect->x = left;
+	rect->width = right - left;
 }
 
 /* Takes a caret's painted place, which geometry_target left in drawn, for where it is. */
