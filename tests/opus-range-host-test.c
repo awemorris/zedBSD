@@ -17,10 +17,12 @@
 #include "userland/desktop/libmedia/opus/opus-range.h"
 
 #include <errno.h>
+#include <math.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The streams of symbols and the reads of each. */
 #define TEST_STREAMS		200U
@@ -40,6 +42,9 @@
 /* The room of a packet built here, and the damaged copies tried. */
 #define TEST_PACKET		4000U
 #define TEST_DAMAGED		2000U
+
+/* The samples of one channel of the sound compared here: a second. */
+#define TEST_SOUND		48000U
 
 /* The most packets kept to damage. */
 #define TEST_KEPT		64U
@@ -114,6 +119,9 @@ static void test_packets(void);
 static void test_refused(void);
 static void test_damage(void);
 static void test_vector_packets(const char *directory);
+static void test_noise(const short *clean, short *noisy, size_t frames, double snr);
+static void test_quality(void);
+static void test_vector_quality(const char *directory);
 
 /*
  * Runs every case.
@@ -130,6 +138,7 @@ main(
 	test_shorten();
 	test_packets();
 	test_refused();
+	test_quality();
 
 	/* The vectors, when they are given. */
 	directory = getenv("OPUS_VECTORS");
@@ -137,6 +146,7 @@ main(
 		printf("vectors: skipped\n");
 	} else {
 		test_vector_packets(directory);
+		test_vector_quality(directory);
 	}
 	test_damage();
 
@@ -880,4 +890,107 @@ test_vector_packets(
 		printf("vector %02u: %lu packets, %llu samples\n", number, packets, samples);
 		opus_vector_close(&vector);
 	}
+}
+
+/* Adds white noise snr decibels below the sound's power. */
+static void
+test_noise(
+	const short *clean,
+	short *noisy,
+	size_t frames,
+	double snr)
+{
+	double power;
+	double deviation;
+	double first;
+	double second;
+	double sample;
+	size_t index;
+
+	/* The noise's deviation from the sound's mean power. */
+	power = 0.0;
+	for (index = 0; index < frames * 2U; index++)
+		power += (double)clean[index] * clean[index];
+	power /= (double)(frames * 2U);
+	deviation = sqrt(power) * pow(10.0, -snr / 20.0);
+
+	/* Normal noise by the Box-Muller transform, clipped to 16 bits. */
+	for (index = 0; index < frames * 2U; index++) {
+		first = ((double)test_random() + 1.0) / 4294967296.0;
+		second = (double)test_random() / 4294967296.0;
+		sample = clean[index] + deviation * sqrt(-2.0 * log(first)) * cos(2.0 * 3.14159265358979323846 * second);
+		if (sample > 32767.0)
+			sample = 32767.0;
+		if (sample < -32768.0)
+			sample = -32768.0;
+		noisy[index] = (short)lrint(sample);
+	}
+}
+
+/*
+ * The comparison gives 100 for the same sound and less the more noise is
+ * added.
+ */
+static void
+test_quality(
+	void)
+{
+	static short clean[TEST_SOUND * 2U];
+	static short noisy[TEST_SOUND * 2U];
+	double value;
+	double last;
+	double snr;
+	size_t index;
+
+	/* Two tones a channel. */
+	for (index = 0; index < TEST_SOUND; index++) {
+		clean[2U * index] = (short)lrint(8000.0 * sin(index * 0.0576) + 3000.0 * sin(index * 0.41));
+		clean[2U * index + 1U] = (short)lrint(8000.0 * sin(index * 0.0864) + 2000.0 * sin(index * 0.73));
+	}
+	value = opus_vector_quality(clean, clean, TEST_SOUND);
+	test_check(value == 100.0, "quality of the same sound", (long long)(value * 1000.0), 100000);
+
+	/* 20 dB steps of noise only lower it. */
+	last = 100.0;
+	for (snr = 90.0; snr >= 10.0; snr -= 20.0) {
+		test_noise(clean, noisy, TEST_SOUND, snr);
+		value = opus_vector_quality(clean, noisy, TEST_SOUND);
+		printf("quality at %.0f dB of noise: %.2f\n", snr, value);
+		test_check(value < last, "noise lowers the quality", (long long)(value * 1000.0), (long long)(last * 1000.0));
+		last = value;
+	}
+
+	/* Too short to compare. */
+	value = opus_vector_quality(clean, clean, 479);
+	test_check(value < 0.0, "shorter than a window", (long long)value, -1000);
+}
+
+/*
+ * The longest reference compared with itself and with a little noise added,
+ * and how long the two comparisons take.
+ */
+static void
+test_vector_quality(
+	const char *directory)
+{
+	struct opus_vector vector;
+	short *noisy;
+	double value;
+	clock_t start;
+	int error;
+
+	error = opus_vector_open(&vector, directory, 10);
+	test_check(error == 0, "vector opens", 10, 0);
+	if (error != 0)
+		return;
+	noisy = malloc(vector.frames * 4U + 1U);
+	start = clock();
+	value = opus_vector_quality(vector.reference, vector.reference, vector.frames);
+	test_check(value == 100.0, "vector against itself", (long long)(value * 1000.0), 100000);
+	test_noise(vector.reference, noisy, vector.frames, 48.0);
+	value = opus_vector_quality(vector.reference, noisy, vector.frames);
+	printf("vector 10 with noise 48 dB down: %.2f (two comparisons in %.1f s)\n", value, (double)(clock() - start) / CLOCKS_PER_SEC);
+	test_check(value < 100.0, "noisy vector", (long long)(value * 1000.0), 100000);
+	free(noisy);
+	opus_vector_close(&vector);
 }
