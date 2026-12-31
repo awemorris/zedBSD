@@ -53,8 +53,8 @@ int kwl_remote_encoder_open(struct kwl_remote_encoder *remote, const char *name,
 
 /*
  * Converts a picture of 4 bytes a pixel, rows packed, into remote->picture:
- * BT.601 in limited range, the chroma the mean of 2 by 2 pixels.  is_rgba is
- * nonzero for R first, zero for B first.
+ * BT.709 in full range, the chroma the rounded mean of 2 by 2 pixels.  is_rgba
+ * is nonzero for R first, zero for B first.  The encoder's stream says so.
  */
 void kwl_remote_encoder_load(struct kwl_remote_encoder *remote, const uint8_t *pixels, int is_rgba);
 

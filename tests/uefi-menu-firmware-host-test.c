@@ -7,7 +7,7 @@
 
 /*
  * Host tests for what the UEFI loader's boot menu asks of the firmware:
- * bootloader/uefi/menu-keys.c, menu-files.c and menu-firmware.c.
+ * bootloader/uefi/menu-keys.c, menu-files.c, menu-firmware.c and menu-save.c.
  *
  * The firmware is made here: a volume of files in memory, a table of
  * variables, a queue of keys, a record of every call and a way to make the
@@ -25,6 +25,7 @@
 #include "bootloader/uefi/menu-files.h"
 #include "bootloader/uefi/menu-firmware.h"
 #include "bootloader/uefi/menu-keys.h"
+#include "bootloader/uefi/menu-save.h"
 
 /* The sizes of the fake volume. */
 #define FAKE_NODES 32
@@ -105,6 +106,9 @@ static struct fake_variable variables[FAKE_VARIABLES];
 static int set_fails;
 static int get_fails;
 static int corrupt_readback;
+static int variable_calls;
+static int variable_fail_at;
+static int variable_sets;
 
 /* The reset and the watchdog. */
 static int reset_calls;
@@ -170,6 +174,9 @@ static void test_write_faults(void);
 static void test_remove(void);
 static void test_variables(void);
 static void test_reset_and_watchdog(void);
+static void test_save_refusals(void);
+static void test_save_trial(void);
+static void test_save_faults(void);
 
 /* The GUID of the try variable, as the specification's text form says it. */
 static const EFI_GUID try_guid = {
@@ -190,6 +197,9 @@ main(void)
 	test_remove();
 	test_variables();
 	test_reset_and_watchdog();
+	test_save_refusals();
+	test_save_trial();
+	test_save_faults();
 
 	/* Nothing may ever have been opened for writing but the trial. */
 	check(violations == 0, "no write to another file");
@@ -738,6 +748,9 @@ fake_get_variable(
 {
 	struct fake_variable *variable;
 
+	variable_calls++;
+	if (variable_fail_at != 0 && variable_calls == variable_fail_at)
+		return EFI_DEVICE_ERROR;
 	if (get_fails)
 		return EFI_DEVICE_ERROR;
 	variable = find_variable(name, guid);
@@ -767,6 +780,11 @@ fake_set_variable(
 	struct fake_variable *variable;
 	char text[64];
 
+	variable_calls++;
+	if (size != 0)
+		variable_sets++;
+	if (variable_fail_at != 0 && variable_calls == variable_fail_at)
+		return EFI_DEVICE_ERROR;
 	if (set_fails)
 		return EFI_DEVICE_ERROR;
 	variable = find_variable(name, guid);
@@ -1694,4 +1712,242 @@ test_reset_and_watchdog(void)
 	zbl_uefi_reset_system(0, ZBL_UEFI_RESET_RESTART);
 	zbl_uefi_watchdog_off(0);
 	check(reset_calls == 2 && watchdog_calls == 1, "nothing called");
+}
+
+/* The volume's serial and the settings a save is judged against. */
+#define SAVE_UUID "1234-ABCD"
+#define SAVE_TEXT "kernel=vmunix\nrootpart=PARTUUID=11111111-2222-3333-4444-555555555555\nmenu.wait=1\n"
+
+static struct zbl_uefi_settings save_settings;
+static struct zbl_config_workspace save_workspace;
+static struct zbl_config save_config;
+static EFI_SYSTEM_TABLE save_system;
+static EFI_RUNTIME_SERVICES save_runtime;
+static struct zbl_uefi_save save;
+
+/* A volume with the usual files and no trial, and a save of a good text on it. */
+static void
+save_world(const char *text)
+{
+	reset_volume();
+	add_others();
+	memset(variables, 0, sizeof(variables));
+	set_fails = 0;
+	get_fails = 0;
+	corrupt_readback = 0;
+	variable_calls = 0;
+	variable_fail_at = 0;
+	variable_sets = 0;
+	memset(&save_settings, 0, sizeof(save_settings));
+	save_settings.files.zedbsd = ZBL_BOOT_FILE_GOOD;
+	save_settings.files.backup = ZBL_BOOT_FILE_GOOD;
+	memset(&save_config, 0, sizeof(save_config));
+	save_config.size = strlen(text);
+	memcpy(save_config.text, text, save_config.size);
+	memset(&save_system, 0, sizeof(save_system));
+	memset(&save_runtime, 0, sizeof(save_runtime));
+	save_runtime.GetVariable = fake_get_variable;
+	save_runtime.SetVariable = fake_set_variable;
+	save_system.RuntimeServices = &save_runtime;
+	save.system = &save_system;
+	save.root = &root_handle.protocol;
+	save.uuid = SAVE_UUID;
+	save.partuuid = "11111111-2222-3333-4444-555555555555";
+	save.settings = &save_settings;
+	save.workspace = &save_workspace;
+}
+
+/* Whether any call of the record changes the volume. */
+static int
+wrote_something(void)
+{
+	int index;
+
+	for (index = 0; index < log_count; index++) {
+		if (strstr(log_lines[index], " rw") != 0 || strstr(log_lines[index], " crw") != 0)
+			return 1;
+		if (strncmp(log_lines[index], "write", 5) == 0 || strncmp(log_lines[index], "delete", 6) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* The mark, when there is one. */
+static struct fake_variable *
+try_mark(void)
+{
+	CHAR16 name[32];
+
+	widen(name, "ZedbsdBootTry");
+	return find_variable(name, &try_guid);
+}
+
+/* The sentence asked for is the one given, and nothing was written. */
+static void
+refused_with(const char *what, const char *expected)
+{
+	const char *got;
+
+	got = zbl_uefi_save_refusal(&save, &save_config);
+	check(got != 0 && strcmp(got, expected) == 0, what);
+	if (got == 0 || strcmp(got, expected) != 0)
+		printf("  got \"%s\"\n", got != 0 ? got : "(nothing)");
+	check(!wrote_something(), "a refusal writes nothing");
+	check(variable_sets == 0 && try_mark() == 0, "a refusal sets no variable");
+}
+
+/* The refusals, from the top of the table, each a sentence. */
+static void
+test_save_refusals(void)
+{
+	static const char unfinished[] = "The last save is not finished. Start zedBSD, or see bootconfirm(8).";
+	static const char unreadable[] = "zedbsd.cfg cannot be read, so nothing can be saved.";
+	static const char backup_unreadable[] = "zedbsd.bak cannot be read, so nothing can be saved.";
+	static const char not_writable[] = "These settings cannot be written to zedbsd.cfg.";
+	static const char elsewhere[] = "boot0= names another partition, so these settings cannot be saved.";
+	static const char no_volume[] = "The EFI partition cannot be written.";
+	static const char no_room[] = "The EFI partition has too little room to save.";
+
+	save_world(SAVE_TEXT);
+	check(zbl_uefi_save_refusal(&save, &save_config) == 0, "good settings are not refused");
+	check(!wrote_something() && variable_sets == 0, "asking writes nothing");
+
+	save_world(SAVE_TEXT);
+	save_settings.choice.save_refused = 1;
+	save_settings.files.zedbsd = ZBL_BOOT_FILE_UNREADABLE;
+	refused_with("an unfinished save comes first", unfinished);
+
+	save_world(SAVE_TEXT);
+	save_settings.files.zedbsd = ZBL_BOOT_FILE_UNREADABLE;
+	refused_with("an unreadable zedbsd.cfg", unreadable);
+
+	save_world(SAVE_TEXT);
+	save_settings.files.backup = ZBL_BOOT_FILE_UNREADABLE;
+	refused_with("an unreadable zedbsd.bak", backup_unreadable);
+
+	save_world(SAVE_TEXT);
+	save_settings.files.zedbsd = ZBL_BOOT_FILE_REJECTED;
+	save_settings.files.backup = ZBL_BOOT_FILE_UNREADABLE;
+	check(zbl_uefi_save_refusal(&save, &save_config) == 0, "a rejected usual file needs no backup");
+
+	save_world("");
+	refused_with("no text", not_writable);
+
+	save_world(SAVE_TEXT);
+	save_config.size = sizeof(save_config.text) + 1U;
+	refused_with("a text beyond the bound", not_writable);
+
+	save_world("rootpart=PARTUUID=11111111-2222-3333-4444-555555555555\n");
+	refused_with("a text without a kernel", not_writable);
+
+	save_world(SAVE_TEXT "boot0=UUID=9999-9999\n");
+	refused_with("boot0 of another volume", elsewhere);
+
+	save_world(SAVE_TEXT);
+	free_space = 0;
+	refused_with("no room", no_room);
+
+	save_world(SAVE_TEXT);
+	read_only = 1;
+	refused_with("a read-only volume", no_room);
+
+	save_world(SAVE_TEXT);
+	fail_at = 1;
+	refused_with("a volume that cannot tell its room", no_volume);
+}
+
+/* A trial is written whole and marked, and the volume's top is flushed last. */
+static void
+test_save_trial(void)
+{
+	static const char text[] = SAVE_TEXT;
+	struct fake_variable *mark;
+	struct fake_node *trial;
+	const char *got;
+	uint64_t hash;
+	unsigned index;
+	int good;
+
+	save_world(text);
+	got = zbl_uefi_save_trial(&save, &save_config);
+	check(got == 0, "the trial is saved");
+	trial = find_node("zedtry.cfg");
+	check(trial != 0 && trial->size == strlen(text) && memcmp(trial->data, text, strlen(text)) == 0, "the trial's bytes");
+	mark = try_mark();
+	hash = zbl_boot_hash(text, strlen(text));
+	good = mark != 0 && mark->size == 8;
+	for (index = 0; good && index < 8; index++)
+		good = mark->data[index] == (uint8_t)(hash >> (8 * index));
+	check(good, "the mark is the trial's hash, low byte first");
+	check(log_count > 0 && strcmp(log_lines[log_count - 1], "flush") == 0, "the top is flushed last");
+	check(others_unchanged(), "the other files are untouched");
+	check(find_node("zedbsd.bad") == 0, "no zedbsd.bad");
+}
+
+/*
+ * Every call of the volume and of the variables made to fail in turn: a
+ * sentence, no trial and no mark.  The one call whose result is not looked at
+ * is the flush of the volume's top at the end.
+ */
+static void
+test_save_faults(void)
+{
+	static const char no_trial[] = "zedtry.cfg could not be written. The usual settings are unchanged.";
+	static const char no_mark[] = "The firmware did not take the mark of a trial. The usual settings are unchanged.";
+	const char *got;
+	int volume_calls;
+	int calls;
+	int old;
+	int at;
+
+	/* Once without and once with an old trial to remove. */
+	for (old = 0; old < 2; old++) {
+		save_world(SAVE_TEXT);
+		if (old)
+			add_file("zedtry.cfg", "old\n", 4);
+		got = zbl_uefi_save_trial(&save, &save_config);
+		check(got == 0, "the trial is saved without faults");
+		volume_calls = call_number;
+
+		for (at = 1; at <= volume_calls; at++) {
+			save_world(SAVE_TEXT);
+			if (old)
+				add_file("zedtry.cfg", "old\n", 4);
+			fail_at = at;
+			got = zbl_uefi_save_trial(&save, &save_config);
+			if (at == volume_calls) {
+				check(got == 0 && try_mark() != 0, "a failed flush of the top is not looked at");
+				continue;
+			}
+			check(got != 0 && strcmp(got, no_trial) == 0, "a failed call of the volume is said");
+			check(find_node("zedtry.cfg") == 0, "no trial is left");
+			check(try_mark() == 0 && variable_sets == 0, "no mark is left or tried");
+			check(others_unchanged(), "the other files are untouched");
+			check(open_handles() == 0, "nothing is left open");
+		}
+	}
+
+	/* The calls of the variables. */
+	save_world(SAVE_TEXT);
+	got = zbl_uefi_save_trial(&save, &save_config);
+	check(got == 0, "the trial is saved without faults");
+	calls = variable_calls;
+	for (at = 1; at <= calls; at++) {
+		save_world(SAVE_TEXT);
+		variable_fail_at = at;
+		got = zbl_uefi_save_trial(&save, &save_config);
+		check(got != 0 && strcmp(got, no_mark) == 0, "a failed call of the variables is said");
+		check(find_node("zedtry.cfg") == 0, "the trial is removed");
+		check(try_mark() == 0, "no mark");
+		check(others_unchanged(), "the other files are untouched");
+		check(open_handles() == 0, "nothing is left open");
+	}
+
+	/* A trial that cannot be removed stays, unmarked. */
+	save_world(SAVE_TEXT);
+	variable_fail_at = 1;
+	fail_deletes = 1;
+	got = zbl_uefi_save_trial(&save, &save_config);
+	check(got != 0 && try_mark() == 0, "an unremovable trial leaves no mark");
+	check(others_unchanged(), "the other files are untouched");
 }

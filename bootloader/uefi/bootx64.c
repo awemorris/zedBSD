@@ -48,6 +48,7 @@
 #include "screen.h"
 #include "partitions.h"
 #include "menu-run.h"
+#include "menu-save.h"
 #include "disks.h"
 #include "disk-directory.h"
 #include "boot-entries.h"
@@ -215,6 +216,14 @@ struct loader_context {
 	 * configuration that failed has it made anew.
 	 */
 	int menu_ready;
+
+	/*
+	 * The menu asked to save what it chose, which is written once its
+	 * kernel has been read; leave_returns is 1 while the menu was opened
+	 * from a failed start's screen, which leaving returns to.
+	 */
+	int save_asked;
+	int leave_returns;
 
 	/* The first screen was drawn, so the command line starts with its rows. */
 	int first_shown;
@@ -500,6 +509,9 @@ static void read_menu_directory(void *context, unsigned partition, struct zbl_ok
 static void close_menu_directory(void *context);
 static enum zbl_menu_directory_end menu_directory_end(enum zbl_uefi_directory_result result);
 static int start_chosen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
+static void menu_console_fit(const EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
+static void save_fill(const struct loader_context *context, const struct discovered_volume *discovered, struct zbl_uefi_save *save);
+static const char *save_asked_settings(struct loader_context *context, const struct discovered_volume *discovered);
 static void tell_booted(struct loader_context *context, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration);
 static void connect_controllers(struct loader_context *context);
 static void framebuffer_stage(const struct zbl6_framebuffer *framebuffer, unsigned stage);
@@ -657,6 +669,8 @@ efi_main(
 	context.first_shown = 0;
 	context.once_used = 0;
 	context.once_failed = 0;
+	context.save_asked = 0;
+	context.leave_returns = 0;
 	tried_known = 0;
 	boot = context.boot;
 	console_ascii(&context, "loader: starting the UEFI loader\n");
@@ -1595,6 +1609,8 @@ start_kernel(
 {
 	char reason[FAILURE_TEXT_SIZE];
 	const struct zbl_config *tried;
+	const char *refusal;
+	enum start_failure shown;
 	enum zbl_menu_action action;
 	EFI_STATUS status;
 	unsigned held;
@@ -1602,6 +1618,7 @@ start_kernel(
 	int typed;
 	int again;
 	int usual;
+	int refused;
 
 	/*
 	 * With settings to start from, the keys typed so far tell whether a plain
@@ -1628,6 +1645,8 @@ start_kernel(
 	/* Starts, and shows the failure screen for as long as nothing loads. */
 	usual = configured;
 	again = 0;
+	refused = 0;
+	shown = kind;
 	for (;;) {
 		/* The start from the settings, after the first screen. */
 		if (usual) {
@@ -1651,18 +1670,59 @@ start_kernel(
 		if (kind == START_OK) {
 			notice_boot_keys(context, configuration, held);
 			status = load_kernel(context, discovered, configuration, plan, kernel_address, kernel_pages, failure);
-			if (!EFI_ERROR(status))
-				return;
+			if (!EFI_ERROR(status)) {
+				/* A save that was asked for is written now that its kernel is known to be read. */
+				refusal = save_asked_settings(context, discovered);
+				if (refusal == 0)
+					return;
 
-			/* Worded while the root partition is as the failure left it. */
-			kind = START_NO_KERNEL;
-			failure_text(context, kind, failure, discovered, configuration, reason, sizeof(reason));
+				/* A save that fails starts nothing: the kernel is given back and the menu says why. */
+				release_kernel(context, 0, *kernel_address, *kernel_pages, 1);
+				close_root_volume();
+				zbl_menu_refuse(&boot_menu, refusal);
+				refused = 1;
+			} else {
+				/* Worded while the root partition is as the failure left it. */
+				kind = START_NO_KERNEL;
+				failure_text(context, kind, failure, discovered, configuration, reason, sizeof(reason));
+			}
 		}
+
+		/* A save asked for with a kernel that is not read is not made. */
+		context->save_asked = 0;
 
 		/* Keys typed before the screen appears are not meant for it. */
 		(void)read_typed_keys(context);
 
+		/* After a save that failed the menu comes back as it was left, on its saving screen. */
+		if (refused) {
+			refused = 0;
+			failure_set(failure, "Save the boot settings", EFI_DEVICE_ERROR);
+			menu_console_fit(gop);
+			action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, 0, 0, 0);
+			if (action == ZBL_MENU_NONE)
+				fail_discovered(context, discovered, failure->operation, failure->status);
+
+			/* What was chosen starts as a menu's choice does. */
+			if (action == ZBL_MENU_BOOT) {
+				show_chosen(context, discovered, configuration, gop, framebuffer, framebuffer_present);
+				held = 0U;
+				kind = START_OK;
+				continue;
+			}
+
+			/* Leaving a menu opened from a failed start's screen goes back as that screen's leaving does. */
+			kind = shown;
+			if (configured) {
+				usual = 1;
+				again = 1;
+				typed = 0;
+			}
+			continue;
+		}
+
 		/* Shows why and what can be done; a machine that cannot stops. */
+		shown = kind;
 		tried = 0;
 		if (tried_known)
 			tried = &tried_configuration;
@@ -1685,6 +1745,7 @@ start_kernel(
 				byte_copy(&unchanged_tried, &tried_configuration, sizeof(unchanged_tried));
 			}
 		}
+		context->leave_returns = 1;
 		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, reason, tried, 0);
 		if (action == ZBL_MENU_NONE)
 			fail_discovered(context, discovered, failure->operation, failure->status);
@@ -1780,6 +1841,7 @@ usual_start(
 	/* Return opens the menu's command line, another plain key the menu. */
 	if (context->asked != ZBL_UEFI_START_TIME) {
 		command_line = context->asked == ZBL_UEFI_START_RETURN;
+		context->leave_returns = 0;
 		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, 0, 0, command_line);
 		if (action == ZBL_MENU_BOOT)
 			*held = 0U;
@@ -2078,12 +2140,14 @@ text_after(
  * Shows the boot menu, after a plain key or, with a reason, on the screen of a
  * failed start.  Returns BOOT with the chosen configuration parsed into
  * configuration and its screen set, LEAVE, or NONE when the menu could not be
- * shown.  tried is what failed, and may be NULL.
+ * shown.  tried is what failed, and may be NULL.  A save that was asked for
+ * returns BOOT with save_asked set; one that would certainly be dropped is
+ * refused on the menu.
  *
  * With command_line the menu opens at its command line.  It is made once a
  * start from the settings of the disk as they were read, and keeps its choices.
- * Leaving it opens the command line, but leaving the screen of a failed start
- * returns.
+ * Leaving it opens the command line, but leaving a menu opened from the screen
+ * of a failed start returns.
  */
 static enum zbl_menu_action
 run_menu(
@@ -2100,12 +2164,13 @@ run_menu(
 	struct zbl_uefi_menu_run run;
 	struct zbl_uefi_wait wait;
 	struct menu_reading reading;
-	struct zbl_text_layout layout;
+	struct zbl_uefi_save save;
+	const char *refusal;
 	enum zbl_menu_action action;
 	EFI_PHYSICAL_ADDRESS address;
 	EFI_STATUS status;
 	int chosen;
-	int console;
+	int saving;
 	int kept;
 	int usable;
 
@@ -2174,16 +2239,13 @@ run_menu(
 
 	/* The failed start's screen is shown first when there is one, else the command line when asked for. */
 	action = ZBL_MENU_DRAW;
+	context->save_asked = 0;
 	if (reason != 0) {
 		/*
 		 * The command line's rows are sized to the screen the failed start
 		 * left, so the reason told on them stays when it is drawn.
 		 */
-		console = zbl_menu_console_started(&boot_menu);
-		if (console) {
-			zbl_text_layout_make(&layout, gop->Mode->Info->HorizontalResolution, gop->Mode->Info->VerticalResolution);
-			zbl_menu_console_size(&boot_menu, layout.columns, layout.rows);
-		}
+		menu_console_fit(gop);
 		action = zbl_menu_fail(&boot_menu, reason, tried);
 	}
 	else if (command_line)
@@ -2194,15 +2256,33 @@ run_menu(
 	/* Shows it until what it chose can be started, or it is left. */
 	for (;;) {
 		action = zbl_uefi_menu_run(&run, action);
-		if (action == ZBL_MENU_LEAVE && reason == 0) {
+		if (action == ZBL_MENU_LEAVE && reason == 0 && !context->leave_returns) {
 			action = zbl_menu_open_cli(&boot_menu);
 			continue;
 		}
-		if (action != ZBL_MENU_BOOT)
+		if (action != ZBL_MENU_BOOT && action != ZBL_MENU_SAVE_AND_BOOT)
 			break;
+
+		/* A save that would certainly be dropped is refused before anything is read. */
+		saving = 0;
+		if (action == ZBL_MENU_SAVE_AND_BOOT) {
+			saving = 1;
+			save_fill(context, discovered, &save);
+			refusal = zbl_uefi_save_refusal(&save, zbl_menu_result(&boot_menu));
+			if (refusal != 0) {
+				zbl_menu_refuse(&boot_menu, refusal);
+				action = ZBL_MENU_DRAW;
+				continue;
+			}
+		}
+
+		/* What was chosen is parsed as a file's text is; what cannot be started keeps the menu up. */
 		chosen = start_chosen(context, discovered, configuration, gop, framebuffer, mapping);
-		if (chosen)
+		if (chosen) {
+			context->save_asked = saving;
+			action = ZBL_MENU_BOOT;
 			break;
+		}
 		action = ZBL_MENU_DRAW;
 	}
 
@@ -2219,6 +2299,65 @@ run_menu(
 
 	/* Reports how the menu ended. */
 	return action;
+}
+
+/* Sizes the command line's rows to the screen, once it has been used. */
+static void
+menu_console_fit(
+	const EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
+{
+	struct zbl_text_layout layout;
+	int console;
+
+	/* A command line not used yet is sized when it opens. */
+	console = zbl_menu_console_started(&boot_menu);
+	if (!console)
+		return;
+
+	/* The same size keeps what the command line shows. */
+	zbl_text_layout_make(&layout, gop->Mode->Info->HorizontalResolution, gop->Mode->Info->VerticalResolution);
+	zbl_menu_console_size(&boot_menu, layout.columns, layout.rows);
+}
+
+/* Gives a save what the loader read from the volume it boots from. */
+static void
+save_fill(
+	const struct loader_context *context,
+	const struct discovered_volume *discovered,
+	struct zbl_uefi_save *save)
+{
+	/* The firmware, the volume's root and names, and the configurations as they were read. */
+	save->system = context->system;
+	save->root = discovered->root;
+	save->uuid = discovered->uuid;
+	save->partuuid = boot_machine.partuuid;
+	save->settings = &boot_settings;
+	save->workspace = &config_workspace;
+}
+
+/*
+ * Writes the trial of the text parsed last, when the menu asked to save it.
+ * Gives 0 when nothing was asked or the trial was written, else why not.
+ */
+static const char *
+save_asked_settings(
+	struct loader_context *context,
+	const struct discovered_volume *discovered)
+{
+	struct zbl_uefi_save save;
+	const char *refusal;
+
+	/* Nothing was asked. */
+	if (!context->save_asked)
+		return 0;
+	context->save_asked = 0;
+
+	/* The trial holds exactly the bytes the kernel's parameters came from. */
+	save_fill(context, discovered, &save);
+	refusal = zbl_uefi_save_trial(&save, &tried_configuration);
+
+	/* Reports how the write ended. */
+	return refusal;
 }
 
 /* Describes the machine to the boot menu. */
@@ -2270,7 +2409,7 @@ machine_fill(
 		boot_machine.partuuid = boot_partuuid;
 	}
 
-	/* Nothing on the disk is written from this menu. */
+	/* The menu writes to the disk only a save's trial, once its kernel is read. */
 	boot_machine.disk = zbl_uefi_disk_name((const EFI_DEVICE_PATH_PROTOCOL *)discovered->path.bytes, discovered->path.path_size);
 	boot_machine.uuid = discovered->uuid;
 	boot_machine.notice = notice;
@@ -2283,7 +2422,7 @@ machine_fill(
 	boot_machine.partitions = boot_partitions.table;
 	boot_machine.partition_count = boot_partitions.count;
 	boot_machine.year = 0U;
-	boot_machine.may_save = 0;
+	boot_machine.may_save = 1;
 	boot_machine.may_open_firmware = zbl_uefi_settings_supported(context->system);
 
 	/* The command line: its storage, the rows it starts with and the partition the loader is on. */

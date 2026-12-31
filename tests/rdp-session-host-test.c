@@ -12,7 +12,9 @@
  * memory.  The server is in this program, on 127.0.0.1; the decoder is a
  * stand-in.  Also the screen of a connection with a PIN: the surfaces and
  * codecs of the graphics pipeline, its H.264 decoders, its resize, its time
- * limit, and the one stream of a connection without a PIN.
+ * limit, and the one stream of a connection without a PIN.  And the diagnostic
+ * lines of KEILAND_RDP_LOG: their order, their silence without it, and that
+ * they hold no name, address, password or certificate.
  *
  * Built by rdp-session-host-test.sh with short time limits and with free and
  * realloc wrapped, so that every block the client gives back is searched.
@@ -48,6 +50,12 @@
 /* The user's name and password of the sessions; no output prints either. */
 #define TEST_USER	"zed-user-name"
 #define TEST_PASSWORD	"Pa55-Secret-Zq9"
+
+/* The domain of the sessions whose diagnostic lines are read. */
+#define TEST_DOMAIN	"zed-domain-name"
+
+/* The most of one session's diagnostic lines that the test reads. */
+#define TEST_LINES	16384U
 
 /* A fingerprint of no certificate. */
 #define TEST_OTHER_PIN	"0000000000000000000000000000000000000000000000000000000000000000"
@@ -274,6 +282,7 @@ static void test_screen_h264(void);
 static void test_screen_resize(void);
 static void test_screen_refused_codec(void);
 static void test_screen_one_stream(void);
+static void test_screen_damage(void);
 static void test_screen_memory(void);
 static void test_screen_time_limit(void);
 static void reset_decoder_records(void);
@@ -281,6 +290,11 @@ static struct rdp_app_session *start_script(struct server *server, int verify, c
 static uint32_t *copy_screen(struct rdp_app_session *session, uint32_t width, uint32_t height);
 static void test_cancel(void);
 static void test_stress(void);
+static void script_lines(struct server *server);
+static void capture_lines(struct server *server, const char *value, const char *host, const char *pin, char *lines, uint16_t *port);
+static void expect_lines(const char *lines, const char *const *expected, size_t count);
+static void expect_no_secrets(const char *lines, uint16_t port);
+static void test_diagnostic_lines(void);
 
 /* Runs the cases; with "stress" only the start and stop loop. */
 int
@@ -322,8 +336,10 @@ main(
 		test_screen_resize();
 		test_screen_refused_codec();
 		test_screen_one_stream();
+		test_screen_damage();
 		test_screen_memory();
 		test_screen_time_limit();
+		test_diagnostic_lines();
 		test_server_password_wipe();
 		test_cancel();
 	}
@@ -3139,6 +3155,234 @@ test_screen_one_stream(void)
 	printf("one stream without a PIN: ok\n");
 }
 
+/* How far the test has asked the damage script to go. */
+static atomic_int damage_go;
+
+/* A frame that fills one mapped surface with a colour. */
+static void
+send_fill(
+	struct server *server,
+	uint32_t frame_id,
+	uint16_t id,
+	uint32_t colour,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf pdus;
+
+	rdp_buf_init(&pdus);
+	pdu_start(&pdus, frame_id);
+	pdu_fill(&pdus, id, colour, width, height);
+	pdu_end(&pdus, frame_id);
+	server_send_gfx_raw(server, &pdus);
+	rdp_buf_free(&pdus);
+}
+
+/* The screen of the damage test, one step each time the test asks. */
+static void
+script_damage(
+	struct server *server)
+{
+	struct rdp_buf pdus;
+	int go;
+
+	if (rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	go = atomic_load(&damage_go);
+	rdp_buf_init(&pdus);
+	if (server->step == 0) {
+		/* 640 by 480: a surface over all of it, one of 8 by 16 and one of 32 by 8. */
+		server->step = 1;
+		pdu_reset(&pdus, 640U, 480U);
+		pdu_delete(&pdus, 0U);
+		pdu_create(&pdus, 1U, 640U, 480U);
+		pdu_create(&pdus, 2U, 8U, 16U);
+		pdu_create(&pdus, 3U, 32U, 8U);
+		pdu_map(&pdus, 1U, 0U, 0U);
+		pdu_map(&pdus, 2U, 100U, 200U);
+		pdu_map(&pdus, 3U, 300U, 400U);
+		pdu_start(&pdus, 1U);
+		pdu_fill(&pdus, 1U, 0x101010U, 640U, 480U);
+		pdu_fill(&pdus, 2U, 0x202020U, 8U, 16U);
+		pdu_fill(&pdus, 3U, 0x303030U, 32U, 8U);
+		pdu_end(&pdus, 1U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 1 && go >= 1) {
+		server->step = 2;
+		send_fill(server, 2U, 2U, 0x404040U, 8U, 16U);
+	} else if (server->step == 2 && go >= 2) {
+		server->step = 3;
+		send_fill(server, 3U, 2U, 0x505050U, 8U, 16U);
+		send_fill(server, 4U, 3U, 0x606060U, 32U, 8U);
+	} else if (server->step == 3 && go >= 3) {
+		/* A larger output. */
+		server->step = 4;
+		pdu_reset(&pdus, 800U, 600U);
+		pdu_start(&pdus, 5U);
+		pdu_end(&pdus, 5U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 4 && go >= 4) {
+		/* A frame that changes nothing, then a change outside a 200 by 100 window. */
+		server->step = 5;
+		pdu_start(&pdus, 6U);
+		pdu_end(&pdus, 6U);
+		server_send_gfx_raw(server, &pdus);
+		send_fill(server, 7U, 3U, 0x707070U, 32U, 8U);
+	}
+	rdp_buf_free(&pdus);
+}
+
+/* How many FRAME posts the session has sent. */
+static unsigned
+frame_posts(
+	const struct rdp_app_session *session)
+{
+	unsigned count;
+	size_t at;
+
+	count = 0U;
+	pthread_mutex_lock(&post_lock);
+	for (at = 0U; at < post_count; at++) {
+		if (posts[at].code == RDP_APP_POST_FRAME && posts[at].data == (const void *)session)
+			count++;
+	}
+	pthread_mutex_unlock(&post_lock);
+	return count;
+}
+
+/* Asks the script for a step and waits until the session has posted this many frames. */
+static void
+damage_step(
+	const struct rdp_app_session *session,
+	int go,
+	unsigned frames)
+{
+	int64_t until;
+
+	atomic_store(&damage_go, go);
+	until = now_ms() + 10000;
+	while (frame_posts(session) < frames && now_ms() < until)
+		usleep(5000);
+	assert(frame_posts(session) == frames);
+}
+
+/* A mark in every pixel, so that what a take did not write is seen. */
+static void
+mark_pixels(
+	uint32_t *pixels,
+	size_t count)
+{
+	size_t at;
+
+	for (at = 0U; at < count; at++)
+		pixels[at] = 0xDEADBEEFU;
+}
+
+/* Every pixel outside the rectangle still holds the mark. */
+static void
+expect_marks_outside(
+	const uint32_t *pixels,
+	uint32_t width,
+	uint32_t height,
+	const struct kl_rect *part)
+{
+	uint32_t x;
+	uint32_t y;
+
+	for (y = 0U; y < height; y++) {
+		for (x = 0U; x < width; x++) {
+			if ((int)x >= part->x && (int)x < part->x + part->width &&
+			    (int)y >= part->y && (int)y < part->y + part->height)
+				continue;
+			assert(pixels[y * width + x] == 0xDEADBEEFU);
+		}
+	}
+}
+
+/* The window takes only what changed of the screen since it last took it. */
+static void
+test_screen_damage(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	struct kl_rect part;
+	uint32_t *pixels;
+	uint32_t *copy;
+	int kind;
+
+	atomic_store(&damage_go, 0);
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_damage;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	pixels = malloc(800U * 600U * sizeof(*pixels));
+	assert(pixels != NULL);
+
+	/* The first picture is taken whole. */
+	damage_step(session, 0, 1U);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.x == 0 && part.y == 0 && part.width == 640 && part.height == 480);
+	assert(pixels[0] == 0xFF101010U && pixels[200U * 640U + 100U] == 0xFF202020U);
+	assert(pixels[400U * 640U + 300U] == 0xFF303030U);
+
+	/* One fill of 8 by 16: only that rectangle is written; a copy of the whole takes nothing away. */
+	damage_step(session, 1, 2U);
+	copy = copy_screen(session, 640U, 480U);
+	free(copy);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_PART);
+	assert(part.x == 100 && part.y == 200 && part.width == 8 && part.height == 16);
+	assert(pixels[200U * 640U + 100U] == 0xFF404040U && pixels[215U * 640U + 107U] == 0xFF404040U);
+	expect_marks_outside(pixels, 640U, 480U, &part);
+
+	/* Nothing new after it was taken. */
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_NONE);
+
+	/* Two frames before a take: the rectangle around both. */
+	damage_step(session, 2, 4U);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_PART);
+	assert(part.x == 100 && part.y == 200 && part.width == 232 && part.height == 208);
+	assert(pixels[200U * 640U + 100U] == 0xFF505050U && pixels[400U * 640U + 300U] == 0xFF606060U);
+	assert(pixels[300U * 640U + 200U] == 0xFF101010U);
+	expect_marks_outside(pixels, 640U, 480U, &part);
+
+	/* The server's screen grows: whole again. */
+	damage_step(session, 3, 5U);
+	mark_pixels(pixels, 800U * 600U);
+	kind = rdp_app_session_take_frame(session, pixels, 800U, 600U, 0, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.x == 0 && part.y == 0 && part.width == 800 && part.height == 600);
+	assert(pixels[0] == 0xFF101010U && pixels[500U * 800U + 700U] == 0xFF000000U);
+
+	/* A frame without a change posts nothing; a change outside the window is not copied. */
+	damage_step(session, 4, 6U);
+	mark_pixels(pixels, 200U * 100U);
+	kind = rdp_app_session_take_frame(session, pixels, 200U, 100U, 0, &part);
+	assert(kind == RDP_APP_FRAME_NONE);
+	assert(pixels[0] == 0xDEADBEEFU && pixels[200U * 100U - 1U] == 0xDEADBEEFU);
+
+	/* Asked for the whole, the window's part of the picture is copied. */
+	kind = rdp_app_session_take_frame(session, pixels, 200U, 100U, 1, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.width == 200 && part.height == 100 && pixels[0] == 0xFF101010U);
+
+	free(pixels);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	printf("screen damage: ok\n");
+}
+
 /* One frame at the desktop's size, then a larger one that cannot be held. */
 static void
 script_grow(
@@ -3274,6 +3518,240 @@ test_screen_time_limit(void)
 	forget_posts();
 	assert(atomic_load(&password_left) == 0);
 	printf("screen agreed graphics keep the session: ok\n");
+}
+
+/* The codec scene, then two and a half seconds before the close, so that a window ends. */
+static void
+script_lines(
+	struct server *server)
+{
+	if (server->step < 2 || (server->step == 2 && server->acks < 2U)) {
+		script_codecs(server);
+		return;
+	}
+	if (server->step == 2) {
+		server->step = 3;
+		server->step_time = now_ms();
+		return;
+	}
+	if (now_ms() - server->step_time >= 2500)
+		server->close_now = 1;
+}
+
+/*
+ * Runs one session with KEILAND_RDP_LOG set to value (unset for NULL) against
+ * the server, and gives what it wrote to stderr, up to TEST_LINES - 1 bytes.
+ */
+static void
+capture_lines(
+	struct server *server,
+	const char *value,
+	const char *host,
+	const char *pin,
+	char *lines,
+	uint16_t *port)
+{
+	struct rdp_app_target target;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	char path[512];
+	ssize_t got;
+	size_t length;
+	int saved;
+	int file;
+
+	/* The variable is set before the server's thread exists. */
+	if (value != NULL)
+		assert(setenv("KEILAND_RDP_LOG", value, 1) == 0);
+	else
+		assert(unsetenv("KEILAND_RDP_LOG") == 0);
+
+	/* stderr goes into a file while the session runs. */
+	snprintf(path, sizeof(path), "%s/lines.txt", certificate_dir);
+	file = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	assert(file >= 0);
+	fflush(stderr);
+	saved = dup(2);
+	assert(saved >= 0 && dup2(file, 2) == 2);
+
+	server_start(server);
+	*port = server->port;
+	make_target(&target, host, server->port, RDP_VERIFY_PIN, pin);
+	snprintf(target.domain, sizeof(target.domain), "%s", TEST_DOMAIN);
+	session = start(&target);
+	explicit_bzero(&target, sizeof(target));
+	assert(wait_end(session, 15000, &end) == 1);
+	rdp_app_session_stop(session);
+	server_stop(server);
+	forget_posts();
+
+	fflush(stderr);
+	assert(dup2(saved, 2) == 2);
+	close(saved);
+	assert(lseek(file, 0, SEEK_SET) == 0);
+	length = 0U;
+	for (;;) {
+		got = read(file, lines + length, TEST_LINES - 1U - length);
+		if (got <= 0)
+			break;
+		length += (size_t)got;
+	}
+	lines[length] = '\0';
+	close(file);
+	assert(unsetenv("KEILAND_RDP_LOG") == 0);
+	assert(atomic_load(&password_left) == 0);
+}
+
+/* Requires each expected line to come, in this order. */
+static void
+expect_lines(
+	const char *lines,
+	const char *const *expected,
+	size_t count)
+{
+	const char *at;
+	const char *found;
+	size_t i;
+
+	at = lines;
+	for (i = 0U; i < count; i++) {
+		found = strstr(at, expected[i]);
+		if (found == NULL) {
+			printf("diagnostic lines miss \"%s\" in:\n%s", expected[i], lines);
+			assert(0);
+		}
+		at = found + strlen(expected[i]);
+	}
+}
+
+/* Requires none of the connection's names, addresses, secrets or certificate. */
+static void
+expect_no_secrets(
+	const char *lines,
+	uint16_t port)
+{
+	char number[16];
+	char fingerprint[9];
+
+	snprintf(number, sizeof(number), "%u", (unsigned)port);
+	snprintf(fingerprint, sizeof(fingerprint), "%.8s", certificate_fingerprint);
+	assert(strstr(lines, "127.0.0.1") == NULL);
+	assert(strstr(lines, "localhost") == NULL);
+	assert(strstr(lines, number) == NULL);
+	assert(strstr(lines, TEST_USER) == NULL);
+	assert(strstr(lines, TEST_DOMAIN) == NULL);
+	assert(strstr(lines, TEST_PASSWORD) == NULL);
+	assert(strstr(lines, fingerprint) == NULL);
+	assert(strstr(lines, "Microsoft::") == NULL);
+}
+
+/*
+ * H: with KEILAND_RDP_LOG exactly 1 the session writes its stages and numbers
+ * in order, else nothing; no line names anyone or anything of the server.
+ */
+static void
+test_diagnostic_lines(void)
+{
+	static const char *const silent[] = { NULL, "0", "yes" };
+	static const char *const scene[] = {
+		"rdp: stage resolve\n", "rdp: stage connect\n", "rdp: stage negotiate\n",
+		"rdp: protocol 0x2\n", "rdp: stage tls\n", "rdp: stage logon\n",
+		"rdp: credssp server version 6\n", "rdp: stage connected\n",
+		"rdp: stage graphics\n", "rdp: graphics caps 0x80105\n", "rdp: output 320x240\n",
+		"rdp: surface 40x30\n", "rdp: channels opened 2 refused 0\n",
+		"rdp: frames 2 h264 0/0 clear 1/1200 rfx 1/10500 planar 1/128 raw 0/0\n",
+		"rdp: end 20 info 0x0 frames 2\n"
+	};
+	static const char *const refused[] = {
+		"rdp[2]: stage resolve\n", "rdp[2]: stage tls\n", "rdp[2]: end 11 info 0xc000006d frames 0\n"
+	};
+	static const char *const old_version[] = {
+		"rdp[3]: credssp server version 4\n", "rdp[3]: end 14 info 0x4 frames 0\n"
+	};
+	static const char *const changed[] = {
+		"rdp[4]: stage tls\n", "rdp[4]: end 8 info 0x0 frames 0\n"
+	};
+	static const char *const codec[] = {
+		"rdp[5]: stage graphics\n", "rdp[5]: end 17 info 0x9 frames 0\n"
+	};
+	static const char *const reactivated[] = {
+		"rdp[6]: stage connected\n", "rdp[6]: stage reactivating\n", "rdp[6]: stage active\n",
+		"rdp[6]: end 17 info 0x0 frames 0\n"
+	};
+	static struct server server;
+	static char lines[TEST_LINES];
+	uint16_t port;
+	size_t i;
+
+	/* Anything but 1 writes nothing. */
+	for (i = 0U; i < sizeof(silent) / sizeof(silent[0]); i++) {
+		reset_decoder_records();
+		memset(&server, 0, sizeof(server));
+		server.mode = SERVER_SESSION;
+		server.use_nla = 1;
+		server.after = AFTER_CLOSE;
+		capture_lines(&server, silent[i], "127.0.0.1", certificate_fingerprint, lines, &port);
+		assert(lines[0] == '\0');
+	}
+	printf("diagnostic lines off: ok\n");
+
+	/* A whole session with NLA and the screen of every codec. */
+	reset_decoder_records();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.use_nla = 1;
+	server.script = script_lines;
+	scene_together = 0;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	printf("%s", lines);
+	expect_lines(lines, scene, sizeof(scene) / sizeof(scene[0]));
+	expect_no_secrets(lines, port);
+	printf("diagnostic lines of a session: ok\n");
+
+	/* A password turned down. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_NLA_CUSTOM;
+	server.nla_fault = NLA_FAULT_AUTH_ERRCODE;
+	server.code = 0xC000006DU;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	expect_lines(lines, refused, sizeof(refused) / sizeof(refused[0]));
+	expect_no_secrets(lines, port);
+
+	/* A server of an old CredSSP. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_NLA_CUSTOM;
+	server.nla_fault = NLA_FAULT_OLD_VERSION;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	expect_lines(lines, old_version, sizeof(old_version) / sizeof(old_version[0]));
+	expect_no_secrets(lines, port);
+
+	/* A certificate other than the remembered one. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	capture_lines(&server, "1", "127.0.0.1", TEST_OTHER_PIN, lines, &port);
+	expect_lines(lines, changed, sizeof(changed) / sizeof(changed[0]));
+	expect_no_secrets(lines, port);
+
+	/* A codec that is not decoded, by the host's name. */
+	reset_decoder_records();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_bad_codec;
+	capture_lines(&server, "1", "localhost", certificate_fingerprint, lines, &port);
+	expect_lines(lines, codec, sizeof(codec) / sizeof(codec[0]));
+	expect_no_secrets(lines, port);
+	printf("diagnostic lines of failures: ok\n");
+
+	/* A reactivation, on a server that never agrees to the graphics. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.mute = 1;
+	server.after = AFTER_DEACTIVATE_LATE;
+	server.script = script_late_activation;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	expect_lines(lines, reactivated, sizeof(reactivated) / sizeof(reactivated[0]));
+	expect_no_secrets(lines, port);
+	printf("diagnostic lines of a reactivation: ok\n");
 }
 
 /* A hundred sessions started and stopped at once, against a silent port. */
