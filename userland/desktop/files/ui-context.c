@@ -19,6 +19,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -282,6 +283,9 @@ context_items(
 	int has_failed;
 	int all_freeable;
 	int selected_items;
+	int served_items;
+	int writable_items;
+	int side;
 
 	/* One item selected, and whether it is a folder. */
 	single = 0;
@@ -329,6 +333,8 @@ context_items(
 	has_failed = 0;
 	all_freeable = 1;
 	selected_items = 0;
+	served_items = 0;
+	writable_items = 0;
 	tab = fm_ui_tab(app);
 	if (tab != NULL) {
 		for (idx = 0U; idx < tab->listing.count; idx++) {
@@ -336,6 +342,11 @@ context_items(
 			if (entry->selected == 0)
 				continue;
 			selected_items++;
+			side = fm_mounts_server(entry->path);
+			if (side != FM_SIDE_ELSEWHERE)
+				served_items++;
+			if (side == FM_SIDE_WRITABLE)
+				writable_items++;
 			if (fm_cloud_inside(app, entry->path) == 0) {
 				all_freeable = 0;
 				continue;
@@ -379,7 +390,15 @@ context_items(
 		context_add(context, 0U, FM_ROW_ITEM, "Show in Files", FM_ACTION_SHOW_IN_FILES, 1);
 	else
 		context_add(context, 0U, FM_ROW_ITEM, "Get Info", FM_ACTION_GET_INFO, 1);
-	context_add(context, 0U, FM_ROW_ITEM, "Move to Trash", FM_ACTION_TRASH, 1);
+
+	/*
+	 * A server has no trash: a selection all of its items is deleted for good,
+	 * which a read-only item and a mount itself refuse.
+	 */
+	if (selected_items > 0 && served_items == selected_items)
+		context_add(context, 0U, FM_ROW_ITEM, "Delete Immediately", FM_ACTION_DELETE_NOW, writable_items == selected_items);
+	else
+		context_add(context, 0U, FM_ROW_ITEM, "Move to Trash", FM_ACTION_TRASH, 1);
 }
 
 /* Works out the rows for selected items in the trash. */
