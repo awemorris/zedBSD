@@ -664,8 +664,12 @@ kwl_ime_key_early(
 		order = strcmp(ime->language, "ja");
 		if (order != 0 || ime->composing || ime->watching)
 			return 0;
+
+		/* With a modifier held it is the input method's too. */
 		if ((modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL | IME_MODIFIER_ALT | IME_MODIFIER_META)) != 0U)
 			return 0;
+
+		/* Chooses direct input. */
 		ime_select(server, "direct");
 		break;
 	case IME_KEY_KATAKANAHIRAGANA:
@@ -689,6 +693,8 @@ kwl_ime_key_early(
 		    (modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL)) != 0U &&
 		    (modifiers & (IME_MODIFIER_ALT | IME_MODIFIER_META)) == 0U)
 			return 0;
+
+		/* Else to direct input, which commits what is composed. */
 		ime_select(server, "direct");
 		break;
 	case IME_KEY_HANJA:
@@ -1430,6 +1436,7 @@ kwl_ime_field_mode_tick(
 	if (ime == NULL)
 		return;
 
+	/* Its mode now; an unchanged one marks nothing. */
 	mode = kwl_ime_mode(server, &ime_field);
 	if (mode == ime->field_mode)
 		return;
@@ -1923,6 +1930,8 @@ ime_status_request(
 			 */
 			if (ime->asked_count != 0U)
 				ime->asked_count--;
+
+			/* No answer is awaited: the application's language is this one. */
 			if (ime->asked_count == 0U) {
 				ime_asked_forget(ime);
 				ime_app_remember(ime);
@@ -2619,6 +2628,7 @@ static void
 ime_asked_forget(
 	struct kwl_ime *ime)
 {
+	/* No language is asked for, and no answer counted. */
 	ime->asked[0] = '\0';
 	ime->asked_count = 0U;
 }
@@ -2863,10 +2873,14 @@ ime_app_remember(
 	struct kwl_ime *ime)
 {
 	struct kwl_ime_app *app;
+	const char *language;
+
+	/* The language chosen now. */
+	language = ime_chosen_language(ime);
 
 	/* The desktop's. */
 	if (ime->focus_key[0] == '\0') {
-		(void)snprintf(ime->desktop_language, sizeof(ime->desktop_language), "%s", ime_chosen_language(ime));
+		(void)snprintf(ime->desktop_language, sizeof(ime->desktop_language), "%s", language);
 		ime->desktop_known = 1;
 		return;
 	}
@@ -2875,7 +2889,9 @@ ime_app_remember(
 	app = ime_app_find(ime, ime->focus_key);
 	if (app == NULL)
 		app = ime_app_add(ime, ime->focus_key);
-	(void)snprintf(app->language, sizeof(app->language), "%s", ime_chosen_language(ime));
+
+	/* The application's language is the one chosen now. */
+	(void)snprintf(app->language, sizeof(app->language), "%s", language);
 }
 
 /*

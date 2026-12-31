@@ -95,6 +95,7 @@ ka_compose_colors_of(
 	if (light_text)
 		return &dark;
 
+	/* A dark text stands on the light set's. */
 	return &light;
 }
 
@@ -109,7 +110,11 @@ ka_compose_light(
 	weighted = 2126U * ((text >> 16) & 0xffU) + 7152U * ((text >> 8) & 0xffU) + 722U * (text & 0xffU);
 
 	/* Above the middle of 0 to 255. */
-	return weighted / 10000U > 128U;
+	if (weighted / 10000U > 128U)
+		return 1;
+
+	/* A dark colour. */
+	return 0;
 }
 
 /*
@@ -154,12 +159,16 @@ ka_compose_range_of(
 	to = (size_t)end;
 	if (from > length)
 		from = length;
+
+	/* The other end too. */
 	if (to > length)
 		to = length;
 
 	/* On a character's first byte. */
 	while (from > 0U && from < length && ((unsigned char)text[from] & 0xc0U) == 0x80U)
 		from--;
+
+	/* The other end too. */
 	while (to > 0U && to < length && ((unsigned char)text[to] & 0xc0U) == 0x80U)
 		to--;
 
@@ -177,7 +186,11 @@ ka_compose_range_of(
 	range->begin = from;
 	range->end = from;
 	range->focused = 0;
-	range->caret = begin >= end;
+	range->caret = 0;
+	if (begin >= end)
+		range->caret = 1;
+
+	/* The ground, or none, as the input method said. */
 	range->bare = bare;
 }
 
@@ -198,9 +211,12 @@ ka_compose_trim(
 	length = 0U;
 	while (text[length] != '\0')
 		length++;
+
+	/* An empty text has no character to cut. */
 	if (length == 0U)
 		return 0U;
 
+	/* Back over the continuation bytes to the first byte. */
 	start = length - 1U;
 	while (start > 0U && ((unsigned char)text[start] & 0xc0U) == 0x80U)
 		start--;
@@ -221,6 +237,7 @@ ka_compose_trim(
 		return start;
 	}
 
+	/* The text ends with a whole character. */
 	return length;
 }
 

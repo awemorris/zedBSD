@@ -72,6 +72,8 @@ kwl_input_mode_request(
 		/* Only get_mode is left. */
 		if (opcode != MODE_MANAGER_GET_MODE)
 			return EPROTO;
+
+		/* Makes the text input's mode object. */
 		error = mode_create(object, bytes, size);
 		if (error != 0)
 			return error;
@@ -83,6 +85,8 @@ kwl_input_mode_request(
 	/* The mode object's only request is destroy. */
 	if (opcode != MODE_DESTROY || size != 0U)
 		return EPROTO;
+
+	/* Its record goes with it (kwl_input_mode_object_gone). */
 	kwl_object_destroy(object);
 
 	/* Succeeded: the text input's mode is told no more. */
@@ -137,6 +141,7 @@ kwl_input_mode_object_gone(
 		if (mode->input != NULL && mode->input->object == object)
 			mode->input = NULL;
 
+		/* On to the next one. */
 		link = &mode->next;
 	}
 }
@@ -158,10 +163,12 @@ kwl_input_mode_tick(
 		if (mode->input == NULL || mode->object->dead || mode->object->client->fatal)
 			continue;
 
+		/* Its mode now; an unchanged one is not told again. */
 		value = kwl_ime_mode(server, mode->input);
 		if (value == mode->sent)
 			continue;
 
+		/* Tells the client. */
 		mode_send(mode, value);
 	}
 
@@ -185,12 +192,16 @@ mode_create(
 	struct input_mode *mode;
 	uint32_t value;
 	uint32_t id;
+	uint32_t text_id;
 
 	/* The new ID and one of the client's text inputs. */
 	if (size != 8U)
 		return EPROTO;
+
+	/* Finds the text input named. */
 	id = mode_word(bytes, 0U);
-	text_input = kwl_find(manager->client, mode_word(bytes, 4U));
+	text_id = mode_word(bytes, 4U);
+	text_input = kwl_find(manager->client, text_id);
 	if (text_input == NULL || text_input->kind != KWL_TEXT_INPUT)
 		return EPROTO;
 
@@ -199,16 +210,19 @@ mode_create(
 	if (input == NULL)
 		return ENOMEM;
 
+	/* The record of the new object. */
 	mode = calloc(1, sizeof(*mode));
 	if (mode == NULL)
 		return ENOMEM;
 
+	/* The object, under the ID the client gave. */
 	created = kwl_create(manager->client, id, KWL_INPUT_MODE, manager->version);
 	if (created == NULL) {
 		free(mode);
 		return EPROTO;
 	}
 
+	/* Puts it at the head of the list. */
 	mode->object = created;
 	mode->input = input;
 	mode->next = modes;
@@ -231,6 +245,7 @@ mode_send(
 	struct kwl_client *client;
 	int error;
 
+	/* Queues the event; the value counts as told even if the client then goes. */
 	mode->sent = value;
 	client = mode->object->client;
 	error = kwl_emit(client, mode->object->id, MODE_EVENT_MODE, &value, sizeof(value));
@@ -248,5 +263,7 @@ mode_word(
 
 	/* The caller has checked the payload's size. */
 	memcpy(&word, bytes + offset, sizeof(word));
+
+	/* The word as the client wrote it. */
 	return word;
 }

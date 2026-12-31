@@ -92,6 +92,8 @@ kwl_compose_text_draw(
 	light = ka_compose_light(rgb);
 	if (server->dark != 0 && server->keep_colours == 0U)
 		light = !light;
+
+	/* The set of grounds and inks to draw with. */
 	colors = ka_compose_colors_of(light);
 
 	/* The first character shown, and the one after the last that fits. */
@@ -102,6 +104,8 @@ kwl_compose_text_draw(
 		compose_read(server, place->size, text + stop, &character);
 		if (used + character.width > place->room)
 			break;
+
+		/* It is shown. */
 		used += character.width;
 		stop += character.length;
 	}
@@ -121,13 +125,17 @@ kwl_compose_text_draw(
 	at = first;
 	if (range->bare)
 		at = stop;
+
+	/* Rectangle by rectangle, from the first character shown. */
 	x = 0;
 	run_start = 0;
 	run_width = 0;
 	run_focused = 0;
 	while (at < stop) {
 		compose_read(server, place->size, text + at, &character);
-		focused = range->focused && at >= range->begin && at < range->end;
+		focused = 0;
+		if (range->focused && at >= range->begin && at < range->end)
+			focused = 1;
 
 		/* A change of colour ends the rectangle. */
 		if (run_width > 0 && focused != run_focused) {
@@ -135,13 +143,19 @@ kwl_compose_text_draw(
 			glass_draw_solid(server, command, (float)(place->x + run_start), (float)(place->baseline - place->ground_above), (float)run_width, (float)place->ground_height, 0.0f, ground);
 			run_width = 0;
 		}
+
+		/* The character joins the rectangle, or starts one. */
 		if (run_width == 0)
 			run_start = x;
+
+		/* Counts it in. */
 		run_focused = focused;
 		run_width += character.width;
 		x += character.width;
 		at += character.length;
 	}
+
+	/* The last rectangle. */
 	if (run_width > 0) {
 		compose_colour(run_focused ? colors->focus_ground : colors->ground, ink[3], ground);
 		glass_draw_solid(server, command, (float)(place->x + run_start), (float)(place->baseline - place->ground_above), (float)run_width, (float)place->ground_height, 0.0f, ground);
@@ -152,15 +166,22 @@ kwl_compose_text_draw(
 	x = 0;
 	while (at < stop) {
 		compose_read(server, place->size, text + at, &character);
-		focused = range->focused && at >= range->begin && at < range->end;
+		focused = 0;
+		if (range->focused && at >= range->begin && at < range->end)
+			focused = 1;
+
+		/* The ink of its ground, or the field's ink on none. */
 		compose_colour(focused ? colors->focus_ink : colors->ink, ink[3], colour);
 		if (range->bare)
 			memcpy(colour, ink, sizeof(colour));
+
+		/* Draws it. */
 		glass_draw_text(server, command, place->size, place->x + x, place->baseline, character.bytes, character.width, colour);
 		x += character.width;
 		at += character.length;
 	}
 
+	/* The colours are the server's own again. */
 	if (!range->bare)
 		kwl_accent_done(server, kept);
 
@@ -174,6 +195,8 @@ kwl_compose_text_draw(
 		blocked = 0;
 		if (place->kana)
 			blocked = compose_block(server, command, place, text, range->begin, stop, used, x, ink, &character);
+
+		/* The bar, where no block stands: in the field's ink on no ground, else the ground's. */
 		if (!blocked && x <= place->room && range->bare) {
 			glass_draw_solid(server, command, (float)(place->x + x), (float)(place->baseline - place->caret_above), COMPOSE_CARET_WIDTH, (float)place->caret_height, 0.0f, ink);
 		} else if (!blocked && x <= place->room) {
@@ -206,6 +229,7 @@ compose_read(
 	while (length < COMPOSE_CHARACTER && ((unsigned char)text[length] & 0xc0U) == 0x80U)
 		length++;
 
+	/* The character, terminated, and its width. */
 	memcpy(character->bytes, text, length);
 	character->bytes[length] = '\0';
 	character->length = length;
@@ -225,6 +249,7 @@ compose_width(
 	size_t at;
 	int32_t width;
 
+	/* Adds up the characters up to the offset, or the text's end. */
 	width = 0;
 	at = from;
 	while (at < to && text[at] != '\0') {
@@ -233,6 +258,7 @@ compose_width(
 		at += character->length;
 	}
 
+	/* The width between the offsets. */
 	return width;
 }
 
@@ -276,6 +302,7 @@ compose_first(
 	if (range->focused && range->begin < at)
 		at = range->begin;
 
+	/* The offset of the first character shown. */
 	return at;
 }
 
@@ -305,12 +332,16 @@ compose_block(
 	if (text[at] == '\0') {
 		if (used < place->room)
 			return 1;
+
+		/* No room past the text: the bar. */
 		return 0;
 	}
 
-	/* A character that is not shown, or of no width, keeps the bar. */
+	/* A character that is not shown keeps the bar. */
 	if (at >= stop)
 		return 0;
+
+	/* The character at the cursor, to draw again inside the block; one of no width keeps the bar. */
 	compose_read(server, place->size, text + at, character);
 	if (character->width < 1)
 		return 0;
@@ -337,6 +368,7 @@ compose_colour(
 	float alpha,
 	float *out)
 {
+	/* Red, green and blue from 0 to 1, then the opacity. */
 	out[0] = (float)((color >> 16) & 0xffU) / 255.0f;
 	out[1] = (float)((color >> 8) & 0xffU) / 255.0f;
 	out[2] = (float)(color & 0xffU) / 255.0f;
