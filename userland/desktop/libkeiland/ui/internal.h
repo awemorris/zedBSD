@@ -559,6 +559,37 @@ struct keiui_select {
 	size_t order;
 };
 
+/* The scrolls of the text areas of a window's input, as many as show at once. */
+#define KEIUI_AREA_SCROLLS	8U
+
+/*
+ * The scroll of one text area (text-area.c), kept in kl_ui as the frame on
+ * the screen points at it, never in the application's memory: the area's id
+ * and widget, the scroll that fingers and the wheel move (made at its first
+ * use, released with the input), and what the area was as last drawn (its
+ * scroll written back, its text's length, its caret and the end of the
+ * segment being converted, the composed text's length, the wrap width, its
+ * height and the content's), to tell what changed since.
+ */
+struct keiui_area_scroll {
+	int used;
+	uint32_t id;
+	const void *widget;
+	struct kl_scroll scroll;
+	int made;
+	int written;
+	size_t length;
+	size_t caret;
+	size_t focus_end;
+	size_t preedit_length;
+	int width;
+	int height;
+	int content;
+};
+
+/* Gives the scroll of a text area (ui.c), NULL when there is none for it (too many areas, or no memory). */
+struct keiui_area_scroll *keiui_ui_area_scroll(struct kl_ui *ui, uint32_t id, const void *widget);
+
 /* Gives a window's input's fingers' selection (ui.c). */
 struct keiui_select *keiui_ui_select(struct kl_ui *ui);
 
