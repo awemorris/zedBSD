@@ -307,7 +307,7 @@ pixels_image(
 	/* The level is the texture's, and what was given stays in the recording until a submit. */
 	webgl_texture_level_set(texture, target, level, width, height, format, type);
 	webgl_texture_settle(context, texture);
-	webgl_context_spend(context, kept);
+	webgl_context_spend(context, kept, 0U);
 }
 
 /* Replaces a rectangle with the page's bytes, or with bytes already as they are to be (settled). */
@@ -441,7 +441,7 @@ pixels_sub_image(
 	}
 
 	/* What was given stays in the recording until a submit. */
-	webgl_context_spend(context, (uint64_t)width * (uint64_t)height * PIXELS_KEPT_BYTES);
+	webgl_context_spend(context, (uint64_t)width * (uint64_t)height * PIXELS_KEPT_BYTES, 0U);
 }
 
 /* Records INVALID_ENUM for a format or a type WebGL 1 has not, and tells whether both are known. */

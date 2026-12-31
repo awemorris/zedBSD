@@ -277,9 +277,11 @@ check_messages_machine(
 	report_loader_kept("no ESP at /boot/efi");
 	report_loader_updated("EFI/BOOT/BOOTX64.EFI");
 	report_loader_not_kept("not enough room in the ESP");
+	report_loader_advice("Copy the loader of the release by hand.");
 	capture_check("machine loader",
 		      "NOTE loader-not-updated: no ESP at /boot/efi\nNOTE loader-updated: EFI/BOOT/BOOTX64.EFI\n"
-		      "NOTE loader-not-kept: not enough room in the ESP\n",
+		      "NOTE loader-not-kept: not enough room in the ESP\n"
+		      "NOTE loader-advice: Copy the loader of the release by hand.\n",
 		      "");
 
 	/* A part that stays, and the parts and packages that have nothing to say. */
@@ -320,9 +322,11 @@ check_messages_person(
 	report_loader_kept("no ESP at /boot/efi");
 	report_loader_updated("EFI/BOOT/BOOTX64.EFI");
 	report_loader_not_kept("not enough room in the ESP");
+	report_loader_advice("Copy the loader of the release by hand.");
 	capture_check("person loader",
 		      "The boot loader was not updated: no ESP at /boot/efi.\nUpdated the boot loader (EFI/BOOT/BOOTX64.EFI).\n"
-		      "The previous boot loader was not kept: not enough room in the ESP.\n",
+		      "The previous boot loader was not kept: not enough room in the ESP.\n"
+		      "Copy the loader of the release by hand.\n",
 		      "");
 
 	/* A part that stays, one that no release has, and the packages. */

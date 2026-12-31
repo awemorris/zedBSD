@@ -7,7 +7,8 @@
 
 /*
  * The host test of what `efiboot create` does to BootOrder, with and without
- * -p.
+ * -p, and of what efiboot tells when the kernel does not reach the firmware's
+ * variables.
  *
  * It compiles userland/base/efiboot/main.c into itself with the calls that
  * reach the system replaced: the firmware's variables are a table in memory,
@@ -39,6 +40,7 @@ static struct dirent *fake_readdir(DIR *directory);
 static int fake_closedir(DIR *directory);
 static int fake_printf(const char *format, ...);
 static int fake_fprintf(FILE *stream, const char *format, ...);
+int fake_sysctlbyname(const char *name, void *value, size_t *size, const void *wanted, size_t wanted_size);
 
 #define main efiboot_main
 #define open fake_open
@@ -52,6 +54,7 @@ static int fake_fprintf(FILE *stream, const char *format, ...);
 #define closedir fake_closedir
 #define printf fake_printf
 #define fprintf fake_fprintf
+#define sysctlbyname fake_sysctlbyname
 
 #ifndef EFIBOOT_MAIN_C
 #define EFIBOOT_MAIN_C "userland/base/efiboot/main.c"
@@ -70,6 +73,7 @@ static int fake_fprintf(FILE *stream, const char *format, ...);
 #undef closedir
 #undef printf
 #undef fprintf
+#undef sysctlbyname
 
 /* The size of the disk in memory, in sectors of 512 bytes. */
 #define SECTORS 8192U
@@ -108,6 +112,12 @@ static int order_error;
 /* Nonzero makes a write of BootOrder succeed without storing anything. */
 static int order_discard;
 
+/* The errno every request for a variable fails with, or zero to answer them. */
+static int firmware_error;
+
+/* The partition the machine was started from, as kern.boot.firmware_partition gives it. */
+static const char *firmware_partition = "PARTUUID=0d7e0002-0000-4000-8000-000000000002";
+
 /* What efiboot wrote to its standard output and error in the last run. */
 static char written[4096];
 static char diagnosed[4096];
@@ -145,6 +155,8 @@ static void test_first_write_error(void);
 static void test_first_write_lost(void);
 static void test_first_prune(void);
 static void test_option_order(void);
+static int run_command(const char *command, const char *operand);
+static void test_unreachable(void);
 
 /*
  * Runs every case and reports the result.
@@ -174,6 +186,7 @@ main(
 	test_first_write_lost();
 	test_first_prune();
 	test_option_order();
+	test_unreachable();
 
 	/* Reports the failures. */
 	if (failures != 0) {
@@ -229,6 +242,12 @@ fake_ioctl(
 		info->sector_count = SECTORS;
 		info->sector_size = 512U;
 		return 0;
+	}
+
+	/* A kernel that does not reach the variables answers every request the same. */
+	if (firmware_error != 0) {
+		errno = firmware_error;
+		return -1;
 	}
 
 	/* One variable read. */
@@ -447,6 +466,41 @@ fake_fprintf(
 
 	/* Reports the number of characters. */
 	return count;
+}
+
+/* Tells the partition the machine was started from, the one value asked for. */
+int
+fake_sysctlbyname(
+	const char *name,
+	void *value,
+	size_t *size,
+	const void *wanted,
+	size_t wanted_size)
+{
+	size_t length;
+	int same;
+
+	(void)wanted;
+	(void)wanted_size;
+
+	/* Has no other value. */
+	same = strcmp(name, "kern.boot.firmware_partition");
+	if (same != 0) {
+		errno = ENOENT;
+		return -1;
+	}
+
+	/* Gives the text with its end, when it fits. */
+	length = strlen(firmware_partition) + 1U;
+	if (*size < length) {
+		errno = ENOMEM;
+		return -1;
+	}
+	memcpy(value, firmware_partition, length);
+	*size = length;
+
+	/* Succeeded: the text is given. */
+	return 0;
 }
 
 /* Writes a GPT with one partition, the ESP, onto the disk in memory. */
@@ -1044,4 +1098,99 @@ test_option_order(
 			named = 1;
 		check(options[index], named);
 	}
+}
+
+/* Runs an efiboot command with one operand, or none, and reports its status. */
+static int
+run_command(
+	const char *command,
+	const char *operand)
+{
+	static char words[2][32];
+	static char *argument[4];
+	int count;
+	int status;
+
+	/* Makes the command line. */
+	count = 0;
+	argument[count++] = "efiboot";
+	snprintf(words[0], sizeof(words[0]), "%s", command);
+	argument[count++] = words[0];
+	if (operand != NULL) {
+		snprintf(words[1], sizeof(words[1]), "%s", operand);
+		argument[count++] = words[1];
+	}
+	argument[count] = NULL;
+
+	/* Runs it with nothing written yet. */
+	written[0] = '\0';
+	diagnosed[0] = '\0';
+	status = efiboot_main(count, argument);
+
+	/* Reports the status. */
+	return status;
+}
+
+/*
+ * A kernel that an old loader started does not reach the variables of the
+ * firmware: every command says so and names the way out, once.  A machine that
+ * BIOS started has no variables, and another failure has another reason, so
+ * neither is told that.
+ */
+static void
+test_unreachable(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *command;
+		const char *operand;
+	} cases[] = {
+		{ "list", "list", NULL },
+		{ "delete", "delete", "0001" },
+		{ "order", "order", "0001" },
+		{ "next", "next", "0001" },
+		{ "prune", "prune", NULL }
+	};
+	const char *advice;
+	const char *second;
+	const char *first;
+	char name[64];
+	size_t index;
+	int status;
+
+	/* Each command on a machine that UEFI started. */
+	firmware_reset("0000,0001,0002");
+	firmware_error = EOPNOTSUPP;
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		status = run_command(cases[index].command, cases[index].operand);
+		first = strstr(diagnosed, "Operation not supported");
+		advice = strstr(diagnosed, "sysinst upgrade");
+		second = NULL;
+		if (advice != NULL)
+			second = strstr(advice + 1, "sysinst upgrade");
+		snprintf(name, sizeof(name), "%s says that the variables are not reached", cases[index].name);
+		check(name, status == 1 && first != NULL);
+		snprintf(name, sizeof(name), "%s names the way out once, after the reason", cases[index].name);
+		check(name, advice != NULL && second == NULL && advice > first);
+	}
+
+	/* The entry of a new system, as the installer makes it. */
+	status = run("-p");
+	advice = strstr(diagnosed, "sysinst upgrade");
+	check("create names the way out", status == 1 && advice != NULL);
+
+	/* A machine that BIOS started. */
+	firmware_partition = "unavailable";
+	status = run_command("list", NULL);
+	advice = strstr(diagnosed, "sysinst upgrade");
+	check("a machine that BIOS started is told only the reason", status == 1 && advice == NULL);
+	firmware_partition = "PARTUUID=0d7e0002-0000-4000-8000-000000000002";
+
+	/* Another failure. */
+	firmware_error = EIO;
+	status = run_command("list", NULL);
+	advice = strstr(diagnosed, "sysinst upgrade");
+	check("another failure is told only its reason", status == 1 && advice == NULL);
+	firmware_error = 0;
 }

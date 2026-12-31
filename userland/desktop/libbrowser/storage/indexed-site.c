@@ -15,9 +15,10 @@
  * at once; when a write of a creation fails, the database never joins the
  * list, and every other change stays and is written again.
  *
- * The catalogue is read from disk only here.  Rebuilding a lost or damaged
- * one from the manifests, and removing what no catalogue names, are not done:
- * a site with a damaged catalogue and none of its own is stopped.
+ * The catalogue is read from disk here.  Before the first site of a hash is
+ * opened, the records no catalogue names are swept, and a storage key that has
+ * no catalogue of its own has one rebuilt from its manifests
+ * (storage/indexed-repair.h).
  */
 
 #include "storage/indexed-site.h"
@@ -27,6 +28,7 @@
 #include "storage/indexed-log.h"
 #include "storage/indexed-manifest.h"
 #include "storage/indexed-name.h"
+#include "storage/indexed-repair.h"
 #include "storage/indexed-table.h"
 #include "storage/indexed-tree.h"
 #include "storage/indexed-upgrade.h"
@@ -65,6 +67,7 @@ struct wb_idb_site {
 	uint64_t h;
 	int number;				/* the collision number of its C */
 	int written;				/* a C of that number is on the disk */
+	int over;				/* the collision number of a damaged C the first write goes over, -1 for none */
 	uint64_t checksum;			/* of that C */
 	int dirty;				/* the C has to be written again */
 	int aside_pending;			/* because a database was set aside: nothing is opened before */
@@ -77,11 +80,7 @@ struct wb_idb_store {
 	struct wb_idb_io *io;			/* NULL: memory only */
 	struct wb_idb_leaf_cache *cache;
 	struct wb_idb_site *sites;
-};
-
-/* A name of a record, gathered before the table of names changes. */
-struct site_name {
-	char text[WB_IDB_NAME_MAX];
+	struct wb_vector swept;			/* uint64_t: each H whose records no catalogue lists were swept */
 };
 
 /* A catalogue read from the disk that is of the site's storage key. */
@@ -91,23 +90,15 @@ struct site_found {
 	uint64_t checksum;
 };
 
-/* What reading a record of a site came to. */
-enum site_read {
-	SITE_GOOD,
-	SITE_ABSENT,
-	SITE_DAMAGED,
-	SITE_UNKNOWN,
-	SITE_NO_MEMORY
-};
-
 static int site_key_form(const unsigned char *key, size_t length);
 static int site_key_part(const unsigned char *bytes, size_t length);
 static struct wb_idb_site *site_find(struct wb_idb_store *store, const unsigned char *key, size_t length);
 static void site_free(struct wb_idb_site *site);
+static enum wb_idb_result site_sweep(struct wb_idb_store *store, uint64_t h);
 static enum wb_idb_result site_load(struct wb_idb_site *site);
 static enum wb_idb_result site_read_catalogues(struct wb_idb_site *site, struct wb_vector *found, int *stopped);
-static enum site_read site_read_catalogue(struct wb_idb_io *io, const char *name, struct wb_idb_catalogue *catalogue, uint64_t *checksum);
-static enum site_read site_read_manifest(struct wb_idb_site *site, uint64_t number, struct wb_idb_manifest *manifest);
+static enum wb_idb_result site_rebuild(struct wb_idb_site *site);
+static enum wb_idb_repair_read site_read_manifest(struct wb_idb_site *site, uint64_t number, struct wb_idb_manifest *manifest);
 static enum wb_idb_result site_take_catalogues(struct wb_idb_site *site, struct wb_vector *found);
 static enum wb_idb_result site_merge_same(struct wb_idb_site *site, struct wb_idb_catalogue *other);
 static enum wb_idb_result site_merge_older(struct wb_idb_site *site, struct wb_idb_catalogue *other);
@@ -117,10 +108,9 @@ static enum wb_idb_result site_unlisted(struct wb_idb_site *site);
 static enum wb_idb_result site_unlisted_numbers(struct wb_idb_site *site, struct wb_vector *numbers);
 static int site_noted_aside(const struct wb_idb_site *site, uint64_t number);
 static void site_remove_records(struct wb_idb_site *site, uint64_t number, int later, int manifest);
-static int site_names(struct wb_idb_io *io, const char *prefix, struct wb_vector *names);
 static int site_name_listed(struct wb_idb_io *io, const char *name);
 static void site_record_name(const struct wb_idb_site *site, char kind, uint64_t number, char *out);
-static int site_free_number(struct wb_idb_site *site);
+static int site_over_number(const struct wb_idb_site *site);
 static enum wb_idb_result site_write_catalogue(struct wb_idb_site *site);
 static void site_dirty(struct wb_idb_site *site);
 static uint32_t site_day(const struct wb_idb_site *site);
@@ -139,8 +129,6 @@ static void site_drop_entry(struct wb_idb_site *site, struct site_database *entr
 static enum wb_idb_result site_choose_k(struct wb_idb_site *site);
 static enum wb_idb_result site_aside(struct wb_idb_site *site, uint64_t number, int used_known, uint64_t used);
 static uint64_t site_disk_used(struct wb_idb_site *site, uint64_t number, int *known);
-static uint64_t site_manifest_used(const struct wb_idb_manifest *manifest);
-static uint64_t site_tree_used(const struct wb_idb_manifest_tree *tree);
 static void site_tend(struct wb_idb_site *site, struct site_database *entry);
 static void site_release(struct wb_idb_site *site);
 static int site_releasable(const struct site_database *entry);
@@ -164,6 +152,7 @@ wb_idb_store_open(
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return WB_IDB_NO_MEMORY;
+	wb_vector_init(&made->swept, sizeof(uint64_t));
 
 	/* Without a queue everything stays in memory. */
 	if (queue != NULL) {
@@ -298,6 +287,7 @@ wb_idb_store_close(
 	}
 	wb_idb_leaf_cache_close(store->cache);
 	wb_idb_io_close(store->io);
+	wb_vector_release(&store->swept);
 	free(store);
 }
 
@@ -346,6 +336,7 @@ wb_idb_site_open(
 		return WB_IDB_NO_MEMORY;
 	made->store = store;
 	made->number = -1;
+	made->over = -1;
 	wb_idb_catalogue_init(&made->catalogue);
 	error = wb_buffer_append(&made->catalogue.site, key, length);
 	if (error != 0) {
@@ -353,10 +344,12 @@ wb_idb_site_open(
 		return WB_IDB_NO_MEMORY;
 	}
 
-	/* On disk, what its catalogue says. */
+	/* On disk, what its catalogue says, the sweep of its hash done first. */
 	if (store->io != NULL) {
 		made->h = wb_idb_io_hash(store->io, key, length);
-		result = site_load(made);
+		result = site_sweep(store, made->h);
+		if (result == WB_IDB_OK)
+			result = site_load(made);
 		if (result != WB_IDB_OK) {
 			site_free(made);
 			return result;
@@ -556,7 +549,7 @@ wb_idb_site_created(
 	}
 
 	/* It joins the list, and the list is written. */
-	used = database->log_bytes + site_manifest_used(&database->manifest);
+	used = database->log_bytes + wb_idb_repair_manifest_used(&database->manifest);
 	error = wb_idb_catalogue_add(&site->catalogue, entry->number, name->data, name->length, used);
 	if (error != 0) {
 		site_doom(site, entry, 0);
@@ -685,7 +678,7 @@ wb_idb_site_set_aside(
 	}
 
 	/* Its manifest was read, so its bytes are known. */
-	used = database->log_bytes + site_manifest_used(&database->manifest);
+	used = database->log_bytes + wb_idb_repair_manifest_used(&database->manifest);
 	result = site_aside(site, entry->number, 1, used);
 	if (result != WB_IDB_NO_MEMORY)
 		entry->gone = 1;
@@ -823,7 +816,39 @@ site_free(
 	free(site);
 }
 
-/* Reads a site: its catalogues, then the records of its K no list names. */
+/* Sweeps the records of a hash no catalogue lists, once, before the first site of it is opened. */
+static enum wb_idb_result
+site_sweep(
+	struct wb_idb_store *store,
+	uint64_t h)
+{
+	const uint64_t *swept;
+	enum wb_idb_result result;
+	uint64_t wall;
+	size_t i;
+	int error;
+
+	/* Done once: a later site of the hash may be making a database whose M is not written yet. */
+	for (i = 0; i < store->swept.count; i++) {
+		swept = wb_vector_at(&store->swept, i);
+		if (*swept == h)
+			return WB_IDB_OK;
+	}
+
+	/* The sweep, with today's day for what it sets aside. */
+	wall = wb_idb_io_wall_ms(store->io);
+	result = wb_idb_repair_sweep(store->io, h, (uint32_t)(wall / SITE_DAY_MS));
+	if (result != WB_IDB_OK)
+		return result;
+	error = wb_vector_push(&store->swept, &h);
+	if (error != 0)
+		return WB_IDB_NO_MEMORY;
+
+	/* Succeeded: the hash is swept. */
+	return WB_IDB_OK;
+}
+
+/* Reads a site: its catalogues (rebuilt when it has none), then the records of its K no list names. */
 static enum wb_idb_result
 site_load(
 	struct wb_idb_site *site)
@@ -846,10 +871,12 @@ site_load(
 	stopped = 0;
 	result = site_read_catalogues(site, &found, &stopped);
 
-	/* With none of its own, a catalogue that cannot be trusted stops the site; else it is new. */
+	/* With none of its own, a catalogue that cannot be known stops the site; else it is rebuilt, or new. */
 	if (result == WB_IDB_OK && found.count == 0 && stopped != 0)
 		result = WB_IDB_STOPPED;
-	if (result == WB_IDB_OK && found.count != 0)
+	if (result == WB_IDB_OK && found.count == 0)
+		result = site_rebuild(site);
+	else if (result == WB_IDB_OK)
 		result = site_take_catalogues(site, &found);
 	for (i = 0; i < found.count; i++) {
 		one = wb_vector_at(&found, i);
@@ -877,8 +904,7 @@ site_load(
 
 /*
  * Reads every catalogue of the site's hash, past any gap in the numbers, and
- * keeps those of its storage key.  stopped is set when one cannot be read or
- * is damaged.
+ * keeps those of its storage key.  stopped is set when one cannot be known.
  */
 static enum wb_idb_result
 site_read_catalogues(
@@ -887,12 +913,12 @@ site_read_catalogues(
 	int *stopped)
 {
 	struct wb_vector names;
-	struct site_name *entry;
+	struct wb_idb_repair_name *entry;
 	struct site_found one;
 	struct wb_idb_name name;
 	struct wb_idb_name under;
 	char prefix[WB_IDB_NAME_MAX];
-	enum site_read read;
+	enum wb_idb_repair_read read;
 	enum wb_idb_result result;
 	int same;
 	int error;
@@ -903,8 +929,8 @@ site_read_catalogues(
 	under.kind = 'c';
 	under.h = site->h;
 	wb_idb_name_prefix(&under, 1, prefix);
-	wb_vector_init(&names, sizeof(struct site_name));
-	error = site_names(site->store->io, prefix, &names);
+	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
+	error = wb_idb_repair_names(site->store->io, prefix, &names);
 	result = WB_IDB_OK;
 	if (error != 0)
 		result = WB_IDB_NO_MEMORY;
@@ -918,13 +944,13 @@ site_read_catalogues(
 		memset(&one, 0, sizeof(one));
 		wb_idb_catalogue_init(&one.catalogue);
 		one.number = name.number;
-		read = site_read_catalogue(site->store->io, entry->text, &one.catalogue, &one.checksum);
-		if (read == SITE_NO_MEMORY)
+		read = wb_idb_repair_read_catalogue(site->store->io, entry->text, &one.catalogue, &one.checksum);
+		if (read == WB_IDB_REPAIR_NO_MEMORY)
 			result = WB_IDB_NO_MEMORY;
-		if (read == SITE_DAMAGED || read == SITE_UNKNOWN)
+		if (read == WB_IDB_REPAIR_UNKNOWN)
 			*stopped = 1;
 		same = 0;
-		if (read == SITE_GOOD && one.catalogue.site.length == site->catalogue.site.length)
+		if (read == WB_IDB_REPAIR_GOOD && one.catalogue.site.length == site->catalogue.site.length)
 			same = memcmp(one.catalogue.site.data, site->catalogue.site.data, site->catalogue.site.length) == 0;
 		if (same != 0) {
 			error = wb_vector_push(found, &one);
@@ -940,83 +966,71 @@ site_read_catalogues(
 	return result;
 }
 
-/* Reads and decodes a C record. */
-static enum site_read
-site_read_catalogue(
-	struct wb_idb_io *io,
-	const char *name,
-	struct wb_idb_catalogue *catalogue,
-	uint64_t *checksum)
+/*
+ * Rebuilds the catalogue of a site that has none of its own from its
+ * manifests, or leaves it new, with the damaged C its first write goes over.
+ */
+static enum wb_idb_result
+site_rebuild(
+	struct wb_idb_site *site)
 {
+	struct wb_idb_catalogue rebuilt;
 	struct wb_buffer record;
-	enum wb_idb_read read;
+	enum wb_idb_result result;
+	uint64_t number;
+	uint64_t wall;
+	int found;
 	int error;
 
-	/* Reads the record. */
-	wb_buffer_init(&record);
-	read = wb_idb_io_read(io, name, WB_IDB_RECORD_CATALOGUE, &record);
-	if (read != WB_IDB_FOUND) {
-		wb_buffer_release(&record);
-		if (read == WB_IDB_ABSENT)
-			return SITE_ABSENT;
-		if (read == WB_IDB_UNKNOWN)
-			return SITE_UNKNOWN;
-		return SITE_DAMAGED;
+	/* What the manifests give, written when there is a good one. */
+	wall = wb_idb_io_wall_ms(site->store->io);
+	wb_idb_catalogue_init(&rebuilt);
+	result = wb_idb_repair_catalogue(site->store->io, site->h, &site->catalogue.site, wall, site_day(site), &rebuilt, &number, &found);
+	if (result != WB_IDB_OK) {
+		wb_idb_catalogue_release(&rebuilt);
+		return result;
+	}
+	wb_idb_catalogue_release(&site->catalogue);
+	site->catalogue = rebuilt;
+
+	/* A new site writes its first C over a damaged one when there is one. */
+	if (found == 0) {
+		if (number < WB_IDB_SITE_CATALOGUES)
+			site->over = (int)number;
+		return WB_IDB_OK;
 	}
 
-	/* Decodes it; a newer version cannot be known. */
-	error = wb_idb_catalogue_read(record.data, record.length, catalogue);
+	/* The written one is remembered by its number and checksum. */
+	wb_buffer_init(&record);
+	error = wb_idb_catalogue_write(&site->catalogue, &record);
 	if (error == 0)
-		error = wb_idb_record_checksum(record.data, record.length, checksum);
+		error = wb_idb_record_checksum(record.data, record.length, &site->checksum);
 	wb_buffer_release(&record);
-	if (error == ENOMEM)
-		return SITE_NO_MEMORY;
-	if (error == ENOTSUP)
-		return SITE_UNKNOWN;
 	if (error != 0)
-		return SITE_DAMAGED;
+		return WB_IDB_NO_MEMORY;
+	site->number = (int)number;
+	site->written = 1;
 
-	/* Succeeded: the catalogue is read. */
-	return SITE_GOOD;
+	/* Succeeded: the site has its catalogue again. */
+	return WB_IDB_OK;
 }
 
 /* Reads and decodes the M of a database of the site's K. */
-static enum site_read
+static enum wb_idb_repair_read
 site_read_manifest(
 	struct wb_idb_site *site,
 	uint64_t number,
 	struct wb_idb_manifest *manifest)
 {
-	struct wb_buffer record;
 	char name[WB_IDB_NAME_MAX];
-	enum wb_idb_read read;
-	int error;
+	enum wb_idb_repair_read read;
 
-	/* Reads the record. */
+	/* Reads the record of its name. */
 	site_record_name(site, 'b', number, name);
-	wb_buffer_init(&record);
-	read = wb_idb_io_read(site->store->io, name, WB_IDB_RECORD_MANIFEST, &record);
-	if (read != WB_IDB_FOUND) {
-		wb_buffer_release(&record);
-		if (read == WB_IDB_ABSENT)
-			return SITE_ABSENT;
-		if (read == WB_IDB_UNKNOWN)
-			return SITE_UNKNOWN;
-		return SITE_DAMAGED;
-	}
+	read = wb_idb_repair_read_manifest(site->store->io, name, manifest);
 
-	/* Decodes it. */
-	error = wb_idb_manifest_read(record.data, record.length, manifest);
-	wb_buffer_release(&record);
-	if (error == ENOMEM)
-		return SITE_NO_MEMORY;
-	if (error == ENOTSUP)
-		return SITE_UNKNOWN;
-	if (error != 0)
-		return SITE_DAMAGED;
-
-	/* Succeeded: the manifest is read. */
-	return SITE_GOOD;
+	/* Succeeded or failed, as the read said. */
+	return read;
 }
 
 /*
@@ -1194,7 +1208,7 @@ site_merge_database(
 {
 	struct wb_idb_catalogue_database *mine;
 	struct wb_idb_manifest manifest;
-	enum site_read read;
+	enum wb_idb_repair_read read;
 	enum wb_idb_result result;
 	uint64_t mine_used;
 	int same;
@@ -1216,14 +1230,14 @@ site_merge_database(
 	read = site_read_manifest(site, number, &manifest);
 	same = 0;
 	theirs = 0;
-	if (read == SITE_GOOD) {
+	if (read == WB_IDB_REPAIR_GOOD) {
 		same = site_units_equal(&manifest.name, &mine->name);
 		theirs = site_units_equal(&manifest.name, name);
 	}
 	wb_idb_manifest_release(&manifest);
-	if (read == SITE_NO_MEMORY)
+	if (read == WB_IDB_REPAIR_NO_MEMORY)
 		return WB_IDB_NO_MEMORY;
-	if (read != SITE_GOOD || same != 0)
+	if (read != WB_IDB_REPAIR_GOOD || same != 0)
 		return WB_IDB_OK;
 
 	/* A name neither catalogue has: the database is set aside. */
@@ -1294,7 +1308,7 @@ site_unlisted(
 	const struct wb_idb_catalogue_database *listed;
 	const uint64_t *number;
 	char name[WB_IDB_NAME_MAX];
-	enum site_read read;
+	enum wb_idb_repair_read read;
 	enum wb_idb_result result;
 	enum wb_idb_result written;
 	uint32_t day;
@@ -1328,20 +1342,20 @@ site_unlisted(
 		/* Without an M, or with a good one, it was never listed. */
 		site_record_name(site, 'b', *number, name);
 		present = site_name_listed(site->store->io, name);
-		read = SITE_ABSENT;
+		read = WB_IDB_REPAIR_ABSENT;
 		if (present != 0) {
 			wb_idb_manifest_init(&manifest);
 			read = site_read_manifest(site, *number, &manifest);
 			wb_idb_manifest_release(&manifest);
 		}
-		if (read == SITE_NO_MEMORY)
+		if (read == WB_IDB_REPAIR_NO_MEMORY)
 			result = WB_IDB_NO_MEMORY;
-		if (read == SITE_GOOD || read == SITE_ABSENT) {
+		if (read == WB_IDB_REPAIR_GOOD || read == WB_IDB_REPAIR_ABSENT) {
 			error = wb_vector_push(&removals, number);
 			if (error != 0)
 				result = WB_IDB_NO_MEMORY;
 		}
-		if (read == SITE_DAMAGED) {
+		if (read == WB_IDB_REPAIR_DAMAGED) {
 			error = wb_idb_catalogue_set_aside(&site->catalogue, site->catalogue.k, *number, day, 0, 0);
 			if (error != 0)
 				result = WB_IDB_NO_MEMORY;
@@ -1379,7 +1393,7 @@ site_unlisted_numbers(
 {
 	static const char kinds[] = "bdae";
 	struct wb_vector names;
-	struct site_name *entry;
+	struct wb_idb_repair_name *entry;
 	struct wb_idb_name under;
 	struct wb_idb_name name;
 	const uint64_t *seen;
@@ -1391,7 +1405,7 @@ site_unlisted_numbers(
 	size_t j;
 
 	/* Every name of every kind but the catalogue's. */
-	wb_vector_init(&names, sizeof(struct site_name));
+	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
 	result = WB_IDB_OK;
 	for (kind = 0; result == WB_IDB_OK && kinds[kind] != '\0'; kind++) {
 		memset(&under, 0, sizeof(under));
@@ -1399,7 +1413,7 @@ site_unlisted_numbers(
 		under.h = site->h;
 		under.k = site->catalogue.k;
 		wb_idb_name_prefix(&under, 2, prefix);
-		error = site_names(site->store->io, prefix, &names);
+		error = wb_idb_repair_names(site->store->io, prefix, &names);
 		if (error != 0)
 			result = WB_IDB_NO_MEMORY;
 	}
@@ -1461,7 +1475,7 @@ site_remove_records(
 {
 	static const char kinds[] = "dae";
 	struct wb_vector names;
-	struct site_name *entry;
+	struct wb_idb_repair_name *entry;
 	struct wb_idb_name under;
 	char prefix[WB_IDB_NAME_MAX];
 	size_t kind;
@@ -1469,7 +1483,7 @@ site_remove_records(
 	int present;
 
 	/* The names are gathered first: a remove may change the table. */
-	wb_vector_init(&names, sizeof(struct site_name));
+	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
 	for (kind = 0; kinds[kind] != '\0'; kind++) {
 		memset(&under, 0, sizeof(under));
 		under.kind = kinds[kind];
@@ -1477,7 +1491,7 @@ site_remove_records(
 		under.k = site->catalogue.k;
 		under.database = number;
 		wb_idb_name_prefix(&under, 3, prefix);
-		(void)site_names(site->store->io, prefix, &names);
+		(void)wb_idb_repair_names(site->store->io, prefix, &names);
 	}
 
 	/* The M first, so that what is left is never taken for a database. */
@@ -1497,38 +1511,6 @@ site_remove_records(
 			wb_idb_io_remove(site->store->io, entry->text);
 	}
 	wb_vector_release(&names);
-}
-
-/* Appends to names the names that start with prefix.  Returns 0 or ENOMEM. */
-static int
-site_names(
-	struct wb_idb_io *io,
-	const char *prefix,
-	struct wb_vector *names)
-{
-	struct wb_idb_entry *entry;
-	struct site_name name;
-	size_t length;
-	int compared;
-	int error;
-
-	/* From the first name at or after the prefix while the names start so. */
-	length = strlen(prefix);
-	for (entry = wb_idb_io_names(io, prefix); entry != NULL; entry = wb_idb_table_next(entry)) {
-		if (entry->key_length < length || entry->key_length >= sizeof(name.text))
-			break;
-		compared = memcmp(entry->key, prefix, length);
-		if (compared != 0)
-			break;
-		memcpy(name.text, entry->key, entry->key_length);
-		name.text[entry->key_length] = '\0';
-		error = wb_vector_push(names, &name);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: every name that starts so is there. */
-	return 0;
 }
 
 /* Tells whether exactly this name is in the table of names. */
@@ -1571,25 +1553,27 @@ site_record_name(
 	wb_idb_name_write(&name, out);
 }
 
-/* Gives the lowest collision number no catalogue of the hash uses, -1 when all are taken. */
+/* Gives the collision number of the damaged C a first write goes over, -1 when another site wrote it since. */
 static int
-site_free_number(
-	struct wb_idb_site *site)
+site_over_number(
+	const struct wb_idb_site *site)
 {
-	char name[WB_IDB_NAME_MAX];
-	unsigned number;
-	int present;
+	const struct wb_idb_site *other;
 
-	/* Each number in turn. */
-	for (number = 0; number < WB_IDB_SITE_CATALOGUES; number++) {
-		site_record_name(site, 'c', number, name);
-		present = site_name_listed(site->store->io, name);
-		if (present == 0)
-			return (int)number;
+	/* Nothing to go over. */
+	if (site->over < 0)
+		return -1;
+
+	/* A site of the same hash that wrote that number keeps it. */
+	for (other = site->store->sites; other != NULL; other = other->next) {
+		if (other == site || other->h != site->h)
+			continue;
+		if (other->written != 0 && other->number == site->over)
+			return -1;
 	}
 
-	/* None is free. */
-	return -1;
+	/* The damaged record is written over. */
+	return site->over;
 }
 
 /*
@@ -1611,7 +1595,9 @@ site_write_catalogue(
 
 	/* Its number. */
 	if (site->written == 0) {
-		number = site_free_number(site);
+		number = site_over_number(site);
+		if (number < 0)
+			number = wb_idb_repair_free_number(site->store->io, site->h);
 		if (number < 0)
 			return WB_IDB_FAILED;
 		site->number = number;
@@ -2007,6 +1993,7 @@ site_choose_k(
 	struct wb_idb_entry *entry;
 	char prefix[WB_IDB_NAME_MAX];
 	uint64_t k;
+	uint64_t wall;
 	unsigned attempt;
 	size_t kind;
 	int used;
@@ -2039,7 +2026,9 @@ site_choose_k(
 		if (used != 0)
 			continue;
 		site->catalogue.k = k;
-		site->catalogue.made = wb_idb_io_wall_ms(site->store->io);
+		wall = wb_idb_io_wall_ms(site->store->io);
+		if (wall > site->catalogue.made)
+			site->catalogue.made = wall;
 		return WB_IDB_OK;
 	}
 
@@ -2100,101 +2089,21 @@ site_disk_used(
 	int *known)
 {
 	struct wb_idb_manifest manifest;
-	struct wb_vector names;
-	struct site_name *entry;
-	struct wb_idb_name under;
-	struct wb_buffer record;
-	char prefix[WB_IDB_NAME_MAX];
-	enum site_read read;
-	enum wb_idb_read log;
+	enum wb_idb_repair_read read;
 	uint64_t used;
-	size_t i;
 
-	/* M first. */
+	/* Without M nothing is counted. */
 	*known = 0;
+	used = 0;
 	wb_idb_manifest_init(&manifest);
 	read = site_read_manifest(site, number, &manifest);
-	used = 0;
-	if (read == SITE_GOOD) {
-		used = site_manifest_used(&manifest);
+	if (read == WB_IDB_REPAIR_GOOD) {
+		used = wb_idb_repair_database_used(site->store->io, site->h, site->catalogue.k, number, &manifest);
 		*known = 1;
 	}
 	wb_idb_manifest_release(&manifest);
-	if (*known == 0)
-		return 0;
-
-	/* Then the log records that can be read. */
-	memset(&under, 0, sizeof(under));
-	under.kind = 'a';
-	under.h = site->h;
-	under.k = site->catalogue.k;
-	under.database = number;
-	wb_idb_name_prefix(&under, 3, prefix);
-	wb_vector_init(&names, sizeof(struct site_name));
-	(void)site_names(site->store->io, prefix, &names);
-	for (i = 0; i < names.count; i++) {
-		entry = wb_vector_at(&names, i);
-		wb_buffer_init(&record);
-		log = wb_idb_io_read(site->store->io, entry->text, WB_IDB_RECORD_LOG, &record);
-		if (log == WB_IDB_FOUND)
-			used += record.length;
-		wb_buffer_release(&record);
-	}
-	wb_vector_release(&names);
 
 	/* Succeeded: the bytes it takes, as far as they can be read. */
-	return used;
-}
-
-/* Gives the bytes the leaves and values of a manifest take. */
-static uint64_t
-site_manifest_used(
-	const struct wb_idb_manifest *manifest)
-{
-	const struct wb_idb_manifest_store *store;
-	const struct wb_idb_manifest_index *index;
-	const struct wb_idb_manifest_value *value;
-	uint64_t used;
-	size_t i;
-	size_t j;
-
-	/* Each store's trees and values. */
-	used = 0;
-	for (i = 0; i < manifest->stores.count; i++) {
-		store = wb_vector_at(&manifest->stores, i);
-		used += site_tree_used(&store->data);
-		used += site_tree_used(&store->back);
-		for (j = 0; j < store->indexes.count; j++) {
-			index = wb_vector_at(&store->indexes, j);
-			used += site_tree_used(&index->tree);
-		}
-		for (j = 0; j < store->values.count; j++) {
-			value = wb_vector_at(&store->values, j);
-			used += value->length;
-		}
-	}
-
-	/* Succeeded: their sum. */
-	return used;
-}
-
-/* Gives the bytes of the leaves of one tree. */
-static uint64_t
-site_tree_used(
-	const struct wb_idb_manifest_tree *tree)
-{
-	const struct wb_idb_manifest_leaf *leaf;
-	uint64_t used;
-	size_t i;
-
-	/* Each leaf's record. */
-	used = 0;
-	for (i = 0; i < tree->leaves.count; i++) {
-		leaf = wb_vector_at(&tree->leaves, i);
-		used += leaf->length;
-	}
-
-	/* Succeeded: their sum. */
 	return used;
 }
 
@@ -2225,7 +2134,7 @@ site_tend(
 	if (database->checkpoint == NULL && database->manifest.generation != entry->generation) {
 		entry->generation = database->manifest.generation;
 		listed = site_listed_number(site, entry->number);
-		used = database->log_bytes + site_manifest_used(&database->manifest);
+		used = database->log_bytes + wb_idb_repair_manifest_used(&database->manifest);
 		if (listed != NULL) {
 			change = used > listed->used ? used - listed->used : listed->used - used;
 			if (change >= SITE_USED_STEP) {

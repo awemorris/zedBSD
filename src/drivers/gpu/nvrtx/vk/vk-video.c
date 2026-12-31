@@ -1120,8 +1120,8 @@ video_format_properties(
 
 /*
  * The codec operations of each queue family: [physical][count] ->
- * [present][count]{operations}.  The one family decodes H.264 and H.265
- * when the device has the decoder.
+ * [present][count]{operations}.  The one family decodes H.264, H.265 and
+ * VP9 when the device has the decoder.
  */
 static int
 video_family_properties(
@@ -1139,11 +1139,11 @@ video_family_properties(
 	if (reader->error != 0 || count != 1U)
 		return EINVAL;
 
-	/* H.264 and H.265 decode for family 0 with the decoder, nothing without it. */
+	/* H.264, H.265 and VP9 decode for family 0 with the decoder, nothing without it. */
 	operations = 0U;
 	available = nvrtx_vk_video_available(session->owner);
 	if (available)
-		operations = VIDEO_OP_DECODE_H264 | VIDEO_OP_DECODE_H265;
+		operations = VIDEO_OP_DECODE_H264 | VIDEO_OP_DECODE_H265 | VIDEO_OP_DECODE_VP9;
 	drv_i915_wire_reply_u64(reply, 1U);
 	drv_i915_wire_reply_u32(reply, 1U);
 	drv_i915_wire_reply_u32(reply, operations);

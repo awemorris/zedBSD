@@ -25,6 +25,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -43,6 +44,7 @@ static struct page_media *media_mse_find(const struct page *page, uint32_t sourc
 static int media_mse_slot(const struct media_mse *mse, uint32_t buffer);
 static void media_mse_open(struct page_media *media);
 static void media_mse_close_engine(struct page_media *media);
+static unsigned media_mse_container(unsigned kinds);
 static void media_mse_change_duration(struct page_media *media, double duration);
 static int media_mse_push_ranges(const struct wb_ranges *ranges, struct wb_vector *vector);
 
@@ -364,7 +366,7 @@ mse_add(
 
 	/* A type whose container is WebM has the store read it so. */
 	if ((kinds & MEDIA_TYPE_WEBM) != 0U) {
-		error = mse_buffer_set_container(entry->buffer, MSE_CONTAINER_WEBM);
+		error = mse_buffer_set_container(entry->buffer, media_mse_container(kinds));
 		if (error != 0) {
 			mse_buffer_remove(mse->source, entry->buffer);
 			memset(entry, 0, sizeof(*entry));
@@ -798,9 +800,7 @@ mse_reset(
 
 	/* A new type of the stream's frames: its container first (a failure changes nothing), then an ended stream goes on. */
 	if (change_type) {
-		container = MSE_CONTAINER_MP4;
-		if ((kinds & MEDIA_TYPE_WEBM) != 0U)
-			container = MSE_CONTAINER_WEBM;
+		container = media_mse_container(kinds);
 
 		/* The store reads it so; a failure changes nothing. */
 		error = mse_buffer_set_container(mse->buffers[slot].buffer, container);
@@ -819,6 +819,48 @@ mse_reset(
 
 	/* Succeeded: the parser is reset. */
 	return 0;
+}
+
+/*
+ * Takes VP9 back after a MediaSource element's engine failed, where it plays
+ * WebM pictures and a decoder failed (EIO) or was refused (a problem): the
+ * page's next question then finds only what plays.  Running out of memory
+ * changes nothing.  The process keeps VP9 refused from then on.
+ */
+void
+media_mse_failed(
+	struct page_media *media,
+	const struct media_status *status)
+{
+	const struct media_mse *mse;
+	unsigned both;
+	unsigned kinds;
+	int pictures;
+	size_t index;
+
+	/* Only a MediaSource's. */
+	mse = media->mse;
+	if (mse == NULL)
+		return;
+
+	/* One of its SourceBuffers takes WebM pictures, which are VP9. */
+	both = MEDIA_TYPE_VIDEO | MEDIA_TYPE_WEBM;
+	pictures = 0;
+	for (index = 0; index < mse->count; index++) {
+		kinds = mse->buffers[index].kinds;
+		if ((kinds & both) == both)
+			pictures = 1;
+	}
+	if (pictures == 0)
+		return;
+
+	/* The decoder's failures and refusals, not a lack of memory. */
+	if (status->error != EIO && status->problem == 0)
+		return;
+
+	/* The types' answers change now. */
+	wb_media_type_vp9_set(0U, 0U);
+	fprintf(stderr, "BROWSER MEDIA VP9 lost error=%d problem=%d\n", status->error, status->problem);
 }
 
 /*
@@ -1013,4 +1055,21 @@ media_mse_push_ranges(
 
 	/* Succeeded: the pairs are in the vector. */
 	return 0;
+}
+
+/* The container a type's store reads: WebM's pictures are stored apart from WebM's sound alone. */
+static unsigned
+media_mse_container(
+	unsigned kinds)
+{
+	/* A type that is not WebM is MP4. */
+	if ((kinds & MEDIA_TYPE_WEBM) == 0U)
+		return MSE_CONTAINER_MP4;
+
+	/* WebM with pictures. */
+	if ((kinds & MEDIA_TYPE_VIDEO) != 0U)
+		return MSE_CONTAINER_WEBM_VIDEO;
+
+	/* WebM of sound alone. */
+	return MSE_CONTAINER_WEBM;
 }

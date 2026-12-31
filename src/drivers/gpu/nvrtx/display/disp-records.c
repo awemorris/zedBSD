@@ -1699,30 +1699,41 @@ nvrtx_disp_console_decide(
 
 /*
  * Places the console's copy on a surface: a snapshot that fits is shown
- * whole (the head enlarges it); a larger one is cut to the surface, its
- * left columns and its bottom rows, where the newest lines are.
+ * whole (the head enlarges it); a larger one is cut to the surface, in the
+ * middle across, and down from the middle far enough that the last row of
+ * text (whose bottom is text_bottom, 0 for the whole height) is shown, the
+ * rows above it cut off.
  */
 void
 nvrtx_disp_mirror_place(
 	uint32_t snapshot_width,
 	uint32_t snapshot_height,
+	uint32_t text_bottom,
 	uint32_t capacity_width,
 	uint32_t capacity_height,
 	struct nvrtx_disp_mirror_place *place)
 {
-	/* The columns from the left, as many as fit. */
+	/* The columns in the middle, as many as fit. */
 	place->column = 0U;
 	place->width = snapshot_width;
-	if (place->width > capacity_width)
+	if (place->width > capacity_width) {
 		place->width = capacity_width;
+		place->column = (snapshot_width - capacity_width) / 2U;
+	}
 
-	/* The rows from the bottom, as many as fit. */
+	/* The rows in the middle, as many as fit. */
 	place->row = 0U;
 	place->height = snapshot_height;
-	if (place->height > capacity_height) {
-		place->height = capacity_height;
-		place->row = snapshot_height - capacity_height;
-	}
+	if (place->height <= capacity_height)
+		return;
+	place->height = capacity_height;
+	place->row = (snapshot_height - capacity_height) / 2U;
+
+	/* Lowered until the last row of text is in them. */
+	if (text_bottom == 0U || text_bottom > snapshot_height)
+		text_bottom = snapshot_height;
+	if (text_bottom > place->row + place->height)
+		place->row = text_bottom - place->height;
 }
 
 /*

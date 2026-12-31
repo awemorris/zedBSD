@@ -343,6 +343,7 @@ void media_mse_release(struct page_media *media);
 void media_mse_detach(struct page_media *media);
 int media_mse_ready_target(const struct page_media *media);
 void media_mse_note(struct page_media *media, const struct media_status *status);
+void media_mse_failed(struct page_media *media, const struct media_status *status);
 int media_mse_ranges(const struct page_media *media, int which, struct wb_vector *ranges);
 
 /* What media.c gives media-element.c and media-mse.c. */

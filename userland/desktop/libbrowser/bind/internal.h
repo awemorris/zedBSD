@@ -1079,6 +1079,8 @@ struct bind_window {
 	/* The document's pagereveal is still to fire at a rendering update, and the view holds it until it shows the page. */
 	int reveal_due;
 	int reveal_held;
+	/* A view transition was carried to the document: its first rendering update runs though nothing hears pagereveal. */
+	int reveal_transition;
 	/* The shown view transition is to be skipped at the end of a rendering update. */
 	int transition_break_due;
 	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
@@ -1143,6 +1145,8 @@ struct bind_window {
 	 */
 	uint64_t activation_ns;
 	uint64_t activation_used_ns;
+	/* When the window's page was last shown (0: it is not); it hears the shared activations given after that. */
+	uint64_t activation_since_ns;
 	/* Greater than 0 while the window runs the listeners of its beforeunload event, in which it may open no windows. */
 	int dismissal;
 };
@@ -1691,6 +1695,8 @@ void bind_window_activate(struct bind_window *window);
 void bind_window_activate_untouched(struct bind_window *window);
 /* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
 int bind_window_activation_take(struct bind_window *window, int consume);
+/* Whether the window has ever had a user's activation (sticky activation), including one shared with the top-level window. */
+int bind_window_activated(struct bind_window *window);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */
@@ -1704,6 +1710,8 @@ int bind_javascript_url_run(struct bind_window *window, const uint16_t *source, 
 int bind_window_javascript_url(struct bind_window *source, struct bind_window *target, const char *url, struct wb_units *made, int *string, int *ran);
 /* bind_run_script_source for an inline script of the document that also gives the string it ended with (made: NULL when not wanted). */
 int bind_run_script_made(struct bind_window *window, const uint16_t *source, size_t length, const char *name, struct wb_units *made, int *string);
+/* A script array of a view transition's types (session.c). */
+int bind_type_list(struct bind_window *window, struct vm_string *const *types, size_t count, vm_value *out);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
     const char *base_url, struct bind_window **window);

@@ -1912,23 +1912,47 @@ event_window_mark(
 	struct bind_window *parent;
 	uint64_t now;
 	int depth;
+	int status;
 
-	/* The window, then its ancestors as far as this agent holds them. */
+	/* Marks this window and each same-agent ancestor up to the outermost window this agent holds. */
 	now = wb_os_monotonic_ns();
 	for (depth = 0; depth <= 64; depth++) {
+		/* The press or the key is the user's activation of this window. */
 		if (activates) {
 			window->activated = 1;
 			window->activation_ns = now;
 		}
+
+		/* It is also a touch of this window's history. */
 		if (touches)
 			window->history_touched = 1;
+
+		/* The outermost window has been marked. */
 		if (window->parent_global == NULL)
 			break;
-		if (bind_window_of_global(window->realm, vm_value_cell(window->parent_global), &parent) != 0)
+
+		/* Resolves the parent window within this agent. */
+		status = bind_window_of_global(window->realm, vm_value_cell(window->parent_global), &parent);
+		if (status != 0)
 			break;
+
+		/* Stops if the parent is absent or cycles back to this window. */
 		if (parent == NULL || parent == window)
 			break;
 		window = parent;
+	}
+
+	/*
+	 * The outermost window of a frame's agent hands an activation to the view, for the top-level window to hear.  The
+	 * same-agent parents inside that frame are marked above; an iframe of the top-level window's agent that holds a frame
+	 * of another agent is not.  A touch of the history alone is not handed on.
+	 */
+	if (activates && window->remote_framed && window->host.remote != NULL && window->host.remote->activation != NULL) {
+		window->host.remote->activation(window->host.remote_context,
+						BIND_REMOTE_ACTIVATION_GIVE,
+						now,
+						NULL,
+						NULL);
 	}
 }
 
@@ -1936,8 +1960,85 @@ event_window_mark(
 #define EVENT_ACTIVATION_NS	5000000000ULL
 
 /*
+ * Tells whether a window has ever had a user's activation (sticky activation),
+ * including one given by a frame of another agent to the view's top-level window
+ * while the window's page is shown.
+ */
+int
+bind_window_activated(
+	struct bind_window *window)
+{
+	uint64_t given;
+	uint64_t used;
+
+	/* A missing window has had no activation. */
+	if (window == NULL)
+		return 0;
+
+	/* Accepts activation already recorded on this window or its same-agent descendants. */
+	if (window->activated)
+		return 1;
+
+	/*
+	 * Only the view's top-level window hears frames of other agents; a frame of another agent marks itself and its
+	 * same-agent parents, and an iframe of the top-level window's agent that holds such a frame is not marked.
+	 */
+	if (window->parent_global != NULL || window->remote_framed)
+		return 0;
+
+	/* Stops when no shared remote activation hook is attached. */
+	if (window->host.remote == NULL || window->host.remote->activation == NULL)
+		return 0;
+
+	/* Reads the shared activation timestamp and takes only one given since this page was shown. */
+	given = 0U;
+	used = 0U;
+	window->host.remote->activation(window->host.remote_context,
+					BIND_REMOTE_ACTIVATION_READ,
+					0U,
+					&given,
+					&used);
+	if (window->activation_since_ns != 0U && given > window->activation_since_ns)
+		return 1;
+
+	/* Reports that no user activation has been recorded for this window. */
+	return 0;
+}
+
+/*
+ * Tells a top-level window that its page is shown (shown nonzero), from when on it hears the activations of frames of
+ * other agents, or put away.
+ */
+void
+bind_window_activation_hear(
+	struct bind_window *window,
+	int shown)
+{
+	int activated;
+
+	/* A page without a window hears nothing. */
+	if (window == NULL)
+		return;
+
+	/* What the frames of other agents give from now on is this page's. */
+	if (shown) {
+		window->activation_since_ns = wb_os_monotonic_ns();
+		return;
+	}
+
+	/* A page put away keeps, for when it is shown again, that it has had a user's activation. */
+	activated = bind_window_activated(window);
+	if (activated)
+		window->activated = 1;
+
+	/* It hears no more of them. */
+	window->activation_since_ns = 0U;
+}
+
+/*
  * Tells whether a window has transient activation: a user's activation in the last few seconds that no new window
- * has used up since.  With consume, one that it has is used up in the windows of this agent in its tree.
+ * has used up since.  With consume, one that it has is used up in the windows of this view; of windows that ask at
+ * once, one gets it.
  */
 int
 bind_window_activation_take(
@@ -1946,25 +2047,95 @@ bind_window_activation_take(
 {
 	struct bind_window *root;
 	struct bind_window *parent;
+	uint64_t activation;
+	uint64_t used;
+	uint64_t shared_given;
+	uint64_t shared_used;
 	uint64_t now;
+	uint64_t used_at;
 	int depth;
+	int status;
+	int taken;
 
-	/* The outermost window this agent holds, which keeps when the tree's activation was last used. */
+	/* Finds the outermost window this agent holds, which keeps when the tree's activation was last used. */
 	root = window;
 	for (depth = 0; depth < 64 && root->parent_global != NULL; depth++) {
-		if (bind_window_of_global(root->realm, vm_value_cell(root->parent_global), &parent) != 0)
+		/* Resolves the parent window within this agent. */
+		status = bind_window_of_global(root->realm, vm_value_cell(root->parent_global), &parent);
+		if (status != 0)
 			break;
+
+		/* Stops if the parent is absent or cycles back to this window. */
 		if (parent == NULL || parent == root)
 			break;
+
+		/* Steps up to the parent window. */
 		root = parent;
 	}
 
-	/* Live: given, not too long ago, and after the last use. */
+	/* Reads any activation or consumption shared across the view's agents. */
+	shared_given = 0U;
+	shared_used = 0U;
+	if (root->host.remote != NULL && root->host.remote->activation != NULL) {
+		root->host.remote->activation(root->host.remote_context,
+					      BIND_REMOTE_ACTIVATION_READ,
+					      0U,
+					      &shared_given,
+					      &shared_used);
+	}
+
+	/* Picks the latest consumption timestamp across this agent and the view. */
+	used = root->activation_used_ns;
+	if (shared_used > used)
+		used = shared_used;
+
+	/*
+	 * Picks this window's latest activation timestamp.  Only the view's top-level window hears frames of other agents
+	 * (an iframe of its agent that holds such a frame does not), and only activations given since its page was shown.
+	 */
+	activation = window->activation_ns;
+	if (window->parent_global == NULL && !window->remote_framed && window->activation_since_ns != 0U) {
+		if (shared_given > window->activation_since_ns && shared_given > activation)
+			activation = shared_given;
+	}
+
+	/* Refuses when no activation has been recorded. */
 	now = wb_os_monotonic_ns();
-	if (window->activation_ns == 0U || now - window->activation_ns > EVENT_ACTIVATION_NS || window->activation_ns <= root->activation_used_ns)
+	if (activation == 0U)
 		return 0;
-	if (consume)
-		root->activation_used_ns = now;
+
+	/* Refuses when the transient activation window has expired. */
+	if (now > activation && now - activation > EVENT_ACTIVATION_NS)
+		return 0;
+
+	/* Refuses when a consumption has already used up this activation. */
+	if (activation <= used)
+		return 0;
+
+	/* Consumes the activation in this agent and across the view's agents when requested. */
+	if (consume) {
+		/* Ensures the consumption timestamp is at least the consumed activation timestamp. */
+		used_at = now;
+		if (activation > used_at)
+			used_at = activation;
+
+		/* Takes it for the view first: of windows that ask at once, one gets it. */
+		if (root->host.remote != NULL && root->host.remote->activation != NULL) {
+			taken = root->host.remote->activation(root->host.remote_context,
+							      BIND_REMOTE_ACTIVATION_USE,
+							      used_at,
+							      &activation,
+							      NULL);
+			if (!taken)
+				return 0;
+		}
+
+		/* Advances this agent's consumption timestamp. */
+		if (used_at > root->activation_used_ns)
+			root->activation_used_ns = used_at;
+	}
+
+	/* Succeeded: the window has live transient user activation. */
 	return 1;
 }
 
@@ -1993,8 +2164,8 @@ bind_fire_mouse_event_covered(
 {
 	int status;
 
-	/* A press is the user's activation. */
-	if (strcmp(type, "mousedown") == 0)
+	/* A press is the user's activation, unless its pointerdown made it already. */
+	if (strcmp(type, "mousedown") == 0 && !mouse->press_activated)
 		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */
@@ -2057,8 +2228,8 @@ bind_fire_mouse_event_ex_covered(
 			return vm_pin_return(heap, mark, status);
 	}
 
-	/* A press is the user's activation. */
-	if (strcmp(type, "mousedown") == 0)
+	/* A press is the user's activation, unless its pointerdown made it already. */
+	if (strcmp(type, "mousedown") == 0 && !mouse->press_activated)
 		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */

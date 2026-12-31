@@ -12,6 +12,9 @@
  *
  * It includes the real src/hal/x86_64/bsp-pcat/cons.c, whose framebuffer
  * window is moved onto an array of the test, and links the real splash.c.
+ *
+ * The spinner left with no mapping of the framebuffer draws nothing, and goes
+ * on through the next one it gets.
  */
 
 #include <stdint.h>
@@ -26,6 +29,7 @@
 #define SCREEN_LOGO	0x00406080U
 
 static uint32_t screen[SCREEN_PIXELS];
+static uint32_t second[SCREEN_PIXELS];
 
 /* The console's window onto the framebuffer is the test's array. */
 #undef ZBL6_FRAMEBUFFER_VIRTUAL_BASE
@@ -133,6 +137,34 @@ expect_spinner(const char *name, const char *text)
 	report(name, console_suspended && changed && logo < SCREEN_PIXELS && logo > SCREEN_PIXELS - 128U * 128U);
 }
 
+/*
+ * The spinner is left with no mapping and writes nothing, then turns on the
+ * next mapping it gets and not on the old one.
+ */
+static void
+expect_another_mapping(void)
+{
+	int wrote_old;
+	int wrote_new;
+	unsigned line;
+
+	start("kmsg=quiet logo=logo.ppm");
+	drv_pcat_splash_retarget(NULL);
+	wrote_old = 0;
+	for (line = 0; line < 8U; line++)
+		wrote_old |= line_changes_screen();
+	report("no mapping draws nothing", !wrote_old);
+
+	memcpy(second, screen, sizeof(second));
+	drv_pcat_splash_retarget(second);
+	wrote_new = 0;
+	for (line = 0; line < 8U; line++) {
+		wrote_old |= line_changes_screen();
+		wrote_new |= memcmp(second, screen, sizeof(second)) != 0;
+	}
+	report("the next mapping is drawn", wrote_new && !wrote_old);
+}
+
 int
 main(void)
 {
@@ -150,6 +182,9 @@ main(void)
 	report("a logo without quiet", !console_suspended && count(SCREEN_LOGO) == 0U);
 	start("kmsg=quieter");
 	report("a longer kmsg= word", !console_suspended && count(SCREEN_LOGO) == 0U);
+
+	/* With no mapping the spinner writes nothing; given one again, it turns there. */
+	expect_another_mapping();
 
 	/* Tells the result on the last line. */
 	printf("pcat-boot-splash: %s\n", failures == 0 ? "PASS" : "FAIL");
