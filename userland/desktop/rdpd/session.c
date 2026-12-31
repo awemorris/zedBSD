@@ -14,6 +14,7 @@
 #include "userland/desktop/sessiond/runtime-dir.h"
 #include "userland/desktop/wayland/rdp-headless.h"
 
+#include <crypto/crypto.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -30,6 +31,7 @@
 
 static int write_str_fd(int fd, const char *s, size_t len);
 static int rdp_sock_connect(void);
+static int extend_reply_hash(const char *resp, uint8_t out_nt_hash[16]);
 static int hex_val(char c);
 static int session_place_fds(int *rdp_fd, int control_fd, int seat_fd);
 static int drop_privileges(uid_t uid, gid_t gid, const char *user);
@@ -53,11 +55,7 @@ rdpd_extend_lookup(
 	ssize_t n;
 	int fd;
 	int error;
-	int order;
-	int hi;
-	int lo;
 	size_t length;
-	size_t i;
 
 	/* There is nothing to look up without a name and room for the hash. */
 	if (user == NULL || user[0] == '\0' || out_nt_hash == NULL)
@@ -86,29 +84,14 @@ rdpd_extend_lookup(
 	/* Ends the reply so it can be read as a string. */
 	resp[n] = '\0';
 
-	/* A good reply is "OK " and 32 hexadecimal digits. */
-	order = strncmp(resp, "OK ", 3U);
-	if (order != 0)
+	/* Takes the hash, and erases the reply whether it was a good one or not. */
+	error = extend_reply_hash(resp, out_nt_hash);
+	OPENSSL_cleanse(resp, sizeof(resp));
+	if (error != 0) {
+		/* A reply that broke off leaves no part of a hash behind. */
+		OPENSSL_cleanse(out_nt_hash, 16U);
 		return -1;
-
-	/* A short reply cannot hold the whole hash. */
-	length = strlen(resp);
-	if (length < 35U)
-		return -1;
-
-	/* Decodes the 16 bytes of the hash. */
-	for (i = 0U; i < 16U; i++) {
-		hi = hex_val(resp[3U + i * 2U]);
-		lo = hex_val(resp[3U + i * 2U + 1U]);
-		if (hi < 0 || lo < 0)
-			return -1;
-
-		/* Puts the two digits together. */
-		out_nt_hash[i] = (uint8_t)((hi << 4) | lo);
 	}
-
-	/* The reply holds the hash. */
-	memset(resp, 0, sizeof(resp));
 
 	/* Succeeded: the hash is out. */
 	return 0;
@@ -738,6 +721,43 @@ rdp_sock_connect(
 
 	/* Succeeded: the caller closes it. */
 	return fd;
+}
+
+/* Decodes the hash of sessiond's reply, returning 0, or -1 when it is not a good reply. */
+static int
+extend_reply_hash(
+	const char *resp,
+	uint8_t out_nt_hash[16])
+{
+	int order;
+	int hi;
+	int lo;
+	size_t length;
+	size_t i;
+
+	/* A good reply is "OK " and 32 hexadecimal digits. */
+	order = strncmp(resp, "OK ", 3U);
+	if (order != 0)
+		return -1;
+
+	/* A short reply cannot hold the whole hash. */
+	length = strlen(resp);
+	if (length < 35U)
+		return -1;
+
+	/* Decodes the 16 bytes of the hash. */
+	for (i = 0U; i < 16U; i++) {
+		hi = hex_val(resp[3U + i * 2U]);
+		lo = hex_val(resp[3U + i * 2U + 1U]);
+		if (hi < 0 || lo < 0)
+			return -1;
+
+		/* Puts the two digits together. */
+		out_nt_hash[i] = (uint8_t)((hi << 4) | lo);
+	}
+
+	/* Succeeded: the hash is out. */
+	return 0;
 }
 
 /* Decodes one ASCII hexadecimal digit to 0..15, or -1 if invalid. */

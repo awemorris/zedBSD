@@ -8,14 +8,26 @@
 /*
  * Host test of the start of an rdpd session (userland/desktop/rdpd/session.c):
  * the compositor finds its control socket, its seat socket and its channel at
- * the numbers it is told, whatever numbers rdpd had them at.
+ * the numbers it is told, whatever numbers rdpd had them at.  Also the lookup
+ * of an extended display's hash, with sessiond's replies faked: no reply is
+ * left in memory.
  *
  *   sh tests/rdpd-session-host-test.sh OUTDIR
  */
 
-#include "userland/desktop/rdpd/session.c"
-
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+static int sessiond_connect(int fd, const struct sockaddr *address, socklen_t length);
+static ssize_t reply_read(int fd, void *out, size_t size);
+
+/* The connection to sessiond and its reply come from the test. */
+#define connect sessiond_connect
+#define read reply_read
+#include "userland/desktop/rdpd/session.c"
+#undef read
+#undef connect
 
 /* The highest number a descriptor is given in the test. */
 #define NUMBER_LAST	8
@@ -24,11 +36,87 @@
 static unsigned checks;
 static unsigned failures;
 
+/* The reply sessiond gives next. */
+static const char *reply;
+
+/* Where the server took the reply, and how many bytes from there were erased. */
+static void *reply_place;
+static size_t reply_erased;
+
 static void check(int ok, const char *test, const char *what);
 static ino_t put_pipe(int number);
 static int is_pipe(int fd, ino_t wanted);
 static int place(int rdp, int control, int seat);
 static void test_descriptors(void);
+static void look_up(const char *answer, int good);
+static void test_lookup(void);
+
+/* The fake library and sessiond. */
+
+/*
+ * Erases by writing zeros, and notes that the reply was erased.
+ */
+void
+OPENSSL_cleanse(
+	void *ptr,
+	size_t len)
+{
+	memset(ptr, 0, len);
+	if (ptr == reply_place)
+		reply_erased = len;
+}
+
+/* Joins the server's socket to one that takes the request and is never answered. */
+static int
+sessiond_connect(
+	int fd,
+	const struct sockaddr *address,
+	socklen_t length)
+{
+	int ends[2];
+	int joined;
+	int error;
+
+	/* The address is not looked at. */
+	(void)address;
+	(void)length;
+	error = socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+	if (error != 0)
+		return -1;
+
+	/* One end takes the place of the server's socket; the other stays open for the request. */
+	joined = dup2(ends[0], fd);
+	close(ends[0]);
+	if (joined < 0)
+		return -1;
+
+	/* Succeeded: the server can write its request. */
+	return 0;
+}
+
+/* Gives the server the reply of the test, and notes where it took it. */
+static ssize_t
+reply_read(
+	int fd,
+	void *out,
+	size_t size)
+{
+	size_t length;
+
+	/* The connection itself has nothing to read. */
+	(void)fd;
+	reply_place = out;
+	reply_erased = 0U;
+	length = strlen(reply);
+	if (length > size)
+		length = size;
+
+	/* The reply's bytes. */
+	memcpy(out, reply, length);
+
+	/* Succeeded: how long the reply is. */
+	return (ssize_t)length;
+}
 
 /* Records one check, and says so when it failed. */
 static void
@@ -212,6 +300,48 @@ test_descriptors(void)
 	}
 }
 
+/* Looks a user up with the reply, which must be taken or refused, and erased in both cases. */
+static void
+look_up(
+	const char *answer,
+	int good)
+{
+	static const uint8_t wanted[16] = { 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0xabU, 0xcdU, 0xefU, 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0xabU, 0xcdU, 0xefU };
+	static const uint8_t none[16];
+	uint8_t hash[16];
+	size_t length;
+	int error;
+	int differs;
+
+	/* Asks as the server does for a client. */
+	reply = answer;
+	memset(hash, 0, sizeof(hash));
+	error = rdpd_extend_lookup("display+extend", hash);
+
+	/* A good reply gives its hash, and any other gives no part of one. */
+	if (good) {
+		differs = memcmp(hash, wanted, sizeof(hash));
+		check(error == 0 && differs == 0, "lookup", answer);
+	} else {
+		differs = memcmp(hash, none, sizeof(hash));
+		check(error != 0 && differs == 0, "lookup refused", answer);
+	}
+
+	/* The whole reply was erased. */
+	length = strlen(answer);
+	check(reply_erased >= length, "lookup erased", answer);
+}
+
+/* Good and broken replies of sessiond. */
+static void
+test_lookup(void)
+{
+	look_up("OK 0123456789abcdef0123456789ABCDEF\n", 1);
+	look_up("ERROR\n", 0);
+	look_up("OK 0123456789abcdef\n", 0);
+	look_up("OK 0123456789abcdef0123456789abcdxx\n", 0);
+}
+
 /*
  * Runs the checks and reports.
  */
@@ -219,6 +349,7 @@ int
 main(void)
 {
 	test_descriptors();
+	test_lookup();
 	printf("rdpd-session: %u checks, %u failures\n", checks, failures);
 	if (failures != 0U) {
 		printf("rdpd-session: FAIL\n");
