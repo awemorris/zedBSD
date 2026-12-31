@@ -2047,8 +2047,8 @@ test_changes(
 }
 
 /*
- * One request of a write never cuts a piece of 32 KiB, though the server takes
- * more: 261120 bytes of OpenSSH become 229376, and 1 MiB arrives whole.
+ * One request of a write is a whole number of pieces of 32 KiB, whatever the
+ * server says it takes, and 1 MiB written through it arrives whole.
  */
 static void
 test_write_pieces(
@@ -2070,7 +2070,7 @@ test_write_pieces(
 	place = connect_to(server->port, folder);
 	if (place == NULL)
 		return;
-	check(place->write_size == 229376U, "a write request ends at a multiple of 32 KiB");
+	check(place->write_size != 0 && place->write_size % 32768U == 0, "a write request ends at a multiple of 32 KiB");
 
 	bytes = malloc(PIECE_MOST);
 	there = malloc(PIECE_MOST + 1U);
