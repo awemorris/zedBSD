@@ -1296,7 +1296,8 @@ struct vm_rejection {
  * (throw_line 0 when that place is not known); the embedder reads them
  * with vm_throw_site to report an uncaught exception's place.  A handler
  * of the browser's own code that catches a page's exception keeps them,
- * so that what it reports is reported from the page's place.
+ * so that what it reports is reported from the page's place, and so does
+ * one of WebAssembly's, for what it throws again.
  * symbols are the well-known symbols (enum vm_well_known).
  * rejections lists (struct vm_rejection) the promises rejected while nothing
  * handled them, and the handlers that came to one already told of.  At the

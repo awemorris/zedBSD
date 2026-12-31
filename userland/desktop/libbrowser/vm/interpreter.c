@@ -4690,6 +4690,9 @@ interpreter_suspend(
  * instruction outwards through the run's frames; 0 when one takes it (the
  * run goes on there), VM_THROWN when the run's entry frame has none, and
  * VM_TERMINATED (the exception dropped) when the task was asked to end.
+ * An error WebAssembly's code never catches passes the handlers of its
+ * frames; a null caught there is kept as the empty value, for its
+ * VM_VALUE_NULL is no exception.
  */
 static int
 interpreter_unwind(
@@ -4698,9 +4701,14 @@ interpreter_unwind(
 	struct vm_realm *realm;
 	struct vm_function *function;
 	const struct vm_handler *handler;
+	const struct vm_object *object;
+	vm_value caught;
 	uint32_t throw_pc;
 	uint32_t caller;
 	uint32_t index;
+	uint32_t handler_count;
+	int uncatchable;
+	int is_object;
 	int status;
 
 	/* A task asked to end gives the exception to no handler: it is dropped with the run's frames. */
@@ -4731,16 +4739,35 @@ interpreter_unwind(
 		interpreter_note_stack(run);
 	}
 
+	/* A trap's error or a stack overflow's passes WebAssembly's handlers, whoever throws it again. */
+	uncatchable = 0;
+	is_object = vm_value_is_object(realm->exception);
+	if (is_object) {
+		object = vm_object_of(realm->exception);
+		if ((object->flags & VM_OBJECT_WASM_UNCATCHABLE) != 0U)
+			uncatchable = 1;
+	}
+
 	/* Looks for a handler in each frame outwards. */
 	for (;;) {
+		/* A frame of WebAssembly's looks at none of its handlers for such an error. */
+		handler_count = run->code->handler_count;
+		if (uncatchable && (run->code->flags & VM_CODE_WASM) != 0U)
+			handler_count = 0;
+
 		/* A handler of this frame whose range holds the instruction. */
-		for (index = 0; index < run->code->handler_count; index++) {
+		for (index = 0; index < handler_count; index++) {
 			handler = &run->code->handlers[index];
 			if (throw_pc < handler->start || throw_pc >= handler->end)
 				continue;
 
+			/* A null caught by WebAssembly's code is the empty value, apart from the null reference. */
+			caught = realm->exception;
+			if ((run->code->flags & VM_CODE_WASM) != 0U && caught == VM_VALUE_NULL)
+				caught = VM_VALUE_EMPTY;
+
 			/* It takes the exception, and the frame goes on there. */
-			realm->stack[run->base + FRAME_HEADER + handler->exception_register] = realm->exception;
+			realm->stack[run->base + FRAME_HEADER + handler->exception_register] = caught;
 			realm->exception = VM_VALUE_UNDEFINED;
 			run->pc = handler->handler;
 
@@ -4748,8 +4775,9 @@ interpreter_unwind(
 			 * A caught exception's place is forgotten, so throwing it again records the new place.  The browser's own
 			 * code keeps the place of what it catches from a page's script (a custom element's callback), which it
 			 * then reports (reportError) as thrown from there; a throw of its own records its place anew.
+			 * WebAssembly's code keeps it too, for what it rethrows is reported from where it was first thrown.
 			 */
-			if ((run->code->flags & VM_CODE_BROWSER) != 0U && realm->throw_source != VM_VALUE_UNDEFINED)
+			if ((run->code->flags & (VM_CODE_BROWSER | VM_CODE_WASM)) != 0U && realm->throw_source != VM_VALUE_UNDEFINED)
 				return 0;
 			realm->throw_value = VM_VALUE_UNDEFINED;
 			realm->throw_source = VM_VALUE_UNDEFINED;

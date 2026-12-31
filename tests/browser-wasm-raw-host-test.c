@@ -87,6 +87,10 @@
 #define TEST_THROW_DEPTH	1000U
 #define TEST_THROW_ROUNDS	100000U
 
+/* The entries of the functions this group's units call, which no other group uses. */
+#define TEST_THROWING_ENTRY	11U
+#define TEST_ADDER_ENTRY	12U
+
 /* The pinned values of functions: the cases take them in turn, but for the last four, which serve as scratch. */
 #define TEST_SLOTS		256U
 #define TEST_SLOT_STUB		(TEST_SLOTS - 1U)
@@ -3193,9 +3197,9 @@ test_host_unit(
 }
 
 /*
- * A function that calls function 0 under a handler and gives back what it
- * caught, as a reference, after a call of function 1 which adds one to 5: (0,
- * 6, the caught value) when it caught, (0, 0, null) when function 0 returned.
+ * A function that calls the throwing entry under a handler and gives back what it
+ * caught, as a reference, after a call of the adder entry which adds one to 5: (0,
+ * 6, the caught value) when it caught, (0, 0, null) when the callee returned.
  */
 static vm_value *
 test_catcher(
@@ -3204,12 +3208,12 @@ test_catcher(
 	uint32_t pad;
 
 	test_begin();
-	test_call(0, 0, 0, 0);
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
 	test_two(VM_RAW_CONST32, 0, 0);
 	test_return_wide(0, 2);
 	pad = test_length;
 	test_two(VM_RAW_CONST32, 0, 5);
-	test_call(0, 1, 1, 1);
+	test_call(0, 1, 1, TEST_ADDER_ENTRY);
 	test_return_wide(0, 2);
 	test_handler(0, 3, pad, 2);
 	return test_make(3, 2, VM_RAW_SHAPE(0, 1, 0, 1));
@@ -3229,12 +3233,12 @@ test_catching(
 
 	/* The callee runs the script; the adder is what is called after the catch. */
 	callee = test_host_unit(TEST_HOST_SCRIPT);
-	test_set_function(0, *callee);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
 	test_begin();
 	test_three(VM_RAW_I32_ADD_IMM, 0, VM_RAW_WORD(0, 0), 1);
 	test_return(0);
 	adder = test_make_numbers(1, 1, 1);
-	test_set_function(1, *adder);
+	test_set_function(TEST_ADDER_ENTRY, *adder);
 	catcher = test_catcher();
 
 	test_set_script("(function () { throw { tag: 'caught' }; })");
@@ -3274,7 +3278,7 @@ test_nesting(
 	int status;
 
 	callee = test_host_unit(TEST_HOST_SCRIPT);
-	test_set_function(0, *callee);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
 	test_set_script("(function () { throw 1; })");
 
 	/* r0 chooses the call inside both ranges (1) or inside the outer only (0); registers r0 a number, r1 a reference. */
@@ -3283,11 +3287,11 @@ test_nesting(
 		branch = test_length;
 		test_two(VM_RAW_BR_UNLESS, 0, 0);
 		inner = test_length;
-		test_call(0, 0, 0, 0);
+		test_call(0, 0, 0, TEST_THROWING_ENTRY);
 		test_two(VM_RAW_CONST32, 0, 99);
 		test_return(0);
 		outer_call = test_length;
-		test_call(0, 0, 0, 0);
+		test_call(0, 0, 0, TEST_THROWING_ENTRY);
 		test_two(VM_RAW_CONST32, 0, 99);
 		test_return(0);
 		inner_pad = test_length;
@@ -3349,9 +3353,9 @@ test_script_values(
 
 	/* The callee runs the script; the catcher shows the host what it caught and throws it again. */
 	callee = test_host_unit(TEST_HOST_SCRIPT);
-	test_set_function(0, *callee);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
 	test_begin();
-	test_call(0, 0, 0, 0);
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
 	test_return(0);
 	pad = test_length;
 	test_host_call(TEST_HOST_SEE);
@@ -3428,7 +3432,7 @@ test_uncatchable(
 	test_three(VM_RAW_I32_ADD_IMM, 0, VM_RAW_WORD(0, 0), 1);
 	test_return(0);
 	adder = test_make_numbers(1, 1, 1);
-	test_set_function(1, *adder);
+	test_set_function(TEST_ADDER_ENTRY, *adder);
 
 	/* A division by zero in the callee. */
 	test_begin();
@@ -3437,7 +3441,7 @@ test_uncatchable(
 	test_binary(VM_RAW_I32_DIV_S, 0, 0, 1);
 	test_return(0);
 	divider = test_make(2, 2, VM_RAW_SHAPE(0, 0, 0, 0));
-	test_set_function(0, *divider);
+	test_set_function(TEST_THROWING_ENTRY, *divider);
 	catcher = test_catcher();
 	test_last_trap = -1;
 	results[0] = 99;
@@ -3451,7 +3455,7 @@ test_uncatchable(
 	/* A script catches it as any other, and throws it again, frozen too: still not caught here. */
 	test_check(test_script_true("(function () { try { throw e; } catch (x) { return x === e; } })()"), "T4", "a script catches a trap");
 	callee = test_host_unit(TEST_HOST_SCRIPT);
-	test_set_function(0, *callee);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
 	test_uncatchable_script(*catcher, "(function () { try { throw e; } catch (x) { throw x; } })", 0, "T4 rethrown");
 	test_uncatchable_script(*catcher, "(function () { throw Object.freeze(e); })", 0, "T4 frozen");
 
@@ -3464,13 +3468,13 @@ test_uncatchable(
 
 	/* A unit's recursion that runs out, with a handler at every frame. */
 	test_begin();
-	test_call(0, 0, 0, 0);
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
 	test_return(0);
 	pad = test_length;
 	test_return(0);
 	test_handler(0, 3, pad, 0);
 	self = test_make(1, 0, VM_RAW_SHAPE(0, 0, 0, 0));
-	test_set_function(0, *self);
+	test_set_function(TEST_THROWING_ENTRY, *self);
 	status = test_call_values(*self, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
 	test_check(status == VM_THROWN, "T4", "a stack that runs out passes the handlers");
 	test_check(test_marked(test_realm->exception), "T4", "the overflow's error is marked");
@@ -3516,11 +3520,11 @@ test_carry_once(
 	test_begin();
 	test_throw(0, 2, 2, 2, 1);
 	thrower = test_make(4, 2, VM_RAW_SHAPE(2, 0, 2, 0));
-	test_set_function(0, *thrower);
+	test_set_function(TEST_THROWING_ENTRY, *thrower);
 
 	/* The catcher: registers r0 to r3 numbers, r4 to r8 references; the exception goes to r6. */
 	test_begin();
-	test_call_wide(0, VM_RAW_WORD(2, 0), VM_RAW_WORD(2, 0), 4, 0);
+	test_call_wide(0, VM_RAW_WORD(2, 0), VM_RAW_WORD(2, 0), 4, TEST_THROWING_ENTRY);
 	test_return_wide(0, 6);
 	pad = test_length;
 	test_host_call(TEST_HOST_COLLECT);
@@ -3597,11 +3601,11 @@ test_tag_answers(
 	int status;
 
 	callee = test_host_unit(TEST_HOST_SCRIPT);
-	test_set_function(0, *callee);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
 
 	/* r0 a number, r1 a reference. */
 	test_begin();
-	test_call(0, 0, 0, 0);
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
 	test_return(0);
 	pad = test_length;
 	test_two(VM_RAW_CONST32, 0, 9);
@@ -3779,19 +3783,19 @@ test_deep_throw(
 	test_two(VM_RAW_BR_UNLESS, 0, 0);
 	test_three(VM_RAW_I32_ADD_IMM, 2, VM_RAW_WORD(0, 0), 0xFFFFFFFFU);
 	test_unary(VM_RAW_MOVE, 3, 1);
-	test_call(2, 2, 0, 0);
+	test_call(2, 2, 0, TEST_THROWING_ENTRY);
 	test_return(0);
 	test_patch(branch, test_length);
 	test_throw(1, 1, 0, 4, 0);
 	deep = test_make(5, 4, VM_RAW_SHAPE(2, 0, 0, 0));
-	test_set_function(0, *deep);
+	test_set_function(TEST_THROWING_ENTRY, *deep);
 
 	/* outer(v): deep(TEST_THROW_DEPTH, v) under a handler, which gives v back; r0 to r3 numbers, r4 the exception. */
 	test_begin();
 	test_two(VM_RAW_CONST32, 2, TEST_THROW_DEPTH);
 	test_unary(VM_RAW_MOVE, 3, 0);
 	call_at = test_length;
-	test_call(2, 2, 0, 0);
+	test_call(2, 2, 0, TEST_THROWING_ENTRY);
 	test_two(VM_RAW_CONST32, 0, 0);
 	test_return(0);
 	pad = test_length;
