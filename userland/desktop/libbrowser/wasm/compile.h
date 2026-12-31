@@ -27,8 +27,9 @@
 /*
  * Turns a function the module defines, which wasm_module_check has passed,
  * into a model of a code unit of raw numbers: its words and handlers
- * (allocated, freed by wasm_compiled_free), its registers, its shape and its type.  type_ids has
- * the number of each function type of the module in the process.
+ * (allocated, freed by wasm_compiled_free), its registers, its shape and its
+ * type.  type_ids has the number of each function type of the module in the
+ * process.
  *
  * Returns 0; E2BIG for a function that needs more registers or words than a
  * code unit has; ENOMEM; EINVAL for a body that was not checked.
