@@ -1017,6 +1017,14 @@ struct layout_box {
 	/* How far a sticky box is moved from where the flow put it (sticky.c). */
 	layout_unit sticky_dx;
 	layout_unit sticky_dy;
+	/*
+	 * What the box and all inside it cover, from its own corner, and the size of its border box then, while nothing in it
+	 * was laid out or moved since (cover_known; scroll.c).
+	 */
+	layout_unit cover[4];
+	layout_unit cover_width;
+	layout_unit cover_height;
+	int cover_known;
 	/* The pin of a fixed or sticky box of the tree whose build is pin_serial (an index in layout_tree.pins; 0: none). */
 	uint32_t pin;
 	uint64_t pin_serial;

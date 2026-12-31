@@ -161,8 +161,12 @@ struct pp_state {
 	struct pp_list pending;
 	struct pp_list output;
 
-	/* What #line added to the source's line numbers, the source string number it gave, and the directive's last line. */
-	int line_delta;
+	/*
+	 * What #line added to the source's line numbers (a number below the
+	 * source's wraps to it), the source string number it gave, and the
+	 * directive's last line.
+	 */
+	unsigned line_delta;
 	int64_t source_string;
 	unsigned end_line;
 
@@ -275,7 +279,7 @@ glsl_preprocess(
 	memset(&end, 0, sizeof(end));
 	end.kind = GLSL_TOKEN_EOF;
 	end.text = "";
-	end.line = (unsigned)((int)tokens[count].line + state->line_delta);
+	end.line = tokens[count].line + state->line_delta;
 	pp_list_add(state, &state->output, &end);
 
 	/* Succeeded: the parser reads the output. */
@@ -314,7 +318,7 @@ pp_line_of_source(
 	if (!keeping)
 		return;
 	for (index = first; index < last; index++) {
-		tokens[index].line = (unsigned)((int)tokens[index].line + state->line_delta);
+		tokens[index].line += state->line_delta;
 		pp_list_add(state, &state->pending, &tokens[index]);
 	}
 }
@@ -458,7 +462,7 @@ pp_directive(
 
 	/* The directive and the line it is on (as #line numbers it). */
 	directive = pp_directive_number(&line[0]);
-	directive_line = (unsigned)((int)line[0].line + state->line_delta);
+	directive_line = line[0].line + state->line_delta;
 
 	/* #version comes before everything else, so it is handled before the version's macros exist. */
 	if (directive == PP_DIRECTIVE_VERSION) {
@@ -1174,12 +1178,14 @@ pp_line(
 		return;
 	}
 
+	/* The line numbers from the line after the directive on; a shader may give any number, so they wrap. */
+	state->line_delta = (unsigned)value - (state->end_line + 1U);
+
 	/* Desktop GLSL before 3.30 numbers the next line one past the number given. */
 	if (!state->shader->es && state->shader->version < GLSL_VERSION_330)
-		value++;
+		state->line_delta++;
 
-	/* The line numbers from the line after the directive on. */
-	state->line_delta = (int)value - (int)(state->end_line + 1U);
+	/* What __FILE__ becomes. */
 	state->source_string = source_string;
 }
 
@@ -1458,9 +1464,9 @@ pp_primary(
 	if (status != 0)
 		return -1;
 
-	/* The operator on the operand (unary plus changes nothing). */
+	/* The operator on the operand (unary plus changes nothing); the least number's negation wraps to itself. */
 	if (token->punct == GLSL_P_MINUS) {
-		*value = -*value;
+		*value = (int64_t)(0U - (uint64_t)*value);
 	} else if (token->punct == GLSL_P_BANG) {
 		*value = (*value == 0);
 	} else if (token->punct == GLSL_P_TILDE) {
@@ -1528,7 +1534,7 @@ pp_apply(
 	unsigned line,
 	int64_t *value)
 {
-	/* The operators that cannot fail. */
+	/* The operators that cannot fail; a sum, a difference or a product past 64 bits wraps. */
 	switch (punct) {
 	case GLSL_P_OR_OR:
 		*value = (left != 0 || right != 0);
@@ -1570,13 +1576,13 @@ pp_apply(
 		*value = left >> (right & 63);
 		return 0;
 	case GLSL_P_PLUS:
-		*value = left + right;
+		*value = (int64_t)((uint64_t)left + (uint64_t)right);
 		return 0;
 	case GLSL_P_MINUS:
-		*value = left - right;
+		*value = (int64_t)((uint64_t)left - (uint64_t)right);
 		return 0;
 	case GLSL_P_STAR:
-		*value = left * right;
+		*value = (int64_t)((uint64_t)left * (uint64_t)right);
 		return 0;
 	default:
 		break;
@@ -1592,8 +1598,12 @@ pp_apply(
 		return -1;
 	}
 
-	/* The quotient or the remainder. */
-	if (punct == GLSL_P_SLASH) {
+	/* The quotient or the remainder; by -1 it is the negation or 0, since the processor cannot divide the least number by it. */
+	if (right == -1 && punct == GLSL_P_SLASH) {
+		*value = (int64_t)(0U - (uint64_t)left);
+	} else if (right == -1) {
+		*value = 0;
+	} else if (punct == GLSL_P_SLASH) {
 		*value = left / right;
 	} else {
 		*value = left % right;
