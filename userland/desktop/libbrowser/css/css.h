@@ -4248,6 +4248,15 @@ struct css_motion_listed {
  * script forced; 1 and 2 set *relayout when one more layout is wanted).
  */
 unsigned css_motions_timelines(const struct css_motions *motions);
+/* A change of the phase (1 before, 2 active, 3 after) or iteration of a clock on a progress timeline, for its events. */
+struct css_timeline_change {
+	struct dom_element *element;
+	uint32_t serial;
+	int phase;
+	double iteration;
+};
+int css_motions_timelines_changes(struct css_motions *motions, struct wb_vector *out);
+int css_motions_clock_progress(const struct css_motions *motions, const struct dom_element *element, int pseudo, int index);
 void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);
 void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use, const struct css_range_edge *start, const struct css_range_edge *end);
 void css_motions_timelines_sample(struct css_motions *motions, int phase, css_timeline_measure_fn measure, void *context, uint32_t layout_serial, int *relayout);

@@ -672,6 +672,11 @@ struct motion_clock {
 	int turns;
 	/* The scroll timeline it runs along (NULL: the document's time), and what it showed last. */
 	struct css_timeline_state *timeline;
+	/* The shares of a progress timeline's range that the delay and the active time take, and what its events were last told. */
+	double delay_share;
+	double active_share;
+	int told_phase;
+	double told_iteration;
 	int direction;
 	int backwards;
 	int shown_phase;
@@ -906,6 +911,8 @@ static double motion_clock_time(const struct motion_clock *clock, double now);
 static int motion_clock_ticking(const struct motion_clock *clock);
 static int motion_clock_show(const struct motion_clock *clock, double time, double span, float *progress);
 static void motion_timeline_timing(const struct motion_clock *clock, int written, double iterations, double *delay, double *duration);
+static void motion_timeline_share(struct motion_clock *clock, int written, double iterations, double delay, double duration);
+static int motion_timeline_phase(const struct motion_clock *clock, double *iteration);
 static void motion_timelines_count(struct css_motions *motions, int change);
 static void motion_clock_release(struct css_motions *motions, struct motion_clock *clock);
 static void motion_timelines_drop_tree(struct css_motions *motions, const struct dom_node *node);
@@ -5275,6 +5282,83 @@ motion_timeline_timing(
 	*duration *= scale;
 }
 
+/* The shares of the range the written delay and duration take; an auto duration takes all of it. */
+static void
+motion_timeline_share(
+	struct motion_clock *clock,
+	int written,
+	double iterations,
+	double delay,
+	double duration)
+{
+	double total;
+
+	/* Endless or no iterations have no length. */
+	clock->delay_share = 0.0;
+	clock->active_share = 0.0;
+	if (iterations <= 0.0)
+		return;
+	if (!written) {
+		clock->active_share = 1.0;
+		return;
+	}
+	total = delay + duration * iterations;
+	if (total <= 0.0)
+		return;
+	clock->delay_share = delay / total;
+	clock->active_share = duration * iterations / total;
+}
+
+/*
+ * The phase a clock on a progress timeline is in (1 before, 2 active, 3 after)
+ * on the range as it is now, whether or not it fills, and the iteration it is
+ * in.  At a boundary of the timeline the ends of the active time are in it.
+ */
+static int
+motion_timeline_phase(
+	const struct motion_clock *clock,
+	double *iteration)
+{
+	double length;
+	double delay;
+	double active;
+	double each;
+	double time;
+	double rate;
+	double whole;
+	int backwards;
+	int edge;
+	int phase;
+
+	/* The delay and the active time on the range measured last. */
+	length = fmax(0.0, clock->timeline->range_end - clock->timeline->range_start);
+	delay = clock->delay_share * length;
+	active = clock->active_share * length;
+	time = motion_clock_current(clock, 0.0) - delay;
+	rate = motion_clock_rate(clock);
+	backwards = rate < 0.0;
+	edge = motion_clock_edge(clock);
+
+	/* Running backwards the start is after the active time, forwards it is in it. */
+	if (time < -MOTION_SLACK || (backwards && time <= MOTION_SLACK && !(edge && time >= -MOTION_SLACK)))
+		phase = 1;
+	else if ((backwards ? time > active + MOTION_SLACK : time >= active - MOTION_SLACK) && !(edge && time <= active + MOTION_SLACK))
+		phase = 3;
+	else
+		phase = 2;
+
+	/* The iteration: the one it is in, or the last one at the end. */
+	*iteration = 0.0;
+	if (phase == 1 || clock->iterations <= 0.0 || active <= 0.0)
+		return phase;
+	each = active / clock->iterations;
+	whole = floor((phase == 3 ? active : fmax(0.0, time)) / each + 1e-9);
+	if (whole >= clock->iterations - MOTION_SLACK)
+		whole = ceil(clock->iterations) - 1.0;
+	*iteration = fmax(0.0, whole);
+	return phase;
+}
+
 /* Counts the clocks on scroll timelines and tells whoever watches. */
 static void
 motion_timelines_count(
@@ -7683,6 +7767,25 @@ css_motions_clock_serial(
 	return record->anim[index].serial;
 }
 
+/* Tells whether the clock of a position of an element's animations runs along a progress timeline. */
+int
+css_motions_clock_progress(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo,
+	int index)
+{
+	const struct motion_record *record;
+
+	/* The element may have no record, and the position no clock. */
+	if (motions == NULL || index < 0)
+		return 0;
+	record = motion_find_pseudo(motions, element, pseudo);
+	if (record == NULL || index >= record->anim_count || record->anim[index].name == NULL)
+		return 0;
+	return record->anim[index].timeline != NULL;
+}
+
 /*
  * Copies a style an element's running transitions changed, with the values the cascade gave in place of the transitions' (the copy
  * borrows the table's functions, so it is not to be kept past a change of the table).  Gives 0, and copies nothing, when none runs.
@@ -8024,6 +8127,7 @@ css_motions_animation_progress(
 	new_duration = duration_ms / 1000.0;
 	new_iterations = (double)animation->iterations;
 	if (clock->timeline != NULL) {
+		motion_timeline_share(clock, animation->timed, new_iterations, new_delay, new_duration);
 		motion_timeline_timing(clock, animation->timed, new_iterations, &new_delay, &new_duration);
 		delay_ms = new_delay * 1000.0;
 		duration_ms = new_duration * 1000.0;
@@ -8936,6 +9040,7 @@ css_motions_animation_control(
 				return 0;
 			}
 			if (operation == 5) {
+				clock->told_phase = 0;
 				clock->cancelled = 1;
 				clock->seeked = 0;
 				clock->has_held = 0;
@@ -9741,6 +9846,55 @@ css_motions_timelines_sample(
 			}
 		}
 	}
+}
+
+/*
+ * Appends to out (struct css_timeline_change) each clock on a progress timeline
+ * whose phase or iteration is not the one told last, and takes it as told.  A
+ * clock without a time keeps what it was told.  Gives ENOMEM when out cannot
+ * grow.
+ */
+int
+css_motions_timelines_changes(
+	struct css_motions *motions,
+	struct wb_vector *out)
+{
+	struct css_timeline_change change;
+	struct motion_record *record;
+	struct motion_clock *clock;
+	double iteration;
+	size_t index;
+	int phase;
+	int error;
+	int kind;
+
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		for (kind = 0; kind < record->anim_count; kind++) {
+			clock = &record->anim[kind];
+			if (clock->timeline == NULL || clock->name == NULL || clock->cancelled || !clock->has_progress)
+				continue;
+			if (!motion_clock_ticking(clock) && !clock->has_held)
+				continue;
+			phase = motion_timeline_phase(clock, &iteration);
+			if (phase == clock->told_phase && iteration == clock->told_iteration)
+				continue;
+			change.element = record->element;
+			change.serial = clock->serial;
+			change.phase = phase;
+			change.iteration = iteration;
+			error = wb_vector_push(out, &change);
+			if (error != 0)
+				return error;
+			clock->told_phase = phase;
+			clock->told_iteration = iteration;
+		}
+	}
+
+	/* Succeeded: every change is listed. */
+	return 0;
 }
 
 /* The index of an element's script animation of a number in its record; -1 for none. */
