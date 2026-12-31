@@ -1649,6 +1649,8 @@ struct bind_mouse {
 	double delta_x;
 	double delta_y;
 	int detail;
+	/* A mousedown whose press made the user's activation at its pointerdown already makes none of its own. */
+	int press_activated;
 };
 
 /*

@@ -2164,8 +2164,8 @@ bind_fire_mouse_event_covered(
 {
 	int status;
 
-	/* A press is the user's activation. */
-	if (strcmp(type, "mousedown") == 0)
+	/* A press is the user's activation, unless its pointerdown made it already. */
+	if (strcmp(type, "mousedown") == 0 && !mouse->press_activated)
 		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */
@@ -2228,8 +2228,8 @@ bind_fire_mouse_event_ex_covered(
 			return vm_pin_return(heap, mark, status);
 	}
 
-	/* A press is the user's activation. */
-	if (strcmp(type, "mousedown") == 0)
+	/* A press is the user's activation, unless its pointerdown made it already. */
+	if (strcmp(type, "mousedown") == 0 && !mouse->press_activated)
 		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */

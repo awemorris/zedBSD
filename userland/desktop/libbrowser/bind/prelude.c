@@ -1980,7 +1980,13 @@ done:
 	wb_buffer_release(&features);
 	wb_buffer_release(&body);
 	wb_buffer_release(&content_type);
-	return status == ENOENT ? 0 : status;
+
+	/* A frame gone, or a local file it may not open, opens nothing and lets the script go on. */
+	if (status == ENOENT || status == EACCES)
+		return 0;
+
+	/* Reports any other failure of the request. */
+	return status;
 }
 
 /* canOpenWindow(): whether the program opens new windows (a page of a program that does not has its request open in place of the top-level document). */

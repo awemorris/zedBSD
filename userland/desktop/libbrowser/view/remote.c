@@ -4365,7 +4365,7 @@ child_frame_number(
 
 /*
  * Gives, reads or takes the view's shared user activation across its agents.  A frame that is ending (giver, NULL for
- * the view's own agent) gives none.  USE takes the activation of the time *given, and returns 1 when the view has used
+ * the view's own agent) gives and takes none.  USE takes the activation of the time *given, and returns 1 when the view has used
  * up none at that time or later, 0 otherwise; GIVE and READ return 0.
  */
 static int
@@ -4390,8 +4390,8 @@ remotes_activation(
 				remotes->activation_given_ns = now;
 		}
 	} else if (op == BIND_REMOTE_ACTIVATION_USE) {
-		/* Takes the activation unless the view used one up at its time or later. */
-		if (*given > remotes->activation_used_ns) {
+		/* Takes the activation unless the view used one up at its time or later; a frame that has ended takes none. */
+		if ((giver == NULL || !giver->ending) && *given > remotes->activation_used_ns) {
 			taken = 1;
 			if (now > remotes->activation_used_ns)
 				remotes->activation_used_ns = now;
