@@ -18,6 +18,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/surface.h"
 #include "css/css.h"
 #include "css/internal.h"
 #include "js/builtin.h"
@@ -168,6 +169,56 @@ bind_typed_om_computed_map(
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the element's map. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * CSS.px() and the other functions of the namespace CSS, one native for all: the function's row of the table has the
+ * name of its unit, and the group "typed-om" makes the value.
+ */
+int
+bind_typed_om_factory(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	const struct surface_member *member;
+	vm_value arguments[2];
+	uint32_t number;
+	uint32_t index;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Which function is running, read before anything changes the function that runs. */
+	status = bind_surface_callee(realm, &number, &index);
+	if (status != 0)
+		return status;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+	member = bind_surface_entry_member(entry, index);
+	if (member == NULL)
+		return EINVAL;
+
+	/* The name and the value are read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = js_argument(args, count, 0);
+	vm_pin_local(realm->heap, &arguments[0]);
+	vm_pin_argument(realm->heap, &arguments[1]);
+	status = bind_string(realm, member->name, &arguments[0]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = bind_surface_group_call(realm, "CSSUnitValue", "factory", arguments, count == 0U ? 1U : 2U, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the value. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

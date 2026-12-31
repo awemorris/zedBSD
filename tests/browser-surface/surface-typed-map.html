@@ -153,24 +153,24 @@ is('svg-mathml', function () {
 }, ['fill: red;', 'width: 1px;', false]);
 is('transform', function () {
   var e = fresh();
-  e.attributeStyleMap.set('transform', new CSSTransformValue([new CSSTranslate(px(1), px(2))]));
+  if (CSS.number) e.attributeStyleMap.set('transform', new CSSTransformValue([new CSSTranslate(CSS.px(1), CSS.px(2))]));
   return [e.style.transform, show(e.attributeStyleMap.get('transform'))];
 }, ['translate(1px, 2px)', 'CSSTransformValue translate(1px, 2px)']);
 
 // Digits.
 is('digits', function () {
   var e = fresh(), out = [];
-  e.attributeStyleMap.set('z-index', num(9999999));
+  e.attributeStyleMap.set('z-index', CSS.number(9999999));
   out.push(e.style.zIndex);
-  e.attributeStyleMap.set('z-index', num(2147483647));
+  e.attributeStyleMap.set('z-index', CSS.number(2147483647));
   out.push(e.style.zIndex);
-  e.attributeStyleMap.set('z-index', num(1e21));
+  e.attributeStyleMap.set('z-index', CSS.number(1e21));
   return out;
 }, ['9999999', '2147483647']);
 is('digits-computed', function () {
   var a = fresh(), b = fresh(), out;
   document.body.append(a, b);
-  a.attributeStyleMap.set('opacity', num(1 / 3));
+  a.attributeStyleMap.set('opacity', CSS.number(1 / 3));
   b.style.opacity = String(1 / 3);
   out = getComputedStyle(a).opacity === getComputedStyle(b).opacity;
   a.remove();
@@ -362,6 +362,37 @@ throws('computed-set', function () { StylePropertyMap.prototype.set.call(el.comp
 throws('computed-receiver', function () { Element.prototype.computedStyleMap.call({}); }, TypeError);
 holder.remove();
 
+// The functions of the namespace CSS.
+var UNITS = ['number', 'percent', 'em', 'ex', 'ch', 'ic', 'rem', 'lh', 'rlh', 'vw', 'vh', 'vi', 'vb', 'vmin', 'vmax',
+  'cm', 'mm', 'Q', 'in', 'pt', 'pc', 'px', 'deg', 'grad', 'rad', 'turn', 's', 'ms', 'Hz', 'kHz', 'dpi', 'dpcm', 'dppx', 'fr',
+  'rex', 'rch', 'ric', 'cap', 'rcap', 'svw', 'svh', 'svi', 'svb', 'svmin', 'svmax', 'lvw', 'lvh', 'lvi', 'lvb', 'lvmin',
+  'lvmax', 'dvw', 'dvh', 'dvi', 'dvb', 'dvmin', 'dvmax', 'x', 'cqw', 'cqh', 'cqi', 'cqb', 'cqmin', 'cqmax'];
+is('factory-count', function () { return UNITS.length; }, 64);
+is('factories', function () {
+  return UNITS.filter(function (name) {
+    var f = CSS[name], value = f(2);
+    return !(f.name === name && f.length === 1 && value instanceof CSSUnitValue && value.value === 2 &&
+             value.unit === name.toLowerCase());
+  });
+}, []);
+is('factory-units', function () { return [CSS.Q(1).unit, CSS.Hz(1).unit, CSS.kHz(1).unit, CSS.percent(5).toString()]; },
+  ['q', 'hz', 'khz', '5%']);
+is('factory-converts', function () { return [CSS.px('5').value, CSS.px({ valueOf: function () { return 3; } }).value]; }, [5, 3]);
+throws('factory-none', function () { CSS.px(); }, TypeError,
+  "Failed to execute 'px' on 'CSS': 1 argument required, but only 0 present.");
+throws('factory-infinite', function () { CSS.em(Infinity); }, TypeError,
+  "Failed to execute 'em' on 'CSS': The provided double value is non-finite.");
+is('factory-property', function () {
+  var px = CSS.px, out = [Object.keys(CSS).indexOf('px') >= 0];
+  CSS.px = 3;
+  out.push(CSS.px);
+  delete CSS.px;
+  out.push(typeof CSS.px);
+  CSS.px = px;
+  out.push(CSS.px === px);
+  return out;
+}, [true, 3, 'undefined', true]);
+
 // The frame's document is there when the page has loaded.
 window.addEventListener('load', function () {
   // The values and elements of another frame.
@@ -378,6 +409,10 @@ window.addEventListener('load', function () {
     out.push(p.attributeStyleMap instanceof F.StylePropertyMap);
     return out;
   }, ['7px', '8px', 'scale(2, 2)', 'var(--w)', true]);
+  is('iframe-factory', function () {
+    var F = document.getElementById('first').contentWindow;
+    return [F.CSS.px !== CSS.px, F.CSS.px(1) instanceof F.CSSUnitValue];
+  }, [true, true]);
   is('iframe-computed', function () {
     var F = document.getElementById('first').contentWindow, p = F.document.getElementById('p');
     return [p.computedStyleMap() instanceof F.StylePropertyMapReadOnly, computed(p, 'width')];

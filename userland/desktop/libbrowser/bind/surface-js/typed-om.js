@@ -610,6 +610,13 @@
         return out;
       }
     },
+    // CSS.px() and the other functions of the namespace CSS: a value of the unit the function is named after.
+    factory: function (name, value) {
+      if (arguments.length < 2) refuse(name, 'CSS', count(1, 0));
+      var number = +value;
+      if (number - number !== 0) refuse(name, 'CSS', 'The provided double value is non-finite.');
+      return unitValue(number, unitName(name));
+    },
     CSSUnitValue: {
       __proto__: null,
       construct: function (object, value, wanted) {

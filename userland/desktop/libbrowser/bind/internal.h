@@ -2187,6 +2187,7 @@ extern const struct bind_group_native bind_typed_om_map_natives[];
 int bind_typed_om_attribute_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_typed_om_install(struct vm_realm *realm, struct vm_object *natives);
 int bind_typed_om_computed_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_typed_om_factory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The natives of the group "url-pattern" (url-pattern.c). */
 extern const struct bind_group_native bind_url_pattern_natives[];
