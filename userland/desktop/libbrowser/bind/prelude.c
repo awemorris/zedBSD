@@ -215,6 +215,7 @@ static int prelude_method(struct vm_realm *realm, vm_value this_value, const vm_
 static int prelude_publish(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static uint32_t prelude_publish_attributes(void *context, vm_value key, uint32_t attributes);
 static int prelude_define(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_define_operation(struct vm_realm *realm, vm_value value, vm_value key);
 static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, const char *which, const char *prefix, vm_value key);
 static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
 static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3551,7 +3552,8 @@ prelude_publish_attributes(
  * define(object, key, descriptor): Object.defineProperty(object, key,
  * descriptor), but the getter and setter of an accessor are methods (they
  * cannot be constructed) and those with no name of their own are named
- * "get KEY" and "set KEY", as the browser's own accessors are.
+ * "get KEY" and "set KEY", as the browser's own accessors are.  An operation
+ * (prelude_define_operation) is a method too.
  */
 static int
 prelude_define(
@@ -3613,6 +3615,8 @@ prelude_define(
 		status = prelude_name_accessor(realm, descriptor.getter, "get", "get ", key);
 	if (status == 0 && (descriptor.has & VM_HAS_SET) != 0U)
 		status = prelude_name_accessor(realm, descriptor.setter, "set", "set ", key);
+	if (status == 0 && (descriptor.has & VM_HAS_VALUE) != 0U)
+		status = prelude_define_operation(realm, descriptor.value, key);
 
 	/* The definition, which must be allowed. */
 	done = 0;
@@ -3631,6 +3635,46 @@ cleanup:
 	/* Succeeded: the object. */
 	*result = target;
 	return 0;
+}
+
+/*
+ * Makes a function that is the value of a property an operation of the web
+ * platform, which cannot be constructed and has no prototype property.  An
+ * interface object (a name that starts with a capital letter), a prototype's
+ * constructor and the prelude's own state (a name that starts with _) stay
+ * as they are, as does a value that is no function of the browser's code.
+ */
+static int
+prelude_define_operation(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value key)
+{
+	const struct vm_string *name;
+	vm_value constructor_key;
+	uint32_t first;
+	int callable;
+	int is_string;
+
+	/* Only a function object is changed (a callable Proxy is left as it is). */
+	callable = vm_value_is_callable(value);
+	if (!callable || vm_object_of(value)->kind != VM_KIND_FUNCTION)
+		return 0;
+
+	/* The names whose functions stay as they are. */
+	is_string = vm_value_is_string(key);
+	if (is_string) {
+		constructor_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_CONSTRUCTOR);
+		if (key == constructor_key)
+			return 0;
+		name = (const struct vm_string *)vm_value_as_cell(key);
+		first = name->length != 0U ? vm_string_at(name, 0U) : 0U;
+		if (first == '_' || (first >= 'A' && first <= 'Z'))
+			return 0;
+	}
+
+	/* Succeeded when it is made a method (or left as it is). */
+	return vm_function_make_method(realm->heap, vm_function_of(value));
 }
 
 /*

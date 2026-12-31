@@ -73,6 +73,7 @@ static int input_init_string(struct vm_realm *realm, vm_value init, const char *
 static int input_init_finite(struct vm_realm *realm, vm_value init, const char *name, double *number);
 static int input_init_unsigned(struct vm_realm *realm, vm_value init, const char *name, uint32_t *number);
 static int input_string_code(const struct vm_string *code);
+static uint32_t input_code_location(const char *code);
 
 /*
  * The legacy numbers of the named keys, by code.  The table is constant
@@ -366,6 +367,9 @@ bind_fire_key_event_covered(
 
 	/* The legacy number of the key's code. */
 	event->key_code = (uint32_t)input_string_code(event->code);
+
+	/* Which of the keys of one meaning it is. */
+	event->location = input_code_location(key->code);
 
 	/* The key an input method takes is "Process", which has no code and is told as 229, as browsers tell it. */
 	differs = strcmp(key->key, "Process");
@@ -1751,4 +1755,35 @@ input_string_code(
 
 	/* Any other key has none. */
 	return 0;
+}
+
+/*
+ * Tells where a key is on the keyboard (KeyboardEvent.location) by its physical code: the left (1) or the right (2) one
+ * of a pair of modifiers, a key of the numeric keypad (3), and 0 for any other.
+ */
+static uint32_t
+input_code_location(
+	const char *code)
+{
+	static const char *const pairs[] = { "Shift", "Control", "Alt", "Meta", NULL };
+	size_t length;
+	size_t index;
+
+	/* The keypad's keys (NumLock's code does not begin so, and is told as no part of it). */
+	if (strncmp(code, "Numpad", 6U) == 0)
+		return 3U;
+
+	/* The two keys of each modifier. */
+	for (index = 0; pairs[index] != NULL; index++) {
+		length = strlen(pairs[index]);
+		if (strncmp(code, pairs[index], length) != 0)
+			continue;
+		if (strcmp(code + length, "Left") == 0)
+			return 1U;
+		if (strcmp(code + length, "Right") == 0)
+			return 2U;
+	}
+
+	/* The key is the only one of its meaning. */
+	return 0U;
 }
