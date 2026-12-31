@@ -67,7 +67,7 @@ int rf_edits_take(struct rf_edits *edits, struct rf_copy *copy, struct rf_edit *
 /* An empty file in place of the one of version seen; *descriptor: O_RDWR, the caller's. */
 int rf_edits_make(struct rf_edits *edits, const char *path, const struct rf_version *seen, struct rf_edit **edit, int *descriptor);
 int rf_edits_descriptor(struct rf_edits *edits, const struct rf_edit *edit, int *descriptor);	/* another O_RDWR one */
-int rf_edits_sync(struct rf_edits *edits, const struct rf_edit *edit);	/* its bytes are on the disk */
+int rf_edits_sync(int descriptor);	/* the bytes of a change, through a descriptor open since it began: a failure another one was told is still seen */
 int rf_edits_save(struct rf_edits *edits, const struct rf_edit *edit);	/* its record, whole or as it was before */
 /* The server has it in this version, and the file becomes a copy of the cache; version NULL: nobody wants it.  Frees the edit. */
 int rf_edits_end(struct rf_edits *edits, struct rf_edit *edit, const struct rf_version *version);
