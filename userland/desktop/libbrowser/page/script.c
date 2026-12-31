@@ -8691,6 +8691,39 @@ page_fire_load_resume(
 }
 
 /*
+ * Tells the page, about to be left for next (NULL: none it may know of), of
+ * the navigation: pageswap at its window, of session history type 0 push,
+ * 1 replace, 2 reload or 3 traverse, telling where it goes only when shared
+ * (the same origin, with no other one on the way).  A page without a window
+ * hears nothing.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int
+page_page_swap(
+	struct page *page,
+	struct page *next,
+	int type,
+	int shared)
+{
+	struct bind_window *window;
+	int error;
+
+	/* No window, no listener. */
+	if (page->window == NULL)
+		return 0;
+	window = NULL;
+	if (next != NULL)
+		window = next->window;
+
+	/* The event. */
+	error = bind_fire_page_swap(page->window, window, type, shared);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page was told. */
+	return 0;
+}
+
+/*
  * Fires the page's pageshow or pagehide for the pages the view keeps for
  * the history (persisted when it is shown again from them or put in
  * them) or for a page left for good (not persisted), then the microtasks
@@ -8760,6 +8793,10 @@ page_page_transition(
 	error = bind_checkpoint(page->window);
 	if (error != 0)
 		return error;
+
+	/* Back from the kept pages, the document's pagereveal is due again (after its pageshow). */
+	if (not_hide != 0 && persisted)
+		bind_window_reveal_arm(page->window);
 
 	/* Put in or shown again from the kept pages: the documents of its frames hear it too, each before its own frames'. */
 	if (persisted) {

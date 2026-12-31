@@ -1209,6 +1209,8 @@ struct page_opener {
 	int redirected;
 	int hop_policy;
 	int blank;
+	/* A redirect on the way went to another origin (pageswap tells the page left nothing of where it goes). */
+	int cross_redirected;
 };
 
 /*
@@ -2816,6 +2818,8 @@ struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
+/* Fires pageswap before the page is left for next (session history type 0 push, 1 replace, 2 reload, 3 traverse; shared: same origin). */
+int page_page_swap(struct page *page, struct page *next, int type, int shared);
 int page_set_visible(struct page *page, int visible);
 void page_start_hidden(struct page *page);
 int page_unload(struct page *page);

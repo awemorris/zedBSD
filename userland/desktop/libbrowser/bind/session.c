@@ -102,6 +102,9 @@ struct bind_session {
 	char *pending_origin;
 	int has_pending_state;
 	struct bind_tape pending_state;
+	/* The key and id the next new entry takes, made as a document leaves so that its pageswap tells them (NULL: not made). */
+	char *next_key;
+	char *next_id;
 	/* The navigation another window asked of the frame (its location set through a proxy) replaces the entry. */
 	int asked_replace;
 	/* The origin the frame's load last sent was judged from (NULL: the embedding document's), for the entry its document takes. */
@@ -138,6 +141,12 @@ static int session_history_copy(struct bind_window *window, int side, struct bin
 static int session_history_urls(struct vm_realm *realm, vm_value handed, struct bind_history_copy *copy);
 static void session_history_urls_release(struct bind_history_copy *copy);
 static int session_string_field(struct vm_realm *realm, vm_value item, int index, size_t max, struct wb_buffer *out);
+static void session_make_keys(struct bind_session *session);
+static void session_take_keys(struct bind_session *session, struct session_entry *entry);
+static int session_pending_record(struct bind_window *window, struct bind_session *session, int kind, const char *url, vm_value *record);
+static int session_swap_heard(struct bind_window *window);
+static int session_current_tape(struct bind_window *window, struct bind_tape *tape, int *has);
+static int session_swap_fire(struct bind_window *window, vm_value record, int type);
 
 static void
 session_entry_release(
@@ -207,6 +216,8 @@ session_release(
 		session_entry_release(&session->entries[index]);
 	free(session->entries);
 	session_drop_pending(session);
+	free(session->next_key);
+	free(session->next_id);
 	free(session->load_initiator);
 	free(session->shown_url);
 	wb_mutex_destroy(&session->lock);
@@ -1065,6 +1076,35 @@ session_append(
 	return 0;
 }
 
+/* Makes the key and id the next new entry takes, unless they are made already (one that cannot be made is left out). */
+static void
+session_make_keys(
+	struct bind_session *session)
+{
+	if (session->next_key == NULL)
+		session->next_key = session_uuid();
+	if (session->next_id == NULL)
+		session->next_id = session_uuid();
+}
+
+/* Gives a new entry the key and id made as the document before it left, when they were. */
+static void
+session_take_keys(
+	struct bind_session *session,
+	struct session_entry *entry)
+{
+	if (session->next_key != NULL) {
+		free(entry->key);
+		entry->key = session->next_key;
+		session->next_key = NULL;
+	}
+	if (session->next_id != NULL) {
+		free(entry->id);
+		entry->id = session->next_id;
+		session->next_id = NULL;
+	}
+}
+
 /*
  * The document that loads in the frame takes the history: the navigation the document before it left for makes
  * or picks its entry (none left: a history of its entry alone), which gets the document's origin and URL.  joint is
@@ -1120,6 +1160,8 @@ session_commit(
 			session_entry_release(&session->entries[index]);
 		session->count = session->current + 1U;
 		status = session_entry_make(session, session->target, ++session->next_doc, origin, url, &made);
+		if (status == 0)
+			session_take_keys(session, &made);
 		if (status == 0 && same && session->has_pending_state) {
 			made.state = session->pending_state;
 			made.has_state = 1;
@@ -1139,6 +1181,7 @@ session_commit(
 		status = session_entry_make(session, session->target, ++session->next_doc, origin, url, &made);
 		if (status != 0)
 			return status;
+		session_take_keys(session, &made);
 		entry = &session->entries[session->current];
 		if (session_same_origin(origin, entry->origin)) {
 			free(made.key);
@@ -1729,7 +1772,9 @@ session_leave(
 	session->count = total;
 	session->current = current;
 
-	/* The navigation, carried out when the next document takes the history. */
+	/* The navigation, carried out when the next document takes the history (a key or id not made now is made then). */
+	if (type == SESSION_PUSH || type == SESSION_REPLACE)
+		session_make_keys(session);
 	session->pending = type;
 	session->no_from = js_argument(args, count, 5) == VM_VALUE_TRUE;
 	session->pending_origin = pending_origin;
@@ -2132,6 +2177,269 @@ bind_window_history_adopt(
 	if (status == VM_THROWN)
 		window->realm->exception = VM_VALUE_UNDEFINED;
 	status = status == ENOMEM ? status : 0;
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Fires pageswap at a window about to be left for next's document: type 0
+ * push, 1 replace, 2 reload, 3 traverse.  shared says that the new document
+ * is of the same origin and was reached through it alone; only then the event
+ * tells where the navigation goes (next is NULL or shared 0 else).  Nothing
+ * runs when no listener would hear it.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int
+bind_fire_page_swap(
+	struct bind_window *window,
+	struct bind_window *next,
+	int type,
+	int shared)
+{
+	struct bind_tape tape;
+	vm_value record;
+	size_t mark;
+	int heard;
+	int has;
+	int status;
+
+	/* Nothing hears it. */
+	heard = session_swap_heard(window);
+	if (!heard)
+		return 0;
+
+	/* The new document's current entry, written out of its heap when it may be told. */
+	has = 0;
+	status = 0;
+	if (shared && next != NULL)
+		status = session_current_tape(next, &tape, &has);
+	if (status != 0)
+		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &record);
+	record = VM_VALUE_NULL;
+
+	/* The entry read back into this window's heap, then the event. */
+	if (has) {
+		status = session_value_of(window->realm, window, 1, &tape, &record);
+		bind_tape_release(&tape);
+	}
+	if (status == 0)
+		status = session_swap_fire(window, record, type);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Writes a window's current entry (its joint hook as (14)) into tape, which is
+ * to be released when *has is nonzero: a window that is gone or has no hook,
+ * and an entry it cannot give, write none.  Returns 0, or ENOMEM.
+ */
+static int
+session_current_tape(
+	struct bind_window *window,
+	struct bind_tape *tape,
+	int *has)
+{
+	vm_value operation;
+	vm_value record;
+	size_t mark;
+	int status;
+
+	*has = 0;
+	if (window->detached || window->joint_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &record);
+
+	/* An exception of the prelude's is its own, and then nothing is written. */
+	operation = vm_value_int32(14);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, &operation, 1, &record);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		record = VM_VALUE_NULL;
+		status = 0;
+	}
+	if (status == 0)
+		status = session_tape_of(window->realm, window, record, tape, has);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Fires pageswap at a frame's window about to be left for the response at url:
+ * the entry the frame's history makes or goes to for the navigation the
+ * document left with, when shared (as bind_fire_page_swap says); a navigation
+ * another document asked for is handed over only at its pagehide, and is the
+ * push or the replacement it asked for.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int
+bind_fire_frame_page_swap(
+	struct bind_window *window,
+	const char *url,
+	int shared)
+{
+	struct bind_session *session;
+	vm_value record;
+	size_t mark;
+	int heard;
+	int kind;
+	int type;
+	int status;
+
+	/* Nothing hears it. */
+	heard = session_swap_heard(window);
+	if (!heard)
+		return 0;
+
+	/* The history the frame's documents share. */
+	session = session_of(window);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &record);
+	record = VM_VALUE_NULL;
+
+	/* The entry of the navigation, read under the history's lock, which no script of the page runs in. */
+	type = 0;
+	status = 0;
+	if (session != NULL) {
+		wb_mutex_lock(&session->lock);
+		kind = session->pending;
+		if (kind == SESSION_NONE)
+			kind = session->asked_replace ? SESSION_REPLACE : SESSION_PUSH;
+		type = kind - SESSION_PUSH;
+		if (shared && session->count != 0)
+			status = session_pending_record(window, session, kind, url, &record);
+		wb_mutex_unlock(&session->lock);
+	}
+
+	/* The event. */
+	if (status == 0)
+		status = session_swap_fire(window, record, type);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * The record, as session_entry_value gives one, of the entry a navigation of
+ * a kind (SESSION_*) makes or goes to, for url of the window's origin; left as it is
+ * when the history cannot tell it.  The session's lock is held.
+ */
+static int
+session_pending_record(
+	struct bind_window *window,
+	struct bind_session *session,
+	int kind,
+	const char *url,
+	vm_value *record)
+{
+	struct session_entry made;
+	const struct session_entry *current;
+	const struct session_entry *kept;
+	const struct bind_origin *origin;
+	const char *key;
+	const char *id;
+	size_t at;
+	int found;
+	int status;
+
+	/* The entry the navigation keeps (the current one, or the one gone to). */
+	current = &session->entries[session->current];
+	kept = current;
+	if (kind == SESSION_TRAVERSE) {
+		found = session_find(session, session->target, &at);
+		if (!found)
+			return 0;
+		kept = &session->entries[at];
+	}
+
+	/* A push's key and id are new, a replacement keeps the key (given empty: its document puts its own), the others keep both. */
+	key = kept->key;
+	id = kept->id;
+	if (kind == SESSION_PUSH || kind == SESSION_REPLACE) {
+		session_make_keys(session);
+		id = session->next_id;
+		key = "";
+		if (kind == SESSION_PUSH)
+			key = session->next_key;
+	}
+	if (key == NULL || id == NULL)
+		return 0;
+
+	/* A copy of its own, with the state the navigation gives (else the entry's, when it is kept). */
+	memset(&made, 0, sizeof(made));
+	origin = bind_window_origin(window);
+	made.url = session_strdup(url, strlen(url));
+	made.origin = session_strdup(origin->text, strlen(origin->text));
+	made.key = session_strdup(key, strlen(key));
+	made.id = session_strdup(id, strlen(id));
+	status = ENOMEM;
+	if (made.url != NULL && made.origin != NULL && made.key != NULL && made.id != NULL) {
+		if (session->has_pending_state) {
+			made.has_state = 1;
+			made.state = session->pending_state;
+		} else if (kind == SESSION_RELOAD || kind == SESSION_TRAVERSE) {
+			made.has_state = kept->has_state;
+			made.state = kept->state;
+		}
+		status = session_entry_value(window->realm, window, &made, record);
+	}
+	free(made.url);
+	free(made.origin);
+	free(made.key);
+	free(made.id);
+	return status;
+}
+
+/* Whether a pageswap would be heard: a window that runs script and has a listener. */
+static int
+session_swap_heard(
+	struct bind_window *window)
+{
+	int terminated;
+	int listens;
+
+	if (window->detached || window->page_hook == NULL)
+		return 0;
+	terminated = bind_window_was_terminated(window);
+	if (terminated)
+		return 0;
+	listens = bind_window_listens(window, "pageswap");
+	return listens;
+}
+
+/* Calls the page's hook as (0, record, type), then runs the microtasks it queued; an exception of its is reported like a listener's. */
+static int
+session_swap_fire(
+	struct bind_window *window,
+	vm_value record,
+	int type)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = vm_value_int32(0);
+	arguments[1] = record;
+	arguments[2] = vm_value_int32(type);
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
+	vm_pin_local(window->realm->heap, &returned);
+
+	status = vm_call(window->realm, vm_value_cell(window->page_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+	status = bind_callback_status(window, status, "pageswap");
+	if (status == 0 && !window->detached)
+		status = bind_checkpoint(window);
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
