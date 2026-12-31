@@ -13,6 +13,10 @@
  * deletion and chooses a free space: nothing is written before S8, whose
  * one install request writes it all.  The helper's lines arrive here
  * (inst_flow_line) with the request they answer.
+ *
+ * When the computer has a security chip and the disk stays in it, S7b
+ * chooses a Secure PIN: the running system's passkey makes its line, and
+ * S7c may then go without a password, S7d showing a recovery code.
  */
 
 #include "installer.h"
@@ -40,7 +44,7 @@
 /* The words of the screens, for the log and the tests. */
 static const char *const flow_screen_words[INST_SCREENS] = {
 	"s1-welcome", "s1a-release", "s2-disk", "s3-handling", "s4-free", "s7-items", "s7a-user", "s7b-pin", "s7c-password",
-	"s8-confirm", "s9-progress", "s10-failed", "s11-done"
+	"s7d-code", "s8-confirm", "s9-progress", "s10-failed", "s11-done"
 };
 
 static void flow_probe(struct inst_app *app);
@@ -73,6 +77,11 @@ static void flow_forget_gone(struct inst_app *app, const struct inst_disk *disk)
 static void flow_forget_passwords(struct inst_app *app);
 static void flow_forget_pin(struct inst_app *app);
 static void flow_pin_start(struct inst_app *app, enum inst_pin_note note);
+static void flow_secure_decide(struct inst_app *app);
+static void flow_secure_make(struct inst_app *app);
+static void flow_secure_line(struct inst_app *app, const char *line);
+static void flow_secure_failed(struct inst_app *app, const char *word);
+static void flow_code_show(struct inst_app *app);
 static int flow_password_refusal(const struct inst_app *app, const char **reason);
 static int flow_name_valid(const char *name);
 static int flow_text_valid(const char *text, size_t most, int colon);
@@ -136,6 +145,9 @@ inst_flow_line(
 	case INST_JOB_DOWNLOAD:
 		flow_download_line(app, line);
 		break;
+	case INST_JOB_SECURE_PIN:
+		flow_secure_line(app, line);
+		break;
 	default:
 		break;
 	}
@@ -181,6 +193,13 @@ inst_flow_ended(
 
 		/* The list is over. */
 		inst_log("RELEASES state=%d count=%u", app->releases_state, app->release_count);
+		return;
+	}
+
+	/* passkey ended without an answer while S7b still waits for one. */
+	if (job == INST_JOB_SECURE_PIN) {
+		if (app->screen == INST_S7B && app->pin_note == INST_PIN_MAKING)
+			flow_secure_failed(app, "internal");
 		return;
 	}
 
@@ -285,6 +304,9 @@ inst_next_refusal(
 		if (refused)
 			return reason;
 		return NULL;
+	case INST_S7D:
+		/* The code is there to be written down; "I Wrote It Down" goes on. */
+		return NULL;
 	case INST_S8:
 		if (app->whole == 1 && !app->erase_agreed)
 			return kl_tr("Agree that everything on the disk is erased.");
@@ -364,10 +386,19 @@ inst_next(
 		inst_show(app, INST_S7A);
 		break;
 	case INST_S7A:
+		flow_secure_decide(app);
 		flow_pin_start(app, INST_PIN_QUIET);
 		inst_show(app, INST_S7B);
 		break;
 	case INST_S7C:
+		/* Without a password the recovery code comes first. */
+		if (app->no_password) {
+			flow_code_show(app);
+			break;
+		}
+		inst_show(app, INST_S8);
+		break;
+	case INST_S7D:
 		inst_show(app, INST_S8);
 		break;
 	case INST_S8:
@@ -412,6 +443,10 @@ inst_back(
 		inst_show(app, INST_S7);
 		break;
 	case INST_S7B:
+		/* Not while the security chip works on the line. */
+		if (app->pin_note == INST_PIN_MAKING)
+			break;
+
 		/* From the second typing to the first; from the first to the user. */
 		if (app->pin_second) {
 			flow_pin_start(app, INST_PIN_QUIET);
@@ -424,8 +459,14 @@ inst_back(
 		flow_pin_start(app, INST_PIN_QUIET);
 		inst_show(app, INST_S7B);
 		break;
-	case INST_S8:
+	case INST_S7D:
 		inst_show(app, INST_S7C);
+		break;
+	case INST_S8:
+		if (app->no_password)
+			inst_show(app, INST_S7D);
+		else
+			inst_show(app, INST_S7C);
 		break;
 	default:
 		break;
@@ -853,6 +894,7 @@ inst_start_over(
 	/* The choices of the screens and of the last attempt. */
 	app->disk = 0;
 	app->whole = -1;
+	app->secure = 0;
 	flow_forget_choices(app);
 	app->write_count = 0;
 	app->state_count = 0;
@@ -997,7 +1039,8 @@ inst_user_refusal(
 /*
  * Takes a typing of the PIN on S7b.  The first must be four to six digits
  * and is then typed again; the second must match it, and the password's page
- * follows.  A typing that is refused starts again from the first.
+ * follows -- for a Secure PIN once passkey has made its line.  A typing that
+ * is refused starts again from the first.
  */
 void
 inst_pin_submit(
@@ -1005,6 +1048,10 @@ inst_pin_submit(
 {
 	int valid;
 	int same;
+
+	/* Nothing is taken while the security chip works. */
+	if (app->pin_note == INST_PIN_MAKING)
+		return;
 
 	/* The first typing: its shape, then the second one asked for. */
 	app->dirty = 1;
@@ -1026,8 +1073,32 @@ inst_pin_submit(
 		flow_pin_start(app, INST_PIN_DIFFER);
 		return;
 	}
+
+	/* A Secure PIN is first made into its line. */
+	if (app->secure) {
+		flow_secure_make(app);
+		return;
+	}
 	app->pin_note = INST_PIN_QUIET;
 	inst_show(app, INST_S7C);
+}
+
+/* Takes "Use a PIN Instead" on a Secure PIN's page: a PIN without the chip, typed from the first. */
+void
+inst_pin_plain(
+	struct inst_app *app)
+{
+	/* Only a Secure PIN's page that does not wait for the chip has it. */
+	if (app->screen != INST_S7B || app->pin_note == INST_PIN_MAKING)
+		return;
+
+	/* No Secure PIN, so a password too; the typings start again. */
+	app->secure = 0;
+	app->no_password = 0;
+	app->pin_word[0] = '\0';
+	flow_pin_start(app, INST_PIN_QUIET);
+	app->dirty = 1;
+	inst_log("PIN plain");
 }
 
 /* Reports whether the password typed twice on S7c is refused (1, with the reason) or may be installed (0). */
@@ -1038,6 +1109,12 @@ flow_password_refusal(
 {
 	int same;
 	int valid;
+
+	/* A Secure PIN without a password asks for none. */
+	if (app->no_password) {
+		*reason = NULL;
+		return 0;
+	}
 
 	/* The user's password, set and typed twice alike. */
 	valid = flow_text_valid(app->password.text, FLOW_PASSWORD_MAX, 1);
@@ -1699,9 +1776,17 @@ flow_install(
 		error = flow_field(request, INST_REQUEST_MAX, &used, "user", app->user.text);
 	if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "fullname", app->fullname.text);
-	if (error == 0)
+
+	/* An account without a password has the recovery code in its place. */
+	if (error == 0 && app->no_password)
+		error = flow_field(request, INST_REQUEST_MAX, &used, "recovery", app->recovery);
+	else if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "password", app->password.text);
-	if (error == 0)
+
+	/* A Secure PIN goes as its line; its digits are not sent. */
+	if (error == 0 && app->secure)
+		error = flow_field(request, INST_REQUEST_MAX, &used, "secure-pin", app->secure_pin);
+	else if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "pin", app->pin.text);
 	if (error == 0) {
 		if (app->autologin)
@@ -1720,7 +1805,7 @@ flow_install(
 	if (error == 0)
 		error = flow_append(request, INST_REQUEST_MAX, &used, "\n");
 
-	/* The progress, and the request (the password and the PIN forgotten once sent). */
+	/* The progress, and the request (the account's secrets forgotten once sent). */
 	(void)snprintf(app->installed_user, sizeof(app->installed_user), "%s", app->user.text);
 	app->step = 0;
 	app->steps = 11;
@@ -1739,8 +1824,8 @@ flow_install(
 		error = inst_helper_request(app, disk->registration, INST_JOB_INSTALL, request);
 	}
 
-	/* The request held the password and the PIN: wipes it, and the fields. */
-	memset(request, 0, INST_REQUEST_MAX);
+	/* The request held the account's secrets: wipes it, and the fields. */
+	passkey_wipe(request, INST_REQUEST_MAX);
 	free(request);
 	flow_forget_passwords(app);
 	if (error != 0) {
@@ -2034,7 +2119,7 @@ flow_forget_gone(
 	}
 }
 
-/* Forgets the password and the PIN typed (after the installation was sent). */
+/* Forgets the password, the PIN, the Secure PIN's line and the recovery code (after the installation was sent). */
 static void
 flow_forget_passwords(
 	struct inst_app *app)
@@ -2048,13 +2133,19 @@ flow_forget_passwords(
 }
 
 /*
- * Wipes the two typings of the PIN.  Their fields show dots and are plain,
- * so that neither an input method nor the keyboard on the screen comes up.
+ * Wipes the two typings of the PIN, and with them what was made of the PIN
+ * before (a Secure PIN's line, the recovery code).  The fields show dots and
+ * are plain, so that neither an input method nor the keyboard on the screen
+ * comes up.
  */
 static void
 flow_forget_pin(
 	struct inst_app *app)
 {
+	/* The line and the code go with the PIN. */
+	passkey_wipe(app->secure_pin, sizeof(app->secure_pin));
+	passkey_wipe(app->recovery, sizeof(app->recovery));
+
 	/* Each field's text, wiped. */
 	memset(&app->pin, 0, sizeof(app->pin));
 	memset(&app->pin_again, 0, sizeof(app->pin_again));
@@ -2077,6 +2168,148 @@ flow_pin_start(
 	app->pin_second = 0;
 	app->pin_note = note;
 	app->pin_focus = 1;
+}
+
+/*
+ * Decides on S7a's Next whether the PIN is a Secure PIN: when the running
+ * system has a security chip and the disk chosen stays in this computer.
+ */
+static void
+flow_secure_decide(
+	struct inst_app *app)
+{
+	const struct inst_disk *disk;
+	int status;
+	int secure;
+	int same;
+
+	/* The chip's node, and a disk that is not a removable one. */
+	secure = 0;
+	disk = flow_disk(app);
+	status = access(INST_SECURITY_NODE, F_OK);
+	if (status == 0 && disk != NULL) {
+		same = strcmp(disk->kind, "removable");
+		if (same != 0)
+			secure = 1;
+	}
+
+	/* A Secure PIN starts without a password; a choice made while it stays one is kept. */
+	if (secure && !app->secure)
+		app->no_password = 1;
+	if (!secure)
+		app->no_password = 0;
+
+	/* A refusal of an earlier try is not told again. */
+	app->secure = secure;
+	app->pin_word[0] = '\0';
+	inst_log("PIN secure=%d", secure);
+}
+
+/*
+ * Asks the running system's passkey for the line of a Secure PIN of the
+ * user, and wipes the digits: from then on the line stands for them.
+ */
+static void
+flow_secure_make(
+	struct inst_app *app)
+{
+	char request[128];
+	int written;
+	int error;
+
+	/* "make-line", the account's name and uid, and the PIN, a line each. */
+	written = snprintf(request, sizeof(request), "make-line\n%s\n%ld\n%s\n", app->user.text, FLOW_DEFAULT_UID, app->pin.text);
+	error = EINVAL;
+	if (written > 0 && (size_t)written < sizeof(request))
+		error = inst_helper_passkey(app, request);
+	passkey_wipe(request, sizeof(request));
+	flow_forget_pin(app);
+
+	/* passkey that could not be asked. */
+	if (error == EBUSY) {
+		flow_secure_failed(app, "busy");
+		return;
+	} else if (error != 0) {
+		flow_secure_failed(app, "internal");
+		return;
+	}
+
+	/* The page waits for the answer. */
+	app->pin_note = INST_PIN_MAKING;
+}
+
+/* Takes passkey's line: "ok line=LINE", or "fail WORD". */
+static void
+flow_secure_line(
+	struct inst_app *app,
+	const char *line)
+{
+	enum inst_dialog dialog;
+	size_t length;
+	int same;
+
+	/* An answer that comes after the page was left is thrown away. */
+	if (app->screen != INST_S7B || app->pin_note != INST_PIN_MAKING)
+		return;
+
+	/* The line, kept for the installation; a dialog open over the page stays. */
+	same = strncmp(line, "ok line=", 8U);
+	if (same == 0) {
+		line += 8;
+		length = strlen(line);
+		if (length == 0U || length >= sizeof(app->secure_pin)) {
+			flow_secure_failed(app, "internal");
+			return;
+		}
+		memcpy(app->secure_pin, line, length + 1U);
+		app->pin_note = INST_PIN_QUIET;
+		dialog = app->dialog;
+		inst_show(app, INST_S7C);
+		app->dialog = dialog;
+		return;
+	}
+
+	/* A refusal, with its word. */
+	same = strncmp(line, "fail ", 5U);
+	if (same == 0)
+		flow_secure_failed(app, line + 5);
+}
+
+/* Turns S7b into a PIN's page that says why there is no Secure PIN. */
+static void
+flow_secure_failed(
+	struct inst_app *app,
+	const char *word)
+{
+	/* The word, and no Secure PIN: the account takes a password too. */
+	(void)snprintf(app->pin_word, sizeof(app->pin_word), "%s", word);
+	app->secure = 0;
+	app->no_password = 0;
+
+	/* The digits are typed again. */
+	flow_pin_start(app, INST_PIN_CHIP);
+	app->dirty = 1;
+	inst_log("PIN secure failed word=%s", app->pin_word);
+}
+
+/* Shows S7d with the recovery code, making one when none was made for this PIN. */
+static void
+flow_code_show(
+	struct inst_app *app)
+{
+	int error;
+
+	/* The code already made is shown again. */
+	if (app->recovery[0] == '\0') {
+		error = passkey_recovery_make(app->recovery);
+		if (error != 0) {
+			inst_log("RECOVERY make errno=%d", error);
+			return;
+		}
+	}
+
+	/* The page of the code. */
+	inst_show(app, INST_S7D);
 }
 
 /* Reports whether a login name follows account-admin's rule (not root). */

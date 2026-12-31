@@ -139,6 +139,7 @@ static void test_password(void);
 static void test_bad_pin(const char *pin);
 static void test_type_pin(const char *pin);
 static void test_press(const char *name);
+static void test_scroll_to(const char *name);
 static void test_key(uint32_t code);
 
 /*
@@ -958,6 +959,7 @@ test_secure_plain(void)
 	test_frame();
 	test_type_pin(TEST_PIN);
 	test_frame();
+	test_scroll_to("pin-plain");
 	test_press("pin-plain");
 	test_expect(test_app.screen == INST_S7B && test_app.secure == 0 && test_app.no_password == 0, "plain: a PIN's page");
 	test_expect(test_app.pin_second == 0 && test_app.pin.length == 0U, "plain: what was typed is gone");
@@ -1168,6 +1170,26 @@ test_press(
 	(void)kl_ui_pointer_button(test_app.ui, 1, test_now);
 	test_frame();
 	(void)kl_ui_pointer_button(test_app.ui, 0, test_now);
+	test_frame();
+}
+
+/* Scrolls the pane until a control of it is seen, as a person would before pressing it. */
+static void
+test_scroll_to(
+	const char *name)
+{
+	const struct inst_logged *control;
+	int below;
+
+	control = test_control(name);
+	if (control == NULL) {
+		test_expect(0, name);
+		return;
+	}
+	below = control->rect.y + control->rect.height - (test_app.content.y + test_app.content.height);
+	if (below <= 0)
+		return;
+	kl_scroll_move_to(&test_app.scroll, 0.0, test_app.scroll.y + (double)below, 0, test_now);
 	test_frame();
 }
 
