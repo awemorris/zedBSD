@@ -53,19 +53,23 @@ services:
   (default false). An `optional` service may have no definition in
   `/etc/service.d`; init then does not report it, so a package that is left
   out of an image is tolerated.
-- The accepted settings are `ntpdate.settings.servers` and
-  `networking.settings.wait`. `wait: true` (also `yes` or `1`) makes
-  `net startup` wait up to 30 seconds for an interface that has an address the
-  machine can be reached at.
+- A setting is text that a program of the service reads: `ntpdate` reads
+  `servers`, and `networking` reads `wait`, which makes `net startup` wait up
+  to 30 seconds for an interface that has an address the machine can be reached
+  at. A setting that switches something is on with `on`, `yes`, `true` or `1`
+  and off with `off`, `no`, `false` or `0`.
+- A setting with a name no program reads is kept and does nothing. It does not
+  make the file invalid, so going back to an older release does not take the
+  logins and the network away, and a writer writes it back.
 - Service and setting names are at most 63 characters of letters, digits,
   `_` and `-`.
-- Indentation is exactly two spaces. Tabs, duplicate or unknown keys,
-  sequences, flow collections, anchors, tags, document markers, multiline
-  scalars, inline comments and escapes are rejected. Blank lines and
+- Indentation is exactly two spaces. Tabs, duplicate keys, unknown keys other
+  than settings, sequences, flow collections, anchors, tags, document markers,
+  multiline scalars, inline comments and escapes are rejected. Blank lines and
   full-line comments are allowed. Plain strings use only letters, digits and
   `. _ - / :`; others need one matching pair of single or double quotes, and
   a quoted string cannot contain its own delimiter.
-- The model holds at most 32 services and 4 settings per service, counted on
+- The model holds at most 32 services and 8 settings per service, counted on
   the merged result of the two files.
 
 **Defaults.** The release carries `/etc/defaults/rc.conf` in the same format.

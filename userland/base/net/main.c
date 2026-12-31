@@ -2433,8 +2433,8 @@ wait_requested(
 	void)
 {
 	struct rcconf_model *snapshot;
-	char value[32];
 	int wanted;
+	int error;
 
 	snapshot = malloc(sizeof(*snapshot));
 
@@ -2444,12 +2444,9 @@ wait_requested(
 	wanted = 0;
 
 	/* Handles a configuration that cannot be read, which asks for nothing. */
-	if (rcconf_load_system(snapshot) == 0 &&
-	    rcconf_setting_get(snapshot, "networking", "wait", value,
-			       sizeof(value)) == 0)
-		wanted = strcmp(value, "true") == 0 ||
-			 strcmp(value, "yes") == 0 ||
-			 strcmp(value, "1") == 0;
+	error = rcconf_load_system(snapshot);
+	if (error == 0)
+		wanted = rcconf_setting_on(snapshot, "networking", "wait", 0);
 	free(snapshot);
 
 	/* Returns the computed result. */
