@@ -501,6 +501,8 @@ struct bind_window {
 	struct bind_style_context *style_context;
 	/* This child-only window's transitions and animations (NULL until its first cascade, or without a host that runs them). */
 	struct bind_motions *motions_state;
+	/* How many animations run along scroll timelines: a scroll asks for an update only for them when not 0. */
+	unsigned timelines;
 	/* The caches it took the place of while a caller held styles of theirs (style_holds of them), destroyed when the last lets go. */
 	struct bind_style_context *style_retired;
 	unsigned style_holds;

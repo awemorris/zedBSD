@@ -8550,6 +8550,7 @@ page_child_motions_make(
 
 	/* Connects the frame's motions table to the page clock. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
+	css_motions_watch_timelines(state->motions, page_child_timelines_changed, state);
 	window->motions_state = state;
 
 	/* Succeeded: the window keeps it. */
@@ -14771,6 +14772,7 @@ page_gather_styles(
 	if (page->motions == NULL) {
 		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+			css_motions_watch_timelines(page->motions, page_timelines_changed, page);
 
 			/* A view transition's tree is laid out at every frame by page_view_transition_tick. */
 			css_motions_transition_framed(page->motions);
