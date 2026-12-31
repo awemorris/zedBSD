@@ -16214,6 +16214,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_compression_install(realm, vm_object_of(natives));
 	if (status == 0)
+		status = bind_typed_om_install(realm, vm_object_of(natives));
+	if (status == 0)
 		status = bind_abort_install(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);

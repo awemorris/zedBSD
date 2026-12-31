@@ -11312,7 +11312,7 @@ static const char prelude_source_40[] =
 	"      }\n"
 	"      get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }\n"
 	"      set style(v) { this.style.cssText = String(v); }\n"
-	"      get styleMap() { return undefined; }\n"
+	"      get styleMap() { return native.ruleStyleMap(this, scratchOf); }\n"
 	"    }\n"
 	"    tag(CSSStyleRule, 'CSSStyleRule');\n"
 	"    class CSSNestedDeclarations extends CSSRule {\n"
