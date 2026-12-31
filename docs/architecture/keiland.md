@@ -1852,8 +1852,10 @@ them or of their passes in a frame, too large, or no memory for them) is drawn
 by the CPU alone in the same way, inside the pictures around it. When the CPU's
 picture has no memory either, or the group blends, its items are drawn without
 the filter or the blend, and the pictures around them are not kept: the next
-frame draws them again.  A group with no filter that has no picture is drawn as
-its items are, not turned and not blended; inside a picture, when room in the
+frame draws them again.  A turned group is drawn by the CPU too, so that it is
+turned however many a page has; it is drawn again in every frame.  A group that
+only fades, and one that blends inside a picture without being turned or
+filtered, is drawn as its items are instead; inside a picture, when room in the
 frame was lacking, the pictures around it are not kept either.
 
 An element's `opacity` below 1 fades the element and all it holds as one picture,
