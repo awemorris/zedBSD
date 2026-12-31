@@ -336,7 +336,7 @@ fm_drop_event(
 		app->drop_active = 0;
 		if (app->drag_target == FM_DRAG_FOLDER) {
 			snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", app->drag_folder);
-			app->drop_operation = FM_TASK_MOVE;
+			app->drop_operation = FM_TASK_DROP;
 			if (app->drop_action == FM_DND_COPY)
 				app->drop_operation = FM_TASK_COPY;
 			app->request = FM_REQUEST_DROP;
@@ -408,8 +408,9 @@ fm_drop_accepts(
 
 /*
  * Carries out a drop made: the dropped paths move (or are copied) into its
- * folder, or into the Trash; a move across devices is a copy.  No file
- * system is asked here: where the mounts do not tell, the task compares.
+ * folder, or into the Trash.  A drop with no operation chosen (FM_TASK_DROP)
+ * copies across devices; a chosen move moves.  No file system is asked here:
+ * where the mounts do not tell, the task compares.
  */
 void
 fm_drop_perform(
@@ -431,9 +432,8 @@ fm_drop_perform(
 		return;
 	}
 
-	/* A move to another device copies (as a drag within the window does). */
-	if (operation == FM_TASK_MOVE) {
-		operation = FM_TASK_DROP;
+	/* A drop nobody chose copies to another device (as a drag within the window does). */
+	if (operation == FM_TASK_DROP) {
 		same = fm_mounts_same(paths[0], app->drop_folder);
 		if (same == 0)
 			operation = FM_TASK_COPY;
