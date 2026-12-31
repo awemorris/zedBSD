@@ -880,6 +880,78 @@ wb_idb_store_short_by(
 }
 
 /*
+ * Gives what a storage key uses and may use, reading no site.
+ */
+enum wb_idb_result
+wb_idb_store_estimate(
+	struct wb_idb_store *store,
+	const unsigned char *key,
+	size_t length,
+	uint64_t *usage,
+	uint64_t *quota)
+{
+	const struct wb_idb_ledger_site *row;
+	struct wb_idb_site *site;
+	enum wb_idb_result result;
+	uint64_t used;
+	size_t i;
+	int form;
+	int same;
+
+	/* Refuses missing arguments and, on disk, a key that is not of a stored form. */
+	if (usage == NULL || quota == NULL)
+		return WB_IDB_FAILED;
+	*usage = 0;
+	*quota = 0;
+	if (store == NULL || key == NULL || length == 0)
+		return WB_IDB_FAILED;
+	if (store->io != NULL) {
+		form = site_key_form(key, length);
+		if (form == 0)
+			return WB_IDB_FAILED;
+	}
+
+	/* The limits are decided as for the first site: from the catalogues alone. */
+	if (store->io != NULL && store->limits_ready == 0) {
+		result = site_limits(store);
+		if (result != WB_IDB_OK)
+			return result;
+	}
+
+	/* A site in memory counts itself, writes not committed included. */
+	site = site_find(store, key, length);
+	if (site != NULL) {
+		*usage = wb_idb_room_add(site->room.settled, site->room.open);
+		*quota = site->room.limit;
+		return WB_IDB_OK;
+	}
+
+	/* A store in memory has nothing of a site it has not made. */
+	if (store->io == NULL) {
+		*quota = WB_IDB_ROOM_MEMORY_SITE_MAX;
+		return WB_IDB_OK;
+	}
+
+	/* A site not read: what the ledger's rows of its key keep. */
+	used = 0;
+	for (i = 0; i < store->ledger.sites.count; i++) {
+		row = wb_vector_at(&store->ledger.sites, i);
+		if (row->key.length != length)
+			continue;
+		same = memcmp(row->key.data, key, length);
+		if (same == 0)
+			used = wb_idb_room_add(used, row->used);
+	}
+	*usage = used;
+	*quota = store->site_limit;
+	if (used > *quota)
+		*quota = used;
+
+	/* Succeeded: both are told. */
+	return WB_IDB_OK;
+}
+
+/*
  * Counts again the sites in memory and the rows of the ledger that set
  * something aside, from what is on the disk now.  A row whose C may not be
  * trusted keeps its count.

@@ -172,6 +172,16 @@ uint64_t wb_idb_store_make_room(struct wb_idb_store *store, const struct wb_idb_
  */
 uint64_t wb_idb_store_short_by(const struct wb_idb_store *store);
 
+/*
+ * Gives what a storage key uses (usage) and may use (quota), as
+ * navigator.storage.estimate() tells a page.  It makes and reads no site: a
+ * site not in memory is told by the ledger's count.  The first call on a store
+ * on disk decides the limits, as opening a first site does.  Returns
+ * WB_IDB_OK, WB_IDB_NO_MEMORY, WB_IDB_STOPPED (the disk cannot be read yet)
+ * or WB_IDB_FAILED (the key is not of a stored form).
+ */
+enum wb_idb_result wb_idb_store_estimate(struct wb_idb_store *store, const unsigned char *key, size_t length, uint64_t *usage, uint64_t *quota);
+
 /* Gives the number of databases a site lists. */
 size_t wb_idb_site_count(const struct wb_idb_site *site);
 

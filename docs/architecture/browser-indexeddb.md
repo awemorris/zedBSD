@@ -85,6 +85,47 @@ nothing and stop.
 - A damaged L ends the log there; the commits after it are dropped.
 - A damaged V makes only that value unreadable.
 
+## Limits and eviction
+
+The first site of a store on disk (or the first estimate) decides the limits
+for the life of the store: all sites together take at most a fifth of the free
+space plus what they keep, at most 4 GiB, and never less than what they keep
+(then the whole limit is "held down" and no site is removed). One storage key
+takes at most a quarter of that, at most 1 GiB, or what it keeps already.
+What a site not read keeps is told by its catalogue (the ledger). A write past
+a limit is refused; a store in memory only has 64 MiB per site.
+
+A database set aside stays 30 days (by the day its catalogue says), then its
+records are removed after a later write; this happens when the limits are
+decided and when a site is read.
+
+`wb_idb_store_make_room` frees room, in this order, and stops when enough is
+free:
+
+1. On a full disk (asked with `UINT64_MAX`) first all that no count holds: set
+   aside databases of unknown bytes, and the records of a `K` no catalogue
+   lists with a manifest that reads damaged and none that cannot be read.
+2. Set aside databases of known bytes, the oldest first.
+3. Sites, the one used longest ago first, when the caller asks for it and the
+   limit is not held down. Sites with no database open leave memory first; the
+   caller's site is never taken. A site goes only when every catalogue of its
+   hash reads right and one of them is of its key.
+
+Only these four paths remove what a site kept: one set aside database, a whole
+site, an ownerless `K`, the 30 days. Their order keeps every cut safe:
+
+- A database set aside: its manifest first, then the rest. Its pair stays in
+  the catalogue until a read of the site finds no record of it.
+- A site: its catalogue is first written with no database and nothing set
+  aside (the switch; when that write fails it is read back, and nothing is
+  removed unless the new record is surely there). Then the manifests, then
+  the rest. The empty catalogue stays, so that a rebuild cannot bring back half
+  of the site. A cut leaves the whole site or an empty one.
+
+A removed site is told with a note (`WB_IDB_NOTE_EVICTED`). A pointer to a
+site stays good while the site holds a database, and otherwise until the next
+call into the store.
+
 ## Files
 
 | File | Does |
@@ -96,7 +137,8 @@ nothing and stop.
 | `storage/indexed-table.c`, `indexed-back.c`, `indexed-tree.c` | memory tables, index keys of a record, trees read over leaves |
 | `storage/indexed-transaction.c`, `indexed-commit.c` | transactions and commits |
 | `storage/indexed-database.c`, `indexed-checkpoint.c`, `indexed-upgrade.c` | opening, checkpoints, changes of version |
-| `storage/indexed-site.c`, `indexed-repair.c` | storage keys and their catalogues, sweep and rebuild |
+| `storage/indexed-site.c`, `indexed-repair.c` | storage keys and their catalogues, sweep and rebuild, making room |
+| `storage/indexed-room.c`, `indexed-ledger.c` | the limits and the counts against them; what the sites not read keep, and the 30 days |
 | `storage/indexed-message.c`, `indexed-engine.c` | requests and answers, and the engine's thread that takes them |
 | `storage/indexed-door.c` | the order of the opens and deletes of each database; opening at its version, closing, deleting and listing databases (no transaction and no change of version yet) |
 
