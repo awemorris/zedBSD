@@ -126,6 +126,14 @@ int media_webm_stream_append(struct media_webm_stream *parser, const unsigned ch
 int media_webm_stream_in_segment(const struct media_webm_stream *parser);
 
 /*
+ * The number of clusters entered since the parser was made (0 before the
+ * first, and for NULL), which a reset does not take back: two frames
+ * called back with the same number are of one cluster.  It may be asked
+ * from within a callback.
+ */
+uint64_t media_webm_stream_cluster(const struct media_webm_stream *parser);
+
+/*
  * Drops the bytes kept, an initialization segment being read and the
  * cluster, and leaves the error state (Media Source Extensions' reset
  * parser state): the next append starts at an element's start.  The latest

@@ -69,6 +69,7 @@ static void check_between_frames(void);
 static void check_speed(void);
 static void check_exact(void);
 static void check_loop(void);
+static void check_ends(void);
 static void check_empty(void);
 static void check_given_buffer(void);
 static void check_muted(void);
@@ -113,6 +114,7 @@ main(
 	check_speed();
 	check_exact();
 	check_loop();
+	check_ends();
 	check_empty();
 	check_given_buffer();
 	check_muted();
@@ -701,13 +703,33 @@ check_loop(
 	check(ok, "7: a backward loop entered from after it");
 	webaudio_graph_destroy(graph);
 
-	/* Forwards from after the loop: it plays out and ends. */
+	/* Forwards from after the loop: it begins at the loop's end, which is its start. */
 	graph = graph_new();
 	source = player_new(graph, short_buffer);
 	webaudio_source_set_loop(source, 1, seconds(10), seconds(20));
 	(void)webaudio_source_start_at(source, 0.0, seconds(30), INFINITY);
 	render(graph, 1);
-	check(left_ramp(0, 10, 30.0, 1.0) && left_is(10, 128, 0.0) && webaudio_graph_ended(graph) == source, "7: a loop behind the start is not entered");
+	ok = 1;
+	for (frame = 0; frame < 128; frame++) {
+		if (left[frame] != (float)(10U + frame % 10U))
+			ok = 0;
+	}
+	check(ok, "7: a start after the loop begins at its end");
+	webaudio_graph_destroy(graph);
+
+	/* Backwards from before the loop: it begins at the loop's start. */
+	graph = graph_new();
+	source = player_new(graph, short_buffer);
+	set_param(source, 0, -1.0f);
+	webaudio_source_set_loop(source, 1, seconds(10), seconds(20));
+	(void)webaudio_source_start_at(source, 0.0, seconds(5), INFINITY);
+	render(graph, 1);
+	ok = left[0] == 10.0f;
+	for (frame = 1; frame < 128; frame++) {
+		if (left[frame] != (float)(19U - (frame - 1U) % 10U))
+			ok = 0;
+	}
+	check(ok, "7: a backward start before the loop begins at its start");
 	webaudio_graph_destroy(graph);
 
 	/* Times out of order loop the whole buffer. */
@@ -721,6 +743,51 @@ check_loop(
 
 	webaudio_buffer_release(buffer);
 	webaudio_buffer_release(short_buffer);
+}
+
+/* Row 7: past the last sample, forwards and backwards. */
+static void
+check_ends(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_buffer *buffer;
+
+	buffer = ramp_new(4, RATE);
+
+	/* A quarter speed: the line through the last two samples goes on up to the buffer's end. */
+	graph = graph_new();
+	source = player_new(graph, buffer);
+	set_param(source, 0, 0.25f);
+	(void)webaudio_source_start(source, 0.0);
+	render(graph, 1);
+	check(left_ramp(0, 16, 0.0, 0.25) && left_is(16, 128, 0.0) && webaudio_graph_ended(graph) == source,
+	    "7: the line goes on after the last sample");
+	webaudio_graph_destroy(graph);
+
+	/* Backwards from the end, and from past it: a frame of silence, then the last sample. */
+	graph = graph_new();
+	source = player_new(graph, buffer);
+	set_param(source, 0, -1.0f);
+	(void)webaudio_source_start_at(source, 0.0, seconds(10), INFINITY);
+	render(graph, 1);
+	check(left_is(0, 1, 0.0) && left_ramp(1, 5, 3.0, -1.0) && left_is(5, 128, 0.0) && webaudio_graph_ended(graph) == source,
+	    "7: backwards from the end begins with silence");
+	webaudio_graph_destroy(graph);
+	webaudio_buffer_release(buffer);
+
+	/* A buffer of one sample has no line to go on. */
+	buffer = ramp_new(1, RATE);
+	buffer->samples[0][0] = 0.5f;
+	graph = graph_new();
+	source = player_new(graph, buffer);
+	set_param(source, 0, 0.25f);
+	(void)webaudio_source_start(source, 0.0);
+	render(graph, 1);
+	check(left_is(0, 4, 0.5) && left_is(4, 128, 0.0), "7: one sample holds");
+	webaudio_graph_destroy(graph);
+	webaudio_buffer_release(buffer);
 }
 
 /* Row 8: no buffer, or an empty one, is silent and ends at once, whatever its start. */

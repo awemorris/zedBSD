@@ -17,6 +17,7 @@
  */
 
 #include "userland/desktop/libmedia/h264/h264sw-backend.h"
+#include "userland/desktop/libmedia/video/vkvideo-runtime.h"
 #include "media-private.h"
 
 #include <errno.h>
@@ -159,6 +160,39 @@ media_codec_reason(
 {
 	/* Native capability problems belong to the selected track, not process startup. */
 	return "";
+}
+
+/*
+ * Asks whether the hardware decodes a codec and the largest coded size it
+ * takes: 0 with the size, or a problem (MEDIA_PROBLEM_*) or errno value with
+ * both sizes 0.  Only MEDIA_CODEC_VP9 can be asked about (ENOTSUP for the
+ * others).
+ */
+int
+media_codec_hardware(
+	unsigned codec,
+	uint32_t *width,
+	uint32_t *height)
+{
+	int error;
+
+	/* Both answers have somewhere to go. */
+	if (width == NULL || height == NULL)
+		return EINVAL;
+	*width = 0U;
+	*height = 0U;
+
+	/* Only VP9 is asked about: the other codecs have a software decoder or are refused at open. */
+	if (codec != MEDIA_CODEC_VP9)
+		return ENOTSUP;
+
+	/* What the device of Vulkan Video says. */
+	error = media_vkvideo_vp9_limits(width, height);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the hardware decodes VP9. */
+	return 0;
 }
 
 /*
