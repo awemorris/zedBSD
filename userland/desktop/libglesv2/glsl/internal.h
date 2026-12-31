@@ -692,12 +692,16 @@ struct glsl_symbol {
 	unsigned used;
 	unsigned written;
 
+	/* gl_FragData: the elements the shader writes (bit i element i; every element when an index is computed). */
+	uint32_t written_elements;
+
 	/* A parameter declared const, which the function cannot write. */
 	unsigned const_parameter;
 
 	/*
 	 * An array of uniform blocks: the elements the code main reaches
-	 * reads (bit i element i; every element when an index is computed).
+	 * reads; gl_FragData: those it reads or writes (bit i element i;
+	 * every element when an index is computed).
 	 */
 	uint32_t elements;
 
@@ -906,6 +910,9 @@ struct glsl_builtin {
 /* Subroutines: 4.00 on, or 1.50 and 3.30 with GL_ARB_shader_subroutine. */
 #define GLSL_IN_SUBROUTINE	0x80000U
 
+/* The lookups of EXT_shader_texture_lod, in a web page's 1.00 fragment shader that turned it on. */
+#define GLSL_IN_TEXTURE_LOD	0x100000U
+
 /* The versions that share a feature. */
 #define GLSL_IN_ALL		0x1efU
 #define GLSL_IN_DESKTOP		0x0eeU
@@ -1083,6 +1090,9 @@ struct glsl_shader {
 	/* The GLSL_WEBGL_* extensions the page enabled. */
 	unsigned webgl_extensions;
 
+	/* The draw buffers gl_MaxDrawBuffers and gl_FragData count in a web page's 1.00 shader (1 for any other). */
+	unsigned draw_buffers;
+
 	/* While a web page's shader is emitted: main's variable counting the rounds of its loops (0: none does). */
 	uint32_t loop_counter;
 
@@ -1108,6 +1118,12 @@ struct glsl_shader {
 
 	/* The extensions the shader enabled. */
 	unsigned derivatives;
+	unsigned texture_lod;
+	unsigned frag_depth;
+	unsigned broadcasting;
+
+	/* The gl_FragColor every draw buffer gets (GL_EXT_draw_buffers on, several of them, main writes it); NULL otherwise. */
+	struct glsl_symbol *broadcast;
 
 	/*
 	 * A geometry shader's layouts: the input primitive (GLSL_PRIMITIVE_*)
