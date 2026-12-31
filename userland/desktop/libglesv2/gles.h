@@ -326,6 +326,9 @@
 #define GLES_SPARE_FRAMES	8U
 #define GLES_ON_DEVICE_MIN	(64UL * 1024UL)
 
+/* The most Vulkan samplers a context keeps (fewer when the device allows fewer); the one used longest ago makes room. */
+#define GLES_SAMPLERS		256U
+
 /* The faces of a cube map (a 2D texture uses the first). */
 #define GLES_FACES		6U
 
@@ -1677,6 +1680,9 @@ struct gles_garbage {
 	VkDeviceMemory memory;
 	VkBufferView buffer_view;
 
+	/* A sampler the cache gave up. */
+	VkSampler sampler;
+
 	/* A pipeline, or what a program's link made. */
 	VkPipeline pipeline;
 	VkPipelineLayout layout;
@@ -1849,12 +1855,13 @@ struct gles_set_cache {
 };
 
 /*
- * A Vulkan sampler made for one set of sampling state and level count.
+ * A Vulkan sampler made for one description, kept while the cache has room
+ * for it, and the last frame a draw took it in.
  */
 struct gles_sampler {
-	struct gles_sampling sampling;
-	uint32_t levels;
+	VkSamplerCreateInfo create;
 	VkSampler sampler;
+	uint64_t frame;
 	struct gles_sampler *next;
 };
 
@@ -2218,9 +2225,17 @@ struct gles_state {
 	/* The last draw's descriptor set. */
 	struct gles_set_cache set_cache;
 
-	/* The pipelines and samplers made so far. */
+	/* The pipelines made so far. */
 	struct gles_pipeline *pipelines;
+
+	/*
+	 * The samplers kept, the most recently used first: sampler_count of
+	 * them in the list, and sampler_waiting more given up that wait in the
+	 * garbage for the frames that used them.
+	 */
 	struct gles_sampler *samplers;
+	uint32_t sampler_count;
+	uint32_t sampler_waiting;
 
 	/* The draw framebuffer and the read framebuffer (0: the surfaces'), the renderbuffer bound, and their namespaces. */
 	GLuint framebuffer;
@@ -2369,6 +2384,7 @@ int gles_texture_complete(struct gles_texture *texture, const struct gles_sampli
 int gles_texture_reads_stencil(const struct gles_texture *texture);
 VkImageView gles_texture_stencil_view(struct gles_state *state, struct gles_texture *texture);
 VkSampler gles_sampler_get(struct gles_state *state, struct gles_texture *texture, const struct gles_sampling *sampling);
+int gles_samplers_room(struct zegl_context *context, struct gles_state *state);
 struct gles_texture *gles_texture_black(struct gles_state *state, unsigned shape, unsigned kind);
 VkBufferView gles_texture_buffer_view(struct gles_state *state, struct gles_texture *texture, unsigned kind);
 int gles_texel_buffers(const struct zegl_display *display, int rgb32);

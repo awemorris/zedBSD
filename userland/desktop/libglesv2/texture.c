@@ -25,9 +25,10 @@
  * let go on the CPU: a later change of one is converted straight into the
  * memory its copy reads, and a path that needs the texels reads them back.
  * The application's texels are found by the pixel store and the pixel unpack
- * buffer (pixels.c).  Samplers are made once per set of sampling state
- * and level count; a sampler object bound to a unit replaces its
- * textures' own sampling state.
+ * buffer (pixels.c).  A Vulkan sampler is made once for each description
+ * the sampling state and level count come to, and a context keeps the
+ * most recently used of them up to a limit; a sampler object bound to a
+ * unit replaces its textures' own sampling state.
  *
  * Desktop GL (libGL, WS068 p031) adds rectangle textures (a 2D texture of
  * one level under its own target) and buffer textures: a buffer object's
@@ -174,6 +175,10 @@ static int texture_nearest(const struct gles_sampling *sampling);
 static uint32_t texture_levels(struct gles_texture *texture);
 static VkFilter texture_filter(GLenum filter);
 static VkSamplerAddressMode texture_wrap(GLenum wrap);
+static void texture_sampler_describe(const struct gles_state *state, const struct gles_texture *texture, const struct gles_sampling *sampling, VkSamplerCreateInfo *create);
+static float texture_anisotropy_step(float asked);
+static uint32_t texture_sampler_limit(const struct gles_state *state);
+static void texture_sampler_evict(struct gles_state *state);
 static VkComponentSwizzle texture_swizzle(GLenum source, VkComponentSwizzle identity);
 static VkImageView texture_image_view(struct gles_state *state, const struct gles_texture *texture, VkImage image, const struct gles_format *format);
 
@@ -2041,7 +2046,9 @@ gles_texture_stencil_view(
 /*
  * Returns the sampler for a sampling state (NULL: the texture's own) and
  * the texture's level count, making it the first time; VK_NULL_HANDLE
- * when it cannot be made.
+ * when it cannot be made.  Samplers are shared by what the device is asked
+ * to make, so states that make the same one share it.  A full cache gives
+ * up the one used longest ago.
  */
 VkSampler
 gles_sampler_get(
@@ -2051,66 +2058,39 @@ gles_sampler_get(
 {
 	VkSamplerCreateInfo create;
 	struct gles_sampler *sampler;
+	struct gles_sampler **link;
 	VkResult result;
-	float levels;
-	int mipmapped;
+	uint32_t limit;
 	int differs;
 
 	/* Its own sampling unless a sampler object's is given. */
 	if (sampling == NULL)
 		sampling = &texture->sampling;
 
-	/* One already made for the same state and levels. */
-	for (sampler = state->samplers; sampler != NULL; sampler = sampler->next) {
-		differs = memcmp(&sampler->sampling, sampling, sizeof(*sampling));
-		if (differs == 0 && sampler->levels == texture->level_count)
+	/* What the device would be asked to make. */
+	texture_sampler_describe(state, texture, sampling, &create);
+
+	/* One already made to the same description moves to the front, as the most recently used. */
+	link = &state->samplers;
+	while (*link != NULL) {
+		sampler = *link;
+		differs = memcmp(&sampler->create, &create, sizeof(create));
+		if (differs == 0) {
+			*link = sampler->next;
+			sampler->next = state->samplers;
+			state->samplers = sampler;
+			sampler->frame = state->frame;
 			return sampler->sampler;
+		}
+
+		/* The next one. */
+		link = &sampler->next;
 	}
 
-	/* A new one: the filters, the mipmap mode and the wraps. */
-	memset(&create, 0, sizeof(create));
-	create.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-	create.magFilter = texture_filter(sampling->mag_filter);
-	create.minFilter = texture_filter(sampling->min_filter);
-	create.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-	if (sampling->min_filter == GL_NEAREST_MIPMAP_LINEAR || sampling->min_filter == GL_LINEAR_MIPMAP_LINEAR)
-		create.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-	create.addressModeU = texture_wrap(sampling->wrap_s);
-	create.addressModeV = texture_wrap(sampling->wrap_t);
-	create.addressModeW = texture_wrap(sampling->wrap_r);
-
-	/* Anisotropic filtering past one sample along the footprint, as much of it as the device has. */
-	create.maxAnisotropy = 1.0f;
-	if (state->anisotropy && sampling->max_anisotropy > 1.0f) {
-		create.anisotropyEnable = VK_TRUE;
-		create.maxAnisotropy = sampling->max_anisotropy;
-		if (create.maxAnisotropy > state->limits.maxSamplerAnisotropy)
-			create.maxAnisotropy = state->limits.maxSamplerAnisotropy;
-	}
-
-	/* The depth comparison (GL's compare functions are Vulkan's in the same order). */
-	create.compareOp = VK_COMPARE_OP_NEVER;
-	if (sampling->compare_mode == GL_COMPARE_REF_TO_TEXTURE) {
-		create.compareEnable = VK_TRUE;
-		create.compareOp = (VkCompareOp)(sampling->compare_func - GL_NEVER);
-	}
-
-	/* A filter without mipmaps samples the first level only (the 0.25 keeps the magnification test right). */
-	create.maxLod = 0.25f;
-	mipmapped = texture_mipmapped(sampling->min_filter);
-	if (mipmapped) {
-		levels = (float)texture->level_count;
-		create.minLod = sampling->min_lod;
-		if (create.minLod < 0.0f)
-			create.minLod = 0.0f;
-		if (create.minLod > levels)
-			create.minLod = levels;
-		create.maxLod = sampling->max_lod;
-		if (create.maxLod > levels)
-			create.maxLod = levels;
-		if (create.maxLod < create.minLod)
-			create.maxLod = create.minLod;
-	}
+	/* A full cache gives up the one used longest ago. */
+	limit = texture_sampler_limit(state);
+	if (state->sampler_count >= limit)
+		texture_sampler_evict(state);
 
 	/* Made and kept. */
 	sampler = calloc(1U, sizeof(*sampler));
@@ -2122,12 +2102,65 @@ gles_sampler_get(
 		return VK_NULL_HANDLE;
 	}
 
-	/* Succeeded: the sampler, kept for the next texture like it. */
-	sampler->sampling = *sampling;
-	sampler->levels = texture->level_count;
+	/* Succeeded: the sampler, kept for the next texture like it (its description copied byte for byte, as it is compared). */
+	memcpy(&sampler->create, &create, sizeof(create));
+	sampler->frame = state->frame;
 	sampler->next = state->samplers;
 	state->samplers = sampler;
+	state->sampler_count++;
 	return sampler->sampler;
+}
+
+/*
+ * Makes room for the samplers of a draw or a dispatch about to be
+ * recorded, before anything of it is: when making them could give up a
+ * sampler a frame still uses, the frames are waited for first, so that the
+ * samplers alive never pass the limit.  Returns 0, or -1 with the error
+ * recorded.
+ */
+int
+gles_samplers_room(
+	struct zegl_context *context,
+	struct gles_state *state)
+{
+	const struct gles_sampler *sampler;
+	uint32_t limit;
+	uint32_t kept;
+	uint32_t index;
+	int status;
+
+	/* Room for a sampler of every unit, those still waiting counted too. */
+	limit = texture_sampler_limit(state);
+	if (state->sampler_count + state->sampler_waiting + GLES_UNITS <= limit)
+		return 0;
+
+	/*
+	 * With none waiting it is enough that those the draw may give up, past
+	 * the ones it cannot reach, are of frames done: they then go at once.
+	 */
+	if (state->sampler_waiting == 0U) {
+		kept = 0U;
+		if (limit > GLES_UNITS)
+			kept = limit - GLES_UNITS;
+		index = 0U;
+		for (sampler = state->samplers; sampler != NULL; sampler = sampler->next) {
+			if (index >= kept && sampler->frame > state->done)
+				break;
+			index++;
+		}
+
+		/* Every one it may give up is free already. */
+		if (sampler == NULL)
+			return 0;
+	}
+
+	/* What is recorded is submitted and waited for. */
+	status = gles_frame_wait(context, state, state->frame);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the samplers of the draw have room. */
+	return 0;
 }
 
 /*
@@ -6585,6 +6618,142 @@ texture_filter(
 
 	/* The rest are linear. */
 	return VK_FILTER_LINEAR;
+}
+
+/* Fills the description of the sampler a sampling state makes of a texture. */
+static void
+texture_sampler_describe(
+	const struct gles_state *state,
+	const struct gles_texture *texture,
+	const struct gles_sampling *sampling,
+	VkSamplerCreateInfo *create)
+{
+	float levels;
+	float asked;
+	float step;
+	int mipmapped;
+
+	/* The filters, the mipmap mode and the wraps. */
+	memset(create, 0, sizeof(*create));
+	create->sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	create->magFilter = texture_filter(sampling->mag_filter);
+	create->minFilter = texture_filter(sampling->min_filter);
+	create->mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+	if (sampling->min_filter == GL_NEAREST_MIPMAP_LINEAR || sampling->min_filter == GL_LINEAR_MIPMAP_LINEAR)
+		create->mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	create->addressModeU = texture_wrap(sampling->wrap_s);
+	create->addressModeV = texture_wrap(sampling->wrap_t);
+	create->addressModeW = texture_wrap(sampling->wrap_r);
+
+	/* Anisotropic filtering past one sample along the footprint: as much as the device has, down to a step of 2, 4, 8 or 16. */
+	create->maxAnisotropy = 1.0f;
+	if (state->anisotropy) {
+		asked = sampling->max_anisotropy;
+		if (asked > state->limits.maxSamplerAnisotropy)
+			asked = state->limits.maxSamplerAnisotropy;
+		step = texture_anisotropy_step(asked);
+		if (step > 1.0f) {
+			create->anisotropyEnable = VK_TRUE;
+			create->maxAnisotropy = step;
+		}
+	}
+
+	/* The depth comparison (GL's compare functions are Vulkan's in the same order). */
+	create->compareOp = VK_COMPARE_OP_NEVER;
+	if (sampling->compare_mode == GL_COMPARE_REF_TO_TEXTURE) {
+		create->compareEnable = VK_TRUE;
+		create->compareOp = (VkCompareOp)(sampling->compare_func - GL_NEVER);
+	}
+
+	/* A filter without mipmaps samples the first level only (the 0.25 keeps the magnification test right). */
+	create->maxLod = 0.25f;
+	mipmapped = texture_mipmapped(sampling->min_filter);
+	if (mipmapped) {
+		levels = (float)texture->level_count;
+		create->minLod = sampling->min_lod;
+		if (create->minLod <= 0.0f)
+			create->minLod = 0.0f;
+		if (create->minLod > levels)
+			create->minLod = levels;
+		create->maxLod = sampling->max_lod;
+		if (create->maxLod > levels)
+			create->maxLod = levels;
+		if (create->maxLod < create->minLod)
+			create->maxLod = create->minLod;
+	}
+}
+
+/* Returns the largest of 16, 8, 4, 2 and 1 samples no larger than those asked for. */
+static float
+texture_anisotropy_step(
+	float asked)
+{
+	float step;
+
+	/* Halved from 16 until it is no more than asked. */
+	for (step = 16.0f; step > 1.0f; step /= 2.0f) {
+		if (asked >= step)
+			break;
+	}
+
+	/* Succeeded: the step. */
+	return step;
+}
+
+/* Returns how many samplers a context keeps: GLES_SAMPLERS, or as many as the device allows when that is fewer. */
+static uint32_t
+texture_sampler_limit(
+	const struct gles_state *state)
+{
+	/* A device that allows fewer. */
+	if (state->limits.maxSamplerAllocationCount < GLES_SAMPLERS)
+		return state->limits.maxSamplerAllocationCount;
+
+	/* Succeeded: the context's own limit. */
+	return GLES_SAMPLERS;
+}
+
+/*
+ * Gives up the sampler used longest ago: destroyed at once when the frames
+ * that used it are done, else when the frame being recorded is.
+ */
+static void
+texture_sampler_evict(
+	struct gles_state *state)
+{
+	struct gles_garbage objects;
+	struct gles_sampler *victim;
+	struct gles_sampler **link;
+	uint32_t index;
+
+	/* The last of the list, which is kept the most recently used first. */
+	link = &state->samplers;
+	while (*link != NULL && (*link)->next != NULL)
+		link = &(*link)->next;
+	victim = *link;
+	if (victim == NULL)
+		return;
+	*link = NULL;
+	state->sampler_count--;
+
+	/* The descriptor set of the draw before is not reused when it names it: a later sampler may get the same handle. */
+	for (index = 0U; index < state->set_cache.count; index++) {
+		if (state->set_cache.images[index].sampler == victim->sampler)
+			state->set_cache.set = VK_NULL_HANDLE;
+	}
+
+	/* One whose frames are done goes now; another waits for the frame being recorded. */
+	if (victim->frame <= state->done) {
+		vkDestroySampler(state->device, victim->sampler, NULL);
+	} else {
+		memset(&objects, 0, sizeof(objects));
+		objects.sampler = victim->sampler;
+		state->sampler_waiting++;
+		gles_garbage_keep(state, &objects);
+	}
+
+	/* The cache's entry itself is not needed any more. */
+	free(victim);
 }
 
 /* Returns Vulkan's address mode for a GL wrap mode. */
