@@ -47,7 +47,9 @@ The daemon is not part of the compositor, because synchronizing programs must
 work when there is no screen, and a refresh token held by a process of the
 same user could be read by that user's other programs. It is not one process,
 because the bytes of outside servers (TLS, HTTP, JSON, IMAP) must not be
-parsed in the process that holds every user's secrets.
+parsed in the process that holds every user's secrets. The net child's
+connections and HTTP are `libonline`'s `tls.c` and `http.c`
+([online-sync.md](online-sync.md)), and it follows no redirect.
 
 | Process | User | Holds | Never does |
 | --- | --- | --- | --- |

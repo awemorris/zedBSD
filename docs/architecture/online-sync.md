@@ -50,12 +50,17 @@ Settings and the compositor) link only `LIBONLINE_CORE_SOURCES`.
   byte.  Only `GET` follows `301`/`302`/`303`/`307`/`308` redirects (at most 5
   hops, `https://` only, preserving `Range` and `If-Range`).  If any redirect
   leaves the host allowlist, `Authorization` is stripped permanently and never
-  re-attached even if a later redirect returns to an allowed host.
+  re-attached even if a later redirect returns to an allowed host.  A request
+  with `stay` set follows none: the redirect is its answer, also for `GET`
+  (`accountd` asks this, so a token is never carried to another server).
 - **Framing, limits and `sent`**: incoming responses skip up to 8 non-`101`
   `1xx` interim blocks, cap headers at 64 KiB and 100 lines, reject `Content-Length`
   combined with `Transfer-Encoding` or conflicting `Content-Length` values, and
   treat mid-body disconnects or close-delimited responses lacking TLS
-  `close_notify` as `EPROTO`.  `reply->sent` is set immediately before the
+  `close_notify` as `EPROTO`.  Such a body also sets `reply->cut`, so a caller
+  can tell a lost connection from a malformed answer.  Two `Content-Length`
+  headers that say the same length are accepted unless the request sets
+  `one_length`.  `reply->sent` is set immediately before the
   first `SSL_write` and preserved (along with `reply->status` when already
   parsed) on every error return so callers can distinguish unsent failures from
   ambiguous writes.  All request, credential, header and response working
