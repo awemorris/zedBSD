@@ -37,7 +37,8 @@ whether it may scroll. One that may not is never looked for, so that no page can
 `page/text-directive.c` collects the document's text by walking the flat tree with each element's style and no layout
 (a block parts the text; `display: none`, replaced content and controls are skipped; closed `details` and
 `hidden=until-found` are searched), folds it as find in the page does, and matches each term once. Words are those of
-UAX #29, but a run of ideographs or of hiragana parts between any two characters.
+UAX #29, but a run of ideographs or of hiragana parts between any two characters. In a term a hyphen is a character
+like another; only one that ends the first term (a prefix) or begins the last (a suffix) is special.
 
 It is looked for:
 
@@ -47,7 +48,7 @@ It is looked for:
 - at a navigation within the document. While the parser still adds to it, nothing hidden is opened.
 
 The scroll makes the element around the first place the target, opens what hides it, puts the text in the middle (at
-the top when it is taller than the view) and moves Tab's starting point there. The places are kept as live Ranges, which
+the top when it is taller than the view) and moves Tab's starting point there without focusing anything. The places are kept as live Ranges, which
 no script sees, painted over the custom highlights and under the selection in a pale purple. They go when another
 directive is put to the document (a new directive, or `pushState()`/`replaceState()` to another URL), when the document
 is left, or when their text is removed; not by a click, a scroll, a key, time, or a navigation to a plain `#id`.
