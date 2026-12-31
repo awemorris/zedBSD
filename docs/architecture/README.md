@@ -109,6 +109,9 @@ the target design; the implementation follows ([rules](../style.md)).
   ring buffers (without socket PCM streaming), cache-line isolation, and how
   applications reach it through `libkeiland` and the Keiland compositor (a
   `libpulse` compatibility library is planned, not in the tree).
+- [Media decoding](media-decoding.md):
+  The order of `libmedia`'s hardware and software decoders, how a program asks
+  what the hardware decodes, and which video codecs the browser takes.
 - [Security design](security.md):
   Privilege boundaries, account administration through the set-user-ID
   `account-admin`, and the shared account core.
