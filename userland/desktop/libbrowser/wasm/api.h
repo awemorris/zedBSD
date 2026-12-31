@@ -74,6 +74,9 @@ int wasm_api_install_module(struct vm_realm *realm, const vm_value *space);
 /* WebAssembly.validate (api-module.c). */
 int wasm_api_validate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+/* Asks the host whether the realm may compile a module from bytes: 0, VM_THROWN with a CompileError, or an errno value; may collect (api.c). */
+int wasm_api_allowed(struct vm_realm *realm, const char *who);
+
 /*
  * Reads and checks the module in the bytes of source, a value a script gave.
  * who heads the messages ("WebAssembly.Module()").  0 with a use of the

@@ -133,9 +133,14 @@ async_compile(
 	if (status != 0)
 		return status;
 
-	/* The module of the argument's bytes, read and checked now. */
-	source = js_argument(args, count, 0);
-	status = async_module(realm, compile_who, source, &module);
+	/* The module of the argument's bytes, read and checked now, when the policy lets bytes be compiled. */
+	status = wasm_api_allowed(realm, compile_who);
+	if (status == 0) {
+		source = js_argument(args, count, 0);
+		status = async_module(realm, compile_who, source, &module);
+	}
+
+	/* The Module or what refused it settles the promise. */
 	status = async_settle(realm, &promise, status, &module);
 	if (status != 0)
 		return status;
@@ -232,8 +237,11 @@ async_start(
 	if (count > 1U)
 		object = &args[1];
 
-	/* Bytes are read and checked now, their imports later. */
+	/* Bytes are read and checked now, when the policy lets them be compiled, their imports later. */
 	if (from_bytes) {
+		status = wasm_api_allowed(realm, instantiate_who);
+		if (status != 0)
+			return status;
 		status = async_module(realm, instantiate_who, args[0], &module);
 		if (status != 0)
 			return status;
