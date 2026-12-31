@@ -67,6 +67,7 @@ struct webgpu_scope {
 };
 
 static int use_joins(uint16_t before, uint16_t added);
+static int item_join(struct webgpu_scope *scope, const struct scope_item *item, const struct webgpu_range *range, uint16_t uses, struct webgpu_conflict *conflict);
 static int range_is_whole(const struct webgpu_shape *shape, const struct webgpu_range *range);
 static int parts_create(const struct webgpu_shape *shape, uint16_t use, uint16_t **parts);
 static size_t part_index(const struct webgpu_shape *shape, uint32_t aspect, uint32_t level, uint32_t layer);
@@ -226,6 +227,61 @@ webgpu_scope_add(
 
 	/* Succeeded: the use is part of the scope. */
 	return 0;
+}
+
+/*
+ * Adds every use of another scope to a scope, part by part, as executeBundles
+ * adds a bundle's.  0, ENOMEM, or EINVAL with conflict when two uses cannot be
+ * together; the scope is marked failed then.
+ */
+int
+webgpu_scope_join(
+	struct webgpu_scope *scope,
+	const struct webgpu_scope *other,
+	struct webgpu_conflict *conflict)
+{
+	const struct scope_item *item;
+	struct webgpu_range range;
+	uint16_t uses;
+	uint32_t aspect;
+	uint32_t level;
+	uint32_t layer;
+	size_t index;
+	int error;
+
+	/* Each resource the other names. */
+	error = 0;
+	for (index = 0; index < other->items.count && error == 0; index++) {
+		item = wb_vector_at(&other->items, index);
+
+		/* One set of uses is for the whole resource. */
+		if (item->parts == NULL) {
+			memset(&range, 0, sizeof(range));
+			range.levels = item->shape.levels;
+			range.layers = item->shape.layers;
+			range.aspects = (1U << item->shape.aspects) - 1U;
+			error = item_join(scope, item, &range, item->whole, conflict);
+			continue;
+		}
+
+		/* Otherwise each part has its own. */
+		for (aspect = 0; aspect < item->shape.aspects && error == 0; aspect++) {
+			for (level = 0; level < item->shape.levels && error == 0; level++) {
+				for (layer = 0; layer < item->shape.layers && error == 0; layer++) {
+					uses = item->parts[part_index(&item->shape, aspect, level, layer)];
+					range.base_level = level;
+					range.levels = 1;
+					range.base_layer = layer;
+					range.layers = 1;
+					range.aspects = 1U << aspect;
+					error = item_join(scope, item, &range, uses, conflict);
+				}
+			}
+		}
+	}
+
+	/* The error of the first use that could not join. */
+	return error;
 }
 
 /*
@@ -653,6 +709,33 @@ item_record(
 				item->parts[part_index(&item->shape, aspect, level, layer)] |= use;
 		}
 	}
+}
+
+/* Adds each use of a set to the parts of a box of another scope's resource. */
+static int
+item_join(
+	struct webgpu_scope *scope,
+	const struct scope_item *item,
+	const struct webgpu_range *range,
+	uint16_t uses,
+	struct webgpu_conflict *conflict)
+{
+	uint16_t use;
+	int error;
+
+	/* One use at a time, as webgpu_scope_add takes them. */
+	for (use = 1; use <= uses && use != 0; use = (uint16_t)(use << 1)) {
+		if ((uses & use) == 0)
+			continue;
+
+		/* The use joins as one of this scope's own would. */
+		error = webgpu_scope_add(scope, item->resource, &item->shape, range, use, conflict);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every use joined. */
+	return 0;
 }
 
 /* Reports the layout a texture's part needs for a set of uses. */

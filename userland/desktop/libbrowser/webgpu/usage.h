@@ -94,6 +94,7 @@ int webgpu_scope_create(struct webgpu_scope **scope);
 void webgpu_scope_free(struct webgpu_scope *scope);
 void webgpu_scope_clear(struct webgpu_scope *scope);
 int webgpu_scope_add(struct webgpu_scope *scope, void *resource, const struct webgpu_shape *shape, const struct webgpu_range *range, uint16_t use, struct webgpu_conflict *conflict);
+int webgpu_scope_join(struct webgpu_scope *scope, const struct webgpu_scope *other, struct webgpu_conflict *conflict);
 int webgpu_scope_failed(const struct webgpu_scope *scope);
 uint32_t webgpu_scope_count(const struct webgpu_scope *scope);
 void *webgpu_scope_resource(const struct webgpu_scope *scope, uint32_t index);
