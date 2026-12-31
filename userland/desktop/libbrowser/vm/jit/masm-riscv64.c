@@ -81,6 +81,7 @@
 #define RV_OP_IMM	0x13U
 #define RV_OP_IMM_32	0x1bU
 #define RV_OP_STORE	0x23U
+#define RV_OP_STORE_FP	0x27U
 #define RV_OP_REG	0x33U
 #define RV_OP_LUI	0x37U
 #define RV_OP_REG_32	0x3bU
@@ -145,6 +146,23 @@
 #define RV_F3_FLE	0U
 #define RV_F3_FLT	1U
 #define RV_F3_FEQ	2U
+
+/*
+ * The funct7 fields of the single operations, whose funct3 are the double
+ * ones', the square roots of both widths and the move of a single's bits to
+ * an integer register.
+ * Values referenced: The RISC-V Instruction Set Manual, Volume I, version
+ * 20240411 ("F" and "D" Standard Extensions, RV32F/RV64F and RV32D/RV64D
+ * listings).
+ */
+#define RV_F7_FADD_S	0x00U
+#define RV_F7_FSUB_S	0x04U
+#define RV_F7_FMUL_S	0x08U
+#define RV_F7_FDIV_S	0x0cU
+#define RV_F7_FSQRT_S	0x2cU
+#define RV_F7_FSQRT_D	0x2dU
+#define RV_F7_FCMP_S	0x50U
+#define RV_F7_FMV_X_W	0x70U
 
 /* The kinds of waiting place: a B-type branch's offset, or a J-type jump's. */
 #define RV_FIXUP_BRANCH	1U
@@ -249,6 +267,14 @@ static const unsigned char riscv_condition_swapped[VM_MASM_COND_COUNT] = {
 	0, 0, 0, 1, 1, 0, 0, 1, 1, 0
 };
 
+/* The funct7 of each arithmetic operation of two singles, in the order of enum vm_masm_arithmetic. */
+static const unsigned char riscv_single_funct7[VM_MASM_ARITHMETIC_COUNT] = {
+	RV_F7_FADD_S,	/* VM_MASM_FADD */
+	RV_F7_FSUB_S,	/* VM_MASM_FSUB */
+	RV_F7_FMUL_S,	/* VM_MASM_FMUL */
+	RV_F7_FDIV_S	/* VM_MASM_FDIV */
+};
+
 static unsigned riscv_reg(struct vm_masm *m, enum vm_masm_reg reg);
 static unsigned riscv_freg(struct vm_masm *m, enum vm_masm_freg reg);
 static void riscv_r(struct vm_masm *m, unsigned opcode, unsigned funct3, unsigned funct7, unsigned rd, unsigned rs1, unsigned rs2);
@@ -277,6 +303,8 @@ static int riscv_is_far(const struct vm_masm *m, vm_masm_label label);
 static void riscv_branch_to(struct vm_masm *m, unsigned funct3, unsigned rs1, unsigned rs2, vm_masm_label label);
 static void riscv_compare(struct vm_masm *m, enum vm_masm_cond cond, unsigned rs1, unsigned rs2, vm_masm_label label);
 static void riscv_farith(struct vm_masm *m, unsigned funct7, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+static void riscv_fbranch(struct vm_masm *m, unsigned funct7, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
+static void riscv_fsqrt(struct vm_masm *m, unsigned funct7, enum vm_masm_freg dst, enum vm_masm_freg a);
 static int riscv_call_args(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int riscv_pair_reaches(uint64_t from, uint64_t to);
 static void riscv_relay_entry(struct vm_masm *m, uint64_t place, uint64_t address, int use_far);
@@ -1728,50 +1756,164 @@ vm_masm_fbranch(
 	enum vm_masm_freg b,
 	vm_masm_label label)
 {
-	unsigned s;
-	unsigned t;
-	unsigned branch;
+	riscv_fbranch(m, RV_F7_FCMP, cond, a, b, label);
+}
+
+/*
+ * Loads a double from memory (fld).
+ */
+void
+vm_masm_fload64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned d;
+	unsigned b;
 
 	/* The physical registers. */
-	s = riscv_freg(m, a);
-	t = riscv_freg(m, b);
+	d = riscv_freg(m, dst);
+	b = riscv_reg(m, base);
 
-	/* The comparison into t6, and whether the branch is on its being 1. */
-	branch = RV_F3_BNE;
-	switch (cond) {
-	case VM_MASM_FEQ:
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_T6, s, t);
-		break;
-	case VM_MASM_FNE:
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_T6, s, t);
-		branch = RV_F3_BEQ;
-		break;
-	case VM_MASM_FLT:
-		riscv_r(m, RV_OP_FP, RV_F3_FLT, RV_F7_FCMP, RV_T6, s, t);
-		break;
-	case VM_MASM_FLE:
-		riscv_r(m, RV_OP_FP, RV_F3_FLE, RV_F7_FCMP, RV_T6, s, t);
-		break;
-	case VM_MASM_FGT:
-		riscv_r(m, RV_OP_FP, RV_F3_FLT, RV_F7_FCMP, RV_T6, t, s);
-		break;
-	case VM_MASM_FGE:
-		riscv_r(m, RV_OP_FP, RV_F3_FLE, RV_F7_FCMP, RV_T6, t, s);
-		break;
-	case VM_MASM_FUNORD:
-		/* A double equals itself unless it is a NaN. */
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_T6, s, s);
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_A4, t, t);
-		riscv_r(m, RV_OP_REG, RV_F3_AND, 0, RV_T6, RV_T6, RV_A4);
-		branch = RV_F3_BEQ;
-		break;
-	default:
+	/* fld dst, disp(base). */
+	riscv_load(m, RV_OP_LOAD_FP, RV_F3_D, d, b, disp);
+}
+
+/*
+ * Stores a double to memory (fsd).
+ */
+void
+vm_masm_fstore64(
+	struct vm_masm *m,
+	enum vm_masm_freg src,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned s;
+	unsigned b;
+	unsigned address;
+	int32_t offset;
+	int aligned;
+
+	/* The physical registers. */
+	s = riscv_freg(m, src);
+	b = riscv_reg(m, base);
+
+	/* An access the width does not divide is refused. */
+	aligned = riscv_aligned(m, RV_F3_D, disp);
+	if (!aligned)
+		return;
+
+	/* fsd src, disp(base). */
+	address = riscv_address(m, b, disp, &offset);
+	riscv_s(m, RV_OP_STORE_FP, RV_F3_D, s, address, offset);
+}
+
+/*
+ * Takes the square root of a double (fsqrt.d).
+ */
+void
+vm_masm_fsqrt(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	riscv_fsqrt(m, RV_F7_FSQRT_D, dst, a);
+}
+
+/*
+ * Loads a single from memory (flw, which fills the high half of the register
+ * with ones, the box that marks a single).
+ */
+void
+vm_masm_fload32(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned d;
+	unsigned b;
+
+	/* The physical registers. */
+	d = riscv_freg(m, dst);
+	b = riscv_reg(m, base);
+
+	/* flw dst, disp(base). */
+	riscv_load(m, RV_OP_LOAD_FP, RV_F3_W, d, b, disp);
+}
+
+/*
+ * Copies a single's 32 bits to a register, whose high half becomes 0
+ * (fmv.x.w, which extends the sign, then the high half is cleared).
+ */
+void
+vm_masm_fmov32_to(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = riscv_reg(m, dst);
+	s = riscv_freg(m, src);
+
+	/* fmv.x.w dst, src. */
+	riscv_r(m, RV_OP_FP, 0, RV_F7_FMV_X_W, d, s, 0);
+
+	/* The high half cleared. */
+	riscv_zext(m, d, d);
+}
+
+/*
+ * Does the arithmetic of op on two singles.
+ */
+void
+vm_masm_farith32(
+	struct vm_masm *m,
+	enum vm_masm_arithmetic op,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b)
+{
+	/* Not an operation. */
+	if ((unsigned)op >= (unsigned)VM_MASM_ARITHMETIC_COUNT) {
 		vm_masm_fail(m, EINVAL);
 		return;
 	}
 
-	/* bnez or beqz t6, label. */
-	riscv_branch_to(m, branch, RV_T6, RV_ZERO, label);
+	/* f<op>.s dst, a, b. */
+	riscv_farith(m, riscv_single_funct7[op], dst, a, b);
+}
+
+/*
+ * Takes the square root of a single (fsqrt.s).
+ */
+void
+vm_masm_fsqrt32(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	riscv_fsqrt(m, RV_F7_FSQRT_S, dst, a);
+}
+
+/*
+ * Compares two singles and branches to label when cond holds, as fbranch does
+ * two doubles.
+ */
+void
+vm_masm_fbranch32(
+	struct vm_masm *m,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	riscv_fbranch(m, RV_F7_FCMP_S, cond, a, b, label);
 }
 
 /*
@@ -2723,6 +2865,84 @@ riscv_farith(
 
 	/* f<op>.d dst, a, b. */
 	riscv_r(m, RV_OP_FP, RV_RM_DYNAMIC, funct7, d, s, t);
+}
+
+/*
+ * Writes a comparison of two double registers by funct7 (of doubles or of
+ * singles) into t6 and the branch of cond.
+ */
+static void
+riscv_fbranch(
+	struct vm_masm *m,
+	unsigned funct7,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	unsigned s;
+	unsigned t;
+	unsigned branch;
+
+	/* The physical registers. */
+	s = riscv_freg(m, a);
+	t = riscv_freg(m, b);
+
+	/* The comparison into t6, and whether the branch is on its being 1. */
+	branch = RV_F3_BNE;
+	switch (cond) {
+	case VM_MASM_FEQ:
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_T6, s, t);
+		break;
+	case VM_MASM_FNE:
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_T6, s, t);
+		branch = RV_F3_BEQ;
+		break;
+	case VM_MASM_FLT:
+		riscv_r(m, RV_OP_FP, RV_F3_FLT, funct7, RV_T6, s, t);
+		break;
+	case VM_MASM_FLE:
+		riscv_r(m, RV_OP_FP, RV_F3_FLE, funct7, RV_T6, s, t);
+		break;
+	case VM_MASM_FGT:
+		riscv_r(m, RV_OP_FP, RV_F3_FLT, funct7, RV_T6, t, s);
+		break;
+	case VM_MASM_FGE:
+		riscv_r(m, RV_OP_FP, RV_F3_FLE, funct7, RV_T6, t, s);
+		break;
+	case VM_MASM_FUNORD:
+		/* A value equals itself unless it is a NaN. */
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_T6, s, s);
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_A4, t, t);
+		riscv_r(m, RV_OP_REG, RV_F3_AND, 0, RV_T6, RV_T6, RV_A4);
+		branch = RV_F3_BEQ;
+		break;
+	default:
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* bnez or beqz t6, label. */
+	riscv_branch_to(m, branch, RV_T6, RV_ZERO, label);
+}
+
+/* Writes the square root of a double or a single (by funct7), rounded in the dynamic mode. */
+static void
+riscv_fsqrt(
+	struct vm_masm *m,
+	unsigned funct7,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = riscv_freg(m, dst);
+	s = riscv_freg(m, a);
+
+	/* fsqrt dst, a: the second source field is 0. */
+	riscv_r(m, RV_OP_FP, RV_RM_DYNAMIC, funct7, d, s, 0);
 }
 
 /*

@@ -69,6 +69,7 @@
 #include "base/os-system.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,7 +100,7 @@
 #define CHECK_GROUP_CALLS	8	/* the scratch slots and the C calls */
 #define CHECK_GROUP_NESTED	9	/* machine code called from machine code: the registers the exit gives back */
 
-#define CHECK_GROUP_DOUBLES	10	/* the operations on doubles */
+#define CHECK_GROUP_DOUBLES	10	/* the operations on doubles and singles */
 
 /* The words of the block the functions work in, and where in it REGS and CONSTS point. */
 #define CHECK_WORDS		128U
@@ -237,6 +238,15 @@
 #define CHECK_SIGN_BIT		(UINT64_C(1) << 63)
 #define CHECK_INFINITY		UINT64_C(0x7ff0000000000000)
 
+/* The same of a single, and the NaN an operation on singles is given as when it gives one. */
+#define CHECK_SINGLE_SIGN_BIT	0x80000000U
+#define CHECK_SINGLE_INFINITY	0x7f800000U
+#define CHECK_SINGLE_NAN	0x7fc00000
+
+/* The kinds of an operation on singles: the four of enum vm_masm_arithmetic, and the square root. */
+#define CHECK_SINGLE_SQRT	((unsigned)VM_MASM_ARITHMETIC_COUNT)
+#define CHECK_SINGLE_KINDS	(CHECK_SINGLE_SQRT + 1U)
+
 /* The operations, in runs that the code and the model treat alike. */
 enum masm_check_op {
 	/* One result in dst, from b and a constant alone (check_result). */
@@ -324,11 +334,15 @@ enum masm_check_op {
 	CHECK_FSUB,
 	CHECK_FMUL,
 	CHECK_FDIV,
+	CHECK_FSQRT,
 	CHECK_FNEG,
 	CHECK_FCVT_FROM_I32,
 	CHECK_FCVT_TO_I32,
 	CHECK_FLOAD_CONST,
-	CHECK_FBRANCH
+	CHECK_FBRANCH,
+	CHECK_FMEMORY,		/* a double loaded and stored */
+	CHECK_F32,		/* an operation on singles, whose kind is the constant */
+	CHECK_FBRANCH32		/* fbranch32 */
 };
 
 /*
@@ -689,6 +703,27 @@ static const uint64_t check_double_edges[] = {
 	UINT64_C(0xfff8000000000000)
 };
 
+/* The singles at the edges, as their bits. */
+static const uint32_t check_float_edges[] = {
+	0x00000000U,	/* 0 */
+	0x80000000U,	/* -0 */
+	0x3f800000U,	/* 1 */
+	0xbf800000U,	/* -1 */
+	0x3f000000U,	/* 0.5 */
+	0x3fc00000U,	/* 1.5 */
+	0x4b000000U,	/* 2 to the 23 */
+	0x4b7fffffU,	/* 2 to the 24, less 1 */
+	0x4f000000U,	/* 2 to the 31 */
+	0x7f7fffffU,	/* the largest */
+	0x00800000U,	/* the smallest normal one */
+	0x00000001U,	/* the smallest */
+	0x7f800000U,	/* the infinities */
+	0xff800000U,
+	0x7fc00000U,	/* a quiet NaN */
+	0x7fa00000U,	/* a signaling one */
+	0x7fc00123U	/* one with a payload */
+};
+
 /*
  * What the C function the code calls saw last.  The function has only the
  * arguments under test, so it leaves them here; the test runs in one thread
@@ -741,7 +776,9 @@ static int check_frames(struct masm_check *check);
 static int check_doubles(struct masm_check *check);
 static int check_double_moves(struct masm_check *check);
 static int check_far_doubles(struct masm_check *check);
-static int check_double_comparisons(struct masm_check *check);
+static int check_double_comparisons(struct masm_check *check, enum masm_check_op op);
+static int check_double_memory(struct masm_check *check);
+static int check_singles(struct masm_check *check);
 static int check_displacement_fits(enum masm_check_op op, enum vm_masm_reg base, int32_t disp);
 static int check_displacement_taken(enum masm_check_op op, int32_t disp);
 static void check_case_init(struct masm_check_case *c, enum masm_check_op op, uint32_t inputs);
@@ -766,6 +803,8 @@ static void check_write_spare(struct vm_masm *m, enum vm_masm_reg reg, unsigned 
 static uint32_t check_frame_other(const struct masm_check_case *c);
 static void check_write_nested(struct masm_check *check, struct vm_masm *m);
 static void check_write_double(struct vm_masm *m, const struct masm_check_case *c);
+static void check_write_single(struct vm_masm *m, const struct masm_check_case *c);
+static int32_t check_double_disp(enum vm_masm_freg reg);
 static void check_write_comparison(struct vm_masm *m, const struct masm_check_case *c);
 static int check_run_all(struct masm_check *check);
 static int check_run(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
@@ -785,6 +824,8 @@ static uint32_t check_model_frame(struct masm_check *check, const struct masm_ch
 static int check_seen_frame(struct masm_check *check, const struct masm_check_case *c);
 static void check_model_double(struct masm_check *check, const struct masm_check_case *c);
 static double check_arithmetic(enum masm_check_op op, double a, double b);
+static uint32_t check_single(const struct masm_check_case *c, uint32_t a, uint32_t b);
+static float check_float_of(uint32_t bits);
 static int check_seen_arguments(struct masm_check *check, const struct masm_check_case *c);
 static uint64_t check_result(const struct masm_check_case *c, uint64_t a, uint64_t b);
 static uint64_t check_quotient(const struct masm_check_case *c, uint64_t a, uint64_t b);
@@ -921,7 +962,13 @@ vm_masm_check(
 	if (failed == 0)
 		failed = check_far_doubles(check);
 	if (failed == 0)
-		failed = check_double_comparisons(check);
+		failed = check_double_comparisons(check, CHECK_FBRANCH);
+	if (failed == 0)
+		failed = check_double_memory(check);
+	if (failed == 0)
+		failed = check_singles(check);
+	if (failed == 0)
+		failed = check_double_comparisons(check, CHECK_FBRANCH32);
 
 	/* What was found, and the regions and the state given back. */
 	if (detail != NULL)
@@ -2696,10 +2743,11 @@ check_far_doubles(
 	return failed;
 }
 
-/* Tests the comparisons of doubles with every condition and pair of registers: 0, or 1 with the detail set. */
+/* Tests the comparisons of doubles or singles (op) with every condition and pair of registers: 0, or 1 with the detail set. */
 static int
 check_double_comparisons(
-	struct masm_check *check)
+	struct masm_check *check,
+	enum masm_check_op op)
 {
 	struct masm_check_case c;
 	unsigned cond;
@@ -2709,11 +2757,74 @@ check_double_comparisons(
 	/* Each condition with every pair of inputs. */
 	for (cond = 0; cond < (unsigned)VM_MASM_FCOND_COUNT; cond++) {
 		for (registers = 0; registers < 16U; registers++) {
-			check_case_init(&c, CHECK_FBRANCH, 96U);
+			check_case_init(&c, op, 96U);
 			c.fcond = (enum vm_masm_fcond)cond;
 			c.fa = (enum vm_masm_freg)(registers / 4U);
 			c.fb = (enum vm_masm_freg)(registers % 4U);
 			c.number = 100U * cond + registers;
+			failed = check_add(check, &c);
+			if (failed != 0)
+				return failed;
+		}
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/* Tests a double's load and store with every pair of registers: 0, or 1 with the detail set. */
+static int
+check_double_memory(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	unsigned registers;
+	int failed;
+
+	/* Each register loaded from each register's word. */
+	for (registers = 0; registers < 16U; registers++) {
+		check_case_init(&c, CHECK_FMEMORY, 32U);
+		c.fdst = (enum vm_masm_freg)(registers / 4U);
+		c.fa = (enum vm_masm_freg)(registers % 4U);
+		c.number = registers;
+		failed = check_add(check, &c);
+		if (failed != 0)
+			return failed;
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/*
+ * Tests the operations on singles in every overlap of their registers, each
+ * result given to one of the temporaries or RET: 0, or 1 with the detail set.
+ */
+static int
+check_singles(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	unsigned kind;
+	unsigned registers;
+	unsigned results;
+	int failed;
+
+	/* The registers a result may go to: the temporaries and RET. */
+	results = (unsigned)VM_MASM_RET - (unsigned)VM_MASM_T0 + 1U;
+
+	/* Each kind with every result and every pair of inputs (the square root's second input is not read). */
+	for (kind = 0; kind < CHECK_SINGLE_KINDS; kind++) {
+		for (registers = 0; registers < 64U; registers++) {
+			check_case_init(&c, CHECK_F32, 48U);
+			c.fdst = (enum vm_masm_freg)(registers / 16U);
+			c.fa = (enum vm_masm_freg)(registers / 4U % 4U);
+			c.fb = (enum vm_masm_freg)(registers % 4U);
+			c.dst = (enum vm_masm_reg)((unsigned)VM_MASM_T0 + registers % results);
+			c.value = kind;
+			c.number = 100U * kind + registers;
 			failed = check_add(check, &c);
 			if (failed != 0)
 				return failed;
@@ -3194,8 +3305,10 @@ check_write_operation(
 		vm_masm_jump(m, exit);
 	} else if (c->op == CHECK_PLACES) {
 		check_write_places(m, c);
-	} else if (c->op == CHECK_FBRANCH) {
+	} else if (c->op == CHECK_FBRANCH || c->op == CHECK_FBRANCH32) {
 		check_write_comparison(m, c);
+	} else if (c->op == CHECK_F32) {
+		check_write_single(m, c);
 	} else if (c->op >= CHECK_FMOV_FROM) {
 		check_write_double(m, c);
 	} else {
@@ -3595,6 +3708,8 @@ check_write_double(
 	struct vm_masm *m,
 	const struct masm_check_case *c)
 {
+	int32_t disp;
+
 	/* The operation. */
 	switch (c->op) {
 	case CHECK_FMOV_FROM:
@@ -3617,6 +3732,15 @@ check_write_double(
 	case CHECK_FLOAD_CONST:
 		vm_masm_fload_const(m, c->fdst, (uint32_t)c->value);
 		break;
+	case CHECK_FSQRT:
+		vm_masm_fsqrt(m, c->fdst, c->fa);
+		break;
+	case CHECK_FMEMORY:
+		/* The word fa came from, loaded into fdst and stored in the flag's word. */
+		disp = check_double_disp(c->fa);
+		vm_masm_fload64(m, c->fdst, VM_MASM_REGS, disp);
+		vm_masm_fstore64(m, c->fdst, VM_MASM_REGS, (int32_t)(8U * CHECK_FLAG));
+		break;
 	default:
 		/* The arithmetic. */
 		check_doubles_of[c->op - CHECK_FADD](m, c->fdst, c->fa, c->fb);
@@ -3624,7 +3748,11 @@ check_write_double(
 	}
 }
 
-/* Writes a comparison of doubles, and what notes in the flag's word which way it went. */
+/*
+ * Writes a comparison of doubles or singles, and what notes in the flag's word
+ * which way it went.  Singles are loaded from the words the double registers
+ * came from, and the doubles loaded back afterwards.
+ */
 static void
 check_write_comparison(
 	struct vm_masm *m,
@@ -3632,11 +3760,23 @@ check_write_comparison(
 {
 	vm_masm_label taken;
 	vm_masm_label join;
+	int32_t disp_a;
+	int32_t disp_b;
+
+	/* The places of the two inputs' words. */
+	disp_a = check_double_disp(c->fa);
+	disp_b = check_double_disp(c->fb);
 
 	/* The comparison. */
 	taken = vm_masm_label_new(m);
 	join = vm_masm_label_new(m);
-	vm_masm_fbranch(m, c->fcond, c->fa, c->fb, taken);
+	if (c->op == CHECK_FBRANCH32) {
+		vm_masm_fload32(m, c->fa, VM_MASM_REGS, disp_a);
+		vm_masm_fload32(m, c->fb, VM_MASM_REGS, disp_b);
+		vm_masm_fbranch32(m, c->fcond, c->fa, c->fb, taken);
+	} else {
+		vm_masm_fbranch(m, c->fcond, c->fa, c->fb, taken);
+	}
 
 	/* Not taken. */
 	vm_masm_store32_imm(m, VM_MASM_REGS, (int32_t)(8U * CHECK_FLAG), CHECK_NOT_TAKEN);
@@ -3646,6 +3786,67 @@ check_write_comparison(
 	vm_masm_bind(m, taken);
 	vm_masm_store32_imm(m, VM_MASM_REGS, (int32_t)(8U * CHECK_FLAG), CHECK_TAKEN);
 	vm_masm_bind(m, join);
+
+	/* The inputs as doubles again, for the store of every register. */
+	if (c->op == CHECK_FBRANCH32) {
+		vm_masm_fload64(m, c->fa, VM_MASM_REGS, disp_a);
+		vm_masm_fload64(m, c->fb, VM_MASM_REGS, disp_b);
+	}
+}
+
+/*
+ * Writes an operation on singles: the inputs loaded from the words the double
+ * registers came from, the result moved to dst with a NaN made the canonical
+ * one, the result's register given that, and the inputs' registers their
+ * doubles again.
+ */
+static void
+check_write_single(
+	struct vm_masm *m,
+	const struct masm_check_case *c)
+{
+	vm_masm_label done;
+	int32_t disp_a;
+	int32_t disp_b;
+
+	/* The inputs as singles. */
+	disp_a = check_double_disp(c->fa);
+	disp_b = check_double_disp(c->fb);
+	vm_masm_fload32(m, c->fa, VM_MASM_REGS, disp_a);
+	vm_masm_fload32(m, c->fb, VM_MASM_REGS, disp_b);
+
+	/* The operation. */
+	if (c->value == (int64_t)CHECK_SINGLE_SQRT) {
+		vm_masm_fsqrt32(m, c->fdst, c->fa);
+	} else {
+		vm_masm_farith32(m, (enum vm_masm_arithmetic)c->value, c->fdst, c->fa, c->fb);
+	}
+
+	/* Its bits in dst, the canonical NaN's where it is unordered with itself. */
+	done = vm_masm_label_new(m);
+	vm_masm_fmov32_to(m, c->dst, c->fdst);
+	vm_masm_fbranch32(m, VM_MASM_FEQ, c->fdst, c->fdst, done);
+	vm_masm_mov_imm32(m, c->dst, CHECK_SINGLE_NAN);
+	vm_masm_bind(m, done);
+	vm_masm_fmov_from(m, c->fdst, c->dst);
+
+	/* The inputs' registers, but the result's, hold their doubles again. */
+	if (c->fa != c->fdst)
+		vm_masm_fload64(m, c->fa, VM_MASM_REGS, disp_a);
+	if (c->fb != c->fdst)
+		vm_masm_fload64(m, c->fb, VM_MASM_REGS, disp_b);
+}
+
+/* Gives the displacement from REGS of the word a double register was loaded from. */
+static int32_t
+check_double_disp(
+	enum vm_masm_freg reg)
+{
+	unsigned word;
+
+	/* The registers from T1 on are the double registers' (check_put). */
+	word = CHECK_IN + (unsigned)VM_MASM_T1 + (unsigned)reg - (unsigned)VM_MASM_T0;
+	return (int32_t)(8U * word);
 }
 
 /*
@@ -3744,8 +3945,8 @@ check_run(
 			expected[CHECK_OUT + reg] = registers[CHECK_OUT + reg];
 	}
 
-	/* Which NaN the arithmetic gives is the machine's. */
-	if (c->op >= CHECK_FADD && c->op <= CHECK_FDIV) {
+	/* Which NaN the arithmetic and the square root give is the machine's. */
+	if (c->op >= CHECK_FADD && c->op <= CHECK_FSQRT) {
 		f = CHECK_OUT_DOUBLES + (unsigned)c->fdst;
 		not_number = check_is_nan(registers[f]);
 		not_expected = check_is_nan(expected[f]);
@@ -3978,6 +4179,8 @@ check_set_doubles(
 {
 	uint64_t bits;
 	uint64_t whole;
+	uint64_t chosen;
+	uint32_t low;
 	double value;
 	unsigned f;
 
@@ -3985,6 +4188,22 @@ check_set_doubles(
 	for (f = 0; f < (unsigned)VM_MASM_FREG_COUNT; f++) {
 		bits = check_pick_double(check);
 		check->doubles[f] = bits;
+	}
+
+	/*
+	 * For the singles, whose edges are rarely the low half of a double's: any
+	 * high half, which the code is not to read, and a low half at the edges in
+	 * half of the runs.
+	 */
+	if (c->op == CHECK_F32 || c->op == CHECK_FBRANCH32) {
+		for (f = 0; f < (unsigned)VM_MASM_FREG_COUNT; f++) {
+			bits = check_random(check);
+			chosen = check_random(check);
+			low = (uint32_t)(chosen >> 32);
+			if ((chosen & 1U) != 0U)
+				low = check_float_edges[(chosen >> 8) % CHECK_COUNT(check_float_edges)];
+			check->doubles[f] = (bits & ~UINT64_C(0xffffffff)) | low;
+		}
 	}
 
 	/* Two inputs that are the same. */
@@ -4546,6 +4765,11 @@ check_model_double(
 	uint64_t a;
 	uint64_t b;
 	uint32_t flag;
+	uint32_t single;
+	float first;
+	float second;
+	uint64_t first_bits;
+	uint64_t second_bits;
 	double value;
 	int32_t whole;
 	unsigned f;
@@ -4582,6 +4806,31 @@ check_model_double(
 		break;
 	case CHECK_FBRANCH:
 		holds = check_fcondition(c->fcond, a, b);
+		flag = CHECK_NOT_TAKEN;
+		if (holds != 0)
+			flag = CHECK_TAKEN;
+		memcpy(&expected[CHECK_FLAG], &flag, sizeof(flag));
+		break;
+	case CHECK_FSQRT:
+		value = sqrt(check_double_of(a));
+		check->doubles[c->fdst] = check_double_bits(value);
+		break;
+	case CHECK_FMEMORY:
+		check->doubles[c->fdst] = a;
+		expected[CHECK_FLAG] = a;
+		break;
+	case CHECK_F32:
+		single = check_single(c, (uint32_t)a, (uint32_t)b);
+		check->doubles[c->fdst] = single;
+		check_set(check, c->dst, single);
+		break;
+	case CHECK_FBRANCH32:
+		/* A double holds every single exactly, a NaN as a NaN. */
+		first = check_float_of((uint32_t)a);
+		second = check_float_of((uint32_t)b);
+		first_bits = check_double_bits((double)first);
+		second_bits = check_double_bits((double)second);
+		holds = check_fcondition(c->fcond, first_bits, second_bits);
 		flag = CHECK_NOT_TAKEN;
 		if (holds != 0)
 			flag = CHECK_TAKEN;
@@ -4627,6 +4876,61 @@ check_arithmetic(
 
 	/* The double, or a NaN of any kind. */
 	return result;
+}
+
+/* Gives in C the bits of an operation on singles, a NaN as the canonical one. */
+static uint32_t
+check_single(
+	const struct masm_check_case *c,
+	uint32_t a,
+	uint32_t b)
+{
+	float x;
+	float y;
+	float result;
+	uint32_t bits;
+
+	/* The inputs. */
+	x = check_float_of(a);
+	y = check_float_of(b);
+
+	/* The operation. */
+	switch (c->value) {
+	case VM_MASM_FADD:
+		result = x + y;
+		break;
+	case VM_MASM_FSUB:
+		result = x - y;
+		break;
+	case VM_MASM_FMUL:
+		result = x * y;
+		break;
+	case VM_MASM_FDIV:
+		result = x / y;
+		break;
+	default:
+		/* CHECK_SINGLE_SQRT. */
+		result = sqrtf(x);
+		break;
+	}
+
+	/* Its bits, any NaN's being the canonical one's. */
+	memcpy(&bits, &result, sizeof(bits));
+	if ((bits & ~CHECK_SINGLE_SIGN_BIT) > CHECK_SINGLE_INFINITY)
+		bits = (uint32_t)CHECK_SINGLE_NAN;
+	return bits;
+}
+
+/* Gives the single of its bits. */
+static float
+check_float_of(
+	uint32_t bits)
+{
+	float value;
+
+	/* The same bytes. */
+	memcpy(&value, &bits, sizeof(value));
+	return value;
 }
 
 /* Tells whether the called C function was given what a case's list says, and its result came back: 0 when so. */
