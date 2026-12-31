@@ -2996,8 +2996,14 @@ view_remotes_focus(
 		if (error == 0)
 			remotes->focus_frame = 0;
 	}
-	if (error == 0 && frame != 0 &&
-	    (frame != remotes->focus_frame || window_focused != remotes->focus_window || text_mode != remotes->focus_mode || enter != 0))
+
+	/* Then the one that has it now, when anything it was told changes. */
+	if (error == 0 &&
+	    frame != 0 &&
+	    (frame != remotes->focus_frame ||
+	     window_focused != remotes->focus_window ||
+	     text_mode != remotes->focus_mode ||
+	     enter != 0))
 		error = remote_focus_tell(remotes, frame, 1, window_focused, enter, text_mode);
 	if (error == 0) {
 		remotes->focus_frame = frame;

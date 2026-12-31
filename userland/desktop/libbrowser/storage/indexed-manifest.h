@@ -183,7 +183,23 @@ int wb_idb_manifest_read(const unsigned char *bytes, size_t length, struct wb_id
  */
 int wb_idb_manifest_copy(const struct wb_idb_manifest *from, struct wb_idb_manifest *to, int with_leaves);
 
-/* Gives the object store of an id, or NULL; the pointer holds until a store is added. */
+/* Gives the object store of an id, or NULL; the pointer holds until a store is added or removed. */
 struct wb_idb_manifest_store *wb_idb_manifest_find_store(const struct wb_idb_manifest *manifest, uint32_t id);
+
+/* Gives the index of an id in a store, or NULL; the pointer holds until an index is added or removed. */
+struct wb_idb_manifest_index *wb_idb_manifest_find_index(const struct wb_idb_manifest_store *store, uint32_t id);
+
+/*
+ * The change of a shape, for a change of version.  A new store has no index
+ * and no leaf, a new index no leaf; the name and the key path are copied, and
+ * the id is larger than every one there.  The add functions return 0, EINVAL
+ * (a missing argument, or a key path the manifest would refuse) or ENOMEM,
+ * and on failure change nothing; removing an id that is not there does
+ * nothing.
+ */
+int wb_idb_manifest_add_store(struct wb_idb_manifest *manifest, uint32_t id, const struct wb_units *name, int auto_increment, const struct wb_idb_manifest_path *path);
+void wb_idb_manifest_remove_store(struct wb_idb_manifest *manifest, uint32_t id);
+int wb_idb_manifest_add_index(struct wb_idb_manifest_store *store, uint32_t id, const struct wb_units *name, int unique, int multi_entry, const struct wb_idb_manifest_path *path);
+void wb_idb_manifest_remove_index(struct wb_idb_manifest_store *store, uint32_t id);
 
 #endif

@@ -24,6 +24,7 @@ srcs="tests/browser-indexed-checkpoint-host-test.c \
 	tests/browser-indexed-rig.c \
 	tests/browser-storage-crash.c \
 	$LB/storage/indexed-database.c \
+	$LB/storage/indexed-upgrade.c \
 	$LB/storage/indexed-transaction.c \
 	$LB/storage/indexed-commit.c \
 	$LB/storage/indexed-checkpoint.c \

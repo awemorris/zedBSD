@@ -813,6 +813,8 @@ window_commit_keep(
 	drop = 0U;
 	if (kept + length >= sizeof(window->last_commit))
 		drop = kept + length - (sizeof(window->last_commit) - 1U);
+
+	/* And on to a character's start. */
 	while (drop < kept && ((unsigned char)window->last_commit[drop] & 0xc0U) == 0x80U)
 		drop++;
 
@@ -1063,6 +1065,8 @@ window_search_delete(
 	/* Only bytes it has, whole characters. */
 	if ((size_t)before > window->search_length)
 		return;
+
+	/* Not in the middle of a character. */
 	length = window->search_length - (size_t)before;
 	if (((unsigned char)window->search_query[length] & 0xc0U) == 0x80U)
 		return;

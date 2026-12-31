@@ -5245,7 +5245,11 @@ shell_text_input(
 	 * ordinary one.
 	 */
 	session = browser_view_text_session(tab->view);
-	same_field = session == tab->text_session && !tab->text_secret;
+	same_field = 0;
+	if (session == tab->text_session && !tab->text_secret)
+		same_field = 1;
+
+	/* A new session: the text input goes off first, except around a password field. */
 	if (session != tab->text_session) {
 		if (!secret && !tab->text_secret)
 			kl_window_text_input(state->window.kui, 0);
@@ -5284,7 +5288,9 @@ shell_text_input(
 	 * It waits with a context not yet known: the input method would be
 	 * given the text told before along with it, which the commit made old.
 	 */
-	if (known || secret || !same_field)
+	if (known ||
+	    secret ||
+	    !same_field)
 		kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1] + (int)state->top, (int)caret[2], (int)caret[3]);
 
 	/* The text input is on. */

@@ -1169,6 +1169,8 @@ struct layout_box {
 	layout_unit reuse_float_entry;
 	/* How far above its top its content in its parent's context was placed (negative margins; 0: not above). */
 	layout_unit rise;
+	/* How far down its align-content (or a button's centring) moved the block's content. */
+	layout_unit content_shift;
 	/* The floats the block's content left in its parent's formatting context (set with the record; NULL: none). */
 	struct layout_kept_floats *kept_floats;
 	/* How high the box was where it was too tall beside a float (NULL: it never was). */
@@ -1297,7 +1299,7 @@ struct layout_highlights {
 	struct wb_vector styles;
 };
 
-struct paint_snapshot;
+struct paint_picture;
 
 /*
  * One name of a view transition (https://drafts.csswg.org/css-view-transitions-1/): the root or an element, what
@@ -1321,7 +1323,7 @@ struct layout_transition_name {
 	/* The elements captured (only their addresses are compared, no node is kept alive; NULL: none). */
 	const struct dom_node *old_node;
 	const struct dom_node *new_node;
-	struct paint_snapshot *old_image;
+	struct paint_picture *old_image;
 	/*
 	 * The declarations of the captured properties the group's rule takes (the new state's, or the old one's without one), and the
 	 * old state's backdrop-filter, which the group's animation starts from; allocated, NULL before the capture.
@@ -2522,8 +2524,11 @@ void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit en
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
 uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);
 
-/* Centers a button's content in the height it has beyond content_height (block.c). */
-void layout_center_button(struct layout_box *box, layout_unit content_height);
+/* Reports a block container's align-content (a cell's vertical-align too) as a vertical-align, or -1 for none (block.c). */
+int layout_content_valign(const struct layout_box *box);
+
+/* Centers a button's content, or places a block container's by its align-content, in the height it has beyond content_height (block.c). */
+void layout_place_content(struct layout_box *box, layout_unit content_height);
 
 /* Moves down the floats and the inline blocks inside an inline box, with the lines of the block they are placed from (block.c). */
 void layout_shift_inline_content(struct layout_box *box, layout_unit shift);

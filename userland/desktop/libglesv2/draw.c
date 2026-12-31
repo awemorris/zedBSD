@@ -403,8 +403,13 @@ gles_read_pixels(
 				 rows + ((size_t)(row - y) * (size_t)width + (size_t)(column - x)) * pixel);
 	}
 
-	/* Everything recorded before is done: the frame's resources are free again. */
-	gles_frame_finished(state, 1);
+	/*
+	 * Everything recorded before is done: the frame's resources are free
+	 * again.  A read surface of its own leaves what the draw surface
+	 * recorded unsubmitted, whose resources then stay.
+	 */
+	if (read.surface == context->draw || !context->draw->recorded)
+		gles_frame_finished(state, 1);
 
 	/* Succeeded: the rows. */
 	return 0;

@@ -12,6 +12,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <string.h>
 
 /* One unfinished subtree refers only to participants retained by the source and copy roots. */
 struct clone_frame {
@@ -34,6 +35,8 @@ struct clone_roots {
 	struct dom_node *pending;
 };
 
+static int clone_document_addresses(struct dom_document *source, struct dom_document *copy);
+static int clone_document_children(struct vm_realm *realm, struct dom_document *source, struct dom_document *copy);
 static int clone_shallow(struct dom_document *document, struct dom_node *source, struct dom_node **pending, const struct clone_registry *registry, struct dom_node **created);
 static void clone_element_registry(struct dom_node *source, struct dom_node *copy, const struct clone_registry *registry);
 static int clone_keeps_null(const struct dom_node *source);
@@ -133,6 +136,164 @@ bind_clone_node(
 
 	/* Succeeded: ownership passes to the caller without an intervening allocation. */
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Copies a Document, as cloneNode() of one does: a document without a window of
+ * the same kind, encoding, content type, URL, base URL and mode, with the
+ * custom element registry of the source when that is a scoped one, and when
+ * deep with copies of the source's children.
+ *
+ * The caller roots the source, and the copy before its next allocation.
+ */
+int
+bind_clone_document(
+	struct vm_realm *realm,
+	struct dom_document *source,
+	int deep,
+	struct dom_document **created)
+{
+	struct dom_document *copy;
+	struct vm_cell *held;
+	int keep;
+	int error;
+
+	/* An empty document of the source's realm stands for the copy. */
+	error = bind_document_windowless(realm, source, &copy);
+	if (error != 0)
+		return error;
+
+	/* The copy stays alive while its strings and its nodes are made. */
+	held = &copy->node.cell;
+	error = vm_heap_add_root(realm->heap, &held);
+	if (error != 0)
+		return error;
+
+	/* Gives the copy the source's URL and the base URL it resolves against. */
+	error = clone_document_addresses(source, copy);
+	if (error != 0) {
+		vm_heap_remove_root(realm->heap, &held);
+		return error;
+	}
+
+	/* What a document is, apart from its window and its tree, goes with it. */
+	copy->content = source->content;
+	copy->quirks = source->quirks;
+	copy->character_set = source->character_set;
+	copy->resource_mime = source->resource_mime;
+	copy->xml_encoding = source->xml_encoding;
+	copy->xml_standalone = source->xml_standalone;
+
+	/* A scoped registry goes with the copy; a window's own one does not (the copy has no window). */
+	if ((source->node.flags & DOM_NODE_REGISTRY_OWN) != 0U && source->registry != NULL) {
+		keep = 0;
+		if ((source->node.flags & DOM_NODE_REGISTRY_KEEP) != 0U)
+			keep = 1;
+		dom_registry_set(&copy->node, source->registry, keep);
+	}
+
+	/* A deep copy takes the doctype, the comments and the element's tree. */
+	if (deep) {
+		error = clone_document_children(realm, source, copy);
+		if (error != 0) {
+			vm_heap_remove_root(realm->heap, &held);
+			return error;
+		}
+	}
+
+	/* Succeeded: the caller receives the complete copy before any other allocation. */
+	vm_heap_remove_root(realm->heap, &held);
+	*created = copy;
+	return 0;
+}
+
+/*
+ * Gives a copy of a document the source's URL, and the base URL the source
+ * resolves against when that is another one (a blank frame's document takes its
+ * parent's).  The copy has no window, so it keeps both itself.
+ */
+static int
+clone_document_addresses(
+	struct dom_document *source,
+	struct dom_document *copy)
+{
+	struct wb_buffer url;
+	struct wb_buffer base;
+	const char *url_text;
+	const char *base_text;
+	int differs;
+	int error;
+
+	/* What document.URL reads of the source. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&base);
+	error = bind_document_url(source, 0, &url);
+	if (error != 0) {
+		wb_buffer_release(&url);
+		return error;
+	}
+
+	/* What the source resolves against without a base element. */
+	error = bind_document_url(source, 1, &base);
+	if (error != 0) {
+		wb_buffer_release(&url);
+		wb_buffer_release(&base);
+		return error;
+	}
+
+	/* The URL the source keeps is shared; a window's own is made into a string. */
+	url_text = wb_buffer_string(&url);
+	copy->resource_url = source->resource_url;
+	if (copy->resource_url == NULL) {
+		copy->resource_url = vm_string_from_utf8(copy->heap, url_text, url.length);
+		if (copy->resource_url == NULL) {
+			wb_buffer_release(&url);
+			wb_buffer_release(&base);
+			return ENOMEM;
+		}
+	}
+
+	/* A base URL of its own is kept beside the URL. */
+	base_text = wb_buffer_string(&base);
+	differs = strcmp(url_text, base_text);
+	if (differs != 0) {
+		copy->fallback_base = vm_string_from_utf8(copy->heap, base_text, base.length);
+		if (copy->fallback_base == NULL) {
+			wb_buffer_release(&url);
+			wb_buffer_release(&base);
+			return ENOMEM;
+		}
+	}
+
+	/* Succeeded: the copy reports the addresses the source did. */
+	wb_buffer_release(&url);
+	wb_buffer_release(&base);
+	return 0;
+}
+
+/* Copies each child of a document, with its whole tree, into the copy of the document. */
+static int
+clone_document_children(
+	struct vm_realm *realm,
+	struct dom_document *source,
+	struct dom_document *copy)
+{
+	struct dom_node *child;
+	struct dom_node *made;
+	int error;
+
+	/* No script runs while copying, so the source's children stay as they are. */
+	for (child = source->node.first_child; child != NULL; child = child->next) {
+		error = bind_clone_node(realm, copy, child, 1, NULL, &made);
+		if (error != 0)
+			return error;
+
+		/* The copy holds the node before the next allocation. */
+		dom_append_child(&copy->node, made);
+	}
+
+	/* Succeeded: the children are copied in their order. */
+	return 0;
 }
 
 /* Copies one native node, retaining it before attribute or form-state initialization. */

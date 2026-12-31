@@ -6,7 +6,7 @@
  */
 
 /*
- * Forms (ws074-p032): typing into the focused text control, the
+ * Forms: typing into the focused text control, the
  * activation of buttons, checkboxes and radio buttons, and a form's
  * submission.
  *
@@ -1955,24 +1955,36 @@ form_caret_block(
 			control = dom_control_of(element);
 			if (control == NULL || control->caret != control->anchor)
 				return NULL;
+
+			/* Nor while the input method hides the composed text's cursor. */
 			if (control->compose_length != 0 && !control->compose_caret)
 				return NULL;
+
+			/* The block is in the control. */
 			return element;
 		}
 	}
 
 	/* Else the editing host, with a cursor shown in what is composed. */
 	host = page_editing_host(page);
-	if (host == NULL || (page->editing.composing && !page->editing.caret))
+	if (host == NULL ||
+	    (page->editing.composing &&
+	     !page->editing.caret))
 		return NULL;
 
 	/* Its document's selection, collapsed. */
 	window = page->window;
 	if (host->node.document != page->document)
 		window = host->node.document->view;
+
+	/* The selection's ends. */
 	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
-	if (!found || start != end || start_offset != end_offset)
+	if (!found ||
+	    start != end ||
+	    start_offset != end_offset)
 		return NULL;
+
+	/* Succeeded: the block is in the host. */
 	return host;
 }
 
@@ -2044,8 +2056,8 @@ page_compose_element(
 }
 
 /*
- * Gives what an input method reads around the focused control's caret
- * (ws177-p019): its value as UTF-8 into text, the caret's byte offset in
+ * Gives what an input method reads around the focused control's caret:
+ * its value as UTF-8 into text, the caret's byte offset in
  * it (no text and offset 0 while something is selected), and what the
  * control is for (PAGE_PURPOSE_*: by its inputmode, else
  * by its type) with its hints (a textarea is PAGE_HINT_MULTILINE).  A
@@ -2087,6 +2099,8 @@ page_compose_context(
 		element = page_editing_host(page);
 		if (element == NULL)
 			return 0;
+
+		/* The run of text around its caret, and what it is for. */
 		page_editing_context(page, element, text, caret);
 		(void)form_mode_purpose(element, purpose);
 		*hints = PAGE_HINT_MULTILINE;
@@ -2138,8 +2152,12 @@ page_compose_context(
 		before = control->caret;
 		if (composed)
 			before = start;
+
+		/* Never past the value's end. */
 		if (before > value.length)
 			before = value.length;
+
+		/* Told unless something else is selected. */
 		if (composed || control->caret == control->anchor) {
 			error = wb_units_to_utf8(value.data, before, text);
 			if (error == 0) {
@@ -2777,7 +2795,10 @@ form_compose(
 	}
 
 	/* The input method's cursor shows unless it hides it or a part is chosen. */
-	caret = cursor >= 0 && !(begin >= 0 && begin < cursor);
+	caret = 0;
+	if (cursor >= 0 &&
+	    !(begin >= 0 && begin < cursor))
+		caret = 1;
 
 	/* The cursor in units: as many as the bytes before it make (the end when it is hidden or past it). */
 	length = strlen(text);

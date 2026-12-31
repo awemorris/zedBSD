@@ -2243,6 +2243,8 @@ page_start_scripts(
 	host.fonts_watch = page_fonts_watch;
 	host.animation_tick = page_animation_tick;
 	host.timeline_tick = page_timeline_tick;
+	host.script_timeline = page_timeline_script;
+	host.script_timeline_source = page_timeline_script_source;
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
@@ -9633,8 +9635,11 @@ script_settle_rounds(
 		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
 		requests = page->loader != NULL && script_requests_waiting(page);
 
-		/* A media's engine opening its file on its own thread, and an audio context computing, are waited for within the bound too. */
-		opening = (page_media_opening(page) || bind_web_audio_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+		/*
+		 * A media's engine opening its file on its own thread, an audio context computing and a WebGL picture running
+		 * on the device are waited for within the bound too: the clock's leaps would pass by what takes real time.
+		 */
+		opening = (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
 
 		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
 		if (page->frames_held && page->frame_loads.count != 0) {

@@ -133,7 +133,7 @@ layout_transition_release(
 	size_t index;
 
 	for (index = 0; index < transition->count; index++) {
-		paint_snapshot_release(transition->names[index].old_image);
+		paint_picture_release(transition->names[index].old_image);
 		free(transition->names[index].look);
 		free(transition->names[index].old_backdrop);
 	}

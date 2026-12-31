@@ -1713,6 +1713,7 @@ int browser_view_focus(struct browser_view *view, int focused);
 #define BROWSER_TEXT_MODE_KANA		1U
 #define BROWSER_TEXT_MODE_COMPOSE	2U
 
+/* Tells the view what the keys type now. */
 int browser_view_text_mode(struct browser_view *view, unsigned mode);
 
 /*
@@ -1970,6 +1971,7 @@ int browser_view_find_select(struct browser_view *view);
 #define BROWSER_TEXT_HINT_SENSITIVE	0x80U
 #define BROWSER_TEXT_HINT_MULTILINE	0x200U
 
+/* Gives what is read around the caret of the focused element, as said above. */
 int browser_view_text_context(struct browser_view *view, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
 
 /*

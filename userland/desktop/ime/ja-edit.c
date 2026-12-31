@@ -88,6 +88,8 @@ ja_core_commit_char(
 		mark = edit_half_mark(core->units[count].code);
 		if (!mark)
 			break;
+
+		/* It goes with the first character. */
 		count++;
 	}
 
@@ -113,6 +115,7 @@ ja_core_commit_char(
 		if (error != 0)
 			complete = false;
 
+		/* It leaves the composition, committed or not. */
 		ja_engine_remove_unit(core, 0);
 	}
 
@@ -125,7 +128,13 @@ ja_core_commit_char(
 	}
 
 	/* The cursor stays where it was among the rest. */
-	core->caret = core->caret > count ? core->caret - count : 0U;
+	if (core->caret > count) {
+		core->caret -= count;
+	} else {
+		core->caret = 0;
+	}
+
+	/* Ends the record of the commit, which left nothing of a segment. */
 	ja_undo_end(core, record, out, start, 0, complete);
 }
 
@@ -379,6 +388,7 @@ edit_take_first(
 		edit_rest_shown(core, shown + first, length - first);
 	}
 
+	/* The reading of the rest is no longer needed. */
 	free(text);
 
 	/* Only the segment in focus changed; what it has left is at the front. */
@@ -582,6 +592,8 @@ edit_replace_units(
 		segment = &core->segments[i];
 		if (segment->start < start + count)
 			continue;
+
+		/* The others move by the change in the number of characters. */
 		segment->start = segment->start - count + new_count;
 		segment->end = segment->end - count + new_count;
 	}
@@ -636,6 +648,8 @@ edit_char_length(
 		next = ja_utf8_decode(text + used, length - used, &code);
 		if (code != EDIT_HALF_VOICED && code != EDIT_HALF_SEMI_VOICED)
 			break;
+
+		/* The mark is part of the character. */
 		used += next;
 	}
 
@@ -689,13 +703,17 @@ edit_match_units(
 		/* The first character's units. */
 		if (at == 0U)
 			*first = taken;
+
+		/* The next shown character starts after them. */
 		unit += taken;
 	}
 
-	/* Succeeded when every unit is taken. */
-	if (unit == segment->end)
-		return true;
-	return false;
+	/* Units left over are not stood for by what is shown. */
+	if (unit != segment->end)
+		return false;
+
+	/* Succeeded: what is shown stands one for one for the characters typed. */
+	return true;
 }
 
 /*
@@ -730,7 +748,10 @@ edit_match_char(
 	used = ja_utf8_decode(text, length, &code);
 	katakana = ja_to_katakana(value);
 	mark = ja_engine_half_mark(value);
-	if (used == length && (code == value || code == katakana || code == mark))
+	if (used == length &&
+	    (code == value ||
+	     code == katakana ||
+	     code == mark))
 		return 1;
 
 	/* The half-width katakana of one unit, with its voiced mark. */
@@ -748,6 +769,8 @@ edit_match_char(
 		used = ja_utf8_decode(text + done, length - done, &code);
 		if (at + taken >= end || core->units[at + taken].code != code)
 			return 0;
+
+		/* One unit per code point. */
 		taken++;
 	}
 
@@ -801,6 +824,8 @@ edit_next_form_count(
 		count = segment->form_count + 1U;
 		if (count > segment->end - segment->start)
 			count = 0;
+
+		/* Reports how many characters stay in hiragana. */
 		return count;
 	case JA_FORM_FULL_ASCII:
 	case JA_FORM_HALF_ASCII:
@@ -867,6 +892,7 @@ edit_form_text(
 				break;
 			}
 
+			/* The bytes of the half-width kana, with its mark. */
 			half_length = strlen(half);
 			memcpy(out + length, half, half_length);
 			length += half_length;
@@ -925,14 +951,19 @@ edit_write_letters(
 				return 0;
 		}
 
-		return ja_utf8_encode(unit->code, out);
+		/* Written as it is. */
+		length = ja_utf8_encode(unit->code, out);
+		return length;
 	}
 
 	/* Its letters also spell a character past the segment, which stays in kana there. */
 	for (i = segment->end; i < core->unit_count; i++) {
 		after = &core->units[i];
-		if (after->joined && after->spelling == unit->spelling)
-			return ja_utf8_encode(unit->code, out);
+		if (after->joined && after->spelling == unit->spelling) {
+			/* Written as it is. */
+			length = ja_utf8_encode(unit->code, out);
+			return length;
+		}
 	}
 
 	/* The letters typed for it. */
@@ -941,6 +972,8 @@ edit_write_letters(
 		code = (unsigned char)unit->raw[i];
 		if (form == JA_FORM_FULL_ASCII)
 			code = ja_to_full_ascii(code);
+
+		/* The letter in the width asked for. */
 		length += ja_utf8_encode(code, out + length);
 	}
 
@@ -981,13 +1014,16 @@ edit_capitalize(
 			letter = ja_engine_half_mark(code);
 
 		/* Anything but a letter stays. */
-		if (!((letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z')))
+		if (!((letter >= 'a' && letter <= 'z') ||
+		      (letter >= 'A' && letter <= 'Z')))
 			continue;
 
 		/* A capital, or for the second way only the first letter. */
 		upper = true;
 		if (count == 2U && !first)
 			upper = false;
+
+		/* Any later letter is not the first. */
 		first = false;
 
 		/* The same letter in the case asked for. */
@@ -999,6 +1035,7 @@ edit_capitalize(
 			continue;
 		}
 
+		/* Writes it over the letter, the same length. */
 		(void)ja_utf8_encode(changed, text + at);
 	}
 }
