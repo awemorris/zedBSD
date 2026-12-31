@@ -157,9 +157,11 @@ $directory/js/unicode-props-table.c
 $directory/webgpu/run-device.c
 $directory/webgpu/run-format.c
 $directory/webgpu/run-memory.c
+$directory/webgpu/run-pipeline.c
 $directory/webgpu/run-retire.c
 $directory/webgpu/run-sets.c
 $directory/webgpu/run-staging.c
+$directory/webgpu/run-steps.c
 $directory/webgpu/run-submit.c
 $directory/webgpu/format.c
 $directory/webgpu/limits.c

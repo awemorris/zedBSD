@@ -230,17 +230,12 @@ test_dispatch(void)
 	struct webgpu_buffer *pair[2];
 	struct webgpu_group *groups[4];
 	const uint32_t *offsets[4];
-	VkShaderModuleCreateInfo module_create;
-	VkComputePipelineCreateInfo create;
-	VkShaderModule module;
 	VkPipeline made;
 	VkDescriptorSet first;
 	VkDescriptorSet again;
 	uint32_t value;
 	uint32_t index;
 	unsigned before;
-	const char *why;
-	VkResult result;
 	int error;
 
 	/* Set 0: two uniforms; set 1: two read-only; sets 2 and 3: one written each. */
@@ -286,30 +281,11 @@ test_dispatch(void)
 	value = 4U;
 	(void)webgpu_run_backend.write(&run, read_only, 256U, &value, 4U);
 
-	/* The layouts, and a pipeline of the words the translation made. */
-	why = "";
-	error = webgpu_run_form_native(&run, pipeline->form, &why);
-	run_check(error == 0, "the layouts of the shape are made");
-	if (error != 0)
+	/* The pipeline the run made of it. */
+	run_check(pipeline->object.invalid == 0, "the pipeline");
+	if (pipeline->object.invalid != 0)
 		return;
-	memset(&module_create, 0, sizeof(module_create));
-	module_create.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-	module_create.codeSize = pipeline->stage.emitted.count * sizeof(uint32_t);
-	module_create.pCode = pipeline->stage.emitted.words;
-	result = vkCreateShaderModule(run.device, &module_create, NULL, &module);
-	run_check(result == VK_SUCCESS, "the shader module");
-	memset(&create, 0, sizeof(create));
-	create.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-	create.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-	create.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-	create.stage.module = module;
-	create.stage.pName = "main";
-	create.layout = webgpu_run_form_layout(pipeline->form);
-	result = vkCreateComputePipelines(run.device, VK_NULL_HANDLE, 1U, &create, NULL, &made);
-	run_check(result == VK_SUCCESS, "the pipeline");
-	vkDestroyShaderModule(run.device, module, NULL);
-	if (result != VK_SUCCESS)
-		return;
+	made = webgpu_run_pipeline_of(&pipeline->object);
 
 	/* The dispatch, with the offsets the dynamic bindings were given. */
 	offsets[0] = dynamic;
@@ -333,7 +309,6 @@ test_dispatch(void)
 	run_check(sets_allocated == before, "finding a set allocates none");
 
 	/* The groups' sets go to the retire queue; the shape goes with the pipeline. */
-	vkDestroyPipeline(run.device, made, NULL);
 	for (index = 0U; index < 4U; index++) {
 		webgpu_object_release(&groups[index]->object);
 		webgpu_object_release(&group_layouts[index]->object);
@@ -492,14 +467,19 @@ test_refused(void)
 	int found;
 	int error;
 
+	/* Pipelines a GPU of these limits cannot bind are refused at their making. */
+	kept = run.limits;
+	run.limits.maxPerStageDescriptorStorageBuffers = 1U;
+	run.limits.maxDescriptorSetSamplers = 0U;
 	first = make_pipeline(NULL, buffers);
 	second = make_pipeline(NULL, pair);
 	run_check(first->form != NULL && second->form != NULL, "two shapes to refuse");
 	if (first->form == NULL || second->form == NULL)
 		return;
+	run_check(first->object.invalid != 0 && second->object.invalid != 0, "their pipelines are refused");
 
 	/* One storage buffer a stage is one too few. */
-	kept = run.limits;
+	run.limits = kept;
 	run.limits.maxPerStageDescriptorStorageBuffers = 1U;
 	before = layouts_made;
 	why = "";
@@ -561,6 +541,7 @@ test_close_alive(void)
 	webgpu_run_buffers_close(&run);
 	webgpu_run_device_close(&run);
 	run_check(run.sets == NULL && pipeline->form->native == NULL && groups[0]->object.native == NULL, "the close leaves nothing of the run");
+	run_check(run.pipelines == NULL && pipeline->object.native == NULL, "the close destroys the pipelines left");
 
 	webgpu_object_release(&groups[0]->object);
 	webgpu_object_release(&pipeline->object);
@@ -652,8 +633,7 @@ make_pipeline_layout(
 }
 
 /*
- * A compute pipeline of the device layer.  The run does not make the pipeline
- * yet, so it is refused; its shape and translated words stay.
+ * A compute pipeline of the device layer, made on the run.
  */
 static struct webgpu_compute_pipeline *
 make_pipeline(
