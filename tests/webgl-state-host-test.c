@@ -1262,7 +1262,7 @@ test_lost(
 	webgl_context_report(context, report_note, &reports);
 	webgl_enable(context, GL_BLEND);
 	webgl_scissor(context, 0, 0, -1, 1);
-	webgl_context_lose(context);
+	webgl_session_lose(context->session);
 
 	first = webgl_get_error(context);
 	second = webgl_get_error(context);

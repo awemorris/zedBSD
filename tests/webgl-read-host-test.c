@@ -1194,7 +1194,7 @@ test_picture(
 		expect(context, GL_NO_ERROR, "no error after them");
 
 		/* A lost context has none. */
-		webgl_context_lose(context);
+		webgl_session_lose(context->session);
 		error = webgl_read_picture(context, picture, sizeof(picture));
 		check(error == EIO, "a lost context has no picture");
 		webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, picture, 4U, GL_UNSIGNED_BYTE);

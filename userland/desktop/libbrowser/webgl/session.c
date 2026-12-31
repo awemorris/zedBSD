@@ -154,7 +154,7 @@ webgl_session_current(
 	if (made != EGL_TRUE) {
 		error = eglGetError();
 		if (error == EGL_CONTEXT_LOST)
-			webgl_context_lose(context);
+			webgl_session_lose(session);
 		return EIO;
 	}
 
@@ -215,7 +215,7 @@ webgl_session_flush(
 	/* The swap of a pbuffer shows nothing: it submits and waits. */
 	swapped = eglSwapBuffers(session->display, session->surface);
 	if (swapped != EGL_TRUE) {
-		session->lost = 1;
+		webgl_session_lose(session);
 		return EIO;
 	}
 
@@ -224,13 +224,14 @@ webgl_session_flush(
 }
 
 /*
- * Marks the session of a context, and so all its contexts, lost.
+ * Marks a session, and so all its contexts, lost: its device takes nothing
+ * more.
  */
 void
-webgl_context_lose(
-	struct webgl_context *context)
+webgl_session_lose(
+	struct webgl_session *session)
 {
-	context->session->lost = 1;
+	session->lost = 1;
 }
 
 /* Returns the agent's open session of an origin, or NULL; called with the lock held. */

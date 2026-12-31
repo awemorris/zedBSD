@@ -1542,11 +1542,13 @@ test_lost(
 	context = page.context;
 	texture = texture_make(context, GL_TEXTURE_2D);
 	bytes = bytes_none();
-	webgl_context_lose(context);
+	webgl_session_lose(context->session);
 
 	/* Every call is silent. */
 	none = webgl_create_texture(context);
-	check(none == NULL, "a lost context makes nothing");
+	check(none != NULL && none->name == 0U, "a lost context makes a texture of no GL name");
+	check(none != NULL && webgl_is_texture(context, none) == 0, "which is no texture");
+	webgl_object_drop(none);
 	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
 	webgl_compressed_refuse(context, "compressedTexImage2D", GL_TEXTURE_2D);

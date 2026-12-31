@@ -1299,6 +1299,7 @@ test_lost(
 	struct webgl_session *session;
 	struct webgl_context *context;
 	struct webgl_object *buffer;
+	struct webgl_object *made;
 	struct webgl_value value;
 	const unsigned char bytes[4] = { 1U, 2U, 3U, 4U };
 	const GLfloat floats[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -1312,11 +1313,14 @@ test_lost(
 	}
 	buffer = webgl_create_buffer(context);
 	webgl_bind_buffer(context, GL_ARRAY_BUFFER, buffer);
-	webgl_context_lose(context);
+	webgl_session_lose(context->session);
 	first = webgl_get_error(context);
 	check(first == WEBGL_CONTEXT_LOST_WEBGL, "the loss is told");
 
-	check(webgl_create_buffer(context) == NULL, "createBuffer gives null");
+	made = webgl_create_buffer(context);
+	check(made != NULL && made->name == 0U, "createBuffer gives an object of no GL name");
+	check(made != NULL && webgl_is_buffer(context, made) == 0, "which is no buffer");
+	webgl_object_drop(made);
 	webgl_delete_buffer(context, buffer);
 	check(!buffer->deleted, "deleteBuffer does nothing");
 	check(webgl_is_buffer(context, buffer) == 0, "isBuffer is false");
