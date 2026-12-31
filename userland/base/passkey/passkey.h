@@ -43,6 +43,10 @@
 #define PASSKEY_OP_SET_METHODS	15
 /* The PIN and, unless empty, the password, both set without the old ones (sessiond confirmed the person). */
 #define PASSKEY_OP_SET_PIN	16
+/* The Secure PIN's (passkey-tpm's): the key for a new PIN, the same without an account here, and what the chip is. */
+#define PASSKEY_OP_ENROLL_TPM	17
+#define PASSKEY_OP_MAKE_LINE	18
+#define PASSKEY_OP_CHIP_STATE	19
 
 /* The file, its first line, and the version this passkey writes. */
 #ifndef PASSKEY_FILE
