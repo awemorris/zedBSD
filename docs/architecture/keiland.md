@@ -2668,7 +2668,8 @@ passkey uses the same routine as the console `login`
 
 1. Look the account up in `/etc/passwd`, then its hash in `/etc/shadow`
    (readable only by root).
-2. A hash starting with `!` or `*` is a locked account and takes no password.
+2. A hash starting with `!` or `*` is a locked account and takes no password
+   (`*passkey`, an account without a password, takes none either).
    An empty hash takes only an empty password.
 3. Otherwise hash the password with `crypt()` and the stored salt (SHA-512
    crypt), and compare.
@@ -2751,6 +2752,17 @@ the window shows "Loading..." after 300 ms and, after ten seconds, that it is
 still waiting. A mount whose server does not answer is told apart from a folder
 that cannot be opened. A folder already shown keeps its old items until the new
 reading is complete, and the desktop never shows a reading part way.
+
+A copy, a move, a removal or a move to the Trash is planned and carried out on
+one more thread, in a pool of its own, so that a long operation takes none of
+the readings' threads (`task-run.c`). One operation runs at a time, in the order
+asked. While its thread works, only that thread touches the operation; the
+window draws the progress the thread copies out under the pool's lock, and a
+press of the cancel button asks it to stop, which it does once the file system
+call it is in returns. Closing the window stops every operation and waits, so
+that an item being replaced is put back before the program ends. What undo needs
+to know from the file system (whether a copy has a Trash to be moved to) is asked
+by that thread too.
 
 ## What a drop does in Files
 

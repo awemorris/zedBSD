@@ -188,6 +188,17 @@ kern_text_clear(
 	screen_used = 0;
 }
 
+/* Has no serial line: every console here has a screen, so the output goes on to it. */
+static int
+kern_text_line_write(
+	const char *bytes,
+	size_t length)
+{
+	(void)bytes;
+	(void)length;
+	return 0;
+}
+
 /* Has no cursor to show. */
 static void
 kern_text_update_cursor(

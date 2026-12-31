@@ -1848,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	Réessayez l
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Aucune connexion Wi-Fi ni filaire détectée. Appuyez sur Suivant ; Paramètres > Ethernet ou Wi-Fi permet de vous connecter plus tard.
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	L'écran d'accueil n'a pas pu être marqué comme terminé ; il réapparaîtra à la prochaine connexion. Appuyez à nouveau pour continuer.
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	Saisissez une adresse IPv4 comme 192.168.1.20.
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	Saisissez un masque de sous-réseau comme 255.255.255.0.
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	C'est l'adresse du sous-réseau ou celle de diffusion ; choisissez-en une autre.
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	Le routeur doit être une autre adresse du même sous-réseau.
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	Le serveur DNS 1 n'est pas une adresse IPv4 joignable.
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	Le serveur DNS 2 n'est pas une adresse IPv4 joignable.
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	Saisissez d'abord le serveur DNS 1.
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	Application des réglages de {1}...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	Les réglages de {1} ont été appliqués et enregistrés.
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	Seul un membre du groupe network peut modifier les paramètres filaires.
 # userland/desktop/settings/wired.c:255

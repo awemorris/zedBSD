@@ -407,6 +407,9 @@ enum glsl_node_kind {
 /* A node of a long chain in a web page's shader that was checked before the node above it. */
 #define GLSL_NODE_PREPARED	0x2000U
 
+/* A switch that a continue inside it leaves for the loop around it. */
+#define GLSL_NODE_CONTINUED	0x4000U
+
 /*
  * A memory arena: the blocks one compile or one link allocates from, all
  * freed together.  An allocation that fails jumps to `failure`.

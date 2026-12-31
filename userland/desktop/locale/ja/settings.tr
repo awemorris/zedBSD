@@ -1848,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	キーをも
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > イーサネット」または「Wi-Fi」から接続できます。
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	192.168.1.20 のような IPv4 アドレスを入力してください。
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	255.255.255.0 のようなサブネットマスクを入力してください。
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	このアドレスはサブネット自体かブロードキャストのものです。別のアドレスを選んでください。
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	ルーターは同じサブネットの別のアドレスにしてください。
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	DNS サーバー 1 は到達できる IPv4 アドレスではありません。
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	DNS サーバー 2 は到達できる IPv4 アドレスではありません。
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	DNS サーバー 1 を先に入力してください。
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	{1} の設定を適用しています...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	{1} の設定を適用して保存しました。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	network グループのメンバーのみが有線設定を変更できます。
 # userland/desktop/settings/wired.c:255

@@ -90,6 +90,42 @@ webgl_object_drop(
 }
 
 /*
+ * About how many bytes an object keeps outside the page's heap: OpenGL ES's
+ * memory while the object's context has it, and the layer's copy of a buffer
+ * of indices.  0 for the other kinds and for one that keeps none any more.
+ */
+uint64_t
+webgl_object_bytes(
+	const struct webgl_object *object)
+{
+	const struct webgl_buffer *buffer;
+	const struct webgl_texture *texture;
+	uint64_t bytes;
+
+	/* The memory of the kind. */
+	bytes = 0U;
+	switch (object->kind) {
+	case WEBGL_BUFFER:
+		buffer = (const struct webgl_buffer *)object;
+		if (object->context != NULL && !object->deleted)
+			bytes = buffer->size;
+		if (buffer->copy != NULL)
+			bytes += buffer->size;
+		break;
+	case WEBGL_TEXTURE:
+		texture = (const struct webgl_texture *)object;
+		if (object->context != NULL)
+			bytes = texture->bytes;
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: the count. */
+	return bytes;
+}
+
+/*
  * Makes an object with one hold, listed in its context.
  */
 struct webgl_object *
