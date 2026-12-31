@@ -609,6 +609,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/video/vp9-picture.c \
 	src/drivers/gpu/video/vp9-tables.c \
 	src/drivers/gpu/video/vp9-hcp.c \
+	src/drivers/gpu/video/vp9-entropy.c \
 	src/drivers/generic/backlight.c
 KERN_CPPFLAGS += \
 	-DCONFIG_GPU_JOB_RESERVATION_MS=$(CONFIG_GPU_JOB_RESERVATION_MS) \
@@ -916,6 +917,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/work.c \
 	src/drivers/gpu/nvrtx/recover.c \
 	src/drivers/gpu/nvrtx/nvdec-records.c \
+	src/drivers/gpu/nvrtx/nvdec-vp9.c \
 	src/drivers/gpu/nvrtx/nvdec.c \
 	src/drivers/gpu/nvrtx/nvenc-records.c \
 	src/drivers/gpu/nvrtx/nvenc.c \

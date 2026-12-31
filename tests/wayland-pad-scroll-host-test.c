@@ -17,7 +17,7 @@
  * the curve's formulas.
  *
  * Two fingers from the bottom or the top edge are that edge's gesture only
- * when they are slow as the touch is decided; quicker ones scroll, by the
+ * when they rested half a second where they landed; others scroll, by the
  * travel held back too.
  *
  * Run by tests/wayland-pad-scroll-host-test.sh.
@@ -55,11 +55,11 @@ static unsigned test_scrolls;
 static unsigned test_rests;
 static unsigned test_ends;
 
-/* The gesture the last case began, and how many it began; how many edges' decisions were told, and the last one's speed. */
+/* The gesture the last case began, and how many it began; how many edges' decisions were told, and how long the last one rested (ms). */
 static uint32_t test_gesture;
 static unsigned test_begins;
 static unsigned test_edges;
-static int32_t test_edge_speed;
+static unsigned test_edge_rest;
 
 /* The place of each finger, in the pad's units (the third is only for a finger more). */
 static int32_t test_x[3];
@@ -181,7 +181,7 @@ report(void)
 		}
 		if (action->kind == KWL_TOUCHPAD_EDGE) {
 			test_edges++;
-			test_edge_speed = action->speed;
+			test_edge_rest = action->rest_ms;
 		}
 	}
 	memset(&pad, 0, sizeof(pad));
@@ -247,7 +247,7 @@ counts_clear(void)
 	test_gesture = KWL_TOUCHPAD_GESTURE_NONE;
 	test_begins = 0U;
 	test_edges = 0U;
-	test_edge_speed = 0;
+	test_edge_rest = 0U;
 	test_seat_rests = 0U;
 	test_seat_scrolls = 0U;
 	test_seat_stops = 0U;
@@ -482,6 +482,7 @@ test_rest(void)
 	finger_down(0, 400, 599);
 	finger_down(1, 500, 599);
 	report();
+	test_now += 600U;
 	for (step = 0; step < 16; step++)
 		move_both(0, -3);
 	finger_down(2, 600, 300);
@@ -570,7 +571,7 @@ edge_swipe(
 	lift_two();
 }
 
-/* Checks what an edge's touch became: the gesture, or a scroll of all its travel. */
+/* Checks what an edge's touch became: the gesture, or a scroll of all its travel (20 mm, and what the last report adds). */
 static void
 check_edge(
 	const struct edge_case *edge,
@@ -582,11 +583,11 @@ check_edge(
 	/* One gesture and no scroll, or the other way round. */
 	snprintf(name, sizeof(name), "%s edge, %s", edge->name, what);
 	if (gesture != KWL_TOUCHPAD_GESTURE_NONE) {
-		check(test_begins == 1U && test_gesture == gesture, name, (double)test_edge_speed);
+		check(test_begins == 1U && test_gesture == gesture, name, (double)test_edge_rest);
 		check(test_scrolls == 0U, name, (double)test_scrolls);
 	} else {
-		check(test_begins == 0U, name, (double)test_edge_speed);
-		check(-test_notches_y * edge->way == 8, name, (double)test_notches_y);
+		check(test_begins == 0U, name, (double)test_edge_rest);
+		check(-test_notches_y * edge->way >= 8 && -test_notches_y * edge->way <= 10, name, (double)test_notches_y);
 		check(test_ends == 1U, name, (double)test_ends);
 	}
 
@@ -594,13 +595,15 @@ check_edge(
 	check(test_edges == 1U, name, (double)test_edges);
 }
 
-/* Slow fingers from the bottom and the top edges are their gesture; quick ones scroll, also when they start from rest. */
+/* Fingers that rested half a second at the bottom or the top edge swipe at any speed; others scroll at any speed. */
 static void
-test_edge_speeds(void)
+test_edge_rests(void)
 {
 	static const unsigned reports[4] = { 7U, 8U, 9U, 12U };
+	static const double speeds[4] = { 30.0, 62.0, 250.0, 600.0 };
 	const struct edge_case *edge;
 	unsigned index;
+	unsigned quick;
 	unsigned side;
 	unsigned ms;
 
@@ -608,84 +611,112 @@ test_edge_speeds(void)
 		edge = &edge_cases[side];
 		for (index = 0U; index < 4U; index++) {
 			ms = reports[index];
+			for (quick = 0U; quick < 4U; quick++) {
+				/* At once, after 0.4 s, and after 0.6 s. */
+				edge_swipe(edge, speeds[quick], 0.0, 0U, ms, 0);
+				check_edge(edge, "moved at once", KWL_TOUCHPAD_GESTURE_NONE);
+				check(test_edge_rest < 100U, "the rest told is short", (double)test_edge_rest);
+				edge_swipe(edge, speeds[quick], 0.0, 400U, ms, 0);
+				check_edge(edge, "rested 0.4 s", KWL_TOUCHPAD_GESTURE_NONE);
+				check(test_edge_rest >= 390U && test_edge_rest < 500U, "the rest told is 0.4 s", (double)test_edge_rest);
+				edge_swipe(edge, speeds[quick], 0.0, 600U, ms, 0);
+				check_edge(edge, "rested 0.6 s", edge->gesture);
+				check(test_edge_rest >= 500U && test_edge_rest <= 620U, "the rest told is at least 0.5 s", (double)test_edge_rest);
+			}
 
-			/* Even speeds, well below, about and well above the most. */
-			edge_swipe(edge, 30.0, 0.0, 0U, ms, 0);
-			check_edge(edge, "30 mm/s", edge->gesture);
-			edge_swipe(edge, 58.0, 0.0, 0U, ms, 0);
-			check_edge(edge, "58 mm/s", edge->gesture);
-			edge_swipe(edge, 62.0, 0.0, 0U, ms, 0);
-			check_edge(edge, "62 mm/s", KWL_TOUCHPAD_GESTURE_NONE);
-			edge_swipe(edge, 250.0, 0.0, 0U, ms, 0);
-			check_edge(edge, "250 mm/s", KWL_TOUCHPAD_GESTURE_NONE);
-
-			/* Speeding up from rest, at once and after lying still: the mean over the held travel is below the most. */
-			edge_swipe(edge, 200.0, 200.0, 0U, ms, 0);
-			check_edge(edge, "to 200 mm/s", KWL_TOUCHPAD_GESTURE_NONE);
-			edge_swipe(edge, 200.0, 200.0, 300U, ms, 0);
-			check_edge(edge, "still, then to 200 mm/s", KWL_TOUCHPAD_GESTURE_NONE);
-			edge_swipe(edge, 45.0, 150.0, 300U, ms, 0);
-			check_edge(edge, "still, then to 45 mm/s", edge->gesture);
+			/* Speeding up evenly after the rest. */
+			edge_swipe(edge, 200.0, 200.0, 600U, ms, 0);
+			check_edge(edge, "rested 0.6 s, then to 200 mm/s", edge->gesture);
 		}
 	}
 }
 
-/* A touch once decided stays so: a slow start that speeds up later is the gesture to its end, a quick one that slows down scrolls. */
+/* A touch once decided stays so, and what counts is where and how the fingers landed. */
 static void
 test_edge_stays(void)
 {
 	unsigned step;
 
-	/* Slow for 6 mm, then 250 mm/s: the gesture goes on. */
-	begin(1);
-	finger_down(0, 400, 600);
-	finger_down(1, 500, 600);
-	report();
-	for (step = 0U; step < 20U; step++)
-		move_both(0, -3);
-	for (step = 0U; step < 8U; step++)
-		move_both(0, -20);
-	lift_two();
-	check(test_begins == 1U && test_gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2 && test_scrolls == 0U, "slow, then quick: the gesture", (double)test_scrolls);
-
-	/* 250 mm/s for 6 mm, then slow: the scroll goes on. */
+	/* A scroll that begins at the edge, stops there for a second and goes on: a scroll to its end. */
 	begin(1);
 	finger_down(0, 400, 0);
 	finger_down(1, 500, 0);
 	report();
 	for (step = 0U; step < 3U; step++)
 		move_both(0, 20);
+	test_now += 1000U;
 	for (step = 0U; step < 40U; step++)
 		move_both(0, 2);
 	lift_two();
-	check(test_begins == 0U && test_scrolls > 30U, "quick, then slow: the scroll", (double)test_scrolls);
+	check(test_begins == 0U && test_scrolls > 30U, "a scroll that stops: the scroll", (double)test_scrolls);
 
-	/* All of the way in the report the fingers came with next, no time later: quick, and no division by nothing. */
+	/* A scroll that comes to the bottom edge from above, stops there for a second and turns up. */
+	begin(1);
+	finger_down(0, 400, 300);
+	finger_down(1, 500, 300);
+	report();
+	for (step = 0U; step < 15U; step++)
+		move_both(0, 20);
+	test_now += 1000U;
+	for (step = 0U; step < 10U; step++)
+		move_both(0, -20);
+	lift_two();
+	check(test_begins == 0U && test_edges == 0U && test_scrolls >= 24U, "into the edge from elsewhere: the scroll", (double)test_scrolls);
+
+	/* Fingers that shake a millimetre while they rest, then swipe; the pad reports nothing between. */
 	begin(1);
 	finger_down(0, 400, 600);
 	finger_down(1, 500, 600);
 	report();
-	test_now -= TEST_REPORT_MS;
-	move_both(0, -50);
+	move_both(6, 0);
+	move_both(0, -8);
+	test_now += 600U;
+	for (step = 0U; step < 5U; step++)
+		move_both(0, -20);
 	lift_two();
-	check(test_begins == 0U && test_scrolls == 1U, "in no time: a scroll", (double)test_scrolls);
+	check(test_begins == 1U && test_gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2 && test_scrolls == 0U, "a shaking rest: the gesture", (double)test_scrolls);
+
+	/* The rest is counted from the second finger: the first one alone for 0.4 s, both for 0.3 s. */
+	begin(1);
+	finger_down(0, 400, 600);
+	report();
+	test_now += 400U;
+	finger_down(1, 500, 600);
+	report();
+	test_now += 300U;
+	for (step = 0U; step < 5U; step++)
+		move_both(0, -20);
+	lift_two();
+	check(test_begins == 0U && test_scrolls == 4U && test_notches_y == 4, "rested since the second finger", (double)test_scrolls);
+
+	/* A rest and then along the edge: a scroll. */
+	begin(1);
+	finger_down(0, 400, 0);
+	finger_down(1, 500, 0);
+	report();
+	test_now += 600U;
+	for (step = 0U; step < 5U; step++)
+		move_both(20, 0);
+	lift_two();
+	check(test_begins == 0U && test_scrolls > 0U, "rested, then along the edge: a scroll", (double)test_scrolls);
+	check(test_fixed_y == 0, "along the edge only", (double)test_fixed_y);
 }
 
-/* While App Home shows a quick swipe down from the top edge is its swipe down, as from anywhere on the pad; a quick one up scrolls. */
+/* While App Home shows a swipe down from the top edge without a rest is its swipe down, as from anywhere on the pad; one up scrolls. */
 static void
 test_edge_home(void)
 {
-	edge_swipe(&edge_cases[1], 30.0, 0.0, 0U, 8U, 1);
-	check_edge(&edge_cases[1], "Home, slow", KWL_TOUCHPAD_GESTURE_TOP2);
+	edge_swipe(&edge_cases[1], 250.0, 0.0, 600U, 8U, 1);
+	check_edge(&edge_cases[1], "Home, rested", KWL_TOUCHPAD_GESTURE_TOP2);
 	edge_swipe(&edge_cases[1], 250.0, 0.0, 0U, 8U, 1);
-	check_edge(&edge_cases[1], "Home, quick", KWL_TOUCHPAD_GESTURE_DOWN2);
-	edge_swipe(&edge_cases[0], 30.0, 0.0, 0U, 8U, 1);
-	check_edge(&edge_cases[0], "Home, slow", KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	check_edge(&edge_cases[1], "Home, at once", KWL_TOUCHPAD_GESTURE_DOWN2);
+	edge_swipe(&edge_cases[0], 250.0, 0.0, 600U, 8U, 1);
+	check_edge(&edge_cases[0], "Home, rested", KWL_TOUCHPAD_GESTURE_BOTTOM2);
 	edge_swipe(&edge_cases[0], 250.0, 0.0, 0U, 8U, 1);
-	check_edge(&edge_cases[0], "Home, quick", KWL_TOUCHPAD_GESTURE_NONE);
+	check_edge(&edge_cases[0], "Home, at once", KWL_TOUCHPAD_GESTURE_NONE);
 }
 
-/* The left and the right edges' gestures are made at any speed. */
+/* The left and the right edges' gestures are made at any speed and without a rest. */
 static void
 test_edge_sides(void)
 {
@@ -724,7 +755,7 @@ main(void)
 	test_held_back();
 	test_rest();
 	test_seat();
-	test_edge_speeds();
+	test_edge_rests();
 	test_edge_stays();
 	test_edge_home();
 	test_edge_sides();

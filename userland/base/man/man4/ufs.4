@@ -166,6 +166,11 @@ which is returned in the
 .I device
 field.
 The volume has to be writable.
+From then on the volume cannot be unmounted
+.RB ( EBUSY )
+until the snapshot is deleted.
+A volume that takes no writes cannot delete it and is unmounted with its
+snapshot, unless the snapshot's disk is open; the next mount has it again.
 .TP
 .B KERN_SNAPSHOT_DELETE
 Remove the snapshot and its disk.
@@ -220,7 +225,8 @@ The unmount failed with
 the volume is still mounted, and the unmount can be tried again.
 .TP
 .BI "mount: " path ": at least " n " bytes of files and " m " of metadata that " disk " had not taken are discarded, as " reason
-The volume had stopped, or its medium is gone, and it is unmounted.
+The volume had stopped, or its medium is gone, and it is unmounted; or a mount of
+it failed half way.
 .TP
 .BI "mount: " path ": memory was short for the last writes; the volume stays mounted"
 The unmount failed with
