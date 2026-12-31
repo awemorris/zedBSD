@@ -449,6 +449,23 @@ put_units(
 	return put_item(buf, &item);
 }
 
+/* Helper appending a bytes item to a serialized value buffer. */
+static int
+put_bytes(
+	struct wb_buffer *buf,
+	const void *bytes,
+	size_t len)
+{
+	struct wb_idb_item item;
+
+	/* Encodes the bytes. */
+	memset(&item, 0, sizeof(item));
+	item.type = WB_IDB_ITEM_BYTES;
+	item.bytes = (const unsigned char *)bytes;
+	item.length = len;
+	return put_item(buf, &item);
+}
+
 /* Helper appending a numeric item to a serialized value buffer. */
 static int
 put_number(
@@ -975,6 +992,111 @@ test_kinds_sample(
 	err = wb_idb_value_open(file_bytes.data, file_bytes.length, &val);
 	check(err == 0 && val.object_count == 37U, "the second value sample opens with 37 numbered objects");
 	wb_idb_value_close(&val);
+	wb_buffer_release(&built);
+	wb_buffer_release(&file_bytes);
+}
+
+/* Appends the File the third value sample's FileList holds. */
+static int
+build_later_file(
+	struct wb_buffer *buf)
+{
+	static const unsigned char hi[2] = { 'h', 'i' };
+	int err;
+
+	err = put_ascii(buf, "F");
+	if (err == 0)
+		err = put_ascii(buf, "a");
+	if (err == 0)
+		err = put_number(buf, 7.0);
+	if (err == 0)
+		err = put_ascii(buf, "t/x");
+	if (err == 0)
+		err = put_bytes(buf, hi, sizeof(hi));
+	return err;
+}
+
+/* Builds the third value sample ("later-kinds" in the sample file). */
+static int
+build_later_sample(
+	struct wb_buffer *buf)
+{
+	static const unsigned char two[2] = { 1U, 2U };
+	static const unsigned char one[1] = { 9U };
+	int err;
+
+	err = put_begin(buf);
+	if (err == 0) err = put_ascii(buf, "o");
+	if (err == 0) err = put_number(buf, 7.0);
+	if (err == 0) err = put_ascii(buf, "z");
+	if (err == 0) err = put_ascii(buf, "Z");
+	if (err == 0) err = put_number(buf, 8.0);
+	if (err == 0) err = put_bytes(buf, two, sizeof(two));
+	if (err == 0) err = put_ascii(buf, "v");
+	if (err == 0) err = put_ascii(buf, "V");
+	if (err == 0) err = put_ascii(buf, "Uint8Array");
+	if (err == 0) err = put_ascii(buf, "r");
+	if (err == 0) err = put_number(buf, 1.0);
+	if (err == 0) err = put_number(buf, 1.0);
+	if (err == 0) err = put_number(buf, 1.0);
+	if (err == 0) err = put_ascii(buf, "c");
+	if (err == 0) err = put_ascii(buf, "C");
+	if (err == 0) err = put_ascii(buf, "Error");
+	if (err == 0) err = put_ascii(buf, "why");
+	if (err == 0) err = put_ascii(buf, "d");
+	if (err == 0) err = put_number(buf, 5.0);
+	if (err == 0) err = put_ascii(buf, "s");
+	if (err == 0) err = put_ascii(buf, "C");
+	if (err == 0) err = put_ascii(buf, "TypeError");
+	if (err == 0) err = put_ascii(buf, "self");
+	if (err == 0) err = put_ascii(buf, "r");
+	if (err == 0) err = put_number(buf, 4.0);
+	if (err == 0) err = put_ascii(buf, "f");
+	if (err == 0) err = put_ascii(buf, "Y");
+	if (err == 0) err = put_number(buf, 2.0);
+	if (err == 0) err = build_later_file(buf);
+	if (err == 0) err = put_ascii(buf, "r");
+	if (err == 0) err = put_number(buf, 6.0);
+	if (err == 0) err = put_ascii(buf, "x");
+	if (err == 0) err = put_ascii(buf, "X");
+	if (err == 0) err = put_bytes(buf, one, sizeof(one));
+	if (err == 0) err = put_ascii(buf, "e");
+	if (err == 0) err = put_ascii(buf, "X");
+	if (err == 0) err = put_bytes(buf, NULL, 0U);
+	return err;
+}
+
+/* Checks that the writer makes the third value sample and the validator takes it. */
+static void
+test_later_sample(
+	const char *hex_path)
+{
+	struct wb_buffer file_bytes;
+	struct wb_buffer built;
+	struct wb_idb_value val;
+	struct wb_idb_item raw;
+	struct wb_idb_value_writer writer;
+	int err;
+
+	wb_buffer_init(&file_bytes);
+	wb_buffer_init(&built);
+	err = load_hex_file(hex_path, "later-kinds", &file_bytes);
+	check(err == 0 && file_bytes.length > 0, "load the third value sample");
+	err = build_later_sample(&built);
+	check(err == 0, "encode the third value sample");
+	check(built.length == file_bytes.length && memcmp(built.data, file_bytes.data, built.length) == 0,
+	      "the third value is written as its sample");
+	err = wb_idb_value_open(file_bytes.data, file_bytes.length, &val);
+	check(err == 0 && val.object_count == 9U, "the third value sample opens with 9 numbered objects");
+	wb_idb_value_close(&val);
+
+	/* Bytes that are not there are refused, with nothing written. */
+	wb_buffer_clear(&built);
+	err = wb_idb_value_begin(&writer, &built);
+	memset(&raw, 0, sizeof(raw));
+	raw.type = WB_IDB_ITEM_BYTES;
+	raw.length = 1U;
+	check(err == 0 && wb_idb_value_put(&writer, &raw) == EINVAL && built.length == 1U, "bytes with no memory are refused");
 	wb_buffer_release(&built);
 	wb_buffer_release(&file_bytes);
 }
@@ -1940,7 +2062,12 @@ fuzz_bytes(
 
 	for (i = 0; i < length; i++)
 		bytes[i] = gen_random_byte();
-	(void)put_latin1(&made->bytes, bytes, length);
+
+	/* The bytes item, or the string of one byte a unit that an earlier form wrote. */
+	if (fuzz_below(2U) == 0U)
+		(void)put_bytes(&made->bytes, bytes, length);
+	else
+		(void)put_latin1(&made->bytes, bytes, length);
 }
 
 /* Appends a number item of any kind a key or a count is made of. */
@@ -1984,7 +2111,7 @@ fuzz_buffer(
 
 	for (tries = 0; made->objects > 0U && tries < 8U; tries++) {
 		id = fuzz_below(made->objects);
-		if (made->letters[id] != 'X')
+		if (made->letters[id] != 'X' && made->letters[id] != 'Z')
 			continue;
 		fuzz_letter(made, 'r');
 		(void)put_number(&made->bytes, (double)id);
@@ -1992,12 +2119,57 @@ fuzz_buffer(
 		return made->sizes[id];
 	}
 
-	id = fuzz_object(made, 'X');
 	length = 8U * fuzz_below(4U);
+	if (fuzz_below(4U) == 0U) {
+		id = fuzz_object(made, 'Z');
+		fuzz_letter(made, 'Z');
+		(void)put_number(&made->bytes, (double)(length + fuzz_below(9U)));
+	} else {
+		id = fuzz_object(made, 'X');
+		fuzz_letter(made, 'X');
+	}
+
 	made->sizes[id] = (unsigned char)length;
-	fuzz_letter(made, 'X');
 	fuzz_bytes(made, length);
 	return length;
+}
+
+/* Appends a File. */
+static void
+fuzz_file(
+	struct fuzz_value *made)
+{
+	(void)fuzz_object(made, 'F');
+	fuzz_letter(made, 'F');
+	fuzz_string(made);
+	(void)put_number(&made->bytes, (double)fuzz_below(1000000U));
+	fuzz_string(made);
+	fuzz_bytes(made, fuzz_below(20U));
+}
+
+/* Appends a FileList of up to three Files, some of them earlier Files by reference. */
+static void
+fuzz_files(
+	struct fuzz_value *made)
+{
+	unsigned count;
+	unsigned i;
+	unsigned id;
+
+	(void)fuzz_object(made, 'Y');
+	fuzz_letter(made, 'Y');
+	count = fuzz_below(4U);
+	(void)put_number(&made->bytes, (double)count);
+	for (i = 0; i < count; i++) {
+		id = fuzz_below(made->objects);
+		if (made->letters[id] == 'F' && fuzz_below(2U) == 0U) {
+			fuzz_letter(made, 'r');
+			(void)put_number(&made->bytes, (double)id);
+			made->references++;
+		} else {
+			fuzz_file(made);
+		}
+	}
 }
 
 /* Appends one value of the grammar. */
@@ -2007,7 +2179,7 @@ fuzz_generate(
 	unsigned depth,
 	int in_array)
 {
-	static const char letters[] = "untfddddssssirrrhaaaaaooooDNBSJRQEXVWMTGLFI";
+	static const char letters[] = "untfddddssssirrrhaaaaaooooDNBSJRQEXVWMTGLFIZZCCCYY";
 	char letter;
 	char digits[32];
 	size_t length;
@@ -2021,7 +2193,7 @@ fuzz_generate(
 	letter = letters[fuzz_below((unsigned)(sizeof(letters) - 1U))];
 	if (depth == 0U && fuzz_below(4U) != 0U)
 		letter = "oa"[fuzz_below(2U)];
-	if (depth > 4U && strchr("aoMT", letter) != NULL)
+	if (depth > 4U && strchr("aoMTC", letter) != NULL)
 		letter = 'd';
 	if (letter == 'h' && !in_array)
 		letter = 'u';
@@ -2115,11 +2287,26 @@ fuzz_generate(
 		break;
 
 	case 'X':
+	case 'Z':
 		i = fuzz_object(made, letter);
 		fuzz_letter(made, letter);
 		length = 8U * fuzz_below(4U);
 		made->sizes[i] = (unsigned char)length;
+		if (letter == 'Z')
+			(void)put_number(&made->bytes, (double)(length + fuzz_below(9U)));
 		fuzz_bytes(made, length);
+		break;
+
+	case 'C':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		fuzz_string(made);
+		fuzz_string(made);
+		fuzz_generate(made, depth + 1U, 0);
+		break;
+
+	case 'Y':
+		fuzz_files(made);
 		break;
 
 	case 'V':
@@ -2174,12 +2361,7 @@ fuzz_generate(
 		break;
 
 	case 'F':
-		(void)fuzz_object(made, letter);
-		fuzz_letter(made, letter);
-		fuzz_string(made);
-		(void)put_number(&made->bytes, (double)fuzz_below(1000000U));
-		fuzz_string(made);
-		fuzz_bytes(made, fuzz_below(20U));
+		fuzz_file(made);
 		break;
 
 	default:
@@ -2434,6 +2616,11 @@ fuzz_is_canonical(
 			again.length = item.length;
 		}
 
+		if (item.type == WB_IDB_ITEM_BYTES) {
+			again.bytes = item.bytes;
+			again.length = item.length;
+		}
+
 		if (wb_idb_value_put(&writer, &again) != 0)
 			break;
 	}
@@ -2611,7 +2798,8 @@ test_grammar_fuzz(void)
 static void
 test_corrupted_and_fuzz(
 	const struct wb_buffer *golden,
-	const char *flip_dump_path)
+	const char *flip_dump_path,
+	const char *dump_mode)
 {
 	struct wb_idb_value val;
 	struct wb_idb_key_list keys;
@@ -2630,6 +2818,8 @@ test_corrupted_and_fuzz(
 	int err;
 #ifndef INDEXED_TEST_ALLOC_HOOK
 	uint32_t rec_len;
+#else
+	(void)dump_mode;
 #endif
 
 	/* Prepares copy buffer and optional passing-flips dump file for Part 2. */
@@ -2639,7 +2829,7 @@ test_corrupted_and_fuzz(
 		return;
 	dump_file = NULL;
 	if (flip_dump_path != NULL && flip_dump_path[0] != '\0')
-		dump_file = fopen(flip_dump_path, "wb");
+		dump_file = fopen(flip_dump_path, dump_mode);
 	cap_violations = 0;
 	leak_violations = 0;
 	passing_flips = 0;
@@ -2730,6 +2920,23 @@ test_corrupted_and_fuzz(
 	check(trunc_accepted == 0, "all prefix truncations of golden sample are rejected");
 	check(cap_violations == 0, "truncations stay within 64*len+64KiB memory cap");
 	check(leak_violations == 0, "truncations leak 0 bytes");
+}
+
+/* Runs the corruption suite over the third value sample, adding its surviving flips to the dump. */
+static void
+test_corrupted_later(
+	const char *hex_path,
+	const char *flip_dump_path)
+{
+	struct wb_buffer later;
+	int err;
+
+	wb_buffer_init(&later);
+	err = load_hex_file(hex_path, "later-kinds", &later);
+	check(err == 0 && later.length > 0, "load the third sample to corrupt");
+	if (err == 0)
+		test_corrupted_and_fuzz(&later, flip_dump_path, "ab");
+	wb_buffer_release(&later);
 }
 
 /* Helper checking whether a single key in keys matches a numeric value. */
@@ -3968,7 +4175,57 @@ static const struct value_row value_rows[] = {
 	{ "a File of two-byte bytes", "'F 'n #0 't u0100", EINVAL },
 	{ "a File of a large time", "'F 'n #-1e308 't '", 0 },
 	{ "a File of an infinite time", "'F 'n #inf 't '", EINVAL },
-	{ "a File of no time", "'F 'n #nan 't '", EINVAL }
+	{ "a File of no time", "'F 'n #nan 't '", EINVAL },
+
+	/* The bytes item, where bytes go and nowhere else. */
+	{ "a buffer of a bytes item", "'X @070100", 0 },
+	{ "a buffer of no bytes", "'X @0700", 0 },
+	{ "a Blob of a bytes item", "'L 't @07026162", 0 },
+	{ "a File of a bytes item", "'F 'n #0 't @0700", 0 },
+	{ "an image of a bytes item", "'I #1 #1 'srgb @070400000000", 0 },
+	{ "a bytes item cut short", "'X @070200", EINVAL },
+	{ "bytes where a letter is due", "@070161", EINVAL },
+	{ "bytes where a name is due", "'o #1 @070161 'u", EINVAL },
+	{ "bytes where a string is due", "'s @070161", EINVAL },
+	{ "bytes for flags", "'R 'a @070167", EINVAL },
+	{ "bytes for a BigInt", "'i @070131", EINVAL },
+	{ "bytes for a Blob's type", "'L @070161 @0700", EINVAL },
+	{ "bytes for a File's name", "'F @070161 #0 't '", EINVAL },
+	{ "bytes for a view's name", "'V @070161 'X x00 #0 #0", EINVAL },
+	{ "bytes for a color space", "'I #1 #1 @070473726762 x00000000", EINVAL },
+	{ "bytes for an Error's message", "'E 'Error @070161", EINVAL },
+
+	/* Resizable buffers. */
+	{ "a resizable buffer", "'Z #8 x0102", 0 },
+	{ "a resizable buffer at its most", "'Z #2 x0102", 0 },
+	{ "a resizable buffer past its most", "'Z #1 x0102", EINVAL },
+	{ "a most with a fraction", "'Z #1.5 '", EINVAL },
+	{ "a most past 2^53-1", "'Z #9007199254740992 '", EINVAL },
+	{ "a resizable buffer with no most", "'Z x0102", EINVAL },
+	{ "a view of a resizable buffer", "'V 'Int8Array 'Z #4 x0000 #1 #1", 0 },
+	{ "a view past a resizable buffer's length", "'V 'Int8Array 'Z #4 x0000 #0 #3", EINVAL },
+	{ "a view referring to a resizable buffer", "'a #2 'Z #4 x0000 'V 'Int8Array 'r #1 #0 #2", 0 },
+
+	/* Errors with a cause. */
+	{ "an Error with a cause", "'C 'Error 'm 'u", 0 },
+	{ "an Error that is its own cause", "'C 'Error 'm 'r #0", 0 },
+	{ "an Error with nothing after C", "'C 'Error 'm", EINVAL },
+	{ "a hole as a cause", "'C 'Error 'm 'h", EINVAL },
+	{ "an Error with a cause and a number for a message", "'C 'Error #1 'u", EINVAL },
+
+	/* FileLists. */
+	{ "an empty FileList", "'Y #0", 0 },
+	{ "a FileList of a File", "'Y #1 'F 'n #0 't '", 0 },
+	{ "a FileList naming a File twice", "'Y #2 'F 'n #0 't ' 'r #1", 0 },
+	{ "a FileList holding a string", "'Y #1 's 'a", EINVAL },
+	{ "a FileList holding a Blob", "'Y #1 'L 't '", EINVAL },
+	{ "a FileList referring to a Blob", "'a #2 'L 't ' 'Y #1 'r #1", EINVAL },
+	{ "a FileList referring to itself", "'Y #1 'r #0", EINVAL },
+	{ "a FileList shorter than its count", "'Y #2 'F 'n #0 't '", EINVAL },
+
+	/* Pictures and canvases are not stored. */
+	{ "an ImageBitmap", "'K 'u", EINVAL },
+	{ "an OffscreenCanvas", "'O 'u #0", EINVAL }
 };
 
 /* Keys a value gives, at the places no other test looks; read-only. */
@@ -4001,6 +4258,15 @@ static const struct key_row key_rows[] = {
 	  "5010800000000000000000", "50107fffffffffffffff00" },
 	{ "multiEntry an array, a repeat of it and [0]", "'a #3 'a #1 'd #-0 'r #1 'a #1 'd #0", "", 1, WB_IDB_KEY_FOUND,
 	  "5010800000000000000000", "50107fffffffffffffff00" },
+
+	/* Bytes items, resizable buffers, an Error with a cause and a FileList. */
+	{ "a bytes item's buffer", "'X @07020102", "", 0, WB_IDB_KEY_FOUND, "40020300", NULL },
+	{ "a view of a bytes item", "'V 'Uint8Array 'X @070401020304 #2 #2", "", 0, WB_IDB_KEY_FOUND, "40040500", NULL },
+	{ "a resizable buffer's bytes", "'Z #8 x0102", "", 0, WB_IDB_KEY_FOUND, "40020300", NULL },
+	{ "a view of a resizable buffer's bytes", "'V 'Uint8Array 'Z #8 x010203 #1 #2", "", 0, WB_IDB_KEY_FOUND, "40030400", NULL },
+	{ "a resizable buffer's byteLength", "'Z #8 x01", "byteLength", 0, WB_IDB_KEY_ABSENT, NULL, NULL },
+	{ "the message of an Error with a cause", "'C 'Error 'hi 'u", "message", 0, WB_IDB_KEY_FOUND, "30696a00", NULL },
+	{ "a FileList's length", "'Y #2 'F 'n #0 't ' 'r #1", "length", 0, WB_IDB_KEY_FOUND, "10c000000000000000", NULL },
 
 	/* Depth 64 is a key, 65 is none. */
 	{ "a key of depth 64", NULL, "", 0, WB_IDB_KEY_FOUND, NULL, NULL },
@@ -4087,6 +4353,50 @@ row_bytes_are(
 	}
 
 	return 1;
+}
+
+/* The key paths of the third value sample. */
+static void
+test_later_keys(
+	const char *hex_path)
+{
+	static const struct {
+		const char *path;
+		int status;
+		const char *key;
+	} rows[] = {
+		{ "z", WB_IDB_KEY_FOUND, "40020300" },
+		{ "v", WB_IDB_KEY_FOUND, "400300" },
+		{ "c.message", WB_IDB_KEY_FOUND, "3078697a00" },
+		{ "s.message", WB_IDB_KEY_FOUND, "3074666d6700" },
+		{ "f.length", WB_IDB_KEY_FOUND, "10c000000000000000" },
+		{ "x", WB_IDB_KEY_FOUND, "400a00" },
+		{ "e", WB_IDB_KEY_FOUND, "4000" },
+		{ "z.byteLength", WB_IDB_KEY_ABSENT, NULL }
+	};
+	struct wb_buffer file_bytes;
+	struct wb_idb_key_list keys;
+	char what[96];
+	size_t i;
+	int st;
+	int err;
+
+	wb_buffer_init(&file_bytes);
+	wb_idb_key_list_init(&keys);
+	err = load_hex_file(hex_path, "later-kinds", &file_bytes);
+	check(err == 0 && file_bytes.length > 0, "load the third value sample for its keys");
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		snprintf(what, sizeof(what), "the third value sample's %s", rows[i].path);
+		st = -1;
+		err = eval_path_ascii(&file_bytes, rows[i].path, 0, NULL, &keys, &st);
+		check(err == 0 && st == rows[i].status, what);
+		if (rows[i].key != NULL)
+			check(keys.count == 1U &&
+			      row_bytes_are(keys.items[0].key.data, keys.items[0].key.length, rows[i].key), what);
+	}
+
+	wb_idb_key_list_release(&keys);
+	wb_buffer_release(&file_bytes);
 }
 
 /* Every value of the table is taken or refused as the grammar says. */
@@ -4964,7 +5274,9 @@ main(
 	test_value_sample(hex_path, &golden);
 	test_kinds_sample(hex_path);
 	test_item_sample(hex_path);
-	test_corrupted_and_fuzz(&golden, NULL);
+	test_corrupted_and_fuzz(&golden, NULL, "wb");
+	test_later_sample(hex_path);
+	test_corrupted_later(hex_path, NULL);
 	test_grammar_fuzz();
 	test_depth_and_oom(&golden);
 	test_multi_entry_cost();
@@ -4977,7 +5289,10 @@ main(
 	test_item_sample(hex_path);
 	test_frozen_keys(keys_path, &golden);
 	test_table();
-	test_corrupted_and_fuzz(&golden, flip_dump_path);
+	test_later_keys(hex_path);
+	test_corrupted_and_fuzz(&golden, flip_dump_path, "wb");
+	test_later_sample(hex_path);
+	test_corrupted_later(hex_path, flip_dump_path);
 	test_grammar_fuzz();
 	test_key_paths();
 	test_depth_and_oom(&golden);

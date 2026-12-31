@@ -38,7 +38,11 @@ enum val_open_kind {
 	VAL_OPEN_ARRAY,
 	VAL_OPEN_OBJECT,
 	VAL_OPEN_MAP,
-	VAL_OPEN_SET
+	VAL_OPEN_SET,
+	/* The one value an Error's cause is. */
+	VAL_OPEN_CAUSE,
+	/* The files of a FileList, which are Files or references to Files. */
+	VAL_OPEN_FILES
 };
 
 /*
@@ -169,6 +173,9 @@ static int val_double_is_small_int(uint64_t bits, double number, unsigned *small
 static size_t val_leb128_encode(uint32_t value, unsigned char *out);
 static int val_leb128_decode(const unsigned char *bytes, size_t length, size_t *at, uint32_t *out);
 static int val_read_item_at(const unsigned char *bytes, size_t length, size_t *at, struct wb_idb_value_item *item);
+static int val_item_is_bytes(const struct wb_idb_value_item *item);
+static void val_read_buffer_bytes(const unsigned char *bytes, size_t length, size_t pos, struct wb_idb_value_item *item);
+static int val_open_read_buffer_body(struct wb_idb_value_reader *reader, unsigned char tag, size_t *buf_length);
 static int val_item_equals_ascii(const struct wb_idb_value_item *item, const char *ascii);
 static int val_segment_equals_ascii(const struct val_segment *segment, const char *ascii);
 static int val_segments_equal(const struct val_segment *left, const struct val_segment *right);
@@ -392,6 +399,33 @@ wb_idb_value_put(
 		out->data[out->length] = '\0';
 		break;
 
+	case WB_IDB_ITEM_BYTES:
+		if (item->bytes == NULL && item->length != 0)
+			return EINVAL;
+		if (item->length > UINT32_C(0xffffffff))
+			return E2BIG;
+
+		/* Bytes of every length take the one form, a tag, the length and the bytes. */
+		header[0] = WB_IDB_VAL_TAG_BYTES;
+		header_len = 1U + val_leb128_encode((uint32_t)item->length, header + 1);
+		if (item->length > WB_IDB_VALUE_BYTES_MAX - header_len)
+			return E2BIG;
+		total_len = header_len + item->length;
+		if (total_len > WB_IDB_VALUE_BYTES_MAX - out->length)
+			return E2BIG;
+
+		/* Reserves the whole item before mutating out so OOM leaves out intact. */
+		error = wb_buffer_reserve(out, total_len);
+		if (error != 0)
+			return error;
+		memcpy(out->data + out->length, header, header_len);
+		out->length += header_len;
+		if (item->length != 0)
+			memcpy(out->data + out->length, item->bytes, item->length);
+		out->length += item->length;
+		out->data[out->length] = '\0';
+		break;
+
 	default:
 		return EINVAL;
 	}
@@ -535,6 +569,7 @@ wb_idb_value_open(
 	uint32_t geom_index;
 	unsigned char tag;
 	int pushed_container;
+	int in_files;
 	int valid;
 	int error;
 
@@ -590,6 +625,15 @@ wb_idb_value_open(
 		min_bytes--;
 		tag = item.bytes[0];
 		pushed_container = 0;
+
+		/* A FileList holds Files, each written out or as a reference to one. */
+		in_files = 0;
+		if (stack_count > 0 && stack[stack_count - 1U].kind == VAL_OPEN_FILES)
+			in_files = 1;
+		if (in_files && tag != 'F' && tag != 'r') {
+			error = EINVAL;
+			goto fail;
+		}
 
 		/* Validates the tag's payload and updates object spans and open frames. */
 		switch (tag) {
@@ -653,6 +697,11 @@ wb_idb_value_open(
 			error = val_item_as_uint(&item, (uint64_t)(object_count - 1U), &ref_id);
 			if (error != 0)
 				goto fail;
+			if (in_files && bytes[objects[ref_id].start] != 'F') {
+				error = EINVAL;
+				goto fail;
+			}
+
 			break;
 
 		case 'a':
@@ -821,18 +870,67 @@ wb_idb_value_open(
 			break;
 
 		case 'X':
+		case 'Z':
+			error = val_open_add_object(&objects, &object_count, &object_cap, (uint32_t)tag_pos, &obj_id);
+			if (error != 0)
+				goto fail;
+			error = val_open_read_buffer_body(&reader, tag, &buf_length);
+			if (error != 0)
+				goto fail;
+			objects[obj_id].end = (uint32_t)reader.at;
+			break;
+
+		case 'C':
 			error = val_open_add_object(&objects, &object_count, &object_cap, (uint32_t)tag_pos, &obj_id);
 			if (error != 0)
 				goto fail;
 			error = wb_idb_value_reader_next(&reader, &item);
 			if (error != 0)
 				goto fail;
-			if (item.type != WB_IDB_ITEM_STRING || item.width != 1U) {
+			error = wb_idb_value_reader_next(&reader, &second);
+			if (error != 0)
+				goto fail;
+			if (item.type != WB_IDB_ITEM_STRING || second.type != WB_IDB_ITEM_STRING) {
 				error = EINVAL;
 				goto fail;
 			}
 
-			objects[obj_id].end = (uint32_t)reader.at;
+			/* The cause is the one value the Error holds. */
+			error = val_open_push_frame(&stack, &stack_count, &stack_cap, obj_id, 1U, VAL_OPEN_CAUSE);
+			if (error != 0)
+				goto fail;
+			min_bytes++;
+			pushed_container = 1;
+			break;
+
+		case 'Y':
+			error = val_open_add_object(&objects, &object_count, &object_cap, (uint32_t)tag_pos, &obj_id);
+			if (error != 0)
+				goto fail;
+			error = wb_idb_value_reader_next(&reader, &item);
+			if (error != 0)
+				goto fail;
+			remaining_bytes = reader.length - reader.at;
+			error = val_item_as_uint(&item, (uint64_t)WB_IDB_VALUE_ITEMS_MAX, &count_u64);
+			if (error != 0)
+				goto fail;
+			if (remaining_bytes < min_bytes ||
+			    (size_t)count_u64 > remaining_bytes ||
+			    (size_t)count_u64 > remaining_bytes - min_bytes) {
+				error = EINVAL;
+				goto fail;
+			}
+
+			if (count_u64 == 0U) {
+				objects[obj_id].end = (uint32_t)reader.at;
+			} else {
+				error = val_open_push_frame(&stack, &stack_count, &stack_cap, obj_id, (uint32_t)count_u64, VAL_OPEN_FILES);
+				if (error != 0)
+					goto fail;
+				min_bytes += (size_t)count_u64;
+				pushed_container = 1;
+			}
+
 			break;
 
 		case 'V':
@@ -1000,9 +1098,8 @@ wb_idb_value_open(
 			error = wb_idb_value_reader_next(&reader, &second);
 			if (error != 0)
 				goto fail;
-			if (item.type != WB_IDB_ITEM_STRING ||
-			    second.type != WB_IDB_ITEM_STRING ||
-			    second.width != 1U) {
+			valid = val_item_is_bytes(&second);
+			if (item.type != WB_IDB_ITEM_STRING || !valid) {
 				error = EINVAL;
 				goto fail;
 			}
@@ -1026,11 +1123,11 @@ wb_idb_value_open(
 			error = wb_idb_value_reader_next(&reader, &fourth);
 			if (error != 0)
 				goto fail;
+			valid = val_item_is_bytes(&fourth);
 			if (item.type != WB_IDB_ITEM_STRING ||
 			    second.type != WB_IDB_ITEM_NUMBER ||
 			    third.type != WB_IDB_ITEM_STRING ||
-			    fourth.type != WB_IDB_ITEM_STRING ||
-			    fourth.width != 1U) {
+			    !valid) {
 				error = EINVAL;
 				goto fail;
 			}
@@ -1078,9 +1175,8 @@ wb_idb_value_open(
 				goto fail;
 			}
 
-			if (fourth.type != WB_IDB_ITEM_STRING ||
-			    fourth.width != 1U ||
-			    (fourth.length % 4U) != 0U) {
+			valid = val_item_is_bytes(&fourth);
+			if (!valid || (fourth.length % 4U) != 0U) {
 				error = EINVAL;
 				goto fail;
 			}
@@ -1623,7 +1719,7 @@ val_read_item_at(
 		return 0;
 	}
 
-	/* Dispatches on the low tag bytes 0x00..0x06. */
+	/* Dispatches on the low tag bytes 0x00..0x07. */
 	switch (tag) {
 	case WB_IDB_VAL_TAG_UNDEFINED:
 		item->type = WB_IDB_ITEM_UNDEFINED;
@@ -1702,9 +1798,96 @@ val_read_item_at(
 		*at = pos + (size_t)str_len * 2U;
 		return 0;
 
+	case WB_IDB_VAL_TAG_BYTES:
+		error = val_leb128_decode(bytes, length, &pos, &str_len);
+		if (error != 0)
+			return error;
+		if ((size_t)str_len > length - pos)
+			return EINVAL;
+		item->type = WB_IDB_ITEM_BYTES;
+		item->bytes = bytes + pos;
+		item->length = (size_t)str_len;
+		item->width = 1U;
+		*at = pos + (size_t)str_len;
+		return 0;
+
 	default:
 		return EINVAL;
 	}
+}
+
+/* Reports whether an item may stand where bytes go: bytes, or a string of one byte a unit as the earlier form wrote them. */
+static int
+val_item_is_bytes(
+	const struct wb_idb_value_item *item)
+{
+	/* The bytes item itself. */
+	if (item->type == WB_IDB_ITEM_BYTES)
+		return 1;
+
+	/* A string whose units are bytes. */
+	if (item->type == WB_IDB_ITEM_STRING && item->width == 1U)
+		return 1;
+
+	/* Succeeded: it is neither. */
+	return 0;
+}
+
+/* Reads the bytes of the validated ArrayBuffer ('X' or 'Z') object that starts at pos. */
+static void
+val_read_buffer_bytes(
+	const unsigned char *bytes,
+	size_t length,
+	size_t pos,
+	struct wb_idb_value_item *item)
+{
+	size_t at;
+
+	/* A resizable buffer's bytes follow the most it may grow to. */
+	at = pos + 1U;
+	if (bytes[pos] == 'Z')
+		(void)val_read_item_at(bytes, length, &at, item);
+
+	/* The bytes themselves. */
+	(void)val_read_item_at(bytes, length, &at, item);
+}
+
+/* Reads and validates what follows an ArrayBuffer's letter ('X' or 'Z'), giving its length in bytes. */
+static int
+val_open_read_buffer_body(
+	struct wb_idb_value_reader *reader,
+	unsigned char tag,
+	size_t *buf_length)
+{
+	struct wb_idb_value_item item;
+	uint64_t most;
+	int is_bytes;
+	int error;
+
+	/* The most a resizable buffer may grow to. */
+	most = VAL_SAFE_INT_MAX;
+	if (tag == 'Z') {
+		error = wb_idb_value_reader_next(reader, &item);
+		if (error != 0)
+			return error;
+		error = val_item_as_uint(&item, VAL_SAFE_INT_MAX, &most);
+		if (error != 0)
+			return error;
+	}
+
+	/* The bytes, which may not be longer than that. */
+	error = wb_idb_value_reader_next(reader, &item);
+	if (error != 0)
+		return error;
+	is_bytes = val_item_is_bytes(&item);
+	if (!is_bytes)
+		return EINVAL;
+	if ((uint64_t)item.length > most)
+		return EINVAL;
+
+	/* Succeeded: buf_length is the buffer's length. */
+	*buf_length = item.length;
+	return 0;
 }
 
 /* Reports whether a decoded item is a string matching an ASCII literal. */
@@ -2041,7 +2224,7 @@ val_open_push_frame(
 	return 0;
 }
 
-/* Reads and validates the ArrayBuffer value ('X' or 'r' to 'X') inside a 'V' or 'W' view. */
+/* Reads and validates the ArrayBuffer value ('X', 'Z' or 'r' to one of them) inside a 'V' or 'W' view. */
 static int
 val_open_read_buffer_ref(
 	struct wb_idb_value_reader *reader,
@@ -2053,36 +2236,34 @@ val_open_read_buffer_ref(
 	struct wb_idb_value_item tag_item;
 	struct wb_idb_value_item payload;
 	size_t buf_start;
-	size_t payload_pos;
 	uint64_t ref_id;
 	uint32_t buf_id;
+	unsigned char tag;
 	int error;
 
-	/* Reads the buffer tag, which may only be 'X' or 'r'. */
+	/* Reads the buffer tag, which may only be 'X', 'Z' or 'r'. */
 	buf_start = reader->at;
 	error = wb_idb_value_reader_next(reader, &tag_item);
 	if (error != 0)
 		return error;
 	if (tag_item.type != WB_IDB_ITEM_STRING || tag_item.width != 1U || tag_item.length != 1U)
 		return EINVAL;
+	tag = tag_item.bytes[0];
 
-	/* Handles an inline ArrayBuffer ('X') and assigns the next object number. */
-	if (tag_item.bytes[0] == 'X') {
+	/* Handles an inline ArrayBuffer and assigns the next object number. */
+	if (tag == 'X' || tag == 'Z') {
 		error = val_open_add_object(objects, object_count, object_cap, (uint32_t)buf_start, &buf_id);
 		if (error != 0)
 			return error;
-		error = wb_idb_value_reader_next(reader, &payload);
+		error = val_open_read_buffer_body(reader, tag, buf_length);
 		if (error != 0)
 			return error;
-		if (payload.type != WB_IDB_ITEM_STRING || payload.width != 1U)
-			return EINVAL;
 		(*objects)[buf_id].end = (uint32_t)reader->at;
-		*buf_length = payload.length;
 		return 0;
 	}
 
-	/* Handles a back-reference ('r') that must target an earlier 'X' object. */
-	if (tag_item.bytes[0] == 'r') {
+	/* Handles a back-reference ('r') that must target an earlier ArrayBuffer object. */
+	if (tag == 'r') {
 		error = wb_idb_value_reader_next(reader, &payload);
 		if (error != 0)
 			return error;
@@ -2091,12 +2272,10 @@ val_open_read_buffer_ref(
 		error = val_item_as_uint(&payload, (uint64_t)(*object_count - 1U), &ref_id);
 		if (error != 0)
 			return error;
-		if (reader->bytes[(*objects)[ref_id].start] != 'X')
+		tag = reader->bytes[(*objects)[ref_id].start];
+		if (tag != 'X' && tag != 'Z')
 			return EINVAL;
-		payload_pos = (size_t)(*objects)[ref_id].start + 1U;
-		error = val_read_item_at(reader->bytes, reader->length, &payload_pos, &payload);
-		if (error != 0)
-			return error;
+		val_read_buffer_bytes(reader->bytes, reader->length, (size_t)(*objects)[ref_id].start, &payload);
 		*buf_length = payload.length;
 		return 0;
 	}
@@ -2288,6 +2467,7 @@ val_lookup_node_property(
 		return 1;
 
 	case 'a':
+	case 'Y':
 		matches = val_segment_equals_ascii(segment, "length");
 		if (!matches)
 			return 0;
@@ -2380,6 +2560,7 @@ val_lookup_node_property(
 		return 0;
 
 	case 'E':
+	case 'C':
 		(void)val_read_item_at(value->bytes, value->length, &at, &item);
 		(void)val_read_item_at(value->bytes, value->length, &at, &second);
 		matches = val_segment_equals_ascii(segment, "message");
@@ -2716,7 +2897,7 @@ val_write_encoded_key(
 	return 0;
 }
 
-/* Encodes one non-array node ('d', 'D', 's', 'X', 'V', 'W') into writer. */
+/* Encodes one non-array node ('d', 'D', 's', 'X', 'Z', 'V', 'W') into writer. */
 static int
 val_write_scalar_node(
 	const struct wb_idb_value *value,
@@ -2755,7 +2936,8 @@ val_write_scalar_node(
 		break;
 
 	case 'X':
-		(void)val_read_item_at(value->bytes, value->length, &at, &item);
+	case 'Z':
+		val_read_buffer_bytes(value->bytes, value->length, pos, &item);
 		error = wb_idb_key_writer_binary(writer, item.bytes, item.length);
 		break;
 
@@ -2771,8 +2953,7 @@ val_write_scalar_node(
 		at = val_skip_node(value, at);
 		(void)val_read_item_at(value->bytes, value->length, &at, &second);
 		(void)val_read_item_at(value->bytes, value->length, &at, &third);
-		buf_pos++;
-		(void)val_read_item_at(value->bytes, value->length, &buf_pos, &item);
+		val_read_buffer_bytes(value->bytes, value->length, buf_pos, &item);
 		byte_offset = (size_t)(uint64_t)second.number;
 		byte_length = (size_t)(uint64_t)third.number * elem_size;
 		if (byte_length == 0)
