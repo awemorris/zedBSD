@@ -481,7 +481,7 @@ struct loader_socket_chunk {
  * progress_queued says the request is on its client's progressed list
  * (linked by progress_next), given_head says the head is waiting (1) or was
  * taken (2) with given_status, given_redirects, given_opener_policy_hops,
- * given_headers, given_url and given_timing
+ * given_origin_changes, given_headers, given_url and given_timing
  * (the request's times when the head was handed over), and given_bytes the
  * body bytes that came since the callback last took them.
  * Of the request's own body that went out: sent_told is how many bytes of it
@@ -621,6 +621,7 @@ struct net_request {
 	int given_status;
 	int given_redirects;
 	int given_opener_policy_hops;
+	int given_origin_changes;
 	struct wb_buffer given_headers;
 	struct wb_buffer given_url;
 	struct wb_buffer given_bytes;

@@ -2214,6 +2214,8 @@ int bind_environment_rendering_covered(struct vm_cover cover, struct bind_window
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
 void bind_window_reveal_request(struct bind_window *window);
+/* Tells whether the window has a listener or a handler of an event type (event.c). */
+int bind_window_listens(struct bind_window *window, const char *type);
 /* The same for a scroll: the update runs before the next present when none has run since the last (timer.c). */
 int bind_rendering_request_prompt(struct bind_window *window);
 /* Queues the task that tells the page whether the content of an element with content-visibility auto is skipped now (environment.c). */

@@ -2137,6 +2137,78 @@ bind_window_history_adopt(
 	return vm_pin_return(window->realm->heap, mark, status);
 }
 
+/*
+ * Fires pageswap at a window about to be left for next's document: type 0
+ * push, 1 replace, 2 reload, 3 traverse.  shared says that the new document
+ * is of the same origin and was reached through it alone; only then the event
+ * tells where the navigation goes (next is NULL or shared 0 else).  Nothing
+ * runs when no listener would hear it.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int
+bind_fire_page_swap(
+	struct bind_window *window,
+	struct bind_window *next,
+	int type,
+	int shared)
+{
+	struct bind_tape tape;
+	vm_value arguments[3];
+	vm_value record;
+	vm_value returned;
+	size_t mark;
+	int listens;
+	int terminated;
+	int has;
+	int status;
+
+	/* A window that is gone, stopped or has no listener hears nothing. */
+	if (window->detached || window->page_hook == NULL)
+		return 0;
+	terminated = bind_window_was_terminated(window);
+	listens = bind_window_listens(window, "pageswap");
+	if (terminated || !listens)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = vm_value_int32(0);
+	arguments[1] = VM_VALUE_NULL;
+	arguments[2] = vm_value_int32(type);
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
+	vm_pin_local(window->realm->heap, &record);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The new document's current entry (its joint hook as (14)), copied into this window's heap. */
+	has = 0;
+	status = 0;
+	if (shared && next != NULL && !next->detached && next->joint_hook != NULL) {
+		returned = vm_value_int32(14);
+		status = vm_call(next->realm, vm_value_cell(next->joint_hook), VM_VALUE_UNDEFINED, &returned, 1, &record);
+		if (status == VM_THROWN) {
+			next->realm->exception = VM_VALUE_UNDEFINED;
+			record = VM_VALUE_NULL;
+			status = 0;
+		}
+		if (status == 0)
+			status = session_tape_of(next->realm, next, record, &tape, &has);
+		if (status == 0 && has) {
+			status = session_value_of(window->realm, window, 1, &tape, &arguments[1]);
+			bind_tape_release(&tape);
+		}
+	}
+
+	/* The event, then the microtasks it queued; an exception of the prelude's is reported like a listener's. */
+	if (status == 0) {
+		status = vm_call(window->realm, vm_value_cell(window->page_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+		status = bind_callback_status(window, status, "pageswap");
+	}
+	if (status == 0 && !window->detached)
+		status = bind_checkpoint(window);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
 /* Lets go of a copy of a window's history entries (NULL: none). */
 void
 bind_history_copy_release(

@@ -91,7 +91,6 @@ static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
 static int timer_hook(struct vm_cover cover, struct bind_window *window, struct vm_cell *function, vm_value argument, const char *what);
-static int timer_reveal_listens(struct bind_window *window);
 static int timer_run_frame(struct vm_cover cover, struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
@@ -1335,7 +1334,7 @@ bind_window_reveal_show(
 		return;
 
 	/* Nothing hears it: a listener added later gets none. */
-	listens = timer_reveal_listens(window);
+	listens = bind_window_listens(window, "pagereveal");
 	if (!listens) {
 		window->reveal_due = 0;
 		return;
@@ -1352,7 +1351,7 @@ bind_window_reveal_request(
 
 	if (!window->reveal_due || window->reveal_held || window->hidden)
 		return;
-	listens = timer_reveal_listens(window);
+	listens = bind_window_listens(window, "pagereveal");
 	if (listens)
 		(void)bind_rendering_request(window);
 }
@@ -2062,7 +2061,7 @@ timer_run_frame(
 	/* The reveal step: the document's first rendering update fires pagereveal, before the scroll steps and the callbacks. */
 	if (window->reveal_due && !window->reveal_held && !window->hidden) {
 		window->reveal_due = 0;
-		listens = timer_reveal_listens(window);
+		listens = bind_window_listens(window, "pagereveal");
 		if (listens && window->page_hook != NULL) {
 			unit = bind_unit_begin(window, 0);
 			status = timer_hook(cover, window, window->page_hook, vm_value_int32(1), "pagereveal");
@@ -2300,38 +2299,6 @@ timer_hook(
 
 	/* Succeeded: the function and what it queued have run. */
 	return vm_pin_return(window->realm->heap, mark, 0);
-}
-
-/* Tells whether the window has a listener or a handler of pagereveal. */
-static int
-timer_reveal_listens(
-	struct bind_window *window)
-{
-	struct bind_listeners *listeners;
-	const struct bind_listener *listener;
-	vm_value global;
-	size_t index;
-	int same;
-	int status;
-
-	/* The window's listeners, when it has any. */
-	global = vm_value_cell(window->realm->global);
-	status = bind_listeners_of(window, global, 0, &listeners);
-	if (status != 0 || listeners == NULL)
-		return 0;
-
-	/* A handler set to null is kept inactive and does not count. */
-	for (index = 0; index < listeners->count; index++) {
-		listener = &listeners->items[index];
-		if (listener->inactive)
-			continue;
-		same = vm_string_equal_ascii(listener->type, "pagereveal");
-		if (same)
-			return 1;
-	}
-
-	/* Succeeded: nothing would hear the event. */
-	return 0;
 }
 
 /*

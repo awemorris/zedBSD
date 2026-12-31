@@ -203,10 +203,17 @@
     tag(PageRevealEvent, 'PageRevealEvent');
     def(g, 'PageSwapEvent', PageSwapEvent);
     def(g, 'PageRevealEvent', PageRevealEvent);
-    // The engine's calls around a change of document: (1) at a document's first rendering update, pagereveal.
+    // The engine's calls around a change of document: (0, entry, type) before the page leaves, pageswap, and (1) at a
+    // document's first rendering update, pagereveal.
     if (typeof native.setPageHook === 'function') {
-      native.setPageHook(function (op) {
-        if (op === 1) native.fire(g, new PageRevealEvent('pagereveal'), 'pagereveal');
+      native.setPageHook(function (op, record, type) {
+        var activation;
+        if (op === 1) {
+          native.fire(g, new PageRevealEvent('pagereveal'), 'pagereveal');
+          return;
+        }
+        activation = PAGE_SWAP_ACTIVATION === null ? null : PAGE_SWAP_ACTIVATION(record, type);
+        native.fire(g, new PageSwapEvent('pageswap', { __proto__: null, activation: activation }), 'pageswap');
       });
     }
   })();
