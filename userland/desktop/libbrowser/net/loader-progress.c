@@ -11,7 +11,7 @@
  * A request made with a progress callback (net_loader_client_send_progress)
  * is told what its response is while the bytes are still arriving: first its
  * head (the status and the header lines), then its body as it is decoded (the
- * chunks put together, and a gzip or brotli body decoded), each time the network
+ * chunks put together, and a gzip, brotli or zstd body decoded), each time the network
  * thread has read more.  The callback of the request's end still gives the
  * whole body, which is the authority: what was handed over is a prefix of it,
  * so a request that stops handing over (a response of another kind, a stream
@@ -462,7 +462,7 @@ loader_progress_begin(
 /*
  * Decodes the raw bytes of a request's response that have come since the
  * last call: the chunks put together, or the bytes cut by the length, then
- * inflated for a gzip body or decoded for a brotli one.  The result goes to
+ * inflated for a gzip body or decoded for a brotli or zstd one.  The result goes to
  * fresh.  A body that cannot be
  * decoded stops being handed over (what was decoded before is kept).
  * Returns 0, or ENOMEM.

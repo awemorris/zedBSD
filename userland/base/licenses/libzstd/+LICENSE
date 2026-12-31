@@ -1,0 +1,5 @@
+# The code tables and default distributions of the Zstandard format.
+name=Zstandard format tables (RFC 8878)
+license=BSD-2-Clause
+www=https://www.rfc-editor.org/rfc/rfc8878
+files=RFC8878-BSD-2-Clause

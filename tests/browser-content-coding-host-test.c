@@ -10,7 +10,7 @@
  * of the decoder of a body that comes in pieces (net/coding.c).
  *
  *   test offers                       the Accept-Encoding line by URL
- *   test decoder PLAIN CODED          CODED is PLAIN in brotli
+ *   test decoder br|zstd PLAIN CODED  CODED is PLAIN in that coding
  *
  * tests/browser-content-coding-host-test.sh builds and runs it.  Each failure
  * prints a line that begins with FAIL; the exit status is 0 without any.
@@ -24,16 +24,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The line of a request that offers brotli, and of one that does not. */
-#define WITH_BR		"Accept-Encoding: gzip, deflate, br\r\n"
-#define WITHOUT_BR	"Accept-Encoding: gzip, deflate\r\n"
+/* The line of a request that offers brotli and zstd, and of one that does not. */
+#define WITH_BOTH	"Accept-Encoding: gzip, deflate, br, zstd\r\n"
+#define WITH_NEITHER	"Accept-Encoding: gzip, deflate\r\n"
 
 /* The limit that no body of these checks reaches. */
 #define NO_LIMIT	((size_t)1 << 30)
 
 static int offers(void);
-static int decoder(const char *plain_path, const char *coded_path);
-static int fed(const char *what, const unsigned char *coded, size_t length, size_t piece, size_t limit, int want_error, int want_ended, const unsigned char *plain, size_t want_length);
+static int decoder(int coding, const char *plain_path, const char *coded_path);
+static int zstd_frames(const struct wb_buffer *plain, const struct wb_buffer *coded);
+static int flushed(void);
+static int fed(int coding, const char *what, const unsigned char *coded, size_t length, size_t piece, size_t limit, int want_error, int want_ended, const unsigned char *plain, size_t want_length);
 static int read_file(const char *path, struct wb_buffer *out);
 
 /* The URLs and the line each request to them must write. */
@@ -41,15 +43,15 @@ static const struct {
 	const char *url;
 	const char *line;
 } offered[] = {
-	{ "http://example.test/", WITHOUT_BR },
-	{ "http://127.example.test/", WITHOUT_BR },
-	{ "http://localhost.example.test/", WITHOUT_BR },
-	{ "http://192.0.2.1/", WITHOUT_BR },
-	{ "https://example.test/", WITH_BR },
-	{ "http://localhost/", WITH_BR },
-	{ "http://a.localhost/", WITH_BR },
-	{ "http://127.0.0.1:8080/", WITH_BR },
-	{ "http://[::1]/", WITH_BR }
+	{ "http://example.test/", WITH_NEITHER },
+	{ "http://127.example.test/", WITH_NEITHER },
+	{ "http://localhost.example.test/", WITH_NEITHER },
+	{ "http://192.0.2.1/", WITH_NEITHER },
+	{ "https://example.test/", WITH_BOTH },
+	{ "http://localhost/", WITH_BOTH },
+	{ "http://a.localhost/", WITH_BOTH },
+	{ "http://127.0.0.1:8080/", WITH_BOTH },
+	{ "http://[::1]/", WITH_BOTH }
 };
 
 /* Runs the check the first argument names. */
@@ -58,6 +60,7 @@ main(
 	int argc,
 	char **argv)
 {
+	int coding;
 	int differs;
 	int failures;
 
@@ -71,16 +74,20 @@ main(
 	}
 
 	/* The decoder, over a stream the caller made. */
-	if (argc == 4) {
+	if (argc == 5) {
 		differs = strcmp(argv[1], "decoder");
 		if (differs == 0) {
-			failures = decoder(argv[2], argv[3]);
+			coding = NET_HTTP_CODING_BR;
+			differs = strcmp(argv[2], "zstd");
+			if (differs == 0)
+				coding = NET_HTTP_CODING_ZSTD;
+			failures = decoder(coding, argv[3], argv[4]);
 			return failures != 0;
 		}
 	}
 
 	/* Anything else is a wrong call. */
-	fprintf(stderr, "usage: %s offers | decoder PLAIN CODED\n", argv[0]);
+	fprintf(stderr, "usage: %s offers | decoder br|zstd PLAIN CODED\n", argv[0]);
 	return 2;
 }
 
@@ -131,6 +138,7 @@ offers(void)
 /* Feeds a stream to the decoder in several ways.  Returns the number of failures. */
 static int
 decoder(
+	int coding,
 	const char *plain_path,
 	const char *coded_path)
 {
@@ -140,8 +148,11 @@ decoder(
 	struct wb_buffer coded;
 	struct wb_buffer longer;
 	struct wb_buffer out;
+	int behind;
+	int behind_ended;
 	int knows;
 	int error;
+	size_t plain_length;
 	int failures;
 
 	/* The two files. */
@@ -155,11 +166,11 @@ decoder(
 		return 1;
 	}
 
-	/* Brotli is known, and nothing that is decoded another way. */
+	/* Brotli and zstd are known, and nothing that is decoded another way. */
 	failures = 0;
-	knows = net_decoder_knows(NET_HTTP_CODING_BR);
+	knows = net_decoder_knows(coding);
 	if (!knows) {
-		printf("FAIL decoder: brotli is not known\n");
+		printf("FAIL decoder: coding %d is not known\n", coding);
 		failures++;
 	}
 	knows = net_decoder_knows(NET_HTTP_CODING_GZIP);
@@ -171,31 +182,37 @@ decoder(
 	net_decoder_free(NULL);
 
 	/* Whole, a byte at a time, and in pieces; the limit at the length is enough. */
-	failures += fed("whole", coded.data, coded.length, coded.length, NO_LIMIT, 0, 1, plain.data, plain.length);
-	failures += fed("bytes", coded.data, coded.length, 1U, NO_LIMIT, 0, 1, plain.data, plain.length);
-	failures += fed("pieces", coded.data, coded.length, 977U, NO_LIMIT, 0, 1, plain.data, plain.length);
-	failures += fed("exact limit", coded.data, coded.length, coded.length, plain.length, 0, 1, plain.data, plain.length);
+	failures += fed(coding, "whole", coded.data, coded.length, coded.length, NO_LIMIT, 0, 1, plain.data, plain.length);
+	failures += fed(coding, "bytes", coded.data, coded.length, 1U, NO_LIMIT, 0, 1, plain.data, plain.length);
+	failures += fed(coding, "pieces", coded.data, coded.length, 977U, NO_LIMIT, 0, 1, plain.data, plain.length);
+	failures += fed(coding, "exact limit", coded.data, coded.length, coded.length, plain.length, 0, 1, plain.data, plain.length);
 
 	/* One byte more than the limit allows. */
-	failures += fed("over the limit", coded.data, coded.length, coded.length, plain.length - 1U, EFBIG, -1, plain.data, 0);
-	failures += fed("limit zero", coded.data, coded.length, coded.length, 0U, EFBIG, -1, plain.data, 0);
+	failures += fed(coding, "over the limit", coded.data, coded.length, coded.length, plain.length - 1U, EFBIG, -1, plain.data, 0);
+	failures += fed(coding, "limit zero", coded.data, coded.length, coded.length, 0U, EFBIG, -1, plain.data, 0);
 
 	/* Half of the stream: no error, not ended, what came is the start. */
-	failures += fed("cut", coded.data, coded.length / 2U, coded.length, NO_LIMIT, 0, 0, plain.data, SIZE_MAX);
+	failures += fed(coding, "cut", coded.data, coded.length / 2U, coded.length, NO_LIMIT, 0, 0, plain.data, SIZE_MAX);
 
-	/* Bytes behind the end are dropped, in the same call and in later ones. */
+	/* Bytes behind the end, in the same call and in later ones: brotli drops them, zstd reads them as a next frame. */
+	behind = 0;
+	behind_ended = 1;
+	if (coding == NET_HTTP_CODING_ZSTD) {
+		behind = EILSEQ;
+		behind_ended = -1;
+	}
 	wb_buffer_init(&longer);
 	error = wb_buffer_append(&longer, coded.data, coded.length);
 	if (error == 0)
 		error = wb_buffer_append(&longer, bad, sizeof(bad));
 	if (error == 0) {
-		failures += fed("behind the end", longer.data, longer.length, longer.length, NO_LIMIT, 0, 1, plain.data, plain.length);
-		failures += fed("behind the end, bytes", longer.data, longer.length, 1U, NO_LIMIT, 0, 1, plain.data, plain.length);
+		failures += fed(coding, "behind the end", longer.data, longer.length, longer.length, NO_LIMIT, behind, behind_ended, plain.data, plain.length);
+		failures += fed(coding, "behind the end, bytes", longer.data, longer.length, 1U, NO_LIMIT, behind, behind_ended, plain.data, plain.length);
 	}
 	wb_buffer_release(&longer);
 
 	/* A body that is no stream. */
-	made = net_decoder_new(NET_HTTP_CODING_BR);
+	made = net_decoder_new(coding);
 	wb_buffer_init(&out);
 	error = ENOMEM;
 	if (made != NULL)
@@ -207,13 +224,130 @@ decoder(
 	wb_buffer_release(&out);
 	net_decoder_free(made);
 
+	/* What only zstd has: more than one frame, and frames written by hand. */
+	if (coding == NET_HTTP_CODING_ZSTD) {
+		failures += zstd_frames(&plain, &coded);
+		failures += flushed();
+	}
+
 	/* The two buffers. */
+	plain_length = plain.length;
 	wb_buffer_release(&plain);
 	wb_buffer_release(&coded);
 
 	/* Succeeded when none failed. */
 	if (failures == 0)
-		printf("ok   decoder\n");
+		printf("ok   decoder %d, %zu bytes\n", coding, plain_length);
+	return failures;
+}
+
+/* Two frames one after the other are read as their contents joined.  Returns the number of failures. */
+static int
+zstd_frames(
+	const struct wb_buffer *plain,
+	const struct wb_buffer *coded)
+{
+	struct wb_buffer frames;
+	struct wb_buffer joined;
+	int error;
+	int failures;
+
+	/* The frames, and what they make. */
+	wb_buffer_init(&frames);
+	wb_buffer_init(&joined);
+	error = wb_buffer_append(&frames, coded->data, coded->length);
+	if (error == 0)
+		error = wb_buffer_append(&frames, coded->data, coded->length);
+	if (error == 0)
+		error = wb_buffer_append(&joined, plain->data, plain->length);
+	if (error == 0)
+		error = wb_buffer_append(&joined, plain->data, plain->length);
+	if (error != 0) {
+		printf("FAIL decoder two frames: no memory\n");
+		wb_buffer_release(&frames);
+		wb_buffer_release(&joined);
+		return 1;
+	}
+
+	/* Whole, a byte at a time, in pieces, and cut within the second frame. */
+	failures = 0;
+	failures += fed(NET_HTTP_CODING_ZSTD, "two frames", frames.data, frames.length, frames.length, NO_LIMIT, 0, 1, joined.data, joined.length);
+	failures += fed(NET_HTTP_CODING_ZSTD, "two frames, bytes", frames.data, frames.length, 1U, NO_LIMIT, 0, 1, joined.data, joined.length);
+	failures += fed(NET_HTTP_CODING_ZSTD, "two frames, at the frame", frames.data, frames.length, coded->length, NO_LIMIT, 0, 1, joined.data, joined.length);
+	failures += fed(NET_HTTP_CODING_ZSTD, "second frame begun", frames.data, coded->length + 5U, coded->length + 5U, NO_LIMIT, 0, 0, joined.data, plain->length);
+	wb_buffer_release(&frames);
+	wb_buffer_release(&joined);
+
+	/* Succeeded when none failed. */
+	return failures;
+}
+
+/*
+ * Frames written by hand from RFC 8878: the magic number, the frame header
+ * descriptor, the window descriptor (the window's exponent less 10 in its upper
+ * five bits) and blocks, each with a header of 3 bytes (the size times 8, the
+ * type times 2, and 1 for the last).  Returns the number of failures.
+ */
+static int
+flushed(void)
+{
+	/* One frame of two raw blocks, "first " and "second". */
+	static const unsigned char two_blocks[] = {
+		0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38,
+		0x30, 0x00, 0x00, 'f', 'i', 'r', 's', 't', ' ',
+		0x31, 0x00, 0x00, 's', 'e', 'c', 'o', 'n', 'd'
+	};
+	/* An empty frame with a window of 8 MiB, one with 16 MiB, and one that names dictionary 7. */
+	static const unsigned char window_23[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x68, 0x01, 0x00, 0x00 };
+	static const unsigned char window_24[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x70, 0x01, 0x00, 0x00 };
+	static const unsigned char dictionary[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x21, 0x07, 0x00, 0x01, 0x00, 0x00 };
+	static const unsigned char joined[] = "first second";
+	struct net_decoder *made;
+	struct wb_buffer out;
+	int differs;
+	int ended;
+	int error;
+	int failures;
+
+	/* The first block's bytes come as soon as it has: the frame goes on. */
+	failures = 0;
+	made = net_decoder_new(NET_HTTP_CODING_ZSTD);
+	if (made == NULL) {
+		printf("FAIL decoder blocks: no decoder\n");
+		return 1;
+	}
+	wb_buffer_init(&out);
+	error = net_decoder_feed(made, two_blocks, 15U, NO_LIMIT, &out);
+	ended = net_decoder_ended(made);
+	differs = 1;
+	if (out.length == 6U)
+		differs = memcmp(out.data, joined, 6U);
+	if (error != 0 || ended != 0 || differs != 0) {
+		printf("FAIL decoder blocks: the first block gives error %d, ended %d, %zu bytes\n", error, ended, out.length);
+		failures++;
+	}
+
+	/* The second block ends it, and nothing more changes that. */
+	error = net_decoder_feed(made, two_blocks + 15, sizeof(two_blocks) - 15U, NO_LIMIT, &out);
+	if (error == 0)
+		error = net_decoder_feed(made, two_blocks, 0U, NO_LIMIT, &out);
+	ended = net_decoder_ended(made);
+	differs = 1;
+	if (out.length == 12U)
+		differs = memcmp(out.data, joined, 12U);
+	if (error != 0 || ended != 1 || differs != 0) {
+		printf("FAIL decoder blocks: the whole frame gives error %d, ended %d, %zu bytes\n", error, ended, out.length);
+		failures++;
+	}
+	wb_buffer_release(&out);
+	net_decoder_free(made);
+
+	/* The largest window of the web, one past it, and a dictionary. */
+	failures += fed(NET_HTTP_CODING_ZSTD, "window of 8 MiB", window_23, sizeof(window_23), sizeof(window_23), NO_LIMIT, 0, 1, joined, 0U);
+	failures += fed(NET_HTTP_CODING_ZSTD, "window of 16 MiB", window_24, sizeof(window_24), sizeof(window_24), NO_LIMIT, EILSEQ, 0, joined, 0U);
+	failures += fed(NET_HTTP_CODING_ZSTD, "dictionary", dictionary, sizeof(dictionary), sizeof(dictionary), NO_LIMIT, EILSEQ, 0, joined, 0U);
+
+	/* Succeeded when none failed. */
 	return failures;
 }
 
@@ -224,6 +358,7 @@ decoder(
  */
 static int
 fed(
+	int coding,
 	const char *what,
 	const unsigned char *coded,
 	size_t length,
@@ -244,7 +379,7 @@ fed(
 	int failed;
 
 	/* A decoder of its own. */
-	made = net_decoder_new(NET_HTTP_CODING_BR);
+	made = net_decoder_new(coding);
 	if (made == NULL) {
 		printf("FAIL decoder %s: no decoder\n", what);
 		return 1;
