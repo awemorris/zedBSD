@@ -140,6 +140,9 @@
 #define ADMIN_FILE_MAX		(256U * 1024U)
 #define ADMIN_OUTPUT_MAX	(ADMIN_FILE_MAX + 1024U)
 
+/* The longest /etc/passkey that passkey reads again; a line is not added to make a longer one. */
+#define ADMIN_PASSKEY_MAX	65535U
+
 /* The pause after a wrong password (seconds), the deepest home removed, and the most processes looked at. */
 #define ADMIN_WRONG_PAUSE	2U
 #define ADMIN_TREE_DEPTH	64
@@ -2051,6 +2054,10 @@ admin_passkey_edit(
 	error = passkey_record_replace(text, length, name, NULL, added, output, ADMIN_OUTPUT_MAX, &written);
 	if (error != 0)
 		return error;
+
+	/* A line added may not make a file that passkey cannot read. */
+	if (added != NULL && written > ADMIN_PASSKEY_MAX)
+		return EFBIG;
 
 	/* Written only when it changed. */
 	differs = 1;

@@ -76,6 +76,13 @@
 /* The largest /etc/passkey, read and written whole. */
 #define PASSKEY_FILE_MAX	65536U
 
+/* The largest text that can be read again: a file that fills the room it is read into is refused. */
+#define PASSKEY_TEXT_MAX	(PASSKEY_FILE_MAX - 1U)
+
+/* The kinds of lines that go when the account is given a new PIN, and when its PIN is removed (the recovery code stays). */
+#define PASSKEY_NEW_PIN_KINDS		3U
+#define PASSKEY_REMOVED_PIN_KINDS	2U
+
 /* What PIN an account has, as enrolled tells it: none, a hash in /etc/passkey, or a Secure PIN of the security chip. */
 #define PASSKEY_PIN_NONE	0
 #define PASSKEY_PIN_HASH	1
@@ -89,6 +96,12 @@
 #define PASSKEY_EXIT_OK		0
 #define PASSKEY_EXIT_FAIL	1
 #define PASSKEY_EXIT_INTERNAL	2
+
+/* A new PIN ends the old PINs and the recovery code; the new one's own kind is last, where its line is added. */
+static const char *const passkey_new_pin_kinds[PASSKEY_NEW_PIN_KINDS] = { "tpm", "recovery", "pin" };
+
+/* Removing a PIN ends both kinds of PIN. */
+static const char *const passkey_removed_pin_kinds[PASSKEY_REMOVED_PIN_KINDS] = { "tpm", "pin" };
 
 static void passkey_setup(void);
 static int passkey_read(char *buffer, size_t capacity, size_t *length);
@@ -109,6 +122,7 @@ static int passkey_auth_recovery(const char *name, uid_t uid, char *code);
 static int passkey_styles(const char *name, uid_t uid, int enrolled);
 static int passkey_change_pin(const char *name, uid_t uid, const char *pin);
 static int passkey_set_pin(const char *name, uid_t uid, const char *pin, const char *password);
+static int passkey_lines_write(const char *name, const char *const *kinds, unsigned count, const char *line);
 static int passkey_set_options(const char *name, uid_t uid, const char *key_pin, const char *key_touch);
 static int passkey_set_methods(const char *name, uid_t uid, const char *text);
 static int passkey_options_write(const char *name, uid_t uid, int change, int key_pin, int key_touch, unsigned methods);
@@ -1160,20 +1174,21 @@ passkey_change_pin(
 	uid_t uid,
 	const char *pin)
 {
-	static char text[PASSKEY_FILE_MAX];
-	static char output[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
+	const char *const *kinds;
+	const char *added;
 	char hash[ACCOUNT_HASH_MAX];
 	char line[PASSKEY_REQUEST_MAX];
 	sigset_t held;
 	sigset_t previous;
-	size_t length;
-	size_t written;
+	unsigned count;
 	int usable;
-	int version;
 	int error;
 
-	/* A new PIN only for a usable account, hashed like a password. */
+	/* Removing drops both kinds of PIN; a new PIN, only for a usable account and hashed like a password, drops the recovery code too. */
 	line[0] = '\0';
+	added = NULL;
+	kinds = passkey_removed_pin_kinds;
+	count = PASSKEY_REMOVED_PIN_KINDS;
 	if (pin != NULL) {
 		usable = passkey_usable(name, uid);
 		if (!usable)
@@ -1182,6 +1197,9 @@ passkey_change_pin(
 		if (error != 0)
 			return passkey_fail("internal");
 		snprintf(line, sizeof(line), "%s:%u:pin:%s", name, (unsigned)uid, hash);
+		added = line;
+		kinds = passkey_new_pin_kinds;
+		count = PASSKEY_NEW_PIN_KINDS;
 	}
 
 	/* The signals that would stop the change are held while the file changes. */
@@ -1193,18 +1211,12 @@ passkey_change_pin(
 		return passkey_fail("busy");
 	}
 
-	/* The file read again under the lock, a version this passkey may write, the new text. */
-	error = passkey_file(text, sizeof(text), &length, 0);
-	version = passkey_record_version(text, length);
-	if (error == 0 && version > PASSKEY_VERSION)
-		error = EROFS;
-	if (error == 0)
-		error = passkey_record_replace(text, length, name, "pin", pin != NULL ? line : NULL, output, sizeof(output), &written);
-	if (error == 0)
-		error = account_file_write(PASSKEY_FILE, 0600, output, written);
+	/* The account's PIN lines gone and the new one there, in one write. */
+	error = passkey_lines_write(name, kinds, count, added);
 	account_files_unlock();
 	(void)sigprocmask(SIG_SETMASK, &previous, NULL);
 	passkey_wipe(hash, sizeof(hash));
+	passkey_wipe(line, sizeof(line));
 	if (error != 0)
 		return passkey_fail("internal");
 
@@ -1230,22 +1242,14 @@ passkey_set_pin(
 	const char *pin,
 	const char *password)
 {
-	static char text[PASSKEY_FILE_MAX];
-	static char first[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
-	static char second[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
 	char pin_hash[ACCOUNT_HASH_MAX];
 	char password_hash[ACCOUNT_HASH_MAX];
 	char line[PASSKEY_REQUEST_MAX];
 	enum account_kind kind;
 	sigset_t held;
 	sigset_t previous;
-	size_t length;
-	size_t without_chip;
-	size_t without_recovery;
-	size_t written;
 	int changes;
 	int good;
-	int version;
 	int error;
 
 	/* The new PIN's form. */
@@ -1295,22 +1299,11 @@ passkey_set_pin(
 	if (changes)
 		error = account_shadow_set(name, password_hash);
 
-	/* The file read under the lock, a version this passkey may write, then without the old PINs and code, with the new PIN, written once. */
+	/* Under the lock: the old PINs and code gone and the new PIN there, written once. */
 	if (error == 0)
 		error = account_files_lock();
 	if (error == 0) {
-		error = passkey_file(text, sizeof(text), &length, 0);
-		version = passkey_record_version(text, length);
-		if (error == 0 && version > PASSKEY_VERSION)
-			error = EROFS;
-		if (error == 0)
-			error = passkey_record_replace(text, length, name, "tpm", NULL, first, sizeof(first), &without_chip);
-		if (error == 0)
-			error = passkey_record_replace(first, without_chip, name, "recovery", NULL, second, sizeof(second), &without_recovery);
-		if (error == 0)
-			error = passkey_record_replace(second, without_recovery, name, "pin", line, first, sizeof(first), &written);
-		if (error == 0)
-			error = account_file_write(PASSKEY_FILE, 0600, first, written);
+		error = passkey_lines_write(name, passkey_new_pin_kinds, PASSKEY_NEW_PIN_KINDS, line);
 		account_files_unlock();
 	}
 
@@ -1319,9 +1312,6 @@ passkey_set_pin(
 	passkey_wipe(pin_hash, sizeof(pin_hash));
 	passkey_wipe(password_hash, sizeof(password_hash));
 	passkey_wipe(line, sizeof(line));
-	passkey_wipe(text, sizeof(text));
-	passkey_wipe(first, sizeof(first));
-	passkey_wipe(second, sizeof(second));
 
 	/* A lock another holds, or a file that could not be written. */
 	if (error == EBUSY)
@@ -1334,6 +1324,76 @@ passkey_set_pin(
 
 	/* Succeeded. */
 	return passkey_ok(uid, NULL);
+}
+
+/* Under the lock: drops the account's lines of each kind, adds line unless NULL, and writes the file once. */
+static int
+passkey_lines_write(
+	const char *name,
+	const char *const *kinds,
+	unsigned count,
+	const char *line)
+{
+	static char text[PASSKEY_FILE_MAX];
+	static char first[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
+	static char second[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
+	const char *source;
+	const char *added;
+	char *target;
+	size_t capacity;
+	size_t length;
+	size_t written;
+	unsigned index;
+	int version;
+	int error;
+
+	/* The file read again under the lock, in a version this passkey may write. */
+	error = passkey_file(text, sizeof(text), &length, 0);
+	version = passkey_record_version(text, length);
+	if (error == 0 && version > PASSKEY_VERSION)
+		error = EROFS;
+
+	/* Each kind goes, from one buffer into the other; the line goes in with the last, bounded by what can be read again. */
+	source = text;
+	target = first;
+	for (index = 0U; error == 0 && index < count; index++) {
+		added = NULL;
+		capacity = sizeof(first);
+		if (index + 1U == count) {
+			added = line;
+			capacity = PASSKEY_TEXT_MAX;
+		}
+
+		/* The text without the kind's lines. */
+		error = passkey_record_replace(source, length, name, kinds[index], added, target, capacity, &written);
+		if (error != 0)
+			break;
+
+		/* It is the next turn's source. */
+		source = target;
+		length = written;
+		if (target == first) {
+			target = second;
+		} else {
+			target = first;
+		}
+	}
+
+	/* The whole change, written once. */
+	if (error == 0)
+		error = account_file_write(PASSKEY_FILE, 0600, source, length);
+
+	/* The copies held every hash of the file. */
+	passkey_wipe(text, sizeof(text));
+	passkey_wipe(first, sizeof(first));
+	passkey_wipe(second, sizeof(second));
+
+	/* A file that could not be read, was of a later version, or was too large to write. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file holds the change. */
+	return 0;
 }
 
 /*
@@ -1475,7 +1535,7 @@ passkey_options_write(
 	if (defaults)
 		added = NULL;
 	if (error == 0)
-		error = passkey_record_replace(text, length, name, "options", added, output, sizeof(output), &written);
+		error = passkey_record_replace(text, length, name, "options", added, output, PASSKEY_TEXT_MAX, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, output, written);
 	account_files_unlock();
