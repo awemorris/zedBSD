@@ -53,7 +53,6 @@ static void database_store_release(struct wb_idb_store_changes *changes);
 static void database_store_merge(struct wb_idb_store_changes *lower, struct wb_idb_store_changes *upper);
 static void database_values_merge(struct wb_idb_values *lower, struct wb_idb_values *upper);
 static struct wb_idb_layer *database_index_layer(struct wb_idb_store_changes *changes, uint32_t index);
-static struct wb_idb_value_mark *database_value_mark(struct wb_idb_values *values, uint64_t number);
 static void database_number_key(uint64_t number, unsigned char *key);
 static enum wb_idb_result database_read_manifest(struct wb_idb_database *database, const struct wb_buffer *site, const struct wb_units *title, int *present);
 static int database_manifest_is(const struct wb_idb_database *database, const struct wb_buffer *site, const struct wb_units *title);
@@ -221,6 +220,54 @@ wb_idb_changes_find(
 }
 
 /*
+ * Gives the mark of a value.
+ */
+struct wb_idb_value_mark *
+wb_idb_values_mark(
+	struct wb_idb_values *values,
+	uint64_t number)
+{
+	struct wb_idb_entry *entry;
+	unsigned char key[8];
+	int error;
+
+	/* A value already marked keeps its mark. */
+	database_number_key(number, key);
+	entry = wb_idb_table_find(&values->table, key, sizeof(key));
+	if (entry != NULL)
+		return entry->extra;
+
+	/* Makes a new mark in its place in the table. */
+	error = wb_idb_entry_new(&values->table, key, sizeof(key), sizeof(struct wb_idb_value_mark), &entry);
+	if (error != 0)
+		return NULL;
+	error = wb_idb_table_insert(&values->table, entry);
+	(void)error;
+
+	/* Succeeded: an empty mark. */
+	return entry->extra;
+}
+
+/*
+ * Gives the number of a value of an entry of a table of values.
+ */
+uint64_t
+wb_idb_values_number(
+	const struct wb_idb_entry *entry)
+{
+	uint64_t number;
+	unsigned byte;
+
+	/* The eight bytes of the key, the highest first. */
+	number = 0;
+	for (byte = 0; byte < 8U; byte++)
+		number = number << 8U | entry->key[byte];
+
+	/* Succeeded: the number. */
+	return number;
+}
+
+/*
  * Opens a database: reads M, applies the log, then removes what nothing can
  * use.
  */
@@ -325,6 +372,9 @@ wb_idb_database_free(
 	/* A missing database holds nothing. */
 	if (database == NULL)
 		return;
+
+	/* The transactions still committing go first: they are of these changes. */
+	wb_idb_database_release_commits(database);
 
 	/* Frees the changes, the manifest and the database. */
 	wb_idb_changes_release(&database->live);
@@ -587,36 +637,6 @@ database_index_layer(
 
 	/* No index of that id. */
 	return NULL;
-}
-
-/*
- * Gives the mark of a value, making an empty one when there is none; NULL
- * without memory.
- */
-static struct wb_idb_value_mark *
-database_value_mark(
-	struct wb_idb_values *values,
-	uint64_t number)
-{
-	struct wb_idb_entry *entry;
-	unsigned char key[8];
-	int error;
-
-	/* A value already marked keeps its mark. */
-	database_number_key(number, key);
-	entry = wb_idb_table_find(&values->table, key, sizeof(key));
-	if (entry != NULL)
-		return entry->extra;
-
-	/* Makes a new mark in its place in the table. */
-	error = wb_idb_entry_new(&values->table, key, sizeof(key), sizeof(struct wb_idb_value_mark), &entry);
-	if (error != 0)
-		return NULL;
-	error = wb_idb_table_insert(&values->table, entry);
-	(void)error;
-
-	/* Succeeded: an empty mark. */
-	return entry->extra;
 }
 
 /*
@@ -1002,7 +1022,7 @@ database_apply_change(
 		store->next_key = change->number;
 		break;
 	case WB_IDB_CHANGE_DROP:
-		mark = database_value_mark(&store->values, change->number);
+		mark = wb_idb_values_mark(&store->values, change->number);
 		if (mark == NULL)
 			return DATABASE_NO_MEMORY;
 		mark->dropped = 1;
@@ -1043,7 +1063,7 @@ database_apply_put(
 
 	/* A value that lies in V records is one more the changes added. */
 	if (put != 0 && change->item.outside != 0) {
-		mark = database_value_mark(&store->values, change->item.value_number);
+		mark = wb_idb_values_mark(&store->values, change->item.value_number);
 		if (mark == NULL)
 			return DATABASE_NO_MEMORY;
 		mark->length = change->item.value_length;
@@ -1204,12 +1224,10 @@ database_sweep_sets(
 	const struct wb_idb_manifest_value *value;
 	const struct wb_idb_store_changes *changes;
 	const struct wb_idb_entry *entry;
-	const unsigned char *key;
 	enum wb_idb_result result;
 	uint64_t number;
 	size_t i;
 	size_t n;
-	unsigned byte;
 	int error;
 
 	/* The leaves and values of the manifest. */
@@ -1245,12 +1263,7 @@ database_sweep_sets(
 
 		/* Each value mark of the store. */
 		for (entry = wb_idb_table_first(&changes->values.table); entry != NULL; entry = wb_idb_table_next(entry)) {
-			key = entry->key;
-			number = 0;
-
-			/* The eight bytes, highest first. */
-			for (byte = 0; byte < 8U; byte++)
-				number = number << 8U | key[byte];
+			number = wb_idb_values_number(entry);
 			error = wb_vector_push(&sweep->values, &number);
 			if (error != 0)
 				return WB_IDB_NO_MEMORY;

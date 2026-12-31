@@ -501,6 +501,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \
 	$(LIBBROWSER_DIR)/storage/indexed-database.c \
+	$(LIBBROWSER_DIR)/storage/indexed-transaction.c \
+	$(LIBBROWSER_DIR)/storage/indexed-commit.c \
 	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
 	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
 	$(LIBBROWSER_DIR)/storage/indexed-log.c \
