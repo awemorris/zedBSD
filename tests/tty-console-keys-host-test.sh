@@ -4,7 +4,7 @@
 #   sh tests/tty-console-keys-host-test.sh [ROOT]
 #
 # tty.c cannot be built on the host, so this cuts out of it the functions that
-# take a key from the keyboard and count the opens, and builds tests/tty-console-keys-host-test.c
+# take a key from the keyboard, and builds tests/tty-console-keys-host-test.c
 # over them.
 #
 # Environment: TTY_C names a copy of src/kern/tty/tty.c to test and WORK a
@@ -24,11 +24,8 @@ import sys
 text = open(os.environ["TTY_C"]).read()
 out = []
 
-# The time a closed console still counts as used.
-out += [line for line in text.splitlines() if line.startswith("#define TTY_VT_REOPEN_MS ")]
-
 # A definition starts at the type line before "name(" and ends at the first "}" in column 0.
-for name in ("tty_vt_in_use", "tty_console_input_event", "tty_default_termios", "tty_console_line_open", "tty_console_line_close"):
+for name in ("tty_console_input_event", "tty_default_termios"):
     marker = "\n" + name + "(\n"
     begin = text.find(marker)
     if begin < 0:

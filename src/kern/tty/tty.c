@@ -78,13 +78,6 @@
 #define TTY_VT_COUNT 4U
 
 /*
- * How long a virtual terminal counts as used after its last close, in
- * milliseconds.  A login that ends closes its terminal, and init starts the
- * next one after a pause of a few seconds at most, which this covers.
- */
-#define TTY_VT_REOPEN_MS 10000U
-
-/*
  * The device numbers of the terminals.  The virtual terminals are numbered
  * from the value console-device.c registers ttyv0 with, and a pseudo
  * terminal slave from the value devfs.c gives /dev/pts/N; both must agree
@@ -363,14 +356,6 @@ struct tty_line {
 static struct tty_line console_line;
 
 /*
- * How many opens of each virtual terminal are outstanding, and the tick
- * count at its last close, zero before the first one.  The console counts
- * as terminal 0.  The lock of console_line protects them.
- */
-static unsigned console_vt_opens[TTY_VT_COUNT];
-static uint64_t console_vt_closed[TTY_VT_COUNT];
-
-/*
  * Where a serial port's slot is in its life.  Only the registry's lock
  * changes it, and it is read with acquire order elsewhere.
  *
@@ -538,7 +523,6 @@ static struct spinlock tty_port_registry_lock;
 
 static void tty_flush_input_locked(struct tty *tty);
 static void tty_default_termios(struct termios *termios);
-static int tty_vt_in_use(unsigned vt);
 static unsigned tty_console_rows(void);
 static unsigned tty_console_columns(void);
 static void tty_console_csi(unsigned vt);
@@ -834,56 +818,11 @@ tty_vt_activate(
 }
 
 /*
- * Tells whether a virtual terminal has somebody to answer its keyboard.
- *
- * Terminal 0, the console, always counts as used.  Another one is used
- * while it is open, and for a while after its last close, so that the
- * keyboard stays with it between two logins.
- */
-static int
-tty_vt_in_use(
-	unsigned vt)
-{
-	unsigned long irq;
-	uint64_t closed;
-	uint64_t now;
-	unsigned opens;
-
-	/* The console is always there to come back to. */
-	if (vt == 0U)
-		return 1;
-
-	/* Reads the two marks of the terminal together. */
-	irq = spin_lock_irqsave(&console_line.lock);
-
-	opens = console_vt_opens[vt];
-	closed = console_vt_closed[vt];
-
-	spin_unlock_irqrestore(&console_line.lock, irq);
-
-	/* An open terminal is used. */
-	if (opens != 0U)
-		return 1;
-
-	/* One that was never open is not. */
-	if (closed == 0U)
-		return 0;
-
-	/* One that was closed is used until the next login had time to come. */
-	now = clock_ticks();
-	return now - closed < kern_ms_to_ticks(TTY_VT_REOPEN_MS);
-}
-
-/*
  * Feeds a keyboard event to the active console.
  *
  * Alt with a function key switches consoles, navigation keys become
  * ANSI sequences for noncanonical readers, and everything else goes
  * through the line discipline.
- *
- * A console that nobody has open is not switched to, since nothing there
- * would answer.  When the programs of the shown console have left it for
- * good, the next key shows the first console again and does nothing else.
  */
 void
 tty_console_input_event(
@@ -898,7 +837,6 @@ tty_console_input_event(
 	int accepted;
 	size_t index;
 	unsigned holds;
-	int in_use;
 
 	/* While a graphical display owns the screen the keyboard is its, not the console's. */
 	holds = __atomic_load_n(&console_input_holds, __ATOMIC_ACQUIRE);
@@ -913,16 +851,7 @@ tty_console_input_event(
 	if ((event & INPUT_KEY_GRAPH) != 0 &&
 	    key >= INPUT_KEY_F1 &&
 	    key <= INPUT_KEY_F4) {
-		in_use = tty_vt_in_use(key - INPUT_KEY_F1);
-		if (in_use)
-			(void)tty_vt_activate(key - INPUT_KEY_F1);
-		return;
-	}
-
-	/* A key at a console whose programs are gone brings the first one back. */
-	in_use = tty_vt_in_use(active_vt);
-	if (!in_use) {
-		(void)tty_vt_activate(0U);
+		(void)tty_vt_activate(key - INPUT_KEY_F1);
 		return;
 	}
 
@@ -7004,14 +6933,11 @@ tty_console_set_line(
 /*
  * Counts an open of the console or one of its terminals.
  *
- * vt is the virtual terminal opened, 0 for the console.
- *
  * The first open raises the modem lines again when the last close dropped
  * them for HUPCL (POSIX.1-2024 XBD 11.1.10).
  */
 void
-tty_console_line_open(
-	unsigned vt)
+tty_console_line_open(void)
 {
 	const struct tty_line_ops *ops;
 	unsigned long irq;
@@ -7021,7 +6947,6 @@ tty_console_line_open(
 	irq = spin_lock_irqsave(&console_line.lock);
 
 	raise = 0;
-	console_vt_opens[vt]++;
 	console_line.opens++;
 	if (console_line.opens == 1U && console_line.dropped_by_close != 0U) {
 		console_line.dropped_by_close = 0;
@@ -7050,14 +6975,11 @@ tty_console_line_open(
 /*
  * Counts a close of the console or one of its terminals.
  *
- * vt is the virtual terminal closed, 0 for the console.
- *
  * The last close drops the modem lines when HUPCL is set (POSIX.1-2024
  * XBD 11.1.11), unless a speed of B0 already holds them down.
  */
 void
-tty_console_line_close(
-	unsigned vt)
+tty_console_line_close(void)
 {
 	const struct tty_line_ops *ops;
 	unsigned long irq;
@@ -7071,11 +6993,6 @@ tty_console_line_close(
 	if (console_line.opens != 0U) {
 		console_line.opens--;
 	}
-
-	/* The last close of the terminal starts the time in which it is opened again. */
-	console_vt_opens[vt]--;
-	if (console_vt_opens[vt] == 0U)
-		console_vt_closed[vt] = clock_ticks();
 
 	/*
 	 * The last close hangs up when a driver is there, HUPCL is set and

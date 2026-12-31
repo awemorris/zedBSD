@@ -160,15 +160,13 @@ tty_console_input_byte_status(
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Kernel-internal; drivers do not see these. */
-/* Counts an open of a virtual terminal; the console is terminal 0. */
+/* Counts an open of the console or one of its terminals. */
 void
-tty_console_line_open(
-	unsigned vt);
+tty_console_line_open(void);
 
-/* Counts a close of a virtual terminal; the console is terminal 0. */
+/* Counts a close of the console or one of its terminals. */
 void
-tty_console_line_close(
-	unsigned vt);
+tty_console_line_close(void);
 
 /*
  * The modem lines of a serial port, as bits.  The values are those of the
