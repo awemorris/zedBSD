@@ -64,6 +64,7 @@ static int file_is(const char *text);
 static int temporary_is_gone(void);
 static int add_user(const char *name, const char *password);
 static void test_add(void);
+static void test_empty_password(void);
 static void test_unreadable(void);
 static void test_read_error(void);
 static void test_long_lines(void);
@@ -332,6 +333,24 @@ test_add(void)
 	check(status == 0 && same, "add", "in place of a line without its ending");
 }
 
+/* An empty password is refused, and the user's old entry stays. */
+static void
+test_empty_password(void)
+{
+	static const char *const inputs[] = { "", "\n", "\r\n", "\nnew\n" };
+	size_t i;
+	int status;
+	int same;
+
+	/* No input at all, and an empty first line. */
+	for (i = 0U; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+		put_file(RDPD_NTLM_USERS_PATH, "alice:old\nbob:secret\n");
+		status = add_user("alice", inputs[i]);
+		same = file_is("alice:old\nbob:secret\n");
+		check(status == 1 && same, "empty password", "refused");
+	}
+}
+
 /* A file that is there but cannot be opened stays as it is. */
 static void
 test_unreadable(void)
@@ -489,6 +508,7 @@ main(void)
 
 	/* The groups. */
 	test_add();
+	test_empty_password();
 	test_unreadable();
 	test_read_error();
 	test_long_lines();

@@ -1566,6 +1566,12 @@ cmd_add_user(
 	while (plen > 0U && (password[plen - 1U] == '\n' || password[plen - 1U] == '\r'))
 		password[--plen] = '\0';
 
+	/* An empty line is no password, and the user's old entry stays. */
+	if (plen == 0U) {
+		fprintf(stderr, "rdpd: the password is empty\n");
+		return 1;
+	}
+
 	/* Hashes it and erases the password at once. */
 	rdp_ntlm_nt_hash(password, nt_hash);
 	vp = (volatile char *)password;
