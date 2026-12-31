@@ -131,7 +131,7 @@ function fade() { return [{ opacity: 0 }, { opacity: 1 }]; }
 
 	/* Milliseconds are stretched: delay 1000 and duration 1000 halve the range. */
 	var d = $('d').animate([{ opacity: 0 }, { opacity: 0.5 }], { timeline: line, delay: 1000, duration: 1000 });
-	near('stretched delay', d.effect.getComputedTiming().delay, 50);
+	check('the delay as written', d.effect.getComputedTiming().delay, 1000);
 	near('stretched duration', d.effect.getComputedTiming().duration, 50);
 	await d.ready;
 	check('before the delay', opacity('d'), '1');
