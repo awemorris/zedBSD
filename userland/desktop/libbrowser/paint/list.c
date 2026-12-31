@@ -3406,7 +3406,7 @@ list_mask_clip(
 		if (!layout_clip_path_shape(tree, box, &shape))
 			return;
 	} else {
-		error = layout_clip_path_outline(box, &lines, &evenodd, &found);
+		error = layout_clip_path_outline(walk->source != NULL ? walk->source : walk->tree, box, &lines, &evenodd, &found);
 		if (error != 0) {
 			walk->error = error;
 			return;

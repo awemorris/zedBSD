@@ -223,6 +223,7 @@ struct page_tree_lookups {
 	layout_frame_remote frame_remote;
 	layout_clip_lookup clip_lookup;
 	layout_clip_cover clip_cover;
+	layout_clip_outline clip_outline;
 	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
 	layout_caption_lookup caption_lookup;
@@ -5019,6 +5020,7 @@ page_layout_work(
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
 	page->layout.clip_cover = page_svg_clip_cover;
+	page->layout.clip_outline = page_svg_clip_outline;
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
 	page->layout.caption_lookup = page_media_captions;
@@ -5104,6 +5106,7 @@ page_layout_work(
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
 		page->layout.clip_cover = page_svg_clip_cover;
+		page->layout.clip_outline = page_svg_clip_outline;
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
 		page->layout.caption_lookup = page_media_captions;
@@ -5968,6 +5971,7 @@ page_layout_whole(
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
 	whole->clip_cover = page_svg_clip_cover;
+	whole->clip_outline = page_svg_clip_outline;
 	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
 	whole->caption_lookup = page_media_captions;
@@ -6329,6 +6333,7 @@ page_tree_lookups_plain(
 	kept->frame_remote = tree->frame_remote;
 	kept->clip_lookup = tree->clip_lookup;
 	kept->clip_cover = tree->clip_cover;
+	kept->clip_outline = tree->clip_outline;
 	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
 	kept->caption_lookup = tree->caption_lookup;
@@ -6338,6 +6343,7 @@ page_tree_lookups_plain(
 	tree->frame_remote = NULL;
 	tree->clip_lookup = page_svg_clip_shape;
 	tree->clip_cover = page_svg_clip_cover;
+	tree->clip_outline = page_svg_clip_outline;
 	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
 	tree->caption_lookup = NULL;
@@ -6355,6 +6361,7 @@ page_tree_lookups_restore(
 	tree->frame_remote = kept->frame_remote;
 	tree->clip_lookup = kept->clip_lookup;
 	tree->clip_cover = kept->clip_cover;
+	tree->clip_outline = kept->clip_outline;
 	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
 	tree->caption_lookup = kept->caption_lookup;
