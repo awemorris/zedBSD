@@ -2517,8 +2517,11 @@ translucent, the ground is one plain colour (light `#F2F3F5`, dark
 `#1E1F22`), and the parts are drawn as opaque as the window's body whatever
 the windows' opacity setting is. The size is the window's size in units times
 its display's scale, rounded down to even pixels, at most the GPU's largest
-image and 16384 a side, and stays for the whole file: a window of another
-size, even by a pixel, ends the recording, as does a window that closes. A
+image and 16384 a side, and stays for the whole file. A window that becomes
+smaller, as a docked one does while the on-screen keyboard shows, is drawn at
+the top left with the plain colour around it; one that becomes larger than at
+the start, even by a pixel, or moves to a display of another scale, ends the
+recording, as does a window that closes. A
 window that is covered, minimized, on another desktop or under App Home is
 recorded on and its client is told its frames were shown. Other applications'
 notifications show as usual while a window is recorded.
@@ -2559,7 +2562,7 @@ whole fragment.
 | A lock or a sleep during the count | the count is given up | nothing is said |
 | Log out, power off, the session's end | the recorder is told to stop and is not waited for; one the session's cleanup kills leaves the fragmented file, which plays | nothing is said |
 | The display gone, or of another size or angle | stops | The display changed. |
-| A recorded window of another size | stops | The window changed its size. |
+| A recorded window larger than at the start, or on a display of another scale | stops | The window changed its size. |
 | A recorded window closed, or its client gone | stops | The window was closed. |
 | The chosen window closed while its start waits for the display | nothing is recorded | Recording not started: The window was closed. |
 | The GPU lost | stops | The graphics device was reset. |
