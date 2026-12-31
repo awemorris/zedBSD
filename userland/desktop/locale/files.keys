@@ -16,6 +16,7 @@ msg	Favorites
 msg	Locations
 msg	Devices
 msg	Cloud
+msg	Servers
 # Cloud synchronization labels.
 msg	Not on this computer yet
 msg	Syncing

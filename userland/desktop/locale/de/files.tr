@@ -31,6 +31,8 @@ msg	Devices	Geräte
 # userland/desktop/locale/files.keys:18
 msg	Cloud	Cloud
 # userland/desktop/locale/files.keys:19
+msg	Servers	Server
+# userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	Noch nicht auf diesem Computer
 # userland/desktop/locale/files.keys:20
 msg	Syncing	Wird synchronisiert

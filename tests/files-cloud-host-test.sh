@@ -41,7 +41,7 @@ build_variant() {
 	san=$2
 	bin=$3
 	OBJECTS=""
-	for src in "$F/cloud.c"; do
+	for src in "$F/cloud.c" "$F/servers.c"; do
 		obj="$objdir/cl-$(basename "$src" .c).o"
 		timeout 120 "$CC" $STRICT $san -c "$src" -o "$obj" || return 2
 		OBJECTS="$OBJECTS $obj"
