@@ -9,7 +9,8 @@
  * Host test of the scrolling of a text area (kl_text_area): a finger's drag
  * and flight, the rubber band past the top, a touch that catches a flight,
  * the wheel, the caret brought back into sight by typing, a tap after a
- * scroll, a text that fits and a scroll the program writes.  The real
+ * scroll, a text that fits, a scroll the program writes, a long press that
+ * goes on to drag and a long press on flying content.  The real
  * ui.c, text-area.c and the scroller; the expected places are worked out
  * from the lines' height (20), the margins (8) and the area's height (100).
  *
@@ -46,6 +47,9 @@ static struct kl_ui *ui;
 static uint32_t pixels[CANVAS_WIDTH * CANVAS_HEIGHT];
 static uint64_t now_us = 1000000U;
 
+/* Whether the last frame wants another. */
+static int moving;
+
 /* The part behind the areas, which scrolls when an area does not take the fingers. */
 static struct kl_scroll behind;
 static struct kl_rect behind_rect = { 0, 0, 500, 400 };
@@ -77,6 +81,8 @@ static void case_tap(void);
 static void case_short(void);
 static void case_program(void);
 static void case_grow(void);
+static void case_press_drag(void);
+static void case_press_flying(void);
 
 /* Which area a frame draws. */
 static int draws_short;
@@ -107,6 +113,8 @@ main(void)
 	case_short();
 	case_program();
 	case_grow();
+	case_press_drag();
+	case_press_flying();
 
 	printf("libkeiland-text-area-scroll-host-test: %u checks, %u failed\n", checks, failures);
 	kl_scroll_release(&behind);
@@ -141,7 +149,7 @@ frame(void)
 		(void)kl_text_area(ui, &style, ID_SHORT, &area_rect, &short_area, NULL);
 	else
 		(void)kl_text_area(ui, &style, ID_AREA, &area_rect, &area, NULL);
-	(void)kl_ui_end(ui, now_us);
+	moving = kl_ui_end(ui, now_us);
 }
 
 /* Draws frames. */
@@ -397,4 +405,78 @@ case_grow(void)
 	check(area.scroll == 736, "a new last line is shown");
 	frames(5U);
 	check(area.scroll == 736, "and stays shown");
+}
+
+/* A finger that goes on after a long press on a word drags the selection's end; the part behind is let go. */
+static void
+case_press_drag(void)
+{
+	size_t pressed;
+	int step;
+
+	/* A text that fits: the part behind takes the finger's drag, and must be let go when the press becomes the selection's. */
+	rest();
+	draws_short = 1;
+	fill(&short_area, 3);
+	kl_scroll_move_to(&behind, 0.0, 0.0, 0, now_us);
+	rest();
+
+	/* "line" of the first line stands from x 18 (10 + the margin), its line from y 18. */
+	touch_down(30.0, 28.0);
+	frames(38U);
+	pressed = short_area.caret;
+	check(short_area.anchor == 0U && pressed > 0U, "a long press selects a word");
+	for (step = 1; step <= 6; step++) {
+		touch_move(30.0 + 10.0 * step, 28.0);
+		if (step % 2 == 0)
+			frame();
+	}
+	frames(2U);
+	check(short_area.caret > pressed, "the finger that goes on moves the end");
+	check(short_area.anchor == 0U, "the start stays");
+	check(behind.y == 0.0, "the part behind does not move");
+	touch_up();
+	frames(3U);
+	check(short_area.caret > pressed, "the lift keeps the selection");
+	rest();
+	check(moving == 0 && behind.touched == 0, "nothing is left held");
+	draws_short = 0;
+
+	/* The same on the long text, which scrolls on its own. */
+	start();
+	touch_down(30.0, 28.0);
+	frames(38U);
+	pressed = area.caret;
+	check(area.anchor == 0U && pressed > 0U, "a long press selects a word of a long text");
+	for (step = 1; step <= 6; step++) {
+		touch_move(30.0 + 10.0 * step, 28.0);
+		if (step % 2 == 0)
+			frame();
+	}
+	touch_up();
+	frames(3U);
+	check(area.caret > pressed, "the end moves on a long text");
+	check(area.scroll == 0 && behind.y == 0.0, "neither the text nor the part behind scrolls");
+}
+
+/* A long press on flying content stops it and selects nothing. */
+static void
+case_press_flying(void)
+{
+	int flying;
+	int caught;
+
+	start();
+	flick_up();
+	frames(2U);
+	flying = area.scroll;
+	frames(2U);
+	check(area.scroll > flying, "the content flies under the press");
+	touch_down(100.0, 60.0);
+	frames(38U);
+	caught = area.scroll;
+	touch_up();
+	rest();
+	check(area.scroll == caught, "a held touch stops the flight");
+	check(area.caret == 0U && area.anchor == 0U, "a long press on flying content selects nothing");
 }
