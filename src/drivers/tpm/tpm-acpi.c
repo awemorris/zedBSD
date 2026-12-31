@@ -232,6 +232,7 @@ tpm_acpi_locate(
 		return EOPNOTSUPP;
 	}
 
+	/* Hands the place to the caller. */
 	place->start_method = table->start_method;
 	place->address = address;
 	place->size = TPM_REGISTERS_SIZE;
@@ -492,6 +493,7 @@ tpm_acpi_give_up(
 	void *mapped,
 	size_t size)
 {
+	/* The mapping first, then the record. */
 	(void)kern_device_unmap(mapped, size);
 	kern_free(chip);
 }

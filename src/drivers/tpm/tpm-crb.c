@@ -231,6 +231,7 @@ tpm_crb_done(
 	uint32_t start;
 	int error;
 
+	/* Not finished, until START says so. */
 	*finished = 0;
 
 	/* A chip that says it is broken ends the wait. */
@@ -299,6 +300,7 @@ static int
 tpm_crb_cancel(
 	struct tpm_chip *chip)
 {
+	/* Sets CANCEL; idle() takes it back once the command has ended. */
 	kern_mmio_write32(chip->control + CRB_CANCEL, 1U);
 
 	/* Succeeded: the chip was asked. */
@@ -342,6 +344,7 @@ tpm_crb_take_locality(
 	uint32_t wanted;
 	int error;
 
+	/* A control area alone has no locality to take. */
 	if (chip->registers == NULL)
 		return 0;
 
@@ -367,6 +370,7 @@ static void
 tpm_crb_give_locality(
 	struct tpm_chip *chip)
 {
+	/* A control area alone has no locality to give. */
 	if (chip->registers == NULL)
 		return;
 
@@ -430,6 +434,7 @@ tpm_crb_status(
 {
 	uint32_t value;
 
+	/* Reports the status as it reads. */
 	value = kern_mmio_read32(chip->control + CRB_CONTROL_STATUS);
 	*status = value;
 
@@ -606,6 +611,7 @@ tpm_crb_map_buffer(
 		if (size < TPM_HEADER_SIZE)
 			return EIO;
 
+		/* Succeeded: the window is part of the page. */
 		*window = chip->registers + offset;
 		*window_size = size;
 		return 0;
@@ -616,6 +622,7 @@ tpm_crb_map_buffer(
 	if (error != 0)
 		return error;
 
+	/* Hands the mapping to the caller. */
 	*window = mapped;
 	*window_size = size;
 
@@ -633,6 +640,7 @@ tpm_crb_unmap_buffer(
 	volatile uint8_t *at;
 	int inside;
 
+	/* Nothing to forget. */
 	at = *window;
 	if (at == NULL)
 		return;
@@ -648,6 +656,7 @@ tpm_crb_unmap_buffer(
 	if (!inside)
 		(void)kern_device_unmap((void *)at, *window_size);
 
+	/* Forgets the window. */
 	*window = NULL;
 	*window_size = 0U;
 }

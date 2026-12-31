@@ -222,6 +222,8 @@ static void
 model_finish(
 	int cancelled)
 {
+	/* A response of the header alone, with the code that says it was cancelled. */
+	static const uint8_t canceled[10] = { 0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x09, 0x09 };
 	uint8_t *buffer;
 	size_t room;
 	size_t size;
@@ -229,9 +231,6 @@ model_finish(
 	buffer = model_buffer(chip_model.response_address, 1U);
 	room = model_room(chip_model.response_address, chip_model.response_size);
 	if (cancelled) {
-		/* A response of the header alone, with the code that says it was cancelled. */
-		static const uint8_t canceled[10] = { 0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x09, 0x09 };
-
 		size = sizeof(canceled) < room ? sizeof(canceled) : room;
 		memcpy(buffer, canceled, size);
 	} else {
@@ -1423,6 +1422,7 @@ test_deadlines(void)
 {
 	struct tpm_chip chip;
 	uint64_t taken;
+	int error;
 
 	/* The locality: TIMEOUT_A, or a deadline 10 ticks ahead, or one already passed. */
 	model_reset(&chip);
@@ -1433,7 +1433,8 @@ test_deadlines(void)
 	taken = request_time(&chip, 10U, ETIMEDOUT);
 	CHECK(taken >= 10U && taken <= 15U);
 	chip.deadline = model_ticks - 1U;
-	CHECK(chip.interface->request(&chip) == ETIMEDOUT);
+	error = chip.interface->request(&chip);
+	CHECK(error == ETIMEDOUT);
 	CHECK(locality_free());
 
 	/* A command still running: TIMEOUT_B or the deadline. */
