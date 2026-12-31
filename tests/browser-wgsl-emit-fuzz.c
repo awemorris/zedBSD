@@ -10,8 +10,11 @@
  * (tests/browser-wgsl-emit-host-test.sh --fuzz): a source that reads, checks
  * and validates has every entry point translated, the vertex shaders also
  * drawing points.  The translation must answer 0, EINVAL, ENOTSUP or ENOMEM,
- * and each module it gives must be valid SPIR-V for Vulkan 1.0.
+ * and each module it gives must be valid SPIR-V for Vulkan 1.0 with every
+ * index into memory held below a bound.
  */
+
+#include "browser-wgsl-emit-chain.h"
 
 #include "wgsl/emit.h"
 
@@ -129,5 +132,12 @@ fuzz_entry(
 	}
 	spvDiagnosticDestroy(diagnostic);
 	spvContextDestroy(context);
+
+	/* No index may leave the memory. */
+	why = emit_chain_check(emitted.words, emitted.count);
+	if (why != NULL) {
+		fprintf(stderr, "unheld index: %s\n", why);
+		abort();
+	}
 	wgsl_emitted_release(&emitted);
 }
