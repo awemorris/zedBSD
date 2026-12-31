@@ -44,6 +44,8 @@ static void webgpu_dispatch_debug_push(struct webgpu_session *session, void *com
 static void webgpu_dispatch_debug_pop(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_debug_marker(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_submit(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_module(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_module_info(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -78,7 +80,9 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_push, -1, 0},
 	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_pop, -1, 0},
 	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_marker, -1, 0},
-	{sizeof(struct webgpu_command_submit), webgpu_dispatch_submit, -1, 1}
+	{sizeof(struct webgpu_command_submit), webgpu_dispatch_submit, -1, 1},
+	{sizeof(struct webgpu_command_module), webgpu_dispatch_module, (int)offsetof(struct webgpu_command_module, source), 0},
+	{sizeof(struct webgpu_command_module_info), webgpu_dispatch_module_info, -1, 1}
 };
 
 /*
@@ -97,6 +101,10 @@ webgpu_command_info(
 /*
  * Runs the records of one chunk in order, frees the blocks they own and frees
  * the chunk.  Only the device's thread calls it.
+ *
+ * A module's errors are raised where it was made: every command but
+ * createShaderModule, and the end of the chunk, first looks at the modules not
+ * looked at yet.
  */
 void
 webgpu_dispatch(
@@ -114,11 +122,18 @@ webgpu_dispatch(
 		info = webgpu_command_info((enum webgpu_op)record->op);
 		assert(record->payload == info->size);
 
+		/* The errors of the modules made before come first. */
+		if (record->op != WEBGPU_OP_MODULE)
+			webgpu_session_settle(session);
+
 		/* Runs the command, after which nothing reads its block. */
 		command = record + 1;
 		info->run(session, command);
 		webgpu_dispatch_free_block(info, command);
 	}
+
+	/* A page that asks nothing more still hears of a module's error. */
+	webgpu_session_settle(session);
 
 	free(chunk);
 }
@@ -585,6 +600,41 @@ webgpu_dispatch_submit(
 	/* The handles are in the record. */
 	submit = command;
 	webgpu_queue_submit(submit->device, submit->commands, submit->count);
+}
+
+/* Makes a shader module. */
+static void
+webgpu_dispatch_module(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_module *make;
+	char *source;
+	size_t length;
+
+	UNUSED_PARAMETER(session);
+
+	/* The module takes the source over, so the record has no block left to free. */
+	make = command;
+	source = make->source.bytes;
+	length = (size_t)make->source.size;
+	make->source.bytes = NULL;
+	webgpu_module_create(make->device, make->module, source, length, make->label);
+}
+
+/* Answers getCompilationInfo. */
+static void
+webgpu_dispatch_module_info(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_module_info *info;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer answers the promise. */
+	info = command;
+	webgpu_module_info(info->module, info->promise);
 }
 
 /* Frees the block of a command, if its operation has one. */

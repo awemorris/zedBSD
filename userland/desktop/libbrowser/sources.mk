@@ -279,6 +279,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
+	$(LIBBROWSER_DIR)/webgpu/module.c \
+	$(LIBBROWSER_DIR)/webgpu/module-needs.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
 	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
