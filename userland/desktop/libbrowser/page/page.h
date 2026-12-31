@@ -3282,6 +3282,13 @@ struct page_scroll_state {
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+const struct layout_box *page_layout_box(struct page *page, const struct dom_node *node);
+/* The scroll timelines (timeline.c). */
+void page_timeline_tick(void *context, struct bind_window *window);
+int page_timelines_settle(struct page *page);
+int page_child_timelines_settle(struct page *page, struct bind_window *window, const struct layout_tree *tree, double width, double height, double zoom);
+void page_timelines_changed(void *context, unsigned count);
+void page_child_timelines_changed(void *context, unsigned count);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
 int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree, double width, double height, double zoom);
 void page_snap_forget(struct page *page);

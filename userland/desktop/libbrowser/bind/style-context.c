@@ -1367,6 +1367,7 @@ style_context_compute_work(
 	uint32_t met;
 	size_t index;
 	int contained;
+	int highlight;
 	int error;
 
 	/* The measure of the digit 0 (the style thread asks the text), and the styles a changed width makes stale. */
@@ -1394,8 +1395,9 @@ style_context_compute_work(
 	if (args->pseudo == CSS_PSEUDO_ELEMENT_NONE || parent == NULL)
 		return 0;
 
-	/* A highlight, or the selection, inherits from the same one of the elements above. */
-	if (args->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || args->pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
+	/* A highlight inherits from the same one of the elements above. */
+	highlight = css_pseudo_is_highlight(args->pseudo);
+	if (highlight)
 		return style_context_highlight(args);
 
 	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
@@ -1417,7 +1419,7 @@ style_context_compute_work(
 	return 0;
 }
 
-/* Computes the style of a ::highlight() or the ::selection of the last ancestor (the element), inheriting from the same one of those above. */
+/* Computes the style of a highlight pseudo-element of the last ancestor (the element), inheriting from the same one of those above. */
 static int
 style_context_highlight(
 	struct style_context_args *args)
@@ -1441,7 +1443,7 @@ style_context_highlight(
 			break;
 		chain[1] = chain[0];
 		parent = &chain[1];
-		error = css_engine_compute_highlight(args->engine, ancestor, args->name, &chain[0], index == args->ancestors->count ? NULL : &chain[2], args->style);
+		error = css_engine_compute_highlight(args->engine, ancestor, args->pseudo, args->name, &chain[0], index == args->ancestors->count ? NULL : &chain[2], args->style);
 		if (error == 0)
 			chain[2] = *args->style;
 	}

@@ -12789,6 +12789,13 @@ view_update_content(
 			return error;
 	}
 
+	/* A scroll timeline new to this layout, or whose range it changed, is sampled and laid out once more. */
+	if (page_timelines_settle(view->page)) {
+		error = page_layout(view->page, (int)view->width, (int)view->height);
+		if (error != 0)
+			return error;
+	}
+
 	/* A scroll a layout moved with the content is the view's too. */
 	if (view->page->scroll_requested)
 		view_take_scroll(view);

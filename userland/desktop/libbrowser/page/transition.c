@@ -43,7 +43,7 @@ struct transition_pseudo_args {
 static void transition_end(struct page *page);
 static int transition_pseudo_work(void *argument);
 static int transition_highlight_work(void *argument);
-static int transition_highlight_style(struct page *page, struct dom_element *element, const struct vm_string *name, struct css_style *style);
+static int transition_highlight_style(struct page *page, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int transition_vt_work(void *argument);
 static int transition_pseudo(struct page *page, struct dom_element *element, int pseudo, const struct css_style *parent, struct css_style *style);
 
@@ -351,6 +351,7 @@ page_vt_pseudo_style(
 	size_t last;
 	size_t index;
 	uint32_t lookups;
+	int highlight;
 	uint32_t met;
 	int siblings;
 	int count;
@@ -390,8 +391,9 @@ page_vt_pseudo_style(
 		free(chain);
 		return error;
 	}
-	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
-		return transition_highlight_style(page, element, name, style);
+	highlight = css_pseudo_is_highlight(pseudo);
+	if (highlight)
+		return transition_highlight_style(page, element, pseudo, name, style);
 	if (element != (struct dom_element *)page->document->node.first_child && element->node.parent != &page->document->node)
 		return ENOENT;
 	chain = malloc(5U * sizeof(*chain));
@@ -589,6 +591,7 @@ static int
 transition_highlight_style(
 	struct page *page,
 	struct dom_element *element,
+	int pseudo,
 	const struct vm_string *name,
 	struct css_style *style)
 {
@@ -623,6 +626,7 @@ transition_highlight_style(
 	/* From the outermost down; the last one computed is the element's. */
 	memset(&args, 0, sizeof(args));
 	args.page = page;
+	args.pseudo = pseudo;
 	args.name = name;
 	args.style = style;
 	for (index = ancestors.count; error == 0 && index != 0; index--) {
@@ -652,7 +656,7 @@ transition_highlight_work(
 	int error;
 
 	args = argument;
-	error = css_engine_compute_highlight(args->page->css, args->element, args->name, args->parent, args->count != 0 ? args->above : NULL, args->style);
+	error = css_engine_compute_highlight(args->page->css, args->element, args->pseudo, args->name, args->parent, args->count != 0 ? args->above : NULL, args->style);
 	if (error != 0)
 		return error;
 

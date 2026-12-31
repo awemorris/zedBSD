@@ -145,6 +145,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_HIGHLIGHT 26
 /* The selected text (::selection), which makes no box: a paint asks for its style, as a highlight's. */
 #define CSS_PSEUDO_ELEMENT_SELECTION 27
+/* The text a URL names (::target-text), which makes no box: a paint asks for its style, as a highlight's. */
+#define CSS_PSEUDO_ELEMENT_TARGET_TEXT 28
 /* What a highlight's style was given by its rules (css_style.highlight_declared). */
 #define CSS_HIGHLIGHT_COLOR 0x01u
 #define CSS_HIGHLIGHT_BACKGROUND 0x02u
@@ -152,6 +154,8 @@ struct css_filter {
 #define CSS_HIGHLIGHT_SHADOW 0x08u
 #define CSS_HIGHLIGHT_STROKE 0x10u
 #define CSS_HIGHLIGHT_FILL 0x20u
+/* The color given is currentcolor, with no color of a highlight above: the paint takes that of the layer below. */
+#define CSS_HIGHLIGHT_COLOR_CURRENT 0x40u
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
@@ -2213,6 +2217,40 @@ struct css_timeline_uses {
 };
 
 /*
+ * The progress timeline of one animation's clock (css/motion.c): what its
+ * style asked for, the scroller it found and the range measured on it, and
+ * the sample taken of it last.  In the clock 1 second is 1 percent of the
+ * timeline.
+ */
+struct css_timeline_state {
+	struct css_timeline_use use;
+	/* The scroller (NULL: none; cleared when it leaves the tree), or the document's. */
+	struct dom_element *source;
+	int document;
+	/* The axis on the scroller, where 0 percent is and how far 100 percent is (CSS pixels, negative for a flipped axis). */
+	int horizontal;
+	double origin;
+	double range;
+	/* The layout they were measured on (0: none yet). */
+	uint32_t laid_serial;
+	/* Whether there is a sample, whether it was active, and it (0 to 100). */
+	int sampled;
+	int active;
+	double percent;
+	/* The attachment range in percent, and whether the clock's start follows it. */
+	double range_start;
+	double range_end;
+	int aligned;
+};
+
+/*
+ * Measures a timeline's scroller for an element (or its pseudo-element): with
+ * full, finds the scroller, its axis, origin and range too.  Gives where the
+ * scroller is now in *position.  Returns 0 when it cannot say now.
+ */
+typedef int (*css_timeline_measure_fn)(void *context, struct dom_element *element, int pseudo, struct css_timeline_state *state, int full, double *position);
+
+/*
  * The timelines an element names (scroll-timeline, view-timeline and timeline-scope).  A count of 0 is the initial
  * value; a NULL name is none.
  */
@@ -2293,6 +2331,8 @@ struct css_animation_more {
 	struct vm_string *timing[CSS_ANIMATIONS];
 	float iterations[CSS_ANIMATIONS];
 	int direction[CSS_ANIMATIONS];
+	/* Whether a time was written as the duration (0: auto). */
+	unsigned char timed[CSS_ANIMATIONS];
 };
 
 /* One animation of a style with every list resolved to the entry that belongs to it. */
@@ -2307,6 +2347,8 @@ struct css_animation {
 	int forwards;
 	int backwards;
 	int composite;
+	/* Whether a time was written as the duration (0: auto, which a scroll timeline fills). */
+	int timed;
 };
 
 /* How a border image's edge or middle tiles fill their area, along one axis. */
@@ -2551,6 +2593,7 @@ struct css_style {
 	/* The root of the tree of the style rule that wrote animation-name (NULL for the document); it is only compared, never read. */
 	const void *animation_tree;
 	float animation_duration;
+	unsigned char animation_timed;
 	float animation_delay;
 	int animation_paused;
 	/* The timing function as text: a keyword, "steps N position" or "bezier a b c d" (NULL for ease). */
@@ -3125,6 +3168,8 @@ struct css_style {
 	uint32_t pseudo_rules;
 	/* The part of pseudo_rules of ::selection rules, which change no box. */
 	uint32_t selection_rules;
+	/* The part of pseudo_rules of ::target-text rules, which change no box either. */
+	uint32_t target_rules;
 
 	/* Flexible boxes: the container's, then the item's. */
 	int flex_direction;
@@ -4134,6 +4179,17 @@ struct css_motion_listed {
 	int finished;
 	int pending;
 };
+/*
+ * The scroll timelines: the clocks that run along one (css_motions_timelines),
+ * whose owner hears each change of that count; the timeline an animation asks
+ * for, after css_motions_animation_names; and the sample of them (phase 0
+ * before the frame's callbacks, 1 after a layout, which sets *relayout when
+ * one more layout is wanted).
+ */
+unsigned css_motions_timelines(const struct css_motions *motions);
+void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);
+void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use);
+void css_motions_timelines_sample(struct css_motions *motions, int phase, css_timeline_measure_fn measure, void *context, uint32_t layout_serial, int *relayout);
 /* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order, appending to out. */
 int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
 /* Queries the current state of one CSS animation or transition by serial; returns 1 when found, 0 otherwise. */
@@ -4456,15 +4512,24 @@ int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *ele
 /* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /*
- * Computes the style of an element's ::highlight() of a name from the rules for it, or with no name (NULL) that of its
- * ::selection.  It inherits from the same highlight of the
- * element above (parent_highlight, NULL for none); custom properties are the element's.  Only the properties a highlight takes
- * apply, and highlight_declared tells which the style was given.  0, ENOMEM or another error of the cascade.
+ * Computes the style of an element's highlight pseudo-element from the rules for it: pseudo is CSS_PSEUDO_ELEMENT_HIGHLIGHT
+ * (::highlight(), with its name), _SELECTION (::selection) or _TARGET_TEXT (::target-text), the last two with no name (NULL).
+ * It inherits from the same highlight of the element above (parent_highlight, NULL for none); custom properties are the
+ * element's.  Only the properties a highlight takes apply, and highlight_declared tells which the style was given.  0, ENOMEM
+ * or another error of the cascade.
  */
-int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
+int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
+
+/* Tells whether a pseudo-element is one of the highlights (::highlight(), ::selection, ::target-text). */
+int css_pseudo_is_highlight(int pseudo);
 
 /* Tells whether a ::selection rule has matched an element the engine styled: without one a painting has no style to ask for. */
 int css_engine_selection_seen(const struct css_engine *engine);
+/*
+ * Tells the engine whether a painting shows any text a URL names: while none does, a change of the ::target-text rules alone
+ * shows nothing, and the engine tells nobody of it.
+ */
+void css_engine_target_marked(struct css_engine *engine, int marked);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
