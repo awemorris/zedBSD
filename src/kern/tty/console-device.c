@@ -147,7 +147,7 @@ console_open_file(
 	file->f_data = state;
 
 	/* Counts the open, so the last close can hang the serial line up. */
-	tty_console_line_open();
+	tty_console_line_open(0U);
 
 	/* Succeeded. */
 	return 0;
@@ -161,7 +161,7 @@ console_close_file(
 	struct console_open *state;
 
 	/* Counts the close; the last one hangs the serial line up under HUPCL. */
-	tty_console_line_close();
+	tty_console_line_close(0U);
 
 	/* No input stream is owned by an individual console descriptor. */
 	state = console_open_state(file);
@@ -984,10 +984,10 @@ static int
 vt_open_file(
 	struct file *file)
 {
-	(void)file;
+	unsigned vt = (unsigned)((uintptr_t)file->f_data - 1U);
 
 	/* Counts the open; the terminal number stays in f_data, as the device gave it. */
-	tty_console_line_open();
+	tty_console_line_open(vt);
 
 	/* Succeeded. */
 	return 0;
@@ -998,10 +998,10 @@ static int
 vt_close_file(
 	struct file *file)
 {
-	(void)file;
+	unsigned vt = (unsigned)((uintptr_t)file->f_data - 1U);
 
 	/* Counts the close; the last one hangs the serial line up under HUPCL. */
-	tty_console_line_close();
+	tty_console_line_close(vt);
 
 	/* Succeeded. */
 	return 0;
