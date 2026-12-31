@@ -56,6 +56,7 @@ static int param_add(struct webaudio_param *param, const struct webaudio_event *
 static int param_add_locked(struct webaudio_param *param, struct webaudio_event *event);
 static int param_overlaps(const struct webaudio_param *param, const struct webaudio_event *event);
 static int param_reserve(struct webaudio_param *param, uint32_t count);
+static uint32_t param_replaces(const struct webaudio_param *param, uint32_t place, const struct webaudio_event *event);
 static void param_insert(struct webaudio_param *param, uint32_t index, const struct webaudio_event *event);
 static void param_truncate(struct webaudio_param *param, uint32_t count);
 static int param_is_ramp(enum webaudio_event_type type);
@@ -414,8 +415,14 @@ webaudio_param_hold(
 		return error;
 	}
 
-	/* With nothing at or before the time, every change is after it. */
+	/* A curve that begins at the time is not under way: it goes with what is after it. */
 	passed = param_passed(param, time);
+	if (passed > 0 && param->events[passed - 1U].type == WEBAUDIO_EVENT_CURVE && param->events[passed - 1U].time == time) {
+		passed--;
+		param_truncate(param, passed);
+	}
+
+	/* With nothing at or before the time, every change is after it. */
 	if (passed == 0) {
 		param_truncate(param, 0);
 		webaudio_graph_unlock(param->node->graph);
@@ -589,8 +596,8 @@ param_add(
 }
 
 /*
- * Adds a change at its place: a change of the same kind at the same time is
- * replaced.  A ramp with nothing before it gets a change of the current value
+ * Adds a change at its place, after those at its time; one that nothing would
+ * be seen of any more is replaced.  A ramp with nothing before it gets a change of the current value
  * now; a ramp after a target that has begun replaces it with one.
  */
 static int
@@ -603,7 +610,6 @@ param_add_locked(
 	uint32_t place;
 	uint32_t prior;
 	uint32_t replaced;
-	uint32_t index;
 	uint64_t frame;
 	uint64_t position;
 	double now;
@@ -623,17 +629,9 @@ param_add_locked(
 	if (error != 0)
 		return error;
 
-	/* Where it goes, and the change of its kind at its time that it replaces. */
+	/* Where it goes, and the change it replaces, if any. */
 	place = param_passed(param, event->time);
-	replaced = place;
-	for (index = place; index > 0; index--) {
-		if (param->events[index - 1U].time != event->time)
-			break;
-		if (param->events[index - 1U].type == event->type) {
-			replaced = index - 1U;
-			break;
-		}
-	}
+	replaced = param_replaces(param, place, event);
 	prior = replaced;
 
 	/* A ramp needs something to run from. */
@@ -675,6 +673,35 @@ param_add_locked(
 
 	/* Succeeded: the change is in the schedule. */
 	return 0;
+}
+
+/*
+ * Finds the change that one going to a place replaces, or gives the place:
+ * the one before it, when it is of the same kind and time.  A ramp is seen
+ * up to its time, so it is replaced only when another change at that time
+ * is before it.
+ */
+static uint32_t
+param_replaces(
+	const struct webaudio_param *param,
+	uint32_t place,
+	const struct webaudio_event *event)
+{
+	int ramp;
+
+	/* Another kind or another time: both stay. */
+	if (place == 0)
+		return place;
+	if (param->events[place - 1U].time != event->time || param->events[place - 1U].type != event->type)
+		return place;
+
+	/* A ramp that is the first change at its time is what leads up to it. */
+	ramp = param_is_ramp(event->type);
+	if (ramp && (place == 1 || param->events[place - 2U].time != event->time))
+		return place;
+
+	/* The one before it. */
+	return place - 1U;
 }
 
 /* Tells whether a change falls inside a curve, or, a curve, over another change. */
@@ -1002,12 +1029,16 @@ param_segment_value(
 	double time)
 {
 	double fraction;
+	float value;
 
 	/* Each shape by its formula. */
 	switch (segment->shape) {
 	case PARAM_LINEAR:
 		fraction = (time - segment->begin_time) / (segment->end_time - segment->begin_time);
-		return segment->begin_value + (segment->end_value - segment->begin_value) * fraction;
+
+		/* The sum is of floats, as pages that work out a ramp's samples add them. */
+		value = (float)segment->begin_value + (float)((segment->end_value - segment->begin_value) * fraction);
+		return value;
 	case PARAM_EXPONENTIAL:
 		fraction = (time - segment->begin_time) / (segment->end_time - segment->begin_time);
 		return segment->begin_value * pow(segment->end_value / segment->begin_value, fraction);

@@ -15,8 +15,8 @@
 
 #include "webaudio/graph.h"
 
-/* A sample whose magnitude is below this (-120 dB) is silence to the end of a tail. */
-#define WEBAUDIO_AUDIBLE	1.0e-6f
+/* A sample whose magnitude is below this (-146 dB, half the last bit of 24) is silence to the end of a tail. */
+#define WEBAUDIO_AUDIBLE	5.0e-8f
 
 /*
  * One quantum of samples of some channels.  silent says every sample is 0

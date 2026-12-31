@@ -11,8 +11,10 @@
  *
  * A buffer source keeps its place in the buffer as a double in frames of
  * the buffer, so that long buffers and speeds that are not whole stay
- * exact, and reads between samples with a straight line.  A speed of
- * exactly 1 from a whole place copies the samples unchanged.
+ * exact, and reads between samples with a straight line.  Past the last
+ * sample the line through the last two goes on, so that buffers cut from one
+ * sound and started end to end meet without a step.  A speed of exactly 1
+ * from a whole place copies the samples unchanged.
  */
 
 #include "webaudio/source.h"
@@ -60,7 +62,7 @@ static void source_silence(struct webaudio_node *node);
 static void buffer_close(struct webaudio_node *node);
 static void buffer_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static double buffer_speed(struct buffer_source *source, const struct webaudio_quantum *quantum);
-static void buffer_begin(struct buffer_source *source, const struct webaudio_quantum *quantum, uint32_t first, double speed);
+static void buffer_begin(struct buffer_source *source, const struct source_loop *loop, const struct webaudio_quantum *quantum, uint32_t first, double speed);
 static void buffer_loop_bounds(const struct buffer_source *source, struct source_loop *loop);
 static int buffer_copy(struct buffer_source *source, const struct source_loop *loop, struct webaudio_bus *output, uint32_t first, uint32_t last, double speed);
 static int buffer_play(struct buffer_source *source, const struct source_loop *loop, struct webaudio_bus *output, uint32_t first, uint32_t last, double speed);
@@ -521,9 +523,9 @@ buffer_process(
 	/* Plays the frames of the window. */
 	ran_out = 0;
 	if (first < last) {
-		if (!source->begun)
-			buffer_begin(source, quantum, first, speed);
 		buffer_loop_bounds(source, &loop);
+		if (!source->begun)
+			buffer_begin(source, &loop, quantum, first, speed);
 		copied = buffer_copy(source, &loop, output, first, last, speed);
 		if (!copied)
 			ran_out = buffer_play(source, &loop, output, first, last, speed);
@@ -572,6 +574,7 @@ buffer_speed(
 static void
 buffer_begin(
 	struct buffer_source *source,
+	const struct source_loop *loop,
 	const struct webaudio_quantum *quantum,
 	uint32_t first,
 	double speed)
@@ -590,6 +593,16 @@ buffer_begin(
 		offset = whole;
 	if (offset > length)
 		offset = length;
+
+	/* A start that would run away from the loop begins at the loop's end it would leave by. */
+	if (loop->active) {
+		if (speed >= 0.0 && offset > loop->end) {
+			offset = loop->end;
+			source->looping = 1;
+		} else if (speed < 0.0 && offset < loop->start) {
+			offset = loop->start;
+		}
+	}
 
 	/* The part of a frame between the start time and the first frame. */
 	time = (double)(quantum->frame + first) / quantum->rate;
@@ -721,7 +734,9 @@ buffer_play(
 				return 1;
 		}
 
-		buffer_read(source, loop, output, frame);
+		/* Playing back from the buffer's end or past it, the sound has not reached the samples yet: silence. */
+		if (source->looping || source->position < length)
+			buffer_read(source, loop, output, frame);
 		source->position += speed;
 		source->used += fabs(speed);
 	}
@@ -782,21 +797,26 @@ buffer_read(
 	double fraction;
 	float value;
 
-	/* The two samples around the place; past the end, the last one. */
+	/* The two samples around the place. */
 	length = source->buffer->length;
 	index = (uint32_t)source->position;
 	if (index >= length)
 		index = length - 1U;
 	fraction = source->position - (double)index;
-	if (source->position >= (double)length)
-		fraction = 0.0;
 
 	/* In the loop the sample after its end is its first. */
 	next = index + 1U;
 	if (source->looping && (double)next >= loop->end)
 		next = (uint32_t)loop->start;
-	if (next >= length)
+
+	/* After the last sample the line from the one before it goes on; a buffer of one sample holds it. */
+	if (next >= length) {
 		next = index;
+		if (index > 0) {
+			next = index - 1U;
+			fraction = -fraction;
+		}
+	}
 
 	for (channel = 0; channel < source->buffer->channels; channel++) {
 		samples = source->buffer->samples[channel];
