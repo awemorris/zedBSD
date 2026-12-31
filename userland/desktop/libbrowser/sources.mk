@@ -87,6 +87,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \

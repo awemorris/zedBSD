@@ -1085,8 +1085,12 @@ jit_heap_configure(
 	if (supported && config->measure == 0U)
 		jit->mode = config->mode;
 
-	/* WebAssembly's units are not compiled yet: they count nothing. */
+	/* WebAssembly's units count and are compiled only when asked for, and with a compiler in effect. */
 	jit->wasm = 0;
+	if (jit->mode != VM_JIT_MODE_OFF &&
+	    config->wasm != 0U &&
+	    config->ir_only == 0U)
+		jit->wasm = 1;
 	jit->raw_instance = NULL;
 
 	/* What an entry takes from a budget: the loop heads of one call. */
