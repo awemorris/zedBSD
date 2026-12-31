@@ -81,6 +81,25 @@ struct page_timeline_scope {
 	int parent;
 };
 
+/*
+ * A sticky box between a view timeline's subject and its scroller, along the
+ * axis, in the layout's pixels: where the two ends of its move begin (lead:
+ * the start of its border box from the start of the scrollport at scroll 0,
+ * less its offset; trail: the end of it, past the end offset) and how far it
+ * may move back (low) and on (high).
+ */
+struct page_timeline_stick {
+	double lead;
+	double trail;
+	double low;
+	double high;
+	int has_lead;
+	int has_trail;
+};
+
+/* The most sticky boxes whose moves are followed. */
+#define PAGE_TIMELINE_STICKY	8
+
 /* The insets of a view timeline that names none. */
 static const struct css_length page_timeline_auto_inset[2] = { { 0.0f, CSS_UNIT_AUTO, 0.0f }, { 0.0f, CSS_UNIT_AUTO, 0.0f } };
 
@@ -92,6 +111,9 @@ static const struct layout_box *page_timeline_above(const struct layout_box *box
 static struct dom_element *page_timeline_nearest(const struct layout_box *up, const struct dom_node *self, const struct dom_node *root);
 static int page_timeline_rect(const struct page_timeline_view *view, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
 static int page_timeline_edges(const struct page_timeline_view *view, const struct page_timeline_place *place, const struct dom_element *subject, const struct css_length *insets, double zoom, struct css_timeline_state *state);
+static void page_timeline_stuck(const struct page_timeline_place *place, const struct layout_box *source, int horizontal, double offset, double port, int flipped, double *edges);
+static double page_timeline_held(const struct page_timeline_stick *stick, double scroll);
+static double page_timeline_unstuck(const struct page_timeline_stick *stick, double at, int latest);
 static const struct layout_box *page_timeline_box(const struct page_timeline_view *view, const struct dom_node *node);
 static const struct page_timeline_definer *page_timeline_named(const struct page_timeline_view *view, const struct layout_box *box, const struct vm_string *name);
 static const struct page_timeline_definer *page_timeline_definer_of(const struct page_timeline_table *table, const struct dom_element *element, int scope, const struct vm_string *name);
@@ -1021,8 +1043,10 @@ page_timeline_rect(
  * of the writing direction, at which the subject's start and end edges reach
  * the end of the scrollport less its inset, and then the start of it.  The
  * subject's border box is taken without its own transform and offsets, the
- * transforms between it and the scroller, and sticky moves.  An inset of auto
- * is the scroller's scroll-padding on that side.  Returns 0 without a box.
+ * transforms between it and the scroller, and sticky moves; the sticky boxes
+ * between them are then followed as they move with the scroll.  An inset of
+ * auto is the scroller's scroll-padding on that side.  Returns 0 without a
+ * box.
  * https://drafts.csswg.org/scroll-animations-1/#view-timeline-inset
  */
 static int
@@ -1055,6 +1079,9 @@ page_timeline_edges(
 	double port;
 	double start;
 	double end;
+	double edges[4];
+	double offset;
+	int side;
 	int flipped;
 	int start_side;
 	int end_side;
@@ -1134,16 +1161,187 @@ page_timeline_edges(
 	start = insets[0].unit == CSS_UNIT_AUTO ? padding[start_side] : (double)css_length_at(&insets[0], (float)port);
 	end = insets[1].unit == CSS_UNIT_AUTO ? padding[end_side] : (double)css_length_at(&insets[1], (float)port);
 
+	/* The four points of a subject that stays where it is placed, then as the sticky boxes around it move it. */
+	edges[0] = distance - (port - end);
+	edges[1] = distance + size - (port - end);
+	edges[2] = distance - start;
+	edges[3] = distance + size - start;
+	offset = 0.0;
+	if (source != NULL)
+		offset = state->horizontal ? scrolled_x - port_x : scrolled_y - port_y;
+	page_timeline_stuck(place, source, state->horizontal, offset, port, flipped, edges);
+
 	/* The four points, in CSS pixels. */
 	state->view = 1;
 	state->port = port / zoom;
-	state->edge[0] = (distance - (port - end)) / zoom;
-	state->edge[1] = (distance + size - (port - end)) / zoom;
-	state->edge[2] = (distance - start) / zoom;
-	state->edge[3] = (distance + size - start) / zoom;
+	for (side = 0; side < 4; side++)
+		state->edge[side] = edges[side] / zoom;
 
 	/* Succeeded: the points are measured. */
 	return 1;
+}
+
+/*
+ * Moves a view timeline's four points by the sticky boxes from its subject up
+ * to its scroller (source; NULL: the document's).  The points are scroll
+ * positions for a subject that stays where the flow put it, from the start of
+ * the writing direction.  A sticky box moves the subject with the scroll, so
+ * a point stands where the subject reaches its line instead; where it stays
+ * at the line for a while, the points where it enters take the first such
+ * scroll and those where it leaves take the last.  offset is what is added to
+ * a position of the layout to give one from the start of the scrollport at
+ * scroll 0.  With more sticky boxes than are followed the points stay.
+ */
+static void
+page_timeline_stuck(
+	const struct page_timeline_place *place,
+	const struct layout_box *source,
+	int horizontal,
+	double offset,
+	double port,
+	int flipped,
+	double *edges)
+{
+	struct page_timeline_stick sticks[PAGE_TIMELINE_STICKY];
+	struct layout_sticky_limits limits;
+	const struct layout_box *up;
+	layout_unit moved_below;
+	layout_unit moved_all;
+	double natural;
+	double sign;
+	double at[2];
+	double scroll;
+	size_t count;
+	size_t index;
+	int side;
+	int latest;
+
+	/* How far the sticky boxes of the chain stand moved now: what is in a box's position from the boxes around it. */
+	moved_all = 0;
+	for (up = place->box; up != NULL; up = page_timeline_above(up)) {
+		if (source != NULL && up->node == source->node && up->pseudo == CSS_PSEUDO_ELEMENT_NONE)
+			break;
+		moved_all += horizontal ? up->sticky_dx : up->sticky_dy;
+	}
+
+	/* The sticky boxes held by the scroller, from the subject up. */
+	moved_below = 0;
+	count = 0;
+	for (up = place->box; up != NULL; up = page_timeline_above(up)) {
+		if (source != NULL && up->node == source->node && up->pseudo == CSS_PSEUDO_ELEMENT_NONE)
+			break;
+		moved_below += horizontal ? up->sticky_dx : up->sticky_dy;
+		if (!layout_sticky_limits(up, horizontal, &limits))
+			continue;
+		if (source == NULL ? limits.port != NULL : limits.port == NULL || limits.port->node != source->node)
+			continue;
+		if (count == PAGE_TIMELINE_STICKY)
+			return;
+		natural = layout_to_px(limits.start - (moved_all - moved_below)) + offset;
+		sticks[count].has_lead = limits.has_lead;
+		sticks[count].has_trail = limits.has_trail;
+		sticks[count].lead = natural - layout_to_px(limits.lead);
+		sticks[count].trail = natural + layout_to_px(limits.end - limits.start) + layout_to_px(limits.trail) - port;
+		sticks[count].low = layout_to_px(limits.low);
+		sticks[count].high = layout_to_px(limits.high);
+		count++;
+	}
+	if (count == 0)
+		return;
+
+	/* Each point, from the box nearest the subject to the one nearest the scroller, as the physical scroll that reaches it. */
+	sign = flipped ? -1.0 : 1.0;
+	for (side = 0; side < 4; side++) {
+		latest = side >= 2;
+		at[0] = sign * edges[side];
+		at[1] = sign * edges[side];
+		for (index = 0; index < count; index++) {
+			at[0] = page_timeline_unstuck(&sticks[index], at[0], 0);
+			at[1] = page_timeline_unstuck(&sticks[index], at[1], 1);
+		}
+
+		/* The first or the last of them from the start of the writing direction. */
+		scroll = sign > 0.0 ? at[latest] : -at[1 - latest];
+		edges[side] = scroll;
+	}
+}
+
+/* The scroll less how far a sticky box moves at it: where the subject stands against the scrollport. */
+static double
+page_timeline_held(
+	const struct page_timeline_stick *stick,
+	double scroll)
+{
+	double moved;
+
+	/* The end offset first, so that the start one wins, then the limits (as layout_pin_shift does). */
+	moved = 0.0;
+	if (stick->has_trail && scroll < stick->trail)
+		moved = scroll - stick->trail;
+	if (stick->has_lead && moved < scroll - stick->lead)
+		moved = scroll - stick->lead;
+	if (moved != 0.0) {
+		moved = fmin(moved, stick->high);
+		moved = fmax(moved, stick->low);
+	}
+	return scroll - moved;
+}
+
+/*
+ * The first scroll (or with latest the last) at which the place
+ * page_timeline_held gives is at.  It grows with the scroll, by 1 or not at
+ * all, between the points where the box starts or stops moving.
+ */
+static double
+page_timeline_unstuck(
+	const struct page_timeline_stick *stick,
+	double at,
+	int latest)
+{
+	double points[5];
+	double point;
+	double held;
+	size_t count;
+	size_t index;
+	size_t other;
+
+	/* The points where the box starts or stops moving, in order. */
+	count = 0;
+	if (stick->has_trail) {
+		points[count++] = stick->trail + stick->low;
+		points[count++] = stick->trail;
+	}
+	if (stick->has_lead) {
+		points[count++] = stick->lead + stick->low;
+		points[count++] = stick->lead;
+		points[count++] = stick->lead + stick->high;
+	}
+	if (count == 0)
+		return at;
+	for (index = 1; index < count; index++) {
+		point = points[index];
+		for (other = index; other > 0 && points[other - 1U] > point; other--)
+			points[other] = points[other - 1U];
+		points[other] = point;
+	}
+
+	/* The last: from the top, the first point not above the place. */
+	if (latest) {
+		for (index = count; index > 0; index--) {
+			held = page_timeline_held(stick, points[index - 1U]);
+			if (held <= at + 0.001)
+				return points[index - 1U] + (at - held);
+		}
+		return points[0] - (page_timeline_held(stick, points[0]) - at);
+	}
+
+	/* The first: from the bottom, the first point not below it. */
+	for (index = 0; index < count; index++) {
+		held = page_timeline_held(stick, points[index]);
+		if (held >= at - 0.001)
+			return points[index] - (held - at);
+	}
+	return points[count - 1U] + (at - page_timeline_held(stick, points[count - 1U]));
 }
 
 /* A node's first box in the layout measured on (the page's own through its index). */
