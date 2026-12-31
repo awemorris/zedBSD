@@ -719,6 +719,8 @@ h265vk_decode(
 				output->colour = MEDIA_COLOUR_709;
 			else if (vui->matrix_coeffs == 9U || vui->matrix_coeffs == 10U)
 				output->colour = MEDIA_COLOUR_2020;
+			else if (vui->matrix_coeffs == 5U || vui->matrix_coeffs == 6U)
+				output->colour = MEDIA_COLOUR_601;
 		}
 	}
 

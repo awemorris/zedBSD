@@ -2621,6 +2621,10 @@ does on `SIGTERM`. See `keiland-recorder(8)`.
 
 Each connection has a worker thread (`rdp-client.c`) for the name lookup, TCP, TLS, the protocol and H.264 decoding. It talks to the windows with posts only: frames, and last of all the end with its first cause. Closing a window cancels the session, which wakes every wait (only the name lookup cannot be interrupted); the window's record stays until the end has arrived, and only then is the thread joined, so no post can name a freed session. After the last window has gone the program waits up to three seconds for the ends and exits. The interface never waits for the network, and the worker never waits for the user: a question ends the session with its reason, the window shows it as a card, and the answer starts a new session.
 
+The screen of a connection the user chose arrives on the graphics channel. `librdp` puts the message's pieces together, expands it, applies its commands to the surfaces and the bitmap cache, decodes the bitmap codecs (uncompressed, ClearCodec, RemoteFX, Planar), and composes the mapped surfaces into one output that it hands to the app at the end of each frame. H.264 is the only codec the app decodes: the GPU's decoder is in `libmedia`, and `librdp` is also built into the terminal on other systems, so `librdp` asks the app to decode each surface's picture. The output and each surface are at most 8192 pixels a side, one message of the channel at most 16 MiB, and at most four H.264 decoders are open at once (the one used longest ago gives way). A server that does not agree to the graphics capabilities within 20 seconds ends the session.
+
+A client that gives no `on_gfx_frame` (the terminal's RDP tab and DisplaySync TV) is not given a composed screen: it receives the H.264 stream of the whole desktop directly through `on_avc_frame`, decodes it, and acknowledges its frames itself.
+
 The server's certificate is judged after the TLS handshake and before the user's name and password are sent (`librdp/rdp-tls.c`):
 
 1. verified for the name by the system's authorities: accepted, whatever is remembered;
@@ -2928,6 +2932,17 @@ a server's mount and whether that mount takes changes (only when the daemon
 says `writable`); a path it cannot judge, one with `.` or `..`, one inside a
 deeper mount, or any path before the desktop's first answer, is not a
 server's.
+
+A row asks through `app->server_act`, which only `servers.c` sets. Pressing a
+server that is not mounted sends `CONNECT` when it is off, and opens its folder
+once it is mounted only while the same tab still shows the same place; a
+failure, a question or an offline one starts `remotefiles`, whose window
+answers them. A mounted server has an eject button and `Disconnect` in its
+menu. `DISCONNECT` asks (`how: "ask"`), so a server with files open stays
+connected and Files says so. A server with changes not on the server yet
+(`pending` or `blocked` in the status, or `pending` in the answer) is not
+disconnected: `remotefiles` is started, where the user decides what becomes of
+them.
 
 ## Related documents
 

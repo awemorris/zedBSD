@@ -117,6 +117,7 @@ static void test_gfx_rect_bounds(void);
 static void test_server_dimension_bounds(void);
 static void test_security0_exact_bytes(void);
 static void test_client_description(void);
+static void test_core_protocol(uint32_t protocol);
 static void test_resize_before_display_control(void);
 static void test_license_refusals(void);
 static void test_reactivation(void);
@@ -160,6 +161,9 @@ static void gfx_draw_scene(struct gfx_session *g, uint32_t frame_id, uint32_t to
 static void pdu_h264(struct rdp_buf *out, uint16_t id, uint16_t width, uint16_t height, const char *picture);
 static void test_fastpath_output(void);
 static void test_nla_negotiation_and_mcs(void);
+static void expect_pictures(const struct rdp_client *c, enum rdp_codec_count codec, uint64_t pictures, uint64_t pixels);
+static void expect_surfaces(const struct rdp_client *c, uint64_t frames, uint32_t created, uint32_t width, uint32_t height);
+static void expect_channels(const struct rdp_client *c, uint32_t opened, uint32_t refused);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -1351,6 +1355,7 @@ test_dynvc_commands(void)
 
 	answer = feed_dynvc(&x, create_disp, sizeof(create_disp), &length);
 	assert(length == sizeof(accepted) && memcmp(answer, accepted, sizeof(accepted)) == 0);
+	expect_channels(x.c, 1U, 1U);
 
 	(void)feed_dynvc(&x, compressed, sizeof(compressed), &length);
 	assert(length == 0U);
@@ -1438,6 +1443,9 @@ test_graphics_plain_client(void)
 	assert(memcmp(answer, data.data, data.len) == 0);
 	assert(next_dynvc(&x.cp.tx, &at, &length) == NULL);
 	assert(rdp_client_has_graphics(x.c) == 0);
+	expect_channels(x.c, 1U, 0U);
+	expect_surfaces(x.c, 0U, 0U, 0U, 0U);
+	expect_pictures(x.c, RDP_COUNT_AVC420, 0U, 0U);
 
 	rdp_buf_free(&response);
 	rdp_buf_free(&advertise);
@@ -1932,6 +1940,53 @@ expect_failure(
 	assert(failure.code == code);
 }
 
+/* Requires the count and pixels of one codec. */
+static void
+expect_pictures(
+	const struct rdp_client *c,
+	enum rdp_codec_count codec,
+	uint64_t pictures,
+	uint64_t pixels)
+{
+	struct rdp_client_statistics statistics;
+
+	rdp_client_statistics(c, &statistics);
+	assert(statistics.pictures[codec] == pictures);
+	assert(statistics.pixels[codec] == pixels);
+}
+
+/* Requires the frames, the surfaces made and the size of the last one. */
+static void
+expect_surfaces(
+	const struct rdp_client *c,
+	uint64_t frames,
+	uint32_t created,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_client_statistics statistics;
+
+	rdp_client_statistics(c, &statistics);
+	assert(statistics.frames == frames);
+	assert(statistics.surfaces_created == created);
+	assert(statistics.surface_width == width);
+	assert(statistics.surface_height == height);
+}
+
+/* Requires the channel requests answered each way. */
+static void
+expect_channels(
+	const struct rdp_client *c,
+	uint32_t opened,
+	uint32_t refused)
+{
+	struct rdp_client_statistics statistics;
+
+	rdp_client_statistics(c, &statistics);
+	assert(statistics.channels_opened == opened);
+	assert(statistics.channels_refused == refused);
+}
+
 /* The offer of the new pipeline, and when the client has graphics. */
 static void
 test_graphics_capabilities(void)
@@ -2061,6 +2116,7 @@ test_graphics_codecs(void)
 {
 	struct gfx_session g;
 	struct rdp_buf pdus;
+	uint8_t planar[385];
 	uint32_t x;
 	uint32_t y;
 	uint32_t want;
@@ -2075,8 +2131,20 @@ test_graphics_codecs(void)
 	pdu_start(&pdus, 1U);
 	pdu_bitmap(&pdus, 1U, 0x0008U, 40U, 30U, clear_made_0, sizeof(clear_made_0));
 	pdu_bitmap(&pdus, 2U, 0x0003U, 150U, 70U, rfx_made_rlgr3, sizeof(rfx_made_rlgr3));
+	pdu_create(&pdus, 3U, 16U, 8U);
+	memset(planar, 0x40, sizeof(planar));
+	planar[0] = 0x20U;
+	pdu_bitmap(&pdus, 3U, 0x000AU, 16U, 8U, planar, sizeof(planar));
 	pdu_end(&pdus, 1U);
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
+
+	expect_pictures(g.x.c, RDP_COUNT_CLEAR, 1U, 1200U);
+	expect_pictures(g.x.c, RDP_COUNT_RFX, 1U, 10500U);
+	expect_pictures(g.x.c, RDP_COUNT_PLANAR, 1U, 128U);
+	expect_pictures(g.x.c, RDP_COUNT_RAW, 0U, 0U);
+	expect_pictures(g.x.c, RDP_COUNT_AVC420, 0U, 0U);
+	expect_surfaces(g.x.c, 1U, 3U, 16U, 8U);
+	expect_channels(g.x.c, 1U, 0U);
 
 	for (y = 0U; y < 30U; y++) {
 		for (x = 0U; x < 40U; x++)
@@ -2132,6 +2200,8 @@ test_graphics_fragments(void)
 	assert(gfx_feed_compressed(&g, &pdus) == RDP_OK);
 	assert(g.record.frames == 1U && g.record.frame_id == 3U);
 	expect_ack(&g, 3U, 1U);
+	expect_pictures(g.x.c, RDP_COUNT_RAW, 1U, 1200U);
+	expect_surfaces(g.x.c, 1U, 1U, 40U, 30U);
 
 	for (y = 0U; y < 30U; y++) {
 		for (x = 0U; x < 40U; x++) {
@@ -2256,6 +2326,8 @@ test_graphics_h264(void)
 	assert(memcmp(g.record.avc_data[0], "abcd", 4U) == 0);
 	assert(memcmp(g.record.avc_data[1], "efgh", 4U) == 0);
 	assert(g.x.cp.frame_count == 0U);
+	expect_pictures(g.x.c, RDP_COUNT_AVC420, 2U, 2560U);
+	expect_surfaces(g.x.c, 1U, 2U, 32U, 16U);
 
 	/* Deleting one surface and closing the channel release each decoder once. */
 	rdp_buf_clear(&pdus);
@@ -2265,6 +2337,8 @@ test_graphics_h264(void)
 	(void)feed_dynvc(&g.x, close_gfx, sizeof(close_gfx), &length);
 	assert(g.record.releases == 2U && g.record.released[1] == 2U);
 	assert(rdp_client_has_graphics(g.x.c) == 0);
+	expect_pictures(g.x.c, RDP_COUNT_AVC420, 2U, 2560U);
+	expect_surfaces(g.x.c, 1U, 2U, 32U, 16U);
 	gfx_close(&g);
 	assert(g.record.releases == 2U);
 
@@ -2295,32 +2369,56 @@ static void
 test_graphics_channel_reopen(void)
 {
 	static const uint8_t close_gfx[] = { 0x40, 9 };
+	struct rdp_client_statistics statistics;
 	struct gfx_session g;
 	struct rdp_buf pdus;
 	size_t length;
 
 	gfx_open(&g, 0);
 	gfx_draw_scene(&g, 1U, 1U);
+	expect_surfaces(g.x.c, 1U, 2U, 100U, 50U);
 	(void)feed_dynvc(&g.x, close_gfx, sizeof(close_gfx), &length);
 	assert(rdp_client_has_graphics(g.x.c) == 0);
 	assert(g.record.releases == 2U);
+	expect_surfaces(g.x.c, 1U, 2U, 100U, 50U);
 
 	gfx_create(&g);
 	gfx_draw_scene(&g, 2U, 1U);
 	assert(g.record.resizes == 1U);
 	assert(g.record.frames == 2U);
+	expect_surfaces(g.x.c, 2U, 4U, 100U, 50U);
 
 	/* A second request drops the first state, its surfaces released. */
 	gfx_create(&g);
 	gfx_create(&g);
 	assert(g.record.releases == 4U);
+	expect_surfaces(g.x.c, 2U, 4U, 100U, 50U);
 	gfx_draw_scene(&g, 3U, 1U);
+	expect_surfaces(g.x.c, 3U, 6U, 100U, 50U);
+	expect_channels(g.x.c, 4U, 0U);
+
+	/* Fills are no codec. */
+	expect_pictures(g.x.c, RDP_COUNT_RAW, 0U, 0U);
 
 	rdp_buf_init(&pdus);
 	pdu_caps_confirm(&pdus);
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
 	assert(rdp_client_has_graphics(g.x.c) == 1);
 	rdp_buf_free(&pdus);
+	rdp_client_statistics(g.x.c, &statistics);
+	assert(statistics.caps_version == 0x00080105U);
+	assert(statistics.output_width == 320U && statistics.output_height == 240U);
+
+	/* The agreed version and the sizes stay once the channel closes. */
+	(void)feed_dynvc(&g.x, close_gfx, sizeof(close_gfx), &length);
+	rdp_client_statistics(g.x.c, &statistics);
+	assert(statistics.caps_version == 0x00080105U);
+	assert(statistics.output_width == 320U && statistics.output_height == 240U);
+	assert(statistics.frames == 3U);
+
+	/* Without a client every number is 0. */
+	rdp_client_statistics(NULL, &statistics);
+	assert(statistics.caps_version == 0U && statistics.frames == 0U);
 	gfx_close(&g);
 }
 
@@ -3138,6 +3236,27 @@ test_core_keyboard(
 	rdp_buf_free(&out);
 }
 
+/* The Client Core Data names the protocol the server selected (MS-RDPBCGR 2.2.1.3.2). */
+static void
+test_core_protocol(
+	uint32_t protocol)
+{
+	struct rdp_buf out;
+	size_t at;
+
+	rdp_buf_init(&out);
+	assert(rdp_mcs_encode_connect_initial(&out, 1280U, 720U, 1, protocol, 0U) == RDP_OK);
+
+	/* Finds the Client Core Data block; serverSelectedProtocol is its last field. */
+	for (at = 0U; at + 216U <= out.len; at++) {
+		if (test_le16(out.data + at) == 0xC001U && test_le16(out.data + at + 2U) == 216U)
+			break;
+	}
+	assert(at + 216U <= out.len);
+	assert(test_le32(out.data + at + 212U) == protocol);
+	rdp_buf_free(&out);
+}
+
 /* The capability sets and keyboard the client describes. */
 static void
 test_client_description(void)
@@ -3147,6 +3266,9 @@ test_client_description(void)
 	test_confirm_active_sets(0x40CU, 0x40CU, 4U, 0U);
 	test_core_keyboard(0U, 0x409U, 4U, 0U);
 	test_core_keyboard(0x411U, 0x411U, 7U, 2U);
+	test_core_protocol(RDP_NEG_PROTO_SSL);
+	test_core_protocol(RDP_NEG_PROTO_HYBRID);
+	test_core_protocol(RDP_NEG_PROTO_HYBRID_EX);
 }
 
 /*
@@ -3368,6 +3490,7 @@ test_nla_negotiation_and_mcs(void)
 	struct rdp_server *s;
 	struct rdp_client_config ccfg;
 	struct rdp_server_config scfg;
+	struct rdp_client_statistics statistics;
 	struct rdp_failure fail;
 	struct rdp_buf cc;
 	struct rdp_buf mcs_rsp;
@@ -3420,6 +3543,8 @@ test_nla_negotiation_and_mcs(void)
 	pump_loopback(c, &cp, s, &sp, 0);
 	assert(rdp_client_credentials_sent(c) == 1);
 	assert(cp.connected == 1 && sp.connected == 1);
+	rdp_client_statistics(c, &statistics);
+	assert(statistics.credssp_version == 6U);
 	rdp_client_destroy(c);
 	rdp_server_destroy(s);
 	rdp_buf_free(&cp.tx);

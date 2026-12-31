@@ -43,16 +43,16 @@ struct test_change {
 };
 
 /*
- * The changes.  The gray 149 is a luma of 144, which differs from black's 16
- * in the top bit alone; the gray 77 has red's luma, 82.  The last picture's
+ * The changes.  The gray 128 is a luma of 128, which differs from black's 0
+ * in the top bit alone; the gray 54 has red's luma, 54.  The last picture's
  * size is no whole number of 8 byte words.
  */
 static const struct test_change test_changes[] = {
 	{ "a caret of 2 pixels", 320U, 240U, 37U, 100U, 2U, 16U, { 255U, 255U, 255U }, { 0U, 0U, 0U } },
-	{ "a line of 1 pixel", 320U, 240U, 39U, 100U, 1U, 16U, { 0U, 0U, 0U }, { 149U, 149U, 149U } },
+	{ "a line of 1 pixel", 320U, 240U, 39U, 100U, 1U, 16U, { 0U, 0U, 0U }, { 128U, 128U, 128U } },
 	{ "one pixel", 320U, 240U, 35U, 51U, 1U, 1U, { 0U, 0U, 0U }, { 9U, 9U, 9U } },
-	{ "a colour of the same brightness", 320U, 240U, 32U, 32U, 40U, 20U, { 255U, 0U, 0U }, { 77U, 77U, 77U } },
-	{ "the colour of the last pixels", 322U, 242U, 320U, 240U, 2U, 2U, { 255U, 0U, 0U }, { 77U, 77U, 77U } }
+	{ "a colour of the same brightness", 320U, 240U, 32U, 32U, 40U, 20U, { 255U, 0U, 0U }, { 54U, 54U, 54U } },
+	{ "the colour of the last pixels", 322U, 242U, 320U, 240U, 2U, 2U, { 255U, 0U, 0U }, { 54U, 54U, 54U } }
 };
 
 /* The faked encoder, whose address alone is used, and whether the picture it was sent is a key frame. */

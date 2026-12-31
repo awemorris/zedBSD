@@ -753,9 +753,11 @@ input_middle(
 	unsigned kind;
 	int index;
 
-	/* A place of the sidebar. */
+	/* A place of the sidebar; a server not mounted has no folder to show yet. */
 	(void)fm_input_hit_at(app, event->x, event->y, &kind, &index);
 	if (kind == FM_HIT_PLACE && index >= 0 && index < app->places.count) {
+		if (app->places.items[index].server != 0 && app->places.items[index].missing != 0)
+			return;
 		fm_tabs_new(app, &app->places.items[index].location);
 		return;
 	}
@@ -843,6 +845,7 @@ input_click(
 {
 	int favorite;
 	int device;
+	int server;
 
 	/* What each region does. */
 	switch (kind) {
@@ -856,6 +859,14 @@ input_click(
 		if (device > 0 && device <= app->places.device_count && !app->places.devices[device - 1].mounted) {
 			if (double_click != 0)
 				fm_devices_mount(app, device - 1);
+			break;
+		}
+
+		/* A server not mounted is connected, and its folder opened once it is there. */
+		server = app->places.items[index].server;
+		if (server > 0 && app->places.items[index].missing != 0) {
+			if (app->server_act != NULL)
+				app->server_act(app, server - 1, FM_SERVER_OPEN);
 			break;
 		}
 
@@ -1613,10 +1624,12 @@ input_button(
 	} else if (index >= FM_BUTTON_OPENER && index < FM_BUTTON_OPENER + FM_OPENERS) {
 		fm_info_button(app, index);
 	} else if (index >= FM_BUTTON_EJECT_PLACE) {
-		/* A mounted removable device's eject button. */
+		/* The eject button of a mounted removable device or server. */
 		place = index - FM_BUTTON_EJECT_PLACE;
 		if (place < app->places.count && app->places.items[place].device > 0)
 			fm_devices_eject(app, app->places.items[place].device - 1);
+		if (place < app->places.count && app->places.items[place].server > 0 && app->server_act != NULL)
+			app->server_act(app, app->places.items[place].server - 1, FM_SERVER_DISCONNECT);
 	} else if (index >= FM_BUTTON_REMOVE_PLACE) {
 		fm_action_remove_favorite(app, index - FM_BUTTON_REMOVE_PLACE);
 	} else if (index >= FM_BUTTON_TASK_CANCEL) {

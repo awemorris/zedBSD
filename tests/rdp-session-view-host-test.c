@@ -585,6 +585,49 @@ rdp_store_known_save(const char *folder, const char *host, uint16_t port, const 
 	return 0;
 }
 
+void
+kl_window_set_fullscreen(struct kl_window *window, int fullscreen)
+{
+	(void)window;
+	(void)fullscreen;
+}
+
+int
+kl_window_fullscreen(const struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+int
+kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count)
+{
+	(void)window;
+	(void)entries;
+	(void)count;
+	return 0;
+}
+
+int
+kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned state)
+{
+	(void)window;
+	(void)action;
+	(void)state;
+	return 0;
+}
+
+unsigned
+rdp_key_substitute(uint32_t evdev_code, int ctrl, int alt, int shift, struct rdp_key_step steps[RDP_KEY_STEPS_MAX])
+{
+	(void)evdev_code;
+	(void)ctrl;
+	(void)alt;
+	(void)shift;
+	(void)steps;
+	return 0U;
+}
+
 int
 rdp_evdev_to_scancode(uint32_t evdev_code, uint16_t *scancode, uint16_t *flags)
 {

@@ -12,8 +12,11 @@
  * clusters are then read in order, their SimpleBlocks and BlockGroups giving
  * the packets.  A laced block (Xiph, fixed or EBML lacing) gives one packet a
  * frame.  Matroska stores presentation times only, so a packet's decoding
- * time is its presentation time.  Seeking uses the cues, or reads the
- * clusters' times when there are none.
+ * time is its presentation time.  A track's codec delay is taken from its
+ * times (they may then be negative), and each frame of a laced block starts
+ * after the ones before it.  Seeking uses the cues, or reads the clusters'
+ * times when there are none.  A time past what 64 bits of microseconds hold
+ * ends the reading.
  */
 
 #include "mediafile-private.h"
@@ -38,6 +41,13 @@
 #define MKV_TRACKTYPE		0x83U
 #define MKV_CODECID		0x86U
 #define MKV_CODECPRIVATE	0x63a2U
+#define MKV_CODECDELAY		0x56aaU
+#define MKV_SEEKPREROLL		0x56bbU
+#define MKV_DEFAULTDURATION	0x23e383U
+#define MKV_CONTENTENCODINGS	0x6d80U
+#define MKV_COLOUR		0x55b0U
+#define MKV_MATRIXCOEFFICIENTS	0x55b1U
+#define MKV_RANGE		0x55b9U
 #define MKV_VIDEO		0xe0U
 #define MKV_PIXELWIDTH		0xb0U
 #define MKV_PIXELHEIGHT		0xbaU
@@ -69,6 +79,14 @@
 /* The most cue points kept. */
 #define MKV_CUES_MAX		(1024U * 1024U)
 
+/* The longest codec delay, seek pre-roll or frame a track may say, in nanoseconds (more is taken for none). */
+#define MKV_TRACK_TIME_MAX	10000000000ULL
+
+/* MatrixCoefficients' value for unspecified, and Range's values. */
+#define MKV_MATRIX_UNSPECIFIED	2U
+#define MKV_RANGE_BROADCAST	1U
+#define MKV_RANGE_FULL		2U
+
 /* An element's header as read: its ID, its data's size and where its data starts. */
 struct mkv_element {
 	uint32_t id;
@@ -85,8 +103,10 @@ struct mkv_cue {
 /*
  * The reader's state: where the segment's data is, the length of a tick,
  * each track's number, the cues, where the first cluster is, where reading
- * is, the current cluster's time, the frames left of a laced block, and
- * which tracks wait for a keyframe after a seek.
+ * is, the current cluster's time, the frames left of a laced block with
+ * the time of its first one and how far the next one is after it, each
+ * track's codec delay, seek pre-roll and frame length, and which tracks
+ * wait for a keyframe after a seek.
  */
 struct mkv_state {
 	uint64_t segment_start;
@@ -105,7 +125,11 @@ struct mkv_state {
 	unsigned lace_next;
 	unsigned lace_track;
 	int64_t lace_time_us;
+	uint64_t lace_elapsed_ns;
 	int lace_key;
+	int64_t delay_us[MF_TRACK_MAX];
+	int64_t preroll_us[MF_TRACK_MAX];
+	uint64_t frame_ns[MF_TRACK_MAX];
 	unsigned waiting[MF_TRACK_MAX];
 };
 
@@ -113,6 +137,7 @@ static int mkv_open(struct media_file *file);
 static int mkv_read(struct media_file *file, struct media_packet *packet);
 static int mkv_seek(struct media_file *file, int64_t time_us);
 static void mkv_close(struct media_file *file);
+static int64_t seek_preroll_us(const struct media_file *file, const struct mkv_state *state);
 static int element_at(struct media_file *file, uint64_t position, struct mkv_element *element);
 static int vint_in(const unsigned char *data, size_t size, size_t *offset, uint64_t *value, int marker);
 static int child_next(const unsigned char *data, size_t size, size_t *offset, uint32_t *id, const unsigned char **value, size_t *length);
@@ -125,6 +150,7 @@ static int read_info(struct media_file *file, struct mkv_state *state, const uns
 static int read_tracks(struct media_file *file, struct mkv_state *state, const unsigned char *data, size_t size);
 static int read_track_entry(struct media_file *file, struct mkv_state *state, const unsigned char *data, size_t size);
 static void read_track_detail(struct media_track *track, uint32_t id, const unsigned char *data, size_t size);
+static void read_colour(struct media_track *track, const unsigned char *data, size_t size);
 static void codec_of(struct media_track *track);
 static void read_seek_head(struct mkv_state *state, const unsigned char *data, size_t size);
 static int read_cues(struct media_file *file, struct mkv_state *state, const unsigned char *data, size_t size);
@@ -133,6 +159,11 @@ static int take_block(struct media_file *file, struct mkv_state *state, const st
 static int open_block(struct media_file *file, struct mkv_state *state, size_t start, size_t size, int key);
 static int read_laces(struct mkv_state *state, const unsigned char *data, size_t size, size_t *offset, unsigned flags);
 static int next_lace(struct media_file *file, struct mkv_state *state, struct media_packet *packet);
+static uint64_t lace_step_ns(const struct media_file *file, const struct mkv_state *state, const unsigned char *data, size_t size);
+static uint64_t bounded_ns(uint64_t ns);
+static int64_t add_saturated(int64_t a, int64_t b);
+static int64_t multiply_saturated(int64_t value, uint64_t factor);
+static int block_time(const struct mkv_state *state, int relative, unsigned track, int64_t *time_us);
 static int64_t ticks_us(const struct mkv_state *state, int64_t ticks);
 static int uint_at(struct media_file *file, uint64_t position, uint64_t size, int64_t *value);
 static int cluster_time_at(struct media_file *file, uint64_t position, uint64_t end, int64_t *time);
@@ -289,7 +320,8 @@ mkv_read(
 
 /*
  * Moves to the cluster at or before a time: the last cue point not after
- * it, else the last cluster whose time is not after it.  The video tracks
+ * it, else the last cluster whose time is not after it.  A file of sound
+ * only is moved the sound tracks' seek pre-roll earlier.  The video tracks
  * then skip their packets until a keyframe.
  */
 static int
@@ -304,13 +336,25 @@ mkv_seek(
 	uint64_t chosen;
 	int64_t ticks;
 	int64_t cluster;
+	int64_t target;
+	int64_t preroll;
+	uint64_t scale;
 	size_t i;
 	unsigned t;
 	int error;
 
-	/* The time in ticks. */
+	/* A decoder of sound needs its pre-roll before the time wanted. */
 	state = file->state;
-	ticks = time_us * 1000 / (int64_t)state->timecode_scale;
+	preroll = seek_preroll_us(file, state);
+	target = 0;
+	if (time_us > preroll)
+		target = time_us - preroll;
+
+	/* The time in ticks (a tick past the largest is taken for the largest). */
+	scale = state->timecode_scale;
+	if (scale > (uint64_t)INT64_MAX)
+		scale = (uint64_t)INT64_MAX;
+	ticks = multiply_saturated(target, 1000U) / (int64_t)scale;
 	chosen = state->first_cluster;
 	cluster = 0;
 
@@ -377,6 +421,35 @@ mkv_close(
 	free(state->cues);
 	free(state);
 	file->state = NULL;
+}
+
+/*
+ * Tells how much earlier than the time wanted a seek starts: the largest
+ * seek pre-roll of the sound tracks, or 0 when there is a picture, whose
+ * keyframe the reading starts at.
+ */
+static int64_t
+seek_preroll_us(
+	const struct media_file *file,
+	const struct mkv_state *state)
+{
+	int64_t preroll;
+	unsigned t;
+
+	/* The largest of the tracks, unless one is a picture. */
+	preroll = 0;
+	for (t = 0; t < file->track_count; t++) {
+		/* A picture: the seek is as it was. */
+		if (file->tracks[t].kind == MEDIA_TRACK_VIDEO)
+			return 0;
+
+		/* A sound track's pre-roll. */
+		if (file->tracks[t].kind == MEDIA_TRACK_AUDIO && state->preroll_us[t] > preroll)
+			preroll = state->preroll_us[t];
+	}
+
+	/* The pre-roll. */
+	return preroll;
 }
 
 /*
@@ -776,6 +849,7 @@ read_info(
 {
 	const unsigned char *value;
 	double duration;
+	double microseconds;
 	size_t offset;
 	size_t length;
 	uint32_t id;
@@ -807,9 +881,12 @@ read_info(
 			duration = float_of(value, length);
 	}
 
-	/* The length in microseconds, when it is a sane number. */
-	if (duration > 0.0 && duration < 1.0e15)
-		file->duration_us = (int64_t)(duration * (double)state->timecode_scale / 1000.0);
+	/* The length in microseconds, when it is a sane number that a 64-bit time holds. */
+	if (duration > 0.0 && duration < 1.0e15) {
+		microseconds = duration * (double)state->timecode_scale / 1000.0;
+		if (microseconds < 9.0e18)
+			file->duration_us = (int64_t)microseconds;
+	}
 
 	/* Succeeded: the Info is read. */
 	return 0;
@@ -877,8 +954,12 @@ read_track_entry(
 	size_t inner_length;
 	uint64_t number;
 	uint64_t type;
+	uint64_t delay_ns;
+	uint64_t preroll_ns;
+	uint64_t frame_ns;
 	uint32_t id;
 	uint32_t inner_id;
+	int encoded;
 	int error;
 	int step;
 
@@ -887,6 +968,10 @@ read_track_entry(
 	free((void *)track->private_data);
 	memset(track, 0, sizeof(*track));
 	number = 0;
+	delay_ns = 0;
+	preroll_ns = 0;
+	frame_ns = 0;
+	encoded = 0;
 	offset = 0;
 	for (;;) {
 		/* The next child. */
@@ -914,6 +999,18 @@ read_track_entry(
 		/* Its codec's name and private data. */
 		if (id == MKV_CODECID)
 			mf_set_codec_name(track, (const char *)value, length);
+
+		/* How long the decoder's output lags, how much it needs after a jump, and a frame's length. */
+		if (id == MKV_CODECDELAY)
+			delay_ns = uint_of(value, length);
+		if (id == MKV_SEEKPREROLL)
+			preroll_ns = uint_of(value, length);
+		if (id == MKV_DEFAULTDURATION)
+			frame_ns = uint_of(value, length);
+
+		/* The blocks' bytes are compressed or encrypted. */
+		if (id == MKV_CONTENTENCODINGS)
+			encoded = 1;
 
 		/* The private data, kept. */
 		if (id == MKV_CODECPRIVATE) {
@@ -943,8 +1040,17 @@ read_track_entry(
 	if (number == 0)
 		return 0;
 
-	/* The codec from its name, and the track is counted. */
+	/* The codec from its name; bytes this reader cannot restore are no codec's. */
 	codec_of(track);
+	if (encoded)
+		track->codec = MEDIA_CODEC_UNKNOWN;
+
+	/* Its times, in the units the blocks are read in. */
+	state->delay_us[file->track_count] = (int64_t)(bounded_ns(delay_ns) / 1000U);
+	state->preroll_us[file->track_count] = (int64_t)(bounded_ns(preroll_ns) / 1000U);
+	state->frame_ns[file->track_count] = bounded_ns(frame_ns);
+
+	/* The track is counted. */
 	state->numbers[file->track_count] = number;
 	file->track_count++;
 
@@ -981,6 +1087,54 @@ read_track_detail(
 		rate = float_of(data, size);
 		if (rate > 0.0 && rate < 1000000.0)
 			track->sample_rate = (uint32_t)rate;
+	}
+
+	/* The colour numbers, one level further down. */
+	if (id == MKV_COLOUR)
+		read_colour(track, data, size);
+}
+
+/*
+ * Reads a video track's Colour element: the matrix coefficients (ITU-T
+ * H.273) and the range.  What the element leaves unsaid stays unsaid.
+ */
+static void
+read_colour(
+	struct media_track *track,
+	const unsigned char *data,
+	size_t size)
+{
+	const unsigned char *value;
+	size_t offset;
+	size_t length;
+	uint64_t number;
+	uint32_t id;
+	int step;
+
+	/* Each child; the end or a damaged one ends the walk. */
+	offset = 0;
+	for (;;) {
+		step = child_next(data, size, &offset, &id, &value, &length);
+		if (step != 0)
+			break;
+
+		/* The matrix, unless it says unspecified. */
+		if (id == MKV_MATRIXCOEFFICIENTS) {
+			number = uint_of(value, length);
+			if (number != MKV_MATRIX_UNSPECIFIED) {
+				track->colour_present = 1;
+				track->colour_matrix = (unsigned)number;
+			}
+		}
+
+		/* The range: broadcast or full; the other values say neither. */
+		if (id == MKV_RANGE) {
+			number = uint_of(value, length);
+			if (number == MKV_RANGE_FULL)
+				track->full_range = 1;
+			if (number == MKV_RANGE_BROADCAST)
+				track->full_range = 0;
+		}
 	}
 }
 
@@ -1283,7 +1437,8 @@ take_block(
 /*
  * Opens a block in the packet buffer (at start, size bytes): its track, its
  * time, its keyframe flag (from the header when key is -1) and its frames.
- * A block of an unknown track is skipped.
+ * A block of an unknown track is skipped; one whose time is past the end of
+ * 64 bits gives ENODATA.
  */
 static int
 open_block(
@@ -1299,6 +1454,7 @@ open_block(
 	unsigned flags;
 	unsigned t;
 	int16_t relative;
+	int64_t time_us;
 	int error;
 
 	/* The track's number. */
@@ -1335,11 +1491,19 @@ open_block(
 	if (error != 0)
 		return 0;
 
+	/* The first frame's time; one past the end of 64 bits ends the reading. */
+	error = block_time(state, relative, t, &time_us);
+	if (error != 0) {
+		state->lace_count = 0;
+		return error;
+	}
+
 	/* Succeeded: next_lace hands out the frames. */
 	state->lace_offset = start + offset;
 	state->lace_next = 0;
 	state->lace_track = t;
-	state->lace_time_us = ticks_us(state, state->cluster_time + relative);
+	state->lace_time_us = time_us;
+	state->lace_elapsed_ns = 0;
 	state->lace_key = key;
 	return 0;
 }
@@ -1464,12 +1628,19 @@ next_lace(
 	struct media_packet *packet)
 {
 	size_t size;
+	int64_t time_us;
+	uint64_t step_ns;
 
 	/* The frame's size, and the next one starts after it. */
 	size = state->lace_sizes[state->lace_next];
 	state->lace_next++;
 	packet->data = file->buffer + state->lace_offset;
 	state->lace_offset += size;
+
+	/* The frame's time, and how much later the next one of the block is (a skipped frame counts too). */
+	time_us = add_saturated(state->lace_time_us, (int64_t)(state->lace_elapsed_ns / 1000U));
+	step_ns = lace_step_ns(file, state, packet->data, size);
+	state->lace_elapsed_ns += step_ns;
 
 	/* A video track waiting for a keyframe skips the others. */
 	if (state->waiting[state->lace_track] && !state->lace_key)
@@ -1480,8 +1651,8 @@ next_lace(
 
 	/* The packet. */
 	packet->track = state->lace_track;
-	packet->pts_us = state->lace_time_us;
-	packet->dts_us = state->lace_time_us;
+	packet->pts_us = time_us;
+	packet->dts_us = time_us;
 	packet->keyframe = state->lace_key;
 	packet->size = size;
 
@@ -1490,19 +1661,146 @@ next_lace(
 }
 
 /*
- * Turns a count of ticks into microseconds.
+ * Tells how much later than a frame of a laced block the next one starts:
+ * the track's DefaultDuration, else an Opus packet's own length, else 0.
+ */
+static uint64_t
+lace_step_ns(
+	const struct media_file *file,
+	const struct mkv_state *state,
+	const unsigned char *data,
+	size_t size)
+{
+	int64_t samples;
+
+	/* The track says how long a frame is. */
+	if (state->frame_ns[state->lace_track] != 0U)
+		return state->frame_ns[state->lace_track];
+
+	/* An Opus packet says its own samples at 48 kHz, a whole number of nanoseconds. */
+	if (file->tracks[state->lace_track].codec == MEDIA_CODEC_OPUS) {
+		samples = mf_opus_samples(data, size);
+		return (uint64_t)samples * 1000000000U / 48000U;
+	}
+
+	/* Another codec's frames keep the block's time. */
+	return 0;
+}
+
+/* A track's time setting, or 0 (none) for one no real track has. */
+static uint64_t
+bounded_ns(
+	uint64_t ns)
+{
+	/* Refuses a setting of more than ten seconds. */
+	if (ns > MKV_TRACK_TIME_MAX)
+		return 0;
+
+	/* The setting. */
+	return ns;
+}
+
+/* Adds two times, held at the ends of int64_t instead of overflowing. */
+static int64_t
+add_saturated(
+	int64_t a,
+	int64_t b)
+{
+	/* Past the largest. */
+	if (b > 0 && a > INT64_MAX - b)
+		return INT64_MAX;
+
+	/* Past the smallest. */
+	if (b < 0 && a < INT64_MIN - b)
+		return INT64_MIN;
+
+	/* The sum. */
+	return a + b;
+}
+
+/* Multiplies a count by a factor, held at the ends of int64_t instead of overflowing. */
+static int64_t
+multiply_saturated(
+	int64_t value,
+	uint64_t factor)
+{
+	int64_t limit;
+
+	/* Nothing times anything. */
+	if (value == 0 || factor == 0U)
+		return 0;
+
+	/* A factor past the largest puts the product past the end on its side. */
+	if (factor > (uint64_t)INT64_MAX) {
+		if (value > 0)
+			return INT64_MAX;
+		return INT64_MIN;
+	}
+
+	/* The largest count whose product fits. */
+	limit = INT64_MAX / (int64_t)factor;
+	if (value > limit)
+		return INT64_MAX;
+	if (value < -limit)
+		return INT64_MIN;
+
+	/* The product. */
+	return value * (int64_t)factor;
+}
+
+/*
+ * Tells a block's time in microseconds: the cluster's time and the block's
+ * offset from it, less the track's codec delay.  Returns 0, or ENODATA for a
+ * time past what 64 bits hold.
+ */
+static int
+block_time(
+	const struct mkv_state *state,
+	int relative,
+	unsigned track,
+	int64_t *time_us)
+{
+	int64_t ticks;
+	int64_t microseconds;
+
+	/* A cluster's time held at the end is past it. */
+	if (state->cluster_time == INT64_MAX)
+		return ENODATA;
+
+	/* The block's time in ticks and in microseconds. */
+	ticks = add_saturated(state->cluster_time, relative);
+	microseconds = ticks_us(state, ticks);
+	if (microseconds == INT64_MAX || microseconds == INT64_MIN)
+		return ENODATA;
+
+	/* Succeeded: the codec's delay taken off, which may leave a time before the start. */
+	*time_us = add_saturated(microseconds, -state->delay_us[track]);
+	return 0;
+}
+
+/*
+ * Turns a count of ticks into microseconds, held at the ends of int64_t.
  */
 static int64_t
 ticks_us(
 	const struct mkv_state *state,
 	int64_t ticks)
 {
-	/* Ticks of timecode_scale nanoseconds each (a whole number of microseconds as files write it). */
-	if (state->timecode_scale % 1000U == 0U)
-		return ticks * (int64_t)(state->timecode_scale / 1000U);
+	int64_t product;
 
-	/* Another tick, through nanoseconds. */
-	return ticks * (int64_t)state->timecode_scale / 1000;
+	/* Ticks of timecode_scale nanoseconds each (a whole number of microseconds as files write it). */
+	if (state->timecode_scale % 1000U == 0U) {
+		product = multiply_saturated(ticks, state->timecode_scale / 1000U);
+		return product;
+	}
+
+	/* Another tick, through nanoseconds; a product at an end stays there. */
+	product = multiply_saturated(ticks, state->timecode_scale);
+	if (product == INT64_MAX || product == INT64_MIN)
+		return product;
+
+	/* The microseconds. */
+	return product / 1000;
 }
 
 /*
@@ -1517,6 +1815,7 @@ uint_at(
 	int64_t *value)
 {
 	unsigned char bytes[8];
+	uint64_t number;
 	int error;
 
 	/* Refuses a value longer than eight bytes. */
@@ -1528,8 +1827,13 @@ uint_at(
 	if (error != 0)
 		return error;
 
+	/* A value past what the signed time holds is held at its end. */
+	number = uint_of(bytes, (size_t)size);
+	if (number > (uint64_t)INT64_MAX)
+		number = (uint64_t)INT64_MAX;
+
 	/* Succeeded: the value. */
-	*value = (int64_t)uint_of(bytes, (size_t)size);
+	*value = (int64_t)number;
 	return 0;
 }
 
