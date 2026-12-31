@@ -70,6 +70,7 @@ static void check_place_taken(void);
 static void check_late_target(void);
 static void check_late_trash(void);
 static void check_source_gone(void);
+static void check_missing_source(const char *name, unsigned kind, unsigned collision, int trash);
 static void check_spelled_self(const char *name, const char *spelled);
 static void check_holding(void);
 static void check_self_target(void);
@@ -138,6 +139,10 @@ main(
 	check_late_target();
 	check_late_trash();
 	check_source_gone();
+	check_missing_source("missing-move", FM_TASK_MOVE, FM_COLLISION_REPLACE, 1);
+	check_missing_source("missing-copy", FM_TASK_COPY, FM_COLLISION_REPLACE, 1);
+	check_missing_source("missing-forever", FM_TASK_MOVE, FM_COLLISION_REPLACE_FOREVER, 1);
+	check_missing_source("missing-forever-no-trash", FM_TASK_COPY, FM_COLLISION_REPLACE_FOREVER, 0);
 	check_spelled_self("spelled-slashes", "dst//x");
 	check_spelled_self("spelled-dot", "dst/./x");
 	check_spelled_self("spelled-dotdot", "dst/../dst/x");
@@ -600,6 +605,35 @@ check_source_gone(void)
 	expect(more == 0, "the task ends");
 	expect(task->error_count == 1U, "one failure");
 	expect(holds("dst/x", "old") && holds("a/gone", "A"), "the item in the way stays");
+	fm_task_free(task);
+}
+
+/*
+ * A source that is gone before the task plans it fails as such, and nothing
+ * of the item in its way is touched: not moved to the trash, nor removed.
+ */
+static void
+check_missing_source(
+	const char *name,
+	unsigned kind,
+	unsigned collision,
+	int trash)
+{
+	struct fm_task *task;
+
+	begin(name);
+	put("dst/x", "old");
+	if (trash == 0)
+		setenv("HOME", "", 1);
+	task = make_task(kind, "a/x", NULL, "dst");
+	task->collisions[0] = (unsigned char)collision;
+	run(task);
+	expect(task->error_count == 1U && task->error == ENOENT, "the source is reported missing");
+	expect(task->step_count == 0U, "nothing is planned");
+	expect(holds("dst/x", "old"), "the item in the way stays at its place");
+	expect(count_entries("dst") == 1, "nothing else is left beside it");
+	expect(count_entries("home/.local/share/Trash/files") == 0, "nothing goes to the trash");
+	setenv("HOME", at("home"), 1);
 	fm_task_free(task);
 }
 

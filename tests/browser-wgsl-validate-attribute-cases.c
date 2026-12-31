@@ -444,9 +444,10 @@ static void
 check_io(void)
 {
 	static const char source[] =
-		"struct S { @builtin(position) @invariant p: vec4f, @location(2) @interpolate(linear, sample) c: f32, plain: f32 }\n"
+		"struct S { @builtin(position) @invariant p: vec4f, @location(2) @interpolate(linear, sample) c: f32 }\n"
+		"struct T { plain: f32 }\n"
 		"fn helper(a: f32) -> f32 { return a; }\n"
-		"@vertex fn v(@location(7) x: vec4f) -> S { return S(x, 0.0, 0.0); }\n"
+		"@vertex fn v(@location(7) x: vec4f) -> S { return S(x, 0.0); }\n"
 		"@fragment fn f() -> @location(1) vec4f { return vec4f(); }\n";
 	struct wgsl_module *module;
 	struct wgsl_checked *checked;

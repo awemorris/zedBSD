@@ -185,6 +185,7 @@ msg	Nothing to undo or redo	Rien à annuler ni à rétablir
 msg	Can't do that: the items were moved or deleted, or their places are taken	Impossible : éléments déplacés, supprimés, ou leur place est prise
 msg	Too many operations at once; wait for one to finish	Trop d’opérations à la fois ; attendez la fin de l’une d’elles
 msg	Answer the question first	Répondez d’abord à la question
+msg	These items are already being moved	Ces éléments sont déjà en cours de déplacement
 msg	It is already in the sidebar	Déjà dans la barre latérale
 msg	The recent list could not be cleared	Impossible d’effacer la liste des éléments récents
 msg	Recents cleared	Éléments récents effacés

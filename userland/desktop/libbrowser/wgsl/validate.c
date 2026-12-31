@@ -36,7 +36,10 @@ struct validate_severity {
 static int (*const validate_steps[])(struct wgsl_validator *) = {
 	wgsl_flow_validate,
 	wgsl_attributes_validate,
-	wgsl_uses_validate
+	wgsl_entries_validate,
+	wgsl_uses_validate,
+	wgsl_memory_validate,
+	wgsl_handles_validate
 };
 
 /* The words that name the severities a diagnostic control may give. */
@@ -94,10 +97,12 @@ wgsl_module_validate(
 	for (step = 0; step < sizeof(validate_steps) / sizeof(validate_steps[0]); step++) {
 		status = validate_steps[step](&validator);
 		if (status != 0) {
+			free(validator.parameter_uses);
 			wgsl_validated_free(made);
 			return status;
 		}
 	}
+	free(validator.parameter_uses);
 	*validated = made;
 
 	/* Succeeded: the caller owns the result. */

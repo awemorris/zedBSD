@@ -3080,6 +3080,12 @@ test_failed(void)
 	"set-defaults          take all settings back to the saved ones\n" \
 	"before                take the settings saved before\n" \
 	"save                  save the settings as the usual ones\n" \
+	"probe-scsi            look again for the disks, by what they hang on\n" \
+	"partitions [DISK[:N]] list the partitions\n" \
+	"show-disks            list the disks and choose one for Control-Y\n" \
+	"devalias              list the short names\n" \
+	"show-devs             list the device paths\n" \
+	"dir DISK:N[,PATH]     list a directory\n" \
 	"dir [PART]            list the kernels and images\n" \
 	"banner                show the machine and the version\n" \
 	"menu                  go to the menu\n" \
@@ -3425,7 +3431,7 @@ test_cli_commands(void)
 	expect_output("help boot",
 		      "boot [DEVICE] [FILE] [NAME=VALUE ...]\n"
 		      "                      start zedBSD, with changes for this start only\n"
-		      "DEVICE is disk0:3 or disk0:1,IMAGE.  FILE is a kernel: vmunix.old, /boot/vmunix.old or disk0:1,NAME.\n");
+		      "DEVICE is a name of partitions, as disk0:3, or disk0:1,IMAGE.  FILE is a kernel: vmunix.old, /boot/vmunix.old or disk0:1,NAME.\n");
 	expect_output("help setenv",
 		      "setenv NAME VALUE     change a setting for this start\n"
 		      "boot-device, boot-file and data-file choose what is started.\n");
@@ -3452,7 +3458,11 @@ test_cli_commands(void)
 	}
 	snprintf(all, sizeof(all), "%s\n", wrapped);
 	expect_text("words", output_after("words"), all);
-	expect(strstr(all, "power-off words help\n") != NULL, "the commands are words");
+	for (index = 0; all[index] != '\0'; index++) {
+		if (all[index] == '\n')
+			all[index] = ' ';
+	}
+	expect(strstr(all, "power-off words help ") != NULL, "the commands are words");
 
 	/* printenv: the untouched settings, the saved ones beside them. */
 	expect_output("printenv",
