@@ -153,6 +153,7 @@ struct html_tokenizer {
 
 struct dom_document;
 struct dom_element;
+struct dom_node;
 struct html_parser;
 struct vm_cover;
 struct vm_heap;
@@ -217,6 +218,11 @@ const char *html_error_name(int error);
 int html_parser_create(struct html_parser **parser, struct dom_document *document, int scripting);
 int html_parser_create_fragment(struct html_parser **parser, struct dom_element *context, int scripting);
 struct dom_element *html_parser_fragment_root(const struct html_parser *parser);
+/*
+ * Gives a fragment parser's nodes the custom element registry of place, the node the fragment goes into (NULL: the
+ * context); called before the first feed.
+ */
+void html_parser_set_registry_place(struct html_parser *parser, const struct dom_node *place);
 void html_parser_set_script_hook(struct html_parser *parser, html_script_hook hook, void *context);
 void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
 void html_parser_set_meta_hook(struct html_parser *parser, html_meta_hook hook, void *context);

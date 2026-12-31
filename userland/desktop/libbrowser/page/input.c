@@ -2528,6 +2528,14 @@ page_focus_host(
 	if (!connected)
 		return 0;
 
+	/* Where a text a URL names is: Tab goes on from there, and nothing takes or loses the focus. */
+	if (how == BIND_FOCUS_START) {
+		page->tab_from = &element->node;
+		page->tab_from_prev = NULL;
+		page->tab_from_gap = 0;
+		return 0;
+	}
+
 	/* Where a fragment navigation went. */
 	if (how == BIND_FOCUS_FRAGMENT)
 		return input_focus_fragment(page, context, element);

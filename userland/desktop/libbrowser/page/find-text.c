@@ -293,8 +293,10 @@ find_text_match(
 			if (error != 0)
 				return error;
 
-			/* The next place does not overlap this one. */
+			/* The next place does not overlap this one, unless places that do are wanted. */
 			matching->met = 0;
+			if (matching->overlapping)
+				matching->met = words->back[count - 1U];
 		}
 		matching->at++;
 	}

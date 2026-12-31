@@ -6,7 +6,7 @@
  */
 
 /*
- * Vulkan API declarations made from the Khronos registry (vk.xml, v1.4.309) by
+ * Vulkan API declarations made from the Khronos registry (vk.xml, v1.4.309 and v1.4.317) by
  * userland/desktop/libvulkan/tools/maintain-registry.py.
  * Copyright 2015-2025 The Khronos Group Inc.
  *
@@ -1212,6 +1212,40 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
 
 #endif
 
+#define VK_KHR_video_decode_vp9 1
+#include "vk_video/vulkan_video_codec_vp9std_decode.h"
+#define VK_KHR_VIDEO_DECODE_VP9_SPEC_VERSION 1
+#define VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME "VK_KHR_video_decode_vp9"
+#define VK_MAX_VIDEO_VP9_REFERENCES_PER_FRAME_KHR 3U
+typedef struct VkPhysicalDeviceVideoDecodeVP9FeaturesKHR {
+	VkStructureType sType;
+	void* pNext;
+	VkBool32 videoDecodeVP9;
+} VkPhysicalDeviceVideoDecodeVP9FeaturesKHR;
+
+typedef struct VkVideoDecodeVP9ProfileInfoKHR {
+	VkStructureType sType;
+	const void* pNext;
+	StdVideoVP9Profile stdProfile;
+} VkVideoDecodeVP9ProfileInfoKHR;
+
+typedef struct VkVideoDecodeVP9CapabilitiesKHR {
+	VkStructureType sType;
+	void* pNext;
+	StdVideoVP9Level maxLevel;
+} VkVideoDecodeVP9CapabilitiesKHR;
+
+typedef struct VkVideoDecodeVP9PictureInfoKHR {
+	VkStructureType sType;
+	const void* pNext;
+	const StdVideoDecodeVP9PictureInfo* pStdPictureInfo;
+	int32_t referenceNameSlotIndices[VK_MAX_VIDEO_VP9_REFERENCES_PER_FRAME_KHR];
+	uint32_t uncompressedHeaderOffset;
+	uint32_t compressedHeaderOffset;
+	uint32_t tilesOffset;
+} VkVideoDecodeVP9PictureInfoKHR;
+
+
 /* Video encode enumerants from Vulkan 1.4.309 absent from the 1.3.269 core header. */
 #ifndef VK_KHR_video_encode_queue_ENUMS
 #define VK_KHR_video_encode_queue_ENUMS 1
@@ -1248,6 +1282,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(
 #define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_QUALITY_LEVEL_PROPERTIES_KHR ((VkStructureType)1000038011)
 #define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_GET_INFO_KHR ((VkStructureType)1000038012)
 #define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_FEEDBACK_INFO_KHR ((VkStructureType)1000038013)
+#endif
+
+/* VP9 decode enumerants from Vulkan 1.4.317 absent from the older enumerations above. */
+#ifndef VK_KHR_video_decode_vp9_ENUMS
+#define VK_KHR_video_decode_vp9_ENUMS 1
+#define VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR ((VkVideoCodecOperationFlagBitsKHR)0x00000008)
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR ((VkStructureType)1000514000)
+#define VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_CAPABILITIES_KHR ((VkStructureType)1000514001)
+#define VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR ((VkStructureType)1000514002)
+#define VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PROFILE_INFO_KHR ((VkStructureType)1000514003)
 #endif
 
 #ifdef __cplusplus

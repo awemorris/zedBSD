@@ -3158,6 +3158,7 @@ stopped_ends(void)
 	ANSWER(mount_sync_all(), 0);
 	pass_time(5000);
 	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 	ANSWER(system_shutdown_prepare(), 0);
 	CHECK(stops_said == 1);

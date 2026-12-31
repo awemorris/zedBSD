@@ -2147,6 +2147,119 @@ struct css_mask_layer {
 /* How many animations a style keeps (the entries of animation-name past this are left out). */
 #define CSS_ANIMATIONS	8
 
+/* What an entry of animation-timeline names: the document's timeline, none, a named one, or scroll() or view(). */
+enum css_timeline_kind {
+	CSS_TIMELINE_AUTO,
+	CSS_TIMELINE_NONE,
+	CSS_TIMELINE_NAME,
+	CSS_TIMELINE_SCROLL,
+	CSS_TIMELINE_VIEW
+};
+
+/* The axis of a scroll or view timeline, and the scroller of scroll(). */
+enum css_timeline_axis {
+	CSS_TIMELINE_BLOCK,
+	CSS_TIMELINE_INLINE,
+	CSS_TIMELINE_X,
+	CSS_TIMELINE_Y
+};
+enum css_timeline_scroller {
+	CSS_TIMELINE_NEAREST,
+	CSS_TIMELINE_ROOT,
+	CSS_TIMELINE_SELF
+};
+
+/* The name of an edge of animation-range: normal, an offset alone (PLAIN), or a range name. */
+enum css_range_name {
+	CSS_RANGE_NORMAL,
+	CSS_RANGE_PLAIN,
+	CSS_RANGE_COVER,
+	CSS_RANGE_CONTAIN,
+	CSS_RANGE_ENTRY,
+	CSS_RANGE_EXIT,
+	CSS_RANGE_ENTRY_CROSSING,
+	CSS_RANGE_EXIT_CROSSING,
+	CSS_RANGE_SCROLL
+};
+
+/* One entry of animation-timeline (name is an atom; scroller and axis of scroll(), axis and inset of view()). */
+struct css_timeline_use {
+	unsigned char kind;
+	unsigned char axis;
+	unsigned char scroller;
+	const struct vm_string *name;
+	struct css_length inset[2];
+};
+
+/* One entry of animation-range-start or -end (a css_range_name and its offset). */
+struct css_range_edge {
+	unsigned char name;
+	struct css_length offset;
+};
+
+/*
+ * The timelines an element's animations follow: the lists of animation-timeline and the range.  A count of 0 is
+ * the initial value.  tree is the root of the tree of the rule that wrote animation-timeline (NULL for the
+ * document), as css_style.animation_tree is.
+ */
+struct css_timeline_uses {
+	uint8_t timeline_count;
+	uint8_t start_count;
+	uint8_t end_count;
+	const struct dom_node *tree;
+	struct css_timeline_use timelines[CSS_ANIMATIONS];
+	struct css_range_edge start[CSS_ANIMATIONS];
+	struct css_range_edge end[CSS_ANIMATIONS];
+};
+
+/*
+ * The timelines an element names (scroll-timeline, view-timeline and timeline-scope).  A count of 0 is the initial
+ * value; a NULL name is none.
+ */
+struct css_timeline_names {
+	uint8_t scroll_count;
+	uint8_t scroll_axes;
+	uint8_t view_count;
+	uint8_t view_axes;
+	uint8_t insets;
+	uint8_t scope_count;
+	uint8_t scope_all;
+	const struct vm_string *scroll[CSS_ANIMATIONS];
+	const struct vm_string *view[CSS_ANIMATIONS];
+	const struct vm_string *scope[CSS_ANIMATIONS];
+	unsigned char scroll_axis[CSS_ANIMATIONS];
+	unsigned char view_axis[CSS_ANIMATIONS];
+	struct css_length inset[CSS_ANIMATIONS][2];
+};
+
+/* The text of a length or keyword of a timeline value, as its caller writes it. */
+struct css_timeline_text {
+	const uint16_t *units;
+	size_t length;
+};
+
+/* Whether the scroll timeline properties are known (BROWSER_SCROLL_TIMELINE=on, read once). */
+int css_timelines_enabled(void);
+/*
+ * Write one entry of the timeline values as computed and declared values show it: an entry of animation-timeline
+ * (kind, scroller, axis, name, and view()'s insets as texts), an entry of a range edge (start nonzero for the start),
+ * a view-timeline-inset, and an axis.
+ */
+int css_timeline_write_use(int kind, int scroller, int axis, const struct vm_string *name, const struct css_timeline_text *insets, struct wb_units *out);
+int css_timeline_write_edge(int name, const struct css_timeline_text *offset, int start, struct wb_units *out);
+int css_timeline_write_inset(const struct css_timeline_text *insets, struct wb_units *out);
+int css_timeline_write_axis(int axis, struct wb_units *out);
+/* Writes a declared value of a timeline property in its canonical form; *handled is 0 for another property or a value this does not read. */
+int css_timeline_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/* The most longhands a scroll timeline shorthand has. */
+#define CSS_TIMELINE_LONGHANDS	3
+/*
+ * The longhand's part of a timeline shorthand's value (css_timeline_shorthand_part), and the shorthand's value made
+ * of its longhands' values (css_timeline_join, *found 0 when they cannot be written as one).
+ */
+int css_timeline_shorthand_part(struct vm_heap *heap, const struct vm_string *shorthand, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
+int css_timeline_join(struct vm_heap *heap, const char *shorthand, const struct css_timeline_text *values, unsigned count, struct wb_units *out, int *found);
+
 /* The lists of the animations (each longhand that lists a value for every animation has one). */
 enum {
 	CSS_ANIM_LIST_NAME,
@@ -2465,6 +2578,9 @@ struct css_style {
 	float zoom_base;
 	const struct css_anchor_names *anchor_scope;
 	int anchor_scope_all;
+	/* The timelines the element's animations follow, and those it names (NULL while all are initial). */
+	const struct css_timeline_uses *timelines;
+	const struct css_timeline_names *timeline_names;
 	/* position-area's keywords (css_position_area_parse packs them; -1 for none). */
 	int position_area;
 	/* position-try-fallbacks (NULL for none), position-try-order, and position-visibility's bits (css_position_visibility_parse). */
@@ -3077,6 +3193,11 @@ struct css_style {
 	 * computed the style lives.
 	 */
 	const struct css_custom *custom;
+	/*
+	 * The custom properties without the values running transitions show (the after-change values, which the transitions of the
+	 * element's children go to), while transitions of registered ones change custom; NULL when none does.
+	 */
+	const struct css_custom *custom_after;
 
 	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
@@ -3874,6 +3995,39 @@ void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *co
 int css_motions_begun(struct css_motions *motions, const struct dom_element *element);
 /* Ends the transitions of an element that is not shown, and forgets the values a change would start from. */
 void css_motions_unshown(struct css_motions *motions, struct dom_element *element);
+/*
+ * A registered custom property a transition names, whose syntax mixes: its computed values (tokens) now and before (NULL: none),
+ * and whether the two mix.
+ */
+struct css_motion_custom {
+	struct vm_string *name;
+	int syntax;
+	const struct css_token *tokens;
+	size_t count;
+	const struct css_token *before;
+	size_t before_count;
+	int mixable;
+};
+
+/* What a running transition of a registered custom property shows: its ends and the share between them. */
+struct css_motion_custom_shown {
+	struct vm_string *name;
+	const struct css_token *from;
+	size_t from_count;
+	const struct css_token *to;
+	size_t to_count;
+	float share;
+};
+
+/* Starts, reverses and ends the transitions of an element's registered custom properties (motion.c). */
+int css_motions_customs(struct css_motions *motions, struct dom_element *element, const struct css_style *style,
+    const struct css_motion_custom *values, int count, int ticked, struct css_motion_custom_shown *shown, int size, int *shown_count,
+    int *started);
+int css_motions_has_customs(const struct css_motions *motions, const struct dom_element *element);
+const struct css_token *css_motions_custom_kept(struct css_motions *motions, const struct dom_element *element, const struct vm_string *name,
+    size_t *count);
+int css_motions_custom_named(const struct css_style *style, const struct vm_string *name);
+
 /*
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
  * giving the values a first change starts from; gives ENOMEM when it cannot.  starting tells that before is the element's starting

@@ -23,6 +23,10 @@ srcs="tests/browser-indexed-database-host-test.c \
 	tests/browser-indexed-rig.c \
 	tests/browser-storage-crash.c \
 	$LB/storage/indexed-database.c \
+	$LB/storage/indexed-transaction.c \
+	$LB/storage/indexed-commit.c \
+	$LB/storage/indexed-back.c \
+	$LB/storage/indexed-value.c \
 	$LB/storage/indexed-log.c \
 	$LB/storage/indexed-manifest.c \
 	$LB/storage/indexed-tree.c \

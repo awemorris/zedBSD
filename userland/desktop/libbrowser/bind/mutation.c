@@ -878,7 +878,8 @@ bind_mutation_custom(
  * ATTRIBUTES tells it of them, and CONNECT that the element is in the tree.
  * The microtasks run around the constructor, as HTML's checkpoints do when no
  * script runs; only the last one, after the token, lets the host start other
- * work.
+ * work.  MAKE is given the registry the element is built by (NULL: the
+ * window's global one).
  */
 int
 bind_custom_parsed(
@@ -886,6 +887,7 @@ bind_custom_parsed(
 	struct dom_document *document,
 	int step,
 	struct vm_string *name,
+	struct vm_object *registry,
 	struct dom_element **element)
 {
 	struct bind_window *window;
@@ -893,7 +895,7 @@ bind_custom_parsed(
 	struct vm_heap *heap;
 	struct vm_cell *realm_root;
 	struct dom_node *made;
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value returned;
 	size_t mark;
 	int registered;
@@ -910,11 +912,14 @@ bind_custom_parsed(
 	mark = vm_pin_enter(heap);
 	arguments[0] = vm_value_int32(step);
 	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = VM_VALUE_UNDEFINED;
 	returned = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(heap, arguments, 2U);
+	vm_pin_local_values(heap, arguments, 3U);
 	vm_pin_local(heap, &returned);
 	if (step == DOM_CUSTOM_PARSE_MAKE) {
 		arguments[1] = vm_value_cell(&name->cell);
+		if (registry != NULL)
+			arguments[2] = vm_value_cell(registry);
 	} else {
 		status = bind_wrap(window, &(*element)->node, &arguments[1]);
 		if (status != 0)
@@ -937,7 +942,7 @@ bind_custom_parsed(
 	if (status == 0 && !window->detached) {
 		if (step != DOM_CUSTOM_PARSE_CONNECT)
 			window->custom_parsing++;
-		status = vm_call(realm, vm_value_cell(window->custom_parse_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+		status = vm_call(realm, vm_value_cell(window->custom_parse_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 		if (step != DOM_CUSTOM_PARSE_CONNECT)
 			window->custom_parsing--;
 		if (status != 0)

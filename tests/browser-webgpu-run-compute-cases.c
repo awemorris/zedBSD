@@ -15,6 +15,7 @@
  */
 
 #include "browser-webgpu-run-test.h"
+#include "browser-webgpu-run-page.h"
 
 #include "webgpu/run-internal.h"
 
@@ -55,30 +56,12 @@ static unsigned buffer_count;
 static struct webgpu_object *handles[HANDLES_MOST];
 static unsigned handle_count;
 
-static int page_begin(const char *origin);
-static void page_finish(void);
-static void *make_handle(enum webgpu_kind kind);
-static struct webgpu_client_buffer *make_buffer(uint64_t size, uint32_t usage);
-static void write_buffer(struct webgpu_client_buffer *buffer, uint64_t offset, const void *bytes, uint64_t size);
-static struct webgpu_compute_pipeline *make_pipeline(const char *source, struct webgpu_pipeline_layout *layout, const char *names, const struct webgpu_constant *constants, uint32_t count);
-static struct webgpu_group_layout *pipeline_group(struct webgpu_compute_pipeline *pipeline, uint32_t index);
 static struct webgpu_group_layout *make_group_layout(const struct webgpu_layout_entry *entries, uint32_t count);
 static struct webgpu_pipeline_layout *make_pipeline_layout(struct webgpu_group_layout **groups, uint32_t count);
 static struct webgpu_group *make_group(struct webgpu_group_layout *layout, struct webgpu_client_buffer **bound, const uint32_t *bindings, uint32_t count);
 static struct webgpu_group *make_group_part(struct webgpu_group_layout *layout, struct webgpu_client_buffer **bound, const uint32_t *bindings, const uint64_t *offsets, const uint64_t *sizes, uint32_t count);
-static struct webgpu_encoder *make_encoder(void);
-static struct webgpu_compute_pass *begin_pass(struct webgpu_encoder *encoder);
-static void set_pipeline(struct webgpu_compute_pass *pass, struct webgpu_compute_pipeline *pipeline);
-static void set_group(struct webgpu_compute_pass *pass, uint32_t index, struct webgpu_group *group, const uint32_t *offsets, uint32_t count);
-static void dispatch(struct webgpu_compute_pass *pass, uint32_t x, uint32_t y);
 static void dispatch_indirect(struct webgpu_compute_pass *pass, struct webgpu_client_buffer *counts);
-static void end_pass(struct webgpu_compute_pass *pass);
-static void copy_buffer(struct webgpu_encoder *encoder, struct webgpu_client_buffer *source, uint64_t source_offset, struct webgpu_client_buffer *target, uint64_t target_offset, uint64_t size);
 static void clear_buffer(struct webgpu_encoder *encoder, struct webgpu_client_buffer *target, uint64_t offset, uint64_t size);
-static void submit(struct webgpu_encoder *encoder);
-static unsigned done(enum webgpu_error *kind);
-static void expect_done(const char *what);
-static int read_buffer(struct webgpu_client_buffer *buffer, void *bytes);
 static struct webgpu_compute_pipeline *increment_pipeline(void);
 static int close_enough(float got, float wanted);
 static void test_line(void);
@@ -113,10 +96,44 @@ run_compute_checks(void)
 	webgpu_run_collect(1);
 }
 
+/* The page's client of the check that runs. */
+struct webgpu_client *
+page_client(void)
+{
+	return client;
+}
+
+/* The device of the check that runs. */
+struct webgpu_device *
+page_device_made(void)
+{
+	return device;
+}
+
+/* The run of the check that runs. */
+struct webgpu_run *
+page_run(void)
+{
+	return run;
+}
+
 /* Opens a run, its adapter and device. */
-static int
+int
 page_begin(
 	const char *origin)
+{
+	int ready;
+
+	ready = page_begin_with(origin, 0U);
+
+	return ready;
+}
+
+/* Opens a run, its adapter and a device with these features. */
+int
+page_begin_with(
+	const char *origin,
+	uint32_t features)
 {
 	run = page_open(origin);
 	if (run == NULL)
@@ -125,13 +142,13 @@ page_begin(
 	buffer_count = 0;
 	handle_count = 0;
 	page_adapter(run);
-	device = page_device(run, 7U);
+	device = page_device_with(run, 7U, features);
 
 	return 1;
 }
 
 /* Lets every handle and the device go, and ends the run. */
-static void
+void
 page_finish(void)
 {
 	unsigned index;
@@ -145,7 +162,7 @@ page_finish(void)
 }
 
 /* A new handle of a kind, let go at the page's end. */
-static void *
+void *
 make_handle(
 	enum webgpu_kind kind)
 {
@@ -161,7 +178,7 @@ make_handle(
 }
 
 /* createBuffer. */
-static struct webgpu_client_buffer *
+struct webgpu_client_buffer *
 make_buffer(
 	uint64_t size,
 	uint32_t usage)
@@ -178,7 +195,7 @@ make_buffer(
 }
 
 /* writeBuffer of some bytes. */
-static void
+void
 write_buffer(
 	struct webgpu_client_buffer *buffer,
 	uint64_t offset,
@@ -189,7 +206,7 @@ write_buffer(
 }
 
 /* createShaderModule and createComputePipeline, with the override constants named in names. */
-static struct webgpu_compute_pipeline *
+struct webgpu_compute_pipeline *
 make_pipeline(
 	const char *source,
 	struct webgpu_pipeline_layout *layout,
@@ -226,7 +243,7 @@ make_pipeline(
 }
 
 /* getBindGroupLayout. */
-static struct webgpu_group_layout *
+struct webgpu_group_layout *
 pipeline_group(
 	struct webgpu_compute_pipeline *pipeline,
 	uint32_t index)
@@ -340,7 +357,7 @@ make_group_part(
 }
 
 /* createCommandEncoder. */
-static struct webgpu_encoder *
+struct webgpu_encoder *
 make_encoder(void)
 {
 	struct webgpu_command_encoder command;
@@ -354,7 +371,7 @@ make_encoder(void)
 }
 
 /* beginComputePass. */
-static struct webgpu_compute_pass *
+struct webgpu_compute_pass *
 begin_pass(
 	struct webgpu_encoder *encoder)
 {
@@ -369,7 +386,7 @@ begin_pass(
 }
 
 /* setPipeline. */
-static void
+void
 set_pipeline(
 	struct webgpu_compute_pass *pass,
 	struct webgpu_compute_pipeline *pipeline)
@@ -383,7 +400,7 @@ set_pipeline(
 }
 
 /* setBindGroup with its dynamic offsets. */
-static void
+void
 set_group(
 	struct webgpu_compute_pass *pass,
 	uint32_t index,
@@ -406,7 +423,7 @@ set_group(
 }
 
 /* dispatchWorkgroups of x by y by 1. */
-static void
+void
 dispatch(
 	struct webgpu_compute_pass *pass,
 	uint32_t x,
@@ -437,7 +454,7 @@ dispatch_indirect(
 }
 
 /* end of a compute pass. */
-static void
+void
 end_pass(
 	struct webgpu_compute_pass *pass)
 {
@@ -449,7 +466,7 @@ end_pass(
 }
 
 /* copyBufferToBuffer. */
-static void
+void
 copy_buffer(
 	struct webgpu_encoder *encoder,
 	struct webgpu_client_buffer *source,
@@ -491,7 +508,7 @@ clear_buffer(
 }
 
 /* finish and submit. */
-static void
+void
 submit(
 	struct webgpu_encoder *encoder)
 {
@@ -516,7 +533,7 @@ submit(
 }
 
 /* onSubmittedWorkDone, counting the errors the device raised before it, the last one's kind in *kind. */
-static unsigned
+unsigned
 done(
 	enum webgpu_error *kind)
 {
@@ -554,7 +571,7 @@ done(
 }
 
 /* The work so far is done with no error. */
-static void
+void
 expect_done(
 	const char *what)
 {
@@ -566,7 +583,7 @@ expect_done(
 }
 
 /* Maps a MAP_READ buffer and copies its bytes out; 0 when it cannot. */
-static int
+int
 read_buffer(
 	struct webgpu_client_buffer *buffer,
 	void *bytes)
