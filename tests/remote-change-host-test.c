@@ -2146,6 +2146,7 @@ test_held_halt(void)
 	pattern(fresh, sizeof(fresh), 9);
 	CHECK(pwrite(descriptor, fresh, sizeof(fresh), 0) == (ssize_t)sizeof(fresh));
 	rf_changes_halt(world.changes);
+	world.forgotten = 1;
 	CHECK(edit_files(&world) == 4U);
 	CHECK(local_holds(&world, bytes, size));
 	CHECK(local_holds(&world, fresh, sizeof(fresh)));
@@ -2552,6 +2553,7 @@ test_halt(void)
 
 	began = now_ms();
 	rf_changes_halt(world.changes);
+	world.forgotten = 1;
 	CHECK(now_ms() - began < 1000);
 	CHECK(result_wait(&result, LONG_MS) == ECANCELED);
 	CHECK(local_holds(&world, bytes, size));
@@ -4247,6 +4249,7 @@ test_long_compare(void)
 		if (which == 0) {
 			began = now_ms();
 			rf_changes_halt(world.changes);
+			world.forgotten = 1;
 			CHECK(now_ms() - began < 1000);
 		} else if (which == 1) {
 			began = now_ms();
