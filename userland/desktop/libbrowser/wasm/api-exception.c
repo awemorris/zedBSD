@@ -39,6 +39,9 @@ static int exception_construct(struct vm_realm *realm, vm_value this_value, cons
 static int exception_is(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int exception_get_arg(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int exception_stack_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int exception_receiver(struct vm_realm *realm, const char *who, vm_value this_value, struct wasm_exception **exception);
+static int exception_tag_argument(struct vm_realm *realm, const char *who, const char *text, const vm_value *args, unsigned count,
+    struct wasm_tag_body **tag);
 static int exception_values_new(struct vm_realm *realm, uint32_t count, vm_value *result);
 static void exception_values_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static void exception_values_finalize(struct vm_heap *heap, struct vm_native *native);
@@ -171,13 +174,9 @@ exception_construct(
 	new_target = realm->new_target;
 
 	/* The tag, any but JSTag, whose body a slot keeps. */
-	tag = NULL;
-	if (count > 0U)
-		tag = wasm_tag_of_object(args[0]);
-	if (tag == NULL) {
-		status = exception_refused(realm, made_who, VM_ERROR_TYPE, "Argument 0 must be a WebAssembly tag");
+	status = exception_tag_argument(realm, made_who, "Argument 0 must be a WebAssembly tag", args, count, &tag);
+	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	}
 	if (tag->script) {
 		status = exception_refused(realm, made_who, VM_ERROR_TYPE, "Argument 0 cannot be WebAssembly.JSTag");
 		return vm_pin_return(realm->heap, mark, status);
@@ -258,18 +257,12 @@ exception_is(
 	int status;
 
 	/* The receiver, then the tag. */
-	exception = wasm_exception_of_object(this_value);
-	if (exception == NULL) {
-		status = exception_refused(realm, is_who, VM_ERROR_TYPE, "Receiver is not a WebAssembly.Exception");
+	status = exception_receiver(realm, is_who, this_value, &exception);
+	if (status != 0)
 		return status;
-	}
-	tag = NULL;
-	if (count > 0U)
-		tag = wasm_tag_of_object(args[0]);
-	if (tag == NULL) {
-		status = exception_refused(realm, is_who, VM_ERROR_TYPE, "Argument 0 must be a WebAssembly.Tag");
+	status = exception_tag_argument(realm, is_who, "Argument 0 must be a WebAssembly.Tag", args, count, &tag);
+	if (status != 0)
 		return status;
-	}
 
 	/* One body is one tag. */
 	own = wasm_tag_of(exception->tag);
@@ -311,18 +304,12 @@ exception_get_arg(
 	int status;
 
 	/* The receiver, then the tag. */
-	exception = wasm_exception_of_object(this_value);
-	if (exception == NULL) {
-		status = exception_refused(realm, arg_who, VM_ERROR_TYPE, "Receiver is not a WebAssembly.Exception");
+	status = exception_receiver(realm, arg_who, this_value, &exception);
+	if (status != 0)
 		return status;
-	}
-	tag = NULL;
-	if (count > 0U)
-		tag = wasm_tag_of_object(args[0]);
-	if (tag == NULL) {
-		status = exception_refused(realm, arg_who, VM_ERROR_TYPE, "Argument 0 must be a WebAssembly.Tag");
+	status = exception_tag_argument(realm, arg_who, "Argument 0 must be a WebAssembly.Tag", args, count, &tag);
+	if (status != 0)
 		return status;
-	}
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
@@ -420,14 +407,58 @@ exception_stack_get(
 	UNUSED_PARAMETER(count);
 
 	/* Only an exception has the getter's answer. */
-	exception = wasm_exception_of_object(this_value);
-	if (exception == NULL) {
-		status = exception_refused(realm, stack_who, VM_ERROR_TYPE, "Receiver is not a WebAssembly.Exception");
+	status = exception_receiver(realm, stack_who, this_value, &exception);
+	if (status != 0)
 		return status;
-	}
 	*result = VM_VALUE_UNDEFINED;
 
 	/* Succeeded: there is no stack. */
+	return 0;
+}
+
+/* The body of the exception a member is called on, or a TypeError of who. */
+static int
+exception_receiver(
+	struct vm_realm *realm,
+	const char *who,
+	vm_value this_value,
+	struct wasm_exception **exception)
+{
+	int status;
+
+	/* The body of the object. */
+	*exception = wasm_exception_of_object(this_value);
+	if (*exception == NULL) {
+		status = exception_refused(realm, who, VM_ERROR_TYPE, "Receiver is not a WebAssembly.Exception");
+		return status;
+	}
+
+	/* Succeeded: the receiver is an exception. */
+	return 0;
+}
+
+/* The body of the tag the first argument shows, or a TypeError of who with a text. */
+static int
+exception_tag_argument(
+	struct vm_realm *realm,
+	const char *who,
+	const char *text,
+	const vm_value *args,
+	unsigned count,
+	struct wasm_tag_body **tag)
+{
+	int status;
+
+	/* The body of the argument's object. */
+	*tag = NULL;
+	if (count > 0U)
+		*tag = wasm_tag_of_object(args[0]);
+	if (*tag == NULL) {
+		status = exception_refused(realm, who, VM_ERROR_TYPE, text);
+		return status;
+	}
+
+	/* Succeeded: the argument is a tag. */
 	return 0;
 }
 
