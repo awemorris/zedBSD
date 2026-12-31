@@ -8231,6 +8231,9 @@ remote_script_navigation(
 	int replace;
 	int policy;
 
+	/* A window.stop() there has no load of this program's to give up. */
+	(void)bind_take_stop(remote->own->window);
+
 	/* The request, and the window whose script asked when it was another's (its referrer is taken before the request is). */
 	foreign = bind_navigation_initiator(remote->own->window, &initiator);
 	wb_buffer_init(&referrer);

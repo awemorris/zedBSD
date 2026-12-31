@@ -3120,13 +3120,13 @@ list_filter_grouped(const struct layout_box *box)
 	return box->style->filter_count != 0 && box->parent != NULL;
 }
 
-/* Tells whether a box's opacity makes a group of its painting (not the root's, nor in a capture of a view transition, whose loop makes no groups). */
+/* Tells whether a box's opacity makes a group of its painting (not the root's; in a capture of a view transition, whose loop makes no groups, the box's own painting makes it). */
 static int
 list_opacity_grouped(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	return walk->loop_groups && box->style->opacity < 1.0f && box->parent != NULL;
+	return (walk->loop_groups || walk->vt_capturing) && box->style->opacity < 1.0f && box->parent != NULL;
 }
 
 /* Tells whether the loop over the layers has a box's group open: the group applies the box's opacity when it ends. */
@@ -4176,6 +4176,9 @@ list_clip_path(
 	struct list_area area;
 	layout_unit width;
 	layout_unit height;
+	float right;
+	float bottom;
+	int shaped;
 	int side;
 
 	/* The border box, which clip: rect() measures. */
@@ -4212,6 +4215,17 @@ list_clip_path(
 		walk->url_clips = 1;
 	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
+
+	/* A shape the group's mask draws has its edges there: the rectangle only holds the whole pixels of it (as the mask's does), so that no edge is thinned twice. */
+	shaped = box->svg_fo == NULL || !box->svg_fo->cover ? list_clip_shaped(walk, box) : 0;
+	if (shaped) {
+		right = ceilf(shape.x + shape.width);
+		bottom = ceilf(shape.y + shape.height);
+		shape.x = floorf(shape.x);
+		shape.y = floorf(shape.y);
+		shape.width = right - shape.x;
+		shape.height = bottom - shape.y;
+	}
 	list_clip_push(walk, &shape, box->x, box->y);
 
 	/* The clip is started. */
@@ -10797,10 +10811,16 @@ list_frame(
 	struct list_area area;
 	uint64_t number;
 	size_t index;
+	int skips;
 	int error;
 
 	if (walk->error != 0 || walk->source == NULL || walk->source->frame_paint == NULL || box->node == NULL ||
 	    box->node->type != DOM_ELEMENT || box->width <= 0 || box->height <= 0)
+		return;
+
+	/* The document of a box whose content is skipped is not shown. */
+	skips = layout_box_skips(box);
+	if (skips)
 		return;
 	element = (const struct dom_element *)box->node;
 	if (element->ns != DOM_NS_HTML)
@@ -14767,6 +14787,12 @@ list_image(
 {
 	struct layout_box placed;
 	int clipped;
+	int skips;
+
+	/* The picture of a box whose content is skipped is not shown. */
+	skips = layout_box_skips(box);
+	if (skips)
+		return;
 
 	/* A broken replaced box paints its fallback frame and icon inside its content box. */
 	if (box->image == NULL && box->broken != 0) {
@@ -21045,6 +21071,10 @@ snapshot_image(
 	own->view_ratio = bitmap->view_ratio;
 	own->vector = bitmap->vector;
 	own->layer = bitmap->layer;
+
+	/* How its pixels are read: a gradient's ramp, and the rows of a cover's front picture. */
+	own->ramp = bitmap->ramp;
+	own->front_row = bitmap->front_row;
 	return 0;
 }
 

@@ -141,7 +141,6 @@ static void geometry_painted(struct bind_box *box);
 static int geometry_reveal(struct bind_window *window, struct dom_element *element, const struct geometry_caret *caret, int block_align, int inline_align, int behavior, int stay);
 static void geometry_reveal_place(struct bind_window *window, struct dom_node *node, uint32_t offset, int align);
 static void geometry_snap_area(struct bind_box *box);
-static int geometry_focus_align(int align, unsigned snap, double t0, double t1, double s0, double s1);
 static void geometry_port(double *s0, double *s1, double near_pad, double far_pad);
 static int geometry_reveal_document(struct bind_window *window, const struct bind_box *box, int block_align, int inline_align, int behavior);
 static int geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y, int relative, int behavior, double *ahead);
@@ -1701,8 +1700,6 @@ geometry_reveal(
 	double t1;
 	double dx;
 	double dy;
-	unsigned snap_x;
-	unsigned snap_y;
 	int x_align;
 	int y_align;
 	int depth;
@@ -1774,12 +1771,6 @@ geometry_reveal(
 			/* The block axis is the vertical one in a horizontal writing mode. */
 			x_align = port.scroll_vertical ? block_align : inline_align;
 			y_align = port.scroll_vertical ? inline_align : block_align;
-			snap_x = CSS_SNAP_ALIGN_NONE;
-			snap_y = CSS_SNAP_ALIGN_NONE;
-			if (caret == NULL && part == NULL) {
-				snap_x = box.snap_align[port.scroll_vertical ? 0 : 1];
-				snap_y = box.snap_align[port.scroll_vertical ? 1 : 0];
-			}
 
 			/* Across, the port being the padding box less scroll-padding. */
 			t0 = box.x;
@@ -1787,7 +1778,7 @@ geometry_reveal(
 			s0 = port.x + port.border_left;
 			s1 = port.x + port.width - port.border_right;
 			geometry_port(&s0, &s1, port.scroll_padding[3], port.scroll_padding[1]);
-			dx = geometry_align_distance(geometry_focus_align(x_align, snap_x, t0, t1, s0, s1), port.scroll_flip_x, t0, t1, s0, s1);
+			dx = geometry_align_distance(x_align, port.scroll_flip_x, t0, t1, s0, s1);
 
 			/* And down. */
 			t0 = box.y;
@@ -1795,7 +1786,7 @@ geometry_reveal(
 			s0 = port.y + port.border_top;
 			s1 = port.y + port.height - port.border_bottom;
 			geometry_port(&s0, &s1, port.scroll_padding[0], port.scroll_padding[2]);
-			dy = geometry_align_distance(geometry_focus_align(y_align, snap_y, t0, t1, s0, s1), port.scroll_flip_y, t0, t1, s0, s1);
+			dy = geometry_align_distance(y_align, port.scroll_flip_y, t0, t1, s0, s1);
 			moved = geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1, 0, behavior, ahead);
 			if (moved)
 				moving = 1;
@@ -1808,8 +1799,6 @@ geometry_reveal(
 			geometry_painted(&box);
 		if (caret == NULL && part == NULL)
 			geometry_snap_area(&box);
-		else
-			box.snap_align[0] = box.snap_align[1] = CSS_SNAP_ALIGN_NONE;
 		box.x -= ahead[0];
 		box.y -= ahead[1];
 		if (!pinned) {
@@ -1885,32 +1874,6 @@ geometry_snap_area(
 		box->height = 0.0;
 }
 
-/*
- * Gives the alignment an axis takes for focus(): a target not wholly in view (nor over all the port) that has a
- * scroll-snap-align is aligned as that says; anything else keeps the alignment asked.
- */
-static int
-geometry_focus_align(
-	int align,
-	unsigned snap,
-	double t0,
-	double t1,
-	double s0,
-	double s1)
-{
-	if (align != ALIGN_CENTER_IF_NEEDED || snap == CSS_SNAP_ALIGN_NONE)
-		return align;
-	if ((t0 >= s0 && t1 <= s1) || (t0 <= s0 && t1 >= s1))
-		return align;
-	if (snap == CSS_SNAP_ALIGN_CENTER)
-		return ALIGN_CENTER;
-	if (snap == CSS_SNAP_ALIGN_END)
-		return ALIGN_END;
-
-	/* Succeeded: the start. */
-	return ALIGN_START;
-}
-
 /* Shrinks a span of a scrollport by the scroll-padding of its two sides; one that turns inside out is its middle. */
 static void
 geometry_port(
@@ -1970,8 +1933,7 @@ geometry_reveal_document(
 	s0 = scroll_x;
 	s1 = scroll_x + window->viewport_width;
 	geometry_port(&s0, &s1, held.scroll_padding[3], held.scroll_padding[1]);
-	x = scroll_x + geometry_align_distance(geometry_focus_align(x_align, box->snap_align[held.vertical ? 0 : 1], t0, t1, s0, s1),
-	    held.scroll_flip_x, t0, t1, s0, s1);
+	x = scroll_x + geometry_align_distance(x_align, held.scroll_flip_x, t0, t1, s0, s1);
 
 	/* And down. */
 	t0 = box->y;
@@ -1979,8 +1941,7 @@ geometry_reveal_document(
 	s0 = scroll_y;
 	s1 = scroll_y + window->viewport_height;
 	geometry_port(&s0, &s1, held.scroll_padding[0], held.scroll_padding[2]);
-	y = scroll_y + geometry_align_distance(geometry_focus_align(y_align, box->snap_align[held.vertical ? 1 : 0], t0, t1, s0, s1),
-	    held.scroll_flip_y, t0, t1, s0, s1);
+	y = scroll_y + geometry_align_distance(y_align, held.scroll_flip_y, t0, t1, s0, s1);
 	axes = 0U;
 	if (x != scroll_x)
 		axes |= 1U;
@@ -2217,6 +2178,8 @@ geometry_measure(
 		/* The padding box's width, the viewport's for the root, and nothing for an inline box. */
 		if (root) {
 			value = window->viewport_width;
+		} else if (found && box.table) {
+			value = box.offset.width;
 		} else if (found && box.block) {
 			value = box.width - box.border_left - box.border_right;
 		}
@@ -2232,6 +2195,8 @@ geometry_measure(
 		/* The padding box's height, the viewport's for the root, and nothing for an inline box. */
 		if (root) {
 			value = window->viewport_height;
+		} else if (found && box.table) {
+			value = box.offset.height;
 		} else if (found && box.block) {
 			value = box.height - box.border_top - box.border_bottom;
 		}
@@ -2243,13 +2208,13 @@ geometry_measure(
 			value = box.scroll_height;
 		break;
 	case GEOMETRY_CLIENT_TOP:
-		/* The top border of a block. */
-		if (found && box.block)
+		/* The top border of a block, which a table's area holds. */
+		if (found && box.block && !box.table)
 			value = box.border_top;
 		break;
 	case GEOMETRY_CLIENT_LEFT:
-		/* The left border of a block. */
-		if (found && box.block)
+		/* The left border of a block, which a table's area holds. */
+		if (found && box.block && !box.table)
 			value = box.border_left;
 		break;
 	case GEOMETRY_SCROLL_TOP:
