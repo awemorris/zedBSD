@@ -65,9 +65,7 @@ bind_wasm_later(
 	const vm_value *request)
 {
 	struct bind_window *window;
-	struct bind_window *walk;
 	struct wasm_waiting *entry;
-	void (*wake)(void *host);
 	int status;
 
 	/* The window that ends it. */
@@ -107,13 +105,8 @@ bind_wasm_later(
 	wasm_waitings = entry;
 	wb_static_mutex_unlock(&wasm_waiting_lock);
 
-	/* A frame's window has no wake of its own: the window of its page above it has, for the same page. */
-	wake = NULL;
-	for (walk = window; walk != NULL && wake == NULL; walk = bind_window_frame_parent(walk))
-		wake = walk->host.thread_wake;
-
 	/* Its end wakes the page's thread. */
-	wasm_compiling_start(compiling, wake, entry->host);
+	wasm_compiling_start(compiling, window->host.thread_wake, entry->host);
 
 	/* Succeeded: the entry has the compiling. */
 	return 0;

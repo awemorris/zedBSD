@@ -23,7 +23,7 @@ CONS_INCLUDES="-I$ROOT/include -I$ROOT/src -I$ROOT/src/hal/x86_64 -I$ROOT/src/ha
 
 # The hardware layer's side, built with its own include paths.
 for source in "$ROOT/src/hal/x86_64/bsp-pcat/cons.c" "$ROOT/src/hal/x86_64/bsp-pcat/early-log.c" \
-    "$ROOT/tests/pcat-text-console-host-early.c"; do
+    "$ROOT/src/hal/x86_64/bsp-pcat/handoff-validation.c" "$ROOT/tests/pcat-text-console-host-early.c"; do
 	object="$WORK/$(basename "$source" .c).o"
 	# shellcheck disable=SC2086
 	if ! timeout 300 cc $FLAGS -DKERN_CONSOLE_OUTPUT_TEST $CONS_INCLUDES -c "$source" -o "$object"; then
@@ -40,7 +40,7 @@ if ! timeout 300 cc $FLAGS -DKERN_USER_ABI_LP64 -DKERN_UAPI_NATIVE \
     "$G/early-screen.c" "$G/vgafont.c" \
     "$ROOT/src/drivers/generic/text-draw.c" \
     "$ROOT/bootloader/common/gallant-font.c" \
-    "$WORK/cons.o" "$WORK/early-log.o" "$WORK/pcat-text-console-host-early.o" \
+    "$WORK/cons.o" "$WORK/early-log.o" "$WORK/handoff-validation.o" "$WORK/pcat-text-console-host-early.o" \
     -o "$WORK/test"; then
 	echo "pcat-text-console: FAIL (did not build)"
 	exit 1

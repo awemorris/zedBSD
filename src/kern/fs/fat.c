@@ -96,8 +96,16 @@ struct fat_directory {
 	uint32_t first_cluster;
 };
 
+/*
+ * How a search compares names.  A name of FAT has no case, but a volume can
+ * hold two that differ in case alone.  FAT_NAME_RESOLVE finds the one record a
+ * name means: the record spelled the same, or else the only one that differs
+ * in case; of two or more such records it finds none, so that none is removed
+ * or replaced by mistake.  FAT_NAME_CASEFOLD finds the first record that takes
+ * the name, in any case.
+ */
 enum fat_name_match {
-	FAT_NAME_EXACT,
+	FAT_NAME_RESOLVE,
 	FAT_NAME_CASEFOLD,
 };
 
@@ -5784,6 +5792,7 @@ fat_raw_find_entry(
 	struct fat_lfn_state lfn;
 	uint32_t limit;
 	uint32_t index;
+	unsigned folded = 0;
 	int have_free = 0;
 	int same;
 	int finished;
@@ -5861,16 +5870,11 @@ fat_raw_find_entry(
 							sizeof(long_name));
 			}
 
-			/*
-			 * Compares the decoded name the way the caller asked.
-			 */
-			if (match == FAT_NAME_EXACT)
-				matches = text_equal(long_name,
-						     component->text);
-			else
-				matches = fat_utf8_casefold_equal(
-						  long_name,
-						  component->text);
+			/* A name spelled the same is the one asked for. */
+			same = text_equal(long_name, component->text);
+			matches = same;
+			if (!same)
+				matches = fat_utf8_casefold_equal(long_name, component->text);
 
 			/* Skips an entry that names something else. */
 			if (!matches)
@@ -5880,6 +5884,14 @@ fat_raw_find_entry(
 			if (found_name != 0)
 				text_copy(found_name, long_name,
 					FAT_PATH_MAX);
+
+			/* One that differs in case waits for the rest of the directory. */
+			if (!same && match == FAT_NAME_RESOLVE) {
+				*entry_lba = lba;
+				*entry_offset = offset;
+				folded++;
+				continue;
+			}
 		} else {
 			/* A short name is compared without regard to case. */
 			same = fat_sfn_equal(raw, component->sfn);
@@ -5900,6 +5912,10 @@ fat_raw_find_entry(
 		/* Succeeded. */
 		return 0;
 	}
+
+	/* Succeeded: the only name that differs in case alone. */
+	if (folded == 1U)
+		return 0;
 
 	/*
 	 * The name is not here.  A caller that is about to create it needs to
@@ -5984,7 +6000,7 @@ fat_raw_resolve_parent(
 		result = fat_raw_find_entry(filesystem,
 					    parent,
 					    component,
-					    FAT_NAME_EXACT,
+					    FAT_NAME_RESOLVE,
 					    &lba,
 					    &offset,
 					    &free_lba,
@@ -6147,7 +6163,7 @@ fat_raw_open(
 				       &lba,
 				       &offset,
 				       &raw,
-				       FAT_NAME_EXACT,
+				       FAT_NAME_RESOLVE,
 				       0);
 	if (result != 0)
 		return result;
@@ -7615,7 +7631,7 @@ fat_raw_insert_entry(
 	result = fat_raw_find_entry(filesystem,
 				    parent,
 				    component,
-				    FAT_NAME_EXACT,
+				    FAT_NAME_RESOLVE,
 				    &lba,
 				    &offset,
 				    &free_lba,
@@ -7626,7 +7642,7 @@ fat_raw_insert_entry(
 	if (result != ENOENT && result != ENOSPC)
 		return result;
 
-	/* A FAT32 volume also refuses a name that differs by case. */
+	/* A FAT32 volume also refuses a name that differs by case from two it holds. */
 	if (filesystem->type == KERN_FAT32) {
 		/* Looks the name up again, this time ignoring case. */
 		result = fat_raw_find_entry(filesystem,
@@ -7763,7 +7779,7 @@ fat_raw_create(
 	result = fat_raw_find_entry(filesystem,
 				    &parent,
 				    &component,
-				    FAT_NAME_EXACT,
+				    FAT_NAME_RESOLVE,
 				    &lba,
 				    &offset,
 				    &free_lba,
@@ -8149,7 +8165,7 @@ fat_raw_remove(
 	result = fat_raw_find_entry(filesystem,
 				    &parent,
 				    &component,
-				    FAT_NAME_EXACT,
+				    FAT_NAME_RESOLVE,
 				    &lba,
 				    &offset,
 				    &free_lba,
@@ -8489,7 +8505,7 @@ fat_raw_rename(
 	result = fat_raw_find_entry(filesystem,
 				    &old_parent,
 				    &old_component,
-				    FAT_NAME_EXACT,
+				    FAT_NAME_RESOLVE,
 				    &old_lba,
 				    &old_offset,
 				    &old_free_lba,
@@ -8531,7 +8547,7 @@ fat_raw_rename(
 	target_result = fat_raw_find_entry(filesystem,
 					   &new_parent,
 					   &new_component,
-					   FAT_NAME_EXACT,
+					   FAT_NAME_RESOLVE,
 					   &new_lba,
 					   &new_offset,
 					   &new_free_lba,
@@ -8817,7 +8833,7 @@ fat_raw_readdir(
 						     &parent_lba,
 						     &parent_offset,
 						     &parent_raw,
-						     FAT_NAME_EXACT,
+						     FAT_NAME_RESOLVE,
 						     0);
 		if (error != 0)
 			return error;
@@ -9002,7 +9018,7 @@ fat_engine_stat_location(
 						 offset,
 						 first_cluster,
 						 attributes,
-						 FAT_NAME_EXACT);
+						 FAT_NAME_RESOLVE);
 
 	/* Reports what the lookup found. */
 	return error;
@@ -9662,11 +9678,11 @@ fat_creation_collision(
 	if (error != 0)
 		return error;
 
-	/* A name the directory already holds exactly. */
+	/* A name the directory already holds. */
 	error = fat_raw_find_entry(state,
 				   &parent,
 				   &component,
-				   FAT_NAME_EXACT,
+				   FAT_NAME_RESOLVE,
 				   &lba,
 				   &offset,
 				   &free_lba,
@@ -9677,7 +9693,7 @@ fat_creation_collision(
 	if (error != ENOENT && error != ENOSPC)
 		return error;
 
-	/* Only a FAT32 volume also refuses a name differing by case. */
+	/* Only a FAT32 volume can hold two names it differs from by case. */
 	if (state->type != KERN_FAT32)
 		return 0;
 

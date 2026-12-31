@@ -175,6 +175,7 @@ jobs:
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          COMMIT_TIME: ${{ github.event.head_commit.timestamp }}
         run: |
           if [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
             echo "R2 secrets not set; skipping R2 upload."
@@ -184,6 +185,7 @@ jobs:
             --tag "nightly-${{ github.run_number }}" \
             --name "Nightly Build ${{ github.run_number }}" \
             --prerelease \
+            --commit-time "$COMMIT_TIME" \
             artifacts/zedbsd-system-x86_64.tar \
             artifacts/zedbsd-kernel-x86_64.tar \
             artifacts/zedbsd-rootfs-x86_64.tar

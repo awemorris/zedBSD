@@ -184,6 +184,154 @@ expect(
 	server_stop(&server);
 }
 
+/*
+ * The numbers of the session a connection signed in: its own and the one it
+ * named as replaced, both 0 when the log has none for it.
+ */
+static void
+session_of(
+	const struct server *server,
+	unsigned connection,
+	unsigned long long *identifier,
+	unsigned long long *previous)
+{
+	char word[32];
+	char line[128];
+
+	*identifier = 0ULL;
+	*previous = 0ULL;
+	(void)snprintf(word, sizeof(word), "session %u ", connection);
+	if (log_last(server, word, line, sizeof(line)) == 0)
+		return;
+	(void)sscanf(line + strlen(word), "id=%llx previous=%llx", identifier, previous);
+}
+
+/*
+ * A new sign-in ends the session of the last connection this process closed,
+ * and only that one.  It runs first: the number is kept for the process.
+ */
+static void
+test_previous(
+	void)
+{
+	static const char *const none[] = { NULL };
+	static const char *const cut[] = { "--fault", "cut-before@CREATE", NULL };
+	struct server server;
+	struct script script;
+	struct rf_call call;
+	struct rf_smb_server *first;
+	struct rf_smb_server *second;
+	struct rf_smb_server *made;
+	struct smb_info info;
+	unsigned long long first_id;
+	unsigned long long second_id;
+	unsigned long long third_id;
+	unsigned long long fourth_id;
+	unsigned long long identifier;
+	unsigned long long previous;
+	int error;
+
+	(void)snprintf(context, sizeof(context), "%s", "previous session");
+	server_start(&server, none);
+
+	/* The first sign-in of the process names no session. */
+	script_password(&script);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &first);
+	check(error == 0, "connected with no old session");
+	if (error != 0) {
+		server_stop(&server);
+		return;
+	}
+	session_of(&server, 1U, &first_id, &previous);
+	check(first_id != 0ULL && previous == 0ULL, "no session named at first");
+
+	/* A second connection beside a living one names none, so the living one stays. */
+	script_password(&script);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &second);
+	check(error == 0, "a second connection");
+	if (error != 0) {
+		rf_smb_disconnect(first);
+		server_stop(&server);
+		return;
+	}
+	session_of(&server, 2U, &second_id, &previous);
+	check(second_id != 0ULL && previous == 0ULL, "no living session named");
+	rf_call_begin(&call, NULL, 10000, 0);
+	check(rf_smb_look_path(first, &call, "file.txt", &info) == 0, "the first still works");
+
+	/* The next one names the closed one. */
+	rf_smb_disconnect(second);
+	script_password(&script);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &made);
+	check(error == 0, "connected again");
+	session_of(&server, 3U, &third_id, &previous);
+	check(previous == second_id, "the closed session is named");
+	rf_call_begin(&call, NULL, 10000, 0);
+	check(rf_smb_look_path(first, &call, "file.txt", &info) == 0, "the first works beside it");
+	if (error == 0)
+		rf_smb_disconnect(made);
+
+	/* A wrong password does not use the number up: the second try names it. */
+	memset(&script, 0, sizeof(script));
+	script_add(&script, 0, WRONG, 0);
+	script_add(&script, 0, PASSWORD, 0);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &made);
+	check(error == 0, "connected after a wrong password");
+	session_of(&server, 5U, &fourth_id, &previous);
+	check(third_id != 0ULL && previous == third_id, "named after a wrong password");
+	if (error == 0)
+		rf_smb_disconnect(made);
+
+	/* Nor does a connect that fails altogether. */
+	memset(&script, 0, sizeof(script));
+	script_add(&script, 0, WRONG, 0);
+	script_add(&script, 0, WRONG, 0);
+	script_add(&script, 0, WRONG, 0);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &made);
+	check(error == EPERM, "refused");
+	script_password(&script);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &made);
+	check(error == 0, "connected after a refused connect");
+	session_of(&server, 9U, &identifier, &previous);
+	check(fourth_id != 0ULL && previous == fourth_id, "named after a refused connect");
+
+	/* One number is named once. */
+	script_password(&script);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &second);
+	check(error == 0, "a second connection");
+	session_of(&server, 10U, &identifier, &previous);
+	check(identifier != 0ULL && previous == 0ULL, "not named twice");
+	if (error == 0)
+		rf_smb_disconnect(second);
+	rf_smb_disconnect(made);
+	rf_smb_disconnect(first);
+	server_stop(&server);
+
+	/* A connection the network ended is named by the one that replaces it. */
+	(void)snprintf(context, sizeof(context), "%s", "previous after a cut");
+	server_start(&server, cut);
+	script_password(&script);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &made);
+	check(error == 0, "connected");
+	if (error != 0) {
+		server_stop(&server);
+		return;
+	}
+	session_of(&server, 1U, &first_id, &previous);
+	rf_call_begin(&call, NULL, 10000, 0);
+	check(rf_smb_look_path(made, &call, "file.txt", &info) == ENOTCONN, "cut");
+	check(rf_smb_state(made->smb) != 0, "the connection ended");
+	rf_smb_disconnect(made);
+	script_password(&script);
+	error = connect_to(&server, "kei", "files", "", 0, &script, &call, 10000, &made);
+	check(error == 0, "connected again");
+	session_of(&server, 2U, &second_id, &previous);
+	check(first_id != 0ULL && previous == first_id, "the cut session is named");
+	if (error == 0)
+		rf_smb_disconnect(made);
+	server_stop(&server);
+}
+
 static void
 test_signin(
 	void)
@@ -645,6 +793,7 @@ main(
 	(void)snprintf(account, sizeof(account), "%s", entry->pw_name);
 	(void)snprintf(account_option, sizeof(account_option), "%s:%s", account, PASSWORD);
 
+	test_previous();
 	test_signin();
 	test_share();
 	test_questions();

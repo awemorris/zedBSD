@@ -183,6 +183,31 @@
 /* The smallest UEFI memory descriptor: type, pad, physical, virtual, pages and attribute. */
 #define ZBL6_UEFI_MEMORY_DESCRIPTOR_MIN_SIZE	40U
 
+/*
+ * The text screen the UEFI loader leaves for the HAL's early console, in the
+ * bootstrap block at ZBL6_TEXT_SCREEN_OFFSET, which the loader fills with
+ * zeros, between the boot allocations and the runtime descriptors.  The HAL
+ * takes it only when every field passes zbl6_text_screen_valid(); with no
+ * record, or one that does not match the framebuffer and the grid, the early
+ * console paints the screen and starts at the top.  The record changes no
+ * handoff version, size or flag.
+ */
+#define ZBL6_TEXT_SCREEN_OFFSET			0xa200U
+#define ZBL6_TEXT_SCREEN_MAGIC			0x5458455aU	/* "ZEXT" */
+#define ZBL6_TEXT_SCREEN_VERSION		1U
+#define ZBL6_TEXT_SCREEN_COLUMNS		80U
+#define ZBL6_TEXT_SCREEN_ROWS			34U
+
+/*
+ * How far from the top right corner of the screen the progress marks reach,
+ * which the loader and the HAL's entry draw while the kernel starts: the
+ * loader's panel of blocks and the small marks under it.  The width is the
+ * loader's DIAGNOSTIC_PANEL_WIDTH; the height is its SMALL_MARK_STATUS_ROW
+ * plus SMALL_MARK_HEIGHT.
+ */
+#define ZBL6_PROGRESS_MARKS_WIDTH		136U
+#define ZBL6_PROGRESS_MARKS_HEIGHT		56U
+
 /* The framebuffer pixel layouts, and where the HAL maps the framebuffer. */
 #define ZBL6_FRAMEBUFFER_RGBX8888		1U
 #define ZBL6_FRAMEBUFFER_BGRX8888		2U
@@ -306,6 +331,33 @@ struct zbl6_framebuffer {
 	uint32_t stride;
 	uint32_t format;
 };
+
+/*
+ * The loader's text screen as it stands when the loader hands over: the grid
+ * of 12x22 characters on the framebuffer it names, where the next character
+ * goes, and the characters.  Characters are 0x20 to 0x7e, or 0 for a cell
+ * under the loader's picture.  checksum makes the bytes of the whole record
+ * add up to 0 modulo 256.
+ */
+struct zbl6_text_screen {
+	uint32_t magic;
+	uint32_t version;
+	uint32_t size;		/* sizeof(struct zbl6_text_screen) */
+	uint32_t checksum;
+	uint32_t scale;		/* 1 or 2 */
+	uint32_t columns;
+	uint32_t rows;
+	uint32_t left;		/* the pixel of cell 0,0 */
+	uint32_t top;
+	uint32_t cursor_row;	/* < rows */
+	uint32_t cursor_column;	/* < columns */
+	uint64_t framebuffer_base;
+	uint32_t width;		/* pixels */
+	uint32_t height;
+	uint32_t stride;	/* pixels */
+	uint32_t format;	/* ZBL6_FRAMEBUFFER_* */
+	uint8_t text[ZBL6_TEXT_SCREEN_ROWS][ZBL6_TEXT_SCREEN_COLUMNS];
+} __attribute__((packed));
 
 /* One range of the earlier memory map, without firmware attributes. */
 struct zbl6_memory_range {
@@ -445,6 +497,9 @@ _Static_assert(__builtin_offsetof(struct zbl6_handoff_v3, framebuffer_width) == 
 _Static_assert(__builtin_offsetof(struct zbl6_handoff_v3, framebuffer_height) == ZBL6_HANDOFF_V3_FRAMEBUFFER_HEIGHT_OFFSET, "ZBL6 framebuffer height offset");
 _Static_assert(__builtin_offsetof(struct zbl6_handoff_v3, framebuffer_stride) == ZBL6_HANDOFF_V3_FRAMEBUFFER_STRIDE_OFFSET, "ZBL6 framebuffer stride offset");
 _Static_assert(sizeof(struct zbl6_memory_range) == 24, "ZBL6 memory range size");
+_Static_assert(sizeof(struct zbl6_text_screen) == 2788, "ZBL6 text screen size");
+/* The loader's runtime descriptors start at 0xb000 of the bootstrap block. */
+_Static_assert(ZBL6_TEXT_SCREEN_OFFSET + sizeof(struct zbl6_text_screen) <= 0xb000U, "ZBL6 text screen place");
 
 #endif
 

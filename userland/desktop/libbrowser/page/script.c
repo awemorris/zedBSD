@@ -21,6 +21,7 @@
 #include "base/encoding.h"
 #include "bind/internal.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "canvas/canvas.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
@@ -9626,6 +9627,7 @@ script_settle_rounds(
 		bind_web_audio_process(page);
 		bind_webgl_process(page->heap);
 		bind_wasm_process(page);
+		bind_webgpu_process(page->heap);
 
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
@@ -9668,10 +9670,10 @@ script_settle_rounds(
 
 		/*
 		 * A media's engine opening its file on its own thread, an audio context computing, a WebGL picture running
-		 * on the device and a WebAssembly module compiling are waited for within the bound too: the clock's leaps
-		 * would pass by what takes real time.
+		 * on the device, a promise of WebGPU and a WebAssembly module compiling are waited for within the bound too: the
+		 * clock's leaps would pass by what takes real time.
 		 */
-		opening = (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page) || bind_wasm_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+		opening = (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page) || bind_webgpu_busy(page) || bind_wasm_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
 
 		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
 		if (page->frames_held && page->frame_loads.count != 0) {
