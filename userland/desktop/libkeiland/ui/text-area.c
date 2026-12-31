@@ -430,8 +430,7 @@ kl_text_area(
 			to = layout.ends[line];
 		if (from >= to)
 			continue;
-		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline,
-		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->ground, colors->ink, AREA_TEXT);
+		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline, y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->ground, colors->ink, AREA_TEXT);
 
 		/* The segment being converted, on the deeper ground. */
 		if (!range.focused)
@@ -444,8 +443,7 @@ kl_text_area(
 			to = layout.ends[line];
 		if (from >= to)
 			continue;
-		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline,
-		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
+		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline, y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
 	}
 
 	/*
@@ -456,7 +454,9 @@ kl_text_area(
 	caret_x = area_x_of(&layout, style, caret_line, caret_offset);
 	y = top + (int)caret_line * AREA_LINE;
 	cell = 0;
-	if (focused && (preedit != NULL ? range.caret : area->caret == area->anchor))
+	if (focused &&
+	    ((preedit != NULL && range.caret) ||
+	     (preedit == NULL && area->caret == area->anchor)))
 		cell = area_caret_block(ui, style, &layout, caret_line, caret_offset);
 	if (cell > 0) {
 		block.x = rect->x + AREA_SIDE + caret_x;
@@ -467,8 +467,7 @@ kl_text_area(
 		if (area->length == 0U && preedit == NULL && placeholder != NULL)
 			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 		else
-			keiui_caret_block_draw(style, &block, layout.shown + layout.starts[caret_line], layout.ends[caret_line] - layout.starts[caret_line],
-			    rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
+			keiui_caret_block_draw(style, &block, layout.shown + layout.starts[caret_line], layout.ends[caret_line] - layout.starts[caret_line], rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 	}
 
 	/* The bar, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */

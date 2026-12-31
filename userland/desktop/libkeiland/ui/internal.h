@@ -447,6 +447,8 @@ void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret, int secr
 
 /* Gives the focused widget's text around its caret in the frame shown, with the offsets in it, or NULL (ui.c). */
 const char *keiui_ui_surrounding(const struct kl_ui *ui, size_t *cursor, size_t *anchor);
+
+/* Tells whether a commit or a deletion that no widget took yet waits (ui.c). */
 int keiui_ui_text_waiting(const struct kl_ui *ui);
 
 /* Copies the part of a text around its caret that fits a room, cut at characters' starts; returns where it starts (ui.c). */

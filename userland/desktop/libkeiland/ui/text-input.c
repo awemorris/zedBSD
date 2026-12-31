@@ -351,7 +351,9 @@ kl_window_text_context(
 	was_secret = text_is_secret(window->text_hint, window->text_purpose);
 
 	/* Whether a text told before is none now. */
-	gone = window->text_context_set && text == NULL;
+	gone = 0;
+	if (window->text_context_set && text == NULL)
+		gone = 1;
 
 	/* Kept for each time the text input is enabled. */
 	window->text_context_set = text != NULL;
@@ -370,9 +372,12 @@ kl_window_text_context(
 		/* The compositor keeps the text told last: an empty one takes its place. */
 		if (gone)
 			zwp_text_input_v3_set_surrounding_text(window->text_input, "", 0, 0);
+
+		/* The hints and the purpose, with it. */
 		text_send_context(window);
 	}
 
+	/* Commits the new state, counted. */
 	zwp_text_input_v3_commit(window->text_input);
 	window->text_commits++;
 
@@ -423,6 +428,8 @@ text_leave(
 	window = data;
 	if (surface != window->surface)
 		return;
+
+	/* The mode in effect before the text input leaves. */
 	before = kl_window_text_mode(window);
 	window->text_entered = 0;
 	text_state(window);
@@ -557,6 +564,8 @@ text_state(
 	enabled = window->text_wanted && window->text_entered;
 	if (enabled == window->text_enabled)
 		return;
+
+	/* The mode in effect before the change. */
 	before = kl_window_text_mode(window);
 	window->text_enabled = enabled;
 
@@ -604,6 +613,7 @@ text_mode_changed(
 	if (!window->text_enabled || window->text_preedit_shown)
 		return;
 
+	/* Draws the caret in the new shape. */
 	text_mode_draw(window);
 }
 
@@ -614,6 +624,7 @@ text_mode_draw(
 {
 	struct kl_window_event *event;
 
+	/* A composed text of nothing, its cursor hidden; a full queue drops it. */
 	event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 	if (event != NULL) {
 		event->begin = -1;
@@ -644,6 +655,7 @@ text_queue_edit(
 	if (window->text_before != 0U || window->text_after != 0U)
 		deletes = 1;
 
+	/* The pieces the commit is cut into, none for no text. */
 	length = strlen(window->text_commit);
 	pieces = 0;
 	for (at = 0; at < length; at += piece) {
@@ -651,6 +663,7 @@ text_queue_edit(
 		pieces++;
 	}
 
+	/* Nothing to queue. */
 	if (deletes == 0U && pieces == 0U)
 		return;
 
@@ -713,11 +726,13 @@ text_queued(
 			if (queued->kind != KL_APP_WINDOW || queued->window != window)
 				continue;
 
+			/* Whether this one changes the text. */
 			edit = text_edit_kind(queued->input.kind);
 			if (edit)
 				return 1;
 		}
 
+		/* None waits. */
 		return 0;
 	}
 
@@ -729,6 +744,7 @@ text_queued(
 			return 1;
 	}
 
+	/* None waits. */
 	return 0;
 }
 
@@ -741,6 +757,7 @@ text_edit_kind(
 	if (kind == KL_WINDOW_TEXT_COMMIT || kind == KL_WINDOW_TEXT_DELETE)
 		return 1;
 
+	/* Anything else changes no text. */
 	return 0;
 }
 
@@ -792,9 +809,12 @@ text_fit(
 	cut = size - 1U;
 	while (cut > 0U && ((unsigned char)text[cut] & 0xc0U) == 0x80U)
 		cut--;
+
+	/* A run with no start is cut where the room ends. */
 	if (cut == 0U)
 		cut = size - 1U;
 
+	/* The bytes that fit. */
 	return cut;
 }
 
@@ -1024,8 +1044,14 @@ kl_ui_window_text(
 	} else if (window->text_ui_secret || window->text_ui_told) {
 		kl_window_text_context(window, NULL, 0, 0, 0U, KL_TEXT_PURPOSE_NORMAL);
 	}
+
+	/* Remembers what kind of field was told, to take its text back later. */
 	window->text_ui_secret = secret;
-	window->text_ui_told = surrounding != NULL;
+	window->text_ui_told = 0;
+	if (surrounding != NULL)
+		window->text_ui_told = 1;
+
+	/* The answer the program still owes waits for a later frame. */
 	if (waiting)
 		window->text_reply_owed |= owed;
 

@@ -80,6 +80,8 @@ kl_input_mode_create(
 		errno = ENOMEM;
 		return NULL;
 	}
+
+	/* What the events are given to. */
 	mode->callback = callback;
 	mode->data = data;
 

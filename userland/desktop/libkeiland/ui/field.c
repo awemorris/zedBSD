@@ -329,11 +329,9 @@ kl_field(
 	 */
 	colors = ka_compose_colors_of(ka_compose_light(theme->text));
 	if (preedit != NULL && !range.bare) {
-		keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14,
-		    field->caret, field->caret + preedit_length, colors->ground, colors->ink, FIELD_TEXT);
+		keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14, field->caret, field->caret + preedit_length, colors->ground, colors->ink, FIELD_TEXT);
 		if (range.focused)
-			keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14,
-			    field->caret + range.begin, field->caret + range.end, colors->focus_ground, colors->focus_ink, FIELD_TEXT);
+			keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14, field->caret + range.begin, field->caret + range.end, colors->focus_ground, colors->focus_ink, FIELD_TEXT);
 	}
 
 	/* In kana input, the block over the next character, over the placeholder while the field is empty. */
