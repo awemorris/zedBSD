@@ -30,9 +30,13 @@ cflags="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fno-omit-frame-po
 # The sources under test and what they link, one a line.
 sources="
 tests/browser-webgpu-run-host-test.c
+tests/browser-webgpu-run-submit-cases.c
 $directory/webgpu/run-device.c
 $directory/webgpu/run-format.c
 $directory/webgpu/run-memory.c
+$directory/webgpu/run-retire.c
+$directory/webgpu/run-staging.c
+$directory/webgpu/run-submit.c
 $directory/webgpu/format.c
 $directory/webgpu/limits.c
 $directory/gpu/session.c
@@ -44,9 +48,12 @@ $directory/base/vector.c
 userland/tests/browser-threads/threads-posix.c
 "
 
-# The list of sources is split into words on purpose.
+# The calls the test refuses or watches.
+wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer"
+
+# The lists of sources and wraps are split into words on purpose.
 # shellcheck disable=SC2086
-"$cc" $cflags $includes $sources -lvulkan -lpthread -o "$work/test" || {
+"$cc" $cflags $includes $sources $wraps -lvulkan -lpthread -o "$work/test" || {
 	echo "$name: FAIL (build)"
 	exit 1
 }

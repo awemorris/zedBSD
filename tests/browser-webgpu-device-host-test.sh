@@ -45,6 +45,8 @@ $directory/webgpu/layout-object.c
 $directory/webgpu/layout-shape.c
 $directory/webgpu/module.c
 $directory/webgpu/module-needs.c
+$directory/webgpu/group.c
+$directory/webgpu/group-uses.c
 $directory/webgpu/object.c
 $directory/webgpu/device.c
 $directory/webgpu/error.c
@@ -52,6 +54,15 @@ $directory/webgpu/session.c
 $directory/webgpu/limits.c
 $directory/webgpu/usage.c
 $directory/webgpu/wait.c
+$directory/webgpu/texture.c
+$directory/webgpu/texture-object.c
+$directory/webgpu/sampler.c
+$directory/webgpu/encoder.c
+$directory/webgpu/copy-buffer.c
+$directory/webgpu/copy-query.c
+$directory/webgpu/copy-texture.c
+$directory/webgpu/write-texture.c
+$directory/webgpu/submit.c
 $directory/base/vector.c
 $directory/base/hash.c
 $directory/wgsl/lexer.c
@@ -135,9 +146,13 @@ tests/browser-webgpu-device-cases.c
 tests/browser-webgpu-buffer-cases.c
 tests/browser-webgpu-client-cases.c
 tests/browser-webgpu-layout-cases.c
+tests/browser-webgpu-texture-cases.c
+tests/browser-webgpu-encoder-cases.c
 tests/browser-webgpu-module-cases.c
 tests/browser-webgpu-pipeline-cases.c
 userland/tests/browser-threads/threads-posix.c
+tests/browser-webgpu-copy-cases.c
+tests/browser-webgpu-group-cases.c
 "
 
 objects=""

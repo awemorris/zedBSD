@@ -1416,6 +1416,7 @@ vulkan_submit(
 	unsigned slot;
 	VkResult result;
 	EGLint error;
+	int again;
 
 	/* The recording ends outside any pass; nothing is recorded after it yet. */
 	display = surface->display;
@@ -1435,6 +1436,9 @@ vulkan_submit(
 
 	/* The fence of this submission. */
 	result = vulkan_report("vkResetFences", vkResetFences(display->device, 1U, &surface->fence));
+	again = zegl_submit_again(display, result);
+	if (again)
+		result = vulkan_report("vkResetFences (again)", vkResetFences(display->device, 1U, &surface->fence));
 	if (result != VK_SUCCESS) {
 		display->lost = 1;
 		return EGL_CONTEXT_LOST;
@@ -1461,8 +1465,11 @@ vulkan_submit(
 
 	/* Submitted. */
 	result = vulkan_report("vkQueueSubmit", vkQueueSubmit(display->queue, 1U, &submit, surface->fence));
+	again = zegl_submit_again(display, result);
+	if (again)
+		result = vulkan_report("vkQueueSubmit (again)", vkQueueSubmit(display->queue, 1U, &submit, surface->fence));
 	if (result != VK_SUCCESS) {
-		/* A submission the queue refused, for want of memory too, is lost work: the device counts as lost. */
+		/* A submission the queue refused twice, or for another reason, is lost work: the device counts as lost. */
 		display->lost = 1;
 		return EGL_CONTEXT_LOST;
 	}
@@ -1573,6 +1580,34 @@ zegl_retire(
 
 	/* Succeeded: nothing runs. */
 	return EGL_SUCCESS;
+}
+
+/*
+ * Tells whether a refused vkResetFences or vkQueueSubmit is to be made once
+ * more: only when the memory ran short, which leaves what the call took as
+ * it was, and the queue then came to rest; a queue that does not is a lost
+ * device.  Returns 1 or 0.
+ */
+int
+zegl_submit_again(
+	struct zegl_display *display,
+	VkResult result)
+{
+	VkResult idle;
+
+	/* Only a shortage of memory, which changes nothing, is tried again. */
+	if (result != VK_ERROR_OUT_OF_HOST_MEMORY && result != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+		return 0;
+
+	/* What was submitted before runs to its end and gives its memory back. */
+	idle = vulkan_report("vkQueueWaitIdle (again)", vkQueueWaitIdle(display->queue));
+	if (idle != VK_SUCCESS) {
+		display->lost = 1;
+		return 0;
+	}
+
+	/* Succeeded: the call is made once more. */
+	return 1;
 }
 
 /*

@@ -967,6 +967,7 @@ webgl_object_make(
 	vm_value object;
 	uint32_t number;
 	size_t mark;
+	size_t at;
 	int status;
 	int error;
 
@@ -1008,6 +1009,10 @@ webgl_object_make(
 	webgl->fail_if_major_performance_caveat = asked->fail_if_major_performance_caveat;
 	webgl->power_preference = asked->power_preference;
 	webgl->xr_compatible = asked->xr_compatible;
+	for (at = 0U; at < WEBGL_EXTENSIONS; at++)
+		webgl->extensions[at] = VM_VALUE_UNDEFINED;
+	webgl->loss_task = VM_VALUE_UNDEFINED;
+	webgl->lost_operation = 0;
 	carrier = vm_object_of(object);
 	carrier->kind = VM_KIND_PLATFORM;
 #if VM_HEAP_NEW
@@ -1016,6 +1021,11 @@ webgl_object_make(
 	carrier->internal = vm_value_cell(webgl);
 	vm_heap_barrier(realm->heap, &carrier->cell, webgl);
 #endif
+
+	/* The function a loss is told by, made now so that noticing a loss makes nothing. */
+	status = bind_webgl_loss_task_make(record->window->realm, webgl);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* On the list, with its body, where the window's end finds it. */
 	error = wb_static_mutex_lock(&webgl_lock);
@@ -1042,7 +1052,7 @@ webgl_object_make(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Marks the canvas the context belongs to. */
+/* Marks the canvas the context belongs to, its extensions' objects and its task. */
 static void
 webgl_trace(
 	struct vm_visitor *visitor,
@@ -1056,6 +1066,10 @@ webgl_trace(
 		vm_visit_fixed(visitor, &webgl->element->node.cell);
 	if (webgl->offscreen != NULL)
 		vm_visit_fixed(visitor, &webgl->offscreen->cell);
+
+	/* The values it keeps. */
+	vm_visit_values(visitor, webgl->extensions, WEBGL_EXTENSIONS);
+	vm_visit_value(visitor, &webgl->loss_task);
 }
 
 #if VM_HEAP_NEW
@@ -1125,6 +1139,79 @@ webgl_record_close(
 	webgl_context_destroy(record->context);
 	wb_buffer_release(&record->said);
 	free(record);
+}
+
+/*
+ * Gives the next record of a heap whose context went and whose loss no task
+ * was given, marking it due and told; *queued says that another record of its
+ * window is due, so its window has a task queued already.
+ */
+struct webgl_record *
+webgl_record_lost_take(
+	const struct vm_heap *heap,
+	int *queued)
+{
+	struct webgl_record *record;
+	struct webgl_record *other;
+	int lost;
+	int error;
+
+	/* The first lost one with a body, not told of yet. */
+	*queued = 0;
+	error = wb_static_mutex_lock(&webgl_lock);
+	if (error != 0)
+		return NULL;
+	for (record = webgl_records; record != NULL; record = record->next) {
+		if (record->heap != heap || record->body == NULL || record->loss_told)
+			continue;
+		lost = webgl_context_lost(record->context);
+		if (lost)
+			break;
+	}
+
+	/* Due, and whether its window's task is queued already. */
+	if (record != NULL) {
+		for (other = webgl_records; other != NULL; other = other->next) {
+			if (other->window == record->window && other->loss_due && other->body != NULL)
+				*queued = 1;
+		}
+		record->loss_due = 1;
+		record->loss_told = 1;
+	}
+	wb_static_mutex_unlock(&webgl_lock);
+
+	/* Succeeded: the record, or NULL when none is left. */
+	return record;
+}
+
+/*
+ * Gives the next context of a window whose loss is due, which is due no
+ * longer; NULL when there is none.
+ */
+struct bind_webgl *
+webgl_record_due_take(
+	const struct bind_window *window)
+{
+	struct webgl_record *record;
+	struct bind_webgl *body;
+	int error;
+
+	/* The first due one of the window that keeps its body. */
+	error = wb_static_mutex_lock(&webgl_lock);
+	if (error != 0)
+		return NULL;
+	body = NULL;
+	for (record = webgl_records; record != NULL; record = record->next) {
+		if (record->window != window || !record->loss_due || record->body == NULL)
+			continue;
+		record->loss_due = 0;
+		body = record->body;
+		break;
+	}
+	wb_static_mutex_unlock(&webgl_lock);
+
+	/* Succeeded: the context, or NULL when none is left. */
+	return body;
 }
 
 /* Closes a heap's records whose bodies the collector let go. */
@@ -1269,6 +1356,10 @@ webgl_size_apply(
 		error = webgl_context_resize(record->context, width, height);
 		bind_reclaim_retried(record->window->host.canvas_reclaim, error);
 	}
+
+	/* A buffer refused because the context went is a loss to tell. */
+	if (error == EIO)
+		bind_webgl_loss_notice(webgl);
 }
 
 /* Lets the pictures go, which leaves the canvas transparent. */
@@ -1412,6 +1503,8 @@ webgl_present(
 	}
 	if (error == ENOMEM)
 		return ENOMEM;
+	if (error == EIO)
+		bind_webgl_loss_notice(webgl);
 	if (error != 0)
 		return 0;
 

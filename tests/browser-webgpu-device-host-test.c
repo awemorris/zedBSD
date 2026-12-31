@@ -47,7 +47,14 @@ main(
 	test_buffer_cases();
 	test_client_cases();
 	test_layout_cases();
+	test_texture_cases();
+	test_encoder_cases();
 	test_module_cases();
+	test_texture_cases();
+	test_encoder_cases();
+	test_copy_cases();
+	test_layout_cases();
+	test_group_cases();
 	test_pipeline_cases();
 
 	/* Reports the outcome. */

@@ -16,6 +16,7 @@
 #define BROWSER_WEBGPU_NULL_H
 
 #include "webgpu/backend.h"
+#include "webgpu/copy.h"
 
 #include <stdint.h>
 
@@ -36,6 +37,8 @@ struct null_state {
 	uint64_t completed;			/* what the test says has finished */
 	uint32_t alive;				/* the natives that exist */
 	uint32_t releases;			/* the calls of release */
+	uint32_t texture_writes;		/* the calls of write_texture */
+	struct webgpu_texture_write written;	/* the last one */
 	uint32_t makes;				/* the calls of make */
 	uint32_t countdown[NULL_OPERATION_COUNT];	/* the call of each that fails next; 0 for none */
 	int error[NULL_OPERATION_COUNT];	/* what it fails with */
