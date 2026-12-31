@@ -119,13 +119,30 @@ struct webgpu_staging {
 /* One staging buffer (run-staging.c). */
 struct webgpu_staging_chunk;
 
-/* One buffer the GPU has (run-buffer.c). */
-struct webgpu_run_buffer;
+/* One buffer of the GPU's, on the run's list while its object lives (run-buffer.c). */
+struct webgpu_run_buffer {
+	struct webgpu_run_buffer *next, *previous;
+	struct webgpu_object *object;
+	VkBuffer buffer;
+	struct webgpu_memory memory;
+	uint64_t size;			/* of the VkBuffer: a multiple of 4, never 0 */
+	uint8_t cleared;		/* the contents are zero, or all of them are written */
+};
+
+/* One compute pipeline the GPU has (run-pipeline.c). */
+struct webgpu_run_pipeline;
 
 /* The descriptor pools, the sets and the layouts of the shapes (run-sets.c). */
 struct webgpu_run_sets;
 
 struct webgpu_group;
+struct webgpu_compute_pipeline;
+
+/* What one change of use of a resource makes wait, and for what (run-barrier.c). */
+struct webgpu_run_masks {
+	VkPipelineStageFlags source, destination;
+	VkAccessFlags source_access, destination_access;
+};
 
 /* The kinds of Vulkan objects that wait to be destroyed. */
 enum webgpu_retired {
@@ -189,10 +206,20 @@ struct webgpu_run {
 	/* What waits for its batch to be over (run-retire.c), in the order of the batches. */
 	struct wb_vector retired;
 
-	/* The buffers the GPU has (run-buffer.c), and the scope and barriers their copies use. */
+	/* The buffers the GPU has (run-buffer.c) and its compute pipelines (run-pipeline.c). */
 	struct webgpu_run_buffer *buffers;
+	struct webgpu_run_pipeline *pipelines;
+
+	/*
+	 * The uses of the command being recorded (run-barrier.c): its scope, that
+	 * of the buffers it must first fill with zeros, the barriers of one scope,
+	 * and a buffer it writes whole, which needs no zeros.
+	 */
 	struct webgpu_scope *scope;
-	struct wb_vector barriers;	/* struct webgpu_barrier */
+	struct webgpu_scope *zero_scope;
+	struct wb_vector barriers;		/* struct webgpu_barrier */
+	struct wb_vector buffer_barriers;	/* VkBufferMemoryBarrier */
+	const struct webgpu_object *overwritten;
 
 	/* The descriptors (run-sets.c); NULL until the first is asked for. */
 	struct webgpu_run_sets *sets;
@@ -265,8 +292,26 @@ void webgpu_run_group_release(struct webgpu_run *run, struct webgpu_object *obje
 void webgpu_run_set_freed(struct webgpu_run *run, VkDescriptorSet set);
 void webgpu_run_sets_close(struct webgpu_run *run);
 
-/* Records the barriers a scope asked for (run-barrier.c). */
-void webgpu_run_barriers(VkCommandBuffer command, const struct wb_vector *barriers);
+/*
+ * The uses of a command (run-barrier.c).  webgpu_run_scope_begin empties
+ * run->scope and webgpu_run_use adds a buffer to it; webgpu_run_enter records
+ * the zeros of the buffers never written and then the barriers: 0, ENOMEM or
+ * EIO.  webgpu_run_reads gives every read a resource can be put to.
+ */
+int webgpu_run_scope_begin(struct webgpu_run *run);
+int webgpu_run_use(struct webgpu_run *run, struct webgpu_buffer *buffer, uint16_t use);
+int webgpu_run_enter(struct webgpu_run *run, struct webgpu_scope *scope);
+void webgpu_run_reads(const struct webgpu_object *resource, VkPipelineStageFlags *stages, VkAccessFlags *access);
+void webgpu_run_barrier_masks(const struct webgpu_object *resource, uint16_t before, uint16_t after, struct webgpu_run_masks *masks);
+
+/* The compute pipelines (run-pipeline.c); the close comes after webgpu_run_submit_close. */
+int webgpu_run_pipeline_make(struct webgpu_run *run, struct webgpu_compute_pipeline *pipeline, const char **why);
+void webgpu_run_pipeline_release(struct webgpu_run *run, struct webgpu_object *object);
+VkPipeline webgpu_run_pipeline_of(const struct webgpu_object *object);
+void webgpu_run_pipelines_close(struct webgpu_run *run);
+
+/* The queue's submit (run-steps.c), of the backend table. */
+int webgpu_run_submit(void *native, struct webgpu_commands *const *commands, uint32_t count);
 
 /* The most bytes of commands a run of run.c had queued at once. */
 uint64_t webgpu_run_queued_most(struct webgpu_run *run);

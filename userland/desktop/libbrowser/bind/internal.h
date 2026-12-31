@@ -447,6 +447,14 @@ struct bind_scroll_pending {
  * are the window's Storage objects, made when a script first asks for them
  * (NULL until then).
  */
+/* The fragment directive of a window's document (text-target.c). */
+struct bind_text_target {
+	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
+	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
+	int pending;			/* it has not been put to the document yet */
+	int allowed;			/* it may scroll to what it names */
+};
+
 struct bind_window {
 	struct vm_realm *realm;
 	/*
@@ -908,6 +916,8 @@ struct bind_window {
 	int top_navigation_scripted;
 	/* Whether window.stop() was called and the program has not given up the load it may have started (bind_take_stop). */
 	int top_stop;
+	/* The fragment directive of the window's document (NULL: it never had one). */
+	struct bind_text_target *text_target;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
 	/* The rules that go with the navigation, which its redirects are asked of (NULL: none). */
@@ -1047,6 +1057,8 @@ struct bind_window {
 	/* The document's pagereveal is still to fire at a rendering update, and the view holds it until it shows the page. */
 	int reveal_due;
 	int reveal_held;
+	/* The shown view transition is to be skipped at the end of a rendering update. */
+	int transition_break_due;
 	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
 	struct vm_cell *event_is_trusted;
 	/* The document of the frame's session history this window's document is (0 until it takes the history). */
@@ -2708,6 +2720,9 @@ int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message
 int bind_dom_exception(struct bind_window *window, struct vm_string *name, struct vm_string *message, vm_value *exception);
 int bind_navigation_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The directive to be put to a window's document (text-target.c): sets it (NULL: takes the marks away), and releases the record. */
+int bind_window_set_text_directive(struct bind_window *window, const char *directive, int allowed);
+void bind_window_release_text_target(struct bind_window *window);
 /* The natives of cookieStore (document.c): the cookies of the window's document, and one written to it. */
 int bind_cookie_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_cookie_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

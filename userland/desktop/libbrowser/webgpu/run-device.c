@@ -148,6 +148,7 @@ webgpu_run_device_close(
 	/* The batches and what they used, then the memory, before the device they belong to. */
 	if (run->device != VK_NULL_HANDLE) {
 		webgpu_run_submit_close(run);
+		webgpu_run_pipelines_close(run);
 		webgpu_run_sets_close(run);
 		webgpu_memory_close(run);
 		vkDestroyDevice(run->device, NULL);

@@ -2616,3 +2616,49 @@ net_url_rewritable(
 		return 1;
 	return url_same_part(document->query, target->query);
 }
+
+/*
+ * Takes the fragment directive off a serialized URL, in place: the fragment
+ * is cut at its first ":~:", and *directive takes a copy of what followed the
+ * mark (NULL when there was none or it was empty).  The '#' stays, and a URL
+ * whose fragment has no ":~:" is left alone.  Returns 0 or ENOMEM, on which
+ * the URL is not changed.
+ */
+int
+net_url_take_directive(
+	char *url,
+	char **directive)
+{
+	char *fragment;
+	char *mark;
+	char *copy;
+
+	/* No directive unless one is found. */
+	*directive = NULL;
+
+	/* Only the fragment holds a directive. */
+	fragment = strchr(url, '#');
+	if (fragment == NULL)
+		return 0;
+
+	/* The mark that starts it, the first one. */
+	mark = strstr(fragment + 1, ":~:");
+	if (mark == NULL)
+		return 0;
+
+	/* What followed the mark, unless it is empty. */
+	if (mark[3] != '\0') {
+		copy = strdup(mark + 3);
+		if (copy == NULL)
+			return ENOMEM;
+
+		/* The caller's to free. */
+		*directive = copy;
+	}
+
+	/* The URL ends where the directive began. */
+	*mark = '\0';
+
+	/* Succeeded: the URL has no directive. */
+	return 0;
+}
