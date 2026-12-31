@@ -4932,6 +4932,7 @@ motion_channel_apply(
 	buffer.path_data = NULL;
 	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
+	buffer.room.zoom = style->zoom_eff;
 	motion_get(style, kind, &base);
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
@@ -8643,6 +8644,7 @@ css_motion_style_mix(
 	buffer.path_data = NULL;
 	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
+	buffer.room.zoom = a->zoom_eff;
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);

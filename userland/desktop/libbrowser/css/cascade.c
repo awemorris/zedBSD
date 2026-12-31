@@ -33873,6 +33873,7 @@ cascade_animation_shape(
 
 	/* The mixed shape borrows its parts from the room. */
 	memset(&room, 0, sizeof(room));
+	room.zoom = engine->work.zoom_eff;
 	error = css_shape_mix(&engine->home->calc_holder, a, b, share, add, &shape, &room);
 	if (error != 0) {
 		css_shape_room_free(&room);
@@ -33885,7 +33886,7 @@ cascade_animation_shape(
 	if (room.points != NULL)
 		shape.points = cascade_keep(engine, room.points, a->point_count * sizeof(*room.points));
 	if (room.commands != NULL)
-		shape.commands = cascade_keep(engine, room.commands, a->command_count * sizeof(*room.commands));
+		shape.commands = cascade_keep(engine, room.commands, shape.command_count * sizeof(*room.commands));
 	kept = NULL;
 	if ((room.path_data == NULL || shape.path_data != NULL) && (room.points == NULL || shape.points != NULL) &&
 	    (room.commands == NULL || shape.commands != NULL))
