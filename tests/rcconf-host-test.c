@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* The most a file of this test holds. */
 #define TEXT_CAPACITY 8192
@@ -337,6 +338,7 @@ other_cases(
 	static const char broken[] = "version: 1\nhostname: h\nservices:\n  a:\n   enabled: true\n";
 	static const char bare[] = "version: 1\nhostname: h\nservices:\n";
 	static char expected[TEXT_CAPACITY];
+	struct stat information;
 	char setting[32];
 	unsigned count;
 
@@ -363,6 +365,13 @@ other_cases(
 	check(rcconf_set_setting("/nonexistent", path, "a", "s", "off") == 0, "replace a CR LF line");
 	replaced(crlf, "s: on", "s: off", expected);
 	expect_text(expected, "only the value differs");
+
+	/* The new file has the mode of the old one. */
+	write_text(split);
+	check(chmod(path, 0600) == 0, "chmod");
+	check(rcconf_set_enabled(path, "a", 0) == 0, "disable");
+	check(stat(path, &information) == 0 && (information.st_mode & 0777) == 0600, "the mode stays");
+	check(chmod(path, 0644) == 0, "chmod back");
 
 	/* A file without its last newline gets one before the line that is added. */
 	write_text(unended);

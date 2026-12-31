@@ -101,7 +101,7 @@ static const struct rcconf_setting *find_setting_const(const struct rcconf_servi
 static int lock_configuration(const char *path);
 static int open_temporary(const char *path, char *temporary, size_t capacity);
 static int update_file(const char *path, const struct rcconf_edit *edit);
-static int read_text(const char *path, char **text, size_t *length);
+static int read_text(const char *path, char **text, size_t *length, struct stat *information);
 static void find_lines(const char *text, size_t length, const struct rcconf_edit *edit, struct rcconf_lines *lines);
 static int line_key_is(const char *content, size_t length, const char *key);
 static int enabled_by_defaults(const struct rcconf_edit *edit, const char *path, struct rcconf_model *model, int *enabled);
@@ -109,7 +109,7 @@ static int edit_text(const struct rcconf_edit *edit, const struct rcconf_lines *
 static void format_value(const char *value, char *output, size_t capacity);
 static const char *line_terminator(const char *text, size_t start, size_t end);
 static void splice_text(const char *text, size_t length, size_t start, size_t end, const char *insert, char *output, size_t *output_length);
-static int write_file(int descriptor, const char *data, size_t length);
+static int write_file(int descriptor, const char *data, size_t length, const struct stat *information);
 static int verify_edit(const char *path, const struct rcconf_edit *edit, struct rcconf_model *model);
 
 /*
@@ -1470,9 +1470,9 @@ open_temporary(
 /*
  * Makes one change to the file and leaves every other byte as it is.
  *
- * The lines are edited in memory under the lock, and the new file takes the
- * old one's place only once it has been read back as intended, so a failure
- * leaves the old file whole.
+ * The lines are edited in memory under the lock, and the new file, with the
+ * old one's mode and owner, takes its place only once it has been read back
+ * as intended, so a failure leaves the old file whole.
  */
 static int
 update_file(
@@ -1481,6 +1481,7 @@ update_file(
 {
 	struct rcconf_model *model;
 	struct rcconf_lines lines;
+	struct stat information;
 	char temporary[RCCONF_PATH_CAPACITY];
 	char *text;
 	char *edited;
@@ -1518,7 +1519,7 @@ update_file(
 		goto done;
 
 	/* Reads the text the edit works on and finds its lines. */
-	error = read_text(path, &text, &length);
+	error = read_text(path, &text, &length, &information);
 	if (error != 0)
 		goto done;
 	find_lines(text, length, edit, &lines);
@@ -1548,7 +1549,7 @@ update_file(
 	if (output_descriptor < 0)
 		goto done;
 	temporary_exists = 1;
-	error = write_file(output_descriptor, edited, edited_length);
+	error = write_file(output_descriptor, edited, edited_length, &information);
 	if (error != 0)
 		goto done;
 
@@ -1587,14 +1588,14 @@ done:
 	return 0;
 }
 
-/* Reads the whole file, which is small, into memory the caller frees. */
+/* Reads the whole file, which is small, into memory the caller frees, and its mode and owner. */
 static int
 read_text(
 	const char *path,
 	char **text,
-	size_t *length)
+	size_t *length,
+	struct stat *information)
 {
-	struct stat information;
 	char *buffer;
 	size_t size;
 	size_t offset;
@@ -1609,16 +1610,16 @@ read_text(
 	descriptor = open(path, O_RDONLY);
 	if (descriptor < 0)
 		return -1;
-	error = fstat(descriptor, &information);
+	error = fstat(descriptor, information);
 	if (error != 0)
 		goto failed;
-	if (information.st_size < 0 || information.st_size > RCCONF_FILE_CAPACITY) {
+	if (information->st_size < 0 || information->st_size > RCCONF_FILE_CAPACITY) {
 		errno = EFBIG;
 		goto failed;
 	}
 
 	/* Reads it all. */
-	size = (size_t)information.st_size;
+	size = (size_t)information->st_size;
 	buffer = malloc(size + 1U);
 	if (buffer == NULL)
 		goto failed;
@@ -1961,12 +1962,13 @@ splice_text(
 	*output_length = written;
 }
 
-/* Writes the new file's contents to the disk and closes it. */
+/* Writes the new file's contents to the disk, with the old file's mode and owner, and closes it. */
 static int
 write_file(
 	int descriptor,
 	const char *data,
-	size_t length)
+	size_t length,
+	const struct stat *information)
 {
 	ssize_t written;
 	size_t offset;
@@ -1974,13 +1976,13 @@ write_file(
 	int error;
 	int saved_errno;
 
-	/* The file is readable by all and, when root writes it, root's. */
-	error = fchmod(descriptor, 0644);
+	/* The mode stays, and so does the owner when root, who can give a file away, writes it. */
+	error = fchmod(descriptor, information->st_mode & 0777);
 	if (error != 0)
 		goto failed;
 	user = geteuid();
 	if (user == 0) {
-		error = fchown(descriptor, 0, 0);
+		error = fchown(descriptor, information->st_uid, information->st_gid);
 		if (error != 0)
 			goto failed;
 	}

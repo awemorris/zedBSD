@@ -108,8 +108,8 @@ policy in memory and leaves running services alone.
 line of the key they set, or add the lines that key needs (a `settings:` block,
 or the service itself); comments, blank lines and every other byte stay. The
 result is written to a temporary file in `/etc`, `fsync()`ed, read back to check
-that it says what was meant, and renamed over `/etc/rc.conf` (root-owned, mode
-`0644`) while the lock is held. A service that `service option` adds takes the
+that it says what was meant, and renamed over `/etc/rc.conf`, keeping its mode
+and owner, while the lock is held. A service that `service option` adds takes the
 `enabled` state the defaults give it, or `false`. The writer reads and writes
 `/etc/rc.conf` alone, so the keys of the defaults file are never copied into
 it: enabling a service that only the defaults name adds just `enabled: true` for
