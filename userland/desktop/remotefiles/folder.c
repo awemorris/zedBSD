@@ -117,7 +117,7 @@ struct rf_facts {
 	struct rf_node *node;		/* the node, while held or pinned */
 	struct rf_facts *held_next;	/* the facts that are held */
 	unsigned pinned;		/* the changes not sent that hold it */
-	struct rf_info kept;		/* what a pinned node is shown as while the server cannot be asked */
+	struct rf_info kept;		/* what a pinned node is shown as while the server cannot be asked or does not have it */
 	struct rf_facts *pinned_next;	/* the facts that are pinned */
 	int wrote;			/* what follows is filled */
 	struct rf_version wrote_version;	/* the version our own writing made */
@@ -237,6 +237,7 @@ static void folders_unpin_facts(struct rf_folders *folders, struct rf_facts *fac
 static void folders_info_of(struct rf_node *node, struct rf_info *info);
 static int folders_pinned_below(const struct rf_folders *folders, const struct rf_node *node);
 static int folders_request_kept(struct rf_folders *folders, struct rf_waiter *waiter);
+static void folders_drop_gone(struct rf_folders *folders, struct rf_node *node);
 static void folders_renew(struct rf_folders *folders, struct rf_node *node, const struct rf_info *info, int64_t began_ms);
 static void folders_renew_listed(struct rf_folders *folders, const struct rf_node *folder, const struct rf_names *names);
 static enum folders_known folders_cache(struct rf_folders *folders, struct rf_node *folder, const char *name, int64_t now_ms, int any, int64_t since_ms, struct rf_entry *found);
@@ -1033,8 +1034,8 @@ folders_pinned_below(
 
 /*
  * Answers a look or an attribute question from memory for a node that changes
- * not sent keep, when the server cannot be asked.  Returns 1 when the waiter
- * has its answer.  The lock is held.
+ * not sent keep, when the server cannot be asked or says that it is not there.
+ * Returns 1 when the waiter has its answer.  The lock is held.
  */
 static int
 folders_request_kept(
@@ -1076,6 +1077,32 @@ folders_request_kept(
 
 	/* Succeeded: answered from memory. */
 	return 1;
+}
+
+/*
+ * Takes out of the tree a node the server no longer has, with all below it.
+ * One that changes not sent keep stays, for its name must not get another node
+ * that does not know them; it is only asked again.  The lock is held.
+ */
+static void
+folders_drop_gone(
+	struct rf_folders *folders,
+	struct rf_node *node)
+{
+	struct rf_facts *facts;
+	int kept;
+
+	/* Nothing unsent is lost with it. */
+	kept = folders_pinned_below(folders, node);
+	if (kept == 0) {
+		rf_tree_drop(folders->tree, node);
+		return;
+	}
+
+	/* What was told of it before is old now. */
+	facts = node->data;
+	if (facts != NULL)
+		facts->until_ms = 0;
 }
 
 /* Takes out of the tree a node with open files whose name tells another version now; the lock is held. */
@@ -1551,8 +1578,12 @@ folders_request(
 	if (known == FOLDERS_HIT && found.known == 0)
 		known = FOLDERS_MISS;
 
-	/* A fresh list without the name answers that it is not there. */
+	/* A fresh list without the name answers that it is not there, but for what a change keeps. */
 	if (known == FOLDERS_ABSENT) {
+		settled = folders_request_kept(folders, waiter);
+		if (settled != 0)
+			return 1;
+
 		waiter->error = ENOENT;
 		if (waiter->kind == FOLDERS_WAITER_ATTR)
 			waiter->error = ESTALE;
@@ -1735,6 +1766,7 @@ folders_again(
 	enum folders_known known;
 	int64_t now_ms;
 	int gone;
+	int kept;
 	int error;
 
 	/* What is not there is not there, for a name ENOENT and for a node ESTALE. */
@@ -1773,7 +1805,11 @@ folders_again(
 	now_ms = folders_now_ms();
 	known = folders_cache(folders, folder, waiter->name, now_ms, 1, 0, &found);
 	if (known != FOLDERS_HIT) {
-		waiter->error = gone;
+		kept = folders_request_kept(folders, waiter);
+		if (kept == 0)
+			waiter->error = gone;
+
+		/* Told that it is not there, or what a change keeps of it. */
 		return 1;
 	}
 
@@ -2014,10 +2050,10 @@ folders_ask_run(
 		next = waiter->next;
 		settled = 1;
 		kept = 0;
-		if (result.error == ENETUNREACH || result.error == ETIMEDOUT)
+		if (result.error == ENETUNREACH || result.error == ETIMEDOUT || result.error == ENOENT || result.error == ENOTDIR)
 			kept = folders_request_kept(folders, waiter);
 
-		/* A server that could not be reached leaves what a change keeps answered from memory. */
+		/* What a change keeps is answered from memory when the server could not be reached or has lost it. */
 		if (kept != 0) {
 			waiter->next = answers;
 			answers = waiter;
@@ -3136,7 +3172,7 @@ folders_store_error(
 	if (asking->kind == FOLDERS_ASK_LOOK && error == ENOENT) {
 		node = rf_tree_child(folders->tree, folder, asking->name);
 		if (node != NULL)
-			rf_tree_drop(folders->tree, node);
+			folders_drop_gone(folders, node);
 
 		/* The folder's list still had it. */
 		folders_expire_folder(folder);
@@ -3147,7 +3183,7 @@ folders_store_error(
 	if (asking->kind == FOLDERS_ASK_LIST && (error == ENOENT || error == ENOTDIR)) {
 		if (folder->parent != NULL) {
 			folders_expire_folder(folder->parent);
-			rf_tree_drop(folders->tree, folder);
+			folders_drop_gone(folders, folder);
 		}
 	}
 }

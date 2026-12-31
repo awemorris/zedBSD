@@ -614,7 +614,10 @@ A change keeps the whole file on the disk until the server has it:
    touch the server; if its answer is not taken (`UNUSED`), the change goes.
 2. **While a change is there**, the file is served from it: an open asks the
    server nothing, so it works while the connection is lost, and the name shows
-   the change's size and times.
+   the change's size and times.  The name and the folders above it stay also
+   when the server says that they are not there, though the folder's list no
+   longer has the name; so a file that is opened again goes on in the same
+   change.
 3. **Release**: the bytes are flushed, the record says `CLOSED`, and one of two
    sender threads sends the file.  It writes into the server's file only while
    that file is the version the change began from, and only the units whose

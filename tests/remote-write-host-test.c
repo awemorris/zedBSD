@@ -46,6 +46,9 @@
 #define OLD_TIME	1700000000
 #define BOOT		"0123456789abcdef0123456789abcdef"
 
+/* Longer than what the server told of a name is believed, which RF_TIME_DIV does not divide. */
+#define LIFE_MS		3300
+
 /* The most bytes a file of the cases has, and the files and steps of a random run. */
 #define MOST_BYTES	(400U * 1024U)
 #define RUN_FILES	3U
@@ -135,6 +138,12 @@ static void test_again_and_again(void);
 static void test_sync(void);
 static void test_refused(void);
 static void test_other_writer(void);
+static void test_removed_unsent(void);
+static void test_told_gone(void);
+static void test_folder_removed(void);
+static void test_removed_folding(void);
+static void test_removed_sent(void);
+static void refuse_change(struct rig *rig, const char *path, struct bytes *want);
 static void test_growing(void);
 static void test_growing_other(void);
 static void test_left(void);
@@ -188,6 +197,11 @@ main(
 	run_case("sync", test_sync);
 	run_case("refused", test_refused);
 	run_case("other writer", test_other_writer);
+	run_case("removed, not sent", test_removed_unsent);
+	run_case("told gone for a while", test_told_gone);
+	run_case("folder removed, not sent", test_folder_removed);
+	run_case("removed, names that fold", test_removed_folding);
+	run_case("removed, nothing unsent", test_removed_sent);
 	run_case("growing", test_growing);
 	run_case("growing, another writer", test_growing_other);
 	run_case("left", test_left);
@@ -1366,6 +1380,315 @@ test_other_writer(void)
 		free_bytes(&read);
 	}
 	rig_close(&rig);
+}
+
+/* Changes a file while the server refuses to write it, so that the change stays here; want becomes what it holds. */
+static void
+refuse_change(
+	struct rig *rig,
+	const char *path,
+	struct bytes *want)
+{
+	struct fake_file *file;
+
+	file = open_file(rig, path, 0U);
+	expect_number("unsent: read", read_all(file, want), 0);
+	plan_error(rig, "write", EACCES);
+	memcpy(want->data, "mine", 4);
+	expect_number("unsent: write", write_range(file, 0, (const uint8_t *)"mine", 4), 0);
+	fake_close(file);
+	expect("unsent: blocked", wait_unsent(rig, 0U, 1U));
+}
+
+/*
+ * The server loses a file whose change it does not have, and later another
+ * client makes one of that name: programs go on with the file as it is here,
+ * in one change, and the other's file is left alone.
+ */
+static void
+test_removed_unsent(void)
+{
+	struct rig rig;
+	struct fake_file *file;
+	struct userfs_attr attr;
+	struct bytes want;
+	struct bytes theirs;
+	struct bytes read;
+	int error;
+
+	rf_fake_reset("away");
+	fill_bytes(&want, 20U * KIB, 30U);
+	fill_bytes(&theirs, 21U * KIB, 31U);
+	put("away", "f", &want);
+	rig_start(&rig, "away", "away", 1);
+	refuse_change(&rig, "f", &want);
+
+	/* What was told of the name before is too old to be used. */
+	expect_number("removed: remove", rf_fake_take("away", "f"), 0);
+	sleep_ms(LIFE_MS);
+	error = fake_stat(rig.session, "f", &attr);
+	expect_number("removed: stat", error, 0);
+	if (error == 0)
+		expect_number("removed: the size here", attr.size, 20U * KIB);
+
+	/* It is opened and saved again as if the server had it. */
+	memset(&read, 0, sizeof(read));
+	file = open_file(&rig, "f", 0U);
+	expect_number("removed: read", read_all(file, &read), 0);
+	expect("removed: the bytes here", same_bytes(&read, &want));
+	memcpy(want.data + 100, "again", 5);
+	expect_number("removed: write", write_range(file, 100, (const uint8_t *)"again", 5), 0);
+	fake_close(file);
+	expect("removed: blocked", wait_unsent(&rig, 0U, 1U));
+	expect("removed: one record", wait_records(&rig, 1U));
+	expect("removed: kept", edit_has(&rig, "f", &want));
+
+	/* Another client's new file of the name. */
+	put("away", "f", &theirs);
+	sleep_ms(LIFE_MS);
+	file = open_file(&rig, "f", 0U);
+	expect_number("made again: read", read_all(file, &read), 0);
+	expect("made again: the bytes here", same_bytes(&read, &want));
+	memcpy(want.data + 200, "more", 4);
+	expect_number("made again: write", write_range(file, 200, (const uint8_t *)"more", 4), 0);
+	fake_close(file);
+	expect("made again: blocked", wait_unsent(&rig, 0U, 1U));
+	expect("made again: one record", wait_records(&rig, 1U));
+	expect("made again: kept", edit_has(&rig, "f", &want));
+	expect("made again: theirs stays", server_has("away", "f", &theirs));
+
+	/* Saved from empty, the new bytes take the place of the older ones. */
+	free_bytes(&want);
+	fill_bytes(&want, 3U * KIB, 32U);
+	file = open_file(&rig, "f", USERFS_OPEN_TRUNCATE);
+	expect_number("from empty: write", write_range(file, 0, want.data, want.size), 0);
+	fake_close(file);
+	expect("from empty: one record", wait_records(&rig, 1U));
+	expect("from empty: blocked", wait_unsent(&rig, 0U, 1U));
+	expect("from empty: kept", edit_has(&rig, "f", &want));
+	expect("from empty: theirs stays", server_has("away", "f", &theirs));
+	rig_close(&rig);
+	free_bytes(&want);
+	free_bytes(&theirs);
+	free_bytes(&read);
+}
+
+/*
+ * A server that has a part of a change tells for a while that the name is not
+ * there: the file is still read from here, not half old and half new, and all
+ * of it is sent in the end.
+ */
+static void
+test_told_gone(void)
+{
+	struct rf_fake_plan plan;
+	struct rig rig;
+	struct fake_file *file;
+	struct userfs_attr attr;
+	struct bytes old;
+	struct bytes want;
+	struct bytes read;
+
+	rf_fake_reset("half");
+	fill_bytes(&old, 40U * UNIT, 33U);
+	fill_bytes(&want, 40U * UNIT, 34U);
+	put("half", "f", &old);
+	rig_start(&rig, "half", "half", 1);
+
+	/* The first write of the change goes through and the second is refused. */
+	file = open_file(&rig, "f", 0U);
+	rf_fake_plain(&plan);
+	plan.operation = "write";
+	plan.after = 1U;
+	plan.error = EACCES;
+	rf_fake_set(rig.host, &plan);
+	expect_number("told gone: write", write_range(file, 0, want.data, want.size), 0);
+	fake_close(file);
+	expect("told gone: blocked", wait_unsent(&rig, 0U, 1U));
+	expect("told gone: a part was sent", server_has("half", "f", &old) == 0 && server_has("half", "f", &want) == 0);
+
+	plan_error(&rig, "look", ENOENT);
+	sleep_ms(LIFE_MS);
+	expect_number("told gone: stat", fake_stat(rig.session, "f", &attr), 0);
+
+	/* The server has the name again. */
+	plan_plain(&rig);
+	sleep_ms(LIFE_MS);
+	memset(&read, 0, sizeof(read));
+	file = open_file(&rig, "f", 0U);
+	expect_number("told gone: read", read_all(file, &read), 0);
+	expect("told gone: the bytes here", same_bytes(&read, &want));
+	memcpy(want.data + 100, "again", 5);
+	expect_number("told gone: write again", write_range(file, 100, (const uint8_t *)"again", 5), 0);
+	fake_close(file);
+	expect("told gone: all of it is sent", wait_server("half", "f", &want));
+	expect("told gone: nothing left", wait_records(&rig, 0U));
+	expect("told gone: nothing waits", wait_unsent(&rig, 0U, 0U));
+	rig_close(&rig);
+	free_bytes(&old);
+	free_bytes(&want);
+	free_bytes(&read);
+}
+
+/* The folder above a change not sent goes: its list says so, and the way to the file stays. */
+static void
+test_folder_removed(void)
+{
+	struct rig rig;
+	struct fake_file *file;
+	struct fake_entry *entries;
+	struct userfs_attr attr;
+	struct bytes want;
+	struct bytes theirs;
+	struct bytes read;
+	size_t count;
+	int error;
+
+	rf_fake_reset("above");
+	fill_bytes(&want, 20U * KIB, 35U);
+	fill_bytes(&theirs, 30U * KIB, 36U);
+	put("above", "d/f", &want);
+	rig_start(&rig, "above", "above", 1);
+	refuse_change(&rig, "d/f", &want);
+
+	/* The list is asked while the folder's attributes are still believed. */
+	expect_number("folder: remove", rf_fake_take("above", "d"), 0);
+	entries = NULL;
+	error = fake_list(rig.session, "d", &entries, &count);
+	expect_number("folder: list", error, ESTALE);
+	if (error == 0)
+		free(entries);
+	expect_number("folder: stat of the file", fake_stat(rig.session, "d/f", &attr), 0);
+
+	/* The folder is looked at by its name too. */
+	sleep_ms(LIFE_MS);
+	expect_number("folder: stat of the folder", fake_stat(rig.session, "d", &attr), 0);
+	expect("folder: still a folder", S_ISDIR(attr.mode));
+	expect_number("folder: stat of the file later", fake_stat(rig.session, "d/f", &attr), 0);
+
+	put("above", "d/f", &theirs);
+	sleep_ms(LIFE_MS);
+	memset(&read, 0, sizeof(read));
+	file = open_file(&rig, "d/f", 0U);
+	expect_number("folder: read", read_all(file, &read), 0);
+	expect("folder: the bytes here", same_bytes(&read, &want));
+	memcpy(want.data + 100, "again", 5);
+	expect_number("folder: write", write_range(file, 100, (const uint8_t *)"again", 5), 0);
+	fake_close(file);
+	expect("folder: blocked", wait_unsent(&rig, 0U, 1U));
+	expect("folder: one record", wait_records(&rig, 1U));
+	expect("folder: kept", edit_has(&rig, "d/f", &want));
+	expect("folder: theirs stays", server_has("above", "d/f", &theirs));
+	rig_close(&rig);
+	free_bytes(&want);
+	free_bytes(&theirs);
+	free_bytes(&read);
+}
+
+/* A server whose names fold tells of a name by the folder's list, which no longer has it. */
+static void
+test_removed_folding(void)
+{
+	struct rf_fake_plan plan;
+	struct rig rig;
+	struct fake_file *file;
+	struct userfs_attr attr;
+	struct bytes want;
+	struct bytes read;
+	int index;
+
+	rf_fake_reset("folds");
+	fill_bytes(&want, 20U * KIB, 37U);
+	put("folds", "f", &want);
+	rf_fake_plain(&plan);
+	plan.can |= RF_CAN_FOLD;
+	rf_fake_set("folds", &plan);
+	rig_start(&rig, "folds", "folds", 1);
+	refuse_change(&rig, "f", &want);
+
+	/* Asked for the list first, then answered from the list just told. */
+	expect_number("folding: remove", rf_fake_take("folds", "f"), 0);
+	sleep_ms(LIFE_MS);
+	for (index = 0; index < 2; index++)
+		expect_number("folding: stat", fake_stat(rig.session, "f", &attr), 0);
+	expect_number("folding: another name", fake_stat(rig.session, "g", &attr), ENOENT);
+	memset(&read, 0, sizeof(read));
+	file = open_file(&rig, "f", 0U);
+	expect_number("folding: read", read_all(file, &read), 0);
+	expect("folding: the bytes here", same_bytes(&read, &want));
+	fake_close(file);
+	expect("folding: one record", wait_records(&rig, 1U));
+	rig_close(&rig);
+	free_bytes(&want);
+	free_bytes(&read);
+}
+
+/*
+ * A file with nothing unsent goes when the server loses it, and the next one
+ * of its name is another file: on a mount that only reads and on one that
+ * writes, there after a change that was sent.
+ */
+static void
+test_removed_sent(void)
+{
+	struct rig rig;
+	struct fake_file *file;
+	struct fake_entry *entries;
+	struct userfs_attr attr;
+	struct bytes want;
+	struct bytes theirs;
+	struct bytes read;
+	uint64_t node;
+	size_t count;
+	int writing;
+
+	memset(&read, 0, sizeof(read));
+	for (writing = 0; writing < 2; writing++) {
+		rf_fake_reset("plain");
+		fill_bytes(&want, 20U * KIB, 38U);
+		fill_bytes(&theirs, 21U * KIB, 39U);
+		put("plain", "d/f", &want);
+		rig_start(&rig, "plain", writing == 0 ? "plain-read" : "plain-write", writing);
+
+		file = open_file(&rig, "d/f", 0U);
+		expect_number("nothing unsent: read", read_all(file, &read), 0);
+		node = fake_node(file);
+		if (writing != 0) {
+			memcpy(want.data, "mine", 4);
+			expect_number("nothing unsent: write", write_range(file, 0, (const uint8_t *)"mine", 4), 0);
+		}
+		fake_close(file);
+		expect("nothing unsent: sent", wait_server("plain", "d/f", &want));
+		expect("nothing unsent: no record", wait_records(&rig, 0U));
+
+		/* The name goes, and so does it from the list. */
+		expect_number("nothing unsent: remove", rf_fake_take("plain", "d/f"), 0);
+		sleep_ms(LIFE_MS);
+		expect_number("nothing unsent: stat", fake_stat(rig.session, "d/f", &attr), ENOENT);
+		entries = NULL;
+		count = 1;
+		expect_number("nothing unsent: list", fake_list(rig.session, "d", &entries, &count), 0);
+		expect_number("nothing unsent: names", (long long)count, 0);
+		free(entries);
+
+		/* Another file of the name has its own number and bytes. */
+		put("plain", "d/f", &theirs);
+		sleep_ms(LIFE_MS);
+		file = open_file(&rig, "d/f", 0U);
+		expect_number("nothing unsent: read theirs", read_all(file, &read), 0);
+		expect("nothing unsent: their bytes", same_bytes(&read, &theirs));
+		expect("nothing unsent: another node", fake_node(file) != node);
+		fake_close(file);
+
+		/* The folder goes too. */
+		expect_number("nothing unsent: remove the folder", rf_fake_take("plain", "d"), 0);
+		sleep_ms(LIFE_MS);
+		expect_number("nothing unsent: stat of the folder", fake_stat(rig.session, "d", &attr), ENOENT);
+		rig_close(&rig);
+		free_bytes(&want);
+		free_bytes(&theirs);
+	}
+	free_bytes(&read);
 }
 
 /* A file kept open and growing reaches the server a whole unit at a time. */
