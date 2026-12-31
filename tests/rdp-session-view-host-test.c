@@ -542,6 +542,17 @@ kl_window_present(struct kl_window *window, const uint32_t *pixels_in, size_t st
 	return 0;
 }
 
+int
+kl_window_present_parts(struct kl_window *window, const uint32_t *pixels_in, size_t stride, const struct kl_rect *parts, unsigned count)
+{
+	(void)window;
+	(void)pixels_in;
+	(void)stride;
+	(void)parts;
+	(void)count;
+	return 0;
+}
+
 void
 kl_window_text_input(struct kl_window *window, int enabled)
 {
@@ -701,13 +712,15 @@ rdp_app_session_request_resize(struct rdp_app_session *session, uint32_t width, 
 }
 
 int
-rdp_app_session_copy_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height)
+rdp_app_session_take_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height, int whole, struct kl_rect *part)
 {
 	(void)session;
 	(void)dst;
 	(void)width;
 	(void)height;
-	return 0;
+	(void)whole;
+	(void)part;
+	return RDP_APP_FRAME_NONE;
 }
 
 int

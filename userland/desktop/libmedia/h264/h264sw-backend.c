@@ -936,6 +936,8 @@ h264sw_backend_describe(
 			picture->colour = MEDIA_COLOUR_709;
 		else if (frame->matrix_coefficients == 9U || frame->matrix_coefficients == 10U)
 			picture->colour = MEDIA_COLOUR_2020;
+		else if (frame->matrix_coefficients == 5U || frame->matrix_coefficients == 6U)
+			picture->colour = MEDIA_COLOUR_601;
 	}
 }
 

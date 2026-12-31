@@ -2238,6 +2238,7 @@ extdisp_gpu_create_frame_resources(
 	uint32_t req_count = 8U;
 	uint32_t i;
 	StdVideoH264SequenceParameterSet sps;
+	StdVideoH264SequenceParameterSetVui vui;
 	StdVideoH264PictureParameterSet pps;
 	VkVideoEncodeH264SessionParametersAddInfoKHR add_info;
 	VkVideoEncodeH264SessionParametersCreateInfoKHR h264_params;
@@ -2473,6 +2474,21 @@ extdisp_gpu_create_frame_resources(
 		sps.frame_crop_right_offset = (gpu->coded_w - gpu->width) / 2U;
 		sps.frame_crop_bottom_offset = (gpu->coded_h - gpu->height) / 2U;
 	}
+
+	/*
+	 * The VUI says only the colour of the conversion shader's output:
+	 * video_format unspecified, limited range, BT.709 primaries, the sRGB
+	 * transfer and the BT.709 matrix.
+	 */
+	memset(&vui, 0, sizeof(vui));
+	vui.flags.video_signal_type_present_flag = 1U;
+	vui.flags.color_description_present_flag = 1U;
+	vui.video_format = 5U;
+	vui.colour_primaries = 1U;
+	vui.transfer_characteristics = 13U;
+	vui.matrix_coefficients = 1U;
+	sps.flags.vui_parameters_present_flag = 1U;
+	sps.pSequenceParameterSetVui = &vui;
 
 	memset(&pps, 0, sizeof(pps));
 	pps.flags.deblocking_filter_control_present_flag = 1U;
