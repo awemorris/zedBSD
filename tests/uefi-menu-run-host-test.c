@@ -2141,6 +2141,15 @@ test_failure_reasons(void)
 	run(2000);
 	check_failed(NO_CONFIGURATION_TEXT, 0);
 
+	/* A one-time configuration counts only beside zedbsd.cfg: nothing is read or deleted. */
+	case_name = "no zedbsd.cfg, a one-time configuration";
+	world_reset();
+	remove_entry("zedbsd.cfg");
+	set_text("zedonce.cfg", "kernel=vmunix\n" TAIL_A);
+	run(2000);
+	check_failed(NO_CONFIGURATION_TEXT, 0);
+	check(find_entry("zedonce.cfg") != 0, "the one-time configuration is kept");
+
 	failed_case("two kernel lines", twice, "zedbsd.cfg cannot be used: duplicate-kernel, line 2.", 0);
 	failed_case("no kernel line", TAIL_A, "zedbsd.cfg cannot be used: missing-kernel.", 0);
 

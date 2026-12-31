@@ -207,6 +207,9 @@ struct discovered_volume {
 	size_t order;
 	size_t match_count;
 
+	/* The loader's own volume, taken because no volume holds a configuration. */
+	int unmarked;
+
 	/* Which files the booted configuration puts on the root partition (kernel=rootpart:...). */
 	struct zbl_uefi_root_config root_files;
 };
@@ -531,7 +534,6 @@ efi_main(
 	const struct zbl6_framebuffer *marks;
 	int usable;
 	int framebuffer_present;
-	int unmarked;
 	unsigned attempt;
 	enum start_failure kind;
 	struct loader_failure failure;
@@ -631,14 +633,11 @@ efi_main(
 	 * disk with none leaves the loader's own volume, for the failure screen
 	 * to start from.
 	 */
-	unmarked = 0;
 	status = discover_config_volume(&context, loaded, &discovered);
 	if (status == EFI_NOT_FOUND) {
 		reported = discover_own_volume(&context, loaded, &discovered);
-		if (!EFI_ERROR(reported)) {
+		if (!EFI_ERROR(reported))
 			status = EFI_SUCCESS;
-			unmarked = 1;
-		}
 	}
 
 	/* A disk with no volume to take stops the boot. */
@@ -657,7 +656,7 @@ efi_main(
 		kind = configuration_failure();
 
 		/* A machine that cannot show the failure screen stops with these words. */
-		if (unmarked)
+		if (discovered.unmarked)
 			failure_set(&failure, "Discover zedbsd.cfg", EFI_NOT_FOUND);
 		else
 			failure_set(&failure, "Load zedbsd.cfg", status);
@@ -3451,6 +3450,7 @@ discover_own_volume(
 	status = publish_volume(context, &loaded_path, &selected_path, &selection, discovered);
 	if (EFI_ERROR(status))
 		return status;
+	discovered->unmarked = 1;
 
 	/* Succeeded: the volume is the caller's. */
 	return EFI_SUCCESS;
@@ -3865,9 +3865,16 @@ load_selected_configuration(
 	/* Reads the volume's configurations and chooses one; this writes nothing. */
 	zbl_uefi_settings_read(discovered->root, discovered->uuid, &config_workspace, &boot_settings);
 
-	/* The one-time configuration, read and deleted, comes first. */
+	/*
+	 * The one-time configuration, read and deleted, comes first.  It counts
+	 * only on a volume that holds a configuration: nothing is written to the
+	 * loader's own volume when there is none.
+	 */
 	status = EFI_LOAD_ERROR;
-	once = take_once_configuration(context, discovered, &once_size);
+	once = 0;
+	once_size = 0U;
+	if (!discovered->unmarked)
+		once = take_once_configuration(context, discovered, &once_size);
 	if (once) {
 		status = parse_configuration(context,
 					     discovered,
