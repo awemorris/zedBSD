@@ -16,9 +16,10 @@ below is complete, the script bindings are not.
   all, and only on the version it was made on.
 - A database never holds a mix of states that was never true: no half of a
   commit, no value record missing, no log of one version applied to another.
-- A record that cannot be read never makes the engine remove another.
-  Trouble in one storage key stays within its hash: the other storage keys go
-  on.
+- A database whose deletion was told complete never comes back. One whose
+  deletion was not told may be whole, or damaged and set aside.
+- A record that cannot be read never makes the engine remove another, and the
+  trouble stays within its hash: the storage keys of other hashes go on.
 
 ## Records
 
