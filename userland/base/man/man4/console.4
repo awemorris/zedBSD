@@ -63,6 +63,10 @@ sent to it.
 A printable character is written at the cursor.
 At the end of a row the cursor moves to the next row, and at the last row the
 screen scrolls.
+Backspace, tab, line feed and carriage return move the cursor, and a vertical
+tab or a form feed does the same as a line feed.
+Any other control character, the bell included, shows nothing and leaves the
+cursor where it is.
 .PP
 The console understands the following control sequences.
 Parameters are decimal numbers separated by semicolons;

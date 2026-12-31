@@ -529,6 +529,7 @@ static void tty_console_csi(unsigned vt);
 static void tty_console_text(unsigned vt, const char *bytes, unsigned length);
 static void tty_console_attributed_byte(char byte, uint8_t attribute);
 static int tty_render_is_text(unsigned char byte);
+static void tty_render_control(unsigned vt, unsigned char byte);
 static void tty_render(unsigned vt, const char *bytes, size_t length);
 static void tty_echo(struct tty *tty, const char *bytes, size_t length, int echo);
 static void tty_show_pending(void);
@@ -4458,25 +4459,43 @@ tty_console_attributed_byte(
 	kern_text_write(before_row, before_column, attribute, cell);
 }
 
-/* Tells whether a byte is shown as it is when no escape sequence is open. */
+/*
+ * Tells whether a byte goes to the display as it is when no escape sequence
+ * is open: a printable byte, and the four controls every display carries out.
+ */
 static int
 tty_render_is_text(
 	unsigned char byte)
 {
-	/* An escape starts a sequence. */
-	if (byte == 0x1bU)
-		return 0;
+	/* The display moves the cursor for these. */
+	if (byte == '\n' || byte == '\r' || byte == '\b' || byte == '\t')
+		return 1;
 
-	/* NUL is a fill character and shows nothing. */
-	if (byte == 0x00U)
-		return 0;
-
-	/* So is DEL. */
-	if (byte == 0x7fU)
+	/* Any other control byte would be drawn as a character. */
+	if (byte < 0x20U || byte == 0x7fU)
 		return 0;
 
 	/* Any other byte is shown. */
 	return 1;
+}
+
+/*
+ * Carries out a control byte the display does not know.
+ *
+ * A vertical tab and a form feed move down a row, as a line feed does.  The
+ * others (the bell, the fill characters and the rest) show nothing and leave
+ * the cursor where it is.
+ */
+static void
+tty_render_control(
+	unsigned vt,
+	unsigned char byte)
+{
+	static const char line_feed = '\n';
+
+	/* Only the two line movements have a meaning here. */
+	if (byte == 0x0bU || byte == 0x0cU)
+		tty_console_text(vt, &line_feed, 1U);
 }
 
 /*
@@ -4490,7 +4509,6 @@ tty_render(
 	const char *bytes,
 	size_t length)
 {
-	static const char escape = '\033';
 	struct tty_csi_parser *parser;
 	enum tty_csi_result meaning;
 	size_t index;
@@ -4535,15 +4553,6 @@ tty_render(
 			/* Stops at the end of the write. */
 			if (index == length)
 				break;
-
-			/*
-			 * A NUL or DEL shows nothing, as on a VT100, and is what the
-			 * fill characters of the output flags are made of.
-			 */
-			if (bytes[index] == 0x00 || bytes[index] == 0x7f) {
-				index++;
-				continue;
-			}
 		}
 
 		/* Feeds one byte of an escape sequence to the console's reader. */
@@ -4554,13 +4563,12 @@ tty_render(
 		/* Carries out what the byte meant to the reader. */
 		switch (meaning) {
 		case TTY_CSI_PLAIN:
-			/* Shows a text byte. */
-			tty_console_text(vt, &byte, 1U);
-			break;
-		case TTY_CSI_LITERAL:
-			/* Shows an escape that starts no control sequence, and the byte after it. */
-			tty_console_text(vt, &escape, 1U);
-			tty_console_text(vt, &byte, 1U);
+			/* The byte is part of no sequence: text, or a control. */
+			is_text = tty_render_is_text((unsigned char)byte);
+			if (is_text)
+				tty_console_text(vt, &byte, 1U);
+			else
+				tty_render_control(vt, (unsigned char)byte);
 			break;
 		case TTY_CSI_COMMAND:
 			/* Carries out the finished sequence. */

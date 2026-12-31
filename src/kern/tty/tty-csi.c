@@ -86,10 +86,20 @@ tty_csi_feed(
 
 	/* After an escape, only an opening bracket starts a control sequence. */
 	if (parser->state == TTY_CSI_ESCAPE) {
-		/* Shows the escape and this byte as text, as the console always has. */
+		/* Another escape starts over, and an intermediate byte is followed by the one that ends it. */
+		if (byte == TTY_CSI_ESCAPE_BYTE || (byte >= 0x20U && byte <= 0x2fU))
+			return TTY_CSI_PENDING;
+
+		/* A control byte ends the escape and keeps its own meaning. */
+		if (byte < 0x20U || byte == 0x7fU) {
+			parser->state = TTY_CSI_GROUND;
+			return TTY_CSI_PLAIN;
+		}
+
+		/* Any other byte finishes an escape the console does not know. */
 		if (byte != '[') {
 			parser->state = TTY_CSI_GROUND;
-			return TTY_CSI_LITERAL;
+			return TTY_CSI_DISCARDED;
 		}
 
 		/* Starts a control sequence with no parameters yet. */
