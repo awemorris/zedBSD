@@ -405,6 +405,14 @@ enum glsl_node_kind {
 #define GLSL_NODE_SUBROUTINE_UNIFORM 0x0800U
 #define GLSL_NODE_SUBROUTINE_CALL 0x1000U
 
+/*
+ * The most rounds of all its loops one run of a web page's shader (a
+ * vertex, a fragment) makes: past them every loop is left and the code
+ * goes on.  It keeps a shader from running for ever, not from being slow:
+ * each vertex and fragment of a draw may run that long.
+ */
+#define GLSL_WEBGL_LOOP_MOST	1000000U
+
 /* A node of a long chain in a web page's shader that was checked before the node above it. */
 #define GLSL_NODE_PREPARED	0x2000U
 
@@ -633,6 +641,9 @@ struct glsl_node {
 	/* In a web page's shader, the most nodes under this one on a way down the expression. */
 	unsigned height;
 
+	/* In a web page's shader, the most rounds a loop runs each time it is reached (UINT32_MAX: not known). */
+	uint32_t rounds;
+
 	/* A selection: the member of a struct, or the components of a swizzle. */
 	unsigned field;
 	unsigned swizzle[4];
@@ -797,6 +808,14 @@ struct glsl_function {
 	 */
 	unsigned depth;
 	unsigned calls;
+
+	/*
+	 * In a web page's shader, once the emitter counted them: the rounds of
+	 * every loop one run of the function makes, stopping above
+	 * GLSL_WEBGL_LOOP_MOST.
+	 */
+	uint64_t rounds;
+	unsigned rounds_counted;
 
 	/*
 	 * A subroutine function: the subroutine types it is one of (their
@@ -1063,6 +1082,9 @@ struct glsl_shader {
 
 	/* The GLSL_WEBGL_* extensions the page enabled. */
 	unsigned webgl_extensions;
+
+	/* While a web page's shader is emitted: main's variable counting the rounds of its loops (0: none does). */
+	uint32_t loop_counter;
 
 	/* The levels of a web page's shader being read right now. */
 	unsigned nesting;

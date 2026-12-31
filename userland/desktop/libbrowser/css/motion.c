@@ -778,7 +778,6 @@ static void motion_mix_tracks(const struct motion_value *a, const struct motion_
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
-static int motion_turn_axis(const struct motion_value *value, double axis[3], double *angle);
 static void motion_mix_rotate(const struct motion_value *a, const struct motion_value *b, float t, struct motion_value *out);
 static void motion_style_color(int which, uint32_t color, int set, struct motion_value *value);
 static void motion_style_color_get(const struct css_style *style, int which, struct motion_value *value);
@@ -3049,37 +3048,8 @@ motion_scale_shape(
 }
 
 /*
- * Reads the unit axis and the angle (in degrees) of a rotate value: 0 for none, a zero angle or an axis of no length, which
- * are no turn, and leave the axis and the angle zero.
- */
-static int
-motion_turn_axis(
-	const struct motion_value *value,
-	double axis[3],
-	double *angle)
-{
-	double length;
-	int index;
-
-	axis[0] = 0.0;
-	axis[1] = 0.0;
-	axis[2] = 0.0;
-	*angle = 0.0;
-	if (value->own == 0 || value->turn[3] == 0.0f)
-		return 0;
-	length = sqrt((double)value->turn[0] * value->turn[0] + (double)value->turn[1] * value->turn[1] + (double)value->turn[2] * value->turn[2]);
-	if (!(length > 0.0))
-		return 0;
-	for (index = 0; index < 3; index++)
-		axis[index] = (double)value->turn[index] / length;
-	*angle = (double)value->turn[3];
-	return 1;
-}
-
-/*
- * Mixes two values of the rotate property at t.  none (or no turn) is no turn about the other's axis; values of one axis mix
- * their angles, so that turns are kept; others mix as quaternions along the shorter way round.  The ends are the values as they
- * are.
+ * Mixes two values of the rotate property at t.  none is no turn about the other's axis; the rotations mix as two rotate3d()
+ * do, at the ends too (the axis of the result has length one), and two nones stay none.
  */
 static void
 motion_mix_rotate(
@@ -3088,41 +3058,12 @@ motion_mix_rotate(
 	float t,
 	struct motion_value *out)
 {
-	double axis_a[3];
-	double axis_b[3];
-	double angle_a;
-	double angle_b;
-	double dot;
-	int turns_a;
-	int turns_b;
-
-	/* The ends are the values as they are. */
-	if (t == 0.0f || t == 1.0f) {
-		out->own = t == 0.0f ? a->own : b->own;
-		memcpy(out->turn, t == 0.0f ? a->turn : b->turn, sizeof(out->turn));
+	/* Neither is a rotation. */
+	if (a->own == 0 && b->own == 0)
 		return;
-	}
-	turns_a = motion_turn_axis(a, axis_a, &angle_a);
-	turns_b = motion_turn_axis(b, axis_b, &angle_b);
+
+	/* A none reads as zeros, a turn of no angle. */
 	out->own = CSS_OWN_ROTATE;
-	if (!turns_a)
-		memcpy(axis_a, axis_b, sizeof(axis_a));
-	if (!turns_b)
-		memcpy(axis_b, axis_a, sizeof(axis_b));
-	if (!turns_a && !turns_b) {
-		out->turn[2] = 1.0f;
-		return;
-	}
-
-	/* One axis: the angles mix, and the axis is kept as written. */
-	dot = axis_a[0] * axis_b[0] + axis_a[1] * axis_b[1] + axis_a[2] * axis_b[2];
-	if (dot > 1.0 - 1e-9) {
-		memcpy(out->turn, turns_b ? b->turn : a->turn, sizeof(out->turn));
-		out->turn[3] = (float)(angle_a + (angle_b - angle_a) * (double)t);
-		return;
-	}
-
-	/* Two axes: both turn (one that did not took the other's axis), and mix as two rotations do. */
 	css_rotation_mix(a->turn, b->turn, t, out->turn);
 }
 
@@ -7839,6 +7780,25 @@ css_motion_length_add(
 	return out;
 }
 
+/* Whether the values two styles have of a channel mix smoothly (they switch at the half otherwise). */
+int
+css_motion_style_mixable(
+	int channel,
+	const struct css_style *a,
+	const struct css_style *b)
+{
+	struct motion_value left;
+	struct motion_value right;
+	int smooth;
+
+	motion_get(a, channel, &left);
+	motion_get(b, channel, &right);
+	smooth = motion_interpolable(channel, &left, &right);
+
+	/* What the table says of the two. */
+	return smooth;
+}
+
 /*
  * Composites the value a keyframe gives a channel in a style onto the value under it (the style before the keyframe applied):
  * accumulate 0 adds (the functions of transform after the ones under them, translations summed, scales multiplied), 1 accumulates
@@ -7858,6 +7818,7 @@ css_motion_style_compose(
 	struct motion_value below;
 	struct motion_value above;
 	struct motion_value out;
+	int kind;
 	int index;
 
 	motion_get(under, channel, &below);
@@ -7892,7 +7853,16 @@ css_motion_style_compose(
 			out.scale[index] = accumulate ? below.scale[index] + above.scale[index] - 1.0f : below.scale[index] * above.scale[index];
 		break;
 	default:
-		return 0;
+		kind = motion_field_kind(channel);
+		if (kind != MOTION_FIELD_ROTATE)
+			return 0;
+
+		/* The rotate property adds and accumulates alike; two nones stay none (none reads as zeros, a turn of no angle). */
+		if (below.own == 0 && above.own == 0)
+			return 0;
+		out.own = CSS_OWN_ROTATE;
+		css_rotation_add(below.turn, above.turn, out.turn);
+		break;
 	}
 	return motion_put(intern, value, channel, &out);
 }

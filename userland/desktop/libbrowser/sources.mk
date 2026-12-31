@@ -267,10 +267,22 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
+	$(LIBBROWSER_DIR)/webgpu/buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/client.c \
+	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/device.c \
+	$(LIBBROWSER_DIR)/webgpu/dispatch.c \
+	$(LIBBROWSER_DIR)/webgpu/error.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
+	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
+	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
+	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
+	$(LIBBROWSER_DIR)/webgpu/wait.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \
@@ -460,6 +472,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
+	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
+	$(LIBBROWSER_DIR)/storage/indexed-log.c \
+	$(LIBBROWSER_DIR)/storage/indexed-table.c \
+	$(LIBBROWSER_DIR)/storage/indexed-name.c \
+	$(LIBBROWSER_DIR)/storage/indexed-back.c \
+	$(LIBBROWSER_DIR)/storage/indexed-bytes.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
@@ -626,6 +645,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
 	$(LIBBROWSER_DIR)/gpu/share.c \
 	$(LIBBROWSER_DIR)/gpu/share-process.c \
+	$(LIBBROWSER_DIR)/gpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/run-device.c \
+	$(LIBBROWSER_DIR)/webgpu/run-format.c \
+	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \

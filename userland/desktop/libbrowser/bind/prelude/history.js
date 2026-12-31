@@ -395,6 +395,7 @@
     var ongoingTracker = null;
     var upcomingTracker = null;
     var upcomingTraverse = new SAFE_MAP();
+    var MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), MAP_CLEAR = UNCURRY(Map.prototype.clear);
     var transition = null;
     // Runs the handlers of the intercepted navigation that is committing, once its current entry has changed.
     var pendingHandlers = null;
@@ -425,14 +426,18 @@
     // The events the browser fires are trusted.  A browser error is the document's; a script error's script is not
     // known, so the document as it was loaded stands for it, at line 1 column 1 (the engine keeps no position for an Error).
     function fire(target, event, type) { return native.fire(target, event, type); }
-    // A browser error that a script's own call raised (called: window.stop()) has that script's place, too.
-    function fireError(e, called) {
-      var filename = (browserErrors.has(e) && !called) || loadedURL === null ? docURL() : loadedURL;
+    // A browser error that a script's own call raised (window.stop(), the removal of a frame) has that script's place.
+    function fireError(e) {
+      var caller, filename = loadedURL === null ? docURL() : loadedURL;
+      if (browserErrors.has(e)) {
+        caller = native.callerURL();
+        filename = caller !== undefined && native.ownsURL(caller) ? caller : docURL();
+      }
       fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { __proto__: null, error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
-    function abortOngoing(e, called) {
+    function abortOngoing(e) {
       var event = ongoingEvent, n = navOf(event);
       focusChanged = false;
       suppressScroll = false;
@@ -440,7 +445,7 @@
       if (n.dispatching) { n.canceled = true; if (event.cancelable) event.preventDefault(); }
       n.controller.abort(e);
       ongoingEvent = null;
-      fireError(e, called);
+      fireError(e);
       if (ongoingTracker) rejectFinished(ongoingTracker, e);
       if (transition) {
         transition._c.reject(e);
@@ -516,6 +521,9 @@
       }
       active = document.activeElement;
       if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+      // The next Tab starts at the body, as a fragment navigation to it would leave it (native.focus: the fragment, without a scroll).
+      active = document.activeElement;
+      if (document.body && (!active || active === document.body)) native.focus(document.body, 8 | 256);
     }
     function finish(event, fulfilled) {
       var n = navOf(event);
@@ -530,21 +538,33 @@
     // The joint session history of the top-level page: the pushes its frames make, so that its history.back() and length see them.
     // A frame's step goes to the top-level window's prelude through the natives (jointHook below keeps it); the top-level
     // window's own push is a step of that sequence too (with no frame), so that its steps stay in the order they were made.
+    // Gives what trimFrames() takes once the pushing window's history has changed (null: nothing).
     function jointRecord(prev, key) {
-      if (initialBlank()) return;
-      if (isTopLevel()) jointPush({ frame: null, prev: prev, key: key });
-      else native.jointRecord(prev, key);
+      if (initialBlank()) return null;
+      if (isTopLevel()) return jointPush({ frame: null, prev: prev, key: key });
+      native.jointRecord(prev, key);
+      return null;
     }
     function isTopLevel() { return !framed; }
-    function putEntry(entry, handling) {
+    // The entries after the one at index are dropped from the session history; gives the objects to dispose of.
+    function dropEntriesAfter(index) {
       var disposed = [], i;
+      for (i = index + 1; i < entries.length; i++) if (entries[i].nhe) listAdd(disposed, entries[i].nhe);
+      if (entries.length > index + 1) entries.length = index + 1;
+      return disposed;
+    }
+    function disposeAll(disposed) {
+      for (var i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
+    }
+    function putEntry(entry, handling) {
+      var disposed = [], trims;
       if (handling === 'push') {
-        jointRecord(entries[current].h, entry.h);
-        for (i = current + 1; i < entries.length; i++) if (entries[i].nhe) listAdd(disposed, entries[i].nhe);
-        entries.length = current + 1;
+        trims = jointRecord(entries[current].h, entry.h);
+        disposed = dropEntriesAfter(current);
         listAdd(entries, entry);
         current = entries.length - 1;
         noteHistory(true);
+        trimFrames(trims);
       } else {
         entry.key = entries[current].key;
         // The steps of the joint session history name the entry by its handle, which stays with its place.
@@ -555,12 +575,12 @@
       return disposed;
     }
     function entriesChanged(from, type, disposed) {
-      var i, run;
+      var run;
       if (ongoingTracker) notifyCommitted(ongoingTracker, nhe(entries[current]));
       if (transition) transition._c.resolve();
       // A frame still on its initial about:blank has entries and events disabled.
       if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: type, from: from }), 'currententrychange');
-      for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
+      disposeAll(disposed);
       // Taken before it is called: a handler may start the next navigation, which sets its own.
       run = pendingHandlers;
       pendingHandlers = null;
@@ -625,6 +645,10 @@
     // document, such as 204, leaves it as it was, and a later navigation replaces the one under way); one that is still
     // on its initial about:blank has no navigate events, activation or entry state of its own.
     function active() { return native.fullyActive(); }
+    // The navigation API starts nothing while the document is being left (beforeunload, pagehide, visibilitychange, unload).
+    function leavingError(method) {
+      return domError('InvalidStateError', "Failed to execute '" + method + "' on 'Navigation': The document is being unloaded.");
+    }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
@@ -699,6 +723,15 @@
       pendingJoint = null;
       return false;
     }
+    // The frame's element leaves the page: the navigation under way is aborted and the traversals still to be run are
+    // rejected, with no event of their own.
+    function abortForRemoval() {
+      var waiting = [];
+      if (ongoingEvent) abortOngoing();
+      MAP_FOR_EACH(upcomingTraverse, function (t) { listAdd(waiting, t); });
+      MAP_CLEAR(upcomingTraverse);
+      for (var i = 0; i < waiting.length; i++) rejectFinished(waiting[i], abortError());
+    }
     // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets a new entry, as for a
     // navigation of its own (the old document learns of it when it is paged out).
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
@@ -706,6 +739,7 @@
       var old, made;
       // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
       if (!native.eventTrusted(e)) return;
+      if (native.frameRemoved()) abortForRemoval();
       // A navigation left under way for another document ends with this one, quietly.
       if (ongoingEvent && navOf(ongoingEvent).leaving) {
         ongoingEvent = null;
@@ -791,7 +825,7 @@
       }
       if (!promises.length) listAdd(promises, PROMISE_RESOLVE());
       waitForAll(promises, function () {
-        if (n.controller.signal.aborted) return;
+        if (n.controller.signal.aborted || !active()) return;
         if (ongoingEvent === event) ongoingEvent = null;
         finish(event, true);
         fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');
@@ -806,7 +840,7 @@
     // One of an intercepted navigation's promises rejected, before it committed or after.
     function interceptFailed(event, reason) {
       var n = navOf(event);
-      if (n.controller.signal.aborted) return;
+      if (n.controller.signal.aborted || !active()) return;
       if (ongoingEvent === event) ongoingEvent = null;
       n.controller.abort(reason);
       // A navigation that has not committed moved neither the focus nor the scroll.
@@ -856,6 +890,8 @@
       // An entry that is not in the entries this document is shown (one past an entry of another origin) has no key, id or state here.
       listed = o.entry && apiIndex(o.entry) >= 0 ? o.entry : null;
       controller = new AbortController();
+      // A traversal tells whether it was canceled by its signal.
+      if (o.type === 'traverse') o.controller = controller;
       // The traversal of a frame is one of the whole page, which the page's own window alone may cancel.
       cancelable = o.type !== 'traverse' || (o.sameDocument && !framed);
       // What the event's destination reads: a redirect changes it.
@@ -896,8 +932,15 @@
         // window asks the program to load it.  The event and its tracker stay under way until this document is left, so
         // that a navigation or window.stop() before then aborts them.
         download = OBJECT_HAS_OWN(o, 'downloadRequest') && o.downloadRequest !== undefined && o.downloadRequest !== null;
+        // A frame's documents hear beforeunload now, as a script's navigation asks them at once; a link's or a form's wait
+        // for the load to start.  A listener may take the frame away or start another navigation.
+        if (!download && !o.attribute && o.type !== 'traverse' && !o.sourceElement && !o.formData && !o.post) {
+          native.askUnload(true);
+          if (!active() || controller.signal.aborted) return;
+        }
         n.leaving = true;
         left = leaveForDocument(o);
+        if (!left) native.askUnload(false);
         // A download leaves nothing, nor does what could not start.
         if ((download || !left) && ongoingEvent === event) {
           ongoingEvent = null;
@@ -981,6 +1024,8 @@
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
       if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
+      // A document that is being left is not navigated.
+      if (native.leavingDocument()) return;
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
@@ -1108,22 +1153,76 @@
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
       SET_TIMEOUT(function () {
-        var entry = find(), t, same;
-        if (!entry) return;
-        t = MAP_GET(upcomingTraverse, entry.key) || null;
-        if (entry === entries[current]) { if (t) resolveFinished(t); return; }
-        same = entry.docId === docId;
-        if (!shown(entry, ownOrigin())) {
-          // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
-          if (t) { MAP_DELETE(upcomingTraverse, entry.key); cleanUp(t); }
-          if (ongoingEvent) abortOngoing();
-          leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
-          return;
-        }
-        fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
-          hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
-          commit: function () { commitTraverse(entry); } });
+        var entry = find();
+        if (entry) traverseNow(entry);
       }, 0);
+    }
+    // Traverses this window to one of its entries now.  False says the traversal was canceled before it was committed.
+    function traverseNow(entry) {
+      var t, same, step, committed = false;
+      t = MAP_GET(upcomingTraverse, entry.key) || null;
+      if (entry === entries[current]) { if (t) resolveFinished(t); return true; }
+      same = entry.docId === docId;
+      if (!shown(entry, ownOrigin())) {
+        // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
+        if (t) { MAP_DELETE(upcomingTraverse, entry.key); cleanUp(t); }
+        if (ongoingEvent) abortOngoing();
+        leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
+        return true;
+      }
+      // Another document: a frame's documents hear beforeunload before the navigate event.  A listener may take the frame
+      // away, or the entry out of the history.
+      if (!same) {
+        native.askUnload(true);
+        if (!active()) return false;
+        if (entryIndex(entry) < 0) {
+          native.askUnload(false);
+          if (t && MAP_GET(upcomingTraverse, entry.key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+          return false;
+        }
+      }
+      step = { __proto__: null, type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
+        hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
+        commit: function () { committed = true; commitTraverse(entry); }, controller: null };
+      fireNavigate(step);
+      // A traversal that was not left to happen asks again next time.
+      if (!same && !(ongoingEvent && navOf(ongoingEvent).leaving)) native.askUnload(false);
+      return committed || step.controller === null || !step.controller.signal.aborted;
+    }
+    // Rejects the traversal to the entry of a key that is not made here: the frame may not make it, or the page canceled it.
+    function refuseTraversal(t, key, name, message) {
+      if (MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError(name, message));
+    }
+    // A frame's navigation.back() and the like step the whole page: the top-level window is asked first (its own navigate
+    // event goes before the frame's).  Gives the entry this window then goes to, or null when it goes nowhere.
+    function askPage(t, target, key) {
+      var answer;
+      if (remoteFrame) return target;
+      answer = native.jointTraverseTo(target.h);
+      // The frame was taken away meanwhile: its traversals are rejected already.
+      if (!active()) return null;
+      if (answer === 1) {
+        refuseTraversal(t, key, 'SecurityError', 'The traversal would navigate a window this frame may not navigate.');
+        return null;
+      }
+      if (answer === 2) {
+        refuseTraversal(t, key, 'AbortError', 'The navigation was aborted.');
+        return null;
+      }
+      return target;
+    }
+    // The page's own traversal to an entry: its frames go to where they were at its step.  Gives the entry to go to alone,
+    // or null when the frames go with it (or the page canceled it).
+    function movePage(target) {
+      var position, plan, before;
+      if (target === entries[current]) return target;
+      position = entryStep(null, target);
+      if (position === undefined) return target;
+      plan = jointPlan(position);
+      if (plan.n === 0 || plan.remote) return target;
+      before = jointPos;
+      jointMove(plan, position, null, target, before);
+      return null;
     }
     function traverseToKey(key, options) {
       var entry = entries[current], t;
@@ -1134,8 +1233,11 @@
       MAP_SET(upcomingTraverse, key, t);
       traverse(function () {
         var target = findEntry(key);
-        if (!target && MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
-        return target;
+        if (!target) {
+          if (MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+          return null;
+        }
+        return framed ? askPage(t, target, key) : movePage(target);
       });
       return trackerResult(t);
     }
@@ -1200,7 +1302,8 @@
         for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
         return out;
       }
-      get currentEntry() { return native.fullyActive() && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
+      // A frame that is being removed still reads it while its listeners are told of the abort.
+      get currentEntry() { return (native.fullyActive() || native.frameRemoved()) && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
         if (native.isOpaque()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document has an opaque origin.");
@@ -1229,6 +1332,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'navigate' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('navigate'));
         // The initial about:blank document cannot get a new entry.
         if (handling === 'push' && initialBlank()) return earlyError(domError('NotSupportedError', "Failed to execute 'navigate' on 'Navigation': A push navigation is not possible from the initial about:blank document."));
         t = makeTracker(options.info, state, null);
@@ -1247,6 +1351,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'reload' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('reload'));
         t = makeTracker(options.info, state, null);
         upcomingTracker = t;
         navigateTo(docURL(), { history: 'reload', navState: state });
@@ -1259,6 +1364,7 @@
         key = String(key);
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('traverseTo'));
         if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
@@ -1266,6 +1372,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('back'));
         if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
@@ -1273,6 +1380,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('forward'));
         if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
         return traverseToKey(entries[current + 1].key, options);
       }
@@ -1287,19 +1395,123 @@
     // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.
     var JOINT_MAX = 50;
     var jointSteps = OBJECT_CREATE(null), jointLength = 0, jointPos = 0, jointBase = 0;
+    // Whether older steps were dropped (the first one kept is then not where the history began), and how many were pushed.
+    var jointCut = false, jointPushes = 0;
+    // Adds a step.  Gives the frames whose undone steps it ends, each with the handle of the entry it stays at (frame
+    // and handle of a null-prototype list), for trimFrames() once this window's history has changed.
     function jointPush(step) {
-      var i;
+      var i, j, dropped, trims = OBJECT_CREATE(null), n = 0;
       if (jointLength === 0) jointBase = current;
       // A new step ends the ones that were undone (they and any older leftovers are dropped).
-      for (i = jointPos; i < jointLength; i++) delete jointSteps[i];
+      for (i = jointPos; i < jointLength; i++) {
+        dropped = jointSteps[i];
+        for (j = 0; j < n; j++) if (trims[j].frame === dropped.frame) break;
+        if (j === n && dropped.frame !== null && dropped.frame !== step.frame && !dropped.remote) trims[n++] = dropped;
+        delete jointSteps[i];
+      }
+      jointPushes++;
       jointSteps[jointPos++] = step;
       jointLength = jointPos;
       if (jointLength > JOINT_MAX) {
+        jointCut = true;
         if (jointSteps[0].frame === null) jointBase++;
         for (i = 1; i < jointLength; i++) jointSteps[i - 1] = jointSteps[i];
         delete jointSteps[--jointLength];
         jointPos = jointLength;
       }
+      trims.length = n;
+      return trims;
+    }
+    // The frames whose forward steps a push ended drop their entries after the one they stay at, as a push does.
+    function trimFrames(trims) {
+      var i;
+      if (trims === null) return;
+      for (i = 0; i < trims.length; i++) native.jointTraverse(trims[i].frame, trims[i].prev, true);
+    }
+    // The position in the steps (how many are done) at which a frame shows its entry of a handle (frame null: the page
+    // shows its entry, given itself, as the page's entries have no handle): the one nearest the current position of those
+    // at which it does (undefined: not among the steps kept).
+    function entryStep(frame, handle) {
+      var i, j, low = -1, high = jointLength, count, target;
+      if (jointLength === 0) return undefined;
+      if (frame === null) {
+        target = entryIndex(handle);
+        if (target < 0) return undefined;
+        if (target < jointBase) return jointCut ? undefined : 0;
+        // The page is at its entry of index jointBase plus the number of its own steps done.
+        for (i = 0, count = jointBase; i <= jointLength; i++) {
+          if (count === target) {
+            if (low < 0) low = i;
+            high = i;
+          }
+          if (i < jointLength && jointSteps[i].frame === null) count++;
+        }
+        if (low < 0) return undefined;
+      } else {
+        // The entry a step of the frame made, else the one its first step left (where the frame was shown first).
+        for (i = 0; i < jointLength; i++) if (jointSteps[i].frame === frame && jointSteps[i].key === handle) low = i + 1;
+        if (low < 0) {
+          for (i = 0; i < jointLength; i++) if (jointSteps[i].frame === frame) break;
+          if (i === jointLength || jointSteps[i].prev !== handle || jointCut) return undefined;
+          for (j = i - 1; j >= 0; j--) if (jointSteps[j].frame !== null && native.frameInside(jointSteps[j].frame, frame)) break;
+          low = j + 1;
+        }
+        // It shows the entry until its next step.
+        for (i = low; i < jointLength; i++) if (jointSteps[i].frame === frame) { high = i; break; }
+      }
+      return jointPos < low ? low : jointPos > high ? high : jointPos;
+    }
+    // What going from the current position to another takes: the frames that move, each with the handle of the entry it
+    // goes to, the number of the page's own entries (negative: back), and whether a frame of another agent is among them.
+    function jointPlan(position) {
+      var back = position < jointPos, pos = jointPos, own = 0, n = 0, step, i, remote = false;
+      var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
+      while (pos !== position) {
+        step = back ? jointSteps[--pos] : jointSteps[pos++];
+        if (step.frame === null) { own++; continue; }
+        if (step.remote) remote = true;
+        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;
+        if (i === n) frames[n++] = step.frame;
+        keys[i] = back ? step.prev : step.key;
+      }
+      return { __proto__: null, frames: frames, keys: keys, n: n, own: back ? -own : own, remote: remote };
+    }
+    // Makes a move: the page's own traversal to entry first (null: the page does not move), which may be canceled, then the
+    // frames' (but for the one that asked, which goes on by itself).  before is the position a cancel goes back to.  False
+    // says the move was canceled.
+    function jointMove(plan, position, asker, entry, before) {
+      var i, pushes = jointPushes;
+      jointPos = position;
+      if (entry && !traverseNow(entry)) {
+        // A push made meanwhile has set the position it leaves.
+        if (jointPushes === pushes) jointPos = before;
+        noteHistory(false);
+        return false;
+      }
+      for (i = 0; i < plan.n; i++) if (plan.frames[i] !== asker) jointTraverseLater(plan.frames[i], plan.keys[i]);
+      noteHistory(false);
+      return true;
+    }
+    // A frame asks to go to its entry of a handle (restrictions: 1 its sandbox keeps it from navigating other windows,
+    // 2 from leaving the top-level document).  Gives 1 refused, 2 canceled by the page, 3 done for the rest of the page, or
+    // undefined where there is nothing to do here.
+    function jointAsk(asker, handle, restrictions) {
+      var position, plan, i, frame, entry = null;
+      if (!native.fullyActive()) return undefined;
+      position = entryStep(asker, handle);
+      if (position === undefined) return undefined;
+      plan = jointPlan(position);
+      if (plan.remote) return undefined;
+      for (i = 0; i < plan.n; i++) {
+        frame = plan.frames[i];
+        if (frame !== asker && !native.frameInside(asker, frame) && restrictions % 2 === 1) return 1;
+      }
+      if (plan.own !== 0) {
+        if (restrictions >= 2) return 1;
+        entry = entries[current + plan.own] || null;
+        if (!entry) return undefined;
+      }
+      return jointMove(plan, position, asker, entry, jointPos) ? 3 : 2;
     }
     // The steps of a frame whose element left its document can be neither undone nor done again: they go, and the history is as
     // long as the steps left make it.
@@ -1372,26 +1584,33 @@
     // this document moves nothing here: the top-level page asks the program's history to go to another document, unless
     // held says the step must stay in this one (the sandbox of the frame that asked).
     function goJoint(delta, held) {
-      var back = delta < 0, left = back ? -delta : delta, pos = jointPos, own = 0, n = 0, step, i;
-      var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
-      while (left > 0 && (back ? pos > 0 : pos < jointLength)) {
-        step = back ? jointSteps[--pos] : jointSteps[pos++];
-        left--;
-        if (step.frame === null) { own++; continue; }
-        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;
-        if (i === n) frames[n++] = step.frame;
-        keys[i] = back ? step.prev : step.key;
-      }
-      own = back ? -(own + left) : own + left;
+      var back = delta < 0, left = back ? -delta : delta, position, own, extra, plan, before, i;
+      if (back) position = jointPos > left ? jointPos - left : 0;
+      else position = jointLength - jointPos > left ? jointPos + left : jointLength;
+      // What is past the steps kept is the page's own entries.
+      extra = left - (back ? jointPos - position : position - jointPos);
+      plan = jointPlan(position);
+      own = plan.own + (back ? -extra : extra);
       if (current + own < 0 || current + own >= entries.length) {
         if (!framed && !held) native.historyGo(back ? current + own : current + own - (entries.length - 1));
         return;
       }
-      jointPos = pos;
-      for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
+      // The page moves: it goes first, as a task, and its cancel keeps the frames and the position where they are (the
+      // position moves now, so that the next step goes on from there).
+      if (own !== 0 && !plan.remote) {
+        before = jointPos;
+        jointPos = position;
+        SET_TIMEOUT(function () {
+          var entry = entries[current + own] || null;
+          if (entry) jointMove(plan, position, null, entry, before);
+        }, 0);
+        return;
+      }
+      jointPos = position;
+      for (i = 0; i < plan.n; i++) jointTraverseLater(plan.frames[i], plan.keys[i]);
       if (own !== 0) traverse(function () { return entries[current + own] || null; });
       // The frames' steps moved now, before the frames reach their entries.
-      if (n !== 0) noteHistory(false);
+      if (plan.n !== 0) noteHistory(false);
     }
     // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its
     // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).
@@ -1476,7 +1695,7 @@
       e = entries[current];
       activation = new NavigationActivation(KEY, type === 'reload' ? nhe(e) : null, nhe(e), type);
     }
-    // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
+    // The natives call this: (0, frame, prev, key, remote) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
     // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
     // top-level window for a frame's history.go(delta) (held: within this document), (5, number) in a top-level window
@@ -1485,16 +1704,31 @@
     // (scrollRestoration 'manual'), (9, states, side) for what a document loaded in this one's place is handed (side: -1 the
     // entries before the current one, 1 those after it, 0 all), (11, frame) for a frame's element that leaves its document, (10, handed,
     // traversed, whole, at) in that document, to take it (traversed: it is a step of the history gone to, not a reload;
-    // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1).
+    // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1), (12, frame, handle,
+    // restrictions) in a top-level window for a frame's traversal to its entry (the answer is jointAsk()'s), (13, handle) in a
+    // frame whose forward steps a push of another window ended, to drop its entries after that one.
     native.setJointHook(function (op, a, b, c, d) {
-      var e;
+      var e, trims, disposed;
       if (op === 3) {
         adoptRemote();
         return;
       }
       if (op === 0) {
-        jointPush({ frame: a, prev: b, key: c });
+        trims = jointPush({ frame: a, prev: b, key: c, remote: d === true });
+        // A frame's push ends the page's forward entries too.
+        disposed = dropEntriesAfter(current);
         noteHistory(true);
+        trimFrames(trims);
+        disposeAll(disposed);
+        return;
+      }
+      if (op === 12) return jointAsk(a, b, c);
+      if (op === 13) {
+        // The entries after the one the steps left this window at (or after the current one, when it is further on) go.
+        e = findHandle(a);
+        if (!e) return;
+        e = entryIndex(e);
+        disposeAll(dropEntriesAfter(e > current ? e : current));
         return;
       }
       if (op === 2) return historyLength();
@@ -2807,7 +3041,7 @@
       def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });
 
     // window.stop() aborts the navigation under way, then the loading of the document (its parser).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(undefined, true); native.dropRefresh(refreshAccepted); native.stopLoading(); });
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.dropRefresh(refreshAccepted); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {

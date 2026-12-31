@@ -240,7 +240,7 @@ static int frame_load_stream(struct frame_load *load);
 static int frame_load_asks(struct dom_element *element, struct vm_string *target);
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
-static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
+static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes, int nested);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
@@ -264,6 +264,7 @@ static int frame_load_javascript(struct frame_load *load, int *shown);
 static int frame_load_made(struct page *page, struct dom_element *element, struct bind_window *window, const uint16_t *units, size_t length);
 static int frame_load_made_takes(struct frame_load *load, struct bind_window *window);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
+static int frame_iframes_inserted(struct page *page, struct dom_element **list, size_t count);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
 static int frame_window_key(struct bind_window *window, struct wb_buffer *text, struct wb_buffer *key, int *valid);
@@ -557,6 +558,7 @@ frame_threads_walk(
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;
+			element->child_unload_asked = 0;
 			free(element->child_post);
 			element->child_post = NULL;
 		}
@@ -686,12 +688,15 @@ frame_unload_collect(
  * microtasks its listeners queued (no prompt is shown, so a cancel does not
  * keep a document, as for one without sticky activation); then the frames
  * of other agents fire theirs, all at once.  Stops at the first error.
+ * nested: a script of the page is running, so the events are its own
+ * dispatches, with no microtasks run after them.
  */
 static int
 frame_unload_fire(
 	struct page *page,
 	struct wb_vector *windows,
-	struct wb_vector *remotes)
+	struct wb_vector *remotes,
+	int nested)
 {
 	struct vm_cell **slots;
 	struct vm_cover cover;
@@ -732,11 +737,15 @@ frame_unload_fire(
 
 		/* No window opens while its listeners run (nor in the microtasks they queue). */
 		bind_window_dismissal(window, 1);
-		cover = vm_cover_task_begin(page->heap);
-		error = bind_fire_event_covered(cover, window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
-		if (error == 0)
-			error = bind_checkpoint_covered(cover, window);
-		vm_cover_task_end(page->heap, cover);
+		if (nested) {
+			error = bind_fire_event(window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+		} else {
+			cover = vm_cover_task_begin(page->heap);
+			error = bind_fire_event_covered(cover, window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+			if (error == 0)
+				error = bind_checkpoint_covered(cover, window);
+			vm_cover_task_end(page->heap, cover);
+		}
 		bind_window_dismissal(window, 0);
 	}
 
@@ -787,7 +796,7 @@ frame_load_ask_unload(
 			error = frame_unload_collect(&windows, &remotes, child, 1);
 	}
 	if (error == 0)
-		error = frame_unload_fire(page, &windows, &remotes);
+		error = frame_unload_fire(page, &windows, &remotes, 0);
 	wb_vector_release(&windows);
 	wb_vector_release(&remotes);
 
@@ -819,9 +828,49 @@ page_before_unload(
 	wb_vector_init(&remotes, sizeof(struct dom_element *));
 	error = frame_unload_collect(&windows, &remotes, page->window, 1);
 	if (error == 0)
-		error = frame_unload_fire(page, &windows, &remotes);
+		error = frame_unload_fire(page, &windows, &remotes, 0);
 	wb_vector_release(&windows);
 	wb_vector_release(&remotes);
+	return error;
+}
+
+/*
+ * Fires beforeunload, while a script of the frame's window runs, at the
+ * documents a navigation of the window leaves: its own and its frames', as
+ * frame_load_ask_unload does for one the scan starts.  A listener that
+ * failed does not hold the navigation back.  Returns 0 or ENOMEM.
+ */
+int
+page_frame_before_unload(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	struct wb_vector windows;
+	struct wb_vector remotes;
+	int asks;
+	int error;
+
+	/* Only a frame's window with a document to leave. */
+	page = context;
+	if (window->frame == NULL)
+		return 0;
+	asks = frame_load_asks(window->frame, NULL);
+	if (!asks)
+		return 0;
+
+	/* The documents, then their events. */
+	wb_vector_init(&windows, sizeof(struct bind_window *));
+	wb_vector_init(&remotes, sizeof(struct dom_element *));
+	error = frame_unload_collect(&windows, &remotes, window, 1);
+	if (error == 0)
+		error = frame_unload_fire(page, &windows, &remotes, 1);
+	wb_vector_release(&windows);
+	wb_vector_release(&remotes);
+
+	/* A listener that was stopped does not hold the navigation back. */
+	if (error != ENOMEM)
+		error = 0;
 	return error;
 }
 
@@ -970,6 +1019,7 @@ page_frames_stop(
 		element->child_source = source;
 		element->child_load_seen = 1;
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 		element->child_revalidate = 0;
@@ -1579,8 +1629,6 @@ page_frames_inserted(
 	struct dom_element **list;
 	size_t count;
 	size_t index;
-	size_t rooted;
-	int error;
 
 	/* Counts the iframes in the subtree; most insertions have none. */
 	count = 0;
@@ -1600,6 +1648,57 @@ page_frames_inserted(
 		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			list[index++] = (struct dom_element *)walk;
 	}
+	return frame_iframes_inserted(page, list, count);
+}
+
+/*
+ * The parser reached a script: the blank iframes it put into the document before it get their initial documents and tell their
+ * load, which the script does not hear any more.
+ */
+int
+page_frames_parsed(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct dom_element **list;
+	size_t count;
+	size_t index;
+
+	/* Counts the iframes nothing was loaded into yet; most scripts have none before them. */
+	count = 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) && !element->child_load_seen)
+			count++;
+	}
+	if (count == 0)
+		return 0;
+
+	/* A copy, as the listeners may change the document. */
+	list = calloc(count, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	index = 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) && !element->child_load_seen)
+			list[index++] = element;
+	}
+	return frame_iframes_inserted(page, list, count);
+}
+
+/* Gives each still eligible iframe of a list its initial document in turn, and frees the list; the first error stops. */
+static int
+frame_iframes_inserted(
+	struct page *page,
+	struct dom_element **list,
+	size_t count)
+{
+	size_t index;
+	size_t rooted;
+	int error;
+
+	/* The iframes stay while the listeners run. */
 	error = 0;
 	for (rooted = 0; rooted < count; rooted++) {
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&list[rooted]);
@@ -1870,6 +1969,7 @@ frame_load_scan(
 	int starts;
 	int taken;
 	int asks;
+	int asked_already;
 	struct dom_embedder_cursor cursor;
 	struct dom_element *element;
 	struct vm_string *source;
@@ -1896,8 +1996,15 @@ frame_load_scan(
 				starts = 0;
 		}
 
+		/* Those of a navigation a script made heard beforeunload when it was made. */
+		asked_already = 0;
+		if (starts && element->child_unload_asked && target == element->child_navigation) {
+			element->child_unload_asked = 0;
+			asked_already = 1;
+		}
+
 		/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
-		if (starts && asked != NULL) {
+		if (starts && asked != NULL && !asked_already) {
 			asks = frame_load_asks(element, target);
 			if (asks) {
 				error = wb_vector_push(asked, &element);
@@ -2087,6 +2194,7 @@ frame_load_begin(
 	if (!element->child_load_seen || !same) {
 		dom_embedder_source_take(element, source);
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 		replaces = frame_load_replaces(element, source);
@@ -2729,7 +2837,7 @@ frame_load_send(
 	 */
 	nothing = 0;
 	object = frame_load_is_object(element);
-	if (!blank && (source == NULL || frame_load_blank(source))) {
+	if (!blank && !srcdoc && (source == NULL || frame_load_blank(source))) {
 		if (element->child_context == NULL)
 			return 0;
 		nothing = 1;
@@ -4910,6 +5018,8 @@ frame_load_activate(
 		leaving = NULL;
 		if (realm != NULL)
 			leaving = realm->host;
+		if (load->blank && (leaving != NULL || load->initiated))
+			document->blank_navigated = 1;
 		if (leaving != NULL) {
 			/* A document generated from a javascript: URL replaces the current history entry instead of pushing. */
 			if (load->made)
@@ -5398,6 +5508,7 @@ page_remote_navigate(
 	bind_frame_source_take(element);
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	element->child_unload_asked = 0;
 	free(element->child_post);
 	element->child_post = posted;
 	free(element->child_rules);
@@ -9654,6 +9765,7 @@ frame_view_transition_held(
 			return 0;
 		}
 		entry->on = 1;
+		entry->transition.framed = 1;
 		entry->transition.heap = page->heap;
 		error = layout_transition_measure(tree, &entry->transition, 1);
 		for (index = 0; error == 0 && index < entry->transition.count; index++) {

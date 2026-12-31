@@ -11,6 +11,7 @@
  */
 
 #include "storage/indexed-disk.h"
+#include "storage/indexed-bytes.h"
 #include "storage/indexed-key.h"
 #include "storage/records.h"
 
@@ -48,9 +49,6 @@
  */
 #define DISK_ITEM_MIN		5U
 
-/* The most bytes of a varint. */
-#define DISK_VARINT_MAX		10U
-
 /* Bytes of the encoded payload of a number key. */
 #define DISK_NUMBER_BYTES	8U
 
@@ -79,14 +77,7 @@ struct disk_item {
 static const unsigned char disk_zero[DISK_NUMBER_BYTES] = { 0x80, 0, 0, 0, 0, 0, 0, 0 };
 static const unsigned char disk_minus_zero[DISK_NUMBER_BYTES] = { 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 
-static void disk_put_u32(unsigned char *out, uint32_t value);
-static void disk_put_u64(unsigned char *out, uint64_t value);
-static uint32_t disk_get_u32(const unsigned char *in);
-static uint64_t disk_get_u64(const unsigned char *in);
 static size_t disk_varint_size(uint64_t value);
-static size_t disk_varint_write(unsigned char *out, uint64_t value);
-static int disk_varint_read(const unsigned char *bytes, size_t length, size_t *at, uint64_t *value);
-static int disk_bytes_read(const unsigned char *bytes, size_t length, size_t *at, const unsigned char **run, size_t *run_length);
 static uint64_t disk_checksum(const unsigned char *record, size_t length);
 static uint32_t disk_kind_version(uint32_t kind);
 static int disk_in_buffer(const struct wb_buffer *buffer, const unsigned char *bytes);
@@ -95,6 +86,7 @@ static int disk_seek(const struct wb_idb_leaf *leaf, struct wb_idb_leaf_cursor *
 static int disk_key_shape(uint32_t tree, const unsigned char *key, size_t length, int original);
 static int disk_original_matches(const unsigned char *key, const unsigned char *original, size_t length);
 static int disk_writer_check(const struct wb_idb_leaf_writer *writer, const struct wb_idb_leaf_item *item);
+static void disk_item_give(const struct wb_buffer *key, const struct disk_item *read, struct wb_idb_leaf_item *item);
 static int disk_writer_item(struct wb_idb_leaf_writer *writer, const struct wb_idb_leaf_item *item);
 static int disk_item_parse(const unsigned char *items, size_t length, size_t *at, struct disk_item *item);
 static int disk_key_apply(struct wb_buffer *key, size_t shared, const unsigned char *rest, size_t rest_length);
@@ -131,8 +123,8 @@ wb_idb_record_begin(
 	/* Fills the header; the length and the checksum are written at the end. */
 	memset(header, 0, sizeof(header));
 	memcpy(header, DISK_MAGIC, DISK_MAGIC_BYTES);
-	disk_put_u32(header + DISK_KIND_AT, kind);
-	disk_put_u32(header + DISK_VERSION_AT, version);
+	wb_idb_put_u32(header + DISK_KIND_AT, kind);
+	wb_idb_put_u32(header + DISK_VERSION_AT, version);
 
 	/* Appends it after what the buffer holds. */
 	begin = out->length;
@@ -170,10 +162,10 @@ wb_idb_record_end(
 
 	/* Writes the body's length, then the checksum over the record with its own field zero. */
 	record = out->data + start;
-	disk_put_u64(record + DISK_LENGTH_AT, (uint64_t)(length - WB_IDB_RECORD_HEADER));
-	disk_put_u64(record + DISK_CHECKSUM_AT, 0);
+	wb_idb_put_u64(record + DISK_LENGTH_AT, (uint64_t)(length - WB_IDB_RECORD_HEADER));
+	wb_idb_put_u64(record + DISK_CHECKSUM_AT, 0);
 	checksum = disk_checksum(record, length);
-	disk_put_u64(record + DISK_CHECKSUM_AT, checksum);
+	wb_idb_put_u64(record + DISK_CHECKSUM_AT, checksum);
 
 	/* Succeeded: the record is whole. */
 	return 0;
@@ -221,23 +213,23 @@ wb_idb_record_check(
 		return EINVAL;
 
 	/* The body is exactly the rest of the record, neither cut nor followed by more. */
-	said = disk_get_u64(bytes + DISK_LENGTH_AT);
+	said = wb_idb_get_u64(bytes + DISK_LENGTH_AT);
 	if (said != (uint64_t)(length - WB_IDB_RECORD_HEADER))
 		return EINVAL;
 
 	/* The checksum catches any changed bit. */
 	checksum = disk_checksum(bytes, length);
-	said = disk_get_u64(bytes + DISK_CHECKSUM_AT);
+	said = wb_idb_get_u64(bytes + DISK_CHECKSUM_AT);
 	if (said != checksum)
 		return EINVAL;
 
 	/* A record of another kind is not the one asked for. */
-	found_kind = disk_get_u32(bytes + DISK_KIND_AT);
+	found_kind = wb_idb_get_u32(bytes + DISK_KIND_AT);
 	if (found_kind != kind)
 		return EINVAL;
 
 	/* A whole record of a newer version is left to a newer engine. */
-	version = disk_get_u32(bytes + DISK_VERSION_AT);
+	version = wb_idb_get_u32(bytes + DISK_VERSION_AT);
 	if (version != known)
 		return ENOTSUP;
 
@@ -271,7 +263,66 @@ wb_idb_record_checksum(
 		return EINVAL;
 
 	/* Succeeded: the field of the header. */
-	*checksum = disk_get_u64(bytes + DISK_CHECKSUM_AT);
+	*checksum = wb_idb_get_u64(bytes + DISK_CHECKSUM_AT);
+	return 0;
+}
+
+/*
+ * Checks one item against the rules of its tree.
+ */
+int
+wb_idb_item_check(
+	uint32_t tree,
+	const struct wb_idb_leaf_item *item)
+{
+	int error;
+	int matches;
+
+	/* Refuses a missing item or key, and a tree that does not exist. */
+	if (item == NULL || item->key == NULL || item->key_length == 0)
+		return EINVAL;
+	if (tree > WB_IDB_TREE_INDEX)
+		return EINVAL;
+
+	/* The key must be the keys of the tree. */
+	error = disk_key_shape(tree, item->key, item->key_length, 0);
+	if (error != 0)
+		return error;
+
+	/* An original key is the key with -0 kept, and only for a key with a -0. */
+	if (item->original == NULL && item->original_length != 0)
+		return EINVAL;
+	if (item->original != NULL) {
+		if (item->original_length != item->key_length)
+			return EINVAL;
+		error = disk_key_shape(tree, item->original, item->original_length, 1);
+		if (error != 0)
+			return error;
+		matches = disk_original_matches(item->key, item->original, item->key_length);
+		if (matches == 0)
+			return EINVAL;
+	}
+
+	/* Only a data item can have its key put into its value. */
+	if (item->inject && tree != WB_IDB_TREE_DATA)
+		return EINVAL;
+
+	/* An index item holds no value. */
+	if (tree == WB_IDB_TREE_INDEX) {
+		if (item->outside || item->payload_length != 0)
+			return EINVAL;
+	}
+
+	/* A value outside has some bytes; a value inside is where it says. */
+	if (item->outside) {
+		if (item->value_length == 0)
+			return EINVAL;
+	} else {
+		if (item->payload == NULL && item->payload_length != 0)
+			return EINVAL;
+	}
+
+	/* Succeeded: the item follows the rules. */
 	return 0;
 }
 
@@ -324,10 +375,10 @@ wb_idb_leaf_begin(
 
 	/* Appends the head; the item count is written at the end. */
 	memset(head, 0, sizeof(head));
-	disk_put_u32(head, id->store);
-	disk_put_u32(head + 4, id->tree);
-	disk_put_u32(head + 8, id->index);
-	disk_put_u64(head + 16, id->number);
+	wb_idb_put_u32(head, id->store);
+	wb_idb_put_u32(head + 4, id->tree);
+	wb_idb_put_u32(head + 8, id->index);
+	wb_idb_put_u64(head + 16, id->number);
 	error = wb_buffer_append(out, head, sizeof(head));
 	if (error != 0) {
 		disk_writer_fail(writer, error);
@@ -404,7 +455,7 @@ wb_idb_leaf_end(
 
 	/* Writes the item count into the head, which lies just after the record's header. */
 	head = writer->out->data + writer->start + WB_IDB_RECORD_HEADER;
-	disk_put_u64(head + DISK_LEAF_COUNT_AT, writer->count);
+	wb_idb_put_u64(head + DISK_LEAF_COUNT_AT, writer->count);
 
 	/* Closes the record. */
 	error = wb_idb_record_end(writer->out, writer->start);
@@ -619,19 +670,7 @@ wb_idb_leaf_next(
 		return error;
 
 	/* Hands out the key, then what belongs to it. */
-	item->key = cursor->key.data;
-	item->key_length = cursor->key.length;
-	item->original = read.original;
-	item->original_length = read.original_length;
-	item->payload = read.payload;
-	item->payload_length = read.payload_length;
-	if ((read.flags & DISK_ITEM_OUTSIDE) != 0)
-		item->outside = 1;
-	if ((read.flags & DISK_ITEM_INJECT) != 0)
-		item->inject = 1;
-	item->value_number = read.value_number;
-	item->value_length = read.value_length;
-	item->value_hash = read.value_hash;
+	disk_item_give(&cursor->key, &read, item);
 
 	/* Succeeded: the cursor is past the item. */
 	cursor->item++;
@@ -696,10 +735,10 @@ wb_idb_value_part_write(
 		return error;
 
 	/* Appends which value and which part this is. */
-	disk_put_u64(head, number);
-	disk_put_u32(head + 8, at);
-	disk_put_u32(head + 12, (uint32_t)parts);
-	disk_put_u64(head + 16, (uint64_t)length);
+	wb_idb_put_u64(head, number);
+	wb_idb_put_u32(head + 8, at);
+	wb_idb_put_u32(head + 12, (uint32_t)parts);
+	wb_idb_put_u64(head + 16, (uint64_t)length);
 	error = wb_buffer_append(out, head, sizeof(head));
 	if (error != 0) {
 		out->length = start;
@@ -766,19 +805,19 @@ wb_idb_value_part_read(
 		return EINVAL;
 
 	/* The record must say it is that part of that value. */
-	said = disk_get_u64(body);
+	said = wb_idb_get_u64(body);
 	if (said != number)
 		return EINVAL;
-	said_at = disk_get_u32(body + 8);
+	said_at = wb_idb_get_u32(body + 8);
 	if (said_at != at)
 		return EINVAL;
 	parts = disk_value_parts(value_length);
-	said_parts = disk_get_u32(body + 12);
+	said_parts = wb_idb_get_u32(body + 12);
 	if (parts > UINT32_MAX || said_parts != (uint32_t)parts)
 		return EINVAL;
 	if (at >= said_parts)
 		return EINVAL;
-	said = disk_get_u64(body + 16);
+	said = wb_idb_get_u64(body + 16);
 	if (said != value_length)
 		return EINVAL;
 
@@ -794,74 +833,6 @@ wb_idb_value_part_read(
 	*data = body + DISK_VALUE_HEAD;
 	*data_length = body_length - DISK_VALUE_HEAD;
 	return 0;
-}
-
-/* Stores a 32-bit number, little-endian. */
-static void
-disk_put_u32(
-	unsigned char *out,
-	uint32_t value)
-{
-	unsigned index;
-
-	/* Stores the bytes from the lowest. */
-	for (index = 0;
-	     index < 4;
-	     index++)
-		out[index] = (unsigned char)(value >> (8U * index));
-}
-
-/* Stores a 64-bit number, little-endian. */
-static void
-disk_put_u64(
-	unsigned char *out,
-	uint64_t value)
-{
-	unsigned index;
-
-	/* Stores the bytes from the lowest. */
-	for (index = 0;
-	     index < 8;
-	     index++)
-		out[index] = (unsigned char)(value >> (8U * index));
-}
-
-/* Reads a little-endian 32-bit number byte by byte. */
-static uint32_t
-disk_get_u32(
-	const unsigned char *in)
-{
-	uint32_t value;
-	unsigned index;
-
-	/* Builds the number from its bytes, whatever the address. */
-	value = 0;
-	for (index = 0;
-	     index < 4;
-	     index++)
-		value |= (uint32_t)in[index] << (8U * index);
-
-	/* Succeeded: the number. */
-	return value;
-}
-
-/* Reads a little-endian 64-bit number byte by byte. */
-static uint64_t
-disk_get_u64(
-	const unsigned char *in)
-{
-	uint64_t value;
-	unsigned index;
-
-	/* Builds the number from its bytes, whatever the address. */
-	value = 0;
-	for (index = 0;
-	     index < 8;
-	     index++)
-		value |= (uint64_t)in[index] << (8U * index);
-
-	/* Succeeded: the number. */
-	return value;
 }
 
 /* Gives the bytes a number takes as a varint. */
@@ -880,101 +851,6 @@ disk_varint_size(
 
 	/* Succeeded: the length of the shortest form. */
 	return size;
-}
-
-/* Writes a number as a varint, giving the bytes written; out holds DISK_VARINT_MAX. */
-static size_t
-disk_varint_write(
-	unsigned char *out,
-	uint64_t value)
-{
-	size_t size;
-
-	/* Writes seven bits a byte, lowest first, marking that more follow. */
-	size = 0;
-	while (value >= 0x80U) {
-		out[size] = (unsigned char)((value & 0x7fU) | 0x80U);
-		value >>= 7;
-		size++;
-	}
-
-	/* The last byte has no mark. */
-	out[size] = (unsigned char)value;
-	size++;
-
-	/* Succeeded: the number of bytes. */
-	return size;
-}
-
-/* Reads a varint in its shortest form at *at. */
-static int
-disk_varint_read(
-	const unsigned char *bytes,
-	size_t length,
-	size_t *at,
-	uint64_t *value)
-{
-	uint64_t result;
-	unsigned shift;
-	unsigned char byte;
-
-	/* Gathers seven bits from each byte while the top bit is set. */
-	result = 0;
-	shift = 0;
-	for (;;) {
-		/* A number cut off by the end of the bytes is damage. */
-		if (*at >= length)
-			return EINVAL;
-
-		/* Takes the next byte. */
-		byte = bytes[*at];
-		(*at)++;
-
-		/* The tenth byte has room for the last bit only and nothing after it. */
-		if (shift == 63U && byte > 1U)
-			return EINVAL;
-		/* Puts its seven bits in place; the last byte has no top bit. */
-		result |= (uint64_t)(byte & 0x7fU) << shift;
-		if ((byte & 0x80U) == 0)
-			break;
-
-		/* The next byte holds the seven bits above. */
-		shift += 7U;
-	}
-
-	/* A last byte of zero after others is a longer form than needed. */
-	if (byte == 0 && shift != 0)
-		return EINVAL;
-
-	/* Succeeded: the number read. */
-	*value = result;
-	return 0;
-}
-
-/* Reads a varint length and the run of that many bytes after it. */
-static int
-disk_bytes_read(
-	const unsigned char *bytes,
-	size_t length,
-	size_t *at,
-	const unsigned char **run,
-	size_t *run_length)
-{
-	uint64_t said;
-	int error;
-
-	/* Reads the length, which must fit in the bytes that remain. */
-	error = disk_varint_read(bytes, length, at, &said);
-	if (error != 0)
-		return error;
-	if (said > (uint64_t)(length - *at))
-		return EINVAL;
-
-	/* Succeeded: the run lies here. */
-	*run = bytes + *at;
-	*run_length = (size_t)said;
-	*at += (size_t)said;
-	return 0;
 }
 
 /* Gives the checksum of a record as if its checksum field were zero. */
@@ -1002,8 +878,14 @@ disk_kind_version(
 {
 	/* A kind added later has its own line here. */
 	switch (kind) {
+	case WB_IDB_RECORD_CATALOGUE:
+		return WB_IDB_RECORD_CATALOGUE_VERSION;
 	case WB_IDB_RECORD_LEAF:
 		return WB_IDB_RECORD_LEAF_VERSION;
+	case WB_IDB_RECORD_LOG:
+		return WB_IDB_RECORD_LOG_VERSION;
+	case WB_IDB_RECORD_MANIFEST:
+		return WB_IDB_RECORD_MANIFEST_VERSION;
 	case WB_IDB_RECORD_VALUE:
 		return WB_IDB_RECORD_VALUE_VERSION;
 	default:
@@ -1150,14 +1032,9 @@ disk_writer_check(
 {
 	int order;
 	int error;
-	int matches;
 
-	/* Refuses a missing item or key. */
-	if (item == NULL || item->key == NULL || item->key_length == 0)
-		return EINVAL;
-
-	/* The key must be the keys of the tree. */
-	error = disk_key_shape(writer->tree, item->key, item->key_length, 0);
+	/* The item must follow the rules of its tree by itself. */
+	error = wb_idb_item_check(writer->tree, item);
 	if (error != 0)
 		return error;
 
@@ -1168,41 +1045,38 @@ disk_writer_check(
 			return EINVAL;
 	}
 
-	/* An original key is the key with -0 kept, and only for a key with a -0. */
-	if (item->original == NULL && item->original_length != 0)
-		return EINVAL;
-	if (item->original != NULL) {
-		if (item->original_length != item->key_length)
-			return EINVAL;
-		error = disk_key_shape(writer->tree, item->original, item->original_length, 1);
-		if (error != 0)
-			return error;
-		matches = disk_original_matches(item->key, item->original, item->key_length);
-		if (matches == 0)
-			return EINVAL;
-	}
-
-	/* Only a data item can have its key put into its value. */
-	if (item->inject && writer->tree != WB_IDB_TREE_DATA)
-		return EINVAL;
-
-	/* An index item holds no value. */
-	if (writer->tree == WB_IDB_TREE_INDEX) {
-		if (item->outside || item->payload_length != 0)
-			return EINVAL;
-	}
-
-	/* A value outside has some bytes; a value inside is where it says. */
-	if (item->outside) {
-		if (item->value_length == 0)
-			return EINVAL;
-	} else {
-		if (item->payload == NULL && item->payload_length != 0)
-			return EINVAL;
-	}
-
 	/* Succeeded: the item may be written. */
 	return 0;
+}
+
+/* Fills an item as handed to a caller from the key and the parts read. */
+static void
+disk_item_give(
+	const struct wb_buffer *key,
+	const struct disk_item *read,
+	struct wb_idb_leaf_item *item)
+{
+	/* Starts with nothing set. */
+	memset(item, 0, sizeof(*item));
+
+	/* The key, the original key and the value inside. */
+	item->key = key->data;
+	item->key_length = key->length;
+	item->original = read->original;
+	item->original_length = read->original_length;
+	item->payload = read->payload;
+	item->payload_length = read->payload_length;
+
+	/* What the flags say. */
+	if ((read->flags & DISK_ITEM_OUTSIDE) != 0)
+		item->outside = 1;
+	if ((read->flags & DISK_ITEM_INJECT) != 0)
+		item->inject = 1;
+
+	/* Where a value outside lies. */
+	item->value_number = read->value_number;
+	item->value_length = read->value_length;
+	item->value_hash = read->value_hash;
 }
 
 /* Writes a checked item after the last one and remembers its key. */
@@ -1279,25 +1153,25 @@ disk_writer_item(
 	at = out->data + out->length;
 	*at = (unsigned char)flags;
 	at++;
-	at += disk_varint_write(at, shared);
-	at += disk_varint_write(at, rest);
+	at += wb_idb_varint_write(at, shared);
+	at += wb_idb_varint_write(at, rest);
 	memcpy(at, item->key + shared, rest);
 	at += rest;
 
 	/* Writes the key that keeps -0. */
 	if (item->original != NULL) {
-		at += disk_varint_write(at, item->original_length);
+		at += wb_idb_varint_write(at, item->original_length);
 		memcpy(at, item->original, item->original_length);
 		at += item->original_length;
 	}
 
 	/* Writes the value, or where it lies. */
 	if (item->outside) {
-		at += disk_varint_write(at, item->value_number);
-		at += disk_varint_write(at, item->value_length);
-		disk_put_u64(at, item->value_hash);
+		at += wb_idb_varint_write(at, item->value_number);
+		at += wb_idb_varint_write(at, item->value_length);
+		wb_idb_put_u64(at, item->value_hash);
 	} else {
-		at += disk_varint_write(at, item->payload_length);
+		at += wb_idb_varint_write(at, item->payload_length);
 		if (item->payload_length != 0)
 			memcpy(at, item->payload, item->payload_length);
 	}
@@ -1330,38 +1204,38 @@ disk_item_parse(
 		return EINVAL;
 
 	/* How much of the key before is shared, then the rest of the key. */
-	error = disk_varint_read(items, length, at, &item->shared);
+	error = wb_idb_varint_read(items, length, at, &item->shared);
 	if (error != 0)
 		return error;
-	error = disk_bytes_read(items, length, at, &item->rest, &item->rest_length);
+	error = wb_idb_run_read(items, length, at, &item->rest, &item->rest_length);
 	if (error != 0)
 		return error;
 
 	/* The key that keeps -0, when there is one. */
 	if ((item->flags & DISK_ITEM_ORIGINAL) != 0) {
-		error = disk_bytes_read(items, length, at, &item->original, &item->original_length);
+		error = wb_idb_run_read(items, length, at, &item->original, &item->original_length);
 		if (error != 0)
 			return error;
 	}
 
 	/* A value inside is its own bytes. */
 	if ((item->flags & DISK_ITEM_OUTSIDE) == 0) {
-		error = disk_bytes_read(items, length, at, &item->payload, &item->payload_length);
+		error = wb_idb_run_read(items, length, at, &item->payload, &item->payload_length);
 		if (error != 0)
 			return error;
 		return 0;
 	}
 
 	/* A value outside is its number, its length and the hash of its bytes. */
-	error = disk_varint_read(items, length, at, &item->value_number);
+	error = wb_idb_varint_read(items, length, at, &item->value_number);
 	if (error != 0)
 		return error;
-	error = disk_varint_read(items, length, at, &item->value_length);
+	error = wb_idb_varint_read(items, length, at, &item->value_length);
 	if (error != 0)
 		return error;
 	if (length - *at < 8U)
 		return EINVAL;
-	item->value_hash = disk_get_u64(items + *at);
+	item->value_hash = wb_idb_get_u64(items + *at);
 	*at += 8U;
 
 	/* Succeeded: the item is read. */
@@ -1409,12 +1283,12 @@ disk_leaf_head(
 	/* The head comes first. */
 	if (length < DISK_LEAF_HEAD)
 		return EINVAL;
-	id.store = disk_get_u32(body);
-	id.tree = disk_get_u32(body + 4);
-	id.index = disk_get_u32(body + 8);
-	zero = disk_get_u32(body + 12);
-	id.number = disk_get_u64(body + 16);
-	count = disk_get_u64(body + DISK_LEAF_COUNT_AT);
+	id.store = wb_idb_get_u32(body);
+	id.tree = wb_idb_get_u32(body + 4);
+	id.index = wb_idb_get_u32(body + 8);
+	zero = wb_idb_get_u32(body + 12);
+	id.number = wb_idb_get_u64(body + 16);
+	count = wb_idb_get_u64(body + DISK_LEAF_COUNT_AT);
 
 	/* A tree that does not exist, an index number without an index, and the zero that is not. */
 	if (id.tree > WB_IDB_TREE_INDEX)
@@ -1456,6 +1330,7 @@ disk_leaf_walk(
 	struct wb_buffer *key)
 {
 	struct disk_item item;
+	struct wb_idb_leaf_item whole;
 	uint64_t number;
 	size_t at;
 	size_t start;
@@ -1471,7 +1346,7 @@ disk_leaf_walk(
 		if (error != 0)
 			return error;
 
-		/* The shared length, the order and the value have their rules. */
+		/* The shared length and the order have their rules. */
 		error = disk_leaf_item_check(leaf, key, number, &item);
 		if (error != 0)
 			return error;
@@ -1481,22 +1356,11 @@ disk_leaf_walk(
 		if (error != 0)
 			return error;
 
-		/* The key must be the keys of the tree. */
-		error = disk_key_shape(leaf->id.tree, key->data, key->length, 0);
+		/* Then the item by itself follows the rules of its tree. */
+		disk_item_give(key, &item, &whole);
+		error = wb_idb_item_check(leaf->id.tree, &whole);
 		if (error != 0)
 			return error;
-
-		/* An original key is the key with -0 kept. */
-		if (item.original != NULL) {
-			if (item.original_length != key->length)
-				return EINVAL;
-			error = disk_key_shape(leaf->id.tree, item.original, item.original_length, 1);
-			if (error != 0)
-				return error;
-			error = disk_original_matches(key->data, item.original, key->length);
-			if (error == 0)
-				return EINVAL;
-		}
 
 		/* Notes where each block starts. */
 		if (number % WB_IDB_LEAF_RESTART == 0)
@@ -1511,7 +1375,7 @@ disk_leaf_walk(
 	return 0;
 }
 
-/* Checks an item's shared length, order, size and value against the key before. */
+/* Checks an item's shared length, order and size against the key before. */
 static int
 disk_leaf_item_check(
 	const struct wb_idb_leaf *leaf,
@@ -1560,20 +1424,6 @@ disk_leaf_item_check(
 		limit = 2U * (size_t)WB_IDB_KEY_MAX;
 	if (item->rest_length > limit - shared)
 		return EINVAL;
-
-	/* A value outside has some bytes. */
-	if ((item->flags & DISK_ITEM_OUTSIDE) != 0 && item->value_length == 0)
-		return EINVAL;
-
-	/* Only a data item can have its key put into its value. */
-	if ((item->flags & DISK_ITEM_INJECT) != 0 && leaf->id.tree != WB_IDB_TREE_DATA)
-		return EINVAL;
-
-	/* An index item holds no value. */
-	if (leaf->id.tree == WB_IDB_TREE_INDEX) {
-		if ((item->flags & DISK_ITEM_OUTSIDE) != 0 || item->payload_length != 0)
-			return EINVAL;
-	}
 
 	/* Succeeded: the item follows the rules. */
 	return 0;

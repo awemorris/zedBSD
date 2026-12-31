@@ -168,6 +168,7 @@ static int input_equal_folded(const struct vm_string *string, const char *ascii)
 static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
+static int input_canvas_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static int input_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
@@ -195,6 +196,7 @@ static int input_double_click(struct page *page, struct dom_node *target, const 
 static void input_mouse_place(struct page *page, struct dom_node *target, const struct page_pointer *pointer, struct bind_mouse *mouse);
 static int input_in_document(const struct dom_node *node);
 static struct dom_node *input_anchor_of(struct dom_node *node);
+static int input_link_edited(struct dom_node *node);
 
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
@@ -290,11 +292,13 @@ input_mouse_event_at(
 	struct vm_cover cover;
 	vm_value kept_realm;
 	size_t mark;
+	int disabled;
 	int error;
 	int ended;
 
-	/* A click in a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
-	if (strcmp(type, "click") == 0 && page_input_disabled_around(target)) {
+	/* A click at a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
+	disabled = strcmp(type, "click") == 0 && page_input_disabled_around(target);
+	if (disabled && page_input_disabled_at(target)) {
 		*canceled = 1;
 		return 0;
 	}
@@ -323,7 +327,7 @@ input_mouse_event_at(
 	}
 
 	/* The user's click of a checkbox or a radio button changes it before the listeners, and back when one cancels the click; otherwise it fires input and change, which is all it does. */
-	if (activate && strcmp(type, "click") == 0) {
+	if (activate && !disabled && strcmp(type, "click") == 0) {
 		control = bind_click_activator(target);
 		if (control != NULL)
 			error = bind_click_pre_activate(&state, control);
@@ -346,6 +350,10 @@ input_mouse_event_at(
 		vm_cover_task_end(page->heap, cover);
 		vm_pin_leave(page->heap, mark);
 	}
+
+	/* What is in a disabled form control hears the click, but the click activates nothing. */
+	if (disabled)
+		*canceled = 1;
 	if (state.element != NULL) {
 		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || *canceled);
 		if (error == 0)
@@ -884,7 +892,7 @@ page_focus_move(
 	size_t next;
 	long order;
 	int connected;
-	int from_negative;
+	int from_outside;
 	int has_mark;
 	int mark_before;
 	int mark_end;
@@ -1024,9 +1032,12 @@ page_focus_move(
 			place = index;
 	}
 
-	/* A focused element with a negative tabindex is no stop: the order again, with it in its place in the tree. */
-	from_negative = current != NULL && index == count && input_focusable(page, current, &order) && order < 0;
-	if (from_negative) {
+	/*
+	 * A focused element with a negative tabindex is no stop, nor is one under a
+	 * host or a slot with one: the order again, with it in its place in the tree.
+	 */
+	from_outside = current != NULL && index == count && input_focusable(page, current, &order);
+	if (from_outside) {
 		page->tab_start = current;
 		count = 0;
 		error = input_order(page, page->document, stops, &count, 0);
@@ -1082,7 +1093,7 @@ page_focus_move(
 	wrap = 0;
 	if (!backward &&
 	    count > 0 &&
-	    (from_negative || (has_mark && mark_wrap)))
+	    (from_outside || (has_mark && mark_wrap)))
 		wrap = 1;
 	chosen = NULL;
 	memset(&groups, 0, sizeof(groups));
@@ -1198,6 +1209,28 @@ input_scope_owner(
 	if (element->shadow_root != NULL)
 		return 1;
 	return dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
+}
+
+/* Tells whether the element that Tab's order is gathered again for is in the scope an element owns, or in one inside it. */
+static int
+input_scope_holds_start(
+	const struct page *page,
+	const struct dom_element *owner)
+{
+	const struct dom_node *node;
+
+	/* Only while the order is gathered for one. */
+	if (page->tab_start == NULL)
+		return 0;
+
+	/* Up from the element, by the slots and the hosts it is shown in. */
+	node = dom_event_parent(&page->tab_start->node, &page->tab_start->node, 1);
+	while (node != NULL) {
+		if (node == &owner->node)
+			return 1;
+		node = dom_event_parent(node, node, 1);
+	}
+	return 0;
 }
 
 /* Finds the node after another in a scope's tree order, within a root: the subtrees of the scopes it owns are left out. */
@@ -1331,11 +1364,17 @@ input_scope_gather(
 			stop = 1;
 		owner = input_scope_owner(element);
 
-		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
+		/*
+		 * An owner of a scope takes its tabindex's place, or the first when it has none.  A negative one leaves its scope
+		 * out too, unless the order starts in it: the move goes on from there.
+		 */
 		if (owner) {
 			set = input_tabindex(page, element, &value);
-			if (set == INPUT_TABINDEX_SET && value < 0)
-				continue;
+			if (set == INPUT_TABINDEX_SET && value < 0) {
+				owner = input_scope_holds_start(page, element);
+				if (!owner && !stop)
+					continue;
+			}
 			if (!focusable)
 				order = set == INPUT_TABINDEX_SET ? value : 0;
 		}
@@ -2896,9 +2935,11 @@ page_link_click_apart(
 	if (error != 0)
 		return error;
 
-	/* The link around it, if there is one, which its window follows apart from the page. */
+	/* The link around it, if there is one the person does not edit, which its window follows apart from the page. */
 	wb_buffer_init(&href);
-	error = page_link_of(page, target, &href, &found);
+	found = 0;
+	if (!input_link_edited(target))
+		error = page_link_of(page, target, &href, &found);
 	wb_buffer_release(&href);
 	if (error == 0 && found)
 		error = bind_click_follow(page_input_window(page, target), (struct dom_element *)target, BIND_CLICK_USER | BIND_CLICK_APART);
@@ -2966,6 +3007,10 @@ input_click_carry(
 		anchor = target;
 	}
 
+	/* A link the person edits is not followed: the click places the caret in it. */
+	if (input_link_edited(anchor))
+		anchor = NULL;
+
 	/* The element and the node of its link, held while the activations run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
@@ -3007,6 +3052,20 @@ input_click_carry(
 
 	/* Succeeded: the click is carried out. */
 	return 0;
+}
+
+/* Tells whether the link around a node is in what the person edits (contenteditable, or a document in designMode). */
+static int
+input_link_edited(
+	struct dom_node *node)
+{
+	struct dom_node *link;
+
+	/* The link, when there is one. */
+	link = input_anchor_of(node);
+	if (link == NULL)
+		return 0;
+	return dom_element_edited((const struct dom_element *)link);
 }
 
 /*
@@ -4421,6 +4480,29 @@ page_input_disabled_around(
 }
 
 /*
+ * Tells whether a mouse event at a node is one at a disabled form control itself, which hears no press, release or
+ * click.  An element in the control does: the event then ends below the control (the event's path stops there).
+ */
+int
+page_input_disabled_at(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* The element, or the one a text is in. */
+	while (node != NULL && node->type != DOM_ELEMENT)
+		node = dom_flat_parent(node);
+	if (node == NULL)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->tag == DOM_TAG_FIELDSET)
+		return 0;
+
+	/* Succeeded: whether that element is disabled. */
+	return dom_element_disabled(element);
+}
+
+/*
  * Finds the element under a point of the document, or the root element when no box is there (deep: in the document of
  * the iframe the point is in).  *blank says the point is in the document of a blank iframe whose browsing context is
  * not made yet: nothing in it listens, and the element is the iframe, which stands for that document in its own.  A
@@ -5787,7 +5869,8 @@ input_frame_shown(
  * that visibility does not hide (an SVG element is drawn with the picture
  * of its outermost svg, an area with its img, input_box_node).  One in the
  * content that content-visibility auto skips now is drawn when it would be
- * with that content shown (page_auto_shown).
+ * with that content shown (page_auto_shown), and one inside a drawn canvas,
+ * which stands for what the canvas shows, when it would have a box.
  */
 static int
 input_rendered(
@@ -5807,6 +5890,11 @@ input_rendered(
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
 	if (box == NULL) {
+		/* The content of a canvas has no boxes. */
+		shown = input_canvas_rendered(page, tree, node);
+		if (shown)
+			return 1;
+
 		/* One without a box is not drawn, unless content-visibility auto skips it (the focus shows it), as it does in the page's own document only. */
 		if (tree != &page->layout)
 			return 0;
@@ -5822,6 +5910,61 @@ input_rendered(
 
 	/* The element is drawn. */
 	return 1;
+}
+
+/*
+ * Tells whether an element without a box is in the content of a canvas that is
+ * drawn, and would be drawn itself: nothing from it up to the canvas has no
+ * display, and visibility does not hide it.
+ */
+static int
+input_canvas_rendered(
+	struct page *page,
+	const struct layout_tree *tree,
+	const struct dom_node *node)
+{
+	const struct dom_node *canvas;
+	const struct dom_node *walk;
+	const struct layout_box *box;
+	struct css_style *style;
+	int found;
+	int shown;
+	int error;
+
+	/* The nearest canvas around an element. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	canvas = dom_flat_parent(node);
+	found = 0;
+	while (canvas != NULL && !found) {
+		found = dom_element_is(canvas, DOM_NS_HTML, DOM_TAG_CANVAS);
+		if (!found)
+			canvas = dom_flat_parent(canvas);
+	}
+	if (!found)
+		return 0;
+
+	/* The canvas has a box. */
+	box = layout_box_of(tree, canvas);
+	if (box == NULL)
+		return 0;
+
+	/* The styles of the element and of what is between the two, which the layout made no boxes of. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	shown = 1;
+	for (walk = node; walk != canvas && shown; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		error = page_computed_style(page, (struct dom_element *)walk, style);
+		if (error != 0 || style->display == CSS_DISPLAY_NONE || (walk == node && style->visibility != 0))
+			shown = 0;
+	}
+	free(style);
+
+	/* Reports whether it would be drawn. */
+	return shown;
 }
 
 /*
@@ -6266,9 +6409,9 @@ input_takes_focus(
 
 /*
  * Finds the element of a dialog or a popover that takes the focus when it
- * is shown, as Chromium does.  A dialog's: the first element in it with
- * autofocus that can take the focus, else the first that can, else the
- * dialog itself.  A popover's: itself when it has autofocus and can take
+ * is shown, as Chromium does.  A dialog's: itself when it has autofocus and
+ * can take the focus, else the first element in it with autofocus that can,
+ * else the first that can, else the dialog itself.  A popover's: itself when it has autofocus and can take
  * the focus, else the first element in it with autofocus that can, else
  * none.
  */
@@ -6286,8 +6429,8 @@ input_delegate(
 	int autofocus;
 	int takes;
 
-	/* A popover's own autofocus (one that delegates the focus gives it to its shadow tree). */
-	if (how == BIND_FOCUS_POPOVER && dom_attribute_ascii(root, "autofocus") != NULL) {
+	/* Its own autofocus (one that delegates the focus gives it to its shadow tree). */
+	if ((how == BIND_FOCUS_POPOVER || how == BIND_FOCUS_DIALOG) && dom_attribute_ascii(root, "autofocus") != NULL) {
 		area = input_area(page, root, laid_out, 0);
 		if (area != NULL)
 			return area;

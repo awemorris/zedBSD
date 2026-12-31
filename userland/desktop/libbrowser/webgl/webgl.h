@@ -22,6 +22,8 @@
 #ifndef KEILAND_BROWSER_WEBGL_H
 #define KEILAND_BROWSER_WEBGL_H
 
+#include "gpu/session.h"
+
 #include <GLES3/gl3.h>
 
 #include <stddef.h>
@@ -30,8 +32,8 @@
 /* The images one canvas turns over: one shown, one committed and one to draw into. */
 #define WEBGL_IMAGES		3U
 
-/* The most sessions of a process. */
-#define WEBGL_SESSIONS		8U
+/* The most sessions of a process, which it shares with the other GPU sessions (gpu/session.h). */
+#define WEBGL_SESSIONS		GPU_SESSIONS
 
 /* The maker of shared images (gpu/share.h) and a shared image the page holds (paint/shared-image.h). */
 struct gpu_share;
@@ -57,8 +59,9 @@ struct webgl_attributes {
  * Opens the session of an origin for an agent, or takes one more hold of the
  * one that is open.  agent is only compared, never read; the calls of one
  * agent's session are made by one thread at a time.  Reports 0, ENOTSUP when
- * EGL cannot give this machine a device, EBUSY when WEBGL_SESSIONS are open,
- * ENOMEM or EIO.
+ * EGL cannot give this machine a device or the program gave no threads, EBUSY
+ * when the process's GPU sessions are all taken, EPERM for a site refused one
+ * after a loss, ENOMEM or EIO.
  */
 int webgl_session_open(struct gpu_share *share, const void *agent, const char *origin, struct webgl_session **session);
 void webgl_session_close(struct webgl_session *session);

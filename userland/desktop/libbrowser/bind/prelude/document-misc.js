@@ -49,6 +49,18 @@
       });
     })();
   }
+  // ---- document.open(url, name, features): window.open's steps, for a document that is shown (the shorter calls open a stream)
+  if (typeof g.Document === 'function' && typeof g.open === 'function') (function () {
+    var STREAM = g.Document.prototype.open, OPEN = g.open, VIEW = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'defaultView').get;
+    def(g.Document.prototype, 'open', { open() {
+      var view;
+      if (arguments.length < 3) return REFLECT_APPLY(STREAM, this, arguments);
+      view = REFLECT_APPLY(VIEW, this, []);
+      if (view === null)
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'Document': The document has no window associated.", 'InvalidAccessError');
+      return REFLECT_APPLY(view === g ? OPEN : view.open, view, [arguments[0], arguments[1], arguments[2]]);
+    } }.open);
+  })();
   // ---- Symbol.unscopables of the DOM interfaces: the names a with statement or an event handler attribute does not take from the object
   (function () {
     var u = function (C, names) {

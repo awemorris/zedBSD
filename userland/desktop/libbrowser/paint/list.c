@@ -1011,7 +1011,8 @@ static int list_large_text_push(struct list_walk *walk, const struct paint_item 
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
-static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top, int push);
+static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top);
+static int list_layer_cuts(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top);
 static void list_clip_scale(struct list_walk *walk, size_t at, const struct layout_box *box, const struct layout_box *top);
 static void list_pin_set(struct list_walk *walk, uint32_t pin);
 static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
@@ -1139,8 +1140,10 @@ paint_build_items(
 		walk.vt_hide = 1;
 		walk.loop_groups = 1;
 	}
-	if (tree->transition != NULL && tree->transition->show && tree->transition->count != 0 && tree->transition->names[0].is_root) {
+	if (tree->transition != NULL && tree->transition->show && layout_transition_covers(tree->transition)) {
 		list->canvas_color = list_canvas_default(tree);
+		if (tree->transition->framed)
+			list->canvas_set = 0;
 		walk.canvas_box = NULL;
 		error = layout_stacking_order(tree, &order_vt, &flow_index);
 		if (error != 0) {
@@ -1168,7 +1171,7 @@ paint_build_items(
 				if (!held)
 					fade *= up->style->opacity;
 			}
-			clips = list_layer_clips(&walk, layer, NULL, 1);
+			clips = list_layer_clips(&walk, layer, NULL);
 			first = list->items.count;
 
 			list_layer_turn(&walk, turn);
@@ -1302,7 +1305,7 @@ list_turn_paint(
 	/* The groups and clips around it, and the pin that moves it; a group applies its box's opacity when it ends. */
 	list_layer_groups(walk, layer);
 	fade = list_layer_opacity(walk, layer, NULL);
-	clips = list_layer_clips(walk, layer, NULL, 1);
+	clips = list_layer_clips(walk, layer, NULL);
 	list_pin_box(walk, layer);
 
 	/* The turn, scaled and faded as the boxes around it are. */
@@ -3120,13 +3123,13 @@ list_filter_grouped(const struct layout_box *box)
 	return box->style->filter_count != 0 && box->parent != NULL;
 }
 
-/* Tells whether a box's opacity makes a group of its painting (not the root's, nor in a capture of a view transition, whose loop makes no groups). */
+/* Tells whether a box's opacity makes a group of its painting (not the root's; in a capture of a view transition, whose loop makes no groups, the box's own painting makes it). */
 static int
 list_opacity_grouped(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	return walk->loop_groups && box->style->opacity < 1.0f && box->parent != NULL;
+	return (walk->loop_groups || walk->vt_capturing) && box->style->opacity < 1.0f && box->parent != NULL;
 }
 
 /* Tells whether the loop over the layers has a box's group open: the group applies the box's opacity when it ends. */
@@ -3167,6 +3170,10 @@ list_backdrop_before(
 	turns = list_box_turns(box);
 	if (turns)
 		return 0;
+
+	/* So does a mask's group that only masks and fades: it is drawn onto the page, and its backdrop is masked there. */
+	if (!list_filter_grouped(box) && !(walk->blends != 0 && list_box_blends(box)) && !list_box_isolates(walk, box) && list_mask_grouped(walk, box))
+		return 0;
 	return 1;
 }
 
@@ -3205,7 +3212,7 @@ list_group_backdrop(
 		fade = list_layer_opacity(walk, box, NULL);
 		if (fade <= LIST_OPACITY_NONE)
 			return;
-		clips = list_layer_clips(walk, box, NULL, 1);
+		clips = list_layer_clips(walk, box, NULL);
 		list_pin_box(walk, box);
 	}
 
@@ -3398,19 +3405,22 @@ list_mask_clip(
 	int found;
 	int error;
 
-	/* A url()'s rectangle is its clipPath's; another shape's is around its outline. */
+	/* An outline's rectangle is around it; a url() whose clipPath has none has the clipPath's. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
 	vec_lines_init(&lines);
 	evenodd = 0;
-	if (box->style->clip_url != NULL) {
-		tree = walk->source != NULL ? walk->source : walk->tree;
-		if (!layout_clip_path_shape(tree, box, &shape))
-			return;
-	} else {
-		error = layout_clip_path_outline(box, &lines, &evenodd, &found);
-		if (error != 0) {
-			walk->error = error;
+	error = layout_clip_path_outline(tree, box, &lines, &evenodd, &found);
+	if (error != 0) {
+		vec_lines_release(&lines);
+		walk->error = error;
+		return;
+	}
+	if (!found && box->style->clip_url != NULL) {
+		if (!layout_clip_path_shape(tree, box, &shape)) {
+			vec_lines_release(&lines);
 			return;
 		}
+	} else {
 		if (!found) {
 			vec_lines_release(&lines);
 			return;
@@ -3517,8 +3527,8 @@ list_mask_clip_draw(
 	bitmap->width = width;
 	bitmap->height = height;
 
-	/* A url()'s coverage is drawn from its clipPath by the tree. */
-	if (box->style->clip_url != NULL) {
+	/* A url() with no outline has its coverage drawn from its clipPath by the tree. */
+	if (lines->contour_count == 0) {
 		tree = walk->source != NULL ? walk->source : walk->tree;
 		owner = box;
 		while (owner != NULL && owner->node == NULL)
@@ -4151,7 +4161,7 @@ list_layer_groups(
 			list_group_backdrop(walk, chain[count], 1);
 
 		/* A group is cut by the clips around its box after it is filtered or turned: they start before it (those not already around a group open). */
-		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, 1);
+		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL);
 		list_pin_box(walk, chain[count]);
 		walk->group_items[walk->group_depth] = walk->list->items.count;
 		walk->group_placed[walk->group_depth] = 0;
@@ -4176,6 +4186,9 @@ list_clip_path(
 	struct list_area area;
 	layout_unit width;
 	layout_unit height;
+	float right;
+	float bottom;
+	int shaped;
 	int side;
 
 	/* The border box, which clip: rect() measures. */
@@ -4212,6 +4225,17 @@ list_clip_path(
 		walk->url_clips = 1;
 	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
+
+	/* A shape the group's mask draws has its edges there: the rectangle only holds the whole pixels of it (as the mask's does), so that no edge is thinned twice. */
+	shaped = box->svg_fo == NULL || !box->svg_fo->cover ? list_clip_shaped(walk, box) : 0;
+	if (shaped) {
+		right = ceilf(shape.x + shape.width);
+		bottom = ceilf(shape.y + shape.height);
+		shape.x = floorf(shape.x);
+		shape.y = floorf(shape.y);
+		shape.width = right - shape.x;
+		shape.height = bottom - shape.y;
+	}
 	list_clip_push(walk, &shape, box->x, box->y);
 
 	/* The clip is started. */
@@ -4530,7 +4554,12 @@ list_box_own(
 
 	/* The old or new image of a view transition name. */
 	if (own && (box->vt_old != NULL || box->vt_new != NULL)) {
+		clips = layout_clip_axes(box) != 0U;
+		if (clips)
+			list_clip(walk, box);
 		list_vt_image(walk, box);
+		if (clips)
+			list_unclip(walk);
 		return;
 	}
 
@@ -10797,10 +10826,16 @@ list_frame(
 	struct list_area area;
 	uint64_t number;
 	size_t index;
+	int skips;
 	int error;
 
 	if (walk->error != 0 || walk->source == NULL || walk->source->frame_paint == NULL || box->node == NULL ||
 	    box->node->type != DOM_ELEMENT || box->width <= 0 || box->height <= 0)
+		return;
+
+	/* The document of a box whose content is skipped is not shown. */
+	skips = layout_box_skips(box);
+	if (skips)
 		return;
 	element = (const struct dom_element *)box->node;
 	if (element->ns != DOM_NS_HTML)
@@ -14767,6 +14802,12 @@ list_image(
 {
 	struct layout_box placed;
 	int clipped;
+	int skips;
+
+	/* The picture of a box whose content is skipped is not shown. */
+	skips = layout_box_skips(box);
+	if (skips)
+		return;
 
 	/* A broken replaced box paints its fallback frame and icon inside its content box. */
 	if (box->image == NULL && box->broken != 0) {
@@ -16081,6 +16122,10 @@ list_mask_solid(
 
 	/* A mask of several layers, or of an operator, a clip, an origin or a mode of its own, is not tiled into the color. */
 	if (box->style->mask_more != NULL)
+		return 0;
+
+	/* A backdrop filter is masked too, which only the mask of a group does. */
+	if (box->style->backdrop_filter_count != 0)
 		return 0;
 
 	/* A <mask> element's drawing covers more than the color (it is not tiled into it). */
@@ -20266,16 +20311,15 @@ _Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips t
  * fixed one up to the box that contains it, or all of them in the viewport, and a box
  * inside one escapes what it escapes),
  * the outermost first, each scaled as the content of its box is (up to top,
- * as list_layer_scale), and reports how many were added (push zero only
- * counts them).  Those around the box of an open group were added before
+ * as list_layer_scale), then those of the clip-paths around it, which none
+ * escapes, and reports how many were added.  Those around the box of an open group were added before
  * that group (list_layer_groups) and are left out.
  */
 static int
 list_layer_clips(
 	struct list_walk *walk,
 	const struct layout_box *layer,
-	const struct layout_box *top,
-	int push)
+	const struct layout_box *top)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
 	const struct layout_box *grouped;
@@ -20283,6 +20327,7 @@ list_layer_clips(
 	size_t at;
 	int count;
 	int clips;
+	int cuts;
 
 	/* The clipping ancestors it does not escape, nearest first, up to the box of the innermost open group (its own clip is inside the group). */
 	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
@@ -20298,14 +20343,51 @@ list_layer_clips(
 	}
 
 	/* The clips, the outermost first, each moved as the box of the clip is. */
-	for (clips = count; push && clips > 0; clips--) {
+	for (clips = count; clips > 0; clips--) {
 		list_pin_box(walk, around[clips - 1]);
 		at = walk->list->items.count;
 		list_clip(walk, around[clips - 1]);
 		list_clip_scale(walk, at, around[clips - 1], top);
 	}
 
+	/* The clip-paths. */
+	cuts = list_layer_cuts(walk, layer, top);
+
 	/* Reports how many there are. */
+	return count + cuts;
+}
+
+/*
+ * Adds the clips of the clip-paths and the clip: rect() of the boxes around a
+ * layer up to top (NULL: up to the root), each scaled as the content of its
+ * box is, and reports how many were added: they cut all that is inside the
+ * box, wherever its containing block is.  Those of the boxes around that of
+ * an open group were added before that group.
+ * https://drafts.fxtf.org/css-masking-1/#the-clip-path
+ */
+static int
+list_layer_cuts(
+	struct list_walk *walk,
+	const struct layout_box *layer,
+	const struct layout_box *top)
+{
+	const struct layout_box *grouped;
+	const struct layout_box *up;
+	size_t at;
+	int count;
+
+	/* Each box up to that of the open group or the top; an inline box's clip-path cuts what is in its lines alone. */
+	grouped = list_group_open(walk);
+	count = 0;
+	for (up = layer; up != NULL && up != grouped && up != top;) {
+		up = layout_above(up);
+		if (up == NULL || up->kind == LAYOUT_INLINE || (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect))
+			continue;
+		list_pin_box(walk, up);
+		at = walk->list->items.count;
+		count += list_clip_path(walk, up);
+		list_clip_scale(walk, at, up, top);
+	}
 	return count;
 }
 
@@ -20561,11 +20643,7 @@ list_vt_named(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	if (walk->transition == NULL || box->node == NULL || box->parent == NULL)
-		return 0;
-	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED && box->kind != LAYOUT_INLINE)
-		return 0;
-	if (box->style->view_transition_name == NULL)
+	if (walk->transition == NULL || box->parent == NULL || !layout_transition_named(box))
 		return 0;
 	return layout_transition_find(walk->transition, layout_transition_name_of(walk->transition, box)) != NULL;
 }
@@ -20662,7 +20740,10 @@ list_vt_paint(
 	}
 	if (capture == NULL) {
 		sub.canvas_box = list_canvas(walk->tree, &color);
-		list_rect(&sub, 0, 0, walk->tree->viewport_width, walk->tree->viewport_height, color);
+
+		/* What is around a frame shows through a document with no background, as when no transition is shown. */
+		if (sub.canvas_box != NULL || !walk->transition->framed)
+			list_rect(&sub, walk->tree->scroll_x, walk->tree->scroll_y, walk->tree->viewport_width, walk->tree->viewport_height, color);
 		list_canvas_background(&sub, walk->tree);
 		for (index = 0; index < order.count; index++) {
 			if (index == flow_index)
@@ -20674,7 +20755,7 @@ list_vt_paint(
 			fade = list_layer_opacity(&sub, layer, NULL);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, NULL, 1);
+			clips = list_layer_clips(&sub, layer, NULL);
 			first = sub.list->items.count;
 			list_layer_turn(&sub, turn);
 			list_layer_scale(&sub, first, layer, NULL);
@@ -20724,7 +20805,7 @@ list_vt_paint(
 			fade = list_layer_opacity(&sub, layer, capture);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, capture, 1);
+			clips = list_layer_clips(&sub, layer, capture);
 			first = sub.list->items.count;
 			if (layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED)
 				list_layer_turn(&sub, turn);
@@ -20894,6 +20975,7 @@ list_vt_image(
 	const struct paint_shadow *shadow_from;
 	struct paint_shadow *shadow_to;
 	struct layout_rect from;
+	struct list_area area;
 	layout_unit dx;
 	layout_unit dy;
 	layout_unit left;
@@ -20902,6 +20984,7 @@ list_vt_image(
 	layout_unit height;
 	size_t first;
 	size_t index;
+	int whole;
 	int error;
 
 	if (walk->error != 0 || walk->tree == NULL)
@@ -20921,9 +21004,9 @@ list_vt_image(
 		from.y = snapshot->y;
 		from.width = snapshot->width;
 		from.height = snapshot->height;
-	} else if (entry->is_root) {
-		from.x = 0;
-		from.y = 0;
+	} else if (entry->new_is_root) {
+		from.x = walk->tree->scroll_x;
+		from.y = walk->tree->scroll_y;
 		from.width = walk->tree->viewport_width;
 		from.height = walk->tree->viewport_height;
 	} else {
@@ -20934,6 +21017,16 @@ list_vt_image(
 			return;
 	}
 	list_vt_fit(box, &from, &left, &top, &width, &height);
+
+	/* The page's own picture is the viewport's, whatever lies past it. */
+	whole = snapshot != NULL ? entry->is_root : entry->new_is_root;
+	if (whole) {
+		area.x = dx + left;
+		area.y = dy + top;
+		area.width = width;
+		area.height = height;
+		list_clip_rect(walk, &area);
+	}
 
 	first = walk->list->items.count;
 	shadow_from = NULL;
@@ -20996,6 +21089,8 @@ list_vt_image(
 	error = list_vt_remap(walk->list, first, &from, dx + left, dy + top, width, height);
 	if (error != 0)
 		walk->error = error;
+	if (whole)
+		list_unclip(walk);
 }
 
 /* The room a filter's program takes in a snapshot's block, each on a boundary its fields may stand on. */
@@ -21045,6 +21140,10 @@ snapshot_image(
 	own->view_ratio = bitmap->view_ratio;
 	own->vector = bitmap->vector;
 	own->layer = bitmap->layer;
+
+	/* How its pixels are read: a gradient's ramp, and the rows of a cover's front picture. */
+	own->ramp = bitmap->ramp;
+	own->front_row = bitmap->front_row;
 	return 0;
 }
 
@@ -21189,14 +21288,13 @@ paint_transition_capture(
 	size_t index;
 	int error;
 
-	memset(&list, 0, sizeof(list));
-	wb_arena_init(&list.arena, 0);
-	wb_vector_init(&list.items, sizeof(struct paint_item));
+	paint_list_init(&list);
 	memset(&walk, 0, sizeof(walk));
 	walk.list = &list;
 	walk.text = tree->text;
 	walk.viewport_width = tree->viewport_width;
 	walk.viewport_height = tree->viewport_height;
+	walk.source = tree;
 	walk.tree = tree;
 	walk.transition = transition;
 	error = list_vt_paint(&walk, box);
@@ -21246,8 +21344,8 @@ paint_transition_capture(
 		return error;
 	}
 	if (box == NULL) {
-		snapshot->x = 0;
-		snapshot->y = 0;
+		snapshot->x = tree->scroll_x;
+		snapshot->y = tree->scroll_y;
 		snapshot->width = tree->viewport_width;
 		snapshot->height = tree->viewport_height;
 	} else {
