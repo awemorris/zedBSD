@@ -1,0 +1,52 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The place under the pointer in vertical text</title>
+<style>@font-face { font-family: W; src: url(web.ttf); } body { margin: 0; font: 20px/24px W; } #h { position: absolute; left: 20px; top: 20px; width: 120px; height: 140px; outline: 0; }</style>
+<div id="h" contenteditable></div>
+<script>
+// On load, caretPositionFromPoint() at points within the host in each vertical mode, then the rectangle of one of its
+// positions.  Then key 2 takes the next case, and each release of the mouse says where the selection is.  The points
+// keep clear of the middles of the characters, where a pixel decides.
+var h = document.getElementById('h'), at = -1, cases = [];
+var modes = ['vertical-rl', 'vertical-lr', 'sideways-lr', 'sideways-rl'];
+var contents = { lines: 'abcde fgh<br>ij klm nop<br>qrs tuv', paras: '<div>abc def ghi jkl mno</div><div>pq</div>' };
+modes.forEach(function (mode) {
+	Object.keys(contents).forEach(function (content) { cases.push([mode, content]); });
+});
+function place(node, offset) {
+	var i = [].indexOf.call(h.childNodes, node), d;
+	if (i < 0 && node && node.parentNode && node.parentNode !== h) { d = [].indexOf.call(h.childNodes, node.parentNode); if (d >= 0) return 'd' + d + ':' + offset; }
+	return (i < 0 ? (node === h ? 'H' : node && node.nodeName) : i) + ':' + offset;
+}
+function set(mode, content) {
+	h.style.writingMode = mode;
+	h.innerHTML = contents[content];
+}
+addEventListener('keydown', function (e) {
+	if (e.key !== '2') return;
+	e.preventDefault();
+	at++;
+	set(cases[at][0], cases[at][1]);
+	console.log('TT case ' + cases[at].join(' '));
+});
+addEventListener('mouseup', function (e) {
+	setTimeout(function () {
+		var sel = getSelection();
+		console.log('TT click ' + e.clientX + ',' + e.clientY + ' ' + place(sel.anchorNode, sel.anchorOffset) + ' ' + place(sel.focusNode, sel.focusOffset));
+	}, 0);
+});
+document.fonts.load('20px W').then(function () {
+	cases.forEach(function (one) {
+		var rect;
+		set(one[0], one[1]);
+		[22, 41, 50, 70, 90, 100, 117, 133, 139].forEach(function (x) {
+			var out = [22, 27, 40, 57, 83, 121, 148].map(function (y) {
+				var p = document.caretPositionFromPoint(x, y);
+				return p ? place(p.offsetNode, p.offset) : '-';
+			});
+			console.log('TT grid ' + one.join(' ') + ' x=' + x + ' ' + out.join(' '));
+		});
+		rect = document.caretPositionFromPoint(100, 57).getClientRect();
+		console.log('TT rect ' + one.join(' ') + ' ' + [rect.x, rect.y, rect.width, rect.height].map(Math.round).join(','));
+	});
+	h.innerHTML = '';
+});
+</script>

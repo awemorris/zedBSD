@@ -89,7 +89,8 @@
       if (v.loose || !REGEXP_TEST(BLANK, data)) return true;
       // White space alone may have collapsed to nothing.
       list = native.textRects ? native.textRects(node, 0, data.length) : null;
-      for (i = 0; list && i + 3 < list.length; i += 4) if (list[i + 2] > 0) return true;
+      // (Collapsed white space has no width in a horizontal line and no height in a vertical one.)
+      for (i = 0; list && i + 3 < list.length; i += 4) if (list[i + 2] > 0 && list[i + 3] > 0) return true;
       return false;
     }
     // The node after or before one in document order within the root, not entering what has no places.
@@ -196,47 +197,57 @@
       if (!leaf) return null;
       return forward ? startOf(leaf) : endOf(leaf);
     }
-    // The caret's [x, y, height] at a place, or null; kept with the place, as the layout walks the paragraph's lines for each
-    // and does not change while a move is found.
-    function rectOf(p) {
-      var b;
+    // A vertical line's caret (one with a width) as [along its line, across the lines, its thickness, sign], so that the along
+    // coordinate runs the way of the line and the across one grows toward the next line, as x and y do in horizontal text;
+    // sign is that of the along coordinate to the viewport's y.
+    function turned(v, p, r) {
+      var mode = styleOf(v, PARENT(p.n)).writingMode;
+      if (mode === 'sideways-lr') return [-r[1], r[0], r[3], -1];
+      if (mode === 'vertical-lr') return [r[1], r[0], r[3], 1];
+      return [r[1], -(r[0] + r[3]), r[3], 1];
+    }
+    // The caret's [x, y, height, 0] at a place (turned in a vertical line), or null; kept with the place, as the layout walks
+    // the paragraph's lines for each and does not change while a move is found.
+    function rectOf(v, p) {
+      var b, r;
       if (p.r === undefined) {
         b = boundary(p);
-        p.r = native.caretRect ? native.caretRect(b[0], b[1]) : null;
+        r = native.caretRect ? native.caretRect(b[0], b[1]) : null;
+        p.r = r && r[3] > 0 ? turned(v, p, r) : r;
       }
       return p.r;
     }
-    // Two caret rectangles on one line are less than half the shorter one's height apart.
+    // Two caret rectangles on one line are less than half the shorter one's thickness (across the line) apart.
     function sameLine(a, b) { return ABS(a[1] - b[1]) < (a[2] < b[2] ? a[2] : b[2]) / 2; }
     function samePlace(a, b) { return ABS(a[0] - b[0]) < 0.5 && sameLine(a, b); }
     // The next place the caret is drawn elsewhere (collapsed white space is passed; a paragraph's edge is one step), or null.
     function step(v, p, forward) {
-      var from = rectOf(p), block = blockOf(v, p.n), n = p, r, m;
+      var from = rectOf(v, p), block = blockOf(v, p.n), n = p, r, m;
       for (;;) {
         n = neighbor(v, n, forward);
         if (!n) return null;
         if (blockOf(v, n.n) !== block) {
           // The first drawn place of the paragraph entered.
-          r = rectOf(n);
+          r = rectOf(v, n);
           for (;;) {
             m = neighbor(v, n, forward);
-            if (!r || !m || m.n !== n.n || !rectOf(m) || !samePlace(r, rectOf(m))) return n;
+            if (!r || !m || m.n !== n.n || !rectOf(v, m) || !samePlace(r, rectOf(v, m))) return n;
             n = m;
           }
         }
-        r = rectOf(n);
+        r = rectOf(v, n);
         if (r && !(from && samePlace(from, r))) return n;
       }
     }
     // A move back ends at the furthest back of the places drawn there: the end of the text before rather than the next one's
     // start.  Where nothing is drawn before them in the paragraph (white space it starts with), the place given stays.
     function upstream(v, p) {
-      var block = blockOf(v, p.n), r = rectOf(p), u = p, m, other;
+      var block = blockOf(v, p.n), r = rectOf(v, p), u = p, m, other;
       if (!r) return p;
       for (;;) {
         m = neighbor(v, u, false);
         if (!m || blockOf(v, m.n) !== block) return p;
-        other = rectOf(m);
+        other = rectOf(v, m);
         if (!other || !samePlace(r, other)) return u;
         u = m;
       }
@@ -506,10 +517,10 @@
       return to && v.region === null && regionOf(v, PARENT(to.n)) !== null ? null : to;
     }
     function lineEdge(v, p, forward) {
-      var from = rectOf(p), n, r;
+      var from = rectOf(v, p), n, r;
       if (!from) return null;
       while ((n = step(v, p, forward))) {
-        r = rectOf(n);
+        r = rectOf(v, n);
         if (!r || !sameLine(from, r)) break;
         p = n;
       }
@@ -517,9 +528,9 @@
     }
     // The place nearest x of the line a place is on, going on in the direction from it.
     function nearest(v, p, forward, x) {
-      var line = rectOf(p), best = p, distance = ABS(line[0] - x), r;
+      var line = rectOf(v, p), best = p, distance = ABS(line[0] - x), r;
       while ((p = step(v, p, forward))) {
-        r = rectOf(p);
+        r = rectOf(v, p);
         if (!r || !sameLine(line, r)) break;
         if (ABS(r[0] - x) < distance) { best = p; distance = ABS(r[0] - x); }
       }
@@ -532,10 +543,10 @@
     }
     // The place nearest x on the next or previous line or paragraph, or the document's edge when there is none.
     function across(v, p, forward, paragraph, x) {
-      var from = rectOf(p), own = paragraph ? run(v, p.n, true).leaves : null, n = p, r;
+      var from = rectOf(v, p), own = paragraph ? run(v, p.n, true).leaves : null, n = p, r;
       if (!from) return null;
       while ((n = step(v, n, forward))) {
-        r = rectOf(n);
+        r = rectOf(v, n);
         if (r && (paragraph ? !holds(own, n.n) : !sameLine(from, r))) return nearest(v, n, forward, x);
       }
       return documentEdge(v, p, forward);
@@ -556,10 +567,12 @@
     // The place nearest x on the last line no further than a distance from a place's line, going on in the direction (the
     // next line at least).  Where no line is beyond that distance, the document's edge, as Chromium does.
     function paged(v, p, forward, distance, x) {
-      var from = rectOf(p), line = from, n = p, found = null, r;
+      var from = rectOf(v, p), line = from, n = p, found = null, r;
       if (!from) return null;
+      // In vertical lines a page goes to the document's edge, as Chromium's does: no line there is a page down it.
+      if (from[3]) return documentEdge(v, p, forward);
       while ((n = step(v, n, forward))) {
-        r = rectOf(n);
+        r = rectOf(v, n);
         if (!r || sameLine(line, r)) continue;
         if (found && ABS(r[1] - from[1]) > distance) return nearest(v, found, forward, x);
         found = n;
@@ -584,8 +597,8 @@
       if (KIND(node) !== 3 || offset !== DATA(node).length || !reached(v, node)) return [node, offset];
       next = nextLeaf(v, node);
       if (!next || !isText(next) || blockOf(v, next) !== blockOf(v, node)) return [node, offset];
-      a = rectOf(place(node, offset));
-      b = rectOf(startOf(next));
+      a = rectOf(v, place(node, offset));
+      b = rectOf(v, startOf(next));
       return a && b && samePlace(a, b) ? [next, 0] : [node, offset];
     }
     // What a press of the pointer selects at a point (selection-pointer.js), as [start node, offset, end node, offset]:
@@ -611,8 +624,8 @@
       // Right of a line's end the last word is taken: at the paragraph's end, and where the point is at the space a line wrapped at.
       index = r.index < lo ? lo : r.index >= hi ? hi - 1 : r.index;
       if (index > lo && REGEXP_TEST(WHITE, r.text[index])) {
-        x = rectOf(before(r, index));
-        y = rectOf(after(r, index));
+        x = rectOf(v, before(r, index));
+        y = rectOf(v, after(r, index));
         if (x && y && !sameLine(x, y)) index--;
       }
       return wordAt(r, index, lo, hi);
@@ -621,7 +634,7 @@
     // null without a place.  The column is the document's x a move by lines or paragraphs keeps: the one given (null: none
     // is kept), else the focus's.  A move by pages is given none.
     SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity, column) {
-      var v = view(doc, focusNode), p, from, to = null, forward;
+      var v = view(doc, focusNode), p, from, shift = 0, to = null, forward;
       if (!v.root) return null;
       p = placeOf(v, focusNode, focusOffset);
       if (!p) return null;
@@ -630,10 +643,12 @@
       if (granularity === 'character') to = step(v, p, forward);
       else if (granularity === 'word' || granularity === 'sentence' || granularity === 'sentenceboundary') to = unit(v, p, forward, granularity);
       else if (granularity === 'line' || granularity === 'paragraph' || granularity === 'page') {
-        from = rectOf(p);
-        if (column === null && from) column = from[0] + SCROLL_X(g);
-        if (granularity === 'page') to = paged(v, p, forward, pageHeight(v, p.n), column - SCROLL_X(g));
-        else to = across(v, p, forward, granularity === 'paragraph', column - SCROLL_X(g));
+        from = rectOf(v, p);
+        // What scrolls the coordinate along the line: x, or in a vertical line y, which sideways-lr runs upward.
+        if (from) shift = from[3] ? from[3] * SCROLL_Y(g) : SCROLL_X(g);
+        if (column === null && from) column = from[0] + shift;
+        if (granularity === 'page') to = paged(v, p, forward, pageHeight(v, p.n), column - shift);
+        else to = across(v, p, forward, granularity === 'paragraph', column - shift);
       } else if (granularity === 'lineboundary') to = lineEdge(v, p, forward);
       else if (granularity === 'paragraphboundary') to = paragraphEdge(v, p, forward);
       else to = documentEdge(v, p, forward);
