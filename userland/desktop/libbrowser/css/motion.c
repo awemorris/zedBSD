@@ -906,6 +906,8 @@ static void motion_timelines_count(struct css_motions *motions, int change);
 static void motion_clock_release(struct css_motions *motions, struct motion_clock *clock);
 static void motion_timelines_drop_tree(struct css_motions *motions, const struct dom_node *node);
 static int motion_timeline_shows(const struct motion_clock *clock);
+static int motion_range_same(const struct css_range_edge *kept, const struct css_range_edge *edge);
+static void motion_range_keep(struct css_range_edge *kept, const struct css_range_edge *edge);
 static void motion_record_note(struct motion_record *record, int reshaped);
 static double motion_run_elapsed(const struct motion_run *run, double now);
 static void motion_fill_run_listed(const struct motion_record *record, int kind, const struct motion_run *run, double elapsed, struct css_motion_listed *item);
@@ -5146,7 +5148,7 @@ motion_clock_show(
 	rate = motion_clock_rate(clock);
 	ended = rate < 0.0 ? time > span + MOTION_SLACK : time >= span - MOTION_SLACK;
 	edge = clock->timeline != NULL && clock->timeline->active &&
-	    (clock->timeline->percent <= 0.0 || clock->timeline->percent >= 100.0);
+	    (fabs(clock->timeline->percent) <= MOTION_SLACK || fabs(clock->timeline->percent - 100.0) <= MOTION_SLACK);
 	if (time < 0.0 || (rate < 0.0 && time <= 0.0)) {
 		/* Before its delay. */
 		if (!clock->backwards)
@@ -9378,7 +9380,9 @@ css_motions_watch_timelines(
 /*
  * Gives an element's animation (the index of its name, after
  * css_motions_animation_names) the timeline its style asks for (NULL or
- * auto: the document's).  A new or changed timeline waits for a sample.
+ * auto: the document's) and the edges of animation-range (NULL: normal).  A
+ * new or changed timeline waits for a sample, and a changed range for the
+ * timeline to be measured again.
  */
 void
 css_motions_animation_timeline(
@@ -9386,11 +9390,15 @@ css_motions_animation_timeline(
 	struct dom_element *element,
 	int pseudo,
 	int index,
-	const struct css_timeline_use *use)
+	const struct css_timeline_use *use,
+	const struct css_range_edge *start,
+	const struct css_range_edge *end)
 {
 	struct css_timeline_state *state;
 	struct motion_record *record;
 	struct motion_clock *clock;
+	int kept_start;
+	int kept_end;
 
 	record = motion_find_pseudo(motions, element, pseudo);
 	clock = motion_clock_at(record, index);
@@ -9412,8 +9420,19 @@ css_motions_animation_timeline(
 		return;
 	}
 	if (state != NULL && state->use.kind == use->kind && state->use.axis == use->axis && state->use.scroller == use->scroller &&
-	    state->use.name == use->name && memcmp(state->use.inset, use->inset, sizeof(use->inset)) == 0)
+	    state->use.name == use->name && memcmp(state->use.inset, use->inset, sizeof(use->inset)) == 0) {
+		kept_start = motion_range_same(&state->start, start);
+		kept_end = motion_range_same(&state->end, end);
+		if (kept_start && kept_end)
+			return;
+
+		/* Another range: the sample stands until the timeline is measured again, and gives the range in percent then. */
+		motion_range_keep(&state->start, start);
+		motion_range_keep(&state->end, end);
+		state->laid_serial = 0;
+		motion_bump_revision(motions);
 		return;
+	}
 
 	/* A new timeline; without memory the animation keeps the document's time. */
 	if (state == NULL) {
@@ -9425,9 +9444,41 @@ css_motions_animation_timeline(
 	}
 	memset(state, 0, sizeof(*state));
 	state->use = *use;
+	motion_range_keep(&state->start, start);
+	motion_range_keep(&state->end, end);
 	state->range_end = 100.0;
 	state->aligned = 1;
 	motion_bump_revision(motions);
+}
+
+/* Tells whether a kept edge of animation-range is the one a style asks for (NULL: normal). */
+static int
+motion_range_same(
+	const struct css_range_edge *kept,
+	const struct css_range_edge *edge)
+{
+	/* No edge asked is normal, which has no offset. */
+	if (edge == NULL)
+		return kept->name == CSS_RANGE_NORMAL;
+	if (kept->name != edge->name)
+		return 0;
+	if (edge->name == CSS_RANGE_NORMAL)
+		return 1;
+
+	/* The name's offset. */
+	return kept->offset.unit == edge->offset.unit && kept->offset.value == edge->offset.value && kept->offset.offset == edge->offset.offset;
+}
+
+/* Keeps an edge of animation-range (NULL: normal). */
+static void
+motion_range_keep(
+	struct css_range_edge *kept,
+	const struct css_range_edge *edge)
+{
+	/* normal is all zeros. */
+	memset(kept, 0, sizeof(*kept));
+	if (edge != NULL)
+		*kept = *edge;
 }
 
 /* What a clock on a scroll timeline would show at its sample now (as css_motions_animation_progress shows it). */
@@ -9504,6 +9555,7 @@ css_motions_timelines_sample(
 	double position;
 	size_t index;
 	int shows;
+	int ranged;
 	int full;
 	int kind;
 
@@ -9526,20 +9578,36 @@ css_motions_timelines_sample(
 			measured.active = (measured.source != NULL || measured.document) && fabs(measured.range) > 0.01;
 			measured.laid_serial = layout_serial;
 
+			/* The attachment range, on what was measured. */
+			if (full) {
+				measured.range_start = css_timeline_edge(&measured, &measured.start, 0);
+				measured.range_end = css_timeline_edge(&measured, &measured.end, 1);
+			}
+			ranged = fabs(measured.range_start - state->range_start) > MOTION_SLACK || fabs(measured.range_end - state->range_end) > MOTION_SLACK;
+
 			/* After a layout, a scroll alone waits for the next frame. */
-			if (phase != 0 && state->sampled && measured.active == state->active &&
+			if (phase != 0 && state->sampled && !ranged && measured.active == state->active &&
 			    measured.source == state->source && measured.document == state->document && measured.horizontal == state->horizontal &&
-			    fabs(measured.origin - state->origin) <= 0.01 && fabs(measured.range - state->range) <= 0.01) {
+			    fabs(measured.origin - state->origin) <= 0.01 && fabs(measured.range - state->range) <= 0.01 &&
+			    fabs(measured.edge[0] - state->edge[0]) <= 0.01 && fabs(measured.edge[1] - state->edge[1]) <= 0.01 &&
+			    fabs(measured.edge[2] - state->edge[2]) <= 0.01 && fabs(measured.edge[3] - state->edge[3]) <= 0.01 &&
+			    fabs(measured.port - state->port) <= 0.01) {
 				*state = measured;
 				continue;
 			}
 			measured.sampled = 1;
 			measured.percent = 0.0;
 			if (measured.active)
-				measured.percent = fmin(100.0, fmax(0.0, (position - measured.origin) / measured.range * 100.0));
+				measured.percent = (position - measured.origin) / measured.range * 100.0;
+
+			/* A scroll() timeline ends where the scroller does; a view timeline goes on past its ends. */
+			if (!measured.view)
+				measured.percent = fmin(100.0, fmax(0.0, measured.percent));
 			*state = measured;
+
+			/* A changed range times the animation anew, even where the value shown at once stays. */
 			shows = motion_timeline_shows(clock);
-			if (shows != 0) {
+			if (shows != 0 || ranged) {
 				motion_record_note(record, shows == 1 || clock->shown_phase == 0);
 				if (relayout != NULL)
 					*relayout = 1;
