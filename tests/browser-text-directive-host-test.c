@@ -143,6 +143,8 @@ load_case(
 	const char *held;
 
 	page = open_page(location);
+	if (directive == NULL)
+		check(page->window->text_target == NULL && bind_text_target_count(page->window) == 0U, "no record without a directive", location);
 	held = NULL;
 	if (page->window->text_target != NULL)
 		held = page->window->text_target->arrived;

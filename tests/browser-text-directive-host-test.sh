@@ -3,7 +3,11 @@
 # script or the server sees: of a page loaded by its URL (fetched at once, in the background and on threads of its own),
 # through redirects, in location, history, the navigate event and the :target, after pushState(), a fragment navigation
 # and a navigation to another document, and in an iframe; that a.hash and URL objects keep what they are given; and
-# document.fragmentDirective.  Then builds tests/browser-text-directive-host-test.c with the engine's objects for the
+# document.fragmentDirective.  Then that the text a directive names is scrolled to and marked: added at
+# DOMContentLoaded, inside a closed details or a hidden=until-found element, the first of two directives, not when it
+# is only under display: none or when the page came from a script's navigation; the marks after the text is removed,
+# after a collection, after a fragment navigation and after pushState(); and that a page without a directive has
+# none.  Then builds tests/browser-text-directive-host-test.c with the engine's objects for the
 # checks of the engine's inside: the split of a URL, what a loaded page's window holds, and whether a directive may
 # scroll.  Uses a local server.
 # Last line: browser-text-directive-host-test: PASS or FAIL.
@@ -96,11 +100,60 @@ var cases = {
 onload = function () { if (cases[which]) cases[which](); else say('plain ' + at() + ' [' + location.hash + '] ' + target()); };
 </script>"""
 
+# The pages whose text a directive names: /find, whose query names the case.
+FIND = """<!DOCTYPE html><meta charset="utf-8"><title>find</title><body style="margin:0;font:16px/20px monospace">
+<div style="height:3000px">top</div><div id="box"></div><div style="height:3000px">end</div><script>
+var which = new URLSearchParams(location.search).get('case'), box = document.getElementById('box');
+function say(s) { console.log(s); }
+function target() { var e = document.querySelector(':target'); return e ? e.id : '-'; }
+function middle(id) { var r = document.getElementById(id).getBoundingClientRect(); return Math.abs((r.top + r.bottom) / 2 - innerHeight / 2) < 30; }
+function state(id) { return target() + ' ' + (scrollY > 0 ? 'scrolled' : 'top') + (id ? ' ' + middle(id) : ''); }
+var made = {
+	dcl: '', details: '<details id="d"><summary>more</summary><p id="n">needle here</p></details>',
+	until: '<div hidden="until-found" id="u"><p id="n">needle here</p></div>',
+	none: '<div style="display:none">needle here</div><p id="b">b</p>',
+	two: '<p id="a">alpha words</p><div style="height:1500px"></div><p id="c">charlie words</p>',
+	script: '<p id="n">needle here</p>', landed: '<p id="n">needle here</p>', removed: '<p id="n">needle here</p>',
+	collect: '<p id="n">needle here</p>', same: '<p id="n">needle here</p>', pushed: '<p id="n">needle here</p>',
+	plain: '<p id="n">needle here</p>'
+};
+box.innerHTML = made[which];
+if (which === 'dcl') addEventListener('DOMContentLoaded', function () { box.innerHTML = '<p id="n">needle here</p>'; });
+document.addEventListener('beforematch', function (e) { say('beforematch ' + e.target.id); });
+onload = function () {
+	if (which === 'dcl') say('dcl ' + state('n'));
+	if (which === 'landed' || which === 'plain') say(which + ' ' + state());
+	if (which === 'details') say('details ' + document.getElementById('d').open + ' ' + state('n'));
+	if (which === 'until') say('until ' + document.getElementById('u').hasAttribute('hidden') + ' ' + state('n'));
+	if (which === 'none') say('none ' + state());
+	if (which === 'two') say('two ' + state('c'));
+	if (which === 'script') { say('script ' + state()); location.href = '/find?case=landed#:~:text=needle'; }
+	if (which === 'removed') setTimeout(function () { document.getElementById('n').remove(); say('removed ' + target()); }, 50);
+	if (which === 'collect') setTimeout(function () {
+		var keep = [], i;
+		for (i = 0; i < 300000; i++) keep[i % 1000] = { n: i, s: 'x' + i };
+		say('collected ' + state('n'));
+	}, 50);
+	if (which === 'same') setTimeout(function () {
+		say('before ' + state());
+		location.hash = ':~:text=needle';
+		setTimeout(function () {
+			say('same ' + state('n'));
+			location.hash = 'n';
+			setTimeout(function () { say('after ' + state()); }, 50);
+		}, 50);
+	}, 50);
+	if (which === 'pushed') setTimeout(function () { history.pushState(0, '', '/find?case=other'); say('pushed'); }, 50);
+};
+</script>"""
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if '#' in self.path or ':~:' in self.path:
             print('sent', self.path, flush=True)
         path, status, body = self.path.split('?')[0], 200, PAGE
+        if path == '/find':
+            body = FIND.encode()
         if path == '/r' or path == '/r2':
             status, body = 302, b''
         self.send_response(status)
@@ -154,6 +207,34 @@ check set "" 'page?case=set' 'first /page?case=set#a a changes 1 +1|second /page
 check push "" 'page?case=push' 'push /page?case=push#b|replace /page?case=push#c'
 check click "" 'page?case=click' 'navigate /page?case=click#a true|clicked /page?case=click#a a down'
 check away --follow=1 'page?case=away' 'leaving /page?case=arrive#a|arrive /page?case=arrive#a a'
+
+# The text a directive names: what the page says, and whether the picture after it has the mark's ground (#e4d5ff).
+mark() {
+	/usr/bin/python3 -I - "$work/$1.ppm" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read().split(b'\n', 3)[3]
+count = sum(1 for at in range(0, len(data) - 2, 3) if data[at] == 0xe4 and data[at + 1] == 0xd5 and data[at + 2] == 0xff)
+print('marked' if count > 0 else 'unmarked')
+PY
+}
+find_check() {
+	timeout 60 "$browser" --run --settle-ms=2000 --width=480 --height=360 $3 --output="$work/$1.ppm" "http://127.0.0.1:$port/find?case=$2" > "$work/$1.out" 2>&1 ||
+		{ echo "FAIL $1 (exit)"; failed=1; }
+	mark "$1" >> "$work/$1.out"
+	printf '%s\n' "$4" | tr '|' '\n' > "$work/$1.expected"
+	if diff "$work/$1.expected" "$work/$1.out"; then echo "PASS $1"; else echo "FAIL $1"; failed=1; fi
+}
+find_check find-dcl 'dcl#:~:text=needle' "" 'dcl n scrolled true|marked'
+find_check find-details 'details#:~:text=needle' "" 'details true n scrolled true|marked'
+find_check find-until 'until#:~:text=needle' "" 'beforematch u|until false n scrolled true|marked'
+find_check find-none 'none#b:~:text=needle' "" 'none b scrolled|unmarked'
+find_check find-two 'two#:~:text=charlie&text=alpha' "" 'two c scrolled true|marked'
+find_check find-script 'script' --follow=1 'script - top|landed - top|unmarked'
+find_check find-removed 'removed#:~:text=needle' "" 'removed -|unmarked'
+find_check find-collect 'collect#:~:text=needle' "" 'collected n scrolled true|marked'
+find_check find-same 'same' "" 'before - top|same n scrolled true|after n scrolled|marked'
+find_check find-pushed 'pushed#:~:text=needle' "" 'pushed|unmarked'
+find_check find-plain 'plain#n' "" 'plain n scrolled|unmarked'
 
 # No request had a fragment or a directive in it.
 if [ -s "$work/server.log" ]; then echo "FAIL requests"; cat "$work/server.log"; failed=1; else echo "PASS requests"; fi
