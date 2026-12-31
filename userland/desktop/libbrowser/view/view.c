@@ -8564,6 +8564,23 @@ view_opener_settle(
 }
 
 /*
+ * Asks the program to close the view's window (the close_window callback),
+ * on the thread that runs the view's scripts.  The program closes it later,
+ * not inside the callback; one without the callback closes no window.
+ */
+void
+view_ask_close(
+	struct browser_view *view)
+{
+	/* A program that closes no window. */
+	if (view->callbacks.close_window == NULL)
+		return;
+
+	/* The program's part. */
+	view->callbacks.close_window(view->callbacks.context, view);
+}
+
+/*
  * Takes the requests kept alive a thread that is over left behind (a
  * worker's, a frame's) onto the view's loader's own client, whose dispatch
  * sends their next hops from now on.

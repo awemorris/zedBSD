@@ -9,13 +9,16 @@
  * The host check of the number of a window a page asks for (libbrowser): the
  * number reserved in the instance's window registry goes with the request to
  * the program's open_window callback and on to the view made for it, or is
- * given back on every path that makes no view.
+ * given back on every path that makes no view.  It also checks that a page's
+ * request to close its window reaches the program once, and that a view made
+ * with a number gives the blank page it begins with its place to the next one.
  *
  *   browser-window-number-host-test WORK_DIR
  *
- * No page asks for a number yet, so the test reserves one and hands the page's
- * window a request of its own, on the view's script thread, from the wrapped
- * view_opener_settle (which the script thread calls in each round).  Run from
+ * No page asks for a number or to be closed yet, so the test reserves a number
+ * and hands the page's window a request of its own, and asks the view to be
+ * closed, on the view's script thread, from the wrapped view_opener_settle
+ * (which the script thread calls in each round).  Run from
  * the repository's root by tests/browser-window-number-host-test.sh, which
  * links the engine's objects and the test (view/opener.c is included here, so
  * that the test counts the registry's reserved rows).  Prints one line per
@@ -48,6 +51,12 @@
 /* The requests one job may make. */
 #define JOB_REQUESTS	2U
 
+/* What a job asks of the script thread. */
+enum job_kind {
+	JOB_REQUEST,
+	JOB_CLOSE
+};
+
 /* What the program's open_window callback does with a request. */
 enum answer {
 	ANSWER_TAKE,
@@ -59,6 +68,9 @@ enum answer {
 struct probe {
 	unsigned committed;
 	unsigned opens;
+	unsigned closes;
+	unsigned failed;
+	char logged[64];
 	uint64_t number;
 	enum answer answer;
 	struct browser_view *made;
@@ -66,13 +78,14 @@ struct probe {
 };
 
 /*
- * The request the script thread makes for the main thread: which view, how
- * many requests of which location, and the numbers it reserved.  view is NULL
- * when no job waits.
+ * The work the script thread does for the main thread: which view, what (how
+ * many requests of which location, or how many askings to close), and the
+ * numbers it reserved.  view is NULL when no job waits.
  */
 struct job {
 	pthread_mutex_t lock;
 	struct browser_view *view;
+	enum job_kind kind;
 	unsigned count;
 	const char *url;
 	uint64_t numbers[JOB_REQUESTS];
@@ -81,7 +94,7 @@ struct job {
 };
 
 /* The job shared by the two threads, under its lock. */
-static struct job job = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, NULL, { 0 }, 0, 0 };
+static struct job job = { PTHREAD_MUTEX_INITIALIZER, NULL, JOB_REQUEST, 0, NULL, { 0 }, 0, 0 };
 
 /* What went wrong so far, and of how many checks. */
 static unsigned checks;
@@ -102,15 +115,21 @@ static int64_t now_ms(void);
 static void sleep_ms(int ms);
 static void ticket_drop(void *context, uint64_t number);
 static void job_request(struct browser_view *view);
+static void job_close(struct browser_view *view);
 static struct view_frames *frames_of(struct browser_view *view);
 static void wake(void *context);
 static void committed(void *context, struct browser_view *view);
 static int open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
+static void close_window(void *context, struct browser_view *view);
+static void console(void *context, struct browser_view *view, int level, const char *text, size_t length);
+static void load(void *context, struct browser_view *view, enum browser_load_state state, const char *url, int error, const char *reason);
 static void options_fill(struct browser_view_options *options, struct browser_callbacks *callbacks, struct probe *probe);
 static struct browser_view *view_make(struct probe *probe, enum answer answer);
 static void view_shows(struct browser_view *view, struct probe *probe, const char *location);
 static void pump(struct browser_view *view, struct browser_view *other, int ms);
 static void ask(struct browser_view *view, unsigned count, const char *url);
+static void ask_close(struct browser_view *view, unsigned count);
+static void job_leave(struct browser_view *view, enum job_kind kind, unsigned count, const char *url);
 static void wait_job(struct browser_view *view);
 static void wait_opens(struct browser_view *view, struct probe *probe, unsigned target);
 static size_t reserved_rows(void);
@@ -127,6 +146,10 @@ static void test_caller_view(void);
 static void test_replaced(void);
 static void test_create_refused(void);
 static void test_location_refused(void);
+static void test_close_asked(void);
+static void test_blank_history(void);
+static struct browser_view *numbered_view(struct probe *probe, struct browser_view *asking, uint64_t *number);
+static void expect_length(struct browser_view *view, struct probe *probe, const char *page, const char *length, const char *what);
 
 int
 main(
@@ -166,6 +189,10 @@ main(
 	    " style=\"position:absolute;left:0;top:150px;width:200px;height:60px;display:block\">link</a>");
 	if (error == 0)
 		error = write_page("other.html", "<!doctype html><title>other</title><p>other</p>");
+	if (error == 0)
+		error = write_page("length.html", "<!doctype html><title>length</title><script>console.log(history.length)</script>");
+	if (error == 0)
+		error = write_page("more.html", "<!doctype html><title>more</title><script>console.log(history.length)</script>");
 	if (error != 0) {
 		printf("FAIL: cannot write the pages (%d)\n", error);
 		return 2;
@@ -182,6 +209,10 @@ main(
 	test_replaced();
 	test_create_refused();
 	test_location_refused();
+
+	/* A page's asking to be closed, and the history of a view made with a number. */
+	test_close_asked();
+	test_blank_history();
 
 	/* The instance ends once its views are gone. */
 	error = browser_instance_destroy(instance);
@@ -307,6 +338,18 @@ job_request(
 	job.done = 1;
 }
 
+/* On the view's script thread, with the job's lock held: asks the view to close its window as many times as the job says. */
+static void
+job_close(
+	struct browser_view *view)
+{
+	unsigned index;
+
+	for (index = 0; index < job.count; index++)
+		view_ask_close(view);
+	job.done = 1;
+}
+
 /* Does the job waiting for this view after the engine's own work of the round. */
 void
 __wrap_view_opener_settle(
@@ -325,7 +368,11 @@ __wrap_view_opener_settle(
 	if (job.view == view && !job.done) {
 		page = view_page_shown(view);
 		if (page != NULL && page->window != NULL) {
-			job_request(view);
+			if (job.kind == JOB_CLOSE) {
+				job_close(view);
+			} else {
+				job_request(view);
+			}
 			done = job.done;
 		}
 	}
@@ -356,6 +403,57 @@ committed(
 	UNUSED_PARAMETER(view);
 	probe = context;
 	probe->committed++;
+}
+
+/* The program's close_window: records the asking (the test destroys its views itself). */
+static void
+close_window(
+	void *context,
+	struct browser_view *view)
+{
+	struct probe *probe;
+
+	UNUSED_PARAMETER(view);
+	probe = context;
+	probe->closes++;
+}
+
+/* Keeps what a page wrote to the console last. */
+static void
+console(
+	void *context,
+	struct browser_view *view,
+	int level,
+	const char *text,
+	size_t length)
+{
+	struct probe *probe;
+
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(level);
+	probe = context;
+	snprintf(probe->logged, sizeof(probe->logged), "%.*s", (int)length, text);
+}
+
+/* Records a load that failed. */
+static void
+load(
+	void *context,
+	struct browser_view *view,
+	enum browser_load_state state,
+	const char *url,
+	int error,
+	const char *reason)
+{
+	struct probe *probe;
+
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(url);
+	UNUSED_PARAMETER(error);
+	UNUSED_PARAMETER(reason);
+	probe = context;
+	if (state == BROWSER_LOAD_FAILED)
+		probe->failed++;
 }
 
 /* The program's open_window: records the number and does with the request what the probe says. */
@@ -414,6 +512,9 @@ options_fill(
 	memset(callbacks, 0, sizeof(*callbacks));
 	callbacks->committed = committed;
 	callbacks->open_window = open_window;
+	callbacks->close_window = close_window;
+	callbacks->console = console;
+	callbacks->load = load;
 	callbacks->context = probe;
 
 	/* The view. */
@@ -499,16 +600,37 @@ pump(
 	}
 }
 
-/* Leaves a job for the view's script thread and wakes it. */
+/* Leaves a job that makes requests for the view's script thread and wakes it. */
 static void
 ask(
 	struct browser_view *view,
 	unsigned count,
 	const char *url)
 {
+	job_leave(view, JOB_REQUEST, count, url);
+}
+
+/* Leaves a job that asks the view to close its window for its script thread and wakes it. */
+static void
+ask_close(
+	struct browser_view *view,
+	unsigned count)
+{
+	job_leave(view, JOB_CLOSE, count, NULL);
+}
+
+/* Leaves a job for the view's script thread and wakes it. */
+static void
+job_leave(
+	struct browser_view *view,
+	enum job_kind kind,
+	unsigned count,
+	const char *url)
+{
 	pthread_mutex_lock(&job.lock);
 
 	job.view = view;
+	job.kind = kind;
 	job.count = count;
 	job.url = url;
 	job.numbers[0] = 0U;
@@ -913,4 +1035,163 @@ test_location_refused(void)
 	check(reserved_rows() == 0U, "its number is given back", "a reserved row is left");
 	check(room(view) == OPENER_WAITING_PER_CREATOR, "every reservation is free", "one is held");
 	browser_view_destroy(view);
+}
+
+/* A page's askings to close its window reach the program once until it was told, then again; without the callback none does. */
+static void
+test_close_asked(void)
+{
+	struct probe probe;
+	struct browser_view_options options;
+	struct browser_callbacks callbacks;
+	struct browser_view *view;
+	int error;
+
+	/* Two askings before the program processes are one; the next one is told again. */
+	view = view_make(&probe, ANSWER_TAKE);
+	view_shows(view, &probe, other_url);
+	ask_close(view, 2U);
+	wait_job(view);
+	pump(view, NULL, QUIET_MS);
+	check(probe.closes == 1U, "two askings to close are told once", "not once");
+	ask_close(view, 1U);
+	wait_job(view);
+	pump(view, NULL, QUIET_MS);
+	check(probe.closes == 2U, "a later asking to close is told", "not told");
+	browser_view_destroy(view);
+
+	/* A program without the callback is told nothing, and nothing goes wrong. */
+	memset(&probe, 0, sizeof(probe));
+	options_fill(&options, &callbacks, &probe);
+	callbacks.close_window = NULL;
+	view = NULL;
+	error = browser_view_create(&options, &view);
+	check(error == 0, "a view without close_window is made", strerror(error));
+	if (error != 0)
+		return;
+	view_shows(view, &probe, other_url);
+	ask_close(view, 1U);
+	wait_job(view);
+	pump(view, NULL, QUIET_MS);
+	check(probe.closes == 0U, "a program without the callback is not asked", "it was");
+	browser_view_destroy(view);
+}
+
+/* Makes a view with a number reserved in asking's name (the test ends without one). */
+static struct browser_view *
+numbered_view(
+	struct probe *probe,
+	struct browser_view *asking,
+	uint64_t *number)
+{
+	struct browser_view_options options;
+	struct browser_callbacks callbacks;
+	struct browser_view *view;
+	int error;
+
+	/* The number. */
+	*number = 0U;
+	error = opener_reserve(instance->openers, frames_of(asking), number);
+	check(error == 0, "a number is reserved", strerror(error));
+
+	/* The view made with it. */
+	memset(probe, 0, sizeof(*probe));
+	options_fill(&options, &callbacks, probe);
+	options.window_number = *number;
+	error = browser_view_create(&options, &view);
+	if (error != 0) {
+		printf("FAIL: no view (%d)\n", error);
+		exit(2);
+	}
+
+	/* The view is made. */
+	return view;
+}
+
+/* Loads a page of the work directory and checks the history.length its script wrote. */
+static void
+expect_length(
+	struct browser_view *view,
+	struct probe *probe,
+	const char *page,
+	const char *length,
+	const char *what)
+{
+	char location[1200];
+
+	probe->logged[0] = '\0';
+	snprintf(location, sizeof(location), "%s/%s", work, page);
+	view_shows(view, probe, location);
+	check(strcmp(probe->logged, length) == 0, what, probe->logged);
+}
+
+/*
+ * The blank page a view made with a number begins with gives its place to the
+ * next document, after a reload and a failed load too; a view without a number,
+ * and one whose first page is not blank, add to their history as before.
+ */
+static void
+test_blank_history(void)
+{
+	struct probe probe;
+	struct probe asking_probe;
+	struct browser_view *asking;
+	struct browser_view *view;
+	char location[1200];
+	uint64_t number;
+	unsigned before;
+	int64_t end;
+	int error;
+
+	/* The view whose window asks for the numbers. */
+	asking = view_make(&asking_probe, ANSWER_TAKE);
+	view_shows(asking, &asking_probe, other_url);
+
+	/* The next document takes the blank page's place, and the one after it adds to the history. */
+	view = numbered_view(&probe, asking, &number);
+	view_shows(view, &probe, "about:blank");
+	expect_length(view, &probe, "length.html", "1", "the document after the blank page takes its place");
+	check(!browser_view_can_go(view, -1), "no step back to the blank page", "there is one");
+	expect_length(view, &probe, "more.html", "2", "the document after that one adds to the history");
+	check(browser_view_can_go(view, -1), "a step back", "there is none");
+	browser_view_destroy(view);
+
+	/* A blank page with a query and a fragment, a reload and a load that fails leave the blank page there to be taken. */
+	view = numbered_view(&probe, asking, &number);
+	view_shows(view, &probe, "about:blank?x#y");
+	before = probe.committed;
+	error = browser_view_go(view, 0);
+	check(error == 0, "the blank page is read again", strerror(error));
+	end = now_ms() + STEP_MS;
+	while (probe.committed == before && now_ms() < end) {
+		browser_view_process(view);
+		sleep_ms(1);
+	}
+	check(probe.committed > before, "the blank page is shown again", "no commit");
+	before = probe.failed;
+	snprintf(location, sizeof(location), "%s/missing.html", work);
+	(void)browser_view_load(view, location);
+	end = now_ms() + STEP_MS;
+	while (probe.failed == before && now_ms() < end) {
+		browser_view_process(view);
+		sleep_ms(1);
+	}
+	check(probe.failed > before, "a missing file fails", "no failure was told");
+	pump(view, NULL, 50);
+	expect_length(view, &probe, "length.html", "1", "after a reload and a failure the next document takes the place");
+	check(!browser_view_can_go(view, -1), "no step back after them", "there is one");
+	browser_view_destroy(view);
+
+	/* A view without a number adds to its history. */
+	view = view_make(&probe, ANSWER_TAKE);
+	view_shows(view, &probe, "about:blank");
+	expect_length(view, &probe, "length.html", "2", "a view without a number adds to the blank page");
+	browser_view_destroy(view);
+
+	/* A view with a number whose first page is not blank adds to its history. */
+	view = numbered_view(&probe, asking, &number);
+	view_shows(view, &probe, other_url);
+	expect_length(view, &probe, "length.html", "2", "a numbered view that begins with a page adds to it");
+	browser_view_destroy(view);
+	browser_view_destroy(asking);
 }

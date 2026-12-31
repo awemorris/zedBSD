@@ -961,6 +961,10 @@ struct browser_find {
  *   the key.  The program shows a field for the words and calls
  *   browser_view_find and browser_view_find_next.  NULL: the keys do
  *   nothing.  (BROWSER_API_VERSION 26: the callbacks gained find_ask.)
+ * - close_window: the page asks that its window be closed.  The program must
+ *   not destroy the view inside the callback: it closes the window (or the
+ *   tab) afterwards.  NULL: a page closes no window.
+ *   (BROWSER_API_VERSION 28: the callbacks gained close_window.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -994,6 +998,7 @@ struct browser_callbacks {
 	void (*library_ask)(void *context, struct browser_view *view, int what);
 	void (*find_told)(void *context, struct browser_view *view, const struct browser_find *found);
 	void (*find_ask)(void *context, struct browser_view *view, int step);
+	void (*close_window)(void *context, struct browser_view *view);
 };
 
 /*
