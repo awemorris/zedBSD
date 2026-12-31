@@ -29,6 +29,7 @@
 #include "tests/browser-storage-crash.h"
 
 #include "base/base.h"
+#include "storage/indexed-checkpoint.h"
 #include "storage/indexed-database.h"
 #include "storage/indexed-disk.h"
 #include "storage/indexed-io.h"
@@ -181,6 +182,7 @@ static void test_group(void);
 static void test_largest_changes(void);
 static void largest_key(struct wb_buffer *out, uint32_t number);
 static void largest_value(struct wb_buffer *out, uint32_t number);
+static void make_room(struct bench *bench);
 static void test_split_cut(void);
 static void test_failure_scenarios(void);
 static void test_split_failures(void);
@@ -1062,6 +1064,22 @@ count_value(
 	return 0;
 }
 
+/* Moves the changes into leaves, so that the next commit finds empty tables. */
+static void
+make_room(
+	struct bench *bench)
+{
+	unsigned round;
+
+	wb_idb_checkpoint_start(bench->database[0]);
+	for (round = 0; round < 10000U && bench->database[0]->checkpoint != NULL; round++) {
+		rig_settle(&bench->rig);
+		wb_idb_database_run(bench->database[0]);
+	}
+	CHECK(bench->database[0]->checkpoint == NULL);
+	rig_settle(&bench->rig);
+}
+
 /*
  * A commit of 50 MiB of changes takes three log records or more, and with the
  * power cut at any of them it is wholly there or not at all.
@@ -1102,7 +1120,8 @@ test_split_cut(void)
 			printf("split commit: %zu log records\n", records);
 		}
 
-		/* The second version, the power cut at one of its records. */
+		/* The first version into leaves, then the second, the power cut at one of its records. */
+		make_room(&bench);
 		wb_crash_store_cut_any(bench.rig.store, 1U << BROWSER_STORAGE_INDEXED, at + 3U);
 		base = wb_crash_store_attempts(bench.rig.store);
 		wb_crash_store_stop_at(bench.rig.store, base + at);
@@ -1284,6 +1303,7 @@ test_split_failures(void)
 			wb_idb_transaction_commit(transaction, commit_done, &answer);
 			rig_settle(&bench.rig);
 			CHECK(answer.told == 1 && answer.result == WB_IDB_OK);
+			make_room(&bench);
 
 			wb_crash_store_cut_any(bench.rig.store, 1U << BROWSER_STORAGE_INDEXED, at + 5U);
 			base = wb_crash_store_attempts(bench.rig.store);

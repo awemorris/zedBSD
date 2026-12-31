@@ -24,6 +24,7 @@ srcs="tests/browser-indexed-commit-host-test.c \
 	$LB/storage/indexed-database.c \
 	$LB/storage/indexed-transaction.c \
 	$LB/storage/indexed-commit.c \
+	$LB/storage/indexed-checkpoint.c \
 	$LB/storage/indexed-back.c \
 	$LB/storage/indexed-value.c \
 	$LB/storage/indexed-log.c \

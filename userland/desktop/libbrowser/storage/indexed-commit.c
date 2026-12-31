@@ -24,10 +24,17 @@
  * and succeeds, because a record that could not be removed may still be
  * applied after a restart, and a record must never name a value that is not
  * there.
+ *
+ * A commit whose changes would take the live and frozen tables past
+ * WB_IDB_TABLE_BYTES_MAX waits for a checkpoint to make room, unless both the
+ * live table and the group are empty (a single large commit goes); while no
+ * checkpoint can make room it is told FULL.  When the manifest would be too
+ * large, a commit that puts anything is told FULL.
  */
 
 #include "storage/indexed-transaction.h"
 
+#include "storage/indexed-checkpoint.h"
 #include "storage/indexed-disk.h"
 #include "storage/indexed-log.h"
 #include "storage/indexed-name.h"
@@ -50,6 +57,8 @@ enum commit_part {
 static void commit_record_done(void *context, enum wb_idb_result result);
 static void commit_advance(struct wb_idb_database *database);
 static void commit_take_group(struct wb_idb_database *database);
+static enum wb_idb_result commit_admit(const struct wb_idb_database *database, const struct wb_idb_transaction *transaction, size_t taken, size_t live, int empty, int *wait);
+static int commit_puts(const struct wb_idb_transaction *transaction);
 static enum wb_idb_result commit_write(struct wb_idb_database *database);
 static enum wb_idb_result commit_build(struct wb_idb_database *database, struct wb_buffer *record);
 static void commit_name(const struct wb_idb_database *database, uint64_t number, char *out);
@@ -164,8 +173,23 @@ wb_idb_database_busy(
 	if (commits->failed_log != 0)
 		return 1;
 
+	/* A checkpoint that runs holds it too. */
+	if (database->checkpoint != NULL)
+		return 1;
+
 	/* Nothing holds it. */
 	return 0;
+}
+
+/*
+ * Starts the next group of commits.
+ */
+void
+wb_idb_database_commit_next(
+	struct wb_idb_database *database)
+{
+	/* The same as after a record or V records are done. */
+	commit_advance(database);
 }
 
 /*
@@ -249,7 +273,11 @@ commit_advance(
 	}
 }
 
-/* Moves every waiting transaction whose V records are written into the group, in order. */
+/*
+ * Moves the waiting transactions whose V records are written into the group,
+ * in order, until one has to wait for room; those that cannot go at all are
+ * told FULL.
+ */
 static void
 commit_take_group(
 	struct wb_idb_database *database)
@@ -257,16 +285,117 @@ commit_take_group(
 	struct wb_idb_commits *commits;
 	struct wb_idb_transaction *transaction;
 	struct wb_idb_transaction *next;
+	struct wb_idb_transaction *refused;
+	enum wb_idb_result result;
+	size_t live;
+	size_t taken;
+	int wait;
+
+	/* What the tables hold already. */
+	commits = &database->commits;
+	live = wb_idb_changes_bytes(&database->live);
+	taken = 0;
+	if (database->is_frozen != 0)
+		taken = wb_idb_changes_bytes(&database->frozen);
+	taken += live;
 
 	/* The waiting ones that are ready. */
-	commits = &database->commits;
+	database->held = 0;
+	refused = NULL;
 	for (transaction = commits->waiting; transaction != NULL; transaction = next) {
 		next = transaction->next;
 		if (transaction->values_done == 0)
 			continue;
+		result = commit_admit(database, transaction, taken, live, commits->writing == NULL, &wait);
+		if (wait != 0) {
+			database->held = 1;
+			break;
+		}
 		commit_unlink(&commits->waiting, transaction);
+		if (result != WB_IDB_OK) {
+			commit_append(&refused, transaction);
+			continue;
+		}
+		taken += wb_idb_changes_bytes(&transaction->changes);
 		commit_append(&commits->writing, transaction);
 	}
+
+	/* The refused ones are told once the list is left alone. */
+	while (refused != NULL) {
+		transaction = refused;
+		refused = transaction->next;
+		wb_idb_transaction_remove_values(transaction);
+		commit_tell(transaction, WB_IDB_FULL, 1);
+	}
+}
+
+/*
+ * Tells whether a ready transaction can join the group: WB_IDB_OK to take it,
+ * WB_IDB_FULL to refuse it, with *wait set when it waits for room instead.
+ * taken is what the tables and the group hold, live what the live table holds,
+ * empty whether the group is empty.
+ */
+static enum wb_idb_result
+commit_admit(
+	const struct wb_idb_database *database,
+	const struct wb_idb_transaction *transaction,
+	size_t taken,
+	size_t live,
+	int empty,
+	int *wait)
+{
+	size_t bytes;
+	int puts;
+	int waitable;
+
+	/* A full manifest takes no new items. */
+	*wait = 0;
+	if (database->full != 0) {
+		puts = commit_puts(transaction);
+		if (puts != 0)
+			return WB_IDB_FULL;
+	}
+
+	/* There is room, or a single commit goes into empty tables. */
+	bytes = wb_idb_changes_bytes(&transaction->changes);
+	if (taken + bytes <= WB_IDB_TABLE_BYTES_MAX)
+		return WB_IDB_OK;
+	if (live == 0 && empty != 0)
+		return WB_IDB_OK;
+
+	/* A checkpoint makes room, when one can. */
+	waitable = wb_idb_checkpoint_waitable(database);
+	if (waitable != 0) {
+		*wait = 1;
+		return WB_IDB_OK;
+	}
+
+	/* Succeeded: no room is coming. */
+	return WB_IDB_FULL;
+}
+
+/* Whether a transaction puts any item. */
+static int
+commit_puts(
+	const struct wb_idb_transaction *transaction)
+{
+	const struct wb_idb_store_changes *store;
+	const struct wb_idb_entry *entry;
+	const struct wb_idb_change *change;
+	size_t i;
+
+	/* A record put is an item of the data tree. */
+	for (i = 0; i < transaction->changes.stores.count; i++) {
+		store = wb_vector_at(&transaction->changes.stores, i);
+		for (entry = wb_idb_table_first(&store->data.table); entry != NULL; entry = wb_idb_table_next(entry)) {
+			change = entry->extra;
+			if (change->put != 0)
+				return 1;
+		}
+	}
+
+	/* Nothing but removals. */
+	return 0;
 }
 
 /*
@@ -416,6 +545,7 @@ commit_succeed(
 	database->log_checksum = commits->checksum;
 	database->log_bytes += commits->bytes;
 	database->log_count += commits->records;
+	database->written_ms = wb_idb_io_now_ms(database->io);
 	group = commits->writing;
 	commits->writing = NULL;
 
