@@ -86,6 +86,7 @@ webgl_buffer_run(
 	struct webgl_context *context;
 	const union webgl_argument *argument;
 	int64_t offset;
+	uint64_t bytes;
 	int status;
 	int is_buffer;
 
@@ -121,8 +122,10 @@ webgl_buffer_run(
 		webgl_delete_buffer(context, argument[0].object);
 
 		/* What is left of it, if something keeps it, is what the heap is told of. */
-		if (argument[0].object != NULL)
-			bind_webgl_weigh(call->realm->heap, argument[0].object, (size_t)webgl_object_bytes(argument[0].object));
+		if (argument[0].object != NULL) {
+			bytes = webgl_object_bytes(argument[0].object);
+			bind_webgl_weigh(call->realm->heap, argument[0].object, (size_t)bytes);
+		}
 		break;
 	case WEBGL_OP_DISABLE_ARRAY:
 		webgl_disable_vertex_attrib_array(context, argument[0].number);
@@ -260,6 +263,7 @@ webgl_data_weigh(
 {
 	struct webgl_value value;
 	struct webgl_object *object;
+	uint64_t bytes;
 	GLenum target;
 	GLenum binding;
 
@@ -279,7 +283,8 @@ webgl_data_weigh(
 	object = value.as.object;
 
 	/* What it takes: the store and the layer's copy of an element array. */
-	bind_webgl_weigh(call->realm->heap, object, (size_t)webgl_object_bytes(object));
+	bytes = webgl_object_bytes(object);
+	bind_webgl_weigh(call->realm->heap, object, (size_t)bytes);
 }
 
 /* vertexAttrib1f to vertexAttrib4f: the numbers given one by one. */

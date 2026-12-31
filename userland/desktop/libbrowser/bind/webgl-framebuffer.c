@@ -69,6 +69,7 @@ webgl_framebuffer_run(
 {
 	struct webgl_context *context;
 	const union webgl_argument *argument;
+	uint64_t bytes;
 	GLenum complete;
 	int status;
 	int is_object;
@@ -109,8 +110,10 @@ webgl_framebuffer_run(
 		webgl_delete_renderbuffer(context, argument[0].object);
 
 		/* What is left of it, if a framebuffer keeps it, is what the heap is told of. */
-		if (argument[0].object != NULL)
-			bind_webgl_weigh(call->realm->heap, argument[0].object, (size_t)webgl_object_bytes(argument[0].object));
+		if (argument[0].object != NULL) {
+			bytes = webgl_object_bytes(argument[0].object);
+			bind_webgl_weigh(call->realm->heap, argument[0].object, (size_t)bytes);
+		}
 		break;
 	case WEBGL_OP_FRAMEBUFFER_RENDERBUFFER:
 		webgl_framebuffer_renderbuffer(context, argument[0].number, argument[1].number, argument[2].number, argument[3].object);
@@ -206,6 +209,7 @@ webgl_renderbuffer_weigh(
 {
 	struct webgl_value value;
 	struct webgl_object *renderbuffer;
+	uint64_t bytes;
 
 	/* The renderbuffer bound, when there is one. */
 	webgl_get_parameter(call->context, GL_RENDERBUFFER_BINDING, &value);
@@ -214,7 +218,8 @@ webgl_renderbuffer_weigh(
 	renderbuffer = value.as.object;
 
 	/* What its storage takes now. */
-	bind_webgl_weigh(call->realm->heap, renderbuffer, (size_t)webgl_object_bytes(renderbuffer));
+	bytes = webgl_object_bytes(renderbuffer);
+	bind_webgl_weigh(call->realm->heap, renderbuffer, (size_t)bytes);
 }
 
 /* The script's true or false. */

@@ -81,6 +81,8 @@ webgl_texture_run(
 {
 	struct webgl_context *context;
 	const union webgl_argument *argument;
+	uint64_t bytes;
+	GLint value;
 	int status;
 	int is_texture;
 
@@ -123,8 +125,10 @@ webgl_texture_run(
 		webgl_delete_texture(context, argument[0].object);
 
 		/* What is left of it, if a framebuffer keeps it, is what the heap is told of. */
-		if (argument[0].object != NULL)
-			bind_webgl_weigh(call->realm->heap, argument[0].object, (size_t)webgl_object_bytes(argument[0].object));
+		if (argument[0].object != NULL) {
+			bytes = webgl_object_bytes(argument[0].object);
+			bind_webgl_weigh(call->realm->heap, argument[0].object, (size_t)bytes);
+		}
 		break;
 	case WEBGL_OP_GENERATE_MIPMAP:
 		webgl_generate_mipmap(context, argument[0].number);
@@ -143,7 +147,8 @@ webgl_texture_run(
 		webgl_texture_image_give(call);
 		break;
 	case WEBGL_OP_TEX_PARAMETER_F:
-		webgl_tex_parameter(context, call->name, argument[0].number, argument[1].number, webgl_texture_real(argument[2].real));
+		value = webgl_texture_real(argument[2].real);
+		webgl_tex_parameter(context, call->name, argument[0].number, argument[1].number, value);
 		break;
 	case WEBGL_OP_TEX_PARAMETER_I:
 		webgl_tex_parameter(context, call->name, argument[0].number, argument[1].number, argument[2].integer);
@@ -238,6 +243,7 @@ webgl_texture_weigh(
 {
 	struct webgl_value value;
 	struct webgl_object *texture;
+	uint64_t bytes;
 	GLenum binding;
 
 	/* The binding of the target; another target has no texture. */
@@ -257,7 +263,8 @@ webgl_texture_weigh(
 	texture = value.as.object;
 
 	/* What its levels take now. */
-	bind_webgl_weigh(call->realm->heap, texture, (size_t)webgl_object_bytes(texture));
+	bytes = webgl_object_bytes(texture);
+	bind_webgl_weigh(call->realm->heap, texture, (size_t)bytes);
 }
 
 /* The enum a float of texParameterf stands for; 0, which is none, for one that no GLint holds. */
