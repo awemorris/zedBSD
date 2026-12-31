@@ -120,6 +120,13 @@ Mode 0600, owner root, group 0.
 .TP
 .BI "input-bridge: " place ": event=" n " touch=" t " bus=" b " name=" name
 A device was made; the event numbers are \-1 for none.
+.PP
+The line is one of the diagnostic records of the class
+.BR input :
+the kernel's log always has them, and the console draws them only with
+.B kmsg.debug=input
+(see
+.BR zedbsd.cfg (5)).
 .SH SEE ALSO
 .BR hid (4),
 .BR bt (4),

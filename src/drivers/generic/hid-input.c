@@ -6,8 +6,8 @@
  */
 
 /*
- * The HID input glue (ws143-p005, moved out of usb-hid.c): the devices a
- * HID report descriptor declares, and the events of every input report.
+ * The HID input glue: the devices a HID report descriptor declares, and the
+ * events of every input report.
  *
  * A report goes to one of three places.  A touch screen's or pad's report
  * goes through the touch state machine to the touch device of its own; a
@@ -17,6 +17,12 @@
  * released by another report that does not carry it, and only the keys whose
  * joined state changed are told.  Relative axes that did not move are not
  * told, and a report that told anything ends with SYN_REPORT.
+ *
+ * What the glue tells of its work (the slots, the main device's events, a
+ * main device published late, a new most of fingers) is a diagnostic record
+ * of the log's class "input": always in dmesg, on the console only when
+ * kmsg.debug= asks.  A report refused or dropped and a device that could
+ * not be published are told on the console.
  */
 
 #include <drivers/generic/hid-digitizer.h>
@@ -88,7 +94,7 @@ struct hid_input {
 	struct hid_touch_state touch;
 	struct hid_touch_description touch_description;
 	unsigned touch_present;
-	/* The most fingers the touch device has had down at once, for the log (BUG-313). */
+	/* The most fingers the touch device has had down at once, for the log. */
 	unsigned touch_most;
 	/*
 	 * The reports the layout refused, which a transport may report, and the
@@ -359,7 +365,7 @@ drv_hid_input_has_keys(
 /*
  * Gives the touch device at least this many slots, as Linux's
  * hid-multitouch takes a screen's Contact Count Maximum for the most
- * fingers it tracks (BUG-313): ABS_MT_SLOT's range grows with them.
+ * fingers it tracks: ABS_MT_SLOT's range grows with them.
  */
 int
 drv_hid_input_touch_slots(
@@ -475,7 +481,7 @@ drv_hid_input_publish(
 		return error;
 	}
 
-	/* What was published and what was not, for a touch device's first bring-up (BUG-313). */
+	/* What was published and what was not, for a touch device's first bring-up. */
 	if (input->touch_present)
 		hid_input_log_touch(input, identity);
 
@@ -916,7 +922,7 @@ hid_input_touch_report(
 		drv_input_device_emit_at(input->touch_input, event->type, event->code, event->value, milliseconds);
 	}
 
-	/* The fingers down now; more than ever before leaves a line (BUG-313: whether two fingers reach the slots). */
+	/* The fingers down now; more than ever before leaves a line: it tells whether several fingers reach the slots. */
 	down = 0U;
 	for (index = 0; index < input->touch.slot_count; index++) {
 		if (input->touch.slots[index].active)
@@ -926,7 +932,7 @@ hid_input_touch_report(
 	/* A new most is logged once. */
 	if (down > input->touch_most) {
 		input->touch_most = down;
-		kern_logf("hid-input: %s touch: %u fingers down at once (of %u slots)\n", input->physical_path, down, input->touch.slot_count);
+		kern_logf_debug(KERN_LOG_CLASS_INPUT, "hid-input: %s touch: %u fingers down at once (of %u slots)\n", input->physical_path, down, input->touch.slot_count);
 	}
 }
 
@@ -950,7 +956,7 @@ hid_input_log_touch(
 	surface = "pad";
 	if ((input->touch_description.properties & (1U << INPUT_PROP_DIRECT)) != 0U)
 		surface = "screen";
-	kern_logf("hid-input: %s touch %s: %u slots\n", input->physical_path, surface, input->touch_description.slots);
+	kern_logf_debug(KERN_LOG_CLASS_INPUT, "hid-input: %s touch %s: %u slots\n", input->physical_path, surface, input->touch_description.slots);
 
 	/* The main device's events: keys and buttons, relative and absolute axes, and the rest. */
 	kern_memset(counts, 0, sizeof(counts));
@@ -980,13 +986,14 @@ hid_input_log_touch(
 		outcome = "held until its first key or pen report";
 	if ((identity->flags & HID_INPUT_TOUCH_ONLY) != 0U)
 		outcome = "dropped (the touch device alone)";
-	kern_logf("hid-input: %s main device %s: keys %u, rel %u, abs %u, other %u\n",
-		  input->physical_path,
-		  outcome,
-		  counts[0],
-		  counts[1],
-		  counts[2],
-		  counts[3]);
+	kern_logf_debug(KERN_LOG_CLASS_INPUT,
+			"hid-input: %s main device %s: keys %u, rel %u, abs %u, other %u\n",
+			input->physical_path,
+			outcome,
+			counts[0],
+			counts[1],
+			counts[2],
+			counts[3]);
 }
 
 /*
@@ -1007,7 +1014,7 @@ hid_input_log_marker(
 }
 
 /*
- * Gives the properties of the main device of a pen (WS217): a pen on a
+ * Gives the properties of the main device of a pen: a pen on a
  * display (the Pen collection) points at it, INPUT_PROP_DIRECT; a pen on a
  * tablet beside it (the Digitizer collection alone) is INPUT_PROP_POINTER,
  * unless the same descriptor's touch screen says the surface is a display.
@@ -1163,5 +1170,5 @@ hid_input_publish_later(
 	}
 
 	/* Succeeded: the input layer's own line names its node. */
-	kern_logf("hid-input: %s main device published on its first %s report\n", input->physical_path, cause);
+	kern_logf_debug(KERN_LOG_CLASS_INPUT, "hid-input: %s main device published on its first %s report\n", input->physical_path, cause);
 }
