@@ -17,4 +17,6 @@ framebuffer_ignore_alpha=1
 framebuffer_width=1920
 framebuffer_height=1080
 disable_overscan=1
+# No rainbow picture from the firmware before the kernel's console.
+disable_splash=1
 [all]
