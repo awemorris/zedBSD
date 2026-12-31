@@ -27,12 +27,16 @@
   var ownKeys = host.reflectOwnKeys;
   var reflectDefineProperty = host.reflectDefineProperty;
   var reflectDeleteProperty = host.reflectDeleteProperty;
+  var symbolIterator = host.symbolIterator;
   var records = host.registry(new host.WeakMap());
   var prototypes = { __proto__: null };
   var PI = 3.141592653589793;
 
-  // The kinds of records, one bit each, so that a member names the ones it takes.  The parsing group writes the
-  // same values for the kinds it builds.
+  // The kinds of records, one bit each, so that a member names the ones it takes.  The other groups write the same
+  // values for the kinds they build or take; each names only the ones it uses.  All of them:
+  //   1 unit, 2 sum, 4 product, 8 negate, 16 invert, 32 min, 64 max, 128 clamp, 256 numeric array, 512 keyword,
+  //   1024 variable reference, 2048 unparsed, 4096 image, 8192 opaque (a value only its text stands for),
+  //   16384 position, 32768 transform component, 65536 transform value, 131072 style property map.
   var UNIT = 1;
   var SUM = 2;
   var PRODUCT = 4;
@@ -42,8 +46,20 @@
   var MAX = 64;
   var CLAMP = 128;
   var ARRAY = 256;
+  var KEYWORD = 512;
+  var UNPARSED = 2048;
+  var IMAGE = 4096;
+  var OPAQUE = 8192;
+  var POSITION = 16384;
+  var TRANSFORM = 65536;
   var NUMERIC = 255;
   var MATH = 254;
+  // The kinds that are CSSStyleValue (a variable reference and a transform component are not).
+  var STYLE = NUMERIC | KEYWORD | UNPARSED | IMAGE | OPAQUE | POSITION | TRANSFORM;
+
+  // The groups toString hands other values to, each asked for when a value of its kind is first written.
+  var styles = null;
+  var transforms = null;
 
   var names = { __proto__: null, 2: 'CSSMathSum', 4: 'CSSMathProduct', 8: 'CSSMathNegate', 16: 'CSSMathInvert',
     32: 'CSSMathMin', 64: 'CSSMathMax', 128: 'CSSMathClamp' };
@@ -138,10 +154,14 @@
     call(weakMapSet, records, object, record);
     return object;
   }
-  function make(name, record) {
+  // An object with the interface's prototype and no record.
+  function blank(name) {
     var prototype = prototypes[name];
     if (prototype === undefined) prototype = prototypes[name] = host.prototype(name);
-    return attach(create(prototype), record);
+    return create(prototype);
+  }
+  function make(name, record) {
+    return attach(blank(name), record);
   }
   function unitValue(value, name) {
     return make('CSSUnitValue', { __proto__: null, kind: UNIT, value: value, unit: name });
@@ -337,7 +357,7 @@
     return true;
   }
 
-  // CSSNumericArray: a proxy whose indexes are the values, over an object of the interface.
+  // The proxies of the interfaces with indexes (CSSNumericArray and others): the indexes are a record's items.
   function index(key) {
     if (typeof key !== 'string') return -1;
     var number = key >>> 0;
@@ -356,46 +376,100 @@
     }
     return made;
   }
-  var arrayHandler = {
-    __proto__: null,
-    get: function (target, key, receiver) {
-      var i = index(key);
-      if (i < 0) return reflectGet(target, key, receiver);
-      var list = items(target);
-      return i < list.length ? list[i] : undefined;
-    },
-    has: function (target, key) {
-      var i = index(key);
-      return i < 0 ? reflectHas(target, key) : i < items(target).length;
-    },
-    getOwnPropertyDescriptor: function (target, key) {
-      var i = index(key);
-      if (i < 0) return bare(getOwn(target, key));
-      var list = items(target);
-      return i < list.length ? { __proto__: null, value: list[i], writable: false, enumerable: true, configurable: true } : undefined;
-    },
-    ownKeys: function (target) {
-      var list = items(target), keys = [], i;
-      for (i = 0; i < list.length; i++) append(keys, `${i}`);
-      return joined(keys, ownKeys(target));
-    },
-    set: function (target, key, value, receiver) {
-      return index(key) < 0 ? reflectSet(target, key, value, receiver) : false;
-    },
-    defineProperty: function (target, key, descriptor) {
-      return index(key) < 0 ? reflectDefineProperty(target, key, bare(descriptor)) : false;
-    },
-    deleteProperty: function (target, key) {
-      var i = index(key);
-      return i < 0 ? reflectDeleteProperty(target, key) : i >= items(target).length;
-    },
-    preventExtensions: function () {
-      return false;
+  // The values a sequence argument of a constructor gives (of the interface name), each made by convert.
+  function sequence(value, name, convert) {
+    var list = [], method, iterator, next, step;
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function'))
+      refuse(null, name, 'The provided value cannot be converted to a sequence.');
+    method = value[symbolIterator];
+    if (typeof method !== 'function') refuse(null, name, 'The object must have a callable @@iterator property.');
+    iterator = call(method, value);
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function'))
+      refuse(null, name, 'The iterator is not an object.');
+    next = iterator.next;
+    for (;;) {
+      step = call(next, iterator);
+      if (step === null || (typeof step !== 'object' && typeof step !== 'function'))
+        refuse(null, name, 'The iterator result is not an object.');
+      if (step.done) return list;
+      append(list, convert(step.value));
     }
-  };
+  }
+
+  // The traps of a proxy whose indexes are a record's items.  With no convert the items are read only; with it, an
+  // assignment to an index converts the value (to undefined when it is not of the type) and replaces or appends.
+  function handlerOf(name, convert, type) {
+    function lead(i) {
+      return `Failed to set an indexed property [${i}] on '${name}': `;
+    }
+    function store(record, i, value) {
+      var item = convert(value), list = record.items;
+      if (item === undefined) throw new TypeError(`${lead(i)}parameter 2 is not of type '${type}'.`);
+      if (i > list.length)
+        throw new RangeError(`${lead(i)}The index provided (${i}) is outside the range [0, ${list.length}].`);
+      if (i === list.length) append(list, item);
+      else list[i] = item;
+    }
+    return {
+      __proto__: null,
+      get: function (target, key, receiver) {
+        var i = index(key);
+        if (i < 0) return reflectGet(target, key, receiver);
+        var list = items(target);
+        return i < list.length ? list[i] : undefined;
+      },
+      has: function (target, key) {
+        var i = index(key);
+        return i < 0 ? reflectHas(target, key) : i < items(target).length;
+      },
+      getOwnPropertyDescriptor: function (target, key) {
+        var i = index(key);
+        if (i < 0) return bare(getOwn(target, key));
+        var list = items(target);
+        return i < list.length ?
+          { __proto__: null, value: list[i], writable: convert !== null, enumerable: true, configurable: true } : undefined;
+      },
+      ownKeys: function (target) {
+        var list = items(target), keys = [], i;
+        for (i = 0; i < list.length; i++) append(keys, `${i}`);
+        return joined(keys, ownKeys(target));
+      },
+      set: function (target, key, value, receiver) {
+        var i = index(key);
+        if (i < 0) return reflectSet(target, key, value, receiver);
+        if (convert === null) return false;
+        if (rec(receiver) !== rec(target))
+          return reflectDefineProperty(receiver, key,
+            { __proto__: null, value: value, writable: true, enumerable: true, configurable: true });
+        store(rec(target), i, value);
+        return true;
+      },
+      defineProperty: function (target, key, descriptor) {
+        var i = index(key), field;
+        if (i < 0) return reflectDefineProperty(target, key, bare(descriptor));
+        if (convert === null) return false;
+        if (getOwn(descriptor, 'get') !== undefined || getOwn(descriptor, 'set') !== undefined)
+          throw new TypeError(`${lead(i)}Accessor properties are not allowed.`);
+        field = getOwn(descriptor, 'value');
+        store(rec(target), i, field === undefined ? undefined : field.value);
+        return true;
+      },
+      deleteProperty: function (target, key) {
+        var i = index(key);
+        return i < 0 ? reflectDeleteProperty(target, key) : i >= items(target).length;
+      },
+      preventExtensions: function () {
+        return false;
+      }
+    };
+  }
+  // The proxy that gives object its indexes; object and proxy both hold the record.
+  function indexed(object, record, handler) {
+    return attach(new Proxy(attach(object, record), handler), record);
+  }
+  var arrayHandler = handlerOf('CSSNumericArray', null, null);
   function numericArray(values) {
-    var record = { __proto__: null, kind: ARRAY, items: values };
-    return attach(new Proxy(make('CSSNumericArray', record), arrayHandler), record);
+    return indexed(blank('CSSNumericArray'), { __proto__: null, kind: ARRAY, items: values }, arrayHandler);
   }
 
   // The constructors of the math values.
@@ -450,13 +524,29 @@
       need: need,
       make: make,
       checked: checked,
-      unitName: unitName
+      unitName: unitName,
+      attach: attach,
+      blank: blank,
+      typeOf: typeOf,
+      toNumeric: toNumeric,
+      text: text,
+      literal: literal,
+      sequence: sequence,
+      handlerOf: handlerOf,
+      indexed: indexed
     },
     CSSStyleValue: {
       __proto__: null,
       toString: function (receiver) {
-        need(receiver, NUMERIC);
-        return text(receiver, TOP, false);
+        var record = need(receiver, STYLE);
+        if (record.kind & NUMERIC) return text(receiver, TOP, false);
+        if (record.kind & (IMAGE | OPAQUE)) return record.text;
+        if (record.kind & (KEYWORD | UNPARSED)) {
+          if (styles === null) styles = host.internals('typed-om-style');
+          return styles.text(receiver, false);
+        }
+        if (transforms === null) transforms = host.internals('typed-om-transform');
+        return transforms.text(receiver, false);
       }
     },
     CSSNumericValue: {
