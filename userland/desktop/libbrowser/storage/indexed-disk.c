@@ -878,10 +878,14 @@ disk_kind_version(
 {
 	/* A kind added later has its own line here. */
 	switch (kind) {
+	case WB_IDB_RECORD_CATALOGUE:
+		return WB_IDB_RECORD_CATALOGUE_VERSION;
 	case WB_IDB_RECORD_LEAF:
 		return WB_IDB_RECORD_LEAF_VERSION;
 	case WB_IDB_RECORD_LOG:
 		return WB_IDB_RECORD_LOG_VERSION;
+	case WB_IDB_RECORD_MANIFEST:
+		return WB_IDB_RECORD_MANIFEST_VERSION;
 	case WB_IDB_RECORD_VALUE:
 		return WB_IDB_RECORD_VALUE_VERSION;
 	default:
