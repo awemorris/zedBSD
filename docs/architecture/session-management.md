@@ -193,7 +193,7 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      each to collect a run that had to be killed). The new greeter shows but has
      no input all that time, and while the sweep runs `sessiond` answers nothing
      else. This is reached only when the session hangs; an ordinary end takes
-     well under a second on a machine whose compositor ends quickly.
+     far less.
 6. **Stop** (`service stop greeter`, a shutdown or a reboot: `init` sends
    `SIGTERM` and, 5 seconds later, `SIGKILL`):
    - No more input devices are opened. In a session, the session is sent
