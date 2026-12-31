@@ -7234,6 +7234,8 @@ cascade_text_target_own(
 	target->text_underline_offset = style->text_underline_offset;
 	target->tab_size = style->tab_size;
 	target->font_stretch = style->font_stretch;
+	target->font_adjust_metric = style->font_adjust_metric;
+	target->font_adjust = style->font_adjust;
 	target->border_spacing[0] = style->border_spacing[0];
 	target->border_spacing[1] = style->border_spacing[1];
 	target->caret_color = style->caret_color;
@@ -7270,6 +7272,10 @@ cascade_text_target(
 		break;
 	case CSS_PROP_FONT_STRETCH:
 		style->text_target.font_stretch = from->font_stretch;
+		break;
+	case CSS_PROP_FONT_SIZE_ADJUST:
+		style->text_target.font_adjust_metric = from->font_adjust_metric;
+		style->text_target.font_adjust = from->font_adjust;
 		break;
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
@@ -32495,6 +32501,9 @@ static const struct {
 	{ CSS_PROP_BORDER_IMAGE_SLICE, "border-image-slice" },
 	{ CSS_PROP_BORDER_IMAGE_WIDTH, "border-image-width" },
 	{ CSS_PROP_BORDER_IMAGE_OUTSET, "border-image-outset" },
+	{ CSS_PROP_FONT_SIZE_ADJUST, "font-size-adjust" },
+	{ CSS_PROP_CONTAIN_INTRINSIC_WIDTH, "contain-intrinsic-width" },
+	{ CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, "contain-intrinsic-height" },
 	{ CSS_PROP_COLUMN_WIDTH, "column-width" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_X, "border-top-left-radius" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_Y, "border-top-left-radius" },
@@ -32911,7 +32920,7 @@ cascade_animation_group(
 	}
 }
 
-/* The motions' channel of a group of keyframe properties the motions' table mixes: rotate and a border image's longhands. */
+/* The motions' channel of a group of keyframe properties the motions' table mixes. */
 static int
 cascade_animation_table_channel(
 	int group)
@@ -32926,6 +32935,12 @@ cascade_animation_table_channel(
 		name = "border-image-width";
 	if (group == CSS_PROP_BORDER_IMAGE_OUTSET)
 		name = "border-image-outset";
+	if (group == CSS_PROP_FONT_SIZE_ADJUST)
+		name = "font-size-adjust";
+	if (group == CSS_PROP_CONTAIN_INTRINSIC_WIDTH)
+		name = "contain-intrinsic-width";
+	if (group == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT)
+		name = "contain-intrinsic-height";
 
 	/* The table knows it by that name. */
 	channel = css_motion_channel(name);
@@ -33451,9 +33466,10 @@ cascade_animation_compose(
 	case CSS_PROP_BORDER_IMAGE_SLICE:
 	case CSS_PROP_BORDER_IMAGE_WIDTH:
 	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_FONT_SIZE_ADJUST:
 		/*
 		 * The motions' table composes them: rotate's angles about one axis add and rotations about two multiply, a border
-		 * image's sides add.
+		 * image's sides add, and the ratios of font-size-adjust of one measure.
 		 */
 		channel = cascade_animation_table_channel(group);
 		(void)cascade_motion_style_compose(engine, channel, 0, under, value);
@@ -34111,6 +34127,9 @@ cascade_animation_mix(
 	case CSS_PROP_BORDER_IMAGE_SLICE:
 	case CSS_PROP_BORDER_IMAGE_WIDTH:
 	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		/* The motions' table mixes it (the caller holds the engine's lock). */
 		channel = cascade_animation_table_channel(group);
 		smooth = css_motion_style_mixable(channel, from, to);
@@ -37983,6 +38002,24 @@ css_mask_layer_count(
 	if (style->mask_more == NULL)
 		return 1;
 	return style->mask_more->count[CSS_MASK_LIST_IMAGE];
+}
+
+/*
+ * Gives the lists of the layers of a style's mask: of a style without lists, one entry of each, of its own fields.
+ */
+void
+css_mask_lists(
+	const struct css_style *style,
+	struct css_mask_more *out)
+{
+	/* The lists the style keeps. */
+	if (style->mask_more != NULL) {
+		memcpy(out, style->mask_more, sizeof(*out));
+		return;
+	}
+
+	/* One layer of the style's own fields. */
+	cascade_mask_fields(style, out);
 }
 
 /*
