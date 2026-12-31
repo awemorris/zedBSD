@@ -7,7 +7,8 @@
 
 /*
  * One server mounted in the home directory through userfs
- * (docs/architecture/remote-files.md, "The mount").  The mount is read-only.
+ * (docs/architecture/remote-files.md, "The mount").  Without a directory for
+ * what is not sent the mount is read-only.
  */
 
 #ifndef REMOTEFILES_MOUNT_H
@@ -32,6 +33,7 @@ struct rf_mount_options {
 	const char *lists;		/* a directory on UFS for the files of the lists */
 	const char *cache;		/* a directory on the disk for the copies of the files read, made when missing */
 	const char *boot;		/* 32 digits that differ at each start of the machine */
+	const char *edits;		/* a directory for what is not sent, on the file system of cache; NULL: the mount is read-only */
 	unsigned wait_seconds;		/* for the mount an earlier daemon left; 15 */
 	void (*gone)(void *context);	/* once, from a thread of the mount, when it was unmounted; must not call rf_mount_close */
 	void *context;
@@ -40,6 +42,7 @@ struct rf_mount_options {
 struct rf_mount;
 int rf_mount_open(const struct rf_mount_options *options, struct rf_mount **mount);	/* 0 or an errno */
 unsigned rf_mount_busy(struct rf_mount *mount);	/* how many files programs have open in it */
+void rf_mount_unsent(struct rf_mount *mount, unsigned *waiting, unsigned *blocked);	/* the changes not on the server */
 
 /*
  * Stops the server too; rf_server_close stays the caller's.  An asker the

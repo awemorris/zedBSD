@@ -35,7 +35,9 @@ COMMAND="$DIR/main.c $DIR/command.c $DIR/client.c $DIR/words.c $DIR/servers.c $D
 	$ROOT/tests/remotefiles-window-none.c"
 DAEMON="$DIR/daemon-main.c $DIR/daemon.c $DIR/children.c $DIR/requests.c $DIR/words.c $DIR/child.c
 	$DIR/servers.c $DIR/wire.c $DIR/names.c $DIR/target.c $DIR/mount.c $DIR/folder.c $DIR/server.c $DIR/work.c
-	$DIR/node.c $DIR/call.c $DIR/content.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c"
+	$DIR/node.c $DIR/call.c $DIR/content.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c $DIR/edit.c $DIR/change.c
+	$DIR/change-send.c $DIR/change-units.c $ROOT/userland/base/libcrypto/cryc-sha2.c
+	$ROOT/userland/base/libcrypto/cryc-util.c"
 FAKES="$ROOT/tests/remote-command-fakes.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/cloud-kernel-fake.c"
 
 # Builds the three programs with one sanitizer.  control.c asks the kernel who

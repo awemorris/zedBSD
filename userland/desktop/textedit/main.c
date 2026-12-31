@@ -140,9 +140,10 @@ static uint32_t main_height;
 
 /*
  * The fingers' input (libkeiland): which part of the window a finger meant,
- * the text view's touch (one finger selects, two scroll) and the scroll,
- * and the bar of editing buttons over the fingers' selection.  It works in
- * the window's pixels, as the editor does (its scale stays KL_SCALE_BASE).
+ * the text view's touch (one finger scrolls, a long press selects, the
+ * handles move the ends) and the scroll, and the bar of editing buttons over
+ * the fingers' selection.  It works in the window's pixels, as the editor
+ * does; kl_ui_set_scale tells it the window's scale.
  * Made with the window, destroyed before it.
  */
 static struct kl_ui *main_input;

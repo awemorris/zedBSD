@@ -8,20 +8,23 @@
 /*
  * The mount of mount.h.  Two threads take the kernel's requests and never
  * wait for the server: what folder.h knows is answered at once, the rest later
- * from a worker.  Files are read through the copies of content.h.  The
- * kernel's number 1 is the top of the folders.
+ * from a worker.  Files are read through the copies of content.h; with a
+ * directory for what is not sent they are also written, through the changes of
+ * change.h.  The kernel's number 1 is the top of the folders.
  *
  * Closing goes in this order, so that every request is answered before the
- * channel is closed: the receiving threads, the waiting requests of the folders
- * and the contents, the server, the workers, the contents, the folders, the
- * copies.
+ * channel is closed: the receiving threads, the waiting requests of the
+ * folders, the contents and the changes, the server, the workers, the
+ * contents, the changes, the edits, the folders, the copies.
  */
 
 #include "userland/desktop/remotefiles/mount.h"
 
 #include "userland/base/libuserfs/userfs.h"
 #include "userland/desktop/remotefiles/cache.h"
+#include "userland/desktop/remotefiles/change.h"
 #include "userland/desktop/remotefiles/content.h"
+#include "userland/desktop/remotefiles/edit.h"
 #include "userland/desktop/remotefiles/folder.h"
 #include "userland/desktop/remotefiles/names.h"
 #include "userland/desktop/remotefiles/work.h"
@@ -63,6 +66,11 @@
 /* The longest path of the directories the mount is given. */
 #define MOUNT_PATH_BYTES	4096U
 
+/* A test build divides the times of the sending by this. */
+#ifndef RF_TIME_DIV
+#define RF_TIME_DIV		1LL
+#endif
+
 /*
  * The job that asks the server's free space.  busy is 1 while it is queued or
  * running; next_ms is when it may be asked again.
@@ -80,6 +88,8 @@ struct rf_mount {
 	struct rf_folders *folders;
 	struct rf_server *server;
 	struct rf_cache *cache;
+	struct rf_edits *edits;		/* NULL: nothing is written */
+	struct rf_changes *changes;	/* NULL: nothing is written */
 	struct rf_contents *contents;
 	struct userfs_session *session;
 	struct mount_space space;
@@ -107,6 +117,10 @@ static int mount_opendir(void *context, struct userfs_call *call, uint64_t node)
 static int mount_open(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint32_t flags);
 static int mount_fetch(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint64_t offset, uint64_t length);
 static void mount_release(void *context, uint64_t node, uint64_t content, uint32_t flags, const struct userfs_attr *attr);
+static int mount_modify(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
+static int mount_sync(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
+static void mount_stored(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
+static void mount_ended(void *context, uint64_t node);
 static void mount_ask_space(struct rf_mount *mount);
 static void mount_space_run(struct rf_job *job);
 static int64_t mount_now_ms(void);
@@ -118,12 +132,25 @@ static uint64_t mount_kernel_number(const struct rf_mount *mount, uint64_t numbe
 static void mount_name(char *name, size_t size, const char *scheme, const char *host);
 static int mount_start(struct rf_mount *mount, const struct rf_mount_options *options);
 static int mount_contents(struct rf_mount *mount, const struct rf_mount_options *options);
+static int mount_writing(struct rf_mount *mount, const struct rf_mount_options *options);
 static void mount_stop_receivers(struct rf_mount *mount);
 static void *mount_receive(void *argument);
 static int mount_place_try(const char *path, const char *above, int kept);
 static int mount_directory_empty(const char *path, int *empty);
 
-/* What the mount answers; the rest of the operations answer EOPNOTSUPP. */
+/* What a mount that writes answers; the rest of the operations answer EOPNOTSUPP. */
+static const struct userfs_operations mount_write_operations = {
+	.lookup = mount_lookup,
+	.getattr = mount_getattr,
+	.opendir = mount_opendir,
+	.open = mount_open,
+	.fetch = mount_fetch,
+	.modify = mount_modify,
+	.sync = mount_sync,
+	.release = mount_release,
+};
+
+/* What a read-only mount answers; the rest of the operations answer EOPNOTSUPP. */
 static const struct userfs_operations mount_operations = {
 	.lookup = mount_lookup,
 	.getattr = mount_getattr,
@@ -304,11 +331,17 @@ rf_mount_open(
 		rf_folders_halt(made->folders);
 		if (made->contents != NULL)
 			rf_contents_halt(made->contents);
+		if (made->changes != NULL)
+			rf_changes_halt(made->changes);
 
 		/* The jobs end before what they use goes. */
 		rf_work_close(made->work);
 		if (made->contents != NULL)
 			rf_contents_close(made->contents);
+		if (made->changes != NULL)
+			rf_changes_close(made->changes);
+		if (made->edits != NULL)
+			rf_edits_close(made->edits);
 		rf_folders_close(made->folders);
 		if (made->cache != NULL)
 			rf_cache_close(made->cache);
@@ -341,11 +374,17 @@ rf_mount_close(
 	/* Answers who waits, ends the calls, finishes the jobs that are left. */
 	rf_folders_halt(mount->folders);
 	rf_contents_halt(mount->contents);
+	if (mount->changes != NULL)
+		rf_changes_halt(mount->changes);
 	rf_server_stop(mount->server);
 	rf_work_close(mount->work);
 
 	/* Nothing uses the folders or the copies now. */
 	rf_contents_close(mount->contents);
+	if (mount->changes != NULL)
+		rf_changes_close(mount->changes);
+	if (mount->edits != NULL)
+		rf_edits_close(mount->edits);
 	rf_folders_close(mount->folders);
 	rf_cache_close(mount->cache);
 
@@ -368,6 +407,22 @@ rf_mount_busy(
 
 	/* Succeeded: taking the mount away would lose this many. */
 	return open;
+}
+
+/*
+ * Counts the changes that are not on the server: those on their way or left by
+ * an earlier run, and those that are blocked.
+ */
+void
+rf_mount_unsent(
+	struct rf_mount *mount,
+	unsigned *waiting,
+	unsigned *blocked)
+{
+	*waiting = 0U;
+	*blocked = 0U;
+	if (mount->changes != NULL)
+		rf_changes_count(mount->changes, waiting, blocked);
 }
 
 /* Asks the folders what a name is. */
@@ -518,10 +573,81 @@ mount_release(
 	struct rf_mount *mount;
 
 	(void)node;
-	(void)attr;
 
 	mount = context;
-	rf_contents_release(mount->contents, content, flags);
+	rf_contents_release(mount->contents, content, flags, attr);
+}
+
+/* A program is about to write an open file. */
+static int
+mount_modify(
+	void *context,
+	struct userfs_call *call,
+	uint64_t node,
+	uint64_t content)
+{
+	struct rf_mount *mount;
+	int error;
+
+	(void)node;
+
+	mount = context;
+	mount_ask_space(mount);
+	error = rf_contents_modify(mount->contents, call, content);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the contents answer the call. */
+	return 0;
+}
+
+/* A program's fsync. */
+static int
+mount_sync(
+	void *context,
+	struct userfs_call *call,
+	uint64_t node,
+	uint64_t content)
+{
+	struct rf_mount *mount;
+	int error;
+
+	(void)node;
+
+	mount = context;
+	error = rf_contents_sync(mount->contents, call, content);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the contents answer the call. */
+	return 0;
+}
+
+/* The server has a change now, as info says. */
+static void
+mount_stored(
+	void *context,
+	uint64_t node,
+	const struct rf_info *info,
+	const struct timespec *modified,
+	const struct timespec *changed)
+{
+	struct rf_mount *mount;
+
+	mount = context;
+	rf_folders_wrote(mount->folders, node, info, modified, changed);
+}
+
+/* A change is gone. */
+static void
+mount_ended(
+	void *context,
+	uint64_t node)
+{
+	struct rf_mount *mount;
+
+	mount = context;
+	rf_contents_let(mount->contents, node);
 }
 
 /* Has a worker ask the server's free space when it has not for a minute. */
@@ -652,7 +778,10 @@ mount_looked(
 	const struct rf_shown *shown)
 {
 	struct mount_request *request;
+	struct rf_mount *mount;
+	struct rf_shown told;
 	struct userfs_attr attr;
+	int open;
 
 	/* An error is answered at once. */
 	request = context;
@@ -662,7 +791,16 @@ mount_looked(
 		return;
 	}
 
-	rf_contents_attributes(shown, mount_kernel_number(request->mount, shown->number), &attr);
+	/* A writing mount shows an open or changed file as its programs have it, and a written one with their times. */
+	mount = request->mount;
+	told = *shown;
+	open = 0;
+	if (mount->changes != NULL)
+		open = rf_contents_shown(mount->contents, shown->number, &told);
+	if (open == 0 && mount->changes != NULL)
+		rf_folders_show_times(mount->folders, told.number, &told.info);
+
+	rf_contents_attributes(&told, mount_kernel_number(mount, told.number), &attr);
 	(void)userfs_answer_attr(request->call, &attr);
 	free(request);
 }
@@ -782,18 +920,23 @@ mount_start(
 	const struct rf_mount_options *given)
 {
 	struct userfs_options options;
+	const struct userfs_operations *operations;
 	int descriptor;
 	int flags;
 	unsigned index;
 	int error;
 
-	/* Mounts on the directory. */
+	/* Mounts on the directory; only one with a place for what is not sent writes. */
 	memset(&options, 0, sizeof(options));
 	options.directory = mount->directory;
 	options.name = mount->name;
-	options.flags = USERFS_MOUNT_READONLY;
 	options.wait_seconds = given->wait_seconds;
-	error = userfs_session_open(&options, &mount_operations, mount, &mount->session);
+	operations = &mount_write_operations;
+	if (given->edits == NULL) {
+		options.flags = USERFS_MOUNT_READONLY;
+		operations = &mount_operations;
+	}
+	error = userfs_session_open(&options, operations, mount, &mount->session);
 	if (error != 0) {
 		mount->session = NULL;
 		return error;
@@ -852,6 +995,13 @@ mount_contents(
 		return error;
 	}
 
+	/* What is written is kept and sent. */
+	if (options->edits != NULL) {
+		error = mount_writing(mount, options);
+		if (error != 0)
+			return error;
+	}
+
 	/* The files read through them. */
 	rf_contents_defaults(&contents);
 	contents.server = mount->server;
@@ -860,6 +1010,7 @@ mount_contents(
 	contents.cache = mount->cache;
 	contents.session = mount->session;
 	contents.top = rf_folders_top(mount->folders);
+	contents.changes = mount->changes;
 	error = rf_contents_open(&contents, &mount->contents);
 	if (error != 0) {
 		mount->contents = NULL;
@@ -867,6 +1018,47 @@ mount_contents(
 	}
 
 	/* Succeeded: files may be opened. */
+	return 0;
+}
+
+/* Opens what is kept of the changes and the threads that send them; 0 or an errno. */
+static int
+mount_writing(
+	struct rf_mount *mount,
+	const struct rf_mount_options *options)
+{
+	struct rf_edits_options kept;
+	struct rf_changes_options changes;
+	int error;
+
+	memset(&kept, 0, sizeof(kept));
+	kept.directory = options->edits;
+	kept.boot = options->boot;
+	kept.cache = mount->cache;
+	error = rf_edits_open(&kept, &mount->edits);
+	if (error != 0) {
+		mount->edits = NULL;
+		return error;
+	}
+
+	rf_changes_defaults(&changes);
+	changes.server = mount->server;
+	changes.edits = mount->edits;
+	changes.stored = mount_stored;
+	changes.ended = mount_ended;
+	changes.context = mount;
+	changes.hash_ms /= RF_TIME_DIV;
+	changes.sync_ms /= RF_TIME_DIV;
+	changes.still_ms /= RF_TIME_DIV;
+	changes.retry_ms /= RF_TIME_DIV;
+	changes.grow_ms /= RF_TIME_DIV;
+	error = rf_changes_open(&changes, &mount->changes);
+	if (error != 0) {
+		mount->changes = NULL;
+		return error;
+	}
+
+	/* Succeeded: writes may be taken. */
 	return 0;
 }
 
