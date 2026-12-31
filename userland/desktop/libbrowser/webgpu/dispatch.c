@@ -36,6 +36,14 @@ static void webgpu_dispatch_view(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_sampler(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_query_set(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_query_set_destroy(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_encoder(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_encoder_finish(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_copy_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_clear_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_debug_push(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_debug_pop(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_debug_marker(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_submit(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -62,7 +70,15 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_view), webgpu_dispatch_view, -1, 0},
 	{sizeof(struct webgpu_command_sampler), webgpu_dispatch_sampler, -1, 0},
 	{sizeof(struct webgpu_command_query_set), webgpu_dispatch_query_set, -1, 0},
-	{sizeof(struct webgpu_command_query_set_destroy), webgpu_dispatch_query_set_destroy, -1, 0}
+	{sizeof(struct webgpu_command_query_set_destroy), webgpu_dispatch_query_set_destroy, -1, 0},
+	{sizeof(struct webgpu_command_encoder), webgpu_dispatch_encoder, -1, 0},
+	{sizeof(struct webgpu_command_finish), webgpu_dispatch_encoder_finish, -1, 0},
+	{sizeof(struct webgpu_command_copy_buffer), webgpu_dispatch_copy_buffer, -1, 0},
+	{sizeof(struct webgpu_command_clear_buffer), webgpu_dispatch_clear_buffer, -1, 0},
+	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_push, -1, 0},
+	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_pop, -1, 0},
+	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_marker, -1, 0},
+	{sizeof(struct webgpu_command_submit), webgpu_dispatch_submit, -1, 1}
 };
 
 /*
@@ -449,6 +465,126 @@ webgpu_dispatch_query_set_destroy(
 	/* A second destroy does nothing. */
 	destroy = command;
 	webgpu_query_set_destroy(destroy->query_set);
+}
+
+/* Makes a command encoder. */
+static void
+webgpu_dispatch_encoder(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_encoder *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes an encoder of the device. */
+	make = command;
+	webgpu_encoder_create(make->device, make->encoder, make->label);
+}
+
+/* Finishes an encoder into a command buffer. */
+static void
+webgpu_dispatch_encoder_finish(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_finish *finish;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes the command buffer. */
+	finish = command;
+	webgpu_encoder_finish(finish->encoder, finish->commands, finish->label);
+}
+
+/* Records a copy between buffers. */
+static void
+webgpu_dispatch_copy_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_copy_buffer *copy;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	copy = command;
+	webgpu_encoder_copy_buffer(copy->encoder, copy->source, copy->source_offset, copy->target, copy->target_offset, copy->size, copy->has_size);
+}
+
+/* Records a clear of a buffer. */
+static void
+webgpu_dispatch_clear_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_clear_buffer *clear;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	clear = command;
+	webgpu_encoder_clear_buffer(clear->encoder, clear->target, clear->offset, clear->size, clear->has_size);
+}
+
+/* Opens a debug group. */
+static void
+webgpu_dispatch_debug_push(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_debug *debug;
+
+	UNUSED_PARAMETER(session);
+
+	/* The recorder counts it. */
+	debug = command;
+	webgpu_recorder_push_group(debug->recorder);
+}
+
+/* Closes a debug group. */
+static void
+webgpu_dispatch_debug_pop(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_debug *debug;
+
+	UNUSED_PARAMETER(session);
+
+	/* There must be one to close. */
+	debug = command;
+	webgpu_recorder_pop_group(debug->recorder);
+}
+
+/* Takes a debug marker. */
+static void
+webgpu_dispatch_debug_marker(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_debug *debug;
+
+	UNUSED_PARAMETER(session);
+
+	/* The recorder only checks that it may take one. */
+	debug = command;
+	webgpu_recorder_marker(debug->recorder);
+}
+
+/* Submits command buffers to the queue. */
+static void
+webgpu_dispatch_submit(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_submit *submit;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handles are in the record. */
+	submit = command;
+	webgpu_queue_submit(submit->device, submit->commands, submit->count);
 }
 
 /* Frees the block of a command, if its operation has one. */
