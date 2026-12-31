@@ -81,9 +81,9 @@ edge of the screen.
 \fBESC [\fP \fIn\fP \fBG\fP
 Move to column \fIn\fP of the same row, counted from 1.
 .TP
-\fBESC [ 2 J\fP
-Clear the whole screen and put the cursor at the top left.
-Other values of the parameter do nothing.
+\fBESC [ J\fP
+Erase from the cursor to the end of the screen.
+\fBESC [ 2 J\fP clears the whole screen and puts the cursor at the top left.
 .TP
 \fBESC [ K\fP
 Erase from the cursor to the end of the row.
@@ -189,7 +189,7 @@ Terminal 0 is the one a program reaches through it even while terminal 2 is
 shown.
 .PP
 Only the sequences listed above are understood.
-Erase in display other than 2 and erase in row other than 0 and 2 do nothing.
+Erase in display and erase in row other than 0 and 2 do nothing.
 .SH SEE ALSO
 .BR tty (4),
 .BR pty (4),

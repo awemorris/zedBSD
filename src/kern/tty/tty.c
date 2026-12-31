@@ -4293,12 +4293,18 @@ tty_console_csi(
 		(void)kern_text_set_cursor(row, column);
 		break;
 	case 'J':
-		/* Blanks the whole screen, which leaves only plain cells. */
+		/* Blanks the whole screen for 2, which leaves only plain cells, and from the cursor to the screen's end for none or 0. */
 		if (amount == 2U) {
 			for (row = 0; row < rows; row++)
 				tty_clear_span(row, 0U, columns);
 			(void)kern_text_set_cursor(0U, 0U);
 			console_attribute_marked[vt] = 0;
+		} else if (!amount_present || amount == 0U) {
+			tty_clear_span(state_row, state_column,
+				       columns - state_column);
+			for (row = state_row + 1U; row < rows; row++)
+				tty_clear_span(row, 0U, columns);
+			(void)kern_text_set_cursor(state_row, state_column);
 		}
 
 		break;
