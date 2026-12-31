@@ -623,14 +623,17 @@ worker(
 			irq_error = irq_take(device);
 			if (irq_error == 0) {
 				/* Says the device is read on its Interrupt, then reads it there until the line is given up. */
-				kern_logf("i2c-hid: %s reads on its interrupt (irq %d level=%u active_low=%u)\n", device->path, device->irq, (unsigned)device->irq_level, (unsigned)device->irq_active_low);
+				kern_logf_debug(KERN_LOG_CLASS_INPUT, "i2c-hid: %s reads on its interrupt (irq %d level=%u active_low=%u)\n", device->path, device->irq, (unsigned)device->irq_level, (unsigned)device->irq_active_low);
 				wait_irq(device);
+			} else {
+				/* The line could not be had. */
+				kern_logf("i2c-hid: %s: irq %d not taken (%d)\n", device->path, device->irq, irq_error);
 			}
 
-			/* The line could not be had, or was given up. */
-			kern_logf("i2c-hid: %s samples its input (irq %d: %d)\n", device->path, device->irq, irq_error);
+			/* Without the line, or after it was given up. */
+			kern_logf_debug(KERN_LOG_CLASS_INPUT, "i2c-hid: %s samples its input (irq %d: %d)\n", device->path, device->irq, irq_error);
 		} else {
-			kern_logf("i2c-hid: %s samples its input (line: %d)\n", device->path, error);
+			kern_logf_debug(KERN_LOG_CLASS_INPUT, "i2c-hid: %s samples its input (line: %d)\n", device->path, error);
 		}
 
 		/* Sampling, for as long as the kernel runs. */
@@ -642,7 +645,7 @@ worker(
 	/* The pad's interrupt, when it can interrupt; until the interrupt is given up, if ever. */
 	error = drv_intel_gpio_pad_irq_enable(device->line, line_interrupt, device);
 	if (error == 0) {
-		kern_logf("i2c-hid: %s reads on its interrupt (%s pin %u)\n", device->path, device->line_path, device->line_pin);
+		kern_logf_debug(KERN_LOG_CLASS_INPUT, "i2c-hid: %s reads on its interrupt (%s pin %u)\n", device->path, device->line_path, device->line_pin);
 		wait_interrupt(device);
 	}
 
@@ -650,7 +653,7 @@ worker(
 	if (error == 0) {
 		kern_logf("i2c-hid: %s: the interrupt was given up; watches its line\n", device->path);
 	} else {
-		kern_logf("i2c-hid: %s reads on its line (%s pin %u; interrupt: %d)\n", device->path, device->line_path, device->line_pin, error);
+		kern_logf_debug(KERN_LOG_CLASS_INPUT, "i2c-hid: %s reads on its line (%s pin %u; interrupt: %d)\n", device->path, device->line_path, device->line_pin, error);
 	}
 
 	/* The line's watch never ends. */

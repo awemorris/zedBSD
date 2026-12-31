@@ -96,7 +96,7 @@ KERN_BOOT_OPTION(PANIC_ACTION, "halt", BUILTIN, "Stay on the error screen after 
 /*
  * The value of kmsg.debug= is left empty: the menu chooses it from the names
  * klog-classes.def marks for the menu (i915, xe, nvrtx, amdrdna, ghci, venus,
- * storage, usb, net, gpu, all).
+ * storage, usb, net, input, gpu, all).
  */
 KERN_BOOT_OPTION(KMSG_DEBUG, "", BUILTIN, "Detailed messages from")
 KERN_BOOT_OPTION(I915_START, "manual", NAMED, "Do not start the Intel GPU driver")
