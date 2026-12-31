@@ -1806,6 +1806,7 @@ KERN_SOURCES += \
 	src/drivers/acpi/acpi-pci-root.c \
 	src/drivers/acpi/acpi-power.c \
 	src/drivers/acpi/acpi-intel-hid.c \
+	src/drivers/acpi/acpi-video.c \
 	src/drivers/acpi/acpi-resource.c \
 	src/drivers/acpi/acpi-sleep.c \
 	src/drivers/acpi/acpi-tables.c \

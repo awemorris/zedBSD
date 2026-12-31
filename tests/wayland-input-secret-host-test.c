@@ -70,6 +70,9 @@ static unsigned test_lock_asks;
 static int test_enabled = 1;
 static int32_t test_keys_top;
 
+/* The presses of the light keys (224 and 225) that reached the displays' handler. */
+static unsigned test_light_presses;
+
 /* A window that hears events. */
 static struct kwl_client test_client;
 
@@ -117,6 +120,7 @@ int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) {
 int kwl_confirm_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kl_backend_session_lock_state(struct kl_backend *backend, unsigned locked) { (void)backend; test_lock_asks += locked; return 0; }
 int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
+int kwl_displays_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; if (key != 224U && key != 225U) return 0; if (state == 1U) test_light_presses++; return 1; }
 void kwl_titlebar_key_released(uint32_t key) { (void)key; }
 void kwl_menu_key_released(uint32_t key) { (void)key; }
 void kwl_data_drag_cancel(struct kwl_server *server) { (void)server; }
@@ -638,6 +642,52 @@ case_super_types_nothing(void)
 	test_through = 0;
 }
 
+/*
+ * The light keys are taken ahead of the screens and the dialog: on the login
+ * screen, on the lock screen before its card and under a system dialog they
+ * reach the displays' handler, type nothing, bring no card and count as the
+ * person's input.
+ */
+static void
+case_light_keys(void)
+{
+	static const char *const names[] = { "login", "lock before the card", "system dialog" };
+	char what[96];
+	unsigned screen;
+
+	test_server.log_frames = 0U;
+	for (screen = 0U; screen < 3U; screen++) {
+		test_server.greeter = screen == 0U;
+		test_server.locked = screen == 1U;
+		test_dialog = screen == 2U;
+
+		/* Only the dialog takes keys; elsewhere a key goes on to the screen. */
+		test_through = screen != 2U;
+		greeter_lock_card = 0U;
+		greeter_waiting = 0U;
+		greeter_starting = 0U;
+		greeter_password_length = 0U;
+		greeter_password[0] = '\0';
+		test_light_presses = 0U;
+		test_server.lock_input_ms = 0U;
+
+		press_with(0U, 224U);
+		press_with(0U, 225U);
+		snprintf(what, sizeof(what), "%s: the light keys reach the displays", names[screen]);
+		check(test_light_presses == 2U, what);
+		snprintf(what, sizeof(what), "%s: the light keys are the person's input", names[screen]);
+		check(test_server.lock_input_ms != 0U, what);
+		snprintf(what, sizeof(what), "%s: the light keys type nothing and bring no card", names[screen]);
+		check(greeter_password_length == 0U && greeter_lock_card == 0U, what);
+	}
+
+	/* Nothing on the screen. */
+	test_server.greeter = 0U;
+	test_server.locked = 0U;
+	test_dialog = 0;
+	test_through = 0;
+}
+
 int
 main(void)
 {
@@ -668,6 +718,7 @@ main(void)
 	case_frame_lines();
 	case_desktop(&input);
 	case_super_types_nothing();
+	case_light_keys();
 
 	fprintf(stderr, "input-secret host test: %u checks, %u failures\n", test_checks, test_failures);
 	return test_failures == 0U ? 0 : 1;

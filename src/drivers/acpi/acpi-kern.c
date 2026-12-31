@@ -251,6 +251,11 @@ drv_acpi_attach(void)
 	if (error != 0 && error != ENODEV)
 		kern_logf("acpi: the Intel HID buttons did not attach (error %d)\n", error);
 
+	/* Follows the brightness keys that the display outputs report. */
+	error = drv_acpi_video_attach();
+	if (error != 0 && error != ENODEV)
+		kern_logf("acpi: the display outputs did not attach (error %d)\n", error);
+
 #if CONFIG_KERN_THERMAL
 	/* Reads the temperature sensors for the thermal core; a machine without one has none listed. */
 	error = drv_acpi_thermal_attach();
