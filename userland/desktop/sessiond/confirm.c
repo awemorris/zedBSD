@@ -18,6 +18,7 @@
  */
 
 #include "confirm.h"
+#include "../../base/common/account.h"
 
 #include <shadow.h>
 #include <stdio.h>
@@ -26,7 +27,6 @@
 #include <unistd.h>
 
 /* The shadow field of an account that has no password. */
-#define CONFIRM_SHADOW_NONE	"*passkey"
 
 /* The room for an account's shadow line. */
 #define CONFIRM_SHADOW_SIZE	4096U
@@ -623,8 +623,8 @@ confirm_password(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[CONFIRM_SHADOW_SIZE];
+	enum account_kind kind;
 	int password;
-	int match;
 	int error;
 
 	/* The account's shadow line. */
@@ -634,9 +634,9 @@ confirm_password(
 		return 1;
 
 	/* Its password field. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	password = 1;
-	match = strcmp(shadow.sp_pwdp, CONFIRM_SHADOW_NONE);
-	if (match == 0)
+	if (kind == ACCOUNT_KIND_PASSKEY)
 		password = 0;
 	confirm_wipe(buffer, sizeof(buffer));
 
