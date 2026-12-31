@@ -3810,6 +3810,33 @@ values_color_into(
 	return 0;
 }
 
+/*
+ * Parses a color as css_parse_color() does, and gives the space of its own it was written in (NULL: a legacy color, or
+ * no room), in the parse's arena.
+ */
+int
+css_parse_color_spaced(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color,
+	const struct css_spaced_color **spaced)
+{
+	struct css_value value;
+	int error;
+
+	/* Reads it as a property's color is read. */
+	memset(&value, 0, sizeof(value));
+	error = values_color_into(parse, tokens, count, &value);
+	if (error != 0)
+		return error;
+	*color = value.color;
+	*spaced = value.spaced;
+
+	/* Succeeded: the color and its space. */
+	return 0;
+}
+
 /* Appends ASCII text to UTF-16. */
 static int
 values_ascii_append(
@@ -9007,11 +9034,7 @@ css_computed_spaced_color(
 	struct wb_units *out,
 	int *handled)
 {
-	static const char *const functions[4] = { "lab(", "lch(", "oklab(", "oklch(" };
-	static const int spaces[4] = { CSS_COLOR_SPACE_LAB, CSS_COLOR_SPACE_LCH, CSS_COLOR_SPACE_OKLAB, CSS_COLOR_SPACE_OKLCH };
 	const struct css_spaced_color *node;
-	const char *function;
-	size_t index;
 	int error;
 
 	/* The node of the property (or of color for currentcolor), of the color the style has. */
@@ -9025,6 +9048,31 @@ css_computed_spaced_color(
 		node = node->next;
 	if (node == NULL || node->packed != color || node->space < 0)
 		return 0;
+
+	/* The color in its space. */
+	error = css_spaced_color_text(node, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the color is written. */
+	*handled = 1;
+	return 0;
+}
+
+/*
+ * Writes a color in the space it was written in, as a computed value does: the space's own function or color() naming
+ * it, none for a missing component, and the alpha after a slash unless it is one.
+ */
+int
+css_spaced_color_text(
+	const struct css_spaced_color *node,
+	struct wb_units *out)
+{
+	static const char *const functions[4] = { "lab(", "lch(", "oklab(", "oklch(" };
+	static const int spaces[4] = { CSS_COLOR_SPACE_LAB, CSS_COLOR_SPACE_LCH, CSS_COLOR_SPACE_OKLAB, CSS_COLOR_SPACE_OKLCH };
+	const char *function;
+	size_t index;
+	int error;
 
 	/* The function: the space's own, or color() naming it. */
 	function = NULL;
@@ -9068,7 +9116,6 @@ css_computed_spaced_color(
 		return error;
 
 	/* Succeeded: the color is written. */
-	*handled = 1;
 	return 0;
 }
 

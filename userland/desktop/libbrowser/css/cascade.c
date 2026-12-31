@@ -37370,6 +37370,10 @@ cascade_gradient(
 		}
 		if (stop->unit != CSS_GRADIENT_AT_LENGTH)
 			stop->position = cascade_gradient_held(stop->position);
+
+		/* The engine's copy of a color's space, the same one for equal contents, so that the bytes compare. */
+		if (stop->spaced != NULL)
+			stop->spaced = cascade_spaced_node(engine, stop->spaced, 0, NULL);
 	}
 
 	/* Each radius (a negative result of a calculation is zero). */

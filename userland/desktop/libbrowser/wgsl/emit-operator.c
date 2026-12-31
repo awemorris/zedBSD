@@ -369,15 +369,21 @@ operator_logical(
 	uint32_t merge_label;
 	uint32_t number;
 	uint32_t id;
+	const struct wgsl_values *values;
 	union wgsl_slot slot;
 	int settled;
 
-	/* A constant left side that settles the answer is the answer. */
+	/* A constant or override left side that settles the answer is the answer; the right side then has no values. */
 	expression = &emitter->tree->nodes[node];
 	number = emitter->checked->node_constants[expression->a];
+	values = &emitter->checked->values;
+	if (number == 0U) {
+		number = emitter->overridden.numbers[expression->a];
+		values = &emitter->overridden.values;
+	}
 	settled = 0;
-	if (number != 0U && emitter->checked->node_stages[expression->a] == WGSL_STAGE_CONST) {
-		slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+	if (number != 0U) {
+		slot = wgsl_value_slot(values, number, 0U);
 		if (expression->detail == WGSL_TOKEN_AND_AND && slot.integer == 0)
 			settled = 1;
 		if (expression->detail == WGSL_TOKEN_OR_OR && slot.integer != 0)
