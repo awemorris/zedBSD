@@ -42,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define PASSWORD	"swordfish"
 
@@ -184,6 +185,12 @@ command_open_server(
 
 	if (strcmp(target->host, "err-refused") == 0)
 		return ECONNREFUSED;
+	/* A refusal that comes late enough for a list to be read before it. */
+	if (strcmp(target->host, "err-slow") == 0) {
+		(void)usleep(1000000);
+		snprintf(call->detail, sizeof(call->detail), "password: no");
+		return EPERM;
+	}
 	if (strcmp(target->host, "err-password") == 0) {
 		snprintf(call->detail, sizeof(call->detail), "password: no");
 		return EPERM;
