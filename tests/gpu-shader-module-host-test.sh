@@ -20,7 +20,7 @@ export TMPDIR="$repo/build/tmp"
 CC=${CC:-cc}
 flags="-std=gnu11 -O1 -g -D_POSIX_C_SOURCE=200809L -DKERN_USER_ABI_LP64 -include time.h -Wall -Wextra -Werror \
 	-Wno-unused-function -ffunction-sections -fdata-sections -Wl,--gc-sections"
-drivers=${*:-nvrtx amdrdna}
+drivers=${*:-nvrtx amdrdna ghci}
 
 # Each driver on its own; all read the commands with the same codec, and the linker drops what no check reaches.
 status=0

@@ -1193,6 +1193,7 @@ void ghci_vk_objects_of_device(struct ghci_vk_session *session, struct ghci_vk_d
 void *ghci_vk_arena_take(struct ghci_vk_session *session, size_t bytes);
 void *ghci_vk_decode_array(struct i915_wire_reader *reader, struct i915_wire_arena *arena, uint64_t count, size_t element);
 uint64_t ghci_vk_decoded_count(const struct ghci_vk_session *session, const void *array);
+uint64_t ghci_vk_decoded_count_in(const struct i915_wire_arena *arena, const void *array);
 int ghci_vk_budget_take(struct ghci_vk_session *session, uint64_t bytes);
 void ghci_vk_budget_give(struct ghci_vk_session *session, uint64_t bytes);
 
