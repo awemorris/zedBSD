@@ -592,7 +592,7 @@ drv_acpi_stack_check(void)
 	/* Refuses to go on past the budget. */
 	budget = drv_acpi_os_stack_budget();
 	if (used > budget) {
-		drv_acpi_os_log("ACPI: AML nests deeper than the stack budget\n");
+		drv_acpi_os_log_debug("ACPI: AML nests deeper than the stack budget\n");
 		return E2BIG;
 	}
 
@@ -695,7 +695,7 @@ eval_opcode_term(
 		error = drv_acpi_eval_operator(eval, opcode, result);
 		if (error == ENOSYS) {
 			/* No operator has the opcode: the table is damaged or newer than the interpreter. */
-			drv_acpi_os_log(
+			drv_acpi_os_log_debug(
 				"ACPI: unknown opcode 0x%x at offset 0x%lx\n",
 				opcode,
 				(unsigned long)(start - eval->table->data));
@@ -936,7 +936,7 @@ invoke_body(
 		/* Lets the mutex go; a release that fails is logged and fails a body that succeeded. */
 		release_error = serialize(&eval, node->object, false);
 		if (release_error != 0) {
-			drv_acpi_os_log("ACPI: a serialized method's mutex release failed (error %d)\n", release_error);
+			drv_acpi_os_log_debug("ACPI: a serialized method's mutex release failed (error %d)\n", release_error);
 			if (error == 0)
 				error = release_error;
 		}
@@ -1403,7 +1403,7 @@ exec_while(
 		/* Abandons a loop that waits for hardware that never answers. */
 		now = drv_acpi_os_timer();
 		if (now - started > WHILE_TIMEOUT_TICKS) {
-			drv_acpi_os_log("ACPI: While loop timed out\n");
+			drv_acpi_os_log_debug("ACPI: While loop timed out\n");
 			return ETIMEDOUT;
 		}
 	}
@@ -1657,7 +1657,7 @@ eval_local(
 
 	/* Refuses a slot that was never stored to. */
 	if (object == NULL) {
-		drv_acpi_os_log("ACPI: read of an uninitialized local or argument\n");
+		drv_acpi_os_log_debug("ACPI: read of an uninitialized local or argument\n");
 		return EINVAL;
 	}
 
@@ -1759,7 +1759,7 @@ store_node(
 		break;
 	default:
 		/* Refuses an object that cannot be stored to. */
-		drv_acpi_os_log("ACPI: store to an object of type %u\n", (unsigned)object->type);
+		drv_acpi_os_log_debug("ACPI: store to an object of type %u\n", (unsigned)object->type);
 		error = EINVAL;
 		break;
 	}
@@ -1961,7 +1961,7 @@ parse_reference_target(
 	if (opcode != DRV_ACPI_OP_REF_OF &&
 	    opcode != DRV_ACPI_OP_DEREF_OF &&
 	    opcode != DRV_ACPI_OP_INDEX) {
-		drv_acpi_os_log("ACPI: opcode 0x%x is not a target\n", opcode);
+		drv_acpi_os_log_debug("ACPI: opcode 0x%x is not a target\n", opcode);
 		return EIO;
 	}
 
@@ -2035,19 +2035,19 @@ debug_store(
 	/* Writes the value in the form its type suggests. */
 	switch (value->type) {
 	case DRV_ACPI_TYPE_INTEGER:
-		drv_acpi_os_log("ACPI Debug: 0x%llx\n", (unsigned long long)value->value.integer);
+		drv_acpi_os_log_debug("ACPI Debug: 0x%llx\n", (unsigned long long)value->value.integer);
 		break;
 	case DRV_ACPI_TYPE_STRING:
-		drv_acpi_os_log("ACPI Debug: \"%s\"\n", value->value.string.text);
+		drv_acpi_os_log_debug("ACPI Debug: \"%s\"\n", value->value.string.text);
 		break;
 	case DRV_ACPI_TYPE_BUFFER:
-		drv_acpi_os_log("ACPI Debug: buffer of %lu bytes\n", (unsigned long)value->value.buffer.length);
+		drv_acpi_os_log_debug("ACPI Debug: buffer of %lu bytes\n", (unsigned long)value->value.buffer.length);
 		break;
 	case DRV_ACPI_TYPE_PACKAGE:
-		drv_acpi_os_log("ACPI Debug: package of %u elements\n", (unsigned)value->value.package.count);
+		drv_acpi_os_log_debug("ACPI Debug: package of %u elements\n", (unsigned)value->value.package.count);
 		break;
 	default:
-		drv_acpi_os_log("ACPI Debug: object of type %u\n", (unsigned)value->type);
+		drv_acpi_os_log_debug("ACPI Debug: object of type %u\n", (unsigned)value->type);
 		break;
 	}
 }
@@ -2146,5 +2146,5 @@ report_name(
 		kern_strcpy(text, "(long name)");
 
 	/* Logs it with the error. */
-	drv_acpi_os_log("ACPI: %s %s not resolved (error %d)\n", what, text, error);
+	drv_acpi_os_log_debug("ACPI: %s %s not resolved (error %d)\n", what, text, error);
 }

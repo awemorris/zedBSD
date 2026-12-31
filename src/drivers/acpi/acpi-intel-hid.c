@@ -124,7 +124,7 @@ intel_hid_notify(
 		intel_hid_emit_key(KEY_LEFTMETA, 0);
 		break;
 	case INTEL_HID_NOTIFY_HID_EVENT:
-		kern_logf("intel-hid: notify 0xC0\n");
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "intel-hid: notify 0xC0\n");
 		break;
 	default:
 		break;
@@ -236,7 +236,7 @@ intel_hid_visitor(
 
 	if (drv_acpi_node_path(node, path, sizeof(path)) != 0)
 		(void)kern_snprintf(path, sizeof(path), "HIDD");
-	kern_logf("intel-hid: %s attached (hebc=0x%llx)\n", path, (unsigned long long)hebc);
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "intel-hid: %s attached (hebc=0x%llx)\n", path, (unsigned long long)hebc);
 	return 0;
 }
 

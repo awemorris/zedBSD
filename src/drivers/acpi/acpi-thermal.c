@@ -123,7 +123,7 @@ drv_acpi_thermal_attach(void)
 		thermal_refresh(sensor, &milli_celsius);
 
 		/* Says what the sensor reads. */
-		kern_logf("acpi: temperature sensor %s flags 0x%x %d mC\n", sensor->name, sensor->flags, milli_celsius);
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: temperature sensor %s flags 0x%x %d mC\n", sensor->name, sensor->flags, milli_celsius);
 	}
 
 	/* Creates the thread that reads the sensors again. */

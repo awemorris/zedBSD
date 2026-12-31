@@ -186,11 +186,11 @@ pcat_acpi_crs_visitor(
 {
 	(void)argument;
 	if (res->kind == DRV_ACPI_RESOURCE_MEMORY) {
-		kern_logf("acpi:   crs mem 0x%llx + 0x%llx\n",
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi:   crs mem 0x%llx + 0x%llx\n",
 			  (unsigned long long)res->base,
 			  (unsigned long long)res->length);
 	} else if (res->kind == DRV_ACPI_RESOURCE_IRQ) {
-		kern_logf("acpi:   crs irq %llu\n", (unsigned long long)res->base);
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi:   crs irq %llu\n", (unsigned long long)res->base);
 	}
 	return 0;
 }
@@ -212,15 +212,15 @@ pcat_acpi_dump_visitor(
 		if (drv_acpi_object_type(hid) == DRV_ACPI_TYPE_STRING) {
 			size_t len;
 			const char *s = drv_acpi_object_string(hid, &len);
-			kern_logf("acpi: dev %s _HID=%s\n", path, s ? s : "");
+			kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: dev %s _HID=%s\n", path, s ? s : "");
 		} else if (drv_acpi_object_type(hid) == DRV_ACPI_TYPE_INTEGER) {
-			kern_logf("acpi: dev %s _HID=0x%llx\n", path,
+			kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: dev %s _HID=0x%llx\n", path,
 				  (unsigned long long)drv_acpi_object_integer(hid));
 		}
 		drv_acpi_object_release(hid);
 
 		if (drv_acpi_evaluate_integer(node, "_ADR", &adr) == 0) {
-			kern_logf("acpi:   _ADR=0x%llx\n", (unsigned long long)adr);
+			kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi:   _ADR=0x%llx\n", (unsigned long long)adr);
 		}
 		(void)drv_acpi_resources_walk(node, "_CRS", pcat_acpi_crs_visitor, NULL);
 	}

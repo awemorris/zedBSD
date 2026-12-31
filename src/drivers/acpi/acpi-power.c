@@ -167,9 +167,14 @@ drv_acpi_power_attach(void)
 		return error;
 	thread_start(thread);
 
-	/* Succeeded: the log lists what was found. */
-	for (index = 0; index < power_count; index++)
-		kern_logf("acpi: power device %s value %d\n", power_devices[index].subject, power_devices[index].value);
+	/* The log lists what was found, and a lid that cannot be read, whose closing will not be seen. */
+	for (index = 0; index < power_count; index++) {
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: power device %s value %d\n", power_devices[index].subject, power_devices[index].value);
+		if (power_devices[index].kind == POWER_LID && power_devices[index].value < 0)
+			kern_logf("acpi: the state of the lid cannot be read\n");
+	}
+
+	/* Succeeded: the devices are followed. */
 	return 0;
 }
 
@@ -450,7 +455,7 @@ enable_events(
 	}
 
 	/* The log shows which GPE carries the device's events. */
-	kern_logf("acpi: %s events on GPE 0x%x\n", device->subject, (unsigned)gpe);
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: %s events on GPE 0x%x\n", device->subject, (unsigned)gpe);
 
 	/* The device's events also end a sleep; a refusal leaves the runtime events as they are. */
 	error = drv_acpi_device_wake_enable(device->node, DRV_ACPI_D0);
@@ -460,7 +465,7 @@ enable_events(
 	}
 
 	/* Succeeded: the device's notifies come while the system runs and while it sleeps. */
-	kern_logf("acpi: %s wakes the system through GPE 0x%x\n", device->subject, (unsigned)gpe);
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: %s wakes the system through GPE 0x%x\n", device->subject, (unsigned)gpe);
 }
 
 /* Notes for a sleep under way what woke the system. */
@@ -645,13 +650,13 @@ refresh(
 	/*
 	 * Every notify of the lid is logged with what _LID answered and when,
 	 * changed or not: an opening the firmware reports while the lid is
-	 * closed (BUG-255) is told from a real one by its time.
+	 * closed is told from a real one by its time.
 	 */
 	if (device->kind == POWER_LID) {
 		outcome = "unchanged";
 		if (changed)
 			outcome = "posted";
-		kern_logf("acpi: lid notify: _LID %d (%s) at %llu ms\n",
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: lid notify: _LID %d (%s) at %llu ms\n",
 		    value,
 		    outcome,
 		    (unsigned long long)kern_ticks_to_ms(clock_ticks()));
