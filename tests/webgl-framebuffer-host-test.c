@@ -1553,6 +1553,8 @@ test_lost(
 	struct webgl_context *context;
 	struct webgl_object *framebuffer;
 	struct webgl_object *renderbuffer;
+	struct webgl_object *made_renderbuffer;
+	struct webgl_object *made_framebuffer;
 	struct webgl_value value;
 	GLenum got;
 	int is;
@@ -1567,7 +1569,7 @@ test_lost(
 	give_renderbuffer(context, GL_COLOR_ATTACHMENT0, renderbuffer);
 
 	/* The device goes. */
-	webgl_context_lose(context);
+	webgl_session_lose(context->session);
 	got = status_of(context);
 	check(got == GL_FRAMEBUFFER_UNSUPPORTED, "a lost context's framebuffer is unsupported");
 	is = webgl_is_framebuffer(context, framebuffer);
@@ -1577,7 +1579,15 @@ test_lost(
 	webgl_delete_framebuffer(context, framebuffer);
 	webgl_delete_renderbuffer(context, renderbuffer);
 	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA4, 4, 4);
-	check(webgl_create_renderbuffer(context) == NULL && webgl_create_framebuffer(context) == NULL, "a lost context makes nothing");
+	made_renderbuffer = webgl_create_renderbuffer(context);
+	made_framebuffer = webgl_create_framebuffer(context);
+	check(made_renderbuffer != NULL && made_framebuffer != NULL, "a lost context makes objects");
+	is = 1;
+	if (made_renderbuffer != NULL && made_framebuffer != NULL)
+		is = webgl_is_renderbuffer(context, made_renderbuffer) || webgl_is_framebuffer(context, made_framebuffer);
+	check(!is, "which are no objects of the context");
+	webgl_object_drop(made_renderbuffer);
+	webgl_object_drop(made_framebuffer);
 
 	page_close(&page);
 }

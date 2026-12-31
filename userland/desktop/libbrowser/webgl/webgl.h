@@ -103,8 +103,16 @@ int webgl_context_pending(const struct webgl_context *context);
 void webgl_context_shown(struct webgl_context *context);
 void webgl_context_taken(struct webgl_context *context);
 
-/* Whether the context is lost. */
+/*
+ * The loss of a context.  lost tells whether it is, device_lost whether the
+ * session's device went, which takes every context of the session.  lose
+ * takes this context alone, by the page's request: its drawing buffer and its
+ * objects' memory go (the page keeps the pictures it shows); it does nothing
+ * to a lost one.
+ */
 int webgl_context_lost(const struct webgl_context *context);
+int webgl_context_device_lost(const struct webgl_context *context);
+void webgl_context_lose(struct webgl_context *context);
 
 /* The errors WebGL has and OpenGL ES has not. */
 #define WEBGL_CONTEXT_LOST_WEBGL	0x9242U
@@ -180,8 +188,9 @@ void webgl_context_report(struct webgl_context *context, webgl_report *report, v
 
 /*
  * The calls of the page.  A lost context does nothing for any of them and
- * records no error (getError tells of the loss once).  A call refused leaves
- * the state as it was.
+ * records no error (getError tells of the loss once); its create calls give an
+ * object of no GL name, already deleted.  A call refused leaves the state as it
+ * was.
  */
 GLenum webgl_get_error(struct webgl_context *context);
 
