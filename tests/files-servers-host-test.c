@@ -169,6 +169,8 @@ static int drag_to_server(const char *name, const char *server);
 static int move_to_row(const char *server, unsigned *action);
 static void writable_servers(const char *box_member);
 static void test_move_to(const char *local_dir);
+static int items_row(const char *label, int *enabled);
+static void test_trash_rows(const char *local_dir);
 static void test_open_and_disconnect(struct kl_text *text, const char *work_dir);
 static void test_disconnect(void);
 static void test_unsent(void);
@@ -1607,6 +1609,91 @@ test_move_to(
 	check("m_moved", stat(moved, &status) == 0 && status.st_size == 4 && stat(source, &status) != 0);
 }
 
+/* The row with a label of the menu of the selected items; 0 when there is none. */
+static int
+items_row(
+	const char *label,
+	int *enabled)
+{
+	struct fm_context context;
+	unsigned index;
+
+	draw_frame();
+	memset(&context, 0, sizeof(context));
+	test_app.context_where = FM_CONTEXT_ITEMS;
+	fm_ui_context(&test_app, &context);
+	for (index = 0U; index < context.count; index++) {
+		if (strcmp(context.rows[index].label, label) == 0) {
+			*enabled = context.rows[index].enabled;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* C17: a selection all on servers offers Delete Immediately, grey when read only; any other Move to Trash. */
+static void
+test_trash_rows(
+	const char *local_dir)
+{
+	struct fm_tab *tab;
+	char folder[FM_PATH_MAX + 8];
+	char path[FM_PATH_MAX + 32];
+	unsigned index;
+	FILE *file;
+	int enabled;
+
+	snprintf(folder, sizeof(folder), "%s/rows", local_dir);
+	check("c17_mkdir", mkdir_p(folder) == 0);
+	for (index = 0U; index < 2U; index++) {
+		snprintf(path, sizeof(path), "%s/r%u", folder, index);
+		file = fopen(path, "w");
+		check("c17_write", file != NULL && fclose(file) == 0);
+	}
+	go(folder);
+	for (index = 0U; index < 300U && fm_ui_tab(&test_app)->listing.count != 2U; index++)
+		pump(20U);
+	tab = fm_ui_tab(&test_app);
+	check("c17_listing", tab->listing.count == 2U);
+	if (tab->listing.count != 2U)
+		return;
+	writable_servers("\"mounted\":true");
+
+	/* This computer's only. */
+	tab = fm_ui_tab(&test_app);
+	tab->listing.entries[0].selected = 1;
+	tab->listing.entries[1].selected = 1;
+	check("c17_local_move", items_row("Move to Trash", &enabled) == 1 && enabled != 0);
+	check("c17_local_no_delete", items_row("Delete Immediately", &enabled) == 0);
+
+	/* All on a writable server. */
+	for (index = 0U; index < 2U; index++) {
+		snprintf(path, sizeof(path), "%s/r%u", open_nas, index);
+		free(tab->listing.entries[index].path);
+		tab->listing.entries[index].path = strdup(path);
+	}
+	check("c17_writable_delete", items_row("Delete Immediately", &enabled) == 1 && enabled != 0);
+	check("c17_writable_no_move", items_row("Move to Trash", &enabled) == 0);
+
+	/* One of them on a read-only server: grey. */
+	snprintf(path, sizeof(path), "%s/r1", open_box);
+	free(tab->listing.entries[1].path);
+	tab->listing.entries[1].path = strdup(path);
+	check("c17_read_only_grey", items_row("Delete Immediately", &enabled) == 1 && enabled == 0);
+
+	/* The mount itself: grey too. */
+	free(tab->listing.entries[1].path);
+	tab->listing.entries[1].path = strdup(open_nas);
+	check("c17_mount_grey", items_row("Delete Immediately", &enabled) == 1 && enabled == 0);
+
+	/* One of this computer among the server's: Move to Trash. */
+	snprintf(path, sizeof(path), "%s/r1", folder);
+	free(tab->listing.entries[1].path);
+	tab->listing.entries[1].path = strdup(path);
+	check("c17_mixed_move", items_row("Move to Trash", &enabled) == 1 && enabled != 0);
+	check("c17_mixed_no_delete", items_row("Delete Immediately", &enabled) == 0);
+}
+
 /*
  * B1 to B5: a row not mounted connects and opens its folder once there, only
  * where it was asked for; a failed one opens Remote Files.
@@ -1777,6 +1864,7 @@ test_open_and_disconnect(
 	test_unsent();
 	test_rows_and_drop(local_dir);
 	test_move_to(local_dir);
+	test_trash_rows(local_dir);
 
 	server_stop();
 	fm_app_release(&test_app);
