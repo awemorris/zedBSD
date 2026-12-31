@@ -8,17 +8,18 @@
 /*
  * The file "<number>.hash" of one change (edit-hash.h).  A header of 64 bytes
  * holds the magic "RFMARKS1", the change's number, RF_UNIT, RF_PIECE, the size
- * of the server's file it was made for, zeros, and the checksum of all of that
- * in its last 8 bytes.  The entry of unit n begins at 64 + n * 80: the length
+ * of the server's file, the size the writes under way leave it, zeros, and the
+ * checksum of all of that in its last 8 bytes.  The entry of unit n begins at 64 + n * 80: the length
  * before and the length after, the two hashes of each, and the checksum of the
  * unit's number and those 72 bytes.  Numbers are little endian.
  *
  * The rule that keeps another's file safe is that doubt reads as not known: an
  * entry whose checksum is wrong, or that is not there, is not believed.  A
- * unit that begins at or after the size held nothing before, so its missing
- * entry reads as a before of length 0.  The header is written when the file
- * is made and never again.  The entries are written without a flush; the
- * caller flushes once before the first write to the server.
+ * unit that begins at or after the size holds nothing now, so its before reads
+ * as length 0, whatever an entry of an earlier size says.  The header is
+ * written again when the server's size moves; it is within one sector.  The
+ * header and the entries are written without a flush; the caller flushes
+ * before the first write to the server.
  */
 
 #include "userland/desktop/remotefiles/edit-hash.h"
@@ -40,6 +41,7 @@
 #define MARKS_UNIT		16U
 #define MARKS_PIECE		20U
 #define MARKS_SIZE		24U
+#define MARKS_TARGET		32U
 #define MARKS_HEADER_SUM	56U
 
 /* Where the fields of an entry begin; the checksum is over the unit's number and everything before it. */
@@ -52,11 +54,12 @@
 /* The first bytes of the file, without a terminating NUL. */
 static const char marks_magic[8] = { 'R', 'F', 'M', 'A', 'R', 'K', 'S', '1' };
 
-/* One open file of marks: the descriptor, the change it belongs to and the size it was made for. */
+/* One open file of marks: the descriptor, the change it belongs to and the two sizes of the header. */
 struct rf_marks {
 	int descriptor;
 	uint64_t number;
-	uint64_t size;
+	uint64_t size;			/* of the server's file */
+	uint64_t target;		/* the size the writes under way leave it */
 	char *directory;		/* whose name is made durable by rf_marks_sync */
 };
 
@@ -66,6 +69,7 @@ static uint64_t marks_sum(uint64_t sum, const uint8_t *bytes, size_t length);
 static uint64_t marks_entry_sum(uint64_t unit, const uint8_t *entry);
 static int marks_write_at(int descriptor, const uint8_t *bytes, size_t length, uint64_t offset);
 static int marks_read_at(int descriptor, uint8_t *bytes, size_t length, uint64_t offset, size_t *got);
+static int marks_header_write(const struct rf_marks *marks);
 static int marks_new(const char *directory, uint64_t number, char *name, struct rf_marks **marks);
 static void marks_encode(uint64_t unit, const struct rf_unit_marks *marked, uint8_t *entry);
 static int marks_decode(uint64_t unit, const uint8_t *entry, struct rf_unit_marks *marked);
@@ -107,9 +111,7 @@ rf_marks_make(
 	struct rf_marks **marks)
 {
 	struct rf_marks *made;
-	uint8_t header[MARKS_HEADER];
 	char name[RF_CACHE_FILE_MOST];
-	uint64_t sum;
 	int error;
 
 	/* Allocates it, with the name of its file. */
@@ -117,6 +119,7 @@ rf_marks_make(
 	if (error != 0)
 		return error;
 	made->size = size;
+	made->target = size;
 
 	made->descriptor = open(name, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 	if (made->descriptor < 0) {
@@ -126,16 +129,7 @@ rf_marks_make(
 	}
 
 	/* The header says what the file is of. */
-	memset(header, 0, sizeof(header));
-	memcpy(header, marks_magic, sizeof(marks_magic));
-	marks_put(header + MARKS_NUMBER, number, 8U);
-	marks_put(header + MARKS_UNIT, RF_UNIT, 4U);
-	marks_put(header + MARKS_PIECE, RF_PIECE, 4U);
-	marks_put(header + MARKS_SIZE, size, 8U);
-	sum = marks_sum(UINT64_C(0xcbf29ce484222325), header, MARKS_HEADER_SUM);
-	marks_put(header + MARKS_HEADER_SUM, sum, 8U);
-
-	error = marks_write_at(made->descriptor, header, sizeof(header), 0);
+	error = marks_header_write(made);
 	if (error != 0) {
 		rf_marks_close(made);
 		return error;
@@ -196,6 +190,7 @@ rf_marks_open(
 		return EINVAL;
 	}
 	made->size = marks_get(header + MARKS_SIZE, 8U);
+	made->target = marks_get(header + MARKS_TARGET, 8U);
 
 	/* Succeeded: the marks are the caller's. */
 	*marks = made;
@@ -217,12 +212,39 @@ rf_marks_close(
 	free(marks);
 }
 
-/* The size of the server's file the marks were made for. */
+/* Keeps the size the server's file is now, and the size the writes that follow leave it. */
+int
+rf_marks_base(
+	struct rf_marks *marks,
+	uint64_t size,
+	uint64_t target)
+{
+	int error;
+
+	marks->size = size;
+	marks->target = target;
+	error = marks_header_write(marks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the header says so. */
+	return 0;
+}
+
+/* The size of the server's file, as the header says it. */
 uint64_t
 rf_marks_size(
 	const struct rf_marks *marks)
 {
 	return marks->size;
+}
+
+/* The size the writes under way leave the server's file. */
+uint64_t
+rf_marks_target(
+	const struct rf_marks *marks)
+{
+	return marks->target;
 }
 
 /* Reads the entries of count units from first; an entry that cannot be believed is not known. */
@@ -251,14 +273,16 @@ rf_marks_read(
 		if (got == sizeof(entry))
 			good = marks_decode(unit, entry, &units[index]);
 
-		/* Doubt is not known; past the size nothing was there. */
+		/* Doubt is not known. */
 		if (good == 0) {
 			memset(&units[index], 0, sizeof(units[index]));
 			units[index].before.length = RF_HASH_UNKNOWN;
 			units[index].after.length = RF_HASH_UNKNOWN;
-			if (unit * RF_UNIT >= marks->size)
-				units[index].before.length = 0;
 		}
+
+		/* Past the size nothing is there now. */
+		if (unit * RF_UNIT >= marks->size)
+			memset(&units[index].before, 0, sizeof(units[index].before));
 	}
 
 	/* Succeeded: units says what is known. */
@@ -430,6 +454,33 @@ marks_read_at(
 	*got = done;
 
 	/* Succeeded: *got says how much there was. */
+	return 0;
+}
+
+/* Writes the header of the file, with the sizes marks holds. */
+static int
+marks_header_write(
+	const struct rf_marks *marks)
+{
+	uint8_t header[MARKS_HEADER];
+	uint64_t sum;
+	int error;
+
+	memset(header, 0, sizeof(header));
+	memcpy(header, marks_magic, sizeof(marks_magic));
+	marks_put(header + MARKS_NUMBER, marks->number, 8U);
+	marks_put(header + MARKS_UNIT, RF_UNIT, 4U);
+	marks_put(header + MARKS_PIECE, RF_PIECE, 4U);
+	marks_put(header + MARKS_SIZE, marks->size, 8U);
+	marks_put(header + MARKS_TARGET, marks->target, 8U);
+	sum = marks_sum(UINT64_C(0xcbf29ce484222325), header, MARKS_HEADER_SUM);
+	marks_put(header + MARKS_HEADER_SUM, sum, 8U);
+
+	error = marks_write_at(marks->descriptor, header, sizeof(header), 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the header is in the file. */
 	return 0;
 }
 

@@ -1231,7 +1231,7 @@ edits_number(
 	struct rf_edits *edits,
 	uint64_t *number)
 {
-	static const char *const tails[] = { "", ".edit", ".edit.new" };
+	static const char *const tails[] = { "", ".edit", ".edit.new", ".hash" };
 	char name[RF_CACHE_FILE_MOST];
 	uint64_t one;
 	unsigned index;
@@ -1246,9 +1246,9 @@ edits_number(
 
 		(void)pthread_mutex_unlock(&edits->lock);
 
-		/* The three names of the number. */
+		/* Every name of the number. */
 		error = 0;
-		for (index = 0; error == 0 && index < 3U; index++) {
+		for (index = 0; error == 0 && index < 4U; index++) {
 			rf_cache_file(edits->directory, one, tails[index], name);
 			error = rf_cache_name_free(name);
 		}

@@ -307,6 +307,21 @@ test_marks(void)
 	/* Units never written: below the size not known, past it nothing was there. */
 	CHECK(got[2].before.length == RF_HASH_UNKNOWN && got[2].after.length == RF_HASH_UNKNOWN);
 	CHECK(got[3].before.length == 0U && got[3].after.length == RF_HASH_UNKNOWN);
+	CHECK(rf_marks_target(marks) == 2U * RF_UNIT + 10U);
+	rf_marks_close(marks);
+
+	/* The base moves as the server's file is cut: a unit that begins past it held nothing, whatever its entry says. */
+	CHECK(rf_marks_open(world.edit, number, &marks) == 0);
+	CHECK(rf_marks_base(marks, 10, 5U * RF_UNIT) == 0);
+	CHECK(rf_marks_sync(marks) == 0);
+	rf_marks_close(marks);
+	CHECK(rf_marks_open(world.edit, number, &marks) == 0);
+	CHECK(rf_marks_size(marks) == 10U && rf_marks_target(marks) == 5U * RF_UNIT);
+	CHECK(rf_marks_read(marks, 0, 2, got) == 0);
+	CHECK(memcmp(&got[0], &units[0], sizeof(got[0])) == 0);
+	CHECK(got[1].before.length == 0U);
+	CHECK(memcmp(&got[1].after, &units[1].after, sizeof(got[1].after)) == 0);
+	CHECK(rf_marks_base(marks, 2U * RF_UNIT + 10U, 2U * RF_UNIT + 10U) == 0);
 	rf_marks_close(marks);
 
 	/* One damaged byte of an entry makes it not known, and leaves the others. */
