@@ -3,7 +3,9 @@
 # host with browser --js: what a target may be, that a target nothing else
 # reaches is collected, that the job which made or read a reference keeps its
 # target, and that the cleanup function is called once for each target that
-# died.  The scripts run again with the collector moving every cell, with a
+# died.  A registry's records are looked up by their tokens, whatever became
+# of the others meanwhile, in a time that does not grow with their number.
+# The scripts run again with the collector moving every cell, with a
 # small nursery, with each collection checked, with every cell old after its
 # first copy, and without the just-in-time compilers.
 # Last line: browser-js-weakref-host-test: PASS or FAIL.
@@ -325,20 +327,73 @@ function memory() {
 	}
 	settle();
 	check('the memory of the records', heapstats().live_bytes - bytes < 262144, heapstats().live_bytes - bytes);
-	print('done');
+	tokens();
+}
+
+// The records of a token are found among many that come, go, die and move, as a list of the script has them.
+function tokens() {
+	var called = 0, registry = new FinalizationRegistry(function () { called++; });
+	var seed = 1, own = [], count = [], held = [], steps = SMALL ? 300 : 6000, k, step, wrong = 0, left = 0;
+	function random(n) { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; }
+	function drop(k) {
+		if (registry.unregister(own[k]) !== (count[k] > 0)) wrong++;
+		count[k] = 0;
+	}
+	registries = [registry];
+	for (k = 0; k < 40; k++) { own.push(k % 8 ? { number: k } : Symbol(k)); count.push(0); }
+	for (step = 0; step < steps; step++) {
+		k = random(40);
+		switch (random(8)) {
+		case 0: drop(k); break;
+		case 1: own[k] = { number: k }; count[k] = 0; break;
+		case 2: registry.register({}, step); break;
+		case 3: registry.register({}, step, {}); break;
+		default: registry.register(own, step, own[k]); count[k]++;
+		}
+		if (step % (steps / 10) === 0) settle();
+		// Now and then most of them go, and the places of the rest become fewer.
+		if (step % (steps / 5) === steps / 10) for (k = 2; k < 40; k++) drop(k);
+	}
+	for (k = 0; k < 40; k++) { left += count[k]; drop(k); drop(k); }
+	same('the records of each token', wrong, 0);
+	check('there were some at the end', left > 0);
+	quick();
+}
+
+// Taking records away one by one takes no longer for each when there are many; many calls at once all come, and the registry goes on after them.
+function quick() {
+	var n = MANY, called = 0, list = [], k, began;
+	var registry = new FinalizationRegistry(function () { called++; });
+	registries = [registry];
+	for (k = 0; k < n; k++) { list.push({ k: k }); registry.register(list[k], k, list[k]); }
+	began = Date.now();
+	for (k = 0; k < n; k++) if (!registry.unregister(list[k])) print('FAIL no record of token ' + k);
+	check('taking many away', Date.now() - began < 3000, (Date.now() - began) + ' ms');
+	list = null;
+	targets(registry, 0, n);
+	settle();
+	later(function () {
+		same('every one of many was called', called, n);
+		for (k = 0; k < 20; k++) registry.register(quick, k, k % 2 ? registry : quick);
+		same('a token after them', registry.unregister(registry), true);
+		same('the other one', registry.unregister(quick), true);
+		same('and no more of it', registry.unregister(quick), false);
+		print('done');
+	});
 }
 
 script = false;
 JS
 
-# Each script in a form: its name, whether it does less, and the environment.
+# Each script in a form: its name, whether it does less, and the environment.  many is the number of records that are
+# many for it: a form that collects at every place takes a time for them that says nothing.
 form() {
 	label=$1
 	small=$2
 	shift 2
 	for script in weakref registry; do
 		{
-			echo "var SMALL = $small;"
+			echo "var SMALL = $small, MANY = $many;"
 			cat "$work/common.js"
 			cat "$work/$script-body.js"
 		} > "$work/$script-$label.js"
@@ -346,13 +401,15 @@ form() {
 	done
 }
 
+many=60000
 form plain false
-form moving false VM_GC_MOVE=1 VM_GC_BODIES=1
 form young false VM_GC_YOUNG=64,64
+form interpreter false BROWSER_JIT=0
+many=1000
+form moving false VM_GC_MOVE=1 VM_GC_BODIES=1
 form young-moving false VM_GC_YOUNG=64,64 VM_GC_MOVE=1 VM_GC_BODIES=1
 form verified true VM_GC_YOUNG=64,64 VM_GC_VERIFY=1
 form tenured false VM_GC_AGE=1 VM_GC_MOVE=1 VM_GC_BODIES=1
-form interpreter false BROWSER_JIT=0
 
 if [ "$status" -eq 0 ]; then
 	echo "$name: PASS"

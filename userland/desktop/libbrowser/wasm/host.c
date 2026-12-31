@@ -22,6 +22,7 @@
 #include "vm/internal.h"
 #include "wasm/compile.h"
 #include "wasm/instance.h"
+#include "wasm/reader.h"
 #include "wasm/store.h"
 
 #include <errno.h>
@@ -750,12 +751,14 @@ host_note_results(
 	uint32_t index;
 	uint32_t reference;
 	uint8_t result_type;
+	int is_reference;
 
 	/* A bit for each reference result, in the order of the results. */
 	reference = 0U;
 	for (index = 0U; index < type->results; index++) {
 		result_type = type->types[type->parameters + index];
-		if (result_type != WASM_TYPE_FUNCREF && result_type != WASM_TYPE_EXTERNREF)
+		is_reference = wasm_type_is_reference(result_type);
+		if (is_reference == 0)
 			continue;
 		if (result_type == WASM_TYPE_EXTERNREF)
 			body->any_results[reference / 32U] |= (uint32_t)1U << (reference % 32U);

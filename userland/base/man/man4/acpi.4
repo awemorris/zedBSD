@@ -45,6 +45,17 @@ programs through
 A press of the fixed power button is logged and posted as a power event, and wakes the
 system from S0 idle.
 .TP
+Display outputs
+The devices with their own _ADR under a display adapter (a device with _DOD or
+_DOS).
+Their brightness notifications (0x86 and 0x87), which a laptop sends for its
+brightness keys, become a press and a release of KEY_BRIGHTNESSUP (225) or
+KEY_BRIGHTNESSDOWN (224) on one input device named
+.BR "ACPI Video Keys" ;
+the desktop moves the light of the built-in panel.
+Their other notifications (switching the output, cycling or zeroing the
+brightness, turning the screen off) are not acted on.
+.TP
 The PCI root bridges
 The devices PNP0A03 and PNP0A08 give the windows of address space that
 a PCI base address register may take, and the resource devices PNP0C01 and
@@ -153,6 +164,8 @@ load the DSDT.
 .BI "acpi: the Embedded Controller did not attach (error " e )
 .TP
 .BI "acpi: the power devices did not attach (error " e )
+.TP
+.BI "acpi: the display outputs did not attach (error " e )
 .TP
 .BI "acpi: the LPS0 device did not attach (error " e )
 A part that was not found or failed; the rest goes on.

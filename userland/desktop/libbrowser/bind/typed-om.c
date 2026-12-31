@@ -222,7 +222,7 @@ bind_typed_om_factory(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Gives the prelude its native for a style rule's styleMap. */
+/* Gives the prelude its natives: a style rule's styleMap, and a computed value before the layout. */
 int
 bind_typed_om_install(
 	struct vm_realm *realm,
@@ -240,10 +240,14 @@ bind_typed_om_install(
 	status = js_builtin_function(realm, "ruleStyleMap", 2, typed_om_rule_style_map, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(held), "ruleStyleMap", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "computedGet", 2, typed_om_computed_get, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(held), "computedGet", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* Succeeded: the prelude has it. */
+	/* Succeeded: the prelude has them. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

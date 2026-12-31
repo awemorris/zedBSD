@@ -55,7 +55,23 @@ enum wasm_immediate {
 	WASM_IMMEDIATE_I64,
 	WASM_IMMEDIATE_F32,
 	WASM_IMMEDIATE_F64,
-	WASM_IMMEDIATE_REFTYPE
+	WASM_IMMEDIATE_REFTYPE,
+	WASM_IMMEDIATE_TRY_TABLE	/* a block's type and the clauses of a try_table */
+};
+
+/* What a clause of a try_table catches, and whether it also gives the exception itself. */
+enum wasm_clause_kind {
+	WASM_CLAUSE_CATCH,		/* a tag's exceptions: what they carry */
+	WASM_CLAUSE_CATCH_REF,		/* the same, then the exception */
+	WASM_CLAUSE_CATCH_ALL,		/* any exception: nothing */
+	WASM_CLAUSE_CATCH_ALL_REF	/* any exception: the exception */
+};
+
+/* One clause of a try_table. */
+struct wasm_clause {
+	uint8_t kind;
+	uint32_t tag;			/* of the two kinds that name one */
+	uint32_t label;			/* the depth of its branch, counted outside the try_table */
 };
 
 /* One instruction of the table. */
@@ -75,7 +91,7 @@ struct wasm_instruction {
 	uint32_t second;		/* the second: a table's, a memory's offset, br_table's default */
 	uint64_t value;			/* a constant's bits, or select's one type */
 	int64_t block;			/* a block's type: 0x40, a type's byte, or a type's number with WASM_BLOCK_NUMBER */
-	struct wasm_span targets;	/* br_table's depths, still encoded, with their count in index */
+	struct wasm_span targets;	/* br_table's depths or try_table's clauses, still encoded, with their count in index */
 };
 
 /* Set in an instruction's block type when it is the number of a function type. */
@@ -86,6 +102,7 @@ struct wasm_instruction {
 
 const struct wasm_opcode_info *wasm_opcode_find(uint32_t code);
 int wasm_instruction_read(struct wasm_reader *reader, struct wasm_instruction *instruction);
+int wasm_clause_read(struct wasm_reader *reader, struct wasm_clause *clause);
 int wasm_body_locals(struct wasm_reader *reader, const struct wasm_module *module, uint32_t function, uint8_t **types, uint32_t *count);
 
 int wasm_function_check(const struct wasm_module *module, uint32_t function, const uint8_t *declared, struct wasm_error *error);

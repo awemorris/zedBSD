@@ -17,7 +17,7 @@
  *
  * What the cases check:
  *   - a thread's output is drawn without the lock held, whatever its
- *     length, and a lone echo is drawn at once;
+ *     length, and a lone echo is drawn at once with the cursor after it;
  *   - an echo that comes at any character of a write is drawn once, after
  *     the write, and does not break the write's escape sequence;
  *   - switching consoles draws the history of the new one once, in order,
@@ -72,6 +72,9 @@ static size_t vt_history_used[TTY_VT_COUNT];
 /* What the screen was given since the last case began, and how much. */
 static char screen[TTY_VT_HISTORY * 3U];
 static size_t screen_used;
+
+/* After how many characters the cursor was shown last. */
+static size_t cursor_shown;
 
 /* How many characters were drawn with the lock held. */
 static size_t locked_drawn;
@@ -203,11 +206,12 @@ kern_text_line_write(
 	return 0;
 }
 
-/* Has no cursor to show. */
+/* Notes after which character the cursor was shown last. */
 static void
 kern_text_update_cursor(
 	void)
 {
+	cursor_shown = screen_used;
 }
 
 #include EXTRACTED
@@ -228,6 +232,7 @@ reset(
 
 	active_vt = 0;
 	screen_used = 0;
+	cursor_shown = 0;
 	locked_drawn = 0;
 	echo_text = text;
 	echo_at = at;
@@ -277,6 +282,11 @@ main(
 	tty_echo(&console_ttys[0], "ab", 2, 1);
 	check(shown("ab", 2), __LINE__);
 	check(locked_drawn == 2, __LINE__);
+
+	/* The cursor is shown again after the echo, which rubbed it out, and after the one that erases. */
+	check(cursor_shown == 2, __LINE__);
+	tty_echo(&console_ttys[0], "\b \b", 3, 1);
+	check(cursor_shown == 5, __LINE__);
 
 	/* A control byte moves the cursor or shows nothing, whether output or echoed. */
 	for (index = 0; index < sizeof(controls) / sizeof(controls[0]); index++) {

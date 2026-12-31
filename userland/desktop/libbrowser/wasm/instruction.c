@@ -37,6 +37,7 @@ static int instruction_immediates(struct wasm_reader *reader, struct wasm_instru
 static int instruction_block(struct wasm_reader *reader, int64_t *block);
 static int instruction_table_targets(struct wasm_reader *reader, struct wasm_instruction *instruction);
 static int instruction_select_types(struct wasm_reader *reader, struct wasm_instruction *instruction);
+static int instruction_try_table(struct wasm_reader *reader, struct wasm_instruction *instruction);
 static int instruction_memory(struct wasm_reader *reader, unsigned count);
 static int instruction_constant(struct wasm_reader *reader, struct wasm_instruction *instruction);
 static int instruction_reftype(struct wasm_reader *reader, uint32_t *type);
@@ -114,6 +115,44 @@ wasm_instruction_read(
 		return status;
 
 	/* Succeeded: the instruction is read. */
+	return 0;
+}
+
+/*
+ * Reads one clause of a try_table.
+ */
+int
+wasm_clause_read(
+	struct wasm_reader *reader,
+	struct wasm_clause *clause)
+{
+	uint32_t start;
+	int status;
+
+	memset(clause, 0, sizeof(*clause));
+
+	/* Reads the kind, one of the four. */
+	start = reader->at;
+	status = wasm_read_byte(reader, &clause->kind);
+	if (status != 0)
+		return status;
+
+	if (clause->kind > WASM_CLAUSE_CATCH_ALL_REF)
+		return wasm_reader_fail(reader, start, "invalid catch kind %u", (unsigned)clause->kind);
+
+	/* Only the two kinds that catch a tag's exceptions name one. */
+	if (clause->kind == WASM_CLAUSE_CATCH || clause->kind == WASM_CLAUSE_CATCH_REF) {
+		status = wasm_read_u32(reader, &clause->tag, "tag index");
+		if (status != 0)
+			return status;
+	}
+
+	/* Reads where the clause branches to. */
+	status = wasm_read_u32(reader, &clause->label, "label");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the clause is read. */
 	return 0;
 }
 
@@ -255,6 +294,9 @@ instruction_immediates(
 	case WASM_IMMEDIATE_REFTYPE:
 		status = instruction_reftype(reader, &instruction->index);
 		break;
+	case WASM_IMMEDIATE_TRY_TABLE:
+		status = instruction_try_table(reader, instruction);
+		break;
 	default:
 		status = instruction_constant(reader, instruction);
 		break;
@@ -291,6 +333,7 @@ instruction_block(
 		case WASM_TYPE_F64:
 		case WASM_TYPE_FUNCREF:
 		case WASM_TYPE_EXTERNREF:
+		case WASM_TYPE_EXNREF:
 			reader->at++;
 			*block = byte;
 			return 0;
@@ -393,6 +436,48 @@ instruction_select_types(
 	return 0;
 }
 
+/* Reads try_table's block type and its clauses (kept in place). */
+static int
+instruction_try_table(
+	struct wasm_reader *reader,
+	struct wasm_instruction *instruction)
+{
+	struct wasm_clause clause;
+	uint32_t start;
+	uint32_t first;
+	uint32_t count;
+	uint32_t index;
+	int status;
+
+	status = instruction_block(reader, &instruction->block);
+	if (status != 0)
+		return status;
+
+	/* Reads how many clauses there are; each takes at least one byte. */
+	start = reader->at;
+	status = wasm_read_u32(reader, &count, "try_table size");
+	if (status != 0)
+		return status;
+
+	if (count > reader->end - reader->at)
+		return wasm_reader_fail(reader, start, "try_table size %u is more than the body holds", (unsigned)count);
+
+	/* Passes over the clauses, keeping where they are. */
+	first = reader->at;
+	for (index = 0U; index < count; index++) {
+		status = wasm_clause_read(reader, &clause);
+		if (status != 0)
+			return status;
+	}
+
+	instruction->index = count;
+	instruction->targets.offset = first;
+	instruction->targets.length = reader->at - first;
+
+	/* Succeeded: the clauses are named. */
+	return 0;
+}
+
 /* Reads count memory numbers, each the byte 0 (there is one memory). */
 static int
 instruction_memory(
@@ -474,6 +559,7 @@ instruction_reftype(
 {
 	uint32_t start;
 	uint8_t byte;
+	int is_reference;
 	int status;
 
 	/* Reads a value type that must be one of the references. */
@@ -482,7 +568,8 @@ instruction_reftype(
 	if (status != 0)
 		return status;
 
-	if (byte != WASM_TYPE_FUNCREF && byte != WASM_TYPE_EXTERNREF)
+	is_reference = wasm_type_is_reference(byte);
+	if (is_reference == 0)
 		return wasm_reader_fail(reader, start, "expected a reference type, found 0x%02x", (unsigned)byte);
 
 	*type = byte;

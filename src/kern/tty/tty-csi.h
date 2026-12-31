@@ -40,13 +40,15 @@
  * Where the reader is inside a sequence.
  *
  * GROUND reads text, ESCAPE has seen an escape byte and waits for the
- * byte that tells what follows, and SEQUENCE reads the parameters of a
- * control sequence up to its final byte.
+ * byte that tells what follows, SEQUENCE reads the parameters of a control
+ * sequence up to its final byte, and STRING drops the text of a string (a
+ * window title, for one) up to its end.
  */
 enum tty_csi_state {
 	TTY_CSI_GROUND,
 	TTY_CSI_ESCAPE,
-	TTY_CSI_SEQUENCE
+	TTY_CSI_SEQUENCE,
+	TTY_CSI_STRING
 };
 
 /*
