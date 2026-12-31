@@ -6,17 +6,31 @@
  */
 
 /*
- * Host test of the rows of the loader's first screen.
+ * Host test of the rows of the loader's first screen and of the reading of
+ * the SMBIOS tables that fill them.
  *
- * The expected rows are written out here from the form of the screen, not
- * taken from the code under test.
+ * The expected rows and facts are written out here from the form of the
+ * screen and of the tables, not taken from the code under test.  A table is
+ * handed to the reader in a piece of the heap of exactly its length, so a
+ * read outside it is caught.
  */
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "bootloader/common/smbios.h"
 #include "bootloader/common/start-screen.h"
+
+/* The room of a table being made. */
+#define TABLE_SIZE	2048U
+
+/* A table being made, structure after structure. */
+struct table {
+	uint8_t bytes[TABLE_SIZE];
+	uint32_t length;
+};
 
 /* The failures of the run and the checks made. */
 static unsigned failures;
@@ -35,6 +49,19 @@ static void test_narrow_screen(void);
 static void test_notices(void);
 static void test_boot_line(void);
 static void test_cpu_shorten(void);
+static uint8_t *table_add(struct table *table, unsigned type, unsigned size);
+static void table_strings(struct table *table, const char *const *strings, unsigned count);
+static void table_end(struct table *table);
+static void table_system(struct table *table, const char *maker, const char *product, const char *version);
+static void table_memory(struct table *table, unsigned size, unsigned value, uint32_t extended);
+static void table_read(const struct table *table, uint32_t length, struct zbl_smbios_facts *facts);
+static void set_sum(uint8_t *bytes, unsigned length, unsigned checksum);
+static void entry_three(uint8_t *bytes, uint32_t size, uint64_t address);
+static void entry_two(uint8_t *bytes, unsigned size, uint32_t address);
+static void test_smbios_entry(void);
+static void test_smbios_names(void);
+static void test_smbios_broken(void);
+static void test_smbios_memory(void);
 
 /* Runs the checks and reports PASS when all of them held. */
 int
@@ -47,6 +74,12 @@ main(void)
 	test_notices();
 	test_boot_line();
 	test_cpu_shorten();
+
+	/* The tables the machine's facts come from. */
+	test_smbios_entry();
+	test_smbios_names();
+	test_smbios_broken();
+	test_smbios_memory();
 
 	/* Reports what failed. */
 	if (failures != 0U) {
@@ -419,4 +452,442 @@ test_cpu_shorten(void)
 		zbl_start_cpu_shorten(name);
 		check_text(cases[index].given, name, cases[index].want);
 	}
+}
+
+/* Adds the formatted part of a structure with its header; the fields are zero. */
+static uint8_t *
+table_add(
+	struct table *table,
+	unsigned type,
+	unsigned size)
+{
+	uint8_t *structure;
+
+	/* The type, the length and a handle. */
+	structure = table->bytes + table->length;
+	memset(structure, 0, size);
+	structure[0] = (uint8_t)type;
+	structure[1] = (uint8_t)size;
+	structure[2] = 0x34U;
+	table->length += size;
+	return structure;
+}
+
+/* Adds a structure's strings and the zero that ends the set. */
+static void
+table_strings(
+	struct table *table,
+	const char *const *strings,
+	unsigned count)
+{
+	unsigned index;
+	size_t length;
+
+	/* Each string with its own zero; a set of none still has two zeros. */
+	for (index = 0U; index < count; index++) {
+		length = strlen(strings[index]) + 1U;
+		memcpy(table->bytes + table->length, strings[index], length);
+		table->length += (uint32_t)length;
+	}
+	if (count == 0U)
+		table->bytes[table->length++] = 0U;
+	table->bytes[table->length++] = 0U;
+}
+
+/* Adds the structure that ends a table. */
+static void
+table_end(
+	struct table *table)
+{
+	/* A header alone and no strings. */
+	table_add(table, 127U, 4U);
+	table_strings(table, NULL, 0U);
+}
+
+/* Adds a system structure naming its maker, product and version as strings 1 to 3. */
+static void
+table_system(
+	struct table *table,
+	const char *maker,
+	const char *product,
+	const char *version)
+{
+	const char *strings[3];
+	uint8_t *structure;
+
+	/* The numbers of the strings are the fields at 4, 5 and 6. */
+	structure = table_add(table, 1U, 0x1bU);
+	structure[4] = 1U;
+	structure[5] = 2U;
+	structure[6] = 3U;
+	strings[0] = maker;
+	strings[1] = product;
+	strings[2] = version;
+	table_strings(table, strings, 3U);
+}
+
+/* Adds a memory device of a structure length, a size field and an extended size. */
+static void
+table_memory(
+	struct table *table,
+	unsigned size,
+	unsigned value,
+	uint32_t extended)
+{
+	uint8_t *structure;
+
+	/* The size at 12 and, where the structure is long enough, the extended one at 28. */
+	structure = table_add(table, 17U, size);
+	structure[0x0c] = (uint8_t)(value & 0xffU);
+	structure[0x0d] = (uint8_t)(value >> 8);
+	if (size >= 0x20U) {
+		structure[0x1c] = (uint8_t)(extended & 0xffU);
+		structure[0x1d] = (uint8_t)(extended >> 8);
+		structure[0x1e] = (uint8_t)(extended >> 16);
+		structure[0x1f] = (uint8_t)(extended >> 24);
+	}
+	table_strings(table, NULL, 0U);
+}
+
+/* Reads the first length bytes of a table from a piece of the heap of that length. */
+static void
+table_read(
+	const struct table *table,
+	uint32_t length,
+	struct zbl_smbios_facts *facts)
+{
+	uint8_t *copy;
+
+	/* The facts start full of something that must not stay. */
+	memset(facts, 'x', sizeof(*facts));
+	copy = malloc(length);
+	if (copy == NULL) {
+		printf("out of memory\nFAIL\n");
+		exit(1);
+	}
+	memcpy(copy, table->bytes, length);
+	zbl_smbios_read(copy, length, facts);
+	free(copy);
+}
+
+/* Sets the checksum byte so that the first length bytes add up to zero. */
+static void
+set_sum(
+	uint8_t *bytes,
+	unsigned length,
+	unsigned checksum)
+{
+	unsigned index;
+	unsigned sum;
+
+	/* The byte that makes the sum zero. */
+	bytes[checksum] = 0U;
+	sum = 0U;
+	for (index = 0U; index < length; index++)
+		sum += bytes[index];
+	bytes[checksum] = (uint8_t)(0x100U - (sum & 0xffU));
+}
+
+/* Makes a 3.0 entry point of a table's size and address. */
+static void
+entry_three(
+	uint8_t *bytes,
+	uint32_t size,
+	uint64_t address)
+{
+	unsigned index;
+
+	/* "_SM3_", its length of 24, the size and the address. */
+	memset(bytes, 0, 32U);
+	memcpy(bytes, "_SM3_", 5U);
+	bytes[6] = 24U;
+	bytes[7] = 3U;
+	for (index = 0U; index < 4U; index++)
+		bytes[0x0c + index] = (uint8_t)(size >> (8U * index));
+	for (index = 0U; index < 8U; index++)
+		bytes[0x10 + index] = (uint8_t)(address >> (8U * index));
+	set_sum(bytes, 24U, 5U);
+}
+
+/* Makes a 2.x entry point of a table's size and address. */
+static void
+entry_two(
+	uint8_t *bytes,
+	unsigned size,
+	uint32_t address)
+{
+	unsigned index;
+
+	/* "_SM_", its length of 31, "_DMI_", the size and the address. */
+	memset(bytes, 0, 32U);
+	memcpy(bytes, "_SM_", 4U);
+	bytes[5] = 31U;
+	bytes[6] = 2U;
+	bytes[7] = 8U;
+	memcpy(bytes + 0x10, "_DMI_", 5U);
+	bytes[0x16] = (uint8_t)(size & 0xffU);
+	bytes[0x17] = (uint8_t)(size >> 8);
+	for (index = 0U; index < 4U; index++)
+		bytes[0x18 + index] = (uint8_t)(address >> (8U * index));
+	set_sum(bytes, 31U, 4U);
+}
+
+/* The two entry points and what makes one of them invalid. */
+static void
+test_smbios_entry(void)
+{
+	uint8_t *bytes;
+	uint64_t address;
+	uint32_t length;
+
+	/* An entry of exactly the 32 bytes the reader may look at. */
+	bytes = malloc(32U);
+	if (bytes == NULL) {
+		printf("out of memory\nFAIL\n");
+		exit(1);
+	}
+
+	/* A 3.0 entry: the size and a 64-bit address. */
+	entry_three(bytes, 0x1234U, 0x123456789aULL);
+	address = 0U;
+	length = 0U;
+	check_number("3.0 valid", zbl_smbios_entry(bytes, &address, &length), 1);
+	check_number("3.0 address", address, 0x123456789aULL);
+	check_number("3.0 length", length, 0x1234U);
+	bytes[0x20 - 1] = 0xffU;
+	check_number("3.0 ignores bytes past its length", zbl_smbios_entry(bytes, &address, &length), 1);
+
+	/* A wrong checksum, length, address or size. */
+	entry_three(bytes, 0x1234U, 0x1000U);
+	bytes[0x10] ^= 1U;
+	check_number("3.0 checksum", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_three(bytes, 0x1234U, 0x1000U);
+	bytes[6] = 23U;
+	set_sum(bytes, 23U, 5U);
+	check_number("3.0 short entry", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_three(bytes, 0x1234U, 0x1000U);
+	bytes[6] = 33U;
+	check_number("3.0 long entry", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_three(bytes, 0x1234U, 0U);
+	check_number("3.0 no address", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_three(bytes, 0U, 0x1000U);
+	check_number("3.0 no size", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_three(bytes, 1024U * 1024U + 1U, 0x1000U);
+	check_number("3.0 too large", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_three(bytes, 1024U * 1024U, 0x1000U);
+	check_number("3.0 largest", zbl_smbios_entry(bytes, &address, &length), 1);
+
+	/* A 2.x entry: a 16-bit size and a 32-bit address. */
+	entry_two(bytes, 0x0456U, 0x000f1000U);
+	check_number("2.x valid", zbl_smbios_entry(bytes, &address, &length), 1);
+	check_number("2.x address", address, 0x000f1000U);
+	check_number("2.x length", length, 0x0456U);
+
+	/* A wrong checksum, length, inner mark or address. */
+	entry_two(bytes, 0x0456U, 0x000f1000U);
+	bytes[0x18] ^= 1U;
+	check_number("2.x checksum", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_two(bytes, 0x0456U, 0x000f1000U);
+	bytes[5] = 29U;
+	set_sum(bytes, 29U, 4U);
+	check_number("2.x short entry", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_two(bytes, 0x0456U, 0x000f1000U);
+	bytes[0x10] = 'X';
+	set_sum(bytes, 31U, 4U);
+	check_number("2.x no inner mark", zbl_smbios_entry(bytes, &address, &length), 0);
+	entry_two(bytes, 0x0456U, 0U);
+	check_number("2.x no address", zbl_smbios_entry(bytes, &address, &length), 0);
+
+	/* Neither mark. */
+	memset(bytes, 0, 32U);
+	check_number("no mark", zbl_smbios_entry(bytes, &address, &length), 0);
+	free(bytes);
+}
+
+/* The maker and the product, and the texts that are not taken. */
+static void
+test_smbios_names(void)
+{
+	static struct table table;
+	struct zbl_smbios_facts facts;
+	const char *strings[1];
+	uint8_t *structure;
+
+	/* A system and the memory of two devices. */
+	table.length = 0U;
+	table_system(&table, "Dell Inc.", "Latitude 5330", "1.0");
+	table_memory(&table, 0x22U, 8192U, 0U);
+	table_memory(&table, 0x22U, 8192U, 0U);
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("maker", facts.maker, "Dell Inc.");
+	check_text("product", facts.product, "Latitude 5330");
+	check_number("memory", facts.memory_megabytes, 16384U);
+
+	/* The first system structure is the one read. */
+	table.length = 0U;
+	table_system(&table, "First", "One", "1");
+	table_system(&table, "Second", "Two", "2");
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("first system maker", facts.maker, "First");
+	check_text("first system product", facts.product, "One");
+
+	/* Lenovo's version takes the product's place, in any case of its name. */
+	table.length = 0U;
+	table_system(&table, "LENOVO", "21KCCTO1WW", "ThinkPad X9-14 Gen 1");
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("lenovo", facts.product, "ThinkPad X9-14 Gen 1");
+	table.length = 0U;
+	table_system(&table, "Lenovo", "82XX", "None");
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("lenovo without version", facts.product, "82XX");
+
+	/* Texts that were never filled in, in any case, and spaces and control bytes. */
+	table.length = 0U;
+	table_system(&table, "To Be Filled By O.E.M.", "default STRING", "o.e.m.");
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("filled maker", facts.maker, "");
+	check_text("filled product", facts.product, "");
+	table.length = 0U;
+	table_system(&table, "  Dell\001Inc.\t ", "  System Product Name  ", "x");
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("cleaned maker", facts.maker, "Dell Inc.");
+	check_text("cleaned filled product", facts.product, "");
+
+	/* A text longer than the field is cut. */
+	table.length = 0U;
+	table_system(&table, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz", "P", "1");
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("cut maker", facts.maker, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstu");
+
+	/* A number past the strings, the number 0 and a structure too short for a field. */
+	table.length = 0U;
+	structure = table_add(&table, 1U, 0x1bU);
+	structure[4] = 5U;
+	structure[5] = 0U;
+	strings[0] = "Only";
+	table_strings(&table, strings, 1U);
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("number past the set", facts.maker, "");
+	check_text("number zero", facts.product, "");
+	table.length = 0U;
+	structure = table_add(&table, 1U, 5U);
+	structure[4] = 1U;
+	strings[0] = "Short";
+	table_strings(&table, strings, 1U);
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("short structure maker", facts.maker, "Short");
+	check_text("short structure product", facts.product, "");
+
+	/* A set of no strings. */
+	table.length = 0U;
+	structure = table_add(&table, 1U, 0x1bU);
+	structure[4] = 1U;
+	table_strings(&table, NULL, 0U);
+	table_memory(&table, 0x22U, 1024U, 0U);
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_text("no strings", facts.maker, "");
+	check_number("after no strings", facts.memory_megabytes, 1024U);
+}
+
+/* Tables that stop in the middle. */
+static void
+test_smbios_broken(void)
+{
+	static struct table table;
+	struct zbl_smbios_facts facts;
+	uint32_t whole;
+	uint32_t cut;
+	uint8_t *structure;
+
+	/* A length past what is left ends the walk after what was read. */
+	table.length = 0U;
+	table_memory(&table, 0x22U, 1024U, 0U);
+	whole = table.length;
+	table_memory(&table, 0x22U, 2048U, 0U);
+	table.bytes[whole + 1U] = 0xf0U;
+	table_read(&table, table.length, &facts);
+	check_number("length past the table", facts.memory_megabytes, 1024U);
+
+	/* A length less than the header's ends it too. */
+	table.bytes[whole + 1U] = 3U;
+	table_read(&table, table.length, &facts);
+	check_number("length below the header", facts.memory_megabytes, 1024U);
+
+	/* Cut at every place inside the second structure and its strings. */
+	table.length = 0U;
+	table_memory(&table, 0x22U, 1024U, 0U);
+	whole = table.length;
+	table_system(&table, "Maker", "Product", "1");
+	for (cut = whole; cut < table.length; cut++) {
+		table_read(&table, cut, &facts);
+		check_number("cut memory", facts.memory_megabytes, 1024U);
+		check_text("cut maker", facts.maker, "");
+	}
+	table_read(&table, table.length, &facts);
+	check_text("whole maker", facts.maker, "Maker");
+
+	/* Strings without the two zeros are not read. */
+	table.length = 0U;
+	structure = table_add(&table, 1U, 0x1bU);
+	structure[4] = 1U;
+	memcpy(table.bytes + table.length, "Endless", 7U);
+	table.length += 7U;
+	table_read(&table, table.length, &facts);
+	check_text("no end of strings", facts.maker, "");
+
+	/* Nothing after the last structure is read, and an empty table says nothing. */
+	table.length = 0U;
+	table_end(&table);
+	table_system(&table, "Maker", "Product", "1");
+	table_read(&table, table.length, &facts);
+	check_text("after the end", facts.maker, "");
+	table_read(&table, 1U, &facts);
+	check_text("one byte", facts.maker, "");
+	check_number("one byte memory", facts.memory_megabytes, 0U);
+}
+
+/* The forms a memory device's size takes. */
+static void
+test_smbios_memory(void)
+{
+	static struct table table;
+	struct zbl_smbios_facts facts;
+
+	/* Empty, unknown, extended (the top bit ignored), kilobytes and megabytes. */
+	table.length = 0U;
+	table_memory(&table, 0x22U, 0U, 0U);
+	table_memory(&table, 0x22U, 0xffffU, 0U);
+	table_memory(&table, 0x22U, 0x7fffU, 0x80008000U);
+	table_memory(&table, 0x22U, 0x8000U | 2048U, 0U);
+	table_memory(&table, 0x22U, 4096U, 0U);
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_number("five forms", facts.memory_megabytes, 32768U + 2U + 4096U);
+
+	/* An extended size in a structure too short to hold it, and a structure too short for a size. */
+	table.length = 0U;
+	table_memory(&table, 0x1cU, 0x7fffU, 0U);
+	table_memory(&table, 0x0cU, 0U, 0U);
+	table_memory(&table, 0x22U, 512U, 0U);
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_number("short structures", facts.memory_megabytes, 512U);
+
+	/* Kilobytes of several devices add up before they are made megabytes. */
+	table.length = 0U;
+	table_memory(&table, 0x22U, 0x8000U | 512U, 0U);
+	table_memory(&table, 0x22U, 0x8000U | 512U, 0U);
+	table_end(&table);
+	table_read(&table, table.length, &facts);
+	check_number("kilobytes summed", facts.memory_megabytes, 1U);
 }
