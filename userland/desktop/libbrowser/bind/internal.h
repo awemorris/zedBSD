@@ -2545,6 +2545,9 @@ int bind_viewport_steps(struct vm_cover cover, struct bind_window *window);
 int bind_cookie_steps_pending(const struct bind_window *window);
 int bind_cookie_steps(struct bind_window *window);
 void bind_cookie_watch_end(struct bind_window *window);
+/* The calls of the FinalizationRegistry objects whose cleanup function is of the window's realm (timer.c): whether some wait, and a round of them. */
+int bind_finalization_waits(const struct bind_window *window);
+int bind_finalization_steps(struct vm_cover cover, struct bind_window *window);
 /* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
 int bind_scroll_steps(struct bind_window *window);
 int bind_scroll_waiting(const struct bind_window *window);

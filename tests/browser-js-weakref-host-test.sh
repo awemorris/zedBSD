@@ -4,8 +4,8 @@
 # reaches is collected, that the job which made or read a reference keeps its
 # target, and that the cleanup function is called once for each target that
 # died.  The scripts run again with the collector moving every cell, with a
-# small nursery, with each collection checked, with a collection at each
-# allocation, and without the just-in-time compilers.
+# small nursery, with each collection checked, with every cell old after its
+# first copy, and without the just-in-time compilers.
 # Last line: browser-js-weakref-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-js-weakref-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -331,30 +331,28 @@ function memory() {
 script = false;
 JS
 
-# Each script in a form: its name, whether it does less, the line that is put before it, and the environment.
+# Each script in a form: its name, whether it does less, and the environment.
 form() {
 	label=$1
 	small=$2
-	before=$3
-	shift 3
+	shift 2
 	for script in weakref registry; do
 		{
 			echo "var SMALL = $small;"
 			cat "$work/common.js"
-			echo "$before"
 			cat "$work/$script-body.js"
 		} > "$work/$script-$label.js"
 		run "$script-$label" "$work/$script-$label.js" "$@"
 	done
 }
 
-form plain false '' BROWSER_TEST=1
-form moving false '' VM_GC_MOVE=1 VM_GC_BODIES=1
-form young false '' VM_GC_YOUNG=64,64
-form young-moving false '' VM_GC_YOUNG=64,64 VM_GC_MOVE=1 VM_GC_BODIES=1
-form verified true '' VM_GC_YOUNG=64,64 VM_GC_VERIFY=1
-form stress true 'gcstress(true);' BROWSER_TEST=1
-form interpreter false '' BROWSER_JIT=0
+form plain false
+form moving false VM_GC_MOVE=1 VM_GC_BODIES=1
+form young false VM_GC_YOUNG=64,64
+form young-moving false VM_GC_YOUNG=64,64 VM_GC_MOVE=1 VM_GC_BODIES=1
+form verified true VM_GC_YOUNG=64,64 VM_GC_VERIFY=1
+form tenured false VM_GC_AGE=1 VM_GC_MOVE=1 VM_GC_BODIES=1
+form interpreter false BROWSER_JIT=0
 
 if [ "$status" -eq 0 ]; then
 	echo "$name: PASS"

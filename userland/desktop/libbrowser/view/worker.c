@@ -1937,6 +1937,7 @@ worker_round(
 	struct view_worker *worker,
 	uint64_t *deadline)
 {
+	uint64_t due;
 	int again;
 	int goes;
 
@@ -1967,6 +1968,11 @@ worker_round(
 	if (again)
 		*deadline = 0;
 	worker_idle(worker, *deadline);
+
+	/* A collection in there may have found targets of a FinalizationRegistry dead, whose calls are due now. */
+	due = worker_deadline(worker);
+	if (due < *deadline)
+		*deadline = worker_publish(worker);
 	return worker_goes_on(worker);
 }
 
