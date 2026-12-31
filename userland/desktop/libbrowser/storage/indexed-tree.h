@@ -214,9 +214,12 @@ enum wb_idb_result wb_idb_tree_count_range(const struct wb_idb_tree *tree, const
 /*
  * Appends to out the bytes of a value that lies in V records (seen->outside),
  * checked part by part and by the hash of them all.  Returns WB_IDB_OK,
- * WB_IDB_NO_MEMORY or WB_IDB_UNREADABLE (a part cannot be read, is damaged or
- * is not there, or the value is not what was written); out is as it was on
- * failure.
+ * WB_IDB_NO_MEMORY, WB_IDB_UNREADABLE (a part cannot be read now or is of a
+ * newer version, or the length is out of bounds), WB_IDB_LOST (only when a
+ * part is certainly gone, damaged or given up, or the hash is not the
+ * value's) or WB_IDB_FAILED (the value does not lie outside); out is as it
+ * was on failure.  The reader of a value of the data tree takes LOST as
+ * unreadable; the reader of one of the back tree takes it as it is.
  */
 enum wb_idb_result wb_idb_tree_value(const struct wb_idb_tree *tree, const struct wb_idb_seen *seen, struct wb_buffer *out);
 

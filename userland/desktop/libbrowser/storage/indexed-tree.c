@@ -661,7 +661,7 @@ wb_idb_tree_value(
 	if (result == WB_IDB_OK) {
 		hash = wb_storage_hash(out->data + start, out->length - start);
 		if (hash != seen->value_hash)
-			result = WB_IDB_UNREADABLE;
+			result = WB_IDB_LOST;
 	}
 
 	/* A value that is not right is taken back out. */
@@ -1387,13 +1387,19 @@ tree_value_parts(
 		if (error != 0)
 			return WB_IDB_NO_MEMORY;
 
-		/* A part that cannot be had makes only this value unreadable. */
+		/* A part that may still come back is unreadable; one that is gone or damaged is lost. */
 		read = wb_idb_io_read(tree->cache->io, name, WB_IDB_RECORD_VALUE, record);
+		if (read == WB_IDB_UNKNOWN)
+			return WB_IDB_UNREADABLE;
 		if (read != WB_IDB_FOUND)
-			return WB_IDB_UNREADABLE;
+			return WB_IDB_LOST;
+
+		/* A whole record must be this part of this value; a newer version is not damage. */
 		error = wb_idb_value_part_read(record->data, record->length, seen->value_number, at, seen->value_length, &data, &data_length);
-		if (error != 0)
+		if (error == ENOTSUP)
 			return WB_IDB_UNREADABLE;
+		if (error != 0)
+			return WB_IDB_LOST;
 
 		/* The room for the whole value was taken before. */
 		error = wb_buffer_append(out, data, data_length);

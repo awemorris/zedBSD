@@ -1108,7 +1108,11 @@ test_leaf_answers(void)
 	wb_buffer_release(&from);
 }
 
-/* A value of V records is read whole, and every way it can fail is UNREADABLE. */
+/*
+ * A value of V records is read whole.  A value that is certainly gone or
+ * damaged is LOST; one that cannot be read now is UNREADABLE and never LOST
+ * until it is given up on.
+ */
 static void
 test_values(void)
 {
@@ -1116,9 +1120,13 @@ test_values(void)
 	struct wb_idb_tree tree;
 	struct wb_idb_seen seen;
 	struct wb_buffer out;
+	struct wb_buffer record;
 	unsigned char *value;
+	uint64_t hash;
 	size_t length;
+	size_t start;
 	size_t i;
+	unsigned byte;
 
 	/* A value of two parts. */
 	length = 20 * MIB;
@@ -1144,29 +1152,63 @@ test_values(void)
 	/* A hash that is not the value's. */
 	out.length = 2;
 	seen.value_hash ^= 1;
-	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_UNREADABLE);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_LOST);
 	CHECK(out.length == 2);
 	seen.value_hash ^= 1;
 
 	/* A length the parts do not have. */
 	seen.value_length = length - 1;
-	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_UNREADABLE);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_LOST);
 	CHECK(out.length == 2);
 
 	/* A part that is not there, and one that is damaged. */
 	seen.value_length = length;
 	seen.value_number = 10;
-	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_UNREADABLE);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_LOST);
 	seen.value_number = 9;
 	wb_crash_store_read_fault(bench.rig.store, "e-00000000000000aa-00000000000000bb-1-9-1", EINVAL, 0);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_LOST);
+	CHECK(out.length == 2);
+
+	/* A read the backend fails for lack of memory is only unreadable. */
+	wb_crash_store_read_faults_clear(bench.rig.store);
+	wb_crash_store_read_fault(bench.rig.store, "e-00000000000000aa-00000000000000bb-1-9-1", ENOMEM, 1);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_UNREADABLE);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_OK);
+	out.length = 2;
+
+	/* A part that cannot be read is not lost, also while it waits to be read again. */
+	wb_crash_store_read_fault(bench.rig.store, "e-00000000000000aa-00000000000000bb-1-9-0", EIO, 0);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_UNREADABLE);
 	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_UNREADABLE);
 	CHECK(out.length == 2);
 
-	/* A part that cannot be read. */
+	/* Given up on after the retries while another record reads: lost. */
+	wb_buffer_init(&record);
+	CHECK(wb_idb_record_begin(&record, WB_IDB_RECORD_CATALOGUE, &start) == 0);
+	CHECK(wb_idb_record_end(&record, start) == 0);
+	CHECK(wb_idb_io_write_now(bench.rig.io, "c-00000000000000aa-0", record.data, record.length) == WB_IDB_OK);
+	rig_advance(&bench.rig, 2000);
+	rig_advance(&bench.rig, 10000);
+	rig_advance(&bench.rig, 30000);
+	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_LOST);
 	wb_crash_store_read_faults_clear(bench.rig.store);
-	wb_crash_store_read_fault(bench.rig.store, "e-00000000000000aa-00000000000000bb-1-9-0", EIO, 0);
+
+	/* A part of a newer version is not damage: its version field 2, the checksum made again. */
+	record.length = 0;
+	CHECK(wb_idb_value_part_write(&record, 11, 0, value, 100) == 0);
+	record.data[12] = 2;
+	memset(record.data + 24, 0, 8);
+	hash = test_fnv(record.data, record.length);
+	for (byte = 0; byte < 8; byte++)
+		record.data[24 + byte] = (unsigned char)(hash >> (8U * byte));
+	CHECK(wb_idb_io_write_now(bench.rig.io, "e-00000000000000aa-00000000000000bb-1-b-0", record.data, record.length) == WB_IDB_OK);
+	seen.value_number = 11;
+	seen.value_length = 100;
+	seen.value_hash = test_fnv(value, 100);
 	CHECK(wb_idb_tree_value(&tree, &seen, &out) == WB_IDB_UNREADABLE);
 	CHECK(out.length == 2);
+	wb_buffer_release(&record);
 	wb_buffer_release(&out);
 
 	/* Lengths past 1 GiB take no memory, and zero is no value. */
