@@ -1477,10 +1477,10 @@ record_clear(
 		return 0;
 	}
 
-	/* A clear draws four-byte colour pixels: an image copied only by moves, or a depth image, is not cleared so. */
+	/* A colour clear fills or draws a colour image: a depth image or a two-plane one is not cleared so. */
 	if (image->depth)
 		return ENOTSUP;
-	if (amdrdna_vk_image_moved(image))
+	if (image->planar)
 		return ENOTSUP;
 
 	/* Succeeded: the clear is recorded. */
