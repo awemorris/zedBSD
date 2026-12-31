@@ -19,6 +19,7 @@
  */
 
 #include "storage/indexed-database.h"
+#include "storage/indexed-checkpoint.h"
 #include "storage/indexed-disk.h"
 #include "storage/indexed-log.h"
 
@@ -375,6 +376,7 @@ wb_idb_database_free(
 
 	/* The transactions still committing go first: they are of these changes. */
 	wb_idb_database_release_commits(database);
+	wb_idb_database_release_checkpoint(database);
 
 	/* Frees the changes, the manifest and the database. */
 	wb_idb_changes_release(&database->live);

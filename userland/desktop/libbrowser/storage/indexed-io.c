@@ -899,6 +899,17 @@ wb_idb_io_placed(
 }
 
 /*
+ * Reads the monotonic clock of the layer's source.
+ */
+uint64_t
+wb_idb_io_now_ms(
+	const struct wb_idb_io *io)
+{
+	/* The source's clock, the tests' or the real one. */
+	return io->calls.now_ms(io->calls.context);
+}
+
+/*
  * Fills bytes with random numbers of the layer's source.
  */
 int

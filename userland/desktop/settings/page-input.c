@@ -165,7 +165,7 @@ se_touchpad_draw(
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Click"), kl_tr("Tap with one finger"), 0);
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Scroll"), kl_tr("Move two fingers"), 0);
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Switch windows"), kl_tr("Tap with three fingers"), 0);
-	(void)se_row_value(app, canvas, x, y, width, kl_tr("Wiseview, the desktop"), kl_tr("Two fingers in from an edge"), 1);
+	(void)se_row_value(app, canvas, x, y, width, kl_tr("Wiseview, the desktop"), kl_tr("Two fingers in from an edge; at the top, hold first"), 1);
 	y = top + se_card_height(4, 1);
 
 	/* The edge below the cards. */
