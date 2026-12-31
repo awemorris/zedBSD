@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>WebGPU CTS runner</title>
+<!--
+  Runs the cases of one query of the WebGPU conformance suite, one after the other, through the suite's
+  own loader, for tests/browser-webgpu-cts.py run.  ?q= holds the query.  Each line the tool reads is a
+  console line "NAME JSON": CTS-CASES (the cases the query holds, some to a line), CTS-RUN (the case about to run),
+  CTS (its result: query, status, milliseconds, first line of the reason), CTS-BLOCKED (an address
+  outside this host that the content policy refused), CTS-ERROR, CTS-INSECURE and CTS-END.  The page
+  gives up the thread often: the browser hands the console's lines on between its tasks and holds only
+  so many meanwhile.
+
+  zedBSD
+  Copyright (C) 2026 Awe Morris
+  SPDX-License-Identifier: Zlib
+-->
+<body><script type="module">
+let said = 0;
+function say(name, value) {
+  said++;
+  console.log(name + ' ' + JSON.stringify(value));
+}
+
+// Ends the task, so that the lines said so far leave the browser (a message is not delayed as a timer is),
+// and after many lines waits a while, so that they are written out before more are said.
+const channel = new MessageChannel();
+function breathe() {
+  return new Promise((resolve) => {
+    if (said >= 200) {
+      said = 0;
+      setTimeout(resolve, 20);
+      return;
+    }
+    channel.port1.onmessage = () => resolve();
+    channel.port2.postMessage(null);
+  });
+}
+
+// The first line of the log that gave the case its status.
+function reason(result) {
+  const names = { fail: ['EXCEPTION', 'EXPECTATION FAILED', 'VALIDATION FAILED'], warn: ['WARN'], skip: ['SKIP'] };
+  const wanted = names[result.status] || [];
+  const log = (result.logs || []).find((entry) => wanted.some((name) => entry.name.startsWith(name)));
+  return log ? (log.name + ': ' + log.message).split('\n')[0].slice(0, 300) : '';
+}
+
+async function main() {
+  const { DefaultTestFileLoader } = await import('/common/internal/file_loader.js');
+  const { parseQuery } = await import('/common/internal/query/parseQuery.js');
+  const { Logger } = await import('/common/internal/logging/logger.js');
+  const { setBaseResourcePath, getResourcePath } = await import('/common/framework/resources.js');
+  const { dataCache } = await import('/common/framework/data_cache.js');
+
+  setBaseResourcePath('/resources');
+  dataCache.setStore({
+    load: async (path) => {
+      const response = await fetch(getResourcePath('cache/' + path));
+      if (!response.ok) {
+        throw new Error(response.statusText);
+      }
+      return new Uint8Array(await response.arrayBuffer());
+    },
+  });
+  const loader = new DefaultTestFileLoader();
+  const query = parseQuery(new URLSearchParams(window.location.search).get('q'));
+  const cases = Array.from(await loader.loadCases(query));
+  const names = cases.map((testcase) => testcase.query.toString());
+  for (let start = 0; start < names.length; start += 200) {
+    say('CTS-CASES', names.slice(start, start + 200));
+  }
+
+  const logger = new Logger();
+  for (const testcase of cases) {
+    const name = testcase.query.toString();
+    say('CTS-RUN', name);
+    await breathe();
+    const [recorder, result] = logger.record(name);
+    let message = '';
+    try {
+      await testcase.run(recorder, []);
+    } catch (error) {
+      result.status = 'fail';
+      message = String(error).split('\n')[0].slice(0, 300);
+    }
+    say('CTS', [name, result.status, Math.round(result.timems), message || reason(result)]);
+    logger.results.delete(name);
+  }
+  await breathe();
+}
+
+// A timer that does nothing keeps the headless browser from judging the page settled before it has reported.
+setInterval(() => {}, 100);
+document.addEventListener('securitypolicyviolation', (event) => say('CTS-BLOCKED', event.blockedURI));
+if (!window.isSecureContext) {
+  say('CTS-INSECURE', window.location.origin);
+} else {
+  main().then(
+    () => console.log('CTS-END'),
+    (error) => say('CTS-ERROR', String((error && error.stack) || error).slice(0, 600))
+  );
+}
+</script>

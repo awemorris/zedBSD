@@ -76,6 +76,12 @@ static volatile uint32_t *framebuffer_pixels;
  */
 #define PCAT_CONS_COLUMNS	PCAT_EARLY_SCREEN_COLUMNS
 #define PCAT_CONS_VGA_ROWS	25U
+/*
+ * The rows a full framebuffer console moves up at once: the framebuffer is
+ * uncached until the kernel maps it, so moving a row at a time would redraw
+ * most of the screen for every line.
+ */
+#define PCAT_CONS_SCROLL_ROWS	8U
 
 /* The smallest framebuffer the console draws on. */
 #define PCAT_CONS_LEAST_WIDTH	640U
@@ -172,7 +178,7 @@ static void update_cursor_locked(void);
 static void clear_row_locked(unsigned row);
 static void reset_locked(void);
 static void place_console_locked(void);
-static void scroll_locked(void);
+static unsigned scroll_locked(void);
 static void newline_locked(void);
 static void put_graphic_locked(int character);
 static void putc_locked(int character);
@@ -289,6 +295,14 @@ pcat_cons_output_fatal(
 
 	/* Shows the quiet early console so that the report is visible. */
 	reveal_fatal_locked();
+
+	/*
+	 * A CPU that stopped in the middle of a scroll leaves the cursor below
+	 * the last row, where every character up to the next newline is
+	 * dropped: the report's first line is not lost that way.
+	 */
+	if (!console_suspended && cursor_row >= console_rows)
+		newline_locked();
 
 	/*
 	 * A CPU that stopped in the middle of a scroll or a draw leaves the
@@ -565,6 +579,22 @@ pcat_console_output_test_reentrant_transient(
 	hal_putc(character);
 	cursor_row = console_rows - 1U;
 	cursor_column = 0;
+	console_output_unlock(token);
+}
+
+/*
+ * Leaves the cursor below the last row, as a CPU that stops in the middle of
+ * a scroll does.
+ */
+void
+pcat_console_output_test_stop_in_scroll(
+	void)
+{
+	struct console_output_token token;
+
+	/* The transient state of a newline at the bottom. */
+	token = console_output_lock();
+	cursor_row = console_rows;
 	console_output_unlock(token);
 }
 
@@ -1554,6 +1584,12 @@ write_cell_locked(
 		early_screen.cells[row * PCAT_CONS_COLUMNS + column] = cell;
 		cell_draw_locked(row, column, 0);
 
+		/* A cursor's picture on this cell went with the drawing. */
+		if (framebuffer_cursor_drawn &&
+		    row == drawn_cursor_row &&
+		    column == drawn_cursor_column)
+			framebuffer_cursor_drawn = 0;
+
 		/* Completes the framebuffer-backed write. */
 		return;
 	}
@@ -1661,8 +1697,11 @@ reset_locked(
 	update_cursor_locked();
 }
 
-/* Scrolls terminal contents upward by one row. */
-static void
+/*
+ * Scrolls terminal contents upward and reports the rows left free at the
+ * bottom: PCAT_CONS_SCROLL_ROWS on a framebuffer, one in VGA text memory.
+ */
+static unsigned
 scroll_locked(
 	void)
 {
@@ -1672,7 +1711,7 @@ scroll_locked(
 
 	/* A suspended console keeps the screen and its cells as they are. */
 	if (console_suspended)
-		return;
+		return 1U;
 
 	/* Moves the framebuffer's cells, drawing those that change. */
 	if (framebuffer != NULL && framebuffer_pixels != NULL) {
@@ -1682,8 +1721,8 @@ scroll_locked(
 			framebuffer_cursor_drawn = 0;
 		}
 		blank = (uint16_t)((uint8_t)' ' | ((uint16_t)current_attribute << 8));
-		drv_text_scroll(&console_surface, &console_layout, early_screen.cells, blank);
-		return;
+		drv_text_scroll(&console_surface, &console_layout, early_screen.cells, blank, PCAT_CONS_SCROLL_ROWS);
+		return PCAT_CONS_SCROLL_ROWS;
 	}
 
 	/* Copies every VGA row to its predecessor. */
@@ -1697,6 +1736,9 @@ scroll_locked(
 
 	/* Clears the vacated final row. */
 	clear_row_locked(console_rows - 1U);
+
+	/* Succeeded: one row is free. */
+	return 1U;
 }
 
 /* Advances output to the beginning of the next terminal row. */
@@ -1704,11 +1746,13 @@ static void
 newline_locked(
 	void)
 {
+	unsigned moved;
+
 	/* Advances the logical cursor and scrolls at the terminal bottom. */
 	cursor_column = 0;
 	if (++cursor_row >= console_rows) {
-		scroll_locked();
-		cursor_row = console_rows - 1U;
+		moved = scroll_locked();
+		cursor_row = console_rows - moved;
 	}
 
 	/* Publishes the advanced cursor. */
