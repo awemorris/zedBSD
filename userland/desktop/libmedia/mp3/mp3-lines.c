@@ -64,6 +64,8 @@ mp3_lines_prepare(
 		book = &mp3_codebooks[number];
 		if (book->side == 0U)
 			continue;
+
+		/* One more node, the table's root. */
 		math->root[number] = (int16_t)nodes;
 		nodes++;
 		for (x = 0U; x < book->side; x++) {
@@ -126,6 +128,8 @@ mp3_lines_huffman(
 			region = 0U;
 		else if (i < side->region_end[1])
 			region = 1U;
+
+		/* The region's table; a number the standard leaves unused is damage. */
 		select = &mp3_table_select[side->table[region]];
 		if (select->table < 0)
 			return EBADMSG;
@@ -133,6 +137,8 @@ mp3_lines_huffman(
 		/* Table 0 codes zeros in no bits; past the end nothing more is coded. */
 		if (select->table == 0 || bits->position >= end)
 			continue;
+
+		/* One leaf holds both values of the pair. */
 		symbol = mp3_tree_walk(math, bits, (unsigned)math->root[select->table]);
 		pair[0] = (int32_t)(symbol >> 4);
 		pair[1] = (int32_t)(symbol & 15U);
@@ -143,11 +149,15 @@ mp3_lines_huffman(
 				linbits = media_bits_read(bits, select->linbits);
 				pair[j] += (int32_t)linbits;
 			}
+
+			/* A value that is not zero carries its sign. */
 			if (pair[j] != 0) {
 				sign = media_bits_read1(bits);
 				if (sign != 0U)
 					pair[j] = -pair[j];
 			}
+
+			/* The line's value. */
 			values[i + j] = pair[j];
 		}
 	}
@@ -159,6 +169,8 @@ mp3_lines_huffman(
 			quad[j] = 0;
 			if (((symbol >> (3U - j)) & 1U) == 0U)
 				continue;
+
+			/* The sign of a value that is not zero. */
 			sign = media_bits_read1(bits);
 			quad[j] = 1;
 			if (sign != 0U)
@@ -168,14 +180,20 @@ mp3_lines_huffman(
 		/* A last quadruple that runs past the end is stuffing. */
 		if (bits->position > end)
 			break;
+
+		/* The four lines of the quadruple. */
 		for (j = 0U; j < 4U; j++)
 			values[i + j] = quad[j];
+
+		/* The next quadruple. */
 		i += 4U;
 	}
 
 	/* The next channel's bits start at the end of this one's. */
 	if (end <= bits->count)
 		bits->position = end;
+
+	/* The lines that were coded. */
 	*filled = i;
 
 	/* Succeeded: the lines are read. */
@@ -218,9 +236,13 @@ mp3_lines_requantize(
 		quarters = (int)side->gain - 210;
 		if (bands[b].window >= 0)
 			quarters -= 8 * (int)side->subblock_gain[bands[b].window];
+
+		/* The band's scalefactor, with the preemphasis on a long band. */
 		raised = channel->scalefactor[bands[b].index];
 		if (side->preflag && bands[b].window < 0)
 			raised += mp3_pretab[bands[b].index];
+
+		/* The scalefactor lowers the exponent by its steps. */
 		quarters -= step * raised;
 		scale = mp3_scale(quarters);
 		for (i = bands[b].start; i < bands[b].start + bands[b].width; i++) {
@@ -285,15 +307,26 @@ mp3_lines_stereo(
 		for (i = bands[b].start; i < bands[b].start + bands[b].width; i++) {
 			if (right_values[i] == 0)
 				continue;
+
+			/* A short window with a value ends its intensity run. */
 			if (window >= 0)
 				alive_short[window] = 0;
+
+			/* Any value ends the long run; the rest of the band is not looked at. */
 			alive_long = 0;
 			break;
 		}
-		if (window < 0 && (!alive_short[0] || !alive_short[1] || !alive_short[2]))
+
+		/* A long band is not intensity once any window has had a value. */
+		if (window < 0 &&
+		    (!alive_short[0] || !alive_short[1] || !alive_short[2]))
 			alive_long = 0;
+
+		/* A long band above every value is intensity. */
 		if (window < 0 && alive_long)
 			intense[b] = 1;
+
+		/* So is a window's band above that window's values. */
 		if (window >= 0 && alive_short[window])
 			intense[b] = 1;
 	}
@@ -305,13 +338,19 @@ mp3_lines_stereo(
 		top = 0;
 		if (bands[b].start + bands[b].width == MP3_LINES)
 			top = 1;
+
+		/* The last short bands of the three windows are those last three entries. */
 		if (bands[b].window >= 0 && bands[b].index + 2U >= bands[count - 1U].index)
 			top = 1;
+
+		/* The band's position, or that of the band before for the last. */
 		k = bands[b].index;
 		if (top && bands[b].window >= 0)
 			k -= 3U;
 		else if (top)
 			k -= 1U;
+
+		/* The position the right channel's scalefactor gives. */
 		position = right->scalefactor[k];
 
 		/*
@@ -332,12 +371,16 @@ mp3_lines_stereo(
 				right->lines[i] = (float)(left->lines[i] * right_part);
 				left->lines[i] = (float)(left->lines[i] * left_part);
 			}
+
+			/* A plain band stays as it is. */
 			continue;
 		}
 
 		/* A middle and side band. */
 		if (!header->mid_side)
 			continue;
+
+		/* Middle plus and minus side, each scaled by the square root of a half. */
 		for (i = bands[b].start; i < bands[b].start + bands[b].width; i++) {
 			middle = left->lines[i];
 			side_value = right->lines[i];
@@ -349,6 +392,8 @@ mp3_lines_stereo(
 	/* Either channel may now be non-zero as far as the other was. */
 	if (left->filled < right->filled)
 		left->filled = right->filled;
+
+	/* Both channels are non-zero as far as the further one. */
 	right->filled = left->filled;
 }
 
@@ -374,6 +419,8 @@ mp3_tree_add(
 			math->next[node][bit] = (int16_t)*nodes;
 			(*nodes)++;
 		}
+
+		/* Down to the node of that bit. */
 		node = (unsigned)math->next[node][bit];
 	}
 
@@ -430,6 +477,8 @@ mp3_bands(
 			bands[count].index = band;
 			count++;
 		}
+
+		/* The long bands are all. */
 		return count;
 	}
 
@@ -439,6 +488,8 @@ mp3_bands(
 		longs = 8U;
 		if (header->low_rate)
 			longs = 6U;
+
+		/* The long bands of the mixed block's lower part. */
 		for (band = 0U; band < longs; band++) {
 			bands[count].start = long_ends[band];
 			bands[count].width = (unsigned)(long_ends[band + 1U] - long_ends[band]);
@@ -446,6 +497,8 @@ mp3_bands(
 			bands[count].index = count;
 			count++;
 		}
+
+		/* The short bands start above them. */
 		first = 3U;
 	}
 
@@ -501,14 +554,20 @@ mp3_intensity(
 		base = pow(2.0, -0.25);
 		if ((right->side.scalefactor_code & 1U) != 0U)
 			base = pow(2.0, -0.5);
+
+		/* Position 0 is the same on both sides. */
 		*left_part = 1.0;
 		*right_part = 1.0;
 		if (position == 0U)
 			return;
+
+		/* An odd position lowers the left, an even one the right. */
 		if ((position & 1U) != 0U)
 			*left_part = pow(base, (double)((position + 1U) / 2U));
 		else
 			*right_part = pow(base, (double)(position / 2U));
+
+		/* The low rates' parts are set. */
 		return;
 	}
 
@@ -518,6 +577,8 @@ mp3_intensity(
 		*right_part = 0.0;
 		return;
 	}
+
+	/* The tangent splits the line between the two sides. */
 	ratio = tan((double)position * MP3_PI / 12.0);
 	*left_part = ratio / (1.0 + ratio);
 	*right_part = 1.0 / (1.0 + ratio);
