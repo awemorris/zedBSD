@@ -325,7 +325,7 @@ wasm_api_add_function(
 	return 0;
 }
 
-/* Makes the namespace object with its tag, its functions, Module, Instance, Table, Memory, Global, Tag, JSTag, Exception and its error classes. */
+/* Makes the namespace object with its tag, its functions, its classes (Module to Exception), JSTag and its error classes. */
 static int
 api_make_space(
 	struct vm_realm *realm,

@@ -14,9 +14,10 @@
  * api-instance.c is the Instance class, the reading of its imports and its
  * exports; api-table.c, api-memory.c and api-global.c are the Table, Memory
  * and Global classes; api-tag.c is the Tag class and JSTag, and
- * api-exception.c the Exception class; api-async.c is compile and instantiate and their
- * streaming forms, which answer with promises; api-function.c converts values
- * and makes the functions that cross between scripts and WebAssembly.
+ * api-exception.c the Exception class; api-async.c is compile and instantiate
+ * and their streaming forms, which answer with promises; api-function.c
+ * converts values and makes the functions that cross between scripts and
+ * WebAssembly.
  *
  * The object is hidden unless the environment variable BROWSER_WASM is 1.
  */
