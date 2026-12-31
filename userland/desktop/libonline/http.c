@@ -13,8 +13,8 @@
  * downloads (pwrite) without buffering large bodies in memory, Range and
  * Content-Range verification, GET-only redirects (none when the request asks
  * to stay) with sticky credential stripping off-allowlist, per-host idle
- * connection pooling for idempotent
- * methods, and OPENSSL_cleanse wiping of all sensitive buffers before release.
+ * connection pooling for idempotent methods, and OPENSSL_cleanse wiping of all
+ * sensitive buffers before release.
  */
 
 #include "userland/desktop/libonline/http.h"

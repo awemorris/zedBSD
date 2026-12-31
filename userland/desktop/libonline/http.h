@@ -56,9 +56,10 @@ struct ol_header {
  *
  * Initialize with ol_request_init before filling fields.  Credentials are
  * sent only when the destination URL matches hosts (checked with
- * ol_http_host_allowed).  A GET follows redirects unless stay is set.  Request bodies come from either body or body_file,
- * never both; response bodies go either to memory (output == -1) or, for
- * 2xx replies only, to output via pwrite.
+ * ol_http_host_allowed).  A GET follows redirects unless stay is set.
+ * Request bodies come from either body or body_file, never both; response
+ * bodies go either to memory (output == -1) or, for 2xx replies only, to
+ * output via pwrite.
  */
 struct ol_request {
 	const char *method;		/* GET, POST, PUT, PATCH, DELETE, PROPFIND, REPORT */
