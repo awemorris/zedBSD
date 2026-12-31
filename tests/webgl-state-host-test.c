@@ -675,6 +675,9 @@ test_setters(
 	check(parameter_four(context, GL_BLEND_COLOR, 1.0, 0.0, 0.5, 1.0), "blendColor is held to 0..1");
 	webgl_blend_color(context, NAN, 0.25f, NAN, 1.0f);
 	check(parameter_four(context, GL_BLEND_COLOR, 0.0, 0.25, 0.0, 1.0), "blendColor takes what is no number as 0");
+	webgl_extension_enable(context, WEBGL_EXT_COLOR_HALF_FLOAT);
+	webgl_blend_color(context, 2.0f, -1.0f, 0.5f, 3.0f);
+	check(parameter_four(context, GL_BLEND_COLOR, 2.0, -1.0, 0.5, 3.0), "blendColor is kept as given with a float target extension");
 	webgl_clear_color(context, 0.25f, 0.5f, 0.75f, 1.0f);
 	check(parameter_four(context, GL_COLOR_CLEAR_VALUE, 0.25, 0.5, 0.75, 1.0), "clearColor");
 	webgl_clear_depth(context, 2.0f);
