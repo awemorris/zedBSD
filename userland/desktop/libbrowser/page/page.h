@@ -590,6 +590,19 @@ struct page_link_event {
 	char *nonce;
 };
 
+/* How long after a document began its render-blocking elements are waited for at most (render-block.c). */
+#define PAGE_RENDER_WAIT_MS 30000.0
+
+/* What the page's document holds its rendering for (render-block.c). */
+struct page_render_block {
+	/* The scripts, sheets and rel=expect links waited for (struct page_render_entry pointers; each roots its element). */
+	struct wb_vector elements;
+	/* How many of them are rel=expect links. */
+	unsigned expects;
+	/* The parse is over: no rel=expect link is waited for any more. */
+	int satisfied;
+};
+
 /* Maximum queued @import Content-Security-Policy violations before falling back to console-only logging. */
 #define PAGE_SHEET_VIOLATIONS_MAX 256U
 
@@ -1196,6 +1209,8 @@ struct page_opener {
 	int redirected;
 	int hop_policy;
 	int blank;
+	/* A redirect on the way went to another origin (pageswap tells the page left nothing of where it goes). */
+	int cross_redirected;
 };
 
 /*
@@ -1534,6 +1549,8 @@ struct page {
 	struct wb_vector sheets;
 	struct wb_vector link_events;
 	struct wb_vector sheet_violations;
+	/* The elements whose coming the document's rendering waits for. */
+	struct page_render_block render_block;
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;
@@ -2492,6 +2509,7 @@ void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page, struct bind_style_trees *trees);
 void page_sheets_sync(struct page *page, const char **why);
 int page_word_in(const struct vm_string *list, const char *word);
+int page_sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
 /* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
 int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);
 /* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
@@ -2510,6 +2528,18 @@ int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
 int page_sheets_blocking_for(struct page *page, struct net_loader_client *client);
 void page_sheets_release(struct page *page);
+
+/* Render-blocking elements (render-block.c). */
+void page_render_block_init(struct page *page);
+void page_render_block_release(struct page *page);
+int page_render_blocked(const struct page *page);
+void page_render_block_script(struct page *page, struct dom_element *script);
+void page_render_block_judge(struct page *page, struct dom_element *element);
+void page_render_block_closed(void *context, struct dom_element *element);
+void page_render_block_inserted(struct page *page, struct dom_node *root);
+void page_render_block_removed(struct page *page, const struct dom_node *root);
+void page_render_block_done(struct page *page, const struct dom_element *element);
+void page_render_block_parsed(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
@@ -2788,6 +2818,8 @@ struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
+/* Fires pageswap before the page is left for next (session history type 0 push, 1 replace, 2 reload, 3 traverse; shared: same origin). */
+int page_page_swap(struct page *page, struct page *next, int type, int shared);
 int page_set_visible(struct page *page, int visible);
 void page_start_hidden(struct page *page);
 int page_unload(struct page *page);

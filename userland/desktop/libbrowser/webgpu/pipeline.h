@@ -27,6 +27,7 @@
 #include "webgpu/layout-object.h"
 #include "webgpu/object.h"
 #include "webgpu/sampler.h"
+#include "webgpu/set-form.h"
 #include "webgpu/stage.h"
 #include "webgpu/vertex.h"
 
@@ -43,6 +44,7 @@ struct webgpu_compute_pipeline {
 	struct webgpu_stage stage;
 	struct webgpu_requirement *requirements;	/* by group and place */
 	uint32_t requirement_count;
+	struct webgpu_form *form;	/* the shape of its descriptors; NULL until it is made */
 	uint8_t automatic;	/* its layout is its own default one */
 };
 

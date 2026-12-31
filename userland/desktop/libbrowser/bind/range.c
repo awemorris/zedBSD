@@ -628,7 +628,7 @@ range_extract(
 
 	/* The custom elements in a complete Fragment are built before the call returns; it is wrapped in the actual owner realm. */
 	window = bind_window_of(realm);
-	status = bind_mutation_made(fragment);
+	status = bind_mutation_made(window, fragment);
 	if (status == 0)
 		status = bind_wrap(window, fragment, result);
 	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
@@ -760,7 +760,7 @@ range_extract_interval(
 			}
 
 			/* A shallow genuine native shell retains attributes/control state without source children. */
-			status = bind_clone_node(realm, child->document, child, 0, &copy);
+			status = bind_clone_node(realm, child->document, child, 0, NULL, &copy);
 			if (status != 0) {
 				wb_vector_release(&frames);
 				return status;
@@ -1293,7 +1293,7 @@ range_clone_contents(
 
 	/* The copied custom elements are built before the call returns; wrapping retains the Fragment through wrapper allocation. */
 	window = bind_window_of(realm);
-	status = bind_mutation_made(fragment);
+	status = bind_mutation_made(window, fragment);
 	if (status == 0)
 		status = bind_wrap(window, fragment, result);
 	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
@@ -1319,7 +1319,7 @@ range_clone_slice(
 	int status;
 
 	/* The shared helper preserves native character kind and exact same-owner data. */
-	status = bind_clone_node(realm, source->document, source, 0, &copy);
+	status = bind_clone_node(realm, source->document, source, 0, NULL, &copy);
 	if (status != 0)
 		return status;
 	*pending = copy;
@@ -1517,7 +1517,7 @@ range_clone_interval(
 			}
 
 			/* Complete shallow initialization preserves native names, attributes and supported control state. */
-			status = bind_clone_node(realm, child->document, child, 0, &copy);
+			status = bind_clone_node(realm, child->document, child, 0, NULL, &copy);
 			if (status != 0) {
 				wb_vector_release(&frames);
 				return status;
@@ -1546,7 +1546,7 @@ range_clone_interval(
 		/* Fully contained children copy their complete ordinary and supported template graphs. */
 		contained = range_contained(child, frame->start, frame->end);
 		if (contained) {
-			status = bind_clone_node(realm, child->document, child, 1, &copy);
+			status = bind_clone_node(realm, child->document, child, 1, NULL, &copy);
 			if (status != 0) {
 				wb_vector_release(&frames);
 				return status;
@@ -3023,7 +3023,7 @@ range_contextual_fragment(
 	roots[2] = &fragment->cell;
 
 	/* The custom elements of the fragment are built before the call returns. */
-	status = bind_mutation_made(fragment);
+	status = bind_mutation_made(bind_window_of(realm), fragment);
 	if (status != 0)
 		goto cleanup;
 

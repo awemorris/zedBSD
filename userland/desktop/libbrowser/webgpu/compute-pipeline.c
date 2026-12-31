@@ -79,6 +79,8 @@ webgpu_compute_pipeline_free(
 	/* The object is the first member of its pipeline. */
 	pipeline = (struct webgpu_compute_pipeline *)object;
 	free(pipeline->requirements);
+	if (pipeline->form != NULL)
+		webgpu_form_drop(object->device, pipeline->form);
 	webgpu_stage_release(&pipeline->stage);
 	if (pipeline->layout != NULL)
 		webgpu_object_release(&pipeline->layout->object);
@@ -248,6 +250,11 @@ webgpu_compute_pipeline_make(
 
 	/* The layout and the stage. */
 	error = webgpu_compute_pipeline_check(device, pipeline, layout, descriptor, text, room);
+	if (error != 0)
+		return error;
+
+	/* The shape of its descriptors, which numbers the stage's bindings. */
+	error = webgpu_form_make(device, pipeline->layout, &pipeline->stage, 1U, &pipeline->form);
 	if (error != 0)
 		return error;
 

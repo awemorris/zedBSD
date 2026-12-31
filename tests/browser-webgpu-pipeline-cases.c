@@ -9,8 +9,8 @@
  * The checks of WebGPU's compute pipelines and of the checks of a stage
  * (libbrowser/webgpu: createComputePipeline and its Async form, the workgroup
  * limits after the constants, the resources against a layout, the constants,
- * the default layout and getBindGroupLayout), run on the backend that touches
- * no GPU.  The expected answers are written by hand from the rules of WebGPU
+ * the default layout and getBindGroupLayout), and of the shapes of the
+ * pipelines' descriptors (set-form.c), run on the backend that touches no GPU.  The expected answers are written by hand from the rules of WebGPU
  * and WGSL.
  */
 
@@ -75,6 +75,13 @@ static void check_async(void);
 static void check_compatibility(void);
 static void check_client(void);
 static void check_memory(void);
+static void check_forms(void);
+static void check_form_pairs(struct webgpu_device *device);
+static void check_form_sharing(struct webgpu_device *device);
+static void check_form_dynamic(struct webgpu_device *device);
+static void check_form_stages(struct webgpu_device *device);
+static const struct webgpu_form_entry *form_entry(const struct webgpu_form *form, uint32_t index);
+static int form_entry_is(const struct webgpu_form *form, uint32_t index, uint32_t set, uint32_t binding, uint32_t group, uint32_t place, uint32_t sampler_place);
 static void client_flush(void *context, struct webgpu_chunk *chunks, int failed);
 
 /*
@@ -98,6 +105,7 @@ test_pipeline_cases(
 	check_compatibility();
 	check_client();
 	check_memory();
+	check_forms();
 }
 
 /* Prepares a session with one open device and no replies kept. */
@@ -470,8 +478,8 @@ check_workgroup_sizes(
 		{2, 129, 1, "maxComputeInvocationsPerWorkgroup"},
 		{2147483648U, 1, 1, "maxComputeWorkgroupSizeX"},
 		{4294967295U, 1, 1, "maxComputeWorkgroupSizeX"},
-		{65536, 65536, 65536, "maxComputeWorkgroupSizeX"},
-		{2147483648U, 2147483648U, 4, "maxComputeWorkgroupSizeX"}
+		{65536, 65536, 65536, "more invocations than"},
+		{2147483648U, 2147483648U, 4, "more invocations than"}
 	};
 	static const char *literal =
 		"@compute @workgroup_size(%uu, %uu, %uu) fn main() {}\n";
@@ -1191,4 +1199,321 @@ client_flush(
 		next = chunks->next;
 		webgpu_dispatch(&on.session, chunks);
 	}
+}
+
+/* The shapes of the pipelines' descriptors. */
+static void
+check_forms(
+	void)
+{
+	struct webgpu_device *device;
+
+	device = open_device(0);
+	check_form_pairs(device);
+	check_form_sharing(device);
+	check_form_dynamic(device);
+	check_form_stages(device);
+	test_check("form: none left on the device", device->forms.count == 0U);
+	close_device(device);
+}
+
+/*
+ * A texture and a sampler of two groups go in the higher set; a texture used
+ * with two samplers makes two descriptors, in the order of the samplers'
+ * bindings.
+ */
+static void
+check_form_pairs(
+	struct webgpu_device *device)
+{
+	static const char *across =
+		"@group(0) @binding(2) var t: texture_2d<f32>;\n"
+		"@group(1) @binding(0) var s: sampler;\n"
+		"@group(0) @binding(5) var<storage, read_write> o: array<vec4<f32>, 1>;\n"
+		"@compute @workgroup_size(1) fn main() { o[0] = textureSampleLevel(t, s, vec2<f32>(0.0), 0.0); }\n";
+	static const char *twice =
+		"@group(0) @binding(0) var t: texture_2d<f32>;\n"
+		"@group(0) @binding(3) var late: sampler;\n"
+		"@group(0) @binding(1) var early: sampler;\n"
+		"@group(0) @binding(2) var<storage, read_write> o: array<vec4<f32>, 1>;\n"
+		"@compute @workgroup_size(1) fn main() { o[0] = textureSampleLevel(t, late, vec2<f32>(0.0), 0.0) + textureSampleLevel(t, early, vec2<f32>(0.0), 0.0); }\n";
+	struct webgpu_module *module;
+	struct webgpu_compute_pipeline *pipeline;
+	const struct webgpu_form *form;
+	const struct wgsl_binding *rows;
+	size_t index;
+	int numbered;
+	int right;
+
+	/* Across groups: the buffer in set 0, the pair in set 1, which looks into group 0. */
+	module = make_module(device, across);
+	pipeline = make_pipeline(device, NULL, module, NULL, 0);
+	form = pipeline->form;
+	test_check("form: across groups is made", pipeline->object.invalid == 0 && form != NULL && form->entries.count == 2U);
+	if (form != NULL && form->entries.count == 2U) {
+		right = form_entry_is(form, 0U, 0U, 0U, 0U, 1U, UINT32_MAX);
+		test_check("form: the buffer is in its group's set", right);
+		right = form_entry_is(form, 1U, 1U, 0U, 0U, 0U, 0U);
+		test_check("form: the pair is in the higher set", right && form_entry(form, 1U)->sampler_group == 1U);
+		test_check("form: the sets begin", form->first[0] == 0U && form->first[1] == 1U && form->first[2] == 2U && form->first[4] == 2U);
+		test_check("form: set 1 looks into group 0", form->sees[0] == 0U && form->sees[1] == 1U);
+		test_check("form: compute uses them", form_entry(form, 0U)->stages == WEBGPU_STAGE_COMPUTE && form_entry(form, 1U)->stages == WEBGPU_STAGE_COMPUTE);
+	}
+
+	/* The translation was told the numbers: the pair's row in set 1, the buffer's in set 0. */
+	rows = pipeline->stage.bindings.items;
+	numbered = pipeline->stage.bindings.count == 2U;
+	for (index = 0; index < pipeline->stage.bindings.count; index++) {
+		if (rows[index].sampler != 0U && (rows[index].set != 1U || rows[index].binding != 0U))
+			numbered = 0;
+		if (rows[index].sampler == 0U && (rows[index].set != 0U || rows[index].binding != 0U))
+			numbered = 0;
+	}
+	test_check("form: the rows of the stage are numbered", numbered);
+	release_object(&pipeline->object);
+	release_object(&module->object);
+
+	/* Two samplers: two pairs before the buffer of binding 2. */
+	module = make_module(device, twice);
+	pipeline = make_pipeline(device, NULL, module, NULL, 0);
+	form = pipeline->form;
+	test_check("form: two pairs", pipeline->object.invalid == 0 && form != NULL && form->entries.count == 3U);
+	if (form != NULL && form->entries.count == 3U) {
+		right = form_entry_is(form, 0U, 0U, 0U, 0U, 0U, 1U);
+		test_check("form: the earlier sampler's pair first", right);
+		right = form_entry_is(form, 1U, 0U, 1U, 0U, 0U, 3U);
+		test_check("form: the later sampler's pair second", right);
+		right = form_entry_is(form, 2U, 0U, 2U, 0U, 2U, UINT32_MAX);
+		test_check("form: the buffer after them", right);
+	}
+	release_object(&pipeline->object);
+	release_object(&module->object);
+	test_forget_replies(&on);
+}
+
+/*
+ * Bindings and groups with gaps are numbered from 0 in each set; the same
+ * shape is one on the device, and a read-only buffer is not the same as a
+ * uniform one.
+ */
+static void
+check_form_sharing(
+	struct webgpu_device *device)
+{
+	static const char *first_source =
+		"@group(2) @binding(3) var<storage, read_write> b: array<u32, 1>;\n"
+		"@group(0) @binding(7) var<uniform> a: vec4<f32>;\n"
+		"@group(2) @binding(1) var<storage, read> c: array<u32, 1>;\n"
+		"@compute @workgroup_size(1) fn main() { b[0] = c[0] + u32(a.x); }\n";
+	static const char *renamed_source =
+		"@group(2) @binding(1) var<storage, read> source_words: array<u32, 1>;\n"
+		"@group(2) @binding(3) var<storage, read_write> target_words: array<u32, 1>;\n"
+		"@group(0) @binding(7) var<uniform> scale: vec4<f32>;\n"
+		"@compute @workgroup_size(1) fn main() { target_words[0] = source_words[0] * u32(scale.y); }\n";
+	static const char *other_source =
+		"@group(2) @binding(3) var<storage, read_write> b: array<u32, 1>;\n"
+		"@group(0) @binding(7) var<storage, read> a: array<vec4<f32>, 1>;\n"
+		"@group(2) @binding(1) var<storage, read> c: array<u32, 1>;\n"
+		"@compute @workgroup_size(1) fn main() { b[0] = c[0] + u32(a[0].x); }\n";
+	struct webgpu_module *modules[3];
+	struct webgpu_compute_pipeline *pipelines[3];
+	const struct webgpu_form *form;
+	uint32_t index;
+	int right;
+
+	modules[0] = make_module(device, first_source);
+	modules[1] = make_module(device, renamed_source);
+	modules[2] = make_module(device, other_source);
+	for (index = 0; index < 3U; index++)
+		pipelines[index] = make_pipeline(device, NULL, modules[index], NULL, 0);
+
+	form = pipelines[0]->form;
+	test_check("form: gaps are made", pipelines[0]->object.invalid == 0 && form != NULL && form->entries.count == 3U);
+	if (form != NULL && form->entries.count == 3U) {
+		right = form_entry_is(form, 0U, 0U, 0U, 0U, 0U, UINT32_MAX);
+		test_check("form: set 0 from 0", right);
+		right = form_entry_is(form, 1U, 2U, 0U, 2U, 0U, UINT32_MAX);
+		test_check("form: set 2 from 0 by binding", right);
+		right = form_entry_is(form, 2U, 2U, 1U, 2U, 1U, UINT32_MAX);
+		test_check("form: set 2 second", right);
+		test_check("form: set 1 is empty", form->first[1] == 1U && form->first[2] == 1U && form->first[3] == 3U && form->first[4] == 3U);
+	}
+
+	test_check("form: the same shape is one", pipelines[1]->form == form && form != NULL && form->uses == 2U);
+	test_check("form: another type is another shape", pipelines[2]->form != form && pipelines[2]->form != NULL);
+	test_check("form: two shapes on the device", device->forms.count == 2U);
+	release_object(&pipelines[1]->object);
+	test_check("form: a shape stays while one uses it", form != NULL && form->uses == 1U && device->forms.count == 2U);
+	release_object(&pipelines[0]->object);
+	release_object(&pipelines[2]->object);
+	for (index = 0; index < 3U; index++)
+		release_object(&modules[index]->object);
+	test_forget_replies(&on);
+}
+
+/*
+ * The dynamic offsets of a set come in the order of its bindings, without those
+ * of buffers the shader does not use.
+ */
+static void
+check_form_dynamic(
+	struct webgpu_device *device)
+{
+	static const char *source =
+		"@group(0) @binding(4) var<uniform> d: vec4<f32>;\n"
+		"@group(0) @binding(2) var<uniform> plain: vec4<f32>;\n"
+		"@group(0) @binding(1) var<storage, read_write> s: array<vec4<f32>, 1>;\n"
+		"@compute @workgroup_size(1) fn main() { s[0] = d + plain; }\n";
+	static const uint32_t given[3] = {100U, 200U, 300U};
+	struct webgpu_layout_entry entries[4];
+	struct webgpu_group_layout *group;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_module *module;
+	struct webgpu_compute_pipeline *pipeline;
+	const struct webgpu_form *form;
+	uint32_t offsets[4];
+	uint32_t count;
+
+	/* Binding 0 is dynamic and unused; the group's offsets are those of bindings 0, 1 and 4. */
+	entries[0] = buffer_entry(WEBGPU_BINDING_UNIFORM, 16);
+	entries[0].dynamic = 1;
+	entries[1] = buffer_entry(WEBGPU_BINDING_STORAGE, 16);
+	entries[1].binding = 1;
+	entries[1].dynamic = 1;
+	entries[2] = buffer_entry(WEBGPU_BINDING_UNIFORM, 16);
+	entries[2].binding = 2;
+	entries[3] = buffer_entry(WEBGPU_BINDING_UNIFORM, 16);
+	entries[3].binding = 4;
+	entries[3].dynamic = 1;
+	group = make_group(device, entries, 4);
+	layout = make_layout(device, group);
+	module = make_module(device, source);
+	pipeline = make_pipeline(device, layout, module, NULL, 0);
+	form = pipeline->form;
+	test_check("form: dynamic buffers", pipeline->object.invalid == 0 && form != NULL && form->entries.count == 3U);
+	if (form != NULL && form->entries.count == 3U) {
+		test_check("form: the offsets' places", form_entry(form, 0U)->offset_from == 1U && form_entry(form, 2U)->offset_from == 2U);
+		test_check("form: the dynamic ones", form_entry(form, 0U)->dynamic == 1U && form_entry(form, 1U)->dynamic == 0U && form_entry(form, 2U)->dynamic == 1U);
+		count = webgpu_run_offsets(form, 0U, given, offsets);
+		test_check("form: the offsets used, in the order of the bindings", count == 2U && offsets[0] == 200U && offsets[1] == 300U);
+	}
+
+	release_object(&pipeline->object);
+	release_object(&module->object);
+	release_object(&layout->object);
+	release_object(&group->object);
+	test_forget_replies(&on);
+}
+
+/* Two stages of one pipeline: what both use is one descriptor of both. */
+static void
+check_form_stages(
+	struct webgpu_device *device)
+{
+	static const char *source =
+		"@group(0) @binding(0) var<uniform> u: vec4<f32>;\n"
+		"@group(1) @binding(0) var t: texture_2d<f32>;\n"
+		"@group(1) @binding(1) var s: sampler;\n"
+		"@vertex fn vs() -> @builtin(position) vec4<f32> { return u; }\n"
+		"@fragment fn fs() -> @location(0) vec4<f32> { return textureSample(t, s, u.xy); }\n";
+	struct webgpu_layout_entry entries[2];
+	struct webgpu_group_layout *groups[2];
+	struct webgpu_pipeline_layout_descriptor descriptor;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_module *module;
+	struct webgpu_stage_descriptor stage_descriptor;
+	struct webgpu_stage stages[2];
+	struct webgpu_form *form;
+	const struct wgsl_binding *rows;
+	char text[WEBGPU_ERROR_ROOM];
+	size_t index;
+	int numbered;
+	int first;
+	int second;
+	int error;
+
+	/* The layout of the two groups. */
+	entries[0] = buffer_entry(WEBGPU_BINDING_UNIFORM, 16);
+	entries[0].visibility = WEBGPU_STAGE_VERTEX | WEBGPU_STAGE_FRAGMENT;
+	groups[0] = make_group(device, entries, 1);
+	entries[0] = texture_entry(WEBGPU_SAMPLE_FLOAT, WEBGPU_VIEW_2D, 0);
+	entries[0].visibility = WEBGPU_STAGE_FRAGMENT;
+	entries[1] = sampler_entry(WEBGPU_SAMPLER_BINDING_FILTERING);
+	entries[1].binding = 1;
+	entries[1].visibility = WEBGPU_STAGE_FRAGMENT;
+	groups[1] = make_group(device, entries, 2);
+	memset(&descriptor, 0, sizeof(descriptor));
+	descriptor.groups = groups;
+	descriptor.count = 2;
+	layout = (struct webgpu_pipeline_layout *)webgpu_object_make(WEBGPU_KIND_PIPELINE_LAYOUT);
+	webgpu_pipeline_layout_create(device, layout, &descriptor);
+
+	/* A vertex and a fragment stage of the one module. */
+	module = make_module(device, source);
+	memset(stages, 0, sizeof(stages));
+	memset(&stage_descriptor, 0, sizeof(stage_descriptor));
+	stage_descriptor.module = module;
+	stage_descriptor.text = "";
+	first = webgpu_stage_check(device, WEBGPU_STAGE_VERTEX, &stage_descriptor, layout, &stages[0], text, sizeof(text));
+	second = webgpu_stage_check(device, WEBGPU_STAGE_FRAGMENT, &stage_descriptor, layout, &stages[1], text, sizeof(text));
+	test_check("form: both stages pass", first == 0 && second == 0);
+
+	form = NULL;
+	error = EINVAL;
+	if (first == 0 && second == 0)
+		error = webgpu_form_make(device, layout, stages, 2U, &form);
+	test_check("form: of two stages", error == 0 && form != NULL && form->entries.count == 2U);
+	if (form != NULL && form->entries.count == 2U) {
+		test_check("form: what both use has both stages", form_entry(form, 0U)->stages == (WEBGPU_STAGE_VERTEX | WEBGPU_STAGE_FRAGMENT));
+		test_check("form: the fragment's pair alone", form_entry(form, 1U)->set == 1U && form_entry(form, 1U)->stages == WEBGPU_STAGE_FRAGMENT);
+
+		/* The uniform is set 0 in the rows of both stages, the pair set 1. */
+		numbered = 1;
+		for (index = 0; index < stages[0].bindings.count; index++) {
+			rows = stages[0].bindings.items;
+			if (rows[index].set != 0U || rows[index].binding != 0U)
+				numbered = 0;
+		}
+		for (index = 0; index < stages[1].bindings.count; index++) {
+			rows = stages[1].bindings.items;
+			if (rows[index].set != (rows[index].sampler != 0U ? 1U : 0U) || rows[index].binding != 0U)
+				numbered = 0;
+		}
+		test_check("form: both stages' rows are numbered", numbered && stages[0].bindings.count == 1U && stages[1].bindings.count == 2U);
+		webgpu_form_drop(device, form);
+	}
+
+	webgpu_stage_release(&stages[0]);
+	webgpu_stage_release(&stages[1]);
+	release_object(&module->object);
+	release_object(&layout->object);
+	release_object(&groups[0]->object);
+	release_object(&groups[1]->object);
+	test_forget_replies(&on);
+}
+
+/* One entry of a shape. */
+static const struct webgpu_form_entry *
+form_entry(
+	const struct webgpu_form *form,
+	uint32_t index)
+{
+	return wb_vector_at(&form->entries, index);
+}
+
+/* Whether an entry has these numbers and these places in the layouts. */
+static int
+form_entry_is(
+	const struct webgpu_form *form,
+	uint32_t index,
+	uint32_t set,
+	uint32_t binding,
+	uint32_t group,
+	uint32_t place,
+	uint32_t sampler_place)
+{
+	const struct webgpu_form_entry *entry;
+
+	entry = form_entry(form, index);
+	return entry->set == set && entry->binding == binding && entry->group == group && entry->place == place && entry->sampler_place == sampler_place;
 }

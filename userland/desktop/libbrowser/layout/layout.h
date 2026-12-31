@@ -644,6 +644,8 @@ struct layout_box {
 	unsigned char made_summary;
 	/* Whether a text box is the letter split off for a ::first-letter, whose style is the pseudo-element's and not its text's element's. */
 	unsigned char first_letter;
+	/* Whether an inline box holds the text between two bidirectional formatting characters (box.c). */
+	unsigned char bidi_control;
 	/* Whether a table's own width is that of its content, which keeps the automatic layout however wide its container's layout makes it. */
 	unsigned char table_auto;
 	struct dom_node *node;
@@ -1760,6 +1762,8 @@ struct layout_tree {
 	int vertical_seen;
 	/* Whether a text box whose style has a text-transform was made in this build (box_new). */
 	int transform_seen;
+	/* Whether a text of a document with a bidirectional formatting character was put in a box in this build. */
+	int bidi_controls_seen;
 	/*
 	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
 	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record: the pass number is unique to the tree), how many

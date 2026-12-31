@@ -163,7 +163,7 @@ wgsl_emit_unary(
 	else if (operator == WGSL_TOKEN_BANG && component == WGSL_TYPE_BOOL)
 		opcode = SPV_OP_LOGICAL_NOT;
 	if (opcode == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The result is of the operand's type. */
 	count = wgsl_emit_component_count(emitter, type);
@@ -295,7 +295,7 @@ operator_unary_node(
 	/* '*' and '&' are memory, which the reference's load handles before. */
 	expression = &emitter->tree->nodes[node];
 	if (expression->detail != WGSL_TOKEN_MINUS && expression->detail != WGSL_TOKEN_TILDE && expression->detail != WGSL_TOKEN_BANG)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The operand, then the operator on it. */
 	type = wgsl_emit_type_of(emitter, node);
@@ -500,7 +500,7 @@ operator_matrix_values(
 		return id;
 	}
 	if (operator != WGSL_TOKEN_STAR)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The product of each pair of shapes; a scalar is always the second operand of its instruction. */
 	type_id = wgsl_emit_type(emitter, type, WGSL_FORM_VALUE);
@@ -673,7 +673,7 @@ operator_opcode(
 		}
 	}
 	if (row == NULL)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The column of the component's kind. */
 	opcode = 0U;
@@ -686,7 +686,7 @@ operator_opcode(
 	else if (component == WGSL_TYPE_BOOL)
 		opcode = row->boolean;
 	if (opcode == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the instruction. */
 	return opcode;
