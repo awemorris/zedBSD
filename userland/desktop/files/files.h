@@ -1780,7 +1780,8 @@ enum fm_dialog {
 	FM_DIALOG_EMPTY_TRASH,
 	FM_DIALOG_COLLISION,
 	FM_DIALOG_MOUNT,
-	FM_DIALOG_CLEAR_RECENTS
+	FM_DIALOG_CLEAR_RECENTS,
+	FM_DIALOG_DELETE_SERVER
 };
 
 /* The indexes of the buttons (FM_HIT_BUTTON) the frame records. */
@@ -2000,6 +2001,8 @@ void fm_action_copy(struct fm_app *app, int cut);
 void fm_action_paste(struct fm_app *app);
 void fm_action_duplicate(struct fm_app *app);
 void fm_action_trash(struct fm_app *app);
+/* Throws paths away: a server's are asked about and deleted for good, a cloud's go to the service's trash, the others to a trash of this computer. */
+void fm_action_trash_paths(struct fm_app *app, char *const *paths, size_t count);
 int fm_action_trash_fallback(struct fm_app *app, char *const *paths, size_t count);
 void fm_action_delete(struct fm_app *app);
 void fm_action_empty_trash(struct fm_app *app);

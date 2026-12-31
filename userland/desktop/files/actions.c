@@ -24,6 +24,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 #include "work.h"
 
 #include "userland/desktop/typed-log.h"
@@ -103,6 +104,8 @@ static void actions_record_folders(struct fm_app *app, const struct fm_task *tas
 static void actions_drop_empty_folder(const char *path);
 static void actions_select_after(struct fm_app *app, char *const *paths, size_t count);
 static void actions_ask(struct fm_app *app, unsigned dialog, char **paths, size_t count);
+static void actions_ask_server(struct fm_app *app, char *const *paths, size_t count);
+static int actions_server_refusal(char *const *paths, size_t count, size_t *refused);
 static void actions_clear_recents_now(struct fm_app *app);
 static void actions_undo_item(struct fm_app *app, struct fm_undo_item *item, int redo);
 static void actions_undo_replaced(struct fm_app *app, const struct fm_undo_item *item, int redo, const char *trash);
@@ -255,14 +258,8 @@ fm_action_trash(
 	struct fm_app *app)
 {
 	struct fm_tab *tab;
-	char trash[FM_PATH_MAX];
 	char **paths;
-	char **local_paths;
-	char **cloud_paths;
-	size_t local_count;
-	size_t cloud_count;
 	size_t count;
-	size_t index;
 	int error;
 
 	/* In the trash, removing is for good and is asked about. */
@@ -279,56 +276,94 @@ fm_action_trash(
 		return;
 	}
 
-	/* Splits cloud items (sent to the service trash) from local items (sent to the home/volume trash). */
-	if (app->cloud_inside != NULL && app->cloud_trash != NULL) {
-		local_paths = calloc(count, sizeof(local_paths[0]));
-		cloud_paths = calloc(count, sizeof(cloud_paths[0]));
-		if (local_paths == NULL || cloud_paths == NULL) {
-			free(local_paths);
-			free(cloud_paths);
-			fm_paths_free(paths, count);
-			fm_ui_message(app, "Out of memory");
-			return;
-		}
-		local_count = 0U;
-		cloud_count = 0U;
-		for (index = 0U; index < count; index++) {
-			if (app->cloud_inside(app, paths[index]) != 0) {
-				cloud_paths[cloud_count] = paths[index];
-				cloud_count++;
-			} else {
-				local_paths[local_count] = paths[index];
-				local_count++;
-			}
-		}
+	/* Each item its own way. */
+	fm_action_trash_paths(app, paths, count);
+	fm_paths_free(paths, count);
+}
 
-		if (local_count > 0U) {
-			error = fm_trash_path(trash, sizeof(trash));
-			if (error != 0)
-				actions_error(app, "There is no trash", error, "");
-			else
-				(void)actions_start(app, FM_TASK_TRASH, local_paths, local_count, trash, 0);
-		}
-		if (cloud_count > 0U)
-			(void)app->cloud_trash(app, cloud_paths, cloud_count);
+/*
+ * Throws items away, each by where it is: a cloud item to its service's
+ * trash, an item of a mounted server of Remote Files (which has no trash)
+ * only after the question whether to delete it for good, and the others to a
+ * trash of this computer.  The caller keeps the paths.
+ */
+void
+fm_action_trash_paths(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	char trash[FM_PATH_MAX];
+	char **local_paths;
+	char **cloud_paths;
+	char **server_paths;
+	size_t local_count;
+	size_t cloud_count;
+	size_t server_count;
+	size_t index;
+	int cloud;
+	int side;
+	int error;
 
+	/* Nothing to throw away. */
+	if (paths == NULL || count == 0U)
+		return;
+
+	/* One table for each way. */
+	local_paths = calloc(count, sizeof(local_paths[0]));
+	cloud_paths = calloc(count, sizeof(cloud_paths[0]));
+	server_paths = calloc(count, sizeof(server_paths[0]));
+	if (local_paths == NULL || cloud_paths == NULL || server_paths == NULL) {
 		free(local_paths);
 		free(cloud_paths);
-		fm_paths_free(paths, count);
+		free(server_paths);
+		fm_ui_message(app, "Out of memory");
 		return;
 	}
 
-	/* The trash. */
-	error = fm_trash_path(trash, sizeof(trash));
-	if (error != 0) {
-		actions_error(app, "There is no trash", error, "");
-		fm_paths_free(paths, count);
-		return;
+	/* The cloud's own answer first, then the servers'; anything else is this computer's. */
+	local_count = 0U;
+	cloud_count = 0U;
+	server_count = 0U;
+	for (index = 0U; index < count; index++) {
+		cloud = 0;
+		if (app->cloud_inside != NULL && app->cloud_trash != NULL)
+			cloud = app->cloud_inside(app, paths[index]);
+		if (cloud != 0) {
+			cloud_paths[cloud_count] = paths[index];
+			cloud_count++;
+			continue;
+		}
+		side = fm_mounts_server(paths[index]);
+		if (side != FM_SIDE_ELSEWHERE) {
+			server_paths[server_count] = paths[index];
+			server_count++;
+			continue;
+		}
+		local_paths[local_count] = paths[index];
+		local_count++;
 	}
 
-	/* A trash task. */
-	(void)actions_start(app, FM_TASK_TRASH, paths, count, trash, 0);
-	fm_paths_free(paths, count);
+	/* This computer's trash. */
+	if (local_count > 0U) {
+		error = fm_trash_path(trash, sizeof(trash));
+		if (error != 0)
+			actions_error(app, "There is no trash", error, "");
+		else
+			(void)actions_start(app, FM_TASK_TRASH, local_paths, local_count, trash, 0);
+	}
+
+	/* The service's trash. */
+	if (cloud_count > 0U)
+		(void)app->cloud_trash(app, cloud_paths, cloud_count);
+
+	/* The question about the servers' items. */
+	if (server_count > 0U)
+		actions_ask_server(app, server_paths, server_count);
+
+	free(local_paths);
+	free(cloud_paths);
+	free(server_paths);
 }
 
 /*
@@ -360,7 +395,9 @@ fm_action_trash_fallback(
 }
 
 /*
- * Asks whether to delete the selected items for good (Shift+Delete).
+ * Asks whether to delete the selected items for good (Shift+Delete).  A
+ * server's read-only item and a server's mount itself are refused without the
+ * question.
  */
 void
 fm_action_delete(
@@ -368,11 +405,26 @@ fm_action_delete(
 {
 	char **paths;
 	size_t count;
+	size_t index;
+	int side;
 	int error;
 
 	/* The selection, handed to the question. */
 	error = fm_selected_paths(app, &paths, &count);
 	if (error != 0 || count == 0) {
+		fm_paths_free(paths, count);
+		return;
+	}
+
+	/* A server's item that cannot go is told of, and nothing is asked. */
+	for (index = 0U; index < count; index++) {
+		side = fm_mounts_server(paths[index]);
+		if (side != FM_SIDE_READ_ONLY && side != FM_SIDE_MOUNT)
+			continue;
+		error = EBUSY;
+		if (side == FM_SIDE_READ_ONLY)
+			error = EROFS;
+		actions_error(app, "Couldn't delete", error, paths[index]);
 		fm_paths_free(paths, count);
 		return;
 	}
@@ -445,6 +497,8 @@ fm_action_confirm(
 	int confirmed)
 {
 	unsigned dialog;
+	size_t refused;
+	int error;
 
 	/* A question about a taken name: Enter merges two folders or keeps both, Esc stops the operation. */
 	if (app->dialog == FM_DIALOG_COLLISION) {
@@ -477,6 +531,15 @@ fm_action_confirm(
 	app->dialog = FM_DIALOG_NONE;
 	app->dirty = 1;
 	fm_log("DIALOG answer=%d", confirmed);
+
+	/* The servers are asked again: one gone or read-only since the question loses nothing. */
+	if (confirmed != 0 && dialog == FM_DIALOG_DELETE_SERVER) {
+		error = actions_server_refusal(app->dialog_paths, app->dialog_count, &refused);
+		if (error != 0) {
+			actions_error(app, "Couldn't delete", error, app->dialog_paths[refused]);
+			confirmed = 0;
+		}
+	}
 
 	/* Confirmed: a delete task over the paths (each trashed item's record goes once its contents are gone). */
 	if (confirmed != 0 && dialog != FM_DIALOG_NONE)
@@ -1508,6 +1571,82 @@ actions_ask(
 	app->dialog_count = count;
 	app->dirty = 1;
 	fm_log("DIALOG ask=%u items=%lu", dialog, (unsigned long)count);
+}
+
+/*
+ * Asks whether to delete servers' items for good, when each of them can be;
+ * the question takes copies of the paths.
+ */
+static void
+actions_ask_server(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	char **copies;
+	size_t index;
+	size_t refused;
+	int error;
+
+	/* Nothing is asked about what cannot be deleted. */
+	error = actions_server_refusal(paths, count, &refused);
+	if (error != 0) {
+		actions_error(app, "Couldn't delete", error, paths[refused]);
+		return;
+	}
+
+	/* The paths the question keeps. */
+	copies = calloc(count, sizeof(copies[0]));
+	if (copies == NULL) {
+		fm_ui_message(app, "Out of memory");
+		return;
+	}
+	for (index = 0U; index < count; index++) {
+		copies[index] = strdup(paths[index]);
+		if (copies[index] == NULL) {
+			fm_paths_free(copies, count);
+			fm_ui_message(app, "Out of memory");
+			return;
+		}
+	}
+
+	/* The question, which takes the copies over. */
+	actions_ask(app, FM_DIALOG_DELETE_SERVER, copies, count);
+}
+
+/*
+ * Tells why servers' items cannot be deleted: 0 when every path is in a
+ * server's mount that takes changes, else the reason of the first that is
+ * not, whose index is given.
+ */
+static int
+actions_server_refusal(
+	char *const *paths,
+	size_t count,
+	size_t *refused)
+{
+	size_t index;
+	int side;
+	int error;
+
+	/* Each path as the servers are now. */
+	for (index = 0U; index < count; index++) {
+		side = fm_mounts_server(paths[index]);
+		error = 0;
+		if (side == FM_SIDE_ELSEWHERE)
+			error = EIO;
+		else if (side == FM_SIDE_MOUNT)
+			error = EBUSY;
+		else if (side == FM_SIDE_READ_ONLY)
+			error = EROFS;
+		if (error != 0) {
+			*refused = index;
+			return error;
+		}
+	}
+
+	/* Succeeded: every item can be deleted. */
+	return 0;
 }
 
 /* Carries out the undoing (or redoing) of a change. */

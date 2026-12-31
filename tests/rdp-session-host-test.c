@@ -14,7 +14,10 @@
  * codecs of the graphics pipeline, its H.264 decoders, its resize, its time
  * limit, and the one stream of a connection without a PIN.  And the diagnostic
  * lines of KEILAND_RDP_LOG: their order, their silence without it, and that
- * they hold no name, address, password or certificate.
+ * they hold no name, address, password or certificate.  And the text
+ * clipboard of a connection with a PIN: both ways, an offer made before the
+ * connection, sessions stopped with texts on the way, and no text of it left
+ * in freed memory.
  *
  * Built by rdp-session-host-test.sh with short time limits and with free and
  * realloc wrapped, so that every block the client gives back is searched.
@@ -23,12 +26,14 @@
  */
 
 #include "userland/desktop/libmedia/media-decoder.h"
+#include "userland/desktop/librdp/cliprdr.h"
 #include "userland/desktop/librdp/rdp-internal.h"
 #include "userland/desktop/rdp/rdp-client.h"
 
 #include "librdp-codec-clear-data.h"
 #include "librdp-codec-rfx-data.h"
 
+#include <crypto/crypto.h>
 #include <ssl/ssl.h>
 
 #include <arpa/inet.h>
@@ -53,6 +58,16 @@
 
 /* The domain of the sessions whose diagnostic lines are read. */
 #define TEST_DOMAIN	"zed-domain-name"
+
+/* The mark in the clipboard's texts, which no freed block of the client may hold. */
+#define CLIP_MARK	"Clip-Mark-Qz7"
+
+/* The clipboard's texts of each side. */
+#define CLIP_SERVER_TEXT	CLIP_MARK " from the server\nsecond line"
+#define CLIP_LOCAL_TEXT		CLIP_MARK " from this side\nsecond line"
+
+/* The clipboard's channel: the second one the client names. */
+#define CLIP_CHANNEL	(RDP_MCS_DRDYNVC_CHANNEL + 1U)
 
 /* The most of one session's diagnostic lines that the test reads. */
 #define TEST_LINES	16384U
@@ -149,6 +164,29 @@ struct server {
 	size_t tls_bytes;		/* Bytes received over TLS. */
 };
 
+/* What the case asks of the server's clipboard; its thread does it. */
+enum clip_command {
+	CLIP_IDLE,
+	CLIP_START,		/* Sends Monitor Ready. */
+	CLIP_OFFER_TEXT,	/* Says the server holds text. */
+	CLIP_OFFER_NONE,	/* Says the server holds none. */
+	CLIP_ASK		/* Asks for the client's text. */
+};
+
+/* The server's side of the clipboard, and what it saw of the client's. */
+struct clip_server {
+	struct rdp_clip clip;
+	struct rdp_vc_reasm reasm;
+	int opened;
+	size_t at;		/* How far of the server's bytes were read. */
+	atomic_int command;
+	atomic_int offers;	/* The client's format lists. */
+	atomic_int offered;	/* The last one held text. */
+	atomic_int answers;	/* The client's answers to CLIP_ASK. */
+	int answer_none;	/* The last one refused. */
+	char answer[256];	/* Else its text. */
+};
+
 /* The posts of the session threads. */
 struct post_record {
 	uint32_t code;
@@ -211,6 +249,9 @@ static int stand_in_storage;
 
 /* Freed blocks that still held the password; the server's threads are not searched. */
 static atomic_int password_left;
+/* Freed blocks that still held a text of the clipboard. */
+static atomic_int clip_left;
+static struct clip_server clip_server;
 static _Thread_local int not_searched;
 
 static const char *certificate_dir;
@@ -288,6 +329,23 @@ static void test_screen_time_limit(void);
 static void reset_decoder_records(void);
 static struct rdp_app_session *start_script(struct server *server, int verify, const char *pin);
 static uint32_t *copy_screen(struct rdp_app_session *session, uint32_t width, uint32_t height);
+static void test_clipboard(void);
+static void test_clipboard_cancel(void);
+static void script_clip(struct server *server);
+static void clip_server_read(struct server *server);
+static int clip_server_send(void *ctx, const uint8_t *msg, size_t len);
+static int clip_server_chunk(void *ctx, const uint8_t *chunk, size_t len);
+static void clip_server_ready(void *ctx);
+static void clip_server_offer(void *ctx, int has_text);
+static void clip_server_text(void *ctx, const char *text, size_t len);
+static void clip_server_request(void *ctx);
+static void clip_reset(void);
+static void clip_release(void);
+static void clip_do(enum clip_command command);
+static void clip_wait(atomic_int *count, int least);
+static unsigned clip_take_wait(struct rdp_app_session *session, char **text, size_t *len);
+static unsigned clip_posts(const struct rdp_app_session *session);
+static int server_saw(const struct server *server, const char *word);
 static void test_cancel(void);
 static void test_stress(void);
 static void script_lines(struct server *server);
@@ -341,10 +399,13 @@ main(
 		test_screen_time_limit();
 		test_diagnostic_lines();
 		test_server_password_wipe();
+		test_clipboard();
+		test_clipboard_cancel();
 		test_cancel();
 	}
 
 	assert(atomic_load(&password_left) == 0);
+	assert(atomic_load(&clip_left) == 0);
 	printf("rdp-session-host-test: all tests passed\n");
 	return 0;
 }
@@ -404,6 +465,11 @@ search_block(
 	found_wide = holds(block, size, wide, length);
 	if (found != 0 || found_wide != 0)
 		atomic_fetch_add(&password_left, 1);
+
+	/* A text of the clipboard is erased before it is freed, as the password is. */
+	found = holds(block, size, CLIP_MARK, strlen(CLIP_MARK));
+	if (found != 0)
+		atomic_fetch_add(&clip_left, 1);
 }
 
 /* Tells whether needle is somewhere in data. */
@@ -3777,4 +3843,387 @@ test_stress(void)
 	close(fd);
 	assert(atomic_load(&password_left) == 0);
 	printf("100 starts and stops: ok\n");
+}
+
+/* The server's clipboard: it reads what the client sent on its channel and does what the case asks. */
+static void
+script_clip(
+	struct server *server)
+{
+	static const struct rdp_clip_ops ops = {
+		clip_server_send,
+		clip_server_ready,
+		clip_server_offer,
+		clip_server_text,
+		clip_server_request
+	};
+	static const uint8_t monitor_ready[8] = { 1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U };
+	int command;
+
+	if (server->rdp == NULL || server->connected == 0)
+		return;
+	if (clip_server.opened == 0) {
+		rdp_clip_init(&clip_server.clip, &ops, server);
+		rdp_buf_init(&clip_server.reasm.buf);
+		clip_server.reasm.limit = RDP_CLIP_MESSAGE_MAX;
+		clip_server.opened = 1;
+	}
+	clip_server_read(server);
+
+	command = atomic_load(&clip_server.command);
+	if (command == CLIP_START) {
+		/* A server without capabilities: both sides then use short names. */
+		assert(clip_server_send(server, monitor_ready, sizeof(monitor_ready)) == RDP_OK);
+		clip_server.clip.ready = 1;
+	} else if (command == CLIP_OFFER_TEXT) {
+		assert(rdp_clip_offer(&clip_server.clip, 1) == RDP_OK);
+	} else if (command == CLIP_OFFER_NONE) {
+		assert(rdp_clip_offer(&clip_server.clip, 0) == RDP_OK);
+	} else if (command == CLIP_ASK) {
+		assert(rdp_clip_request(&clip_server.clip) == RDP_OK);
+	}
+	if (command != CLIP_IDLE)
+		atomic_store(&clip_server.command, CLIP_IDLE);
+}
+
+/* Takes the clipboard's messages out of the client's bytes: TPKT packets and fast-path input. */
+static void
+clip_server_read(
+	struct server *server)
+{
+	struct rdp_mcs_pdu pdu;
+	const unsigned char *packet;
+	const uint8_t *message;
+	size_t message_len;
+	size_t length;
+	int error;
+
+	while (server->seen_length - clip_server.at >= 4U) {
+		packet = server->seen + clip_server.at;
+		if (packet[0] == 3U)
+			length = ((size_t)packet[2] << 8) | packet[3];
+		else if ((packet[1] & 0x80U) != 0U)
+			length = ((size_t)(packet[1] & 0x7FU) << 8) | packet[2];
+		else
+			length = packet[1];
+		assert(length >= 2U);
+		if (length > server->seen_length - clip_server.at)
+			return;
+		clip_server.at += length;
+
+		/* Only data on the clipboard's channel is its own. */
+		if (packet[0] != 3U || length < 8U || packet[5] != 0xF0U)
+			continue;
+		error = rdp_mcs_decode_pdu(packet + 7, length - 7U, &pdu);
+		if (error != RDP_OK || pdu.choice != 25U || pdu.channel_id != CLIP_CHANNEL)
+			continue;
+		message = NULL;
+		message_len = 0U;
+		error = rdp_vc_reasm_feed(&clip_server.reasm, pdu.payload, pdu.payload_len, &message, &message_len);
+		assert(error == RDP_OK);
+		if (message != NULL)
+			assert(rdp_clip_feed(&clip_server.clip, message, message_len, clip_server.reasm.cut) == RDP_OK);
+	}
+}
+
+/* Sends one clipboard message to the client on its channel. */
+static int
+clip_server_send(
+	void *ctx,
+	const uint8_t *msg,
+	size_t len)
+{
+	return rdp_vc_send_chunked(clip_server_chunk, ctx, msg, len);
+}
+
+/* Sends one channel chunk. */
+static int
+clip_server_chunk(
+	void *ctx,
+	const uint8_t *chunk,
+	size_t len)
+{
+	struct server *server;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	server = ctx;
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, CLIP_CHANNEL, chunk, len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	error = server_send(server, tpkt.data, tpkt.len);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	if (error != 0)
+		return RDP_ERR_IO;
+	return RDP_OK;
+}
+
+/* The server never receives Monitor Ready. */
+static void
+clip_server_ready(
+	void *ctx)
+{
+	(void)ctx;
+	assert(0);
+}
+
+static void
+clip_server_offer(
+	void *ctx,
+	int has_text)
+{
+	(void)ctx;
+	atomic_store(&clip_server.offered, has_text);
+	atomic_fetch_add(&clip_server.offers, 1);
+}
+
+static void
+clip_server_text(
+	void *ctx,
+	const char *text,
+	size_t len)
+{
+	(void)ctx;
+	clip_server.answer_none = 0;
+	clip_server.answer[0] = '\0';
+	if (text == NULL) {
+		clip_server.answer_none = 1;
+	} else {
+		assert(len < sizeof(clip_server.answer));
+		memcpy(clip_server.answer, text, len);
+		clip_server.answer[len] = '\0';
+	}
+	atomic_fetch_add(&clip_server.answers, 1);
+}
+
+static void
+clip_server_request(
+	void *ctx)
+{
+	(void)ctx;
+	assert(rdp_clip_send(&clip_server.clip, CLIP_SERVER_TEXT, strlen(CLIP_SERVER_TEXT)) == RDP_OK);
+}
+
+/* A new case's server clipboard. */
+static void
+clip_reset(void)
+{
+	memset(&clip_server, 0, sizeof(clip_server));
+}
+
+/* Frees the server clipboard's buffer, after its server stopped. */
+static void
+clip_release(void)
+{
+	not_searched = 1;
+	rdp_buf_free(&clip_server.reasm.buf);
+	not_searched = 0;
+}
+
+/* Has the server's thread do one thing, and waits until it has. */
+static void
+clip_do(
+	enum clip_command command)
+{
+	int64_t until;
+
+	atomic_store(&clip_server.command, command);
+	until = now_ms() + 10000;
+	while (atomic_load(&clip_server.command) != CLIP_IDLE && now_ms() < until)
+		usleep(5000);
+	assert(atomic_load(&clip_server.command) == CLIP_IDLE);
+}
+
+/* Waits until a count of the server's clipboard reaches least. */
+static void
+clip_wait(
+	atomic_int *count,
+	int least)
+{
+	int64_t until;
+
+	until = now_ms() + 10000;
+	while (atomic_load(count) < least && now_ms() < until)
+		usleep(5000);
+	assert(atomic_load(count) >= least);
+}
+
+/* Waits until the session has something for the window, and takes it. */
+static unsigned
+clip_take_wait(
+	struct rdp_app_session *session,
+	char **text,
+	size_t *len)
+{
+	int64_t until;
+	unsigned found;
+
+	until = now_ms() + 10000;
+	found = 0U;
+	while (found == 0U && now_ms() < until) {
+		found = rdp_app_session_clip_take(session, text, len);
+		if (found == 0U)
+			usleep(5000);
+	}
+	assert(found != 0U);
+	return found;
+}
+
+static unsigned
+clip_posts(
+	const struct rdp_app_session *session)
+{
+	unsigned count;
+	size_t at;
+
+	count = 0U;
+	pthread_mutex_lock(&post_lock);
+	for (at = 0U; at < post_count; at++) {
+		if (posts[at].code == RDP_APP_POST_CLIP && posts[at].data == (const void *)session)
+			count++;
+	}
+	pthread_mutex_unlock(&post_lock);
+	return count;
+}
+
+/* Whether the client's bytes hold word, read once the server has stopped. */
+static int
+server_saw(
+	const struct server *server,
+	const char *word)
+{
+	const void *found;
+
+	found = memmem(server->seen, server->seen_length, word, strlen(word));
+	return found != NULL;
+}
+
+/* The text clipboard both ways, an offer made before the connection, and none without a PIN. */
+static void
+test_clipboard(void)
+{
+	static struct server server;
+	static struct server sink;
+	struct rdp_app_session *session;
+	char *text;
+	size_t len;
+	unsigned found;
+
+	/* Text offered before the connection is told once the clipboard starts. */
+	clip_reset();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_clip;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	rdp_app_session_clip_offer(session, 1);
+	assert(wait_connected(session, 10000) == 1);
+
+	/* A server that never starts the clipboard: nothing is asked and the session goes on. */
+	rdp_app_session_clip_give(session, CLIP_LOCAL_TEXT, strlen(CLIP_LOCAL_TEXT));
+	assert(rdp_app_session_clip_take(session, &text, &len) == 0U && text == NULL);
+	clip_do(CLIP_START);
+	clip_wait(&clip_server.offers, 1);
+	assert(atomic_load(&clip_server.offered) == 1);
+	assert(atomic_load(&clip_server.answers) == 0);
+
+	/* The server copies: its text is asked for at once and the window told. */
+	clip_do(CLIP_OFFER_TEXT);
+	found = clip_take_wait(session, &text, &len);
+	assert(found == RDP_APP_CLIP_TEXT);
+	assert(len == strlen(CLIP_SERVER_TEXT) && strcmp(text, CLIP_SERVER_TEXT) == 0);
+	assert(clip_posts(session) >= 1U);
+	OPENSSL_cleanse(text, len);
+	free(text);
+	assert(rdp_app_session_clip_take(session, &text, &len) == 0U && text == NULL && len == 0U);
+
+	/* The server holds no text: nothing is asked. */
+	clip_do(CLIP_OFFER_NONE);
+	usleep(200000);
+	assert(rdp_app_session_clip_take(session, &text, &len) == 0U);
+
+	/* The server pastes: the window is asked, and its text arrives. */
+	clip_do(CLIP_ASK);
+	found = clip_take_wait(session, &text, &len);
+	assert(found == RDP_APP_CLIP_WANTED && text == NULL);
+	rdp_app_session_clip_give(session, CLIP_LOCAL_TEXT, strlen(CLIP_LOCAL_TEXT));
+	clip_wait(&clip_server.answers, 1);
+	assert(clip_server.answer_none == 0 && strcmp(clip_server.answer, CLIP_LOCAL_TEXT) == 0);
+
+	/* No text to give is a refusal. */
+	clip_do(CLIP_ASK);
+	found = clip_take_wait(session, &text, &len);
+	assert(found == RDP_APP_CLIP_WANTED);
+	rdp_app_session_clip_give(session, NULL, 0U);
+	clip_wait(&clip_server.answers, 2);
+	assert(clip_server.answer_none == 1);
+
+	/* This side's clipboard without text. */
+	rdp_app_session_clip_offer(session, 0);
+	clip_wait(&clip_server.offers, 2);
+	assert(atomic_load(&clip_server.offered) == 0);
+
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	clip_release();
+	assert(server_saw(&server, "cliprdr") == 1);
+	forget_posts();
+
+	/* A connection without a PIN asks for no clipboard, and offering one does nothing. */
+	memset(&sink, 0, sizeof(sink));
+	sink.mode = SERVER_SESSION;
+	session = start_script(&sink, RDP_VERIFY_NONE, NULL);
+	assert(wait_connected(session, 10000) == 1);
+	rdp_app_session_clip_offer(session, 1);
+	rdp_app_session_clip_give(session, CLIP_LOCAL_TEXT, strlen(CLIP_LOCAL_TEXT));
+	usleep(200000);
+	rdp_app_session_stop(session);
+	server_stop(&sink);
+	assert(server_saw(&sink, "cliprdr") == 0);
+	forget_posts();
+
+	assert(atomic_load(&clip_left) == 0);
+	assert(atomic_load(&password_left) == 0);
+	printf("clipboard: ok\n");
+}
+
+/* Sessions stopped with texts on the way: nothing is lost track of or left unerased. */
+static void
+test_clipboard_cancel(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	int64_t until;
+
+	/* The server's text not taken, and its wish for this side's not answered. */
+	clip_reset();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_clip;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	rdp_app_session_clip_offer(session, 1);
+	assert(wait_connected(session, 10000) == 1);
+	clip_do(CLIP_START);
+	clip_wait(&clip_server.offers, 1);
+	clip_do(CLIP_OFFER_TEXT);
+	clip_do(CLIP_ASK);
+	until = now_ms() + 10000;
+	while (clip_posts(session) < 2U && now_ms() < until)
+		usleep(5000);
+	assert(clip_posts(session) == 2U);
+
+	/* An answer queued right before the stop is erased with the session. */
+	rdp_app_session_clip_give(session, CLIP_LOCAL_TEXT, strlen(CLIP_LOCAL_TEXT));
+	rdp_app_session_cancel(session);
+	rdp_app_session_clip_give(session, CLIP_LOCAL_TEXT, strlen(CLIP_LOCAL_TEXT));
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	clip_release();
+	forget_posts();
+
+	assert(atomic_load(&clip_left) == 0);
+	assert(atomic_load(&password_left) == 0);
+	printf("clipboard stopped midway: ok\n");
 }

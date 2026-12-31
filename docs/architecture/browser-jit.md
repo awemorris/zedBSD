@@ -136,7 +136,8 @@ names that begin with `js.jit.`.
 | `vm/jit/jit.c`, `jit.h` | Configuration, the per-heap and per-unit state, the budget, and `vm_jit_hot`, where a hot unit goes. |
 | `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
 | `vm/jit/baseline-control.c` | Templates of moves, constants, jumps, the loop head, call and return. |
-| `vm/jit/baseline-raw.c` | Templates of WebAssembly's moves, constants, branches, integer operations and comparisons, and the step that has the interpreter's code run any other of its instructions. |
+| `vm/jit/baseline-raw.c` | Templates of WebAssembly's moves, constants, branches, plain integer operations and comparisons, and the step that has the interpreter's code run any other of its instructions. |
+| `vm/jit/baseline-raw-number.c` | Templates of WebAssembly's integer multiplications, divisions, remainders, rotations and i64 shifts. |
 | `vm/jit/baseline-raw-memory.c` | Templates of WebAssembly's loads, stores, memory size and globals. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/baseline-property.c` | Templates of named property and global instructions. |
@@ -214,14 +215,27 @@ templates for moves, constants and branches, for `ENTER` of up to 8
 registers, the i32 add, sub, and, or, xor and shifts (of two registers or with
 an immediate), the i32 and i64 comparisons and `eqz`, the i64 add, sub, and, or
 and xor, the wrap and the 32-bit extensions, `select`, `ref.null` and
-`ref.is_null` (`vm/jit/baseline-raw.c`), and for the loads and stores of 1, 4
+`ref.is_null` (`vm/jit/baseline-raw.c`), for the multiplications, divisions,
+remainders and rotations of i32 and i64 and the i64 shifts
+(`vm/jit/baseline-raw-number.c`), and for the loads and stores of 1, 4
 and 8 bytes, `memory.size` and the globals of numbers
 (`vm/jit/baseline-raw-memory.c`). For every other instruction it calls a C
 function that runs that one instruction in the interpreter's loop
 (`vm_raw_one`). Machine code then goes on at the next one, or, after a branch
 table, a call, a return or a trap, leaves through the exit, and the dispatcher
 goes on wherever the run is. So machine code traps nothing itself: the C code
-decides when an operation traps and what its result is.
+decides when an operation traps and what its result is. A division by zero, or
+a signed one by -1, goes to a cold path that has the interpreter run it: it
+traps with its own words or gives the answer (the remainder by -1 is 0), and
+the machines would differ there.
+
+An operation on floating-point values whose result is a NaN gives the one
+canonical NaN with the sign clear (`7fc00000` for f32, `7ff8000000000000` for
+f64), whatever NaNs went in. This covers the arithmetic, `sqrt`, `min`, `max`,
+`ceil`, `floor`, `trunc`, `nearest`, `promote` and `demote`; `abs`, `neg`,
+`copysign`, `reinterpret`, loads and stores keep every bit. The rule is in
+`vm/raw-float.h`, so the interpreter's copies, the compilers and the machines
+give the same bits.
 
 A load or a store checks the whole access in 64 bits (the i32 address plus the
 unsigned offset) against the size the memory has at that moment, and reads the

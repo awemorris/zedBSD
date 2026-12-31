@@ -17,6 +17,7 @@
 
 /* Channels beyond the desktop's own that rdp_client_config.channels asks for. */
 #define RDP_CHANNEL_CLIPBOARD		0x00000001U
+#define RDP_CHANNEL_AUDIO		0x00000002U
 
 /*
  * The longest text (UTF-8 bytes) rdp_client_clip_send takes.  A text whose
@@ -195,6 +196,12 @@ struct rdp_callbacks {
 	void (*on_clip_text)(void *user, const char *text, size_t len);
 	/* The other side asks for the text offered; answer with rdp_client_clip_send. */
 	void (*on_clip_request)(void *user);
+	/* The sound of a client that asked for RDP_CHANNEL_AUDIO: signed 16 bit little-endian frames, interleaved. */
+	void (*on_audio_format)(void *user, uint32_t rate, uint32_t channels);
+	/* A block to play; once played it is confirmed with rdp_client_audio_confirm. */
+	void (*on_audio_data)(void *user, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+	/* The sound that on_audio_format started is over. */
+	void (*on_audio_close)(void *user);
 };
 
 /*
@@ -308,6 +315,9 @@ int rdp_client_clip_offer(struct rdp_client *client, int has_text);
 int rdp_client_clip_request(struct rdp_client *client);
 /* Answers on_clip_request with UTF-8 of len bytes; NULL, or too long a text, says there is none. */
 int rdp_client_clip_send(struct rdp_client *client, const char *text, size_t len);
+
+/* Tells the server a block of on_audio_data was played; stamp is the block's plus the milliseconds since it came. */
+int rdp_client_audio_confirm(struct rdp_client *client, uint16_t stamp, uint8_t block);
 
 /* Server lifecycle and I/O entry points. */
 struct rdp_server *rdp_server_create(const struct rdp_callbacks *cb,
