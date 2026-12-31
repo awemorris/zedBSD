@@ -430,6 +430,7 @@ rf_view_key(
 	struct rf_view_wish *wish)
 {
 	const struct rf_client_server *server;
+	const struct rf_client_question *asked;
 	enum view_form form_before;
 	int broken;
 
@@ -472,7 +473,8 @@ rf_view_key(
 
 	/* Enter opens or connects, but not while the server asks something in its card. */
 	if (event->code == KL_KEY_ENTER || event->code == KL_KEY_KPENTER) {
-		if (view_asked(view, client) != NULL)
+		asked = view_asked(view, client);
+		if (asked != NULL)
 			return 1;
 		view_activate(server, wish);
 		view_heard(view, wish);
