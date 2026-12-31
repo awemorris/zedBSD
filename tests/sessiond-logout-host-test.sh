@@ -89,11 +89,11 @@ fi
 
 # Each scenario in a directory of its own, new in every run.
 run_dir=$(mktemp -d "$out/run.XXXXXX") || { echo "FAIL (no directory)"; exit 1; }
-if ! timeout 90 sh -c '
+if ! timeout 150 sh -c '
 	bin=$1
 	dir=$2
 	status=0
-	for scenario in quick stubborn child twice chatter crash nostart stopped left; do
+	for scenario in quick stubborn child twice chatter crash nostart stopped left still late unlisted; do
 		"$bin" "$scenario" "$dir" > "$dir/$scenario.log" 2>&1 || status=1
 		cat "$dir/$scenario.log"
 	done

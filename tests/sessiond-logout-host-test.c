@@ -65,6 +65,15 @@
 /* The exit status of a process that test_kill ended. */
 #define TEST_REFUSED		99
 
+/* The process the faked list of processes holds, when it holds one. */
+#define TEST_LISTED_PID		500
+
+/* What the faked list of processes holds: none, one each time, one the first time only, or it cannot be read. */
+#define TEST_LIST_EMPTY		0
+#define TEST_LIST_ONE		1
+#define TEST_LIST_ONCE		2
+#define TEST_LIST_FAILS		3
+
 /* How long one scenario may run before its processes are ended, in milliseconds. */
 #define TEST_SCENARIO_MS	18000LL
 
@@ -97,6 +106,11 @@ static int test_sweeping;
 /* What a scenario asks of the replaced calls. */
 static int test_stop_first_sweeper;
 static int test_report_left;
+static int test_list;
+
+/* The descriptor that stands for the system's device, and how often its list was read. */
+static int test_system = -1;
+static unsigned test_listings;
 
 /* The greeter's end of its seat socket, -1 until it has one. */
 static volatile int test_seat_end = -1;
@@ -127,6 +141,8 @@ static void test_syslog(int priority, const char *format, ...);
 static int test_execv(const char *path, char *const *arguments);
 static int test_chown(const char *path, uid_t owner, gid_t group);
 static int test_chmod(const char *path, mode_t mode);
+static int test_open(const char *path, int flags, ...);
+static int test_ioctl(int descriptor, unsigned long request, void *argument);
 
 /*
  * From here to the end of the included sources, the calls that could reach
@@ -143,7 +159,12 @@ int test_replaced_begin;
 #define chown		test_chown
 #define chmod		test_chmod
 #include LOGOUT_SEAT_C
+/* The sweep's count reads the system's list of processes, which the test stands in for. */
+#define open		test_open
+#define ioctl		test_ioctl
 #include LOGOUT_SESSION_C
+#undef open
+#undef ioctl
 #include LOGOUT_MAIN_C
 #undef kill
 #undef fork
@@ -334,6 +355,73 @@ test_chmod(
 {
 	(void)path;
 	(void)mode;
+	return 0;
+}
+
+/* The system's device is a descriptor of the test's own; other paths are opened as asked. */
+static int
+test_open(
+	const char *path,
+	int flags,
+	...)
+{
+	va_list arguments;
+	mode_t mode;
+	int match;
+
+	/* The list of processes is not the host's. */
+	match = strcmp(path, "/dev/system");
+	if (match == 0) {
+		test_system = open("/dev/null", O_RDONLY | O_CLOEXEC);
+		return test_system;
+	}
+
+	/* A file that may be made has a mode. */
+	mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_start(arguments, flags);
+		mode = va_arg(arguments, mode_t);
+		va_end(arguments);
+	}
+	return open(path, flags, mode);
+}
+
+/* The system's list of processes: what the scenario says, and never the host's. */
+static int
+test_ioctl(
+	int descriptor,
+	unsigned long request,
+	void *argument)
+{
+	struct process_info *info;
+	int listed;
+
+	/* Nothing else is asked of a device by the included sources. */
+	if (descriptor != test_system || request != KERN_SYSTEM_GET_PROCESS) {
+		errno = ENOTTY;
+		return -1;
+	}
+	info = argument;
+
+	/* Each read of the list starts before the first process. */
+	if (info->pid == 0)
+		test_listings++;
+	if (test_list == TEST_LIST_FAILS) {
+		errno = EIO;
+		return -1;
+	}
+
+	/* The one process of the user, when the list holds it. */
+	listed = test_list == TEST_LIST_ONE || (test_list == TEST_LIST_ONCE && test_listings == 1U);
+	if (!listed || info->pid >= TEST_LISTED_PID) {
+		errno = ENOENT;
+		return -1;
+	}
+	info->pid = TEST_LISTED_PID;
+	info->uid = (uint32_t)getuid();
+	info->state = 1U;
+
+	/* Succeeded: one process is left. */
 	return 0;
 }
 
@@ -1019,6 +1107,22 @@ test_scenario(
 	error = strcmp(name, "left");
 	if (error == 0) {
 		test_report_left = 1;
+		test_list = TEST_LIST_ONE;
+		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\nexit 0\n", head_text, logout);
+	}
+	error = strcmp(name, "still");
+	if (error == 0) {
+		test_list = TEST_LIST_ONE;
+		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\nexit 0\n", head_text, logout);
+	}
+	error = strcmp(name, "late");
+	if (error == 0) {
+		test_list = TEST_LIST_ONCE;
+		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\nexit 0\n", head_text, logout);
+	}
+	error = strcmp(name, "unlisted");
+	if (error == 0) {
+		test_list = TEST_LIST_FAILS;
 		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\nexit 0\n", head_text, logout);
 	}
 	test_write_script(name, body);
@@ -1092,6 +1196,8 @@ test_scenario(
 
 	error = strcmp(name, "quick");
 	if (error == 0) {
+		test_check(test_logged("gone=1"), name, "the sweep confirms");
+		test_check(test_listings == 1U, name, "root counts once");
 		test_check(test_seen.answered_ms - test_seen.prepared_ms <= 2000, name, "answered within 2 s");
 		test_check(!test_shared->sweep_killed, name, "nothing is killed");
 		test_check(!test_logged("leave kill"), name, "the session is not killed");
@@ -1117,10 +1223,41 @@ test_scenario(
 	if (error == 0) {
 		char expected[64];
 
-		(void)snprintf(expected, sizeof(expected), "SESSIOND SESSION left uid=%u count=unknown", (unsigned)getuid());
-		test_check(test_logged(expected), name, "what is left is logged, with what is known of the count");
+		(void)snprintf(expected, sizeof(expected), "SESSIOND SESSION left uid=%u count=1", (unsigned)getuid());
+		test_check(test_logged(expected), name, "what is left is logged, with the count");
 		test_check(test_logged("gone=0"), name, "the sweep says it could not confirm");
 		test_check(total >= 9000 && total <= 14000, name, "over in 9 to 14 s");
+	}
+	error = strcmp(name, "still");
+	if (error == 0) {
+		char expected[64];
+
+		/* The child says that none is left each time, and root counts one each time. */
+		(void)snprintf(expected, sizeof(expected), "SESSIOND SESSION left uid=%u count=1", (unsigned)getuid());
+		test_check(test_logged("sweep not confirmed"), name, "the child's word alone is not taken");
+		test_check(test_listings == 4U, name, "three runs are checked, and what is left is counted");
+		test_check(test_shared->sweep_killed, name, "a later run kills at once");
+		test_check(test_logged("gone=0"), name, "the sweep says it could not confirm");
+		test_check(test_logged(expected), name, "what is left is logged, with the count");
+		test_check(total <= 5000, name, "over within 5 s");
+	}
+	error = strcmp(name, "late");
+	if (error == 0) {
+		test_check(test_logged("sweep not confirmed"), name, "the first run is not confirmed");
+		test_check(test_listings == 2U, name, "another run is checked");
+		test_check(test_shared->sweep_killed, name, "that run kills at once");
+		test_check(test_logged("gone=1"), name, "another run confirms");
+		test_check(!test_logged("SESSION left "), name, "nothing is logged as left");
+		test_check(total <= 5000, name, "over within 5 s");
+	}
+	error = strcmp(name, "unlisted");
+	if (error == 0) {
+		char expected[64];
+
+		(void)snprintf(expected, sizeof(expected), "SESSIOND SESSION left uid=%u count=unknown", (unsigned)getuid());
+		test_check(test_logged("gone=0"), name, "a list that cannot be read is not taken as none");
+		test_check(test_logged(expected), name, "what is left is logged, with what is known of the count");
+		test_check(total <= 5000, name, "over within 5 s");
 	}
 
 	return (int)test_failures;

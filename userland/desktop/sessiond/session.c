@@ -155,9 +155,9 @@
 
 /*
  * How often the child that ends the user's processes is run again when it
- * does not report that none is left, and how long one run may take before
- * it is killed, in milliseconds: with the asking first (SIGTERM, then
- * SIGKILL), and killing at once.
+ * does not report that none is left, or root still counts one, and how long
+ * one run may take before it is killed, in milliseconds: with the asking
+ * first (SIGTERM, then SIGKILL), and killing at once.
  */
 #define SESSION_SWEEP_TRIES		3U
 #define SESSION_SWEEP_WAIT_MS		6000LL
@@ -1472,9 +1472,12 @@ struct session_sweep_state {
 /*
  * Asks every process of a user to end and kills those that stay, from a
  * child that has become that user (sweep-rules.c decides how long to wait).
- * The child runs again when it does not report that none is left.
+ * The child runs as the user, so its word alone is not taken: when it says
+ * that none is left, root counts the user's processes too.  The child runs
+ * again when it does not say so or root still counts one.
  *
- * Reports 1 when a child reported that none is left, 0 when none did.
+ * Reports 1 when a child and the count agreed that none is left, 0 when they
+ * never did.
  */
 static int
 session_sweep_user(
@@ -1484,6 +1487,7 @@ session_sweep_user(
 	long long limit_ms;
 	pid_t child;
 	unsigned attempt;
+	int count;
 	int kill_now;
 	int gone;
 
@@ -1504,8 +1508,17 @@ session_sweep_user(
 			continue;
 		}
 
-		/* Only a run that says that none is left ends the runs. */
+		/* A run that does not say that none is left does not count. */
 		gone = session_sweep_collect(child, limit_ms);
+		if (!gone)
+			continue;
+
+		/* Root looks too: a process left, or a list that cannot be read, is not taken as gone. */
+		count = session_user_count(uid);
+		if (count != 0) {
+			sessiond_log("SESSIOND SESSION sweep not confirmed uid=%u count=%d", (unsigned)uid, count);
+			gone = 0;
+		}
 	}
 
 	/* None of the runs could say so. */

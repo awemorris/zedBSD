@@ -180,9 +180,12 @@ Once authenticated, `sessiond` launches the user's desktop environment:
    - What the session left is then ended: the process group, and every process of
      the user (not for root), asked with `SIGTERM`, killed with `SIGKILL` after
      2 seconds, and killed again until none is left, for up to 3 more seconds.
-     This runs as the user in a child that is run again (up to three times in
-     all) when it does not report that none is left. When it still cannot, the log
-     says how many processes are left.
+     This runs as the user in a child. Since the child has the user's identity,
+     its report alone is not taken: when it says that none is left, `sessiond`
+     counts the user's processes itself, as root. The child is run again (up to
+     three times in all) when it does not say that none is left, or the count
+     still finds one or cannot be taken. When none of the runs is confirmed, the
+     log says how many processes are left.
    - The input devices are then opened for the greeter.
 
 ---
