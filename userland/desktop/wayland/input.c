@@ -74,6 +74,10 @@
 #define INPUT_KEY_VOLUMEDOWN	114U
 #define INPUT_KEY_VOLUMEUP	115U
 
+/* The brightness keys, which a display output's notifications send alone (the values displays-shell.c takes). */
+#define INPUT_KEY_BRIGHTNESSDOWN	224U
+#define INPUT_KEY_BRIGHTNESSUP		225U
+
 /* Bits of server->modifier_keys, one per held modifier key. */
 #define HELD_LEFTSHIFT		0x01U
 #define HELD_RIGHTSHIFT		0x02U
@@ -188,6 +192,7 @@ kwl_input_probe(
 	int has_first;
 	int has_second;
 	int has_volume;
+	int has_brightness;
 	int error;
 
 	/* A pen tablet reports BTN_TOOL_PEN, ABS_PRESSURE and both position axes (tablet.c, WS079 p003). */
@@ -245,6 +250,13 @@ kwl_input_probe(
 	if (!has_volume)
 		has_volume = bit_is_set(capabilities->key, INPUT_KEY_VOLUMEUP);
 	if (has_type && has_volume)
+		keyboard = 1;
+
+	/* And a set of brightness keys alone, such as the ACPI display outputs', for the panel's light (displays-shell.c). */
+	has_brightness = bit_is_set(capabilities->key, INPUT_KEY_BRIGHTNESSDOWN);
+	if (!has_brightness)
+		has_brightness = bit_is_set(capabilities->key, INPUT_KEY_BRIGHTNESSUP);
+	if (has_type && has_brightness)
 		keyboard = 1;
 
 	/* An absolute pointer reports ABS_X and ABS_Y. */

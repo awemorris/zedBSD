@@ -13,6 +13,7 @@ when the system starts, by
 .BR service (8)
 when it lists or changes a service, and by the programs that take a
 setting of their own from it:
+.BR getty (8),
 .BR net (8),
 .BR ntpdate (8)
 and the desktop session manager.
@@ -167,7 +168,29 @@ when it is on,
 .B "net startup"
 waits until an address is configured.
 Otherwise, and by default, it does not wait.
+.TP
+.B swap_ctrl_caps
+For the service
+.BR getty_console :
+when it is on, the text console swaps the left Ctrl key and Caps Lock.
+By default it is off.
+.TP
+.B swap_alt_super
+For the service
+.BR getty_console :
+when it is on, the text console swaps Alt and Super on each side,
+and the virtual terminals are then changed with Super and F1 to F4.
+By default it is off.
 .RE
+.PP
+The two swaps are read by
+.BR getty (8)
+when it starts on
+.BR console ,
+so a change takes effect at the next login.
+They do not change the settings of the desktop.
+See
+.BR console (4).
 .SS When the file cannot be read
 .BR init (8)
 reports it and goes on.
@@ -207,4 +230,6 @@ services:
 .BR net.conf (5),
 .BR init (8),
 .BR service (8),
-.BR service (7)
+.BR service (7),
+.BR console (4),
+.BR getty (8)
