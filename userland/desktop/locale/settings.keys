@@ -51,6 +51,36 @@ msg	About
 msg	This computer and the version of {1}.
 # The search's header (search.c, a page of its own drawn by se_page_header).
 msg	Search Results
+# The names of the settings the search lists (search.c search_settings), drawn with kl_tr(result->setting).
+msg	Wi-Fi radio
+msg	Networks around
+msg	Network key
+msg	Disconnect
+msg	IP address
+msg	Netmask
+msg	MAC address
+msg	MTU
+msg	Bytes received and sent
+msg	Connection status
+msg	DNS servers
+msg	Network activity
+msg	Solid look
+msg	Window opacity
+msg	Desktop picture
+msg	Resolution
+msg	Scale
+msg	Disk usage
+msg	Natural scrolling
+msg	Touchpad speed
+msg	Touchpad acceleration
+msg	Touchpad scrolling
+msg	Key repeat rate
+msg	System version
+msg	Processor
+msg	Graphics
+msg	Screen
+msg	Computer name
+msg	Uptime
 # The input methods' choices on the Languages page (page-languages.c languages_choices).
 msg	Japanese
 msg	{1}'s input method: romaji to kana, converted a phrase at a time.
