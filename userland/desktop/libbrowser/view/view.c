@@ -8655,6 +8655,22 @@ view_openers_for(
 }
 
 /*
+ * Tells the registry, before a message from window is sent, where the document
+ * shown is now, when window is its window: a script that changed the address
+ * (pushState) is then seen at the new one by whoever takes the message.
+ */
+void
+view_opener_place_sent(
+	struct browser_view *view,
+	const struct bind_window *window)
+{
+	/* Only the page shown has a place in the registry: a published page is placed when it is shown. */
+	if (view->page == NULL || view->page->window != window)
+		return;
+	view_opener_place(view);
+}
+
+/*
  * Delivers what the windows of other views queued for the view's window, each
  * as a task of the page shown, for at most 8 ms or 64 of them a round; the
  * rest is for the next round, which the view asks for itself.  Nothing is taken

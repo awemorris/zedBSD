@@ -2033,6 +2033,30 @@
       if (/^\s*javascript:/i.test(u)) return false;
       return otherOrigin(w, u, post);
     }
+    // The windows of other views this document opened with window.open(), by the names it gave them.
+    var openedNames = { __proto__: null };
+    // The window opened under a name that is still open, or null (no window keeps a name that is empty or starts with "_").
+    function openedGet(name) {
+      var w;
+      if (name === '' || name[0] === '_') return null;
+      w = openedNames[name];
+      if (!w) return null;
+      if (w.closed) { delete openedNames[name]; return null; }
+      return w;
+    }
+    // Keeps the window opened under a name, letting go of those closed since.
+    function openedPut(name, w) {
+      var key;
+      if (name === '' || name[0] === '_') return;
+      for (key in openedNames)
+        if (openedNames[key].closed) delete openedNames[key];
+      openedNames[name] = w;
+    }
+    // Points a window of another view at u; no URL, or a script URL, leaves it where it is.
+    function openThere(w, u) {
+      if (u === null || /^\s*javascript:/i.test(u)) return;
+      otherOrigin(w, u);
+    }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
     var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
     // Whether this document's sandbox lets it navigate the top-level window (a user's navigation, or a script's).
@@ -2097,6 +2121,11 @@
         // No window to open it in: a new top-level window (the program's, or in place of the top-level page where it has none).
         // A script URL is not a page to open in a new window: it runs in the window it is navigated in, and there is none.
         if (!w && /^\s*javascript:/i.test(u)) return false;
+        // A window this document opened under the name is used again, unless the link asks for no opener.
+        if (!w && !/^\s*_blank\s*$/i.test(name)) {
+          var opened = openedGet(name);
+          if (opened && native.openReach(extra && extra.rel ? extra.rel : null, null)) return namedOther(opened, u, post) === true;
+        }
         if (!w) w = openNew(/^\s*_blank\s*$/i.test(name) ? '' : name, u, user, extra || {});
       }
       if (w === true) return true;
@@ -2139,15 +2168,35 @@
           }
           return w;
         }
-        // No window of that name: a new top-level window, which a script opens only within a user's activation and without an opener.  The
-        // window is not handed to the page (it is not in this view), so the page gets null, as it does for a window with no opener.
+        // A top-level page's window.open() is handed the window of another view it opens: the one opened under the name before is used
+        // again, else a new one is asked for within the user's activation (no URL: about:blank).
+        var list = features === undefined || features === null ? null : OPEN_STRING(features);
+        if (native.openReach(null, list)) {
+          u = null;
+          if (url !== undefined && url !== null && OPEN_STRING(url) !== '') {
+            u = resolveURL(url);
+            if (u === null || /^\s*javascript:/i.test(u)) return null;
+          }
+          if (native.sandboxFlags() & SANDBOX_POPUPS) {
+            popupRefused("the frame that asked is sandboxed without 'allow-popups'", u === null ? 'about:blank' : u);
+            return null;
+          }
+          var key = name === undefined ? '' : OPEN_STRING(name);
+          w = openedGet(key);
+          if (w) { openThere(w, u); return w; }
+          w = native.openWindow(u === null ? 'about:blank' : u, key, true, null, null, list, undefined, undefined, false, true);
+          if (typeof w !== 'object' || w === null) return null;
+          openedPut(key, w);
+          return w;
+        }
+        // Else no window of that name: a new top-level window, which a script opens only within a user's activation and without an
+        // opener.  The window is not handed to the page (it is not in this view), so the page gets null.
         u = url !== undefined && url !== null && String(url) !== '' ? resolveURL(url) : null;
         if (u !== null && !/^\s*javascript:/i.test(u)) {
           if (native.sandboxFlags() & SANDBOX_POPUPS)
             popupRefused("the frame that asked is sandboxed without 'allow-popups'", u);
           else if (native.canOpenWindow())
-            native.openWindow(u, name === undefined ? '' : OPEN_STRING(name), true, null, null,
-                features === undefined || features === null ? null : OPEN_STRING(features));
+            native.openWindow(u, name === undefined ? '' : OPEN_STRING(name), true, null, null, list);
         }
         return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;
       });
