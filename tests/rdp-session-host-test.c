@@ -274,6 +274,7 @@ static void test_screen_h264(void);
 static void test_screen_resize(void);
 static void test_screen_refused_codec(void);
 static void test_screen_one_stream(void);
+static void test_screen_damage(void);
 static void test_screen_memory(void);
 static void test_screen_time_limit(void);
 static void reset_decoder_records(void);
@@ -322,6 +323,7 @@ main(
 		test_screen_resize();
 		test_screen_refused_codec();
 		test_screen_one_stream();
+		test_screen_damage();
 		test_screen_memory();
 		test_screen_time_limit();
 		test_server_password_wipe();
@@ -3137,6 +3139,234 @@ test_screen_one_stream(void)
 	assert(decoder_records[0].colour_present == 0 && decoder_records[0].full_range == 0);
 	assert(atomic_load(&password_left) == 0);
 	printf("one stream without a PIN: ok\n");
+}
+
+/* How far the test has asked the damage script to go. */
+static atomic_int damage_go;
+
+/* A frame that fills one mapped surface with a colour. */
+static void
+send_fill(
+	struct server *server,
+	uint32_t frame_id,
+	uint16_t id,
+	uint32_t colour,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf pdus;
+
+	rdp_buf_init(&pdus);
+	pdu_start(&pdus, frame_id);
+	pdu_fill(&pdus, id, colour, width, height);
+	pdu_end(&pdus, frame_id);
+	server_send_gfx_raw(server, &pdus);
+	rdp_buf_free(&pdus);
+}
+
+/* The screen of the damage test, one step each time the test asks. */
+static void
+script_damage(
+	struct server *server)
+{
+	struct rdp_buf pdus;
+	int go;
+
+	if (rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	go = atomic_load(&damage_go);
+	rdp_buf_init(&pdus);
+	if (server->step == 0) {
+		/* 640 by 480: a surface over all of it, one of 8 by 16 and one of 32 by 8. */
+		server->step = 1;
+		pdu_reset(&pdus, 640U, 480U);
+		pdu_delete(&pdus, 0U);
+		pdu_create(&pdus, 1U, 640U, 480U);
+		pdu_create(&pdus, 2U, 8U, 16U);
+		pdu_create(&pdus, 3U, 32U, 8U);
+		pdu_map(&pdus, 1U, 0U, 0U);
+		pdu_map(&pdus, 2U, 100U, 200U);
+		pdu_map(&pdus, 3U, 300U, 400U);
+		pdu_start(&pdus, 1U);
+		pdu_fill(&pdus, 1U, 0x101010U, 640U, 480U);
+		pdu_fill(&pdus, 2U, 0x202020U, 8U, 16U);
+		pdu_fill(&pdus, 3U, 0x303030U, 32U, 8U);
+		pdu_end(&pdus, 1U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 1 && go >= 1) {
+		server->step = 2;
+		send_fill(server, 2U, 2U, 0x404040U, 8U, 16U);
+	} else if (server->step == 2 && go >= 2) {
+		server->step = 3;
+		send_fill(server, 3U, 2U, 0x505050U, 8U, 16U);
+		send_fill(server, 4U, 3U, 0x606060U, 32U, 8U);
+	} else if (server->step == 3 && go >= 3) {
+		/* A larger output. */
+		server->step = 4;
+		pdu_reset(&pdus, 800U, 600U);
+		pdu_start(&pdus, 5U);
+		pdu_end(&pdus, 5U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 4 && go >= 4) {
+		/* A frame that changes nothing, then a change outside a 200 by 100 window. */
+		server->step = 5;
+		pdu_start(&pdus, 6U);
+		pdu_end(&pdus, 6U);
+		server_send_gfx_raw(server, &pdus);
+		send_fill(server, 7U, 3U, 0x707070U, 32U, 8U);
+	}
+	rdp_buf_free(&pdus);
+}
+
+/* How many FRAME posts the session has sent. */
+static unsigned
+frame_posts(
+	const struct rdp_app_session *session)
+{
+	unsigned count;
+	size_t at;
+
+	count = 0U;
+	pthread_mutex_lock(&post_lock);
+	for (at = 0U; at < post_count; at++) {
+		if (posts[at].code == RDP_APP_POST_FRAME && posts[at].data == (const void *)session)
+			count++;
+	}
+	pthread_mutex_unlock(&post_lock);
+	return count;
+}
+
+/* Asks the script for a step and waits until the session has posted this many frames. */
+static void
+damage_step(
+	const struct rdp_app_session *session,
+	int go,
+	unsigned frames)
+{
+	int64_t until;
+
+	atomic_store(&damage_go, go);
+	until = now_ms() + 10000;
+	while (frame_posts(session) < frames && now_ms() < until)
+		usleep(5000);
+	assert(frame_posts(session) == frames);
+}
+
+/* A mark in every pixel, so that what a take did not write is seen. */
+static void
+mark_pixels(
+	uint32_t *pixels,
+	size_t count)
+{
+	size_t at;
+
+	for (at = 0U; at < count; at++)
+		pixels[at] = 0xDEADBEEFU;
+}
+
+/* Every pixel outside the rectangle still holds the mark. */
+static void
+expect_marks_outside(
+	const uint32_t *pixels,
+	uint32_t width,
+	uint32_t height,
+	const struct kl_rect *part)
+{
+	uint32_t x;
+	uint32_t y;
+
+	for (y = 0U; y < height; y++) {
+		for (x = 0U; x < width; x++) {
+			if ((int)x >= part->x && (int)x < part->x + part->width &&
+			    (int)y >= part->y && (int)y < part->y + part->height)
+				continue;
+			assert(pixels[y * width + x] == 0xDEADBEEFU);
+		}
+	}
+}
+
+/* The window takes only what changed of the screen since it last took it. */
+static void
+test_screen_damage(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	struct kl_rect part;
+	uint32_t *pixels;
+	uint32_t *copy;
+	int kind;
+
+	atomic_store(&damage_go, 0);
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_damage;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	pixels = malloc(800U * 600U * sizeof(*pixels));
+	assert(pixels != NULL);
+
+	/* The first picture is taken whole. */
+	damage_step(session, 0, 1U);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.x == 0 && part.y == 0 && part.width == 640 && part.height == 480);
+	assert(pixels[0] == 0xFF101010U && pixels[200U * 640U + 100U] == 0xFF202020U);
+	assert(pixels[400U * 640U + 300U] == 0xFF303030U);
+
+	/* One fill of 8 by 16: only that rectangle is written; a copy of the whole takes nothing away. */
+	damage_step(session, 1, 2U);
+	copy = copy_screen(session, 640U, 480U);
+	free(copy);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_PART);
+	assert(part.x == 100 && part.y == 200 && part.width == 8 && part.height == 16);
+	assert(pixels[200U * 640U + 100U] == 0xFF404040U && pixels[215U * 640U + 107U] == 0xFF404040U);
+	expect_marks_outside(pixels, 640U, 480U, &part);
+
+	/* Nothing new after it was taken. */
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_NONE);
+
+	/* Two frames before a take: the rectangle around both. */
+	damage_step(session, 2, 4U);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_PART);
+	assert(part.x == 100 && part.y == 200 && part.width == 232 && part.height == 208);
+	assert(pixels[200U * 640U + 100U] == 0xFF505050U && pixels[400U * 640U + 300U] == 0xFF606060U);
+	assert(pixels[300U * 640U + 200U] == 0xFF101010U);
+	expect_marks_outside(pixels, 640U, 480U, &part);
+
+	/* The server's screen grows: whole again. */
+	damage_step(session, 3, 5U);
+	mark_pixels(pixels, 800U * 600U);
+	kind = rdp_app_session_take_frame(session, pixels, 800U, 600U, 0, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.x == 0 && part.y == 0 && part.width == 800 && part.height == 600);
+	assert(pixels[0] == 0xFF101010U && pixels[500U * 800U + 700U] == 0xFF000000U);
+
+	/* A frame without a change posts nothing; a change outside the window is not copied. */
+	damage_step(session, 4, 6U);
+	mark_pixels(pixels, 200U * 100U);
+	kind = rdp_app_session_take_frame(session, pixels, 200U, 100U, 0, &part);
+	assert(kind == RDP_APP_FRAME_NONE);
+	assert(pixels[0] == 0xDEADBEEFU && pixels[200U * 100U - 1U] == 0xDEADBEEFU);
+
+	/* Asked for the whole, the window's part of the picture is copied. */
+	kind = rdp_app_session_take_frame(session, pixels, 200U, 100U, 1, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.width == 200 && part.height == 100 && pixels[0] == 0xFF101010U);
+
+	free(pixels);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	printf("screen damage: ok\n");
 }
 
 /* One frame at the desktop's size, then a larger one that cannot be held. */

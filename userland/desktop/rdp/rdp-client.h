@@ -54,6 +54,11 @@ enum rdp_end_reason {
 	RDP_END_MEMORY		/* Out of memory. */
 };
 
+/* What rdp_app_session_take_frame copied. */
+#define RDP_APP_FRAME_NONE	0	/* Nothing new inside the window. */
+#define RDP_APP_FRAME_PART	1	/* *part of the pixels is new. */
+#define RDP_APP_FRAME_WHOLE	2	/* All of the picture is new: *part is the picture's place. */
+
 /* How the server's certificate is checked before the password is sent. */
 #define RDP_VERIFY_NONE		0	/* Not checked: a one-time user made for this connection (Display Sink). */
 #define RDP_VERIFY_PIN		1	/* By the authorities, or by the fingerprint in pin. */
@@ -120,6 +125,11 @@ void rdp_app_session_request_resize(struct rdp_app_session *session,
 int rdp_app_session_copy_frame(struct rdp_app_session *session,
 			       uint32_t *pixels, uint32_t width,
 			       uint32_t height);
+/* Copies what changed since the last take (all of the picture when whole is not 0); returns RDP_APP_FRAME_*. */
+int rdp_app_session_take_frame(struct rdp_app_session *session,
+			       uint32_t *pixels, uint32_t width,
+			       uint32_t height, int whole,
+			       struct kl_rect *part);
 int rdp_app_session_frame_size(struct rdp_app_session *session,
 			       uint32_t *width, uint32_t *height);
 
