@@ -271,12 +271,6 @@ confirm_change(
 		return;
 	}
 
-	/* No security chip keeps a Secure PIN yet. */
-	if (confirm->pending.change != SESSIOND_CHANGE_PIN) {
-		confirm_answer(confirm, "CHANGE FAIL chip-none");
-		return;
-	}
-
 	/* The passkey of the change before, or its wrong secret's wait, is not over yet. */
 	busy = sessiond_exchange_busy(&confirm->exchange);
 	if (busy) {
@@ -339,12 +333,13 @@ confirm_answer_of(
 	}
 }
 
-/* GIVE: has passkey set the new PIN, with a new password where the account has none. */
+/* GIVE: has passkey set the new PIN (with a new password where the account has none) or make the new Secure PIN's key. */
 static void
 confirm_give(
 	struct sessiond_confirm *confirm)
 {
 	char *password;
+	char chip[8];
 	int error;
 
 	/* Only the new PIN the change awaits, with a password exactly when one is asked for. */
@@ -355,15 +350,25 @@ confirm_give(
 		return;
 	}
 
-	/* The new password's line, if there is one. */
-	password = NULL;
-	if (confirm->account)
-		password = confirm->lines[1];
-
 	/* passkey sets it. */
 	confirm->state = SESSIOND_CONFIRM_RUNNING;
-	error = sessiond_exchange_ask(&confirm->exchange, SESSIOND_COMMAND_SET_PIN, SESSIOND_STYLE_PIN, confirm->lines[0], password,
-	    SESSIOND_SET_PIN_MS);
+	if (confirm->change == SESSIOND_CHANGE_PIN) {
+		/* The new password's line, if there is one. */
+		password = NULL;
+		if (confirm->account)
+			password = confirm->lines[1];
+		error = sessiond_exchange_ask(&confirm->exchange, SESSIOND_COMMAND_SET_PIN, SESSIOND_STYLE_PIN, confirm->lines[0],
+		    password, SESSIOND_SET_PIN_MS);
+	} else {
+		/* Whether the person was told that the chip is not the one of before. */
+		snprintf(chip, sizeof(chip), "same");
+		if (confirm->change == SESSIOND_CHANGE_SECURE_PIN_CHANGED)
+			snprintf(chip, sizeof(chip), "changed");
+		error = sessiond_exchange_ask(&confirm->exchange, SESSIOND_COMMAND_SET_SECURE_PIN, SESSIOND_STYLE_PIN, confirm->lines[0],
+		    chip, SESSIOND_SET_SECURE_PIN_MS);
+	}
+
+	/* A passkey that cannot be asked ends the change. */
 	if (error != 0) {
 		confirm_answer(confirm, "CHANGE FAIL internal");
 		confirm_end(confirm);
@@ -425,7 +430,12 @@ confirm_styles_told(
 		if (confirm->styles == 0U)
 			confirm->styles = SESSIOND_CONFIRM_RECOVERY;
 	}
-	confirm->account = !password;
+	confirm->has_password = password;
+
+	/* A new password comes with the new PIN of an account that has none; a Secure PIN alone is set. */
+	confirm->account = 0;
+	if (confirm->change == SESSIOND_CHANGE_PIN && !password)
+		confirm->account = 1;
 
 	/* Asked unless the person has just typed a secret. */
 	now = sessiond_milliseconds();
@@ -471,7 +481,7 @@ confirm_checked(
 		confirm->styles &= ~SESSIOND_CONFIRM_PIN;
 	if (confirm->styles == 0U) {
 		confirm->styles = SESSIOND_CONFIRM_PASSWORD;
-		if (confirm->account)
+		if (!confirm->has_password)
 			confirm->styles = SESSIOND_CONFIRM_RECOVERY;
 	}
 
@@ -551,7 +561,7 @@ confirm_need(
 }
 
 /*
- * Records a change that passkey was asked to make: the account, how the
+ * Records a change that passkey was asked to make: what was changed, the account, how the
  * person was confirmed, and how it went (reason NULL when it was made).  No
  * secret and nothing of one is told.
  */
@@ -562,6 +572,12 @@ confirm_record(
 {
 	char styles[SESSIOND_CONFIRM_STYLES_TEXT];
 	const char *method;
+	const char *what;
+
+	/* The PIN, or the Secure PIN the chip checks. */
+	what = "pin";
+	if (confirm->change != SESSIOND_CHANGE_PIN)
+		what = "Secure PIN";
 
 	/* The way the person was confirmed, or that nothing was asked. */
 	method = "recent sign-in";
@@ -572,10 +588,10 @@ confirm_record(
 
 	/* Made, or not. */
 	if (reason == NULL) {
-		syslog(LOG_NOTICE, "change of the pin of %s, confirmed by %s: changed", confirm->owner->passwd.pw_name, method);
+		syslog(LOG_NOTICE, "change of the %s of %s, confirmed by %s: changed", what, confirm->owner->passwd.pw_name, method);
 	} else {
-		syslog(LOG_WARNING, "change of the pin of %s, confirmed by %s: not changed (%s)", confirm->owner->passwd.pw_name, method,
-		    reason);
+		syslog(LOG_WARNING, "change of the %s of %s, confirmed by %s: not changed (%s)", what, confirm->owner->passwd.pw_name,
+		    method, reason);
 	}
 }
 
@@ -588,6 +604,7 @@ confirm_end(
 	confirm->state = SESSIOND_CONFIRM_NONE;
 	confirm->styles = 0U;
 	confirm->style = 0U;
+	confirm->has_password = 0;
 	confirm->account = 0;
 	confirm->canceled = 0;
 	confirm->deadline_ms = 0LL;
