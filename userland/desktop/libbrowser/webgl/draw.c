@@ -22,10 +22,10 @@
 #define DRAW_MOST_COUNT		(1 << 24)
 #define DRAW_MOST_VERTICES	(UINT64_C(1) << 30)
 
-/* About what one draw leaves in the recording: a part of its own, a list index a vertex and a spread element an instance. */
+/* About what one draw leaves in the recording: a part of its own, a list index a vertex and an element spread into the stream. */
 #define DRAW_COST		4096U
 #define DRAW_INDEX_COST		12U
-#define DRAW_INSTANCE_COST	16U
+#define DRAW_SPREAD_COST	16U
 
 /* About how many pixels of work a vertex of an instance is. */
 #define DRAW_VERTEX_WORK	16U
@@ -59,7 +59,8 @@ static const struct webgl_range *draw_index_range(struct webgl_buffer *elements,
 static void draw_scan_indices(const unsigned char *bytes, uint32_t count, uint32_t width, int restarts, uint32_t restart, int *counted, uint32_t *largest);
 static int draw_check_ranges(struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs, uint32_t largest);
 static void draw_issue(const struct draw_call *call);
-static uint64_t draw_cost(const struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs);
+static uint64_t draw_cost(const struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs, uint32_t largest);
+static int draw_spreads(const struct webgl_vertex_attribute *attribute);
 static uint64_t draw_work(const struct webgl_context *context, const struct draw_call *call);
 static void draw_clip(const GLint box[4], int64_t *left, int64_t *bottom, int64_t *right, int64_t *top);
 static uint32_t draw_index_width(GLenum type);
@@ -248,7 +249,7 @@ draw_submit(
 		webgl_context_drawn(context);
 
 	/* What the draw leaves in the recording and gives the device to do, which may submit it. */
-	cost = draw_cost(context, call, inputs);
+	cost = draw_cost(context, call, inputs, largest);
 	work = draw_work(context, call);
 	webgl_context_spend(context, cost, work);
 }
@@ -706,31 +707,63 @@ draw_issue(
 	}
 }
 
-/* About how many bytes a draw leaves in the recording. */
+/*
+ * About how many bytes a draw leaves in the recording; largest is the largest
+ * vertex it reaches.
+ */
 static uint64_t
 draw_cost(
 	const struct webgl_context *context,
 	const struct draw_call *call,
-	const struct webgl_inputs *inputs)
+	const struct webgl_inputs *inputs,
+	uint32_t largest)
 {
 	const struct webgl_vertex_attribute *attribute;
 	uint64_t cost;
+	uint64_t elements;
 	unsigned index;
+	int spreads;
 
 	/* The draw and the list of indices a strip is turned into. */
 	cost = DRAW_COST + (uint64_t)call->count * DRAW_INDEX_COST;
 
-	/* A divisor above 1 spreads an element into the stream for every instance. */
+	/* An array that is spread has an element in the stream for every vertex up to the largest, or for every instance. */
 	for (index = 0U; index < WEBGL_UNITS; index++) {
 		attribute = &context->arrays->attributes[index];
 		if (!inputs->used[index] || !attribute->enabled)
 			continue;
-		if (attribute->divisor > 1U)
-			cost += (uint64_t)call->instances * DRAW_INSTANCE_COST;
+		spreads = draw_spreads(attribute);
+		if (!spreads)
+			continue;
+		elements = (uint64_t)largest + 1U;
+		if (attribute->divisor != 0U)
+			elements = (uint64_t)call->instances;
+		cost += elements * DRAW_SPREAD_COST;
 	}
 
 	/* Succeeded: the estimate. */
 	return cost;
+}
+
+/*
+ * Whether OpenGL ES may spread an attribute's array into the stream: with a
+ * divisor above 1, or of a type that some devices do not fetch.  Every device
+ * fetches numbers of 32 bits as they are.
+ */
+static int
+draw_spreads(
+	const struct webgl_vertex_attribute *attribute)
+{
+	/* One element for several instances. */
+	if (attribute->divisor > 1U)
+		return 1;
+
+	/* The types every device fetches. */
+	if (attribute->type == GL_FLOAT || attribute->type == GL_INT || attribute->type == GL_UNSIGNED_INT)
+		return 0;
+
+	/* Succeeded: a type that may be spread. */
+	return 1;
 }
 
 /*
