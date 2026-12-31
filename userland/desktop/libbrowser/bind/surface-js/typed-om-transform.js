@@ -155,7 +155,7 @@
   function held(value, exact) {
     return core.text(value, 0, exact);
   }
-  function number(value, exact) {
+  function entry(value, exact) {
     return literal(value, 'number', exact);
   }
   function write(record, exact) {
@@ -188,9 +188,9 @@
     // The matrix, which the object the component holds has at this time.
     m = geometry().read(a).m;
     if (record.is2D)
-      return `matrix(${number(m[0], exact)}, ${number(m[1], exact)}, ${number(m[4], exact)}, ${number(m[5], exact)}, ${number(m[12], exact)}, ${number(m[13], exact)})`;
-    out = number(m[0], exact);
-    for (i = 1; i < 16; i++) out = `${out}, ${number(m[i], exact)}`;
+      return `matrix(${entry(m[0], exact)}, ${entry(m[1], exact)}, ${entry(m[4], exact)}, ${entry(m[5], exact)}, ${entry(m[12], exact)}, ${entry(m[13], exact)})`;
+    out = entry(m[0], exact);
+    for (i = 1; i < 16; i++) out = `${out}, ${entry(m[i], exact)}`;
     return `matrix3d(${out})`;
   }
   // The text of a transform, a position or a component; exact is for the style engine.
