@@ -1,0 +1,157 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * One open IndexedDB database in memory: its manifest, the changes of its log
+ * records and of the commits since (the live table, and the frozen one while a
+ * checkpoint writes it), and the numbers the next records take.
+ *
+ * Opening reads the manifest M, then applies the log records L from the first
+ * one the manifest names, a commit at a time: the records of one commit are
+ * gathered apart and put onto the live table when the one that ends it has
+ * been read.  The chain ends at a record that is absent, damaged, of another
+ * database or does not follow the one before it, or at a change of an object
+ * store or index the manifest does not have; what comes after it can never be
+ * applied and is removed at once.  A record that cannot be read now stops the
+ * open before anything is written or removed, and so does a lack of memory;
+ * a record that was given up makes the database lost, and nothing is removed
+ * on its account.
+ *
+ * Records no state of the database can use are removed once something was
+ * written: log records before the first one of the manifest, leaves the
+ * manifest does not list, and values neither the manifest nor the log applied
+ * names.  A value the log says is dropped stays until a checkpoint removes it.
+ *
+ * Every function is called from the one thread of the engine; there is no
+ * lock here.
+ */
+
+#ifndef KEILAND_BROWSER_STORAGE_INDEXED_DATABASE_H
+#define KEILAND_BROWSER_STORAGE_INDEXED_DATABASE_H
+
+#include "base/base.h"
+#include "storage/indexed-io.h"
+#include "storage/indexed-manifest.h"
+#include "storage/indexed-name.h"
+#include "storage/indexed-table.h"
+#include "storage/indexed-tree.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * The values V a set of changes made or dropped, by number (eight bytes, big
+ * endian, so that the table is in the order of the numbers).  cleared tells
+ * that every value of the store below these changes is dropped.
+ */
+struct wb_idb_values {
+	struct wb_idb_table table;	/* entries whose region is a struct wb_idb_value_mark */
+	int cleared;
+};
+
+/*
+ * What the changes say of one value: added (with its length) by them, or
+ * dropped by them.  A value both added and dropped stays listed, since its
+ * records are on the disk and are removed later.
+ */
+struct wb_idb_value_mark {
+	uint64_t length;
+	int added;
+	int dropped;
+};
+
+/* The changes of one index of an object store. */
+struct wb_idb_index_changes {
+	uint32_t id;
+	struct wb_idb_layer layer;
+};
+
+/*
+ * The changes of one object store: its data and back trees, its indexes, the
+ * next generated key (0 when not changed) and its values.
+ */
+struct wb_idb_store_changes {
+	uint32_t id;
+	struct wb_idb_layer data;
+	struct wb_idb_layer back;
+	struct wb_vector indexes;	/* struct wb_idb_index_changes, as the manifest lists them */
+	uint64_t next_key;
+	struct wb_idb_values values;
+};
+
+/* One set of changes: the live table, the frozen one or a transaction's. */
+struct wb_idb_changes {
+	struct wb_vector stores;	/* struct wb_idb_store_changes, as the manifest lists them */
+};
+
+/* One open database. */
+struct wb_idb_database {
+	struct wb_idb_io *io;			/* NULL: memory only */
+	struct wb_idb_leaf_cache *cache;
+	struct wb_idb_name name;		/* h, k, database */
+	char leaf_prefix[WB_IDB_NAME_MAX];	/* the beginning of the names of its leaves */
+	struct wb_idb_manifest manifest;
+	uint64_t manifest_checksum;
+	struct wb_idb_changes live;
+	struct wb_idb_changes frozen;
+	int is_frozen;
+	uint64_t log_number;			/* the last log record applied */
+	uint64_t log_checksum;
+	uint64_t next_leaf;
+	uint64_t next_value;
+	size_t log_bytes;			/* of the log records applied since the manifest */
+	unsigned log_count;
+	unsigned logs_dropped;			/* log records the open removed, for the console */
+	int lost;
+};
+
+/*
+ * Makes the empty changes of every object store and index of a manifest; seed
+ * is the state the levels of their tables come from.  Returns WB_IDB_OK,
+ * WB_IDB_NO_MEMORY or WB_IDB_FAILED (a missing argument); on failure changes
+ * holds nothing.
+ */
+int wb_idb_changes_init(struct wb_idb_changes *changes, const struct wb_idb_manifest *manifest, uint64_t seed);
+
+/* Frees what a set of changes holds and leaves it empty. */
+void wb_idb_changes_release(struct wb_idb_changes *changes);
+
+/*
+ * Puts the changes of upper onto lower, the set under it, made from the same
+ * manifest, and leaves upper empty.  Never allocates.
+ */
+void wb_idb_changes_merge(struct wb_idb_changes *lower, struct wb_idb_changes *upper);
+
+/* Gives the bytes the tables of a set of changes take. */
+size_t wb_idb_changes_bytes(const struct wb_idb_changes *changes);
+
+/* Gives the changes of a store, NULL when the set has none of that id. */
+struct wb_idb_store_changes *wb_idb_changes_find(struct wb_idb_changes *changes, uint32_t store);
+
+/*
+ * Opens the database the name (h, k and database) tells of the storage key
+ * site, whose name is title.  *present is 1 and *database is the database when
+ * it is there; *present is 0 and *database is NULL when there is none, or on
+ * failure.  cache must outlive the database.  Returns WB_IDB_OK,
+ * WB_IDB_NO_MEMORY or WB_IDB_STOPPED (nothing was written or removed),
+ * WB_IDB_LOST (it is damaged and has to be set aside) or WB_IDB_FAILED (a
+ * missing argument).
+ */
+enum wb_idb_result wb_idb_database_open(struct wb_idb_io *io, struct wb_idb_leaf_cache *cache, const struct wb_idb_name *name, const struct wb_buffer *site, const struct wb_units *title, struct wb_idb_database **database, int *present);
+
+/* Frees a database; NULL does nothing. */
+void wb_idb_database_free(struct wb_idb_database *database);
+
+/*
+ * Fills out with what a reader of one tree sees: the changes of own (NULL for
+ * none) over the live table, over the frozen one when there is one, over the
+ * leaves of the manifest.  A store or index the manifest does not have gives an
+ * empty tree.  out borrows the database and own.
+ */
+void wb_idb_database_tree(struct wb_idb_database *database, struct wb_idb_changes *own, uint32_t store, uint32_t tree, uint32_t index, struct wb_idb_tree *out);
+
+#endif
