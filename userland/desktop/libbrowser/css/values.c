@@ -1583,11 +1583,11 @@ static const struct values_keyword values_field_sizing[] = {
 	{ NULL, 0 }
 };
 
-/* The keywords of appearance: none, or a theme's drawing (every other keyword draws a control as auto does). */
+/* The keywords of appearance: none, or a theme's drawing (every other keyword but menulist-button draws a control as auto does). */
 static const struct values_keyword values_appearance[] = {
 	{ "none", CSS_APPEARANCE_NONE },
 	{ "auto", CSS_APPEARANCE_AUTO },
-	{ "menulist-button", CSS_APPEARANCE_AUTO },
+	{ "menulist-button", CSS_APPEARANCE_MENULIST_BUTTON },
 	{ "textfield", CSS_APPEARANCE_AUTO },
 	{ "searchfield", CSS_APPEARANCE_AUTO },
 	{ "textarea", CSS_APPEARANCE_AUTO },

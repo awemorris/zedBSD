@@ -8805,6 +8805,7 @@ cascade_compute(
 	int reverts;
 	int inside;
 	int input_type;
+	int list_rows;
 	int decorates;
 	int key;
 	const struct css_declaration *font_size;
@@ -9493,6 +9494,13 @@ cascade_compute(
 		if (style->native_look) {
 			decorates = cascade_author_decorates(style, matches, list.count);
 			if (decorates)
+				style->native_look = 0;
+		}
+
+		/* A drop-down shown as a menu's button is drawn from its own background and border. */
+		if (style->native_look && element->tag == DOM_TAG_SELECT && style->appearance == CSS_APPEARANCE_MENULIST_BUTTON) {
+			list_rows = dom_select_list_rows(element);
+			if (list_rows == 0)
 				style->native_look = 0;
 		}
 

@@ -964,10 +964,11 @@ enum css_text_overflow {
 	CSS_TEXT_OVERFLOW_ELLIPSIS
 };
 
-/* The computed keywords of appearance: a control drawn by the theme, or none (drawn by its CSS alone). */
+/* The computed keywords of appearance: a control drawn by the theme, none (drawn by its CSS alone), or a menu's button (its frame is its CSS's, its arrow the theme's). */
 enum css_appearance {
 	CSS_APPEARANCE_AUTO,
-	CSS_APPEARANCE_NONE
+	CSS_APPEARANCE_NONE,
+	CSS_APPEARANCE_MENULIST_BUTTON
 };
 
 /* field-sizing: a control of its own size, or one as large as what it shows. */
