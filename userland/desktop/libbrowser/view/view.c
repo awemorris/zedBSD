@@ -971,8 +971,10 @@ static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
 static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
-static void view_opener_publish(struct browser_view *view, struct page *page);
+static int view_opener_url(const char *location, struct wb_buffer *out);
+static void view_opener_publish(struct browser_view *view, struct page *page, const char *location);
 static void view_opener_shown(struct browser_view *view);
+static void view_opener_place(struct browser_view *view);
 static void view_page_swap(struct browser_view *view, struct page *next, int type);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
 static int view_update(struct browser_view *view);
@@ -9214,7 +9216,7 @@ view_open_page(
 		loaded->opener.hop_policy = 1;
 	}
 
-	view_opener_publish(view, loaded);
+	view_opener_publish(view, loaded, path);
 	view->blob_downloaded = 0;
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
@@ -10062,6 +10064,7 @@ view_show_page(
 	/* The step counts the document's entries (a push while it loaded drops the steps after it), and the document learns those around it. */
 	(void)view_history_take(view);
 	view_history_give(view, view->page, VIEW_STEP_KEEP, view->history_index);
+	view_opener_place(view);
 
 	/* The step shown has its document again, and holds nothing for another one. */
 	view_left_release(view, view->history_index);
@@ -11085,15 +11088,80 @@ view_opener_note(
 		view->arrived_opener.cross_redirected = 1;
 }
 
-/* Publishes a new page to the window registry before its first script runs. */
+/*
+ * Writes the address the window registry is told of a document at a location (a URL or an absolute path): the
+ * URL without its user name, password and text directive.  A location that is no address, or none at all, is
+ * written as about:blank, never as an empty text.  Returns 0 or ENOMEM.
+ */
+static int
+view_opener_url(
+	const char *location,
+	struct wb_buffer *out)
+{
+	struct wb_buffer text;
+	struct net_url url;
+	char *plain;
+	int local;
+	int error;
+
+	/* A page with no location yet is the empty document. */
+	if (location == NULL) {
+		error = wb_buffer_append_string(out, "about:blank");
+		return error;
+	}
+
+	/* A path becomes a file: URL as the page's own URL does, and an address loses its text directive. */
+	wb_buffer_init(&text);
+	plain = NULL;
+	local = wb_os_path_is_absolute(location);
+	if (local) {
+		error = net_url_from_file_path(location, &text);
+	} else {
+		error = view_url_plain(location, &plain);
+		if (error == 0)
+			error = wb_buffer_append_string(&text, plain);
+		free(plain);
+	}
+
+	/* The user name and password go (both strings are the parsed URL's own, so they are emptied in place). */
+	if (error == 0) {
+		memset(&url, 0, sizeof(url));
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+		if (error == 0) {
+			url.username[0] = '\0';
+			url.password[0] = '\0';
+			error = net_url_serialize(&url, 0, out);
+			net_url_release(&url);
+		}
+	}
+	wb_buffer_release(&text);
+
+	/* A location that cannot be made an address is told as the empty document. */
+	if (error != 0 && error != ENOMEM)
+		error = wb_buffer_append_string(out, "about:blank");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is written. */
+	return 0;
+}
+
+/*
+ * Publishes a new page to the window registry before its first script runs.  location is where the document
+ * comes from, the one its origin was taken from (the final URL of a response, or the path or URL a page read
+ * at once was asked for): the page itself takes it only when it loads.
+ */
 static void
 view_opener_publish(
 	struct browser_view *view,
-	struct page *page)
+	struct page *page,
+	const char *location)
 {
 	struct opener_arrival arrival;
 	struct view_frames *frames;
+	struct wb_buffer url;
 	int sandboxed;
+	int error;
 
 	/* Only own-thread views join the registry; a view outside it has no other window that reaches its page. */
 	page->text_arrival.alone = 1;
@@ -11125,10 +11193,17 @@ view_opener_publish(
 	if (!sandboxed)
 		arrival.origin = page->opener.origin;
 
+	/* The address shown with the origin once the document shows; without memory for it the registry is told none. */
+	wb_buffer_init(&url);
+	error = view_opener_url(location, &url);
+	if (error == 0)
+		arrival.url = wb_buffer_string(&url);
+
 	/* Remembers the page address until it is shown or settles as lost. */
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
 	opener_publish(view->instance->openers, frames, &arrival);
+	wb_buffer_release(&url);
 
 	/* Whether the window stands alone now, which the directive of its document asks. */
 	page->text_arrival.alone = opener_alone(view->instance->openers, frames);
@@ -11149,6 +11224,57 @@ view_opener_shown(
 	view->opener_page = NULL;
 	frames = view_front_frames(view->front);
 	opener_shown(view->instance->openers, frames);
+}
+
+/* Tells the window registry where the document shown is now and how many entries its history has. */
+static void
+view_opener_place(
+	struct browser_view *view)
+{
+	struct view_frames *frames;
+	struct view_reach reach;
+	struct page_opener seen;
+	struct wb_buffer url;
+	const char *address;
+	uint64_t entries;
+	uint32_t steps;
+	int differs;
+	int error;
+
+	/* Only own-thread views join the registry, and only a page shown has a place. */
+	if (view->front == NULL || view->page == NULL)
+		return;
+
+	/* The address of the document shown, as its scripts left it. */
+	wb_buffer_init(&url);
+	address = NULL;
+	error = view_opener_url(view->page->base, &url);
+	if (error == 0)
+		address = wb_buffer_string(&url);
+
+	/*
+	 * The registry gives the address to whoever has the origin the document was published with.  An address of
+	 * another one (a page read at once, published with the URL asked for, that a redirect took elsewhere) is told
+	 * as about:blank.
+	 */
+	if (address != NULL) {
+		memset(&seen, 0, sizeof(seen));
+		view_opener_origin(address, &seen);
+		differs = strcmp(seen.origin, view->page->opener.origin);
+		if (differs != 0)
+			address = "about:blank";
+	}
+
+	/* The entries of the history, the one shown among them. */
+	view_history_reach(view, &reach);
+	entries = (uint64_t)reach.before + 1U + (uint64_t)reach.after;
+	steps = UINT32_MAX;
+	if (entries < UINT32_MAX)
+		steps = (uint32_t)entries;
+
+	frames = view_front_frames(view->front);
+	opener_place(view->instance->openers, frames, address, steps);
+	wb_buffer_release(&url);
 }
 
 /*
@@ -11225,7 +11351,7 @@ view_commit_document(
 	/* The document, at its final URL: a PDF's viewer, or the parse (an HTML one waits for its style sheets without blocking). */
 	finish = 0;
 	if (error == 0) {
-		view_opener_publish(view, page);
+		view_opener_publish(view, page, url);
 		if (pdf != NULL)
 			error = page_load_pdf(page, pdf, url);
 		else
@@ -11520,7 +11646,7 @@ view_restore(
 	/* A page kept for back and forward comes without a redirect this time. */
 	kept.page->opener.redirected = 0;
 	kept.page->opener.hop_policy = 0;
-	view_opener_publish(view, kept.page);
+	view_opener_publish(view, kept.page, kept.page->base);
 	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
@@ -11550,6 +11676,7 @@ view_restore(
 
 	/* Its document learns the entries around it now, and the step holds nothing for another one. */
 	view_history_give(view, view->page, VIEW_STEP_KEEP, index);
+	view_opener_place(view);
 	view_left_release(view, view->history_index);
 
 	/* A page kept while the view's state was another takes the view's now, before it hears that it is shown. */
@@ -11918,7 +12045,7 @@ view_prefetch_page(
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error == 0) {
-			view_opener_publish(view, page);
+			view_opener_publish(view, page, url);
 			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
 		}
 		if (error != 0)
@@ -13190,15 +13317,23 @@ view_update_location(
 	size_t old_length;
 	int differs;
 	int dropped;
+	int unchanged;
 
 	/* The entries the document has now, first: a push may leave the URL as it was. */
 	dropped = view_history_take(view);
 
-	/* The same URL is no change. */
-	if (view->page == NULL || view->page->base == NULL || view->path == NULL)
+	/* The same URL is no change; steps that were dropped are one the window registry hears of. */
+	unchanged = 1;
+	if (view->page != NULL && view->page->base != NULL && view->path != NULL) {
+		differs = strcmp(view->page->base, view->path);
+		if (differs != 0)
+			unchanged = 0;
+	}
+	if (unchanged) {
+		if (dropped != 0)
+			view_opener_place(view);
 		return dropped;
-	if (strcmp(view->page->base, view->path) == 0)
-		return dropped;
+	}
 
 	/* The copies, before either is replaced. */
 	path = strdup(view->page->base);
@@ -13206,6 +13341,8 @@ view_update_location(
 	if (path == NULL || step == NULL) {
 		free(path);
 		free(step);
+		if (dropped != 0)
+			view_opener_place(view);
 		return dropped;
 	}
 
@@ -13229,6 +13366,9 @@ view_update_location(
 	} else {
 		free(step);
 	}
+
+	/* The window registry hears of the new address. */
+	view_opener_place(view);
 	return 1;
 }
 
