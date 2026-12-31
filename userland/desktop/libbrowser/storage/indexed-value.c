@@ -2467,7 +2467,6 @@ val_lookup_node_property(
 		return 1;
 
 	case 'a':
-	case 'Y':
 		matches = val_segment_equals_ascii(segment, "length");
 		if (!matches)
 			return 0;
@@ -2563,6 +2562,15 @@ val_lookup_node_property(
 	case 'C':
 		(void)val_read_item_at(value->bytes, value->length, &at, &item);
 		(void)val_read_item_at(value->bytes, value->length, &at, &second);
+
+		/* The cause, when there is one, is the value that follows. */
+		matches = val_segment_equals_ascii(segment, "cause");
+		if (matches && tag == 'C') {
+			next->kind = VAL_EVAL_NODE;
+			next->pos = at;
+			return 1;
+		}
+
 		matches = val_segment_equals_ascii(segment, "message");
 		if (!matches)
 			return 0;
