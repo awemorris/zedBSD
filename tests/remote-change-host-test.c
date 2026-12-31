@@ -159,6 +159,10 @@ struct world {
 	pthread_cond_t wake;
 	unsigned ended;
 	unsigned stored;
+	unsigned troubles[2];		/* of NODE and NODE + 1 */
+	struct rf_change_state trouble[2];
+	char trouble_path[2][64];
+	unsigned listed_in_callback;	/* what a list asked during the first telling held */
 	struct rf_info stored_info;
 	struct timespec stored_modified;
 	int arm_fsync_on_stored;
@@ -312,6 +316,7 @@ static int sweep_point(int op, unsigned nth, int mode, int error, int persist, i
 static void sweep_ask(struct world *world);
 static void on_stored(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
 static void on_ended(void *context, uint64_t node);
+static void on_troubled(void *context, const struct rf_change_state *state);
 static int wait_ended(struct world *world, unsigned count, int ms);
 static unsigned ended_count(struct world *world);
 static void counts(struct world *world, unsigned *waiting, unsigned *blocked);
@@ -412,6 +417,481 @@ static void test_shrink_appended(void);
 static void test_taken_over_restore(void);
 static void test_flush_wait(void);
 
+/* The changes told of or listed, by node: NODE and NODE + 1. */
+struct listed {
+	unsigned count;
+	struct rf_change_state states[4];
+	char paths[4][64];
+};
+
+static int
+list_one(
+	void *context,
+	const struct rf_change_state *state)
+{
+	struct listed *listed;
+
+	listed = context;
+	if (listed->count < 4U) {
+		listed->states[listed->count] = *state;
+		snprintf(listed->paths[listed->count], sizeof(listed->paths[0]), "%s", state->path);
+		listed->states[listed->count].path = listed->paths[listed->count];
+	}
+	listed->count++;
+	return 0;
+}
+
+static void
+list_changes(
+	struct world *world,
+	struct listed *listed)
+{
+	memset(listed, 0, sizeof(*listed));
+	CHECK(rf_changes_list(world->changes, list_one, listed) == 0);
+}
+
+static unsigned
+troubles(
+	struct world *world,
+	unsigned which)
+{
+	unsigned count;
+
+	(void)pthread_mutex_lock(&world->lock);
+	count = world->troubles[which];
+	(void)pthread_mutex_unlock(&world->lock);
+	return count;
+}
+
+static int
+wait_troubles(
+	struct world *world,
+	unsigned which,
+	unsigned count)
+{
+	int64_t until;
+
+	until = now_ms() + LONG_MS;
+	while (troubles(world, which) < count) {
+		if (now_ms() >= until)
+			return 0;
+		pause_ms(2);
+	}
+	return 1;
+}
+
+/* 1 when the last thing told of the node is this, and its path the file's. */
+static int
+told(
+	struct world *world,
+	unsigned which,
+	int error,
+	int partial,
+	int doubtful)
+{
+	const struct rf_change_state *state;
+	int same;
+
+	(void)pthread_mutex_lock(&world->lock);
+	state = &world->trouble[which];
+	same = state->node == NODE + which && state->error == error && state->partial == partial && state->doubtful == doubtful &&
+	       strcmp(world->trouble_path[which], which == 0 ? "a.txt" : "b.txt") == 0;
+	if (same == 0)
+		fprintf(stderr, "told: node %llu path %s error %d partial %d doubtful %d\n", (unsigned long long)state->node,
+			world->trouble_path[which], state->error, state->partial, state->doubtful);
+	(void)pthread_mutex_unlock(&world->lock);
+	return same;
+}
+
+/* 1 when the list holds exactly one change, of a.txt, in this state. */
+static int
+listed_as(
+	struct world *world,
+	int error,
+	int partial,
+	int doubtful)
+{
+	struct listed listed;
+	const struct rf_change_state *state;
+
+	list_changes(world, &listed);
+	state = &listed.states[0];
+	if (listed.count != 1U || state->node != NODE || state->error != error || state->partial != partial || state->doubtful != doubtful ||
+	    strcmp(state->path, "a.txt") != 0) {
+		fprintf(stderr, "listed: %u, error %d partial %d doubtful %d\n", listed.count, state->error, state->partial, state->doubtful);
+		return 0;
+	}
+	return 1;
+}
+
+/* The server is gone and stays away: no connection opens again. */
+static void
+server_away(
+	struct world *world)
+{
+	struct rf_fake_plan plan;
+
+	server_plain(&plan);
+	plan.operation = "open";
+	plan.error = ECONNREFUSED;
+	rf_fake_set(world->host, &plan);
+}
+
+static void
+server_back(
+	struct world *world)
+{
+	struct rf_fake_plan plan;
+
+	server_plain(&plan);
+	rf_fake_set(world->host, &plan);
+	rf_server_retry(world->server);
+}
+
+/* A change of all of a.txt, of units, not yet released. */
+static void
+all_changed(
+	struct world *world,
+	struct content *content,
+	unsigned units)
+{
+	server_put(world, "a.txt", (size_t)units * UNIT, 1);
+	content_open(world, "a.txt", content);
+	content_begin(world, content);
+	content_write(content, 0, (size_t)units * UNIT, 2);
+}
+
+/* A change the server refuses is told once, with its errno; asked again it is not told again; another reason is. */
+static void
+test_told_blocked(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct fsync_result result;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	all_changed(&world, &content, 5U);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	spy_plan(SPY_OPEN_FILE, 1, SPY_ERRNO, EACCES, 1);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_troubles(&world, 0, 1));
+	CHECK(told(&world, 0, EACCES, 0, 0));
+	CHECK(listed_as(&world, EACCES, 0, 0));
+	CHECK(world.listed_in_callback == 1U);
+
+	/* The same reason again: nothing more is told. */
+	result_open(&result);
+	rf_changes_sync(world.changes, joined, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == EACCES);
+	pause_ms(200);
+	CHECK(troubles(&world, 0) == 1U);
+	CHECK(listed_as(&world, EACCES, 0, 0));
+
+	/* Somebody else writes the file: another reason, told once more. */
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	server_put(&world, "a.txt", 6U * UNIT, 9);
+	result_open(&result);
+	rf_changes_sync(world.changes, joined, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == EIO);
+	CHECK(wait_troubles(&world, 0, 2));
+	CHECK(told(&world, 0, ESTALE, 0, 0));
+	CHECK(listed_as(&world, ESTALE, 0, 0));
+	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("blocked: told once with its errno, again when the reason changed\n");
+}
+
+/* The connection goes in the middle and stays away: told once that the server has a part; before anything is sent, nothing is told. */
+static void
+test_told_disconnected(void)
+{
+	struct world world;
+	struct content content;
+	unsigned which;
+
+	for (which = 0; which < 2; which++) {
+		world_open(&world, 2, 20);
+		all_changed(&world, &content, 40U);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		if (which == 0) {
+			spy_plan(SPY_WRITE, 2, SPY_CUT_AFTER, 0, 0);
+			server_away(&world);
+		} else {
+			server_away(&world);
+			rf_fake_cut(world.host);
+		}
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		if (which == 0) {
+			CHECK(wait_troubles(&world, 0, 1));
+			CHECK(told(&world, 0, 0, 1, 0));
+		}
+		pause_ms(500);
+		CHECK(troubles(&world, 0) == (which == 0 ? 1U : 0U));
+		CHECK(listed_as(&world, 0, which == 0 ? 1 : 0, 0));
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("disconnected: told once when a part is there, not when nothing was sent\n");
+}
+
+/*
+ * A change that was told of goes through while a program still has the file:
+ * all 0 once, whether the program released it or still writes it.
+ */
+static void
+test_told_healed(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct fsync_result result;
+	struct listed listed;
+	unsigned char *mine;
+	size_t size;
+	int descriptor;
+	int writing;
+
+	for (writing = 0; writing < 2; writing++) {
+		world_open(&world, 2, 20);
+		all_changed(&world, &content, 40U);
+		mine = content_bytes(&content, &size);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		spy_plan(SPY_WRITE, 1, SPY_CUT_BEFORE, 0, 0);
+		server_away(&world);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(wait_troubles(&world, 0, 1));
+		CHECK(told(&world, 0, 0, 1, 0));
+		if (writing != 0)
+			CHECK(rf_changes_modify(world.changes, joined) == 0);
+		server_back(&world);
+		if (writing != 0) {
+			wait_connected(&world);
+			result_open(&result);
+			rf_changes_sync(world.changes, joined, result_done, &result);
+			CHECK(result_wait(&result, LONG_MS) == 0);
+		}
+		CHECK(wait_troubles(&world, 0, 2));
+		CHECK(told(&world, 0, 0, 0, 0));
+		list_changes(&world, &listed);
+		if (writing != 0)
+			CHECK(listed_as(&world, 0, 0, 0));
+		else
+			CHECK(listed.count == 0U);
+		CHECK(server_is(&world, "a.txt", mine, size));
+		rf_changes_leave(world.changes, joined, writing != 0 ? RF_CHANGE_CHANGED : RF_CHANGE_SAME, &info.modified, &info.changed);
+		CHECK(wait_ended(&world, 1, LONG_MS));
+		CHECK(troubles(&world, 0) == 2U);
+		(void)close(descriptor);
+		free(mine);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("healed while the file is open: all 0, once\n");
+}
+
+/* A change told of that then ends is not told again: ended says it. */
+static void
+test_told_ended(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct listed listed;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	all_changed(&world, &content, 5U);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	spy_plan(SPY_OPEN_FILE, 1, SPY_ERRNO, EACCES, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_troubles(&world, 0, 1));
+	CHECK(rf_changes_modify(world.changes, joined) == 0);
+	rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(troubles(&world, 0) == 1U);
+	list_changes(&world, &listed);
+	CHECK(listed.count == 0U);
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("healed and ended: told by ended only\n");
+}
+
+/* A send that gives way and goes on, and a plain one, are not told of. */
+static void
+test_told_nothing(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	all_changed(&world, &content, 5U);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 300;
+	(void)pthread_mutex_unlock(&spy.lock);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	wait_calls(SPY_WRITE, 1);
+	CHECK(listed_as(&world, 0, 0, 0));
+	CHECK(rf_changes_modify(world.changes, joined) == 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	pause_ms(200);
+	rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(troubles(&world, 0) == 0U);
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("giving way and a plain send: nothing told\n");
+}
+
+/*
+ * A send that gave way to another change's fsync and then finds the server
+ * gone is told of, though no send of it failed.
+ */
+static void
+test_told_waiting(void)
+{
+	struct world world;
+	struct content content;
+	struct content other;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct fsync_result result;
+	int descriptor;
+
+	world_open(&world, 1, 20);
+	server_put(&world, "b.txt", 5U * UNIT, 3);
+	all_changed(&world, &content, 40U);
+	content_open(&world, "b.txt", &other);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 300;
+	(void)pthread_mutex_unlock(&spy.lock);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	wait_calls(SPY_WRITE, 2);
+	CHECK(rf_changes_begin(world.changes, NODE + 1U, other.copy, &other.change) == 0);
+	content_write(&other, 0, 5U * UNIT, 4);
+	CHECK(rf_changes_join(world.changes, NODE + 1U, &joined, &info, &descriptor) == 0);
+	result_open(&result);
+	rf_changes_sync(world.changes, joined, result_done, &result);
+	wait_calls(SPY_OPEN_FILE, 2);
+	server_away(&world);
+	rf_fake_cut(world.host);
+	CHECK(wait_troubles(&world, 0, 1));
+	CHECK(told(&world, 0, 0, 1, 0));
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	CHECK(result_wait(&result, LONG_MS) == ENETUNREACH);
+	pause_ms(300);
+	CHECK(troubles(&world, 0) == 1U);
+	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	rf_changes_leave(world.changes, other.change, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+	(void)close(descriptor);
+	content_close(&other);
+	content_close(&content);
+	world_close(&world);
+	printf("gave way and then the server went: told once\n");
+}
+
+/* A growth the server has no room for is cut back: told with no part there. */
+static void
+test_told_cut_back(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_fake_plan plan;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 5U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, 9U * UNIT, 2);
+	server_plain(&plan);
+	plan.room = 2U * UNIT;
+	plan.partial = 1;
+	rf_fake_set(world.host, &plan);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_troubles(&world, 0, 1));
+	CHECK(wait_stopped(&world));
+	CHECK(troubles(&world, 0) == 1U);
+	CHECK(told(&world, 0, ENOSPC, 0, 0));
+	CHECK(listed_as(&world, ENOSPC, 0, 0));
+	content_close(&content);
+	world_close(&world);
+	printf("cut back for want of room: told with no part on the server\n");
+}
+
+/* A disk that lost bytes: told once, doubtful. */
+static void
+test_told_doubtful(void)
+{
+	struct world world;
+	struct content content;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, EIO, 110, 100, 1);
+	content_begin(&world, &content);
+	content_write(&content, 10, 200, 2);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_troubles(&world, 0, 1));
+	CHECK(told(&world, 0, EIO, 0, 1));
+	CHECK(listed_as(&world, EIO, 0, 1));
+	pause_ms(200);
+	CHECK(troubles(&world, 0) == 1U);
+	content_close(&content);
+	world_close(&world);
+	printf("bytes lost on this disk: told once, doubtful\n");
+}
+
+/* A change held under a truncating open is not listed or told of; it is again when the open is thrown away. */
+static void
+test_told_held(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *newer;
+	struct rf_version version;
+	struct listed listed;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	all_changed(&world, &content, 5U);
+	version = content.copy->version;
+	spy_plan(SPY_OPEN_FILE, 1, SPY_ERRNO, EACCES, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_troubles(&world, 0, 1));
+	CHECK(rf_changes_begin_empty(world.changes, NODE, "a.txt", &version, &newer, &descriptor) == 0);
+	list_changes(&world, &listed);
+	CHECK(listed.count == 1U && listed.states[0].error == 0 && listed.states[0].partial == 0);
+	pause_ms(200);
+	CHECK(troubles(&world, 0) == 1U);
+	rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(listed_as(&world, EACCES, 0, 0));
+	CHECK(troubles(&world, 0) == 1U);
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("held under a truncating open: not listed, not told of\n");
+}
+
 int
 main(
 	int argc,
@@ -472,6 +952,15 @@ main(
 	test_long_compare();
 	test_disk_full();
 	test_flush_wait();
+	test_told_blocked();
+	test_told_disconnected();
+	test_told_healed();
+	test_told_ended();
+	test_told_nothing();
+	test_told_waiting();
+	test_told_cut_back();
+	test_told_doubtful();
+	test_told_held();
 
 	/* What another writes, and the sweep, with every kind of server; the thread sanitizer takes one. */
 	for (index = 0; index < sizeof(server_kinds) / sizeof(server_kinds[0]); index++) {
@@ -1330,6 +1819,7 @@ world_start(
 	options.edits = world->edits;
 	options.stored = on_stored;
 	options.ended = on_ended;
+	options.troubled = on_troubled;
 	options.context = world;
 	options.senders = world->senders;
 	options.patience_ms = 5000;
@@ -1399,6 +1889,39 @@ on_stored(
 		rf_changes_sync(world->changes, sync, result_done, result);
 	if (arm != 0)
 		fault_arm(1, 0, arm == 2, EIO);
+}
+
+static int
+count_one(
+	void *context,
+	const struct rf_change_state *state)
+{
+	(void)state;
+	(*(unsigned *)context)++;
+	return 0;
+}
+
+static void
+on_troubled(
+	void *context,
+	const struct rf_change_state *state)
+{
+	struct world *world;
+	unsigned which;
+	unsigned listed;
+
+	world = context;
+	listed = 0;
+	CHECK(rf_changes_list(world->changes, count_one, &listed) == 0);
+	which = state->node == NODE ? 0U : 1U;
+	(void)pthread_mutex_lock(&world->lock);
+	if (world->troubles[which] == 0U && which == 0U)
+		world->listed_in_callback = listed;
+	world->troubles[which]++;
+	world->trouble[which] = *state;
+	snprintf(world->trouble_path[which], sizeof(world->trouble_path[0]), "%s", state->path);
+	(void)pthread_cond_broadcast(&world->wake);
+	(void)pthread_mutex_unlock(&world->lock);
 }
 
 static void

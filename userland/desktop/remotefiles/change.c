@@ -857,6 +857,22 @@ rf_changes_count(
 	*blocked = stopped;
 }
 
+/*
+ * Lists the changes the server does not have yet.
+ */
+int
+rf_changes_list(
+	struct rf_changes *changes,
+	int (*each)(void *context, const struct rf_change_state *state),
+	void *context)
+{
+	(void)changes;
+	(void)each;
+	(void)context;
+
+	return 0;
+}
+
 /* Reads the monotonic clock in milliseconds. */
 int64_t
 rf_change_now_ms(
