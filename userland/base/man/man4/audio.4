@@ -140,6 +140,10 @@ has moved it; once it is mapped, read and write of that direction fail with
 A mapped direction does not run until
 .B KERN_AUDIO_SET_TRIGGER
 starts it.
+.PP
+A mapping is always the ring itself.
+The kernel does not silence what the hardware has played from it, so a program
+that falls behind plays old sound again unless it silences those bytes itself.
 .SS The volume node
 .BI /dev/mixer N
 can be open any number of times.
@@ -295,8 +299,6 @@ A device is shared only through a program such as
 .BR audiod (8):
 the stream node admits one open.
 The format is one for both directions.
-.B KERN_AUDIO_CAP_MMAP_COPY
-is defined but is never reported, so a mapping is always the ring itself.
 .SH SEE ALSO
 .BR hda (4),
 .BR usb-audio (4),

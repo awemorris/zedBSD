@@ -44,6 +44,9 @@
 /* The parts of a highlight's style that paint something. */
 #define HIGHLIGHT_PAINTED	(CSS_HIGHLIGHT_COLOR | CSS_HIGHLIGHT_BACKGROUND | CSS_HIGHLIGHT_DECORATION | CSS_HIGHLIGHT_SHADOW)
 
+/* The ground of the text a URL names when no ::target-text rule gives it a color or a ground, with black text on it. */
+#define HIGHLIGHT_TARGET_GROUND	0xffe4d5ffU
+
 /* The memory's first size, which it doubles from. */
 #define HIGHLIGHT_MEMO_FIRST	64U
 
@@ -88,6 +91,8 @@ struct highlight_memo {
 struct highlight_kept {
 	uint32_t color;
 	uint32_t color_target;
+	/* Set for a named text painted over the default colors, which are not inherited. */
+	int defaulted;
 };
 
 /* What the making of one table holds. */
@@ -251,6 +256,7 @@ page_highlights_make(
 	/* The places find in the page found in this document, and the text a directive named. */
 	marked = page_find_marked(page, window->document);
 	targeted = bind_text_target_count(window) != 0U;
+	css_engine_target_marked(engine, targeted);
 
 	/* A page without highlights, selection, places and named text ends here, before anything is taken. */
 	found = bind_highlights_at(window, 0, &highlight);
@@ -347,7 +353,7 @@ page_highlights_make(
 			if (marked)
 				error = highlight_found_styles(&making);
 			if (error == 0 && targeted)
-				error = highlight_fixed_style(&making, 0xffe4d5ffU, &making.target_style);
+				error = highlight_fixed_style(&making, HIGHLIGHT_TARGET_GROUND, &making.target_style);
 		}
 	}
 	all = entries.items;
@@ -1001,11 +1007,7 @@ highlight_style(
 	size_t index;
 	int error;
 
-	/* The text a directive named and find's places have their fixed styles. */
-	if (rank == making->target) {
-		*style = making->target_style;
-		return 0;
-	}
+	/* Find's places have their fixed styles. */
 	if (rank >= making->find) {
 		*style = making->find_styles[rank - making->find];
 		return 0;
@@ -1038,6 +1040,10 @@ highlight_style(
 			return error;
 	}
 
+	/* The text a URL names is painted in the default colors where no rule gives it anything. */
+	if (rank == making->target && found == HIGHLIGHT_NO_STYLE)
+		found = making->target_style;
+
 	/* Succeeded: the element's style. */
 	*style = found;
 	return 0;
@@ -1058,6 +1064,7 @@ highlight_compute(
 	const struct css_style *inherited;
 	struct dom_element *parent;
 	uint32_t painted;
+	int pseudo;
 	int error;
 
 	/* The element's style, or the one of the element above when the engine keeps none; with neither, it takes what that takes. */
@@ -1072,24 +1079,31 @@ highlight_compute(
 		return 0;
 	}
 
-	/* An element no ::selection rule matched takes what the one above takes, without a cascade. */
-	if (rank == making->selection && (element_style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_SELECTION)) == 0) {
+	/* Which highlight the rank is. */
+	pseudo = CSS_PSEUDO_ELEMENT_HIGHLIGHT;
+	if (rank == making->selection)
+		pseudo = CSS_PSEUDO_ELEMENT_SELECTION;
+	if (rank == making->target)
+		pseudo = CSS_PSEUDO_ELEMENT_TARGET_TEXT;
+
+	/* An element no ::selection or ::target-text rule matched takes what the one above takes, without a cascade. */
+	if (pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT && (element_style->pseudo_elements & (1 << pseudo)) == 0) {
 		*style = above;
 		return 0;
 	}
 
 	/* The cascade of the highlight over the element, inheriting from the one above. */
 	inherited = highlight_inherited(making, above);
-	error = css_engine_compute_highlight(making->engine, element, making->given[rank].name, element_style, inherited, making->scratch);
+	error = css_engine_compute_highlight(making->engine, element, pseudo, making->given[rank].name, element_style, inherited, making->scratch);
 	if (error != 0)
 		return error;
 
 	/*
-	 * A style that paints nothing is none, and the elements below inherit nothing from it.  A selection's counts with whatever
-	 * its rules give it, a transparent ground too: it takes the place of the engine's color.
+	 * A style that paints nothing is none, and the elements below inherit nothing from it.  A selection's and a named text's
+	 * count with whatever their rules give them, a transparent ground too: it takes the place of the default color.
 	 */
 	painted = making->scratch->highlight_declared & HIGHLIGHT_PAINTED;
-	if (rank == making->selection)
+	if (pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT)
 		painted = making->scratch->highlight_declared;
 	if (painted == 0U) {
 		*style = HIGHLIGHT_NO_STYLE;
@@ -1110,12 +1124,23 @@ highlight_compute(
 	made.line_thickness_kind = making->scratch->text_decoration_thickness_kind;
 	made.line_thickness = making->scratch->text_decoration_thickness;
 	made.line_offset = making->scratch->text_underline_offset;
+	memset(&kept, 0, sizeof(kept));
+
+	/*
+	 * A named text whose rules give neither a color nor a ground (only a decoration, say) is painted over the default
+	 * colors, which the elements below do not inherit: a color rule of theirs takes both away.
+	 */
+	if (pseudo == CSS_PSEUDO_ELEMENT_TARGET_TEXT && (made.declared & (CSS_HIGHLIGHT_COLOR | CSS_HIGHLIGHT_BACKGROUND)) == 0U) {
+		made.declared |= CSS_HIGHLIGHT_COLOR | CSS_HIGHLIGHT_BACKGROUND;
+		made.color = 0xff000000U;
+		made.background = HIGHLIGHT_TARGET_GROUND;
+		kept.defaulted = 1;
+	}
 	error = wb_vector_push(&making->table->styles, &made);
 	if (error != 0)
 		return error;
 
 	/* And what the elements below inherit beside it. */
-	memset(&kept, 0, sizeof(kept));
 	kept.color = making->scratch->color;
 	kept.color_target = making->scratch->color_target;
 	error = wb_vector_push(&making->kept, &kept);
@@ -1147,6 +1172,8 @@ highlight_inherited(
 	inherited = making->above;
 	memset(inherited, 0, sizeof(*inherited));
 	inherited->highlight_declared = made->declared;
+	if (kept->defaulted != 0)
+		inherited->highlight_declared &= ~(CSS_HIGHLIGHT_COLOR | CSS_HIGHLIGHT_BACKGROUND);
 	inherited->background_color = made->background;
 	inherited->color = kept->color;
 	inherited->color_target = kept->color_target;

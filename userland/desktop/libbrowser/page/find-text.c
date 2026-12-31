@@ -40,6 +40,7 @@ static const uint16_t find_half_kana[63] = {
 };
 
 static int find_is_space(uint16_t unit);
+static int find_space_kept(const struct find_folding *folding);
 static int find_is_unseen(uint16_t unit);
 static int find_is_mark(uint16_t unit);
 static int find_is_wide(uint16_t unit);
@@ -99,6 +100,7 @@ find_text_fold(
 	int unseen;
 	int mark;
 	int typed;
+	int kept;
 	int error;
 
 	/* One unit of the text at a time. */
@@ -112,6 +114,15 @@ find_text_fold(
 
 		/* A part of the text drops the waiting white space and stays a key of its own. */
 		if (unit == 0) {
+			/* A no-break space before the parting is there all the same. */
+			kept = find_space_kept(folding);
+			if (kept) {
+				error = find_key_add(keys, ' ', folding->space_from, folding->space_to);
+				if (error != 0)
+					return error;
+			}
+
+			/* The parting itself. */
 			folding->space = 0;
 			error = find_key_add(keys, 0, at, at + 1U);
 			if (error != 0)
@@ -127,10 +138,13 @@ find_text_fold(
 				folding->space = 1;
 				folding->space_from = at;
 				folding->space_line = 0;
+				folding->space_hard = 0;
 			}
 			folding->space_to = at + 1U;
 			if (unit == '\n')
 				folding->space_line = 1;
+			if (unit == 0xa0 || unit == 0x202f)
+				folding->space_hard = 1;
 			folding->at++;
 			continue;
 		}
@@ -167,8 +181,9 @@ find_text_fold(
 	if (folding->at < folding->length)
 		return 0;
 
-	/* The words keep the white space at their end. */
-	if (folding->words && folding->space) {
+	/* The words keep the white space at their end, and a text its no-break space. */
+	kept = find_space_kept(folding);
+	if (kept || (folding->words && folding->space)) {
 		error = find_key_add(keys, ' ', folding->space_from, folding->space_to);
 		if (error != 0)
 			return error;
@@ -302,6 +317,19 @@ find_text_match(
 	}
 
 	/* Succeeded: the keys are matched this far. */
+	return 0;
+}
+
+/* Tells whether the waiting white space stays at the end of a block: it holds a no-break space and the folding keeps those. */
+static int
+find_space_kept(
+	const struct find_folding *folding)
+{
+	/* White space waits, a part of it cannot be broken, and that is asked for. */
+	if (folding->space && folding->space_hard && (folding->flags & FIND_TEXT_HARD_SPACES) != 0U)
+		return 1;
+
+	/* Any other white space is given up there. */
 	return 0;
 }
 
@@ -447,15 +475,17 @@ find_space_add(
 {
 	int before_wide;
 	int after_wide;
+	int kept;
 	int error;
 
 	/* Nothing waits. */
 	if (!folding->space)
 		return 0;
+	kept = find_space_kept(folding);
 	folding->space = 0;
 
-	/* A text's white space at the start of a block is not there; the words' counts. */
-	if (!folding->words && (keys->count == 0 || keys->keys[keys->count - 1U] == 0))
+	/* A text's white space at the start of a block is not there, a no-break space apart; the words' counts. */
+	if (!folding->words && !kept && (keys->count == 0 || keys->keys[keys->count - 1U] == 0))
 		return 0;
 
 	/* A line break between two characters written without spaces is not seen. */

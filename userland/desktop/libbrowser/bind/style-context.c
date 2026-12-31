@@ -1269,6 +1269,8 @@ style_context_compute_once(
 	struct dom_element *ancestor;
 	struct css_style *inherited;
 	uint32_t doc_generation;
+	const uint16_t *rules;
+	size_t rules_length;
 	int error;
 
 	/* A retired or differently owned element has no resolved declaration. */
@@ -1321,6 +1323,16 @@ style_context_compute_once(
 		}
 	}
 
+	/* A view transition's pseudo-element is matched by the user agent's rules of the names the document's transition shows. */
+	if (pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW && window->host.view_transition_rules != NULL) {
+		window->host.view_transition_rules(window->host.context, window->document, &rules, &rules_length);
+		error = css_engine_set_transition_rules(engine, rules, rules_length);
+		if (error != 0) {
+			wb_vector_release(&ancestors);
+			return error;
+		}
+	}
+
 	/* Keeps the previous ancestor's computed inheritance in checked C storage. */
 	inherited = malloc(sizeof(*inherited));
 	if (inherited == NULL) {
@@ -1367,6 +1379,7 @@ style_context_compute_work(
 	uint32_t met;
 	size_t index;
 	int contained;
+	int highlight;
 	int error;
 
 	/* The measure of the digit 0 (the style thread asks the text), and the styles a changed width makes stale. */
@@ -1394,8 +1407,9 @@ style_context_compute_work(
 	if (args->pseudo == CSS_PSEUDO_ELEMENT_NONE || parent == NULL)
 		return 0;
 
-	/* A highlight, or the selection, inherits from the same one of the elements above. */
-	if (args->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || args->pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
+	/* A highlight inherits from the same one of the elements above. */
+	highlight = css_pseudo_is_highlight(args->pseudo);
+	if (highlight)
 		return style_context_highlight(args);
 
 	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
@@ -1417,7 +1431,7 @@ style_context_compute_work(
 	return 0;
 }
 
-/* Computes the style of a ::highlight() or the ::selection of the last ancestor (the element), inheriting from the same one of those above. */
+/* Computes the style of a highlight pseudo-element of the last ancestor (the element), inheriting from the same one of those above. */
 static int
 style_context_highlight(
 	struct style_context_args *args)
@@ -1441,7 +1455,7 @@ style_context_highlight(
 			break;
 		chain[1] = chain[0];
 		parent = &chain[1];
-		error = css_engine_compute_highlight(args->engine, ancestor, args->name, &chain[0], index == args->ancestors->count ? NULL : &chain[2], args->style);
+		error = css_engine_compute_highlight(args->engine, ancestor, args->pseudo, args->name, &chain[0], index == args->ancestors->count ? NULL : &chain[2], args->style);
 		if (error == 0)
 			chain[2] = *args->style;
 	}

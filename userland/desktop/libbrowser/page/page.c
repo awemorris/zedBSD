@@ -1089,6 +1089,7 @@ page_destroy(
 	page_styles_retired_release(page);
 	css_engine_destroy(page->query_css);
 	css_motions_destroy(page->motions);
+	page_timeline_table_release(&page->timelines);
 	page_box_index_release(page);
 	page_sheets_release(page);
 	page_render_block_release(page);
@@ -7655,12 +7656,14 @@ page_transition_bases_collect(
 
 /*
  * Finds the keys the pass keeps of a style with the same values, or begins them in the place of the oldest ones; NULL when there is no
- * memory.  Styles are the same when their bytes are: what they point to does not change within a pass.
+ * memory.  Styles are the same when their bytes are: what they point to does not change within a pass.  The keys the caller uses
+ * besides (in_use, NULL for none) stay.
  */
 static struct page_transition_keyed *
 page_transition_keyed_find(
 	struct page_transition_pass *pass,
-	const struct css_style *style)
+	const struct css_style *style,
+	const struct page_transition_keyed *in_use)
 {
 	struct page_transition_keyed *keyed;
 	size_t index;
@@ -7677,7 +7680,9 @@ page_transition_keyed_find(
 			return &pass->keyed[index];
 	}
 
-	/* A new one, with no key yet. */
+	/* A new one, with no key yet; the place after the oldest when the caller uses that one. */
+	if (&pass->keyed[pass->keyed_next] == in_use)
+		pass->keyed_next = (pass->keyed_next + 1U) % PAGE_TRANSITION_KEYED;
 	keyed = &pass->keyed[pass->keyed_next];
 	pass->keyed_next = (pass->keyed_next + 1U) % PAGE_TRANSITION_KEYED;
 	memcpy(&keyed->style, style, sizeof(*style));
@@ -7765,7 +7770,7 @@ page_transition_report(
 	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
 	cascaded_keys = NULL;
-	given_keys = page_transition_keyed_find(pass, given);
+	given_keys = page_transition_keyed_find(pass, given, NULL);
 
 	/*
 	 * So are the frames of an @keyframes animation, which cover the value they give: the value without them (the base) is the one
@@ -7785,7 +7790,7 @@ page_transition_report(
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL) {
 			cascaded = css_motions_cascade_style(pass->scope->motions, element, given, &unmoved) ? &unmoved : given;
-			cascaded_keys = cascaded == given ? given_keys : page_transition_keyed_find(pass, cascaded);
+			cascaded_keys = cascaded == given ? given_keys : page_transition_keyed_find(pass, cascaded, given_keys);
 		}
 		style = entry->motion >= 0 ? cascaded : given;
 		if (!page_transition_key(entry->motion >= 0 ? cascaded_keys : given_keys, style, index, entry->property, &key, &style_smooth))
@@ -8639,6 +8644,7 @@ page_child_motions_make(
 
 	/* Connects the frame's motions table to the page clock. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
+	css_motions_watch_timelines(state->motions, page_child_timelines_changed, state);
 	window->motions_state = state;
 
 	/* Succeeded: the window keeps it. */
@@ -14250,6 +14256,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
+	page->timelines.serial = 0;
 	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
@@ -14863,6 +14870,7 @@ page_gather_styles(
 	if (page->motions == NULL) {
 		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+			css_motions_watch_timelines(page->motions, page_timelines_changed, page);
 
 			/* A view transition's tree is laid out at every frame by page_view_transition_tick. */
 			css_motions_transition_framed(page->motions);

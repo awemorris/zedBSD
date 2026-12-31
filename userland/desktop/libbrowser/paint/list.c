@@ -9343,13 +9343,13 @@ list_highlight_ink(
 	layers = highlights->layers.items;
 	for (layer = span->first + span->count; layer > span->first; layer--) {
 		style = (const struct layout_highlight_style *)highlights->styles.items + layers[layer - 1U].style;
-		if ((style->declared & CSS_HIGHLIGHT_COLOR) != 0U) {
+		if ((style->declared & (CSS_HIGHLIGHT_COLOR | CSS_HIGHLIGHT_COLOR_CURRENT)) == CSS_HIGHLIGHT_COLOR) {
 			*ink = style->color;
 			return 1;
 		}
 	}
 
-	/* No highlight over the span declares a color. */
+	/* No highlight over the span declares a color of its own. */
 	return 0;
 }
 
