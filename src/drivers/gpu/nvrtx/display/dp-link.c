@@ -232,7 +232,7 @@ nvrtx_dp_probe(
 
 	kern_free(edid);
 
-	nvrtx_stage_mark("dp caps output %x: rev %02x rate %02x lanes %u%s%s%s sink %u%s, TMDS to %u kHz, source rate %02x",
+	nvrtx_stage_note("dp caps output %x: rev %02x rate %02x lanes %u%s%s%s sink %u%s, TMDS to %u kHz, source rate %02x",
 	    (unsigned)aux.display_id,
 	    (unsigned)caps.revision,
 	    (unsigned)caps.max_rate,
@@ -364,7 +364,7 @@ nvrtx_dp_link_on(
 	display->dp_enhanced = enhanced;
 
 	/* Succeeded: the link is trained. */
-	nvrtx_stage_mark("dp link on rate=%02x lanes=%u tries=%u status=%02x %02x %02x ok",
+	nvrtx_stage_note("dp link on rate=%02x lanes=%u tries=%u status=%02x %02x %02x ok",
 	    (unsigned)link->rate, (unsigned)link->lanes, tries,
 	    (unsigned)lanes[0], (unsigned)lanes[1], (unsigned)lanes[2]);
 	return 0;
@@ -518,7 +518,7 @@ nvrtx_dp_stream(
 	}
 
 	/* Succeeded: the stream is set up. */
-	nvrtx_stage_mark("dp stream head %u sor %u: watermark %u, blank symbols %u and %u",
+	nvrtx_stage_note("dp stream head %u sor %u: watermark %u, blank symbols %u and %u",
 	    (unsigned)head, (unsigned)sor, (unsigned)stream.watermark,
 	    (unsigned)stream.hblank_symbols, (unsigned)stream.vblank_symbols);
 	return 0;
@@ -627,7 +627,7 @@ nvrtx_dp_request(
 		request->lanes_ok = 1;
 
 	/* Says what the receiver asked. */
-	nvrtx_stage_mark("dp irq: output %x: sinks %02x vector %02x lanes %02x %02x align %02x",
+	nvrtx_stage_note("dp irq: output %x: sinks %02x vector %02x lanes %02x %02x align %02x",
 	    (unsigned)aux.display_id, (unsigned)status[0], (unsigned)status[1], (unsigned)status[2], (unsigned)status[3], (unsigned)status[4]);
 
 	/* Succeeded: the request is read. */

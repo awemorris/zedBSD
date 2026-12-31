@@ -198,7 +198,7 @@ nvenc_start(
 	int error;
 
 	/* Marks the start of the bring-up in the stage log. */
-	nvrtx_stage_mark("nvenc-channel begin");
+	nvrtx_stage_note("nvenc-channel begin");
 
 	/* The encoder's channel lives in the work channel's space. */
 	if (gpu->work.ready == 0) {
@@ -250,7 +250,7 @@ nvenc_start(
 		return error;
 
 	/* Succeeded: the encoder takes work. */
-	nvrtx_stage_mark("nvenc-channel ok: class %x, channel %u on runlist %u%s", (unsigned)nvenc->nvenc_class, (unsigned)NVENC_CHID,
+	nvrtx_stage_note("nvenc-channel ok: class %x, channel %u on runlist %u%s", (unsigned)nvenc->nvenc_class, (unsigned)NVENC_CHID,
 	    (unsigned)nvenc->runlist, privileged != 0 ? ", admin" : "");
 	return 0;
 }
@@ -676,7 +676,7 @@ nvenc_find(
 	}
 
 	/* The encoder found, by the table's entry and the falcons' list. */
-	nvrtx_stage_mark("nvenc-channel: engine %x on runlist %u, context %u bytes", (unsigned)nvenc->engine_descriptor,
+	nvrtx_stage_note("nvenc-channel: engine %x on runlist %u, context %u bytes", (unsigned)nvenc->engine_descriptor,
 	    (unsigned)nvenc->runlist, (unsigned)nvenc->context_bytes);
 
 	/* Succeeded: the encoder is known. */
@@ -858,7 +858,7 @@ nvenc_context(
 
 	/* No context, nothing to promote. */
 	if (nvenc->context_made == 0) {
-		nvrtx_stage_mark("nvenc-channel: the encoder has no engine context to promote");
+		nvrtx_stage_note("nvenc-channel: the encoder has no engine context to promote");
 		return 0;
 	}
 
@@ -946,7 +946,7 @@ nvenc_first(
 
 	/* Opens the channel to work. */
 	__atomic_store_n(&nvenc->ready, 1, __ATOMIC_RELEASE);
-	nvrtx_stage_mark("nvenc-channel: the encoder released %08x itself", (unsigned)released);
+	nvrtx_stage_note("nvenc-channel: the encoder released %08x itself", (unsigned)released);
 
 	/* Succeeded: the encoder took methods and wrote memory. */
 	return 0;
