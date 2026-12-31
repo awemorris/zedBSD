@@ -19,6 +19,7 @@
 #include "vm/raw.h"
 #include "vm/raw-bytes.h"
 #include "vm/raw-float.h"
+#include "vm/raw-vector.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -500,6 +501,7 @@ raw_loop(
 	int moved;
 	int reason;
 	int status;
+	int trapped;
 
 	/* The heap whose frames these are, and the agent whose requests the branches look at. */
 	realm = run->realm;
@@ -1006,6 +1008,17 @@ raw_loop(
 				/* An instruction of the host's (the check lets no other in), after which the memory is read again. */
 				run->pc = pc;
 				operation = word & 0xFFFFU;
+
+				/* The vector instructions have a loop of their own, which gives back the first that is none. */
+				if (operation >= VM_RAW_VECTOR_FIRST && operation < VM_RAW_HOST_FIRST) {
+					pc = vm_raw_vector_run(words, pc, registers, instance->globals, memory, memory_bytes,
+					    mode == RAW_LOOP_SINGLE, &trapped);
+					if (trapped != 0) {
+						status = raw_trap(run, instance, pc, VM_RAW_TRAP_MEMORY);
+						return status;
+					}
+					continue;
+				}
 				if (operation < VM_RAW_HOST_FIRST || operation >= VM_RAW_OP_COUNT)
 					return EINVAL;
 				status = instance->host->operation(realm, instance, run->code, &words[pc], registers);
@@ -1924,6 +1937,12 @@ raw_check_register(
 	case 'r':
 		/* A number register, which the collector does not read. */
 		if (number >= code->raw_numbers)
+			return EINVAL;
+		break;
+	case 'x':
+	case 'y':
+		/* The first of the two number registers of a vector. */
+		if (number + 1U >= code->raw_numbers)
 			return EINVAL;
 		break;
 	case 'e':

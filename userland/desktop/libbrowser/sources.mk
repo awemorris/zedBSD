@@ -76,6 +76,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/async_iter.c \
 	$(LIBBROWSER_DIR)/vm/interpreter.c \
 	$(LIBBROWSER_DIR)/vm/raw.c \
+	$(LIBBROWSER_DIR)/vm/raw-vector.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
