@@ -256,6 +256,9 @@ static int prelude_frame_holds(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_frame_remote(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_take_text_directive(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_text_directive(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_same_origin_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_page_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5231,6 +5234,92 @@ prelude_set_attribute_navigator(
 		return vm_throw_type_error(realm, "setAttributeNavigator: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->attribute_navigator = vm_value_as_cell(navigator);
+	return 0;
+}
+
+/* takeTextDirective(): the fragment directive the window's document was loaded with, or null. */
+static int
+prelude_take_text_directive(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+	const char *directive;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_NULL;
+
+	/* A document that came with none. */
+	window = bind_window_of(realm);
+	if (window->text_target == NULL || window->text_target->arrived == NULL)
+		return 0;
+
+	/* The directive as a string. */
+	directive = window->text_target->arrived;
+	string = vm_string_from_utf8(realm->heap, directive, strlen(directive));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* setTextDirective(value, allowed): the directive to be put to the window's document (null takes the marks away). */
+static int
+prelude_set_text_directive(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer directive;
+	int present;
+	int allowed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The directive, when a string. */
+	wb_buffer_init(&directive);
+	status = prelude_utf8_argument(args, count, 0, &directive, &present);
+
+	/* Whether it may scroll. */
+	allowed = js_argument(args, count, 1) == vm_value_boolean(1);
+	if (status == 0)
+		status = bind_window_set_text_directive(bind_window_of(realm), present ? wb_buffer_string(&directive) : NULL, allowed);
+	wb_buffer_release(&directive);
+	return status;
+}
+
+/* sameOriginNavigator(): whether the window whose script is navigating this one is of its document's origin. */
+static int
+prelude_same_origin_navigator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int same;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Outside a navigation entry the window navigates itself. */
+	window = bind_window_of(realm);
+	same = 1;
+	if (window->navigation_depth != 0U)
+		same = prelude_navigator_of_origin(window, bind_window_origin(window));
+	*result = vm_value_boolean(same);
 	return 0;
 }
 
@@ -17375,6 +17464,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setAttributeNavigator", 1, prelude_set_attribute_navigator, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setAttributeNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "takeTextDirective", 0, prelude_take_text_directive, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "takeTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTextDirective", 2, prelude_set_text_directive, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sameOriginNavigator", 0, prelude_same_origin_navigator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "sameOriginNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
 	if (status == 0)

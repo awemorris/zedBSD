@@ -6,34 +6,27 @@
  */
 
 /*
- * The backend of the device layer on a run, for buffers: a WebGPU buffer is a
- * VkBuffer and its memory, mapped for MAP_READ (read back) and MAP_WRITE
+ * The backend of the device layer on a run, and its buffers: a WebGPU buffer
+ * is a VkBuffer and its memory, mapped for MAP_READ (read back) and MAP_WRITE
  * (uploaded), else the GPU's own.  writeBuffer and mappedAtCreation copy from
  * staging memory in the batch being recorded.  The contents are zero before the
  * first use: mapped memory is cleared by the CPU when it is made, and the
- * GPU's own is filled before the first write that does not cover all of it.
+ * GPU's own is filled before the first command that uses it without writing all
+ * of it (run-barrier.c).
  *
- * Nothing but buffers is run on the GPU yet: the other kinds are refused.
+ * Of the other objects, only compute pipelines (run-pipeline.c) and the sets of
+ * bind groups (run-sets.c) run on the GPU yet; the rest are refused.
  */
 
 #include "webgpu/run-internal.h"
 
 #include "webgpu/buffer.h"
+#include "webgpu/pipeline.h"
 
 #include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* One buffer of the GPU's, on the run's list while its object lives. */
-struct webgpu_run_buffer {
-	struct webgpu_run_buffer *next, *previous;
-	struct webgpu_object *object;
-	VkBuffer buffer;
-	struct webgpu_memory memory;
-	uint64_t size;			/* of the VkBuffer: a multiple of 4, never 0 */
-	uint8_t cleared;		/* the contents are zero, or all of them are written */
-};
 
 /* What a use of WebGPU asks of a VkBuffer. */
 struct run_usage {
@@ -56,14 +49,11 @@ static int run_make(void *native, struct webgpu_object *object, const char **why
 static void run_release(void *native, struct webgpu_object *object);
 static int run_write(void *native, struct webgpu_buffer *buffer, uint64_t offset, const void *bytes, uint64_t size);
 static int run_write_texture(void *native, const struct webgpu_texture_write *write, const void *bytes);
-static int run_submit(void *native, struct webgpu_commands *const *commands, uint32_t count);
 static uint64_t run_serial(void *native);
 static int run_read(void *native, struct webgpu_buffer *buffer, uint64_t offset, uint64_t size, void *bytes);
 static int run_store(void *native, struct webgpu_buffer *buffer, uint64_t offset, uint64_t size, const void *bytes);
 static int run_buffer_create(struct webgpu_run *run, struct webgpu_run_buffer *kept, uint32_t usage);
 static void run_buffer_free(struct webgpu_run *run, struct webgpu_run_buffer *kept);
-static int run_copy_barrier(struct webgpu_run *run, struct webgpu_buffer *buffer, VkCommandBuffer command);
-static struct webgpu_track *run_track(void *resource);
 static int run_coherent(struct webgpu_run *run, const struct webgpu_memory *memory, int flush);
 
 /* The backend of a run; the table is constant. */
@@ -72,15 +62,15 @@ const struct webgpu_backend webgpu_run_backend = {
 	run_release,
 	run_write,
 	run_write_texture,
-	run_submit,
+	webgpu_run_submit,
 	run_serial,
 	run_read,
 	run_store
 };
 
 /*
- * Frees what the objects still alive have on the GPU, and the scope and
- * barriers the copies used.  The device is closed after it.
+ * Frees what the buffers still alive have on the GPU, and the scopes and
+ * barriers the commands used.  The device is closed after it.
  */
 void
 webgpu_run_buffers_close(
@@ -90,10 +80,13 @@ webgpu_run_buffers_close(
 	while (run->buffers != NULL)
 		run_buffer_free(run, run->buffers);
 
-	/* The scope of the copies and its barriers. */
+	/* The scopes of the commands and their barriers. */
 	webgpu_scope_free(run->scope);
 	run->scope = NULL;
+	webgpu_scope_free(run->zero_scope);
+	run->zero_scope = NULL;
 	wb_vector_release(&run->barriers);
+	wb_vector_release(&run->buffer_barriers);
 }
 
 /* The VkBuffer of a buffer object made on the run. */
@@ -110,7 +103,7 @@ webgpu_run_buffer_of(
 	return kept->buffer;
 }
 
-/* Makes the VkBuffer and the memory of a buffer object. */
+/* Makes what an object needs on the GPU: a buffer's VkBuffer and memory, or a compute pipeline. */
 static int
 run_make(
 	void *native,
@@ -122,14 +115,20 @@ run_make(
 	struct webgpu_run_buffer *kept;
 	int error;
 
-	/* Only buffers run on the GPU yet. */
+	/* A compute pipeline has its own making. */
+	run = native;
+	if (object->kind == WEBGPU_KIND_COMPUTE_PIPELINE) {
+		error = webgpu_run_pipeline_make(run, (struct webgpu_compute_pipeline *)object, why);
+		return error;
+	}
+
+	/* Of the rest, only buffers run on the GPU yet. */
 	if (object->kind != WEBGPU_KIND_BUFFER) {
 		*why = "this kind of object does not run on the GPU";
 		return ENOTSUP;
 	}
 
 	/* A lost run makes nothing. */
-	run = native;
 	if (run->device == VK_NULL_HANDLE || run->lost)
 		return EIO;
 
@@ -164,7 +163,7 @@ run_make(
 	return 0;
 }
 
-/* Frees what a buffer object has on the GPU, once the batches that use it are over. */
+/* Frees what an object has on the GPU, once the batches that use it are over. */
 static void
 run_release(
 	void *native,
@@ -173,6 +172,12 @@ run_release(
 	/* A bind group's sets go with it. */
 	if (object->kind == WEBGPU_KIND_GROUP) {
 		webgpu_run_group_release(native, object);
+		return;
+	}
+
+	/* A compute pipeline's VkPipeline too. */
+	if (object->kind == WEBGPU_KIND_COMPUTE_PIPELINE) {
+		webgpu_run_pipeline_release(native, object);
 		return;
 	}
 
@@ -197,7 +202,6 @@ run_write(
 	struct webgpu_staging place;
 	VkCommandBuffer command;
 	VkBufferCopy region;
-	int covers;
 	int error;
 
 	/* A lost run records nothing. */
@@ -219,26 +223,28 @@ run_write(
 	if (error != 0)
 		return error;
 
-	/* A write of a part of a buffer never written is preceded by its zeros. */
-	covers = 0;
-	if (offset == 0 && size >= buffer->size)
-		covers = 1;
-	if (!kept->cleared && !covers) {
-		error = run_copy_barrier(run, buffer, command);
-		if (error != 0)
-			return error;
-		vkCmdFillBuffer(command, kept->buffer, 0U, VK_WHOLE_SIZE, 0U);
-	}
-	kept->cleared = 1U;
-
-	/* The copy, after what used the buffer before. */
-	error = run_copy_barrier(run, buffer, command);
+	/* The one use of the copy, which needs the zeros of a buffer never written unless it writes it whole. */
+	error = webgpu_run_scope_begin(run);
 	if (error != 0)
 		return error;
+	error = webgpu_run_use(run, buffer, WEBGPU_USE_COPY_DST);
+	if (error != 0)
+		return error;
+
+	/* The zeros and barriers, without zeros for a buffer written whole. */
+	if (offset == 0 && size >= buffer->size)
+		run->overwritten = &buffer->object;
+	error = webgpu_run_enter(run, run->scope);
+	run->overwritten = NULL;
+	if (error != 0)
+		return error;
+
+	/* The copy. */
 	region.srcOffset = place.offset;
 	region.dstOffset = offset;
 	region.size = size;
 	vkCmdCopyBuffer(command, place.buffer, kept->buffer, 1U, &region);
+	kept->cleared = 1U;
 
 	/* Succeeded: the write is in the batch. */
 	return 0;
@@ -254,21 +260,6 @@ run_write_texture(
 	UNUSED_PARAMETER(native);
 	UNUSED_PARAMETER(write);
 	UNUSED_PARAMETER(bytes);
-
-	/* Not run on the GPU yet. */
-	return ENOTSUP;
-}
-
-/* Command buffers are not run yet. */
-static int
-run_submit(
-	void *native,
-	struct webgpu_commands *const *commands,
-	uint32_t count)
-{
-	UNUSED_PARAMETER(native);
-	UNUSED_PARAMETER(commands);
-	UNUSED_PARAMETER(count);
 
 	/* Not run on the GPU yet. */
 	return ENOTSUP;
@@ -434,66 +425,6 @@ run_buffer_free(
 	webgpu_run_retire(run, WEBGPU_RETIRED_BUFFER, (uint64_t)kept->buffer, &kept->memory);
 	kept->object->native = NULL;
 	free(kept);
-}
-
-/* Records the barrier a copy into a buffer needs, and notes the use. */
-static int
-run_copy_barrier(
-	struct webgpu_run *run,
-	struct webgpu_buffer *buffer,
-	VkCommandBuffer command)
-{
-	struct webgpu_shape shape;
-	struct webgpu_range range;
-	struct webgpu_conflict conflict;
-	int error;
-
-	/* The scope and its barriers are made at their first use. */
-	if (run->scope == NULL) {
-		error = webgpu_scope_create(&run->scope);
-		if (error != 0)
-			return error;
-		wb_vector_init(&run->barriers, sizeof(struct webgpu_barrier));
-	}
-
-	/* A buffer is one level, one layer and one aspect. */
-	shape.levels = 1U;
-	shape.layers = 1U;
-	shape.aspects = 1U;
-	shape.texture = 0;
-	range.base_level = 0U;
-	range.levels = 1U;
-	range.base_layer = 0U;
-	range.layers = 1U;
-	range.aspects = 1U;
-
-	/* The one use of this scope. */
-	webgpu_scope_clear(run->scope);
-	error = webgpu_scope_add(run->scope, buffer, &shape, &range, WEBGPU_USE_COPY_DST, &conflict);
-	if (error != 0)
-		return error;
-
-	/* What waits for the last use. */
-	wb_vector_clear(&run->barriers);
-	error = webgpu_scope_enter(run->scope, run_track, &run->barriers);
-	if (error != 0)
-		return error;
-	webgpu_run_barriers(command, &run->barriers);
-
-	/* Succeeded: the copy may be recorded. */
-	return 0;
-}
-
-/* The record of how a buffer was last used. */
-static struct webgpu_track *
-run_track(
-	void *resource)
-{
-	struct webgpu_buffer *buffer;
-
-	/* The scope's resources are buffers here. */
-	buffer = resource;
-	return &buffer->track;
 }
 
 /* Flushes, or invalidates, a mapped piece that is not coherent. */

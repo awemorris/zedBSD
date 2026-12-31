@@ -106,6 +106,26 @@ webgpu_target_check(
 }
 
 /*
+ * Places one more color format, which can be drawn into, after total bytes of
+ * a sample: its cost at the next multiple of its alignment.
+ */
+uint64_t
+webgpu_target_cost(
+	uint64_t total,
+	uint32_t format)
+{
+	const struct webgpu_format_info *info;
+
+	/* A format drawn into has a cost and an alignment of at least 1. */
+	info = webgpu_format_info((enum webgpu_format)format);
+	total = (total + info->render_alignment - 1U) / info->render_alignment * info->render_alignment;
+	total += info->render_cost;
+
+	/* The bytes so far. */
+	return total;
+}
+
+/*
  * Checks the depth and stencil state of a pipeline; one without it passes.
  */
 int
@@ -447,26 +467,20 @@ webgpu_target_reads_alpha(
 	return 0;
 }
 
-/* The bytes a sample of the targets takes, each format placed at its alignment. */
+/* The bytes a sample of the targets takes. */
 static uint64_t
 webgpu_target_bytes(
 	const struct webgpu_render_descriptor *descriptor,
 	uint32_t count)
 {
-	const struct webgpu_format_info *info;
 	uint64_t total;
 	uint32_t index;
 
 	/* Each target that is not null, in order. */
 	total = 0;
 	for (index = 0; index < count; index++) {
-		if (descriptor->targets[index].format == WEBGPU_FORMAT_NONE)
-			continue;
-
-		/* A format drawn into has a cost and an alignment of at least 1. */
-		info = webgpu_format_info((enum webgpu_format)descriptor->targets[index].format);
-		total = (total + info->render_alignment - 1U) / info->render_alignment * info->render_alignment;
-		total += info->render_cost;
+		if (descriptor->targets[index].format != WEBGPU_FORMAT_NONE)
+			total = webgpu_target_cost(total, descriptor->targets[index].format);
 	}
 
 	/* The bytes of a sample. */

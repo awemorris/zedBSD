@@ -8,8 +8,8 @@
 /*
  * The checks of the descriptors of WebGPU's Vulkan code
  * (libbrowser/webgpu/run-sets.c) on lavapipe: a dispatch through sets of every
- * buffer type, dynamic or not, finding a set made before, the oldest set of a
- * bind group going, pools used again, and shapes beyond the GPU refused before
+ * buffer type, dynamic or not, finding a set made before, one bind group at two
+ * set numbers, the oldest set of a bind group going, pools used again, and shapes beyond the GPU refused before
  * anything is made.  The objects are the device layer's on a run's backend; the
  * validation layer checks each set against the shader's SPIR-V.
  */
@@ -63,6 +63,7 @@ static int set_up(void);
 static void tear_down(void);
 static int drop_reply(void *context, const struct webgpu_reply *reply);
 static void test_dispatch(void);
+static void test_twice(void);
 static void test_evict(void);
 static void test_reuse(void);
 static void test_refused(void);
@@ -87,6 +88,7 @@ run_sets_checks(void)
 	if (!ready)
 		return;
 	test_dispatch();
+	test_twice();
 	test_evict();
 	test_reuse();
 	test_refused();
@@ -230,17 +232,12 @@ test_dispatch(void)
 	struct webgpu_buffer *pair[2];
 	struct webgpu_group *groups[4];
 	const uint32_t *offsets[4];
-	VkShaderModuleCreateInfo module_create;
-	VkComputePipelineCreateInfo create;
-	VkShaderModule module;
 	VkPipeline made;
 	VkDescriptorSet first;
 	VkDescriptorSet again;
 	uint32_t value;
 	uint32_t index;
 	unsigned before;
-	const char *why;
-	VkResult result;
 	int error;
 
 	/* Set 0: two uniforms; set 1: two read-only; sets 2 and 3: one written each. */
@@ -286,30 +283,11 @@ test_dispatch(void)
 	value = 4U;
 	(void)webgpu_run_backend.write(&run, read_only, 256U, &value, 4U);
 
-	/* The layouts, and a pipeline of the words the translation made. */
-	why = "";
-	error = webgpu_run_form_native(&run, pipeline->form, &why);
-	run_check(error == 0, "the layouts of the shape are made");
-	if (error != 0)
+	/* The pipeline the run made of it. */
+	run_check(pipeline->object.invalid == 0, "the pipeline");
+	if (pipeline->object.invalid != 0)
 		return;
-	memset(&module_create, 0, sizeof(module_create));
-	module_create.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-	module_create.codeSize = pipeline->stage.emitted.count * sizeof(uint32_t);
-	module_create.pCode = pipeline->stage.emitted.words;
-	result = vkCreateShaderModule(run.device, &module_create, NULL, &module);
-	run_check(result == VK_SUCCESS, "the shader module");
-	memset(&create, 0, sizeof(create));
-	create.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-	create.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-	create.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-	create.stage.module = module;
-	create.stage.pName = "main";
-	create.layout = webgpu_run_form_layout(pipeline->form);
-	result = vkCreateComputePipelines(run.device, VK_NULL_HANDLE, 1U, &create, NULL, &made);
-	run_check(result == VK_SUCCESS, "the pipeline");
-	vkDestroyShaderModule(run.device, module, NULL);
-	if (result != VK_SUCCESS)
-		return;
+	made = webgpu_run_pipeline_of(&pipeline->object);
 
 	/* The dispatch, with the offsets the dynamic bindings were given. */
 	offsets[0] = dynamic;
@@ -333,7 +311,6 @@ test_dispatch(void)
 	run_check(sets_allocated == before, "finding a set allocates none");
 
 	/* The groups' sets go to the retire queue; the shape goes with the pipeline. */
-	vkDestroyPipeline(run.device, made, NULL);
 	for (index = 0U; index < 4U; index++) {
 		webgpu_object_release(&groups[index]->object);
 		webgpu_object_release(&group_layouts[index]->object);
@@ -341,6 +318,95 @@ test_dispatch(void)
 	webgpu_object_release(&pipeline->object);
 	webgpu_object_release(&layout->object);
 	webgpu_object_release(&uniforms->object);
+	webgpu_object_release(&read_only->object);
+	webgpu_object_release(&writes[0]->object);
+	webgpu_object_release(&writes[1]->object);
+	webgpu_object_release(&back->object);
+	settle();
+}
+
+/*
+ * One bind group at sets 0 and 1 of one shape has a set for each number, and
+ * the shader reads it through both.
+ */
+static void
+test_twice(void)
+{
+	static const char *source =
+		"@group(0) @binding(0) var<storage, read> a: array<u32, 4>;\n"
+		"@group(1) @binding(0) var<storage, read> b: array<u32, 4>;\n"
+		"@group(2) @binding(0) var<storage, read_write> w: array<u32, 4>;\n"
+		"@group(3) @binding(0) var<storage, read_write> wd: array<u32, 4>;\n"
+		"@compute @workgroup_size(1) fn main() { w[0] = a[0] + b[0] * 10u; wd[0] = w[0] + 1u; }\n";
+	static const uint32_t dynamic[1] = {256U};
+	struct webgpu_layout_entry entry;
+	struct webgpu_group_layout *group_layouts[4];
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_compute_pipeline *pipeline;
+	struct webgpu_buffer *read_only;
+	struct webgpu_buffer *writes[2];
+	struct webgpu_buffer *back;
+	struct webgpu_group *groups[4];
+	const uint32_t *offsets[4];
+	VkDescriptorSet sets[2];
+	VkDescriptorSet again;
+	uint32_t value;
+	uint32_t index;
+	int error;
+
+	/* Sets 0 and 1 of one layout, sets 2 and 3 written. */
+	entry = buffer_entry(0U, WEBGPU_BINDING_STORAGE_READ, 0U);
+	group_layouts[0] = make_group_layout(&entry, 1U);
+	group_layouts[1] = group_layouts[0];
+	entry = buffer_entry(0U, WEBGPU_BINDING_STORAGE, 0U);
+	group_layouts[2] = make_group_layout(&entry, 1U);
+	entry = buffer_entry(0U, WEBGPU_BINDING_STORAGE, 1U);
+	group_layouts[3] = make_group_layout(&entry, 1U);
+	layout = make_pipeline_layout(group_layouts, 4U);
+	pipeline = make_pipeline(layout, source);
+	run_check(pipeline->form != NULL && pipeline->object.invalid == 0, "a shape with one layout twice");
+	if (pipeline->form == NULL || pipeline->object.invalid != 0)
+		return;
+
+	/* The buffers, and one bind group for both of the first two sets. */
+	read_only = make_buffer(16U, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_DST);
+	writes[0] = make_buffer(16U, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
+	writes[1] = make_buffer(512U, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
+	back = make_buffer(32U, WEBGPU_BUFFER_MAP_READ | WEBGPU_BUFFER_COPY_DST);
+	groups[0] = make_group(group_layouts[0], &read_only, 1U, 16U);
+	groups[1] = groups[0];
+	groups[2] = make_group(group_layouts[2], &writes[0], 1U, 16U);
+	groups[3] = make_group(group_layouts[3], &writes[1], 1U, 16U);
+	value = 6U;
+	error = webgpu_run_backend.write(&run, read_only, 0U, &value, 4U);
+	run_check(error == 0, "a write of the buffer read twice");
+
+	/* The shader reads the word through both set numbers. */
+	offsets[0] = NULL;
+	offsets[1] = NULL;
+	offsets[2] = NULL;
+	offsets[3] = dynamic;
+	error = dispatch(webgpu_run_pipeline_of(&pipeline->object), pipeline->form, groups, offsets, writes[0], writes[1], back);
+	run_check(error == 0, "the dispatch with one group twice");
+	error = webgpu_run_backend.read(&run, back, 0U, 4U, &value);
+	run_check(error == 0 && value == 66U, "both set numbers read the group's buffer");
+
+	/* Each number has its own set, found again by the number. */
+	for (index = 0U; index < 2U; index++)
+		(void)webgpu_run_set(&run, pipeline->form, index, groups, &sets[index]);
+	run_check(sets[0] != VK_NULL_HANDLE && sets[1] != VK_NULL_HANDLE && sets[0] != sets[1], "a set for each number");
+	(void)webgpu_run_set(&run, pipeline->form, 1U, groups, &again);
+	run_check(again == sets[1], "the set of the second number is found again");
+
+	/* The groups' sets go to the retire queue; the shape goes with the pipeline. */
+	webgpu_object_release(&groups[0]->object);
+	webgpu_object_release(&groups[2]->object);
+	webgpu_object_release(&groups[3]->object);
+	webgpu_object_release(&group_layouts[0]->object);
+	webgpu_object_release(&group_layouts[2]->object);
+	webgpu_object_release(&group_layouts[3]->object);
+	webgpu_object_release(&pipeline->object);
+	webgpu_object_release(&layout->object);
 	webgpu_object_release(&read_only->object);
 	webgpu_object_release(&writes[0]->object);
 	webgpu_object_release(&writes[1]->object);
@@ -492,14 +558,19 @@ test_refused(void)
 	int found;
 	int error;
 
+	/* Pipelines a GPU of these limits cannot bind are refused at their making. */
+	kept = run.limits;
+	run.limits.maxPerStageDescriptorStorageBuffers = 1U;
+	run.limits.maxDescriptorSetSamplers = 0U;
 	first = make_pipeline(NULL, buffers);
 	second = make_pipeline(NULL, pair);
 	run_check(first->form != NULL && second->form != NULL, "two shapes to refuse");
 	if (first->form == NULL || second->form == NULL)
 		return;
+	run_check(first->object.invalid != 0 && second->object.invalid != 0, "their pipelines are refused");
 
 	/* One storage buffer a stage is one too few. */
-	kept = run.limits;
+	run.limits = kept;
 	run.limits.maxPerStageDescriptorStorageBuffers = 1U;
 	before = layouts_made;
 	why = "";
@@ -561,6 +632,7 @@ test_close_alive(void)
 	webgpu_run_buffers_close(&run);
 	webgpu_run_device_close(&run);
 	run_check(run.sets == NULL && pipeline->form->native == NULL && groups[0]->object.native == NULL, "the close leaves nothing of the run");
+	run_check(run.pipelines == NULL && pipeline->object.native == NULL, "the close destroys the pipelines left");
 
 	webgpu_object_release(&groups[0]->object);
 	webgpu_object_release(&pipeline->object);
@@ -652,8 +724,7 @@ make_pipeline_layout(
 }
 
 /*
- * A compute pipeline of the device layer.  The run does not make the pipeline
- * yet, so it is refused; its shape and translated words stay.
+ * A compute pipeline of the device layer, made on the run.
  */
 static struct webgpu_compute_pipeline *
 make_pipeline(

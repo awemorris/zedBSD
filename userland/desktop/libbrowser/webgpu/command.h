@@ -30,6 +30,7 @@
 #include "webgpu/binder.h"
 #include "webgpu/module.h"
 #include "webgpu/pipeline.h"
+#include "webgpu/render-pass.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/stream.h"
@@ -90,6 +91,14 @@ enum webgpu_op {
 	WEBGPU_OP_COMPUTE_END,
 	WEBGPU_OP_RENDER_PIPELINE,
 	WEBGPU_OP_RENDER_PIPELINE_ASYNC,
+	WEBGPU_OP_RENDER_PASS,
+	WEBGPU_OP_SET_VIEWPORT,
+	WEBGPU_OP_SET_SCISSOR,
+	WEBGPU_OP_SET_BLEND_CONSTANT,
+	WEBGPU_OP_SET_STENCIL_REFERENCE,
+	WEBGPU_OP_BEGIN_OCCLUSION,
+	WEBGPU_OP_END_OCCLUSION,
+	WEBGPU_OP_RENDER_END,
 	WEBGPU_OP_COUNT
 };
 
@@ -419,6 +428,46 @@ struct webgpu_command_dispatch_indirect {
 /* end of a compute pass. */
 struct webgpu_command_compute_end {
 	struct webgpu_compute_pass *pass;
+};
+
+/*
+ * beginRenderPass; the color attachments, which the putter bounds and which
+ * hold the handles of the views, and the label are tails.
+ */
+struct webgpu_command_render_pass {
+	struct webgpu_encoder *encoder;
+	struct webgpu_render_pass *pass;
+	struct webgpu_render_pass_descriptor descriptor;
+	const char *label;
+};
+
+/* setViewport. */
+struct webgpu_command_viewport {
+	struct webgpu_render_pass *pass;
+	float x, y, width, height, min_depth, max_depth;
+};
+
+/* setScissorRect. */
+struct webgpu_command_scissor {
+	struct webgpu_render_pass *pass;
+	uint32_t x, y, width, height;
+};
+
+/* setBlendConstant. */
+struct webgpu_command_blend_constant {
+	struct webgpu_render_pass *pass;
+	double color[4];
+};
+
+/* setStencilReference and beginOcclusionQuery: value is the reference or the index. */
+struct webgpu_command_render_value {
+	struct webgpu_render_pass *pass;
+	uint32_t value;
+};
+
+/* endOcclusionQuery and end of a render pass. */
+struct webgpu_command_render_name {
+	struct webgpu_render_pass *pass;
 };
 
 /*
