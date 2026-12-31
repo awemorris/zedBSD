@@ -14,16 +14,21 @@
  * then checked here, with the key's own public part and the challenge made
  * here, before a line is written from them.
  *
- * make-line reads and changes no file: its account is another system's.
+ * enroll-tpm puts the line in the place of the account's PIN lines.  The chip
+ * is compared before anything from the PIN goes to it, and the file is written
+ * once, under the accounts' lock, only when nothing that the enrolment rests
+ * on has changed meanwhile.
  *
- * enroll-tpm is not implemented yet: it answers that there is no chip to use.
+ * make-line reads and changes no file: its account is another system's.
  */
 
 #include "tpm.h"
 
+#include "userland/base/common/account.h"
 #include "userland/base/passkey/passkey.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -40,9 +45,16 @@ static int enroll_finish(struct tpm_work *work, uid_t uid, const uint8_t *parent
 static int enroll_key(const struct tpm_work *work, const struct tpm_record *record, struct tpm_line *line);
 static int enroll_reason(int reason);
 static int enroll_uid(const char *text, uid_t *uid);
+static int enroll_same_chip(const char *name, uid_t uid, const uint8_t *parent);
+static int enroll_write(const char *name, uid_t uid, const char *line, const uint8_t *mark);
+static int enroll_locked(const char *name, uid_t uid, const char *line, const uint8_t *mark);
 
 /*
- * Makes a new key for an account and writes its line.  Not implemented yet.
+ * Makes a new key for an account and writes its line in the place of its PIN.
+ *
+ * A chip other than the one the lines on this system were made with is
+ * refused before the helper is told to go on, unless the request says that
+ * the user was told of it.
  */
 int
 tpm_enroll(
@@ -52,21 +64,95 @@ tpm_enroll(
 	const char *chip,
 	uint64_t started_ms)
 {
+	struct tpm_account account;
+	struct tpm_line line;
+	char text[TPM_LINE_MAX];
+	char fields[sizeof("uid=4294967295")];
+	uint8_t mark[PK_SHA256_SIZE];
+	uint8_t parent[TPM_PARENT_SIZE];
 	const char *word;
+	int is_pin;
+	int not_same;
+	int not_changed;
+	int reason;
 	int status;
+	int error;
 
-	/* None of them is looked at yet. */
-	(void)work;
-	(void)name;
-	(void)chip;
-	(void)started_ms;
+	/* Four to six digits, and the one of the two words for the chip. */
+	is_pin = passkey_is_pin(pin);
+	not_same = strcmp(chip, "same");
+	not_changed = strcmp(chip, "changed");
+	if (!is_pin || (not_same != 0 && not_changed != 0)) {
+		passkey_wipe(pin, strlen(pin));
+		status = tpm_answer_fail("bad-request");
+		return status;
+	}
 
-	/* The PIN is not used, and does not stay. */
-	passkey_wipe(pin, strlen(pin));
+	/* The account, which may sign in. */
+	error = tpm_account_find(name, &account);
+	word = NULL;
+	if (error == ENOENT)
+		word = "no-such-user";
+	else if (error != 0)
+		word = tpm_reason_word(TPM_REASON_DEVICE);
+	else if (!account.usable)
+		word = "locked-account";
 
-	/* There is no chip to use. */
-	word = tpm_reason_word(TPM_REASON_CHIP_NONE);
-	status = tpm_answer_fail(word);
+	/* The file, which must be readable and root's alone, and what must not change while the key is made. */
+	if (word == NULL) {
+		error = tpm_store_load();
+		if (error == 0)
+			error = tpm_store_mark(name, &account, mark);
+		if (error != 0)
+			word = tpm_reason_word(TPM_REASON_INTERNAL);
+	}
+
+	/* Nothing was claimed: only the PIN is left. */
+	if (word != NULL) {
+		passkey_wipe(pin, strlen(pin));
+		tpm_store_wipe();
+		status = tpm_answer_fail(word);
+		return status;
+	}
+
+	/* The parent's digest, after which nothing from the PIN has gone to the chip; the PIN is wiped. */
+	reason = enroll_begin(work, account.uid, pin, started_ms, parent);
+
+	/* A chip that is not the lines' goes on only when the user was told. */
+	if (reason == TPM_REASON_NONE) {
+		reason = enroll_same_chip(name, account.uid, parent);
+		if (reason == TPM_REASON_CHIP_CHANGED && not_changed == 0)
+			reason = TPM_REASON_NONE;
+	}
+
+	/* The key, proven, and its line. */
+	if (reason == TPM_REASON_NONE)
+		reason = enroll_finish(work, account.uid, parent, &line);
+	if (reason == TPM_REASON_NONE) {
+		error = tpm_line_write(name, &line, text, sizeof(text));
+		if (error != 0)
+			reason = TPM_REASON_INTERNAL;
+	}
+
+	/* The one change of the file. */
+	if (reason == TPM_REASON_NONE)
+		reason = enroll_write(name, account.uid, text, mark);
+
+	/* Nothing secret stays, and a helper that still waits stops, on any way out. */
+	pk_crypto_wipe(work->job.secret, sizeof(work->job.secret));
+	tpm_helper_finish(&work->helper);
+	tpm_store_wipe();
+
+	/* A reason's word. */
+	if (reason != TPM_REASON_NONE) {
+		word = tpm_reason_word(reason);
+		status = tpm_answer_fail(word);
+		return status;
+	}
+
+	/* Succeeded: the account's user ID. */
+	(void)snprintf(fields, sizeof(fields), "uid=%u", (unsigned)account.uid);
+	status = tpm_answer_ok(fields);
 	return status;
 }
 
@@ -362,4 +448,131 @@ enroll_uid(
 	/* Succeeded: the user ID. */
 	*uid = (uid_t)number;
 	return 0;
+}
+
+/*
+ * Compares the parent's digest with what this system's lines were made with:
+ * the account's own line when it has one, otherwise the other accounts'.
+ * Returns TPM_REASON_NONE when the chip may be the same one, CHIP_CHANGED when
+ * it is not, or INTERNAL.
+ */
+static int
+enroll_same_chip(
+	const char *name,
+	uid_t uid,
+	const uint8_t *parent)
+{
+	struct tpm_line line;
+	int differs;
+	int error;
+
+	/* The file again: the helper's start wiped the copy. */
+	error = tpm_store_load();
+	if (error != 0)
+		return TPM_REASON_INTERNAL;
+
+	/* The account's own line: one that cannot be read cannot be compared, so it counts as another chip's. */
+	error = tpm_store_line(name, uid, &line);
+	if (error == 0) {
+		differs = memcmp(line.parent, parent, sizeof(line.parent));
+		if (differs != 0)
+			return TPM_REASON_CHIP_CHANGED;
+		return TPM_REASON_NONE;
+	}
+	if (error == EINVAL)
+		return TPM_REASON_CHIP_CHANGED;
+
+	/* No line of its own: the other accounts' lines, if there are any, tell of the chip. */
+	error = tpm_store_parent(name, parent);
+	if (error == EACCES)
+		return TPM_REASON_CHIP_CHANGED;
+
+	/* Succeeded: no line says that the chip is another one. */
+	return TPM_REASON_NONE;
+}
+
+/*
+ * Writes the account's line, with the signals held so that nothing stops the
+ * change half way, under the accounts' lock.  Returns a TPM_REASON number.
+ */
+static int
+enroll_write(
+	const char *name,
+	uid_t uid,
+	const char *line,
+	const uint8_t *mark)
+{
+	sigset_t held;
+	sigset_t previous;
+	int reason;
+	int error;
+
+	/* No signal stops the change. */
+	(void)sigfillset(&held);
+	(void)sigprocmask(SIG_BLOCK, &held, &previous);
+
+	/* The lock that every change of the account files is made under. */
+	error = account_files_lock();
+	if (error == EBUSY)
+		reason = TPM_REASON_BUSY;
+	else if (error != 0)
+		reason = TPM_REASON_INTERNAL;
+	else {
+		reason = enroll_locked(name, uid, line, mark);
+		account_files_unlock();
+	}
+
+	/* The signals come again. */
+	(void)sigprocmask(SIG_SETMASK, &previous, NULL);
+
+	/* The outcome. */
+	return reason;
+}
+
+/*
+ * Looks at the account and the file again under the lock, and writes the line
+ * only when nothing changed that the enrolment rests on.  Returns a
+ * TPM_REASON number.
+ */
+static int
+enroll_locked(
+	const char *name,
+	uid_t uid,
+	const char *line,
+	const uint8_t *mark)
+{
+	struct tpm_account account;
+	uint8_t now[PK_SHA256_SIZE];
+	int differs;
+	int error;
+
+	/* The account is still there, the same one, and may still sign in. */
+	error = tpm_account_find(name, &account);
+	if (error == ENOENT)
+		return TPM_REASON_CHANGED;
+	if (error != 0)
+		return TPM_REASON_INTERNAL;
+	if (!account.usable || account.uid != uid)
+		return TPM_REASON_CHANGED;
+
+	/* Its password and its PIN lines are as they were. */
+	error = tpm_store_load();
+	if (error == 0)
+		error = tpm_store_mark(name, &account, now);
+	if (error != 0)
+		return TPM_REASON_INTERNAL;
+	differs = memcmp(now, mark, sizeof(now));
+	if (differs != 0)
+		return TPM_REASON_CHANGED;
+
+	/* The new line, in one change of the file. */
+	error = tpm_store_replace(name, line);
+	if (error != 0)
+		return TPM_REASON_INTERNAL;
+
+	/* What an earlier change that was cut off left, which may hold an old hash. */
+	tpm_store_sweep();
+
+	/* Succeeded: the account signs in with the new PIN. */
+	return TPM_REASON_NONE;
 }
