@@ -1345,7 +1345,10 @@ struct se_password {
  * keys' own operations (i03): a new PIN kept from its step to the
  * registration that uses it, what the keys there are (asked, its request,
  * known), the part of an addition under way (its first PIN, or the
- * registration), and how many registrations a reset removed.
+ * registration), and how many registrations a reset removed; for the PIN
+ * card, which change (KL_ACCOUNT_CHANGE_*) was asked, and whether the
+ * security chip was refused as not the one used before (kept until a change
+ * goes through or the window ends).
  */
 enum se_keys_flow {
 	SE_KEYS_FLOW_NONE,
@@ -1376,6 +1379,8 @@ struct se_keys {
 	unsigned option_pin;
 	unsigned option_touch;
 	int weaker;
+	unsigned change;
+	int chip_changed;
 };
 
 /*
