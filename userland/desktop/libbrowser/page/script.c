@@ -5568,8 +5568,17 @@ page_run_script_element(
 	int src_rooted;
 	int error;
 
-	/* The microtasks of what the parser put in run first; a callback may take the script out. */
+	/* The blank iframes before the script tell their load first. */
 	page = context;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		return error;
+	error = page_frames_parsed(page, script->node.document);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		return error;
+
+	/* Then the microtasks of what the parser put in run; a callback may take the script out. */
 	error = bind_script_checkpoint(cover, page->window, script, &present);
 	if (error != 0)
 		return error;

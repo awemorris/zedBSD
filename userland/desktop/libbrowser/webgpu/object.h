@@ -79,6 +79,7 @@ struct webgpu_object {
 	void *native;			/* the backend's */
 	uint8_t invalid;
 	uint8_t destroyed;
+	struct webgpu_object *orphan_next;	/* the page's: the next handle whose release could not be sent */
 };
 
 /* Making, setting up and keeping an object (object.c). */

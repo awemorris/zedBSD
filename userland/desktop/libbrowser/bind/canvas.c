@@ -189,7 +189,8 @@ enum canvas_word_kind {
 	CANVAS_WORD_BASELINE,
 	CANVAS_WORD_DIRECTION,
 	CANVAS_WORD_RENDERING,
-	CANVAS_WORD_KERNING
+	CANVAS_WORD_KERNING,
+	CANVAS_WORD_CAPS
 };
 
 /* The operations of the canvasOp native: the prelude uses the same numbers. */
@@ -369,6 +370,8 @@ static int canvas_text_rendering_get(struct vm_realm *realm, vm_value this_value
 static int canvas_text_rendering_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_font_kerning_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_font_kerning_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_caps_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_caps_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_word_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -518,6 +521,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "direction", canvas_direction_get, canvas_direction_set },
 	{ "textRendering", canvas_text_rendering_get, canvas_text_rendering_set },
 	{ "fontKerning", canvas_font_kerning_get, canvas_font_kerning_set },
+	{ "fontVariantCaps", canvas_font_caps_get, canvas_font_caps_set },
 	{ "letterSpacing", canvas_letter_spacing_get, canvas_letter_spacing_set },
 	{ "wordSpacing", canvas_word_spacing_get, canvas_word_spacing_set },
 	{ NULL, NULL, NULL }
@@ -3402,7 +3406,13 @@ static const char *const canvas_align_names[] = { "start", "end", "left", "right
 static const char *const canvas_baseline_names[] = { "alphabetic", "top", "hanging", "middle", "ideographic", "bottom", NULL };
 static const char *const canvas_direction_names[] = { "ltr", "rtl", "inherit", NULL };
 static const char *const canvas_kerning_names[] = { "auto", "normal", "none", NULL };
+static const char *const canvas_caps_names[] = { "normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps", NULL };
 static const char *const canvas_rendering_names[] = { "auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision", NULL };
+
+/* The characters each word of canvas_caps_names draws as small capitals (titling capitals are the face's own). */
+static const unsigned canvas_caps_bits[] = {
+	0U, TEXT_CAPS_LOWER, TEXT_CAPS_LOWER | TEXT_CAPS_OTHER, TEXT_CAPS_LOWER, TEXT_CAPS_LOWER | TEXT_CAPS_OTHER, TEXT_CAPS_OTHER, 0U
+};
 
 /* Reports the font as the text it was set from, normalized (font). */
 static int
@@ -3502,10 +3512,12 @@ canvas_font_set(
 	canvas_notify(realm, context, note);
 
 	/* The font of the state. */
+	context->surface.state.font_caps = 0;
 	context->surface.state.font.size = parsed->size;
 	context->surface.state.font.weight = parsed->weight;
 	context->surface.state.font.italic = parsed->italic;
 	context->surface.state.font.monospace = parsed->monospace;
+	context->surface.state.font.small_caps = parsed->small_caps;
 	context->surface.state.font.family_count = parsed->family_count;
 	context->surface.state.font.family_generics = parsed->family_generics;
 	for (index = 0; index < CANVAS_FAMILIES_MAX; index++) {
@@ -3655,6 +3667,34 @@ canvas_font_kerning_set(
 {
 	*result = VM_VALUE_UNDEFINED;
 	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_KERNING);
+}
+
+/* Reports which letters of the text are drawn as small capitals (fontVariantCaps). */
+static int
+canvas_font_caps_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_CAPS, result);
+}
+
+/* Sets which letters are drawn as small capitals; a word that is not one changes nothing (fontVariantCaps). */
+static int
+canvas_font_caps_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_CAPS);
 }
 
 /* Reports the space after each letter (letterSpacing). */
@@ -3825,6 +3865,9 @@ canvas_word_get(
 	} else if (kind == CANVAS_WORD_KERNING) {
 		names = canvas_kerning_names;
 		value = context->surface.state.font_kerning;
+	} else if (kind == CANVAS_WORD_CAPS) {
+		names = canvas_caps_names;
+		value = context->surface.state.font_caps;
 	}
 
 	/* Its name. */
@@ -3870,6 +3913,8 @@ canvas_word_set(
 		names = canvas_rendering_names;
 	else if (kind == CANVAS_WORD_KERNING)
 		names = canvas_kerning_names;
+	else if (kind == CANVAS_WORD_CAPS)
+		names = canvas_caps_names;
 	for (index = 0; names[index] != NULL; index++) {
 		if (vm_string_equal_ascii(string, names[index]))
 			break;
@@ -3888,6 +3933,8 @@ canvas_word_set(
 		context->surface.state.direction = index;
 	else if (kind == CANVAS_WORD_KERNING)
 		context->surface.state.font_kerning = index;
+	else if (kind == CANVAS_WORD_CAPS)
+		context->surface.state.font_caps = index;
 	else
 		context->surface.state.text_rendering = index;
 	return 0;
@@ -4878,6 +4925,11 @@ canvas_text_font(
 	/* The default face of the generic family. */
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
 	font->no_kern = state->font_kerning == CANVAS_FONT_KERNING_NONE;
+	font->caps = canvas_caps_bits[state->font_caps];
+
+	/* A normal fontVariantCaps leaves the small capitals the font itself asks for. */
+	if (state->font_caps == 0 && state->font.small_caps)
+		font->caps = TEXT_CAPS_LOWER;
 	font->trims = 1;
 
 	/* The web fonts of the named families draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
