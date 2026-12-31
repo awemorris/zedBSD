@@ -100,9 +100,13 @@ rdp_tls_new(
 	/* Refuses a missing context, host or an over-long one. */
 	if (context == NULL || host == NULL || host[0] == '\0')
 		return NULL;
+
+	/* Refuses a host longer than a name can be, and keeps a copy to edit. */
 	length = strlen(host);
 	if (length > TLS_HOST_MAX)
 		return NULL;
+
+	/* Keeps a copy of the name, to edit. */
 	memcpy(name, host, length + 1U);
 
 	/* The connection's state. */
@@ -164,6 +168,8 @@ rdp_tls_judge(
 	/* Refuses missing arguments. */
 	if (ssl == NULL || trust == NULL || fingerprint == NULL || size < RDP_KNOWN_FINGERPRINT)
 		return EINVAL;
+
+	/* Starts from nothing trusted and no fingerprint. */
 	*trust = RDP_TLS_TRUST_UNKNOWN;
 	fingerprint[0] = '\0';
 
@@ -178,6 +184,8 @@ rdp_tls_judge(
 		*trust = RDP_TLS_TRUST_CA;
 		return 0;
 	}
+
+	/* Clears the errors the failed verification left in the library. */
 	ERR_clear_error();
 
 	/* Without a remembered certificate the user is asked. */
@@ -214,6 +222,8 @@ rdp_tls_peer_certificate(
 	/* Refuses missing arguments. */
 	if (ssl == NULL || der == NULL || len == NULL)
 		return EINVAL;
+
+	/* Leaves nothing for the caller on a failure. */
 	*der = NULL;
 	*len = 0U;
 
@@ -327,6 +337,8 @@ tls_digest(
 		fingerprint[i * 2U] = digits[bytes[i] >> 4];
 		fingerprint[i * 2U + 1U] = digits[bytes[i] & 0x0fU];
 	}
+
+	/* Ends the text. */
 	fingerprint[TLS_DIGEST_BYTES * 2U] = '\0';
 
 	/* Succeeded: the fingerprint is written. */
