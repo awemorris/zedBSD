@@ -39,6 +39,7 @@
 static char history_lower(char byte);
 static int history_scheme_is(const char *url, const char *scheme);
 static int history_url_fits(const char *url, size_t length);
+static int history_path_url(const char *path, char **kept);
 static const char *history_authority(const char *url);
 static int history_number(const char *start, const char *end, uint64_t most, uint64_t *value);
 static char *history_copy(const char *start, size_t length);
@@ -69,10 +70,17 @@ history_url_keep(
 	int web;
 	int file;
 	int fits;
+	int error;
 
 	/* Refuses no URL at all. */
 	if (url == NULL || url[0] == '\0')
 		return ENOTSUP;
+
+	/* A page of this computer is named by its path, which is kept as the file: URL it is opened by. */
+	if (url[0] == '/') {
+		error = history_path_url(url, kept);
+		return error;
+	}
 
 	/* Takes only the schemes a page is visited by. */
 	web = history_scheme_is(url, "http:");
@@ -747,6 +755,66 @@ history_url_fits(
 
 	/* Succeeded: it fits. */
 	return 1;
+}
+
+/*
+ * Writes an absolute path as a file: URL, percent-encoding the bytes a URL's
+ * path does not hold as they are.  Returns ENOTSUP for a URL too long, ENOMEM.
+ */
+static int
+history_path_url(
+	const char *path,
+	char **kept)
+{
+	static const char digits[] = "0123456789ABCDEF";
+	const char *special;
+	char *url;
+	size_t length;
+	size_t used;
+	size_t index;
+	unsigned char byte;
+	int fits;
+
+	/* Room for the scheme and every byte encoded. */
+	length = strlen(path);
+	if (length > HISTORY_URL_MAX)
+		return ENOTSUP;
+
+	/* The URL itself. */
+	url = malloc(sizeof("file://") + 3U * length);
+	if (url == NULL)
+		return ENOMEM;
+
+	/* The scheme with an empty host, then the path. */
+	memcpy(url, "file://", 7U);
+	used = 7U;
+	for (index = 0U; index < length; index++) {
+		byte = (unsigned char)path[index];
+		special = strchr(" \"#%<>?^`{}", byte);
+		if (byte < 0x20U || byte > 0x7eU || special != NULL) {
+			url[used] = '%';
+			url[used + 1U] = digits[byte >> 4];
+			url[used + 2U] = digits[byte & 0x0fU];
+			used += 3U;
+		} else {
+			url[used] = (char)byte;
+			used++;
+		}
+	}
+
+	/* Ends the string. */
+	url[used] = '\0';
+
+	/* The encoded URL must still fit a line. */
+	fits = history_url_fits(url, used);
+	if (!fits) {
+		free(url);
+		return ENOTSUP;
+	}
+
+	/* Succeeded: the file: URL. */
+	*kept = url;
+	return 0;
 }
 
 /* Where the authority of a URL begins: after the "//" that follows its scheme, or NULL. */

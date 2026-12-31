@@ -929,6 +929,12 @@ html_finish_page(
 		start++;
 	}
 
+	/* A path without a scheme, in a file from elsewhere, names no page. */
+	if (start[0] == '/') {
+		free(address);
+		return 0;
+	}
+
 	/* The same addresses as adding a bookmark takes. */
 	kept = NULL;
 	error = history_url_keep(start, &kept);
