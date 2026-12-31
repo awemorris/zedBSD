@@ -42,6 +42,9 @@ struct zbl_uefi_wait {
 	unsigned turns;
 };
 
+/* How many dots the first screen's wait has shown, on a row of the columns. */
+unsigned zbl_uefi_start_dots(const struct zbl_uefi_wait *wait, unsigned columns);
+
 void zbl_uefi_wait_open(struct zbl_uefi_wait *wait, EFI_BOOT_SERVICES *boot, struct zbl_uefi_menu_keys *keys);
 
 /* Reads one key, or stalls 20 ms when there is none; every 50th stall is a second. */
