@@ -268,12 +268,16 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
 	$(LIBBROWSER_DIR)/webgpu/buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/client.c \
+	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/device.c \
+	$(LIBBROWSER_DIR)/webgpu/dispatch.c \
 	$(LIBBROWSER_DIR)/webgpu/error.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/webgpu/wait.c \
