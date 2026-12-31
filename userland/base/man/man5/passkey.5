@@ -148,6 +148,12 @@ account's list that the account has set up.
 When the list names neither the password nor a security key, the password is
 accepted too, because a PIN alone cannot be the first sign-in after the
 system starts.
+An account without a password
+.RB ( *passkey
+in
+.BR shadow (5))
+is never offered the password, and when it has set up nothing that its list
+names, it is offered all that it has.
 The console login,
 .BR su (1)
 and
