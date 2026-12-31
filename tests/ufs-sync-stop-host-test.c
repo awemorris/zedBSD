@@ -618,6 +618,7 @@ scenario_commit_sync(void)
 	flush_error = EIO;
 	ANSWER(mount_sync_all(), EIO);
 	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 
 	/* The disk works again, and takes no writes until it is found anew. */
@@ -668,6 +669,7 @@ scenario_commit_hook(void)
 	disk_works();
 	ANSWER(mount_sync_all(), EIO);
 	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 }
 
@@ -683,6 +685,7 @@ scenario_commit_worker(void)
 	ANSWER(mount_sync_backend(volume), 0);
 	ANSWER(mount_sync_all(), EIO);
 	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 }
 
@@ -783,6 +786,7 @@ scenario_refused_through(void)
 	CHECK(fsync_inode(volume->m_root) != 0);
 	CHECK(mount_sync_all() != 0);
 	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 }
 
@@ -811,6 +815,7 @@ scenario_refused_hook(void)
 	(void)bio_flush(volume_disk);
 	ANSWER(mount_sync_all(), EIO);
 	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 }
 
@@ -3231,8 +3236,7 @@ scenario_close_fail_busy(void)
 	CHECK(ticks - start <= kern_ms_to_ticks(2000));
 	write_error = 0;
 
-	/* The stop is said once by the sync ahead of the unmount. */
-	ANSWER(unmount("/vol", 0), EIO);
+	/* The stop has been said, and the line is still held. */
 	start = ticks;
 	ANSWER(unmount("/vol", 0), EBUSY);
 	ANSWER(unmount("/vol", 0), EBUSY);

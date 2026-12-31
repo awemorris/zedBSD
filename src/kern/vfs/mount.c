@@ -13,6 +13,9 @@
  * registered by name and probed in order for "auto" mounts.  Private
  * mounts stay outside the tree for boot-time inspection, and bind
  * mounts re-expose an inode of another mount under a new path.
+ *
+ * The unmount of a volume that stopped taking writes fails once, to say so,
+ * and the next one goes on.
  */
 
 #include "kern/mount.h"
@@ -135,6 +138,9 @@ static int mount_adopt_private(const char *type_name, int flags, void *data, con
 static void unlink_child(struct mount *mountp);
 static int prepare_filesystem_destroy(struct mount *mountp, unsigned expected_refs);
 static void finalize_filesystem_destroy(struct mount *mountp);
+static int sync_pages(struct mount *mountp);
+static int unmount_failed(struct mount *mountp, int error);
+static int unmount_tell(struct mount *mountp);
 static void detach_mount(struct mount *mountp);
 static void mount_writeback_default(struct mount *mountp);
 static int reserve_mount(struct mount *mountp, const struct path *directory, const char *name, const struct inode *expected);
@@ -966,6 +972,28 @@ mount_is_private(
 	if ((mountp->m_internal_flags & MOUNT_PRIVATE_INTERNAL) == 0)
 		return 0;
 	return 1;
+}
+
+/*
+ * Tells whether a mounted volume has stopped taking writes.
+ */
+int
+mount_stopped(
+	struct mount *mountp)
+{
+	int stopped;
+
+	/* A mount without a disk, or whose type cannot stop, has not. */
+	if (mountp == NULL || mountp->m_disk == NULL)
+		return 0;
+	if (mountp->m_type == NULL || mountp->m_type->stopped == NULL)
+		return 0;
+
+	/* Asks the file system. */
+	stopped = mountp->m_type->stopped(mountp);
+
+	/* Reports its answer. */
+	return stopped;
 }
 
 /*
@@ -2078,19 +2106,21 @@ unmount_private(
 
 	/* Joins optional reads before draining VM ownership or counting mount references. */
 	error = mount_io_quiesce(mountp, &boundary);
-	if (error != 0)
+	if (error != 0) {
+		error = unmount_failed(mountp, error);
 		return error;
+	}
+
 	expected_refs = 1;
 	if (boundary.writeback.mount != NULL)
 		expected_refs++;
 
 	/* Drains dirty cache handles before counting external mount references. */
-	if (vm_object_sync_mount_buffer != NULL) {
-		error = vm_object_sync_mount_buffer(mountp, NULL, 0);
-		if (error != 0) {
-			mount_io_finish(&boundary, 0);
-			return error;
-		}
+	error = sync_pages(mountp);
+	if (error != 0) {
+		error = unmount_failed(mountp, error);
+		mount_io_finish(&boundary, 0);
+		return error;
 	}
 
 	if (vm_object_cache_drain != NULL)
@@ -3301,6 +3331,104 @@ unlink_child(
 	}
 }
 
+/*
+ * Writes a mount's dirty pages before its unmount.  The files of a stopped
+ * volume get no barrier: there is nothing one could make durable, and each
+ * would wait for the failing disk or keep the volume mounted.
+ */
+static int
+sync_pages(
+	struct mount *mountp)
+{
+	int stopped;
+	int error;
+
+	/* Hands the pages over, with each file's barrier while the volume takes writes. */
+	error = 0;
+	stopped = mount_stopped(mountp);
+	if (stopped) {
+		if (vm_object_writeback_mount != NULL)
+			error = vm_object_writeback_mount(mountp, NULL, 0);
+	} else if (vm_object_sync_mount_buffer != NULL) {
+		error = vm_object_sync_mount_buffer(mountp, NULL, 0);
+	}
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Notes that an unmount failed because its volume stopped, and returns the
+ * error to answer with.  A refusal that passes says nothing of the volume.
+ */
+static int
+unmount_failed(
+	struct mount *mountp,
+	int error)
+{
+	struct io_error_snapshot snapshot;
+	int stopped;
+	int passes;
+
+	/* Leaves a success, and a failure that is not the volume's stop, as it is. */
+	passes = 0;
+	if (io_error_passes != NULL)
+		passes = io_error_passes(error);
+	if (error == 0 || passes)
+		return error;
+	stopped = mount_stopped(mountp);
+	if (!stopped)
+		return error;
+
+	/* The stop is told now, with the failures the mount has met so far. */
+	mountp->m_unmount_told = 1;
+	if (io_error_snapshot != NULL && io_error_observe != NULL) {
+		io_error_snapshot(&mountp->m_write_error, &snapshot);
+		(void)io_error_observe(&snapshot, &mountp->m_write_error_cursor);
+	}
+
+	/* A stopped volume was not mounted read-only: its changes may be lost. */
+	if (error == EROFS)
+		return EIO;
+
+	/* Reports the failure. */
+	return error;
+}
+
+/* Fails the first unmount of a stopped volume; a private mount has nobody to tell. */
+static int
+unmount_tell(
+	struct mount *mountp)
+{
+	int stopped;
+	int private;
+	int error;
+
+	/* Says it once, and to nobody where there is nobody to tell. */
+	private = mount_is_private(mountp);
+	if (mountp->m_unmount_told || private)
+		return 0;
+
+	/* Only a volume that stopped is said to have. */
+	stopped = mount_stopped(mountp);
+	if (stopped) {
+		/* Tells the log and the caller. */
+		kern_logf("mount: %s: the volume had stopped taking writes and changes may be lost; the unmount fails once to say so, and the next one goes on\n",
+			  mountp->m_path);
+		error = unmount_failed(mountp, EIO);
+
+		/* Fails this one unmount. */
+		return error;
+	}
+
+	/* Succeeded: there was nothing to tell. */
+	return 0;
+}
+
 /* Checks that a mount can be destroyed and asks its filesystem to prepare. */
 static int
 prepare_filesystem_destroy(
@@ -3320,7 +3448,16 @@ prepare_filesystem_destroy(
 	error = inode_cache_mount_busy(mountp);
 	if (error != 0)
 		return error;
+
+	/* Syncs the mount. */
 	error = mount_sync(mountp);
+	if (error != 0) {
+		error = unmount_failed(mountp, error);
+		return error;
+	}
+
+	/* A stopped volume fails one unmount. */
+	error = unmount_tell(mountp);
 	if (error != 0)
 		return error;
 
@@ -3331,6 +3468,13 @@ prepare_filesystem_destroy(
 		error = 0;
 
 	/* Reports the failure. */
+	if (error != 0) {
+		error = unmount_failed(mountp, error);
+		return error;
+	}
+
+	/* The volume may have stopped just now. */
+	error = unmount_tell(mountp);
 	if (error != 0)
 		return error;
 
@@ -3791,6 +3935,7 @@ unmount_owned(
 	/* Joins optional reads before draining VM ownership or counting mount references. */
 	error = mount_io_quiesce(mountp, &boundary);
 	if (error != 0) {
+		error = unmount_failed(mountp, error);
 		mount_release(mountp);
 		return error;
 	}
@@ -3800,13 +3945,12 @@ unmount_owned(
 		expected_refs++;
 
 	/* Preserves failed dirty owners instead of misreporting their handles as busy. */
-	if (vm_object_sync_mount_buffer != NULL) {
-		error = vm_object_sync_mount_buffer(mountp, NULL, 0);
-		if (error != 0) {
-			mount_io_finish(&boundary, 0);
-			mount_release(mountp);
-			return error;
-		}
+	error = sync_pages(mountp);
+	if (error != 0) {
+		error = unmount_failed(mountp, error);
+		mount_io_finish(&boundary, 0);
+		mount_release(mountp);
+		return error;
 	}
 
 	/* Drops clean cache paths before the namespace reference check. */
