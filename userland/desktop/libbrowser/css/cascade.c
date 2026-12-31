@@ -31448,11 +31448,13 @@ cascade_animation_motion(
 	if (apply) {
 		share = cascade_interval_share(animation, &interval);
 
-		/* A share of one end is that keyframe's value alone, in its own units. */
-		if (share == 1.0f)
-			*from = *to;
-		if (share == 0.0f)
-			*to = *from;
+		/* A share of one end of two lists of functions is that keyframe's list alone: lists that do not pair up mix as one matrix. */
+		if (channel == CSS_MOTION_TRANSFORM && from->transform_op_count != 0 && to->transform_op_count != 0) {
+			if (share == 1.0f)
+				*from = *to;
+			if (share == 0.0f)
+				*to = *from;
+		}
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
@@ -32207,6 +32209,10 @@ cascade_animation_length(
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		*nonnegative = 0;
 		return &style->transform_origin[group - CSS_PROP_TRANSFORM_ORIGIN_X];
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		*nonnegative = 0;
+		return &style->perspective_origin[group - CSS_PROP_PERSPECTIVE_ORIGIN_X];
 	case CSS_PROP_FLEX_BASIS:
 		return &style->flex_basis;
 	case CSS_PROP_SHAPE_MARGIN:
@@ -32247,6 +32253,9 @@ cascade_animation_pixels(
 	case CSS_PROP_OUTLINE_OFFSET:
 		*nonnegative = 0;
 		return &style->outline_offset;
+	case CSS_PROP_TRANSFORM_ORIGIN_Z:
+		*nonnegative = 0;
+		return &style->transform_origin_z;
 	default:
 		return NULL;
 	}
@@ -32883,7 +32892,7 @@ cascade_length_mix(
 		mixed.value = percent_a + (percent_b - percent_a) * share;
 		mixed.offset = pixels_a + (pixels_b - pixels_a) * share;
 	}
-	if (nonnegative && mixed.value < 0.0f)
+	if (nonnegative && mixed.value < 0.0f && mixed.offset == 0.0f)
 		mixed.value = 0.0f;
 	*out = mixed;
 	return 1;
@@ -34025,10 +34034,6 @@ cascade_animation_others(
 			share = cascade_interval_share(animation, &interval);
 			from_frame = interval.from;
 			to_frame = interval.to;
-
-			/* At the end, the last keyframe's value alone, in its own units. */
-			if (progress >= 1.0f && share == 1.0f && to_frame != NULL)
-				from_frame = to_frame;
 			work[0] = *style;
 			work[1] = *style;
 
