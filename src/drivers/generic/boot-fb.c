@@ -38,6 +38,7 @@
 #include <stdint.h>
 
 #include <drivers/generic/boot-fb.h>
+#include "drivers/generic/text-draw.h"
 #include "drivers/platform/pcat/graphics/vgafont.h"
 
 #include <uapi/errno.h>
@@ -383,42 +384,45 @@ drv_boot_fb_fill(
 }
 
 /*
- * Draws one 8x16 glyph.
+ * Draws one character of a layout's font in its cell.
  */
 void
 drv_boot_fb_glyph(
+	const struct drv_text_layout *layout,
 	unsigned x,
 	unsigned y,
-	const uint8_t *glyph,
+	unsigned character,
 	uint32_t foreground,
 	uint32_t background)
 {
 	uint32_t set;
 	uint32_t clear;
+	uint32_t value;
 	unsigned line;
-	unsigned bit;
-	uint8_t bits;
+	unsigned column;
+	uint16_t bits;
 
-	/* Nothing to draw before the mapping or without a glyph. */
-	if (fb_pixels == NULL || glyph == NULL)
+	/* Nothing to draw before the mapping or without a layout of cells. */
+	if (fb_pixels == NULL || layout == NULL || layout->scale == 0U)
 		return;
 
 	/* Converts both colors once. */
 	set = fb_value(foreground);
 	clear = fb_value(background);
 
-	/* Draws each line of the glyph, the leftmost pixel in the high bit. */
-	for (line = 0; line < BOOT_FB_GLYPH_HEIGHT; line++) {
-		bits = glyph[line];
-		for (bit = 0; bit < BOOT_FB_GLYPH_WIDTH; bit++) {
-			if ((bits & (0x80U >> bit)) != 0)
-				fb_put(x + bit, y + line, set);
-			else
-				fb_put(x + bit, y + line, clear);
+	/* Draws each line of pixels of the cell, a point of the font as wide and as tall as the scale. */
+	for (line = 0; line < layout->cell_height; line++) {
+		/* The character's row, its leftmost point in bit 15. */
+		bits = drv_text_glyph_line(layout, character, line / layout->scale);
+		for (column = 0; column < layout->cell_width; column++) {
+			value = clear;
+			if ((bits & (0x8000U >> (column / layout->scale))) != 0U)
+				value = set;
+			fb_put(x + column, y + line, value);
 		}
 
 		/* The line, out to the memory the display reads. */
-		fb_flush_row(x, y + line, BOOT_FB_GLYPH_WIDTH);
+		fb_flush_row(x, y + line, layout->cell_width);
 	}
 }
 
