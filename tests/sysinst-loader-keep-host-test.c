@@ -384,6 +384,7 @@ place(
 	int saved_errors;
 	int status;
 	int asked;
+	enum base_loader_outcome outcome;
 
 	root_fd = open(test_root, O_RDONLY | O_DIRECTORY);
 	captured = tmpfile();
@@ -401,7 +402,7 @@ place(
 	if (saved < 0 || saved_errors < 0 || dup2(fileno(captured), 1) < 0 || dup2(fileno(captured_errors), 2) < 0) {
 		exit(1);
 	}
-	status = base_place_efi_loader(root_fd);
+	status = base_place_efi_loader(root_fd, &outcome);
 	fflush(stdout);
 	fflush(stderr);
 	dup2(saved, 1);
