@@ -3,7 +3,7 @@
 # page's own at the time a script sets, the animations of all five pseudo-elements, and that a view transition's name makes a stacking
 # context and flattens preserve-3d; that the pictures are where the viewport is on a scrolled page and hold the frames' documents, and that
 # no animation frame runs while the update callback does; that a box split into columns ends the transition, and that what it captured is
-# not hit where it stands while its pictures are.
+# not hit where it stands while its pictures are; that a blurred inline box in a captured box is blurred in its picture.
 # Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -92,6 +92,29 @@ for case, style, body, change, ready, points, line in CASES:
         if max(abs(a - b) for a, b in zip(got, bytes.fromhex(want))) > 2:
             failed = 1
             print('FAIL %s at %d,%d: %s, not %s' % (case, x, y, got.hex(), want))
+# A positioned inline box's blur inside a captured box is in its picture: held, it looks as the page without a transition does.
+BLURRED = '''#a { width: 100px; height: 100px; background: #808080; overflow-clip-margin: 40px; contain: paint; view-transition-name: a; }
+#c { position: relative; left: 100px; top: 100px; color: #90ee90; background: #006400; filter: blur(30px); }'''
+pictures = []
+for case, script in (('blur-still', ''), ('blur', START % ('document.getElementById("a").remove();', ''))):
+    page = os.path.join(work, case + '.html')
+    with open(page, 'w') as out:
+        out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s %s</style></head><body><div id=a><span id=c>INLINE</span></div>%s</body></html>'
+                  % (HOLD, BLURRED, script))
+    picture = os.path.join(work, case + '.ppm')
+    ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture, page],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
+    if ran.returncode != 0:
+        failed = 1
+        print('FAIL %s: status %d, %r' % (case, ran.returncode, ran.stdout[-300:]))
+        continue
+    with open(picture, 'rb') as data:
+        pictures.append(data.read()[-800 * 600 * 3:])
+if len(pictures) == 2:
+    differ = sum(1 for a, b in zip(*pictures) if abs(a - b) > 2)
+    if differ:
+        failed = 1
+        print('FAIL blur: %d values differ from the still page' % differ)
 sys.exit(failed)
 PY
 then
