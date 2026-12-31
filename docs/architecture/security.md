@@ -504,7 +504,8 @@ unknown names share one count) and style in memory. Only the wrong PINs in a
 row are also kept in a file, `/var/db/sessiond/pin-tries` (root's alone, mode
 0600 in a directory of mode 0700, one line `UID TRIES` for each account with
 some), written before passkey is started; the other counts are never written,
-so that an attempt leaves as little trace as it can. An attempt is counted before passkey is started and the count is
+so that an attempt leaves as little trace as it can. A Secure PIN that the chip
+did not judge gives its count back ([The Secure PIN](#the-secure-pin)). An attempt is counted before passkey is started and the count is
 cleared only by a success, so a crash or a timeout in the middle of an
 attempt counts as a failure. After a failure the answer waits: 2 seconds,
 doubling after every three failures in a row, up to 16 seconds, for every
@@ -618,6 +619,16 @@ last way in. `styles` and `enrolled` do not tell of it.
 No program makes a code yet, and the login and lock screens do not ask for
 one.
 
+The console `login` asks an account without a password for its PIN or its
+recovery code (`Secure PIN or recovery code:`): four to six digits are checked
+as the PIN, anything else as the code. `passwd` asks the same of the account's
+own user in place of the current password, and writes the new one; the account
+then has a password, so the code signs in nobody any more, while its PIN or
+Secure PIN stays. Both do it in
+[`passkey-check.c`](../../userland/base/login/passkey-check.c), which runs
+`passkey` with nothing of the caller's and ends it when it does not answer in
+15 seconds. `su` and SSH do not ask for either.
+
 ### The Secure PIN
 
 A Secure PIN is the same four to six digits, checked by a key in the machine's
@@ -680,6 +691,28 @@ signature: a failure before it costs no try, and once it was asked for, an
 outcome that nobody knows costs one. The password always remains a way in; it
 never opens the chip.
 
+sessiond gives back the count it took for such a try, in memory and in
+`pin-tries`, tells it without a delay, and marks the account, so that the person
+is not held at the PIN's field. The screens hear `chip-gone` for each of the
+four words about the chip, and `device` and `busy` as they are; syslog keeps
+passkey's own word, not as a failure in a row. A wrong PIN and `internal` count
+and are delayed as ever.
+
+| passkey's word | The PIN afterwards |
+| --- | --- |
+| `busy` | offered as before |
+| `chip-locked`, `device` | away for 10 minutes |
+| `chip-gone`, `chip-changed`, `chip-owned` | away until a new one is set |
+
+While it is away, `STYLES` leaves the PIN out (`password` alone when there is
+nothing else), and an `AUTH`, an `UNLOCK` and a confirmation with it are
+answered `chip-gone` without starting passkey and without counting. A
+confirmation drops the PIN from its ways at once, leaving the password, or the
+recovery code of an account without one. A new PIN set from the desktop,
+`ENROLL pin` and `REMOVE pin` that end well take the mark away, and so does a
+restart of sessiond, since the mark is kept in memory only. Each account has
+its own.
+
 | Against | What the Secure PIN does |
 | --- | --- |
 | A stolen disk | The PIN cannot be searched for without the chip. The disk itself is not encrypted, so its contents are not protected. An earlier hash of the same digits may remain in free blocks: choosing new digits avoids it. |
@@ -706,6 +739,7 @@ Settings              compositor                    sessiond             passkey
   |                      |<- AGAIN id reason styles ----| (wrong)            |
   |                      |<- NEED id pin|account -------| (right)            |
   |                      | GIVE id pin|account, new --->| set-pin ---------->|
+  |                      |                              | or enroll-tpm ---->|
   |<------ result -------|<- CHANGE OK / FAIL reason ---|                    |
 ```
 
@@ -729,17 +763,27 @@ that another program than Settings asks for, or that comes when nobody has
 pressed anything for ten seconds, is always confirmed.
 
 **The new PIN.** `NEED id pin` asks for it alone, and `NEED id account` for
-it with a new password, of an account that has none.
+it with a new password, of an account that has none. A Secure PIN is asked for
+alone whatever the account.
+
+| What the change is | What passkey is asked | It may take |
+| --- | --- | --- |
+| `pin` | `set-pin`, with the new password where the account has none | 10 seconds |
+| `secure-pin` | `enroll-tpm`, with `same` | 40 seconds, for a slow chip |
+| `secure-pin-changed` | `enroll-tpm`, with `changed`: the person was told that the chip is not the one of before | 40 seconds |
+
+A Secure PIN that was not made is told with passkey's own word
+(`CHANGE FAIL chip-unfit`, for one), without a delay; it changes no count and
+no mark.
 
 **What confirms.** The PIN or the Secure PIN, or the password; the recovery
 code for an account without a password. A wrong one counts and waits as a
-wrong one of the lock screen does. A security key does not confirm a change of
-the PIN yet.
+wrong one of the lock screen does, and a Secure PIN the chip did not judge does
+not ([The Secure PIN](#the-secure-pin)). A security key does not
+confirm a change of the PIN yet.
 
 **Not implemented yet.** Nothing writes a recovery code yet, so an account that
 has no password and whose PIN is unset or turned off cannot confirm a change.
-A Secure PIN cannot be set or changed this way: `sessiond` refuses it
-(`chip-none`).
 
 **The end.** The person's Cancel, a minute without a touch, the lock, a sleep,
 the power button, the program's window closing or five minutes in all end the

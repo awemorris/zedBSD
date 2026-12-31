@@ -313,8 +313,8 @@ A request is at most 16384 bytes.
 probe
 cancel
 install DISK LAYOUT units N NAME... user FIELD fullname FIELD
-        password FIELD pin FIELD autologin yes|no hostname FIELD
-        [packages yes|no]
+        (password|recovery) FIELD (pin|secure-pin) FIELD autologin yes|no
+        hostname FIELD [packages yes|no]
 ```
 
 - DISK is `disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST`, the disk as
@@ -328,7 +328,17 @@ install DISK LAYOUT units N NAME... user FIELD fullname FIELD
 - TUPLE is `REGISTRATION:START:SECTORS:PARTUUID`. A slot number or device
   name is never enough, because a delete and an add can reuse them for another
   range.
-- `pin` is the user's PIN, four to six digits; a request with anything else
+- `pin` is the user's PIN, four to six digits.
+- `secure-pin` is a Secure PIN in its place: the account's whole `tpm` line of
+  `/etc/passkey`, as `passkey`'s `make-line` answers it
+  ([passkey](../architecture/passkey.md)). It starts with `USER:1000:tpm:`,
+  holds no control character and is at most 1100 bytes. The PIN itself is not
+  sent, and the helper reads nothing past that start.
+- `password` is the user's password. `recovery`, only with `secure-pin`, is
+  the recovery code of a user without a password, in the form that is hashed
+  (twenty characters, no spaces or hyphens); `recovery` with `pin` is not a
+  request.
+- A request whose PIN, line, password or recovery code is not of these forms
   is refused (`EINVAL`) before the disk is touched.
 - `packages no` leaves the default packages out; `packages yes`, or no word,
   installs those of the settings (2.5). The installer always sends the word.
@@ -425,13 +435,20 @@ The `settings` step:
 
 - replaces the image's default user (uid 1000) with the chosen user (renaming
   its group, gid 1000, its membership of `wheel` and `network`, and the owner of
-  its home), sets the user's password, locks root's (`*` in `/etc/shadow`, so
-  root logs in nowhere and the user administers with `sudo`; a system without
-  `/usr/bin/sudo` gives root the user's password instead), and leaves no
-  fixed password hash of the image;
-- replaces `/etc/passkey` with its first line and one `pin` line of the chosen
-  user, so that no PIN of the image stays; a system without the file (made
-  before PINs) is left without it;
+  its home), sets the user's password (with `recovery`, the field is
+  `*passkey`: the user has none), locks root's (`*` in `/etc/shadow`, so root
+  logs in nowhere and the user administers with `sudo`; a system without
+  `/usr/bin/sudo` gives root the user's password instead, but `*` when the
+  user has none), and leaves no fixed password hash of the image;
+- replaces `/etc/passkey` with its first line, the chosen user's `pin` line
+  (the PIN's hash) or the `tpm` line of the request, and with `recovery` a
+  `recovery` line (the code's hash), so that no line of the image stays. It is
+  written before `/etc/shadow`, so that `*passkey` never stands there without
+  its lines. A system without the file (made before PINs) is left without it;
+  with `secure-pin`, a system without the file or without
+  `/usr/libexec/passkey-tpm` (made before Secure PINs) fails the step
+  (`ENOTSUP`) with the accounts unchanged, rather than leave an account that
+  cannot sign in;
 - writes `/etc/keiland/autologin` (the name, or empty) and sets `hostname` in
   `/etc/rc.conf`;
 - with OpenSSH, makes every non-comment `PermitRootLogin` line of
