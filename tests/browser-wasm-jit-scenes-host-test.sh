@@ -9,7 +9,8 @@
 # compiled at its first call; the same with instructions left to the step and
 # entries refused; units compiled while their loops run; a small code memory
 # that is flushed again and again), and each setting's output must be the
-# interpreter's byte for byte.  An empty output fails.  Without a clang that
+# interpreter's byte for byte.  An empty output fails, as does a NaN that an
+# operation made and that is not the canonical one.  Without a clang that
 # makes WebAssembly the random C programs say SKIP.
 # Last line: browser-wasm-jit-scenes-host-test: PASS or FAIL.
 #   sh tests/browser-wasm-jit-scenes-host-test.sh [WORK_DIR]
@@ -48,6 +49,10 @@ compare() {
 		return
 	fi
 	verdict=ok
+	if grep -q 'not canonical' "$out/$scene.base"; then
+		echo "$scene: a NaN is not the canonical one (see $out/$scene.base)"
+		verdict=FAIL
+	fi
 	for setting in eager stress warm flush; do
 		# shellcheck disable=SC2046,SC2086
 		env BROWSER_WASM=1 $on $(settings $setting) timeout 600 "$browser" --js "$out/$scene.js" \

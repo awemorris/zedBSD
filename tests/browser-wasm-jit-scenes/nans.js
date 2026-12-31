@@ -5,7 +5,8 @@
 // The f32 and f64 operations that make a number (add, sub, mul, div, min,
 // max) over pairs of NaNs of several payloads, a one and a zero, with the
 // result's bits written.  Each export takes the two operands' bits and gives
-// the result's bits.
+// the result's bits.  Every NaN such an operation makes is the canonical one,
+// with the sign clear; a line says "not canonical" where it is not.
 
 var bytes = new Uint8Array([
 	0, 97, 115, 109, 1, 0, 0, 0, 1, 13, 2, 96, 2, 127, 127, 1,
@@ -33,6 +34,14 @@ var operations = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports
 var singles = [0x7fc00001, 0xffc00002 | 0, 0x7f800003, 0x3f800000, 0];
 var doubles = [0x7ff8000000000001n, -0x7fffffffffffen, 0x7ff0000000000003n, 0x3ff0000000000000n, 0n];
 
+// Whether a result's bits are a NaN that is not the canonical one.
+function otherNaN(bits, double) {
+	if (double) {
+		return (bits & 0x7fffffffffffffffn) > 0x7ff0000000000000n && bits !== 0x7ff8000000000000n;
+	}
+	return (bits & 0x7fffffff) > 0x7f800000 && bits !== 0x7fc00000;
+}
+
 for (var name of Object.keys(operations)) {
 	var line = name;
 	var double = name[0] == 'd';
@@ -45,7 +54,12 @@ for (var name of Object.keys(operations)) {
 		for (var y of values) {
 			var result = operations[name](x, y);
 
-			line += ' ' + (double ? BigInt.asUintN(64, result).toString(16) : (result >>> 0).toString(16));
+			var bits = double ? BigInt.asUintN(64, result) : result >>> 0;
+
+			line += ' ' + bits.toString(16);
+			if (otherNaN(bits, double)) {
+				line += ' not canonical';
+			}
 		}
 	}
 	P(line);
