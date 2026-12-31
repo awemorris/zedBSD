@@ -8715,6 +8715,10 @@ page_page_transition(
 	if (error != 0)
 		return error;
 
+	/* Back from the kept pages, the document's pagereveal is due again (after its pageshow). */
+	if (not_hide != 0 && persisted)
+		bind_window_reveal_arm(page->window);
+
 	/* Put in or shown again from the kept pages: the documents of its frames hear it too, each before its own frames'. */
 	if (persisted) {
 		error = bind_window_frames_page_transition(page->window, not_hide != 0, 1);

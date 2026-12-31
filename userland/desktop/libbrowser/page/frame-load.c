@@ -6717,6 +6717,7 @@ frame_load_pageshow(
 	error = bind_fire_page_transition_covered(cover, window, "pageshow", 0);
 	vm_cover_task_end(load->page->heap, cover);
 	window->in_pageshow = 0;
+	bind_window_reveal_show(window);
 	vm_heap_remove_root(load->page->heap, &root);
 	if (error != 0)
 		return error;

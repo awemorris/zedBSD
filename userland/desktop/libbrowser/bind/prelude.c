@@ -258,6 +258,7 @@ static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_page_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_record(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_traverse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5361,6 +5362,31 @@ bind_frame_fragment(
 
 	/* Succeeded: gone, or canceled. */
 	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * setPageHook(function): takes the prelude's function of the events around a change of document, called as (0, entry, type)
+ * before a page leaves (pageswap) and as (1) at a document's first rendering update (pagereveal).
+ */
+static int
+prelude_set_page_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setPageHook: parameter 1 is not a function.");
+	bind_window_of(realm)->page_hook = vm_value_as_cell(hook);
+
+	/* Succeeded: the hook is kept. */
+	return 0;
 }
 
 /* setJointHook(function): the function of this window's prelude that the joint session history's natives call. */
@@ -17364,6 +17390,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "frameAttributeNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setPageHook", 1, prelude_set_page_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setPageHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setJointHook", 1, prelude_set_joint_hook, NULL, &function);
 	if (status == 0)

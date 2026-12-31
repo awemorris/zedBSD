@@ -8917,6 +8917,9 @@ view_make_page(
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
 		bind_window_follow_page_clock(made->window);
 
+	/* Its pagereveal waits until the view shows it. */
+	bind_window_reveal_hold(made->window);
+
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
 	page_set_script_left(made, &view->left);
@@ -9908,6 +9911,9 @@ view_show_page(
 	if (view->callbacks.committed != NULL)
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
+
+	/* The page is shown: its first rendering update reveals it. */
+	bind_window_reveal_show(view->page->window);
 
 	/* Succeeded: the page is the one shown. */
 	return 0;
@@ -11351,6 +11357,7 @@ view_restore(
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
+	bind_window_reveal_show(view->page->window);
 	page_bring_back(view->page);
 	view_clipboard_resume(&view->clipboard, view->page);
 

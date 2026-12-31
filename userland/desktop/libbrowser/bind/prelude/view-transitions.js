@@ -203,4 +203,10 @@
     tag(PageRevealEvent, 'PageRevealEvent');
     def(g, 'PageSwapEvent', PageSwapEvent);
     def(g, 'PageRevealEvent', PageRevealEvent);
+    // The engine's calls around a change of document: (1) at a document's first rendering update, pagereveal.
+    if (typeof native.setPageHook === 'function') {
+      native.setPageHook(function (op) {
+        if (op === 1) native.fire(g, new PageRevealEvent('pagereveal'), 'pagereveal');
+      });
+    }
   })();
