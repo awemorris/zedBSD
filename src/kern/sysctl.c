@@ -299,6 +299,17 @@ sysctl_init(
 }
 
 /*
+ * Reports the kernel's identification, the text kern.osversion gives.
+ */
+const char *
+sysctl_kernel_version(
+	void)
+{
+	/* The constant string of this build. */
+	return kern_osversion;
+}
+
+/*
  * Lists a GPU in hw.gputelemetry: its driver's name, the
  * function that reads it and its context, which live as long as the
  * kernel.  A context already listed is not listed again.  Returns 0, or
