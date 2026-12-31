@@ -939,14 +939,29 @@ fm_ui_wait(
 	if (busy != 0)
 		return 20;
 
+	/* A look at names that ended waits to be taken, unless another question is open (then its answer comes first). */
+	if (app->collision_look != NULL && app->dialog == FM_DIALOG_NONE) {
+		done = fm_work_wait(app->collision_look, 0U);
+		if (done != 0)
+			return 0;
+	}
+
+	/* The first task looked at; one still waiting is looked at as soon as no task is held. */
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked == 0)
+			break;
+		if (app->collision_task == NULL)
+			return 0;
+	}
+
 	/*
 	 * A task without a job goes on at once, and so does the end of one with a
 	 * job; a job still at work wakes the loop, which is looked at again a
 	 * little later at the latest (below).
 	 */
 	running = NULL;
-	if (app->task_count > 0) {
-		running = app->tasks[0]->work;
+	if (index < app->task_count) {
+		running = app->tasks[index]->work;
 		if (running == NULL)
 			return 0;
 		done = fm_work_wait(running, 0U);

@@ -423,6 +423,10 @@ struct emit_path {
 
 	/* A sampler of an array at a computed subscript: how many the array has, 0 otherwise. */
 	unsigned samplers;
+
+	/* A struct with samplers in it (or an array of them): the program's uniform of the first sampler (0: none), and whether a computed subscript led here. */
+	unsigned leaf;
+	unsigned leaf_computed;
 };
 
 /* The layouts of emit_path.block. */
@@ -478,6 +482,14 @@ struct glsl_link_uniform {
 
 	/* GLSL_PRECISION_* of the first stage that uses it (a web page's shaders must agree on it). */
 	unsigned precision;
+
+	/*
+	 * A struct (or an array of them) with samplers in it: the index of the
+	 * first of the uniforms its samplers are, one after another in the
+	 * order of the members (0: none).  Whether this is one of those.
+	 */
+	unsigned first_leaf;
+	unsigned leaf;
 };
 
 /*
@@ -510,6 +522,9 @@ struct emit_state {
 	/* The block, its type, and each uniform's member in it (-1 when the stage does not use it). */
 	uint32_t block;
 	int *members;
+
+	/* The variable of each uniform that is a struct's sampler (0: the stage has not used it yet). */
+	uint32_t *leaves;
 
 	/* The interface variables of the entry point. */
 	uint32_t *interface;
