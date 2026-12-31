@@ -158,6 +158,17 @@ bind_webgl_leave(
 }
 
 /*
+ * No context is current.
+ */
+void
+bind_webgl_turn_end(
+	void)
+{
+	/* Nothing to leave. */
+	return;
+}
+
+/*
  * No object has the members of the interface, which is not shown.
  */
 int

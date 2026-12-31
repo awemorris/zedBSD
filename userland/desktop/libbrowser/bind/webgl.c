@@ -439,6 +439,17 @@ bind_webgl_leave(
 }
 
 /*
+ * Ends the calling thread's turn with its agent, whose next thread may draw
+ * with any of the contexts, or close it.
+ */
+void
+bind_webgl_turn_end(
+	void)
+{
+	webgl_thread_leave();
+}
+
+/*
  * Makes the drawing buffer the canvas's size, when its attributes changed it
  * since the buffer was made.
  */

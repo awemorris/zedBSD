@@ -15,7 +15,8 @@
  * or a smoothstep with its low bound above its high one), so those are written
  * out; a fused multiply and add may be either rounding in WGSL, so it is a
  * multiplication and an addition.  The functions of bits, packed words,
- * derivatives, memory and textures are not translated yet.
+ * values in two parts and derivatives are written by emit-pack.c; those of
+ * memory and textures are not translated yet.
  */
 
 #include "wgsl/emit-internal.h"
@@ -156,6 +157,8 @@ static const struct builtin_row builtin_rows[] = {
 };
 
 static uint32_t builtin_instruction_call(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+static uint32_t builtin_bits(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+static const struct builtin_row *builtin_find(uint32_t name);
 static uint32_t builtin_absolute(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t builtin_truth(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
 static uint32_t builtin_select(struct wgsl_emitter *emitter, uint32_t node);
@@ -182,6 +185,7 @@ wgsl_emit_builtin(
 	uint32_t node,
 	uint32_t name)
 {
+	const struct builtin_row *row;
 	uint32_t id;
 
 	/* The functions that are more than one instruction have their own writing. */
@@ -222,7 +226,12 @@ wgsl_emit_builtin(
 		id = builtin_transpose(emitter, node);
 		break;
 	default:
-		id = builtin_instruction_call(emitter, node, name);
+		/* A function of the table is one instruction; the others are emit-pack.c's. */
+		row = builtin_find(name);
+		if (row != NULL)
+			id = builtin_instruction_call(emitter, node, name);
+		else
+			id = builtin_bits(emitter, node, name);
 		break;
 	}
 
@@ -249,6 +258,24 @@ builtin_instruction_call(
 	id = wgsl_emit_ext(emitter, number, call.type_id, call.arguments, call.count);
 
 	/* Succeeded: the result. */
+	return id;
+}
+
+/* A function of bits, packed words, values in two parts or derivatives: the arguments, then emit-pack.c. */
+static uint32_t
+builtin_bits(
+	struct wgsl_emitter *emitter,
+	uint32_t node,
+	uint32_t name)
+{
+	struct builtin_call call;
+	uint32_t id;
+
+	/* The arguments left to right, as for every function. */
+	builtin_gather(emitter, node, &call);
+	id = wgsl_emit_bits(emitter, node, name, call.arguments);
+
+	/* Succeeded: the value. */
 	return id;
 }
 
@@ -642,16 +669,9 @@ builtin_number(
 {
 	const struct builtin_row *row;
 	uint32_t number;
-	size_t index;
 
 	/* The row of the function. */
-	row = NULL;
-	for (index = 0U; index < sizeof(builtin_rows) / sizeof(builtin_rows[0]); index++) {
-		if (builtin_rows[index].name == name) {
-			row = &builtin_rows[index];
-			break;
-		}
-	}
+	row = builtin_find(name);
 	if (row == NULL)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 
@@ -668,6 +688,23 @@ builtin_number(
 
 	/* Succeeded: the instruction. */
 	return number;
+}
+
+/* The row of a function in the table, or NULL. */
+static const struct builtin_row *
+builtin_find(
+	uint32_t name)
+{
+	size_t index;
+
+	/* The row of the name. */
+	for (index = 0U; index < sizeof(builtin_rows) / sizeof(builtin_rows[0]); index++) {
+		if (builtin_rows[index].name == name)
+			return &builtin_rows[index];
+	}
+
+	/* No row: the function is not one instruction of the table. */
+	return NULL;
 }
 
 /* A float value of the call's shape held between 0 and 1. */
