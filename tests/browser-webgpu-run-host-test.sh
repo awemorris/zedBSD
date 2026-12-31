@@ -82,9 +82,6 @@ $directory/webgpu/copy-query.c
 $directory/webgpu/copy-texture.c
 $directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
-$directory/webgpu/compute-pipeline.c
-$directory/webgpu/layout-default.c
-$directory/webgpu/stage.c
 $directory/webgpu/set-form.c
 $directory/wgsl/lexer.c
 $directory/wgsl/number.c
