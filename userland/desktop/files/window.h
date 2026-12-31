@@ -169,6 +169,7 @@ int fm_window_open_desktop(struct fm_window *window, const char *display, const 
 int fm_window_dispatch(struct fm_window *window, int timeout);
 int fm_window_take(struct fm_window *window, struct fm_event *event);
 void fm_window_close(struct fm_window *window);
+void fm_window_hide(struct fm_window *window);
 void fm_window_action(struct fm_window *window, uint32_t action);
 void fm_window_minimize(struct fm_window *window);
 void fm_window_zoom(struct fm_window *window);
