@@ -275,7 +275,9 @@ lines too; the diagnostic records of a driver are an exception unless
 the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port
 (the serial line on the boards that have one; nothing on the PC/AT and the
 PC-98);
-the text console keeps what is written but does not draw it. With `logo=` the
+the text console keeps what is written but does not draw it, and the early
+console of the arm64 and riscv64 HAL keeps the screen black too (a stop of the
+HAL still shows its text there). With `logo=` the
 boot logo then stays on the screen, and on the x86_64 PC/AT kernel a ring of
 dots turns over it; without `logo=` the screen is black, with neither.
 The console is shown again when a process first reads it
@@ -319,10 +321,19 @@ not a diagnostic record and is drawn as before.
 | `xe` | the Intel xe GPU driver |
 | `nvrtx` | the NVIDIA RTX GPU driver |
 | `amdrdna` | the AMD RDNA GPU driver |
-| `boot` | what the log measured of the boot (see below) |
+| `videocore` | the VideoCore GPU and display driver (Raspberry Pi 4 and 5) |
+| `powervr` | the PowerVR GPU driver |
+| `mali` | the Arm Mali GPU driver |
+| `ghci` | the GHCI GPU driver |
+| `venus` | the virtio-gpu Venus driver |
+| `boot` | the steps of the boot with their times, and what the log measured of it (see below) |
 | `hal` | what the HAL read and measured while it brought the machine up (see below) |
 | `ucsi` | the UCSI (USB Type-C) driver |
-| `gpu` | the four GPU drivers above (not `boot`) |
+| `platform` | the Raspberry Pi's board, SoC and PCIe drivers |
+| `storage` | the SD card controller drivers |
+| `usb` | the USB host controller, core and class drivers |
+| `net` | the Ethernet, Wi-Fi and Bluetooth chip drivers, USB ones included |
+| `gpu` | the nine GPU drivers above (not `boot`) |
 | `all` | every class |
 | `off` | no class (it adds nothing to a list) |
 
@@ -364,7 +375,7 @@ not a diagnostic record and is drawn as before.
   class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
 
   ```text
-  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); 0 records not timed
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0, platform 0, storage 0, usb 0, net 0); 0 records not timed
   ```
 
   The counts are totals since the log started. The first two numbers are the
@@ -405,7 +416,7 @@ loaders do not read these keys.
 
 | Key held | Change to the record | Screen |
 | --- | --- | --- |
-| Ctrl (either) | every `kmsg=` and `logo=` token removed, `panic.action=halt` appended unless the record has a `panic.action=`, then `kmsg=console` appended | no logo; 640x480 is requested when `video=` names no mode |
+| Ctrl (either) | every `kmsg=` and `logo=` token removed, `panic.action=halt` appended unless the record has a `panic.action=`, then `kmsg=console` appended | no logo; the video mode is chosen as on any boot |
 | Shift (either) | every `login=` token removed, `login=console` appended | logo as configured |
 | Alt (either) | `.old` appended to the path of the `kernel=` line: the kernel before is started | unchanged |
 | several | each key's change | no logo when Ctrl is among them |

@@ -456,11 +456,12 @@ describe(
 	describe_address(wifi);
 
 	/* Reports what was found. */
-	kern_logf("rpi5-wifi: SDIO host at %llx, line %d, %u Hz; WL_ON gio %u\n",
-		  (unsigned long long)wifi->registers_phys,
-		  wifi->irq,
-		  wifi->base_clock_hz,
-		  wifi->power_pin);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: SDIO host at %llx, line %d, %u Hz; WL_ON gio %u\n",
+			(unsigned long long)wifi->registers_phys,
+			wifi->irq,
+			wifi->base_clock_hz,
+			wifi->power_pin);
 
 	/* Succeeded: the chip can be brought up. */
 	return 0;
@@ -607,13 +608,14 @@ describe_address(
 	error = read_tree_address(wifi, wifi->chip_node, wifi->mac);
 	if (error == 0) {
 		wifi->has_mac = 1;
-		kern_logf("rpi5-wifi: address %02x:%02x:%02x:%02x:%02x:%02x from the tree's Wi-Fi node\n",
-			  wifi->mac[0],
-			  wifi->mac[1],
-			  wifi->mac[2],
-			  wifi->mac[3],
-			  wifi->mac[4],
-			  wifi->mac[5]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi5-wifi: address %02x:%02x:%02x:%02x:%02x:%02x from the tree's Wi-Fi node\n",
+				wifi->mac[0],
+				wifi->mac[1],
+				wifi->mac[2],
+				wifi->mac[3],
+				wifi->mac[4],
+				wifi->mac[5]);
 		return;
 	}
 
@@ -648,13 +650,14 @@ describe_address(
 
 	/* Reports the derived address. */
 	wifi->has_mac = 1;
-	kern_logf("rpi5-wifi: address %02x:%02x:%02x:%02x:%02x:%02x after the Ethernet's (the tree's Wi-Fi node has none)\n",
-		  wifi->mac[0],
-		  wifi->mac[1],
-		  wifi->mac[2],
-		  wifi->mac[3],
-		  wifi->mac[4],
-		  wifi->mac[5]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: address %02x:%02x:%02x:%02x:%02x:%02x after the Ethernet's (the tree's Wi-Fi node has none)\n",
+			wifi->mac[0],
+			wifi->mac[1],
+			wifi->mac[2],
+			wifi->mac[3],
+			wifi->mac[4],
+			wifi->mac[5]);
 }
 
 /*
@@ -959,11 +962,12 @@ configure_controller(
 			  (pins & ~SDIO_CFG_SD_PIN_SEL_MASK) | SDIO_CFG_SD_PIN_SEL_SD);
 
 	/* Records the change. */
-	kern_logf("rpi5-wifi: controller configuration %08x pins %08x, now %08x pins %08x\n",
-		  control,
-		  pins,
-		  kern_mmio_read32(cfg + SDIO_CFG_CTRL),
-		  kern_mmio_read32(cfg + SDIO_CFG_SD_PIN_SEL));
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: controller configuration %08x pins %08x, now %08x pins %08x\n",
+			control,
+			pins,
+			kern_mmio_read32(cfg + SDIO_CFG_CTRL),
+			kern_mmio_read32(cfg + SDIO_CFG_SD_PIN_SEL));
 
 	/* Succeeded: the controller sees the card and reaches its pins. */
 	return 0;
@@ -983,11 +987,12 @@ report_host(
 
 	/* Reads the registers through the host's mapping. */
 	registers = wifi->registers;
-	kern_logf("rpi5-wifi: host %s: present %08x, control %08x, clock %08x\n",
-		  when,
-		  kern_mmio_read32(registers + SDHCI_PRESENT_STATE),
-		  kern_mmio_read32(registers + SDHCI_HOST_CONTROL),
-		  kern_mmio_read32(registers + SDHCI_CLOCK_CONTROL));
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: host %s: present %08x, control %08x, clock %08x\n",
+			when,
+			kern_mmio_read32(registers + SDHCI_PRESENT_STATE),
+			kern_mmio_read32(registers + SDHCI_HOST_CONTROL),
+			kern_mmio_read32(registers + SDHCI_CLOCK_CONTROL));
 }
 
 /*
@@ -1061,10 +1066,18 @@ report_power_line(
 	error = drv_rpi5_gio_get(&wifi->gio, wifi->power_pin, &level, &output);
 
 	/* Records the answer, or why it is missing. */
-	kern_logf("rpi5-wifi: WL_ON level %d, %s (%d)\n",
-		  level,
-		  output ? "output" : "input",
-		  error);
+	if (error != 0) {
+		kern_logf("rpi5-wifi: WL_ON level %d, %s (%d)\n",
+			  level,
+			  output ? "output" : "input",
+			  error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi5-wifi: WL_ON level %d, %s (%d)\n",
+				level,
+				output ? "output" : "input",
+				error);
+	}
 
 	/*
 	 * Records the levels of the whole bank, which holds the SDIO lines
@@ -1074,7 +1087,8 @@ report_power_line(
 	direction = 0;
 	error = drv_rpi5_gio_get_bank(&wifi->gio, wifi->power_pin, &data, &direction);
 	if (error == 0)
-		kern_logf("rpi5-wifi: GPIO bank levels %08x, inputs %08x\n", data, direction);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi5-wifi: GPIO bank levels %08x, inputs %08x\n", data, direction);
 }
 
 /*
@@ -1109,7 +1123,8 @@ route_pins(
 
 	/* Succeeded: the bus and the power line reach the chip. */
 	drv_rpi5_pinctrl_report("after");
-	kern_logf("rpi5-wifi: SDIO and WL_ON pins routed\n");
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: SDIO and WL_ON pins routed\n");
 	return 0;
 }
 
@@ -1222,10 +1237,10 @@ prepare_functions(
 	}
 
 	/* Records the functions' state. */
-	kern_logf(
-		"rpi5-wifi: F1 enabled; block sizes F1 %u, F2 %u\n",
-		wifi->card.block_size[FUNCTION_BACKPLANE],
-		wifi->card.block_size[FUNCTION_FRAMES]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: F1 enabled; block sizes F1 %u, F2 %u\n",
+			wifi->card.block_size[FUNCTION_BACKPLANE],
+			wifi->card.block_size[FUNCTION_FRAMES]);
 
 	/* Succeeded: the backplane can be reached. */
 	return 0;
@@ -1241,31 +1256,31 @@ report_card(
 	card = &wifi->card;
 
 	/* The answer to CMD5 and the address. */
-	kern_logf(
-		"rpi5-wifi: SDIO card: %u functions, OCR %06x, memory %u, RCA %04x\n",
-		card->ocr.function_count,
-		card->ocr.voltages,
-		card->ocr.memory_present,
-		card->rca);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: SDIO card: %u functions, OCR %06x, memory %u, RCA %04x\n",
+			card->ocr.function_count,
+			card->ocr.voltages,
+			card->ocr.memory_present,
+			card->rca);
 
 	/* The common registers and the CIS. */
-	kern_logf(
-		"rpi5-wifi: CCCR %u, SDIO %u, capability %02x, CIS at %06x: manufacturer %04x (%u), card %04x, F0 block %u, speed %02x\n",
-		card->cccr_revision,
-		card->sdio_revision,
-		card->capability,
-		card->cis_pointer,
-		card->cis.manufacturer,
-		card->cis.has_manufacturer,
-		card->cis.card,
-		card->cis.function0_block_max,
-		card->cis.speed_code);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: CCCR %u, SDIO %u, capability %02x, CIS at %06x: manufacturer %04x (%u), card %04x, F0 block %u, speed %02x\n",
+			card->cccr_revision,
+			card->sdio_revision,
+			card->capability,
+			card->cis_pointer,
+			card->cis.manufacturer,
+			card->cis.has_manufacturer,
+			card->cis.card,
+			card->cis.function0_block_max,
+			card->cis.speed_code);
 
 	/* The bus the card now runs on. */
-	kern_logf(
-		"rpi5-wifi: bus %u lines at %u Hz\n",
-		wifi->host.bus_width,
-		wifi->host.card_clock_hz);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-wifi: bus %u lines at %u Hz\n",
+			wifi->host.bus_width,
+			wifi->host.card_clock_hz);
 }
 
 /*
@@ -1299,7 +1314,8 @@ give_back(
 		if (error != 0) {
 			kern_logf("rpi5-wifi: WL_ON not turned off at the end (%d)\n", error);
 		} else {
-			kern_logf("rpi5-wifi: chip powered down\n");
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+					"rpi5-wifi: chip powered down\n");
 		}
 
 		/* Records the chip's power as given back. */

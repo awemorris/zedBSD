@@ -346,14 +346,16 @@ enable_clocks(
 	/* Turns the Ethernet clock on. */
 	control = kern_mmio_read32(clocks + RP1_CLK_ETH_CTRL);
 	if ((control & RP1_CLK_CTRL_ENABLE) == 0) {
-		kern_logf("gem: Ethernet clock was off (%08x)\n", control);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"gem: Ethernet clock was off (%08x)\n", control);
 		kern_mmio_write32(clocks + RP1_CLK_ETH_CTRL, control | RP1_CLK_CTRL_ENABLE);
 	}
 
 	/* Turns the timestamp clock on. */
 	control = kern_mmio_read32(clocks + RP1_CLK_ETH_TSU_CTRL);
 	if ((control & RP1_CLK_CTRL_ENABLE) == 0) {
-		kern_logf("gem: timestamp clock was off (%08x)\n", control);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"gem: timestamp clock was off (%08x)\n", control);
 		kern_mmio_write32(clocks + RP1_CLK_ETH_TSU_CTRL, control | RP1_CLK_CTRL_ENABLE);
 	}
 }

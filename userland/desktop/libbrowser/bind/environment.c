@@ -1335,6 +1335,7 @@ bind_environment_trace(
 	/* The performance buffer, which resource entries are added to without the performance object. */
 	VM_HEAP_VISIT_FIELD(heap, window->performance_timeline);
 	VM_HEAP_VISIT_FIELD(heap, window->structured_clone);
+	VM_HEAP_VISIT_FIELD(heap, window->stored_clone);
 
 	/* A layout observer with entries waits for their delivery; one that only watches is kept by its targets. */
 	pending = window->layout_pending.items;
@@ -2730,8 +2731,9 @@ environment_install_factory(
  * structuredClone (the clone of the plain data a page keeps): written in the
  * page's own language.  It is a function of a prototype-less table of natives
  * (detach, detached, held, transferKind, transferCopy, transferDetach, brand,
- * platform, readRect, makeRect, readException, readGeometry, makeGeometry and
- * clonePrelude) and the realm's captured built-ins.  transferKind reports 0
+ * platform, readRect, makeRect, readException, readGeometry, makeGeometry,
+ * clonePrelude, copyModule and keepStored) and the realm's captured built-ins.
+ * The maker hands the session history's copy to keepStored.  transferKind reports 0
  * for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a
  * closed or transferred one, 4 for an OffscreenCanvas with a context, 5 for an
  * ImageBitmap of another origin.
@@ -2745,8 +2747,8 @@ static const char environment_structured_clone[] =
 	"  var pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
 	"  function fail(what) { return new B.DOMException(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
-	"  return { structuredClone(value) {\n"
-	"    var options = arguments[1];\n"
+	"  // stored is set for a copy the session history keeps: it heads the refusal of a WebAssembly.Module.\n"
+	"  function clone(value, options, stored) {\n"
 	"    var seen = new B.Map(), list = [], i, t;\n"
 	"    function copy(x) {\n"
 	"      var r, is, kind, name, i, n, m, keys, C, b, v, p, info;\n"
@@ -2864,8 +2866,15 @@ static const char environment_structured_clone[] =
 	"        }\n"
 	"        throw fail(name ? name + ' object' : '#<Object>');\n"
 	"      }\n"
-	"      // An object of WebAssembly's holds what a copy cannot carry, and is refused rather than copied empty.\n"
-	"      if (is === WEBASSEMBLY) throw fail('#<' + native.platform(x) + '>');\n"
+	"      // A WebAssembly.Module is copied as a new object over the same module; the other objects of WebAssembly hold what\n"
+	"      // a copy cannot carry, and are refused rather than copied empty.\n"
+	"      if (is === WEBASSEMBLY) {\n"
+	"        name = native.platform(x);\n"
+	"        if (name !== 'Module') throw fail('#<' + name + '>');\n"
+	"        if (stored !== undefined) throw new B.DOMException(stored + 'A WebAssembly.Module can not be serialized for storage.', 'DataCloneError');\n"
+	"        v = native.copyModule(x); B.mapSet(seen, x, v);\n"
+	"        return v;\n"
+	"      }\n"
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      r = {}; B.mapSet(seen, x, r);\n"
 	"      keys = B.ObjectKeys(x);\n"
@@ -2873,7 +2882,6 @@ static const char environment_structured_clone[] =
 	"      for (i = 0; i < keys.length; i++) if (B.hasOwn(x, keys[i])) own(r, keys[i], copy(x[keys[i]]));\n"
 	"      return r;\n"
 	"    }\n"
-	"    if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
 	"    if (options !== undefined && options !== null) {\n"
 	"      if (typeof options !== 'object' && typeof options !== 'function') throw new B.TypeError(pre + \"The provided value is not of type 'StructuredSerializeOptions'.\");\n"
 	"      t = options.transfer;\n"
@@ -2906,6 +2914,12 @@ static const char environment_structured_clone[] =
 	"      else native.transferDetach(list[i]);\n"
 	"    }\n"
 	"    return t;\n"
+	"  }\n"
+	"  // The session history's copy, which the window keeps out of the page's reach.\n"
+	"  native.keepStored(function (value, stored) { return clone(value, undefined, stored); });\n"
+	"  return { structuredClone(value) {\n"
+	"    if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
+	"    return clone(value, arguments[1]);\n"
 	"  } }.structuredClone;\n"
 	"})";
 
@@ -2939,6 +2953,31 @@ environment_clone_detached(
 	UNUSED_PARAMETER(this_value);
 	value = js_argument(args, count, 0);
 	*result = js_typed_detached(value) || js_typed_view_detached(value) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
+
+/* keepStored(copier): the window keeps the copy of a value to be stored, which only the engine's prelude reads. */
+static int
+environment_clone_keep_stored(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value copier;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The function is the structured clone's own. */
+	copier = js_argument(args, count, 0);
+	window = bind_window_of(realm);
+	if (window != NULL)
+		window->stored_clone = vm_value_as_cell(copier);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Succeeded: the window keeps it. */
 	return 0;
 }
 
@@ -3197,6 +3236,8 @@ environment_install_structured_clone(
 		{ "readGeometry", 1, bind_clone_read_geometry },
 		{ "makeGeometry", 2, bind_clone_make_geometry },
 		{ "clonePrelude", 0, bind_clone_prelude_get },
+		{ "copyModule", 1, bind_clone_module },
+		{ "keepStored", 1, environment_clone_keep_stored },
 	};
 	struct vm_realm *realm;
 	struct vm_object *table;

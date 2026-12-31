@@ -29,7 +29,9 @@ INCLUDES="-I$ROOT -I$ROOT/apps/keiland/include"
 # the parent's count of what was not sent; --gc-sections leaves the rest of it
 # and its needs out.
 WRAP=-Wl,--wrap=open,--wrap=write,--wrap=fsync,--wrap=rename,--wrap=unlink,--wrap=ftruncate,--gc-sections
-SOURCES="$ROOT/tests/remote-edit-host-test.c $DIR/edit.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c $DIR/names.c $DIR/requests.c"
+CRYPTO=$ROOT/userland/base/libcrypto
+SOURCES="$ROOT/tests/remote-edit-host-test.c $DIR/edit.c $DIR/edit-hash.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c $DIR/names.c $DIR/requests.c
+	$CRYPTO/cryc-sha2.c $CRYPTO/cryc-util.c"
 
 # shellcheck disable=SC2086
 "$CC" $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all $INCLUDES $SOURCES $WRAP -o "$OUT/remote-edit-asan"

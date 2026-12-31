@@ -656,7 +656,8 @@ report_string(
 	text[index] = 0;
 
 	/* Logs it. */
-	kern_logf("rpi5-hdmi-audio: probe tree %s \"%s\"\n", label, text);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe tree %s \"%s\"\n", label, text);
 }
 
 /*
@@ -900,8 +901,9 @@ read_stepping(
 	/* Reads the version and names its stepping. */
 	audio->hvs_version = read_register(&window, HVS_VERSION);
 	audio->stepping = drv_rpi5_hdmi_audio_stepping(audio->hvs_version);
-	kern_logf("rpi5-hdmi-audio: probe hvs %llx version %08x stepping %u (1 C, 2 D0)\n",
-		  (unsigned long long)physical, audio->hvs_version, (unsigned)audio->stepping);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hvs %llx version %08x stepping %u (1 C, 2 D0)\n",
+			(unsigned long long)physical, audio->hvs_version, (unsigned)audio->stepping);
 }
 
 /*
@@ -950,9 +952,10 @@ read_dvp(
 	}
 
 	/* Logs the block. */
-	kern_logf("rpi5-hdmi-audio: probe dvp %llx reset %08x gate %08x parent %llu Hz\n",
-		  (unsigned long long)physical, audio->dvp_reset, audio->dvp_gate,
-		  (unsigned long long)audio->audio_parent_hz);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe dvp %llx reset %08x gate %08x parent %llu Hz\n",
+			(unsigned long long)physical, audio->dvp_reset, audio->dvp_gate,
+			(unsigned long long)audio->audio_parent_hz);
 }
 
 /*
@@ -1067,7 +1070,8 @@ firmware_clock(
 	error = drv_rpi5_firmware_clock_get(FIRMWARE_CLOCK_STATE, clock, &state);
 	if (error == 0)
 		error = drv_rpi5_firmware_clock_get(FIRMWARE_CLOCK_RATE, clock, &rate);
-	kern_logf("rpi5-hdmi-audio: probe clock %s id %u state %08x rate %u (%d)\n", label, clock, state, rate, error);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe clock %s id %u state %08x rate %u (%d)\n", label, clock, state, rate, error);
 	if (error != 0)
 		return CLOCK_UNKNOWN;
 
@@ -1173,11 +1177,12 @@ read_port(
 
 	/* Logs what the tree ties the port to, and the DREQ the stepping gives. */
 	agrees = drv_rpi5_hdmi_audio_dreq(audio->stepping, index, port->dma_cell, &dreq);
-	kern_logf("rpi5-hdmi-audio: probe hdmi%u core %llx enabled %u dma-found %u cell %08x dreq %u agrees %u reset-found %u reset-bit %u audio-found %u audio-clock %u\n",
-		  index, (unsigned long long)port->core.physical, port->tree_enabled ? 1U : 0U,
-		  port->dma_found ? 1U : 0U, port->dma_cell, dreq, agrees ? 1U : 0U,
-		  port->reset_found ? 1U : 0U, port->reset_bit,
-		  port->audio_clock_found ? 1U : 0U, port->audio_clock);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hdmi%u core %llx enabled %u dma-found %u cell %08x dreq %u agrees %u reset-found %u reset-bit %u audio-found %u audio-clock %u\n",
+			index, (unsigned long long)port->core.physical, port->tree_enabled ? 1U : 0U,
+			port->dma_found ? 1U : 0U, port->dma_cell, dreq, agrees ? 1U : 0U,
+			port->reset_found ? 1U : 0U, port->reset_bit,
+			port->audio_clock_found ? 1U : 0U, port->audio_clock);
 
 	/* Leaves a port that may not answer. */
 	reason = port_unreadable(audio, port);
@@ -1200,9 +1205,10 @@ read_port(
 	words[5] = read_register(&port->core, CORE_AUDIO_PACKET);
 	words[6] = read_register(&port->core, CORE_AUDIO_CONFIG);
 	words[7] = read_register(&port->core, CORE_CHANNEL_MAP);
-	kern_logf("rpi5-hdmi-audio: probe hdmi%u audio scheduler %08x hotplug %08x packet-config %08x packet-status %08x regen %08x cts0 %08x cts1 %08x audio-packet %08x audio-config %08x channel-map %08x\n",
-		  index, port->scheduler, port->hotplug, words[0], words[1], words[2],
-		  words[3], words[4], words[5], words[6], words[7]);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hdmi%u audio scheduler %08x hotplug %08x packet-config %08x packet-status %08x regen %08x cts0 %08x cts1 %08x audio-packet %08x audio-config %08x channel-map %08x\n",
+			index, port->scheduler, port->hotplug, words[0], words[1], words[2],
+			words[3], words[4], words[5], words[6], words[7]);
 
 	/* Reads and logs the core's timing, which gives the mode the firmware set. */
 	words[0] = read_register(&port->core, CORE_HORIZONTAL_A);
@@ -1213,9 +1219,10 @@ read_port(
 	words[5] = read_register(&port->core, CORE_VERTICAL_B1);
 	words[6] = read_register(&port->core, CORE_MISC);
 	words[7] = read_register(&port->core, CORE_DEEP_COLOUR);
-	kern_logf("rpi5-hdmi-audio: probe hdmi%u timing ha %08x hb %08x va0 %08x vb0 %08x va1 %08x vb1 %08x misc %08x deep %08x\n",
-		  index, words[0], words[1], words[2], words[3], words[4], words[5],
-		  words[6], words[7]);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hdmi%u timing ha %08x hb %08x va0 %08x vb0 %08x va1 %08x vb1 %08x misc %08x deep %08x\n",
+			index, words[0], words[1], words[2], words[3], words[4], words[5],
+			words[6], words[7]);
 
 	/* Reads and logs the port's audio FIFO registers. */
 	fifo = port_fifo[index];
@@ -1223,8 +1230,9 @@ read_port(
 	words[1] = read_register(&port->shared, fifo + FIFO_THRESHOLD);
 	words[2] = read_register(&port->shared, fifo + FIFO_FORMAT);
 	words[3] = read_register(&port->shared, fifo + FIFO_SAMPLE_RATE);
-	kern_logf("rpi5-hdmi-audio: probe hdmi%u fifo control %08x threshold %08x format %08x sample-rate %08x\n",
-		  index, words[0], words[1], words[2], words[3]);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hdmi%u fifo control %08x threshold %08x format %08x sample-rate %08x\n",
+			index, words[0], words[1], words[2], words[3]);
 
 	/* Reads and logs the PHY and the rate manager, which give the TMDS rate. */
 	words[0] = read_register(&port->phy, PHY_RESET);
@@ -1234,13 +1242,15 @@ read_port(
 	words[2] = read_register(&port->rate, RATE_CONTROL);
 	offset = read_register(&port->rate, RATE_OFFSET);
 	words[3] = read_register(&port->rate, RATE_FORMAT);
-	kern_logf("rpi5-hdmi-audio: probe hdmi%u phy reset %08x power %08x reference %08x vco-divider %08x rate-control %08x rate-offset %08x rate-format %08x\n",
-		  index, words[0], words[1], reference, divider, words[2], offset, words[3]);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hdmi%u phy reset %08x power %08x reference %08x vco-divider %08x rate-control %08x rate-offset %08x rate-format %08x\n",
+			index, words[0], words[1], reference, divider, words[2], offset, words[3]);
 	report_rate(audio, index, offset, reference, divider);
 
 	/* Checks that the reads left no SError, and logs the answer. */
 	serror = drv_rpi5_serror_check(port_step[index]);
-	kern_logf("rpi5-hdmi-audio: probe hdmi%u read, serror %d\n", index, serror);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hdmi%u read, serror %d\n", index, serror);
 }
 
 /* Logs the TMDS rate the PHY gives, and the clock regeneration and sample divider it leads to. */
@@ -1280,9 +1290,10 @@ report_rate(
 	}
 
 	/* Logs them. */
-	kern_logf("rpi5-hdmi-audio: probe hdmi%u tmds %llu Hz n %u cts %u (hardware) n %u cts %u exact %u (software) sample-word %08x\n",
-		  index, (unsigned long long)tmds_hz, hardware.n, hardware.cts,
-		  software.n, software.cts, software.exact ? 1U : 0U, word);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe hdmi%u tmds %llu Hz n %u cts %u (hardware) n %u cts %u exact %u (software) sample-word %08x\n",
+			index, (unsigned long long)tmds_hz, hardware.n, hardware.cts,
+			software.n, software.cts, software.exact ? 1U : 0U, word);
 }
 
 /*
@@ -1343,16 +1354,18 @@ read_dma(
 	/* Logs every channel of the window. */
 	first = (uint32_t)(physical >> DMA_CHANNEL_SHIFT) & DMA_CHANNEL_MASK;
 	count = (uint32_t)(size / DMA_CHANNEL_STRIDE);
-	kern_logf("rpi5-hdmi-audio: probe dma %llx first %u count %u mask %08x\n",
-		  (unsigned long long)physical, first, count, mask);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-hdmi-audio: probe dma %llx first %u count %u mask %08x\n",
+			(unsigned long long)physical, first, count, mask);
 	for (channel = 0; channel < count && first + channel < DMA_CHANNEL_LIMIT; channel++) {
 		base = channel * DMA_CHANNEL_STRIDE;
 		status = read_register(&window, base + DMA_STATUS);
 		block = read_register(&window, base + DMA_BLOCK);
 		debug = read_register(&window, base + DMA_DEBUG);
 		transfer = read_register(&window, base + DMA_TRANSFER);
-		kern_logf("rpi5-hdmi-audio: probe dma channel %u cs %08x cb %08x debug %08x ti %08x\n",
-			  first + channel, status, block, debug, transfer);
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi5-hdmi-audio: probe dma channel %u cs %08x cb %08x debug %08x ti %08x\n",
+				first + channel, status, block, debug, transfer);
 	}
 }
 
@@ -1384,8 +1397,9 @@ choose_port(
 
 		/* Names the port and the DREQ the stepping gives it. */
 		agrees = drv_rpi5_hdmi_audio_dreq(audio->stepping, index, port->dma_cell, &dreq);
-		kern_logf("rpi5-hdmi-audio: probe choice hdmi%u dreq %u (tree agrees %u)\n",
-			  index, dreq, agrees ? 1U : 0U);
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi5-hdmi-audio: probe choice hdmi%u dreq %u (tree agrees %u)\n",
+				index, dreq, agrees ? 1U : 0U);
 		*chosen = index;
 		return 0;
 	}
@@ -1972,9 +1986,10 @@ program_port(
 	/* Logs the set-up when the rate is new. */
 	if (tmds_hz != audio->logged_tmds_hz) {
 		audio->logged_tmds_hz = tmds_hz;
-		kern_logf("rpi5-hdmi-audio: hdmi%u set up: tmds %llu Hz n %u cts %u (%s), infoframe %s\n",
-			  audio->port, (unsigned long long)tmds_hz, regen.n, regen.cts,
-			  HDMI_AUDIO_HARDWARE_CTS ? "port measures" : "driver's", written->infoframe ? "sent" : "not sent");
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi5-hdmi-audio: hdmi%u set up: tmds %llu Hz n %u cts %u (%s), infoframe %s\n",
+				audio->port, (unsigned long long)tmds_hz, regen.n, regen.cts,
+				HDMI_AUDIO_HARDWARE_CTS ? "port measures" : "driver's", written->infoframe ? "sent" : "not sent");
 	}
 
 	/* Succeeded: the port takes the stream. */

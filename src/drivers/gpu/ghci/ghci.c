@@ -755,21 +755,23 @@ log_caps(
 		    (unsigned)device->caps.max_mrt);
 
 	/* The address widths, the colour attachments, the shared memory and the clock. */
-	kern_logf("ghci: %s: VA %u bits, PA %u bits, %u colour attachments, %u KiB of shared memory, %u Hz\n",
-	    device->name,
-	    (unsigned)device->caps.va_bits,
-	    (unsigned)device->caps.pa_bits,
-	    (unsigned)device->caps.max_mrt,
-	    (unsigned)(device->caps.lds_bytes / 1024U),
-	    (unsigned)device->caps.gclk_hz);
+	kern_logf_debug(KERN_LOG_CLASS_GHCI,
+			"ghci: %s: VA %u bits, PA %u bits, %u colour attachments, %u KiB of shared memory, %u Hz\n",
+			device->name,
+			(unsigned)device->caps.va_bits,
+			(unsigned)device->caps.pa_bits,
+			(unsigned)device->caps.max_mrt,
+			(unsigned)(device->caps.lds_bytes / 1024U),
+			(unsigned)device->caps.gclk_hz);
 
 	/* The GPU's own identification. */
-	kern_logf("ghci: %s: vendor %08x device %08x version %08x, %u formats in the table\n",
-	    device->name,
-	    (unsigned)device->caps.vendor[0],
-	    (unsigned)device->caps.vendor[1],
-	    (unsigned)device->caps.device_version,
-	    (unsigned)device->caps.format_count);
+	kern_logf_debug(KERN_LOG_CLASS_GHCI,
+			"ghci: %s: vendor %08x device %08x version %08x, %u formats in the table\n",
+			device->name,
+			(unsigned)device->caps.vendor[0],
+			(unsigned)device->caps.vendor[1],
+			(unsigned)device->caps.device_version,
+			(unsigned)device->caps.format_count);
 }
 
 /*

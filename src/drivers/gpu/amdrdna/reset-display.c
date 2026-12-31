@@ -173,7 +173,7 @@ amdrdna_reset_display_save(
 	pipe->lit = amdrdna_reset_timing_running(word);
 	pipe->saved = true;
 	if (!pipe->lit) {
-		amdrdna_mark("reset: display kept, otg%u stopped", device->gop.timing);
+		amdrdna_note("reset: display kept, otg%u stopped", device->gop.timing);
 		return;
 	}
 
@@ -190,7 +190,7 @@ amdrdna_reset_display_save(
 		pipe->driver_owns = true;
 
 	/* Marks what was kept. */
-	amdrdna_mark("reset: display kept, %u words, otg%u running, pclk=%ukHz refresh=%u.%03uHz",
+	amdrdna_note("reset: display kept, %u words, otg%u running, pclk=%ukHz refresh=%u.%03uHz",
 	    amdrdna_reset_pipe_count() + amdrdna_reset_extra_count(),
 	    device->gop.timing,
 	    (unsigned)pipe->pixel_khz,
@@ -287,7 +287,7 @@ amdrdna_reset_display_restore(
 	}
 
 	/* Says how it went. */
-	amdrdna_mark("reset: display lit again otg%u hubp%u pclk=%ukHz frames=%u underflow=0",
+	amdrdna_note("reset: display lit again otg%u hubp%u pclk=%ukHz frames=%u underflow=0",
 	    device->gop.timing,
 	    device->gop.plane,
 	    (unsigned)pipe->pixel_khz,

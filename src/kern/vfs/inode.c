@@ -2070,6 +2070,54 @@ inode_rename(
 }
 
 /*
+ * Tells whether a rename writes a name of its own directory in other bytes.
+ *
+ * Both names find the same object in the same directory of a file system
+ * that takes a name in any case, so the new name counts as a free one and
+ * the rename writes the directory.  A file system without a case-blind
+ * lookup can give one file two names in a directory (hard links), and a
+ * rename of one onto the other changes nothing.
+ */
+int
+inode_rename_respells(
+	const struct inode *od,
+	const struct componentname *on,
+	const struct inode *nd,
+	const struct componentname *nn,
+	const struct inode *source,
+	const struct inode *target)
+{
+	int same;
+
+	/* A name that is not there spells nothing again. */
+	if (source == NULL || target == NULL)
+		return 0;
+
+	/* Only a name of the very directory, found again, is a new spelling. */
+	same = inode_same(od, nd);
+	if (!same)
+		return 0;
+	same = inode_same(source, target);
+	if (!same)
+		return 0;
+
+	/* Only a file system that folds case takes other bytes for one name. */
+	if (od->i_op == NULL || od->i_op->lookup_casefold == NULL)
+		return 0;
+
+	/* Names of different lengths differ. */
+	if (on->cn_namelen != nn->cn_namelen)
+		return 1;
+
+	/* The same bytes are the same name, and nothing is written. */
+	if (kern_memcmp(on->cn_nameptr, nn->cn_nameptr, on->cn_namelen) == 0)
+		return 0;
+
+	/* Reports a new spelling. */
+	return 1;
+}
+
+/*
  * Removes a directory while retaining namespace admission.
  */
 int
@@ -2583,6 +2631,7 @@ inode_rename_locked(
 	int error;
 	int ancestor;
 	int external;
+	int respelled;
 	unsigned op_flags;
 
 	target_guarded = 0;
@@ -2639,8 +2688,18 @@ inode_rename_locked(
 		}
 	}
 
-	/* Guards a replaced target and checks it matches the source's kind. */
+	/* Looks up what the new name refers to now. */
 	error = inode_lookup(nd, nn, &target);
+	if (error == 0) {
+		/* A new spelling of the source's own name is a free name. */
+		respelled = inode_rename_respells(od, on, nd, nn, source, target);
+		if (respelled) {
+			inode_release(target);
+			error = ENOENT;
+		}
+	}
+
+	/* Guards a replaced target and checks it matches the source's kind. */
 	if (error == 0) {
 		/* The namespace lock makes destination refusal atomic with rename. */
 		if ((flags & RENAME_NOREPLACE) != 0) {

@@ -880,10 +880,11 @@ output_present(
 		route |= 2;
 	if (route != display->logged_route) {
 		display->logged_route = route;
-		kern_logf("mali: display lease %llu: %s frames %s\n",
-			  (unsigned long long)display->lease,
-			  shared ? "shared" : "copied-in",
-			  direct ? "flipped" : "copied");
+		kern_logf_debug(KERN_LOG_CLASS_MALI,
+				"mali: display lease %llu: %s frames %s\n",
+				(unsigned long long)display->lease,
+				shared ? "shared" : "copied-in",
+				direct ? "flipped" : "copied");
 	}
 
 	/* Counts the frame shown. */
@@ -1200,13 +1201,14 @@ find_plane(
 	plane->stride = kern_mmio_read32((const volatile void *)(display->vpu + MALI_OSD_STRIDE));
 
 	/* Says what the plane holds, for the first look at the board. */
-	kern_logf("mali: display: OSD1 control %08x format %08x window %08x %08x address %08x stride %08x\n",
-		  (unsigned)plane->control,
-		  (unsigned)plane->format,
-		  (unsigned)plane->window_x,
-		  (unsigned)plane->window_y,
-		  (unsigned)plane->address,
-		  (unsigned)plane->stride);
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: display: OSD1 control %08x format %08x window %08x %08x address %08x stride %08x\n",
+			(unsigned)plane->control,
+			(unsigned)plane->format,
+			(unsigned)plane->window_x,
+			(unsigned)plane->window_y,
+			(unsigned)plane->address,
+			(unsigned)plane->stride);
 
 	/* The plane must read a linear buffer from its corner. */
 	error = mali_osd_decode(plane);

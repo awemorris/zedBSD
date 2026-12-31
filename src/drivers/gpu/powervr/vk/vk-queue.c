@@ -1270,21 +1270,24 @@ dispatch_kernels(
 
 		/* The diagnostics: the first and last kernel's places. */
 		if (POWERVR_DIAGNOSTICS && (group == 0 || group + 1U == kernels)) {
-			kern_logf("powervr: vk: kernel %u (workgroup %u): usc 0x%llx, pds data 0x%llx\n", (unsigned)build->kernels, (unsigned)group,
-				  (unsigned long long)(POWERVR_USC_HEAP_BASE + QUEUE_USC_OFFSET + build->usc_at),
-				  (unsigned long long)(POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET + (build->kernels + 1U) * QUEUE_PDS_SLOT));
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: vk: kernel %u (workgroup %u): usc 0x%llx, pds data 0x%llx\n", (unsigned)build->kernels, (unsigned)group,
+					(unsigned long long)(POWERVR_USC_HEAP_BASE + QUEUE_USC_OFFSET + build->usc_at),
+					(unsigned long long)(POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET + (build->kernels + 1U) * QUEUE_PDS_SLOT));
 		}
 
 		/* The diagnostics: the first kernel's shared words. */
 		if (POWERVR_DIAGNOSTICS && group == 0) {
 			for (index = 0; index < program->shareds; index++)
-				kern_logf("powervr: vk: dispatch: shared word %u = 0x%08x\n", (unsigned)index, (unsigned)values[index]);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: vk: dispatch: shared word %u = 0x%08x\n", (unsigned)index, (unsigned)values[index]);
 		}
 
 		/* Says once what the dispatch compiled to. */
 		if (group == 0) {
-			kern_logf("powervr: vk: dispatch of %ux%ux%u workgroups of %u: the compute shader compiled to %u bytes, %u temps, %u shared words\n",
-				  groups[0], groups[1], groups[2], invocations, (unsigned)program->length, program->temps, program->shareds);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: vk: dispatch of %ux%ux%u workgroups of %u: the compute shader compiled to %u bytes, %u temps, %u shared words\n",
+					groups[0], groups[1], groups[2], invocations, (unsigned)program->length, program->temps, program->shareds);
 		}
 
 		/* Mesa's shared register allocation kernel goes before the first. */
@@ -1353,16 +1356,18 @@ build_shared(
 			for (word = 0; word < request->words && word < 4U; word++)
 				values[request->shared + word] = buffer_words[word];
 			if (POWERVR_DIAGNOSTICS) {
-				kern_logf("powervr: vk: dispatch: set %u binding %u buffer 0x%llx (%u bytes) in shared words %u-%u\n",
-				  (unsigned)request->set, (unsigned)request->binding,
-				  (unsigned long long)((uint64_t)buffer_words[0] | (uint64_t)buffer_words[1] << 32),
-				  (unsigned)buffer_words[2], (unsigned)request->shared, (unsigned)(request->shared + request->words - 1U));
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: vk: dispatch: set %u binding %u buffer 0x%llx (%u bytes) in shared words %u-%u\n",
+						(unsigned)request->set, (unsigned)request->binding,
+						(unsigned long long)((uint64_t)buffer_words[0] | (uint64_t)buffer_words[1] << 32),
+						(unsigned)buffer_words[2], (unsigned)request->shared, (unsigned)(request->shared + request->words - 1U));
 			}
 			break;
 		case POWERVR_SHADER_REQUEST_WORKGROUP_ID:
 			/* Set per workgroup; one deep in y and z. */
 			if (POWERVR_DIAGNOSTICS)
-				kern_logf("powervr: vk: dispatch: workgroup id in shared word %u\n", (unsigned)request->shared);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: vk: dispatch: workgroup id in shared word %u\n", (unsigned)request->shared);
 			break;
 		case POWERVR_SHADER_REQUEST_WORKGROUP_BASE:
 			/* The dispatch's first workgroup (vkCmdDispatchBase). */
@@ -1371,7 +1376,8 @@ build_shared(
 			break;
 		case POWERVR_SHADER_REQUEST_NUM_WORKGROUPS:
 			if (POWERVR_DIAGNOSTICS)
-				kern_logf("powervr: vk: dispatch: workgroup count %ux%ux%u in shared word %u\n", groups[0], groups[1], groups[2], (unsigned)request->shared);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: vk: dispatch: workgroup count %ux%ux%u in shared word %u\n", groups[0], groups[1], groups[2], (unsigned)request->shared);
 			for (word = 0; word < request->words && word < 3U; word++)
 				values[request->shared + word] = groups[word];
 			break;
@@ -1803,11 +1809,12 @@ run(
 	render = owner->render;
 	stream = build->executor->stream->address;
 	if (POWERVR_DIAGNOSTICS) {
-		kern_logf("powervr: vk: run: stream 0x%llx, words 0x%llx-0x%llx of 0x%x bytes, %u kernels; usc 0x%llx-0x%llx, pds 0x%llx-0x%llx\n",
-		  (unsigned long long)stream, (unsigned long long)(stream + QUEUE_STREAM_FIRST), (unsigned long long)(stream + build->stream_at),
-		  QUEUE_STREAM_BYTES, (unsigned)build->kernels,
-		  (unsigned long long)(POWERVR_USC_HEAP_BASE + QUEUE_USC_OFFSET), (unsigned long long)(POWERVR_USC_HEAP_BASE + QUEUE_USC_OFFSET + build->usc_at),
-		  (unsigned long long)(POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET), (unsigned long long)(POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET + (build->kernels + 1U) * QUEUE_PDS_SLOT));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: vk: run: stream 0x%llx, words 0x%llx-0x%llx of 0x%x bytes, %u kernels; usc 0x%llx-0x%llx, pds 0x%llx-0x%llx\n",
+				(unsigned long long)stream, (unsigned long long)(stream + QUEUE_STREAM_FIRST), (unsigned long long)(stream + build->stream_at),
+				QUEUE_STREAM_BYTES, (unsigned)build->kernels,
+				(unsigned long long)(POWERVR_USC_HEAP_BASE + QUEUE_USC_OFFSET), (unsigned long long)(POWERVR_USC_HEAP_BASE + QUEUE_USC_OFFSET + build->usc_at),
+				(unsigned long long)(POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET), (unsigned long long)(POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET + (build->kernels + 1U) * QUEUE_PDS_SLOT));
 	}
 	powervr_compute_command(stream + QUEUE_STREAM_FIRST, stream, command);
 	if (POWERVR_COMPUTE_SWITCH_STATE)

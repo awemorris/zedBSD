@@ -317,7 +317,7 @@ async_start(
 
 	/* A Module's imports are read now; a use of its own while scripts run. */
 	module = args[0];
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	status = wasm_api_read_imports(realm, instantiate_who, shared, object, &imports);
 	wasm_shared_module_release(shared);
 	if (status != 0)
@@ -516,7 +516,7 @@ wasm_api_compiled(
 	if (status == 0 && makes_instance) {
 		/* A use of its own while scripts run. */
 		shared = wasm_api_module_of(module);
-		portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+		wasm_shared_module_keep(shared);
 		status = async_make(realm, shared, &module, &imports, 1, &answer);
 		wasm_shared_module_release(shared);
 	}
@@ -647,7 +647,7 @@ async_run(
 
 	/* The instance, with a use of the module of its own while scripts run. */
 	shared = wasm_api_module_of(module);
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	status = async_make(realm, shared, &module, &imports, request->from_bytes, &answer);
 	wasm_shared_module_release(shared);
 	status = async_settle(realm, &promise, status, &answer);
@@ -1035,7 +1035,7 @@ stream_done(
 	if (status == 0 && makes_instance) {
 		/* A use of its own while scripts run. */
 		shared = wasm_api_module_of(module);
-		portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+		wasm_shared_module_keep(shared);
 		status = async_make(realm, shared, &module, &imports, 1, &answer);
 		wasm_shared_module_release(shared);
 	}

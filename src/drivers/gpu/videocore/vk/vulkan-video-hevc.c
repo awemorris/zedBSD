@@ -473,7 +473,8 @@ bcm2711_vulkan_video_promise(
 	session->video = true;
 	if (!video_announced) {
 		video_announced = true;
-		kern_logf("v3d: vk: capset declares H.265 video decode (HEVC decoder block)\n");
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"v3d: vk: capset declares H.265 video decode (HEVC decoder block)\n");
 	}
 }
 

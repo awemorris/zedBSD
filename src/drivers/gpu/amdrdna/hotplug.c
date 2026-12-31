@@ -517,7 +517,7 @@ hotplug_move(
 		old_kind = device->gop.output_kind;
 		old_line = device->gop.output_hotplug;
 		front = device->gop.output_front;
-		amdrdna_mark("A13 move: transmitter %c (%s) -> %c (%s), hot-plug line %u -> %u",
+		amdrdna_note("A13 move: transmitter %c (%s) -> %c (%s), hot-plug line %u -> %u",
 		    (int)('A' + old_back),
 		    hotplug_kind_name(old_kind),
 		    (int)('A' + place.transmitter),
@@ -556,7 +556,7 @@ hotplug_move(
 		}
 
 		/* Succeeded: the output shows the monitor of the other connector. */
-		amdrdna_mark("A13 move ok %ux%u@%u.%03u",
+		amdrdna_note("A13 move ok %ux%u@%u.%03u",
 		    preferred.width,
 		    preferred.height,
 		    (unsigned)(preferred.refresh_millihz / 1000U),
@@ -629,7 +629,7 @@ hotplug_gone(
 
 	/* Already dark. */
 	if (device->display.output_dark) {
-		amdrdna_mark("A13 unplug: the output is already off");
+		amdrdna_note("A13 unplug: the output is already off");
 		return 0;
 	}
 
@@ -641,7 +641,7 @@ hotplug_gone(
 	}
 
 	/* Says so. */
-	amdrdna_mark("A13 unplug: the output is off, the timing generator runs on");
+	amdrdna_note("A13 unplug: the output is off, the timing generator runs on");
 
 	/* Succeeded: the output is dark. */
 	return 0;
@@ -717,7 +717,7 @@ hotplug_there(
 			/* Another monitor that shows the mode: the compositor reads its mode list again. */
 			if (edid_changed)
 				amdrdna_display_topology_move(device);
-			amdrdna_mark("A13 plug: the output is lit in %ux%u (edid=%d)", now.width, now.height, read);
+			amdrdna_note("A13 plug: the output is lit in %ux%u (edid=%d)", now.width, now.height, read);
 			return 0;
 		}
 		error = amdrdna_mode_output(device, true);
@@ -731,7 +731,7 @@ hotplug_there(
 		}
 
 		/* Says that the output came on again. */
-		amdrdna_mark("A13 plug: the output is lit again in %ux%u@%u.%03u (edid=%d %s)",
+		amdrdna_note("A13 plug: the output is lit again in %ux%u@%u.%03u (edid=%d %s)",
 		    now.width,
 		    now.height,
 		    (unsigned)(now.refresh_millihz / 1000U),
@@ -759,7 +759,7 @@ hotplug_there(
 	}
 
 	/* Says which monitor is shown now. */
-	amdrdna_mark("A13 plug: another monitor, now %ux%u@%u.%03u",
+	amdrdna_note("A13 plug: another monitor, now %ux%u@%u.%03u",
 	    preferred.width,
 	    preferred.height,
 	    (unsigned)(preferred.refresh_millihz / 1000U),
@@ -869,7 +869,8 @@ hotplug_short(
 	}
 
 	/* Says what was asked and what was done. */
-	amdrdna_mark("dp irq sink_count=%u vector=0x%02x%s status=%02x %02x %02x -> %s (%d)",
+	amdrdna_mark_if(error != 0,
+	    "dp irq sink_count=%u vector=0x%02x%s status=%02x %02x %02x -> %s (%d)",
 	    (unsigned)irq.sink_count,
 	    (unsigned)irq.vector,
 	    ((irq.vector & HOTPLUG_VECTOR_TEST) != 0U) ? " test-request" : "",

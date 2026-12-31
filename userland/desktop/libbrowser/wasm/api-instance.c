@@ -54,6 +54,7 @@ static int api_take_memory(struct vm_realm *realm, const char *who, const struct
     uint32_t number, const vm_value *value);
 static int api_take_global(struct vm_realm *realm, const char *who, const struct wasm_module *module, struct wasm_api_imports *body,
     uint32_t number, const vm_value *value);
+static void api_take_tag(struct vm_realm *realm, struct wasm_api_imports *body, uint32_t number, const vm_value *value);
 static int api_import_type_error(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number);
 static int api_name_key(struct vm_realm *realm, const struct wasm_module *module, const struct wasm_span *span, vm_value *key);
 static int api_exports(struct vm_realm *realm, const struct wasm_module *module, const vm_value *instance, vm_value *space);
@@ -246,6 +247,7 @@ wasm_api_store_object(
 	const void *memory;
 	const void *table;
 	const void *variable;
+	const void *tag;
 	int which;
 	size_t mark;
 	int status;
@@ -261,16 +263,23 @@ wasm_api_store_object(
 	memory = wasm_memory_of(*body);
 	table = wasm_table_of(*body);
 	variable = wasm_variable_of(*body);
+	tag = wasm_tag_of(*body);
 	if (memory != NULL) {
 		which = VM_INTRINSIC_WASM_MEMORY_PROTOTYPE;
 	} else if (table != NULL) {
 		which = VM_INTRINSIC_WASM_TABLE_PROTOTYPE;
 	} else if (variable != NULL) {
 		which = VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE;
+	} else if (tag != NULL) {
+		which = VM_INTRINSIC_WASM_TAG_PROTOTYPE;
 	} else {
 		return EINVAL;
 	}
 	prototype = realm->intrinsics[which];
+
+	/* A realm with no prototype of tags shows a tag by a plain object. */
+	if (prototype == NULL && tag != NULL)
+		prototype = realm->object_prototype;
 	if (prototype == NULL)
 		return EINVAL;
 
@@ -392,7 +401,7 @@ instance_construct(
 	prototype_value = vm_value_cell(prototype);
 
 	/* A use of the module of its own while scripts run, given back at the end. */
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	status = wasm_api_read_imports(realm, instance_who, shared, object, &imports);
 	if (status == 0)
 		status = wasm_api_instance_new(realm, instance_who, shared, &imports, vm_object_of(prototype_value), result);
@@ -494,6 +503,9 @@ api_read_import(
 		break;
 	case WASM_KIND_GLOBAL:
 		status = api_take_global(realm, who, module, body, number, &value);
+		break;
+	case WASM_KIND_TAG:
+		api_take_tag(realm, body, number, &value);
 		break;
 	default:
 		status = EINVAL;
@@ -685,6 +697,28 @@ api_take_global(
 
 	/* Succeeded: the body has the new global's. */
 	return 0;
+}
+
+/*
+ * Puts the body of the tag an object shows into the body of the values; any
+ * other value goes in as it is, for the instance's check to refuse.
+ */
+static void
+api_take_tag(
+	struct vm_realm *realm,
+	struct wasm_api_imports *body,
+	uint32_t number,
+	const vm_value *value)
+{
+	struct wasm_tag_body *tag;
+	vm_value taken;
+
+	/* The tag inside, or the value itself. */
+	tag = wasm_tag_of_object(*value);
+	taken = *value;
+	if (tag != NULL)
+		taken = vm_value_cell(tag);
+	vm_native_write(realm->heap, &body->native, &body->values[number], taken);
 }
 
 /* Throws the TypeError of an import whose module name has no object. */

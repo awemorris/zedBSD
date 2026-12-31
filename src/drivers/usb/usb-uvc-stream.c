@@ -406,9 +406,10 @@ uvc_stream_start(
 	thread_start(uvc->worker);
 
 	/* Succeeded: the stream runs. */
-	kern_logf("usb-uvc: %s: start alternate %u packet %u payload %u, %u transfers of %u bytes\n", uvc->tag,
-	    uvc->alternate_setting, (unsigned)uvc->packet_bytes, (unsigned)uvc->payload_bytes, uvc->urb_count,
-	    (unsigned)uvc->urb_bytes);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-uvc: %s: start alternate %u packet %u payload %u, %u transfers of %u bytes\n", uvc->tag,
+			uvc->alternate_setting, (unsigned)uvc->packet_bytes, (unsigned)uvc->payload_bytes, uvc->urb_count,
+			(unsigned)uvc->urb_bytes);
 	return 0;
 }
 

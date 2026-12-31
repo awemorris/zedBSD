@@ -23,12 +23,15 @@
 #include "board.h"
 #include "fdt.h"
 
+struct drv_early_text;
+
 void arm64_boot_set_info(const struct arm64_fdt_info *info, uintptr_t fdt_phys);
 void arm64_boot_set_framebuffer(uint64_t phys, uint64_t size, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format);
 const struct arm64_fdt_info *arm64_boot_info(void);
 int arm64_boot_is_no_map(uint64_t base, uint64_t size);
 uintptr_t arm64_boot_fdt_phys(void);
 const void *arm64_kernel_handoff(void);
+bool arm64_boot_parameter_given(const char *word);
 void prekern_bsp_cons_init(void);
 
 /*
@@ -44,6 +47,18 @@ void prekern_bsp_cons_irq_init(void);
  * early console's window of it: nothing in the HAL paints it again.
  */
 void arm64_cons_framebuffer_release(void);
+
+/* Takes the framebuffer the board found into the console, honouring a quiet start. */
+void arm64_cons_attach_screen(void);
+
+/* Shows what a quiet start kept off the screen, before a stop is printed. */
+void arm64_cons_reveal_fatal(void);
+
+/*
+ * Copies what the screen shows for the kernel's console to go on from, or
+ * returns NULL when there is nothing to go on from.
+ */
+const struct drv_early_text *arm64_cons_early_text(void);
 
 /*
  * Maps the peripherals the HAL itself uses into the kernel's tables while

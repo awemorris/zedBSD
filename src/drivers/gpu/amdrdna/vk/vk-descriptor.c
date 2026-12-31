@@ -221,23 +221,40 @@ static const struct descriptor_storage_format descriptor_storage_formats[] = {
  * 5:3, 8:6), the depth compare function (14:12), the unnormalized
  * coordinates (15) and the coordinate truncation (27); word 1 the minimum
  * and maximum level of detail (11:0, 23:12, unsigned 4.8); word 2 the
- * magnifying and minifying filters (21:20, 23:22) and the mipmap filter
- * (27:26); word 3 the border colour type (31:30).
+ * bias of the level of detail (13:0, signed 5.8), the magnifying and
+ * minifying filters (21:20, 23:22) and the mipmap filter
+ * (27:26); word 3 the border colour type (31:30).  An anisotropic filter
+ * of 2 to the ratio samples puts the ratio in word 0 (11:9, the threshold
+ * its half at 18:16, the bias at 26:21) and its mip performance, 6 more
+ * than it, in word 1 (27:24), and filters with the anisotropic point or
+ * bilinear filter.
  *
  * Values referenced: Mesa 25.0.7 src/amd/registers/gfx10-rsrc.json
  * (SQ_IMG_SAMP_WORD0: CLAMP_X, CLAMP_Y, CLAMP_Z, DEPTH_COMPARE_FUNC,
  * FORCE_UNNORMALIZED, TRUNC_COORD; SQ_IMG_SAMP_WORD1: MIN_LOD, MAX_LOD;
- * SQ_IMG_SAMP_WORD2: XY_MAG_FILTER, XY_MIN_FILTER, MIP_FILTER;
- * SQ_IMG_SAMP_WORD3: BORDER_COLOR_TYPE) and src/amd/common/ac_descriptors.c
+ * SQ_IMG_SAMP_WORD2: LOD_BIAS, XY_MAG_FILTER, XY_MIN_FILTER, MIP_FILTER;
+ * SQ_IMG_SAMP_WORD3: BORDER_COLOR_TYPE; MAX_ANISO_RATIO,
+ * ANISO_THRESHOLD, ANISO_BIAS, PERF_MIP) and src/amd/common/ac_descriptors.c
  * (ac_build_sampler_descriptor: the levels of detail clamped to 0 .. 15
- * in 4.8).
+ * in 4.8 and the bias to -32 .. 31 in 5.8, both truncated toward 0; the
+ * anisotropy's fields).
  */
 #define SAMPLER_CLAMP_Y_SHIFT		3U
 #define SAMPLER_CLAMP_Z_SHIFT		6U
 #define SAMPLER_COMPARE_SHIFT		12U
+#define SAMPLER_ANISO_RATIO_SHIFT	9U
+#define SAMPLER_ANISO_THRESHOLD_SHIFT	16U
+#define SAMPLER_ANISO_BIAS_SHIFT	21U
+#define SAMPLER_PERF_MIP_SHIFT		24U
+#define SAMPLER_PERF_MIP_BASE		6U
 #define SAMPLER_UNNORMALIZED		(1U << 15)
 #define SAMPLER_TRUNCATE		(1U << 27)
-#define SAMPLER_MAX_LOD			((15U << 8) << 12)
+#define SAMPLER_LOD_FRACTION		8U
+#define SAMPLER_LOD_MAX			(15 << 8)
+#define SAMPLER_MAX_LOD_SHIFT		12U
+#define SAMPLER_BIAS_MIN		(-32 * 256)
+#define SAMPLER_BIAS_MAX		(31 * 256)
+#define SAMPLER_BIAS_MASK		0x3fffU
 #define SAMPLER_MAG_SHIFT		20U
 #define SAMPLER_MIN_SHIFT		22U
 #define SAMPLER_MIP_SHIFT		26U
@@ -254,10 +271,13 @@ static const struct descriptor_storage_format descriptor_storage_formats[] = {
  * SQ_TEX_MIP_FILTER: SQ_TEX_MIP_FILTER_POINT 1, SQ_TEX_MIP_FILTER_LINEAR 2;
  * SQ_TEX_BORDER_COLOR: SQ_TEX_BORDER_COLOR_TRANS_BLACK 0,
  * SQ_TEX_BORDER_COLOR_OPAQUE_BLACK 1, SQ_TEX_BORDER_COLOR_OPAQUE_WHITE 2;
- * SQ_TEX_DEPTH_COMPARE: NEVER 0 .. ALWAYS 7 in VkCompareOp's order)
+ * SQ_TEX_DEPTH_COMPARE: NEVER 0 .. ALWAYS 7 in VkCompareOp's order;
+ * SQ_TEX_XY_FILTER_ANISO_POINT 2, SQ_TEX_XY_FILTER_ANISO_BILINEAR 3)
  * and src/amd/vulkan/radv_sampler.c (radv_tex_wrap, radv_tex_filter,
  * radv_tex_mipfilter, radv_tex_bordercolor, radv_tex_compare: which
- * Vulkan value maps to which; radv_init_sampler: truncation for a sampler
+ * Vulkan value maps to which; radv_get_max_anisotropy and
+ * radv_tex_aniso_filter: the ratio of a maximum anisotropy and the
+ * anisotropic filters; radv_init_sampler: truncation for a sampler
  * nearest both ways).
  */
 #define SAMPLER_WRAP			0U
@@ -267,12 +287,25 @@ static const struct descriptor_storage_format descriptor_storage_formats[] = {
 #define SAMPLER_CLAMP_BORDER		6U
 #define SAMPLER_POINT			0U
 #define SAMPLER_BILINEAR		1U
+#define SAMPLER_ANISO_POINT		2U
+#define SAMPLER_ANISO_BILINEAR		3U
 #define SAMPLER_MIP_POINT		1U
 #define SAMPLER_MIP_LINEAR		2U
 #define SAMPLER_BORDER_TRANSPARENT	0U
 #define SAMPLER_BORDER_BLACK		1U
 #define SAMPLER_BORDER_WHITE		2U
 #define SAMPLER_COMPARE_MASK		7U
+
+/*
+ * The float bits of the maximum anisotropies a ratio starts at, and of
+ * infinity: positive floats order as their bits do, and a negative one or a
+ * NaN lies above infinity's.
+ */
+#define SAMPLER_ANISOTROPY_2		0x40000000U
+#define SAMPLER_ANISOTROPY_4		0x40800000U
+#define SAMPLER_ANISOTROPY_8		0x41000000U
+#define SAMPLER_ANISOTROPY_16		0x41800000U
+#define SAMPLER_FLOAT_INFINITY		0x7f800000U
 
 /*
  * The sampler of an image the shader only fetches from (a sampled image or
@@ -284,7 +317,9 @@ static const struct amdrdna_vk_sampler descriptor_no_sampler;
 static void descriptor_fill(uint64_t address, uint32_t width, uint32_t height, uint32_t code, bool alternate, uint32_t channels, const uint32_t *swizzle, uint32_t *words);
 static uint32_t descriptor_select(uint32_t swizzle, uint32_t channel, bool alternate, uint32_t channels);
 static uint32_t sampler_clamp(uint32_t mode);
-static uint32_t sampler_filter(uint32_t filter);
+static uint32_t sampler_anisotropy(const struct amdrdna_vk_sampler *sampler);
+static int64_t sampler_level(uint32_t bits, int64_t least, int64_t most);
+static uint32_t sampler_filter(uint32_t filter, uint32_t ratio);
 static uint32_t sampler_border(uint32_t colour);
 static const struct descriptor_storage_format *descriptor_storage(uint32_t format);
 
@@ -587,6 +622,14 @@ amdrdna_vk_sampler_descriptor(
 	const struct amdrdna_vk_sampler *sampler,
 	uint32_t *words)
 {
+	uint32_t ratio;
+	int64_t least;
+	int64_t most;
+	int64_t bias;
+
+	/* The samples an anisotropic filter takes, a power of two. */
+	ratio = sampler_anisotropy(sampler);
+
 	/* The clamps, the compare, the coordinates in pixels. */
 	kern_memset(words, 0, AMDRDNA_SAMPLER_WORDS * sizeof(uint32_t));
 	words[0] = sampler_clamp(sampler->address_u);
@@ -598,18 +641,29 @@ amdrdna_vk_sampler_descriptor(
 		words[0] |= SAMPLER_UNNORMALIZED;
 	if (sampler->mag_filter == VK_FILTER_NEAREST && sampler->min_filter == VK_FILTER_NEAREST)
 		words[0] |= SAMPLER_TRUNCATE;
+	words[0] |= ratio << SAMPLER_ANISO_RATIO_SHIFT;
+	words[0] |= (ratio >> 1) << SAMPLER_ANISO_THRESHOLD_SHIFT;
+	words[0] |= ratio << SAMPLER_ANISO_BIAS_SHIFT;
 
-	/* Every level of detail from 0 (the image's levels limit it). */
-	words[1] = SAMPLER_MAX_LOD;
+	/* The levels of detail the sampler reads (the image's levels limit them too). */
+	least = sampler_level(sampler->min_lod, 0, SAMPLER_LOD_MAX);
+	most = sampler_level(sampler->max_lod, 0, SAMPLER_LOD_MAX);
+	words[1] = (uint32_t)least | ((uint32_t)most << SAMPLER_MAX_LOD_SHIFT);
+	if (ratio != 0U)
+		words[1] |= (ratio + SAMPLER_PERF_MIP_BASE) << SAMPLER_PERF_MIP_SHIFT;
 
-	/* The filters. */
-	words[2] = sampler_filter(sampler->mag_filter) << SAMPLER_MAG_SHIFT;
-	words[2] |= sampler_filter(sampler->min_filter) << SAMPLER_MIN_SHIFT;
+	/* The filters, anisotropic ones when the ratio is above one; an image of one level is filtered so too. */
+	words[2] = sampler_filter(sampler->mag_filter, ratio) << SAMPLER_MAG_SHIFT;
+	words[2] |= sampler_filter(sampler->min_filter, ratio) << SAMPLER_MIN_SHIFT;
 	if (sampler->mipmap_mode == VK_SAMPLER_MIPMAP_MODE_LINEAR) {
 		words[2] |= SAMPLER_MIP_LINEAR << SAMPLER_MIP_SHIFT;
 	} else {
 		words[2] |= SAMPLER_MIP_POINT << SAMPLER_MIP_SHIFT;
 	}
+
+	/* The bias added to the level of detail, a signed field. */
+	bias = sampler_level(sampler->lod_bias, SAMPLER_BIAS_MIN, SAMPLER_BIAS_MAX);
+	words[2] |= (uint32_t)bias & SAMPLER_BIAS_MASK;
 
 	/* The border colour. */
 	words[3] = sampler_border(sampler->border_color) << SAMPLER_BORDER_SHIFT;
@@ -639,11 +693,8 @@ amdrdna_vk_texture_descriptors(
 	const struct amdrdna_vk_image *image;
 	const struct amdrdna_vk_sampler *sampler;
 	struct amdrdna_vk_image plane;
-	struct amdrdna_vk_image level_part;
 	uint64_t va;
 	uint8_t *cpu;
-	uint32_t width;
-	uint32_t height;
 	uint32_t slices;
 	uint32_t aspect;
 	int error;
@@ -693,21 +744,14 @@ amdrdna_vk_texture_descriptors(
 	va += (uint64_t)view->base_layer * image->slice_bytes;
 
 	/*
-	 * Linear (SW_MODE=0) images on GFX10 do not support hardware mipmap
-	 * chains; point the descriptor directly at view->base_level as a
-	 * single-level image so sampling never reads an unaligned mip offset.
+	 * The image's descriptor from the start of the first layer's mip
+	 * chain, with the view's levels, type and layers (or the 3D image's
+	 * depth).
 	 */
-	width = image->width;
-	height = image->height;
-	if (amdrdna_vk_image_level(image, view->base_level, &level_part) == 0) {
-		va += level_part.offset - image->offset;
-		width = level_part.width;
-		height = level_part.height;
-	}
-	error = amdrdna_vk_image_descriptor(va, width, height, view->format, view->swizzle, image_words);
+	error = amdrdna_vk_image_descriptor(va, image->width, image->height, view->format, view->swizzle, image_words);
 	if (error != 0)
 		return error;
-	amdrdna_vk_image_descriptor_levels(image_words, 0U, 0U, 1U);
+	amdrdna_vk_image_descriptor_levels(image_words, view->base_level, view->base_level + view->level_count - 1U, image->levels);
 	slices = view->layer_count;
 	if (view->type == VK_IMAGE_VIEW_TYPE_3D)
 		slices = image->slices;
@@ -997,14 +1041,82 @@ sampler_clamp(
 	}
 }
 
-/* Reports the filter of a VkFilter. */
+/*
+ * Reports the ratio of a sampler's anisotropic filter as a power of two: 0
+ * (not anisotropic) when disabled or below 2, then 1 from 2, 2 from 4, 3
+ * from 8 and 4 from 16 on; a negative maximum or a NaN is below 2.
+ */
+static uint32_t
+sampler_anisotropy(
+	const struct amdrdna_vk_sampler *sampler)
+{
+	uint32_t bits;
+
+	/* Disabled, the maximum is not read. */
+	if (sampler->anisotropy_enable == 0U)
+		return 0U;
+
+	/* A negative one or a NaN. */
+	bits = sampler->max_anisotropy;
+	if (bits > SAMPLER_FLOAT_INFINITY)
+		return 0U;
+
+	/* The largest power of two up to the maximum, to 16. */
+	if (bits < SAMPLER_ANISOTROPY_2)
+		return 0U;
+	if (bits < SAMPLER_ANISOTROPY_4)
+		return 1U;
+	if (bits < SAMPLER_ANISOTROPY_8)
+		return 2U;
+	if (bits < SAMPLER_ANISOTROPY_16)
+		return 3U;
+
+	/* Succeeded: 16 samples. */
+	return 4U;
+}
+
+/*
+ * Reports a level of detail or a bias, a float's bits, in the sampler's
+ * fixed point of SAMPLER_LOD_FRACTION bits, truncated toward 0 and held
+ * between least and most.
+ */
+static int64_t
+sampler_level(
+	uint32_t bits,
+	int64_t least,
+	int64_t most)
+{
+	int64_t level;
+
+	/* The value in fixed point. */
+	level = amdrdna_vk_fixed(bits, SAMPLER_LOD_FRACTION);
+
+	/* Held to the field's range. */
+	if (level < least)
+		level = least;
+	if (level > most)
+		level = most;
+
+	/* Succeeded: the level. */
+	return level;
+}
+
+/* Reports the filter of a VkFilter, anisotropic when the ratio is above one. */
 static uint32_t
 sampler_filter(
-	uint32_t filter)
+	uint32_t filter,
+	uint32_t ratio)
 {
 	/* Linear is bilinear; anything else the nearest texel. */
-	if (filter == VK_FILTER_LINEAR)
+	if (filter == VK_FILTER_LINEAR) {
+		if (ratio != 0U)
+			return SAMPLER_ANISO_BILINEAR;
 		return SAMPLER_BILINEAR;
+	}
+	if (ratio != 0U)
+		return SAMPLER_ANISO_POINT;
+
+	/* Succeeded: the nearest texel. */
 	return SAMPLER_POINT;
 }
 

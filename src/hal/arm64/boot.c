@@ -218,6 +218,52 @@ arm64_kernel_handoff(
 }
 
 /*
+ * Reports whether a word stands on its own on the command line.
+ */
+bool
+arm64_boot_parameter_given(
+	const char *word)
+{
+	const char *line;
+	unsigned position;
+	unsigned matched;
+	int at_word;
+
+	/* Looks for the word at the start of a word of the line. */
+	line = boot_command_line;
+	at_word = 1;
+	for (position = 0; line[position] != '\0'; position++) {
+		/* A space starts the next word. */
+		if (line[position] == ' ') {
+			at_word = 1;
+			continue;
+		}
+
+		/* Inside a word the wanted one cannot start. */
+		if (!at_word)
+			continue;
+		at_word = 0;
+
+		/* Compares the word. */
+		for (matched = 0; word[matched] != '\0'; matched++) {
+			if (line[position + matched] != word[matched])
+				break;
+		}
+
+		/* Skips a word that differs from the wanted one before the wanted one ends. */
+		if (word[matched] != '\0')
+			continue;
+
+		/* The word is given only when the line's word ends with it. */
+		if (line[position + matched] == ' ' || line[position + matched] == '\0')
+			return true;
+	}
+
+	/* The word is absent. */
+	return false;
+}
+
+/*
  * Returns one named architecture handoff object.
  *
  * "boot.command-line" is the firmware's command line; "<board>.fdt" and
@@ -227,7 +273,8 @@ arm64_kernel_handoff(
  * board.h names one; "<board>.framebuffer.phys", ".size", ".width",
  * ".height", ".pitch" and ".format" are the console's framebuffer, each a
  * 64-bit word, all present or all absent.  <board> is board.h's
- * ARM64_BOARD_HANDOFF.
+ * ARM64_BOARD_HANDOFF.  "early.text" is the copy of the early console's
+ * screen (drivers/generic/early-text.h).
  */
 void *
 hal_get_arch_handoff(
@@ -275,6 +322,11 @@ hal_get_arch_handoff(
 				return &framebuffer_values[index];
 		}
 	}
+
+	/* Exposes what the early console shows, for the kernel's console to go on from. */
+	match = handoff_name_is(name, "early.text");
+	if (match)
+		return (void *)arm64_cons_early_text();
 
 	/* Reports an unavailable or unknown architecture handoff. */
 	return NULL;

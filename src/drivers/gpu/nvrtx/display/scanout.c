@@ -410,7 +410,7 @@ nvrtx_scanout_start(
 	test = nvrtx_stage_disp_test_wanted();
 
 	/* The notifiers live in 4 KiB after the instance memory, cleared. */
-	nvrtx_stage_mark("takeover begin");
+	nvrtx_stage_note("takeover begin");
 	display->sync = display->instance + SCANOUT_SYNC_AFTER_INSTANCE;
 	error = nvrtx_vram_zero(gpu, display->sync, SCANOUT_SYNC_BYTES);
 	if (error != 0)
@@ -508,7 +508,7 @@ nvrtx_scanout_start(
 	if (!test && !own) {
 		display->taken = 1;
 		if (display->source == NVRTX_DISP_SOURCE_FIRMWARE)
-			nvrtx_stage_mark("takeover ok: head %u shows the console", (unsigned)display->out_head);
+			nvrtx_stage_note("takeover ok: head %u shows the console", (unsigned)display->out_head);
 		else
 			nvrtx_stage_mark("takeover ok: head %u shows a black surface (%s)", (unsigned)display->out_head, display->source == NVRTX_DISP_SOURCE_COLD ? "cold" : "lit");
 		return 0;
@@ -517,7 +517,7 @@ nvrtx_scanout_start(
 	/* The driver's own surface is on the head, without the test's flip and waits: the takeover is done. */
 	if (!test) {
 		display->taken = 1;
-		nvrtx_stage_mark("takeover ok: head %u shows the driver's surface", (unsigned)display->out_head);
+		nvrtx_stage_note("takeover ok: head %u shows the driver's surface", (unsigned)display->out_head);
 		return 0;
 	}
 
@@ -535,7 +535,7 @@ nvrtx_scanout_start(
 
 	/* Succeeded: the head shows the driver's surface. */
 	display->taken = 1;
-	nvrtx_stage_mark("takeover ok: head %u shows the driver's surfaces", (unsigned)display->out_head);
+	nvrtx_stage_note("takeover ok: head %u shows the driver's surfaces", (unsigned)display->out_head);
 	return 0;
 }
 
@@ -683,7 +683,7 @@ nvrtx_scanout_dark(
 
 	/* The SOR is no longer the output's. */
 	display->assigned_sors &= ~(1U << display->out_sor);
-	nvrtx_stage_mark("takeover dark: head %u and SOR %u off", (unsigned)display->out_head, (unsigned)display->out_sor);
+	nvrtx_stage_note("takeover dark: head %u and SOR %u off", (unsigned)display->out_head, (unsigned)display->out_sor);
 }
 
 /*
@@ -864,7 +864,7 @@ nvrtx_scanout_frame_send(
 
 		/* The head's view is the surface's size from this frame on. */
 		display->view_in = view_in;
-		nvrtx_stage_mark("gpu-device view %ux%u shown at %ux%u",
+		nvrtx_stage_note("gpu-device view %ux%u shown at %ux%u",
 		    (unsigned)surface->width,
 		    (unsigned)surface->height,
 		    (unsigned)(display->mode.active & 0xffffU),
@@ -946,7 +946,7 @@ nvrtx_scanout_retime(
 	nvrtx_disp_first_mode(timing, &display->mode);
 	error = scanout_mode_commit(gpu, surface, 0);
 	if (error == 0) {
-		nvrtx_stage_mark("gpu-device mode %ux%u, total %ux%u, clock %u kHz set in %u us",
+		nvrtx_stage_note("gpu-device mode %ux%u, total %ux%u, clock %u kHz set in %u us",
 		    (unsigned)timing->hdisplay,
 		    (unsigned)timing->vdisplay,
 		    (unsigned)timing->htotal,
@@ -1001,7 +1001,7 @@ nvrtx_scanout_cursor_start(
 	}
 
 	/* Succeeded: the head's cursor takes a position and an update. */
-	nvrtx_stage_mark("gpu-device channel %04x.%u made", (unsigned)gpu->identity.chip.profile->class_cursor, (unsigned)display->out_head);
+	nvrtx_stage_note("gpu-device channel %04x.%u made", (unsigned)gpu->identity.chip.profile->class_cursor, (unsigned)display->out_head);
 	return 0;
 }
 
@@ -1332,7 +1332,7 @@ scanout_cold_output(
 		display->out_sor = sor;
 		display->assigned_sors |= 1U << sor;
 		dp = scanout_is_dp(display);
-		nvrtx_stage_mark("takeover cold: output %x %s protocol %u connector %x, head %u SOR %u",
+		nvrtx_stage_note("takeover cold: output %x %s protocol %u connector %x, head %u SOR %u",
 		    (unsigned)display_id,
 		    dp != 0 ? "DisplayPort" : "TMDS",
 		    (unsigned)display->out_protocol,
@@ -1453,7 +1453,7 @@ scanout_black_surface(
 		display->mirror_width = width;
 		display->mirror_height = height;
 		display->mirror_pitch = pitch;
-		nvrtx_stage_mark("takeover mirror %ux%u", (unsigned)width, (unsigned)height);
+		nvrtx_stage_note("takeover mirror %ux%u", (unsigned)width, (unsigned)height);
 	} else {
 		nvrtx_stage_mark("takeover mirror: not mapped (%d); the surface stays black", error);
 	}
@@ -1470,7 +1470,7 @@ scanout_black_surface(
 	}
 
 	/* Succeeded: the black surface is ready to be shown. */
-	nvrtx_stage_mark("takeover surface: black %ux%u pitch %u at %llx",
+	nvrtx_stage_note("takeover surface: black %ux%u pitch %u at %llx",
 	    (unsigned)width,
 	    (unsigned)height,
 	    (unsigned)pitch,
@@ -1529,7 +1529,7 @@ scanout_read_armed(
 	display->sor_control = nvrtx_rd32(gpu, SCANOUT_REG_CORE_ARMED + NVRTX_CORE_SOR_SET_CONTROL + display->out_sor * NVRTX_CORE_SOR_STRIDE);
 
 	/* Shows the viewport, the raster and the control that will be sent back. */
-	nvrtx_stage_mark("takeover head %u armed: view %08x raster %08x clock %08x, SOR %u %08x",
+	nvrtx_stage_note("takeover head %u armed: view %08x raster %08x clock %08x, SOR %u %08x",
 	    (unsigned)display->out_head,
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_VIEWPORT_IN],
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_RASTER_SIZE],
@@ -1568,7 +1568,7 @@ scanout_read_armed(
 		}
 
 		display->dp_firmware_known = 1;
-		nvrtx_stage_mark("takeover dp: the firmware's link is rate %02x on %u lanes, framing %d",
+		nvrtx_stage_note("takeover dp: the firmware's link is rate %02x on %u lanes, framing %d",
 		    (unsigned)display->dp_firmware_link.rate,
 		    (unsigned)display->dp_firmware_link.lanes,
 		    display->dp_firmware_enhanced);
@@ -1581,7 +1581,7 @@ scanout_read_armed(
 
 	/* The mode the head is set to: the armed raster and clock, the visible size from the blank. */
 	nvrtx_disp_mode_from_armed(display->armed, &display->mode);
-	nvrtx_stage_mark("takeover head %u mode: %ux%u, view out %08x",
+	nvrtx_stage_note("takeover head %u mode: %ux%u, view out %08x",
 	    (unsigned)display->out_head,
 	    (unsigned)(display->mode.active & 0xffffU),
 	    (unsigned)(display->mode.active >> 16),
@@ -1681,7 +1681,7 @@ scanout_surfaces(
 		return error;
 
 	/* Succeeded: the surfaces are ready to be shown. */
-	nvrtx_stage_mark("takeover surfaces %ux%u pitch %u at %llx and %llx",
+	nvrtx_stage_note("takeover surfaces %ux%u pitch %u at %llx and %llx",
 	    (unsigned)width,
 	    (unsigned)height,
 	    (unsigned)display->surfaces[0].pitch,
@@ -1754,7 +1754,7 @@ scanout_console_surface(
 	}
 
 	/* Succeeded: the console is the surface to show, enlarged to the mode when it is smaller. */
-	nvrtx_stage_mark("takeover console %ux%u pitch %u at the VRAM's start, shown at %ux%u",
+	nvrtx_stage_note("takeover console %ux%u pitch %u at the VRAM's start, shown at %ux%u",
 	    (unsigned)console->width,
 	    (unsigned)console->height,
 	    (unsigned)console->pitch,
@@ -1977,7 +1977,7 @@ scanout_channels(
 	}
 
 	/* Succeeded: every channel exists. */
-	nvrtx_stage_mark("takeover channels: core, windows %x, immediate %x, cursors %x",
+	nvrtx_stage_note("takeover channels: core, windows %x, immediate %x, cursors %x",
 	    (unsigned)display->windows_made,
 	    (unsigned)display->wimms_made,
 	    (unsigned)display->cursors_made);
@@ -2082,7 +2082,7 @@ scanout_mode(
 
 	display->first_timing = display->timing;
 	nvrtx_disp_first_mode(&display->timing, &display->mode);
-	nvrtx_stage_mark("takeover head %u mode (%s): %ux%u, total %ux%u, clock %u kHz, output %08x",
+	nvrtx_stage_note("takeover head %u mode (%s): %ux%u, total %ux%u, clock %u kHz, output %08x",
 	    (unsigned)display->out_head,
 	    source,
 	    (unsigned)display->timing.hdisplay,
@@ -2172,7 +2172,7 @@ scanout_commit(
 		return error;
 
 	/* Succeeded: the head shows the first surface, its view the surface's size. */
-	nvrtx_stage_mark("takeover ok: mode set (%ux%u on SOR %u), surface A %ux%u shown",
+	nvrtx_stage_note("takeover ok: mode set (%ux%u on SOR %u), surface A %ux%u shown",
 	    (unsigned)(display->mode.active & 0xffffU),
 	    (unsigned)(display->mode.active >> 16),
 	    (unsigned)display->out_sor,
@@ -2541,10 +2541,10 @@ scanout_dp_verify(
 	link_at = SCANOUT_REG_SOR_DP_LINK + display->out_sor * SCANOUT_SOR_REG_STRIDE;
 	if (display->out_protocol == SCANOUT_PROTOCOL_DP_B)
 		link_at += SCANOUT_SOR_LINK_B;
-	nvrtx_stage_mark("dp stream head=%u sor=%u sink=%02x lanes=%02x %02x align=%02x frames=%u",
+	nvrtx_stage_note("dp stream head=%u sor=%u sink=%02x lanes=%02x %02x align=%02x frames=%u",
 	    (unsigned)display->out_head, (unsigned)display->out_sor,
 	    (unsigned)state[3], (unsigned)state[0], (unsigned)state[1], (unsigned)state[2], (unsigned)frames);
-	nvrtx_stage_mark("dp stream sor %08x link %08x", (unsigned)nvrtx_rd32(gpu, sor_base), (unsigned)nvrtx_rd32(gpu, link_at));
+	nvrtx_stage_note("dp stream sor %08x link %08x", (unsigned)nvrtx_rd32(gpu, sor_base), (unsigned)nvrtx_rd32(gpu, link_at));
 	if (error != 0)
 		return error;
 
@@ -2840,7 +2840,7 @@ scanout_notifier_wait(
 		waited = nvrtx_now_us() - start;
 		if ((word >> NVRTX_DISP_NOTIFIER_STATUS_SHIFT) >= least) {
 			if (what != NULL)
-				nvrtx_stage_mark("takeover %s notified after %u us", what, (unsigned)waited);
+				nvrtx_stage_note("takeover %s notified after %u us", what, (unsigned)waited);
 			return 0;
 		}
 
@@ -2873,7 +2873,7 @@ scanout_step(
 	/* Only the mark without the test. */
 	test = nvrtx_stage_disp_test_wanted();
 	if (!test) {
-		nvrtx_stage_mark("takeover step %s", what);
+		nvrtx_stage_note("takeover step %s", what);
 		return;
 	}
 
@@ -2949,7 +2949,7 @@ scanout_flip(
 		return error;
 
 	/* Succeeded: the second surface is on the head. */
-	nvrtx_stage_mark("takeover ok: flip, surface B shown");
+	nvrtx_stage_note("takeover ok: flip, surface B shown");
 	return 0;
 }
 

@@ -619,7 +619,8 @@ struct bind_window;
 /*
  * A message's value written out of its heap (bind/remote.c), for a window
  * of another agent: a list of plain items (undefined, null, booleans,
- * numbers, strings and pictures), which that window's heap reads back.
+ * numbers, strings, pictures and WebAssembly modules), which that window's
+ * heap reads back.
  */
 enum bind_tape_type {
 	BIND_TAPE_UNDEFINED,
@@ -633,9 +634,13 @@ enum bind_tape_type {
 	/* An OffscreenCanvas without a context: its size. */
 	BIND_TAPE_OFFSCREEN,
 	/* Bytes of an ArrayBuffer or a Blob, in memory of their own (malloc) that the item owns until a reader takes them. */
-	BIND_TAPE_BYTES
+	BIND_TAPE_BYTES,
+	/* A WebAssembly.Module: a use of its shared module, held by the item, and the origin it was written in. */
+	BIND_TAPE_MODULE
 };
 struct img_bitmap;
+struct bind_origin;
+struct wasm_shared_module;
 struct bind_tape_item {
 	int type;
 	double number;
@@ -648,6 +653,9 @@ struct bind_tape_item {
 	int straight;
 	uint64_t width;
 	uint64_t height;
+	/* A module's, and the origin only it may be read in (malloc). */
+	struct wasm_shared_module *module;
+	struct bind_origin *origin;
 };
 struct bind_tape {
 	struct wb_vector items;
@@ -679,6 +687,15 @@ int bind_tape_note_of(const struct bind_tape *tape);
 #define BIND_REMOTE_TOP		2
 #define BIND_REMOTE_WINDOW	3	/* a window of another agent named by its number */
 #define BIND_REMOTE_NOBODY	4	/* a message's source that is no window the receiver can name: null */
+#define BIND_REMOTE_OPENER	5	/* the top-level window of another view, named by its number in the registry */
+
+/* What a top-level window asks of those of other views (bind_remote_calls's opener). */
+#define BIND_OPENER_CLOSED	0	/* whether number is closed (*answer) */
+#define BIND_OPENER_MINE	1	/* whether from is the opener of number (*answer) */
+#define BIND_OPENER_READ	2	/* the number of from's opener, 0 for none (*answer) */
+#define BIND_OPENER_DISOWN	3	/* ends from's tie to its opener (number 0), or that of the window number to from */
+#define BIND_OPENER_CLOSE	4	/* asks that number close (0: from itself) */
+#define BIND_OPENER_URL		5	/* appends to text the address of number's document, of from's own origin */
 
 /* What a window asks of itself (bind_remote_calls's self). */
 #define BIND_REMOTE_SELF_FRAME	0	/* the number of the frame of another agent the window is in (0: the view's agent) */
@@ -687,8 +704,9 @@ int bind_tape_note_of(const struct bind_tape *tape);
 /*
  * What a message's sender is to the window it is delivered to: its parent or its top (kind), the frame an iframe
  * element of the receiver's agent shows (BIND_REMOTE_CHILD, the element), a window of another agent named by its number
- * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), or no window the
- * receiver can name (BIND_REMOTE_NOBODY: null).
+ * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), the window of another
+ * view that number names in the registry (BIND_REMOTE_OPENER), or no window the receiver can name
+ * (BIND_REMOTE_NOBODY: null).
  */
 struct bind_remote_source {
 	int kind;
@@ -808,7 +826,10 @@ void bind_lock_list_free(struct bind_lock_info *list, size_t count);
  * sees itself, not through a proxy.
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
- * goes to no window) and the sender's; navigate points the window at a URL (resolved already); name tells
+ * goes to no window) and the sender's, to the window kind says (BIND_REMOTE_OPENER:
+ * the number is a window of another view, which only a top-level window reaches);
+ * navigate points the window at a URL (resolved already; 0, ENOENT, EACCES when
+ * the sender may not move it, ENOBUFS or ENOMEM); name tells
  * the embedder the name the top-level window of a frame of another agent gave itself (window.name), which
  * the frame's next documents keep (NULL: no such window); info
  * tells whether it is closed or how many frames it has.  The calls are
@@ -867,6 +888,11 @@ struct bind_remote_calls {
 	 * view used one up at that time or later (of windows that ask at once, one gets it).  GIVE and READ return 0.  NULL: none.
 	 */
 	int (*activation)(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
+	/*
+	 * What from, a top-level window, asks (op, a BIND_OPENER_) of the window of another view a number names.  0, ENOENT (no
+	 * such window for it), EACCES or ENOMEM.  NULL: it reaches none.
+	 */
+	int (*opener)(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -1661,6 +1687,9 @@ struct bind_mouse {
 	double delta_x;
 	double delta_y;
 	int detail;
+	/* How far the pointer went since the move before, in the units of client_x and client_y; 0 for an event that is no move. */
+	double movement_x;
+	double movement_y;
 	/* A mousedown whose press made the user's activation at its pointerdown already makes none of its own. */
 	int press_activated;
 };
@@ -1706,6 +1735,8 @@ struct bind_window;
 /* Windows of other agents (remote.c). */
 void bind_tape_init(struct bind_tape *tape);
 void bind_tape_release(struct bind_tape *tape);
+/* Tells whether a tape may be stored: 0 for one that holds a WebAssembly.Module, which only a message carries. */
+int bind_tape_stored(const struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
 /* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
@@ -1726,6 +1757,8 @@ int bind_worker_script_units(const unsigned char *bytes, size_t length, struct w
 int bind_worker_open(struct bind_window *window);
 int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
+/* The object by which a top-level window sees the one of another view a number names (the same one each time).  0 or a fatal error. */
+int bind_opener_proxy(struct bind_window *window, uint64_t number, vm_value *value);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;

@@ -48,7 +48,10 @@ struct format_texel {
  * float depth).  A depth and stencil format keeps 8 bytes a texel: the
  * depth as the depth aspect's copy has it (4 bytes), then the stencil
  * index and 3 bytes of 0 (texture.c and gles_texture_fetch copy the two
- * aspects apart).  The table never changes.
+ * aspects apart).  OpenGL ES 2's unsized formats with float and half
+ * float texels have entries of their own under the unsized name, always
+ * kept in four channels (gles_format_find_float).  The table never
+ * changes.
  */
 static const struct gles_format format_table[] = {
 	/* OpenGL ES 2's unsized formats: RGBA8, converted by texture.c. */
@@ -58,6 +61,18 @@ static const struct gles_format format_table[] = {
 	{ GL_LUMINANCE, GL_LUMINANCE, VK_FORMAT_R8G8B8A8_UNORM, 4U, 4U, GLES_TEXEL_NORM, 1, 1, 0, 0 },
 	{ GL_ALPHA, GL_ALPHA, VK_FORMAT_R8G8B8A8_UNORM, 4U, 4U, GLES_TEXEL_NORM, 1, 1, 0, 0 },
 	{ GL_BGRA_EXT, GL_BGRA_EXT, VK_FORMAT_R8G8B8A8_UNORM, 4U, 4U, GLES_TEXEL_NORM, 1, 1, 0, 1 },
+
+	/* The same unsized formats with half floats and floats (OES_texture_half_float, OES_texture_float), after the RGBA8 ones. */
+	{ GL_RGBA, GL_RGBA, VK_FORMAT_R16G16B16A16_SFLOAT, 8U, 4U, GLES_TEXEL_FLOAT, 1, 0, 0, 1 },
+	{ GL_RGB, GL_RGB, VK_FORMAT_R16G16B16A16_SFLOAT, 8U, 4U, GLES_TEXEL_FLOAT, 1, 0, 0, 0 },
+	{ GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA, VK_FORMAT_R16G16B16A16_SFLOAT, 8U, 4U, GLES_TEXEL_FLOAT, 1, 0, 0, 0 },
+	{ GL_LUMINANCE, GL_LUMINANCE, VK_FORMAT_R16G16B16A16_SFLOAT, 8U, 4U, GLES_TEXEL_FLOAT, 1, 0, 0, 0 },
+	{ GL_ALPHA, GL_ALPHA, VK_FORMAT_R16G16B16A16_SFLOAT, 8U, 4U, GLES_TEXEL_FLOAT, 1, 0, 0, 0 },
+	{ GL_RGBA, GL_RGBA, VK_FORMAT_R32G32B32A32_SFLOAT, 16U, 4U, GLES_TEXEL_FLOAT, 0, 0, 0, 1 },
+	{ GL_RGB, GL_RGB, VK_FORMAT_R32G32B32A32_SFLOAT, 16U, 4U, GLES_TEXEL_FLOAT, 0, 0, 0, 0 },
+	{ GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA, VK_FORMAT_R32G32B32A32_SFLOAT, 16U, 4U, GLES_TEXEL_FLOAT, 0, 0, 0, 0 },
+	{ GL_LUMINANCE, GL_LUMINANCE, VK_FORMAT_R32G32B32A32_SFLOAT, 16U, 4U, GLES_TEXEL_FLOAT, 0, 0, 0, 0 },
+	{ GL_ALPHA, GL_ALPHA, VK_FORMAT_R32G32B32A32_SFLOAT, 16U, 4U, GLES_TEXEL_FLOAT, 0, 0, 0, 0 },
 
 	/* Normalized formats. */
 	{ GL_R8, GL_RED, VK_FORMAT_R8_UNORM, 1U, 1U, GLES_TEXEL_NORM, 1, 0, 0, 1 },
@@ -209,6 +224,115 @@ gles_format_find(
 
 	/* None. */
 	return NULL;
+}
+
+/*
+ * Reports whether an internal format and a type are an OpenGL ES 2
+ * unsized format with float or half float texels (OES_texture_float,
+ * OES_texture_half_float, whose half float is GL_HALF_FLOAT_OES).
+ */
+int
+gles_format_unsized_float(
+	GLenum internal,
+	GLenum type)
+{
+	/* The two float types. */
+	if (type != GL_FLOAT && type != GL_HALF_FLOAT_OES)
+		return 0;
+
+	/* With the five unsized formats. */
+	switch (internal) {
+	case GL_RGBA:
+	case GL_RGB:
+	case GL_LUMINANCE_ALPHA:
+	case GL_LUMINANCE:
+	case GL_ALPHA:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Another format. */
+	return 0;
+}
+
+/*
+ * Returns the format a level of an unsized format with float or half float
+ * texels is kept in; NULL when the device does not sample its Vulkan
+ * format (there is no falling back to a stored one).
+ */
+const struct gles_format *
+gles_format_find_float(
+	struct gles_state *state,
+	GLenum internal,
+	GLenum type)
+{
+	VkFormat vk;
+	uint32_t features;
+	unsigned index;
+
+	/* Halves are kept as halves, floats as floats. */
+	vk = VK_FORMAT_R32G32B32A32_SFLOAT;
+	if (type == GL_HALF_FLOAT_OES)
+		vk = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+	/* The unsized format's entry of that Vulkan format, when the device samples it. */
+	for (index = 0U; index < sizeof(format_table) / sizeof(format_table[0]); index++) {
+		if (format_table[index].internal != internal ||
+		    format_table[index].vk != vk ||
+		    format_table[index].kind != GLES_TEXEL_FLOAT)
+			continue;
+		features = gles_image_features(state, vk);
+		if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0U)
+			return NULL;
+		return &format_table[index];
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/*
+ * Reports whether a level's format is one of the unsized float ones
+ * (which take only their own format and type in a sub-image).
+ */
+int
+gles_format_is_unsized_float(
+	const struct gles_format *format)
+{
+	int unsized;
+
+	/* A float format named by one of the unsized formats. */
+	if (format->kind != GLES_TEXEL_FLOAT)
+		return 0;
+	unsized = gles_format_unsized_float(format->internal, GL_FLOAT);
+
+	/* Succeeded: whether it is. */
+	return unsized;
+}
+
+/*
+ * Reports whether a linear filter may read a format on a context's device:
+ * the formats OpenGL ES 3 filters always, the 32-bit floats only where
+ * the device filters RGBA32F, integers and depth never.
+ */
+int
+gles_format_filterable(
+	struct gles_state *state,
+	const struct gles_format *format)
+{
+	/* Those that are filtered everywhere. */
+	if (format->filterable)
+		return 1;
+
+	/* Of the others only the 32-bit floats may be. */
+	if (format->kind != GLES_TEXEL_FLOAT)
+		return 0;
+	if ((state->float_32 & GLES_FLOAT_LINEAR) == 0U)
+		return 0;
+
+	/* Succeeded: the device filters them. */
+	return 1;
 }
 
 /*

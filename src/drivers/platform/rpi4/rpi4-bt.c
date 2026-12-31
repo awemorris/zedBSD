@@ -502,14 +502,14 @@ log_clocks(void)
 	arm_error = read_clock(FIRMWARE_CLOCK_ARM, &arm);
 
 	/* One line, compared before and after a change of config.txt. */
-	kern_logf(
-		"rpi4-bt: clocks core %u Hz (%d), v3d %u Hz (%d), arm %u Hz (%d)\n",
-		core,
-		core_error,
-		v3d,
-		v3d_error,
-		arm,
-		arm_error);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: clocks core %u Hz (%d), v3d %u Hz (%d), arm %u Hz (%d)\n",
+			core,
+			core_error,
+			v3d,
+			v3d_error,
+			arm,
+			arm_error);
 }
 
 /* Reads one clock's rate from the firmware; EIO for an answer about another clock or without the rate. */
@@ -857,7 +857,8 @@ attach(
 	}
 
 	/* Records how the firmware left the power line. */
-	kern_logf("rpi4-bt: BT_ON was level %d\n", level);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: BT_ON was level %d\n", level);
 
 	/* The PL011's clock, turned on if the firmware left it off. */
 	error = prepare_uart_clock(bt);
@@ -892,12 +893,12 @@ attach(
 		return error;
 
 	/* Records what was found, for the first bring-up on a board. */
-	kern_logf(
-		"rpi4-bt: PL011 at %llx, irq %d, clock %u Hz, speed up to %u baud\n",
-		(unsigned long long)bt->uart_physical,
-		bt->irq,
-		bt->clock_hz,
-		bt->speed_max);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: PL011 at %llx, irq %d, clock %u Hz, speed up to %u baud\n",
+			(unsigned long long)bt->uart_physical,
+			bt->irq,
+			bt->clock_hz,
+			bt->speed_max);
 
 	/* Succeeded: the controller can be powered up. */
 	return 0;
@@ -997,12 +998,12 @@ route_pins(
 			return error;
 
 		/* Records the change for the first bring-up on a board. */
-		kern_logf(
-			"rpi4-bt: GPIO %u function %u -> %u, pull %u\n",
-			pin,
-			(unsigned)before,
-			(unsigned)DRV_RPI_GPIO_FUNCTION_ALT3,
-			(unsigned)bt->pulls[index]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi4-bt: GPIO %u function %u -> %u, pull %u\n",
+				pin,
+				(unsigned)before,
+				(unsigned)DRV_RPI_GPIO_FUNCTION_ALT3,
+				(unsigned)bt->pulls[index]);
 	}
 
 	/* Succeeded: the line reaches the controller. */
@@ -1350,7 +1351,8 @@ power_cycle(
 	}
 
 	/* Records how long the controller took, for the first bring-up on a board. */
-	kern_logf("rpi4-bt: controller ready after about %u ms\n", waited);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: controller ready after about %u ms\n", waited);
 
 	/* Lets the controller settle the rest of the power-on time before the first command. */
 	if (waited < POWER_SETTLE_MS)
@@ -1440,14 +1442,15 @@ setup_uart(
 
 	/* Starts the UART with the hardware's RTS and CTS flow control. */
 	write_register(bt, UART_CR, UART_CR_UARTEN | UART_CR_TXE | UART_CR_RXE | UART_CR_RTS | UART_CR_RTSEN | UART_CR_CTSEN);
-	kern_logf("rpi4-bt: the line at %u baud: CR %04x, IFLS %02x, LCRH %02x, IBRD %u, FBRD %u (clock %u Hz)\n",
-		  (unsigned)baud,
-		  (unsigned)read_register(bt, UART_CR),
-		  (unsigned)read_register(bt, UART_IFLS),
-		  (unsigned)read_register(bt, UART_LCRH),
-		  (unsigned)read_register(bt, UART_IBRD),
-		  (unsigned)read_register(bt, UART_FBRD),
-		  (unsigned)bt->clock_hz);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: the line at %u baud: CR %04x, IFLS %02x, LCRH %02x, IBRD %u, FBRD %u (clock %u Hz)\n",
+			(unsigned)baud,
+			(unsigned)read_register(bt, UART_CR),
+			(unsigned)read_register(bt, UART_IFLS),
+			(unsigned)read_register(bt, UART_LCRH),
+			(unsigned)read_register(bt, UART_IBRD),
+			(unsigned)read_register(bt, UART_FBRD),
+			(unsigned)bt->clock_hz);
 
 	/* Receives again: the FIFO is read, so RTS stays up. */
 	enabled = spin_lock_irqsave(&bt->lock);
@@ -1786,11 +1789,12 @@ bt_reset(
 	 * answer).
 	 */
 	flags = read_register(bt, UART_FR);
-	kern_logf("rpi4-bt: before the program's reset: FR %03x (CTS %s, send FIFO %s, %s)\n",
-	    flags,
-	    ((flags & UART_FR_CTS) != 0U) ? "asserted" : "not asserted",
-	    ((flags & UART_FR_TXFE) != 0U) ? "empty" : "holding bytes",
-	    ((flags & UART_FR_BUSY) != 0U) ? "busy" : "idle");
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: before the program's reset: FR %03x (CTS %s, send FIFO %s, %s)\n",
+			flags,
+			((flags & UART_FR_CTS) != 0U) ? "asserted" : "not asserted",
+			((flags & UART_FR_TXFE) != 0U) ? "empty" : "holding bytes",
+			((flags & UART_FR_BUSY) != 0U) ? "busy" : "idle");
 
 	/*
 	 * The bytes that went out and came in since the last reset (the first
@@ -1954,7 +1958,8 @@ bt_set_speed(
 		return error;
 
 	/* Succeeded: the host's end runs at the new speed. */
-	kern_logf("rpi4-bt: line at %u baud\n", baud);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: line at %u baud\n", baud);
 	return 0;
 }
 
@@ -2228,7 +2233,8 @@ worker_anchor(
 
 	/* The worker serves the line in step from now on. */
 	bt->worker_mode = DRV_RPI4_BT_MODE_SYNC;
-	kern_logf("rpi4-bt: in step, %llu bytes passed over\n", (unsigned long long)dropped);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: in step, %llu bytes passed over\n", (unsigned long long)dropped);
 
 	/* The answer goes to the class, or is held. */
 	error = bt_hci_assembler_feed(&bt->assembler, NULL, 0U, deliver, bt, &consumed);
@@ -2477,15 +2483,15 @@ log_counts(
 		return;
 
 	/* One line, compared at the start and the end of a long test (ws215 p006). */
-	kern_logf(
-		"rpi4-bt: %s: %llu interrupts, %llu bytes in (%llu with errors, %llu in transitions), %llu out, %llu own resets\n",
-		when,
-		(unsigned long long)interrupts,
-		(unsigned long long)received,
-		(unsigned long long)errors,
-		(unsigned long long)dropped,
-		(unsigned long long)sent,
-		(unsigned long long)resets);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: %s: %llu interrupts, %llu bytes in (%llu with errors, %llu in transitions), %llu out, %llu own resets\n",
+			when,
+			(unsigned long long)interrupts,
+			(unsigned long long)received,
+			(unsigned long long)errors,
+			(unsigned long long)dropped,
+			(unsigned long long)sent,
+			(unsigned long long)resets);
 }
 
 /* Logs, in hexadecimal, the first bytes that went out and came in since the last reset. */
@@ -2543,10 +2549,13 @@ log_seen(
 	}
 
 	/* One line each; the errors' line only when a byte had one. */
-	kern_logf("rpi4-bt: since the last reset %u bytes out:%s\n", out_count, out_text);
-	kern_logf("rpi4-bt: since the last reset %u bytes in:%s\n", in_count, in_text);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: since the last reset %u bytes out:%s\n", out_count, out_text);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-bt: since the last reset %u bytes in:%s\n", in_count, in_text);
 	if (errors)
-		kern_logf("rpi4-bt: their errors (1 framing, 2 parity, 4 break, 8 overrun):%s\n", error_text);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi4-bt: their errors (1 framing, 2 parity, 4 break, 8 overrun):%s\n", error_text);
 }
 
 /*

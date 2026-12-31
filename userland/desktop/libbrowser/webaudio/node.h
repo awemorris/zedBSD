@@ -39,7 +39,7 @@ struct webaudio_quantum {
 	uint64_t lead_ns;
 };
 
-/* A kind of node.  The calls are made with the graph's lock held. */
+/* A kind of node.  The calls are made with the graph's lock held; a kind's process may let it go while it waits (worklet.c). */
 struct webaudio_kind {
 	const char *name;
 	uint32_t inputs;
@@ -62,6 +62,7 @@ struct webaudio_param_info;
 struct webaudio_input {
 	struct webaudio_connection *first;
 	struct webaudio_bus bus;	/* what is connected, mixed */
+	int active;			/* a node that is active feeds it, as of the last mix */
 };
 
 /* One output of a node: the connections that leave it and what it gives. */
@@ -93,7 +94,7 @@ struct webaudio_node {
 	uint32_t incoming;		/* connections to it */
 	uint32_t mark;			/* the walk's state */
 	int muted;			/* on a cycle without a delay */
-	struct webaudio_param *params;	/* param_count of the kind's */
+	struct webaudio_param *params;	/* param_count of them */
 	int finished;			/* a source, or a lingering node, that ran out in the quantum being computed */
 	int lingering;			/* it runs to sound on, not as a source: its end is told to nobody */
 	int late;			/* on a cycle: its input is a quantum old */
@@ -101,6 +102,10 @@ struct webaudio_node {
 	uint64_t waiting;		/* the frame of the quantum in which a late node first has sound to hear, or 0 */
 	int listed;			/* on the graph's list of ended sources */
 	struct webaudio_node *ended_previous, *ended_next;	/* that list */
+	uint32_t param_count;		/* the kind's, unless its kind lists them for each node */
+	struct webaudio_param_info *infos;	/* the node's own copy of a list, or NULL */
+	int active;			/* in the last quantum computed: it ran, or an active node fed an input of it */
+	int gone;			/* taken out while a quantum is computed; freed at its end */
 };
 
 /* The parameters of the graph's listener: the position, the direction it looks and the direction up. */
@@ -132,6 +137,14 @@ uint64_t webaudio_graph_position(const struct webaudio_graph *graph);
 
 /* Finds the first frame whose time is a time or later (a frame past all times is UINT64_MAX). */
 uint64_t webaudio_frame_of(double time, double rate);
+
+/*
+ * Gives a node parameters listed for it alone, keeping its own copy of the
+ * list: for the kinds that have none of their own, from their open and once,
+ * before the node is part of the graph.  0, EINVAL or ENOMEM; on failure the
+ * node goes with what was made, as open's failure makes it.
+ */
+int webaudio_node_set_params(struct webaudio_node *node, const struct webaudio_param_info *list, uint32_t count);
 
 /* For the sources: keeps and computes a started source, and ends one during its process.  With the lock held. */
 void webaudio_graph_start(struct webaudio_node *node);

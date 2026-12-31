@@ -3826,6 +3826,7 @@ void kwl_arrange_menu_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_arrange_menu_open_output(void);
 void kwl_notify_log_dismiss(struct kwl_server *server, const char *via);
 void kwl_bar_popups_dismiss(struct kwl_server *server, unsigned keep, const char *via);
+unsigned kwl_bar_popups_open(void);
 void kwl_bar_popups_dismiss_output(struct kwl_server *server, unsigned slot, const char *via);
 int kwl_bar_popups_bar_press(struct kwl_server *server, uint32_t button, uint32_t state);
 void kwl_bar_popups_esc_suppress(void);

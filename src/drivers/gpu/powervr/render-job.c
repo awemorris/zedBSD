@@ -569,11 +569,12 @@ powervr_render_job_run(
 
 	/* The job's shape and its first colour target's load and store, with the diagnostics. */
 	if (POWERVR_DIAGNOSTICS && job->color_count != 0) {
-		kern_logf("powervr: render job: %ux%u, %u draws, colour load %u store %u at 0x%llx (%s, pitch %u, padded %u)\n",
-			  (unsigned)job->width, (unsigned)job->height, (unsigned)job->draw_count,
-			  (unsigned)job->colors[0].load_op, (unsigned)job->colors[0].store_op,
-			  (unsigned long long)job->colors[0].surface.address, job->colors[0].surface.linear ? "linear" : "twiddled",
-			  (unsigned)job->colors[0].surface.row_pitch, (unsigned)job->colors[0].surface.padded_width);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: render job: %ux%u, %u draws, colour load %u store %u at 0x%llx (%s, pitch %u, padded %u)\n",
+				(unsigned)job->width, (unsigned)job->height, (unsigned)job->draw_count,
+				(unsigned)job->colors[0].load_op, (unsigned)job->colors[0].store_op,
+				(unsigned long long)job->colors[0].surface.address, job->colors[0].surface.linear ? "linear" : "twiddled",
+				(unsigned)job->colors[0].surface.row_pitch, (unsigned)job->colors[0].surface.padded_width);
 	}
 
 	/* The session's render context and a target of the frame. */
@@ -721,11 +722,12 @@ powervr_render_job_run(
 	/* The diagnostics: the fragment command's words, eight a line, to set a loading job beside a clearing one. */
 	if (POWERVR_DIAGNOSTICS) {
 		for (at = 0; at < POWERVR_FRAGMENT_BYTES; at += 32U) {
-			kern_logf("powervr: render job: fragment +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)at,
-				  (unsigned)get_le32(memory->fragment + at), (unsigned)get_le32(memory->fragment + at + 4U),
-				  (unsigned)get_le32(memory->fragment + at + 8U), (unsigned)get_le32(memory->fragment + at + 12U),
-				  (unsigned)get_le32(memory->fragment + at + 16U), (unsigned)get_le32(memory->fragment + at + 20U),
-				  (unsigned)get_le32(memory->fragment + at + 24U), (unsigned)get_le32(memory->fragment + at + 28U));
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: render job: fragment +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)at,
+					(unsigned)get_le32(memory->fragment + at), (unsigned)get_le32(memory->fragment + at + 4U),
+					(unsigned)get_le32(memory->fragment + at + 8U), (unsigned)get_le32(memory->fragment + at + 12U),
+					(unsigned)get_le32(memory->fragment + at + 16U), (unsigned)get_le32(memory->fragment + at + 20U),
+					(unsigned)get_le32(memory->fragment + at + 24U), (unsigned)get_le32(memory->fragment + at + 28U));
 		}
 	}
 	memory->geometry_setup.stream = memory->general->address + GENERAL_STREAM;
@@ -2553,11 +2555,12 @@ job_background(
 
 		/* The diagnostics: where the load reads and its words. */
 		if (POWERVR_DIAGNOSTICS) {
-			kern_logf("powervr: render job: load from 0x%llx (%s, %ux%u, view mapping %u %u %u %u), image words %08x %08x %08x %08x, sampler %08x %08x\n",
-				  (unsigned long long)color->view.address, color->view.linear ? "linear" : "twiddled",
-				  (unsigned)color->view.width, (unsigned)color->view.height,
-				  (unsigned)color->view.mapping[0], (unsigned)color->view.mapping[1], (unsigned)color->view.mapping[2], (unsigned)color->view.mapping[3],
-				  (unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3], (unsigned)words[4], (unsigned)words[5]);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: render job: load from 0x%llx (%s, %ux%u, view mapping %u %u %u %u), image words %08x %08x %08x %08x, sampler %08x %08x\n",
+					(unsigned long long)color->view.address, color->view.linear ? "linear" : "twiddled",
+					(unsigned)color->view.width, (unsigned)color->view.height,
+					(unsigned)color->view.mapping[0], (unsigned)color->view.mapping[1], (unsigned)color->view.mapping[2], (unsigned)color->view.mapping[3],
+					(unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3], (unsigned)words[4], (unsigned)words[5]);
 		}
 
 		/* The words in the job's memory, and the program that loads them (or writes them as constants for the WRITTEN probe). */

@@ -282,7 +282,7 @@ amdrdna_runtime_stop(
 	spin_unlock_irqrestore(&node->queue_lock, enabled);
 
 	/* Marks the stop, for the log of the reboot. */
-	amdrdna_mark("shutdown: the renderer takes no more work");
+	amdrdna_note("shutdown: the renderer takes no more work");
 }
 
 /*

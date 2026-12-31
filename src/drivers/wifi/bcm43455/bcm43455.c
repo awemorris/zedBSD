@@ -251,7 +251,8 @@ bcm43455_device_create(
 	device->scan_ring.capacity = BCM43455_SCAN_RING_SIZE;
 
 	/* Succeeded: the device waits for its probe. */
-	kern_logf("bcm43455: firmware file %s\n", device->file_version);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: firmware file %s\n", device->file_version);
 	*result = device;
 	return 0;
 
@@ -332,15 +333,15 @@ bcm43455_device_probe(
 		return error;
 
 	/* Succeeded: the chip can be published. */
-	kern_logf(
-		"bcm43455: chip address %02x:%02x:%02x:%02x:%02x:%02x, %u channels\n",
-		device->identity.mac[0],
-		device->identity.mac[1],
-		device->identity.mac[2],
-		device->identity.mac[3],
-		device->identity.mac[4],
-		device->identity.mac[5],
-		device->identity.profile.channel_count);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: chip address %02x:%02x:%02x:%02x:%02x:%02x, %u channels\n",
+			device->identity.mac[0],
+			device->identity.mac[1],
+			device->identity.mac[2],
+			device->identity.mac[3],
+			device->identity.mac[4],
+			device->identity.mac[5],
+			device->identity.profile.channel_count);
 	return 0;
 }
 
@@ -1115,7 +1116,8 @@ load_clm(
 	}
 
 	/* Succeeded: the regulatory table is loaded. */
-	kern_logf("bcm43455: CLM loaded (%u bytes in %u messages)\n", (unsigned)device->files.clm_length, messages);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: CLM loaded (%u bytes in %u messages)\n", (unsigned)device->files.clm_length, messages);
 	return 0;
 }
 
@@ -1173,13 +1175,13 @@ set_country(
 	/* Refuses a short answer, and logs the country the firmware runs in. */
 	if (answered < sizeof(answer))
 		return EIO;
-	kern_logf(
-		"bcm43455: country %c%c revision %d (code %c%c)\n",
-		answer[COUNTRY_ABBREVIATION],
-		answer[COUNTRY_ABBREVIATION + 1U],
-		(int)bcm43455_get_le32(answer + COUNTRY_REVISION),
-		answer[COUNTRY_CODE],
-		answer[COUNTRY_CODE + 1U]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: country %c%c revision %d (code %c%c)\n",
+			answer[COUNTRY_ABBREVIATION],
+			answer[COUNTRY_ABBREVIATION + 1U],
+			(int)bcm43455_get_le32(answer + COUNTRY_REVISION),
+			answer[COUNTRY_CODE],
+			answer[COUNTRY_CODE + 1U]);
 
 	/* Refuses a firmware that settled on another country. */
 	if (answer[COUNTRY_ABBREVIATION] != COUNTRY_CODE_0 || answer[COUNTRY_ABBREVIATION + 1U] != COUNTRY_CODE_1)
@@ -1248,7 +1250,8 @@ read_identity(
 		copied = sizeof(identity->version) - 1U;
 	kern_memcpy(identity->version, text, copied);
 	identity->version[copied] = '\0';
-	kern_logf("bcm43455: firmware %s\n", identity->version);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: firmware %s\n", identity->version);
 
 	/* The capability list. */
 	kern_memset(text, 0, sizeof(text));
@@ -1262,7 +1265,8 @@ read_identity(
 	/* Keeps the list and logs it. */
 	kern_memcpy(identity->capabilities, text, answered);
 	identity->capabilities[answered] = '\0';
-	kern_logf("bcm43455: capabilities %s\n", identity->capabilities);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: capabilities %s\n", identity->capabilities);
 
 	/*
 	 * Whether the running firmware has the supplicant: the 7.45.241 build
@@ -1392,7 +1396,8 @@ read_channels(
 	}
 
 	/* Succeeded: the scan profile is the firmware's. */
-	kern_logf("bcm43455: %u valid channels, %u scanned\n", count, device->identity.profile.channel_count);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: %u valid channels, %u scanned\n", count, device->identity.profile.channel_count);
 	return 0;
 }
 
@@ -1439,7 +1444,8 @@ read_layouts(
 	}
 
 	/* Logs both, for a board's first bring-up. */
-	kern_logf("bcm43455: channel layout %u, scan layout %u\n", device->identity.io_type, device->identity.scan_layout);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: channel layout %u, scan layout %u\n", device->identity.io_type, device->identity.scan_layout);
 }
 
 /*
@@ -1907,7 +1913,8 @@ hook_event(
 
 	/* Logs it for the board's first bring-up. */
 	if (log)
-		kern_logf("bcm43455: event %u status %u reason %u\n", event->type, event->status, event->reason);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"bcm43455: event %u status %u reason %u\n", event->type, event->status, event->reason);
 
 	/*
 	 * A scan result, a join's progress or a lost link goes to the scan or

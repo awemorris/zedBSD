@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks what WebAssembly's instances keep and share (libbrowser/wasm/memory.c,
-# table.c and types.c): memories, tables, globals and the numbers of function
-# types, linked against the Linux host libbrowser objects, with the three
-# files built again so that each of their requests for memory can be failed.
+# table.c, tag.c and types.c): memories, tables, globals, tags and exceptions
+# and the numbers of function types, linked against the Linux host libbrowser
+# objects, with the four files built again so that each of their requests for memory can be failed.
 # It runs once as it is and once with the collector's tests of moving and of
 # freeing bodies on.
 # Last line: browser-wasm-store-host-test: PASS or FAIL.
@@ -28,7 +28,7 @@ objects=
 libraries=
 for word in $link; do
 	case $word in
-	*/wasm/memory.o|*/wasm/table.o|*/wasm/types.o) ;;
+	*/wasm/memory.o|*/wasm/table.o|*/wasm/tag.o|*/wasm/types.o) ;;
 	*.o) objects="$objects $word" ;;
 	-L*|-l*|-Wl,-rpath*) libraries="$libraries $word" ;;
 	esac
@@ -57,7 +57,7 @@ void wasm_test_release(void *memory, size_t size);
 #define wb_os_commit wasm_test_commit
 #define wb_os_release wasm_test_release
 WRAP
-for source in memory table types; do
+for source in memory table tag types; do
 	# shellcheck disable=SC2086
 	${CC:-cc} $flags $includes -include "$out/wrap.h" -c "$directory/wasm/$source.c" -o "$out/$source.o" || {
 		echo "$name: FAIL (build $source.c)"

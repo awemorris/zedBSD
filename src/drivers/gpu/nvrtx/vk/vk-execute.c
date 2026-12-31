@@ -759,13 +759,16 @@ nvrtx_vk_execute_show_memory(
 	if (execute != NULL) {
 		for (index = 0U; index < EXECUTE_SLOTS; index++) {
 			if (execute->slots[index].token != NULL)
-				kern_logf("nvrtx: vk: lost: run %llx+%x\n", (unsigned long long)execute->slots[index].va, (unsigned)EXECUTE_RUN_BYTES);
+				kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+						"nvrtx: vk: lost: run %llx+%x\n", (unsigned long long)execute->slots[index].va, (unsigned)EXECUTE_RUN_BYTES);
 		}
 		if (execute->program_token != NULL)
-			kern_logf("nvrtx: vk: lost: programs %llx\n", (unsigned long long)execute->program_va);
+			kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+					"nvrtx: vk: lost: programs %llx\n", (unsigned long long)execute->program_va);
 		if (execute->shadow_token != NULL)
-			kern_logf("nvrtx: vk: lost: shadow %llx+%llx\n", (unsigned long long)execute->shadow_va,
-				  (unsigned long long)execute->shadow_bytes);
+			kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+					"nvrtx: vk: lost: shadow %llx+%llx\n", (unsigned long long)execute->shadow_va,
+					(unsigned long long)execute->shadow_bytes);
 	}
 
 	/* The allocations and what is bound in them. */
@@ -775,15 +778,17 @@ nvrtx_vk_execute_show_memory(
 			continue;
 		if (object->kind == I915_VK_OBJ_MEMORY) {
 			memory = object->payload;
-			kern_logf("nvrtx: vk: lost: memory %llx+%llx\n", (unsigned long long)memory->va, (unsigned long long)memory->bytes);
+			kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+					"nvrtx: vk: lost: memory %llx+%llx\n", (unsigned long long)memory->va, (unsigned long long)memory->bytes);
 			lines++;
 		} else if (object->kind == I915_VK_OBJ_BUFFER) {
 			buffer = object->payload;
 			if (buffer->memory == NULL || buffer->memory->payload == NULL)
 				continue;
 			memory = buffer->memory->payload;
-			kern_logf("nvrtx: vk: lost: buffer %llx+%llx usage %x\n", (unsigned long long)(memory->va + buffer->offset),
-				  (unsigned long long)buffer->size, (unsigned)buffer->usage);
+			kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+					"nvrtx: vk: lost: buffer %llx+%llx usage %x\n", (unsigned long long)(memory->va + buffer->offset),
+					(unsigned long long)buffer->size, (unsigned)buffer->usage);
 			lines++;
 		} else if (object->kind == I915_VK_OBJ_IMAGE) {
 			image = object->payload;
@@ -791,10 +796,11 @@ nvrtx_vk_execute_show_memory(
 				continue;
 			memory = image->memory->payload;
 			base = memory->va + image->offset;
-			kern_logf("nvrtx: vk: lost: image %llx+%llx f%u t%u %ux%ux%u l%u a%u %s\n", (unsigned long long)base,
-				  (unsigned long long)image->bytes, (unsigned)image->format, (unsigned)image->type, (unsigned)image->width,
-				  (unsigned)image->height, (unsigned)image->slices, (unsigned)image->levels, (unsigned)image->layers,
-				  image->tiled ? "tiled" : "pitch");
+			kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+					"nvrtx: vk: lost: image %llx+%llx f%u t%u %ux%ux%u l%u a%u %s\n", (unsigned long long)base,
+					(unsigned long long)image->bytes, (unsigned)image->format, (unsigned)image->type, (unsigned)image->width,
+					(unsigned)image->height, (unsigned)image->slices, (unsigned)image->levels, (unsigned)image->layers,
+					image->tiled ? "tiled" : "pitch");
 			lines++;
 		}
 	}
@@ -3241,12 +3247,15 @@ execute_texture(
 		words.mipmap_mode = sampler->mipmap_mode;
 		words.min_lod = sampler->min_lod;
 		words.max_lod = sampler->max_lod;
+		words.lod_bias = sampler->lod_bias;
 		words.address_u = sampler->address_u;
 		words.address_v = sampler->address_v;
 		words.address_w = sampler->address_w;
 		words.unnormalized = sampler->unnormalized;
 		words.compare_enable = sampler->compare_enable;
 		words.compare_op = sampler->compare_op;
+		words.anisotropy_enable = sampler->anisotropy_enable;
+		words.max_anisotropy = sampler->max_anisotropy;
 		nvrtx_exec_sampler_words(sampler->words, &words);
 		sampler->words_made = true;
 	}

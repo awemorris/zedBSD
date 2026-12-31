@@ -6,10 +6,11 @@
  */
 
 /*
- * The memories, tables and globals of WebAssembly (wasm/memory.c,
- * wasm/table.c) and the process's numbers of function types (wasm/types.c).
+ * The memories, tables, globals, tags and exceptions of WebAssembly
+ * (wasm/memory.c, wasm/table.c, wasm/tag.c) and the process's numbers of
+ * function types (wasm/types.c).
  *
- * The three files are built with this test's allocator and address space, so
+ * The four files are built with this test's allocator and address space, so
  * that any request of theirs can be failed and every reservation counted.  The
  * expected values are worked out from the rules of WebAssembly and of the
  * store, not read from the code.
@@ -51,6 +52,10 @@
 /* The loop that makes memories and lets them go, and how many may wait to be collected. */
 #define TEST_LIVES		200U
 #define TEST_LIVES_WAITING	100U
+
+/* The most parameters a tag takes, half numbers and half references in this test. */
+#define TEST_TAG_PARAMETERS	1000U
+#define TEST_TAG_HALF		500U
 
 /* The heap, and the values it follows. */
 static struct vm_heap *test_heap;
@@ -95,6 +100,8 @@ static void test_table_writing(void);
 static void test_table_collecting(void);
 static void test_table_external(void);
 static void test_variables(void);
+static void test_tags(void);
+static void test_tag_exceptions(struct vm_heap *heap, struct vm_realm *realm, uint32_t empty, uint32_t wide, uint32_t script);
 static void test_bodies_of(void);
 static void test_failing(void);
 static void test_numbering_failing(void);
@@ -145,6 +152,7 @@ main(
 	test_table_collecting();
 	test_table_external();
 	test_variables();
+	test_tags();
 	test_bodies_of();
 	test_failing();
 
@@ -1195,6 +1203,202 @@ test_variables(
 	check(status == EINVAL, "global", "an unknown type is refused");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_slots[1] = VM_VALUE_UNDEFINED;
+}
+
+/* Tags and the exceptions of them, in a heap and a realm of their own. */
+static void
+test_tags(
+	void)
+{
+	static uint8_t bytes[TEST_TAG_PARAMETERS];
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	uint32_t empty;
+	uint32_t wide;
+	uint32_t script;
+	uint32_t index;
+	int status;
+
+	/* A heap with a realm, whose objects are the exceptions. */
+	status = vm_heap_create(&heap, 0);
+	check(status == 0, "tag", "a heap");
+	vm_heap_set_stack_base(heap, __builtin_frame_address(0));
+	status = vm_realm_create(heap, &realm);
+	check(status == 0, "tag", "a realm");
+	status = js_install_builtins(realm);
+	check(status == 0, "tag", "the builtins");
+	vm_heap_set_stack_base(heap, NULL);
+
+	/* The types: no parameters, the most of them with references at each odd place, and one externref. */
+	for (index = 0U; index < TEST_TAG_PARAMETERS; index++) {
+		bytes[index] = WASM_TYPE_I32;
+		if (index % 2U != 0U)
+			bytes[index] = WASM_TYPE_EXTERNREF;
+	}
+
+	status = wasm_type_number(bytes, 0U, 0U, &empty);
+	check(status == 0, "tag", "a type of nothing");
+	status = wasm_type_number(bytes, TEST_TAG_PARAMETERS, 0U, &wide);
+	check(status == 0, "tag", "a type of a thousand parameters");
+	bytes[0] = WASM_TYPE_EXTERNREF;
+	status = wasm_type_number(bytes, 1U, 0U, &script);
+	check(status == 0, "tag", "a type of one externref");
+
+	test_tag_exceptions(heap, realm, empty, wide, script);
+
+	vm_realm_destroy(realm);
+	vm_heap_destroy(heap);
+}
+
+/* Makes tags of the types and exceptions of them, writes them and reads them back after collections. */
+static void
+test_tag_exceptions(
+	struct vm_heap *heap,
+	struct vm_realm *realm,
+	uint32_t empty,
+	uint32_t wide,
+	uint32_t script)
+{
+	static vm_value tag;
+	static vm_value other;
+	static vm_value prototype;
+	static vm_value exception;
+	static vm_value value;
+	static vm_value object;
+	static uint8_t result_type[] = {WASM_TYPE_I32};
+	struct wasm_tag_body *body;
+	struct wasm_exception *carried;
+	struct vm_weak weak;
+	uint64_t *numbers;
+	vm_value *references;
+	vm_value before;
+	uint32_t results;
+	uint32_t index;
+	int whole;
+	int status;
+
+	/* Slots of this heap's. */
+	tag = VM_VALUE_UNDEFINED;
+	other = VM_VALUE_UNDEFINED;
+	exception = VM_VALUE_UNDEFINED;
+	value = VM_VALUE_UNDEFINED;
+	object = VM_VALUE_UNDEFINED;
+	prototype = vm_value_cell(realm->object_prototype);
+	status = vm_pin_global(heap, &tag);
+	if (status == 0)
+		status = vm_pin_global(heap, &other);
+	if (status == 0)
+		status = vm_pin_global(heap, &prototype);
+	if (status == 0)
+		status = vm_pin_global(heap, &exception);
+	if (status == 0)
+		status = vm_pin_global(heap, &value);
+	if (status == 0)
+		status = vm_pin_global(heap, &object);
+	check(status == 0, "tag", "the slots");
+
+	/* A tag of nothing, and the script's tag of one externref. */
+	status = wasm_tag_new(heap, empty, 0, &tag);
+	body = wasm_tag_of(tag);
+	check(status == 0 && body != NULL && body->type_number == empty && body->numbers == 0U && body->references == 0U &&
+	    body->script == 0U, "tag", "a tag of nothing");
+	status = wasm_tag_new(heap, script, 1, &other);
+	body = wasm_tag_of(other);
+	check(status == 0 && body != NULL && body->numbers == 0U && body->references == 1U && body->script == 1U, "tag",
+	    "a script's tag");
+
+	/* What is refused. */
+	status = wasm_tag_new(heap, UINT32_MAX, 0, &value);
+	check(status == EINVAL, "tag", "a number of no type is refused");
+	status = wasm_tag_new(heap, wide, 1, &value);
+	check(status == EINVAL, "tag", "a script's tag of another type is refused");
+	status = wasm_type_number(result_type, 0U, 1U, &results);
+	if (status == 0)
+		status = wasm_tag_new(heap, results, 0, &value);
+	check(status == EINVAL, "tag", "a type with a result is refused");
+
+	/* An exception of nothing. */
+	status = wasm_exception_new(realm, &tag, &prototype, &exception);
+	carried = wasm_exception_of_object(exception);
+	check(status == 0 && carried != NULL && carried->numbers == 0U && carried->references == 0U && carried->tag == tag,
+	    "exception", "one of nothing");
+	check(wasm_tag_of_object(exception) == NULL && wasm_tag_of(exception) == NULL, "exception", "it is no tag");
+	check(wasm_exception_of_object(vm_value_int32(3)) == NULL && wasm_exception_of_object(VM_VALUE_NULL) == NULL &&
+	    wasm_exception_of_object(VM_VALUE_EMPTY) == NULL && wasm_exception_of_object(VM_VALUE_UNDEFINED) == NULL &&
+	    wasm_exception_of_object(tag) == NULL && wasm_exception_of_object(prototype) == NULL, "exception",
+	    "numbers, constants, a tag's body and a plain object are none");
+	status = wasm_exception_new(realm, &prototype, &prototype, &value);
+	check(status == EINVAL, "exception", "a value that is no tag is refused");
+
+	/* The object of a tag shows its body; the body of the value is no object. */
+	status = vm_object_new(heap, realm->object_prototype, &object);
+	body = wasm_tag_of(tag);
+	if (status == 0 && body != NULL)
+		vm_native_tie(heap, &body->native, &vm_object_of(object)->cell);
+	check(status == 0 && wasm_tag_of_object(object) == body && wasm_tag_of(object) == NULL &&
+	    wasm_exception_of_object(object) == NULL, "tag", "the object of a tag");
+
+	/* The most parameters: numbers and references apart, written after it is made. */
+	status = wasm_tag_new(heap, wide, 0, &tag);
+	body = wasm_tag_of(tag);
+	check(status == 0 && body != NULL && body->numbers == TEST_TAG_HALF && body->references == TEST_TAG_HALF, "exception",
+	    "a tag of a thousand parameters");
+	status = wasm_exception_new(realm, &tag, &prototype, &exception);
+	carried = wasm_exception_of_object(exception);
+	check(status == 0 && carried != NULL && carried->numbers == TEST_TAG_HALF && carried->references == TEST_TAG_HALF,
+	    "exception", "one of a thousand");
+	if (carried == NULL)
+		return;
+
+	numbers = wasm_exception_numbers(carried);
+	references = wasm_exception_references(carried);
+	whole = 1;
+	for (index = 0U; index < TEST_TAG_HALF; index++) {
+		if (numbers[index] != 0U || references[index] != VM_VALUE_NULL)
+			whole = 0;
+		numbers[index] = 0x100000000ULL * index + 7U;
+	}
+
+	check(whole == 1, "exception", "the numbers are zero and the references null");
+
+	/* Each reference is a young object of its own; what the body refers to is followed. */
+	for (index = 0U; index < TEST_TAG_HALF; index++) {
+		status = vm_object_new(heap, realm->object_prototype, &value);
+		if (status != 0)
+			break;
+		status = vm_property_put_own(heap, &value, vm_value_int32(0), &tag, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			break;
+		vm_native_write(heap, &carried->native, &references[index], value);
+	}
+
+	check(status == 0, "exception", "the references are written");
+	before = references[0];
+	memset(&weak, 0, sizeof(weak));
+	status = vm_weak_add(heap, &weak, before);
+	check(status == 0, "exception", "a weak reference");
+	value = VM_VALUE_UNDEFINED;
+	tag = VM_VALUE_UNDEFINED;
+	vm_heap_minor_collect(heap);
+	vm_heap_collect(heap);
+	carried = wasm_exception_of_object(exception);
+	check(carried != NULL, "exception", "it is kept through collections");
+	if (carried == NULL)
+		return;
+
+	numbers = wasm_exception_numbers(carried);
+	references = wasm_exception_references(carried);
+	whole = 1;
+	for (index = 0U; index < TEST_TAG_HALF; index++) {
+		if (numbers[index] != 0x100000000ULL * index + 7U || !vm_value_is_object(references[index]))
+			whole = 0;
+	}
+
+	check(whole == 1, "exception", "the numbers and the references are what was written");
+	check(weak.value != VM_VALUE_EMPTY && vm_same_object(weak.value, references[0]), "exception", "a reference is followed");
+	body = wasm_tag_of(carried->tag);
+	check(body != NULL && body->numbers == TEST_TAG_HALF, "exception", "the exception keeps its tag");
+	vm_weak_remove(heap, &weak);
 }
 
 /* Which values are which body. */

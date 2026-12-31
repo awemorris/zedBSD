@@ -6,12 +6,16 @@
 # moves every young cell.  tests/browser-webgpu-js/insecure.html is rendered from a data: URL, which is not a secure
 # context; tests/browser-webgpu-js/frame.html has frames that go or navigate while a request waits and more origins
 # than a process has sessions; tests/browser-webgpu-js/churn.html asks for ten thousand adapters, and its most memory
-# is compared with a short run's.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
+# is compared with a short run's.  tests/browser-webgpu-js/device.html asks for devices and looks at what adapters and
+# devices say and do, also as the collector moves.  tests/browser-webgpu-js/buffer.html makes buffers, maps them and
+# writes to them, and changes their mappings from inside operations that write them, also as the collector moves; a run
+# that lets 2,000 buffers of 16 MiB go takes no more than twice the memory of one that lets 200 go.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
 # and WEBGPU DONE when it ran to the end.  The Khronos validation layer is turned on when the host has it, and a
 # validation message fails the test.  The files in WORK_DIR are written over, and none is removed.
 # Last line: browser-webgpu-js-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-webgpu-js-host-test.sh [--only GROUP]... [WORK_DIR]
-# GROUP is base (every page of this list); --only keeps only the groups named.
+# GROUP is base (every page of this list but device.html and buffer.html), device or buffer; --only keeps only the
+# groups named.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -157,6 +161,44 @@ if wanted base; then
 		failures=$((failures + 1))
 	else
 		echo "ok: churn: ${long} KiB against ${short} KiB"
+	fi
+fi
+
+if wanted device; then
+	# The adapter and the device, as usual and as the collector moves.
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render device "$pages/device.html" --render --gpu-first)
+	judge device $? device
+	(BROWSER_WEBGPU=1 VM_GC_MOVE=64 VM_GC_BODIES=1
+		settle=60000
+		export BROWSER_WEBGPU VM_GC_MOVE VM_GC_BODIES
+		render device-moving "$pages/device.html" --render --gpu-first)
+	judge device-moving $? device
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render device-threads "$pages/device.html" --render --async --gpu-first --threads)
+	judge device-threads $? device
+fi
+
+if wanted buffer; then
+	# Buffers, their mappings and the queue's writes, as usual and as the collector moves.
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render buffer "$pages/buffer.html" --render --gpu-first)
+	judge buffer $? buffer
+	(BROWSER_WEBGPU=1 VM_GC_MOVE=64 VM_GC_BODIES=1
+		settle=60000
+		export BROWSER_WEBGPU VM_GC_MOVE VM_GC_BODIES
+		render buffer-moving "$pages/buffer.html" --render --gpu-first)
+	judge buffer-moving $? buffer
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render buffer-threads "$pages/buffer.html" --render --async --gpu-first --threads)
+	judge buffer-threads $? buffer
+
+	# 32 GiB of mappings let go take what 3 GiB of them did.
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render buffer-short "file://$pages/buffer.html?200" --render --gpu-first)
+	judge buffer-short $? buffer
+	short=$(tail -1 "$work/buffer-short.rss")
+	long=$(tail -1 "$work/buffer.rss")
+	if [ "$long" -gt $((short * 2)) ]; then
+		echo "FAIL: buffer: ${long} KiB against ${short} KiB"
+		failures=$((failures + 1))
+	else
+		echo "ok: buffer: ${long} KiB against ${short} KiB"
 	fi
 fi
 

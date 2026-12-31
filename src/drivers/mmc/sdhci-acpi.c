@@ -256,8 +256,9 @@ sdhci_acpi_visitor(
 	state->unit_count++;
 	state->attached++;
 
-	kern_logf("sdhci-acpi: %s at 0x%llx attached as %s\n",
-		  path, (unsigned long long)res_info.base, disk->d_name);
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+			"sdhci-acpi: %s at 0x%llx attached as %s\n",
+			path, (unsigned long long)res_info.base, disk->d_name);
 
 	/* Watches the slot for the card being taken out and put back; without a detect line the card is asked. */
 	slot.unit = config.unit;

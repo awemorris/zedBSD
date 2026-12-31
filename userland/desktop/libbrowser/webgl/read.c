@@ -225,7 +225,7 @@ webgl_copy_tex_image_2d(
 		return;
 
 	/* The level's memory, counted before OpenGL ES lets the old level go. */
-	wanted = webgl_texture_bytes_with(texture, target, level, width, height);
+	wanted = webgl_texture_bytes_with(texture, target, level, width, height, GL_UNSIGNED_BYTE);
 	error = webgl_texture_reserve(context, texture, wanted);
 	if (error != 0) {
 		webgl_memory_refused(context, "copyTexImage2D", "no memory for the level");
