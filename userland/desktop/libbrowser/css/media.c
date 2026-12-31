@@ -303,6 +303,7 @@ static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *
 static int media_calc_close(const struct css_token *tokens, size_t count, size_t *index);
 static float media_font_measure(const struct css_media_env *env, int measure, int root);
 static int media_length_unit(const struct css_token *token, const struct css_media_env *env, float *value);
+static int media_query_unit(const struct css_token *token, const struct css_media_env *env, float *size);
 static int media_resolution_unit(const struct css_token *token, float *value);
 
 /*
@@ -2684,6 +2685,7 @@ media_length_unit(
 	float rem;
 	float line;
 	float root_line;
+	int error;
 
 	/* The font sizes. */
 	number = (float)token->number;
@@ -2780,9 +2782,16 @@ media_length_unit(
 		return 0;
 	}
 
-	/* The viewport units (with the d, s and l forms of the same size). */
+	/* The container-relative units, of the query containers around the one a condition is about, else of the viewport. */
 	if (env == NULL)
 		return EINVAL;
+	error = media_query_unit(token, env, &scale);
+	if (error == 0) {
+		*value = number * scale / 100.0f;
+		return 0;
+	}
+
+	/* The viewport units (with the d, s and l forms of the same size). */
 	rest = *token;
 	if (rest.length >= 3U && (rest.text[1] == 'v' || rest.text[1] == 'V') &&
 	    (rest.text[0] == 'd' || rest.text[0] == 'D' ||
@@ -2802,6 +2811,46 @@ media_length_unit(
 	else
 		return EINVAL;
 	*value = number * scale / 100.0f;
+	return 0;
+}
+
+/* Gives the size a container-relative unit is a hundredth of in an environment; EINVAL for any other unit. */
+static int
+media_query_unit(
+	const struct css_token *token,
+	const struct css_media_env *env,
+	float *size)
+{
+	static const char *const units[] = {"cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"};
+	float sides[2];
+	size_t unit;
+	int vertical;
+	int same;
+
+	/* Which of them it is. */
+	for (unit = 0; unit < sizeof(units) / sizeof(units[0]); unit++) {
+		same = css_ident_equal(token, units[unit]);
+		if (same)
+			break;
+	}
+	if (unit == sizeof(units) / sizeof(units[0]))
+		return EINVAL;
+
+	/* The two sizes. */
+	sides[0] = env->viewport_width;
+	sides[1] = env->viewport_height;
+	for (vertical = 0; vertical < 2 && env->query_size != NULL; vertical++)
+		sides[vertical] = env->query_size(env->measure_context, vertical);
+
+	/* The inline and block sizes follow the writing mode of what the condition is about. */
+	if (unit < 4U)
+		*size = sides[unit < 2U ? unit : (unit - 2U) ^ (size_t)(env->vertical != 0)];
+	else if ((unit == 4U) == (sides[0] < sides[1]))
+		*size = sides[0];
+	else
+		*size = sides[1];
+
+	/* Succeeded: the size. */
 	return 0;
 }
 

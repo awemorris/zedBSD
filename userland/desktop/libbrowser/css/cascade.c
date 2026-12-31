@@ -1301,6 +1301,7 @@ struct cascade_container_font {
 	struct css_engine *engine;
 	const struct css_style *style;
 	float zoom;
+	const struct dom_element *container;
 };
 
 /*
@@ -1779,7 +1780,8 @@ static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_ca
 static struct css_length cascade_kept_length(uint32_t entry);
 static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
-static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
+static float cascade_container_query_size(void *context, int vertical);
+static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct dom_element *beyond, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
 static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
 static int cascade_container_has_axes(const struct css_style *style, unsigned axes);
 static void cascade_container_hide_axis(const struct css_style *style, float *width, float *height);
@@ -4696,8 +4698,11 @@ cascade_media_env(
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
 	env->vertical = 0;
+	env->sizeless = 0;
 	env->measure = NULL;
 	env->measure_context = NULL;
+	env->query_size = NULL;
+	env->style = NULL;
 }
 
 /*
@@ -19971,7 +19976,7 @@ cascade_container(
 	for (axis = CSS_CONTAINER_AXIS_INLINE; axis <= CSS_CONTAINER_AXIS_BLOCK; axis <<= 1) {
 		if ((axes & axis) == 0U)
 			continue;
-		cached = cascade_container_seek(engine, NULL, axis, 1, &container);
+		cached = cascade_container_seek(engine, NULL, NULL, axis, 1, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
@@ -19995,12 +20000,14 @@ cascade_container(
  * of: the nearest ancestor in the flat tree (the element itself first for a
  * pseudo-element's) whose kept style is a container of the axes and has the
  * name (NULL for any name; no axes for any type), and when sized is set has
- * a size of its own (cascade_container_sized).  The record gets how many
+ * a size of its own (cascade_container_sized).  With beyond, a container
+ * found before, only those around it are asked.  The record gets how many
  * elements were looked at (all of them when none is found).
  */
 static struct cascade_cached *
 cascade_container_seek(
 	struct css_engine *engine,
+	const struct dom_element *beyond,
 	const struct vm_string *name,
 	unsigned axes,
 	int sized,
@@ -20023,6 +20030,11 @@ cascade_container_seek(
 	found = NULL;
 	for (; node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		passed++;
+		if (beyond != NULL) {
+			if (node == &beyond->node)
+				beyond = NULL;
+			continue;
+		}
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL)
 			continue;
@@ -20362,7 +20374,7 @@ cascade_container_layer_holds(
 		query = &layer->queries[index];
 		if (query->condition != NULL && query->condition->unknown)
 			continue;
-		cached = cascade_container_seek(engine, query->name, query->axes, 0, &container);
+		cached = cascade_container_seek(engine, NULL, query->name, query->axes, 0, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
@@ -20415,7 +20427,9 @@ cascade_container_layer_holds(
 		font.engine = engine;
 		font.style = cached->style;
 		font.zoom = zoom;
+		font.container = container;
 		env.measure = cascade_container_measure;
+		env.query_size = cascade_container_query_size;
 		env.measure_context = &font;
 		env.style = cascade_container_style;
 		holds = css_container_condition_holds(query->condition, &env);
@@ -20453,6 +20467,38 @@ cascade_container_measure(
 
 	/* Succeeded: the measure without the container's zoom. */
 	return measured / font->zoom;
+}
+
+/* One axis of what the container-relative units of a container condition are measured against (css_media_env's query_size). */
+static float
+cascade_container_query_size(
+	void *context,
+	int vertical)
+{
+	const struct cascade_container_font *font;
+	const struct cascade_cached *cached;
+	struct dom_element *container;
+	float width;
+	float height;
+	int known;
+
+	/* The nearest container of the axis around the condition's own. */
+	font = context;
+	cached = cascade_container_seek(font->engine, font->container, NULL, vertical ? CSS_CONTAINER_AXIS_BLOCK : CSS_CONTAINER_AXIS_INLINE, 1, &container);
+	known = 0;
+	if (cached != NULL)
+		known = cascade_container_size(font->engine, cached, container, &width, &height);
+
+	/* Without one, or without its size, the viewport's. */
+	if (!known)
+		return vertical ? font->engine->viewport_height : font->engine->viewport_width;
+	if (vertical)
+		width = height;
+	if (cached->style->zoom_eff > 0.0f)
+		width /= cached->style->zoom_eff;
+
+	/* Succeeded: the size without the container's zoom. */
+	return width;
 }
 
 /*
