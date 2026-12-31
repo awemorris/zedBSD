@@ -313,9 +313,12 @@ and without its extensions.
 **The table** (`smb.c`, the read in `smb-read.c`, the other changes in
 `smb-write.c`) works on a signed-in connection (`smb-connect.h`); the server
 object is that connection's place.  Files can be opened to write or made,
-written, resized, flushed, given times and closed, and folders made.  Removing
-and renaming are still `EROFS` and send nothing, and the table still says that
-it is read-only, so a mount offers no change yet.  A status of the server
+written, resized, flushed, given times and closed, folders made, and files,
+links and empty folders removed and renamed.  The table says it may set times,
+flush and replace in one step (`RF_CAN_TIME`, `RF_CAN_FLUSH`,
+`RF_CAN_REPLACE`), and says read-only only when the share's maximal access
+gives neither writing a file's data nor adding to it.  A mount still takes no
+change: no child of the daemon gives it a place for what is not sent.  A status of the server
 becomes its errno by `smb_status_errno`, and its name goes into the call's
 detail.  Names are taken as case-insensitive (`RF_CAN_FOLD`), as SMB servers
 are as a rule, so the framework takes a name from the list of its folder.
@@ -348,12 +351,45 @@ are as a rule, so the framework takes a name from the list of its folder.
   was written before it; nothing is taken back.
 - A resize sends the size alone, never together with times, so a refused size
   leaves the times as they were.
+- `look_file` asks the server about the handle (a `QUERY_INFO` alone), so it
+  answers also when the name is gone; the kind is the one the open told.
+  `set_file` sets the times on the handle, never with a size: a link the open
+  followed keeps its own times and the file takes them.  The permission bits
+  are `EOPNOTSUPP` here too, and a file opened only to read may be refused.
+  On Windows, a write after a time was set would leave the time as set, which
+  is why the caller writes nothing after `set_file`.
 - Times are kept to 100 ns, and one not given is left as it is.  A time before
   the year 1601 or after 9999 is `EINVAL`, and the permission bits are
   `EOPNOTSUPP`.  A time asked of a link or a junction is `EOPNOTSUPP`: the link
   would keep it and not the file shown.
 - A read-only attribute is left as it is, and opening such a file to write is
   `EACCES`.  A file another client holds without sharing writes is `EBUSY`.
+- A removal marks the name for the server to remove: 0 says that the server
+  took the mark.  A name another client holds open stays (a look says `EBUSY`)
+  until it lets go, and one the server then fails to remove stays too; only a
+  new list or look shows it.  A read-only file is `EACCES`, and nothing here
+  takes the attribute off.  A folder with names in it is `ENOTEMPTY`.
+- A link or a junction is removed or renamed itself.  Nothing is removed
+  through a link: every folder on the way is looked at, from the top of the
+  registration down, and a removal behind a link or a junction is `EACCES`.
+  The registration's own folder may be a link.  A server that does not mark its
+  links as reparse points is not seen through, and a folder that becomes a link
+  between the look and the removal is taken as what it then is.  A link to a
+  folder is listed as a folder, so removing it as a folder is `ENOTDIR`;
+  removing it as a file removes the link only.
+- A rename that replaces nothing is one step of the server, and a taken name is
+  `EEXIST`.  A replacement refused with `STATUS_ACCESS_DENIED` (a target held
+  open, also by our own handle) is asked again for up to 1 s; then what is at
+  the two names gives the errno: a folder where a file would go `EISDIR`, a
+  file where a folder would go `ENOTDIR`, a target that is there `EBUSY`
+  (`EEXIST` for a name collision), else the refusal's.  In a folder that may not
+  be changed a replacement of a name that is there is `EBUSY` too, since the
+  server refuses both with one status.  A folder does not move into itself
+  (`EINVAL`), and one with an open file inside does not move (`EACCES`).
+  Whether a folder may replace an empty folder is the server's to say.  A
+  replacement over a link to a file replaces the file the link leads to, and
+  the link stays.  While a file is replaced, a server may answer once that its
+  name is not there; the open or look that asks again hides it.
 - A flush asks the server to put the file on its disk (`RF_CAN_FLUSH`).  A
   server set up not to wait for its disk (Samba with `strict sync = no`)
   answers success anyway, and nothing here can tell.

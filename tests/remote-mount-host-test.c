@@ -619,6 +619,7 @@ test_names(
 	struct userfs_attr top;
 	struct userfs_attr attr;
 	size_t count;
+	struct fake_file *file;
 	int error;
 
 	rf_fake_reset("names");
@@ -628,6 +629,17 @@ test_names(
 	rig_start(&rig, "names", 0);
 
 	expect("the mount is read only", (mount_flags & USERFS_MOUNT_READONLY) != 0);
+
+	/* The server here may be written, and a mount with no place for what is not sent still takes no write. */
+	error = fake_open(rig.session, "b.txt", USERFS_OPEN_TRUNCATE, &file);
+	expect_number("an open that empties is refused", error, EROFS);
+	error = fake_open(rig.session, "b.txt", 0, &file);
+	expect_number("an open", error, 0);
+	if (file != NULL) {
+		error = fake_write(file, 0, "x", 1);
+		expect_number("a write through the mount is refused", error, EROFS);
+		fake_close(file);
+	}
 	expect("the source is scheme:host", strcmp(mount_source, "fake:names") == 0);
 
 	error = stat_of(&rig, "", &top);
