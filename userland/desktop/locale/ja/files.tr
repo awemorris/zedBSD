@@ -185,6 +185,7 @@ msg	Nothing to undo or redo	取り消す操作も、やり直す操作もあり�
 msg	Can't do that: the items were moved or deleted, or their places are taken	できません。項目が移動・削除されたか、同じ場所に別の項目があります
 msg	Too many operations at once; wait for one to finish	同時に行う操作が多すぎます。どれかが終わるまでお待ちください
 msg	Answer the question first	先に質問に答えてください
+msg	These items are already being moved	この項目はすでに移動中です
 msg	It is already in the sidebar	すでにサイドバーにあります
 msg	The recent list could not be cleared	最近使った項目を消去できませんでした
 msg	Recents cleared	最近使った項目を消去しました
