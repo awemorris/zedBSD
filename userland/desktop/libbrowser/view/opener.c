@@ -884,6 +884,40 @@ opener_take(
 	return 0;
 }
 
+/*
+ * Tells whether the context's window is alone in its group of mutually
+ * reachable windows: no other row has its group, whatever that row's state.
+ * A context with no row is not told to be alone.
+ */
+int
+opener_alone(
+	struct view_openers *openers,
+	void *context)
+{
+	const struct opener_window *own;
+	const struct opener_window *window;
+	size_t index;
+	int alone;
+
+	/* A missing registry or context tells nothing. */
+	if (openers == NULL || context == NULL)
+		return 0;
+
+	/* Looks for another row of the caller's group. */
+	wb_mutex_lock(&openers->lock);
+	own = opener_row_of(openers, context);
+	alone = own != NULL;
+	for (index = 0U; alone && index < openers->windows.count; index++) {
+		window = wb_vector_at(&openers->windows, index);
+		if (window != own && window->group == own->group)
+			alone = 0;
+	}
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports what was found. */
+	return alone;
+}
+
 /* Finds the row belonging to context (registry lock held); NULL if absent. */
 static struct opener_window *
 opener_row_of(
