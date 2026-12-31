@@ -33,6 +33,10 @@ static int g_failures;
 static struct nvrtx_nvdec_vp9 g_state;
 static struct nvrtx_nvdec_vp9 g_before;
 
+/* The count table and the record of it, too large for the stack as well. */
+static uint8_t g_count_table[NVRTX_NVDEC_VP9_COUNT_BYTES];
+static struct drv_gpu_vp9_counts g_counts;
+
 static void check(const char *name, uint32_t index, int ok);
 static void check_value(const char *name, uint32_t index, uint32_t got, uint32_t expected);
 static uint32_t crc32_bytes(const void *data, size_t size);
@@ -40,6 +44,9 @@ static void check_words(const char *name, const uint8_t *table, uint32_t bytes, 
 static void check_sizes(void);
 static void check_picture(void);
 static void check_state(void);
+static void check_probabilities(void);
+static void check_tiles(void);
+static void check_counts(void);
 
 int
 main(void)
@@ -48,6 +55,9 @@ main(void)
 	check_sizes();
 	check_picture();
 	check_state();
+	check_probabilities();
+	check_tiles();
+	check_counts();
 
 	/* Reports the total. */
 	if (g_failures != 0) {
@@ -429,4 +439,112 @@ check_state(void)
 	check("lost -1", 0U, memcmp(&g_before, &g_state, sizeof(g_state)) == 0);
 	nvrtx_nvdec_vp9_lost(&g_state, 16);
 	check("lost 16", 0U, memcmp(&g_before, &g_state, sizeof(g_state)) == 0);
+}
+
+/* The probability table of a picture with a predicted segment map, and of one without a map. */
+static void
+check_probabilities(void)
+{
+	struct drv_gpu_vp9_picture picture;
+	uint8_t table[NVRTX_NVDEC_VP9_PROBABILITY_BYTES];
+	uint32_t sum;
+	uint32_t index;
+
+	memset(&picture, 0, sizeof(picture));
+	picture.flags = DRV_GPU_VP9_SEGMENTATION | DRV_GPU_VP9_SEGMENT_MAP |
+	    DRV_GPU_VP9_SEGMENT_TEMPORAL;
+	for (index = 0U; index < 7U; index++)
+		picture.tree_probability[index] = (uint8_t)(10U + index);
+	for (index = 0U; index < 3U; index++)
+		picture.prediction_probability[index] = (uint8_t)(21U + index);
+
+	memset(table, 0xaa, sizeof(table));
+	nvrtx_nvdec_vp9_probabilities(table, &picture, &drv_gpu_vp9_default_probabilities);
+	sum = 0U;
+	for (index = 0U; index < sizeof(table); index++)
+		sum += table[index];
+	check_value("probability crc", 0U, crc32_bytes(table, sizeof(table)), 0xacf7eeecU);
+	check_value("probability sum", 0U, sum, 256039U);
+
+	/* A predicted map's probabilities, unpredicted, then no map at all. */
+	picture.flags = DRV_GPU_VP9_SEGMENTATION | DRV_GPU_VP9_SEGMENT_MAP;
+	nvrtx_nvdec_vp9_probabilities(table, &picture, &drv_gpu_vp9_default_probabilities);
+	for (index = 0U; index < 7U; index++)
+		check_value("tree", index, table[903U + index], 10U + index);
+	for (index = 910U; index < 913U; index++)
+		check_value("prediction unused", index, table[index], 255U);
+
+	picture.flags = DRV_GPU_VP9_SEGMENTATION | DRV_GPU_VP9_SEGMENT_TEMPORAL;
+	nvrtx_nvdec_vp9_probabilities(table, &picture, &drv_gpu_vp9_default_probabilities);
+	for (index = 903U; index < 913U; index++)
+		check_value("no map", index, table[index], 255U);
+
+	picture.flags = DRV_GPU_VP9_SEGMENT_MAP | DRV_GPU_VP9_SEGMENT_TEMPORAL;
+	nvrtx_nvdec_vp9_probabilities(table, &picture, &drv_gpu_vp9_default_probabilities);
+	for (index = 903U; index < 913U; index++)
+		check_value("no segmentation", index, table[index], 255U);
+}
+
+/* The tile table of four extents, up to four rows and sixteen columns of tiles. */
+static void
+check_tiles(void)
+{
+	static const struct {
+		uint32_t width, height, columns_log2, rows_log2, words, crc;
+		uint32_t first[16];
+	} cases[] = {
+		{ 352U, 288U, 0U, 0U, 16U, 0x477f08c3U, { 0x00050006U } },
+		{ 1920U, 1080U, 2U, 1U, 4U, 0xaad5da2eU,
+		  { 0x00080007U, 0x00080008U, 0x00080007U, 0x00080008U } },
+		{ 1000U, 130U, 1U, 2U, 4U, 0x4e17c1efU,
+		  { 0x00000008U, 0x00000008U, 0x00010008U, 0x00010008U } },
+		{ 4096U, 2304U, 4U, 2U, 16U, 0x88c94d92U,
+		  { 0x00090004U, 0x00090004U, 0x00090004U, 0x00090004U,
+		    0x00090004U, 0x00090004U, 0x00090004U, 0x00090004U,
+		    0x00090004U, 0x00090004U, 0x00090004U, 0x00090004U,
+		    0x00090004U, 0x00090004U, 0x00090004U, 0x00090004U } },
+	};
+	struct drv_gpu_vp9_picture picture;
+	uint8_t table[NVRTX_NVDEC_VP9_TILE_BYTES];
+	uint32_t index;
+	uint32_t word;
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		memset(&picture, 0, sizeof(picture));
+		picture.width = cases[index].width;
+		picture.height = cases[index].height;
+		picture.tile_columns_log2 = cases[index].columns_log2;
+		picture.tile_rows_log2 = cases[index].rows_log2;
+		memset(table, 0xaa, sizeof(table));
+		nvrtx_nvdec_vp9_tiles(table, &picture);
+		for (word = 0U; word < cases[index].words; word++)
+			check_value("tile word", index * 100U + word, nvrtx_get32(table, word * 4U), cases[index].first[word]);
+		check_value("tile fixed", index, nvrtx_get32(table, 0x6f4U), 0x00010009U);
+		check_value("tile crc", index, crc32_bytes(table, sizeof(table)), cases[index].crc);
+	}
+}
+
+/* The record of the counts of a table whose n-th word is n * 3 + 1, and of one whose decisions fall short. */
+static void
+check_counts(void)
+{
+	uint32_t index;
+
+	for (index = 0U; index < NVRTX_NVDEC_VP9_COUNT_BYTES / 4U; index++)
+		nvrtx_put32(g_count_table, index * 4U, index * 3U + 1U);
+
+	check_value("count size", 0U, (uint32_t)sizeof(g_counts), 13208U);
+	memset(&g_counts, 0xaa, sizeof(g_counts));
+	nvrtx_nvdec_vp9_counts(g_count_table, &g_counts);
+	check_value("count crc", 0U, crc32_bytes(&g_counts, sizeof(g_counts)), 0xab97e1c5U);
+
+	/*
+	 * The sixth context of the third size decided its end once, while the
+	 * table says the block ended more often than that: none went on.
+	 */
+	nvrtx_put32(g_count_table, 10960U + 2U * 576U + 5U * 4U, 1U);
+	nvrtx_nvdec_vp9_counts(g_count_table, &g_counts);
+	check_value("decisions short", 0U, g_counts.more_coefficients[2][0][0][0][5][1], 0U);
+	check_value("decisions short ended", 0U, g_counts.more_coefficients[2][0][0][0][5][0],
+	    (uint32_t)((1744U + 2U * 2304U + 5U * 16U + 12U) / 4U * 3U + 1U));
 }
