@@ -70,9 +70,15 @@ struct wgsl_path {
 #define WGSL_EFFECT_SAMPLE	0x04U	/* it reads a texture */
 #define WGSL_EFFECT_BARRIER	0x08U	/* it, or a function it calls, waits for the workgroup */
 
-/* The innermost loop or switch, which the bundle that writes them declares, and what a call's argument gives (emit-call.c). */
-struct wgsl_target;
+/* What a call's argument gives (emit-call.c). */
 struct wgsl_argument;
+
+/* A loop or switch that is open, the innermost first, so that break, continue and return know where to go. */
+struct wgsl_target {
+	struct wgsl_target *outer;
+	uint32_t leave;			/* where a break goes */
+	uint32_t again;			/* where a continue goes; 0 for a switch */
+};
 
 /* The function being written: the entry point's own body or a call written in its place. */
 struct wgsl_frame {
@@ -106,11 +112,17 @@ struct wgsl_emitter {
 	struct wgsl_argument **arguments;	/* by CALL node of a function: what its arguments give, made at its first call */
 	uint8_t *effects;		/* by node: WGSL_EFFECT_* of the expression or the statement and all below it */
 	struct wgsl_frame *frame;	/* the function being written */
-	struct wgsl_target *target;	/* the innermost loop or switch (f) */
+	struct wgsl_target *target;	/* the innermost loop or switch */
 	struct glsl_words interface;	/* the ids OpEntryPoint lists */
 
 	/* Where wgsl_emit's caller is returned to. */
 	jmp_buf failure;
+
+	/* The variable of the loops' turns left in this run, or 0 while no loop needed it. */
+	uint32_t budget;
+
+	/* The variable that says the invocation discarded, or 0 when it never can. */
+	uint32_t discarded;
 
 	/* The values the entry point takes and gives, struct wgsl_io, and the variable of each. */
 	struct wb_vector inputs;
@@ -141,6 +153,11 @@ struct wgsl_emitter {
 
 	/* The workgroup's size of a compute shader, all 0 for the other stages. */
 	uint32_t size[3];
+
+	/* The VAR nodes of the workgroup variables the entry point uses, how many, and their bytes. */
+	uint32_t *workgroup;
+	uint32_t workgroup_count;
+	uint64_t shared;
 };
 
 /* The instructions and the blocks (emit.c). */
@@ -188,17 +205,27 @@ uint32_t wgsl_emit_pointer_to(struct wgsl_emitter *emitter, const struct wgsl_pa
 void wgsl_path_step(struct wgsl_emitter *emitter, struct wgsl_path *path, struct wgsl_step step, uint32_t type);
 struct wgsl_step wgsl_emit_index(struct wgsl_emitter *emitter, uint32_t node, uint32_t length_id, uint32_t length);
 
-/* Reads or writes a piece of memory of any type, a scalar or a vector at a time in a buffer (emit-memory.c). */
+/* The count of the run-time array a path ends at (emit-path.c). */
+uint32_t wgsl_emit_path_length(struct wgsl_emitter *emitter, const struct wgsl_path *path);
+
+/* Reads or writes a piece of memory of any type, a scalar or a vector at a time in shared memory (emit-memory.c). */
 uint32_t wgsl_emit_load(struct wgsl_emitter *emitter, const struct wgsl_path *path);
 void wgsl_emit_store(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t value);
 
-/* The buffers (emit-resource.c). */
+/* The buffers and the workgroup variables (emit-resource.c). */
 void wgsl_emit_resources(struct wgsl_emitter *emitter);
 
 /* The inputs, the outputs and the entry point (emit-stage.c). */
 void wgsl_emit_inputs(struct wgsl_emitter *emitter);
 void wgsl_emit_outputs(struct wgsl_emitter *emitter, uint32_t result);
 void wgsl_emit_entry(struct wgsl_emitter *emitter);
+uint32_t wgsl_emit_local_index(struct wgsl_emitter *emitter);
+
+/* The atomics, the barriers and arrayLength (emit-sync.c): the arguments are not written yet, for one of them is a pointer. */
+uint32_t wgsl_emit_synchronize(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+
+/* Makes the workgroup's memory zero before the shader begins (emit-sync.c). */
+void wgsl_emit_clear(struct wgsl_emitter *emitter);
 
 /* The effects of each node (emit-effect.c). */
 void wgsl_emit_effects(struct wgsl_emitter *emitter);
@@ -219,6 +246,22 @@ uint32_t wgsl_emit_call(struct wgsl_emitter *emitter, uint32_t node);
 uint32_t wgsl_emit_body(struct wgsl_emitter *emitter, uint32_t function);
 void wgsl_emit_variable(struct wgsl_emitter *emitter, uint32_t node);
 void wgsl_emit_privates(struct wgsl_emitter *emitter);
+
+/*
+ * The loops, the switches, the ways out of them, discard and the writes it
+ * stops (emit-flow.c).
+ */
+void wgsl_emit_flow_start(struct wgsl_emitter *emitter);
+void wgsl_emit_kill(struct wgsl_emitter *emitter);
+void wgsl_emit_loop(struct wgsl_emitter *emitter, uint32_t node);
+void wgsl_emit_switch(struct wgsl_emitter *emitter, uint32_t node);
+void wgsl_emit_break(struct wgsl_emitter *emitter);
+void wgsl_emit_continue(struct wgsl_emitter *emitter);
+void wgsl_emit_return(struct wgsl_emitter *emitter);
+void wgsl_emit_frame_returned(struct wgsl_emitter *emitter, struct wgsl_frame *frame);
+void wgsl_emit_discard(struct wgsl_emitter *emitter);
+uint32_t wgsl_emit_guard(struct wgsl_emitter *emitter);
+void wgsl_emit_guard_end(struct wgsl_emitter *emitter, uint32_t merge);
 
 /* The operators on values of whole scalars and vectors (emit-operator.c), used again by the built-in functions. */
 uint32_t wgsl_emit_operator(struct wgsl_emitter *emitter, uint32_t node);

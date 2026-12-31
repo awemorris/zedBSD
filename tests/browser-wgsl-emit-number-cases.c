@@ -1809,11 +1809,11 @@ number_matrices(void)
 static void
 number_later(void)
 {
-	/* Atomics and textures. */
-	emit_refused("number-atomic",
-		"@group(0) @binding(0) var<storage, read_write> s: atomic<u32>;\n"
+	/* Textures. */
+	emit_refused("number-texture-load",
+		"@group(0) @binding(0) var t: texture_2d<u32>;\n"
 		"@group(0) @binding(1) var<storage, read_write> r: array<u32>;\n"
-		"@compute @workgroup_size(1) fn main() { r[0] = atomicLoad(&s); }\n",
+		"@compute @workgroup_size(1) fn main() { r[0] = textureLoad(t, vec2i(0), 0).x; }\n",
 		ENOTSUP, WGSL_EMIT_LATER);
 	emit_refused("number-texture",
 		"@group(0) @binding(0) var t: texture_2d<f32>;\n"

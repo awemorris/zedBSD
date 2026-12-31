@@ -429,6 +429,7 @@ emit_finish(
 	emitted->words = words;
 	emitted->count = count;
 	memcpy(emitted->size, emitter->size, sizeof(emitted->size));
+	emitted->shared = emitter->shared;
 }
 
 /* The status and the text of a translation that gave up. */

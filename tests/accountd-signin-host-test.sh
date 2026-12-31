@@ -96,24 +96,24 @@ CLOSED_PORT=$("$PYTHON" -I -c "import socket; s=socket.socket(); s.bind(('127.0.
 A="$ROOT/userland/desktop/accountd"
 FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
-WORKER="$A/worker.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $A/provider.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
+WORKER="$A/worker.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${PORT}U" "-DAC_TEST_IMAP_PORT=${CLOSED_PORT}U" "-DAC_TEST_CA=\"$C/ca.pem\"" \
 	-c "$ROOT/tests/accountd-test-table.c" -o "$RUN/test-table.o"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-signin-host-test.c" "$A/signin.c" "$A/records.c" "$A/vault.c" "$A/key.c" \
-	$WORKER "$RUN/test-table.o" -o "$RUN/accountd-signin-host-test" -lssl -lcrypto
+	$WORKER "$RUN/test-table.o" -o "$RUN/accountd-signin-host-test" -lssl -lcrypto -pthread
 # shellcheck disable=SC2086
 "$CC" $FLAGS -DAC_SIGN_IN_WAIT_MS=1500 $INCLUDES "$ROOT/tests/accountd-signin-host-test.c" "$A/signin.c" \
-	"$A/records.c" "$A/vault.c" "$A/key.c" $WORKER "$RUN/test-table.o" -o "$RUN/accountd-signin-short-host-test" -lssl -lcrypto
+	"$A/records.c" "$A/vault.c" "$A/key.c" $WORKER "$RUN/test-table.o" -o "$RUN/accountd-signin-short-host-test" -lssl -lcrypto -pthread
 
 # The daemon with the test table, and the tool that fills a user's file.
 DAEMON="$A/main.c $A/privsep.c $A/state.c $A/ops.c $A/refresh.c $A/keep.c $A/records.c $A/vault.c $A/key.c $A/signin.c"
 # shellcheck disable=SC2086
 "$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$RUN/store.o"
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES $DAEMON $WORKER "$RUN/store.o" "$RUN/test-table.o" -o "$RUN/accountd-test" -lssl -lcrypto
+"$CC" $FLAGS $INCLUDES $DAEMON $WORKER "$RUN/store.o" "$RUN/test-table.o" -o "$RUN/accountd-test" -lssl -lcrypto -pthread
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-seed.c" "$A/records.c" "$A/vault.c" "$A/key.c" "$A/protocol.c" \
 	"$ROOT/userland/base/libpasskey/crypto-openssl.c" -o "$RUN/accountd-seed" -lcrypto
