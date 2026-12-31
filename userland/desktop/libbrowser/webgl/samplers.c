@@ -28,6 +28,7 @@ static void samplers_kinds(const struct webgl_link *link, unsigned *kinds);
 static int samplers_check(struct webgl_context *context, const char *function, const unsigned *kinds);
 static struct webgl_texture *samplers_texture(const struct webgl_context *context, unsigned unit, unsigned kind);
 static int samplers_black(const struct webgl_context *context, struct webgl_texture *texture);
+static int samplers_unfiltered(const struct webgl_context *context, const struct webgl_texture *texture);
 static int samplers_mipmapped(const struct webgl_texture *texture);
 static int samplers_chain(const struct webgl_texture *texture);
 static int samplers_feedback(const struct webgl_context *context, const struct webgl_texture *texture);
@@ -188,8 +189,9 @@ samplers_texture(
 
 /*
  * Whether a texture reads black although OpenGL ES may sample it: its filter
- * reads mipmaps it has not all, or in WebGL 1 its sides are no powers of two
- * and it wraps other than to the edge or is filtered with mipmaps.
+ * reads mipmaps it has not all, it is filtered linearly without its type's
+ * linear extension, or in WebGL 1 its sides are no powers of two and it wraps
+ * other than to the edge or is filtered with mipmaps.
  */
 static int
 samplers_black(
@@ -198,6 +200,7 @@ samplers_black(
 {
 	int power;
 	int mipmapped;
+	int unfiltered;
 
 	/* A texture with no level 0 OpenGL ES reads black by itself. */
 	if (!texture->levels[0][0].defined)
@@ -214,6 +217,11 @@ samplers_black(
 			return 1;
 	}
 
+	/* Floats and half floats without their linear extension are read by nearest filters alone. */
+	unfiltered = samplers_unfiltered(context, texture);
+	if (unfiltered)
+		return 1;
+
 	/* WebGL 2 samples every size; in WebGL 1, clamped to the edge and without mipmaps is allowed. */
 	if (context->version != 1U)
 		return 0;
@@ -224,6 +232,32 @@ samplers_black(
 		return 0;
 
 	/* Succeeded: it reads black. */
+	return 1;
+}
+
+/* Whether a texture of floats or half floats is filtered linearly without the linear extension of its type. */
+static int
+samplers_unfiltered(
+	const struct webgl_context *context,
+	const struct webgl_texture *texture)
+{
+	GLenum type;
+
+	/* The types that need one, when the page has not asked for it. */
+	type = texture->levels[0][0].type;
+	if (type != GL_FLOAT && type != GL_HALF_FLOAT_OES)
+		return 0;
+	if (type == GL_FLOAT && context->float_linear)
+		return 0;
+	if (type == GL_HALF_FLOAT_OES && context->half_linear)
+		return 0;
+
+	/* Nearest filters alone, between mipmaps too. */
+	if (texture->mag_filter == GL_NEAREST &&
+	    (texture->min_filter == GL_NEAREST || texture->min_filter == GL_NEAREST_MIPMAP_NEAREST))
+		return 0;
+
+	/* Succeeded: it is filtered linearly. */
 	return 1;
 }
 
