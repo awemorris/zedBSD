@@ -1048,6 +1048,14 @@ pp_extension(
 	if (all) {
 		if (enabled)
 			glsl_error(shader, directive_line, "extension 'all' cannot be required or enabled");
+
+		/* "all : disable" turns a web page's shader's extensions off again. */
+		if (disabled && shader->webgl != 0U) {
+			shader->derivatives = 0U;
+			shader->texture_lod = 0U;
+			shader->frag_depth = 0U;
+			shader->broadcasting = 0U;
+		}
 		return;
 	}
 

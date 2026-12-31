@@ -6202,6 +6202,11 @@ test_shader_draw_buffers(
 		"#extension GL_EXT_draw_buffers : require\n"
 		FRAGMENT_HEADER
 		"void main() { gl_FragColor = vec4(1.0); gl_FragData[1] = vec4(1.0); }\n";
+	static const char *all_disabled =
+		"#extension GL_EXT_frag_depth : enable\n"
+		FRAGMENT_HEADER
+		"void main() { gl_FragDepthEXT = 1.0; }\n"
+		"#extension all : disable\n";
 	static const char *vertex = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
 	static const char *located =
 		"#version 300 es\nprecision mediump float;\n"
@@ -6219,6 +6224,10 @@ test_shader_draw_buffers(
 	int linked;
 
 	bit = GLSL_WEBGL_DRAW_BUFFERS;
+
+	/* "all : disable", wherever it is, turns off what #extension turned on. */
+	expect_extension("extensions: all disabled", 1U, GLSL_STAGE_FRAGMENT, GLSL_WEBGL_FRAG_DEPTH, all_disabled,
+			 "gl_FragDepthEXT");
 
 	/* The page's enabling gives the macro and the count, #extension or not. */
 	expect_extension("shader draw buffers: macro", 1U, GLSL_STAGE_FRAGMENT, bit, macro, NULL);
