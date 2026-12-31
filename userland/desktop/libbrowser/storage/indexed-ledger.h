@@ -39,6 +39,12 @@
 /* The days a database set aside is kept: after them its records go. */
 #define WB_IDB_LEDGER_ASIDE_DAYS	30U
 
+/*
+ * A clock that says today is this many days or more after the last day any
+ * catalogue was used is not believed, and the 30 days remove nothing then.
+ */
+#define WB_IDB_LEDGER_CLOCK_DAYS	366U
+
 /* What one C says of a site not read yet; the key is the ledger's. */
 struct wb_idb_ledger_site {
 	struct wb_buffer key;		/* the storage key */
@@ -53,6 +59,7 @@ struct wb_idb_ledger_site {
 struct wb_idb_ledger {
 	struct wb_vector sites;		/* struct wb_idb_ledger_site */
 	uint64_t used;
+	int clock_doubted;		/* set by wb_idb_ledger_expire: the 30 days remove nothing */
 };
 
 /*
@@ -87,7 +94,9 @@ int wb_idb_ledger_has_record(struct wb_idb_io *io, uint64_t h, uint64_t k, uint6
 /*
  * The 30 days of the sites not read: removes, after a later write, the records
  * of every database set aside longer ago than WB_IDB_LEDGER_ASIDE_DAYS before
- * day (today, in days since 1970).  Without memory some are left.
+ * day (today, in days since 1970).  Without memory some are left.  With a day
+ * WB_IDB_LEDGER_CLOCK_DAYS or more after the latest one of the rows, nothing
+ * is removed and clock_doubted is set.
  */
 void wb_idb_ledger_expire(struct wb_idb_ledger *ledger, struct wb_idb_io *io, uint32_t day);
 

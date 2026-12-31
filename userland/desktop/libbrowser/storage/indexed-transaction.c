@@ -449,6 +449,25 @@ wb_idb_transaction_tree(
 }
 
 /*
+ * Gives what the V records of a transaction have come to so far.
+ */
+enum wb_idb_result
+wb_idb_transaction_values_result(
+	const struct wb_idb_transaction *transaction)
+{
+	enum wb_idb_result result;
+
+	/* A batch that still runs knows the first failure; one that ended left it. */
+	if (transaction->batch != NULL) {
+		result = wb_idb_batch_result(transaction->batch);
+		return result;
+	}
+
+	/* Succeeded: what the batch ended with, or OK when there was none. */
+	return transaction->values_result;
+}
+
+/*
  * Takes back a transaction.
  */
 void
