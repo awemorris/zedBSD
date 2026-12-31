@@ -20,7 +20,8 @@
  *  - a function of one argument of min() and max() is that argument, and a
  *    function of known values is its value;
  *  - a sum or product holding a division by a value with a unit keeps the
- *    two-by-two tree it was written as.
+ *    two-by-two tree it was written as;
+ *  - a zero is written without a sign, except within a function's arguments.
  *
  * https://drafts.csswg.org/css-values-4/#calc-serialize
  */
@@ -188,9 +189,9 @@ static int math_make_call(struct math_reader *reader, size_t start, struct math_
 static int math_make_clamp(struct math_reader *reader, struct math_node *call, struct math_node **out);
 static int math_fold(struct math_reader *reader, size_t start, struct math_node **out);
 static int math_write_top(const struct math_node *root, struct wb_units *out);
-static int math_write(const struct math_node *node, int operand, struct wb_units *out);
-static int math_write_sum(const struct math_node *sum, struct wb_units *out);
-static int math_write_leaf(double value, const char *unit, struct wb_units *out);
+static int math_write(const struct math_node *node, int operand, int inside, struct wb_units *out);
+static int math_write_sum(const struct math_node *sum, int inside, struct wb_units *out);
+static int math_write_leaf(double value, const char *unit, int inside, struct wb_units *out);
 static int math_write_ascii(const char *text, struct wb_units *out);
 
 /*
@@ -1569,7 +1570,7 @@ math_write_top(
 		}
 	}
 	if (alone) {
-		error = math_write(root, 0, out);
+		error = math_write(root, 0, 0, out);
 		if (error != 0)
 			return error;
 		return 0;
@@ -1579,7 +1580,7 @@ math_write_top(
 	error = math_write_ascii("calc(", out);
 	if (error != 0)
 		return error;
-	error = math_write(root, 0, out);
+	error = math_write(root, 0, 0, out);
 	if (error != 0)
 		return error;
 	error = math_write_ascii(")", out);
@@ -1590,11 +1591,15 @@ math_write_top(
 	return 0;
 }
 
-/* Writes a node; operand nonzero puts an operation in parentheses. */
+/*
+ * Writes a node; operand nonzero puts an operation in parentheses, and inside
+ * nonzero says it is within a function's arguments.
+ */
 static int
 math_write(
 	const struct math_node *node,
 	int operand,
+	int inside,
 	struct wb_units *out)
 {
 	const char *separator;
@@ -1603,7 +1608,7 @@ math_write(
 
 	/* A value, a none and a function. */
 	if (node->kind == MATH_LEAF) {
-		error = math_write_leaf(node->value, node->unit, out);
+		error = math_write_leaf(node->value, node->unit, inside, out);
 		if (error != 0)
 			return error;
 		return 0;
@@ -1627,7 +1632,7 @@ math_write(
 			if (index != 0U)
 				error = math_write_ascii(", ", out);
 			if (error == 0)
-				error = math_write(node->children[index], 0, out);
+				error = math_write(node->children[index], 0, 1, out);
 		}
 		if (error == 0)
 			error = math_write_ascii(")", out);
@@ -1643,7 +1648,7 @@ math_write(
 			return error;
 	}
 	if (node->kind == MATH_SUM) {
-		error = math_write_sum(node, out);
+		error = math_write_sum(node, inside, out);
 		if (error != 0)
 			return error;
 	} else {
@@ -1656,7 +1661,7 @@ math_write(
 				if (error != 0)
 					return error;
 			}
-			error = math_write(node->children[index], 1, out);
+			error = math_write(node->children[index], 1, inside, out);
 			if (error != 0)
 				return error;
 		}
@@ -1675,6 +1680,7 @@ math_write(
 static int
 math_write_sum(
 	const struct math_node *sum,
+	int inside,
 	struct wb_units *out)
 {
 	const struct math_node *term;
@@ -1693,7 +1699,7 @@ math_write_sum(
 		if (below) {
 			error = math_write_ascii(" - ", out);
 			if (error == 0)
-				error = math_write_leaf(-term->value, term->unit, out);
+				error = math_write_leaf(-term->value, term->unit, inside, out);
 			if (error != 0)
 				return error;
 			continue;
@@ -1706,7 +1712,7 @@ math_write_sum(
 		else if (sum->negative[index])
 			error = math_write_ascii("-1 * ", out);
 		if (error == 0)
-			error = math_write(term, 1, out);
+			error = math_write(term, 1, inside, out);
 		if (error != 0)
 			return error;
 	}
@@ -1715,27 +1721,36 @@ math_write_sum(
 	return 0;
 }
 
-/* Writes a number and its unit; a number that is not finite is a constant times one of the unit. */
+/*
+ * Writes a number and its unit; a number that is not finite is a constant
+ * times one of the unit.  A negative zero keeps its sign within a function's
+ * arguments (inside), where it tells one result from another (1 / sign(-0em)).
+ */
 static int
 math_write_leaf(
 	double value,
 	const char *unit,
+	int inside,
 	struct wb_units *out)
 {
 	char text[32];
 	int finite;
 	int not_number;
+	int minus;
 	int error;
 
-	/* The number: the constants, and a zero without its sign. */
+	/* The number: the constants, and a zero, without its sign outside a function. */
 	finite = isfinite(value);
 	not_number = isnan(value);
+	minus = signbit(value);
 	if (not_number)
 		strcpy(text, "NaN");
 	else if (!finite && value < 0.0)
 		strcpy(text, "-infinity");
 	else if (!finite)
 		strcpy(text, "infinity");
+	else if (value == 0.0 && inside && minus)
+		strcpy(text, "-0");
 	else if (value == 0.0)
 		strcpy(text, "0");
 	else
