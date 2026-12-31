@@ -409,6 +409,9 @@ struct webgl_context {
 	/* About how many bytes the calls left in the recording since it was last submitted (webgl_context_spend). */
 	uint64_t spent;
 
+	/* About how much work, in pixels drawn, they give the device (webgl_context_spend). */
+	uint64_t work;
+
 	/*
 	 * The bytes of GPU memory counted for the context, those of names that
 	 * could not be kept to delete (both memory.c and object.c), whether a
@@ -669,8 +672,8 @@ int webgl_context_begin(struct webgl_context *context);
 /* Notes that the drawing buffer was written, so the next present makes a picture. */
 void webgl_context_drawn(struct webgl_context *context);
 
-/* Notes about how many bytes a call leaves in the recording; past the most it may hold, the recording is submitted and waited for (context.c). */
-void webgl_context_spend(struct webgl_context *context, uint64_t bytes);
+/* Notes the bytes a call leaves in the recording and its work in pixels; past either limit the recording is submitted without waiting (context.c). */
+void webgl_context_spend(struct webgl_context *context, uint64_t bytes, uint64_t work);
 
 /*
  * The GPU memory of WebGL (memory.c): take counts bytes before they are

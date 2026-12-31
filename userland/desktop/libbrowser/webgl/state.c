@@ -15,6 +15,9 @@
 
 #include <string.h>
 
+/* A clear's work is this part of drawing every pixel once. */
+#define STATE_CLEAR_PART	8U
+
 static void state_capability(GLenum capability, int on);
 static int state_effective_depth_test(const struct webgl_context *context);
 static GLboolean state_effective_alpha_mask(const struct webgl_context *context);
@@ -1047,6 +1050,9 @@ webgl_clear(
 	int ready;
 	int lost;
 	int whole;
+	GLsizei width;
+	GLsizei height;
+	uint64_t pixels;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -1083,6 +1089,13 @@ webgl_clear(
 	/* The drawing buffer was written, unless the page's own framebuffer was. */
 	if (mask != 0U && context->bindings.framebuffer == NULL)
 		webgl_context_drawn(context);
+
+	/* A clear gives the device a part of the work of drawing every pixel. */
+	if (mask != 0U) {
+		webgl_framebuffer_extent(context, &width, &height);
+		pixels = (uint64_t)width * (uint64_t)height;
+		webgl_context_spend(context, 0U, pixels / STATE_CLEAR_PART);
+	}
 }
 
 /* Turns a capability on or off. */

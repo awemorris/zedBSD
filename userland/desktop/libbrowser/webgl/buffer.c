@@ -613,7 +613,7 @@ buffer_fill(
 	buffer->usage = usage;
 
 	/* The bytes given to OpenGL ES stay in the recording until a submit. */
-	webgl_context_spend(context, bytes);
+	webgl_context_spend(context, bytes, 0U);
 }
 
 /* Writes a range of a buffer that holds it; bytes is not 0. */
@@ -659,5 +659,5 @@ buffer_write(
 	free(once);
 
 	/* The bytes given to OpenGL ES stay in the recording until a submit. */
-	webgl_context_spend(context, bytes);
+	webgl_context_spend(context, bytes, 0U);
 }
