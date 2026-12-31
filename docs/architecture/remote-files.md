@@ -715,6 +715,11 @@ A change keeps the whole file on the disk until the server has it:
    lost connection is tried again, after 1 second and then less often, at most
    every 30 seconds.  A blocked change is tried again once when it is synced or
    changed and released again.
+   A MODIFY does not wait for a slow call of the server: the call of the sender
+   is given up and the open file is kept, to be closed later, for the version
+   its close tells.  Only a close is waited for (at most 25 seconds).  A
+   truncating open takes such a file over from the change before it; if it is
+   thrown away unused, the file, or the version its close told, goes back.
 4. **fsync** flushes the bytes, sends the file once and asks the server to
    flush, then answers.  After 45 seconds it answers 0 when the sending went on
    in the last 15 seconds (the bytes are durable here and are still sent), else
@@ -738,7 +743,14 @@ it:
   lost, the daemon ending, the power lost, no room) leaves the server's file
   partly old and partly new; the whole new bytes stay on this machine.
 - Another writer between the look at the version and the close may be mixed
-  with the change; it is noticed only when the size differs.
+  with the change; it is noticed only when the size differs.  So a rewrite of
+  the same size by another while this machine writes is not seen.
+- A server that stops answering in the middle of a send, for longer than the
+  sender waits twice, while nothing else asks it, may leave the version of what
+  was written untold.  The change is then blocked; its bytes stay here.
+- A truncating open given up while a sender is at work on it, or on the change
+  before it, gives nothing back: that change is then blocked; its bytes stay
+  here.
 - A change of the same size in the same second (the grain of SFTP's times) is
   not seen, and the changed units overwrite it.
 - A server without a flush (`RF_CAN_FLUSH`) may lose what an fsync answered 0

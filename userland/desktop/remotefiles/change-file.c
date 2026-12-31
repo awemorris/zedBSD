@@ -96,6 +96,7 @@ rf_change_enter(
 		change->known = 0;
 		change->leaving = 0;
 		change->trusted = 0;
+		change->borrowed = 0;
 		rf_server_leave(changes->options.server, turn, ECANCELED);
 		return ENOTCONN;
 	}
@@ -492,6 +493,15 @@ rf_change_inherit(
 	if (older == NULL)
 		return;
 
+	/*
+	 * Only the version of the one held directly can be given back to it,
+	 * should this one be thrown away; one further down is left to find
+	 * the server's file not the one it knows.
+	 */
+	change->borrowed = older == change->over;
+	if (change->borrowed != 0)
+		change->older_seen = older->edit->seen;
+
 	/* The hashes of the older one say nothing of the newer one's bytes. */
 	change->file = older->file;
 	change->generation = older->generation;
@@ -504,6 +514,7 @@ rf_change_inherit(
 	older->file = NULL;
 	older->written = 0;
 	older->leaving = 0;
+	older->borrowed = 0;
 }
 
 /*
@@ -578,6 +589,13 @@ change_close_entered(
 	owned = change_own(change, &info);
 	change->written = 0;
 	*taken = owned == 0 && written != 0;
+
+	/* What the close of a file taken over tells of the older one's writing is its own too. */
+	if (change->borrowed != 0 && *taken != 0) {
+		change->owed = 1;
+		change->owed_seen = change->edit->seen;
+	}
+	change->borrowed = 0;
 	if (error != 0)
 		return error;
 

@@ -136,6 +136,10 @@ struct rf_change {
 	int leaving;			/* the open file is only to be closed, for its version */
 	int trusted;			/* what the server said it took through it did arrive: the hashes hold once it is closed */
 	int64_t leave_due_ms;		/* when the close is tried again */
+	int borrowed;			/* file is the one of the change it holds directly, taken over */
+	struct rf_version older_seen;	/* that one's seen when file was taken over */
+	int owed;			/* the close of that file took a version of that one's writing: */
+	struct rf_version owed_seen;	/* given back to it, should this one be thrown away unused */
 	int written;			/* something was sent through file since seen was taken from it */
 	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
 	uint64_t size_low;		/* the server's file is at least this long, if only the change wrote it */

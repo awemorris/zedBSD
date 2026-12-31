@@ -1214,6 +1214,7 @@ change_discard(
 {
 	struct rf_change *older;
 	struct rf_change *newer;
+	int same;
 
 	older = change->over;
 	newer = change->held_by;
@@ -1221,13 +1222,20 @@ change_discard(
 	change->due_ms = rf_change_now_ms();
 
 	/*
-	 * It may have taken the older one's handle, and by its close the version
-	 * of the older one's writing, without changing the server's file: that
-	 * version is the older one's, and a handle not yet closed goes back.
+	 * It may have taken over the older one's handle, and by closing it the
+	 * version of the older one's writing, without changing the server's file
+	 * itself.  That version goes back to the older one, while the older one
+	 * still knows what it knew when the handle was taken; a handle not yet
+	 * closed goes back too.  While a sender has either of them nothing is
+	 * given back, and the older one finds the server's file not the one it
+	 * knows.
 	 */
-	if (older != NULL && change->busy == 0 && older->busy == 0)
-		older->edit->seen = change->edit->seen;
-	if (older != NULL && older->file == NULL && change->busy == 0 && change->file != NULL && change->written != 0) {
+	if (older != NULL && change->busy == 0 && older->busy == 0 && change->owed != 0) {
+		same = rf_version_same(&older->edit->seen, &change->older_seen);
+		if (same != 0)
+			older->edit->seen = change->owed_seen;
+	}
+	if (older != NULL && older->file == NULL && change->busy == 0 && change->file != NULL && change->borrowed != 0 && change->written != 0) {
 		older->file = change->file;
 		older->generation = change->generation;
 		older->written = change->written;
@@ -1238,6 +1246,7 @@ change_discard(
 		older->leave_due_ms = 0;
 		change->file = NULL;
 		change->leaving = 0;
+		change->borrowed = 0;
 	}
 
 	/* Closes the chain over it. */
