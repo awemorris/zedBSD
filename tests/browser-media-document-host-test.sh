@@ -401,7 +401,7 @@ result $? "a frame on the page's thread stays empty for a sound"
 # WebGL's objects are left out: they need EGL.  bind/webgl-none.c answers what the others ask of them.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-call)?\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-[a-z]+)?\.o$')
 [ -n "$objects" ] || { echo "$name: FAIL (the engine's objects were not found)"; exit 1; }
 . "$root/tests/browser-host-heap.sh"
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }

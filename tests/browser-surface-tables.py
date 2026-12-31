@@ -33,7 +33,7 @@ SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["BaseAudioContext", "OfflineAudioCo
                                              "AudioParam", "AudioScheduledSourceNode", "GainNode", "ConstantSourceNode",
                                              "AudioBuffer", "AudioBufferSourceNode", "OscillatorNode", "PeriodicWave",
                                              "OfflineAudioCompletionEvent"],
-                        "BROWSER_WEBGL": ["WebGLRenderingContext"]}
+                        "BROWSER_WEBGL": ["WebGLRenderingContext", "WebGLObject", "WebGLBuffer"]}
 
 
 def rows(path):

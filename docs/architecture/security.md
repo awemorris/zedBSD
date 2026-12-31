@@ -562,12 +562,13 @@ Four digits give ten thousand combinations and six a million: the
 protection is the file's permissions, the limit of five attempts and the
 file of wrong attempts that a restart does not clear, not the hash.
 
-### The Secure PIN (not implemented yet)
+### The Secure PIN (not used yet)
 
-**Not implemented yet.** The interfaces and the build's options are in the
-tree, every function answers that it does not exist, and nothing calls them.
-This section is the design; it becomes the description as the parts are
-written.
+**Not used yet.** `passkey-tpm` and `libsecurity` are in the tree, but
+`passkey` does not start the program yet, and no image has it. The program
+signs in with a key's line and answers what the chip is; making a key is not
+implemented yet. This section is the design; it becomes the description as the
+parts are written.
 
 A Secure PIN is the same four to six digits, checked by a key in the machine's
 security chip (a TPM 2.0) instead of a hash in a file. `/etc/passkey` then
@@ -624,7 +625,9 @@ enrolment (`chip-unfit`).
 after the signature was asked for (`internal`), because dropping answers must
 not give free tries. Not counted, and answered without a delay, are the ones
 where the chip did not judge: `chip-gone`, `chip-changed`, `chip-locked`,
-`chip-owned`, `device` and `busy`. The password always remains a way in; it
+`chip-owned`, `device` and `busy`. The boundary is the request for the
+signature: a failure before it costs no try, and once it was asked for, an
+outcome that nobody knows costs one. The password always remains a way in; it
 never opens the chip.
 
 | Against | What the Secure PIN does |
@@ -1142,9 +1145,9 @@ not keep it from using processor time and memory up to the limits.
 ## The security chip's node
 
 `CONFIG_DRIVER_TPM` (x86_64 by default) finds the TPM 2.0 the firmware
-describes and publishes its node. Only a chip with the FIFO interface is
-attached; one with a command buffer interface is named in the log and left
-alone (**not implemented yet**).
+describes and publishes its node. A chip with the FIFO interface or the
+command and response buffer interface is attached. A chip that is started
+through a firmware method is attached too; no such machine has been tried.
 
 A TPM 2.0 is one character device, `/dev/securityN`, owned by root with mode
 0600 ([`<uapi/security.h>`](../../include/uapi/security.h)). The node carries
@@ -1169,7 +1172,7 @@ itself:
   sleeps, or when it was freed), a number grows, and a command with the old
   number answers `ESTALE` instead of reaching a chip that forgot its context.
 - **Sleep and shutdown.** See
-  [Power management](power-management.md#the-security-chip-not-implemented-yet).
+  [Power management](power-management.md#the-security-chip).
 
 | Part | Where |
 | --- | --- |

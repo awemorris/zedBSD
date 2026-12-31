@@ -15,7 +15,8 @@
  * them, without recursion.  The same pass types the expressions
  * (expression.c) and the NAMEs that name types (type-name.c), and checks what
  * the statements ask of their expressions (statement.c).  A function's result
- * comes before its body, and is remembered for its returns.
+ * comes before its body, and is remembered for its returns; whether its value
+ * must be used is remembered for its callers, which come after it.
  */
 
 #include "wgsl/check-internal.h"
@@ -30,6 +31,7 @@ static int declare_node(struct wgsl_checker *checker, uint32_t node, int module_
 static int declare_typed(struct wgsl_checker *checker, uint32_t node, uint32_t written);
 static int declare_parameter(struct wgsl_checker *checker, uint32_t node);
 static int declare_result(struct wgsl_checker *checker, uint32_t node);
+static void declare_function(struct wgsl_checker *checker, uint32_t node);
 static int declare_value(struct wgsl_checker *checker, uint32_t node);
 static int declare_value_type(struct wgsl_checker *checker, uint32_t node, uint32_t type);
 static int declare_let(struct wgsl_checker *checker, uint32_t node);
@@ -75,6 +77,7 @@ wgsl_module_check(
 	checker.checked = made;
 	checker.error = error;
 	wb_vector_init(&checker.members, sizeof(struct wgsl_member));
+	wb_vector_init(&checker.parts, sizeof(uint32_t));
 
 	/* Resolves the names, whose errors come before any about a type. */
 	status = wgsl_names_resolve(module, &made->names, error);
@@ -98,6 +101,9 @@ wgsl_module_check(
 	checker.member_marks = calloc((size_t)made->names.symbol_count + 1U, sizeof(*checker.member_marks));
 	if (checker.member_marks == NULL)
 		goto failed;
+	checker.must_use = calloc(module->node_count, sizeof(*checker.must_use));
+	if (checker.must_use == NULL)
+		goto failed;
 
 	/* Notes which && or || each node is on the right side of. */
 	status = wgsl_expression_prepare(&checker);
@@ -113,7 +119,9 @@ wgsl_module_check(
 	free(checker.member_marks);
 	free(checker.guards);
 	free(checker.quiet);
+	free(checker.must_use);
 	wb_vector_release(&checker.members);
+	wb_vector_release(&checker.parts);
 	*checked = made;
 
 	/* Succeeded: the caller owns the result. */
@@ -124,7 +132,9 @@ failed:
 	free(checker.member_marks);
 	free(checker.guards);
 	free(checker.quiet);
+	free(checker.must_use);
 	wb_vector_release(&checker.members);
+	wb_vector_release(&checker.parts);
 	wgsl_checked_free(made);
 	return status;
 }
@@ -226,13 +236,10 @@ declare_node(
 	int module_scope)
 {
 	const struct wgsl_node *nodes;
-	uint32_t *types;
-	uint32_t result;
 	int status;
 
 	/* The kind of the node says what it asks of its parts. */
 	nodes = checker->checked->module->nodes;
-	types = checker->checked->node_types;
 	status = 0;
 	switch (nodes[node].kind) {
 	case WGSL_NODE_NAME:
@@ -263,10 +270,7 @@ declare_node(
 		status = declare_result(checker, node);
 		break;
 	case WGSL_NODE_FUNCTION:
-		/* A function's type is its result's. */
-		result = nodes[node].b;
-		if (result != 0)
-			types[node] = types[nodes[result].a];
+		declare_function(checker, node);
 		break;
 	case WGSL_NODE_STRUCT:
 		status = declare_structure(checker, node);
@@ -287,6 +291,7 @@ declare_node(
 	case WGSL_NODE_BREAK_IF:
 	case WGSL_NODE_SWITCH:
 	case WGSL_NODE_RETURN:
+	case WGSL_NODE_CALL_STATEMENT:
 		status = wgsl_statement_node(checker, node);
 		break;
 	default:
@@ -387,6 +392,36 @@ declare_result(
 
 	/* Succeeded: the function may return it. */
 	return 0;
+}
+
+/*
+ * Gives a function its result's type, and remembers whether its value must be
+ * used; the attributes are looked through once, here.
+ */
+static void
+declare_function(
+	struct wgsl_checker *checker,
+	uint32_t node)
+{
+	const struct wgsl_node *nodes;
+	const struct wgsl_node *attribute;
+	uint32_t *types;
+	uint32_t result;
+	uint32_t index;
+
+	/* A function's type is its result's. */
+	nodes = checker->checked->module->nodes;
+	types = checker->checked->node_types;
+	result = nodes[node].b;
+	if (result != 0)
+		types[node] = types[nodes[result].a];
+
+	/* A call of a function with must_use may not throw its value away. */
+	for (index = nodes[node].attributes; index != 0; index = attribute->next) {
+		attribute = &nodes[index];
+		if (attribute->detail == WGSL_ATTRIBUTE_MUST_USE)
+			checker->must_use[node] = 1;
+	}
 }
 
 /*
@@ -969,10 +1004,12 @@ declare_attribute(
 	int64_t integer;
 	int status;
 
-	/* A value this stage does not type is not read. */
+	/* A value this stage does not work out cannot set a layout, so it is refused. */
 	argument = checker->checked->module->nodes[node].a;
-	if (checker->checked->node_stages[argument] == WGSL_STAGE_UNKNOWN)
-		return 0;
+	if (checker->checked->node_stages[argument] == WGSL_STAGE_UNKNOWN) {
+		status = wgsl_check_refuse(checker, argument, "this must be a constant expression");
+		return status;
+	}
 
 	/* The one argument must be a constant i32 or u32. */
 	status = wgsl_constant_required(checker, argument, &integer);

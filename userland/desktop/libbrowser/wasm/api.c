@@ -381,6 +381,11 @@ api_make_space(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* compileStreaming and instantiateStreaming, the last names, where the realm reads responses. */
+	status = wasm_api_install_streaming(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* The name's value. */
 	*value = space;
 

@@ -100,6 +100,7 @@ enum task_target {
 static unsigned task_next_id = 1U;
 
 static int task_plan(struct fm_task *task, uint64_t deadline);
+static void task_settle_drop(struct fm_task *task);
 static int task_plan_source(struct fm_task *task);
 static int task_resolve(struct fm_task *task, size_t owner, const char *source, const char *suffix, char *target, size_t size, unsigned *outcome);
 static void task_plan_replace_finish(struct fm_task *task);
@@ -273,6 +274,9 @@ fm_path_parent(
  * destination folder (the trash for a move to the trash; unused for a put
  * back or a delete); NULL when memory runs out or a pre-detectable path
  * exceeds FM_OPS_PATH_MAX (with errno set to ENAMETOOLONG).
+ *
+ * FM_TASK_DROP makes a move that its plan turns into a copy when the first
+ * source lies on another file system than the destination.
  */
 struct fm_task *
 fm_task_new(
@@ -287,6 +291,7 @@ fm_task_new(
 	size_t src_length;
 	size_t base_length;
 	size_t index;
+	int by_default;
 	int needs_dest_join;
 	int error;
 
@@ -298,6 +303,13 @@ fm_task_new(
 			errno = ENAMETOOLONG;
 			return NULL;
 		}
+	}
+
+	/* A drop starts as a move; no file system is asked here. */
+	by_default = 0;
+	if (kind == FM_TASK_DROP) {
+		by_default = 1;
+		kind = FM_TASK_MOVE;
 	}
 
 	needs_dest_join = 0;
@@ -334,6 +346,7 @@ fm_task_new(
 	task->id = task_next_id;
 	task_next_id++;
 	task->kind = kind;
+	task->by_default = by_default;
 	task->state = FM_TASK_PLANNING;
 	task->copy_in = -1;
 	task->copy_out = -1;
@@ -1223,6 +1236,10 @@ task_plan(
 	uint64_t now;
 	int error;
 
+	/* A drop first learns whether it moves or copies. */
+	if (task->by_default != 0)
+		task_settle_drop(task);
+
 	/* Walks and sources, one at a time (a failure is recorded with its source and the plan goes on). */
 	for (;;) {
 		/* A folder being walked goes on first, then permanent replacement finish, then the next source. */
@@ -1247,7 +1264,7 @@ task_plan(
 			/* A source whose replaced item is being removed or swapped waits before advancing. */
 			if (task->replacing == 0 && task->replace_pending == 0)
 				task->source_index++;
-		} else if (task->merged_count != 0U && task->merged_planned == 0) {
+		} else if (task->kind == FM_TASK_MOVE && task->merged_count != 0U && task->merged_planned == 0) {
 			/* Last, the folders a move merged are removed once empty. */
 			(void)task_plan_merged(task);
 		} else {
@@ -1259,6 +1276,44 @@ task_plan(
 		if (now >= deadline)
 			return 1;
 	}
+}
+
+/*
+ * Decides what a drop does, once, before its first step: it copies when its
+ * first source lies on another file system than the folder it was dropped on
+ * leads to (through a link too), and stays a move otherwise, also when either
+ * cannot be looked at.
+ */
+static void
+task_settle_drop(
+	struct fm_task *task)
+{
+	struct stat folder;
+	struct stat first;
+	const char *source;
+	int error;
+
+	/* Decided once. */
+	task->by_default = 0;
+
+	/* The first source, or the first folder merged when it held nothing. */
+	source = task->sources[0];
+	if (source == NULL && task->merged_count != 0U)
+		source = task->merged[0];
+	if (source == NULL)
+		return;
+
+	/* The file system of each. */
+	error = stat(task->destination, &folder);
+	if (error != 0)
+		return;
+	error = lstat(source, &first);
+	if (error != 0)
+		return;
+
+	/* Another file system: the sources stay where they are. */
+	if (first.st_dev != folder.st_dev)
+		task->kind = FM_TASK_COPY;
 }
 
 /* Plans the steps of the next source (a folder's contents follow in the walk); nonzero on failure. */
