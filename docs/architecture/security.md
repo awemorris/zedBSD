@@ -1142,9 +1142,9 @@ not keep it from using processor time and memory up to the limits.
 ## The security chip's node
 
 `CONFIG_DRIVER_TPM` (x86_64 by default) finds the TPM 2.0 the firmware
-describes and publishes its node. Only a chip with the FIFO interface is
-attached; one with a command buffer interface is named in the log and left
-alone (**not implemented yet**).
+describes and publishes its node. A chip with the FIFO interface or the
+command and response buffer interface is attached. One that is started through
+a firmware method is named in the log and left alone (**not implemented yet**).
 
 A TPM 2.0 is one character device, `/dev/securityN`, owned by root with mode
 0600 ([`<uapi/security.h>`](../../include/uapi/security.h)). The node carries
@@ -1169,7 +1169,7 @@ itself:
   sleeps, or when it was freed), a number grows, and a command with the old
   number answers `ESTALE` instead of reaching a chip that forgot its context.
 - **Sleep and shutdown.** See
-  [Power management](power-management.md#the-security-chip-not-implemented-yet).
+  [Power management](power-management.md#the-security-chip).
 
 | Part | Where |
 | --- | --- |

@@ -10,8 +10,8 @@
  * src/drivers/tpm/tpm-acpi.c.  The firmware is a fake: a list of TPM2
  * tables, of which the lookup hands out the first, and a namespace of a few
  * devices with their identifiers, _STA and _CRS.  The kernel's memory
- * mapping, the interface's probe, the chip's start and the node's
- * registration are fakes that keep what they were given.
+ * mapping, the two interfaces' probes and the buffers' release, the chip's
+ * start and the node's registration are fakes that keep what they were given.
  *
  * The expected values are the ones of the TCG ACPI Specification 1.4 (the
  * table's offsets, every field little endian) and of the driver's own
@@ -40,6 +40,9 @@
 
 /* Where the FIFO's registers are when the table gives 0. */
 #define FIFO_PAGE		0xfed40000ULL
+
+/* Where the control area of a chip with a command buffer lies in its registers' page. */
+#define CONTROL_IN_PAGE		0x40U
 
 /* The most devices, resources and identifiers of the fake namespace. */
 #define FAKE_DEVICES		4U
@@ -105,6 +108,9 @@ struct fake {
 	const struct drv_security_ops *register_ops;
 	const struct tpm_interface_ops *probe_interface;
 	uint32_t probe_start_method;
+	uint64_t probe_page;
+	unsigned releases;
+	unsigned unmaps_at_release;
 	char log[FAKE_LOG_SIZE];
 	unsigned log_lines;
 };
@@ -116,6 +122,7 @@ static unsigned test_checks;
 
 /* The interface and the operations the driver names; the fakes never call them. */
 const struct tpm_interface_ops tpm_tis_interface;
+const struct tpm_interface_ops tpm_crb_interface;
 const struct drv_security_ops tpm2_security_ops;
 
 /* The node's record the registration hands out. */
@@ -392,6 +399,29 @@ tpm_tis_probe(
 }
 
 int
+tpm_crb_probe(
+	struct tpm_chip *chip,
+	uint64_t page)
+{
+	fake.probes++;
+	fake.probe_interface = chip->interface;
+	fake.probe_start_method = chip->start_method;
+	fake.probe_page = page;
+	CHECK(chip->registers == fake_page);
+	CHECK(chip->control == fake_page + CONTROL_IN_PAGE);
+	return fake.probe_error;
+}
+
+void
+tpm_crb_release(
+	struct tpm_chip *chip)
+{
+	/* The buffers go before the registers' page does. */
+	fake.releases++;
+	fake.unmaps_at_release = fake.unmaps;
+}
+
+int
 tpm2_start(
 	struct tpm_chip *chip,
 	struct security_info *info,
@@ -605,7 +635,7 @@ test_without_table(void)
 static void
 test_refused_tables(void)
 {
-	static const uint32_t command_buffer[3] = { 2U, 7U, 8U };
+	static const uint32_t command_buffer[2] = { 2U, 8U };
 	unsigned index;
 	int error;
 
@@ -626,7 +656,7 @@ test_refused_tables(void)
 	CHECK(fake.maps == 0U);
 	check_nothing_kept();
 
-	for (index = 0U; index < 3U; index++) {
+	for (index = 0U; index < 2U; index++) {
 		reset(command_buffer[index], 0xfed40040ULL, 52U);
 		add_device();
 		error = drv_tpm_acpi_attach();
@@ -694,6 +724,111 @@ test_attach(void)
 	CHECK(fake.register_state == SECURITY_STATE_STUCK);
 	CHECK(fake.log_lines == 2U);
 	free(fake.chip);
+}
+
+/* A chip with a command buffer: the page holds its control area, and it is probed as such. */
+static void
+test_attach_command_buffer(void)
+{
+	static const uint64_t misplaced[5] = { 0ULL, 0xfed40000ULL, 0xfed40041ULL, 0xfed400c0ULL, 0xfed40140ULL };
+	struct drv_acpi_node *node;
+	char expected[128];
+	unsigned index;
+	int error;
+
+	reset(7U, 0xfed40040ULL, 52U);
+	add_device();
+	error = drv_tpm_acpi_attach();
+	CHECK(error == 0);
+	CHECK(strstr(fake.log, "tpm: TPM2 table start=7 control=0xfed40040 log=0x0+0\n") != NULL);
+	CHECK(fake.log_lines == 1U);
+	CHECK(fake.maps == 1U);
+	CHECK(fake.map_address == FIFO_PAGE);
+	CHECK(fake.map_size == 4096U);
+	CHECK(fake.map_attributes == KERN_DEVICE_UNCACHED);
+	CHECK(fake.probes == 1U);
+	CHECK(fake.probe_interface == &tpm_crb_interface);
+	CHECK(fake.probe_start_method == 7U);
+	CHECK(fake.probe_page == FIFO_PAGE);
+	CHECK(fake.starts == 1U);
+	CHECK(fake.registers == 1U);
+	CHECK(fake.releases == 0U);
+	CHECK(fake.unmaps == 0U);
+	CHECK(fake.chip != NULL);
+	if (fake.chip != NULL) {
+		CHECK(fake.chip->start_method == 7U);
+		CHECK(fake.chip->device == NULL);
+	}
+	free(fake.chip);
+
+	/* A control area further on in the range has its own page. */
+	reset(7U, 0xfed42040ULL, 52U);
+	add_device();
+	error = drv_tpm_acpi_attach();
+	CHECK(error == 0);
+	CHECK(fake.map_address == 0xfed42000ULL);
+	CHECK(fake.probe_page == 0xfed42000ULL);
+	free(fake.chip);
+
+	/* A control area that is not where a locality has it is not mapped. */
+	for (index = 0U; index < 5U; index++) {
+		reset(7U, misplaced[index], 52U);
+		add_device();
+		error = drv_tpm_acpi_attach();
+		CHECK(error == EOPNOTSUPP);
+		CHECK(strstr(fake.log, "is not where a chip with a command buffer has it") != NULL);
+		CHECK(fake.log_lines == 2U);
+		CHECK(fake.maps == 0U);
+		check_nothing_kept();
+	}
+
+	/* The page lies outside the device's memory. */
+	reset(7U, 0xfed45040ULL, 52U);
+	add_device();
+	error = drv_tpm_acpi_attach();
+	CHECK(error == EINVAL);
+	CHECK(strstr(fake.log, "tpm: the registers at 0xfed45000 are outside the device's memory\n") != NULL);
+	CHECK(fake.maps == 0U);
+	check_nothing_kept();
+
+	/* A _CRS that ends inside the page does not hold it. */
+	reset(7U, 0xfed40040ULL, 52U);
+	node = add_device();
+	node->range_length[0] = 0x800U;
+	error = drv_tpm_acpi_attach();
+	CHECK(error == EINVAL);
+	CHECK(fake.maps == 0U);
+
+	/* No chip answers: the page goes back. */
+	reset(7U, 0xfed40040ULL, 52U);
+	add_device();
+	fake.probe_error = ENODEV;
+	error = drv_tpm_acpi_attach();
+	CHECK(error == ENODEV);
+	(void)snprintf(expected, sizeof(expected), "tpm: no chip with the command buffer interface at 0xfed40000 (error %d)\n", ENODEV);
+	CHECK(strstr(fake.log, expected) != NULL);
+	CHECK(fake.log_lines == 2U);
+	CHECK(fake.starts == 0U);
+	CHECK(fake.unmaps == 1U);
+	check_nothing_kept();
+
+	reset(7U, 0xfed40040ULL, 52U);
+	add_device();
+	fake.probe_error = EIO;
+	error = drv_tpm_acpi_attach();
+	CHECK(error == EIO);
+	check_nothing_kept();
+
+	/* A node that cannot be registered: the buffers go, then the page. */
+	reset(7U, 0xfed40040ULL, 52U);
+	add_device();
+	fake.register_error = EEXIST;
+	error = drv_tpm_acpi_attach();
+	CHECK(error == EEXIST);
+	CHECK(fake.releases == 1U);
+	CHECK(fake.unmaps_at_release == 0U);
+	CHECK(fake.unmaps == 1U);
+	CHECK(fake.allocations == fake.frees);
 }
 
 /* Which device says whether the chip is there. */
@@ -910,6 +1045,7 @@ main(void)
 	test_without_table();
 	test_refused_tables();
 	test_attach();
+	test_attach_command_buffer();
 	test_devices();
 	test_resources();
 	test_failures_after_the_table();

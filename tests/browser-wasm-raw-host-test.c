@@ -207,6 +207,10 @@ static void test_references(void);
 static void test_stubs(void);
 static void test_depth(void);
 static void test_arithmetic(void);
+static void test_immediates(void);
+static void test_fused_branches(void);
+static void test_fused_unit(uint32_t branch, int backwards, uint32_t compare);
+static void test_fused_refusals(void);
 static void test_values(void);
 static void test_memory_case(void);
 static void test_host_calls(void);
@@ -336,6 +340,12 @@ main(
 	test_depth();
 	alarm(TEST_CASE_SECONDS);
 	test_arithmetic();
+	alarm(TEST_CASE_SECONDS);
+	test_immediates();
+	alarm(TEST_CASE_SECONDS);
+	test_fused_branches();
+	alarm(TEST_CASE_SECONDS);
+	test_fused_refusals();
 	alarm(TEST_CASE_SECONDS);
 	test_values();
 	alarm(TEST_CASE_SECONDS);
@@ -2122,6 +2132,277 @@ test_arithmetic(
 	}
 }
 
+/*
+ * Every i32 operation with an immediate against the form of two registers and
+ * the answer worked out bit by bit, over every pair of edge values: the
+ * immediate on the right, and the upper half of the result zero whatever the
+ * left register had above its low 32 bits.
+ */
+static void
+test_immediates(
+	void)
+{
+	static const uint32_t immediate[] = {
+		VM_RAW_I32_ADD_IMM, VM_RAW_I32_MUL_IMM, VM_RAW_I32_AND_IMM, VM_RAW_I32_OR_IMM, VM_RAW_I32_XOR_IMM,
+		VM_RAW_I32_SHL_IMM, VM_RAW_I32_SHR_S_IMM, VM_RAW_I32_SHR_U_IMM, VM_RAW_I32_ROTL_IMM, VM_RAW_I32_EQ_IMM,
+		VM_RAW_I32_NE_IMM, VM_RAW_I32_LT_S_IMM, VM_RAW_I32_LT_U_IMM, VM_RAW_I32_GT_S_IMM, VM_RAW_I32_GT_U_IMM,
+		VM_RAW_I32_LE_S_IMM, VM_RAW_I32_LE_U_IMM, VM_RAW_I32_GE_S_IMM, VM_RAW_I32_GE_U_IMM
+	};
+	static const uint32_t registers_form[] = {
+		VM_RAW_I32_ADD, VM_RAW_I32_MUL, VM_RAW_I32_AND, VM_RAW_I32_OR, VM_RAW_I32_XOR,
+		VM_RAW_I32_SHL, VM_RAW_I32_SHR_S, VM_RAW_I32_SHR_U, VM_RAW_I32_ROTL, VM_RAW_I32_EQ,
+		VM_RAW_I32_NE, VM_RAW_I32_LT_S, VM_RAW_I32_LT_U, VM_RAW_I32_GT_S, VM_RAW_I32_GT_U,
+		VM_RAW_I32_LE_S, VM_RAW_I32_LE_U, VM_RAW_I32_GE_S, VM_RAW_I32_GE_U
+	};
+	static const uint32_t edges[] = {
+		0, 1, 0xFFFFFFFFU, 0x7FFFFFFFU, 0x80000000U, 31, 32, 33, 0x12345678U
+	};
+	uint64_t args[2];
+	uint64_t results[1];
+	uint64_t pair_results[1];
+	uint64_t expected;
+	uint32_t edge_count;
+	uint32_t op;
+	uint32_t index;
+	uint32_t other;
+	vm_value *function;
+	vm_value *pair;
+	char what[128];
+	int traps;
+	int reason;
+	int status;
+	unsigned wrong;
+	unsigned slot_mark;
+
+	edge_count = sizeof(edges) / sizeof(edges[0]);
+	for (op = 0; op < sizeof(immediate) / sizeof(immediate[0]); op++) {
+		/* The two-register form, once: r2 = r0 op r1. */
+		slot_mark = test_slot_count;
+		test_begin();
+		test_binary(registers_form[op], 2, 0, 1);
+		test_return(2);
+		pair = test_make_in(&test_instance_slot, 3, 3, TEST_NUMBERS(2, 1), 0);
+		wrong = 0;
+		for (other = 0; other < edge_count; other++) {
+			/* The unit with the edge as the immediate: r1 = r0 op edge. */
+			test_begin();
+			test_three(immediate[op], 1, VM_RAW_WORD(0, 0), edges[other]);
+			test_return(1);
+			function = test_make_in(&test_instance_slot, 2, 2, TEST_NUMBERS(1, 1), 0);
+			for (index = 0; index < edge_count; index++) {
+				args[0] = 0x5A5A5A5A00000000ULL | edges[index];
+				args[1] = edges[other];
+				expected = test_expect(registers_form[op], 32, edges[index], edges[other], &traps, &reason);
+				results[0] = 0xABABABABABABABABULL;
+				pair_results[0] = 0xCDCDCDCDCDCDCDCDULL;
+				status = test_run(*function, args, 1, results, 1);
+				if (status == 0)
+					status = test_run(*pair, args, 2, pair_results, 1);
+				if (status != 0 || results[0] != expected || pair_results[0] != expected) {
+					if (wrong == 0)
+						printf("op %u: %x %x gave %llx and %llx (%d), not %llx\n", (unsigned)immediate[op],
+						    (unsigned)edges[index], (unsigned)edges[other], (unsigned long long)results[0],
+						    (unsigned long long)pair_results[0], status, (unsigned long long)expected);
+					wrong++;
+				}
+			}
+		}
+		snprintf(what, sizeof(what), "%s over every pair of edges", vm_raw_ops[immediate[op]].name);
+		test_check(wrong == 0, "immediates", what);
+		test_slot_count = slot_mark;
+	}
+	test_row("immediates", "the i32 operations with an immediate answer as those of two registers");
+}
+
+/*
+ * Assembles r2 = 1 when a branch on r0 and r1 is taken and 0 when not: the
+ * compare-and-branch of the operation, or, for a compare operation, that
+ * comparison into r3 and BR_IF.  A backward branch goes to a part before the
+ * jump into the check.
+ */
+static void
+test_fused_unit(
+	uint32_t branch,
+	int backwards,
+	uint32_t compare)
+{
+	uint32_t at;
+	uint32_t taken;
+
+	/* A backward branch's target is written before the check, which a jump goes to. */
+	test_begin();
+	taken = 0U;
+	if (backwards) {
+		test_two(VM_RAW_JUMP, 0, 0);
+		taken = test_length;
+		test_two(VM_RAW_CONST32, 2, 1);
+		test_return(2);
+		test_words[1] = test_length;
+	}
+
+	/* The branch, by one instruction or by the comparison and BR_IF. */
+	if (compare != 0U) {
+		test_binary(compare, 3, 0, 1);
+		at = test_length;
+		test_two(VM_RAW_BR_IF, 3, 0);
+	} else {
+		at = test_length;
+		test_three(branch, 0, VM_RAW_WORD(1, 0), 0);
+	}
+
+	/* The way not taken. */
+	test_two(VM_RAW_CONST32, 2, 0);
+	test_return(2);
+	if (backwards == 0) {
+		taken = test_length;
+		test_two(VM_RAW_CONST32, 2, 1);
+		test_return(2);
+	}
+
+	/* The target is the difference from the branch's start. */
+	if (compare != 0U) {
+		test_words[at + 1U] = taken - at;
+	} else {
+		test_words[at + 2U] = taken - at;
+	}
+}
+
+/* Every compare-and-branch goes the way the comparison and BR_IF go, forwards and backwards. */
+static void
+test_fused_branches(
+	void)
+{
+	static const uint32_t fused[] = {
+		VM_RAW_BR_I32_EQ, VM_RAW_BR_I32_NE, VM_RAW_BR_I32_LT_S, VM_RAW_BR_I32_LT_U, VM_RAW_BR_I32_GT_S,
+		VM_RAW_BR_I32_GT_U, VM_RAW_BR_I32_LE_S, VM_RAW_BR_I32_LE_U, VM_RAW_BR_I32_GE_S, VM_RAW_BR_I32_GE_U
+	};
+	static const uint32_t compares[] = {
+		VM_RAW_I32_EQ, VM_RAW_I32_NE, VM_RAW_I32_LT_S, VM_RAW_I32_LT_U, VM_RAW_I32_GT_S,
+		VM_RAW_I32_GT_U, VM_RAW_I32_LE_S, VM_RAW_I32_LE_U, VM_RAW_I32_GE_S, VM_RAW_I32_GE_U
+	};
+	static const uint32_t edges[] = {
+		0, 1, 0xFFFFFFFFU, 0x7FFFFFFFU, 0x80000000U, 31, 32, 33, 0x12345678U
+	};
+	uint64_t args[2];
+	uint64_t results[3];
+	uint64_t expected;
+	uint32_t edge_count;
+	uint32_t op;
+	uint32_t index;
+	uint32_t other;
+	uint32_t way;
+	uint32_t loop;
+	uint32_t at;
+	vm_value *functions[3];
+	vm_value *counter;
+	char what[128];
+	int traps;
+	int reason;
+	int status;
+	unsigned wrong;
+	unsigned slot_mark;
+
+	edge_count = sizeof(edges) / sizeof(edges[0]);
+	for (op = 0; op < sizeof(fused) / sizeof(fused[0]); op++) {
+		/* The instruction forwards, the same backwards and the two instructions. */
+		slot_mark = test_slot_count;
+		test_fused_unit(fused[op], 0, 0U);
+		functions[0] = test_make_in(&test_instance_slot, 4, 4, TEST_NUMBERS(2, 1), 0);
+		test_fused_unit(fused[op], 1, 0U);
+		functions[1] = test_make_in(&test_instance_slot, 4, 4, TEST_NUMBERS(2, 1), 0);
+		test_fused_unit(fused[op], 0, compares[op]);
+		functions[2] = test_make_in(&test_instance_slot, 4, 4, TEST_NUMBERS(2, 1), 0);
+		wrong = 0;
+		for (index = 0; index < edge_count; index++) {
+			for (other = 0; other < edge_count; other++) {
+				args[0] = 0x5A5A5A5A00000000ULL | edges[index];
+				args[1] = 0xA5A5A5A500000000ULL | edges[other];
+				expected = test_expect(compares[op], 32, edges[index], edges[other], &traps, &reason);
+				for (way = 0; way < 3U; way++) {
+					results[way] = 0xABABABABABABABABULL;
+					status = test_run(*functions[way], args, 2, &results[way], 1);
+					if (status != 0 || results[way] != expected) {
+						if (wrong == 0)
+							printf("op %u way %u: %x %x gave %llx (%d), not %llx\n", (unsigned)fused[op],
+							    (unsigned)way, (unsigned)edges[index], (unsigned)edges[other],
+							    (unsigned long long)results[way], status, (unsigned long long)expected);
+						wrong++;
+					}
+				}
+			}
+		}
+		snprintf(what, sizeof(what), "%s over every pair of edges", vm_raw_ops[fused[op]].name);
+		test_check(wrong == 0, "fused branches", what);
+		test_slot_count = slot_mark;
+	}
+
+	/* A loop that counts r1 up while it is below r0, by the backward branch. */
+	test_begin();
+	test_two(VM_RAW_ENTER, 1, 1);
+	loop = test_length;
+	test_three(VM_RAW_I32_ADD_IMM, 1, VM_RAW_WORD(1, 0), 1);
+	at = test_length;
+	test_three(VM_RAW_BR_I32_LT_U, 1, VM_RAW_WORD(0, 0), loop - at);
+	test_return(1);
+	counter = test_make_numbers(2, 1, 1);
+	args[0] = 100000;
+	status = test_run(*counter, args, 1, results, 1);
+	test_check(status == 0 && results[0] == 100000U, "fused branches", "a loop counts to 100000");
+	test_row("fused branches", "a compare-and-branch goes as the comparison and BR_IF do");
+}
+
+/* The check refuses a fused instruction with a bad register, half or target. */
+static void
+test_fused_refusals(
+	void)
+{
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 2, VM_RAW_WORD(1, 0), 3);
+	test_return(0);
+	test_refused("branch on a reference", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 0, VM_RAW_WORD(2, 0), 3);
+	test_return(0);
+	test_refused("branch on a reference second", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 0, VM_RAW_WORD(3, 0), 3);
+	test_return(0);
+	test_refused("branch register out of range", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 0, VM_RAW_WORD(1, 1), 3);
+	test_return(0);
+	test_refused("branch unused half", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 0, VM_RAW_WORD(1, 0), 1);
+	test_return(0);
+	test_refused("branch into an instruction", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 0, VM_RAW_WORD(1, 0), 100);
+	test_return(0);
+	test_refused("branch past the unit", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 0, VM_RAW_WORD(1, 0), 0xFFFFFFFFU);
+	test_return(0);
+	test_refused("branch before the unit", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_I32_ADD_IMM, 2, VM_RAW_WORD(0, 0), 1);
+	test_return(0);
+	test_refused("immediate into a reference", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_I32_ADD_IMM, 0, VM_RAW_WORD(2, 0), 1);
+	test_return(0);
+	test_refused("immediate of a reference", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_I32_ADD_IMM, 0, VM_RAW_WORD(3, 0), 1);
+	test_return(0);
+	test_refused("immediate register out of range", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_three(VM_RAW_I32_ADD_IMM, 0, VM_RAW_WORD(1, 1), 1);
+	test_return(0);
+	test_refused("immediate unused half", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_row("fused refusals", "the check of the fused instructions");
+}
+
 /* Constants, select, globals, branches and the table. */
 static void
 test_values(
@@ -3324,6 +3605,10 @@ test_every_operation(
 		else
 			test_unary(op, 1, 2);
 	}
+	for (op = VM_RAW_I32_ADD_IMM; op <= VM_RAW_I32_GE_U_IMM; op++)
+		test_three(op, 1, VM_RAW_WORD(2, 0), 5);
+	for (op = VM_RAW_BR_I32_EQ; op <= VM_RAW_BR_I32_GE_U; op++)
+		test_three(op, 2, VM_RAW_WORD(3, 0), 3);
 	test_two(VM_RAW_MEMORY_COPY, 0, VM_RAW_WORD(1, 2));
 	test_two(VM_RAW_MEMORY_FILL, 0, VM_RAW_WORD(1, 2));
 	for (op = VM_RAW_REF_MOVE; op < VM_RAW_OP_COUNT; op++) {
@@ -3384,6 +3669,10 @@ test_every_operation(
 	test_check(found != NULL, "every operation", "the dump has a wide call through a table");
 	found = strstr(text, "GLOBAL_SET_REF");
 	test_check(found != NULL, "every operation", "the dump has a host's instruction");
+	found = strstr(text, "I32_GE_U_IMM");
+	test_check(found != NULL, "every operation", "the dump has an operation with an immediate");
+	found = strstr(text, "BR_I32_GE_U");
+	test_check(found != NULL, "every operation", "the dump has a compare-and-branch");
 	wb_buffer_release(&dump);
 	test_row("every operation", "a unit with every new instruction passes the check and is dumped");
 }
@@ -3466,6 +3755,13 @@ test_stopping(
 	test_two(VM_RAW_JUMP, 0, 0);
 	jump = test_make_numbers(1, 1, 1);
 	test_stop_case("stop jump", *jump);
+
+	/* A compare-and-branch that always goes back to itself. */
+	test_begin();
+	test_three(VM_RAW_BR_I32_EQ, 0, VM_RAW_WORD(0, 0), 0);
+	test_return(0);
+	jump = test_make_numbers(1, 1, 1);
+	test_stop_case("stop compare branch", *jump);
 
 	/* A loop that calls a function and branches back while r0 is not zero. */
 	test_begin();

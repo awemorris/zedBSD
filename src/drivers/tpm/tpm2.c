@@ -40,6 +40,7 @@
 
 /* The sizes of the kernel's own commands. */
 #define TPM_STARTUP_SIZE		12U
+#define TPM_SHUTDOWN_SIZE		12U
 #define TPM_FLUSH_CONTEXT_SIZE		14U
 #define TPM_GET_CAPABILITY_SIZE		22U
 
@@ -82,7 +83,8 @@ static void tpm2_set_condition(struct tpm_chip *chip, uint32_t condition);
 static int tpm2_begin(struct tpm_chip *chip, struct security_info *info, uint64_t deadline);
 static uint32_t tpm2_message_size(uint32_t reported);
 static int tpm2_kernel_command(struct tpm_chip *chip, const uint8_t *command, size_t size, unsigned wait, uint64_t deadline, size_t *response_size, uint32_t *code);
-static int tpm2_startup(struct tpm_chip *chip, uint16_t type, unsigned wait, uint64_t deadline);
+static int tpm2_startup(struct tpm_chip *chip, uint16_t type, unsigned wait, uint64_t deadline, uint32_t *code);
+static int tpm2_send_shutdown(struct tpm_chip *chip, uint16_t type, uint64_t deadline);
 static int tpm2_get_capability(struct tpm_chip *chip, uint32_t capability, uint32_t property, uint32_t count, unsigned wait, uint64_t deadline, uint32_t *code, uint32_t *returned);
 static int tpm2_property(struct tpm_chip *chip, uint32_t property, unsigned wait, uint64_t deadline, uint32_t *code, uint32_t *value);
 static int tpm2_unload(struct tpm_chip *chip, unsigned wait, uint64_t deadline);
@@ -392,7 +394,7 @@ tpm2_recover(
 	/* The first question takes the locality anew and makes the chip ready, which ends what it still ran. */
 	error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_KERNEL, deadline, &code, &manufacturer);
 	if (error != 0 && code == TPM_RC_INITIALIZE) {
-		error = tpm2_startup(chip, TPM_SU_CLEAR, TPM_WAIT_KERNEL, deadline);
+		error = tpm2_startup(chip, TPM_SU_CLEAR, TPM_WAIT_KERNEL, deadline, &code);
 		if (error != 0)
 			return error;
 		error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_KERNEL, deadline, &code, &manufacturer);
@@ -408,22 +410,47 @@ tpm2_recover(
 }
 
 /*
- * Saves the chip's state before the system sleeps.
+ * Saves the chip's state before the system sleeps, so that it can be taken up
+ * again after a wake that cost the chip its power.
  */
 static int
 tpm2_suspend(
 	void *context,
 	uint64_t deadline)
 {
-	UNUSED_PARAMETER(context);
-	UNUSED_PARAMETER(deadline);
+	struct tpm_chip *chip;
+	int error;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	chip = context;
+
+	/* Nothing counts as saved until the chip has said so. */
+	chip->state_saved = 0;
+
+	/* A chip that failed is told nothing. */
+	if (chip->condition == SECURITY_STATE_FAILED)
+		return ENXIO;
+
+	/* Nor is one that did not answer before. */
+	if (chip->condition != SECURITY_STATE_READY)
+		return EIO;
+
+	/* Tells it to keep its state. */
+	error = tpm2_send_shutdown(chip, TPM_SU_STATE, deadline);
+	if (error != 0)
+		return error;
+
+	/* The wake asks for the saved state. */
+	chip->state_saved = 1;
+
+	/* Succeeded: the chip kept its state. */
+	return 0;
 }
 
 /*
  * Starts the chip after the sleep and tells whether its state was lost.
+ *
+ * Procedure referenced: TPM 2.0 Library Part 3, revision 1.59, sections 9.3
+ * and 9.4.
  */
 static int
 tpm2_resume(
@@ -431,24 +458,78 @@ tpm2_resume(
 	int *lost,
 	uint64_t deadline)
 {
-	UNUSED_PARAMETER(context);
-	UNUSED_PARAMETER(lost);
-	UNUSED_PARAMETER(deadline);
+	struct tpm_chip *chip;
+	uint32_t code;
+	uint16_t type;
+	int stuck;
+	int reset;
+	int error;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	chip = context;
+
+	/* Nothing is lost until the chip shows that it was; the mark of the saved state is used once. */
+	*lost = 0;
+	type = TPM_SU_CLEAR;
+	if (chip->state_saved)
+		type = TPM_SU_STATE;
+	chip->state_saved = 0;
+
+	/* What a chip that did not answer holds is not known: it counts as lost. */
+	stuck = 0;
+	if (chip->condition == SECURITY_STATE_STUCK)
+		stuck = 1;
+
+	/* A failure lasts until a restart. */
+	if (chip->condition == SECURITY_STATE_FAILED)
+		return ENXIO;
+
+	/* Starts the chip the way the sleep left it. */
+	reset = 0;
+	error = tpm2_startup(chip, type, TPM_WAIT_POWER, deadline, &code);
+
+	/* A chip that kept nothing of what was saved is started afresh. */
+	if (error != 0 &&
+	    type == TPM_SU_STATE &&
+	    code == TPM_RC_VALUE) {
+		reset = 1;
+		error = tpm2_startup(chip, TPM_SU_CLEAR, TPM_WAIT_POWER, deadline, &code);
+	}
+
+	/* It did not start: a chip that failed stays so, another one is for the node to decide. */
+	if (error != 0) {
+		if (chip->condition == SECURITY_STATE_FAILED)
+			return ENXIO;
+		return error;
+	}
+
+	/* A chip that had to be started lost what was loaded; so did one that was STUCK. */
+	if (code == TPM_RC_SUCCESS || reset || stuck)
+		*lost = 1;
+	tpm2_set_condition(chip, SECURITY_STATE_READY);
+
+	/* Succeeded: the chip takes commands again. */
+	return 0;
 }
 
 /*
- * Tells the chip that the power goes away.
+ * Tells the chip that the power goes away, so that it does not count the loss
+ * of its power as a wrong try.
  */
 static void
 tpm2_shutdown(
 	void *context,
 	uint64_t deadline)
 {
-	UNUSED_PARAMETER(context);
-	UNUSED_PARAMETER(deadline);
+	struct tpm_chip *chip;
+
+	chip = context;
+
+	/* Only a chip that answers is told. */
+	if (chip->condition != SECURITY_STATE_READY)
+		return;
+
+	/* The answer changes nothing: the machine goes down either way. */
+	(void)tpm2_send_shutdown(chip, TPM_SU_CLEAR, deadline);
 }
 
 /*
@@ -688,7 +769,7 @@ tpm2_begin(
 	/* The first question tells whether the firmware started the chip. */
 	error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_POWER, deadline, &code, &manufacturer);
 	if (error != 0 && code == TPM_RC_INITIALIZE) {
-		error = tpm2_startup(chip, TPM_SU_CLEAR, TPM_WAIT_POWER, deadline);
+		error = tpm2_startup(chip, TPM_SU_CLEAR, TPM_WAIT_POWER, deadline, &code);
 		if (error != 0)
 			return error;
 		error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_POWER, deadline, &code, &manufacturer);
@@ -794,18 +875,24 @@ tpm2_kernel_command(
 	return 0;
 }
 
-/* Sends TPM2_Startup; a chip that was started already is as good. */
+/*
+ * Sends TPM2_Startup; a chip that was started already is as good.  *code gets
+ * the chip's answer, TPM_RC_SUCCESS when there was none.
+ */
 static int
 tpm2_startup(
 	struct tpm_chip *chip,
 	uint16_t type,
 	unsigned wait,
-	uint64_t deadline)
+	uint64_t deadline,
+	uint32_t *code)
 {
 	uint8_t command[TPM_STARTUP_SIZE];
 	size_t response_size;
-	uint32_t code;
 	int error;
+
+	/* Nothing was answered yet. */
+	*code = TPM_RC_SUCCESS;
 
 	/* The command: the header and the kind of start. */
 	tpm2_put16(command + TPM_TAG_AT, TPM_ST_NO_SESSIONS);
@@ -813,16 +900,55 @@ tpm2_startup(
 	tpm2_put32(command + TPM_CODE_AT, TPM_CC_STARTUP);
 	tpm2_put16(command + TPM_HEADER_SIZE, type);
 
-	error = tpm2_kernel_command(chip, command, sizeof(command), wait, deadline, &response_size, &code);
+	error = tpm2_kernel_command(chip, command, sizeof(command), wait, deadline, &response_size, code);
 	if (error != 0)
 		return error;
 
 	/* Anything but success and "already started" leaves the chip unstarted. */
-	if (code != TPM_RC_SUCCESS &&
-	    code != TPM_RC_INITIALIZE)
+	if (*code != TPM_RC_SUCCESS &&
+	    *code != TPM_RC_INITIALIZE)
 		return EIO;
 
 	/* Succeeded: the chip takes commands. */
+	return 0;
+}
+
+/*
+ * Sends TPM2_Shutdown.  Nothing is sent once the deadline is there, since the
+ * cancelling would then only add to the time that is over.
+ */
+static int
+tpm2_send_shutdown(
+	struct tpm_chip *chip,
+	uint16_t type,
+	uint64_t deadline)
+{
+	uint8_t command[TPM_SHUTDOWN_SIZE];
+	size_t response_size;
+	uint64_t now;
+	uint32_t code;
+	int error;
+
+	/* No time is left for a command. */
+	now = clock_ticks();
+	if (now >= deadline)
+		return ETIMEDOUT;
+
+	/* The command: the header and the kind of shutdown. */
+	tpm2_put16(command + TPM_TAG_AT, TPM_ST_NO_SESSIONS);
+	tpm2_put32(command + TPM_SIZE_AT, sizeof(command));
+	tpm2_put32(command + TPM_CODE_AT, TPM_CC_SHUTDOWN);
+	tpm2_put16(command + TPM_HEADER_SIZE, type);
+
+	error = tpm2_kernel_command(chip, command, sizeof(command), TPM_WAIT_POWER, deadline, &response_size, &code);
+	if (error != 0)
+		return error;
+
+	/* A chip that refused did not take it. */
+	if (code != TPM_RC_SUCCESS)
+		return EIO;
+
+	/* Succeeded: the chip took it. */
 	return 0;
 }
 
