@@ -711,6 +711,11 @@ struct vm_heap {
 	struct wb_vector kept;
 	uint64_t kept_epoch;
 
+	/* The states of the FinalizationRegistry objects: those that wait for their calls, first and last (roots), and all the others. */
+	struct vm_finalization *finalizing;
+	struct vm_finalization *finalizing_last;
+	struct vm_finalization *finalizations;
+
 	/*
 	 * The state of the task whose script runs (VM_VALUE_UNDEFINED for none): a value the embedder puts and reads
 	 * (the scheduler's signal and priority).  A microtask takes the one of when it was asked for, and has it while it runs.

@@ -38,6 +38,7 @@ static int tool_dump_functions(const char *path, unsigned how);
 static int tool_dump_tokens(const char *path, unsigned how);
 static int tool_run(const char *path, unsigned how, int dump_code, const void *stack_base);
 static int tool_run_script(struct vm_realm *realm, const char *path, const struct wb_units *units, unsigned how, vm_value *completion, struct js_syntax_error *error);
+static int tool_run_finalizations(struct vm_cover cover, struct vm_realm *realm);
 static int tool_report(struct vm_realm *realm, const char *path, int status, const struct js_syntax_error *error);
 static void tool_report_job(struct vm_realm *realm, vm_value exception, void *context);
 static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, int full, struct js_syntax_error *error);
@@ -338,6 +339,8 @@ tool_run(
 	if (dump_code == 0 && status == 0) {
 		cover = vm_cover_task_begin(heap);
 		status = vm_run_jobs_covered(cover, realm, tool_report_job, NULL, NULL);
+		if (status == 0)
+			status = tool_run_finalizations(cover, realm);
 		vm_cover_task_end(heap, cover);
 	}
 	vm_pin_leave(heap, mark);
@@ -356,6 +359,41 @@ tool_run(
 		return exit_status;
 
 	/* Succeeded: the script ran to its end. */
+	return 0;
+}
+
+/* Calls the cleanup functions for the targets that died, each registry's in a job of its own with its microtasks, until none waits. */
+static int
+tool_run_finalizations(
+	struct vm_cover cover,
+	struct vm_realm *realm)
+{
+	const struct vm_finalization *waiting;
+	int status;
+
+	/* A call may collect, and have more of them wait. */
+	for (;;) {
+		waiting = vm_finalization_first(realm);
+		if (waiting == NULL)
+			break;
+
+		/* All of the registry's; what one throws is said, and the rest wait again. */
+		status = js_finalization_run_covered(cover, realm, INT64_MAX);
+		if (status == VM_THROWN) {
+			tool_report_job(realm, realm->exception, NULL);
+			realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
+		}
+		if (status != 0)
+			return status;
+
+		/* The microtasks they queued. */
+		status = vm_run_jobs_covered(cover, realm, tool_report_job, NULL, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: no target that died is without its call. */
 	return 0;
 }
 
