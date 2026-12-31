@@ -659,6 +659,7 @@ struct kwl_frame_slot {
 	uint64_t number;
 	uint64_t start_cycles;
 	uint64_t start_ms;
+	uint64_t start_us;		/* the drawing's start in microseconds, for KWL PERF pace */
 	unsigned bake;
 	uint64_t layers_generation;
 	unsigned scene_written;
@@ -711,6 +712,9 @@ struct kwl_frame_told {
 	struct kwl_object *callbacks;
 	unsigned output;
 	unsigned heads;
+	/* The window's answer this frame shows, and the frame's time (0 until it completes), for KWL PERF pace. */
+	struct kwl_frame_pace_sample sample;
+	uint64_t cost_us;
 };
 
 /*
@@ -1131,6 +1135,8 @@ struct kwl_compose {
 	struct kwl_frame_told *told_tail;
 	unsigned showing;
 	unsigned head_missed;
+	/* What the measurement of the windows' answers keeps between the frames (frame-pace.h).  The main thread's alone. */
+	struct kwl_frame_pace pace;
 	enum kwl_render_kind want_kind;
 	uint64_t want_number;
 	unsigned want_head_count;
