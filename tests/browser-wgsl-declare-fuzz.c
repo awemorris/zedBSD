@@ -189,18 +189,11 @@ fuzz_variable(
 	const char *why;
 	enum wgsl_access access;
 	uint32_t number;
-	uint32_t value;
 	int status;
 
-	/* Only a value this stage does not type leaves a variable without one. */
+	/* Every variable has a type. */
 	number = checked->node_types[node];
-	if (number == 0U) {
-		fuzz_require(checked->module->nodes[node].b == 0U, "a written type gives its type");
-		value = checked->module->nodes[node].c;
-		fuzz_require(value != 0U, "a variable has a type or a value");
-		fuzz_require(checked->node_stages[value] == WGSL_STAGE_UNKNOWN, "a value that is known gives its type");
-		return;
-	}
+	fuzz_require(number != 0U, "a variable has a type");
 
 	type = wgsl_type_at(&checked->types, number);
 	fuzz_require(type->kind == WGSL_TYPE_REFERENCE, "a variable is a reference");

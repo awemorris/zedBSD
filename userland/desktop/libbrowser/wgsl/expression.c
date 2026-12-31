@@ -14,11 +14,11 @@
  * The nodes are taken one at a time, each after its parts.  A node gets its
  * own type, and the type its parent takes it as is written when the parent is
  * reached.  The parts of values and of memory are in access.c, and the calls
- * in call.c.  An expression the checking does not work out yet (a call of a
- * built-in function, and what has one in it) gets the unknown stage and no
- * type, and makes no error.
+ * in call.c.  Every expression of a module that is accepted has a type and a
+ * stage.
  */
 
+#include "wgsl/builtin.h"
 #include "wgsl/check-internal.h"
 
 #include <errno.h>
@@ -42,7 +42,6 @@
 
 static void expression_guard(struct wgsl_checker *checker, uint32_t child, uint32_t guard);
 static uint8_t expression_decide(struct wgsl_checker *checker, uint32_t guard);
-static void expression_unknown(struct wgsl_checker *checker, uint32_t node);
 static int expression_literal(struct wgsl_checker *checker, uint32_t node);
 static void expression_name(struct wgsl_checker *checker, uint32_t node);
 
@@ -157,7 +156,6 @@ wgsl_expression_node(
 		status = wgsl_call_node(checker, node);
 		break;
 	default:
-		expression_unknown(checker, node);
 		break;
 	}
 	if (status != 0)
@@ -216,8 +214,6 @@ wgsl_expression_value(
 		status = wgsl_check_refuse(checker, node, EXPRESSION_NOT_VALUE);
 		return status;
 	}
-	if (stage == WGSL_STAGE_UNKNOWN)
-		return 0;
 
 	/* A value that is not a reference is taken as it is. */
 	held = checker->checked->node_types[node];
@@ -261,10 +257,6 @@ wgsl_expression_use(
 	uint32_t made;
 	int converts;
 	int status;
-
-	/* What is not known is not checked. */
-	if (checker->checked->node_stages[node] == WGSL_STAGE_UNKNOWN)
-		return 0;
 
 	/* A reference is taken as what it holds. */
 	from = checker->checked->node_types[node];
@@ -336,23 +328,31 @@ wgsl_expression_concrete(
 	rows = found->detail;
 	if (kind != WGSL_TYPE_VECTOR && kind != WGSL_TYPE_MATRIX)
 		component = type;
-	if (component != WGSL_TYPE_ABSTRACT_INT && component != WGSL_TYPE_ABSTRACT_FLOAT)
-		return 0;
-	if (component == WGSL_TYPE_ABSTRACT_INT)
-		component = WGSL_TYPE_I32;
-	else
-		component = WGSL_TYPE_F32;
 
-	/* The same shape of the concrete component. */
-	made = component;
+	/* An abstract structure that a function gives becomes that of f32 and i32. */
 	why = NULL;
-	status = 0;
-	if (kind == WGSL_TYPE_VECTOR)
-		status = wgsl_type_vector(&checker->checked->types, component, columns, &made, &why);
-	else if (kind == WGSL_TYPE_MATRIX)
-		status = wgsl_type_matrix(&checker->checked->types, component, columns, rows, &made, &why);
-	if (status != 0)
-		return wgsl_check_made(checker, node, status, why);
+	if (kind == WGSL_TYPE_STRUCT && (found->flags & WGSL_TYPE_CONCRETE) == 0 && columns >= WGSL_BUILTIN_RESULT_NAME) {
+		status = wgsl_builtin_concrete(checker, node, type, &made);
+		if (status != 0)
+			return status;
+	} else {
+		if (component != WGSL_TYPE_ABSTRACT_INT && component != WGSL_TYPE_ABSTRACT_FLOAT)
+			return 0;
+		if (component == WGSL_TYPE_ABSTRACT_INT)
+			component = WGSL_TYPE_I32;
+		else
+			component = WGSL_TYPE_F32;
+
+		/* The same shape of the concrete component. */
+		made = component;
+		status = 0;
+		if (kind == WGSL_TYPE_VECTOR)
+			status = wgsl_type_vector(&checker->checked->types, component, columns, &made, &why);
+		else if (kind == WGSL_TYPE_MATRIX)
+			status = wgsl_type_matrix(&checker->checked->types, component, columns, rows, &made, &why);
+		if (status != 0)
+			return wgsl_check_made(checker, node, status, why);
+	}
 
 	/* And the arrays of it again, from the innermost. */
 	while (depth > 0U) {
@@ -404,10 +404,8 @@ wgsl_expression_need(
 	uint32_t stage;
 	int status;
 
-	/* What is not known is not checked. */
+	/* The node's stage. */
 	stage = checker->checked->node_stages[node];
-	if (stage == WGSL_STAGE_UNKNOWN)
-		return 0;
 
 	/* The stages are in the order in which the values become known. */
 	if (stage > (uint32_t)most) {
@@ -547,15 +545,6 @@ expression_decide(
 	return EXPRESSION_EVALUATED;
 }
 
-/* Marks a node the checking does not work out yet. */
-static void
-expression_unknown(
-	struct wgsl_checker *checker,
-	uint32_t node)
-{
-	wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
-}
-
 /* A literal is a constant of the type its suffix names, abstract without one. */
 static int
 expression_literal(
@@ -636,11 +625,8 @@ expression_name(
 	number = 0;
 	switch (checked->module->nodes[target].kind) {
 	case WGSL_NODE_CONST:
-		/* A const whose value is not known has no type to give either. */
 		number = checked->node_constants[target];
 		stage = WGSL_STAGE_CONST;
-		if (number == 0U)
-			stage = WGSL_STAGE_UNKNOWN;
 		break;
 	case WGSL_NODE_OVERRIDE:
 		stage = WGSL_STAGE_OVERRIDE;
@@ -654,10 +640,6 @@ expression_name(
 		return;
 	}
 
-	/* A declaration without a type yet makes a value that is not known. */
-	if (type == 0U || stage == WGSL_STAGE_UNKNOWN) {
-		expression_unknown(checker, node);
-		return;
-	}
+	/* The name is as its declaration. */
 	wgsl_expression_give(checker, node, type, stage, number);
 }

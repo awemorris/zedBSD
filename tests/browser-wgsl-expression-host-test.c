@@ -634,10 +634,6 @@ write_answer(
 	type = checked->node_uses[node];
 	if (type == 0U)
 		type = checked->node_types[node];
-	if (checked->node_stages[node] == WGSL_STAGE_UNKNOWN) {
-		text_put(text, "unknown");
-		return;
-	}
 	write_type(text, checked, type);
 	switch (checked->node_stages[node]) {
 	case WGSL_STAGE_CONST:
@@ -791,8 +787,6 @@ check_place(
 			stage = " override";
 		if (checked->node_stages[node] == WGSL_STAGE_RUNTIME)
 			stage = " runtime";
-		if (checked->node_stages[node] == WGSL_STAGE_UNKNOWN)
-			stage = " unknown";
 		text_put(&written, stage);
 	}
 	check(strcmp(written.bytes, wanted) == 0, label, source);
@@ -901,9 +895,9 @@ check_names(void)
 	check_value("2 type name", "alias a = ", "i32", ";", "i32 none");
 	check_value("2 untyped let", "fn f() { let x = 1; _ = ", "x", "; }", "i32 runtime");
 	check_place("2 untyped var", "fn f() { var x = 1; _ = ", "x", "; }", "ref<function,i32,read_write> runtime");
-	check_value("2 call", "const c = ", "abs(1)", ";", "unknown");
-	check_value("2 unknown const", "const a = abs(1); const c = ", "a", ";", "unknown");
-	check_value("2 unknown operand", "const c = ", "1 + abs(1)", ";", "unknown");
+	check_value("2 call", "const c = ", "abs(1)", ";", "AbstractInt = 1");
+	check_value("2 const of a call", "const a = abs(1); const c = ", "a", ";", "AbstractInt = 1");
+	check_value("2 call as an operand", "const c = ", "1 + abs(1)", ";", "AbstractInt = 2");
 }
 
 /* 3: values taken from references, and what is no value. */
@@ -1055,7 +1049,8 @@ check_short_circuit(void)
 	check_value("7 runtime", "fn f(x: bool) { _ = ", "false && x", "; }", "bool runtime");
 	check_value("7 runtime or", "fn f(x: bool) { _ = ", "true || x", "; }", "bool runtime");
 	check_value("7 runtime left", "fn f(x: bool) { _ = ", "x && false", "; }", "bool runtime");
-	check_value("7 unknown left", "const c = ", "all(true) && (1 == 1)", ";", "unknown");
+	check_value("7 call on the left", "const c = ", "all(true) && (1 == 1)", ";", "bool = true");
+	check_value("7 call on the left that decides", "const c = ", "all(false) && (1 / 0 == 1)", ";", "bool = false");
 }
 
 /* 8: a const takes a constant value, converted to its written type. */
@@ -1072,7 +1067,7 @@ check_constants(void)
 	check_split("8 override", "override o = 1; const c = ", "o", ";", NOT_CONST);
 	check_split("8 sampler", "const c: ", "sampler", " = 1;", "a constant must have a constructible type");
 	check_split("8 kind", "const c: u32 = ", "1i", ";", NOT_TYPE);
-	check_accepted("8 unknown", "const c: i32 = abs(1);");
+	check_accepted("8 call with a written type", "const c: i32 = abs(1);");
 }
 
 /* 9: an override takes a constant or an override value; without a type it takes the value's concrete one. */
@@ -1098,7 +1093,7 @@ check_assertions(void)
 	check_accepted("10 module", "const_assert 1 < 2;");
 	check_accepted("10 function", "const n = 2; fn f() { const_assert n == 2; }");
 	check_accepted("10 parenthesised", "const_assert(true || false);");
-	check_accepted("10 unknown", "const_assert all(true);");
+	check_accepted("10 call in an assert", "const_assert all(true);");
 	check_split("10 false", "", "const_assert 1 > 2", ";", ASSERTION);
 	check_split("10 function false", "fn f() { ", "const_assert false", "; }", ASSERTION);
 	check_split("10 type", "const_assert ", "1", ";", NOT_TYPE);
@@ -1138,7 +1133,9 @@ check_attributes(void)
 	check_split("12 zero", "struct S { @size(", "1 - 1", ") a: i32 }", POSITIVE);
 	check_split("12 negative", "struct S { @align(", "-4", ") a: i32 }", POSITIVE);
 	check_split("12 large", "struct S { @align(", "4294967295", ") a: i32 }", NOT_I32);
-	check_split("12 unknown", "struct S { @align(", "abs(16)", ") a: i32 }", NOT_CONST);
+	check_accepted("12 call as an alignment", "struct S { @align(abs(16)) a: i32 }");
+	check_split("12 call that is no constant", "fn f() -> i32 { return 16; } struct S { @align(", "f()", ") a: i32 }", NOT_CONST);
+	check_split("12 call that is no constant size", "var<storage> r: array<u32>; struct S { @size(", "arrayLength(&r)", ") a: i32 }", NOT_CONST);
 }
 
 /* The type an expression is taken as. */
