@@ -323,7 +323,7 @@ elect_run(
 	}
 
 	if (owner_pci != NULL) {
-		nvrtx_stage_mark("elect: fb at %llx on %02x:%02x.%u %04x:%04x, %s; %u offered",
+		nvrtx_stage_note("elect: fb at %llx on %02x:%02x.%u %04x:%04x, %s; %u offered",
 		    (unsigned long long)base,
 		    (unsigned)owner_place.bus,
 		    (unsigned)owner_place.device,
@@ -333,7 +333,7 @@ elect_run(
 		    owner_text,
 		    count);
 	} else {
-		nvrtx_stage_mark("elect: fb at %llx, %s; %u offered", (unsigned long long)base, owner_text, count);
+		nvrtx_stage_note("elect: fb at %llx, %s; %u offered", (unsigned long long)base, owner_text, count);
 	}
 
 	/* Probes the winner again; the attach starts it as a chosen GPU. */

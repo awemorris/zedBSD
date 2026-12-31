@@ -91,11 +91,13 @@ static const char *const stage_names[AMDRDNA_STAGE_COUNT] = {
 	"A13"
 };
 
+static bool stage_line(char *line, const char *format, va_list arguments) __attribute__((format(printf, 2, 0)));
 static bool stage_word_present(const char *word);
 static bool stage_number_in(const char *word, size_t key_length, unsigned *value);
 
 /*
- * Writes one stage mark to the console and the kernel log.
+ * Writes one stage mark to the console and the kernel log: a failure, a
+ * warning, a stage given up or the answer to a boot parameter.
  *
  * The line reads "amdrdna: <text>"; whatever does not fit in
  * AMDRDNA_MARK_COLUMNS columns is dropped.
@@ -107,20 +109,80 @@ amdrdna_mark(
 {
 	char line[AMDRDNA_MARK_COLUMNS + 1U];
 	va_list arguments;
-	int prefix;
+	bool formatted;
 
-	/* Writes the driver's prefix. */
-	prefix = kern_snprintf(line, sizeof(line), "amdrdna: ");
-	if (prefix < 0)
-		return;
-
-	/* Writes the text after the prefix; the formatter cuts what does not fit. */
+	/* Writes the driver's prefix and the text after it. */
 	va_start(arguments, format);
-	(void)kern_vsnprintf(line + prefix, sizeof(line) - (size_t)prefix, format, arguments);
+	formatted = stage_line(line, format, arguments);
 	va_end(arguments);
+
+	/* A line that could not be written is not published. */
+	if (!formatted)
+		return;
 
 	/* Publishes the line to the console and the kernel log. */
 	kern_logf("%s\n", line);
+}
+
+/*
+ * Writes one stage mark of the same form for diagnostics: progress that
+ * succeeded, hardware values and successful runtime events.  It goes to
+ * the kernel log, and to the console only when the boot asks for this
+ * driver's messages.
+ */
+void
+amdrdna_note(
+	const char *format,
+	...)
+{
+	char line[AMDRDNA_MARK_COLUMNS + 1U];
+	va_list arguments;
+	bool formatted;
+
+	/* Writes the driver's prefix and the text after it. */
+	va_start(arguments, format);
+	formatted = stage_line(line, format, arguments);
+	va_end(arguments);
+
+	/* A line that could not be written is not published. */
+	if (!formatted)
+		return;
+
+	/* Publishes the line as a diagnostic. */
+	kern_logf_debug(KERN_LOG_CLASS_AMDRDNA, "%s\n", line);
+}
+
+/*
+ * Writes one stage mark that reports how a step ended: as amdrdna_mark()
+ * when it failed, else as amdrdna_note().
+ */
+void
+amdrdna_mark_if(
+	bool failed,
+	const char *format,
+	...)
+{
+	char line[AMDRDNA_MARK_COLUMNS + 1U];
+	va_list arguments;
+	bool formatted;
+
+	/* Writes the driver's prefix and the text after it. */
+	va_start(arguments, format);
+	formatted = stage_line(line, format, arguments);
+	va_end(arguments);
+
+	/* A line that could not be written is not published. */
+	if (!formatted)
+		return;
+
+	/* Publishes a failure to the console and the kernel log. */
+	if (failed) {
+		kern_logf("%s\n", line);
+		return;
+	}
+
+	/* Publishes a success as a diagnostic. */
+	kern_logf_debug(KERN_LOG_CLASS_AMDRDNA, "%s\n", line);
 }
 
 /*
@@ -244,6 +306,27 @@ amdrdna_parameter_number(
 
 	/* Succeeded: the last number named, or the fallback. */
 	return value;
+}
+
+/* Writes "amdrdna: " and the formatted text into a line of AMDRDNA_MARK_COLUMNS columns. */
+static bool
+stage_line(
+	char *line,
+	const char *format,
+	va_list arguments)
+{
+	int prefix;
+
+	/* Writes the driver's prefix. */
+	prefix = kern_snprintf(line, AMDRDNA_MARK_COLUMNS + 1U, "amdrdna: ");
+	if (prefix < 0)
+		return false;
+
+	/* Writes the text after the prefix; the formatter cuts what does not fit. */
+	(void)kern_vsnprintf(line + prefix, AMDRDNA_MARK_COLUMNS + 1U - (size_t)prefix, format, arguments);
+
+	/* Succeeded: the line is ready. */
+	return true;
 }
 
 /* Reports whether one whole word is among the boot parameters. */

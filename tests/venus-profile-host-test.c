@@ -1253,6 +1253,23 @@ kern_logf(
 	return;
 }
 
+/*
+ * Accepts the diagnostic lines the same way.
+ */
+void
+kern_logf_debug(
+	enum kern_log_class message_class,
+	const char *format,
+	...)
+{
+	/* The class and the wording carry no fixture evidence. */
+	(void)message_class;
+	(void)format;
+
+	/* Succeeded: logging requires no fixture-side resource ownership. */
+	return;
+}
+
 
 /* Initializes capabilities with subpage slices sharing one complete register BAR. */
 static void

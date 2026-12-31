@@ -243,7 +243,7 @@ nvrtx_display_start(
 	display = &gpu->display;
 
 	/* Gives the resource manager the display's instance memory. */
-	nvrtx_stage_mark("display begin");
+	nvrtx_stage_note("display begin");
 	error = display_instance(gpu);
 	if (error != 0)
 		return error;
@@ -306,7 +306,7 @@ nvrtx_display_start(
 		display_readout(gpu);
 
 	/* Succeeded: the display is the driver's to drive from here. */
-	nvrtx_stage_mark("display ok: display, heads %x, windows %x, outputs %x",
+	nvrtx_stage_note("display ok: display, heads %x, windows %x, outputs %x",
 	    (unsigned)display->head_mask,
 	    (unsigned)display->window_mask,
 	    (unsigned)display->output_mask);
@@ -501,7 +501,7 @@ nvrtx_display_inherit(
 				return error;
 
 			display->lit_mask |= 1U << head;
-			nvrtx_stage_mark("takeover output %x lit on head %u: SOR %u %s",
+			nvrtx_stage_note("takeover output %x lit on head %u: SOR %u %s",
 			    (unsigned)display_id,
 			    (unsigned)head,
 			    (unsigned)nvrtx_get32(params, DISPLAY_OUTPUT_INDEX_AT),
@@ -610,7 +610,7 @@ nvrtx_display_detect(
 	}
 
 	/* Succeeded: the connected outputs are known. */
-	nvrtx_stage_mark("takeover connected %x, left out %x", (unsigned)display->connected_mask, (unsigned)display->unusable_mask);
+	nvrtx_stage_note("takeover connected %x, left out %x", (unsigned)display->connected_mask, (unsigned)display->unusable_mask);
 	return 0;
 }
 
@@ -745,7 +745,7 @@ nvrtx_display_modes(
 	(void)gpu_modes_build(edid, &caps, NULL, NULL, &display->modes);
 	display->width_mm = edid->width_mm;
 	display->height_mm = edid->height_mm;
-	nvrtx_stage_mark("takeover sink %s %s, connector %x, TMDS to %u kHz",
+	nvrtx_stage_note("takeover sink %s %s, connector %x, TMDS to %u kHz",
 	    edid->vendor,
 	    edid->name,
 	    (unsigned)connector,
@@ -763,7 +763,7 @@ nvrtx_display_modes(
 			    (unsigned)reason);
 	}
 
-	nvrtx_stage_mark("takeover modes: %u of %u timings, default %ux%u at %u mHz",
+	nvrtx_stage_note("takeover modes: %u of %u timings, default %ux%u at %u mHz",
 	    (unsigned)display->modes.count,
 	    (unsigned)edid->timing_count,
 	    display->modes.count != 0U ? (unsigned)display->modes.modes[0].h_active : 0U,
@@ -866,7 +866,7 @@ display_outputs(
 		if (protocol == DISPLAY_PROTOCOL_DP_A || protocol == DISPLAY_PROTOCOL_DP_B)
 			display_dp_source(gpu);
 
-		nvrtx_stage_mark("display output %x: %s %u %s, connector %x",
+		nvrtx_stage_note("display output %x: %s %u %s, connector %x",
 		    (unsigned)display_id,
 		    type == DISPLAY_TYPE_SOR ? "SOR" : "OR",
 		    (unsigned)display->output_or[index],
@@ -994,7 +994,7 @@ nvrtx_display_edid_keep(
 	if (error == 0)
 		display->timing_from_edid = 1;
 	nvrtx_disp_first_edid_sink(edid, size, &display->sink);
-	nvrtx_stage_mark("takeover EDID %x: %u bytes, preferred %ux%u at %u kHz, %s%s (%s)",
+	nvrtx_stage_note("takeover EDID %x: %u bytes, preferred %ux%u at %u kHz, %s%s (%s)",
 	    (unsigned)(1U << index),
 	    (unsigned)size,
 	    (unsigned)display->timing.hdisplay,
@@ -1252,7 +1252,7 @@ display_counts(
 
 	/* Succeeded: the display's shape is known. */
 	display->output_mask = nvrtx_get32(params, DISPLAY_SUPPORTED_MASK_AT);
-	nvrtx_stage_mark("display heads %u (%x), windows %x, outputs %x",
+	nvrtx_stage_note("display heads %u (%x), windows %x, outputs %x",
 	    (unsigned)display->head_count,
 	    (unsigned)display->head_mask,
 	    (unsigned)display->window_mask,
@@ -1342,11 +1342,11 @@ display_head(
 	blank_end = nvrtx_rd32(gpu, base + DISPLAY_ARMED_BLANK_END_AT);
 	blank_start = nvrtx_rd32(gpu, base + DISPLAY_ARMED_BLANK_START_AT);
 	clock = nvrtx_rd32(gpu, base + DISPLAY_ARMED_CLOCK_AT);
-	nvrtx_stage_mark("display head %u: display %x %s %u %s", (unsigned)head, (unsigned)display_id,
+	nvrtx_stage_note("display head %u: display %x %s %u %s", (unsigned)head, (unsigned)display_id,
 	    type == DISPLAY_TYPE_SOR ? "SOR" : "OR",
 	    (unsigned)output,
 	    display_protocol_name(protocol));
-	nvrtx_stage_mark("display head %u: %ux%u of %ux%u, clock %u",
+	nvrtx_stage_note("display head %u: %ux%u of %ux%u, clock %u",
 	    (unsigned)head,
 	    (unsigned)((blank_start & 0xffffU) - (blank_end & 0xffffU)),
 	    (unsigned)((blank_start >> 16) - (blank_end >> 16)),

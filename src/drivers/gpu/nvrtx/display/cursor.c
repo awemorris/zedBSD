@@ -114,7 +114,7 @@ nvrtx_cursor_start(
 	/* Succeeded: the display has a cursor plane, hidden and without an image. */
 	node->cursor_slot = 0U;
 	node->cursor_ready = 1;
-	nvrtx_stage_mark("gpu-device ok: cursor plane %ux%u at %llx",
+	nvrtx_stage_note("gpu-device ok: cursor plane %ux%u at %llx",
 	    (unsigned)NVRTX_DISP_CURSOR_SIDE,
 	    (unsigned)NVRTX_DISP_CURSOR_SIDE,
 	    (unsigned long long)node->cursor_object.vram);

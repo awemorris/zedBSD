@@ -1632,15 +1632,16 @@ video_session_destroy(
 
 	/* The session's pictures and their time, when it decoded any. */
 	if (state->pictures != 0U)
-		kern_logf("amdrdna: vk: video: session %u: %llu pictures (%llu errors), engine %llu us (longest %llu us), waits for the GPU %llu us, feedback status on %llu (last 0x%x)\n",
-		    (unsigned)state->handle,
-		    (unsigned long long)state->pictures,
-		    (unsigned long long)state->errors,
-		    (unsigned long long)state->run_us,
-		    (unsigned long long)state->run_us_max,
-		    (unsigned long long)state->wait_us,
-		    (unsigned long long)state->feedback_marked,
-		    (unsigned)state->feedback_last);
+		kern_logf_debug(KERN_LOG_CLASS_AMDRDNA,
+				"amdrdna: vk: video: session %u: %llu pictures (%llu errors), engine %llu us (longest %llu us), waits for the GPU %llu us, feedback status on %llu (last 0x%x)\n",
+				(unsigned)state->handle,
+				(unsigned long long)state->pictures,
+				(unsigned long long)state->errors,
+				(unsigned long long)state->run_us,
+				(unsigned long long)state->run_us_max,
+				(unsigned long long)state->wait_us,
+				(unsigned long long)state->feedback_marked,
+				(unsigned)state->feedback_last);
 
 	/* The binding lets go of its memory. */
 	if (state->binding != NULL)
@@ -2903,12 +2904,13 @@ video_run_engine(
 	feedback = amdrdna_vcn_feedback_status(state->run_cpu + VIDEO_RUN_FEEDBACK_AT);
 	if (video_trace_lines < VIDEO_TRACE_PICTURES) {
 		video_trace_lines++;
-		kern_logf("amdrdna: vk: video: picture %u of session %u: %d in %llu us, feedback status 0x%x\n",
-		    (unsigned)serial,
-		    (unsigned)state->handle,
-		    error,
-		    (unsigned long long)elapsed_us,
-		    (unsigned)feedback);
+		kern_logf_debug(KERN_LOG_CLASS_AMDRDNA,
+				"amdrdna: vk: video: picture %u of session %u: %d in %llu us, feedback status 0x%x\n",
+				(unsigned)serial,
+				(unsigned)state->handle,
+				error,
+				(unsigned long long)elapsed_us,
+				(unsigned)feedback);
 	}
 	if (error == 0 && feedback != 0U) {
 		state->feedback_marked++;

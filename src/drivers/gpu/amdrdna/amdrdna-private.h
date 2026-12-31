@@ -1035,6 +1035,17 @@ amdrdna_mark(
 	const char *format,
 	...) __attribute__((format(printf, 1, 2)));
 
+void
+amdrdna_note(
+	const char *format,
+	...) __attribute__((format(printf, 1, 2)));
+
+void
+amdrdna_mark_if(
+	bool failed,
+	const char *format,
+	...) __attribute__((format(printf, 2, 3)));
+
 const char *
 amdrdna_stage_name(
 	unsigned stage);

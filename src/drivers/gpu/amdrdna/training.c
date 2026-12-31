@@ -94,7 +94,7 @@ amdrdna_a3t_training(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A3t begin");
+	amdrdna_note("A3t begin");
 
 	/* A board that does not ask for the training, or one already past it, skips it. */
 	reason = training_skip_reason(device);
@@ -109,7 +109,7 @@ amdrdna_a3t_training(
 			return error;
 
 		/* Succeeded: the stage is done without training. */
-		amdrdna_mark("A3t ok train=skip");
+		amdrdna_note("A3t ok train=skip");
 		return 0;
 	}
 
@@ -124,7 +124,7 @@ amdrdna_a3t_training(
 		return error;
 
 	/* Succeeded: the memory is trained and the picture is back. */
-	amdrdna_mark("A3t ok train=long %ums restored=%uMiB",
+	amdrdna_note("A3t ok train=long %ums restored=%uMiB",
 	    (unsigned)device->training.milliseconds,
 	    (unsigned)(TRAINING_OVERWRITTEN_BYTES >> 20));
 	return 0;
