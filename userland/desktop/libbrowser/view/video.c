@@ -429,6 +429,12 @@ view_video_picture_new(
 		return NULL;
 	}
 
+	/* A turned picture is not shown in a layer: the compositor would show its samples as they are stored. */
+	if (picture->gpu.turn != 0U) {
+		free(picture);
+		return NULL;
+	}
+
 	/* The frame is the picture's from now on. */
 	picture->frame = frame;
 	picture->refs = 1U;
@@ -933,6 +939,7 @@ view_video_cpu_planes(
 	planes->height = found.height;
 	planes->full_range = found.full_range;
 	planes->serial = cpu->serial;
+	planes->turn = found.turn;
 
 	/* The colour matrix in the renderers' numbers. */
 	switch (found.colour) {

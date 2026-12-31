@@ -571,6 +571,9 @@ void webgl_samplers_end(struct webgl_context *context);
  * what a framebuffer does when its last hold goes, with no call of OpenGL ES.
  */
 int webgl_framebuffer_usable(struct webgl_context *context, const char *function);
+
+/* Whether the framebuffer in use has a stencil: the drawing buffer's attribute, or the page's attachments (framebuffer.c). */
+int webgl_framebuffer_has_stencil(const struct webgl_context *context);
 void webgl_framebuffer_extent(const struct webgl_context *context, GLsizei *width, GLsizei *height);
 GLenum webgl_framebuffer_colour(const struct webgl_context *context);
 void webgl_framebuffer_forget(struct webgl_context *context, const struct webgl_object *object);
