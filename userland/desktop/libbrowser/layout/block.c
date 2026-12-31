@@ -811,7 +811,7 @@ layout_block_beside(
 
 	/* A <button> centers its content in the height it was given beyond it, and a block container aligns its own; a grid or a flex one has aligned it already. */
 	if (!ratio_shares)
-		layout_center_button(box, aligned_height);
+		layout_place_content(box, aligned_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
 	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
@@ -1041,7 +1041,7 @@ layout_content_valign(
  * than the box stays at the start unless the alignment is unsafe.
  */
 void
-layout_center_button(
+layout_place_content(
 	struct layout_box *box,
 	layout_unit content_height)
 {
