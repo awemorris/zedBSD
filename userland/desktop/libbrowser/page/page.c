@@ -241,6 +241,9 @@ struct page_sticky_args {
 	layout_unit scroll_y;
 };
 
+/* What page_paint_reframe lends (defined with it). */
+struct page_reframe_args;
+
 static void page_choose_young(struct vm_heap *heap);
 static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t limit, int small);
 static void page_small_code(struct vm_heap *heap);
@@ -447,6 +450,10 @@ static void page_tree_lookups_restore(struct layout_tree *tree, const struct pag
 static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
+static int page_paint_make(struct page *page);
+static layout_unit page_paint_whole_enter(struct page *page);
+static void page_paint_whole_leave(struct page *page, layout_unit scroll);
+static int page_reframe_make(struct page_reframe_args *args);
 static void page_paint_note(struct page *page);
 static int page_paint_verify_work(void *argument);
 static int page_paint_pins_held(const struct page *page);
@@ -10730,6 +10737,24 @@ page_reframe_work(
 	void *argument)
 {
 	struct page_reframe_args *args;
+	layout_unit scroll;
+	int error;
+
+	/* The runs are painted where a whole paint would paint them, the boxes moved back after. */
+	args = argument;
+	scroll = page_paint_whole_enter(args->page);
+	error = page_reframe_make(args);
+	page_paint_whole_leave(args->page, scroll);
+
+	/* Succeeded or not: what making the scene gave. */
+	return error;
+}
+
+/* Makes the scene of page_reframe_work, the boxes placed for it. */
+static int
+page_reframe_make(
+	struct page_reframe_args *args)
+{
 	const struct paint_frame_slot *slot;
 	struct paint_frame **frames;
 	const struct layout_box *turned[PAGE_MOVED_MAX];
@@ -10747,7 +10772,6 @@ page_reframe_work(
 	int regions_candidate;
 	int error;
 
-	args = argument;
 	wb_vector_init(&regions, sizeof(struct paint_region *));
 	page = args->page;
 	count = args->old->list.slots.count;
@@ -11054,11 +11078,14 @@ page_paint_verify_work(
 	void *argument)
 {
 	struct page_verify_args *args;
+	layout_unit scroll;
 	int error;
 
-	/* The comparison. */
+	/* The comparison, the boxes placed as a whole paint places them. */
 	args = argument;
+	scroll = page_paint_whole_enter(args->page);
 	error = page_paint_verify_scene(args->page, args->scene);
+	page_paint_whole_leave(args->page, scroll);
 	return error;
 }
 
@@ -11313,24 +11340,109 @@ page_paint_follows(
 		return 0;
 
 	/* Each pin moves its box to where the tree has it now. */
-	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->painted_scroll_y,
-	    page->layout.sticky_scroll);
+	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->layout.sticky_scroll);
 	return follows;
 }
 
 /*
- * Builds the display list of the laid out page with its focus ring and
- * caret (a work lent by page_paint).
+ * Builds the display list of the laid out page (a work lent by page_paint).
+ * A list that may be kept over scrolls is painted with the boxes that stay
+ * with the viewport placed at the whole pixel at or above the scroll
+ * (layout_whole_scroll), so that what the painting puts on whole pixels
+ * stands as at a scroll of 0; the drawing moves them on by the fraction by
+ * their pins.  A list whose pins turn out not to move it is painted again
+ * with the boxes where they are.
  */
 static int
 page_paint_work(
 	void *argument)
 {
 	struct page *page;
+	layout_unit scroll;
+	layout_unit at;
+	int whole;
+	int shown;
+	int picker;
+	int bubble;
+	int error;
+
+	/* Whether the boxes are placed at a whole scroll to be painted: only for a list that may be moved by its pins. */
+	page = argument;
+	scroll = page->layout.sticky_scroll;
+	whole = 0;
+	if (page->paint_follow && page->layout.sticky_count != 0 && page->layout.pin_flags == 0U && !page->painted_apart &&
+	    scroll % LAYOUT_UNIT != 0) {
+		/* Not while a view transition, a select's picker or a validation bubble is drawn at the page's own scroll. */
+		shown = page->layout.transition != NULL && page->layout.transition->show;
+		picker = page_picker_shown(page);
+		bubble = page_bubble_shown(page);
+		whole = !shown && !picker && !bubble;
+	}
+
+	/* The painting, the boxes moved back after it whether it was made or not. */
+	if (whole) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+	error = page_paint_make(page);
+	if (!whole)
+		return error;
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+
+	/* A list its pins may not move is painted again with the boxes where they are now. */
+	if (error == 0 && page->painted_apart) {
+		paint_release(&page->paint);
+		page->painted = 0;
+		error = page_paint_make(page);
+	}
+	return error;
+}
+
+/*
+ * Moves the boxes that stay with the viewport to the whole scroll to paint a
+ * part of a list that was painted so (one painted at the page's scroll has
+ * them stay), and gives the scroll they are moved back to
+ * (page_paint_whole_leave).
+ */
+static layout_unit
+page_paint_whole_enter(
+	struct page *page)
+{
+	layout_unit scroll;
+	layout_unit at;
+
+	/* The boxes of a list kept at another scroll. */
+	scroll = page->layout.sticky_scroll;
+	if (page->paint_follow && page->painted_scroll_y != scroll) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+
+	/* The scroll the boxes stood at. */
+	return scroll;
+}
+
+/* Moves the boxes back to the scroll page_paint_whole_enter found them at. */
+static void
+page_paint_whole_leave(
+	struct page *page,
+	layout_unit scroll)
+{
+	/* Nothing to move when they never left. */
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+}
+
+/*
+ * Walks the layout into a new list with its focus ring, caret and the marks
+ * over them, and notes it as the page's.
+ */
+static int
+page_paint_make(
+	struct page *page)
+{
 	int error;
 
 	/* Walks the layout into a new list. */
-	page = argument;
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page_paint_states(page);
