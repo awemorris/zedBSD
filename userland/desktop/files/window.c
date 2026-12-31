@@ -281,6 +281,22 @@ fm_window_close(
 }
 
 /*
+ * Takes the window off the screen before the program ends: its surface is
+ * destroyed and the request flushed to the compositor, while the application,
+ * which the threads wake, stays until fm_window_close.
+ */
+void
+fm_window_hide(
+	struct fm_window *window)
+{
+	/* The window alone; libkeiland flushes the application's connection as it closes it. */
+	if (window->kui != NULL)
+		kl_window_close(window->kui);
+	window->kui = NULL;
+	window->surface = NULL;
+}
+
+/*
  * Returns a monotonic time in milliseconds (0 when the clock cannot be read).
  */
 uint64_t

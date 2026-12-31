@@ -447,7 +447,7 @@ desktop_over_band(
 	/* A message while it lasts, or an operation's progress. */
 	if (app->message[0] != '\0' && app->now < app->message_until)
 		return 1;
-	if (app->task_count > 0 || app->extract.process != NULL)
+	if (app->task_count > 0 || app->collision_look != NULL || app->extract.process != NULL)
 		return 1;
 
 	/* Nothing over the items. */
@@ -1191,6 +1191,8 @@ desktop_message(
 		snprintf(text, sizeof(text), "%s", kl_tr(app->message));
 	if (text[0] == '\0' && app->task_count > 0)
 		fm_task_text(app->tasks[0], text, sizeof(text));
+	if (text[0] == '\0' && app->task_count == 0 && app->collision_look != NULL)
+		fm_task_text(app->collision_task, text, sizeof(text));
 	if (text[0] == '\0')
 		(void)fm_extract_text(app, text, sizeof(text));
 
