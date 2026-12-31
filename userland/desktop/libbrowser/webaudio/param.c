@@ -556,15 +556,15 @@ webaudio_param_set_rate(
 }
 
 /*
- * Finds a node's parameter by its place in the kind's list, or NULL.
+ * Finds a node's parameter by its place in the node's list, or NULL.
  */
 struct webaudio_param *
 webaudio_node_param(
 	struct webaudio_node *node,
 	uint32_t index)
 {
-	/* The kind has so many parameters. */
-	if (index >= node->kind->param_count)
+	/* The node has so many parameters. */
+	if (index >= node->param_count)
 		return NULL;
 
 	/* Gives the node's own. */
