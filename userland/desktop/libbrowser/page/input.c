@@ -6266,9 +6266,9 @@ input_takes_focus(
 
 /*
  * Finds the element of a dialog or a popover that takes the focus when it
- * is shown, as Chromium does.  A dialog's: the first element in it with
- * autofocus that can take the focus, else the first that can, else the
- * dialog itself.  A popover's: itself when it has autofocus and can take
+ * is shown, as Chromium does.  A dialog's: itself when it has autofocus and
+ * can take the focus, else the first element in it with autofocus that can,
+ * else the first that can, else the dialog itself.  A popover's: itself when it has autofocus and can take
  * the focus, else the first element in it with autofocus that can, else
  * none.
  */
@@ -6286,8 +6286,8 @@ input_delegate(
 	int autofocus;
 	int takes;
 
-	/* A popover's own autofocus (one that delegates the focus gives it to its shadow tree). */
-	if (how == BIND_FOCUS_POPOVER && dom_attribute_ascii(root, "autofocus") != NULL) {
+	/* Its own autofocus (one that delegates the focus gives it to its shadow tree). */
+	if ((how == BIND_FOCUS_POPOVER || how == BIND_FOCUS_DIALOG) && dom_attribute_ascii(root, "autofocus") != NULL) {
 		area = input_area(page, root, laid_out, 0);
 		if (area != NULL)
 			return area;
