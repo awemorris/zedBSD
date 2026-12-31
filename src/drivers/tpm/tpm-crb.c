@@ -116,6 +116,7 @@ tpm_crb_probe(
 	uint64_t page)
 {
 	uint32_t identity;
+	uint32_t status;
 	uint32_t type;
 	int error;
 
@@ -133,8 +134,8 @@ tpm_crb_probe(
 			return EOPNOTSUPP;
 	} else {
 		/* A control area alone shows only that it answers. */
-		identity = kern_mmio_read32(chip->control + CRB_CONTROL_STATUS);
-		if (identity == CRB_NOTHING)
+		status = kern_mmio_read32(chip->control + CRB_CONTROL_STATUS);
+		if (status == CRB_NOTHING)
 			return ENODEV;
 	}
 
