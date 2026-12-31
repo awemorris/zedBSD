@@ -2781,7 +2781,7 @@
     // at; begun in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it sends it) and
     // again from the next frame's time, which its style starts at (its time is pending until then).
     function begin(element, name, number, delay, duration, serial) {
-      var properties = MAP_GET(running, element), state = { name: name, pseudo: motionPseudoName(number >> 16), delay: delay, duration: duration, origin: 0, run: 0, start: 0, end: 0, wait: 0, due: 0,
+      var properties = MAP_GET(running, element), state = { name: name, pseudo: motionPseudoName(element, number >> 16), delay: delay, duration: duration, origin: 0, run: 0, start: 0, end: 0, wait: 0, due: 0,
         held: -1, element: element, number: number, serial: 0, phase: 0, over: 0, off: false, gone: false, ask: 0, control: halt, decide: decide },
         token, frame, initial = initialElapsed(delay, duration), states = WEAK_MAP_GET(motionStates, element);
       // A cancelled transition of the property is not brought back any more.
