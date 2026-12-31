@@ -28,8 +28,8 @@
  * One staging buffer and its memory.  The run keeps them in a list; it is held
  * while the batch that used it last is not over.
  */
-struct webgpu_chunk {
-	struct webgpu_chunk *next;
+struct webgpu_staging_chunk {
+	struct webgpu_staging_chunk *next;
 	VkBuffer buffer;
 	struct webgpu_memory memory;
 	VkDeviceSize size;
@@ -40,10 +40,10 @@ struct webgpu_chunk {
 };
 
 static uint64_t run_cost(const struct webgpu_run *run, VkDeviceSize size, VkDeviceSize alignment);
-static int run_fits(const struct webgpu_chunk *chunk, VkDeviceSize size, VkDeviceSize alignment, VkDeviceSize *offset);
-static int run_chunk_pick(struct webgpu_run *run, VkDeviceSize size, VkDeviceSize alignment, struct webgpu_chunk **picked);
-static int run_chunk_make(struct webgpu_run *run, VkDeviceSize size, int single, struct webgpu_chunk **made);
-static void run_chunk_destroy(struct webgpu_run *run, struct webgpu_chunk *chunk);
+static int run_fits(const struct webgpu_staging_chunk *chunk, VkDeviceSize size, VkDeviceSize alignment, VkDeviceSize *offset);
+static int run_chunk_pick(struct webgpu_run *run, VkDeviceSize size, VkDeviceSize alignment, struct webgpu_staging_chunk **picked);
+static int run_chunk_make(struct webgpu_run *run, VkDeviceSize size, int single, struct webgpu_staging_chunk **made);
+static void run_chunk_destroy(struct webgpu_run *run, struct webgpu_staging_chunk *chunk);
 
 /*
  * Gives a place of size bytes at an alignment (a power of two; 0 asks for
@@ -58,7 +58,7 @@ webgpu_run_staging(
 	VkDeviceSize alignment,
 	struct webgpu_staging *place)
 {
-	struct webgpu_chunk *chunk;
+	struct webgpu_staging_chunk *chunk;
 	VkCommandBuffer command;
 	VkDeviceSize offset;
 	uint64_t oldest;
@@ -123,7 +123,7 @@ int
 webgpu_run_staging_flush(
 	struct webgpu_run *run)
 {
-	struct webgpu_chunk *chunk;
+	struct webgpu_staging_chunk *chunk;
 	VkMappedMemoryRange range;
 	VkDeviceSize atom;
 	VkDeviceSize from;
@@ -166,8 +166,8 @@ void
 webgpu_run_staging_reclaim(
 	struct webgpu_run *run)
 {
-	struct webgpu_chunk **link;
-	struct webgpu_chunk *chunk;
+	struct webgpu_staging_chunk **link;
+	struct webgpu_staging_chunk *chunk;
 
 	/* Each buffer in turn. */
 	link = &run->chunks;
@@ -193,7 +193,7 @@ uint64_t
 webgpu_run_staging_held(
 	const struct webgpu_run *run)
 {
-	const struct webgpu_chunk *chunk;
+	const struct webgpu_staging_chunk *chunk;
 	uint64_t held;
 
 	/* Adds up the buffers used by a batch that is not over. */
@@ -212,7 +212,7 @@ void
 webgpu_run_staging_close(
 	struct webgpu_run *run)
 {
-	struct webgpu_chunk *chunk;
+	struct webgpu_staging_chunk *chunk;
 
 	/* Each buffer in turn. */
 	while (run->chunks != NULL) {
@@ -230,7 +230,7 @@ run_cost(
 	VkDeviceSize size,
 	VkDeviceSize alignment)
 {
-	const struct webgpu_chunk *chunk;
+	const struct webgpu_staging_chunk *chunk;
 	VkDeviceSize offset;
 	int fits;
 
@@ -253,7 +253,7 @@ run_cost(
 /* Tells whether a buffer has room for a place at its alignment, and where. */
 static int
 run_fits(
-	const struct webgpu_chunk *chunk,
+	const struct webgpu_staging_chunk *chunk,
 	VkDeviceSize size,
 	VkDeviceSize alignment,
 	VkDeviceSize *offset)
@@ -276,9 +276,9 @@ run_chunk_pick(
 	struct webgpu_run *run,
 	VkDeviceSize size,
 	VkDeviceSize alignment,
-	struct webgpu_chunk **picked)
+	struct webgpu_staging_chunk **picked)
 {
-	struct webgpu_chunk *chunk;
+	struct webgpu_staging_chunk *chunk;
 	VkDeviceSize offset;
 	int fits;
 	int error;
@@ -327,9 +327,9 @@ run_chunk_make(
 	struct webgpu_run *run,
 	VkDeviceSize size,
 	int single,
-	struct webgpu_chunk **made)
+	struct webgpu_staging_chunk **made)
 {
-	struct webgpu_chunk *chunk;
+	struct webgpu_staging_chunk *chunk;
 	VkBufferCreateInfo create;
 	VkMemoryRequirements requirements;
 	VkResult result;
@@ -380,7 +380,7 @@ run_chunk_make(
 static void
 run_chunk_destroy(
 	struct webgpu_run *run,
-	struct webgpu_chunk *chunk)
+	struct webgpu_staging_chunk *chunk)
 {
 	/* The buffer before its memory. */
 	vkDestroyBuffer(run->device, chunk->buffer, NULL);

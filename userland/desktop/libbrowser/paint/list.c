@@ -473,6 +473,10 @@ struct list_walk {
 	size_t group_items[16];
 	/* How many clips were added around each open group (those of the boxes around its box, which cut it after it is filtered or turned). */
 	int group_clips[16];
+	/* The box of the innermost overflow clip that cuts all an open group holds: added around it or around a group it is in (NULL: none). */
+	const struct layout_box *group_cut[16];
+	/* Past the last turn of the painting order walked, in which a group that opens looks for what it will hold. */
+	const struct layout_stack_entry *turns_end;
 	/* Where an open group's box of a line (an inline replaced box) was placed by its line (group_placed: it was). */
 	layout_unit group_x[16];
 	layout_unit group_y[16];
@@ -719,7 +723,8 @@ static void list_group_begin(struct list_walk *walk, const struct layout_box *bo
 static int list_backdrop_before(const struct list_walk *walk, const struct layout_box *box);
 static void list_group_backdrop(struct list_walk *walk, const struct layout_box *box, int around);
 static void list_groups_close(struct list_walk *walk, const struct layout_box *layer);
-static void list_layer_groups(struct list_walk *walk, const struct layout_box *layer);
+static void list_layer_groups(struct list_walk *walk, const struct layout_stack_entry *turn);
+static int list_group_escaped(const struct list_walk *walk, const struct layout_box *box, const struct layout_stack_entry *turn, const struct layout_box *const *around, int count);
 static int list_filter_grouped(const struct layout_box *box);
 static int list_opacity_grouped(const struct list_walk *walk, const struct layout_box *box);
 static int list_group_holds(const struct list_walk *walk, const struct layout_box *box);
@@ -1011,7 +1016,7 @@ static int list_large_text_push(struct list_walk *walk, const struct paint_item 
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
-static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top);
+static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top, const struct layout_stack_entry *turn);
 static int list_layer_cuts(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top);
 static void list_clip_scale(struct list_walk *walk, size_t at, const struct layout_box *box, const struct layout_box *top);
 static void list_pin_set(struct list_walk *walk, uint32_t pin);
@@ -1152,6 +1157,7 @@ paint_build_items(
 			paint_release(list);
 			return error;
 		}
+		walk.turns_end = (const struct layout_stack_entry *)order_vt.items + order_vt.count;
 		for (index = 0; index < order_vt.count; index++) {
 			turn = wb_vector_at(&order_vt, index);
 			layer = turn->box;
@@ -1164,14 +1170,14 @@ paint_build_items(
 				fade *= up->style->opacity;
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			list_layer_groups(&walk, layer);
+			list_layer_groups(&walk, turn);
 			fade = 1.0f;
 			for (up = layer->parent; up != NULL && up->vt_tree; up = up->parent) {
 				held = list_group_holds(&walk, up);
 				if (!held)
 					fade *= up->style->opacity;
 			}
-			clips = list_layer_clips(&walk, layer, NULL);
+			clips = list_layer_clips(&walk, layer, NULL, NULL);
 			first = list->items.count;
 
 			list_layer_turn(&walk, turn);
@@ -1219,6 +1225,7 @@ paint_build_items(
 		cuts = list_cuts_new(list, tree, walk.canvas_box, order_count);
 
 	/* The positioned boxes below the flow, the flow from the root, then the ones above it. */
+	walk.turns_end = order + order_count;
 	for (index = 0; index < order_count; index++) {
 		if (index == flow_index) {
 			list_groups_close(&walk, NULL);
@@ -1303,9 +1310,9 @@ list_turn_paint(
 		return;
 
 	/* The groups and clips around it, and the pin that moves it; a group applies its box's opacity when it ends. */
-	list_layer_groups(walk, layer);
+	list_layer_groups(walk, turn);
 	fade = list_layer_opacity(walk, layer, NULL);
-	clips = list_layer_clips(walk, layer, NULL);
+	clips = list_layer_clips(walk, layer, NULL, NULL);
 	list_pin_box(walk, layer);
 
 	/* The turn, scaled and faded as the boxes around it are. */
@@ -3212,7 +3219,7 @@ list_group_backdrop(
 		fade = list_layer_opacity(walk, box, NULL);
 		if (fade <= LIST_OPACITY_NONE)
 			return;
-		clips = list_layer_clips(walk, box, NULL);
+		clips = list_layer_clips(walk, box, NULL, NULL);
 		list_pin_box(walk, box);
 	}
 
@@ -4132,13 +4139,15 @@ list_paints_whole(const struct list_walk *walk, const struct layout_box *box)
 static void
 list_layer_groups(
 	struct list_walk *walk,
-	const struct layout_box *layer)
+	const struct layout_stack_entry *turn)
 {
 	const struct layout_box *chain[16];
+	const struct layout_box *layer;
 	const struct layout_box *up;
 	int count;
 	int open;
 
+	layer = turn->box;
 	list_groups_close(walk, layer);
 	count = 0;
 	for (up = layer; up != NULL; up = layout_map_above(up)) {
@@ -4160,8 +4169,8 @@ list_layer_groups(
 		if (chain[count] == layer)
 			list_group_backdrop(walk, chain[count], 1);
 
-		/* A group is cut by the clips around its box after it is filtered or turned: they start before it (those not already around a group open). */
-		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL);
+		/* A group is cut by the clips around its box after it is filtered or turned: they start before it (those not already around a group open, and that nothing in it escapes). */
+		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, turn);
 		list_pin_box(walk, chain[count]);
 		walk->group_items[walk->group_depth] = walk->list->items.count;
 		walk->group_placed[walk->group_depth] = 0;
@@ -4176,6 +4185,51 @@ list_layer_groups(
 	}
 }
 
+/*
+ * Counts the clips, the nearest of the count around a box whose group opens at
+ * a turn, that something painted in the group escapes: a box out of the flow
+ * whose containing block is outside them, among the turns that follow inside
+ * the box.  A mask or a clip-path cuts what is in its box inside the clips
+ * around that box, as other browsers have it: none escapes them.
+ */
+static int
+list_group_escaped(
+	const struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_stack_entry *turn,
+	const struct layout_box *const *around,
+	int count)
+{
+	const struct layout_box *own[LAYOUT_CLIP_DEPTH];
+	const struct layout_box *up;
+	int escaped;
+	int kept;
+	int at;
+
+	/* No clip to escape, or a box nothing gets out of. */
+	if (count == 0 || layout_contains_fixed(box) || list_mask_grouped(walk, box) || box->style->clip_url != NULL || box->style->clip_shape != NULL)
+		return 0;
+
+	/* Each turn the group holds: the nearest clip around it that cuts the turn too, as every one outside that does. */
+	escaped = 0;
+	for (; turn < walk->turns_end && escaped < count; turn++) {
+		for (up = turn->box; up != NULL && up != box; up = layout_map_above(up))
+			;
+		if (up == NULL)
+			break;
+		if (!turn->box->out_of_flow)
+			continue;
+		kept = layout_layer_clips(turn->box, own, LAYOUT_CLIP_DEPTH);
+		for (; escaped < count; escaped++) {
+			for (at = 0; at < kept && own[at] != around[escaped]; at++)
+				;
+			if (at < kept)
+				break;
+		}
+	}
+	return escaped;
+}
+
 /* Starts the clip of a box's clip: rect() or clip-path, and reports whether there is one to end. */
 static int
 list_clip_path(
@@ -4183,39 +4237,20 @@ list_clip_path(
 	const struct layout_box *box)
 {
 	struct layout_clip_shape shape;
+	struct layout_rect rect;
 	struct list_area area;
-	layout_unit width;
-	layout_unit height;
 	float right;
 	float bottom;
 	int shaped;
-	int side;
+	int cut;
 
-	/* The border box, which clip: rect() measures. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-
-	/* clip: rect() of a positioned box: edges from the border box's top left, an auto edge being the box's own. */
-	if (box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED)) {
-		layout_unit edge[4];
-
-		for (side = 0; side < 4; side++) {
-			edge[side] = 0;
-			if (box->style->clip_edges[side].unit == CSS_UNIT_PX)
-				edge[side] = layout_from_px(box->style->clip_edges[side].value);
-		}
-		if (box->style->clip_edges[CSS_RIGHT].unit == CSS_UNIT_AUTO)
-			edge[CSS_RIGHT] = width;
-		if (box->style->clip_edges[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
-			edge[CSS_BOTTOM] = height;
-		area.x = box->x + edge[CSS_LEFT];
-		area.y = box->y + edge[CSS_TOP];
-		area.width = edge[CSS_RIGHT] - edge[CSS_LEFT];
-		area.height = edge[CSS_BOTTOM] - edge[CSS_TOP];
-		if (area.width < 0)
-			area.width = 0;
-		if (area.height < 0)
-			area.height = 0;
+	/* clip: rect() of a positioned box. */
+	cut = layout_clip_rect(box, &rect);
+	if (cut) {
+		area.x = rect.x;
+		area.y = rect.y;
+		area.width = rect.width;
+		area.height = rect.height;
 		list_clip_rect(walk, &area);
 		return 1;
 	}
@@ -20313,37 +20348,45 @@ _Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips t
  * the outermost first, each scaled as the content of its box is (up to top,
  * as list_layer_scale), then those of the clip-paths around it, which none
  * escapes, and reports how many were added.  Those around the box of an open group were added before
- * that group (list_layer_groups) and are left out.
+ * that group (list_layer_groups) and are left out, but for the clips something in the group escapes:
+ * turn is the turn a group of the layer opens at, which those are not added around (NULL: no group opens).
  */
 static int
 list_layer_clips(
 	struct list_walk *walk,
 	const struct layout_box *layer,
-	const struct layout_box *top)
+	const struct layout_box *top,
+	const struct layout_stack_entry *turn)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
-	const struct layout_box *grouped;
+	const struct layout_box *cut;
 	const struct layout_box *up;
 	size_t at;
 	int count;
+	int escaped;
 	int clips;
 	int cuts;
 
-	/* The clipping ancestors it does not escape, nearest first, up to the box of the innermost open group (its own clip is inside the group). */
+	/* The clipping ancestors it does not escape, nearest first, up to the one that cuts the innermost open group whole (it and those outside it are in force). */
 	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
-	grouped = list_group_open(walk);
-	if (grouped != NULL) {
-		for (clips = 0; clips < count; clips++) {
-			for (up = layout_above(grouped); up != NULL && up != around[clips]; up = layout_above(up))
-				;
-			if (up != NULL)
-				break;
-		}
-		count = clips;
+	cut = walk->group_depth != 0 ? walk->group_cut[walk->group_depth - 1] : NULL;
+	for (clips = 0; clips < count; clips++) {
+		for (up = cut; up != NULL && up != around[clips]; up = layout_above(up))
+			;
+		if (up != NULL)
+			break;
+	}
+	count = clips;
+
+	/* Around a group that opens, those that cut all it will hold; the others are added in it, to each layer they cut. */
+	escaped = 0;
+	if (turn != NULL) {
+		escaped = list_group_escaped(walk, layer, turn, around, count);
+		walk->group_cut[walk->group_depth] = escaped < count ? around[escaped] : cut;
 	}
 
 	/* The clips, the outermost first, each moved as the box of the clip is. */
-	for (clips = count; clips > 0; clips--) {
+	for (clips = count; clips > escaped; clips--) {
 		list_pin_box(walk, around[clips - 1]);
 		at = walk->list->items.count;
 		list_clip(walk, around[clips - 1]);
@@ -20354,7 +20397,7 @@ list_layer_clips(
 	cuts = list_layer_cuts(walk, layer, top);
 
 	/* Reports how many there are. */
-	return count + cuts;
+	return count - escaped + cuts;
 }
 
 /*
@@ -20755,7 +20798,7 @@ list_vt_paint(
 			fade = list_layer_opacity(&sub, layer, NULL);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, NULL);
+			clips = list_layer_clips(&sub, layer, NULL, NULL);
 			first = sub.list->items.count;
 			list_layer_turn(&sub, turn);
 			list_layer_scale(&sub, first, layer, NULL);
@@ -20805,7 +20848,7 @@ list_vt_paint(
 			fade = list_layer_opacity(&sub, layer, capture);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, capture);
+			clips = list_layer_clips(&sub, layer, capture, NULL);
 			first = sub.list->items.count;
 			if (layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED)
 				list_layer_turn(&sub, turn);
@@ -21787,6 +21830,7 @@ list_region_paint(
 	walk.pinning = 1;
 	walk.loop_groups = 1;
 	walk.pin_now = run->start.pin;
+	walk.turns_end = order + run->end;
 
 	/* The turns, their places noted as the list's are. */
 	for (index = run->first; index < run->end; index++) {
