@@ -118,4 +118,7 @@ int wb_idb_catalogue_set_aside(struct wb_idb_catalogue *catalogue, uint64_t k, u
 /* Takes the database of a number out of the catalogue, when it is there. */
 void wb_idb_catalogue_remove(struct wb_idb_catalogue *catalogue, uint64_t number);
 
+/* Takes the database set aside at a place out of the list of those; past the end nothing. */
+void wb_idb_catalogue_remove_aside(struct wb_idb_catalogue *catalogue, size_t place);
+
 #endif

@@ -305,6 +305,26 @@ wb_idb_catalogue_remove(
 	catalogue->databases.count--;
 }
 
+/*
+ * Takes a database set aside out of the list of those.
+ */
+void
+wb_idb_catalogue_remove_aside(
+	struct wb_idb_catalogue *catalogue,
+	size_t place)
+{
+	struct wb_idb_catalogue_aside *aside;
+
+	/* Only one that is there. */
+	if (catalogue == NULL || place >= catalogue->aside.count)
+		return;
+
+	/* The later ones move down over it. */
+	aside = catalogue->aside.items;
+	memmove(aside + place, aside + place + 1U, (catalogue->aside.count - place - 1U) * sizeof(*aside));
+	catalogue->aside.count--;
+}
+
 /* Checks a catalogue against the rules of the record. */
 static int
 catalogue_check(
