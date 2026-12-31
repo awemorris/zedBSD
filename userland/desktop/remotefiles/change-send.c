@@ -11,8 +11,11 @@
  * server's file and its version are change-file.c's; a handle left to be
  * closed is closed before anything else is sent through the server's file.
  *
- * What a file grew by past the server's end is sent before anything is written
- * over what was there, so that a server without room for it keeps what it had.
+ * A round first reads from the server what of its file is not known, and cuts a
+ * file that is longer than the local one before anything is written, so that
+ * each unit changes for one reason at a time.  What a file grew by past the
+ * server's end is sent before anything is written over what was there, so that
+ * a server without room for it keeps what it had.
  * A file that stays open and grows is sent every grow_ms, only what it has past
  * the server's end in whole units; it is never blocked by that.
  *
@@ -490,6 +493,8 @@ change_grow(
 
 	rf_change_fit(change, size);
 	error = rf_change_open_file(changes, change);
+	if (error == 0)
+		error = rf_change_learn(sender, change, size, 1);
 	if (error == 0 && change->size_low == change->size_high)
 		error = rf_change_send_grown(sender, change, change->size_low, whole, 1);
 
@@ -802,6 +807,14 @@ change_send(
 	closed = 0;
 	memset(&info, 0, sizeof(info));
 	error = rf_change_open_file(changes, change);
+	if (error == 0)
+		error = rf_change_learn(sender, change, size, 0);
+
+	/* A longer file is cut first. */
+	if (error == 0 && change->size_low == change->size_high && change->size_low > size) {
+		change->restore_size = CHANGE_UNKNOWN;
+		error = rf_change_resize_file(sender, change, size);
+	}
 
 	/* What the file grew by goes first; without room for it, what was there is still as it was. */
 	if (error == 0 && change->size_low == change->size_high && change->size_low < size)
@@ -813,7 +826,7 @@ change_send(
 		error = rf_change_look_handle(changes, change);
 		if (error == 0) {
 			change->restore_size = CHANGE_UNKNOWN;
-			error = rf_change_resize_file(changes, change, size);
+			error = rf_change_resize_file(sender, change, size);
 		}
 	}
 	if (error == 0)
@@ -867,12 +880,19 @@ change_finish(
 	error = backend->flush(turn.object, &turn.call, change->file);
 	rf_change_leave_call(changes, change, &turn, error);
 	if (error != 0) {
-		/* A flush that was only late, or given up, says nothing against what was sent: the next one asks again. */
-		if (error != ETIMEDOUT && error != ECANCELED)
+		/*
+		 * A flush that was only late, or given up, says nothing against what
+		 * was sent: the next one asks again.  Else the server may not keep it,
+		 * and it is not read back before all of it was sent and flushed.
+		 */
+		if (error != ETIMEDOUT && error != ECANCELED) {
 			rf_change_forget(change);
+			change->resend = 1;
+		}
 		return error;
 	}
 	change->loose = 0;
+	change->resend = 0;
 
 	/* A file still being written stays open, with the version it tells now. */
 	if (modifying != 0 && (can & RF_CAN_FLUSH) != 0) {
@@ -947,15 +967,11 @@ change_set_time(
 	struct rf_info timed;
 	int error;
 
-	/* A handle that wrote nothing must still be the change's own: no time is set on another's file. */
-	if (change->written == 0) {
-		error = rf_change_look_handle(changes, change);
-		if (error != 0)
-			return error;
-	}
-
-	/* The setting of the time changes the file: the record says so first. */
-	error = rf_change_mark_sending(changes, change);
+	/*
+	 * The setting of the time changes the file: a handle that wrote nothing
+	 * must still be the change's own, and the record says so first.
+	 */
+	error = rf_change_begin_write(changes, change, change->size_low);
 	if (error != 0)
 		return error;
 	memset(&timed, 0, sizeof(timed));
@@ -1153,7 +1169,7 @@ change_failed(
 
 	/* A change that stops gives the server back what it had, unless another wrote there. */
 	if (blocking != 0 && error != ESTALE) {
-		restored = rf_change_restore(changes, change);
+		restored = rf_change_restore(sender, change);
 		if (restored == ESTALE) {
 			(void)pthread_mutex_lock(&changes->lock);
 
