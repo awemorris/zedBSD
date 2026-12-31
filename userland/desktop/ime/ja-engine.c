@@ -1559,7 +1559,10 @@ ja_engine_commit_segments(
 		 * character was taken, was not chosen; nothing is learned in a
 		 * secret field, or without memory or a dictionary.
 		 */
-		if (!core->learning || text == NULL || segment->reading || segment->unchosen)
+		if (!core->learning ||
+		    text == NULL ||
+		    segment->reading ||
+		    segment->unchosen)
 			continue;
 
 		/* Nor was one of a single candidate, or without a dictionary. */

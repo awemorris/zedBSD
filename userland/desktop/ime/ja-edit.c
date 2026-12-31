@@ -748,7 +748,10 @@ edit_match_char(
 	used = ja_utf8_decode(text, length, &code);
 	katakana = ja_to_katakana(value);
 	mark = ja_engine_half_mark(value);
-	if (used == length && (code == value || code == katakana || code == mark))
+	if (used == length &&
+	    (code == value ||
+	     code == katakana ||
+	     code == mark))
 		return 1;
 
 	/* The half-width katakana of one unit, with its voiced mark. */
@@ -1011,7 +1014,8 @@ edit_capitalize(
 			letter = ja_engine_half_mark(code);
 
 		/* Anything but a letter stays. */
-		if (!((letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z')))
+		if (!((letter >= 'a' && letter <= 'z') ||
+		      (letter >= 'A' && letter <= 'Z')))
 			continue;
 
 		/* A capital, or for the second way only the first letter. */

@@ -165,7 +165,9 @@ ja_undo_end(
 
 	/* A commit the application was not given whole cannot be taken back. */
 	length = out->commit_length - start;
-	if (!complete || length == 0U || length > sizeof(record->given)) {
+	if (!complete ||
+	    length == 0U ||
+	    length > sizeof(record->given)) {
 		ja_undo_discard(core);
 		return;
 	}
@@ -305,11 +307,15 @@ ja_core_undo(
 
 	/* Only with nothing composed, in a conversion nothing was typed into, or on kana an undo gave back. */
 	composing = ja_core_composing(core);
-	if (composing && core->converting && core->typed)
+	if (composing &&
+	    core->converting &&
+	    core->typed)
 		return false;
 
 	/* Kana being typed are not put aside for an older commit. */
-	if (composing && !core->converting && !core->restored)
+	if (composing &&
+	    !core->converting &&
+	    !core->restored)
 		return false;
 
 	/* The application's text must end with what the commit gave it. */
