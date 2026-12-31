@@ -73,6 +73,8 @@ library_rows_build(
 		library_rows_release(rows);
 		return 0;
 	}
+
+	/* No words match every visit. */
 	if (words == NULL)
 		words = "";
 
@@ -87,10 +89,14 @@ library_rows_build(
 		free(built);
 		return ENOMEM;
 	}
+
+	/* Keeps each visit's moment and place. */
 	for (i = 0U; i < list->count; i++) {
 		entries[i].when_ms = list->visits[i].when_ms;
 		entries[i].visit = i;
 	}
+
+	/* Puts the newest first. */
 	qsort(entries, list->count, sizeof(*entries), rows_newer);
 
 	/* A day at a time, newest first. */
@@ -128,6 +134,8 @@ library_rows_build(
 			count++;
 			heading = count;
 		}
+
+		/* A row for the visit, under its day's heading. */
 		row = &built[count];
 		row->from_ms = from;
 		row->to_ms = to;
@@ -135,6 +143,8 @@ library_rows_build(
 		count++;
 		built[heading - 1U].count++;
 	}
+
+	/* The sorting and the table are done with. */
 	free(entries);
 	free(table);
 
@@ -184,19 +194,29 @@ library_words_match(
 			word++;
 			continue;
 		}
+
+		/* Takes one word. */
 		end = word;
 		while (*end != '\0') {
 			blank = rows_blank(*end);
 			if (blank)
 				break;
+
+			/* Passes the word's byte. */
 			end++;
 		}
+
+		/* The word's length, and whether the title or the URL holds it. */
 		length = (size_t)(end - word);
 		found = rows_has_word(title, word, length);
 		if (!found)
 			found = rows_has_word(url, word, length);
+
+		/* A word neither holds refuses the visit. */
 		if (!found)
 			return 0;
+
+		/* Goes on after the word. */
 		word = end;
 	}
 
@@ -228,6 +248,8 @@ library_day(
 	moment = (time_t)(when_ms / 1000);
 	if ((int64_t)moment != when_ms / 1000)
 		return;
+
+	/* Finds the day of the moment in local time. */
 	local = localtime(&moment);
 	if (local == NULL)
 		return;
@@ -249,6 +271,8 @@ library_day(
 	*from_ms = (int64_t)first * 1000;
 	if (*from_ms > when_ms)
 		*from_ms = when_ms;
+
+	/* The next day's start ends this one. */
 	*to_ms = (int64_t)after * 1000;
 }
 
@@ -261,17 +285,25 @@ rows_newer(
 	const struct rows_entry *a;
 	const struct rows_entry *b;
 
+	/* The two visits. */
 	a = first;
 	b = second;
 	if (a->when_ms > b->when_ms)
 		return -1;
+
+	/* The later moment sorts first. */
 	if (a->when_ms < b->when_ms)
 		return 1;
+
+	/* Of one moment, the later visit sorts first. */
 	if (a->visit > b->visit)
 		return -1;
+
+	/* Of one moment, the earlier visit sorts after. */
 	if (a->visit < b->visit)
 		return 1;
 
+	/* Both are the same. */
 	return 0;
 }
 
@@ -282,10 +314,12 @@ rows_table_size(
 {
 	size_t size;
 
+	/* A table twice the count at least, a power of two. */
 	size = ROWS_TABLE_LEAST;
 	while (size < count * 2U)
 		size *= 2U;
 
+	/* Succeeded: the table's size. */
 	return size;
 }
 
@@ -303,6 +337,7 @@ rows_add_page(
 	size_t slot;
 	int same;
 
+	/* The URL's place in the table of this day. */
 	url = list->visits[visit].url;
 	hash = rows_hash(url, day);
 	slot = (size_t)hash & (size - 1U);
@@ -314,8 +349,12 @@ rows_add_page(
 			if (same == 0)
 				return 0;
 		}
+
+		/* Looks at the next slot. */
 		slot = (slot + 1U) & (size - 1U);
 	}
+
+	/* Keeps the visit in the free slot. */
 	table[slot].visit = visit + 1U;
 	table[slot].day = day;
 
@@ -332,6 +371,7 @@ rows_hash(
 	uint64_t hash;
 	size_t i;
 
+	/* Mixes the day in first. */
 	hash = 14695981039346656037ULL ^ (uint64_t)day;
 	hash *= 1099511628211ULL;
 	for (i = 0U; url[i] != '\0'; i++) {
@@ -339,6 +379,7 @@ rows_hash(
 		hash *= 1099511628211ULL;
 	}
 
+	/* Succeeded: the hash. */
 	return hash;
 }
 
@@ -350,6 +391,7 @@ rows_blank(
 	if (byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' || byte == '\f' || byte == '\v')
 		return 1;
 
+	/* Any other byte is not a blank. */
 	return 0;
 }
 
@@ -361,6 +403,7 @@ rows_lower(
 	if (byte >= 'A' && byte <= 'Z')
 		return (char)(byte - 'A' + 'a');
 
+	/* Any other byte stays as it is. */
 	return byte;
 }
 
@@ -384,6 +427,8 @@ rows_has_word(
 			if (first != second || first == '\0')
 				break;
 		}
+
+		/* The whole word was found. */
 		if (i == length)
 			return 1;
 	}

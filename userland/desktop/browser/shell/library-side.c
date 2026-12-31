@@ -56,6 +56,8 @@ library_side_build(
 	candidates = malloc(bookmarks->count * sizeof(*candidates));
 	if (candidates == NULL)
 		return ENOMEM;
+
+	/* Takes the folders, not the pages. */
 	count = 0U;
 	for (i = 0U; i < bookmarks->count; i++) {
 		if (bookmarks->items[i].url == NULL) {
@@ -63,6 +65,8 @@ library_side_build(
 			count++;
 		}
 	}
+
+	/* No folder leaves only the fixed rows. */
 	if (count == 0U) {
 		free(candidates);
 		return 0;
@@ -77,6 +81,8 @@ library_side_build(
 		free(candidates);
 		return ENOMEM;
 	}
+
+	/* The view owns the folders and their depths. */
 	view->folders = folders;
 	view->folder_depths = depths;
 
@@ -147,6 +153,8 @@ library_side_row_at(
 	side_list(panel, &list);
 	if (x < list.x || x >= list.x + list.width)
 		return 0;
+
+	/* A point outside the list is on no row. */
 	if (y < list.y || y >= list.y + list.height)
 		return 0;
 
@@ -156,8 +164,12 @@ library_side_row_at(
 		*folder = BOOKMARK_ROOT;
 		return 1;
 	}
+
+	/* A point past the last folder is on no row. */
 	if (row < SIDE_FIXED || (size_t)(row - SIDE_FIXED) >= view->folder_count)
 		return 0;
+
+	/* The folder of the row. */
 	*folder = view->bookmarks->items[view->folders[row - SIDE_FIXED]].id;
 
 	/* Succeeded: a folder. */
@@ -191,10 +203,14 @@ side_add_folders(
 	/* The tree is never deeper than the bookmarks allow. */
 	if (depth > BOOKMARK_DEEPEST)
 		return;
+
+	/* Takes the folders under this one, each with those under it. */
 	for (i = 0U; i < count; i++) {
 		folder = &view->bookmarks->items[candidates[i]];
 		if (folder->parent != parent)
 			continue;
+
+		/* Keeps the folder and how deep it is. */
 		view->folders[view->folder_count] = candidates[i];
 		view->folder_depths[view->folder_count] = (uint8_t)depth;
 		view->folder_count++;
@@ -231,6 +247,8 @@ side_row(
 	indent = depth * SIDE_INDENT;
 	if (indent > list->width / 2)
 		indent = list->width / 2;
+
+	/* The row is inset by its depth. */
 	item.x = list->x + indent;
 	item.width = list->width - indent;
 
@@ -238,6 +256,8 @@ side_row(
 	current = 0;
 	if (view->place == place)
 		current = 1;
+
+	/* Draws the row and goes to its place when pressed. */
 	pressed = kl_sidebar_item(ui, style, LIBRARY_ID_SIDE, index, &item, icon, label, current);
 	if (pressed)
 		library_view_go(view, place);

@@ -51,6 +51,8 @@ bookmark_store_load(
 	error = library_lock(folder, &lock);
 	if (error == ENOENT)
 		return 0;
+
+	/* A lock that cannot be taken ends the load. */
 	if (error != 0)
 		return error;
 
@@ -62,6 +64,8 @@ bookmark_store_load(
 		list->next_id = 1U;
 		return error;
 	}
+
+	/* The file's bytes are read into the list. */
 	free(data);
 
 	/* Succeeded: the list holds the file. */
@@ -86,6 +90,8 @@ bookmark_store_change(
 	error = library_folder_make(folder);
 	if (error != 0)
 		return error;
+
+	/* Holds off other programs while the file is changed. */
 	error = library_lock(folder, &lock);
 	if (error != 0)
 		return error;
@@ -96,7 +102,12 @@ bookmark_store_change(
 	if (error != 0)
 		bookmark_release(list);
 
-	return error;
+	/* Reports why the bookmarks could not be changed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -120,6 +131,8 @@ bookmark_store_read(
 		list->next_id = 1U;
 		return 0;
 	}
+
+	/* A file that cannot be read is not written over. */
 	if (error != 0)
 		return error;
 
@@ -170,17 +183,25 @@ bookmark_store_change_locked(
 				error = EINVAL;
 				break;
 			}
+
+			/* What follows goes into the folder just made. */
 			changes[i].parent = changes[number].id;
 			made = 1;
 		}
+
+		/* Makes the change. */
 		error = bookmark_apply(list, &changes[i]);
 	}
+
+	/* A folder made is where the next bookmark goes. */
 	if (made)
 		list->last_folder = last_folder;
 
 	/* What cannot be read of the old file is kept aside before it is lost. */
 	if (error == 0 && list->skipped != 0U)
 		error = library_file_replace(folder, BOOKMARK_SAVED_FILE, data, length);
+
+	/* The old file's bytes are no longer needed. */
 	free(data);
 	if (error != 0)
 		return error;
@@ -210,8 +231,15 @@ bookmark_store_write(
 	error = bookmark_text(list, &text, &length);
 	if (error != 0)
 		return error;
+
+	/* Puts the new file in the old one's place. */
 	error = library_file_replace(folder, BOOKMARK_FILE, text, length);
 	free(text);
 
-	return error;
+	/* Reports why the file could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
