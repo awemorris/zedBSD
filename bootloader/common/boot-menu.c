@@ -110,7 +110,7 @@ static const struct menu_screen_entry screens[] = {
 	{ "Recovery", "Starts a system image from the EFI partition with a text console. The installed system is not used and stays as it is.",
 	  menu_recovery_fill, menu_recovery_row, menu_recovery_enter, NULL },
 	{ "zedBSD could not be started", "", menu_failed_fill, menu_failed_row, menu_failed_enter, menu_failed_key },
-	{ "Command line", "Everything the menu does, typed.", menu_cli_fill, menu_cli_row, menu_cli_enter, menu_cli_key },
+	{ "Command line", "Everything the menu does, typed.", NULL, NULL, NULL, menu_cli_key },
 	{ "Start another system", "The machine restarts and starts the one you choose, this time only.", other_fill, other_row, other_enter, NULL },
 };
 
@@ -292,6 +292,10 @@ zbl_menu_open_cli(
 	if (menu == NULL)
 		return ZBL_MENU_NONE;
 
+	/* Without storage for the command line the shown screen stays. */
+	if (menu->machine->ok == NULL)
+		return ZBL_MENU_DRAW;
+
 	/* The main screen with nothing behind it, which reads no disk. */
 	(void)menu_start_over(menu, ZBL_MENU_MAIN);
 	action = menu_go(menu, ZBL_MENU_CLI);
@@ -349,6 +353,12 @@ zbl_menu_refuse(
 	if (menu == NULL || text == NULL)
 		return;
 
+	/* On the command line the refusal is a part of the output. */
+	if (menu->screen == ZBL_MENU_CLI && menu->machine->ok != NULL) {
+		menu_cli_refused(menu, text);
+		return;
+	}
+
 	/* Keeps a copy, cut to the room. */
 	menu_text_start(&refusal, menu->refusal, sizeof(menu->refusal));
 	menu_text(&refusal, text);
@@ -379,7 +389,6 @@ zbl_menu_page(
 	page->rows = menu->shown_count;
 	page->selected = menu->selected;
 	page->narrows = 0;
-	page->console = menu->screen == ZBL_MENU_CLI;
 	list = screen_is_list(menu->screen);
 	if (list)
 		page->narrows = list_narrows(menu);
@@ -502,6 +511,10 @@ menu_go(
 	if (menu->depth >= ZBL_MENU_STACK_MAX)
 		return ZBL_MENU_NONE;
 
+	/* Without storage for it the command line is not opened. */
+	if (screen == ZBL_MENU_CLI && menu->machine->ok == NULL)
+		return ZBL_MENU_DRAW;
+
 	/* Remembers the screen left and its row. */
 	menu->stack[menu->depth].screen = menu->screen;
 	menu->stack[menu->depth].selected = menu->selected;
@@ -511,12 +524,6 @@ menu_go(
 	menu->screen = screen;
 	menu->filter_length = 0U;
 	menu->filter[0] = '\0';
-
-	/* The command line starts with nothing typed. */
-	if (screen == ZBL_MENU_CLI) {
-		menu->typed_length = 0U;
-		menu->typed[0] = '\0';
-	}
 
 	/* Makes its rows. */
 	menu_show(menu);

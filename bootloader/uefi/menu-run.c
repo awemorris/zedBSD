@@ -124,6 +124,7 @@ zbl_uefi_menu_run(
 			pictures_draw(&pictures, run);
 			break;
 		case ZBL_MENU_NONE:
+		case ZBL_MENU_RUN:
 			break;
 		}
 
