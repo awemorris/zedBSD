@@ -373,13 +373,23 @@ send_data_request(
 
 /*
  * Takes the Monitor Ready of the server: answers with the capabilities, when
- * the server sent its own, and with the formats held, then reports ready.
+ * the server sent its own, and with the formats held, then reports ready.  A
+ * second one starts the clipboard over, so what either side waited for is gone.
  */
 static int
 take_monitor_ready(
 	struct rdp_clip *clip)
 {
+	int waited;
 	int error;
+
+	/* Forgets the requests from before: neither side answers them any more. */
+	waited = clip->asked;
+	clip->asked = 0;
+	clip->again = 0;
+	clip->wanted = 0U;
+	if (waited != 0)
+		clip->ops->text(clip->ctx, NULL, 0U);
 
 	/* A server that sent no capabilities is sent none. */
 	if (clip->peer_caps != 0) {

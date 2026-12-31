@@ -183,6 +183,7 @@ static void test_clip_short_names(void);
 static void test_clip_receive_text(void);
 static void test_clip_send_text(void);
 static void test_clip_states(void);
+static void test_clip_ready_again(void);
 static void test_clip_long_message(void);
 struct clip_client;
 static void clip_client_open(struct clip_client *x, uint16_t ids, uint16_t clip_id, uint8_t join_result);
@@ -268,6 +269,7 @@ main(
 	test_clip_receive_text();
 	test_clip_send_text();
 	test_clip_states();
+	test_clip_ready_again();
 	test_clip_long_message();
 
 	/* Tests the clipboard's channel through the client, and doing without it. */
@@ -4495,6 +4497,40 @@ test_clip_states(
 	clip_message(&clip, 0x0003U, 0x0002U, NULL, 0U);
 	clip_message(&clip, 0x0004U, 0U, request, sizeof(request));
 	expect_response(&r, 4U, 0x0005U, 0x0002U);
+	clip_close(&r);
+}
+
+/* A second Monitor Ready ends what both sides waited for, and the clipboard works on. */
+static void
+test_clip_ready_again(
+	void)
+{
+	static const uint8_t request[4] = { 13U, 0, 0, 0 };
+	static const uint8_t text[4] = { 'a', 0, 0, 0 };
+	struct clip_record r;
+	struct rdp_clip clip;
+	size_t before;
+
+	/* A request on each side has no answer yet. */
+	clip_open(&r, &clip);
+	clip_message(&clip, 0x0001U, 0U, NULL, 0U);
+	assert(rdp_clip_offer(&clip, 1) == RDP_OK);
+	assert(rdp_clip_request(&clip) == RDP_OK);
+	clip_message(&clip, 0x0004U, 0U, request, sizeof(request));
+	assert(r.requests == 1);
+
+	/* The server starts over: this side's wait ends without a text, and its own request is gone. */
+	clip_message(&clip, 0x0001U, 0U, NULL, 0U);
+	assert(r.texts == 1 && r.no_text == 1);
+	before = r.count;
+	assert(rdp_clip_send(&clip, "x", 1U) == RDP_OK);
+	assert(r.count == before);
+
+	/* The next request goes out and is answered. */
+	assert(rdp_clip_request(&clip) == RDP_OK);
+	assert(r.count == before + 1U);
+	clip_message(&clip, 0x0005U, 0x0001U, text, sizeof(text));
+	assert(r.texts == 2 && r.no_text == 0 && r.text.len == 1U);
 	clip_close(&r);
 }
 
