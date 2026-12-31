@@ -222,8 +222,10 @@ void wb_idb_leaf_close(struct wb_idb_leaf *leaf);
  * number item (the count of items being the end).  next gives the item at the
  * cursor and moves on; *present is 0 at the end.  The key of the item points
  * into the cursor and holds until the next call; it may be given to seek on
- * the same cursor.  Each returns 0, EINVAL or ENOMEM, and after ENOMEM the
- * cursor can still be used.
+ * the same cursor.  Each returns 0, EINVAL or ENOMEM.  After next's ENOMEM
+ * the same call can be made again.  After ENOMEM of seek or at the cursor may
+ * be at the end and the key it gave is no longer valid: place it again with
+ * a key the caller keeps.
  */
 int wb_idb_leaf_seek(const struct wb_idb_leaf *leaf, struct wb_idb_leaf_cursor *cursor, const unsigned char *key, size_t key_length, int *found);
 int wb_idb_leaf_at(const struct wb_idb_leaf *leaf, struct wb_idb_leaf_cursor *cursor, uint64_t item);
