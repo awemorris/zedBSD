@@ -478,8 +478,8 @@ check_workgroup_sizes(
 		{2, 129, 1, "maxComputeInvocationsPerWorkgroup"},
 		{2147483648U, 1, 1, "maxComputeWorkgroupSizeX"},
 		{4294967295U, 1, 1, "maxComputeWorkgroupSizeX"},
-		{65536, 65536, 65536, "maxComputeWorkgroupSizeX"},
-		{2147483648U, 2147483648U, 4, "maxComputeWorkgroupSizeX"}
+		{65536, 65536, 65536, "more invocations than"},
+		{2147483648U, 2147483648U, 4, "more invocations than"}
 	};
 	static const char *literal =
 		"@compute @workgroup_size(%uu, %uu, %uu) fn main() {}\n";
