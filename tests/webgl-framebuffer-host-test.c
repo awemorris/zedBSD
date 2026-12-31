@@ -1691,10 +1691,15 @@ test_float_targets(
 	webgl_get_parameter(context, GL_IMPLEMENTATION_COLOR_READ_FORMAT, &value);
 	check(value.as.unsigneds[0] == GL_RGBA, "of RGBA");
 
-	/* The read type of an incomplete one stays bytes. */
+	/* An incomplete one has neither a read format nor a read type. */
 	depth = renderbuffer_make(context, GL_DEPTH_COMPONENT16, 2, 2);
 	give_renderbuffer(context, GL_DEPTH_ATTACHMENT, depth);
-	check(read_type_of(context) == GL_UNSIGNED_BYTE, "an incomplete float framebuffer answers bytes");
+	webgl_get_parameter(context, GL_IMPLEMENTATION_COLOR_READ_FORMAT, &value);
+	check(value.kind == WEBGL_VALUE_NULL, "an incomplete float framebuffer has no read format");
+	expect(context, GL_INVALID_OPERATION, "which is an invalid operation");
+	webgl_get_parameter(context, GL_IMPLEMENTATION_COLOR_READ_TYPE, &value);
+	check(value.kind == WEBGL_VALUE_NULL, "and no read type");
+	expect(context, GL_INVALID_OPERATION, "an invalid operation too");
 	give_renderbuffer(context, GL_DEPTH_ATTACHMENT, NULL);
 
 	/* Fixed colours answer UNSIGNED_NORMALIZED; depth and stencil have no one type; nothing attached has none. */

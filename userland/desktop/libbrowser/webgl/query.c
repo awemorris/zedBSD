@@ -559,7 +559,8 @@ query_framebuffer_bits(
 
 /*
  * The format and type readPixels takes of what is read: RGBA of floats from a
- * complete framebuffer of floats or half floats, else of unsigned bytes.
+ * framebuffer of floats or half floats, else of unsigned bytes.  Only a
+ * complete framebuffer has them.
  */
 static int
 query_read_pair(
@@ -570,22 +571,27 @@ query_read_pair(
 	GLenum type;
 	GLenum status;
 
+	/* The two names alone. */
+	if (name != GL_IMPLEMENTATION_COLOR_READ_FORMAT && name != GL_IMPLEMENTATION_COLOR_READ_TYPE)
+		return 0;
+
+	/* An incomplete framebuffer has nothing to read: the answer stays null. */
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	if (status != GL_FRAMEBUFFER_COMPLETE) {
+		webgl_error(context, "getParameter", GL_INVALID_OPERATION, "the framebuffer is incomplete");
+		return 1;
+	}
+
 	/* The format is RGBA of everything read. */
 	if (name == GL_IMPLEMENTATION_COLOR_READ_FORMAT) {
 		answer_uint(value, GL_RGBA);
 		return 1;
 	}
-	if (name != GL_IMPLEMENTATION_COLOR_READ_TYPE)
-		return 0;
 
-	/* Floats of a float target that can be read. */
+	/* Floats of a float target, else bytes. */
 	type = webgl_framebuffer_colour_type(context);
-	if (type != GL_UNSIGNED_BYTE) {
-		status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
-		type = GL_UNSIGNED_BYTE;
-		if (status == GL_FRAMEBUFFER_COMPLETE)
-			type = GL_FLOAT;
-	}
+	if (type != GL_UNSIGNED_BYTE)
+		type = GL_FLOAT;
 	answer_uint(value, type);
 
 	/* Succeeded: answered. */
