@@ -349,6 +349,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/grid-text.c \
 	$(LIBBROWSER_DIR)/css/flex-text.c \
 	$(LIBBROWSER_DIR)/css/anchor.c \
+	$(LIBBROWSER_DIR)/css/timeline.c \
 	$(LIBBROWSER_DIR)/css/math-text.c \
 	$(LIBBROWSER_DIR)/css/gradient.c \
 	$(LIBBROWSER_DIR)/css/color-space.c \
