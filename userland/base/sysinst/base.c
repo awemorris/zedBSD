@@ -22,6 +22,7 @@
 
 #include "report.h"
 #include "sysinst.h"
+#include "../common/esp-path.h"
 #include "../../desktop/installer/admin/index.h"
 #include "../../desktop/installer/admin/payload.h"
 #include "../../desktop/installer/admin/unpack.h"
@@ -57,9 +58,10 @@
  * Where the loader goes: the ESP, which the kernel publishes at /boot/efi.
  *
  * The installer puts the loader at EFI/BOOT/BOOTX64.EFI, and at
- * EFI/ZEDBSD/BOOTX64.EFI when another system's loader is at the first.  The
- * mark is what only zedBSD's loader holds (the path of its configuration
- * file), searched for in UTF-16LE.
+ * EFI/ZEDBSD/BOOTX64.EFI when another system's loader is at the first.  Another
+ * system may have written these names in another case, so they are looked for
+ * without it.  The mark is what only zedBSD's loader holds (the path of its
+ * configuration file), searched for in UTF-16LE.
  */
 #define BASE_ESP_REL			"boot/efi"
 #define BASE_LOADER_OWN_DIR		"EFI/ZEDBSD"
@@ -138,6 +140,31 @@ struct base_tarball {
 	char text[INDEX_BYTES_MAX + 1U];
 };
 
+/*
+ * Whether there is a loader in the ESP that can be replaced, and what became of
+ * it, as the step that puts the loader in place tells its caller.
+ */
+enum base_loader_outcome {
+	BASE_LOADER_CURRENT,	/* nothing had to be done */
+	BASE_LOADER_REPLACED,	/* the new one is in place */
+	BASE_LOADER_NO_ESP,	/* there is no /boot/efi */
+	BASE_LOADER_ABSENT	/* none there, or not zedBSD's */
+};
+
+/*
+ * The names of the loader and of the files beside it, as they are in the ESP.
+ *
+ * base_find_loader() fills it, and it lives while the loader is replaced; a
+ * file that is not there yet has the name it is to be given.
+ */
+struct base_loader_names {
+	char path[BASE_PATH_MAX];	/* the loader, from the ESP's root */
+	char loader[16];
+	char added[16];			/* BASE_LOADER_NEW */
+	char old[16];			/* BASE_LOADER_OLD */
+	char old_added[16];		/* BASE_LOADER_OLD_NEW */
+};
+
 static int base_is_running_system(const char *package_root);
 static int base_record_matches(int root_fd, const char *record, const char *digest, struct su_version *version);
 static int base_kernel_digest(int root_fd, char digest[65]);
@@ -175,9 +202,11 @@ static int base_replace_file(int directory_fd, const char *name, const char *tem
 static int base_has_loader_mark(int directory_fd, const char *name);
 static void base_loader_note(const char *reason);
 static int base_file_clusters(int directory_fd, const char *name, uint64_t cluster, uint64_t *clusters);
-static int base_keep_loader(int directory_fd, int root_fd, const uint8_t digest[32], const char **reason);
-static int base_place_efi_loader(int root_fd);
-static int base_place_loader(int root_fd);
+static int base_keep_loader(int directory_fd, int root_fd, const struct base_loader_names *names, const uint8_t digest[32], const char **reason);
+static int base_name_beside(int directory_fd, const char *name, char *found, size_t size);
+static int base_find_loader(int root_fd, int *directory_fd, struct base_loader_names *names, enum base_loader_outcome *outcome, const char **reason);
+static int base_place_efi_loader(int root_fd, enum base_loader_outcome *outcome);
+static int base_place_loader(int root_fd, enum base_loader_outcome *outcome);
 static void base_swap_records(int root_fd);
 static int base_hand_over(int lock_fd, int packages, int failed);
 
@@ -600,6 +629,7 @@ su_base_upgrade(
 	struct release_config config;
 	struct base_job jobs[BASE_JOB_COUNT];
 	struct base_stage stage;
+	enum base_loader_outcome outcome;
 	unsigned count;
 	char *text;
 	size_t length;
@@ -752,7 +782,7 @@ su_base_upgrade(
 			placed_kernel = 1;
 
 			/* The loader that comes with the kernel; a failure ends the upgrade in part. */
-			status = base_place_loader(root_fd);
+			status = base_place_loader(root_fd, &outcome);
 			if (status != 0)
 				failed = 1;
 		}
@@ -2534,13 +2564,15 @@ base_file_clusters(
  * touched.  When the ESP has room neither for both nor for the new loader
  * alone, the copy from before is removed if that makes room, and only when
  * both it and the loader hold the mark, so that the last good loader is never
- * removed.  digest is the loader's SHA-256.  Returns 1 when BOOTX64.OLD is
+ * removed.  The files are those of names, which may be written in another case
+ * than here.  digest is the loader's SHA-256.  Returns 1 when BOOTX64.OLD is
  * the loader, else 0 and in *reason why; the loader is replaced either way.
  */
 static int
 base_keep_loader(
 	int directory_fd,
 	int root_fd,
+	const struct base_loader_names *names,
 	const uint8_t digest[32],
 	const char **reason)
 {
@@ -2567,7 +2599,7 @@ base_keep_loader(
 	int error;
 
 	/* Clears away a copy that a cut left unfinished. */
-	(void)unlinkat(directory_fd, BASE_LOADER_OLD_NEW, 0);
+	(void)unlinkat(directory_fd, names->old_added, 0);
 
 	/* Asks for the free room of the ESP, which is counted in its clusters. */
 	error = fstatvfs(directory_fd, &volume);
@@ -2580,7 +2612,7 @@ base_keep_loader(
 		cluster = (uint64_t)volume.f_frsize;
 
 	/* Counts the loader and the new one. */
-	error = base_file_clusters(directory_fd, BASE_LOADER_NAME, cluster, &current);
+	error = base_file_clusters(directory_fd, names->loader, cluster, &current);
 	if (error == 0)
 		error = base_file_clusters(root_fd, BASE_STAGE_LOADER_REL, cluster, &wanted);
 	if (error != 0) {
@@ -2590,7 +2622,7 @@ base_keep_loader(
 
 	/* Counts the copy from before, which may not be there. */
 	older_present = 1;
-	error = base_file_clusters(directory_fd, BASE_LOADER_OLD, cluster, &older);
+	error = base_file_clusters(directory_fd, names->old, cluster, &older);
 	if (error == ENOENT) {
 		older_present = 0;
 	} else if (error != 0) {
@@ -2599,17 +2631,17 @@ base_keep_loader(
 	}
 
 	/* Counts a new file left over, which may not be there. */
-	error = base_file_clusters(directory_fd, BASE_LOADER_NEW, cluster, &left);
+	error = base_file_clusters(directory_fd, names->added, cluster, &left);
 	if (error != 0 && error != ENOENT) {
 		*reason = strerror(error);
 		return 0;
 	}
 
 	/* Asks whose the loader and the copy are; one that cannot be read is not zedBSD's. */
-	marked = base_has_loader_mark(directory_fd, BASE_LOADER_NAME);
+	marked = base_has_loader_mark(directory_fd, names->loader);
 	older_marked = 0;
 	if (older_present)
-		older_marked = base_has_loader_mark(directory_fd, BASE_LOADER_OLD);
+		older_marked = base_has_loader_mark(directory_fd, names->old);
 
 	/* A copy with something in it and no mark is another's. */
 	foreign = 0;
@@ -2638,7 +2670,7 @@ base_keep_loader(
 			return 0;
 
 		/* Removes the copy and writes the directory out, so that its clusters are free. */
-		error = unlinkat(directory_fd, BASE_LOADER_OLD, 0);
+		error = unlinkat(directory_fd, names->old, 0);
 		if (error != 0) {
 			*reason = strerror(errno);
 			return 0;
@@ -2651,7 +2683,7 @@ base_keep_loader(
 
 	/* The copy from before may be the loader already. */
 	if (older_present) {
-		error = su_records_sha256_file(directory_fd, BASE_LOADER_OLD, older_digest);
+		error = su_records_sha256_file(directory_fd, names->old, older_digest);
 		if (error == 0) {
 			difference = memcmp(older_digest, digest, sizeof(older_digest));
 			if (difference == 0)
@@ -2682,7 +2714,7 @@ base_keep_loader(
 	/* Makes an empty file first when there is no copy, so that the rename of the new one replaces a file. */
 	made = 0;
 	if (!older_present) {
-		fd = openat(directory_fd, BASE_LOADER_OLD, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+		fd = openat(directory_fd, names->old, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
 		if (fd < 0) {
 			*reason = strerror(errno);
 			return 0;
@@ -2692,15 +2724,15 @@ base_keep_loader(
 	}
 
 	/* Writes the copy beside, checks it and renames it over. */
-	error = base_replace_file(directory_fd, BASE_LOADER_OLD, BASE_LOADER_OLD_NEW, directory_fd, BASE_LOADER_NAME, digest);
+	error = base_replace_file(directory_fd, names->old, names->old_added, directory_fd, names->loader, digest);
 	if (error != 0) {
 		*reason = strerror(error);
 
 		/* The empty file made for the copy does not stay. */
 		if (made) {
-			error = base_file_clusters(directory_fd, BASE_LOADER_OLD, cluster, &older);
+			error = base_file_clusters(directory_fd, names->old, cluster, &older);
 			if (error == 0 && older == 0)
-				(void)unlinkat(directory_fd, BASE_LOADER_OLD, 0);
+				(void)unlinkat(directory_fd, names->old, 0);
 		}
 
 		/* Reports that there is no copy of this loader. */
@@ -2712,37 +2744,72 @@ base_keep_loader(
 }
 
 /*
- * Puts the staged loader in the ESP (/boot/efi, which the kernel publishes).
+ * Finds a file beside the loader whatever the case of its name, and gives the
+ * name it is to have when it is not there.  Returns 0 or an errno value.
+ */
+static int
+base_name_beside(
+	int directory_fd,
+	const char *name,
+	char *found,
+	size_t size)
+{
+	int error;
+
+	/* The name the file has, or the one it is made under. */
+	error = esp_path_find(directory_fd, name, found, size);
+	if (error == ENOENT) {
+		snprintf(found, size, "%s", name);
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: found is the name of the file that is there. */
+	return 0;
+}
+
+/*
+ * Finds the loader in the ESP (/boot/efi, which the kernel publishes) that may
+ * be replaced, and the names beside it.
  *
  * The installer puts the loader at EFI/BOOT/BOOTX64.EFI, or at
  * EFI/ZEDBSD/BOOTX64.EFI when another system's loader is at the first.  The
- * second is replaced if it is there; the first only when it holds the mark of
- * zedBSD's loader, so that another system's is never touched.  A loader is
- * never made new, and one that already is the staged one is left alone.  The
- * one replaced is kept as BOOTX64.OLD when it can be (base_keep_loader()).
- * Returns 0 (also when nothing was to be done, with a note) or an errno value.
+ * second is taken if it is there; the first only when it holds the mark of
+ * zedBSD's loader, so that another system's is never touched.  Returns 0 with
+ * *directory_fd the directory of the loader and *outcome BASE_LOADER_CURRENT;
+ * or 0 with -1, and in *outcome and *reason why there is none; or an errno
+ * value, which is told on the standard error.
  */
 static int
-base_place_efi_loader(
-	int root_fd)
+base_find_loader(
+	int root_fd,
+	int *directory_fd,
+	struct base_loader_names *names,
+	enum base_loader_outcome *outcome,
+	const char **reason)
 {
-	uint8_t wanted[32];
-	uint8_t current[32];
-	char path[BASE_PATH_MAX];
-	const char *directory;
-	const char *reason;
-	int kept;
+	char directory[BASE_PATH_MAX];
+	char *slash;
+	int is_default;
+	int marked;
 	int esp_fd;
-	int directory_fd;
-	int difference;
+	int fd;
 	int error;
+
+	/* Nothing is found yet. */
+	memset(names, 0, sizeof(*names));
+	*directory_fd = -1;
+	*outcome = BASE_LOADER_CURRENT;
+	*reason = NULL;
 
 	/* The ESP: a system started by BIOS, or a kernel with no FAT, has none. */
 	esp_fd = openat(root_fd, BASE_ESP_REL, O_RDONLY | O_DIRECTORY);
 	if (esp_fd < 0) {
 		error = errno;
 		if (error == ENOENT || error == ENOTDIR) {
-			base_loader_note("no ESP at /boot/efi");
+			*outcome = BASE_LOADER_NO_ESP;
+			*reason = "no ESP at /boot/efi";
 			return 0;
 		}
 		fprintf(stderr, "sysinst: /boot/efi: %s\n", strerror(error));
@@ -2750,78 +2817,141 @@ base_place_efi_loader(
 		return error;
 	}
 
-	/* The staged loader's digest. */
-	error = su_records_sha256_file(root_fd, BASE_STAGE_LOADER_REL, wanted);
-	if (error != 0) {
-		close(esp_fd);
-		fprintf(stderr, "sysinst: the staged loader: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: the staged loader: %s", strerror(error));
-		return error;
-	}
-
 	/* The loader that is there: the one beside another system's, else the default one. */
-	directory = BASE_LOADER_OWN_DIR;
-	snprintf(path, sizeof(path), "%s/%s", directory, BASE_LOADER_NAME);
-	if (faccessat(esp_fd, path, F_OK, 0) != 0) {
-		directory = BASE_LOADER_DEFAULT_DIR;
-		snprintf(path, sizeof(path), "%s/%s", directory, BASE_LOADER_NAME);
-		if (faccessat(esp_fd, path, F_OK, 0) != 0) {
-			close(esp_fd);
-			base_loader_note("no loader in the ESP");
-			return 0;
-		}
+	is_default = 0;
+	error = esp_path_find(esp_fd, BASE_LOADER_OWN_DIR "/" BASE_LOADER_NAME, names->path, sizeof(names->path));
+	if (error == ENOENT) {
+		is_default = 1;
+		error = esp_path_find(esp_fd, BASE_LOADER_DEFAULT_DIR "/" BASE_LOADER_NAME, names->path, sizeof(names->path));
 	}
-
-	/* One that is the staged loader already is left as it is. */
-	error = su_records_sha256_file(esp_fd, path, current);
-	if (error != 0) {
+	if (error == ENOENT) {
 		close(esp_fd);
-		fprintf(stderr, "sysinst: /boot/efi/%s: %s\n", path, strerror(error));
-		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", path, strerror(error));
-		return error;
-	}
-	difference = memcmp(current, wanted, sizeof(current));
-	if (difference == 0) {
-		close(esp_fd);
+		*outcome = BASE_LOADER_ABSENT;
+		*reason = "no loader in the ESP";
 		return 0;
 	}
-
-	/* The default place may hold another system's loader, which is not ours to replace. */
-	if (strcmp(directory, BASE_LOADER_DEFAULT_DIR) == 0) {
-		directory_fd = openat(esp_fd, directory, O_RDONLY | O_DIRECTORY);
-		if (directory_fd < 0 || !base_has_loader_mark(directory_fd, BASE_LOADER_NAME)) {
-			if (directory_fd >= 0)
-				close(directory_fd);
-			close(esp_fd);
-			base_loader_note("the loader in the ESP is not zedBSD's");
-			return 0;
-		}
-		close(directory_fd);
+	if (error != 0) {
+		close(esp_fd);
+		fprintf(stderr, "sysinst: /boot/efi: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: /boot/efi: %s", strerror(error));
+		return error;
 	}
 
+	/* Splits the path as it is found into the directory and the loader's name. */
+	snprintf(directory, sizeof(directory), "%s", names->path);
+	slash = strrchr(directory, '/');
+	*slash = '\0';
+	snprintf(names->loader, sizeof(names->loader), "%s", slash + 1);
+
 	/* Opens the directory of the loader. */
-	directory_fd = openat(esp_fd, directory, O_RDONLY | O_DIRECTORY);
-	close(esp_fd);
-	if (directory_fd < 0) {
+	error = 0;
+	fd = openat(esp_fd, directory, O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
 		error = errno;
+	close(esp_fd);
+	if (fd < 0) {
 		fprintf(stderr, "sysinst: /boot/efi/%s: %s\n", directory, strerror(error));
 		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", directory, strerror(error));
 		return error;
 	}
 
+	/* The default place may hold another system's loader, which is not ours to replace. */
+	if (is_default) {
+		marked = base_has_loader_mark(fd, names->loader);
+		if (!marked) {
+			close(fd);
+			*outcome = BASE_LOADER_ABSENT;
+			*reason = "the loader in the ESP is not zedBSD's";
+			return 0;
+		}
+	}
+
+	/* The names of the files beside it, as they are or as they are to be made. */
+	error = base_name_beside(fd, BASE_LOADER_NEW, names->added, sizeof(names->added));
+	if (error == 0)
+		error = base_name_beside(fd, BASE_LOADER_OLD, names->old, sizeof(names->old));
+	if (error == 0)
+		error = base_name_beside(fd, BASE_LOADER_OLD_NEW, names->old_added, sizeof(names->old_added));
+	if (error != 0) {
+		close(fd);
+		fprintf(stderr, "sysinst: /boot/efi/%s: %s\n", directory, strerror(error));
+		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", directory, strerror(error));
+		return error;
+	}
+
+	/* Succeeded: the caller has the directory of the loader. */
+	*directory_fd = fd;
+	return 0;
+}
+
+/*
+ * Puts the staged loader in the ESP.
+ *
+ * The loader that is replaced is the one base_find_loader() takes.  A loader is
+ * never made new, and one that already is the staged one is left alone.  The
+ * one replaced is kept as BOOTX64.OLD when it can be (base_keep_loader()).
+ * Returns 0 (also when nothing was to be done, with a note) or an errno value;
+ * *outcome tells what became of the loader when 0 is returned.
+ */
+static int
+base_place_efi_loader(
+	int root_fd,
+	enum base_loader_outcome *outcome)
+{
+	struct base_loader_names names;
+	uint8_t wanted[32];
+	uint8_t current[32];
+	const char *reason;
+	int kept;
+	int directory_fd;
+	int difference;
+	int error;
+
+	/* Finds the loader that may be replaced; why there is none is told. */
+	error = base_find_loader(root_fd, &directory_fd, &names, outcome, &reason);
+	if (error != 0)
+		return error;
+	if (directory_fd < 0) {
+		base_loader_note(reason);
+		return 0;
+	}
+
+	/* The staged loader's digest. */
+	error = su_records_sha256_file(root_fd, BASE_STAGE_LOADER_REL, wanted);
+	if (error != 0) {
+		close(directory_fd);
+		fprintf(stderr, "sysinst: the staged loader: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: the staged loader: %s", strerror(error));
+		return error;
+	}
+
+	/* One that is the staged loader already is left as it is. */
+	error = su_records_sha256_file(directory_fd, names.loader, current);
+	if (error != 0) {
+		close(directory_fd);
+		fprintf(stderr, "sysinst: /boot/efi/%s: %s\n", names.path, strerror(error));
+		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", names.path, strerror(error));
+		return error;
+	}
+	difference = memcmp(current, wanted, sizeof(current));
+	if (difference == 0) {
+		close(directory_fd);
+		return 0;
+	}
+
 	/* Keeps the loader being replaced; the upgrade goes on without the copy. */
-	kept = base_keep_loader(directory_fd, root_fd, current, &reason);
+	kept = base_keep_loader(directory_fd, root_fd, &names, current, &reason);
 	if (!kept) {
 		report_loader_not_kept(reason);
 		syslog(LOG_NOTICE, "sysinst: the previous boot loader was not kept: %s", reason);
 	}
 
 	/* Puts the new loader in place. */
-	error = base_replace_file(directory_fd, BASE_LOADER_NAME, BASE_LOADER_NEW, root_fd, BASE_STAGE_LOADER_REL, wanted);
+	error = base_replace_file(directory_fd, names.loader, names.added, root_fd, BASE_STAGE_LOADER_REL, wanted);
 	close(directory_fd);
 	if (error != 0) {
-		fprintf(stderr, "sysinst: the loader cannot be put in /boot/efi/%s: %s\n", path, strerror(error));
-		syslog(LOG_ERR, "sysinst: the loader cannot be put in /boot/efi/%s: %s", path, strerror(error));
+		fprintf(stderr, "sysinst: the loader cannot be put in /boot/efi/%s: %s\n", names.path, strerror(error));
+		syslog(LOG_ERR, "sysinst: the loader cannot be put in /boot/efi/%s: %s", names.path, strerror(error));
 
 		/* A full ESP is one the user can do something about. */
 		if (error == ENOSPC)
@@ -2830,7 +2960,8 @@ base_place_efi_loader(
 	}
 
 	/* Succeeded: the loader is the release's. */
-	report_loader_updated(path);
+	report_loader_updated(names.path);
+	*outcome = BASE_LOADER_REPLACED;
 	return 0;
 }
 
@@ -2840,17 +2971,20 @@ base_place_efi_loader(
  * and prints nothing.  A loader
  * that cannot be put in place is told as an error and as a warning, and fails the step: the
  * kernel is already in place, so the upgrade ends in part (exit status 3).
- * Reports its step.  Returns 0 or 1.
+ * Reports its step.  Returns 0 or 1; *outcome tells what became of the loader
+ * when 0 is returned.
  */
 static int
 base_place_loader(
-	int root_fd)
+	int root_fd,
+	enum base_loader_outcome *outcome)
 {
 	int staged;
 	int failed;
 	int error;
 
-	/* What the stage holds. */
+	/* What the stage holds; with no loader there, there is nothing to do. */
+	*outcome = BASE_LOADER_CURRENT;
 	staged = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
 	if (!staged)
 		return 0;
@@ -2858,7 +2992,8 @@ base_place_loader(
 
 	/* Puts it in its place. */
 	failed = 0;
-	if (base_place_efi_loader(root_fd) != 0)
+	error = base_place_efi_loader(root_fd, outcome);
+	if (error != 0)
 		failed = 1;
 	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
 
