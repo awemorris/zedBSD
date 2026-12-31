@@ -750,6 +750,16 @@ Settings              compositor                    sessiond             passkey
 | The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
 | The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
 
+**What Settings and the screens are told.** Settings hears the state of the
+PIN (none, a PIN, or a Secure PIN) and whether the computer can hold a Secure
+PIN; the desktop tells it that it cannot until a screen offers to set one up.
+The login screen, the lock screen and the card name a Secure PIN by its own
+name. When the chip does not judge it (`chip-gone`, `device`) they say that the
+Secure PIN cannot be used now, with what is left to sign in with (the password,
+the recovery code on the card, or another way), and take it out of the ways
+offered; `busy` asks to try again. The words are in
+[`pin-words.h`](../../userland/desktop/wayland/pin-words.h).
+
 **Who decides.** `sessiond` keeps the change from the asking to its end and
 alone decides whether the person has to confirm who they are. Neither the
 application nor the compositor has a word for "confirmed": the compositor
