@@ -167,7 +167,6 @@ struct disk {
 	size_t cut_at;
 	int power;			/* the end at cut_at is a power cut */
 	int dead;
-	size_t catalogue_written;	/* one past the change that wrote a C last */
 	unsigned catalogue_failures;
 };
 
@@ -530,8 +529,6 @@ disk_change(
 		result = inner->remove(disk->store, space, key);
 	if (error != 0)
 		wb_crash_store_fail_placed(disk->store, 0, 0);
-	if (result == 0 && op == 'W' && key[0] == 'c')
-		disk->catalogue_written = change + 1U;
 	return result;
 }
 
@@ -1429,13 +1426,15 @@ op_checkpoint(
 	wb_idb_checkpoint_start(database);
 }
 
-/* Whether what a call told stands: the program did not end, or the C the answer rests on was written first. */
+/*
+ * Whether what a call said was told at all: a program that ended during the
+ * call never gave the answer, whatever the engine went on to say in the test.
+ */
 static int
-durable(
-	struct bench *bench,
-	size_t started)
+answered(
+	struct bench *bench)
 {
-	return dead(bench) == 0 || bench->disk.catalogue_written > started;
+	return dead(bench) == 0;
 }
 
 static int
@@ -1451,7 +1450,6 @@ op_delete(
 	enum wb_idb_result result;
 	unsigned failures;
 	unsigned count;
-	size_t started;
 
 	if (jobs_on(bench, who) != 0)
 		return 0;
@@ -1462,7 +1460,6 @@ op_delete(
 		wb_idb_site_leave(site, bench->held[who]);
 		bench->held[who] = NULL;
 	}
-	started = bench->disk.changes;
 	failures = bench->disk.catalogue_failures;
 	units_of(&name, database_names[who % NAMES]);
 	result = wb_idb_site_remove(site, &name);
@@ -1478,7 +1475,7 @@ op_delete(
 	if (bench->disk.catalogue_failures > failures)
 		oracle->any = 1;
 	if (result == WB_IDB_OK) {
-		if (durable(bench, started) != 0) {
+		if (answered(bench) != 0) {
 			memset(&oracle->confirmed, 0, sizeof(oracle->confirmed));
 			told_clear(oracle);
 		} else {
@@ -1511,21 +1508,19 @@ op_aside(
 	struct oracle *oracle = &bench->oracles[who];
 	struct state old;
 	enum wb_idb_result result;
-	size_t started;
 
 	if (bench->held[who] == NULL || jobs_on(bench, who) != 0 || bench->held[who]->lost != 0)
 		return 0;
 	site = site_of(bench, who, &result);
 	if (result != WB_IDB_OK)
 		return dead(bench);
-	started = bench->disk.changes;
 	oracle->aside_asked = 1;
 	old = oracle->confirmed;
 	result = wb_idb_site_set_aside(site, bench->held[who]);
 	TRACE("set aside %u -> %d", who, (int)result);
 	wb_idb_site_leave(site, bench->held[who]);
 	bench->held[who] = NULL;
-	if (result == WB_IDB_OK && durable(bench, started) != 0) {
+	if (result == WB_IDB_OK && answered(bench) != 0) {
 		memset(&oracle->confirmed, 0, sizeof(oracle->confirmed));
 		told_clear(oracle);
 	} else if (result == WB_IDB_OK || result == WB_IDB_STOPPED) {
@@ -1547,7 +1542,6 @@ take_told(
 	struct wb_idb_site *site;
 	enum wb_idb_result result;
 	enum wb_idb_result opened;
-	size_t started;
 	unsigned i;
 	unsigned who;
 
@@ -1565,7 +1559,6 @@ take_told(
 		result = first->result;
 		TRACE("told %u kind %d -> %d", who, (int)first->delta.kind, (int)result);
 		if (first->delta.kind == DELTA_REPLACE) {
-			started = bench->disk.changes;
 			site = site_of(bench, who, &opened);
 			if (opened == WB_IDB_OK) {
 				result = wb_idb_site_created(site, first->database, result);
@@ -1573,7 +1566,7 @@ take_told(
 			} else {
 				result = WB_IDB_FAILED;
 			}
-			if (result == WB_IDB_OK && durable(bench, started) == 0)
+			if (result == WB_IDB_OK && answered(bench) == 0)
 				result = WB_IDB_FAILED;
 			TRACE("created %u -> %d", who, (int)result);
 		}
