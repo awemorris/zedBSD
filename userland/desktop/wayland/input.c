@@ -10,7 +10,8 @@
  *
  * Every /dev/input/eventN node that reports REL_X and REL_Y or ABS_X and
  * ABS_Y is a pointer; one that reports the letter keys is a keyboard; a node
- * may be both.  A node that reports BTN_TOOL_PEN and ABS_PRESSURE is a pen
+ * may be both.  A node with volume or brightness keys alone is read as a
+ * keyboard, but is not one the person types with.  A node that reports BTN_TOOL_PEN and ABS_PRESSURE is a pen
  * tablet instead, whose reports tablet.c applies, and one that speaks
  * multitouch protocol B (ABS_MT_SLOT, ABS_MT_TRACKING_ID and both
  * ABS_MT_POSITION axes) is a touch screen, whose reports touch.c applies,
@@ -182,6 +183,7 @@ kwl_input_probe(
 	struct input_absinfo y;
 	unsigned pointer;
 	unsigned keyboard;
+	unsigned letters;
 	unsigned absolute;
 	unsigned direct;
 	int on_display;
@@ -235,15 +237,21 @@ kwl_input_probe(
 
 	/* A keyboard reports key events including the letter keys A and Z. */
 	keyboard = 0;
+	letters = 0;
 	has_type = bit_is_set(capabilities->event, EV_KEY);
 	has_first = bit_is_set(capabilities->key, KEY_A);
 	has_second = bit_is_set(capabilities->key, KEY_Z);
 	if (has_type &&
 	    has_first &&
-	    has_second)
+	    has_second) {
 		keyboard = 1;
+		letters = 1;
+	}
 
-	/* So does a set of media buttons with a volume key alone, for the desktop's volume (volume.c). */
+	/*
+	 * A set of media buttons with a volume key alone is read as one, for
+	 * the desktop's volume (volume.c), but nobody types with it.
+	 */
 	has_volume = bit_is_set(capabilities->key, INPUT_KEY_MUTE);
 	if (!has_volume)
 		has_volume = bit_is_set(capabilities->key, INPUT_KEY_VOLUMEDOWN);
@@ -299,9 +307,9 @@ kwl_input_probe(
 
 	/* Keep the node; an absolute pointer brings its ranges along. */
 	if (absolute) {
-		error = kwl_input_attach(server, descriptor, path, pointer, keyboard, direct, &x, &y);
+		error = kwl_input_attach(server, descriptor, path, pointer, keyboard, letters, direct, &x, &y);
 	} else {
-		error = kwl_input_attach(server, descriptor, path, pointer, keyboard, 0U, NULL, NULL);
+		error = kwl_input_attach(server, descriptor, path, pointer, keyboard, letters, 0U, NULL, NULL);
 	}
 
 	/* Succeeded: the node has been classified; 1 when the seat keeps it. */
@@ -322,6 +330,7 @@ kwl_input_attach(
 	const char *path,
 	unsigned pointer,
 	unsigned keyboard,
+	unsigned letters,
 	unsigned direct,
 	const struct input_absinfo *x,
 	const struct input_absinfo *y)
@@ -349,6 +358,7 @@ kwl_input_attach(
 	device->seat_fd = descriptor;
 	device->pointer = pointer;
 	device->keyboard = keyboard;
+	device->letters = letters;
 	snprintf(device->path, sizeof(device->path), "%s", path);
 
 	/*
@@ -374,7 +384,7 @@ kwl_input_attach(
 	if (pointer)
 		printf("KWL INPUT device=%s kind=pointer abs=%u\n", device->path, device->absolute);
 	if (keyboard)
-		printf("KWL INPUT device=%s kind=keyboard abs=0\n", device->path);
+		printf("KWL INPUT device=%s kind=keyboard abs=0 letters=%u\n", device->path, device->letters);
 
 	/* Bound seats learn about a new class of device. */
 	update_capabilities(server);
@@ -966,6 +976,7 @@ kwl_input_cleanup(
 
 	/* No client remains to hear about it, so the capabilities are simply cleared. */
 	server->capabilities = 0;
+	server->seat_capabilities = 0;
 
 	/* Succeeded: the seat holds no device descriptors. */
 	return;
@@ -1475,16 +1486,21 @@ apply_key(
 	return;
 }
 
-/* Recomputes the seat's capability bits and tells bound seats when they change. */
+/*
+ * Recomputes what the person has to type with and the seat's capability
+ * bits, and tells bound seats when theirs change.
+ */
 static void
 update_capabilities(
 	struct kwl_server *server)
 {
 	unsigned capabilities;
+	unsigned seat_capabilities;
 	unsigned index;
 
 	/* The seat offers each class some open device provides. */
 	capabilities = 0;
+	seat_capabilities = 0;
 	for (index = 0; index < KWL_INPUT_MAX; index++) {
 		/* A free slot provides nothing. */
 		if (!server->inputs[index].live)
@@ -1499,25 +1515,39 @@ update_capabilities(
 			capabilities |= 1U;
 		if (server->inputs[index].tablet)
 			capabilities |= 1U;
-		if (server->inputs[index].keyboard)
+		if (server->inputs[index].letters)
 			capabilities |= 2U;
 		if (server->inputs[index].touch)
 			capabilities |= 1U | 4U;
+
+		/* The clients need a wl_keyboard for any key, a media button's too. */
+		if (server->inputs[index].keyboard)
+			seat_capabilities |= 2U;
+
+		/* And for the on-screen keyboard's keys (keyboard.c), which a touch screen types with no device's help. */
+		if (server->inputs[index].touch)
+			seat_capabilities |= 2U;
 	}
 
-	/* Unchanged capabilities need no event. */
+	/* Bound seats learn a new set; unchanged capabilities need no event. */
+	seat_capabilities |= capabilities;
+	if (seat_capabilities != server->seat_capabilities) {
+		server->seat_capabilities = seat_capabilities;
+		kwl_seat_capabilities(server);
+	}
+
+	/* What the person types with may change alone (a keyboard beside volume buttons). */
 	if (capabilities == server->capabilities)
 		return;
 
-	/* Bound seats learn the new set. */
+	/* The compositor's own screens ask it from now on. */
 	server->capabilities = capabilities;
-	kwl_seat_capabilities(server);
 
 	/* The login screen's and the lock screen's keypad comes and goes with a keyboard (greeter.c). */
 	if (server->greeter || server->locked)
 		server->dirty = 1;
 
-	/* Succeeded: every seat binding agrees with the open devices. */
+	/* Succeeded: every seat binding and the screens agree with the open devices. */
 	return;
 }
 
