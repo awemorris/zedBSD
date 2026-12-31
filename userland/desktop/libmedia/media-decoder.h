@@ -115,6 +115,15 @@ struct media_gpu_scanout {
 /* Native availability is unconditional; per-track open reports device and profile admission. */
 int media_codec_load(void);
 const char *media_codec_reason(void);
+/*
+ * Whether the hardware decodes codec (only MEDIA_CODEC_VP9 can be asked
+ * about) and the largest coded size it takes; returns 0, a problem
+ * (MEDIA_PROBLEM_*) or an errno value.  A Vulkan instance and device are
+ * made, so it may take tens to hundreds of milliseconds: do not call it on
+ * the thread that draws.  The answer is not kept, and it does not say
+ * whether a video session is free.
+ */
+int media_codec_hardware(unsigned codec, uint32_t *width, uint32_t *height);
 
 /*
  * Asks for pictures the GPU holds (struct media_gpu_picture) from the

@@ -615,6 +615,7 @@ ja_core_backspace(
 	if (core->caret == 0U)
 		return;
 
+	/* It leaves the composition, and the cursor steps back to its place. */
 	core->caret--;
 	ja_engine_remove_unit(core, core->caret);
 }
@@ -659,6 +660,7 @@ ja_core_move_caret(
 	if (core->converting)
 		return;
 
+	/* The characters are no longer as an undo gave them back. */
 	core->restored = false;
 	ja_engine_flush_romaji(core);
 
@@ -685,6 +687,7 @@ ja_core_caret_edge(
 	if (core->converting)
 		return;
 
+	/* The characters are no longer as an undo gave them back. */
 	core->restored = false;
 	ja_engine_flush_romaji(core);
 
@@ -1087,6 +1090,7 @@ ja_core_commit_focus(
 		ja_engine_drop_front(core, count, units);
 	}
 
+	/* Ends the record of the commit, which left nothing of a segment. */
 	ja_undo_end(core, record, out, start, 0, complete);
 }
 
@@ -1160,6 +1164,7 @@ ja_core_output(
 	for (i = core->caret; i < core->unit_count; i++)
 		out->preedit_length += ja_utf8_encode(core->units[i].code, out->preedit + out->preedit_length);
 
+	/* Terminates the preedit. */
 	out->preedit[out->preedit_length] = '\0';
 
 	/* Something is being composed when the preedit is not empty. */
@@ -1192,6 +1197,7 @@ engine_commit_composition(
 			complete = false;
 	}
 
+	/* Tells whether every character was written. */
 	return complete;
 }
 
@@ -1553,8 +1559,13 @@ ja_engine_commit_segments(
 		 * character was taken, was not chosen; nothing is learned in a
 		 * secret field, or without memory or a dictionary.
 		 */
-		if (!core->learning || text == NULL || segment->reading || segment->unchosen)
+		if (!core->learning ||
+		    text == NULL ||
+		    segment->reading ||
+		    segment->unchosen)
 			continue;
+
+		/* Nor was one of a single candidate, or without a dictionary. */
 		if (segment->candidate_count < 2U || core->lexicon.user == NULL)
 			continue;
 
@@ -1563,12 +1574,14 @@ ja_engine_commit_segments(
 		if (record != NULL && i < record->segment_count)
 			change = &record->segments[i].change;
 
+		/* Teaches the choice, noting in the record what it taught. */
 		error = ja_user_learn(&core->user, text->bytes + text->offsets[segment->start],
 				      text->offsets[segment->end] - text->offsets[segment->start], chosen, change);
 		if (error == 0)
 			learned = true;
 	}
 
+	/* The readings are no longer needed. */
 	free(text);
 
 	/*
@@ -1580,6 +1593,7 @@ ja_engine_commit_segments(
 	if (learned)
 		core->user_unsaved = true;
 
+	/* Tells whether every segment was written. */
 	return complete;
 }
 
@@ -1599,7 +1613,11 @@ ja_engine_drop_front(
 	/* The characters committed leave the composition. */
 	memmove(core->units, core->units + units, (core->unit_count - units) * sizeof(core->units[0]));
 	core->unit_count -= units;
-	core->caret = core->caret > units ? core->caret - units : 0U;
+	if (core->caret > units) {
+		core->caret -= units;
+	} else {
+		core->caret = 0;
+	}
 
 	/* The segments committed leave the conversion. */
 	memmove(core->segments, core->segments + segments, (core->segment_count - segments) * sizeof(core->segments[0]));
@@ -1611,6 +1629,7 @@ ja_engine_drop_front(
 		core->segments[i].end -= units;
 	}
 
+	/* The focus is on the first segment kept. */
 	core->focus = 0;
 }
 
@@ -1677,6 +1696,7 @@ ja_engine_remove_unit(
 	/* A spelling the character was part of no longer stands for what is left. */
 	ja_engine_forget_letters(core, at, 1U);
 
+	/* Closes the gap it leaves. */
 	memmove(core->units + at, core->units + at + 1U, (core->unit_count - at - 1U) * sizeof(core->units[0]));
 	core->unit_count--;
 
@@ -1833,6 +1853,7 @@ engine_append_units(
 		if (!result->units[i].joined)
 			core->spellings++;
 
+		/* The character goes in at the cursor, which passes it. */
 		core->units[core->caret] = result->units[i];
 		core->units[core->caret].spelling = core->spellings;
 		core->caret++;
@@ -1859,6 +1880,7 @@ engine_unread(
 		if (!core->segments[i].reading)
 			continue;
 
+		/* It is converted again, from its first candidate. */
 		core->segments[i].reading = false;
 		core->segments[i].selected = 0;
 		core->segments[i].presses = 0;
@@ -2049,6 +2071,7 @@ engine_reset(
 		ja_core_clear(core);
 	}
 
+	/* Shows what is left, which the application's text follows. */
 	ja_core_output(core, out);
 	ja_undo_follow(core, out);
 

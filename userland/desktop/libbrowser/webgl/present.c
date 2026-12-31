@@ -10,8 +10,9 @@
  * turns over WEBGL_IMAGES images: a picture is copied into one the page does
  * not use, every pixel of it, with a triangle that covers it and samples the
  * drawing buffer upside down (the image's rows run top to bottom), and the
- * recording is submitted and waited for.  The page's drop of the last hold
- * frees the image again.
+ * recording is submitted and left to run.  The picture is the page's once a
+ * fence says the device finished it, and one picture of a context runs at a
+ * time.  The page's drop of the last hold frees the image again.
  */
 
 #include "webgl/internal.h"
@@ -60,7 +61,9 @@ static const char present_fragment[] =
 /* The corners of the covering triangle. */
 static const GLfloat present_corners[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
 
-static int present_pick(struct webgl_context *context);
+static int present_start(struct webgl_context *context, int wait_image);
+static int present_finish(struct webgl_context *context, struct paint_shared_image **image);
+static int present_pick(struct webgl_context *context, int wait);
 static int present_find(const struct webgl_context *context);
 static int present_program(struct webgl_context *context);
 static GLuint present_shader(GLenum kind, const char *source);
@@ -114,9 +117,10 @@ webgl_present_finish(
 }
 
 /*
- * Lets the images go: the page keeps the pictures it shows.  Their OpenGL ES
- * objects are deleted when the context is current; a lost context's go with
- * it.  The lock is not held: a release waits for a freeing that takes it.
+ * Lets the images go: the page keeps the pictures it shows, and a picture
+ * still running is waited for and let go.  Their OpenGL ES objects are deleted
+ * when the context is current; a lost context's go with it.  The lock is not
+ * held: a release waits for a freeing that takes it.
  */
 void
 webgl_present_drop(
@@ -125,6 +129,14 @@ webgl_present_drop(
 {
 	struct webgl_image *image;
 	unsigned index;
+
+	/* A picture still running draws into an image's memory, which is done with before the image goes. */
+	if (current && context->flying_sync != NULL) {
+		(void)webgl_session_flush(context->session);
+		glDeleteSync(context->flying_sync);
+	}
+	context->flying = -1;
+	context->flying_sync = NULL;
 
 	/* Each image, the maker's hold first so that nothing frees it after. */
 	for (index = 0U; index < WEBGL_IMAGES; index++) {
@@ -153,15 +165,36 @@ webgl_present_release(
 }
 
 /*
- * Makes the picture drawn so far a shared image, held once for the caller.
+ * Copies the picture drawn so far into an image of the context's and submits
+ * the copy without waiting for the device.
  */
 int
-webgl_context_present(
+webgl_context_present_begin(
+	struct webgl_context *context)
+{
+	int error;
+
+	/* An image must be free now: the page is not waited for either. */
+	error = present_start(context, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture runs, to be taken once it is done. */
+	return 0;
+}
+
+/*
+ * Gives the picture a begin submitted, held once for the caller, when the
+ * device has finished it.
+ */
+int
+webgl_context_present_take(
 	struct webgl_context *context,
 	struct paint_shared_image **image)
 {
 	struct webgl_image *target;
-	int index;
+	GLenum waited;
+	GLenum reset;
 	int lost;
 	int error;
 
@@ -172,12 +205,123 @@ webgl_context_present(
 	if (lost)
 		return EIO;
 
+	/* None runs: none was begun, or it went with the drawing buffer. */
+	if (context->flying < 0)
+		return EALREADY;
+
+	/* The fence of the copy's submission, asked without waiting; one already waited for has none. */
+	if (context->flying_sync != NULL) {
+		error = webgl_session_current(context);
+		if (error != 0)
+			return error;
+
+		/* A device found lost ends the asking too, which the reset status tells apart. */
+		waited = glClientWaitSync(context->flying_sync, 0U, 0U);
+		reset = glGetGraphicsResetStatusEXT();
+		if (reset != GL_NO_ERROR) {
+			webgl_session_lose(context->session);
+			return EIO;
+		}
+
+		/* The device still works on it. */
+		if (waited == GL_TIMEOUT_EXPIRED)
+			return EBUSY;
+
+		/* A fence that could not be asked is answered by waiting for everything. */
+		if (waited == GL_WAIT_FAILED) {
+			error = webgl_session_flush(context->session);
+			if (error != 0)
+				return error;
+		}
+
+		/* The fence has said its last. */
+		glDeleteSync(context->flying_sync);
+		context->flying_sync = NULL;
+	}
+
+	/* The image is done, and the caller takes a hold of it. */
+	target = &context->images[context->flying];
+	context->flying = -1;
+	paint_shared_image_retain(target->shared);
+
+	/* Succeeded: a picture. */
+	*image = target->shared;
+	return 0;
+}
+
+/*
+ * Makes the picture drawn so far a shared image, held once for the caller,
+ * waiting for the device and a little for the page to let an image go.
+ */
+int
+webgl_context_present(
+	struct webgl_context *context,
+	struct paint_shared_image **image)
+{
+	struct paint_shared_image *earlier;
+	int lost;
+	int error;
+
+	*image = NULL;
+
+	/* A lost context makes no call of OpenGL ES. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return EIO;
+
+	/* A picture still running is the one drawn so far, unless more was drawn since, which replaces it. */
+	if (context->flying >= 0) {
+		error = present_finish(context, &earlier);
+		if (error != 0)
+			return error;
+		if (!context->drawn) {
+			*image = earlier;
+			return 0;
+		}
+
+		/* Let go, which frees its image for the next. */
+		paint_shared_image_drop(earlier);
+	}
+
+	/* Copied and submitted, then waited for and taken. */
+	error = present_start(context, 1);
+	if (error != 0)
+		return error;
+	error = present_finish(context, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a picture. */
+	return 0;
+}
+
+/* Copies the picture into a free image and submits the copy; wait_image waits a little for one.  0, EALREADY, EBUSY, EAGAIN, ENOMEM or EIO. */
+static int
+present_start(
+	struct webgl_context *context,
+	int wait_image)
+{
+	struct webgl_image *target;
+	GLsync sync;
+	int index;
+	int lost;
+	int error;
+
+	/* A lost context makes no call of OpenGL ES. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return EIO;
+
+	/* One picture runs at a time. */
+	if (context->flying >= 0)
+		return EBUSY;
+
 	/* Nothing was drawn: the page keeps showing what it has. */
 	if (!context->drawn)
 		return EALREADY;
 
 	/* An image the page does not use, found before anything is changed. */
-	index = present_pick(context);
+	index = present_pick(context, wait_image);
 	if (index < 0)
 		return EAGAIN;
 	target = &context->images[index];
@@ -187,7 +331,8 @@ webgl_context_present(
 	if (error != 0)
 		return error;
 
-	/* The copy's objects and the image, then the picture into it. */
+	/* The copy's objects and the image, then the picture into it and the fence after it. */
+	sync = NULL;
 	webgl_state_layer_begin(context);
 	error = present_program(context);
 	if (error == 0 && target->shared == NULL)
@@ -195,6 +340,8 @@ webgl_context_present(
 	if (error == 0) {
 		webgl_drawbuffer_resolve(context);
 		present_copy(context, target);
+		if (context->three)
+			sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0U);
 	}
 
 	/* The page's state again, whether the copy was made or not. */
@@ -202,32 +349,65 @@ webgl_context_present(
 	if (error != 0)
 		return error;
 
-	/* Submitted and waited for: the image may be read from here on, and a lost device shows here. */
-	error = webgl_session_flush(context->session);
-	if (error != 0)
+	/* Submitted and left to run; without a fence (OpenGL ES 2) it is waited for. */
+	if (sync != NULL)
+		error = webgl_session_submit(context->session);
+	else
+		error = webgl_session_flush(context->session);
+	if (error != 0) {
+		glDeleteSync(sync);
 		return error;
+	}
 
 	/* The recording went with the submit. */
 	context->spent = 0U;
 
-	/* The picture is shown; an unpreserved buffer is cleared before its next use. */
+	/* The picture is on its way; an unpreserved buffer is cleared before its next use. */
 	webgl_context_shown(context);
 
-	/* The image is the page's until it drops it. */
+	/* The image is the page's from here until it drops it. */
 	(void)pthread_mutex_lock(&context->lock);
 	target->busy = 1;
 	(void)pthread_mutex_unlock(&context->lock);
-	paint_shared_image_retain(target->shared);
+	context->flying = index;
+	context->flying_sync = sync;
 
-	/* Succeeded: a picture. */
-	*image = target->shared;
+	/* Succeeded: the picture runs. */
 	return 0;
 }
 
-/* Gives an image to copy into, waiting a little for the page to let one go; -1 when none came free. */
+/* Waits for the device and takes the picture that runs; 0 or EIO. */
+static int
+present_finish(
+	struct webgl_context *context,
+	struct paint_shared_image **image)
+{
+	int error;
+
+	/* Current on this thread. */
+	error = webgl_session_current(context);
+	if (error != 0)
+		return error;
+
+	/* Everything submitted is done. */
+	error = webgl_session_flush(context->session);
+	if (error != 0)
+		return error;
+
+	/* So the picture is. */
+	error = webgl_context_present_take(context, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture. */
+	return 0;
+}
+
+/* Gives an image to copy into, waiting a little for the page to let one go when asked; -1 when none is free. */
 static int
 present_pick(
-	struct webgl_context *context)
+	struct webgl_context *context,
+	int wait)
 {
 	struct timespec deadline;
 	int found;
@@ -245,7 +425,7 @@ present_pick(
 	(void)pthread_mutex_lock(&context->lock);
 	error = 0;
 	found = present_find(context);
-	while (found < 0 && error == 0) {
+	while (wait && found < 0 && error == 0) {
 		error = pthread_cond_timedwait(&context->freed, &context->lock, &deadline);
 		found = present_find(context);
 	}

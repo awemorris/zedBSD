@@ -2285,8 +2285,22 @@ window back to a window, for a finger and the mouse alike. A press there waits
 until it tells what it is: moved up first, it is the swipe, and the window
 hears nothing of it, also when the swipe is given up; let go without moving, or
 moved across or down first, it is the window's, which hears the press at the
-point where it was made and then the rest (`unfullscreen_give`, `shell.c`). The
-other buttons are the window's at once.
+point where it was made and then the rest (`kwl_glass_give_press`, `shell.c`).
+The other buttons are the window's at once.
+
+The bottom corners (28 pixels square) are the on-screen keyboard's swipe, over
+the same strip too. Over a fullscreen window a press there waits in the same
+way: moved inwards and up it is the swipe; let go without that, moved 40 pixels
+along an edge, or moved again after 1.5 seconds, it is the window's from where
+it was made. That holds beside the other corner's open panel. On an open panel
+the same press is the panel's: the key under it acts when the press is let go,
+or before the key another finger presses next, while the swipe still changes or
+closes the panel (`keyboard_contact_give`, `keyboard.c`). Over a docked or
+floating window it is that window's in the same way as over a fullscreen one,
+after what the press does in the shell: the window comes to the front, and its
+frame resizes it. The corner keeps the press where another edge's swipe begins,
+within 16 pixels of the side and, for a finger, 20 pixels of the bottom
+(`kwl_glass_corner_window`, `shell.c`), and on the desktop.
 
 A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App

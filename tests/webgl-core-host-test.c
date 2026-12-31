@@ -124,6 +124,11 @@ static void test_antialias(struct gpu_share *share, struct reader *reader);
 static void test_waiting(struct gpu_share *share, struct reader *reader);
 static void test_preserve(struct gpu_share *share);
 static void test_resize(struct gpu_share *share, struct reader *reader);
+static int flying_take(struct webgl_context *context, struct paint_shared_image **image);
+static void flying_draw(struct webgl_context *context, GLuint program, float red, float green, float blue, unsigned draws);
+static int flying_holds_three(struct webgl_context *context, GLuint program);
+static void test_flying(struct gpu_share *share, struct reader *reader);
+static void test_flying_gone(struct gpu_share *share);
 static unsigned count_descriptors(void);
 static void test_cycles(struct gpu_share *share);
 static void test_lost(struct gpu_share *share, struct reader *reader);
@@ -171,6 +176,8 @@ main(
 	test_waiting(share, &reader);
 	test_preserve(share);
 	test_resize(share, &reader);
+	test_flying(share, &reader);
+	test_flying_gone(share);
 	test_cycles(share);
 	test_lost(share, &reader);
 	test_lost_alone(share, &reader);
@@ -1682,6 +1689,271 @@ test_resize(
 		paint_shared_image_drop(images[index]);
 	}
 	glDeleteProgram(program);
+	context_end(session, context);
+}
+
+/* Takes the picture that runs, asking again while the device works on it; what the last take reported. */
+static int
+flying_take(
+	struct webgl_context *context,
+	struct paint_shared_image **image)
+{
+	struct timespec pause;
+	unsigned tries;
+	int error;
+
+	/* Asked for 20 seconds at most. */
+	pause.tv_sec = 0;
+	pause.tv_nsec = 1000000L;
+	error = EBUSY;
+	for (tries = 0U; tries < 20000U && error == EBUSY; tries++) {
+		error = webgl_context_present_take(context, image);
+		if (error == EBUSY)
+			(void)nanosleep(&pause, NULL);
+	}
+
+	/* The last answer. */
+	return error;
+}
+
+/* Draws the whole buffer in one colour, as many times as asked. */
+static void
+flying_draw(
+	struct webgl_context *context,
+	GLuint program,
+	float red,
+	float green,
+	float blue,
+	unsigned draws)
+{
+	unsigned index;
+	int error;
+
+	error = webgl_context_begin(context);
+	if (error != 0)
+		return;
+	for (index = 0U; index < draws; index++)
+		fill_draw(program, red, green, blue, 1.0f);
+	webgl_context_drawn(context);
+}
+
+/* Whether three pictures can be held at once, which takes every image of the context. */
+static int
+flying_holds_three(
+	struct webgl_context *context,
+	GLuint program)
+{
+	struct paint_shared_image *images[3];
+	unsigned made;
+	unsigned index;
+	int error;
+
+	made = 0U;
+	for (index = 0U; index < 3U; index++) {
+		error = frame(context, program, 0.5f, 0.5f, 0.5f, 1.0f, &images[index]);
+		if (error != 0)
+			break;
+		made++;
+	}
+	for (index = 0U; index < made; index++)
+		paint_shared_image_drop(images[index]);
+
+	/* Succeeded when all three were given. */
+	return made == 3U;
+}
+
+/* A picture begun runs while the page goes on, is taken when the device is done, and one runs at a time. */
+static void
+test_flying(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	struct paint_shared_image *other;
+	GLuint program;
+	unsigned char pixel[4];
+	int error;
+	int first;
+	int read;
+	int right;
+
+	attributes_all(&wanted);
+	error = context_new(share, share, &wanted, 256U, 256U, &session, &context);
+	if (error != 0) {
+		check(0, "a context for the pictures that run");
+		return;
+	}
+	program = fill_program();
+	image = NULL;
+	error = webgl_context_present_take(context, &image);
+	check(error == EALREADY && image == NULL, "a take with no picture begun is EALREADY");
+	error = webgl_context_present_begin(context);
+	check(error == EALREADY, "a begin with nothing drawn is EALREADY");
+
+	/* A long drawing, whose picture is still running at first. */
+	flying_draw(context, program, 1.0f, 0.0f, 0.0f, 60U);
+	error = webgl_context_present_begin(context);
+	check(error == 0, "a picture is begun");
+	error = webgl_context_present_begin(context);
+	check(error == EBUSY, "a second begin is EBUSY while one runs");
+	first = webgl_context_present_take(context, &image);
+	check(first == 0 || first == EBUSY, "a take right after is the picture or EBUSY");
+	printf("note: the take right after the begin reported %s\n", first == EBUSY ? "EBUSY" : "the picture");
+
+	/* What is drawn while it runs is the next picture, not this one; an unpreserved buffer is cleared first. */
+	right = 0;
+	read = 0;
+	error = webgl_context_begin(context);
+	if (error == 0)
+		read = pixel_read(8, 8, pixel);
+	if (read)
+		right = pixel_is(pixel, 0, 0, 0, 0);
+	check(right, "the buffer drawn after a begin starts cleared");
+	flying_draw(context, program, 0.0f, 1.0f, 0.0f, 1U);
+	if (first == EBUSY)
+		first = flying_take(context, &image);
+	check(first == 0 && image != NULL, "the picture is taken in the end");
+	if (first == 0) {
+		right = 0;
+		error = reader_picture(reader, image);
+		if (error == 0)
+			right = reader_is(reader, 8U, 8U, 255, 0, 0, 255);
+		check(right, "and holds what was drawn before the begin");
+		paint_shared_image_drop(image);
+	}
+	error = webgl_context_present_take(context, &image);
+	check(error == EALREADY, "a picture is taken once");
+
+	/* The next one, in order. */
+	error = webgl_context_present_begin(context);
+	check(error == 0, "the next picture is begun");
+	image = NULL;
+	error = flying_take(context, &image);
+	right = 0;
+	if (error == 0)
+		error = reader_picture(reader, image);
+	if (error == 0)
+		right = reader_is(reader, 8U, 8U, 0, 255, 0, 255);
+	check(right, "and holds the drawing made while the first ran");
+	paint_shared_image_drop(image);
+
+	/* The waiting present: a picture still running is given when nothing came after it, else replaced. */
+	flying_draw(context, program, 0.0f, 0.0f, 1.0f, 1U);
+	error = webgl_context_present_begin(context);
+	check(error == 0, "a picture for the waiting present");
+	image = NULL;
+	error = webgl_context_present(context, &image);
+	right = 0;
+	if (error == 0)
+		error = reader_picture(reader, image);
+	if (error == 0)
+		right = reader_is(reader, 8U, 8U, 0, 0, 255, 255);
+	check(right, "the waiting present gives the one that runs");
+	paint_shared_image_drop(image);
+	flying_draw(context, program, 1.0f, 0.0f, 0.0f, 1U);
+	error = webgl_context_present_begin(context);
+	check(error == 0, "another picture runs");
+	flying_draw(context, program, 1.0f, 1.0f, 0.0f, 1U);
+	other = NULL;
+	error = webgl_context_present(context, &other);
+	right = 0;
+	if (error == 0)
+		error = reader_picture(reader, other);
+	if (error == 0)
+		right = reader_is(reader, 8U, 8U, 255, 255, 0, 255);
+	check(right, "the waiting present replaces a picture drawn over");
+	paint_shared_image_drop(other);
+	right = flying_holds_three(context, program);
+	check(right, "no image is left busy by the pictures replaced");
+	glDeleteProgram(program);
+	context_end(session, context);
+}
+
+/* A picture that runs as the drawing buffer is resized, the context ends or is lost is let go, and no image with it. */
+static void
+test_flying_gone(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_context *second;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	GLuint program;
+	GLuint program_second;
+	int error;
+	int right;
+	int round;
+
+	attributes_all(&wanted);
+	error = context_new(share, share, &wanted, 256U, 256U, &session, &context);
+	if (error != 0) {
+		check(0, "a context for the pictures let go");
+		return;
+	}
+	program = fill_program();
+
+	/* Resized while a picture runs, again and again. */
+	image = NULL;
+	for (round = 0; round < 5; round++) {
+		flying_draw(context, program, 1.0f, 0.0f, 0.0f, 20U);
+		error = webgl_context_present_begin(context);
+		if (error != 0)
+			break;
+		error = webgl_context_resize(context, 128U + (uint32_t)(round & 1) * 128U, 256U);
+		if (error != 0)
+			break;
+		error = webgl_context_present_take(context, &image);
+		if (error != EALREADY)
+			break;
+	}
+	check(round == 5, "a resize lets the running picture go");
+	right = flying_holds_three(context, program);
+	check(right, "and every image can still be held");
+
+	/* A context lost by the page while its picture runs. */
+	error = webgl_context_create(session, 1U, &wanted, 256U, 256U, &second);
+	if (error != 0) {
+		check(0, "a second context that is lost");
+	} else {
+		program_second = 0U;
+		error = webgl_context_begin(second);
+		if (error == 0)
+			program_second = fill_program();
+		flying_draw(second, program_second, 0.0f, 1.0f, 0.0f, 20U);
+		error = webgl_context_present_begin(second);
+		check(error == 0, "a picture runs on a context to be lost");
+		webgl_context_lose(second);
+		error = webgl_context_present_take(second, &image);
+		check(error == EIO && image == NULL, "its take is EIO");
+		webgl_context_destroy(second);
+	}
+	right = flying_holds_three(context, program);
+	check(right, "the other context of the session still presents");
+
+	/* Ended while a picture runs. */
+	flying_draw(context, program, 1.0f, 0.0f, 0.0f, 20U);
+	error = webgl_context_present_begin(context);
+	check(error == 0, "a picture runs on a context to end");
+	glDeleteProgram(program);
+	context_end(session, context);
+
+	/* The device lost while a picture runs. */
+	error = context_new(share, share, &wanted, 64U, 64U, &session, &context);
+	if (error != 0) {
+		check(0, "a context whose device goes");
+		return;
+	}
+	program = fill_program();
+	flying_draw(context, program, 1.0f, 0.0f, 0.0f, 1U);
+	error = webgl_context_present_begin(context);
+	check(error == 0, "a picture runs on a session to be lost");
+	webgl_session_lose(context->session);
+	error = webgl_context_present_take(context, &image);
+	check(error == EIO && image == NULL, "the take of a lost session is EIO");
 	context_end(session, context);
 }
 

@@ -30,7 +30,7 @@
  * contexts; once nothing holds it, a new open makes another.
  */
 struct webgl_session {
-	/* The display of this session alone (its key is its place in the table plus one), the config and a 1x1 pbuffer to record into. */
+	/* The display of this session alone (its key is its place in the table plus one), the config and a 1x1 pbuffer to record into, of unwaited swaps. */
 	EGLDisplay display;
 	EGLConfig config;
 	EGLSurface surface;
@@ -441,6 +441,10 @@ struct webgl_context {
 	size_t dead_count;
 	size_t dead_capacity;
 
+	/* The image a picture submitted and not yet taken runs into (-1: none), and the fence after the copy (NULL once waited for). */
+	int flying;
+	GLsync flying_sync;
+
 	/* The copy's program, vertex array and buffer, made at the first picture. */
 	GLuint program;
 	GLuint vertex_array;
@@ -520,10 +524,11 @@ int webgl_name_reserved(const char *name);
 
 /*
  * The session of a context (session.c): made current, released, its recording
- * submitted, marked lost (with every context of it), and freed when nothing
- * holds it.
+ * submitted (left to run) or flushed (waited for), marked lost (with every
+ * context of it), and freed when nothing holds it.
  */
 int webgl_session_current(struct webgl_context *context);
+int webgl_session_submit(struct webgl_session *session);
 void webgl_session_lose(struct webgl_session *session);
 void webgl_session_uncurrent(struct webgl_context *context);
 int webgl_session_flush(struct webgl_session *session);

@@ -15,8 +15,14 @@
  *
  * The runtime's source is included, the context is made by hand, and the
  * dispatch table holds functions of this file that copy what they were
- * given.  No Vulkan library is loaded.
+ * given.  No Vulkan library is loaded: the runtime's two calls of the
+ * loader are renamed to functions of this file, which hand out the fakes by
+ * name where the VP9 limits are asked.
  */
+
+/* The loader of the test in the place of the system's. */
+#define media_os_vulkan_open test_vulkan_open
+#define media_os_library_symbol test_library_symbol
 
 #include "userland/desktop/libmedia/video/vkvideo-runtime.c"
 
@@ -96,6 +102,10 @@ struct test_seen {
 	VkStructureType device_chain[2];
 	uint32_t device_extensions;
 	int device_has_vp9_extension;
+	unsigned instances;
+	unsigned instances_destroyed;
+	unsigned devices_destroyed;
+	unsigned unexpected;
 };
 
 /* What the device answers the queries with. */
@@ -105,6 +115,7 @@ struct test_device {
 	StdVideoVP9Level max_vp9_level;
 	const char *decode_extension;
 	VkBool32 vp9_feature;
+	int makes_device;
 };
 
 static void check(int passed, const char *what);
@@ -126,6 +137,16 @@ static void check_vp9_decode(void);
 static void check_vp9_refused(void);
 static void check_refusal(const struct vkvideo_job *job, const char *what);
 static void check_devices(void);
+static void check_vp9_limits(void);
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_instance_proc(VkInstance instance, const char *name);
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_device_proc(VkDevice device, const char *name);
+static VKAPI_ATTR VkResult VKAPI_CALL fake_create_instance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator, VkInstance *instance);
+static VKAPI_ATTR void VKAPI_CALL fake_destroy_instance(VkInstance instance, const VkAllocationCallbacks *allocator);
+static VKAPI_ATTR void VKAPI_CALL fake_destroy_device(VkDevice device, const VkAllocationCallbacks *allocator);
+static VKAPI_ATTR VkResult VKAPI_CALL fake_wait_idle(VkDevice device);
+static VKAPI_ATTR void VKAPI_CALL fake_get_queue(VkDevice device, uint32_t family, uint32_t index, VkQueue *queue);
+static VKAPI_ATTR void VKAPI_CALL fake_memory_properties(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProperties *memory);
+static VKAPI_ATTR void VKAPI_CALL fake_unexpected(void);
 static int probe_device(unsigned codec, const char *decode_extension, VkBool32 vp9_feature);
 static VKAPI_ATTR VkResult VKAPI_CALL fake_devices(VkInstance instance, uint32_t *count, VkPhysicalDevice *devices);
 static VKAPI_ATTR void VKAPI_CALL fake_properties(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties);
@@ -194,6 +215,7 @@ main(void)
 	check_vp9_decode();
 	check_vp9_refused();
 	check_devices();
+	check_vp9_limits();
 
 	/* Reports what failed. */
 	if (failures != 0) {
@@ -1089,6 +1111,241 @@ check_devices(void)
 	check(seen.device_chain[1] == (VkStructureType)0, "only synchronization2 is chained for H.264");
 }
 
+/* Checks what the VP9 limits' probe answers and that it makes no session and keeps nothing. */
+static void
+check_vp9_limits(void)
+{
+	uint32_t width;
+	uint32_t height;
+	int error;
+
+	/* A device that takes VP9: its largest coded size, with the instance and the device closed. */
+	memset(&seen, 0, sizeof(seen));
+	device_limits.max_slots = 17U;
+	device_limits.max_references = 4U;
+	device_limits.max_vp9_level = STD_VIDEO_VP9_LEVEL_5_1;
+	device_limits.decode_extension = VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME;
+	device_limits.vp9_feature = VK_TRUE;
+	device_limits.makes_device = 1;
+	width = 1U;
+	height = 1U;
+	error = media_vkvideo_vp9_limits(&width, &height);
+	check(error == 0, "the VP9 limits of a device that decodes VP9");
+	check(width == 4096U && height == 4096U, "the VP9 limits are the device's largest coded size");
+	check(seen.sessions == 0U, "the VP9 limits make no video session");
+	check(seen.instances == 1U && seen.instances_destroyed == 1U, "the VP9 limits close the instance");
+	check(seen.devices == 1U && seen.devices_destroyed == 1U, "the VP9 limits close the device");
+	check(seen.unexpected == 0U, "the VP9 limits call nothing else of the device");
+
+	/* A device without the extension: no size, no device, the instance closed. */
+	memset(&seen, 0, sizeof(seen));
+	device_limits.decode_extension = VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME;
+	width = 1U;
+	height = 1U;
+	error = media_vkvideo_vp9_limits(&width, &height);
+	check(error == MEDIA_PROBLEM_DEVICE, "the VP9 limits of a device without VP9");
+	check(width == 0U && height == 0U, "no VP9 limits of a device without VP9");
+	check(seen.devices == 0U && seen.instances_destroyed == 1U, "a refused device leaves nothing");
+
+	/* A device that takes the extension but refuses to be made: no size, the instance closed. */
+	memset(&seen, 0, sizeof(seen));
+	device_limits.decode_extension = VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME;
+	device_limits.makes_device = 0;
+	width = 1U;
+	height = 1U;
+	error = media_vkvideo_vp9_limits(&width, &height);
+	check(error == MEDIA_PROBLEM_DEVICE, "the VP9 limits where no device can be made");
+	check(width == 0U && height == 0U, "no VP9 limits where no device can be made");
+	check(seen.instances_destroyed == 1U && seen.devices_destroyed == 0U, "no device to close");
+}
+
+/* The loader of the test: there is one, and it is never looked into. */
+int
+test_vulkan_open(
+	struct media_os_library **library)
+{
+	/* A handle that only test_library_symbol sees. */
+	*library = (struct media_os_library *)(uintptr_t)0x51U;
+
+	/* Succeeded: a loader. */
+	return 0;
+}
+
+/* The one symbol asked of the loader: the fake instance dispatch (NULL for any other). */
+media_os_function
+test_library_symbol(
+	struct media_os_library *library,
+	const char *name)
+{
+	int comparison;
+
+	(void)library;
+
+	/* Only the entry of the dispatch. */
+	comparison = strcmp(name, "vkGetInstanceProcAddr");
+	if (comparison != 0)
+		return NULL;
+
+	/* Succeeded: the fake dispatch. */
+	return (media_os_function)fake_instance_proc;
+}
+
+/* The fake instance dispatch: the fakes of the probe by name, and a function that counts itself for the rest. */
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+fake_instance_proc(
+	VkInstance instance,
+	const char *name)
+{
+	static const struct {
+		const char *name;
+		PFN_vkVoidFunction function;
+	} functions[] = {
+		{"vkGetInstanceProcAddr", (PFN_vkVoidFunction)fake_instance_proc},
+		{"vkCreateInstance", (PFN_vkVoidFunction)fake_create_instance},
+		{"vkDestroyInstance", (PFN_vkVoidFunction)fake_destroy_instance},
+		{"vkEnumeratePhysicalDevices", (PFN_vkVoidFunction)fake_devices},
+		{"vkGetPhysicalDeviceProperties", (PFN_vkVoidFunction)fake_properties},
+		{"vkGetPhysicalDeviceQueueFamilyProperties2KHR", (PFN_vkVoidFunction)fake_families},
+		{"vkEnumerateDeviceExtensionProperties", (PFN_vkVoidFunction)fake_extensions},
+		{"vkGetPhysicalDeviceFeatures2KHR", (PFN_vkVoidFunction)fake_features},
+		{"vkGetPhysicalDeviceVideoCapabilitiesKHR", (PFN_vkVoidFunction)fake_video_capabilities},
+		{"vkGetPhysicalDeviceVideoFormatPropertiesKHR", (PFN_vkVoidFunction)fake_formats},
+		{"vkGetPhysicalDeviceMemoryProperties", (PFN_vkVoidFunction)fake_memory_properties},
+		{"vkCreateDevice", (PFN_vkVoidFunction)fake_create_device},
+		{"vkGetDeviceProcAddr", (PFN_vkVoidFunction)fake_device_proc}
+	};
+	unsigned index;
+	int comparison;
+
+	(void)instance;
+
+	/* The fake of the name. */
+	for (index = 0U; index < sizeof(functions) / sizeof(functions[0]); index++) {
+		comparison = strcmp(name, functions[index].name);
+		if (comparison == 0)
+			return functions[index].function;
+	}
+
+	/* Succeeded: a function no probe calls. */
+	return (PFN_vkVoidFunction)fake_unexpected;
+}
+
+/* The fake device dispatch: the calls a probe's close makes, and the session's creation, which none should. */
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+fake_device_proc(
+	VkDevice device,
+	const char *name)
+{
+	static const struct {
+		const char *name;
+		PFN_vkVoidFunction function;
+	} functions[] = {
+		{"vkCreateVideoSessionKHR", (PFN_vkVoidFunction)fake_create_session},
+		{"vkDeviceWaitIdle", (PFN_vkVoidFunction)fake_wait_idle},
+		{"vkDestroyDevice", (PFN_vkVoidFunction)fake_destroy_device},
+		{"vkGetDeviceQueue", (PFN_vkVoidFunction)fake_get_queue}
+	};
+	unsigned index;
+	int comparison;
+
+	(void)device;
+
+	/* The fake of the name. */
+	for (index = 0U; index < sizeof(functions) / sizeof(functions[0]); index++) {
+		comparison = strcmp(name, functions[index].name);
+		if (comparison == 0)
+			return functions[index].function;
+	}
+
+	/* Succeeded: a function no probe calls. */
+	return (PFN_vkVoidFunction)fake_unexpected;
+}
+
+/* The fake instance creation. */
+static VKAPI_ATTR VkResult VKAPI_CALL
+fake_create_instance(
+	const VkInstanceCreateInfo *info,
+	const VkAllocationCallbacks *allocator,
+	VkInstance *instance)
+{
+	(void)info;
+	(void)allocator;
+
+	seen.instances++;
+	*instance = TEST_HANDLE(VkInstance, 0x31U);
+
+	/* Succeeded: an instance. */
+	return VK_SUCCESS;
+}
+
+/* The fake instance destruction, counted. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_destroy_instance(
+	VkInstance instance,
+	const VkAllocationCallbacks *allocator)
+{
+	(void)instance;
+	(void)allocator;
+
+	seen.instances_destroyed++;
+}
+
+/* The fake device destruction, counted. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_destroy_device(
+	VkDevice device,
+	const VkAllocationCallbacks *allocator)
+{
+	(void)device;
+	(void)allocator;
+
+	seen.devices_destroyed++;
+}
+
+/* The fake idle wait: nothing is in flight. */
+static VKAPI_ATTR VkResult VKAPI_CALL
+fake_wait_idle(
+	VkDevice device)
+{
+	(void)device;
+
+	/* Succeeded: the device is idle. */
+	return VK_SUCCESS;
+}
+
+/* The fake queue of a family. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_get_queue(
+	VkDevice device,
+	uint32_t family,
+	uint32_t index,
+	VkQueue *queue)
+{
+	(void)device;
+	(void)family;
+	(void)index;
+
+	*queue = TEST_HANDLE(VkQueue, 0x32U);
+}
+
+/* The fake memory properties: none are needed by a probe. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_memory_properties(
+	VkPhysicalDevice physical,
+	VkPhysicalDeviceMemoryProperties *memory)
+{
+	(void)physical;
+
+	memset(memory, 0, sizeof(*memory));
+}
+
+/* Counts a call no probe should make. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_unexpected(void)
+{
+	seen.unexpected++;
+}
+
 /* The fake device enumeration: one device. */
 static VKAPI_ATTR VkResult VKAPI_CALL
 fake_devices(
@@ -1217,6 +1474,12 @@ fake_create_device(
 	for (index = 0U; index < info->enabledExtensionCount; index++) {
 		if (strcmp(info->ppEnabledExtensionNames[index], VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME) == 0)
 			seen.device_has_vp9_extension = 1;
+	}
+
+	/* The limits' probe is given its device. */
+	if (device_limits.makes_device) {
+		*device = TEST_HANDLE(VkDevice, 0x41U);
+		return VK_SUCCESS;
 	}
 
 	/* Refused: the test needs no device. */

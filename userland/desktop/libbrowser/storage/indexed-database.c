@@ -22,6 +22,7 @@
 #include "storage/indexed-checkpoint.h"
 #include "storage/indexed-disk.h"
 #include "storage/indexed-log.h"
+#include "storage/indexed-upgrade.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -221,6 +222,125 @@ wb_idb_changes_find(
 }
 
 /*
+ * Adds the empty changes of a new store.
+ */
+int
+wb_idb_changes_add_store(
+	struct wb_idb_changes *changes,
+	const struct wb_idb_manifest_store *store,
+	uint64_t seed)
+{
+	struct wb_idb_store_changes *made;
+	enum wb_idb_result result;
+	int error;
+
+	/* Takes the room first, so that nothing is moved after the tables are made. */
+	error = wb_vector_reserve(&changes->stores, 1);
+	if (error != 0)
+		return WB_IDB_NO_MEMORY;
+
+	/* Makes them in the room at the end. */
+	made = (struct wb_idb_store_changes *)changes->stores.items + changes->stores.count;
+	result = database_store_init(made, store, seed);
+	if (result != WB_IDB_OK) {
+		database_store_release(made);
+		return result;
+	}
+	changes->stores.count++;
+
+	/* Succeeded: the store has no change. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Moves the changes of a store to another set, keeping its values alone.
+ */
+void
+wb_idb_changes_take_store(
+	struct wb_idb_changes *changes,
+	uint32_t store,
+	struct wb_idb_changes *into)
+{
+	struct wb_idb_store_changes *found;
+	struct wb_idb_store_changes *moved;
+	struct wb_idb_index_changes *index;
+	size_t at;
+	size_t i;
+
+	/* Only a store it has. */
+	found = wb_idb_changes_find(changes, store);
+	if (found == NULL)
+		return;
+
+	/* What its trees hold is not read again. */
+	wb_idb_table_release(&found->data.table);
+	wb_idb_table_release(&found->back.table);
+	for (i = 0; i < found->indexes.count; i++) {
+		index = wb_vector_at(&found->indexes, i);
+		wb_idb_table_release(&index->layer.table);
+	}
+
+	/* The rest moves as it is, into the room the caller took. */
+	moved = (struct wb_idb_store_changes *)into->stores.items + into->stores.count;
+	*moved = *found;
+	into->stores.count++;
+
+	/* Closes the gap it left. */
+	at = (size_t)(found - (struct wb_idb_store_changes *)changes->stores.items);
+	memmove(found, found + 1, (changes->stores.count - at - 1U) * sizeof(*found));
+	changes->stores.count--;
+}
+
+/*
+ * Adds the empty layer of a new index.
+ */
+int
+wb_idb_changes_add_index(
+	struct wb_idb_store_changes *changes,
+	uint32_t index,
+	uint64_t seed)
+{
+	struct wb_idb_index_changes made;
+	int error;
+
+	/* An empty layer under the index's id. */
+	memset(&made, 0, sizeof(made));
+	made.id = index;
+	wb_idb_table_init(&made.layer.table, seed);
+	error = wb_vector_push(&changes->indexes, &made);
+	if (error != 0)
+		return WB_IDB_NO_MEMORY;
+
+	/* Succeeded: the index has no change. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Takes out the layer of an index.
+ */
+void
+wb_idb_changes_remove_index(
+	struct wb_idb_store_changes *changes,
+	uint32_t index)
+{
+	struct wb_idb_index_changes *found;
+	size_t i;
+
+	/* Looks for it. */
+	for (i = 0; i < changes->indexes.count; i++) {
+		found = wb_vector_at(&changes->indexes, i);
+		if (found->id != index)
+			continue;
+
+		/* Frees its table and closes the gap. */
+		wb_idb_table_release(&found->layer.table);
+		memmove(found, found + 1, (changes->indexes.count - i - 1U) * sizeof(*found));
+		changes->indexes.count--;
+		return;
+	}
+}
+
+/*
  * Gives the mark of a value.
  */
 struct wb_idb_value_mark *
@@ -375,6 +495,7 @@ wb_idb_database_free(
 		return;
 
 	/* The transactions still committing go first: they are of these changes. */
+	wb_idb_database_release_upgrade(database);
 	wb_idb_database_release_commits(database);
 	wb_idb_database_release_checkpoint(database);
 

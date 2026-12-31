@@ -10,12 +10,15 @@
  * mse_source) and its SourceBuffers (struct mse_buffer).  An append
  * parses the bytes of a fragmented MP4 stream (ISO BMFF Byte Stream
  * Format) or, for a buffer whose container is set to WebM, of a WebM
- * stream (WebM Byte Stream Format; Opus sound alone), runs the coded frame
+ * stream (WebM Byte Stream Format; Opus sound, and VP9 pictures where the
+ * container is MSE_CONTAINER_WEBM_VIDEO), runs the coded frame
  * processing of the segments mode over its frames (the edit list's shift,
  * the timestamp offset, the append window, the removal of the frames they
  * overlap; a sound frame that begins within one buffered takes its place,
  * the splice without a crossfade) and keeps them in a track buffer of each
- * kind (video, audio) in decode order.  The source hands
+ * kind (video, audio) in decode order.  A WebM frame of pictures that does
+ * not say how long it lasts is held until the next one gives it its length
+ * by its time, or until its segment or the stream ends.  The source hands
  * its frames to a media engine as the engine's feed (struct media_feed of
  * libmedia) and kicks the engine when frames come.
  *
@@ -57,7 +60,8 @@
 #define MSE_START_SLACK		1.0	/* a first buffered range starting no later than this: a time before it counts as its start (seek, readyState) */
 
 #define MSE_CONTAINER_MP4	0U	/* fragmented MP4 (ISO BMFF Byte Stream Format): H.264 and AAC */
-#define MSE_CONTAINER_WEBM	1U	/* WebM (WebM Byte Stream Format): Opus */
+#define MSE_CONTAINER_WEBM	1U	/* WebM (WebM Byte Stream Format): Opus sound, no pictures */
+#define MSE_CONTAINER_WEBM_VIDEO 2U	/* WebM: VP9 pictures and Opus sound */
 
 #define MSE_APPEND_INIT		1U	/* an initialization segment was received */
 #define MSE_APPEND_FIRST_INIT	2U	/* the buffer's first one */

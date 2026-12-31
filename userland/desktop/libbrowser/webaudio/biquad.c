@@ -80,12 +80,12 @@ static void biquad_formula(enum webaudio_filter type, double angle, double quali
 static void biquad_filter(double *state, const float *input, float *output, const struct biquad_coefficients *table, int constant);
 static void biquad_mute(struct webaudio_node *node);
 
-/* The four parameters: the frequency is held to half the rate by the node. */
+/* The four parameters: the frequency is held to half the rate by the node, and the most gain is 40 log10(FLT_MAX). */
 static const struct webaudio_param_info biquad_params[] = {
 	{ "frequency", 350.0f, 0.0f, FLT_MAX, 1 },
 	{ "detune", 0.0f, -153600.0f, 153600.0f, 1 },
 	{ "Q", 1.0f, -FLT_MAX, FLT_MAX, 1 },
-	{ "gain", 0.0f, -FLT_MAX, 1541.0f, 1 }
+	{ "gain", 0.0f, -FLT_MAX, 1541.27368f, 1 }
 };
 
 const struct webaudio_kind webaudio_kind_biquad = {

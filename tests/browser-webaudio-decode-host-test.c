@@ -581,6 +581,10 @@ format_checks(void)
 	make_flac(&file, 2U, 10U);
 	decodes("flac stereo", &file, 44100.0, 44100.0, 2U, 40960U, 0U);
 	decodes("flac stereo at 48000", &file, 48000.0, 48000.0, 2U, 44582U, 1U);
+
+	/* One whose header counts far more samples than a buffer may hold (the low half of the eight bytes at 18). */
+	memset(file.data + 22, 0xff, 4U);
+	refuses("flac longer than a buffer", file.data, file.size, EFBIG);
 	release(&file);
 	make_flac(&file, 1U, 3U);
 	decodes("flac mono", &file, 44100.0, 44100.0, 1U, 12288U, 0U);

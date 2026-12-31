@@ -228,6 +228,8 @@ terminal_build_frame(
 			state.cursor = (long)screen->cursor_column;
 			state.kana = kana;
 		}
+
+		/* Whether the screen's selection covers the line. */
 		state.selected = 0;
 		if (screen->selected && line >= screen->scrolled)
 			state.selected = 1;
@@ -253,7 +255,9 @@ terminal_build_frame(
 
 		/* The cells of the kana block cursor past its own: two at the line's end, so that it shows a full width. */
 		kana_cells = 1U;
-		if (kana && screen->cursor_visible && line == cursor_line)
+		if (kana &&
+		    screen->cursor_visible &&
+		    line == cursor_line)
 			kana_cells = build_kana_cells(screen, screen->cursor_column, line);
 
 		/* The cells the search's matches cover on this line. */
@@ -500,7 +504,9 @@ build_kana_cursor(
 		return 0;
 
 	/* Composed text and the search bar's typing keep the cursor. */
-	if (window->preedit[0] != '\0' || window->search_open || window->close_open)
+	if (window->preedit[0] != '\0' ||
+	    window->search_open ||
+	    window->close_open)
 		return 0;
 
 	/* So does a selection. */
@@ -547,8 +553,12 @@ build_kana_cells(
 		cell = terminal_screen_line_cell(screen, column, line);
 		if (cell == NULL)
 			continue;
+
+		/* A wide character's half, or one with marks, stands there. */
 		if (cell->continuation != 0 || cell->marks != 0U)
 			return 1U;
+
+		/* So does a character other than a blank. */
 		if (cell->codepoint != 0U && cell->codepoint != ' ')
 			return 1U;
 	}
@@ -780,6 +790,7 @@ build_preedit(
 	int caret_here;
 	int caret_at_end;
 	int contrast;
+	int light;
 	float caret_width;
 	float x;
 	float y;
@@ -804,8 +815,11 @@ build_preedit(
 	/* The segment being converted or the cursor, and the colours: the composed text's set for the theme's text, or the high-contrast theme's own. */
 	ka_compose_range_of(window->preedit, strlen(window->preedit), window->preedit_begin, window->preedit_end, &range);
 	theme = terminal_build_theme(window);
-	colors = ka_compose_colors_of(ka_compose_light(theme->foreground));
-	contrast = theme == &build_themes[TERMINAL_THEME_CONTRAST];
+	light = ka_compose_light(theme->foreground);
+	colors = ka_compose_colors_of(light);
+	contrast = 0;
+	if (theme == &build_themes[TERMINAL_THEME_CONTRAST])
+		contrast = 1;
 
 	/* Each character, from there, while it fits the grid and the vertex buffer. */
 	start = build->vertices;
@@ -827,7 +841,9 @@ build_preedit(
 
 		/* The character, and where the next one starts. */
 		in_segment = 0;
-		if (range.focused && at >= range.begin && at < range.end)
+		if (range.focused &&
+		    at >= range.begin &&
+		    at < range.end)
 			in_segment = 1;
 		codepoint = build_text_next(window->preedit, &at, &marks);
 
@@ -884,7 +900,9 @@ build_preedit(
 	}
 
 	/* The cursor after the last character, when the whole text was walked. */
-	if (range.caret && window->preedit[at] == '\0' && at == range.begin) {
+	if (range.caret &&
+	    window->preedit[at] == '\0' &&
+	    at == range.begin) {
 		caret_found = 1;
 		caret_column = column;
 		caret_at_end = 1;
@@ -919,10 +937,14 @@ build_preedit(
 		x = (float)(font->padding + caret_column * font->cell_width);
 		if (caret_column >= screen->columns)
 			x -= caret_width;
+
+		/* In the composed text's ink, or the theme's. */
 		slot = terminal_font_slot(font, ' ');
 		foreground = colors->ink & 0xffffffU;
 		if (contrast || range.bare)
 			foreground = theme->foreground;
+
+		/* A quad of the one colour. */
 		vertex = build_quad(vertex, font, x, y, caret_width, (float)font->cell_height, slot, foreground, foreground);
 	}
 
