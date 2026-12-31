@@ -1299,8 +1299,8 @@ position_bare_wanted(
 	if (narrowest)
 		return limited;
 
-	/* The keyword of its width (min-content is another width than the one measured, and is laid out). */
-	if (style->width.unit == CSS_UNIT_MAX_CONTENT || style->width.unit == CSS_UNIT_FIT_CONTENT)
+	/* The keyword of its width (min-content leaves the narrowest width). */
+	if (layout_length_keyword(&style->width))
 		return 1;
 	return limited && style->width.unit == CSS_UNIT_AUTO;
 }
@@ -1328,6 +1328,10 @@ position_measure_bare(
 	if (own == NULL)
 		return ENOMEM;
 	position_widths_save(box, &saved);
+
+	/* A width of min-content is the narrowest whichever is measured. */
+	if (own->width.unit == CSS_UNIT_MIN_CONTENT)
+		narrowest = 1;
 
 	/* The keywords set aside; a width in pixels stays, and so does a minimum beside it. */
 	if (narrowest || own->width.unit == CSS_UNIT_MAX_CONTENT || own->width.unit == CSS_UNIT_FIT_CONTENT)
@@ -1899,8 +1903,8 @@ position_row_item(
 		return 0;
 	}
 
-	/* A picture that does not shrink takes its basis in pixels, held within its maximum, if that is wider. */
-	if (item->replaced && item->style->flex_shrink == 0.0f && item->style->flex_basis.unit == CSS_UNIT_PX) {
+	/* An item that does not shrink takes its basis in pixels, held within its maximum, if that is wider. */
+	if (item->style->flex_shrink == 0.0f && item->style->flex_basis.unit == CSS_UNIT_PX) {
 		limit = layout_from_px(item->style->flex_basis.value);
 		if (item->style->max_width.unit == CSS_UNIT_PX && limit > layout_from_px(item->style->max_width.value))
 			limit = layout_from_px(item->style->max_width.value);
