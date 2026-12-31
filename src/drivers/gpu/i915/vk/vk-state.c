@@ -439,6 +439,7 @@ static uint64_t i915_state_scratch(uint32_t per_thread_bytes, uint64_t offset);
 static uint32_t i915_state_binding_instanced(const struct i915_gfx_pipeline *pipeline, uint32_t binding);
 static void i915_state_load_register(struct i915_gfx_batch *batch, uint32_t reg, uint64_t address);
 static uint32_t i915_state_sampler_fields(uint32_t samplers);
+static int i915_state_points_or_lines(const struct i915_gfx_pipeline *pipeline, const struct i915_gfx_kernels *kernels);
 static void i915_state_guardband(uint32_t origin, uint32_t extent, uint32_t *low, uint32_t *high);
 
 /*
@@ -1957,6 +1958,10 @@ drv_i915_gfx_samples_log2(
  * depth by the pipeline's depth bias, or the one vkCmdSetDepthBias set for
  * a pipeline that declares it dynamic.
  *
+ * The clipper tests filled polygons against the viewport's sides, and leaves
+ * out points and lines, which are drawn wherever their pixels are in the
+ * viewport: a wide point is not dropped for a centre outside it.
+ *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
  * (emit_3dstate_clip), genX_gfx_state.c (3DSTATE_SF, 3DSTATE_RASTER).
  */
@@ -1978,6 +1983,7 @@ drv_i915_gfx_emit_raster(
 	uint32_t multisample;
 	uint32_t zero_layer;
 	uint32_t deref;
+	uint32_t viewport_test;
 
 	/* The clipper prepares the linear barycentrics when the pixel kernel reads them. */
 	pipeline = state->pipeline;
@@ -2002,9 +2008,14 @@ drv_i915_gfx_emit_raster(
 	if (batch->graphics_ver < 12U)
 		deref = 0U;
 
+	/* Points and lines are not tested against the viewport's sides: the setup draws the pixels inside it. */
+	viewport_test = GEN12_CLIP_VIEWPORT_XY_TEST;
+	if (i915_state_points_or_lines(pipeline, kernels) != 0)
+		viewport_test = 0U;
+
 	/*
 	 * Clips with statistics, early cull and 8-bit subpixel precision; the
-	 * D3D API mode (z in [0, 1]), viewport XY test and guardband, and the
+	 * D3D API mode (z in [0, 1]), the viewport XY test, the guardband, and the
 	 * linear barycentrics when asked; a fan's provoking vertex is the
 	 * second of each triangle (Vulkan's first-vertex convention); point
 	 * widths 0.125 .. 255.875 and the forced layer 0.
@@ -2012,7 +2023,7 @@ drv_i915_gfx_emit_raster(
 	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_CLIP, GEN12_3DSTATE_CLIP_DWORDS));
 	drv_i915_batch_emit(batch, (1U << 10) | (1U << 18));
 	drv_i915_batch_emit(batch,
-			    (1U << 31) | (1U << 30) | (1U << 28) | (1U << 26) | linear |
+			    (1U << 31) | (1U << 30) | viewport_test | (1U << 26) | linear |
 			    (GEN12_FAN_PROVOKING_SECOND << GEN12_CLIP_FAN_PROVOKING_SHIFT));
 	drv_i915_batch_emit(batch, (1U << 17) | (2047U << 6) | zero_layer);
 
@@ -5201,5 +5212,41 @@ i915_state_depth_buffer_gen9(
 	}
 
 	/* Succeeded: the depth and stencil buffers are described. */
+	return 0;
+}
+
+/*
+ * Tells whether the rasterizer of a pipeline receives points or lines: by
+ * its polygon mode, by the geometry kernel's output, or by its topology.
+ */
+static int
+i915_state_points_or_lines(
+	const struct i915_gfx_pipeline *pipeline,
+	const struct i915_gfx_kernels *kernels)
+{
+	uint32_t topology;
+
+	/* Polygons that are outlined or dotted are lines and points. */
+	if (pipeline->polygon_mode != VK_POLYGON_MODE_FILL)
+		return 1;
+
+	/* What the rasterizer receives: the draw's own primitives, or the geometry kernel's output. */
+	topology = drv_i915_gfx_topology(pipeline);
+	if (kernels->gs_code != NULL)
+		topology = kernels->gs_output_topology;
+
+	/* The points and lines among the primitive types. */
+	switch (topology) {
+	case GEN12_3DPRIM_POINTLIST:
+	case GEN12_3DPRIM_LINELIST:
+	case GEN12_3DPRIM_LINESTRIP:
+	case GEN12_3DPRIM_LINELIST_ADJ:
+	case GEN12_3DPRIM_LINESTRIP_ADJ:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Filled triangles. */
 	return 0;
 }
