@@ -10,7 +10,8 @@
  * state of a context, and the translation of both into Vulkan.
  *
  * Every GL object keeps its contents on the CPU (a buffer's bytes, a
- * texture's levels as RGBA8) and a device copy that a draw brings up to
+ * texture's levels as RGBA8; a colour texture's large levels only until
+ * its image has them) and a device copy that a draw brings up to
  * date when the CPU copy changed.  A device copy that a draw of the
  * frame being recorded already uses is never written again: a new one is
  * made and the old one waits in the garbage until the frame is done.
@@ -309,6 +310,9 @@
 #define GLES_ATTRIBS		16U
 #define GLES_UNITS		16U
 #define GLES_LEVELS		15U
+
+/* A colour texture's level of this many bytes or more is let go on the CPU once its image has it. */
+#define GLES_LEVEL_KEEP		(64U * 1024U)
 
 /*
  * The buffer objects' device copies kept for reuse (ws101-p017): at most
@@ -754,9 +758,10 @@ struct gles_texture {
 	struct gles_attach_view *attach_views;
 
 	/*
-	 * The levels framebuffer objects drew into since they were last read,
-	 * by face (bit l: level l, with every layer): their texels on the CPU
-	 * are stale, and are read back before the CPU changes the texture
+	 * The levels newer on the device than on the CPU, by face (bit l: level
+	 * l, with every layer): drawn into by framebuffer objects, or let go on
+	 * the CPU once the image had them.  Their texels on the CPU are stale
+	 * or none, and are read back before the CPU changes the texture
 	 * (gles_texture_fetch).
 	 */
 	uint32_t gpu_levels[GLES_FACES];

@@ -941,10 +941,16 @@ fill_mapped(
 	uint64_t target;
 	uint32_t offset;
 	uint32_t first;
+	int error;
 
-	/* Asks where the hardware is; a refused request reads as the start. */
-	position.bytes = 0;
-	(void)ioctl(device->dsp, KERN_AUDIO_GET_OPTR, &position);
+	/*
+	 * Asks where the hardware is.  A refused request leaves the ring and the
+	 * positions as they are; hardware that went away is let go of at poll's
+	 * hangup.
+	 */
+	error = ioctl(device->dsp, KERN_AUDIO_GET_OPTR, &position);
+	if (error != 0)
+		return;
 
 	/* Silences the range the hardware has consumed since the last check. */
 	if (position.bytes > device->consumed) {

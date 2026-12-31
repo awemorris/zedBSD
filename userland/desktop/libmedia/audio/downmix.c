@@ -14,15 +14,15 @@
 
 /* Each place's gain into the left and the right side. */
 static const float downmix_places[9][2] = {
-    {1.0f, 0.0f},
-    {0.0f, 1.0f},
-    {0.70710678f, 0.70710678f},
-    {0.0f, 0.0f},
-    {0.70710678f, 0.0f},
-    {0.0f, 0.70710678f},
-    {0.70710678f, 0.0f},
-    {0.0f, 0.70710678f},
-    {0.5f, 0.5f}};
+	{1.0f, 0.0f},
+	{0.0f, 1.0f},
+	{0.70710678f, 0.70710678f},
+	{0.0f, 0.0f},
+	{0.70710678f, 0.0f},
+	{0.0f, 0.70710678f},
+	{0.70710678f, 0.0f},
+	{0.0f, 0.70710678f},
+	{0.5f, 0.5f}};
 
 /*
  * Fills the channels' gains: one channel is both sides; of two or more each
@@ -61,8 +61,12 @@ media_downmix_gains(
 	normal = sums[0];
 	if (sums[1] > normal)
 		normal = sums[1];
+
+	/* A sum below 1 needs no scaling down. */
 	if (normal < 1.0f)
 		normal = 1.0f;
+
+	/* Every gain divided by it. */
 	for (channel = 0U; channel < channels; channel++) {
 		for (side = 0U; side < 2U; side++)
 			gains[channel][side] /= normal;

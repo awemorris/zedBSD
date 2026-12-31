@@ -255,6 +255,7 @@ int html_parser_running_script(const struct html_parser *parser);
  * the insertion point where the parser stopped, and resume, which parses on.
  */
 void html_parser_block(struct html_parser *parser);
+int html_parser_write_waiting(struct vm_cover cover, struct html_parser *parser, const uint16_t *units, size_t length);
 int html_parser_blocked(const struct html_parser *parser);
 int html_parser_written(const struct html_parser *parser);
 void html_parser_unblock(struct html_parser *parser);

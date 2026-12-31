@@ -114,7 +114,7 @@ webgl_tex_image_picture(
 	/* The picture as bytes of the format and type, in the page's row layout. */
 	copy = pixels_convert(context, format, type, picture, &bytes);
 	if (copy == NULL) {
-		webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
+		webgl_memory_refused(context, "texImage2D", "no memory for the pixels");
 		return;
 	}
 
@@ -150,7 +150,7 @@ webgl_tex_sub_image_picture(
 	/* The picture as bytes of the format and type, in the page's row layout. */
 	copy = pixels_convert(context, format, type, picture, &bytes);
 	if (copy == NULL) {
-		webgl_error(context, "texSubImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
+		webgl_memory_refused(context, "texSubImage2D", "no memory for the pixels");
 		return;
 	}
 
@@ -182,6 +182,7 @@ pixels_image(
 	unsigned char *copy;
 	uint64_t required;
 	uint64_t kept;
+	uint64_t wanted;
 	size_t texel;
 	int lost;
 	int image;
@@ -189,6 +190,7 @@ pixels_image(
 	int needed;
 	int begun;
 	int failed;
+	int error;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -258,7 +260,7 @@ pixels_image(
 		if (needed) {
 			copy = pixels_copy(context, format, type, width, height, bytes->data);
 			if (copy == NULL) {
-				webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
+				webgl_memory_refused(context, "texImage2D", "no memory for the pixels");
 				return;
 			}
 			source = copy;
@@ -267,7 +269,7 @@ pixels_image(
 		/* OpenGL ES leaves alpha 0 in a luminance level it was given nothing for, so it is given zeros of luminance. */
 		copy = calloc((size_t)width * (size_t)height, texel);
 		if (copy == NULL) {
-			webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
+			webgl_memory_refused(context, "texImage2D", "no memory for the pixels");
 			return;
 		}
 		source = copy;
@@ -279,6 +281,15 @@ pixels_image(
 		free(copy);
 		return;
 	}
+
+	/* The level's memory, counted before OpenGL ES lets the old level go. */
+	wanted = webgl_texture_bytes_with(texture, target, level, width, height);
+	error = webgl_texture_reserve(context, texture, wanted);
+	if (error != 0) {
+		free(copy);
+		webgl_memory_refused(context, "texImage2D", "no memory for the level");
+		return;
+	}
 	webgl_error_gather(context);
 	if (copy != NULL)
 		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -288,12 +299,14 @@ pixels_image(
 		glPixelStorei(GL_UNPACK_ALIGNMENT, context->state.unpack_alignment);
 	free(copy);
 	if (failed) {
+		webgl_texture_settle(context, texture);
 		webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "no memory for the level");
 		return;
 	}
 
 	/* The level is the texture's, and what was given stays in the recording until a submit. */
 	webgl_texture_level_set(texture, target, level, width, height, format, type);
+	webgl_texture_settle(context, texture);
 	webgl_context_spend(context, kept);
 }
 

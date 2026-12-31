@@ -86,6 +86,8 @@ library_sheet_draw(
 	/* The sheets of the bookmarks. */
 	if (view->sheet == LIBRARY_SHEET_EDIT || view->sheet == LIBRARY_SHEET_FOLDER)
 		sheet_edit_draw(view, ui, style, panel, act);
+
+	/* The move's sheet draws its own list. */
 	if (view->sheet == LIBRARY_SHEET_MOVE)
 		sheet_move_draw(view, ui, style, panel, act);
 }
@@ -118,6 +120,8 @@ library_sheet_edit(
 	/* One that is there. */
 	if (view->bookmarks == NULL)
 		return;
+
+	/* Finds the item being edited. */
 	item = bookmark_find(view->bookmarks, id);
 	if (item == NULL)
 		return;
@@ -128,9 +132,13 @@ library_sheet_edit(
 	view->target_folder = 0;
 	if (item->url == NULL)
 		view->target_folder = 1;
+
+	/* Fills the fields with its name, and a bookmark's address. */
 	kl_field_set(&view->name, item->title);
 	if (item->url != NULL)
 		kl_text_area_set(&view->address, item->url);
+
+	/* The keyboard goes to the name. */
 	view->focus_wanted = LIBRARY_ID_NAME;
 }
 
@@ -167,6 +175,8 @@ library_sheet_move(
 	/* One that is there. */
 	if (view->bookmarks == NULL)
 		return;
+
+	/* Finds the item being moved. */
 	item = bookmark_find(view->bookmarks, id);
 	if (item == NULL)
 		return;
@@ -177,11 +187,15 @@ library_sheet_move(
 	view->target_folder = 0;
 	if (item->url == NULL)
 		view->target_folder = 1;
+
+	/* Chooses the folder it is in now. */
 	view->move_list.selected = 0;
 	for (index = 0U; index < view->folder_count; index++) {
 		if (view->bookmarks->items[view->folders[index]].id == item->parent)
 			view->move_list.selected = (long)index + 1L;
 	}
+
+	/* Shows the list from its top. */
 	kl_scroll_move_to(&view->move_list.scroll, 0.0, 0.0, 0, view->frame_us);
 	view->focus_wanted = LIBRARY_ID_MOVE_LIST;
 }
@@ -220,6 +234,8 @@ library_sheet_dialog(
 	/* Only while it asks. */
 	if (view->sheet != LIBRARY_SHEET_DELETE || view->bookmarks == NULL)
 		return;
+
+	/* Finds the folder asked about. */
 	folder = bookmark_find(view->bookmarks, view->target);
 	if (folder == NULL)
 		return;
@@ -228,6 +244,8 @@ library_sheet_dialog(
 	failed = kl_tr_format(title, sizeof(title), kl_tr("Delete \"{1}\"?"), folder->title, (const char *)NULL);
 	if (failed != 0)
 		(void)snprintf(title, sizeof(title), "Delete \"%s\"?", folder->title);
+
+	/* Draws the question. */
 	labels[0] = kl_tr("Delete");
 	labels[1] = kl_tr("Cancel");
 	chosen = kl_dialog(ui, style, LIBRARY_ID_DIALOG, area, title, kl_tr("The bookmarks in this folder are deleted too."), labels, 2);
@@ -259,6 +277,8 @@ library_sheet_close(
 	view->focus_wanted = LIBRARY_ID_LIST;
 	if (view->sheet == LIBRARY_SHEET_CLEAR)
 		view->focus_wanted = LIBRARY_ID_CLEAR_OPEN;
+
+	/* The sheet goes. */
 	view->sheet = LIBRARY_SHEET_NONE;
 	view->sheet_sent = 0;
 	view->message[0] = '\0';
@@ -308,8 +328,12 @@ sheet_edit_draw(
 	title = kl_tr("Edit Bookmark");
 	if (view->target_folder)
 		title = kl_tr("Rename Folder");
+
+	/* A new folder has its own title. */
 	if (view->sheet == LIBRARY_SHEET_FOLDER)
 		title = kl_tr("New Folder");
+
+	/* Draws the title. */
 	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_CARD, y, style->theme->control_height),
 	    title, SHEET_TEXT_CARD, 1, inner, style->theme->text);
 	y += style->theme->control_height;
@@ -333,9 +357,13 @@ sheet_edit_draw(
 		changes |= sheet_address(view, ui, style, &rect);
 		y += rect.height + LIBRARY_GAP;
 	}
+
+	/* Enter in a field saves, Esc cancels. */
 	save = 0;
 	if ((changes & KL_FIELD_SUBMITTED) != 0U)
 		save = 1;
+
+	/* A field cancelled. */
 	cancel = 0;
 	if ((changes & KL_FIELD_CANCELLED) != 0U)
 		cancel = 1;
@@ -356,17 +384,23 @@ sheet_edit_draw(
 	flags = KL_BUTTON_PRIMARY;
 	if (!ready)
 		flags |= KL_BUTTON_DISABLED;
+
+	/* Places the Save button. */
 	rect.y = y + SHEET_CARD_GAP - LIBRARY_GAP;
 	rect.width = kl_button_width(style, kl_tr("Save"));
 	rect.height = style->theme->control_height;
 	pressed = kl_button(ui, style, LIBRARY_ID_SAVE, &rect, kl_tr("Save"), flags);
 	if (pressed)
 		save = 1;
+
+	/* The Cancel button goes beside it. */
 	rect.x += rect.width + LIBRARY_GAP;
 	rect.width = kl_button_width(style, kl_tr("Cancel"));
 	flags = 0U;
 	if (view->sheet_sent)
 		flags = KL_BUTTON_DISABLED;
+
+	/* Draws Cancel. */
 	pressed = kl_button(ui, style, LIBRARY_ID_CANCEL, &rect, kl_tr("Cancel"), flags);
 	if (pressed)
 		cancel = 1;
@@ -380,6 +414,8 @@ sheet_edit_draw(
 	/* The change, one at a time. */
 	if (!save || !ready)
 		return;
+
+	/* A change asked keeps no removed row. */
 	view->removed_row = -1;
 	sheet_ask(view, &change, act);
 }
@@ -395,6 +431,7 @@ sheet_label(
 {
 	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_BODY, y, SHEET_LABEL_HEIGHT), words, SHEET_TEXT_BODY, 0, width, style->theme->text_secondary);
 
+	/* Succeeded: the y below the label. */
 	return y + SHEET_LABEL_HEIGHT;
 }
 
@@ -426,6 +463,8 @@ sheet_address(
 		from = view->address.caret;
 		to = view->address.anchor;
 	}
+
+	/* Draws the address and takes what was typed in it. */
 	changes = kl_text_area(ui, style, LIBRARY_ID_ADDRESS, rect, &view->address, NULL);
 	if ((changes & KL_FIELD_CHANGED) == 0U)
 		return changes;
@@ -448,6 +487,7 @@ sheet_address(
 	if (entered)
 		changes |= KL_FIELD_SUBMITTED;
 
+	/* Succeeded: what the field reports. */
 	return changes;
 }
 
@@ -469,13 +509,21 @@ sheet_one_line(
 		if (area->text[read] == '\n' || area->text[read] == '\r') {
 			if (read < area->caret)
 				caret--;
+
+			/* A newline before the anchor moves it back. */
 			if (read < area->anchor)
 				anchor--;
+
+			/* The newline is not kept. */
 			continue;
 		}
+
+		/* Keeps the byte. */
 		area->text[write] = area->text[read];
 		write++;
 	}
+
+	/* Ends the text at its new length. */
 	area->text[write] = '\0';
 	area->length = write;
 	area->caret = caret;
@@ -493,6 +541,7 @@ sheet_ready(
 	int blank;
 	int ready;
 
+	/* The change begins empty. */
 	memset(change, 0, sizeof(*change));
 	blank = sheet_blank(view->name.text);
 	(void)strncpy(view->change_title, view->name.text, sizeof(view->change_title) - 1U);
@@ -506,6 +555,8 @@ sheet_ready(
 		change->when_ms = view->now_ms;
 		if (blank)
 			return 0;
+
+		/* A new folder can be saved once it has a name. */
 		return 1;
 	}
 
@@ -515,21 +566,31 @@ sheet_ready(
 	if (view->target_folder) {
 		if (blank)
 			return 0;
+
+		/* A folder can be saved once it has a name. */
 		return 1;
 	}
 
 	/* A bookmark's address, and its name (the address without one). */
 	if (view->bookmarks == NULL)
 		return 0;
+
+	/* Finds the bookmark being edited. */
 	item = bookmark_find(view->bookmarks, view->target);
 	if (item == NULL || item->url == NULL)
 		return 0;
+
+	/* Takes the address typed. */
 	ready = sheet_url(view, item, &url);
 	if (!ready)
 		return 0;
+
+	/* The new address, and a name for an address left without one. */
 	change->url = url;
 	if (blank && url != NULL)
 		change->title = url;
+
+	/* A bookmark kept at its address takes that as its name. */
 	if (blank && url == NULL)
 		change->title = item->url;
 
@@ -560,6 +621,8 @@ sheet_url(
 	same = strcmp(view->address.text, item->url);
 	if (same == 0)
 		return 1;
+
+	/* A blank address keeps the old one. */
 	blank = sheet_blank(view->address.text);
 	if (blank)
 		return 0;
@@ -568,6 +631,8 @@ sheet_url(
 	error = shell_location_typed(view->address.text, "", typed, sizeof(typed), &kind);
 	if (error != 0 || kind == SHELL_TYPED_SEARCH)
 		return 0;
+
+	/* Keeps the URL as the bookmarks hold it. */
 	error = history_url_keep(typed, &kept);
 	if (error != 0)
 		return 0;
@@ -588,11 +653,13 @@ sheet_blank(
 {
 	size_t index;
 
+	/* Looks for a byte that is neither a space nor a tab. */
 	for (index = 0U; words[index] != '\0'; index++) {
 		if (words[index] != ' ' && words[index] != '\t')
 			return 0;
 	}
 
+	/* Succeeded: the text is blank. */
 	return 1;
 }
 
@@ -637,17 +704,23 @@ sheet_clear_draw(
 	item.width = inner;
 	if (item.width > SHEET_CARD_ITEMS)
 		item.width = SHEET_CARD_ITEMS;
+
+	/* Draws one row for each span and marks the chosen one. */
 	item.height = style->theme->row_height;
 	for (index = 0; index < LIBRARY_SPANS; index++) {
 		item.y = y;
 		current = 0;
 		if (index == view->span)
 			current = 1;
+
+		/* Chooses the span pressed. */
 		pressed = kl_sidebar_item(ui, style, LIBRARY_ID_SPAN, (uint32_t)index, &item, icons[index], labels[index], current);
 		if (pressed) {
 			view->span = index;
 			view->redraw = 1;
 		}
+
+		/* Goes below the row. */
 		y += item.height;
 	}
 
@@ -659,6 +732,8 @@ sheet_clear_draw(
 	pressed = kl_button(ui, style, LIBRARY_ID_CLEAR, &button, kl_tr("Clear"), KL_BUTTON_DANGER);
 	if (pressed)
 		sheet_clear(view, act);
+
+	/* The Cancel button goes beside Clear. */
 	button.x += button.width + LIBRARY_GAP;
 	button.width = kl_button_width(style, kl_tr("Cancel"));
 	pressed = kl_button(ui, style, LIBRARY_ID_CANCEL, &button, kl_tr("Cancel"), 0U);
@@ -684,8 +759,12 @@ sheet_body(
 		length = kl_text_break(style->text, body, SHEET_TEXT_BODY, 0, width);
 		if (length == 0U)
 			break;
+
+		/* Keeps a line to the room of the copy. */
 		if (length >= sizeof(line))
 			length = sizeof(line) - 1U;
+
+		/* Draws the line. */
 		memcpy(line, body, length);
 		line[length] = '\0';
 		(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_BODY, y, SHEET_LINE), line, SHEET_TEXT_BODY, 0, width, style->theme->text_secondary);
@@ -718,13 +797,18 @@ sheet_clear(
 	from = INT64_MIN;
 	if (view->span == LIBRARY_SPAN_HOUR)
 		from = view->now_ms - 60LL * 60LL * 1000LL;
+
+	/* Today reaches back to the day's start. */
 	if (view->span == LIBRARY_SPAN_TODAY) {
 		library_day(view->now_ms, &today, &unused);
 		from = today;
 	}
+
+	/* The last week. */
 	if (view->span == LIBRARY_SPAN_WEEK)
 		from = view->now_ms - 7LL * 24LL * 60LL * 60LL * 1000LL;
 
+	/* Asks to erase from that moment on. */
 	act->kind = LIBRARY_ACT_ERASE;
 	act->erase.from_ms = from;
 	act->erase.to_ms = INT64_MAX;
@@ -768,6 +852,8 @@ sheet_move_draw(
 	/* The item moved, while it is there. */
 	if (view->bookmarks == NULL)
 		return;
+
+	/* Finds the item being moved. */
 	item = bookmark_find(view->bookmarks, view->target);
 	if (item == NULL)
 		return;
@@ -787,23 +873,35 @@ sheet_move_draw(
 	list.width = inner;
 	if (list.width > SHEET_FIELD_MAX)
 		list.width = SHEET_FIELD_MAX;
+
+	/* The list fills what is left above the buttons. */
 	list.height = panel->y + panel->height - LIBRARY_PADDING - style->theme->control_height - SHEET_CARD_GAP - y;
 	if (list.height < style->theme->row_height)
 		list.height = style->theme->row_height;
+
+	/* The bookmarks' root and each folder are rows. */
 	count = view->folder_count + 1U;
 	move = 0;
 	changes = kl_list_begin(ui, style, LIBRARY_ID_MOVE_LIST, &list, &view->move_list, count, &first, &last);
 	if ((changes & KL_LIST_ACTIVATED) != 0U)
 		move = 1;
+
+	/* Draws the rows on screen. */
 	for (index = first; index < last; index++) {
 		row_changes = kl_list_row(ui, style, LIBRARY_ID_MOVE_LIST, &list, &view->move_list, index, &row, &ink);
 		if ((row_changes & KL_LIST_ACTIVATED) != 0U)
 			move = 1;
+
+		/* Marks the chosen row. */
 		selected = 0;
 		if ((long)index == view->move_list.selected)
 			selected = 1;
+
+		/* Draws the folder of the row. */
 		sheet_move_row(view, style, (long)index, &row, ink, selected);
 	}
+
+	/* Ends the list. */
 	kl_list_end(ui, style, &list, &view->move_list);
 
 	/* The folder chosen, if the item can go there. */
@@ -818,6 +916,8 @@ sheet_move_draw(
 	flags = KL_BUTTON_PRIMARY;
 	if (!movable || view->changing)
 		flags |= KL_BUTTON_DISABLED;
+
+	/* Places the Move button. */
 	button.x = x;
 	button.y = list.y + list.height + SHEET_CARD_GAP;
 	button.width = kl_button_width(style, kl_tr("Move"));
@@ -825,11 +925,15 @@ sheet_move_draw(
 	pressed = kl_button(ui, style, LIBRARY_ID_MOVE, &button, kl_tr("Move"), flags);
 	if (pressed)
 		move = 1;
+
+	/* The Cancel button goes beside it. */
 	button.x += button.width + LIBRARY_GAP;
 	button.width = kl_button_width(style, kl_tr("Cancel"));
 	flags = 0U;
 	if (view->sheet_sent)
 		flags = KL_BUTTON_DISABLED;
+
+	/* Draws Cancel. */
 	cancel = kl_button(ui, style, LIBRARY_ID_CANCEL, &button, kl_tr("Cancel"), flags);
 	if (cancel && !view->sheet_sent) {
 		library_sheet_close(view);
@@ -846,6 +950,8 @@ sheet_move_draw(
 	/* The move, to the end of the folder; the row at its place is chosen if it left the folder shown. */
 	if (!move || !movable || view->changing)
 		return;
+
+	/* Builds the move. */
 	memset(&change, 0, sizeof(change));
 	change.kind = BOOKMARK_MOVE;
 	change.id = view->target;
@@ -853,6 +959,8 @@ sheet_move_draw(
 	view->removed_row = -1;
 	if (folder != (uint32_t)view->place)
 		view->removed_row = view->list.selected;
+
+	/* Asks for the change. */
 	sheet_ask(view, &change, act);
 }
 
@@ -881,6 +989,8 @@ sheet_move_row(
 		title = view->bookmarks->items[view->folders[row - 1]].title;
 		depth = view->folder_depths[row - 1];
 	}
+
+	/* Whether the item can go into the folder of this row. */
 	folder = sheet_folder_of_row(view, row);
 	movable = sheet_movable(view, folder);
 	color = ink;
@@ -891,6 +1001,8 @@ sheet_move_row(
 	x = depth * SHEET_INDENT;
 	if (x > rect->width / 2)
 		x = rect->width / 2;
+
+	/* Indents the folder by its depth. */
 	x += rect->x + SHEET_ROW_PAD;
 	top = (float)rect->y + (float)(rect->height - SHEET_ICON_SIZE) * 0.5f;
 	kl_icon_draw(style->canvas, KL_ICON_FOLDER_LINE, (float)x, top, (float)SHEET_ICON_SIZE, color);
@@ -908,6 +1020,7 @@ sheet_folder_of_row(
 	if (row <= 0)
 		return BOOKMARK_ROOT;
 
+	/* Succeeded: the folder of the row. */
 	return view->bookmarks->items[view->folders[row - 1]].id;
 }
 
@@ -924,12 +1037,17 @@ sheet_movable(
 	for (depth = 0U; folder != BOOKMARK_ROOT && depth <= BOOKMARK_DEEPEST; depth++) {
 		if (folder == view->target)
 			return 0;
+
+		/* Goes up to the folder's parent. */
 		item = bookmark_find(view->bookmarks, folder);
 		if (item == NULL)
 			return 0;
+
+		/* Looks at that one next. */
 		folder = item->parent;
 	}
 
+	/* Succeeded: the item can go there. */
 	return 1;
 }
 

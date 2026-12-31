@@ -966,6 +966,10 @@ struct css_engine {
 	css_base_url_resolver base_url_resolve;
 	void *base_url_context;
 	struct wb_vector sheets;
+	/* The user agent's rules for the view transition that is shown (css_engine_set_transition_rules) and the text they were read from. */
+	struct css_sheet *transition_sheet;
+	uint16_t *transition_text;
+	size_t transition_length;
 	/* The sheets the engine holds, a table of open addressing by their addresses (held_capacity places, a power of two; held_count taken). */
 	struct cascade_held *held;
 	size_t held_capacity;
@@ -1863,7 +1867,6 @@ static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_motion_key(const struct css_engine *engine, int pseudo);
-static int cascade_translate_pending(const struct css_style *style);
 static void cascade_highlight_filter(struct css_engine *engine, struct wb_vector *list);
 static void cascade_letter_filter(struct wb_vector *list);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
@@ -1944,6 +1947,8 @@ static int cascade_decoration_stops(const struct dom_element *element, const str
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
+static int cascade_collect_transition(struct css_engine *engine, struct dom_element *element, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
+static void cascade_transition_release(struct css_engine *engine);
 static int cascade_share_hint_named(const struct dom_element *element, const struct dom_attribute *attribute);
 static int cascade_share_inline(struct css_engine *engine, const struct dom_element *element, const struct css_declaration **declarations, size_t *count);
 static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
@@ -2148,6 +2153,8 @@ static void cascade_animation_inherit(struct css_engine *engine, struct css_styl
 static void cascade_timeline_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_timeline_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_timeline_length(struct css_engine *engine, const struct css_value *value, float font_size, int share);
+static float cascade_line_pixels(const struct css_style *style);
+static int cascade_timeline_inset_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_value *value);
 static void cascade_timeline_uses_store(struct css_engine *engine, struct css_style *style, struct css_timeline_uses *uses);
 static void cascade_timeline_names_store(struct css_engine *engine, struct css_style *style, const struct css_timeline_names *names);
 static void cascade_animation_flush(struct css_engine *engine, struct css_style *style);
@@ -2768,6 +2775,7 @@ css_engine_destroy(
 	/* Frees the lists, the buffers and the engine. */
 	cascade_query_cache_release(engine->query_cache);
 	engine->query_cache = NULL;
+	cascade_transition_release(engine);
 	wb_vector_release(&engine->sheets);
 	wb_vector_release(&engine->sheets_before);
 	wb_vector_release(&engine->media_texts);
@@ -4644,6 +4652,80 @@ css_engine_parse_media(
 	/* Succeeded: the list lives as long as the engine. */
 	*media = parsed;
 	return 0;
+}
+
+/*
+ * Computes one inset of a view timeline given as text ("auto", a length or a
+ * percentage, a math function too) with a subject's style: its font size, zoom,
+ * line height and writing mode.  The cascade's state of the element being
+ * styled is left as it was.  Returns 0, EINVAL for another text, or ENOMEM.
+ */
+int
+css_engine_timeline_inset(
+	struct css_engine *engine,
+	const uint16_t *units,
+	size_t length,
+	const struct css_style *style,
+	struct css_length *inset)
+{
+	struct dom_element *current;
+	const struct css_style *zero_style;
+	struct wb_arena arena;
+	struct css_value value;
+	unsigned share_taint;
+	float zoom_eff;
+	float line_px;
+	int vertical;
+	int error;
+
+	/* Reads the text as a declaration's value. */
+	wb_arena_init(&arena, 0U);
+	error = cascade_timeline_inset_parse(engine->heap, &arena, units, length, &value);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+
+	/* The subject's measures stand in for the styled element's while the length is computed. */
+	current = engine->work.current;
+	zero_style = engine->work.zero_style;
+	share_taint = engine->work.share_taint;
+	zoom_eff = engine->work.zoom_eff;
+	line_px = engine->work.line_px;
+	vertical = engine->work.vertical;
+	engine->work.current = NULL;
+	engine->work.zero_style = style;
+	engine->work.zoom_eff = style->zoom_eff;
+	engine->work.line_px = cascade_line_pixels(style);
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	*inset = cascade_timeline_length(engine, &value, style->font_size, -1);
+	engine->work.current = current;
+	engine->work.zero_style = zero_style;
+	engine->work.share_taint = share_taint;
+	engine->work.zoom_eff = zoom_eff;
+	engine->work.line_px = line_px;
+	engine->work.vertical = vertical;
+
+	/* Succeeded: the computed inset (a calculation that waits for the layout is kept by the engine). */
+	wb_arena_release(&arena);
+	return 0;
+}
+
+/* Tells whether a text is one inset of a view timeline: 0, EINVAL or ENOMEM. */
+int
+css_timeline_inset_valid(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	struct wb_arena arena;
+	struct css_value value;
+	int error;
+
+	wb_arena_init(&arena, 0U);
+	error = cascade_timeline_inset_parse(heap, &arena, units, length, &value);
+	wb_arena_release(&arena);
+	return error;
 }
 
 /*
@@ -7800,16 +7882,6 @@ cascade_pseudo_moves(
 	return pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER || pseudo == CSS_PSEUDO_ELEMENT_BACKDROP;
 }
 
-/* Whether a style's transform is the translation a view transition group's starts with, which the layout places. */
-static int
-cascade_translate_pending(
-	const struct css_style *style)
-{
-	return style->transform_op_count == 1 && style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
-	    (style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING ||
-	    style->transform_ops[0].length[1].value == CSS_VT_TRANSLATE_PENDING);
-}
-
 /* The number the motions keep a pseudo-element's records under: a view transition's has its name's number (CSS_PSEUDO_NAMED). */
 static int
 cascade_motion_key(
@@ -8613,6 +8685,69 @@ css_engine_set_view_transition(
 }
 
 /*
+ * Gives the engine the user agent's rules for the pseudo-elements of the view transition that is shown, as text (length 0: none),
+ * read again only when it changes.  Only the styles of those pseudo-elements and the look-up of @keyframes read them, so no
+ * element's style is computed again.  Called while no style is being computed: the rules that stood are freed, as a computed style
+ * holds nothing of a sheet (its lists are the engine's shared values, its strings the heap's).
+ */
+int
+css_engine_set_transition_rules(
+	struct css_engine *engine,
+	const uint16_t *units,
+	size_t length)
+{
+	struct css_sheet *made;
+	uint16_t *text;
+	int error;
+
+	/* The same text as before: the rules stand. */
+	engine = engine->home;
+	if (length == engine->transition_length &&
+	    (length == 0U || memcmp(units, engine->transition_text, length * sizeof(*units)) == 0))
+		return 0;
+
+	/* The new rules are read before the old are let go, so that a failure keeps what stands. */
+	made = NULL;
+	text = NULL;
+	if (length != 0U) {
+		text = malloc(length * sizeof(*text));
+		made = calloc(1, sizeof(*made));
+		if (text == NULL || made == NULL) {
+			free(text);
+			free(made);
+			return ENOMEM;
+		}
+		memcpy(text, units, length * sizeof(*text));
+		error = css_parse_sheet(engine->heap, text, length, CSS_ORIGIN_USER_AGENT, 0, made);
+		if (error != 0) {
+			css_sheet_release(made);
+			free(made);
+			free(text);
+			return error;
+		}
+	}
+
+	css_sheet_destroy(engine->transition_sheet);
+	free(engine->transition_text);
+	engine->transition_sheet = made;
+	engine->transition_text = text;
+	engine->transition_length = length;
+	return 0;
+}
+
+/* Lets the view transition's rules go. */
+static void
+cascade_transition_release(
+	struct css_engine *engine)
+{
+	css_sheet_destroy(engine->transition_sheet);
+	free(engine->transition_text);
+	engine->transition_sheet = NULL;
+	engine->transition_text = NULL;
+	engine->transition_length = 0;
+}
+
+/*
  * Computes the style of a view transition pseudo-element of an element (the root): the rules for the pseudo-element
  * of that name (NULL for ::view-transition) whose classes the group has, and the style it inherits from.
  */
@@ -8663,20 +8798,6 @@ css_engine_compute_vt_pseudo(
 	error = css_engine_compute_pseudo(engine, element, pseudo, parent, style);
 	engine->work.vt_names = 0;
 	return error;
-}
-
-/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
-int
-css_engine_pseudo_elapsed(
-	const struct css_engine *engine,
-	const struct dom_element *element,
-	int pseudo,
-	float *seconds)
-{
-	int found;
-
-	found = css_motions_pseudo_elapsed(engine->motions, element, pseudo, seconds);
-	return found;
 }
 
 /*
@@ -9315,7 +9436,6 @@ cascade_compute(
 	struct css_style *style,
 	int pseudo)
 {
-	struct css_transform_op pending;
 	struct cascade_match *matches;
 	const struct cascade_match *applied;
 	struct wb_vector list;
@@ -9381,19 +9501,6 @@ cascade_compute(
 	engine->work.bg_pending = 0;
 	engine->work.mask_pending = 0;
 	engine->work.anim_pending = 0;
-
-	/* A view transition group begins with the UA's transform, which the author's rules may replace. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP && engine->work.vt_names) {
-		memset(&pending, 0, sizeof(pending));
-		pending.kind = CSS_TRANSFORM_TRANSLATE;
-		pending.length[0].unit = CSS_UNIT_PX;
-		pending.length[0].value = CSS_VT_TRANSLATE_PENDING;
-		pending.length[1] = pending.length[0];
-		if (cascade_intern_transforms(engine, &pending, 1, &style->transform_ops) == 0) {
-			style->transform_op_count = 1;
-			style->transform_set = 1;
-		}
-	}
 
 	/* Notes whether the element is a box inside a progress bar or a meter. */
 	inside = 0;
@@ -11831,6 +11938,13 @@ cascade_collect(
 		ordered = 1;
 	}
 
+	/* The rules of the view transition's names, for its pseudo-elements alone. */
+	if (engine->work.vt_names && engine->home->transition_sheet != NULL) {
+		error = cascade_collect_transition(engine, element, id, type, matches);
+		if (error != 0)
+			return error;
+	}
+
 	/* The style attribute, more specific than any selector (the element's own, not its pseudo-elements'). */
 	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE)
 		return 0;
@@ -11883,6 +11997,31 @@ cascade_collect(
 
 	/* Succeeded: every applying declaration is gathered. */
 	return 0;
+}
+
+/*
+ * Gathers the declarations of the view transition's rules that apply to the pseudo-element being styled.  They are the user agent's,
+ * weighed as its sheets after them: an author's rule of the same specificity is stronger, and they are stronger than the static ones.
+ */
+static int
+cascade_collect_transition(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct vm_string *id,
+	struct vm_string *type,
+	struct wb_vector *matches)
+{
+	struct cascade_sheet entry;
+	int error;
+
+	memset(&entry, 0, sizeof(entry));
+	entry.sheet = engine->home->transition_sheet;
+	engine->work.sheet_context = 1U;
+	engine->work.sheet_ordinal = 0U;
+	cascade_sheet_enter(engine, &entry);
+	error = cascade_collect_sheet(engine, element, entry.sheet, NULL, (uint64_t)engine->sheets.count, id, type, matches);
+	cascade_sheet_leave(engine);
+	return error;
 }
 
 /* Gathers the declarations of one of the engine's sheets that apply to an element, if its media hold. */
@@ -30793,6 +30932,55 @@ cascade_timeline_length(
 	return length;
 }
 
+/* Reads one inset given as text ("auto" or one length) into a declared value whose calculation is in arena: 0, EINVAL or ENOMEM. */
+static int
+cascade_timeline_inset_parse(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const uint16_t *units,
+	size_t length,
+	struct css_value *value)
+{
+	struct css_token *tokens;
+	struct css_parse parse;
+	size_t first;
+	size_t count;
+	int is_auto;
+	int error;
+
+	/* The text's tokens, without the end-of-file one and the spaces around. */
+	error = css_tokenize(arena, units, length, &tokens, &count);
+	if (error != 0)
+		return error;
+	if (count > 0U)
+		count--;
+	first = 0U;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (count > first && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+
+	/* auto. */
+	is_auto = count == first + 1U && tokens[first].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[first], "auto");
+	if (is_auto) {
+		memset(value, 0, sizeof(*value));
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = CSS_UNIT_AUTO;
+		return 0;
+	}
+
+	/* Or one length. */
+	memset(&parse, 0, sizeof(parse));
+	parse.heap = heap;
+	parse.arena = arena;
+	error = css_parse_length_component(&parse, tokens + first, count - first, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
 /* Keeps the timelines an element follows, NULL when every one is initial. */
 static void
 cascade_timeline_uses_store(
@@ -33358,9 +33546,6 @@ cascade_animation_clocked(
 	moves |= cascade_animation_paints(rule);
 	memset(&mask, 0, sizeof(mask));
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
-		/* A view transition group's transform that is the user agent's is placed by the layout, so no animation changes it until then. */
-		if (channel == CSS_MOTION_TRANSFORM && cascade_translate_pending(style))
-			continue;
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
 			css_motion_mask_add(&mask, channel);
 		moves |= more;
@@ -33434,6 +33619,16 @@ cascade_keyframes_rule(
 			if (holds && rule->media != NULL)
 				holds = css_media_matches(rule->media, &env);
 			if (holds)
+				return rule;
+		}
+	}
+
+	/* A view transition's rules name keyframes of their own, one group's each, which no sheet has. */
+	if (engine->home->transition_sheet != NULL) {
+		for (at = engine->home->transition_sheet->keyframe_count; at > 0; at--) {
+			rule = &engine->home->transition_sheet->keyframes[at - 1U];
+			same = vm_string_equal(rule->name, name);
+			if (same)
 				return rule;
 		}
 	}
@@ -38387,6 +38582,8 @@ cascade_animation_timelines(
 {
 	const struct css_timeline_uses *uses;
 	const struct css_timeline_use *use;
+	const struct css_range_edge *start;
+	const struct css_range_edge *end;
 	int key;
 	int index;
 
@@ -38395,7 +38592,7 @@ cascade_animation_timelines(
 	if (uses == NULL && css_motions_timelines(engine->motions) == 0U)
 		return;
 
-	/* The list of animation-timeline repeats, as the other animation lists do; none written is auto. */
+	/* The lists of animation-timeline and animation-range repeat, as the other animation lists do; none written is auto and normal. */
 	key = cascade_motion_key(engine, pseudo);
 	for (index = 0; index < count; index++) {
 		if (names[index] == NULL)
@@ -38403,7 +38600,13 @@ cascade_animation_timelines(
 		use = NULL;
 		if (uses != NULL && uses->timeline_count != 0U)
 			use = &uses->timelines[index % uses->timeline_count];
-		css_motions_animation_timeline(engine->motions, element, key, index, use);
+		start = NULL;
+		if (uses != NULL && uses->start_count != 0U)
+			start = &uses->start[index % uses->start_count];
+		end = NULL;
+		if (uses != NULL && uses->end_count != 0U)
+			end = &uses->end[index % uses->end_count];
+		css_motions_animation_timeline(engine->motions, element, key, index, use, start, end);
 	}
 }
 

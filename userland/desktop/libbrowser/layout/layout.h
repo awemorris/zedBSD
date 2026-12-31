@@ -1302,7 +1302,8 @@ struct paint_snapshot;
 /*
  * One name of a view transition (https://drafts.csswg.org/css-view-transitions-1/): the root or an element, what
  * was captured of its old state (an image of what was painted and where the border box was) and where its new
- * state's border box is.  The name is an atom.
+ * state's border box is.  The name is an atom.  A rectangle is a border box's size without its own transform (its
+ * place is not kept in it); a map puts that box, from its top left, where it is seen in the viewport.
  */
 struct layout_transition_name {
 	struct vm_string *name;
@@ -1314,7 +1315,19 @@ struct layout_transition_name {
 	int has_new;
 	struct layout_rect old_rect;
 	struct layout_rect new_rect;
+	/* 3 by 3 in row order, CSS px (the last row 0 0 1 but for a perspective). */
+	double old_map[9];
+	double new_map[9];
+	/* The elements captured (only their addresses are compared, no node is kept alive; NULL: none). */
+	const struct dom_node *old_node;
+	const struct dom_node *new_node;
 	struct paint_snapshot *old_image;
+	/*
+	 * The declarations of the captured properties the group's rule takes (the new state's, or the old one's without one), and the
+	 * old state's backdrop-filter, which the group's animation starts from; allocated, NULL before the capture.
+	 */
+	char *look;
+	char *old_backdrop;
 	/* Declarations a script's animation of a pseudo-element gives now, by the group, pair, old and new pseudo-elements. */
 	char animated[4][192];
 	/* The number its pseudo-elements' animations are kept by (CSS_PSEUDO_NAMED), given as the tree is made. */
@@ -1334,8 +1347,9 @@ struct layout_transition {
 	int framed;
 	/* The heap the generated names (match-element's) are atoms of. */
 	struct vm_heap *heap;
-	/* The seconds since the tree was shown, by which the pseudo-elements that have no clock of an animation move. */
-	float elapsed;
+	/* The user agent's rules for the names' pseudo-elements while the tree is shown (css_engine_set_transition_rules), allocated. */
+	uint16_t *rules;
+	size_t rules_length;
 	/* The count of the names' numbers, which goes on from one transition to the next (the page's; NULL: none are given). */
 	uint32_t *serials;
 };
@@ -2367,11 +2381,10 @@ int layout_transition_named(const struct layout_box *box);
 int layout_transition_covers(const struct layout_transition *transition);
 struct vm_string *layout_transition_name_of(const struct layout_transition *transition, const struct layout_box *box);
 void layout_transition_release(struct layout_transition *transition);
-float layout_transition_progress(const struct css_style *style, float elapsed);
-float layout_transition_elapsed(const struct layout_transition *transition, const struct css_style *style);
 int layout_transition_box_rect(const struct layout_box *box, struct layout_rect *rect);
-int layout_transition_view_rect(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rect);
-int layout_transition_group_rect(const struct layout_transition_name *name, const struct css_style *style, float elapsed, struct layout_rect *rect);
+int layout_transition_map(const struct layout_tree *tree, const struct layout_box *box, double map[9], struct layout_rect *size);
+int layout_transition_captured(const struct layout_transition *transition, const struct dom_node *node);
+const struct layout_box *layout_transition_live_box(const struct layout_transition *transition, const struct layout_box *root, const struct layout_transition_name *entry);
 
 /*
  * Gives a box its own copies of its style's tracks in the tree's arena

@@ -527,6 +527,9 @@ struct i915_video_command {
  * into the object or frees them.
  */
 struct i915_video_chain {
+	/* The chain is a profile's own, which carries no profile list. */
+	int of_profile;
+
 	/* An H.264 profile record. */
 	int has_h264_profile;
 	uint32_t profile_idc;
@@ -543,7 +546,7 @@ struct i915_video_chain {
 	uint32_t max_sps;
 	uint32_t max_pps;
 
-	/* An H.264 add record: its sets, newest first, not yet linked anywhere. */
+	/* An H.264 add record: its sets, newest first, not yet linked anywhere; the counts are H.264's alone. */
 	int has_add;
 	struct i915_video_sps *new_sps[I915_VIDEO_SPS_IDS];
 	uint32_t new_sps_count;
@@ -638,6 +641,7 @@ static int i915_video_parameters_update(struct i915_render_session *session, str
 static int i915_video_parameters_destroy(struct i915_render_session *session, struct i915_wire_reader *reader);
 static void i915_video_read_chain(struct i915_wire_reader *reader, struct i915_video_chain *chain, uint32_t depth);
 static void i915_video_read_fields(struct i915_wire_reader *reader, uint32_t type, struct i915_video_chain *chain, uint32_t depth);
+static void i915_video_skip_array(struct i915_wire_reader *reader, uint64_t count, size_t bytes_each);
 static int32_t i915_video_read_profile(struct i915_wire_reader *reader, uint32_t *profile_idc, uint32_t *codec);
 static void i915_video_read_resource(struct i915_wire_reader *reader, struct i915_video_resource *resource);
 static void i915_video_read_slot(struct i915_wire_reader *reader, struct i915_video_slot_info *slot);
@@ -1269,7 +1273,7 @@ i915_video_format_properties(
 
 /*
  * The codec operations of each queue family: [physical][count] ->
- * [present][count]{operations}.  Family 1 decodes H.264 and H.265.
+ * [present][count]{operations}.  Family 1 decodes H.264, H.265 and VP9 and encodes H.264.
  */
 static int
 i915_video_family_properties(
@@ -1288,13 +1292,13 @@ i915_video_family_properties(
 	if (reader->error != 0 || count != 2U)
 		return EINVAL;
 
-	/* Replies one word for each family: none for graphics, H.264 and H.265 decode for the video family. */
+	/* Replies one word for each family: none for graphics, the codec operations for the video family. */
 	drv_i915_wire_reply_u64(reply, 1U);
 	drv_i915_wire_reply_u32(reply, count);
 	for (index = 0U; index < count; index++) {
 		/* Only the video family decodes and encodes. */
 		if (index == 1U)
-			drv_i915_wire_reply_u32(reply, I915_VIDEO_OP_DECODE_H264 | I915_VIDEO_OP_DECODE_H265 | I915_VIDEO_OP_ENCODE_H264);
+			drv_i915_wire_reply_u32(reply, I915_VIDEO_OP_DECODE_H264 | I915_VIDEO_OP_DECODE_H265 | I915_VIDEO_OP_DECODE_VP9 | I915_VIDEO_OP_ENCODE_H264);
 		else
 			drv_i915_wire_reply_u32(reply, 0U);
 	}
@@ -1988,7 +1992,6 @@ i915_video_read_fields(
 	struct i915_video_chain *chain,
 	uint32_t depth)
 {
-	struct i915_video_chain nested;
 	uint64_t present;
 	uint64_t count;
 	uint64_t item;
@@ -2029,9 +2032,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H265_PARAMETERS_ADD)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			i915_video_read_h265_add(reader, chain);
 		}
 		break;
@@ -2080,6 +2081,8 @@ i915_video_read_fields(
 		break;
 	case I915_VIDEO_TYPE_PROFILE_LIST:
 		/* [count][array]{profile}: every profile must be H.264 decode; the first refusal is kept. */
+		if (chain->of_profile)
+			reader->error = 1;
 		chain->has_profile_list = 1;
 		(void)drv_i915_wire_read_u32(reader);
 		count = drv_i915_wire_read_u64(reader);
@@ -2105,9 +2108,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H264_PARAMETERS_ADD)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			i915_video_read_add(reader, chain);
 		}
 		break;
@@ -2182,9 +2183,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H264_ENCODE_PARAMETERS_ADD)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			i915_video_read_add(reader, chain);
 		}
 		break;
@@ -2210,9 +2209,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_ENCODE_RATE_LAYER)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			(void)drv_i915_wire_read_u64(reader);
 			(void)drv_i915_wire_read_u64(reader);
 			(void)drv_i915_wire_read_u32(reader);
@@ -2265,9 +2262,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H264_ENCODE_NALU_SLICE)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			slice_qp = (int32_t)drv_i915_wire_read_u32(reader);
 			present = drv_i915_wire_read_u64(reader);
 			if (present != 0U) {
@@ -2313,16 +2308,16 @@ i915_video_read_fields(
 				(void)drv_i915_wire_read_u32(reader);
 				(void)drv_i915_wire_read_u32(reader);
 				(void)drv_i915_wire_read_u32(reader);
-				reader->offset += 64U;
+				i915_video_skip_array(reader, 1U, 64U);
 				(void)drv_i915_wire_read_u32(reader);
 				m0 = drv_i915_wire_read_u64(reader);
-				reader->offset += (size_t)m0 * 12U;
+				i915_video_skip_array(reader, m0, 12U);
 				(void)drv_i915_wire_read_u32(reader);
 				m1 = drv_i915_wire_read_u64(reader);
-				reader->offset += (size_t)m1 * 12U;
+				i915_video_skip_array(reader, m1, 12U);
 				(void)drv_i915_wire_read_u32(reader);
 				mk = drv_i915_wire_read_u64(reader);
-				reader->offset += (size_t)mk * 20U;
+				i915_video_skip_array(reader, mk, 20U);
 			}
 		}
 		(void)drv_i915_wire_read_u32(reader);
@@ -2332,6 +2327,27 @@ i915_video_read_fields(
 		reader->error = 1;
 		break;
 	}
+}
+
+/* Skips an array of the wire; one longer than the bytes left is malformed. */
+static void
+i915_video_skip_array(
+	struct i915_wire_reader *reader,
+	uint64_t count,
+	size_t bytes_each)
+{
+	/* A reader that has failed keeps its cursor. */
+	if (reader->error != 0)
+		return;
+
+	/* The whole array must lie inside the command. */
+	if (count > (uint64_t)((reader->size - reader->offset) / bytes_each)) {
+		reader->error = 1;
+		return;
+	}
+
+	/* Moves the cursor past the array. */
+	reader->offset += (size_t)count * bytes_each;
 }
 
 /*
@@ -2355,6 +2371,7 @@ i915_video_read_profile(
 
 	/* The type, then the chain that carries the H.264 profile. */
 	kern_memset(&chain, 0, sizeof(chain));
+	chain.of_profile = 1;
 	type = drv_i915_wire_read_u32(reader);
 	if (type != I915_VIDEO_TYPE_PROFILE)
 		reader->error = 1;
@@ -3023,7 +3040,6 @@ i915_video_read_h265_add(
 			chain->add_error = EINVAL;
 		sps->next = chain->new_h265_sps;
 		chain->new_h265_sps = sps;
-		chain->new_sps_count++;
 	}
 
 	/* The picture parameter sets. */
@@ -3052,7 +3068,6 @@ i915_video_read_h265_add(
 			chain->add_error = EINVAL;
 		pps->next = chain->new_h265_pps;
 		chain->new_h265_pps = pps;
-		chain->new_pps_count++;
 	}
 
 	/* The scratches go. */
@@ -3205,8 +3220,6 @@ i915_video_h265_take(
 		pps->next = parameters->h265_pps;
 		parameters->h265_pps = pps;
 	}
-	chain->new_sps_count = 0U;
-	chain->new_pps_count = 0U;
 
 	/* Succeeded: the sets are the object's. */
 	return 0;
@@ -4079,9 +4092,9 @@ i915_video_check_range(
 
 /*
  * Checks one picture of a decode: its
- * view's image must be NV12, large enough for the sequence, at a coded
- * offset and layer of zero, page-aligned, and, for a reference, laid out as
- * the output is.
+ * view's image must be NV12 in the Y tiles the decoder reads and writes,
+ * large enough for the sequence, at a coded offset and layer of zero,
+ * page-aligned, and, for a reference, laid out as the output is.
  */
 static const char *
 i915_video_check_picture(
@@ -4100,6 +4113,8 @@ i915_video_check_picture(
 		return "picture without a bound image";
 	if (image->format != I915_VIDEO_FORMAT_NV12 || image->planar == 0U)
 		return "picture not NV12";
+	if (image->linear != 0U)
+		return "picture not in Y tiles";
 
 	/* The whole picture from the image's origin. */
 	if (picture->x != 0 || picture->y != 0 || picture->layer != 0U)
@@ -4799,8 +4814,6 @@ i915_video_vp9_prepare(
 	reason = i915_video_check_picture(session, &command->destination, i915_video_mbs(picture->width), i915_video_mbs(picture->height), NULL);
 	if (reason != NULL)
 		return reason;
-	if (destination->linear != 0U)
-		return "picture not in Y tiles";
 	decode->output.address = i915_video_picture_address(session, command->destination.view);
 	decode->output.pitch = destination->pitch;
 	decode->output.chroma_rows = destination->chroma_rows;
@@ -4818,8 +4831,6 @@ i915_video_vp9_prepare(
 		if (reason != NULL)
 			return reason;
 		image = i915_video_view_image(session, bound->picture.view);
-		if (image->linear != 0U)
-			return "reference not in Y tiles";
 		surface = &decode->references[index];
 		surface->address = i915_video_picture_address(session, bound->picture.view);
 		surface->pitch = image->pitch;

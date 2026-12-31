@@ -56,11 +56,13 @@ bind_webgl_of(
  */
 int
 bind_webgl_make(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct dom_element *element,
 	vm_value options,
 	struct vm_object **made)
 {
+	UNUSED_PARAMETER(cover);
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(element);
 	UNUSED_PARAMETER(options);
@@ -75,11 +77,13 @@ bind_webgl_make(
  */
 int
 bind_webgl_offscreen_make(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct canvas_offscreen *offscreen,
 	vm_value options,
 	struct vm_object **made)
 {
+	UNUSED_PARAMETER(cover);
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(offscreen);
 	UNUSED_PARAMETER(options);

@@ -455,7 +455,11 @@ main_run(
 	session->copy.follow_links = 0;
 	session->copy.pass_special = 1;
 	session->copy.limit_bytes = options->limit_bytes;
+
+	/* One request less than the client holds: a command after a copy given up still gets its turn. */
 	session->copy.requests = options->requests;
+	if (options->requests == 0 || options->requests >= SFTP_CLIENT_REQUESTS)
+		session->copy.requests = SFTP_CLIENT_REQUESTS - 1U;
 	session->copy.chunk = options->chunk;
 	session->copy.program = SFTP_NAME;
 	session->append = options->append;
@@ -512,6 +516,7 @@ main_start(
 {
 	struct ssh_sftp_attrs attrs;
 	char pattern[SFTP_PATTERN_MAX];
+	char absolute[XFER_PATH_MAX + 1U];
 	char resolved[XFER_PATH_MAX + 1U];
 	const char *relative;
 	int outcome;
@@ -537,18 +542,20 @@ main_start(
 	}
 	if (strcmp(relative, ".") == 0)
 		return SFTP_EXIT_SUCCESS;
-	error = sftp_path_pattern(session, relative, pattern, sizeof(pattern));
+	error = sftp_path_absolute(session, relative, absolute, sizeof(absolute));
+	if (error == 0)
+		error = sftp_path_pattern(session, relative, pattern, sizeof(pattern));
 	if (error != 0) {
 		fprintf(stderr, "%s: %s\n", SFTP_NAME, strerror(error));
 		return SFTP_EXIT_FAILURE;
 	}
 
-	/* A directory is where the session starts. */
-	error = xfer_remote_stat(session->link, pattern, 1, &attrs);
-	if (error == 0 && (attrs.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 && S_ISDIR((mode_t)attrs.permissions)) {
-		error = xfer_remote_realpath(session->link, pattern, resolved, sizeof(resolved));
+	/* A directory is where the session starts, unless a local name asks for it to be fetched. */
+	error = xfer_remote_stat(session->link, absolute, 1, &attrs);
+	if (error == 0 && local == NULL && (attrs.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 && S_ISDIR((mode_t)attrs.permissions)) {
+		error = xfer_remote_realpath(session->link, absolute, resolved, sizeof(resolved));
 		if (error != 0) {
-			(void)sftp_remote_failure(session, error, "stat remote", pattern);
+			(void)sftp_remote_failure(session, error, "stat remote", absolute);
 			return SFTP_EXIT_FAILURE;
 		}
 		(void)snprintf(session->pwd, sizeof(session->pwd), "%s", resolved);
@@ -560,7 +567,7 @@ main_start(
 		return SFTP_EXIT_SUCCESS;
 	}
 	if (error == EPIPE) {
-		(void)sftp_remote_failure(session, error, "stat remote", pattern);
+		(void)sftp_remote_failure(session, error, "stat remote", absolute);
 		return SFTP_EXIT_CONNECTION;
 	}
 

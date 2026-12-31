@@ -969,6 +969,39 @@ html_parser_block(
 {
 	/* The loop sees it once the hook returns. */
 	p->blocked = 1;
+	p->wait_point = (size_t)-1;
+}
+
+/*
+ * Takes text written while the parser waits for a script by code that is not
+ * a script of its own (a timer, a listener): it goes where the parser
+ * stopped, after what was written there before, and is parsed when the
+ * parser goes on.  Returns 0, ENOTSUP when the parser does not wait, or the
+ * write's errno value.
+ */
+int
+html_parser_write_waiting(
+	struct vm_cover cover,
+	struct html_parser *p,
+	const uint16_t *units,
+	size_t length)
+{
+	int error;
+
+	/* Only a parser that waits, with no script of it running. */
+	if (!p->blocked || p->insertion_point != (size_t)-1)
+		return ENOTSUP;
+
+	/* At the point the wait's earlier writes ended. */
+	if (p->wait_point == (size_t)-1)
+		p->wait_point = p->input.position;
+	p->insertion_point = p->wait_point;
+	error = html_parser_write_covered(cover, p, units, length);
+	p->wait_point = p->insertion_point;
+	p->insertion_point = (size_t)-1;
+
+	/* Succeeded or not: the point is withdrawn. */
+	return error;
 }
 
 /* Tells whether the parser waits for a script. */

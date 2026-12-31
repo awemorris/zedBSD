@@ -18,19 +18,26 @@
 
 #include <string.h>
 
-/* About how many bytes OpenGL ES keeps for one texel: the copy of its own and the device's image, four bytes each. */
-#define TEXTURE_TEXEL_BYTES	8U
+/*
+ * About how many bytes OpenGL ES keeps for one texel: four, in the device's
+ * image (its copy of its own is let go once the image has the level).
+ */
+#define TEXTURE_TEXEL_BYTES	4U
+
+/* A level of fewer bytes than this keeps OpenGL ES's own copy too (libGLESv2's GLES_LEVEL_KEEP). */
+#define TEXTURE_LEVEL_KEPT	(64U * 1024U)
 
 static struct webgl_object **texture_binding(struct webgl_context *context, GLenum target);
 static struct webgl_texture *texture_kind_bound(struct webgl_context *context, GLenum target, const char *function);
-static void texture_name_delete(struct webgl_texture *texture);
+static void texture_name_delete(struct webgl_context *context, struct webgl_texture *texture);
 static GLint *texture_parameter_place(struct webgl_texture *texture, GLenum parameter);
 static int texture_parameter_valid(GLenum parameter, GLint value);
 static unsigned texture_face(GLenum target);
+static uint64_t texture_level_bytes(GLsizei width, GLsizei height);
 static int texture_power_of_two(GLsizei side);
 static uint64_t texture_bytes_count(const struct webgl_texture *texture);
 static int texture_mipmap_check(struct webgl_context *context, const struct webgl_texture *texture, unsigned faces);
-static void texture_mipmap_record(struct webgl_context *context, struct webgl_texture *texture, unsigned faces);
+static uint64_t texture_chain(struct webgl_texture *texture, unsigned faces);
 
 /*
  * Makes a texture for the page, with one hold; a lost context's has no GL name.
@@ -146,7 +153,7 @@ webgl_delete_texture(
 	/* OpenGL ES's texture goes now, unless a framebuffer the page is not using holds it. */
 	deleted = (struct webgl_texture *)texture;
 	if (deleted->attached == 0U)
-		texture_name_delete(deleted);
+		texture_name_delete(context, deleted);
 	webgl_object_drop(texture);
 }
 
@@ -371,11 +378,14 @@ webgl_generate_mipmap(
 	GLenum target)
 {
 	struct webgl_texture *texture;
+	struct webgl_texture planned;
+	uint64_t made;
 	unsigned faces;
 	int lost;
 	int ready;
 	int begun;
 	int failed;
+	int error;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -395,20 +405,106 @@ webgl_generate_mipmap(
 	if (!ready)
 		return;
 
-	/* OpenGL ES makes the levels, its errors kept apart from this call's. */
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return;
+
+	/* The levels the chain will have are counted first, on a copy of the table. */
+	planned = *texture;
+	(void)texture_chain(&planned, faces);
+	error = webgl_texture_reserve(context, texture, planned.bytes);
+	if (error != 0) {
+		webgl_memory_refused(context, "generateMipmap", "no memory for the mipmaps");
+		return;
+	}
+
+	/* OpenGL ES makes the levels, its errors kept apart from this call's. */
 	webgl_error_gather(context);
 	glGenerateMipmap(target);
 	failed = webgl_gl_failed();
 	if (failed) {
+		webgl_texture_settle(context, texture);
 		webgl_error(context, "generateMipmap", GL_OUT_OF_MEMORY, "no memory for the mipmaps");
 		return;
 	}
 
-	/* The table follows what OpenGL ES made. */
-	texture_mipmap_record(context, texture, faces);
+	/* The table follows what OpenGL ES made, and what was given stays in the recording until a submit. */
+	made = texture_chain(texture, faces);
+	webgl_texture_settle(context, texture);
+	webgl_context_spend(context, made);
+}
+
+/*
+ * The bytes a texture would hold with a level of an image target of a size.
+ */
+uint64_t
+webgl_texture_bytes_with(
+	const struct webgl_texture *texture,
+	GLenum target,
+	GLint level,
+	GLsizei width,
+	GLsizei height)
+{
+	const struct webgl_texture_level *old;
+	uint64_t bytes;
+	uint64_t made;
+	unsigned face;
+
+	/* The level that is there goes. */
+	bytes = texture->bytes;
+	face = texture_face(target);
+	old = &texture->levels[face][level];
+	if (old->defined) {
+		made = texture_level_bytes(old->width, old->height);
+		bytes -= made;
+	}
+
+	/* The new one comes. */
+	made = texture_level_bytes(width, height);
+	bytes += made;
+
+	/* Succeeded: the count. */
+	return bytes;
+}
+
+/*
+ * Counts a texture's memory up to a number of bytes before OpenGL ES is given
+ * a level.  0, or ENOMEM.
+ */
+int
+webgl_texture_reserve(
+	struct webgl_context *context,
+	struct webgl_texture *texture,
+	uint64_t bytes)
+{
+	int error;
+
+	/* A texture that does not grow takes nothing more. */
+	if (bytes <= texture->taken)
+		return 0;
+	error = webgl_memory_take(context, bytes - texture->taken);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: counted. */
+	texture->taken = bytes;
+	return 0;
+}
+
+/*
+ * Gives back what a texture counted beyond its levels.
+ */
+void
+webgl_texture_settle(
+	struct webgl_context *context,
+	struct webgl_texture *texture)
+{
+	/* Nothing beyond them. */
+	if (texture->taken <= texture->bytes)
+		return;
+
+	webgl_memory_give(context, texture->taken - texture->bytes);
+	texture->taken = texture->bytes;
 }
 
 /*
@@ -827,12 +923,15 @@ texture_kind_bound(
 /* Gives back OpenGL ES's texture of a deleted one, after which it counts nothing.  The context is current. */
 static void
 texture_name_delete(
+	struct webgl_context *context,
 	struct webgl_texture *texture)
 {
 	/* A name of 0 is not deleted again when the object goes. */
 	glDeleteTextures(1, &texture->object.name);
 	texture->object.name = 0U;
 	texture->bytes = 0U;
+	webgl_memory_give(context, texture->taken);
+	texture->taken = 0U;
 }
 
 /* Where a texture keeps a parameter of WebGL 1, or NULL when there is no such parameter. */
@@ -920,6 +1019,29 @@ texture_power_of_two(
 	return 1;
 }
 
+/*
+ * About how many bytes OpenGL ES keeps of a level: the device's image, and,
+ * for a level too small to be let go, its own copy.  The layer offers colour
+ * textures of four bytes a texel there.
+ */
+static uint64_t
+texture_level_bytes(
+	GLsizei width,
+	GLsizei height)
+{
+	uint64_t bytes;
+
+	/* The image's. */
+	bytes = (uint64_t)width * (uint64_t)height * TEXTURE_TEXEL_BYTES;
+
+	/* A small level's copy stays. */
+	if (bytes < TEXTURE_LEVEL_KEPT)
+		bytes *= 2U;
+
+	/* Succeeded: the count. */
+	return bytes;
+}
+
 /* About how many bytes OpenGL ES keeps of all the levels of a texture. */
 static uint64_t
 texture_bytes_count(
@@ -927,7 +1049,7 @@ texture_bytes_count(
 {
 	const struct webgl_texture_level *level;
 	uint64_t bytes;
-	uint64_t texels;
+	uint64_t made;
 	unsigned face;
 	unsigned index;
 
@@ -938,8 +1060,8 @@ texture_bytes_count(
 			level = &texture->levels[face][index];
 			if (!level->defined)
 				continue;
-			texels = (uint64_t)level->width * (uint64_t)level->height;
-			bytes += texels * TEXTURE_TEXEL_BYTES;
+			made = texture_level_bytes(level->width, level->height);
+			bytes += made;
 		}
 	}
 
@@ -994,10 +1116,9 @@ texture_mipmap_check(
 	return 1;
 }
 
-/* Records the levels OpenGL ES made below level 0, each half the one above it, down to one texel. */
-static void
-texture_mipmap_record(
-	struct webgl_context *context,
+/* Records the levels of a chain below level 0, each half the one above it, down to one texel; gives their bytes of four a texel. */
+static uint64_t
+texture_chain(
 	struct webgl_texture *texture,
 	unsigned faces)
 {
@@ -1034,6 +1155,6 @@ texture_mipmap_record(
 		}
 	}
 
-	/* The levels OpenGL ES made stay in the recording until a submit. */
-	webgl_context_spend(context, made);
+	/* Succeeded: what the levels hold. */
+	return made;
 }

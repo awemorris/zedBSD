@@ -101,6 +101,8 @@ static void test_present(struct gpu_share *share);
 static void test_holds(struct gpu_share *share);
 static void test_restart(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
+static void test_vertex_arrays(struct gpu_share *share);
+static struct webgl_object *bound_attribute(struct webgl_context *context, GLuint index);
 
 /* Runs the checks and prints the count of those that failed. */
 int
@@ -167,6 +169,7 @@ main(
 	test_holds(share);
 	test_restart(share);
 	test_lost(share);
+	test_vertex_arrays(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -1353,4 +1356,150 @@ test_lost(
 
 	webgl_object_drop(buffer);
 	context_end(session, context);
+}
+
+/*
+ * The vertex array objects of OES_vertex_array_object: each keeps its own
+ * arrays and indices, and a buffer deleted stays with the arrays that are not
+ * in use.
+ */
+static void
+test_vertex_arrays(
+	struct gpu_share *share)
+{
+	static const float first[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+	static const float second[6] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f };
+	static const uint16_t indices[3] = { 0U, 1U, 2U };
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_context *other;
+	struct webgl_object *plain;
+	struct webgl_object *held;
+	struct webgl_object *elements;
+	struct webgl_object *array;
+	struct webgl_object *foreign;
+	struct webgl_value value;
+	GLuint held_name;
+	GLuint elements_name;
+	int matched;
+	int error;
+
+	error = context_new(share, 1U, &session, &context);
+	if (error != 0) {
+		check(0, "a context for vertex arrays");
+		return;
+	}
+	error = context_make(session, 1U, &other);
+	if (error != 0) {
+		check(0, "a second context");
+		context_end(session, context);
+		return;
+	}
+	(void)webgl_context_begin(context);
+
+	/* The binding's name is unknown before the extension is on. */
+	webgl_get_parameter(context, GL_VERTEX_ARRAY_BINDING, &value);
+	check(error_is(context, GL_INVALID_ENUM), "VERTEX_ARRAY_BINDING before the extension");
+	check(webgl_extension_offered(context, WEBGL_EXT_VERTEX_ARRAY), "vertex arrays are offered");
+	webgl_extension_enable(context, WEBGL_EXT_VERTEX_ARRAY);
+
+	/* One is a vertex array once bound. */
+	array = webgl_create_vertex_array(context);
+	check(array != NULL && !webgl_is_vertex_array(context, array), "not a vertex array before the first bind");
+	webgl_bind_vertex_array(context, array);
+	check(webgl_is_vertex_array(context, array), "a vertex array once bound");
+	webgl_get_parameter(context, GL_VERTEX_ARRAY_BINDING, &value);
+	check(value.kind == WEBGL_VALUE_OBJECT && value.as.object == array, "VERTEX_ARRAY_BINDING");
+	webgl_bind_vertex_array(context, NULL);
+	webgl_get_parameter(context, GL_VERTEX_ARRAY_BINDING, &value);
+	check(value.kind == WEBGL_VALUE_NULL || value.as.object == NULL, "VERTEX_ARRAY_BINDING of the default arrays");
+
+	/* The default arrays read one buffer, the vertex array another with indices. */
+	plain = webgl_create_buffer(context);
+	webgl_bind_buffer(context, GL_ARRAY_BUFFER, plain);
+	webgl_buffer_data(context, GL_ARRAY_BUFFER, first, sizeof(first), GL_STATIC_DRAW);
+	webgl_vertex_attrib_pointer(context, 0U, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	webgl_enable_vertex_attrib_array(context, 0U);
+	webgl_bind_vertex_array(context, array);
+	check(bound_attribute(context, 0U) == NULL && gl_attribute(0U, GL_VERTEX_ATTRIB_ARRAY_ENABLED) == GL_FALSE, "a new vertex array's arrays are off");
+	held = webgl_create_buffer(context);
+	webgl_bind_buffer(context, GL_ARRAY_BUFFER, held);
+	webgl_buffer_data(context, GL_ARRAY_BUFFER, second, sizeof(second), GL_STATIC_DRAW);
+	webgl_vertex_attrib_pointer(context, 0U, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	webgl_enable_vertex_attrib_array(context, 0U);
+	elements = webgl_create_buffer(context);
+	webgl_bind_buffer(context, GL_ELEMENT_ARRAY_BUFFER, elements);
+	webgl_buffer_data(context, GL_ELEMENT_ARRAY_BUFFER, indices, sizeof(indices), GL_STATIC_DRAW);
+	held_name = held->name;
+	elements_name = elements->name;
+	webgl_bind_vertex_array(context, NULL);
+	check(bound_attribute(context, 0U) == plain && bound_buffer(context, GL_ELEMENT_ARRAY_BUFFER_BINDING) == NULL, "the default arrays are as they were");
+	check((GLuint)gl_attribute(0U, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) == plain->name && gl_integer(GL_ELEMENT_ARRAY_BUFFER_BINDING) == 0, "OpenGL ES's default arrays");
+
+	/* Deleted while another vertex array holds them, the buffers stay with it. */
+	webgl_delete_buffer(context, held);
+	webgl_delete_buffer(context, elements);
+	check(error_is(context, GL_NO_ERROR) && !webgl_is_buffer(context, held), "buffers deleted while a vertex array holds them");
+	webgl_bind_vertex_array(context, array);
+	check(bound_attribute(context, 0U) == held && bound_buffer(context, GL_ELEMENT_ARRAY_BUFFER_BINDING) == elements, "the vertex array keeps deleted buffers");
+	check((GLuint)gl_attribute(0U, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) == held_name && (GLuint)gl_integer(GL_ELEMENT_ARRAY_BUFFER_BINDING) == elements_name, "OpenGL ES keeps them too");
+	matched = contents_are(GL_ELEMENT_ARRAY_BUFFER, indices, sizeof(indices));
+	check(matched && copy_is(elements, indices, sizeof(indices)), "the kept indices' bytes");
+
+	/* A buffer deleted while its vertex array is bound leaves it. */
+	webgl_bind_buffer(context, GL_ARRAY_BUFFER, plain);
+	webgl_vertex_attrib_pointer(context, 1U, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	webgl_delete_buffer(context, plain);
+	check(bound_attribute(context, 1U) == NULL && bound_attribute(context, 0U) == held, "a buffer deleted while its vertex array is bound leaves it");
+	webgl_bind_vertex_array(context, NULL);
+	check(bound_attribute(context, 0U) == plain, "the default arrays keep a buffer deleted while another is bound");
+
+	/* Another context's vertex array is refused, and a deleted one. */
+	(void)webgl_context_begin(other);
+	webgl_extension_enable(other, WEBGL_EXT_VERTEX_ARRAY);
+	foreign = webgl_create_vertex_array(other);
+	(void)webgl_context_begin(context);
+	webgl_bind_vertex_array(context, foreign);
+	check(error_is(context, GL_INVALID_OPERATION), "another context's vertex array is not bound");
+	(void)webgl_context_begin(other);
+	webgl_delete_vertex_array(other, foreign);
+	(void)webgl_context_begin(context);
+	webgl_delete_vertex_array(context, foreign);
+	check(error_is(context, GL_INVALID_OPERATION), "another context's deleted vertex array is still refused");
+	webgl_bind_vertex_array(context, array);
+	webgl_delete_vertex_array(context, array);
+	webgl_get_parameter(context, GL_VERTEX_ARRAY_BINDING, &value);
+	check(array->deleted && (value.kind == WEBGL_VALUE_NULL || value.as.object == NULL), "deleting the bound vertex array binds the default arrays");
+	check(bound_attribute(context, 0U) == plain && !webgl_is_vertex_array(context, array), "the default arrays after it");
+	webgl_bind_vertex_array(context, array);
+	check(error_is(context, GL_INVALID_OPERATION), "a deleted vertex array is not bound");
+
+	/* With its last hold gone, the buffer's OpenGL ES buffer goes at the next call. */
+	webgl_object_drop(held);
+	webgl_object_drop(elements);
+	(void)webgl_context_begin(context);
+	check(!glIsBuffer(held_name) && !glIsBuffer(elements_name), "the deleted buffers are gone");
+	check(error_is(context, GL_NO_ERROR), "no error is left");
+
+	webgl_object_drop(plain);
+	webgl_object_drop(array);
+	webgl_object_drop(foreign);
+	webgl_context_destroy(other);
+	context_end(session, context);
+}
+
+/* The buffer object an attribute of the arrays in use reads, or NULL. */
+static struct webgl_object *
+bound_attribute(
+	struct webgl_context *context,
+	GLuint index)
+{
+	struct webgl_value value;
+
+	webgl_get_vertex_attrib(context, index, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &value);
+	if (value.kind != WEBGL_VALUE_OBJECT)
+		return NULL;
+
+	/* Succeeded: the buffer. */
+	return value.as.object;
 }

@@ -44,7 +44,7 @@ static int offscreen_height_get(struct vm_realm *realm, vm_value this_value, con
 static int offscreen_height_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int offscreen_get_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void offscreen_context_again(const struct canvas_offscreen *offscreen, enum canvas_offscreen_mode asked, vm_value *result);
-static int offscreen_webgl_context(struct vm_realm *realm, struct canvas_offscreen *offscreen, vm_value options, vm_value *result);
+static int offscreen_webgl_context(struct vm_cover cover, struct vm_realm *realm, struct canvas_offscreen *offscreen, vm_value options, vm_value *result);
 static int offscreen_context_options(struct vm_realm *realm, vm_value options, int renderer, int *alpha, int *frequently);
 static int offscreen_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int offscreen_make(struct vm_realm *realm, struct vm_object *prototype, uint64_t width, uint64_t height, vm_value *result);
@@ -455,6 +455,7 @@ offscreen_get_context(
 	enum canvas_offscreen_mode asked;
 	struct vm_string *kind;
 	struct vm_object *object;
+	struct vm_cover cover;
 	int alpha;
 	int frequently;
 	int renderer;
@@ -463,6 +464,9 @@ offscreen_get_context(
 	int same;
 	int index;
 	int status;
+
+	/* The word, asked as this native begins, that what it uses later is kept through a collection. */
+	cover = vm_cover_native(realm, offscreen_get_context);
 
 	/* The canvas, and the kind of context asked for, one of the enumeration's. */
 	*result = VM_VALUE_UNDEFINED;
@@ -521,7 +525,7 @@ offscreen_get_context(
 
 	/* A WebGL context reads its own attributes, and is null when it cannot be made. */
 	if (webgl) {
-		status = offscreen_webgl_context(realm, offscreen, js_argument(args, count, 1), result);
+		status = offscreen_webgl_context(cover, realm, offscreen, js_argument(args, count, 1), result);
 		if (status != 0)
 			return status;
 		return 0;
@@ -651,6 +655,7 @@ offscreen_context_again(
  */
 static int
 offscreen_webgl_context(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct canvas_offscreen *offscreen,
 	vm_value options,
@@ -660,7 +665,7 @@ offscreen_webgl_context(
 	int status;
 
 	/* The context of the canvas. */
-	status = bind_webgl_offscreen_make(realm, offscreen, options, &object);
+	status = bind_webgl_offscreen_make(cover, realm, offscreen, options, &object);
 	if (status != 0)
 		return status;
 	if (object != NULL) {

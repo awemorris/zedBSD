@@ -524,6 +524,8 @@ mediafile_start(
 	rest = opened->size - opened->begin;
 	if (rest < length)
 		length = (size_t)rest;
+
+	/* Reads them. */
 	if (length != 0U) {
 		error = mf_read_at(opened, opened->begin, head, length);
 		if (error != 0)
@@ -534,12 +536,18 @@ mediafile_start(
 	opened->format = format_of(head, length);
 	if (opened->begin != 0U && opened->format != &mf_flac_format)
 		opened->format = &mf_mp3_format;
+
+	/* No reader takes these bytes. */
 	if (opened->format == NULL)
 		return EINVAL;
 
 	/* The format's header and index. */
 	error = opened->format->open(opened);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file is read. */
+	return 0;
 }
 
 /*
@@ -562,18 +570,24 @@ mediafile_skip_tags(
 	for (count = 0U; count < MF_ID3_MAX; count++) {
 		if (opened->size - opened->begin < MF_ID3_HEADER)
 			break;
+
+		/* Reads a tag's header. */
 		error = mf_read_at(opened, opened->begin, header, sizeof(header));
 		if (error != 0)
 			return error;
 
 		/* Not a tag: the stream. */
 		compared = memcmp(header, "ID3", 3);
-		if (compared != 0 || header[3] == 0xffU || header[4] == 0xffU)
+		if (compared != 0 ||
+		    header[3] == 0xffU ||
+		    header[4] == 0xffU)
 			break;
 
 		/* The size has no set high bits. */
 		if (((header[6] | header[7] | header[8] | header[9]) & 0x80U) != 0U)
 			return EINVAL;
+
+		/* The whole tag, with its footer when there is one. */
 		total = MF_ID3_HEADER + (((uint64_t)header[6] << 21) | ((uint64_t)header[7] << 14) |
 					 ((uint64_t)header[8] << 7) | header[9]);
 		if ((header[5] & 0x10U) != 0U)
@@ -582,6 +596,8 @@ mediafile_skip_tags(
 		/* A tag larger than what is left is damage. */
 		if (total > opened->size - opened->begin)
 			return EINVAL;
+
+		/* The stream begins after it. */
 		opened->begin += total;
 	}
 

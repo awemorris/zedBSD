@@ -193,8 +193,8 @@
     // The document's timeline: its time is the timelines' time less its origin.
     class AnimationTimeline {
       constructor(key = undefined) { if (key !== ANIM) throw new TypeError('Illegal constructor'); hidden(this, '_origin', 0); }
-      get currentTime() { return timelineNow() - this._origin; }
-      get duration() { return null; }
+      get currentTime() { return KE_HAS(scrollTimelines, this) ? scrollTime(this) : timelineNow() - this._origin; }
+      get duration() { return KE_HAS(scrollTimelines, this) ? native.timelineUnit('percent', 100) : null; }
     }
     tag(AnimationTimeline, 'AnimationTimeline');
     class DocumentTimeline extends AnimationTimeline {
@@ -203,6 +203,162 @@
     tag(DocumentTimeline, 'DocumentTimeline');
     def(g, 'AnimationTimeline', AnimationTimeline);
     def(g, 'DocumentTimeline', DocumentTimeline);
+    // ---- ScrollTimeline and ViewTimeline (https://drafts.csswg.org/scroll-animations-1/): the time is how far a scroller is.
+    // A timeline whose time was read is sampled at each frame (the hook); what a script reads is that sample.
+    var scrollTimelines = new SAFE_WEAK_SET(), viewTimelines = new SAFE_WEAK_SET();
+    // The sampled ones, held weakly (this engine's WeakRef holds its target), and how many the window counts for them.
+    var liveTimelines = new SAFE_WEAK_SET(), countedTimelines = 0;
+    function measureTimeline(t, layout) {
+      var inset = t._inset;
+      return native.timelineMeasure(t._source, t._subject, t._axis, inset === null ? null : inset[0], inset === null ? null : inset[1], layout);
+    }
+    // A measure ([scroll, E0, E1, X0, X1, horizontal, scroller, direction], null when inactive) as a sample of a layout.
+    function sampleOf(m, serial) {
+      var s = { __proto__: null, serial: serial, active: m !== null, scroll: 0, start: 0, end: 0, horizontal: false, scroller: null, direction: 1 };
+      if (m !== null) { s.scroll = m[0]; s.start = m[1]; s.end = m[4]; s.horizontal = m[5]; s.scroller = m[6]; s.direction = m[7]; }
+      return s;
+    }
+    function keepTimeline(t) {
+      if (t._kept) return;
+      t._kept = true;
+      KE_ADD(liveTimelines, t);
+      countedTimelines++;
+      native.timelineCount(1);
+    }
+    // The sample a script reads: null while inactive, else the frame's, taken now when there is none or it was inactive.
+    function readSample(t) {
+      var m = measureTimeline(t, true);
+      keepTimeline(t);
+      if (m === null) { t._sample = sampleOf(null, 0); return null; }
+      if (t._sample === null || !t._sample.active) t._sample = sampleOf(m, 0);
+      return t._sample;
+    }
+    function scrollTime(t) {
+      var s = readSample(t);
+      if (s === null) return null;
+      var percent = (s.scroll - s.start) / (s.end - s.start) * 100;
+      // A scroll timeline does not pass its ends; a view timeline's time does, outside its subject's range.
+      if (!KE_HAS(viewTimelines, t)) percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+      return native.timelineUnit('percent', percent);
+    }
+    // At a frame (phase 0) the sample is taken without a layout, only the offset when the layout is the sample's; after a layout
+    // (phase 1) it is taken again when the range or activity changed.  A serial of 0 is a layout that is measured every time.
+    function frameSample(t, phase, serial) {
+      var old = t._sample;
+      if (old !== null && old.active && serial !== 0 && old.serial === serial) {
+        if (phase === 0) old.scroll = native.timelineScroll(old.scroller, old.horizontal) * old.direction;
+        return;
+      }
+      var m = measureTimeline(t, false);
+      if (m === undefined) {
+        if (old !== null && old.active) old.scroll = native.timelineScroll(old.scroller, old.horizontal) * old.direction;
+      } else if (phase === 0 || old === null || old.active !== (m !== null) ||
+          (m !== null && (old.start !== m[1] || old.end !== m[4] || old.horizontal !== m[5] || old.scroller !== m[6]))) {
+        t._sample = sampleOf(m, serial);
+      } else {
+        old.serial = serial;
+      }
+    }
+    // The frame's hook (bind_timeline_sample): no script of the page runs; timelines that are gone leave the count.
+    function sampleTimelines(phase, serial) {
+      var live = native.timelineLive(liveTimelines);
+      for (var i = 0; i < live.length; i++) frameSample(live[i], phase, serial);
+      if (live.length !== countedTimelines) {
+        native.timelineCount(live.length - countedTimelines);
+        countedTimelines = live.length;
+      }
+      return false;
+    }
+    var AXES = { __proto__: null, block: 0, inline: 1, x: 2, y: 3 };
+    function timelineOptions(options, name) {
+      if (options === undefined || options === null) return { __proto__: null };
+      if (typeof options !== 'object' && typeof options !== 'function') throw new SAFE_TYPE_ERROR(name + ': the options are not an object');
+      return options;
+    }
+    function timelineAxis(value, name) {
+      var axis = value === undefined ? 'block' : '' + value;
+      if (AXES[axis] === undefined) throw new SAFE_TYPE_ERROR(name + ': unknown axis');
+      return axis;
+    }
+    // A view timeline's inset as two texts, from a string of one or two lengths or auto, or a list of one or two values.
+    function timelineInsets(value) {
+      var parts = nodeArray();
+      if (value !== null && typeof value === 'object' && typeof value[Symbol.iterator] === 'function') {
+        for (var item of value) parts[parts.length] = '' + item;
+      } else {
+        var text = value === undefined ? 'auto' : '' + value, depth = 0, from = -1;
+        for (var i = 0; i <= text.length; i++) {
+          var c = i === text.length ? ' ' : text[i];
+          if (c === '(') depth++;
+          else if (c === ')') depth--;
+          if (depth === 0 && (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f')) {
+            if (from >= 0) parts[parts.length] = STRING_SLICE(text, from, i);
+            from = -1;
+          } else if (from < 0) from = i;
+        }
+        if (from >= 0) parts[parts.length] = STRING_SLICE(text, from);
+      }
+      if (parts.length < 1 || parts.length > 2 || !native.timelineInsetValid(parts[0]) || (parts.length === 2 && !native.timelineInsetValid(parts[1])))
+        throw new SAFE_TYPE_ERROR('ViewTimeline: invalid inset');
+      if (parts.length === 1) parts[1] = parts[0];
+      return parts;
+    }
+    function scrollBrand(t, set) { if (!KE_HAS(set, t)) throw new SAFE_TYPE_ERROR('Illegal invocation'); return t; }
+    function setTimeline(t, source, subject, axis, inset) {
+      // No time of its own on the document's clock (an animation on it does not run yet).
+      t._origin = null;
+      hidden(t, '_source', source);
+      hidden(t, '_subject', subject);
+      hidden(t, '_axis', AXES[axis]);
+      hidden(t, '_axisName', axis);
+      hidden(t, '_inset', inset);
+      hidden(t, '_sample', null);
+      hidden(t, '_kept', false);
+      KE_ADD(scrollTimelines, t);
+    }
+    if (typeof native.timelinesEnabled === 'function' && native.timelinesEnabled()) {
+      class ScrollTimeline extends AnimationTimeline {
+        constructor(options = undefined, key = undefined) {
+          super(ANIM);
+          if (key === ANIM) return;
+          var o = timelineOptions(options, 'ScrollTimeline');
+          var axis = timelineAxis(o.axis, 'ScrollTimeline'), source = o.source;
+          if (source === undefined) source = native.timelineSource(null);
+          else if (source !== null && !isElement(source)) throw new SAFE_TYPE_ERROR('ScrollTimeline: the source is not an Element');
+          setTimeline(this, source, null, axis, null);
+        }
+        get source() {
+          var t = scrollBrand(this, scrollTimelines);
+          if (!KE_HAS(viewTimelines, t)) return t._source;
+          return t._subject === null ? null : native.timelineSource(t._subject);
+        }
+        get axis() { return scrollBrand(this, scrollTimelines)._axisName; }
+      }
+      class ViewTimeline extends ScrollTimeline {
+        constructor(options = undefined) {
+          super(undefined, ANIM);
+          var o = timelineOptions(options, 'ViewTimeline');
+          var axis = timelineAxis(o.axis, 'ViewTimeline'), inset = timelineInsets(o.inset), subject = o.subject;
+          if (subject !== undefined && !isElement(subject)) throw new SAFE_TYPE_ERROR('ViewTimeline: the subject is not an Element');
+          setTimeline(this, null, subject === undefined ? null : subject, axis, inset);
+          KE_ADD(viewTimelines, this);
+        }
+        get subject() { return scrollBrand(this, viewTimelines)._subject; }
+        get startOffset() {
+          var s = readSample(scrollBrand(this, viewTimelines));
+          return s === null ? null : native.timelineUnit('px', s.start);
+        }
+        get endOffset() {
+          var s = readSample(scrollBrand(this, viewTimelines));
+          return s === null ? null : native.timelineUnit('px', s.end);
+        }
+      }
+      tag(ScrollTimeline, 'ScrollTimeline');
+      tag(ViewTimeline, 'ViewTimeline');
+      def(g, 'ScrollTimeline', ScrollTimeline);
+      def(g, 'ViewTimeline', ViewTimeline);
+      native.setTimelineHook(sampleTimelines);
+    }
     var timelines = new SAFE_WEAK_MAP();
     function documentTimeline(doc) { var t = WEAK_MAP_GET(timelines, doc); if (!t) { t = new DocumentTimeline(); WEAK_MAP_SET(timelines, doc, t); } return t; }
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'timeline', {
@@ -873,8 +1029,11 @@
         }
         cs = a._cssTarget ? REFLECT_APPLY(nativeGetComputedStyle, g, [a._cssTarget, a._cssPseudo || undefined]) : null;
         rule = findKeyframes(a._cssName, cs ? native.animationRoot(cs) : null);
-        if (!rule) return out;
         defaultEasing = cs ? nth(STYLE_VALUE(cs, 'animation-timing-function'), a._cssIndex) || 'ease' : 'ease';
+        // A user agent's animation of a view transition pseudo-element has keyframes that no sheet of the document holds.
+        if (!rule && a._cssPseudo !== null && STRING_INDEX_OF(a._cssPseudo, '::view-transition') === 0 && STRING_INDEX_OF(a._cssName, '-ua-') === 0)
+          return viewTransitionFrames(a, defaultEasing);
+        if (!rule) return out;
         for (i = 0; i < rule.cssRules.length; i++) {
           rr = rule.cssRules[i];
           style = rr.style;
@@ -895,6 +1054,22 @@
         ARRAY_SORT(out, function (x, y) { return x.computedOffset - y.computedOffset; });
         return out;
       }
+    }
+    // The keyframes of a user agent's animation of a view transition pseudo-element, the declarations of each end on a line.
+    function viewTransitionFrames(a, easing) {
+      var text = native.viewTransitionKeyframes(a._cssTarget, a._cssName), ends, out = [], declarations, i, j, at, kf;
+      if (text === '') return out;
+      ends = String(text).split('\n');
+      for (i = 0; i < ends.length; i++) {
+        kf = { offset: i, easing: easing, composite: 'auto', computedOffset: i };
+        declarations = ends[i].split(';');
+        for (j = 0; j < declarations.length; j++) {
+          at = STRING_INDEX_OF(declarations[j], ':');
+          if (at > 0) kf[camelOf(declarations[j].slice(0, at).trim())] = declarations[j].slice(at + 1).trim();
+        }
+        out[out.length] = kf;
+      }
+      return out;
     }
     var cssSyncing = false;
     // Replaces a settled finished promise and re-registers the wrapper when an animation leaves finished.

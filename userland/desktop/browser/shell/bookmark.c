@@ -111,10 +111,14 @@ bookmark_parse(
 			list->skipped++;
 			break;
 		}
+
+		/* Takes one line. */
 		line_length = (size_t)(newline - line);
 		error = bookmark_parse_line(list, line, line_length);
 		if (error != 0)
 			return error;
+
+		/* Goes on to the next line. */
 		line = newline + 1;
 	}
 
@@ -158,8 +162,12 @@ bookmark_text(
 			written = snprintf(NULL, 0U, "F\t%u\t%u\t%lld\t%s\n", (unsigned)item->id, (unsigned)item->parent, (long long)item->added_ms, item->title);
 		else
 			written = snprintf(NULL, 0U, "B\t%u\t%u\t%lld\t%s\t%s\n", (unsigned)item->id, (unsigned)item->parent, (long long)item->added_ms, item->url, item->title);
+
+		/* Adds the line's length. */
 		total += (size_t)written;
 	}
+
+	/* Holds all the lines at once. */
 	out = malloc(total + 1U);
 	if (out == NULL)
 		return ENOMEM;
@@ -173,8 +181,12 @@ bookmark_text(
 			written = snprintf(out + used, total + 1U - used, "F\t%u\t%u\t%lld\t%s\n", (unsigned)item->id, (unsigned)item->parent, (long long)item->added_ms, item->title);
 		else
 			written = snprintf(out + used, total + 1U - used, "B\t%u\t%u\t%lld\t%s\t%s\n", (unsigned)item->id, (unsigned)item->parent, (long long)item->added_ms, item->url, item->title);
+
+		/* Goes past the line written. */
 		used += (size_t)written;
 	}
+
+	/* Ends the bytes. */
 	out[used] = '\0';
 
 	/* Succeeded: the bytes are the caller's. */
@@ -213,12 +225,18 @@ bookmark_apply(
 			list->bar = change->bar;
 			error = 0;
 		}
+
 		break;
 	default:
 		break;
 	}
 
-	return error;
+	/* Reports why the change could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -255,6 +273,8 @@ bookmark_of_url(
 	for (i = 0U; i < list->count; i++) {
 		if (list->items[i].url == NULL)
 			continue;
+
+		/* Compares the two URLs. */
 		same = strcmp(list->items[i].url, url);
 		if (same == 0)
 			return &list->items[i];
@@ -276,6 +296,8 @@ bookmark_release(
 	/* Frees each item's texts, then the items. */
 	for (i = 0U; i < list->count; i++)
 		bookmark_item_release(&list->items[i]);
+
+	/* Frees the array and empties the list. */
 	free(list->items);
 	memset(list, 0, sizeof(*list));
 }
@@ -303,6 +325,8 @@ bookmark_header(
 	same = 1;
 	if (length >= BOOKMARK_MAGIC_LENGTH)
 		same = memcmp(data, BOOKMARK_MAGIC, BOOKMARK_MAGIC_LENGTH);
+
+	/* A file of another name is not read, and counts as skipped. */
 	if (same != 0) {
 		list->skipped++;
 		return 0;
@@ -313,10 +337,14 @@ bookmark_header(
 	end = newline;
 	if (end == NULL)
 		end = data + length;
+
+	/* The version follows the name. */
 	start = data + BOOKMARK_MAGIC_LENGTH;
 	space = start;
 	while (space < end && *space != ' ')
 		space++;
+
+	/* Takes only the version this program writes. */
 	number = bookmark_number(start, space, UINT64_MAX, &version);
 	if (!number || version != BOOKMARK_VERSION)
 		return ENOTSUP;
@@ -327,6 +355,8 @@ bookmark_header(
 		*used = length;
 		return 0;
 	}
+
+	/* The items begin after the header. */
 	*used = (size_t)(newline + 1 - data);
 
 	/* The generation, the bar, the last folder and the next id. */
@@ -335,21 +365,31 @@ bookmark_header(
 			list->skipped++;
 			return 0;
 		}
+
+		/* Takes the next number. */
 		start = space + 1;
 		space = start;
 		while (space < end && *space != ' ')
 			space++;
+
+		/* A header with a number that cannot be read counts as skipped. */
 		number = bookmark_number(start, space, UINT64_MAX, &value[i]);
 		if (!number) {
 			list->skipped++;
 			return 0;
 		}
 	}
+
+	/* The numbers of the header. */
 	list->generation = value[0];
 	if (value[1] == 1U)
 		list->bar = 1;
+
+	/* A last folder or next id beyond the most is not taken. */
 	if (value[2] <= BOOKMARK_ID_MOST)
 		list->last_folder = (uint32_t)value[2];
+
+	/* A next id of zero, or beyond the most, is not taken. */
 	if (value[3] > 0U && value[3] <= BOOKMARK_ID_MOST)
 		list->next_id = (uint32_t)value[3];
 
@@ -378,9 +418,13 @@ bookmark_number(
 	for (scan = start; scan < end; scan++) {
 		if (*scan < '0' || *scan > '9')
 			return 0;
+
+		/* Refuses a number above the most. */
 		digit = (uint64_t)(*scan - '0');
 		if (total > (most - digit) / 10U)
 			return 0;
+
+		/* Takes the digit in. */
 		total = total * 10U + digit;
 	}
 
@@ -425,6 +469,8 @@ bookmark_copy(
 	copy = malloc(length + 1U);
 	if (copy == NULL)
 		return NULL;
+
+	/* Ends the copy. */
 	memcpy(copy, start, length);
 	copy[length] = '\0';
 
@@ -447,6 +493,8 @@ bookmark_title_copy(
 	copy = bookmark_copy(title, length);
 	if (copy == NULL)
 		return NULL;
+
+	/* Cleans it as a line holds it. */
 	history_title_clean(copy, cleaned, sizeof(cleaned));
 	free(copy);
 
@@ -454,6 +502,7 @@ bookmark_title_copy(
 	cleaned_length = strlen(cleaned);
 	result = bookmark_copy(cleaned, cleaned_length);
 
+	/* Succeeded: the caller's copy, or NULL without memory. */
 	return result;
 }
 
@@ -489,9 +538,13 @@ bookmark_parse_line(
 	if (length >= 2U && line[1] == '\t') {
 		if (line[0] == 'F')
 			most = BOOKMARK_FIELDS_FOLDER;
+
+		/* A page's line has one field more. */
 		if (line[0] == 'B')
 			most = BOOKMARK_FIELDS_PAGE;
 	}
+
+	/* A line of neither kind is skipped. */
 	if (most == 0U) {
 		list->skipped++;
 		return 0;
@@ -505,11 +558,15 @@ bookmark_parse_line(
 		tab = memchr(start, '\t', (size_t)(end - start));
 		if (tab == NULL)
 			break;
+
+		/* Takes the field and goes past its tab. */
 		field[fields] = start;
 		size[fields] = (size_t)(tab - start);
 		fields++;
 		start = tab + 1;
 	}
+
+	/* The last field ends with the line. */
 	field[fields] = start;
 	size[fields] = (size_t)(end - start);
 	fields++;
@@ -528,9 +585,13 @@ bookmark_parse_line(
 	page = 0;
 	if (most == BOOKMARK_FIELDS_PAGE)
 		page = 1;
+
+	/* Only a page has a URL to check. */
 	fits = 1;
 	if (page)
 		fits = bookmark_url_fits(field[4], size[4]);
+
+	/* A line with a field that cannot be read is skipped. */
 	if (!number_id || !number_parent || !number_added || !fits || id == 0U) {
 		list->skipped++;
 		return 0;
@@ -540,12 +601,16 @@ bookmark_parse_line(
 	error = bookmark_reserve(list);
 	if (error != 0)
 		return error;
+
+	/* Copies a page's URL. */
 	url = NULL;
 	if (page) {
 		url = bookmark_copy(field[4], size[4]);
 		if (url == NULL)
 			return ENOMEM;
 	}
+
+	/* Copies the title, the last field. */
 	title = bookmark_title_copy(field[most - 1U], size[most - 1U]);
 	if (title == NULL) {
 		free(url);
@@ -581,9 +646,13 @@ bookmark_reserve(
 	room = list->room * 2U;
 	if (room == 0U)
 		room = BOOKMARK_ROOM_FIRST;
+
+	/* Takes a longer array. */
 	grown = realloc(list->items, room * sizeof(*grown));
 	if (grown == NULL)
 		return ENOMEM;
+
+	/* The list's array from here on. */
 	list->items = grown;
 	list->room = room;
 
@@ -620,6 +689,8 @@ bookmark_settle(
 	error = bookmark_slots(list, &slots);
 	if (error != 0)
 		return error;
+
+	/* Holds each item's depth, and whether it is left out. */
 	depth = calloc(list->count, sizeof(*depth));
 	out = calloc(list->count, sizeof(*out));
 	if (depth == NULL || out == NULL) {
@@ -640,6 +711,8 @@ bookmark_settle(
 	for (i = 0U; i < list->count; i++) {
 		if (out[i])
 			continue;
+
+		/* An item in the root is one folder deep. */
 		depth[i] = 1U;
 		if (list->items[i].parent != BOOKMARK_ROOT) {
 			parent_at = bookmark_slot_find(slots, list->count, list->items[i].parent);
@@ -648,14 +721,22 @@ bookmark_settle(
 				out[i] = 1U;
 				continue;
 			}
+
+			/* One folder deeper than its parent. */
 			depth[i] = (uint8_t)(depth[parent_at] + 1U);
 		}
+
+		/* Beyond the most items the rest are left out. */
 		if (kept >= BOOKMARK_MOST) {
 			out[i] = 1U;
 			continue;
 		}
+
+		/* Counts the item kept. */
 		kept++;
 	}
+
+	/* The slots and depths are done with. */
 	free(slots);
 	free(depth);
 
@@ -668,11 +749,17 @@ bookmark_settle(
 			list->skipped++;
 			continue;
 		}
+
+		/* Finds the largest id kept. */
 		if (list->items[i].id > largest)
 			largest = list->items[i].id;
+
+		/* Keeps the item in its new place. */
 		list->items[kept] = list->items[i];
 		kept++;
 	}
+
+	/* What is left. */
 	list->count = kept;
 	free(out);
 
@@ -680,6 +767,8 @@ bookmark_settle(
 	folder = bookmark_find(list, list->last_folder);
 	if (folder == NULL || folder->url != NULL)
 		list->last_folder = BOOKMARK_ROOT;
+
+	/* The next id is past every one in use. */
 	if (list->next_id <= largest)
 		list->next_id = largest + 1U;
 
@@ -700,10 +789,14 @@ bookmark_slots(
 	made = malloc(list->count * sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+
+	/* Takes each item's id and place. */
 	for (i = 0U; i < list->count; i++) {
 		made[i].id = list->items[i].id;
 		made[i].index = i;
 	}
+
+	/* Sorts them by id. */
 	qsort(made, list->count, sizeof(*made), bookmark_slot_order);
 
 	/* Succeeded: the slots are the caller's. */
@@ -732,6 +825,8 @@ bookmark_slot_find(
 		else
 			high = middle;
 	}
+
+	/* No slot holds the id. */
 	if (low >= count || slots[low].id != id)
 		return BOOKMARK_NONE;
 
@@ -748,17 +843,25 @@ bookmark_slot_order(
 	const struct bookmark_slot *a;
 	const struct bookmark_slot *b;
 
+	/* The two slots. */
 	a = first;
 	b = second;
 	if (a->id < b->id)
 		return -1;
+
+	/* The larger id sorts after. */
 	if (a->id > b->id)
 		return 1;
+
+	/* Of one id, the earlier item sorts first. */
 	if (a->index < b->index)
 		return -1;
+
+	/* Of one id, the later item sorts after. */
 	if (a->index > b->index)
 		return 1;
 
+	/* Both are the same. */
 	return 0;
 }
 
@@ -781,6 +884,8 @@ bookmark_tree_read(
 	error = bookmark_slots(list, &tree->slots);
 	if (error != 0)
 		return error;
+
+	/* Holds each item's depth and whether it is under the folder. */
 	tree->depth = calloc(list->count, sizeof(*tree->depth));
 	tree->under = calloc(list->count, sizeof(*tree->under));
 	if (tree->depth == NULL || tree->under == NULL) {
@@ -793,11 +898,17 @@ bookmark_tree_read(
 		tree->depth[i] = 1U;
 		if (id != BOOKMARK_ROOT && list->items[i].id == id)
 			tree->under[i] = 1U;
+
+		/* An item in the root is under nothing. */
 		if (list->items[i].parent == BOOKMARK_ROOT)
 			continue;
+
+		/* Finds the parent's place. */
 		parent_at = bookmark_slot_find(tree->slots, list->count, list->items[i].parent);
 		if (parent_at == BOOKMARK_NONE)
 			continue;
+
+		/* One folder deeper than the parent, and under what the parent is under. */
 		tree->depth[i] = (uint8_t)(tree->depth[parent_at] + 1U);
 		if (tree->under[parent_at])
 			tree->under[i] = 1U;
@@ -829,6 +940,8 @@ bookmark_index_of(
 	/* The root has no item. */
 	if (id == BOOKMARK_ROOT)
 		return BOOKMARK_NONE;
+
+	/* Looks for the item of that id. */
 	for (i = 0U; i < list->count; i++) {
 		if (list->items[i].id == id)
 			return i;
@@ -854,10 +967,13 @@ bookmark_depth_at(
 	for (i = index; i > 0U && wanted != BOOKMARK_ROOT; i--) {
 		if (list->items[i - 1U].id != wanted)
 			continue;
+
+		/* One folder up. */
 		wanted = list->items[i - 1U].parent;
 		depth++;
 	}
 
+	/* Succeeded: how many folders hold the item. */
 	return depth;
 }
 
@@ -877,6 +993,8 @@ bookmark_parent_check(
 	folder = bookmark_find(list, parent);
 	if (folder == NULL)
 		return ENOENT;
+
+	/* A page holds nothing. */
 	if (folder->url != NULL)
 		return EINVAL;
 
@@ -900,6 +1018,8 @@ bookmark_place(
 		at = bookmark_index_of(list, before);
 		if (at == BOOKMARK_NONE || list->items[at].parent != parent)
 			return ENOENT;
+
+		/* Before that item. */
 		*position = at;
 		return 0;
 	}
@@ -911,6 +1031,8 @@ bookmark_place(
 			return 0;
 		}
 	}
+
+	/* After the folder's last item, or at the end. */
 	at = bookmark_index_of(list, parent);
 	*position = 0U;
 	if (at != BOOKMARK_NONE)
@@ -941,6 +1063,8 @@ bookmark_add(
 	/* Refuses a tree already full and a moment before 1970. */
 	if (list->count >= BOOKMARK_MOST)
 		return ENOSPC;
+
+	/* A moment before 1970 is refused. */
 	if (change->when_ms < 0)
 		return EINVAL;
 
@@ -956,11 +1080,15 @@ bookmark_add(
 	error = bookmark_parent_check(list, change->parent);
 	if (error != 0)
 		return error;
+
+	/* The new item is one folder deeper than its parent. */
 	depth = 1U;
 	if (change->parent != BOOKMARK_ROOT) {
 		at = bookmark_index_of(list, change->parent);
 		depth = bookmark_depth_at(list, at) + 1U;
 	}
+
+	/* Refuses an item too deep. */
 	if (depth > BOOKMARK_DEEPEST)
 		return ENOSPC;
 
@@ -968,9 +1096,13 @@ bookmark_add(
 	error = bookmark_place(list, change->parent, change->before, &position);
 	if (error != 0)
 		return error;
+
+	/* The next id, never zero. */
 	id = list->next_id;
 	if (id == 0U)
 		id = 1U;
+
+	/* Refuses when the ids are used up. */
 	if (id > BOOKMARK_ID_MOST)
 		return ENOSPC;
 
@@ -982,15 +1114,21 @@ bookmark_add(
 		if (url == NULL)
 			return ENOMEM;
 	}
+
+	/* A change without a title gives the empty one. */
 	words = "";
 	if (change->title != NULL)
 		words = change->title;
+
+	/* Copies the title as a line holds it. */
 	length = strlen(words);
 	title = bookmark_title_copy(words, length);
 	if (title == NULL) {
 		free(url);
 		return ENOMEM;
 	}
+
+	/* Makes room for the item. */
 	error = bookmark_reserve(list);
 	if (error != 0) {
 		free(url);
@@ -1033,12 +1171,16 @@ bookmark_edit(
 	index = bookmark_index_of(list, change->id);
 	if (index == BOOKMARK_NONE)
 		return ENOENT;
+
+	/* The item being changed. */
 	item = &list->items[index];
 
 	/* A folder has no URL; a new one must fit a line. */
 	if (change->url != NULL) {
 		if (item->url == NULL)
 			return EINVAL;
+
+		/* Refuses a URL that does not fit a line. */
 		length = strlen(change->url);
 		fits = bookmark_url_fits(change->url, length);
 		if (!fits)
@@ -1053,9 +1195,13 @@ bookmark_edit(
 		if (url == NULL)
 			return ENOMEM;
 	}
+
+	/* A change without a title gives the empty one. */
 	words = "";
 	if (change->title != NULL)
 		words = change->title;
+
+	/* Copies the title as a line holds it. */
 	length = strlen(words);
 	title = bookmark_title_copy(words, length);
 	if (title == NULL) {
@@ -1100,6 +1246,8 @@ bookmark_move(
 	index = bookmark_index_of(list, change->id);
 	if (index == BOOKMARK_NONE)
 		return ENOENT;
+
+	/* Checks the folder it goes into. */
 	error = bookmark_parent_check(list, change->parent);
 	if (error != 0)
 		return error;
@@ -1120,6 +1268,8 @@ bookmark_move(
 		parent_at = bookmark_slot_find(tree.slots, list->count, change->parent);
 		if (tree.under[parent_at])
 			error = EINVAL;
+
+		/* One folder deeper than the one it goes into. */
 		new_depth = tree.depth[parent_at] + 1U;
 	}
 
@@ -1128,16 +1278,22 @@ bookmark_move(
 	for (i = 0U; i < list->count && error == 0; i++) {
 		if (!tree.under[i])
 			continue;
+
+		/* How many folders deep the moved folder holds things. */
 		below = tree.depth[i] - tree.depth[index] + 1U;
 		if (below > height)
 			height = below;
 	}
+
+	/* Refuses a move that would make the tree too deep. */
 	if (error == 0 && new_depth + height - 1U > BOOKMARK_DEEPEST)
 		error = ENOSPC;
 
 	/* The one it goes before must still be in the folder. */
 	if (error == 0 && change->before != 0U)
 		error = bookmark_place(list, change->parent, change->before, &position);
+
+	/* Refuses the move, and the tree is left as it was. */
 	if (error != 0) {
 		bookmark_tree_release(&tree);
 		return error;
@@ -1159,6 +1315,8 @@ bookmark_move(
 		if (tree.under[i])
 			depth[i] = (uint8_t)(tree.depth[i] - tree.depth[index] + new_depth);
 	}
+
+	/* Takes the item out, with its new folder. */
 	moved = list->items[index];
 	moved.parent = change->parent;
 	bookmark_tree_release(&tree);
@@ -1184,6 +1342,8 @@ bookmark_move(
 			}
 		}
 	}
+
+	/* The new array takes the old one's place. */
 	free(depth);
 	free(list->items);
 	list->items = ordered;
@@ -1222,9 +1382,13 @@ bookmark_remove(
 			bookmark_item_release(&list->items[i]);
 			continue;
 		}
+
+		/* Keeps the item in its new place. */
 		list->items[kept] = list->items[i];
 		kept++;
 	}
+
+	/* What is left. */
 	list->count = kept;
 	bookmark_tree_release(&tree);
 

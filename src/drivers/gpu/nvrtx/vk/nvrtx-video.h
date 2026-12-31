@@ -9,8 +9,9 @@
  * The executor's H.264 and H.265 decode: the parameter sets as the
  * executor keeps them, and the arithmetic that turns a decode into the
  * video decoder's picture description (vk-video-h264.c and
- * vk-video-h265.c, which touch no hardware: a host test runs them).  The
- * wire, the objects and the run are vk-video.c's.
+ * vk-video-h265.c, which touch no hardware: a host test runs them).  A
+ * VP9 session's own part, with the memory it takes, is vk-video-vp9.c.
+ * The wire, the objects and the run are vk-video.c's.
  */
 
 #ifndef DRIVERS_GPU_NVRTX_VK_VIDEO_H
@@ -21,6 +22,7 @@
 #include <stdint.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-nvdec.h"
+#include "drivers/gpu/nvrtx/nvrtx-nvdec-vp9.h"
 
 /* The DPB slots a session has at most, and the references one decode names at most. */
 #define NVRTX_VIDEO_SLOTS		17U
@@ -303,5 +305,77 @@ struct nvrtx_video_layout {
 };
 
 void nvrtx_video_layout(uint32_t width, uint32_t height, struct nvrtx_video_layout *layout);
+
+/* The bitstream copies a VP9 session has at most, each twice as large as the one before, the first of NVRTX_VIDEO_VP9_STREAM_BYTES. */
+#define NVRTX_VIDEO_VP9_STREAMS		6U
+#define NVRTX_VIDEO_VP9_STREAM_BYTES	(1024U * 1024U)
+
+/*
+ * Where the tables of one VP9 decode lie in the session's table run (each
+ * on 256 bytes): the probabilities, the counts the decoder returns, the
+ * picture structure, the tile sizes, then the two segment maps.
+ */
+#define NVRTX_VIDEO_VP9_PROBABILITIES_AT	0x0000U
+#define NVRTX_VIDEO_VP9_COUNTS_AT		0x1000U
+#define NVRTX_VIDEO_VP9_PIC_AT			0x5000U
+#define NVRTX_VIDEO_VP9_TILES_AT		0x5100U
+#define NVRTX_VIDEO_VP9_MAPS_AT			0x6000U
+
+/*
+ * One VP9 session's own part: what it carries between pictures, the
+ * scratch one decode is resolved in (too large for the stack), the run of
+ * the tables the decoder reads and writes, and the copies of the
+ * bitstream.  Used by the executor of its session alone, which runs one
+ * frame at a time (the session's exec_lock).
+ */
+struct nvrtx_video_vp9 {
+	void *owner;
+	uint32_t width;
+	uint32_t height;
+	struct nvrtx_nvdec_vp9_buffers buffers;
+	struct nvrtx_nvdec_vp9 state;
+
+	/* The decode being run. */
+	struct drv_gpu_vp9_picture picture;
+	struct nvrtx_nvdec_vp9_plan plan;
+	struct drv_gpu_vp9_entropy_frame entropy;
+	struct drv_gpu_vp9_counts counts;
+
+	/* The tables' run. */
+	void *token;
+	uint8_t *cpu;
+	uint64_t va;
+
+	/* The bitstream copies: the largest is used, the smaller ones wait for the session's end. */
+	void *stream_tokens[NVRTX_VIDEO_VP9_STREAMS];
+	uint32_t stream_count;
+	uint32_t stream_bytes;
+	uint8_t *stream_cpu;
+	uint64_t stream_va;
+};
+
+/* What one VP9 decode names, resolved: the CPU's view of its bitstream range, the four pictures (last, golden, altref, output) and the two bindings. */
+struct nvrtx_video_vp9_input {
+	const uint8_t *stream;
+	uint64_t luma[NVRTX_NVDEC_VP9_SURFACES];
+	uint64_t chroma[NVRTX_NVDEC_VP9_SURFACES];
+	uint32_t pitch[NVRTX_NVDEC_VP9_SURFACES];
+	uint64_t motion;
+	uint64_t filter;
+};
+
+/* Makes and frees a session's part; open returns 0, ENOMEM or the node's error. */
+int nvrtx_video_vp9_open(void *owner, uint32_t width, uint32_t height, struct nvrtx_video_vp9 **opened);
+void nvrtx_video_vp9_close(struct nvrtx_video_vp9 *vp9);
+
+/*
+ * Writes everything the decoder reads for vp9->picture, which must have
+ * passed its check, and names it in frame and tables.  Returns NULL, or
+ * why the picture cannot be decoded.
+ */
+const char *nvrtx_video_vp9_prepare(struct nvrtx_video_vp9 *vp9, const struct nvrtx_video_vp9_input *input, struct nvrtx_nvdec_frame *frame, struct nvrtx_nvdec_vp9_frame *tables);
+
+/* Moves the session on after the picture was decoded without an error. */
+void nvrtx_video_vp9_finish(struct nvrtx_video_vp9 *vp9);
 
 #endif

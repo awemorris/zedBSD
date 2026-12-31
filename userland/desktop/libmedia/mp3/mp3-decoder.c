@@ -113,6 +113,7 @@ static int
 mp3_load(
 	void)
 {
+	/* Succeeded: there is nothing to load. */
 	return 0;
 }
 
@@ -121,6 +122,7 @@ static const char *
 mp3_reason(
 	void)
 {
+	/* No reason: the back end is always there. */
 	return "";
 }
 
@@ -145,9 +147,13 @@ mp3_open(
 	decoder = calloc(1U, sizeof(*decoder));
 	if (decoder == NULL)
 		return ENOMEM;
+
+	/* The reader, then the synthesis if the reader was made. */
 	error = mp3_reader_create(&decoder->reader);
 	if (error == 0)
 		error = mp3_synth_create(&decoder->synth);
+
+	/* Lets a half-made decoder go. */
 	if (error != 0) {
 		mp3_close(decoder);
 		return error;
@@ -168,6 +174,8 @@ mp3_name(
 	const void *state)
 {
 	UNUSED_PARAMETER(state);
+
+	/* The name shown for the codec. */
 	return "mp3";
 }
 
@@ -203,14 +211,20 @@ mp3_send(
 	/* A packet after the end, or while a frame still waits. */
 	if (decoder->draining != 0)
 		return EINVAL;
+
+	/* Samples of the last frame still wait to be taken. */
 	if (decoder->given < decoder->pending || decoder->silence != 0U)
 		return EAGAIN;
+
+	/* A whole frame still waits in the bytes. */
 	waiting = mp3_waiting(decoder, &header);
 	if (waiting)
 		return EAGAIN;
 
 	/* A stream this decoder does not take, told by its first bytes. */
-	if (!decoder->read_any && decoder->used == decoder->start && packet->size >= MP3_HEADER_SIZE) {
+	if (!decoder->read_any &&
+	    decoder->used == decoder->start &&
+	    packet->size >= MP3_HEADER_SIZE) {
 		error = mp3_header_read(packet->data, &header);
 		if (error == ENOTSUP)
 			return ENOTSUP;
@@ -220,8 +234,12 @@ mp3_send(
 	kept = decoder->used - decoder->start;
 	if (kept > MP3_KEPT_MAX)
 		kept = 0U;
+
+	/* Moves them there. */
 	if (kept != 0U && decoder->start != 0U)
 		memmove(decoder->bytes, decoder->bytes + decoder->start, kept);
+
+	/* What is left now starts the run. */
 	decoder->start = 0U;
 	decoder->used = kept;
 
@@ -233,15 +251,23 @@ mp3_send(
 	size = kept + packet->size;
 	if (size < kept || size > MEDIA_BITSTREAM_MAX)
 		return EINVAL;
+
+	/* Grows the run when the packet does not fit. */
 	if (size > decoder->room) {
 		bytes = realloc(decoder->bytes, size);
 		if (bytes == NULL)
 			return ENOMEM;
+
+		/* The larger run is kept. */
 		decoder->bytes = bytes;
 		decoder->room = size;
 	}
+
+	/* Copies the packet after the bytes left over. */
 	if (packet->size != 0U)
 		memcpy(decoder->bytes + kept, packet->data, packet->size);
+
+	/* The run now ends after the packet. */
 	decoder->used = size;
 
 	/* Succeeded: the bytes wait. */
@@ -283,12 +309,18 @@ mp3_receive(
 				decoder->failed = -frames;
 				return frames;
 			}
+
+			/* No whole frame waits: leaves the loop. */
 			if (frames == 0)
 				break;
 		}
+
+		/* Gives the converter the samples that wait. */
 		error = mp3_give(decoder);
 		if (error == EAGAIN)
 			return 0;
+
+		/* Another failure stops the decoder until a flush. */
 		if (error != 0) {
 			decoder->failed = error;
 			return -error;
@@ -313,6 +345,8 @@ mp3_picture(
 	void *state)
 {
 	UNUSED_PARAMETER(state);
+
+	/* No picture: the codec is sound only. */
 	return NULL;
 }
 
@@ -336,6 +370,8 @@ mp3_sound(
 	frames = media_pcm_read(&decoder->sound, samples, capacity, rate);
 	if (decoder->sound.error != 0)
 		decoder->failed = decoder->sound.error;
+
+	/* Reports how many frames were written. */
 	return frames;
 }
 
@@ -358,6 +394,8 @@ mp3_flush(
 	mp3_synth_reset(decoder->synth);
 	if (decoder->rate != 0U)
 		media_pcm_reset(&decoder->sound);
+
+	/* The trim, the end of the stream and a failure are forgotten. */
 	decoder->before_us = 0;
 	decoder->draining = 0;
 	decoder->failed = 0;
@@ -392,6 +430,8 @@ mp3_trim(
 	decoder->before_us = before_us;
 	if (decoder->rate != 0U)
 		media_pcm_trim(&decoder->sound, before_us);
+
+	/* Succeeded: the trim is set. */
 	return 0;
 }
 
@@ -409,6 +449,8 @@ mp3_frame_us(
 	rate = decoder->rate;
 	if (rate == 0U)
 		rate = decoder->track_rate;
+
+	/* No rate known yet: no length is known. */
 	if (rate == 0U)
 		return 0;
 
@@ -416,6 +458,8 @@ mp3_frame_us(
 	samples = 576U;
 	if (rate >= 32000U)
 		samples = 1152U;
+
+	/* The length in microseconds, rounded up. */
 	return (int64_t)((samples * 1000000U + rate - 1U) / rate);
 }
 
@@ -441,6 +485,8 @@ mp3_waiting(
 		/* The whole frame must be there. */
 		if (header->size > decoder->used - decoder->start)
 			return 0;
+
+		/* Succeeded: a whole frame waits. */
 		return 1;
 	}
 
@@ -482,6 +528,8 @@ mp3_next(
 		status = media_pcm_init(&decoder->sound, rate, decoder->end_us);
 		if (status != 0)
 			return -status;
+
+		/* Drops the samples a seek asked to skip. */
 		media_pcm_trim(&decoder->sound, decoder->before_us);
 		decoder->rate = rate;
 	}
@@ -507,6 +555,8 @@ mp3_next(
 		for (i = 0U; i < samples; i++)
 			decoder->stereo[i * 2U + 1U] = decoder->stereo[i * 2U];
 	}
+
+	/* The frame's samples wait, none taken yet. */
 	decoder->pending = samples;
 	decoder->given = 0U;
 
@@ -533,11 +583,15 @@ mp3_give(
 		count = decoder->silence;
 		if (count > MP3_FRAME_SAMPLES)
 			count = MP3_FRAME_SAMPLES;
+
+		/* The silence comes from the zero samples. */
 		samples = quiet;
 	} else {
 		count = decoder->pending - decoder->given;
 		samples = decoder->stereo + decoder->given * 2U;
 	}
+
+	/* Nothing waits to be given. */
 	if (count == 0U)
 		return 0;
 
@@ -546,10 +600,14 @@ mp3_give(
 	error = media_pcm_push(&decoder->sound, samples, count, time_us);
 	if (error != 0)
 		return error;
+
+	/* Counts what the converter was given, against the silence or the frame's samples. */
 	decoder->emitted += count;
 	if (decoder->silence != 0U)
 		decoder->silence -= count;
 	else
 		decoder->given += count;
+
+	/* Succeeded: the converter has the samples. */
 	return 0;
 }

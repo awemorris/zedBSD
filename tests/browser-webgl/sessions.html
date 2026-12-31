@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: seventeen sandboxed frames, each an origin of its own, ask for a
+  context; sixteen have one, and the seventeenth is told that too many sites
+  use WebGL.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS sessions ' + name : 'WEBGL FAIL sessions ' + name + ' ' + answer);
+}
+
+var FRAMES = 17;
+var answers = [];
+window.addEventListener('message', function (event) {
+  answers.push(event.data);
+  if (answers.length < FRAMES) return;
+  check('sixteen have one', function () {
+    var had = answers.filter(function (one) { return one === 'context'; }).length;
+    return had === 16 || had + ': ' + answers.join(' | ');
+  });
+  check('the seventeenth is told', function () {
+    var other = answers.filter(function (one) { return one !== 'context'; });
+    return (other.length === 1 && other[0] === 'Too many sites use WebGL.') || other.join(' | ');
+  });
+  console.log('WEBGL DONE');
+});
+
+for (var i = 0; i < FRAMES; i++) {
+  var frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.srcdoc = '<script>' +
+    'var canvas = document.createElement("canvas");' +
+    'var told = "";' +
+    'canvas.addEventListener("webglcontextcreationerror", function (event) { told = event.statusMessage; });' +
+    'var gl = canvas.getContext("webgl");' +
+    'parent.postMessage(gl ? "context" : told, "*");' +
+    '<' + '/script>';
+  document.body.appendChild(frame);
+}
+</script>
+</body></html>

@@ -76,10 +76,15 @@ static int webgl_extension_same(const struct wb_buffer *text, const char *name);
 static int webgl_extension_lose_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_restore_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_call(struct vm_realm *realm, vm_value this_value, size_t index, size_t method, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_create_vertex_array(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_delete_vertex_array(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_is_vertex_array(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_bind_vertex_array(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_draw_arrays(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_draw_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_divisor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_lose_run(struct webgl_call *call, vm_value *result);
+static int webgl_vertex_array_run(struct webgl_call *call, vm_value *result);
 static int webgl_instanced_run(struct webgl_call *call, vm_value *result);
 static int webgl_expired_run(struct webgl_call *call, vm_value *result);
 static int webgl_restore_run(struct webgl_call *call, vm_value *result);
@@ -105,11 +110,25 @@ static const struct webgl_extension_method webgl_lose_context_methods[] = {
 	{ NULL, { NULL, NULL, 0, 0, NULL } }
 };
 
-/* What a method of ANGLE_instanced_arrays does (struct webgl_method's operation). */
-enum webgl_instanced_operation {
+/* What a method of an extension does (struct webgl_method's operation). */
+enum webgl_extension_operation {
+	WEBGL_EXTENSION_NONE,
+	WEBGL_VERTEX_ARRAY_CREATE,
+	WEBGL_VERTEX_ARRAY_DELETE,
+	WEBGL_VERTEX_ARRAY_IS,
+	WEBGL_VERTEX_ARRAY_BIND,
 	WEBGL_INSTANCED_ARRAYS,
 	WEBGL_INSTANCED_ELEMENTS,
 	WEBGL_INSTANCED_DIVISOR
+};
+
+/* OES_vertex_array_object's methods. */
+static const struct webgl_extension_method webgl_vertex_array_methods[] = {
+	{ webgl_extension_create_vertex_array, { "createVertexArrayOES", "", 0, WEBGL_VERTEX_ARRAY_CREATE, webgl_vertex_array_run } },
+	{ webgl_extension_delete_vertex_array, { "deleteVertexArrayOES", "O", 0, WEBGL_VERTEX_ARRAY_DELETE, webgl_vertex_array_run } },
+	{ webgl_extension_is_vertex_array, { "isVertexArrayOES", "O", 0, WEBGL_VERTEX_ARRAY_IS, webgl_vertex_array_run } },
+	{ webgl_extension_bind_vertex_array, { "bindVertexArrayOES", "O", 0, WEBGL_VERTEX_ARRAY_BIND, webgl_vertex_array_run } },
+	{ NULL, { NULL, NULL, 0, 0, NULL } }
 };
 
 /* ANGLE_instanced_arrays' methods. */
@@ -127,6 +146,10 @@ static const struct webgl_extension_method webgl_no_methods[] = {
 
 /* The constants of the extensions. */
 static const struct webgl_extension_constant webgl_no_constants[] = {
+	{ NULL, 0U }
+};
+static const struct webgl_extension_constant webgl_vertex_array_constants[] = {
+	{ "VERTEX_ARRAY_BINDING_OES", 0x85b5U },
 	{ NULL, 0U }
 };
 static const struct webgl_extension_constant webgl_instanced_constants[] = {
@@ -149,6 +172,7 @@ static const struct webgl_extension_constant webgl_minmax_constants[] = {
  */
 static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_LOSE] = { "WEBGL_lose_context", "WebGLLoseContext", webgl_no_constants, webgl_lose_context_methods },
+	[WEBGL_EXT_VERTEX_ARRAY] = { "OES_vertex_array_object", "OESVertexArrayObject", webgl_vertex_array_constants, webgl_vertex_array_methods },
 	[WEBGL_EXT_INDEX_UINT] = { "OES_element_index_uint", "OESElementIndexUint", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_INSTANCED] = { "ANGLE_instanced_arrays", "ANGLEInstancedArrays", webgl_instanced_constants, webgl_instanced_methods },
 	[WEBGL_EXT_DERIVATIVES] = { "OES_standard_derivatives", "OESStandardDerivatives", webgl_derivatives_constants, webgl_no_methods },
@@ -457,6 +481,82 @@ webgl_extension_restore_context(
 	return 0;
 }
 
+/* createVertexArrayOES(): the function of OES_vertex_array_object's first method. */
+static int
+webgl_extension_create_vertex_array(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_VERTEX_ARRAY, 0U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* deleteVertexArrayOES(): the function of OES_vertex_array_object's second method. */
+static int
+webgl_extension_delete_vertex_array(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_VERTEX_ARRAY, 1U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* isVertexArrayOES(): the function of OES_vertex_array_object's third method. */
+static int
+webgl_extension_is_vertex_array(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_VERTEX_ARRAY, 2U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* bindVertexArrayOES(): the function of OES_vertex_array_object's fourth method. */
+static int
+webgl_extension_bind_vertex_array(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_VERTEX_ARRAY, 3U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
 /* drawArraysInstancedANGLE(): the function of ANGLE_instanced_arrays' first method. */
 static int
 webgl_extension_draw_arrays(
@@ -601,6 +701,7 @@ webgl_lose_run(
 
 	/* Succeeded: it is lost; the call's end tells the page. */
 	webgl_context_lose(call->context);
+	webgl_drawing_weigh(call->webgl);
 	return 0;
 }
 
@@ -623,6 +724,54 @@ webgl_restore_run(
 		call->webgl->lost_operation = 1;
 
 	/* Succeeded: asked, or refused. */
+	return 0;
+}
+
+/* The methods of OES_vertex_array_object. */
+static int
+webgl_vertex_array_run(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	struct webgl_object *array;
+	int answer;
+	int status;
+
+	/* A context the page left has none. */
+	*result = VM_VALUE_UNDEFINED;
+	if (call->context == NULL) {
+		if (call->operation == WEBGL_VERTEX_ARRAY_CREATE)
+			*result = VM_VALUE_NULL;
+		if (call->operation == WEBGL_VERTEX_ARRAY_IS)
+			*result = VM_VALUE_FALSE;
+		return 0;
+	}
+
+	/* The layer's call of the method. */
+	switch (call->operation) {
+	case WEBGL_VERTEX_ARRAY_CREATE:
+		array = webgl_create_vertex_array(call->context);
+		status = bind_webgl_wrap_vertex_array(call, array, 1, result);
+		if (status != 0)
+			return status;
+		break;
+	case WEBGL_VERTEX_ARRAY_DELETE:
+		webgl_delete_vertex_array(call->context, call->arguments[0].object);
+		break;
+	case WEBGL_VERTEX_ARRAY_IS:
+		answer = webgl_is_vertex_array(call->context, call->arguments[0].object);
+		*result = VM_VALUE_FALSE;
+		if (answer)
+			*result = VM_VALUE_TRUE;
+		break;
+	case WEBGL_VERTEX_ARRAY_BIND:
+		webgl_bind_vertex_array(call->context, call->arguments[0].object);
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: it ran. */
 	return 0;
 }
 
@@ -658,18 +807,34 @@ webgl_instanced_run(
 	return 0;
 }
 
-/* A method of an extension's object that a restore left behind: nothing but its error. */
+/*
+ * A method of an extension's object that a restore left behind: nothing but
+ * its error, except that createVertexArrayOES still gives an object and
+ * isVertexArrayOES still answers false.
+ */
 static int
 webgl_expired_run(
 	struct webgl_call *call,
 	vm_value *result)
 {
+	struct webgl_object *array;
+	int status;
+
 	/* A context the page left records nothing. */
 	*result = VM_VALUE_UNDEFINED;
 	if (call->context == NULL)
 		return 0;
 
+	/* An object no call takes. */
+	if (call->operation == WEBGL_VERTEX_ARRAY_CREATE) {
+		array = webgl_expired_vertex_array(call->context);
+		status = bind_webgl_wrap_vertex_array(call, array, 1, result);
+		return status;
+	}
+
 	/* Succeeded: refused. */
+	if (call->operation == WEBGL_VERTEX_ARRAY_IS)
+		*result = VM_VALUE_FALSE;
 	webgl_extension_expired(call->context, call->name);
 	return 0;
 }

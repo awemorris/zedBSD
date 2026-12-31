@@ -629,7 +629,7 @@ case_screen(
 	check(without[(100U * TARGET_WIDTH + 100U) * 4U] == blue.blue, "the desktop shows the window over it");
 }
 
-/* A size changed ends the recording; a window too small is refused. */
+/* A larger window or another scale ends the recording, a smaller window does not; a window too small is refused. */
 static void
 case_size(
 	void)
@@ -643,6 +643,25 @@ case_size(
 	check(!draw_picture(extent, 1), "nothing is drawn of another size");
 	check(stops == 1U && stop_end == KWL_RECORD_RESIZED, "the recording ends");
 	lower.width = 160U;
+
+	/* Another scale. */
+	server.scale120 = 150U;
+	stops = 0U;
+	check(!draw_picture(extent, 1), "nothing is drawn at another scale");
+	check(stops == 1U && stop_end == KWL_RECORD_RESIZED, "the recording ends at another scale");
+	server.scale120 = 0U;
+
+	/* Smaller, as beside the on-screen keyboard: its own scale at the top left, the plain ground around it. */
+	lower.height = 60U;
+	stops = 0U;
+	check(draw_picture(extent, 1), "drawn while smaller");
+	check(stops == 0U, "the recording goes on while smaller");
+	expect_at("the smaller window", extent, 150, 5, red);
+	expect_at("its sub-surface at its scale", extent, 15, 15, green);
+	expect_at("the ground below it", extent, 5, 130, light);
+	lower.height = 140U;
+	check(draw_picture(extent, 1), "drawn at its size again");
+	expect_at("the whole window again", extent, 5, 130, red);
 
 	/* The window geometry bounds it. */
 	lower.surface.geometry_set = 1U;

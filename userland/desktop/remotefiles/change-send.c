@@ -34,6 +34,7 @@ static int change_wants_send(const struct rf_change *change);
 static void change_drop_over(struct rf_change *change);
 static struct rf_change *change_pick(struct rf_changes *changes, int connected, int64_t now_ms, int64_t *wake_ms, enum change_job *job);
 static int change_grows(const struct rf_changes *changes, const struct rf_change *change, int connected);
+static void change_tell(struct rf_changes *changes, struct rf_change *change);
 static int change_run(struct change_sender *sender, struct rf_change *change, enum change_job job, int connected);
 static void change_grow(struct change_sender *sender, struct rf_change *change);
 static int change_flush(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
@@ -167,6 +168,7 @@ rf_change_sender_main(
 
 		freed = change_run(sender, change, job, connected);
 		if (freed == 0) {
+			change_tell(changes, change);
 			(void)pthread_mutex_lock(&changes->lock);
 
 			rf_change_give_back(changes, change);
@@ -211,6 +213,7 @@ change_pick(
 	int round;
 	int growing;
 	int closing;
+	int telling;
 	int end;
 
 	best = NULL;
@@ -259,6 +262,7 @@ change_pick(
 		net = 0;
 		round = 0;
 		waiting = 0;
+		telling = 0;
 		if (end == 0 && change->unwanted == 0 && change->sent == 0 && change->unflushed == 0 && change->doubtful == 0) {
 			/* The disk's part needs no connection and waits for no time. */
 			disk = change->modifiers == 0 && change->epoch != change->closed_epoch;
@@ -269,9 +273,11 @@ change_pick(
 			}
 			net = change_wants_send(change);
 			round = disk;
-			if (disk == 0 && net != 0 && connected == 0)
+			if (disk == 0 && net != 0 && connected == 0) {
+				/* No round will run while the server is gone: a part left there is told now. */
 				change->offline = 1;
-			else if (disk == 0 && net != 0 && change->due_ms > now_ms) {
+				telling = change->partial != 0 && change->told_partial == 0;
+			} else if (disk == 0 && net != 0 && change->due_ms > now_ms) {
 				if (change->due_ms < *wake_ms)
 					*wake_ms = change->due_ms;
 			} else if (net != 0) {
@@ -290,6 +296,8 @@ change_pick(
 		} else if (closing != 0) {
 			what = CHANGE_JOB_CLOSE;
 			waiting = change->waiters != NULL;
+		} else if (telling != 0) {
+			what = CHANGE_JOB_TELL;
 		} else {
 			continue;
 		}
@@ -397,6 +405,8 @@ change_run(
 		(void)rf_change_close_left(changes, change);
 		return 0;
 	}
+	if (job == CHANGE_JOB_TELL)
+		return 0;
 
 	error = rf_change_disk(changes, change, &sender->answers);
 	if (error != 0)
@@ -557,6 +567,61 @@ change_grown(
 }
 
 /*
+ * Tells the user of a change the caller has what is the matter with it, when
+ * that differs from what was told before: it is blocked, the disk may have
+ * lost bytes of it, or it waits after a failure or for the server with a part
+ * of it there.  That nothing is the matter any more is told once a round has
+ * reached its end; a round under way or given up proves nothing.
+ */
+static void
+change_tell(
+	struct rf_changes *changes,
+	struct rf_change *change)
+{
+	struct rf_change_state state;
+	int stuck;
+	int nothing;
+	int same;
+
+	(void)pthread_mutex_lock(&changes->lock);
+
+	/* What the list says of the server's file, from the record the caller has. */
+	change->partial = change->edit->sending;
+	if (changes->halting != 0 || change->held_by != NULL || change->unwanted != 0) {
+		(void)pthread_mutex_unlock(&changes->lock);
+		return;
+	}
+
+	memset(&state, 0, sizeof(state));
+	state.node = change->node;
+	stuck = change->blocked != 0 || change->doubtful != 0 || change->failed != 0 || change->offline != 0;
+	if (change->sent == 0 && stuck != 0) {
+		state.error = change->blocked;
+		state.partial = change->partial;
+		state.doubtful = change->doubtful;
+	}
+	nothing = state.error == 0 && state.partial == 0 && state.doubtful == 0;
+	if (nothing != 0 && change->sent == 0 && change->went_through == 0) {
+		(void)pthread_mutex_unlock(&changes->lock);
+		return;
+	}
+	change->went_through = 0;
+	same = state.error == change->told_error && state.partial == change->told_partial && state.doubtful == change->told_doubtful;
+	change->told_error = state.error;
+	change->told_partial = state.partial;
+	change->told_doubtful = state.doubtful;
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
+	if (same != 0 || changes->options.troubled == NULL)
+		return;
+
+	/* The path is the caller's while it has the change. */
+	state.path = change->edit->path;
+	changes->options.troubled(changes->options.context, &state);
+}
+
+/*
  * The disk's part of a change the caller has: the bytes are flushed for the
  * fsyncs, and, once released, the record says CLOSED, only after the flush
  * went well.  A CLOSED change discards what it holds.  A flush that fails in a
@@ -712,6 +777,7 @@ change_send(
 	(void)pthread_mutex_lock(&changes->lock);
 
 	epoch = change->epoch;
+	change->failed = 0;
 	rf_change_inherit(change);
 
 	(void)pthread_mutex_unlock(&changes->lock);
@@ -937,6 +1003,7 @@ change_done(
 	change->interval_ms = 0;
 	change->eio_tries = 0;
 	change->cursor = 0;
+	change->went_through = 1;
 	final = closed != 0 && change->modifiers == 0 && change->epoch == epoch && change->closed_epoch == epoch;
 	for (link = &change->waiters; *link != NULL;) {
 		waiter = *link;
@@ -1055,6 +1122,7 @@ change_failed(
 				most_ms = changes->options.retry_ms * CHANGE_HELD_MOST;
 			}
 			change_back_off(change, first_ms, most_ms);
+			change->failed = 1;
 		} else {
 			if (change->epoch != epoch) {
 				change->due_ms = now_ms;
