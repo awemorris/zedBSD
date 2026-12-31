@@ -4178,6 +4178,7 @@ check_refused(const char *refusal)
 {
 	check(ran == RUN_GAVE_UP, "nothing starts");
 	check(boot_menu.screen == ZBL_MENU_SAVE, "the Save screen is up");
+	check(boot_menu.refused, "a refusal is shown");
 	check(strcmp(boot_menu.refusal, refusal) == 0, "it says why");
 	if (strcmp(boot_menu.refusal, refusal) != 0)
 		printf("  got \"%s\"\n", boot_menu.refusal);
@@ -4335,6 +4336,8 @@ save_fault_cases(const char *name, int *fault, const char *refusal)
 static void
 test_save_faults(void)
 {
+	unsigned at;
+
 	save_fault_cases("the trial's write", &trial_write_failures, "zedtry.cfg could not be written. The usual settings are unchanged.");
 	save_fault_cases("the mark", &try_set_failures, "The firmware did not take the mark of a trial. The usual settings are unchanged.");
 
@@ -4370,6 +4373,30 @@ test_save_faults(void)
 	run(2000);
 	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_FAILED, "the failure screen is up");
 	check_usual_unchanged();
+	check_nothing_saved();
+
+	/*
+	 * A save that fails in a menu opened from a failed start's screen leaves
+	 * as that screen's menu does: back to the screen, with nothing started.
+	 */
+	case_name = "save from a failed start fails, then leave";
+	world_reset();
+	trial_writable = 1;
+	trial_write_failures = 1;
+	remove_entry("zedbsd.cfg");
+	KEY_ENTER(200);
+	for (at = 210; at <= 250; at += 10)
+		KEY_DOWN(at);
+	KEY_ENTER(260);
+	KEY_ENTER(270);
+	KEY_ESC(300);
+	KEY_ESC(310);
+	KEY_ESC(320);
+	KEY_ESC(330);
+	run(2000);
+	check(trial_write_failures == 0, "the save was tried");
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_FAILED, "the failure screen came back");
+	check(strcmp(boot_menu.failure, NO_CONFIGURATION_TEXT) == 0, "with its reason");
 	check_nothing_saved();
 
 	/* A save that is refused reads no kernel. */
