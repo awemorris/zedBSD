@@ -28,11 +28,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIND = os.path.join(ROOT, "userland", "desktop", "libbrowser", "bind")
 
-# The names shown by an environment variable.
-SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["BaseAudioContext", "OfflineAudioContext", "AudioNode", "AudioDestinationNode",
-                                             "AudioParam", "AudioScheduledSourceNode", "GainNode", "ConstantSourceNode",
-                                             "AudioBuffer", "AudioBufferSourceNode", "OscillatorNode", "PeriodicWave",
-                                             "OfflineAudioCompletionEvent"],
+# The names shown by an environment variable.  Those of Web Audio are, besides these events, all the interfaces
+# with a member that the script group "web-audio" gives (surface-expose.tsv).
+SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["OfflineAudioCompletionEvent", "AudioProcessingEvent"],
                         "BROWSER_WEBGL": ["WebGLRenderingContext", "WebGLObject", "WebGLBuffer", "WebGLShader", "WebGLProgram",
                                           "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat",
                                           "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer"]}
@@ -94,6 +92,10 @@ def main():
 	for variable, names in SHOWN_BY_ENVIRONMENT.items():
 		if os.environ.get(variable) != "1":
 			hidden.extend(names)
+	if os.environ.get("BROWSER_WEBAUDIO") != "1":
+		for row in expose:
+			if "script:web-audio" in row and row[1] not in hidden:
+				hidden.append(row[1])
 
 	# The interfaces made when first used.
 	lazy = []

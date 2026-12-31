@@ -630,7 +630,7 @@ static const struct builtins_constant builtins_constants[] = {
 	{ "gl_MinProgramTexelOffset", -8, GLSL_IN_130_UP },
 	{ "gl_MaxProgramTexelOffset", 7, GLSL_IN_130_UP },
 	{ "gl_MaxVertexTextureImageUnits", 16, GLSL_IN_ALL },
-	{ "gl_MaxCombinedTextureImageUnits", 32, GLSL_IN_ALL },
+	{ "gl_MaxCombinedTextureImageUnits", 16, GLSL_IN_ALL },
 	{ "gl_MaxTextureImageUnits", 16, GLSL_IN_ALL },
 	{ "gl_MaxFragmentUniformVectors", 256, GLSL_IN_ES },
 	{ "gl_MaxDrawBuffers", 1, GLSL_IN_ES100 | GLSL_IN_110 | GLSL_IN_120 },
