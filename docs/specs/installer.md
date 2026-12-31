@@ -429,7 +429,7 @@ without them. A cancellation ends `sysinst` at once. The settings file is read i
 the `check` step, so a bad one stops the installation before anything is
 written.
 Because `zedbsd.cfg` is written last, a target whose `esp` step did not finish
-has no configuration and does not boot.
+has no configuration, and its loader shows the failure screen.
 
 The `settings` step:
 
