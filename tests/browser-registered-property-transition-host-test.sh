@@ -3,8 +3,9 @@
 # angles a quarter of the way (a delay of minus a quarter of the duration),
 # what var() takes of them, the lists all and a name, a change back, the end,
 # changes of the registration, an inherited property and its children, an
-# element like the one that moves, an unregistered property, and the events
-# of a property that uses one and has a transition of its own.
+# element like the one that moves, an unregistered property, the events of a
+# property that uses one and has a transition of its own, and when the value
+# kept for the next change goes.
 # Last line: browser-registered-property-transition-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-registered-property-transition-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -218,6 +219,54 @@ CHK width true true
 CHK events 1 1 1 0 0
 WANT
 check short "$work/short.html" "$work/short.want"
+
+# 7. A change the sheets make without a layout between starts from the value the element had, and what was kept of an element goes
+# when it leaves the document, is not displayed, its transition names the property no more, or the property is registered no more;
+# a long list of lengths is taken at once (lists do not mix).
+cat > "$work/kept.html" <<'HTML'
+<!DOCTYPE html><meta charset=utf-8>
+<style id=r>@property --y{syntax:"<length>";inherits:false;initial-value:0px}</style>
+<style>@property --z{syntax:"<length>+";inherits:false;initial-value:0px}
+div{--z:0px;transition:--y 100s -25s linear,--z 100s -25s linear}</style>
+<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div>
+<script>
+function V(e,n){return getComputedStyle(e).getPropertyValue(n||'--y')}
+function set(e,v){e.style.setProperty('--y',v)}
+[a,b,c,d,e].forEach(x=>set(x,'100px'));
+console.log('CHK','first',[a,b,c,d,e].map(x=>V(x)).join(' '));
+var x=a;x.remove();set(x,'200px');document.body.appendChild(x);
+console.log('CHK','removed',V(x));
+b.style.display='none';V(b);set(b,'200px');var hidden=V(b);b.style.display='';
+console.log('CHK','hidden',hidden,V(b));
+c.style.display='none';V(c);set(c,'200px');c.style.display='';
+console.log('CHK','shown',V(c));
+d.style.transition='none';set(d,'200px');var still=V(d);d.style.transition='';
+console.log('CHK','unnamed',still,V(d));
+V(f);f.style.setProperty('--z',Array(300).fill('1px').join(' '));
+var long=V(f,'--z').split(' ').length;f.style.setProperty('--z','100px');var one=V(f,'--z');f.style.setProperty('--z','200px');
+console.log('CHK','long',long,one,V(f,'--z'));
+r.textContent='';
+var gone=V(e);set(e,'200px');var text=V(e);document.body.offsetHeight;
+r.textContent='@property --y{syntax:"<length>";inherits:false;initial-value:0px}';
+console.log('CHK','registry',gone,text,V(e));
+var s=document.createElement('style');s.textContent='@property --i{syntax:"<length>";inherits:false;initial-value:100px}#g{transition:--i 100s steps(2,start)}';
+document.head.appendChild(s);var g=document.createElement('div');g.id='g';document.body.appendChild(g);
+var old=V(g,'--i');
+s=document.createElement('style');s.textContent='@property --i{syntax:"<length>";inherits:false;initial-value:200px}';document.head.appendChild(s);
+console.log('CHK','sheets',old,V(g,'--i'));
+</script>
+HTML
+cat > "$work/kept.want" <<'WANT'
+CHK first 100px 100px 100px 100px 100px
+CHK removed 200px
+CHK hidden 200px 200px
+CHK shown 200px
+CHK unnamed 200px 200px
+CHK long 300 100px 200px
+CHK registry 100px 200px 200px
+CHK sheets 100px 150px
+WANT
+check kept "$work/kept.html" "$work/kept.want"
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"

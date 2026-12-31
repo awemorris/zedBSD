@@ -3852,8 +3852,8 @@ int css_motions_begun(struct css_motions *motions, const struct dom_element *ele
 /* Ends the transitions of an element that is not shown, and forgets the values a change would start from. */
 void css_motions_unshown(struct css_motions *motions, struct dom_element *element);
 /*
- * A registered custom property whose syntax mixes: its computed values (tokens) now and in the style the element had before (NULL:
- * none), and whether the two mix.
+ * A registered custom property a transition names, whose syntax mixes: its computed values (tokens) now and before (NULL: none),
+ * and whether the two mix.
  */
 struct css_motion_custom {
 	struct vm_string *name;
@@ -3880,6 +3880,9 @@ int css_motions_customs(struct css_motions *motions, struct dom_element *element
     const struct css_motion_custom *values, int count, int ticked, struct css_motion_custom_shown *shown, int size, int *shown_count,
     int *started);
 int css_motions_has_customs(const struct css_motions *motions, const struct dom_element *element);
+const struct css_token *css_motions_custom_kept(struct css_motions *motions, const struct dom_element *element, const struct vm_string *name,
+    size_t *count);
+int css_motions_custom_named(const struct css_style *style, const struct vm_string *name);
 
 /*
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)

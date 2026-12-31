@@ -2197,7 +2197,7 @@ static int cascade_run(struct css_engine *engine, struct dom_element *element, c
 static int cascade_shown_again(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start, int font, const struct cascade_moved *moved);
 static int cascade_custom_after(struct css_engine *engine, const struct css_style *parent, const struct css_custom *list, const struct css_custom **after);
 static int cascade_custom_moves(struct css_engine *engine, struct dom_element *element, const struct css_style *style, const struct css_custom *after, const struct css_style *before, int ticked, struct cascade_moved **out, int *started);
-static const struct css_token *cascade_custom_value(struct css_engine *engine, const struct css_custom *list, const struct css_property_rule *rule, size_t *count);
+static const struct css_token *cascade_custom_value(const struct css_custom *list, const struct css_property_rule *rule, size_t *count);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_zero_key(const struct css_style *style, int measure, float size, struct css_zero_font *key);
@@ -5786,14 +5786,14 @@ cascade_shown_again(
 /* The computed tokens a list of custom properties gives a registered property (the initial value without one; NULL for none). */
 static const struct css_token *
 cascade_custom_value(
-	struct css_engine *engine,
 	const struct css_custom *list,
 	const struct css_property_rule *rule,
 	size_t *count)
 {
 	const struct css_custom *node;
 
-	node = cascade_custom_first(engine, list, rule->name);
+	/* By its characters: a list kept from before may be of another engine's atoms. */
+	node = cascade_custom_lookup(list, rule->name);
 	if (node != NULL && !node->invalid) {
 		*count = node->count;
 		return node->tokens;
@@ -5852,9 +5852,10 @@ cascade_custom_after(
 }
 
 /*
- * Starts, runs and ends the transitions of an element's registered custom properties from the values the style before had (NULL:
- * none) to the ones it goes to (after, cascade_custom_after), and gives in out what runs now, mixed, for the cascade to be made again with (NULL when
- * nothing runs; the caller frees it); started tells whether one began.  Returns 0 or ENOMEM.
+ * Starts, runs and ends the transitions of an element's registered custom properties, those its style's transitions name, to the
+ * values it goes to (after, cascade_custom_after) from the ones kept of the element, or else from those of the style before (NULL:
+ * none).  Gives in out what runs now, mixed, for the cascade to be made again with (NULL when nothing runs; the caller frees it);
+ * started tells whether one began.  Returns 0 or ENOMEM.
  */
 static int
 cascade_custom_moves(
@@ -5878,6 +5879,7 @@ cascade_custom_moves(
 	int count;
 	int shown_count;
 	int has;
+	int named;
 	int mixed;
 	int slot;
 	int at;
@@ -5886,11 +5888,9 @@ cascade_custom_moves(
 	*out = NULL;
 	*started = 0;
 
-	/* Only an element whose style asks for transitions, or that has them, and only when a value may have changed. */
+	/* Only an element whose style asks for transitions, or that has something kept of them. */
 	has = css_motions_has_customs(engine->motions, element);
 	if (style->transition_duration == NULL && style->transition_delay == NULL && !has)
-		return 0;
-	if (!has && (before == NULL || before->custom == after))
 		return 0;
 	error = cascade_registry_make(engine);
 	if (error != 0)
@@ -5898,10 +5898,8 @@ cascade_custom_moves(
 	if (!has && engine->registered_count == 0)
 		return 0;
 
-	/* The values of the registered properties whose syntax mixes, now and before. */
-	values = calloc(engine->registered_count + 1U, sizeof(*values));
-	if (values == NULL)
-		return ENOMEM;
+	/* The values, now and before, of the registered properties whose syntax mixes and that a transition names. */
+	values = NULL;
 	count = 0;
 	memset(&from, 0, sizeof(from));
 	memset(&to, 0, sizeof(to));
@@ -5909,15 +5907,25 @@ cascade_custom_moves(
 		rule = engine->registered[index];
 		if (rule->syntax == CSS_SYNTAX_ANY || rule->syntax >= CSS_SYNTAX_OTHER)
 			continue;
+		named = css_motions_custom_named(style, rule->name);
+		if (!named)
+			continue;
+		if (values == NULL) {
+			values = calloc(engine->registered_count, sizeof(*values));
+			if (values == NULL)
+				return ENOMEM;
+		}
 		value = &values[count];
 		value->name = rule->name;
 		value->syntax = rule->syntax;
-		value->tokens = cascade_custom_value(engine, after, rule, &value->count);
+		value->tokens = cascade_custom_value(after, rule, &value->count);
 		if (value->tokens == NULL)
 			continue;
-		value->before = NULL;
-		if (before != NULL)
-			value->before = cascade_custom_value(engine, before->custom, rule, &value->before_count);
+
+		/* The value kept of the element (the style before may be an older one), or that style's when it showed the element. */
+		value->before = css_motions_custom_kept(engine->motions, element, rule->name, &value->before_count);
+		if (value->before == NULL && before != NULL && before->display != CSS_DISPLAY_NONE)
+			value->before = cascade_custom_value(before->custom, rule, &value->before_count);
 		value->mixable = 0;
 		if (value->before != NULL) {
 			from.raw = value->before;
@@ -5927,6 +5935,10 @@ cascade_custom_moves(
 			value->mixable = cascade_custom_mix(engine, style, NULL, rule, rule->name, &from, &to, 0.5f, 0);
 		}
 		count++;
+	}
+	if (count == 0 && !has) {
+		free(values);
+		return 0;
 	}
 	error = css_motions_customs(engine->motions, element, style, values, count, ticked, shown, CASCADE_ANIM_CUSTOMS, &shown_count, started);
 	free(values);
