@@ -137,6 +137,7 @@ static int mkv_open(struct media_file *file);
 static int mkv_read(struct media_file *file, struct media_packet *packet);
 static int mkv_seek(struct media_file *file, int64_t time_us);
 static void mkv_close(struct media_file *file);
+static int64_t seek_preroll_us(const struct media_file *file, const struct mkv_state *state);
 static int element_at(struct media_file *file, uint64_t position, struct mkv_element *element);
 static int vint_in(const unsigned char *data, size_t size, size_t *offset, uint64_t *value, int marker);
 static int child_next(const unsigned char *data, size_t size, size_t *offset, uint32_t *id, const unsigned char **value, size_t *length);
@@ -149,6 +150,7 @@ static int read_info(struct media_file *file, struct mkv_state *state, const uns
 static int read_tracks(struct media_file *file, struct mkv_state *state, const unsigned char *data, size_t size);
 static int read_track_entry(struct media_file *file, struct mkv_state *state, const unsigned char *data, size_t size);
 static void read_track_detail(struct media_track *track, uint32_t id, const unsigned char *data, size_t size);
+static void read_colour(struct media_track *track, const unsigned char *data, size_t size);
 static void codec_of(struct media_track *track);
 static void read_seek_head(struct mkv_state *state, const unsigned char *data, size_t size);
 static int read_cues(struct media_file *file, struct mkv_state *state, const unsigned char *data, size_t size);
@@ -318,7 +320,8 @@ mkv_read(
 
 /*
  * Moves to the cluster at or before a time: the last cue point not after
- * it, else the last cluster whose time is not after it.  The video tracks
+ * it, else the last cluster whose time is not after it.  A file of sound
+ * only is moved the sound tracks' seek pre-roll earlier.  The video tracks
  * then skip their packets until a keyframe.
  */
 static int
@@ -333,13 +336,25 @@ mkv_seek(
 	uint64_t chosen;
 	int64_t ticks;
 	int64_t cluster;
+	int64_t target;
+	int64_t preroll;
+	uint64_t scale;
 	size_t i;
 	unsigned t;
 	int error;
 
-	/* The time in ticks. */
+	/* A decoder of sound needs its pre-roll before the time wanted. */
 	state = file->state;
-	ticks = time_us * 1000 / (int64_t)state->timecode_scale;
+	preroll = seek_preroll_us(file, state);
+	target = 0;
+	if (time_us > preroll)
+		target = time_us - preroll;
+
+	/* The time in ticks (a tick past the largest is taken for the largest). */
+	scale = state->timecode_scale;
+	if (scale > (uint64_t)INT64_MAX)
+		scale = (uint64_t)INT64_MAX;
+	ticks = multiply_saturated(target, 1000U) / (int64_t)scale;
 	chosen = state->first_cluster;
 	cluster = 0;
 
@@ -406,6 +421,35 @@ mkv_close(
 	free(state->cues);
 	free(state);
 	file->state = NULL;
+}
+
+/*
+ * Tells how much earlier than the time wanted a seek starts: the largest
+ * seek pre-roll of the sound tracks, or 0 when there is a picture, whose
+ * keyframe the reading starts at.
+ */
+static int64_t
+seek_preroll_us(
+	const struct media_file *file,
+	const struct mkv_state *state)
+{
+	int64_t preroll;
+	unsigned t;
+
+	/* The largest of the tracks, unless one is a picture. */
+	preroll = 0;
+	for (t = 0; t < file->track_count; t++) {
+		/* A picture: the seek is as it was. */
+		if (file->tracks[t].kind == MEDIA_TRACK_VIDEO)
+			return 0;
+
+		/* A sound track's pre-roll. */
+		if (file->tracks[t].kind == MEDIA_TRACK_AUDIO && state->preroll_us[t] > preroll)
+			preroll = state->preroll_us[t];
+	}
+
+	/* The pre-roll. */
+	return preroll;
 }
 
 /*
@@ -915,6 +959,7 @@ read_track_entry(
 	uint64_t frame_ns;
 	uint32_t id;
 	uint32_t inner_id;
+	int encoded;
 	int error;
 	int step;
 
@@ -926,6 +971,7 @@ read_track_entry(
 	delay_ns = 0;
 	preroll_ns = 0;
 	frame_ns = 0;
+	encoded = 0;
 	offset = 0;
 	for (;;) {
 		/* The next child. */
@@ -962,6 +1008,10 @@ read_track_entry(
 		if (id == MKV_DEFAULTDURATION)
 			frame_ns = uint_of(value, length);
 
+		/* The blocks' bytes are compressed or encrypted. */
+		if (id == MKV_CONTENTENCODINGS)
+			encoded = 1;
+
 		/* The private data, kept. */
 		if (id == MKV_CODECPRIVATE) {
 			error = mf_keep_private(track, value, length);
@@ -990,8 +1040,10 @@ read_track_entry(
 	if (number == 0)
 		return 0;
 
-	/* The codec from its name. */
+	/* The codec from its name; bytes this reader cannot restore are no codec's. */
 	codec_of(track);
+	if (encoded)
+		track->codec = MEDIA_CODEC_UNKNOWN;
 
 	/* Its times, in the units the blocks are read in. */
 	state->delay_us[file->track_count] = (int64_t)(bounded_ns(delay_ns) / 1000U);
@@ -1035,6 +1087,54 @@ read_track_detail(
 		rate = float_of(data, size);
 		if (rate > 0.0 && rate < 1000000.0)
 			track->sample_rate = (uint32_t)rate;
+	}
+
+	/* The colour numbers, one level further down. */
+	if (id == MKV_COLOUR)
+		read_colour(track, data, size);
+}
+
+/*
+ * Reads a video track's Colour element: the matrix coefficients (ITU-T
+ * H.273) and the range.  What the element leaves unsaid stays unsaid.
+ */
+static void
+read_colour(
+	struct media_track *track,
+	const unsigned char *data,
+	size_t size)
+{
+	const unsigned char *value;
+	size_t offset;
+	size_t length;
+	uint64_t number;
+	uint32_t id;
+	int step;
+
+	/* Each child; the end or a damaged one ends the walk. */
+	offset = 0;
+	for (;;) {
+		step = child_next(data, size, &offset, &id, &value, &length);
+		if (step != 0)
+			break;
+
+		/* The matrix, unless it says unspecified. */
+		if (id == MKV_MATRIXCOEFFICIENTS) {
+			number = uint_of(value, length);
+			if (number != MKV_MATRIX_UNSPECIFIED) {
+				track->colour_present = 1;
+				track->colour_matrix = (unsigned)number;
+			}
+		}
+
+		/* The range: broadcast or full; the other values say neither. */
+		if (id == MKV_RANGE) {
+			number = uint_of(value, length);
+			if (number == MKV_RANGE_FULL)
+				track->full_range = 1;
+			if (number == MKV_RANGE_BROADCAST)
+				track->full_range = 0;
+		}
 	}
 }
 
