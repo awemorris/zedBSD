@@ -28,6 +28,7 @@
  *   short-once       one write short of memory, at each place, loses nothing
  *   short-reseal     memory short for the closed transaction alone
  *   snapshot-stopped  an active snapshot keeps no volume mounted that takes no writes
+ *   snapshot-refused  a volume whose unmount fails after its snapshot's disk went is used on
  *   mount-fails      a mount that fails leaves no line behind
  *   mount-fails-short  but for a want of memory
  *   mount-fails-raw  and leaves what was there before it
@@ -68,6 +69,11 @@ static int stop_late;
 /* The disk with a commit in its journal and not in its file system. */
 static uint8_t *sealed;
 
+/* The volume's own type, and one like it whose unmount fails after the volume prepared it. */
+static const struct filesystem_type *volume_type;
+static struct filesystem_type refusing_type;
+static int refusing_error;
+
 /* What the page phase of a stopped volume answers, once, and how often it ran. */
 static int pages_answer;
 static unsigned pages_taken;
@@ -96,6 +102,9 @@ static void scenario_short_slow(void);
 static void scenario_short_once(void);
 static void scenario_short_reseal(void);
 static void scenario_snapshot_stopped(void);
+static void scenario_snapshot_refused(void);
+static void refuse_unmount(int error);
+static int refused_unmount(struct mount *mountp);
 static void scenario_mount_fails(void);
 static void scenario_mount_fails_short(void);
 static void scenario_mount_fails_raw(void);
@@ -143,6 +152,7 @@ static const struct scenario scenarios[] = {
 	{ "short-once", scenario_short_once },
 	{ "short-reseal", scenario_short_reseal },
 	{ "snapshot-stopped", scenario_snapshot_stopped },
+	{ "snapshot-refused", scenario_snapshot_refused },
 	{ "mount-fails", scenario_mount_fails },
 	{ "mount-fails-short", scenario_mount_fails_short },
 	{ "mount-fails-raw", scenario_mount_fails_raw }
@@ -722,6 +732,84 @@ scenario_snapshot_stopped(void)
 	request.command = KERN_SNAPSHOT_DELETE;
 	ANSWER(mount_snapshotctl(volume, &request), 0);
 	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * An unmount that fails after the snapshot's disk went leaves a volume that
+ * answers without that disk, stopped or mounted read-only, and that the next
+ * unmount ends.  No step of the file system fails there by itself.
+ */
+static void
+scenario_snapshot_refused(void)
+{
+	struct snapshot_control request;
+	unsigned turn;
+
+	kern_memset(&request, 0, sizeof(request));
+	volume_mount(0);
+	make_directory("kept");
+	request.command = KERN_SNAPSHOT_CREATE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+
+	/* The volume that stopped first, and then the one mounted read-only. */
+	stop_volume();
+	ANSWER(unmount("/vol", 0), EIO);
+	for (turn = 0; turn < 2U; turn++) {
+		if (turn == 1U)
+			volume_mount(MOUNT_READ_ONLY);
+		request.command = KERN_SNAPSHOT_STATUS;
+		ANSWER(mount_snapshotctl(volume, &request), 0);
+		CHECK(request.device[0] != '\0');
+
+		/* The unmount fails with the disk gone. */
+		refuse_unmount(turn == 0 ? EIO : EBUSY);
+		ANSWER(unmount("/vol", 0), turn == 0 ? EIO : EBUSY);
+		volume->m_type = volume_type;
+
+		/* The volume answers: its names, its snapshot's state, a sync. */
+		CHECK(have_directory("kept"));
+		CHECK(!have_directory("never"));
+		ANSWER(mount_snapshotctl(volume, &request), 0);
+		CHECK((request.flags & KERN_SNAPSHOT_F_ACTIVE) != 0 && request.device[0] == '\0');
+		request.command = KERN_SNAPSHOT_DELETE;
+		ANSWER(mount_snapshotctl(volume, &request), EROFS);
+		ANSWER(mount_sync_all(), 0);
+		ANSWER(unmount("/vol", 0), 0);
+	}
+
+	/* The snapshot is there again, and a writable mount deletes it. */
+	volume_mount(0);
+	CHECK(have_directory("kept"));
+	request.command = KERN_SNAPSHOT_STATUS;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	CHECK((request.flags & KERN_SNAPSHOT_F_ACTIVE) != 0 && request.device[0] != '\0');
+	request.command = KERN_SNAPSHOT_DELETE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* Makes the volume's next unmounts fail with an error after the volume prepared them. */
+static void
+refuse_unmount(
+	int error)
+{
+	volume_type = volume->m_type;
+	refusing_type = *volume_type;
+	refusing_type.prepare_unmount = refused_unmount;
+	refusing_error = error;
+	volume->m_type = &refusing_type;
+}
+
+/* Prepares an unmount as the volume does, and then fails it. */
+static int
+refused_unmount(
+	struct mount *mountp)
+{
+	int error;
+
+	error = volume_type->prepare_unmount(mountp);
+	CHECK(error == 0);
+	return refusing_error;
 }
 
 /* A mount whose replay cannot be written leaves nothing of it; the disk that works again is mounted whole. */
