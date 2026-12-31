@@ -37,6 +37,9 @@
 /* GLSL.std.450's UMin. */
 #define EMIT_UMIN		38U
 
+/* The most samplers computed subscripts choose among: a stage has no more. */
+#define EMIT_SAMPLER_CHOICES	16U
+
 static unsigned emit_type_slot(struct emit_state *state, const struct glsl_type *type);
 static uint32_t emit_layout_type(struct emit_state *state, const struct glsl_type *type);
 static void emit_layout_members(struct emit_state *state, uint32_t structure, unsigned member, const struct glsl_type *type, uint32_t offset, const char *name, unsigned row_major);
@@ -98,6 +101,8 @@ static void emit_returned_check(struct emit_state *state);
 static int emit_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
 static int emit_path_member(struct emit_state *state, const struct glsl_node *node, struct emit_path *path);
 static void emit_path_leaf(struct emit_state *state, struct emit_path *path);
+static void emit_path_offsets(struct emit_state *state, struct emit_path *path, const struct glsl_type *subscript, uint32_t index, unsigned length, unsigned stride);
+static void emit_offset_path(struct emit_state *state, const struct emit_path *path, unsigned chosen, struct emit_path *element);
 static int emit_holds_samplers(const struct glsl_type *type);
 static void emit_path_component(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
 static unsigned emit_sampler_count(struct emit_state *state, const struct glsl_node *node);
@@ -3383,7 +3388,10 @@ emit_path(
 	int is_path;
 	int swizzled;
 	int extends;
+	int computed;
 	unsigned leaves;
+	unsigned units;
+	uint32_t inside;
 
 	/*
 	 * A path is known before anything of it is evaluated, so that no
@@ -3464,6 +3472,26 @@ emit_path(
 			return 0;
 		}
 
+		/*
+		 * A sampler parameter given by computed subscripts of arrays of
+		 * structs: the offsets they can name, and its element of a member
+		 * array when it has one.
+		 */
+		units = glsl_type_sampler_units(symbol->type);
+		if (symbol->offset_count != 0U && units != 0U) {
+			path->storage = SPV_STORAGE_UNIFORM_CONSTANT;
+			path->leaf = symbol->leaf;
+			path->offsets = symbol->offsets;
+			path->offset_count = symbol->offset_count;
+			path->offset_choice = symbol->offset_choice;
+			if (symbol->sampler_index != 0U) {
+				path->indices[0] = symbol->sampler_index;
+				path->index_count = 1U;
+				path->samplers = symbol->sampler_count;
+			}
+			return 0;
+		}
+
 		/* A sampler parameter given an element of an array at a computed subscript: that element of the array. */
 		if (symbol->sampler_count != 0U) {
 			path->base = symbol->id;
@@ -3478,7 +3506,9 @@ emit_path(
 		path->base = symbol->id;
 		path->storage = symbol->id_storage;
 		path->leaf = symbol->leaf;
-		path->leaf_computed = symbol->leaf_computed;
+		path->offsets = symbol->offsets;
+		path->offset_count = symbol->offset_count;
+		path->offset_choice = symbol->offset_choice;
 		return 0;
 	}
 
@@ -3514,6 +3544,20 @@ emit_path(
 			return 0;
 		}
 
+		/*
+		 * An element of a member array of samplers whose struct computed
+		 * subscripts chose: the chain is the subscript alone.
+		 */
+		units = glsl_type_sampler_units(node->child[0]->type);
+		if (path->offset_count != 0U && units != 0U) {
+			index = glsl_emit_expression(state, node->child[1]);
+			path->indices[0] = emit_inside(state, index, node->child[0]->type, node->child[1]);
+			path->index_count = 1U;
+			path->samplers = emit_sampler_count(state, node);
+			path->type = node->type;
+			return 0;
+		}
+
 		/* The chain goes one level further, unless the element of an array of structs has no data. */
 		extends = 1;
 		if (path->leaf != 0U)
@@ -3524,19 +3568,27 @@ emit_path(
 		/* The index, constant or computed, evaluated once. */
 		index = glsl_emit_expression(state, node->child[1]);
 
+		/* A computed one of an array of structs with samplers chooses among their samplers. */
+		computed = path->leaf != 0U && node->child[1]->constant == NULL;
+
+		/* A web page's computed one brought inside. */
+		inside = 0U;
+		if (extends || computed)
+			inside = emit_inside(state, index, node->child[0]->type, node->child[1]);
+
 		/* In an array of structs with samplers, an element's samplers follow those of the ones before it. */
 		if (path->leaf != 0U) {
-			if (node->child[1]->constant != NULL) {
-				leaves = glsl_type_leaves(node->type);
-				path->leaf += (unsigned)node->child[1]->constant->values[0].i * leaves;
+			leaves = glsl_type_leaves(node->type);
+			if (computed) {
+				emit_path_offsets(state, path, index.type, inside, node->child[0]->type->length, leaves);
 			} else {
-				path->leaf_computed = 1U;
+				path->leaf += (unsigned)node->child[1]->constant->values[0].i * leaves;
 			}
 		}
 
-		/* The index in the chain (a web page's computed one brought inside). */
+		/* The index in the chain. */
 		if (extends) {
-			path->indices[path->index_count] = emit_inside(state, index, node->child[0]->type, node->child[1]);
+			path->indices[path->index_count] = inside;
 			path->index_count++;
 		}
 
@@ -3583,7 +3635,9 @@ emit_path_member(
 	contains = glsl_type_contains_sampler(node->type);
 	if (!contains) {
 		path->leaf = 0U;
-		path->leaf_computed = 0U;
+		path->offsets = NULL;
+		path->offset_count = 0U;
+		path->offset_choice = 0U;
 	}
 
 	/* The chain to the data, by the member's number among those the struct keeps. */
@@ -3609,9 +3663,20 @@ emit_path_member(
 		sampler = 1;
 	}
 
-	/* A struct's sampler is its own variable. */
-	if (sampler && path->leaf != 0U)
-		emit_path_leaf(state, path);
+	/*
+	 * A struct's sampler is its own variable; one computed subscripts chose
+	 * stays a choice among variables, with no chain of its own yet.
+	 */
+	if (sampler && path->leaf != 0U) {
+		if (path->offset_count == 0U) {
+			emit_path_leaf(state, path);
+		} else {
+			path->base = 0U;
+			path->index_count = 0U;
+			path->storage = SPV_STORAGE_UNIFORM_CONSTANT;
+			path->block = 0;
+		}
+	}
 
 	/* Succeeded: the member's path. */
 	return 0;
@@ -3628,10 +3693,6 @@ emit_path_leaf(
 {
 	uint32_t variable;
 
-	/* Which sampler a computed subscript names is not known until the shader runs. */
-	if (path->leaf_computed)
-		glsl_give_up(state->module->arena, "a struct's sampler is reached through a computed subscript");
-
 	/* The uniform's variable, declared once. */
 	variable = state->leaves[path->leaf];
 	if (variable == 0U) {
@@ -3645,6 +3706,108 @@ emit_path_leaf(
 	path->block = 0;
 	path->index_count = 0U;
 	path->leaf = 0U;
+}
+
+/*
+ * Makes a path's sampler one that a computed subscript of an array of
+ * structs chooses: each sampler it could name before, at each of the
+ * array's elements (stride samplers apart), and the number of the one it
+ * names, a uint.  A desktop subscript outside the array names none.
+ */
+static void
+emit_path_offsets(
+	struct emit_state *state,
+	struct emit_path *path,
+	const struct glsl_type *subscript,
+	uint32_t index,
+	unsigned length,
+	unsigned stride)
+{
+	unsigned *offsets;
+	uint32_t operands[3];
+	uint32_t type;
+	uint32_t unsigned_index;
+	uint32_t number;
+	uint32_t below;
+	unsigned old;
+	unsigned count;
+	unsigned outer;
+	unsigned element;
+	unsigned before;
+
+	/* No choice yet is one choice, of no offset. */
+	old = path->offset_count;
+	if (old == 0U)
+		old = 1U;
+	if (length > EMIT_SAMPLER_CHOICES / old)
+		glsl_give_up(state->module->arena, "more than 16 samplers");
+	count = old * length;
+
+	/* Each earlier offset at each element of this array. */
+	offsets = glsl_alloc(state->module->arena, count * sizeof(*offsets));
+	for (outer = 0U; outer < old; outer++) {
+		before = 0U;
+		if (path->offset_count != 0U)
+			before = path->offsets[outer];
+		for (element = 0U; element < length; element++)
+			offsets[outer * length + element] = before + element * stride;
+	}
+
+	/* The subscript as a uint (a negative one becomes larger than the array). */
+	type = glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT));
+	unsigned_index = index;
+	if (state->shader->webgl == 0U && subscript->base == GLSL_BASE_INT)
+		unsigned_index = glsl_emit_op(state, SPV_OP_BITCAST, type, &index, 1U);
+
+	/* The number among the new offsets, after the earlier choice. */
+	number = unsigned_index;
+	if (path->offset_count != 0U) {
+		operands[0] = path->offset_choice;
+		operands[1] = emit_uint(state, length);
+		operands[0] = glsl_emit_op(state, SPV_OP_I_MUL, type, operands, 2U);
+		operands[1] = unsigned_index;
+		number = glsl_emit_op(state, SPV_OP_I_ADD, type, operands, 2U);
+	}
+
+	/* A desktop subscript outside the array gives a number no offset has (a web page's is brought inside already). */
+	if (state->shader->webgl == 0U) {
+		operands[0] = unsigned_index;
+		operands[1] = emit_uint(state, length);
+		below = glsl_emit_op(state, SPV_OP_U_LESS_THAN, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+		operands[0] = below;
+		operands[1] = number;
+		operands[2] = emit_uint(state, count);
+		number = glsl_emit_op(state, SPV_OP_SELECT, type, operands, 3U);
+	}
+
+	/* The path's choice. */
+	path->offsets = offsets;
+	path->offset_count = count;
+	path->offset_choice = number;
+}
+
+/*
+ * Gives one of the samplers a path's computed subscripts can name as a path
+ * of its variable, with the path's subscript of a member array.
+ */
+static void
+emit_offset_path(
+	struct emit_state *state,
+	const struct emit_path *path,
+	unsigned chosen,
+	struct emit_path *element)
+{
+	/* The sampler's variable. */
+	*element = *path;
+	element->leaf += path->offsets[chosen];
+	element->offset_count = 0U;
+	emit_path_leaf(state, element);
+
+	/* The chain and the type it had. */
+	memcpy(element->indices, path->indices, sizeof(element->indices));
+	element->index_count = path->index_count;
+	element->samplers = path->samplers;
+	element->type = path->type;
 }
 
 /* Reports whether a type is a struct, or an array of structs, that holds samplers. */
@@ -4961,7 +5124,7 @@ emit_call(
 	argument = node->child[1];
 	if (argument != NULL && argument->type->kind == GLSL_KIND_SAMPLER && !argument->type->image) {
 		status = emit_path(state, argument, &path);
-		if (status == 0 && path.samplers != 0U) {
+		if (status == 0 && (path.samplers != 0U || path.offset_count != 0U)) {
 			result = emit_sampler_choice(state, node, &path);
 			return result;
 		} else if (status == 0) {
@@ -4985,11 +5148,11 @@ emit_call(
 }
 
 /*
- * Emits a lookup of an array's sampler at a computed subscript without
- * indexing the array by it, which a Vulkan device need not do: each element
- * in a selection of its own with the built-in on it, the value kept in a
- * variable (zero when no element is the one named).  The other arguments are
- * evaluated once, before the selections.
+ * Emits a lookup of a sampler a computed subscript names, an array's element
+ * or a struct's of an array of them, without indexing by it, which a Vulkan
+ * device need not do: each sampler it can name in a selection of its own with
+ * the built-in on it, the value kept in a variable (zero when none is the one
+ * named).  The other arguments are evaluated once, before the selections.
  */
 static struct emit_value
 emit_sampler_choice(
@@ -5004,10 +5167,14 @@ emit_sampler_choice(
 	uint32_t operands[2];
 	uint32_t variable;
 	uint32_t condition;
+	uint32_t same;
 	uint32_t taken;
 	uint32_t merge;
 	unsigned count;
+	unsigned chosen;
+	unsigned chosen_count;
 	unsigned index;
+	unsigned index_count;
 
 	/* The arguments after the sampler. */
 	count = 1U;
@@ -5022,28 +5189,63 @@ emit_sampler_choice(
 	operands[1] = emit_zero(state, node->type);
 	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
 
-	/* Each element: looked up when the subscript names it. */
-	for (index = 0U; index < path->samplers; index++) {
-		operands[0] = path->indices[path->index_count - 1U];
-		operands[1] = emit_uint(state, index);
-		condition = glsl_emit_op(state, SPV_OP_I_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
-		taken = glsl_module_id(state->module);
-		merge = glsl_module_id(state->module);
-		emit_selection_merge(state, merge);
-		emit_conditional(state, condition, taken, merge);
-		emit_label(state, taken);
+	/* The structs' samplers that computed subscripts can name, and the elements of an array of samplers. */
+	chosen_count = path->offset_count;
+	if (chosen_count == 0U)
+		chosen_count = 1U;
+	index_count = path->samplers;
+	if (index_count == 0U)
+		index_count = 1U;
 
-		/* The element at a constant subscript, and the built-in on it. */
-		element = *path;
-		element.samplers = 0U;
-		element.indices[element.index_count - 1U] = glsl_emit_int(state, (int32_t)index);
-		arguments[0] = emit_load(state, &element);
-		result = glsl_emit_builtin(state, node, arguments, count);
-		operands[0] = variable;
-		operands[1] = result.id;
-		glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
-		emit_branch(state, merge);
-		emit_label(state, merge);
+	/* Each sampler: looked up when the subscripts name it. */
+	for (chosen = 0U; chosen < chosen_count; chosen++) {
+		for (index = 0U; index < index_count; index++) {
+			/* Whether the structs' subscripts name it. */
+			condition = 0U;
+			if (path->offset_count != 0U) {
+				operands[0] = path->offset_choice;
+				operands[1] = emit_uint(state, chosen);
+				condition = glsl_emit_op(state, SPV_OP_I_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+			}
+
+			/* And the array's subscript. */
+			if (path->samplers != 0U) {
+				operands[0] = path->indices[path->index_count - 1U];
+				operands[1] = emit_uint(state, index);
+				same = glsl_emit_op(state, SPV_OP_I_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+				if (condition == 0U) {
+					condition = same;
+				} else {
+					operands[0] = condition;
+					operands[1] = same;
+					condition = glsl_emit_op(state, SPV_OP_LOGICAL_AND, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+				}
+			}
+
+			/* The selection for it. */
+			taken = glsl_module_id(state->module);
+			merge = glsl_module_id(state->module);
+			emit_selection_merge(state, merge);
+			emit_conditional(state, condition, taken, merge);
+			emit_label(state, taken);
+
+			/* The sampler at constant subscripts, and the built-in on it. */
+			if (path->offset_count != 0U) {
+				emit_offset_path(state, path, chosen, &element);
+			} else {
+				element = *path;
+			}
+			element.samplers = 0U;
+			if (path->samplers != 0U)
+				element.indices[element.index_count - 1U] = glsl_emit_int(state, (int32_t)index);
+			arguments[0] = emit_load(state, &element);
+			result = glsl_emit_builtin(state, node, arguments, count);
+			operands[0] = variable;
+			operands[1] = result.id;
+			glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+			emit_branch(state, merge);
+			emit_label(state, merge);
+		}
 	}
 
 	/* Succeeded: the value of the element named. */
@@ -5317,7 +5519,18 @@ emit_inline(
 			parameter->id = paths[index].base;
 			parameter->sampler_index = 0U;
 			parameter->sampler_count = 0U;
-			if (paths[index].base != 0U && paths[index].samplers != 0U) {
+			parameter->leaf = paths[index].leaf;
+			parameter->offsets = paths[index].offsets;
+			parameter->offset_count = paths[index].offset_count;
+			parameter->offset_choice = paths[index].offset_choice;
+			if (paths[index].offset_count != 0U) {
+				/* One chosen by computed subscripts of structs: its subscript of a member array goes with it. */
+				parameter->id = 0U;
+				if (paths[index].index_count != 0U) {
+					parameter->sampler_index = paths[index].indices[0];
+					parameter->sampler_count = paths[index].samplers;
+				}
+			} else if (paths[index].base != 0U && paths[index].samplers != 0U) {
 				parameter->sampler_index = paths[index].indices[paths[index].index_count - 1U];
 				parameter->sampler_count = paths[index].samplers;
 			} else if (paths[index].base != 0U) {
@@ -5338,7 +5551,9 @@ emit_inline(
 		holds = emit_holds_samplers(parameter->type);
 		if (holds) {
 			parameter->leaf = paths[index].leaf;
-			parameter->leaf_computed = paths[index].leaf_computed;
+			parameter->offsets = paths[index].offsets;
+			parameter->offset_count = paths[index].offset_count;
+			parameter->offset_choice = paths[index].offset_choice;
 			has_data = glsl_type_has_data(parameter->type);
 			if (!has_data) {
 				parameter->id = 0U;
