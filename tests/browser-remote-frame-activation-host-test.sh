@@ -3,7 +3,11 @@
 # agent of its own) and its top-level window: click and Enter-key propagation
 # to top, sibling and unclicked isolation, five-second expiry, clearing across
 # top-level navigation, single-use consumption across frame and top in either
-# order and on repeated calls, and isolation across separate views.
+# order, on repeated calls and when both ask at once, and isolation across
+# separate views.  Also that a page hears activation only from the time it is
+# shown (a page still loading, or one gone back to, takes none given before),
+# keeps its sticky activation when gone back to, and that showPicker() and
+# navigator.userActivation follow the shared activation.
 # Builds libbrowser for the Linux host (apps/browser/linux/Makefile) and runs
 # tests/browser-remote-frame-activation-host-test.c against it, from the top
 # of the tree.  Last line: browser-remote-frame-activation-host-test: PASS or FAIL.
@@ -28,7 +32,7 @@ case $lib in
 esac
 if [ -z "${LIB_DIR:-}" ]; then
 	ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
-	    make -f apps/browser/linux/Makefile -j4 CC="${CC:-clang}" ${MAKE_EXTRA:-} browser >"$out/make.log" 2>&1 ||
+	    make -f apps/browser/linux/Makefile -j3 CC="${CC:-clang}" ${MAKE_EXTRA:-} browser >"$out/make.log" 2>&1 ||
 		{ echo "$name: FAIL (libbrowser build, see $out/make.log)"; exit 1; }
 fi
 ${CC:-clang} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror ${CFLAGS_EXTRA:-} \
@@ -38,7 +42,7 @@ ${CC:-clang} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror ${CFLAGS_EXTR
 	{ echo "$name: FAIL (build)"; exit 1; }
 
 /usr/bin/python3 - "$out" <<'PY'
-import http.server, subprocess, sys, threading
+import http.server, subprocess, sys, threading, time
 
 work = sys.argv[1]
 v1_ready = threading.Event()
@@ -55,6 +59,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 			self.send_header('Cache-Control', 'no-store')
 			self.end_headers()
 			self.wfile.write(b'ok')
+			return
+		if self.path == '/slow.js':
+			# Holds a page in its loading for a while.
+			time.sleep(2.5)
+			self.send_response(200)
+			self.send_header('Content-Type', 'text/javascript')
+			self.send_header('Cache-Control', 'no-store')
+			self.end_headers()
+			self.wfile.write(b'var slow=1;')
 			return
 		if self.path == '/wait_v1':
 			v1_ready.wait(10.0)
@@ -130,13 +143,37 @@ if (mode === 'click') {
 		parent.postMessage('sib-clicked', '*');
 	});
 	parent.postMessage('ready:click', '*');
+} else if (mode === 'announce') {
+	b.addEventListener('click', function () {
+		parent.postMessage('from-click', '*');
+		console.log('F CLICKED');
+	});
+	window.addEventListener('message', function (e) {
+		if (e.data !== 'work')
+			return;
+		console.log('F BUSY');
+		var start = Date.now();
+		while (Date.now() - start < 600) {
+		}
+	});
+	parent.postMessage('ready', '*');
+} else if (mode === 'race') {
+	b.addEventListener('click', function () {
+		parent.postMessage('race', '*');
+		var end = performance.now() + Math.random() * 0.8;
+		while (performance.now() < end) {
+		}
+		window.open(mainOrigin + '/popup.html?from=raceframe', '_blank', 'noopener');
+		console.log('R FRAME_DONE');
+	});
+	console.log('F READY');
 }
 </script>
 """)
 
 # Unclicked sibling iframe page: checks showPicker() and window.open() on request.
 write_file('sibling.html', r"""<body style="margin:0">
-<select id=s style="position:absolute;left:0;top:0;width:120px;height:30px"><option>one</option></select>
+<input id=s type=file style="position:absolute;left:0;top:0;width:120px;height:30px">
 <script>
 var params = new URLSearchParams(location.search);
 var id = params.get('id') || 'unknown';
@@ -319,7 +356,15 @@ window.addEventListener('message', function (e) {
 """ % url(frame_port, 'frame.html?mode=click'))
 
 write_file('nav2.html', r"""<body style="margin:0">
+<button id=b style="position:absolute;left:0;top:0;width:200px;height:100px">again</button>
 <script>
+document.getElementById('b').addEventListener('click', function () {
+	navigator.clipboard.writeText('nav2').then(function () {
+		console.log('NAV2 AGAIN_OK');
+	}, function () {
+		console.log('NAV2 AGAIN_DENIED');
+	});
+});
 navigator.clipboard.writeText('nav2').then(function () {
 	console.log('NAV2 OK');
 	window.open('/popup.html?from=nav2', '_blank', 'noopener');
@@ -413,8 +458,163 @@ fetch('/wait_v1').then(function () {
 </script>
 """)
 
+# The iframe of the pages below: it says it is ready and tells of its clicks.
+announce = ('<iframe id=f1 src="%s" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0"></iframe>\n'
+	% url(frame_port, 'frame.html?mode=announce'))
+
+# 11. A page still loading: A leaves for B, whose script waits on a slow script while A is still shown.
+write_file('n1a.html', '<body style="margin:0">\n' + announce + """<script>
+var left = false;
+window.addEventListener('message', function (e) {
+	if (e.data !== 'ready' || left)
+		return;
+	left = true;
+	setTimeout(function () {
+		location.href = '/n1b.html';
+	}, 300);
+});
+</script>
+""")
+
+write_file('n1b.html', r"""<body style="margin:0">
+<button id=b style="position:absolute;left:0;top:0;width:200px;height:100px">open</button>
+<script>
+console.log('PB START');
+</script>
+<script src=/slow.js></script>
+<script>
+document.getElementById('b').addEventListener('click', function () {
+	window.open('/popup.html?from=n3', '_blank', 'noopener');
+	console.log('N3 DONE');
+});
+window.open('/popup.html?from=n1b', '_blank', 'noopener');
+console.log('PB DONE');
+</script>
+""")
+
+# 12. A page gone back to: C leaves for D, whose iframe is busy when it is clicked and hears the click while D, going
+# back, works in its pagehide.
+write_file('n2c.html', '<body style="margin:0">\n' + announce + """<script>
+var left = false;
+window.addEventListener('message', function (e) {
+	if (e.data !== 'ready' || left)
+		return;
+	left = true;
+	setTimeout(function () {
+		location.href = '/n2d.html';
+	}, 300);
+});
+window.addEventListener('pageshow', function (e) {
+	if (!e.persisted)
+		return;
+	console.log('PC PERSISTED');
+	window.open('/popup.html?from=n2c', '_blank', 'noopener');
+	console.log('PC DONE');
+});
+</script>
+""")
+
+write_file('n2d.html', '<body style="margin:0">\n' + announce + """<script>
+window.addEventListener('message', function (e) {
+	if (e.data !== 'ready')
+		return;
+	setTimeout(function () {
+		document.getElementById('f1').contentWindow.postMessage('work', '*');
+		setTimeout(function () {
+			history.back();
+		}, 250);
+	}, 300);
+});
+window.addEventListener('pagehide', function () {
+	console.log('PD HIDE');
+	var start = Date.now();
+	while (Date.now() - start < 800) {
+	}
+});
+</script>
+""")
+
+# 13. Sticky activation of a page gone back to, clicked through its iframe (click=1) or not (click=0).
+write_file('n4e.html', '<body style="margin:0">\n' + announce + """<script>
+var click = new URLSearchParams(location.search).get('click') === '1';
+var left = false;
+window.addEventListener('message', function (e) {
+	if (left || e.data !== (click ? 'from-click' : 'ready'))
+		return;
+	left = true;
+	setTimeout(function () {
+		location.href = '/n4f.html';
+	}, 300);
+});
+window.addEventListener('pageshow', function (e) {
+	if (e.persisted)
+		console.log('PE HBA ' + navigator.userActivation.hasBeenActive);
+});
+console.log('PE LOADED');
+</script>
+""")
+
+write_file('n4f.html', r"""<body style="margin:0">
+<script>
+window.addEventListener('load', function () {
+	setTimeout(function () {
+		history.back();
+	}, 300);
+});
+</script>
+""")
+
+# 14. Both the iframe and top open a window after one click, 400 times over.
+write_file('r1.html', """<body style="margin:0">
+<iframe id=f1 src="%s" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0"></iframe>
+<script>
+window.addEventListener('message', function (e) {
+	if (e.data !== 'race')
+		return;
+	window.open('/popup.html?from=racetop', '_blank', 'noopener');
+	console.log('R TOP_DONE');
+});
+</script>
+""" % url(frame_port, 'frame.html?mode=race&main=' + main_origin))
+
+# 15. showPicker() after the click's activation has been used up.
+write_file('p1.html', """<body style="margin:0">
+<iframe id=f1 src="%s" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0"></iframe>
+<select id=s style="position:absolute;left:0;top:120px;width:120px;height:30px"><option>one</option></select>
+<input id=d type=date style="position:absolute;left:0;top:170px;width:160px;height:30px">
+<script>
+function probe(name, id) {
+	try {
+		document.getElementById(id).showPicker();
+		console.log('P1 ' + name + ' SHOWN');
+	} catch (err) {
+		console.log('P1 ' + name + ' ' + err.name);
+	}
+}
+window.addEventListener('message', function (e) {
+	if (e.data !== 'from-click')
+		return;
+	window.open('/popup.html?from=p1', '_blank', 'noopener');
+	probe('SELECT', 's');
+	probe('DATE', 'd');
+	console.log('P1 DONE');
+});
+</script>
+""" % url(frame_port, 'frame.html?mode=click'))
+
+# 16. navigator.userActivation of top, whose iframe alone is clicked.
+write_file('a1.html', '<body style="margin:0">\n' + announce + """<script>
+window.addEventListener('message', function (e) {
+	if (e.data === 'ready')
+		console.log('A1 BEFORE ' + navigator.userActivation.hasBeenActive);
+	if (e.data === 'from-click')
+		console.log('A1 AFTER ' + navigator.userActivation.hasBeenActive);
+});
+</script>
+""")
+
 result = subprocess.run([work + '/test', str(main_port), str(frame_port), str(third_port)],
-	timeout=180)
+	timeout=300)
 sys.exit(result.returncode)
 PY
 rc=$?

@@ -12,8 +12,11 @@
  *
  * Exercises click and Enter-key activation in a remote iframe, sibling and
  * unclicked isolation, five-second expiry, top-level navigation clearing,
- * single-use consumption across frame and top in both orders and on repeated
- * calls, and isolation across separate views.
+ * single-use consumption across frame and top in both orders, on repeated
+ * calls and when both ask at once, and isolation across separate views; that a
+ * page hears activation from the time it is shown (while another is loading,
+ * or after going back to one), sticky activation across the history,
+ * showPicker() and navigator.userActivation.
  *
  *   browser-remote-frame-activation-host-test MAIN_PORT FRAME_PORT THIRD_PORT
  */
@@ -38,6 +41,8 @@
 #define VIEW_HEIGHT	300
 #define LOG_MAX		65536
 #define URL_MAX		512
+#define RACE_ROUNDS	400
+#define RACE_REST_MS	20.0
 
 /* Per-view recorded console output and open_window requests. */
 struct view_state {
@@ -77,6 +82,7 @@ static void pump_one(struct view_state *state, double ms);
 static int wait_log(struct view_state *state, size_t from, const char *needle, double timeout_ms);
 static int wait_log_pair(struct view_state *first, struct view_state *second, struct view_state *target, size_t from, const char *needle, double timeout_ms);
 static void click_view(struct view_state *state, float x, float y);
+static void press_view(struct view_state *state, float x, float y);
 static void send_key_view(struct view_state *state, const char *key, const char *code, const char *text);
 static void format_url(char *buffer, size_t size, unsigned port, const char *path);
 static void test_click_activates_top(void);
@@ -89,6 +95,12 @@ static void test_consume_frame_then_top(void);
 static void test_consume_top_then_frame(void);
 static void test_consume_top_twice(void);
 static void test_other_view_isolated(void);
+static void test_loading_page_takes_no_activation(void);
+static void test_restored_page_takes_no_activation(void);
+static void test_sticky_across_history(int clicked);
+static void test_both_ask_at_once(void);
+static void test_show_picker_after_use(void);
+static void test_user_activation_has_been_active(void);
 
 /*
  * Runs every cross-origin frame user activation host test against the three
@@ -142,6 +154,13 @@ main(
 	test_consume_top_then_frame();
 	test_consume_top_twice();
 	test_other_view_isolated();
+	test_loading_page_takes_no_activation();
+	test_restored_page_takes_no_activation();
+	test_sticky_across_history(1);
+	test_sticky_across_history(0);
+	test_both_ask_at_once();
+	test_show_picker_after_use();
+	test_user_activation_has_been_active();
 
 	/* Prints the summary line expected by the wrapper script. */
 	printf("browser-remote-frame-activation-host-test: %s (%u of %u failed)\n",
@@ -400,11 +419,21 @@ click_view(
 	float x,
 	float y)
 {
-	/* Moves the pointer, presses, releases, and lets delivery settle. */
+	/* Clicks and lets delivery settle. */
+	press_view(state, x, y);
+	pump_one(state, REST_MS);
+}
+
+/* Moves the pointer to (x, y) and presses and releases the primary button there. */
+static void
+press_view(
+	struct view_state *state,
+	float x,
+	float y)
+{
 	(void)browser_view_pointer_move(state->view, x, y, 0U);
 	(void)browser_view_pointer_button(state->view, x, y, 0, 1, 0U);
 	(void)browser_view_pointer_button(state->view, x, y, 0, 0, 0U);
-	pump_one(state, REST_MS);
 }
 
 /* Presses and releases a key on the view. */
@@ -639,6 +668,12 @@ test_navigation_clears_activation(void)
 	check_log(&state, "nav-page1-active", "NAV1 OK");
 	check_log(&state, "nav-page2-denied", "NAV2 DENIED");
 	check("nav-open-count-zero", state.open_count == 0U);
+
+	/* A click on page two's own button activates it, and the same write then succeeds. */
+	click_view(&state, 100.0f, 50.0f);
+	done = wait_log(&state, 0U, "NAV2 AGAIN_", WAIT_MS);
+	check("nav-page2-again-done", done);
+	check_log(&state, "nav-page2-own-click-active", "NAV2 AGAIN_OK");
 	state_close(&state);
 }
 
@@ -793,4 +828,260 @@ test_other_view_isolated(void)
 	check("other-v2-open-count-zero", second.open_count == 0U);
 	state_close(&first);
 	state_close(&second);
+}
+
+/*
+ * Checks that a page whose script runs while it is loading takes no activation from a click on the iframe of the page still
+ * shown, and takes its own from a click once it is shown.
+ */
+static void
+test_loading_page_takes_no_activation(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	unsigned before;
+	int started;
+	int clicked;
+	int done;
+	int shown;
+	int error;
+
+	/* Loads page A, which leaves for page B after its iframe is ready. */
+	error = state_open(&state);
+	check("loading-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "n1a.html");
+	error = browser_view_load(state.view, url);
+	check("loading-load", error == 0);
+	started = wait_log(&state, 0U, "PB START", WAIT_MS);
+	check("loading-page-b-started", started);
+
+	/* Clicks page A's iframe while page B waits on its slow script, then waits for page B's report. */
+	click_view(&state, 100.0f, 50.0f);
+	clicked = wait_log(&state, 0U, "F CLICKED", WAIT_MS);
+	check("loading-page-a-clicked", clicked);
+	done = wait_log(&state, 0U, "PB DONE", WAIT_MS);
+	check("loading-page-b-done", done);
+	pump_one(&state, REST_MS);
+
+	/* Page B opened nothing. */
+	check("loading-page-b-open-count-zero", state.open_count == 0U);
+
+	/* Page B is shown; a click on its own button opens its one window. */
+	before = state.open_count;
+	click_view(&state, 100.0f, 50.0f);
+	shown = wait_log(&state, 0U, "N3 DONE", WAIT_MS);
+	check("loading-page-b-click-done", shown);
+	pump_one(&state, REST_MS);
+	check("loading-page-b-click-opens-one", state.open_count - before == 1U);
+	check_url(&state, "loading-page-b-click-url", "from=n3");
+	state_close(&state);
+}
+
+/*
+ * Checks that a page gone back to takes no activation from a click on the iframe of the page being left, heard by that
+ * iframe while that page's pagehide runs.
+ */
+static void
+test_restored_page_takes_no_activation(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int busy;
+	int clicked;
+	int done;
+	int error;
+
+	/* Loads page C, which leaves for page D, which keeps its iframe busy and goes back to C. */
+	error = state_open(&state);
+	check("restored-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "n2c.html");
+	error = browser_view_load(state.view, url);
+	check("restored-load", error == 0);
+	busy = wait_log(&state, 0U, "F BUSY", WAIT_MS);
+	check("restored-page-d-iframe-busy", busy);
+
+	/* Clicks page D's busy iframe, which hears it while D's pagehide is at work, then waits for page C's report. */
+	press_view(&state, 100.0f, 50.0f);
+	clicked = wait_log(&state, 0U, "F CLICKED", WAIT_MS);
+	check("restored-page-d-clicked", clicked);
+	done = wait_log(&state, 0U, "PC DONE", WAIT_MS);
+	check("restored-page-c-done", done);
+	pump_one(&state, REST_MS);
+
+	/* Page D's pagehide ran; page C came back as it was left and opened nothing. */
+	check_log(&state, "restored-page-d-hidden", "PD HIDE");
+	check_log(&state, "restored-page-c-persisted", "PC PERSISTED");
+	check("restored-page-c-open-count-zero", state.open_count == 0U);
+	state_close(&state);
+}
+
+/* Checks that a page gone back to keeps the sticky activation it had when it was left, clicked through its iframe or not. */
+static void
+test_sticky_across_history(
+	int clicked)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int loaded;
+	int done;
+	int error;
+
+	/* Loads page E, which leaves for page F on a click on its iframe or, unclicked, once the iframe is ready. */
+	error = state_open(&state);
+	check("sticky-view-create", error == 0);
+	if (error != 0)
+		return;
+	if (clicked)
+		format_url(url, sizeof(url), main_port, "n4e.html?click=1");
+	else
+		format_url(url, sizeof(url), main_port, "n4e.html?click=0");
+	error = browser_view_load(state.view, url);
+	check("sticky-load", error == 0);
+	loaded = wait_log(&state, 0U, "PE LOADED", WAIT_MS);
+	check("sticky-page-e-loaded", loaded);
+	if (clicked) {
+		pump_one(&state, REST_MS);
+		click_view(&state, 100.0f, 50.0f);
+	}
+
+	/* Page F goes back; page E reports what it says of itself. */
+	done = wait_log(&state, 0U, "PE HBA ", WAIT_MS);
+	check("sticky-page-e-returned", done);
+	pump_one(&state, REST_MS);
+	if (clicked)
+		check_log(&state, "sticky-clicked-has-been-active", "PE HBA true");
+	else
+		check_log(&state, "sticky-unclicked-never-active", "PE HBA false");
+
+	state_close(&state);
+}
+
+/* Checks that, of the iframe and top asking for a window after one click, one and only one gets it, every time. */
+static void
+test_both_ask_at_once(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	unsigned before;
+	unsigned opened;
+	unsigned most;
+	size_t from;
+	int round;
+	int ready;
+	int frame_done;
+	int top_done;
+	int finished;
+	int error;
+
+	/* Loads the page whose iframe and top both open a window on each click. */
+	error = state_open(&state);
+	check("race-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "r1.html");
+	error = browser_view_load(state.view, url);
+	check("race-load", error == 0);
+	ready = wait_log(&state, 0U, "F READY", WAIT_MS);
+	check("race-frame-ready", ready);
+	pump_one(&state, REST_MS);
+
+	/* Clicks over and over, each time waiting for both to finish and counting the windows the click opened. */
+	most = 0U;
+	finished = 0;
+	for (round = 0; round < RACE_ROUNDS; round++) {
+		from = state.log_used;
+		before = state.open_count;
+		press_view(&state, 100.0f, 50.0f);
+		frame_done = wait_log(&state, from, "R FRAME_DONE", WAIT_MS);
+		if (!frame_done)
+			break;
+		top_done = wait_log(&state, from, "R TOP_DONE", WAIT_MS);
+		if (!top_done)
+			break;
+		pump_one(&state, RACE_REST_MS);
+
+		opened = state.open_count - before;
+		if (opened > most)
+			most = opened;
+		finished++;
+	}
+
+	/* Each click opened at most one window, and between them they opened one each. */
+	printf("race: %u windows over %d clicks, at most %u at once\n", state.open_count, finished, most);
+	check("race-all-rounds", finished == RACE_ROUNDS);
+	check("race-at-most-one-each", most <= 1U);
+	check("race-one-each", state.open_count == (unsigned)RACE_ROUNDS);
+	state_close(&state);
+}
+
+/* Checks that showPicker() of a select and of a date input are refused once top has used the click's activation up. */
+static void
+test_show_picker_after_use(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int ready;
+	int done;
+	int error;
+
+	/* Loads the page whose top opens a window and then asks for both pickers. */
+	error = state_open(&state);
+	check("picker-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "p1.html");
+	error = browser_view_load(state.view, url);
+	check("picker-load", error == 0);
+	ready = wait_log(&state, 0U, "F READY", WAIT_MS);
+	check("picker-frame-ready", ready);
+	pump_one(&state, REST_MS);
+
+	/* Clicks the iframe and waits for top's report. */
+	click_view(&state, 100.0f, 50.0f);
+	done = wait_log(&state, 0U, "P1 DONE", WAIT_MS);
+	check("picker-done", done);
+	pump_one(&state, REST_MS);
+
+	/* One window, and neither picker. */
+	check("picker-open-count-one", state.open_count == 1U);
+	check_log(&state, "picker-select-refused", "P1 SELECT NotAllowedError");
+	check_log(&state, "picker-date-refused", "P1 DATE NotAllowedError");
+	state_close(&state);
+}
+
+/* Checks that top's navigator.userActivation.hasBeenActive hears a click on its iframe alone. */
+static void
+test_user_activation_has_been_active(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int ready;
+	int done;
+	int error;
+
+	/* Loads the page and waits for what it says before any click. */
+	error = state_open(&state);
+	check("activation-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "a1.html");
+	error = browser_view_load(state.view, url);
+	check("activation-load", error == 0);
+	ready = wait_log(&state, 0U, "A1 BEFORE ", WAIT_MS);
+	check("activation-before-done", ready);
+	pump_one(&state, REST_MS);
+
+	/* Clicks the iframe and waits for what it says after. */
+	click_view(&state, 100.0f, 50.0f);
+	done = wait_log(&state, 0U, "A1 AFTER ", WAIT_MS);
+	check("activation-after-done", done);
+	pump_one(&state, REST_MS);
+
+	check_log(&state, "activation-before-false", "A1 BEFORE false");
+	check_log(&state, "activation-after-true", "A1 AFTER true");
+	state_close(&state);
 }
