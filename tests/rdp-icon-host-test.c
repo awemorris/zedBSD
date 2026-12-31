@@ -36,6 +36,7 @@ struct place {
 	int covered;
 };
 
+/* The places of the grid looked at. */
 static const struct place places[] = {
 	{ "the screen", 5.0f, 6.0f, 1 },
 	{ "the screen under the arrow", 17.0f, 13.0f, 1 },

@@ -43,6 +43,7 @@ struct confirm {
 	uint8_t block;
 };
 
+/* The stream opened last, the confirmations made and what the stand-ins saw and were set to do. */
 static struct kl_audio_stream *current;
 static struct confirm confirms[CONFIRMS];
 static unsigned confirm_count;

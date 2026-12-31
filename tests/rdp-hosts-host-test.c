@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The list written and the one read back, static for their size. */
 static struct rdp_host_list written;
 static struct rdp_host_list read_back;
 

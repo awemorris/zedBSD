@@ -32,6 +32,7 @@
 #define FP_B	"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #define FP_C	"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
+/* The folder of the program under test, and the home of this run that holds it. */
 static char folder[RDP_STORE_PATH];
 static char home[768];
 
