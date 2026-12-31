@@ -639,6 +639,9 @@ webgl_texture_level_set(
 	made->format = format;
 	made->type = type;
 
+	/* Whether the mipmap chain is whole is found again. */
+	texture->chain_known = 0;
+
 	/* Counted from the table, so that a level that was made again counts once. */
 	texture->bytes = texture_bytes_count(texture);
 }
