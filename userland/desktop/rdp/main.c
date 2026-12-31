@@ -28,6 +28,9 @@
 /* How long the program waits for its sessions to end after the last window closed. */
 #define MAIN_END_WAIT_MS	3000
 
+/* Marks a parameter a callback's shape gives and the program has no use for. */
+#define UNUSED_PARAMETER(name)	((void)(name))
+
 static int main_open(struct rdp_app *app);
 static void main_close(struct rdp_app *app);
 static int main_run(struct rdp_app *app);
@@ -45,15 +48,19 @@ main(
 	int argc,
 	char **argv)
 {
+	/* The program's state, for as long as the program runs; its windows point into it. */
 	static struct rdp_app app;
+	/* What the command line asked for; its password is erased once a window has it. */
 	static struct rdp_options options;
 	int error;
 	int status;
 
+	/* A command line that is not understood has been reported. */
 	error = rdp_parse_args(argc, argv, &options);
 	if (error != 0)
 		return 1;
 
+	/* Takes the password from standard input when asked to. */
 	if (options.password_stdin) {
 		error = rdp_read_password(STDIN_FILENO, options.target.password, sizeof(options.target.password));
 		if (error != 0) {
@@ -62,16 +69,20 @@ main(
 		}
 	}
 
+	/* Opens the display and what the windows share. */
 	error = main_open(&app);
 	if (error != 0) {
 		OPENSSL_cleanse(options.target.password, sizeof(options.target.password));
 		return 1;
 	}
+
 	/* The target's connection, or the saved connections to choose from. */
 	if (options.have_target)
 		error = rdp_session_window_open(&app, &options.target);
 	else
 		error = rdp_hosts_window_open(&app);
+
+	/* The window has its own copy of the password. */
 	OPENSSL_cleanse(options.target.password, sizeof(options.target.password));
 	if (error != 0) {
 		fprintf(stderr, "rdp: the window could not be opened: %s\n", strerror(error));
@@ -79,8 +90,11 @@ main(
 		return 1;
 	}
 
+	/* Runs the windows until the last one closes. */
 	status = main_run(&app);
 	main_close(&app);
+
+	/* The exit status main_run gave. */
 	return status;
 }
 
@@ -90,8 +104,10 @@ main_open(
 	struct rdp_app *app)
 {
 	struct kl_app_options options;
+	struct wl_display *display;
 	int error;
 
+	/* Opens the application, whose display the windows are on. */
 	memset(&options, 0, sizeof(options));
 	options.application = "rdp";
 	app->app = kl_app_open(&options);
@@ -100,12 +116,14 @@ main_open(
 		return EIO;
 	}
 
+	/* The fonts; without them the windows show no words. */
 	error = kl_text_open(&app->text, KEILAND_DATADIR "/fonts/keiland.ttf", KEILAND_DATADIR "/fonts/keiland-fallback.ttf");
 	if (error != 0)
 		fprintf(stderr, "rdp: the fonts could not be read\n");
 
 	/* The words in the display language, and drawn again when it changes. */
-	app->settings = kl_settings_open(kl_app_display(app->app), NULL);
+	display = kl_app_display(app->app);
+	app->settings = kl_settings_open(display, NULL);
 	if (app->settings != NULL)
 		(void)kl_tr_follow(app->settings, "rdp", main_language_changed, app);
 
@@ -114,6 +132,7 @@ main_open(
 	if (error != 0)
 		app->folder[0] = '\0';
 
+	/* Succeeded: windows can be opened. */
 	return 0;
 }
 
@@ -122,9 +141,14 @@ static void
 main_close(
 	struct rdp_app *app)
 {
+	/* The saved connections' window first: it may still hold a password. */
 	rdp_hosts_window_close(app);
+
+	/* The language's watch, when there is one. */
 	if (app->settings != NULL)
 		kl_settings_close(app->settings);
+
+	/* The fonts, then the application they were drawn through. */
 	kl_text_close(&app->text);
 	kl_app_close(app->app);
 }
@@ -147,6 +171,7 @@ main_run(
 	int taken;
 	int error;
 
+	/* No end is being waited for yet. */
 	deadline = 0U;
 	for (;;) {
 		/* The saved connections first: it may open a connection window. */
@@ -164,10 +189,14 @@ main_run(
 			now = main_now_ms();
 			if (deadline == 0U)
 				deadline = now + MAIN_END_WAIT_MS;
+
+			/* The sessions that have not ended are left to the process's end. */
 			if (now >= deadline) {
 				main_abandon(app);
 				_exit(0);
 			}
+
+			/* Waits for the rest of that time at most. */
 			timeout = (int)(deadline - now);
 		}
 
@@ -177,10 +206,14 @@ main_run(
 			main_abandon(app);
 			_exit(1);
 		}
+
+		/* Takes every event that came in. */
 		for (;;) {
 			taken = kl_app_take(app->app, &event);
 			if (!taken)
 				break;
+
+			/* Gives it to its window. */
 			main_event(app, &event);
 		}
 
@@ -208,16 +241,22 @@ main_event(
 	struct rdp_session_window *window;
 	struct rdp_hosts_window *hosts;
 
+	/* What the event is decides who gets it. */
 	switch (event->kind) {
 	case KL_APP_WINDOW:
+		/* The saved connections' window, else a connection's. */
 		hosts = rdp_hosts_window_of(app, event->window);
 		if (hosts != NULL) {
 			rdp_hosts_window_event(hosts, &event->input);
 			break;
 		}
+
+		/* A connection window takes its input. */
 		window = rdp_session_window_of(app, event->window);
 		if (window != NULL)
 			rdp_session_window_event(window, &event->input);
+
+		/* A window of no record drops it. */
 		break;
 	case KL_APP_POST:
 		rdp_session_window_post(app, event->code, event->data);
@@ -239,8 +278,10 @@ main_language_changed(
 {
 	struct rdp_app *app;
 
-	(void)language;
+	UNUSED_PARAMETER(language);
 	app = (struct rdp_app *)data;
+
+	/* Every window shows words. */
 	rdp_hosts_window_mark(app);
 	rdp_session_windows_mark(app);
 }
@@ -250,8 +291,13 @@ static uint64_t
 main_now_ms(void)
 {
 	struct timespec now;
+	int error;
 
-	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+	/* A clock that cannot be read counts as zero. */
+	error = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (error != 0)
 		return 0U;
+
+	/* Seconds and nanoseconds in milliseconds. */
 	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
