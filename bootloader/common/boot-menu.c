@@ -150,6 +150,7 @@ zbl_menu_init(
 	struct zbl_menu *menu,
 	const struct zbl_menu_machine *machine)
 {
+	struct zbl_config_report report;
 	unsigned char *bytes;
 	size_t index;
 
@@ -164,8 +165,16 @@ zbl_menu_init(
 	menu_config_init(menu);
 	menu_cli_init(menu);
 
+	/* An unchanged menu starts the settings of this start alone, or else the saved ones. */
+	menu->started = machine->saved;
+	menu->started_good = menu->saved_good;
+	if (machine->started != NULL) {
+		menu->started = machine->started;
+		menu->started_good = zbl_config_check(machine->started->text, machine->started->size, ZBL_CONFIG_FOR_BOOT, machine->uuid, &menu->workspace, &report);
+	}
+
 	/* Counts down only toward settings that can be booted. */
-	if (menu->saved_good)
+	if (menu->started_good)
 		menu->seconds = ZBL_MENU_SECONDS;
 
 	/* Words the note the countdown shows. */
@@ -220,7 +229,8 @@ zbl_menu_key(
 /*
  * Counts one second of an untouched menu.
  *
- * At the end of the countdown the saved settings are booted.
+ * At the end of the countdown the settings an unchanged menu starts are
+ * booted.
  */
 enum zbl_menu_action
 zbl_menu_second(
@@ -230,11 +240,11 @@ zbl_menu_second(
 	if (menu == NULL || menu->seconds == 0U)
 		return ZBL_MENU_NONE;
 
-	/* The last second boots the saved settings as they are. */
+	/* The last second boots the settings as they are. */
 	menu->seconds--;
 	note_build(menu);
 	if (menu->seconds == 0U) {
-		menu->result = menu->machine->saved;
+		menu->result = menu->started;
 		return ZBL_MENU_BOOT;
 	}
 
@@ -910,7 +920,7 @@ main_row(
 	case CODE_MAIN_START:
 		menu_row_name(row, "Start zedBSD");
 		menu_row_detail(row, menu->machine->disk);
-		row->off = !menu->saved_good;
+		row->off = !menu->started_good;
 		break;
 	case CODE_MAIN_CHOOSE:
 		menu_row_name(row, "Choose what to start");
@@ -951,7 +961,7 @@ main_enter(
 	/* Each row goes on or asks the loader to act. */
 	switch (code) {
 	case CODE_MAIN_START:
-		menu->result = menu->machine->saved;
+		menu->result = menu->started;
 		action = ZBL_MENU_BOOT;
 		break;
 	case CODE_MAIN_CHOOSE:
@@ -1835,7 +1845,7 @@ note_build(
 	if (menu->seconds == 0U)
 		return;
 
-	/* Says when the saved settings start. */
+	/* Says when the settings start. */
 	menu_text(&note, "zedBSD starts in ");
 	menu_number(&note, menu->seconds);
 	if (menu->seconds == 1U)

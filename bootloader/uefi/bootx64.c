@@ -174,6 +174,9 @@ struct loader_context {
 	int menu_asked;
 	int partitions_found;
 
+	/* This start is of the one-time configuration, whose text once_settings holds. */
+	int once_used;
+
 	/*
 	 * The boot menu is made and keeps its choices; leaving it makes the
 	 * next one anew.
@@ -307,7 +310,7 @@ static uint8_t boot_sector[BOOT_SECTOR_BUFFER] __attribute__((aligned(BOOT_SECTO
  */
 static uint8_t once_buffer[CONFIG_READ_BUFFER];
 
-/* The one-time configuration's text, to take its menu.wait=. */
+/* The one-time configuration's text, for its menu.wait= and for the boot menu to start. */
 static struct zbl_config once_settings;
 
 /* The configuration as parsed, before any boot key rewrote it. */
@@ -564,6 +567,7 @@ efi_main(
 	context.menu_asked = 0;
 	context.partitions_found = 0;
 	context.menu_ready = 0;
+	context.once_used = 0;
 	tried_known = 0;
 	boot = context.boot;
 	console_ascii(&context, "loader: starting the UEFI loader\n");
@@ -1828,10 +1832,11 @@ machine_fill(
 	const struct discovered_volume *discovered)
 {
 	const struct zbl_config *saved;
+	const struct zbl_config *started;
 	const struct zbl_config *before;
 	const char *notice;
 
-	/* The settings the start would use; else the usual file's text when it was refused. */
+	/* The usual settings of the start; else the usual file's text when it was refused. */
 	saved = zbl_uefi_settings_chosen(&boot_settings);
 	if (saved == 0 && boot_settings.files.zedbsd == ZBL_BOOT_FILE_REJECTED)
 		saved = &boot_settings.zedbsd;
@@ -1850,6 +1855,17 @@ machine_fill(
 	else if (boot_settings.choice.trial_unused)
 		notice = "The settings saved before did not start zedBSD. The usual ones are used.";
 
+	/*
+	 * A one-time configuration, whose file is gone already, is what this
+	 * start is of.  The choices are still made from the usual settings, so
+	 * that it is never saved as them.
+	 */
+	started = 0;
+	if (context->once_used) {
+		started = &once_settings;
+		notice = "zedonce.cfg is used this time. Start zedBSD uses it.";
+	}
+
 	/* The boot partition's own PARTUUID, when it has one. */
 	boot_machine.partuuid = 0;
 	if (discovered->path.style == ZBL_UEFI_PARTITION_GPT) {
@@ -1862,6 +1878,7 @@ machine_fill(
 	boot_machine.uuid = discovered->uuid;
 	boot_machine.notice = notice;
 	boot_machine.saved = saved;
+	boot_machine.started = started;
 	boot_machine.before = before;
 	boot_machine.usual = boot_settings.files.zedbsd;
 	boot_machine.list = &boot_menu_list;
@@ -3896,9 +3913,11 @@ load_selected_configuration(
 			/* Holds the reason on the screen before the next screen replaces it. */
 			hold_screen(context, hold_seconds);
 		} else {
-			/* The wait the one-time file asks for. */
-			if (zbl_config_load(&once_settings, once_buffer, once_size) == ZBL_CONFIG_OK)
+			/* The wait the one-time file asks for, and its text for the boot menu. */
+			if (zbl_config_load(&once_settings, once_buffer, once_size) == ZBL_CONFIG_OK) {
 				context->wait_seconds = zbl_config_wait(&once_settings);
+				context->once_used = 1;
+			}
 
 			console_ascii(context, "loader: zedonce.cfg is booted this time\n");
 		}

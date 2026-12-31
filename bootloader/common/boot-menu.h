@@ -53,7 +53,7 @@
 /* How many rows a screen has at most: every item of a list, every partition and a few lines of text. */
 #define ZBL_MENU_SHOWN_MAX (ZBL_BOOT_LIST_MAX + ZBL_MENU_PARTITION_MAX + 8U)
 
-/* How long an untouched menu waits before it boots the saved settings. */
+/* How long an untouched menu waits before it boots what the start would have. */
 #define ZBL_MENU_SECONDS 60U
 
 /* The room of the lines changed by hand, and of a line being typed. */
@@ -114,9 +114,11 @@ struct zbl_menu_other {
  * What the menu knows of the machine.
  *
  * The loader owns all of it and keeps it while the menu lives; partuuid,
- * notice, saved, before and others may be NULL.  others_cut says that there
- * were more other entries than are kept.  usual says what zedbsd.cfg itself
- * was found to be.  The list is read by the menu only after
+ * notice, saved, started, before and others may be NULL.  started is what an
+ * unchanged menu starts when that is not the saved settings: those of this
+ * start alone.  Nothing is chosen from it or saved.  others_cut says that
+ * there were more other entries than are kept.  usual says what zedbsd.cfg
+ * itself was found to be.  The list is read by the menu only after
  * zbl_menu_listed(), and it must be sorted by then.
  */
 struct zbl_menu_machine {
@@ -125,6 +127,7 @@ struct zbl_menu_machine {
 	const char *partuuid;
 	const char *notice;
 	const struct zbl_config *saved;
+	const struct zbl_config *started;
 	const struct zbl_config *before;
 	enum zbl_boot_file_state usual;
 	const struct zbl_boot_list *list;
@@ -249,8 +252,12 @@ struct zbl_menu {
 	int listed;
 	int incomplete;
 
-	/* The seconds left before the saved settings boot; 0 once a key was taken or when nothing is saved. */
+	/* The seconds left before the unchanged settings boot; 0 once a key was taken or when they cannot. */
 	unsigned seconds;
+
+	/* What an unchanged menu starts, and whether it can be booted. */
+	const struct zbl_config *started;
+	int started_good;
 
 	/* What was found at the start, and whether boot0= lets an image be chosen. */
 	int saved_good;

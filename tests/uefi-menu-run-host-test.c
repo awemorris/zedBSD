@@ -2419,6 +2419,163 @@ test_failure_screen(void)
 	check(pictures_allocated == 4, "the failure screen came back");
 }
 
+/* The usual settings boot the first FAT kernel and those of one start the second. */
+#define ONCE_TEXT "kernel=vmunix-2\n" TAIL_A "panic.wait=7\n"
+
+/* A world whose next start has settings of its own. */
+static void
+once_world(const char *name, const char *usual, const char *once)
+{
+	case_name = name;
+	world_reset();
+	if (usual == 0)
+		remove_entry("zedbsd.cfg");
+	else
+		set_text("zedbsd.cfg", usual);
+	set_text("zedonce.cfg", once);
+}
+
+/* The file of one start was used up, and the usual one is as it was. */
+static void
+check_once_taken(const char *usual)
+{
+	struct fake_entry *entry;
+
+	check(find_entry("zedonce.cfg") == 0, "the settings of one start are used up");
+	entry = find_entry("zedbsd.cfg");
+	check(entry != 0 && entry->length == strlen(usual) && memcmp(entry->bytes, usual, entry->length) == 0,
+	      "zedbsd.cfg is as it was");
+}
+
+/* The settings of one start are what an unchanged menu starts; the choices are made from the usual ones. */
+static void
+test_once(void)
+{
+	static const char twice[] = "kernel=vmunix\nkernel=vmunix\n" TAIL_A;
+	static const char once_nothing[] = "kernel=nothing\n" TAIL_A "panic.wait=7\n";
+	static const char notice[] = "zedonce.cfg is used this time. Start zedBSD uses it.";
+	struct zbl_menu_page page;
+	struct zbl_menu_row row;
+	unsigned in_use;
+	size_t index;
+
+	once_world("settings of one start, no key", USUAL, ONCE_TEXT);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+	check_once_taken(USUAL);
+
+	once_world("settings of one start, Start zedBSD", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+	check_once_taken(USUAL);
+
+	once_world("settings of one start, sixty seconds", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	run(10000);
+	check_booted(2, "panic.wait=7");
+	check(stall_calls >= 3010U && stall_calls < 3100U, "sixty seconds passed in the menu");
+	check_once_taken(USUAL);
+
+	once_world("settings of one start, Esc and the menu again", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_ESC(20);
+	KEY_PLAIN(30);
+	KEY_ENTER(40);
+	run(5000);
+	check(pictures_allocated == 4, "the menu was opened twice");
+	check_booted(2, "panic.wait=7");
+
+	once_world("settings of one start, the notice", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	key(20, 'z', 0);
+	run(500);
+	check(ran == RUN_GAVE_UP, "the menu waits");
+	zbl_menu_page(&boot_menu, &page);
+	check(strcmp(page.warning, notice) == 0, "the menu says which settings start");
+
+	/* What is chosen and shown is made from the usual settings. */
+	once_world("settings of one start, Start once with nothing changed", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+	check(zbl_menu_result(&boot_menu)->size == strlen(USUAL) &&
+	      memcmp(zbl_menu_result(&boot_menu)->text, USUAL, strlen(USUAL)) == 0, "the usual text byte for byte");
+
+	once_world("settings of one start, the kernel in use", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_ENTER(40);
+	run(500);
+	check(boot_menu.screen == ZBL_MENU_KERNEL && boot_menu.listed, "the kernels are listed");
+	zbl_menu_page(&boot_menu, &page);
+	in_use = 0;
+	for (index = 0; index < page.rows; index++) {
+		zbl_menu_row(&boot_menu, index, &row);
+		if (strncmp(row.detail, "in use", 6) != 0)
+			continue;
+		in_use++;
+		check(strcmp(row.name, "vmunix") == 0, "the usual kernel is in use");
+	}
+	check(in_use == 1, "one kernel is in use");
+
+	/* Settings of one start that cannot be used leave the usual ones, and no word on the menu. */
+	once_world("broken settings of one start", USUAL, "kernel=vmunix-2\njunk line\n");
+	KEY_PLAIN(30);
+	KEY_ENTER(60);
+	run(5000);
+	check(pictures_allocated == 2, "the menu was opened");
+	check(boot_menu.machine->notice == 0, "no notice");
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check_once_taken(USUAL);
+
+	/* A refused zedbsd.cfg keeps neither the row nor the countdown from the settings of one start. */
+	once_world("a refused zedbsd.cfg, Start zedBSD", twice, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+	check_once_taken(twice);
+
+	once_world("a refused zedbsd.cfg, sixty seconds", twice, ONCE_TEXT);
+	KEY_PLAIN(10);
+	run(10000);
+	check_booted(2, "panic.wait=7");
+
+	/* A start that fails tells what was tried, and Start zedBSD tries it again, as leaving does. */
+	once_world("settings of one start that fail", USUAL, once_nothing);
+	run(2000);
+	check_failed("The kernel /nothing was not found on the EFI partition.", once_nothing);
+	check_once_taken(USUAL);
+
+	once_world("settings of one start that fail, Start zedBSD", USUAL, once_nothing);
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	run(2000);
+	check_failed("The kernel /nothing was not found on the EFI partition.", once_nothing);
+	check(pictures_allocated == 4, "the failure screen came back");
+
+	once_world("settings of one start that fail, then the usual ones", USUAL, once_nothing);
+	KEY_DOWN(200);
+	KEY_ENTER(210);
+	for (index = 220; index <= 250; index += 10)
+		KEY_DOWN((unsigned)index);
+	KEY_ENTER(260);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+}
+
 /* A machine that cannot show the menu stops with the words it stopped with before. */
 static void
 stopped_case(const char *name, int way, int what, const char *line)
@@ -2599,6 +2756,7 @@ main(int argc, char **argv)
 	test_failure_starts();
 	test_failures_again();
 	test_failure_screen();
+	test_once();
 	test_no_menu();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
