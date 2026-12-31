@@ -210,6 +210,9 @@ enum motion_svg_which {
 	MOTION_SVG_LIGHTING
 };
 
+/* The keyword of a clip-path value that is a url(); above the kinds of offset-path, which motion_keep tells by the keyword. */
+#define MOTION_SHAPE_URL	16
+
 /* Which of the border image's longhands a field of MOTION_FIELD_BORDER_IMAGE is (its side). */
 enum motion_image_which {
 	MOTION_IMAGE_SLICE,
@@ -561,7 +564,7 @@ struct motion_value {
 	struct css_offset_path offset_path;
 	/*
 	 * The basic shape of clip-path or shape-outside (an owned value's is one block with its points, commands and path() text),
-	 * and the url() of a clip-path (keyword 0 a shape, 1 none, -1 a url()).
+	 * and the url() of a clip-path (keyword 0 a shape, 1 none, MOTION_SHAPE_URL a url()).
 	 */
 	const struct css_shape *shape;
 	const struct vm_string *url;
@@ -1651,10 +1654,14 @@ motion_get(
 				}
 				break;
 			case MOTION_FIELD_SHAPE:
-				/* clip-path (side 0), whose url() is not a shape, or shape-outside (side 1). */
+				/* clip-path (side 0), which may be a url() in place of a shape, or shape-outside (side 1). */
 				value->shape = field->side == 0 ? style->clip_shape : style->shape_outside;
 				value->url = field->side == 0 ? style->clip_url : NULL;
-				value->keyword = value->url != NULL ? -1 : (value->shape == NULL ? 1 : 0);
+				value->keyword = value->shape == NULL ? 1 : 0;
+				if (value->url != NULL) {
+					value->shape = NULL;
+					value->keyword = MOTION_SHAPE_URL;
+				}
 				break;
 			case MOTION_FIELD_ROTATE:
 				if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
@@ -2261,9 +2268,6 @@ motion_put(
 				}
 				break;
 			case MOTION_FIELD_SHAPE:
-				/* A url() is the cascade's. */
-				if (value->keyword < 0)
-					break;
 				kept_shape = value->keyword == 0 ? value->shape : NULL;
 				if (kept_shape != NULL && intern != NULL) {
 					error = css_intern_shape(intern, value->shape, &kept_shape);
@@ -2272,7 +2276,7 @@ motion_put(
 				}
 				if (field->side == 0) {
 					style->clip_shape = kept_shape;
-					style->clip_url = NULL;
+					style->clip_url = value->keyword == MOTION_SHAPE_URL ? (struct vm_string *)value->url : NULL;
 				} else {
 					style->shape_outside = kept_shape;
 				}
@@ -2530,7 +2534,8 @@ motion_equal(
 		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
 			if (a->keyword != b->keyword)
 				return 0;
-			if (a->keyword < 0)
+			/* The URLs are atoms: the same address is the same pointer. */
+			if (a->keyword == MOTION_SHAPE_URL)
 				return a->url == b->url;
 			same = css_shape_same(a->shape, b->shape);
 			return same;
@@ -4951,8 +4956,7 @@ motion_channel_apply(
 		     !(motion_field_kind(kind) == MOTION_FIELD_LAYER_POS && !motion_mask_axis(kind)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_IMAGE && (from.keyword < 0 || base.keyword < 0)) &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)) &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_SHAPE && (from.keyword < 0 || base.keyword < 0)))) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)))) &&
 		    (active_run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL) {
