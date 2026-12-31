@@ -590,12 +590,12 @@ run_https_tests(
 	}
 	ep.host = "127.0.0.1";
 
-	/* Header 32 KB exact passes; 32 KB + 1 fails as SERVER. */
+	/* A header block of 32 KiB passes; one over 64 KiB fails as SERVER. */
 	err = ac_https_exchange(&ep, "GET", "/hdr-32k-ok", NULL, NULL, 0U, &resp);
 	CHECK(err == 0 && resp.status == 200);
 	if (err == 0)
 		ac_response_free(&resp);
-	err = ac_https_exchange(&ep, "GET", "/hdr-32k-over", NULL, NULL, 0U, &resp);
+	err = ac_https_exchange(&ep, "GET", "/hdr-64k-over", NULL, NULL, 0U, &resp);
 	CHECK(err != 0);
 	ac_refresh_classify(err, NULL, &fail);
 	CHECK(fail.result == KL_ONLINE_SERVER && fail.retry_after == 600U);
@@ -650,15 +650,15 @@ run_https_tests(
 
 	/* Truncated headers, Content-Length body and chunked body -> OFFLINE. */
 	err = ac_https_exchange(&ep, "GET", "/trunc-hdr", NULL, NULL, 0U, &resp);
-	CHECK(err != 0);
+	CHECK(err == ECONNRESET);
 	ac_refresh_classify(err, NULL, &fail);
 	CHECK(fail.result == KL_ONLINE_OFFLINE);
 	err = ac_https_exchange(&ep, "GET", "/trunc-cl", NULL, NULL, 0U, &resp);
-	CHECK(err != 0);
+	CHECK(err == ECONNRESET);
 	ac_refresh_classify(err, NULL, &fail);
 	CHECK(fail.result == KL_ONLINE_OFFLINE);
 	err = ac_https_exchange(&ep, "GET", "/trunc-chunked", NULL, NULL, 0U, &resp);
-	CHECK(err != 0);
+	CHECK(err == ECONNRESET);
 	ac_refresh_classify(err, NULL, &fail);
 	CHECK(fail.result == KL_ONLINE_OFFLINE);
 

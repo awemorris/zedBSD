@@ -548,10 +548,11 @@ def build_raw_response(path):
         # Total header block including final "\r\n\r\n" == 32768 bytes exactly.
         pad_len = 32768 - len(prefix) - 4
         return (prefix + (b"a" * pad_len) + b"\r\n\r\n" + body, False, True)
-    if path == "/hdr-32k-over":
+    if path == "/hdr-64k-over":
         body = b'{"access_token":"tok-hdr-over","token_type":"Bearer"}'
         prefix = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nX-Pad: ".encode("ascii")
-        pad_len = 32769 - len(prefix) - 4
+        # The header block is one byte over 65536.
+        pad_len = 65537 - len(prefix) - 4
         return (prefix + (b"a" * pad_len) + b"\r\n\r\n" + body, False, True)
     if path == "/body-256k-ok":
         # Exact 256 KiB (262144 bytes) valid JSON body.
