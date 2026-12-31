@@ -3,9 +3,10 @@
 # tests/browser-vertical-caret-host-test.c against it, from the top of the
 # tree, and then the pages of tests/browser-vertical-caret/ in that browser: the
 # rectangles of collapsed ranges (range.html), whether the caret is brought into
-# view (scroll.html), and where the arrows, Home and End, alone and with Shift
-# or Control, and Selection.modify() take the caret (keys.html).  The .want files
-# are what Chromium draws and prints.
+# view (scroll.html), where the arrows, Home and End, alone and with Shift or
+# Control, and Selection.modify() take the caret (keys.html), and which place a
+# point, a click and a drag give (click.html).  The .want files are what
+# Chromium draws and prints.
 # Last line: browser-vertical-caret-host-test: PASS or FAIL.
 #   sh tests/browser-vertical-caret-host-test.sh [BUILD_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -46,13 +47,21 @@ for mode in 1 2 3 4; do
 	done
 done
 
+# The click page's steps: key 2 takes each of its eight cases, then clicks within the lines and past them, and two drags.
+clicks=
+for one in 1 2 3 4 5 6 7 8; do
+	clicks="$clicks;key:2;click:130,57;click:100,27;click:70,121;click:41,57;click:25,148;click:139,22"
+	clicks="$clicks;down:130,27;move:100,83;up:100,83;down:70,57;move:45,100;up:45,100"
+done
+
 # The pages' lines against Chromium's, each with the steps that drive it.
 browser=$PWD/build/browser-linux/bin/browser
-for page in range scroll keys; do
+for page in range scroll keys click; do
 	case $page in
 	range) steps= ;;
 	scroll) steps='key:1;key:x;key:2;key:x' ;;
 	keys) steps=${keys#;} ;;
+	click) steps=${clicks#;} ;;
 	esac
 	cp "tests/browser-vertical-caret/$page.html" "$out/"
 	HOME=$out XDG_DATA_HOME=$out timeout 120 "$browser" --run --width=400 --height=400 --settle-ms=60000 ${steps:+"--steps=$steps"} "$out/$page.html" 2>&1 |
