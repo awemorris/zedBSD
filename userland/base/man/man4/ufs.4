@@ -219,6 +219,17 @@ The unmount failed with
 .BR EIO ;
 the volume is still mounted, and the unmount can be tried again.
 .TP
+.BI "mount: " path ": at least " n " bytes of files and " m " of metadata that " disk " had not taken are discarded, as " reason
+The volume had stopped, or its medium is gone, and it is unmounted.
+.TP
+.BI "mount: " path ": memory was short for the last writes; the volume stays mounted"
+The unmount failed with
+.B ENOMEM
+and can be tried again.
+.TP
+.BI "mount: " path ": " disk " failed the cache flush after the last writes (error " e )
+The disk may have lost what an unmount had just written.
+.TP
 .BI "ufs: " disk ": the volume cannot be mounted " access ": " step " (error " e )
 The mount failed at the step that is named; the access is
 .B read-write
@@ -247,6 +258,16 @@ The first unmount after the stop fails with
 .B EIO
 in any case, unless an unmount has already failed for it, and the next one
 succeeds.
+Each of its unmounts writes what the disk still takes, and begins no further
+request once the failing ones have taken a minute in all or the disk refuses
+every write.
+The one that succeeds discards the rest, so that nothing of the volume is written
+afterwards; the kernel log says how much.
+Changes that the journal had not committed are given up too and are not in that
+count.
+When only memory was short, the unmount fails with
+.B ENOMEM
+instead and discards nothing.
 An
 .BR fsync (2)
 that failed since may make one more unmount fail.

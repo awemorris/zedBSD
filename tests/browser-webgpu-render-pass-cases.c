@@ -466,7 +466,7 @@ check_states(
 	descriptor.max_draws = 2;
 	encoder = make_encoder(device);
 	pass = begin_pass(encoder, &descriptor);
-	pass->draws = 3;
+	pass->drawer.draws = 3;
 	webgpu_render_pass_end(pass);
 	commands = finish(encoder);
 	expect_commands("render pass: draws past maxDrawCount", commands, "maxDrawCount");
@@ -1397,7 +1397,7 @@ check_scope(
 		descriptor.depth.depth_store = round == 0 ? WEBGPU_STORE_NONE : WEBGPU_STORE_STORE;
 		encoder = make_encoder(device);
 		pass = begin_pass(encoder, &descriptor);
-		error = webgpu_group_uses(groups[0], pass->scope, &conflict);
+		error = webgpu_group_uses(groups[0], pass->drawer.scope, &conflict);
 		test_check("render pass: sampling the depth attachment", error == 0 ? round == 0 : round == 1);
 		webgpu_render_pass_end(pass);
 		commands = finish(encoder);
@@ -1413,7 +1413,7 @@ check_scope(
 	descriptor = pass_of(&color, 1);
 	encoder = make_encoder(device);
 	pass = begin_pass(encoder, &descriptor);
-	error = webgpu_group_uses(groups[1], pass->scope, &conflict);
+	error = webgpu_group_uses(groups[1], pass->drawer.scope, &conflict);
 	test_check("render pass: sampling a drawn 3d level", error != 0);
 	webgpu_render_pass_end(pass);
 	commands = finish(encoder);
@@ -1459,7 +1459,7 @@ check_recorded(
 		commands = finish(encoder);
 		expect_commands("render pass: recorded", commands, NULL);
 		record = record_of(commands);
-		test_check("render pass: the scope of the record", record != NULL && record->scope != NULL && webgpu_scope_count(record->scope) == 1 && pass->scope == NULL);
+		test_check("render pass: the scope of the record", record != NULL && record->scope != NULL && webgpu_scope_count(record->scope) == 1 && pass->drawer.scope == NULL);
 
 		/* The page may drop the texture; the list keeps it. */
 		if (round == 1)

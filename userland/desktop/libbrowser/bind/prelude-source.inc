@@ -9470,9 +9470,6 @@ static const char prelude_source_33[] =
 	"  if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {\n"
 	"    var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';\n"
 	"    var observed = new SAFE_WEAK_MAP(), live = new SAFE_WEAK_MAP(), touched = null;\n"
-	"    // Whether scripts are shown the members of scoped registries (new CustomElementRegistry() and the customElementRegistry\n"
-	"    // members); every other way in this file is the same without them, for only they make such a registry.\n"
-	"    var SCOPED = native.scopedRegistry();\n"
 	"    var MAP_GET_METHOD = SAFE_MAP.prototype.get;\n"
 	"    // What one registry keeps: its definitions by name (a table without a prototype, read at every createElement, and their\n"
 	"    // number) and by class, the promises of whenDefined, whether it is one a page made (scoped) and whether a define() of it\n"
@@ -9486,10 +9483,10 @@ static const char prelude_source_33[] =
 	"    }\n"
 	"    // The states of the registries this window's prelude made, by their objects.\n"
 	"    var STATES = new SAFE_WEAK_MAP();\n"
-	"    // What the windows of one tree share: whether a scoped registry was made (then where its nodes are connected is noted),\n";
-static const char prelude_source_34[] =
+	"    // What the windows of one tree share: whether a scoped registry was made (then where its nodes are connected is noted),\n"
 	"    // whether one has a definition (then an element's registry is looked at even for a name the window's global one does not\n"
-	"    // define), and the registries that are running a class's constructor\n"
+	"    // define), and the registries that are running a class's constructor\n";
+static const char prelude_source_34[] =
 	"    // (HTML's active custom element constructor map, kept as a stack of depth entries: the last one of a class is its value,\n"
 	"    // and putting one on and taking it off costs little for each element made).\n"
 	"    var AGENT = WEAK_MAP_GET(REGISTRY, REGISTRY);\n"
@@ -9696,14 +9693,18 @@ static const char prelude_source_34[] =
 	"    function formNewsBuilt(element, p) {\n"
 	"      if (p.form) formNews(element, native.internalsForm(element), native.controlDisabled(element), REFLECT_APPLY(hasAttributeOf, element, ['disabled']));\n"
 	"    }\n"
-	"    // What the page's parser asks as it reads a custom element (step 0: given is a name and the element is built from it, or\n"
-	"    // undefined when the name is not defined; 1: the element's attributes are on; 2: it is in the tree).\n"
-	"    function parsed(step, given) {\n"
-	"      var initial, i, element, failure;\n"
+	"    // What the page's parser asks as it reads a custom element (step 0: given is a name and the element is built from it, by\n"
+	"    // the definition of registry, the scoped registry of the place it goes, or of the global one when undefined; it is\n"
+	"    // undefined when the name is not defined; 1: the element's attributes are on; 2: it is in the tree).  Another window's\n"
+	"    // registry builds nothing here: its observer upgrades the element once it is in.\n"
+	"    function parsed(step, given, registry) {\n"
+	"      var initial, i, element, failure, state;\n"
 	"      if (step === 0) {\n"
-	"        if (globalState.byName[given] === undefined) return undefined;\n"
+	"        state = registry === undefined ? globalState : WEAK_MAP_GET(STATES, registry);\n"
+	"        if (state === undefined || state.byName[given] === undefined) return undefined;\n"
 	"        element = REFLECT_APPLY(createElementNS, document, [NS, given]);\n"
-	"        return make(globalState, element, null, document);\n"
+	"        if (state.scoped) keepRegistry(state, element);\n"
+	"        return make(state, element, null, document);\n"
 	"      }\n"
 	"      failure = step === 2 ? WEAK_MAP_GET(PARSE_ERRORS, given) : undefined;\n"
 	"      if (failure !== undefined) {\n"
@@ -9720,13 +9721,13 @@ static const char prelude_source_34[] =
 	"        initial = observedAttributesOf(given._ce, given);\n"
 	"        for (i = 0; i < initial.length; i++) callback(given, 'attributeChangedCallback', initial[i]);\n"
 	"      } else if (isConnectedGet(given)) {\n"
-	"        connect(given);\n"
+	"        connect(given);\n";
+static const char prelude_source_35[] =
 	"        formNewsBuilt(given, WEAK_MAP_GET(CE_PRIVATE, given._ce));\n"
 	"      }\n"
 	"      return undefined;\n"
 	"    }\n"
-	"    native.setCustomParseHook(parsed);\n";
-static const char prelude_source_35[] =
+	"    native.setCustomParseHook(parsed);\n"
 	"    // An upgraded element is not defined (as if it failed) until its constructor succeeds: it keeps FAILED as its definition until\n"
 	"    // then, so no callback runs for it while its constructor moves it or changes it.  A failed element keeps FAILED as its\n"
 	"    // definition: it is not upgraded again, and no callback runs for it.\n"
@@ -9791,10 +9792,13 @@ static const char prelude_source_35[] =
 	"      if (operations !== null) operations.placed(ownerDocumentGet(node));\n"
 	"      return operations;\n"
 	"    }\n"
-	"    // Watches the document of a node that was given a scoped registry, when it is not this window's own.\n"
+	"    // A window that makes a node of a scoped registry watches its trees from then on, so that where the node is connected is\n"
+	"    // noted; another document of the node is watched by the registry's window.\n"
 	"    function join(node) {\n"
 	"      var operations = scopedOf(node), owner = ownerDocumentGet(node);\n"
-	"      if (operations !== null && owner !== document) operations.join(owner);\n"
+	"      if (operations === null) return;\n"
+	"      watchForScoped();\n"
+	"      if (owner !== document) operations.join(owner);\n"
 	"    }\n"
 	"    // The state of the registry an element has, when this window's prelude made that registry; undefined otherwise.\n"
 	"    function stateOf(element) {\n"
@@ -9987,10 +9991,10 @@ static const char prelude_source_35[] =
 	"      if (state.byName[name] !== undefined) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': the name \\\"\" + name + '\" is defined already', 'NotSupportedError');\n"
 	"      if (MAP_HAS(state.byCtor, ctor)) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': this class is defined under a name already\", 'NotSupportedError');\n"
 	"      // A scoped registry has no customized built-in elements.\n"
-	"      if (state.scoped && options !== null && (typeof options === 'object' || typeof options === 'function') && options.extends !== undefined)\n"
-	"        throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': a scoped registry does not extend built-in elements\", 'NotSupportedError');\n"
-	"      // Reading the class runs the page's getters, which may not define in this registry meanwhile.\n";
+	"      if (state.scoped && options !== null && (typeof options === 'object' || typeof options === 'function') && options.extends !== undefined)\n";
 static const char prelude_source_36[] =
+	"        throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': a scoped registry does not extend built-in elements\", 'NotSupportedError');\n"
+	"      // Reading the class runs the page's getters, which may not define in this registry meanwhile.\n"
 	"      if (state.running) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': element definition is running\", 'NotSupportedError');\n"
 	"      state.running = true;\n"
 	"      try {\n"
@@ -10095,8 +10099,6 @@ static const char prelude_source_36[] =
 	"    // of this window or of another, and refuses another value.\n"
 	"    class CustomElementRegistry {\n"
 	"      constructor() {\n"
-	"        // Scoped registries are shown only where every one of their members is.\n"
-	"        if (!SCOPED) throw illegalConstructor('CustomElementRegistry', new.target);\n"
 	"        publishRegistry(registryState(true), this);\n"
 	"        AGENT.made = true;\n"
 	"        watchForScoped();\n"
@@ -10174,7 +10176,7 @@ static const char prelude_source_36[] =
 	"      try { needs(1, arguments.length, 'whenDefined'); } catch (e) { return PROMISE_REJECT(e); }\n"
 	"      return operations.whenDefined(name);\n"
 	"    } }.whenDefined);\n"
-	"    if (SCOPED) def(CustomElementRegistry.prototype, 'initialize', { initialize(root) { var operations = registryOf(this); needs(1, arguments.length, 'initialize'); operations.initialize(root); } }.initialize);\n"
+	"    def(CustomElementRegistry.prototype, 'initialize', { initialize(root) { var operations = registryOf(this); needs(1, arguments.length, 'initialize'); operations.initialize(root); } }.initialize);\n"
 	"    tag(CustomElementRegistry, 'CustomElementRegistry');\n"
 	"    def(g, 'CustomElementRegistry', CustomElementRegistry);\n"
 	"    var registry = OBJECT_CREATE(CustomElementRegistry.prototype);\n"
@@ -10185,11 +10187,9 @@ static const char prelude_source_36[] =
 	"    function registryGetter(P) {\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'customElementRegistry', { __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get customElementRegistry() { return native.customRegistry(this); } }, 'customElementRegistry').get, set: undefined, enumerable: true, configurable: true });\n"
 	"    }\n"
-	"    if (SCOPED) {\n"
-	"      registryGetter(g.Document.prototype);\n"
-	"      registryGetter(g.Element.prototype);\n"
-	"      if (g.ShadowRoot) registryGetter(g.ShadowRoot.prototype);\n"
-	"    }\n"
+	"    registryGetter(g.Document.prototype);\n"
+	"    registryGetter(g.Element.prototype);\n"
+	"    if (g.ShadowRoot) registryGetter(g.ShadowRoot.prototype);\n"
 	"    // The nullable CustomElementRegistry member of a dictionary argument (ShadowRootInit / ElementCreationOptions), checked\n"
 	"    // and given back; undefined when the argument has none.\n"
 	"    function registryOption(options, method, iface, dict) {\n"
@@ -10205,8 +10205,7 @@ static const char prelude_source_36[] =
 	"      if (value !== null && value !== documentRegistry && !operationsOf(value).scoped)\n"
 	"        throw new SAFE_DOM_EXCEPTION(\"Failed to execute '\" + method + \"' on '\" + iface + \"': the registry is the global registry of another document\", 'NotSupportedError');\n"
 	"    }\n"
-	"    // createElement and createElementNS (named by method) of a document given an options object, when scoped registries are\n"
-	"    // shown: the element has the registry the options name, or the document's, and is built by that registry's definition.\n"
+	"    // createElement and createElementNS (named by method) of a document given an options object: the element has the registry the options name, or the document's, and is built by that registry's definition.\n"
 	"    function createWithOptions(doc, original, args, options, method) {\n"
 	"      var is = options.is, value = registryOption(options, method, 'Document', 'ElementCreationOptions');\n"
 	"      var documentRegistry, element, chosen, operations;\n"
@@ -10239,14 +10238,13 @@ static const char prelude_source_36[] =
 static const char prelude_source_37[] =
 	"      if (arguments.length >= 2) {\n"
 	"        options = arguments[1];\n"
-	"        if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))\n"
+	"        if (options !== null && (typeof options === 'object' || typeof options === 'function'))\n"
 	"          return createWithOptions(this, createElementOriginal, arguments, options, 'createElement');\n"
-	"        registryOption(options, 'createElement', 'Document', 'ElementCreationOptions');\n"
 	"      }\n"
 	"      element = REFLECT_APPLY(createElementOriginal, this, arguments);\n"
 	"      if (this === document) {\n"
 	"        if (element && globalState.byName[localNameGet(element)] !== undefined && namespaceGet(element) === NS && !element._ce) return make(globalState, element, 'createElement', document);\n"
-	"      } else if (SCOPED) return builtElsewhere(this, element, 'createElement');\n"
+	"      } else return builtElsewhere(this, element, 'createElement');\n"
 	"      return element;\n"
 	"    });\n"
 	"    def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {\n"
@@ -10254,14 +10252,13 @@ static const char prelude_source_37[] =
 	"      // A call without an options argument, which most are, has nothing of it to look at.\n"
 	"      if (arguments.length >= 3) {\n"
 	"        options = arguments[2];\n"
-	"        if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))\n"
+	"        if (options !== null && (typeof options === 'object' || typeof options === 'function'))\n"
 	"          return createWithOptions(this, createElementNSOriginal, arguments, options, 'createElementNS');\n"
-	"        registryOption(options, 'createElementNS', 'Document', 'ElementCreationOptions');\n"
 	"      }\n"
 	"      element = REFLECT_APPLY(createElementNSOriginal, this, arguments);\n"
 	"      if (this === document) {\n"
 	"        if (element && ns === NS && globalState.byName[localNameGet(element)] !== undefined && !element._ce) return make(globalState, element, 'createElementNS', document);\n"
-	"      } else if (SCOPED) return builtElsewhere(this, element, 'createElementNS');\n"
+	"      } else return builtElsewhere(this, element, 'createElementNS');\n"
 	"      return element;\n"
 	"    });\n"
 	"    // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).\n"
@@ -10270,8 +10267,8 @@ static const char prelude_source_37[] =
 	"      var importNodeOriginal = importDescriptor.value;\n"
 	"      importDescriptor.value = { importNode: function importNode(node) {\n"
 	"        var options, value, selfOnly, imported;\n"
-	"        // Where scoped registries are shown, an options object's members are read here; a boolean goes to the native as it is.\n"
-	"        if (SCOPED && arguments.length >= 2 && arguments[1] !== null && (typeof arguments[1] === 'object' || typeof arguments[1] === 'function')) {\n"
+	"        // An options object's members are read here; a boolean goes to the native as it is.\n"
+	"        if (arguments.length >= 2 && arguments[1] !== null && (typeof arguments[1] === 'object' || typeof arguments[1] === 'function')) {\n"
 	"          options = arguments[1];\n"
 	"          selfOnly = !!options.selfOnly;\n"
 	"          value = registryOption(options, 'importNode', 'Document', 'ImportNodeOptions');\n"
@@ -10353,18 +10350,16 @@ static const char prelude_source_37[] =
 	"      var value = registryOption(init, 'attachShadow', 'Element', 'ShadowRootInit'), documentRegistry, had = false, root;\n"
 	"      // A shadow root has its document's registry, not its host's; a registry that is given replaces it, but not on a\n"
 	"      // declarative shadow root, which the call takes as it is.\n"
-	"      if (SCOPED && value !== undefined) {\n"
+	"      if (value !== undefined) {\n"
 	"        documentRegistry = native.customRegistry(REFLECT_APPLY(documentOf, this, []));\n"
 	"        refuseForeign(value, documentRegistry, 'attachShadow', 'Element');\n"
 	"        had = native.hasShadow(this);\n"
 	"      }\n"
 	"      root = REFLECT_APPLY(attach, this, arguments);\n"
-	"      if (SCOPED && value !== undefined && !had && value !== documentRegistry) native.setCustomRegistry(root, value);\n"
+	"      if (value !== undefined && !had && value !== documentRegistry) native.setCustomRegistry(root, value);\n"
+	"      if (AGENT.made) join(root);\n"
 	"      watch(root);\n"
-	"      if (AGENT.made) {\n"
-	"        join(root);\n"
-	"        if (isConnectedGet(root)) place(root);\n"
-	"      }\n"
+	"      if (AGENT.made && isConnectedGet(root)) place(root);\n"
 	"      return root;\n"
 	"    });\n"
 	"    // The parser builds the elements of the definitions it has when it reads them; the rest are upgraded once it is done, which\n"
@@ -10471,12 +10466,12 @@ static const char prelude_source_37[] =
 	"      var state = statesOf(value);\n"
 	"      if (given < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute '\" + name + \"' on 'CustomStateSet': 1 argument required, but only 0 present.\");\n"
 	"      return state;\n"
-	"    }\n";
-static const char prelude_source_38[] =
+	"    }\n"
 	"    // The element keeps the names joined, each between U+0000 characters, for the selectors to read.  A name with U+0000 in it\n"
 	"    // can be no identifier, so it is left out.\n"
 	"    function publishStates(state) {\n"
-	"      var joined = '\\0', any = false;\n"
+	"      var joined = '\\0', any = false;\n";
+static const char prelude_source_38[] =
 	"      SET_FOR_EACH(state.set, function (v) { if (STATE_INDEX_OF(v, '\\0') < 0) { joined += v + '\\0'; any = true; } });\n"
 	"      native.setCustomStates(state.element, any ? joined : '');\n"
 	"    }\n"
@@ -10726,10 +10721,10 @@ static const char prelude_source_38[] =
 	"      EVENT_INTERFACES[name] = C;\n"
 	"    }\n"
 	"    make('ErrorEvent', [['colno', ulong, 0], ['error', any, undefined], ['filename', usv, ''], ['lineno', ulong, 0], ['message', text, '']]);\n"
-	"    make('TrackEvent', [['track', track, null]]);\n";
-static const char prelude_source_39[] =
+	"    make('TrackEvent', [['track', track, null]]);\n"
 	"    make('ProgressEvent', [['lengthComputable', bool, false], ['loaded', finite, 0], ['total', finite, 0]]);\n"
-	"    make('AnimationPlaybackEvent', [['currentTime', time, null], ['timelineTime', time, null]]);\n"
+	"    make('AnimationPlaybackEvent', [['currentTime', time, null], ['timelineTime', time, null]]);\n";
+static const char prelude_source_39[] =
 	"    make('HashChangeEvent', [['newURL', usv, ''], ['oldURL', usv, '']]);\n"
 	"    make('PopStateEvent', [['hasUAVisualTransition', bool, false], ['state', any, null]]);\n"
 	"    make('StorageEvent', [['key', nullable, null], ['newValue', nullable, null], ['oldValue', nullable, null], ['storageArea', storage, null], ['url', usv, '']]);\n"
@@ -11008,12 +11003,12 @@ static const char prelude_source_39[] =
 	"      if (x === undefined) throw readFail('delete', 'name', 'CookieStoreDeleteOptions', 'Required member is undefined.');\n"
 	"      cookie.name = usv(x);\n"
 	"      !!member(options, 'partitioned');\n"
-	"      x = member(options, 'path');\n";
-static const char prelude_source_40[] =
+	"      x = member(options, 'path');\n"
 	"      if (x !== undefined) cookie.path = usv(x);\n"
 	"      return cookie;\n"
 	"    }\n"
-	"    // What the jar would drop without a word is refused here, so that the page hears of it (deleting is checked the same way).\n"
+	"    // What the jar would drop without a word is refused here, so that the page hears of it (deleting is checked the same way).\n";
+static const char prelude_source_40[] =
 	"    function check(operation, s, cookie) {\n"
 	"      var name = cookie.name, value = cookie.value, path = cookie.path, domain = cookie.domain, prefix;\n"
 	"      if (cookie.expires !== null && cookie.maxAge !== null) throw fail(operation, 'Cookie expires and maxAge cannot both be specified');\n"
@@ -11279,10 +11274,10 @@ static const char prelude_source_40[] =
 	"    var NATIVE_DECL_CSSTEXT_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'cssText') : null;\n"
 	"    var NATIVE_DECL_CSSTEXT_GET = NATIVE_DECL_CSSTEXT_DESC && NATIVE_DECL_CSSTEXT_DESC.get ? UNCURRY(NATIVE_DECL_CSSTEXT_DESC.get) : null;\n"
 	"    var NATIVE_DECL_CSSTEXT_SET = NATIVE_DECL_CSSTEXT_DESC && NATIVE_DECL_CSSTEXT_DESC.set ? UNCURRY(NATIVE_DECL_CSSTEXT_DESC.set) : null;\n"
-	"    var NATIVE_DECL_LENGTH_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'length') : null;\n";
-static const char prelude_source_41[] =
+	"    var NATIVE_DECL_LENGTH_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'length') : null;\n"
 	"    var NATIVE_DECL_LENGTH_GET = NATIVE_DECL_LENGTH_DESC && NATIVE_DECL_LENGTH_DESC.get ? UNCURRY(NATIVE_DECL_LENGTH_DESC.get) : null;\n"
-	"    var NATIVE_EL_MATCHES = g.Element && typeof g.Element.prototype.matches === 'function' ? UNCURRY(g.Element.prototype.matches) : null;\n"
+	"    var NATIVE_EL_MATCHES = g.Element && typeof g.Element.prototype.matches === 'function' ? UNCURRY(g.Element.prototype.matches) : null;\n";
+static const char prelude_source_41[] =
 	"    var PAGE_ONLY_DESCS = { __proto__: null, size: 1, 'page-orientation': 1 };\n"
 	"    var PAGE_SIZE_KEYWORDS = {\n"
 	"      __proto__: null,\n"
@@ -11639,14 +11634,14 @@ static const char prelude_source_41[] =
 	"      // An @media, @container, @import, @namespace, or @property prelude is kept without collapsing whitespace so escapes and\n"
 	"      // spaces stay intact.\n"
 	"      var keep = at === 'media' || at === 'container' || at === 'import' || at === 'namespace' || at === 'property' ? trim : collapse;\n"
-	"      if (j < 0) return { at: at, prelude: keep(src.slice(i)), body: null };\n";
-static const char prelude_source_42[] =
+	"      if (j < 0) return { at: at, prelude: keep(src.slice(i)), body: null };\n"
 	"      if (src[j] === '{') {\n"
 	"        end = matchBlock(src, j);\n"
 	"        body = src.slice(j + 1, end);\n"
 	"      }\n"
 	"      return { at: at, prelude: keep(src.slice(i, j)), body: body };\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_42[] =
 	"    // Declarations as written: [name, value, important] (for the kinds whose descriptors the engine's element style does not know).\n"
 	"    function rawDecls(text) {\n"
 	"      var out = [], i = 0, j, c, d, name, value, imp, m, isCustom, curly;\n"
@@ -11999,10 +11994,10 @@ static const char prelude_source_42[] =
 	"      return text + ';';\n"
 	"    }\n"
 	"\n"
-	"    // --- Rule objects\n";
-static const char prelude_source_43[] =
+	"    // --- Rule objects\n"
 	"    // rule when it is a rule object of kind, for the members that only those have.\n"
-	"    function ruleOfKind(rule, kind) {\n"
+	"    function ruleOfKind(rule, kind) {\n";
+static const char prelude_source_43[] =
 	"      if (!rule || typeof rule !== 'object' || rule._kind !== kind) throw new SAFE_TYPE_ERROR('Illegal invocation');\n"
 	"      return rule;\n"
 	"    }\n"
@@ -12303,10 +12298,10 @@ static const char prelude_source_43[] =
 	"    // Whether a rule inside another one is no rule: a group without a block, an @container whose condition is not valid, an @starting-style or @view-transition with a prelude, or an invalid @property.\n"
 	"    function droppedRule(rule) {\n"
 	"      return rule._bare === true ||\n"
-	"        (rule._kind === 'container' && native.containerQueries(rule._prelude) === null) ||\n";
-static const char prelude_source_44[] =
+	"        (rule._kind === 'container' && native.containerQueries(rule._prelude) === null) ||\n"
 	"        (rule._kind === 'starting-style' && trim(withoutComments(rule._prelude)) !== '') ||\n"
-	"        (rule._kind === 'property' && rule._prop === null) ||\n"
+	"        (rule._kind === 'property' && rule._prop === null) ||\n";
+static const char prelude_source_44[] =
 	"        (rule._kind === 'view-transition' && trim(withoutComments(rule._prelude)) !== '');\n"
 	"    }\n"
 	"    class CSSContainerRule extends CSSConditionRule {\n"
@@ -12613,10 +12608,10 @@ static const char prelude_source_44[] =
 	"      setProperty(name, value, priority = undefined) {\n"
 	"        name = STR_LOWER(SAFE_STRING(name));\n"
 	"        if (!TRY_PROPS_MAP[name]) return;\n"
-	"        value = trim(SAFE_STRING(value === undefined ? '' : value));\n";
-static const char prelude_source_45[] =
+	"        value = trim(SAFE_STRING(value === undefined ? '' : value));\n"
 	"        if (value === '') { this.removeProperty(name); return; }\n"
-	"        priority = priority !== undefined && STR_LOWER(SAFE_STRING(priority)) === 'important' ? 'important' : '';\n"
+	"        priority = priority !== undefined && STR_LOWER(SAFE_STRING(priority)) === 'important' ? 'important' : '';\n";
+static const char prelude_source_45[] =
 	"        if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(this._st, name, value, priority);\n"
 	"        else this._st.setProperty(name, value, priority);\n"
 	"        this._rule._commit();\n"
@@ -12972,8 +12967,7 @@ static const char prelude_source_45[] =
 	"                !isIndexKey(k) && k !== '__proto__' && !OBJECT_PASSTHROUGH[k]) {\n"
 	"              setProperty(camelToKebab(k), v, '');\n"
 	"              return true;\n"
-	"            }\n";
-static const char prelude_source_46[] =
+	"            }\n"
 	"            return true;\n"
 	"          }\n"
 	"        }));\n"
@@ -12981,7 +12975,8 @@ static const char prelude_source_46[] =
 	"      return rule._descObj;\n"
 	"    }\n"
 	"\n"
-	"    // Descriptor blocks as written (font-face, property, counter-style, page).\n"
+	"    // Descriptor blocks as written (font-face, property, counter-style, page).\n";
+static const char prelude_source_46[] =
 	"    function descsOf(rule) {\n"
 	"      if (rule._kind === 'page') return pageDescsOf(rule);\n"
 	"      if (!rule._descObj) {\n"
@@ -13330,11 +13325,11 @@ static const char prelude_source_46[] =
 	"              own = own === undefined ? items[i].decls : own + ';' + items[i].decls;\n"
 	"              scratchStyle(rule, own);\n"
 	"            } else if (C === CSSStyleRule || C === CSSScopeRule || inStyle) {\n"
-	"              child = makeDecls(items[i].decls, sheet, rule);\n";
-static const char prelude_source_47[] =
+	"              child = makeDecls(items[i].decls, sheet, rule);\n"
 	"              if (declsText(child) !== '') ARR_PUSH(rule._children, child);\n"
 	"            }\n"
-	"          }\n"
+	"          }\n";
+static const char prelude_source_47[] =
 	"          if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');\n"
 	"        }\n"
 	"      } else if (C === CSSMarginRule) {\n"
@@ -13609,9 +13604,9 @@ static const char prelude_source_47[] =
 	"    def(g, 'MediaList', ML);\n"
 	"    mediaListOf = function (owner, read, write) {\n"
 	"      var l = lists.get(owner);\n"
-	"      if (l) return l;\n";
+	"      if (l) return l;\n"
+	"      // The queries are the list's indexed properties.\n";
 static const char prelude_source_48[] =
-	"      // The queries are the list's indexed properties.\n"
 	"      function isIndex(k) { return typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k); }\n"
 	"      l = new SAFE_PROXY(OBJECT_CREATE(P), {\n"
 	"        __proto__: null,\n"

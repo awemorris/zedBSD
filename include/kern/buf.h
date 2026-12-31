@@ -263,6 +263,8 @@ struct buf_left {
 	int ended;
 	/* The requests that failed. */
 	unsigned failed;
+	/* Set when a want of memory alone kept lines from being written. */
+	int no_memory;
 	/* The errno of the flush after the last writes, or 0. */
 	int flush_error;
 	/* Given up: files' content, the volume's own blocks, and blocks a journal had pinned. */

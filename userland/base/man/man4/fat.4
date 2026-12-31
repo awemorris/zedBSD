@@ -134,6 +134,14 @@ returns no value; its failure is only reported in the kernel log.
 The first unmount of a volume that stopped taking writes fails with
 .BR EIO ,
 whoever was told of the loss before, and the next one goes on.
+Each of its unmounts writes what the disk still takes, and begins no further
+request once the failing ones have taken a minute in all or the disk refuses
+every write.
+The one that succeeds discards the rest, so that nothing of the volume is written
+afterwards; the kernel log says how much.
+When only memory was short, the unmount fails with
+.B ENOMEM
+instead and discards nothing.
 An unmount of any other volume may fail once with
 .BR EIO ,
 or a few times when a mapping held changes that were not written.

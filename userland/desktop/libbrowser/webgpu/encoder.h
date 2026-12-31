@@ -73,7 +73,16 @@ enum webgpu_step_kind {
 	WEBGPU_STEP_SET_BLEND_CONSTANT,
 	WEBGPU_STEP_SET_STENCIL_REFERENCE,
 	WEBGPU_STEP_BEGIN_OCCLUSION,
-	WEBGPU_STEP_END_OCCLUSION
+	WEBGPU_STEP_END_OCCLUSION,
+	WEBGPU_STEP_SET_PIPELINE,
+	WEBGPU_STEP_SET_GROUP,
+	WEBGPU_STEP_SET_VERTEX,
+	WEBGPU_STEP_SET_INDEX,
+	WEBGPU_STEP_DRAW,
+	WEBGPU_STEP_DRAW_INDEXED,
+	WEBGPU_STEP_DRAW_INDIRECT,
+	WEBGPU_STEP_DRAW_INDEXED_INDIRECT,
+	WEBGPU_STEP_EXECUTE_BUNDLE
 };
 
 /*
@@ -129,6 +138,28 @@ struct webgpu_step {
 		} blend;
 		uint32_t reference;		/* of the stencil */
 		uint32_t query;			/* the occlusion query that begins or ends */
+		struct webgpu_render_pipeline *pipeline;	/* of SET_PIPELINE */
+		struct {
+			struct webgpu_group *group;	/* NULL clears the slot */
+			uint32_t index;
+			uint32_t offsets, count;	/* the dynamic offsets in the words */
+		} group;
+		struct {
+			struct webgpu_buffer *buffer;	/* NULL clears a vertex slot */
+			uint64_t offset, size;		/* the part that is read */
+			uint32_t slot;			/* of SET_VERTEX */
+			uint8_t wide;			/* of SET_INDEX: the indices are 32 bits */
+		} part;
+		struct {
+			uint32_t count, instances;	/* vertices or indices, and instances */
+			uint32_t first, first_instance;
+			int32_t base_vertex;		/* of DRAW_INDEXED */
+		} draw;
+		struct {
+			struct webgpu_buffer *buffer;
+			uint64_t offset;		/* of the values the GPU reads */
+		} indirect;
+		struct webgpu_bundle *bundle;	/* of draw.h; its list sets all it draws with */
 	} u;
 };
 

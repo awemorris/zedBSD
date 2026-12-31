@@ -33,12 +33,13 @@ vkGetPhysicalDeviceFeatures2KHR(
 	VkBaseOutStructure *next;
 	VkPhysicalDeviceSynchronization2Features *synchronization;
 	VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT *maintenance;
+	VkPhysicalDeviceVideoDecodeVP9FeaturesKHR *vp9;
 
 	/* Unknown output extensions are left untouched, as in the standard chain contract. */
 	physical = vulkan_physical_device(physicalDevice);
 	vkGetPhysicalDeviceFeatures(physicalDevice, &pFeatures->features);
 
-	/* Answers the synchronization2 and swapchain maintenance features wherever the caller chained them. */
+	/* Answers the synchronization2, swapchain maintenance and VP9 decode features wherever the caller chained them. */
 	for (next = pFeatures->pNext; next != NULL; next = next->pNext) {
 		/* The translated commands are available exactly when the extension is named. */
 		if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES) {
@@ -54,6 +55,14 @@ vkGetPhysicalDeviceFeatures2KHR(
 			maintenance->swapchainMaintenance1 = VK_FALSE;
 			if (physical->supported_extensions & VULKAN_DEVICE_SWAPCHAIN_MAINTENANCE1)
 				maintenance->swapchainMaintenance1 = VK_TRUE;
+		}
+
+		/* VP9 decode is there exactly when the extension is named. */
+		if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR) {
+			vp9 = (VkPhysicalDeviceVideoDecodeVP9FeaturesKHR *)next;
+			vp9->videoDecodeVP9 = VK_FALSE;
+			if (physical->supported_extensions & VULKAN_DEVICE_VIDEO_DECODE_VP9)
+				vp9->videoDecodeVP9 = VK_TRUE;
 		}
 	}
 
