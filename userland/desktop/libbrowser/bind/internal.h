@@ -543,6 +543,8 @@ struct bind_window {
 	struct vm_cell *listeners;
 	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */
 	struct wb_vector timers;
+	/* No timer in the queue refers to a cell a copy of the young cells would move, so copies leave the queue out; 0 when one may (bind_timers_trace). */
+	int timers_settled;
 	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
 	uint32_t *timer_buckets;
 	size_t timer_bucket_count;
