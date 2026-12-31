@@ -53,6 +53,8 @@ static const uint32_t text_grounds[8] = {
 	0xffdedbU, 0xf8def9U, 0xfcebb4U, 0xe3e6ebU
 };
 
+static uint32_t text_color_convert(uint32_t color, int rgbx);
+
 /*
  * Lays the grid of cells on a screen: the Gallant characters when 80 columns
  * and at least 24 rows of them fit, at twice their size on a large screen as
@@ -209,6 +211,10 @@ drv_text_glyph_line(
 	return (uint16_t)bits;
 }
 
+/*
+ * Paints a rectangle of the screen with one colour, cut at the screen's edges
+ * and at the last whole row the memory holds.
+ */
 void
 drv_text_fill(
 	const struct drv_text_surface *surface,
@@ -218,14 +224,39 @@ drv_text_fill(
 	unsigned height,
 	uint32_t color)
 {
-	(void)surface;
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
-	(void)color;
+	uint32_t pixel;
+	unsigned row;
+	unsigned column;
+	uint64_t row_end;
+
+	/* Nothing is painted with no memory or outside the screen. */
+	if (surface->pixels == NULL)
+		return;
+	if (x >= surface->width || y >= surface->height)
+		return;
+
+	/* The part of the rectangle on the screen. */
+	if (width > surface->width - x)
+		width = surface->width - x;
+	if (height > surface->height - y)
+		height = surface->height - y;
+
+	/* One row after another, up to the last the memory holds whole. */
+	pixel = text_color_convert(color, surface->rgbx);
+	for (row = y; row < y + height; row++) {
+		row_end = ((uint64_t)row + 1U) * surface->stride;
+		if (row_end > surface->count)
+			break;
+		for (column = x; column < x + width; column++)
+			surface->pixels[(uint64_t)row * surface->stride + column] = pixel;
+	}
 }
 
+/*
+ * Draws a run of cells of one row.  Each line of pixels runs across all the
+ * cells, left to right, which suits write-combining memory.  A run any part
+ * of which lies outside the grid, the screen or the memory is not drawn.
+ */
 void
 drv_text_draw(
 	const struct drv_text_surface *surface,
@@ -236,13 +267,80 @@ drv_text_draw(
 	unsigned count,
 	int cursor)
 {
-	(void)surface;
-	(void)layout;
-	(void)row;
-	(void)column;
-	(void)cells;
-	(void)count;
-	(void)cursor;
+	uint32_t letter;
+	uint32_t behind;
+	uint32_t color;
+	uint64_t right;
+	uint64_t bottom;
+	uint64_t last;
+	uint64_t line_start;
+	uint64_t place;
+	unsigned attribute;
+	unsigned character;
+	unsigned colored;
+	unsigned glyph_width;
+	unsigned line;
+	unsigned index;
+	unsigned point;
+	unsigned step;
+	uint16_t bits;
+
+	/* The cells must lie in the grid. */
+	if (surface->pixels == NULL)
+		return;
+	if (row >= layout->rows || count == 0U)
+		return;
+	if (column >= layout->columns || count > layout->columns - column)
+		return;
+
+	/* And their pixels on the screen and in the memory. */
+	right = (uint64_t)layout->left + (uint64_t)(column + count) * layout->cell_width;
+	bottom = (uint64_t)layout->top + (uint64_t)(row + 1U) * layout->cell_height;
+	if (right > surface->width || right > surface->stride)
+		return;
+	if (bottom > surface->height)
+		return;
+	last = (bottom - 1U) * surface->stride + right - 1U;
+	if (last >= surface->count)
+		return;
+
+	/* The width of a character before the scale. */
+	glyph_width = layout->cell_width / layout->scale;
+
+	/* Each line of pixels across every cell, the next line after the last cell. */
+	letter = 0U;
+	behind = 0U;
+	colored = 0x100U;
+	line_start = (uint64_t)(layout->top + row * layout->cell_height) * surface->stride +
+	    layout->left + (uint64_t)column * layout->cell_width;
+	for (line = 0U; line < layout->cell_height; line++) {
+		place = line_start;
+		for (index = 0U; index < count; index++) {
+			character = cells[index] & 0xffU;
+			attribute = (unsigned)cells[index] >> 8;
+
+			/* The colours change only where the attribute does. */
+			if (attribute != colored) {
+				drv_text_colors((uint8_t)attribute, cursor, &letter, &behind);
+				letter = text_color_convert(letter, surface->rgbx);
+				behind = text_color_convert(behind, surface->rgbx);
+				colored = attribute;
+			}
+
+			/* Each point of the character's row, a run of the scale's pixels. */
+			bits = drv_text_glyph_line(layout, character, line / layout->scale);
+			for (point = 0U; point < glyph_width; point++) {
+				color = behind;
+				if ((bits & (0x8000U >> point)) != 0U)
+					color = letter;
+				for (step = 0U; step < layout->scale; step++) {
+					surface->pixels[place] = color;
+					place++;
+				}
+			}
+		}
+		line_start += surface->stride;
+	}
 }
 
 void
@@ -256,4 +354,18 @@ drv_text_scroll(
 	(void)layout;
 	(void)cells;
 	(void)blank;
+}
+
+/* Gives the pixel of a colour 0xRRGGBB in the screen's byte order. */
+static uint32_t
+text_color_convert(
+	uint32_t color,
+	int rgbx)
+{
+	/* BGRX memory holds the colour as it is written. */
+	if (!rgbx)
+		return color;
+
+	/* Succeeded: RGBX memory holds red and blue the other way round. */
+	return (color & 0x0000ff00U) | ((color & 0xffU) << 16) | ((color >> 16) & 0xffU);
 }
