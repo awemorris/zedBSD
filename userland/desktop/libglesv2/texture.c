@@ -123,6 +123,10 @@ static void texture_level_on_device(struct gles_texture *texture, unsigned face,
 static void texture_aspects(const struct gles_format *format, VkImageAspectFlags *copy, VkImageAspectFlags *whole);
 static VkCommandBuffer texture_command(struct gles_state *state, struct gles_texture *texture);
 static int texture_write(struct gles_state *state, struct gles_texture *texture);
+static void texture_region(VkBufferImageCopy *copy, unsigned shape, uint32_t image_level, uint32_t face, const struct gles_dirty *box);
+static int texture_direct(struct gles_state *state, const struct gles_texture *texture, unsigned face, GLint level);
+static int texture_write_direct(struct zegl_context *context, struct gles_texture *texture, unsigned face, GLint level,
+				const struct gles_dirty *box, GLsizei depth, GLenum format, GLenum type, const void *pixels);
 static void texture_barrier(VkCommandBuffer command, VkImage image, VkImageAspectFlags aspects, int writing);
 static void texture_forget_changes(struct gles_state *state, struct gles_texture *texture);
 static int texture_in_place(struct gles_state *state, const struct gles_texture *texture, unsigned face, GLint level);
@@ -146,6 +150,8 @@ static int texture_clear_samples(struct gles_state *state, VkImage image, VkImag
 static void texture_multisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations, int immutable);
 static void texture_opaque(const struct gles_format *format, VkComponentMapping *components);
 static unsigned char *texture_convert(struct zegl_context *context, GLenum format, GLenum type, GLsizei width, GLsizei height, const void *pixels);
+static size_t texture_legacy_texel(GLenum format, GLenum type);
+static void texture_legacy_rows(GLenum format, GLenum type, GLsizei width, GLsizei height, size_t alignment, const void *pixels, unsigned char *out);
 static unsigned char *texture_texels(struct zegl_context *context, const struct gles_format *storage, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels);
 static unsigned char *texture_from_framebuffer(struct zegl_context *context, const struct gles_format *storage, GLint x, GLint y, GLsizei width, GLsizei height);
 static void texture_legacy_channels(GLenum base, unsigned char *pixels, size_t texels);
@@ -1403,25 +1409,10 @@ texture_write(
 		if (gathered != NULL)
 			texture_split_stencil(mapped + total, gathered, texels);
 
-		/* The copy of the box into its level, the layers of an array, the slices of a 3D image. */
+		/* The copy of the box into its level. */
+		texture_region(&copies[count], shape, image_level, index / GLES_LEVELS, box);
 		copies[count].bufferOffset = staging_offset + total;
 		copies[count].imageSubresource.aspectMask = copy_aspect;
-		copies[count].imageSubresource.mipLevel = image_level;
-		copies[count].imageSubresource.baseArrayLayer = index / GLES_LEVELS;
-		copies[count].imageSubresource.layerCount = 1U;
-		copies[count].imageOffset.x = (int32_t)box->x0;
-		copies[count].imageOffset.y = (int32_t)box->y0;
-		copies[count].imageExtent.width = width;
-		copies[count].imageExtent.height = height;
-		copies[count].imageExtent.depth = 1U;
-		if (shape == GLES_SHAPE_3D) {
-			copies[count].imageOffset.z = (int32_t)box->z0;
-			copies[count].imageExtent.depth = depth;
-		}
-		if (shape == GLES_SHAPE_ARRAY || shape == GLES_SHAPE_CUBE_ARRAY) {
-			copies[count].imageSubresource.baseArrayLayer = box->z0;
-			copies[count].imageSubresource.layerCount = depth;
-		}
 		count++;
 
 		/* A stencil's copy from after the depths (4 bytes a texel). */
@@ -1464,6 +1455,201 @@ texture_write(
 	/* Succeeded: the image has the changes. */
 	texture_forget_changes(state, texture);
 	return 0;
+}
+
+/*
+ * Fills a copy of a box of a level's face into the image's level: its face
+ * or layers and its slices by the image's shape (the buffer offset and the
+ * aspect are the caller's).
+ */
+static void
+texture_region(
+	VkBufferImageCopy *copy,
+	unsigned shape,
+	uint32_t image_level,
+	uint32_t face,
+	const struct gles_dirty *box)
+{
+	/* The box of the level's face. */
+	copy->imageSubresource.mipLevel = image_level;
+	copy->imageSubresource.baseArrayLayer = face;
+	copy->imageSubresource.layerCount = 1U;
+	copy->imageOffset.x = (int32_t)box->x0;
+	copy->imageOffset.y = (int32_t)box->y0;
+	copy->imageExtent.width = box->x1 - box->x0;
+	copy->imageExtent.height = box->y1 - box->y0;
+	copy->imageExtent.depth = 1U;
+
+	/* A 3D image's slices are its depth, an array's its layers. */
+	if (shape == GLES_SHAPE_3D) {
+		copy->imageOffset.z = (int32_t)box->z0;
+		copy->imageExtent.depth = box->z1 - box->z0;
+	}
+	if (shape == GLES_SHAPE_ARRAY || shape == GLES_SHAPE_CUBE_ARRAY) {
+		copy->imageSubresource.baseArrayLayer = box->z0;
+		copy->imageSubresource.layerCount = box->z1 - box->z0;
+	}
+}
+
+/*
+ * Reports whether a change of a level goes straight into the image: the
+ * level's texels are on the device alone, in a colour format, and the image
+ * takes the change in place.
+ */
+static int
+texture_direct(
+	struct gles_state *state,
+	const struct gles_texture *texture,
+	unsigned face,
+	GLint level)
+{
+	const struct gles_level *defined;
+	int drawn;
+	int in_place;
+
+	/* A level with a format and no texels on the CPU. */
+	defined = &texture->levels[face * GLES_LEVELS + (unsigned)level];
+	if (defined->pixels != NULL || defined->format == NULL || defined->format->kind == GLES_TEXEL_DEPTH)
+		return 0;
+
+	/* Its texels on the device. */
+	drawn = texture_level_drawn(texture, face, (uint32_t)level);
+	if (!drawn)
+		return 0;
+
+	/* Succeeded: whether the image takes it. */
+	in_place = texture_in_place(state, texture, face, level);
+	return in_place;
+}
+
+/*
+ * Converts the application's texels of a box of a level whose texels are on
+ * the device alone straight into the memory a copy into the standing image
+ * reads, and records the copy; the level is not made on the CPU for it
+ * (depth is the call's, 0 for a 2D call).  Returns 1 when the change is
+ * recorded, 0 when there is no frame to record it in, -1 with the error
+ * recorded.
+ */
+static int
+texture_write_direct(
+	struct zegl_context *context,
+	struct gles_texture *texture,
+	unsigned face,
+	GLint level,
+	const struct gles_dirty *box,
+	GLsizei depth,
+	GLenum format,
+	GLenum type,
+	const void *pixels)
+{
+	struct gles_state *state;
+	const struct gles_format *storage;
+	VkBufferImageCopy copy;
+	VkImageAspectFlags copy_aspect;
+	VkImageAspectFlags whole_aspect;
+	VkCommandBuffer command;
+	VkBuffer staging;
+	VkDeviceMemory staging_memory;
+	VkDeviceSize staging_offset;
+	const void *packed;
+	unsigned char *owned;
+	unsigned char *converted;
+	void *pointer;
+	size_t texel;
+	size_t total;
+	GLsizei width;
+	GLsizei height;
+	GLsizei rows;
+	unsigned shape;
+	GLenum error;
+
+	/* The texels as tight rows, wherever the pixel store and the unpack buffer put them. */
+	state = gles_state(context);
+	storage = texture->levels[face * GLES_LEVELS + (unsigned)level].format;
+	width = (GLsizei)(box->x1 - box->x0);
+	height = (GLsizei)(box->y1 - box->y0);
+	rows = height * (GLsizei)(box->z1 - box->z0);
+	error = gles_unpack(state, format, type, width, height, depth, pixels, &packed, &owned);
+	if (error != GL_NO_ERROR) {
+		gles_error(context, error);
+		return -1;
+	}
+
+	/* A format and type the kept form does not come from is refused before anything is recorded. */
+	converted = NULL;
+	if (storage->legacy) {
+		texel = texture_legacy_texel(format, type);
+		if (texel == 0U) {
+			free(owned);
+			gles_error(context, GL_INVALID_ENUM);
+			return -1;
+		}
+	} else {
+		/* Every other kept form is converted on the CPU first. */
+		error = gles_texels_convert(storage, format, type, width, rows, state->unpack_alignment, packed, &converted);
+		free(owned);
+		owned = NULL;
+		if (error != GL_NO_ERROR) {
+			gles_error(context, error);
+			return -1;
+		}
+	}
+
+	/* A box of nothing changes nothing. */
+	total = (size_t)width * (size_t)rows * storage->bytes;
+	if (total == 0U) {
+		free(owned);
+		free(converted);
+		return 1;
+	}
+
+	/* The frame's command buffer; without a frame the change takes the CPU's way. */
+	command = texture_command(state, texture);
+	if (command == VK_NULL_HANDLE) {
+		free(owned);
+		free(converted);
+		return 0;
+	}
+
+	/* The memory the copy reads. */
+	pointer = gles_staging(state, total, (size_t)storage->bytes * 16U, &staging, &staging_offset, &staging_memory);
+	if (pointer == NULL) {
+		free(owned);
+		free(converted);
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return -1;
+	}
+
+	/* The texels into it: OpenGL ES 2's forms straight from the application's (zeros without any), else the converted ones. */
+	if (!storage->legacy) {
+		memcpy(pointer, converted, total);
+	} else if (packed == NULL) {
+		memset(pointer, 0, total);
+	} else {
+		texture_legacy_rows(format, type, width, rows, (size_t)state->unpack_alignment, packed, pointer);
+	}
+	free(owned);
+	free(converted);
+
+	/* The copy of the box into the image's level. */
+	shape = texture_shape(texture);
+	texture_aspects(storage, &copy_aspect, &whole_aspect);
+	memset(&copy, 0, sizeof(copy));
+	texture_region(&copy, shape, (uint32_t)level - texture->image_base, face, box);
+	copy.bufferOffset = staging_offset;
+	copy.imageSubresource.aspectMask = copy_aspect;
+
+	/* Ready to be written, the copy, ready to be read by anything that comes after. */
+	texture_barrier(command, texture->image, whole_aspect, 1);
+	vkCmdCopyBufferToImage(command, staging, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
+	texture_barrier(command, texture->image, whole_aspect, 0);
+
+	/* A buffer of its own waits for the frame. */
+	if (staging_memory != VK_NULL_HANDLE)
+		gles_throw_away(state, staging, VK_NULL_HANDLE, VK_NULL_HANDLE, staging_memory);
+
+	/* Succeeded: the image has the change. */
+	return 1;
 }
 
 /*
@@ -2779,6 +2965,7 @@ glTexImage2D(
 	struct gles_state *state;
 	struct gles_dirty box;
 	int same;
+	int direct;
 	int status;
 
 	/* The bound texture (a cube map's face), a level and a size it can have. */
@@ -2816,6 +3003,19 @@ glTexImage2D(
 		return;
 	}
 
+	/* A level whose texels are on the device alone, given again at its size and format, goes straight into the image. */
+	state = gles_state(context);
+	same = texture_same_level(state, texture, face, level, width, height, 1, storage);
+	direct = 0;
+	if (same)
+		direct = texture_direct(state, texture, face, level);
+	if (direct) {
+		texture_box(&box, 0, 0, 0, width, height, 1);
+		status = texture_write_direct(context, texture, face, level, &box, 0, format, type, pixels);
+		if (status != 0)
+			return;
+	}
+
 	/* The pixels in the kept form (NULL pixels: zeros). */
 	converted = texture_texels(context, storage, format, type, width, height, 0, pixels);
 	if (converted == NULL)
@@ -2829,7 +3029,6 @@ glTexImage2D(
 	}
 
 	/* The level, copied into the image when its size and format stay, which fails with an error when the device makes no such image. */
-	state = gles_state(context);
 	same = texture_same_level(state, texture, face, level, width, height, 1, storage);
 	gles_texture_define(texture, face, level, width, height, converted, storage);
 	if (same) {
@@ -2868,6 +3067,7 @@ glTexSubImage2D(
 	struct gles_state *state;
 	struct gles_dirty box;
 	int in_place;
+	int direct;
 	int status;
 
 	/* The bound texture (a cube map's face) and a rectangle inside a specified level. */
@@ -2895,13 +3095,27 @@ glTexSubImage2D(
 		return;
 	}
 
+	/* A level whose texels are on the device alone takes the change straight into the image. */
+	state = gles_state(context);
+	direct = texture_direct(state, texture, face, level);
+	if (direct) {
+		texture_box(&box, xoffset, yoffset, 0, width, height, 1);
+		status = texture_write_direct(context, texture, face, level, &box, 0, format, type, pixels);
+		if (status != 0)
+			return;
+
+		/* Without a frame to record it in, the level comes back to the CPU first. */
+		status = gles_texture_fetch(context, texture);
+		if (status != 0)
+			return;
+	}
+
 	/* The pixels in the level's kept form. */
 	converted = texture_texels(context, destination->format, format, type, width, height, 0, pixels);
 	if (converted == NULL)
 		return;
 
 	/* Copied into the image in place when it can be; otherwise what the device drew is read back first. */
-	state = gles_state(context);
 	in_place = texture_in_place(state, texture, face, level);
 	if (!in_place) {
 		status = gles_texture_fetch(context, texture);
@@ -3358,6 +3572,7 @@ glTexImage3D(
 	int fits;
 	struct gles_dirty box;
 	int same;
+	int direct;
 	int status;
 
 	/* The bound 3D or 2D array texture, a level and a border of 0. */
@@ -3395,6 +3610,18 @@ glTexImage3D(
 	if (texture->target == GL_TEXTURE_3D && storage->kind == GLES_TEXEL_DEPTH) {
 		gles_error(context, GL_INVALID_OPERATION);
 		return;
+	}
+
+	/* A level whose texels are on the device alone, given again at its size and format, goes straight into the image. */
+	same = texture_same_level(state, texture, 0U, level, width, height, depth, storage);
+	direct = 0;
+	if (same)
+		direct = texture_direct(state, texture, 0U, level);
+	if (direct) {
+		texture_box(&box, 0, 0, 0, width, height, depth);
+		status = texture_write_direct(context, texture, 0U, level, &box, depth, format, type, pixels);
+		if (status != 0)
+			return;
 	}
 
 	/* The texels of every slice in the kept form (none: zeros). */
@@ -3449,6 +3676,7 @@ glTexSubImage3D(
 	struct gles_state *state;
 	struct gles_dirty box;
 	int in_place;
+	int direct;
 	int status;
 
 	/* The bound 3D or 2D array texture and a level. */
@@ -3477,13 +3705,27 @@ glTexSubImage3D(
 		return;
 	}
 
+	/* A level whose texels are on the device alone takes the change straight into the image. */
+	state = gles_state(context);
+	direct = texture_direct(state, texture, 0U, level);
+	if (direct) {
+		texture_box(&box, xoffset, yoffset, zoffset, width, height, depth);
+		status = texture_write_direct(context, texture, 0U, level, &box, depth, format, type, pixels);
+		if (status != 0)
+			return;
+
+		/* Without a frame to record it in, the level comes back to the CPU first. */
+		status = gles_texture_fetch(context, texture);
+		if (status != 0)
+			return;
+	}
+
 	/* The texels in the level's kept form. */
 	converted = texture_texels(context, destination->format, format, type, width, height, depth, pixels);
 	if (converted == NULL)
 		return;
 
 	/* Copied into the image in place when it can be; otherwise what the device drew is read back first. */
-	state = gles_state(context);
 	in_place = texture_in_place(state, texture, 0U, level);
 	if (!in_place) {
 		status = gles_texture_fetch(context, texture);
@@ -4839,36 +5081,12 @@ texture_convert(
 	const void *pixels)
 {
 	struct gles_state *state;
-	const unsigned char *source;
-	const unsigned char *row_start;
 	unsigned char *converted;
-	unsigned char *out;
-	unsigned value;
 	size_t texel;
-	size_t stride;
-	size_t alignment;
-	GLsizei x;
-	GLsizei y;
 
-	/* The bytes a source texel takes, by format and type. */
+	/* A combination offered. */
 	state = gles_state(context);
-	texel = 0U;
-	if (type == GL_UNSIGNED_BYTE) {
-		if (format == GL_RGBA || format == GL_BGRA_EXT)
-			texel = 4U;
-		if (format == GL_RGB)
-			texel = 3U;
-		if (format == GL_LUMINANCE_ALPHA)
-			texel = 2U;
-		if (format == GL_LUMINANCE || format == GL_ALPHA)
-			texel = 1U;
-	} else if (type == GL_UNSIGNED_SHORT_5_6_5 && format == GL_RGB) {
-		texel = 2U;
-	} else if ((type == GL_UNSIGNED_SHORT_4_4_4_4 || type == GL_UNSIGNED_SHORT_5_5_5_1) && format == GL_RGBA) {
-		texel = 2U;
-	}
-
-	/* A combination not offered. */
+	texel = texture_legacy_texel(format, type);
 	if (texel == 0U) {
 		gles_error(context, GL_INVALID_ENUM);
 		return NULL;
@@ -4885,14 +5103,70 @@ texture_convert(
 	if (pixels == NULL)
 		return converted;
 
+	/* Succeeded: the RGBA rows of the source's, aligned to the unpack alignment. */
+	texture_legacy_rows(format, type, width, height, (size_t)state->unpack_alignment, pixels, converted);
+	return converted;
+}
+
+/* Returns the bytes of an application's texel of an OpenGL ES 2 format and type, 0 when the two do not go together. */
+static size_t
+texture_legacy_texel(
+	GLenum format,
+	GLenum type)
+{
+	/* The byte formats. */
+	if (type == GL_UNSIGNED_BYTE) {
+		if (format == GL_RGBA || format == GL_BGRA_EXT)
+			return 4U;
+		if (format == GL_RGB)
+			return 3U;
+		if (format == GL_LUMINANCE_ALPHA)
+			return 2U;
+		if (format == GL_LUMINANCE || format == GL_ALPHA)
+			return 1U;
+		return 0U;
+	}
+
+	/* The packed ones. */
+	if (type == GL_UNSIGNED_SHORT_5_6_5 && format == GL_RGB)
+		return 2U;
+	if ((type == GL_UNSIGNED_SHORT_4_4_4_4 || type == GL_UNSIGNED_SHORT_5_5_5_1) && format == GL_RGBA)
+		return 2U;
+
+	/* A combination not offered. */
+	return 0U;
+}
+
+/*
+ * Writes the application's texels, rows at an alignment, as RGBA8 rows one
+ * after another: every byte of them is written and none read back, so the
+ * rows may be memory the device reads.
+ */
+static void
+texture_legacy_rows(
+	GLenum format,
+	GLenum type,
+	GLsizei width,
+	GLsizei height,
+	size_t alignment,
+	const void *pixels,
+	unsigned char *out)
+{
+	const unsigned char *source;
+	const unsigned char *row_start;
+	unsigned value;
+	size_t texel;
+	size_t stride;
+	GLsizei x;
+	GLsizei y;
+
 	/* The source rows are aligned to the unpack alignment. */
-	alignment = (size_t)state->unpack_alignment;
+	texel = texture_legacy_texel(format, type);
 	stride = ((size_t)width * texel + alignment - 1U) / alignment * alignment;
 
 	/* Each texel into RGBA. */
 	for (y = 0; y < height; y++) {
 		row_start = (const unsigned char *)pixels + (size_t)y * stride;
-		out = converted + (size_t)y * (size_t)width * 4U;
 		for (x = 0; x < width; x++) {
 			source = row_start + (size_t)x * texel;
 			value = 0U;
@@ -4948,6 +5222,10 @@ texture_convert(
 				out[3] = 255U;
 				break;
 			default:
+				/* An alpha texel's colour is black. */
+				out[0] = 0U;
+				out[1] = 0U;
+				out[2] = 0U;
 				out[3] = source[0];
 				break;
 			}
@@ -4956,9 +5234,6 @@ texture_convert(
 			out += 4;
 		}
 	}
-
-	/* Succeeded: the RGBA rows. */
-	return converted;
 }
 
 /*
