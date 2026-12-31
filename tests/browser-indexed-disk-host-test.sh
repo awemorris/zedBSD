@@ -3,10 +3,12 @@
 #   1. Standalone binary (indexed-disk.c, indexed-key.c, records.c and base/)
 #      built with ASan + UBSan and zero warnings: the frozen samples, every bit
 #      flip and truncation, records with rewritten checksums, 100,000 random
-#      damages, 2,000 random leaves against a plain array, the V records.
+#      damages, 2,000 random leaves against a plain array, the V records, keys
+#      and records at their limits, a cursor's own key given back to seek.
 #   2. The same with a wrapped allocator (--wrap=malloc/calloc/realloc/free):
 #      the memory a leaf with long shared keys may take while it is opened, and
-#      every N-th allocation failing with ENOMEM and no leak.
+#      every N-th allocation failing with ENOMEM and no leak, next called again
+#      after ENOMEM.
 # Last line: browser-indexed-disk-host-test: PASS or FAIL.
 #   sh tests/browser-indexed-disk-host-test.sh [OUT_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib

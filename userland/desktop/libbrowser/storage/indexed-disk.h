@@ -14,7 +14,7 @@
  *
  *	0	"KLIDB\r\n" and a zero, 8 bytes
  *	8	kind, 4 bytes: 'D' or 'V' ('C', 'M' and 'L' belong to records not written here)
- *	12	version, 4 bytes, 1
+ *	12	version, 4 bytes: each kind has its own, both 1
  *	16	length of the body, 8 bytes, the header not counted
  *	24	checksum, 8 bytes: the 64-bit FNV-1a of the whole record with this field zero
  *
@@ -22,12 +22,19 @@
  * version, so that a changed bit is always damage and an unknown version
  * only ever means a whole record written by a newer engine.
  *
+ * The version of a kind goes up with any change to what it holds or to how it
+ * is read: the flags of an item, the numbers of the trees, the kinds of key,
+ * the limits on keys and values, the whole key every 16 items, or the 16 MiB
+ * of a V part.  Two things never change, not even with a new version: the
+ * letters of the kinds and the 64 MiB limit on a record.
+ *
  * The body of a leaf D: store number (4), tree (4: 0 data, 1 back, 2 index),
  * index number (4, 0 unless the tree is an index), zero (4), leaf number (8),
  * item count (8), then the items.  One item:
  *
  *	flags, 1 byte: bit 0 an original key follows (one that keeps -0),
- *		bit 1 the value lies in V records; no other bit
+ *		bit 1 the value lies in V records, bit 2 the primary key is to be
+ *		put into the value (only in a data tree); no other bit
  *	shared, varint: bytes the key has in common with the key before,
  *		0 for every 16th item (number 0, 16, 32 ...), otherwise the longest
  *	rest length, varint, and the rest of the key
@@ -39,7 +46,12 @@
  * A varint holds seven bits in each byte, lowest first, the top bit set
  * while more follow; only the shortest form is accepted.  The keys of a leaf
  * are those of storage/indexed-key.h: one per item in the data and back
- * trees, two (the index key and the primary key) in an index tree.
+ * trees, two (the index key and the primary key) in an index tree.  An item of
+ * an index tree holds no value: its value is empty and nothing lies outside.
+ *
+ * Bit 2 marks a record of an object store that makes its own keys and has a
+ * key path: the key it made is not written into the value's bytes, and whoever
+ * reads the value puts the item's key into it at that path.
  *
  * The body of a value V: value number (8), which part from 0 (4), how many
  * parts (4), length of the whole value (8), the bytes.  A part is 16 MiB,
@@ -58,13 +70,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The bytes of the header and the version this engine writes and reads. */
+/* The bytes of the header. */
 #define WB_IDB_RECORD_HEADER	32U
-#define WB_IDB_RECORD_VERSION	1U
 
 /* The kinds of record written here, the values of their letters. */
 #define WB_IDB_RECORD_LEAF	0x44U	/* 'D' */
 #define WB_IDB_RECORD_VALUE	0x56U	/* 'V' */
+
+/* The version of each kind that this engine writes and reads. */
+#define WB_IDB_RECORD_LEAF_VERSION	1U
+#define WB_IDB_RECORD_VALUE_VERSION	1U
 
 /* A key is written whole every this many items of a leaf. */
 #define WB_IDB_LEAF_RESTART	16U
@@ -92,7 +107,9 @@ struct wb_idb_leaf_id {
  *
  * original is NULL when the key has no -0.  outside tells that the value is
  * in the records of value_number; then value_length and value_hash describe
- * it and payload is not used, and otherwise payload is the value.
+ * it and payload is not used, and otherwise payload is the value.  inject, in
+ * a data tree only, tells that the key is to be put into the value when it is
+ * read.  An item of an index tree has an empty payload and nothing outside.
  */
 struct wb_idb_leaf_item {
 	const unsigned char *key;
@@ -102,6 +119,7 @@ struct wb_idb_leaf_item {
 	const unsigned char *payload;
 	size_t payload_length;
 	int outside;
+	int inject;
 	uint64_t value_number;
 	uint64_t value_length;
 	uint64_t value_hash;
@@ -111,7 +129,8 @@ struct wb_idb_leaf_item {
  * The writer of one leaf record into a caller's buffer.
  *
  * It keeps the key put last (to share its beginning with the next one) and
- * the first error, which every later call answers with.
+ * the first error, which every later call answers with.  A writer that fails
+ * takes its unfinished record back out of the buffer.
  */
 struct wb_idb_leaf_writer {
 	struct wb_buffer *out;
@@ -120,6 +139,7 @@ struct wb_idb_leaf_writer {
 	uint64_t count;
 	uint32_t tree;
 	int error;
+	int begun;
 	int ended;
 };
 
@@ -150,7 +170,8 @@ struct wb_idb_leaf_cursor {
 
 /*
  * Starts a record in out, after what out already holds, and gives where it
- * starts; the body is appended after it.  Returns 0, EINVAL or ENOMEM.
+ * starts; the body is appended after it.  Returns 0, EINVAL (a kind not known
+ * here) or ENOMEM.
  */
 int wb_idb_record_begin(struct wb_buffer *out, uint32_t kind, size_t *start);
 
@@ -169,10 +190,18 @@ int wb_idb_record_end(struct wb_buffer *out, size_t start);
 int wb_idb_record_check(const unsigned char *bytes, size_t length, uint32_t kind, const unsigned char **body, size_t *body_length);
 
 /*
+ * Gives the checksum a record holds in its header.  The record must be one that
+ * was written or checked: this does not check it again.  Returns 0 or EINVAL
+ * (shorter than a header, or not starting as a record does).
+ */
+int wb_idb_record_checksum(const unsigned char *bytes, size_t length, uint64_t *checksum);
+
+/*
  * The writer of a leaf; items come in ascending order of their keys.  Every
  * function returns 0, EINVAL (an argument or an item out of the rules), EFBIG
  * (a record too large) or ENOMEM, and after a failure the writer answers
- * every call with the same error.
+ * every call with the same error, with out back at the length it had before
+ * the leaf began.
  */
 int wb_idb_leaf_begin(struct wb_idb_leaf_writer *writer, struct wb_buffer *out, const struct wb_idb_leaf_id *id);
 int wb_idb_leaf_put(struct wb_idb_leaf_writer *writer, const struct wb_idb_leaf_item *item);
@@ -192,8 +221,9 @@ void wb_idb_leaf_close(struct wb_idb_leaf *leaf);
  * tells whether that key is exactly key.  at places it before the item of
  * number item (the count of items being the end).  next gives the item at the
  * cursor and moves on; *present is 0 at the end.  The key of the item points
- * into the cursor and holds until the next call.  Each returns 0, EINVAL or
- * ENOMEM.
+ * into the cursor and holds until the next call; it may be given to seek on
+ * the same cursor.  Each returns 0, EINVAL or ENOMEM, and after ENOMEM the
+ * cursor can still be used.
  */
 int wb_idb_leaf_seek(const struct wb_idb_leaf *leaf, struct wb_idb_leaf_cursor *cursor, const unsigned char *key, size_t key_length, int *found);
 int wb_idb_leaf_at(const struct wb_idb_leaf *leaf, struct wb_idb_leaf_cursor *cursor, uint64_t item);

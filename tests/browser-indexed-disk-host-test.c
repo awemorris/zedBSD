@@ -54,6 +54,7 @@ struct model_item {
 	struct bytes original;
 	struct bytes payload;
 	int outside;
+	int inject;
 	uint64_t value_number;
 	uint64_t value_length;
 	uint64_t value_hash;
@@ -399,6 +400,8 @@ encode_model(
 			flags |= 1;
 		if (item->outside)
 			flags |= 2;
+		if (item->inject)
+			flags |= 4;
 		put_byte(&body, flags);
 		put_varint(&body, shared);
 		put_varint(&body, item->key.length - shared);
@@ -516,6 +519,7 @@ model_to_item(
 		item->original_length = model->original.length;
 	}
 
+	item->inject = model->inject;
 	if (model->outside) {
 		item->outside = 1;
 		item->value_number = model->value_number;
@@ -570,7 +574,7 @@ item_matches(
 		return 0;
 	}
 
-	if (item->outside != model->outside)
+	if (item->outside != model->outside || item->inject != model->inject)
 		return 0;
 	if (model->outside) {
 		if (item->value_number != model->value_number)
@@ -605,6 +609,180 @@ model_add(
 }
 
 #ifndef INDEXED_TEST_ALLOC_HOOK
+/* Appends the key bytes of a number and, when original is wanted, the -0 form of it. */
+static void
+key_zero(
+	struct bytes *out,
+	int minus)
+{
+	unsigned index;
+
+	/* +0 as the key holds it, or -0 as an original keeps it. */
+	if (!minus) {
+		key_number(out, 0.0, 0x10);
+		return;
+	}
+
+	put_byte(out, 0x10);
+	put_byte(out, 0x7f);
+	for (index = 0;
+	     index < 7;
+	     index++)
+		put_byte(out, 0xff);
+}
+
+/* Appends the two number keys of one index item with -0 kept where asked. */
+static void
+add_index_original(
+	struct model_leaf *leaf,
+	double first,
+	double second)
+{
+	struct model_item *item;
+	struct bytes key;
+
+	/* The key has +0; the original has -0 in each place that is zero. */
+	memset(&key, 0, sizeof(key));
+	key_number(&key, first, 0x10);
+	key_number(&key, second, 0x10);
+	item = model_add(leaf, &key, NULL, 0);
+	if (first == 0.0)
+		key_zero(&item->original, 1);
+	else
+		key_number(&item->original, first, 0x10);
+	if (second == 0.0)
+		key_zero(&item->original, 1);
+	else
+		key_number(&item->original, second, 0x10);
+	free(key.data);
+}
+
+/* Appends an array key of -0 (and a string "a" when nested is 0) with its original. */
+static void
+add_array_zero(
+	struct model_leaf *leaf,
+	int nested)
+{
+	static const unsigned char payload[2] = { 1, 2 };
+	struct model_item *item;
+	struct bytes key;
+	struct bytes original;
+	int minus;
+	struct bytes *out;
+
+	memset(&key, 0, sizeof(key));
+	memset(&original, 0, sizeof(original));
+	for (minus = 0;
+	     minus < 2;
+	     minus++) {
+		out = minus ? &original : &key;
+		put_byte(out, 0x50);
+		if (nested)
+			put_byte(out, 0x50);
+		key_zero(out, minus);
+		if (!nested)
+			key_string(out, "a");
+		put_byte(out, 0);
+		if (nested)
+			put_byte(out, 0);
+	}
+
+	item = model_add(leaf, &key, payload, 2);
+	put_bytes(&item->original, original.data, original.length);
+	free(key.data);
+	free(original.data);
+}
+
+/* The samples added later: inject, long varints, originals of index and array keys, dates. */
+static int
+later_model(
+	const char *name,
+	struct model_leaf *leaf)
+{
+	static unsigned char outside[40000];
+	struct model_item *item;
+	struct bytes key;
+	unsigned char payload[200];
+	static const double dates[3] = { -1000.0, 0.0, 86400000.0 };
+	char text[256];
+	unsigned index;
+
+	memset(&key, 0, sizeof(key));
+	for (index = 0;
+	     index < sizeof(payload);
+	     index++)
+		payload[index] = (unsigned char)index;
+	if (strcmp(name, "leaf-inject") == 0) {
+		leaf->id.store = 3;
+		leaf->id.number = 7;
+		payload[0] = 1;
+		payload[1] = 4;
+		key_number(&key, 0.0, 0x10);
+		item = model_add(leaf, &key, payload, 2);
+		key_zero(&item->original, 1);
+		item->inject = 1;
+		key.length = 0;
+		key_number(&key, 1.0, 0x10);
+		item = model_add(leaf, &key, payload, 2);
+		item->inject = 1;
+		for (index = 0;
+		     index < sizeof(outside);
+		     index++)
+			outside[index] = (unsigned char)index;
+		key.length = 0;
+		key_number(&key, 2.0, 0x10);
+		item = model_add(leaf, &key, NULL, 0);
+		item->inject = 1;
+		item->outside = 1;
+		item->value_number = 300;
+		item->value_length = sizeof(outside);
+		item->value_hash = fnv(outside, sizeof(outside));
+	} else if (strcmp(name, "leaf-long") == 0) {
+		leaf->id.store = 3;
+		leaf->id.number = 8;
+		for (index = 0;
+		     index < 2;
+		     index++) {
+			memset(text, 'a', 200);
+			text[200] = (char)('1' + index);
+			text[201] = '\0';
+			key.length = 0;
+			key_string(&key, text);
+			model_add(leaf, &key, payload, sizeof(payload));
+		}
+	} else if (strcmp(name, "leaf-index-original") == 0) {
+		leaf->id.store = 2;
+		leaf->id.tree = WB_IDB_TREE_INDEX;
+		leaf->id.index = 5;
+		leaf->id.number = 9;
+		add_index_original(leaf, 0.0, 0.0);
+		add_index_original(leaf, 0.0, 1.0);
+		add_index_original(leaf, 1.0, 0.0);
+	} else if (strcmp(name, "leaf-array-zero") == 0) {
+		leaf->id.store = 4;
+		leaf->id.number = 10;
+		add_array_zero(leaf, 0);
+		add_array_zero(leaf, 1);
+	} else if (strcmp(name, "leaf-date") == 0) {
+		leaf->id.store = 4;
+		leaf->id.number = 11;
+		payload[0] = 1;
+		for (index = 0;
+		     index < 3;
+		     index++) {
+			key.length = 0;
+			key_number(&key, dates[index], 0x20);
+			model_add(leaf, &key, payload, 1);
+		}
+	} else {
+		free(key.data);
+		return 0;
+	}
+
+	free(key.data);
+	return 1;
+}
+
 /* Builds the model of a sample leaf by its name; returns 0 for a name that is none. */
 static int
 sample_model(
@@ -704,7 +882,7 @@ sample_model(
 	} else {
 		free(key.data);
 		free(back.data);
-		return 0;
+		return later_model(name, leaf);
 	}
 
 	free(key.data);
@@ -794,9 +972,14 @@ read_sample(
 	size_t data_length;
 	int error;
 
-	/* A V record is read as part 0 of value 7 of 128 bytes; all others are leaves. */
+	/* A V record is read as the part its name says; all others are leaves. */
 	if (strcmp(name, "value-0") == 0) {
 		error = wb_idb_value_part_read(bytes, length, 7, 0, 128, &data, &data_length);
+		return error;
+	}
+
+	if (strcmp(name, "value-last") == 0) {
+		error = wb_idb_value_part_read(bytes, length, 300, 1, WB_IDB_VALUE_PART + 5U, &data, &data_length);
 		return error;
 	}
 
@@ -883,6 +1066,26 @@ test_samples(
 			continue;
 		}
 
+		if (strcmp(samples[at].name, "value-last") == 0) {
+			unsigned char *whole;
+			size_t index;
+
+			whole = malloc(WB_IDB_VALUE_PART + 5U);
+			if (whole == NULL)
+				abort();
+			make_big(whole, WB_IDB_VALUE_PART + 5U);
+			error = wb_idb_value_part_write(&out, 300, 1, whole, WB_IDB_VALUE_PART + 5U);
+			check(error == 0, "value-last writes");
+			check(same_bytes(out.data, out.length, samples[at].bytes, samples[at].length), "value-last bytes");
+			error = wb_idb_value_part_read(samples[at].bytes, samples[at].length, 300, 1, WB_IDB_VALUE_PART + 5U, &data, &data_length);
+			index = WB_IDB_VALUE_PART;
+			check(error == 0 && same_bytes(data, data_length, whole + index, 5), "value-last reads");
+			free(whole);
+			wb_buffer_release(&out);
+			checked++;
+			continue;
+		}
+
 		if (!sample_model(samples[at].name, &model)) {
 			check(0, "a sample without a model");
 			continue;
@@ -906,7 +1109,7 @@ test_samples(
 		checked++;
 	}
 
-	check(checked == 8, "all eight samples checked");
+	check(checked == 14, "all fourteen samples checked");
 }
 
 /* Test 3: every bit flip, every truncation and one more byte are all damage. */
@@ -1135,7 +1338,7 @@ test_rules(void)
 	/* A flag that is not known. */
 	body.length = 0;
 	put_leaf_head(&body, &id, 0, 1);
-	put_item(&body, 4, zero, 1, &one, 0);
+	put_item(&body, 8, zero, 1, &one, 0);
 	check(open_body(&body) == EINVAL, "an unknown flag");
 
 	/* The head: a count that lies, the zero, the tree and the index number. */
@@ -1184,6 +1387,44 @@ test_rules(void)
 	put_leaf_head(&body, &id, 0, 1);
 	put_item(&body, 0, zero, 1, &both, 0);
 	check(open_body(&body) == EINVAL, "a data item of two keys");
+
+	/* The inject mark is of data trees only; an index item holds no value. */
+	body.length = 0;
+	put_leaf_head(&body, &id, 0, 1);
+	put_item(&body, 4, zero, 1, &one, 0);
+	check(open_body(&body) == 0, "a data item with the inject mark opens");
+	id.tree = WB_IDB_TREE_BACK;
+	body.length = 0;
+	put_leaf_head(&body, &id, 0, 1);
+	put_item(&body, 4, zero, 1, &one, 0);
+	check(open_body(&body) == EINVAL, "a back item with the inject mark");
+	id.tree = WB_IDB_TREE_INDEX;
+	id.index = 1;
+	body.length = 0;
+	put_leaf_head(&body, &id, 0, 1);
+	put_item(&body, 4, zero, 1, &both, 0);
+	check(open_body(&body) == EINVAL, "an index item with the inject mark");
+	body.length = 0;
+	put_leaf_head(&body, &id, 0, 1);
+	put_byte(&body, 0);
+	put_byte(&body, 0);
+	put_varint(&body, both.length);
+	put_bytes(&body, both.data, both.length);
+	put_varint(&body, 1);
+	put_byte(&body, 9);
+	check(open_body(&body) == EINVAL, "an index item with a value");
+	body.length = 0;
+	put_leaf_head(&body, &id, 0, 1);
+	put_byte(&body, 2);
+	put_byte(&body, 0);
+	put_varint(&body, both.length);
+	put_bytes(&body, both.data, both.length);
+	put_varint(&body, 3);
+	put_varint(&body, 40000);
+	put_le(&body, 1, 8);
+	check(open_body(&body) == EINVAL, "an index item with a value outside");
+	id.tree = WB_IDB_TREE_DATA;
+	id.index = 0;
 
 	/* An original that is the key, one that is another key, and one of another length. */
 	body.length = 0;
@@ -1374,6 +1615,75 @@ test_writer_refusals(void)
 		free(three.data);
 	}
 
+	/* The inject mark and values of the other trees. */
+	item.original = NULL;
+	item.original_length = 0;
+	item.key = one.data;
+	item.key_length = one.length;
+	out.length = 0;
+	id.tree = WB_IDB_TREE_BACK;
+	check(wb_idb_leaf_begin(&writer, &out, &id) == 0, "writer begins back");
+	item.inject = 1;
+	check(wb_idb_leaf_put(&writer, &item) == EINVAL, "writer refuses the mark in back");
+	wb_idb_leaf_writer_release(&writer);
+	id.tree = WB_IDB_TREE_INDEX;
+	id.index = 1;
+	item.key = both.data;
+	item.key_length = both.length;
+	out.length = 0;
+	check(wb_idb_leaf_begin(&writer, &out, &id) == 0, "writer begins an index for the mark");
+	check(wb_idb_leaf_put(&writer, &item) == EINVAL, "writer refuses the mark in an index");
+	wb_idb_leaf_writer_release(&writer);
+	item.inject = 0;
+	item.payload = one.data;
+	item.payload_length = 1;
+	out.length = 0;
+	check(wb_idb_leaf_begin(&writer, &out, &id) == 0, "writer begins an index for a value");
+	check(wb_idb_leaf_put(&writer, &item) == EINVAL, "writer refuses a value in an index");
+	wb_idb_leaf_writer_release(&writer);
+	item.payload = NULL;
+	item.payload_length = 0;
+	item.outside = 1;
+	item.value_length = 40000;
+	out.length = 0;
+	check(wb_idb_leaf_begin(&writer, &out, &id) == 0, "writer begins an index for an outside value");
+	check(wb_idb_leaf_put(&writer, &item) == EINVAL, "writer refuses an outside value in an index");
+	wb_idb_leaf_writer_release(&writer);
+	item.outside = 0;
+	item.value_length = 0;
+	id.tree = WB_IDB_TREE_DATA;
+	id.index = 0;
+
+	/* A failed writer takes its record back; what was there before stays; a whole record stays. */
+	out.length = 0;
+	wb_buffer_append(&out, "keep", 4);
+	check(wb_idb_leaf_begin(&writer, &out, &id) == 0, "writer begins after other bytes");
+	item.key = two.data;
+	item.key_length = two.length;
+	check(wb_idb_leaf_put(&writer, &item) == 0, "writer takes an item after other bytes");
+	item.key = one.data;
+	item.key_length = one.length;
+	check(wb_idb_leaf_put(&writer, &item) == EINVAL, "writer refuses the order after other bytes");
+	check(out.length == 4 && memcmp(out.data, "keep", 4) == 0, "the buffer is back after a failed put");
+	wb_idb_leaf_writer_release(&writer);
+	check(wb_idb_leaf_begin(&writer, &out, &id) == 0, "writer begins to stay");
+	check(wb_idb_leaf_end(&writer) == 0, "writer ends to stay");
+	{
+		size_t whole;
+		uint64_t sum;
+
+		whole = out.length;
+		check(wb_idb_record_checksum(out.data + 4, whole - 4, &sum) == 0, "the checksum is given");
+		check(sum == ((uint64_t)out.data[28] | ((uint64_t)out.data[29] << 8) | ((uint64_t)out.data[30] << 16) | ((uint64_t)out.data[31] << 24) | ((uint64_t)out.data[32] << 32) | ((uint64_t)out.data[33] << 40) | ((uint64_t)out.data[34] << 48) | ((uint64_t)out.data[35] << 56)), "the checksum is the header's");
+		check(wb_idb_record_checksum(out.data + 4, 31, &sum) == EINVAL, "no checksum of less than a header");
+		check(wb_idb_record_checksum(out.data, whole, &sum) == EINVAL, "no checksum of what is not a record");
+		check(wb_idb_leaf_end(&writer) == EINVAL, "writer ends once");
+		check(out.length == whole, "a whole record stays after a late failure");
+		check(wb_idb_record_begin(&out, 0x43U, &whole) == EINVAL, "a kind not known is not begun");
+	}
+
+	wb_idb_leaf_writer_release(&writer);
+
 	/* A head that is not right. */
 	out.length = 0;
 	id.tree = 3;
@@ -1513,7 +1823,11 @@ random_leaf(
 			free(second_original.data);
 		}
 
-		if (rng_next() % 8U == 0) {
+		if (leaf->id.tree == WB_IDB_TREE_DATA && rng_next() % 5U == 0)
+			item->inject = 1;
+		if (leaf->id.tree == WB_IDB_TREE_INDEX) {
+			/* An index item holds no value. */
+		} else if (rng_next() % 8U == 0) {
 			item->outside = 1;
 			item->value_number = rng_next() >> (rng_next() % 64U);
 			item->value_length = (rng_next() >> (rng_next() % 64U)) + 1U;
@@ -1844,6 +2158,265 @@ test_fuzz(
 	free(record.data);
 }
 
+/* Writes a string key of exactly length bytes, its units all the letter. */
+static void
+long_string_key(
+	struct bytes *out,
+	size_t length,
+	char letter)
+{
+	size_t at;
+
+	/* The tag, the units (letter plus one), the end. */
+	put_byte(out, 0x30);
+	for (at = 0;
+	     at < length - 2U;
+	     at++)
+		put_byte(out, (unsigned)letter + 1U);
+	put_byte(out, 0);
+}
+
+/* Puts one key into a leaf of a tree and reports the put's answer; opens what was written. */
+static int
+put_one_key(
+	uint32_t tree,
+	const struct bytes *key)
+{
+	struct wb_idb_leaf_writer writer;
+	struct wb_idb_leaf_id id;
+	struct wb_idb_leaf_item item;
+	struct wb_idb_leaf leaf;
+	struct wb_buffer out;
+	int error;
+
+	memset(&id, 0, sizeof(id));
+	id.store = 1;
+	id.tree = tree;
+	id.number = 1;
+	if (tree == WB_IDB_TREE_INDEX)
+		id.index = 1;
+	memset(&item, 0, sizeof(item));
+	item.key = key->data;
+	item.key_length = key->length;
+	wb_buffer_init(&out);
+	error = wb_idb_leaf_begin(&writer, &out, &id);
+	if (error == 0)
+		error = wb_idb_leaf_put(&writer, &item);
+	if (error == 0)
+		error = wb_idb_leaf_end(&writer);
+	wb_idb_leaf_writer_release(&writer);
+	if (error == 0) {
+		error = wb_idb_leaf_open(out.data, out.length, &leaf);
+		if (error == 0)
+			wb_idb_leaf_close(&leaf);
+	}
+
+	wb_buffer_release(&out);
+	return error;
+}
+
+/* The bounds: keys of 1 MiB and one more, and a record of 64 MiB and one more. */
+static void
+test_boundaries(void)
+{
+	static const size_t limit = 1024U * 1024U;
+	struct wb_idb_leaf_writer writer;
+	struct wb_idb_leaf_id id;
+	struct wb_idb_leaf_item item;
+	struct wb_idb_leaf leaf;
+	struct wb_buffer out;
+	struct bytes key;
+	struct bytes longer;
+	struct bytes body;
+	struct bytes record;
+	struct bytes small;
+	unsigned char *payload;
+	unsigned char number[9] = { 0x10, 0xbf, 0xf0, 0, 0, 0, 0, 0, 0 };
+	size_t room;
+	size_t length;
+	int delta;
+	int error;
+
+	/* A data key, and either key of an index item, may be 1 MiB and no more. */
+	memset(&key, 0, sizeof(key));
+	memset(&longer, 0, sizeof(longer));
+	memset(&small, 0, sizeof(small));
+	memset(&body, 0, sizeof(body));
+	memset(&record, 0, sizeof(record));
+	key_string(&small, "b");
+	for (delta = 0;
+	     delta < 2;
+	     delta++) {
+		key.length = 0;
+		long_string_key(&key, limit + (size_t)delta, 'a');
+		check(put_one_key(WB_IDB_TREE_DATA, &key) == (delta == 0 ? 0 : EINVAL), "a data key at the limit");
+		longer.length = 0;
+		put_bytes(&longer, key.data, key.length);
+		put_bytes(&longer, small.data, small.length);
+		check(put_one_key(WB_IDB_TREE_INDEX, &longer) == (delta == 0 ? 0 : EINVAL), "an index key at the limit");
+		longer.length = 0;
+		put_bytes(&longer, small.data, small.length);
+		put_bytes(&longer, key.data, key.length);
+		check(put_one_key(WB_IDB_TREE_INDEX, &longer) == (delta == 0 ? 0 : EINVAL), "a primary key at the limit");
+
+		/* The reader refuses the same, written by hand. */
+		memset(&id, 0, sizeof(id));
+		id.store = 1;
+		id.number = 1;
+		body.length = 0;
+		put_leaf_head(&body, &id, 0, 1);
+		put_byte(&body, 0);
+		put_byte(&body, 0);
+		put_varint(&body, key.length);
+		put_bytes(&body, key.data, key.length);
+		put_byte(&body, 0);
+		make_record(&record, 'D', 1, &body);
+		error = wb_idb_leaf_open(record.data, record.length, &leaf);
+		check(error == (delta == 0 ? 0 : EINVAL), "a hand-written data key at the limit");
+		if (error == 0)
+			wb_idb_leaf_close(&leaf);
+	}
+
+	longer.length = 0;
+	long_string_key(&longer, limit, 'a');
+	long_string_key(&longer, limit, 'b');
+	check(put_one_key(WB_IDB_TREE_INDEX, &longer) == 0, "an index item of two keys of 1 MiB");
+
+	/* A record of exactly 64 MiB is written and read; one byte more is refused. */
+	room = 64U * 1024U * 1024U - 32U - 32U - (1U + 1U + 1U + 9U + 4U);
+	payload = calloc(1, room + 1U);
+	if (payload == NULL)
+		abort();
+	for (delta = 0;
+	     delta < 2;
+	     delta++) {
+		memset(&id, 0, sizeof(id));
+		id.store = 1;
+		id.number = 1;
+		memset(&item, 0, sizeof(item));
+		item.key = number;
+		item.key_length = sizeof(number);
+		item.payload = payload;
+		item.payload_length = room + (size_t)delta;
+		wb_buffer_init(&out);
+		check(wb_idb_leaf_begin(&writer, &out, &id) == 0, "writer begins a full record");
+		error = wb_idb_leaf_put(&writer, &item);
+		if (delta != 0) {
+			check(error == EFBIG, "a record one byte past 64 MiB is refused");
+			check(out.length == 0, "and the buffer is back");
+		} else {
+			check(error == 0, "a record of 64 MiB takes its item");
+			check(wb_idb_leaf_end(&writer) == 0, "and ends");
+			check(out.length == 64U * 1024U * 1024U, "at exactly 64 MiB");
+			error = wb_idb_leaf_open(out.data, out.length, &leaf);
+			check(error == 0, "and opens");
+			if (error == 0)
+				wb_idb_leaf_close(&leaf);
+		}
+
+		wb_idb_leaf_writer_release(&writer);
+		wb_buffer_release(&out);
+	}
+
+	/* A record past 64 MiB with a right checksum is damage to the reader. */
+	length = 64U * 1024U * 1024U - 32U + 1U;
+	free(payload);
+	payload = calloc(1, length);
+	if (payload == NULL)
+		abort();
+	body.length = 0;
+	put_bytes(&body, payload, length);
+	make_record(&record, 'D', 1, &body);
+	check(wb_idb_leaf_open(record.data, record.length, &leaf) == EINVAL, "a record past 64 MiB is damage");
+
+	free(payload);
+	free(key.data);
+	free(longer.data);
+	free(small.data);
+	free(body.data);
+	free(record.data);
+}
+
+/* A cursor's own key may be given back to seek, in the same leaf or another. */
+static void
+test_own_key(void)
+{
+	static struct model_leaf small;
+	static struct model_leaf wide;
+	struct wb_idb_leaf leaf;
+	struct wb_idb_leaf other;
+	struct wb_idb_leaf_cursor cursor;
+	struct wb_idb_leaf_item item;
+	struct bytes first;
+	struct bytes second;
+	struct bytes key;
+	char text[16];
+	size_t at;
+	unsigned wrong;
+	int found;
+	int present;
+
+	/* A leaf of several blocks of short keys. */
+	memset(&first, 0, sizeof(first));
+	memset(&second, 0, sizeof(second));
+	memset(&key, 0, sizeof(key));
+	small.id.store = 1;
+	small.id.number = 1;
+	for (at = 0;
+	     at < 40;
+	     at++) {
+		snprintf(text, sizeof(text), "m%02zu", at);
+		key.length = 0;
+		key_string(&key, text);
+		model_add(&small, &key, NULL, 0);
+	}
+
+	encode_model(&small, &first);
+
+	/* Another leaf whose first key is long, so that the cursor's buffer moves. */
+	wide.id.store = 1;
+	wide.id.number = 2;
+	key.length = 0;
+	long_string_key(&key, 3000, 'b');
+	model_add(&wide, &key, NULL, 0);
+	key.length = 0;
+	key_string(&key, "m00");
+	model_add(&wide, &key, NULL, 0);
+	encode_model(&wide, &second);
+
+	check(wb_idb_leaf_open(first.data, first.length, &leaf) == 0, "the short leaf opens");
+	check(wb_idb_leaf_open(second.data, second.length, &other) == 0, "the wide leaf opens");
+	memset(&cursor, 0, sizeof(cursor));
+	wrong = 0;
+	for (at = 0;
+	     at < small.count;
+	     at++) {
+		if (wb_idb_leaf_at(&leaf, &cursor, at) != 0 ||
+		    wb_idb_leaf_next(&leaf, &cursor, &item, &present) != 0 ||
+		    !present ||
+		    wb_idb_leaf_seek(&leaf, &cursor, item.key, item.key_length, &found) != 0 ||
+		    !found ||
+		    cursor.item != at)
+			wrong++;
+	}
+
+	check(wrong == 0, "seeking a cursor's own key in its leaf");
+	wb_idb_leaf_cursor_release(&cursor);
+
+	/* The key from the short leaf, sought in the wide one with the same cursor. */
+	check(wb_idb_leaf_next(&leaf, &cursor, &item, &present) == 0 && present, "the first short item");
+	check(wb_idb_leaf_seek(&other, &cursor, item.key, item.key_length, &found) == 0, "seeking it in another leaf");
+	check(found == 1 && cursor.item == 1, "and finding it there");
+	wb_idb_leaf_cursor_release(&cursor);
+	wb_idb_leaf_close(&leaf);
+	wb_idb_leaf_close(&other);
+	model_clear(&small);
+	model_clear(&wide);
+	free(first.data);
+	free(second.data);
+	free(key.data);
+}
+
 /* The V records: parts of a value, and what is not that part. */
 static void
 test_parts(void)
@@ -2001,10 +2574,14 @@ exercise(
 	int found;
 	int error;
 
-	/* The writer, and a writer that failed stays failed. */
+	/* The writer; a failed one leaves what the buffer held before. */
 	wb_buffer_init(&out);
-	error = write_model(model, &out);
+	error = wb_buffer_append(&out, "keep", 4);
+	if (error == 0)
+		error = write_model(model, &out);
 	if (error != 0) {
+		if (out.length != 4 && out.length != 0)
+			error = EIO;
 		wb_buffer_release(&out);
 		return error;
 	}
@@ -2029,6 +2606,8 @@ exercise(
 	if (error == 0)
 		error = wb_idb_leaf_next(&leaf, &cursor, &item, &present);
 	if (error == 0)
+		error = wb_idb_leaf_seek(&leaf, &cursor, item.key, item.key_length, &found);
+	if (error == 0)
 		error = wb_idb_leaf_at(&leaf, &cursor, model->count - 1);
 	while (error == 0) {
 		error = wb_idb_leaf_next(&leaf, &cursor, &item, &present);
@@ -2039,6 +2618,62 @@ exercise(
 	wb_idb_leaf_cursor_release(&cursor);
 	wb_idb_leaf_close(&leaf);
 	return error;
+}
+
+/*
+ * Walks a leaf with each allocation of next failing in turn: the call after the
+ * ENOMEM gives the same item, and the walk goes on whole.
+ */
+static void
+retry_next(
+	const struct model_leaf *model,
+	const struct bytes *record)
+{
+	struct wb_idb_leaf leaf;
+	struct wb_idb_leaf_cursor cursor;
+	struct wb_idb_leaf_item item;
+	size_t fail_at;
+	size_t failed;
+	size_t at;
+	unsigned wrong;
+	int present;
+	int error;
+
+	wrong = 0;
+	failed = 0;
+	check(wb_idb_leaf_open(record->data, record->length, &leaf) == 0, "the leaf to retry opens");
+	for (fail_at = 1;
+	     fail_at < 100;
+	     fail_at++) {
+		memset(&cursor, 0, sizeof(cursor));
+		alloc_reset(fail_at);
+		for (at = 0;
+		     at < model->count;
+		     at++) {
+			error = wb_idb_leaf_next(&leaf, &cursor, &item, &present);
+			if (error == ENOMEM) {
+				failed++;
+				alloc_fail_at = 0;
+				error = wb_idb_leaf_next(&leaf, &cursor, &item, &present);
+			}
+
+			if (error != 0 || !present || item.key_length != model->items[at].key.length ||
+			    memcmp(item.key, model->items[at].key.data, item.key_length) != 0) {
+				wrong++;
+				break;
+			}
+		}
+
+		alloc_stop();
+		wb_idb_leaf_cursor_release(&cursor);
+		if (alloc_call_count < fail_at)
+			break;
+	}
+
+	wb_idb_leaf_close(&leaf);
+	printf("retried next: %zu failures\n", failed);
+	check(failed != 0, "next failed at least once");
+	check(wrong == 0, "next goes on after ENOMEM");
 }
 
 /* Test 8: every N-th allocation failing gives ENOMEM and leaks nothing. */
@@ -2105,6 +2740,7 @@ test_oom(void)
 	printf("allocation failures: %zu allocation calls covered\n", fail_at - 1);
 	check(wrong == 0, "a failed allocation gives ENOMEM");
 	check(leaked == 0, "a failed allocation leaks nothing");
+	retry_next(&model, &record);
 	model_clear(&model);
 	free(record.data);
 	free(key.data);
@@ -2127,7 +2763,7 @@ main(
 	}
 
 	count = load_samples(argv[1], samples, 16);
-	check(count == 8, "the sample file has eight records");
+	check(count == 14, "the sample file has fourteen records");
 
 #ifdef INDEXED_TEST_ALLOC_HOOK
 	test_memory();
@@ -2140,6 +2776,8 @@ main(
 	test_random_leaves();
 	test_fuzz(samples, count);
 	test_parts();
+	test_boundaries();
+	test_own_key();
 #endif
 
 	for (at = 0;

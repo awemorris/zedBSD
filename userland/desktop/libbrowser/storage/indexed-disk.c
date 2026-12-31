@@ -40,6 +40,7 @@
 /* The flags of an item. */
 #define DISK_ITEM_ORIGINAL	0x01U
 #define DISK_ITEM_OUTSIDE	0x02U
+#define DISK_ITEM_INJECT	0x04U
 
 /*
  * The fewest bytes an item takes: the flags, the shared length, the rest
@@ -87,6 +88,10 @@ static size_t disk_varint_write(unsigned char *out, uint64_t value);
 static int disk_varint_read(const unsigned char *bytes, size_t length, size_t *at, uint64_t *value);
 static int disk_bytes_read(const unsigned char *bytes, size_t length, size_t *at, const unsigned char **run, size_t *run_length);
 static uint64_t disk_checksum(const unsigned char *record, size_t length);
+static uint32_t disk_kind_version(uint32_t kind);
+static int disk_in_buffer(const struct wb_buffer *buffer, const unsigned char *bytes);
+static void disk_writer_fail(struct wb_idb_leaf_writer *writer, int error);
+static int disk_seek(const struct wb_idb_leaf *leaf, struct wb_idb_leaf_cursor *cursor, const unsigned char *key, size_t key_length, int *found);
 static int disk_key_shape(uint32_t tree, const unsigned char *key, size_t length, int original);
 static int disk_original_matches(const unsigned char *key, const unsigned char *original, size_t length);
 static int disk_writer_check(const struct wb_idb_leaf_writer *writer, const struct wb_idb_leaf_item *item);
@@ -111,17 +116,23 @@ wb_idb_record_begin(
 {
 	unsigned char header[WB_IDB_RECORD_HEADER];
 	size_t begin;
+	uint32_t version;
 	int error;
 
 	/* Refuses a missing buffer or place for the start. */
 	if (out == NULL || start == NULL)
 		return EINVAL;
 
+	/* Only the kinds written here have a version. */
+	version = disk_kind_version(kind);
+	if (version == 0)
+		return EINVAL;
+
 	/* Fills the header; the length and the checksum are written at the end. */
 	memset(header, 0, sizeof(header));
 	memcpy(header, DISK_MAGIC, DISK_MAGIC_BYTES);
 	disk_put_u32(header + DISK_KIND_AT, kind);
-	disk_put_u32(header + DISK_VERSION_AT, WB_IDB_RECORD_VERSION);
+	disk_put_u32(header + DISK_VERSION_AT, version);
 
 	/* Appends it after what the buffer holds. */
 	begin = out->length;
@@ -184,6 +195,7 @@ wb_idb_record_check(
 	uint64_t checksum;
 	uint32_t found_kind;
 	uint32_t version;
+	uint32_t known;
 	int compared;
 
 	/* Refuses missing places for the answer. */
@@ -191,6 +203,11 @@ wb_idb_record_check(
 		return EINVAL;
 	*body = NULL;
 	*body_length = 0;
+
+	/* A kind that is not read here has no version to compare with. */
+	known = disk_kind_version(kind);
+	if (known == 0)
+		return EINVAL;
 
 	/* A record shorter than a header or longer than the storage keeps is damaged. */
 	if (bytes == NULL || length < WB_IDB_RECORD_HEADER)
@@ -221,12 +238,40 @@ wb_idb_record_check(
 
 	/* A whole record of a newer version is left to a newer engine. */
 	version = disk_get_u32(bytes + DISK_VERSION_AT);
-	if (version != WB_IDB_RECORD_VERSION)
+	if (version != known)
 		return ENOTSUP;
 
 	/* Succeeded: the body follows the header. */
 	*body = bytes + WB_IDB_RECORD_HEADER;
 	*body_length = length - WB_IDB_RECORD_HEADER;
+	return 0;
+}
+
+/*
+ * Gives the checksum a written or checked record holds.
+ */
+int
+wb_idb_record_checksum(
+	const unsigned char *bytes,
+	size_t length,
+	uint64_t *checksum)
+{
+	int compared;
+
+	/* Refuses a missing place for the answer. */
+	if (checksum == NULL)
+		return EINVAL;
+	*checksum = 0;
+
+	/* Refuses what has no header of a record. */
+	if (bytes == NULL || length < WB_IDB_RECORD_HEADER)
+		return EINVAL;
+	compared = memcmp(bytes, DISK_MAGIC, DISK_MAGIC_BYTES);
+	if (compared != 0)
+		return EINVAL;
+
+	/* Succeeded: the field of the header. */
+	*checksum = disk_get_u64(bytes + DISK_CHECKSUM_AT);
 	return 0;
 }
 
@@ -274,6 +319,9 @@ wb_idb_leaf_begin(
 		return error;
 	}
 
+	/* From here a failure takes the record back out of the buffer. */
+	writer->begun = 1;
+
 	/* Appends the head; the item count is written at the end. */
 	memset(head, 0, sizeof(head));
 	disk_put_u32(head, id->store);
@@ -282,7 +330,7 @@ wb_idb_leaf_begin(
 	disk_put_u64(head + 16, id->number);
 	error = wb_buffer_append(out, head, sizeof(head));
 	if (error != 0) {
-		writer->error = error;
+		disk_writer_fail(writer, error);
 		return error;
 	}
 
@@ -314,14 +362,14 @@ wb_idb_leaf_put(
 	else
 		error = disk_writer_check(writer, item);
 	if (error != 0) {
-		writer->error = error;
+		disk_writer_fail(writer, error);
 		return error;
 	}
 
 	/* Writes the item's bytes. */
 	error = disk_writer_item(writer, item);
 	if (error != 0) {
-		writer->error = error;
+		disk_writer_fail(writer, error);
 		return error;
 	}
 
@@ -361,7 +409,7 @@ wb_idb_leaf_end(
 	/* Closes the record. */
 	error = wb_idb_record_end(writer->out, writer->start);
 	if (error != 0) {
-		writer->error = error;
+		disk_writer_fail(writer, error);
 		return error;
 	}
 
@@ -456,13 +504,8 @@ wb_idb_leaf_seek(
 	size_t key_length,
 	int *found)
 {
-	struct disk_item item;
-	size_t low;
-	size_t high;
-	size_t middle;
-	size_t block;
-	size_t after;
-	int order;
+	struct wb_buffer copy;
+	int inside;
 	int error;
 
 	/* Refuses missing arguments. */
@@ -472,57 +515,24 @@ wb_idb_leaf_seek(
 		return EINVAL;
 	*found = 0;
 
-	/* Finds by halves the first whole key that lies after the one sought. */
-	low = 0;
-	high = leaf->restart_count;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-
-		/* Compares the whole key of the block with the one sought. */
-		error = disk_restart_compare(leaf, middle, key, key_length, &order);
+	/*
+	 * A key that lies in the cursor's own buffer, such as the one next gave,
+	 * would change under the search as the buffer is rebuilt: seeks a copy.
+	 */
+	wb_buffer_init(&copy);
+	inside = disk_in_buffer(&cursor->key, key);
+	if (inside && key_length != 0) {
+		error = wb_buffer_append(&copy, key, key_length);
 		if (error != 0)
 			return error;
-
-		/* The key sought lies in this block or a later one. */
-		if (order <= 0)
-			low = middle + 1U;
-		else
-			high = middle;
+		key = copy.data;
 	}
 
-	/* Starts at the block before it, the only one that can hold the key. */
-	block = 0;
-	if (low != 0)
-		block = low - 1U;
-	cursor->item = 0;
-	cursor->at = 0;
-	if (leaf->restart_count != 0) {
-		cursor->item = (uint64_t)block * WB_IDB_LEAF_RESTART;
-		cursor->at = leaf->restarts[block];
-	}
-
-	/* Walks forward to the first item that is not before the key. */
-	while (cursor->item < leaf->count) {
-		/* Rebuilds the key of the item without moving past it. */
-		error = disk_cursor_read(leaf, cursor, &item, &after);
-		if (error != 0) {
-			cursor->item = leaf->count;
-			cursor->at = leaf->items_length;
-			return error;
-		}
-
-		/* Stops before the first key that is the sought one or later. */
-		order = wb_idb_key_compare(cursor->key.data, cursor->key.length, key, key_length);
-		if (order >= 0) {
-			if (order == 0)
-				*found = 1;
-			break;
-		}
-
-		/* The key is before the sought one: moves past it. */
-		cursor->item++;
-		cursor->at = after;
-	}
+	/* Searches the leaf, then frees the copy. */
+	error = disk_seek(leaf, cursor, key, key_length, found);
+	wb_buffer_release(&copy);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the next item is the first one at or after the key. */
 	return 0;
@@ -617,6 +627,8 @@ wb_idb_leaf_next(
 	item->payload_length = read.payload_length;
 	if ((read.flags & DISK_ITEM_OUTSIDE) != 0)
 		item->outside = 1;
+	if ((read.flags & DISK_ITEM_INJECT) != 0)
+		item->inject = 1;
 	item->value_number = read.value_number;
 	item->value_length = read.value_length;
 	item->value_hash = read.value_hash;
@@ -983,6 +995,69 @@ disk_checksum(
 	return hash;
 }
 
+/* Gives the version of a kind of record, or 0 for a kind not read or written here. */
+static uint32_t
+disk_kind_version(
+	uint32_t kind)
+{
+	/* A kind added later has its own line here. */
+	switch (kind) {
+	case WB_IDB_RECORD_LEAF:
+		return WB_IDB_RECORD_LEAF_VERSION;
+	case WB_IDB_RECORD_VALUE:
+		return WB_IDB_RECORD_VALUE_VERSION;
+	default:
+		break;
+	}
+
+	/* Succeeded: no version. */
+	return 0;
+}
+
+/* Tells whether bytes lie in the storage of a buffer, which appending may move. */
+static int
+disk_in_buffer(
+	const struct wb_buffer *buffer,
+	const unsigned char *bytes)
+{
+	uintptr_t start;
+	uintptr_t place;
+
+	/* An empty buffer holds nothing. */
+	if (buffer->data == NULL || bytes == NULL)
+		return 0;
+
+	/* Compares addresses as numbers, which is defined for any two pointers. */
+	start = (uintptr_t)buffer->data;
+	place = (uintptr_t)bytes;
+	if (place < start)
+		return 0;
+	if (place - start >= buffer->capacity)
+		return 0;
+
+	/* Succeeded: the bytes are the buffer's. */
+	return 1;
+}
+
+/*
+ * Keeps a writer's first error, and takes its unfinished record back out of the
+ * buffer; a record that was ended is whole and stays.
+ */
+static void
+disk_writer_fail(
+	struct wb_idb_leaf_writer *writer,
+	int error)
+{
+	/* Every later call answers with this error. */
+	writer->error = error;
+	if (!writer->begun || writer->ended)
+		return;
+
+	/* Cuts the buffer back to where the record started. */
+	writer->out->length = writer->start;
+	writer->out->data[writer->start] = '\0';
+}
+
 /* Checks that the bytes are the keys an item of a tree has: one, or two in an index. */
 static int
 disk_key_shape(
@@ -1107,6 +1182,16 @@ disk_writer_check(
 			return EINVAL;
 	}
 
+	/* Only a data item can have its key put into its value. */
+	if (item->inject && writer->tree != WB_IDB_TREE_DATA)
+		return EINVAL;
+
+	/* An index item holds no value. */
+	if (writer->tree == WB_IDB_TREE_INDEX) {
+		if (item->outside || item->payload_length != 0)
+			return EINVAL;
+	}
+
 	/* A value outside has some bytes; a value inside is where it says. */
 	if (item->outside) {
 		if (item->value_length == 0)
@@ -1187,6 +1272,8 @@ disk_writer_item(
 		flags |= DISK_ITEM_ORIGINAL;
 	if (item->outside)
 		flags |= DISK_ITEM_OUTSIDE;
+	if (item->inject)
+		flags |= DISK_ITEM_INJECT;
 
 	/* Writes the flags and the key. */
 	at = out->data + out->length;
@@ -1239,7 +1326,7 @@ disk_item_parse(
 		return EINVAL;
 	item->flags = items[*at];
 	(*at)++;
-	if ((item->flags & ~(DISK_ITEM_ORIGINAL | DISK_ITEM_OUTSIDE)) != 0)
+	if ((item->flags & ~(DISK_ITEM_ORIGINAL | DISK_ITEM_OUTSIDE | DISK_ITEM_INJECT)) != 0)
 		return EINVAL;
 
 	/* How much of the key before is shared, then the rest of the key. */
@@ -1478,7 +1565,91 @@ disk_leaf_item_check(
 	if ((item->flags & DISK_ITEM_OUTSIDE) != 0 && item->value_length == 0)
 		return EINVAL;
 
+	/* Only a data item can have its key put into its value. */
+	if ((item->flags & DISK_ITEM_INJECT) != 0 && leaf->id.tree != WB_IDB_TREE_DATA)
+		return EINVAL;
+
+	/* An index item holds no value. */
+	if (leaf->id.tree == WB_IDB_TREE_INDEX) {
+		if ((item->flags & DISK_ITEM_OUTSIDE) != 0 || item->payload_length != 0)
+			return EINVAL;
+	}
+
 	/* Succeeded: the item follows the rules. */
+	return 0;
+}
+
+/* Searches a leaf by the whole keys of its blocks, then item by item. */
+static int
+disk_seek(
+	const struct wb_idb_leaf *leaf,
+	struct wb_idb_leaf_cursor *cursor,
+	const unsigned char *key,
+	size_t key_length,
+	int *found)
+{
+	struct disk_item item;
+	size_t low;
+	size_t high;
+	size_t middle;
+	size_t block;
+	size_t after;
+	int order;
+	int error;
+
+	/* Finds by halves the first whole key that lies after the one sought. */
+	low = 0;
+	high = leaf->restart_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+
+		/* Compares the whole key of the block with the one sought. */
+		error = disk_restart_compare(leaf, middle, key, key_length, &order);
+		if (error != 0)
+			return error;
+
+		/* The key sought lies in this block or a later one. */
+		if (order <= 0)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Starts at the block before it, the only one that can hold the key. */
+	block = 0;
+	if (low != 0)
+		block = low - 1U;
+	cursor->item = 0;
+	cursor->at = 0;
+	if (leaf->restart_count != 0) {
+		cursor->item = (uint64_t)block * WB_IDB_LEAF_RESTART;
+		cursor->at = leaf->restarts[block];
+	}
+
+	/* Walks forward to the first item that is not before the key. */
+	while (cursor->item < leaf->count) {
+		/* Rebuilds the key of the item without moving past it. */
+		error = disk_cursor_read(leaf, cursor, &item, &after);
+		if (error != 0) {
+			cursor->item = leaf->count;
+			cursor->at = leaf->items_length;
+			return error;
+		}
+
+		/* Stops before the first key that is the sought one or later. */
+		order = wb_idb_key_compare(cursor->key.data, cursor->key.length, key, key_length);
+		if (order >= 0) {
+			if (order == 0)
+				*found = 1;
+			break;
+		}
+
+		/* The key is before the sought one: moves past it. */
+		cursor->item++;
+		cursor->at = after;
+	}
+
+	/* Succeeded: the next item is the first one at or after the key. */
 	return 0;
 }
 
