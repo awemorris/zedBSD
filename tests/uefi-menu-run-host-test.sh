@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and runs tests/uefi-menu-run-host-test.c: the UEFI loader's boot
 # menu from the first screen to the kernel, against a fake firmware, with
-# UFS root images made by mk/tools/ufs_format.py.
+# UFS root images made by mk/tools/ufs_format.py, some holding a copy of the
+# settings; the loader's search for it is counted on its way through.
 #
 #   sh tests/uefi-menu-run-host-test.sh [WORKDIR]
 #
@@ -24,7 +25,7 @@ $CC $FLAGS "$ROOT/tests/uefi-menu-run-host-test.c" \
     "$LOADER/boot-keys.c" "$LOADER/memory-map.c" "$LOADER/memory-map-v6.c" \
     "$LOADER/runtime-map.c" "$LOADER/runtime-pages.c" "$LOADER/volume-discovery.c" \
     "$LOADER/zedbsd-config.c" "$LOADER/root-config.c" \
-    "$LOADER/boot-settings.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
+    "$LOADER/boot-settings.c" "$LOADER/root-copy.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
     "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" "$LOADER/menu-save.c" \
     "$LOADER/text-view.c" "$LOADER/machine-facts.c" \
     "$COMMON/gallant-font.c" "$COMMON/boot-mark.c" "$COMMON/text-screen.c" \
@@ -37,6 +38,7 @@ $CC $FLAGS "$ROOT/tests/uefi-menu-run-host-test.c" \
     "$COMMON/boot-menu.c" "$COMMON/boot-menu-cli.c" "$COMMON/boot-menu-env.c" "$COMMON/boot-menu-disks.c" "$COMMON/ok-list.c" "$COMMON/ok-device.c" "$COMMON/ok-forth.c" "$COMMON/ok-forth-run.c" "$COMMON/ok-line.c" "$COMMON/ok-screen.c" "$COMMON/boot-menu-config.c" \
     "$COMMON/boot-menu-draw.c" "$COMMON/boot-menu-edits.c" "$COMMON/boot-menu-options.c" \
     "$COMMON/boot-menu-recovery.c" \
+    -Wl,--wrap=zbl_uefi_root_copy_find \
     -o "$WORK/test" || { echo "BUILD FAILED"; exit 1; }
 
 # Two root images with kernels in /boot, and one without /boot.
@@ -56,7 +58,12 @@ echo "nothing" > "$WORK/root-c/etc/note"
 image "$WORK/root-a" "$WORK/root-a.img"
 image "$WORK/root-b" "$WORK/root-b.img"
 image "$WORK/root-c" "$WORK/root-c.img"
-ASAN_OPTIONS=handle_segv=0:detect_leaks=0 timeout 300 "$WORK/test" "$WORK/root-a.img" "$WORK/root-b.img" "$WORK/root-c.img"
+mkdir -p "$WORK/copies"
+"$WORK/test" --write-copies "$WORK/copies" || { echo "FAIL: copies"; exit 1; }
+for tree in "$WORK"/copies/*/; do
+    image "${tree%/}" "${tree%/}.img"
+done
+ASAN_OPTIONS=handle_segv=0:detect_leaks=0 timeout 300 "$WORK/test" "$WORK/root-a.img" "$WORK/root-b.img" "$WORK/root-c.img" "$WORK/copies"
 STATUS=$?
 if [ "$STATUS" -ne 0 ]; then
     echo "test FAILED (status $STATUS)"
