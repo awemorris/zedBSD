@@ -51,6 +51,22 @@ int bind_webgl_make(struct vm_realm *realm, struct dom_element *element, vm_valu
  */
 int bind_webgl_offscreen_make(struct vm_realm *realm, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
 
+/*
+ * Takes the picture of an OffscreenCanvas's WebGL context
+ * (transferToImageBitmap): taken is the drawing buffer as a picture of the
+ * canvas's size, transparent when it cannot be read, and every attachment is
+ * cleared before the next use, whatever the attributes say.  0, EINVAL for a
+ * size that has no picture, or ENOMEM.
+ */
+int bind_webgl_offscreen_taken(struct vm_realm *realm, struct canvas_offscreen *offscreen, struct img_bitmap *taken);
+
+/*
+ * The picture of an OffscreenCanvas's WebGL context was given to its
+ * placeholder: a drawing buffer that is not preserved is cleared before the
+ * next use, and nothing waits to be delivered.
+ */
+void bind_webgl_offscreen_delivered(struct canvas_offscreen *offscreen);
+
 /* The picture as the page shows it, of the natural size width by height; NULL for none. */
 const struct img_bitmap *bind_webgl_shown_picture(struct bind_webgl *webgl, int width, int height);
 

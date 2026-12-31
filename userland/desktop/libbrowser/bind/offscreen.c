@@ -557,8 +557,9 @@ offscreen_get_context(
 
 /*
  * Gives the canvas's picture as an ImageBitmap (transferToImageBitmap); a 2D
- * context goes on with a cleared one, and keeps its state, path and clip, and
- * a bitmaprenderer is left without a picture.
+ * context goes on with a cleared one, and keeps its state, path and clip, a
+ * bitmaprenderer is left without a picture, and a WebGL context's drawing
+ * buffer goes back to its first values.
  */
 static int
 offscreen_transfer(
@@ -607,6 +608,10 @@ offscreen_transfer(
 			if (offscreen->width <= (uint64_t)IMG_PIXELS_MAX && offscreen->height <= (uint64_t)IMG_PIXELS_MAX)
 				status = img_bitmap_create(&taken, (int)offscreen->width, (int)offscreen->height);
 		}
+	} else if (offscreen->mode == CANVAS_OFFSCREEN_WEBGL) {
+		/* A WebGL context's picture is its drawing buffer, which holds nothing of another origin. */
+		origin_clean = 1;
+		status = bind_webgl_offscreen_taken(realm, offscreen, &taken);
 	} else {
 		status = bind_canvas_offscreen_take(realm->heap, offscreen, &taken, &origin_clean);
 	}

@@ -242,6 +242,69 @@ bind_webgl_offscreen_make(
 }
 
 /*
+ * Takes the picture off an OffscreenCanvas's WebGL context.
+ */
+int
+bind_webgl_offscreen_taken(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	struct img_bitmap *taken)
+{
+	struct bind_webgl *webgl;
+	const struct img_bitmap *picture;
+	int width;
+	int height;
+	int error;
+
+	/* The canvas's context. */
+	memset(taken, 0, sizeof(*taken));
+	webgl = bind_webgl_of(offscreen->context);
+	if (webgl == NULL)
+		return EINVAL;
+
+	/* The drawing buffer read back moves to the caller; one that cannot be read is transparent. */
+	picture = bind_webgl_picture(realm, webgl);
+	if (picture != NULL) {
+		*taken = webgl->picture;
+		memset(&webgl->picture, 0, sizeof(webgl->picture));
+		bind_external_tell(webgl->heap, &webgl->told, 0U);
+	} else {
+		bind_canvas_offscreen_size(offscreen, &width, &height);
+		error = img_bitmap_create(taken, width, height);
+		if (error == ENOMEM)
+			return ENOMEM;
+		if (error != 0)
+			return EINVAL;
+	}
+
+	/* The drawing buffer goes back to its first values. */
+	if (webgl->record != NULL)
+		webgl_context_taken(webgl->record->context);
+
+	/* Succeeded: the picture is the caller's. */
+	return 0;
+}
+
+/*
+ * The picture of an OffscreenCanvas's WebGL context went to its placeholder.
+ */
+void
+bind_webgl_offscreen_delivered(
+	struct canvas_offscreen *offscreen)
+{
+	struct bind_webgl *webgl;
+
+	/* The canvas's context, still open. */
+	webgl = bind_webgl_of(offscreen->context);
+	if (webgl == NULL || webgl->record == NULL)
+		return;
+
+	/* The layer keeps a preserved buffer and clears another before its next use; the copy read back goes. */
+	webgl_context_shown(webgl->record->context);
+	webgl_readback_drop(webgl);
+}
+
+/*
  * Gives the picture as the page shows it, of the natural size width by
  * height; NULL for none.
  */
