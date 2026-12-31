@@ -7,9 +7,12 @@
 
 /*
  * What the parts of the SILK layer of Opus share: the values that reading a
- * frame's symbols gives to its synthesis (opus-silk-read.c), and the parts
- * of the reading that make the numbers of a frame from its indices
- * (opus-silk-lpc.c).  Every number here is exact integer arithmetic.
+ * frame's symbols gives to its synthesis (opus-silk-read.c), the parts of
+ * the reading that make the numbers of a frame from its indices
+ * (opus-silk-lpc.c), the filters that make the sound of a frame
+ * (opus-silk-synth.c) and the conversion to 48 kHz
+ * (opus-silk-resample.c).  The numbers of a frame are exact integer
+ * arithmetic; the sound is in floating point.
  */
 
 #ifndef LIBMEDIA_OPUS_SILK_PRIVATE_H
@@ -31,6 +34,19 @@
 /* The most intervals of 10 or 20 ms in one Opus frame, and channels. */
 #define MEDIA_OPUS_SILK_INTERVALS	3U
 #define MEDIA_OPUS_SILK_CHANNELS	2U
+
+/*
+ * The samples of past output that the LTP filter may look back over: the
+ * largest lag, two taps and the LPC order (306 at WB), and a little more.
+ */
+#define MEDIA_OPUS_SILK_PAST		320U
+
+/* The longest delay line before the conversion to 48 kHz (at 16 kHz). */
+#define MEDIA_OPUS_SILK_DELAY		7U
+
+/* The stages of each all-pass filter, and the samples the interpolator looks back over. */
+#define MEDIA_OPUS_SILK_STAGES		3U
+#define MEDIA_OPUS_SILK_TAIL		8U
 
 /*
  * One 10 or 20 ms frame of one channel, with every number that the synthesis
@@ -78,6 +94,27 @@ struct media_opus_silk_layer {
 	struct media_opus_silk_frame frame[MEDIA_OPUS_SILK_INTERVALS][MEDIA_OPUS_SILK_CHANNELS];
 };
 
+/*
+ * What a channel's synthesis keeps of the frames before: the output, limited
+ * to -1 to 1, that the LTP filter looks back over, and the last values of the
+ * LPC filter before that limit.  Both are zero at the start.
+ */
+struct media_opus_silk_synthesis {
+	float output[MEDIA_OPUS_SILK_PAST];
+	float filter[MEDIA_OPUS_SILK_ORDER_WIDE];
+};
+
+/*
+ * The state of one channel's conversion to 48 kHz: the delay line before it,
+ * the states of the two all-pass filters that double the rate, and the last
+ * samples at that double rate.  All zero at the start.
+ */
+struct media_opus_silk_resampler {
+	float delay[MEDIA_OPUS_SILK_DELAY];
+	float stage[2][MEDIA_OPUS_SILK_STAGES];
+	float tail[MEDIA_OPUS_SILK_TAIL];
+};
+
 /* Puts a channel's history at its start, as after a reset of the decoder. */
 void media_opus_silk_history_reset(struct media_opus_silk_history *history);
 
@@ -107,5 +144,17 @@ void media_opus_silk_interpolate(unsigned order, unsigned weight, const int16_t 
 
 /* Turns LSFs into a stable LPC filter, Q12. */
 void media_opus_silk_lpc(unsigned order, const int16_t *lsf, int16_t *lpc);
+
+/*
+ * Makes the sound of a coded frame at rate (8000, 12000 or 16000): the
+ * frame's samples (5 ms a subframe) in output, each -1 to 1.
+ */
+void media_opus_silk_synthesize(struct media_opus_silk_synthesis *past, unsigned rate, const struct media_opus_silk_frame *frame, float *output);
+
+/*
+ * Converts count samples at rate (a whole number of milliseconds, 10 to 20)
+ * to count * 48000 / rate samples at 48 kHz, written stride places apart.
+ */
+void media_opus_silk_resample(struct media_opus_silk_resampler *resampler, unsigned rate, const float *input, unsigned count, float *output, unsigned stride);
 
 #endif

@@ -156,6 +156,8 @@ struct vm_jit_config {
 	uint32_t opt_assume;		/* BROWSER_JIT_OPT_ASSUME: VM_JIT_IR_ASSUME_* for an instruction with no record */
 	uint32_t ir_only;		/* BROWSER_JIT_IR_ONLY: 1 the intermediate code alone, 2 dead registers written over */
 	uint32_t wasm;			/* BROWSER_JIT_WASM */
+	uint32_t wasm_task_words;	/* BROWSER_JIT_WASM_TASK_WORDS, words of WebAssembly's units one task compiles (0 no limit) */
+	uint32_t wasm_share;		/* BROWSER_JIT_WASM_SHARE, percent of the region WebAssembly's code may take */
 	uint32_t measure;		/* BROWSER_JIT_MEASURE */
 	uint32_t seal_bytes;		/* BROWSER_JIT_SEAL_BYTES */
 	uint32_t seal_ms;		/* BROWSER_JIT_SEAL_MS */
@@ -191,6 +193,7 @@ struct vm_jit_code {
 	uint32_t flags;			/* VM_JIT_BASELINE_FAILED and the like */
 	uint32_t generation;		/* the region's generation its machine code is of; 0 for none */
 	uint32_t shortages;		/* its baseline compiles in a row that had no memory */
+	uint32_t raw_waits;		/* the times in a row a task's limit put its compile off (WebAssembly's units) */
 	size_t code_bytes;		/* its machine code's bytes in the region not yet counted dead */
 	struct vm_jit_measure *measure;	/* the measurement's counts (NULL unless BROWSER_JIT_MEASURE) */
 	struct vm_jit_baseline *baseline;	/* the baseline compiler's */
@@ -317,6 +320,10 @@ struct vm_jit_heap {
 	uint32_t unsealed_misses;	/* the dispatcher's misses of unsealed code since the last seal (config.seal_misses) */
 	uint32_t clock_task;		/* the agent's task clock_ns was read in (0: none, read again each time) */
 	uint64_t clock_ns;		/* the monotonic time the heap's ticks last read (0: the system has no clock) */
+	uint32_t raw_task;		/* the agent's task raw_task_words counts in (0: none yet) */
+	uint32_t raw_task_words;	/* the words of WebAssembly's units compiled in that task */
+	uint32_t raw_generation;	/* the region's generation raw_bytes counts in (0: none yet) */
+	size_t raw_bytes;		/* the machine code of WebAssembly's units placed in that generation */
 	uint32_t stress_count;		/* the dispatcher's entries under BROWSER_JIT_STRESS_EXIT, from its seed on */
 	uint32_t number;		/* the heap's number in the process, from 0 in the order they are made */
 	uint64_t *step_hist;		/* the exits to the step by opcode, VM_OPCODE_COUNT of them (malloc'd; NULL until the first with config.step_hist) */

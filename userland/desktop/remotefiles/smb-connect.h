@@ -23,6 +23,7 @@ struct rf_smb_server {
 	struct rf_smb *smb;
 	uint32_t tree;
 	int has_tree;		/* 0 when no share was named */
+	uint32_t access;	/* the most the share gives this account; 0: not told */
 	char host[256];
 	char folder[1024];	/* "" or the folder under the share, without "/" at either end */
 	struct rf_file *files;	/* the files the SMB backend (smb.c) holds open, under the connection's lock */

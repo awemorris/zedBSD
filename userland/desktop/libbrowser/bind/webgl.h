@@ -69,6 +69,9 @@ void bind_webgl_forget(struct bind_window *window);
 /* Closes the contexts of a page that goes. */
 void bind_webgl_leave(void *host);
 
+/* Ends the calling thread's turn with its agent: no context stays current on it. */
+void bind_webgl_turn_end(void);
+
 /* The natives of bind/surface.inc: an operation, and an attribute's getter. */
 int bind_webgl_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgl_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
