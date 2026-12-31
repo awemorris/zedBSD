@@ -89,6 +89,8 @@ struct page_module_ahead {
 	/* What the root it came from says of its fetch, as in struct page_inline_module. */
 	int credentials;
 	int referrer_policy;
+	/* The call that led to it asked for no cookie (credentials 'omit'), which all it imports takes. */
+	int omit;
 	/* The module its text made, which the graph takes instead of making it again. */
 	struct js_module *parsed;
 	/* The entries of what it imports, in the order the graph loads them (struct page_module_ahead *: NULL for one the graph has or fetches itself, &module_ahead_failure where the graph fails). */
@@ -2827,7 +2829,9 @@ module_send_fill(
 	struct wb_buffer *header,
 	struct net_send *send)
 {
+	const struct page_module_ahead *ahead;
 	struct bind_window *window;
+	int omit;
 	int status;
 
 	/* A CORS script's request. */
@@ -2835,8 +2839,12 @@ module_send_fill(
 	if (status != 0)
 		return status;
 
-	/* A worker's script that asked for no cookie sends none anywhere. */
-	if (m->import_credentials == BIND_CREDENTIALS_OMIT)
+	/* A worker's script that asked for no cookie sends none anywhere; the call that led to the module says, as later calls may ask otherwise. */
+	omit = m->import_credentials == BIND_CREDENTIALS_OMIT;
+	ahead = module_ahead_find(m, url);
+	if (ahead != NULL)
+		omit = ahead->omit;
+	if (omit)
 		send->credentials = NET_CREDENTIALS_OMIT;
 
 	/* A dedicated worker's requests say what they are for (Sec-Fetch-Dest: worker); an audio worklet's are not a worker's. */
@@ -3799,6 +3807,9 @@ module_ahead_start(
 	a->trusted = trusted;
 	a->credentials = credentials;
 	a->referrer_policy = referrer_policy;
+	a->omit = m->import_credentials == BIND_CREDENTIALS_OMIT;
+	if (from != NULL)
+		a->omit = from->omit;
 	if (view == NULL) {
 		preload = page_preload_take(m->page, url, NET_FETCH_SCRIPT, cors, wb_buffer_string(&origin), m == &m->page->modules);
 		if (preload != NULL && preload->pending) {
@@ -3840,6 +3851,7 @@ module_ahead_root(
 	a->inline_root = 1;
 	a->trusted = entry->trusted;
 	a->credentials = entry->credentials || m->import_credentials == BIND_CREDENTIALS_INCLUDE;
+	a->omit = m->import_credentials == BIND_CREDENTIALS_OMIT;
 	a->referrer_policy = entry->referrer_policy;
 	a->state = AHEAD_DONE;
 	return module_ahead_parse(m, a, entry->url, entry->source.data, entry->source.length);

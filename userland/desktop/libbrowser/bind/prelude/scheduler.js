@@ -22,13 +22,15 @@
   ownHandler(SCHEDULER_AUDIO_HOLDER, 'ended');
   ownHandler(SCHEDULER_AUDIO_HOLDER, 'error');
   ownHandler(SCHEDULER_AUDIO_HOLDER, 'audioprocess');
+  ownHandler(SCHEDULER_AUDIO_HOLDER, 'processorerror');
   var SCHEDULER_AUDIO_HANDLERS = {
     __proto__: null,
     statechange: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onstatechange'),
     complete: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'oncomplete'),
     ended: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onended'),
     error: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onerror'),
-    audioprocess: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onaudioprocess')
+    audioprocess: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onaudioprocess'),
+    processorerror: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onprocessorerror')
   };
   // For an audio worklet (the script group "web-audio"): a channel's ports, weak sets and their live members, a URL read
   // against the document's base, and the hidden pair to its scope.
@@ -86,7 +88,7 @@
     later: function (f, ms) { SET_PAGE_TIMEOUT(f, ms); },
     // The signals and controllers of the prelude, for TaskSignal and TaskController.
     makeSignal: function (prototype) { return OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype); },
-    makeController: function (object, signal) { hidden(object, '_s', signal); },
+    makeController: function (object, signal) { CONTROLLER_SLOT.put(object, { __proto__: null, signal: signal }); },
     // AbortSignal.any over a list the group made, so no member of the page's is looked up.
     any: function (list, prototype) {
       var s = OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype), i;
@@ -111,5 +113,14 @@
     weakSet: schedulerWeakSet,
     live: function (holder) { return native.timelineLive(holder.set); },
     url: schedulerURL,
-    share: function () { shareObjectUrls(); }
+    share: function () { shareObjectUrls(); },
+    // For an AudioWorkletNode: the event of its processor's failure, a line on the console, the record of a Blob's URL
+    // (taken when addModule is called, as the URL may be revoked right after) and a port closed.
+    errorEvent: function (message, filename, lineno, colno) {
+      return new EVENT_INTERFACES.ErrorEvent('processorerror', { __proto__: null, message: message, filename: filename,
+        lineno: lineno, colno: colno, error: null });
+    },
+    report: function (text) { native.workerReport(text); },
+    blob: function (url) { return REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null; },
+    closePort: function (port) { shut(port); }
   });

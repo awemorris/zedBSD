@@ -40,28 +40,28 @@
  * Where the reader is inside a sequence.
  *
  * GROUND reads text, ESCAPE has seen an escape byte and waits for the
- * byte that tells what follows, and SEQUENCE reads the parameters of a
- * control sequence up to its final byte.
+ * byte that tells what follows, SEQUENCE reads the parameters of a control
+ * sequence up to its final byte, and STRING drops the text of a string (a
+ * window title, for one) up to its end.
  */
 enum tty_csi_state {
 	TTY_CSI_GROUND,
 	TTY_CSI_ESCAPE,
-	TTY_CSI_SEQUENCE
+	TTY_CSI_SEQUENCE,
+	TTY_CSI_STRING
 };
 
 /*
  * What one byte meant to the reader, and so what the console does with it.
  *
- * PLAIN is text to show.  PENDING was taken into an unfinished sequence.
- * LITERAL is an escape that does not start a control sequence: the
- * console shows the escape byte and then this byte as text.  COMMAND
- * finished a sequence the console carries out, and DISCARDED finished
- * one the console does not know.
+ * PLAIN belongs to no sequence: it is text to show or a control byte.
+ * PENDING was taken into an unfinished sequence.  COMMAND finished a
+ * sequence the console carries out, and DISCARDED finished one the
+ * console does not know.
  */
 enum tty_csi_result {
 	TTY_CSI_PLAIN,
 	TTY_CSI_PENDING,
-	TTY_CSI_LITERAL,
 	TTY_CSI_COMMAND,
 	TTY_CSI_DISCARDED
 };

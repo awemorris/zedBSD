@@ -39,6 +39,7 @@ int wasm_read_s64(struct wasm_reader *reader, int64_t *value);
 int wasm_read_span(struct wasm_reader *reader, uint32_t length, struct wasm_span *span);
 int wasm_read_name(struct wasm_reader *reader, struct wasm_span *name);
 int wasm_read_type(struct wasm_reader *reader, uint8_t *type);
+int wasm_type_is_reference(uint8_t type);	/* funcref, externref or exnref */
 int wasm_reader_fail(struct wasm_reader *reader, uint32_t offset, const char *format, ...) PORTABLE_PRINTF(3, 4);
 
 #endif

@@ -3869,6 +3869,7 @@ loader_finish_streamed(
 	struct loader_decode *decode;
 	size_t body_start;
 	int no_store;
+	int unfinished;
 	int error;
 
 	/* Where the body begins (a stream of HTTP/2 has no framing of its own). */
@@ -3899,11 +3900,12 @@ loader_finish_streamed(
 	wb_stats_add(WB_STAT_NET_BODY_BYTES, (int64_t)decode->handed);
 	loader_cache_invalidate(request);
 
-	/* Whether it came whole, and could be decoded. */
+	/* Whether it came whole, and could be decoded (a stream of a decoder has to reach its end; an empty body has none). */
+	unfinished = decode->coding == NET_HTTP_CODING_GZIP || decode->decoder != NULL;
 	error = 0;
 	if (decode->off) {
 		error = EILSEQ;
-	} else if (ended == NET_HTTP_ENDED_SHORT || (decode->coding == NET_HTTP_CODING_GZIP && !decode->z_end)) {
+	} else if (ended == NET_HTTP_ENDED_SHORT || (unfinished && !decode->z_end)) {
 		error = ECONNABORTED;
 	}
 
@@ -6214,7 +6216,7 @@ loader_vary_names(
  * Makes the key of what a response varies on, from the names of its Vary
  * fields (loader_vary_names) and the text of the request it answered: a
  * line "name: value" for each name but Accept-Encoding (which every request
- * has the same), and one for Authorization when the request has it and no
+ * to one URL has the same), and one for Authorization when the request has it and no
  * name is it (a response to it is not another's, whatever its Vary says).
  * *others is 1 when there is such a line, *any when there is "*" (the
  * response varies on everything).  Returns 0 or ENOMEM.

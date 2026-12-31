@@ -100,7 +100,7 @@ static char resolver_output[RESOLVCONF_FILE_MAX + 1024U];
 
 static void report_event(const char *format, ...);
 static void report_failure(const char *format, ...);
-static void report_message(int to_stderr, const char *format, va_list arguments);
+static void report_message(int descriptor, const char *format, va_list arguments);
 static int usage(void);
 static int select_interface(int descriptor, char name[IFNAMSIZ]);
 static int if_request(int descriptor, const char *name, unsigned long command, struct ifreq *request);
@@ -173,6 +173,12 @@ main(
 	left = 0;
 	left_given = 0;
 	arg = 1;
+
+	/*
+	 * A reader of the messages that went away does not end a transaction
+	 * half done: networkd may stop while its dhcpc configures an interface.
+	 */
+	(void)signal(SIGPIPE, SIG_IGN);
 
 	/* Takes each option in turn. */
 	while (arg < argc && argv[arg][0] == '-') {
@@ -625,8 +631,8 @@ obtain_lease(
 	 * A resolver file that cannot be written is not a DHCP failure:
 	 * the server answered and the address, the route and the lease
 	 * record are what the interface needs.  The address is kept and
-	 * the failure is only said, on the console and on the standard
-	 * error for whoever ran dhcpc.
+	 * the failure is only said, on the standard error for whoever ran
+	 * dhcpc.
 	 */
 	if (write_resolver(interface, &lease) != 0) {
 		report_failure(
@@ -1221,7 +1227,7 @@ release_lease(
 /*
  * Records a lease with the wall-clock second it was had, for its refreshes
  * (networkd times them) and for an INIT-REBOOT after a restart.  A record
- * that cannot be written is said on the console; the lease is still had.
+ * that cannot be written is only said; the lease is still had.
  */
 static void
 record_lease(
@@ -1242,7 +1248,7 @@ record_lease(
 		report_event("dhcpc: %s: lease not recorded: %s\n", interface, strerror(errno));
 }
 
-/* Publishes DHCP progress directly to the system console. */
+/* Tells the progress of a DHCP transaction on the standard output. */
 static void
 report_event(
 	const char *format,
@@ -1250,20 +1256,19 @@ report_event(
 {
 	va_list arguments;
 
-	/* Writes the progress to the console only. */
+	/* Writes the progress to the standard output. */
 	va_start(arguments, format);
-	report_message(0, format, arguments);
+	report_message(STDOUT_FILENO, format, arguments);
 	va_end(arguments);
 }
 
 /*
  * Publishes why a DHCP transaction failed.
  *
- * The console shows it as it shows the progress, and the standard error
- * carries it to whoever ran dhcpc: networkd keeps what its child printed as
- * the diagnostic it answers and logs with.  Only failures go there, so
- * that the stage is not crowded out of networkd's bounded diagnostic by the
- * progress lines before it (BUG-293).
+ * The standard error carries it to whoever ran dhcpc: networkd keeps what
+ * its child printed there as the diagnostic it answers and logs with.  Only
+ * failures go there, so that the stage is not crowded out of networkd's
+ * bounded diagnostic by the progress lines before it.
  */
 static void
 report_failure(
@@ -1272,22 +1277,21 @@ report_failure(
 {
 	va_list arguments;
 
-	/* Writes the failure to the console and to the standard error. */
+	/* Writes the failure to the standard error. */
 	va_start(arguments, format);
-	report_message(1, format, arguments);
+	report_message(STDERR_FILENO, format, arguments);
 	va_end(arguments);
 }
 
 /* Formats one diagnostic line and writes it where it is to be read. */
 static void
 report_message(
-	int to_stderr,
+	int descriptor,
 	const char *format,
 	va_list arguments)
 {
 	char message[256];
 	int length;
-	int descriptor;
 	int saved;
 
 	/* Diagnostics cannot change a DHCP transaction's outcome or errno. */
@@ -1300,17 +1304,8 @@ report_message(
 		return;
 	}
 
-	/* One bounded, best-effort write cannot hold up the transaction. */
-	descriptor = open("/dev/console",
-	    O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
-	if (descriptor >= 0) {
-		(void)write(descriptor, message, (size_t)length);
-		(void)close(descriptor);
-	}
-
-	/* The same line for the program that ran dhcpc, when it is a failure. */
-	if (to_stderr)
-		(void)write(STDERR_FILENO, message, (size_t)length);
+	/* One write, so that the line stays whole; what cannot be written is lost. */
+	(void)write(descriptor, message, (size_t)length);
 	errno = saved;
 }
 

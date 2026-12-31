@@ -342,7 +342,7 @@
     // ---- ScrollTimeline and ViewTimeline (https://drafts.csswg.org/scroll-animations-1/): the time is how far a scroller is.
     // A timeline whose time was read is sampled at each frame (the hook); what a script reads is that sample.
     var scrollTimelines = new SAFE_WEAK_SET(), viewTimelines = new SAFE_WEAK_SET();
-    // The sampled ones, held weakly (this engine's WeakRef holds its target), and how many the window counts for them.
+    // The sampled ones, held weakly, and how many the window counts for them.
     var liveTimelines = new SAFE_WEAK_SET(), countedTimelines = 0;
     function measureTimeline(t, layout) {
       var inset = t._inset;
@@ -802,7 +802,8 @@
       }
       target = targetOf(anim);
       if (anim._parked === null) {
-        if (anim._pending === 0 && target !== null && !NODE_IS_CONNECTED(target)) park(anim);
+        // One still pending on a timeline with no time waits with its target, so that it goes with it.
+        if ((anim._pending === 0 || now === null) && target !== null && !NODE_IS_CONNECTED(target)) park(anim);
         else nativeShow(anim);
       }
     }
@@ -1317,7 +1318,7 @@
       }
       // Writes what the effect shows now into the target's style, so that it stays when the animation is gone.
       commitStyles() {
-        var target, computed, keys, values = [], style, before, i;
+        var target, computed, keys, values = [], style, before, name, plain, i;
         if (this._cssKind >= 0) return;
         if (this._pseudo || effectPseudo(this) !== null) throw new DOMException('A pseudo-element has no style to set', 'NoModificationAllowedError');
         target = targetOf(this);
@@ -1328,7 +1329,13 @@
         // Every value is read before the first is written: a written one would change what the others read.
         computed = REFLECT_APPLY(GET_COMPUTED_STYLE, g, [target]);
         keys = OBJECT_KEYS(animatedNames(this));
-        for (i = 0; i < keys.length; i++) values[i] = computed.getPropertyValue(propertyName(keys[i]));
+        for (i = 0; i < keys.length; i++) {
+          name = propertyName(keys[i]);
+          // The value before the layout: an auto height written as the pixels it has now would cut what the box holds later.  A grid's
+          // tracks are the ones the layout gave them.
+          plain = TYPE_OF[name] === 'tracks' ? undefined : native.computedGet(target, name);
+          values[i] = plain === undefined ? computed.getPropertyValue(name) : plain;
+        }
         before = ATTRIBUTE_GET(target, 'style');
         for (i = 0; i < keys.length; i++) STYLE_SET(style, propertyName(keys[i]), values[i]);
         // The attribute is written even when the values are the ones it had: its observers hear of it.

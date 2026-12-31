@@ -206,7 +206,7 @@ drv_acpi_run_locked(
 	/* Releases the mutex; a release that fails is logged, and leaving the interpreter releases it anyway. */
 	release_error = drv_acpi_mutex_release(thread, mutex);
 	if (release_error != 0)
-		drv_acpi_os_log("ACPI: %s could not be released after the work (error %d)\n", mutex_path, release_error);
+		drv_acpi_os_log_debug("ACPI: %s could not be released after the work (error %d)\n", mutex_path, release_error);
 
 	/* Leaves the interpreter. */
 	drv_acpi_leave(thread);
@@ -247,7 +247,7 @@ drv_acpi_notify(
 			kern_strcpy(path, "(long path)");
 
 		/* Writes the log line; the notification is dropped. */
-		drv_acpi_os_log("ACPI: Notify(%s, 0x%x) has no handler\n", path, (unsigned)value);
+		drv_acpi_os_log_debug("ACPI: Notify(%s, 0x%x) has no handler\n", path, (unsigned)value);
 		return 0;
 	}
 
@@ -288,7 +288,7 @@ drv_acpi_mutex_acquire(
 
 	/* Refuses a mutex below the level the thread already holds. */
 	if (state->sync_level < thread->sync_level) {
-		drv_acpi_os_log(
+		drv_acpi_os_log_debug(
 			"ACPI: Acquire of a sync level %u mutex while holding level %u\n",
 			(unsigned)state->sync_level,
 			(unsigned)thread->sync_level);
@@ -368,13 +368,13 @@ drv_acpi_mutex_release(
 	/* Refuses a release by a thread that does not own the mutex. */
 	state = &mutex->value.mutex;
 	if (state->owner != thread) {
-		drv_acpi_os_log("ACPI: Release of a mutex the thread does not own\n");
+		drv_acpi_os_log_debug("ACPI: Release of a mutex the thread does not own\n");
 		return EPERM;
 	}
 
 	/* Refuses a release out of the order of the sync levels. */
 	if (state->sync_level != thread->sync_level) {
-		drv_acpi_os_log("ACPI: Release of a sync level %u mutex at level %u\n",
+		drv_acpi_os_log_debug("ACPI: Release of a sync level %u mutex at level %u\n",
 				(unsigned)state->sync_level,
 				(unsigned)thread->sync_level);
 		return EDEADLK;
@@ -436,7 +436,7 @@ drv_acpi_thread_end(
 	while (thread->held != NULL) {
 		/* Logs the newest mutex still held. */
 		mutex = thread->held;
-		drv_acpi_os_log("ACPI: a mutex was still held when the evaluation ended\n");
+		drv_acpi_os_log_debug("ACPI: a mutex was still held when the evaluation ended\n");
 
 		/* Makes the next Release the last one, at the mutex's level. */
 		mutex->value.mutex.depth = 1;
@@ -644,7 +644,7 @@ sync_object(
 
 	/* Refuses anything but the expected type. */
 	if (object == NULL || object->type != type) {
-		drv_acpi_os_log("ACPI: synchronization operand of the wrong type\n");
+		drv_acpi_os_log_debug("ACPI: synchronization operand of the wrong type\n");
 		return EINVAL;
 	}
 
@@ -816,7 +816,7 @@ held_mutex_drop(
 
 	/* Logs the mutex that could not be released. */
 	state = &mutex->value.mutex;
-	drv_acpi_os_log("ACPI: a held mutex could not be released; it is dropped\n");
+	drv_acpi_os_log_debug("ACPI: a held mutex could not be released; it is dropped\n");
 
 	/* Unlinks it from the head of the list, where the thread's end found it. */
 	thread->held = state->next_held;

@@ -342,7 +342,9 @@ resets within ten seconds fail the device).
 ## 2. The media library
 
 `libmedia` plays the media files the desktop's programs share (the browser's
-`<video>` and `<audio>`, Video Player, Music). A thread reads and decodes ahead;
+`<video>` and `<audio>`, Video Player, Music). How a program asks what it can
+decode, and which video codecs the browser takes, are in
+[Media decoding](../architecture/media-decoding.md). A thread reads and decodes ahead;
 the caller takes the picture whose time has come and scales it into its own
 pixels. The library's interface is internal to the desktop, not an SDK.
 

@@ -1,0 +1,21 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/* Only the calls <zstd/zstd.h> declares leave the library. */
+{
+	global:
+		ZSTD_createDStream;
+		ZSTD_freeDStream;
+		ZSTD_DCtx_setParameter;
+		ZSTD_decompressStream;
+		ZSTD_decompress;
+		ZSTD_isError;
+		ZSTD_getErrorCode;
+		ZSTD_getErrorName;
+	local:
+		*;
+};

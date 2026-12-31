@@ -42,6 +42,12 @@
 
 #define RCCONF_PATH_CAPACITY 4096
 
+/* The largest /etc/rc.conf a writer takes into memory. */
+#define RCCONF_FILE_CAPACITY (1024 * 1024)
+
+/* Room for the lines one edit can add. */
+#define RCCONF_EDIT_CAPACITY 2048
+
 enum scalar_kind {
 	SCALAR_STRING,
 	SCALAR_BOOLEAN,
@@ -55,11 +61,27 @@ struct scalar {
 	uint64_t integer;
 };
 
-typedef int (*emit_function_t)(void *, const char *, size_t);
-
-struct set_enabled_argument {
+/* One change a writer makes to /etc/rc.conf. */
+struct rcconf_edit {
+	const char *defaults_path;	/* read for a service the file does not name */
 	const char *service;
+	const char *setting;		/* NULL changes enabled */
+	const char *value;		/* NULL removes the setting */
 	int enabled;
+};
+
+/*
+ * Where the lines an edit acts on stand in the text, as offsets.  An end of
+ * zero says that there is no such line: every line ends past the first byte.
+ */
+struct rcconf_lines {
+	size_t services_end;		/* past the last line of services: that means something */
+	size_t service_end;		/* past the service's last such line */
+	size_t settings_end;		/* past the last such line of its settings: */
+	size_t enabled_start;
+	size_t enabled_end;
+	size_t setting_start;
+	size_t setting_end;
 };
 
 static int string_representable(const char *text, size_t capacity);
@@ -67,7 +89,6 @@ static size_t bounded_length(const char *text, size_t capacity);
 static int plain_string(const char *text);
 static int decimal_string(const char *text);
 static int plain_character(int character);
-static int setting_allowed(const char *service, const char *setting);
 static int parse_stream(FILE *stream, struct rcconf_model *destination, const struct rcconf_model *base, int final);
 static int load_layer(const char *path, struct rcconf_model *destination, const struct rcconf_model *base, int final);
 static int read_yaml_line(FILE *stream, char *line, size_t capacity);
@@ -75,18 +96,21 @@ static int parse_scalar(char *text, struct scalar *scalar);
 static int copy_string(char *destination, size_t capacity, const char *source);
 static struct rcconf_service *find_service(struct rcconf_model *model, const char *name);
 static struct rcconf_setting *find_setting(struct rcconf_service *service, const char *name);
-static int emit_model(emit_function_t emit, void *argument, const struct rcconf_model *model);
-static int emit_text(emit_function_t emit, void *argument, const char *text);
-static int emit_scalar(emit_function_t emit, void *argument, const char *text);
-static void sort_services(const struct rcconf_model *model, size_t *order);
-static void sort_settings(const struct rcconf_service *service, size_t *order);
 static const struct rcconf_service *find_service_const(const struct rcconf_model *model, const char *name);
 static const struct rcconf_setting *find_setting_const(const struct rcconf_service *service, const char *name);
 static int lock_configuration(const char *path);
 static int open_temporary(const char *path, char *temporary, size_t capacity);
-static int emit_file(void *argument, const char *data, size_t length);
-static int emit_descriptor(void *argument, const char *data, size_t length);
-static int set_enabled_mutator(struct rcconf_model *model, void *opaque);
+static int update_file(const char *path, const struct rcconf_edit *edit);
+static int read_text(const char *path, char **text, size_t *length, struct stat *information);
+static void find_lines(const char *text, size_t length, const struct rcconf_edit *edit, struct rcconf_lines *lines);
+static int line_key_is(const char *content, size_t length, const char *key);
+static int enabled_by_defaults(const struct rcconf_edit *edit, const char *path, struct rcconf_model *model, int *enabled);
+static int edit_text(const struct rcconf_edit *edit, const struct rcconf_lines *lines, int enabled_if_new, const char *text, size_t length, char *output, size_t *output_length);
+static void format_value(const char *value, char *output, size_t capacity);
+static const char *line_terminator(const char *text, size_t start, size_t end);
+static void splice_text(const char *text, size_t length, size_t start, size_t end, const char *insert, char *output, size_t *output_length);
+static int write_file(int descriptor, const char *data, size_t length, const struct stat *information);
+static int verify_edit(const char *path, const struct rcconf_edit *edit, struct rcconf_model *model);
 
 /*
  * Implements the rcconf model init operation.
@@ -148,7 +172,6 @@ rcconf_model_validate(
 
 			/* Handles a failed service name valid operation. */
 			if (!service_name_valid(setting->name) ||
-			    !setting_allowed(service->name, setting->name) ||
 			    !string_representable(setting->value,
 						  sizeof(setting->value)))
 				goto invalid;
@@ -309,28 +332,32 @@ rcconf_load_system(
 }
 
 /*
- * Implements the rcconf write operation.
+ * Makes the policy of a boot whose configuration cannot be read: what the
+ * release's defaults say, or nothing when they cannot be read either, with
+ * this one service enabled.  The model names no host and is not validated.
  */
-int
-rcconf_write(
-	FILE *stream,
-	const struct rcconf_model *model)
+void
+rcconf_load_fallback(
+	const char *defaults_path,
+	const char *service,
+	struct rcconf_model *model)
 {
-	int function_result;
+	struct rcconf_service *found;
 
-	/* Handles the stream availability. */
-	if (stream == NULL || model == NULL) {
-		errno = EINVAL;
+	/* The defaults alone; a file that cannot be used leaves the model empty. */
+	rcconf_model_init(model);
+	(void)load_layer(defaults_path, model, NULL, 0);
 
-		/* Reports operation failure. */
-		return -1;
+	/* The service is added when the defaults do not name it, in an emptied model if they fill it. */
+	found = find_service(model, service);
+	if (found == NULL) {
+		if (model->service_count == RCCONF_SERVICE_MAX)
+			rcconf_model_init(model);
+		found = &model->services[model->service_count++];
+		memset(found, 0, sizeof(*found));
+		(void)snprintf(found->name, sizeof(found->name), "%s", service);
 	}
-
-	/* Obtains the emit model result. */
-	function_result = emit_model(emit_file, stream, model);
-
-	/* Returns the computed result. */
-	return function_result;
+	found->enabled = 1;
 }
 
 /*
@@ -446,212 +473,124 @@ rcconf_setting_get(
 }
 
 /*
- * Implements the rcconf model set enabled operation.
+ * Reads a word that switches something on or off, as every setting of that
+ * kind is written.
  */
 int
-rcconf_model_set_enabled(
-	struct rcconf_model *model,
-	const char *name,
-	int enabled)
+rcconf_switch_parse(
+	const char *text,
+	int *on)
 {
-	struct rcconf_service *service;
+	static const struct {
+		const char *word;
+		int on;
+	} words[] = {
+		{ "on", 1 }, { "yes", 1 }, { "true", 1 }, { "1", 1 },
+		{ "off", 0 }, { "no", 0 }, { "false", 0 }, { "0", 0 }
+	};
+	size_t index;
+	int difference;
 
-	/* Handles a failed service name valid operation. */
-	if (model == NULL || !service_name_valid(name) ||
-	    (enabled != 0 && enabled != 1)) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	service = find_service(model, name);
-
-	/* Handles the service availability. */
-	if (service == NULL) {
-		/* Handles the model condition. */
-		if (model->service_count == RCCONF_SERVICE_MAX) {
-			errno = EOVERFLOW;
-
-			/* Reports operation failure. */
-			return -1;
+	/* Finds the word among the ways to write on and off. */
+	for (index = 0; index < sizeof(words) / sizeof(words[0]); index++) {
+		difference = strcmp(text, words[index].word);
+		if (difference == 0) {
+			*on = words[index].on;
+			return 0;
 		}
-		service = &model->services[model->service_count++];
-		memset(service, 0, sizeof(*service));
-		strcpy(service->name, name);
 	}
-	service->enabled = enabled;
 
-	/* Reports successful completion. */
-	return 0;
+	/* The text is neither. */
+	errno = EINVAL;
+	return -1;
 }
 
 /*
- * Implements the rcconf model set setting operation.
+ * Reports whether a setting of a service is on.  One that is not set, or
+ * that is written neither on nor off, is as the caller's default says.
  */
 int
-rcconf_model_set_setting(
-	struct rcconf_model *model,
+rcconf_setting_on(
+	const struct rcconf_model *model,
 	const char *service_name,
 	const char *setting_name,
-	const char *value)
+	int otherwise)
 {
-	struct rcconf_service *service;
-	struct rcconf_setting *setting;
+	char value[RCCONF_SETTING_VALUE_CAPACITY];
+	int error;
+	int on;
 
-	/* Handles a failed service name valid operation. */
-	if (model == NULL || !service_name_valid(service_name) ||
-	    !service_name_valid(setting_name) ||
-	    !setting_allowed(service_name, setting_name) ||
-	    !string_representable(value, RCCONF_SETTING_VALUE_CAPACITY)) {
-		errno = EINVAL;
+	/* The value as the configuration has it. */
+	error = rcconf_setting_get(model, service_name, setting_name, value, sizeof(value));
+	if (error != 0)
+		return otherwise;
 
-		/* Reports operation failure. */
-		return -1;
-	}
-	service = find_service(model, service_name);
+	/* What the value says. */
+	error = rcconf_switch_parse(value, &on);
+	if (error != 0)
+		return otherwise;
 
-	/* Handles the service availability. */
-	if (service == NULL) {
-		/* Handles the model condition. */
-		if (model->service_count == RCCONF_SERVICE_MAX) {
-			errno = EOVERFLOW;
-
-			/* Reports operation failure. */
-			return -1;
-		}
-		service = &model->services[model->service_count++];
-		memset(service, 0, sizeof(*service));
-		strcpy(service->name, service_name);
-	}
-	setting = find_setting(service, setting_name);
-
-	/* Handles the setting availability. */
-	if (setting == NULL) {
-		/* Handles the service condition. */
-		if (service->setting_count == RCCONF_SETTING_MAX) {
-			errno = EOVERFLOW;
-
-			/* Reports operation failure. */
-			return -1;
-		}
-		setting = &service->settings[service->setting_count++];
-		memset(setting, 0, sizeof(*setting));
-		strcpy(setting->name, setting_name);
-	}
-	strcpy(setting->value, value);
-
-	/* Reports successful completion. */
-	return 0;
+	/* Reports what the configuration says. */
+	return on;
 }
 
 /*
- * Implements the rcconf update operation.
+ * Sets or removes one setting of a service in /etc/rc.conf.
+ *
+ * Only the line of that setting is written, so comments and every other line
+ * stay as they are.  A service the file does not name is added with the
+ * enabled state the release's defaults give it.  A NULL value removes the
+ * setting.  A value that cannot be written in the file fails with EILSEQ.
  */
 int
-rcconf_update(
+rcconf_set_setting(
+	const char *defaults_path,
 	const char *path,
-	rcconf_mutator_t mutator,
-	void *argument)
+	const char *service,
+	const char *setting,
+	const char *value)
 {
-	struct rcconf_model *model;
-	char temporary[RCCONF_PATH_CAPACITY];
-	int lock_descriptor, output_descriptor;
-	int failed, temporary_exists, saved_errno;
+	struct rcconf_edit edit;
+	int service_named;
+	int setting_named;
+	int writable;
+	int status;
 
-	model = NULL;
-	lock_descriptor = -1;
-	output_descriptor = -1;
-	failed = 0;
-	temporary_exists = 0;
-	saved_errno = 0;
-
-	/* Handles the path availability. */
-	if (path == NULL || mutator == NULL) {
+	/* A change needs both files' names and names the file can hold. */
+	service_named = service_name_valid(service);
+	setting_named = service_name_valid(setting);
+	if (defaults_path == NULL || path == NULL || !service_named || !setting_named) {
 		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	lock_descriptor = lock_configuration(path);
-
-	/* Handles the lock descriptor condition. */
-	if (lock_descriptor < 0)
-		return -1;
-	model = malloc(sizeof(*model));
-
-	/* Handles a failed rcconf load operation. */
-	if (model == NULL || rcconf_load(path, model) != 0 ||
-	    mutator(model, argument) != 0 ||
-	    rcconf_model_validate(model) != 0) {
-		failed = 1;
-		saved_errno = errno;
-		goto done;
-	}
-	output_descriptor = open_temporary(path, temporary, sizeof(temporary));
-
-	/* Handles the output descriptor condition. */
-	if (output_descriptor < 0) {
-		failed = 1;
-		saved_errno = errno;
-		goto done;
-	}
-	temporary_exists = 1;
-
-	/* Handles a failed fchmod operation. */
-	if (fchmod(output_descriptor, 0644) != 0 ||
-	    (geteuid() == 0 && fchown(output_descriptor, 0, 0) != 0) ||
-	    emit_model(emit_descriptor, &output_descriptor, model) != 0 ||
-	    RCCONF_FSYNC(output_descriptor) != 0) {
-		failed = 1;
-		saved_errno = errno;
-		(void)close(output_descriptor);
-		output_descriptor = -1;
-		goto done;
-	}
-
-	/* Handles a failed close operation. */
-	if (close(output_descriptor) != 0) {
-		failed = 1;
-		saved_errno = errno;
-		output_descriptor = -1;
-		goto done;
-	}
-	output_descriptor = -1;
-
-	/* Handles a failed RCCONF RENAME operation. */
-	if (RCCONF_RENAME(temporary, path) != 0) {
-		failed = 1;
-		saved_errno = errno;
-		goto done;
-	}
-	temporary_exists = 0;
-
-done:
-
-	/* Handles the output descriptor condition. */
-	if (output_descriptor >= 0)
-		(void)close(output_descriptor);
-
-	/* Handles the temporary exists condition. */
-	if (temporary_exists)
-		(void)RCCONF_UNLINK(temporary);
-	free(model);
-	(void)close(lock_descriptor);
-
-	/* Handles an operation failure. */
-	if (failed) {
-		errno = saved_errno != 0 ? saved_errno : EIO;
-
-		/* Reports operation failure. */
 		return -1;
 	}
 
-	/* Reports successful completion. */
+	/* A value that no line of the file can carry is told apart from a failed write. */
+	writable = 1;
+	if (value != NULL)
+		writable = string_representable(value, RCCONF_SETTING_VALUE_CAPACITY);
+	if (!writable) {
+		errno = EILSEQ;
+		return -1;
+	}
+
+	/* Edits the file. */
+	memset(&edit, 0, sizeof(edit));
+	edit.defaults_path = defaults_path;
+	edit.service = service;
+	edit.setting = setting;
+	edit.value = value;
+	status = update_file(path, &edit);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the file says so, and nothing else of it changed. */
 	return 0;
 }
 
 /*
- * Implements the rcconf set enabled operation.
+ * Sets whether a service starts at boot in /etc/rc.conf.
+ *
+ * Only the line of that state is written, or the service is added with it.
  */
 int
 rcconf_set_enabled(
@@ -659,24 +598,27 @@ rcconf_set_enabled(
 	const char *service,
 	int enabled)
 {
-	int function_result;
-	struct set_enabled_argument argument;
+	struct rcconf_edit edit;
+	int named;
+	int status;
 
-	/* Handles a failed service name valid operation. */
-	if (!service_name_valid(service) || (enabled != 0 && enabled != 1)) {
+	/* A change needs a name the file can hold and a state. */
+	named = service_name_valid(service);
+	if (path == NULL || !named || (enabled != 0 && enabled != 1)) {
 		errno = EINVAL;
-
-		/* Reports operation failure. */
 		return -1;
 	}
-	argument.service = service;
-	argument.enabled = enabled;
 
-	/* Obtains the rcconf update result. */
-	function_result = rcconf_update(path, set_enabled_mutator, &argument);
+	/* Edits the file. */
+	memset(&edit, 0, sizeof(edit));
+	edit.service = service;
+	edit.enabled = enabled;
+	status = update_file(path, &edit);
+	if (status != 0)
+		return -1;
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Succeeded: the file says so, and nothing else of it changed. */
+	return 0;
 }
 
 /* Supports the string representable operation. */
@@ -803,42 +745,6 @@ plain_character(
 
 	/* Returns the computed result. */
 	return function_result;
-}
-
-/* Supports the setting allowed operation. */
-static int
-setting_allowed(
-	const char *service,
-	const char *setting)
-{
-	/*
-	 * Every setting a service may carry is named here.  A file naming
-	 * one that is not is refused rather than passed over, so that a
-	 * setting spelled wrongly is found when the file is read and not
-	 * when whatever needed it quietly does without.
-	 */
-	static const struct {
-		const char *service;
-		const char *setting;
-	} allowed[] = {
-		{ "ntpdate", "servers" },
-
-		/* Whether the boot waits for an interface to be reachable. */
-		{ "networking", "wait" }
-	};
-	size_t index;
-
-	/* Process each remaining element. */
-	for (index = 0; index < sizeof(allowed) / sizeof(allowed[0]);
-	     index++) {
-		/* Selects the matching value. */
-		if (strcmp(service, allowed[index].service) == 0 &&
-		    strcmp(setting, allowed[index].setting) == 0)
-			return 1;
-	}
-
-	/* Reports that the setting belongs to no service. */
-	return 0;
 }
 
 /*
@@ -1108,10 +1014,12 @@ parse_stream(
 			continue;
 		}
 
-		/* A setting line needs a string value under a name the service allows. */
-		if (!in_settings || mapping || scalar.kind != SCALAR_STRING ||
-		    !service_name_valid(content) ||
-		    !setting_allowed(service->name, content)) {
+		/*
+		 * A setting line needs a name and a value.  A name nobody here
+		 * knows is kept all the same: it may be of another release, and
+		 * the logins and the network must not go down for it.
+		 */
+		if (!in_settings || mapping || !service_name_valid(content)) {
 			errno = EINVAL;
 			failed = 1;
 			break;
@@ -1328,6 +1236,9 @@ parse_scalar(
 			goto invalid;
 	}
 
+	/* The text itself, which is the value of a setting whatever it looks like. */
+	scalar->string = text;
+
 	/* Selects the matching value. */
 	if (strcmp(text, "true") == 0 || strcmp(text, "false") == 0) {
 		scalar->kind = SCALAR_BOOLEAN;
@@ -1355,7 +1266,6 @@ parse_scalar(
 		return 0;
 	}
 	scalar->kind = SCALAR_STRING;
-	scalar->string = text;
 
 	/* Reports successful completion. */
 	return 0;
@@ -1427,192 +1337,6 @@ find_setting(
 
 	/* Reports that no result is available. */
 	return NULL;
-}
-
-/* Supports the emit model operation. */
-static int
-emit_model(
-	emit_function_t emit,
-	void *argument,
-	const struct rcconf_model *model)
-{
-	const struct rcconf_setting *setting;
-	const struct rcconf_service *service;
-	size_t setting_order[RCCONF_SETTING_MAX];
-	size_t setting_position;
-	size_t service_order[RCCONF_SERVICE_MAX];
-	size_t service_position;
-
-	/* Handles a failed rcconf model validate operation. */
-	if (rcconf_model_validate(model) != 0)
-		return -1;
-
-	/* Handles a failed emit text operation. */
-	if (emit_text(emit, argument, "version: 1\nhostname: ") != 0 ||
-	    emit_scalar(emit, argument, model->hostname) != 0 ||
-	    emit_text(emit, argument, "\n\nservices:\n") != 0)
-
-		/* Reports operation failure. */
-		return -1;
-	sort_services(model, service_order);
-
-	/* Process each remaining element. */
-	for (service_position = 0; service_position < model->service_count;
-	     service_position++) {
-		service = &model->services[service_order[service_position]];
-
-		/* Handles a failed emit text operation. */
-		if (emit_text(emit, argument, "  ") != 0 ||
-		    emit_text(emit, argument, service->name) != 0 ||
-		    emit_text(emit, argument,
-			      service->enabled
-				  ? ":\n    enabled: true\n"
-				  : ":\n    enabled: false\n") != 0)
-
-			/* Reports operation failure. */
-			return -1;
-
-		/* Written only when set, so an ordinary service reads plainly. */
-		if (service->optional &&
-		    emit_text(emit, argument, "    optional: true\n") != 0)
-
-			/* Reports operation failure. */
-			return -1;
-
-		/* Handles the service condition. */
-		if (service->setting_count == 0)
-			continue;
-
-		/* Handles a failed emit text operation. */
-		if (emit_text(emit, argument, "    settings:\n") != 0)
-			return -1;
-		sort_settings(service, setting_order);
-
-		/* Process each remaining element. */
-		for (setting_position = 0;
-		     setting_position < service->setting_count;
-		     setting_position++) {
-			setting = &service->settings[setting_order[setting_position]];
-
-			/* Handles a failed emit text operation. */
-			if (emit_text(emit, argument, "      ") != 0 ||
-			    emit_text(emit, argument, setting->name) != 0 ||
-			    emit_text(emit, argument, ": ") != 0 ||
-			    emit_scalar(emit, argument, setting->value) != 0 ||
-			    emit_text(emit, argument, "\n") != 0)
-
-				/* Reports operation failure. */
-				return -1;
-		}
-	}
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/* Supports the emit text operation. */
-static int
-emit_text(
-	emit_function_t emit,
-	void *argument,
-	const char *text)
-{
-	int function_result;
-
-	/* Obtains the emit result. */
-	function_result = emit(argument, text, strlen(text));
-
-	/* Returns the computed result. */
-	return function_result;
-}
-
-/* Supports the emit scalar operation. */
-static int
-emit_scalar(
-	emit_function_t emit,
-	void *argument,
-	const char *text)
-{
-	int function_result;
-	char quote;
-
-	/* Handles the plain string condition. */
-	if (plain_string(text)) {
-		/* Obtains the emit text result. */
-		function_result = emit_text(emit, argument, text);
-
-		/* Returns the computed result. */
-		return function_result;
-	}
-
-	quote = strchr(text, '"') == NULL ? '"' : '\'';
-
-	/* Handles a failed emit operation. */
-	if (emit(argument, &quote, 1) != 0 ||
-	    emit_text(emit, argument, text) != 0 ||
-	    emit(argument, &quote, 1) != 0)
-
-		/* Reports operation failure. */
-		return -1;
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/* Supports the sort services operation. */
-static void
-sort_services(
-	const struct rcconf_model *model,
-	size_t *order)
-{
-	size_t left;
-	size_t right;
-	size_t index, position;
-
-	/* Process each remaining element. */
-	for (index = 0; index < model->service_count; index++) {
-		/* Process each remaining element. */
-		order[index] = index;
-		for (position = index; position > 0; position--) {
-			left = order[position - 1];
-			right = order[position];
-
-			/* Selects the matching value. */
-			if (strcmp(model->services[left].name,
-				   model->services[right].name) <= 0)
-				break;
-			order[position - 1] = right;
-			order[position] = left;
-		}
-	}
-}
-
-/* Supports the sort settings operation. */
-static void
-sort_settings(
-	const struct rcconf_service *service,
-	size_t *order)
-{
-	size_t left;
-	size_t right;
-	size_t index, position;
-
-	/* Process each remaining element. */
-	for (index = 0; index < service->setting_count; index++) {
-		/* Process each remaining element. */
-		order[index] = index;
-		for (position = index; position > 0; position--) {
-			left = order[position - 1];
-			right = order[position];
-
-			/* Selects the matching value. */
-			if (strcmp(service->settings[left].name,
-				   service->settings[right].name) <= 0)
-				break;
-			order[position - 1] = right;
-			order[position] = left;
-		}
-	}
 }
 
 /* Supports the find service const operation. */
@@ -1743,86 +1467,613 @@ open_temporary(
 	return -1;
 }
 
-/* Supports the emit file operation. */
+/*
+ * Makes one change to the file and leaves every other byte as it is.
+ *
+ * The lines are edited in memory under the lock, and the new file, with the
+ * old one's mode and owner, takes its place only once it has been read back
+ * as intended, so a failure leaves the old file whole.
+ */
 static int
-emit_file(
-	void *argument,
-	const char *data,
-	size_t length)
+update_file(
+	const char *path,
+	const struct rcconf_edit *edit)
 {
-	FILE *stream;
+	struct rcconf_model *model;
+	struct rcconf_lines lines;
+	struct stat information;
+	char temporary[RCCONF_PATH_CAPACITY];
+	char *text;
+	char *edited;
+	size_t length;
+	size_t edited_length;
+	int lock_descriptor;
+	int output_descriptor;
+	int temporary_exists;
+	int enabled_if_new;
+	int changed;
+	int error;
+	int status;
+	int saved_errno;
 
-	stream = argument;
+	model = NULL;
+	text = NULL;
+	edited = NULL;
+	length = 0;
+	temporary_exists = 0;
+	status = -1;
 
-	/* Handles a failed fwrite operation. */
-	if (length != 0 && fwrite(data, 1, length, stream) != length) {
-		/* Handles the reported system error. */
-		if (errno == 0)
-			errno = EIO;
+	/* Holds off every other writer until the new file is in place. */
+	lock_descriptor = lock_configuration(path);
+	if (lock_descriptor < 0)
+		return -1;
 
-		/* Reports operation failure. */
+	/* The model is too large for the stack. */
+	model = malloc(sizeof(*model));
+	if (model == NULL)
+		goto done;
+
+	/* A file that cannot be read as a configuration is left as it is. */
+	error = rcconf_load(path, model);
+	if (error != 0)
+		goto done;
+
+	/* Reads the text the edit works on and finds its lines. */
+	error = read_text(path, &text, &length, &information);
+	if (error != 0)
+		goto done;
+	find_lines(text, length, edit, &lines);
+
+	/* A service the edit adds with a setting keeps the state the defaults give it. */
+	enabled_if_new = 0;
+	if (edit->setting != NULL && edit->value != NULL && lines.service_end == 0) {
+		error = enabled_by_defaults(edit, path, model, &enabled_if_new);
+		if (error != 0)
+			goto done;
+	}
+
+	/* Makes room for the lines an edit can add, and edits. */
+	edited = malloc(length + RCCONF_EDIT_CAPACITY);
+	if (edited == NULL)
+		goto done;
+	changed = edit_text(edit, &lines, enabled_if_new, text, length, edited, &edited_length);
+
+	/* Removing what the file does not have writes nothing. */
+	if (changed == 0) {
+		status = 0;
+		goto done;
+	}
+
+	/* Writes the new text beside the file. */
+	output_descriptor = open_temporary(path, temporary, sizeof(temporary));
+	if (output_descriptor < 0)
+		goto done;
+	temporary_exists = 1;
+	error = write_file(output_descriptor, edited, edited_length, &information);
+	if (error != 0)
+		goto done;
+
+	/* Reads the new file back before it takes the old one's place. */
+	error = verify_edit(temporary, edit, model);
+	if (error != 0)
+		goto done;
+
+	/* Replaces the file in one step. */
+	error = RCCONF_RENAME(temporary, path);
+	if (error != 0)
+		goto done;
+	temporary_exists = 0;
+	status = 0;
+
+done:
+	saved_errno = errno;
+
+	/* A new file that did not take the old one's place is removed. */
+	if (temporary_exists)
+		(void)RCCONF_UNLINK(temporary);
+	free(edited);
+	free(text);
+	free(model);
+	(void)close(lock_descriptor);
+
+	/* Reports why the file is as it was. */
+	if (status != 0) {
+		if (saved_errno == 0)
+			saved_errno = EIO;
+		errno = saved_errno;
 		return -1;
 	}
 
-	/* Reports successful completion. */
+	/* Succeeded: the file holds the change. */
 	return 0;
 }
 
-/* Supports the emit descriptor operation. */
+/* Reads the whole file, which is small, into memory the caller frees, and its mode and owner. */
 static int
-emit_descriptor(
-	void *argument,
-	const char *data,
-	size_t length)
+read_text(
+	const char *path,
+	char **text,
+	size_t *length,
+	struct stat *information)
 {
-	ssize_t result;
-	int descriptor;
+	char *buffer;
+	size_t size;
 	size_t offset;
+	ssize_t received;
+	int descriptor;
+	int error;
+	int saved_errno;
 
-	descriptor = *(int *)argument;
+	buffer = NULL;
+
+	/* Opens the file and asks its size. */
+	descriptor = open(path, O_RDONLY);
+	if (descriptor < 0)
+		return -1;
+	error = fstat(descriptor, information);
+	if (error != 0)
+		goto failed;
+	if (information->st_size < 0 || information->st_size > RCCONF_FILE_CAPACITY) {
+		errno = EFBIG;
+		goto failed;
+	}
+
+	/* Reads it all. */
+	size = (size_t)information->st_size;
+	buffer = malloc(size + 1U);
+	if (buffer == NULL)
+		goto failed;
 	offset = 0;
+	while (offset < size) {
+		received = read(descriptor, buffer + offset, size - offset);
+		if (received < 0 && errno == EINTR)
+			continue;
+		if (received < 0)
+			goto failed;
+		if (received == 0)
+			break;
+		offset += (size_t)received;
+	}
+	(void)close(descriptor);
+	*text = buffer;
+	*length = offset;
 
-	/* Process each remaining element. */
-	while (offset < length) {
-		result = RCCONF_WRITE(descriptor, data + offset, length - offset);
+	/* Succeeded: the caller holds the text. */
+	return 0;
 
-		/* Checks the operation result. */
-		if (result > 0) {
-			offset += (size_t)result;
+failed:
+	saved_errno = errno;
+	free(buffer);
+	(void)close(descriptor);
+	errno = saved_errno;
+	return -1;
+}
+
+/*
+ * Finds the lines an edit acts on.  Blank lines and comments mean nothing:
+ * a new line goes after the last line of its block that does, so a comment
+ * above the next block stays with it.
+ */
+static void
+find_lines(
+	const char *text,
+	size_t length,
+	const struct rcconf_edit *edit,
+	struct rcconf_lines *lines)
+{
+	const char *content;
+	const char *newline;
+	size_t start;
+	size_t end;
+	size_t size;
+	size_t indent;
+	int in_services;
+	int in_service;
+	int in_settings;
+	int matched;
+
+	memset(lines, 0, sizeof(*lines));
+	in_services = 0;
+	in_service = 0;
+	in_settings = 0;
+
+	/* Takes one line at a time, with its newline where it has one. */
+	for (start = 0; start < length; start = end) {
+		newline = memchr(text + start, '\n', length - start);
+		end = length;
+		if (newline != NULL)
+			end = (size_t)(newline - text) + 1U;
+
+		/* The line without its end, and how far it is indented. */
+		size = end - start;
+		while (size != 0 && (text[start + size - 1U] == '\n' || text[start + size - 1U] == '\r'))
+			size--;
+		indent = 0;
+		while (indent < size && text[start + indent] == ' ')
+			indent++;
+
+		/* Passes over a blank line and a comment. */
+		if (indent == size || text[start + indent] == '#')
+			continue;
+		content = text + start + indent;
+		size -= indent;
+
+		/* A top-level key ends whatever block was open. */
+		if (indent == 0) {
+			in_services = line_key_is(content, size, "services");
+			in_service = 0;
+			in_settings = 0;
+			if (in_services)
+				lines->services_end = end;
+			continue;
+		}
+		if (!in_services)
+			continue;
+		lines->services_end = end;
+
+		/* A service's name opens its block. */
+		if (indent == 2) {
+			in_service = line_key_is(content, size, edit->service);
+			in_settings = 0;
+			if (in_service)
+				lines->service_end = end;
+			continue;
+		}
+		if (!in_service)
+			continue;
+		lines->service_end = end;
+
+		/* The service's own keys. */
+		if (indent == 4) {
+			in_settings = line_key_is(content, size, "settings");
+			if (in_settings)
+				lines->settings_end = end;
+			matched = line_key_is(content, size, "enabled");
+			if (matched) {
+				lines->enabled_start = start;
+				lines->enabled_end = end;
+			}
+
 			continue;
 		}
 
-		/* Handles the reported system error. */
-		if (result < 0 && errno == EINTR)
+		/* A line of its settings. */
+		if (!in_settings)
 			continue;
-
-		/* Checks the operation result. */
-		if (result == 0)
-			errno = EIO;
-
-		/* Reports operation failure. */
-		return -1;
+		lines->settings_end = end;
+		matched = 0;
+		if (edit->setting != NULL)
+			matched = line_key_is(content, size, edit->setting);
+		if (matched) {
+			lines->setting_start = start;
+			lines->setting_end = end;
+		}
 	}
+}
 
-	/* Reports successful completion. */
+/* Reports whether a line's key, up to its colon, is this one. */
+static int
+line_key_is(
+	const char *content,
+	size_t length,
+	const char *key)
+{
+	size_t key_length;
+	int difference;
+
+	/* The key and the colon after it must fit in the line. */
+	key_length = strlen(key);
+	if (length <= key_length || content[key_length] != ':')
+		return 0;
+
+	/* Compares the key itself. */
+	difference = memcmp(content, key, key_length);
+	if (difference != 0)
+		return 0;
+
+	/* Succeeded: the line is of that key. */
+	return 1;
+}
+
+/* Reads whether a service /etc/rc.conf does not name is enabled, as the defaults have it. */
+static int
+enabled_by_defaults(
+	const struct rcconf_edit *edit,
+	const char *path,
+	struct rcconf_model *model,
+	int *enabled)
+{
+	int error;
+
+	/* The configuration as it is now. */
+	error = rcconf_load_merged(edit->defaults_path, path, model);
+	if (error != 0)
+		return -1;
+
+	/* A service neither file names is not enabled. */
+	*enabled = 0;
+	error = rcconf_service_enabled(model, edit->service, enabled);
+	if (error != 0 && errno != ENOENT)
+		return -1;
+
+	/* Succeeded: the state to add the service with. */
 	return 0;
 }
 
-/* Supports the set enabled mutator operation. */
+/*
+ * Writes the text with the edit applied into output, which has room for the
+ * text and RCCONF_EDIT_CAPACITY more.  Reports 0 when there is nothing to
+ * change and 1 when output holds the new text.
+ */
 static int
-set_enabled_mutator(
-	struct rcconf_model *model,
-	void *opaque)
+edit_text(
+	const struct rcconf_edit *edit,
+	const struct rcconf_lines *lines,
+	int enabled_if_new,
+	const char *text,
+	size_t length,
+	char *output,
+	size_t *output_length)
 {
-	int function_result;
-	struct set_enabled_argument *argument;
+	char value[RCCONF_SETTING_VALUE_CAPACITY + 2];
+	char insert[RCCONF_EDIT_CAPACITY / 2];
+	const char *state;
+	const char *terminator;
+	size_t start;
+	size_t end;
+	int enabled;
 
-	argument = opaque;
+	/* The word for the enabled state, of the edit or of a service it adds. */
+	enabled = enabled_if_new;
+	if (edit->setting == NULL)
+		enabled = edit->enabled;
+	state = "false";
+	if (enabled)
+		state = "true";
 
-	/* Obtains the rcconf model set enabled result. */
-	function_result = rcconf_model_set_enabled(model, argument->service,
-					argument->enabled);
+	/* The value as the file writes it. */
+	value[0] = '\0';
+	if (edit->value != NULL)
+		format_value(edit->value, value, sizeof(value));
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Chooses the one place to change and what stands there afterwards. */
+	insert[0] = '\0';
+	if (edit->setting == NULL && lines->enabled_end != 0) {
+		/* The state's line is replaced. */
+		start = lines->enabled_start;
+		end = lines->enabled_end;
+		terminator = line_terminator(text, start, end);
+		(void)snprintf(insert, sizeof(insert), "    enabled: %s%s", state, terminator);
+	} else if (edit->setting == NULL) {
+		/* The file does not name the service: it is added. */
+		start = lines->services_end;
+		end = start;
+		(void)snprintf(insert, sizeof(insert), "  %s:\n    enabled: %s\n", edit->service, state);
+	} else if (edit->value == NULL) {
+		/* The setting's line is taken out. */
+		if (lines->setting_end == 0)
+			return 0;
+		start = lines->setting_start;
+		end = lines->setting_end;
+	} else if (lines->setting_end != 0) {
+		/* The setting's line is replaced. */
+		start = lines->setting_start;
+		end = lines->setting_end;
+		terminator = line_terminator(text, start, end);
+		(void)snprintf(insert, sizeof(insert), "      %s: %s%s", edit->setting, value, terminator);
+	} else if (lines->settings_end != 0) {
+		/* The service has settings: the line joins them. */
+		start = lines->settings_end;
+		end = start;
+		(void)snprintf(insert, sizeof(insert), "      %s: %s\n", edit->setting, value);
+	} else if (lines->service_end != 0) {
+		/* The service has no settings yet. */
+		start = lines->service_end;
+		end = start;
+		(void)snprintf(insert, sizeof(insert), "    settings:\n      %s: %s\n", edit->setting, value);
+	} else {
+		/* The file does not name the service: it is added with its setting. */
+		start = lines->services_end;
+		end = start;
+		(void)snprintf(insert, sizeof(insert), "  %s:\n    enabled: %s\n    settings:\n      %s: %s\n", edit->service, state, edit->setting, value);
+	}
+
+	/* Puts the change into the text. */
+	splice_text(text, length, start, end, insert, output, output_length);
+
+	/* Succeeded: output holds the new text. */
+	return 1;
+}
+
+/* Writes a value as a line of the file holds it, quoted when it must be. */
+static void
+format_value(
+	const char *value,
+	char *output,
+	size_t capacity)
+{
+	const char *double_quote;
+	char quote;
+	int plain;
+
+	/* A plain word needs no quotes. */
+	plain = plain_string(value);
+	if (plain) {
+		(void)snprintf(output, capacity, "%s", value);
+		return;
+	}
+
+	/* The quote the value does not hold encloses it. */
+	quote = '"';
+	double_quote = strchr(value, '"');
+	if (double_quote != NULL)
+		quote = '\'';
+	(void)snprintf(output, capacity, "%c%s%c", quote, value, quote);
+}
+
+/* The end of a line as it stands: CR LF, LF, a lone CR or nothing. */
+static const char *
+line_terminator(
+	const char *text,
+	size_t start,
+	size_t end)
+{
+	/* A line with a newline, with or without a carriage return before it. */
+	if (end > start && text[end - 1U] == '\n') {
+		if (end - start > 1U && text[end - 2U] == '\r')
+			return "\r\n";
+		return "\n";
+	}
+
+	/* The last line of a file that has no newline. */
+	if (end > start && text[end - 1U] == '\r')
+		return "\r";
+	return "";
+}
+
+/* Replaces the bytes from start to end with insert; start equal to end adds lines there. */
+static void
+splice_text(
+	const char *text,
+	size_t length,
+	size_t start,
+	size_t end,
+	const char *insert,
+	char *output,
+	size_t *output_length)
+{
+	size_t written;
+	size_t count;
+
+	/* The text before the change. */
+	memcpy(output, text, start);
+	written = start;
+
+	/* Lines added after a last line without a newline need one first. */
+	if (start == end && start != 0 && text[start - 1U] != '\n')
+		output[written++] = '\n';
+
+	/* The change, then the text after it. */
+	count = strlen(insert);
+	memcpy(output + written, insert, count);
+	written += count;
+	memcpy(output + written, text + end, length - end);
+	written += length - end;
+	*output_length = written;
+}
+
+/* Writes the new file's contents to the disk, with the old file's mode and owner, and closes it. */
+static int
+write_file(
+	int descriptor,
+	const char *data,
+	size_t length,
+	const struct stat *information)
+{
+	ssize_t written;
+	size_t offset;
+	uid_t user;
+	int error;
+	int saved_errno;
+
+	/* The mode stays, and so does the owner when root, who can give a file away, writes it. */
+	error = fchmod(descriptor, information->st_mode & 0777);
+	if (error != 0)
+		goto failed;
+	user = geteuid();
+	if (user == 0) {
+		error = fchown(descriptor, information->st_uid, information->st_gid);
+		if (error != 0)
+			goto failed;
+	}
+
+	/* Writes every byte. */
+	offset = 0;
+	while (offset < length) {
+		written = RCCONF_WRITE(descriptor, data + offset, length - offset);
+		if (written > 0) {
+			offset += (size_t)written;
+			continue;
+		}
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written == 0)
+			errno = EIO;
+		goto failed;
+	}
+
+	/* The data is on the disk before the file takes its name. */
+	error = RCCONF_FSYNC(descriptor);
+	if (error != 0)
+		goto failed;
+	error = close(descriptor);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the file holds the data. */
+	return 0;
+
+failed:
+	saved_errno = errno;
+	(void)close(descriptor);
+	errno = saved_errno;
+	return -1;
+}
+
+/* Reads the new file back and checks that it says what the edit meant. */
+static int
+verify_edit(
+	const char *path,
+	const struct rcconf_edit *edit,
+	struct rcconf_model *model)
+{
+	char value[RCCONF_SETTING_VALUE_CAPACITY];
+	int enabled;
+	int difference;
+	int error;
+
+	/* A new value is read with the defaults under it, as every reader does. */
+	if (edit->setting != NULL && edit->value != NULL) {
+		error = rcconf_load_merged(edit->defaults_path, path, model);
+	} else {
+		error = rcconf_load(path, model);
+	}
+	if (error != 0)
+		return -1;
+
+	/* The enabled state the edit set. */
+	if (edit->setting == NULL) {
+		error = rcconf_service_enabled(model, edit->service, &enabled);
+		if (error != 0 || enabled != edit->enabled) {
+			errno = EINVAL;
+			return -1;
+		}
+
+		return 0;
+	}
+
+	/* A removed setting is gone from the file. */
+	error = rcconf_setting_get(model, edit->service, edit->setting, value, sizeof(value));
+	if (edit->value == NULL) {
+		if (error == 0) {
+			errno = EINVAL;
+			return -1;
+		}
+
+		return 0;
+	}
+
+	/* The value the edit set. */
+	if (error != 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	difference = strcmp(value, edit->value);
+	if (difference != 0) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* Succeeded: the file says what was meant. */
+	return 0;
 }

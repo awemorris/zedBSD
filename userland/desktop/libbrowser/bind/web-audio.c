@@ -76,6 +76,7 @@
 #include "webaudio/seat.h"
 #include "webaudio/source.h"
 #include "webaudio/tap.h"
+#include "webaudio/worklet.h"
 
 #include <errno.h>
 #include <math.h>
@@ -323,6 +324,9 @@ static int web_audio_param_answer(int error, vm_value *result);
 static int web_audio_worklet_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_worklet_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_worklet_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_worklet_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_worklet_node_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_worklet_gone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_worklet_start(struct bind_window *window, struct webaudio_seat *seat, uint64_t *worker, uint64_t *stay);
 static int web_audio_worklet_record(struct bind_window *window, struct web_audio_worklets **record);
 static void web_audio_worklets_queue(struct web_audio_worklets *record, uint64_t worker);
@@ -500,6 +504,9 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "workletOpen", 2, web_audio_worklet_open },
 	{ "workletLive", 2, web_audio_worklet_live },
 	{ "workletEnd", 1, web_audio_worklet_end },
+	{ "workletMake", 5, web_audio_worklet_make },
+	{ "workletStart", 1, web_audio_worklet_node_start },
+	{ "workletGone", 2, web_audio_worklet_gone },
 	{ "livePosition", 2, web_audio_live_position },
 	{ "activated", 0, web_audio_activated },
 	{ "decodeStart", 2, web_audio_decode_start },
@@ -1691,6 +1698,172 @@ web_audio_script_make(
 	made->holds.script_outputs = setting.outputs;
 
 	/* Succeeded: the node's handle. */
+	return 0;
+}
+
+/*
+ * workletMake(context, inputs, outputs, counts, params): a new node of an
+ * audio worklet, and its handle.  counts is a list of the channels of each
+ * output, or null for the default; params is a list of four numbers for each
+ * parameter (its default, its bounds and whether it has a value for each
+ * frame).  The script checked them all.
+ */
+static int
+web_audio_worklet_make(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_worklet_setting setting;
+	struct webaudio_param_info *infos;
+	vm_value context;
+	vm_value counts;
+	vm_value params;
+	uint32_t *channels;
+	float *numbers;
+	float *given;
+	double inputs;
+	double outputs;
+	uint32_t number_count;
+	uint32_t given_count;
+	uint32_t param_count;
+	uint32_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The arguments that are read after calls that may collect. */
+	context = js_argument(args, count, 0);
+	counts = js_argument(args, count, 3);
+	params = js_argument(args, count, 4);
+	vm_pin_argument(realm->heap, &context);
+	vm_pin_argument(realm->heap, &counts);
+	vm_pin_argument(realm->heap, &params);
+
+	/* How many inputs and outputs. */
+	status = web_audio_number(realm, args, count, 1, &inputs);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &outputs);
+	if (status != 0)
+		return status;
+
+	/* The parameters' numbers, and the channels of each output when given, in memory of our own. */
+	numbers = NULL;
+	number_count = 0;
+	status = web_audio_floats(realm, &params, &numbers, &number_count);
+	if (status != 0)
+		return status;
+	given = NULL;
+	given_count = 0;
+	if (counts != VM_VALUE_NULL) {
+		status = web_audio_floats(realm, &counts, &given, &given_count);
+		if (status != 0) {
+			free(numbers);
+			return status;
+		}
+	}
+
+	/* The setting, which the graph copies. */
+	param_count = number_count / 4U;
+	infos = calloc((size_t)param_count + 1U, sizeof(*infos));
+	channels = calloc((size_t)given_count + 1U, sizeof(*channels));
+	if (infos == NULL || channels == NULL) {
+		status = ENOMEM;
+		goto done;
+	}
+	for (index = 0; index < param_count; index++) {
+		infos[index].value = numbers[index * 4U];
+		infos[index].least = numbers[index * 4U + 1U];
+		infos[index].most = numbers[index * 4U + 2U];
+		if (numbers[index * 4U + 3U] != 0.0f)
+			infos[index].each_frame = 1;
+	}
+	for (index = 0; index < given_count; index++)
+		channels[index] = web_audio_port(given[index]);
+	memset(&setting, 0, sizeof(setting));
+	if (counts != VM_VALUE_NULL) {
+		setting.counts = channels;
+		setting.outputs = given_count;
+	}
+	setting.params = infos;
+	setting.param_count = param_count;
+	setting.tag = portable_atomic_add_fetch(&web_audio_tags, 1, PORTABLE_RELAXED);
+
+	/* The node, its handle. */
+	handle = NULL;
+	status = web_audio_of(realm, context, WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status == 0)
+		status = web_audio_node_new(realm, handle, &webaudio_kind_worklet, web_audio_port(inputs), web_audio_port(outputs), &setting, result);
+
+done:
+	free(infos);
+	free(channels);
+	free(numbers);
+	free(given);
+
+	/* Succeeded or not: our own memory is let go, and the status tells which. */
+	return status;
+}
+
+/* workletStart(node): begins the running of a worklet's node, once its processor has been asked for. */
+static int
+web_audio_worklet_node_start(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The node's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node runs. */
+	webaudio_worklet_start(handle->holds.node);
+	return 0;
+}
+
+/* workletGone(context, tag): no processor will come for a node, so an offline computing no longer waits for it. */
+static int
+web_audio_worklet_gone(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	double tag;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle and the node's number. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &tag);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the computing goes on. */
+	webaudio_worklet_made(handle->holds.context->graph, (uint32_t)tag);
+	webaudio_offline_answered(handle->holds.context);
 	return 0;
 }
 

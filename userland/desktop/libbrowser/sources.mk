@@ -76,6 +76,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/async_iter.c \
 	$(LIBBROWSER_DIR)/vm/interpreter.c \
 	$(LIBBROWSER_DIR)/vm/raw.c \
+	$(LIBBROWSER_DIR)/vm/raw-vector.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
@@ -149,6 +150,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
 	$(LIBBROWSER_DIR)/js/builtin_collection.c \
+	$(LIBBROWSER_DIR)/js/builtin_weakref.c \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
 	$(LIBBROWSER_DIR)/js/tool.c \
 	$(LIBBROWSER_DIR)/wasm/module.c \
@@ -496,6 +498,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/net/cache.c \
 	$(LIBBROWSER_DIR)/net/loader.c \
 	$(LIBBROWSER_DIR)/net/loader-h2.c \
+	$(LIBBROWSER_DIR)/net/coding.c \
 	$(LIBBROWSER_DIR)/net/loader-progress.c \
 	$(LIBBROWSER_DIR)/net/loader-ws.c \
 	$(LIBBROWSER_DIR)/net/ws.c \
@@ -516,6 +519,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
 	$(LIBBROWSER_DIR)/storage/indexed-session.c \
 	$(LIBBROWSER_DIR)/storage/indexed-door.c \
+	$(LIBBROWSER_DIR)/storage/indexed-door-change.c \
 	$(LIBBROWSER_DIR)/storage/indexed-read.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
 	$(LIBBROWSER_DIR)/storage/indexed-engine.c \

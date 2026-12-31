@@ -54,8 +54,8 @@
 #define DECODING_SMOOTH		2
 #define DECODING_EFFICIENT	4
 
-/* The largest VP9 picture and rate the hardware decodes smoothly: 1080p at 60. */
-#define DECODING_VP9_SMOOTH_PIXELS	(1920U * 1080U)
+/* The largest picture decodingInfo calls smooth where the hardware decodes it, at the same rate: 1080p at 60. */
+#define DECODING_HARDWARE_SMOOTH_PIXELS	(1920U * 1080U)
 
 static int media_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int media_element_argument(struct vm_realm *realm, const vm_value *args, unsigned count, struct dom_element **element);
@@ -974,9 +974,10 @@ media_native_type(
  * mediaDecoding(type, use, kind, width, height, framerate): the bits 1 for a
  * configuration that can be decoded, 2 for one that decodes smoothly and 4
  * for one that decodes power efficiently; 0 for one that cannot be decoded.
- * Only a WebM video, VP9 which the hardware decodes, is power efficient.  use
- * is 1 for Media Source Extensions, else 0 (a file); kind is 1 for a video
- * and 2 for an audio.
+ * A video the hardware decodes is power efficient: a WebM one (VP9, taken
+ * only while the hardware decodes it) and an H.264 one within the largest
+ * picture the hardware takes.  use is 1 for Media Source Extensions, else 0
+ * (a file); kind is 1 for a video and 2 for an audio.
  */
 static int
 media_native_decoding(
@@ -993,8 +994,11 @@ media_native_decoding(
 	unsigned use;
 	uint32_t vp9_width;
 	uint32_t vp9_height;
+	uint32_t h264_width;
+	uint32_t h264_height;
 	uint64_t pixels;
 	uint64_t smooth_pixels;
+	int hardware;
 	int decoding;
 	int index;
 	int status;
@@ -1044,7 +1048,16 @@ media_native_decoding(
 			return 0;
 		}
 		decoding |= DECODING_EFFICIENT;
-		smooth_pixels = DECODING_VP9_SMOOTH_PIXELS;
+		smooth_pixels = DECODING_HARDWARE_SMOOTH_PIXELS;
+	} else {
+		/* Any other video is H.264: the hardware's where it takes a picture of this size, else the software decoder's. */
+		hardware = wb_media_type_h264_hardware(&h264_width, &h264_height);
+		if (hardware != 0 &&
+		    numbers[2] <= (double)h264_width &&
+		    numbers[3] <= (double)h264_height) {
+			decoding |= DECODING_EFFICIENT;
+			smooth_pixels = DECODING_HARDWARE_SMOOTH_PIXELS;
+		}
 	}
 	if (pixels <= smooth_pixels && numbers[4] <= DECODING_SMOOTH_RATE)
 		decoding |= DECODING_SMOOTH;

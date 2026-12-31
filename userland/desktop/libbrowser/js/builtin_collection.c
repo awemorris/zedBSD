@@ -196,9 +196,7 @@ static int collection_iterator(struct vm_realm *realm, vm_value this_value, uint
 static int collection_this(struct vm_realm *realm, vm_value value, uint32_t kinds, struct collection_table **table);
 static uint32_t collection_bits(const struct vm_realm *realm);
 static int collection_define(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native native, uint32_t bit, struct vm_function **function);
-static int collection_weak_key(vm_value key);
 static vm_value collection_normalize(vm_value key);
-static uint32_t collection_hash(struct vm_heap *heap, vm_value key);
 static int collection_same(vm_value left, vm_value right);
 static uint32_t collection_find(const struct collection_table *table, vm_value key, uint32_t hash);
 static int collection_put(struct vm_heap *heap, const vm_value *collection, vm_value key, vm_value value);
@@ -331,6 +329,80 @@ js_collection_step(
 
 	/* Reports that no more entries remain. */
 	return 0;
+}
+
+/*
+ * Tells whether a value may be held weakly: a weak collection's key, or what
+ * a WeakRef or a FinalizationRegistry is given.
+ */
+int
+js_can_be_held_weakly(
+	vm_value value)
+{
+	struct vm_cell *cell;
+	int is_object;
+	int is_cell;
+
+	/* An object. */
+	is_object = vm_value_is_object(value);
+	if (is_object)
+		return 1;
+
+	/* A symbol that Symbol.for did not make. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell)
+		return 0;
+	cell = vm_value_as_cell(value);
+	if (cell->type == &vm_symbol_type && !((struct vm_symbol *)cell)->registered)
+		return 1;
+
+	/* Anything else. */
+	return 0;
+}
+
+/*
+ * Reports a normalized key's hash: a string's by its characters, a BigInt's
+ * by its digits, an object's by its identity (not its address, which
+ * changes when the collector moves it), anything else by its bits (a
+ * symbol is never moved).
+ */
+uint32_t
+js_collection_hash(
+	struct vm_heap *heap,
+	vm_value key)
+{
+	const struct vm_cell_type *type;
+	struct vm_cell *cell;
+	uint64_t bits;
+	int is_cell;
+	int is_object;
+
+	/* A string by its characters, a BigInt by its digits (the cell's type read once). */
+	bits = key;
+	is_cell = vm_value_is_cell(key);
+	if (is_cell) {
+		cell = vm_value_as_cell(key);
+		type = cell->type;
+		if (type == &vm_string_type)
+			return vm_string_hash((struct vm_string *)cell);
+		if (type == &vm_bigint_type)
+			return vm_bigint_hash((struct vm_bigint *)cell);
+
+		/* An object by its identity, which it keeps wherever it is (a symbol, never moved, by its bits). */
+		if (type != &vm_symbol_type) {
+			is_object = vm_value_is_object(key);
+			if (is_object)
+				bits = vm_object_identity(heap, vm_object_of(vm_value_cell(cell)));
+		}
+	}
+
+	/* Mixed. */
+	bits ^= bits >> 33;
+	bits *= 0xff51afd7ed558ccdULL;
+	bits ^= bits >> 33;
+
+	/* Reports the hash. */
+	return (uint32_t)bits;
 }
 
 /* Marks the keys and values of a table. */
@@ -885,7 +957,7 @@ collection_get(
 
 	/* The key's entry. */
 	key = collection_normalize(js_argument(args, count, 0));
-	found = collection_find(table, key, collection_hash(realm->heap, key));
+	found = collection_find(table, key, js_collection_hash(realm->heap, key));
 	if (found != COLLECTION_NONE) {
 		entries = collection_entries_const(table);
 		*result = entries[found].value;
@@ -921,7 +993,7 @@ collection_set(
 
 	/* A WeakMap's key must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
-	weak_key = collection_weak_key(key);
+	weak_key = js_can_be_held_weakly(key);
 	object = vm_object_of(this_value);
 	if (object->kind == VM_KIND_WEAK_MAP && !weak_key) {
 		status = vm_throw_type_error(realm, "A WeakMap key has to be an object or an unregistered symbol");
@@ -965,7 +1037,7 @@ collection_add(
 
 	/* A WeakSet's value must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
-	weak_key = collection_weak_key(key);
+	weak_key = js_can_be_held_weakly(key);
 	object = vm_object_of(this_value);
 	if (object->kind == VM_KIND_WEAK_SET && !weak_key) {
 		status = vm_throw_type_error(realm, "A WeakSet holds only objects and unregistered symbols");
@@ -1005,7 +1077,7 @@ collection_has(
 
 	/* The key's entry. */
 	key = collection_normalize(js_argument(args, count, 0));
-	found = collection_find(table, key, collection_hash(realm->heap, key));
+	found = collection_find(table, key, js_collection_hash(realm->heap, key));
 	if (found != COLLECTION_NONE)
 		*result = VM_VALUE_TRUE;
 
@@ -1376,32 +1448,6 @@ collection_define(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Tells whether a value can be a weak collection's key: an object, or a symbol not in the registry. */
-static int
-collection_weak_key(
-	vm_value key)
-{
-	struct vm_cell *cell;
-	int is_object;
-	int is_cell;
-
-	/* An object. */
-	is_object = vm_value_is_object(key);
-	if (is_object)
-		return 1;
-
-	/* A symbol that Symbol.for did not make. */
-	is_cell = vm_value_is_cell(key);
-	if (!is_cell)
-		return 0;
-	cell = vm_value_as_cell(key);
-	if (cell->type == &vm_symbol_type && !((struct vm_symbol *)cell)->registered)
-		return 1;
-
-	/* Anything else. */
-	return 0;
-}
-
 /* Makes a key's one form: a number as an int32 when it is one, -0 as 0. */
 static vm_value
 collection_normalize(
@@ -1422,51 +1468,6 @@ collection_normalize(
 
 	/* The number's form. */
 	return vm_value_number(number);
-}
-
-/*
- * Reports a normalized key's hash: a string's by its characters, a BigInt's
- * by its digits, an object's by its identity (not its address, which
- * changes when the collector moves it), anything else by its bits (a
- * symbol is never moved).
- */
-static uint32_t
-collection_hash(
-	struct vm_heap *heap,
-	vm_value key)
-{
-	const struct vm_cell_type *type;
-	struct vm_cell *cell;
-	uint64_t bits;
-	int is_cell;
-	int is_object;
-
-	/* A string by its characters, a BigInt by its digits (the cell's type read once). */
-	bits = key;
-	is_cell = vm_value_is_cell(key);
-	if (is_cell) {
-		cell = vm_value_as_cell(key);
-		type = cell->type;
-		if (type == &vm_string_type)
-			return vm_string_hash((struct vm_string *)cell);
-		if (type == &vm_bigint_type)
-			return vm_bigint_hash((struct vm_bigint *)cell);
-
-		/* An object by its identity, which it keeps wherever it is (a symbol, never moved, by its bits). */
-		if (type != &vm_symbol_type) {
-			is_object = vm_value_is_object(key);
-			if (is_object)
-				bits = vm_object_identity(heap, vm_object_of(vm_value_cell(cell)));
-		}
-	}
-
-	/* Mixed. */
-	bits ^= bits >> 33;
-	bits *= 0xff51afd7ed558ccdULL;
-	bits ^= bits >> 33;
-
-	/* Reports the hash. */
-	return (uint32_t)bits;
 }
 
 /* Tells whether two normalized keys are the same (SameValueZero). */
@@ -1555,7 +1556,7 @@ collection_put(
 	/* A key present already has its value updated in place. */
 	owner = vm_object_of(*collection);
 	table = collection_table_cast(owner->internal);
-	hash = collection_hash(heap, key);
+	hash = js_collection_hash(heap, key);
 	found = collection_find(table, key, hash);
 	if (found != COLLECTION_NONE) {
 		entries = collection_entries(table);
@@ -1611,7 +1612,7 @@ collection_remove(
 	uint32_t *link;
 
 	/* The key's entry. */
-	hash = collection_hash(heap, key);
+	hash = js_collection_hash(heap, key);
 	found = collection_find(table, key, hash);
 	if (found == COLLECTION_NONE)
 		return 0;

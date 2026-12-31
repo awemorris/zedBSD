@@ -6,9 +6,18 @@
  */
 
 /*
- * The Brotli decoder: a whole stream of RFC 7932 decoded into a buffer the
- * caller holds.  The buffer is also the history the stream's backward
- * references read, so no window of its own is kept.
+ * The Brotli decoder: a stream of RFC 7932 decoded into a buffer the caller
+ * holds.  The buffer is also the history the stream's backward references
+ * read, so no window of its own is kept here (stream.c keeps one for a stream
+ * that comes in pieces).
+ *
+ * The stream may come in pieces: the decoder runs until it needs more input or
+ * more room, and is run again with them.  Its place in the stream is a phase
+ * and what the phase has done.  What is read is read in units of less than a
+ * kilobyte: when the input ends inside one, the reader goes back to where the
+ * unit began and the unit is read again once there is more.  The decoder's
+ * state is changed only after the last bit of a unit was there, apart from
+ * tables that reading the unit again fills with the same values.
  *
  * Every number read from the stream is checked before it is used as an index
  * or a length, and every failure is EINVAL (an allocation that fails is
@@ -64,11 +73,51 @@
 #define BROTLI_BLOCK_INSERT		1U
 #define BROTLI_BLOCK_DISTANCE		2U
 
+/*
+ * The bytes of input that are enough to read one literal (a block switch and
+ * the literal take less than 9 bytes), so that no check for the end of the
+ * input is needed while there are that many.
+ */
+#define BROTLI_LITERAL_AHEAD		32U
+
+/* The room of output a dictionary word never passes: its prefix, word and suffix are shorter. */
+#define BROTLI_WORD_ROOM		64U
+
+/* The two steps of reading a context map: its code, and then its entries and the last bit. */
+#define BROTLI_MAP_CODE			0U
+#define BROTLI_MAP_ENTRIES		1U
+
+/*
+ * Where the decoder is in the stream.  The steps from COMMAND to WORD are the
+ * parts of one command of a compressed meta-block.
+ */
+enum brotli_phase {
+	BROTLI_PHASE_WINDOW = 0,	/* The window size at the start of the stream. */
+	BROTLI_PHASE_HEADER,		/* The start of a meta-block. */
+	BROTLI_PHASE_SKIP,		/* The bytes of a meta-block of metadata. */
+	BROTLI_PHASE_RAW,		/* The bytes of an uncompressed meta-block. */
+	BROTLI_PHASE_TYPES,		/* The block types of the three categories. */
+	BROTLI_PHASE_PARAMETERS,	/* The distance parameters, context modes and literal trees. */
+	BROTLI_PHASE_LITERAL_MAP,
+	BROTLI_PHASE_DISTANCE_TREES,
+	BROTLI_PHASE_DISTANCE_MAP,
+	BROTLI_PHASE_CODES,		/* The prefix codes of the meta-block. */
+	BROTLI_PHASE_COMMAND,		/* The insert-and-copy length of a command. */
+	BROTLI_PHASE_LITERALS,
+	BROTLI_PHASE_DISTANCE,
+	BROTLI_PHASE_COPY,		/* A copy from the output, of which nothing more is read. */
+	BROTLI_PHASE_WORD,		/* A dictionary word, of which nothing more is read. */
+	BROTLI_PHASE_NEXT,		/* The end of a meta-block. */
+	BROTLI_PHASE_END,		/* The padding at the end of the stream. */
+	BROTLI_PHASE_DONE
+};
+
 
 /*
  * The bits of the input, taken from the least significant bit of each byte
  * (RFC 1.5.1).  Reading past the end of the input yields zeros and sets
- * overrun, which the callers look at before they trust what they read.
+ * overrun, which the callers look at before they trust what they read.  final
+ * says that the input at hand is the last of the stream.
  */
 struct brotli_bits {
 	const unsigned char *in;
@@ -77,6 +126,7 @@ struct brotli_bits {
 	uint64_t acc;
 	unsigned count;
 	int overrun;
+	int final;
 };
 
 /*
@@ -135,18 +185,55 @@ struct brotli_mark {
 	unsigned char value;
 };
 
+/* Where the bit reader was at the start of a unit, to go back to when the input ends inside it. */
+struct brotli_mark_place {
+	size_t pos;
+	uint64_t acc;
+	unsigned count;
+};
+
+/* What the start of a meta-block says (RFC 9.2). */
+struct brotli_header {
+	unsigned last;
+	unsigned last_empty;
+	unsigned metadata;
+	unsigned uncompressed;
+	size_t length;			/* The bytes of metadata, or of output the meta-block makes. */
+};
+
 /*
  * Everything one decoding holds: the input, the output and how far it has
- * come, the last distances, the block categories of the meta-block being
- * decoded, its context maps and its prefix codes.  It lives from the start of
- * brotli_decode to its end; the prefix codes (literal_codes, insert_codes,
- * distance_codes and the pool their tables are in) live for one meta-block.
- * The other codes and their tables are inside the structure, and are built
- * again for each use; only the depth code is built once for the stream.
- * The three context tables are filled once, at the start of the stream.
+ * come, where it is in the stream, the last distances, the block categories of
+ * the meta-block being decoded, its context maps and its prefix codes.  It
+ * lives from brotli_state_create to brotli_state_destroy; the prefix codes
+ * (literal_codes, insert_codes, distance_codes and the pool their tables are
+ * in) live for one meta-block.  The other codes and their tables are inside
+ * the structure, and are built again for each use; only the depth code is
+ * built once for the stream.  The three context tables are filled once, at
+ * the start of the stream.
  */
 struct brotli_state {
 	struct brotli_bits bits;
+	brotli_alloc_func get;
+	brotli_free_func give;
+	void *opaque;
+	enum brotli_phase phase;
+	unsigned last;			/* The meta-block being decoded is the last. */
+	size_t meta_left;		/* The bytes the meta-block still has to make or to skip. */
+	unsigned category;		/* The category whose block types are read next. */
+	unsigned map_step;		/* The step of the context map being read. */
+	unsigned map_runs;
+	size_t map_filled;
+	size_t code_index;		/* The prefix code being read, of code_total. */
+	size_t code_total;
+	uint32_t insert_left;		/* The literals the command still has. */
+	uint32_t copy_length;		/* The command's copy length. */
+	uint32_t copy_left;		/* What of a copy is still to be written. */
+	size_t copy_distance;
+	size_t word_id;
+	int implicit;			/* The command's distance is the last one. */
+	uint32_t insert_length;		/* The literals the command had at its start. */
+	size_t command_bit;		/* The bit of the input, as brotli_bits_consumed counts, at which the command started. */
 	unsigned char *out;
 	size_t out_size;
 	size_t out_pos;
@@ -309,16 +396,39 @@ static int brotli_read_block_count(struct brotli_bits *bits, const struct brotli
 static int brotli_read_block_header(struct brotli_state *state, unsigned category);
 static int brotli_block_switch(struct brotli_bits *bits, struct brotli_block *block);
 static int brotli_read_context_map(struct brotli_state *state, unsigned trees, size_t size, unsigned char *map);
+static int brotli_read_map_steps(struct brotli_state *state, unsigned trees, size_t size, unsigned char *map);
 static void brotli_restore_recency(unsigned char *map, size_t size, unsigned trees);
 static int brotli_read_distance(struct brotli_state *state, unsigned symbol, size_t *distance);
 static int brotli_copy_word(struct brotli_state *state, unsigned length, size_t word_id, size_t room);
 static void brotli_capitalize(unsigned char *word, size_t length, int every);
 static void brotli_fill_contexts(struct brotli_state *state);
-static int brotli_decode_commands(struct brotli_state *state, size_t length);
-static int brotli_read_prefix_codes(struct brotli_state *state);
-static int brotli_compressed_block(struct brotli_state *state, size_t length);
-static int brotli_skip_metadata(struct brotli_state *state);
-static int brotli_stream(struct brotli_state *state);
+static void brotli_release(struct brotli_state *state);
+static void brotli_unit_begin(const struct brotli_state *state, struct brotli_mark_place *place);
+static int brotli_unit_end(struct brotli_state *state, const struct brotli_mark_place *place, int error);
+static int brotli_switch_unit(struct brotli_state *state, struct brotli_block *block);
+static int brotli_read_header(struct brotli_bits *bits, struct brotli_header *header);
+static int brotli_read_metadata_header(struct brotli_bits *bits, size_t *length);
+static int brotli_run_window(struct brotli_state *state);
+static int brotli_run_header(struct brotli_state *state);
+static int brotli_run_skip(struct brotli_state *state);
+static int brotli_run_raw(struct brotli_state *state);
+static int brotli_run_types(struct brotli_state *state);
+static int brotli_run_parameters(struct brotli_state *state);
+static int brotli_run_map(struct brotli_state *state);
+static int brotli_run_distance_trees(struct brotli_state *state);
+static int brotli_start_codes(struct brotli_state *state);
+static int brotli_run_codes(struct brotli_state *state);
+static int brotli_run_commands(struct brotli_state *state);
+static int brotli_run_command(struct brotli_state *state);
+static __inline unsigned brotli_literal_tree(const struct brotli_state *state, unsigned type, size_t position);
+static int brotli_read_literals_ahead(struct brotli_state *state);
+static int brotli_run_literals(struct brotli_state *state);
+static int brotli_run_distance(struct brotli_state *state);
+static int brotli_run_copy(struct brotli_state *state);
+static int brotli_run_word(struct brotli_state *state);
+static int brotli_end_command(struct brotli_state *state);
+static int brotli_run_next(struct brotli_state *state);
+static int brotli_run_end(struct brotli_state *state);
 
 /*
  * Decodes a whole Brotli stream into out.
@@ -338,19 +448,108 @@ brotli_decode(
 {
 	struct brotli_state *state;
 	size_t consumed;
+	int result;
+	int error;
+
+	/* Gets the decoder. */
+	error = brotli_state_create(&state, NULL, NULL, NULL);
+	if (error != 0)
+		return error;
+
+	/* Gives it the whole stream and the whole room, and runs it once. */
+	brotli_state_input(state, in, in_size, 1);
+	brotli_state_output(state, out, out_size, 0);
+	result = brotli_state_run(state);
+
+	/* A stream that does not fit the output is a stream that cannot be decoded here. */
+	error = result;
+	if (result != BROTLI_CORE_DONE && result != ENOMEM)
+		error = EINVAL;
+
+	/* Reports how much was written and read when the stream was good. */
+	if (error == 0) {
+		/* The bytes of the input the stream took are the whole bytes the bit reader has taken from it. */
+		consumed = state->bits.pos - (state->bits.count >> 3);
+		*out_length = state->out_pos;
+		*in_used = consumed;
+	}
+
+	/* Gives the decoder back. */
+	brotli_state_destroy(state);
+
+	/* Reports whether the stream was decoded. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the stream is in out. */
+	return 0;
+}
+
+/*
+ * Gets the memory a decoder takes when its caller gives no functions.
+ */
+void *
+brotli_default_get(
+	void *opaque,
+	size_t size)
+{
+	void *memory;
+
+	(void)opaque;
+
+	/* Takes it from the C library. */
+	memory = malloc(size);
+
+	/* Succeeded: the memory, or NULL when there is none. */
+	return memory;
+}
+
+/*
+ * Gives back memory brotli_default_get got.
+ */
+void
+brotli_default_give(
+	void *opaque,
+	void *address)
+{
+	(void)opaque;
+
+	/* Gives it back to the C library. */
+	free(address);
+}
+
+/*
+ * Makes a decoder at the start of a stream.  get and give are the functions it
+ * takes its memory with, or NULL for malloc and free.
+ */
+int
+brotli_state_create(
+	struct brotli_state **made,
+	brotli_alloc_func get,
+	brotli_free_func give,
+	void *opaque)
+{
+	struct brotli_state *state;
 	unsigned value;
 	int error;
 
+	/* Takes the C library's memory when the caller gave no functions. */
+	if (get == NULL)
+		get = brotli_default_get;
+	if (give == NULL)
+		give = brotli_default_give;
+
 	/* Gets the decoder's tables. */
-	state = malloc(sizeof(*state));
+	state = get(opaque, sizeof(*state));
 	if (state == NULL)
 		return ENOMEM;
 
-	/* Starts with the first byte of the input and an empty output. */
+	/* Starts with no input, no output and the first phase. */
 	memset(state, 0, sizeof(*state));
-	brotli_bits_init(&state->bits, in, in_size);
-	state->out = out;
-	state->out_size = out_size;
+	state->get = get;
+	state->give = give;
+	state->opaque = opaque;
+	brotli_bits_init(&state->bits, NULL, 0);
 
 	/*
 	 * The ring of the last four distances starts as 4, 11, 15, 16 (the last
@@ -366,33 +565,194 @@ brotli_decode(
 	for (value = 0; value < BROTLI_DEPTH_ALPHABET; value++)
 		brotli_lengths_add(&state->lengths, value, brotli_depth_lengths[value]);
 	error = brotli_code_build(&state->depth_code, &state->lengths, state->depth_table);
+	if (error != 0) {
+		give(opaque, state);
+		return error;
+	}
 
 	/* Fills the tables the literal context modes look up. */
 	brotli_fill_contexts(state);
 
-	/* Decodes the stream; the code above fails only if the table of lengths is wrong. */
-	if (error == 0)
-		error = brotli_stream(state);
+	/* Succeeded: the decoder is ready for the first bytes. */
+	*made = state;
+	return 0;
+}
 
-	/* Reports how much was written and read when the stream was good. */
-	if (error == 0) {
-		/* The bytes of the input the stream took are the whole bytes the bit reader has taken from it. */
-		consumed = state->bits.pos - (state->bits.count >> 3);
-		*out_length = state->out_pos;
-		*in_used = consumed;
+/*
+ * Gives a decoder back (NULL: nothing).
+ */
+void
+brotli_state_destroy(
+	struct brotli_state *state)
+{
+	brotli_free_func give;
+	void *opaque;
+
+	/* There is nothing to give back. */
+	if (state == NULL)
+		return;
+
+	/* Gives back the meta-block's codes, if one was being decoded, and then the decoder. */
+	brotli_release(state);
+	give = state->give;
+	opaque = state->opaque;
+	give(opaque, state);
+}
+
+/*
+ * Points the decoder at the input it has not taken yet.  final says that no
+ * input follows it.  The bits it already holds stay.
+ */
+void
+brotli_state_input(
+	struct brotli_state *state,
+	const unsigned char *in,
+	size_t size,
+	int final)
+{
+	/* The command's start is counted from the start of the input the reader is pointed at. */
+	state->command_bit -= state->bits.pos * 8U;
+
+	/* Reads the bytes from the start of what was given. */
+	state->bits.in = in;
+	state->bits.size = size;
+	state->bits.pos = 0;
+	state->bits.overrun = 0;
+	state->bits.final = final;
+}
+
+/*
+ * Tells how many bytes of the input the decoder took; the whole bytes it still
+ * holds in its accumulator count as taken.
+ */
+size_t
+brotli_state_taken(
+	const struct brotli_state *state)
+{
+	/* Succeeded: the bytes moved into the accumulator or past it. */
+	return state->bits.pos;
+}
+
+/*
+ * Tells how many whole bytes the accumulator still holds: after the stream
+ * ended they are bytes behind it.
+ */
+size_t
+brotli_state_left(
+	const struct brotli_state *state)
+{
+	/* Succeeded: the whole bytes. */
+	return state->bits.count >> 3;
+}
+
+/*
+ * Points the decoder at its output: position bytes of out, of size bytes, are
+ * what the stream made last.
+ */
+void
+brotli_state_output(
+	struct brotli_state *state,
+	unsigned char *out,
+	size_t size,
+	size_t position)
+{
+	/* Writes after what is already there. */
+	state->out = out;
+	state->out_size = size;
+	state->out_pos = position;
+}
+
+/*
+ * Tells how far the output is filled.
+ */
+size_t
+brotli_state_made(
+	const struct brotli_state *state)
+{
+	/* Succeeded: the position in the output. */
+	return state->out_pos;
+}
+
+/*
+ * Tells the window of the stream in bytes, or 0 until its first bits are read.
+ */
+size_t
+brotli_state_window(
+	const struct brotli_state *state)
+{
+	/* Succeeded: the window. */
+	return state->window;
+}
+
+/*
+ * Decodes on from where the decoder is.  Returns BROTLI_CORE_DONE when the
+ * stream ended, BROTLI_CORE_INPUT when it needs more input (all of the input
+ * it was given is used apart from the unit it stopped in),
+ * BROTLI_CORE_OUTPUT when the output is full, EINVAL for a damaged stream and
+ * ENOMEM when there is no memory.  After an error it is of no more use.
+ */
+int
+brotli_state_run(
+	struct brotli_state *state)
+{
+	int error;
+
+	/* Does one phase of the stream after another until it ends or something stops it. */
+	while (state->phase != BROTLI_PHASE_DONE) {
+		error = 0;
+
+		/* Does the phase the decoder is in. */
+		switch (state->phase) {
+		case BROTLI_PHASE_WINDOW:
+			error = brotli_run_window(state);
+			break;
+		case BROTLI_PHASE_HEADER:
+			error = brotli_run_header(state);
+			break;
+		case BROTLI_PHASE_SKIP:
+			error = brotli_run_skip(state);
+			break;
+		case BROTLI_PHASE_RAW:
+			error = brotli_run_raw(state);
+			break;
+		case BROTLI_PHASE_TYPES:
+			error = brotli_run_types(state);
+			break;
+		case BROTLI_PHASE_PARAMETERS:
+			error = brotli_run_parameters(state);
+			break;
+		case BROTLI_PHASE_LITERAL_MAP:
+		case BROTLI_PHASE_DISTANCE_MAP:
+			error = brotli_run_map(state);
+			break;
+		case BROTLI_PHASE_DISTANCE_TREES:
+			error = brotli_run_distance_trees(state);
+			break;
+		case BROTLI_PHASE_CODES:
+			error = brotli_run_codes(state);
+			break;
+		case BROTLI_PHASE_COMMAND:
+		case BROTLI_PHASE_LITERALS:
+		case BROTLI_PHASE_DISTANCE:
+		case BROTLI_PHASE_COPY:
+		case BROTLI_PHASE_WORD:
+			error = brotli_run_commands(state);
+			break;
+		case BROTLI_PHASE_NEXT:
+			error = brotli_run_next(state);
+			break;
+		case BROTLI_PHASE_END:
+			error = brotli_run_end(state);
+			break;
+		case BROTLI_PHASE_DONE:
+			break;
+		}
+		if (error != 0)
+			return error;
 	}
 
-	/* Gives the tables back. */
-	free(state->literal_codes);
-	free(state->pool);
-	free(state);
-
-	/* Reports whether the stream was decoded. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the stream is in out. */
-	return 0;
+	/* Succeeded: the stream ended. */
+	return BROTLI_CORE_DONE;
 }
 
 /*
@@ -410,6 +770,7 @@ brotli_bits_init(
 	bits->acc = 0;
 	bits->count = 0;
 	bits->overrun = 0;
+	bits->final = 1;
 }
 
 /*
@@ -1203,6 +1564,7 @@ brotli_block_switch(
 	struct brotli_block *block)
 {
 	unsigned next;
+	uint32_t count;
 	int symbol;
 	int error;
 
@@ -1221,13 +1583,16 @@ brotli_block_switch(
 	} else {
 		next = (unsigned)symbol - 2U;
 	}
-	block->previous_type = block->type;
-	block->type = next;
 
 	/* Reads how long the new block is. */
-	error = brotli_read_block_count(bits, &block->count_code, &block->remaining);
+	error = brotli_read_block_count(bits, &block->count_code, &count);
 	if (error != 0)
 		return error;
+
+	/* Changes the category only now that the whole switch was there. */
+	block->previous_type = block->type;
+	block->type = next;
+	block->remaining = count;
 
 	/* Succeeded: the block has begun. */
 	return 0;
@@ -1237,6 +1602,8 @@ brotli_block_switch(
  * Reads a context map (RFC 7.3): size numbers of trees, each below trees,
  * written with a prefix code of their own, in which some symbols stand for
  * runs of zeros, and then optionally turned back from move-to-front form.
+ * Returns BROTLI_CORE_INPUT when the input ends before the map does, and is
+ * then called again with the same arguments once there is more.
  */
 static int
 brotli_read_context_map(
@@ -1245,68 +1612,101 @@ brotli_read_context_map(
 	size_t size,
 	unsigned char *map)
 {
-	size_t filled;
+	int error;
+
+	/* Reads on from the step the map is at. */
+	error = brotli_read_map_steps(state, trees, size, map);
+	if (error == BROTLI_CORE_INPUT)
+		return error;
+
+	/* The next map starts with its code, whether this one was read or refused. */
+	state->map_step = BROTLI_MAP_CODE;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the map names a tree below trees for every place. */
+	return 0;
+}
+
+/*
+ * The units of a context map: the runs and the code, each entry, and the last
+ * bit.
+ */
+static int
+brotli_read_map_steps(
+	struct brotli_state *state,
+	unsigned trees,
+	size_t size,
+	unsigned char *map)
+{
+	struct brotli_mark_place place;
 	size_t run;
 	unsigned runs;
+	unsigned value;
 	unsigned flag;
 	uint32_t extra;
 	int symbol;
 	int error;
 
-	/* Reads how many symbols stand for runs: none, or 1 to 16. */
-	runs = 0;
-	flag = brotli_bits_read(&state->bits, 1);
-	if (flag != 0)
-		runs = brotli_bits_read(&state->bits, 4) + 1U;
+	if (state->map_step == BROTLI_MAP_CODE) {
+		/* Reads how many symbols stand for runs (none, or 1 to 16), and the map's code. */
+		brotli_unit_begin(state, &place);
+		runs = 0;
+		flag = brotli_bits_read(&state->bits, 1);
+		if (flag != 0)
+			runs = brotli_bits_read(&state->bits, 4) + 1U;
 
-	/* Refuses a map that ran out of input. */
-	if (state->bits.overrun != 0)
-		return EINVAL;
-
-	/* Reads the code of the map: the value 0, the runs, and the values 1 to trees - 1. */
-	error = brotli_read_code(state, &state->map_code, trees + runs, state->map_table);
-	if (error != 0)
-		return error;
+		/* The code's alphabet is the value 0, the runs, and the values 1 to trees - 1. */
+		error = brotli_read_code(state, &state->map_code, trees + runs, state->map_table);
+		error = brotli_unit_end(state, &place, error);
+		if (error != 0)
+			return error;
+		state->map_runs = runs;
+		state->map_filled = 0;
+		state->map_step = BROTLI_MAP_ENTRIES;
+	}
 
 	/* Fills the map. */
-	filled = 0;
-	while (filled < size) {
+	runs = state->map_runs;
+	while (state->map_filled < size) {
+		/* Reads one entry: a single zero, a run of zeros, or a nonzero value. */
+		brotli_unit_begin(state, &place);
 		symbol = brotli_read_symbol(&state->bits, &state->map_code);
-		if (symbol < 0)
-			return EINVAL;
-
-		/* A symbol is a single zero, a run of zeros, or a nonzero value. */
-		if (symbol == 0) {
-			map[filled] = 0;
-			filled++;
-		} else if ((unsigned)symbol <= runs) {
+		error = 0;
+		value = 0;
+		run = 1;
+		if (symbol < 0) {
+			error = EINVAL;
+		} else if (symbol != 0 && (unsigned)symbol <= runs) {
 			/* Run symbol S stands for 2 to the S zeros, and S bits more. */
 			extra = brotli_bits_read(&state->bits, (unsigned)symbol);
-			if (state->bits.overrun != 0)
-				return EINVAL;
+			run = ((size_t)1 << symbol) + extra;
 
 			/* Refuses a run that passes the end of the map. */
-			run = ((size_t)1 << symbol) + extra;
-			if (run > size - filled)
-				return EINVAL;
-
-			/* Writes the zeros. */
-			memset(map + filled, 0, run);
-			filled += run;
-		} else {
-			map[filled] = (unsigned char)((unsigned)symbol - runs);
-			filled++;
+			if (run > size - state->map_filled)
+				error = EINVAL;
+		} else if (symbol != 0) {
+			value = (unsigned)symbol - runs;
 		}
+		error = brotli_unit_end(state, &place, error);
+		if (error != 0)
+			return error;
+
+		/* Writes the entry, or the run of zeros. */
+		memset(map + state->map_filled, (int)value, run);
+		state->map_filled += run;
 	}
 
 	/* Reads whether the values are positions in a move-to-front list. */
+	brotli_unit_begin(state, &place);
 	flag = brotli_bits_read(&state->bits, 1);
-	if (state->bits.overrun != 0)
-		return EINVAL;
+	error = brotli_unit_end(state, &place, 0);
+	if (error != 0)
+		return error;
 	if (flag != 0)
 		brotli_restore_recency(map, size, trees);
 
-	/* Succeeded: the map names a tree below trees for every place. */
+	/* Succeeded: the map is filled. */
 	return 0;
 }
 
@@ -1682,222 +2082,474 @@ brotli_fill_contexts(
 }
 
 /*
- * Decodes the commands of one compressed meta-block (RFC 9.3): each is an
- * insert-and-copy length, that many literals, and a distance (explicit or
- * the last one), and ends the meta-block when its length is reached.
+ * Gives back the codes of the meta-block, when there are any.
+ */
+static void
+brotli_release(
+	struct brotli_state *state)
+{
+	/* The array of codes. */
+	if (state->literal_codes != NULL)
+		state->give(state->opaque, state->literal_codes);
+	state->literal_codes = NULL;
+
+	/* The pool their tables are in. */
+	if (state->pool != NULL)
+		state->give(state->opaque, state->pool);
+	state->pool = NULL;
+}
+
+/*
+ * Remembers where the bit reader is at the start of a unit.
+ */
+static void
+brotli_unit_begin(
+	const struct brotli_state *state,
+	struct brotli_mark_place *place)
+{
+	/* The bits still to be read are these three. */
+	place->pos = state->bits.pos;
+	place->acc = state->bits.acc;
+	place->count = state->bits.count;
+}
+
+/*
+ * Ends a unit that was read with the error error.  When the input ended inside
+ * it, whatever the reading made of the zeros that stood in for the rest, the
+ * reader goes back to the unit's start and BROTLI_CORE_INPUT is returned
+ * (EINVAL when no more input follows).
  */
 static int
-brotli_decode_commands(
+brotli_unit_end(
 	struct brotli_state *state,
-	size_t length)
+	const struct brotli_mark_place *place,
+	int error)
 {
-	struct brotli_block *literal_block;
-	struct brotli_block *insert_block;
-	struct brotli_block *distance_block;
-	unsigned char *out;
-	size_t end;
-	size_t max_distance;
-	size_t distance;
-	size_t started;
-	size_t position;
-	size_t before;
-	size_t source;
-	size_t word_id;
-	uint32_t insert_length;
-	uint32_t copy_length;
-	uint32_t i;
-	unsigned cell;
-	unsigned insert_code;
-	unsigned copy_code;
-	unsigned context;
-	unsigned mode;
-	unsigned previous;
-	unsigned before_previous;
-	unsigned tree;
-	int symbol;
-	int error;
-	int push;
-
-	/* The meta-block ends where its length takes it. */
-	out = state->out;
-	end = state->out_pos + length;
-	literal_block = &state->block[BROTLI_BLOCK_LITERAL];
-	insert_block = &state->block[BROTLI_BLOCK_INSERT];
-	distance_block = &state->block[BROTLI_BLOCK_DISTANCE];
-
-	/* Decodes commands until the meta-block's bytes are all there. */
-	while (state->out_pos < end) {
-		/* Remembers where the command starts, to see that it moves the stream on. */
-		started = state->out_pos;
-		before = brotli_bits_consumed(&state->bits);
-
-		/* Starts a new block of insert-and-copy lengths when the last one is used up. */
-		if (insert_block->types >= 2U) {
-			if (insert_block->remaining == 0) {
-				error = brotli_block_switch(&state->bits, insert_block);
-				if (error != 0)
-					return error;
-			}
-			insert_block->remaining--;
-		}
-
-		/* Reads the insert-and-copy length symbol. */
-		symbol = brotli_read_symbol(&state->bits, &state->insert_codes[insert_block->type]);
-		if (symbol < 0)
+	/* Looks at the end of the input first: it is why a unit may seem damaged. */
+	if (state->bits.overrun != 0) {
+		/* A stream with no more input ended too early. */
+		if (state->bits.final != 0)
 			return EINVAL;
 
-		/* Splits it into an insert length code and a copy length code. */
-		cell = (unsigned)symbol >> 6;
-		insert_code = brotli_cell_insert[cell] + (((unsigned)symbol >> 3) & 7U);
-		copy_code = brotli_cell_copy[cell] + ((unsigned)symbol & 7U);
-
-		/* Reads the extra bits of the two lengths and works them out. */
-		insert_length = brotli_insert_base[insert_code] + brotli_bits_read(&state->bits, brotli_insert_extra[insert_code]);
-		copy_length = brotli_copy_base[copy_code] + brotli_bits_read(&state->bits, brotli_copy_extra[copy_code]);
-		if (state->bits.overrun != 0)
-			return EINVAL;
-
-		/* Refuses an insert longer than the meta-block has left. */
-		if (insert_length > end - state->out_pos)
-			return EINVAL;
-
-		/* Reads the literals, each with the code its two previous bytes and the block type pick. */
-		for (i = 0; i < insert_length; i++) {
-			/* Starts a new block of literals when the last one is used up. */
-			if (literal_block->types >= 2U) {
-				if (literal_block->remaining == 0) {
-					error = brotli_block_switch(&state->bits, literal_block);
-					if (error != 0)
-						return error;
-				}
-				literal_block->remaining--;
-			}
-
-			/* Finds the context from the two bytes before this one, in the block type's context mode. */
-			position = state->out_pos;
-			previous = 0;
-			before_previous = 0;
-			if (position > 0)
-				previous = out[position - 1U];
-			if (position > 1U)
-				before_previous = out[position - 2U];
-			mode = state->context_mode[literal_block->type];
-			if (mode == 0) {
-				context = previous & 0x3fU;
-			} else if (mode == 1U) {
-				context = previous >> 2;
-			} else if (mode == 2U) {
-				context = state->utf8_last[previous] | state->utf8_before[before_previous];
-			} else {
-				context = ((unsigned)state->signed_class[previous] << 3) | state->signed_class[before_previous];
-			}
-
-			/* Reads the literal with the tree the context map names. */
-			tree = state->literal_map[64U * literal_block->type + context];
-			symbol = brotli_read_symbol(&state->bits, &state->literal_codes[tree]);
-			if (symbol < 0)
-				return EINVAL;
-			out[position] = (unsigned char)symbol;
-			state->out_pos++;
-		}
-
-		/* Ends the meta-block when the literals filled it: the copy length is then of no use. */
-		if (state->out_pos == end)
-			break;
-
-		/* Reads the distance: the last one again, or one written with the code the copy length and the block type pick. */
-		push = 1;
-		if (cell < 2U) {
-			distance = state->ring[0];
-			push = 0;
-		} else {
-			/* Starts a new block of distances when the last one is used up. */
-			if (distance_block->types >= 2U) {
-				if (distance_block->remaining == 0) {
-					error = brotli_block_switch(&state->bits, distance_block);
-					if (error != 0)
-						return error;
-				}
-				distance_block->remaining--;
-			}
-
-			/* Picks the tree by the copy length: 2, 3, 4, or more. */
-			context = 3;
-			if (copy_length < 5U)
-				context = copy_length - 2U;
-			tree = state->distance_map[4U * distance_block->type + context];
-
-			/* Reads the distance symbol and works the distance out from it. */
-			symbol = brotli_read_symbol(&state->bits, &state->distance_codes[tree]);
-			if (symbol < 0)
-				return EINVAL;
-			error = brotli_read_distance(state, (unsigned)symbol, &distance);
-			if (error != 0)
-				return error;
-			if (symbol == 0)
-				push = 0;
-		}
-
-		/* The furthest back a reference may go is the window, or all of the output so far. */
-		max_distance = state->window;
-		if (state->out_pos < max_distance)
-			max_distance = state->out_pos;
-
-		/* A distance within reach copies from the output, the bytes it writes being readable at once. */
-		if (distance <= max_distance) {
-			/* Refuses a copy longer than the meta-block has left. */
-			if (copy_length > end - state->out_pos)
-				return EINVAL;
-
-			source = state->out_pos - distance;
-			if (distance >= copy_length) {
-				memcpy(out + state->out_pos, out + source, copy_length);
-			} else {
-				for (i = 0; i < copy_length; i++)
-					out[state->out_pos + i] = out[source + i];
-			}
-			state->out_pos += copy_length;
-		} else {
-			/* A distance beyond reach names a word of the static dictionary, and is not remembered. */
-			push = 0;
-			word_id = distance - max_distance - 1U;
-			error = brotli_copy_word(state, copy_length, word_id, end - state->out_pos);
-			if (error != 0)
-				return error;
-		}
-
-		/* Remembers the distance among the last four. */
-		if (push != 0) {
-			state->ring[3] = state->ring[2];
-			state->ring[2] = state->ring[1];
-			state->ring[1] = state->ring[0];
-			state->ring[0] = distance;
-		}
-
-		/*
-		 * Refuses a command that read no bits and wrote no byte when nothing counts down between
-		 * commands: it would be repeated for ever.  A block of insert-and-copy lengths or of distances
-		 * that counts its commands makes such a command a step towards the next block switch, which
-		 * does read bits.
-		 */
-		if (insert_block->types < 2U && distance_block->types < 2U &&
-		    state->out_pos == started && brotli_bits_consumed(&state->bits) == before)
-			return EINVAL;
-		if (state->bits.overrun != 0)
-			return EINVAL;
+		/* Goes back, to read the unit again once there is more. */
+		state->bits.pos = place->pos;
+		state->bits.acc = place->acc;
+		state->bits.count = place->count;
+		state->bits.overrun = 0;
+		return BROTLI_CORE_INPUT;
 	}
 
-	/* Succeeded: the meta-block's bytes are all in the output. */
+	/* Reports what was wrong with what was read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the unit was all there. */
 	return 0;
 }
 
 /*
- * Reads the prefix codes of a meta-block: the literal codes, the insert-and-
- * copy length codes and the distance codes (RFC 9.2).  Their tables are in a
- * pool of memory that lasts until the meta-block is done.
+ * Reads a block switch of a category as a unit of its own.
  */
 static int
-brotli_read_prefix_codes(
+brotli_switch_unit(
+	struct brotli_state *state,
+	struct brotli_block *block)
+{
+	struct brotli_mark_place place;
+	int error;
+
+	/* The switch changes the category only when all of it was there. */
+	brotli_unit_begin(state, &place);
+	error = brotli_block_switch(&state->bits, block);
+	error = brotli_unit_end(state, &place, error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new block has begun. */
+	return 0;
+}
+
+/*
+ * Reads the start of a meta-block (RFC 9.2): whether it is the last, and what
+ * it holds.
+ */
+static int
+brotli_read_header(
+	struct brotli_bits *bits,
+	struct brotli_header *header)
+{
+	unsigned digits;
+	uint32_t value;
+	int error;
+
+	memset(header, 0, sizeof(*header));
+
+	/* Reads whether it is the last one, and whether that one is empty, which ends the stream. */
+	header->last = brotli_bits_read(bits, 1);
+	if (header->last != 0)
+		header->last_empty = brotli_bits_read(bits, 1);
+	if (bits->overrun != 0)
+		return EINVAL;
+	if (header->last_empty != 0)
+		return 0;
+
+	/* Reads how many hexadecimal digits the length has: 11 is none, and then the meta-block is metadata. */
+	digits = brotli_bits_read(bits, 2);
+	if (bits->overrun != 0)
+		return EINVAL;
+	if (digits == 3U) {
+		header->metadata = 1;
+		error = brotli_read_metadata_header(bits, &header->length);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Reads the length (one less than it is), whose last digit is not zero when it has five or six. */
+	digits += 4U;
+	value = brotli_bits_read(bits, 4U * digits);
+	if (bits->overrun != 0)
+		return EINVAL;
+	if (digits > 4U && (value >> (4U * (digits - 1U))) == 0)
+		return EINVAL;
+	header->length = (size_t)value + 1U;
+
+	/* A meta-block that is not the last may be uncompressed: its bytes follow the next byte boundary. */
+	if (header->last == 0)
+		header->uncompressed = brotli_bits_read(bits, 1);
+	if (bits->overrun != 0)
+		return EINVAL;
+	if (header->uncompressed != 0) {
+		error = brotli_bits_align(bits);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the header is read. */
+	return 0;
+}
+
+/*
+ * Reads the rest of the header of a meta-block that carries metadata (RFC
+ * 9.2): a reserved bit, the number of bytes the length takes, the length, and
+ * the padding to a byte boundary.  *length is the bytes of metadata.
+ */
+static int
+brotli_read_metadata_header(
+	struct brotli_bits *bits,
+	size_t *length)
+{
+	unsigned reserved;
+	unsigned width;
+	uint32_t skip;
+	int error;
+
+	/* Reads the reserved bit, which must be zero, and how many bytes the length has. */
+	reserved = brotli_bits_read(bits, 1);
+	width = brotli_bits_read(bits, 2);
+	if (reserved != 0)
+		return EINVAL;
+
+	/* Reads the length (one less than it is), which has no zero last byte. */
+	skip = 0;
+	if (width != 0) {
+		skip = brotli_bits_read(bits, 8U * width);
+		if (bits->overrun != 0)
+			return EINVAL;
+		if (width > 1U && (skip >> (8U * (width - 1U))) == 0)
+			return EINVAL;
+		skip += 1U;
+	}
+
+	/* Skips the padding. */
+	error = brotli_bits_align(bits);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the metadata follows. */
+	*length = skip;
+	return 0;
+}
+
+/*
+ * Reads the window size, which limits how far back a reference may go.
+ */
+static int
+brotli_run_window(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	unsigned window_bits;
+	int error;
+
+	/* Reads it, and refuses a size the format does not have. */
+	brotli_unit_begin(state, &place);
+	window_bits = brotli_read_window_bits(&state->bits);
+	error = 0;
+	if (window_bits == 0)
+		error = EINVAL;
+	error = brotli_unit_end(state, &place, error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the meta-blocks follow. */
+	state->window = ((size_t)1 << window_bits) - 16U;
+	state->phase = BROTLI_PHASE_HEADER;
+	return 0;
+}
+
+/*
+ * Reads the start of a meta-block and goes to the phase its contents have.
+ */
+static int
+brotli_run_header(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	struct brotli_header header;
+	int error;
+
+	/* Reads the header as one unit. */
+	brotli_unit_begin(state, &place);
+	error = brotli_read_header(&state->bits, &header);
+	error = brotli_unit_end(state, &place, error);
+	if (error != 0)
+		return error;
+
+	/* Keeps what the meta-block is. */
+	state->last = header.last;
+	state->meta_left = header.length;
+
+	/* Goes on with what follows the header. */
+	if (header.last_empty != 0) {
+		state->phase = BROTLI_PHASE_END;
+	} else if (header.metadata != 0) {
+		state->phase = BROTLI_PHASE_SKIP;
+	} else if (header.uncompressed != 0) {
+		state->phase = BROTLI_PHASE_RAW;
+	} else {
+		state->category = 0;
+		state->phase = BROTLI_PHASE_TYPES;
+	}
+
+	/* Succeeded: the header is behind. */
+	return 0;
+}
+
+/*
+ * Drops the metadata, as much of it as the input has.
+ */
+static int
+brotli_run_skip(
+	struct brotli_state *state)
+{
+	size_t there;
+	size_t take;
+
+	/* The bytes at hand are those in the accumulator and those still in the input. */
+	there = (state->bits.count >> 3) + (state->bits.size - state->bits.pos);
+	take = state->meta_left;
+	if (take > there)
+		take = there;
+	brotli_bits_take(&state->bits, NULL, take);
+	state->meta_left -= take;
+
+	/* The meta-block ends with its last byte. */
+	if (state->meta_left == 0) {
+		state->phase = BROTLI_PHASE_NEXT;
+		return 0;
+	}
+
+	/* A stream with no more input ended too early. */
+	if (state->bits.final != 0)
+		return EINVAL;
+	return BROTLI_CORE_INPUT;
+}
+
+/*
+ * Copies the bytes of an uncompressed meta-block to the output, as many as the
+ * input has and the output has room for.
+ */
+static int
+brotli_run_raw(
+	struct brotli_state *state)
+{
+	size_t room;
+	size_t there;
+	size_t take;
+
+	/* The meta-block ends with its last byte. */
+	if (state->meta_left == 0) {
+		state->phase = BROTLI_PHASE_NEXT;
+		return 0;
+	}
+
+	/* Stops when the output is full. */
+	room = state->out_size - state->out_pos;
+	if (room == 0)
+		return BROTLI_CORE_OUTPUT;
+
+	/* Stops when the input is used up. */
+	there = (state->bits.count >> 3) + (state->bits.size - state->bits.pos);
+	if (there == 0) {
+		if (state->bits.final != 0)
+			return EINVAL;
+		return BROTLI_CORE_INPUT;
+	}
+
+	/* Copies the smallest of the three amounts. */
+	take = state->meta_left;
+	if (take > room)
+		take = room;
+	if (take > there)
+		take = there;
+	brotli_bits_take(&state->bits, state->out + state->out_pos, take);
+	state->out_pos += take;
+	state->meta_left -= take;
+
+	/* Succeeded: more of the meta-block is in the output. */
+	return 0;
+}
+
+/*
+ * Reads the block types of the three categories, one unit each.
+ */
+static int
+brotli_run_types(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	int error;
+
+	/* Reads the categories that are not read yet. */
+	while (state->category < 3U) {
+		brotli_unit_begin(state, &place);
+		error = brotli_read_block_header(state, state->category);
+		error = brotli_unit_end(state, &place, error);
+		if (error != 0)
+			return error;
+		state->category++;
+	}
+
+	/* Succeeded: the parameters follow. */
+	state->phase = BROTLI_PHASE_PARAMETERS;
+	return 0;
+}
+
+/*
+ * Reads the distance parameters, the context mode of each literal block type
+ * and the number of literal trees.
+ */
+static int
+brotli_run_parameters(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	unsigned npostfix;
+	unsigned ndirect;
+	unsigned trees;
+	unsigned i;
+	int error;
+
+	/* The low bits kept apart, and the number of direct distances. */
+	brotli_unit_begin(state, &place);
+	npostfix = brotli_bits_read(&state->bits, 2);
+	ndirect = brotli_bits_read(&state->bits, 4) << npostfix;
+
+	/* The context mode of each literal block type. */
+	for (i = 0; i < state->block[BROTLI_BLOCK_LITERAL].types; i++)
+		state->context_mode[i] = (unsigned char)brotli_bits_read(&state->bits, 2);
+
+	/* The number of trees of literals. */
+	trees = brotli_read_number(&state->bits);
+	error = brotli_unit_end(state, &place, 0);
+	if (error != 0)
+		return error;
+	state->npostfix = npostfix;
+	state->ndirect = ndirect;
+	state->literal_trees = trees;
+
+	/* A map is written only for more than one tree; tree 0 is for all otherwise. */
+	if (trees >= 2U) {
+		state->phase = BROTLI_PHASE_LITERAL_MAP;
+	} else {
+		memset(state->literal_map, 0, sizeof(state->literal_map));
+		state->phase = BROTLI_PHASE_DISTANCE_TREES;
+	}
+
+	/* Succeeded: the parameters are kept. */
+	return 0;
+}
+
+/*
+ * Reads the map from a literal block type and context to a tree, or the one
+ * from a distance block type and context, as the phase says.
+ */
+static int
+brotli_run_map(
+	struct brotli_state *state)
+{
+	size_t size;
+	int error;
+
+	/* The literal map has 64 contexts for every block type, and the distance map 4. */
+	if (state->phase == BROTLI_PHASE_LITERAL_MAP) {
+		size = 64U * (size_t)state->block[BROTLI_BLOCK_LITERAL].types;
+		error = brotli_read_context_map(state, state->literal_trees, size, state->literal_map);
+	} else {
+		size = 4U * (size_t)state->block[BROTLI_BLOCK_DISTANCE].types;
+		error = brotli_read_context_map(state, state->distance_trees, size, state->distance_map);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the distance trees follow the literal map, and the prefix codes the distance map. */
+	if (state->phase == BROTLI_PHASE_LITERAL_MAP) {
+		state->phase = BROTLI_PHASE_DISTANCE_TREES;
+	} else {
+		state->phase = BROTLI_PHASE_CODES;
+	}
+	return 0;
+}
+
+/*
+ * Reads the number of distance trees.
+ */
+static int
+brotli_run_distance_trees(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	unsigned trees;
+	int error;
+
+	/* Reads the number as one unit. */
+	brotli_unit_begin(state, &place);
+	trees = brotli_read_number(&state->bits);
+	error = brotli_unit_end(state, &place, 0);
+	if (error != 0)
+		return error;
+	state->distance_trees = trees;
+
+	/* A map is written only for more than one tree; tree 0 is for all otherwise. */
+	if (trees >= 2U) {
+		state->phase = BROTLI_PHASE_DISTANCE_MAP;
+	} else {
+		memset(state->distance_map, 0, sizeof(state->distance_map));
+		state->phase = BROTLI_PHASE_CODES;
+	}
+
+	/* Succeeded: the number is kept. */
+	return 0;
+}
+
+/*
+ * Gets the memory for the prefix codes of a meta-block: the literal codes, the
+ * insert-and-copy length codes and the distance codes (RFC 9.2), in one array,
+ * and a pool for their tables that lasts until the meta-block is done.
+ */
+static int
+brotli_start_codes(
 	struct brotli_state *state)
 {
 	size_t literal_count;
@@ -1905,8 +2557,7 @@ brotli_read_prefix_codes(
 	size_t distance_count;
 	size_t distance_alphabet;
 	size_t pool_size;
-	size_t i;
-	int error;
+	size_t array_size;
 
 	/* Works out how many codes of each kind there are, and how many entries the pool needs at most. */
 	literal_count = state->literal_trees;
@@ -1917,247 +2568,573 @@ brotli_read_prefix_codes(
 		    insert_count * BROTLI_TABLE_ROOM((size_t)704U) +
 		    distance_count * BROTLI_TABLE_ROOM(distance_alphabet);
 
-	/* Gets the array of codes and the pool their tables are in. */
-	state->literal_codes = malloc((literal_count + insert_count + distance_count) * sizeof(*state->literal_codes));
+	/* Gets the array of codes. */
+	array_size = (literal_count + insert_count + distance_count) * sizeof(*state->literal_codes);
+	state->literal_codes = state->get(state->opaque, array_size);
 	if (state->literal_codes == NULL)
 		return ENOMEM;
 	state->insert_codes = state->literal_codes + literal_count;
 	state->distance_codes = state->insert_codes + insert_count;
-	state->pool = malloc(pool_size * sizeof(*state->pool));
+
+	/* Gets the pool their tables are in. */
+	state->pool = state->get(state->opaque, pool_size * sizeof(*state->pool));
 	if (state->pool == NULL)
 		return ENOMEM;
 	state->pool_used = 0;
+	state->code_index = 0;
+	state->code_total = literal_count + insert_count + distance_count;
 
-	/* Reads the literal codes. */
-	for (i = 0; i < literal_count; i++) {
-		error = brotli_read_code(state, &state->literal_codes[i], 256, state->pool + state->pool_used);
-		if (error != 0)
-			return error;
-		state->pool_used += state->literal_codes[i].size;
-	}
-
-	/* Reads the insert-and-copy length codes. */
-	for (i = 0; i < insert_count; i++) {
-		error = brotli_read_code(state, &state->insert_codes[i], 704, state->pool + state->pool_used);
-		if (error != 0)
-			return error;
-		state->pool_used += state->insert_codes[i].size;
-	}
-
-	/* Reads the distance codes. */
-	for (i = 0; i < distance_count; i++) {
-		error = brotli_read_code(state, &state->distance_codes[i], (unsigned)distance_alphabet, state->pool + state->pool_used);
-		if (error != 0)
-			return error;
-		state->pool_used += state->distance_codes[i].size;
-	}
-
-	/* Succeeded: the codes are ready. */
+	/* Succeeded: the codes can be read. */
 	return 0;
 }
 
 /*
- * Decodes a compressed meta-block of the given length: its header (RFC 9.2)
- * and its commands.
+ * Reads the prefix codes of a meta-block, one unit each.
  */
 static int
-brotli_compressed_block(
-	struct brotli_state *state,
-	size_t length)
+brotli_run_codes(
+	struct brotli_state *state)
 {
-	unsigned category;
-	unsigned i;
+	struct brotli_mark_place place;
+	struct brotli_code *code;
+	unsigned alphabet;
+	size_t literal_count;
+	size_t insert_count;
 	int error;
 
-	/* Reads the block types of the three categories. */
-	for (category = 0; category < 3U; category++) {
-		error = brotli_read_block_header(state, category);
+	/* Gets the memory once for the meta-block. */
+	if (state->literal_codes == NULL) {
+		error = brotli_start_codes(state);
+		if (error != 0)
+			return error;
+	}
+	literal_count = state->literal_trees;
+	insert_count = state->block[BROTLI_BLOCK_INSERT].types;
+
+	/* Reads the codes that are not read yet, in the order of the array. */
+	while (state->code_index < state->code_total) {
+		/* The alphabet depends on the kind of the code. */
+		if (state->code_index < literal_count) {
+			alphabet = 256U;
+		} else if (state->code_index < literal_count + insert_count) {
+			alphabet = 704U;
+		} else {
+			alphabet = 16U + state->ndirect + (48U << state->npostfix);
+		}
+
+		/* Reads the code into the array and its table into the pool. */
+		code = &state->literal_codes[state->code_index];
+		brotli_unit_begin(state, &place);
+		error = brotli_read_code(state, code, alphabet, state->pool + state->pool_used);
+		error = brotli_unit_end(state, &place, error);
+		if (error != 0)
+			return error;
+		state->pool_used += code->size;
+		state->code_index++;
+	}
+
+	/* Succeeded: the commands follow. */
+	state->phase = BROTLI_PHASE_COMMAND;
+	return 0;
+}
+
+/*
+ * Decodes the commands of a compressed meta-block (RFC 9.3): each is an
+ * insert-and-copy length, that many literals, and a distance (explicit or the
+ * last one), and the meta-block ends when its length is reached.
+ */
+static int
+brotli_run_commands(
+	struct brotli_state *state)
+{
+	int error;
+
+	/*
+	 * Does the parts of one command after another until the meta-block is
+	 * done.  Each part falls through to the one that follows it, so that a
+	 * whole command runs without going round the switch.
+	 */
+	for (;;) {
+		error = 0;
+
+		/* Does the part the command is at, and those after it. */
+		switch (state->phase) {
+		case BROTLI_PHASE_COMMAND:
+			error = brotli_run_command(state);
+			if (error != 0)
+				return error;
+			/* fall through */
+		case BROTLI_PHASE_LITERALS:
+			error = brotli_run_literals(state);
+			if (error != 0)
+				return error;
+			if (state->phase != BROTLI_PHASE_DISTANCE)
+				break;
+			/* fall through */
+		case BROTLI_PHASE_DISTANCE:
+			error = brotli_run_distance(state);
+			if (error != 0)
+				return error;
+			if (state->phase != BROTLI_PHASE_COPY)
+				break;
+			/* fall through */
+		case BROTLI_PHASE_COPY:
+			error = brotli_run_copy(state);
+			break;
+		case BROTLI_PHASE_WORD:
+			error = brotli_run_word(state);
+			break;
+		default:
+			/* The meta-block is done. */
+			return 0;
+		}
+		if (error != 0)
+			return error;
+	}
+}
+
+/*
+ * Reads the insert-and-copy length of a command.
+ */
+static int
+brotli_run_command(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	struct brotli_block *block;
+	uint32_t insert_length;
+	uint32_t copy_length;
+	unsigned cell;
+	unsigned insert_code;
+	unsigned copy_code;
+	int symbol;
+	int error;
+
+	/* Starts a new block of insert-and-copy lengths when the last one is used up. */
+	block = &state->block[BROTLI_BLOCK_INSERT];
+	if (block->types >= 2U && block->remaining == 0) {
+		error = brotli_switch_unit(state, block);
 		if (error != 0)
 			return error;
 	}
 
-	/* Reads the distance parameters: the low bits kept apart, and the number of direct distances. */
-	state->npostfix = brotli_bits_read(&state->bits, 2);
-	state->ndirect = brotli_bits_read(&state->bits, 4) << state->npostfix;
+	/* Reads the insert-and-copy length symbol and the extra bits of the two lengths. */
+	state->command_bit = brotli_bits_consumed(&state->bits);
+	brotli_unit_begin(state, &place);
+	symbol = brotli_read_symbol(&state->bits, &state->insert_codes[block->type]);
+	insert_length = 0;
+	copy_length = 0;
+	cell = 0;
+	error = EINVAL;
+	if (symbol >= 0) {
+		/* Splits the symbol into an insert length code and a copy length code. */
+		cell = (unsigned)symbol >> 6;
+		insert_code = brotli_cell_insert[cell] + (((unsigned)symbol >> 3) & 7U);
+		copy_code = brotli_cell_copy[cell] + ((unsigned)symbol & 7U);
 
-	/* Reads the context mode of each literal block type. */
-	for (i = 0; i < state->block[BROTLI_BLOCK_LITERAL].types; i++)
-		state->context_mode[i] = (unsigned char)brotli_bits_read(&state->bits, 2);
-	if (state->bits.overrun != 0)
-		return EINVAL;
-
-	/* Reads the map from a literal block type and context to a tree, or takes tree 0 for all. */
-	state->literal_trees = brotli_read_number(&state->bits);
-	if (state->literal_trees >= 2U) {
-		error = brotli_read_context_map(state, state->literal_trees,
-						64U * (size_t)state->block[BROTLI_BLOCK_LITERAL].types,
-						state->literal_map);
-		if (error != 0)
-			return error;
-	} else {
-		memset(state->literal_map, 0, sizeof(state->literal_map));
+		/* Reads the extra bits and works the lengths out. */
+		insert_length = brotli_insert_base[insert_code] + brotli_bits_read(&state->bits, brotli_insert_extra[insert_code]);
+		copy_length = brotli_copy_base[copy_code] + brotli_bits_read(&state->bits, brotli_copy_extra[copy_code]);
+		error = 0;
 	}
-
-	/* Reads the map from a distance block type and context to a tree, or takes tree 0 for all. */
-	state->distance_trees = brotli_read_number(&state->bits);
-	if (state->distance_trees >= 2U) {
-		error = brotli_read_context_map(state, state->distance_trees,
-						4U * (size_t)state->block[BROTLI_BLOCK_DISTANCE].types,
-						state->distance_map);
-		if (error != 0)
-			return error;
-	} else {
-		memset(state->distance_map, 0, sizeof(state->distance_map));
-	}
-
-	/* Refuses an input that ended in the header. */
-	if (state->bits.overrun != 0)
-		return EINVAL;
-
-	/* Reads the prefix codes, and decodes the commands with them. */
-	error = brotli_read_prefix_codes(state);
-	if (error == 0)
-		error = brotli_decode_commands(state, length);
-
-	/* Gives the codes of the meta-block back. */
-	free(state->literal_codes);
-	free(state->pool);
-	state->literal_codes = NULL;
-	state->pool = NULL;
-
-	/* Reports whether the meta-block was decoded. */
+	error = brotli_unit_end(state, &place, error);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the meta-block's bytes are in the output. */
+	/* Refuses an insert longer than the meta-block has left. */
+	if (insert_length > state->meta_left)
+		return EINVAL;
+
+	/* Counts the command in its block, and keeps what it asks for. */
+	if (block->types >= 2U)
+		block->remaining--;
+	state->insert_length = insert_length;
+	state->insert_left = insert_length;
+	state->copy_length = copy_length;
+	state->implicit = 0;
+	if (cell < 2U)
+		state->implicit = 1;
+	state->phase = BROTLI_PHASE_LITERALS;
+
+	/* Succeeded: the literals follow. */
 	return 0;
 }
 
 /*
- * Reads the rest of a meta-block that carries metadata (RFC 9.2) and skips
- * it: a reserved bit, the number of bytes the length takes, the length, the
- * padding to a byte boundary, and the metadata.
+ * Finds the tree of the literal at position of the output, from the two bytes
+ * before it in the context mode of the block type, and the context map.
  */
-static int
-brotli_skip_metadata(
-	struct brotli_state *state)
+static __inline unsigned
+brotli_literal_tree(
+	const struct brotli_state *state,
+	unsigned type,
+	size_t position)
 {
-	unsigned reserved;
-	unsigned width;
-	uint32_t skip;
-	int error;
+	unsigned previous;
+	unsigned before_previous;
+	unsigned context;
+	unsigned mode;
 
-	/* Reads the reserved bit, which must be zero, and how many bytes the length has. */
-	reserved = brotli_bits_read(&state->bits, 1);
-	width = brotli_bits_read(&state->bits, 2);
-	if (reserved != 0)
-		return EINVAL;
+	/* Takes the two bytes before this one, or 0 where there are none. */
+	previous = 0;
+	before_previous = 0;
+	if (position > 0)
+		previous = state->out[position - 1U];
+	if (position > 1U)
+		before_previous = state->out[position - 2U];
 
-	/* Reads the length (one less than it is), which has no zero last byte. */
-	skip = 0;
-	if (width != 0) {
-		skip = brotli_bits_read(&state->bits, 8U * width);
-		if (state->bits.overrun != 0)
-			return EINVAL;
-		if (width > 1U && (skip >> (8U * (width - 1U))) == 0)
-			return EINVAL;
-		skip += 1U;
+	/* Makes the context of them in the mode of the block type. */
+	mode = state->context_mode[type];
+	if (mode == 0) {
+		context = previous & 0x3fU;
+	} else if (mode == 1U) {
+		context = previous >> 2;
+	} else if (mode == 2U) {
+		context = state->utf8_last[previous] | state->utf8_before[before_previous];
+	} else {
+		context = ((unsigned)state->signed_class[previous] << 3) | state->signed_class[before_previous];
 	}
 
-	/* Skips the padding and then the metadata. */
-	error = brotli_bits_align(&state->bits);
-	if (error != 0)
-		return error;
-	brotli_bits_take(&state->bits, NULL, skip);
-	if (state->bits.overrun != 0)
-		return EINVAL;
-
-	/* Succeeded: the metadata is behind. */
-	return 0;
+	/* Succeeded: the tree the context map names. */
+	return state->literal_map[64U * type + context];
 }
 
 /*
- * Decodes a stream: the window size and then meta-blocks up to the last one
- * (RFC 9, 10), each empty, metadata, uncompressed or compressed.
+ * Reads literals while the input holds more than enough bytes for one, so that
+ * the end of the input need not be looked for.
  */
 static int
-brotli_stream(
+brotli_read_literals_ahead(
 	struct brotli_state *state)
 {
-	unsigned window_bits;
-	unsigned last;
-	unsigned last_empty;
-	unsigned digits;
-	unsigned uncompressed;
-	size_t length;
-	uint32_t value;
+	struct brotli_block *block;
+	size_t position;
+	size_t run;
+	size_t i;
+	unsigned tree;
+	int symbol;
 	int error;
 
-	/* Reads the window size, which limits how far back a reference may go. */
-	window_bits = brotli_read_window_bits(&state->bits);
-	if (window_bits == 0)
-		return EINVAL;
-	state->window = ((size_t)1 << window_bits) - 16U;
+	/* Reads no more literals than the command has and the output has room for. */
+	block = &state->block[BROTLI_BLOCK_LITERAL];
+	position = state->out_pos;
+	run = state->insert_left;
+	if (run > state->out_size - position)
+		run = state->out_size - position;
 
-	/* Decodes the meta-blocks. */
-	last = 0;
-	while (last == 0) {
-		/* Reads whether it is the last one, and whether that one is empty, which ends the stream. */
-		last = brotli_bits_read(&state->bits, 1);
-		last_empty = 0;
-		if (last != 0)
-			last_empty = brotli_bits_read(&state->bits, 1);
-		if (state->bits.overrun != 0)
-			return EINVAL;
-		if (last_empty != 0)
+	/* Reads the literals, each with the code its two previous bytes and the block type pick. */
+	for (i = 0; i < run; i++) {
+		if (state->bits.size - state->bits.pos < BROTLI_LITERAL_AHEAD)
 			break;
 
-		/* Reads how many hexadecimal digits the length has: 11 is none, and then the meta-block is metadata. */
-		digits = brotli_bits_read(&state->bits, 2);
-		if (state->bits.overrun != 0)
-			return EINVAL;
-		if (digits == 3U) {
-			error = brotli_skip_metadata(state);
-			if (error != 0)
-				return error;
-			continue;
+		/* Starts a new block of literals when the last one is used up. */
+		if (block->types >= 2U) {
+			if (block->remaining == 0) {
+				error = brotli_block_switch(&state->bits, block);
+				if (error != 0)
+					return error;
+			}
+			block->remaining--;
 		}
 
-		/* Reads the length (one less than it is), whose last digit is not zero when it has five or six. */
-		digits += 4U;
-		value = brotli_bits_read(&state->bits, 4U * digits);
-		if (state->bits.overrun != 0)
+		/* Reads the literal with the tree of its context. */
+		tree = brotli_literal_tree(state, block->type, position);
+		symbol = brotli_read_symbol(&state->bits, &state->literal_codes[tree]);
+		if (symbol < 0)
 			return EINVAL;
-		if (digits > 4U && (value >> (4U * (digits - 1U))) == 0)
-			return EINVAL;
-		length = (size_t)value + 1U;
+		state->out[position] = (unsigned char)symbol;
+		position++;
+	}
 
-		/* Refuses a meta-block that does not fit the output. */
-		if (length > state->out_size - state->out_pos)
-			return EINVAL;
+	/* Keeps how far the literals came. */
+	state->insert_left -= (uint32_t)i;
+	state->meta_left -= i;
+	state->out_pos = position;
 
-		/* A meta-block that is not the last may be uncompressed: its bytes follow the next byte boundary. */
-		uncompressed = 0;
-		if (last == 0)
-			uncompressed = brotli_bits_read(&state->bits, 1);
-		if (state->bits.overrun != 0)
-			return EINVAL;
-		if (uncompressed != 0) {
-			error = brotli_bits_align(&state->bits);
+	/* Succeeded: the literals that could be read at once are in the output. */
+	return 0;
+}
+
+/*
+ * Reads the literals of a command.
+ */
+static int
+brotli_run_literals(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	struct brotli_block *block;
+	unsigned tree;
+	int symbol;
+	int error;
+
+	/* Reads as many as the input surely holds. */
+	error = brotli_read_literals_ahead(state);
+	if (error != 0)
+		return error;
+
+	/* Reads the last ones of the input one unit at a time. */
+	block = &state->block[BROTLI_BLOCK_LITERAL];
+	while (state->insert_left > 0) {
+		if (state->out_pos >= state->out_size)
+			return BROTLI_CORE_OUTPUT;
+
+		/* Starts a new block of literals when the last one is used up. */
+		if (block->types >= 2U && block->remaining == 0) {
+			error = brotli_switch_unit(state, block);
 			if (error != 0)
 				return error;
-			brotli_bits_take(&state->bits, state->out + state->out_pos, length);
-			if (state->bits.overrun != 0)
-				return EINVAL;
-			state->out_pos += length;
-			continue;
 		}
 
-		/* Decodes a compressed meta-block. */
-		error = brotli_compressed_block(state, length);
+		/* Reads the literal. */
+		brotli_unit_begin(state, &place);
+		tree = brotli_literal_tree(state, block->type, state->out_pos);
+		symbol = brotli_read_symbol(&state->bits, &state->literal_codes[tree]);
+		error = 0;
+		if (symbol < 0)
+			error = EINVAL;
+		error = brotli_unit_end(state, &place, error);
 		if (error != 0)
 			return error;
+
+		/* Counts it in its block and puts it in the output. */
+		if (block->types >= 2U)
+			block->remaining--;
+		state->out[state->out_pos] = (unsigned char)symbol;
+		state->out_pos++;
+		state->insert_left--;
+		state->meta_left--;
 	}
+
+	/* The meta-block ends when the literals filled it: the copy length is then of no use. */
+	if (state->meta_left == 0) {
+		state->phase = BROTLI_PHASE_NEXT;
+		return 0;
+	}
+
+	/* Succeeded: the distance follows. */
+	state->phase = BROTLI_PHASE_DISTANCE;
+	return 0;
+}
+
+/*
+ * Reads the distance of a command: the last one again, or one written with the
+ * code the copy length and the block type pick.  It is a copy from the output
+ * when the output goes back that far, and a word of the dictionary otherwise.
+ */
+static int
+brotli_run_distance(
+	struct brotli_state *state)
+{
+	struct brotli_mark_place place;
+	struct brotli_block *block;
+	size_t max_distance;
+	size_t distance;
+	unsigned context;
+	unsigned tree;
+	int symbol;
+	int error;
+	int push;
+
+	push = 0;
+	distance = state->ring[0];
+	if (state->implicit == 0) {
+		/* Starts a new block of distances when the last one is used up. */
+		block = &state->block[BROTLI_BLOCK_DISTANCE];
+		if (block->types >= 2U && block->remaining == 0) {
+			error = brotli_switch_unit(state, block);
+			if (error != 0)
+				return error;
+		}
+
+		/* Picks the tree by the copy length: 2, 3, 4, or more. */
+		context = 3;
+		if (state->copy_length < 5U)
+			context = state->copy_length - 2U;
+		tree = state->distance_map[4U * block->type + context];
+
+		/* Reads the distance symbol and works the distance out from it. */
+		brotli_unit_begin(state, &place);
+		symbol = brotli_read_symbol(&state->bits, &state->distance_codes[tree]);
+		error = EINVAL;
+		if (symbol >= 0)
+			error = brotli_read_distance(state, (unsigned)symbol, &distance);
+		error = brotli_unit_end(state, &place, error);
+		if (error != 0)
+			return error;
+
+		/* Counts it in its block; symbol 0, the last distance, is not remembered again. */
+		if (block->types >= 2U)
+			block->remaining--;
+		if (symbol != 0)
+			push = 1;
+	}
+
+	/* The furthest back a reference may go is the window, or all of the output so far. */
+	max_distance = state->window;
+	if (state->out_pos < max_distance)
+		max_distance = state->out_pos;
+
+	/* A distance within reach copies from the output; one beyond names a word of the static dictionary. */
+	if (distance <= max_distance) {
+		/* Refuses a copy longer than the meta-block has left. */
+		if (state->copy_length > state->meta_left)
+			return EINVAL;
+		state->copy_distance = distance;
+		state->copy_left = state->copy_length;
+		state->phase = BROTLI_PHASE_COPY;
+	} else {
+		/* A word is not remembered. */
+		push = 0;
+		state->word_id = distance - max_distance - 1U;
+		state->phase = BROTLI_PHASE_WORD;
+	}
+
+	/* Remembers the distance among the last four. */
+	if (push != 0) {
+		state->ring[3] = state->ring[2];
+		state->ring[2] = state->ring[1];
+		state->ring[1] = state->ring[0];
+		state->ring[0] = distance;
+	}
+
+	/* Succeeded: the copy or the word follows. */
+	return 0;
+}
+
+/*
+ * Copies from the output, the bytes it writes being readable at once, as far as
+ * the output has room.
+ */
+static int
+brotli_run_copy(
+	struct brotli_state *state)
+{
+	unsigned char *out;
+	size_t take;
+	size_t source;
+	size_t i;
+
+	/* Stops when the output is full. */
+	take = state->copy_left;
+	if (take > state->out_size - state->out_pos)
+		take = state->out_size - state->out_pos;
+	if (take == 0)
+		return BROTLI_CORE_OUTPUT;
+
+	/* The source is found anew, as the output may have been moved since the copy began. */
+	out = state->out;
+	source = state->out_pos - state->copy_distance;
+	if (state->copy_distance >= take) {
+		memcpy(out + state->out_pos, out + source, take);
+	} else {
+		/* A copy that reaches into what it writes repeats it, a byte at a time. */
+		for (i = 0; i < take; i++)
+			out[state->out_pos + i] = out[source + i];
+	}
+	state->out_pos += take;
+	state->meta_left -= take;
+	state->copy_left -= (uint32_t)take;
+
+	/* Stops with the rest of the copy still to be written. */
+	if (state->copy_left != 0)
+		return 0;
+
+	/* Succeeded: the command is done. */
+	return brotli_end_command(state);
+}
+
+/*
+ * Writes the word of the static dictionary the command names.
+ */
+static int
+brotli_run_word(
+	struct brotli_state *state)
+{
+	size_t needed;
+	size_t before;
+	int error;
+
+	/* Waits for the room the longest word, or what the meta-block has left, may take. */
+	needed = BROTLI_WORD_ROOM;
+	if (needed > state->meta_left)
+		needed = state->meta_left;
+	if (state->out_size - state->out_pos < needed)
+		return BROTLI_CORE_OUTPUT;
+
+	/* Writes the word. */
+	before = state->out_pos;
+	error = brotli_copy_word(state, state->copy_length, state->word_id, state->meta_left);
+	if (error != 0)
+		return error;
+	state->meta_left -= state->out_pos - before;
+
+	/*
+	 * Only a word can leave a command without a byte written.  Such a command, when it also read no
+	 * bits and nothing counts down between commands, would be repeated for ever and is refused.  A
+	 * block of insert-and-copy lengths or of distances that counts its commands makes it a step
+	 * towards the next block switch, which does read bits.
+	 */
+	if (state->out_pos == before &&
+	    state->insert_length == 0 &&
+	    state->block[BROTLI_BLOCK_INSERT].types < 2U &&
+	    state->block[BROTLI_BLOCK_DISTANCE].types < 2U &&
+	    brotli_bits_consumed(&state->bits) == state->command_bit)
+		return EINVAL;
+
+	/* Succeeded: the command is done. */
+	return brotli_end_command(state);
+}
+
+/*
+ * Ends a command that has a copy or a word, and goes on with the next one or,
+ * when the meta-block's bytes are all there, the next meta-block.
+ */
+static int
+brotli_end_command(
+	struct brotli_state *state)
+{
+	/* The meta-block is done. */
+	if (state->meta_left == 0) {
+		state->phase = BROTLI_PHASE_NEXT;
+		return 0;
+	}
+
+	/* Succeeded: the next command follows. */
+	state->phase = BROTLI_PHASE_COMMAND;
+	return 0;
+}
+
+/*
+ * Ends a meta-block: gives back its codes and goes on with the next one, or
+ * with the end of the stream after the last.
+ */
+static int
+brotli_run_next(
+	struct brotli_state *state)
+{
+	/* Gives the codes of the meta-block back. */
+	brotli_release(state);
+
+	/* Goes to the next header, or to the end. */
+	if (state->last != 0) {
+		state->phase = BROTLI_PHASE_END;
+	} else {
+		state->phase = BROTLI_PHASE_HEADER;
+	}
+
+	/* Succeeded: the meta-block is behind. */
+	return 0;
+}
+
+/*
+ * Ends the stream: the rest of its last byte is zeros.
+ */
+static int
+brotli_run_end(
+	struct brotli_state *state)
+{
+	int error;
 
 	/* Refuses bits that are not zero in the rest of the last byte. */
 	error = brotli_bits_align(&state->bits);
@@ -2165,5 +3142,6 @@ brotli_stream(
 		return error;
 
 	/* Succeeded: the stream is decoded. */
+	state->phase = BROTLI_PHASE_DONE;
 	return 0;
 }

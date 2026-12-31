@@ -272,6 +272,74 @@ fl.readPixels(0, 0, 1, 1, fl.RGBA, fl.FLOAT, new Float32Array(4));
 errorIs('the drawing buffer is not read as floats', 1282);
 answers('and its read type is bytes', function () { return fl.getParameter(fl.IMPLEMENTATION_COLOR_READ_TYPE); }, 5121);
 errorIs('nothing else is recorded', 0);
+
+/* WEBGL_draw_buffers: its names, its values and its method. */
+group = 'draw-buffers';
+var mr = document.createElement('canvas').getContext('webgl');
+
+function told(name, expected) {
+  check(name, function () {
+    var got = mr.getError();
+    return got === expected || String(got);
+  });
+}
+
+answers('no count before the extension', function () { return mr.getParameter(0x8824); }, null);
+told('which is an invalid enum', 1280);
+var mrFramebuffer = mr.createFramebuffer();
+var mrTextures = [mr.createTexture(), mr.createTexture()];
+mrTextures.forEach(function (texture) {
+  mr.bindTexture(mr.TEXTURE_2D, texture);
+  mr.texImage2D(mr.TEXTURE_2D, 0, mr.RGBA, 1, 1, 0, mr.RGBA, mr.UNSIGNED_BYTE, null);
+  mr.texParameteri(mr.TEXTURE_2D, mr.TEXTURE_MIN_FILTER, mr.NEAREST);
+});
+mr.bindFramebuffer(mr.FRAMEBUFFER, mrFramebuffer);
+mr.framebufferTexture2D(mr.FRAMEBUFFER, 0x8CE1, mr.TEXTURE_2D, mrTextures[1], 0);
+told('no second colour point before the extension', 1280);
+mr.bindFramebuffer(mr.FRAMEBUFFER, null);
+check('listed', function () { return mr.getSupportedExtensions().indexOf('WEBGL_draw_buffers') >= 0; });
+var several = mr.getExtension('WEBGL_draw_buffers');
+check('object', function () { return several !== null && Object.prototype.toString.call(several) === '[object WebGLDrawBuffers]'; });
+check('constants', function () {
+  return (several.COLOR_ATTACHMENT0_WEBGL === 0x8CE0 && several.COLOR_ATTACHMENT15_WEBGL === 0x8CEF &&
+    several.DRAW_BUFFER0_WEBGL === 0x8825 && several.DRAW_BUFFER15_WEBGL === 0x8834 &&
+    several.MAX_COLOR_ATTACHMENTS_WEBGL === 0x8CDF && several.MAX_DRAW_BUFFERS_WEBGL === 0x8824) || 'wrong';
+});
+var most = mr.getParameter(several.MAX_DRAW_BUFFERS_WEBGL);
+check('at least four', function () { return (most >= 4 && mr.getParameter(several.MAX_COLOR_ATTACHMENTS_WEBGL) >= most) || String(most); });
+answers('the drawing buffer is BACK', function () { return mr.getParameter(several.DRAW_BUFFER0_WEBGL); }, 1029);
+several.drawBuffersWEBGL([mr.NONE]);
+answers('NONE is kept', function () { return mr.getParameter(several.DRAW_BUFFER0_WEBGL); }, 0);
+several.drawBuffersWEBGL(new Int32Array([mr.BACK]));
+answers('an Int32Array is a list', function () { return mr.getParameter(several.DRAW_BUFFER0_WEBGL); }, 1029);
+told('none of which is an error', 0);
+several.drawBuffersWEBGL([]);
+told('an empty list on the drawing buffer', 1282);
+several.drawBuffersWEBGL([0x8CE0]);
+told('a colour attachment on the drawing buffer', 1282);
+check('null is not a list', function () {
+  try {
+    several.drawBuffersWEBGL(null);
+  } catch (error) {
+    return error instanceof TypeError || String(error);
+  }
+  return 'no error';
+});
+mr.bindFramebuffer(mr.FRAMEBUFFER, mrFramebuffer);
+answers('a framebuffer starts on colour 0', function () { return mr.getParameter(several.DRAW_BUFFER0_WEBGL); }, 0x8CE0);
+several.drawBuffersWEBGL(new Uint32Array([0x8CE0, 0x8CE1]));
+answers('a Uint32Array is iterated', function () { return mr.getParameter(several.DRAW_BUFFER0_WEBGL + 1); }, 0x8CE1);
+several.drawBuffersWEBGL(new Set([mr.NONE, 0x8CE1]));
+answers('a set is iterated', function () { return mr.getParameter(several.DRAW_BUFFER0_WEBGL); }, 0);
+several.drawBuffersWEBGL([0x8CE1]);
+told('colours out of order', 1282);
+several.drawBuffersWEBGL(new Array(most + 1).fill(0));
+told('too many', 1281);
+mr.framebufferTexture2D(mr.FRAMEBUFFER, 0x8CE0, mr.TEXTURE_2D, mrTextures[0], 0);
+mr.framebufferTexture2D(mr.FRAMEBUFFER, 0x8CE1, mr.TEXTURE_2D, mrTextures[1], 0);
+answers('two colours are complete', function () { return mr.checkFramebufferStatus(mr.FRAMEBUFFER); }, 36053);
+answers('the second is asked about', function () { return mr.getFramebufferAttachmentParameter(mr.FRAMEBUFFER, 0x8CE1, mr.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) === mrTextures[1]; }, true);
+told('nothing else is recorded', 0);
 console.log('WEBGL DONE');
 </script>
 </body></html>

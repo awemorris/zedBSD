@@ -12,13 +12,15 @@
  * reference.  The code of a module reads the place of the bits, which never
  * moves, so a write from a script is seen at once, even during a call.  A
  * global of funcref (which scripts name anyfunc) holds the function of
- * WebAssembly's inside or a null.
+ * WebAssembly's inside or a null.  A global of exnref is a null to a script,
+ * which neither reads nor writes it.
  */
 
 #include "vm/internal.h"
 #include "vm/core.h"
 #include "js/builtin.h"
 #include "wasm/api.h"
+#include "wasm/reader.h"
 #include "wasm/store.h"
 #include "userland/desktop/portable.h"
 
@@ -31,6 +33,10 @@ static const char global_who[] = "WebAssembly.Global()";
 static const char global_value_of_who[] = "WebAssembly.Global.valueOf()";
 static const char global_get_who[] = "get WebAssembly.Global.value";
 static const char global_set_who[] = "set WebAssembly.Global.value";
+
+/* The same of an exnref's refusals, with the texts Chromium gives. */
+static const char global_get_exception_who[] = "get WebAssembly.Global.value)";
+static const char global_set_exception_who[] = "set WebAssembly.Global.value)";
 
 /* A name a descriptor gives a type of value by. */
 struct global_type_name {
@@ -45,7 +51,8 @@ static const struct global_type_name global_type_names[] = {
 	{ "f32", WASM_TYPE_F32 },
 	{ "f64", WASM_TYPE_F64 },
 	{ "externref", WASM_TYPE_EXTERNREF },
-	{ "anyfunc", WASM_TYPE_FUNCREF }
+	{ "anyfunc", WASM_TYPE_FUNCREF },
+	{ "exnref", WASM_TYPE_EXNREF }
 };
 
 static int global_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -53,7 +60,7 @@ static int global_construct(struct vm_realm *realm, vm_value this_value, const v
 static int global_value_of(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int global_read(struct vm_realm *realm, const char *who, vm_value this_value, vm_value *result);
+static int global_read(struct vm_realm *realm, const char *who, const char *exception_who, vm_value this_value, vm_value *result);
 static int global_type(struct vm_realm *realm, const vm_value *descriptor, uint8_t *type);
 static int global_start(struct vm_realm *realm, uint8_t type, const vm_value *args, unsigned count, uint64_t *bits,
     vm_value *reference);
@@ -235,7 +242,7 @@ global_value_of(
 	UNUSED_PARAMETER(count);
 
 	/* The value of the global. */
-	status = global_read(realm, global_value_of_who, this_value, result);
+	status = global_read(realm, global_value_of_who, global_value_of_who, this_value, result);
 
 	/* Reports the reading. */
 	return status;
@@ -256,7 +263,7 @@ global_value_get(
 	UNUSED_PARAMETER(count);
 
 	/* The value of the global. */
-	status = global_read(realm, global_get_who, this_value, result);
+	status = global_read(realm, global_get_who, global_get_exception_who, this_value, result);
 
 	/* Reports the reading. */
 	return status;
@@ -277,6 +284,7 @@ global_value_set(
 	uint64_t bits;
 	uint8_t type;
 	size_t mark;
+	int is_reference;
 	int status;
 
 	/* Only a Global has a value, and only a mutable one takes another, before the argument is touched. */
@@ -302,6 +310,8 @@ global_value_set(
 	reference = VM_VALUE_NULL;
 	if (type == WASM_TYPE_FUNCREF) {
 		status = wasm_api_reference(realm, global_set_who, "", "", type, given, &reference);
+	} else if (type == WASM_TYPE_EXNREF) {
+		status = wasm_api_reference(realm, global_set_exception_who, "", "", type, given, &reference);
 	} else {
 		status = wasm_api_from_js(realm, type, given, &bits, &reference);
 	}
@@ -310,7 +320,8 @@ global_value_set(
 
 	/* One write, after every conversion: the number where the code reads it, or the reference. */
 	variable = wasm_variable_of_object(this_value);
-	if (type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXTERNREF) {
+	is_reference = wasm_type_is_reference(type);
+	if (is_reference != 0) {
 		vm_native_write(realm->heap, &variable->native, &variable->reference, reference);
 	} else {
 		variable->bits = bits;
@@ -321,11 +332,16 @@ global_value_set(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Puts the value of the global this_value shows into result, or throws the TypeError of who for another value. */
+/*
+ * Puts the value of the global this_value shows into result, or throws the
+ * TypeError of who for another value, or that of exception_who for a global of
+ * exnref.
+ */
 static int
 global_read(
 	struct vm_realm *realm,
 	const char *who,
+	const char *exception_who,
 	vm_value this_value,
 	vm_value *result)
 {
@@ -336,6 +352,12 @@ global_read(
 	variable = wasm_variable_of_object(this_value);
 	if (variable == NULL) {
 		status = global_refused(realm, who, "Receiver is not a WebAssembly.Global");
+		return status;
+	}
+
+	/* An exception's reference is no value of a script's. */
+	if (variable->type == WASM_TYPE_EXNREF) {
+		status = global_refused(realm, exception_who, "invalid type exnref");
 		return status;
 	}
 
@@ -401,7 +423,7 @@ global_type(
 /*
  * Converts the second argument of the constructor to the first value of a
  * global of a type, into bits or reference, a pinned slot.  Without one, a
- * number is 0, an externref undefined and a funcref null.
+ * number is 0, an externref undefined and a funcref or exnref null.
  */
 static int
 global_start(
@@ -423,8 +445,8 @@ global_start(
 		return 0;
 	}
 
-	/* A function's reference is null without a value; an undefined one given is refused. */
-	if (type == WASM_TYPE_FUNCREF) {
+	/* A function's or exception's reference is null without a value; an undefined one given is refused. */
+	if (type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXNREF) {
 		if (count < 2U)
 			return 0;
 		status = wasm_api_reference(realm, global_who, "", "", type, given, reference);

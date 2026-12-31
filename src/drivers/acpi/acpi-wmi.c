@@ -555,7 +555,7 @@ wmi_attach_device(
 	wdg = NULL;
 	error = drv_acpi_lookup(device, "_WDG", &wdg);
 	if (error != 0 || wdg == NULL) {
-		drv_acpi_os_log("acpi: WMI %s has no _WDG\n", path);
+		drv_acpi_os_log_debug("acpi: WMI %s has no _WDG\n", path);
 		return ENOENT;
 	}
 
@@ -563,7 +563,7 @@ wmi_attach_device(
 	type = drv_acpi_node_type(wdg);
 	if (type == DRV_ACPI_TYPE_METHOD) {
 		if (!method_allowed) {
-			drv_acpi_os_log("acpi: WMI %s: _WDG is a method, not evaluated\n", path);
+			drv_acpi_os_log_debug("acpi: WMI %s: _WDG is a method, not evaluated\n", path);
 			return EOPNOTSUPP;
 		}
 	} else if (type != DRV_ACPI_TYPE_BUFFER) {
@@ -614,7 +614,7 @@ wmi_attach_device(
 	}
 
 	/* Says how many blocks the device listed. */
-	drv_acpi_os_log("acpi: WMI %s: %u blocks\n", path, added);
+	drv_acpi_os_log_debug("acpi: WMI %s: %u blocks\n", path, added);
 
 	/* Succeeded: the device's blocks are listed. */
 	return 0;

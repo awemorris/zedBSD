@@ -1740,6 +1740,8 @@ bind_clone_brand(
 		brand = BIND_BRAND_SET;
 		break;
 	case VM_KIND_PLATFORM:
+	case VM_KIND_WEAK_REF:
+	case VM_KIND_FINALIZATION_REGISTRY:
 		brand = BIND_BRAND_PLATFORM;
 		break;
 	case VM_KIND_FUNCTION:
@@ -1856,6 +1858,10 @@ bind_clone_platform(
 			name = "Window";
 		} else if (wasm_name != NULL) {
 			name = wasm_name;
+		} else if (object->kind == VM_KIND_WEAK_REF) {
+			name = "WeakRef";
+		} else if (object->kind == VM_KIND_FINALIZATION_REGISTRY) {
+			name = "FinalizationRegistry";
 		} else if (object->kind == VM_KIND_PLATFORM) {
 			if (bind_image_bitmap_of(value) != NULL) {
 				name = "ImageBitmap";

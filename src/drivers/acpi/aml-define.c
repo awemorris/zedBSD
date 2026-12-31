@@ -395,7 +395,7 @@ drv_acpi_create_buffer_field(
 
 	/* Refuses a source that is not a buffer. */
 	if (source->type != DRV_ACPI_TYPE_BUFFER) {
-		drv_acpi_os_log("ACPI: buffer field over an object of type %u\n", (unsigned)source->type);
+		drv_acpi_os_log_debug("ACPI: buffer field over an object of type %u\n", (unsigned)source->type);
 		drv_acpi_object_release(source);
 		return EINVAL;
 	}
@@ -405,7 +405,7 @@ drv_acpi_create_buffer_field(
 	if (bits == 0 ||
 	    offset > available ||
 	    bits > available - offset) {
-		drv_acpi_os_log("ACPI: buffer field past the end of its buffer\n");
+		drv_acpi_os_log_debug("ACPI: buffer field past the end of its buffer\n");
 		drv_acpi_object_release(source);
 		return EINVAL;
 	}
@@ -563,7 +563,7 @@ define_alias(
 	/* Resolves the existing name. */
 	error = drv_acpi_ns_lookup(eval->scope, &source, true, &target);
 	if (error != 0) {
-		drv_acpi_os_log("ACPI: alias of a name that does not exist\n");
+		drv_acpi_os_log_debug("ACPI: alias of a name that does not exist\n");
 
 		/* A table load goes on without the alias. */
 		if (eval->frame == NULL)
@@ -608,7 +608,7 @@ define_scope(
 	/* Resolves the scope's node; a table load skips a scope whose node is missing. */
 	error = lookup_named(eval, &node);
 	if (error == ENOENT && eval->frame == NULL) {
-		drv_acpi_os_log("ACPI: scope target does not exist; its terms are skipped\n");
+		drv_acpi_os_log_debug("ACPI: scope target does not exist; its terms are skipped\n");
 		eval->position = scope_end;
 		return 0;
 	} else if (error != 0) {
@@ -1086,7 +1086,7 @@ define_data_region(
 	/* Finds the table. */
 	table = table_find(signature, oem_id, oem_table_id);
 	if (table == NULL) {
-		drv_acpi_os_log("ACPI: DataTableRegion names table %s that is not loaded\n", signature);
+		drv_acpi_os_log_debug("ACPI: DataTableRegion names table %s that is not loaded\n", signature);
 		return ENOENT;
 	}
 
@@ -1145,7 +1145,7 @@ define_field(
 
 	/* A table load skips a field list whose region is missing. */
 	if (error == ENOENT && eval->frame == NULL) {
-		drv_acpi_os_log("ACPI: field list of a missing region is skipped\n");
+		drv_acpi_os_log_debug("ACPI: field list of a missing region is skipped\n");
 		eval->position = field_end;
 		return 0;
 	} else if (error != 0) {
@@ -1521,7 +1521,7 @@ lookup_named(
 	error = drv_acpi_ns_lookup(eval->scope, &name, true, &node);
 	if (error != 0) {
 		name_text(&name, text, sizeof(text));
-		drv_acpi_os_log("ACPI: %s does not exist\n", text);
+		drv_acpi_os_log_debug("ACPI: %s does not exist\n", text);
 		return error;
 	}
 
@@ -1555,7 +1555,7 @@ create_named(
 	if (error != 0) {
 		/* Logs the name that is defined twice or whose scope is missing. */
 		name_text(name, text, sizeof(text));
-		drv_acpi_os_log("ACPI: %s cannot be created (error %d)\n", text, error);
+		drv_acpi_os_log_debug("ACPI: %s cannot be created (error %d)\n", text, error);
 
 		/* A table load goes on without the second definition. */
 		if (error == EEXIST && eval->frame == NULL) {

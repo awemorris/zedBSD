@@ -17,8 +17,12 @@
 #ifndef KEILAND_BROWSER_PAGE_H
 #define KEILAND_BROWSER_PAGE_H
 
-/* The most boxes that may change before the scene of the page's list is made again of them. */
-#define PAGE_MOVED_MAX		64U
+/*
+ * The most boxes that may change for the scene of the page's list to be made again of them, and the most of those that
+ * are painted again, as a scene holds no more runs of its list painted apart (past either, the page is painted whole).
+ */
+#define PAGE_MOVED_MAX		1024U
+#define PAGE_REPAINT_MAX	64U
 
 #include "bind/bind.h"
 #include "bind/style-trees.h"

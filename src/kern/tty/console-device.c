@@ -16,6 +16,7 @@
 #include "kern/poll.h"
 #include <kern/kcrt.h>
 #ifndef KERN_INPUT_OWNERSHIP_TEST
+#include "kern/cred.h"
 #include "kern/sched.h"
 #include "kern/thread.h"
 #endif
@@ -63,6 +64,26 @@ struct console_source_state {
 	struct console_logical_key logical[CONSOLE_LOGICAL_KEYS];
 };
 
+/*
+ * The pairs of keys the text console can exchange, by the names the keymap
+ * knows them by.  A pair counts when its bit of console_key_swaps is set.
+ */
+static const struct console_swap_pair {
+	uint32_t bit;
+	char first[KERN_KEY_SYMBOL_SIZE];
+	char second[KERN_KEY_SYMBOL_SIZE];
+} console_swap_pairs[] = {
+	{ KERN_CONSOLE_SWAP_CTRL_CAPS, "leftctrl", "capslock" },
+	{ KERN_CONSOLE_SWAP_ALT_SUPER, "leftalt", "leftmeta" },
+	{ KERN_CONSOLE_SWAP_ALT_SUPER, "rightalt", "rightmeta" },
+};
+
+/*
+ * The KERN_CONSOLE_SWAP_* bits in force for every keyboard and every virtual
+ * terminal.  input_lock guards it; zero, the value at start-up, swaps nothing.
+ */
+static uint32_t console_key_swaps;
+
 static struct console_dispatch_event dispatch_events[CONSOLE_DISPATCH_EVENTS];
 static unsigned dispatch_head, dispatch_tail, dispatch_used;
 static struct console_source_state console_sources[CONSOLE_INPUT_SOURCES];
@@ -85,6 +106,8 @@ static struct console_source_state * console_source_find(struct input_device *so
 static uint32_t console_source_active_key(struct console_source_state *source, const struct input_report_event *item, uint32_t translated);
 static void console_dispatch_enqueue(uint32_t translated, unsigned device_id, unsigned repeat);
 static void console_input_subscriber(void *context, const struct input_report *report);
+static void console_swap_key(struct kern_key_event *event);
+static void console_key_swaps_set(uint32_t swaps);
 
 #ifndef KERN_INPUT_OWNERSHIP_TEST
 static struct console_open *console_open_state(struct file *file);
@@ -100,6 +123,8 @@ static ssize_t console_read(struct file *file, void *buffer, size_t size);
 static ssize_t console_write(struct file *file, const void *buffer, size_t size);
 static int console_write_at(uintptr_t argument);
 static int console_ioctl(struct file *file, unsigned long request, uintptr_t argument);
+static int console_get_key_swaps(uintptr_t argument);
+static int console_set_key_swaps(uintptr_t argument);
 static int console_poll(struct file *file, short events, short *revents);
 static ssize_t vt_read(struct file *file, void *buffer, size_t size);
 static ssize_t vt_write(struct file *file, const void *buffer, size_t size);
@@ -407,6 +432,9 @@ console_input_subscriber(
 				caps = source->keymap.caps_lock;
 				kana = source->keymap.kana_lock;
 
+				/* The held key is recorded under the role it has here. */
+				console_swap_key(&key_event_local);
+
 				/* Checks the drv input keymap translate result. */
 				if (drv_input_keymap_translate(
 					    &source->keymap, &key_event_local,
@@ -462,6 +490,9 @@ console_input_subscriber(
 				continue;
 			}
 
+			/* Gives the key the role the console's swaps choose. */
+			console_swap_key(&key_event_local2);
+
 			/* Checks the drv input keymap translate result. */
 			if (!drv_input_keymap_translate(&source->keymap,
 							&key_event_local2,
@@ -516,6 +547,74 @@ console_input_subscriber(
 	spin_unlock_irqrestore(&input_lock, irq);
 }
 
+/*
+ * Renames a key that the console's swaps give the role of another.
+ *
+ * Only the text console's translation sees the new name; the events an input
+ * device publishes are left as they are.  The caller holds input_lock.
+ */
+static void
+console_swap_key(
+	struct kern_key_event *event)
+{
+	const struct console_swap_pair *pair;
+	const char *other;
+	unsigned index;
+
+	/* Looks for the key among the pairs in force, and exchanges it once. */
+	for (index = 0;
+	     index < sizeof(console_swap_pairs) / sizeof(console_swap_pairs[0]);
+	     index++) {
+		pair = &console_swap_pairs[index];
+		if ((console_key_swaps & pair->bit) == 0)
+			continue;
+
+		/* A key of the pair takes the other's name. */
+		other = NULL;
+		if (kern_strcmp(event->symbol, pair->first) == 0)
+			other = pair->second;
+		else if (kern_strcmp(event->symbol, pair->second) == 0)
+			other = pair->first;
+		if (other == NULL)
+			continue;
+
+		kern_memcpy(event->symbol, other, KERN_KEY_SYMBOL_SIZE);
+		return;
+	}
+}
+
+/* Changes the keys the console swaps. */
+static void
+console_key_swaps_set(
+	uint32_t swaps)
+{
+	struct input_keymap_state *keymap;
+	unsigned long irq;
+	unsigned index;
+
+	/* Writes the new value and forgets the modifiers held under the old one. */
+	irq = spin_lock_irqsave(&input_lock);
+
+	if (swaps != console_key_swaps) {
+		console_key_swaps = swaps;
+
+		/*
+		 * The release of a key held across the change names another
+		 * modifier, so a held one would never be let go.  Shift and the
+		 * locks are not swapped and stay.
+		 */
+		for (index = 0; index < CONSOLE_INPUT_SOURCES; index++) {
+			keymap = &console_sources[index].keymap;
+			keymap->left_control = 0;
+			keymap->right_control = 0;
+			keymap->left_graph = 0;
+			keymap->right_graph = 0;
+		}
+	}
+
+	spin_unlock_irqrestore(&input_lock, irq);
+}
+
 #ifdef KERN_INPUT_OWNERSHIP_TEST
 /*
  * Clears the ownership record the host tests inspect.
@@ -527,6 +626,7 @@ console_input_ownership_test_reset(
 	spin_init(&input_lock, LOCK_RANK_DEVICE, "console input test");
 	waitq_init(&dispatch_waitq, "console dispatch test");
 	dispatch_head = dispatch_tail = dispatch_used = 0;
+	console_key_swaps = 0;
 	kern_memset(console_sources, 0, sizeof(console_sources));
 }
 
@@ -880,6 +980,18 @@ console_ioctl(
 	case KERN_CONSOLE_ISATTY:
 		/* Succeeded. */
 		return 0;
+	case KERN_CONSOLE_GET_KEY_SWAPS:
+		/* Reports the keys the console swaps. */
+		function_result = console_get_key_swaps(argument);
+
+		/* Returns the computed result. */
+		return function_result;
+	case KERN_CONSOLE_SET_KEY_SWAPS:
+		/* Changes the keys the console swaps, for root. */
+		function_result = console_set_key_swaps(argument);
+
+		/* Returns the computed result. */
+		return function_result;
 	default:
 		/* Obtains the tty vt ioctl result. */
 		function_result = tty_vt_ioctl(console_file_vt(file), file,
@@ -888,6 +1000,61 @@ console_ioctl(
 		/* Returns the computed result. */
 		return function_result;
 	}
+}
+
+/* Copies out the keys the console swaps. */
+static int
+console_get_key_swaps(
+	uintptr_t argument)
+{
+	uint32_t swaps;
+	unsigned long irq;
+	int error;
+
+	/* Reads the value in force. */
+	irq = spin_lock_irqsave(&input_lock);
+
+	swaps = console_key_swaps;
+
+	spin_unlock_irqrestore(&input_lock, irq);
+
+	/* Hands it to the caller. */
+	error = copyout(&swaps, argument, sizeof(swaps));
+	return error;
+}
+
+/* Takes the keys to swap from root. */
+static int
+console_set_key_swaps(
+	uintptr_t argument)
+{
+	struct ucred *credential;
+	uint32_t swaps;
+	uint32_t known;
+	int superuser;
+	int error;
+
+	/* Refuses a caller that is not root. */
+	credential = cred_current_ref();
+	superuser = cred_is_superuser(credential);
+	cred_release(credential);
+	if (!superuser)
+		return EPERM;
+
+	/* Reads the wanted bits. */
+	error = copyin(argument, &swaps, sizeof(swaps));
+	if (error != 0)
+		return error;
+
+	/* Refuses a bit that names no swap, and changes nothing. */
+	known = KERN_CONSOLE_SWAP_CTRL_CAPS | KERN_CONSOLE_SWAP_ALT_SUPER;
+	if ((swaps & ~known) != 0)
+		return EINVAL;
+
+	console_key_swaps_set(swaps);
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Reports readiness through the selected TTY discipline. */
@@ -1087,6 +1254,7 @@ console_device_register(
 	spin_init(&input_lock, LOCK_RANK_DEVICE, "console input");
 	waitq_init(&dispatch_waitq, "console input dispatch");
 	dispatch_head = dispatch_tail = dispatch_used = 0;
+	console_key_swaps = 0;
 	kern_memset(console_sources, 0, sizeof(console_sources));
 	kern_memset(&console_subscription, 0, sizeof(console_subscription));
 

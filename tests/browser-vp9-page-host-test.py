@@ -8,16 +8,19 @@
 
   browser-vp9-page-host-test.py --plain PROGRAM --fake PROGRAM --out DIR
 
-Three runs.  "none": the plain Linux build with no BROWSER_VP9, where every VP9
-type is refused.  "fail": the plain build with BROWSER_VP9=1, where VP9 types
-are taken but the decoder cannot be opened: the element's error comes, and
-inside its event the types refuse VP9, and the page plays H.264 instead.
+"none": the plain Linux build with no BROWSER_VP9, which asks no hardware and
+refuses every VP9 type.  "fail": the plain build with BROWSER_VP9=1, where VP9
+types are taken but the decoder cannot be opened: the element's error comes,
+and inside its event the types refuse VP9, and the page plays H.264 instead.
 "play": a build whose Vulkan Video runtime is tests/browser-vp9-fake-runtime.c
 (pictures painted grey), where VP9 and Opus in MediaSource play with a change
 of size, the end of the stream and seeks, and decodingInfo answers by the
-device's largest picture.  The expected values are written by hand from the
-pictures' sizes and times.  The last line is
-"browser-vp9-page-host-test: PASS (N checks)" or FAIL.
+device's largest picture.  "hardware-*": the fake build, which asks the
+hardware without BROWSER_VP9 as zedBSD's build does, with no hardware, that of
+H.264 only, of VP9 only and of both: what canPlayType, isTypeSupported and
+decodingInfo answer for each codec.  "forced-off": both, with BROWSER_VP9=0.
+The expected values are written by hand from the pictures' sizes and times.
+The last line is "browser-vp9-page-host-test: PASS (N checks)" or FAIL.
 """
 
 import argparse
@@ -56,6 +59,31 @@ REFUSED_ROWS = [
     ((H264, 1920, 1080, 30), None, [True, False, False]),
     (None, OPUS, [True, True, False]),
 ]
+# H.264's rows where the hardware decodes it up to 4096x4096: power efficient and smooth up to 1080p60; a picture
+# the hardware does not take is the software decoder's, smooth up to 720p60.
+H264_HARDWARE_ROWS = [
+    ((H264, 640, 360, 30), None, [True, True, True]),
+    ((H264, 1920, 1080, 30), None, [True, True, True]),
+    ((H264, 1920, 1080, 60), None, [True, True, True]),
+    ((H264, 1920, 1080, 61), None, [True, False, True]),
+    ((H264, 4097, 2160, 30), None, [True, False, False]),
+]
+# The same without it.
+H264_SOFTWARE_ROWS = [
+    ((H264, 640, 360, 30), None, [True, True, False]),
+    ((H264, 1920, 1080, 30), None, [True, False, False]),
+    ((H264, 1920, 1080, 60), None, [True, False, False]),
+    ((H264, 1920, 1080, 61), None, [True, False, False]),
+    ((H264, 4097, 2160, 30), None, [True, False, False]),
+]
+# VP9's rows where the hardware decodes it up to 4096x2304, and where it does not.
+VP9_HARDWARE_ROWS = [
+    ((VP9, 640, 360, 30), None, [True, True, True]),
+    ((VP9, 1920, 1080, 60), None, [True, True, True]),
+    ((VP9, 3840, 2160, 30), None, [True, False, True]),
+    ((VP9, 4097, 100, 30), None, [False, False, False]),
+]
+VP9_REFUSED_ROWS = [(video, audio, [False, False, False]) for video, audio, _ in VP9_HARDWARE_ROWS]
 
 checks = 0
 failures = []
@@ -133,6 +161,16 @@ function types() {
   var probe = document.createElement('video');
   return [MediaSource.isTypeSupported(CFG.vp9), probe.canPlayType(CFG.vp9), probe.canPlayType('video/webm')];
 }
+function h264Types() {
+  var probe = document.createElement('video');
+  return [MediaSource.isTypeSupported(CFG.h264), probe.canPlayType(CFG.h264)];
+}
+async function table() {
+  await sleep(1000);
+  result.types = types();
+  result.h264Types = h264Types();
+  await rows();
+}
 async function none() {
   await sleep(1000);
   result.types = types();
@@ -193,7 +231,7 @@ async function play() {
   result.small = await until(function () { return v.videoWidth === 640; }, 5000);
   result.after = v.currentTime;
 }
-({ none: none, fail: fail, play: play })[CFG.mode]().catch(function (e) { result.log.push('exception ' + e.name + ' ' + e.message); })
+({ none: none, fail: fail, play: play, table: table })[CFG.mode]().catch(function (e) { result.log.push('exception ' + e.name + ' ' + e.message); })
   .then(send);
 </script>
 """
@@ -253,8 +291,11 @@ def end(process):
             process.wait(10)
 
 
-def run_page(server, out, socket, runtime, name, program, mode, vp9, rows):
-    """Runs one page in the program; gives (its report or None, the program's output)."""
+def run_page(server, out, socket, runtime, name, program, mode, vp9, rows, hardware=None):
+    """Runs one page in the program; gives (its report or None, the program's output).
+
+    vp9 is BROWSER_VP9 and hardware the fake runtime's FAKE_HARDWARE, each unset when None.
+    """
     config = {"mode": mode, "vp9": VP9, "opus": OPUS, "h264": H264, "rows": [[video, audio] for video, audio, _ in rows]}
     with open(os.path.join(server.pages, name + ".html"), "w") as stream:
         stream.write(PAGE % json.dumps(config))
@@ -269,6 +310,9 @@ def run_page(server, out, socket, runtime, name, program, mode, vp9, rows):
     env.pop("BROWSER_VP9", None)
     if vp9 is not None:
         env["BROWSER_VP9"] = vp9
+    env.pop("FAKE_HARDWARE", None)
+    if hardware is not None:
+        env["FAKE_HARDWARE"] = hardware
     server.report = None
     server.got.clear()
     url = "http://127.0.0.1:%d/%s.html" % (server.server_address[1], name)
@@ -329,7 +373,7 @@ def main():
 
         report, output = run_page(server, out, socket, runtime, "none", arguments.plain, "none", None, REFUSED_ROWS)
         check("none: VP9 refused", report.get("types") == [False, "", ""], str(report.get("types")))
-        check("none: the hardware is not asked", "BROWSER MEDIA VP9" not in output)
+        check("none: the hardware is not asked", "BROWSER MEDIA VP9" not in output and "BROWSER MEDIA H264" not in output)
         check_rows("none", report, REFUSED_ROWS)
 
         report, output = run_page(server, out, socket, runtime, "fail", arguments.plain, "fail", "1", REFUSED_ROWS)
@@ -356,6 +400,29 @@ def main():
         check("play: a seek back into the smaller ones", report.get("small") is True)
         check("play: no error", not [line for line in report.get("log", [])], str(report.get("log")))
         check("play: VP9 kept", "BROWSER MEDIA VP9 lost" not in output)
+
+        for name, hardware, h264, vp9 in (("hardware-none", "", False, False), ("hardware-h264", "h264", True, False),
+                                          ("hardware-vp9", "vp9", False, True), ("hardware-both", "h264,vp9", True, True)):
+            rows = (H264_HARDWARE_ROWS if h264 else H264_SOFTWARE_ROWS) + (VP9_HARDWARE_ROWS if vp9 else VP9_REFUSED_ROWS)
+            report, output = run_page(server, out, socket, runtime, name, arguments.fake, "table", None, rows, hardware)
+            answered = "BROWSER MEDIA H264 hardware=1 width=4096 height=4096" if h264 \
+                else "BROWSER MEDIA H264 hardware=0 width=0 height=0"
+            check("%s: H.264 asked" % name, answered in output)
+            answered = "BROWSER MEDIA VP9 hardware=1 width=4096 height=2304" if vp9 \
+                else "BROWSER MEDIA VP9 hardware=0 width=0 height=0"
+            check("%s: VP9 asked" % name, answered in output)
+            check("%s: H.264 taken" % name, report.get("h264Types") == [True, "probably"], str(report.get("h264Types")))
+            taken = [True, "probably", "maybe"] if vp9 else [False, "", ""]
+            check("%s: the VP9 types" % name, report.get("types") == taken, str(report.get("types")))
+            check_rows(name, report, rows)
+
+        rows = H264_HARDWARE_ROWS + VP9_REFUSED_ROWS
+        report, output = run_page(server, out, socket, runtime, "forced-off", arguments.fake, "table", "0", rows,
+                                  "h264,vp9")
+        check("forced-off: H.264 asked", "BROWSER MEDIA H264 hardware=1 width=4096 height=4096" in output)
+        check("forced-off: VP9 not asked", "BROWSER MEDIA VP9" not in output)
+        check("forced-off: VP9 refused", report.get("types") == [False, "", ""], str(report.get("types")))
+        check_rows("forced-off", report, rows)
     finally:
         end(weston)
         server.shutdown()

@@ -37,6 +37,10 @@
 /* The opcode of the block that is the whole function or expression. */
 #define VALIDATE_OUTERMOST	0xffffffffU
 
+/* The two forms of the exception instructions, as bits: one function may use only one. */
+#define VALIDATE_LEGACY_EXCEPTIONS	1U	/* try and rethrow */
+#define VALIDATE_EXNREF_EXCEPTIONS	2U	/* try_table and throw_ref */
+
 /* A list of value types. */
 struct validate_types {
 	const uint8_t *types;
@@ -79,6 +83,7 @@ struct validator {
 	uint32_t block_room;
 	uint32_t globals_below;
 	int constant;
+	uint8_t exception_forms;	/* the forms of exception instructions seen so far */
 };
 
 /* The one-type lists of the blocks whose type is a single value type, and of i32. */
@@ -88,7 +93,8 @@ static const uint8_t validate_single_types[] = {
 	WASM_TYPE_F32,
 	WASM_TYPE_F64,
 	WASM_TYPE_FUNCREF,
-	WASM_TYPE_EXTERNREF
+	WASM_TYPE_EXTERNREF,
+	WASM_TYPE_EXNREF
 };
 
 static const char *validate_type_name(uint8_t type);
@@ -109,6 +115,12 @@ static struct validate_types validate_signature_types(const struct wasm_module *
 static int validate_run(struct validator *validator);
 static int validate_step(struct validator *validator);
 static int validate_step_control(struct validator *validator);
+static int validate_step_exception(struct validator *validator);
+static int validate_step_clause(struct validator *validator);
+static int validate_try_table(struct validator *validator);
+static int validate_catch_clause(struct validator *validator, const struct wasm_clause *clause);
+static int validate_note_form(struct validator *validator, uint8_t form);
+static int validate_tag(struct validator *validator, uint32_t tag, struct validate_types *takes);
 static int validate_step_branch(struct validator *validator);
 static int validate_br_table(struct validator *validator);
 static int validate_step_call(struct validator *validator);
@@ -317,6 +329,8 @@ validate_type_name(
 		return "funcref";
 	case WASM_TYPE_EXTERNREF:
 		return "externref";
+	case WASM_TYPE_EXNREF:
+		return "exnref";
 	default:
 		break;
 	}
@@ -752,7 +766,19 @@ validate_step(
 	case WASM_OP_IF:
 	case WASM_OP_ELSE:
 	case WASM_OP_END:
+	case WASM_OP_TRY:
 		status = validate_step_control(validator);
+		break;
+	case WASM_OP_TRY_TABLE:
+		status = validate_try_table(validator);
+		break;
+	case WASM_OP_CATCH:
+	case WASM_OP_CATCH_ALL:
+	case WASM_OP_THROW:
+	case WASM_OP_RETHROW:
+	case WASM_OP_THROW_REF:
+	case WASM_OP_DELEGATE:
+		status = validate_step_exception(validator);
 		break;
 	case WASM_OP_BR:
 	case WASM_OP_BR_IF:
@@ -803,7 +829,7 @@ validate_step(
 	return 0;
 }
 
-/* unreachable, nop, block, loop, if, else and end. */
+/* unreachable, nop, block, loop, if, else, try and end. */
 static int
 validate_step_control(
 	struct validator *validator)
@@ -830,6 +856,13 @@ validate_step_control(
 	case WASM_OP_BLOCK:
 	case WASM_OP_LOOP:
 	case WASM_OP_IF:
+	case WASM_OP_TRY:
+		if (code == WASM_OP_TRY) {
+			status = validate_note_form(validator, VALIDATE_LEGACY_EXCEPTIONS);
+			if (status != 0)
+				return status;
+		}
+
 		status = validate_block_type(validator, &takes, &gives);
 		if (status != 0)
 			return status;
@@ -898,6 +931,283 @@ validate_step_control(
 	}
 
 	/* Succeeded: the instruction is valid. */
+	return 0;
+}
+
+/* throw, rethrow, throw_ref, delegate, and the clauses of a try: catch and catch_all. */
+static int
+validate_step_exception(
+	struct validator *validator)
+{
+	const struct validate_block *block;
+	struct validate_types takes;
+	struct validate_types gives;
+	uint32_t depth;
+	uint32_t offset;
+	uint16_t code;
+	uint8_t actual;
+	int status;
+
+	code = validator->instruction.info->code;
+	offset = validator->instruction.offset;
+	depth = validator->instruction.index;
+
+	/* Each of these has its own rule. */
+	switch (code) {
+	case WASM_OP_CATCH:
+	case WASM_OP_CATCH_ALL:
+		status = validate_step_clause(validator);
+		if (status != 0)
+			return status;
+
+		break;
+	case WASM_OP_THROW:
+		status = validate_tag(validator, validator->instruction.index, &takes);
+		if (status != 0)
+			return status;
+
+		status = validate_pop_types(validator, takes);
+		if (status != 0)
+			return status;
+
+		validate_unreachable(validator);
+		break;
+	case WASM_OP_THROW_REF:
+		status = validate_note_form(validator, VALIDATE_EXNREF_EXCEPTIONS);
+		if (status != 0)
+			return status;
+
+		status = validate_pop(validator, WASM_TYPE_EXNREF, 0U, &actual);
+		if (status != 0)
+			return status;
+
+		validate_unreachable(validator);
+		break;
+	case WASM_OP_RETHROW:
+		status = validate_note_form(validator, VALIDATE_LEGACY_EXCEPTIONS);
+		if (status != 0)
+			return status;
+
+		if (depth >= validator->block_count)
+			return wasm_reader_fail(&validator->reader, offset, "unknown label %u", (unsigned)depth);
+
+		/* Only a block that is in a catch has an exception to throw again. */
+		block = &validator->blocks[validator->block_count - 1U - depth];
+		if (block->opcode != WASM_OP_CATCH && block->opcode != WASM_OP_CATCH_ALL)
+			return wasm_reader_fail(&validator->reader, offset, "rethrow not targeting catch or catch-all");
+
+		validate_unreachable(validator);
+		break;
+	default:
+		block = &validator->blocks[validator->block_count - 1U];
+		if (block->opcode != WASM_OP_TRY)
+			return wasm_reader_fail(&validator->reader, offset, "delegate does not match a try");
+
+		/* The label is counted among the blocks around this one, which the delegation closes. */
+		if (depth >= validator->block_count - 1U)
+			return wasm_reader_fail(&validator->reader, offset, "invalid branch depth: %u", (unsigned)depth);
+
+		status = validate_close_values(validator);
+		if (status != 0)
+			return status;
+
+		/* What it gives goes onto the block around it. */
+		gives = block->gives;
+		validator->block_count--;
+		status = validate_push_types(validator, gives);
+		if (status != 0)
+			return status;
+
+		break;
+	}
+
+	/* Succeeded: the instruction is valid. */
+	return 0;
+}
+
+/* catch and catch_all: what the try or the catch before gives ends it, and a catch begins with what its tag carries. */
+static int
+validate_step_clause(
+	struct validator *validator)
+{
+	struct validate_block *block;
+	struct validate_types takes;
+	uint32_t offset;
+	uint16_t code;
+	int status;
+
+	code = validator->instruction.info->code;
+	offset = validator->instruction.offset;
+
+	/* A clause follows the body of a try or an earlier catch, and nothing follows a catch_all. */
+	block = &validator->blocks[validator->block_count - 1U];
+	if (block->opcode == WASM_OP_CATCH_ALL) {
+		if (code == WASM_OP_CATCH)
+			return wasm_reader_fail(&validator->reader, offset, "catch after catch-all for try");
+
+		return wasm_reader_fail(&validator->reader, offset, "catch-all already present for try");
+	}
+
+	if (block->opcode != WASM_OP_TRY && block->opcode != WASM_OP_CATCH) {
+		if (code == WASM_OP_CATCH)
+			return wasm_reader_fail(&validator->reader, offset, "catch does not match a try");
+
+		return wasm_reader_fail(&validator->reader, offset, "catch-all does not match a try");
+	}
+
+	takes.types = NULL;
+	takes.count = 0U;
+	if (code == WASM_OP_CATCH) {
+		status = validate_tag(validator, validator->instruction.index, &takes);
+		if (status != 0)
+			return status;
+	}
+
+	status = validate_close_values(validator);
+	if (status != 0)
+		return status;
+
+	/* The clause starts with what the exception carries, and is reached on its own. */
+	block->opcode = code;
+	block->unreachable = 0U;
+	status = validate_push_types(validator, takes);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the clause is open. */
+	return 0;
+}
+
+/*
+ * try_table: the labels of its clauses are counted outside it, so they are
+ * checked before its block opens.
+ */
+static int
+validate_try_table(
+	struct validator *validator)
+{
+	struct validate_types takes;
+	struct validate_types gives;
+	struct wasm_reader clauses;
+	struct wasm_clause clause;
+	uint32_t index;
+	int status;
+
+	status = validate_note_form(validator, VALIDATE_EXNREF_EXCEPTIONS);
+	if (status != 0)
+		return status;
+
+	status = validate_block_type(validator, &takes, &gives);
+	if (status != 0)
+		return status;
+
+	status = validate_pop_types(validator, takes);
+	if (status != 0)
+		return status;
+
+	/* Reads the clauses again from where the instruction keeps them. */
+	clauses = validator->reader;
+	clauses.at = validator->instruction.targets.offset;
+	clauses.end = clauses.at + validator->instruction.targets.length;
+	for (index = 0U; index < validator->instruction.index; index++) {
+		status = wasm_clause_read(&clauses, &clause);
+		if (status != 0)
+			return status;
+
+		status = validate_catch_clause(validator, &clause);
+		if (status != 0)
+			return status;
+	}
+
+	status = validate_push_block(validator, WASM_OP_TRY_TABLE, takes, gives);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the block is open. */
+	return 0;
+}
+
+/* A clause's label takes exactly what the clause gives: what the tag carries, then the exception for the _ref kinds. */
+static int
+validate_catch_clause(
+	struct validator *validator,
+	const struct wasm_clause *clause)
+{
+	struct validate_types carried;
+	struct validate_types target;
+	uint32_t given;
+	int differs;
+	int status;
+
+	/* The kinds that name a tag give what it carries. */
+	carried.types = NULL;
+	carried.count = 0U;
+	if (clause->kind == WASM_CLAUSE_CATCH || clause->kind == WASM_CLAUSE_CATCH_REF) {
+		status = validate_tag(validator, clause->tag, &carried);
+		if (status != 0)
+			return status;
+	}
+
+	status = validate_label(validator, clause->label, &target);
+	if (status != 0)
+		return status;
+
+	/* The _ref kinds give the exception after that. */
+	given = carried.count;
+	if (clause->kind == WASM_CLAUSE_CATCH_REF || clause->kind == WASM_CLAUSE_CATCH_ALL_REF)
+		given++;
+
+	/* The label's types must be those, one for one. */
+	differs = 0;
+	if (target.count != given) {
+		differs = 1;
+	} else if (carried.count != 0U) {
+		differs = memcmp(target.types, carried.types, carried.count);
+	}
+
+	if (differs == 0 && given != carried.count && target.types[carried.count] != WASM_TYPE_EXNREF)
+		differs = 1;
+
+	if (differs != 0)
+		return wasm_reader_fail(&validator->reader, validator->instruction.offset,
+					"try_table: a clause's types do not match label %u", (unsigned)clause->label);
+
+	/* Succeeded: the clause fits its label. */
+	return 0;
+}
+
+/* Notes a form of exception instruction; a function may not use both. */
+static int
+validate_note_form(
+	struct validator *validator,
+	uint8_t form)
+{
+	uint8_t both;
+
+	validator->exception_forms |= form;
+	both = VALIDATE_LEGACY_EXCEPTIONS | VALIDATE_EXNREF_EXCEPTIONS;
+	if (validator->exception_forms == both)
+		return wasm_reader_fail(&validator->reader, validator->instruction.offset,
+					"module uses a mix of legacy and new exception handling instructions");
+
+	/* Succeeded: only one form so far. */
+	return 0;
+}
+
+/* Finds what an exception of a tag of the module carries. */
+static int
+validate_tag(
+	struct validator *validator,
+	uint32_t tag,
+	struct validate_types *takes)
+{
+	/* The tag must be one of the module's. */
+	if (tag >= validator->module->tag_count)
+		return wasm_reader_fail(&validator->reader, validator->instruction.offset, "unknown tag %u", (unsigned)tag);
+
+	*takes = validate_signature_types(validator->module, validator->module->tags[tag].type, 0);
+
+	/* Succeeded: the list. */
 	return 0;
 }
 
@@ -1081,6 +1391,8 @@ validate_step_value(
 	uint8_t first;
 	uint8_t second;
 	uint8_t type;
+	int first_reference;
+	int second_reference;
 	int status;
 
 	instruction = &validator->instruction;
@@ -1102,7 +1414,9 @@ validate_step_value(
 		if (status != 0)
 			break;
 
-		if (first == WASM_TYPE_FUNCREF || first == WASM_TYPE_EXTERNREF || second == WASM_TYPE_FUNCREF || second == WASM_TYPE_EXTERNREF)
+		first_reference = wasm_type_is_reference(first);
+		second_reference = wasm_type_is_reference(second);
+		if (first_reference != 0 || second_reference != 0)
 			return wasm_reader_fail(&validator->reader, offset, "select: a number type is expected");
 
 		if (first != WASM_TYPE_NONE && second != WASM_TYPE_NONE && first != second)
@@ -1135,7 +1449,8 @@ validate_step_value(
 		if (status != 0)
 			break;
 
-		if (first != WASM_TYPE_NONE && first != WASM_TYPE_FUNCREF && first != WASM_TYPE_EXTERNREF)
+		first_reference = wasm_type_is_reference(first);
+		if (first != WASM_TYPE_NONE && first_reference == 0)
 			return wasm_reader_fail(&validator->reader, offset, "ref.is_null needs a reference, found %s", validate_type_name(first));
 
 		status = validate_push(validator, WASM_TYPE_I32);

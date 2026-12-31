@@ -46,6 +46,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <syslog.h>
 #include <unistd.h>
 
 /* The most /dev/dspN units tracked as internal endpoints (ids 1..14, below AUDIOD_ENDPOINT_FIRST). */
@@ -844,7 +845,7 @@ audiod_route_device_lost(
 	error = audiod_device_lose(&audiod_device, (unsigned)unit);
 	if (error != 0)
 		return error;
-	fprintf(stderr, "audiod: /dev/dsp%d went away\n", unit);
+	syslog(LOG_NOTICE, "/dev/dsp%d went away", unit);
 
 	/* Its endpoints, and the device looked at afresh when it is there again. */
 	if ((unsigned)unit < ROUTE_DSP_MAX) {

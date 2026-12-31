@@ -15,6 +15,7 @@
 #include "root-check.h"
 #include "userland/base/service/service-config.h"
 #include "userland/base/service/rcconf.h"
+#include "userland/base/service/service-option.h"
 #include "userland/base/service/zsv1-server.h"
 
 #include <dirent.h>
@@ -182,6 +183,14 @@ struct service {
 	 */
 	int desktop;
 	/*
+	 * Set by last=yes for the console's login.  The boot starts it when
+	 * every other service has been started, so that what they say on the
+	 * console stands over the prompt and not after it.
+	 */
+	int last;
+	/* Set when the service that stood in for this one ended: a round no longer holds it back for that one. */
+	int given_back;
+	/*
 	 * Set once init has started the service in this boot.  The rounds of
 	 * the boot start a service only once: one that ended while init
 	 * waited for the desktop (a graphical login that gave the screen to
@@ -259,22 +268,27 @@ enum dependency_result {
 /*
  * Which services one round of starting takes.  A boot that puts the login
  * first starts the services that are not late, then all that are left; a
- * debug boot starts all of them in one round.
+ * debug boot starts all of them in one round.  The ones marked last have
+ * the last round of every boot to themselves.
  */
 enum start_round {
 	START_ROUND_LOGIN,
-	START_ROUND_ALL
+	START_ROUND_ALL,
+	START_ROUND_LAST
 };
 
 /*
- * Nonzero when this boot puts the login first: the graphical login or the
- * console's getty, whichever the boot shows, starts before the late services
- * and does not wait for them.  Set once before the services start.  The debug
+ * Nonzero when this boot puts the login first: the graphical login starts
+ * before the late services and does not wait for them.  Set once before the
+ * services start.  The debug
  * boot (kmsg=console, Ctrl at the loader) leaves it 0 and starts the services
  * in the order their dependencies alone give, so the network is up before the
  * login.
  */
 static int login_first;
+
+/* Set when the round of the services marked last begins; until then none of them is started. */
+static int last_round_begun;
 
 /*
  * The descriptor of the boot's timeline (TIMELINE_PATH), or -1 before the
@@ -287,6 +301,7 @@ static int timeline_descriptor = -1;
 static uint64_t init_started_ms;
 
 static void make_runtime_directories(void);
+static struct rcconf_model *load_boot_snapshot(void);
 static struct rcconf_model *load_rcconf_snapshot(void);
 static void set_configured_hostname(const struct rcconf_model *snapshot);
 static void run_startup_command(const char *path, char *name);
@@ -294,6 +309,7 @@ static pid_t fork_child(void);
 static int load_services(const struct rcconf_model *snapshot);
 static int load_one_service(const char *name, const struct rcconf_model *snapshot);
 static void report_unknown_services(const struct rcconf_model *snapshot);
+static void report_unknown_settings(const struct rcconf_service *configured);
 static int yes(const char *value);
 static int on_off(const char *value, int *result);
 static int parse_seconds(const char *value, unsigned minimum, unsigned maximum, unsigned *result);
@@ -389,13 +405,7 @@ main(
 	root_check();
 
 	make_runtime_directories();
-	snapshot = load_rcconf_snapshot();
-
-	/* Handles the snapshot availability. */
-	if (snapshot == NULL) {
-		fprintf(stderr, "init: cannot load %s: %s\n", RCCONF_PATH,
-			strerror(errno));
-	}
+	snapshot = load_boot_snapshot();
 	set_configured_hostname(snapshot);
 	run_startup_command("/sbin/mount", "mount");
 	run_startup_command("/sbin/swapon", "swapon");
@@ -425,6 +435,10 @@ main(
 
 	printf("init: system running\n");
 	timeline_record("system", "running");
+
+	/* The console's login comes under everything the start has written. */
+	last_round_begun = 1;
+	start_round(START_ROUND_LAST);
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -483,6 +497,34 @@ make_runtime_directories(
 
 	/* Nor is a session of the last boot: its process IDs are not this boot's. */
 	(void)unlink(KERN_SESSION_RUNNING);
+}
+
+/*
+ * The policy the boot starts with.  When /etc/rc.conf cannot be read somebody
+ * must still be able to log in and correct it, so the console's login is
+ * started with what the release's defaults say.  A reload does not do this.
+ */
+static struct rcconf_model *
+load_boot_snapshot(
+	void)
+{
+	struct rcconf_model *snapshot;
+
+	/* The machine's configuration, as every boot takes it. */
+	snapshot = load_rcconf_snapshot();
+	if (snapshot != NULL)
+		return snapshot;
+	fprintf(stderr, "init: cannot load %s: %s\n", RCCONF_PATH, strerror(errno));
+
+	/* The defaults, with the console's login enabled over them. */
+	snapshot = malloc(sizeof(*snapshot));
+	if (snapshot == NULL)
+		return NULL;
+	rcconf_load_fallback(RCCONF_DEFAULTS_PATH, "getty_console", snapshot);
+	fprintf(stderr, "init: starting only the defaults and the console login; correct %s and restart\n", RCCONF_PATH);
+
+	/* Succeeded: the boot has a login to start. */
+	return snapshot;
 }
 
 /* Supports the load rcconf snapshot operation. */
@@ -650,6 +692,7 @@ load_services(
  * written wrongly, and saying so is more use than silence.  One written
  * down as optional is expected to be absent whenever the package that
  * carries it was left out, so that one is passed over without a word.
+ * A setting that a loaded service does not declare is said the same way.
  */
 static void
 report_unknown_services(
@@ -678,12 +721,39 @@ report_unknown_services(
 			}
 		}
 
-		/* Says nothing about one that is there, or one that may not be. */
-		if (found || configured->optional)
+		/* The settings of a service that is there are checked against its options. */
+		if (found) {
+			report_unknown_settings(configured);
+			continue;
+		}
+
+		/* Says nothing about one that may not be there. */
+		if (configured->optional)
 			continue;
 		fprintf(stderr,
 			"init: %s: no definition in /etc/service.d\n",
 			configured->name);
+	}
+}
+
+/* Says which settings of a service its definition does not declare: a misspelt name, or another release's. */
+static void
+report_unknown_settings(
+	const struct rcconf_service *configured)
+{
+	struct service_option option;
+	char path[320];
+	size_t index;
+	int status;
+
+	/* The definition, as load_one_service names it. */
+	(void)snprintf(path, sizeof(path), "/etc/service.d/%s", configured->name);
+
+	/* Looks each setting up among the declared options. */
+	for (index = 0; index < configured->setting_count; index++) {
+		status = service_option_find(path, configured->settings[index].name, &option);
+		if (status != 0 && errno == ENOENT)
+			fprintf(stderr, "init: %s: %s is not an option of this service\n", configured->name, configured->settings[index].name);
 	}
 }
 
@@ -765,6 +835,10 @@ load_one_service(
 	/* A service the login does not need at once, which a boot that puts the login first starts last. */
 	if (assignment_get(path, "late", value, sizeof(value)) == 0)
 		service->late = yes(value);
+
+	/* The console's login, which every boot starts after the other services. */
+	if (assignment_get(path, "last", value, sizeof(value)) == 0)
+		service->last = yes(value);
 
 	/* The service that shows the desktop, which the late ones wait for in a boot that puts the login first. */
 	if (assignment_get(path, "desktop", value, sizeof(value)) == 0)
@@ -952,6 +1026,10 @@ start_enabled_services(
 		if (services[index].started_once)
 			continue;
 
+		/* One marked last has its round after this. */
+		if (services[index].last)
+			continue;
+
 		/* Marks it failed, which is what a service that can never start is. */
 		services[index].state = SERVICE_FAILED;
 		fprintf(stderr, "init: dependency cycle: %s\n", services[index].name);
@@ -1003,13 +1081,19 @@ start_round(
 				continue;
 
 			/* A service another enabled one stands in for waits until that one gives up (replaces=). */
-			replacer = replacer_of(service);
+			replacer = NULL;
+			if (!service->given_back)
+				replacer = replacer_of(service);
 			if (replacer != NULL) {
 				service->state = SERVICE_SKIPPED;
 				fprintf(stderr, "init: %s replaced by %s\n", service->name, replacer->name);
 				timeline_record("replaced", service->name);
 				continue;
 			}
+
+			/* A service marked last is left for its round. */
+			if (round != START_ROUND_LAST && service->last)
+				continue;
 
 			/* The dependencies decide whether it starts now, later, or not at all. */
 			dependencies = dependencies_state(service, round);
@@ -1253,8 +1337,8 @@ serve_one_request(
 }
 
 /*
- * Reports whether this boot puts the login first: the graphical login, or the
- * console's getty when the boot shows that one, before the late services.
+ * Reports whether this boot puts the graphical login first, before the late
+ * services.  The console's getty is started last in every boot.
  *
  * Only the debug boot does not: the one that asks for the kernel's messages on
  * the console (kmsg=console, which the loader hands over when Ctrl is held).
@@ -1440,10 +1524,12 @@ release_replaced(
 	if (replaced == NULL || !replaced->enabled || replaced->state != SERVICE_SKIPPED)
 		return;
 
-	/* Starts it. */
+	/* Starts it, at once or, for one marked last while the boot is still starting services, in its round. */
 	fprintf(stderr, "init: %s ended; starting %s\n", service->name, replaced->name);
 	replaced->state = SERVICE_STOPPED;
-	(void)spawn_service(replaced);
+	replaced->given_back = 1;
+	if (!replaced->last || last_round_begun)
+		(void)spawn_service(replaced);
 }
 
 /* Supports the terminal state operation. */
@@ -1609,8 +1695,10 @@ spawn_service(
 		service->state = SERVICE_RUNNING;
 		service->starts++;
 		service->up_since = monotonic_milliseconds();
-		printf("init: started %s pid %ld\n", service->name,
-		       (long)child);
+
+		/* The console's login says so itself; the line could come after its prompt. */
+		if (!service->last)
+			printf("init: started %s pid %ld\n", service->name, (long)child);
 		timeline_record("running", service->name);
 
 		/* Reports successful completion. */

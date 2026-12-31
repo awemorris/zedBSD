@@ -282,7 +282,7 @@ drv_acpi_dell_attach(void)
 	/* Leaves a descriptor that is not Dell's alone. */
 	found = dell_found();
 	if (pieces == 0U && found == 0U) {
-		drv_acpi_os_log("dell: the WMI descriptor is not Dell's\n");
+		drv_acpi_os_log_debug("dell: the WMI descriptor is not Dell's\n");
 		return ENODEV;
 	}
 
@@ -651,7 +651,7 @@ dell_probe_descriptor(void)
 	result = NULL;
 	error = drv_acpi_wmi_query(dell.descriptor, 0, &result);
 	if (error != 0) {
-		drv_acpi_os_log("dell: the WMI descriptor could not be read (error %d)\n", error);
+		drv_acpi_os_log_debug("dell: the WMI descriptor could not be read (error %d)\n", error);
 		return EAGAIN;
 	}
 
@@ -736,7 +736,7 @@ dell_probe_mode(void)
 		drv_acpi_os_log("dell: thermal mode not known\n");
 	} else {
 		name = drv_acpi_dell_mode_name(mode);
-		drv_acpi_os_log("dell: thermal mode %s\n", name);
+		drv_acpi_os_log_debug("dell: thermal mode %s\n", name);
 	}
 
 	/* Succeeded: the mode call can be made. */
@@ -772,7 +772,7 @@ dell_probe_fans(void)
 	result = NULL;
 	error = dell_ddv_call(DDV_VERSION, &result);
 	if (error != 0) {
-		drv_acpi_os_log("dell: the DDV version could not be read (error %d)\n", error);
+		drv_acpi_os_log_debug("dell: the DDV version could not be read (error %d)\n", error);
 		return EAGAIN;
 	}
 
@@ -805,7 +805,7 @@ dell_probe_fans(void)
 
 	/* Says so of a machine that lists none. */
 	if (count == 0U) {
-		drv_acpi_os_log("dell: the DDV lists no fan\n");
+		drv_acpi_os_log_debug("dell: the DDV lists no fan\n");
 		return ENOENT;
 	}
 
@@ -824,7 +824,7 @@ dell_probe_fans(void)
 
 	/* Publishes the fans as found, and says how many the core reads. */
 	dell_found_add(PIECE_FANS);
-	drv_acpi_os_log("dell: %u fans, fan 0 at %u rpm\n", dell.fan_count, (unsigned)fans[0].rpm);
+	drv_acpi_os_log_debug("dell: %u fans, fan 0 at %u rpm\n", dell.fan_count, (unsigned)fans[0].rpm);
 
 	/* Succeeded: the fans are read from now on. */
 	return 0;
@@ -849,7 +849,7 @@ dell_probe_smm(void)
 
 	/* Probes again later when the device could not be read. */
 	if (error != 0) {
-		drv_acpi_os_log("dell: the SMM call device could not be read (error %d)\n", error);
+		drv_acpi_os_log_debug("dell: the SMM call device could not be read (error %d)\n", error);
 		return EAGAIN;
 	}
 
@@ -1279,7 +1279,7 @@ dell_smi_wait(void)
 
 	/* Sleeps the rest of the second, rounded up to a millisecond. */
 	left = (SMI_SPACING - passed) / (SMI_SPACING / SMI_SPACING_MS) + 1U;
-	drv_acpi_os_log("dell: waits %u ms before the next firmware call\n", (unsigned)left);
+	drv_acpi_os_log_debug("dell: waits %u ms before the next firmware call\n", (unsigned)left);
 	drv_acpi_os_sleep(left);
 }
 

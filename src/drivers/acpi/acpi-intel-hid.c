@@ -124,7 +124,7 @@ intel_hid_notify(
 		intel_hid_emit_key(KEY_LEFTMETA, 0);
 		break;
 	case INTEL_HID_NOTIFY_HID_EVENT:
-		kern_logf("intel-hid: notify 0xC0\n");
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "intel-hid: notify 0xC0\n");
 		break;
 	default:
 		break;
@@ -184,6 +184,7 @@ intel_hid_enable_buttons(
 		drv_acpi_object_release(arg);
 }
 
+/* Attaches to the first button device found; a negative report is an error that ends the walk. */
 static int
 intel_hid_visitor(
 	struct drv_acpi_node *node,
@@ -220,13 +221,13 @@ intel_hid_visitor(
 
 	error = drv_input_device_register(&info, &intel_hid_input);
 	if (error != 0)
-		return error;
+		return -error;
 
 	error = drv_acpi_notify_install(node, intel_hid_notify, NULL);
 	if (error != 0) {
 		drv_input_device_unregister(intel_hid_input);
 		intel_hid_input = NULL;
-		return error;
+		return -error;
 	}
 
 	intel_hid_node = node;
@@ -236,18 +237,19 @@ intel_hid_visitor(
 
 	if (drv_acpi_node_path(node, path, sizeof(path)) != 0)
 		(void)kern_snprintf(path, sizeof(path), "HIDD");
-	kern_logf("intel-hid: %s attached (hebc=0x%llx)\n", path, (unsigned long long)hebc);
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "intel-hid: %s attached (hebc=0x%llx)\n", path, (unsigned long long)hebc);
 	return 0;
 }
 
 int
 drv_acpi_intel_hid_attach(void)
 {
-	int error;
+	int walked;
 
-	error = drv_acpi_walk(NULL, intel_hid_visitor, NULL);
-	if (error != 0)
-		return error;
+	/* Looks for the button device; a negative report is the error that stopped the walk. */
+	walked = drv_acpi_walk(NULL, intel_hid_visitor, NULL);
+	if (walked < 0)
+		return -walked;
 	if (intel_hid_node == NULL)
 		return ENODEV;
 	return 0;

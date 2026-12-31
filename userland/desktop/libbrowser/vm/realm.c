@@ -82,6 +82,9 @@ static struct vm_realm *realm_job_owner(struct vm_realm *realm, vm_value callbac
 static int realm_run_jobs(struct vm_cover cover, struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 static void realm_jobs_drop(struct vm_heap *heap);
 static void realm_jobs_forget(struct vm_realm *realm);
+static void realm_finalizations_retire(struct vm_realm *realm);
+static void realm_finalizations_forget(struct vm_finalization *first, const struct vm_realm *realm);
+static void realm_finalization_unlink(struct vm_heap *heap, struct vm_finalization *finalization);
 static int realm_make_symbols(struct vm_realm *realm);
 
 /*
@@ -383,6 +386,31 @@ vm_set_task_state(
 }
 
 /*
+ * Reads the embedder's table of the agent's private names, VM_VALUE_UNDEFINED
+ * before it puts one.
+ */
+vm_value
+vm_private_names(
+	const struct vm_heap *heap)
+{
+	/* Succeeded: the table the embedder put. */
+	return heap->private_names;
+}
+
+/*
+ * Puts the embedder's table of the agent's private names, which the heap keeps
+ * for as long as it lives.
+ */
+void
+vm_set_private_names(
+	struct vm_heap *heap,
+	vm_value names)
+{
+	/* A root of the heap's (vm_jobs_trace), so no barrier is needed. */
+	heap->private_names = names;
+}
+
+/*
  * Makes the agent's queue of a heap.
  */
 void
@@ -396,11 +424,17 @@ vm_jobs_init(
 	heap->rejection_numbers = 0;
 	heap->jobs_running = 0;
 	heap->jobs_generation = 0;
+	wb_vector_init(&heap->kept, sizeof(vm_value));
+	heap->kept_epoch = 1;
+	heap->finalizing = NULL;
+	heap->finalizing_last = NULL;
+	heap->finalizations = NULL;
 	heap->running = NULL;
 	heap->incumbent = NULL;
 	heap->incumbent_floor = NULL;
 	heap->head.incumbent_saved = NULL;
 	heap->task_state = VM_VALUE_UNDEFINED;
+	heap->private_names = VM_VALUE_UNDEFINED;
 }
 
 /*
@@ -413,11 +447,163 @@ vm_jobs_release(
 	/* The buffers only: the cells they name belong to the heap. */
 	wb_vector_release(&heap->jobs);
 	wb_vector_release(&heap->rejecting);
+	wb_vector_release(&heap->kept);
+}
+
+/*
+ * Keeps a value alive until the running job ends, once for a holder whose
+ * note of the job it did so for is *epoch.
+ */
+int
+vm_kept_add(
+	struct vm_heap *heap,
+	vm_value value,
+	uint64_t *epoch)
+{
+	int error;
+
+	/* The holder's value is among those the job keeps already. */
+	if (*epoch == heap->kept_epoch)
+		return 0;
+
+	/* A root from now on (vm_jobs_trace), so no barrier is needed. */
+	error = wb_vector_push(&heap->kept, &value);
+	if (error != 0)
+		return error;
+
+	/* The holder asks no more in this job. */
+	*epoch = heap->kept_epoch;
+
+	/* Succeeded: no collection before the job ends takes the value. */
+	return 0;
+}
+
+/*
+ * Forgets what the jobs before now kept.
+ */
+void
+vm_kept_clear(
+	struct vm_heap *heap)
+{
+	/* The next number makes every holder's note one of a job that ended. */
+	wb_vector_clear(&heap->kept);
+	heap->kept_epoch++;
+}
+
+/*
+ * Puts a new FinalizationRegistry's state among the heap's.  Its calls run in
+ * the realm of its cleanup function, as HTML has it, and the script that runs
+ * now is their incumbent.
+ */
+void
+vm_finalization_add(
+	struct vm_heap *heap,
+	struct vm_finalization *made,
+	vm_value cleanup,
+	struct vm_realm *realm)
+{
+	struct vm_realm *owner;
+
+	/* A function of a realm that was retired is never called. */
+	owner = realm_callable_realm(cleanup, realm);
+	made->realm = owner;
+	if (owner->jobs_retired)
+		made->realm = NULL;
+
+	/* The incumbent goes with the calls. */
+	made->incumbent = NULL;
+	if (made->realm != NULL)
+		made->incumbent = vm_incumbent_realm(heap);
+
+	/* No target of it died yet. */
+	made->waits = 0;
+	made->previous = NULL;
+	made->next = heap->finalizations;
+	if (made->next != NULL)
+		made->next->previous = made;
+	heap->finalizations = made;
+}
+
+/*
+ * Puts a registry's state last among those that wait for their calls.  A
+ * collection may be running: nothing but the lists changes.
+ */
+void
+vm_finalization_wait(
+	struct vm_heap *heap,
+	struct vm_finalization *finalization)
+{
+	/* Off the list it is in. */
+	realm_finalization_unlink(heap, finalization);
+
+	/* The last of those that wait. */
+	finalization->waits = 1;
+	finalization->next = NULL;
+	finalization->previous = heap->finalizing_last;
+	if (finalization->previous != NULL)
+		finalization->previous->next = finalization;
+	else
+		heap->finalizing = finalization;
+	heap->finalizing_last = finalization;
+}
+
+/*
+ * Puts a registry's state back among those that do not wait: from then on
+ * only what refers to it keeps it.
+ */
+void
+vm_finalization_rest(
+	struct vm_heap *heap,
+	struct vm_finalization *finalization)
+{
+	/* Off the list it is in. */
+	realm_finalization_unlink(heap, finalization);
+
+	/* The order of these means nothing. */
+	finalization->waits = 0;
+	finalization->previous = NULL;
+	finalization->next = heap->finalizations;
+	if (finalization->next != NULL)
+		finalization->next->previous = finalization;
+	heap->finalizations = finalization;
+}
+
+/*
+ * Takes a registry's state off the heap's lists as it is freed.
+ */
+void
+vm_finalization_remove(
+	struct vm_heap *heap,
+	struct vm_finalization *finalization)
+{
+	/* No list has its address any more. */
+	realm_finalization_unlink(heap, finalization);
+}
+
+/*
+ * Finds the registry's state that has waited longest for calls in a realm,
+ * NULL when none waits.
+ */
+struct vm_finalization *
+vm_finalization_first(
+	const struct vm_realm *realm)
+{
+	struct vm_finalization *walk;
+
+	/* Passes over those of the heap's other realms. */
+	for (walk = realm->heap->finalizing; walk != NULL; walk = walk->next) {
+		if (walk->realm == realm)
+			return walk;
+	}
+
+	/* None waits. */
+	return NULL;
 }
 
 /*
  * Marks what the agent's queue holds: the callbacks and arguments, the
- * realms the jobs run in and the realms with rejections waiting.
+ * realms the jobs run in and the realms with rejections waiting; and what the
+ * running job keeps, and the registries that wait for their calls.
  */
 void
 vm_jobs_trace(
@@ -425,7 +611,9 @@ vm_jobs_trace(
 {
 	struct vm_incumbent_saved *saved;
 	struct vm_realm **listed;
+	struct vm_finalization *waiting;
 	struct vm_job *job;
+	vm_value *kept;
 	size_t index;
 
 	/* The microtasks waiting for a checkpoint, and the managed realms they run in. */
@@ -442,8 +630,21 @@ vm_jobs_trace(
 			vm_heap_mark(heap, &job->incumbent->cell);
 	}
 
+	/* What the running job has made a weak reference to, or read one of. */
+	for (index = 0; index < heap->kept.count; index++) {
+		kept = wb_vector_at(&heap->kept, index);
+		vm_heap_visit_value(heap, kept);
+	}
+
+	/* The registries whose targets died, until the cleanup function was called for each. */
+	for (waiting = heap->finalizing; waiting != NULL; waiting = waiting->next)
+		vm_heap_mark(heap, (struct vm_cell *)(void *)waiting);
+
 	/* The state of the task that runs now. */
 	vm_heap_visit_value(heap, &heap->task_state);
+
+	/* The embedder's private names, which live as long as the heap. */
+	vm_heap_visit_value(heap, &heap->private_names);
 
 	/* The incumbent of the callback that runs now, whose registration may be gone (a once listener, a timeout off its queue). */
 	if (heap->incumbent != NULL && heap->incumbent->managed)
@@ -535,6 +736,9 @@ vm_jobs_retire(
 		}
 	}
 
+	/* No registry calls a function of the realm any more. */
+	realm_finalizations_retire(realm);
+
 	/* A rejection of a retired realm is not reported. */
 	wb_vector_clear(&realm->rejections);
 	wb_vector_clear(&realm->notices);
@@ -583,6 +787,10 @@ realm_jobs_forget(
 			job->incumbent = NULL;
 	}
 
+	/* Nor does a registry: its calls ended when the realm was retired, and those of another realm's go on without the incumbent. */
+	realm_finalizations_forget(realm->heap->finalizing, realm);
+	realm_finalizations_forget(realm->heap->finalizations, realm);
+
 	/* It is not waiting to report rejections. */
 	for (index = 0; index < realm->heap->rejecting.count; index++) {
 		listed = wb_vector_at(&realm->heap->rejecting, index);
@@ -594,6 +802,71 @@ realm_jobs_forget(
 		break;
 	}
 	realm->rejection_listed = 0;
+}
+
+/* Ends the calls of the registries whose cleanup function is of a realm: those that wait for them wait no more. */
+static void
+realm_finalizations_retire(
+	struct vm_realm *realm)
+{
+	struct vm_finalization *finalization;
+	struct vm_finalization *next;
+
+	/* The ones that do not wait lose their realms. */
+	for (finalization = realm->heap->finalizations; finalization != NULL; finalization = finalization->next) {
+		if (finalization->realm == realm) {
+			finalization->realm = NULL;
+			finalization->incumbent = NULL;
+		}
+	}
+
+	/* The ones that wait go to the others as well, each after the walk has read what follows it. */
+	for (finalization = realm->heap->finalizing; finalization != NULL; finalization = next) {
+		next = finalization->next;
+		if (finalization->realm != realm)
+			continue;
+		finalization->realm = NULL;
+		finalization->incumbent = NULL;
+		vm_finalization_rest(realm->heap, finalization);
+	}
+}
+
+/* Has no registry of a list, from its first on, name a realm that is about to be freed. */
+static void
+realm_finalizations_forget(
+	struct vm_finalization *first,
+	const struct vm_realm *realm)
+{
+	struct vm_finalization *finalization;
+
+	/* The collector would look at either. */
+	for (finalization = first; finalization != NULL; finalization = finalization->next) {
+		if (finalization->realm == realm)
+			finalization->realm = NULL;
+		if (finalization->incumbent == realm)
+			finalization->incumbent = NULL;
+	}
+}
+
+/* Takes a registry's state off the list it is in; the caller puts it on another, or frees it. */
+static void
+realm_finalization_unlink(
+	struct vm_heap *heap,
+	struct vm_finalization *finalization)
+{
+	/* What comes before it, or the list's first. */
+	if (finalization->previous != NULL)
+		finalization->previous->next = finalization->next;
+	else if (finalization->waits)
+		heap->finalizing = finalization->next;
+	else
+		heap->finalizations = finalization->next;
+
+	/* What comes after it, or the last of those that wait. */
+	if (finalization->next != NULL)
+		finalization->next->previous = finalization->previous;
+	else if (finalization->waits)
+		heap->finalizing_last = finalization->previous;
 }
 
 /*
@@ -911,6 +1184,12 @@ cleanup:
 	/* The next checkpoint may begin. */
 	heap->jobs_running = 0;
 	vm_pin_leave(heap, mark);
+
+	/* The job ends with its microtasks, unless a script that called this still runs: what it kept may die. */
+	if (heap->script_depth == 0U)
+		vm_kept_clear(heap);
+
+	/* Reports what ended the checkpoint before its queue was empty. */
 	if (status != 0)
 		return status;
 

@@ -399,6 +399,14 @@ webgl_format_bits(
 		return;
 	}
 
+	/* A depth texture of shorts keeps 16 bits, one of integers at least 24. */
+	if (format == GL_DEPTH_COMPONENT) {
+		bits[4] = 24;
+		if (type == GL_UNSIGNED_SHORT)
+			bits[4] = 16;
+		return;
+	}
+
 	/* A texture's colour is as its type packs it. */
 	if (type == GL_UNSIGNED_BYTE && (format == GL_RGB || format == GL_RGBA)) {
 		bits[0] = 8;

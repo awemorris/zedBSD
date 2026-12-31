@@ -123,8 +123,7 @@
 /* How many stacking contexts that hold a blend are kept in a table (more are searched for). */
 #define LIST_ISOLATORS_MAX	16
 
-/* The most boxes whose maps paint_list_remap gives at once, and the deepest groups it looks through. */
-#define PAINT_REMAP_BOXES	64U
+/* The deepest groups paint_list_remap looks through. */
 #define PAINT_REMAP_DEPTH	256U
 
 /* The most tiles one background image, or one box's border image, is painted in (a tiny tile over a huge page stops there). */
@@ -716,6 +715,7 @@ static int list_blur_join(struct list_walk *walk, const struct layout_fragment *
 static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
 static void list_glyphs_turn(struct paint_glyph *glyphs, const layout_unit *ends, size_t count, layout_unit width);
 static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
+static int list_remap_boxes(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, struct layout_paint_map *maps, size_t count, size_t *found, struct wb_vector *edits);
 static int list_remap_run(struct paint_list *list, const struct layout_tree *tree, size_t first, size_t end, const struct layout_box *const *boxes,
     const struct layout_paint_map *maps, size_t count, size_t *found, struct wb_vector *edits);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
@@ -17224,8 +17224,41 @@ paint_list_remap(
 	size_t count,
 	struct wb_vector *edits)
 {
-	struct layout_paint_map maps[PAINT_REMAP_BOXES];
-	size_t found[PAINT_REMAP_BOXES];
+	struct layout_paint_map *maps;
+	size_t *found;
+	int error;
+
+	/* Not while a view transition is shown (its items are scaled to its images). */
+	if (count == 0 || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
+		return EAGAIN;
+
+	/* The map of each box, and how many groups it was given to. */
+	maps = calloc(count, sizeof(*maps));
+	found = calloc(count, sizeof(*found));
+	if (maps == NULL || found == NULL)
+		error = ENOMEM;
+	else
+		error = list_remap_boxes(list, tree, boxes, maps, count, found, edits);
+	free(maps);
+	free(found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the groups have the maps. */
+	return 0;
+}
+
+/* Finds the map of each box and gives it to the groups of the box (paint_list_remap, with room for the maps and for the groups found of each box). */
+static int
+list_remap_boxes(
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *const *boxes,
+	struct layout_paint_map *maps,
+	size_t count,
+	size_t *found,
+	struct wb_vector *edits)
+{
 	const struct layout_box *up;
 	const struct paint_span *span;
 	layout_unit x;
@@ -17236,9 +17269,7 @@ paint_list_remap(
 	float scale_y;
 	int error;
 
-	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
-	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
-		return EAGAIN;
+	/* Each box turns what it holds now, under no box that scales it. */
 	for (box = 0; box < count; box++) {
 		if (!layout_paint_map(boxes[box], &maps[box]) || layout_paint_map_plain(boxes[box], &maps[box]))
 			return EAGAIN;

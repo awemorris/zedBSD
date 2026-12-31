@@ -11,7 +11,7 @@
  * A request made with a progress callback (net_loader_client_send_progress)
  * is told what its response is while the bytes are still arriving: first its
  * head (the status and the header lines), then its body as it is decoded (the
- * chunks put together and a gzip body inflated), each time the network
+ * chunks put together, and a gzip, brotli or zstd body decoded), each time the network
  * thread has read more.  The callback of the request's end still gives the
  * whole body, which is the authority: what was handed over is a prefix of it,
  * so a request that stops handing over (a response of another kind, a stream
@@ -28,6 +28,7 @@
  * bytes to take, it is held back until they are taken.
  */
 
+#include "net/coding.h"
 #include "net/net.h"
 #include "net/loader-private.h"
 #include "net/record.h"
@@ -45,6 +46,7 @@
 static int loader_progress_begin(struct net_request *request, size_t body_start, struct net_http_head *head, struct wb_buffer *headers, struct wb_buffer *url, int *eligible);
 static int loader_progress_body(struct net_request *request, struct wb_buffer *fresh, int streaming);
 static int loader_progress_inflate(struct loader_decode *decode, const struct wb_buffer *coded, struct wb_buffer *fresh, int streaming);
+static int loader_progress_decode(struct loader_decode *decode, const struct wb_buffer *coded, struct wb_buffer *fresh, int streaming);
 static void loader_stream_drop(struct net_request *request, size_t body_start);
 
 /*
@@ -266,7 +268,7 @@ loader_progress_reset(
 	return 0;
 }
 
-/* Lets go of the inflater a request keeps for its response. */
+/* Lets go of the inflater or the decoder a request keeps for its response. */
 void
 loader_progress_release(
 	struct net_request *request)
@@ -275,6 +277,10 @@ loader_progress_release(
 
 	/* The bytes of a gzip header not yet whole. */
 	wb_buffer_release(&request->decode.pending);
+
+	/* The decoder of a coding that has one. */
+	net_decoder_free(request->decode.decoder);
+	request->decode.decoder = NULL;
 
 	/* No inflater. */
 	stream = request->decode.inflater;
@@ -456,7 +462,8 @@ loader_progress_begin(
 /*
  * Decodes the raw bytes of a request's response that have come since the
  * last call: the chunks put together, or the bytes cut by the length, then
- * inflated for a gzip body.  The result goes to fresh.  A body that cannot be
+ * inflated for a gzip body or decoded for a brotli or zstd one.  The result goes to
+ * fresh.  A body that cannot be
  * decoded stops being handed over (what was decoded before is kept).
  * Returns 0, or ENOMEM.
  */
@@ -469,6 +476,7 @@ loader_progress_body(
 	struct loader_decode *decode;
 	struct wb_buffer coded;
 	size_t take;
+	int streamed;
 	int error;
 
 	/* The bytes of the body as the server coded them: without the chunking. */
@@ -500,9 +508,12 @@ loader_progress_body(
 		return 0;
 	}
 
-	/* A gzip body inflated, any other as it is. */
+	/* A gzip body inflated, one of a coding with a decoder decoded, any other as it is. */
+	streamed = net_decoder_knows(decode->coding);
 	if (decode->coding == NET_HTTP_CODING_GZIP)
 		error = loader_progress_inflate(decode, &coded, fresh, streaming);
+	else if (streamed)
+		error = loader_progress_decode(decode, &coded, fresh, streaming);
 	else
 		error = wb_buffer_append(fresh, coded.data, coded.length);
 	wb_buffer_release(&coded);
@@ -674,6 +685,57 @@ loader_progress_inflate(
 
 	/* The header's bytes are not needed any more. */
 	wb_buffer_release(&decode->pending);
+
+	/* Succeeded: what the bytes made is in fresh. */
+	return 0;
+}
+
+/*
+ * Decodes the bytes of a body in a coding that has a decoder (coded), which
+ * came since the last call, into fresh.  A damaged body, or one that grows
+ * past the most a response may be, stops the hand-over there (what was
+ * decoded is kept); a streamed request has no size limit, so there the limit
+ * is on what one call makes.  Returns 0, or ENOMEM.
+ */
+static int
+loader_progress_decode(
+	struct loader_decode *decode,
+	const struct wb_buffer *coded,
+	struct wb_buffer *fresh,
+	int streaming)
+{
+	size_t limit;
+	int ended;
+	int error;
+
+	/* The decoder is made with the body's first bytes. */
+	if (decode->decoder == NULL) {
+		decode->decoder = net_decoder_new(decode->coding);
+		if (decode->decoder == NULL)
+			return ENOMEM;
+	}
+
+	/* What is left of the most a response may be. */
+	limit = LOADER_MAX_RESPONSE;
+	if (!streaming) {
+		limit = 0;
+		if (decode->handed < LOADER_MAX_RESPONSE)
+			limit = LOADER_MAX_RESPONSE - decode->handed;
+	}
+
+	/* A body that cannot be decoded is left to the end of the request, which fails it. */
+	error = net_decoder_feed(decode->decoder, coded->data, coded->length, limit, fresh);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0) {
+		decode->off = 1;
+		return 0;
+	}
+
+	/* The end of the stream. */
+	ended = net_decoder_ended(decode->decoder);
+	if (ended)
+		decode->z_end = 1;
 
 	/* Succeeded: what the bytes made is in fresh. */
 	return 0;

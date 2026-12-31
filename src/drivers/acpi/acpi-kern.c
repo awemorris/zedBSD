@@ -251,6 +251,11 @@ drv_acpi_attach(void)
 	if (error != 0 && error != ENODEV)
 		kern_logf("acpi: the Intel HID buttons did not attach (error %d)\n", error);
 
+	/* Follows the brightness keys that the display outputs report. */
+	error = drv_acpi_video_attach();
+	if (error != 0 && error != ENODEV)
+		kern_logf("acpi: the display outputs did not attach (error %d)\n", error);
+
 #if CONFIG_KERN_THERMAL
 	/* Reads the temperature sensors for the thermal core; a machine without one has none listed. */
 	error = drv_acpi_thermal_attach();
@@ -284,7 +289,7 @@ drv_acpi_attach(void)
 		kern_logf("acpi: /dev/acpi was not published (error %d)\n", error);
 
 	/* Succeeded: the namespace is loaded and drivers may evaluate it. */
-	kern_logf("acpi: %u tables listed, namespace ready\n", firmware.count);
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: %u tables listed, namespace ready\n", firmware.count);
 	return 0;
 }
 
@@ -339,6 +344,27 @@ drv_acpi_os_log(
 
 	/* Writes the formatted line to the kernel log. */
 	kern_logf("%s", line);
+}
+
+/*
+ * Writes a diagnostic line to the kernel log, which draws it on the console
+ * only when kmsg.debug= names the class acpi.
+ */
+void
+drv_acpi_os_log_debug(
+	const char *format,
+	...)
+{
+	char line[LOG_LINE_MAX];
+	va_list arguments;
+
+	/* Formats the line. */
+	va_start(arguments, format);
+	kern_vsnprintf(line, sizeof(line), format, arguments);
+	va_end(arguments);
+
+	/* Writes the formatted line to the kernel log as a diagnostic. */
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "%s", line);
 }
 
 /*
@@ -622,6 +648,65 @@ drv_acpi_table_lookup(
 }
 
 /*
+ * Lends the bytes of the table of a signature and a number, the DSDT of the
+ * FADT included, for /dev/acpi.
+ *
+ * It runs under the interpreter lock as drv_acpi_table_lookup() does,
+ * because the first lookup of a table reads its copy.
+ */
+int
+drv_acpi_table_numbered(
+	const char *name,
+	unsigned number,
+	const uint8_t **data,
+	size_t *length)
+{
+	struct drv_acpi_firmware one;
+	unsigned index;
+	int compared;
+	int error;
+
+	/* No tables are known before the attachment found them, or on a platform without them. */
+	if (firmware.tables == NULL)
+		return ENODEV;
+
+	/* Looks at each table the root table lists, and after them at the DSDT, which it does not list. */
+	one = firmware;
+	one.count = 1;
+	for (index = 0; index <= firmware.count; index++) {
+		/* Makes a record of this one table, whose bytes stay in the machine's own record. */
+		one.tables = &firmware.dsdt;
+		if (index < firmware.count)
+			one.tables = &firmware.tables[index];
+
+		/* Counts the tables of the signature down to the one asked for. */
+		compared = kern_memcmp(one.tables->signature, name, 4);
+		if (compared == 0)
+			number--;
+		if (number == 0)
+			break;
+	}
+
+	/* The firmware has fewer tables of the signature. */
+	if (number != 0)
+		return ENOENT;
+
+	/* Takes its bytes, which the first lookup reads. */
+	mutex_lock(&interpreter_lock);
+
+	error = drv_acpi_firmware_find(&one, one.tables->signature, "", "", data, length);
+
+	mutex_unlock(&interpreter_lock);
+
+	/* Reports a copy that could not be read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: data and length name the kernel's copy of the table. */
+	return 0;
+}
+
+/*
  * Puts the machine in ACPI mode when the namespace did not load, so that
  * its fixed hardware still works: without ACPI_ENABLE written to
  * SMI_CMD, SCI_EN stays clear, and a press of the power button turns an
@@ -642,7 +727,7 @@ start_fixed_hardware(void)
 	}
 
 	/* Succeeded: the buttons reach the system although the namespace did not load. */
-	kern_logf("acpi: fixed hardware events on, without the namespace\n");
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: fixed hardware events on, without the namespace\n");
 }
 
 /* Reads the event hardware and starts the event thread and the SCI. */
@@ -703,7 +788,7 @@ start_events(void)
 	kern_irq_unmask((int)irq);
 
 	/* Succeeded: the SCI is delivered to sci_interrupt() from now on. */
-	kern_logf("acpi: SCI on IRQ %u\n", irq);
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: SCI on IRQ %u\n", irq);
 	return 0;
 }
 
@@ -851,7 +936,7 @@ event_thread(
 
 		/* Logs the first SCI the thread handles. */
 		if (first) {
-			kern_logf("acpi: first SCI handled\n");
+			kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: first SCI handled\n");
 			first = false;
 		}
 
@@ -873,13 +958,13 @@ power_button(
 
 	/* The sleep button. */
 	if (event == DRV_ACPI_EVENT_SLEEP_BUTTON) {
-		kern_logf("acpi: sleep button\n");
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: sleep button\n");
 		kern_system_event_post(KERN_SYSTEM_EVENT_POWER, KERN_SYSTEM_EVENT_PRESS, 1, "sleep-button", "");
 		return;
 	}
 
 	/* The power button, which also wakes the system from S0 idle. */
-	kern_logf("acpi: power button\n");
+	kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: power button\n");
 	kern_sleep_note_wake(KERN_SLEEP_WAKE_POWER_BUTTON);
 	kern_system_event_post(KERN_SYSTEM_EVENT_POWER, KERN_SYSTEM_EVENT_PRESS, 1, "power-button", "");
 }
@@ -1287,7 +1372,7 @@ pci_absent(
 
 	/* Logs a function once, not once per access of a region read in a loop. */
 	if (function != pci_absent_logged) {
-		kern_logf("acpi: PCI_Config region of absent function %x:%x.%x reads as all ones\n",
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: PCI_Config region of absent function %x:%x.%x reads as all ones\n",
 			  access->pci_bus,
 			  access->pci_device,
 			  access->pci_function);
