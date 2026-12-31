@@ -77,7 +77,7 @@ build() {
 		objects="$objects $o"
 	done
 	# shellcheck disable=SC2086
-	timeout 300 "$cc" $sanitize -pthread $objects -o "$out/test-$variant"
+	timeout 300 "$cc" $sanitize -pthread -Wl,--wrap=rf_smb_ask_new $objects -o "$out/test-$variant"
 }
 build asan "-fsanitize=address,undefined -fno-sanitize-recover=all"
 build tsan "-fsanitize=thread"

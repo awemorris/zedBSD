@@ -130,15 +130,19 @@ rf_smb_write(
 		if (writing.count == 0 && writing.next >= writing.stop)
 			break;
 
-		/* While nothing was refused and the call goes on, the ring is filled again. */
-		if (refused == 0) {
+		/*
+		 * While nothing was refused and the call goes on, the ring is filled
+		 * again.  A rest that could not be asked for is kept for the next step:
+		 * filling would lose why, and the range would be left with a hole.
+		 */
+		if (refused == 0 && error == 0) {
 			error = rf_call_ended(call);
 			if (error != 0)
 				break;
 			error = smb_write_fill(&writing, call);
 		}
 
-		/* A WRITE that could not be queued refuses the write too, unless nothing more can be waited for. */
+		/* A WRITE, or a rest, that could not be queued refuses the write too, unless nothing more can be waited for. */
 		if (error != 0) {
 			ended = rf_call_ended(call);
 			if (error == ENOTCONN || ended != 0)

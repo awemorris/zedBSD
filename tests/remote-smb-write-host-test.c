@@ -61,6 +61,17 @@ struct job {
 	int error;
 };
 
+/*
+ * The request that fails to be made: the ask_fail_at-th one from now on, none
+ * when it is 0.  The test is linked with rf_smb_ask_new wrapped, so that the
+ * backend's calls of it come here.
+ */
+static atomic_uint ask_fail_at;
+static atomic_uint ask_failed;
+
+int __real_rf_smb_ask_new(struct rf_smb *smb, size_t size, int (*reply)(struct rf_smb_ask *, const struct smb_client_reply *), struct rf_smb_ask **ask);
+int __wrap_rf_smb_ask_new(struct rf_smb *smb, size_t size, int (*reply)(struct rf_smb_ask *, const struct smb_client_reply *), struct rf_smb_ask **ask);
+
 /* The configuration of the run; set once by main. */
 static const char *share_root;
 static const char *peer_script;
@@ -76,6 +87,31 @@ static int small_share;
 /* The failures when the running row began. */
 static unsigned long row_start;
 static const char *row_name;
+
+/* Makes a request, or says there is no memory for the one the row names. */
+int
+__wrap_rf_smb_ask_new(
+	struct rf_smb *smb,
+	size_t size,
+	int (*reply)(struct rf_smb_ask *, const struct smb_client_reply *),
+	struct rf_smb_ask **ask)
+{
+	unsigned left;
+
+	/* Counts down to the one that fails. */
+	left = atomic_load(&ask_fail_at);
+	if (left != 0) {
+		atomic_store(&ask_fail_at, left - 1U);
+		if (left == 1U) {
+			atomic_store(&ask_failed, 1U);
+			*ask = NULL;
+			return ENOMEM;
+		}
+	}
+
+	/* Succeeded or not: the real one's answer. */
+	return __real_rf_smb_ask_new(smb, size, reply, ask);
+}
 
 /* What the other side of the run is called. */
 static const char *
@@ -1144,6 +1180,61 @@ row_rest(void)
 	row_end();
 }
 
+/*
+ * A WRITE the server takes only in part, with no memory for one of the
+ * requests of the write, each of them in turn: a write that answers 0 has
+ * every byte on the disk, and any other says why.  The longer range still has
+ * pieces to send when the rest is asked for.
+ */
+static void
+row_rest_memory(void)
+{
+	static const char *const arguments[] = { "--signing", "hmac", "--max-io", "65536", "--fault", "short-write:1", NULL };
+	static const size_t sizes[] = { MIB, MIB + 4U * 65536U };
+	struct server fake;
+	struct rf_call call;
+	struct rf_file *file;
+	uint8_t *bytes;
+	void *server;
+	char name[32];
+	unsigned which;
+	unsigned at;
+	unsigned reached;
+	int error;
+
+	row_begin("rest-memory");
+	bytes = pattern(MIB + 4U * 65536U, 83);
+	for (which = 0; which < 2; which++) {
+		reached = 1;
+		for (at = 1; reached != 0 && at < 64U; at++) {
+			(void)snprintf(name, sizeof(name), "rest-memory-%u-%u", which, at);
+			server = fake_connect(&fake, arguments);
+			file = open_new(server, name);
+			if (file != NULL) {
+				atomic_store(&ask_failed, 0U);
+				atomic_store(&ask_fail_at, at);
+				error = write_at(server, &call, file, 0, bytes, sizes[which]);
+				atomic_store(&ask_fail_at, 0U);
+				reached = atomic_load(&ask_failed);
+				if (error == 0) {
+					check(disk_is(name, bytes, sizes[which]) != 0, "0 with every byte on the disk");
+					if (disk_is(name, bytes, sizes[which]) == 0)
+						printf("  %s: request %u failed, the write said 0\n", name, at);
+				} else {
+					check(error == ENOMEM && reached != 0, "no memory is told");
+				}
+				check(close_file(server, file, NULL) == 0, "closed");
+			}
+			fake_end(&fake, server);
+		}
+
+		/* The requests of the pieces and of the rest were all tried. */
+		check(at > 18U, "the request of the rest was reached");
+	}
+	free(bytes);
+	row_end();
+}
+
 /* The disk is full after a part was written; what follows still works. */
 static void
 row_full_fake(void)
@@ -1422,6 +1513,7 @@ run_fake(void)
 	fake_configuration("one credit", one, 0);
 	fake_configuration("three credits", three, 0);
 	row_rest();
+	row_rest_memory();
 	row_full_fake();
 	row_unsure();
 	row_lost();
