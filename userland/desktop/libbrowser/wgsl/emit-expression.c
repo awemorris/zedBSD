@@ -81,7 +81,7 @@ wgsl_emit_value(
 	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[node]);
 	if (found->kind == WGSL_TYPE_REFERENCE) {
 		if (emitter->checked->node_uses[node] == 0U)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		id = expression_load(emitter, node);
 		wgsl_emit_leave(emitter);
 		return id;
@@ -107,7 +107,7 @@ wgsl_emit_value(
 		id = wgsl_emit_operator(emitter, node);
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 	wgsl_emit_leave(emitter);
 
@@ -135,9 +135,9 @@ wgsl_emit_type_of(
 	/* A reference or a pointer is memory, and an abstract type has no value of a running shader. */
 	found = wgsl_type_at(&emitter->checked->types, type);
 	if (found->kind == WGSL_TYPE_REFERENCE || found->kind == WGSL_TYPE_POINTER)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	if ((found->flags & WGSL_TYPE_CONCRETE) == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the type. */
 	return type;
@@ -211,15 +211,15 @@ expression_name(
 	/* A predeclared name is no value here. */
 	target = emitter->checked->names.targets[node];
 	if ((target & WGSL_TARGET_PREDECLARED) != 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
-	/* A variable and an override are not translated yet. */
+	/* A variable is read through its way, and an override as its value. */
 	kind = emitter->tree->nodes[target].kind;
 	if (kind != WGSL_NODE_LET && kind != WGSL_NODE_PARAMETER)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	id = emitter->values[target];
 	if (id == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the value. */
 	return id;
@@ -255,7 +255,7 @@ expression_access(
 	else if (found->kind == WGSL_TYPE_VECTOR)
 		id = expression_swizzle(emitter, node, base);
 	else
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the part. */
 	return id;
@@ -280,7 +280,7 @@ expression_member(
 	found = wgsl_type_at(&emitter->checked->types, base_type);
 	index = expression_member_index(emitter, node, base_type);
 	if (index >= found->member_count)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The member is extracted from the value. */
 	type = wgsl_emit_type_of(emitter, node);
@@ -354,11 +354,11 @@ expression_swizzle(
 	/* Each letter is a component, by its place in its set of four. */
 	text = wgsl_module_text(emitter->tree, emitter->tree->nodes[node].token, &length);
 	if (length == 0U || length > EXPRESSION_COMPONENTS)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	for (index = 0U; index < (uint32_t)length; index++) {
 		at = strchr(EXPRESSION_LETTERS, text[index]);
 		if (at == NULL)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		operands[2U + index] = (uint32_t)(at - EXPRESSION_LETTERS) % EXPRESSION_COMPONENTS;
 	}
 
@@ -405,9 +405,9 @@ expression_index(
 	found = wgsl_type_at(&emitter->checked->types, base_type);
 	count = found->count;
 	if (found->kind == WGSL_TYPE_ARRAY && found->detail != WGSL_COUNT_FIXED)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	if (found->kind != WGSL_TYPE_ARRAY && found->kind != WGSL_TYPE_VECTOR && found->kind != WGSL_TYPE_MATRIX)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* An index that is no constant goes through a variable. */
 	number = emitter->checked->node_constants[expression->b];
@@ -567,7 +567,7 @@ expression_call(
 			return id;
 		}
 		if (kind != WGSL_NODE_STRUCT && kind != WGSL_NODE_ALIAS)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 
 	/* A value is put together from its arguments. */
@@ -587,7 +587,7 @@ expression_call(
 		id = expression_composite(emitter, node, type);
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 
 	/* Succeeded: the value. */
@@ -619,7 +619,7 @@ expression_composite(
 	count = 0U;
 	for (argument = emitter->tree->nodes[node].b; argument != 0U; argument = emitter->tree->nodes[argument].next) {
 		if (count >= wanted)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		parts[count] = wgsl_emit_value(emitter, argument);
 		count++;
 	}

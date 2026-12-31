@@ -96,6 +96,20 @@ webgpu_run_buffers_close(
 	wb_vector_release(&run->barriers);
 }
 
+/* The VkBuffer of a buffer object made on the run. */
+VkBuffer
+webgpu_run_buffer_of(
+	const struct webgpu_object *object)
+{
+	const struct webgpu_run_buffer *kept;
+
+	kept = object->native;
+	assert(kept != NULL);
+
+	/* The buffer the descriptors and copies name. */
+	return kept->buffer;
+}
+
 /* Makes the VkBuffer and the memory of a buffer object. */
 static int
 run_make(
@@ -156,7 +170,13 @@ run_release(
 	void *native,
 	struct webgpu_object *object)
 {
-	/* Only buffers have anything here, and only once. */
+	/* A bind group's sets go with it. */
+	if (object->kind == WEBGPU_KIND_GROUP) {
+		webgpu_run_group_release(native, object);
+		return;
+	}
+
+	/* Else only buffers have anything here, and only once. */
 	if (object->kind != WEBGPU_KIND_BUFFER || object->native == NULL)
 		return;
 

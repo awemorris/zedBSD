@@ -44,7 +44,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 44
+#define CASCADE_HOLD_LENGTHS 57
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -20810,6 +20810,12 @@ cascade_style_hold(
 			lengths[count++] = &style->offset_path->at[side];
 	}
 	lengths[count++] = &style->offset_distance;
+	lengths[count++] = &style->stroke_width;
+	lengths[count++] = &style->stroke_dashoffset;
+	for (side = 0; side < 4; side++)
+		lengths[count++] = &style->scroll_padding[side];
+	for (side = 0; side < 7; side++)
+		lengths[count++] = &style->svg_geometry[side];
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -29907,10 +29913,10 @@ cascade_apply(
 		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_LIGHTING, value);
 		break;
 	case CSS_PROP_STROKE_WIDTH:
-		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->stroke_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_STROKE_DASHOFFSET:
-		style->stroke_dashoffset = cascade_length(engine, value, style->font_size);
+		style->stroke_dashoffset = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_STROKE_DASHARRAY:
 		cascade_stroke_dasharray(engine, style, value);
@@ -30039,7 +30045,8 @@ cascade_apply(
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
-		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
 		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
@@ -30069,12 +30076,13 @@ cascade_apply(
 	case CSS_PROP_SVG_Y:
 	case CSS_PROP_SVG_CX:
 	case CSS_PROP_SVG_CY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length(engine, value, style->font_size);
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_SVG_R:
 	case CSS_PROP_SVG_RX:
 	case CSS_PROP_SVG_RY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->svg_geometry[property - CSS_PROP_SVG_X] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
@@ -31334,7 +31342,7 @@ cascade_stroke_dasharray(
 	if (count > sizeof(dashes) / sizeof(dashes[0]))
 		count = sizeof(dashes) / sizeof(dashes[0]);
 	for (index = 0U; index < count; index++)
-		dashes[index] = cascade_nonnegative(cascade_length(engine, &value->layers->items[index], style->font_size));
+		dashes[index] = cascade_nonnegative(cascade_length_on(engine, &value->layers->items[index], style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 	style->stroke_dashes = cascade_keep(engine, dashes, count * sizeof(*dashes));
 	if (style->stroke_dashes != NULL)
 		style->stroke_dash_count = (unsigned)count;

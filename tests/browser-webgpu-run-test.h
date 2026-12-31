@@ -23,6 +23,9 @@ void run_submit_checks(void);
 /* The checks of the runs and their threads (browser-webgpu-run-thread-cases.c). */
 void run_thread_checks(void);
 
+/* The checks of the descriptor sets (browser-webgpu-run-sets-cases.c). */
+void run_sets_checks(void);
+
 /*
  * Faults and slowness put into the wrapped Vulkan calls (browser-webgpu-run-submit-cases.c):
  * every wait, after it, answers result (VK_SUCCESS for none), each submit sleeps

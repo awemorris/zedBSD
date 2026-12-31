@@ -2355,10 +2355,18 @@ timer_waits_frame(
 {
 	uint64_t presented;
 	int counted;
+	int blocked;
 
 	/* A window whose rendering waits has no animation frame. */
 	if (timer->animation && window->frames_suppressed)
 		return 1;
+
+	/* Nor has one whose document's render-blocking elements are still waited for. */
+	if (timer->animation && window->host.render_blocked != NULL) {
+		blocked = window->host.render_blocked(window->host.context);
+		if (blocked)
+			return 1;
+	}
 
 	/* Only an animation frame of presented frames waits. */
 	if (timer->frame == 0U || window->host.frame_count == NULL)

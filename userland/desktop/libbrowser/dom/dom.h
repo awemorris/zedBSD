@@ -2113,6 +2113,7 @@ int dom_custom_waiting(const struct dom_document *document, struct vm_string *na
 int dom_registry_wanted(void);
 struct vm_object *dom_registry_of(const struct dom_node *node);
 void dom_registry_set(struct dom_node *node, struct vm_object *registry, int keep);
+void dom_registry_adopt(struct dom_node *node);
 
 /* The write barrier after a cell pointer (or NULL) was stored in a node: the node's heap remembers the node. */
 static __inline void

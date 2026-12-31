@@ -1240,6 +1240,12 @@ struct bind_host {
 	void (*node_removed)(void *context, struct dom_node *node);
 	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
+	/*
+	 * Whether the document's rendering is held back (no animation frame runs while it is; NULL: never), and what is
+	 * told after an attribute that may change that was changed (NULL: nothing).  A frame's window has neither.
+	 */
+	int (*render_blocked)(void *context);
+	void (*blocking_changed)(void *context, struct dom_element *element);
 	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
 	/*
 	 * What the host does after a checkpoint.  The pieces of work it begins may get covers (vm/gc.h), so cells nothing has are

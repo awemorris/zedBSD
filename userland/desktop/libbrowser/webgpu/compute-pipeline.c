@@ -6,7 +6,8 @@
  */
 
 /*
- * createComputePipeline, createComputePipelineAsync and getBindGroupLayout.
+ * createComputePipeline, createComputePipelineAsync, and what every pipeline
+ * does: getBindGroupLayout and giving the error of its creation.
  *
  * The workgroup limits are checked against what the translation counted, after
  * the page's constants are applied, and before the backend sees anything: the
@@ -27,8 +28,6 @@
 static int webgpu_compute_pipeline_make(struct webgpu_device *device, struct webgpu_compute_pipeline *pipeline, struct webgpu_pipeline_layout *layout, const struct webgpu_stage_descriptor *descriptor, char *text, size_t room, const char **why);
 static int webgpu_compute_pipeline_check(struct webgpu_device *device, struct webgpu_compute_pipeline *pipeline, struct webgpu_pipeline_layout *layout, const struct webgpu_stage_descriptor *descriptor, char *text, size_t room);
 static int webgpu_compute_limits_check(const struct webgpu_device *device, const struct wgsl_emitted *emitted, char *text, size_t room);
-static int webgpu_compute_requirements(struct webgpu_compute_pipeline *pipeline);
-static void webgpu_compute_pipeline_finish(struct webgpu_compute_pipeline *pipeline, int error, const char *text, const char *why, uint64_t promise);
 
 /*
  * createComputePipeline: checks the stage, translates it and has the backend
@@ -65,7 +64,7 @@ webgpu_compute_pipeline_create(
 	}
 
 	/* The error, if any, goes to the scopes or the promise. */
-	webgpu_compute_pipeline_finish(pipeline, error, text, why, promise);
+	webgpu_pipeline_finish(&pipeline->object, error, text, why, promise);
 }
 
 /*
@@ -80,6 +79,8 @@ webgpu_compute_pipeline_free(
 	/* The object is the first member of its pipeline. */
 	pipeline = (struct webgpu_compute_pipeline *)object;
 	free(pipeline->requirements);
+	if (pipeline->form != NULL)
+		webgpu_form_drop(object->device, pipeline->form);
 	webgpu_stage_release(&pipeline->stage);
 	if (pipeline->layout != NULL)
 		webgpu_object_release(&pipeline->layout->object);
@@ -95,7 +96,9 @@ webgpu_pipeline_group_layout(
 	uint32_t index,
 	struct webgpu_group_layout *layout)
 {
-	struct webgpu_compute_pipeline *compute;
+	const struct webgpu_compute_pipeline *compute;
+	const struct webgpu_render_pipeline *render;
+	const struct webgpu_pipeline_layout *own;
 	struct webgpu_device *device;
 	const struct webgpu_group_layout *source;
 	const struct webgpu_layout_entry *entries;
@@ -106,8 +109,7 @@ webgpu_pipeline_group_layout(
 	int usable;
 	int error;
 
-	assert(pipeline->kind == WEBGPU_KIND_COMPUTE_PIPELINE);
-	compute = (struct webgpu_compute_pipeline *)pipeline;
+	assert(pipeline->kind == WEBGPU_KIND_COMPUTE_PIPELINE || pipeline->kind == WEBGPU_KIND_RENDER_PIPELINE);
 	device = pipeline->device;
 
 	/* The pipeline must be valid and the index a group the device has. */
@@ -120,16 +122,27 @@ webgpu_pipeline_group_layout(
 		return;
 	}
 
+	/* The pipeline's layout and whether it is its own. */
+	exclusive = 0;
+	if (pipeline->kind == WEBGPU_KIND_COMPUTE_PIPELINE) {
+		compute = (const struct webgpu_compute_pipeline *)pipeline;
+		own = compute->layout;
+		if (compute->automatic != 0)
+			exclusive = pipeline->id;
+	} else {
+		render = (const struct webgpu_render_pipeline *)pipeline;
+		own = render->layout;
+		if (render->automatic != 0)
+			exclusive = pipeline->id;
+	}
+
 	/* The layout of the group, or an empty one of the same owner. */
 	source = NULL;
-	if (index < compute->layout->count)
-		source = compute->layout->groups[index];
+	if (index < own->count)
+		source = own->groups[index];
 
 	entries = NULL;
 	count = 0;
-	exclusive = 0;
-	if (compute->automatic != 0)
-		exclusive = pipeline->id;
 
 	if (source != NULL) {
 		entries = source->entries;
@@ -144,6 +157,79 @@ webgpu_pipeline_group_layout(
 	} else if (error != 0) {
 		webgpu_report(device, WEBGPU_ERROR_VALIDATION, "%s", text);
 	}
+}
+
+/*
+ * Gives the error of a pipeline's creation, with its status, to the device's
+ * error scopes or (createPipelineAsync, promise not 0) to the PIPELINE reply,
+ * and marks a failed pipeline invalid.
+ */
+void
+webgpu_pipeline_finish(
+	struct webgpu_object *pipeline,
+	int error,
+	const char *text,
+	const char *why,
+	uint64_t promise)
+{
+	struct webgpu_device *device;
+	struct webgpu_reply reply;
+	enum webgpu_error type;
+	const char *message;
+	char name[WEBGPU_NAME_ROOM];
+	char full[WEBGPU_ERROR_ROOM + WEBGPU_NAME_ROOM];
+
+	device = pipeline->device;
+
+	/* A GPU that is gone loses the session, after which there is no error to tell. */
+	if (error != 0)
+		pipeline->invalid = 1;
+
+	if (error != 0 && error != EINVAL && error != ENOTSUP && error != ENOMEM) {
+		webgpu_session_lose(device->session, "the GPU was lost");
+		error = 0;
+	}
+
+	/* A page's mistake is a validation error, what cannot be done an internal one. */
+	type = WEBGPU_ERROR_NONE;
+	message = "";
+	if (error == EINVAL) {
+		type = WEBGPU_ERROR_VALIDATION;
+		message = text;
+	} else if (error == ENOTSUP) {
+		type = WEBGPU_ERROR_INTERNAL;
+		message = why;
+	} else if (error == ENOMEM) {
+		type = WEBGPU_ERROR_INTERNAL;
+		message = "out of memory";
+	}
+
+	full[0] = '\0';
+	if (type != WEBGPU_ERROR_NONE) {
+		webgpu_object_name(pipeline, name, sizeof(name));
+		snprintf(full, sizeof(full), "%s: %s", name, message);
+	}
+
+	/* createComputePipeline and createRenderPipeline tell the device. */
+	if (promise == 0) {
+		if (type != WEBGPU_ERROR_NONE)
+			webgpu_report(device, type, "%s", full);
+
+		return;
+	}
+
+	/* The Async forms answer its promise; a lost device rejects nothing. */
+	if (device->lost != 0)
+		type = WEBGPU_ERROR_NONE;
+
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = WEBGPU_REPLY_PIPELINE;
+	reply.error = type;
+	reply.token = promise;
+	if (type != WEBGPU_ERROR_NONE)
+		reply.text = webgpu_text_copy(full, WEBGPU_ERROR_ROOM - 1U);
+
+	webgpu_session_reply(device->session, &reply);
 }
 
 /* The stages of creation: the checks, the translation, the limits and the backend. */
@@ -167,6 +253,11 @@ webgpu_compute_pipeline_make(
 	if (error != 0)
 		return error;
 
+	/* The shape of its descriptors, which numbers the stage's bindings. */
+	error = webgpu_form_make(device, pipeline->layout, &pipeline->stage, 1U, &pipeline->form);
+	if (error != 0)
+		return error;
+
 	/* The SPIR-V of the entry point with the page's constants. */
 	error = webgpu_stage_translate(&pipeline->stage, 0, why);
 	if (error == EINVAL)
@@ -181,7 +272,7 @@ webgpu_compute_pipeline_make(
 		return error;
 
 	/* What a dispatch must check of its buffer bindings. */
-	error = webgpu_compute_requirements(pipeline);
+	error = webgpu_stage_requirements(pipeline->layout, &pipeline->stage, 1, &pipeline->requirements, &pipeline->requirement_count);
 	if (error != 0)
 		return error;
 
@@ -253,50 +344,6 @@ webgpu_compute_pipeline_check(
 	return 0;
 }
 
-/* Lists the buffer bindings the shader uses whose layout sets no minimum size: 0, or ENOMEM. */
-static int
-webgpu_compute_requirements(
-	struct webgpu_compute_pipeline *pipeline)
-{
-	const struct webgpu_group_layout *group;
-	const struct webgpu_layout_entry *entry;
-	const struct webgpu_need *need;
-	struct webgpu_requirement *requirements;
-	uint32_t count;
-	size_t index;
-
-	/* The needs are never more than the list could hold. */
-	if (pipeline->stage.needs.count == 0)
-		return 0;
-
-	requirements = calloc(pipeline->stage.needs.count, sizeof(*requirements));
-	if (requirements == NULL)
-		return ENOMEM;
-
-	/* The needs are by group and binding, as the entries of a layout are. */
-	count = 0;
-	for (index = 0; index < pipeline->stage.needs.count; index++) {
-		need = wb_vector_at(&pipeline->stage.needs, index);
-		group = pipeline->layout->groups[need->group];
-		entry = webgpu_layout_find(group, need->binding);
-		if ((entry->kind != WEBGPU_BINDING_UNIFORM &&
-		     entry->kind != WEBGPU_BINDING_STORAGE &&
-		     entry->kind != WEBGPU_BINDING_STORAGE_READ) || entry->least != 0)
-			continue;
-
-		requirements[count].group = need->group;
-		requirements[count].place = (uint32_t)(entry - group->entries);
-		requirements[count].least = need->least;
-		count++;
-	}
-
-	pipeline->requirements = requirements;
-	pipeline->requirement_count = count;
-
-	/* Succeeded: the list is the pipeline's. */
-	return 0;
-}
-
 /* The workgroup's memory, its sizes and its invocations against the device's limits. */
 static int
 webgpu_compute_limits_check(
@@ -335,73 +382,4 @@ webgpu_compute_limits_check(
 
 	/* Succeeded: the workgroup fits the device. */
 	return 0;
-}
-
-/* Gives the error of a creation to the scopes or the promise, and marks a failed pipeline invalid. */
-static void
-webgpu_compute_pipeline_finish(
-	struct webgpu_compute_pipeline *pipeline,
-	int error,
-	const char *text,
-	const char *why,
-	uint64_t promise)
-{
-	struct webgpu_device *device;
-	struct webgpu_reply reply;
-	enum webgpu_error type;
-	const char *message;
-	char name[WEBGPU_NAME_ROOM];
-	char full[WEBGPU_ERROR_ROOM + WEBGPU_NAME_ROOM];
-
-	device = pipeline->object.device;
-
-	/* A GPU that is gone loses the session, after which there is no error to tell. */
-	if (error != 0)
-		pipeline->object.invalid = 1;
-
-	if (error != 0 && error != EINVAL && error != ENOTSUP && error != ENOMEM) {
-		webgpu_session_lose(device->session, "the GPU was lost");
-		error = 0;
-	}
-
-	/* A page's mistake is a validation error, what cannot be done an internal one. */
-	type = WEBGPU_ERROR_NONE;
-	message = "";
-	if (error == EINVAL) {
-		type = WEBGPU_ERROR_VALIDATION;
-		message = text;
-	} else if (error == ENOTSUP) {
-		type = WEBGPU_ERROR_INTERNAL;
-		message = why;
-	} else if (error == ENOMEM) {
-		type = WEBGPU_ERROR_INTERNAL;
-		message = "out of memory";
-	}
-
-	full[0] = '\0';
-	if (type != WEBGPU_ERROR_NONE) {
-		webgpu_object_name(&pipeline->object, name, sizeof(name));
-		snprintf(full, sizeof(full), "%s: %s", name, message);
-	}
-
-	/* createComputePipeline tells the device. */
-	if (promise == 0) {
-		if (type != WEBGPU_ERROR_NONE)
-			webgpu_report(device, type, "%s", full);
-
-		return;
-	}
-
-	/* createComputePipelineAsync answers its promise; a lost device rejects nothing. */
-	if (device->lost != 0)
-		type = WEBGPU_ERROR_NONE;
-
-	memset(&reply, 0, sizeof(reply));
-	reply.kind = WEBGPU_REPLY_PIPELINE;
-	reply.error = type;
-	reply.token = promise;
-	if (type != WEBGPU_ERROR_NONE)
-		reply.text = webgpu_text_copy(full, WEBGPU_ERROR_ROOM - 1U);
-
-	webgpu_session_reply(device->session, &reply);
 }

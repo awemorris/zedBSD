@@ -20,6 +20,9 @@ static int registry_set_custom_registry(struct vm_realm *realm, vm_value this_va
 static int registry_window_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int registry_has_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int registry_scoped_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int registry_initialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int registry_initialize_tree(struct dom_node *root, vm_value registry, struct wb_vector *found);
+static int registry_import_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The natives, put on the prelude's object of natives.  The table is constant for the life of the program. */
 static const struct {
@@ -31,7 +34,9 @@ static const struct {
 	{ "setCustomRegistry", 2, registry_set_custom_registry },
 	{ "windowRegistry", 1, registry_window_registry },
 	{ "hasShadow", 1, registry_has_shadow },
-	{ "scopedRegistry", 0, registry_scoped_registry }
+	{ "scopedRegistry", 0, registry_scoped_registry },
+	{ "registryInitialize", 2, registry_initialize },
+	{ "importNode", 4, registry_import_node }
 };
 
 /*
@@ -226,5 +231,181 @@ registry_scoped_registry(
 		*result = VM_VALUE_TRUE;
 
 	/* Succeeded: the answer is in the result. */
+	return 0;
+}
+
+/*
+ * registryInitialize(root, registry): CustomElementRegistry's initialize.
+ * A document or a shadow root with the null registry, and the elements of
+ * root's tree with it (not those of shadow trees), are given registry; returns
+ * the elements of the tree that have it and that a definition may concern, in
+ * tree order, in a new array.
+ */
+static int
+registry_initialize(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *root;
+	struct dom_node **items;
+	struct vm_object *made;
+	struct wb_vector found;
+	vm_value given;
+	vm_value array;
+	size_t index;
+	size_t mark;
+	int is_object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The node whose tree it is, and the registry. */
+	root = bind_node_of(js_argument(args, count, 0));
+	if (root == NULL)
+		return vm_throw_type_error(realm, "Failed to execute 'initialize' on 'CustomElementRegistry': parameter 1 is not of type 'Node'.");
+	given = js_argument(args, count, 1);
+	is_object = vm_value_is_object(given);
+	if (!is_object)
+		return vm_throw_type_error(realm, "Illegal invocation");
+
+	/* Everything is given the registry before anything is made, so the registry stays where it is read. */
+	wb_vector_init(&found, sizeof(struct dom_node *));
+	status = registry_initialize_tree(root, given, &found);
+
+	/* Makes the array of the elements found. */
+	mark = vm_pin_enter(realm->heap);
+	array = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &array);
+	window = bind_window_of(realm);
+	if (status == 0)
+		status = bind_array_create(realm, &made);
+	if (status == 0) {
+		array = vm_value_cell(made);
+		*result = array;
+	}
+
+	/* Their objects (the nodes themselves are held by the tree, which no script touches meanwhile). */
+	items = found.items;
+	for (index = 0; status == 0 && index < found.count; index++)
+		status = bind_array_push_node(window, vm_object_of(array), items[index]);
+	wb_vector_release(&found);
+
+	/* Succeeded or failed: the status tells. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Gives root and its elements with the null registry registry, and collects
+ * into found the elements that have it and that a definition may concern.
+ */
+static int
+registry_initialize_tree(
+	struct dom_node *root,
+	vm_value registry,
+	struct wb_vector *found)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *node;
+	struct vm_object *own;
+	int concerns;
+	int same;
+	int status;
+
+	/* A document or a shadow root with the null registry takes it. */
+	shadow = dom_shadow_of(root);
+	if (root->type == DOM_DOCUMENT || shadow != NULL) {
+		own = dom_registry_of(root);
+		if (own == NULL)
+			dom_registry_set(root, vm_object_of(registry), 0);
+	}
+
+	/* The elements, root among them, in tree order. */
+	node = root->type == DOM_ELEMENT ? root : root->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			own = dom_registry_of(node);
+			if (own == NULL) {
+				dom_registry_set(node, vm_object_of(registry), 0);
+				own = dom_registry_of(node);
+			}
+
+			/* Collects one that has the registry, which the caller upgrades. */
+			same = own != NULL && vm_same_object(vm_value_cell(own), registry);
+			concerns = bind_custom_concerns((const struct dom_element *)node, NULL);
+			if (same && concerns) {
+				status = wb_vector_push(found, &node);
+				if (status != 0)
+					return status;
+			}
+		}
+
+		/* The next node in tree order: a first child, else a next sibling of the node or of an ancestor below root. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+
+	/* Succeeded: every element of the tree was looked at. */
+	return 0;
+}
+
+/*
+ * importNode(document, node, deep, registry): Document's importNode given an
+ * options object, whose customElementRegistry is what the nodes with the null
+ * registry get (the document's own when it is undefined).
+ */
+static int
+registry_import_node(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *target;
+	struct dom_document *document;
+	struct clone_registry registry;
+	vm_value given;
+	int deep;
+	int is_object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The document the copy is for. */
+	target = bind_node_of(js_argument(args, count, 0));
+	if (target == NULL || target->type != DOM_DOCUMENT) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	document = (struct dom_document *)target;
+
+	/* The registry passed, or the document's own. */
+	given = js_argument(args, count, 3);
+	registry.fallback = VM_VALUE_NULL;
+	registry.given = 1;
+	is_object = vm_value_is_object(given);
+	if (is_object)
+		registry.fallback = given;
+	else if (document->registry != NULL)
+		registry.fallback = vm_value_cell(document->registry);
+
+	/* Copies the node, descendants too when asked. */
+	deep = vm_to_boolean(js_argument(args, count, 2));
+	status = bind_document_import(realm, document, js_argument(args, count, 1), deep, &registry, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the copy is in result. */
 	return 0;
 }

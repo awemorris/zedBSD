@@ -788,14 +788,8 @@ svg_measure_stroke_length(
 	float zoom,
 	float percent)
 {
-	/* Pixels are under the zoom; a percentage is of the viewport. */
-	if (length->unit == CSS_UNIT_PX)
-		return length->value / zoom;
-	if (length->unit == CSS_UNIT_PERCENT)
-		return length->value * percent;
-
-	/* Succeeded: no other unit is a stroke's length. */
-	return 0.0f;
+	/* The computed lengths are under the zoom; a percentage is of the viewport, which is not. */
+	return css_length_at(length, percent * 100.0f * zoom) / zoom;
 }
 
 /*
