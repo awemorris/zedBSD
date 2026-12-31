@@ -54,7 +54,7 @@ static const int client_ask_signals[CLIENT_ASK_SIGNALS] = {
 static volatile sig_atomic_t client_ask_arrived[CLIENT_ASK_SIGNALS];
 
 static int client_copy(char *out, size_t capacity, const char *first, const char *second);
-static int client_ask_once(int descriptor, const char *prompt, int echo, char *out, size_t capacity);
+static int client_ask_once(int descriptor, const char *prompt, int echo, char *out, size_t capacity, struct termios *original, int *quieted);
 static void client_ask_catch(struct sigaction *saved, int *caught);
 static void client_ask_release(const struct sigaction *saved, const int *caught);
 static void client_ask_handler(int number);
@@ -331,7 +331,10 @@ ssh_client_write_stderr(
  * A signal that comes while the answer is waited for does not act until
  * the terminal is as it was: the handlers found are put back, what was
  * typed so far is wiped and the signal is raised again.  A program that
- * was only stopped asks again once it goes on.
+ * was only stopped asks again once it goes on.  The settings the terminal
+ * had before the echo was first turned off are kept until they are back,
+ * so a try made while it still has the echo off does not take those as the
+ * ones to restore.
  */
 int
 ssh_client_ask(
@@ -342,8 +345,10 @@ ssh_client_ask(
 {
 	struct sigaction saved[CLIENT_ASK_SIGNALS];
 	int caught[CLIENT_ASK_SIGNALS];
+	struct termios original;
 	unsigned index;
 	int descriptor;
+	int quieted;
 	int signalled;
 	int ended;
 	int error;
@@ -354,12 +359,13 @@ ssh_client_ask(
 		return ENXIO;
 
 	/* Asks, and asks again after a stop. */
+	quieted = 0;
 	for (;;) {
 		/* Asks once with the signals caught. */
 		for (index = 0; index < CLIENT_ASK_SIGNALS; index++)
 			client_ask_arrived[index] = 0;
 		client_ask_catch(saved, caught);
-		error = client_ask_once(descriptor, prompt, echo, out, capacity);
+		error = client_ask_once(descriptor, prompt, echo, out, capacity, &original, &quieted);
 		client_ask_release(saved, caught);
 
 		/* Is done when no signal came. */
@@ -388,6 +394,10 @@ ssh_client_ask(
 			break;
 		}
 	}
+
+	/* Gives the terminal back its settings if a try could not (it was in the background). */
+	if (quieted)
+		(void)tcsetattr(descriptor, TCSAFLUSH, &original);
 
 	/* Closes the terminal. */
 	close(descriptor);
@@ -457,8 +467,10 @@ client_copy(
 
 /*
  * Shows prompt on the terminal and reads the answer into out, with the
- * echo off when echo is 0.  The terminal gets its settings back on every
- * way out.  Returns 0, EINTR (a caught signal came), EMSGSIZE or the
+ * echo off when echo is 0.  *quieted says the terminal still has the echo
+ * off from an earlier try, whose settings before that are in original; it
+ * is 0 again once they are back, which a program in the background may
+ * not manage.  Returns 0, EINTR (a caught signal came), EMSGSIZE or the
  * error of the system.
  */
 static int
@@ -467,27 +479,28 @@ client_ask_once(
 	const char *prompt,
 	int echo,
 	char *out,
-	size_t capacity)
+	size_t capacity,
+	struct termios *original,
+	int *quieted)
 {
-	struct termios saved;
 	struct termios quiet;
 	ssize_t written;
-	int quieted;
 	int status;
 	int error;
 
 	/* Shows the question. */
 	error = 0;
-	quieted = 0;
 	written = write(descriptor, prompt, strlen(prompt));
 	if (written < 0)
 		error = errno;
 
 	/* Turns the echo off for a secret answer, keeping the settings to put back. */
 	if (error == 0 && !echo) {
-		status = tcgetattr(descriptor, &saved);
+		status = 0;
+		if (!*quieted)
+			status = tcgetattr(descriptor, original);
 		if (status == 0) {
-			quiet = saved;
+			quiet = *original;
 			quiet.c_lflag &= ~(tcflag_t)ECHO;
 			status = tcsetattr(descriptor, TCSAFLUSH, &quiet);
 		}
@@ -496,7 +509,7 @@ client_ask_once(
 		if (status != 0)
 			error = errno;
 		else
-			quieted = 1;
+			*quieted = 1;
 	}
 
 	/* Reads the answer. */
@@ -504,9 +517,9 @@ client_ask_once(
 		error = client_read_line(descriptor, out, capacity);
 
 	/* Puts the echo back and ends the line the user could not see. */
-	if (quieted) {
+	if (*quieted) {
 		for (;;) {
-			status = tcsetattr(descriptor, TCSAFLUSH, &saved);
+			status = tcsetattr(descriptor, TCSAFLUSH, original);
 			if (status == 0 || errno != EINTR)
 				break;
 
@@ -514,6 +527,10 @@ client_ask_once(
 			if (client_ask_arrived[CLIENT_ASK_TTOU])
 				break;
 		}
+
+		/* The settings are back unless the program is in the background. */
+		if (status == 0)
+			*quieted = 0;
 
 		/* Ends the line. */
 		written = write(descriptor, "\n", 1);
