@@ -7,13 +7,14 @@
 
 /*
  * The WebAssembly object of scripts: its names, the Module, Instance, Table,
- * Memory and Global classes, WebAssembly.validate, compile and instantiate,
- * compileStreaming and instantiateStreaming.
+ * Memory, Global, Tag and Exception classes and JSTag, WebAssembly.validate,
+ * compile and instantiate, compileStreaming and instantiateStreaming.
  * api.c makes the object at the first read of its name and throws its errors;
  * api-module.c is the Module class and the reading of a module a script gives;
  * api-instance.c is the Instance class, the reading of its imports and its
  * exports; api-table.c, api-memory.c and api-global.c are the Table, Memory
- * and Global classes; api-async.c is compile and instantiate and their
+ * and Global classes; api-tag.c is the Tag class and JSTag, and
+ * api-exception.c the Exception class; api-async.c is compile and instantiate and their
  * streaming forms, which answer with promises; api-function.c converts values
  * and makes the functions that cross between scripts and WebAssembly.
  *
@@ -75,6 +76,19 @@ int wasm_api_reference(struct vm_realm *realm, const char *who, const char *befo
 
 /* Puts Global on the namespace object, a slot the collector knows: 0, or an errno value (api-global.c). */
 int wasm_api_install_global(struct vm_realm *realm, const vm_value *space);
+
+/* Puts Tag and JSTag on the namespace object, a slot the collector knows: 0, or an errno value (api-tag.c). */
+int wasm_api_install_tag(struct vm_realm *realm, const vm_value *space);
+
+/*
+ * Reads the length of an array-like object, a slot: a value whose text is an
+ * array index; any other throws a TypeError of who with a text.  It may run a
+ * script (api-tag.c).
+ */
+int wasm_api_array_length(struct vm_realm *realm, const char *who, const char *text, const vm_value *object, uint32_t *length);
+
+/* Puts Exception on the namespace object, a slot the collector knows: 0, or an errno value (api-exception.c). */
+int wasm_api_install_exception(struct vm_realm *realm, const vm_value *space);
 
 /* Puts Module on the namespace object, a slot the collector knows: 0, or an errno value (api-module.c). */
 int wasm_api_install_module(struct vm_realm *realm, const vm_value *space);
