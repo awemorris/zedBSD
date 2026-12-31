@@ -386,6 +386,31 @@ vm_set_task_state(
 }
 
 /*
+ * Reads the embedder's table of the agent's private names, VM_VALUE_UNDEFINED
+ * before it puts one.
+ */
+vm_value
+vm_private_names(
+	const struct vm_heap *heap)
+{
+	/* Succeeded: the table the embedder put. */
+	return heap->private_names;
+}
+
+/*
+ * Puts the embedder's table of the agent's private names, which the heap keeps
+ * for as long as it lives.
+ */
+void
+vm_set_private_names(
+	struct vm_heap *heap,
+	vm_value names)
+{
+	/* A root of the heap's (vm_jobs_trace), so no barrier is needed. */
+	heap->private_names = names;
+}
+
+/*
  * Makes the agent's queue of a heap.
  */
 void
@@ -409,6 +434,7 @@ vm_jobs_init(
 	heap->incumbent_floor = NULL;
 	heap->head.incumbent_saved = NULL;
 	heap->task_state = VM_VALUE_UNDEFINED;
+	heap->private_names = VM_VALUE_UNDEFINED;
 }
 
 /*
@@ -616,6 +642,9 @@ vm_jobs_trace(
 
 	/* The state of the task that runs now. */
 	vm_heap_visit_value(heap, &heap->task_state);
+
+	/* The embedder's private names, which live as long as the heap. */
+	vm_heap_visit_value(heap, &heap->private_names);
 
 	/* The incumbent of the callback that runs now, whose registration may be gone (a once listener, a timeout off its queue). */
 	if (heap->incumbent != NULL && heap->incumbent->managed)

@@ -32,6 +32,8 @@
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   var BRAND_PLATFORM = native.shared.brandPlatform;
+  // A platform object's state is one record in a slot of its interface that no script sees (head.js's PRIVATE_SLOT).
+  var PRIVATE_SLOT = native.shared.slot;
   var pairIterators = native.shared.pairIterators, pairsForEach = native.shared.pairsForEach;
   var REGISTRY = native.shared.registry;
   var CLONE_HELPERS = native.shared.clone;
@@ -271,16 +273,25 @@
       rest = STRING_SLICE(rest, at + 1);
     }
   }
+  // The state of a Headers is { list, index, guard }: the entries in order and, by name, the first entry of each, so that a lookup
+  // or a combining append does not walk the list.
+  var HEADERS_SLOT = PRIVATE_SLOT('Headers');
+  function headersOf(self) {
+    var headers = HEADERS_SLOT.get(self);
+    if (headers === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return headers;
+  }
   function fillHeaders(self, init) {
-    var i, p;
+    var headers = headersOf(self), list, i, p;
     if (init === undefined || init === null) return;
     if (init instanceof Headers) {
       // A guarded object takes the entries as append does, which drops the forbidden ones and (here) any a Headers object
       // would refuse; an unguarded one copies them as they are.
-      for (i = 0; i < init._list.length; i++) {
-        p = init._list[i];
-        if (self._guard === 'none') { headersPush(self, p[0], p[1]); continue; }
-        try { headersAppend(self, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
+      list = headersOf(init).list;
+      for (i = 0; i < list.length; i++) {
+        p = list[i];
+        if (headers.guard === 'none') { headersPush(headers, p[0], p[1]); continue; }
+        try { headersAppend(headers, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
       }
       return;
     }
@@ -308,68 +319,71 @@
     at = STRING_INDEX_OF(v, ';');
     return oneOf(NO_CORS_TYPES, lower(trimHTTP(at < 0 ? v : STRING_SLICE(v, 0, at))));
   }
-  function requestHeaders(init, guard) { var h = new Headers(); h._guard = guard || 'request'; fillHeaders(h, init); return h; }
-  function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }
+  function requestHeaders(init, guard) { var h = new Headers(); headersOf(h).guard = guard || 'request'; fillHeaders(h, init); return h; }
+  function responseHeaders(init) { var h = new Headers(); headersOf(h).guard = 'response'; fillHeaders(h, init); return h; }
   // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.
   var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];
-  function headersWrite(self, op, n) {
-    if (self._guard === 'immutable') throw new TypeError("Failed to execute '" + op + "' on 'Headers': Headers are immutable");
-    return !(self._guard === 'response' && oneOf(FORBIDDEN_RESPONSE, n));
+  function headersWrite(headers, op, n) {
+    if (headers.guard === 'immutable') throw new TypeError("Failed to execute '" + op + "' on 'Headers': Headers are immutable");
+    return !(headers.guard === 'response' && oneOf(FORBIDDEN_RESPONSE, n));
   }
-  // A Headers object keeps its entries in order (_list) and, by name, the first entry of each (_index), so that a lookup
-  // or a combining append does not walk the list.
-  function headersPush(self, n, v) {
+  function headersPush(headers, n, v) {
     var p = [n, v];
-    self._list.push(p);
-    if (!self._index.has(n)) self._index.set(n, p);
+    headers.list.push(p);
+    if (!headers.index.has(n)) headers.index.set(n, p);
   }
   // What append does once the name and the value are converted; the headers that come from the network are taken here too.
-  function headersAppend(self, n, v) {
+  function headersAppend(headers, n, v) {
     var p;
-    if (!headersWrite(self, 'append', n)) return;
-    if (self._guard === 'request' && forbiddenHeader(n, v)) return;
-    p = self._index.get(n);
-    if (self._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
+    if (!headersWrite(headers, 'append', n)) return;
+    if (headers.guard === 'request' && forbiddenHeader(n, v)) return;
+    p = headers.index.get(n);
+    if (headers.guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
     if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
-    headersPush(self, n, v);
+    headersPush(headers, n, v);
   }
   // The pairs a walk of a Headers goes over: a copy of its list, sorted by name.
-  function headerPairs(headers) { return headers._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
+  function headerPairs(self) { return headersOf(self).list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
   var headerIterator = pairIterators('Headers', headerPairs);
   class Headers {
     constructor(init = undefined) {
       BRAND_PLATFORM(this, 'Headers');
-      hidden(this, '_list', []);
-      hidden(this, '_index', new Map());
-      hidden(this, '_guard', 'none');
+      HEADERS_SLOT.put(this, { __proto__: null, list: [], index: new Map(), guard: 'none' });
       fillHeaders(this, init);
     }
     append(name, value) {
-      var n = normName(name), v = normValue(byteString(value));
-      headersAppend(this, n, v);
+      var headers = headersOf(this), n = normName(name), v = normValue(byteString(value));
+      headersAppend(headers, n, v);
     }
-    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
+    delete(name) {
+      var headers = headersOf(this), n = normName(name);
+      if (!headersWrite(headers, 'delete', n)) return;
+      if (headers.guard === 'request' && forbiddenHeader(n, '')) return;
+      if (headers.guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return;
+      headers.list = headers.list.filter(function (p) { return p[0] !== n; });
+      headers.index.delete(n);
+    }
     get(name) {
-      var n = normName(name), p = this._index.get(n);
+      var headers = headersOf(this), n = normName(name), p = headers.index.get(n);
       if (p === undefined) return null;
       // The entries of set-cookie are kept apart (getSetCookie lists them), but a get joins them like any other name.
-      if (n === 'set-cookie') return this._list.filter(function (q) { return q[0] === n; }).map(function (q) { return q[1]; }).join(', ');
+      if (n === 'set-cookie') return headers.list.filter(function (q) { return q[0] === n; }).map(function (q) { return q[1]; }).join(', ');
       return p[1];
     }
-    getSetCookie() { return this._list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
-    has(name) { return this.get(name) !== null; }
+    getSetCookie() { return headersOf(this).list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
+    has(name) { var headers = headersOf(this); return headers.index.has(normName(name)); }
     set(name, value) {
-      var n = normName(name), v = normValue(byteString(value)), i, p = [n, v], found = false, out = [];
-      if (!headersWrite(this, 'set', n)) return;
-      if (this._guard === 'request' && forbiddenHeader(n, v)) return;
-      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
-      if (!this._index.has(n)) { headersPush(this, n, v); return; }
-      for (i = 0; i < this._list.length; i++) {
-        if (this._list[i][0] === n) { if (!found) { out.push(p); found = true; } }
-        else out.push(this._list[i]);
+      var headers = headersOf(this), n = normName(name), v = normValue(byteString(value)), i, p = [n, v], found = false, out = [];
+      if (!headersWrite(headers, 'set', n)) return;
+      if (headers.guard === 'request' && forbiddenHeader(n, v)) return;
+      if (headers.guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
+      if (!headers.index.has(n)) { headersPush(headers, n, v); return; }
+      for (i = 0; i < headers.list.length; i++) {
+        if (headers.list[i][0] === n) { if (!found) { out.push(p); found = true; } }
+        else out.push(headers.list[i]);
       }
-      this._list = out;
-      this._index.set(n, p);
+      headers.list = out;
+      headers.index.set(n, p);
     }
     forEach(fn, thisArg = undefined) { pairsForEach('Headers', this, headerPairs, fn, thisArg); }
     entries() { return headerIterator(this, -1); }
@@ -378,18 +392,18 @@
   }
   def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);
   tag(Headers, 'Headers');
-  function headerLines(headers) {
-    var list = headers._list, out = '', i, p;
+  function headerLines(self) {
+    var list = headersOf(self).list, out = '', i, p;
     // Each line is made by the native, which refuses one that would read as two once they are joined.
     for (i = 0; i < list.length; i++) { p = list[i]; out += native.headerLine(p[0], p[1]); }
     return out;
   }
   function parseHeaderLines(text) {
-    var h = new Headers();
+    var h = new Headers(), headers = headersOf(h);
     String(text || '').split('\n').forEach(function (line) {
       var i = line.indexOf(':');
       if (i <= 0) return;
-      try { headersAppend(h, normName(line.slice(0, i)), normValue(line.slice(i + 1))); } catch (e) { /* a header the Headers object refuses is dropped */ }
+      try { headersAppend(headers, normName(line.slice(0, i)), normValue(line.slice(i + 1))); } catch (e) { /* a header the Headers object refuses is dropped */ }
     });
     return h;
   }
@@ -599,11 +613,16 @@
     hidden(f, '_path', '');
     return f;
   }
-  // The FormData objects made here (a brand the page cannot give another object).
-  var formDatas = new SAFE_WEAK_SET();
-  function isFormData(v) { return v !== null && (typeof v === 'object' || typeof v === 'function') && WEAK_SET_HAS(formDatas, v); }
+  // The state of a FormData is { list }, its entries, which is also its brand (the page cannot give another object one).
+  var FORM_SLOT = PRIVATE_SLOT('FormData');
+  function formOf(self) {
+    var form = FORM_SLOT.get(self);
+    if (form === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return form;
+  }
+  function isFormData(v) { return FORM_SLOT.get(v) !== undefined; }
   // A FormData over a list of entries (taken as they are).
-  function formDataOf(list) { var fd = new FormData(); fd._entries = list; return fd; }
+  function formDataOf(list) { var fd = new FormData(); formOf(fd).list = list; return fd; }
   // A copy of the entries a FormData holds after its formdata listeners, each [string, string or File].
   function copyEntries(entries) {
     var out = [], i, n, e, v;
@@ -620,7 +639,7 @@
   // What ElementInternals.setFormValue keeps of a File (itself) or a FormData (a copy of its entries); undefined for another value.
   native.shared.formValue = function (v) {
     if (v instanceof File) return v;
-    if (isFormData(v)) return { __proto__: null, entries: copyEntries(v._entries) };
+    if (isFormData(v)) return { __proto__: null, entries: copyEntries(formOf(v).list) };
     return undefined;
   };
   // The HTML Standard's "constructing the entry list" of a form with a submitter (null for none): the entries of its submittable
@@ -697,7 +716,7 @@
     if (image !== null) imageEntries(list, image);
     fd = formDataOf(list);
     native.fireFormData(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: fd }));
-    return copyEntries(fd._entries);
+    return copyEntries(formOf(fd).list);
   }
   // What the submission of the page's window uses (the object only the two preludes see): the entry list of a form, and a FormData
   // over a list for the navigate event of a POST.
@@ -706,9 +725,9 @@
   // The multipart body of a submission's entries as bytes (encode makes the text bytes), and its Content-Type.
   native.shared.multipartBody = function (list, encode) {
     var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
-    return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
+    return { body: multipart(list, boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
   };
-  function formPairs(form) { return form._entries; }
+  function formPairs(self) { return formOf(self).list; }
   var formIterator = pairIterators('FormData', formPairs);
   // One entry of a FormData: a Blob is made a File, anything else a string.
   function formEntry(name, value, filename) {
@@ -722,8 +741,8 @@
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
       BRAND_PLATFORM(this, 'FormData');
-      hidden(this, '_entries', []);
-      WEAK_SET_ADD(formDatas, this);
+      var data = { __proto__: null, list: [] };
+      FORM_SLOT.put(this, data);
       if (form === undefined) return;
       if (controlsOf(form) === null) throw new SAFE_TYPE_ERROR("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
       if (submitter === undefined) submitter = null;
@@ -737,21 +756,21 @@
       }
       list = entryList(form, submitter, 'UTF-8');
       if (list === null) throw new SAFE_DOM_EXCEPTION("Failed to construct 'FormData': The form is constructing entry list.", 'InvalidStateError');
-      this._entries = list;
+      data.list = list;
     }
-    append(name, value, filename = undefined) { this._entries.push(formEntry(name, value, filename)); }
-    delete(name) { name = usv(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
-    get(name) { var i; name = usv(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
-    getAll(name) { name = usv(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
-    has(name) { return this.get(name) !== null; }
+    append(name, value, filename = undefined) { var data = formOf(this); data.list.push(formEntry(name, value, filename)); }
+    delete(name) { var data = formOf(this); name = usv(name); data.list = data.list.filter(function (e) { return e[0] !== name; }); }
+    get(name) { var i, list = formOf(this).list; name = usv(name); for (i = 0; i < list.length; i++) if (list[i][0] === name) return list[i][1]; return null; }
+    getAll(name) { var data = formOf(this); name = usv(name); return data.list.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
+    has(name) { var data = formOf(this); name = usv(name); return data.list.some(function (e) { return e[0] === name; }); }
     set(name, value, filename = undefined) {
-      var made = formEntry(name, value, filename), i, out = [], done = false;
-      for (i = 0; i < this._entries.length; i++) {
-        if (this._entries[i][0] === made[0]) { if (!done) { out.push(made); done = true; } }
-        else out.push(this._entries[i]);
+      var data = formOf(this), made = formEntry(name, value, filename), i, out = [], done = false;
+      for (i = 0; i < data.list.length; i++) {
+        if (data.list[i][0] === made[0]) { if (!done) { out.push(made); done = true; } }
+        else out.push(data.list[i]);
       }
       if (!done) out.push(made);
-      this._entries = out;
+      data.list = out;
     }
     forEach(fn, thisArg = undefined) { pairsForEach('FormData', this, formPairs, fn, thisArg); }
     entries() { return formIterator(this, -1); }
@@ -773,7 +792,7 @@
   }
   tag(FormDataEvent, 'FormDataEvent');
   if (!g.FormDataEvent) def(g, 'FormDataEvent', FormDataEvent);
-  // The multipart body of a FormData as bytes: the text is made bytes by encode (UTF-8 for a fetch, the form's encoding for its
+  // The multipart body of a FormData's entries as bytes: the text is made bytes by encode (UTF-8 for a fetch, the form's encoding for its
   // submission), a file's bytes go in as they are.  The line ends of a name and of a text value are CR LF; a name and a file's
   // name are quoted with CR, LF and " escaped.
   function lineEnds(s) { return s.replace(/\r\n|\r|\n/g, '\r\n'); }
@@ -783,9 +802,9 @@
     var rec = WEAK_MAP_GET(REGISTRY, file);
     return rec && rec.blob && rec.blob.path ? rec.blob.path : file.name;
   }
-  function multipart(fd, boundary, encode) {
+  function multipart(entries, boundary, encode) {
     var parts = [];
-    fd._entries.forEach(function (e) {
+    entries.forEach(function (e) {
       var head = '--' + boundary + '\r\n';
       if (typeof e[1] === 'string') {
         parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"\r\n\r\n' + lineEnds(e[1]) + '\r\n'));
@@ -813,7 +832,7 @@
     if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
     if (body instanceof FormData) {
       boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
-      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };
+      return { src: multipart(formOf(body).list, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };
     }
     if (body instanceof Blob) return { src: body._bytes, type: body.type || null };
     if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };
@@ -1011,7 +1030,7 @@
       // The status is put in afterwards: one from the network may be outside what the constructor takes.
       r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
-      r._headers._guard = this._headers._guard;
+      headersOf(r._headers).guard = headersOf(this._headers).guard;
       r._abort = this._abort;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
       // A body made of a stream is split into two streams that each give every chunk.
@@ -1023,7 +1042,7 @@
       if (this._live) attachLive(r, this._live);
       return r;
     }
-    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
+    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; headersOf(r._headers).guard = 'immutable'; return r; }
     static json(data, init = undefined) {
       var r = new Response(JSON.stringify(data), init);
       if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');
@@ -1037,7 +1056,7 @@
       if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
       r = new Response(null, { __proto__: null, status: status });
       r._headers.set('location', href);
-      r._headers._guard = 'immutable';
+      headersOf(r._headers).guard = 'immutable';
       return r;
     }
   }
@@ -1233,7 +1252,7 @@
       hidden(r, '_url', this._url);
       hidden(r, '_blob', this._blob);
       hidden(r, '_method', this._method);
-      hidden(r, '_headers', requestHeaders(this._headers, this._headers._guard));
+      hidden(r, '_headers', requestHeaders(this._headers, headersOf(this._headers).guard));
       hidden(r, '_body', this._body);
       hidden(r, '_used', false);
       hidden(r, '_stream', null);
@@ -1331,7 +1350,7 @@
         if (r._headers.get('content-type') === null && /^data:/i.test(request._url)) {
           r._headers.set('content-type', dataUrlType(request._url));
         }
-        r._headers._guard = 'immutable';
+        headersOf(r._headers).guard = 'immutable';
         return r;
       }
       // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its
@@ -1368,7 +1387,7 @@
           // URL kept): no status, headers or body.
           if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
           response = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
-          response._headers._guard = 'immutable';
+          headersOf(response._headers).guard = 'immutable';
           response._status = 0; response._statusText = ''; response._url = type === 3 ? finalUrl : ''; response._type = type === 3 ? 'opaqueredirect' : 'opaque';
           resolve(response);
           return;
@@ -2016,48 +2035,57 @@
     return parts.join('');
   }
   var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];
+  // The state of a FileReader is { self, state, result, error, run } (run: counts the reads, so that a later task of one
+  // that was aborted or begun anew does nothing).
+  var READER_SLOT = PRIVATE_SLOT('FileReader');
+  function readerOf(self) {
+    var reader = READER_SLOT.get(self);
+    if (reader === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return reader;
+  }
   // Starts a read of blob as kind says; the later task tells of it.
-  function readerStart(reader, blob, kind, label) {
-    var run;
+  function readerStart(self, blob, kind, label) {
+    var reader = readerOf(self), run;
     if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
-    if (reader._state === 1) throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
-    reader._state = 1; reader._result = null; reader._error = null;
-    run = ++reader._run;
+    if (reader.state === 1) throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
+    reader.state = 1; reader.result = null; reader.error = null;
+    run = ++reader.run;
     SET_TIMEOUT(function () {
       var bytes = blob._bytes, n = bytes.length, result;
-      if (reader._run !== run) return;
-      fire(reader, 'loadstart', 0);
-      if (reader._run !== run) return;
+      if (reader.run !== run) return;
+      fire(reader.self, 'loadstart', 0);
+      if (reader.run !== run) return;
       switch (kind) {
         case 'buffer': result = copyBytes(bytes).buffer; break;
         case 'binary': result = latin1(bytes); break;
         case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;
         default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;
       }
-      fire(reader, 'progress', n);
-      if (reader._run !== run) return;
-      reader._state = 2; reader._result = result;
-      fire(reader, 'load', n);
-      if (reader._state !== 1) fire(reader, 'loadend', n);
+      fire(reader.self, 'progress', n);
+      if (reader.run !== run) return;
+      reader.state = 2; reader.result = result;
+      fire(reader.self, 'load', n);
+      if (reader.state !== 1) fire(reader.self, 'loadend', n);
     }, 0);
   }
   class FileReader extends EventTarget {
     constructor() {
       super();
-      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);
+      READER_SLOT.put(this, { __proto__: null, self: this, state: 0, result: null, error: null, run: 0 });
     }
-    get readyState() { return this._state; }
-    get result() { return this._result; }
-    get error() { return this._error; }
+    get readyState() { return readerOf(this).state; }
+    get result() { return readerOf(this).result; }
+    get error() { return readerOf(this).error; }
     readAsArrayBuffer(blob) { readerStart(this, blob, 'buffer'); }
     readAsBinaryString(blob) { readerStart(this, blob, 'binary'); }
     readAsText(blob, label = undefined) { readerStart(this, blob, 'text', label); }
     readAsDataURL(blob) { readerStart(this, blob, 'url'); }
     abort() {
-      if (this._state === 0 || this._state === 2) { this._result = null; return; }
-      this._run++; this._state = 2; this._result = null;
+      var reader = readerOf(this);
+      if (reader.state === 0 || reader.state === 2) { reader.result = null; return; }
+      reader.run++; reader.state = 2; reader.result = null;
       fire(this, 'abort', 0);
-      if (this._state !== 1) fire(this, 'loadend', 0);
+      if (reader.state !== 1) fire(this, 'loadend', 0);
     }
   }
   [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {
@@ -2384,11 +2412,11 @@
         s: 'S', t: 'T', u: 'U', v: 'V', w: 'W', x: 'X', y: 'Y', z: 'Z'
       };
       if (this._state < 2) return '';
-      list = this._responseHeaders._list;
+      list = headersOf(this._responseHeaders).list;
       n = list.length;
       copy = OBJECT_CREATE(null);
       keys = OBJECT_CREATE(null);
-      // Copies the header list and computes legacy-uppercased ASCII keys without mutating _list or calling prototype methods.
+      // Copies the header list and computes legacy-uppercased ASCII keys without mutating it or calling prototype methods.
       for (i = 0; i < n; i++) {
         p = list[i];
         name = p[0];
