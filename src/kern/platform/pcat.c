@@ -21,6 +21,7 @@
 #include "kern/partition.h"
 #include "kern/kmem.h"
 #include "kern/kcrt.h"
+#include "kern/boot-banner.h"
 #include "kern/klog.h"
 #include "kern/platform/driver-startup.h"
 #include "drivers/disklabel/disklabel.h"
@@ -185,11 +186,11 @@ pcat_acpi_crs_visitor(
 {
 	(void)argument;
 	if (res->kind == DRV_ACPI_RESOURCE_MEMORY) {
-		kern_logf("acpi:   crs mem 0x%llx + 0x%llx\n",
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi:   crs mem 0x%llx + 0x%llx\n",
 			  (unsigned long long)res->base,
 			  (unsigned long long)res->length);
 	} else if (res->kind == DRV_ACPI_RESOURCE_IRQ) {
-		kern_logf("acpi:   crs irq %llu\n", (unsigned long long)res->base);
+		kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi:   crs irq %llu\n", (unsigned long long)res->base);
 	}
 	return 0;
 }
@@ -211,15 +212,15 @@ pcat_acpi_dump_visitor(
 		if (drv_acpi_object_type(hid) == DRV_ACPI_TYPE_STRING) {
 			size_t len;
 			const char *s = drv_acpi_object_string(hid, &len);
-			kern_logf("acpi: dev %s _HID=%s\n", path, s ? s : "");
+			kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: dev %s _HID=%s\n", path, s ? s : "");
 		} else if (drv_acpi_object_type(hid) == DRV_ACPI_TYPE_INTEGER) {
-			kern_logf("acpi: dev %s _HID=0x%llx\n", path,
+			kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi: dev %s _HID=0x%llx\n", path,
 				  (unsigned long long)drv_acpi_object_integer(hid));
 		}
 		drv_acpi_object_release(hid);
 
 		if (drv_acpi_evaluate_integer(node, "_ADR", &adr) == 0) {
-			kern_logf("acpi:   _ADR=0x%llx\n", (unsigned long long)adr);
+			kern_logf_debug(KERN_LOG_CLASS_ACPI, "acpi:   _ADR=0x%llx\n", (unsigned long long)adr);
 		}
 		(void)drv_acpi_resources_walk(node, "_CRS", pcat_acpi_crs_visitor, NULL);
 	}
@@ -819,15 +820,21 @@ port_write(
  *
  * The log has the kernel's own lines already, and the screen has these
  * lines, so they go to the ring only, between two lines that say what they
- * are.  Nothing is done while the early console still has the screen: its
- * copy keeps growing then, and is read when the console is published.
+ * are.  The banner the hardware layer drew first is the log's first record
+ * already, so it is left out here.  Nothing is done while the early console
+ * still has the screen: its copy keeps growing then, and is read when the
+ * console is published.
  */
 static void
 log_early_console(void)
 {
 	const uint32_t *lost;
 	const char *text;
+	const char *banner;
 	size_t length;
+	size_t banner_length;
+	int difference;
+	int drawn;
 	int error;
 
 	/* The copy is complete only after the kernel's console is published. */
@@ -836,7 +843,21 @@ log_early_console(void)
 
 	/* A machine whose hardware layer keeps no copy, or a copy with nothing in it, has nothing to add. */
 	text = hal_get_arch_handoff("pcat.console-log");
-	if (text == NULL || text[0] == '\0')
+	if (text == NULL)
+		return;
+
+	/* The log holds the banner from its start. */
+	drawn = kern_boot_banner_drawn();
+	if (drawn) {
+		banner = kern_boot_banner();
+		banner_length = kern_strlen(banner);
+		difference = kern_strncmp(text, banner, banner_length);
+		if (difference == 0)
+			text += banner_length;
+	}
+
+	/* A copy with nothing more in it adds nothing. */
+	if (text[0] == '\0')
 		return;
 	lost = hal_get_arch_handoff("pcat.console-log-lost");
 	length = kern_strlen(text);

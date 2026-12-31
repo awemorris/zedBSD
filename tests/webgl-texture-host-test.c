@@ -12,7 +12,7 @@
  * whose pixels stand one for one for the texels, and read back with
  * glReadPixels; what each pixel should hold is worked out here from the rules
  * of WebGL 1 and of OpenGL ES's formats, and of the extensions of float and
- * half float textures.  A Vulkan instance of its own
+ * half float textures and of depth textures.  A Vulkan instance of its own
  * stands for the page's renderer, to make the maker of shared images.  Built
  * and run by webgl-texture-host-test.sh.
  */
@@ -142,6 +142,12 @@ static void test_float_checks(struct gpu_share *share);
 static void test_float_values(struct gpu_share *share);
 static void test_float_unpack(struct gpu_share *share);
 static void test_float_linear(struct gpu_share *share);
+static void test_depth_checks(struct gpu_share *share);
+static void test_depth_values(struct gpu_share *share);
+static void depth_clear(struct webgl_context *context);
+static void depth_expect(struct webgl_context *context, const char *name);
+static GLint filter_of_gles(GLenum parameter);
+static GLint filter_of_page(struct webgl_context *context, GLenum parameter);
 static void test_lost(struct gpu_share *share);
 
 /* Runs the checks and prints the count of those that failed. */
@@ -209,6 +215,8 @@ main(
 	test_float_values(share);
 	test_float_unpack(share);
 	test_float_linear(share);
+	test_depth_checks(share);
+	test_depth_values(share);
 	test_lost(share);
 
 	/* The end. */
@@ -1814,16 +1822,22 @@ test_float_checks(
 	check(near, "a half luminance level of nothing reads alpha 1");
 	expect(context, GL_NO_ERROR, "the levels of nothing record nothing");
 
-	/* A float or half float texture is not drawn into. */
+	/* RGBA floats and halves are drawn into, which their texture extensions bring; other formats are not. */
 	framebuffer = keep(webgl_create_framebuffer(context));
 	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
 	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &none);
 	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
-	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "a float texture is not drawn into");
+	check(status == GL_FRAMEBUFFER_COMPLETE, "a float texture is drawn into");
 	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &none);
 	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
-	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "nor is a half float one");
+	check(status == GL_FRAMEBUFFER_COMPLETE, "and a half float one");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGB, GL_FLOAT, &none);
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "a float RGB one is not");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_LUMINANCE, GL_HALF_FLOAT_OES, &none);
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "nor a half float luminance one");
 	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &none);
 	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
 	check(status == GL_FRAMEBUFFER_COMPLETE, "a byte one is");
@@ -2061,4 +2075,293 @@ test_float_linear(
 	expect(context, GL_NO_ERROR, "the filters record nothing");
 
 	page_close(&page);
+}
+
+/* What texImage2D and the other calls refuse of a depth texture (WEBGL_depth_texture). */
+static void
+test_depth_checks(
+	struct gpu_share *share)
+{
+	static const uint16_t shorts[4] = { 0U };
+	static const uint32_t words[4] = { 0U };
+	static const uint32_t colours[4] = { 0xff0000ffU, 0xff0000ffU, 0xff0000ffU, 0xff0000ffU };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_picture picture;
+	struct webgl_bytes short_view;
+	struct webgl_bytes word_view;
+	struct webgl_bytes none;
+	const struct webgl_texture *made_texture;
+	struct webgl_object *texture;
+	struct webgl_object *cube;
+	unsigned face;
+	int offered;
+	int depth;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+	short_view = bytes_of(shorts, sizeof(shorts), GL_UNSIGNED_SHORT);
+	word_view = bytes_of(words, sizeof(words), 0U);
+	none = bytes_none();
+	memset(&picture, 0, sizeof(picture));
+	picture.pixels = colours;
+	picture.width = 2;
+	picture.height = 2;
+
+	/* Before the page asks, the formats and types are none. */
+	offered = webgl_extension_offered(context, WEBGL_EXT_DEPTH_TEXTURE);
+	check(offered, "the context has the depth texture extension");
+	texture = texture_make(context, GL_TEXTURE_2D);
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
+	expect(context, GL_INVALID_ENUM, "DEPTH_COMPONENT before the extension");
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &none);
+	expect(context, GL_INVALID_ENUM, "DEPTH_COMPONENT of integers before it");
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_RGBA, GL_UNSIGNED_SHORT, &none);
+	expect(context, GL_INVALID_ENUM, "UNSIGNED_SHORT before it");
+	webgl_extension_enable(context, WEBGL_EXT_DEPTH_TEXTURE);
+
+	/* Level 0 of a 2D texture alone, with no pixels. */
+	upload(context, GL_TEXTURE_2D, 1, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
+	expect(context, GL_INVALID_OPERATION, "a depth level above 0");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &short_view);
+	expect(context, GL_INVALID_OPERATION, "a depth level with pixels");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, &word_view);
+	expect(context, GL_INVALID_OPERATION, "a depth and stencil level with pixels");
+	cube = texture_make(context, GL_TEXTURE_CUBE_MAP);
+	for (face = 0U; face < 6U; face++) {
+		upload(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &none);
+		expect(context, GL_INVALID_OPERATION, "a depth face of a cube map");
+	}
+	check(cube != NULL, "the cube map is bound");
+	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
+
+	/* Each format with its own types alone, and the depth types with no colour. */
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_BYTE, &none);
+	expect(context, GL_INVALID_OPERATION, "depth of bytes");
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT_24_8, &none);
+	expect(context, GL_INVALID_OPERATION, "depth of the packed integers");
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_DEPTH_STENCIL, GL_UNSIGNED_INT, &none);
+	expect(context, GL_INVALID_OPERATION, "depth and stencil of plain integers");
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_RGBA, GL_UNSIGNED_SHORT, &none);
+	expect(context, GL_INVALID_OPERATION, "a colour of depth shorts");
+	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_RGB, GL_UNSIGNED_INT_24_8, &none);
+	expect(context, GL_INVALID_OPERATION, "a colour of depth and stencil");
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
+	expect(context, GL_INVALID_OPERATION, "a colour internal format of depth");
+
+	/* A level made, which nothing writes again. */
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
+	expect(context, GL_NO_ERROR, "a depth level");
+	made_texture = (const struct webgl_texture *)texture;
+	depth = webgl_texture_depth(made_texture);
+	check(depth, "the texture is one of depth");
+	webgl_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &short_view);
+	expect(context, GL_INVALID_OPERATION, "texSubImage2D of depth");
+	webgl_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &short_view);
+	expect(context, GL_INVALID_OPERATION, "texSubImage2D of a colour into depth");
+	webgl_copy_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+	expect(context, GL_INVALID_OPERATION, "copyTexSubImage2D into depth");
+	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 0, 0, 1, 1, 0);
+	expect(context, GL_INVALID_ENUM, "copyTexImage2D of depth");
+	webgl_generate_mipmap(context, GL_TEXTURE_2D);
+	expect(context, GL_INVALID_OPERATION, "generateMipmap of depth");
+
+	/* A picture is no source of a depth level, and neither is one of no size. */
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &picture);
+	expect(context, GL_INVALID_OPERATION, "a picture into a depth level");
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, &picture);
+	expect(context, GL_INVALID_OPERATION, "a picture into a depth and stencil level");
+	webgl_tex_sub_image_picture(context, GL_TEXTURE_2D, 0, 0, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &picture);
+	expect(context, GL_INVALID_OPERATION, "a picture over a depth level");
+	webgl_tex_image_sizeless(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT);
+	expect(context, GL_INVALID_OPERATION, "a source of no size into a depth level");
+	webgl_tex_sub_image_sizeless(context, GL_TEXTURE_2D, 0);
+	expect(context, GL_INVALID_OPERATION, "a source of no size over a depth level");
+	check(made_texture->levels[0][0].width == 2 && made_texture->levels[0][0].format == GL_DEPTH_COMPONENT, "the level stays as it was");
+
+	/* The page's filters are answered; OpenGL ES is given nearest ones while the texture is one of depth. */
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	check(filter_of_page(context, GL_TEXTURE_MIN_FILTER) == GL_LINEAR && filter_of_page(context, GL_TEXTURE_MAG_FILTER) == GL_LINEAR, "the page reads its own filters");
+	check(filter_of_gles(GL_TEXTURE_MIN_FILTER) == GL_NEAREST && filter_of_gles(GL_TEXTURE_MAG_FILTER) == GL_NEAREST, "OpenGL ES has nearest ones");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+	expect(context, GL_NO_ERROR, "a colour level in its place");
+	check(filter_of_gles(GL_TEXTURE_MIN_FILTER) == GL_LINEAR && filter_of_gles(GL_TEXTURE_MAG_FILTER) == GL_LINEAR, "a colour texture has the page's again");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, &none);
+	check(filter_of_gles(GL_TEXTURE_MAG_FILTER) == GL_NEAREST, "nearest again for depth and stencil");
+	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 2, 2, 0);
+	expect(context, GL_NO_ERROR, "a copy of colour into its place");
+	check(filter_of_gles(GL_TEXTURE_MAG_FILTER) == GL_LINEAR, "the copy gives the page's filters back");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &none);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+	check(filter_of_gles(GL_TEXTURE_MIN_FILTER) == GL_NEAREST, "a mipmap filter of depth too");
+	check(filter_of_page(context, GL_TEXTURE_MIN_FILTER) == GL_NEAREST_MIPMAP_LINEAR, "which the page still reads");
+	expect(context, GL_NO_ERROR, "the filters record nothing");
+
+	page_close(&page);
+}
+
+/* A depth texture drawn into and sampled: its first contents are 0, its values come back whatever the filter. */
+static void
+test_depth_values(
+	struct gpu_share *share)
+{
+	static const struct {
+		const char *name;
+		GLenum format;
+		GLenum type;
+		GLenum point;
+	} kinds[3] = {
+		{ "DEPTH_COMPONENT shorts", GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, GL_DEPTH_ATTACHMENT },
+		{ "DEPTH_COMPONENT integers", GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_DEPTH_ATTACHMENT },
+		{ "DEPTH_STENCIL", GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, GL_DEPTH_STENCIL_ATTACHMENT }
+	};
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *texture;
+	struct webgl_object *framebuffer;
+	struct webgl_bytes none;
+	unsigned char pixels[SIDE * SIDE * 4U];
+	char name[160];
+	unsigned kind;
+	unsigned index;
+	GLenum status;
+	int zero;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+	none = bytes_none();
+	webgl_extension_enable(context, WEBGL_EXT_DEPTH_TEXTURE);
+	quad_make(context);
+
+	for (kind = 0U; kind < 3U; kind++) {
+		texture = texture_make(context, GL_TEXTURE_2D);
+		upload(context, GL_TEXTURE_2D, 0, 2, 2, kinds[kind].format, kinds[kind].type, &none);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+		/* A level of nothing is depth 0. */
+		quad_draw(context, SIDE, SIDE, pixels);
+		zero = 1;
+		for (index = 0U; index < SIDE * SIDE; index++) {
+			if (pixels[index * 4U] != 0U)
+				zero = 0;
+		}
+		snprintf(name, sizeof(name), "%s: a level of nothing reads 0", kinds[kind].name);
+		check(zero, name);
+
+		/* Its four texels cleared to four depths, with a framebuffer of depth alone. */
+		framebuffer = keep(webgl_create_framebuffer(context));
+		webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
+		webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, kinds[kind].point, GL_TEXTURE_2D, texture, 0);
+		status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+		snprintf(name, sizeof(name), "%s: a framebuffer of depth alone is complete", kinds[kind].name);
+		check(status == GL_FRAMEBUFFER_COMPLETE, name);
+		depth_clear(context);
+		webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+		snprintf(name, sizeof(name), "%s: sampled linearly, the nearest texel's depth", kinds[kind].name);
+		depth_expect(context, name);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		snprintf(name, sizeof(name), "%s: sampled nearest", kinds[kind].name);
+		depth_expect(context, name);
+
+		/* A mipmap filter on a texture of level 0 alone reads black, as any texture's does. */
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+		quad_draw(context, SIDE, SIDE, pixels);
+		zero = 1;
+		for (index = 0U; index < SIDE * SIDE; index++) {
+			if (pixels[index * 4U] != 0U || pixels[index * 4U + 3U] != 255U)
+				zero = 0;
+		}
+		snprintf(name, sizeof(name), "%s: a mipmap filter reads black", kinds[kind].name);
+		check(zero, name);
+		snprintf(name, sizeof(name), "%s: nothing recorded", kinds[kind].name);
+		expect(context, GL_NO_ERROR, name);
+	}
+	page_close(&page);
+}
+
+/* Clears the four texels of the 2 by 2 depth texture in use: 0.2 and 0.6 in the lower row, 0.4 and 0.8 above. */
+static void
+depth_clear(
+	struct webgl_context *context)
+{
+	static const float depths[4] = { 0.2f, 0.6f, 0.4f, 0.8f };
+	unsigned index;
+
+	/* Each texel alone, by the scissor. */
+	webgl_enable(context, GL_SCISSOR_TEST);
+	for (index = 0U; index < 4U; index++) {
+		webgl_scissor(context, (GLint)(index % 2U), (GLint)(index / 2U), 1, 1);
+		webgl_clear_depth(context, depths[index]);
+		webgl_clear(context, GL_DEPTH_BUFFER_BIT);
+	}
+	webgl_disable(context, GL_SCISSOR_TEST);
+	webgl_clear_depth(context, 1.0f);
+}
+
+/* Draws the depth texture over the canvas: each quarter's red is its texel's depth, as a part of 255. */
+static void
+depth_expect(
+	struct webgl_context *context,
+	const char *name)
+{
+	static const int wanted[4] = { 51, 153, 102, 204 };
+	unsigned char pixels[SIDE * SIDE * 4U];
+	unsigned x;
+	unsigned y;
+	unsigned quarter;
+	int apart;
+	int right;
+
+	quad_draw(context, SIDE, SIDE, pixels);
+	right = 1;
+	for (y = 0U; y < SIDE; y++) {
+		for (x = 0U; x < SIDE; x++) {
+			quarter = (y / (SIDE / 2U)) * 2U + x / (SIDE / 2U);
+			apart = (int)pixels[(y * SIDE + x) * 4U] - wanted[quarter];
+			if (apart < -1 || apart > 1) {
+				printf("pixel %u,%u is %u, wanted %d\n", x, y, pixels[(y * SIDE + x) * 4U], wanted[quarter]);
+				right = 0;
+			}
+		}
+	}
+	check(right, name);
+}
+
+/* A filter of the texture bound to TEXTURE_2D as OpenGL ES has it. */
+static GLint
+filter_of_gles(
+	GLenum parameter)
+{
+	GLint value;
+
+	value = 0;
+	glGetTexParameteriv(GL_TEXTURE_2D, parameter, &value);
+
+	/* Succeeded: the filter. */
+	return value;
+}
+
+/* A filter of the texture bound to TEXTURE_2D as the page reads it. */
+static GLint
+filter_of_page(
+	struct webgl_context *context,
+	GLenum parameter)
+{
+	struct webgl_value value;
+
+	webgl_get_tex_parameter(context, GL_TEXTURE_2D, parameter, &value);
+
+	/* Succeeded: the enum. */
+	return (GLint)value.as.unsigneds[0];
 }

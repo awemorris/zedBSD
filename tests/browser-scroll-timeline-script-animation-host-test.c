@@ -12,7 +12,9 @@
  * make no call that builds an animation again (only the calls that hold it at
  * another time).  Then half of the 200 elements are removed and the other
  * half's animations cancelled: they leave the lists, and a scroll holds only
- * the three left, and none once those are cancelled too.
+ * the three left, and none once those are cancelled too.  Last, elements
+ * animating on a timeline with nothing to scroll, whose animations are still
+ * pending, are removed: a collection frees their timelines with them.
  *
  *   browser-scroll-timeline-script-animation-host-test FONT
  *
@@ -24,6 +26,7 @@
 #include "bind/internal.h"
 #include "js/js.h"
 #include "page/page.h"
+#include "vm/gc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +34,9 @@
 /* The animations with a timeline of their own, and the scrolls. */
 #define OWN	200U
 #define SCROLLS	100U
+
+/* The animations that stay pending. */
+#define PENDING	50U
 
 /* The milliseconds the page's clock moves at each frame. */
 #define FRAME_MS	20.0
@@ -45,6 +51,12 @@ static const char PAGE[] =
     "    [{ opacity: 0 }, { opacity: 1 }], { timeline: line, fill: 'both' }));"
     "for (var i = 0; i < 200; i++) box.appendChild(document.createElement('p')).animate("
     "    [{ opacity: 0 }, { opacity: 1 }], { timeline: new ScrollTimeline({ source: s }), fill: 'both' });"
+    "var wait = document.createElement('div'); wait.style.cssText = 'width:10px;height:10px;overflow:auto';"
+    "document.body.appendChild(wait);"
+    "function pend() {"
+    "    for (var i = 0; i < 50; i++) box.appendChild(document.createElement('b')).animate("
+    "        [{ opacity: 0 }, { opacity: 1 }], { timeline: new ScrollTimeline({ source: wait }), fill: 'both' });"
+    "}"
     "</script></body></html>";
 
 /* The calls that build an animation again, and those that only hold it at another time. */
@@ -98,6 +110,18 @@ run(
 	return js_run_script(page->realm, units, length, 0U, &result, &syntax);
 }
 
+/* Collects as the end of a round does. */
+static void
+collect(
+	struct page *page)
+{
+	struct vm_cover cover;
+
+	cover = vm_cover_task_begin(page->heap);
+	vm_heap_collect_covered(page->heap, cover);
+	vm_cover_task_end(page->heap, cover);
+}
+
 /* A frame: the timelines before it, its layout and the timelines after it, as often as they ask; then what was queued, a frame later. */
 static int
 frame(
@@ -129,6 +153,9 @@ main(
 	unsigned made;
 	unsigned three;
 	unsigned none;
+	unsigned before;
+	unsigned waiting;
+	unsigned left;
 	unsigned built_before;
 	unsigned rebuilt;
 	unsigned held_before;
@@ -205,10 +232,34 @@ main(
 	if (error == 0)
 		error = frame(page);
 	none = held - held_before;
+
+	/* Pending ones on a timeline with no time go with their removed targets (those before are collected first). */
+	if (error == 0) {
+		collect(page);
+		collect(page);
+		error = frame(page);
+	}
+	before = page->window->script_timelines;
+	if (error == 0)
+		error = run(page, "pend();");
+	if (error == 0)
+		error = frame(page);
+	waiting = page->window->script_timelines - before;
+	if (error == 0)
+		error = run(page, "box.querySelectorAll('b').forEach(function (b) { b.remove(); });");
+	if (error == 0)
+		error = frame(page);
+	if (error == 0) {
+		collect(page);
+		collect(page);
+		error = frame(page);
+	}
+	left = page->window->script_timelines > before ? page->window->script_timelines - before : 0U;
 	page_destroy(page);
 
 	printf("count: after the removals a scroll held %u (built %u), with all cancelled %u\n", three, rebuilt, none);
-	if (error != 0 || three != 3U || rebuilt != 0U || none != 0U) {
+	printf("count: %u pending timelines, %u left after their targets went\n", waiting, left);
+	if (error != 0 || three != 3U || rebuilt != 0U || none != 0U || waiting != PENDING || left > 2U) {
 		printf("count: FAIL\n");
 		return 1;
 	}

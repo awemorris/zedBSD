@@ -667,6 +667,9 @@ api_take_global(
 		break;
 	case WASM_TYPE_EXTERNREF:
 		break;
+	case WASM_TYPE_EXNREF:
+		refused = wasm_api_exception_refusal(*value);
+		break;
 	case WASM_TYPE_FUNCREF:
 		inside = wasm_api_function_inside(*value);
 		if (*value != VM_VALUE_NULL && inside == VM_VALUE_EMPTY)

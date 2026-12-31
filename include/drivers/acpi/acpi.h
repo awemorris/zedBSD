@@ -555,6 +555,10 @@ drv_acpi_power_attach(void);
 int
 drv_acpi_intel_hid_attach(void);
 
+/* The brightness keys of the display outputs' notifications (acpi-video.c). */
+int
+drv_acpi_video_attach(void);
+
 /* The thermal zones and the devices with a _TMP, as sensors of the thermal core (acpi-thermal.c). */
 int
 drv_acpi_thermal_attach(void);

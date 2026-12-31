@@ -3020,7 +3020,13 @@ front_loop(
 		if (timeout < 0 || timeout >= FRONT_IDLE_COLLECT_MS) {
 			idle = front_idle(front);
 			free_time = front_free_time(front, timeout);
-			if (idle && view_idle_collect(front->view, free_time)) {
+			if (idle) {
+				/*
+				 * The wait is worked out anew whatever this reports, which is only whether the old cells were
+				 * collected: a copy of the young ones may have found targets of a FinalizationRegistry dead as
+				 * well, whose calls are due now.
+				 */
+				(void)view_idle_collect(front->view, free_time);
 				timeout = browser_view_timeout(front->view);
 				if (front->settling != NULL)
 					front_settled(front, &timeout);

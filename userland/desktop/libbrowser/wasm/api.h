@@ -19,7 +19,7 @@
  * converts values and makes the functions that cross between scripts and
  * WebAssembly.
  *
- * The object is hidden unless the environment variable BROWSER_WASM is 1.
+ * Scripts see the object unless the environment variable BROWSER_WASM is 0.
  */
 
 #ifndef KEILAND_BROWSER_WASM_API_H
@@ -37,7 +37,7 @@
  */
 #define WASM_API_LATER_BYTES	(16U * 1024U)
 
-/* Tells whether the environment asks for the WebAssembly object (BROWSER_WASM=1); read once, any thread (api.c). */
+/* Tells whether scripts see the WebAssembly object, which BROWSER_WASM=0 hides; read once, any thread (api.c). */
 int wasm_api_wanted(void);
 
 /* Makes the WebAssembly object of a realm, for the first read of its name: 0, or an errno value (api.c). */
@@ -69,11 +69,14 @@ int wasm_api_limits(struct vm_realm *realm, const char *who, const vm_value *des
 int wasm_api_install_table(struct vm_realm *realm, const vm_value *space);
 
 /*
- * A value of a script's as a reference of a type (funcref or externref): *reference is the function of WebAssembly's inside,
- * a null, or the value.  A value a funcref does not take throws a TypeError of who, before and after around the reason
- * (api-table.c).  It runs no script.
+ * A value of a script's as a reference of a type (funcref, externref or exnref): *reference is the function of WebAssembly's
+ * inside, a null, or the value.  A value a funcref does not take, and any value for an exnref, throws a TypeError of who,
+ * before and after around the reason (api-table.c).  It runs no script.
  */
 int wasm_api_reference(struct vm_realm *realm, const char *who, const char *before, const char *after, uint8_t type, vm_value value, vm_value *reference);
+
+/* Why a script's value is no exception's reference, which none is (api.c). */
+const char *wasm_api_exception_refusal(vm_value value);
 
 /* Puts Global on the namespace object, a slot the collector knows: 0, or an errno value (api-global.c). */
 int wasm_api_install_global(struct vm_realm *realm, const vm_value *space);

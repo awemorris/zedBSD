@@ -94,6 +94,8 @@ static void set_version(struct engine_rig *rig, const char *name, uint32_t versi
 static void send_request(struct engine_window *window, int kind, uint64_t number, uint64_t connection, const char *name, uint64_t version);
 static struct wb_idb_answer *result_of(struct engine_window *window, uint64_t number);
 static int expect_open(struct engine_window *window, uint64_t number, uint64_t to);
+static int expect_upgrade(struct engine_window *window, uint64_t number, uint64_t from, uint64_t to);
+static int expect_version_change(struct engine_window *window, uint64_t connection, uint64_t from, uint64_t to);
 static int expect_failed(struct engine_window *window, uint64_t number, int failure);
 static int expect_deleted(struct engine_window *window, uint64_t number, uint64_t from);
 static int expect_databases(struct engine_window *window, uint64_t number, size_t count, const char *const *names, const uint64_t *versions);
@@ -646,6 +648,46 @@ expect_open(
 	return good;
 }
 
+/* Tells whether the next answer is the UPGRADE of an open, from a version to another. */
+static int
+expect_upgrade(
+	struct engine_window *window,
+	uint64_t number,
+	uint64_t from,
+	uint64_t to)
+{
+	struct wb_idb_answer *answer;
+	int good;
+
+	answer = engine_window_next(window);
+	if (answer == NULL)
+		return 0;
+	good = answer->kind == WB_IDB_ANSWER_UPGRADE && answer->number == number &&
+	    answer->from == from && answer->to == to && answer->shape != NULL;
+	wb_idb_answer_free(answer);
+	return good;
+}
+
+/* Tells whether the next answer asks a connection to close. */
+static int
+expect_version_change(
+	struct engine_window *window,
+	uint64_t connection,
+	uint64_t from,
+	uint64_t to)
+{
+	struct wb_idb_answer *answer;
+	int good;
+
+	answer = engine_window_next(window);
+	if (answer == NULL)
+		return 0;
+	good = answer->kind == WB_IDB_ANSWER_VERSION_CHANGE && answer->connection == connection &&
+	    answer->from == from && answer->to == to && answer->serial != 0;
+	wb_idb_answer_free(answer);
+	return good;
+}
+
 /* Tells whether the next answer is a failed result. */
 static int
 expect_failed(
@@ -731,7 +773,7 @@ inspect_begin(
 	struct engine_window *window)
 {
 	engine_rig_gate(rig, 1);
-	CHECK(engine_window_send(window, WB_IDB_REQUEST_GET, GATE_NUMBER) == 0);
+	CHECK(engine_window_send(window, WB_IDB_REQUEST_ESTIMATE, GATE_NUMBER) == 0);
 	CHECK(engine_rig_wait_held(rig));
 }
 
@@ -821,7 +863,7 @@ test_open(void)
 	send_request(&first, WB_IDB_REQUEST_TOLD, 7, 1, NULL, 0);
 	CHECK(engine_window_barrier(&first, 8));
 
-	/* A transaction of an open connection is not carried out; of a closed one it ends aborted. */
+	/* A transaction of no store ends as unknown; one of a closed connection ends aborted. */
 	send_request(&first, WB_IDB_REQUEST_BEGIN, 9, 1, NULL, 0);
 	CHECK(engine_window_expect(&first, WB_IDB_ANSWER_ENDED, 9, WB_IDB_FAILURE_UNKNOWN));
 	send_request(&first, WB_IDB_REQUEST_CLOSE, 10, 1, NULL, 0);
@@ -848,7 +890,7 @@ test_open(void)
 
 /*
  * The failures of an open: a key of another form, an unreadable catalogue or
- * manifest, a lower version, a higher one and a name with no database.
+ * manifest and a lower version.
  */
 static void
 test_open_failures(void)
@@ -883,13 +925,9 @@ test_open_failures(void)
 	wb_crash_store_read_faults_clear(rig.store);
 	advance(&rig, &window, 2001);
 
-	/* A lower version; a higher one and an unknown name need the change of version. */
+	/* A lower version is refused; a higher one and an unknown name are changes of version, tested on their own. */
 	send_request(&window, WB_IDB_REQUEST_OPEN, 4, 4, "x", 2);
 	CHECK(expect_failed(&window, 4, WB_IDB_FAILURE_VERSION));
-	send_request(&window, WB_IDB_REQUEST_OPEN, 5, 5, "x", 4);
-	CHECK(expect_failed(&window, 5, WB_IDB_FAILURE_UNKNOWN));
-	send_request(&window, WB_IDB_REQUEST_OPEN, 6, 6, "none", 0);
-	CHECK(expect_failed(&window, 6, WB_IDB_FAILURE_UNKNOWN));
 
 	/* None of them left a use of the database. */
 	check_released(&rig, &window, "x");
@@ -981,20 +1019,26 @@ test_order(void)
 	send_request(&window, WB_IDB_REQUEST_OPEN, 3, 3, "x", 0);
 	CHECK(expect_deleted(&window, 1, 3));
 	CHECK(expect_deleted(&window, 2, 0));
-	CHECK(expect_failed(&window, 3, WB_IDB_FAILURE_UNKNOWN));
 
-	/* The open comes first, so the delete finds its connection. */
+	/* The open comes after them: the database is new, and it is aborted. */
+	CHECK(expect_upgrade(&window, 3, 0, 1));
+	send_request(&window, WB_IDB_REQUEST_ABORT, 3, 3, NULL, 0);
+	CHECK(engine_window_expect(&window, WB_IDB_ANSWER_ENDED, 3, WB_IDB_FAILURE_ABORTED));
+	CHECK(expect_failed(&window, 3, WB_IDB_FAILURE_ABORTED));
+
+	/* The open comes first, so the delete asks its connection to close. */
 	inspect_begin(&rig, &window);
 	send_request(&window, WB_IDB_REQUEST_OPEN, 4, 4, "y", 0);
 	send_request(&window, WB_IDB_REQUEST_DELETE_DATABASE, 5, 0, "y", 0);
 	inspect_end(&rig, &window);
 	CHECK(expect_open(&window, 4, 3));
-	CHECK(expect_failed(&window, 5, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect_version_change(&window, 4, 3, 0));
 
-	/* Closed, it is deleted. */
+	/* Closed, it is deleted, and the next delete finds nothing. */
 	send_request(&window, WB_IDB_REQUEST_CLOSE, 6, 4, NULL, 0);
 	send_request(&window, WB_IDB_REQUEST_DELETE_DATABASE, 7, 0, "y", 0);
-	CHECK(expect_deleted(&window, 7, 3));
+	CHECK(expect_deleted(&window, 5, 3));
+	CHECK(expect_deleted(&window, 7, 0));
 
 	engine_window_leave(&window);
 	engine_rig_close(&rig);
@@ -1106,7 +1150,7 @@ test_databases(void)
 		/* A listing does not wait at a door: it takes a round a database, so a later request passes it. */
 		inspect_begin(&rig, &window);
 		send_request(&window, WB_IDB_REQUEST_DATABASES, 2, 0, NULL, 0);
-		send_request(&window, WB_IDB_REQUEST_GET, 3, 0, NULL, 0);
+		send_request(&window, WB_IDB_REQUEST_ESTIMATE, 3, 0, NULL, 0);
 		engine_rig_gate(&rig, 0);
 		CHECK(expect_failed(&window, GATE_NUMBER, WB_IDB_FAILURE_UNKNOWN));
 		CHECK(expect_failed(&window, 3, WB_IDB_FAILURE_UNKNOWN));

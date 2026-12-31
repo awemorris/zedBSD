@@ -6,8 +6,8 @@
   WebGL: textures.  The three interfaces of textures, framebuffers and
   renderbuffers, the arguments refused, the two forms of texImage2D and
   texSubImage2D, what textures show when they are drawn and read back, the
-  anisotropy and the renderer's names of the two extensions, and the float
-  and half float textures of theirs.
+  anisotropy and the renderer's names of the two extensions, the float and
+  half float textures of theirs, and depth textures.
   Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
 -->
 <html><body>
@@ -503,6 +503,85 @@ check('float texels multiplied by alpha', function () {
     var got = seen[i].split(',').map(Number);
     for (var c = 0; c < 4; c++) {
       if (Math.abs(got[c] - wanted[c]) > 1) return i + ' ' + seen[i];
+    }
+  }
+  return clean() === true;
+});
+
+// Depth textures (WEBGL_depth_texture).
+group = 'depth';
+var UNSIGNED_INT_24_8_WEBGL = 0x84FA;
+var deep = gl.createTexture();
+var picture2x2 = document.createElement('canvas');
+picture2x2.width = 2;
+picture2x2.height = 2;
+picture2x2.getContext('2d').fillRect(0, 0, 2, 2);
+function depth2d(format, type, view) {
+  gl.texImage2D(gl.TEXTURE_2D, 0, format, 2, 2, 0, format, type, view);
+}
+check('depth formats before the extension', function () {
+  gl.bindTexture(gl.TEXTURE_2D, deep);
+  return error(gl.INVALID_ENUM, function () { depth2d(gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null); });
+});
+var depths;
+check('listed and given', function () {
+  var listed = gl.getSupportedExtensions().indexOf('WEBGL_depth_texture') >= 0;
+  depths = gl.getExtension('WEBGL_depth_texture');
+  var name = Object.prototype.toString.call(depths);
+  var whole = listed && name === '[object WEBGLDepthTexture]' && depths.UNSIGNED_INT_24_8_WEBGL === UNSIGNED_INT_24_8_WEBGL;
+  return (whole && clean() === true) || listed + ' ' + name;
+});
+check('what a depth level refuses', function () {
+  var runs = [
+    function () { depth2d(gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, new Uint16Array(4)); },
+    function () { depth2d(gl.DEPTH_STENCIL, UNSIGNED_INT_24_8_WEBGL, new Uint32Array(4)); },
+    function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, picture2x2); },
+    function () { depth2d(gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, new Uint32Array(1)); },
+    function () { gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1); },
+    function () { gl.generateMipmap(gl.TEXTURE_2D); }
+  ];
+  for (var i = 0; i < runs.length; i++) {
+    var whole = error(gl.INVALID_OPERATION, runs[i]);
+    if (whole !== true) return i + ' ' + whole;
+  }
+  return true;
+});
+check('a depth texture drawn into and sampled linearly', function () {
+  var kinds = [
+    [gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, gl.DEPTH_ATTACHMENT],
+    [gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_ATTACHMENT],
+    [gl.DEPTH_STENCIL, UNSIGNED_INT_24_8_WEBGL, gl.DEPTH_STENCIL_ATTACHMENT]
+  ];
+  var depthsOfTexels = [0.2, 0.6, 0.4, 0.8];
+  var wanted = [51, 153, 102, 204];
+  for (var k = 0; k < kinds.length; k++) {
+    var map = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, map);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    depth2d(kinds[k][0], kinds[k][1], null);
+    if (gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER) !== gl.LINEAR) return k + ' the filter the page set';
+    var framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, kinds[k][2], gl.TEXTURE_2D, map, 0);
+    var status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) return k + ' status ' + status;
+    if (gl.getParameter(gl.DEPTH_BITS) < 16) return k + ' depth bits ' + gl.getParameter(gl.DEPTH_BITS);
+    gl.enable(gl.SCISSOR_TEST);
+    for (var i = 0; i < 4; i++) {
+      gl.scissor(i % 2, i >> 1, 1, 1);
+      gl.clearDepth(depthsOfTexels[i]);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearDepth(1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    draw(flat);
+    var seen = [pixel(0, 0), pixel(3, 0), pixel(0, 3), pixel(3, 3)];
+    for (var c = 0; c < 4; c++) {
+      var red = Number(seen[c].split(',')[0]);
+      if (Math.abs(red - wanted[c]) > 1) return k + ' ' + c + ' ' + seen.join(' ');
     }
   }
   return clean() === true;

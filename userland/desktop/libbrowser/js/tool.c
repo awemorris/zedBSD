@@ -38,6 +38,7 @@ static int tool_dump_functions(const char *path, unsigned how);
 static int tool_dump_tokens(const char *path, unsigned how);
 static int tool_run(const char *path, unsigned how, int dump_code, const void *stack_base);
 static int tool_run_script(struct vm_realm *realm, const char *path, const struct wb_units *units, unsigned how, vm_value *completion, struct js_syntax_error *error);
+static int tool_run_finalizations(struct vm_cover cover, struct vm_realm *realm);
 static int tool_report(struct vm_realm *realm, const char *path, int status, const struct js_syntax_error *error);
 static void tool_report_job(struct vm_realm *realm, vm_value exception, void *context);
 static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, int full, struct js_syntax_error *error);
@@ -45,6 +46,7 @@ static int tool_dump_unit(const struct vm_code *code, struct wb_buffer *out);
 static int tool_read(const char *path, struct wb_units *units);
 static int tool_define_hooks(struct vm_realm *realm);
 static int tool_hook_gc(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_clear_kept(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stress(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stats(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_verify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -337,6 +339,8 @@ tool_run(
 	if (dump_code == 0 && status == 0) {
 		cover = vm_cover_task_begin(heap);
 		status = vm_run_jobs_covered(cover, realm, tool_report_job, NULL, NULL);
+		if (status == 0)
+			status = tool_run_finalizations(cover, realm);
 		vm_cover_task_end(heap, cover);
 	}
 	vm_pin_leave(heap, mark);
@@ -355,6 +359,41 @@ tool_run(
 		return exit_status;
 
 	/* Succeeded: the script ran to its end. */
+	return 0;
+}
+
+/* Calls the cleanup functions for the targets that died, each registry's in a job of its own with its microtasks, until none waits. */
+static int
+tool_run_finalizations(
+	struct vm_cover cover,
+	struct vm_realm *realm)
+{
+	const struct vm_finalization *waiting;
+	int status;
+
+	/* A call may collect, and have more of them wait. */
+	for (;;) {
+		waiting = vm_finalization_first(realm);
+		if (waiting == NULL)
+			break;
+
+		/* All of the registry's; what one throws is said, and the rest wait again. */
+		status = js_finalization_run_covered(cover, realm, INT64_MAX);
+		if (status == VM_THROWN) {
+			tool_report_job(realm, realm->exception, NULL);
+			realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
+		}
+		if (status != 0)
+			return status;
+
+		/* The microtasks they queued. */
+		status = vm_run_jobs_covered(cover, realm, tool_report_job, NULL, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: no target that died is without its call. */
 	return 0;
 }
 
@@ -425,7 +464,8 @@ tool_define_hook(
 }
 
 /*
- * Defines the functions a heap test script uses: gc() collects, gcstress(on)
+ * Defines the functions a heap test script uses: gc() collects, gcclearkept()
+ * lets go of what the running job keeps for its weak references, gcstress(on)
  * makes every allocation collect first, heapstats() reports the heap,
  * gcverify(mode) checks the write barrier at each collection, gcmove(on)
  * has every collection move what it may, gcminorgc() runs a minor
@@ -449,6 +489,8 @@ tool_define_hooks(
 
 	/* Each hook is a global function. */
 	error = tool_define_hook(realm, "gc", 0, tool_hook_gc);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcclearkept", 0, tool_hook_clear_kept);
 	if (error == 0)
 		error = tool_define_hook(realm, "gcstress", 1, tool_hook_stress);
 	if (error == 0)
@@ -629,6 +671,25 @@ tool_hook_gc(
 	/* A full collection, freeing dead fixed cells when the callers above are covered. */
 	cover = vm_cover_native(realm, tool_hook_gc);
 	vm_heap_collect_covered(realm->heap, cover);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* gcclearkept(): ends the running job as far as what it keeps for its weak references goes, so that the next collection may take their targets. */
+static int
+tool_hook_clear_kept(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A script otherwise has to end for that. */
+	vm_kept_clear(realm->heap);
 	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }

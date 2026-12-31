@@ -84,10 +84,8 @@
 #define SUN4U_CONSOLE_POLL_MS	10U
 #define SUN4U_CONSOLE_DRAIN	64U
 
-/* The terminal's Enter and Delete, and what the line discipline expects. */
+/* The terminal's Enter. */
 #define SUN4U_CONSOLE_RETURN	0x0dU
-#define SUN4U_CONSOLE_DELETE	0x7fU
-#define SUN4U_CONSOLE_BACKSPACE	0x08U
 
 static void console_get_size(unsigned *columns, unsigned *rows);
 static void console_putc(int character);
@@ -398,8 +396,8 @@ console_nothing(
 /*
  * Moves what the serial port received into the console.
  *
- * A terminal sends a carriage return for Enter and a delete for backspace;
- * the line discipline expects a newline and a backspace.
+ * A terminal sends a carriage return for Enter; the line discipline expects
+ * a newline.  The delete a terminal sends for backspace erases as it is.
  */
 static void
 console_input_worker(
@@ -422,13 +420,10 @@ console_input_worker(
 			if ((status & SUN4U_UART_LSR_DR) == 0)
 				break;
 
-			/* Takes the byte and translates Enter and backspace. */
+			/* Takes the byte and translates Enter. */
 			byte = kern_io_in8(serial_port + SUN4U_UART_RBR);
-			if (byte == SUN4U_CONSOLE_RETURN) {
+			if (byte == SUN4U_CONSOLE_RETURN)
 				byte = (uint8_t)'\n';
-			} else if (byte == SUN4U_CONSOLE_DELETE) {
-				byte = SUN4U_CONSOLE_BACKSPACE;
-			}
 
 			/* Hands the byte to the console's line discipline. */
 			tty_console_input_byte(byte);

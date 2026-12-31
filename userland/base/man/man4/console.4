@@ -29,6 +29,10 @@ Always the virtual terminal 0, whichever terminal is shown.
 Keyboard input goes to the shown terminal.
 Holding Alt together with one of the keys F1 to F4 shows the terminal
 0 to 3 and makes it the one that receives input.
+The key that acts as Alt is the physical Super key when Alt and Super are swapped
+(see
+.B KERN_CONSOLE_SET_KEY_SWAPS
+below); Alt and F1 then no longer go back to terminal 0.
 When a terminal is shown again the screen is cleared and the last
 8192 bytes written to that terminal are drawn again
 (2048 bytes on a kernel for a machine with very little memory).
@@ -53,6 +57,9 @@ Page Down give the sequences
 and
 .BR ESC\ [\ 6\ ~ .
 In canonical mode these keys give nothing.
+Backspace gives the delete byte (127), which is the default erase character of
+.BR tty (4),
+and Ctrl together with Backspace gives a backspace (8).
 .SS Output
 The console draws on the text display of the platform.
 On a board that has a serial line for its console, the bytes written are also
@@ -60,6 +67,10 @@ sent to it.
 A printable character is written at the cursor.
 At the end of a row the cursor moves to the next row, and at the last row the
 screen scrolls.
+Backspace, tab, line feed and carriage return move the cursor, and a vertical
+tab or a form feed does the same as a line feed.
+Any other control character, the bell included, shows nothing and leaves the
+cursor where it is.
 .PP
 The console understands the following control sequences.
 Parameters are decimal numbers separated by semicolons;
@@ -78,9 +89,9 @@ edge of the screen.
 \fBESC [\fP \fIn\fP \fBG\fP
 Move to column \fIn\fP of the same row, counted from 1.
 .TP
-\fBESC [ 2 J\fP
-Clear the whole screen and put the cursor at the top left.
-Other values of the parameter do nothing.
+\fBESC [ J\fP
+Erase from the cursor to the end of the screen.
+\fBESC [ 2 J\fP clears the whole screen and puts the cursor at the top left.
 .TP
 \fBESC [ K\fP
 Erase from the cursor to the end of the row.
@@ -95,6 +106,28 @@ restore the defaults.
 A 38 or 48 with its colour parameters is read and ignored.
 .PP
 Any other sequence is read to its end and dropped, and shows nothing.
+So is a string for the terminal, such as a window title: \fBESC\fP and one of
+\fB]\fP, \fBP\fP, \fBX\fP, \fB\(ha\fP and \fB_\fP, the text, and a bell or
+\fBESC \e\fP.
+A string without its end is dropped up to the end of the line or the next
+escape character.
+.SS Swapped keys
+The console can exchange keys for its own translation, the same way as the
+swaps of the desktop settings:
+the left Ctrl key and Caps Lock (the right Ctrl key is not changed), and Alt
+with Super on each side.
+Both are off when the system starts.
+They apply to every keyboard and every virtual terminal.
+The events an input device publishes are not changed, so a graphical desktop
+is not affected and its own settings are separate.
+Input from a serial line is not affected.
+While Ctrl and Caps Lock are swapped, the physical left Ctrl key toggles the
+Caps Lock state.
+Changing the swaps forgets the Ctrl and Alt keys held at that moment; a
+key held across the change has to be released and pressed again.
+.BR getty (8)
+sets the swaps from
+.BR rc.conf (5).
 .SH IOCTLS
 Every virtual terminal accepts the terminal requests of
 .BR tty (4).
@@ -145,6 +178,23 @@ a given attribute byte, as described by a
 Succeeds, so that
 .BR isatty (3)
 reports a terminal.
+.TP
+.B KERN_CONSOLE_GET_KEY_SWAPS
+Return the swaps in force in a
+.IR uint32_t ,
+the bits
+.B KERN_CONSOLE_SWAP_CTRL_CAPS
+and
+.BR KERN_CONSOLE_SWAP_ALT_SUPER .
+.TP
+.B KERN_CONSOLE_SET_KEY_SWAPS
+Set the swaps to the bits of a
+.IR uint32_t .
+Only the superuser may do this; any other caller gets
+.BR EPERM .
+A bit that names no swap gives
+.B EINVAL
+and changes nothing.
 .SH FILES
 .TP
 .B /dev/console
@@ -186,10 +236,11 @@ Terminal 0 is the one a program reaches through it even while terminal 2 is
 shown.
 .PP
 Only the sequences listed above are understood.
-Erase in display other than 2 and erase in row other than 0 and 2 do nothing.
+Erase in display and erase in row other than 0 and 2 do nothing.
 .SH SEE ALSO
 .BR tty (4),
 .BR pty (4),
 .BR system (4),
 .BR getty (8),
-.BR login (1)
+.BR login (1),
+.BR rc.conf (5)

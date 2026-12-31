@@ -31,8 +31,8 @@ struct start_line {
 /* The indent of the banner's lines, which leaves room for the mark. */
 static const char start_indent[] = "        ";
 
-/* The hint of the keys. */
-static const char start_hint[] = "Return: start now    Control-C: command line";
+/* The parameter word that the command line's word "console" adds. */
+static const char start_console_word[] = "login=console";
 
 /* The names of the parameter words that are not shown: the device already names the volume. */
 static const char *const start_hidden_names[] = { "boot0", "rootpart" };
@@ -47,6 +47,13 @@ static size_t start_length(const char *text);
 static char start_lower(char character);
 static int start_begins_with_word(const char *text, const char *word);
 static int start_hidden_word(const char *word, size_t length);
+static const char *start_word_next(const char *text, size_t *length);
+static int start_word_is(const char *word, size_t length, const char *wanted);
+static int start_has_word(const char *text, const char *word, size_t length);
+static void start_put_word(struct start_line *line, const char *word, size_t length);
+static void start_put_file(struct start_line *line, const char *file, const char *usual_file);
+static const char *start_path_name(const char *path, size_t *directory);
+static int start_same_text(const char *left, const char *right, size_t length);
 static void start_row_set(struct zbl_start_screen *screen, unsigned row, const char *text, size_t length, unsigned columns);
 static int start_machine_line(char *text, size_t size, const struct zbl_start_facts *facts);
 static void start_memory_line(char *text, size_t size, const struct zbl_start_facts *facts);
@@ -58,8 +65,8 @@ static int start_mark_length(const char *text);
 /*
  * Makes the rows of the first screen.  The banner begins at its row and the
  * lines of it that have nothing to say are left out; what is started stands
- * two empty rows after the banner's place, below any notice.  Without a
- * device only the banner and the empty rows are made.
+ * two empty rows after the banner's place, below any notice, and ends the
+ * rows.  Without a device only the banner and the empty rows are made.
  */
 void
 zbl_start_screen_make(
@@ -121,13 +128,29 @@ zbl_start_screen_make(
 
 	/* What is started. */
 	zbl_start_boot_line(text, sizeof(text), facts->device, facts->file, facts->args);
-	row = start_wrap_boot(screen, row, text, columns);
+	screen->count = start_wrap_boot(screen, row, text, columns);
+}
 
-	/* An empty row, the hint of the keys and the row of the dots. */
-	row++;
-	start_row_set(screen, row, start_hint, start_length(start_hint), columns);
-	row++;
-	screen->count = row + 1U;
+/* Adds one row under the others. */
+void
+zbl_start_screen_add(
+	struct zbl_start_screen *screen,
+	const char *text,
+	unsigned columns)
+{
+	size_t length;
+
+	/* A full screen holds no more. */
+	if (screen->count >= ZBL_START_ROWS)
+		return;
+
+	/* Never more columns than a row holds. */
+	if (columns > ZBL_TEXT_COLUMNS)
+		columns = ZBL_TEXT_COLUMNS;
+
+	length = start_length(text);
+	start_row_set(screen, screen->count, text, length, columns);
+	screen->count++;
 }
 
 /*
@@ -184,6 +207,63 @@ zbl_start_boot_line(
 	while (words.length != 0U && words.text[words.length - 1U] == ' ') {
 		words.length--;
 		words.text[words.length] = '\0';
+	}
+}
+
+/*
+ * Words the command line's boot that makes the start.  The words stand in the
+ * order the command takes them: the kernel where it is another one than a
+ * plain boot's, the word for the console login where that is added, and then
+ * each other word of the parameters that a plain boot does not have.  A word
+ * that names a volume is left to the line of the start, which names the
+ * device.
+ */
+void
+zbl_start_evaluating_line(
+	char *line,
+	size_t size,
+	const char *file,
+	const char *args,
+	const char *usual_file,
+	const char *usual_args)
+{
+	struct start_line words;
+	const char *word;
+	size_t length;
+	size_t console_length;
+	int hidden;
+	int known;
+	int console;
+	int asked;
+
+	/* The command every start is. */
+	start_line_begin(&words, line, size);
+	start_line_put(&words, "Evaluating: boot");
+
+	/* The kernel, where it is not the one a plain boot starts. */
+	start_put_file(&words, file, usual_file);
+
+	/* The console login, which the command has a word of its own for. */
+	asked = 0;
+	for (word = start_word_next(args, &length); word != NULL; word = start_word_next(word + length, &length)) {
+		console = start_word_is(word, length, start_console_word);
+		if (console)
+			asked = 1;
+	}
+	console_length = start_length(start_console_word);
+	known = start_has_word(usual_args, start_console_word, console_length);
+	if (asked && !known)
+		start_line_put(&words, " console");
+
+	/* Each other word of the parameters that a plain boot would not give. */
+	for (word = start_word_next(args, &length); word != NULL; word = start_word_next(word + length, &length)) {
+		hidden = start_hidden_word(word, length);
+		known = start_has_word(usual_args, word, length);
+		console = start_word_is(word, length, start_console_word);
+		if (hidden || known || console)
+			continue;
+		start_line_put_character(&words, ' ');
+		start_put_word(&words, word, length);
 	}
 }
 
@@ -419,6 +499,188 @@ start_hidden_word(
 
 	/* Succeeded: the word is shown. */
 	return 0;
+}
+
+/*
+ * Reports the first word of a text, which spaces separate, and its length; NULL
+ * when there is none.  A NULL text has no words.
+ */
+static const char *
+start_word_next(
+	const char *text,
+	size_t *length)
+{
+	size_t at;
+
+	/* The spaces before the word. */
+	*length = 0U;
+	if (text == NULL)
+		return NULL;
+	while (*text == ' ')
+		text++;
+	if (*text == '\0')
+		return NULL;
+
+	/* The word ends at a space or at the end. */
+	at = 0U;
+	while (text[at] != '\0' && text[at] != ' ')
+		at++;
+	*length = at;
+
+	/* Succeeded: the word. */
+	return text;
+}
+
+/* Reports whether a word of a length is a given one. */
+static int
+start_word_is(
+	const char *word,
+	size_t length,
+	const char *wanted)
+{
+	size_t wanted_length;
+	int same;
+
+	/* The same length and the same characters. */
+	wanted_length = start_length(wanted);
+	if (wanted_length != length)
+		return 0;
+	same = start_same_text(word, wanted, length);
+
+	/* Reports whether they are the same word. */
+	return same;
+}
+
+/* Reports whether a text has a word, as a whole word. */
+static int
+start_has_word(
+	const char *text,
+	const char *word,
+	size_t length)
+{
+	const char *other;
+	size_t other_length;
+	int same;
+
+	/* Each word of the text. */
+	for (other = start_word_next(text, &other_length); other != NULL; other = start_word_next(other + other_length, &other_length)) {
+		if (other_length != length)
+			continue;
+		same = start_same_text(other, word, length);
+		if (same)
+			return 1;
+	}
+
+	/* Succeeded: the word is not there. */
+	return 0;
+}
+
+/* Appends the characters of one word. */
+static void
+start_put_word(
+	struct start_line *line,
+	const char *word,
+	size_t length)
+{
+	size_t index;
+
+	/* Each character, as far as it fits. */
+	for (index = 0U; index < length; index++)
+		start_line_put_character(line, word[index]);
+}
+
+/*
+ * Appends the kernel a start takes where it is not the usual one: its name
+ * alone when it stands in the usual one's directory, as the command line finds
+ * it there, else its path from the top.
+ */
+static void
+start_put_file(
+	struct start_line *line,
+	const char *file,
+	const char *usual_file)
+{
+	const char *name;
+	size_t length;
+	size_t usual_length;
+	size_t directory;
+	size_t usual_directory;
+	int present;
+	int same;
+
+	/* No file needs no word. */
+	present = start_has_text(file);
+	if (!present)
+		return;
+
+	/* The paths from the top, with or without a slash before them. */
+	while (*file == '/')
+		file++;
+	if (usual_file == NULL)
+		usual_file = "";
+	while (*usual_file == '/')
+		usual_file++;
+
+	/* The usual kernel needs no word. */
+	length = start_length(file);
+	usual_length = start_length(usual_file);
+	if (length == usual_length) {
+		same = start_same_text(file, usual_file, length);
+		if (same)
+			return;
+	}
+
+	/* The name alone beside the usual kernel, else the whole path. */
+	name = start_path_name(file, &directory);
+	(void)start_path_name(usual_file, &usual_directory);
+	same = 0;
+	if (directory == usual_directory)
+		same = start_same_text(file, usual_file, directory);
+	start_line_put_character(line, ' ');
+	if (same) {
+		start_line_put(line, name);
+	} else {
+		start_line_put_character(line, '/');
+		start_line_put(line, file);
+	}
+}
+
+/* Reports the last name of a path, and the length of what stands before it. */
+static const char *
+start_path_name(
+	const char *path,
+	size_t *directory)
+{
+	size_t index;
+
+	/* The name begins after the last slash. */
+	*directory = 0U;
+	for (index = 0U; path[index] != '\0'; index++) {
+		if (path[index] == '/')
+			*directory = index + 1U;
+	}
+
+	/* Succeeded: the name. */
+	return path + *directory;
+}
+
+/* Reports whether the first characters of two texts are the same. */
+static int
+start_same_text(
+	const char *left,
+	const char *right,
+	size_t length)
+{
+	size_t index;
+
+	/* Each of the characters. */
+	for (index = 0U; index < length; index++) {
+		if (left[index] != right[index])
+			return 0;
+	}
+
+	/* Succeeded: they are the same. */
+	return 1;
 }
 
 /* Writes a row from a text, cut at the columns. */

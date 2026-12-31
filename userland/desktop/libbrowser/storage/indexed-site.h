@@ -18,12 +18,27 @@
  * deleted before it is.  A database that is set aside leaves the list but
  * keeps every record; until C says so, nothing of the site is opened.
  *
+ * Each site keeps to its own limit of bytes and every site of a store on disk
+ * to one limit together (storage/indexed-room.h).  A store on disk decides
+ * them when it opens its first site, from the free space and what every C
+ * says is kept: the whole limit is the smaller of 4 GiB and a fifth of the
+ * free space and the kept bytes together (4 GiB when the free space is not
+ * known), and a site's the smaller of 1 GiB and a quarter of the whole;
+ * neither is ever below what is kept already.  A store in memory only gives
+ * each site 64 MiB.
+ *
  * A database deleted while a checkpoint or a change of version of it still
  * runs is marked removed (struct wb_idb_database): no M of it is written
  * after its remove was queued, and the queue carries out what it is given in
  * order, so an M that was already on its way lands before the remove.
  *
  * A store opened without a queue keeps everything in memory only, with no C.
+ *
+ * Room is made only by wb_idb_store_make_room, which removes what a page
+ * cannot see (databases set aside, records no one owns) and, when asked, whole
+ * sites no page has a database of open.  Everything it removes it decides from
+ * what was read right; a catalogue of a site is emptied on the disk before the
+ * first record of the site goes, so that a cut leaves the site whole or empty.
  *
  * Every function is called from the one thread of the engine; there is no
  * lock here.
@@ -46,6 +61,9 @@
 
 /* How long after a failed write of C, or a failed remove of an M, the next one is tried, in ms. */
 #define WB_IDB_SITE_AGAIN_MS		2000U
+
+/* What wb_idb_store_make_room takes for bytes when the disk itself is full. */
+#define WB_IDB_SITE_ALL_ROOM		UINT64_MAX
 
 struct wb_idb_store;
 struct wb_idb_site;
@@ -78,7 +96,9 @@ void wb_idb_store_close(struct wb_idb_store *store);
  * Gives the site of a storage key, reading it the first time.  A store on
  * disk takes only keys of the form of a stored one (an origin of http, https
  * or file, and for a frame of another site '^' and the top site).  The site
- * lives as long as the store.  Returns WB_IDB_OK, WB_IDB_NO_MEMORY,
+ * lives while it holds a database (a use keeps one), and otherwise until the
+ * next call of a function of the store: making room may take it out of
+ * memory.  Returns WB_IDB_OK, WB_IDB_NO_MEMORY,
  * WB_IDB_STOPPED (its records cannot be known now, or a database set aside is
  * not written yet) or WB_IDB_FAILED (a key of another form).
  */
@@ -126,6 +146,41 @@ enum wb_idb_result wb_idb_site_remove(struct wb_idb_site *site, const struct wb_
  * (C is not written yet; it is tried again) or WB_IDB_FAILED.
  */
 enum wb_idb_result wb_idb_site_set_aside(struct wb_idb_site *site, struct wb_idb_database *database);
+
+/*
+ * Removes what may go from a store on disk until bytes of its limit are free,
+ * and gives the bytes freed, of those the limit counts.  In this order:
+ *
+ *  1. With bytes UINT64_MAX (the disk is full), first all that no count holds:
+ *     databases set aside whose bytes are not known, and the records of a K no
+ *     catalogue lists whose M reads damaged (never one whose M cannot be
+ *     read).
+ *  2. Databases set aside whose bytes are known, the oldest day first.
+ *  3. With sites set and the whole limit not held down, whole sites that are
+ *     not in memory (sites with no database open leave memory first), the
+ *     one used longest ago first; keep is never taken.
+ *
+ * It stops once bytes are free.  Without memory it gives what was freed so
+ * far.  A store in memory only, or one that has opened no site, frees nothing.
+ * wb_idb_store_short_by counts again from 0 after it.
+ */
+uint64_t wb_idb_store_make_room(struct wb_idb_store *store, const struct wb_idb_site *keep, uint64_t bytes, int sites);
+
+/*
+ * Gives what the last refusal for the whole limit lacked since the last
+ * wb_idb_store_make_room, 0 when the refusal was for a site's own limit.
+ */
+uint64_t wb_idb_store_short_by(const struct wb_idb_store *store);
+
+/*
+ * Gives what a storage key uses (usage) and may use (quota), as
+ * navigator.storage.estimate() tells a page.  It makes and reads no site: a
+ * site not in memory is told by the ledger's count.  The first call on a store
+ * on disk decides the limits, as opening a first site does.  Returns
+ * WB_IDB_OK, WB_IDB_NO_MEMORY, WB_IDB_STOPPED (the disk cannot be read yet)
+ * or WB_IDB_FAILED (the key is not of a stored form).
+ */
+enum wb_idb_result wb_idb_store_estimate(struct wb_idb_store *store, const unsigned char *key, size_t length, uint64_t *usage, uint64_t *quota);
 
 /* Gives the number of databases a site lists. */
 size_t wb_idb_site_count(const struct wb_idb_site *site);

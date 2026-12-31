@@ -16,7 +16,7 @@
 #include <string.h>
 
 static struct webgl_renderbuffer *renderbuffer_bound(struct webgl_context *context, GLenum target, const char *function);
-static uint64_t renderbuffer_texel_bytes(GLenum format);
+static uint64_t renderbuffer_texel_bytes(const struct webgl_context *context, GLenum format);
 static int renderbuffer_clear(GLuint name, GLenum format);
 
 /*
@@ -231,12 +231,12 @@ webgl_renderbuffer_storage(
 	if (lost)
 		return;
 
-	/* The target, a format of WebGL 1 and a size the device has. */
+	/* The target, a format of WebGL 1 or of an extension that is on, and a size the device has. */
 	if (target != GL_RENDERBUFFER) {
 		webgl_error(context, "renderbufferStorage", GL_INVALID_ENUM, "target is not RENDERBUFFER");
 		return;
 	}
-	texel = renderbuffer_texel_bytes(internal_format);
+	texel = renderbuffer_texel_bytes(context, internal_format);
 	if (texel == 0U) {
 		webgl_error(context, "renderbufferStorage", GL_INVALID_ENUM, "internalformat is not a format of a renderbuffer");
 		return;
@@ -380,7 +380,32 @@ webgl_format_bits(
 	GLenum type,
 	GLint *bits)
 {
+	GLint size;
+
 	memset(bits, 0, WEBGL_BITS * sizeof(*bits));
+
+	/* A texture of floats or half floats has as many bits in each colour it has. */
+	if (type == GL_FLOAT || type == GL_HALF_FLOAT_OES) {
+		size = 32;
+		if (type == GL_HALF_FLOAT_OES)
+			size = 16;
+		if (format == GL_RGB || format == GL_RGBA) {
+			bits[0] = size;
+			bits[1] = size;
+			bits[2] = size;
+		}
+		if (format == GL_RGBA)
+			bits[3] = size;
+		return;
+	}
+
+	/* A depth texture of shorts keeps 16 bits, one of integers at least 24. */
+	if (format == GL_DEPTH_COMPONENT) {
+		bits[4] = 24;
+		if (type == GL_UNSIGNED_SHORT)
+			bits[4] = 16;
+		return;
+	}
 
 	/* A texture's colour is as its type packs it. */
 	if (type == GL_UNSIGNED_BYTE && (format == GL_RGB || format == GL_RGBA)) {
@@ -427,6 +452,18 @@ webgl_format_bits(
 		bits[4] = 24;
 		bits[5] = 8;
 		break;
+	case GL_RGBA16F:
+		bits[0] = 16;
+		bits[1] = 16;
+		bits[2] = 16;
+		bits[3] = 16;
+		break;
+	case GL_RGBA32F:
+		bits[0] = 32;
+		bits[1] = 32;
+		bits[2] = 32;
+		bits[3] = 32;
+		break;
 	default:
 		break;
 	}
@@ -450,12 +487,17 @@ renderbuffer_bound(
 	return (struct webgl_renderbuffer *)context->bindings.renderbuffer;
 }
 
-/* About how many bytes OpenGL ES keeps of a pixel of a format of WebGL 1's renderbuffers, or 0 for another. */
+/*
+ * About how many bytes OpenGL ES keeps of a pixel of a format of a
+ * renderbuffer the page may ask for, or 0 for another: WebGL 1's, and those
+ * of floats and half floats once their extension is on.
+ */
 static uint64_t
 renderbuffer_texel_bytes(
+	const struct webgl_context *context,
 	GLenum format)
 {
-	/* The six formats. */
+	/* The six formats of WebGL 1 and the two of the extensions. */
 	switch (format) {
 	case GL_RGBA4:
 	case GL_RGB565:
@@ -466,6 +508,14 @@ renderbuffer_texel_bytes(
 		return 2U;
 	case GL_STENCIL_INDEX8:
 		return 1U;
+	case GL_RGBA16F:
+		if (context->color_half_float)
+			return 8U;
+		break;
+	case GL_RGBA32F:
+		if (context->color_float)
+			return 16U;
+		break;
 	default:
 		break;
 	}

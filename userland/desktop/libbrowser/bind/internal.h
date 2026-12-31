@@ -446,6 +446,8 @@ struct bind_text_target {
 	size_t range_count;
 };
 
+struct web_audio_worklets;
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -1128,6 +1130,11 @@ struct bind_window {
 	 */
 	struct vm_cell *worker_hooks;
 	int worker;
+	/* Whether the worker is an audio worklet's scope (worker is 1 too), and then the seat of its context (NULL otherwise). */
+	int worklet;
+	struct webaudio_seat *seat;
+	/* The record of the audio worklets this window made (web-audio.c; NULL until the first). */
+	struct web_audio_worklets *worklet_ends;
 	int scope_closed;
 	/* A worker's script's URL (NULL until the window is made a worker's global), freed with the window. */
 	char *worker_url;
@@ -1141,6 +1148,15 @@ struct bind_window {
 	struct vm_cell *remote_top;
 	/* The origins of the documents of other agents that embed this window's document, nearest first, each ended by LF; the last is the top-level window's. */
 	struct wb_buffer embedder_origins;
+	/*
+	 * What location.ancestorOrigins shows: the origins of the documents around the frame this window is in, nearest
+	 * first, each ended by LF, "null" for those the iframe's referrerpolicy hides; empty for a top-level window.  It is
+	 * fixed when the window is made and never decides anything (embedder_origins hides none and does).
+	 */
+	struct wb_buffer ancestor_list;
+	/* The DOMStringList made of it at the first read (NULL until then), and whether that is the empty one of a window since detached. */
+	struct vm_object *ancestor_strings;
+	int ancestor_strings_gone;
 	/*
 	 * Whether the window has had a user's activation (sticky activation): a trusted keydown, mousedown, pointerdown or
 	 * pointerup of its document, which sets it in the windows of this agent that embed it too.
@@ -1838,6 +1854,12 @@ int bind_remote_tape_take(struct vm_realm *realm, struct bind_tape *tape, vm_val
 int bind_remote_read(struct bind_window *window, struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Calls a hook the worker's prelude gave, reporting its exception (nothing when the window has none) (worker.c). */
+int bind_worker_hook(struct bind_window *window, const char *name, const vm_value *args, unsigned count);
+/* Gives a worker of the window the audio worklet of a seat, under the window's policies and origin; *started says whether it was taken (worker.c). */
+int bind_worker_start_worklet(struct bind_window *window, uint64_t number, struct webaudio_seat *seat, const char *url, int *started);
+/* The natives of an audio worklet's global (audio-worklet.c). */
+int bind_audio_worklet_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds scopeBase, a worker's script's URL, to the object the network prelude is given (worker.c). */
 int bind_worker_base_natives(struct vm_realm *realm, struct vm_object *natives);
 /*
@@ -2169,6 +2191,8 @@ int bind_lock_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_lock_deliver(struct bind_window *window, const struct bind_tape *tape);
 /* navigator.locks: what the script group "locks" keeps once for the window (surface-group.c). */
 int bind_surface_lock_manager(struct vm_realm *realm, vm_value *result);
+/* A DOMStringList of the lines of a text, each ended by LF, made by the script group "string-list" (surface-group.c). */
+int bind_surface_string_list(struct vm_realm *realm, const char *lines, size_t length, vm_value *result);
 void bind_locks_leave(struct bind_window *window);
 
 /*
@@ -2195,6 +2219,8 @@ int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
 extern const struct bind_group_native bind_web_audio_natives[];
 /* Ends the audio contexts a window computes, as it is detached (web-audio.c). */
 void bind_web_audio_forget(struct bind_window *window);
+/* Lets go of the record of a window's audio worklets, as it is released (web-audio.c). */
+void bind_web_audio_window_release(struct bind_window *window);
 
 /* The realm's host hook that takes a WebAssembly module to compile away from its thread (wasm-compile.c, vm_compile_wasm_later). */
 int bind_wasm_later(struct vm_realm *realm, struct wasm_compiling *compiling, const vm_value *request);
@@ -2558,6 +2584,9 @@ int bind_viewport_steps(struct vm_cover cover, struct bind_window *window);
 int bind_cookie_steps_pending(const struct bind_window *window);
 int bind_cookie_steps(struct bind_window *window);
 void bind_cookie_watch_end(struct bind_window *window);
+/* The calls of the FinalizationRegistry objects whose cleanup function is of the window's realm (timer.c): whether some wait, and a round of them. */
+int bind_finalization_waits(const struct bind_window *window);
+int bind_finalization_steps(struct vm_cover cover, struct bind_window *window);
 /* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
 int bind_scroll_steps(struct bind_window *window);
 int bind_scroll_waiting(const struct bind_window *window);

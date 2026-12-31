@@ -24,13 +24,16 @@
  *  - A door (a store, a storage key and a name) orders the opens and deletes
  *    of one database (storage/indexed-door.c).  It is made by the first of
  *    them and freed, at the end of a round, when it holds no request, no
- *    connection and no transaction.
+ *    connection and no transaction.  An open that needs a change of version,
+ *    or a delete, waits at the head of it until the connections of the
+ *    database are told and gone, and no other request of the door goes on
+ *    while a change of version runs (storage/indexed-door-change.c).
  *  - A listing is one DATABASES request being answered, a database a round.
  *  - A connection is made by an open that succeeds (or begins a change of
  *    version); it holds one use of its database and goes once it is closed
  *    and has no transaction.
  *  - A session is one transaction as the client sees it, from BEGIN (or the
- *    change of version) to the ENDED answer.
+ *    change of version) to the ENDED answer (storage/indexed-session.c).
  */
 
 #ifndef KEILAND_BROWSER_STORAGE_INDEXED_ENGINE_INTERNAL_H
@@ -41,6 +44,7 @@
 #include "storage/indexed-engine.h"
 #include "storage/indexed-io.h"
 #include "storage/indexed-message.h"
+#include "storage/indexed-request.h"
 #include "storage/indexed-site.h"
 #include "storage/indexed-transaction.h"
 
@@ -55,6 +59,14 @@ struct idb_mail {
 	size_t bytes;			/* counted against the client until the request is done */
 };
 
+/* What the head of a door waits for. */
+enum idb_door_state {
+	IDB_DOOR_IDLE,		/* nothing: the head has not been looked at */
+	IDB_DOOR_TELLING,	/* each connection was asked to close and has not answered yet */
+	IDB_DOOR_CLOSING,	/* the connections are all to go */
+	IDB_DOOR_CHANGING	/* the change of version runs; its open is held by its session */
+};
+
 /* One connection of a client to a database (the engine's thread only). */
 struct idb_connection {
 	struct idb_connection *next;		/* in its door */
@@ -66,7 +78,8 @@ struct idb_connection {
 	struct wb_idb_database *database;	/* one use of it */
 	size_t sessions;			/* its transactions not yet ended */
 	int closing;				/* goes when sessions is 0 */
-	int told;				/* it was told of the change of version that waits */
+	int told;				/* it answered the change of version that waits */
+	struct wb_idb_answer *version_change;	/* made with its open, for the first time it is asked; NULL once used */
 };
 
 /* One transaction of a connection (the engine's thread only). */
@@ -78,10 +91,17 @@ struct idb_session {
 	struct wb_vector scope;			/* uint32_t, the ids of the stores */
 	struct idb_mail *waiting_head;		/* the requests not yet carried out */
 	struct idb_mail *waiting_tail;
+	struct wb_idb_answer *answer;		/* of the first of them while it is done in steps */
+	struct wb_idb_request_run run;		/* how far that one got */
+	uint64_t turn;				/* the engine's turn it last had */
+	int started;				/* its transaction was opened */
+	int commit;				/* COMMIT was received: nothing more is taken for it */
 	struct wb_idb_transaction *transaction;	/* NULL until it starts, and once committed or aborted */
 	struct wb_idb_answer *ended;		/* the ENDED answer, made before it was needed */
 	int finished;				/* the commit is done: result says how */
 	enum wb_idb_result result;
+	struct idb_mail *open;			/* a change of version: the OPEN that asked for it; NULL otherwise */
+	int fresh;				/* a change of version of a database it made */
 };
 
 /* The door of one database (the engine's thread only). */
@@ -95,6 +115,10 @@ struct idb_door {
 	struct idb_connection *connections;
 	struct idb_session *sessions_head;	/* in the order of BEGIN */
 	struct idb_session *sessions_tail;
+	int state;				/* enum idb_door_state, of the head of the queue */
+	uint64_t serial;			/* of the last question to the connections */
+	uint64_t from;				/* the versions of that question; to 0: a delete */
+	uint64_t to;
 };
 
 /* One DATABASES request being answered (the engine's thread only). */
@@ -152,6 +176,7 @@ struct wb_idb_engine {
 	struct idb_mail *backlog_head;		/* read and not yet handled */
 	struct idb_mail *backlog_tail;
 	struct idb_door *doors;
+	uint64_t turns;				/* the requests of transactions given a turn so far */
 	struct idb_listing *listings_head;
 	struct idb_listing *listings_tail;
 };
@@ -200,5 +225,41 @@ void idb_connection_close(struct idb_connection *connection);
 
 /* Drops the waiting requests of a client that left and closes its connections. */
 void idb_door_client_left(struct wb_idb_client *client);
+
+/* Gives a copy of a shape without leaves and values, NULL without memory, and what it counts against a client's limit. */
+struct wb_idb_manifest *idb_door_shape(const struct wb_idb_manifest *manifest);
+size_t idb_door_shape_bytes(const struct wb_idb_manifest *shape);
+
+/*
+ * The change of version (storage/indexed-door-change.c).  Ask tells every
+ * connection of a door that is not closing to close; the head then waits.
+ * Ready tells whether the head of a door can go on (1) or has to wait (0), and
+ * advance moves a waiting one on.  Upgrade begins the change of version of
+ * the open in mail, taking the one use of database (NULL: the database is made)
+ * and the mail.  Upgraded ends it when its transaction ended with failure: it
+ * tells the ENDED and the result and lets the door go on.
+ */
+void idb_door_ask(struct idb_door *door, uint64_t from, uint64_t to);
+int idb_door_ready(const struct idb_door *door);
+void idb_door_advance(struct idb_door *door);
+void idb_door_upgrade(struct idb_door *door, struct idb_mail *mail, struct wb_idb_site *site, struct wb_idb_database *database, uint64_t version);
+void idb_door_upgraded(struct idb_door *door, struct idb_session *session, int failure);
+
+/*
+ * The transactions (storage/indexed-session.c).  Accept takes over a mail of
+ * a transaction (BEGIN, COMMIT, ABORT and every request in one).  Work goes
+ * on until the deadline and returns 1 when more can be done at once.
+ */
+void idb_session_accept(struct wb_idb_engine *engine, struct idb_mail *mail);
+int idb_sessions_work(struct wb_idb_engine *engine, uint64_t deadline_ms);
+
+/* Ends a transaction that was not handed to the store to commit; its ENDED tells the failure. */
+void idb_session_abort(struct idb_session *session, int failure);
+
+/* Aborts the transactions of a client that left, but those it asked to commit. */
+void idb_sessions_client_left(struct wb_idb_client *client);
+
+/* Gives the number of transactions asked to commit that have not ended: what a close waits for. */
+size_t idb_sessions_committing(const struct wb_idb_engine *engine);
 
 #endif

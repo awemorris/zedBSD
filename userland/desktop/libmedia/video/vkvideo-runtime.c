@@ -32,6 +32,7 @@
 
 #define VKVIDEO_BINDINGS 32U
 #define VKVIDEO_FAMILIES 64U
+#define VKVIDEO_DEVICES 32U
 #define VKVIDEO_WAIT_NS 5000000000ULL
 #define VKVIDEO_SOURCE_MAX (65U * 1024U * 1024U)
 
@@ -123,6 +124,18 @@ struct vkvideo_stats {
 	uint64_t submit_ns;
 	uint64_t wait_ns;
 	uint64_t copy_ns;
+};
+
+/*
+ * The features a physical device was asked about, kept for the logical device
+ * made on it: synchronization2, with VP9's decode chained behind it for VP9.
+ * The chain points into the structure, which is therefore not copied.
+ */
+struct vkvideo_features {
+	VkPhysicalDeviceSynchronization2Features synchronization;
+#if defined(VK_KHR_video_decode_vp9)
+	VkPhysicalDeviceVideoDecodeVP9FeaturesKHR vp9;
+#endif
 };
 
 /* Standard entry points belong to a runtime's instance/device dispatch, never to a particular GPU implementation. */
@@ -354,6 +367,18 @@ static const struct vkvideo_symbol vkvideo_symbols[] = {
 	{"vkWaitForFences", offsetof(struct vkvideo_functions, vkWaitForFences), 0},
 };
 
+/*
+ * The device extensions of each codec's decode, immutable names of the Vulkan
+ * API supplied to a selected physical device: the first four are required;
+ * the last four export the images of pictures the GPU holds and are enabled
+ * only for them.
+ */
+static const char *const vkvideo_h264_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
+static const char *const vkvideo_h265_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
+#if defined(VK_KHR_video_decode_vp9)
+static const char *const vkvideo_vp9_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
+#endif
+
 /* The optional Vulkan loader is retained for process lifetime because exported frames may outlive decoder close. */
 static struct media_os_library *vkvideo_library;
 
@@ -371,6 +396,9 @@ static void vkvideo_loader(void);
 static int vkvideo_runtime_open(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 static int vkvideo_runtime_make(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 static int vkvideo_problem(int error);
+static int vkvideo_asked(unsigned codec);
+static size_t vkvideo_limits_problem(struct media_codec_support *codecs, size_t count, int problem);
+static void vkvideo_codec_limits(struct vkvideo_runtime *video, struct media_codec_support *support);
 static void vkvideo_sizes(struct vkvideo_runtime *video, const struct vkvideo_shape *shape);
 static void vkvideo_profile(struct vkvideo_runtime *video, uint32_t profile);
 #if defined(VK_KHR_video_decode_vp9)
@@ -382,6 +410,10 @@ static int vkvideo_dispatch(struct vkvideo_runtime *video, int instance);
 static int vkvideo_instance(struct vkvideo_runtime *video);
 static int vkvideo_resources(struct vkvideo_runtime *video);
 static int vkvideo_device(struct vkvideo_runtime *video);
+static int vkvideo_find(struct vkvideo_runtime *video);
+static int vkvideo_devices(struct vkvideo_runtime *video, VkPhysicalDevice *devices, uint32_t *count);
+static const char *const *vkvideo_extensions(unsigned codec);
+static int vkvideo_admit(struct vkvideo_runtime *video, unsigned index, struct vkvideo_features *features, int *admitted);
 static void vkvideo_firmware(struct vkvideo_runtime *video);
 static int vkvideo_family(struct vkvideo_runtime *video);
 static int vkvideo_formats(struct vkvideo_runtime *video, VkImageUsageFlags usage);
@@ -502,73 +534,187 @@ media_vkvideo_runtime_open_vp9(
 }
 
 /*
- * Asks whether a device decodes VP9 profile 0, and the largest coded size it
- * takes.  A Vulkan instance and device are made and closed again; no video
- * session is made, so the answer does not depend on whether one is free.
- * Returns 0, or a problem (MEDIA_PROBLEM_*) or errno value with both sizes 0.
- * Where libmedia is built with Vulkan headers that have no VP9 decode, it
- * reports MEDIA_PROBLEM_PROFILE.
+ * Asks the devices whether each video codec of codecs (H.264 High, H.265
+ * Main, VP9 profile 0) can be decoded and the largest coded size, into the
+ * row's problem, width and height; other rows are left as they are.  One
+ * instance is made and closed again; no device and no session, so the answer
+ * does not depend on whether one is free.  Where libmedia is built with
+ * Vulkan headers that have no VP9 decode, a VP9 row reports
+ * MEDIA_PROBLEM_PROFILE.
  */
-int
-media_vkvideo_vp9_limits(
-	uint32_t *width,
-	uint32_t *height)
+void
+media_vkvideo_limits(
+	struct media_codec_support *codecs,
+	size_t count)
 {
-#if defined(VK_KHR_video_decode_vp9)
-	struct vkvideo_shape shape;
 	struct vkvideo_runtime *video;
+	size_t asked;
+	size_t index;
+	int asks;
 	int error;
 
-	/* Nothing is known until a device answers. */
-	*width = 0U;
-	*height = 0U;
+	/* Nothing is known of a codec until a device answers. */
+	asked = vkvideo_limits_problem(codecs, count, MEDIA_PROBLEM_DEVICE);
+
+#if !defined(VK_KHR_video_decode_vp9)
+	/* Nothing can be asked of a device about VP9 without the declarations. */
+	for (index = 0U; index < count; index++) {
+		if (codecs[index].codec == MEDIA_CODEC_VP9) {
+			codecs[index].problem = MEDIA_PROBLEM_PROFILE;
+			codecs[index].width = 0U;
+			codecs[index].height = 0U;
+		}
+	}
+#endif
+
+	/* No row to ask a device about. */
+	if (asked == 0U)
+		return;
 
 	/* The loader, as for opening a context. */
 	(void)media_os_once(&vkvideo_loader_once, vkvideo_loader);
 	if (vkvideo_library == NULL) {
 		media_log("Vulkan Video: no Vulkan loader");
-		return MEDIA_PROBLEM_DEVICE;
+		return;
 	}
 
-	/* A small shape of profile 0 that every VP9 decoder takes, only to choose the device. */
+	/* The context's owner, so that a partly made instance is closed the same way. */
+	video = calloc(1U, sizeof(*video));
+	if (video == NULL) {
+		(void)vkvideo_limits_problem(codecs, count, ENOMEM);
+		return;
+	}
+	video->unseen_before_us = INT64_MIN;
+
+	/* One instance for every codec. */
+	error = vkvideo_instance(video);
+	if (error != 0) {
+		error = vkvideo_problem(error);
+		(void)vkvideo_limits_problem(codecs, count, error);
+		media_vkvideo_runtime_close(video);
+		return;
+	}
+
+	/* Each codec's answer. */
+	for (index = 0U; index < count; index++) {
+		asks = vkvideo_asked(codecs[index].codec);
+		if (asks)
+			vkvideo_codec_limits(video, &codecs[index]);
+	}
+
+	/* The instance is closed; the answers are in the rows. */
+	media_vkvideo_runtime_close(video);
+}
+
+/* Tells whether a device is asked about a codec (MEDIA_CODEC_*): 1 or 0. */
+static int
+vkvideo_asked(
+	unsigned codec)
+{
+	/* The codecs Vulkan Video decodes here. */
+	if (codec == MEDIA_CODEC_H264)
+		return 1;
+	if (codec == MEDIA_CODEC_HEVC)
+		return 1;
+#if defined(VK_KHR_video_decode_vp9)
+	if (codec == MEDIA_CODEC_VP9)
+		return 1;
+#endif
+
+	/* Any other codec has no hardware path. */
+	return 0;
+}
+
+/* Gives every row a device is asked about one problem and no size; reports the number of those rows. */
+static size_t
+vkvideo_limits_problem(
+	struct media_codec_support *codecs,
+	size_t count,
+	int problem)
+{
+	size_t asked;
+	size_t index;
+	int asks;
+
+	/* Each row of a codec a device is asked about. */
+	asked = 0U;
+	for (index = 0U; index < count; index++) {
+		asks = vkvideo_asked(codecs[index].codec);
+		if (asks) {
+			codecs[index].problem = problem;
+			codecs[index].width = 0U;
+			codecs[index].height = 0U;
+			asked++;
+		}
+	}
+
+	/* The rows that wait for a device's answer. */
+	return asked;
+}
+
+/* Answers one codec's row from the devices of the context's instance. */
+static void
+vkvideo_codec_limits(
+	struct vkvideo_runtime *video,
+	struct media_codec_support *support)
+{
+	struct vkvideo_shape shape;
+	int error;
+
+	/*
+	 * A small shape every decoder of the codec takes, only to choose the
+	 * device: level 0 (the lowest) and, for VP9, profile 0.  H.264 High
+	 * stands for Baseline and Main, which the decoders take up to the same
+	 * size.
+	 */
 	memset(&shape, 0, sizeof(shape));
-	shape.codec = VKVIDEO_VP9;
 	shape.width = 256U;
 	shape.height = 256U;
-	shape.references = 8U;
-	shape.active = 3U;
+	switch (support->codec) {
+	case MEDIA_CODEC_HEVC:
+		shape.codec = VKVIDEO_H265;
+		shape.profile = (uint32_t)STD_VIDEO_H265_PROFILE_IDC_MAIN;
+		shape.references = 4U;
+		break;
+	case MEDIA_CODEC_VP9:
+		shape.codec = VKVIDEO_VP9;
+		shape.references = 8U;
+		shape.active = 3U;
+		break;
+	default:
+		shape.codec = VKVIDEO_H264;
+		shape.profile = (uint32_t)STD_VIDEO_H264_PROFILE_IDC_HIGH;
+		shape.references = 4U;
+		break;
+	}
 
-	/* The context's owner, so that a partly made instance or device is closed the same way. */
-	video = calloc(1U, sizeof(*video));
-	if (video == NULL)
-		return ENOMEM;
-	video->unseen_before_us = INT64_MIN;
+	/* The codec asked before leaves nothing of its profile and capabilities. */
+	memset(&video->h264_profile, 0, sizeof(video->h264_profile));
+	memset(&video->h265_profile, 0, sizeof(video->h265_profile));
+#if defined(VK_KHR_video_decode_vp9)
+	memset(&video->vp9_profile, 0, sizeof(video->vp9_profile));
+	memset(&video->vp9_caps, 0, sizeof(video->vp9_caps));
+#endif
+	memset(&video->profile, 0, sizeof(video->profile));
+	memset(&video->profile_list, 0, sizeof(video->profile_list));
+	memset(&video->capabilities, 0, sizeof(video->capabilities));
+	memset(&video->decode_caps, 0, sizeof(video->decode_caps));
+	memset(&video->h264_caps, 0, sizeof(video->h264_caps));
+	memset(&video->h265_caps, 0, sizeof(video->h265_caps));
 	vkvideo_sizes(video, &shape);
 	vkvideo_profile(video, shape.profile);
 
-	/* The instance, then the device that decodes the profile; no session. */
-	error = vkvideo_instance(video);
-	if (error == 0)
-		error = vkvideo_device(video);
+	/* A device that takes the profile. */
+	error = vkvideo_find(video);
 	if (error != 0) {
-		media_vkvideo_runtime_close(video);
-		error = vkvideo_problem(error);
-		return error;
+		support->problem = vkvideo_problem(error);
+		return;
 	}
 
-	/* The largest coded size the chosen device takes. */
-	*width = video->capabilities.maxCodedExtent.width;
-	*height = video->capabilities.maxCodedExtent.height;
-	media_vkvideo_runtime_close(video);
-
-	/* Succeeded: the device decodes VP9 up to that size. */
-	return 0;
-#else
-	/* Nothing can be asked of a device without the declarations. */
-	*width = 0U;
-	*height = 0U;
-	return MEDIA_PROBLEM_PROFILE;
-#endif
+	/* The largest coded size that device takes. */
+	support->width = video->capabilities.maxCodedExtent.width;
+	support->height = video->capabilities.maxCodedExtent.height;
+	support->problem = 0;
 }
 
 /* Opens a context of a shape holding hold pictures of the program's: the one the program asked for, else one whose pictures are read back. */
@@ -2295,172 +2441,41 @@ vkvideo_firmware(
 	}
 }
 
-/* Enumerate every physical device instead of assuming the first enumerated GPU can decode video. */
+/* Enumerate every physical device instead of assuming the first enumerated GPU can decode video, and make the logical device. */
 static int
 vkvideo_device(
 	struct vkvideo_runtime *video)
 {
-	/*
-	 * Required standard extensions are process-immutable names supplied to a
-	 * selected physical device; the last two export the images of pictures
-	 * the GPU holds, and are enabled only for them.
-	 */
-	static const char *const h264_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
-	static const char *const h265_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
-#if defined(VK_KHR_video_decode_vp9)
-	static const char *const vp9_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
-	VkPhysicalDeviceVideoDecodeVP9FeaturesKHR vp9_features;
-#endif
 	const char *const *extensions;
-	unsigned exporting;
-	VkPhysicalDevice devices[32];
-	VkExtensionProperties *available;
+	VkPhysicalDevice devices[VKVIDEO_DEVICES];
 	VkDeviceQueueCreateInfo queue[2];
 	VkDeviceCreateInfo info;
-	VkPhysicalDeviceFeatures2 features;
-	VkPhysicalDeviceSynchronization2Features synchronization;
+	struct vkvideo_features features;
 	VkResult result;
 	uint32_t count;
-	uint32_t extension_count;
 	unsigned index;
-	unsigned extension;
-	unsigned candidate;
-	unsigned matched;
-	int comparison;
+	int admitted;
 	int error;
 	float priority;
 	PFN_vkVoidFunction address;
 	media_os_function symbol;
 
 	/* The codec's decode extension among the required ones. */
-	extensions = h264_extensions;
-	if (video->codec == VKVIDEO_H265)
-		extensions = h265_extensions;
-#if defined(VK_KHR_video_decode_vp9)
-	if (video->codec == VKVIDEO_VP9)
-		extensions = vp9_extensions;
-#endif
+	extensions = vkvideo_extensions(video->codec);
 
-	/* Bound enumeration before filling storage with driver-reported device handles. */
-	count = 0U;
-	result = video->fn.vkEnumeratePhysicalDevices(video->instance, &count, NULL);
-	if (result != VK_SUCCESS) {
-		error = vkvideo_failed(result, "vkEnumeratePhysicalDevices count");
+	/* The physical devices. */
+	error = vkvideo_devices(video, devices, &count);
+	if (error != 0)
 		return error;
-	}
-
-	/* Empty or excessive enumeration cannot supply this runtime's bounded device selection. */
-	if (count == 0U || count > 32U) {
-		media_log("Vulkan Video: %u physical devices", count);
-		return ENODEV;
-	}
-
-	/* The devices. */
-	result = video->fn.vkEnumeratePhysicalDevices(video->instance, &count, devices);
-	if (result != VK_SUCCESS) {
-		error = vkvideo_failed(result, "vkEnumeratePhysicalDevices");
-		return error;
-	}
 
 	/* Probe every enumerated physical device independently. */
 	for (index = 0U; index < count; index++) {
 		video->physical = devices[index];
-		vkvideo_firmware(video);
-		error = vkvideo_family(video);
-		if (error != 0) {
-			media_log("Vulkan Video: device %u has no decode queue family of the codec and no transfer one", index);
-			continue;
-		}
-
-		/* The device's extensions. */
-		extension_count = 0U;
-		result = video->fn.vkEnumerateDeviceExtensionProperties(video->physical, NULL, &extension_count, NULL);
-		if (result != VK_SUCCESS) {
-			error = vkvideo_failed(result, "vkEnumerateDeviceExtensionProperties count");
-			return error;
-		}
-
-		/* Reject excessive extension enumeration before allocating its temporary list. */
-		if (extension_count > 1024U)
-			continue;
-		available = calloc(extension_count + 1U, sizeof(*available));
-		if (available == NULL)
-			return ENOMEM;
-		result = video->fn.vkEnumerateDeviceExtensionProperties(video->physical, NULL, &extension_count, available);
-		if (result != VK_SUCCESS) {
-			free(available);
-			error = vkvideo_failed(result, "vkEnumerateDeviceExtensionProperties");
-			return error;
-		}
-
-		/* Match every required extension before creating a device, and the exporting ones. */
-		matched = 0U;
-		exporting = 0U;
-		if (result == VK_SUCCESS) {
-			for (extension = 0U; extension < 8U; extension++) {
-				for (candidate = 0U; candidate < extension_count; candidate++) {
-					comparison = strcmp(available[candidate].extensionName, extensions[extension]);
-					if (comparison != 0)
-						continue;
-
-					/* A required one, or an exporting one. */
-					if (extension < 4U) {
-						matched++;
-					} else {
-						exporting++;
-					}
-
-					/* The name is found. */
-					break;
-				}
-			}
-		}
-
-		/* All exporting extensions, or none. */
-		video->gpu_extensions = 0;
-		if (exporting == 4U)
-			video->gpu_extensions = 1;
-
-		/* Release temporary extension enumeration before deciding whether this device is admitted. */
-		free(available);
-		if (matched != 4U) {
-			media_log("Vulkan Video: device %u has %u of the 4 video extensions", index, matched);
-			continue;
-		}
-
-		/* The profile's capabilities on this device. */
-		error = vkvideo_capabilities(video);
-		if (error == ENOTSUP || error == ENODEV) {
-			media_log("Vulkan Video: device %u refuses the profile (%d)", index, error);
-			continue;
-		}
-
-		/* Another failure ends the search. */
+		error = vkvideo_admit(video, index, &features, &admitted);
 		if (error != 0)
 			return error;
-		memset(&features, 0, sizeof(features));
-		memset(&synchronization, 0, sizeof(synchronization));
-		features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-		features.pNext = &synchronization;
-		synchronization.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
-#if defined(VK_KHR_video_decode_vp9)
-		memset(&vp9_features, 0, sizeof(vp9_features));
-		vp9_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR;
-		if (video->codec == VKVIDEO_VP9)
-			synchronization.pNext = &vp9_features;
-#endif
-		video->fn.vkGetPhysicalDeviceFeatures2KHR(video->physical, &features);
-		if (!synchronization.synchronization2) {
-			media_log("Vulkan Video: device %u lacks synchronization2", index);
+		if (!admitted)
 			continue;
-		}
-#if defined(VK_KHR_video_decode_vp9)
-		/* VP9 is a feature of its own, enabled with the device through the same chain. */
-		if (video->codec == VKVIDEO_VP9 && !vp9_features.videoDecodeVP9) {
-			media_log("Vulkan Video: device %u lacks videoDecodeVP9", index);
-			continue;
-		}
-#endif
 
 		/* The decode and transfer queues of the logical device. */
 		priority = 1.0f;
@@ -2473,7 +2488,7 @@ vkvideo_device(
 		queue[1].queueFamilyIndex = video->transfer_family;
 		memset(&info, 0, sizeof(info));
 		info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-		info.pNext = &synchronization;
+		info.pNext = &features.synchronization;
 		info.queueCreateInfoCount = 1U;
 		if (video->transfer_family != video->family)
 			info.queueCreateInfoCount = 2U;
@@ -2518,6 +2533,224 @@ vkvideo_device(
 
 	/* No device exposes the queried profile, extensions and transfer-capable decode queue. */
 	return ENODEV;
+}
+
+/* Finds a physical device that takes the context's codec without making a logical one: 0 with video->physical, else ENODEV or the error that ended the search. */
+static int
+vkvideo_find(
+	struct vkvideo_runtime *video)
+{
+	VkPhysicalDevice devices[VKVIDEO_DEVICES];
+	struct vkvideo_features features;
+	uint32_t count;
+	unsigned index;
+	int admitted;
+	int error;
+
+	/* The physical devices. */
+	error = vkvideo_devices(video, devices, &count);
+	if (error != 0)
+		return error;
+
+	/* The first one that takes the codec. */
+	for (index = 0U; index < count; index++) {
+		video->physical = devices[index];
+		error = vkvideo_admit(video, index, &features, &admitted);
+		if (error != 0)
+			return error;
+		if (admitted)
+			return 0;
+	}
+
+	/* No device takes it. */
+	return ENODEV;
+}
+
+/* Lists the instance's physical devices (VKVIDEO_DEVICES at most). */
+static int
+vkvideo_devices(
+	struct vkvideo_runtime *video,
+	VkPhysicalDevice *devices,
+	uint32_t *count)
+{
+	VkResult result;
+	int error;
+
+	/* Bound enumeration before filling storage with driver-reported device handles. */
+	*count = 0U;
+	result = video->fn.vkEnumeratePhysicalDevices(video->instance, count, NULL);
+	if (result != VK_SUCCESS) {
+		error = vkvideo_failed(result, "vkEnumeratePhysicalDevices count");
+		return error;
+	}
+
+	/* Empty or excessive enumeration cannot supply this runtime's bounded device selection. */
+	if (*count == 0U || *count > VKVIDEO_DEVICES) {
+		media_log("Vulkan Video: %u physical devices", *count);
+		return ENODEV;
+	}
+
+	/* The devices. */
+	result = video->fn.vkEnumeratePhysicalDevices(video->instance, count, devices);
+	if (result != VK_SUCCESS) {
+		error = vkvideo_failed(result, "vkEnumeratePhysicalDevices");
+		return error;
+	}
+
+	/* Succeeded: the devices are listed. */
+	return 0;
+}
+
+/* Reports the device extensions of a codec (VKVIDEO_*), the required ones first. */
+static const char *const *
+vkvideo_extensions(
+	unsigned codec)
+{
+	/* H.265's decode. */
+	if (codec == VKVIDEO_H265)
+		return vkvideo_h265_extensions;
+
+#if defined(VK_KHR_video_decode_vp9)
+	/* VP9's decode. */
+	if (codec == VKVIDEO_VP9)
+		return vkvideo_vp9_extensions;
+#endif
+
+	/* H.264's decode. */
+	return vkvideo_h264_extensions;
+}
+
+/*
+ * Decides whether the physical device video->physical takes the context's
+ * codec, by its queue families, extensions, capabilities and features; index
+ * names it in the log.  *admitted is 1 when a logical device can be asked of
+ * it, with features holding what it reported (chained for vkCreateDevice),
+ * and 0 when the search goes on to the next device.  Returns 0, or an errno
+ * value that ends the search.
+ */
+static int
+vkvideo_admit(
+	struct vkvideo_runtime *video,
+	unsigned index,
+	struct vkvideo_features *features,
+	int *admitted)
+{
+	const char *const *extensions;
+	unsigned exporting;
+	VkExtensionProperties *available;
+	VkPhysicalDeviceFeatures2 queried;
+	VkResult result;
+	uint32_t extension_count;
+	unsigned extension;
+	unsigned candidate;
+	unsigned matched;
+	int comparison;
+	int error;
+
+	/* Refused until every check passes. */
+	*admitted = 0;
+	extensions = vkvideo_extensions(video->codec);
+
+	/* What the device takes, then its queue families. */
+	vkvideo_firmware(video);
+	error = vkvideo_family(video);
+	if (error != 0) {
+		media_log("Vulkan Video: device %u has no decode queue family of the codec and no transfer one", index);
+		return 0;
+	}
+
+	/* The device's extensions. */
+	extension_count = 0U;
+	result = video->fn.vkEnumerateDeviceExtensionProperties(video->physical, NULL, &extension_count, NULL);
+	if (result != VK_SUCCESS) {
+		error = vkvideo_failed(result, "vkEnumerateDeviceExtensionProperties count");
+		return error;
+	}
+
+	/* Reject excessive extension enumeration before allocating its temporary list. */
+	if (extension_count > 1024U)
+		return 0;
+	available = calloc(extension_count + 1U, sizeof(*available));
+	if (available == NULL)
+		return ENOMEM;
+	result = video->fn.vkEnumerateDeviceExtensionProperties(video->physical, NULL, &extension_count, available);
+	if (result != VK_SUCCESS) {
+		free(available);
+		error = vkvideo_failed(result, "vkEnumerateDeviceExtensionProperties");
+		return error;
+	}
+
+	/* Match every required extension before creating a device, and the exporting ones. */
+	matched = 0U;
+	exporting = 0U;
+	for (extension = 0U; extension < 8U; extension++) {
+		for (candidate = 0U; candidate < extension_count; candidate++) {
+			comparison = strcmp(available[candidate].extensionName, extensions[extension]);
+			if (comparison != 0)
+				continue;
+
+			/* A required one, or an exporting one. */
+			if (extension < 4U) {
+				matched++;
+			} else {
+				exporting++;
+			}
+
+			/* The name is found. */
+			break;
+		}
+	}
+
+	/* All exporting extensions, or none. */
+	video->gpu_extensions = 0;
+	if (exporting == 4U)
+		video->gpu_extensions = 1;
+
+	/* Release temporary extension enumeration before deciding whether this device is admitted. */
+	free(available);
+	if (matched != 4U) {
+		media_log("Vulkan Video: device %u has %u of the 4 video extensions", index, matched);
+		return 0;
+	}
+
+	/* The profile's capabilities on this device. */
+	error = vkvideo_capabilities(video);
+	if (error == ENOTSUP || error == ENODEV) {
+		media_log("Vulkan Video: device %u refuses the profile (%d)", index, error);
+		return 0;
+	}
+
+	/* Another failure ends the search. */
+	if (error != 0)
+		return error;
+
+	/* The features: synchronization2, and VP9's decode for VP9. */
+	memset(&queried, 0, sizeof(queried));
+	memset(features, 0, sizeof(*features));
+	queried.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+	queried.pNext = &features->synchronization;
+	features->synchronization.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+#if defined(VK_KHR_video_decode_vp9)
+	features->vp9.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR;
+	if (video->codec == VKVIDEO_VP9)
+		features->synchronization.pNext = &features->vp9;
+#endif
+	video->fn.vkGetPhysicalDeviceFeatures2KHR(video->physical, &queried);
+	if (!features->synchronization.synchronization2) {
+		media_log("Vulkan Video: device %u lacks synchronization2", index);
+		return 0;
+	}
+#if defined(VK_KHR_video_decode_vp9)
+	/* VP9 is a feature of its own, enabled with the device through the same chain. */
+	if (video->codec == VKVIDEO_VP9 && !features->vp9.videoDecodeVP9) {
+		media_log("Vulkan Video: device %u lacks videoDecodeVP9", index);
+		return 0;
+	}
+#endif
+
+	/* Succeeded: a logical device can be asked of this one. */
+	*admitted = 1;
+	return 0;
 }
 
 /* Allocate host-visible or device-local memory according to its actual usage and coherent properties. */

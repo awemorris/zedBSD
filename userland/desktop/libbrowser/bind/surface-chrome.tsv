@@ -5098,3 +5098,12 @@ P	WebGLRenderbuffer	constructor	op	0	-
 I	WebGLContextEvent	Event	1	new
 P	WebGLContextEvent	statusMessage	attr	-	DOMString
 P	WebGLContextEvent	constructor	op	1	-
+
+# The worklet interfaces: their parents and members are those the IDL of
+# the Web Audio and HTML specifications gives, not an observation.
+I	AudioWorklet	Worklet	0	illegal
+I	Worklet	Object	0	illegal
+P	AudioWorklet	port	attr	-	MessagePort
+P	AudioWorklet	constructor	op	0	-
+P	Worklet	addModule	op	1	-
+P	Worklet	constructor	op	0	-

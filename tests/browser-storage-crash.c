@@ -91,6 +91,8 @@ struct wb_crash_store {
 	size_t log_count;
 	int log_enabled;
 	unsigned delay_us;
+	uint64_t space_free;
+	int space_error;
 	int gated;
 	size_t entered_calls;
 	int inside;
@@ -106,6 +108,9 @@ struct wb_crash_store {
 	int fail_rate_error;
 	int fail_always_error;
 	int fail_read_error;
+	int fail_writes_error;
+	char unread_key[BROWSER_STORAGE_KEY_MAX + 1];
+	int unread_error;
 	size_t placed_call;
 	int placed_error;
 	struct crash_fault faults[CRASH_FAULTS];
@@ -130,6 +135,7 @@ static int crash_remove(void *context, unsigned space, const char *key);
 static int crash_list(void *context, unsigned space, int (*each)(void *each_context, const char *key), void *each_context);
 static int crash_clear(void *context, unsigned space);
 static void crash_close(void *context);
+static int crash_space(void *context, uint64_t *free_bytes);
 
 /*
  * Constant table of storage callbacks backed by struct wb_crash_store.
@@ -142,7 +148,7 @@ static const struct browser_storage_calls crash_store_table = {
 	crash_list,
 	crash_clear,
 	crash_close,
-	NULL
+	crash_space
 };
 
 static unsigned crash_hash(unsigned space, const char *key);
@@ -152,6 +158,7 @@ static int crash_note_locked(struct wb_crash_store *store, unsigned space, const
 static int crash_apply_change_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length, int unflushed);
 static void crash_forget_changes_locked(struct wb_crash_store *store, unsigned space, const char *key);
 static int crash_take_fault_locked(struct wb_crash_store *store, const char *key);
+static void crash_unread_locked(struct wb_crash_store *store, const char *key);
 static void crash_flush_locked(struct wb_crash_store *store, unsigned space);
 static void crash_cut_locked(struct wb_crash_store *store);
 static void crash_drop_changes_locked(struct wb_crash_store *store);
@@ -216,6 +223,9 @@ wb_crash_store_create(
 		return error;
 	}
 
+	/* A new store cannot say its free space. */
+	created->space_error = ENOTSUP;
+
 	/* Succeeded: the caller owns the store. */
 	*store = created;
 	return 0;
@@ -276,6 +286,9 @@ wb_crash_store_reset_controls(
 	store->fail_rate_error = 0;
 	store->fail_always_error = 0;
 	store->fail_read_error = 0;
+	store->fail_writes_error = 0;
+	store->unread_key[0] = '\0';
+	store->unread_error = 0;
 	store->placed_call = 0;
 	store->placed_error = 0;
 	memset(store->faults, 0, sizeof(store->faults));
@@ -492,6 +505,44 @@ wb_crash_store_fail_placed(
 }
 
 /*
+ * Fails every write and no remove.
+ */
+void
+wb_crash_store_fail_writes(
+	struct wb_crash_store *store,
+	int error_code)
+{
+	/* Read by the backend thread under the same lock. */
+	pthread_mutex_lock(&store->lock);
+
+	store->fail_writes_error = error_code;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Makes a key unreadable from the moment a change of it is reported failed.
+ */
+void
+wb_crash_store_unread_after_failure(
+	struct wb_crash_store *store,
+	const char *key,
+	int error_code)
+{
+	/* Read by the backend thread under the same lock. */
+	pthread_mutex_lock(&store->lock);
+
+	store->unread_key[0] = '\0';
+	store->unread_error = 0;
+	if (key != NULL && strlen(key) <= BROWSER_STORAGE_KEY_MAX) {
+		strcpy(store->unread_key, key);
+		store->unread_error = error_code;
+	}
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
  * Gives the reads of a key a fault.
  */
 int
@@ -550,6 +601,24 @@ wb_crash_store_read_fault(
 
 	/* Succeeded: the fault is set. */
 	return 0;
+}
+
+/*
+ * Sets what the store answers about its free space.
+ */
+void
+wb_crash_store_set_space(
+	struct wb_crash_store *store,
+	uint64_t free_bytes,
+	int error)
+{
+	/* Read by the backend thread under the same lock. */
+	pthread_mutex_lock(&store->lock);
+
+	store->space_free = free_bytes;
+	store->space_error = error;
+
+	pthread_mutex_unlock(&store->lock);
 }
 
 /*
@@ -1354,6 +1423,37 @@ crash_take_fault_locked(
 	return 0;
 }
 
+/* Gives the reads of the key that goes unreadable after a failed change their fault; the lock is held. */
+static void
+crash_unread_locked(
+	struct wb_crash_store *store,
+	const char *key)
+{
+	struct crash_fault *fault;
+	unsigned index;
+	int difference;
+
+	/* Only the key set, once. */
+	if (store->unread_error == 0)
+		return;
+	difference = strcmp(store->unread_key, key);
+	if (difference != 0)
+		return;
+
+	/* The first free slot takes it for good. */
+	for (index = 0; index < CRASH_FAULTS; index++) {
+		fault = &store->faults[index];
+		if (fault->key[0] != '\0')
+			continue;
+		strcpy(fault->key, store->unread_key);
+		fault->error = store->unread_error;
+		fault->times = 0;
+		fault->times_forever = 1;
+		break;
+	}
+	store->unread_error = 0;
+}
+
 /* Cuts the power: each unflushed change is kept or lost as a whole. */
 static void
 crash_cut_locked(
@@ -1690,6 +1790,10 @@ crash_write(
 	pthread_mutex_lock(&store->lock);
 
 	error = crash_should_fail_locked(store, 1, &stopped, &placed);
+	if (error == 0 && stopped == 0 && store->fail_writes_error != 0)
+		error = store->fail_writes_error;
+	if (error != 0)
+		crash_unread_locked(store, key);
 	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
 		/* The change in flight may or may not reach the disk. */
 		error = crash_note_locked(store, space, key, 1, copy, length);
@@ -1748,6 +1852,8 @@ crash_remove(
 	pthread_mutex_lock(&store->lock);
 
 	error = crash_should_fail_locked(store, 1, &stopped, &placed);
+	if (error != 0)
+		crash_unread_locked(store, key);
 	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
 		/* The removal in flight may or may not reach the disk. */
 		error = crash_note_locked(store, space, key, 0, NULL, 0);
@@ -1929,6 +2035,33 @@ crash_clear(
 	crash_leave(store);
 
 	/* Succeeded: the space is empty. */
+	return 0;
+}
+
+/* Answers the free space the test set. */
+static int
+crash_space(
+	void *context,
+	uint64_t *free_bytes)
+{
+	struct wb_crash_store *store;
+	int error;
+
+	/* Marks entry and logs the question. */
+	store = context;
+	crash_enter(store, 'S', 0, "", NULL);
+
+	pthread_mutex_lock(&store->lock);
+
+	error = store->space_error;
+	*free_bytes = store->space_free;
+
+	pthread_mutex_unlock(&store->lock);
+	crash_leave(store);
+
+	/* Succeeded or failed, as the test said. */
+	if (error != 0)
+		return error;
 	return 0;
 }
 

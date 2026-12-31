@@ -45,6 +45,12 @@
  * a job of the parse threads over a copy of the file's bytes: from its start
  * until the script takes what it came to, or the window goes.  The job's end
  * only marks it done and wakes the page.
+ *
+ * A context's audio worklet (webaudio/seat.h) is a worker whose handle holds
+ * the context's seat.  When the collector finds it gone, the worker's number
+ * is kept on its window's record, and the next workletOpen or
+ * bind_web_audio_process ends the worker; nothing of a worker is called from
+ * a finalizer.
  */
 
 /* This file holds its script values in registered slots only. */
@@ -67,6 +73,7 @@
 #include "webaudio/offline.h"
 #include "webaudio/param.h"
 #include "webaudio/script.h"
+#include "webaudio/seat.h"
 #include "webaudio/source.h"
 #include "webaudio/tap.h"
 
@@ -149,6 +156,9 @@
 #define WEB_AUDIO_INFO_MOST		2U
 #define WEB_AUDIO_INFO_EACH_FRAME	3U
 
+/* The bytes a worklet's handle counts for: its worker's thread and heap, so that the handles let go are collected. */
+#define WEB_AUDIO_SEAT_BYTES		((size_t)4U * 1024U * 1024U)
+
 /* What bufferInfo tells of a buffer, as the script numbers it. */
 #define WEB_AUDIO_BUFFER_RATE		0U
 #define WEB_AUDIO_BUFFER_CHANNELS	1U
@@ -159,14 +169,31 @@ enum web_audio_handle_kind {
 	WEB_AUDIO_HANDLE_CONTEXT,
 	WEB_AUDIO_HANDLE_NODE,
 	WEB_AUDIO_HANDLE_BUFFER,
-	WEB_AUDIO_HANDLE_WAVE
+	WEB_AUDIO_HANDLE_WAVE,
+	WEB_AUDIO_HANDLE_SEAT
+};
+
+/*
+ * The audio worklets of a window: the numbers of the workers whose handles
+ * the collector let go, which are yet to be ended.  The window and each of
+ * its worklet handles hold it; the last one frees it.  It is on the list from
+ * its making until the window is released, all on the window's thread but
+ * the list, which web_audio_lock guards.
+ */
+struct web_audio_worklets {
+	struct web_audio_worklets *next;
+	const void *host;			/* the window's page */
+	struct bind_window *window;		/* NULL once it is released, when its workers have ended */
+	struct wb_vector ends;			/* of uint64_t */
+	uint32_t holds;
 };
 
 /*
  * What a handle holds of the engine, each once, and lets go of when it goes:
  * a context's handle its context (and, of an AudioContext, its playing), a
- * node's its context and its node, a buffer's its samples and a wave's its
- * wave.  What a kind does not hold is NULL.
+ * node's its context and its node, a buffer's its samples, a wave's its wave
+ * and a worklet's its seat and its worker.  What a kind does not hold is NULL
+ * (0).
  */
 struct web_audio_holds {
 	int kind;			/* enum web_audio_handle_kind */
@@ -179,6 +206,9 @@ struct web_audio_holds {
 	uint32_t script_size;		/* a script processor's block, in frames; 0 for another node */
 	uint32_t script_inputs;		/* and its channels */
 	uint32_t script_outputs;
+	struct webaudio_seat *seat;		/* a worklet's */
+	uint64_t worker;			/* its worker's number; 0 once ended */
+	struct web_audio_worklets *worklets;	/* and its window's record */
 };
 
 /*
@@ -250,6 +280,9 @@ static struct wb_static_mutex web_audio_lock = WB_STATIC_MUTEX_INIT;
 static struct web_audio_rendering *web_audio_renderings;
 static uint32_t web_audio_round;
 
+/* The records of the windows that made audio worklets, under web_audio_lock. */
+static struct web_audio_worklets *web_audio_worklet_list;
+
 /* The number given to the last decoding made in the process, under web_audio_lock; 0 stands for none. */
 static uint32_t web_audio_decodings;
 
@@ -287,6 +320,15 @@ static int web_audio_number(struct vm_realm *realm, const vm_value *args, unsign
 static uint32_t web_audio_port(double number);
 static int web_audio_answer(int error, vm_value *result);
 static int web_audio_param_answer(int error, vm_value *result);
+static int web_audio_worklet_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_worklet_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_worklet_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_worklet_start(struct bind_window *window, struct webaudio_seat *seat, uint64_t *worker, uint64_t *stay);
+static int web_audio_worklet_record(struct bind_window *window, struct web_audio_worklets **record);
+static void web_audio_worklets_queue(struct web_audio_worklets *record, uint64_t worker);
+static void web_audio_worklets_drain(struct web_audio_worklets *record);
+static void web_audio_worklets_let_go(struct web_audio_worklets *record);
+static void web_audio_worklets_process(const void *host);
 static int web_audio_context_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_context_rate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_context_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -455,6 +497,9 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "liveOpen", 1, web_audio_live_open },
 	{ "liveRun", 2, web_audio_live_run },
 	{ "liveClose", 1, web_audio_live_close },
+	{ "workletOpen", 2, web_audio_worklet_open },
+	{ "workletLive", 2, web_audio_worklet_live },
+	{ "workletEnd", 1, web_audio_worklet_end },
 	{ "livePosition", 2, web_audio_live_position },
 	{ "activated", 0, web_audio_activated },
 	{ "decodeStart", 2, web_audio_decode_start },
@@ -480,6 +525,9 @@ bind_web_audio_process(
 	uint32_t news;
 	int over;
 	int error;
+
+	/* The workers of the worklets the collector let go end. */
+	web_audio_worklets_process(host);
 
 	/* Each context is told of once a call; news that come meanwhile wait for the next. */
 	error = wb_static_mutex_lock(&web_audio_lock);
@@ -641,6 +689,38 @@ bind_web_audio_forget(
 	web_audio_end(window, NULL);
 }
 
+/*
+ * Lets go of the record of a window's audio worklets as the window is
+ * released; its handles may outlive it.
+ */
+void
+bind_web_audio_window_release(
+	struct bind_window *window)
+{
+	struct web_audio_worklets *record;
+	struct web_audio_worklets **link;
+	int error;
+
+	/* A window that made none has no record. */
+	record = window->worklet_ends;
+	if (record == NULL)
+		return;
+	window->worklet_ends = NULL;
+
+	/* Off the list; the window's workers were ended as it went. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error == 0) {
+		link = &web_audio_worklet_list;
+		while (*link != NULL && *link != record)
+			link = &(*link)->next;
+		if (*link == record)
+			*link = record->next;
+		wb_static_mutex_unlock(&web_audio_lock);
+	}
+	record->window = NULL;
+	web_audio_worklets_let_go(record);
+}
+
 /* Finds a rendering of a page with news this call has not told yet; the lock is held. */
 static struct web_audio_rendering *
 web_audio_due(
@@ -765,6 +845,107 @@ web_audio_rendering_free(
 	free(rendering);
 }
 
+/* Gives the record of a window's audio worklets, making it at the first. */
+static int
+web_audio_worklet_record(
+	struct bind_window *window,
+	struct web_audio_worklets **record)
+{
+	struct web_audio_worklets *made;
+	int error;
+
+	/* The one it has. */
+	*record = window->worklet_ends;
+	if (*record != NULL)
+		return 0;
+
+	/* A new one, which the window holds. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->host = window->host.context;
+	made->window = window;
+	made->holds = 1U;
+	wb_vector_init(&made->ends, sizeof(uint64_t));
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+	made->next = web_audio_worklet_list;
+	web_audio_worklet_list = made;
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Succeeded: the window's record. */
+	window->worklet_ends = made;
+	*record = made;
+	return 0;
+}
+
+/* Keeps a worker to be ended (none for 0); without memory, it ends with its window. */
+static void
+web_audio_worklets_queue(
+	struct web_audio_worklets *record,
+	uint64_t worker)
+{
+	if (worker != 0U)
+		(void)wb_vector_push(&record->ends, &worker);
+}
+
+/* Ends the workers a window's record keeps. */
+static void
+web_audio_worklets_drain(
+	struct web_audio_worklets *record)
+{
+	struct bind_window *window;
+	uint64_t worker;
+	size_t index;
+
+	/* Those of a window released have ended already. */
+	window = record->window;
+	for (index = 0; index < record->ends.count; index++) {
+		worker = *(uint64_t *)wb_vector_at(&record->ends, index);
+		if (window != NULL && window->host.worker != NULL && window->host.worker->terminate != NULL)
+			window->host.worker->terminate(window->host.worker_context, worker);
+	}
+	record->ends.count = 0U;
+}
+
+/* Lets go of one hold of a record; the last frees it. */
+static void
+web_audio_worklets_let_go(
+	struct web_audio_worklets *record)
+{
+	record->holds--;
+	if (record->holds != 0U)
+		return;
+	wb_vector_release(&record->ends);
+	free(record);
+}
+
+/* Ends the workers kept for the windows of a page. */
+static void
+web_audio_worklets_process(
+	const void *host)
+{
+	struct web_audio_worklets *record;
+	int error;
+
+	/* One record with workers after another; the lock is let go while they end. */
+	for (;;) {
+		error = wb_static_mutex_lock(&web_audio_lock);
+		if (error != 0)
+			return;
+		record = web_audio_worklet_list;
+		while (record != NULL && (record->host != host || record->ends.count == 0U))
+			record = record->next;
+		wb_static_mutex_unlock(&web_audio_lock);
+		if (record == NULL)
+			return;
+		web_audio_worklets_drain(record);
+	}
+}
+
 #if VM_HEAP_NEW
 /* Lets go of what a collected handle holds. */
 static void
@@ -824,6 +1005,14 @@ web_audio_drop(
 	webaudio_context_release(holds->context);
 	webaudio_buffer_release(holds->buffer);
 	webaudio_wave_release(holds->wave);
+
+	/* A worklet's: the seat is over, and its worker ends at the next chance. */
+	if (holds->seat != NULL) {
+		webaudio_seat_end(holds->seat);
+		webaudio_seat_release(holds->seat);
+		web_audio_worklets_queue(holds->worklets, holds->worker);
+		web_audio_worklets_let_go(holds->worklets);
+	}
 }
 
 /*
@@ -4228,6 +4417,199 @@ web_audio_live_close(
 
 	/* Succeeded: it is closed. */
 	return 0;
+}
+
+/*
+ * workletOpen(context, offline): makes the worklet of a context: [its handle,
+ * the number of the page's end of the worker's pair], or null when none can
+ * be made now.
+ */
+static int
+web_audio_worklet_open(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_holds holds;
+	struct web_audio_worklets *record;
+	struct webaudio_seat *seat;
+	struct bind_window *window;
+	vm_value values[2];
+	uint64_t worker;
+	uint64_t stay;
+	size_t mark;
+	int offline;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The context's handle, and the window that may make a worker. */
+	*result = VM_VALUE_NULL;
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	window = bind_window_of(realm);
+	if (window->detached || window->host.worker == NULL || window->host.worker->open == NULL)
+		return 0;
+
+	/* The workers let go end first, which makes room. */
+	status = web_audio_worklet_record(window, &record);
+	if (status != 0)
+		return status;
+	web_audio_worklets_drain(record);
+
+	/* The seat, which holds the context from here (the handle may move at a collection). */
+	offline = js_argument(args, count, 1) == VM_VALUE_TRUE;
+	seat = NULL;
+	status = webaudio_seat_open(handle->holds.context, offline, &seat);
+	if (status != 0)
+		return 0;
+
+	/* The worker; when none can be made, a collection ends those let go, and one more try. */
+	worker = 0U;
+	stay = 0U;
+	status = web_audio_worklet_start(window, seat, &worker, &stay);
+	if (status == EAGAIN || status == ENOMEM) {
+		vm_heap_collect(realm->heap);
+		web_audio_worklets_drain(record);
+		status = web_audio_worklet_start(window, seat, &worker, &stay);
+	}
+	if (status != 0) {
+		webaudio_seat_release(seat);
+		if (status == EAGAIN || status == ENOMEM)
+			return 0;
+		return status;
+	}
+
+	/* The handle takes the seat over; the object is read after the array is made, so it is held in a slot. */
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_SEAT;
+	holds.seat = seat;
+	holds.worker = worker;
+	holds.worklets = record;
+	holds.bytes = WEB_AUDIO_SEAT_BYTES;
+	record->holds++;
+	mark = vm_pin_enter(realm->heap);
+	values[0] = VM_VALUE_UNDEFINED;
+	values[1] = vm_value_number((double)stay);
+	vm_pin_local_values(realm->heap, values, 2U);
+	status = web_audio_wrap(realm, &holds, &values[0]);
+	if (status == 0)
+		status = js_builtin_array(realm, values, 2, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* workletLive(worklet, context): hands the context's playing, when it has one, over to the worklet. */
+static int
+web_audio_worklet_live(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_live *live;
+	struct webaudio_seat *seat;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The worklet's handle, and its context's. */
+	*result = VM_VALUE_UNDEFINED;
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_SEAT, &handle);
+	if (status != 0)
+		return status;
+	seat = handle->holds.seat;
+	status = web_audio_of(realm, js_argument(args, count, 1), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	if (handle->holds.playing == NULL)
+		return 0;
+
+	/* The live, as the list's readers see it; the seat takes it once. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return error;
+	live = handle->holds.playing->live;
+	wb_static_mutex_unlock(&web_audio_lock);
+	webaudio_seat_set_live(seat, live);
+	return 0;
+}
+
+/* workletEnd(worklet): the page is done with the worklet, whose worker ends; any number of times. */
+static int
+web_audio_worklet_end(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct bind_window *window;
+	uint64_t worker;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The worklet's handle. */
+	*result = VM_VALUE_UNDEFINED;
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_SEAT, &handle);
+	if (status != 0)
+		return status;
+
+	/* The seat's end, and the worker's once. */
+	webaudio_seat_end(handle->holds.seat);
+	worker = handle->holds.worker;
+	handle->holds.worker = 0U;
+	window = bind_window_of(realm);
+	if (worker != 0U && window->host.worker != NULL && window->host.worker->terminate != NULL)
+		window->host.worker->terminate(window->host.worker_context, worker);
+	return 0;
+}
+
+/*
+ * Makes a worker of the window for the worklet of a seat, giving its number
+ * and the number of the page's end of its pair.  Returns 0, EAGAIN when the
+ * view has too many or the worker was not taken, or ENOMEM.
+ */
+static int
+web_audio_worklet_start(
+	struct bind_window *window,
+	struct webaudio_seat *seat,
+	uint64_t *worker,
+	uint64_t *stay)
+{
+	struct wb_buffer url;
+	uint64_t move;
+	int started;
+	int status;
+
+	/* The worker's number and ends. */
+	status = window->host.worker->open(window->host.worker_context, window, worker, stay, &move);
+	if (status != 0)
+		return status;
+
+	/* Its worklet, under the window's policies, reading URLs against the document's. */
+	started = 0;
+	wb_buffer_init(&url);
+	status = bind_document_url(window->document, 0, &url);
+	if (status == 0)
+		status = bind_worker_start_worklet(window, *worker, seat, wb_buffer_string(&url), &started);
+	wb_buffer_release(&url);
+	if (status == 0 && !started)
+		status = EAGAIN;
+	if (status != 0 && window->host.worker->terminate != NULL)
+		window->host.worker->terminate(window->host.worker_context, *worker);
+	return status;
 }
 
 /*

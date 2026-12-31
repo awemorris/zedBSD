@@ -83,12 +83,13 @@ struct vkvideo_job {
 	uint32_t tiles_offset;
 };
 
+struct media_codec_support;
 struct vkvideo_runtime;
 int media_vkvideo_runtime_open(const StdVideoH264SequenceParameterSet *sps, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 int media_vkvideo_runtime_open_h265(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 int media_vkvideo_runtime_open_vp9(const struct vkvideo_shape *shape, unsigned hold, struct vkvideo_runtime **runtime);
-/* Whether a device decodes VP9 profile 0 and its largest coded size; makes and closes an instance and a device. */
-int media_vkvideo_vp9_limits(uint32_t *width, uint32_t *height);
+/* Answers the video codecs' rows (problem, width, height) from the devices; makes and closes an instance and no device. */
+void media_vkvideo_limits(struct media_codec_support *codecs, size_t count);
 int media_vkvideo_gpu_fit(unsigned references, unsigned reorder, unsigned flights, unsigned hold, unsigned limit, unsigned *flights_used, unsigned *hold_used, unsigned *slots_used);
 unsigned media_vkvideo_runtime_hold(const struct vkvideo_runtime *runtime);
 int media_vkvideo_runtime_gpu(const struct vkvideo_runtime *runtime);

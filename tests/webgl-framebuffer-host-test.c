@@ -115,6 +115,12 @@ static void test_state(struct gpu_share *share);
 static void test_present(struct gpu_share *share);
 static void test_queries(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
+static void test_float_targets(struct gpu_share *share);
+static void test_float_blend(struct gpu_share *share);
+static void test_depth_textures(struct gpu_share *share);
+static GLint component_of(struct webgl_context *context);
+static GLint read_type_of(struct webgl_context *context);
+static int float_is(struct webgl_context *context, float red, float green, float blue, float alpha);
 
 /* Runs the checks and prints the count of those that failed. */
 int
@@ -178,6 +184,9 @@ main(
 	test_present(share);
 	test_queries(share);
 	test_lost(share);
+	test_float_targets(share);
+	test_float_blend(share);
+	test_depth_textures(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -1589,5 +1598,345 @@ test_lost(
 	webgl_object_drop(made_renderbuffer);
 	webgl_object_drop(made_framebuffer);
 
+	page_close(&page);
+}
+
+/* Floats and half floats as targets: what each extension brings, what is complete, the component type and the values. */
+static void
+test_float_targets(
+	struct gpu_share *share)
+{
+	static const GLenum others[3] = { GL_RGB, GL_ALPHA, GL_LUMINANCE };
+	static const GLenum types[2] = { GL_FLOAT, GL_HALF_FLOAT_OES };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *renderbuffer;
+	struct webgl_object *texture;
+	struct webgl_object *depth;
+	struct webgl_value value;
+	GLenum status;
+	unsigned index;
+	unsigned kind;
+	uint64_t held;
+	int offered;
+	int right;
+	int is;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+
+	/* Lavapipe draws into floats and halves and blends into them. */
+	offered = webgl_extension_offered(context, WEBGL_EXT_COLOR_FLOAT) &&
+		webgl_extension_offered(context, WEBGL_EXT_COLOR_HALF_FLOAT) &&
+		webgl_extension_offered(context, WEBGL_EXT_FLOAT_BLEND);
+	check(offered, "the context has the three float target extensions");
+	check(!context->color_float && !context->color_half_float && !context->float_blend, "none of them on unasked");
+
+	/* Before they are on, the formats and the question are none. */
+	renderbuffer = renderbuffer_make(context, GL_RGBA4, 4, 4);
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA32F, 4, 4);
+	expect(context, GL_INVALID_ENUM, "RGBA32F before its extension");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA16F, 4, 4);
+	expect(context, GL_INVALID_ENUM, "RGBA16F before its extension");
+	(void)framebuffer_make(context);
+	give_renderbuffer(context, GL_COLOR_ATTACHMENT0, renderbuffer);
+	is = component_of(context);
+	check(is == -1, "no component type before an extension");
+	expect(context, GL_INVALID_ENUM, "which is an invalid enum");
+
+	/* Half float textures bring drawing into halves alone. */
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+	check(context->color_half_float && !context->color_float, "OES_texture_half_float brings half targets");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA32F, 4, 4);
+	expect(context, GL_INVALID_ENUM, "RGBA32F still waits");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGB16F, 4, 4);
+	expect(context, GL_INVALID_ENUM, "RGB16F is never a renderbuffer");
+	held = webgl_memory_held();
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA16F, 16, 16);
+	expect(context, GL_NO_ERROR, "a RGBA16F renderbuffer");
+	check(webgl_memory_held() - held == (16U * 16U * 8U) - (4U * 4U * 4U), "counted at 8 bytes a pixel");
+	is = renderbuffer_answer(context, GL_RENDERBUFFER_RED_SIZE) == 16 && renderbuffer_answer(context, GL_RENDERBUFFER_ALPHA_SIZE) == 16;
+	check(is, "with 16 bits a part");
+	status = status_of(context);
+	check(status == GL_FRAMEBUFFER_COMPLETE, "drawn into");
+	is = component_of(context);
+	check(is == GL_FLOAT, "of the FLOAT component type");
+	check(bits_of(context, GL_GREEN_BITS) == 16, "of 16 bits");
+
+	/* Float textures bring drawing into floats, and blending into them. */
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	check(context->color_float && context->float_blend, "OES_texture_float brings float targets and blending");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGB32F, 4, 4);
+	expect(context, GL_INVALID_ENUM, "RGB32F is never a renderbuffer");
+	held = webgl_memory_held();
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA32F, 16, 16);
+	expect(context, GL_NO_ERROR, "a RGBA32F renderbuffer");
+	check(webgl_memory_held() - held == 16U * 16U * 8U, "counted at 16 bytes a pixel");
+	check(renderbuffer_answer(context, GL_RENDERBUFFER_GREEN_SIZE) == 32, "with 32 bits a part");
+	check(renderbuffer_answer(context, GL_RENDERBUFFER_INTERNAL_FORMAT) == GL_RGBA32F, "and its format");
+	status = status_of(context);
+	check(status == GL_FRAMEBUFFER_COMPLETE, "drawn into too");
+	is = component_of(context);
+	check(is == GL_FLOAT && bits_of(context, GL_BLUE_BITS) == 32, "FLOAT of 32 bits");
+	expect(context, GL_NO_ERROR, "the questions record nothing");
+
+	/* A clear keeps values past 0..1, and they read back as floats. */
+	webgl_clear_color(context, 2.0f, -1.0f, 0.5f, 3.0f);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	right = float_is(context, 2.0f, -1.0f, 0.5f, 3.0f);
+	check(right, "a float target keeps the clear colour as given");
+	expect(context, GL_NO_ERROR, "and it reads without an error");
+	check(read_type_of(context) == GL_FLOAT, "the implementation's read type is FLOAT");
+	webgl_get_parameter(context, GL_IMPLEMENTATION_COLOR_READ_FORMAT, &value);
+	check(value.as.unsigneds[0] == GL_RGBA, "of RGBA");
+
+	/* An incomplete one has neither a read format nor a read type. */
+	depth = renderbuffer_make(context, GL_DEPTH_COMPONENT16, 2, 2);
+	give_renderbuffer(context, GL_DEPTH_ATTACHMENT, depth);
+	webgl_get_parameter(context, GL_IMPLEMENTATION_COLOR_READ_FORMAT, &value);
+	check(value.kind == WEBGL_VALUE_NULL, "an incomplete float framebuffer has no read format");
+	expect(context, GL_INVALID_OPERATION, "which is an invalid operation");
+	webgl_get_parameter(context, GL_IMPLEMENTATION_COLOR_READ_TYPE, &value);
+	check(value.kind == WEBGL_VALUE_NULL, "and no read type");
+	expect(context, GL_INVALID_OPERATION, "an invalid operation too");
+	give_renderbuffer(context, GL_DEPTH_ATTACHMENT, NULL);
+
+	/* Fixed colours answer UNSIGNED_NORMALIZED; depth and stencil have no one type; nothing attached has none. */
+	webgl_bind_renderbuffer(context, GL_RENDERBUFFER, renderbuffer);
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGB565, 8, 8);
+	is = component_of(context);
+	check(is == GL_UNSIGNED_NORMALIZED, "RGB565 is UNSIGNED_NORMALIZED");
+	check(read_type_of(context) == GL_UNSIGNED_BYTE, "read as bytes");
+	webgl_framebuffer_renderbuffer(context, GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, renderbuffer);
+	value = attachment_answer(context, GL_DEPTH_STENCIL_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE);
+	check(value.count == 0U, "DEPTH_STENCIL has no component type");
+	expect(context, GL_INVALID_OPERATION, "which is an invalid operation");
+	give_renderbuffer(context, GL_DEPTH_STENCIL_ATTACHMENT, NULL);
+	give_renderbuffer(context, GL_COLOR_ATTACHMENT0, NULL);
+	is = component_of(context);
+	expect(context, GL_INVALID_ENUM, "nothing attached has no component type");
+
+	/* RGBA textures of floats and halves are drawn into, other formats are not. */
+	for (kind = 0U; kind < 2U; kind++) {
+		texture = texture_make(context, 4, 4, GL_RGBA, types[kind]);
+		give_texture(context, texture);
+		status = status_of(context);
+		check(status == GL_FRAMEBUFFER_COMPLETE, "an RGBA texture of floats or halves is drawn into");
+		is = component_of(context);
+		check(is == GL_FLOAT, "of the FLOAT component type");
+		for (index = 0U; index < 3U; index++) {
+			texture = texture_make(context, 4, 4, others[index], types[kind]);
+			give_texture(context, texture);
+			status = status_of(context);
+			check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "RGB, ALPHA and LUMINANCE floats are not");
+		}
+	}
+	texture = texture_make(context, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE);
+	give_texture(context, texture);
+	is = component_of(context);
+	check(is == GL_UNSIGNED_NORMALIZED, "a byte texture is UNSIGNED_NORMALIZED");
+	expect(context, GL_NO_ERROR, "the textures record nothing");
+	page_close(&page);
+}
+
+/* Blending into 32-bit floats needs EXT_float_blend; halves and bytes take it without. */
+static void
+test_float_blend(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *framebuffer;
+	struct webgl_object *texture;
+	struct webgl_object *half;
+	int right;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+	program_make(context);
+
+	/* A float target blends with the extension: 1 and 2 added. */
+	texture = texture_make(context, 4, 4, GL_RGBA, GL_FLOAT);
+	framebuffer = framebuffer_make(context);
+	give_texture(context, texture);
+	webgl_clear_color(context, 1.0f, 1.0f, 1.0f, 1.0f);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	webgl_enable(context, GL_BLEND);
+	webgl_blend_func(context, GL_ONE, GL_ONE);
+	paint(context, 2.0f, 2.0f, 2.0f, 2.0f, 0.0f);
+	right = float_is(context, 3.0f, 3.0f, 3.0f, 3.0f);
+	check(right, "a float target blends values past 1");
+	expect(context, GL_NO_ERROR, "without an error");
+
+	/* Without it, a draw that blends is refused, whatever it writes. */
+	context->float_blend = 0;
+	paint(context, 2.0f, 2.0f, 2.0f, 2.0f, 0.0f);
+	expect(context, GL_INVALID_OPERATION, "blending into floats without the extension");
+	webgl_color_mask(context, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	paint(context, 2.0f, 2.0f, 2.0f, 2.0f, 0.0f);
+	expect(context, GL_INVALID_OPERATION, "also with the colour masked");
+	webgl_color_mask(context, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	right = float_is(context, 3.0f, 3.0f, 3.0f, 3.0f);
+	check(right, "the refused draws left the target");
+	webgl_disable(context, GL_BLEND);
+	paint(context, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f);
+	expect(context, GL_NO_ERROR, "without blending floats are drawn");
+
+	/* Halves and bytes blend without it. */
+	webgl_enable(context, GL_BLEND);
+	half = texture_make(context, 4, 4, GL_RGBA, GL_HALF_FLOAT_OES);
+	give_texture(context, half);
+	paint(context, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f);
+	expect(context, GL_NO_ERROR, "halves blend without the extension");
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	paint(context, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f);
+	expect(context, GL_NO_ERROR, "and the drawing buffer");
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
+	page_close(&page);
+}
+
+/* The component type of the colour point, -1 for none. */
+static GLint
+component_of(
+	struct webgl_context *context)
+{
+	struct webgl_value value;
+
+	value = attachment_answer(context, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE);
+	if (value.kind != WEBGL_VALUE_UINT || value.count != 1U)
+		return -1;
+
+	/* Succeeded: the type. */
+	return (GLint)value.as.unsigneds[0];
+}
+
+/* The implementation's read type, -1 for none. */
+static GLint
+read_type_of(
+	struct webgl_context *context)
+{
+	struct webgl_value value;
+
+	webgl_get_parameter(context, GL_IMPLEMENTATION_COLOR_READ_TYPE, &value);
+	if (value.kind != WEBGL_VALUE_UINT)
+		return -1;
+
+	/* Succeeded: the type. */
+	return (GLint)value.as.unsigneds[0];
+}
+
+/* Whether the first pixel of what is bound to read, taken as floats, is a colour. */
+static int
+float_is(
+	struct webgl_context *context,
+	float red,
+	float green,
+	float blue,
+	float alpha)
+{
+	float got[4];
+
+	/* The one pixel, as floats. */
+	memset(got, 0, sizeof(got));
+	webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, got, sizeof(got), GL_FLOAT);
+	if (got[0] != red || got[1] != green || got[2] != blue || got[3] != alpha) {
+		printf("floats %g %g %g %g\n", got[0], got[1], got[2], got[3]);
+		return 0;
+	}
+
+	/* Succeeded: it is. */
+	return 1;
+}
+
+/* Which place a depth texture completes, what its bits are, and what deleting one does (WEBGL_depth_texture). */
+static void
+test_depth_textures(
+	struct gpu_share *share)
+{
+	static const struct {
+		const char *name;
+		GLenum format;
+		GLenum type;
+		GLenum point;
+		GLint depth;
+		GLint stencil;
+	} kinds[3] = {
+		{ "DEPTH_COMPONENT shorts", GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, GL_DEPTH_ATTACHMENT, 16, 0 },
+		{ "DEPTH_COMPONENT integers", GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_DEPTH_ATTACHMENT, 24, 0 },
+		{ "DEPTH_STENCIL", GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, GL_DEPTH_STENCIL_ATTACHMENT, 24, 8 }
+	};
+	static const GLenum points[4] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT, GL_DEPTH_STENCIL_ATTACHMENT };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *texture;
+	struct webgl_object *colour;
+	struct webgl_object *framebuffer;
+	struct webgl_value value;
+	char name[160];
+	GLenum status;
+	unsigned kind;
+	unsigned point;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_DEPTH_TEXTURE);
+	framebuffer = framebuffer_make(context);
+
+	for (kind = 0U; kind < 3U; kind++) {
+		texture = texture_make(context, 4, 4, kinds[kind].format, kinds[kind].type);
+		for (point = 0U; point < 4U; point++) {
+			webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, points[point], GL_TEXTURE_2D, texture, 0);
+			snprintf(name, sizeof(name), "%s at point %u records nothing", kinds[kind].name, point);
+			expect(context, GL_NO_ERROR, name);
+			status = status_of(context);
+			snprintf(name, sizeof(name), "%s at point %u", kinds[kind].name, point);
+			if (points[point] == kinds[kind].point)
+				check(status == GL_FRAMEBUFFER_COMPLETE, name);
+			else
+				check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, name);
+			if (points[point] != kinds[kind].point) {
+				webgl_clear(context, GL_DEPTH_BUFFER_BIT);
+				snprintf(name, sizeof(name), "%s at point %u takes no clear", kinds[kind].name, point);
+				expect(context, GL_INVALID_FRAMEBUFFER_OPERATION, name);
+			}
+			webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, points[point], GL_TEXTURE_2D, NULL, 0);
+		}
+
+		/* In its place: its bits, and it is a texture there. */
+		webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, kinds[kind].point, GL_TEXTURE_2D, texture, 0);
+		snprintf(name, sizeof(name), "%s bits %d and %d", kinds[kind].name, kinds[kind].depth, kinds[kind].stencil);
+		check(bits_of(context, GL_DEPTH_BITS) == kinds[kind].depth &&
+		      bits_of(context, GL_STENCIL_BITS) == kinds[kind].stencil &&
+		      bits_of(context, GL_RED_BITS) == 0, name);
+		value = attachment_answer(context, kinds[kind].point, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+		snprintf(name, sizeof(name), "%s is a TEXTURE there", kinds[kind].name);
+		check(value.as.unsigneds[0] == GL_TEXTURE, name);
+
+		/* With a colour of the same size too, and the delete empties its place. */
+		colour = texture_make(context, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE);
+		give_texture(context, colour);
+		status = status_of(context);
+		snprintf(name, sizeof(name), "%s with a colour is complete", kinds[kind].name);
+		check(status == GL_FRAMEBUFFER_COMPLETE, name);
+		webgl_delete_texture(context, texture);
+		value = attachment_answer(context, kinds[kind].point, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+		snprintf(name, sizeof(name), "a deleted %s leaves its place", kinds[kind].name);
+		check(value.as.unsigneds[0] == GL_NONE && bits_of(context, GL_DEPTH_BITS) == 0, name);
+		give_texture(context, NULL);
+		snprintf(name, sizeof(name), "%s: the framebuffer records nothing", kinds[kind].name);
+		expect(context, GL_NO_ERROR, name);
+	}
+	check(framebuffer != NULL, "the framebuffer was made");
 	page_close(&page);
 }

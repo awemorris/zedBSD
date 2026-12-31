@@ -100,6 +100,17 @@ static const char *const sampler_fragment =
 	"uniform sampler2D maps[2];\n"
 	"void main() { gl_FragColor = texture2D(maps[0], vec2(0.5)) + texture2D(maps[1], vec2(0.5)) * 0.0 + vec4(0.0, 1.0, 0.0, 1.0); }\n";
 
+/* A fragment shader that writes no colour, for draws into depth alone. */
+static const char *const silent_fragment =
+	"precision mediump float;\n"
+	"void main() {}\n";
+
+/* The depth a texture has in its middle, as green. */
+static const char *const depth_fragment =
+	"precision mediump float;\n"
+	"uniform sampler2D map;\n"
+	"void main() { gl_FragColor = vec4(0.0, texture2D(map, vec2(0.5)).r, 0.0, 1.0); }\n";
+
 /* A position and a matrix of four columns, which takes four places. */
 static const char *const matrix_vertex =
 	"attribute vec2 position;\n"
@@ -169,6 +180,7 @@ static void test_spread_bound(struct gpu_share *share);
 static void test_present_failure(struct gpu_share *share);
 static void test_client_arrays(struct gpu_share *share);
 static void test_sampler_units(struct gpu_share *share);
+static void test_depth_texture(struct gpu_share *share);
 static void uniform_float(struct webgl_context *context, struct webgl_object *program, const char *name, GLfloat value);
 static int uniform_is_active(struct webgl_context *context, struct webgl_object *program, const char *name);
 
@@ -360,6 +372,7 @@ main(
 	test_present_failure(share);
 	test_client_arrays(share);
 	test_sampler_units(share);
+	test_depth_texture(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -2497,5 +2510,76 @@ test_sampler_units(
 	begin(&page);
 	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
 	check(ran(&page), "a unit past the table's end is passed over");
+	page_close(&page);
+}
+
+/* A draw into a depth texture, then draws that sample it, and one that would read what it draws into. */
+static void
+test_depth_texture(
+	struct gpu_share *share)
+{
+	static const char *const names[] = { "position", NULL };
+	struct webgl_object *texture;
+	struct webgl_object *framebuffer;
+	struct webgl_object *depth_program;
+	struct webgl_object *read_program;
+	struct webgl_bytes none;
+	struct page page;
+	GLenum error_first;
+	GLenum error_second;
+	unsigned calls;
+	int green;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	webgl_extension_enable(page.context, WEBGL_EXT_DEPTH_TEXTURE);
+	read_program = program_make(page.context, tint_vertex, depth_fragment, names);
+	depth_program = program_make(page.context, tint_vertex, silent_fragment, names);
+	(void)triangle_make(page.context);
+
+	/* A depth texture with the filters a new texture has, and a framebuffer of it alone. */
+	memset(&none, 0, sizeof(none));
+	texture = keep(webgl_create_texture(page.context));
+	webgl_bind_texture(page.context, GL_TEXTURE_2D, texture);
+	webgl_tex_image_2d(page.context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, SIDE, SIDE, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &none);
+	framebuffer = keep(webgl_create_framebuffer(page.context));
+	webgl_bind_framebuffer(page.context, GL_FRAMEBUFFER, framebuffer);
+	webgl_framebuffer_texture_2d(page.context, GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+
+	/* The triangle at the middle of the depth range, with the texture still bound but not sampled. */
+	webgl_clear(page.context, GL_DEPTH_BUFFER_BIT);
+	webgl_enable(page.context, GL_DEPTH_TEST);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(webgl_get_error(page.context) == GL_NO_ERROR, "a draw into a depth texture runs");
+
+	/* The same texture read while it is drawn into is refused. */
+	webgl_use_program(page.context, read_program);
+	webgl_tex_parameter(page.context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	calls = gles_draws;
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	error_first = webgl_get_error(page.context);
+	error_second = webgl_get_error(page.context);
+	check(error_first == GL_INVALID_OPERATION && error_second == GL_NO_ERROR && gles_draws == calls,
+	      "a depth texture drawn into is not sampled");
+
+	/* Sampled from the canvas, linearly, it gives the depth the draw left: half of the range. */
+	webgl_bind_framebuffer(page.context, GL_FRAMEBUFFER, NULL);
+	webgl_disable(page.context, GL_DEPTH_TEST);
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(ran(&page), "a draw that samples depth runs");
+	green = pixel_is(0, 128, 0, 255);
+	check(green, "the depth drawn is read");
+
+	/* With the mipmap filter a new texture has, it reads black, having level 0 alone. */
+	webgl_tex_parameter(page.context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(ran(&page), "a draw of an incomplete depth texture runs");
+	green = pixel_is(0, 0, 0, 255);
+	check(green, "which reads black");
+	check(depth_program != NULL, "the programs were made");
 	page_close(&page);
 }

@@ -30,6 +30,48 @@
     error: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onerror'),
     audioprocess: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onaudioprocess')
   };
+  // For an audio worklet (the script group "web-audio"): a channel's ports, weak sets and their live members, a URL read
+  // against the document's base, and the hidden pair to its scope.
+  var SCHEDULER_WEAK_SET = WeakSet, SCHEDULER_WEAK_ADD = UNCURRY(WeakSet.prototype.add);
+  var SCHEDULER_DOCUMENT = g.document;
+  function schedulerChannel() {
+    var channel = new MessageChannel(), ports = portsOf(channel);
+    return [ports[0], ports[1]];
+  }
+  function schedulerWeakSet() {
+    var set = new SCHEDULER_WEAK_SET();
+    return { __proto__: null, set: set, add: function (value) { SCHEDULER_WEAK_ADD(set, value); } };
+  }
+  function schedulerURL(text) {
+    try {
+      return WORKER_URL_HREF(new WORKER_URL(text, native.documentBase(SCHEDULER_DOCUMENT)));
+    } catch (e) {
+      throw new SAFE_DOM_EXCEPTION("'" + text + "' is not a valid URL.", 'SyntaxError');
+    }
+  }
+  // The pair to a scope that stands at the end stay: an uncaught error of the scope's ([13, message, filename, lineno,
+  // colno]) is told on the console, the other messages and the failures go to sink, and its end closes the port.
+  function schedulerWorkletLink(stay, sink) {
+    var port = portAdopt(stay);
+    stateOf(port).sink = {
+      message: function (data, ports) {
+        if (data !== null && typeof data === 'object' && data[0] === 13)
+          native.workerReport(data[2] === '' ? data[1] : data[1] + ' (at ' + data[2] + ':' + data[3] + ':' + data[4] + ')');
+        else sink.message(data, ports);
+      },
+      failed: function () { sink.failed(); },
+      note: function (what) {
+        sink.note(what);
+        shut(port);
+      }
+    };
+    portStart(port);
+    return {
+      __proto__: null,
+      post: function (message, transfer) { native.portPost(stay, message, transfer, null, 'AudioWorklet'); },
+      shut: function () { shut(port); }
+    };
+  }
   native.schedulerSupport({
     __proto__: null,
     Promise: SCHEDULER_PROMISE,
@@ -44,7 +86,7 @@
     later: function (f, ms) { SET_PAGE_TIMEOUT(f, ms); },
     // The signals and controllers of the prelude, for TaskSignal and TaskController.
     makeSignal: function (prototype) { return OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype); },
-    makeController: function (object, signal) { hidden(object, '_s', signal); },
+    makeController: function (object, signal) { CONTROLLER_SLOT.put(object, { __proto__: null, signal: signal }); },
     // AbortSignal.any over a list the group made, so no member of the page's is looked up.
     any: function (list, prototype) {
       var s = OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype), i;
@@ -63,5 +105,11 @@
     handlers: SCHEDULER_AUDIO_HANDLERS,
     fireAt: function (target, event, type) { fireOwn(target, event, type); },
     makeEvent: function (type) { return new SAFE_EVENT(type); },
-    post: function (f) { SET_TIMEOUT(f, 0); }
+    post: function (f) { SET_TIMEOUT(f, 0); },
+    workletLink: schedulerWorkletLink,
+    channel: schedulerChannel,
+    weakSet: schedulerWeakSet,
+    live: function (holder) { return native.timelineLive(holder.set); },
+    url: schedulerURL,
+    share: function () { shareObjectUrls(); }
   });

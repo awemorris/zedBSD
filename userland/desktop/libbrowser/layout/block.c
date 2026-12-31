@@ -58,6 +58,7 @@ static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_outer_height(const struct layout_box *box);
 static void block_reset_static(const struct layout_box *box, struct layout_box *child, layout_unit y);
 static void block_reset_inline_static(struct layout_box *box);
+static int block_intrinsic_limit(const struct css_length *limit);
 static void block_measured(const struct layout_tree *tree, struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_has_descendant_line(const struct layout_box *box, int depth);
@@ -248,6 +249,8 @@ layout_block_beside(
 	int ratio_floor;
 	int ratio_flow;
 	int ratio_shares;
+	int intrinsic_minimum;
+	int intrinsic_maximum;
 	size_t floats_before;
 	int own_context;
 	int intrinsic;
@@ -688,6 +691,40 @@ layout_block_beside(
 		}
 	}
 
+	/*
+	 * The height may be held by a limit of the content's height (not that of a box whose ratio, containment or columns say what
+	 * its content comes to; a grid's rows share the set height before a maximum looks at them).
+	 */
+	intrinsic_minimum = 0;
+	intrinsic_maximum = 0;
+	if ((!height_definite || saved_style_height.unit != CSS_UNIT_AUTO) && !table && !box->replaced && !layout_multicol_wanted(box) &&
+	    (layout_containment(box) & 1U) == 0) {
+		intrinsic_minimum = block_intrinsic_limit(&saved_style_minimum);
+		intrinsic_maximum = block_intrinsic_limit(&saved_style_maximum) &&
+		    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID;
+	}
+
+	/* A flex or a grid container of a set height finds its content's height first, and shares the height it comes to. */
+	if (error == 0 && ratio_shares && height_definite && legend == NULL && (intrinsic_minimum || intrinsic_maximum)) {
+		if (written == NULL)
+			written = layout_style_w(tree, box);
+		error = ENOMEM;
+		if (written != NULL) {
+			written->height.unit = CSS_UNIT_AUTO;
+			tree->containing_height_definite = 0;
+			error = block_content(tree, box, containing_width);
+			if (intrinsic_maximum && specified_height > box->height)
+				specified_height = box->height;
+			if (intrinsic_minimum && specified_height < box->height)
+				specified_height = box->height;
+			written->height.unit = CSS_UNIT_PX;
+			written->height.value = layout_to_px(specified_height + sizing);
+			written->height.offset = 0;
+			tree->containing_height = specified_height;
+			tree->containing_height_definite = !box->height_indefinite || box->style->aspect_ratio > 0.0f;
+		}
+	}
+
 	/* The content; a formatting context of its own holds its floats too. */
 	if (error == 0)
 		error = block_content(tree, box, containing_width);
@@ -788,6 +825,8 @@ layout_block_beside(
 		height = layout_stretch_height(box, saved_containing_height);
 		if (box->height > height)
 			box->height = height;
+	} else if (intrinsic_maximum && (!ratio_shares || !height_definite) && box->height > content_height) {
+		box->height = content_height;
 	}
 
 	/* min-height raises a shorter box, including one lowered by a smaller max-height. */
@@ -803,6 +842,8 @@ layout_block_beside(
 		height = layout_stretch_height(box, saved_containing_height);
 		if (box->height < height)
 			box->height = height;
+	} else if (intrinsic_minimum && (!ratio_shares || !height_definite) && box->height < content_height) {
+		box->height = content_height;
 	}
 
 	/* A table is never shorter than its rows and captions, whatever its height and maximum say. */
@@ -818,6 +859,14 @@ layout_block_beside(
 
 	/* Succeeded: the box has its size. */
 	return 0;
+}
+
+/* Tells whether a minimum or a maximum height is one of the content's height: in the block axis all three keywords are the height auto gives. */
+static int
+block_intrinsic_limit(
+	const struct css_length *limit)
+{
+	return limit->unit == CSS_UNIT_MIN_CONTENT || limit->unit == CSS_UNIT_MAX_CONTENT || limit->unit == CSS_UNIT_FIT_CONTENT;
 }
 
 /*
@@ -2222,6 +2271,12 @@ block_width(
 
 	/* A percentage of the room a max-content width is measured in has no basis: the width is auto, and there are no limits. */
 	cyclic = containing_width >= LAYOUT_MEASURE_ROOM;
+
+	/* Neither has a maximum in the no room a narrowest width is measured in: a width the box has of its own is not cut by it. */
+	if (tree->narrowest_level != 0 && tree->measuring == tree->narrowest_level && containing_width == 0 &&
+	    (box->style->width.unit == CSS_UNIT_PX || layout_length_keyword(&box->style->width)) &&
+	    (css_length_relative(&box->style->max_width) || box->style->max_width.unit == CSS_UNIT_STRETCH))
+		unlimited = 1;
 
 	/* The borders and paddings around the content. */
 	frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];

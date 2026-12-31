@@ -41,6 +41,14 @@ typedef int BROTLI_BOOL;
 #define BROTLI_TRUE 1
 #define BROTLI_FALSE 0
 
+/*
+ * The functions a caller gives a decoder to get and give back its memory:
+ * size bytes aligned for any object or NULL, and one that takes back what the
+ * first gave (never NULL).  opaque is what the caller passed with them.
+ */
+typedef void *(*brotli_alloc_func)(void *opaque, size_t size);
+typedef void (*brotli_free_func)(void *opaque, void *address);
+
 #ifdef __cplusplus
 }
 #endif

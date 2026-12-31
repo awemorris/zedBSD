@@ -705,10 +705,28 @@ struct vm_heap {
 	uint64_t jobs_generation;
 
 	/*
+	 * The values the running job keeps (vm_kept_add), roots until it ends, and the number of the job, from 1: a
+	 * holder whose note says the same number has its value among them.
+	 */
+	struct wb_vector kept;
+	uint64_t kept_epoch;
+
+	/* The states of the FinalizationRegistry objects: those that wait for their calls, first and last (roots), and all the others. */
+	struct vm_finalization *finalizing;
+	struct vm_finalization *finalizing_last;
+	struct vm_finalization *finalizations;
+
+	/*
 	 * The state of the task whose script runs (VM_VALUE_UNDEFINED for none): a value the embedder puts and reads
 	 * (the scheduler's signal and priority).  A microtask takes the one of when it was asked for, and has it while it runs.
 	 */
 	vm_value task_state;
+
+	/*
+	 * The embedder's table of the agent's private names (VM_VALUE_UNDEFINED until it puts one): an object from a
+	 * name to the symbol that keys it in an object, the same for every realm of the heap.  A root of the heap's.
+	 */
+	vm_value private_names;
 
 	/* How many runs of script (any realm's) are on the heap's thread's stack: HTML's JavaScript execution context stack is empty at 0. */
 	unsigned script_depth;

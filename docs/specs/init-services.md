@@ -53,19 +53,23 @@ services:
   (default false). An `optional` service may have no definition in
   `/etc/service.d`; init then does not report it, so a package that is left
   out of an image is tolerated.
-- The accepted settings are `ntpdate.settings.servers` and
-  `networking.settings.wait`. `wait: true` (also `yes` or `1`) makes
-  `net startup` wait up to 30 seconds for an interface that has an address the
-  machine can be reached at.
+- A setting is text that a program of the service reads: `ntpdate` reads
+  `servers`, and `networking` reads `wait`, which makes `net startup` wait up
+  to 30 seconds for an interface that has an address the machine can be reached
+  at. A setting that switches something is on with `on`, `yes`, `true` or `1`
+  and off with `off`, `no`, `false` or `0`.
+- A setting with a name no program reads is kept and does nothing. It does not
+  make the file invalid, so going back to an older release does not take the
+  logins and the network away, and a writer writes it back.
 - Service and setting names are at most 63 characters of letters, digits,
   `_` and `-`.
-- Indentation is exactly two spaces. Tabs, duplicate or unknown keys,
-  sequences, flow collections, anchors, tags, document markers, multiline
-  scalars, inline comments and escapes are rejected. Blank lines and
+- Indentation is exactly two spaces. Tabs, duplicate keys, unknown keys other
+  than settings, sequences, flow collections, anchors, tags, document markers,
+  multiline scalars, inline comments and escapes are rejected. Blank lines and
   full-line comments are allowed. Plain strings use only letters, digits and
   `. _ - / :`; others need one matching pair of single or double quotes, and
   a quoted string cannot contain its own delimiter.
-- The model holds at most 32 services and 4 settings per service, counted on
+- The model holds at most 32 services and 8 settings per service, counted on
   the merged result of the two files.
 
 **Defaults.** The release carries `/etc/defaults/rc.conf` in the same format.
@@ -120,6 +124,7 @@ are loaded, each with at most 16 argument fields.
 | `replaces` | A service this one stands in for. While this one is enabled the other is not started (it shows as skipped); when this one ends and is not restarted, the other starts. Not applied while the system is stopping. The graphical login `greeter` replaces `getty_console` |
 | `desktop` | `yes` for the service that shows the desktop (`greeter`) |
 | `late` | `yes` for a service the login does not need at once (network, sound, Bluetooth, removable media, sshd, cron, the clock, `homes`) |
+| `last` | `yes` for the console's login (`getty_console`): it is started when every other service has been started. No service can be ordered after it |
 
 Daemons must stay in the foreground: init tracks the child PID directly, and
 pidfiles and double-forking are not used. `service reload` reloads the YAML
@@ -130,10 +135,10 @@ The definitions shipped in the base system are under
 ## Boot order
 
 Unless the boot asks for the kernel's messages on the console
-(`kmsg=console`, the debug boot), the login comes first: the graphical login
-(`login=graphical`) or the console getty, whichever the boot shows, starts
-before the network and the other late services so the machine is usable as
-soon as possible. Init starts enabled services in two rounds:
+(`kmsg=console`, the debug boot), the graphical login (`login=graphical`)
+comes first: it starts before the network and the other late services so the
+machine is usable as soon as possible. Init starts enabled services in two
+rounds:
 
 1. Every service that is not `late`, in dependency order. A late service named
    in `after=` is not waited for; a service that `requires=` a late one waits
@@ -145,6 +150,14 @@ soon as possible. Init starts enabled services in two rounds:
    the round when the mark exists, when no `desktop` service runs any more,
    or after 30 seconds. A boot whose login is the console getty starts the
    round at once.
+
+The console getty (`last=yes`) starts after both rounds, and after init has
+written `init: system running`, in every boot. What the services write while
+they start, and why one did not start, then stands over the login prompt, and
+the prompt is the last line. A graphical login that gives the screen back
+during the rounds is followed by the getty in the same place; one that ends
+later is followed by it at once. A daemon keeps what it reports after its start
+in the system log and does not write it to the console.
 
 The debug boot starts everything in one round in dependency order, so the
 network is up before the login. A boot with no `kmsg=`, or `kmsg=quiet`, is
@@ -267,8 +280,10 @@ same commands plus `help`, `?`, `exit` and `quit`. Each command makes a fresh
 ZSV1 exchange. The input grammar is not a shell: only space and tab separate
 fields, there is no quoting, expansion or redirection, at most 16 fields are
 accepted, a line is at most 511 bytes (a longer line is consumed whole and
-rejected), and control characters are rejected. There is no `save`, `commit`
-or candidate configuration, and no completion or line editing.
+rejected), and only printable ASCII is accepted. At a terminal the line is
+edited with the system's line editor (libedit, the one of `sh`), which also
+calls back earlier lines; a pipe or a file is read as it is. There is no
+`save`, `commit` or candidate configuration, and no completion.
 
 ## Supervision and restart
 

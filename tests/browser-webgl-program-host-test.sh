@@ -113,7 +113,7 @@ for gc in usual moving; do
 		)
 		status=$?
 		case $page in
-		program) judge $page-$gc $status source name object info ;;
+		program) judge $page-$gc $status source name object info extensions ;;
 		uniform) judge $page-$gc $status uniform life ;;
 		esac
 	done

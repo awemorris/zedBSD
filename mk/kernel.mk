@@ -18,6 +18,7 @@ KERN_SOURCES := \
 	src/kern/main.c \
 	src/kern/init.c \
 	src/kern/boot.c \
+	src/kern/boot-banner.c \
 	src/kern/vfs/fd-object.c \
 	src/kern/sysctl.c \
 	src/kern/proc/resource.c \
@@ -1805,6 +1806,7 @@ KERN_SOURCES += \
 	src/drivers/acpi/acpi-pci-root.c \
 	src/drivers/acpi/acpi-power.c \
 	src/drivers/acpi/acpi-intel-hid.c \
+	src/drivers/acpi/acpi-video.c \
 	src/drivers/acpi/acpi-resource.c \
 	src/drivers/acpi/acpi-sleep.c \
 	src/drivers/acpi/acpi-tables.c \

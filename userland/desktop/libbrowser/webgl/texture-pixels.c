@@ -15,7 +15,9 @@
  * bytes of the format and type, turned over and multiplied as it asks, and
  * then given like the page's bytes.  Floats and half floats are taken once
  * the page asked for their extensions; a picture's channels are then parts
- * of 255 as floats.
+ * of 255 as floats.  The depth formats are taken once the page asked for
+ * depth textures: they make level 0 of a 2D texture with no pixels, and
+ * nothing writes it after.
  */
 
 #include "webgl/internal.h"
@@ -31,7 +33,7 @@ static void pixels_sub_image(struct webgl_context *context, GLenum target, GLint
 static unsigned char *pixels_convert(const struct webgl_context *context, GLenum format, GLenum type, const struct webgl_picture *picture, struct webgl_bytes *bytes);
 static void pixels_texel_write(unsigned char *texel, uint32_t colour, GLenum format, GLenum type, int multiply);
 static int pixels_format_check(struct webgl_context *context, const char *function, GLenum format, GLenum type);
-static int pixels_format_valid(GLenum format);
+static int pixels_format_valid(const struct webgl_context *context, GLenum format);
 static int pixels_type_valid(const struct webgl_context *context, GLenum type);
 static int pixels_floating(GLenum type);
 static int pixels_pair_valid(GLenum format, GLenum type);
@@ -168,7 +170,9 @@ webgl_tex_sub_image_picture(
 
 /*
  * The bytes OpenGL ES keeps of a texel of a type: four channels of floats or
- * of half floats, else four bytes (the packed shorts are kept as bytes).
+ * of half floats, two bytes of depth of 16 bits, eight of the other depths
+ * (which may be kept as 32 bits of depth and a stencil), else four bytes (the
+ * packed shorts are kept as bytes).
  */
 uint64_t
 webgl_texel_kept(
@@ -178,6 +182,12 @@ webgl_texel_kept(
 	if (type == GL_FLOAT)
 		return 16U;
 	if (type == GL_HALF_FLOAT_OES)
+		return 8U;
+
+	/* The depths, which only depth textures give. */
+	if (type == GL_UNSIGNED_SHORT)
+		return 2U;
+	if (type == GL_UNSIGNED_INT || type == GL_UNSIGNED_INT_24_8)
 		return 8U;
 
 	/* Succeeded: RGBA8. */
@@ -216,6 +226,9 @@ pixels_image(
 	int begun;
 	int failed;
 	int error;
+	int depth;
+	int was_depth;
+	int is_depth;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -236,7 +249,7 @@ pixels_image(
 	valid = pixels_format_check(context, "texImage2D", format, type);
 	if (!valid)
 		return;
-	valid = pixels_format_valid((GLenum)internal_format);
+	valid = pixels_format_valid(context, (GLenum)internal_format);
 	if (!valid) {
 		webgl_error(context, "texImage2D", GL_INVALID_VALUE, "internalformat is not an internal format");
 		return;
@@ -255,6 +268,16 @@ pixels_image(
 	valid = pixels_pair_valid(format, type);
 	if (!valid) {
 		webgl_error(context, "texImage2D", GL_INVALID_OPERATION, "the type does not go with the format");
+		return;
+	}
+
+	/* A depth level is level 0 of a 2D texture, given no pixels (a picture always has some). */
+	depth = webgl_depth_format(format);
+	if (depth &&
+	    (target != GL_TEXTURE_2D ||
+	     level != 0 ||
+	     bytes->data != NULL)) {
+		webgl_error(context, "texImage2D", GL_INVALID_OPERATION, "a depth level is level 0 of a 2D texture with no pixels");
 		return;
 	}
 
@@ -330,8 +353,14 @@ pixels_image(
 	}
 
 	/* The level is the texture's, and what was given stays in the recording until a submit. */
+	was_depth = webgl_texture_depth(texture);
 	webgl_texture_level_set(texture, target, level, width, height, format, type);
 	webgl_texture_settle(context, texture);
+
+	/* A texture that became one of depth, or is one no more, has its filters given again. */
+	is_depth = webgl_texture_depth(texture);
+	if (was_depth != is_depth)
+		webgl_texture_filters_give(texture);
 	webgl_context_spend(context, kept, 0U);
 }
 
@@ -363,6 +392,7 @@ pixels_sub_image(
 	int needed;
 	int begun;
 	int failed;
+	int depth;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -383,6 +413,13 @@ pixels_sub_image(
 	valid = pixels_format_check(context, "texSubImage2D", format, type);
 	if (!valid)
 		return;
+
+	/* A depth level is never written from the page. */
+	depth = webgl_depth_format(format);
+	if (depth) {
+		webgl_error(context, "texSubImage2D", GL_INVALID_OPERATION, "a depth level is not written");
+		return;
+	}
 
 	/* A level there can be, and a rectangle that starts inside it and is not negative. */
 	levels = webgl_texture_level_count(context, target);
@@ -479,8 +516,8 @@ pixels_format_check(
 {
 	int valid;
 
-	/* The five unsized formats. */
-	valid = pixels_format_valid(format);
+	/* The unsized formats. */
+	valid = pixels_format_valid(context, format);
 	if (!valid) {
 		webgl_error(context, function, GL_INVALID_ENUM, "format is not a format");
 		return 0;
@@ -497,12 +534,13 @@ pixels_format_check(
 	return 1;
 }
 
-/* Tells whether a value is one of the unsized formats of WebGL 1. */
+/* Tells whether a value is one of the unsized formats the context takes: WebGL 1's, and the depth ones once asked for. */
 static int
 pixels_format_valid(
+	const struct webgl_context *context,
 	GLenum format)
 {
-	/* The five of them. */
+	/* The five of WebGL 1, then the extension's two. */
 	switch (format) {
 	case GL_ALPHA:
 	case GL_RGB:
@@ -510,6 +548,9 @@ pixels_format_valid(
 	case GL_LUMINANCE:
 	case GL_LUMINANCE_ALPHA:
 		return 1;
+	case GL_DEPTH_COMPONENT:
+	case GL_DEPTH_STENCIL:
+		return context->depth_textures;
 	default:
 		break;
 	}
@@ -535,6 +576,10 @@ pixels_type_valid(
 		return context->float_textures;
 	case GL_HALF_FLOAT_OES:
 		return context->half_textures;
+	case GL_UNSIGNED_SHORT:
+	case GL_UNSIGNED_INT:
+	case GL_UNSIGNED_INT_24_8:
+		return context->depth_textures;
 	default:
 		break;
 	}
@@ -556,18 +601,34 @@ pixels_floating(
 	return 0;
 }
 
-/* Tells whether a type goes with a format: 5_6_5 has no alpha, and the other two have it. */
+/* Tells whether a type goes with a format: the depths with their own alone; 5_6_5 has no alpha, and the other two have it. */
 static int
 pixels_pair_valid(
 	GLenum format,
 	GLenum type)
 {
-	/* The bytes, floats and half floats go with every format. */
+	/* Depth is shorts or integers, depth with stencil the packed integers. */
+	if (format == GL_DEPTH_COMPONENT) {
+		if (type == GL_UNSIGNED_SHORT || type == GL_UNSIGNED_INT)
+			return 1;
+		return 0;
+	}
+	if (format == GL_DEPTH_STENCIL) {
+		if (type == GL_UNSIGNED_INT_24_8)
+			return 1;
+		return 0;
+	}
+
+	/* The bytes, floats and half floats go with every colour format, the depth types with none. */
 	switch (type) {
 	case GL_UNSIGNED_BYTE:
 	case GL_FLOAT:
 	case GL_HALF_FLOAT_OES:
 		return 1;
+	case GL_UNSIGNED_SHORT:
+	case GL_UNSIGNED_INT:
+	case GL_UNSIGNED_INT_24_8:
+		return 0;
 	case GL_UNSIGNED_SHORT_5_6_5:
 		if (format == GL_RGB)
 			return 1;

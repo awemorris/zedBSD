@@ -76,6 +76,12 @@ KERN_LOG_CLASS_ROW(USB, "usb", 1)
 /* "net": the Ethernet, Wi-Fi and Bluetooth chip drivers. */
 KERN_LOG_CLASS_ROW(NET, "net", 1)
 
+/* "input": the HID input glue, HID over I2C and the input bridge (touch pads and screens, pens, keyboards, mice). */
+KERN_LOG_CLASS_ROW(INPUT, "input", 1)
+
+/* "acpi": the ACPI driver: the firmware's AML, its events and notifications, and the devices it lists. */
+KERN_LOG_CLASS_ROW(ACPI, "acpi", 1)
+
 KERN_LOG_CLASS_GROUP("gpu", KLOG_CLASSES_GPU, 1)
 KERN_LOG_CLASS_GROUP("all", KLOG_CLASSES_ALL, 1)
 KERN_LOG_CLASS_GROUP("off", 0U, 0)

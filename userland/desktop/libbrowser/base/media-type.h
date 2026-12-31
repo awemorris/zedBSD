@@ -62,4 +62,15 @@ void wb_media_type_vp9_set(uint32_t width, uint32_t height);
 /* Returns 1 with the largest VP9 picture, or 0 (and both 0) while VP9 is not taken.  Any thread. */
 int wb_media_type_vp9(uint32_t *width, uint32_t *height);
 
+/*
+ * Keeps the largest H.264 picture the hardware decodes, for decodingInfo; a
+ * width or a height of 0 says it decodes none, which is where the process
+ * starts.  No type's answer reads it: H.264 is taken without hardware, by
+ * the software decoder.  Sizes above 65535 are kept as 65535.  Any thread.
+ */
+void wb_media_type_h264_hardware_set(uint32_t width, uint32_t height);
+
+/* Returns 1 with the largest H.264 picture the hardware decodes, or 0 (and both 0) while there is none.  Any thread. */
+int wb_media_type_h264_hardware(uint32_t *width, uint32_t *height);
+
 #endif

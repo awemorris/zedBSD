@@ -206,6 +206,8 @@ type_add(
 	size_t length;
 	size_t bucket;
 	size_t place;
+	size_t index;
+	uint8_t closed;
 	int error;
 
 	/* The table holds no more. */
@@ -247,10 +249,18 @@ type_add(
 	entry->next = types_buckets[bucket];
 	types_buckets[bucket] = entry;
 
+	/* A value of one of these types never crosses to or from a script. */
+	closed = 0U;
+	for (index = 0U; index < length; index++) {
+		if (types[index] == WASM_TYPE_EXNREF || types[index] == WASM_TYPE_V128)
+			closed = 1U;
+	}
+
 	/* What the number means to readers that take no lock. */
 	chunk[entry->number % TYPES_CHUNK].types = entry->types;
 	chunk[entry->number % TYPES_CHUNK].parameters = parameters;
 	chunk[entry->number % TYPES_CHUNK].results = results;
+	chunk[entry->number % TYPES_CHUNK].closed = closed;
 
 	/* Succeeded: the type has its number. */
 	*added = entry;

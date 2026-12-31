@@ -26,6 +26,7 @@
 #include "base/os-time.h"
 #include "base/os-file.h"
 #include "userland/desktop/portable.h"
+#include "webaudio/seat.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -602,6 +603,9 @@ static const struct {
 	{ BIND_NAVIGATOR, NULL, "userAgentData" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "subtle" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
+	{ WINDOW_SECURE_SURFACE, "BaseAudioContext", "audioWorklet" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "AudioWorklet" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "Worklet" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "ClipboardItem" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "cookieStore" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "CookieStore" },
@@ -5840,10 +5844,13 @@ window_release(
 		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
 	wb_vector_release(&window->bytes_carried);
 	wb_buffer_release(&window->embedder_origins);
+	wb_buffer_release(&window->ancestor_list);
 	bind_csp_release(window);
 	free(window->declared_policy);
 	bind_window_release_text_target(window);
 	free(window->worker_url);
+	webaudio_seat_release(window->seat);
+	bind_web_audio_window_release(window);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);
@@ -5912,6 +5919,7 @@ window_trace(
 	/* The console, the location, the hyperlink follower, the listeners and the timers. */
 	VM_HEAP_VISIT_FIELD(heap, window->console);
 	VM_HEAP_VISIT_FIELD(heap, window->location);
+	VM_HEAP_VISIT_FIELD(heap, window->ancestor_strings);
 	vm_heap_visit(heap, &window->follow_hyperlink);
 	vm_heap_visit(heap, &window->submit_form);
 	vm_heap_visit(heap, &window->validate_form);

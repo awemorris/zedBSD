@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: a removed iframe's scopes end, one whose script never ends too.  The iframe's four and sixty-four of the
+     page's are more than a view may have. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+run(async function () {
+  var frame = document.createElement('iframe');
+  var loaded = new Promise(function (r) { frame.onload = r; });
+  frame.srcdoc = '<p>frame</p>';
+  document.body.appendChild(frame);
+  await loaded;
+  var made = 0;
+  for (var i = 0; i < 3; i++)
+    if (await outcome(new frame.contentWindow.OfflineAudioContext(1, 128, 48000).audioWorklet.addModule('ok.js'), 20000) === 'resolved')
+      made++;
+  var looping = new frame.contentWindow.AudioContext(), next = inbox(looping);
+  looping.audioWorklet.addModule('loop.js');
+  if (await next() === 'looping') made++;
+  is('row17 the iframe has four', made, 4);
+  frame.remove();
+  var held = [], added = 0;
+  for (i = 0; i < 64; i++) {
+    held.push(offline());
+    if (await outcome(held[i].audioWorklet.addModule('ok.js'), 20000) !== 'resolved') break;
+    added++;
+  }
+  is('row17 the page makes all its own', added, 64);
+});
+</script>
+</body></html>

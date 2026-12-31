@@ -13,6 +13,7 @@ when the system starts, by
 .BR service (8)
 when it lists or changes a service, and by the programs that take a
 setting of their own from it:
+.BR getty (8),
 .BR net (8),
 .BR ntpdate (8)
 and the desktop session manager.
@@ -133,8 +134,23 @@ says nothing if the definition of the service is missing.
 .B settings:
 Values for the service, at depth 6 as
 .IB name ": " value .
-Each value is a string of up to 511 bytes and a service has at most four.
-Only two settings are accepted:
+Each value is text of up to 511 bytes, in quotes when it has a character that
+a bare string may not hold, and a service has at most eight.
+A setting that no program reads does nothing: it is no error, so that a file
+written for another release can still be read.
+A setting that switches something is on with
+.BR on ,
+.BR yes ,
+.B true
+or
+.B 1
+and off with
+.BR off ,
+.BR no ,
+.B false
+or
+.BR 0 .
+The settings are:
 .RS
 .TP
 .B servers
@@ -148,15 +164,33 @@ reports that no server is configured and fails.
 .B wait
 For the service
 .BR networking :
-when it is
-.BR true ,
-.B yes
-or
-.BR 1 ,
+when it is on,
 .B "net startup"
 waits until an address is configured.
-Otherwise it does not wait.
+Otherwise, and by default, it does not wait.
+.TP
+.B swap_ctrl_caps
+For the service
+.BR getty_console :
+when it is on, the text console swaps the left Ctrl key and Caps Lock.
+By default it is off.
+.TP
+.B swap_alt_super
+For the service
+.BR getty_console :
+when it is on, the text console swaps Alt and Super on each side,
+and the virtual terminals are then changed with Super and F1 to F4.
+By default it is off.
 .RE
+.PP
+The two swaps are read by
+.BR getty (8)
+when it starts on
+.BR console ,
+so a change takes effect at the next login.
+They do not change the settings of the desktop.
+See
+.BR console (4).
 .SS When the file cannot be read
 .BR init (8)
 reports it and goes on.
@@ -196,4 +230,6 @@ services:
 .BR net.conf (5),
 .BR init (8),
 .BR service (8),
-.BR service (7)
+.BR service (7),
+.BR console (4),
+.BR getty (8)

@@ -28,6 +28,7 @@
 #include "kern/cache-memory.h"
 #include "kern/boot.h"
 #include "kern/atomic.h"
+#include "kern/boot-banner.h"
 #include "kern/buf.h"
 #include "kern/clock.h"
 #include "kern/cpuperf.h"
@@ -165,6 +166,7 @@ static void *kernel_allocate(size_t size, enum kernel_large_kind kind);
 static void *kern_malloc_uncharged(size_t size);
 static void *kernel_reserve_allocate(size_t pages, size_t size);
 static void kernel_free_invalid(uintptr_t address, void *caller);
+static void log_identification(void);
 
 /*
  * Allocates kernel memory.
@@ -587,6 +589,9 @@ kernel_entry(
 	/* Brings up the log, the heap, and the core subsystems. */
 	kern_log_init();
 
+	/* The log starts with what the system is and which build of it this is. */
+	log_identification();
+
 	/* Reads the loader's line once; the parameters below come from it before it is parsed. */
 	command_line = hal_get_arch_handoff("boot.command-line");
 
@@ -858,4 +863,29 @@ kernel_free(
 	void *pointer)
 {
 	kern_free(pointer);
+}
+
+/*
+ * Puts the banner a hardware layer drew and the kernel's build into the log,
+ * for dmesg only: the banner is on the screen already, and the screen keeps
+ * to the banner.
+ */
+static void
+log_identification(
+	void)
+{
+	const char *text;
+	int drawn;
+
+	/* A banner no hardware layer drew is written later, on the screen too. */
+	drawn = kern_boot_banner_drawn();
+	if (drawn) {
+		text = kern_boot_banner();
+		(void)kern_log_write_unblocked(text, kern_strlen(text));
+	}
+
+	/* The commit and the compiler, which the banner does not name. */
+	text = sysctl_kernel_version();
+	(void)kern_log_write_unblocked(text, kern_strlen(text));
+	(void)kern_log_write_unblocked("\n", 1U);
 }

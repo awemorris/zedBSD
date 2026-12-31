@@ -871,6 +871,7 @@ instance_imports(
 	struct wasm_variable *variable;
 	uint32_t number;
 	uint32_t index;
+	int is_reference;
 
 	/* Each import goes where its index says. */
 	heap = realm->heap;
@@ -898,7 +899,8 @@ instance_imports(
 		default:
 			variable = wasm_variable_of(imports[number]);
 			vm_native_write(heap, &instance->raw.native, &instance->global_values[index], imports[number]);
-			if (variable->type != WASM_TYPE_FUNCREF && variable->type != WASM_TYPE_EXTERNREF)
+			is_reference = wasm_type_is_reference(variable->type);
+			if (is_reference == 0)
 				instance->raw.globals[index] = &variable->bits;
 			break;
 		}
@@ -928,6 +930,7 @@ instance_definitions(
 	vm_value made;
 	uint32_t index;
 	size_t mark;
+	int is_reference;
 	int status;
 
 	/* What is made is held until it is in the instance. */
@@ -982,7 +985,8 @@ instance_definitions(
 		if (status == 0) {
 			variable = wasm_variable_of(made);
 			vm_native_write(heap, &instance->raw.native, &instance->global_values[index], made);
-			if (global->type != WASM_TYPE_FUNCREF && global->type != WASM_TYPE_EXTERNREF)
+			is_reference = wasm_type_is_reference(global->type);
+			if (is_reference == 0)
 				instance->raw.globals[index] = &variable->bits;
 		}
 	}
@@ -1283,6 +1287,7 @@ instance_constant(
 	struct wasm_instruction instruction;
 	size_t height;
 	uint8_t type;
+	int is_reference;
 	int status;
 
 	/* The instructions up to the end. */
@@ -1306,7 +1311,8 @@ instance_constant(
 		case WASM_OP_GLOBAL_GET:
 			variable = wasm_variable_of(instance->global_values[instruction.index]);
 			type = module->globals[instruction.index].type;
-			if (type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXTERNREF) {
+			is_reference = wasm_type_is_reference(type);
+			if (is_reference != 0) {
 				*reference = variable->reference;
 			} else {
 				stack[height++] = variable->bits;

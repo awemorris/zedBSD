@@ -32,6 +32,8 @@
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   var BRAND_PLATFORM = native.shared.brandPlatform;
+  // A platform object's state is one record in a slot of its interface that no script sees (head.js's PRIVATE_SLOT).
+  var PRIVATE_SLOT = native.shared.slot;
   var pairIterators = native.shared.pairIterators, pairsForEach = native.shared.pairsForEach;
   var REGISTRY = native.shared.registry;
   var CLONE_HELPERS = native.shared.clone;
@@ -271,16 +273,25 @@
       rest = STRING_SLICE(rest, at + 1);
     }
   }
+  // The state of a Headers is { list, index, guard }: the entries in order and, by name, the first entry of each, so that a lookup
+  // or a combining append does not walk the list.
+  var HEADERS_SLOT = PRIVATE_SLOT('Headers');
+  function headersOf(self) {
+    var headers = HEADERS_SLOT.get(self);
+    if (headers === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return headers;
+  }
   function fillHeaders(self, init) {
-    var i, p;
+    var headers = headersOf(self), list, i, p;
     if (init === undefined || init === null) return;
     if (init instanceof Headers) {
       // A guarded object takes the entries as append does, which drops the forbidden ones and (here) any a Headers object
       // would refuse; an unguarded one copies them as they are.
-      for (i = 0; i < init._list.length; i++) {
-        p = init._list[i];
-        if (self._guard === 'none') { headersPush(self, p[0], p[1]); continue; }
-        try { headersAppend(self, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
+      list = headersOf(init).list;
+      for (i = 0; i < list.length; i++) {
+        p = list[i];
+        if (headers.guard === 'none') { headersPush(headers, p[0], p[1]); continue; }
+        try { headersAppend(headers, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
       }
       return;
     }
@@ -308,69 +319,72 @@
     at = STRING_INDEX_OF(v, ';');
     return oneOf(NO_CORS_TYPES, lower(trimHTTP(at < 0 ? v : STRING_SLICE(v, 0, at))));
   }
-  function requestHeaders(init, guard) { var h = new Headers(); h._guard = guard || 'request'; fillHeaders(h, init); return h; }
-  function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }
+  function requestHeaders(init, guard) { var h = new Headers(); headersOf(h).guard = guard || 'request'; fillHeaders(h, init); return h; }
+  function responseHeaders(init) { var h = new Headers(); headersOf(h).guard = 'response'; fillHeaders(h, init); return h; }
   // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.
   var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];
-  function headersWrite(self, op, n) {
-    if (self._guard === 'immutable') throw new TypeError("Failed to execute '" + op + "' on 'Headers': Headers are immutable");
-    return !(self._guard === 'response' && oneOf(FORBIDDEN_RESPONSE, n));
+  function headersWrite(headers, op, n) {
+    if (headers.guard === 'immutable') throw new TypeError("Failed to execute '" + op + "' on 'Headers': Headers are immutable");
+    return !(headers.guard === 'response' && oneOf(FORBIDDEN_RESPONSE, n));
   }
-  // A Headers object keeps its entries in order (_list) and, by name, the first entry of each (_index), so that a lookup
-  // or a combining append does not walk the list.
-  function headersPush(self, n, v) {
+  function headersPush(headers, n, v) {
     var p = [n, v];
-    self._list.push(p);
-    if (!self._index.has(n)) self._index.set(n, p);
+    headers.list.push(p);
+    if (!headers.index.has(n)) headers.index.set(n, p);
   }
   // What append does once the name and the value are converted; the headers that come from the network are taken here too.
-  function headersAppend(self, n, v) {
+  function headersAppend(headers, n, v) {
     var p;
-    if (!headersWrite(self, 'append', n)) return;
-    if (self._guard === 'request' && forbiddenHeader(n, v)) return;
-    p = self._index.get(n);
-    if (self._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
+    if (!headersWrite(headers, 'append', n)) return;
+    if (headers.guard === 'request' && forbiddenHeader(n, v)) return;
+    p = headers.index.get(n);
+    if (headers.guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
     if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
-    headersPush(self, n, v);
+    headersPush(headers, n, v);
   }
-  function headerPairs(headers) { return headers._sorted(); }
+  // The pairs a walk of a Headers goes over: a copy of its list, sorted by name.
+  function headerPairs(self) { return headersOf(self).list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
   var headerIterator = pairIterators('Headers', headerPairs);
   class Headers {
     constructor(init = undefined) {
       BRAND_PLATFORM(this, 'Headers');
-      hidden(this, '_list', []);
-      hidden(this, '_index', new Map());
-      hidden(this, '_guard', 'none');
+      HEADERS_SLOT.put(this, { __proto__: null, list: [], index: new Map(), guard: 'none' });
       fillHeaders(this, init);
     }
     append(name, value) {
-      var n = normName(name), v = normValue(byteString(value));
-      headersAppend(this, n, v);
+      var headers = headersOf(this), n = normName(name), v = normValue(byteString(value));
+      headersAppend(headers, n, v);
     }
-    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
+    delete(name) {
+      var headers = headersOf(this), n = normName(name);
+      if (!headersWrite(headers, 'delete', n)) return;
+      if (headers.guard === 'request' && forbiddenHeader(n, '')) return;
+      if (headers.guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return;
+      headers.list = headers.list.filter(function (p) { return p[0] !== n; });
+      headers.index.delete(n);
+    }
     get(name) {
-      var n = normName(name), p = this._index.get(n);
+      var headers = headersOf(this), n = normName(name), p = headers.index.get(n);
       if (p === undefined) return null;
       // The entries of set-cookie are kept apart (getSetCookie lists them), but a get joins them like any other name.
-      if (n === 'set-cookie') return this._list.filter(function (q) { return q[0] === n; }).map(function (q) { return q[1]; }).join(', ');
+      if (n === 'set-cookie') return headers.list.filter(function (q) { return q[0] === n; }).map(function (q) { return q[1]; }).join(', ');
       return p[1];
     }
-    getSetCookie() { return this._list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
-    has(name) { return this.get(name) !== null; }
+    getSetCookie() { return headersOf(this).list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
+    has(name) { var headers = headersOf(this); return headers.index.has(normName(name)); }
     set(name, value) {
-      var n = normName(name), v = normValue(byteString(value)), i, p = [n, v], found = false, out = [];
-      if (!headersWrite(this, 'set', n)) return;
-      if (this._guard === 'request' && forbiddenHeader(n, v)) return;
-      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
-      if (!this._index.has(n)) { headersPush(this, n, v); return; }
-      for (i = 0; i < this._list.length; i++) {
-        if (this._list[i][0] === n) { if (!found) { out.push(p); found = true; } }
-        else out.push(this._list[i]);
+      var headers = headersOf(this), n = normName(name), v = normValue(byteString(value)), i, p = [n, v], found = false, out = [];
+      if (!headersWrite(headers, 'set', n)) return;
+      if (headers.guard === 'request' && forbiddenHeader(n, v)) return;
+      if (headers.guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
+      if (!headers.index.has(n)) { headersPush(headers, n, v); return; }
+      for (i = 0; i < headers.list.length; i++) {
+        if (headers.list[i][0] === n) { if (!found) { out.push(p); found = true; } }
+        else out.push(headers.list[i]);
       }
-      this._list = out;
-      this._index.set(n, p);
+      headers.list = out;
+      headers.index.set(n, p);
     }
-    _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
     forEach(fn, thisArg = undefined) { pairsForEach('Headers', this, headerPairs, fn, thisArg); }
     entries() { return headerIterator(this, -1); }
     keys() { return headerIterator(this, 0); }
@@ -378,18 +392,18 @@
   }
   def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);
   tag(Headers, 'Headers');
-  function headerLines(headers) {
-    var list = headers._list, out = '', i, p;
+  function headerLines(self) {
+    var list = headersOf(self).list, out = '', i, p;
     // Each line is made by the native, which refuses one that would read as two once they are joined.
     for (i = 0; i < list.length; i++) { p = list[i]; out += native.headerLine(p[0], p[1]); }
     return out;
   }
   function parseHeaderLines(text) {
-    var h = new Headers();
+    var h = new Headers(), headers = headersOf(h);
     String(text || '').split('\n').forEach(function (line) {
       var i = line.indexOf(':');
       if (i <= 0) return;
-      try { headersAppend(h, normName(line.slice(0, i)), normValue(line.slice(i + 1))); } catch (e) { /* a header the Headers object refuses is dropped */ }
+      try { headersAppend(headers, normName(line.slice(0, i)), normValue(line.slice(i + 1))); } catch (e) { /* a header the Headers object refuses is dropped */ }
     });
     return h;
   }
@@ -599,11 +613,16 @@
     hidden(f, '_path', '');
     return f;
   }
-  // The FormData objects made here (a brand the page cannot give another object).
-  var formDatas = new SAFE_WEAK_SET();
-  function isFormData(v) { return v !== null && (typeof v === 'object' || typeof v === 'function') && WEAK_SET_HAS(formDatas, v); }
+  // The state of a FormData is { list }, its entries, which is also its brand (the page cannot give another object one).
+  var FORM_SLOT = PRIVATE_SLOT('FormData');
+  function formOf(self) {
+    var form = FORM_SLOT.get(self);
+    if (form === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return form;
+  }
+  function isFormData(v) { return FORM_SLOT.get(v) !== undefined; }
   // A FormData over a list of entries (taken as they are).
-  function formDataOf(list) { var fd = new FormData(); fd._entries = list; return fd; }
+  function formDataOf(list) { var fd = new FormData(); formOf(fd).list = list; return fd; }
   // A copy of the entries a FormData holds after its formdata listeners, each [string, string or File].
   function copyEntries(entries) {
     var out = [], i, n, e, v;
@@ -620,7 +639,7 @@
   // What ElementInternals.setFormValue keeps of a File (itself) or a FormData (a copy of its entries); undefined for another value.
   native.shared.formValue = function (v) {
     if (v instanceof File) return v;
-    if (isFormData(v)) return { __proto__: null, entries: copyEntries(v._entries) };
+    if (isFormData(v)) return { __proto__: null, entries: copyEntries(formOf(v).list) };
     return undefined;
   };
   // The HTML Standard's "constructing the entry list" of a form with a submitter (null for none): the entries of its submittable
@@ -697,7 +716,7 @@
     if (image !== null) imageEntries(list, image);
     fd = formDataOf(list);
     native.fireFormData(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: fd }));
-    return copyEntries(fd._entries);
+    return copyEntries(formOf(fd).list);
   }
   // What the submission of the page's window uses (the object only the two preludes see): the entry list of a form, and a FormData
   // over a list for the navigate event of a POST.
@@ -706,16 +725,24 @@
   // The multipart body of a submission's entries as bytes (encode makes the text bytes), and its Content-Type.
   native.shared.multipartBody = function (list, encode) {
     var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
-    return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
+    return { body: multipart(list, boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
   };
-  function formPairs(form) { return form._entries; }
+  function formPairs(self) { return formOf(self).list; }
   var formIterator = pairIterators('FormData', formPairs);
+  // One entry of a FormData: a Blob is made a File, anything else a string.
+  function formEntry(name, value, filename) {
+    if (value instanceof Blob) {
+      if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });
+      return [usv(name), value];
+    }
+    return [usv(name), usv(value)];
+  }
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
       BRAND_PLATFORM(this, 'FormData');
-      hidden(this, '_entries', []);
-      WEAK_SET_ADD(formDatas, this);
+      var data = { __proto__: null, list: [] };
+      FORM_SLOT.put(this, data);
       if (form === undefined) return;
       if (controlsOf(form) === null) throw new SAFE_TYPE_ERROR("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
       if (submitter === undefined) submitter = null;
@@ -729,28 +756,21 @@
       }
       list = entryList(form, submitter, 'UTF-8');
       if (list === null) throw new SAFE_DOM_EXCEPTION("Failed to construct 'FormData': The form is constructing entry list.", 'InvalidStateError');
-      this._entries = list;
+      data.list = list;
     }
-    _make(name, value, filename) {
-      if (value instanceof Blob) {
-        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });
-        return [usv(name), value];
-      }
-      return [usv(name), usv(value)];
-    }
-    append(name, value, filename = undefined) { this._entries.push(this._make(name, value, filename)); }
-    delete(name) { name = usv(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
-    get(name) { var i; name = usv(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
-    getAll(name) { name = usv(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
-    has(name) { return this.get(name) !== null; }
+    append(name, value, filename = undefined) { var data = formOf(this); data.list.push(formEntry(name, value, filename)); }
+    delete(name) { var data = formOf(this); name = usv(name); data.list = data.list.filter(function (e) { return e[0] !== name; }); }
+    get(name) { var i, list = formOf(this).list; name = usv(name); for (i = 0; i < list.length; i++) if (list[i][0] === name) return list[i][1]; return null; }
+    getAll(name) { var data = formOf(this); name = usv(name); return data.list.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
+    has(name) { var data = formOf(this); name = usv(name); return data.list.some(function (e) { return e[0] === name; }); }
     set(name, value, filename = undefined) {
-      var made = this._make(name, value, filename), i, out = [], done = false;
-      for (i = 0; i < this._entries.length; i++) {
-        if (this._entries[i][0] === made[0]) { if (!done) { out.push(made); done = true; } }
-        else out.push(this._entries[i]);
+      var data = formOf(this), made = formEntry(name, value, filename), i, out = [], done = false;
+      for (i = 0; i < data.list.length; i++) {
+        if (data.list[i][0] === made[0]) { if (!done) { out.push(made); done = true; } }
+        else out.push(data.list[i]);
       }
       if (!done) out.push(made);
-      this._entries = out;
+      data.list = out;
     }
     forEach(fn, thisArg = undefined) { pairsForEach('FormData', this, formPairs, fn, thisArg); }
     entries() { return formIterator(this, -1); }
@@ -772,7 +792,7 @@
   }
   tag(FormDataEvent, 'FormDataEvent');
   if (!g.FormDataEvent) def(g, 'FormDataEvent', FormDataEvent);
-  // The multipart body of a FormData as bytes: the text is made bytes by encode (UTF-8 for a fetch, the form's encoding for its
+  // The multipart body of a FormData's entries as bytes: the text is made bytes by encode (UTF-8 for a fetch, the form's encoding for its
   // submission), a file's bytes go in as they are.  The line ends of a name and of a text value are CR LF; a name and a file's
   // name are quoted with CR, LF and " escaped.
   function lineEnds(s) { return s.replace(/\r\n|\r|\n/g, '\r\n'); }
@@ -782,9 +802,9 @@
     var rec = WEAK_MAP_GET(REGISTRY, file);
     return rec && rec.blob && rec.blob.path ? rec.blob.path : file.name;
   }
-  function multipart(fd, boundary, encode) {
+  function multipart(entries, boundary, encode) {
     var parts = [];
-    fd._entries.forEach(function (e) {
+    entries.forEach(function (e) {
       var head = '--' + boundary + '\r\n';
       if (typeof e[1] === 'string') {
         parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"\r\n\r\n' + lineEnds(e[1]) + '\r\n'));
@@ -812,7 +832,7 @@
     if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
     if (body instanceof FormData) {
       boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
-      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };
+      return { src: multipart(formOf(body).list, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };
     }
     if (body instanceof Blob) return { src: body._bytes, type: body.type || null };
     if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };
@@ -1010,7 +1030,7 @@
       // The status is put in afterwards: one from the network may be outside what the constructor takes.
       r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
-      r._headers._guard = this._headers._guard;
+      headersOf(r._headers).guard = headersOf(this._headers).guard;
       r._abort = this._abort;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
       // A body made of a stream is split into two streams that each give every chunk.
@@ -1022,7 +1042,7 @@
       if (this._live) attachLive(r, this._live);
       return r;
     }
-    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
+    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; headersOf(r._headers).guard = 'immutable'; return r; }
     static json(data, init = undefined) {
       var r = new Response(JSON.stringify(data), init);
       if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');
@@ -1036,7 +1056,7 @@
       if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
       r = new Response(null, { __proto__: null, status: status });
       r._headers.set('location', href);
-      r._headers._guard = 'immutable';
+      headersOf(r._headers).guard = 'immutable';
       return r;
     }
   }
@@ -1232,7 +1252,7 @@
       hidden(r, '_url', this._url);
       hidden(r, '_blob', this._blob);
       hidden(r, '_method', this._method);
-      hidden(r, '_headers', requestHeaders(this._headers, this._headers._guard));
+      hidden(r, '_headers', requestHeaders(this._headers, headersOf(this._headers).guard));
       hidden(r, '_body', this._body);
       hidden(r, '_used', false);
       hidden(r, '_stream', null);
@@ -1330,7 +1350,7 @@
         if (r._headers.get('content-type') === null && /^data:/i.test(request._url)) {
           r._headers.set('content-type', dataUrlType(request._url));
         }
-        r._headers._guard = 'immutable';
+        headersOf(r._headers).guard = 'immutable';
         return r;
       }
       // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its
@@ -1367,7 +1387,7 @@
           // URL kept): no status, headers or body.
           if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
           response = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
-          response._headers._guard = 'immutable';
+          headersOf(response._headers).guard = 'immutable';
           response._status = 0; response._statusText = ''; response._url = type === 3 ? finalUrl : ''; response._type = type === 3 ? 'opaqueredirect' : 'opaque';
           resolve(response);
           return;
@@ -2015,47 +2035,57 @@
     return parts.join('');
   }
   var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];
+  // The state of a FileReader is { self, state, result, error, run } (run: counts the reads, so that a later task of one
+  // that was aborted or begun anew does nothing).
+  var READER_SLOT = PRIVATE_SLOT('FileReader');
+  function readerOf(self) {
+    var reader = READER_SLOT.get(self);
+    if (reader === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return reader;
+  }
+  // Starts a read of blob as kind says; the later task tells of it.
+  function readerStart(self, blob, kind, label) {
+    var reader = readerOf(self), run;
+    if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
+    if (reader.state === 1) throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
+    reader.state = 1; reader.result = null; reader.error = null;
+    run = ++reader.run;
+    SET_TIMEOUT(function () {
+      var bytes = blob._bytes, n = bytes.length, result;
+      if (reader.run !== run) return;
+      fire(reader.self, 'loadstart', 0);
+      if (reader.run !== run) return;
+      switch (kind) {
+        case 'buffer': result = copyBytes(bytes).buffer; break;
+        case 'binary': result = latin1(bytes); break;
+        case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;
+        default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;
+      }
+      fire(reader.self, 'progress', n);
+      if (reader.run !== run) return;
+      reader.state = 2; reader.result = result;
+      fire(reader.self, 'load', n);
+      if (reader.state !== 1) fire(reader.self, 'loadend', n);
+    }, 0);
+  }
   class FileReader extends EventTarget {
     constructor() {
       super();
-      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);
+      READER_SLOT.put(this, { __proto__: null, self: this, state: 0, result: null, error: null, run: 0 });
     }
-    get readyState() { return this._state; }
-    get result() { return this._result; }
-    get error() { return this._error; }
-    _read(blob, kind, label) {
-      var self = this, run;
-      if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
-      if (this._state === 1) throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
-      this._state = 1; this._result = null; this._error = null;
-      run = ++this._run;
-      SET_TIMEOUT(function () {
-        var bytes = blob._bytes, n = bytes.length, result;
-        if (self._run !== run) return;
-        fire(self, 'loadstart', 0);
-        if (self._run !== run) return;
-        switch (kind) {
-          case 'buffer': result = copyBytes(bytes).buffer; break;
-          case 'binary': result = latin1(bytes); break;
-          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;
-          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;
-        }
-        fire(self, 'progress', n);
-        if (self._run !== run) return;
-        self._state = 2; self._result = result;
-        fire(self, 'load', n);
-        if (self._state !== 1) fire(self, 'loadend', n);
-      }, 0);
-    }
-    readAsArrayBuffer(blob) { this._read(blob, 'buffer'); }
-    readAsBinaryString(blob) { this._read(blob, 'binary'); }
-    readAsText(blob, label = undefined) { this._read(blob, 'text', label); }
-    readAsDataURL(blob) { this._read(blob, 'url'); }
+    get readyState() { return readerOf(this).state; }
+    get result() { return readerOf(this).result; }
+    get error() { return readerOf(this).error; }
+    readAsArrayBuffer(blob) { readerStart(this, blob, 'buffer'); }
+    readAsBinaryString(blob) { readerStart(this, blob, 'binary'); }
+    readAsText(blob, label = undefined) { readerStart(this, blob, 'text', label); }
+    readAsDataURL(blob) { readerStart(this, blob, 'url'); }
     abort() {
-      if (this._state === 0 || this._state === 2) { this._result = null; return; }
-      this._run++; this._state = 2; this._result = null;
+      var reader = readerOf(this);
+      if (reader.state === 0 || reader.state === 2) { reader.result = null; return; }
+      reader.run++; reader.state = 2; reader.result = null;
       fire(this, 'abort', 0);
-      if (this._state !== 1) fire(this, 'loadend', 0);
+      if (reader.state !== 1) fire(this, 'loadend', 0);
     }
   }
   [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {
@@ -2075,6 +2105,190 @@
   tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
   tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');
   ownHandlers(XMLHttpRequestEventTarget.prototype, XHR_EVENTS);
+  // What a request does inside is in functions of their own: a script sees no member of XMLHttpRequest for it.
+  // The response as text, read from the bytes the first time it is asked for.
+  function xhrTextOf(xhr) {
+    var sniff = 0, got, bytes, label;
+    if (xhr._textCache === null) {
+      bytes = xhrBytes(xhr);
+      if (bytes === null) { xhr._textCache = ''; return ''; }
+      label = xhrFinalCharset(xhr);
+      // The text of a body still coming leaves out the start of a character whose end has not come.
+      if (xhr._chunks !== null && (label === null || /^utf-?8$/i.test(label))) bytes = wholeUtf8(bytes);
+      if (xhr._responseType === 'document') sniff = xhrFinalEssence(xhr) === 'text/html' ? 1 : 2;
+      else if (xhr._responseType === '' && isXmlEssence(xhrFinalEssence(xhr))) sniff = 2;
+      got = native.decodeText(bytes, label, sniff);
+      xhr._textCache = got[0]; xhr._textEncoding = got[1];
+    }
+    return xhr._textCache;
+  }
+  // The bytes of the body so far: those of a body still coming put together, or null when there are none.
+  function xhrBytes(xhr) {
+    if (xhr._body === null && xhr._chunks !== null && xhr._chunks.length !== 0) {
+      xhr._body = concatBytes(xhr._chunks);
+      xhr._chunks = [xhr._body];
+    }
+    return xhr._body;
+  }
+  // The charset of the override MIME type, else of Content-Type (an unknown label is kept: it means UTF-8).
+  function xhrFinalCharset(xhr) {
+    var label = xhr._mime !== '' ? mimeCharset(xhr._mime) : null;
+    return label !== null ? label : mimeCharset(xhr._responseHeaders.get('content-type'));
+  }
+  // The essence of the final MIME type: the override's, else Content-Type's, else text/xml.
+  function xhrFinalEssence(xhr) {
+    var essence = mimeEssence(xhr._mime !== '' ? xhr._mime : xhr._responseHeaders.get('content-type'));
+    return essence !== null ? essence : xhr._mime !== '' ? 'application/octet-stream' : 'text/xml';
+  }
+  // Forgets the response (a new open, an abort, a timeout, an error).
+  function xhrClear(xhr) {
+    xhr._body = null; xhr._textCache = null; xhr._textEncoding = 0; xhr._responseCache = null; xhr._headed = false; xhr._chunks = null;
+  }
+  // The document of the response, made once and shared by response and responseXML: HTML only for the 'document'
+  // type, XML for an XML media type (the override, else Content-Type, else text/xml), and null for anything else.
+  function xhrDocumentOf(xhr) {
+    var essence, kind = null;
+    if (xhr._responseCache === null) {
+      xhr._responseCache = { value: null };
+      if (xhr._body === null) return null;
+      essence = xhrFinalEssence(xhr);
+      if (essence === 'text/html') { if (xhr._responseType === 'document') kind = 'text/html'; }
+      else if (essence === 'application/xhtml+xml' || essence === 'image/svg+xml') kind = essence;
+      else if (essence === 'text/xml' || essence === 'application/xml' || /\+xml$/.test(essence)) kind = 'application/xml';
+      if (kind !== null) xhr._responseCache.value = native.parseDocument(xhrTextOf(xhr), kind, false, xhr._responseUrl, essence, kind === 'text/html' ? xhr._textEncoding : undefined);
+    }
+    return xhr._responseCache.value;
+  }
+  // The body was sent (the head of the response came): the upload object tells of its end once (Chromium tells of no end
+  // for an empty body).
+  function xhrUploadEnd(xhr) {
+    var n = xhr._uploadLength;
+    if (n < 0) return;
+    xhr._uploadLength = -1;
+    if (n === 0) return;
+    fireUpload(xhr, 'progress', n, n);
+    fireUpload(xhr, 'load', n, n);
+    fireUpload(xhr, 'loadend', n, n);
+  }
+  // More of the body went: the upload object tells of it at most every 50 milliseconds, and of its end once all went.
+  function xhrOnSent(xhr, sent, total) {
+    var now;
+    if (xhr._uploadLength <= 0 || sent <= xhr._uploadTold) return;
+    xhr._uploadTold = sent;
+    if (sent >= total) { xhrUploadEnd(xhr); return; }
+    now = DATE_NOW();
+    if (now - xhr._uploadBeat < 50) return;
+    xhr._uploadBeat = now;
+    fireUpload(xhr, 'progress', sent, xhr._uploadLength);
+  }
+  // A request that ended before its body was known to be sent: the upload object tells of the failure (error, abort or timeout).
+  function xhrUploadFail(xhr, type) {
+    if (xhr._uploadLength < 0) return;
+    xhr._uploadLength = -1;
+    fireUpload(xhr, type);
+    fireUpload(xhr, 'loadend');
+  }
+  // Ends a request under way and its timer, telling no one.
+  function xhrAbortQuiet(xhr) {
+    if (xhr._id) { native.cancel(xhr._id); xhr._id = 0; }
+    if (xhr._timer) { CLEAR_TIMEOUT(xhr._timer); xhr._timer = 0; }
+  }
+  // Takes a response's status, final URL and header lines, and the length its body says it has (the total of its progress
+  // events: 0 for none, or for a body whose coding makes the bytes that come differ from it).
+  function xhrHead(xhr, status, finalUrl, lines) {
+    var length, coding;
+    xhr._status = status;
+    xhr._statusText = STATUS_TEXT[status] || '';
+    xhr._responseHeaders = parseHeaderLines(lines);
+    xhr._responseUrl = finalUrl;
+    if (/^data:/i.test(xhr._url) && !xhr._responseHeaders.has('content-type'))
+      xhr._responseHeaders.set('content-type', dataUrlType(xhr._url));
+    length = xhr._responseHeaders.get('content-length');
+    coding = xhr._responseHeaders.get('content-encoding');
+    xhr._contentLength = length !== null && coding === null && /^\s*\d+\s*$/.test(length) ? Number(length) : 0;
+    xhr._told = 0;
+  }
+  // The head of a response that is still coming (id is the request it is of: a script may have ended it).
+  function xhrOnHead(xhr, id, status, finalUrl, lines) {
+    if (xhr._headed) return;
+    xhrUploadEnd(xhr);
+    if (xhr._id !== id) return;
+    xhr._headed = true;
+    xhrHead(xhr, status, finalUrl, lines);
+    xhr._chunks = [];
+    xhr._received = 0;
+    xhr._lastBeat = -Infinity;
+    setState(xhr, 2);
+  }
+  // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event
+  // follows each, at most every 50 milliseconds.  A readystatechange comes before each of those progress events, the state
+  // staying LOADING after the first (sites read responseText in it as the body comes).
+  function xhrOnChunk(xhr, id, bytes) {
+    var now, loading = false;
+    if (!xhr._headed || xhr._chunks === null) return;
+    xhr._chunks.push(bytes);
+    xhr._received += bytes.length;
+    xhr._body = null; xhr._textCache = null; xhr._responseCache = null;
+    if (xhr._state === 2) {
+      loading = true;
+      setState(xhr, 3);
+      if (xhr._id !== id) return;
+    }
+    now = DATE_NOW();
+    if (!loading && now - xhr._lastBeat < 50) return;
+    xhr._lastBeat = now;
+    if (!loading) {
+      fire(xhr, 'readystatechange');
+      if (xhr._id !== id) return;
+    }
+    xhr._told = xhr._received;
+    fire(xhr, 'progress', xhr._received, xhr._contentLength);
+  }
+  // The end of a request: its whole response, or its failure (error is not 0).
+  function xhrFinish(xhr, error, status, finalUrl, lines, buffer) {
+    var length, id = xhr._id;
+    // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).
+    if (error === 0 && xhr._async && !xhr._headed) {
+      xhrUploadEnd(xhr);
+      if (xhr._id !== id || xhr._state !== 1) return;
+    }
+    xhr._id = 0;
+    if (xhr._timer) { CLEAR_TIMEOUT(xhr._timer); xhr._timer = 0; }
+    if (error !== 0) {
+      xhr._status = 0; xhrClear(xhr);
+      // A synchronous request that fails fires nothing: its send throws.
+      if (!xhr._async) { xhr._state = 4; return; }
+      setState(xhr, 4);
+      xhrUploadFail(xhr, 'error');
+      fire(xhr, 'error', 0, 0);
+      fire(xhr, 'loadend', 0, 0);
+      return;
+    }
+    // A response whose head was heard has its status and headers already.  A synchronous request tells of no state
+    // between OPENED and DONE, and of no progress.
+    if (!xhr._headed) {
+      xhrHead(xhr, status, finalUrl, lines);
+      if (xhr._async) setState(xhr, 2);
+    }
+    xhr._body = new Uint8Array(buffer);
+    xhr._chunks = null; xhr._textCache = null; xhr._responseCache = null;
+    length = xhr._body.length;
+    if (xhr._async) {
+      // The bytes no progress event has told of (those that came with the end, or a part that came too soon after the
+      // last event) are told of as a part that came alone would be.  A handler may end the request.
+      if (length !== xhr._told) {
+        if (xhr._state === 2) setState(xhr, 3);
+        else if (xhr._state === 3) fire(xhr, 'readystatechange');
+        if (xhr._state !== 3) return;
+        xhr._told = length;
+        fire(xhr, 'progress', length, xhr._contentLength);
+      }
+      if (xhr._state !== 2 && xhr._state !== 3) return;
+    }
+    setState(xhr, 4);
+    fire(xhr, 'load', length, xhr._contentLength);
+    fire(xhr, 'loadend', length, xhr._contentLength);
+  }
   class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
       super();
@@ -2133,76 +2347,25 @@
       if (type === 'document' && native.scopeBase() !== null) return;
       this._responseType = type;
     }
-    // The response as text, read from the bytes the first time it is asked for.
-    _textOf() {
-      var sniff = 0, got, bytes, label;
-      if (this._textCache === null) {
-        bytes = this._bytes();
-        if (bytes === null) { this._textCache = ''; return ''; }
-        label = this._finalCharset();
-        // The text of a body still coming leaves out the start of a character whose end has not come.
-        if (this._chunks !== null && (label === null || /^utf-?8$/i.test(label))) bytes = wholeUtf8(bytes);
-        if (this._responseType === 'document') sniff = this._finalEssence() === 'text/html' ? 1 : 2;
-        else if (this._responseType === '' && isXmlEssence(this._finalEssence())) sniff = 2;
-        got = native.decodeText(bytes, label, sniff);
-        this._textCache = got[0]; this._textEncoding = got[1];
-      }
-      return this._textCache;
-    }
-    // The bytes of the body so far: those of a body still coming put together, or null when there are none.
-    _bytes() {
-      if (this._body === null && this._chunks !== null && this._chunks.length !== 0) {
-        this._body = concatBytes(this._chunks);
-        this._chunks = [this._body];
-      }
-      return this._body;
-    }
-    // The charset of the override MIME type, else of Content-Type (an unknown label is kept: it means UTF-8).
-    _finalCharset() {
-      var label = this._mime !== '' ? mimeCharset(this._mime) : null;
-      return label !== null ? label : mimeCharset(this._responseHeaders.get('content-type'));
-    }
-    // The essence of the final MIME type: the override's, else Content-Type's, else text/xml.
-    _finalEssence() {
-      var essence = mimeEssence(this._mime !== '' ? this._mime : this._responseHeaders.get('content-type'));
-      return essence !== null ? essence : this._mime !== '' ? 'application/octet-stream' : 'text/xml';
-    }
-    // Forgets the response (a new open, an abort, a timeout, an error).
-    _clear() { this._body = null; this._textCache = null; this._textEncoding = 0; this._responseCache = null; this._headed = false; this._chunks = null; }
     get responseText() {
       if (this._responseType !== '' && this._responseType !== 'text')
         throw new DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': responseText can be read only when 'responseType' is '' or 'text', and it is '" + this._responseType + "'.", 'InvalidStateError');
-      return this._state === 4 || this._state === 3 ? this._textOf() : '';
+      return this._state === 4 || this._state === 3 ? xhrTextOf(this) : '';
     }
     get response() {
       var type = this._responseType, value;
       if (this._state !== 4 && !(this._state === 3 && (type === '' || type === 'text'))) return type === '' || type === 'text' ? '' : null;
-      if (type === '' || type === 'text') return this._textOf();
-      if (type === 'document') return this._documentOf();
+      if (type === '' || type === 'text') return xhrTextOf(this);
+      if (type === 'document') return xhrDocumentOf(this);
       // The object of a binary type is made once: the same one is returned each time.
       if (this._responseCache === null) {
         switch (type) {
           case 'json': try { value = JSON.parse(bodyText(this._body)); } catch (e) { value = null; } break;
           case 'arraybuffer': value = bodyBytes(this._body).buffer; break;
           case 'blob': value = new Blob([this._body === null ? '' : this._body], { type: this._responseHeaders.get('content-type') || '' }); break;
-          default: value = this._textOf(); break;
+          default: value = xhrTextOf(this); break;
         }
         this._responseCache = { value: value };
-      }
-      return this._responseCache.value;
-    }
-    // The document of the response, made once and shared by response and responseXML: HTML only for the 'document'
-    // type, XML for an XML media type (the override, else Content-Type, else text/xml), and null for anything else.
-    _documentOf() {
-      var essence, kind = null;
-      if (this._responseCache === null) {
-        this._responseCache = { value: null };
-        if (this._body === null) return null;
-        essence = this._finalEssence();
-        if (essence === 'text/html') { if (this._responseType === 'document') kind = 'text/html'; }
-        else if (essence === 'application/xhtml+xml' || essence === 'image/svg+xml') kind = essence;
-        else if (essence === 'text/xml' || essence === 'application/xml' || /\+xml$/.test(essence)) kind = 'application/xml';
-        if (kind !== null) this._responseCache.value = native.parseDocument(this._textOf(), kind, false, this._responseUrl, essence, kind === 'text/html' ? this._textEncoding : undefined);
       }
       return this._responseCache.value;
     }
@@ -2210,7 +2373,7 @@
       if (this._responseType !== '' && this._responseType !== 'document')
         throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': responseXML can be read only when 'responseType' is '' or 'document', and it is '" + this._responseType + "'.", 'InvalidStateError');
       if (this._state !== 4) return null;
-      return this._documentOf();
+      return xhrDocumentOf(this);
     }
     open(method, url, async = undefined, user, password) {
       var m = SAFE_STRING(method);
@@ -2219,13 +2382,13 @@
       if (METHODS[STRING_UPPER(m)]) m = STRING_UPPER(m);
       if (async !== undefined && !async && this._responseType !== '' && native.scopeBase() === null)
         throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': a synchronous request made from a document cannot have a response type set.", 'InvalidAccessError');
-      this._abortQuiet();
+      xhrAbortQuiet(this);
       this._method = m;
       this._url = absoluteURL(SAFE_STRING(url), apiBase());
       this._blob = REGEXP_TEST(/^blob:/i, this._url) ? native.objectUrlRecord(this._url) : null;
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
-      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false; this._uploadLength = -1;
+      this._status = 0; this._statusText = ''; xhrClear(this); this._responseHeaders = new Headers(); this._sent = false; this._uploadLength = -1;
       // An object that is OPENED already (a request under way or not) stays so without an event.
       if (this._state !== 1) setState(this, 1);
     }
@@ -2249,11 +2412,11 @@
         s: 'S', t: 'T', u: 'U', v: 'V', w: 'W', x: 'X', y: 'Y', z: 'Z'
       };
       if (this._state < 2) return '';
-      list = this._responseHeaders._list;
+      list = headersOf(this._responseHeaders).list;
       n = list.length;
       copy = OBJECT_CREATE(null);
       keys = OBJECT_CREATE(null);
-      // Copies the header list and computes legacy-uppercased ASCII keys without mutating _list or calling prototype methods.
+      // Copies the header list and computes legacy-uppercased ASCII keys without mutating it or calling prototype methods.
       for (i = 0; i < n; i++) {
         p = list[i];
         name = p[0];
@@ -2277,134 +2440,6 @@
       }
       for (i = 0; i < n; i++) out += copy[i][0] + ': ' + copy[i][1] + '\r\n';
       return out;
-    }
-    // The body was sent (the head of the response came): the upload object tells of its end once (Chromium tells of no end
-    // for an empty body).
-    _uploadEnd() {
-      var n = this._uploadLength;
-      if (n < 0) return;
-      this._uploadLength = -1;
-      if (n === 0) return;
-      fireUpload(this, 'progress', n, n);
-      fireUpload(this, 'load', n, n);
-      fireUpload(this, 'loadend', n, n);
-    }
-    // More of the body went: the upload object tells of it at most every 50 milliseconds, and of its end once all went.
-    _onSent(sent, total) {
-      var now;
-      if (this._uploadLength <= 0 || sent <= this._uploadTold) return;
-      this._uploadTold = sent;
-      if (sent >= total) { this._uploadEnd(); return; }
-      now = DATE_NOW();
-      if (now - this._uploadBeat < 50) return;
-      this._uploadBeat = now;
-      fireUpload(this, 'progress', sent, this._uploadLength);
-    }
-    // A request that ended before its body was known to be sent: the upload object tells of the failure (error, abort or timeout).
-    _uploadFail(type) {
-      if (this._uploadLength < 0) return;
-      this._uploadLength = -1;
-      fireUpload(this, type);
-      fireUpload(this, 'loadend');
-    }
-    _abortQuiet() {
-      if (this._id) { native.cancel(this._id); this._id = 0; }
-      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
-    }
-    // Takes a response's status, final URL and header lines, and the length its body says it has (the total of its progress
-    // events: 0 for none, or for a body whose coding makes the bytes that come differ from it).
-    _head(status, finalUrl, lines) {
-      var length, coding;
-      this._status = status;
-      this._statusText = STATUS_TEXT[status] || '';
-      this._responseHeaders = parseHeaderLines(lines);
-      this._responseUrl = finalUrl;
-      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))
-        this._responseHeaders.set('content-type', dataUrlType(this._url));
-      length = this._responseHeaders.get('content-length');
-      coding = this._responseHeaders.get('content-encoding');
-      this._contentLength = length !== null && coding === null && /^\s*\d+\s*$/.test(length) ? Number(length) : 0;
-      this._told = 0;
-    }
-    // The head of a response that is still coming (id is the request it is of: a script may have ended it).
-    _onHead(id, status, finalUrl, lines) {
-      if (this._headed) return;
-      this._uploadEnd();
-      if (this._id !== id) return;
-      this._headed = true;
-      this._head(status, finalUrl, lines);
-      this._chunks = [];
-      this._received = 0;
-      this._lastBeat = -Infinity;
-      setState(this, 2);
-    }
-    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event
-    // follows each, at most every 50 milliseconds.  A readystatechange comes before each of those progress events, the state
-    // staying LOADING after the first (sites read responseText in it as the body comes).
-    _onChunk(id, bytes) {
-      var now, loading = false;
-      if (!this._headed || this._chunks === null) return;
-      this._chunks.push(bytes);
-      this._received += bytes.length;
-      this._body = null; this._textCache = null; this._responseCache = null;
-      if (this._state === 2) {
-        loading = true;
-        setState(this, 3);
-        if (this._id !== id) return;
-      }
-      now = DATE_NOW();
-      if (!loading && now - this._lastBeat < 50) return;
-      this._lastBeat = now;
-      if (!loading) {
-        fire(this, 'readystatechange');
-        if (this._id !== id) return;
-      }
-      this._told = this._received;
-      fire(this, 'progress', this._received, this._contentLength);
-    }
-    _finish(error, status, finalUrl, lines, buffer) {
-      var length, id = this._id;
-      // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).
-      if (error === 0 && this._async && !this._headed) {
-        this._uploadEnd();
-        if (this._id !== id || this._state !== 1) return;
-      }
-      this._id = 0;
-      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
-      if (error !== 0) {
-        this._status = 0; this._clear();
-        // A synchronous request that fails fires nothing: its send throws.
-        if (!this._async) { this._state = 4; return; }
-        setState(this, 4);
-        this._uploadFail('error');
-        fire(this, 'error', 0, 0);
-        fire(this, 'loadend', 0, 0);
-        return;
-      }
-      // A response whose head was heard has its status and headers already.  A synchronous request tells of no state
-      // between OPENED and DONE, and of no progress.
-      if (!this._headed) {
-        this._head(status, finalUrl, lines);
-        if (this._async) setState(this, 2);
-      }
-      this._body = new Uint8Array(buffer);
-      this._chunks = null; this._textCache = null; this._responseCache = null;
-      length = this._body.length;
-      if (this._async) {
-        // The bytes no progress event has told of (those that came with the end, or a part that came too soon after the
-        // last event) are told of as a part that came alone would be.  A handler may end the request.
-        if (length !== this._told) {
-          if (this._state === 2) setState(this, 3);
-          else if (this._state === 3) fire(this, 'readystatechange');
-          if (this._state !== 3) return;
-          this._told = length;
-          fire(this, 'progress', length, this._contentLength);
-        }
-        if (this._state !== 2 && this._state !== 3) return;
-      }
-      setState(this, 4);
-      fire(this, 'load', length, this._contentLength);
-      fire(this, 'loadend', length, this._contentLength);
     }
     send(body = undefined) {
       var self = this, b, headers, lines, got, id;
@@ -2435,23 +2470,23 @@
         // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && (isWebURL(this._url, apiBase()) || REGEXP_TEST(/^blob:/i, this._url))) {
           got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors', this._blob);
-          if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
-          this._finish(0, got[0], got[1], got[2], got[3]);
+          if (got === null) { xhrFinish(this, 1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
+          xhrFinish(this, 0, got[0], got[1], got[2], got[3]);
           return;
         }
         if (this._method !== 'GET') throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError');
         got = native.syncGet(this._url);
-        if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
-        this._finish(0, 200, got[0], '', got[1]);
+        if (got === null) { xhrFinish(this, 1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
+        xhrFinish(this, 0, 200, got[0], '', got[1]);
         return;
       }
       if (this._timeout > 0) {
         this._timer = SET_TIMEOUT(function () {
           self._timer = 0;
           if (self._id) { native.cancel(self._id); self._id = 0; }
-          self._status = 0; self._clear();
+          self._status = 0; xhrClear(self);
           setState(self, 4);
-          self._uploadFail('timeout');
+          xhrUploadFail(self, 'timeout');
           fire(self, 'timeout');
           fire(self, 'loadend');
         }, this._timeout);
@@ -2459,24 +2494,24 @@
       id = this._id = startRequest(this._method, this._url, lines, b.src, function (error, status, finalUrl, lines, buffer) {
         // One completed at once tells of its end in a microtask, before which a script may have ended it.
         if (self._id !== id) return;
-        self._finish(error, status, finalUrl, lines, buffer);
+        xhrFinish(self, error, status, finalUrl, lines, buffer);
       }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {
         // A script that ended or began another request in a handler hears no more of this one.
         if (self._id !== id) return;
-        if (kind === 0) self._onHead(id, a, b, c);
-        else self._onChunk(id, new Uint8Array(a));
+        if (kind === 0) xhrOnHead(self, id, a, b, c);
+        else xhrOnChunk(self, id, new Uint8Array(a));
       }, this._uploadLength > 0 ? function (sent, total) {
-        if (self._id === id) self._onSent(sent, total);
+        if (self._id === id) xhrOnSent(self, sent, total);
       } : undefined, this._uploadLength >= 0, false, this._blob);
     }
     abort() {
       var active = this._id !== 0 || this._timer !== 0;
-      this._abortQuiet();
+      xhrAbortQuiet(this);
       if (this._state === 4 || (this._state === 1 && !this._sent) || this._state === 0) { this._state = 0; return; }
       if (active || this._state === 2 || this._state === 3 || this._sent) {
-        this._status = 0; this._clear(); this._responseHeaders = new Headers();
+        this._status = 0; xhrClear(this); this._responseHeaders = new Headers();
         setState(this, 4);
-        this._uploadFail('abort');
+        xhrUploadFail(this, 'abort');
         fire(this, 'abort');
         fire(this, 'loadend');
       }

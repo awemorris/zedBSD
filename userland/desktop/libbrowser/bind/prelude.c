@@ -213,6 +213,11 @@ static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, con
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_brand_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_slot(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_slot_key(struct vm_realm *realm, vm_value name, vm_value *symbol);
+static int prelude_slot_function(struct vm_realm *realm, vm_value slot, const char *name, unsigned length, vm_native native, vm_value symbol);
+static int prelude_slot_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_slot_put(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_publish(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static uint32_t prelude_publish_attributes(void *context, vm_value key, uint32_t attributes);
 static int prelude_define(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3647,6 +3652,227 @@ prelude_brand_platform(
 		return status;
 
 	/* Succeeded: the object is branded. */
+	return 0;
+}
+
+/*
+ * slot(name): the slot of that name, as { get(object), put(object, record) }:
+ * the state a platform object of the prelude keeps, one record to an object.
+ * The key is a private name of the heap, which no script sees as a property of
+ * the object, and every realm of the heap has the same key by the same name, so
+ * that a member of one window's interface finds the record of another's object.
+ */
+static int
+prelude_slot(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *made;
+	vm_value symbol;
+	vm_value slot;
+	size_t mark;
+	int is_string;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The name is a string of the prelude's. */
+	*result = VM_VALUE_UNDEFINED;
+	is_string = vm_value_is_string(js_argument(args, count, 0));
+	if (!is_string)
+		return vm_throw_type_error(realm, "slot: parameter 1 is not a string.");
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &symbol);
+	vm_pin_local(realm->heap, &slot);
+
+	/* The private name the records of this slot are keyed by. */
+	status = prelude_slot_key(realm, js_argument(args, count, 0), &symbol);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The slot's object, which no page is given. */
+	made = vm_object_create(realm->heap, NULL);
+	if (made == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	slot = vm_value_cell(made);
+
+	/* Its two functions, each holding the name. */
+	status = prelude_slot_function(realm, slot, "get", 1, prelude_slot_get, symbol);
+	if (status == 0)
+		status = prelude_slot_function(realm, slot, "put", 2, prelude_slot_put, symbol);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the slot. */
+	*result = slot;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Finds the heap's private name of a slot, made the first time it is asked for.
+ * symbol is a slot the caller has pinned.
+ */
+static int
+prelude_slot_key(
+	struct vm_realm *realm,
+	vm_value name,
+	vm_value *symbol)
+{
+	struct vm_property property;
+	struct vm_symbol *made;
+	struct vm_object *table;
+	vm_value names;
+	vm_value key;
+	int found;
+	int status;
+
+	/* The name as a property key, which is never moved. */
+	status = vm_to_key(realm, name, &key);
+	if (status != 0)
+		return status;
+
+	/* The heap's table of names, made with its first name. */
+	names = vm_private_names(realm->heap);
+	if (names == VM_VALUE_UNDEFINED) {
+		table = vm_object_create(realm->heap, NULL);
+		if (table == NULL)
+			return ENOMEM;
+		names = vm_value_cell(table);
+		vm_set_private_names(realm->heap, names);
+	}
+
+	/* The name the table has already. */
+	found = vm_object_get_own(realm->heap, vm_object_of(names), key, &property);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		return status;
+	}
+	if (found) {
+		*symbol = *property.value;
+		return 0;
+	}
+
+	/* A new private name, kept by the table from here on. */
+	made = vm_symbol_create(realm->heap, key);
+	if (made == NULL)
+		return ENOMEM;
+	made->private_name = 1;
+	*symbol = vm_value_cell(made);
+	names = vm_private_names(realm->heap);
+	status = vm_object_define(realm->heap, vm_object_of(names), key, *symbol, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new name. */
+	return 0;
+}
+
+/* Puts on a slot's object one of its functions, which holds the slot's private name. */
+static int
+prelude_slot_function(
+	struct vm_realm *realm,
+	vm_value slot,
+	const char *name,
+	unsigned length,
+	vm_native native,
+	vm_value symbol)
+{
+	struct vm_function *function;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &slot);
+	vm_pin_argument(realm->heap, &symbol);
+
+	/* The function, with the name in its data. */
+	status = js_builtin_function(realm, name, length, native, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	function->data = symbol;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, symbol);
+	status = js_builtin_value(realm, vm_object_of(slot), name, vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the slot's object has the function. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* get(object): the record a slot's object has, or undefined (no object, or none put). */
+static int
+prelude_slot_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_property property;
+	vm_value key;
+	vm_value object;
+	int is_object;
+	int found;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The name of the slot, read before anything could call another function. */
+	key = js_builtin_callee(realm)->data;
+
+	/* Only an object has a record. */
+	*result = VM_VALUE_UNDEFINED;
+	object = js_argument(args, count, 0);
+	is_object = vm_value_is_object(object);
+	if (!is_object)
+		return 0;
+
+	/* The object's own, never a prototype's. */
+	found = vm_object_get_own_ordinary(vm_object_of(object), key, &property);
+	if (found)
+		*result = *property.value;
+
+	/* Succeeded: the record, or undefined. */
+	return 0;
+}
+
+/* put(object, record): gives the object its record of the slot. */
+static int
+prelude_slot_put(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value key;
+	vm_value object;
+	int is_object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The name of the slot, read before anything could call another function. */
+	key = js_builtin_callee(realm)->data;
+
+	/* Only an object can keep one. */
+	*result = VM_VALUE_UNDEFINED;
+	object = js_argument(args, count, 0);
+	is_object = vm_value_is_object(object);
+	if (!is_object)
+		return vm_throw_type_error(realm, "slot: parameter 1 is not an object.");
+
+	/* A member no key of the object lists. */
+	status = vm_object_define(realm->heap, vm_object_of(object), key, js_argument(args, count, 1), VM_PROPERTY_WRITABLE);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object has the record. */
 	return 0;
 }
 
@@ -18143,6 +18369,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "brandPlatform", 2, prelude_brand_platform, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(shared), "brandPlatform", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "slot", 1, prelude_slot, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(shared), "slot", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
