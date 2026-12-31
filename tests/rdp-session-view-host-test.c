@@ -542,6 +542,17 @@ kl_window_present(struct kl_window *window, const uint32_t *pixels_in, size_t st
 	return 0;
 }
 
+int
+kl_window_present_parts(struct kl_window *window, const uint32_t *pixels_in, size_t stride, const struct kl_rect *parts, unsigned count)
+{
+	(void)window;
+	(void)pixels_in;
+	(void)stride;
+	(void)parts;
+	(void)count;
+	return 0;
+}
+
 void
 kl_window_text_input(struct kl_window *window, int enabled)
 {
@@ -701,13 +712,15 @@ rdp_app_session_request_resize(struct rdp_app_session *session, uint32_t width, 
 }
 
 int
-rdp_app_session_copy_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height)
+rdp_app_session_take_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height, int whole, struct kl_rect *part)
 {
 	(void)session;
 	(void)dst;
 	(void)width;
 	(void)height;
-	return 0;
+	(void)whole;
+	(void)part;
+	return RDP_APP_FRAME_NONE;
 }
 
 int
@@ -719,6 +732,93 @@ rdp_app_session_frame_size(struct rdp_app_session *session, uint32_t *width, uin
 	if (height != NULL)
 		*height = 480U;
 	return sw_frame_ready;
+}
+
+/* The clipboard of the desktop and of the session, which these cases do not use. */
+int
+kl_window_post(struct kl_window *window, uint32_t code, void *data)
+{
+	(void)window;
+	(void)code;
+	(void)data;
+	return 0;
+}
+
+int
+kl_window_selection_own(const struct kl_window *window, unsigned which)
+{
+	(void)window;
+	(void)which;
+	return 0;
+}
+
+int
+kl_window_can_paste(const struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+int
+kl_window_copy_items(struct kl_window *window, const struct kl_drag_data *items, size_t count, unsigned flags)
+{
+	(void)window;
+	(void)items;
+	(void)count;
+	(void)flags;
+	return 0;
+}
+
+int
+kl_window_paste_start(struct kl_window *window, unsigned selection, const char *type, size_t limit, int32_t *number)
+{
+	(void)window;
+	(void)selection;
+	(void)type;
+	(void)limit;
+	(void)number;
+	return ENOENT;
+}
+
+int
+kl_window_paste_data(const struct kl_window *window, int32_t number, const void **data, size_t *length)
+{
+	(void)window;
+	(void)number;
+	(void)data;
+	(void)length;
+	return ENOENT;
+}
+
+void
+kl_window_paste_end(struct kl_window *window, int32_t number)
+{
+	(void)window;
+	(void)number;
+}
+
+void
+rdp_app_session_clip_offer(struct rdp_app_session *session, int has_text)
+{
+	(void)session;
+	(void)has_text;
+}
+
+unsigned
+rdp_app_session_clip_take(struct rdp_app_session *session, char **text, size_t *len)
+{
+	(void)session;
+	*text = NULL;
+	*len = 0U;
+	return 0U;
+}
+
+void
+rdp_app_session_clip_give(struct rdp_app_session *session, const char *text, size_t len)
+{
+	(void)session;
+	(void)text;
+	(void)len;
 }
 
 #include "userland/desktop/rdp/session-window.c"
