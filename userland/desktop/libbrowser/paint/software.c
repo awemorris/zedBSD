@@ -328,6 +328,7 @@ software_items(
 	const struct paint_clip *base)
 {
 	const struct paint_item *item;
+	const struct paint_item *closing;
 	struct paint_clips clips;
 	layout_unit item_scroll;
 	size_t index;
@@ -381,7 +382,12 @@ software_items(
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(item))
 				continue;
+
+			/* A group still open at last (the page drawn up to an item inside it) holds its last item too. */
 			end = software_group_end(list, index, last);
+			closing = wb_vector_at(&list->items, end);
+			if (closing->kind != PAINT_GROUP_END)
+				end = last;
 			if (paint_group_shows_layer(list, index, end, video))
 				continue;
 			only = paint_group_only_fades(item);
