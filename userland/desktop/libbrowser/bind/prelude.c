@@ -13283,9 +13283,9 @@ prelude_set_popover(
 }
 
 /*
- * setCustomState(element, built, form): a custom element its constructor built (true) or whose upgrade failed or is
+ * setCustomState(element, built, form, bare): a custom element its constructor built (true) or whose upgrade failed or is
  * running (false); form says whether it is a form-associated one from now (true) or no longer (false), and leaves it
- * as it is when missing.
+ * as it is when missing; bare (true) says that its definition disables shadow roots.
  */
 static int
 prelude_set_custom_state(
@@ -13313,6 +13313,10 @@ prelude_set_custom_state(
 	given = js_argument(args, count, 1);
 	built = given == VM_VALUE_TRUE;
 	dom_element_set_custom_state(element, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+
+	/* Its definition disables the shadow root the parser would attach to it. */
+	if (js_argument(args, count, 3) == VM_VALUE_TRUE)
+		node->flags |= DOM_NODE_CUSTOM_NO_SHADOW;
 
 	/* It becomes a control of its form: the kept lists of controls are made again, and what reads that of it and of its form is styled again. */
 	form = js_argument(args, count, 2);

@@ -49,7 +49,7 @@
       element = REFLECT_APPLY(createElementNS, document, [NS, definition.name]);
       OBJECT_SET_PROTOTYPE_OF(element, new.target.prototype);
       hidden(element, '_ce', definition);
-      native.setCustomState(element, true, WEAK_MAP_GET(CE_PRIVATE, definition).form);
+      native.setCustomState(element, true, WEAK_MAP_GET(CE_PRIVATE, definition).form, WEAK_MAP_GET(CE_PRIVATE, definition).noShadow);
       return element;
     }
     HTMLElementCtor.prototype = Native.prototype;
@@ -138,7 +138,7 @@
     function make(element, sync) {
       var definition = byName.get(localNameGet(element)), p = WEAK_MAP_GET(CE_PRIVATE, definition), stack = p.stack, made, error, threw = false, wrong = false, prefix, failed;
       hidden(element, '_ce', definition);
-      native.setCustomState(element, true, p.form);
+      native.setCustomState(element, true, p.form, p.noShadow);
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       try { made = new definition.ctor(); } catch (e) { threw = true; error = e; }
       stack.length = stack.length - 1;
@@ -209,7 +209,7 @@
       p = WEAK_MAP_GET(CE_PRIVATE, definition);
       hidden(element, '_ce', FAILED);
       // It is a form-associated element from here, so that its constructor can give it a value and a validity.
-      native.setCustomState(element, false, p.form);
+      native.setCustomState(element, false, p.form, p.noShadow);
       initial = observedAttributesOf(definition, element);
       stack = p.stack;
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
