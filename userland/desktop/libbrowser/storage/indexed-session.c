@@ -20,6 +20,9 @@
  * a commit is handed to the store once the requests before it are done.  Every
  * end of a session goes through session_end, which sends its one ENDED.
  *
+ * A request or a commit that finds the database damaged marks it lost, and the
+ * connections are forced shut (idb_door_lose) after the request's result.
+ *
  * A change of version is a session too, made started by
  * storage/indexed-door-change.c: it takes the same requests, commit and abort,
  * may use the stores it makes, and its end goes through the door, which tells
@@ -316,6 +319,10 @@ sessions_end_finished(
 			/* Its commit is not done, or was not asked. */
 			if (session->finished == 0)
 				continue;
+
+			/* A damaged database is forced shut by the next round. */
+			if (session->result == WB_IDB_LOST)
+				session->connection->database->lost = 1;
 			session_end(session, wb_idb_failure_of(session->result));
 			moved = 1;
 		}
@@ -569,12 +576,14 @@ session_step(
 	struct wb_idb_answer *answer;
 	struct wb_idb_client *client;
 	struct idb_mail *mail;
+	struct idb_door *door;
 	enum wb_idb_result result;
 	int changes;
 	int shapes;
 	int inside;
 	int failure;
 	int fatal;
+	int lost;
 
 	/* The answer, made with the request; one done in steps kept it. */
 	request = session->waiting_head->request;
@@ -596,6 +605,7 @@ session_step(
 	 * wrong, and the transaction goes.
 	 */
 	fatal = 0;
+	lost = 0;
 	if (inside == 0 || (changes != 0 && session->write == 0)) {
 		answer->failure = WB_IDB_FAILURE_UNKNOWN;
 		fatal = 1;
@@ -607,11 +617,19 @@ session_step(
 			return;
 		}
 		fatal = outcome.fatal;
+		lost = outcome.lost;
 	} else {
 		/* A read. */
 		result = wb_idb_request_read(session->transaction, request, answer);
 		answer->failure = wb_idb_failure_of(result);
+		if (result == WB_IDB_LOST)
+			lost = 1;
 	}
+
+	/* A damaged database is not to be used again. */
+	door = session->connection->door;
+	if (lost != 0)
+		session->connection->database->lost = 1;
 
 	/* The request is done: its result goes, and what it held. */
 	failure = answer->failure;
@@ -623,6 +641,10 @@ session_step(
 	/* The end of the transaction tells the same failure. */
 	if (fatal != 0)
 		idb_session_abort(session, failure);
+
+	/* A damaged database forces its connections shut, after the result. */
+	if (lost != 0)
+		idb_door_lose(door);
 }
 
 /* Takes the first waiting request out of a session, with how far it got. */

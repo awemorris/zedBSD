@@ -11,7 +11,8 @@
  *
  * A send puts a mail at the end of the arrived list; the thread takes the
  * whole list, handles the mails in order, lets the stores, the doors and the
- * transactions go on, frees the clients that are gone, and sleeps until a mail comes, the storage thread
+ * transactions go on, forces shut the databases found damaged, frees the
+ * clients that are gone, and sleeps until a mail comes, the storage thread
  * finishes something (the stores' wake) or a clock is due.  Answers go to a
  * list of their client; the client's ring says that it has one.
  *
@@ -48,6 +49,7 @@ static int engine_start(struct wb_idb_engine *engine);
 static void engine_main(void *argument);
 static int engine_read(struct wb_idb_engine *engine);
 static void engine_handle(struct wb_idb_engine *engine, int closing);
+static void engine_lose_damaged(struct wb_idb_engine *engine);
 static void engine_accept(struct wb_idb_engine *engine, struct idb_mail *mail);
 static void engine_client_left(struct wb_idb_client *client);
 static void engine_leave_rest(struct wb_idb_engine *engine);
@@ -751,6 +753,7 @@ engine_main(
 	for (;;) {
 		/* The new mails, in order. */
 		closing = engine_read(engine);
+		engine->finishing = closing;
 		engine_handle(engine, closing);
 
 		/* A closing engine treats every client that stayed as gone. */
@@ -760,6 +763,9 @@ engine_main(
 		/* What the storage thread finished, and what the stores do by themselves. */
 		wb_idb_store_run(engine->kept);
 		wb_idb_store_run(engine->memory);
+
+		/* What a checkpoint found damaged. */
+		engine_lose_damaged(engine);
 
 		/* The transactions, before the doors: an end may close a connection and empty a door. */
 		deadline = idb_engine_now_ms(engine);
@@ -862,6 +868,20 @@ engine_handle(
 		now = idb_engine_now_ms(engine);
 		if (closing == 0 && now >= deadline)
 			break;
+	}
+}
+
+/* Forces shut every database with connections that was found damaged meanwhile. */
+static void
+engine_lose_damaged(
+	struct wb_idb_engine *engine)
+{
+	struct idb_door *door;
+
+	/* The connections of a door share one database. */
+	for (door = engine->doors; door != NULL; door = door->next) {
+		if (door->connections != NULL && door->connections->database->lost != 0)
+			idb_door_lose(door);
 	}
 }
 

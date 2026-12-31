@@ -207,6 +207,7 @@ idb_door_upgrade(
 	connection->site = site;
 	connection->database = database;
 	connection->version_change = wb_idb_request_answer(mail->request, WB_IDB_ANSWER_VERSION_CHANGE);
+	connection->closed = wb_idb_request_answer(mail->request, WB_IDB_ANSWER_CLOSED);
 
 	/*
 	 * The transaction has started already: its scope is every store of the
