@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,6 +27,10 @@
 
 /* One past the last offset, and size, a file can have. */
 #define SMB_WRITE_LIMIT		((uint64_t)1 << 63)
+
+/* The first and the last second a server's time can say: the years 1601 to 9999. */
+#define SMB_TIME_FIRST		(-11644473600LL)
+#define SMB_TIME_LAST		253402300799LL
 
 /* One WRITE under way; the client copies the bytes when it is queued. */
 struct smb_write_ask {
@@ -56,6 +61,8 @@ struct smb_writing {
 	uint64_t stop;			/* one past the range */
 };
 
+static int smb_time_check(const struct timespec *time);
+static int smb_write_look(struct rf_smb_server *server, struct rf_call *call, const char *full, struct smb_info *info);
 static int smb_write_fill(struct smb_writing *writing, struct rf_call *call);
 static int smb_write_rest(struct smb_writing *writing, struct rf_call *call, uint64_t offset, uint32_t length);
 static int smb_write_queue(struct smb_writing *writing, uint64_t offset, uint32_t length, struct smb_write_ask **ask);
@@ -299,6 +306,137 @@ rf_smb_flush(
 		return error;
 
 	/* Succeeded: the server says it is on its disk. */
+	return 0;
+}
+
+/*
+ * Sets the times of a file or folder; a time not given stays.  The permission
+ * bits are not kept.  A link would keep the time itself while what is shown is
+ * what it leads to, so none of a link is set.
+ */
+int
+rf_smb_set(
+	void *server,
+	struct rf_call *call,
+	const char *path,
+	unsigned which,
+	const struct rf_info *info)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	struct smb_change change;
+	struct smb_info looked;
+	char full[RF_SMB_PATH_ROOM];
+	int error;
+
+	/* A connection that ended gets nothing, and nothing to set asks nothing. */
+	place = server;
+	error = rf_smb_dead(place);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+	if (which == 0)
+		return 0;
+
+	/* A mode is not kept, and then nothing is changed. */
+	if ((which & RF_SET_MODE) != 0)
+		return EOPNOTSUPP;
+
+	/* The times must be ones the server can say. */
+	memset(&change, 0, sizeof(change));
+	if ((which & RF_SET_MODIFIED) != 0) {
+		error = smb_time_check(&info->modified);
+		if (error != 0)
+			return error;
+		change.set |= SMB_SET_MODIFIED;
+		change.modified = info->modified;
+	}
+
+	if ((which & RF_SET_ACCESSED) != 0) {
+		error = smb_time_check(&info->accessed);
+		if (error != 0)
+			return error;
+		change.set |= SMB_SET_ACCESSED;
+		change.accessed = info->accessed;
+	}
+
+	/* The path under the share. */
+	error = rf_smb_path(place, call, path, full, sizeof(full));
+	if (error != 0)
+		return error;
+
+	/* A link or a junction is refused: the name itself would take the time. */
+	error = smb_write_look(place, call, full, &looked);
+	if (error != 0)
+		return error;
+	if (looked.kind == SMB_KIND_OTHER && (looked.have & SMB_INFO_TAG) != 0 &&
+	    (looked.reparse_tag == RF_SMB_TAG_SYMLINK || looked.reparse_tag == RF_SMB_TAG_JUNCTION)) {
+		(void)snprintf(call->detail, sizeof(call->detail), "%s", "link: its target keeps its times");
+		return EOPNOTSUPP;
+	}
+
+	/* Sets them on the name. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_SET_PATH;
+	request.path = full;
+	request.change = &change;
+	request.changes = 1;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server holds the times. */
+	return 0;
+}
+
+/* Refuses a time the server cannot say. */
+static int
+smb_time_check(
+	const struct timespec *time)
+{
+	/* Outside the years it keeps, the engine would move it to the nearest one. */
+	if ((int64_t)time->tv_sec < SMB_TIME_FIRST || (int64_t)time->tv_sec > SMB_TIME_LAST)
+		return EINVAL;
+
+	/* Succeeded: it can be said. */
+	return 0;
+}
+
+/* Looks at a name itself, once more when the server says it is not there. */
+static int
+smb_write_look(
+	struct rf_smb_server *server,
+	struct rf_call *call,
+	const char *full,
+	struct smb_info *info)
+{
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	int tries;
+	int error;
+
+	/* A name being replaced can be missing for a moment. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_LOOK;
+	request.path = full;
+	for (tries = 0; ; tries++) {
+		error = rf_smb_request(server, call, &request, &reply, NULL);
+		if (error == 0)
+			error = rf_smb_status(call, reply.status, reply.error);
+		if (error != ENOENT || tries != 0)
+			break;
+		call->detail[0] = '\0';
+	}
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the facts of the name. */
+	*info = reply.info;
 	return 0;
 }
 
