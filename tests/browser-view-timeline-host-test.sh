@@ -155,11 +155,12 @@ async function at(id, x, y) {
 	await at('padded', 0, 135);
 	check('inset auto', z(own('padded')), '25');
 
-	/* A transform and a relative offset of the subject and a transform between it and the scroller do not count: [100,240]. */
+	/* A transform of the subject or between it and the scroller does not count: [100,240]. */
 	await at('translated', 0, 170);
 	check('transform', z(own('translated')), '50');
 	await at('shifted', 0, 170);
-	check('relative', z(own('shifted')), '50');
+	/* A relative offset is where the subject is placed: 30px down, [130,270], and (170 - 130) / 140 is 28.6 percent. */
+	check('relative', z(own('shifted')), '29');
 	await at('wrapped', 0, 170);
 	check('a transform between', z(own('wrapped')), '50');
 
