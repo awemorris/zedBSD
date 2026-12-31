@@ -374,7 +374,7 @@ change_write(
 	offset = first * RF_UNIT;
 
 	backend = rf_server_backend(changes->options.server);
-	error = rf_change_enter(changes, change, &turn, 1);
+	error = rf_change_enter(changes, change, &turn, 0);
 	if (error != 0)
 		return error;
 	change->written = 1;
