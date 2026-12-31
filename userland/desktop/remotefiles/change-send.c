@@ -783,15 +783,18 @@ change_finish(
 	(void)pthread_mutex_unlock(&changes->lock);
 
 	/* The server takes what was written. */
-	error = rf_change_enter(changes, change, &turn, 0);
+	error = rf_change_enter(changes, change, &turn, rf_change_flush_ms(changes, change), 0);
 	if (error != 0)
 		return error;
 	error = backend->flush(turn.object, &turn.call, change->file);
 	rf_change_leave_call(changes, change, &turn, error);
 	if (error != 0) {
-		rf_change_forget(change);
+		/* A flush that was only late, or given up, says nothing against what was sent: the next one asks again. */
+		if (error != ETIMEDOUT && error != ECANCELED)
+			rf_change_forget(change);
 		return error;
 	}
+	change->loose = 0;
 
 	/* A file still being written stays open, with the version it tells now. */
 	if (modifying != 0 && (can & RF_CAN_FLUSH) != 0) {
@@ -879,7 +882,7 @@ change_set_time(
 	timed.known = RF_INFO_MODIFIED;
 	timed.modified = *modified;
 	backend = rf_server_backend(changes->options.server);
-	error = rf_change_enter(changes, change, &turn, 0);
+	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
 	if (error != 0)
 		return error;
 	change->written = 1;

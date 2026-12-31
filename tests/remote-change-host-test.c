@@ -410,6 +410,7 @@ static void test_grown_eio(void);
 static void test_flush_late(void);
 static void test_shrink_appended(void);
 static void test_taken_over_restore(void);
+static void test_flush_wait(void);
 
 int
 main(
@@ -470,6 +471,7 @@ main(
 	test_begin_together();
 	test_long_compare();
 	test_disk_full();
+	test_flush_wait();
 
 	/* What another writes, and the sweep, with every kind of server; the thread sanitizer takes one. */
 	for (index = 0; index < sizeof(server_kinds) / sizeof(server_kinds[0]); index++) {
@@ -5967,4 +5969,21 @@ test_taken_over_restore(void)
 		world_close(&world);
 	}
 	printf("no room for a truncating open over a growing file: cut back only through its own handle\n");
+}
+
+/* A flush waits longer for more bytes, up to ten minutes. */
+static void
+test_flush_wait(void)
+{
+	static struct rf_changes changes;
+	static struct rf_change change;
+
+	changes.options.patience_ms = 20000;
+	change.loose = 0;
+	CHECK(rf_change_flush_ms(&changes, &change) == 20000);
+	change.loose = 5U * 1024U * 1024U + 512U * 1024U;
+	CHECK(rf_change_flush_ms(&changes, &change) == 25500);
+	change.loose = 1024U * 1024U * 1024U;
+	CHECK(rf_change_flush_ms(&changes, &change) == 600000);
+	printf("a flush: longer for more bytes, at most ten minutes\n");
 }

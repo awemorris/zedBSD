@@ -715,6 +715,10 @@ A change keeps the whole file on the disk until the server has it:
    lost connection is tried again, after 1 second and then less often, at most
    every 30 seconds.  A blocked change is tried again once when it is synced or
    changed and released again.
+   A flush is given 20 seconds without progress, and one second more for each
+   MiB written since a flush last went well, at most ten minutes, as is a close
+   while something is unflushed.  A flush that is only late keeps the hashes,
+   so the next round asks for a flush again without sending the bytes again.
    A MODIFY does not wait for a slow call of the server: the call of the sender
    is given up and the open file is kept, to be closed later, for the version
    its close tells.  Only a close is waited for (at most 25 seconds).  A

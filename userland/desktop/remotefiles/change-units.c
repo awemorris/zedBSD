@@ -374,7 +374,7 @@ change_write(
 	offset = first * RF_UNIT;
 
 	backend = rf_server_backend(changes->options.server);
-	error = rf_change_enter(changes, change, &turn, 0);
+	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
 	if (error != 0)
 		return error;
 	change->written = 1;
@@ -390,6 +390,8 @@ change_write(
 			change->size_high = offset + length;
 		return error;
 	}
+
+	change->loose += length;
 
 	/* The server has these hashes now, taken from what was sent. */
 	for (index = 0; index < count; index++) {

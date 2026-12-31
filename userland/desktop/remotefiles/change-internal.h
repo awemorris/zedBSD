@@ -62,6 +62,10 @@
 /* A record could not be saved, for want of room on this disk or for a failure that passes; the server's being full is ENOSPC. */
 #define CHANGE_DISK_FULL	(-3)
 
+/* The longest wait for a flush, and the bytes a second a slow server is trusted to put on its disk. */
+#define CHANGE_FLUSH_MOST_MS	600000
+#define CHANGE_FLUSH_RATE	(1024U * 1024U)
+
 /* What a sender does with a change. */
 enum change_job {
 	CHANGE_JOB_ROUND,	/* the disk's part, then a round of sending */
@@ -144,6 +148,7 @@ struct rf_change {
 	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
 	uint64_t size_low;		/* the server's file is at least this long, if only the change wrote it */
 	uint64_t size_high;		/* and at most this; the same as size_low: known */
+	uint64_t loose;			/* bytes written since a flush last went well */
 	int touched;			/* a call that changes the server's file was about to be made */
 	struct change_unit *units;
 	uint64_t unit_count;
@@ -203,7 +208,8 @@ int rf_change_put_away(struct rf_changes *changes, struct rf_change *change, str
 int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
 
 /* change-file.c: the server's file of a change: its handle, and the version that is the change's own. */
-int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int closing);
+int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int64_t patience_ms, int closing);
+int64_t rf_change_flush_ms(const struct rf_changes *changes, const struct rf_change *change);	/* for a flush, or a close that may wait for one */
 void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int error);
 int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
 unsigned rf_change_can(struct rf_changes *changes);

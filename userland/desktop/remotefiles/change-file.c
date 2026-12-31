@@ -58,14 +58,42 @@ rf_change_can(
 }
 
 /*
- * Starts a call of the backend for a change, when a connection stands.  A
- * file opened on an earlier connection is gone: ENOTCONN.
+ * How long a flush may take: the patience, and longer for the bytes written
+ * since a flush last went well, which a slow server still has to put on its
+ * disk.
+ */
+int64_t
+rf_change_flush_ms(
+	const struct rf_changes *changes,
+	const struct rf_change *change)
+{
+	uint64_t more_ms;
+	int64_t wait_ms;
+
+	wait_ms = changes->options.patience_ms;
+	more_ms = change->loose / CHANGE_FLUSH_RATE * 1000U + change->loose % CHANGE_FLUSH_RATE * 1000U / CHANGE_FLUSH_RATE;
+
+	/* Never more than the longest, unless the patience itself is longer. */
+	if (wait_ms >= CHANGE_FLUSH_MOST_MS)
+		return wait_ms;
+	if (more_ms >= (uint64_t)(CHANGE_FLUSH_MOST_MS - wait_ms))
+		return CHANGE_FLUSH_MOST_MS;
+
+	/* Succeeded: the wait. */
+	return wait_ms + (int64_t)more_ms;
+}
+
+/*
+ * Starts a call of the backend for a change, when a connection stands, that
+ * ends after patience_ms without progress.  A file opened on an earlier
+ * connection is gone: ENOTCONN.
  */
 int
 rf_change_enter(
 	struct rf_changes *changes,
 	struct rf_change *change,
 	struct rf_turn *turn,
+	int64_t patience_ms,
 	int closing)
 {
 	int connected;
@@ -87,7 +115,7 @@ rf_change_enter(
 	if (connected == 0)
 		return CHANGE_LATER;
 
-	error = rf_server_enter(changes->options.server, turn, changes->options.patience_ms, changes->options.patience_ms, 1);
+	error = rf_server_enter(changes->options.server, turn, patience_ms, patience_ms, 1);
 	if (error != 0)
 		return error;
 	if (change->file != NULL && turn->generation != change->generation) {
@@ -156,7 +184,7 @@ rf_change_open_file(
 	backend = rf_server_backend(changes->options.server);
 	memset(&info, 0, sizeof(info));
 	if (change->file == NULL) {
-		error = rf_change_enter(changes, change, &turn, 0);
+		error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
 		if (error != 0)
 			return error;
 		file = NULL;
@@ -207,7 +235,7 @@ rf_change_resize_file(
 		return error;
 
 	backend = rf_server_backend(changes->options.server);
-	error = rf_change_enter(changes, change, &turn, 0);
+	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
 	if (error != 0)
 		return error;
 	change->written = 1;
@@ -282,7 +310,7 @@ rf_change_look_name(
 
 	backend = rf_server_backend(changes->options.server);
 	memset(info, 0, sizeof(*info));
-	error = rf_change_enter(changes, change, &turn, 0);
+	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
 	if (error != 0)
 		return error;
 	error = backend->look(turn.object, &turn.call, change->edit->path, 1, info);
@@ -340,7 +368,7 @@ rf_change_look_handle(
 
 	backend = rf_server_backend(changes->options.server);
 	memset(&info, 0, sizeof(info));
-	error = rf_change_enter(changes, change, &turn, 0);
+	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
 	if (error != 0)
 		return error;
 	error = backend->look_file(turn.object, &turn.call, change->file, &info);
@@ -364,10 +392,16 @@ rf_change_close_file(
 	struct rf_change *change)
 {
 	struct rf_turn turn;
+	int64_t patience_ms;
 	int taken;
 	int error;
 
-	error = rf_change_enter(changes, change, &turn, 1);
+	/* A server may answer the close only after what it has not flushed is on its disk. */
+	patience_ms = changes->options.patience_ms;
+	if (change->loose != 0)
+		patience_ms = rf_change_flush_ms(changes, change);
+
+	error = rf_change_enter(changes, change, &turn, patience_ms, 1);
 	if (error != 0)
 		return error;
 	error = change_close_entered(changes, change, &turn, &taken);
@@ -506,6 +540,7 @@ rf_change_inherit(
 	change->file = older->file;
 	change->generation = older->generation;
 	change->written = older->written;
+	change->loose = older->loose;
 	change->size_low = older->size_low;
 	change->size_high = older->size_high;
 	change->leaving = 1;
