@@ -90,6 +90,7 @@ static int surface_group_native_exception(struct vm_realm *realm, vm_value this_
 static int surface_group_native_tokens(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_internals(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_lower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int surface_group_native_append(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_tokens_array(struct vm_realm *realm, const struct wb_units *source, const struct css_token *tokens, size_t count, vm_value *result);
 static int surface_group_token_fields(struct vm_realm *realm, const struct wb_units *source, const struct css_token *token, struct vm_object *array, uint32_t first);
@@ -103,6 +104,7 @@ static const struct bind_group_native surface_group_common[] = {
 	{ "domException", 2, surface_group_native_exception },
 	{ "tokens", 1, surface_group_native_tokens },
 	{ "lower", 1, surface_group_native_lower },
+	{ "append", 2, surface_group_native_append },
 	{ "brand", 2, surface_group_native_brand },
 	{ "internals", 1, surface_group_native_internals },
 	{ NULL, 0, NULL }
@@ -1469,6 +1471,41 @@ surface_group_native_lower(
 		return error;
 
 	/* Succeeded: the string. */
+	return 0;
+}
+
+/* append(list, value): value as an own property at the end of the array list, past any setter a page put on Array.prototype. */
+static int
+surface_group_native_append(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *list;
+	vm_value given;
+	vm_value value;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The list, an array of the script's own. */
+	given = js_argument(args, count, 0);
+	if (!vm_value_is_object(given))
+		return EINVAL;
+	list = vm_object_of(given);
+	if ((list->flags & VM_OBJECT_ARRAY) == 0U)
+		return EINVAL;
+
+	/* The value at the end: a list holds far fewer elements than an int32 counts. */
+	value = js_argument(args, count, 1);
+	error = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), value, VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is given back. */
+	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 

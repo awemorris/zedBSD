@@ -1124,8 +1124,8 @@ M	CSSNumericValue	max	script:typed-om
 M	CSSNumericValue	min	script:typed-om
 M	CSSNumericValue	mul	script:typed-om
 M	CSSNumericValue	sub	script:typed-om
-M	CSSNumericValue	to	script:typed-om
-M	CSSNumericValue	toSum	script:typed-om
+M	CSSNumericValue	to	script:typed-om-convert
+M	CSSNumericValue	toSum	script:typed-om-convert
 M	CSSNumericValue	type	script:typed-om
 M	CSSNumericValue	parse	script:typed-om-parse
 M	CSSUnitValue	value	script:typed-om
