@@ -144,10 +144,11 @@ struct css_filter {
 #define CSS_HIGHLIGHT_SHADOW 0x08u
 #define CSS_HIGHLIGHT_STROKE 0x10u
 #define CSS_HIGHLIGHT_FILL 0x20u
-/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
-/* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
+/* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child), and whether a script set the time of its animations. */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
+#define CSS_VT_TIMED 4
+/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 #define CSS_VT_TRANSLATE_PENDING (-12345.5f)
 
 /*
