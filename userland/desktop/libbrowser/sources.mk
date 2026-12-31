@@ -271,6 +271,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
+	$(LIBBROWSER_DIR)/webgpu/copy-texture.c \
 	$(LIBBROWSER_DIR)/webgpu/device.c \
 	$(LIBBROWSER_DIR)/webgpu/dispatch.c \
 	$(LIBBROWSER_DIR)/webgpu/encoder.c \
@@ -278,6 +280,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
+	$(LIBBROWSER_DIR)/webgpu/group.c \
+	$(LIBBROWSER_DIR)/webgpu/group-uses.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
 	$(LIBBROWSER_DIR)/webgpu/module.c \
 	$(LIBBROWSER_DIR)/webgpu/module-needs.c \
@@ -290,6 +294,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/texture-object.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/webgpu/wait.c \
+	$(LIBBROWSER_DIR)/webgpu/write-texture.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \
