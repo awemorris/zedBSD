@@ -171,7 +171,7 @@ struct webgpu_run {
 	uint64_t submitted;
 	uint64_t completed;
 	uint8_t open;
-	uint8_t lost;			/* the device is gone: nothing more is recorded or sent */
+	uint8_t lost;			/* nothing more is recorded or sent; what was sent before may still run */
 
 	/* The staging buffers (run-staging.c), and the one the small places are cut from. */
 	struct webgpu_chunk *chunks;
@@ -205,6 +205,7 @@ int webgpu_run_record(struct webgpu_run *run, VkCommandBuffer *command);
 int webgpu_run_send(struct webgpu_run *run);
 int webgpu_run_batch_wait(struct webgpu_run *run, uint64_t serial, uint32_t milliseconds);
 void webgpu_run_finished(struct webgpu_run *run, uint64_t serial);
+int webgpu_run_drain(struct webgpu_run *run, uint32_t milliseconds);
 int webgpu_run_result(struct webgpu_run *run, VkResult result);
 void webgpu_run_lose(struct webgpu_run *run);
 void webgpu_run_submit_close(struct webgpu_run *run);

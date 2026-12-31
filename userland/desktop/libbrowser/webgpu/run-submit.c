@@ -11,8 +11,10 @@
  * with.  At most WEBGPU_RUN_IN_FLIGHT batches are sent and not over.
  *
  * A submit the device refuses, a lost device or a wait that runs out of time
- * makes the run lost: nothing more is recorded or sent, and every call answers
- * EIO.  A failed allocation is ENOMEM and leaves the batch as it was.
+ * makes the run lost: nothing more is recorded or sent, and the calls that
+ * record, send or wait answer EIO.  The batches sent before may still run (a
+ * submit can fail for want of memory), so what they use is kept until they are
+ * over.  A failed allocation is ENOMEM and leaves the batch as it was.
  */
 
 #include "webgpu/run-internal.h"
@@ -189,7 +191,7 @@ webgpu_run_batch_wait(
 /*
  * Takes the batches up to a number as over: their staging memory and what
  * waited for them to be destroyed come back.  The command pools and fences are
- * reset when their slots are used again.
+ * reset when their slots are used again.  A lost run takes them too.
  */
 void
 webgpu_run_finished(
@@ -208,6 +210,38 @@ webgpu_run_finished(
 	run->completed = serial;
 	webgpu_run_staging_reclaim(run);
 	webgpu_run_retire_reclaim(run);
+}
+
+/*
+ * Waits until nothing sent uses the device any more, also on a lost run, and
+ * takes the batches as over.  A lost device answers at once and uses nothing.
+ * Returns 0, or ETIMEDOUT when the work is not known to be over.
+ */
+int
+webgpu_run_drain(
+	struct webgpu_run *run,
+	uint32_t milliseconds)
+{
+	struct webgpu_batch *batch;
+	VkResult result;
+	uint64_t timeout;
+
+	/* Nothing is in flight. */
+	if (run->submitted <= run->completed)
+		return 0;
+
+	/* The fence of the last batch sent signals after every earlier one is over too. */
+	batch = &run->batches[run->submitted % WEBGPU_RUN_SLOTS];
+	timeout = (uint64_t)milliseconds * RUN_MILLISECOND;
+	result = vkWaitForFences(run->device, 1U, &batch->fence, VK_TRUE, timeout);
+	if (result == VK_ERROR_DEVICE_LOST)
+		webgpu_run_lose(run);
+	if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+		return ETIMEDOUT;
+
+	/* Succeeded: all that was sent is over. */
+	webgpu_run_finished(run, run->submitted);
+	return 0;
 }
 
 /*
@@ -244,9 +278,10 @@ webgpu_run_lose(
 }
 
 /*
- * Waits for every batch sent (WEBGPU_RUN_WAIT_MOST at most, after which the run
- * is lost), and destroys what the batches, the staging memory and the retiring
- * hold.  A lost device is not waited for.  A batch not sent is dropped.
+ * Waits for every batch sent, on a lost run too (WEBGPU_RUN_WAIT_MOST at most,
+ * after which the run is lost and what they use is destroyed anyway), and
+ * destroys what the batches, the staging memory and the retiring hold.  A batch
+ * not sent is dropped.
  */
 void
 webgpu_run_submit_close(
@@ -256,11 +291,9 @@ webgpu_run_submit_close(
 	int error;
 
 	/* The work sent finishes first. */
-	if (!run->lost && run->submitted > run->completed) {
-		error = webgpu_run_batch_wait(run, run->submitted, WEBGPU_RUN_WAIT_MOST);
-		if (error != 0)
-			webgpu_run_lose(run);
-	}
+	error = webgpu_run_drain(run, WEBGPU_RUN_WAIT_MOST);
+	if (error != 0)
+		webgpu_run_lose(run);
 
 	/* What the batches used goes, then the batches. */
 	run->open = 0U;

@@ -48,9 +48,12 @@ $directory/base/vector.c
 userland/tests/browser-threads/threads-posix.c
 "
 
-# The list of sources is split into words on purpose.
+# The calls the test refuses or watches.
+wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer"
+
+# The lists of sources and wraps are split into words on purpose.
 # shellcheck disable=SC2086
-"$cc" $cflags $includes $sources -lvulkan -lpthread -o "$work/test" || {
+"$cc" $cflags $includes $sources $wraps -lvulkan -lpthread -o "$work/test" || {
 	echo "$name: FAIL (build)"
 	exit 1
 }

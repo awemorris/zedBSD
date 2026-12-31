@@ -10,9 +10,10 @@
  * batch may still use is queued with the number of the batch being recorded and
  * destroyed once that batch is over.
  *
- * When there is no memory to queue it, the run sends and waits for that batch
- * and destroys it at once, so nothing is left behind.  A lost device's objects
- * are destroyed at once.
+ * When there is no memory to queue it, the run sends that batch, waits for what
+ * was sent and destroys it at once, so nothing is left behind.  A lost run
+ * sends nothing more, but the batches sent before may still run: what is
+ * retired waits for them, and goes at once when none are.
  */
 
 #include "webgpu/run-internal.h"
@@ -89,13 +90,19 @@ webgpu_run_retire_reclaim(
 	struct webgpu_run *run)
 {
 	struct run_retired *items;
+	uint64_t through;
 	size_t over;
 	size_t index;
+
+	/* A lost run sends nothing more: once what was sent is over, what waited for the dropped batch may go too. */
+	through = run->completed;
+	if (run->lost && run->completed == run->submitted)
+		through = run->recording;
 
 	/* The items are in the order of their batches: those of the batches over are first. */
 	items = run->retired.items;
 	for (over = 0U; over < run->retired.count; over++) {
-		if (items[over].serial > run->completed)
+		if (items[over].serial > through)
 			break;
 	}
 
@@ -108,7 +115,7 @@ webgpu_run_retire_reclaim(
 	}
 }
 
-/* Destroys everything that waits; the batches are over or the device is lost. */
+/* Destroys everything that waits; the batches are over, or their wait ran out of time. */
 void
 webgpu_run_retire_close(
 	struct webgpu_run *run)
@@ -131,11 +138,10 @@ run_queue(
 	struct webgpu_run *run,
 	struct run_retired *item)
 {
-	uint64_t over;
 	int error;
 
-	/* Nothing of a lost device waits. */
-	if (run->lost) {
+	/* A lost run with nothing in flight keeps nothing waiting. */
+	if (run->lost && run->submitted == run->completed) {
 		run_destroy(run, item);
 		return;
 	}
@@ -147,16 +153,14 @@ run_queue(
 	if (error == 0)
 		return;
 
-	/* No room: the batches that may use it are sent and waited for. */
-	error = webgpu_run_batch_wait(run, item->serial, WEBGPU_RUN_WAIT_MOST);
-	if (error != 0) {
+	/* No room: the batch being recorded, which may use it, is sent; a send that fails loses the run. */
+	if (!run->lost)
+		(void)webgpu_run_send(run);
+
+	/* It goes once all that was sent is over. */
+	error = webgpu_run_drain(run, WEBGPU_RUN_WAIT_MOST);
+	if (error != 0)
 		webgpu_run_lose(run);
-	} else {
-		over = item->serial;
-		if (over > run->submitted)
-			over = run->submitted;
-		webgpu_run_finished(run, over);
-	}
 	run_destroy(run, item);
 }
 

@@ -41,6 +41,25 @@ struct pending {
 	uint64_t serial;
 };
 
+/*
+ * Failures and watching put in place of the Vulkan calls (the script links
+ * with --wrap): the submits to refuse, the fences waited for and the buffer
+ * whose destroy is watched, with how many waits were done when it went.
+ */
+static unsigned submits_refused;
+static unsigned waits_done;
+static VkBuffer watched_buffer;
+static unsigned watched_destroyed;
+static unsigned waits_at_destroy;
+
+/* The calls the wrappers stand in front of, under the linker's names. */
+VkResult __real_vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence);
+VkResult __real_vkWaitForFences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 all, uint64_t timeout);
+void __real_vkDestroyBuffer(VkDevice device, VkBuffer buffer, const VkAllocationCallbacks *allocator);
+VkResult __wrap_vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence);
+VkResult __wrap_vkWaitForFences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 all, uint64_t timeout);
+void __wrap_vkDestroyBuffer(VkDevice device, VkBuffer buffer, const VkAllocationCallbacks *allocator);
+
 /* A compute shader that does nothing: void main() with a local size of 1. */
 static const uint32_t nothing_shader[] = {
 	0x07230203U, 0x00010000U, 0U, 5U, 0U,
@@ -69,6 +88,8 @@ static void test_retire(struct webgpu_run *run);
 static void test_retire_without_memory(struct webgpu_run *run);
 static void test_close(void);
 static void test_lost(void);
+static void test_refused_submit(int without_memory);
+static int in_flight_then_refused(struct webgpu_run *run, VkBuffer *buffer, struct webgpu_memory *memory);
 
 /* Runs the checks of the batches, the staging memory and the retiring. */
 void
@@ -93,6 +114,61 @@ run_submit_checks(void)
 	/* Closing with work in flight, and after a loss. */
 	test_close();
 	test_lost();
+	test_refused_submit(0);
+	test_refused_submit(1);
+}
+
+/* vkQueueSubmit, refused for want of memory while submits_refused is left. */
+VkResult
+__wrap_vkQueueSubmit(
+	VkQueue queue,
+	uint32_t count,
+	const VkSubmitInfo *submits,
+	VkFence fence)
+{
+	VkResult result;
+
+	if (submits_refused > 0U) {
+		submits_refused--;
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
+	result = __real_vkQueueSubmit(queue, count, submits, fence);
+
+	return result;
+}
+
+/* vkWaitForFences, counting the waits that ended with the work over. */
+VkResult
+__wrap_vkWaitForFences(
+	VkDevice device,
+	uint32_t count,
+	const VkFence *fences,
+	VkBool32 all,
+	uint64_t timeout)
+{
+	VkResult result;
+
+	result = __real_vkWaitForFences(device, count, fences, all, timeout);
+	if (result == VK_SUCCESS)
+		waits_done++;
+
+	return result;
+}
+
+/* vkDestroyBuffer, noting when the watched buffer goes. */
+void
+__wrap_vkDestroyBuffer(
+	VkDevice device,
+	VkBuffer buffer,
+	const VkAllocationCallbacks *allocator)
+{
+	if (buffer != VK_NULL_HANDLE && buffer == watched_buffer) {
+		watched_destroyed++;
+		waits_at_destroy = waits_done;
+	}
+
+	__real_vkDestroyBuffer(device, buffer, allocator);
 }
 
 /* Opens a run on lavapipe. */
@@ -743,7 +819,7 @@ test_close(void)
 	run_check(run.memory_used == 0U && run.allocations == 0U && run.chunks == NULL && run.retired.count == 0U, "closing frees all");
 }
 
-/* After a loss every call answers EIO, retiring destroys at once and closing frees all. */
+/* After a loss every call answers EIO, retiring waits for what was sent and closing frees all. */
 static void
 test_lost(void)
 {
@@ -770,8 +846,6 @@ test_lost(void)
 	error = webgpu_run_send(&run);
 	run_check(error == 0, "sent before the loss");
 
-	/* The device is idle, so that a destroy after the pretended loss is not an early one. */
-	(void)vkDeviceWaitIdle(run.device);
 	webgpu_run_lose(&run);
 	error = webgpu_run_record(&run, &command);
 	run_check(error == EIO && command == VK_NULL_HANDLE, "a lost run records nothing");
@@ -782,7 +856,87 @@ test_lost(void)
 	error = webgpu_run_staging(&run, 16U, 1U, &place);
 	run_check(error == EIO && place.buffer == VK_NULL_HANDLE, "a lost run stages nothing");
 	webgpu_run_retire(&run, WEBGPU_RETIRED_BUFFER, (uint64_t)buffer, &memory);
-	run_check(run.retired.count == 0U, "a lost run destroys at once");
+	run_check(run.retired.count == 1U, "what is in flight keeps a retired buffer");
+
+	/* The batch sent turns out to be over: what waited goes, and later retiring goes at once. */
+	(void)vkDeviceWaitIdle(run.device);
+	webgpu_run_finished(&run, run.submitted);
+	run_check(run.retired.count == 0U, "finished takes a lost run's batches");
+	made = buffer_make(&run, 1024U, VK_BUFFER_USAGE_TRANSFER_DST_BIT, WEBGPU_MEMORY_GPU, &buffer, &memory);
+	if (!made)
+		return;
+	webgpu_run_retire(&run, WEBGPU_RETIRED_BUFFER, (uint64_t)buffer, &memory);
+	run_check(run.retired.count == 0U, "a lost run with nothing in flight destroys at once");
 	webgpu_run_device_close(&run);
 	run_check(run.memory_used == 0U && run.allocations == 0U, "a lost run closes and frees all");
+}
+
+/* A batch in flight that uses a buffer, then a second batch whose submit is refused, which loses the run. */
+static int
+in_flight_then_refused(
+	struct webgpu_run *run,
+	VkBuffer *buffer,
+	struct webgpu_memory *memory)
+{
+	VkCommandBuffer command;
+	int error;
+	int made;
+
+	made = buffer_make(run, 4U * MIB, VK_BUFFER_USAGE_TRANSFER_DST_BIT, WEBGPU_MEMORY_GPU, buffer, memory);
+	if (!made)
+		return 0;
+	error = webgpu_run_record(run, &command);
+	run_check(error == 0, "the batch to leave in flight");
+	vkCmdFillBuffer(command, *buffer, 0U, VK_WHOLE_SIZE, 1U);
+	error = webgpu_run_send(run);
+	run_check(error == 0, "it is sent");
+	error = webgpu_run_record(run, &command);
+	run_check(error == 0, "the batch to refuse");
+	vkCmdFillBuffer(command, *buffer, 0U, VK_WHOLE_SIZE, 2U);
+	submits_refused = 1U;
+	error = webgpu_run_send(run);
+	run_check(error == EIO && run->lost && run->submitted == 1U && run->completed == 0U, "a refused submit loses the run");
+
+	return 1;
+}
+
+/*
+ * A submit refused while a batch is in flight: the buffer retired then is not
+ * destroyed before the fence is waited for, with or without memory to queue it.
+ */
+static void
+test_refused_submit(
+	int without_memory)
+{
+	struct webgpu_run run;
+	struct webgpu_memory memory;
+	VkBuffer buffer;
+	unsigned waits;
+	int opened;
+	int made;
+
+	opened = open_run(&run);
+	if (!opened)
+		return;
+	made = in_flight_then_refused(&run, &buffer, &memory);
+	if (!made)
+		return;
+
+	watched_buffer = buffer;
+	watched_destroyed = 0U;
+	waits = waits_done;
+	if (without_memory) {
+		run.retired.item_size = (size_t)-1 / 2U;
+		webgpu_run_retire(&run, WEBGPU_RETIRED_BUFFER, (uint64_t)buffer, &memory);
+		run.retired.item_size = 0U;
+		run_check(watched_destroyed == 1U && waits_at_destroy > waits, "without memory the fence is waited for before the destroy");
+	} else {
+		webgpu_run_retire(&run, WEBGPU_RETIRED_BUFFER, (uint64_t)buffer, &memory);
+		run_check(watched_destroyed == 0U && run.retired.count == 1U, "a lost run keeps what is in flight");
+	}
+
+	webgpu_run_device_close(&run);
+	run_check(watched_destroyed == 1U && waits_at_destroy > waits, "closing a lost run waits for the fence before the destroy");
+	run_check(run.memory_used == 0U && run.allocations == 0U, "and frees all");
+	watched_buffer = VK_NULL_HANDLE;
 }
