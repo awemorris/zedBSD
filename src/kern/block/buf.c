@@ -285,6 +285,8 @@ struct last_writes {
 	/* The lines that failed since the start, and whether any write succeeded. */
 	unsigned failed_lines;
 	int written;
+	/* The lines whose last try found no memory. */
+	unsigned short_lines;
 	/* Why nothing more is begun: 0, BUF_LEFT_TIME or BUF_LEFT_GONE. */
 	int ended;
 };
@@ -2135,6 +2137,12 @@ buf_write_left(
 
 	left->ended = last.ended;
 	left->failed = last.failed;
+
+	/* The disk did not refuse what only memory was wanted for. */
+	if (last.ended == 0 && last.short_lines != 0)
+		left->no_memory = 1;
+	else if (last.ended == BUF_LEFT_TIME && last.failed == 0)
+		left->no_memory = 1;
 }
 
 /*
@@ -7217,7 +7225,10 @@ last_failed(
 	/* Charges the time the request took. */
 	now = clock_ticks();
 	last->failing += now - began;
-	last->failed++;
+
+	/* A want of memory says nothing of the disk. */
+	if (error != ENOMEM)
+		last->failed++;
 
 	/* A disk that refuses the write, or is gone, takes nothing more. */
 	status = disk_media_status(last->disk);
@@ -7351,6 +7362,10 @@ line_write_left(
 	buffer->b_flags |= BUF_ERROR;
 	if (error != ENOMEM || !retry)
 		buffer->b_flags |= BUF_TRIED;
+
+	/* Counts a line that memory was short for to the last. */
+	if (error == ENOMEM && !retry)
+		last->short_lines++;
 
 	spin_unlock_irqrestore(&buffer->b_lock, irq);
 

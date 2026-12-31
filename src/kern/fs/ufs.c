@@ -1864,7 +1864,7 @@ static int j3_op_begin(struct ufs_mount_state *ms, struct mount *mountp, enum uf
 static int j3_op_begin_relock(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, unsigned flags, struct ufs_j3_op *op, struct inode *inode, int *relocked);
 static void j3_op_end(struct ufs_mount_state *ms, struct ufs_j3_op *op);
 static int j3_charge(struct ufs_j3 *j3, uint32_t sectors, uint32_t ranges, uint32_t freed, int content, int force);
-static void j3_reseal_stopped(struct ufs_mount_state *ms, struct mount *mountp);
+static int j3_reseal_stopped(struct ufs_mount_state *ms, struct mount *mountp);
 static int j3_commit(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_commit_how how);
 static int j3_write_room(struct ufs_mount_state *ms, struct mount *mountp, uint64_t lba, uint32_t count, int hold, int content);
 static void j3_worker_put(struct ufs_j3_worker *worker);
@@ -24443,6 +24443,7 @@ ufs_sync_volume(
 	struct ufs_mount_state *ms;
 	struct disk_tries tries;
 	int stopped;
+	int last;
 	int writable;
 	int journal_error;
 	int written;
@@ -24460,12 +24461,25 @@ ufs_sync_volume(
 	/* Notes whether the volume had stopped before this sync, or never took writes. */
 	stopped = !j3_writable(ms);
 
+	/* The unmount of a stopped volume writes what is left itself. */
+	last = 0;
+	if (stopped)
+		last = mountp->m_unmount_last;
+
 	/* Notes when this sync began: its steps count a failed write once between them. */
 	kern_memset(&tries, 0, sizeof(tries));
 	tries.started = clock_ticks();
 
 	/* Commits the running transaction, and again while a held home is owed. */
-	journal_error = ufs_sync_journal(ms, mountp);
+	journal_error = 0;
+	if (last == 0) {
+		journal_error = ufs_sync_journal(ms, mountp);
+	} else if (last == UNMOUNT_LAST_JOURNAL) {
+		/* Seals the closed transaction once more; only memory is worth another unmount. */
+		error = j3_reseal_stopped(ms, mountp);
+		if (error == ENOMEM)
+			return error;
+	}
 
 	/*
 	 * A commit that failed and left the volume writable does not keep the
@@ -24488,7 +24502,7 @@ ufs_sync_volume(
 	 * These steps write on past a block that cannot be written; content
 	 * that fails for good is given up and noted in tries.
 	 */
-	if (journal_error == 0 || writable) {
+	if (last == 0 && (journal_error == 0 || writable)) {
 		written = buf_sync_counted(mountp->m_disk, &tries);
 		if (written == 0)
 			written = buf_write_unjournaled_counted(mountp->m_disk, &tries);
@@ -27773,6 +27787,13 @@ j3_ordered_seal_prepare(
 	start = clock_ticks();
 	mutex_lock(&j3->lock);
 	batch = j3->ordered_zero_batch;
+
+	/*
+	 * The last seal of a volume that goes away writes one piece at a time,
+	 * so that a failing disk ends it with its first request.
+	 */
+	if (mountp->m_unmount_last == UNMOUNT_LAST_JOURNAL)
+		batch = NULL;
 	if (batch != NULL) {
 		batch->started = 0;
 		batch->error = 0;
@@ -30355,19 +30376,20 @@ j3_charge(
  * failed: it holds whole operations only.  The running transaction is left
  * alone.  Neither lock is held.
  */
-static void
+static int
 j3_reseal_stopped(
 	struct ufs_mount_state *ms,
 	struct mount *mountp)
 {
 	struct ufs_j3 *j3;
 	int closed;
+	int error;
 
 	/* A volume whose transactions are being discarded seals nothing again. */
 	j3 = &ms->j3;
 	closed = 0;
 	if (j3->read_poisoned)
-		return;
+		return 0;
 
 	/* Takes up the closed transaction under both locks, as a close does. */
 	mutex_lock(&ms->lock);
@@ -30378,8 +30400,16 @@ j3_reseal_stopped(
 	mutex_unlock(&ms->lock);
 
 	/* Seals it with the locks let go; a failure is the stop's to report. */
+	error = 0;
 	if (closed)
-		(void)j3_finish_commit(ms, mountp);
+		error = j3_finish_commit(ms, mountp);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing closed is left. */
+	return 0;
 }
 
 /*

@@ -165,7 +165,11 @@ enum values_shorthand {
 	SHORT_SCROLL_PADDING_INLINE,
 	SHORT_SCROLL_PADDING_BLOCK,
 	SHORT_COLUMN_RULE,
-	SHORT_CONTAIN_INTRINSIC_SIZE
+	SHORT_CONTAIN_INTRINSIC_SIZE,
+	/* The scroll timelines' shorthands (values_timeline_property()). */
+	SHORT_ANIMATION_RANGE,
+	SHORT_SCROLL_TIMELINE,
+	SHORT_VIEW_TIMELINE
 };
 
 /*
@@ -798,6 +802,19 @@ static const struct values_name values_names[] = {
 	{ "-webkit-min-logical-height", CSS_PROP_MIN_BLOCK_SIZE },
 	{ "-webkit-max-logical-width", CSS_PROP_MAX_INLINE_SIZE },
 	{ "-webkit-max-logical-height", CSS_PROP_MAX_BLOCK_SIZE },
+	/* The scroll timelines stay last: css_property_name() ends before them while they are not known. */
+	{ "animation-timeline", CSS_PROP_ANIMATION_TIMELINE },
+	{ "animation-range-start", CSS_PROP_ANIMATION_RANGE_START },
+	{ "animation-range-end", CSS_PROP_ANIMATION_RANGE_END },
+	{ "animation-range", SHORT_ANIMATION_RANGE },
+	{ "scroll-timeline-name", CSS_PROP_SCROLL_TIMELINE_NAME },
+	{ "scroll-timeline-axis", CSS_PROP_SCROLL_TIMELINE_AXIS },
+	{ "scroll-timeline", SHORT_SCROLL_TIMELINE },
+	{ "view-timeline-name", CSS_PROP_VIEW_TIMELINE_NAME },
+	{ "view-timeline-axis", CSS_PROP_VIEW_TIMELINE_AXIS },
+	{ "view-timeline-inset", CSS_PROP_VIEW_TIMELINE_INSET },
+	{ "view-timeline", SHORT_VIEW_TIMELINE },
+	{ "timeline-scope", CSS_PROP_TIMELINE_SCOPE },
 	{ NULL, 0 }
 };
 
@@ -2369,6 +2386,9 @@ static int values_effect_list(struct css_parse *parse, int property, const struc
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_timeline_property(int property);
+static void values_animation_timeline(struct css_declaration *out, size_t *made);
+static int values_timeline_shorthand(struct css_parse *parse, int shorthand, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_animation_one(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made, const char **fill_text);
 static void values_ident_text(const struct css_token *token, int property_name, char *text, size_t size);
 static int values_transition(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2586,7 +2606,7 @@ css_property_name(
 	/* Counts the table once; the count is stored whole, so another thread never reads a partial one. */
 	if (count == 0) {
 		counted = 0;
-		while (values_names[counted].name != NULL)
+		while (values_names[counted].name != NULL && (!values_timeline_property(values_names[counted].property) || css_timelines_enabled()))
 			counted++;
 		count = counted;
 	}
@@ -2661,8 +2681,12 @@ css_property_lookup(
 		if (slot == 0)
 			break;
 		same = css_ident_equal(name, values_names[slot - 1U].name);
-		if (same)
+		if (same) {
+			/* A scroll timeline's name is unknown while they are not asked for. */
+			if (values_timeline_property(values_names[slot - 1U].property) && !css_timelines_enabled())
+				break;
 			return values_names[slot - 1U].property;
+		}
 		hash++;
 	}
 
@@ -3033,6 +3057,12 @@ css_parse_property(
 		return values_background(parse, tokens, count, out, out_count);
 	case SHORT_ANIMATION:
 		return values_animation(parse, tokens, count, out, out_count);
+	case SHORT_ANIMATION_RANGE:
+		return values_timeline_shorthand(parse, CSS_TIMELINE_SHORT_RANGE, tokens, count, out, out_count);
+	case SHORT_SCROLL_TIMELINE:
+		return values_timeline_shorthand(parse, CSS_TIMELINE_SHORT_SCROLL, tokens, count, out, out_count);
+	case SHORT_VIEW_TIMELINE:
+		return values_timeline_shorthand(parse, CSS_TIMELINE_SHORT_VIEW, tokens, count, out, out_count);
 	case SHORT_TRANSITION:
 		return values_transition(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_POSITION:
@@ -10640,6 +10670,10 @@ values_single(
 		return 0;
 	}
 
+	/* The scroll timelines' longhands: lists of their own. */
+	if (property >= CSS_PROP_ANIMATION_TIMELINE && property <= CSS_PROP_TIMELINE_SCOPE)
+		return css_timeline_parse(parse, property, tokens, count, value);
+
 	/* anchor-name and anchor-scope: none (anchor-scope also all) or names. */
 	if (property == CSS_PROP_ANCHOR_NAME || property == CSS_PROP_ANCHOR_SCOPE) {
 		if (count == 1 && css_ident_equal(&tokens[0], "none")) {
@@ -15081,6 +15115,24 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_ANIMATION_ITERATION_COUNT, value);
 		values_add(out, made, CSS_PROP_ANIMATION_DIRECTION, value);
 		values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, value);
+		if (css_timelines_enabled()) {
+			values_add(out, made, CSS_PROP_ANIMATION_TIMELINE, value);
+			values_add(out, made, CSS_PROP_ANIMATION_RANGE_START, value);
+			values_add(out, made, CSS_PROP_ANIMATION_RANGE_END, value);
+		}
+		return;
+	case SHORT_ANIMATION_RANGE:
+		values_add(out, made, CSS_PROP_ANIMATION_RANGE_START, value);
+		values_add(out, made, CSS_PROP_ANIMATION_RANGE_END, value);
+		return;
+	case SHORT_SCROLL_TIMELINE:
+		values_add(out, made, CSS_PROP_SCROLL_TIMELINE_NAME, value);
+		values_add(out, made, CSS_PROP_SCROLL_TIMELINE_AXIS, value);
+		return;
+	case SHORT_VIEW_TIMELINE:
+		values_add(out, made, CSS_PROP_VIEW_TIMELINE_NAME, value);
+		values_add(out, made, CSS_PROP_VIEW_TIMELINE_AXIS, value);
+		values_add(out, made, CSS_PROP_VIEW_TIMELINE_INSET, value);
 		return;
 	case SHORT_TRANSITION:
 		values_add(out, made, CSS_PROP_TRANSITION_PROPERTY, value);
@@ -16295,8 +16347,12 @@ values_animation(
 	}
 
 	/* One animation: each longhand has its value. */
-	if (entries == 1)
-		return values_animation_one(parse, tokens, end, out, made, NULL);
+	if (entries == 1) {
+		error = values_animation_one(parse, tokens, end, out, made, NULL);
+		if (error == 0)
+			values_animation_timeline(out, made);
+		return error;
+	}
 
 	/* A list for each longhand, with room for the animations a style keeps. */
 	kept = entries > CSS_ANIMATIONS ? CSS_ANIMATIONS : entries;
@@ -16355,9 +16411,72 @@ values_animation(
 			error = ENOMEM;
 		if (error == 0)
 			values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, &value);
+		if (error == 0)
+			values_animation_timeline(out, made);
 	}
 	wb_units_release(&joined);
 	return error;
+}
+
+/* Tells whether a property number is one of the scroll timelines' (a longhand's or a shorthand's). */
+static int
+values_timeline_property(
+	int property)
+{
+	/* The longhands stand together, and so do the shorthands. */
+	return (property >= CSS_PROP_ANIMATION_TIMELINE && property <= CSS_PROP_TIMELINE_SCOPE) ||
+	    (property >= SHORT_ANIMATION_RANGE && property <= SHORT_VIEW_TIMELINE);
+}
+
+/*
+ * The animation shorthand also gives animation-timeline and the range their
+ * initial values (it cannot write others).
+ */
+static void
+values_animation_timeline(
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value value;
+
+	/* Only while the scroll timelines are known. */
+	if (!css_timelines_enabled())
+		return;
+
+	/* A list of none is the initial value. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_TIMELINE;
+	values_add(out, made, CSS_PROP_ANIMATION_TIMELINE, &value);
+	values_add(out, made, CSS_PROP_ANIMATION_RANGE_START, &value);
+	values_add(out, made, CSS_PROP_ANIMATION_RANGE_END, &value);
+}
+
+/* Parses a shorthand of the scroll timelines into its longhands' declarations. */
+static int
+values_timeline_shorthand(
+	struct css_parse *parse,
+	int shorthand,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value values[CSS_TIMELINE_SHORT_MOST];
+	int properties[CSS_TIMELINE_SHORT_MOST];
+	size_t parsed;
+	size_t at;
+	int error;
+
+	/* The longhands' lists. */
+	parsed = 0;
+	error = css_timeline_shorthand_parse(parse, shorthand, tokens, count, properties, values, &parsed);
+	if (error != 0)
+		return error;
+	for (at = 0; at < parsed; at++)
+		values_add(out, made, properties[at], &values[at]);
+
+	/* Succeeded: the longhands are declared. */
+	return 0;
 }
 
 /*

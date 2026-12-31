@@ -39,6 +39,8 @@ $directory/webgpu/client-buffer.c
 $directory/webgpu/compute-pass.c
 $directory/webgpu/render-attachment.c
 $directory/webgpu/render-pass.c
+$directory/webgpu/draw.c
+$directory/webgpu/bundle.c
 $directory/webgpu/compute-pipeline.c
 $directory/webgpu/render-pipeline.c
 $directory/webgpu/layout-default.c
@@ -162,6 +164,7 @@ tests/browser-webgpu-compute-cases.c
 tests/browser-webgpu-vertex-cases.c
 tests/browser-webgpu-render-cases.c
 tests/browser-webgpu-render-pass-cases.c
+tests/browser-webgpu-draw-cases.c
 userland/tests/browser-threads/threads-posix.c
 tests/browser-webgpu-copy-cases.c
 tests/browser-webgpu-group-cases.c

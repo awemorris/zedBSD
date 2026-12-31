@@ -13244,6 +13244,7 @@ fat_sync_volume(
 	uint64_t started;
 	uint8_t dirty;
 	int due;
+	int quiet;
 	int error;
 
 	/* A mount this driver did not make has no state. */
@@ -13310,7 +13311,12 @@ fat_sync_volume(
 	/* The cached sector and the disk are flushed in turn. */
 	if (error == 0)
 		error = fat_engine_flush(state);
-	if (error == 0)
+
+	/* The unmount of a stopped volume flushes the disk itself, once. */
+	quiet = 0;
+	if (state->read_only && mountp->m_unmount_last != 0)
+		quiet = 1;
+	if (error == 0 && !quiet)
 		error = fat_disk_sync(state);
 
 	/* A write of the volume's own that failed its last try stops it. */
@@ -13335,6 +13341,12 @@ fat_sync_volume(
 			state->lost_count++;
 		}
 		error = 0;
+	}
+
+	/* An unmount that has already told of the stop tells of no loss again. */
+	if (quiet) {
+		state->lost_synced = state->lost_count;
+		state->content_error = 0;
 	}
 
 	/* A sync that otherwise succeeded tells of a loss once. */
