@@ -656,6 +656,7 @@ session_tape_of(
 {
 	const struct bind_tape_item *head;
 	size_t mark;
+	int stored;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -678,6 +679,15 @@ session_tape_of(
 	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0)) {
 		bind_port_drop(window, tape);
 		status = EINVAL;
+	}
+
+	/* A state is stored, which a WebAssembly.Module may not be. */
+	stored = bind_tape_stored(tape);
+	if (status == 0 && !stored) {
+		bind_tape_release(tape);
+		status = bind_throw_dom(realm, "DataCloneError",
+		    "Failed to execute 'pushState' on 'History': A WebAssembly.Module can not be serialized for storage.");
+		return vm_pin_return(realm->heap, mark, status);
 	}
 	if (status != 0) {
 		bind_tape_release(tape);

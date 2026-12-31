@@ -619,7 +619,8 @@ struct bind_window;
 /*
  * A message's value written out of its heap (bind/remote.c), for a window
  * of another agent: a list of plain items (undefined, null, booleans,
- * numbers, strings and pictures), which that window's heap reads back.
+ * numbers, strings, pictures and WebAssembly modules), which that window's
+ * heap reads back.
  */
 enum bind_tape_type {
 	BIND_TAPE_UNDEFINED,
@@ -633,9 +634,13 @@ enum bind_tape_type {
 	/* An OffscreenCanvas without a context: its size. */
 	BIND_TAPE_OFFSCREEN,
 	/* Bytes of an ArrayBuffer or a Blob, in memory of their own (malloc) that the item owns until a reader takes them. */
-	BIND_TAPE_BYTES
+	BIND_TAPE_BYTES,
+	/* A WebAssembly.Module: a use of its shared module, held by the item, and the origin it was written in. */
+	BIND_TAPE_MODULE
 };
 struct img_bitmap;
+struct bind_origin;
+struct wasm_shared_module;
 struct bind_tape_item {
 	int type;
 	double number;
@@ -648,6 +653,9 @@ struct bind_tape_item {
 	int straight;
 	uint64_t width;
 	uint64_t height;
+	/* A module's, and the origin only it may be read in (malloc). */
+	struct wasm_shared_module *module;
+	struct bind_origin *origin;
 };
 struct bind_tape {
 	struct wb_vector items;
@@ -1701,6 +1709,8 @@ struct bind_window;
 /* Windows of other agents (remote.c). */
 void bind_tape_init(struct bind_tape *tape);
 void bind_tape_release(struct bind_tape *tape);
+/* Tells whether a tape may be stored: 0 for one that holds a WebAssembly.Module, which only a message carries. */
+int bind_tape_stored(const struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
 /* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
