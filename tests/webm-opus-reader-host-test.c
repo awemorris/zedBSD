@@ -128,6 +128,8 @@ main(
 
 	/* Every check passed. */
 	printf("webm-opus-reader-host-test: PASS (%lu checks)\n", test_checks);
+
+	/* Succeeded: every check held. */
 	return 0;
 }
 
@@ -155,6 +157,8 @@ test_random(void)
 	test_seed ^= test_seed << 13;
 	test_seed ^= test_seed >> 17;
 	test_seed ^= test_seed << 5;
+
+	/* Succeeded: the next number. */
 	return test_seed;
 }
 
@@ -175,6 +179,8 @@ memory_read(
 
 	/* The bytes. */
 	memcpy(data, memory->data + offset, size);
+
+	/* Succeeded: the range was read. */
 	return 0;
 }
 
@@ -196,7 +202,11 @@ open_memory(
 	source.size = size;
 	source.context = memory;
 	error = media_file_open_source(&source, file);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file is open. */
+	return 0;
 }
 
 /* Reads every packet and keeps the times of one track, and why reading stopped. */
@@ -326,6 +336,8 @@ test_preroll_file(
 		webm_cluster(&webm, time);
 		if (video)
 			webm_frame(&webm, 2U, 0, 0x00U);
+
+		/* The sound frame. */
 		webm_frame(&webm, 1U, 0, 0xf8U);
 	}
 
@@ -342,9 +354,13 @@ test_preroll_file(
 			if (error != 0 || packet.track == 0U)
 				break;
 		}
+
+		/* A packet of sound has to follow. */
 		test_check(error == 0, "pre-roll packet", error, 0);
 		if (error == 0)
 			test_check(packet.pts_us == want_us, "pre-roll time", packet.pts_us, want_us);
+
+		/* Done with the file. */
 		media_file_close(file);
 	}
 
@@ -396,7 +412,11 @@ test_laces(void)
 
 	/* The packets' own lengths (10, 20 and 2.5 ms), in Xiph and in EBML lacing. */
 	for (i = 0; i < 2; i++) {
-		lacing = i == 0 ? LACE_XIPH : LACE_EBML;
+		lacing = LACE_XIPH;
+		if (i != 0)
+			lacing = LACE_EBML;
+
+		/* The file with that lacing. */
 		webm_start(&webm);
 		opus_track(&webm, 0U, 0U, 0U);
 		webm_cluster(&webm, 0U);
@@ -573,6 +593,8 @@ test_colour_case(
 		test_check(track->colour_present == want_present, "colour present", track->colour_present, want_present);
 		if (want_present)
 			test_check(track->colour_matrix == want_matrix, "colour matrix", track->colour_matrix, want_matrix);
+
+		/* And the range. */
 		test_check(track->full_range == want_full, "full range", track->full_range, want_full);
 		media_file_close(file);
 	}
@@ -817,6 +839,8 @@ test_dops_case(
 			compared = memcmp(track->private_data, head, head_size);
 			test_check(compared == 0, what, compared, 0);
 		}
+
+		/* Done with the file. */
 		media_file_close(file);
 	}
 
@@ -878,6 +902,7 @@ test_vpcc_case(
 	const struct media_track *track;
 	int error;
 	int step;
+	int colr_step;
 
 	/* The vpcC box: version and flags, profile, level, depth and range, primaries, transfer, matrix, no data. */
 	memset(&vpcc, 0, sizeof(vpcc));
@@ -899,14 +924,22 @@ test_vpcc_case(
 	put_number(&body, 64U, 2U);
 	put_number(&body, 64U, 2U);
 	put_number(&body, 0U, 50U);
+	/* Which of the two boxes comes first. */
+	colr_step = 1;
+	if (colr_first)
+		colr_step = 0;
+
+	/* The two boxes, in that order. */
 	for (step = 0; step < 2; step++) {
-		if (step == (colr_first ? 0 : 1)) {
+		if (step == colr_step) {
 			if (colr != NULL)
 				put_box(&body, "colr", colr, colr_size);
 		} else {
 			put_box(&body, "vpcC", vpcc.data, vpcc.length);
 		}
 	}
+
+	/* A file with that sample entry. */
 	memset(&built, 0, sizeof(built));
 	mp4_build(&built, "vide", "vp09", &body);
 
@@ -918,6 +951,8 @@ test_vpcc_case(
 		test_check(track->colour_present == want_present, what, track->colour_present, want_present);
 		if (want_present)
 			test_check(track->colour_matrix == want_matrix, what, track->colour_matrix, want_matrix);
+
+		/* And the range. */
 		test_check(track->full_range == want_full, what, track->full_range, want_full);
 		media_file_close(file);
 	}
@@ -1030,11 +1065,17 @@ load(
 	file = fopen(path, "rb");
 	if (file == NULL)
 		exit(2);
+
+	/* Room for the whole file. */
 	data = malloc(TEST_FILE_MAX);
 	if (data == NULL)
 		exit(2);
+
+	/* Reads it. */
 	*size = fread(data, 1U, TEST_FILE_MAX, file);
 	fclose(file);
+
+	/* Succeeded: the file's bytes, the caller's to free. */
 	return data;
 }
 
@@ -1051,21 +1092,46 @@ load_probe(
 	double seconds;
 	size_t count;
 	char *end;
+	const char *got;
+	double rounding;
 
 	/* The list beside the file. */
 	snprintf(path, sizeof(path), "%s/%s.probe", folder, name);
 	file = fopen(path, "r");
 	if (file == NULL)
 		exit(2);
+
+	/* No time is read yet. */
 	count = 0;
-	while (count < TEST_PACKETS && fgets(line, sizeof(line), file) != NULL) {
+	for (;;) {
+		/* No more than there is room for. */
+		if (count >= TEST_PACKETS)
+			break;
+
+		/* The next line. */
+		got = fgets(line, sizeof(line), file);
+		if (got == NULL)
+			break;
+
+		/* A line without a number is passed over. */
 		seconds = strtod(line, &end);
 		if (end == line)
 			continue;
-		times[count] = (int64_t)(seconds * 1000000.0 + (seconds < 0.0 ? -0.5 : 0.5));
+
+		/* Rounded to the nearest microsecond. */
+		rounding = 0.5;
+		if (seconds < 0.0)
+			rounding = -0.5;
+
+		/* Keeps the time. */
+		times[count] = (int64_t)(seconds * 1000000.0 + rounding);
 		count++;
 	}
+
+	/* The count of times read. */
 	fclose(file);
+
+	/* Succeeded: the count of times read. */
 	return count;
 }
 
@@ -1100,11 +1166,15 @@ test_made_times(
 			difference = times.pts[i] - probed[i];
 			if (difference < 0)
 				difference = -difference;
+
+			/* The first time too far off fails the file. */
 			if (difference > tolerance) {
 				test_check(0, name, times.pts[i], probed[i]);
 				break;
 			}
 		}
+
+		/* Done with the file. */
 		media_file_close(file);
 	}
 
@@ -1137,9 +1207,13 @@ test_made_header(
 			compared = -1;
 			if (track->private_size == 19U)
 				compared = memcmp(track->private_data, "OpusHead\x01\x02", 10U);
+
+			/* Its private data is a stereo OpusHead. */
 			test_check(compared == 0, names[i], (long long)track->private_size, 19);
 			media_file_close(file);
 		}
+
+		/* Done with the bytes. */
 		free(data);
 	}
 }
@@ -1169,6 +1243,8 @@ test_made_seek(
 			test_check(packet.pts_us <= 9920000, "seek is early enough", packet.pts_us, 9920000);
 			test_check(packet.pts_us > 9700000, "seek is not too early", packet.pts_us, 9700000);
 		}
+
+		/* Done with the file. */
 		media_file_close(file);
 	}
 
@@ -1230,6 +1306,8 @@ exercise(
 		if (error != 0)
 			break;
 	}
+
+	/* A few times, from the start to past the end. */
 	times[0] = 0;
 	times[1] = 1000000;
 	times[2] = 10000000;
@@ -1242,6 +1320,8 @@ exercise(
 				break;
 		}
 	}
+
+	/* Done with the file. */
 	media_file_close(file);
 }
 
@@ -1259,6 +1339,8 @@ test_damaged_file(
 	copy = malloc(size);
 	if (copy == NULL)
 		exit(2);
+
+	/* One changed byte, many times. */
 	for (i = 0; i < TEST_CASES / 8U; i++) {
 		/* One changed byte. */
 		memcpy(copy, data, size);
@@ -1274,9 +1356,13 @@ test_damaged_file(
 		copy = malloc(at);
 		if (copy == NULL)
 			exit(2);
+
+		/* The start of the file. */
 		memcpy(copy, data, at);
 		exercise(copy, at);
 	}
+
+	/* Done with the copy. */
 	free(copy);
 	test_check(1, "damaged files", 0, 0);
 }

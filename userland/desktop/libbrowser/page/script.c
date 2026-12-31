@@ -9255,7 +9255,7 @@ script_settle_rounds(
 			return error;
 		page_media_process(page);
 		bind_web_audio_process(page);
-		bind_webgl_process(page);
+		bind_webgl_process(page->heap);
 
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in

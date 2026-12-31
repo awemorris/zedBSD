@@ -176,6 +176,8 @@ main(
 
 	/* Every check passed. */
 	printf("webm-stream-host-test: PASS (%lu checks)\n", test_checks);
+
+	/* Succeeded: every check held. */
 	return 0;
 }
 
@@ -203,6 +205,8 @@ test_random(void)
 	test_seed ^= test_seed << 13;
 	test_seed ^= test_seed >> 17;
 	test_seed ^= test_seed << 5;
+
+	/* Succeeded: the next number. */
 	return test_seed;
 }
 
@@ -245,7 +249,9 @@ record_init(
 		put_number(&record->events, (uint64_t)track->delay_us, 8U);
 		put_number(&record->events, track->info.private_size, 8U);
 		put_bytes(&record->events, track->info.private_data, track->info.private_size);
-		if (i == 0 && track->info.private_size <= sizeof(record->head) && track->info.private_size != 0) {
+		if (i == 0 &&
+		    track->info.private_size <= sizeof(record->head) &&
+		    track->info.private_size != 0) {
 			memcpy(record->head, track->info.private_data, track->info.private_size);
 			record->private_data = track->info.private_data;
 		}
@@ -337,11 +343,19 @@ append(
 	piece = malloc(size == 0 ? 1U : size);
 	if (piece == NULL)
 		exit(2);
+
+	/* The caller's bytes, in the copy. */
 	if (size != 0)
 		memcpy(piece, data, size);
+
+	/* Appended from the copy, which goes at once. */
 	error = media_webm_stream_append(parser, piece, size, &callbacks);
 	free(piece);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parser took the piece. */
+	return 0;
 }
 
 /* Appends a stream in pieces; returns the first error. */
@@ -363,11 +377,15 @@ feed(
 		take = size - at;
 		if (mode > 0 && take > (size_t)mode)
 			take = (size_t)mode;
+
+		/* A random length caps the piece. */
 		if (mode == FEED_RANDOM) {
 			limit = 1U + test_random() % 97U;
 			if (take > limit)
 				take = limit;
 		}
+
+		/* Appended; the first error stops the feed. */
 		error = append(parser, record, data + at, take);
 		if (error != 0)
 			return error;
@@ -389,6 +407,8 @@ parser_new(void)
 	test_check(error == 0, "create", error, 0);
 	if (error != 0)
 		exit(2);
+
+	/* Succeeded: the parser is made. */
 	return parser;
 }
 
@@ -501,6 +521,8 @@ build_av(
 		webm_cluster_unknown(&webm, 0U);
 	else
 		webm_cluster(&webm, 0U);
+
+	/* Its blocks, sound and pictures in turn. */
 	add_block(stream, &webm, 1U, 0, 1, sound[0], 2U);
 	add_block(stream, &webm, 2U, 0, 1, picture[0], 3U);
 	add_block(stream, &webm, 1U, 20, 1, sound[1], 2U);
@@ -512,6 +534,8 @@ build_av(
 		webm_cluster_unknown(&webm, 1000U);
 	else
 		webm_cluster(&webm, 1000U);
+
+	/* Its blocks; then the file is put together. */
 	add_block(stream, &webm, 2U, 0, 1, picture[2], 3U);
 	add_block(stream, &webm, 1U, 0, 1, sound[3], 2U);
 	add_block(stream, &webm, 1U, 20, 1, sound[4], 2U);
@@ -537,8 +561,12 @@ build_end(
 	stream->cluster_count = webm->cluster_count;
 	for (i = 0; i < webm->cluster_count; i++)
 		stream->cluster_start[i] = stream->init_length + (size_t)webm->cluster_offset[i];
+
+	/* The ends of the blocks too. */
 	for (i = 0; i < stream->block_count; i++)
 		stream->block_end[i] += stream->init_length;
+
+	/* The builder is done with. */
 	webm_free(webm);
 }
 
@@ -647,8 +675,12 @@ test_chunks(
 		mode = FEED_RANDOM;
 		if (i == 0)
 			mode = 1;
+
+		/* The second way is seven bytes at a time. */
 		if (i == 1)
 			mode = 7;
+
+		/* The same bytes, cut that way. */
 		record_start(&cut);
 		parser = parser_new();
 		error = feed(parser, &cut, data, size, mode);
@@ -657,10 +689,14 @@ test_chunks(
 		compared = 1;
 		if (cut.events.length == whole.events.length)
 			compared = memcmp(cut.events.data, whole.events.data, whole.events.length);
+
+		/* The two records match byte for byte. */
 		test_check(compared == 0, what, compared, 0);
 		media_webm_stream_destroy(parser);
 		record_end(&cut);
 	}
+
+	/* The whole feed's record goes. */
 	record_end(&whole);
 }
 
@@ -970,6 +1006,7 @@ test_passed_over(void)
 	put_element(&body, ID_ATTACHMENTS, junk, sizeof(junk));
 	put_bytes(&body, webm.clusters.data, webm.clusters.length);
 
+	/* The whole of it, in one piece. */
 	record_start(&record);
 	parser = parser_new();
 	error = feed(parser, &record, body.data, body.length, FEED_WHOLE);
@@ -1026,6 +1063,8 @@ test_cluster_ends(void)
 		} else {
 			put_element(&tail, ends[i], "", 0U);
 		}
+
+		/* The ending element's header arrives. */
 		error = feed(parser, &record, tail.data, tail.length, FEED_WHOLE);
 		test_check(error == 0, "cluster end", error, 0);
 		if (ends[i] == ID_CLUSTER) {
@@ -1034,6 +1073,8 @@ test_cluster_ends(void)
 		} else {
 			test_check(media_webm_stream_in_segment(parser) == 0, "out of the cluster", media_webm_stream_in_segment(parser), 0);
 		}
+
+		/* This case's parser and bytes go. */
 		media_webm_stream_destroy(parser);
 		record_end(&record);
 		buffer_free(&tail);
@@ -1071,6 +1112,7 @@ test_in_segment(void)
 	int error;
 	unsigned cluster;
 	unsigned header;
+	size_t end;
 
 	/* Known clusters, byte by byte: in from the end of a cluster's header to its end. */
 	build_av(&stream, 0, 0, 2000.0);
@@ -1081,17 +1123,30 @@ test_in_segment(void)
 		test_check(error == 0, "in segment append", error, 0);
 		if (error != 0)
 			break;
+
+		/* Whether the parser says it is in a cluster. */
 		in = media_webm_stream_in_segment(parser);
 
 		/* A cluster's header is its 4-byte ID and 8-byte size. */
 		want = 0;
 		for (cluster = 0; cluster < stream.cluster_count; cluster++) {
 			header = 12U;
-			if (at + 1U >= stream.cluster_start[cluster] + header && at + 1U < (cluster + 1U < stream.cluster_count ? stream.cluster_start[cluster + 1U] : stream.bytes.length))
+
+			/* The cluster ends where the next one starts, or with the file. */
+			end = stream.bytes.length;
+			if (cluster + 1U < stream.cluster_count)
+				end = stream.cluster_start[cluster + 1U];
+
+			/* Past its header and short of its end. */
+			if (at + 1U >= stream.cluster_start[cluster] + header && at + 1U < end)
 				want = 1;
 		}
+
+		/* The parser agrees with the offsets. */
 		test_check(in == want, "in segment of known clusters", in, want);
 	}
+
+	/* The known clusters are done. */
 	media_webm_stream_destroy(parser);
 	record_end(&record);
 	stream_free(&stream);
@@ -1143,6 +1198,8 @@ test_truncated(void)
 		add_block(&stream, &webm, 1U, 20, 1, opus, 2U);
 		add_block(&stream, &webm, 1U, 40, 1, opus, 2U);
 	}
+
+	/* The file of them. */
 	build_end(&stream, &webm);
 	test_check(stream.bytes.length <= 2048U, "truncated stream size", (long long)stream.bytes.length, 2048);
 
@@ -1162,17 +1219,23 @@ test_truncated(void)
 				break;
 			}
 		}
+
+		/* The rest, from that cluster on. */
 		error = feed(parser, &record, stream.bytes.data + from, stream.bytes.length - from, FEED_WHOLE);
 
 		/* Without an initialization segment no cluster is taken. */
 		if (cut < stream.init_length) {
 			if (from < stream.bytes.length)
 				test_check(error == EINVAL, "truncated before the init", error, EINVAL);
+
+			/* No segment and no frame came of it. */
 			test_check(record.inits == 0U && record.frame_count == 0U, "truncated init", record.inits, 0);
 			media_webm_stream_destroy(parser);
 			record_end(&record);
 			continue;
 		}
+
+		/* With the initialization segment, the rest is taken. */
 		test_check(error == 0, "truncated rest", error, 0);
 
 		/* The whole blocks before the cut and the blocks of the clusters after it. */
@@ -1181,10 +1244,14 @@ test_truncated(void)
 			if (stream.block_end[i] <= cut || stream.cluster_start[stream.block_cluster[i]] >= from)
 				want++;
 		}
+
+		/* Exactly those frames came. */
 		test_check(record.frame_count == want, "truncated frames", (long long)record.frame_count, (long long)want);
 		media_webm_stream_destroy(parser);
 		record_end(&record);
 	}
+
+	/* The stream goes. */
 	stream_free(&stream);
 }
 
@@ -1239,6 +1306,8 @@ test_limits(void)
 			error = append(parser, &record, head.data, head.length);
 			test_check(error == EINVAL, "after EFBIG", error, EINVAL);
 		}
+
+		/* This size's parser goes. */
 		buffer_free(&head);
 		media_webm_stream_destroy(parser);
 		record_end(&record);
@@ -1302,6 +1371,8 @@ test_order_case(
 		test_check(error == 0, what, error, 0);
 		stream_free(&good);
 	}
+
+	/* The parser and the record go. */
 	media_webm_stream_destroy(parser);
 	record_end(&record);
 }
@@ -1507,8 +1578,15 @@ test_order(void)
 			opus_track(&webm, 0U, 0U, 0U);
 			webm.tracks[t].number = t + 1U;
 		}
+
+		/* A cluster of no block ends the case. */
 		webm_cluster(&webm, 0U);
-		cluster_case(i == 4U ? "four tracks" : "five tracks", &webm, i == 4U ? 0 : ENOTSUP);
+
+		/* Four are taken, five are refused. */
+		if (i == 4U)
+			cluster_case("four tracks", &webm, 0);
+		else
+			cluster_case("five tracks", &webm, ENOTSUP);
 	}
 }
 
@@ -1582,6 +1660,7 @@ test_damaged(void)
 	struct stream *stream;
 	unsigned char *copy;
 	size_t size;
+	uint32_t draw;
 	unsigned i;
 	int error;
 	int again;
@@ -1594,9 +1673,14 @@ test_damaged(void)
 		copy = malloc(stream->bytes.length);
 		if (copy == NULL)
 			exit(2);
+
+		/* The copy that is damaged. */
 		memcpy(copy, stream->bytes.data, stream->bytes.length);
 		size = stream->bytes.length;
-		if (test_random() % 3U == 0U)
+
+		/* Cut short, or one byte changed. */
+		draw = test_random();
+		if (draw % 3U == 0U)
 			size = test_random() % (size + 1U);
 		else
 			copy[test_random() % size] ^= (unsigned char)(1U + test_random() % 255U);
@@ -1620,6 +1704,8 @@ test_damaged(void)
 		record_end(&record);
 		free(copy);
 	}
+
+	/* The two streams go. */
 	stream_free(&streams[0]);
 	stream_free(&streams[1]);
 }
@@ -1656,6 +1742,8 @@ test_made(
 	test_check(error == 0, name, error, 0);
 	if (error != 0)
 		exit(2);
+
+	/* The file reader's bytes are gathered as it goes. */
 	memset(&want, 0, sizeof(want));
 	index = 0;
 	for (;;) {
@@ -1670,9 +1758,13 @@ test_made(
 			test_check(record.frames[index].keyframe == packet.keyframe, name, record.frames[index].keyframe, packet.keyframe);
 			test_check(record.frames[index].pts_us == packet.pts_us + record.delays[packet.track], name, record.frames[index].pts_us, packet.pts_us + record.delays[packet.track]);
 		}
+
+		/* Its bytes go after the others. */
 		put_bytes(&want, packet.data, packet.size);
 		index++;
 	}
+
+	/* It read to the end, and as many packets as frames. */
 	test_check(error == ENODATA, name, error, ENODATA);
 	test_check(index == record.frame_count && index > 0U, name, (long long)record.frame_count, (long long)index);
 	media_file_close(file);
@@ -1681,6 +1773,8 @@ test_made(
 	compared = 1;
 	if (want.length == record.payload.length)
 		compared = memcmp(want.data, record.payload.data, want.length);
+
+	/* They must be the same. */
 	test_check(compared == 0, name, (long long)record.payload.length, (long long)want.length);
 	test_chunks(data, size, name);
 	record_end(&record);
@@ -1704,12 +1798,18 @@ load(
 	stream = fopen(path, "rb");
 	if (stream == NULL)
 		exit(2);
+
+	/* Room for the largest file the test takes. */
 	data = malloc(TEST_FILE_MAX);
 	if (data == NULL)
 		exit(2);
+
+	/* The whole of it. */
 	*size = fread(data, 1U, TEST_FILE_MAX, stream);
 	fclose(stream);
 	if (*size == 0 || *size == TEST_FILE_MAX)
 		exit(2);
+
+	/* Succeeded: the file's bytes, the caller's to free. */
 	return data;
 }

@@ -828,7 +828,9 @@ read_visual_entry(
 
 			/* A VP9 configuration of version 1 also says the range and the matrix. */
 			compared = memcmp(child.type, "vpcC", 4U);
-			if (compared == 0 && child.size >= 10U && child.payload[0] == 1U) {
+			if (compared == 0 &&
+			    child.size >= 10U &&
+			    child.payload[0] == 1U) {
 				vpcc_full_range = child.payload[6] & 1U;
 				vpcc_matrix = child.payload[9];
 				vpcc_read = 1;
@@ -838,9 +840,11 @@ read_visual_entry(
 		}
 	}
 
-	/* The vpcC's numbers, when no colr said its own; a matrix of 2 is unspecified. */
+	/* The vpcC's numbers, when no colr said its own. */
 	if (vpcc_read && !colr_read) {
 		info->full_range = vpcc_full_range;
+
+		/* A matrix of 2 is unspecified. */
 		if (vpcc_matrix != 2U) {
 			info->colour_present = 1;
 			info->colour_matrix = vpcc_matrix;
@@ -955,7 +959,8 @@ keep_opus_head(
 	/* Family 0 is mono or stereo; every family has a channel. */
 	channels = data[1];
 	family = data[10];
-	if (channels == 0U || (family == 0U && channels > 2U))
+	if (channels == 0U ||
+	    (family == 0U && channels > 2U))
 		return EINVAL;
 
 	/* Another family's mapping: the stream and coupled counts and a byte a channel. */

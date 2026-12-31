@@ -6784,7 +6784,7 @@ remote_round_page(
 		/* The media's engines: their states and the pictures due; the news of the audio contexts; and the WebGL contexts let go. */
 		page_media_process(remote->own);
 		bind_web_audio_process(remote->own);
-		bind_webgl_process(remote->own);
+		bind_webgl_process(remote->own->heap);
 	}
 
 	/* What a layout or a scroll brought under the mouse hears of it. */

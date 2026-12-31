@@ -229,6 +229,8 @@ mse_type_kinds(
 	status = vm_to_string(realm, value, &type);
 	if (status != 0)
 		return status;
+
+	/* As UTF-8. */
 	wb_buffer_init(&bytes);
 	status = vm_string_to_utf8(type, &bytes);
 	if (status != 0) {
@@ -241,8 +243,10 @@ mse_type_kinds(
 	*kinds = 0;
 	error = wb_media_type_check(wb_buffer_string(&bytes), bytes.length, MEDIA_TYPE_MSE, &answer, kinds);
 	wb_buffer_release(&bytes);
-	if (error != 0 || answer != MEDIA_TYPE_PROBABLY)
-		return bind_throw_dom(realm, "NotSupportedError", "The type is not supported.");
+	if (error != 0 || answer != MEDIA_TYPE_PROBABLY) {
+		status = bind_throw_dom(realm, "NotSupportedError", "The type is not supported.");
+		return status;
+	}
 
 	/* Succeeded: the type is taken. */
 	return 0;
@@ -703,7 +707,7 @@ mse_native_reset(
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The host's store, the numbers and the new type ('' for abort()). */
+	/* The host's store and the numbers. */
 	*result = VM_VALUE_UNDEFINED;
 	error = mse_calls(realm, &calls);
 	if (error != 0)
@@ -716,12 +720,18 @@ mse_native_reset(
 	status = mse_id_argument(realm, args, count, 1, &buffer);
 	if (status != 0)
 		return status;
+
+	/* The new type's text ('' for abort()). */
 	status = vm_to_string(realm, js_argument(args, count, 2), &type);
 	if (status != 0)
 		return status;
 
 	/* A new type has to be one that Media Source Extensions take, and says its kinds. */
-	change = type->length != 0U;
+	change = 0;
+	if (type->length != 0U)
+		change = 1;
+
+	/* abort() says no kinds. */
 	kinds = 0;
 	if (change) {
 		status = mse_type_kinds(realm, js_argument(args, count, 2), &kinds);

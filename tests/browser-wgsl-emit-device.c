@@ -98,7 +98,7 @@ static uint32_t device_memory_type(uint32_t bits, VkMemoryPropertyFlags flags);
 static int device_buffer_create(struct device_buffer *buffer, size_t size, VkBufferUsageFlags usage, const void *data);
 static void device_buffer_destroy(struct device_buffer *buffer);
 static size_t device_texel_bytes(uint32_t format);
-static int device_image_create(struct device_image *image, uint32_t format, uint32_t width, uint32_t height, uint32_t layers, uint32_t levels, uint32_t samples, VkImageUsageFlags usage);
+static int device_image_create(struct device_image *image, uint32_t format, uint32_t width, uint32_t height, uint32_t layers, uint32_t levels, uint32_t samples, VkImageUsageFlags usage, uint32_t shape);
 static void device_image_destroy(struct device_image *image);
 static int device_resources(struct device_run *run, struct emit_resource *resources, uint32_t count, VkShaderStageFlags stages);
 static int device_picture_resource(struct device_run *run, uint32_t index, const struct emit_resource *resource);
@@ -558,7 +558,8 @@ device_image_create(
 	uint32_t layers,
 	uint32_t levels,
 	uint32_t samples,
-	VkImageUsageFlags usage)
+	VkImageUsageFlags usage,
+	uint32_t shape)
 {
 	VkImageCreateInfo info;
 	VkImageViewCreateInfo view;
@@ -581,6 +582,15 @@ device_image_create(
 	info.extent.depth = 1U;
 	info.mipLevels = levels;
 	info.arrayLayers = layers;
+	if (shape == EMIT_SHAPE_1D)
+		info.imageType = VK_IMAGE_TYPE_1D;
+	if (shape == EMIT_SHAPE_3D) {
+		info.imageType = VK_IMAGE_TYPE_3D;
+		info.extent.depth = layers;
+		info.arrayLayers = 1U;
+	}
+	if (shape == EMIT_SHAPE_CUBE || shape == EMIT_SHAPE_CUBE_ARRAY)
+		info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
 	info.samples = (VkSampleCountFlagBits)samples;
 	info.tiling = VK_IMAGE_TILING_OPTIMAL;
 	info.usage = usage;
@@ -607,12 +617,20 @@ device_image_create(
 	view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	view.image = image->image;
 	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-	if (layers > 1U)
+	if (layers > 1U || shape == EMIT_SHAPE_ARRAY)
 		view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+	if (shape == EMIT_SHAPE_1D)
+		view.viewType = VK_IMAGE_VIEW_TYPE_1D;
+	if (shape == EMIT_SHAPE_3D)
+		view.viewType = VK_IMAGE_VIEW_TYPE_3D;
+	if (shape == EMIT_SHAPE_CUBE)
+		view.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
+	if (shape == EMIT_SHAPE_CUBE_ARRAY)
+		view.viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
 	view.format = (VkFormat)format;
 	view.subresourceRange.aspectMask = image->aspect;
 	view.subresourceRange.levelCount = levels;
-	view.subresourceRange.layerCount = layers;
+	view.subresourceRange.layerCount = info.arrayLayers;
 	result = vkCreateImageView(device.device, &view, NULL, &image->view);
 	if (result != VK_SUCCESS)
 		return device_failed("vkCreateImageView", result);
@@ -704,7 +722,7 @@ device_picture_resource(
 	usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	if (resource->kind == EMIT_STORAGE_TEXTURE)
 		usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-	status = device_image_create(image, resource->format, resource->width, resource->height, resource->layers, resource->levels, resource->samples, usage);
+	status = device_image_create(image, resource->format, resource->width, resource->height, resource->layers, resource->levels, resource->samples, usage, resource->shape);
 	if (status != 0)
 		return -1;
 
@@ -717,7 +735,7 @@ device_picture_resource(
 	if (resource->kind != EMIT_TEXTURE)
 		return 0;
 
-	/* A nearest, clamping sampler; a comparing one when asked. */
+	/* A nearest sampler, clamping or repeating; a comparing one when asked. */
 	memset(&sampler, 0, sizeof(sampler));
 	sampler.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
 	sampler.magFilter = VK_FILTER_NEAREST;
@@ -726,6 +744,10 @@ device_picture_resource(
 	sampler.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	if (resource->repeat != 0U) {
+		sampler.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+		sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+	}
 	sampler.maxLod = (float)resource->levels;
 	if (resource->compare != 0U) {
 		sampler.compareEnable = VK_TRUE;
@@ -944,17 +966,23 @@ device_level_bytes(
 {
 	uint32_t width;
 	uint32_t height;
+	uint32_t slices;
 
-	/* Each level halves, down to one texel. */
+	/* Each level halves, down to one texel; a 3D picture's slices halve too. */
 	width = resource->width >> level;
 	height = resource->height >> level;
+	slices = resource->layers;
+	if (resource->shape == EMIT_SHAPE_3D)
+		slices = resource->layers >> level;
 	if (width == 0U)
 		width = 1U;
 	if (height == 0U)
 		height = 1U;
+	if (slices == 0U)
+		slices = 1U;
 
 	/* Succeeded: the bytes. */
-	return (size_t)width * height * resource->layers * device_texel_bytes(resource->format);
+	return (size_t)width * height * slices * device_texel_bytes(resource->format);
 }
 
 /* Records the filling of every picture and its move to the layout the shader uses. */
@@ -1000,6 +1028,12 @@ device_upload(
 					copy.imageExtent.width = 1U;
 				if (copy.imageExtent.height == 0U)
 					copy.imageExtent.height = 1U;
+				if (resource->shape == EMIT_SHAPE_3D) {
+					copy.imageSubresource.layerCount = 1U;
+					copy.imageExtent.depth = resource->layers >> level;
+					if (copy.imageExtent.depth == 0U)
+						copy.imageExtent.depth = 1U;
+				}
 				bytes = device_level_bytes(resource, level);
 				if (offset + bytes <= resource->size)
 					vkCmdCopyBufferToImage(run->command, image->staging.buffer, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
@@ -1011,6 +1045,8 @@ device_upload(
 			range.aspectMask = image->aspect;
 			range.levelCount = resource->levels;
 			range.layerCount = resource->layers;
+			if (resource->shape == EMIT_SHAPE_3D)
+				range.layerCount = 1U;
 			memset(&color, 0, sizeof(color));
 			if (resource->size >= sizeof(color))
 				memcpy(&color, resource->data, sizeof(color));
@@ -1057,6 +1093,10 @@ device_download(
 		copy.imageExtent.width = resource->width;
 		copy.imageExtent.height = resource->height;
 		copy.imageExtent.depth = 1U;
+		if (resource->shape == EMIT_SHAPE_3D) {
+			copy.imageSubresource.layerCount = 1U;
+			copy.imageExtent.depth = resource->layers;
+		}
 		vkCmdCopyImageToBuffer(run->command, image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image->staging.buffer, 1U, &copy);
 	}
 
@@ -1301,13 +1341,13 @@ device_render(
 	}
 
 	/* The colour picture, the one it resolves to, and the buffer it is read into. */
-	status = device_image_create(&run->color, format, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+	status = device_image_create(&run->color, format, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, EMIT_SHAPE_FLAT);
 	if (status != 0)
 		return -1;
 	view_count = 1U;
 	views[0] = run->color.view;
 	if (samples > 1U) {
-		status = device_image_create(&run->resolve, format, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, 1U, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+		status = device_image_create(&run->resolve, format, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, 1U, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, EMIT_SHAPE_FLAT);
 		if (status != 0)
 			return -1;
 		views[1] = run->resolve.view;

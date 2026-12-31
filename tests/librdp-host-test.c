@@ -127,6 +127,9 @@ static void test_gfx_rect_bounds(void);
 static void test_server_dimension_bounds(void);
 static void test_security0_exact_bytes(void);
 static void test_client_description(void);
+static void test_general_set(const uint8_t *set, uint16_t extra_flags);
+static void test_demand_active_sets(void);
+static void test_server_order_and_input(const uint8_t *order, const uint8_t *input);
 static void test_core_protocol(uint32_t protocol);
 static void test_resize_before_display_control(void);
 static void test_license_refusals(void);
@@ -255,6 +258,29 @@ static void unexpected_audio_format(void *user, uint32_t rate, uint32_t channels
 static void expect_pictures(const struct rdp_client *c, enum rdp_codec_count codec, uint64_t pictures, uint64_t pixels);
 static void expect_surfaces(const struct rdp_client *c, uint64_t frames, uint32_t created, uint32_t width, uint32_t height);
 static void expect_channels(const struct rdp_client *c, uint32_t opened, uint32_t refused);
+struct ack_ctx;
+struct sec0_peer;
+static void ack_open(struct ack_ctx *x);
+static uint32_t ack_send(struct ack_ctx *x);
+static void ack_reply(struct ack_ctx *x, uint32_t fid, uint32_t queue_depth);
+static void ack_close(struct ack_ctx *x);
+static void scripted_close(struct scripted *x);
+static int feed_io_result(struct rdp_client *c, const uint8_t *data, size_t len);
+static void feed_demand_active(struct rdp_client *c, uint32_t width, uint32_t height);
+static void feed_font_map(struct rdp_client *c);
+static const uint8_t *feed_dynvc(struct scripted *x, const uint8_t *data, size_t len, size_t *length);
+static void expect_damage(const struct gfx_session *g, uint32_t left, uint32_t top, uint32_t right, uint32_t bottom);
+static int demand_active_with_size(uint32_t width, uint32_t height, uint32_t *out_w, uint32_t *out_h);
+static int sec0_send(void *u, const uint8_t *d, size_t n);
+static void sec0_tls(void *u);
+static void sec0_conn(void *u, uint32_t w, uint32_t h);
+static void sec0_auth(void *u, const char *d, const char *us, const char *pw);
+static void sec0_pump(struct rdp_client *c, struct sec0_peer *cp, struct rdp_server *s, struct sec0_peer *sp);
+static uint16_t test_le16(const uint8_t *p);
+static uint32_t test_le32(const uint8_t *p);
+static void test_confirm_active_sets(uint32_t configured, uint32_t layout, uint32_t type, uint32_t subtype);
+static void test_core_keyboard(uint32_t configured, uint32_t layout, uint32_t type, uint32_t subtype);
+static int nla_lookup_cb(void *user, const char *domain, const char *user_name, uint8_t out_nt_hash[16]);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -300,6 +326,7 @@ main(
 	/* Tests byte-identical TLS-only (security=0) output and NLA negotiation/MCS checks. */
 	test_security0_exact_bytes();
 	test_client_description();
+	test_demand_active_sets();
 	test_resize_before_display_control();
 	test_license_refusals();
 	test_reactivation();
@@ -368,6 +395,8 @@ peer_send_bytes(
 	err = rdp_buf_append(&p->tx, data, len);
 	if (err != RDP_OK)
 		return -1;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -417,6 +446,8 @@ peer_on_avc_frame(
 	n = avc->luma.data_len;
 	if (n > 8U)
 		n = 8U;
+
+	/* Keeps the start of the luma data for the test to compare. */
 	if (n > 0U && avc->luma.data != NULL)
 		memcpy(p->last_luma_head, avc->luma.data, n);
 }
@@ -528,6 +559,7 @@ peer_on_auth(
 	if (p->hold_auth != 0)
 		return;
 
+	/* Answers the logon as the test asked. */
 	if (p->reject_auth != 0)
 		assert(rdp_server_reject_auth(p->srv_handle, 0x00000005U) == RDP_OK);
 	else
@@ -751,6 +783,8 @@ test_loopback_session(
 	assert(big_luma != NULL);
 	for (i = 0U; i < 4096U; i++)
 		big_luma[i] = (uint8_t)(i & 0xFFU);
+
+	/* Sends one H.264 frame that covers the whole screen. */
 	rect.left = 0U;
 	rect.top = 0U;
 	rect.right = 1280U;
@@ -905,6 +939,7 @@ test_resize_before_display_control(void)
 	struct rdp_client *c;
 	struct rdp_server *s;
 
+	/* Starts both ends from nothing. */
 	memset(&cp, 0, sizeof(cp));
 	memset(&sp, 0, sizeof(sp));
 	rdp_buf_init(&cp.tx);
@@ -963,6 +998,7 @@ ack_open(
 	struct rdp_client_config ccfg;
 	struct rdp_server_config scfg;
 
+	/* Starts from nothing. */
 	memset(x, 0, sizeof(*x));
 	rdp_buf_init(&x->cp.tx);
 	rdp_buf_init(&x->sp.tx);
@@ -1065,6 +1101,8 @@ test_frame_ack_flow(void)
 		assert(rdp_server_unacked_frames(x.s) < 6U);
 		(void)ack_send(&x);
 	}
+
+	/* Every frame reached the client and every ack came back. */
 	assert(x.cp.frame_count == 101U);
 	assert(rdp_server_unacked_frames(x.s) == 0U);
 
@@ -1089,6 +1127,8 @@ test_frame_ack_flow(void)
 	ack_reply(&x, f[5], 0U);
 	for (k = 0; k < 10; k++)
 		(void)ack_send(&x);
+
+	/* The later acks leave nothing waiting. */
 	assert(rdp_server_unacked_frames(x.s) == 0U);
 	ack_close(&x);
 
@@ -1096,6 +1136,8 @@ test_frame_ack_flow(void)
 	ack_open(&x);
 	for (k = 0; k < 6; k++)
 		f[k] = ack_send(&x);
+
+	/* One ack for the newest frame covers all six. */
 	assert(rdp_server_unacked_frames(x.s) == 6U);
 	ack_reply(&x, f[5], 0U);
 	assert(rdp_server_unacked_frames(x.s) == 0U);
@@ -1131,6 +1173,7 @@ refuse_with(
 	size_t length;
 	uint32_t code;
 
+	/* Makes a client that keeps what it sends. */
 	memset(&cp, 0, sizeof(cp));
 	rdp_buf_init(&cp.tx);
 	memset(&ccb, 0, sizeof(ccb));
@@ -1162,6 +1205,7 @@ refuse_with(
 	assert(code == expected_code);
 	assert(rdp_client_credentials_sent(c) == 0);
 
+	/* Releases the client. */
 	rdp_client_destroy(c);
 	rdp_buf_free(&cp.tx);
 }
@@ -1190,6 +1234,7 @@ feed_io(
 	struct rdp_buf mcs;
 	struct rdp_buf tpkt;
 
+	/* Wraps the message as the server sends it on the I/O channel. */
 	rdp_buf_init(&mcs);
 	rdp_buf_init(&tpkt);
 	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_IO_CHANNEL,
@@ -1208,6 +1253,7 @@ feed_error_info(
 {
 	struct rdp_buf io;
 
+	/* Builds the Set Error Info and feeds it. */
 	rdp_buf_init(&io);
 	assert(rdp_sec_encode_share_data_error_info(&io, 0x000103eaU, RDP_MCS_IO_CHANNEL,
 						    value) == RDP_OK);
@@ -1230,6 +1276,7 @@ scripted_open(
 {
 	struct rdp_callbacks ccb;
 
+	/* Keeps what the client sends. */
 	memset(&ccb, 0, sizeof(ccb));
 	ccb.send_bytes = peer_send_bytes;
 	ccb.on_connected = peer_on_connected;
@@ -1257,6 +1304,7 @@ scripted_connect_channels(
 	struct rdp_callbacks scb;
 	struct rdp_client_config ccfg;
 
+	/* Starts a session whose logon the test holds back. */
 	memset(x, 0, sizeof(*x));
 	x->sp.hold_auth = 1;
 	rdp_buf_init(&x->cp.tx);
@@ -1306,6 +1354,7 @@ feed_io_result(
 	struct rdp_buf tpkt;
 	int error;
 
+	/* Wraps the message as the server sends it. */
 	rdp_buf_init(&mcs);
 	rdp_buf_init(&tpkt);
 	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_IO_CHANNEL,
@@ -1326,6 +1375,7 @@ feed_demand_active(
 {
 	struct rdp_buf io;
 
+	/* Builds the Demand Active and feeds it. */
 	rdp_buf_init(&io);
 	assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, width, height, RDP_MCS_IO_CHANNEL) == RDP_OK);
 	feed_io(c, &io);
@@ -1339,6 +1389,7 @@ feed_font_map(
 {
 	struct rdp_buf io;
 
+	/* Builds the Font Map and feeds it. */
 	rdp_buf_init(&io);
 	assert(rdp_sec_encode_share_data_fontmap(&io, 0x000103EAU, RDP_MCS_IO_CHANNEL) == RDP_OK);
 	feed_io(c, &io);
@@ -1357,12 +1408,14 @@ test_license_refusals(void)
 	struct rdp_failure failure;
 	struct scripted x;
 
+	/* The alert ends the connection, and its code is reported. */
 	scripted_open(&x);
 	assert(feed_io_result(x.c, no_license, sizeof(no_license)) == RDP_ERR_UNSUPPORTED);
 	rdp_client_failure(x.c, &failure);
 	assert(failure.kind == RDP_FAIL_LICENSE && failure.code == 2U);
 	scripted_close(&x);
 
+	/* So does the license request, reported as such. */
 	scripted_open(&x);
 	assert(feed_io_result(x.c, request, sizeof(request)) == RDP_ERR_UNSUPPORTED);
 	rdp_client_failure(x.c, &failure);
@@ -1391,6 +1444,7 @@ test_reactivation(void)
 	struct scripted x;
 	size_t sent;
 
+	/* Activates the session once. */
 	scripted_open(&x);
 	feed_demand_active(x.c, 1280U, 720U);
 	assert(x.cp.tx.len > 0U);
@@ -1405,6 +1459,7 @@ test_reactivation(void)
 	assert(rdp_client_request_resize(x.c, 1600U, 900U) == RDP_OK);
 	assert(x.cp.tx.len == sent);
 
+	/* A second Demand Active with a new size resizes it. */
 	x.cp.connected = 0;
 	feed_demand_active(x.c, 1600U, 900U);
 	assert(rdp_client_is_ready(x.c) == 0);
@@ -1440,6 +1495,7 @@ feed_dynvc(
 	struct rdp_buf mcs;
 	struct rdp_buf tpkt;
 
+	/* Puts the data in one chunk of the channel. */
 	rdp_buf_init(&vc);
 	rdp_buf_init(&mcs);
 	rdp_buf_init(&tpkt);
@@ -1459,6 +1515,8 @@ feed_dynvc(
 	*length = 0U;
 	if (x->cp.tx.len == 0U)
 		return NULL;
+
+	/* The data follows the headers, whose length is in one byte. */
 	assert(x->cp.tx.len >= 22U && x->cp.tx.data[13] < 0x80U);
 	*length = x->cp.tx.len - 22U;
 	return x->cp.tx.data + 22U;
@@ -1483,6 +1541,7 @@ test_dynvc_commands(void)
 	struct scripted x;
 	size_t length;
 
+	/* Brings the session up. */
 	scripted_open(&x);
 	feed_demand_active(x.c, 1280U, 720U);
 	feed_font_map(x.c);
@@ -1499,10 +1558,12 @@ test_dynvc_commands(void)
 	answer = feed_dynvc(&x, create_abc, sizeof(create_abc), &length);
 	assert(length == sizeof(refused) && memcmp(answer, refused, sizeof(refused)) == 0);
 
+	/* Accepts the channel it knows. */
 	answer = feed_dynvc(&x, create_disp, sizeof(create_disp), &length);
 	assert(length == sizeof(accepted) && memcmp(answer, accepted, sizeof(accepted)) == 0);
 	expect_channels(x.c, 1U, 1U);
 
+	/* Leaves compressed data and a soft sync unanswered. */
 	(void)feed_dynvc(&x, compressed, sizeof(compressed), &length);
 	assert(length == 0U);
 	(void)feed_dynvc(&x, soft_sync, sizeof(soft_sync), &length);
@@ -1568,11 +1629,13 @@ test_graphics_plain_client(void)
 	size_t at;
 	size_t length;
 
+	/* Brings the graphics channel up. */
 	scripted_open(&x);
 	feed_demand_active(x.c, 1280U, 720U);
 	feed_font_map(x.c);
 	(void)feed_dynvc(&x, create_gfx, sizeof(create_gfx), &length);
 
+	/* Builds what the server sends and what the client must answer. */
 	rdp_buf_init(&response);
 	rdp_buf_init(&advertise);
 	rdp_buf_init(&data);
@@ -1580,6 +1643,7 @@ test_graphics_plain_client(void)
 	assert(rdp_gfx_encode_caps_advertise(&advertise) == RDP_OK);
 	assert(rdp_dynvc_encode_data(&data, 9U, advertise.data, advertise.len) == RDP_OK);
 
+	/* Compares the first answer with the expected one. */
 	at = 0U;
 	answer = next_dynvc(&x.cp.tx, &at, &length);
 	assert(answer != NULL && length == response.len);
@@ -1593,6 +1657,7 @@ test_graphics_plain_client(void)
 	expect_surfaces(x.c, 0U, 0U, 0U, 0U);
 	expect_pictures(x.c, RDP_COUNT_AVC420, 0U, 0U);
 
+	/* Releases the buffers and the session. */
 	rdp_buf_free(&response);
 	rdp_buf_free(&advertise);
 	rdp_buf_free(&data);
@@ -1614,6 +1679,7 @@ gfx_on_resize(
 {
 	struct loopback_peer *p;
 
+	/* Keeps the new size. */
 	p = (struct loopback_peer *)user;
 	p->gfx->resizes++;
 	p->resize_w = w;
@@ -1633,6 +1699,7 @@ gfx_on_frame(
 	struct gfx_record *record;
 	uint32_t y;
 
+	/* Keeps where the frame changed the picture. */
 	record = ((struct loopback_peer *)user)->gfx;
 	record->frames++;
 	record->frame_id = frame_id;
@@ -1643,9 +1710,12 @@ gfx_on_frame(
 	record->pixels = (uint32_t *)realloc(record->pixels,
 					     (size_t)width * height * sizeof(uint32_t));
 	assert(record->pixels != NULL);
-	for (y = 0U; y < height; y++)
+	for (y = 0U; y < height; y++) {
 		memcpy(record->pixels + (size_t)y * width, pixels + (size_t)y * stride,
 		       width * sizeof(uint32_t));
+	}
+
+	/* Tells the client what the test asked for. */
 	return record->frame_error;
 }
 
@@ -1687,6 +1757,7 @@ gfx_on_avc_release(
 {
 	struct gfx_record *record;
 
+	/* Keeps which surface was released. */
 	record = ((struct loopback_peer *)user)->gfx;
 	assert(record->releases < 8U);
 	record->released[record->releases] = surface_id;
@@ -1701,6 +1772,7 @@ gfx_create(
 	static const uint8_t create_gfx[] = "\x10\x09" RDP_DYNVC_NAME_GFX;
 	size_t length;
 
+	/* Opens the graphics channel; the answer is not looked at. */
 	(void)feed_dynvc(&g->x, create_gfx, sizeof(create_gfx), &length);
 }
 
@@ -1712,6 +1784,7 @@ gfx_open(
 {
 	struct rdp_callbacks ccb;
 
+	/* Starts from nothing and connects. */
 	memset(g, 0, sizeof(*g));
 	memset(&ccb, 0, sizeof(ccb));
 	ccb.send_bytes = peer_send_bytes;
@@ -1723,6 +1796,8 @@ gfx_open(
 	ccb.on_gfx_avc_release = gfx_on_avc_release;
 	if (with_avc != 0)
 		ccb.on_gfx_avc = gfx_on_avc;
+
+	/* Connects with the graphics pipeline, up to the active session. */
 	scripted_connect(&g->x, &ccb);
 	g->x.cp.gfx = &g->record;
 	g->record.client = g->x.c;
@@ -1761,6 +1836,7 @@ pdu_caps_confirm(
 {
 	struct rdp_buf body;
 
+	/* Builds the confirmation of version 8.1. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u32_le(&body, 0x00080105U) == RDP_OK);
 	assert(rdp_buf_append_u32_le(&body, 4U) == RDP_OK);
@@ -1778,6 +1854,7 @@ pdu_reset(
 {
 	struct rdp_buf body;
 
+	/* Builds the reset to the given size. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u32_le(&body, width) == RDP_OK);
 	assert(rdp_buf_append_u32_le(&body, height) == RDP_OK);
@@ -1796,6 +1873,7 @@ pdu_create(
 {
 	struct rdp_buf body;
 
+	/* Builds the new surface. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
 	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
@@ -1813,6 +1891,7 @@ pdu_delete(
 {
 	struct rdp_buf body;
 
+	/* Names the surface that goes. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
 	put_pdu(out, 0x000AU, &body);
@@ -1829,6 +1908,7 @@ pdu_map(
 {
 	struct rdp_buf body;
 
+	/* Puts the surface at the given place. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
 	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
@@ -1846,6 +1926,7 @@ pdu_start(
 {
 	struct rdp_buf body;
 
+	/* Opens the frame. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
 	assert(rdp_buf_append_u32_le(&body, frame_id) == RDP_OK);
@@ -1861,6 +1942,7 @@ pdu_end(
 {
 	struct rdp_buf body;
 
+	/* Closes the frame. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u32_le(&body, frame_id) == RDP_OK);
 	put_pdu(out, 0x000CU, &body);
@@ -1880,6 +1962,7 @@ pdu_fill(
 {
 	struct rdp_buf body;
 
+	/* Fills one rectangle of the surface with one color. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
 	assert(rdp_buf_append_u8(&body, blue) == RDP_OK);
@@ -1908,6 +1991,7 @@ pdu_bitmap(
 {
 	struct rdp_buf body;
 
+	/* Puts the codec's data into one rectangle of the surface. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
 	assert(rdp_buf_append_u16_le(&body, codec) == RDP_OK);
@@ -1933,6 +2017,7 @@ gfx_feed_vc(
 	struct rdp_buf tpkt;
 	int error;
 
+	/* Carries the DYNVC data down to the I/O of the client. */
 	rdp_buf_init(&vc);
 	rdp_buf_init(&mcs);
 	rdp_buf_init(&tpkt);
@@ -1963,6 +2048,7 @@ gfx_feed_message(
 	size_t piece;
 	int error;
 
+	/* Cuts the message into pieces the channel carries. */
 	rdp_buf_clear(&g->x.cp.tx);
 	rdp_buf_init(&dyn);
 	at = 0U;
@@ -1971,15 +2057,22 @@ gfx_feed_message(
 		piece = message->len - at;
 		if (piece > 1590U)
 			piece = 1590U;
+
+		/* The first of several pieces also tells the whole length. */
 		rdp_buf_clear(&dyn);
-		if (at == 0U && piece < message->len)
+		if (at == 0U && piece < message->len) {
 			assert(rdp_dynvc_encode_data_first(&dyn, 9U, (uint32_t)message->len,
 							   message->data, piece) == RDP_OK);
-		else
+		} else {
 			assert(rdp_dynvc_encode_data(&dyn, 9U, message->data + at, piece) == RDP_OK);
+		}
+
+		/* Stops at the first piece that fails. */
 		error = gfx_feed_vc(g, &dyn);
 		at += piece;
 	}
+
+	/* Releases the pieces. */
 	rdp_buf_free(&dyn);
 	return error;
 }
@@ -1993,6 +2086,7 @@ gfx_feed(
 	struct rdp_buf message;
 	int error;
 
+	/* Wraps the PDUs in one uncompressed segment. */
 	rdp_buf_init(&message);
 	assert(rdp_buf_append_u8(&message, 0xE0U) == RDP_OK);
 	assert(rdp_buf_append_u8(&message, 0x04U) == RDP_OK);
@@ -2017,6 +2111,7 @@ gfx_feed_compressed(
 	size_t i;
 	int error;
 
+	/* Wraps the PDUs in one compressed segment, each byte as a literal. */
 	rdp_buf_init(&message);
 	assert(rdp_buf_append_u8(&message, 0xE0U) == RDP_OK);
 	assert(rdp_buf_append_u8(&message, 0x24U) == RDP_OK);
@@ -2030,12 +2125,16 @@ gfx_feed_compressed(
 			assert(rdp_buf_append_u8(&message, (uint8_t)(held >> count)) == RDP_OK);
 		}
 	}
+
+	/* Pads the last byte and tells how many bits are unused. */
 	if (count > 0U) {
 		assert(rdp_buf_append_u8(&message, (uint8_t)(held << (8U - count))) == RDP_OK);
 		assert(rdp_buf_append_u8(&message, (uint8_t)(8U - count)) == RDP_OK);
 	} else {
 		assert(rdp_buf_append_u8(&message, 0U) == RDP_OK);
 	}
+
+	/* Feeds the message and releases it. */
 	error = gfx_feed_message(g, &message);
 	rdp_buf_free(&message);
 	return error;
@@ -2055,6 +2154,7 @@ expect_ack(
 	size_t at;
 	size_t length;
 
+	/* Builds the acknowledgement expected on the channel. */
 	rdp_buf_init(&ack);
 	rdp_buf_init(&body);
 	rdp_buf_init(&data);
@@ -2064,12 +2164,14 @@ expect_ack(
 	put_pdu(&ack, 0x000DU, &body);
 	assert(rdp_dynvc_encode_data(&data, 9U, ack.data, ack.len) == RDP_OK);
 
+	/* It is the only thing the client sent. */
 	at = 0U;
 	answer = next_dynvc(&g->x.cp.tx, &at, &length);
 	assert(answer != NULL && length == data.len);
 	assert(memcmp(answer, data.data, data.len) == 0);
 	assert(next_dynvc(&g->x.cp.tx, &at, &length) == NULL);
 
+	/* Releases what was built. */
 	rdp_buf_free(&ack);
 	rdp_buf_free(&body);
 	rdp_buf_free(&data);
@@ -2084,6 +2186,7 @@ expect_failure(
 {
 	struct rdp_failure failure;
 
+	/* Reads what the client remembers of the failure. */
 	rdp_client_failure(g->x.c, &failure);
 	assert(failure.kind == kind);
 	assert(failure.code == code);
@@ -2099,6 +2202,7 @@ expect_pictures(
 {
 	struct rdp_client_statistics statistics;
 
+	/* Reads the counts of this codec. */
 	rdp_client_statistics(c, &statistics);
 	assert(statistics.pictures[codec] == pictures);
 	assert(statistics.pixels[codec] == pixels);
@@ -2115,6 +2219,7 @@ expect_surfaces(
 {
 	struct rdp_client_statistics statistics;
 
+	/* Reads the counts of the frames and surfaces. */
 	rdp_client_statistics(c, &statistics);
 	assert(statistics.frames == frames);
 	assert(statistics.surfaces_created == created);
@@ -2131,6 +2236,7 @@ expect_channels(
 {
 	struct rdp_client_statistics statistics;
 
+	/* Reads the counts of the channels. */
 	rdp_client_statistics(c, &statistics);
 	assert(statistics.channels_opened == opened);
 	assert(statistics.channels_refused == refused);
@@ -2159,12 +2265,14 @@ test_graphics_capabilities(void)
 	size_t length;
 	int with_avc;
 
+	/* Runs without H.264 and with it. */
 	for (with_avc = 0; with_avc <= 1; with_avc++) {
 		gfx_open(&g, with_avc);
 		offer = offer_plain;
 		if (with_avc != 0)
 			offer = offer_h264;
 
+		/* Offers the capabilities and keeps the answer. */
 		rdp_buf_init(&data);
 		assert(rdp_dynvc_encode_data(&data, 9U, offer, sizeof(offer_h264)) == RDP_OK);
 		at = 0U;
@@ -2176,11 +2284,13 @@ test_graphics_capabilities(void)
 		assert(next_dynvc(&g.x.cp.tx, &at, &length) == NULL);
 		assert(rdp_client_has_graphics(g.x.c) == 0);
 
+		/* The pipeline counts as taken once the server confirms. */
 		rdp_buf_init(&pdus);
 		pdu_caps_confirm(&pdus);
 		assert(gfx_feed(&g, &pdus) == RDP_OK);
 		assert(rdp_client_has_graphics(g.x.c) == 1);
 
+		/* Releases this round. */
 		rdp_buf_free(&data);
 		rdp_buf_free(&pdus);
 		gfx_close(&g);
@@ -2199,6 +2309,7 @@ gfx_draw_scene(
 	uint32_t y;
 	uint32_t want;
 
+	/* Draws the scene as one frame. */
 	rdp_buf_init(&pdus);
 	pdu_reset(&pdus, 320U, 240U);
 	pdu_create(&pdus, 1U, 320U, 240U);
@@ -2219,9 +2330,13 @@ gfx_draw_scene(
 			want = 0xFF030201U;
 			if (x >= 10U && x < 110U && y >= 20U && y < 70U)
 				want = 0xFF060504U;
+
+			/* Every pixel of the screen is what was drawn there. */
 			assert(g->record.pixels[y * 320U + x] == want);
 		}
 	}
+
+	/* The frame is acknowledged. */
 	expect_ack(g, frame_id, total);
 }
 
@@ -2232,16 +2347,19 @@ test_graphics_frames(void)
 	struct gfx_session g;
 	struct rdp_buf pdus;
 
+	/* Brings the pipeline up. */
 	gfx_open(&g, 0);
 	rdp_buf_init(&pdus);
 	pdu_caps_confirm(&pdus);
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
 
+	/* Draws the first frame. */
 	gfx_draw_scene(&g, 7U, 1U);
 	assert(g.record.resizes == 1U);
 	assert(g.x.cp.resize_w == 320U && g.x.cp.resize_h == 240U);
 	assert(g.record.frames == 1U);
 
+	/* A second frame draws nothing and is acknowledged. */
 	rdp_buf_clear(&pdus);
 	pdu_start(&pdus, 8U);
 	pdu_end(&pdus, 8U);
@@ -2249,12 +2367,14 @@ test_graphics_frames(void)
 	assert(g.record.frames == 2U);
 	expect_ack(&g, 8U, 2U);
 
+	/* A reset to the same size does not resize the screen again. */
 	rdp_buf_clear(&pdus);
 	pdu_reset(&pdus, 320U, 240U);
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
 	assert(g.record.resizes == 1U);
 	assert(g.x.cp.frame_count == 0U);
 
+	/* Releases the session. */
 	rdp_buf_free(&pdus);
 	gfx_close(&g);
 }
@@ -2284,6 +2404,7 @@ test_graphics_damage(void)
 	uint32_t right;
 	uint32_t bottom;
 
+	/* Brings the pipeline up with a screen. */
 	gfx_open(&g, 0);
 	rdp_buf_init(&pdus);
 	pdu_caps_confirm(&pdus);
@@ -2335,6 +2456,7 @@ test_graphics_damage(void)
 	assert(rdp_client_frame_damage(g.x.c, &left, &top, &right, &bottom) == 0);
 	assert(rdp_client_frame_damage(NULL, &left, &top, &right, &bottom) == 0);
 
+	/* Releases the session. */
 	rdp_buf_free(&pdus);
 	gfx_close(&g);
 }
@@ -2350,6 +2472,7 @@ test_graphics_codecs(void)
 	uint32_t y;
 	uint32_t want;
 
+	/* Draws one picture of each codec. */
 	gfx_open(&g, 0);
 	rdp_buf_init(&pdus);
 	pdu_reset(&pdus, 320U, 240U);
@@ -2367,6 +2490,7 @@ test_graphics_codecs(void)
 	pdu_end(&pdus, 1U);
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
 
+	/* Each codec was counted once. */
 	expect_pictures(g.x.c, RDP_COUNT_CLEAR, 1U, 1200U);
 	expect_pictures(g.x.c, RDP_COUNT_RFX, 1U, 10500U);
 	expect_pictures(g.x.c, RDP_COUNT_PLANAR, 1U, 128U);
@@ -2375,6 +2499,7 @@ test_graphics_codecs(void)
 	expect_surfaces(g.x.c, 1U, 3U, 16U, 8U);
 	expect_channels(g.x.c, 1U, 0U);
 
+	/* The ClearCodec picture is on the screen. */
 	for (y = 0U; y < 30U; y++) {
 		for (x = 0U; x < 40U; x++)
 			assert(g.record.pixels[y * 320U + x] == clear_made_0_pixels[y * 40U + x]);
@@ -2386,10 +2511,13 @@ test_graphics_codecs(void)
 			want = rfx_made_pixels[y * 150U + x];
 			if (want == 0xFF000000U + y * 150U + x)
 				want = 0xFF000000U;
+
+			/* The second picture is on the screen. */
 			assert(g.record.pixels[(y + 100U) * 320U + x] == want);
 		}
 	}
 
+	/* Releases the session. */
 	rdp_buf_free(&pdus);
 	gfx_close(&g);
 }
@@ -2406,6 +2534,7 @@ test_graphics_fragments(void)
 	uint32_t i;
 	uint32_t want;
 
+	/* Makes a bitmap whose pixels all differ. */
 	for (i = 0U; i < 40U * 30U; i++) {
 		bitmap[i * 4U] = (uint8_t)(i & 0xFFU);
 		bitmap[i * 4U + 1U] = (uint8_t)((i >> 8) & 0xFFU);
@@ -2413,11 +2542,13 @@ test_graphics_fragments(void)
 		bitmap[i * 4U + 3U] = 0x5AU;
 	}
 
+	/* Brings the pipeline up. */
 	gfx_open(&g, 0);
 	rdp_buf_init(&pdus);
 	pdu_reset(&pdus, 320U, 240U);
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
 
+	/* Draws the bitmap and one fill over its corner. */
 	rdp_buf_clear(&pdus);
 	pdu_create(&pdus, 1U, 40U, 30U);
 	pdu_map(&pdus, 1U, 5U, 5U);
@@ -2432,6 +2563,7 @@ test_graphics_fragments(void)
 	expect_pictures(g.x.c, RDP_COUNT_RAW, 1U, 1200U);
 	expect_surfaces(g.x.c, 1U, 1U, 40U, 30U);
 
+	/* The bitmap is on the screen, the fill over it. */
 	for (y = 0U; y < 30U; y++) {
 		for (x = 0U; x < 40U; x++) {
 			i = y * 40U + x;
@@ -2439,10 +2571,13 @@ test_graphics_fragments(void)
 			       (((i >> 8) & 0xFFU) << 8) | (i & 0xFFU);
 			if (x < 4U && y < 4U)
 				want = 0xFF090909U;
+
+			/* Each pixel is the bitmap's, or the fill's at the corner. */
 			assert(g.record.pixels[(y + 5U) * 320U + x + 5U] == want);
 		}
 	}
 
+	/* Releases the session. */
 	rdp_buf_free(&pdus);
 	gfx_close(&g);
 }
@@ -2458,6 +2593,7 @@ test_graphics_failures(void)
 	struct rdp_buf pdus;
 	struct rdp_buf message;
 
+	/* Starts the two buffers. */
 	rdp_buf_init(&pdus);
 	rdp_buf_init(&message);
 
@@ -2500,6 +2636,7 @@ test_graphics_failures(void)
 	expect_failure(&g, RDP_FAIL_NONE, 0U);
 	gfx_close(&g);
 
+	/* Releases the buffers. */
 	rdp_buf_free(&pdus);
 	rdp_buf_free(&message);
 }
@@ -2515,6 +2652,7 @@ pdu_h264(
 {
 	struct rdp_buf stream;
 
+	/* Builds the stream of one H.264 picture with its rectangle. */
 	rdp_buf_init(&stream);
 	assert(rdp_buf_append_u32_le(&stream, 1U) == RDP_OK);
 	assert(rdp_buf_append_u16_le(&stream, 0U) == RDP_OK);
@@ -2537,6 +2675,7 @@ test_graphics_h264(void)
 	struct rdp_buf pdus;
 	size_t length;
 
+	/* Brings the pipeline up with H.264. */
 	gfx_open(&g, 1);
 	rdp_buf_init(&pdus);
 	pdu_reset(&pdus, 320U, 240U);
@@ -2590,6 +2729,7 @@ test_graphics_h264(void)
 	expect_failure(&g, RDP_FAIL_GRAPHICS, 0x000BU);
 	gfx_close(&g);
 
+	/* Releases the PDUs. */
 	rdp_buf_free(&pdus);
 }
 
@@ -2603,6 +2743,7 @@ test_graphics_channel_reopen(void)
 	struct rdp_buf pdus;
 	size_t length;
 
+	/* Draws a frame, then closes the channel. */
 	gfx_open(&g, 0);
 	gfx_draw_scene(&g, 1U, 1U);
 	expect_surfaces(g.x.c, 1U, 2U, 100U, 50U);
@@ -2611,6 +2752,7 @@ test_graphics_channel_reopen(void)
 	assert(g.record.releases == 2U);
 	expect_surfaces(g.x.c, 1U, 2U, 100U, 50U);
 
+	/* The channel opens again and draws as before. */
 	gfx_create(&g);
 	gfx_draw_scene(&g, 2U, 1U);
 	assert(g.record.resizes == 1U);
@@ -2629,6 +2771,7 @@ test_graphics_channel_reopen(void)
 	/* Fills are no codec. */
 	expect_pictures(g.x.c, RDP_COUNT_RAW, 0U, 0U);
 
+	/* A new confirmation is taken as well. */
 	rdp_buf_init(&pdus);
 	pdu_caps_confirm(&pdus);
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
@@ -2667,6 +2810,7 @@ test_fastpath_output(void)
 	struct scripted x;
 	size_t at;
 
+	/* Brings the session up and feeds the output updates. */
 	scripted_open(&x);
 	feed_demand_active(x.c, 1280U, 720U);
 	feed_font_map(x.c);
@@ -2685,14 +2829,17 @@ test_error_info(void)
 {
 	struct ack_ctx x;
 
+	/* Brings a session up whose logon went out. */
 	ack_open(&x);
 	x.cp.disconnected = 0;
 	assert(rdp_client_credentials_sent(x.c) == 1);
 
+	/* A zero number is not an error. */
 	feed_error_info(x.c, 0U);
 	assert(x.cp.disconnected == 0);
 	assert(rdp_client_is_connected(x.c) == 1);
 
+	/* Releases it. */
 	ack_close(&x);
 
 	/* A nonzero number reaches on_disconnect. */
@@ -2723,6 +2870,7 @@ test_error_info_before_connected(void)
 	struct rdp_buf io;
 	int license;
 
+	/* Runs once without a license message and once with one. */
 	for (license = 0; license < 2; license++) {
 		memset(&cp, 0, sizeof(cp));
 		memset(&sp, 0, sizeof(sp));
@@ -2753,16 +2901,20 @@ test_error_info_before_connected(void)
 		assert(strcmp(sp.auth_pass, "pass123") == 0);
 		assert(rdp_client_credentials_sent(c) == 1);
 
+		/* The license message comes before the error. */
 		if (license == 1) {
 			rdp_buf_init(&io);
 			assert(rdp_sec_encode_license_valid(&io) == RDP_OK);
 			feed_io(c, &io);
 			rdp_buf_free(&io);
 		}
+
+		/* The error after it reaches on_disconnect. */
 		feed_error_info(c, 7U);
 		assert(cp.disconnected == 1);
 		assert(cp.disconnect_err == 7U);
 
+		/* Releases this round. */
 		rdp_client_destroy(c);
 		rdp_server_destroy(s);
 		rdp_buf_free(&cp.tx);
@@ -2793,7 +2945,9 @@ test_unicode_info_packet(void)
 	size_t cb_pass;
 	size_t at;
 	int found;
+	int diff;
 
+	/* Builds the logon of a user with a password outside ASCII. */
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.domain = "";
 	cfg.user_name = "a";
@@ -2806,14 +2960,19 @@ test_unicode_info_packet(void)
 	assert(cb_pass == sizeof(expected));
 	found = 0;
 	for (at = 0U; at + sizeof(expected) <= out.len; at++) {
-		if (memcmp(out.data + at, expected, sizeof(expected)) == 0)
+		/* Compares the bytes that start here. */
+		diff = memcmp(out.data + at, expected, sizeof(expected));
+		if (diff == 0)
 			found = 1;
 	}
+
+	/* The password is in UTF-16 with its surrogate pair. */
 	assert(found == 1);
 	assert(rdp_sec_decode_info_pkt(out.data, out.len, &info) == RDP_OK);
 	assert(strcmp(info.password, cfg.password) == 0);
 	rdp_buf_free(&out);
 
+	/* The NT hash is made from the same UTF-16. */
 	rdp_ntlm_nt_hash("\xe3\x83\x91\xe3\x82\xb9\xe3\x83\xaf\xe3\x83\xbc\xe3\x83\x89", hash);
 	assert(memcmp(hash, expected_hash, sizeof(hash)) == 0);
 }
@@ -2841,6 +3000,7 @@ test_unicode_logon(void)
 	struct rdp_client_config ccfg;
 	size_t which;
 
+	/* Runs each password through the whole logon. */
 	for (which = 0U; which < sizeof(passwords) / sizeof(passwords[0]); which++) {
 		memset(&cp, 0, sizeof(cp));
 		memset(&sp, 0, sizeof(sp));
@@ -2871,6 +3031,7 @@ test_unicode_logon(void)
 		else
 			assert(pump_to_client_error(c, &cp, s, &sp) == RDP_ERR_INVAL);
 
+		/* The first password arrives as it was typed. */
 		if (which == 0U) {
 			assert(sp.auth_called == 1);
 			assert(strcmp(sp.auth_domain, ccfg.domain) == 0);
@@ -2882,6 +3043,7 @@ test_unicode_logon(void)
 			assert(rdp_client_credentials_sent(c) == 0);
 		}
 
+		/* Releases this round. */
 		rdp_client_destroy(c);
 		rdp_server_destroy(s);
 		rdp_buf_free(&cp.tx);
@@ -2900,6 +3062,7 @@ pump_to_client_error(
 	struct rdp_buf tmp;
 	int error;
 
+	/* Carries bytes until the client fails or both sides are quiet. */
 	rdp_buf_init(&tmp);
 	error = RDP_OK;
 	while (cp->tx.len > 0U || sp->tx.len > 0U) {
@@ -2908,14 +3071,20 @@ pump_to_client_error(
 		rdp_buf_clear(&cp->tx);
 		if (tmp.len > 0U)
 			assert(rdp_server_feed(s, tmp.data, tmp.len) == RDP_OK);
+
+		/* Then the other direction. */
 		rdp_buf_clear(&tmp);
 		assert(rdp_buf_append(&tmp, sp->tx.data, sp->tx.len) == RDP_OK);
 		rdp_buf_clear(&sp->tx);
 		if (tmp.len > 0U)
 			error = rdp_client_feed(c, tmp.data, tmp.len);
+
+		/* Stops at the client's first error. */
 		if (error != RDP_OK)
 			break;
 	}
+
+	/* Releases the copy. */
 	rdp_buf_free(&tmp);
 	return error;
 }
@@ -2932,6 +3101,7 @@ feed_gfx_pdu(
 	struct rdp_buf tpkt;
 	int error;
 
+	/* Carries the request down to the I/O of the server. */
 	rdp_buf_init(&dyn);
 	rdp_buf_init(&vc);
 	rdp_buf_init(&mcs);
@@ -2970,6 +3140,7 @@ demand_active_with_size(
 	struct rdp_buf tpkt;
 	int error;
 
+	/* Starts both ends from nothing. */
 	memset(&cp, 0, sizeof(cp));
 	memset(&sp, 0, sizeof(sp));
 	sp.hold_auth = 1;
@@ -3017,12 +3188,16 @@ demand_active_with_size(
 		assert(cp.connected == 1);
 		if (out_w != NULL)
 			*out_w = cp.width;
+
+		/* Returns the height too. */
 		if (out_h != NULL)
 			*out_h = cp.height;
 	} else {
 		assert(cp.connected == 0);
 		assert(rdp_client_is_connected(c) == 0);
 	}
+
+	/* Releases everything. */
 	rdp_buf_free(&io);
 	rdp_buf_free(&mcs);
 	rdp_buf_free(&tpkt);
@@ -3135,6 +3310,7 @@ test_dimension_bounds(void)
 	rdp_client_destroy(c);
 	rdp_buf_free(&cp.tx);
 
+	/* A size outside what the protocol allows is refused. */
 	ack_open(&x);
 	assert(rdp_client_request_resize(x.c, 8193U, 720U) == RDP_ERR_INVAL);
 	assert(rdp_client_request_resize(x.c, 1280U, 8193U) == RDP_ERR_INVAL);
@@ -3161,6 +3337,7 @@ test_gfx_rect_bounds(void)
 	uint8_t data[16];
 	size_t i;
 
+	/* Makes a picture of one color. */
 	rdp_buf_init(&gfx);
 	memset(data, 0x22, sizeof(data));
 	quant.qp = 22U;
@@ -3263,6 +3440,7 @@ test_server_dimension_bounds(void)
 	rdp_buf_free(&sp.tx);
 }
 
+/* One end of the TLS-only session, keeping every byte it sent. */
 struct sec0_peer {
 	struct rdp_buf tx;
 	struct rdp_buf all_tx;
@@ -3271,6 +3449,7 @@ struct sec0_peer {
 	struct rdp_server *srv;
 };
 
+/* Queues outgoing bytes and keeps a copy of all of them. */
 static int
 sec0_send(
 	void *u,
@@ -3279,12 +3458,14 @@ sec0_send(
 {
 	struct sec0_peer *p;
 
+	/* Keeps the bytes to send and a copy of all of them. */
 	p = (struct sec0_peer *)u;
 	assert(rdp_buf_append(&p->tx, d, n) == RDP_OK);
 	assert(rdp_buf_append(&p->all_tx, d, n) == RDP_OK);
 	return 0;
 }
 
+/* Records that TLS is wanted. */
 static void
 sec0_tls(
 	void *u)
@@ -3292,6 +3473,7 @@ sec0_tls(
 	((struct sec0_peer *)u)->tls_needed = 1;
 }
 
+/* Records that the session is up. */
 static void
 sec0_conn(
 	void *u,
@@ -3303,6 +3485,7 @@ sec0_conn(
 	((struct sec0_peer *)u)->connected = 1;
 }
 
+/* Accepts whoever logs on. */
 static void
 sec0_auth(
 	void *u,
@@ -3319,6 +3502,7 @@ sec0_auth(
 	assert(rdp_server_accept_auth(p->srv) == RDP_OK);
 }
 
+/* Carries the bytes both ways until neither side has more. */
 static void
 sec0_pump(
 	struct rdp_client *c,
@@ -3327,13 +3511,17 @@ sec0_pump(
 	struct sec0_peer *sp)
 {
 	int moved;
+	uint8_t *tmp;
+	size_t n;
 
+	/* Repeats until neither side moved anything. */
 	moved = 1;
 	while (moved != 0) {
 		moved = 0;
 		if (cp->tx.len > 0U) {
-			uint8_t *tmp = (uint8_t *)malloc(cp->tx.len);
-			size_t n = cp->tx.len;
+			/* Takes the queued bytes before the peer queues more. */
+			tmp = (uint8_t *)malloc(cp->tx.len);
+			n = cp->tx.len;
 			assert(tmp != NULL);
 			memcpy(tmp, cp->tx.data, n);
 			rdp_buf_clear(&cp->tx);
@@ -3341,9 +3529,12 @@ sec0_pump(
 			free(tmp);
 			moved = 1;
 		}
+
+		/* Then the server's bytes to the client. */
 		if (sp->tx.len > 0U) {
-			uint8_t *tmp = (uint8_t *)malloc(sp->tx.len);
-			size_t n = sp->tx.len;
+			/* Takes the queued bytes before the peer queues more. */
+			tmp = (uint8_t *)malloc(sp->tx.len);
+			n = sp->tx.len;
 			assert(tmp != NULL);
 			memcpy(tmp, sp->tx.data, n);
 			rdp_buf_clear(&sp->tx);
@@ -3391,9 +3582,12 @@ test_confirm_active_sets(
 	uint16_t seen;
 	uint16_t set_type;
 	uint16_t set_len;
+	int has_general;
+	int has_bitmap;
 	int has_order;
 	int has_input;
 
+	/* Builds the Confirm Active and reads its header. */
 	rdp_buf_init(&out);
 	assert(rdp_sec_encode_confirm_active(&out, 0x1000EAU, 1280U, 720U, 1002U, configured) == RDP_OK);
 	p = out.data;
@@ -3408,6 +3602,8 @@ test_confirm_active_sets(
 	assert(test_le16(p + 14) == end - 20U);
 
 	/* Walks every set to the end of the PDU. */
+	has_general = 0;
+	has_bitmap = 0;
 	has_order = 0;
 	has_input = 0;
 	seen = 0U;
@@ -3416,6 +3612,23 @@ test_confirm_active_sets(
 		set_len = test_le16(p + at + 2U);
 		assert(set_len >= 4U && set_len <= end - at);
 		assert(set_type != 0x001CU && set_type != 0x001EU);
+
+		/* The client takes Fast-Path output, which needs both flags, and no more. */
+		if (set_type == 0x0001U) {
+			assert(set_len == 24U);
+			test_general_set(p + at, 0x0005U);
+			has_general = 1;
+		}
+
+		/* The bitmap set takes several rectangles in an update. */
+		if (set_type == 0x0002U) {
+			assert(set_len == 28U);
+			assert(test_le16(p + at + 22U) == 0U);
+			assert(test_le16(p + at + 24U) == 1U);
+			has_bitmap = 1;
+		}
+
+		/* The order set takes no drawing order. */
 		if (set_type == 0x0003U) {
 			assert(set_len == 88U);
 			assert(test_le16(p + at + 24U) == 1U);
@@ -3424,6 +3637,8 @@ test_confirm_active_sets(
 			assert(test_le16(p + at + 34U) == 0x000AU);
 			has_order = 1;
 		}
+
+		/* The input set names the keyboard. */
 		if (set_type == 0x000DU) {
 			assert(set_len == 88U);
 			assert(test_le32(p + at + 8U) == layout);
@@ -3432,12 +3647,118 @@ test_confirm_active_sets(
 			assert(test_le32(p + at + 20U) == 12U);
 			has_input = 1;
 		}
+
+		/* Counts this set. */
 		seen++;
 	}
+
+	/* The sets fill the message exactly. */
 	assert(at == end);
 	assert(seen == count);
+	assert(has_general == 1 && has_bitmap == 1);
 	assert(has_order == 1 && has_input == 1);
 	rdp_buf_free(&out);
+}
+
+/*
+ * Every byte of a General Capability Set (MS-RDPBCGR 2.2.7.1.1): extraFlags is
+ * at 14, between the zero compressionTypes and updateCapabilityFlag.
+ */
+static void
+test_general_set(
+	const uint8_t *set,
+	uint16_t extra_flags)
+{
+	uint8_t want[24];
+
+	/* The type, the length, Windows NT and the protocol version, then zeros. */
+	memset(want, 0, sizeof(want));
+	want[0] = 1U;
+	want[2] = 24U;
+	want[4] = 1U;
+	want[6] = 3U;
+	want[9] = 2U;
+
+	/* The flags are the only other field that is not zero. */
+	want[14] = (uint8_t)(extra_flags & 0xFFU);
+	want[15] = (uint8_t)(extra_flags >> 8);
+	assert(memcmp(set, want, sizeof(want)) == 0);
+}
+
+/*
+ * The Demand Active of the server: the sets are counted, and they offer only
+ * what the server does.
+ */
+static void
+test_demand_active_sets(void)
+{
+	static const uint16_t lengths[][2] = {
+		{ 0x0001U, 24U },
+		{ 0x0002U, 28U },
+		{ 0x0003U, 88U },
+		{ 0x0008U, 10U },
+		{ 0x0009U, 8U },
+		{ 0x000DU, 88U },
+		{ 0x0014U, 12U },
+		{ 0x001CU, 12U },
+		{ 0x001AU, 8U },
+		{ 0x001EU, 8U }
+	};
+	const uint8_t *sets[10];
+	struct rdp_buf out;
+	size_t at;
+	size_t i;
+
+	/* Builds the Demand Active and reads its header. */
+	rdp_buf_init(&out);
+	assert(rdp_sec_encode_demand_active(&out, 0x000103EAU, 1280U, 720U, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	assert(test_le16(out.data) == out.len);
+	assert(test_le16(out.data + 18) == 10U);
+
+	/* Finds each set where the one before it ends. */
+	at = 22U;
+	for (i = 0U; i < 10U; i++) {
+		sets[i] = out.data + at;
+		assert(test_le16(sets[i]) == lengths[i][0]);
+		assert(test_le16(sets[i] + 2) == lengths[i][1]);
+		at += lengths[i][1];
+	}
+
+	/* The session ID is all that follows. */
+	assert(at + 4U == out.len);
+
+	/* The server sends no Fast-Path output, long logon information or cookie. */
+	test_general_set(sets[0], 0U);
+
+	/* The bitmap set takes several rectangles in an update. */
+	assert(test_le16(sets[1] + 12) == 1280U);
+	assert(test_le16(sets[1] + 14) == 720U);
+	assert(test_le16(sets[1] + 24) == 1U);
+
+	/* The orders and the input. */
+	test_server_order_and_input(sets[2], sets[5]);
+	rdp_buf_free(&out);
+}
+
+/* The server's order set negotiates and names no order; its input set offers only events it reads. */
+static void
+test_server_order_and_input(
+	const uint8_t *order,
+	const uint8_t *input)
+{
+	uint16_t flags;
+	size_t i;
+
+	/* No byte of orderSupport is set. */
+	assert(test_le16(order + 34) == 0x000AU);
+	for (i = 36U; i < 88U; i++)
+		assert(order[i] == 0U);
+
+	/* Scancodes, Unicode and Fast-Path input; the extended mouse event is not read. */
+	flags = test_le16(input + 4);
+	assert(flags == 0x0031U);
+	for (i = 6U; i < 88U; i++)
+		assert(input[i] == 0U);
 }
 
 /* The Client Core Data names the same keyboard as the input set. */
@@ -3450,13 +3771,21 @@ test_core_keyboard(
 {
 	struct rdp_buf out;
 	size_t at;
+	uint16_t type_here;
+	uint16_t length_here;
 
+	/* Builds the Connect Initial with this keyboard. */
 	rdp_buf_init(&out);
 	assert(rdp_mcs_encode_connect_initial(&out, 1280U, 720U, 1, RDP_NEG_PROTO_SSL, configured) == RDP_OK);
 	for (at = 0U; at + 68U < out.len; at++) {
-		if (test_le16(out.data + at) == 0xC001U && test_le16(out.data + at + 2U) == 216U)
+		/* A block is named by its type and its length. */
+		type_here = test_le16(out.data + at);
+		length_here = test_le16(out.data + at + 2U);
+		if (type_here == 0xC001U && length_here == 216U)
 			break;
 	}
+
+	/* The block holds the keyboard. */
 	assert(at + 68U < out.len);
 	assert(test_le32(out.data + at + 16U) == layout);
 	assert(test_le32(out.data + at + 56U) == type);
@@ -3472,15 +3801,23 @@ test_core_protocol(
 {
 	struct rdp_buf out;
 	size_t at;
+	uint16_t type_here;
+	uint16_t length_here;
 
+	/* Builds the Connect Initial with this protocol. */
 	rdp_buf_init(&out);
 	assert(rdp_mcs_encode_connect_initial(&out, 1280U, 720U, 1, protocol, 0U) == RDP_OK);
 
 	/* Finds the Client Core Data block; serverSelectedProtocol is its last field. */
 	for (at = 0U; at + 216U <= out.len; at++) {
-		if (test_le16(out.data + at) == 0xC001U && test_le16(out.data + at + 2U) == 216U)
+		/* A block is named by its type and its length. */
+		type_here = test_le16(out.data + at);
+		length_here = test_le16(out.data + at + 2U);
+		if (type_here == 0xC001U && length_here == 216U)
 			break;
 	}
+
+	/* The last field is the selected protocol. */
 	assert(at + 216U <= out.len);
 	assert(test_le32(out.data + at + 212U) == protocol);
 	rdp_buf_free(&out);
@@ -3558,9 +3895,9 @@ test_security0_exact_bytes(void)
 		0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x01U, 0xA9U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU, 0x70U,
 		0x81U, 0x9AU, 0x9AU, 0x01U, 0x13U, 0x00U, 0xEAU, 0x03U, 0xEAU, 0x03U, 0x01U, 0x00U, 0xEAU, 0x03U, 0x04U, 0x00U,
 		0x86U, 0x01U, 0x52U, 0x44U, 0x50U, 0x00U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x18U, 0x00U, 0x01U, 0x00U,
-		0x03U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x1DU, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x03U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x05U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
 		0x00U, 0x00U, 0x02U, 0x00U, 0x1CU, 0x00U, 0x20U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x05U,
-		0xD0U, 0x02U, 0x00U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
+		0xD0U, 0x02U, 0x00U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
 		0x58U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
 		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x14U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U,
 		0x0AU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
@@ -3618,6 +3955,7 @@ test_security0_exact_bytes(void)
 	struct rdp_client_config ccfg;
 	struct rdp_server_config scfg;
 
+	/* Starts both ends from nothing. */
 	memset(&cp, 0, sizeof(cp));
 	memset(&sp, 0, sizeof(sp));
 	rdp_buf_init(&cp.tx);
@@ -3669,7 +4007,9 @@ test_security0_exact_bytes(void)
 		server_hash ^= sp.all_tx.data[at];
 		server_hash *= 0x100000001b3ULL;
 	}
-	assert(server_hash == 0x900261a14e323a7aULL);
+
+	/* The server still sends the recorded bytes. */
+	assert(server_hash == 0x8849c3739c2644ccULL);
 	rdp_client_destroy(c);
 	rdp_server_destroy(s);
 	rdp_buf_free(&cp.tx);
@@ -3678,6 +4018,7 @@ test_security0_exact_bytes(void)
 	rdp_buf_free(&sp.all_tx);
 }
 
+/* Knows the hash of the one account the NLA tests log on with. */
 static int
 nla_lookup_cb(
 	void *user,
@@ -3685,10 +4026,16 @@ nla_lookup_cb(
 	const char *user_name,
 	uint8_t out_nt_hash[16])
 {
+	int diff;
+
+	/* Knows only the one account. */
 	UNUSED_PARAMETER(user);
 	UNUSED_PARAMETER(domain);
-	if (strcmp(user_name, "awe") != 0)
+	diff = strcmp(user_name, "awe");
+	if (diff != 0)
 		return -1;
+
+	/* Answers with the hash of its password. */
 	rdp_ntlm_nt_hash("pass123", out_nt_hash);
 	return 0;
 }
@@ -3725,6 +4072,12 @@ test_nla_negotiation_and_mcs(void)
 	struct rdp_buf mcs_rsp;
 	struct rdp_buf tpkt;
 	uint32_t ref_code;
+	static const uint8_t early_ok[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
+	static const uint8_t early_deny[4] = { 0x05U, 0x00U, 0x00U, 0x00U };
+	struct rdp_ts_request err_ts;
+	struct rdp_buf err_pdu;
+	int mode;
+	int sent_logon;
 
 	/* 1. Full in-memory NLA loopback between rdp_client (NLA_OR_TLS) and rdp_server with NTLM lookup. */
 	memset(&cp, 0, sizeof(cp));
@@ -3841,84 +4194,88 @@ test_nla_negotiation_and_mcs(void)
 	rdp_buf_free(&tpkt);
 
 	/* 5. HYBRID_EX Early User Authorization Result: 0 succeeds, 5 fails ACCESS, 0x30 fails SIGN_IN. */
-	{
-		static const uint8_t early_ok[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
-		static const uint8_t early_deny[4] = { 0x05U, 0x00U, 0x00U, 0x00U };
-		struct rdp_ts_request err_ts;
-		struct rdp_buf err_pdu;
-		int mode;
-
-		for (mode = 0; mode < 4; mode++) {
-			memset(&cp, 0, sizeof(cp));
-			memset(&sp, 0, sizeof(sp));
-			rdp_buf_init(&cp.tx);
-			rdp_buf_init(&sp.tx);
-			s = rdp_server_create(&scb, &sp, &scfg);
-			assert(s != NULL);
-			sp.srv_handle = s;
-			c = rdp_client_create(&ccb, &cp);
-			assert(c != NULL);
-			ccfg.security = RDP_SECURITY_NLA_OR_TLS;
-			assert(rdp_client_connect(c, &ccfg) == RDP_OK);
-			assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
-			rdp_buf_clear(&cp.tx);
-			/* Modes 0..2 select HYBRID_EX; mode 3 keeps HYBRID for post-authInfo 0x30 TSRequest. */
-			if (mode < 3) {
-				rdp_buf_clear(&sp.tx);
-				assert(rdp_x224_encode_cc(&sp.tx, RDP_NEG_PROTO_HYBRID_EX) == RDP_OK);
-			}
-			assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
+	for (mode = 0; mode < 4; mode++) {
+		memset(&cp, 0, sizeof(cp));
+		memset(&sp, 0, sizeof(sp));
+		rdp_buf_init(&cp.tx);
+		rdp_buf_init(&sp.tx);
+		s = rdp_server_create(&scb, &sp, &scfg);
+		assert(s != NULL);
+		sp.srv_handle = s;
+		c = rdp_client_create(&ccb, &cp);
+		assert(c != NULL);
+		ccfg.security = RDP_SECURITY_NLA_OR_TLS;
+		assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+		assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
+		rdp_buf_clear(&cp.tx);
+		/* Modes 0..2 select HYBRID_EX; mode 3 keeps HYBRID for post-authInfo 0x30 TSRequest. */
+		if (mode < 3) {
 			rdp_buf_clear(&sp.tx);
-			assert(cp.tls_needed == 1 && sp.tls_needed == 1);
-			assert(rdp_client_selected_protocol(c) ==
-			       (mode < 3 ? RDP_NEG_PROTO_HYBRID_EX : RDP_NEG_PROTO_HYBRID));
-			assert(rdp_client_set_server_key(c, mini_cert, sizeof(mini_cert)) == RDP_OK);
-			assert(rdp_server_tls_established(s) == RDP_OK);
-			assert(rdp_client_tls_established(c) == RDP_OK);
-			/* Run NLA steps 1..4 until client sends authInfo. */
-			while (rdp_client_credentials_sent(c) == 0) {
-				if (cp.tx.len > 0U) {
-					assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
-					rdp_buf_clear(&cp.tx);
-				}
-				if (sp.tx.len > 0U) {
-					assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
-					rdp_buf_clear(&sp.tx);
-				}
-			}
-			if (mode == 0) {
-				/* HYBRID_EX Early Result 0 -> sends MCS and connects. */
+			assert(rdp_x224_encode_cc(&sp.tx, RDP_NEG_PROTO_HYBRID_EX) == RDP_OK);
+		}
+
+		/* The client takes the choice and asks for TLS. */
+		assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
+		rdp_buf_clear(&sp.tx);
+		assert(cp.tls_needed == 1 && sp.tls_needed == 1);
+		assert(rdp_client_selected_protocol(c) ==
+		       (mode < 3 ? RDP_NEG_PROTO_HYBRID_EX : RDP_NEG_PROTO_HYBRID));
+		assert(rdp_client_set_server_key(c, mini_cert, sizeof(mini_cert)) == RDP_OK);
+		assert(rdp_server_tls_established(s) == RDP_OK);
+		assert(rdp_client_tls_established(c) == RDP_OK);
+		/* Run NLA steps 1..4 until client sends authInfo. */
+		sent_logon = rdp_client_credentials_sent(c);
+		while (sent_logon == 0) {
+			if (cp.tx.len > 0U) {
 				assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
 				rdp_buf_clear(&cp.tx);
-				assert(rdp_client_feed(c, early_ok, sizeof(early_ok)) == RDP_OK);
-				pump_loopback(c, &cp, s, &sp, 0);
-				assert(cp.connected == 1 && sp.connected == 1);
-			} else if (mode == 1) {
-				/* HYBRID_EX Early Result 5 -> RDP_FAIL_ACCESS, code 5. */
-				assert(rdp_client_feed(c, early_deny, sizeof(early_deny)) == RDP_ERR_AUTH);
-				rdp_client_failure(c, &fail);
-				assert(fail.kind == RDP_FAIL_ACCESS && fail.code == 5U);
-				assert(rdp_client_credentials_sent(c) == 1);
-			} else if (mode == 2 || mode == 3) {
-				/* 0x30 TSRequest errorCode after authInfo (HYBRID_EX and HYBRID). */
-				memset(&err_ts, 0, sizeof(err_ts));
-				err_ts.version = RDP_CREDSSP_VERSION;
-				err_ts.has_error_code = 1;
-				err_ts.error_code = (mode == 2) ? 0xC0000071U : 0xC000006DU;
-				rdp_buf_init(&err_pdu);
-				assert(rdp_ts_request_encode(&err_ts, &err_pdu) == RDP_OK);
-				assert(err_pdu.len > 0U && err_pdu.data[0] == 0x30U);
-				assert(rdp_client_feed(c, err_pdu.data, err_pdu.len) == RDP_ERR_AUTH);
-				rdp_client_failure(c, &fail);
-				assert(fail.kind == RDP_FAIL_SIGN_IN);
-				assert(fail.code == err_ts.error_code);
-				rdp_buf_free(&err_pdu);
 			}
-			rdp_client_destroy(c);
-			rdp_server_destroy(s);
-			rdp_buf_free(&cp.tx);
-			rdp_buf_free(&sp.tx);
+
+			/* Then the server's bytes to the client. */
+			if (sp.tx.len > 0U) {
+				assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
+				rdp_buf_clear(&sp.tx);
+			}
+
+			/* Looks again after what crossed. */
+			sent_logon = rdp_client_credentials_sent(c);
 		}
+
+		/* Each mode answers the early user authorization in its own way. */
+		if (mode == 0) {
+			/* HYBRID_EX Early Result 0 -> sends MCS and connects. */
+			assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
+			rdp_buf_clear(&cp.tx);
+			assert(rdp_client_feed(c, early_ok, sizeof(early_ok)) == RDP_OK);
+			pump_loopback(c, &cp, s, &sp, 0);
+			assert(cp.connected == 1 && sp.connected == 1);
+		} else if (mode == 1) {
+			/* HYBRID_EX Early Result 5 -> RDP_FAIL_ACCESS, code 5. */
+			assert(rdp_client_feed(c, early_deny, sizeof(early_deny)) == RDP_ERR_AUTH);
+			rdp_client_failure(c, &fail);
+			assert(fail.kind == RDP_FAIL_ACCESS && fail.code == 5U);
+			assert(rdp_client_credentials_sent(c) == 1);
+		} else if (mode == 2 || mode == 3) {
+			/* 0x30 TSRequest errorCode after authInfo (HYBRID_EX and HYBRID). */
+			memset(&err_ts, 0, sizeof(err_ts));
+			err_ts.version = RDP_CREDSSP_VERSION;
+			err_ts.has_error_code = 1;
+			err_ts.error_code = (mode == 2) ? 0xC0000071U : 0xC000006DU;
+			rdp_buf_init(&err_pdu);
+			assert(rdp_ts_request_encode(&err_ts, &err_pdu) == RDP_OK);
+			assert(err_pdu.len > 0U && err_pdu.data[0] == 0x30U);
+			assert(rdp_client_feed(c, err_pdu.data, err_pdu.len) == RDP_ERR_AUTH);
+			rdp_client_failure(c, &fail);
+			assert(fail.kind == RDP_FAIL_SIGN_IN);
+			assert(fail.code == err_ts.error_code);
+			rdp_buf_free(&err_pdu);
+		}
+
+		/* Releases this round. */
+		rdp_client_destroy(c);
+		rdp_server_destroy(s);
+		rdp_buf_free(&cp.tx);
+		rdp_buf_free(&sp.tx);
 	}
 
 	/* 6. Disconnecting during RDP_CLI_NLA must NOT emit an MCS Disconnect PDU. */
@@ -3957,16 +4314,24 @@ test_nla_negotiation_and_mcs(void)
 	assert(rdp_client_set_server_key(c, mini_cert, sizeof(mini_cert)) == RDP_OK);
 	assert(rdp_server_tls_established(s) == RDP_OK);
 	assert(rdp_client_tls_established(c) == RDP_OK);
-	while (rdp_client_credentials_sent(c) == 0) {
+	sent_logon = rdp_client_credentials_sent(c);
+	while (sent_logon == 0) {
 		if (cp.tx.len > 0U) {
 			assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
 			rdp_buf_clear(&cp.tx);
 		}
+
+		/* Then the other direction. */
 		if (sp.tx.len > 0U) {
 			assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
 			rdp_buf_clear(&sp.tx);
 		}
+
+		/* Looks again after what crossed. */
+		sent_logon = rdp_client_credentials_sent(c);
 	}
+
+	/* Then the MCS answer arrives. */
 	rdp_buf_init(&mcs_rsp);
 	rdp_buf_init(&tpkt);
 	assert(rdp_mcs_encode_connect_response(&mcs_rsp, 1U, RDP_NEG_PROTO_SSL) == RDP_OK);
@@ -3999,6 +4364,7 @@ test_no_clipboard_bytes(
 	uint64_t hash;
 	size_t i;
 
+	/* Starts both ends from nothing. */
 	memset(&cp, 0, sizeof(cp));
 	memset(&sp, 0, sizeof(sp));
 	rdp_buf_init(&cp.tx);
@@ -4029,13 +4395,16 @@ test_no_clipboard_bytes(
 	pump_and_keep(c, &cp, s, &sp, &sent);
 	assert(cp.connected == 1);
 
-	/* The length and the FNV-1a hash of the bytes a client sent before channels could be asked. */
+	/* The length and the FNV-1a hash of the bytes a client that asks for no channel sends. */
 	hash = 0xcbf29ce484222325ULL;
 	for (i = 0U; i < sent.len; i++)
 		hash = (hash ^ sent.data[i]) * 0x100000001b3ULL;
-	assert(sent.len == 1450U);
-	assert(hash == 0xb7eb1d74765adf60ULL);
 
+	/* The client still sends them. */
+	assert(sent.len == 1450U);
+	assert(hash == 0x6e27626f38c21639ULL);
+
+	/* Releases both ends. */
 	rdp_client_destroy(c);
 	rdp_server_destroy(s);
 	rdp_buf_free(&cp.tx);
@@ -4055,6 +4424,7 @@ pump_and_keep(
 	struct rdp_buf tmp;
 	int progress;
 
+	/* Carries bytes until neither side sends more. */
 	rdp_buf_init(&tmp);
 	do {
 		progress = 0;
@@ -4066,6 +4436,8 @@ pump_and_keep(
 			assert(rdp_server_feed(s, tmp.data, tmp.len) == RDP_OK);
 			progress = 1;
 		}
+
+		/* Then the other direction. */
 		if (sp->tx.len > 0U) {
 			rdp_buf_clear(&tmp);
 			assert(rdp_buf_append(&tmp, sp->tx.data, sp->tx.len) == RDP_OK);
@@ -4092,15 +4464,20 @@ test_static_channel_lists(
 	struct rdp_buf out;
 	size_t i;
 	int found;
+	int diff;
 
 	/* Both channels are named, drdynvc first. */
 	rdp_buf_init(&out);
 	assert(rdp_mcs_encode_connect_initial(&out, 1280U, 720U, RDP_VC_DRDYNVC | RDP_VC_CLIPRDR, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
 	found = 0;
 	for (i = 0U; i + sizeof(cs_net) <= out.len; i++) {
-		if (memcmp(out.data + i, cs_net, sizeof(cs_net)) == 0)
+		/* Compares the bytes that start here. */
+		diff = memcmp(out.data + i, cs_net, sizeof(cs_net));
+		if (diff == 0)
 			found = 1;
 	}
+
+	/* The two IDs are in the answer. */
 	assert(found == 1);
 
 	/* No channel, one channel and two channels in the answer. */
@@ -4124,11 +4501,15 @@ test_static_channel_lists(
 
 	/* The clipboard's ID given as 0, drdynvc's kept. */
 	for (i = 0U; i + sizeof(ids) <= out.len; i++) {
-		if (memcmp(out.data + i, ids, sizeof(ids)) == 0) {
+		/* Looks for the two IDs as they were written. */
+		diff = memcmp(out.data + i, ids, sizeof(ids));
+		if (diff == 0) {
 			out.data[i + 2U] = 0U;
 			out.data[i + 3U] = 0U;
 		}
 	}
+
+	/* The answer with two channels is read back. */
 	assert(rdp_mcs_decode_connect_response(out.data, out.len, &info) == RDP_OK);
 	assert(info.static_count == 2U);
 	assert(info.static_ids[0] == 1004U);
@@ -4160,6 +4541,7 @@ clip_record_send(
 {
 	struct clip_record *r;
 
+	/* Keeps a copy of the message. */
 	r = (struct clip_record *)ctx;
 	assert(r->count < CLIP_SENT_MAX);
 	assert(rdp_buf_append(&r->sent[r->count], msg, len) == RDP_OK);
@@ -4167,6 +4549,7 @@ clip_record_send(
 	return RDP_OK;
 }
 
+/* Counts the times the clipboard became ready. */
 static void
 clip_record_ready(
 	void *ctx)
@@ -4174,6 +4557,7 @@ clip_record_ready(
 	((struct clip_record *)ctx)->ready++;
 }
 
+/* Records an offer of the other side. */
 static void
 clip_record_offer(
 	void *ctx,
@@ -4181,11 +4565,13 @@ clip_record_offer(
 {
 	struct clip_record *r;
 
+	/* Records the offer. */
 	r = (struct clip_record *)ctx;
 	r->offers++;
 	r->has_text = has_text;
 }
 
+/* Keeps the text received, or that there was none. */
 static void
 clip_record_text(
 	void *ctx,
@@ -4194,6 +4580,7 @@ clip_record_text(
 {
 	struct clip_record *r;
 
+	/* A new text replaces the last. */
 	r = (struct clip_record *)ctx;
 	r->texts++;
 	rdp_buf_clear(&r->text);
@@ -4203,10 +4590,13 @@ clip_record_text(
 		assert(len == 0U);
 		return;
 	}
+
+	/* The text is ended where its length says. */
 	assert(text[len] == '\0');
 	assert(rdp_buf_append(&r->text, text, len) == RDP_OK);
 }
 
+/* Counts a request for this side's text. */
 static void
 clip_record_request(
 	void *ctx)
@@ -4225,6 +4615,7 @@ clip_open(
 		clip_record_text, clip_record_request
 	};
 
+	/* Starts the clipboard with an empty record. */
 	memset(r, 0, sizeof(*r));
 	rdp_clip_init(clip, &ops, r);
 }
@@ -4236,12 +4627,16 @@ clip_close(
 {
 	size_t i;
 
+	/* Releases every message. */
 	for (i = 0U; i < CLIP_SENT_MAX; i++)
 		rdp_buf_free(&r->sent[i]);
+
+	/* Releases the text and forgets the record. */
 	rdp_buf_free(&r->text);
 	memset(r, 0, sizeof(*r));
 }
 
+/* Feeds one whole message, which must be taken. */
 static void
 clip_feed(
 	struct rdp_clip *clip,
@@ -4262,12 +4657,15 @@ clip_message(
 {
 	struct rdp_buf msg;
 
+	/* Builds the header and the data. */
 	rdp_buf_init(&msg);
 	assert(rdp_buf_append_u16_le(&msg, type) == RDP_OK);
 	assert(rdp_buf_append_u16_le(&msg, flags) == RDP_OK);
 	assert(rdp_buf_append_u32_le(&msg, (uint32_t)len) == RDP_OK);
 	if (len > 0U)
 		assert(rdp_buf_append(&msg, data, len) == RDP_OK);
+
+	/* Feeds the whole message. */
 	clip_feed(clip, msg.data, msg.len);
 	rdp_buf_free(&msg);
 }
@@ -4295,6 +4693,7 @@ expect_response(
 {
 	uint8_t msg[8];
 
+	/* The message is a header with no data. */
 	memset(msg, 0, sizeof(msg));
 	msg[0] = (uint8_t)type;
 	msg[2] = (uint8_t)flags;
@@ -4354,9 +4753,11 @@ test_clip_examples(
 		'h', 0x00U, 'e', 0x00U, 'l', 0x00U, 'l', 0x00U, 'o', 0x00U, ' ', 0x00U,
 		'w', 0x00U, 'o', 0x00U, 'r', 0x00U, 'l', 0x00U, 'd', 0x00U, 0x00U, 0x00U
 	};
+	static const uint8_t list_ok[8] = { 0x03U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
 	struct clip_record r;
 	struct rdp_clip clip;
 
+	/* Starts the channel. */
 	clip_open(&r, &clip);
 
 	/* The server's capabilities and Monitor Ready: capabilities, an empty list, ready. */
@@ -4396,11 +4797,7 @@ test_clip_examples(
 	assert(r.text.len == 11U && memcmp(r.text.data, "hello world", 11U) == 0);
 
 	/* A list response of the other side changes nothing here. */
-	{
-		static const uint8_t list_ok[8] = { 0x03U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
-
-		clip_feed(&clip, list_ok, sizeof(list_ok));
-	}
+	clip_feed(&clip, list_ok, sizeof(list_ok));
 	assert(r.count == 7U);
 	clip_close(&r);
 }
@@ -4415,6 +4812,7 @@ test_clip_short_names(
 	struct clip_record r;
 	struct rdp_clip clip;
 
+	/* A list with the text format and one without. */
 	memset(list, 0, sizeof(list));
 	list[0] = 13U;
 	memset(short_list, 0, sizeof(short_list));
@@ -4422,6 +4820,7 @@ test_clip_short_names(
 	short_list[4] = 36U;
 	short_list[8] = 13U;
 
+	/* Starts the channel. */
 	clip_open(&r, &clip);
 
 	/* What is offered before the channel is ready is only remembered. */
@@ -4473,6 +4872,7 @@ test_clip_receive_text(
 	struct rdp_clip clip;
 	size_t i;
 
+	/* Starts the channel and gets it ready. */
 	clip_open(&r, &clip);
 	clip_message(&clip, 0x0001U, 0U, NULL, 0U);
 	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -4483,6 +4883,8 @@ test_clip_receive_text(
 		if (r.text.len > 0U)
 			assert(memcmp(r.text.data, cases[i].text, r.text.len) == 0);
 	}
+
+	/* Releases the channel. */
 	clip_close(&r);
 }
 
@@ -4511,6 +4913,7 @@ test_clip_send_text(
 	size_t i;
 	size_t at;
 
+	/* Starts the channel and offers text. */
 	clip_open(&r, &clip);
 	clip_message(&clip, 0x0001U, 0U, NULL, 0U);
 	assert(rdp_clip_offer(&clip, 1) == RDP_OK);
@@ -4599,6 +5002,8 @@ test_clip_states(
 	clip_close(&r);
 	for (i = 0U; i < 3U; i++)
 		clip_message(&clip, 0x0004U, 0U, request, sizeof(request));
+
+	/* Each request is reported, and nothing is sent before the answer. */
 	assert(r.requests == 3 && r.count == 0U);
 	assert(rdp_clip_send(&clip, "x", 1U) == RDP_OK);
 	assert(r.count == 3U);
@@ -4608,6 +5013,8 @@ test_clip_states(
 	clip_close(&r);
 	for (i = 0U; i < 9U; i++)
 		clip_message(&clip, 0x0004U, 0U, request, sizeof(request));
+
+	/* The ninth was already answered with a failure. */
 	assert(r.requests == 8 && r.count == 1U);
 	expect_response(&r, 0U, 0x0005U, 0x0002U);
 	assert(rdp_clip_send(&clip, NULL, 0U) == RDP_OK);
@@ -4720,6 +5127,7 @@ test_clip_long_message(
 	uint16_t type;
 	int i;
 
+	/* Starts the reassembly with the clipboard's limit. */
 	memset(&reasm, 0, sizeof(reasm));
 	rdp_buf_init(&reasm.buf);
 	rdp_buf_init(&chunk);
@@ -4733,12 +5141,16 @@ test_clip_long_message(
 		type = 0x0005U;
 		if (i == 1)
 			type = 0x0002U;
+
+		/* Sends one message that is too long, chunk by chunk. */
 		msg = NULL;
 		msg_len = 0U;
 		for (sent = 0U; sent < total; sent += size) {
 			size = total - sent;
 			if (size > sizeof(piece))
 				size = sizeof(piece);
+
+			/* The first chunk carries the header. */
 			memset(piece, 0, sizeof(piece));
 			flags = 0U;
 			if (sent == 0U) {
@@ -4750,8 +5162,12 @@ test_clip_long_message(
 				piece[6] = (uint8_t)((total - 8U) >> 16);
 				piece[7] = (uint8_t)((total - 8U) >> 24);
 			}
+
+			/* The last chunk ends the message. */
 			if (sent + size == total)
 				flags |= RDP_CHANNEL_FLAG_LAST;
+
+			/* Puts the channel header before the piece. */
 			rdp_buf_clear(&chunk);
 			assert(rdp_buf_append_u32_le(&chunk, (uint32_t)total) == RDP_OK);
 			assert(rdp_buf_append_u32_le(&chunk, flags) == RDP_OK);
@@ -4759,11 +5175,17 @@ test_clip_long_message(
 			assert(rdp_vc_reasm_feed(&reasm, chunk.data, chunk.len, &msg, &msg_len) == RDP_OK);
 			assert(reasm.buf.len <= RDP_CLIP_MESSAGE_MAX);
 		}
+
+		/* The message was cut to the limit. */
 		assert(msg != NULL && msg_len == RDP_CLIP_MESSAGE_MAX && reasm.cut == 1);
 		if (i == 0)
 			assert(rdp_clip_request(&clip) == RDP_OK);
+
+		/* The clipboard takes the cut message. */
 		assert(rdp_clip_feed(&clip, msg, msg_len, reasm.cut) == RDP_OK);
 	}
+
+	/* Only the cut text was reported, as no text. */
 	assert(r.texts == 1 && r.no_text == 1);
 	assert(r.offers == 1 && r.has_text == 0);
 	expect_response(&r, r.count - 1U, 0x0003U, 0x0002U);
@@ -4814,6 +5236,7 @@ struct clip_client {
 /* The record the callbacks of the one client under test write. */
 static struct clip_client *clip_client_now;
 
+/* Counts the times the client's clipboard became ready. */
 static void
 client_on_ready(
 	void *user)
@@ -4822,6 +5245,7 @@ client_on_ready(
 	clip_client_now->ready++;
 }
 
+/* Records an offer the client was told of. */
 static void
 client_on_offer(
 	void *user,
@@ -4832,6 +5256,7 @@ client_on_offer(
 	clip_client_now->has_text = has_text;
 }
 
+/* Keeps the text the client received, or that there was none. */
 static void
 client_on_text(
 	void *user,
@@ -4846,10 +5271,13 @@ client_on_text(
 		clip_client_now->no_text = 1;
 		return;
 	}
+
+	/* The text fits in what the test keeps. */
 	assert(len < sizeof(clip_client_now->text));
 	memcpy(clip_client_now->text, text, len + 1U);
 }
 
+/* Counts a request for the client's text. */
 static void
 client_on_request(
 	void *user)
@@ -4866,6 +5294,7 @@ clip_client_feed_mcs(
 {
 	struct rdp_buf tpkt;
 
+	/* Wraps the message as the server sends it. */
 	rdp_buf_init(&tpkt);
 	assert(rdp_x224_encode_dt(&tpkt, mcs->data, mcs->len) == RDP_OK);
 	assert(rdp_client_feed(x->c, tpkt.data, tpkt.len) == RDP_OK);
@@ -4892,6 +5321,8 @@ clip_client_next(
 	assert(pdu.payload_len <= sizeof(x->packet));
 	if (pdu.payload_len > 0U)
 		memcpy(x->packet, pdu.payload, pdu.payload_len);
+
+	/* Keeps the payload for the caller. */
 	x->payload = x->packet;
 	x->payload_len = pdu.payload_len;
 	rdp_buf_consume(&x->cp.tx, consumed);
@@ -4909,6 +5340,7 @@ clip_client_join(
 	uint16_t asked;
 	uint8_t choice;
 
+	/* The client asks to join the channel. */
 	asked = clip_client_next(x, &choice);
 	assert(choice == 14U && asked == channel);
 	rdp_buf_init(&mcs);
@@ -4939,7 +5371,9 @@ clip_client_open(
 	size_t consumed;
 	size_t i;
 	uint8_t choice;
+	int diff;
 
+	/* Starts from nothing. */
 	memset(x, 0, sizeof(*x));
 	clip_client_now = x;
 	rdp_buf_init(&x->cp.tx);
@@ -4971,11 +5405,15 @@ clip_client_open(
 	rdp_buf_init(&mcs);
 	assert(rdp_mcs_encode_connect_response(&mcs, ids, RDP_NEG_PROTO_SSL) == RDP_OK);
 	for (i = 0U; i + sizeof(pair) <= mcs.len; i++) {
-		if (memcmp(mcs.data + i, pair, sizeof(pair)) == 0) {
+		/* Looks for the two IDs as they were written. */
+		diff = memcmp(mcs.data + i, pair, sizeof(pair));
+		if (diff == 0) {
 			mcs.data[i + 2U] = (uint8_t)clip_id;
 			mcs.data[i + 3U] = (uint8_t)(clip_id >> 8);
 		}
 	}
+
+	/* Feeds the Connect Response. */
 	clip_client_feed_mcs(x, &mcs);
 
 	/* Erect Domain and Attach User, then the confirm. */
@@ -4983,6 +5421,8 @@ clip_client_open(
 		assert(rdp_stream_next_packet(&x->cp.tx, &pkt, &consumed) == RDP_OK);
 		rdp_buf_consume(&x->cp.tx, consumed);
 	}
+
+	/* Gives the client its user ID. */
 	rdp_buf_clear(&mcs);
 	assert(rdp_mcs_encode_attach_user_confirm(&mcs, CLIP_CLIENT_USER) == RDP_OK);
 	clip_client_feed_mcs(x, &mcs);
@@ -4993,6 +5433,8 @@ clip_client_open(
 	clip_client_join(x, CLIP_CLIENT_USER, 0U);
 	if (ids >= 2U && clip_id != 0U)
 		clip_client_join(x, clip_id, join_result);
+
+	/* The I/O channel is joined last. */
 	clip_client_join(x, 1004U, 0U);
 
 	/* The logon follows on the I/O channel. */
@@ -5001,6 +5443,7 @@ clip_client_open(
 	assert(x->cp.tx.len == 0U);
 }
 
+/* Destroys the client and what the test kept for it. */
 static void
 clip_client_close(
 	struct clip_client *x)
@@ -5021,6 +5464,7 @@ clip_client_channel_cb(
 	struct clip_client *x;
 	struct rdp_buf mcs;
 
+	/* Carries the chunk to the client on the clipboard's channel. */
 	x = (struct clip_client *)ctx;
 	rdp_buf_init(&mcs);
 	assert(rdp_mcs_encode_send_data_ind(&mcs, CLIP_CLIENT_USER, 1005U, chunk, len) == RDP_OK);
@@ -5040,12 +5484,15 @@ clip_client_message(
 {
 	struct rdp_buf msg;
 
+	/* Builds the header and the data. */
 	rdp_buf_init(&msg);
 	assert(rdp_buf_append_u16_le(&msg, type) == RDP_OK);
 	assert(rdp_buf_append_u16_le(&msg, flags) == RDP_OK);
 	assert(rdp_buf_append_u32_le(&msg, (uint32_t)len) == RDP_OK);
 	if (len > 0U)
 		assert(rdp_buf_append(&msg, data, len) == RDP_OK);
+
+	/* Sends it in chunks. */
 	assert(rdp_vc_send_chunked(clip_client_channel_cb, x, msg.data, msg.len) == RDP_OK);
 	rdp_buf_free(&msg);
 }
@@ -5062,6 +5509,7 @@ clip_client_expect(
 	uint16_t channel;
 	uint8_t choice;
 
+	/* Reads chunks until one whole message is there. */
 	out = NULL;
 	out_len = 0U;
 	while (out == NULL) {
@@ -5073,6 +5521,8 @@ clip_client_expect(
 		assert((x->payload[4] & 0x10U) != 0U);
 		assert(rdp_vc_reasm_feed(&x->reasm, x->payload, x->payload_len, &out, &out_len) == RDP_OK);
 	}
+
+	/* It is the expected message. */
 	assert(out_len == len);
 	assert(memcmp(out, msg, len) == 0);
 }
@@ -5098,6 +5548,7 @@ test_clip_client(
 	size_t i;
 	uint8_t chunk[16];
 
+	/* Opens a session with the clipboard. */
 	clip_client_open(&x, 2U, 1005U, 0U);
 
 	/* Before the server is ready nothing is sent; the offer is kept. */
@@ -5130,6 +5581,8 @@ test_clip_client(
 	assert(rdp_buf_append_u32_le(&big, 8002U) == RDP_OK);
 	for (i = 0U; i < sizeof(many); i++)
 		assert(rdp_buf_append_u16_le(&big, 'z') == RDP_OK);
+
+	/* Ends the text. */
 	assert(rdp_buf_append_u16_le(&big, 0U) == RDP_OK);
 	clip_client_expect(&x, big.data, big.len);
 	rdp_buf_free(&big);
@@ -5175,6 +5628,7 @@ test_clip_client_without(
 	struct rdp_buf chunk;
 	size_t i;
 
+	/* Runs each way the server can answer the channel. */
 	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		clip_client_open(&x, cases[i].ids, cases[i].clip_id, cases[i].join_result);
 
@@ -5259,6 +5713,7 @@ snd_record_send(
 {
 	struct snd_record *r;
 
+	/* Keeps a copy of the message. */
 	r = (struct snd_record *)ctx;
 	assert(r->count < 16U && len <= sizeof(r->sent[0]));
 	memcpy(r->sent[r->count], msg, len);
@@ -5276,6 +5731,7 @@ snd_record_format(
 {
 	struct snd_record *r;
 
+	/* Records the format. */
 	r = (struct snd_record *)ctx;
 	r->formats++;
 	r->rate = rate;
@@ -5295,6 +5751,7 @@ snd_record_data(
 {
 	struct snd_record *r;
 
+	/* Keeps the sound data. */
 	r = (struct snd_record *)ctx;
 	assert(len <= sizeof(r->pcm));
 	memcpy(r->pcm, pcm, len);
@@ -5313,6 +5770,7 @@ snd_record_close(
 {
 	struct snd_record *r;
 
+	/* Records the close in order. */
 	r = (struct snd_record *)ctx;
 	r->closes++;
 	assert(r->order_len < sizeof(r->order) - 1U);
@@ -5346,10 +5804,13 @@ snd_feed(
 {
 	uint8_t *copy;
 
+	/* Copies the message so that a read past its end is caught. */
 	copy = (uint8_t *)malloc(len > 0U ? len : 1U);
 	assert(copy != NULL);
 	if (len > 0U)
 		memcpy(copy, msg, len);
+
+	/* Feeds the copy. */
 	assert(rdp_snd_feed(snd, copy, len) == RDP_OK);
 	free(copy);
 }
@@ -5366,6 +5827,7 @@ snd_build_formats(
 	struct rdp_buf body;
 	size_t i;
 
+	/* Builds the list of formats. */
 	rdp_buf_init(&body);
 	assert(rdp_buf_append_zeros(&body, 14U) == RDP_OK);
 	assert(rdp_buf_append_u16_le(&body, count) == RDP_OK);
@@ -5382,6 +5844,8 @@ snd_build_formats(
 		assert(rdp_buf_append_u16_le(&body, offers[i].extra) == RDP_OK);
 		assert(rdp_buf_append_zeros(&body, offers[i].extra) == RDP_OK);
 	}
+
+	/* Puts the header before it. */
 	rdp_buf_clear(out);
 	assert(rdp_buf_append_u8(out, 0x07U) == RDP_OK);
 	assert(rdp_buf_append_u8(out, 0U) == RDP_OK);
@@ -5403,6 +5867,7 @@ snd_expect_choice(
 	struct rdp_snd snd;
 	struct rdp_buf msg;
 
+	/* Offers the formats to a new channel. */
 	snd_open(&r, &snd);
 	rdp_buf_init(&msg);
 	snd_build_formats(&msg, 5U, count, offers, offered);
@@ -5419,6 +5884,8 @@ snd_expect_choice(
 		assert((uint32_t)r.sent[0][28] + ((uint32_t)r.sent[0][29] << 8) +
 		       ((uint32_t)r.sent[0][30] << 16) == rate);
 	}
+
+	/* Releases the channel. */
 	rdp_snd_close(&snd);
 	rdp_buf_free(&msg);
 }
@@ -5435,12 +5902,14 @@ test_snd_examples(
 	struct snd_record r;
 	struct rdp_snd snd;
 
+	/* Feeds the formats of the specification's example. */
 	snd_open(&r, &snd);
 	snd_feed(&snd, snd_spec_formats, sizeof(snd_spec_formats));
 	assert(r.count == 1U && r.sent_len[0] == sizeof(snd_spec_answer));
 	assert(memcmp(r.sent[0], snd_spec_answer, sizeof(snd_spec_answer)) == 0);
 	assert(r.formats == 1U && r.rate == 22050U && r.channels == 2U);
 
+	/* The training is answered with its time stamp. */
 	memset(training, 0, sizeof(training));
 	memcpy(training, training_head, sizeof(training_head));
 	snd_feed(&snd, training, sizeof(training));
@@ -5485,6 +5954,7 @@ test_snd_formats(
 	struct rdp_buf msg;
 	size_t at;
 
+	/* The format chosen follows the order of preference. */
 	snd_expect_choice(best, 4U, 4U, 48000U, 2U);
 	snd_expect_choice(second, 3U, 3U, 44100U, 2U);
 	snd_expect_choice(stereo, 3U, 3U, 96000U, 2U);
@@ -5572,10 +6042,12 @@ test_snd_waves(
 	struct snd_record r;
 	struct rdp_snd snd;
 
+	/* Agrees on a format first. */
 	snd_open(&r, &snd);
 	snd_feed(&snd, snd_spec_formats, sizeof(snd_spec_formats));
 	r.count = 0U;
 
+	/* A whole wave in one message. */
 	snd_feed(&snd, wave2, sizeof(wave2));
 	assert(r.blocks == 1U && r.pcm_len == 8U && memcmp(r.pcm, wave2 + 16, 8U) == 0);
 	assert(r.stamp == 0x1234U && r.block == 7U && r.count == 0U);
@@ -5709,6 +6181,7 @@ test_snd_client(
 	size_t length;
 	size_t at;
 
+	/* Makes a client that takes sound. */
 	memset(&ccb, 0, sizeof(ccb));
 	ccb.send_bytes = peer_send_bytes;
 	ccb.on_audio_format = client_on_audio_format;
@@ -5717,6 +6190,7 @@ test_snd_client(
 	memset(&r, 0, sizeof(r));
 	rdp_buf_init(&dyn);
 
+	/* Brings the session up with the sound channel. */
 	scripted_connect_channels(&x, &ccb, RDP_CHANNEL_AUDIO);
 	x.cp.snd = &r;
 	feed_demand_active(x.c, 1280U, 720U);
@@ -5726,6 +6200,7 @@ test_snd_client(
 	rdp_buf_clear(&x.cp.tx);
 	assert(rdp_client_audio_confirm(x.c, 1U, 1U) == RDP_OK && x.cp.tx.len == 0U);
 
+	/* Accepts the channel it knows and refuses the lossy one. */
 	answer = feed_dynvc(&x, create_snd, sizeof(create_snd), &length);
 	assert(length == sizeof(accepted) && memcmp(answer, accepted, sizeof(accepted)) == 0);
 	answer = feed_dynvc(&x, create_lossy, sizeof(create_lossy), &length);
@@ -5806,6 +6281,7 @@ test_snd_info_packet(
 	struct rdp_client_config cfg;
 	struct rdp_buf out;
 
+	/* Builds a logon with flags to look for. */
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.domain = "";
 	cfg.user_name = "a";
@@ -5846,7 +6322,9 @@ expect_logon_flags(
 	struct rdp_buf sent;
 	size_t at;
 	int found;
+	int diff;
 
+	/* Starts both ends from nothing. */
 	memset(&cp, 0, sizeof(cp));
 	memset(&sp, 0, sizeof(sp));
 	rdp_buf_init(&cp.tx);
@@ -5873,15 +6351,23 @@ expect_logon_flags(
 	assert(rdp_client_tls_established(c) == RDP_OK);
 	pump_and_keep(c, &cp, s, &sp, &sent);
 
+	/* Looks for the logon among the bytes the client sent. */
 	found = 0;
 	for (at = 0U; at + sizeof(head) + 4U <= sent.len; at++) {
-		if (memcmp(sent.data + at, head, sizeof(head)) != 0)
+		/* Finds the start of a Client Info. */
+		diff = memcmp(sent.data + at, head, sizeof(head));
+		if (diff != 0)
 			continue;
+
+		/* The flags follow its start. */
 		assert(memcmp(sent.data + at + sizeof(head), flags, 4U) == 0);
 		found++;
 	}
+
+	/* There is exactly one. */
 	assert(found == 1);
 
+	/* Releases both ends. */
 	rdp_client_destroy(c);
 	rdp_server_destroy(s);
 	rdp_buf_free(&cp.tx);
@@ -5898,6 +6384,7 @@ client_on_audio_format(
 {
 	struct loopback_peer *p;
 
+	/* Records the format. */
 	p = (struct loopback_peer *)user;
 	assert(p->snd != NULL);
 	snd_record_format(p->snd, rate, channels);
@@ -5915,6 +6402,7 @@ client_on_audio_data(
 	struct loopback_peer *p;
 	struct rdp_client *confirm;
 
+	/* Records the data. */
 	p = (struct loopback_peer *)user;
 	assert(p->snd != NULL);
 	confirm = p->snd->confirm_client;
@@ -5930,6 +6418,7 @@ client_on_audio_close(
 {
 	struct loopback_peer *p;
 
+	/* Records the close. */
 	p = (struct loopback_peer *)user;
 	assert(p->snd != NULL);
 	snd_record_close(p->snd);
@@ -5989,6 +6478,7 @@ clip_pair_open(
 	struct rdp_server_config scfg;
 	struct rdp_client_config ccfg;
 
+	/* Starts from nothing. */
 	memset(x, 0, sizeof(*x));
 	pair_now = x;
 	x->offer_on_connected = offer_on_connected;
@@ -6039,6 +6529,7 @@ clip_pair_pump(
 	struct rdp_buf tmp;
 	int progress;
 
+	/* Carries bytes until neither side sends more. */
 	rdp_buf_init(&tmp);
 	do {
 		progress = 0;
@@ -6049,6 +6540,8 @@ clip_pair_pump(
 			assert(rdp_server_feed(x->s, tmp.data, tmp.len) == RDP_OK);
 			progress = 1;
 		}
+
+		/* Then the server's bytes, kept for the test. */
 		if (x->sp.tx.len > 0U) {
 			rdp_buf_clear(&tmp);
 			assert(rdp_buf_append(&tmp, x->sp.tx.data, x->sp.tx.len) == RDP_OK);
@@ -6087,6 +6580,7 @@ pair_on_connected(
 		assert(rdp_server_clip_offer(pair_now->s, 1) == RDP_OK);
 }
 
+/* Counts the times the server's clipboard became ready. */
 static void
 pair_on_server_ready(
 	void *user)
@@ -6095,6 +6589,7 @@ pair_on_server_ready(
 	pair_now->server.ready++;
 }
 
+/* Records an offer the server was told of. */
 static void
 pair_on_server_offer(
 	void *user,
@@ -6105,6 +6600,7 @@ pair_on_server_offer(
 	pair_now->server.has_text = has_text;
 }
 
+/* Keeps the text the server received, or that there was none. */
 static void
 pair_on_server_text(
 	void *user,
@@ -6119,10 +6615,13 @@ pair_on_server_text(
 		pair_now->server.no_text = 1;
 		return;
 	}
+
+	/* The text fits in what the test keeps. */
 	assert(len < sizeof(pair_now->server.text));
 	memcpy(pair_now->server.text, text, len + 1U);
 }
 
+/* Counts a request for the server's text. */
 static void
 pair_on_server_request(
 	void *user)
@@ -6131,6 +6630,7 @@ pair_on_server_request(
 	pair_now->server.requests++;
 }
 
+/* Counts the times the client's clipboard became ready. */
 static void
 pair_on_client_ready(
 	void *user)
@@ -6139,6 +6639,7 @@ pair_on_client_ready(
 	pair_now->client.ready++;
 }
 
+/* Records an offer the client was told of. */
 static void
 pair_on_client_offer(
 	void *user,
@@ -6149,6 +6650,7 @@ pair_on_client_offer(
 	pair_now->client.has_text = has_text;
 }
 
+/* Keeps the text the client received, or that there was none. */
 static void
 pair_on_client_text(
 	void *user,
@@ -6163,10 +6665,13 @@ pair_on_client_text(
 		pair_now->client.no_text = 1;
 		return;
 	}
+
+	/* The text fits in what the test keeps. */
 	assert(len < sizeof(pair_now->client.text));
 	memcpy(pair_now->client.text, text, len + 1U);
 }
 
+/* Counts a request for the client's text. */
 static void
 pair_on_client_request(
 	void *user)
@@ -6187,6 +6692,7 @@ test_server_clip_both_ways(
 	struct clip_pair x;
 	size_t i;
 	int found;
+	int diff;
 
 	/* Both sides are ready once the client listed its (empty) formats. */
 	clip_pair_open(&x, RDP_CHANNEL_CLIPBOARD, RDP_CHANNEL_CLIPBOARD, 0);
@@ -6220,9 +6726,13 @@ test_server_clip_both_ways(
 	clip_pair_pump(&x);
 	found = 0;
 	for (i = 0U; i + sizeof(wire) <= x.server_sent.len; i++) {
-		if (memcmp(x.server_sent.data + i, wire, sizeof(wire)) == 0)
+		/* Compares the bytes that start here. */
+		diff = memcmp(x.server_sent.data + i, wire, sizeof(wire));
+		if (diff == 0)
 			found = 1;
 	}
+
+	/* The bytes on the wire were seen. */
 	assert(found == 1);
 	assert(x.client.texts == 1 && strcmp(x.client.text, to_client) == 0);
 
@@ -6243,6 +6753,7 @@ test_server_clip_early_offer(
 {
 	struct clip_pair x;
 
+	/* Starts a session whose client has text already. */
 	clip_pair_open(&x, RDP_CHANNEL_CLIPBOARD, RDP_CHANNEL_CLIPBOARD, 1);
 	assert(x.client.offers == 1 && x.client.has_text == 1);
 	clip_pair_close(&x);
@@ -6256,6 +6767,7 @@ test_server_clip_bytes(
 	struct clip_pair with;
 	struct clip_pair without;
 
+	/* Runs the same session with and without the channel on one side. */
 	clip_pair_open(&without, 0U, 0U, 1);
 	clip_pair_open(&with, RDP_CHANNEL_CLIPBOARD, 0U, 1);
 	assert(with.server_sent.len == without.server_sent.len);
@@ -6280,6 +6792,7 @@ test_server_clip_names(
 	struct rdp_buf out;
 	size_t i;
 	int patched;
+	int diff;
 
 	/* As the client names it. */
 	rdp_buf_init(&out);
@@ -6291,20 +6804,28 @@ test_server_clip_names(
 	/* In capitals. */
 	patched = 0;
 	for (i = 0U; i + 8U <= out.len; i++) {
-		if (memcmp(out.data + i, "cliprdr", 8U) == 0) {
+		/* Finds the name as the client wrote it. */
+		diff = memcmp(out.data + i, "cliprdr", 8U);
+		if (diff == 0) {
 			memcpy(out.data + i, "CLIPRDR", 8U);
 			patched = 1;
 		}
 	}
+
+	/* One name was found. */
 	assert(patched == 1);
 	assert(rdp_mcs_decode_connect_initial(out.data, out.len, &info) == RDP_OK);
 	assert(info.has_cliprdr == 1 && info.cliprdr_channel == 1005U);
 
 	/* Another name is not the clipboard's. */
 	for (i = 0U; i + 8U <= out.len; i++) {
-		if (memcmp(out.data + i, "CLIPRDR", 8U) == 0)
+		/* Finds the name in capitals. */
+		diff = memcmp(out.data + i, "CLIPRDR", 8U);
+		if (diff == 0)
 			memcpy(out.data + i, "cliprdx", 8U);
 	}
+
+	/* A name the server does not know is not the clipboard. */
 	assert(rdp_mcs_decode_connect_initial(out.data, out.len, &info) == RDP_OK);
 	assert(info.has_cliprdr == 0);
 	rdp_buf_free(&out);
@@ -6318,6 +6839,7 @@ server_feed_mcs(
 {
 	struct rdp_buf tpkt;
 
+	/* Wraps the message as the client sends it. */
 	rdp_buf_init(&tpkt);
 	assert(rdp_x224_encode_dt(&tpkt, mcs->data, mcs->len) == RDP_OK);
 	assert(rdp_server_feed(s, tpkt.data, tpkt.len) == RDP_OK);
@@ -6335,9 +6857,11 @@ test_server_clip_join_order(
 	struct rdp_client_config ccfg;
 	struct rdp_server *s;
 	struct rdp_buf buf;
+	struct rdp_buf info;
 	static const uint16_t joins[4] = { RDP_MCS_IO_CHANNEL, 1002U, 1004U, 1005U };
 	size_t i;
 
+	/* Starts from nothing. */
 	memset(&sp, 0, sizeof(sp));
 	rdp_buf_init(&sp.tx);
 	memset(&scb, 0, sizeof(scb));
@@ -6375,14 +6899,10 @@ test_server_clip_join_order(
 	ccfg.user_name = "awe";
 	ccfg.password = "pass123";
 	rdp_buf_clear(&buf);
-	{
-		struct rdp_buf info;
-
-		rdp_buf_init(&info);
-		assert(rdp_sec_encode_info_pkt(&info, &ccfg) == RDP_OK);
-		assert(rdp_mcs_encode_send_data_req(&buf, 1002U, RDP_MCS_IO_CHANNEL, info.data, info.len) == RDP_OK);
-		rdp_buf_free(&info);
-	}
+	rdp_buf_init(&info);
+	assert(rdp_sec_encode_info_pkt(&info, &ccfg) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_req(&buf, 1002U, RDP_MCS_IO_CHANNEL, info.data, info.len) == RDP_OK);
+	rdp_buf_free(&info);
 	server_feed_mcs(s, &buf);
 	assert(sp.tx.len > 0U);
 	rdp_server_destroy(s);

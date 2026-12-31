@@ -165,6 +165,7 @@ static enum main_gpu main_gpu_decide(unsigned recoveries);
 static int main_gpu_probe(void);
 static int main_probe_open(const char *path, int flags);
 static int main_stop_wait(long long milliseconds);
+static int main_read_line(int descriptor, char *line, size_t size, int timeout_ms, int serve_seat);
 
 /*
  * Runs the session manager until it is stopped or gives the console back.
@@ -502,50 +503,35 @@ sessiond_read_line(
 	size_t size,
 	int timeout_ms)
 {
-	struct pollfd entry;
-	long long deadline;
-	long long left;
-	size_t used;
-	ssize_t count;
-	char byte;
-	int ready;
+	int got;
 
-	/* Byte after byte until the line ends. */
-	deadline = sessiond_milliseconds() + timeout_ms;
-	used = 0;
-	for (;;) {
-		/* The time left. */
-		left = deadline - sessiond_milliseconds();
-		if (left <= 0)
-			return 0;
+	/* The line alone; the seat's sockets are not heard meanwhile. */
+	got = main_read_line(descriptor, line, size, timeout_ms, 0);
 
-		/* A byte, or the end of the wait. */
-		entry.fd = descriptor;
-		entry.events = POLLIN;
-		entry.revents = 0;
-		ready = poll(&entry, 1, (int)left);
-		if (ready < 0 && errno == EINTR)
-			continue;
-		if (ready < 0)
-			return -1;
-		if (ready == 0)
-			return 0;
-		count = read(descriptor, &byte, 1U);
-		if (count < 0 && (errno == EINTR || errno == EAGAIN))
-			continue;
-		if (count <= 0)
-			return -1;
+	/* Succeeded: what the read found. */
+	return got;
+}
 
-		/* The line ends, or grows while there is room. */
-		if (byte == '\n')
-			break;
-		if (used + 1U < size)
-			line[used++] = byte;
-	}
+/*
+ * Reads one line as sessiond_read_line, answering the compositors'
+ * requests on the seat sockets (seat.c) while it waits, for a wait in which
+ * a compositor asks for its input devices: at a sign in, the session's
+ * asks while the greeter still holds the display.
+ */
+int
+sessiond_read_line_serving(
+	int descriptor,
+	char *line,
+	size_t size,
+	int timeout_ms)
+{
+	int got;
 
-	/* Succeeded: a whole line. */
-	line[used] = '\0';
-	return 1;
+	/* The line, and the seat's sockets meanwhile. */
+	got = main_read_line(descriptor, line, size, timeout_ms, 1);
+
+	/* Succeeded: what the read found. */
+	return got;
 }
 
 /* Returns a monotonic time in milliseconds (0 when the clock cannot be read). */
@@ -576,6 +562,75 @@ sessiond_stop_fd(
 {
 	/* The pipe's read end, or -1. */
 	return main_stop_pipe[0];
+}
+
+/* Reads one line as sessiond_read_line does; serve_seat also answers the seat's sockets while it waits. */
+static int
+main_read_line(
+	int descriptor,
+	char *line,
+	size_t size,
+	int timeout_ms,
+	int serve_seat)
+{
+	struct pollfd entries[1 + SESSIOND_SEAT_SOCKETS];
+	long long deadline;
+	long long left;
+	size_t used;
+	nfds_t sockets;
+	ssize_t count;
+	char byte;
+	int ready;
+
+	/* Byte after byte until the line ends. */
+	deadline = sessiond_milliseconds() + timeout_ms;
+	used = 0;
+	for (;;) {
+		/* The time left. */
+		left = deadline - sessiond_milliseconds();
+		if (left <= 0)
+			return 0;
+
+		/* The line's descriptor, and the seat's sockets when they are answered meanwhile. */
+		entries[0].fd = descriptor;
+		entries[0].events = POLLIN;
+		entries[0].revents = 0;
+		sockets = 0;
+		if (serve_seat)
+			sockets = sessiond_seat_poll_fill(entries + 1, SESSIOND_SEAT_SOCKETS);
+
+		/* A byte, a request of the seat's, or the end of the wait. */
+		ready = poll(entries, 1 + sockets, (int)left);
+		if (ready < 0 && errno == EINTR)
+			continue;
+		if (ready < 0)
+			return -1;
+		if (ready == 0)
+			return 0;
+
+		/* The seat's requests are answered. */
+		if (serve_seat)
+			sessiond_seat_poll_done(entries + 1, sockets);
+
+		/* Nothing on the line yet. */
+		if (entries[0].revents == 0)
+			continue;
+		count = read(descriptor, &byte, 1U);
+		if (count < 0 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		if (count <= 0)
+			return -1;
+
+		/* The line ends, or grows while there is room. */
+		if (byte == '\n')
+			break;
+		if (used + 1U < size)
+			line[used++] = byte;
+	}
+
+	/* Succeeded: a whole line. */
+	line[used] = '\0';
+	return 1;
 }
 
 /* Reads the options: which greeter and session, and whether to go graphical regardless of the boot parameters. */

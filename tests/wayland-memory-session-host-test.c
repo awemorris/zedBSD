@@ -13,7 +13,9 @@
  * at all answers its request as failed, and so does the manager's going.
  * A line cut short keeps its rest, and no other line passes or breaks a
  * kept one.  All of it with both of the errnos that say there was no
- * memory.  The refusals counted match those injected.
+ * memory.  The refusals counted match those injected.  It also checks the
+ * lines of a lock asked for on the login screen: LOCKED from the screen, and
+ * LOCK to the session, which answers no request.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -U_FORTIFY_SOURCE -Wall -Wextra -Werror -g -I. \
  *    -no-pie -Wl,--unresolved-symbols=ignore-all -Wl,--wrap=write -Wl,--wrap=sendmsg \
@@ -344,6 +346,38 @@ case_released(
 	check(strcmp(received(), "STYLES\nRELEASED\n") == 0, "RELEASED after the kept line");
 }
 
+/* The login screen says LOCKED for the session that starts; the session hears LOCK, which answers no request. */
+static void
+case_lock(void)
+{
+	backend_start();
+	test_backend->options.greeter_descriptor = test_backend->options.session_descriptor;
+	test_backend->options.session_descriptor = -1;
+	check(kl_backend_session_lock_state(test_backend, 1U) == 0, "the login screen asks for a locked session");
+	check(strcmp(received(), "LOCKED\n") == 0, "LOCKED sent once");
+	check(kl_backend_session_lock_state(test_backend, 0U) == ENOTSUP, "the login screen has nothing to unlock");
+	check(strcmp(received(), "") == 0, "nothing sent for it");
+
+	/* LOCK before GO is kept for the tick. */
+	backend_start();
+	check(write(test_sessiond, "LOCK\nGO\n", 8U) == 8, "the manager says LOCK then GO");
+	check(kl_backend_session_ready(test_backend) == 0, "GO is heard");
+	check(strcmp(received(), "READY\n") == 0, "READY said");
+	ticks(1000U, 2U);
+	check(test_answers == 1U && test_request == KL_BACKEND_SESSION_LOCK && test_error == 0, "LOCK reaches the host once");
+
+	/* A LOCK while an UNLOCK waits takes nothing of its wait. */
+	check(kl_backend_session_unlock(test_backend, 1U, "open sesame") == 0, "UNLOCK asked");
+	(void)received();
+	check(write(test_sessiond, "LOCK\n", 5U) == 5, "the manager says LOCK");
+	ticks(2000U, 2U);
+	check(test_answers == 2U && test_request == KL_BACKEND_SESSION_LOCK, "LOCK is told apart");
+	check(test_backend->session_request == KL_BACKEND_SESSION_UNLOCK, "the UNLOCK still waits");
+	check(write(test_sessiond, "OK\n", 3U) == 3, "the manager answers");
+	ticks(3000U, 2U);
+	check(test_answers == 3U && test_request == KL_BACKEND_SESSION_UNLOCK && test_error == 0, "the UNLOCK is answered");
+}
+
 int
 main(void)
 {
@@ -355,6 +389,8 @@ main(void)
 		case_order(refusals[turn]);
 		case_released(refusals[turn]);
 	}
+
+	case_lock();
 
 	printf("memory session host test: %u checks, %u failures\n", test_checks, test_failures);
 	return test_failures != 0U;

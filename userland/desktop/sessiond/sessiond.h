@@ -95,6 +95,16 @@ struct sessiond {
 	time_t greeter_started;
 
 	/*
+	 * A greeter that has given the display back after a sign in and is still
+	 * ending: its process (0 for none), when sessiond stopped holding it, and
+	 * what has been sent to it (0 nothing, 1 SIGTERM, 2 SIGKILL).  The
+	 * session's loop reaps it, so that its end does not hold the session up.
+	 */
+	pid_t greeter_left_pid;
+	long long greeter_left_ms;
+	int greeter_left_told;
+
+	/*
 	 * Set by main while the automatic login's session runs at boot, with
 	 * no greeter behind it: a session that has not taken the
 	 * display within SESSIOND_GREETER_START_SECONDS hangs in its start and
@@ -146,9 +156,13 @@ int sessiond_greeter_last_ready(void);
 enum sessiond_greeter_end sessiond_greeter_run(struct sessiond *daemon, struct sessiond_account *account);
 void sessiond_greeter_finish(struct sessiond *daemon);
 void sessiond_greeter_release(struct sessiond *daemon);
+void sessiond_greeter_leave(struct sessiond *daemon);
+void sessiond_greeter_left_tick(struct sessiond *daemon);
+void sessiond_greeter_left_finish(struct sessiond *daemon);
 int sessiond_greeter_prepare(struct sessiond *daemon);
 void sessiond_greeter_go(struct sessiond *daemon);
 int sessiond_read_line(int descriptor, char *line, size_t size, int timeout_ms);
+int sessiond_read_line_serving(int descriptor, char *line, size_t size, int timeout_ms);
 
 /* A session's request line with the descriptors that came with it, and their closing (admin.c). */
 int sessiond_read_request(int descriptor, char *line, size_t size, int timeout_ms, struct sessiond_fds *fds, int *cut);

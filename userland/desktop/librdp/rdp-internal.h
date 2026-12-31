@@ -17,6 +17,7 @@
 #include "credssp-wire.h"
 #include "credssp-client.h"
 
+/* Marks a value that is deliberately not used. */
 #define UNUSED_PARAMETER(x)	((void)(x))
 
 /* Maximum buffered frame or PDU size (16 MiB). */
@@ -43,7 +44,6 @@
 /* The most static channel IDs kept from the server's answer. */
 #define RDP_STATIC_CHANNELS	4U
 
-/* MCS static channel IDs assigned by the server. */
 /* Keyboard layout identifiers that the connection describes. */
 #define RDP_KEYBOARD_US		0x00000409U
 #define RDP_KEYBOARD_JAPANESE	0x00000411U
@@ -51,7 +51,7 @@
 /* The Display Control capabilities PDU, after which a layout may be sent. */
 #define RDP_DISP_PDU_CAPS	0x00000005U
 
-/* The smallest and the largest side of a monitor in a layout (MS-RDPEDISP). */
+/* The smallest side of a monitor in a layout (MS-RDPEDISP). */
 #define RDP_DISP_MIN_SIDE	200U
 
 /* The share channel assumed when the server names none. */
@@ -73,6 +73,7 @@
 /* The CreationStatus that turns a dynamic channel down. */
 #define RDP_DYNVC_CREATE_REFUSED	0x80004005U
 
+/* MCS static channel IDs assigned by the server. */
 #define RDP_MCS_USER_BASE	1001U
 #define RDP_MCS_IO_CHANNEL	1003U
 #define RDP_MCS_DRDYNVC_CHANNEL	1004U

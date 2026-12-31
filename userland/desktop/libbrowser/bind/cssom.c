@@ -1493,6 +1493,7 @@ cssom_insert_text(
 	uint32_t index)
 {
 	struct css_rule_model *probe;
+	struct wb_units spaces;
 	const uint16_t *source;
 	size_t source_length;
 	size_t count;
@@ -1501,14 +1502,21 @@ cssom_insert_text(
 	int present;
 	int status;
 
-	/* Public insertion parses the rule before returning a list index or hierarchy error. */
+	/* Public insertion parses the rule before returning a list index or hierarchy error, with the sheet's namespaces. */
 	probe = NULL;
-	status = css_rule_model_create(&probe, state->document->heap, NULL, 0);
+	wb_units_init(&spaces);
+	status = css_rule_model_namespaces(state->source->model, &spaces);
+	if (status == 0)
+		status = css_rule_model_create(&probe, state->document->heap, spaces.data, spaces.length);
+	wb_units_release(&spaces);
 	if (status != 0)
 		return status;
-	status = css_rule_model_insert(probe, units, length, 0);
+
+	/* The rule goes after the declarations, the only rules the probe starts with. */
+	count = css_rule_model_count(probe);
+	status = css_rule_model_insert(probe, units, length, count);
 	if (status == 0) {
-		id = css_rule_model_id(probe, 0);
+		id = css_rule_model_id(probe, count);
 		status = css_rule_model_source(probe, id, &source, &source_length, &type, &present);
 	}
 	css_rule_model_destroy(probe);
