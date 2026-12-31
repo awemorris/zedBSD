@@ -26,8 +26,6 @@
 #include <syslog.h>
 #include <unistd.h>
 
-/* The shadow field of an account that has no password. */
-
 /* The room for an account's shadow line. */
 #define CONFIRM_SHADOW_SIZE	4096U
 
