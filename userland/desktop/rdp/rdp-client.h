@@ -86,8 +86,21 @@ struct rdp_app_target {
 
 struct rdp_app_session;
 
+/* One key event to send in place of a key the desktop keeps for itself. */
+struct rdp_key_step {
+	uint16_t scancode;
+	uint16_t flags;
+};
+
+/* How many key events one replaced key sends at most. */
+#define RDP_KEY_STEPS_MAX	5U
+
 int rdp_evdev_to_scancode(uint32_t evdev_code, uint16_t *scancode,
 			  uint16_t *flags);
+
+/* Gives what is sent for a key pressed with ctrl, alt (the left one) and shift held; 0 when the key goes as it is. */
+unsigned rdp_key_substitute(uint32_t evdev_code, int ctrl, int alt, int shift,
+			    struct rdp_key_step steps[RDP_KEY_STEPS_MAX]);
 
 int rdp_app_session_start(struct kl_app *app, struct kl_window *window,
 			  const struct rdp_app_target *target,
