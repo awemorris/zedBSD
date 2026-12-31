@@ -61,6 +61,7 @@ rf_changes_defaults(
 	options->sync_ms = 45000;
 	options->still_ms = 15000;
 	options->retry_ms = 1000;
+	options->grow_ms = 10000;
 }
 
 /*
@@ -285,6 +286,7 @@ rf_changes_begin(
 	rf_change_hash_base(changes, made);
 	made->users = 1U;
 	made->modifiers = 1U;
+	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
 	/* Joins the list. */
 	(void)pthread_mutex_lock(&changes->lock);
@@ -418,6 +420,7 @@ rf_changes_begin_empty(
 	made->changed = made->edit->changed;
 	made->users = 1U;
 	made->modifiers = 1U;
+	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
 	/* The new one holds the older one, and accepts the time the older one asked for. */
 	(void)pthread_mutex_lock(&changes->lock);
@@ -582,6 +585,8 @@ rf_changes_modify(
 	if (error == 0) {
 		change->modifiers++;
 		change->sent = 0;
+		change->grow_off = 0;
+		change->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 	}
 	rf_change_give_back(changes, change);
 

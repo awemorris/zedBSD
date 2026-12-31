@@ -46,6 +46,7 @@ struct rf_changes_options {
 	int64_t sync_ms;		/* what an fsync waits; 45000 */
 	int64_t still_ms;		/* without a byte for this long the sending does not count as going on; 15000 */
 	int64_t retry_ms;		/* the first wait after a failure that passes, doubled up to 30 times itself; 1000 */
+	int64_t grow_ms;		/* how often a file that stays open and grows is sent; 10000, 0: never */
 };
 
 struct rf_changes;
