@@ -4273,9 +4273,9 @@ css_engine_navigation_transition(
 	if (error != 0)
 		return 0;
 
-	/* The rule that applies, if any does. */
+	/* The rule that applies, if any does, and opts a navigation in. */
 	rule = cascade_transition_rule(engine);
-	if (rule == NULL)
+	if (rule == NULL || rule->navigation != CSS_VIEW_TRANSITION_AUTO)
 		return 0;
 
 	/* Its types, as many as the caller has room for. */
@@ -4283,10 +4283,8 @@ css_engine_navigation_transition(
 		types[index] = rule->types[index];
 	*count = rule->type_count;
 
-	/* Succeeded: whether it opts a navigation in. */
-	if (rule->navigation == CSS_VIEW_TRANSITION_AUTO)
-		return 1;
-	return 0;
+	/* Succeeded: the document opts in. */
+	return 1;
 }
 
 /*
