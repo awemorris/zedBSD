@@ -465,7 +465,7 @@ struct css_gradient {
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
-	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
+	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag). */
 	unsigned legacy_flags;
 	/* A cross-fade only: the two gradients mixed, the second's share (0 to 1), and how many cross-fades deep it is (1 for one of plain gradients). */
 	const struct css_gradient *fade_from;
