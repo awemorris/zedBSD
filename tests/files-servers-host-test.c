@@ -8,7 +8,8 @@
 /*
  * Host tests for Files' Servers group: the sidebar rows of the registrations
  * Remote Files' daemon tells, their marks, the mounted servers in the table of
- * mounts, and that no file system under a server's mount is asked about.
+ * mounts, that no file system under a server's mount is asked about, and how
+ * a row opens, connects and disconnects its server.
  *
  *   files-servers-test FONT FALLBACK WORKDIR [SHOTDIR]
  *
@@ -41,8 +42,13 @@
 /* Suppresses unused parameter warnings in host stubs. */
 #define UNUSED_PARAMETER(name) ((void)(name))
 
-/* The control opcode of MOUNTS, as Remote Files' daemon has it. */
+/* The control opcodes of MOUNTS, CONNECT and DISCONNECT, as Remote Files' daemon has them. */
 #define TEST_OP_MOUNTS		258U
+#define TEST_OP_CONNECT		273U
+#define TEST_OP_DISCONNECT	274U
+
+/* The window program of Remote Files. */
+#define TEST_REMOTEFILES	"/usr/bin/remotefiles"
 
 /* The window's frame. */
 #define TEST_WIDTH		1120
@@ -70,6 +76,12 @@ struct fake_server {
 	int status_pending;
 	int mounts_error;
 	unsigned mounts_calls;
+	unsigned connect_calls;
+	unsigned disconnect_calls;
+	char connect_json[256];
+	char disconnect_json[256];
+	char disconnect_reply[128];
+	int connect_error;
 };
 
 /* How many checks ran and failed. */
@@ -83,6 +95,15 @@ static uint32_t *test_pixels;
 
 /* The fake daemon. */
 static struct fake_server test_server;
+
+/* The programs started: how many, and the last one's path. */
+static unsigned spawn_calls;
+static char spawn_path[256];
+
+/* The two servers' folders of the opening tests, and the status' sequence number. */
+static char open_nas[FM_PATH_MAX];
+static char open_box[FM_PATH_MAX];
+static unsigned open_sequence;
 
 /* The folder whose file system calls are counted, and how many there were. */
 static pthread_mutex_t watch_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -130,6 +151,25 @@ static void test_no_registration(struct kl_text *text, const char *work_dir, con
 static void test_group_and_marks(struct kl_text *text, const char *work_dir, const char *shots);
 static void test_nothing_is_asked(struct kl_text *text, const char *work_dir);
 static void test_bad_answers(struct kl_text *text, const char *work_dir);
+static unsigned connect_calls(void);
+static unsigned disconnect_calls(void);
+static void wait_connects(unsigned count);
+static void wait_disconnects(unsigned count);
+static int disconnect_json_has(const char *part);
+static void server_disconnect_reply(const char *reply);
+static int two_servers(const char *nas_state, int nas_mounted, const char *box_state, int box_mounted);
+static void press_at(int x, int y, uint32_t button);
+static int press_server(const char *label, uint32_t button);
+static int press_eject(const char *label);
+static int menu_row(const char *server, const char *label, unsigned *action, int *enabled);
+static void go(const char *path);
+static int shows(const char *path);
+static int message_is(const char *text);
+static int drag_to_server(const char *name, const char *server);
+static void test_open_and_disconnect(struct kl_text *text, const char *work_dir);
+static void test_disconnect(void);
+static void test_unsent(void);
+static void test_rows_and_drop(const char *local_dir);
 
 /* Counts a stat under the watched folder. */
 int
@@ -325,7 +365,19 @@ server_thread(
 
 		while (ol_control_server_take(test_server.server, &req) != 0) {
 			(void)pthread_mutex_lock(&test_server.lock);
-			if (req.op == TEST_OP_MOUNTS) {
+			if (req.op == TEST_OP_CONNECT) {
+				test_server.connect_calls++;
+				snprintf(test_server.connect_json, sizeof(test_server.connect_json), "%.*s", (int)req.length, req.json);
+				if (test_server.connect_error != 0)
+					(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, test_server.connect_error);
+				else
+					(void)ol_control_server_reply(test_server.server, req.client_id, OL_OP_RESULT, req.request, "{}", 2U);
+			} else if (req.op == TEST_OP_DISCONNECT) {
+				test_server.disconnect_calls++;
+				snprintf(test_server.disconnect_json, sizeof(test_server.disconnect_json), "%.*s", (int)req.length, req.json);
+				(void)ol_control_server_reply(test_server.server, req.client_id, OL_OP_RESULT, req.request,
+							      test_server.disconnect_reply, strlen(test_server.disconnect_reply));
+			} else if (req.op == TEST_OP_MOUNTS) {
 				test_server.mounts_calls++;
 				mounts_error = test_server.mounts_error;
 				snprintf(mounts_json, sizeof(mounts_json), "%s", test_server.mounts_json);
@@ -361,6 +413,10 @@ server_start(
 	test_server.stop = 0;
 	test_server.mounts_calls = 0U;
 	test_server.mounts_error = 0;
+	test_server.connect_calls = 0U;
+	test_server.disconnect_calls = 0U;
+	test_server.connect_error = 0;
+	snprintf(test_server.disconnect_reply, sizeof(test_server.disconnect_reply), "{\"busy\":0,\"pending\":0}");
 	test_server.status_pending = 0;
 	snprintf(test_server.status_json, sizeof(test_server.status_json), "{\"kind\":\"remote\",\"accounts\":[]}");
 	snprintf(test_server.mounts_json, sizeof(test_server.mounts_json), "%s", mounts_json);
@@ -950,7 +1006,7 @@ test_group_and_marks(
 		check("a3_no_account_box", test_app.places.items[box_row].mark == FM_CLOUD_NONE && test_app.places.items[box_row].quiet == 1);
 	}
 
-	/* The mark is drawn at the right of its row. */
+	/* The mark is drawn at the right of its row, left of a mounted server's eject button. */
 	bytes = (size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(uint32_t);
 	moving = malloc(bytes);
 	if (moving != NULL) {
@@ -963,7 +1019,7 @@ test_group_and_marks(
 		differs = 0;
 		if (nas_row >= 0 && find_hit(FM_HIT_PLACE, nas_row, &row) == 1) {
 			for (y = row.y; y < row.y + row.height; y++) {
-				if (memcmp(moving + y * TEST_WIDTH + row.x + row.width - 24, test_pixels + y * TEST_WIDTH + row.x + row.width - 24, 16U * sizeof(uint32_t)) != 0)
+				if (memcmp(moving + y * TEST_WIDTH + row.x + row.width - 48, test_pixels + y * TEST_WIDTH + row.x + row.width - 48, 16U * sizeof(uint32_t)) != 0)
 					differs = 1;
 			}
 		}
@@ -1192,6 +1248,606 @@ test_bad_answers(
 	fm_app_release(&test_app);
 }
 
+/* How many CONNECT requests came. */
+static unsigned
+connect_calls(void)
+{
+	unsigned calls;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	calls = test_server.connect_calls;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	return calls;
+}
+
+/* How many DISCONNECT requests came. */
+static unsigned
+disconnect_calls(void)
+{
+	unsigned calls;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	calls = test_server.disconnect_calls;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	return calls;
+}
+
+/* Waits for this many CONNECT requests, then for their answers. */
+static void
+wait_connects(
+	unsigned count)
+{
+	int64_t deadline;
+
+	deadline = test_now_ms() + 15000;
+	while (test_now_ms() < deadline && connect_calls() < count) {
+		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+		sleep_ms(10U);
+	}
+	pump(500U);
+}
+
+/* Waits for this many DISCONNECT requests, then for their answers. */
+static void
+wait_disconnects(
+	unsigned count)
+{
+	int64_t deadline;
+
+	deadline = test_now_ms() + 15000;
+	while (test_now_ms() < deadline && disconnect_calls() < count) {
+		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+		sleep_ms(10U);
+	}
+	pump(500U);
+}
+
+/* Tells whether the last DISCONNECT's text holds a part. */
+static int
+disconnect_json_has(
+	const char *part)
+{
+	int has;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	has = strstr(test_server.disconnect_json, part) != NULL;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	return has;
+}
+
+/* Changes what DISCONNECT answers. */
+static void
+server_disconnect_reply(
+	const char *reply)
+{
+	(void)pthread_mutex_lock(&test_server.lock);
+	snprintf(test_server.disconnect_reply, sizeof(test_server.disconnect_reply), "%s", reply);
+	(void)pthread_mutex_unlock(&test_server.lock);
+}
+
+/* One status and list of the two servers; waits until the window has them. */
+static int
+two_servers(
+	const char *nas_state,
+	int nas_mounted,
+	const char *box_state,
+	int box_mounted)
+{
+	char mounts_json[4096];
+	char status[1024];
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"smb\",\"name\":\"nas\",\"path\":\"%s\",\"mounted\":%s},"
+		 "{\"account\":\"a2\",\"service\":\"sftp\",\"name\":\"box\",\"path\":\"%s\",\"mounted\":%s}]}",
+		 open_nas, nas_mounted != 0 ? "true" : "false", open_box, box_mounted != 0 ? "true" : "false");
+	server_mounts(mounts_json, 0);
+	open_sequence++;
+	snprintf(status, sizeof(status), "{\"id\":\"a1\",%s,\"last\":%u},{\"id\":\"a2\",%s,\"last\":%u}",
+		 nas_state, open_sequence, box_state, open_sequence);
+	return send_and_wait(status);
+}
+
+/* Presses and releases a button at a point. */
+static void
+press_at(
+	int x,
+	int y,
+	uint32_t button)
+{
+	struct fm_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.type = FM_EVENT_BUTTON;
+	event.button = button;
+	event.pressed = 1;
+	event.x = x;
+	event.y = y;
+	event.time = (uint64_t)test_now_ms();
+	fm_ui_event(&test_app, &event);
+	event.pressed = 0;
+	fm_ui_event(&test_app, &event);
+	fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+}
+
+/* Presses a button on a server's row; 0 when the row is not drawn. */
+static int
+press_server(
+	const char *label,
+	uint32_t button)
+{
+	struct kl_rect rect;
+	int row;
+
+	draw_frame();
+	row = find_server_place(label);
+	if (row < 0 || find_hit(FM_HIT_PLACE, row, &rect) != 1)
+		return 0;
+	press_at(rect.x + 40, rect.y + rect.height / 2, button);
+	return 1;
+}
+
+/* Presses a server's eject button; 0 when the row has none. */
+static int
+press_eject(
+	const char *label)
+{
+	struct kl_rect rect;
+	int row;
+
+	draw_frame();
+	row = find_server_place(label);
+	if (row < 0 || find_hit(FM_HIT_BUTTON, FM_BUTTON_EJECT_PLACE + row, &rect) != 1)
+		return 0;
+	press_at(rect.x + rect.width / 2, rect.y + rect.height / 2, FM_BUTTON_LEFT);
+	return 1;
+}
+
+/* The row with a label of the context menu a right click on a server's row opens; 0 when there is none. */
+static int
+menu_row(
+	const char *server,
+	const char *label,
+	unsigned *action,
+	int *enabled)
+{
+	struct fm_context context;
+	unsigned index;
+	int pressed;
+
+	pressed = press_server(server, FM_BUTTON_RIGHT);
+	if (pressed == 0)
+		return 0;
+	memset(&context, 0, sizeof(context));
+	fm_ui_context(&test_app, &context);
+	for (index = 0U; index < context.count; index++) {
+		if (strcmp(context.rows[index].label, label) == 0) {
+			/* The number of a row that acts is its action above 1000. */
+			*action = context.rows[index].id - 1000U;
+			*enabled = context.rows[index].enabled;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Goes to a folder in the tab shown. */
+static void
+go(
+	const char *path)
+{
+	struct fm_location location;
+
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_FOLDER;
+	snprintf(location.path, sizeof(location.path), "%s", path);
+	fm_ui_go(&test_app, &location);
+}
+
+/* Tells whether the tab shown is at a folder. */
+static int
+shows(
+	const char *path)
+{
+	const struct fm_tab *tab;
+
+	tab = fm_ui_tab(&test_app);
+	return strcmp(tab->history[tab->history_index].location.path, path) == 0;
+}
+
+/* Tells whether the status pill says a text. */
+static int
+message_is(
+	const char *text)
+{
+	return strcmp(test_app.message, text) == 0;
+}
+
+/* Drags an item of the folder shown onto a server's row; 0 when either is not drawn. */
+static int
+drag_to_server(
+	const char *name,
+	const char *server)
+{
+	struct fm_event event;
+	struct kl_rect item;
+	struct kl_rect rect;
+	const struct fm_tab *tab;
+	size_t index;
+	int found;
+	int row;
+
+	draw_frame();
+	tab = fm_ui_tab(&test_app);
+	found = -1;
+	for (index = 0U; index < tab->listing.count; index++) {
+		if (strcmp(tab->listing.entries[index].name, name) == 0)
+			found = (int)index;
+	}
+	row = find_server_place(server);
+	if (found < 0 || row < 0 ||
+	    find_hit(FM_HIT_ITEM, found, &item) != 1 || find_hit(FM_HIT_PLACE, row, &rect) != 1)
+		return 0;
+
+	memset(&event, 0, sizeof(event));
+	event.type = FM_EVENT_BUTTON;
+	event.button = FM_BUTTON_LEFT;
+	event.pressed = 1;
+	event.x = item.x + item.width / 2;
+	event.y = item.y + item.height / 2;
+	event.time = (uint64_t)test_now_ms();
+	fm_ui_event(&test_app, &event);
+	event.type = FM_EVENT_MOTION;
+	event.x -= 24;
+	fm_ui_event(&test_app, &event);
+	draw_frame();
+	event.x = rect.x + 40;
+	event.y = rect.y + rect.height / 2;
+	fm_ui_event(&test_app, &event);
+	draw_frame();
+	event.type = FM_EVENT_BUTTON;
+	event.pressed = 0;
+	fm_ui_event(&test_app, &event);
+	pump(300U);
+	return 1;
+}
+
+/*
+ * B1 to B5: a row not mounted connects and opens its folder once there, only
+ * where it was asked for; a failed one opens Remote Files.
+ */
+static void
+test_open_and_disconnect(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	char home_dir[FM_PATH_MAX];
+	char local_dir[FM_PATH_MAX];
+	char sub_dir[FM_PATH_MAX + 8];
+	char doc[FM_PATH_MAX + 16];
+	char doc2[FM_PATH_MAX + 16];
+	char mounts_json[4096];
+	struct fm_location location;
+	const struct fm_tab *tab;
+	unsigned before;
+	unsigned index;
+	FILE *out;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/7", work_dir);
+	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
+	snprintf(sub_dir, sizeof(sub_dir), "%s/Sub", local_dir);
+	snprintf(open_nas, sizeof(open_nas), "%s/Servers/nas", home_dir);
+	snprintf(open_box, sizeof(open_box), "%s/Servers/box", home_dir);
+	snprintf(doc, sizeof(doc), "%s/doc.txt", local_dir);
+	snprintf(doc2, sizeof(doc2), "%s/doc2.txt", local_dir);
+	check("b_mkdir", mkdir_p(sub_dir) == 0 && mkdir_p(open_nas) == 0 && mkdir_p(open_box) == 0);
+	out = fopen(doc, "w");
+	check("b_doc", out != NULL);
+	if (out != NULL) {
+		fputs("kept\n", out);
+		fclose(out);
+	}
+	out = fopen(doc2, "w");
+	check("b_doc2", out != NULL);
+	if (out != NULL)
+		fclose(out);
+	set_home(home_dir);
+	set_desktop_mount(NULL, NULL);
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"smb\",\"name\":\"nas\",\"path\":\"%s\",\"mounted\":true},"
+		 "{\"account\":\"a2\",\"service\":\"sftp\",\"name\":\"box\",\"path\":\"%s\",\"mounted\":false}]}",
+		 open_nas, open_box);
+	check("b_srv_start", server_start(home_dir, mounts_json) == 0);
+	check("b_app", fm_app_init(&test_app, text, local_dir) == 0);
+	wait_server_places(2U);
+	check("b_rows", count_server_places() == 2U);
+	check("b_status", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+
+	/* B1: one press connects; the folder opens once the server is mounted. */
+	check("b1_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	wait_connects(1U);
+	check("b1_connect", connect_calls() == 1U);
+	(void)pthread_mutex_lock(&test_server.lock);
+	check("b1_connect_id", strstr(test_server.connect_json, "\"a2\"") != NULL);
+	(void)pthread_mutex_unlock(&test_server.lock);
+	check("b1_not_yet", shows(local_dir));
+	check("b1_connecting", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connecting\"", 0) == 1);
+	check("b1_still_waiting", shows(local_dir));
+	check("b1_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b1_opened", shows(open_box));
+	check("b1_one_connect", connect_calls() == 1U);
+
+	/* B2: another folder, another tab, or the tab closed: nothing opens. */
+	go(local_dir);
+	check("b2_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	check("b2_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	go(sub_dir);
+	check("b2_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b2_moved_stays", shows(sub_dir));
+
+	go(local_dir);
+	check("b2_tab_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	check("b2_tab_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_FOLDER;
+	snprintf(location.path, sizeof(location.path), "%s", local_dir);
+	fm_tabs_new(&test_app, &location);
+	fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+	check("b2_tab_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b2_other_tab_stays", test_app.tab_count == 2 && shows(local_dir));
+	fm_tabs_close(&test_app, test_app.tab_index);
+	pump(100U);
+	check("b2_first_tab_stays", test_app.tab_count == 1 && shows(local_dir));
+
+	check("b2_close_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	fm_tabs_new(&test_app, &location);
+	check("b2_close_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	fm_tabs_close(&test_app, test_app.tab_index);
+	fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+	check("b2_close_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b2_closed_stays", test_app.tab_count == 1 && shows(local_dir));
+
+	/* A full history moves on without a new step; that is another place too. */
+	for (index = 0U; index < FM_HISTORY + 4U; index++)
+		go((index % 2U) == 0U ? sub_dir : local_dir);
+	check("b2_full_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	tab = fm_ui_tab(&test_app);
+	check("b2_full", tab->history_index == FM_HISTORY - 1);
+	check("b2_full_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	go(sub_dir);
+	check("b2_full_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b2_full_stays", shows(sub_dir));
+
+	/* B3: pressing twice asks once. */
+	go(local_dir);
+	check("b3_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	before = connect_calls();
+	check("b3_press", press_server("box", FM_BUTTON_LEFT) == 1 && press_server("box", FM_BUTTON_LEFT) == 1);
+	wait_connects(before + 1U);
+	check("b3_once", connect_calls() == before + 1U);
+	go(sub_dir);
+	pump(100U);
+	go(local_dir);
+
+	/* B4: a question or a failure while waiting opens Remote Files once. */
+	check("b4_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	spawn_calls = 0U;
+	check("b4_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	check("b4_question", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"question\"", 0) == 1);
+	check("b4_spawned", spawn_calls == 1U && strcmp(spawn_path, TEST_REMOTEFILES) == 0);
+	check("b4_again", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"question\"", 0) == 1);
+	check("b4_once", spawn_calls == 1U);
+	check("b4_later_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b4_not_opened", shows(local_dir));
+	check("b4_off_again", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	spawn_calls = 0U;
+	check("b4_press_again", press_server("box", FM_BUTTON_LEFT) == 1);
+	check("b4_failed", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"failed\"", 0) == 1);
+	check("b4_failed_more", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"failed\"", 0) == 1);
+	check("b4_failed_once", spawn_calls == 1U);
+
+	/* B5: a failed row asks nothing of the daemon; a connecting one waits. */
+	before = connect_calls();
+	spawn_calls = 0U;
+	check("b5_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	pump(300U);
+	check("b5_no_connect", connect_calls() == before);
+	check("b5_spawned", spawn_calls == 1U);
+	check("b5_connecting", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connecting\"", 0) == 1);
+	spawn_calls = 0U;
+	check("b5_press_connecting", press_server("box", FM_BUTTON_LEFT) == 1);
+	pump(300U);
+	check("b5_waits", connect_calls() == before && spawn_calls == 0U);
+	check("b5_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b5_opened", shows(open_box));
+	go(local_dir);
+
+	/* A CONNECT the daemon refuses is said, and nothing is waited for. */
+	check("b5_error_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.connect_error = EIO;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	test_app.message[0] = '\0';
+	before = connect_calls();
+	check("b5_error_press", press_server("box", FM_BUTTON_LEFT) == 1);
+	wait_connects(before + 1U);
+	check("b5_error_said", message_is("It could not be done: Input/output error"));
+	check("b5_error_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b5_error_not_opened", shows(local_dir));
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.connect_error = 0;
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	test_disconnect();
+	test_unsent();
+	test_rows_and_drop(local_dir);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
+
+/* B6: the eject button and the menu disconnect, asking; what is left open or refused is said. */
+static void
+test_disconnect(void)
+{
+	char reply[64];
+	unsigned action;
+	unsigned before;
+	int enabled;
+
+	check("b6_status", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	before = disconnect_calls();
+	check("b6_eject", press_eject("nas") == 1);
+	wait_disconnects(before + 1U);
+	check("b6_sent", disconnect_calls() == before + 1U);
+	check("b6_ask", disconnect_json_has("\"ask\"") && disconnect_json_has("\"a1\""));
+	check("b6_no_box_eject", press_eject("box") == 0);
+
+	server_disconnect_reply("{\"busy\":2,\"pending\":0}");
+	test_app.message[0] = '\0';
+	check("b6_menu", menu_row("nas", "Disconnect", &action, &enabled) == 1 && enabled != 0);
+	(void)fm_ui_context_action(&test_app, action);
+	wait_disconnects(before + 2U);
+	check("b6_menu_sent", disconnect_calls() == before + 2U);
+	check("b6_busy_said", message_is("Files on this server are open. Close them first."));
+
+	server_disconnect_reply("{\"error\":5}");
+	test_app.message[0] = '\0';
+	check("b6_eject_error", press_eject("nas") == 1);
+	wait_disconnects(before + 3U);
+	check("b6_error_said", message_is("It could not be done: Input/output error"));
+
+	snprintf(reply, sizeof(reply), "{\"error\":%d}", ECANCELED);
+	server_disconnect_reply(reply);
+	test_app.message[0] = '\0';
+	check("b6_eject_canceled", press_eject("nas") == 1);
+	wait_disconnects(before + 4U);
+	check("b6_canceled_quiet", test_app.message[0] == '\0');
+
+	snprintf(reply, sizeof(reply), "{\"error\":%d}", EALREADY);
+	server_disconnect_reply(reply);
+	check("b6_eject_already", press_eject("nas") == 1);
+	wait_disconnects(before + 5U);
+	check("b6_already_quiet", test_app.message[0] == '\0');
+	server_disconnect_reply("{\"busy\":0,\"pending\":0}");
+}
+
+/* Changes not sent or blocked are left to Remote Files' window: nothing is disconnected for them. */
+static void
+test_unsent(void)
+{
+	unsigned before;
+
+	check("c_pending", two_servers("\"phase\":\"connected\",\"pending\":1", 1, "\"phase\":\"off\"", 0) == 1);
+	before = disconnect_calls();
+	spawn_calls = 0U;
+	check("c_pending_eject", press_eject("nas") == 1);
+	pump(500U);
+	check("c_pending_not_sent", disconnect_calls() == before);
+	check("c_pending_window", spawn_calls == 1U && strcmp(spawn_path, TEST_REMOTEFILES) == 0);
+
+	check("c_blocked", two_servers("\"phase\":\"connected\",\"blocked\":1", 1, "\"phase\":\"off\"", 0) == 1);
+	spawn_calls = 0U;
+	check("c_blocked_eject", press_eject("nas") == 1);
+	pump(500U);
+	check("c_blocked_not_sent", disconnect_calls() == before);
+	check("c_blocked_window", spawn_calls == 1U);
+
+	check("c_reply", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	server_disconnect_reply("{\"busy\":0,\"pending\":3}");
+	spawn_calls = 0U;
+	test_app.message[0] = '\0';
+	check("c_reply_eject", press_eject("nas") == 1);
+	wait_disconnects(before + 1U);
+	check("c_reply_sent", disconnect_calls() == before + 1U);
+	check("c_reply_window", spawn_calls == 1U);
+	check("c_reply_quiet", test_app.message[0] == '\0');
+	server_disconnect_reply("{\"busy\":0,\"pending\":0}");
+}
+
+/* B7 and B8: the rows of a right click, and nothing dropped on a server that is not mounted. */
+static void
+test_rows_and_drop(
+	const char *local_dir)
+{
+	struct fm_context context;
+	struct stat status;
+	char doc[FM_PATH_MAX + 16];
+	char doc2[FM_PATH_MAX + 16];
+	char copied[FM_PATH_MAX + 16];
+	unsigned action;
+	unsigned index;
+	unsigned before;
+	int enabled;
+	int shown_box;
+	int tabs;
+
+	snprintf(doc, sizeof(doc), "%s/doc.txt", local_dir);
+	snprintf(doc2, sizeof(doc2), "%s/doc2.txt", local_dir);
+	snprintf(copied, sizeof(copied), "%s/doc2.txt", open_nas);
+	go(local_dir);
+	check("b7_status", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+
+	/* A mounted server's rows. */
+	check("b7_nas_tab", menu_row("nas", "Open in New Tab", &action, &enabled) == 1 && enabled != 0);
+	check("b7_nas_disconnect", menu_row("nas", "Disconnect", &action, &enabled) == 1 && enabled != 0);
+	check("b7_nas_settings", menu_row("nas", "Server Settings...", &action, &enabled) == 1 && enabled != 0);
+	check("b7_nas_no_connect", menu_row("nas", "Connect", &action, &enabled) == 0);
+	spawn_calls = 0U;
+	check("b7_settings_row", menu_row("nas", "Server Settings...", &action, &enabled) == 1);
+	(void)fm_ui_context_action(&test_app, action);
+	check("b7_settings_window", spawn_calls == 1U && strcmp(spawn_path, TEST_REMOTEFILES) == 0);
+
+	/* A server that is off. */
+	check("b7_box_tab_grey", menu_row("box", "Open in New Tab", &action, &enabled) == 1 && enabled == 0);
+	check("b7_box_no_disconnect", menu_row("box", "Disconnect", &action, &enabled) == 0);
+	check("b7_box_connect", menu_row("box", "Connect", &action, &enabled) == 1 && enabled != 0);
+	before = connect_calls();
+	(void)fm_ui_context_action(&test_app, action);
+	wait_connects(before + 1U);
+	check("b7_connect_sent", connect_calls() == before + 1U);
+	check("b7_connect_mounted", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"connected\"", 1) == 1);
+	check("b7_connect_opens_nothing", shows(local_dir));
+	check("b7_failed", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"failed\"", 0) == 1);
+	check("b7_failed_disconnect", menu_row("box", "Disconnect", &action, &enabled) == 1 && enabled != 0);
+
+	/* A middle click on a row not mounted does nothing. */
+	tabs = test_app.tab_count;
+	before = connect_calls();
+	spawn_calls = 0U;
+	check("b7_middle", press_server("box", FM_BUTTON_MIDDLE) == 1);
+	pump(300U);
+	check("b7_middle_nothing", test_app.tab_count == tabs && connect_calls() == before && spawn_calls == 0U);
+
+	/* B8: a file dropped on a row not mounted stays where it is. */
+	go(local_dir);
+	check("b8_off", two_servers("\"phase\":\"connected\"", 1, "\"phase\":\"off\"", 0) == 1);
+	for (index = 0U; index < 300U && fm_ui_tab(&test_app)->listing.count < 3U; index++)
+		pump(20U);
+	check("b8_drag", drag_to_server("doc.txt", "box") == 1);
+	check("b8_no_task", test_app.task_count == 0);
+	check("b8_file_kept", stat(doc, &status) == 0 && status.st_size == 5);
+
+	/* The same drag onto a mounted server copies the file (another file system), so the check above means something. */
+	check("b8_control_drag", drag_to_server("doc2.txt", "nas") == 1);
+	for (index = 0U; index < 300U && stat(copied, &status) != 0; index++)
+		pump(20U);
+	check("b8_control_copied", stat(copied, &status) == 0 && stat(doc2, &status) == 0);
+
+	/* A server not mounted is no destination of Move To either. */
+	draw_frame();
+	shown_box = 0;
+	press_at(0, 0, FM_BUTTON_LEFT);
+	memset(&context, 0, sizeof(context));
+	test_app.context_where = FM_CONTEXT_ITEMS;
+	fm_select_only(fm_ui_tab(&test_app), 0);
+	fm_ui_context(&test_app, &context);
+	for (index = 0U; index < context.count; index++) {
+		if (strcmp(context.rows[index].label, "box") == 0)
+			shown_box = 1;
+	}
+	check("b8_move_to_rows", context.count != 0U && shown_box == 0);
+}
+
 /* Host stubs for what is not tested here (settings, recent files, processes, previews). */
 struct kl_settings *kl_settings_open(struct wl_display *d, const char *a) { UNUSED_PARAMETER(d); UNUSED_PARAMETER(a); return NULL; }
 void kl_settings_close(struct kl_settings *s) { UNUSED_PARAMETER(s); }
@@ -1214,7 +1870,7 @@ unsigned kl_process_exit(const struct kl_process *p, int *c) { UNUSED_PARAMETER(
 int kl_process_kill(struct kl_process *p, unsigned h) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(h); return 0; }
 void kl_process_close(struct kl_process *p) { UNUSED_PARAMETER(p); }
 unsigned kl_appearance_get(const struct kl_appearance *a) { UNUSED_PARAMETER(a); return KL_APPEARANCE_LIGHT; }
-int kl_launch(struct kl_app *a, const struct kl_launch_options *o) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(o); return 0; }
+int kl_launch(struct kl_app *a, const struct kl_launch_options *o) { UNUSED_PARAMETER(a); spawn_calls++; snprintf(spawn_path, sizeof(spawn_path), "%s", o->argv[0]); return 0; }
 uint64_t kl_clock_us(void) { return (uint64_t)test_now_ms() * 1000ULL; }
 int kl_app_post(struct kl_app *a, uint32_t c, void *d) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d); return 0; }
 
@@ -1268,6 +1924,7 @@ main(
 	test_group_and_marks(&text, argv[3], shots);
 	test_nothing_is_asked(&text, argv[3]);
 	test_bad_answers(&text, argv[3]);
+	test_open_and_disconnect(&text, argv[3]);
 
 	kl_text_close(&text);
 	kl_canvas_release(&test_canvas);

@@ -34,6 +34,8 @@ struct rf_fake_plan {
 	int cut;				/* once: 1 the connection ends before it is done, 2 after (unsure) */
 	int read_only;
 	uint64_t room;				/* bytes left on the server; UINT64_MAX: endless */
+	unsigned hide;				/* RF_INFO_* the server does not tell */
+	int partial;				/* a write without room for all of it writes what fits, then says ENOSPC */
 };
 
 extern const struct rf_backend rf_fake_backend;	/* target->host names the store, which survives close and open */

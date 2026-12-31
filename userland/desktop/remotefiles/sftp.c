@@ -120,6 +120,8 @@ const struct rf_backend rf_sftp_backend = {
 	rf_sftp_resize,
 	rf_sftp_flush,
 	sftp_close_file,
+	rf_sftp_look_file,
+	rf_sftp_set_file,
 	rf_sftp_set,
 	rf_sftp_make_folder,
 	rf_sftp_remove_file,
@@ -544,7 +546,7 @@ sftp_close_file(
 	int writing;
 	int error;
 
-	/* What the open told stands when the server says no more. */
+	/* What the open told stands for a file that was only read when the server says no more. */
 	*info = file->info;
 
 	/* Asks the attributes and closes in one round trip. */
@@ -556,6 +558,9 @@ sftp_close_file(
 
 		/* Gives what the file is now. */
 		*info = after;
+	} else if (file->writing != 0) {
+		/* What the open told is not what a written file is now. */
+		info->kind = RF_KIND_NONE;
 	}
 
 	/* The file is gone whatever the answer was. */
