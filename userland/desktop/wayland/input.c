@@ -87,6 +87,18 @@
 /* The number of bits in one word of an evdev capability bitmap. */
 #define BITMAP_WORD_BITS	(8U * sizeof(unsigned long))
 
+/* What a tap may open, a bit each: the status panel, the arrangement menu, and a client's popup with a grab. */
+#define PAD_OPEN_STATUS		0x01U
+#define PAD_OPEN_ARRANGE	0x02U
+#define PAD_OPEN_POPUP		0x04U
+
+/*
+ * What was open when a touch pad's last press began that was no tap drag's
+ * (PAD_OPEN_ bits), so that the tap drag after it knows what the tap opened.
+ * Only the main thread touches it; it lives as long as the compositor.
+ */
+static unsigned pad_open_before;
+
 static int read_ranges(int descriptor, struct input_absinfo *x, struct input_absinfo *y);
 static int bit_is_set(const unsigned long *bits, unsigned code);
 static void apply_event(struct kwl_server *server, const struct kwl_input_event *event);
@@ -105,6 +117,7 @@ static int attach_touchpad(struct kwl_server *server, int descriptor, const char
 static void apply_touchpad_actions(struct kwl_server *server, const struct kwl_input_pad *pad, uint32_t time);
 static void lock_pad_gesture(struct kwl_server *server, const struct kwl_touchpad_action *action);
 static int pad_drag_taken(struct kwl_server *server, const struct kwl_touchpad_action *action, uint32_t time);
+static unsigned pad_open_popups(const struct kwl_server *server);
 static void input_attach(struct kwl_server *server, struct kwl_input_device *device);
 static void input_detach(struct kwl_server *server, struct kwl_input_device *device);
 static int input_answer_later(struct kwl_server *server, struct kwl_input_device *device);
@@ -1031,7 +1044,9 @@ lock_pad_gesture(
  * A touch there as short as a tap types once, as it lifts.  While a menu is
  * open, the press where the tap opened it would close it again, and the
  * lift would choose the row the finger happened to stop on: the finger only
- * moves the pointer to the rows, and a tap or a click there chooses.
+ * moves the pointer to the rows, and a tap or a click there chooses.  The
+ * same goes for what the tap opened itself (pad_open_popups); in one that
+ * was open before the tap a tap drag still holds the button (a slider).
  */
 static int
 pad_drag_taken(
@@ -1040,11 +1055,17 @@ pad_drag_taken(
 	uint32_t time)
 {
 	int typing;
+	unsigned opened;
 	int open;
 
-	/* Every other button, and the release of a press the seat had, are the seat's. */
-	if (action->drag == 0U)
+	/* Every other button is the seat's; a press may be the tap's that opens something. */
+	if (action->drag == 0U) {
+		if (action->pressed != 0U)
+			pad_open_before = pad_open_popups(server);
 		return 0;
+	}
+
+	/* The release of a press the seat had is the seat's too. */
 	if (action->pressed == 0U && (server->buttons_down & 1U) != 0U)
 		return 0;
 
@@ -1055,10 +1076,11 @@ pad_drag_taken(
 	if (!typing)
 		typing = kwl_keyboard_at(server->pointer_x, server->pointer_y);
 
-	/* A press that would type, or that would be an open menu's, is left out. */
+	/* A press that would type, or that would be an open menu's or close what the tap opened, is left out. */
 	if (action->pressed != 0U) {
 		open = kwl_menu_is_open();
-		return typing || open;
+		opened = pad_open_popups(server) & ~pad_open_before;
+		return typing || open || opened != 0U;
 	}
 
 	/* The release of a press left out: a short touch is pressed here, and the caller lets it go. */
@@ -1069,6 +1091,37 @@ pad_drag_taken(
 
 	/* Succeeded: a longer touch only moved the pointer. */
 	return 1;
+}
+
+/*
+ * Tells which of the popups a tap opens are open (PAD_OPEN_ bits).  A press
+ * where the tap was would close each of them again.
+ */
+static unsigned
+pad_open_popups(
+	const struct kwl_server *server)
+{
+	unsigned open;
+	unsigned output;
+	int panel;
+
+	/* The status panel. */
+	open = 0U;
+	panel = kwl_status_panel_is_open();
+	if (panel)
+		open |= PAD_OPEN_STATUS;
+
+	/* The arrangement menu, on any output. */
+	output = kwl_arrange_menu_open_output();
+	if (output != KWL_PLANE_SLOTS)
+		open |= PAD_OPEN_ARRANGE;
+
+	/* A client's popup that holds the grab. */
+	if (server->popup_grab != NULL)
+		open |= PAD_OPEN_POPUP;
+
+	/* Succeeded: what is open. */
+	return open;
 }
 
 /*
@@ -1120,7 +1173,7 @@ apply_touchpad_actions(
 				activity = 1;
 			break;
 		case KWL_TOUCHPAD_BUTTON:
-			/* A button's press or release, but not a tap drag's where a press types or while a menu is open. */
+			/* A button's press or release, but not a tap drag's where a press types or where it would close what is open. */
 			taken = pad_drag_taken(server, action, time);
 			if (!taken)
 				kwl_seat_button(server, time, action->button, action->pressed);

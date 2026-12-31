@@ -2388,6 +2388,12 @@ and lifting it chooses nothing (`pad_drag_taken`, `input.c`). A mouse's button,
 or the pad itself, pressed over an open menu and let go on a row chooses that
 row.
 
+The status panel, the arrangement menu and a client's popup with a grab are kept
+open in the same way after the tap that opened them. In one that was open before
+the tap, a tap drag holds the button as elsewhere, so the panel's volume slider
+follows it. A press or a tap outside closes them, and one on what opened them
+does too.
+
 A window without the keyboard is chosen and acted on by the same press: a press
 on a titlebar's text field brings the window forward, gives it the keyboard and
 starts the field at the release (a box's whole text selected), and a button or a
