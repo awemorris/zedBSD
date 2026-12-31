@@ -3523,6 +3523,7 @@ int css_engine_media_holds(const struct css_engine *engine, const struct css_med
 #define CSS_MEDIA_EM_PIXELS 16.0f
 
 struct css_token;
+struct css_style_query;
 
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
@@ -3560,8 +3561,8 @@ struct css_media_env {
 	 * for a container condition, with measure_context too; NULL: the viewport's.
 	 */
 	float (*query_size)(void *context, int vertical);
-	/* Answers what is inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
-	int (*style)(void *context, const struct css_token *tokens, size_t count);
+	/* Answers a query inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
+	int (*style)(void *context, const struct css_style_query *query);
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
