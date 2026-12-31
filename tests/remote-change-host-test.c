@@ -303,6 +303,7 @@ static void test_sweep(void);
 static void test_other_between_fsyncs(void);
 static void test_other_after_close(void);
 static void test_other_after_failure(void);
+static void check_unsure(struct world *world, const unsigned char *bytes, size_t size);
 static void test_single_failures(void);
 static void test_closed_unsure(void);
 static void test_fsync_at_the_end(void);
@@ -3781,7 +3782,70 @@ test_emptying_unused(void)
 	printf("unused while the server is being emptied: kept, and the empty file sent\n");
 }
 
-/* One failure with the connection kept, at a call after the first write: the change still reaches the server. */
+/*
+ * A change stopped by a version that cannot be told: every fsync is answered
+ * EIO, nothing is sent again by itself, and the server and the record keep the
+ * bytes, also for a later run.
+ */
+static void
+check_unsure(
+	struct world *world,
+	const unsigned char *bytes,
+	size_t size)
+{
+	struct fsync_result result;
+	struct rf_change *joined;
+	struct rf_info info;
+	unsigned char *there;
+	unsigned writes;
+	unsigned resizes;
+	unsigned times;
+	unsigned waiting;
+	unsigned blocked;
+	unsigned round;
+	int descriptor;
+
+	CHECK(wait_blocked(world, 1, LONG_MS));
+	CHECK(server_is(world, "a.txt", bytes, size));
+	writes = spy_calls(SPY_WRITE);
+	resizes = spy_calls(SPY_RESIZE);
+	times = spy_calls(SPY_SET_FILE);
+
+	/* Opened again, the file reads as it was saved. */
+	CHECK(rf_changes_join(world->changes, NODE, &joined, &info, &descriptor) == 0);
+	there = malloc(size + 1U);
+	if (there == NULL)
+		exit(2);
+	CHECK(pread(descriptor, there, size, 0) == (ssize_t)size && memcmp(there, bytes, size) == 0);
+	free(there);
+	for (round = 0; round < 2U; round++) {
+		result_open(&result);
+		rf_changes_sync(world->changes, joined, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == EIO);
+	}
+	rf_changes_leave(world->changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	(void)close(descriptor);
+
+	pause_ms(600);
+	CHECK(wait_blocked(world, 1, LONG_MS));
+	CHECK(ended_count(world) == 0U);
+	CHECK(spy_calls(SPY_WRITE) == writes && spy_calls(SPY_RESIZE) == resizes && spy_calls(SPY_SET_FILE) == times);
+	CHECK(server_is(world, "a.txt", bytes, size));
+	CHECK(local_holds(world, bytes, size));
+
+	/* A later run keeps the record and the bytes, and sends nothing. */
+	world_stop(world);
+	world->boot = BOOT_TWO;
+	world_start(world);
+	pause_ms(300);
+	counts(world, &waiting, &blocked);
+	CHECK(waiting == 1U && blocked == 0U);
+	CHECK(local_holds(world, bytes, size));
+	CHECK(spy_calls(SPY_WRITE) == writes && spy_calls(SPY_RESIZE) == resizes && spy_calls(SPY_SET_FILE) == times);
+	CHECK(server_is(world, "a.txt", bytes, size));
+}
+
+/* One failure at a call after the first write: the change still reaches the server, or says that it cannot tell. */
 static void
 test_single_failures(void)
 {
@@ -3792,15 +3856,16 @@ test_single_failures(void)
 		int mode;
 		int error;
 		int retry;
+		int unsure;
 	} cases[] = {
-		{ "second write ENOSPC", SPY_WRITE, 2, SPY_ERRNO, ENOSPC, SPY_OPS },
-		{ "flush EIO", SPY_FLUSH, 1, SPY_ERRNO, EIO, SPY_OPS },
-		{ "close EIO", SPY_CLOSE_FILE, 1, SPY_ERRNO, EIO, SPY_OPS },
-		{ "first look ETIMEDOUT", SPY_LOOK, 1, SPY_ERRNO, ETIMEDOUT, SPY_OPS },
-		{ "second look ENOSPC", SPY_LOOK, 2, SPY_ERRNO, ENOSPC, SPY_OPS },
-		{ "set not answered", SPY_SET_FILE, 1, SPY_CUT_AFTER, 0, SPY_OPS },
-		{ "check of the connection after the close", SPY_CLOSE_FILE, 1, SPY_PASS, 0, SPY_CLOSE_FILE },
-		{ "check of the connection at a failed write", SPY_WRITE, 2, SPY_ERRNO, ENOSPC, SPY_WRITE },
+		{ "second write ENOSPC", SPY_WRITE, 2, SPY_ERRNO, ENOSPC, SPY_OPS, 0 },
+		{ "flush EIO", SPY_FLUSH, 1, SPY_ERRNO, EIO, SPY_OPS, 0 },
+		{ "close EIO", SPY_CLOSE_FILE, 1, SPY_ERRNO, EIO, SPY_OPS, 0 },
+		{ "first look ETIMEDOUT", SPY_LOOK, 1, SPY_ERRNO, ETIMEDOUT, SPY_OPS, 0 },
+		{ "second look ENOSPC", SPY_LOOK, 2, SPY_ERRNO, ENOSPC, SPY_OPS, 0 },
+		{ "set not answered", SPY_SET_FILE, 1, SPY_CUT_AFTER, 0, SPY_OPS, 1 },
+		{ "check of the connection after the close", SPY_CLOSE_FILE, 1, SPY_PASS, 0, SPY_CLOSE_FILE, 0 },
+		{ "check of the connection at a failed write", SPY_WRITE, 2, SPY_ERRNO, ENOSPC, SPY_WRITE, 0 },
 	};
 	struct world world;
 	struct content content;
@@ -3835,6 +3900,19 @@ test_single_failures(void)
 			pause_ms(2);
 		pause_ms(600);
 
+		/*
+		 * The connection was lost after the writing: whether the version the
+		 * server shows is the change's own or another's cannot be told, so
+		 * the change stops and says so, though the server has all of it.
+		 */
+		if (cases[which].unsure != 0) {
+			check_unsure(&world, bytes, size);
+			free(bytes);
+			content_close(&content);
+			world_close(&world);
+			continue;
+		}
+
 		/* What is left blocked is asked for once more. */
 		error = rf_changes_join(world.changes, NODE, &joined, &info, &descriptor);
 		if (error == 0) {
@@ -3852,7 +3930,7 @@ test_single_failures(void)
 		content_close(&content);
 		world_close(&world);
 	}
-	printf("single failures: all reach the server\n");
+	printf("single failures: all reach the server, or stop when the version cannot be told\n");
 }
 
 /* The record may say CLOSED though its save failed: a MODIFY saves OPEN before anything is written. */
