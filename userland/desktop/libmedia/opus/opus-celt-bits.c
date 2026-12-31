@@ -242,6 +242,7 @@ opus_celt_floor_divide(
 		return -magnitude;
 	}
 
+	/* Reports the quotient of a number that is not negative. */
 	return number / divisor;
 }
 
@@ -259,6 +260,7 @@ opus_celt_divide(
 		return -magnitude;
 	}
 
+	/* Reports the quotient of a number that is not negative. */
 	return number / divisor;
 }
 
@@ -317,6 +319,7 @@ opus_celt_read_silence(
 	/* A 1 in 32768 flag. */
 	silent = media_opus_range_bit(coder, 15);
 
+	/* Reports whether the flag was set. */
 	return silent;
 }
 
@@ -382,8 +385,10 @@ opus_celt_read_rare(
 	if (used + 3 > (int32_t)(8U * size))
 		return 0;
 
+	/* Reads the flag. */
 	flag = media_opus_range_bit(coder, 3);
 
+	/* Reports the flag. */
 	return flag;
 }
 
@@ -418,6 +423,7 @@ opus_celt_read_coarse(
 		beta = 4915.0f / 32768.0f;
 	}
 
+	/* Takes the Laplace model of the frame's length, and no prediction from before the first band. */
 	model = media_opus_celt_laplace[frame->shift][intra];
 	previous[0] = 0.0f;
 	previous[1] = 0.0f;
@@ -432,6 +438,7 @@ opus_celt_read_coarse(
 			if (floored < -9.0f)
 				floored = -9.0f;
 
+			/* Adds the step to the prediction, and carries part of it to the bands above. */
 			energy[channel][band] = alpha * floored + previous[channel] + (float)step;
 			previous[channel] += (float)step - beta * (float)step;
 		}
@@ -454,6 +461,7 @@ opus_celt_read_step(
 	int step;
 	int bit;
 
+	/* Counts the bits the frame has left. */
 	left = (int32_t)(8U * size) - media_opus_range_tell(coder);
 
 	/* The Laplace model of the band. */
@@ -472,6 +480,7 @@ opus_celt_read_step(
 			step = 1;
 		}
 
+		/* Reports the step. */
 		return step;
 	}
 
@@ -481,6 +490,7 @@ opus_celt_read_step(
 		return -bit;
 	}
 
+	/* Reports the step, no room being left for one. */
 	return -1;
 }
 
@@ -505,6 +515,7 @@ opus_celt_read_laplace(
 	int magnitude;
 	int value;
 
+	/* Finds where the next symbol lies; the bottom share is the value 0. */
 	place = media_opus_range_find(coder, OPUS_CELT_LAPLACE_TOTAL);
 	if (place < zero) {
 		media_opus_range_take(coder, 0, zero, OPUS_CELT_LAPLACE_TOTAL);
@@ -541,8 +552,11 @@ opus_celt_read_laplace(
 	high = low + width;
 	if (high > OPUS_CELT_LAPLACE_TOTAL)
 		high = OPUS_CELT_LAPLACE_TOTAL;
+
+	/* Takes the interval the place lies in. */
 	media_opus_range_take(coder, low, high, OPUS_CELT_LAPLACE_TOTAL);
 
+	/* Reports the value. */
 	return value;
 }
 
@@ -580,6 +594,8 @@ opus_celt_read_changes(
 	reserved = 0;
 	if (frame->shift > 0U && used + (int32_t)cost + 1 <= room)
 		reserved = 1;
+
+	/* The flags get what the held bit leaves. */
 	limit = room - reserved;
 
 	/* Each band's flag, while the frame has the room. */
@@ -596,6 +612,7 @@ opus_celt_read_changes(
 		/* The band keeps its choice until the table is known. */
 		frame->tf[band] = choice;
 
+		/* The later flags of the band are dearer than the first. */
 		cost = 5U;
 		if (frame->transient != 0)
 			cost = 4U;
@@ -620,6 +637,7 @@ opus_celt_read_spread(
 {
 	int32_t used;
 
+	/* Reads the spreading when the frame has the room. */
 	used = media_opus_range_tell(coder);
 	if (used + 4 <= (int32_t)(8U * frame->size))
 		frame->spread = media_opus_range_symbol(coder, opus_celt_spreads, 5U);
@@ -705,6 +723,7 @@ opus_celt_read_boost(
 		cost = 1U;
 	}
 
+	/* Reports the boost of the band, in eighths of a bit. */
 	return boost;
 }
 
@@ -725,8 +744,10 @@ opus_celt_read_boosts(
 	unsigned band;
 	unsigned width;
 
+	/* The first flag starts at its full cost. */
 	first_cost = OPUS_CELT_BOOST_COST;
 
+	/* Gives each band its most and reads its boost. */
 	for (band = frame->start; band < frame->end; band++) {
 		/* The most bits of the band. */
 		width = (unsigned)(media_opus_celt_edges[band + 1U] - media_opus_celt_edges[band]) << frame->shift;
@@ -754,6 +775,7 @@ opus_celt_read_trim(
 	int32_t used;
 	int32_t room;
 
+	/* A trim of 5 tilts nothing; the symbol is read when there is room. */
 	allocation->trim = 5;
 	room = (int32_t)(OPUS_CELT_BYTE * frame->size) - allocation->boosted;
 	used = media_opus_range_tell8(coder);
@@ -807,6 +829,7 @@ opus_celt_reserve(
 		}
 	}
 
+	/* Gives the allocation what is left after the reserves. */
 	allocation->total = left;
 }
 
@@ -829,9 +852,11 @@ opus_celt_set_limits(
 	int32_t slope;
 	unsigned band;
 
+	/* Takes the tilt's slope from the trim and the frame's length. */
 	channels = (int32_t)frame->channels;
 	slope = allocation->trim - 5 - (int32_t)frame->shift;
 
+	/* Gives each band its least and its tilt. */
 	for (band = frame->start; band < frame->end; band++) {
 		width = media_opus_celt_edges[band + 1U] - media_opus_celt_edges[band];
 		bins = width << frame->shift;
@@ -891,6 +916,7 @@ opus_celt_row(
 	if (amount < 0)
 		amount = 0;
 
+	/* Reports the amount of the band. */
 	return amount;
 }
 
@@ -917,9 +943,11 @@ opus_celt_level(
 	while (top > frame->start && values[top - 1U] < allocation->threshold[top - 1U])
 		top--;
 
+	/* Counts one bit a channel, what a band above the top gets. */
 	one_bit = OPUS_CELT_ONE * (int32_t)frame->channels;
 	sum = 0;
 
+	/* Gives each band its amount within the limits. */
 	for (band = frame->start; band < frame->end; band++) {
 		if (band < top) {
 			if (values[band] > allocation->cap[band])
@@ -934,6 +962,7 @@ opus_celt_level(
 		sum += values[band];
 	}
 
+	/* Reports what the amounts given cost. */
 	return sum;
 }
 
@@ -968,6 +997,7 @@ opus_celt_find_row(
 		/* The sum those amounts would cost. */
 		sum = opus_celt_level(frame, allocation, values);
 
+		/* Keeps the step's half that fits. */
 		if (sum <= allocation->total) {
 			best = middle;
 			low = middle + 1;
@@ -976,6 +1006,7 @@ opus_celt_find_row(
 		}
 	}
 
+	/* Reports the quality found. */
 	return best;
 }
 
@@ -1012,6 +1043,7 @@ opus_celt_find_step(
 		/* The sum this step would cost. */
 		sum = opus_celt_level(frame, allocation, values);
 
+		/* Keeps the half that fits. */
 		if (sum <= allocation->total) {
 			best = middle;
 			low = middle + 1;
@@ -1020,6 +1052,7 @@ opus_celt_find_step(
 		}
 	}
 
+	/* Reports the step found. */
 	return best;
 }
 
@@ -1055,6 +1088,7 @@ opus_celt_find_values(
 			gap[band] = next - base[band];
 	}
 
+	/* Finds the highest step from this row whose amounts fit. */
 	best = opus_celt_find_step(frame, allocation, base, gap);
 
 	/* The values of that step, none above its band's most. */
@@ -1085,6 +1119,7 @@ opus_celt_left(
 	int32_t left;
 	unsigned band;
 
+	/* Takes off what the kept bands take. */
 	left = allocation->total;
 	for (band = frame->start; band <= top; band++)
 		left -= allocation->value[band];
@@ -1099,6 +1134,7 @@ opus_celt_left(
 		left -= media_opus_celt_intensity_bits[top + 1U - frame->start];
 	}
 
+	/* Reports the bits not handed out. */
 	return left;
 }
 
@@ -1120,6 +1156,7 @@ opus_celt_would_get(
 	int32_t rest;
 	int32_t share;
 
+	/* Takes the bits left over the bands up to this one, a whole share for each bin. */
 	left = opus_celt_left(frame, allocation, band);
 	width = media_opus_celt_edges[band + 1U] - media_opus_celt_edges[frame->start];
 	each = opus_celt_divide(left, width);
@@ -1130,8 +1167,10 @@ opus_celt_would_get(
 	if (rest < 0)
 		rest = 0;
 
+	/* Adds the band's value, its width's share and the rest that reaches it. */
 	share = allocation->value[band] + each * (media_opus_celt_edges[band + 1U] - media_opus_celt_edges[band]) + rest;
 
+	/* Reports what the band would get. */
 	return share;
 }
 
@@ -1144,12 +1183,14 @@ opus_celt_highest_boost(
 	unsigned highest;
 	unsigned band;
 
+	/* Remembers the last band with a boost. */
 	highest = frame->start;
 	for (band = frame->start; band < frame->end; band++) {
 		if (allocation->boost[band] > 0)
 			highest = band;
 	}
 
+	/* Reports the band found. */
 	return highest;
 }
 
@@ -1215,6 +1256,7 @@ opus_celt_read_skips(
 		band--;
 	}
 
+	/* The bands above the last one kept are not coded. */
 	frame->coded = band + 1U;
 }
 
@@ -1267,11 +1309,13 @@ opus_celt_share(
 	int32_t own;
 	unsigned band;
 
+	/* Takes the bits left for the coded bands, the same for each bin. */
 	left = opus_celt_left(frame, allocation, frame->coded - 1U);
 	width = media_opus_celt_edges[frame->coded] - media_opus_celt_edges[frame->start];
 	each = opus_celt_divide(left, width);
 	rest = left - each * width;
 
+	/* Gives each coded band its value and its part of what is left. */
 	for (band = frame->start; band < frame->coded; band++) {
 		own = media_opus_celt_edges[band + 1U] - media_opus_celt_edges[band];
 
@@ -1284,6 +1328,7 @@ opus_celt_share(
 		if (extra < 0)
 			extra = 0;
 
+		/* Gives the band its share. */
 		allocation->share[band] = allocation->value[band] + each * own + extra;
 	}
 }
@@ -1309,6 +1354,7 @@ opus_celt_fine_bits(
 	int32_t balance;
 	int32_t fine;
 
+	/* Takes the bits of one fine bit a channel. */
 	channels = (int32_t)frame->channels;
 	one_bit = OPUS_CELT_ONE * channels;
 
@@ -1336,6 +1382,8 @@ opus_celt_fine_bits(
 	fine = opus_celt_divide(balance + 4 * freedom, OPUS_CELT_ONE * freedom);
 	if (fine < 0)
 		fine = 0;
+
+	/* No more than the most a band may have. */
 	if (fine > OPUS_CELT_FINE_MOST)
 		fine = OPUS_CELT_FINE_MOST;
 
@@ -1348,6 +1396,7 @@ opus_celt_fine_bits(
 	if (OPUS_CELT_ONE * fine * freedom >= balance)
 		*priority = 1;
 
+	/* Reports the fine bits. */
 	return fine;
 }
 
@@ -1373,6 +1422,7 @@ opus_celt_split_band(
 	int32_t fine;
 	int32_t extra;
 
+	/* Takes the band's size in bins and the cost of one bit a channel. */
 	one_bit = OPUS_CELT_ONE * (int32_t)frame->channels;
 	bins = (media_opus_celt_edges[band + 1U] - media_opus_celt_edges[band]) << frame->shift;
 
@@ -1386,6 +1436,8 @@ opus_celt_split_band(
 	spent = amount;
 	if (spent > most)
 		spent = most;
+
+	/* Keeps what is over the most. */
 	excess = amount - spent;
 
 	/* A band of one bin has no fine bits of its own. */
@@ -1409,6 +1461,8 @@ opus_celt_split_band(
 	extra = excess / one_bit;
 	if (extra > OPUS_CELT_FINE_MOST - fine)
 		extra = OPUS_CELT_FINE_MOST - fine;
+
+	/* Keeps the fine bits with the extra ones, at priority 0 for now. */
 	frame->fine[band] = (int)(fine + extra);
 	frame->priority[band] = 0;
 	if (one_bit * extra >= excess - carry)
@@ -1433,12 +1487,15 @@ opus_celt_split(
 	int32_t carry;
 	unsigned band;
 
+	/* Takes the cost of one fine bit for each channel. */
 	one_bit = OPUS_CELT_ONE * (int32_t)frame->channels;
 
 	/* What a band cannot use moves on to the next. */
 	carry = 0;
 	for (band = frame->start; band < frame->coded; band++)
 		carry = opus_celt_split_band(frame, allocation, band, carry);
+
+	/* Keeps what the last coded band could not use. */
 	frame->balance = carry;
 
 	/* A skipped band has no shape, and the bit it kept is its fine energy. */
@@ -1467,6 +1524,7 @@ opus_celt_read_fine(
 	unsigned band;
 	unsigned channel;
 
+	/* Reads the fine bits of each band. */
 	for (band = frame->start; band < frame->end; band++) {
 		/* A band without fine bits keeps its coarse energy. */
 		if (frame->fine[band] <= 0)

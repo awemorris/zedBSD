@@ -105,6 +105,7 @@ static int
 opus_load(
 	void)
 {
+	/* Succeeded: there is nothing to load. */
 	return 0;
 }
 
@@ -113,6 +114,7 @@ static const char *
 opus_reason(
 	void)
 {
+	/* Reports no reason. */
 	return "";
 }
 
@@ -143,10 +145,14 @@ opus_open(
 	decoder = calloc(1U, sizeof(*decoder));
 	if (decoder == NULL)
 		return ENOMEM;
+
+	/* Keeps the gain and makes the converter, then the Opus decoder. */
 	decoder->gain = gain;
 	error = media_pcm_init(&decoder->sound, OPUS_DECODER_RATE, track->end_us);
 	if (error == 0)
 		error = media_opus_create(&decoder->opus);
+
+	/* A decoder that could not be made whole is let go. */
 	if (error != 0) {
 		opus_close(decoder);
 		return error;
@@ -182,6 +188,8 @@ opus_head_gain(
 	/* A whole header of a version whose layout is known. */
 	if (track->private_size < OPUS_HEAD_BYTES)
 		return MEDIA_PROBLEM_FORMAT;
+
+	/* The header starts with its magic, and the version's high part is 0. */
 	compared = memcmp(head, "OpusHead", 8U);
 	if (compared != 0 || (head[8] >> 4) != 0U)
 		return MEDIA_PROBLEM_FORMAT;
@@ -195,6 +203,8 @@ opus_head_gain(
 	decibels = (int)value;
 	if (value >= 0x8000U)
 		decibels = (int)value - 0x10000;
+
+	/* The gain as a factor. */
 	*gain = (float)pow(10.0, (double)decibels / 5120.0);
 
 	/* Succeeded: the gain to apply. */
@@ -207,6 +217,8 @@ opus_name(
 	const void *state)
 {
 	UNUSED_PARAMETER(state);
+
+	/* Reports the name. */
 	return "opus";
 }
 
@@ -239,6 +251,8 @@ opus_send(
 	/* A packet after the end, or while the last one's sound waits. */
 	if (decoder->draining != 0)
 		return EINVAL;
+
+	/* The last packet's sound goes first. */
 	if (decoder->given < decoder->pending)
 		return EAGAIN;
 
@@ -246,6 +260,8 @@ opus_send(
 	error = media_opus_decode(decoder->opus, packet->data, packet->size, decoder->stereo, &samples, NULL);
 	if (error != 0)
 		return 0;
+
+	/* Applies the header's gain. */
 	for (index = 0; index < 2U * samples; index++)
 		decoder->stereo[index] *= decoder->gain;
 
@@ -254,6 +270,8 @@ opus_send(
 		decoder->time_us = packet->pts_us;
 		decoder->timed = 1;
 	}
+
+	/* The packet's sound waits for the converter. */
 	decoder->pending = samples;
 	decoder->given = 0;
 
@@ -289,9 +307,13 @@ opus_receive(
 		/* The samples decoded and not yet given. */
 		if (decoder->given >= decoder->pending)
 			break;
+
+		/* Gives the converter the next piece. */
 		error = opus_give(decoder);
 		if (error == EAGAIN)
 			return 0;
+
+		/* A converter that fails stops the decoder. */
 		if (error != 0) {
 			decoder->failed = error;
 			return -error;
@@ -306,7 +328,7 @@ opus_receive(
 			return ready;
 	}
 
-	/* Nothing ready. */
+	/* Succeeded: nothing is ready yet. */
 	return 0;
 }
 
@@ -316,6 +338,8 @@ opus_picture(
 	void *state)
 {
 	UNUSED_PARAMETER(state);
+
+	/* There is no picture. */
 	return NULL;
 }
 
@@ -336,6 +360,7 @@ opus_sound(
 	if (decoder->sound.error != 0)
 		decoder->failed = decoder->sound.error;
 
+	/* Reports the frames read. */
 	return frames;
 }
 
@@ -380,6 +405,7 @@ opus_trim(
 {
 	struct opus_decoder *decoder;
 
+	/* Lets the converter drop what comes before the time. */
 	decoder = state;
 	media_pcm_trim(&decoder->sound, before_us);
 
@@ -393,6 +419,8 @@ opus_frame_us(
 	const void *state)
 {
 	UNUSED_PARAMETER(state);
+
+	/* Reports the lead a seek needs. */
 	return OPUS_DECODER_PREROLL_US;
 }
 
@@ -409,6 +437,7 @@ opus_give(
 	int64_t time_us;
 	int error;
 
+	/* At most one piece of what is left. */
 	count = decoder->pending - decoder->given;
 	if (count > OPUS_DECODER_PIECE)
 		count = OPUS_DECODER_PIECE;
@@ -418,8 +447,11 @@ opus_give(
 	error = media_pcm_push(&decoder->sound, decoder->stereo + decoder->given * 2U, count, time_us);
 	if (error != 0)
 		return error;
+
+	/* Counts the samples given, which moves the next piece's time. */
 	decoder->emitted += count;
 	decoder->given += count;
 
+	/* Succeeded: the converter has the piece. */
 	return 0;
 }
