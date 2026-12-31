@@ -1739,6 +1739,9 @@ struct se_sound {
  * lift: whether they hold a pane and which
  * (SE_KINETIC_*), and whether it flies.  libkeiland's scroller does the
  * rest, as for every program: their velocity and the flight's slowing.
+ * past is how far past an end the pane shows (below 0 past its top), which
+ * its own scroll never is; started and from are when and where a flight
+ * began, for its line in the log.
  */
 #define SE_KINETIC_NONE		0
 #define SE_KINETIC_PAGE		1
@@ -1748,6 +1751,9 @@ struct se_kinetic {
 	int holding;
 	int pane;
 	int flying;
+	int past;
+	uint64_t started;
+	int from;
 	struct kl_scroller *scroller;
 };
 
