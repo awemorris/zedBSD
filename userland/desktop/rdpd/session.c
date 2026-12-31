@@ -602,7 +602,8 @@ rdpd_session_clip(
 }
 
 /*
- * Terminates the headless compositor and session processes.
+ * Ends the headless compositor, and the session with it: the desktop and its
+ * programs are started by the compositor, not by rdpd.
  */
 void
 rdpd_session_stop(
@@ -625,24 +626,6 @@ rdpd_session_stop(
 	if (sess->sessiond_fd >= 0) {
 		close(sess->sessiond_fd);
 		sess->sessiond_fd = -1;
-	}
-
-	/* Stops the session script process. */
-	if (sess->session_pid > 0) {
-		(void)kill(sess->session_pid, SIGTERM);
-
-		/* Waits for it to end. */
-		for (;;) {
-			wp = waitpid(sess->session_pid, &status, 0);
-			if (wp < 0 && errno == EINTR)
-				continue;
-
-			/* It has ended. */
-			break;
-		}
-
-		/* Clears the stopped session PID. */
-		sess->session_pid = 0;
 	}
 
 	/* Stops the headless Wayland compositor process. */
