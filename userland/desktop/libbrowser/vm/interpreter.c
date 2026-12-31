@@ -4752,7 +4752,7 @@ interpreter_unwind(
 	for (;;) {
 		/* A frame of WebAssembly's looks at none of its handlers for such an error. */
 		handler_count = run->code->handler_count;
-		if (uncatchable && (run->code->flags & VM_CODE_WASM) != 0U)
+		if (uncatchable != 0 && (run->code->flags & VM_CODE_WASM) != 0U)
 			handler_count = 0;
 
 		/* A handler of this frame whose range holds the instruction. */

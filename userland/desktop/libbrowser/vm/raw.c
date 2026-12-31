@@ -198,6 +198,7 @@ static PORTABLE_NOINLINE int raw_ready(struct interpreter *run, struct vm_raw_in
 static int raw_return(struct interpreter *run, const uint64_t *numbers, const uint64_t *references);
 static int raw_check_shape(const struct vm_code *code);
 static int raw_check_handlers(const struct vm_code *code, const uint8_t *starts, uint32_t *bad_offset);
+static int raw_check_handler(const struct vm_code *code, const struct vm_handler *handler, const uint8_t *starts);
 static int raw_check_operands(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t offset, const uint8_t *starts);
 static int raw_check_register(const struct vm_code *code, char kind, uint32_t number);
 static int raw_check_target(const struct vm_code *code, uint32_t offset, const uint8_t *starts, uint32_t difference);
@@ -1844,10 +1845,9 @@ raw_check_shape(
 }
 
 /*
- * Checks the handlers against the marks of the instructions: a range of whole
- * instructions that is not empty, a place that is an instruction, a reference
- * register.  EINVAL with the handler's start in *bad_offset, or the number of
- * words when the start is past them.
+ * Checks the handlers against the marks of the instructions: each as
+ * raw_check_handler has it.  EINVAL with the first bad handler's start in
+ * *bad_offset, or the number of words when the start is past them.
  */
 static int
 raw_check_handlers(
@@ -1857,35 +1857,55 @@ raw_check_handlers(
 {
 	const struct vm_handler *handler;
 	uint32_t index;
-	int good;
+	int error;
 
+	/* Each handler in turn. */
 	for (index = 0; index < code->handler_count; index++) {
 		handler = &code->handlers[index];
+		error = raw_check_handler(code, handler, starts);
+		if (error == 0)
+			continue;
 
-		/* The range begins and ends at instructions (its end may be the unit's). */
-		good = 1;
-		if (handler->start >= handler->end || handler->end > code->word_count)
-			good = 0;
-		if (good && starts[handler->start] == 0)
-			good = 0;
-		if (good && handler->end != code->word_count && starts[handler->end] == 0)
-			good = 0;
-
-		/* The place is an instruction, the register one of references. */
-		if (good && (handler->handler >= code->word_count || starts[handler->handler] == 0))
-			good = 0;
-		if (good && (handler->exception_register < code->raw_numbers || handler->exception_register >= code->register_count))
-			good = 0;
-
-		if (!good) {
-			*bad_offset = handler->start;
-			if (handler->start > code->word_count)
-				*bad_offset = code->word_count;
-			return EINVAL;
-		}
+		/* The fault is reported at the range's start, kept inside the code's words. */
+		*bad_offset = handler->start;
+		if (handler->start > code->word_count)
+			*bad_offset = code->word_count;
+		return error;
 	}
 
 	/* Succeeded: every handler is sound. */
+	return 0;
+}
+
+/*
+ * Checks one handler: a range of whole instructions that is not empty, a
+ * place that is an instruction, a register that holds a reference.
+ */
+static int
+raw_check_handler(
+	const struct vm_code *code,
+	const struct vm_handler *handler,
+	const uint8_t *starts)
+{
+	/* The range is not empty and is inside the code. */
+	if (handler->start >= handler->end || handler->end > code->word_count)
+		return EINVAL;
+
+	/* It begins and ends at instructions; its end may be the code's. */
+	if (starts[handler->start] == 0)
+		return EINVAL;
+	if (handler->end != code->word_count && starts[handler->end] == 0)
+		return EINVAL;
+
+	/* The place is an instruction. */
+	if (handler->handler >= code->word_count || starts[handler->handler] == 0)
+		return EINVAL;
+
+	/* The register is one the collector reads. */
+	if (handler->exception_register < code->raw_numbers || handler->exception_register >= code->register_count)
+		return EINVAL;
+
+	/* Succeeded: the handler is sound. */
 	return 0;
 }
 
@@ -2196,10 +2216,13 @@ raw_check_values(
 	uint32_t references;
 	int error;
 
+	/* The two counts. */
 	numbers = counts & 0xFFFFU;
 	references = counts >> 16;
 	if (numbers > VM_RAW_VALUES_MAX || references > VM_RAW_VALUES_MAX)
 		return EINVAL;
+
+	/* Each run is of registers of its kind. */
 	error = raw_check_range(first, numbers, 0, code->raw_numbers);
 	if (error != 0)
 		return error;
