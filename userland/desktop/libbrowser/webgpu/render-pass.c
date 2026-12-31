@@ -45,6 +45,7 @@ webgpu_render_pass_begin(
 	enum webgpu_recorder_state state;
 	int open;
 
+	/* The handle the page made is of a render pass. */
 	assert(pass->recorder.object.kind == WEBGPU_KIND_RENDER_PASS);
 
 	/* The pass holds its device and has its number; it starts open and holds its encoder. */
@@ -69,6 +70,7 @@ webgpu_render_pass_begin(
 		return;
 	}
 
+	/* The rules of the descriptor. */
 	webgpu_render_pass_start(pass, descriptor);
 }
 
@@ -109,6 +111,7 @@ webgpu_render_pass_set_viewport(
 		return;
 	}
 
+	/* The values as given. */
 	memset(&step, 0, sizeof(step));
 	step.kind = WEBGPU_STEP_SET_VIEWPORT;
 	step.u.viewport.x = x;
@@ -145,6 +148,7 @@ webgpu_render_pass_set_scissor(
 		return;
 	}
 
+	/* The rectangle as given. */
 	memset(&step, 0, sizeof(step));
 	step.kind = WEBGPU_STEP_SET_SCISSOR;
 	step.u.scissor.x = x;
@@ -171,6 +175,7 @@ webgpu_render_pass_set_blend_constant(
 	if (open == 0)
 		return;
 
+	/* The color as given. */
 	memset(&step, 0, sizeof(step));
 	step.kind = WEBGPU_STEP_SET_BLEND_CONSTANT;
 	memcpy(step.u.blend.color, color, sizeof(step.u.blend.color));
@@ -194,6 +199,7 @@ webgpu_render_pass_set_stencil_reference(
 	if (open == 0)
 		return;
 
+	/* The reference as given. */
 	memset(&step, 0, sizeof(step));
 	step.kind = WEBGPU_STEP_SET_STENCIL_REFERENCE;
 	step.u.reference = reference;
@@ -225,17 +231,20 @@ webgpu_render_pass_begin_occlusion(
 		return;
 	}
 
+	/* An index of the set. */
 	if (index >= pass->occlusion->count) {
 		webgpu_recorder_fail(&pass->recorder, "beginOcclusionQuery: the index is past the query set");
 		return;
 	}
 
+	/* A query of an index is begun once in a pass. */
 	bit = (uint8_t)(1U << (index % 8U));
 	if ((pass->queried[index / 8U] & bit) != 0U) {
 		webgpu_recorder_fail(&pass->recorder, "beginOcclusionQuery: the index was used in this pass already");
 		return;
 	}
 
+	/* One query at a time. */
 	if (pass->querying != 0U) {
 		webgpu_recorder_fail(&pass->recorder, "beginOcclusionQuery: a query is open already");
 		return;
@@ -248,11 +257,13 @@ webgpu_render_pass_begin_occlusion(
 		return;
 	}
 
+	/* The query is open from here. */
 	pass->record->query_set = pass->occlusion;
 	pass->queried[index / 8U] |= bit;
 	pass->querying = 1;
 	pass->query = index;
 
+	/* Its step. */
 	memset(&step, 0, sizeof(step));
 	step.kind = WEBGPU_STEP_BEGIN_OCCLUSION;
 	step.u.query = index;
@@ -274,13 +285,16 @@ webgpu_render_pass_end_occlusion(
 	if (open == 0)
 		return;
 
+	/* There must be a query to end. */
 	if (pass->querying == 0U) {
 		webgpu_recorder_fail(&pass->recorder, "endOcclusionQuery: no query is open");
 		return;
 	}
 
+	/* No query is open any more. */
 	pass->querying = 0;
 
+	/* The step names the query that ends. */
 	memset(&step, 0, sizeof(step));
 	step.kind = WEBGPU_STEP_END_OCCLUSION;
 	step.u.query = pass->query;
@@ -311,6 +325,7 @@ webgpu_render_pass_end(
 		return;
 	}
 
+	/* The pass is over and its encoder takes commands again. */
 	pass->recorder.state = WEBGPU_RECORDER_ENDED;
 	encoder->recorder.state = WEBGPU_RECORDER_OPEN;
 
@@ -325,6 +340,7 @@ webgpu_render_pass_end(
 	pass->record->scope = pass->scope;
 	pass->scope = NULL;
 
+	/* The end of the pass in the list. */
 	memset(&step, 0, sizeof(step));
 	step.kind = WEBGPU_STEP_END_RENDER;
 	error = webgpu_steps_add(&encoder->steps, &step);
@@ -376,6 +392,7 @@ webgpu_render_pass_start(
 		return;
 	}
 
+	/* The record of what the pass draws into. */
 	device = pass->recorder.object.device;
 	record = calloc(1, sizeof(*record));
 	if (record == NULL) {
@@ -391,6 +408,7 @@ webgpu_render_pass_start(
 		return;
 	}
 
+	/* Any other refusal says what was wrong. */
 	if (error != 0) {
 		webgpu_recorder_fail(&pass->recorder, "beginRenderPass: %s", text);
 		webgpu_pass_record_free(record);
@@ -407,6 +425,7 @@ webgpu_render_pass_start(
 			return;
 		}
 
+		/* A bit for each query, and one byte so that a set of none has some. */
 		pass->queried = calloc(((size_t)occlusion->count + 7U) / 8U + 1U, 1);
 		if (pass->queried == NULL) {
 			webgpu_recorder_fail(&pass->recorder, "beginRenderPass: out of memory");
@@ -415,6 +434,7 @@ webgpu_render_pass_start(
 		}
 	}
 
+	/* The uses of the attachments start the scope of the whole pass. */
 	error = webgpu_pass_scope(record, &pass->scope);
 	if (error != 0) {
 		webgpu_recorder_fail(&pass->recorder, "beginRenderPass: out of memory");
@@ -452,6 +472,7 @@ webgpu_render_pass_record(
 {
 	int error;
 
+	/* Without room the pass is broken. */
 	error = webgpu_steps_add(&pass->encoder->steps, step);
 	if (error != 0)
 		webgpu_recorder_fail(&pass->recorder, "%s: out of memory", command);
@@ -469,6 +490,7 @@ webgpu_render_pass_refusal(
 		if (pass->recorder.mistake != NULL)
 			return pass->recorder.mistake;
 
+		/* Without memory for the sentence, this one. */
 		return "the render pass is invalid";
 	}
 
@@ -477,12 +499,15 @@ webgpu_render_pass_refusal(
 	if (failed != 0)
 		return "end: a resource is used in two ways in the render pass";
 
+	/* Nothing is left open, and the draws are within their limit. */
 	if (pass->recorder.groups != 0)
 		return "end: a debug group of the render pass is still open";
 
+	/* No query is left open. */
 	if (pass->querying != 0U)
 		return "end: an occlusion query is still open";
 
+	/* The draws are within maxDrawCount. */
 	if (pass->draws > pass->most_draws)
 		return "end: there are more draws than maxDrawCount";
 

@@ -84,6 +84,7 @@ webgpu_pass_attachments(
 		if (descriptor->colors[index].view == NULL)
 			continue;
 
+		/* The attachment, its view and its resolve target. */
 		error = webgpu_attachment_color(device, steps, &descriptor->colors[index], index, &record->colors[index], text, room);
 		if (error != 0)
 			return error;
@@ -118,6 +119,7 @@ webgpu_pass_attachments(
 			bytes = webgpu_target_cost(bytes, record->targets.formats[index]);
 	}
 
+	/* A sample of the colors stays within its limit. */
 	if (bytes > device->limits.max_color_attachment_bytes_per_sample) {
 		snprintf(text, room, "the color attachments take more than maxColorAttachmentBytesPerSample");
 		return EINVAL;
@@ -155,6 +157,7 @@ webgpu_pass_scope(
 	int same;
 	int error;
 
+	/* An empty scope. */
 	error = webgpu_scope_create(scope);
 	if (error != 0)
 		return error;
@@ -166,6 +169,7 @@ webgpu_pass_scope(
 		if (view == NULL)
 			continue;
 
+		/* A resolve target is a part of its own. */
 		views[count] = view;
 		webgpu_attachment_region(view, record->colors[index].slice, &regions[count]);
 		count++;
@@ -185,9 +189,11 @@ webgpu_pass_scope(
 				same = 1;
 		}
 
+		/* Already added. */
 		if (same != 0)
 			continue;
 
+		/* Added as an attachment. */
 		error = webgpu_attachment_use(*scope, views[index], 1U, WEBGPU_USE_ATTACHMENT);
 		if (error != 0)
 			return error;
@@ -198,6 +204,7 @@ webgpu_pass_scope(
 	if (view == NULL)
 		return 0;
 
+	/* The aspects the view holds. */
 	info = webgpu_format_info(view->shape.format);
 	depth_aspect = 1U;
 	stencil_aspect = 1U;
@@ -215,6 +222,7 @@ webgpu_pass_scope(
 			return error;
 	}
 
+	/* The stencil aspect by its own flag. */
 	if ((info->aspects & WEBGPU_ASPECT_STENCIL) != 0U) {
 		use = WEBGPU_USE_ATTACHMENT;
 		if (record->depth.stencil_read_only != 0U)
@@ -249,17 +257,20 @@ webgpu_attachment_view(
 		if (made == NULL)
 			return ENOMEM;
 
+		/* The list holds the view; the hold the page would have had goes. */
 		error = webgpu_steps_use(steps, &made->object);
 		webgpu_object_release(&made->object);
 		if (error != 0)
 			return error;
 
+		/* Held by the list now. */
 		*view = made;
 	} else {
 		error = webgpu_steps_use(steps, object);
 		if (error != 0)
 			return error;
 
+		/* A view, as it is. */
 		*view = (struct webgpu_view *)object;
 	}
 
@@ -282,12 +293,15 @@ webgpu_attachment_renderable(
 {
 	const struct webgpu_format_info *info;
 
+	/* The usage allows drawing. */
 	if ((view->shape.usage & WEBGPU_TEXTURE_RENDER_ATTACHMENT) == 0U)
 		return 0;
 
+	/* A 2d, 2d-array or 3d view. */
 	if (view->shape.dimension != WEBGPU_VIEW_2D && view->shape.dimension != WEBGPU_VIEW_2D_ARRAY && view->shape.dimension != WEBGPU_VIEW_3D)
 		return 0;
 
+	/* One level and one layer. */
 	if (view->shape.levels != 1U || view->shape.layers != 1U)
 		return 0;
 
@@ -296,6 +310,7 @@ webgpu_attachment_renderable(
 	if (view->shape.aspect == WEBGPU_ASPECT_DEPTH_ONLY && info->aspects != WEBGPU_ASPECT_DEPTH)
 		return 0;
 
+	/* And stencil alone only for a stencil format. */
 	if (view->shape.aspect == WEBGPU_ASPECT_STENCIL_ONLY && info->aspects != WEBGPU_ASPECT_STENCIL)
 		return 0;
 
@@ -327,6 +342,7 @@ webgpu_attachment_color(
 	if (error != 0)
 		return error;
 
+	/* A view of another device or an invalid one is refused. */
 	usable = webgpu_object_usable(&view->object, device);
 	if (usable == 0) {
 		snprintf(text, room, "the view of color attachment %u is invalid or of another device", (unsigned int)index);
@@ -341,6 +357,7 @@ webgpu_attachment_color(
 		return EINVAL;
 	}
 
+	/* Then the view itself. */
 	renderable = webgpu_attachment_renderable(view);
 	if (renderable == 0) {
 		snprintf(text, room, "the view of color attachment %u cannot be drawn into", (unsigned int)index);
@@ -365,6 +382,7 @@ webgpu_attachment_color(
 		return EINVAL;
 	}
 
+	/* A transient attachment keeps nothing. */
 	if ((view->shape.usage & WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT) != 0U && (attachment->load != WEBGPU_LOAD_CLEAR || attachment->store != WEBGPU_STORE_DISCARD)) {
 		snprintf(text, room, "color attachment %u is transient and must be cleared and discarded", (unsigned int)index);
 		return EINVAL;
@@ -379,6 +397,7 @@ webgpu_attachment_color(
 		}
 	}
 
+	/* What the record keeps of it. */
 	color->view = view;
 	color->slice = attachment->slice;
 	color->load = attachment->load;
@@ -414,10 +433,12 @@ webgpu_attachment_resolve(
 	int renderable;
 	int error;
 
+	/* The target view, kept by the list as the source is. */
 	error = webgpu_attachment_view(steps, object, &view);
 	if (error != 0)
 		return error;
 
+	/* A view of another device or an invalid one is refused. */
 	usable = webgpu_object_usable(&view->object, device);
 	if (usable == 0) {
 		snprintf(text, room, "the resolveTarget of color attachment %u is invalid or of another device", (unsigned int)index);
@@ -431,11 +452,13 @@ webgpu_attachment_resolve(
 		return EINVAL;
 	}
 
+	/* The samples are resolved into one. */
 	if (view->texture->shape.samples != 1U) {
 		snprintf(text, room, "the resolveTarget of color attachment %u has more than one sample", (unsigned int)index);
 		return EINVAL;
 	}
 
+	/* A view of two dimensions that can be drawn into. */
 	renderable = webgpu_attachment_renderable(view);
 	if (renderable == 0 || view->shape.dimension == WEBGPU_VIEW_3D) {
 		snprintf(text, room, "the resolveTarget of color attachment %u cannot be resolved into", (unsigned int)index);
@@ -448,6 +471,7 @@ webgpu_attachment_resolve(
 		return EINVAL;
 	}
 
+	/* A format that resolves, the same in both. */
 	info = webgpu_format_info(view->shape.format);
 	abilities = webgpu_format_abilities(view->shape.format, device->features);
 	if (view->shape.format != source->shape.format || view->texture->shape.format != source->texture->shape.format) {
@@ -455,11 +479,13 @@ webgpu_attachment_resolve(
 		return EINVAL;
 	}
 
+	/* The format must have a resolve. */
 	if ((abilities & WEBGPU_CAN_RESOLVE) == 0U) {
 		snprintf(text, room, "the format %s of color attachment %u cannot be resolved", info->name, (unsigned int)index);
 		return EINVAL;
 	}
 
+	/* A transient target would keep nothing. */
 	if ((view->shape.usage & WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT) != 0U) {
 		snprintf(text, room, "the resolveTarget of color attachment %u is transient", (unsigned int)index);
 		return EINVAL;
@@ -495,25 +521,30 @@ webgpu_attachment_clear(
 		if (finite == 0)
 			return EINVAL;
 
+		/* By the kind of value the format holds. */
 		if (info->sample == WEBGPU_SAMPLE_SINT) {
 			value = trunc(value) + 0.0;	/* -0 is 0 */
 			if (value < -2147483648.0 || value > 2147483647.0)
 				return EINVAL;
 
+			/* A signed channel. */
 			value = webgpu_attachment_clamp(format, value, component, 1);
 		} else if (info->sample == WEBGPU_SAMPLE_UINT) {
 			value = trunc(value) + 0.0;	/* -0 is 0 */
 			if (value < 0.0 || value > 4294967295.0)
 				return EINVAL;
 
+			/* An unsigned channel. */
 			value = webgpu_attachment_clamp(format, value, component, 0);
 		} else {
 			if (value >= ATTACHMENT_FLOAT_END || value <= -ATTACHMENT_FLOAT_END)
 				return EINVAL;
 
+			/* The f32 nearest to it. */
 			value = (double)(float)value;
 		}
 
+		/* Kept. */
 		converted[component] = value;
 	}
 
@@ -551,9 +582,11 @@ webgpu_attachment_clamp(
 		most = -least - 1.0;
 	}
 
+	/* Below or above the range, the end of it. */
 	if (value < least)
 		return least;
 
+	/* Above the range. */
 	if (value > most)
 		return most;
 
@@ -578,10 +611,12 @@ webgpu_attachment_depth(
 	int renderable;
 	int error;
 
+	/* The view, which must be a good one of this device. */
 	error = webgpu_attachment_view(steps, attachment->view, &view);
 	if (error != 0)
 		return error;
 
+	/* A view of another device or an invalid one is refused. */
 	usable = webgpu_object_usable(&view->object, device);
 	if (usable == 0) {
 		snprintf(text, room, "the depthStencilAttachment's view is invalid or of another device");
@@ -595,17 +630,20 @@ webgpu_attachment_depth(
 		return EINVAL;
 	}
 
+	/* The view can be drawn into. */
 	renderable = webgpu_attachment_renderable(view);
 	if (renderable == 0) {
 		snprintf(text, room, "the depthStencilAttachment's view cannot be drawn into");
 		return EINVAL;
 	}
 
+	/* The value depth is cleared to. */
 	if (attachment->depth_load == WEBGPU_LOAD_CLEAR && (attachment->has_depth == 0U || !(attachment->depth >= 0.0f && attachment->depth <= 1.0f))) {
 		snprintf(text, room, "a depthLoadOp of clear needs a depthClearValue from 0 to 1");
 		return EINVAL;
 	}
 
+	/* The load and store ops by whether the attachment is transient. */
 	transient = 0;
 	if ((view->shape.usage & WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT) != 0U)
 		transient = 1;
@@ -641,29 +679,35 @@ webgpu_attachment_ops(
 	int depth_written;
 	int stencil_written;
 
+	/* Which aspects the pass writes. */
 	depth_written = 0;
 	if ((info->aspects & WEBGPU_ASPECT_DEPTH) != 0U && attachment->depth_read_only == 0U)
 		depth_written = 1;
 
+	/* The stencil aspect likewise. */
 	stencil_written = 0;
 	if ((info->aspects & WEBGPU_ASPECT_STENCIL) != 0U && attachment->stencil_read_only == 0U)
 		stencil_written = 1;
 
+	/* Each aspect written has both ops, each other has none. */
 	if (depth_written != 0 && (attachment->depth_load == WEBGPU_LOAD_NONE || attachment->depth_store == WEBGPU_STORE_NONE)) {
 		snprintf(text, room, "the depth aspect needs a depthLoadOp and a depthStoreOp");
 		return EINVAL;
 	}
 
+	/* An aspect that is not written has none. */
 	if (depth_written == 0 && (attachment->depth_load != WEBGPU_LOAD_NONE || attachment->depth_store != WEBGPU_STORE_NONE)) {
 		snprintf(text, room, "depthLoadOp and depthStoreOp are only for a depth aspect that is written");
 		return EINVAL;
 	}
 
+	/* The stencil aspect needs both too. */
 	if (stencil_written != 0 && (attachment->stencil_load == WEBGPU_LOAD_NONE || attachment->stencil_store == WEBGPU_STORE_NONE)) {
 		snprintf(text, room, "the stencil aspect needs a stencilLoadOp and a stencilStoreOp");
 		return EINVAL;
 	}
 
+	/* And none when it is not written. */
 	if (stencil_written == 0 && (attachment->stencil_load != WEBGPU_LOAD_NONE || attachment->stencil_store != WEBGPU_STORE_NONE)) {
 		snprintf(text, room, "stencilLoadOp and stencilStoreOp are only for a stencil aspect that is written");
 		return EINVAL;
@@ -676,6 +720,7 @@ webgpu_attachment_ops(
 			return EINVAL;
 		}
 
+		/* Both aspects of a transient one. */
 		if ((info->aspects & WEBGPU_ASPECT_STENCIL) != 0U && (attachment->stencil_load != WEBGPU_LOAD_CLEAR || attachment->stencil_store != WEBGPU_STORE_DISCARD)) {
 			snprintf(text, room, "a transient stencil aspect must be cleared and discarded");
 			return EINVAL;
@@ -702,11 +747,13 @@ webgpu_attachment_agree(
 		return 0;
 	}
 
+	/* The same sample count and the same size. */
 	if (view->texture->shape.samples != *samples) {
 		snprintf(text, room, "the attachments do not have one sample count");
 		return EINVAL;
 	}
 
+	/* The same size. */
 	if (view->render.width != record->size.width || view->render.height != record->size.height) {
 		snprintf(text, room, "the attachments do not have one size");
 		return EINVAL;
@@ -728,30 +775,35 @@ webgpu_attachment_fit(
 	uint32_t index;
 	int error;
 
+	/* Each color view; the last one sets the count of colors, so the empty places at the end are not counted. */
 	samples = 0;
 	for (index = 0; index < record->color_count; index++) {
 		view = record->colors[index].view;
 		if (view == NULL)
 			continue;
 
+		/* The depth-stencil view agrees. */
 		error = webgpu_attachment_agree(record, view, &samples, text, room);
 		if (error != 0)
 			return error;
 
+		/* Its format is at its place. */
 		record->targets.formats[index] = view->shape.format;
 		record->targets.count = index + 1U;
 	}
 
+	/* The depth-stencil view must agree too. */
 	view = record->depth.view;
 	if (view != NULL) {
 		error = webgpu_attachment_agree(record, view, &samples, text, room);
 		if (error != 0)
 			return error;
 
+		/* The depth format of the shape. */
 		record->targets.depth = view->shape.format;
 	}
 
-	/* The empty places at the end of the colors are not counted. */
+	/* The sample count of all of them; the depth of a pass's size is 1. */
 	record->targets.samples = samples;
 	record->size.layers = 1;
 
@@ -779,6 +831,7 @@ webgpu_attachment_overlap(
 		if (color->view == NULL)
 			continue;
 
+		/* The part of this one. */
 		webgpu_attachment_region(color->view, color->slice, &regions[count]);
 		count++;
 		if (color->resolve != NULL) {
