@@ -14,7 +14,8 @@ name=browser-page-swap-host-test
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
 
-# /a.. are pages that say what they hear; /redirect answers 302 to /b; /frames holds an iframe of /a.
+# /a.. are pages that say what they hear; /redirect answers 302 to /b; /frames holds an iframe of /a, which it sends to /b
+# itself (f, q replacing) or asks to go itself (s).
 cat > "$work/server.py" <<'PY'
 import http.server, sys, threading
 
@@ -40,11 +41,15 @@ addEventListener('keydown', function (e) {
 	if (e.key === 'o') location.href = 'OTHER';
 	if (e.key === 'p') location.replace('/b');
 	if (e.key === 'b') history.back();
-	if (e.key === 'f') frames[0].location.href = '/b';
 });
+addEventListener('message', function () { location.href = '/b'; });
 </script>"""
 FRAMES = b"""<!DOCTYPE html><meta charset="utf-8"><title>frames</title><iframe src="/a"></iframe><script>
-addEventListener('keydown', function (e) { if (e.key === 'f') frames[0].location.href = '/b'; });
+addEventListener('keydown', function (e) {
+	if (e.key === 'f') frames[0].location.href = '/b';
+	if (e.key === 'q') frames[0].location.replace('/b');
+	if (e.key === 's') frames[0].postMessage('go', '*');
+});
 </script>"""
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -105,7 +110,10 @@ check replace /a p "$start,/b pageshow false,/a pageswap replace /b from /a $swa
 check redirect /a r "$start,/b pageshow false,/a pageswap push /b from /a $swap,/a pagehide true,/b $shown"
 check other /a o "$start,/c pageshow false,/a pageswap none $swap,/a pagehide true,/c pagereveal null true key false"
 check back /a n,b,z "$start,/b pageshow false,/a pageswap push /b from /a $swap,/a pagehide true,/b $shown,/b pageswap traverse /a from /b $swap,/b pagehide true,/a pageshow true,/a $shown"
-check frame /frames f "frame/a pageshow false,frame/a pagereveal null true key false,frame/a pageswap push /b from /a $swap,frame/a pagehide false,frame/b pageshow false,frame/b $shown"
+frame='frame/a pageshow false,frame/a pagereveal null true key false'
+check frame /frames f "$frame,frame/a pageswap push /b from /a $swap,frame/a pagehide false,frame/b pageshow false,frame/b $shown"
+check frame-replace /frames q "$frame,frame/a pageswap replace /b from /a $swap,frame/a pagehide false,frame/b pageshow false,frame/b $shown"
+check frame-own /frames s "$frame,frame/a pageswap push /b from /a $swap,frame/a pagehide false,frame/b pageshow false,frame/b $shown"
 
 if [ "$failed" -eq 0 ]; then echo "$name: PASS"; exit 0; fi
 echo "$name: FAIL"

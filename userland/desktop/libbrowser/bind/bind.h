@@ -1934,6 +1934,7 @@ void bind_window_reveal_show(struct bind_window *window);
 void bind_window_reveal_arm(struct bind_window *window);
 /* Fires pageswap at a window about to be left for next's document (session.c). */
 int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
+int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
 /* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */

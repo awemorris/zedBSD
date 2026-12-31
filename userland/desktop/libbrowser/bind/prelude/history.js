@@ -781,6 +781,8 @@
       } else {
         entry = viewEntry(record);
         entry.docId = uuid();
+        // A frame's replacement comes with no key: it keeps that of the entry it replaces.
+        if (entry.key === '') entry.key = entries[current].key;
       }
       return new NavigationActivation(KEY, from, nhe(entry), TYPES[type]);
     };

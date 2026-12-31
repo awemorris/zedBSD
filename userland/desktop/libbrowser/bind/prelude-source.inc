@@ -4965,6 +4965,8 @@ static const char prelude_source_17[] =
 	"      } else {\n"
 	"        entry = viewEntry(record);\n"
 	"        entry.docId = uuid();\n"
+	"        // A frame's replacement comes with no key: it keeps that of the entry it replaces.\n"
+	"        if (entry.key === '') entry.key = entries[current].key;\n"
 	"      }\n"
 	"      return new NavigationActivation(KEY, from, nhe(entry), TYPES[type]);\n"
 	"    };\n"
@@ -5134,9 +5136,9 @@ static const char prelude_source_17[] =
 	"        // window asks the program to load it.  The event and its tracker stay under way until this document is left, so\n"
 	"        // that a navigation or window.stop() before then aborts them.\n"
 	"        download = OBJECT_HAS_OWN(o, 'downloadRequest') && o.downloadRequest !== undefined && o.downloadRequest !== null;\n"
-	"        // A frame's documents hear beforeunload now, as a script's navigation asks them at once; a link's or a form's wait\n"
-	"        // for the load to start.  A listener may take the frame away or start another navigation.\n";
+	"        // A frame's documents hear beforeunload now, as a script's navigation asks them at once; a link's or a form's wait\n";
 static const char prelude_source_18[] =
+	"        // for the load to start.  A listener may take the frame away or start another navigation.\n"
 	"        if (!download && !o.attribute && o.type !== 'traverse' && !o.sourceElement && !o.formData && !o.post) {\n"
 	"          native.askUnload(true);\n"
 	"          if (!active() || controller.signal.aborted) return;\n"
@@ -5423,12 +5425,12 @@ static const char prelude_source_18[] =
 	"      if (position === undefined) return target;\n"
 	"      plan = jointPlan(position);\n"
 	"      if (plan.n === 0 || plan.remote) return target;\n"
-	"      before = jointPos;\n"
+	"      before = jointPos;\n";
+static const char prelude_source_19[] =
 	"      jointMove(plan, position, null, target, before);\n"
 	"      return null;\n"
 	"    }\n"
-	"    function traverseToKey(key, options) {\n";
-static const char prelude_source_19[] =
+	"    function traverseToKey(key, options) {\n"
 	"      var entry = entries[current], t;\n"
 	"      if (entry.key === key) return { committed: PROMISE_RESOLVE(nhe(entry)), finished: PROMISE_RESOLVE(nhe(entry)) };\n"
 	"      t = MAP_GET(upcomingTraverse, key);\n"
@@ -5675,10 +5677,10 @@ static const char prelude_source_19[] =
 	"        if (step.frame === null) { own++; continue; }\n"
 	"        if (step.remote) remote = true;\n"
 	"        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;\n"
-	"        if (i === n) frames[n++] = step.frame;\n"
-	"        keys[i] = back ? step.prev : step.key;\n"
-	"      }\n";
+	"        if (i === n) frames[n++] = step.frame;\n";
 static const char prelude_source_20[] =
+	"        keys[i] = back ? step.prev : step.key;\n"
+	"      }\n"
 	"      return { __proto__: null, frames: frames, keys: keys, n: n, own: back ? -own : own, remote: remote };\n"
 	"    }\n"
 	"    // Makes a move: the page's own traversal to entry first (null: the page does not move), which may be canceled, then the\n"
@@ -5976,9 +5978,9 @@ static const char prelude_source_20[] =
 	"      return domError('SecurityError', what + \": This History belongs to a document that is not fully active\");\n"
 	"    }\n"
 	"    var historySteps = {\n"
-	"      length: function () {\n"
-	"        var n;\n";
+	"      length: function () {\n";
 static const char prelude_source_21[] =
+	"        var n;\n"
 	"        if (!native.fullyActive()) throw notActive(\"Failed to read the 'length' property from 'History'\");\n"
 	"        // A frame is told the count by its top-level window's own record (no getter of a page is called).\n"
 	"        if (framed) {\n"
