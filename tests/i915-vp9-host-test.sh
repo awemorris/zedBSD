@@ -15,5 +15,8 @@ ${CC:-cc} -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
     src/drivers/gpu/video/vp9-picture.c \
     src/drivers/gpu/video/vp9-tables.c \
     src/drivers/gpu/i915/vk/vk-codec.c \
+    src/drivers/gpu/i915/vk/vk-video-hcp.c \
+    src/drivers/gpu/i915/vk/vk-video-h265.c \
+    src/drivers/gpu/i915/vk/vk-batch.c \
     -o "$out/test" || { echo "i915-vp9-host-test: FAIL (build)"; exit 1; }
 ASAN_OPTIONS=detect_leaks=1 timeout 60 "$out/test"

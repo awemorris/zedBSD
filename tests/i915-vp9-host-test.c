@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "drivers/gpu/i915/vk/vk-video-hcp.h"
 #include "drivers/gpu/video/vp9-hcp.h"
 
 /* The four contexts, and the whole of them. */
@@ -827,6 +828,293 @@ test_segment_state(void)
 	check("segment 3 reference 1 and skip", dwords[2], 1U | (1U << 1) | (1U << 3));
 }
 
+/* The commands a VP9 batch is made of: the header's upper half and the dwords of each. */
+struct known {
+	const char *name;
+	uint32_t header;
+	uint32_t dwords;
+};
+
+/* The most commands of one walk. */
+#define WALK_ROOM	64U
+
+/* One walk of a batch: the commands by name and where each starts. */
+struct walk {
+	const char *names[WALK_ROOM];
+	unsigned at[WALK_ROOM];
+	unsigned count;
+};
+
+/* Walks a batch by the commands' lengths; an unknown command fails. */
+static void
+walk_batch(
+	const uint32_t *cmds,
+	unsigned dwords,
+	struct walk *walk)
+{
+	static const struct known knowns[] = {
+		{ "HCP_PIPE_MODE_SELECT", 0x73800000U, 7U },
+		{ "HCP_SURFACE_STATE", 0x73810000U, 5U },
+		{ "HCP_PIPE_BUF_ADDR_STATE", 0x73820000U, 121U },
+		{ "HCP_IND_OBJ_BASE_ADDR_STATE", 0x73830000U, 29U },
+		{ "HCP_VP9_PIC_STATE", 0x73b00000U, 12U },
+		{ "HCP_VP9_SEGMENT_STATE", 0x73b20000U, 8U },
+		{ "HCP_BSD_OBJECT", 0x73a00000U, 3U },
+		{ "VD_CONTROL_STATE", 0x738a0000U, 3U },
+		{ "VD_PIPELINE_FLUSH", 0x77800000U, 2U }
+	};
+	unsigned index;
+	unsigned known;
+	unsigned length;
+	const char *name;
+
+	walk->count = 0U;
+	index = 0U;
+	while (index < dwords && walk->count < WALK_ROOM) {
+		name = NULL;
+		length = 0U;
+		if (cmds[index] == 0x13000003U || cmds[index] == 0x13000083U) {
+			name = "MI_FLUSH_DW";
+			length = 5U;
+		} else if (cmds[index] == 0x0e800000U) {
+			name = "MI_FORCE_WAKEUP";
+			length = 2U;
+		} else if (cmds[index] == 0x68000100U) {
+			name = "MFX_WAIT";
+			length = 1U;
+		} else {
+			for (known = 0U; known < sizeof(knowns) / sizeof(knowns[0]); known++) {
+				if ((cmds[index] & 0xffff0000U) == knowns[known].header) {
+					name = knowns[known].name;
+					length = knowns[known].dwords;
+					check(name, (cmds[index] & 0xfffU) + 2U, length);
+					break;
+				}
+			}
+		}
+		if (name == NULL) {
+			printf("FAIL unknown command 0x%08x at dword %u\n", (unsigned)cmds[index], index);
+			g_failures++;
+			return;
+		}
+		walk->names[walk->count] = name;
+		walk->at[walk->count] = index;
+		walk->count++;
+		index += length;
+	}
+	check("batch ends at a command's end", index, dwords);
+}
+
+/* Checks the order of a walk's commands against a list of names. */
+static void
+check_order(
+	const char *label,
+	const struct walk *walk,
+	const char *const *names,
+	unsigned count)
+{
+	unsigned index;
+	char what[96];
+
+	snprintf(what, sizeof(what), "%s command count", label);
+	check(what, walk->count, count);
+	for (index = 0U; index < count && index < walk->count; index++) {
+		g_checks++;
+		if (strcmp(walk->names[index], names[index]) != 0) {
+			g_failures++;
+			printf("FAIL %s: command %u is %s, expected %s\n", label, index, walk->names[index], names[index]);
+		}
+	}
+}
+
+/* Checks an address at a dword of the buffer command, low and high half. */
+static void
+check_address(
+	const char *label,
+	const uint32_t *buffers,
+	unsigned dword,
+	uint64_t address)
+{
+	char what[96];
+
+	snprintf(what, sizeof(what), "%s dword %u low", label, dword);
+	check(what, buffers[dword], (uint32_t)address);
+	snprintf(what, sizeof(what), "%s dword %u high", label, dword + 1U);
+	check(what, buffers[dword + 1U], (uint32_t)(address >> 32));
+}
+
+/* A decode of made-up addresses: each binding and surface has its own. */
+static struct i915_video_hcp_vp9_decode
+decode_of(
+	uint32_t flags,
+	uint32_t intra)
+{
+	struct i915_video_hcp_vp9_decode decode;
+	uint32_t index;
+
+	memset(&decode, 0, sizeof(decode));
+	decode.picture = picture_of(352U, 288U);
+	decode.picture.flags = flags;
+	decode.picture.reference[0].width = 352U;
+	decode.picture.reference[0].height = 288U;
+	decode.picture.reference[1] = decode.picture.reference[0];
+	decode.picture.reference[2] = decode.picture.reference[0];
+	decode.picture.compressed_offset = 30U;
+	decode.picture.tiles_offset = 130U;
+	decode.picture.range_bytes = 5000U;
+	decode.frame.intra = intra;
+	decode.frame.context = 2U;
+	decode.frame.motion_write = 9U;
+	decode.frame.motion_read = 10U;
+	if (intra != 0U)
+		decode.frame.context = 0U;
+	decode.output.address = 0x1000000100ULL;
+	decode.output.pitch = 512U;
+	decode.output.chroma_rows = 288U;
+	for (index = 0U; index < 3U; index++) {
+		decode.references[index].address = 0x2000000000ULL + index * 0x100000ULL;
+		decode.references[index].pitch = 640U + 64U * index;
+		decode.references[index].chroma_rows = 300U + index;
+	}
+	for (index = 0U; index < DRV_GPU_VP9_HCP_BINDINGS; index++)
+		decode.buffers[index] = 0x3000000000ULL + index * 0x1000000ULL;
+	decode.bitstream_base = 0x4000000000ULL;
+	decode.bitstream_end = 0x4000100000ULL;
+	decode.skew = 0x140U;
+	decode.mocs = 3U;
+	return decode;
+}
+
+/* The commands of one picture, their order and their addresses. */
+static void
+test_builder(void)
+{
+	static const char *const key_names[] = {
+		"MI_FLUSH_DW", "MI_FORCE_WAKEUP", "VD_CONTROL_STATE", "MFX_WAIT", "HCP_PIPE_MODE_SELECT", "MFX_WAIT",
+		"HCP_SURFACE_STATE", "HCP_PIPE_BUF_ADDR_STATE", "HCP_IND_OBJ_BASE_ADDR_STATE", "HCP_VP9_SEGMENT_STATE",
+		"HCP_VP9_PIC_STATE", "HCP_BSD_OBJECT", "VD_CONTROL_STATE", "VD_PIPELINE_FLUSH", "MI_FLUSH_DW"
+	};
+	static const char *const inter_names[] = {
+		"MI_FLUSH_DW", "MI_FORCE_WAKEUP", "VD_CONTROL_STATE", "MFX_WAIT", "HCP_PIPE_MODE_SELECT", "MFX_WAIT",
+		"HCP_SURFACE_STATE", "HCP_SURFACE_STATE", "HCP_SURFACE_STATE", "HCP_SURFACE_STATE",
+		"HCP_PIPE_BUF_ADDR_STATE", "HCP_IND_OBJ_BASE_ADDR_STATE",
+		"HCP_VP9_SEGMENT_STATE", "HCP_VP9_SEGMENT_STATE", "HCP_VP9_SEGMENT_STATE", "HCP_VP9_SEGMENT_STATE",
+		"HCP_VP9_SEGMENT_STATE", "HCP_VP9_SEGMENT_STATE", "HCP_VP9_SEGMENT_STATE", "HCP_VP9_SEGMENT_STATE",
+		"HCP_VP9_PIC_STATE", "HCP_BSD_OBJECT", "VD_CONTROL_STATE", "VD_PIPELINE_FLUSH", "MI_FLUSH_DW"
+	};
+	static const unsigned zero_buffers[] = { 22U, 25U, 28U, 54U, 57U, 60U, 63U, 95U, 98U, 101U, 104U, 107U, 110U, 113U, 116U };
+	static uint32_t cmds[I915_VIDEO_HCP_VP9_MAX_DWORDS + 16U];
+	static uint32_t narrow[200];
+	struct i915_video_hcp_vp9_decode decode;
+	struct i915_gfx_batch batch;
+	struct walk walk;
+	const uint32_t *b;
+	const uint32_t *surface;
+	unsigned index;
+	unsigned reference;
+
+	/* A key frame without segments: one surface, one segment state. */
+	decode = decode_of(DRV_GPU_VP9_KEY, 1U);
+	memset(&batch, 0, sizeof(batch));
+	batch.cmds = cmds;
+	batch.capacity = sizeof(cmds) / sizeof(cmds[0]);
+	drv_i915_video_hcp_vp9_build(&batch, &decode);
+	check("key no overflow", (uint32_t)batch.overflow, 0U);
+	check("key dwords within the maximum", batch.count <= I915_VIDEO_HCP_VP9_MAX_DWORDS, 1U);
+	walk_batch(cmds, batch.count, &walk);
+	check_order("key", &walk, key_names, sizeof(key_names) / sizeof(key_names[0]));
+	check("mode VP9", cmds[walk.at[4] + 1U], 1U << 5);
+	for (index = 2U; index < 7U; index++)
+		check("mode other dwords", cmds[walk.at[4] + index], 0U);
+	surface = cmds + walk.at[6];
+	check("output surface", surface[1], 511U);
+	check("output surface format", surface[2], 288U | (4U << 27));
+	check("output surface alpha", surface[3], 0xffffU);
+	check("output surface last", surface[4], 0U);
+
+	/* The buffers of an intra picture: the output in every reference place, no motion vectors. */
+	b = cmds + walk.at[7];
+	check_address("output", b, 1U, decode.output.address);
+	check("output attributes", b[3], 3U);
+	for (index = 0U; index < 6U; index++) {
+		check_address("line buffer", b, 4U + 3U * index, decode.buffers[index]);
+		check("line buffer attributes", b[6U + 3U * index], 3U);
+	}
+	for (index = 0U; index < sizeof(zero_buffers) / sizeof(zero_buffers[0]); index++) {
+		check_address("zero buffer", b, zero_buffers[index], 0U);
+		check("zero buffer attributes", b[zero_buffers[index] + 2U], 3U);
+	}
+	check_address("key motion written", b, 31U, 0U);
+	check("key motion attributes", b[33], 3U);
+	for (index = 34U; index < 37U; index++)
+		check("reserved", b[index], 0U);
+	for (index = 0U; index < 8U; index++) {
+		check_address("key reference", b, 37U + 2U * index, decode.output.address);
+		check_address("key collocated", b, 66U + 2U * index, 0U);
+	}
+	check("reference attributes", b[53], 3U);
+	check("collocated attributes", b[82], 3U);
+	check_address("context 0", b, 83U, decode.buffers[8]);
+	check("context attributes", b[85], 3U);
+	check_address("segment map", b, 86U, decode.buffers[11]);
+	check_address("hvd line", b, 89U, decode.buffers[6]);
+	check_address("hvd tile", b, 92U, decode.buffers[7]);
+	check("hvd tile attributes", b[94], 3U);
+	check_address("cabac bound", b, 119U, 0U);
+
+	/* The bitstream object. */
+	check_address("bitstream", cmds + walk.at[8], 1U, decode.bitstream_base);
+	check_address("bitstream end", cmds + walk.at[8], 4U, decode.bitstream_end);
+
+	/* The one segment state, and the BSD object from the compressed header to the range's end. */
+	check("segment header", cmds[walk.at[9]], 0x73b20006U);
+	check("segment number", cmds[walk.at[9] + 1U], 0U);
+	check("picture header", cmds[walk.at[10]], 0x73b0000aU);
+	check("picture size", cmds[walk.at[10] + 1U], (351U) | (287U << 16));
+	check("BSD length", cmds[walk.at[11] + 1U], 5000U - 30U);
+	check("BSD start", cmds[walk.at[11] + 2U], 0x140U + 30U);
+	check("closing VD flush", cmds[walk.at[13] + 1U], 1U | (1U << 4) | (1U << 16));
+
+	/* An inter frame with segments: four surfaces and eight segment states. */
+	decode = decode_of(DRV_GPU_VP9_SEGMENTATION, 0U);
+	memset(&batch, 0, sizeof(batch));
+	batch.cmds = cmds;
+	batch.capacity = sizeof(cmds) / sizeof(cmds[0]);
+	drv_i915_video_hcp_vp9_build(&batch, &decode);
+	check("inter no overflow", (uint32_t)batch.overflow, 0U);
+	check("inter dwords within the maximum", batch.count <= I915_VIDEO_HCP_VP9_MAX_DWORDS, 1U);
+	walk_batch(cmds, batch.count, &walk);
+	check_order("inter", &walk, inter_names, sizeof(inter_names) / sizeof(inter_names[0]));
+	for (reference = 0U; reference < 3U; reference++) {
+		surface = cmds + walk.at[7U + reference];
+		check("reference surface pitch and identity", surface[1], (decode.references[reference].pitch - 1U) | ((2U + reference) << 28));
+		check("reference surface chroma", surface[2], decode.references[reference].chroma_rows | (4U << 27));
+	}
+	b = cmds + walk.at[10];
+	check_address("inter motion written", b, 31U, decode.buffers[9]);
+	for (index = 0U; index < 3U; index++)
+		check_address("inter reference", b, 37U + 2U * index, decode.references[index].address);
+	for (index = 3U; index < 8U; index++)
+		check_address("inter reference repeats last", b, 37U + 2U * index, decode.references[0].address);
+	check_address("inter collocated 0", b, 66U, decode.buffers[10]);
+	for (index = 1U; index < 8U; index++)
+		check_address("inter collocated rest", b, 66U + 2U * index, 0U);
+	check_address("context 2", b, 83U, decode.buffers[8] + 2U * 4096U);
+	for (index = 0U; index < 8U; index++)
+		check("segment number", cmds[walk.at[12U + index] + 1U], index);
+
+	/* A batch too small overflows and nothing is written past it. */
+	memset(narrow, 0x5a, sizeof(narrow));
+	memset(&batch, 0, sizeof(batch));
+	batch.cmds = narrow;
+	batch.capacity = 160U;
+	drv_i915_video_hcp_vp9_build(&batch, &decode);
+	check("narrow overflow", (uint32_t)batch.overflow, 1U);
+	check("narrow count goes on", batch.count > 160U, 1U);
+	for (index = 160U; index < 200U; index++)
+		check("narrow keeps past the capacity", narrow[index], 0x5a5a5a5aU);
+}
+
 int
 main(void)
 {
@@ -836,6 +1124,7 @@ main(void)
 	test_segment_map();
 	test_picture_state();
 	test_segment_state();
+	test_builder();
 
 	printf("%u checks, %u failed\n", g_checks, g_failures);
 	printf("i915-vp9: %s\n", g_failures == 0U ? "PASS" : "FAIL");
