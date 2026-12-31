@@ -354,6 +354,8 @@ enum ja_span_source {
  * A span of a split, as the segmenter hands it back.  A split through the
  * table of words also gives the numbers of its first and last words; a span
  * of the dictionaries has only the first, when the table splits there too.
+ * name_no tells that the table begins it with a name that ends with the kana
+ * の written 野, and that a particle, a suffix or the like follows (中野です).
  */
 struct ja_span {
 	size_t start;
@@ -363,6 +365,7 @@ struct ja_span {
 	uint8_t source;
 	bool everyday;
 	bool user_choice;
+	bool name_no;
 };
 
 /*
