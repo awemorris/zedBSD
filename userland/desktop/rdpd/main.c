@@ -1546,6 +1546,9 @@ cmd_add_user(
 	int valid;
 	int order;
 	int put;
+	int line_start;
+	int left_out;
+	int failed;
 	int elen;
 	int flushed;
 	int closed;
@@ -1604,24 +1607,44 @@ cmd_add_user(
 		return 1;
 	}
 
-	/* Copies every other user's line from the old file. */
+	/* Opens the old file; only one that does not exist has no lines to keep. */
 	write_ok = 1;
 	ulen = strlen(username);
 	in_fp = fopen(RDPD_NTLM_USERS_PATH, "r");
+	if (in_fp == NULL && errno != ENOENT) {
+		fprintf(stderr, "rdpd: %s: %s\n", RDPD_NTLM_USERS_PATH, strerror(errno));
+		write_ok = 0;
+	}
+
+	/* Copies every other user's line from the old file. */
 	if (in_fp != NULL) {
+		line_start = 1;
+		left_out = 0;
 		for (;;) {
-			/* The end of the file ends the copy. */
+			/* Takes the next line, or the next piece of one that is longer than the buffer. */
 			got = fgets(line, sizeof(line), in_fp);
 			if (got == NULL)
 				break;
 
-			/* The user's old line is left out. */
+			/* A name stands only at the start of a line; the user's old line is left out. */
 			len = strlen(line);
-			if (len > ulen && line[ulen] == ':') {
-				order = strncmp(line, username, ulen);
-				if (order == 0)
-					continue;
+			if (line_start) {
+				left_out = 0;
+				if (len > ulen && line[ulen] == ':') {
+					order = strncmp(line, username, ulen);
+					if (order == 0)
+						left_out = 1;
+				}
 			}
+
+			/* The next piece starts a line only when this one ended its own. */
+			line_start = 0;
+			if (len > 0U && line[len - 1U] == '\n')
+				line_start = 1;
+
+			/* Every piece of the user's old line goes with it. */
+			if (left_out)
+				continue;
 
 			/* A line that cannot be written ends the copy. */
 			put = fputs(line, out_fp);
@@ -1629,6 +1652,20 @@ cmd_add_user(
 				write_ok = 0;
 				break;
 			}
+		}
+
+		/* A copy that a read error cut short must not take the place of the old file. */
+		failed = ferror(in_fp);
+		if (failed != 0) {
+			fprintf(stderr, "rdpd: %s: cannot be read to its end\n", RDPD_NTLM_USERS_PATH);
+			write_ok = 0;
+		}
+
+		/* Ends a last line that had no line ending, so that the new entry starts its own. */
+		if (!line_start && !left_out) {
+			put = fputc('\n', out_fp);
+			if (put == EOF)
+				write_ok = 0;
 		}
 
 		/* The lines may hold passwords. */
