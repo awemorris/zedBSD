@@ -651,9 +651,9 @@ make_table(
 		put_le(table + 40, control, 8U);
 		put_le(table + 48, start_method, 4U);
 	}
-	if (size >= 80U) {
-		put_le(table + 68, 0x10000U, 4U);
-		put_le(table + 72, 0x12345678abcdULL, 8U);
+	if (size >= 76U) {
+		put_le(table + 64, 0x10000U, 4U);
+		put_le(table + 68, 0x12345678abcdULL, 8U);
 	}
 }
 
@@ -748,16 +748,16 @@ test_decode(void)
 	CHECK(table.log_address == 0U);
 	CHECK(table.log_size == 0U);
 
-	make_table(bytes, 80U, FIFO_PAGE, 7U);
-	error = tpm_acpi_table_decode(bytes, 80U, &table);
+	make_table(bytes, 76U, FIFO_PAGE, 7U);
+	error = tpm_acpi_table_decode(bytes, 76U, &table);
 	CHECK(error == 0);
 	CHECK(table.control == FIFO_PAGE);
 	CHECK(table.start_method == 7U);
 	CHECK(table.log_size == 0x10000U);
 	CHECK(table.log_address == 0x12345678abcdULL);
 
-	/* The log's two fields do not fit a table of 79 bytes. */
-	error = tpm_acpi_table_decode(bytes, 79U, &table);
+	/* The log's two fields do not fit a table of 75 bytes. */
+	error = tpm_acpi_table_decode(bytes, 75U, &table);
 	CHECK(error == 0);
 	CHECK(table.log_size == 0U);
 	CHECK(table.log_address == 0U);
@@ -856,7 +856,7 @@ test_attach(void)
 	free(fake.chip);
 
 	/* The log's address and size appear in the line. */
-	reset(6U, 0U, 80U);
+	reset(6U, 0U, 76U);
 	add_device();
 	error = drv_tpm_acpi_attach();
 	CHECK(error == 0);

@@ -1791,6 +1791,26 @@ msg	Static address	静态地址
 msg	Not known	未知
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	没有与“{1}”匹配的结果。
+plural	{1} result for "{2}".	{1} results for "{2}".	“{2}”的搜索结果：{1} 项
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Wi-Fi 无线功能
+msg	Networks around	附近的网络
+msg	Network key	网络密码
+msg	Netmask	子网掩码
+msg	MAC address	MAC 地址
+msg	Bytes received and sent	收发的字节数
+msg	Connection status	连接状态
+msg	DNS servers	DNS 服务器
+msg	Network activity	网络活动
+msg	Solid look	纯色外观
+msg	Desktop picture	桌面图片
+msg	Disk usage	磁盘使用情况
+msg	Touchpad speed	触控板速度
+msg	Touchpad acceleration	触控板加速度
+msg	Touchpad scrolling	触控板滚动
+msg	Key repeat rate	按键重复速率
+msg	System version	系统版本
+msg	Uptime	运行时间
 # userland/desktop/settings/search.c:534
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	没有可分析的主文件夹。

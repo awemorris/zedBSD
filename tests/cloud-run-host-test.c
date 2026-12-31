@@ -53,6 +53,9 @@
 #define BIG_FILES	2		/* one more than the daemon's thread and one sender could take */
 #define BIG_MIB		100
 #define FILL_MS		180000		/* writing it through the fake kernel, with the sanitizers */
+/* These two only end a test that is stuck: the waits are for the state itself. */
+#define CUT_SENT_MS	180000		/* a write cut off is sent again after 5, 30, then 120 s of real time */
+#define RESCUED_MS	60000
 
 /* One file a kill test wrote and what it may hold at the service. */
 struct written {
@@ -333,7 +336,7 @@ test_offline_restart(void)
 	cut_service(graph_ctrl, 0);
 	for (i = 0; i < 5; i++) {
 		(void)snprintf(name, sizeof(name), "zq-off%d.txt", i);
-		CHECK(wait_server_file(graph_ctrl, 0, name, 9, 30000) == 1);
+		CHECK(wait_server_file(graph_ctrl, 0, name, 9, CUT_SENT_MS) == 1);
 	}
 	sleep_ms(300);
 	for (i = 0; i < 5; i++) {
@@ -1265,8 +1268,14 @@ rescue_stray(
 	(void)snprintf(restored, sizeof(restored), "%s/Documents/%s/%s", place->home, folder, file);
 	start_daemon(child, place, NULL);
 	wait_mounted(child, place->mount);
-	deadline = mono_ms() + 10000;
-	while (stat(restored, &status) != 0 && mono_ms() < deadline)
+
+	/*
+	 * The daemon reads the copy back before it removes the source; a stop
+	 * in between drops the copy and leaves the source for the next start.
+	 * Wait for both ends.
+	 */
+	deadline = mono_ms() + RESCUED_MS;
+	while ((stat(restored, &status) != 0 || stat(stray, &status) == 0) && mono_ms() < deadline)
 		sleep_ms(50);
 	CHECK(stat(restored, &status) == 0 && status.st_size == 11);
 	stop_daemon(child);
