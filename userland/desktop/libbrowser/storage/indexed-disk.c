@@ -86,6 +86,7 @@ static int disk_seek(const struct wb_idb_leaf *leaf, struct wb_idb_leaf_cursor *
 static int disk_key_shape(uint32_t tree, const unsigned char *key, size_t length, int original);
 static int disk_original_matches(const unsigned char *key, const unsigned char *original, size_t length);
 static int disk_writer_check(const struct wb_idb_leaf_writer *writer, const struct wb_idb_leaf_item *item);
+static void disk_item_give(const struct wb_buffer *key, const struct disk_item *read, struct wb_idb_leaf_item *item);
 static int disk_writer_item(struct wb_idb_leaf_writer *writer, const struct wb_idb_leaf_item *item);
 static int disk_item_parse(const unsigned char *items, size_t length, size_t *at, struct disk_item *item);
 static int disk_key_apply(struct wb_buffer *key, size_t shared, const unsigned char *rest, size_t rest_length);
@@ -263,6 +264,65 @@ wb_idb_record_checksum(
 
 	/* Succeeded: the field of the header. */
 	*checksum = wb_idb_get_u64(bytes + DISK_CHECKSUM_AT);
+	return 0;
+}
+
+/*
+ * Checks one item against the rules of its tree.
+ */
+int
+wb_idb_item_check(
+	uint32_t tree,
+	const struct wb_idb_leaf_item *item)
+{
+	int error;
+	int matches;
+
+	/* Refuses a missing item or key, and a tree that does not exist. */
+	if (item == NULL || item->key == NULL || item->key_length == 0)
+		return EINVAL;
+	if (tree > WB_IDB_TREE_INDEX)
+		return EINVAL;
+
+	/* The key must be the keys of the tree. */
+	error = disk_key_shape(tree, item->key, item->key_length, 0);
+	if (error != 0)
+		return error;
+
+	/* An original key is the key with -0 kept, and only for a key with a -0. */
+	if (item->original == NULL && item->original_length != 0)
+		return EINVAL;
+	if (item->original != NULL) {
+		if (item->original_length != item->key_length)
+			return EINVAL;
+		error = disk_key_shape(tree, item->original, item->original_length, 1);
+		if (error != 0)
+			return error;
+		matches = disk_original_matches(item->key, item->original, item->key_length);
+		if (matches == 0)
+			return EINVAL;
+	}
+
+	/* Only a data item can have its key put into its value. */
+	if (item->inject && tree != WB_IDB_TREE_DATA)
+		return EINVAL;
+
+	/* An index item holds no value. */
+	if (tree == WB_IDB_TREE_INDEX) {
+		if (item->outside || item->payload_length != 0)
+			return EINVAL;
+	}
+
+	/* A value outside has some bytes; a value inside is where it says. */
+	if (item->outside) {
+		if (item->value_length == 0)
+			return EINVAL;
+	} else {
+		if (item->payload == NULL && item->payload_length != 0)
+			return EINVAL;
+	}
+
+	/* Succeeded: the item follows the rules. */
 	return 0;
 }
 
@@ -610,19 +670,7 @@ wb_idb_leaf_next(
 		return error;
 
 	/* Hands out the key, then what belongs to it. */
-	item->key = cursor->key.data;
-	item->key_length = cursor->key.length;
-	item->original = read.original;
-	item->original_length = read.original_length;
-	item->payload = read.payload;
-	item->payload_length = read.payload_length;
-	if ((read.flags & DISK_ITEM_OUTSIDE) != 0)
-		item->outside = 1;
-	if ((read.flags & DISK_ITEM_INJECT) != 0)
-		item->inject = 1;
-	item->value_number = read.value_number;
-	item->value_length = read.value_length;
-	item->value_hash = read.value_hash;
+	disk_item_give(&cursor->key, &read, item);
 
 	/* Succeeded: the cursor is past the item. */
 	cursor->item++;
@@ -832,6 +880,8 @@ disk_kind_version(
 	switch (kind) {
 	case WB_IDB_RECORD_LEAF:
 		return WB_IDB_RECORD_LEAF_VERSION;
+	case WB_IDB_RECORD_LOG:
+		return WB_IDB_RECORD_LOG_VERSION;
 	case WB_IDB_RECORD_VALUE:
 		return WB_IDB_RECORD_VALUE_VERSION;
 	default:
@@ -978,14 +1028,9 @@ disk_writer_check(
 {
 	int order;
 	int error;
-	int matches;
 
-	/* Refuses a missing item or key. */
-	if (item == NULL || item->key == NULL || item->key_length == 0)
-		return EINVAL;
-
-	/* The key must be the keys of the tree. */
-	error = disk_key_shape(writer->tree, item->key, item->key_length, 0);
+	/* The item must follow the rules of its tree by itself. */
+	error = wb_idb_item_check(writer->tree, item);
 	if (error != 0)
 		return error;
 
@@ -996,41 +1041,38 @@ disk_writer_check(
 			return EINVAL;
 	}
 
-	/* An original key is the key with -0 kept, and only for a key with a -0. */
-	if (item->original == NULL && item->original_length != 0)
-		return EINVAL;
-	if (item->original != NULL) {
-		if (item->original_length != item->key_length)
-			return EINVAL;
-		error = disk_key_shape(writer->tree, item->original, item->original_length, 1);
-		if (error != 0)
-			return error;
-		matches = disk_original_matches(item->key, item->original, item->key_length);
-		if (matches == 0)
-			return EINVAL;
-	}
-
-	/* Only a data item can have its key put into its value. */
-	if (item->inject && writer->tree != WB_IDB_TREE_DATA)
-		return EINVAL;
-
-	/* An index item holds no value. */
-	if (writer->tree == WB_IDB_TREE_INDEX) {
-		if (item->outside || item->payload_length != 0)
-			return EINVAL;
-	}
-
-	/* A value outside has some bytes; a value inside is where it says. */
-	if (item->outside) {
-		if (item->value_length == 0)
-			return EINVAL;
-	} else {
-		if (item->payload == NULL && item->payload_length != 0)
-			return EINVAL;
-	}
-
 	/* Succeeded: the item may be written. */
 	return 0;
+}
+
+/* Fills an item as handed to a caller from the key and the parts read. */
+static void
+disk_item_give(
+	const struct wb_buffer *key,
+	const struct disk_item *read,
+	struct wb_idb_leaf_item *item)
+{
+	/* Starts with nothing set. */
+	memset(item, 0, sizeof(*item));
+
+	/* The key, the original key and the value inside. */
+	item->key = key->data;
+	item->key_length = key->length;
+	item->original = read->original;
+	item->original_length = read->original_length;
+	item->payload = read->payload;
+	item->payload_length = read->payload_length;
+
+	/* What the flags say. */
+	if ((read->flags & DISK_ITEM_OUTSIDE) != 0)
+		item->outside = 1;
+	if ((read->flags & DISK_ITEM_INJECT) != 0)
+		item->inject = 1;
+
+	/* Where a value outside lies. */
+	item->value_number = read->value_number;
+	item->value_length = read->value_length;
+	item->value_hash = read->value_hash;
 }
 
 /* Writes a checked item after the last one and remembers its key. */
@@ -1284,6 +1326,7 @@ disk_leaf_walk(
 	struct wb_buffer *key)
 {
 	struct disk_item item;
+	struct wb_idb_leaf_item whole;
 	uint64_t number;
 	size_t at;
 	size_t start;
@@ -1299,7 +1342,7 @@ disk_leaf_walk(
 		if (error != 0)
 			return error;
 
-		/* The shared length, the order and the value have their rules. */
+		/* The shared length and the order have their rules. */
 		error = disk_leaf_item_check(leaf, key, number, &item);
 		if (error != 0)
 			return error;
@@ -1309,22 +1352,11 @@ disk_leaf_walk(
 		if (error != 0)
 			return error;
 
-		/* The key must be the keys of the tree. */
-		error = disk_key_shape(leaf->id.tree, key->data, key->length, 0);
+		/* Then the item by itself follows the rules of its tree. */
+		disk_item_give(key, &item, &whole);
+		error = wb_idb_item_check(leaf->id.tree, &whole);
 		if (error != 0)
 			return error;
-
-		/* An original key is the key with -0 kept. */
-		if (item.original != NULL) {
-			if (item.original_length != key->length)
-				return EINVAL;
-			error = disk_key_shape(leaf->id.tree, item.original, item.original_length, 1);
-			if (error != 0)
-				return error;
-			error = disk_original_matches(key->data, item.original, key->length);
-			if (error == 0)
-				return EINVAL;
-		}
 
 		/* Notes where each block starts. */
 		if (number % WB_IDB_LEAF_RESTART == 0)
@@ -1339,7 +1371,7 @@ disk_leaf_walk(
 	return 0;
 }
 
-/* Checks an item's shared length, order, size and value against the key before. */
+/* Checks an item's shared length, order and size against the key before. */
 static int
 disk_leaf_item_check(
 	const struct wb_idb_leaf *leaf,
@@ -1388,20 +1420,6 @@ disk_leaf_item_check(
 		limit = 2U * (size_t)WB_IDB_KEY_MAX;
 	if (item->rest_length > limit - shared)
 		return EINVAL;
-
-	/* A value outside has some bytes. */
-	if ((item->flags & DISK_ITEM_OUTSIDE) != 0 && item->value_length == 0)
-		return EINVAL;
-
-	/* Only a data item can have its key put into its value. */
-	if ((item->flags & DISK_ITEM_INJECT) != 0 && leaf->id.tree != WB_IDB_TREE_DATA)
-		return EINVAL;
-
-	/* An index item holds no value. */
-	if (leaf->id.tree == WB_IDB_TREE_INDEX) {
-		if ((item->flags & DISK_ITEM_OUTSIDE) != 0 || item->payload_length != 0)
-			return EINVAL;
-	}
 
 	/* Succeeded: the item follows the rules. */
 	return 0;
