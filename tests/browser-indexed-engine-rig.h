@@ -49,6 +49,7 @@ struct engine_rig {
 	pthread_t owner;			/* the thread that opened the bench: never held */
 	uint64_t now_ms;
 	uint64_t random;
+	int real_clock;				/* as opened */
 	int gated;				/* other threads stop at their next read of the clock */
 	int held;				/* one is stopped there */
 	unsigned long clock_reads;		/* reads by other threads */
@@ -78,6 +79,13 @@ struct engine_window {
  * Returns 0 or an errno value.
  */
 int engine_rig_open(struct engine_rig *rig, int memory_only, int real_clock);
+
+/*
+ * Closes the engine and the queue, clears the store's faults and opens a queue
+ * and an engine over what the store holds.  Windows of the old engine are to
+ * have left.  Returns 0 or an errno value.
+ */
+int engine_rig_reboot(struct engine_rig *rig);
 
 /* Closes the engine, then the queue, and destroys the store. */
 void engine_rig_close(struct engine_rig *rig);

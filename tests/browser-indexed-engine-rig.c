@@ -23,6 +23,7 @@
 /* Set on a thread that is not a bench's owner once it read the clock. */
 static __thread int rig_engine_thread;
 
+static int rig_engine_open(struct engine_rig *rig);
 static uint64_t rig_now(void *context);
 static int rig_random(void *context, void *bytes, size_t length);
 static int window_ring(void *context);
@@ -39,7 +40,6 @@ engine_rig_open(
 	int memory_only,
 	int real_clock)
 {
-	struct wb_idb_io_calls calls;
 	int error;
 
 	/* An empty bench whose numbers are always the same. */
@@ -60,13 +60,34 @@ engine_rig_open(
 			return error;
 	}
 
-	/* The engine over them, with the bench's numbers and maybe its clock. */
-	memset(&calls, 0, sizeof(calls));
-	calls.context = rig;
-	calls.random = rig_random;
-	if (real_clock == 0)
-		calls.now_ms = rig_now;
-	error = wb_idb_engine_open(rig->queue, &calls, &rig->engine);
+	/* The engine over them. */
+	rig->real_clock = real_clock;
+	error = rig_engine_open(rig);
+
+	/* Reports what the engine said. */
+	return error;
+}
+
+/*
+ * Starts the engine and the queue again over the store.
+ */
+int
+engine_rig_reboot(
+	struct engine_rig *rig)
+{
+	int error;
+
+	wb_idb_engine_close(rig->engine);
+	rig->engine = NULL;
+	wb_storage_queue_close(rig->queue);
+	rig->queue = NULL;
+	wb_crash_store_reset_controls(rig->store);
+
+	/* New ones over what is there. */
+	error = wb_storage_queue_open(wb_crash_store_calls(), rig->store, &rig->queue);
+	if (error != 0)
+		return error;
+	error = rig_engine_open(rig);
 
 	/* Reports what the engine said. */
 	return error;
@@ -400,6 +421,23 @@ engine_window_rings(
 
 	/* Succeeded: the count so far. */
 	return rings;
+}
+
+/* Opens the engine over the queue, with the bench's numbers and maybe its clock. */
+static int
+rig_engine_open(
+	struct engine_rig *rig)
+{
+	struct wb_idb_io_calls calls;
+	int error;
+
+	memset(&calls, 0, sizeof(calls));
+	calls.context = rig;
+	calls.random = rig_random;
+	if (rig->real_clock == 0)
+		calls.now_ms = rig_now;
+	error = wb_idb_engine_open(rig->queue, &calls, &rig->engine);
+	return error;
 }
 
 /* The bench's clock; a thread other than the owner is counted, and held while the gate is closed. */
