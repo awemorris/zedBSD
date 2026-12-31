@@ -97,6 +97,7 @@ struct bind_webgl {
 	vm_value loss_task;		/* the function of the task that restores and tells of losses, made with the context */
 	int lost_operation;		/* a loseContext or restoreContext refused: the next getError tells it */
 	uint32_t generation;		/* one more at each restore: an extension's object of before it does nothing */
+	vm_value vertex_array_prototype;	/* of the context's WebGLVertexArrayObjectOES, undefined until one is wrapped */
 };
 
 /*
@@ -202,6 +203,9 @@ struct bind_webgl_object;
 
 /* The page's object for one of the layer's: the one it has, or a new one that takes the caller's hold (taken nonzero) or one of its own.  NULL gives null. */
 int bind_webgl_wrap(struct vm_realm *realm, struct webgl_object *object, int taken, vm_value *result);
+
+/* bind_webgl_wrap for a vertex array, whose interface has no name on the window. */
+int bind_webgl_wrap_vertex_array(struct webgl_call *call, struct webgl_object *array, int taken, vm_value *result);
 
 /* The layer's object behind a value of the kind; 0 when the value is another. */
 int bind_webgl_unwrap(vm_value value, enum webgl_kind kind, struct webgl_object **object);

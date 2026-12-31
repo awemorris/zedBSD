@@ -149,7 +149,8 @@ enum webgl_kind {
 	WEBGL_PROGRAM,
 	WEBGL_TEXTURE,
 	WEBGL_FRAMEBUFFER,
-	WEBGL_RENDERBUFFER
+	WEBGL_RENDERBUFFER,
+	WEBGL_VERTEX_ARRAY
 };
 
 /*
@@ -341,6 +342,13 @@ void webgl_uniform_matrix(struct webgl_context *context, const char *function, c
 
 /* The divisor query of WebGL 2 and of the extension of WebGL 1. */
 #define WEBGL_VERTEX_ATTRIB_ARRAY_DIVISOR	0x88FEU
+
+/* The vertex arrays of OES_vertex_array_object; webgl_expired_vertex_array is what an object of before a restore makes. */
+struct webgl_object *webgl_create_vertex_array(struct webgl_context *context);
+struct webgl_object *webgl_expired_vertex_array(struct webgl_context *context);
+void webgl_delete_vertex_array(struct webgl_context *context, struct webgl_object *array);
+int webgl_is_vertex_array(struct webgl_context *context, struct webgl_object *array);
+void webgl_bind_vertex_array(struct webgl_context *context, struct webgl_object *array);
 
 struct webgl_object *webgl_create_buffer(struct webgl_context *context);
 void webgl_delete_buffer(struct webgl_context *context, struct webgl_object *buffer);

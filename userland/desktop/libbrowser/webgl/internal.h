@@ -80,6 +80,7 @@ struct webgl_drawbuffer {
  */
 struct webgl_bindings {
 	struct webgl_object *array_buffer;
+	struct webgl_object *vertex_array;	/* NULL for the default arrays */
 	struct webgl_object *program;
 	struct webgl_object *framebuffer;
 	struct webgl_object *renderbuffer;
@@ -238,6 +239,13 @@ struct webgl_vertex_array {
 	struct webgl_vertex_attribute attributes[WEBGL_UNITS];
 };
 
+/* A vertex array object of OES_vertex_array_object; it starts with the object. */
+struct webgl_vertex_array_object {
+	struct webgl_object object;
+	struct webgl_vertex_array arrays;
+	int bound;		/* isVertexArray is false before the first bind */
+};
+
 /*
  * What the page set of OpenGL ES's state, kept so that the layer's own
  * drawing can be undone without asking OpenGL ES.  The two places of a pair
@@ -380,6 +388,9 @@ struct webgl_context {
 
 	/* Whether WebGL 1's extension of indices of 32 bits is on. */
 	int element_index_uint;
+
+	/* Whether WebGL 1's extension of vertex array objects is on. */
+	int vertex_arrays;
 
 	/* Whether WebGL 1's extension of the minimum and maximum blend equations is on. */
 	int blend_minmax;
@@ -538,10 +549,15 @@ void webgl_error(struct webgl_context *context, const char *function, GLenum err
 /* Moves the errors OpenGL ES recorded for the page's calls into the context's (error.c). */
 void webgl_error_gather(struct webgl_context *context);
 
-/* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
+/* vertex-array.c: the page's vertex arrays. */
+GLuint webgl_vertex_array_name(const struct webgl_context *context);
+int webgl_arrays_hold_elsewhere(const struct webgl_context *context, const struct webgl_object *buffer);
+void webgl_vertex_array_end(struct webgl_object *object);
+
 /* extension.c: what the page's extensions let the context do. */
 int webgl_derivative_hint_exists(const struct webgl_context *context);
 
+/* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
 struct webgl_object *webgl_object_make(struct webgl_context *context, enum webgl_kind kind, size_t bytes, GLuint name);
 
 /* Whether a call may use the object: of the kind, this context's and not deleted.  Else reports INVALID_OPERATION. */
@@ -611,6 +627,7 @@ void webgl_buffer_end(struct webgl_object *object);
  * attributes in use.
  */
 void webgl_arrays_init(struct webgl_context *context);
+void webgl_arrays_default(struct webgl_vertex_array *arrays);
 void webgl_arrays_release(struct webgl_vertex_array *arrays);
 void webgl_arrays_forget(struct webgl_context *context, const struct webgl_object *buffer);
 

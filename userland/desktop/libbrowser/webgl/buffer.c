@@ -89,6 +89,7 @@ webgl_delete_buffer(
 	GLuint array;
 	int lost;
 	int usable;
+	int elsewhere;
 	int begun;
 
 	/* A lost context does nothing, and neither does deleting nothing or again. */
@@ -115,9 +116,10 @@ webgl_delete_buffer(
 		webgl_object_drop(buffer);
 	}
 
-	/* The indices of the arrays in use let it go; OpenGL ES unbinds them when its buffer goes. */
+	/* The indices of the arrays in use let it go. */
 	if (context->arrays->element_buffer == buffer) {
 		context->arrays->element_buffer = NULL;
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0U);
 		webgl_object_drop(buffer);
 	}
 
@@ -128,9 +130,16 @@ webgl_delete_buffer(
 		array = context->bindings.array_buffer->name;
 	glBindBuffer(GL_ARRAY_BUFFER, array);
 
-	/* OpenGL ES's buffer goes now; a name of 0 is not deleted again when the object goes. */
-	glDeleteBuffers(1, &buffer->name);
-	buffer->name = 0U;
+	/*
+	 * OpenGL ES's buffer goes now, a name of 0 not being deleted again when the
+	 * object goes; but vertex arrays that are not in use keep it, and OpenGL ES
+	 * would take it from them too, so it goes with their last hold.
+	 */
+	elsewhere = webgl_arrays_hold_elsewhere(context, buffer);
+	if (!elsewhere) {
+		glDeleteBuffers(1, &buffer->name);
+		buffer->name = 0U;
+	}
 	buffer->deleted = 1;
 	webgl_object_drop(buffer);
 }

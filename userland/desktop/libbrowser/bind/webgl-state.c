@@ -174,7 +174,10 @@ webgl_state_run(
 		break;
 	case WEBGL_STATE_GET_PARAMETER:
 		webgl_get_parameter(context, argument[0].number, &value);
-		status = bind_webgl_value(call->realm, &value, result);
+		if (value.kind == WEBGL_VALUE_OBJECT && value.as.object != NULL && value.as.object->kind == WEBGL_VERTEX_ARRAY)
+			status = bind_webgl_wrap_vertex_array(call, value.as.object, 0, result);
+		else
+			status = bind_webgl_value(call->realm, &value, result);
 		if (status != 0)
 			return status;
 		break;

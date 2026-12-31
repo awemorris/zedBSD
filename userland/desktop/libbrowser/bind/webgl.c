@@ -1045,6 +1045,7 @@ webgl_object_make(
 	webgl->loss_task = VM_VALUE_UNDEFINED;
 	webgl->lost_operation = 0;
 	webgl->generation = 0U;
+	webgl->vertex_array_prototype = VM_VALUE_UNDEFINED;
 	carrier = vm_object_of(object);
 	carrier->kind = VM_KIND_PLATFORM;
 #if VM_HEAP_NEW
@@ -1102,6 +1103,7 @@ webgl_trace(
 	/* The values it keeps. */
 	vm_visit_values(visitor, webgl->extensions, WEBGL_EXTENSIONS);
 	vm_visit_value(visitor, &webgl->loss_task);
+	vm_visit_value(visitor, &webgl->vertex_array_prototype);
 }
 
 #if VM_HEAP_NEW

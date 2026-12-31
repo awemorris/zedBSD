@@ -26,18 +26,19 @@ typedef void object_end(struct webgl_object *object);
 
 /*
  * What each kind does when it goes, indexed by kind (none, buffer, shader,
- * program, texture, framebuffer, renderbuffer): a kind that holds other
+ * program, texture, framebuffer, renderbuffer, vertex array): a kind that holds other
  * objects or memory of its own lets them go here, and a name OpenGL ES let
  * go already is set to 0, so that it is not deleted again.
  */
-static object_end *const object_ends[WEBGL_RENDERBUFFER + 1] = {
+static object_end *const object_ends[WEBGL_VERTEX_ARRAY + 1] = {
 	NULL,
 	webgl_buffer_end,
 	webgl_shader_end,
 	webgl_program_end,
 	NULL,
 	webgl_framebuffer_end,
-	NULL
+	NULL,
+	webgl_vertex_array_end
 };
 
 static void object_unlink(struct webgl_object *object);
@@ -108,7 +109,9 @@ webgl_object_bytes(
 	switch (object->kind) {
 	case WEBGL_BUFFER:
 		buffer = (const struct webgl_buffer *)object;
-		if (object->context != NULL && !object->deleted)
+
+		/* OpenGL ES's buffer is there while the name is, deleted or not. */
+		if (object->context != NULL && object->name != 0U)
 			bytes = buffer->size;
 		if (buffer->copy != NULL)
 			bytes += buffer->size;
@@ -327,6 +330,9 @@ object_delete_name(
 	case WEBGL_RENDERBUFFER:
 		glDeleteRenderbuffers(1, &name);
 		break;
+	case WEBGL_VERTEX_ARRAY:
+		glDeleteVertexArrays(1, &name);
+		break;
 	}
 }
 
@@ -349,6 +355,10 @@ object_drop_bindings(
 		webgl_object_drop(bindings->texture_2d[unit]);
 		webgl_object_drop(bindings->texture_cube[unit]);
 	}
+
+	/* The page's vertex array gives way to the default arrays. */
+	context->arrays = &context->default_arrays;
+	webgl_object_drop(bindings->vertex_array);
 
 	memset(bindings, 0, sizeof(*bindings));
 
