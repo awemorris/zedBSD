@@ -3398,19 +3398,22 @@ list_mask_clip(
 	int found;
 	int error;
 
-	/* A url()'s rectangle is its clipPath's; another shape's is around its outline. */
+	/* An outline's rectangle is around it; a url() whose clipPath has none has the clipPath's. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
 	vec_lines_init(&lines);
 	evenodd = 0;
-	if (box->style->clip_url != NULL) {
-		tree = walk->source != NULL ? walk->source : walk->tree;
-		if (!layout_clip_path_shape(tree, box, &shape))
-			return;
-	} else {
-		error = layout_clip_path_outline(walk->source != NULL ? walk->source : walk->tree, box, &lines, &evenodd, &found);
-		if (error != 0) {
-			walk->error = error;
+	error = layout_clip_path_outline(tree, box, &lines, &evenodd, &found);
+	if (error != 0) {
+		vec_lines_release(&lines);
+		walk->error = error;
+		return;
+	}
+	if (!found && box->style->clip_url != NULL) {
+		if (!layout_clip_path_shape(tree, box, &shape)) {
+			vec_lines_release(&lines);
 			return;
 		}
+	} else {
 		if (!found) {
 			vec_lines_release(&lines);
 			return;
@@ -3517,8 +3520,8 @@ list_mask_clip_draw(
 	bitmap->width = width;
 	bitmap->height = height;
 
-	/* A url()'s coverage is drawn from its clipPath by the tree. */
-	if (box->style->clip_url != NULL) {
+	/* A url() with no outline has its coverage drawn from its clipPath by the tree. */
+	if (lines->contour_count == 0) {
 		tree = walk->source != NULL ? walk->source : walk->tree;
 		owner = box;
 		while (owner != NULL && owner->node == NULL)
