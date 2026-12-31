@@ -10177,8 +10177,12 @@ view_remotes_opener(
 	struct vm_agent *agent;
 	struct bind_remote_source source;
 
-	/* The task of the page's window. */
+	/* A parcel that carries nothing asks nothing of the page. */
 	up = parcel->payload;
+	if (up == NULL)
+		return;
+
+	/* The task of the page's window. */
 	agent = vm_heap_agent(page->heap);
 	vm_agent_task_begin(agent);
 

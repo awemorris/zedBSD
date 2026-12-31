@@ -8678,7 +8678,8 @@ view_opener_deliver(
 
 		/* Run, and let go. */
 		view_remotes_opener(view->page, &parcel);
-		parcel.release(parcel.payload);
+		if (parcel.release != NULL)
+			parcel.release(parcel.payload);
 
 		/* The round's time or number is used up. */
 		now = wb_stats_now_us();
