@@ -452,13 +452,14 @@ check_roots(void)
 		"@group(0) @binding(0) var t: texture_2d<f32>;\n"
 		"@group(0) @binding(1) var s: sampler;\n"
 		"fn k(tt: texture_2d<f32>, ss: sampler) { _ = textureSampleLevel(tt, ss, vec2f(), 0.0); }\n"
-		"fn f(p: ptr<function, array<S, 4>>, i: i32, r: ptr<function, vec3f>) {\n"
+		"fn f(p: ptr<function, array<S, 4>>, i: i32, r: ptr<function, vec3f>, q: ptr<function, S>) {\n"
 		"  var x: S; var y: vec3f;\n"
 		"  let a = &x; let b = a; let c = &*b;\n"
 		"  _ = (*c).m[1];\n"
 		"  _ = &*&x;\n"
 		"  _ = (*p)[i].m;\n"
 		"  _ = p[i].m;\n"
+		"  _ = q.m[i];\n"
 		"  _ = x.m;\n"
 		"  let d = &x.m; _ = (*d)[0];\n"
 		"  _ = *r;\n"
@@ -483,6 +484,9 @@ check_roots(void)
 		{ "(*p)[i].m", "p", 0 },
 		{ "p[i]", "p", 0 },
 		{ "p[i].m", "p", 0 },
+		{ "q.m", "q", 0 },
+		{ "q.m[i]", "q", 0 },
+		{ "q", "q", 1 },
 		{ "x.m", "x", 0 },
 		{ "&x.m", "x", 0 },
 		{ "d", "x", 0 },
