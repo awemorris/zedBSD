@@ -196,6 +196,9 @@ struct truetype_face {
 	/* How far a point moves right for each pixel over the baseline (truetype_set_slant). */
 	float slant;
 
+	/* How far every point moves right, in pixels below one (truetype_set_shift). */
+	float shift;
+
 	/*
 	 * The companions (companion.c): the face of the same
 	 * glyphs in a bold weight, which draws them while the face is bold;

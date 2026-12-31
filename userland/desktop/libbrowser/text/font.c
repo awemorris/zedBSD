@@ -69,6 +69,12 @@
 #define FONT_LOOK_ADJUST_MAX	0xffffffU
 
 /*
+ * Where a glyph's look holds, in its palette, how many quarters of a pixel the glyph is drawn moved right (0 to 3, bits
+ * 28 and 29): a palette's number is below TEXT_PALETTES_MAX, and bit 31 marks the mathematical default face.
+ */
+#define FONT_LOOK_PHASE_SHIFT	28
+
+/*
  * The size a font with a size adjustment past the rasterizer's is measured at, so that a face whose adjusted size is
  * several times the font's is not cut by the rasterizer's bound.
  */
@@ -113,13 +119,15 @@ _Static_assert((unsigned)TEXT_PATHS <= FONT_FILES, "every default path has a pla
  * One cached glyph: its key (face, bold, size and code point) and the
  * look it is drawn with (font_look: the outline's width and whether it
  * leans), the outline's width alone (the font's stroke), what the layout
- * needs, the bitmap once it is drawn, and whether a bold glyph is its
- * face's bold companion's (drawn without the emboldening).
+ * needs, the bitmap once it is drawn, whether a bold glyph is its
+ * face's bold companion's (drawn without the emboldening), and how many
+ * quarters of a pixel it is drawn moved right.
  */
 struct text_glyph_entry {
 	uint64_t key;
 	struct text_look look;
 	unsigned stroke;
+	unsigned phase;
 	struct text_glyph glyph;
 	uint8_t *pixels;
 	int drawn;
@@ -247,7 +255,7 @@ static struct text_look font_look(const struct text_font *font);
 static size_t font_hash(const struct text_system *system, uint64_t key, struct text_look look);
 static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key, struct text_look look);
 static int font_slants(const struct text_system *system, const struct text_font *font, int face);
-static int font_set_slant(struct text_face *face, int slant);
+static int font_set_slant(struct text_face *face, int slant, unsigned phase);
 static int font_grow(struct text_system *system);
 static void font_entry_free(struct text_glyph_entry *entry);
 static void font_bytes_count(struct text_bytes *bytes);
@@ -318,7 +326,9 @@ static unsigned font_face_find(struct text_system *system, int face, uint32_t co
 static const struct font_space *font_space_of(uint32_t code_point);
 static void font_lock(struct text_system *system);
 static void font_unlock(struct text_system *system);
-static int font_glyph_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
+static int64_t font_floor_divide(int64_t value, int64_t by);
+static int font_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, unsigned phase, int with_bitmap, struct text_glyph *glyph);
+static int font_glyph_find(struct text_system *system, const struct text_font *font, uint32_t code_point, unsigned phase, int with_bitmap, struct text_glyph *glyph);
 static size_t font_l1_index(uint64_t key, struct text_look look);
 static void font_measure_aspects(struct text_face *face);
 static int font_outline_top(const struct truetype_face *face, uint32_t code_point, float *top);
@@ -364,6 +374,7 @@ text_system_open_with(
 {
 	const char *bold;
 	const char *fallback_mono;
+	const char *phases;
 	size_t length;
 	int error;
 
@@ -372,6 +383,12 @@ text_system_open_with(
 	system->generation = font_generation_next();
 	system->select_serial = font_generation_next();
 	system->prepare_serial = system->select_serial;
+
+	/* Glyphs stand on whole pixels unless the environment (or the default) asks for quarters of one. */
+	phases = getenv("BROWSER_TEXT_PHASE");
+	system->phases = TEXT_PHASE_DEFAULT;
+	if (phases != NULL)
+		system->phases = strcmp(phases, "0") != 0;
 
 	/* The sans font must open. */
 	error = font_open_face(&system->faces[TEXT_FACE_SANS], paths->sans, 0);
@@ -3736,6 +3753,97 @@ text_glyph(
 	int with_bitmap,
 	struct text_glyph *glyph)
 {
+	int error;
+
+	/* The glyph on a whole pixel. */
+	error = font_glyph(system, font, code_point, 0U, with_bitmap, glyph);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the glyph. */
+	return 0;
+}
+
+/*
+ * Finds the glyph as text_glyph does for a pen at a place of its line, and the whole pixel its box is placed from.
+ */
+int
+text_glyph_at(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int64_t pen,
+	int with_bitmap,
+	struct text_glyph *glyph,
+	int *pixel)
+{
+	int64_t whole;
+	int64_t quarter;
+	int64_t column;
+	unsigned phase;
+	int error;
+
+	/* On whole pixels, the pen rounded to the nearest. */
+	whole = font_floor_divide(pen + 32, 64);
+	*pixel = (int)whole;
+	if (!system->phases) {
+		error = text_glyph(system, font, code_point, with_bitmap, glyph);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the glyph on a whole pixel. */
+		return 0;
+	}
+
+	/* The nearest quarter of a pixel: the pixel it lies in, and how many quarters past that pixel's left edge. */
+	quarter = font_floor_divide(pen + 8, 16);
+	column = font_floor_divide(quarter, 4);
+	phase = (unsigned)(quarter - column * 4);
+	error = font_glyph(system, font, code_point, phase, with_bitmap, glyph);
+	if (error != 0)
+		return error;
+
+	/* A picture of colors is not moved: it stands on the nearest whole pixel. */
+	if (phase != 0U && glyph->colored) {
+		error = text_glyph(system, font, code_point, with_bitmap, glyph);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the colour glyph on a whole pixel. */
+		return 0;
+	}
+
+	/* Succeeded: the glyph drawn past its pixel by its phase. */
+	*pixel = (int)column;
+	return 0;
+}
+
+/* Divides, rounding toward negative infinity (by is positive). */
+static int64_t
+font_floor_divide(
+	int64_t value,
+	int64_t by)
+{
+	int64_t quotient;
+
+	quotient = value / by;
+	if (value % by < 0)
+		quotient--;
+
+	/* Succeeded: the floor of the quotient. */
+	return quotient;
+}
+
+/* Finds a glyph as text_glyph does, drawn moved right by phase quarters of a pixel. */
+static int
+font_glyph(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	unsigned phase,
+	int with_bitmap,
+	struct text_glyph *glyph)
+{
 	struct text_glyph_l1 *l1;
 	struct text_glyph_l1_slot *place;
 	struct text_font probe;
@@ -3757,7 +3865,7 @@ text_glyph(
 	/* A small capital is its character at a smaller size of the same font. */
 	if (TEXT_GLYPH_IS_SMALL(code_point)) {
 		text_small_font(font, &probe);
-		error = text_glyph(system, &probe, code_point - TEXT_GLYPH_SMALL, with_bitmap, glyph);
+		error = font_glyph(system, &probe, code_point - TEXT_GLYPH_SMALL, phase, with_bitmap, glyph);
 		if (error != 0)
 			return error;
 
@@ -3768,7 +3876,7 @@ text_glyph(
 	/* A size the rasterizer does not draw is measured at the largest it does and enlarged. */
 	ratio = font_probe(font, &probe);
 	if (ratio > 1.0f) {
-		error = text_glyph(system, &probe, code_point, 0, glyph);
+		error = font_glyph(system, &probe, code_point, 0U, 0, glyph);
 		if (error != 0)
 			return error;
 		font_glyph_enlarge(glyph, ratio);
@@ -3779,11 +3887,12 @@ text_glyph(
 
 	/* A system no other thread uses finds the glyph in its cache directly. */
 	if (!system->shared)
-		return font_glyph_find(system, font, code_point, with_bitmap, glyph);
+		return font_glyph_find(system, font, code_point, phase, with_bitmap, glyph);
 
 	/* A shared system: the thread's own cache of glyphs answers what it has looked up before (it belongs to one generation of one system). */
 	key = font_key(font, code_point);
 	look = font_look(font);
+	look.palette |= phase << FONT_LOOK_PHASE_SHIFT;
 	l1 = font_l1_current;
 	place = NULL;
 	if (l1 != NULL) {
@@ -3803,7 +3912,7 @@ text_glyph(
 
 	/* Not in it: the system's cache is looked at under the lock, and the cache of the thread keeps what is found. */
 	font_lock(system);
-	error = font_glyph_find(system, font, code_point, with_bitmap, glyph);
+	error = font_glyph_find(system, font, code_point, phase, with_bitmap, glyph);
 	generation = portable_atomic_load(&system->generation, PORTABLE_RELAXED);
 	font_unlock(system);
 	if (error == 0 && place != NULL && l1->generation == generation) {
@@ -3824,6 +3933,7 @@ font_glyph_find(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
+	unsigned phase,
 	int with_bitmap,
 	struct text_glyph *glyph)
 {
@@ -3843,6 +3953,7 @@ font_glyph_find(
 	/* Looks up the exact selected face, size, weight and code point. */
 	key = font_key(font, code_point);
 	look = font_look(font);
+	look.palette |= phase << FONT_LOOK_PHASE_SHIFT;
 	slot = font_slot(system, key, look);
 	entry = *slot;
 
@@ -3857,6 +3968,7 @@ font_glyph_find(
 		entry->key = key;
 		entry->look = look;
 		entry->stroke = font->stroke;
+		entry->phase = phase;
 		error = font_measure(system, font, code_point, entry);
 		if (error != 0) {
 			free(entry);
@@ -4051,11 +4163,12 @@ font_slants(
 	return 1;
 }
 
-/* Sets a face's later glyphs leaning or upright. */
+/* Sets a face's later glyphs leaning or upright, and moved right by phase quarters of a pixel. */
 static int
 font_set_slant(
 	struct text_face *face,
-	int slant)
+	int slant,
+	unsigned phase)
 {
 	float lean;
 	int error;
@@ -4065,6 +4178,11 @@ font_set_slant(
 	if (slant != 0)
 		lean = FONT_SLANT;
 	error = truetype_set_slant(face->face, lean);
+	if (error != 0)
+		return error;
+
+	/* The move is set for every glyph, so that the one before leaves none behind. */
+	error = truetype_set_shift(face->face, (float)phase / 4.0f);
 	if (error != 0)
 		return error;
 
@@ -5131,7 +5249,7 @@ font_measure(
 	/* The outline of the face the glyph is drawn from. */
 	error = truetype_set_bold(face->face, entry->bold_face);
 	if (error == 0)
-		error = font_set_slant(face, entry->glyph.slant);
+		error = font_set_slant(face, entry->glyph.slant, entry->phase);
 	if (error != 0)
 		return error;
 
@@ -5364,7 +5482,7 @@ font_measure_layers(
 	pixels = font_face_pixels(system, face_index, font);
 	error = truetype_set_bold(face->face, 0);
 	if (error == 0)
-		error = font_set_slant(face, entry->glyph.slant);
+		error = font_set_slant(face, entry->glyph.slant, 0U);
 	if (error == 0)
 		error = truetype_set_pixel_size(face->face, pixels);
 	if (error != 0)
@@ -5483,7 +5601,7 @@ font_draw_layers(
 	count = text_layers_of(&face->bytes->data, &face->layers, entry->glyph.index, &first);
 	error = truetype_set_bold(face->face, 0);
 	if (error == 0)
-		error = font_set_slant(face, entry->glyph.slant);
+		error = font_set_slant(face, entry->glyph.slant, 0U);
 	if (error == 0)
 		error = truetype_set_pixel_size(face->face, pixels);
 	if (error != 0)
@@ -5670,7 +5788,7 @@ font_draw(
 	face = &system->faces[entry->glyph.face];
 	error = truetype_set_bold(face->face, entry->bold_face);
 	if (error == 0)
-		error = font_set_slant(face, entry->glyph.slant);
+		error = font_set_slant(face, entry->glyph.slant, entry->phase);
 	if (error == 0)
 		error = truetype_set_pixel_size(face->face, face_pixels);
 	if (error == 0)

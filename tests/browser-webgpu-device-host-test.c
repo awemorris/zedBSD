@@ -27,13 +27,35 @@ static long allocation_countdown;
 static int test_reply(void *context, const struct webgpu_reply *reply);
 
 int
-main(void)
+main(
+	int argc,
+	char **argv)
 {
+	/* The thread sanitizer's run checks only the parts that use threads. */
+	if (argc > 1 && strcmp(argv[1], "threads") == 0) {
+		test_module_threads();
+		if (failures != 0) {
+			printf("browser-webgpu-device-host-test: FAIL (%d)\n", failures);
+			return 1;
+		}
+
+		return 0;
+	}
+
 	/* Each group of checks in turn. */
 	test_device_cases();
 	test_buffer_cases();
 	test_client_cases();
 	test_layout_cases();
+	test_texture_cases();
+	test_encoder_cases();
+	test_module_cases();
+	test_texture_cases();
+	test_encoder_cases();
+	test_copy_cases();
+	test_layout_cases();
+	test_group_cases();
+	test_pipeline_cases();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
