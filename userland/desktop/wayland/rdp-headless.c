@@ -6,14 +6,15 @@
  */
 
 /*
- * Headless offscreen Vulkan render target, BGRA->I420 conversion,
- * libmedia H.264 encoding, and socketpair IPC for wayland --headless.
+ * Headless offscreen Vulkan render target, H.264 encoding of its picture
+ * (remote-encoder.h), and socketpair IPC for wayland --headless.
  */
 
 #include "rdp-headless.h"
 #include "rdp-headless-out.h"
 #include "host-read-rules.h"
 #include "kwl.h"
+#include "remote-encoder.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 
 #include <errno.h>
@@ -64,10 +65,8 @@ struct kwl_rdp {
 	unsigned map_failed;
 	uint32_t width;
 	uint32_t height;
-	struct media_encoder *encoder;
-	uint8_t *y_plane;
-	uint8_t *u_plane;
-	uint8_t *v_plane;
+	/* The encoder of the picture and its NV12 copy, made only with a channel to rdpd. */
+	struct kwl_remote_encoder remote;
 	unsigned force_key;
 	unsigned refine_key;
 	unsigned need_refine;
@@ -110,8 +109,6 @@ static int rdp_fence_make(struct kwl_rdp *rdp, VkFence *fence);
 static int rdp_fence_submit(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, VkCommandBuffer command, VkFence *fence);
 static int rdp_restore_layout(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock);
 static int rdp_read_back_map(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, uint32_t width, uint32_t height, const void **pixels);
-static void bgra_to_i420(const uint8_t *bgra, uint32_t width, uint32_t height, uint8_t *y_out, uint8_t *u_out, uint8_t *v_out);
-static uint64_t rdp_frame_hash(const uint8_t *y, size_t y_len, const uint8_t *u, const uint8_t *v, size_t uv_len);
 static void rdp_mark_closed(struct kwl_rdp *rdp, const char *site, int error);
 static int rdp_flush_locked(struct kwl_rdp *rdp, const char *site);
 static int rdp_report_closed(struct kwl_server *server, struct kwl_rdp *rdp);
@@ -139,10 +136,8 @@ static void
 rdp_destroy_targets(
 	struct kwl_rdp *rdp)
 {
-	if (rdp->encoder != NULL) {
-		media_encoder_close(rdp->encoder);
-		rdp->encoder = NULL;
-	}
+	/* Closes the encoder first, and frees its picture. */
+	kwl_remote_encoder_close(&rdp->remote);
 
 	/* Releases what the in-place readback made: the mapping, the packed picture, the barriers and their fences. */
 	rdp_map_release(rdp);
@@ -167,14 +162,6 @@ rdp_destroy_targets(
 
 	/* Destroys the offscreen render target image and frees its memory. */
 	rdp_image_release(rdp);
-
-	/* Frees planar I420 conversion buffers. */
-	free(rdp->y_plane);
-	free(rdp->u_plane);
-	free(rdp->v_plane);
-	rdp->y_plane = NULL;
-	rdp->u_plane = NULL;
-	rdp->v_plane = NULL;
 }
 
 /* Destroys the offscreen image and frees its memory; the image's mapping, if any, must already be gone. */
@@ -622,14 +609,10 @@ rdp_create_targets(
 	uint32_t width,
 	uint32_t height)
 {
-	struct media_encoder_config cfg;
 	const char *env;
 	const char *reason;
 	uint32_t type_index;
 	unsigned mode;
-	VkResult res;
-	size_t y_size;
-	size_t uv_size;
 	int linear_ok;
 	int picked;
 	int pitch_ok;
@@ -698,37 +681,18 @@ rdp_create_targets(
 
 	/*
 	 * Without a channel to rdpd nothing is encoded: the picture is only
-	 * read back, so the encoder and the planes it needs are not made.
+	 * read back, so the encoder and its picture are not made.
 	 */
 	if (rdp->fd < 0)
 		return 0;
-	y_size = (size_t)width * (size_t)height;
-	uv_size = (size_t)(width / 2U) * (size_t)(height / 2U);
-	rdp->y_plane = (uint8_t *)malloc(y_size);
-	rdp->u_plane = (uint8_t *)malloc(uv_size);
-	rdp->v_plane = (uint8_t *)malloc(uv_size);
-	if (rdp->y_plane == NULL || rdp->u_plane == NULL || rdp->v_plane == NULL)
-		return ENOMEM;
-	memset(&cfg, 0, sizeof(cfg));
-	cfg.codec = MEDIA_CODEC_H264;
-	cfg.profile = MEDIA_ENCODER_PROFILE_H264_CONSTRAINED_BASELINE;
-	cfg.width = width;
-	cfg.height = height;
-	cfg.rate_num = 60U;
-	cfg.rate_den = 1U;
-	cfg.input = MEDIA_ENCODER_INPUT_I420;
-	cfg.allow = MEDIA_ENCODER_SOFTWARE | MEDIA_ENCODER_HARDWARE;
-	cfg.purpose = MEDIA_ENCODER_LOW_LATENCY;
-	cfg.output = MEDIA_ENCODER_ANNEX_B;
-	cfg.rate_control = MEDIA_ENCODER_RATE_CQP;
-	cfg.qp = 26U;
-	res = (VkResult)media_encoder_create(&cfg, &rdp->encoder);
-	if ((int)res != 0)
-		return EIO;
 
-	/* Which encoder was opened, to tell the software one from a hardware one. */
-	printf("KWL RDP encoder backend=%s\n", media_encoder_backend(rdp->encoder));
-	rdp->force_key = 1U;
+	/* Opens the encoder, the hardware one when the machine has one. */
+	error = kwl_remote_encoder_open(&rdp->remote, "RDP", width, height);
+	if (error != 0)
+		return error;
+
+	/* The first picture the new encoder is given is a key frame. */
+	__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -862,94 +826,6 @@ kwl_rdp_resize(
 	kwl_output_size_set(server, width, height, 0U, server->scale_wanted);
 	server->dirty = 1U;
 	return 0;
-}
-
-static void
-bgra_to_i420(
-	const uint8_t *bgra,
-	uint32_t width,
-	uint32_t height,
-	uint8_t *y_out,
-	uint8_t *u_out,
-	uint8_t *v_out)
-{
-	uint32_t y;
-	uint32_t x;
-	uint32_t uv_w;
-	const uint8_t *row;
-	uint8_t *y_row;
-	int32_t b;
-	int32_t g;
-	int32_t r;
-	int32_t yy;
-	int32_t uu;
-	int32_t vv;
-	size_t uv_idx;
-	uv_w = width / 2U;
-	for (y = 0U; y < height; y++) {
-		row = bgra + (size_t)y * (size_t)width * 4U;
-		y_row = y_out + (size_t)y * (size_t)width;
-		for (x = 0U; x < width; x++) {
-			b = row[x * 4U + 0U];
-			g = row[x * 4U + 1U];
-			r = row[x * 4U + 2U];
-			yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-			if (yy < 0)
-				yy = 0;
-			if (yy > 255)
-				yy = 255;
-			y_row[x] = (uint8_t)yy;
-			if ((y & 1U) == 0U && (x & 1U) == 0U) {
-				uu = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-				vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-				uv_idx = (size_t)(y / 2U) * (size_t)uv_w + (size_t)(x / 2U);
-				if (uu < 0)
-					uu = 0;
-				if (uu > 255)
-					uu = 255;
-				if (vv < 0)
-					vv = 0;
-				if (vv > 255)
-					vv = 255;
-				u_out[uv_idx] = (uint8_t)uu;
-				v_out[uv_idx] = (uint8_t)vv;
-			}
-		}
-	}
-}
-
-static uint64_t
-rdp_frame_hash(
-	const uint8_t *y,
-	size_t y_len,
-	const uint8_t *u,
-	const uint8_t *v,
-	size_t uv_len)
-{
-	uint64_t h;
-	const uint64_t *p;
-	size_t n;
-	size_t i;
-
-	h = 14695981039346656037ULL;
-	p = (const uint64_t *)y;
-	n = y_len / sizeof(uint64_t);
-	for (i = 0U; i < n; i++) {
-		h ^= p[i];
-		h *= 1099511628211ULL;
-	}
-	p = (const uint64_t *)u;
-	n = uv_len / sizeof(uint64_t);
-	for (i = 0U; i < n; i++) {
-		h ^= p[i];
-		h *= 1099511628211ULL;
-	}
-	p = (const uint64_t *)v;
-	for (i = 0U; i < n; i++) {
-		h ^= p[i];
-		h *= 1099511628211ULL;
-	}
-	return h;
 }
 
 /* Records that the channel to rdpd is lost; the caller holds out_lock, and the first cause is the one kept. */
@@ -1306,7 +1182,6 @@ kwl_rdp_encode_and_send(
 	uint64_t pts_us)
 {
 	const void *pixels;
-	struct media_encoder_picture pic;
 	struct media_encoded pkt;
 	uint32_t send_flags;
 	uint32_t out_flags;
@@ -1363,15 +1238,7 @@ kwl_rdp_encode_and_send(
 	err = kwl_rdp_read_back(rdp, queue_lock, image, width, height, &pixels);
 	if (err != 0)
 		return err;
-	bgra_to_i420((const uint8_t *)pixels, width, height,
-		     rdp->y_plane, rdp->u_plane, rdp->v_plane);
-	memset(&pic, 0, sizeof(pic));
-	pic.plane[0] = rdp->y_plane;
-	pic.plane[1] = rdp->u_plane;
-	pic.plane[2] = rdp->v_plane;
-	pic.stride[0] = width;
-	pic.stride[1] = width / 2U;
-	pic.stride[2] = width / 2U;
+	kwl_remote_encoder_load(&rdp->remote, (const uint8_t *)pixels, 0);
 	send_flags = 0U;
 	if (__atomic_exchange_n(&rdp->force_key, 0U, __ATOMIC_ACQ_REL) != 0U)
 		send_flags = MEDIA_ENCODE_FORCE_KEY;
@@ -1379,21 +1246,17 @@ kwl_rdp_encode_and_send(
 		send_flags |= MEDIA_ENCODE_FORCE_KEY | MEDIA_ENCODE_HIGH_QUALITY;
 		__atomic_store_n(&rdp->need_refine, 0U, __ATOMIC_RELEASE);
 	}
-	err = media_encoder_send(rdp->encoder, &pic, (int64_t)pts_us, send_flags);
-	if (err != 0)
+
+	/* Encodes it; a frame that is not made is not sent, so the next one starts over. */
+	err = kwl_remote_encoder_encode(&rdp->remote, (int64_t)pts_us, send_flags, &pkt);
+	if (err != 0) {
+		__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
 		return err;
-	memset(&pkt, 0, sizeof(pkt));
-	err = media_encoder_receive(rdp->encoder, 0U, &pkt);
-	if (err != 0 || pkt.data == NULL || pkt.size == 0U)
-		return err;
+	}
 	if ((send_flags & MEDIA_ENCODE_HIGH_QUALITY) == 0U) {
 		unsigned was_refine;
 		uint64_t h;
-		size_t y_len;
-		size_t uv_len;
-		y_len = (size_t)width * (size_t)height;
-		uv_len = y_len / 4U;
-		h = rdp_frame_hash(rdp->y_plane, y_len, rdp->u_plane, rdp->v_plane, uv_len);
+		h = kwl_remote_encoder_hash(&rdp->remote);
 		was_refine = __atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE);
 		if (was_refine == 0U || h != rdp->last_hash) {
 			rdp->last_hash = h;

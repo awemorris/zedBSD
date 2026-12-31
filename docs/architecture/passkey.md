@@ -131,9 +131,9 @@ application:
 | --- | --- |
 | `passkey` | `/usr/sbin/passkey`, the root program that checks a PIN or password and keeps `/etc/passkey`. In this tree the word does not mean a WebAuthn passkey. |
 | `passkey-fido2` | `/usr/libexec/passkey-fido2`, the security key part of `passkey`. Only `passkey` starts it. |
-| `passkey-tpm` | `/usr/libexec/passkey-tpm`, the Secure PIN part of `passkey`: a PIN checked by the machine's security chip. Only `passkey` will start it. **Not implemented yet.** |
+| `passkey-tpm` | `/usr/libexec/passkey-tpm`, the Secure PIN part of `passkey`: a PIN checked by the machine's security chip. Only `passkey` will start it. **Not used yet**: `passkey` does not start it, and no image has it. |
 | `libpasskey` | C source files that speak CTAP2 and U2F and verify assertions. Not a program and not an installed library. |
-| `libsecurity` | C source files that speak to a TPM 2.0 for `passkey-tpm`. Not a program and not an installed library. **Not implemented yet.** |
+| `libsecurity` | C source files that speak to a TPM 2.0 for `passkey-tpm`. Not a program and not an installed library. **Not used yet**: only `passkey-tpm` compiles it. |
 | `fidoctl` | `/usr/bin/fidoctl`, a command for a person to work with a key. |
 | The compositor's engine | The part of the compositor that shows the dialog and speaks to a key for an application. |
 | `kl_security_key_*` | The application's interface to that engine. It serves relying parties such as web sites. |
@@ -224,9 +224,9 @@ names the files it needs in its own Makefile.
 | `os-zedbsd.c`, `transport-nfc.c` | zedBSD's nodes and card slots; CTAP over ISO 7816 APDUs | yes | yes | zedBSD |
 | `os-linux.c`, `os-freebsd.c`, `os-no-card.c` | The nodes of Linux and FreeBSD, which list no cards | | | Linux, FreeBSD |
 
-`passkey-tpm` compiles `crypto.h` and `crypto-openssl.c` (**not implemented
-yet**). `/usr/sbin/passkey` itself compiles none of the files: it checks passwords and PINs
-with the C library's `crypt()`.
+`passkey-tpm` compiles `crypto.h` and `crypto-openssl.c` too (it is not used
+yet). `/usr/sbin/passkey` itself compiles none of the files: it checks
+passwords and PINs with the C library's `crypt()`.
 
 ### Call order
 
@@ -275,11 +275,13 @@ requires.
   and a device point at the caller's `struct pk_hid` or `struct pk_nfc`, which
   must live as long as they are used. The caller wipes secrets.
 
-## The Secure PIN's parts (not implemented yet)
+## The Secure PIN's parts (not used yet)
 
-**Not implemented yet**: the headers are in the tree and their functions answer
-`ENOSYS`; no image has the program. The design is in
-[Security](security.md#the-secure-pin-not-implemented-yet).
+**Not used yet**: `passkey-tpm` and `libsecurity` are in the tree, but `passkey`
+does not start the program, and no image has it. `passkey-tpm` signs in with a
+key's line and answers `chip-state`; the enrolment (`enroll-tpm`,
+`make-line`) is not implemented yet. The design is in
+[Security](security.md#the-secure-pin-not-used-yet).
 
 ```text
  /usr/sbin/passkey (root)           chooses by the account's line
@@ -305,6 +307,19 @@ requires.
 | `tpm2-session.c` | Key derivation, encryption, the authorized session and its check |
 | `tpm2-key.c` | The parent key, the signing key, the chip's count of wrong tries |
 | `device.h`, `device-zedbsd.c` | The one function that reaches the chip, and `/dev/securityN` behind it. A test puts a simulator there. |
+
+| Files of [`passkey-tpm`](../../userland/base/passkey-tpm) | Contents |
+| --- | --- |
+| `main.c` | The request and the sign-in: the challenge and the check of the signature (root) |
+| `enroll.c` | `enroll-tpm` and `make-line`: a new key and its line (root); not implemented yet |
+| `state.c` | `chip-state`: what the chip is and can do, within a short time (root) |
+| `store.c` | The account, its line of `/etc/passkey` and the file (root); writing it is not implemented yet |
+| `helper.c` | The helper's process, its empty root and the pipes |
+| `chip.c` | What the helper does with the claimed chip; making a key is not implemented yet |
+| `wire.c` | The pure parts: the value made from a PIN, the line, the records between the two processes |
+
+Its manual page, [passkey-tpm(8)](../../userland/base/passkey-tpm/passkey-tpm.8),
+has the requests, the answers and which failures count.
 
 A program that wants to know who a person is still asks `passkey`: whether the
 PIN is a hash or a key in the chip is decided by the account's line, and the
@@ -390,5 +405,5 @@ account that Settings adds and the removal of an account's lines. The format is 
   removal of records at a reset, look at no more than 32 registered keys across
   all accounts.
 - A registration is for this machine: it is in this machine's `/etc/passkey`.
-- The Secure PIN does not exist yet. The PIN is always the hash in
+- The Secure PIN is not offered yet. The PIN is always the hash in
   `/etc/passkey`.

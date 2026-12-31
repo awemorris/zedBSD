@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""Signing in with /usr/libexec/passkey-tpm, the whole program, run by
+"""Signing in and chip-state with /usr/libexec/passkey-tpm, the whole program, run by
 tests/passkey-tpm-host-test.sh with the program and its test directory.
 
 Every case serves a false chip (tests/passkey-tpm-chip.py) holding the key of
@@ -304,11 +304,244 @@ def use_up(test):
     test.row("19: 24 wrong PINs, then chip-locked, the count still 24")
 
 
+# chip-state: what the chip is and can do, without a PIN.  It never changes the
+# chip's count and sends only GetCapability, CreatePrimary and FlushContext.
+
+STATE_COMMANDS = {CAPABILITY, CREATE_PRIMARY, FLUSH}
+
+# A line that does not read, of another version.
+UNREAD = "awe:1000:tpm:2:o:x:y:z:20000101"
+
+
+def chip_state(name="awe"):
+    return "chip-state\n%s\n" % name
+
+
+def facts(word="ready", key="none", owner=0, lockout=1, weak=0, tries=0, limit=32, interval=7200, uid=UID):
+    return ("ok uid=%d chip=%s key=%s owner-auth=%d lockout-auth=%d weak=%d tries=%d max=%d interval=%d\n" %
+            (uid, word, key, owner, lockout, weak, tries, limit, interval))
+
+
+def unread(word, key):
+    """An answer without the chip's numbers, which were not read."""
+    return facts(word, key, lockout=0, limit=0, interval=0)
+
+
+def ask(test, label, chip, answer, name="awe", **arguments):
+    """Asks chip-state; the chip's count must stay and the commands be the three."""
+    tries = chip.tries
+    status = 0 if answer.startswith("ok ") else 1
+    test.expect(label, chip, chip_state(name), answer, status=status, **arguments)
+    test.check("%s: tries %d, was %d" % (label, chip.tries, tries), chip.tries == tries)
+    test.check("%s: codes %r" % (label, [hex(c) for c in chip.codes]), set(chip.codes) <= STATE_COMMANDS)
+
+
+def state_no_line(test):
+    chip = test.chip()
+    test.passkey()
+    ask(test, "no line", chip, facts(), claims=1)
+    test.passkey("awe:1000:pin:$6$salt$hash")
+    ask(test, "a PIN line", chip, facts(), claims=2)
+    test.passkey(chip.line, "awe:1000:pin:$6$salt$hash")
+    ask(test, "a later PIN", chip, facts(), claims=3)
+    ask(test, "a locked account", chip, facts(uid=1001), name="locked", claims=4)
+    test.check("codes %r" % chip.codes, CREATE_PRIMARY not in chip.codes)
+    test.row("chip-state, no line of the key: ready, key none, no parent key")
+
+
+def state_match(test):
+    chip = test.chip()
+    ask(test, "match", chip, facts(key="match"), claims=1)
+    test.check("codes %r" % chip.codes, chip.codes == [CAPABILITY, CAPABILITY, CREATE_PRIMARY, FLUSH])
+    test.row("chip-state, the line's parent: key match")
+
+
+def state_gone(test):
+    chip = test.chip()
+    chip.make_parent_key(False)
+    ask(test, "another chip", chip, facts(key="gone"), claims=1)
+    test.row("chip-state, another parent than the line's: key gone")
+
+
+def state_unread_line(test):
+    chip = test.chip()
+    test.passkey(UNREAD)
+    ask(test, "version", chip, facts(key="gone"), claims=1)
+    test.passkey(chip.line, chip.line)
+    ask(test, "two lines", chip, facts(key="gone"), claims=2)
+    test.check("codes %r" % chip.codes, CREATE_PRIMARY not in chip.codes)
+    test.row("chip-state, a line that does not read: key gone, no parent key")
+
+
+def state_owned_mark(test):
+    chip = test.chip()
+    test.passkey()
+    chip.permanent = 0x405
+    ask(test, "owner auth set", chip, facts("owned", owner=1), claims=1)
+    chip.permanent = 0x404
+    chip.startup = 0x8000000d
+    ask(test, "owner disabled", chip, facts("owned"), claims=2)
+    test.check("codes %r" % chip.codes, CREATE_PRIMARY not in chip.codes)
+    test.row("chip-state, the owner's mark and no line: owned")
+
+
+def state_owned_mark_made(test):
+    chip = test.chip()
+    chip.permanent = 0x405
+    ask(test, "owner auth set", chip, facts(key="match", owner=1), claims=1)
+    chip = test.chip()
+    chip.startup = 0x8000000d
+    ask(test, "owner disabled", chip, facts(key="match"), claims=1)
+    chip = test.chip()
+    chip.permanent = 0x405
+    chip.make_parent_key(False)
+    ask(test, "owner auth set, another chip", chip, facts(key="gone", owner=1), claims=1)
+    test.row("chip-state, the owner's mark but the parent key was made: ready")
+
+
+def state_owned(test):
+    for mode in ("owned-auth", "hierarchy"):
+        chip = test.chip()
+        chip.mode = mode
+        ask(test, mode, chip, facts("owned", "unknown"), claims=1)
+    test.row("chip-state, the chip refuses the parent key: owned, key unknown")
+
+
+def state_locked(test):
+    chip = test.chip()
+    chip.tries = 24
+    ask(test, "with a line", chip, facts("locked", "match", tries=24), claims=1)
+    test.passkey()
+    ask(test, "without a line", chip, facts("locked", tries=24), claims=2)
+    chip.permanent = 0x405
+    ask(test, "owned before locked", chip, facts("owned", owner=1, tries=24), claims=3)
+    chip = test.chip()
+    chip.tries = 23
+    ask(test, "one try left", chip, facts(key="match", tries=23), claims=1)
+    test.row("chip-state, no try left: locked")
+
+
+def state_unfit(test):
+    chip = test.chip()
+    chip.interval = 30
+    test.passkey()
+    ask(test, "no line", chip, facts("unfit", weak=1, interval=30), claims=1)
+    chip.permanent = 0x405
+    ask(test, "unfit before owned", chip, facts("unfit", owner=1, weak=1, interval=30), claims=2)
+    test.row("chip-state, weak settings and no line: unfit, weak=1")
+
+
+def state_weak(test):
+    chip = test.chip()
+    chip.interval = 30
+    ask(test, "match", chip, facts(key="match", weak=1, interval=30), claims=1)
+    chip.tries = 24
+    ask(test, "locked", chip, facts("locked", "match", weak=1, tries=24, interval=30), claims=2)
+    chip.tries = 0
+    test.passkey(UNREAD)
+    ask(test, "a line that does not read", chip, facts(key="gone", weak=1, interval=30), claims=3)
+    chip = test.chip()
+    chip.interval = 30
+    chip.mode = "owned-auth"
+    ask(test, "owned", chip, facts("owned", "unknown", weak=1, interval=30), claims=1)
+    test.row("chip-state, weak settings with a line: not unfit, weak=1")
+
+
+def state_no_node(test):
+    chip = test.chip()
+    for label, lines, key in (("no line", (), "none"), ("a line", (chip.line,), "unknown"),
+                              ("a line that does not read", (UNREAD,), "gone")):
+        test.passkey(*lines)
+        chip.claim_errnos = [errno.ENODEV]
+        ask(test, label, chip, unread("none", key), claims=0)
+    test.row("chip-state without a node: none, no numbers")
+
+
+def state_no_parent_answer(test):
+    chip = test.chip()
+    chip.silent.add(CREATE_PRIMARY)
+    ask(test, "silent", chip, facts(key="unknown"), claims=1, least=2.0, most=2.5)
+    chip = test.chip()
+    chip.errnos[CREATE_PRIMARY] = [errno.EIO]
+    ask(test, "EIO", chip, facts(key="unknown"), claims=1, most=2.5)
+    chip = test.chip()
+    chip.errnos[CREATE_PRIMARY] = [errno.EAGAIN]
+    ask(test, "EAGAIN", chip, facts(key="unknown"), claims=1, most=2.5)
+    chip = test.chip()
+    chip.mode = "bad-public"
+    ask(test, "bad public part", chip, facts(key="unknown"), claims=1, most=2.5)
+    test.row("chip-state, the numbers but no parent key: ready, key unknown within 2.5 s")
+
+
+def state_silent(test):
+    chip = test.chip()
+    chip.silent.add(CAPABILITY)
+    ask(test, "silent, a line", chip, unread("silent", "unknown"), claims=1, most=2.5)
+    test.passkey()
+    ask(test, "silent, no line", chip, unread("silent", "none"), claims=2, most=2.5)
+    test.passkey(UNREAD)
+    ask(test, "silent, a line that does not read", chip, unread("silent", "gone"), claims=3, most=2.5)
+    for number in (errno.EIO, errno.EAGAIN, errno.ESTALE):
+        chip = test.chip()
+        chip.errnos[CAPABILITY] = [number]
+        ask(test, "errno %d" % number, chip, unread("silent", "unknown"), claims=1)
+    chip = test.chip()
+    chip.mode = "cap-error"
+    ask(test, "an error", chip, unread("silent", "unknown"), claims=1)
+    for number in (errno.EIO, errno.EAGAIN):
+        chip = test.chip()
+        chip.claim_errnos = [number]
+        ask(test, "claim errno %d" % number, chip, unread("silent", "unknown"), claims=0)
+    test.row("chip-state without the chip's numbers: silent")
+
+
+def state_busy(test):
+    chip = test.chip()
+    holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    holder.connect(os.path.join(test.directory, "chip"))
+    test.check("the test's own claim", struct.unpack(">I", holder.recv(4))[0] == 0)
+    output, code, seconds = test.run(chip_state())
+    test.check("answer %r status %d" % (output, code), output == fail("busy") and code == 1)
+    test.check("took %.2f s" % seconds, 3.0 <= seconds <= 3.5)
+    holder.close()
+    test.check("claim not released", test.server.settle(chip, 1, 8.0))
+    test.check("claims %d" % chip.claims, chip.claims == 1)
+    test.check("codes %r" % chip.codes, chip.codes == [])
+    test.row("chip-state while another program holds the chip: busy after 3 to 3.5 s")
+
+
+def state_no_user(test):
+    chip = test.chip()
+    ask(test, "unknown", chip, fail("no-such-user"), name="nobody", claims=0)
+    test.row("chip-state of an unknown name: no-such-user, no claim")
+
+
+def state_bad_file(test):
+    chip = test.chip()
+    test.passkey(chip.line, mode=0o644)
+    ask(test, "readable", chip, fail("internal"), claims=0)
+    test.passkey(chip.line)
+    test.write("owner-other", "1")
+    ask(test, "owner", chip, fail("internal"), claims=0)
+    test.write("owner-other", "")
+    test.passkey(chip.line, mode=0o000)
+    ask(test, "unreadable", chip, fail("internal"), claims=0)
+    test.passkey(chip.line)
+    test.row("chip-state with /etc/passkey not root's alone or not readable: internal, no claim")
+
+
+STATE_CASES = (state_no_line, state_match, state_gone, state_unread_line, state_owned_mark,
+               state_owned_mark_made, state_owned, state_locked, state_unfit, state_weak, state_no_node,
+               state_no_parent_answer, state_silent, state_busy, state_no_user, state_bad_file)
+
+
 def main():
     test = Test(sys.argv[1], sys.argv[2])
     for case in (right_pin, wrong_pin, bad_request, no_user, locked_account, bad_file, not_enrolled,
                  bad_line, no_node, busy, chip_refuses, silent_before, silent_sign, once_more, twice,
                  claim_again, replayed, not_root, use_up):
+        case(test)
+    for case in STATE_CASES:
         case(test)
     for report in glob.glob(os.path.join(test.directory, "sanitizer*")):
         with open(report) as file:
