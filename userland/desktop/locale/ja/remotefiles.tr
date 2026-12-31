@@ -1,0 +1,201 @@
+# Remote Files' texts in Japanese (domain remotefiles). mk/tools/tr.py update keeps the translations.
+# userland/desktop/locale/remotefiles.keys:3
+msg	The server "{1}" could not be found.	サーバー「{1}」が見つかりませんでした。
+# userland/desktop/locale/remotefiles.keys:4
+msg	"{1}" does not accept connections on port {2}.	「{1}」はポート {2} で接続を受け付けていません。
+# userland/desktop/locale/remotefiles.keys:5
+msg	"{1}" cannot be reached. Check the network.	「{1}」に到達できません。ネットワークを確認してください。
+# userland/desktop/locale/remotefiles.keys:6
+msg	"{1}" is not answering.	「{1}」から応答がありません。
+# userland/desktop/locale/remotefiles.keys:7
+msg	The user name or the password is not right.	ユーザー名かパスワードが違います。
+# userland/desktop/locale/remotefiles.keys:8
+msg	"{1}" does not offer a way to sign in that this computer knows.	「{1}」には、このコンピュータが対応するサインインの方法がありません。
+# userland/desktop/locale/remotefiles.keys:9
+msg	The key of "{1}" is not the one seen before. Someone may be posing as it, or it was set up again.	「{1}」の鍵が以前と違います。誰かがなりすましているか、サーバーが設定し直された可能性があります。
+# userland/desktop/locale/remotefiles.keys:10
+msg	"{1}" has no shared folder named "{2}".	「{1}」に「{2}」という共有フォルダはありません。
+# userland/desktop/locale/remotefiles.keys:11
+msg	"{1}" and this computer have no way to connect in common.	「{1}」とこのコンピュータに共通の接続方法がありません。
+# userland/desktop/locale/remotefiles.keys:12
+msg	"{1}" is too old. SMB 2.1 or later is needed.	「{1}」は古すぎます。SMB 2.1 以降が必要です。
+# userland/desktop/locale/remotefiles.keys:13
+msg	The folder is not there.	そのフォルダはありません。
+# userland/desktop/locale/remotefiles.keys:14
+msg	{1} does not know the name "{2}", but it lets guests in.	{1} には「{2}」という名前がありませんが、ゲストとしてなら接続できます。
+# userland/desktop/locale/remotefiles.keys:15
+msg	The server does not let you open this folder.	このフォルダを開くことがサーバーに許可されていません。
+# userland/desktop/locale/remotefiles.keys:16
+msg	"{1}" is not empty, so the server cannot be shown there.	「{1}」が空でないため、サーバーをそこに表示できません。
+# userland/desktop/locale/remotefiles.keys:17
+msg	Too many servers are connected already.	すでに接続しているサーバーが多すぎます。
+# userland/desktop/locale/remotefiles.keys:18
+msg	"{1}" does not offer its files over SFTP.	「{1}」は SFTP でファイルを提供していません。
+# userland/desktop/locale/remotefiles.keys:19
+msg	The connection to "{1}" ended.	「{1}」との接続が終了しました。
+# userland/desktop/locale/remotefiles.keys:20
+msg	The server could not be shown as a folder.	サーバーをフォルダとして表示できませんでした。
+# userland/desktop/locale/remotefiles.keys:21
+msg	The connection did not work.	接続できませんでした。
+# userland/desktop/locale/remotefiles.keys:23
+msg	Needs your password.	パスワードが必要です。
+# userland/desktop/locale/remotefiles.keys:24
+msg	The server's key is new. Check it before connecting.	サーバーの鍵が新しい物です。接続の前に確かめてください。
+# userland/desktop/remotefiles/act.c:362, userland/desktop/remotefiles/form.c:608, userland/desktop/remotefiles/view-detail.c:241
+msg	Remote Files did not start.	リモートファイルを開始できませんでした。
+# userland/desktop/remotefiles/act.c:368, userland/desktop/remotefiles/form.c:618, userland/desktop/remotefiles/form.c:2259
+msg	It could not be done: {1}	実行できませんでした: {1}
+# userland/desktop/remotefiles/ask.c:214
+msg	Unlock the key {1}	鍵 {1} のロックを解除
+# userland/desktop/remotefiles/ask.c:216
+msg	{1} is new to this computer	{1} に初めて接続します
+# userland/desktop/remotefiles/ask.c:218
+msg	Sign in to {1}	{1} にサインイン
+# userland/desktop/remotefiles/ask.c:225
+msg	Check that this is its key:	サーバーの鍵がこれと同じか確かめてください:
+# userland/desktop/remotefiles/ask.c:235
+msg	Passphrase	パスフレーズ
+# userland/desktop/remotefiles/ask.c:236
+msg	The passphrase was not right. Try again.	パスフレーズが違います。もう一度入力してください。
+# userland/desktop/remotefiles/ask.c:238, userland/desktop/remotefiles/form.c:798, userland/desktop/remotefiles/form.c:1513
+msg	Password	パスワード
+# userland/desktop/remotefiles/ask.c:239
+msg	The password was not right. Try again.	パスワードが違います。もう一度入力してください。
+# userland/desktop/remotefiles/ask.c:319, userland/desktop/remotefiles/ask.c:347, userland/desktop/remotefiles/form.c:1384
+msg	Cancel	キャンセル
+# userland/desktop/remotefiles/ask.c:322, userland/desktop/remotefiles/ask.c:350, userland/desktop/remotefiles/form.c:1398
+msg	Connect	接続
+# userland/desktop/remotefiles/form.c:610
+msg	Another server has this name.	同じ名前のサーバーがあります。
+# userland/desktop/remotefiles/form.c:613
+msg	No more than {1} servers can be kept.	保存できるサーバーは {1} 台までです。
+# userland/desktop/remotefiles/form.c:659, userland/desktop/remotefiles/form.c:2195
+msg	This server does not show its shared folders. Type the name.	このサーバーは共有フォルダの一覧を示しません。名前を入力してください。
+# userland/desktop/remotefiles/form.c:781, userland/desktop/remotefiles/view-list.c:209
+msg	New Server	新しいサーバー
+# userland/desktop/remotefiles/form.c:783
+msg	Edit Server	サーバーを編集
+# userland/desktop/remotefiles/form.c:791
+msg	Enter the server, or paste an address such as sftp://user@host/folder.	サーバーを入力するか、sftp://user@host/folder のようなアドレスを貼り付けてください。
+# userland/desktop/remotefiles/form.c:796, userland/desktop/remotefiles/form.c:1511
+msg	Server	サーバー
+# userland/desktop/remotefiles/form.c:797, userland/desktop/remotefiles/form.c:1512
+msg	User Name	ユーザー名
+# userland/desktop/remotefiles/form.c:798
+msg	Asked when connecting	接続時に確認
+# userland/desktop/remotefiles/form.c:803, userland/desktop/remotefiles/form.c:1519
+msg	Shared Folder	共有フォルダ
+# userland/desktop/remotefiles/form.c:803
+msg	Choose after signing in	サインイン後に選択
+# userland/desktop/remotefiles/form.c:806, userland/desktop/remotefiles/form.c:830, userland/desktop/remotefiles/form.c:1515
+msg	Folder	フォルダ
+# userland/desktop/remotefiles/form.c:806
+msg	Home folder	ホームフォルダ
+# userland/desktop/remotefiles/form.c:811, userland/desktop/remotefiles/form.c:1514
+msg	Name	名前
+# userland/desktop/remotefiles/form.c:814
+msg	More Options	詳細オプション
+# userland/desktop/remotefiles/form.c:826, userland/desktop/remotefiles/form.c:1516
+msg	Port	ポート
+# userland/desktop/remotefiles/form.c:828, userland/desktop/remotefiles/form.c:1520
+msg	Domain	ドメイン
+# userland/desktop/remotefiles/form.c:832, userland/desktop/remotefiles/form.c:1517
+msg	Key File	鍵ファイル
+# userland/desktop/remotefiles/form.c:832
+msg	The usual keys in ~/.ssh	~/.ssh のいつもの鍵
+# userland/desktop/remotefiles/form.c:838, userland/desktop/remotefiles/view-detail.c:923
+msg	Connect when I log in	ログイン時に接続
+# userland/desktop/remotefiles/form.c:839, userland/desktop/remotefiles/view-detail.c:925
+msg	Remember the password	パスワードを保存
+# userland/desktop/remotefiles/form.c:867, userland/desktop/remotefiles/form.c:870, userland/desktop/remotefiles/form.c:1510
+msg	Type	種類
+# userland/desktop/remotefiles/form.c:1149
+msg	Not all shared folders are shown.	表示されていない共有フォルダがあります。
+# userland/desktop/remotefiles/form.c:1315, userland/desktop/remotefiles/view-detail.c:500, userland/desktop/remotefiles/view-list.c:304
+msg	Connecting...	接続中...
+# userland/desktop/remotefiles/form.c:1328, userland/desktop/remotefiles/view-detail.c:649
+msg	What is sent and received as a guest is not protected.	ゲストでの通信は保護されません。
+# userland/desktop/remotefiles/form.c:1334, userland/desktop/remotefiles/view-detail.c:698
+msg	Details	詳細
+# userland/desktop/remotefiles/form.c:1390
+msg	Save	保存
+# userland/desktop/remotefiles/form.c:1400, userland/desktop/remotefiles/view-detail.c:653
+msg	Connect as Guest	ゲストとして接続
+# userland/desktop/remotefiles/form.c:1555
+msg	Discard	破棄
+# userland/desktop/remotefiles/form.c:1557
+msg	Discard the changes?	変更を破棄しますか？
+# userland/desktop/remotefiles/form.c:1680, userland/desktop/remotefiles/form.c:1696, userland/desktop/remotefiles/form.c:1784
+msg	This server's name cannot be used.	このサーバー名は使えません。
+# userland/desktop/remotefiles/form.c:1777
+msg	Enter a server.	サーバーを入力してください。
+# userland/desktop/remotefiles/form.c:1793, userland/desktop/remotefiles/form.c:1805, userland/desktop/remotefiles/form.c:2219
+msg	This user name cannot be used.	このユーザー名は使えません。
+# userland/desktop/remotefiles/form.c:1814
+msg	Enter the shared folder.	共有フォルダを入力してください。
+# userland/desktop/remotefiles/form.c:1821, userland/desktop/remotefiles/form.c:2231, userland/desktop/remotefiles/form.c:2236
+msg	This folder cannot be used.	このフォルダは使えません。
+# userland/desktop/remotefiles/form.c:1835, userland/desktop/remotefiles/form.c:2248
+msg	Enter a port from 1 to 65535.	1 から 65535 までのポートを入力してください。
+# userland/desktop/remotefiles/form.c:1845, userland/desktop/remotefiles/form.c:2243
+msg	Enter the key file's full path.	鍵ファイルを絶対パスで入力してください。
+# userland/desktop/remotefiles/form.c:1855, userland/desktop/remotefiles/form.c:2253
+msg	This name cannot be used.	この名前は使えません。
+# userland/desktop/remotefiles/view-detail.c:233
+msg	The list of servers cannot be read, so it is left as it is.	サーバーの一覧を読めないため、変更せずに残しています。
+# userland/desktop/remotefiles/view-detail.c:243, userland/desktop/remotefiles/view-detail.c:788
+msg	Try Again	もう一度
+# userland/desktop/remotefiles/view-detail.c:255, userland/desktop/remotefiles/view-detail.c:489, userland/desktop/remotefiles/view-list.c:293
+msg	Starting...	起動中...
+# userland/desktop/remotefiles/view-detail.c:258
+msg	No servers yet	サーバーはまだありません
+# userland/desktop/remotefiles/view-detail.c:258
+msg	Add a server to open its files like a folder of this computer.	サーバーを追加すると、そのファイルをこのコンピュータのフォルダのように開けます。
+# userland/desktop/remotefiles/view-detail.c:260, userland/desktop/remotefiles/view-list.c:166
+msg	Add Server	サーバーを追加
+# userland/desktop/remotefiles/view-detail.c:496, userland/desktop/remotefiles/view-list.c:300
+msg	Connected	接続済み
+# userland/desktop/remotefiles/view-detail.c:503, userland/desktop/remotefiles/view-list.c:307
+msg	Offline	オフライン
+# userland/desktop/remotefiles/view-detail.c:509, userland/desktop/remotefiles/view-list.c:313
+msg	Needs an answer	回答が必要です
+# userland/desktop/remotefiles/view-detail.c:518, userland/desktop/remotefiles/view-list.c:322
+msg	Could not connect	接続できませんでした
+# userland/desktop/remotefiles/view-detail.c:524, userland/desktop/remotefiles/view-list.c:328
+msg	Not connected	未接続
+# userland/desktop/remotefiles/view-detail.c:616
+msg	Trying again by itself.	自動的に再試行しています。
+# userland/desktop/remotefiles/view-detail.c:779
+msg	Open in Files	ファイルで開く
+# userland/desktop/remotefiles/view-detail.c:781, userland/desktop/remotefiles/view-detail.c:790
+msg	Disconnect	切断
+# userland/desktop/remotefiles/view-detail.c:836
+msg	Address	アドレス
+# userland/desktop/remotefiles/view-detail.c:837
+msg	On This Computer	このコンピュータでの場所
+# userland/desktop/remotefiles/view-detail.c:838
+msg	Free Space	空き容量
+# userland/desktop/remotefiles/view-detail.c:856
+msg	{1} free of {2}	{2} 中 {1} 空き
+# userland/desktop/remotefiles/view-detail.c:861
+msg	The files can be read, but not changed.	ファイルは読み取りだけできます。変更はできません。
+# userland/desktop/remotefiles/view-detail.c:1020
+msg	Edit	編集
+# userland/desktop/remotefiles/view-detail.c:1024, userland/desktop/remotefiles/view.c:886
+msg	Remove	削除
+# userland/desktop/remotefiles/view-detail.c:1030
+msg	Disconnect first to change the address or the name.	アドレスや名前を変えるには、先に切断してください。
+# userland/desktop/remotefiles/view-list.c:155
+msg	Servers	サーバー
+# userland/desktop/remotefiles/view.c:884
+msg	Remove {1}?	{1} を削除しますか？
+# userland/desktop/remotefiles/view.c:885
+msg	The files on the server stay as they are. The saved password and the copies on this computer are removed.	サーバー上のファイルはそのまま残ります。保存したパスワードと、このコンピュータにある写しは削除されます。
+# userland/desktop/remotefiles/view.c:890
+msg	Disconnect {1}?	{1} を切断しますか？
+# userland/desktop/remotefiles/view.c:891
+plural	{1} file is open. The program that uses it will get errors.	{1} files are open. The programs that use them will get errors.	{1} 個のファイルが開かれています。使っているプログラムでエラーになります。
+# userland/desktop/remotefiles/view.c:894
+msg	Disconnect Anyway	それでも切断
+# userland/desktop/remotefiles/window.c:235, userland/desktop/remotefiles/window.c:450
+msg	Remote Files	リモートファイル
