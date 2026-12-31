@@ -1953,12 +1953,12 @@ struct gles_state {
 	 */
 	unsigned color_attachments;
 	int color_buffer_float;
+	int texel_buffers;
+	int texel_rgb32;
 
 	/* What the device does with RGBA16F and RGBA32F (GLES_FLOAT_*), which decide the float texture extensions. */
 	unsigned float_16;
 	unsigned float_32;
-	int texel_buffers;
-	int texel_rgb32;
 
 	/* Whether the device filters anisotropically (GL_EXT_texture_filter_anisotropic). */
 	int anisotropy;
