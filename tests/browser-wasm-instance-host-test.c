@@ -80,7 +80,8 @@ enum {
 	SLOT_GIVEN,
 	SLOT_OBJECT,
 	SLOT_SECOND,
-	SLOT_THIRD
+	SLOT_THIRD,
+	SLOT_TWIN
 };
 
 #define LOAD(name)	load(module_##name, sizeof(module_##name))
@@ -1720,7 +1721,7 @@ test_tag_links(
 	clear_imports();
 	status = make(SLOT_A, tags);
 	check(status == 0, "tags", "made");
-	status = make(SLOT_B, tags);
+	status = make(SLOT_TWIN, tags);
 	check(status == 0, "tags", "a second instance");
 	status = export_value(SLOT_A, "a", &test_slots[SLOT_MEMORY]);
 	check(status == 0, "tags", "a tag is exported");
@@ -1731,7 +1732,7 @@ test_tag_links(
 	check(status == 0 && test_slots[SLOT_TABLE] == a, "tags", "one tag exported twice is one");
 	status = export_value(SLOT_A, "b", &test_slots[SLOT_TABLE]);
 	check(status == 0 && test_slots[SLOT_TABLE] != a, "tags", "two tags of one type are two");
-	status = export_value(SLOT_B, "a", &test_slots[SLOT_TABLE]);
+	status = export_value(SLOT_TWIN, "a", &test_slots[SLOT_TABLE]);
 	check(status == 0 && test_slots[SLOT_TABLE] != a, "tags", "each instance has its own");
 
 	/* Imported, it is the same value again. */
@@ -1768,7 +1769,7 @@ test_tag_links(
 	wasm_shared_module_release(tags);
 }
 
-/* The instructions on the tags of the instances in SLOT_A, SLOT_B and SLOT_C, which imports A's first. */
+/* The instructions on the tags of the instances in SLOT_A, SLOT_TWIN and SLOT_C, which imports A's first. */
 static void
 test_tag_instructions(
 	void)
@@ -1806,7 +1807,7 @@ test_tag_instructions(
 	check(status == 0 && test_tag_registers[5] == 1U, "test", "caught by the tag's instance");
 	status = tag_operation(SLOT_A, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, 0), 1U, 0U);
 	check(status == 0 && test_tag_registers[5] == 0U, "test", "not by another tag of the same type");
-	status = tag_operation(SLOT_B, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, 0), 0U, 0U);
+	status = tag_operation(SLOT_TWIN, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, 0), 0U, 0U);
 	check(status == 0 && test_tag_registers[5] == 0U, "test", "not by another instance's");
 	test_tag_registers[5] = 9U;
 	status = tag_operation(SLOT_A, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES, 0), 0U, 0U);
