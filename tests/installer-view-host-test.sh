@@ -36,7 +36,7 @@ ui=$desktop/libkeiland/ui
 keiland=$desktop/libkeiland
 installer=$desktop/installer
 sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all"
-strict="-std=c99 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-format-truncation -I$out/include -I."
+strict="-std=c99 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-format-truncation -I$out/include -I. -DINST_SECURITY_NODE=\"$out/security0\""
 loose="-std=c11 -D_GNU_SOURCE -DKEILAND_DATADIR=\"$out/share\" -O1 -g -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$out/include -I. -I$ui -I$desktop/libtruetype"
 objects=""
 
@@ -55,7 +55,8 @@ compile() {
 }
 
 compile "$strict" tests/installer-view-host-test.c $installer/screens.c $installer/disk.c $installer/flow.c \
-	$installer/catalog.c $desktop/artwork/mark.c userland/base/passkey/request.c
+	$installer/catalog.c $desktop/artwork/mark.c userland/base/passkey/request.c userland/base/passkey/recovery.c \
+	userland/base/common/account.c
 compile "$loose" $ui/canvas.c $ui/drop-look.c $ui/text.c $ui/icons.c $ui/icons-line.c $ui/theme.c \
 	$ui/input.c $ui/scroll.c $ui/scroll-bar.c $ui/text-touch.c $ui/text-bar.c $ui/text-select.c \
 	$ui/ui.c $ui/widgets.c $ui/field.c $ui/text-area.c $ui/list.c $ui/cards.c \
@@ -66,7 +67,7 @@ compile "-std=c11 -D_GNU_SOURCE -O1 -g -w -I$out/include -I. -I$desktop/libtruet
 
 # shellcheck disable=SC2086
 timeout 120 "$cc" $sanitize -o "$out/installer-view-host-test" $objects \
-	-Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -lpthread -lm || {
+	-Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -Wl,--wrap=passkey_recovery_make -lpthread -lm -lcrypt || {
 	echo "installer-view-host-test: build failed"
 	exit 2
 }

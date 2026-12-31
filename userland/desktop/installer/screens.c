@@ -50,6 +50,21 @@
 /* The lines of a licence a page shows at most. */
 #define SCREEN_LICENSE_LINES	64
 
+/* The lines a summary under the title may take when it is wrapped. */
+#define SCREEN_SUMMARY_LINES	3
+
+/*
+ * The recovery code's boxes: how many characters a box has, the room of a
+ * character (every one the same), a box's padding, the room between boxes,
+ * its height and its text's size.
+ */
+#define SCREEN_CODE_GROUP	4U
+#define SCREEN_CODE_CELL	18
+#define SCREEN_CODE_PAD		8
+#define SCREEN_CODE_GAP		10
+#define SCREEN_CODE_HEIGHT	48
+#define SCREEN_CODE_TEXT	22U
+
 /* The widgets' ids: each kind of control has its own, rows an index each. */
 enum screen_id {
 	SCREEN_ID_NEXT = 1,
@@ -80,6 +95,8 @@ enum screen_id {
 	SCREEN_ID_PIN,
 	SCREEN_ID_PIN_GO,
 	SCREEN_ID_PIN_KEY,
+	SCREEN_ID_PIN_PLAIN,
+	SCREEN_ID_SIGNIN,
 	SCREEN_ID_AUTOLOGIN,
 	SCREEN_ID_ERASE,
 	SCREEN_ID_START_OVER,
@@ -105,11 +122,14 @@ static const char *const screen_steps[][2] = {
 	{ "finish", "Finishing" }
 };
 
-/* The dots of the steps: the screens a person walks (S9 to S11 are the end's). */
-#define SCREEN_WALKED		10
+/* The dots of the steps: the screens a person may walk (S9 to S11 are the end's); a screen skipped keeps its dot. */
+#define SCREEN_WALKED		11
 
 static void screen_ground(struct inst_app *app, struct kl_rect *panel);
-static int screen_title(struct inst_app *app, const struct kl_rect *panel, const char *title, const char *summary);
+static int screen_title(struct inst_app *app, const struct kl_rect *panel, const char *title, const char *summary, int wrapped);
+static int screen_title_width(const struct kl_rect *panel, int cancel_width);
+static int screen_summary_wraps(const struct inst_app *app);
+static int screen_summary_extra(struct inst_app *app, const struct kl_rect *panel, const char *summary);
 static void screen_bar(struct inst_app *app, const struct kl_rect *panel);
 static void screen_pane(struct inst_app *app, uint64_t now_us);
 static int screen_body(struct inst_app *app, int x, int top, int width, uint64_t now_us);
@@ -136,6 +156,8 @@ static int screen_pin(struct inst_app *app, int x, int top, int width);
 static void screen_pin_digit(struct kl_field *field, char digit);
 static void screen_pin_erase(struct kl_field *field);
 static int screen_password(struct inst_app *app, int x, int top, int width);
+static int screen_code(struct inst_app *app, int x, int top, int width);
+static const char *screen_chip_reason(const char *word);
 static int screen_confirm(struct inst_app *app, int x, int top, int width);
 static void screen_confirm_free(struct inst_app *app, const struct inst_disk *disk, int x, int *top, int width);
 static int screen_agree(struct inst_app *app, int x, int top, const char *words);
@@ -166,14 +188,22 @@ inst_draw(
 	char named[192];
 	struct kl_rect panel;
 	struct kl_rect block;
+	int wrapped;
+	int extra;
 
 	/* The ground and the panel. */
 	screen_ground(app, &panel);
 
-	/* The pane between the title and the bar; its controls are recorded first (under what stands on its edges). */
+	/* The title's words, and the room a summary of several lines takes more than one. */
 	screen_titles(app, &title, &summary, named, sizeof(named));
+	wrapped = screen_summary_wraps(app);
+	extra = 0;
+	if (wrapped)
+		extra = screen_summary_extra(app, &panel, summary);
+
+	/* The pane between the title and the bar; its controls are recorded first (under what stands on its edges). */
 	app->content.x = panel.x + SCREEN_INSET;
-	app->content.y = panel.y + 22 + 62;
+	app->content.y = panel.y + 22 + 62 + extra;
 	app->content.width = panel.width - 2 * SCREEN_INSET;
 	app->content.height = panel.y + panel.height - SCREEN_BAR - 6 - app->content.y;
 	screen_pane(app, now_us);
@@ -189,7 +219,7 @@ inst_draw(
 	(void)kl_ui_hit_still(app->ui, SCREEN_ID_BLOCK, 1U, &block);
 
 	/* The title, and the bar. */
-	(void)screen_title(app, &panel, title, summary);
+	(void)screen_title(app, &panel, title, summary, wrapped);
 	screen_bar(app, &panel);
 
 	/* A dialog over everything. */
@@ -221,16 +251,22 @@ screen_ground(
 	kl_panel(&app->style, panel, 0);
 }
 
-/* Draws the screen's title and summary, and Cancel at the right; returns the edge below. */
+/*
+ * Draws the screen's title and summary, and Cancel at the right; returns the
+ * edge below.  A wrapped summary takes the lines it needs, else it is one.
+ */
 static int
 screen_title(
 	struct inst_app *app,
 	const struct kl_rect *panel,
 	const char *title,
-	const char *summary)
+	const char *summary,
+	int wrapped)
 {
+	const struct kl_theme *theme;
 	unsigned flags;
 	int cancel_width;
+	int width;
 	int bottom;
 	int enabled;
 	int pressed;
@@ -252,11 +288,79 @@ screen_title(
 			inst_cancel_asked(app);
 	}
 
-	/* The title and its summary. */
-	bottom = kl_header(&app->style, panel->x + SCREEN_INSET, panel->y + 22, panel->width - 2 * SCREEN_INSET - cancel_width - 16, title, summary);
+	/* The title and its summary, a wrapped one under the title. */
+	theme = app->style.theme;
+	width = screen_title_width(panel, cancel_width);
+	if (wrapped) {
+		bottom = kl_header(&app->style, panel->x + SCREEN_INSET, panel->y + 22, width, title, NULL);
+		bottom = screen_lines(app, panel->x + SCREEN_INSET, bottom + 2, width, summary, SCREEN_TEXT_TITLE, 0, theme->text_secondary,
+				      SCREEN_SUMMARY_LINES);
+	} else {
+		bottom = kl_header(&app->style, panel->x + SCREEN_INSET, panel->y + 22, width, title, summary);
+	}
 
 	/* Reports the edge below them. */
 	return bottom;
+}
+
+/* Gives the room of the title and summary: the panel's, less Cancel at the right. */
+static int
+screen_title_width(
+	const struct kl_rect *panel,
+	int cancel_width)
+{
+	/* The panel inside its insets, a gap left before Cancel. */
+	return panel->width - 2 * SCREEN_INSET - cancel_width - 16;
+}
+
+/* Reports whether the screen shown is one of a Secure PIN's, whose summary may take several lines. */
+static int
+screen_summary_wraps(
+	const struct inst_app *app)
+{
+	/* The recovery code's page, and the PIN's and the password's of a Secure PIN. */
+	if (app->screen == INST_S7D)
+		return 1;
+	if (app->secure && (app->screen == INST_S7B || app->screen == INST_S7C))
+		return 1;
+
+	/* The others keep one line. */
+	return 0;
+}
+
+/* Gives the height a summary's lines after the first take. */
+static int
+screen_summary_extra(
+	struct inst_app *app,
+	const struct kl_rect *panel,
+	const char *summary)
+{
+	struct kl_text_line metrics;
+	size_t done;
+	int cancel_width;
+	int width;
+	int lines;
+	int extra;
+
+	/* The summary's room, as screen_title gives it. */
+	cancel_width = kl_button_width(&app->style, kl_tr("Cancel"));
+	width = screen_title_width(panel, cancel_width);
+
+	/* Each line after the first, broken as screen_lines breaks them. */
+	kl_text_metrics(&app->text, SCREEN_TEXT_TITLE, &metrics);
+	extra = 0;
+	done = 0;
+	for (lines = 1; lines < SCREEN_SUMMARY_LINES; lines++) {
+		done += kl_text_break(&app->text, summary + done, SCREEN_TEXT_TITLE, 0, width);
+		while (summary[done] == ' ')
+			done++;
+		if (summary[done] == '\0')
+			break;
+		extra += metrics.height + 4;
+	}
+
+	/* Reports the room. */
+	return extra;
 }
 
 /* Draws the bar at the foot: Back, the dots, the reason Next waits, and Next (or the last screens' buttons). */
@@ -321,9 +425,12 @@ screen_bar(
 	if (app->screen == INST_S9)
 		return;
 
-	/* Back, but on the first screen. */
+	/* Back, but on the first screen; faded while the security chip works. */
 	if (app->screen != INST_S1) {
-		pressed = screen_button(app, SCREEN_ID_BACK, left, button_y, kl_tr("Back"), 0U, "back", &width);
+		flags = 0U;
+		if (app->screen == INST_S7B && app->pin_note == INST_PIN_MAKING)
+			flags = KL_BUTTON_DISABLED;
+		pressed = screen_button(app, SCREEN_ID_BACK, left, button_y, kl_tr("Back"), flags, "back", &width);
 		if (pressed)
 			inst_back(app);
 		left += width + 12;
@@ -333,6 +440,8 @@ screen_bar(
 	reason = inst_next_refusal(app);
 	label = kl_tr("Next");
 	flags = KL_BUTTON_PRIMARY;
+	if (app->screen == INST_S7D)
+		label = kl_tr("I Wrote It Down");
 	if (app->screen == INST_S8) {
 		label = kl_tr("Install");
 		flags = KL_BUTTON_DANGER;
@@ -431,6 +540,8 @@ screen_body(
 		return screen_pin(app, x, top, width);
 	case INST_S7C:
 		return screen_password(app, x, top, width);
+	case INST_S7D:
+		return screen_code(app, x, top, width);
 	case INST_S8:
 		return screen_confirm(app, x, top, width);
 	case INST_S9:
@@ -1893,7 +2004,10 @@ screen_user(
 
 /*
  * S7b: the PIN in a card: its field with the arrow at its right, a line that
- * says what is expected, and the keys 1 to 9, OK, 0 and erase.
+ * says what is expected, and the keys 1 to 9, OK, 0 and erase.  Above the
+ * card, what the security chip does or why it made no Secure PIN; under a
+ * Secure PIN's card, "Use a PIN Instead".  While the chip works, the card
+ * and that button are faded.
  */
 static int
 screen_pin(
@@ -1910,31 +2024,52 @@ screen_pin(
 	const struct kl_theme *theme;
 	struct kl_field *field;
 	const char *placeholder;
+	const char *banner;
 	const char *note;
 	const char *label;
 	kl_color color;
 	struct kl_rect rect;
 	char digit[2];
 	unsigned changes;
+	unsigned flags;
 	unsigned i;
 	int card_width;
 	int card_height;
+	int card_top;
 	int inner_x;
 	int inner_width;
 	int key_width;
+	int plain_width;
+	int plain;
+	int making;
 	int submit;
 	int chosen;
 	int pressed;
+	int bottom;
 	int y;
 
-	/* The card, in the middle of the pane. */
+	/* What the security chip does, or why it made no Secure PIN, above the card. */
 	theme = app->style.theme;
+	making = app->pin_note == INST_PIN_MAKING;
+	banner = NULL;
+	color = theme->text_secondary;
+	if (making) {
+		banner = kl_tr("Setting up the security chip. This can take a few seconds...");
+	} else if (app->pin_word[0] != '\0') {
+		banner = kl_tr(screen_chip_reason(app->pin_word));
+		color = theme->bad;
+	}
+	card_top = top;
+	if (banner != NULL)
+		card_top = screen_lines(app, x, top, width, banner, SCREEN_TEXT, 0, color, 3) + 8;
+
+	/* The card, in the middle of the pane. */
 	card_width = width;
 	if (card_width > 380)
 		card_width = 380;
 	card_height = SCREEN_PAD + 40 + 8 + 20 + 6 + 4 * 40 + 3 * 6 + SCREEN_PAD;
 	rect.x = x + (width - card_width) / 2;
-	rect.y = top;
+	rect.y = card_top;
 	rect.width = card_width;
 	rect.height = card_height;
 	kl_canvas_round(&app->canvas, (float)rect.x, (float)rect.y, (float)rect.width, (float)rect.height, theme->card_radius, theme->card);
@@ -1942,7 +2077,7 @@ screen_pin(
 			       theme->card_edge);
 	inner_x = rect.x + SCREEN_PAD;
 	inner_width = card_width - 2 * SCREEN_PAD;
-	y = top + SCREEN_PAD;
+	y = card_top + SCREEN_PAD;
 
 	/* The field of the typing shown, which holds the keyboard from the start. */
 	field = &app->pin;
@@ -1951,7 +2086,7 @@ screen_pin(
 		field = &app->pin_again;
 		placeholder = kl_tr("The same digits again");
 	}
-	if (app->pin_focus) {
+	if (app->pin_focus && !making) {
 		kl_ui_set_focus(app->ui, SCREEN_ID_PIN, 0U);
 		app->pin_focus = 0;
 	}
@@ -1959,8 +2094,18 @@ screen_pin(
 	rect.y = y;
 	rect.width = inner_width - 60;
 	rect.height = 40;
-	changes = kl_field(app->ui, &app->style, SCREEN_ID_PIN, &rect, field, placeholder);
-	inst_control(app, "pin", &rect, 1);
+
+	/* While the chip works, the field is a faded box that takes nothing. */
+	changes = 0U;
+	if (making) {
+		kl_canvas_round(&app->canvas, (float)rect.x, (float)rect.y, (float)rect.width, (float)rect.height, theme->control_radius,
+				kl_color_mix(theme->card, theme->card_edge, 0.5f));
+		kl_canvas_round_border(&app->canvas, (float)rect.x, (float)rect.y, (float)rect.width, (float)rect.height, theme->control_radius,
+				       1.0f, theme->card_edge);
+	} else {
+		changes = kl_field(app->ui, &app->style, SCREEN_ID_PIN, &rect, field, placeholder);
+	}
+	inst_control(app, "pin", &rect, !making);
 	if (changes != 0U)
 		app->dirty = 1;
 	submit = 0;
@@ -1970,8 +2115,11 @@ screen_pin(
 	/* The arrow at its right. */
 	rect.x = inner_x + inner_width - 52;
 	rect.width = 52;
-	pressed = kl_button(app->ui, &app->style, SCREEN_ID_PIN_GO, &rect, "\xe2\x86\x92", KL_BUTTON_PRIMARY);
-	inst_control(app, "pin-go", &rect, 1);
+	flags = KL_BUTTON_PRIMARY;
+	if (making)
+		flags |= KL_BUTTON_DISABLED;
+	pressed = kl_button(app->ui, &app->style, SCREEN_ID_PIN_GO, &rect, "\xe2\x86\x92", flags);
+	inst_control(app, "pin-go", &rect, !making);
 	if (pressed)
 		submit = 1;
 	y += 40 + 8;
@@ -2002,6 +2150,9 @@ screen_pin(
 	/* The keys, three across. */
 	key_width = (inner_width - 2 * 6) / 3;
 	chosen = -1;
+	flags = 0U;
+	if (making)
+		flags = KL_BUTTON_DISABLED;
 	for (i = 0; keys[i] != '\0'; i++) {
 		rect.x = inner_x + (int)(i % 3U) * (key_width + 6);
 		rect.y = y + (int)(i / 3U) * (40 + 6);
@@ -2014,10 +2165,20 @@ screen_pin(
 			label = "OK";
 		if (keys[i] == 'e')
 			label = "\xe2\x86\x90";
-		pressed = kl_button(app->ui, &app->style, SCREEN_ID_PIN_KEY + 100U * (i + 1U), &rect, label, 0U);
-		inst_control(app, names[i], &rect, 1);
+		pressed = kl_button(app->ui, &app->style, SCREEN_ID_PIN_KEY + 100U * (i + 1U), &rect, label, flags);
+		inst_control(app, names[i], &rect, !making);
 		if (pressed)
 			chosen = (int)i;
+	}
+
+	/* Under a Secure PIN's card, the way to a PIN without the chip. */
+	bottom = card_top + card_height;
+	plain = 0;
+	if (app->secure) {
+		(void)screen_button(app, SCREEN_ID_PIN_PLAIN, 0, 0, kl_tr("Use a PIN Instead"), 0U, NULL, &plain_width);
+		plain = screen_button(app, SCREEN_ID_PIN_PLAIN, x + (width - plain_width) / 2, bottom + 12, kl_tr("Use a PIN Instead"), flags,
+				      "pin-plain", NULL);
+		bottom += 12 + theme->control_height;
 	}
 
 	/* What was pressed is done once every key is drawn (the field it changes may be another then). */
@@ -2034,9 +2195,11 @@ screen_pin(
 	}
 	if (submit)
 		inst_pin_submit(app);
+	if (plain)
+		inst_pin_plain(app);
 
-	/* Reports the edge below the card. */
-	return top + card_height;
+	/* Reports the edge below the card and its button. */
+	return bottom;
 }
 
 /* Types a digit into a field of the PIN; a full field takes no more. */
@@ -2081,7 +2244,10 @@ screen_pin_erase(
 	memset(kept, 0, sizeof(kept));
 }
 
-/* S7c: the password, typed twice. */
+/*
+ * S7c: the password, typed twice.  With a Secure PIN, first the choice to
+ * go without one, the fields shown only for the other choice.
+ */
 static int
 screen_password(
 	struct inst_app *app,
@@ -2089,14 +2255,139 @@ screen_password(
 	int top,
 	int width)
 {
+	struct kl_rect rect;
+	const char *detail;
+	int clicked;
 	int y;
 
+	/* The two choices of a Secure PIN. */
+	y = top;
+	if (app->secure) {
+		detail = kl_tr("A recovery code comes next. SSH and the text screen take no password.");
+		rect.x = x;
+		rect.y = y;
+		rect.width = width;
+		rect.height = screen_choice_height(app, width, detail);
+		clicked = screen_choice(app, SCREEN_ID_SIGNIN, 0U, &rect, app->no_password, 1, kl_tr("Go without a password"), detail,
+					"password-none");
+		if (clicked)
+			app->no_password = 1;
+		y += rect.height + 8;
+
+		/* The other one, which also serves outside the desktop. */
+		detail = kl_tr("It also works for SSH and the text screen.");
+		rect.y = y;
+		rect.height = screen_choice_height(app, width, detail);
+		clicked = screen_choice(app, SCREEN_ID_SIGNIN, 1U, &rect, !app->no_password, 1, kl_tr("Choose a password"), detail,
+					"password-choose");
+		if (clicked)
+			app->no_password = 0;
+		y += rect.height + SCREEN_GAP;
+
+		/* No password, no fields. */
+		if (app->no_password)
+			return y;
+	}
+
 	/* The two fields. */
-	y = screen_field_row(app, 3U, x, top, width, kl_tr("Password"), &app->password, kl_tr("The user's password"), "password");
+	y = screen_field_row(app, 3U, x, y, width, kl_tr("Password"), &app->password, kl_tr("The user's password"), "password");
 	y = screen_field_row(app, 4U, x, y, width, kl_tr("Password again"), &app->password_again, kl_tr("The same again"), "password-again");
 
 	/* Reports the edge below. */
 	return y;
+}
+
+/* S7d: the recovery code in five boxes of four characters, each character in the same room. */
+static int
+screen_code(
+	struct inst_app *app,
+	int x,
+	int top,
+	int width)
+{
+	const struct kl_theme *theme;
+	struct kl_rect rect;
+	char character[2];
+	size_t length;
+	size_t i;
+	unsigned in_box;
+	int box_width;
+	int total;
+	int boxes;
+	int box_x;
+	int character_width;
+	int baseline;
+
+	/* The boxes a code takes, in the middle of the pane. */
+	theme = app->style.theme;
+	length = strlen(app->recovery);
+	boxes = (int)((length + SCREEN_CODE_GROUP - 1U) / SCREEN_CODE_GROUP);
+	box_width = (int)SCREEN_CODE_GROUP * SCREEN_CODE_CELL + 2 * SCREEN_CODE_PAD;
+	total = boxes * box_width + (boxes - 1) * SCREEN_CODE_GAP;
+	rect.x = x + (width - total) / 2;
+	rect.y = top + 4;
+	rect.width = total;
+	rect.height = SCREEN_CODE_HEIGHT;
+	inst_control(app, "recovery-code", &rect, 1);
+
+	/* Each character, in the middle of its room of its box. */
+	baseline = kl_text_center(SCREEN_CODE_TEXT, rect.y, rect.height);
+	box_x = rect.x;
+	in_box = 0U;
+	for (i = 0; i < length; i++) {
+		if (in_box == 0U) {
+			kl_canvas_round(&app->canvas, (float)box_x, (float)rect.y, (float)box_width, (float)rect.height, theme->control_radius,
+					theme->card);
+			kl_canvas_round_border(&app->canvas, (float)box_x, (float)rect.y, (float)box_width, (float)rect.height,
+					       theme->control_radius, 1.0f, theme->card_edge);
+		}
+		character[0] = app->recovery[i];
+		character[1] = '\0';
+		character_width = kl_text_width(&app->text, character, 1U, SCREEN_CODE_TEXT, 0);
+		(void)kl_text_draw(&app->text, &app->canvas,
+				   box_x + SCREEN_CODE_PAD + (int)in_box * SCREEN_CODE_CELL + (SCREEN_CODE_CELL - character_width) / 2, baseline,
+				   character, 1U, SCREEN_CODE_TEXT, 0, theme->text);
+
+		/* A full box is followed by the next. */
+		in_box++;
+		if (in_box == SCREEN_CODE_GROUP) {
+			in_box = 0U;
+			box_x += box_width + SCREEN_CODE_GAP;
+		}
+	}
+	memset(character, 0, sizeof(character));
+
+	/* Reports the edge below. */
+	return rect.y + rect.height;
+}
+
+/* Gives why no Secure PIN was made, by passkey's word for it. */
+static const char *
+screen_chip_reason(
+	const char *word)
+{
+	static const struct {
+		const char *word;
+		const char *reason;
+	} reasons[] = {
+		{ "device", "The security chip did not answer. Choose a PIN instead." },
+		{ "busy", "The security chip did not answer. Choose a PIN instead." },
+		{ "internal", "The security chip did not answer. Choose a PIN instead." },
+		{ "chip-owned", "Another system has locked the security chip, so the Secure PIN cannot be used." },
+		{ "chip-locked", "The security chip takes no new PIN for now. Choose a PIN instead." }
+	};
+	size_t index;
+	int same;
+
+	/* The word among those with words of their own. */
+	for (index = 0; index < sizeof(reasons) / sizeof(reasons[0]); index++) {
+		same = strcmp(word, reasons[index].word);
+		if (same == 0)
+			return reasons[index].reason;
+	}
+
+	/* Any other: the chip is not one a Secure PIN can use. */
+	return "This security chip cannot hold a Secure PIN.";
 }
 
 /* Draws a row of a label and a field; returns the edge below. */
@@ -2152,6 +2443,7 @@ screen_confirm(
 	char swap_size[32];
 	const char *separator;
 	const char *automatic;
+	const char *signin;
 	size_t used;
 	size_t room;
 	unsigned i;
@@ -2234,10 +2526,17 @@ screen_confirm(
 	/* The user's line. */
 	(void)snprintf(line, sizeof(line), "%s%s%s", app->user.text, separator, automatic);
 	screen_summary_row(app, x, &y, width, kl_tr("User"), line);
-	screen_summary_row(app, x, &y, width, kl_tr("Sign-in"), kl_tr("PIN and a password"));
+	signin = kl_tr("PIN and a password");
+	if (app->secure)
+		signin = kl_tr("Secure PIN and a password");
+	if (app->no_password)
+		signin = kl_tr("Secure PIN, no password");
+	screen_summary_row(app, x, &y, width, kl_tr("Sign-in"), signin);
 
-	/* Root is locked where sudo is installed, and has the user's password elsewhere. */
+	/* Root is locked where sudo is installed, and has the user's password, if any, elsewhere. */
 	root = kl_tr("The user's password");
+	if (app->no_password)
+		root = kl_tr("Locked.");
 	sudo = inst_catalog_has(&app->catalog, app->catalog.sudo_unit);
 	if (sudo)
 		root = kl_tr("Locked. Use sudo.");
@@ -2575,7 +2874,7 @@ screen_done(
 	y = screen_card(app, x, y, width, kl_tr("Start the installed system"), words, theme->accent);
 
 	/* The user. */
-	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} with the PIN or the password you chose."), app->installed_user, (const char *)NULL);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} the way you chose."), app->installed_user, (const char *)NULL);
 	y = screen_lines(app, x, y + SCREEN_GAP, width, words, SCREEN_TEXT, 0, theme->text, 2);
 
 	/* The drive this system was started from. */
@@ -2640,10 +2939,20 @@ screen_titles(
 	case INST_S7B:
 		*title = kl_tr("Choose a PIN");
 		*summary = kl_tr("Four to six digits to sign in with.");
+		if (app->secure) {
+			*title = kl_tr("Choose a Secure PIN");
+			*summary = kl_tr("Four to six digits to sign in with. This computer's security chip protects them.");
+		}
 		break;
 	case INST_S7C:
 		*title = kl_tr("Password");
 		*summary = kl_tr("For SSH, the text screen, and when the PIN cannot be used.");
+		if (app->secure)
+			*summary = kl_tr("With the Secure PIN, a password is not required.");
+		break;
+	case INST_S7D:
+		*title = kl_tr("Your recovery code");
+		*summary = kl_tr("Write this code down. It is the only way in when the security chip stops working, and it is not shown again.");
 		break;
 	case INST_S8:
 		*title = kl_tr("Confirm");
