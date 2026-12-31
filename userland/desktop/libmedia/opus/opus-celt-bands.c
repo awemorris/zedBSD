@@ -741,7 +741,9 @@ opus_celt_decode_band(
 	/* Folding copies a lower band, unless a frame of one block is to keep its tone. */
 	folding = 0;
 	if (fold >= 0) {
-		if (frame->spread != 3U || bands->blocks > 1U || frame->tf[band] < 0)
+		if (frame->spread != 3U ||
+		    bands->blocks > 1U ||
+		    frame->tf[band] < 0)
 			folding = 1;
 	}
 
@@ -1005,7 +1007,9 @@ opus_celt_decode_vector(
 	unsigned mask;
 
 	/* A vector splits while its bits are past its largest codebook's by more than the margin. */
-	if (lm != -1 && bins > 2U && bits > (int32_t)opus_celt_costs[bins][opus_celt_largest[bins]] + OPUS_CELT_SPLIT_MARGIN) {
+	if (lm != -1 &&
+	    bins > 2U &&
+	    bits > (int32_t)opus_celt_costs[bins][opus_celt_largest[bins]] + OPUS_CELT_SPLIT_MARGIN) {
 		mask = opus_celt_decode_split(bands, out, source, bins, bits, blocks, lm, gain, fill);
 		return mask;
 	}
@@ -1078,7 +1082,9 @@ opus_celt_decode_split(
 
 	/* Short blocks lean the share toward the quieter half. */
 	delta = angle.delta;
-	if (blocks > 1U && angle.angle != 0 && angle.angle != OPUS_CELT_ANGLE_FULL) {
+	if (blocks > 1U &&
+	    angle.angle != 0 &&
+	    angle.angle != OPUS_CELT_ANGLE_FULL) {
 		if (angle.angle > 8192) {
 			delta -= opus_celt_shift(delta, (unsigned)(4 - lm));
 		} else {

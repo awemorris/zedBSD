@@ -304,7 +304,9 @@ opus_frame_decode(
 	/* A change of mode without an extra frame is bridged with sound made from the past. */
 	bridge = 0;
 	if (opus->mode != OPUS_FRAME_NONE && !redundancy.present) {
-		if (mode == MEDIA_OPUS_CELT && opus->mode != MEDIA_OPUS_CELT && !opus->last_tail)
+		if (mode == MEDIA_OPUS_CELT &&
+		    opus->mode != MEDIA_OPUS_CELT &&
+		    !opus->last_tail)
 			bridge = 1;
 
 		/* A change into SILK or hybrid from CELT is bridged too. */
@@ -322,12 +324,17 @@ opus_frame_decode(
 
 	/* The CELT layer, or the tail of a hybrid frame's that dies away after it. */
 	if (mode != MEDIA_OPUS_SILK) {
-		if (opus->mode != OPUS_FRAME_NONE && opus->mode != mode && !opus->last_tail)
+		if (opus->mode != OPUS_FRAME_NONE &&
+		    opus->mode != mode &&
+		    !opus->last_tail)
 			media_opus_celt_reset(opus->celt);
 
 		/* Decodes the CELT layer. */
 		opus_frame_celt(opus, &coder, bytes, stereo);
-	} else if (opus->mode == MEDIA_OPUS_HYBRID && !(redundancy.present && redundancy.beginning && opus->last_tail)) {
+	} else if (opus->mode == MEDIA_OPUS_HYBRID &&
+	    !(redundancy.present &&
+	      redundancy.beginning &&
+	      opus->last_tail)) {
 		media_opus_celt_silence(opus->celt, 0, opus->layer);
 		for (index = 0; index < 2U * OPUS_FRAME_EIGHTH; index++)
 			stereo[index] += opus->layer[index];

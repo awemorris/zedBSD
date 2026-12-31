@@ -803,7 +803,9 @@ opus_celt_reserve(
 
 	/* The anti-collapse flag of a transient frame of 10 or 20 ms. */
 	frame->reserve = 0;
-	if (frame->transient != 0 && frame->shift >= 2U && left >= OPUS_CELT_ONE * (int32_t)(frame->shift + 2U)) {
+	if (frame->transient != 0 &&
+	    frame->shift >= 2U &&
+	    left >= OPUS_CELT_ONE * (int32_t)(frame->shift + 2U)) {
 		frame->reserve = OPUS_CELT_ONE;
 		left -= OPUS_CELT_ONE;
 	}
@@ -1360,7 +1362,10 @@ opus_celt_fine_bits(
 
 	/* The degrees of freedom: a mid-side band also has the angle between them. */
 	freedom = channels * bins;
-	if (channels == 2 && bins > 2 && frame->dual == 0 && band < frame->intensity)
+	if (channels == 2 &&
+	    bins > 2 &&
+	    frame->dual == 0 &&
+	    band < frame->intensity)
 		freedom++;
 
 	/* The logarithm of the band's size, over its degrees of freedom. */

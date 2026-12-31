@@ -198,7 +198,8 @@ opus_silk_gain_change(
 		return;
 
 	/* Made again from the output where the frame's filters begin. */
-	if (subframe == 0U || (subframe == 2U && frame->interpolated != 0)) {
+	if (subframe == 0U ||
+	    (subframe == 2U && frame->interpolated != 0)) {
 		opus_silk_rewhiten(work, frame, subframe);
 		return;
 	}

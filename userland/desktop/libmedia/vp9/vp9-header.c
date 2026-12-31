@@ -288,7 +288,9 @@ vp9_read_uncompressed(
 	frame->context = vcodec_bitreader_u(bits, 2U);
 
 	/* A frame that depends on no earlier one starts from the default values. */
-	if (frame->key != 0 || frame->intra_only != 0 || frame->error_resilient != 0)
+	if (frame->key != 0 ||
+	    frame->intra_only != 0 ||
+	    frame->error_resilient != 0)
 		frame->independent = 1;
 
 	/* Sets what the frame's updates change. */

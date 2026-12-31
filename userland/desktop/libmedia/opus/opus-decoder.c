@@ -195,7 +195,9 @@ opus_head_gain(
 		return MEDIA_PROBLEM_FORMAT;
 
 	/* The channel mapping for mono and stereo only. */
-	if (head[18] != 0U || head[9] == 0U || head[9] > 2U)
+	if (head[18] != 0U ||
+	    head[9] == 0U ||
+	    head[9] > 2U)
 		return MEDIA_PROBLEM_FORMAT;
 
 	/* The signed gain, in 1/256 dB. */
