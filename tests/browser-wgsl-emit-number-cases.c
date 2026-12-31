@@ -1809,16 +1809,15 @@ number_matrices(void)
 static void
 number_later(void)
 {
-	/* Bits, packing and derivatives. */
-	emit_refused("number-bits",
-		"@group(0) @binding(0) var<storage, read_write> r: array<u32>;\n"
-		"@compute @workgroup_size(1) fn main() { r[0] = countOneBits(r[1]); }\n",
+	/* Atomics and textures. */
+	emit_refused("number-atomic",
+		"@group(0) @binding(0) var<storage, read_write> s: atomic<u32>;\n"
+		"@group(0) @binding(1) var<storage, read_write> r: array<u32>;\n"
+		"@compute @workgroup_size(1) fn main() { r[0] = atomicLoad(&s); }\n",
 		ENOTSUP, WGSL_EMIT_LATER);
-	emit_refused("number-packing",
-		"@group(0) @binding(0) var<storage, read_write> r: array<u32>;\n"
-		"@compute @workgroup_size(1) fn main() { r[0] = pack4x8unorm(vec4f(f32(r[1]))); }\n",
-		ENOTSUP, WGSL_EMIT_LATER);
-	emit_refused("number-derivative",
-		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return dpdx(p); }\n",
+	emit_refused("number-texture",
+		"@group(0) @binding(0) var t: texture_2d<f32>;\n"
+		"@group(0) @binding(1) var<storage, read_write> r: array<u32>;\n"
+		"@compute @workgroup_size(1) fn main() { r[0] = textureDimensions(t).x; }\n",
 		ENOTSUP, WGSL_EMIT_LATER);
 }
