@@ -118,6 +118,7 @@ struct webgl_object {
 	struct webgl_context *context;
 	struct webgl_object *next;
 	struct webgl_object *previous;
+	void *wrapper;	/* the page's object for this one, the bindings' to set and clear; NULL without one */
 };
 
 /* What a query gives: of which kind, count values in the array of that kind, a string or an object. */

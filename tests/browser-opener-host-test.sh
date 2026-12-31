@@ -135,7 +135,7 @@ run_view_variant() {
 	    make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
 	    CC="$cc_san" MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
 	    "$build_dir/lib/libbrowser.so" |
-	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-call)?\.o$' | grep -v '/view/opener\.o$')
+	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-[a-z]+)?\.o$' | grep -v '/view/opener\.o$')
 	if [ -z "$objects" ]; then
 		echo "FAIL objects-$variant"
 		failed=1

@@ -31,7 +31,7 @@ and injects remote pointer and keyboard input into the compositor's seat.
    HMAC-SHA256 authentication (Encrypt-then-MAC).
 4. **Non-blocking physical display rendering**:
    The virtual head renders into an offscreen Vulkan `VkImage`, copies to a
-   host-visible staging buffer, and hands off BGRA-to-I420 conversion and
+   host-visible staging buffer, and hands off BGRA-to-NV12 conversion and
    `libmedia` H.264 encoding to a dedicated encoder thread so physical display
    frame pacing is never blocked.
 
@@ -45,6 +45,7 @@ and injects remote pointer and keyboard input into the compositor's seat.
 | Receiving side core | The sink's half of `ADV` / `OFFER`: builds and sends the advertisement (broadcast and added unicast destinations), receives and decrypts the offer. Knows nothing of a session or a window; used by mikuterm's Display Mode and the Android stand-alone app | [`apps/terminal/common/netdisp-sink.h`](../../apps/terminal/common/netdisp-sink.h) |
 | `mikuterm` client | UDP broadcast advertisement while idle, `OFFER` decryption, transition to `rdp_tab` | [`apps/terminal/common/netdisp-tab.c`](../../apps/terminal/common/netdisp-tab.c) |
 | `wayland` compositor | Non-headless UDP discovery thread, `OFFER` transmission, virtual `kwl_head`, encoder thread, direct seat input, window/pointer evacuation on disconnect | [`userland/desktop/wayland/netdisp.c`](../../userland/desktop/wayland/netdisp.c) |
+| Remote encoder | NV12 conversion and H.264 encoding of the pictures sent to a remote display (the extended display and the headless session): hardware first, software when the hardware cannot | [`userland/desktop/wayland/remote-encoder.c`](../../userland/desktop/wayland/remote-encoder.c) |
 | `sessiond` | One-shot `<username>+extend<N>` issuance (`EXTEND_PREPARE`), NT hash lookup (`RDP_EXTEND_LOOKUP`), `socketpair` + `SCM_RIGHTS` handoff (`RDP_EXTEND`) | [`userland/desktop/sessiond/seat.c`](../../userland/desktop/sessiond/seat.c) |
 | `rdpd` | `+extend` NTLM lookup & single-use attach via `/run/sessiond-rdp.sock`, `KWL_RDP_MSG_POINTER` / `KWL_RDP_MSG_KEY` forwarding | [`userland/desktop/rdpd/main.c`](../../userland/desktop/rdpd/main.c) |
 | `libkeiland` & Settings | `kl_system_displays_v1` network display events and connect/disconnect requests, Settings UI & confirmation dialog | [`userland/desktop/libkeiland/system/kl-system-protocol.h`](../../userland/desktop/libkeiland/system/kl-system-protocol.h) |
@@ -99,8 +100,11 @@ After the user confirms the connection in Settings → Display:
    `wayland` opens a `virtual_rdp` `kwl_head` positioned to the right of the
    physical display. The render thread draws into the head's offscreen
    `VkImage` and copies to a host-visible staging buffer, then wakes the
-   dedicated encoder thread to run BGRA-to-I420 conversion, H.264 encoding, and
-   `KWL_RDP_MSG_FRAME` transmission.
+   dedicated encoder thread to run BGRA-to-NV12 conversion, H.264 encoding, and
+   `KWL_RDP_MSG_FRAME` transmission. The hardware encoder is used when the
+   machine has one, and the software encoder takes over when it fails.
+   A picture whose NV12 samples, luma and chroma, are all the same as the last
+   one's is not sent; any change, however small, is.
 3. **Direct Seat Input & Safe Disconnect**:
    `rdpd` forwards pointer and keyboard events as `KWL_RDP_MSG_POINTER` and
    `KWL_RDP_MSG_KEY` control messages over `rdp_fd`. `wayland` maps pointer

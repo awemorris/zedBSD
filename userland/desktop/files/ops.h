@@ -43,7 +43,8 @@ enum fm_task_kind {
 	FM_TASK_RESTORE,
 	FM_TASK_DELETE,
 	FM_TASK_DUPLICATE,
-	FM_TASK_LINK
+	FM_TASK_LINK,
+	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when its first source is on another file system */
 };
 
 /*
@@ -172,6 +173,9 @@ struct fm_task {
 	unsigned id;
 	unsigned kind;
 	unsigned state;
+
+	/* Whether the move is only what a drop does by default, until the plan has compared the file systems. */
+	int by_default;
 
 	/* What it works on, and the folder it works into. */
 	char **sources;

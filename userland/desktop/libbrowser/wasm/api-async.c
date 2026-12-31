@@ -6,9 +6,9 @@
  */
 
 /*
- * WebAssembly.compile and WebAssembly.instantiate (wasm/api.h): the forms
- * that answer with a promise.  Neither throws; what is wrong rejects the
- * promise.
+ * WebAssembly.compile and WebAssembly.instantiate, and compileStreaming and
+ * instantiateStreaming (wasm/api.h): the forms that answer with a promise.
+ * None throws; what is wrong rejects the promise.
  *
  * The bytes a script gives are copied, read and checked while it calls, so a
  * change of its buffer afterwards changes nothing.  The instance is made and
@@ -17,6 +17,13 @@
  * of a module given as bytes are read in the microtask.  What waits for the
  * microtask is kept by a body of its own, which the function the microtask
  * calls holds.
+ *
+ * The two streaming forms take a Response or a promise of one, which the
+ * host's function reads (the realm's intrinsic VM_INTRINSIC_WASM_SOURCE); they
+ * are there only in a realm that has that function.  The policy is asked when
+ * they are called.  The function calls back with the bytes once the whole body
+ * has come, or with why it did not; the module is compiled then, from those
+ * bytes, and for instantiateStreaming instantiated in the same microtask.
  */
 
 #include "vm/internal.h"
@@ -27,9 +34,11 @@
 
 #include <errno.h>
 
-/* What heads the messages of each of the two. */
+/* What heads the messages of each of the four. */
 static const char compile_who[] = "WebAssembly.compile()";
 static const char instantiate_who[] = "WebAssembly.instantiate()";
+static const char compile_streaming_who[] = "WebAssembly.compileStreaming()";
+static const char instantiate_streaming_who[] = "WebAssembly.instantiateStreaming()";
 
 /* What an instantiation that was asked for waits with, until its microtask runs: a shared body. */
 struct async_request {
@@ -38,6 +47,8 @@ struct async_request {
 	vm_value module;		/* the Module object */
 	vm_value imports;		/* the object a script gave (undefined for none), or the body of the imports already read */
 	int from_bytes;			/* the module was given as bytes */
+	const char *who;		/* what heads the messages of a streaming form (a static string) */
+	int makes_instance;		/* the streaming form is instantiateStreaming */
 };
 
 static void request_visit(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -45,12 +56,20 @@ static int async_compile(struct vm_realm *realm, vm_value this_value, const vm_v
 static int async_instantiate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int async_start(struct vm_realm *realm, const vm_value *promise, const vm_value *args, unsigned count);
 static int async_module(struct vm_realm *realm, const char *who, vm_value source, vm_value *module);
+static int async_request_new(struct vm_realm *realm, const vm_value *promise, const vm_value *module, const vm_value *imports, vm_value *body);
 static int async_queue(struct vm_realm *realm, const vm_value *promise, const vm_value *module, const vm_value *imports, int from_bytes);
 static int async_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int async_make(struct vm_realm *realm, struct wasm_shared_module *shared, const vm_value *module, const vm_value *imports,
     int from_bytes, vm_value *answer);
 static int async_pair(struct vm_realm *realm, const vm_value *module, const vm_value *instance, vm_value *pair);
 static int async_settle(struct vm_realm *realm, const vm_value *promise, int status, const vm_value *value);
+static int async_compile_streaming(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int async_instantiate_streaming(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int stream_call(struct vm_realm *realm, const char *who, int makes_instance, const vm_value *args, unsigned count, vm_value *result);
+static int stream_start(struct vm_realm *realm, const char *who, int makes_instance, const vm_value *promise, const vm_value *args, unsigned count);
+static int stream_function(struct vm_realm *realm, const vm_value *body, vm_native native, vm_value *function_value);
+static int stream_done(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int stream_failed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int api_add_method(struct vm_realm *realm, const vm_value *space, const char *name, vm_native native);
 
 /* The class of the body of a request: it visits the three values. */
@@ -90,6 +109,36 @@ wasm_api_install_async(
 		return status;
 
 	/* Succeeded: the namespace has the three. */
+	return 0;
+}
+
+/*
+ * Puts compileStreaming and instantiateStreaming on the namespace object, a
+ * slot the collector knows, in a realm whose host reads responses; a realm
+ * without that function has neither.  Returns 0, or an errno value.
+ */
+int
+wasm_api_install_streaming(
+	struct vm_realm *realm,
+	const vm_value *space)
+{
+	int status;
+
+	/* Without responses there is nothing to stream from. */
+	if (realm->intrinsics[VM_INTRINSIC_WASM_SOURCE] == NULL)
+		return 0;
+
+	/* compileStreaming. */
+	status = api_add_method(realm, space, "compileStreaming", async_compile_streaming);
+	if (status != 0)
+		return status;
+
+	/* instantiateStreaming. */
+	status = api_add_method(realm, space, "instantiateStreaming", async_instantiate_streaming);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the namespace has the two. */
 	return 0;
 }
 
@@ -295,6 +344,38 @@ async_module(
 }
 
 /*
+ * Makes the body of a request, which keeps the three values, slots the
+ * collector knows, into body, a pinned slot.  The caller writes the other
+ * fields before anything else allocates.  Returns 0 or ENOMEM.
+ */
+static int
+async_request_new(
+	struct vm_realm *realm,
+	const vm_value *promise,
+	const vm_value *module,
+	const vm_value *imports,
+	vm_value *body)
+{
+	struct async_request *request;
+	struct vm_native *native;
+
+	/* The body. */
+	native = vm_native_new(realm->heap, &request_class, sizeof(*request));
+	if (native == NULL)
+		return ENOMEM;
+	*body = vm_value_cell(native);
+
+	/* What it keeps. */
+	request = (struct async_request *)(void *)native;
+	vm_native_write(realm->heap, native, &request->promise, *promise);
+	vm_native_write(realm->heap, native, &request->module, *module);
+	vm_native_write(realm->heap, native, &request->imports, *imports);
+
+	/* Succeeded: the caller has the body. */
+	return 0;
+}
+
+/*
  * Queues the microtask that makes the instance.  The three values are slots
  * the collector knows; they are kept by a new body, which the function the
  * microtask calls holds.  Returns 0 or an errno value.
@@ -309,7 +390,6 @@ async_queue(
 {
 	struct async_request *request;
 	struct vm_function *function;
-	struct vm_native *native;
 	vm_value body;
 	size_t mark;
 	int status;
@@ -317,15 +397,11 @@ async_queue(
 	/* Keeps the body in a slot until the function holds it. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &body);
-	native = vm_native_new(realm->heap, &request_class, sizeof(*request));
-	if (native == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	body = vm_value_cell(native);
-	request = (struct async_request *)(void *)native;
+	status = async_request_new(realm, promise, module, imports, &body);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	request = (struct async_request *)(void *)vm_value_as_cell(body);
 	request->from_bytes = from_bytes;
-	vm_native_write(realm->heap, native, &request->promise, *promise);
-	vm_native_write(realm->heap, native, &request->module, *module);
-	vm_native_write(realm->heap, native, &request->imports, *imports);
 
 	/* The function the microtask calls, which holds the body. */
 	status = js_builtin_function(realm, "", 0, async_run, NULL, &function);
@@ -519,6 +595,304 @@ async_settle(
 
 	/* Reports the rejecting. */
 	return vm_pin_return(realm->heap, mark, error);
+}
+
+/* WebAssembly.compileStreaming(source): a promise of the Module of the bytes of a response. */
+static int
+async_compile_streaming(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The promise, and what settles it later. */
+	status = stream_call(realm, compile_streaming_who, 0, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the result is the promise. */
+	return 0;
+}
+
+/* WebAssembly.instantiateStreaming(source, imports): a promise of the module and the instance of a response. */
+static int
+async_instantiate_streaming(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The promise, and what settles it later. */
+	status = stream_call(realm, instantiate_streaming_who, 1, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the result is the promise. */
+	return 0;
+}
+
+/* Makes the promise of a streaming form into result, rejecting it for what is wrong now: 0, or an errno value. */
+static int
+stream_call(
+	struct vm_realm *realm,
+	const char *who,
+	int makes_instance,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value promise;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &promise);
+
+	/* The promise, which everything after it settles. */
+	status = vm_promise_new(realm, NULL, &promise);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* What is wrong now rejects it; otherwise the host's function calls back later. */
+	status = stream_start(realm, who, makes_instance, &promise, args, count);
+	if (status != 0)
+		status = async_settle(realm, &promise, status, &vm_undefined_slot);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the result is the promise. */
+	*result = promise;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Checks the imports of instantiateStreaming and asks the policy, then gives
+ * the source to the host's function with the two functions it calls back.
+ * promise is a slot the collector knows.  Returns 0, VM_THROWN or an errno
+ * value.
+ */
+static int
+stream_start(
+	struct vm_realm *realm,
+	const char *who,
+	int makes_instance,
+	const vm_value *promise,
+	const vm_value *args,
+	unsigned count)
+{
+	struct async_request *request;
+	vm_value body;
+	vm_value imports;
+	vm_value inputs[3];
+	vm_value ignored;
+	vm_value value;
+	vm_value reader;
+	size_t mark;
+	int is_object;
+	int status;
+
+	/* The imports, when given, are an object or a function. */
+	if (makes_instance) {
+		value = js_argument(args, count, 1);
+		is_object = vm_value_is_object(value);
+		if (value != VM_VALUE_UNDEFINED && !is_object) {
+			status = wasm_api_throw(realm, VM_ERROR_TYPE, who, "Argument 1 must be an object");
+			return status;
+		}
+	}
+
+	/* The policy is asked once, when the form is called. */
+	status = wasm_api_allowed(realm, who);
+	if (status != 0)
+		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &body);
+	vm_pin_local(realm->heap, &imports);
+	vm_pin_local(realm->heap, &ignored);
+	inputs[0] = VM_VALUE_UNDEFINED;
+	inputs[1] = VM_VALUE_UNDEFINED;
+	inputs[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, inputs, 3U);
+
+	/* The request, which holds the imports until the bytes have come. */
+	if (count > 1U)
+		imports = args[1];
+	status = async_request_new(realm, promise, &vm_undefined_slot, &imports, &body);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	request = (struct async_request *)(void *)vm_value_as_cell(body);
+	request->from_bytes = 1;
+	request->who = who;
+	request->makes_instance = makes_instance;
+
+	/* The source, and the functions that end the reading of it. */
+	inputs[0] = js_argument(args, count, 0);
+	status = stream_function(realm, &body, stream_done, &inputs[1]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = stream_function(realm, &body, stream_failed, &inputs[2]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The host's function, which may run a script and throw. */
+	reader = vm_value_cell(realm->intrinsics[VM_INTRINSIC_WASM_SOURCE]);
+	status = vm_call(realm, reader, VM_VALUE_UNDEFINED, inputs, 3U, &ignored);
+
+	/* Reports whether the reading has begun. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Makes a function that the host calls back with, which holds the body, into function_value, a pinned slot. */
+static int
+stream_function(
+	struct vm_realm *realm,
+	const vm_value *body,
+	vm_native native,
+	vm_value *function_value)
+{
+	struct vm_function *function;
+	int status;
+
+	/* The function. */
+	status = js_builtin_function(realm, "", 1, native, NULL, &function);
+	if (status != 0)
+		return status;
+
+	/* It holds the body. */
+	function->data = *body;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, *body);
+	*function_value = vm_value_cell(function);
+
+	/* Succeeded: the caller has the function. */
+	return 0;
+}
+
+/*
+ * The host's call with the bytes of the response (a Uint8Array, or null for no
+ * body): compiles them, instantiates for instantiateStreaming, and settles the
+ * promise.  It never throws, which would be told as an uncaught error.
+ */
+static int
+stream_done(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct async_request *request;
+	struct wasm_shared_module *shared;
+	const char *who;
+	unsigned char *bytes;
+	size_t length;
+	vm_value body;
+	vm_value promise;
+	vm_value module;
+	vm_value imports;
+	vm_value answer;
+	vm_value source;
+	int makes_instance;
+	int buffers;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The host looks at no result. */
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &body);
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &module);
+	vm_pin_local(realm->heap, &imports);
+	vm_pin_local(realm->heap, &answer);
+
+	/* What the request kept; the function called is read before anything is called. */
+	body = js_builtin_callee(realm)->data;
+	request = (const struct async_request *)(const void *)vm_value_as_cell(body);
+	promise = vm_cell_newest(request->promise);
+	imports = vm_cell_newest(request->imports);
+	who = request->who;
+	makes_instance = request->makes_instance;
+
+	/* No bytes are no module; a length is all that is looked at here, the module reading takes the bytes again. */
+	source = js_argument(args, count, 0);
+	buffers = js_typed_bytes(source, &bytes, &length);
+	if (!buffers || length == 0U) {
+		status = wasm_api_throw(realm, VM_ERROR_WASM_COMPILE, "Failed to execute 'compile' on 'WebAssembly'",
+		    "Empty WebAssembly module");
+	} else {
+		status = async_module(realm, who, args[0], &module);
+	}
+
+	/* The answer is the Module, or the module and the instance of it. */
+	if (status == 0 && !makes_instance)
+		answer = module;
+	if (status == 0 && makes_instance) {
+		/* A use of its own while scripts run. */
+		shared = wasm_api_module_of(module);
+		portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+		status = async_make(realm, shared, &module, &imports, 1, &answer);
+		wasm_shared_module_release(shared);
+	}
+
+	/* The answer or what stopped it settles the promise. */
+	status = async_settle(realm, &promise, status, &answer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the promise is settled, or waits for the thenable it was given. */
+	return 0;
+}
+
+/* The host's call with why the bytes of the response did not come: rejects the promise with it. */
+static int
+stream_failed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct async_request *request;
+	vm_value promise;
+	vm_value reason;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The host looks at no result. */
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &reason);
+
+	/* The promise the request kept, and the reason the host gave. */
+	request = (const struct async_request *)(const void *)vm_value_as_cell(js_builtin_callee(realm)->data);
+	promise = vm_cell_newest(request->promise);
+	reason = js_argument(args, count, 0);
+
+	/* The rejecting. */
+	status = vm_promise_reject(realm, promise, reason);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the promise is rejected. */
+	return 0;
 }
 
 /* Puts a method of one argument on the namespace object, a slot the collector knows: writable, enumerable and configurable. */

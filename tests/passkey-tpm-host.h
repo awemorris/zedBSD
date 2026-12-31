@@ -22,6 +22,7 @@
  * A line of two words only is an account without a shadow line, and the
  * field "?" is a shadow line that cannot be read.
  *
+ * getuid() gives root, and 1000 while the file "not-root" is not empty.
  * stat() and lstat() give root as the owner of a file of the test's own
  * user; while the file "owner-other" is not empty, they give another owner.
  * rename() ends the process (status 9) while the file "die-before-rename" or

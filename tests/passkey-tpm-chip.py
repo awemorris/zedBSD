@@ -18,6 +18,8 @@ ServedChip has, beside the chip's own state:
   hooks         command code to a function called before the command is done
   left          for each claim that ended, how many objects were still loaded
   claims        how many claims were taken
+  replay        with True, TPM2_Sign answers the signature it gave before,
+                under a session's HMAC that holds
 """
 
 import base64
@@ -48,6 +50,17 @@ class ServedChip(fake.Chip):
         self.hooks = {}
         self.left = []
         self.claims = 0
+        self.replay = False
+        self.signature = None
+
+    def real_command(self, code, handle, plain):
+        made = super().real_command(code, handle, plain)
+        if code != fake.CC_SIGN or isinstance(made, int):
+            return made
+        if self.replay and self.signature is not None:
+            return b"", self.signature
+        self.signature = made[1]
+        return made
 
 
 def secret_value(uid, pin):
