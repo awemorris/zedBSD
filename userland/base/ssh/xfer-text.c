@@ -67,6 +67,8 @@ xfer_place_parse(
 	same = strncmp(text, scheme, length);
 	if (same == 0)
 		same = strncmp(text + length, "://", 3U);
+
+	/* The scheme and "://" both match: the argument is a URI. */
 	if (same == 0) {
 		error = text_parse_uri(text + length + 3U, place);
 		if (error != 0) {
@@ -142,6 +144,8 @@ xfer_path_from_home(
 	path++;
 	while (*path == '/')
 		path++;
+
+	/* What is left is the path, if anything is. */
 	if (*path != '\0')
 		*relative = path;
 
@@ -197,13 +201,19 @@ xfer_last_name(
 	start = end;
 	while (start > 0 && path[start - 1U] != '/')
 		start--;
+
+	/* Takes the name between them. */
 	*name = path + start;
 	*size = end - start;
 
 	/* "." and ".." are not names of their own. */
 	if (*size == 1U && (*name)[0] == '.')
 		*size = 0;
-	if (*size == 2U && (*name)[0] == '.' && (*name)[1] == '.')
+
+	/* ".." names the directory above. */
+	if (*size == 2U &&
+	    (*name)[0] == '.' &&
+	    (*name)[1] == '.')
 		*size = 0;
 }
 
@@ -228,13 +238,17 @@ xfer_path_join(
 		slash = 1U;
 
 	/* Refuses a path that does not fit, its NUL counted. */
-	if (length >= capacity || name_size >= capacity - length || slash >= capacity - length - name_size)
+	if (length >= capacity ||
+	    name_size >= capacity - length ||
+	    slash >= capacity - length - name_size)
 		return ENAMETOOLONG;
 
 	/* Writes the two parts. */
 	memcpy(joined, directory, length);
 	if (slash != 0)
 		joined[length] = '/';
+
+	/* Writes the name after them, and the end of the string. */
 	memcpy(joined + length + slash, name, name_size);
 	joined[length + slash + name_size] = '\0';
 
@@ -269,7 +283,11 @@ xfer_entry_name_check(
 	/* Every listing has "." and ".."; they are passed over. */
 	if (size == 1U && name[0] == '.')
 		return EAGAIN;
-	if (size == 2U && name[0] == '.' && name[1] == '.')
+
+	/* And "..", the directory above. */
+	if (size == 2U &&
+	    name[0] == '.' &&
+	    name[1] == '.')
 		return EAGAIN;
 
 	/* Succeeded: the name may be used. */
@@ -370,15 +388,21 @@ xfer_progress_start(
 	length = strlen(name);
 	if (length > XFER_PROGRESS_NAME_MAX)
 		length = XFER_PROGRESS_NAME_MAX;
+
+	/* Keeps the name, cut to what the line holds. */
 	memcpy(progress->name, name, length);
 	progress->name_size = length;
 
 	/* Prints only on a terminal this program is in the foreground of. */
 	if (quiet)
 		return;
+
+	/* Nothing is printed to a file or a pipe. */
 	terminal = isatty(STDOUT_FILENO);
 	if (!terminal)
 		return;
+
+	/* Nothing is printed by a program in the background. */
 	foreground = tcgetpgrp(STDOUT_FILENO);
 	group = getpgrp();
 	if (foreground != group)
@@ -409,6 +433,8 @@ xfer_progress_update(
 	now = xfer_clock_us();
 	if (now - progress->printed_us < 1000000)
 		return;
+
+	/* The line is due again. */
 	progress->printed_us = now;
 	text_progress_print(progress);
 }
@@ -512,10 +538,18 @@ text_find_colon(
 	for (at = text; *at != '\0'; at++) {
 		if (*at == '@' && at[1] == '[')
 			bracket = 1;
-		if (*at == ']' && at[1] == ':' && bracket)
+
+		/* A ":" right after the "]" ends a bracketed address. */
+		if (*at == ']' &&
+		    at[1] == ':' &&
+		    bracket)
 			return at + 1;
+
+		/* A ":" outside brackets ends the host. */
 		if (*at == ':' && !bracket)
 			return at;
+
+		/* A "/" first makes the text a local path. */
 		if (*at == '/')
 			return NULL;
 	}
@@ -570,17 +604,25 @@ text_set_authority(
 		host++;
 		for (index = 0; host + index < end && host[index] != ']'; index++)
 			continue;
+
+		/* An unclosed bracket is refused. */
 		if (host + index >= end)
 			return EINVAL;
+
+		/* The host is what the brackets hold. */
 		host_size = index;
 		if (host + index + 1 < end) {
 			if (!with_port || host[index + 1U] != ':')
 				return EINVAL;
+
+			/* The port follows the ":" after the "]". */
 			port = host + index + 2U;
 		}
 	} else if (with_port) {
 		for (index = 0; index < host_size && host[index] != ':'; index++)
 			continue;
+
+		/* A ":" in the host starts the port. */
 		if (index < host_size) {
 			port = host + index + 1U;
 			host_size = index;
@@ -599,9 +641,11 @@ text_set_authority(
 	if (error != 0)
 		return error;
 
-	/* Refuses no host, one that ssh would take for an option, and an "@" that would split it again. */
+	/* Refuses no host and one that ssh would take for an option. */
 	if (place->host[0] == '\0' || place->host[0] == '-')
 		return EINVAL;
+
+	/* An "@" left in the host of a URI would split it again. */
 	at_sign = strchr(place->host, '@');
 	if (with_port && at_sign != NULL)
 		return EINVAL;
@@ -647,7 +691,9 @@ text_decode(
 		}
 
 		/* Refuses a bad escape and an encoded NUL. */
-		if (high < 0 || low < 0 || (high == 0 && low == 0)) {
+		if (high < 0 ||
+		    low < 0 ||
+		    (high == 0 && low == 0)) {
 			free(made);
 			return EINVAL;
 		}
@@ -676,6 +722,8 @@ text_hex_digit(
 	/* The letters of either case. */
 	if (digit >= 'a' && digit <= 'f')
 		return digit - 'a' + 10;
+
+	/* The upper case letters. */
 	if (digit >= 'A' && digit <= 'F')
 		return digit - 'A' + 10;
 
@@ -702,6 +750,8 @@ text_read_port(
 	for (index = 0; index < size; index++) {
 		if (text[index] < '0' || text[index] > '9')
 			return EINVAL;
+
+		/* Appends the digit. */
 		number = number * 10U + (unsigned)(text[index] - '0');
 		if (number > 65535U)
 			return EINVAL;
@@ -746,13 +796,16 @@ text_escape_next(
 	} else {
 		/* Reads one multibyte character. */
 		taken = mbrtowc(&character, (const char *)name, size, state);
-		if (taken == (size_t)-1 || taken == (size_t)-2 || taken == 0 || taken > MB_LEN_MAX) {
+		if (taken == (size_t)-1 ||
+		    taken == (size_t)-2 ||
+		    taken == 0 ||
+		    taken > MB_LEN_MAX) {
 			/* A broken or cut character is escaped one byte at a time. */
 			memset(state, 0, sizeof(*state));
 			taken = 1U;
 		} else if (character > 0x9f) {
 			/* The C1 controls (0x80 to 0x9f) are never printed as they are. */
-			printable = iswprint((wint_t)character) != 0;
+			printable = iswprint((wint_t)character);
 
 			/* A character the width table gives no width is escaped too, so the columns stay true. */
 			width = wcwidth(character);
@@ -769,6 +822,8 @@ text_escape_next(
 	} else {
 		for (index = 0; index < taken; index++)
 			(void)sprintf(piece + index * 4U, "\\%03o", (unsigned)name[index]);
+
+		/* Each escaped byte takes four columns. */
 		*columns = taken * 4U;
 	}
 
@@ -807,8 +862,12 @@ text_progress_print(
 	failed = ioctl(STDOUT_FILENO, TIOCGWINSZ, &window);
 	if (failed == 0 && window.ws_col > 0)
 		width = window.ws_col;
+
+	/* Keeps the line within its buffer. */
 	if (width > TEXT_LINE_MAX / 2U)
 		width = TEXT_LINE_MAX / 2U;
+
+	/* The name gets what the figures leave, and 8 columns on a narrow terminal. */
 	name_width = 8U;
 	if (width > TEXT_FIGURES_WIDTH + 8U)
 		name_width = width - TEXT_FIGURES_WIDTH;
@@ -822,6 +881,8 @@ text_progress_print(
 		piece_size = strlen(piece);
 		if (used + columns > name_width || length + piece_size >= sizeof(line) / 2U)
 			break;
+
+		/* Appends the piece. */
 		memcpy(line + length, piece, piece_size);
 		length += piece_size;
 		used += columns;
@@ -838,12 +899,18 @@ text_progress_print(
 	percent = 100U;
 	if (progress->total > progress->done)
 		percent = progress->done / (progress->total / 100U + 1U);
+
+	/* The speed since the start. */
 	elapsed = (uint64_t)(xfer_clock_us() - progress->started_us);
 	speed = 0;
 	if (elapsed > 0 && progress->done >= progress->first)
 		speed = (progress->done - progress->first) * 1000000U / elapsed;
+
+	/* The count and the speed, each with a unit. */
 	text_format_amount(progress->done, amount, sizeof(amount));
 	text_format_amount(speed, rate, sizeof(rate));
+
+	/* The time left, when the speed is known and it is under 100 hours. */
 	remaining[0] = '\0';
 	if (speed > 0 && progress->total > progress->done) {
 		left = (progress->total - progress->done) / speed;

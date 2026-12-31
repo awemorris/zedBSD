@@ -105,7 +105,9 @@ xfer_link_open(
 	/* Refuses a host that ssh would take for an option before anything starts. */
 	*link = NULL;
 	if (options->server == NULL) {
-		if (place->host == NULL || place->host[0] == '\0' || place->host[0] == '-')
+		if (place->host == NULL ||
+		    place->host[0] == '\0' ||
+		    place->host[0] == '-')
 			return EINVAL;
 	}
 
@@ -117,6 +119,8 @@ xfer_link_open(
 	made = malloc(sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+
+	/* Nothing is open yet. */
 	memset(made, 0, sizeof(*made));
 	made->child = -1;
 	made->to_child = -1;
@@ -134,6 +138,8 @@ xfer_link_open(
 			(void)xfer_link_close(made);
 		else
 			link_free(made);
+
+		/* Reports why the child could not be used. */
 		return error;
 	}
 
@@ -142,8 +148,12 @@ xfer_link_open(
 	now = xfer_link_stop_requests();
 	if (error == 0 && now != before)
 		error = EINTR;
+
+	/* A child still running after a signal is told to end at once. */
 	if (error == EINTR && made->child > 0)
 		(void)kill(made->child, SIGTERM);
+
+	/* A connection that did not come up is ended. */
 	if (error != 0) {
 		(void)xfer_link_close(made);
 		return error;
@@ -182,19 +192,21 @@ xfer_link_next(
 
 	/* Takes a whole reply when there is one. */
 	error = sftp_client_next(link->client, reply);
-	if (error == 0)
-		return 0;
+	if (error != 0) {
+		/* A broken stream ends the connection. */
+		if (error != EAGAIN)
+			return EPIPE;
 
-	/* A broken stream ends the connection. */
-	if (error != EAGAIN)
-		return EPIPE;
+		/* Nothing more can come once the child has closed its output. */
+		if (link->from_child < 0 && link->pending_size == 0)
+			return EPIPE;
 
-	/* Nothing more can come once the child has closed its output. */
-	if (link->from_child < 0 && link->pending_size == 0)
-		return EPIPE;
+		/* No reply yet. */
+		return EAGAIN;
+	}
 
-	/* No reply yet. */
-	return EAGAIN;
+	/* Succeeded: reply holds the next reply. */
+	return 0;
 }
 
 /*
@@ -210,16 +222,20 @@ xfer_link_step(
 	unsigned now;
 	int error;
 
-	/* A signal that arrives during this call ends it. */
+	/* Waits until a reply is whole; a signal that arrives during this call ends it. */
 	before = xfer_link_stop_requests();
 	links[0] = link;
 	for (;;) {
 		error = xfer_link_next(link, reply);
 		if (error != EAGAIN)
 			return error;
+
+		/* A signal that arrived ends the wait. */
 		now = xfer_link_stop_requests();
 		if (now != before)
 			return EINTR;
+
+		/* Moves bytes until a reply may be whole. */
 		error = xfer_link_poll(links, 1U, LINK_POLL_MS);
 		if (error != 0)
 			return EPIPE;
@@ -268,9 +284,13 @@ xfer_link_poll(
 	/* Waits no longer than the signals allow. */
 	if (timeout_ms < 0 || timeout_ms > LINK_POLL_MS)
 		timeout_ms = LINK_POLL_MS;
+
+	/* Waits for the pipes. */
 	ready = poll(descriptors, used, timeout_ms);
 	if (ready < 0 && errno != EINTR)
 		return errno;
+
+	/* Nothing is ready, or the wait was interrupted. */
 	if (ready <= 0)
 		return 0;
 
@@ -278,6 +298,8 @@ xfer_link_poll(
 	for (index = 0; index < used; index++) {
 		if (descriptors[index].revents == 0)
 			continue;
+
+		/* Reads from a child or writes to it. */
 		if (descriptors[index].events == POLLIN)
 			link_read(owners[index]);
 		else
@@ -296,6 +318,7 @@ xfer_link_close(
 	struct xfer_link *link)
 {
 	pid_t waited;
+	int64_t now;
 	int status;
 	int ended;
 
@@ -309,10 +332,12 @@ xfer_link_close(
 	/* Waits for it, then presses harder. */
 	ended = 0;
 	if (link->child > 0) {
-		ended = link_wait_child(link, &status, xfer_clock_us() + LINK_END_WAIT_US);
+		now = xfer_clock_us();
+		ended = link_wait_child(link, &status, now + LINK_END_WAIT_US);
 		if (!ended) {
 			(void)kill(link->child, SIGTERM);
-			ended = link_wait_child(link, &status, xfer_clock_us() + LINK_END_WAIT_US);
+			now = xfer_clock_us();
+			ended = link_wait_child(link, &status, now + LINK_END_WAIT_US);
 		}
 
 		/* A child that ignores SIGTERM is killed, which cannot be refused. */
@@ -349,8 +374,12 @@ xfer_link_keep_status(
 	link->status_code = code;
 	if (size > LINK_STATUS_MAX)
 		size = LINK_STATUS_MAX;
+
+	/* An empty text copies nothing. */
 	if (size > 0)
 		memcpy(link->status_text, text, size);
+
+	/* Keeps how much was copied. */
 	link->status_size = size;
 }
 
@@ -403,6 +432,8 @@ link_install_signals(void)
 	/* Once is enough. */
 	if (link_signals_installed)
 		return;
+
+	/* Marks them installed. */
 	link_signals_installed = 1;
 
 	/* The handler only notes the signal; no SA_RESTART, so a wait returns. */
@@ -410,6 +441,8 @@ link_install_signals(void)
 		failed = sigaction(numbers[index], NULL, &before);
 		if (failed != 0 || before.sa_handler == SIG_IGN)
 			continue;
+
+		/* Takes a signal the program was not started to ignore. */
 		memset(&action, 0, sizeof(action));
 		action.sa_handler = link_note_signal;
 		sigemptyset(&action.sa_mask);
@@ -460,6 +493,8 @@ link_spawn(
 	error = link_make_pipe(to_child);
 	if (error != 0)
 		return error;
+
+	/* And the pipe for the replies. */
 	error = link_make_pipe(from_child);
 	if (error != 0) {
 		(void)close(to_child[0]);
@@ -491,6 +526,8 @@ link_spawn(
 	error = link_set_flags(link->to_child, 1);
 	if (error != 0)
 		return error;
+
+	/* The read end does not block either. */
 	error = link_set_flags(link->from_child, 1);
 	if (error != 0)
 		return error;
@@ -529,6 +566,8 @@ link_make_arguments(
 	/* ssh, then the settings that come first and so win over the config. */
 	if (options->ssh_argument_count > LINK_ARGUMENTS_MAX)
 		return E2BIG;
+
+	/* The command starts with the program. */
 	count = 0;
 	arguments[count] = options->ssh;
 	count++;
@@ -543,7 +582,7 @@ link_make_arguments(
 		count++;
 	}
 
-	/* The port and the user of the place, then the host after "--". */
+	/* The port of the place, when one was given. */
 	if (place->port != 0) {
 		(void)snprintf(port, port_size, "%u", place->port);
 		arguments[count] = "-p";
@@ -566,6 +605,8 @@ link_make_arguments(
 		arguments[count] = "-s";
 		count++;
 	}
+
+	/* The host goes after "--", then what runs there. */
 	arguments[count] = "--";
 	count++;
 	arguments[count] = place->host;
@@ -596,10 +637,12 @@ link_run_child(
 	action.sa_handler = SIG_DFL;
 	(void)sigaction(SIGPIPE, &action, NULL);
 
-	/* The read end of one pipe becomes the input, the write end of the other the output. */
+	/* The read end of one pipe becomes the input. */
 	moved = dup2(to_child[0], STDIN_FILENO);
 	if (moved < 0)
 		_exit(255);
+
+	/* The write end of the other becomes the output. */
 	moved = dup2(from_child[1], STDOUT_FILENO);
 	if (moved < 0)
 		_exit(255);
@@ -631,6 +674,8 @@ link_make_pipe(
 	error = link_set_flags(ends[0], 0);
 	if (error == 0)
 		error = link_set_flags(ends[1], 0);
+
+	/* A pipe that cannot be set up is closed. */
 	if (error != 0) {
 		(void)close(ends[0]);
 		(void)close(ends[1]);
@@ -654,6 +699,8 @@ link_set_flags(
 	failed = fcntl(descriptor, F_SETFD, FD_CLOEXEC);
 	if (failed < 0)
 		return errno;
+
+	/* A descriptor left blocking needs no more. */
 	if (!non_blocking)
 		return 0;
 
@@ -661,6 +708,8 @@ link_set_flags(
 	flags = fcntl(descriptor, F_GETFL);
 	if (flags < 0)
 		return errno;
+
+	/* Adds O_NONBLOCK to the flags there. */
 	failed = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
 	if (failed < 0)
 		return errno;
@@ -685,6 +734,8 @@ link_feed(
 	error = sftp_client_input(link->client, link->pending + link->pending_offset, link->pending_size, &taken);
 	if (error != 0)
 		return error;
+
+	/* Moves past what the client took. */
 	link->pending_offset += taken;
 	link->pending_size -= taken;
 
@@ -708,7 +759,9 @@ link_read(
 	}
 
 	/* A read that would block or was interrupted is tried again later. */
-	if (got < 0 && (errno == EAGAIN || errno == EINTR))
+	if (got < 0 &&
+	    (errno == EAGAIN ||
+	     errno == EINTR))
 		return;
 
 	/* The child has nothing more to say. */
@@ -729,6 +782,8 @@ link_write(
 	output = sftp_client_output(link->client, &size);
 	if (output == NULL)
 		return;
+
+	/* Writes what the pipe takes. */
 	sent = write(link->to_child, output, size);
 	if (sent > 0) {
 		sftp_client_written(link->client, (size_t)sent);
@@ -736,7 +791,9 @@ link_write(
 	}
 
 	/* A write that would block or was interrupted is tried again later. */
-	if (sent < 0 && (errno == EAGAIN || errno == EINTR))
+	if (sent < 0 &&
+	    (errno == EAGAIN ||
+	     errno == EINTR))
 		return;
 
 	/* The child reads no more; its last replies are still read. */
@@ -766,6 +823,8 @@ link_wait_child(
 		waited = waitpid(link->child, status, WNOHANG);
 		if (waited == link->child)
 			return 1;
+
+		/* A child that cannot be waited for is gone. */
 		if (waited < 0 && errno != EINTR) {
 			*status = 0x7f;
 			return 1;
@@ -799,8 +858,12 @@ link_free(
 	/* Closes what is still open. */
 	if (link->to_child >= 0)
 		(void)close(link->to_child);
+
+	/* And the read end. */
 	if (link->from_child >= 0)
 		(void)close(link->from_child);
+
+	/* Releases the client and the state. */
 	sftp_client_close(link->client);
 	free(link);
 }
