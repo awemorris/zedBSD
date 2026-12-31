@@ -156,6 +156,8 @@ int webgpu_client_request_device(struct webgpu_client *client, struct webgpu_dev
 void webgpu_client_device_destroy(struct webgpu_client *client, struct webgpu_device *device, uint64_t token, const struct webgpu_client_unmapping *unmapping);
 int webgpu_client_module_create(struct webgpu_client *client, struct webgpu_module *module, struct webgpu_device *device, char *source, size_t length, const char *label);
 int webgpu_client_module_info(struct webgpu_client *client, struct webgpu_module *module, uint64_t *promise);
+int webgpu_client_compute_pipeline_create(struct webgpu_client *client, struct webgpu_compute_pipeline *pipeline, struct webgpu_device *device, struct webgpu_pipeline_layout *layout, const struct webgpu_stage_descriptor *stage, const char *label, uint64_t *promise);
+int webgpu_client_pipeline_group_layout(struct webgpu_client *client, struct webgpu_object *pipeline, uint32_t index, struct webgpu_group_layout *layout);
 
 /* Promises and replies (client.c). */
 uint64_t webgpu_client_promise(struct webgpu_client *client, enum webgpu_reply_kind kind);
