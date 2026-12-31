@@ -666,10 +666,8 @@ build_state(struct bench *bench, int disk)
 	bench_start(bench, disk);
 	CHECK(wb_idb_transaction_open(bench->database, 1, &transaction) == WB_IDB_OK);
 	for (i = 0; i < SLOTS; i++) {
-		if (pick(10U) < 7U || i == 0) {
-			random_record(&record);
-			put_slot(transaction, i, &record);
-		}
+		random_record(&record);
+		put_slot(transaction, i, &record);
 	}
 	commit_wait(bench, transaction);
 	if (disk != 0)
