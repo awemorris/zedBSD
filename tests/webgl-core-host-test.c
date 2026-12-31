@@ -127,6 +127,7 @@ static void test_resize(struct gpu_share *share, struct reader *reader);
 static unsigned count_descriptors(void);
 static void test_cycles(struct gpu_share *share);
 static void test_lost(struct gpu_share *share, struct reader *reader);
+static void test_lost_alone(struct gpu_share *share, struct reader *reader);
 static void test_expired(struct gpu_share *share, struct reader *reader);
 
 /* Runs the checks and prints the count of those that failed. */
@@ -172,6 +173,7 @@ main(
 	test_resize(share, &reader);
 	test_cycles(share);
 	test_lost(share, &reader);
+	test_lost_alone(share, &reader);
 	test_expired(share, &reader);
 
 	/* The end. */
@@ -1831,7 +1833,7 @@ test_lost(
 	check(right, "two contexts of a session keep their own pictures");
 
 	/* Lost: every context of the session, and no call draws any more. */
-	webgl_context_lose(first);
+	webgl_session_lose(first->session);
 	lost = webgl_context_lost(first) && webgl_context_lost(second);
 	check(lost, "both contexts are lost");
 	error = webgl_context_begin(second);
@@ -1865,6 +1867,125 @@ test_lost(
 		context_end(again, context);
 	}
 	check(right, "a session opened afterwards draws");
+}
+
+/* A context lost alone leaves the other one of its session drawing, and makes objects that nothing takes. */
+static void
+test_lost_alone(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	struct webgl_session *session;
+	struct webgl_context *first;
+	struct webgl_context *second;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	struct paint_shared_image *other;
+	struct webgl_object *buffer;
+	struct webgl_object *texture;
+	struct webgl_object *shader;
+	struct webgl_object *program;
+	struct webgl_object *framebuffer;
+	struct webgl_object *renderbuffer;
+	GLuint fill;
+	GLenum reported;
+	GLenum again;
+	int error;
+	int right;
+	int is;
+
+	attributes_all(&wanted);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &first);
+	if (error != 0) {
+		check(0, "a context to lose alone");
+		return;
+	}
+	error = webgl_context_create(session, 1U, &wanted, 16U, 16U, &second);
+	if (error != 0) {
+		check(0, "a second context to keep");
+		context_end(session, first);
+		return;
+	}
+
+	/* A picture of the first before it is lost, which the page keeps. */
+	fill = 0U;
+	image = NULL;
+	error = webgl_context_begin(first);
+	if (error == 0) {
+		fill = fill_program();
+		error = frame(first, fill, 1.0f, 0.0f, 0.0f, 1.0f, &image);
+	}
+	check(error == 0, "a picture of the context before it is lost");
+
+	/* Only the first goes, and losing it again does nothing. */
+	webgl_context_lose(first);
+	webgl_context_lose(first);
+	check(webgl_context_lost(first), "the context that was lost is lost");
+	check(!webgl_context_lost(second), "the other context of the session is not");
+	check(!webgl_context_device_lost(first), "the device did not go");
+	error = webgl_context_begin(first);
+	check(error == EIO, "begin of the lost one is EIO");
+	error = webgl_context_resize(first, 8U, 8U);
+	check(error == EIO, "resize of the lost one is EIO");
+	paint_shared_image_drop(image);
+	image = NULL;
+	error = webgl_context_present(first, &image);
+	check(error == EIO && image == NULL, "present of the lost one is EIO");
+	reported = webgl_get_error(first);
+	again = webgl_get_error(first);
+	check(reported == WEBGL_CONTEXT_LOST_WEBGL && again == GL_NO_ERROR, "its getError tells of the loss once");
+
+	/* What a lost context makes is there, is nothing, and nothing takes it. */
+	buffer = webgl_create_buffer(first);
+	texture = webgl_create_texture(first);
+	shader = webgl_create_shader(first, GL_VERTEX_SHADER);
+	program = webgl_create_program(first);
+	framebuffer = webgl_create_framebuffer(first);
+	renderbuffer = webgl_create_renderbuffer(first);
+	check(buffer != NULL && texture != NULL && shader != NULL, "a lost context makes buffers, textures and shaders");
+	check(program != NULL && framebuffer != NULL && renderbuffer != NULL, "a lost context makes programs, framebuffers and renderbuffers");
+	is = 0;
+	if (buffer != NULL && texture != NULL && shader != NULL && program != NULL && framebuffer != NULL && renderbuffer != NULL) {
+		is = webgl_is_buffer(first, buffer) || webgl_is_texture(first, texture) || webgl_is_shader(first, shader);
+		is = is || webgl_is_program(first, program) || webgl_is_framebuffer(first, framebuffer) || webgl_is_renderbuffer(first, renderbuffer);
+		check(buffer->name == 0U && program->name == 0U && buffer->deleted, "they have no GL name and count as deleted");
+		webgl_delete_buffer(first, buffer);
+		webgl_delete_texture(first, texture);
+		webgl_delete_shader(first, shader);
+		webgl_delete_program(first, program);
+		webgl_delete_framebuffer(first, framebuffer);
+		webgl_delete_renderbuffer(first, renderbuffer);
+		check(webgl_get_error(first) == GL_NO_ERROR, "deleting them does nothing and records nothing");
+		webgl_object_drop(buffer);
+		webgl_object_drop(texture);
+		webgl_object_drop(shader);
+		webgl_object_drop(program);
+		webgl_object_drop(framebuffer);
+		webgl_object_drop(renderbuffer);
+	}
+	check(!is, "none of them is an object of the context");
+
+	/* The second still draws its own picture. */
+	other = NULL;
+	right = 0;
+	error = webgl_context_begin(second);
+	if (error == 0) {
+		fill = fill_program();
+		error = frame(second, fill, 0.0f, 1.0f, 0.0f, 1.0f, &other);
+	}
+	if (error == 0) {
+		error = reader_picture(reader, other);
+		if (error == 0)
+			right = reader_is(reader, 8U, 8U, 0, 255, 0, 255);
+		paint_shared_image_drop(other);
+	}
+	check(right, "the other context draws after the loss");
+
+	/* The end of the lost one and of the other. */
+	webgl_context_destroy(first);
+	webgl_context_destroy(second);
+	webgl_session_close(session);
+	check(1, "the lost context ends");
 }
 
 /* A submission that does not end in time loses the context: nothing it still uses is recorded into or freed. */

@@ -33,7 +33,7 @@ static int texture_mipmap_check(struct webgl_context *context, const struct webg
 static void texture_mipmap_record(struct webgl_context *context, struct webgl_texture *texture, unsigned faces);
 
 /*
- * Makes a texture for the page, with one hold.  NULL when the context is lost
+ * Makes a texture for the page, with one hold; a lost context's has no GL name.
  * or there is no memory.
  */
 struct webgl_object *
@@ -46,10 +46,12 @@ webgl_create_texture(
 	int lost;
 	int begun;
 
-	/* A lost context makes nothing. */
+	/* A lost context gives an object OpenGL ES knows nothing of. */
 	lost = webgl_context_lost(context);
-	if (lost)
-		return NULL;
+	if (lost) {
+		object = webgl_context_lost_object(context, WEBGL_TEXTURE, sizeof(*texture));
+		return object;
+	}
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return NULL;
