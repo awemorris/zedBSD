@@ -340,7 +340,14 @@ commit_build(
 	if (error != 0)
 		return WB_IDB_FAILED;
 
-	/* Changes, one after another, until the record is long enough. */
+	/*
+	 * Changes, one after another, until the record is long enough.  A change
+	 * that passes the log's rules fits an empty record: it holds at most two
+	 * keys and their originals, each of WB_IDB_KEY_MAX at most, and a value of
+	 * WB_IDB_PAYLOAD_INSIDE_MAX at most, far below a storage record even after
+	 * WB_IDB_LOG_PART.  Were one not to fit, the record would hold no change,
+	 * its end would be refused and the commit would fail.
+	 */
 	for (;;) {
 		more = commit_cursor_seek(&commits->cursor);
 		if (more == 0)
