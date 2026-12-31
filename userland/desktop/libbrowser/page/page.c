@@ -283,7 +283,6 @@ static int page_layout_parallel_verify(struct page *page, const struct page_layo
 static int page_gate_boxless(void *context, const struct dom_node *node);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_reframe_work(void *argument);
-static int page_reframe_verify(struct page *page, const struct paint_scene *scene);
 static int page_reframe_regions(struct page *page, const struct paint_scene *old, const struct layout_box *const *boxes, size_t count, struct wb_vector *regions);
 static int page_paint_marks_over(struct page *page, const struct layout_box *const *boxes, size_t count);
 static int page_paint_node_inside(const struct page *page, const struct dom_node *node, const struct layout_box *const *boxes, size_t count);
@@ -10801,7 +10800,7 @@ page_reframe_work(
 	/* With the cache being verified, a scene made again is compared with the page painted whole, which takes its place when they differ. */
 	mode = page_cache_mode();
 	if (error == 0 && args->made != NULL && mode == PAGE_CACHE_VERIFY) {
-		error = page_reframe_verify(page, args->made);
+		error = page_paint_verify_scene(page, args->made);
 		if (error != 0) {
 			paint_scene_release(args->made);
 			args->made = NULL;
@@ -10930,17 +10929,25 @@ page_paint_node_inside(
 
 /*
  * Compares a scene made again with the page painted whole into a list of its own, without changing what the page painted
- * (a verify).  Reports 0 when they draw the same, EAGAIN when they differ (told on standard error and counted), or an error.
+ * (a verify).  The two are compared where the drawing puts their items at the scroll the page is laid out for.  Reports 0
+ * when they draw the same, EAGAIN when they differ (told on standard error and counted), or an error.
  */
-static int
-page_reframe_verify(
+int
+page_paint_verify_scene(
 	struct page *page,
 	const struct paint_scene *scene)
 {
 	struct paint_list whole;
+	const struct paint_item *item;
 	const char *name;
+	layout_unit scroll_y;
+	layout_unit painted_scroll;
+	layout_unit scene_baked;
+	layout_unit whole_baked;
 	size_t at;
 	size_t grown;
+	size_t skipped;
+	uint32_t pin;
 	int was_verifying;
 	int error;
 
@@ -10964,11 +10971,28 @@ page_reframe_verify(
 		return error;
 	}
 
-	/* The two, item by item. */
+	/* The two, item by item (the scene painted at the scroll the tree is placed for). */
 	page->cache.scenes++;
+	scroll_y = page->layout.sticky_scroll;
+	painted_scroll = scroll_y;
 	grown = 0;
-	name = paint_scene_differs(scene, &whole, &at, &grown);
+	skipped = 0;
+	name = paint_scene_differs(scene, &whole, scroll_y, painted_scroll, &at, &grown, &skipped);
 	page->cache.scene_grown += grown;
+	page->cache.scene_skipped += skipped;
+
+	/* The pin of the item that differs and how far each side had moved its box, for the line that tells it. */
+	pin = 0;
+	scene_baked = 0;
+	whole_baked = 0;
+	if (name != NULL && at < scene->list.items.count) {
+		item = wb_vector_at(&scene->list.items, at);
+		pin = item->pin;
+		if (pin < scene->list.pin_count)
+			scene_baked = scene->list.pins[pin].baked;
+		if (pin < whole.pin_count)
+			whole_baked = whole.pins[pin].baked;
+	}
 	paint_release(&whole);
 	if (name == NULL)
 		return 0;
@@ -10976,9 +11000,11 @@ page_reframe_verify(
 	/* A difference, told and counted. */
 	page->cache.mismatches++;
 	if (at == SIZE_MAX)
-		fprintf(stderr, "layout-cache: scene mismatch at=- field=%s\n", name);
+		fprintf(stderr, "layout-cache: scene mismatch at=- field=%s pin=%u baked=%d/%d scroll=%d/%d\n",
+		    name, pin, scene_baked, whole_baked, painted_scroll, scroll_y);
 	else
-		fprintf(stderr, "layout-cache: scene mismatch at=%zu field=%s\n", at, name);
+		fprintf(stderr, "layout-cache: scene mismatch at=%zu field=%s pin=%u baked=%d/%d scroll=%d/%d\n",
+		    at, name, pin, scene_baked, whole_baked, painted_scroll, scroll_y);
 	return EAGAIN;
 }
 
@@ -11929,14 +11955,15 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu scene_skipped=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
 	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
-	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.frames,
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.scene_skipped,
+	    (unsigned long long)page->cache.frames,
 	    (unsigned long long)wb_stats_get(WB_STAT_STYLE_FRAME_ENGINES_COUNT), (unsigned long long)page->cache.frame_verified,
 	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts,
 	    (unsigned long long)page->cache.sizes_kept, (unsigned long long)page->cache.sizes_laid);
