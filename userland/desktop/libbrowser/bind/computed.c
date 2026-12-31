@@ -8105,14 +8105,23 @@ computed_contain(
 	return 0;
 }
 
-/* Whether an element is one a theme draws when its appearance is auto: a form control, a meter or a progress bar. */
+/* Whether an element is one a theme draws when its appearance is auto: a form control (not a hidden or a file input), a meter or a progress bar. */
 static int
 computed_control(
 	const struct dom_element *element)
 {
+	int type;
+
+	/* An input is one but for the types whose look the user agent's sheet takes away. */
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-	return element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_SELECT ||
+	if (element->tag == DOM_TAG_INPUT) {
+		type = dom_input_type(element);
+		return type != DOM_INPUT_HIDDEN && type != DOM_INPUT_FILE;
+	}
+
+	/* The other controls the theme draws. */
+	return element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_SELECT ||
 	    element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_METER || element->tag == DOM_TAG_PROGRESS;
 }
 

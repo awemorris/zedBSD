@@ -28839,6 +28839,7 @@ static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e'
 
 static double values_computed_measure(const struct css_custom_metrics *metrics, int measure);
 static double values_computed_root_measure(const struct css_custom_metrics *metrics, int measure);
+static double values_computed_query(const struct css_custom_metrics *metrics, int unit);
 static int values_computed_sum(const struct css_calc_sum *sum, const struct css_custom_metrics *metrics, double *px, double *percent, int *has_percent);
 static int values_computed_pick(const struct css_calc *calc, const struct css_custom_metrics *metrics, double *px);
 static int values_computed_resolution(const struct css_token *in, size_t count, struct css_token *out, size_t *out_count);
@@ -28952,6 +28953,36 @@ values_computed_root_measure(
 	return (double)measured;
 }
 
+/* The size a container-relative unit (CSS_DUNIT_CQ*) is a hundredth of, asked only for the axes the unit takes. */
+static double
+values_computed_query(
+	const struct css_custom_metrics *metrics,
+	int unit)
+{
+	double width;
+	double height;
+
+	switch (unit) {
+	case CSS_DUNIT_CQW:
+		return (double)metrics->query_size(metrics->query_context, 0);
+	case CSS_DUNIT_CQH:
+		return (double)metrics->query_size(metrics->query_context, 1);
+	case CSS_DUNIT_CQI:
+		return (double)metrics->query_size(metrics->query_context, metrics->vertical);
+	case CSS_DUNIT_CQB:
+		return (double)metrics->query_size(metrics->query_context, !metrics->vertical);
+	default:
+		break;
+	}
+
+	/* cqmin and cqmax take the smaller or the larger of both. */
+	width = (double)metrics->query_size(metrics->query_context, 0);
+	height = (double)metrics->query_size(metrics->query_context, 1);
+	if (unit == CSS_DUNIT_CQMIN)
+		return fmin(width, height);
+	return fmax(width, height);
+}
+
 /* The pixels a length of a unit (CSS_DUNIT_*) stands for; 0 when the unit is not one the value can be computed with. */
 static int
 values_computed_unit(
@@ -29044,6 +29075,16 @@ values_computed_unit(
 	case CSS_DUNIT_VMAX:
 		*px = number * fmax(metrics->viewport_width, metrics->viewport_height) / 100.0;
 		return 1;
+	case CSS_DUNIT_CQW:
+	case CSS_DUNIT_CQH:
+	case CSS_DUNIT_CQI:
+	case CSS_DUNIT_CQB:
+	case CSS_DUNIT_CQMIN:
+	case CSS_DUNIT_CQMAX:
+		if (metrics->query_size == NULL)
+			return 0;
+		*px = number * values_computed_query(metrics, unit) / 100.0;
+		return 1;
 	default:
 		return 0;
 	}
@@ -29051,7 +29092,7 @@ values_computed_unit(
 
 /*
  * The pixels and the percentage of one sum of a calculation of lengths (*has_percent: it has a percentage, even of zero); 0 when it
- * holds a length the value cannot be computed with (a container's, or a relative one without the metrics).
+ * holds a length the value cannot be computed with (a relative one without the metrics, a container's without its size).
  */
 static int
 values_computed_sum(
@@ -29064,11 +29105,27 @@ values_computed_sum(
 	double nested;
 	double small;
 	double large;
+	int queried;
 
-	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
-	    sum->cqmin != 0.0f || sum->cqmax != 0.0f)
+	queried = sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f;
+	if (queried && (metrics == NULL || metrics->query_size == NULL))
 		return 0;
 	*px = sum->px;
+
+	/* Each container's unit asks its size only when the sum has it. */
+	if (sum->cqw != 0.0f)
+		*px += (double)sum->cqw * values_computed_query(metrics, CSS_DUNIT_CQW) / 100.0;
+	if (sum->cqh != 0.0f)
+		*px += (double)sum->cqh * values_computed_query(metrics, CSS_DUNIT_CQH) / 100.0;
+	if (sum->cqi != 0.0f)
+		*px += (double)sum->cqi * values_computed_query(metrics, CSS_DUNIT_CQI) / 100.0;
+	if (sum->cqb != 0.0f)
+		*px += (double)sum->cqb * values_computed_query(metrics, CSS_DUNIT_CQB) / 100.0;
+	if (sum->cqmin != 0.0f)
+		*px += (double)sum->cqmin * values_computed_query(metrics, CSS_DUNIT_CQMIN) / 100.0;
+	if (sum->cqmax != 0.0f)
+		*px += (double)sum->cqmax * values_computed_query(metrics, CSS_DUNIT_CQMAX) / 100.0;
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f || sum->rem != 0.0f ||
 	    sum->rex != 0.0f || sum->rcap != 0.0f || sum->rch != 0.0f || sum->ric != 0.0f ||
 	    sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||

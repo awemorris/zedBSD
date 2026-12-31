@@ -6,7 +6,7 @@
  */
 
 /*
- * The fixed numbers, varints and runs of storage/indexed-bytes.h.
+ * The fixed numbers, varints, runs and texts of storage/indexed-bytes.h.
  */
 
 #include "storage/indexed-bytes.h"
@@ -172,6 +172,51 @@ wb_idb_run_append(
 }
 
 /*
+ * Appends a text: the number of units, then each unit, low byte first.
+ */
+int
+wb_idb_text_append(
+	struct wb_buffer *out,
+	const struct wb_units *text)
+{
+	unsigned char bytes[2];
+	size_t before;
+	size_t index;
+	int error;
+
+	/* Refuses a missing buffer or text, or a text that says units and has none. */
+	if (out == NULL || text == NULL)
+		return EINVAL;
+	if (text->data == NULL && text->length != 0)
+		return EINVAL;
+
+	/* Appends the number of units, keeping where the buffer ended. */
+	before = out->length;
+	error = wb_idb_varint_append(out, (uint64_t)text->length);
+	if (error != 0)
+		return error;
+
+	/* Appends each unit, low byte first. */
+	for (index = 0;
+	     index < text->length;
+	     index++) {
+		bytes[0] = (unsigned char)(text->data[index] & 0xffU);
+		bytes[1] = (unsigned char)(text->data[index] >> 8);
+
+		/* A unit there is no room for takes the whole text back out. */
+		error = wb_buffer_append(out, bytes, sizeof(bytes));
+		if (error != 0) {
+			out->length = before;
+			out->data[before] = '\0';
+			return error;
+		}
+	}
+
+	/* Succeeded: the text is at the end. */
+	return 0;
+}
+
+/*
  * Reads a varint in its shortest form.
  */
 int
@@ -244,5 +289,45 @@ wb_idb_run_read(
 	*run = bytes + *at;
 	*run_length = (size_t)said;
 	*at += (size_t)said;
+	return 0;
+}
+
+/*
+ * Reads a text: the number of units, then each unit, low byte first.
+ */
+int
+wb_idb_text_read(
+	const unsigned char *bytes,
+	size_t length,
+	size_t *at,
+	struct wb_units *text)
+{
+	uint64_t said;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* Reads the number of units, which must fit in the bytes that remain. */
+	error = wb_idb_varint_read(bytes, length, at, &said);
+	if (error != 0)
+		return error;
+	if (said > (uint64_t)((length - *at) / 2U))
+		return EINVAL;
+	count = (size_t)said;
+
+	/* Makes room for all of them at once. */
+	error = wb_units_reserve(text, count);
+	if (error != 0)
+		return error;
+
+	/* Takes each unit, low byte first. */
+	for (index = 0;
+	     index < count;
+	     index++)
+		text->data[text->length + index] = (uint16_t)(bytes[*at + 2U * index] | (bytes[*at + 2U * index + 1U] << 8));
+	text->length += count;
+	*at += 2U * count;
+
+	/* Succeeded: the units are appended. */
 	return 0;
 }
