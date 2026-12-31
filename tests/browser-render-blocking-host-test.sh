@@ -5,7 +5,10 @@
 # parser stopped, and animation frames (with pagereveal) wait for what blocks
 # the rendering: a blocking=render script, module or style sheet, an expected
 # element and a parser-blocking script of the head.  A wait ends too when a
-# script fails before anything is fetched, or its blocking attribute goes.
+# script fails before anything is fetched, or its blocking attribute goes, and
+# the frames never wait for ever: an expected element that does not come is
+# given up at the parse's end, and whatever has not come after thirty seconds
+# is waited for no more (this case takes that long).
 # Last line: browser-render-blocking-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-render-blocking-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -17,7 +20,8 @@ work=${1:-$root/build/tmp/browser-render-blocking-host-test}
 mkdir -p "$work"
 status=0
 
-# Serves the work directory, answering after the seconds the query's d= says.
+# Serves the work directory, answering after the seconds the query's d= says,
+# or, with t=, sending a script's body slowly over that many seconds.
 cat > "$work/server.py" <<'PY'
 import functools
 import http.server
@@ -30,7 +34,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         time.sleep(float(query.get('d', ['0'])[0]))
-        super().do_GET()
+        if 't' in query:
+            self.slowly(float(query['t'][0]))
+        else:
+            super().do_GET()
+
+    # A body that keeps coming, so that the client's read does not time out.
+    def slowly(self, seconds):
+        with open(self.translate_path(self.path), 'rb') as served:
+            body = served.read()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/javascript')
+        self.end_headers()
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.wfile.write(b'\n')
+            self.wfile.flush()
+            time.sleep(min(5.0, max(0.0, end - time.monotonic())))
+        self.wfile.write(body)
 
     def log_message(self, *arguments):
         pass
@@ -57,11 +78,11 @@ if [ -z "$port" ]; then
 	exit 1
 fi
 
-# check NAME EXPECTED: runs $work/NAME.html and compares the lines it marks.
+# check NAME EXPECTED [SETTLE_MS]: runs $work/NAME.html and compares the lines it marks.
 check() {
 	name=$1
 	printf '%s\n' "$2" > "$work/$name.expected"
-	timeout 60 "$browser" --run --async --settle-ms=600 "http://127.0.0.1:$port/$name.html" 2>&1 |
+	timeout 60 "$browser" --run --async --settle-ms="${3:-600}" "http://127.0.0.1:$port/$name.html" 2>&1 |
 		sed -n 's/^.*@@ //p' > "$work/$name.out"
 	if diff -u "$work/$name.expected" "$work/$name.out"; then
 		echo "PASS $name"
@@ -237,6 +258,28 @@ else
 	cat "$work/failed.out"
 	status=1
 fi
+
+# An expected element that never comes is given up when the parse ends.
+cat > "$work/missing.html" <<PAGE
+<!DOCTYPE html><head>$log
+<link rel="expect" blocking="render" href="#nothing">
+<script>requestAnimationFrame(function(){log("frame")})</script>
+</head><body><script src="body.js?d=0.4"></script><script>log("parsed")</script>
+PAGE
+check missing 'body
+parsed
+frame'
+
+# At thirty seconds the frames come although what was marked has not: the script itself comes later.
+cat > "$work/limit.html" <<PAGE
+<!DOCTYPE html><head>$log
+<script async blocking="render" src="late.js?t=34"></script>
+<script>requestAnimationFrame(function(){log("frame held=" + (performance.now() >= 29000))})</script>
+</head><body><script>log("parsed")</script>
+PAGE
+check limit 'parsed
+frame held=true
+late' 20000
 
 if [ "$status" = 0 ]; then
 	echo "browser-render-blocking-host-test: PASS"
