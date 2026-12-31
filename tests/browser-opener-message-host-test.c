@@ -1455,6 +1455,8 @@ test_location_alternating(void)
 	static char url[256];
 	static char script[768];
 	unsigned round;
+	unsigned before;
+	int64_t end;
 	int error;
 
 	a = view_make(0U);
@@ -1463,16 +1465,22 @@ test_location_alternating(void)
 	give(a, "peer", b->number);
 	url_of(url, sizeof(url), 0U, "/");
 	snprintf(script, sizeof(script),
-	    "window.reads = 0; window.bad = 0; window.seen = 0; window.refused = 0; window.round = function () { for (var i = 0; i < 200; i++) { reads++; try { var h = peer.location.href;"
+	    "window.reads = 0; window.bad = 0; window.seen = 0; window.refused = 0; window.round = function () { for (var i = 0; i < 100; i++) { reads++; try { var h = peer.location.href;"
 	    " if (h === 'about:blank' || h.indexOf('%s') === 0) seen++; else bad++; } catch (e) { if (e.name === 'SecurityError') refused++; else bad++; } } };", url);
 	run(a, script);
 	for (round = 0; round < 10U; round++) {
+		/* Reads of the page it shows, then while it is on its way to the other origin. */
+		run(a, "round();");
 		url_of(url, sizeof(url), (round & 1U) == 0U ? 1U : 0U, "/b.html");
+		before = b->committed;
 		error = browser_view_load(b->view, url);
 		check(error == 0, "the window moves", strerror(error));
 		run(a, "round();");
-		pump_all(30);
-		run(a, "");
+		end = now_ms() + STEP_MS;
+		while (b->committed == before && now_ms() < end)
+			pump_all(2);
+		check(b->committed > before, "the moved page is shown", url);
+		pump_all(50);
 	}
 	expect(a, "reads", "2000", "every read was made");
 	expect(a, "bad", "0", "each read gave this origin's address or threw");
