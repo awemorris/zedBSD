@@ -44,7 +44,8 @@ enum intern_kind {
 	INTERN_SHAPE_POINTS,
 	INTERN_SHAPE_COMMANDS,
 	INTERN_BORDER_IMAGE,
-	INTERN_NAME_LINES
+	INTERN_NAME_LINES,
+	INTERN_MASK_LAYERS
 };
 
 /* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
@@ -60,6 +61,7 @@ union intern_item {
 	struct css_length point[2];
 	struct css_shape_command command;
 	struct css_border_image border_image;
+	struct css_mask_more mask_layers;
 };
 
 /*
@@ -448,6 +450,30 @@ css_intern_border_image(
 }
 
 /*
+ * Finds or adds the lists of a mask's layers.  Their image, gradient and
+ * image-set pointers are the caller's and are kept as they are.
+ */
+int
+css_intern_mask_layers(
+	struct css_intern *table,
+	const struct css_mask_more *more,
+	const struct css_mask_more **kept)
+{
+	const void *found;
+	int error;
+
+	/* One value of the whole struct. */
+	*kept = NULL;
+	error = intern_add(table, INTERN_MASK_LAYERS, more, 1, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the lists are in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
  * Finds or adds the line names of a template's tracks, the whole run of them
  * (the value's count is its bytes).
  */
@@ -497,6 +523,9 @@ css_intern_mark_style(
 
 	/* The border image a transition or an animation mixed (the others are the engine's arena's). */
 	intern_mark(table, INTERN_BORDER_IMAGE, style->border_image, style->border_image != NULL ? 1 : 0);
+
+	/* The mask's lists a transition mixed (the others are the engine's arena's). */
+	intern_mark(table, INTERN_MASK_LAYERS, style->mask_more, style->mask_more != NULL ? 1 : 0);
 
 	/* The shapes of clip-path and shape-outside a transition mixed (the others are the engine's arena's). */
 	intern_mark_shape(table, style->clip_shape);
@@ -648,6 +677,8 @@ intern_item_bytes(
 		return sizeof(struct css_shape_command);
 	case INTERN_BORDER_IMAGE:
 		return sizeof(struct css_border_image);
+	case INTERN_MASK_LAYERS:
+		return sizeof(struct css_mask_more);
 	default:
 		return sizeof(struct css_track);
 	}
