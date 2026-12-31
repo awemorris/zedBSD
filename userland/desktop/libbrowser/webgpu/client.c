@@ -94,6 +94,8 @@ webgpu_client_put(
 	const struct webgpu_command_info *info;
 	struct webgpu_chunk *chunk;
 	struct webgpu_block block;
+	const struct webgpu_chunk *queued;
+	uint64_t weight;
 	int error;
 
 	/* The payload of the operation is the one its row says. */
@@ -120,8 +122,13 @@ webgpu_client_put(
 		chunk->weight += block.size;
 	}
 
+	/* The bytes waiting in the chunks, of which there are few. */
+	weight = 0;
+	for (queued = client->stream.first; queued != NULL; queued = queued->next)
+		weight += queued->weight;
+
 	/* A page that waits for an answer, or has queued a lot, has its commands run now. */
-	if (info->flush != 0 || client->stream.count >= WEBGPU_CLIENT_CHUNKS)
+	if (info->flush != 0 || client->stream.count >= WEBGPU_CLIENT_CHUNKS || weight >= WEBGPU_CLIENT_WEIGHT)
 		webgpu_client_flush(client);
 
 	/* Succeeded: the command is queued or handed on. */
@@ -405,6 +412,108 @@ webgpu_client_module_info(
 	*promise = number;
 
 	/* Succeeded: the promise waits. */
+	return 0;
+}
+
+/*
+ * Queues createComputePipeline, or createComputePipelineAsync when promise is
+ * not NULL (*promise is then the number of the PIPELINE reply): 0, or ENOMEM
+ * when the client has failed.  The pipeline is the page's new handle, layout
+ * NULL for "auto".
+ */
+int
+webgpu_client_compute_pipeline_create(
+	struct webgpu_client *client,
+	struct webgpu_compute_pipeline *pipeline,
+	struct webgpu_device *device,
+	struct webgpu_pipeline_layout *layout,
+	const struct webgpu_stage_descriptor *stage,
+	const char *label,
+	uint64_t *promise)
+{
+	struct webgpu_command_compute_pipeline command;
+	struct webgpu_tail tails[3];
+	char copy[WEBGPU_CLIENT_LABEL_ROOM];
+	enum webgpu_op op;
+	uint64_t number;
+	size_t text_size;
+	size_t end;
+	uint32_t index;
+	int error;
+
+	/* The text goes as far as the last name in it. */
+	text_size = 0;
+	if (stage->entry_given != 0)
+		text_size = (size_t)stage->entry + stage->entry_length;
+
+	for (index = 0; index < stage->constant_count; index++) {
+		end = (size_t)stage->constants[index].name + stage->constants[index].length;
+		if (end > text_size)
+			text_size = end;
+	}
+
+	/* The Async call answers a promise. */
+	op = WEBGPU_OP_COMPUTE_PIPELINE;
+	number = 0;
+	if (promise != NULL) {
+		op = WEBGPU_OP_COMPUTE_PIPELINE_ASYNC;
+		number = webgpu_client_promise(client, WEBGPU_REPLY_PIPELINE);
+		if (number == 0)
+			return ENOMEM;
+
+		*promise = number;
+	}
+
+	/* The text, the constants and the label go with the command. */
+	memset(&command, 0, sizeof(command));
+	command.device = device;
+	command.pipeline = pipeline;
+	command.layout = layout;
+	command.stage = *stage;
+	command.promise = number;
+	tails[0].bytes = NULL;
+	if (text_size != 0)
+		tails[0].bytes = stage->text;
+	tails[0].size = text_size;
+	tails[0].place = (uint32_t)(offsetof(struct webgpu_command_compute_pipeline, stage) + offsetof(struct webgpu_stage_descriptor, text));
+	tails[1].bytes = NULL;
+	if (stage->constant_count != 0)
+		tails[1].bytes = stage->constants;
+	tails[1].size = stage->constant_count * sizeof(struct webgpu_constant);
+	tails[1].place = (uint32_t)(offsetof(struct webgpu_command_compute_pipeline, stage) + offsetof(struct webgpu_stage_descriptor, constants));
+	webgpu_client_label_tail(&tails[2], label, copy, (uint32_t)offsetof(struct webgpu_command_compute_pipeline, label));
+	error = webgpu_client_put(client, op, &command, sizeof(command), tails, 3);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pipeline is made on the device's thread. */
+	return 0;
+}
+
+/*
+ * Queues getBindGroupLayout into the page's new handle: 0, or ENOMEM when the
+ * client has failed.
+ */
+int
+webgpu_client_pipeline_group_layout(
+	struct webgpu_client *client,
+	struct webgpu_object *pipeline,
+	uint32_t index,
+	struct webgpu_group_layout *layout)
+{
+	struct webgpu_command_pipeline_group_layout command;
+	int error;
+
+	/* The pipeline, the index and the handle to fill. */
+	memset(&command, 0, sizeof(command));
+	command.pipeline = pipeline;
+	command.index = index;
+	command.layout = layout;
+	error = webgpu_client_put(client, WEBGPU_OP_PIPELINE_GROUP_LAYOUT, &command, sizeof(command), NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the handle is filled on the device's thread. */
 	return 0;
 }
 
