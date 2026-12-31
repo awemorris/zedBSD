@@ -29,6 +29,8 @@
 
 #include <stdint.h>
 
+struct webgpu_view;
+
 /* What a page gave as one entry of a bind group: exactly one resource. */
 struct webgpu_binding_value {
 	uint32_t binding;
@@ -59,5 +61,6 @@ void webgpu_group_free(struct webgpu_object *object);
 /* What a bound group uses (group-uses.c): the uses it adds to a scope, and what of it can no longer be used. */
 int webgpu_group_uses(const struct webgpu_group *group, struct webgpu_scope *scope, struct webgpu_conflict *conflict);
 const struct webgpu_object *webgpu_group_unfit(const struct webgpu_group *group);
+void webgpu_group_view_range(const struct webgpu_view *view, struct webgpu_range *range);
 
 #endif

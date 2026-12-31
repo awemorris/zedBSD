@@ -1007,7 +1007,7 @@ media_native_decoding(
 	*result = vm_value_int32(0);
 	if (answer != MEDIA_TYPE_PROBABLY)
 		return 0;
-	if (kinds != kind)
+	if ((kinds & (MEDIA_TYPE_VIDEO | MEDIA_TYPE_AUDIO)) != kind)
 		return 0;
 	*result = vm_value_int32(DECODING_SUPPORTED);
 
