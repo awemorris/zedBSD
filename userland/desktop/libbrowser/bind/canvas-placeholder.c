@@ -32,6 +32,7 @@
 #include "bind/canvas-placeholder.h"
 
 #include "bind/bind.h"
+#include "bind/webgl.h"
 #include "js/builtin.h"
 
 #include <errno.h>
@@ -402,6 +403,10 @@ canvas_placeholder_deliver_one(
 	if (status != 0)
 		return status;
 
+	/* A WebGL drawing buffer that was read goes back to its first values unless it is preserved. */
+	if (drawn && offscreen->mode == CANVAS_OFFSCREEN_WEBGL)
+		bind_webgl_offscreen_delivered(offscreen);
+
 	/* Succeeded: the canvas has it. */
 	return 0;
 }
@@ -572,6 +577,10 @@ bind_canvas_away_picture(
 		status = bind_image_bitmap_make(realm, &taken, 1, &items[2]);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
+
+		/* A WebGL drawing buffer that is sent goes back to its first values unless it is preserved. */
+		if (offscreen->mode == CANVAS_OFFSCREEN_WEBGL)
+			bind_webgl_offscreen_delivered(offscreen);
 	}
 	items[0] = vm_value_int32(width);
 	items[1] = vm_value_int32(height);

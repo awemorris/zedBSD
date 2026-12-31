@@ -59,7 +59,7 @@ struct rf_change;		/* one changed file, from the MODIFY until the server has it 
 enum rf_change_end {
 	RF_CHANGE_SAME,			/* it did not change it */
 	RF_CHANGE_CHANGED,
-	RF_CHANGE_UNUSED		/* a truncating open that nobody used */
+	RF_CHANGE_UNUSED		/* a truncating open that nobody used; thrown away only while nothing of it was sent */
 };
 
 void rf_changes_defaults(struct rf_changes_options *options);	/* the numbers above; the rest zero */
@@ -73,12 +73,14 @@ void rf_changes_close(struct rf_changes *changes);	/* after rf_changes_halt and 
  * server, or one that tells neither a time nor a count of changes (a truncating
  * open answers the same).  A copy whose number is 0 after a failure has left
  * the cache for the directory of the changes: the caller reads on with its
- * descriptor and does not give the copy back.
+ * descriptor and does not give the copy back.  EBUSY: a change of the same
+ * path is there on another node.
  */
 int rf_changes_begin(struct rf_changes *changes, uint64_t node, struct rf_copy *copy, struct rf_change **change);
 /*
  * A truncating OPEN.  A change of the node that was there is held back, and
  * lives on when this one ends unused.  *descriptor: O_RDWR, the caller's.
+ * EBUSY: a change of the same path is there on another node.
  */
 int rf_changes_begin_empty(struct rf_changes *changes, uint64_t node, const char *path, const struct rf_version *seen, struct rf_change **change, int *descriptor);
 /* Another OPEN of a node: ENOENT when it has no change.  0: the caller uses it; *descriptor: O_RDWR, the caller's. */

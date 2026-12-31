@@ -247,6 +247,18 @@
 #define CHECK_SINGLE_SQRT	((unsigned)VM_MASM_ARITHMETIC_COUNT)
 #define CHECK_SINGLE_KINDS	(CHECK_SINGLE_SQRT + 1U)
 
+/* The kinds of a conversion, from the double or single in fa or the register a to fdst, or to the register dst. */
+#define CHECK_CONVERT_PROMOTE	0	/* a single to a double */
+#define CHECK_CONVERT_DEMOTE	1	/* a double to a single */
+#define CHECK_CONVERT_FROM_I64	2	/* an int64 to a double */
+#define CHECK_CONVERT_FROM_I64_SINGLE	3	/* an int64 to a single */
+#define CHECK_CONVERT_TO_I64	4	/* a double in int64's range to an int64 */
+#define CHECK_CONVERT_KINDS	5U
+
+/* The largest double below 2 to the 63, and 2 to the 63. */
+#define CHECK_INT64_DOUBLE_MAX	9223372036854774784.0
+#define CHECK_INT64_DOUBLE_END	9223372036854775808.0
+
 /* The operations, in runs that the code and the model treat alike. */
 enum masm_check_op {
 	/* One result in dst, from b and a constant alone (check_result). */
@@ -342,7 +354,8 @@ enum masm_check_op {
 	CHECK_FBRANCH,
 	CHECK_FMEMORY,		/* a double loaded and stored */
 	CHECK_F32,		/* an operation on singles, whose kind is the constant */
-	CHECK_FBRANCH32		/* fbranch32 */
+	CHECK_FBRANCH32,	/* fbranch32 */
+	CHECK_CONVERT		/* a conversion, whose kind is the constant */
 };
 
 /*
@@ -779,6 +792,7 @@ static int check_far_doubles(struct masm_check *check);
 static int check_double_comparisons(struct masm_check *check, enum masm_check_op op);
 static int check_double_memory(struct masm_check *check);
 static int check_singles(struct masm_check *check);
+static int check_conversions(struct masm_check *check);
 static int check_displacement_fits(enum masm_check_op op, enum vm_masm_reg base, int32_t disp);
 static int check_displacement_taken(enum masm_check_op op, int32_t disp);
 static void check_case_init(struct masm_check_case *c, enum masm_check_op op, uint32_t inputs);
@@ -804,6 +818,8 @@ static uint32_t check_frame_other(const struct masm_check_case *c);
 static void check_write_nested(struct masm_check *check, struct vm_masm *m);
 static void check_write_double(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_single(struct vm_masm *m, const struct masm_check_case *c);
+static void check_write_single_result(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
+static void check_write_convert(struct vm_masm *m, const struct masm_check_case *c);
 static int32_t check_double_disp(enum vm_masm_freg reg);
 static void check_write_comparison(struct vm_masm *m, const struct masm_check_case *c);
 static int check_run_all(struct masm_check *check);
@@ -826,6 +842,8 @@ static void check_model_double(struct masm_check *check, const struct masm_check
 static double check_arithmetic(enum masm_check_op op, double a, double b);
 static uint32_t check_single(const struct masm_check_case *c, uint32_t a, uint32_t b);
 static float check_float_of(uint32_t bits);
+static uint32_t check_single_bits(float value);
+static void check_model_convert(struct masm_check *check, const struct masm_check_case *c);
 static int check_seen_arguments(struct masm_check *check, const struct masm_check_case *c);
 static uint64_t check_result(const struct masm_check_case *c, uint64_t a, uint64_t b);
 static uint64_t check_quotient(const struct masm_check_case *c, uint64_t a, uint64_t b);
@@ -969,6 +987,8 @@ vm_masm_check(
 		failed = check_singles(check);
 	if (failed == 0)
 		failed = check_double_comparisons(check, CHECK_FBRANCH32);
+	if (failed == 0)
+		failed = check_conversions(check);
 
 	/* What was found, and the regions and the state given back. */
 	if (detail != NULL)
@@ -2837,6 +2857,65 @@ check_singles(
 }
 
 /*
+ * Tests the conversions of the widths and of int64: each double register with
+ * every other, or with every integer register that may hold the int64: 0, or 1
+ * with the detail set.
+ */
+static int
+check_conversions(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	unsigned kind;
+	unsigned registers;
+	unsigned results;
+	unsigned first;
+	unsigned count;
+	int failed;
+
+	/* The registers a result may go to: the temporaries and RET. */
+	results = (unsigned)VM_MASM_RET - (unsigned)VM_MASM_T0 + 1U;
+
+	/* Each kind, with its double register in the high part of the number and the other register in the low part. */
+	for (kind = 0; kind < CHECK_CONVERT_KINDS; kind++) {
+		/* The other registers: a double, an integer one that holds the int64, or a result. */
+		first = 0;
+		count = (unsigned)VM_MASM_FREG_COUNT;
+		if (kind == CHECK_CONVERT_FROM_I64 || kind == CHECK_CONVERT_FROM_I64_SINGLE)
+			count = (unsigned)VM_MASM_REG_COUNT;
+		if (kind == CHECK_CONVERT_TO_I64) {
+			first = (unsigned)VM_MASM_T0;
+			count = results;
+		}
+
+		/* One function for each pair. */
+		for (registers = 0; registers < (unsigned)VM_MASM_FREG_COUNT * count; registers++) {
+			check_case_init(&c, CHECK_CONVERT, 32U);
+			c.value = kind;
+			c.number = 100U * kind + registers;
+			c.fdst = (enum vm_masm_freg)(registers / count);
+			c.fa = (enum vm_masm_freg)(registers % count);
+			c.dst = (enum vm_masm_reg)((unsigned)VM_MASM_T0 + registers % results);
+			if (kind == CHECK_CONVERT_FROM_I64 || kind == CHECK_CONVERT_FROM_I64_SINGLE) {
+				c.fa = c.fdst;
+				c.a = (enum vm_masm_reg)(registers % count);
+			}
+			if (kind == CHECK_CONVERT_TO_I64) {
+				c.fa = c.fdst;
+				c.dst = (enum vm_masm_reg)(first + registers % count);
+			}
+			failed = check_add(check, &c);
+			if (failed != 0)
+				return failed;
+		}
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/*
  * Tells whether the machine takes a displacement for an operation on memory:
  * riscv64 takes only a multiple of its width.
  */
@@ -3309,6 +3388,8 @@ check_write_operation(
 		check_write_comparison(m, c);
 	} else if (c->op == CHECK_F32) {
 		check_write_single(m, c);
+	} else if (c->op == CHECK_CONVERT) {
+		check_write_convert(m, c);
 	} else if (c->op >= CHECK_FMOV_FROM) {
 		check_write_double(m, c);
 	} else {
@@ -3805,7 +3886,6 @@ check_write_single(
 	struct vm_masm *m,
 	const struct masm_check_case *c)
 {
-	vm_masm_label done;
 	int32_t disp_a;
 	int32_t disp_b;
 
@@ -3822,19 +3902,74 @@ check_write_single(
 		vm_masm_farith32(m, (enum vm_masm_arithmetic)c->value, c->fdst, c->fa, c->fb);
 	}
 
-	/* Its bits in dst, the canonical NaN's where it is unordered with itself. */
-	done = vm_masm_label_new(m);
-	vm_masm_fmov32_to(m, c->dst, c->fdst);
-	vm_masm_fbranch32(m, VM_MASM_FEQ, c->fdst, c->fdst, done);
-	vm_masm_mov_imm32(m, c->dst, CHECK_SINGLE_NAN);
-	vm_masm_bind(m, done);
-	vm_masm_fmov_from(m, c->fdst, c->dst);
+	/* Its bits in dst and the result's register. */
+	check_write_single_result(m, c->dst, c->fdst);
 
 	/* The inputs' registers, but the result's, hold their doubles again. */
 	if (c->fa != c->fdst)
 		vm_masm_fload64(m, c->fa, VM_MASM_REGS, disp_a);
 	if (c->fb != c->fdst)
 		vm_masm_fload64(m, c->fb, VM_MASM_REGS, disp_b);
+}
+
+/*
+ * Gives the single in src's bits to dst and back to src, the canonical NaN's
+ * where it is unordered with itself.
+ */
+static void
+check_write_single_result(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	vm_masm_label done;
+
+	/* The bits, the canonical NaN's for a NaN. */
+	done = vm_masm_label_new(m);
+	vm_masm_fmov32_to(m, dst, src);
+	vm_masm_fbranch32(m, VM_MASM_FEQ, src, src, done);
+	vm_masm_mov_imm32(m, dst, CHECK_SINGLE_NAN);
+	vm_masm_bind(m, done);
+	vm_masm_fmov_from(m, src, dst);
+}
+
+/*
+ * Writes a conversion: a single is loaded from the words the double registers
+ * came from (the input's register gets its double again when it is not the
+ * result's), and a single result is given as check_write_single_result does.
+ */
+static void
+check_write_convert(
+	struct vm_masm *m,
+	const struct masm_check_case *c)
+{
+	int32_t disp;
+
+	/* The operation. */
+	switch (c->value) {
+	case CHECK_CONVERT_PROMOTE:
+		disp = check_double_disp(c->fa);
+		vm_masm_fload32(m, c->fa, VM_MASM_REGS, disp);
+		vm_masm_fpromote(m, c->fdst, c->fa);
+		if (c->fa != c->fdst)
+			vm_masm_fload64(m, c->fa, VM_MASM_REGS, disp);
+		break;
+	case CHECK_CONVERT_DEMOTE:
+		vm_masm_fdemote(m, c->fdst, c->fa);
+		check_write_single_result(m, c->dst, c->fdst);
+		break;
+	case CHECK_CONVERT_FROM_I64:
+		vm_masm_fcvt_from_i64(m, c->fdst, c->a);
+		break;
+	case CHECK_CONVERT_FROM_I64_SINGLE:
+		vm_masm_fcvt32_from_i64(m, c->fdst, c->a);
+		check_write_single_result(m, c->dst, c->fdst);
+		break;
+	default:
+		/* CHECK_CONVERT_TO_I64. */
+		vm_masm_fcvt_to_i64(m, c->dst, c->fa);
+		break;
+	}
 }
 
 /* Gives the displacement from REGS of the word a double register was loaded from. */
@@ -3945,8 +4080,8 @@ check_run(
 			expected[CHECK_OUT + reg] = registers[CHECK_OUT + reg];
 	}
 
-	/* Which NaN the arithmetic and the square root give is the machine's. */
-	if (c->op >= CHECK_FADD && c->op <= CHECK_FSQRT) {
+	/* Which NaN the arithmetic, the square root and the conversion to a double give is the machine's. */
+	if ((c->op >= CHECK_FADD && c->op <= CHECK_FSQRT) || (c->op == CHECK_CONVERT && c->value == CHECK_CONVERT_PROMOTE)) {
 		f = CHECK_OUT_DOUBLES + (unsigned)c->fdst;
 		not_number = check_is_nan(registers[f]);
 		not_expected = check_is_nan(expected[f]);
@@ -4195,7 +4330,7 @@ check_set_doubles(
 	 * high half, which the code is not to read, and a low half at the edges in
 	 * half of the runs.
 	 */
-	if (c->op == CHECK_F32 || c->op == CHECK_FBRANCH32) {
+	if (c->op == CHECK_F32 || c->op == CHECK_FBRANCH32 || (c->op == CHECK_CONVERT && c->value == CHECK_CONVERT_PROMOTE)) {
 		for (f = 0; f < (unsigned)VM_MASM_FREG_COUNT; f++) {
 			bits = check_random(check);
 			chosen = check_random(check);
@@ -4219,6 +4354,30 @@ check_set_doubles(
 		} else {
 			value += 0.25 * (double)(input % 4U);
 		}
+		bits = check_double_bits(value);
+		check->doubles[c->fa] = bits;
+	}
+
+	/* For a demotion, in half of the runs a double near a single: a single's value with low bits of its own. */
+	if (c->op == CHECK_CONVERT && c->value == CHECK_CONVERT_DEMOTE && input % 2U != 0U) {
+		chosen = check_random(check);
+		low = (uint32_t)(chosen >> 32);
+		value = (double)check_float_of(low);
+		bits = check_double_bits(value);
+		check->doubles[c->fa] = bits | (chosen & UINT64_C(0x3fffffff));
+	}
+
+	/* For an int64, one and a part of 1 that goes away from 0, kept in its range. */
+	if (c->op == CHECK_CONVERT && c->value == CHECK_CONVERT_TO_I64) {
+		whole = check_pick(check);
+		value = (double)(int64_t)whole;
+		if ((int64_t)whole < 0) {
+			value -= 0.25 * (double)(input % 4U);
+		} else {
+			value += 0.25 * (double)(input % 4U);
+		}
+		if (value >= CHECK_INT64_DOUBLE_END)
+			value = CHECK_INT64_DOUBLE_MAX;
 		bits = check_double_bits(value);
 		check->doubles[c->fa] = bits;
 	}
@@ -4819,6 +4978,9 @@ check_model_double(
 		check->doubles[c->fdst] = a;
 		expected[CHECK_FLAG] = a;
 		break;
+	case CHECK_CONVERT:
+		check_model_convert(check, c);
+		break;
 	case CHECK_F32:
 		single = check_single(c, (uint32_t)a, (uint32_t)b);
 		check->doubles[c->fdst] = single;
@@ -4914,11 +5076,75 @@ check_single(
 		break;
 	}
 
-	/* Its bits, any NaN's being the canonical one's. */
-	memcpy(&bits, &result, sizeof(bits));
+	/* Its bits. */
+	bits = check_single_bits(result);
+	return bits;
+}
+
+/* Gives a single's bits, any NaN's being the canonical one's. */
+static uint32_t
+check_single_bits(
+	float value)
+{
+	uint32_t bits;
+
+	/* The same bytes. */
+	memcpy(&bits, &value, sizeof(bits));
 	if ((bits & ~CHECK_SINGLE_SIGN_BIT) > CHECK_SINGLE_INFINITY)
 		bits = (uint32_t)CHECK_SINGLE_NAN;
 	return bits;
+}
+
+/* Does in C what a conversion's code does. */
+static void
+check_model_convert(
+	struct masm_check *check,
+	const struct masm_check_case *c)
+{
+	uint64_t a;
+	uint64_t integer;
+	uint64_t bits;
+	uint32_t single;
+	float narrow;
+	double value;
+	int64_t whole;
+
+	/* The input's double, and the int64 of the register. */
+	a = check->doubles[c->fa];
+	integer = check_get(check, c->a);
+
+	/* The conversion. */
+	switch (c->value) {
+	case CHECK_CONVERT_PROMOTE:
+		narrow = check_float_of((uint32_t)a);
+		bits = check_double_bits((double)narrow);
+		check->doubles[c->fdst] = bits;
+		break;
+	case CHECK_CONVERT_DEMOTE:
+		value = check_double_of(a);
+		narrow = (float)value;
+		single = check_single_bits(narrow);
+		check->doubles[c->fdst] = single;
+		check_set(check, c->dst, single);
+		break;
+	case CHECK_CONVERT_FROM_I64:
+		value = (double)(int64_t)integer;
+		bits = check_double_bits(value);
+		check->doubles[c->fdst] = bits;
+		break;
+	case CHECK_CONVERT_FROM_I64_SINGLE:
+		narrow = (float)(int64_t)integer;
+		single = check_single_bits(narrow);
+		check->doubles[c->fdst] = single;
+		check_set(check, c->dst, single);
+		break;
+	default:
+		/* CHECK_CONVERT_TO_I64. */
+		value = check_double_of(a);
+		whole = (int64_t)value;
+		check_set(check, c->dst, (uint64_t)whole);
+		break;
+	}
 }
 
 /* Gives the single of its bits. */

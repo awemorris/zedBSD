@@ -474,6 +474,19 @@ void vm_masm_fneg(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a)
 void vm_masm_fcvt_from_i32(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
 void vm_masm_fcvt_to_i32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
 
+/* Between the widths of floating point: exact to a double, rounded to nearest to a single.  Which NaN is the machine's. */
+void vm_masm_fpromote(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+void vm_masm_fdemote(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+
+/*
+ * Between a double or a single and the int64 of a register, rounded once to
+ * nearest.  To an int64 it cuts the fraction off; a number out of range gives
+ * INT64_MIN or INT64_MAX and a NaN some int64, without a trap.
+ */
+void vm_masm_fcvt_from_i64(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
+void vm_masm_fcvt32_from_i64(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
+void vm_masm_fcvt_to_i64(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
+
 /* Loads the constant table's entry index (0 to INT32_MAX / 8; any other is EINVAL) as a double's bits. */
 void vm_masm_fload_const(struct vm_masm *m, enum vm_masm_freg dst, uint32_t index);
 

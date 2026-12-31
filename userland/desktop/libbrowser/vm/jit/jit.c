@@ -289,7 +289,7 @@ vm_jit_config_parse(
 	value = lookup("BROWSER_JIT_SEAL_MS", context);
 	jit_parse_range(value, 0U, UINT32_MAX, &config->seal_ms);
 	value = lookup("BROWSER_JIT_FLUSH_GAP_MS", context);
-	jit_parse_range(value, 1U, JIT_GAP_MS_MAX, &config->flush_gap_ms);
+	jit_parse_range(value, 0U, JIT_GAP_MS_MAX, &config->flush_gap_ms);
 	value = lookup("BROWSER_JIT_SEAL_MISSES", context);
 	jit_parse_range(value, 1U, VM_JIT_CALLS_MAX, &config->seal_misses);
 

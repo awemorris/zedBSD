@@ -8,6 +8,10 @@
 /*
  * The external outputs of a display 9 display (see xd9-outputs.h).
  *
+ * A probed sink's EDID gives the list of the modes the port can show (the
+ * shared mode code, with this driver's PLL or link check); the output shows
+ * the list's default, and the node may light it in another listed mode.
+ *
  * A DDI's sink is found by the south display's live hotplug state, then
  * its DPCD over AUX for a DisplayPort sink, else its EDID over the GMBUS
  * for an HDMI one.  Lighting an output moves the display buffer: the
@@ -21,6 +25,7 @@
  */
 
 #include "xd9-outputs.h"
+#include "output-modes.h"
 #include "output.h"
 #include "xd-aux.h"
 #include "xd-clock.h"
@@ -32,6 +37,9 @@
 #include "xd-power.h"
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+
+#include <drivers/gpu/display/edid.h>
 
 #include "../intel/display-dpcd-xd.h"
 #include "../intel/display-regs-xd.h"
@@ -91,6 +99,8 @@ static int i915_xd9_outputs_probe(struct i915_xd9_outputs *outputs, struct i915_
 static void i915_xd9_outputs_edid(struct i915_xd9_outputs *outputs, struct i915_xd9_ext *output);
 static int i915_xd9_outputs_edid_blocks(struct i915_xd9_outputs *outputs, struct i915_xd9_ext *output, unsigned blocks);
 static void i915_xd9_outputs_mode(struct i915_xd9_outputs *outputs, struct i915_xd9_ext *output);
+static void i915_xd9_outputs_list(struct i915_xd9_ext *output, uint32_t limit);
+static int i915_xd9_outputs_fits(void *context, const struct gpu_display_timing *timing);
 static int i915_xd9_outputs_config(struct i915_xd9_outputs *outputs, struct i915_xd9_ext *output);
 static int i915_xd9_outputs_plan(const struct i915_xd9_outputs *outputs, const struct i915_xd9_ext *with, struct i915_xd9_pipe_plan plans[I915_XD9_PIPES]);
 static int i915_xd9_mode_fits(const struct i915_display_mode *mode, uint32_t max_pixel_khz);
@@ -790,8 +800,9 @@ i915_xd9_outputs_edid_blocks(
 }
 
 /*
- * Chooses the mode an output shows: the first timing of its EDID the CD
- * clock, the port and the link carry and the display window holds, else
+ * Chooses the mode an output shows and lists the ones it can show: the
+ * default of the list, or without a list the first timing of its EDID the
+ * CD clock, the port and the link carry and the display window holds, else
  * 1024x768.
  */
 static void
@@ -823,11 +834,97 @@ i915_xd9_outputs_mode(
 		kern_memset(&output->mode, 0, sizeof(output->mode));
 
 	/* Larger than the display window holds: the safe mode. */
-	if (output->mode.hdisplay <= I915_XD9_OUTPUT_MAX_WIDTH && output->mode.vdisplay <= I915_XD9_OUTPUT_MAX_HEIGHT)
+	if (output->mode.hdisplay > I915_XD9_OUTPUT_MAX_WIDTH || output->mode.vdisplay > I915_XD9_OUTPUT_MAX_HEIGHT) {
+		error = drv_i915_xd9_pick_mode(NULL, 0U, limit, &output->mode);
+		if (error != 0)
+			kern_memset(&output->mode, 0, sizeof(output->mode));
+	}
+
+	/* The listed modes; the output shows their default, keeping the size in mm and the depth. */
+	i915_xd9_outputs_list(output, limit);
+	if (output->modes.count != 0U)
+		drv_i915_output_mode_from_timing(&output->modes.modes[0], &output->mode);
+}
+
+/*
+ * Lists the modes of an output's EDID that the link, the CD clock and the
+ * display window take, the default first.  A sink without an EDID, or one
+ * the shared code does not decode or that gives nothing to show, has no
+ * list (a count of 0).
+ */
+static void
+i915_xd9_outputs_list(
+	struct i915_xd9_ext *output,
+	uint32_t limit)
+{
+	struct gpu_link_caps caps;
+	struct gpu_edid *edid;
+	int error;
+
+	/* Nothing is listed until the list is built. */
+	output->modes.count = 0U;
+	if (output->edid_bytes == 0U)
 		return;
-	error = drv_i915_xd9_pick_mode(NULL, 0U, limit, &output->mode);
+
+	/* The decode (a few kilobytes, not on the stack). */
+	edid = kern_calloc(1U, sizeof(*edid));
+	if (edid == NULL)
+		return;
+	error = gpu_edid_decode(output->edid, output->edid_bytes, edid);
+	if (error != 0) {
+		kern_free(edid);
+		return;
+	}
+
+	/* The link: an HDMI port's TMDS limit, or a DisplayPort sink's lanes and fastest symbol clock. */
+	kern_memset(&caps, 0, sizeof(caps));
+	if (output->kind == I915_XD9_OUTPUT_DP) {
+		caps.kind = GPU_LINK_DP;
+		caps.dp_lanes = output->sink_lanes;
+		caps.dp_symbol_khz = output->sink_max_khz;
+	} else {
+		caps.kind = GPU_LINK_HDMI;
+		caps.tmds_max_khz = I915_XD9_OUTPUT_HDMI_KHZ;
+	}
+
+	/* The pipe's clock and the display window's size. */
+	caps.pixel_max_khz = limit;
+	caps.width_max = I915_XD9_OUTPUT_MAX_WIDTH;
+	caps.height_max = I915_XD9_OUTPUT_MAX_HEIGHT;
+
+	/* The modes that pass, each one the port's PLL or link also makes; a failure leaves the count 0. */
+	(void)gpu_modes_build(edid, &caps, i915_xd9_outputs_fits, output, &output->modes);
+	kern_free(edid);
+}
+
+/*
+ * Tells whether an output's port can show a listed timing: the HDMI PLL
+ * makes its clock, or a DisplayPort link carries it.  0 takes the timing.
+ */
+static int
+i915_xd9_outputs_fits(
+	void *context,
+	const struct gpu_display_timing *timing)
+{
+	const struct i915_xd9_ext *output;
+	struct i915_xd9_dpll_words words;
+	struct i915_xd_dp_choice choice;
+	struct i915_xd_dp_m_n m_n;
+	int error;
+
+	/* The output being listed. */
+	output = context;
+
+	/* HDMI: the WRPLL at the pixel clock; DisplayPort: the slowest link that carries it. */
+	if (output->kind == I915_XD9_OUTPUT_HDMI)
+		error = drv_i915_xd9_dpll_hdmi_words(timing->pixel_khz, &words);
+	else
+		error = drv_i915_xd9_dp_link(output->sink_max_khz, output->sink_lanes, timing->pixel_khz, &choice, &m_n);
 	if (error != 0)
-		kern_memset(&output->mode, 0, sizeof(output->mode));
+		return error;
+
+	/* Succeeded: the timing can be shown. */
+	return 0;
 }
 
 /*

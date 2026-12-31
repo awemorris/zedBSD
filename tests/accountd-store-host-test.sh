@@ -20,7 +20,7 @@ mkdir -p "$1"
 OUT=$(cd "$1" && pwd -P)
 CC=${CC:-cc}
 
-# crypto-openssl.c and https.c include <crypto/*.h> and <ssl/*.h>; on the host they are OpenSSL's own.
+# crypto-openssl.c and libonline include <crypto/*.h> and <ssl/*.h>; on the host they are OpenSSL's own.
 mkdir -p "$OUT/shim/crypto" "$OUT/shim/ssl"
 for header in core_names crypto err evp hmac kdf params rand x509; do
 	printf '#include <openssl/%s.h>\n' "$header" > "$OUT/shim/crypto/$header.h"
@@ -35,7 +35,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=addres
 # -idirafter: the tree's headers only for <keiland/...>, the host's own for the rest.
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
 FILES="$A/records.c $A/vault.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c"
-OAUTH="$A/refresh.c $A/keep.c $A/https.c $A/provider.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/signin.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
+OAUTH="$A/refresh.c $A/keep.c $A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/signin.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 # shellcheck disable=SC2086
@@ -48,16 +48,16 @@ OAUTH="$A/refresh.c $A/keep.c $A/https.c $A/provider.c $A/oauth.c $A/authorize.c
 	-c "$ROOT/tests/accountd-test-table.c" -o "$OUT/test-table.o"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH "$OUT/test-table.o" $FILES \
-	-o "$OUT/accountd" -lssl -lcrypto
+	-o "$OUT/accountd" -lssl -lcrypto -pthread
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store-short.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH "$OUT/test-table.o" $FILES \
-	-o "$OUT/accountd-short-frame" -lssl -lcrypto
+	-o "$OUT/accountd-short-frame" -lssl -lcrypto -pthread
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-seed.c" $FILES -o "$OUT/accountd-seed" -lcrypto
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-store-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/keep.c" "$A/privsep.c" "$A/worker.c" \
-	"$A/https.c" "$A/provider.c" "$OUT/test-table.o" "$A/oauth.c" "$A/authorize.c" "$A/identity.c" "$A/loopback.c" "$A/signin.c" "$A/apple.c" "$ROOT/userland/desktop/mediastorage/json.c" $FILES \
-	-o "$OUT/accountd-store-host-test" -lssl -lcrypto
+	"$A/https.c" "$ROOT/userland/desktop/libonline/tls.c" "$ROOT/userland/desktop/libonline/http.c" "$A/provider.c" "$OUT/test-table.o" "$A/oauth.c" "$A/authorize.c" "$A/identity.c" "$A/loopback.c" "$A/signin.c" "$A/apple.c" "$ROOT/userland/desktop/mediastorage/json.c" $FILES \
+	-o "$OUT/accountd-store-host-test" -lssl -lcrypto -pthread
 
 # A short path: a socket's name has little room.
 RUN=$(mktemp -d "$OUT/r.XXXXXX")

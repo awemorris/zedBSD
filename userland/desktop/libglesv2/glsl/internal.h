@@ -672,6 +672,9 @@ struct glsl_symbol {
 	unsigned used;
 	unsigned written;
 
+	/* A parameter declared const, which the function cannot write. */
+	unsigned const_parameter;
+
 	/*
 	 * An array of uniform blocks: the elements the code main reaches
 	 * reads (bit i element i; every element when an index is computed).
@@ -768,6 +771,9 @@ struct glsl_function {
 
 	/* The next overload of the name. */
 	struct glsl_function *next;
+
+	/* Whether a prototype (a declaration without a body) has been seen: OpenGL ES 1.00 takes one only. */
+	unsigned prototyped;
 
 	/* Whether it returns other than as its body's last statement (the emitter needs a loop to leave it). */
 	unsigned early_return;
@@ -1269,6 +1275,7 @@ const struct glsl_type *glsl_type_with_base(const struct glsl_type *type, unsign
 int glsl_type_equal(const struct glsl_type *left, const struct glsl_type *right);
 int glsl_type_numeric(const struct glsl_type *type);
 int glsl_type_contains_sampler(const struct glsl_type *type);
+int glsl_type_contains_array(const struct glsl_type *type);
 unsigned glsl_type_sampler_units(const struct glsl_type *type);
 int glsl_type_has_data(const struct glsl_type *type);
 unsigned glsl_type_member(const struct glsl_type *type, unsigned field);

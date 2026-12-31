@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL on an OffscreenCanvas of the page: getContext, the size, the picture
+  other canvases and textures take, transferToImageBitmap, the placeholder of
+  transferControlToOffscreen, a worker (which gives no context) and the
+  collection of a context and its canvas.  Prints WEBGL PASS / WEBGL FAIL, and
+  WEBGL DONE.  With #hidden in the address the page checks that there is no
+  WebGL at all.
+-->
+<html><head><style>body { margin: 0; } canvas { display: block; }</style></head><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function webgl(width, height, options) {
+  return new OffscreenCanvas(width, height).getContext('webgl', options);
+}
+
+function flat(width, height) {
+  var canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas.getContext('2d');
+}
+
+// The four numbers of one pixel of a 2D context.
+function at(context, x, y) {
+  return Array.prototype.join.call(context.getImageData(x, y, 1, 1).data, ',');
+}
+
+// The picture of a source drawn onto a 2D context of its own.
+function drawn(source, width, height) {
+  var context = flat(width, height);
+  context.drawImage(source, 0, 0);
+  return context;
+}
+
+// The four numbers of one pixel of the drawing buffer.
+function read(gl, x, y) {
+  var pixel = new Uint8Array(4);
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  return Array.prototype.join.call(pixel, ',');
+}
+
+function paint(gl, red, green, blue, alpha) {
+  gl.clearColor(red, green, blue, alpha);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+}
+
+// The upper half red, the lower half green (the buffer's rows run upwards).
+function halves(gl) {
+  var width = gl.drawingBufferWidth;
+  var half = gl.drawingBufferHeight / 2;
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(0, half, width, half);
+  paint(gl, 1, 0, 0, 1);
+  gl.scissor(0, 0, width, half);
+  paint(gl, 0, 1, 0, 1);
+  gl.disable(gl.SCISSOR_TEST);
+}
+
+// Draws one triangle over the whole viewport in white.
+function cover(gl) {
+  function shader(type, source) {
+    var made = gl.createShader(type);
+    gl.shaderSource(made, source);
+    gl.compileShader(made);
+    return made;
+  }
+  var program = gl.createProgram();
+  gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec2 place; void main() { gl_Position = vec4(place, 0.0, 1.0); }'));
+  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, 'precision mediump float; void main() { gl_FragColor = vec4(1.0); }'));
+  gl.bindAttribLocation(program, 0, 'place');
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  var buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  gl.useProgram(null);
+}
+
+function thrown(run) {
+  try {
+    run();
+  } catch (error) {
+    return error.name;
+  }
+  return 'nothing';
+}
+
+function frames() {
+  return new Promise(function (resolve) {
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(resolve);
+      });
+    });
+  });
+}
+
+// Makes a placeholder canvas in the document and takes its drawing over.
+function placed(width, height) {
+  var canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  document.body.appendChild(canvas);
+  return { canvas: canvas, offscreen: canvas.transferControlToOffscreen() };
+}
+
+function creation() {
+  group = 'creation';
+  check('a context', function () {
+    var canvas = new OffscreenCanvas(4, 4);
+    var gl = canvas.getContext('webgl');
+    return (gl instanceof WebGLRenderingContext && canvas.getContext('webgl') === gl && gl.canvas === canvas) || 'no';
+  });
+  check('other kinds after it', function () {
+    var canvas = new OffscreenCanvas(4, 4);
+    canvas.getContext('webgl');
+    var found = [canvas.getContext('2d'), canvas.getContext('bitmaprenderer'), canvas.getContext('webgl2'), canvas.getContext('webgpu')];
+    return found.every(function (one) { return one === null; }) || found.join();
+  });
+  check('after another kind', function () {
+    var canvas = new OffscreenCanvas(4, 4);
+    canvas.getContext('2d');
+    return canvas.getContext('webgl') === null || 'made';
+  });
+  check('the old name', function () {
+    var found = thrown(function () { new OffscreenCanvas(4, 4).getContext('experimental-webgl'); });
+    return found === 'TypeError' || found;
+  });
+  check('attributes', function () {
+    var given = webgl(4, 4, { alpha: false, preserveDrawingBuffer: true }).getContextAttributes();
+    return (!given.alpha && given.preserveDrawingBuffer) || JSON.stringify(given);
+  });
+  check('a getter that takes the 2D context', function () {
+    var canvas = new OffscreenCanvas(4, 4);
+    var made = canvas.getContext('webgl', { get alpha() { canvas.getContext('2d'); return true; } });
+    return (made === null && canvas.getContext('2d') !== null) || 'made';
+  });
+  check('a getter that takes this one', function () {
+    var canvas = new OffscreenCanvas(4, 4);
+    var inner = null;
+    var made = canvas.getContext('webgl', { get alpha() { if (inner === null) inner = canvas.getContext('webgl'); return true; } });
+    return (made !== null && made === inner) || 'other';
+  });
+  check('a getter that transfers', function () {
+    var canvas = new OffscreenCanvas(4, 4);
+    var found = thrown(function () {
+      canvas.getContext('webgl', { get alpha() { structuredClone(canvas, { transfer: [canvas] }); return true; } });
+    });
+    return found === 'InvalidStateError' || found;
+  });
+  check('a getter that draws the placeholder\'s', function () {
+    var made = placed(4, 4);
+    var gl = made.offscreen.getContext('webgl', { get depth() { made.canvas.toDataURL(); return true; } });
+    paint(gl, 1, 0, 0, 1);
+    return read(gl, 0, 0) === '255,0,0,255' || read(gl, 0, 0);
+  });
+  check('a context is not transferred', function () {
+    var canvas = new OffscreenCanvas(4, 4);
+    canvas.getContext('webgl');
+    var found = thrown(function () { structuredClone(canvas, { transfer: [canvas] }); });
+    return found === 'InvalidStateError' || found;
+  });
+}
+
+function sizes() {
+  group = 'size';
+  check('the buffer is the canvas\'s', function () {
+    var gl = webgl(6, 5);
+    var canvas = gl.canvas;
+    var first = gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight;
+    canvas.width = 9;
+    canvas.height = 7;
+    var second = gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight;
+    return (first === '6x5' && second === '9x7') || first + ' ' + second;
+  });
+  check('the same size keeps the picture', function () {
+    var gl = webgl(4, 4);
+    paint(gl, 1, 0, 0, 1);
+    gl.canvas.width = 4;
+    return read(gl, 0, 0) === '255,0,0,255' || read(gl, 0, 0);
+  });
+  check('another size clears it', function () {
+    var gl = webgl(4, 4);
+    paint(gl, 1, 0, 0, 1);
+    gl.canvas.width = 8;
+    var found = read(gl, 0, 0) + ' ' + at(drawn(gl.canvas, 8, 4), 1, 1);
+    return found === '0,0,0,0 0,0,0,0' || found;
+  });
+  check('drawn right after a resize', function () {
+    var gl = webgl(4, 4);
+    gl.canvas.width = 8;
+    gl.canvas.height = 8;
+    gl.viewport(0, 0, 8, 8);
+    halves(gl);
+    var context = drawn(gl.canvas, 8, 8);
+    var found = at(context, 7, 0) + ' ' + at(context, 7, 7);
+    return found === '255,0,0,255 0,255,0,255' || found;
+  });
+}
+
+function sources() {
+  group = 'source';
+  check('drawImage', function () {
+    var gl = webgl(4, 4);
+    halves(gl);
+    var context = drawn(gl.canvas, 4, 4);
+    var found = at(context, 0, 0) + ' ' + at(context, 3, 3) + ' ' + read(gl, 0, 0);
+    return found === '255,0,0,255 0,255,0,255 0,255,0,255' || found;
+  });
+  check('pattern', function () {
+    var gl = webgl(4, 4);
+    halves(gl);
+    var context = flat(8, 8);
+    context.fillStyle = context.createPattern(gl.canvas, 'repeat');
+    context.fillRect(0, 0, 8, 8);
+    var found = at(context, 5, 5) + ' ' + at(context, 5, 7);
+    return found === '255,0,0,255 0,255,0,255' || found;
+  });
+  check('texture of another canvas and of its own', function () {
+    function uploaded(gl, source) {
+      var texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      var found = read(gl, 0, 0) + ' ' + read(gl, 3, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return found + ' ' + gl.getError();
+    }
+    var from = webgl(4, 4);
+    var into = webgl(4, 4);
+    halves(from);
+    halves(into);
+    var other = uploaded(into, from.canvas);
+    var own = uploaded(into, into.canvas);
+    return (other === '255,0,0,255 0,255,0,255 0' && own === other) || other + ' | ' + own;
+  });
+}
+
+function transfers() {
+  group = 'transfer';
+  [false, true].forEach(function (preserve) {
+    var name = preserve ? 'preserved' : 'not preserved';
+    check(name + ' gives the picture', function () {
+      var gl = webgl(4, 4, { preserveDrawingBuffer: preserve, depth: true, stencil: true });
+      halves(gl);
+      var bitmap = gl.canvas.transferToImageBitmap();
+      var context = drawn(bitmap, 4, 4);
+      var found = bitmap.width + 'x' + bitmap.height + ' ' + at(context, 0, 0) + ' ' + at(context, 3, 3);
+      return found === '4x4 255,0,0,255 0,255,0,255' || found;
+    });
+    check(name + ' is cleared', function () {
+      var gl = webgl(4, 4, { preserveDrawingBuffer: preserve, depth: true, stencil: true });
+      paint(gl, 1, 0, 0, 1);
+      gl.canvas.transferToImageBitmap();
+      var found = read(gl, 0, 0) + ' ' + at(drawn(gl.canvas, 4, 4), 1, 1) + ' ' + gl.getContextAttributes().preserveDrawingBuffer;
+      return found === '0,0,0,0 0,0,0,0 ' + preserve || found;
+    });
+    check(name + ' clears the depth and the stencil', function () {
+      var gl = webgl(4, 4, { preserveDrawingBuffer: preserve, depth: true, stencil: true });
+      gl.clearDepth(0);
+      gl.clearStencil(255);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+      gl.canvas.transferToImageBitmap();
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.GREATER);
+      cover(gl);
+      var depth = read(gl, 0, 0);
+      gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilFunc(gl.NOTEQUAL, 0, 0xffffffff);
+      cover(gl);
+      var stencil = read(gl, 0, 0);
+      return (depth === '0,0,0,0' && stencil === '0,0,0,0') || depth + ' ' + stencil;
+    });
+    check(name + ' keeps the state', function () {
+      var gl = webgl(4, 4, { preserveDrawingBuffer: preserve });
+      var framebuffer = gl.createFramebuffer();
+      var texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      paint(gl, 0, 0, 1, 1);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, 0, 1, 1);
+      gl.canvas.transferToImageBitmap();
+      if (read(gl, 2, 2) !== '0,0,255,255') return 'the framebuffer of the page: ' + read(gl, 2, 2);
+      if (gl.getParameter(gl.FRAMEBUFFER_BINDING) !== framebuffer) return 'binding';
+      if (!gl.isEnabled(gl.SCISSOR_TEST)) return 'scissor';
+      if (gl.getParameter(gl.COLOR_CLEAR_VALUE).join() !== '0,0,1,1') return 'clear colour';
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return read(gl, 2, 2) === '0,0,0,0' || 'the drawing buffer: ' + read(gl, 2, 2);
+    });
+  });
+  check('nothing drawn', function () {
+    var bitmap = webgl(5, 3).canvas.transferToImageBitmap();
+    var found = bitmap.width + 'x' + bitmap.height + ' ' + at(drawn(bitmap, 5, 3), 4, 2);
+    return found === '5x3 0,0,0,0' || found;
+  });
+  check('no size', function () {
+    var gl = webgl(4, 4);
+    gl.canvas.width = 0;
+    var found = thrown(function () { gl.canvas.transferToImageBitmap(); });
+    return found === 'InvalidStateError' || found;
+  });
+}
+
+function sourceAfter() {
+  var gl = webgl(4, 4);
+  halves(gl);
+  var taken = createImageBitmap(gl.canvas);
+  paint(gl, 0, 0, 1, 1);
+  return Promise.all([taken, gl.canvas.convertToBlob()]).then(function (both) {
+    group = 'source';
+    check('createImageBitmap', function () {
+      var context = drawn(both[0], 4, 4);
+      var found = both[0].width + 'x' + both[0].height + ' ' + at(context, 0, 0) + ' ' + at(context, 3, 3);
+      return found === '4x4 255,0,0,255 0,255,0,255' || found;
+    });
+    return createImageBitmap(both[1]).then(function (bitmap) {
+      group = 'source';
+      check('convertToBlob', function () {
+        var found = both[1].type + ' ' + at(drawn(bitmap, 4, 4), 1, 1);
+        return found === 'image/png 0,0,255,255' || found;
+      });
+    });
+  });
+}
+
+function placeholders() {
+  var cleared = placed(4, 4);
+  var preserved = placed(4, 4);
+  var resized = placed(4, 4);
+  var gone = placed(4, 4);
+  var alone = webgl(4, 4);
+  var glCleared = cleared.offscreen.getContext('webgl');
+  var glPreserved = preserved.offscreen.getContext('webgl', { preserveDrawingBuffer: true });
+  var glResized = resized.offscreen.getContext('webgl');
+  var glGone = gone.offscreen.getContext('webgl');
+  paint(glCleared, 1, 0, 0, 1);
+  paint(glPreserved, 0, 1, 0, 1);
+  paint(glResized, 1, 0, 0, 1);
+  paint(alone, 0, 0, 1, 1);
+  resized.offscreen.width = 6;
+  resized.offscreen.height = 2;
+  gone.canvas.remove();
+  gone.canvas = null;
+  return frames().then(function () {
+    group = 'placeholder';
+    check('a picture arrives', function () {
+      var found = at(drawn(cleared.canvas, 4, 4), 1, 1) + ' ' + at(drawn(preserved.canvas, 4, 4), 1, 1);
+      return found === '255,0,0,255 0,255,0,255' || found;
+    });
+    check('a buffer not preserved is cleared', function () { return read(glCleared, 0, 0) === '0,0,0,0' || read(glCleared, 0, 0); });
+    check('a preserved buffer stays', function () { return read(glPreserved, 0, 0) === '0,255,0,255' || read(glPreserved, 0, 0); });
+    check('a canvas without one keeps its buffer', function () { return read(alone, 0, 0) === '0,0,255,255' || read(alone, 0, 0); });
+    check('a resize reaches the placeholder', function () {
+      var found = resized.canvas.width + 'x' + resized.canvas.height + ' ' + at(drawn(resized.canvas, 6, 2), 1, 1);
+      return found === '6x2 0,0,0,0' || found;
+    });
+    glCleared.drawArrays(glCleared.TRIANGLES, 0, -1);
+    paint(glGone, 1, 0, 0, 1);
+    return frames();
+  }).then(function () {
+    group = 'placeholder';
+    check('a refused call gives no picture', function () {
+      var found = at(drawn(cleared.canvas, 4, 4), 1, 1);
+      return found === '255,0,0,255' || found;
+    });
+    check('one that was removed', function () {
+      var found = read(glGone, 0, 0);
+      return found === '0,0,0,0' || found;
+    });
+    paint(glCleared, 0, 0, 1, 1);
+    var taken = glCleared.canvas.transferToImageBitmap();
+    return frames().then(function () {
+      group = 'placeholder';
+      check('a taken picture is not delivered', function () {
+        var found = at(drawn(cleared.canvas, 4, 4), 1, 1) + ' ' + at(drawn(taken, 4, 4), 1, 1);
+        return found === '255,0,0,255 0,0,255,255' || found;
+      });
+    });
+  });
+}
+
+function collected() {
+  var canvas = new OffscreenCanvas(4, 4);
+  var held = webgl(4, 4);
+  var gl = canvas.getContext('webgl');
+  var context = canvas.getContext('webgl');
+  paint(held, 1, 0, 0, 1);
+  gl = null;
+  context = null;
+  var junk;
+  for (var i = 0; i < 40; i++) {
+    junk = webgl(1, 1);
+  }
+  junk = null;
+  for (var j = 0; j < 5000; j++) {
+    junk = { number: j, text: 'x' + j };
+  }
+  return frames().then(function () {
+    group = 'collect';
+    check('the context keeps its canvas', function () {
+      var found = held.canvas.width + ' ' + held.canvas.getContext('webgl') + ' ' + read(held, 0, 0);
+      return (held.canvas.width === 4 && held.canvas.getContext('webgl') === held && read(held, 0, 0) === '255,0,0,255') || found;
+    });
+    check('the canvas keeps its context', function () {
+      var again = canvas.getContext('webgl');
+      return (again !== null && again.canvas === canvas && again.drawingBufferWidth === 4) || 'lost';
+    });
+  });
+}
+
+function worker() {
+  var source = 'var c = new OffscreenCanvas(4, 4); postMessage([c.getContext("webgl") === null, c.getContext("2d") !== null]);';
+  return new Promise(function (resolve) {
+    var made = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+    made.onmessage = function (event) {
+      group = 'worker';
+      check('no context', function () { return event.data.join() === 'true,true' || event.data.join(); });
+      made.terminate();
+      resolve();
+    };
+    made.onerror = function (event) {
+      console.log('WEBGL FAIL worker error ' + event.message);
+      resolve();
+    };
+  });
+}
+
+if (location.hash === '#hidden') {
+  group = 'hidden';
+  check('no context', function () { return new OffscreenCanvas(4, 4).getContext('webgl') === null || 'made'; });
+  console.log('WEBGL DONE');
+} else {
+  creation();
+  sizes();
+  sources();
+  transfers();
+  sourceAfter().then(placeholders).then(collected).then(worker).then(function () {
+    console.log('WEBGL DONE');
+  }, function (error) {
+    console.log('WEBGL FAIL task rejected ' + error + ' ' + (error && error.stack));
+    console.log('WEBGL DONE');
+  });
+}
+</script>
+</body></html>

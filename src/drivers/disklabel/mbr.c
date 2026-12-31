@@ -145,6 +145,14 @@ mbr_scan(
 			entry->p_flags |= PARTITION_EFI_SYSTEM;
 	}
 
+	/* Records an MBR only with a usable entry: a FAT volume without a table has the signature too. */
+	for (index_for = 0; index_for < count; index_for++) {
+		if (entries[index_for].p_block_count != 0) {
+			disk_set_table(disk, "dos");
+			break;
+		}
+	}
+
 	/* Returns the computed result. */
 	return (int)count;
 }

@@ -1474,6 +1474,9 @@ establish_interrupt(
 		return;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name(irq, controller_interrupt, &s905x5m_usb, "usb");
+
 	/* Lets the line in; the polling now only covers a lost edge. */
 	kern_irq_unmask(irq);
 	s905x5m_usb.interrupt_routed = 1;

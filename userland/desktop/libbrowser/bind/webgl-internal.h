@@ -71,7 +71,8 @@ struct bind_webgl {
 #if VM_HEAP_NEW
 	vm_value native_object;
 #endif
-	struct dom_element *element;
+	struct dom_element *element;	/* the <canvas> the context draws for, NULL for an OffscreenCanvas's */
+	struct canvas_offscreen *offscreen;	/* the OffscreenCanvas it draws for, NULL for an element's */
 	struct webgl_record *record;	/* NULL once the context was closed */
 	struct img_bitmap shown;	/* the picture the page shows: a shared image, no pixels */
 	int has;

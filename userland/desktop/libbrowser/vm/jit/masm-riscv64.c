@@ -164,6 +164,21 @@
 #define RV_F7_FCMP_S	0x50U
 #define RV_F7_FMV_X_W	0x70U
 
+/*
+ * The funct7 fields of the conversions between the two widths and of a
+ * conversion to a single; a conversion's rs2 field names the other type (0 a
+ * single or a 32-bit integer, 1 a double, 2 a 64-bit integer).
+ * Values referenced: The RISC-V Instruction Set Manual, Volume I, version
+ * 20240411 ("F" and "D" Standard Extensions, RV32F/RV64F and RV32D/RV64D
+ * listings).
+ */
+#define RV_F7_FCVT_S_D	0x20U
+#define RV_F7_FCVT_D_S	0x21U
+#define RV_F7_FCVT_S	0x68U
+#define RV_FMT_S	0U
+#define RV_FMT_D	1U
+#define RV_INT_L	2U
+
 /* The kinds of waiting place: a B-type branch's offset, or a J-type jump's. */
 #define RV_FIXUP_BRANCH	1U
 #define RV_FIXUP_JUMP	2U
@@ -1716,6 +1731,109 @@ vm_masm_fcvt_to_i32(
 
 	/* fcvt.w.d dst, src, rtz. */
 	riscv_r(m, RV_OP_FP, RV_RM_ZERO, RV_F7_FCVT_W, d, s, 0);
+}
+
+/*
+ * Makes the double of a single (fcvt.d.s, which is exact: the rounding mode
+ * field is 0).  The single is NaN-boxed, as every single of this machine is.
+ */
+void
+vm_masm_fpromote(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = riscv_freg(m, dst);
+	s = riscv_freg(m, a);
+
+	/* fcvt.d.s dst, a. */
+	riscv_r(m, RV_OP_FP, RV_RM_NEAREST, RV_F7_FCVT_D_S, d, s, RV_FMT_S);
+}
+
+/*
+ * Makes the single of a double (fcvt.s.d), NaN-boxed.
+ */
+void
+vm_masm_fdemote(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = riscv_freg(m, dst);
+	s = riscv_freg(m, a);
+
+	/* fcvt.s.d dst, a. */
+	riscv_r(m, RV_OP_FP, RV_RM_DYNAMIC, RV_F7_FCVT_S_D, d, s, RV_FMT_D);
+}
+
+/*
+ * Makes the double of a register's int64 (fcvt.d.l).
+ */
+void
+vm_masm_fcvt_from_i64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = riscv_freg(m, dst);
+	s = riscv_reg(m, src);
+
+	/* fcvt.d.l dst, src. */
+	riscv_r(m, RV_OP_FP, RV_RM_DYNAMIC, RV_F7_FCVT_D, d, s, RV_INT_L);
+}
+
+/*
+ * Makes the single of a register's int64 (fcvt.s.l), NaN-boxed.
+ */
+void
+vm_masm_fcvt32_from_i64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = riscv_freg(m, dst);
+	s = riscv_reg(m, src);
+
+	/* fcvt.s.l dst, src. */
+	riscv_r(m, RV_OP_FP, RV_RM_DYNAMIC, RV_F7_FCVT_S, d, s, RV_INT_L);
+}
+
+/*
+ * Makes the int64 of a double's whole part (fcvt.l.d rounding towards zero).
+ * A NaN, and one out of range, give the nearest int64 (a NaN the greatest),
+ * with no trap.
+ */
+void
+vm_masm_fcvt_to_i64(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = riscv_reg(m, dst);
+	s = riscv_freg(m, src);
+
+	/* fcvt.l.d dst, src, rtz. */
+	riscv_r(m, RV_OP_FP, RV_RM_ZERO, RV_F7_FCVT_W, d, s, RV_INT_L);
 }
 
 /*

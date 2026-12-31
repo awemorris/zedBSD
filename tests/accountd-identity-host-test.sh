@@ -90,8 +90,8 @@ INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
 	-c "$ROOT/tests/accountd-test-table.c" -o "$RUN/test-table.o"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-identity-host-test.c" "$A/authorize.c" "$A/identity.c" "$A/provider.c" \
-	"$A/oauth.c" "$A/https.c" "$A/protocol.c" "$RUN/test-table.o" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
-	"$ROOT/userland/desktop/mediastorage/json.c" -o "$RUN/accountd-identity-host-test" -lssl -lcrypto
+	"$A/oauth.c" "$A/https.c" "$ROOT/userland/desktop/libonline/tls.c" "$ROOT/userland/desktop/libonline/http.c" "$A/protocol.c" "$RUN/test-table.o" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
+	"$ROOT/userland/desktop/mediastorage/json.c" -o "$RUN/accountd-identity-host-test" -lssl -lcrypto -pthread
 
 failed=0
 if ! timeout 120 "$RUN/accountd-identity-host-test" "$RUN/mode.json" "$RUN/stats.json" > "$RUN/test.log" 2>&1; then
