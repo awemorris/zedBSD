@@ -106,6 +106,7 @@ const char css_user_agent_sheet[] =
 	"[dir=rtl i] { direction: rtl; }\n"
 	"[dir=ltr i] { direction: ltr; }\n"
 	"bdi, output, [dir] { unicode-bidi: isolate; }\n"
+	"pre[dir=auto i], textarea[dir=auto i] { unicode-bidi: plaintext; }\n"
 	"bdo, bdo[dir] { unicode-bidi: isolate-override; }\n"
 	"[contenteditable] { overflow-wrap: break-word; }\n"
 	"[contenteditable=plaintext-only i] { white-space: pre-wrap !important; }\n"
