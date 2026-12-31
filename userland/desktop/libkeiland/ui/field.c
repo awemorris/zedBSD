@@ -181,6 +181,7 @@ kl_field(
 	int focus_x;
 	int baseline;
 	int cell;
+	int light;
 	int width;
 	int taken;
 	int focused;
@@ -287,7 +288,8 @@ kl_field(
 
 	/* In kana input the caret is a block over the next character (0: a bar), also while a text is composed and the input method shows a cursor. */
 	cell = 0;
-	if (focused && (preedit == NULL || range.caret))
+	if (focused &&
+	    (preedit == NULL || range.caret))
 		cell = field_caret_block(ui, style, field, preedit, shown, length, caret_offset, caret_x);
 
 	/* The text scrolls across just enough to keep the caret inside (a finger dragging a handle scrolls it itself); a block needs its own width at the right. */
@@ -296,13 +298,19 @@ kl_field(
 		width -= cell - FIELD_SIDE / 2;
 
 	/* A segment being converted is kept in sight: its end first, then its start, which wins when it is wider than the field. */
-	if (!holding && preedit != NULL && range.focused) {
+	if (!holding &&
+	    preedit != NULL &&
+	    range.focused) {
 		focus_x = kl_text_width(style->text, shown, field->caret + range.end, FIELD_TEXT, 0);
 		if (focus_x - field->scroll > width)
 			field->scroll = focus_x - width;
+
+		/* Or back, when it starts left of the field. */
 		if (focus_x < field->scroll)
 			field->scroll = focus_x;
 	}
+
+	/* Then the caret, at the right and at the left. */
 	if (!holding && caret_x - field->scroll > width)
 		field->scroll = caret_x - width;
 	if (!holding && caret_x < field->scroll)
@@ -327,7 +335,8 @@ kl_field(
 	 * converted on the deeper one, so that it reads as not yet written; one
 	 * on no ground (SKK's) reads by its own marks, in the text's colour.
 	 */
-	colors = ka_compose_colors_of(ka_compose_light(theme->text));
+	light = ka_compose_light(theme->text);
+	colors = ka_compose_colors_of(light);
 	if (preedit != NULL && !range.bare) {
 		keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14, field->caret, field->caret + preedit_length, colors->ground, colors->ink, FIELD_TEXT);
 		if (range.focused)
@@ -340,7 +349,9 @@ kl_field(
 		block.y = rect->y + 8;
 		block.width = cell;
 		block.height = rect->height - 16;
-		if (field->length == 0 && preedit == NULL && placeholder != NULL)
+		if (field->length == 0 &&
+		    preedit == NULL &&
+		    placeholder != NULL)
 			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + FIELD_SIDE, baseline, FIELD_TEXT, theme->accent, theme->panel);
 		else
 			keiui_caret_block_draw(style, &block, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, FIELD_TEXT, theme->accent, theme->panel);
@@ -350,8 +361,12 @@ kl_field(
 	bar = theme->accent;
 	if (preedit != NULL && !range.bare)
 		bar = colors->ink;
+
+	/* Draws it. */
 	if (caret_shown && cell == 0)
 		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)rect->y + 8.0f, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)(rect->y + rect->height) - 8.0f, 1.5f, bar);
+
+	/* The text's clip ends. */
 	kl_canvas_clip_pop(style->canvas);
 
 	/*
@@ -548,6 +563,8 @@ field_caret_block(
 	next = caret_offset + 1U;
 	while (next < length && ((unsigned char)shown[next] & 0xc0U) == 0x80U)
 		next++;
+
+	/* Its width, from the caret to the character after it. */
 	cell = kl_text_width(style->text, shown, next, FIELD_TEXT, 0) - caret_x;
 	if (cell < 1)
 		return 0;

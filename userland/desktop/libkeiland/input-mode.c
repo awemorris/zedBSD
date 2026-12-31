@@ -63,7 +63,9 @@ kl_input_mode_create(
 	int error;
 
 	/* A text input and a callback. */
-	if (display == NULL || text_input == NULL || callback == NULL) {
+	if (display == NULL ||
+	    text_input == NULL ||
+	    callback == NULL) {
 		errno = EINVAL;
 		return NULL;
 	}

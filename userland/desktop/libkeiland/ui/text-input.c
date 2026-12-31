@@ -337,7 +337,9 @@ kl_window_text_context(
 
 	/* The same as before and nothing owed: nothing to say. */
 	same = strcmp(part, window->text_surrounding);
-	if (!owed && window->text_context_set == (text != NULL) && same == 0 &&
+	if (!owed &&
+	    window->text_context_set == (text != NULL) &&
+	    same == 0 &&
 	    window->text_surrounding_cursor == (uint32_t)cursor &&
 	    window->text_surrounding_anchor == (uint32_t)anchor &&
 	    window->text_hint == hint &&
