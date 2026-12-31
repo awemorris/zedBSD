@@ -97,7 +97,7 @@ A name that begins with one of the words below is taken to be of that kind.
 .PP
 .RS
 .nf
-\fBevent\fP\fIN\fP                          0640, group 0
+\fBevent\fP\fIN\fP                          0640 or 0600, group 0
 \fBbacklight\fP\fIN\fP                      0644, group 0
 \fBhidraw\fP\fIN\fP, \fBsmartcard\fP\fIN\fP,
 \fBbluetooth\fP\fIN\fP, \fBcam\fP\fIN\fP      0600, group 0
@@ -109,6 +109,21 @@ A name that begins with one of the words below is taken to be of that kind.
 all other devices                    0666, group 0
 .fi
 .RE
+.PP
+The mode of an
+.BI event N
+node follows the boot parameter
+.B login=
+.RB ( boot (7)).
+With
+.B login=graphical
+it is 0600: the session manager of the graphical login opens the node and
+hands it to the compositor that holds the seat.
+With
+.BR login=console ,
+or without the parameter, it is 0640.
+When the session manager gives the screen back to the console, it sets the
+nodes that exist to 0640, and to 0600 again when it takes the seat.
 .SH FILES
 .TP
 .B /dev

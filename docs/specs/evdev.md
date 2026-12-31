@@ -30,6 +30,11 @@ not mean that a device producing it exists.
   be held, followed by `SYN_REPORT`.
 - The node accepts no `write`. Access is set by device-node permissions; the
   kernel does not trust a node by its number.
+- The nodes are root's, group `wheel`, with a mode that follows the boot
+  parameter `login=` ([kernel-boot-parameters](kernel-boot-parameters.md)):
+  `0600` with `graphical`, where the session manager opens them for the
+  compositor that holds the seat, and `0640` otherwise. The session manager sets
+  the existing nodes to `0640` while the console has the screen.
 
 ## Event stream
 

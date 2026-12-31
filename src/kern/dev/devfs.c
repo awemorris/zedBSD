@@ -23,6 +23,7 @@
 #include "kern/devfs-attr.h"
 #include "kern/backing-claim.h"
 #include "kern/block-identity.h"
+#include "kern/boot.h"
 #include "kern/buf.h"
 #include "kern/buf-direct.h"
 #include "kern/cdev.h"
@@ -123,6 +124,7 @@ static DEVFS_HIGH int security_name(const char *name);
 static DEVFS_HIGH int gpu_name(const char *name);
 static DEVFS_HIGH int backlight_name(const char *name);
 static DEVFS_HIGH ino_t cdev_directory(const char *name);
+static DEVFS_HIGH mode_t event_mode(void);
 static DEVFS_HIGH int devfs_cdev_inode(struct inode *directory, struct cdev *device, struct inode **result);
 static DEVFS_HIGH void devfs_cdev_attributes_apply(struct inode *inode);
 static DEVFS_HIGH int devfs_cdev_setattr(struct inode *inode, const struct stat *attributes, unsigned mask);
@@ -611,6 +613,35 @@ cdev_directory(
 	return 1;
 }
 
+/*
+ * Chooses the mode of an input event node from the login= boot parameter,
+ * the same word sessiond decides the graphical login by: login=graphical
+ * makes the node root's alone from the start, before any program runs, and
+ * login=console and no parameter leave it readable by wheel.
+ */
+static DEVFS_HIGH mode_t
+event_mode(
+	void)
+{
+	const struct kern_boot_parameters *parameters;
+	const char *login;
+	int comparison;
+
+	/* The boot's login= word, none when the boot gave none. */
+	parameters = kern_boot_parameters_current();
+	login = kern_boot_parameters_value(parameters, KERN_BOOT_PARAMETER_LOGIN);
+	if (login == NULL)
+		return 0640U;
+
+	/* Only the graphical login closes the nodes to wheel. */
+	comparison = kern_strcmp(login, "graphical");
+	if (comparison != 0)
+		return 0640U;
+
+	/* Succeeded: the nodes are root's alone. */
+	return 0600U;
+}
+
 /* Creates one ephemeral inode which owns a cdev-generation reference. */
 static DEVFS_HIGH int
 devfs_cdev_inode(
@@ -645,8 +676,11 @@ devfs_cdev_inode(
 		return error;
 
 	/*
-	 * Input event nodes are group-readable only; a backlight is read by
-	 * anyone and changed by its owner (the seat's user, given by sessiond).
+	 * Input event nodes are root's alone on a machine that boots into the
+	 * graphical login, where sessiond opens them for the compositor that
+	 * holds the seat, and wheel may read them otherwise (event_mode); a
+	 * backlight is read by anyone and changed by its owner (the seat's
+	 * user, given by sessiond).
 	 * A security key's raw HID node and a smart card slot are root's alone
 	 * until sessiond gives them to the seat's user (whoever opens them
 	 * can ask the key to sign).  A Bluetooth controller is root's
@@ -686,7 +720,7 @@ devfs_cdev_inode(
 
 	/* Chooses the mode of the node. */
 	if (event_name(device->name))
-		mode = 0640U;
+		mode = event_mode();
 	else if (backlight)
 		mode = 0644U;
 	else if (raw || smartcard || bluetooth || bridge || camera || security)

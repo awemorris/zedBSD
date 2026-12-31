@@ -233,6 +233,7 @@ main(
 	/* Without a greeter or a display there is no graphical login either: the console takes the screen back. */
 	ready = main_ready(&daemon);
 	if (!ready) {
+		sessiond_seat_restore();
 		main_console_back("there is no greeter or no display");
 		return 0;
 	}

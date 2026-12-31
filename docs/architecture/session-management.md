@@ -132,6 +132,11 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      (`/run/user/<uid>/rdp-<pid>.XXXXXX`) after it has become the user, under a name
      that was not there before.
    - Opens an IPC control descriptor (`control_fd`) to monitor the session's readiness.
+   - The input event nodes are not handed to the user. On a machine that boots
+     with `login=graphical`, devfs makes them root's alone (mode `0600`) from the
+     start, so they are so before `sessiond` runs and when a device is plugged
+     in; `sessiond` opens them for the compositor that holds the seat and sets
+     the same mode when it takes the seat.
 2. **Executing the Session Script**:
    - Switches UID, GID, and supplementary groups to the authenticated user.
    - Executes `/etc/keiland/session`, which starts `/usr/bin/wayland --session --control-fd=<fd>`
@@ -209,6 +214,10 @@ When `sessiond` exhausts its retry limit or detects that no display is present:
    left and the display driver confirms the boot framebuffer is shown again (the
    console is otherwise left off the display), clears any stuck boot splash, and
    restores kernel console messaging to the framebuffer or VGA text console.
+   `sessiond` also sets the input event nodes that exist to group `wheel`, mode
+   `0640`, the nodes of a console boot, and does the same when it is stopped.
+   It sets `0600` again when it next takes the seat. A node made while the
+   console has the screen still follows the boot parameter.
 3. `sessiond` outputs a clear diagnostic line explaining why the graphical login
    was abandoned (e.g. `sessiond: graphical login unavailable: no display device`).
 4. `sessiond` exits with code 0.

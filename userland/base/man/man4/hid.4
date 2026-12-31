@@ -260,7 +260,8 @@ and any request on a device that is gone fails with
 .SH FILES
 .TP
 .BI /dev/input/event N
-Mode 0640, owner root, group 0.
+Owner root, group 0; the mode follows the way of logging in (see
+.BR devfs (4)).
 .TP
 .BI /dev/input/hidraw N
 Mode 0600, owner root, group 0.

@@ -18,9 +18,11 @@
  * the cards and the cameras (its security key login is passkey's, which opens
  * them as root).
  *
- * The input devices (/dev/input/event*) stay root's and wheel's, 0640:
- * sessiond opens them for the compositor that holds the seat (below), so
- * their owner is never changed.
+ * The input devices (/dev/input/event*) are root's alone, 0600, while
+ * sessiond has the seat: it opens them for the compositor that holds it
+ * (below), so their owner is never changed.  devfs makes them so from the
+ * start on a machine that boots into the graphical login.  When the console
+ * gets the screen back they are wheel's to read again, 0640.
  *
  * devfs keeps an owner and a mode given to a name, also for a node made
  * again under that name (a key plugged in again).  A node that appears for
@@ -97,6 +99,10 @@
 #define SEAT_BACKLIGHT_MODE	0644
 #define SEAT_KEY_MODE		0600
 #define SEAT_CAMERA_MODE	0600
+
+/* The modes of the input devices: root's alone while sessiond has the seat, wheel's to read when the console has it. */
+#define SEAT_EVENT_MODE		0600
+#define SEAT_EVENT_CONSOLE_MODE	0640
 
 /* The wheel group, which owns the devices when no one has the seat. */
 #define SEAT_WHEEL_GID		0
@@ -193,7 +199,7 @@ static int seat_is_rdp_virtual_device(int descriptor);
  * Gives the displays and the backlights to a user, for that user only, and
  * the security keys, the smart card slots and the cameras too when keys is
  * set (a session's user; not the login screen's account, for whom they go
- * back to root).
+ * back to root).  The input devices are root's alone either way.
  */
 void
 sessiond_seat_give(
@@ -203,6 +209,9 @@ sessiond_seat_give(
 {
 	char path[32];
 	unsigned index;
+
+	/* Every input device, root's alone while sessiond has the seat. */
+	seat_input("event", 0, SEAT_WHEEL_GID, SEAT_EVENT_MODE);
 
 	/* Every display (keep video group access so headless RDP sessions can open it). */
 	for (index = 0U; index < SEAT_GPU_COUNT; index++) {
@@ -239,7 +248,8 @@ sessiond_seat_give(
 }
 
 /*
- * Gives the seat's devices back to root with devfs's modes.
+ * Gives the seat's devices back to root with devfs's modes, for the console
+ * to take the screen back; the input devices are wheel's to read again.
  */
 void
 sessiond_seat_restore(
@@ -253,6 +263,9 @@ sessiond_seat_restore(
 		snprintf(path, sizeof(path), "/dev/gpu%u", index);
 		seat_set(path, 0, GPU_NODE_GROUP, SEAT_GPU_MODE);
 	}
+
+	/* Every input device, wheel's to read again. */
+	seat_input("event", 0, SEAT_WHEEL_GID, SEAT_EVENT_CONSOLE_MODE);
 
 	/* Every security key's raw node, root's alone. */
 	seat_input("hidraw", 0, SEAT_WHEEL_GID, SEAT_KEY_MODE);
