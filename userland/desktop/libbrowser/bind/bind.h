@@ -1240,6 +1240,12 @@ struct bind_host {
 	void (*node_removed)(void *context, struct dom_node *node);
 	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
+	/*
+	 * Whether the document's rendering is held back (no animation frame runs while it is; NULL: never), and what is
+	 * told after an attribute that may change that was changed (NULL: nothing).  A frame's window has neither.
+	 */
+	int (*render_blocked)(void *context);
+	void (*blocking_changed)(void *context, struct dom_element *element);
 	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
 	/*
 	 * What the host does after a checkpoint.  The pieces of work it begins may get covers (vm/gc.h), so cells nothing has are
@@ -1928,6 +1934,13 @@ int bind_window_set_hidden(struct bind_window *window, int hidden);
 int bind_window_set_background(struct bind_window *window, int background);
 /* The same for a window made while its view is not seen: its document is born hidden, and no event fires. */
 void bind_window_start_background(struct bind_window *window);
+/* pagereveal: the view holds it until it shows the page; show releases it; arm makes it due again after the back/forward cache. */
+void bind_window_reveal_hold(struct bind_window *window);
+void bind_window_reveal_show(struct bind_window *window);
+void bind_window_reveal_arm(struct bind_window *window);
+/* Fires pageswap at a window about to be left for next's document (session.c). */
+int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
+int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
 /* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */

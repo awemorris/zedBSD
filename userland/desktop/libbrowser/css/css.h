@@ -3605,6 +3605,27 @@ int css_container_text_canonical(const uint16_t *units, size_t length, struct wb
  * Returns 0, or ENOMEM.
  */
 int css_palette_rule_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct css_palette_rule *rule, int *valid);
+
+/* The navigation descriptor of an @view-transition rule: not written, auto, or none. */
+enum css_view_transition_navigation {
+	CSS_VIEW_TRANSITION_UNSET,
+	CSS_VIEW_TRANSITION_AUTO,
+	CSS_VIEW_TRANSITION_NONE
+};
+/*
+ * Reads an @view-transition rule from its prelude and body text for the CSSOM: *navigation (enum
+ * css_view_transition_navigation), *has_types (nonzero when a types descriptor reads) and the atoms of its types, pushed
+ * to types (a vector of struct vm_string *).  *valid is 0 when the rule has a prelude; a bad descriptor is only dropped.
+ * https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule
+ * Returns 0, or ENOMEM.
+ */
+int css_view_transition_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, int *navigation, struct wb_vector *types, int *has_types, int *valid);
+/*
+ * Reads what the last @view-transition rule of the document that applies says: nonzero when a navigation makes a
+ * transition (navigation: auto), and its types, the first capacity of them into types (the engine's atoms) and their
+ * number into *count.  O(1) when no sheet has such a rule.
+ */
+int css_engine_navigation_transition(struct css_engine *engine, struct vm_string **types, size_t capacity, size_t *count);
 /*
  * Writes a family name of an @font-palette-values rule as CSSOM shows it: as it is when it reads back as one identifier
  * that names a family, else as a string.  Returns 0, or ENOMEM.

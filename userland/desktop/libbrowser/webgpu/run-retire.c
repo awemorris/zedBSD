@@ -198,6 +198,7 @@ run_destroy(
 	case WEBGPU_RETIRED_SET:
 		set = (VkDescriptorSet)item->handle;
 		(void)vkFreeDescriptorSets(run->device, (VkDescriptorPool)item->pool, 1U, &set);
+		webgpu_run_set_freed(run, set);
 		break;
 	case WEBGPU_RETIRED_QUERY_POOL:
 		vkDestroyQueryPool(run->device, (VkQueryPool)item->handle, NULL);

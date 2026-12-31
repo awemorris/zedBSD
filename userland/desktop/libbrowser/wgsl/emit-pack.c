@@ -124,7 +124,7 @@ static void pack_derivative_control(struct wgsl_emitter *emitter);
 /*
  * Gives the id of the value of a call of a built-in function of bits, packed
  * words, values in two parts or derivatives, from its evaluated arguments.
- * The other functions not translated yet are refused.
+ * Any other function is refused.
  */
 uint32_t
 wgsl_emit_bits(
@@ -212,7 +212,7 @@ pack_table(
 		}
 	}
 	if (row == NULL)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* A coarse or a fine derivative needs its capability. */
 	if (row->opcode >= SPV_OP_DPDX_FINE && row->opcode <= SPV_OP_FWIDTH_COARSE)

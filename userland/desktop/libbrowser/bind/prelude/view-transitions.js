@@ -168,4 +168,52 @@
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });
     def(g, 'ViewTransition', ViewTransition);
     def(g, 'ViewTransitionTypeSet', ViewTransitionTypeSet);
+
+    // The events a navigation fires around a change of document (https://drafts.csswg.org/css-view-transitions-2/).
+    var ACTIVATION = g.NavigationActivation;
+    // A member of an event's init dictionary that is an object of an interface, or null.
+    function eventMember(init, name, Interface, interfaceName, event) {
+      var value = init === undefined || init === null ? null : init[name];
+      if (value === undefined || value === null) return null;
+      if (!(value instanceof Interface)) {
+        throw new TypeError("Failed to construct '" + event + "': Failed to read the '" + name + "' property from '" + event +
+          "Init': Failed to convert value to '" + interfaceName + "'.");
+      }
+      return value;
+    }
+    class PageSwapEvent extends SAFE_EVENT {
+      constructor(type, init = undefined) {
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'PageSwapEvent': 1 argument required, but only 0 present.");
+        super(type, init);
+        hidden(this, '_activation', eventMember(init, 'activation', ACTIVATION, 'NavigationActivation', 'PageSwapEvent'));
+        hidden(this, '_viewTransition', eventMember(init, 'viewTransition', ViewTransition, 'ViewTransition', 'PageSwapEvent'));
+      }
+      get activation() { return this._activation; }
+      get viewTransition() { return this._viewTransition; }
+    }
+    tag(PageSwapEvent, 'PageSwapEvent');
+    class PageRevealEvent extends SAFE_EVENT {
+      constructor(type, init = undefined) {
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'PageRevealEvent': 1 argument required, but only 0 present.");
+        super(type, init);
+        hidden(this, '_viewTransition', eventMember(init, 'viewTransition', ViewTransition, 'ViewTransition', 'PageRevealEvent'));
+      }
+      get viewTransition() { return this._viewTransition; }
+    }
+    tag(PageRevealEvent, 'PageRevealEvent');
+    def(g, 'PageSwapEvent', PageSwapEvent);
+    def(g, 'PageRevealEvent', PageRevealEvent);
+    // The engine's calls around a change of document: (0, entry, type) before the page leaves, pageswap, and (1) at a
+    // document's first rendering update, pagereveal.
+    if (typeof native.setPageHook === 'function') {
+      native.setPageHook(function (op, record, type) {
+        var activation;
+        if (op === 1) {
+          native.fire(g, new PageRevealEvent('pagereveal'), 'pagereveal');
+          return;
+        }
+        activation = PAGE_SWAP_ACTIVATION === null ? null : PAGE_SWAP_ACTIVATION(record, type);
+        native.fire(g, new PageSwapEvent('pageswap', { __proto__: null, activation: activation }), 'pageswap');
+      });
+    }
   })();

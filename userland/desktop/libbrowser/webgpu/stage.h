@@ -63,11 +63,23 @@ struct webgpu_stage {
 	struct wgsl_emitted emitted;
 };
 
+/*
+ * A buffer binding the shaders of a pipeline need to be at least so large,
+ * because its layout sets no minimum.  A dispatch or a draw checks the group
+ * set at group, at the binding's place in it.
+ */
+struct webgpu_requirement {
+	uint32_t group, place;
+	uint64_t least;
+};
+
 /* Checking and translating a stage (stage.c). */
 int webgpu_stage_check(struct webgpu_device *device, uint32_t stage, const struct webgpu_stage_descriptor *descriptor, const struct webgpu_pipeline_layout *layout, struct webgpu_stage *made, char *text, size_t room);
 int webgpu_stage_layout_check(const struct webgpu_stage *made, uint32_t stage, const struct webgpu_pipeline_layout *layout, char *text, size_t room);
 int webgpu_stage_translate(struct webgpu_stage *stage, uint32_t flags, const char **why);
 void webgpu_stage_release(struct webgpu_stage *stage);
+void webgpu_stage_value_shape(const struct wgsl_validated *validated, uint32_t type, uint32_t *scalar, uint32_t *components);
+int webgpu_stage_requirements(const struct webgpu_pipeline_layout *layout, const struct webgpu_stage *stages, uint32_t stage_count, struct webgpu_requirement **list, uint32_t *count);
 
 /* The default layout of a pipeline whose layout is "auto" (layout-default.c). */
 int webgpu_layout_default(struct webgpu_device *device, uint64_t pipeline, const struct webgpu_stage *stages, const uint32_t *visibilities, uint32_t count, struct webgpu_pipeline_layout **layout, char *text, size_t room);

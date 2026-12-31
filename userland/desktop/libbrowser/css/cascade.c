@@ -44,7 +44,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 44
+#define CASCADE_HOLD_LENGTHS 57
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -1245,6 +1245,8 @@ struct css_engine {
 	struct wb_vector layer_runs;
 	struct wb_vector layer_ranks;
 	int layers_valid;
+	/* How many places of the list of sheets hold a sheet with an @view-transition rule: 0 lets css_engine_navigation_transition answer at once. */
+	size_t transition_sheets;
 	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
 	struct wb_vector registry;
 	/* The list of sheets as css_engine_sheets_begin found it, for css_engine_sheets_end to compare with (empty otherwise). */
@@ -2209,6 +2211,7 @@ static void cascade_node_flags(struct css_engine *engine, struct dom_node *node,
 static void cascade_work_init(struct cascade_work *work);
 static void cascade_work_release(struct cascade_work *work);
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
+static const struct css_sheet_transition *cascade_transition_rule(const struct css_engine *engine);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
 static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
@@ -3267,6 +3270,8 @@ css_engine_remove_scopes(
 
 		/* A removed sheet is let go and leaves no place. */
 		if (removed) {
+			if (sheets[index].sheet->transition_count != 0)
+				engine->transition_sheets--;
 			cascade_held_drop(engine, sheets[index].sheet);
 			continue;
 		}
@@ -3337,8 +3342,11 @@ css_engine_sheets_begin(
 	}
 
 	/* The author's sheets leave the list. */
-	for (index = agent; index < engine->sheets.count; index++)
+	for (index = agent; index < engine->sheets.count; index++) {
+		if (sheets[index].sheet->transition_count != 0)
+			engine->transition_sheets--;
 		cascade_held_drop(engine, sheets[index].sheet);
+	}
 	engine->sheets.count = agent;
 
 	/* So does what was noted of them: their @property rules (noted in the order of the sheets) and every sheet's layers. */
@@ -3905,6 +3913,10 @@ css_engine_add_layered(
 	if (error == 0)
 		cascade_held_take(engine, sheet);
 
+	/* The sheets whose @view-transition rules a navigation asks for are counted. */
+	if (error == 0 && sheet->transition_count != 0)
+		engine->transition_sheets++;
+
 	/* The class attributes split before are split again: a word no sheet named may be an atom of this one. */
 	if (error == 0)
 		cascade_classes_forget(engine);
@@ -4258,6 +4270,49 @@ cascade_rule_palette(
 
 	/* Succeeded: the palette's number. */
 	return number;
+}
+
+/*
+ * Reads what the last @view-transition rule of the document that applies says:
+ * nonzero when a navigation makes a transition (navigation: auto), with the
+ * first capacity of its types in types and their number in *count.  The rule
+ * is one of the document's sheets (not of a shadow tree's), whose media and
+ * @media hold, the strongest in the cascade layers' order and the last of
+ * those (https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule).
+ */
+int
+css_engine_navigation_transition(
+	struct css_engine *engine,
+	struct vm_string **types,
+	size_t capacity,
+	size_t *count)
+{
+	const struct css_sheet_transition *rule;
+	size_t index;
+	int error;
+
+	/* Most documents have no rule at all. */
+	*count = 0;
+	if (engine->transition_sheets == 0)
+		return 0;
+
+	/* The order of the layers, which the rules of a layer are ranked by. */
+	error = cascade_layers_order(engine);
+	if (error != 0)
+		return 0;
+
+	/* The rule that applies, if any does, and opts a navigation in. */
+	rule = cascade_transition_rule(engine);
+	if (rule == NULL || rule->navigation != CSS_VIEW_TRANSITION_AUTO)
+		return 0;
+
+	/* Its types, as many as the caller has room for. */
+	for (index = 0; index < rule->type_count && index < capacity; index++)
+		types[index] = rule->types[index];
+	*count = rule->type_count;
+
+	/* Succeeded: the document opts in. */
+	return 1;
 }
 
 /*
@@ -21005,6 +21060,12 @@ cascade_style_hold(
 			lengths[count++] = &style->offset_path->at[side];
 	}
 	lengths[count++] = &style->offset_distance;
+	lengths[count++] = &style->stroke_width;
+	lengths[count++] = &style->stroke_dashoffset;
+	for (side = 0; side < 4; side++)
+		lengths[count++] = &style->scroll_padding[side];
+	for (side = 0; side < 7; side++)
+		lengths[count++] = &style->svg_geometry[side];
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -30102,10 +30163,10 @@ cascade_apply(
 		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_LIGHTING, value);
 		break;
 	case CSS_PROP_STROKE_WIDTH:
-		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->stroke_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_STROKE_DASHOFFSET:
-		style->stroke_dashoffset = cascade_length(engine, value, style->font_size);
+		style->stroke_dashoffset = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_STROKE_DASHARRAY:
 		cascade_stroke_dasharray(engine, style, value);
@@ -30234,7 +30295,8 @@ cascade_apply(
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
-		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
 		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
@@ -30264,12 +30326,13 @@ cascade_apply(
 	case CSS_PROP_SVG_Y:
 	case CSS_PROP_SVG_CX:
 	case CSS_PROP_SVG_CY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length(engine, value, style->font_size);
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_SVG_R:
 	case CSS_PROP_SVG_RX:
 	case CSS_PROP_SVG_RY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->svg_geometry[property - CSS_PROP_SVG_X] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
@@ -31529,7 +31592,7 @@ cascade_stroke_dasharray(
 	if (count > sizeof(dashes) / sizeof(dashes[0]))
 		count = sizeof(dashes) / sizeof(dashes[0]);
 	for (index = 0U; index < count; index++)
-		dashes[index] = cascade_nonnegative(cascade_length(engine, &value->layers->items[index], style->font_size));
+		dashes[index] = cascade_nonnegative(cascade_length_on(engine, &value->layers->items[index], style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 	style->stroke_dashes = cascade_keep(engine, dashes, count * sizeof(*dashes));
 	if (style->stroke_dashes != NULL)
 		style->stroke_dash_count = (unsigned)count;
@@ -36857,6 +36920,57 @@ cascade_try_rule(
 			best = rank;
 		}
 	}
+	return found;
+}
+
+/* Finds the @view-transition rule of the document that wins (NULL when none applies): by cascade layer, then by place. */
+static const struct css_sheet_transition *
+cascade_transition_rule(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	const struct css_sheet_transition *found;
+	const struct css_sheet_transition *rule;
+	const int *ranks;
+	size_t sheet;
+	size_t number;
+	int counts;
+	int rank;
+	int best;
+
+	/* Each sheet's rules in order: a later one of the same layer wins. */
+	found = NULL;
+	best = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (entry->sheet->transition_count == 0)
+			continue;
+
+		/* The document's sheets alone, whose media hold. */
+		counts = css_engine_sheet_fonts(engine, sheet);
+		if (!counts)
+			continue;
+		ranks = cascade_layer_ranks(engine, entry);
+		for (number = 0; number < entry->sheet->transition_count; number++) {
+			rule = &entry->sheet->transitions[number];
+			counts = css_engine_media_holds(engine, rule->media);
+			if (!counts)
+				continue;
+
+			/* A rule in a later layer outranks one in an earlier one, and the unlayered outrank all. */
+			rank = 0;
+			if (ranks != NULL)
+				rank = ranks[rule->layer];
+			if (rank == 0)
+				rank = INT_MAX;
+			if (found != NULL && rank < best)
+				continue;
+			found = rule;
+			best = rank;
+		}
+	}
+
+	/* The winner, or none. */
 	return found;
 }
 

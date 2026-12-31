@@ -170,6 +170,9 @@ struct html_parser {
 	/* What updates a style element's block when it is closed (NULL: nothing). */
 	html_style_hook style_hook;
 	void *style_context;
+	/* What is told of each element the parser closes (NULL: nothing). */
+	html_close_hook close_hook;
+	void *close_context;
 	/* Where the text of the last script start tag began (1-based line and column), and how far the input's lines were counted for it. */
 	uint32_t script_line;
 	uint32_t script_column;
