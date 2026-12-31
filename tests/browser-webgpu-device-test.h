@@ -53,8 +53,9 @@ void test_forget_replies(struct test_fixture *fixture);
 void test_device_cases(void);
 void test_buffer_cases(void);
 void test_client_cases(void);
-void test_texture_cases(void);
 void test_layout_cases(void);
+void test_texture_cases(void);
+void test_encoder_cases(void);
 void test_group_cases(void);
 
 #endif

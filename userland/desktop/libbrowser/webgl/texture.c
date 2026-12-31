@@ -34,7 +34,7 @@ static void texture_mipmap_record(struct webgl_context *context, struct webgl_te
 
 /*
  * Makes a texture for the page, with one hold; a lost context's has no GL name.
- * or there is no memory.
+ * NULL when there is no memory.
  */
 struct webgl_object *
 webgl_create_texture(

@@ -37,6 +37,7 @@ $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
 $directory/webgpu/dispatch.c
 $directory/webgpu/stream.c
+$directory/webgpu/format.c
 $directory/webgpu/layout-object.c
 $directory/webgpu/layout-shape.c
 $directory/webgpu/group.c
@@ -48,10 +49,12 @@ $directory/webgpu/session.c
 $directory/webgpu/limits.c
 $directory/webgpu/usage.c
 $directory/webgpu/wait.c
-$directory/webgpu/format.c
 $directory/webgpu/texture.c
 $directory/webgpu/texture-object.c
 $directory/webgpu/sampler.c
+$directory/webgpu/encoder.c
+$directory/webgpu/copy-buffer.c
+$directory/webgpu/submit.c
 $directory/base/vector.c
 $directory/base/hash.c
 tests/browser-webgpu-null.c
@@ -63,8 +66,9 @@ tests/browser-webgpu-device-host-test.c
 tests/browser-webgpu-device-cases.c
 tests/browser-webgpu-buffer-cases.c
 tests/browser-webgpu-client-cases.c
-tests/browser-webgpu-texture-cases.c
 tests/browser-webgpu-layout-cases.c
+tests/browser-webgpu-texture-cases.c
+tests/browser-webgpu-encoder-cases.c
 tests/browser-webgpu-group-cases.c
 "
 

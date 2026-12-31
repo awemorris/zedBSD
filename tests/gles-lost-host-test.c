@@ -6,11 +6,13 @@
  */
 
 /*
- * Host test of what a failed submission does to a display of libEGL: the
- * device counts as lost, and every later swap says so.  The frame's own
- * submission, the one a readback makes and the one of a texture's upload
- * are each refused once (the program's own vkQueueSubmit refuses it, and
- * passes every other one on), over the host's Vulkan (lavapipe).
+ * Host test of what a failed submission does to a display of libEGL.  A
+ * submission refused for want of memory is made once more, and nothing is
+ * lost; one refused twice loses the device, and every later swap says so.
+ * The frame's own submission, the one a readback makes and the one of a
+ * texture's upload are each refused (the program's own vkQueueSubmit
+ * refuses them, and passes every other one on), over the host's Vulkan
+ * (lavapipe).
  */
 
 #define EGL_EGLEXT_PROTOTYPES	1
@@ -24,6 +26,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* The side of the pbuffer. */
 #define SIDE	16
@@ -31,13 +34,15 @@
 /* The cases that failed. */
 static int failures;
 
-/* The next submission is refused while this is 1; it is 0 once it was. */
+/* How many of the next submissions are refused; it is 0 once they were. */
 static int refuse;
 
 static void check(const char *name, int condition);
 static void open_context(EGLDisplay *display, EGLSurface *surface);
 static void close_context(EGLDisplay display, EGLSurface surface);
 static void swap_fails(const char *name, EGLDisplay display, EGLSurface surface);
+static int reads_green(void);
+static void test_again(void);
 static void test_frame(void);
 static void test_readback(void);
 static void test_upload(void);
@@ -50,7 +55,8 @@ int
 main(
 	void)
 {
-	/* The three submissions of a context. */
+	/* A submission refused once, then the three submissions of a context refused twice. */
+	test_again();
 	test_frame();
 	test_readback();
 	test_upload();
@@ -67,7 +73,7 @@ main(
 }
 
 /*
- * Refuses one submission when asked and passes every other one on to the
+ * Refuses as many submissions as asked and passes every other one on to the
  * Vulkan library; the program's definition is the one the library's call finds.
  */
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -84,9 +90,9 @@ vkQueueSubmit(
 	if (next == NULL)
 		*(void **)&next = dlsym(RTLD_NEXT, "vkQueueSubmit");
 
-	/* The refused one is lost, as a queue out of memory would lose it. */
-	if (refuse) {
-		refuse = 0;
+	/* A refused one is as a queue out of memory would refuse it. */
+	if (refuse > 0) {
+		refuse--;
 		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 	}
 
@@ -187,6 +193,77 @@ swap_fails(
 	}
 }
 
+/* Clears to green and reads one pixel back. */
+static int
+reads_green(
+	void)
+{
+	unsigned char pixel[4] = { 0U, 0U, 0U, 0U };
+
+	glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	if (pixel[0] != 0U || pixel[1] != 255U || pixel[2] != 0U)
+		return 0;
+
+	/* Succeeded: the pixel is green. */
+	return 1;
+}
+
+/* A frame's, a readback's and an upload's submission refused once each: each is made again, and the next frame draws. */
+static void
+test_again(
+	void)
+{
+	static const unsigned char texels[16] = { 0U, 255U, 0U, 255U, 0U, 255U, 0U, 255U, 0U, 255U, 0U, 255U, 0U, 255U, 0U, 255U };
+	unsigned char pixel[4] = { 0U, 0U, 0U, 0U };
+	EGLDisplay display;
+	EGLSurface surface;
+	EGLBoolean swapped;
+	GLuint texture;
+	GLuint framebuffer;
+	GLenum error;
+	int green;
+
+	open_context(&display, &surface);
+
+	/* The frame's submission. */
+	glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	refuse = 1;
+	swapped = eglSwapBuffers(display, surface);
+	check("again: the swap succeeds", swapped == EGL_TRUE && refuse == 0);
+	green = reads_green();
+	check("again: the next frame draws", green);
+
+	/* The readback's. */
+	glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	refuse = 1;
+	glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	check("again: the readback reads", refuse == 0 && pixel[2] == 255U);
+
+	/* The upload's: what it wrote is read back through a framebuffer. */
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	refuse = 1;
+	glGenFramebuffers(1, &framebuffer);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	memset(pixel, 0, sizeof(pixel));
+	glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	check("again: the upload is there", refuse == 0 && pixel[1] == 255U);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0U);
+	swapped = eglSwapBuffers(display, surface);
+	error = glGetError();
+	check("again: the context goes on", swapped == EGL_TRUE && error == GL_NO_ERROR);
+
+	glDeleteFramebuffers(1, &framebuffer);
+	glDeleteTextures(1, &texture);
+	close_context(display, surface);
+}
+
 /* A frame's own submission refused: the swap that made it and every later one say the context is lost. */
 static void
 test_frame(
@@ -204,9 +281,9 @@ test_frame(
 	swapped = eglSwapBuffers(display, surface);
 	check("frame: the first swap succeeds", swapped == EGL_TRUE);
 
-	/* The next one is refused. */
+	/* The next one is refused, and again. */
 	glClear(GL_COLOR_BUFFER_BIT);
-	refuse = 1;
+	refuse = 2;
 	swap_fails("frame", display, surface);
 	check("frame: a submission was refused", refuse == 0);
 
@@ -227,7 +304,7 @@ test_readback(
 	/* A readback of what was just cleared submits the recording. */
 	glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
-	refuse = 1;
+	refuse = 2;
 	glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
 	check("readback: a submission was refused", refuse == 0);
 	swap_fails("readback", display, surface);
@@ -252,7 +329,7 @@ test_upload(
 	glGenTextures(1, &texture);
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
-	refuse = 1;
+	refuse = 2;
 	glGenFramebuffers(1, &framebuffer);
 	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
