@@ -32,20 +32,20 @@ FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitiali
 
 OBJECTS=""
 for src in tests/files-extract-host-test.c \
-	"$F/extract.c" "$F/apps.c" "$F/actions.c" "$F/undo.c" "$F/task.c" \
+	"$F/extract.c" "$F/apps.c" "$F/actions.c" "$F/undo.c" "$F/task.c" "$F/task-run.c" "$F/work.c" \
 	"$F/trash.c" "$F/clip.c" "$F/select.c" "$F/dir.c" "$F/mime.c" \
 	"$F/places.c" "$F/mounts.c" "$U/open-with/open-with.c" \
 	"$L/translate.c"; do
 	obj="$OUT/obj/$(basename "$src" .c).o"
-	timeout 120 "$CC" $FLAGS $SAN -c "$src" -o "$obj" || exit 2
+	timeout 120 "$CC" $FLAGS $SAN -pthread -c "$src" -o "$obj" || exit 2
 	OBJECTS="$OBJECTS $obj"
 done
 for src in "$K/input.c"; do
 	obj="$OUT/obj/ui-$(basename "$src" .c).o"
-	timeout 120 "$CC" $FLAGS $SAN -c "$src" -o "$obj" || exit 2
+	timeout 120 "$CC" $FLAGS $SAN -pthread -c "$src" -o "$obj" || exit 2
 	OBJECTS="$OBJECTS $obj"
 done
-timeout 120 "$CC" $SAN -o "$OUT/files-extract-host-test" $OBJECTS -lm || exit 2
+timeout 120 "$CC" $SAN -pthread -o "$OUT/files-extract-host-test" $OBJECTS -lm || exit 2
 
 work_dir=$(mktemp -d "$OUT/run.XXXXXX") || exit 2
 mkdir "$work_dir/bin" || exit 2

@@ -46,7 +46,7 @@ these registrations; it does not add its own screen for registering one.
 | A key's PIN is sent to one key only. | A key that does not know the PIN counts it as a wrong try. |
 | A registration takes exactly one key being present. A USB key currently held by another program is not counted; if another card is lying on an NFC reader at that time, that card is registered. | A second device cannot slip in its own credential; keep only the key to be registered connected and clear the NFC reader. |
 | The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. On an NFC reader, being there is the touch: a card already lying on the reader can answer a login with nobody doing anything (`sudo`'s request, `auth-fido2 NAME sudo`, takes only a card that arrives after the reader was empty). With that said, a login always asks for a touch; an unlock may go without one only if the account chose so, and the compositor sends `UNLOCK` only after the lock screen's swipe (`sessiond` does not see pointer or touch input). | The compositor of a session runs as its user, so it must not be able to name another account. |
-| The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. | The methods can never shut an account out of the screens. |
+| The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. An account without a password (`*passkey`) is never offered the password: it is offered the methods it chose of those it has, or all it has when it has none of them (a PIN alone is then enough). | The methods can never shut an account out of the screens. |
 | Changing the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. A change of the account's PIN from the desktop is confirmed by `sessiond` ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)). | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
 | The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. `sudo --passkey` uses the PIN or a key only when the methods have it, and takes the password whenever neither signs in. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
 | An application never gets a key's PIN. The compositor shows its own dialog. | A program cannot cover that dialog or type into it. |
@@ -98,7 +98,9 @@ What it has to know:
   asked about, from something it controls, and compares the user ID in the
   answer with that account's.
 - The PIN and the keys sign in people's accounts only: user ID 1000 and up, the
-  password not locked and the account not expired. For any other account, root
+  password not locked (`*passkey`, no password, is not locked:
+  [security.md](security.md#what-each-operation-changes)) and the account not
+  expired. For any other account, root
   included, the answer is `fail locked-account`.
 - It counts no failures and adds no delay, and sets no time limit on a
   password or a PIN. `sessiond` does this for the screens; another caller has

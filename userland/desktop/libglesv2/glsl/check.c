@@ -70,10 +70,11 @@ struct check_candidate {
 
 /*
  * The loops and switches around the statement being checked, innermost
- * last (a continue needs a loop; one inside a switch is not supported).
+ * last, and the node of each switch (a continue marks those it leaves).
  */
 struct check_breakables {
 	unsigned kinds[CHECK_MAX_BREAKABLE];
+	struct glsl_node *switches[CHECK_MAX_BREAKABLE];
 	unsigned count;
 };
 
@@ -154,6 +155,7 @@ static const struct glsl_type *check_operator(struct glsl_shader *shader, struct
 static const struct glsl_type *check_arithmetic(unsigned op, const struct glsl_type *left, const struct glsl_type *right);
 static void check_balance(struct glsl_shader *shader, struct glsl_node **left, struct glsl_node **right);
 static const struct glsl_type *check_assign(struct glsl_shader *shader, struct glsl_node *node);
+static const struct glsl_type *check_comma(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_ternary(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_call(struct glsl_shader *shader, struct glsl_node *node);
 static unsigned check_arguments(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned capacity, int *error);
@@ -2516,12 +2518,16 @@ check_prototype(
 	int same;
 	int differs;
 	int redefined;
+	int has_sampler;
 
 	/* The return type. */
 	return_type = check_type(shader, node->child[0]);
 	check_float_precision(shader, node->child[0]->precision, return_type, node->line);
 	if (node->child[0]->storage != GLSL_STORAGE_NONE && node->child[0]->storage != GLSL_STORAGE_CONST)
 		glsl_error(shader, node->line, "a return type cannot have a storage qualifier");
+	has_sampler = glsl_type_contains_sampler(return_type);
+	if (has_sampler)
+		glsl_error(shader, node->line, "a function cannot return a sampler");
 	check_reserved_name(shader, node->name, node->line);
 
 	/* The parameters. */
@@ -3014,6 +3020,7 @@ check_switch(
 	/* The body, a scope whose first statement is a label. */
 	if (breakables->count == CHECK_MAX_BREAKABLE)
 		glsl_fatal(shader, node->line, "switches nested too deeply");
+	breakables->switches[breakables->count] = node;
 	breakables->kinds[breakables->count++] = CHECK_BREAKABLE_SWITCH;
 	check_push_scope(shader);
 	defaults = 0U;
@@ -3070,6 +3077,8 @@ check_jump(
 	struct glsl_node *node,
 	struct check_breakables *breakables)
 {
+	unsigned index;
+
 	/* discard only in fragment shaders. */
 	if (node->kind == GLSL_N_DISCARD) {
 		if (shader->stage != GLSL_STAGE_FRAGMENT)
@@ -3084,15 +3093,16 @@ check_jump(
 		return;
 	}
 
-	/* continue needs a loop, and this compiler does not take one from inside a switch. */
-	if (breakables->count == 0U) {
-		glsl_error(shader, node->line, "continue outside a loop");
-		return;
+	/* continue leaves the switches between it and the innermost loop. */
+	for (index = breakables->count; index > 0U; index--) {
+		if (breakables->kinds[index - 1U] == CHECK_BREAKABLE_LOOP)
+			break;
+		breakables->switches[index - 1U]->flags |= GLSL_NODE_CONTINUED;
 	}
 
-	/* A continue from inside a switch would need a flag to leave it (not supported). */
-	if (breakables->kinds[breakables->count - 1U] == CHECK_BREAKABLE_SWITCH)
-		glsl_error(shader, node->line, "continue inside a switch is not supported");
+	/* It needs that loop. */
+	if (index == 0U)
+		glsl_error(shader, node->line, "continue outside a loop");
 }
 
 /* Checks a return against the function's return type. */
@@ -3249,6 +3259,30 @@ check_chained(
 	return 0;
 }
 
+/* Checks a comma: its second operand's type, which a sampler's cannot be (only a sampler's own name, or an element of an array, names it). */
+static const struct glsl_type *
+check_comma(
+	struct glsl_shader *shader,
+	struct glsl_node *node)
+{
+	const struct glsl_type *type;
+	int has_sampler;
+
+	/* Both operands. */
+	(void)check_expression(shader, node->child[0]);
+	type = check_expression(shader, node->child[1]);
+
+	/* No sampler comes out of an operator. */
+	has_sampler = glsl_type_contains_sampler(type);
+	if (has_sampler) {
+		glsl_error(shader, node->line, "samplers cannot be the operands of a comma");
+		return glsl_type_error();
+	}
+
+	/* Succeeded: the second operand's. */
+	return type;
+}
+
 /* Checks an expression by its kind; returns its type. */
 static const struct glsl_type *
 check_expression_kind(
@@ -3291,8 +3325,7 @@ check_expression_kind(
 		type = check_ternary(shader, node);
 		return type;
 	case GLSL_N_COMMA:
-		(void)check_expression(shader, node->child[0]);
-		type = check_expression(shader, node->child[1]);
+		type = check_comma(shader, node);
 		return type;
 	case GLSL_N_CALL:
 		type = check_call(shader, node);

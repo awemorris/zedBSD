@@ -41,6 +41,7 @@
 
 #include "sessiond.h"
 #include "fallback-rules.h"
+#include "../../base/common/account.h"
 #include "userland/base/service/service-config.h"
 
 #include <errno.h>
@@ -891,8 +892,10 @@ main_autologin(
 /*
  * Says whether the account the automatic login names may log in without
  * the greeter: its shadow entry is there, not locked ('!' or '*' before
- * the hash; usermod -L, or an account made without a password), and not
- * expired.  An empty hash is not a lock.  A refusal is said in the log.
+ * the hash; usermod -L, or an account made without a password and not
+ * given a PIN or a key), and not expired.  An empty hash is not a lock, nor
+ * is *passkey (an account that signs in with a PIN or a key).  A refusal
+ * is said in the log.
  */
 static int
 main_autologin_allowed(
@@ -902,6 +905,7 @@ main_autologin_allowed(
 	struct spwd shadow;
 	struct spwd *found;
 	volatile char *byte;
+	enum account_kind kind;
 	size_t index;
 	long today;
 	int allowed;
@@ -916,8 +920,9 @@ main_autologin_allowed(
 	}
 
 	/* A lock before the hash. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	allowed = 1;
-	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*') {
+	if (kind == ACCOUNT_KIND_LOCKED) {
 		sessiond_log("SESSIOND AUTOLOGIN refused account=%s locked", name);
 		allowed = 0;
 	}
