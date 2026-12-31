@@ -79,6 +79,7 @@ struct edits_name {
 /* The words of a record for the values of enum rf_edit_phase, in their order. */
 static const char *const edits_phases[] = { "open", "closed", "sent" };
 
+static int edits_sync_parent(const char *path);
 static int edits_scan(struct rf_edits *edits);
 static int edits_list(struct rf_edits *edits, struct edits_name **names, size_t *count);
 static int edits_name_parse(const char *name, struct edits_name *found);
@@ -168,6 +169,10 @@ rf_edits_open(
 			error = ENOTDIR;
 		}
 	}
+
+	/* A directory made now is made durable in its parent: the changes in it must not go with it. */
+	if (error == 0 && made_directory == 0)
+		error = edits_sync_parent(made->directory);
 
 	/* Reads what an earlier run left. */
 	if (error == 0)
@@ -398,21 +403,20 @@ rf_edits_descriptor(
 }
 
 /*
- * Waits until the bytes of a change are on the disk.
+ * Waits until the bytes of a change are on the disk.  The system tells a
+ * failure to write them back once to each open description, so the caller
+ * passes one that has been open since the change began.
  */
 int
 rf_edits_sync(
-	struct rf_edits *edits,
-	const struct rf_edit *edit)
+	int descriptor)
 {
-	char bytes[RF_CACHE_FILE_MOST];
-	int error;
+	int flushed;
 
 	/* Flushes the file of the bytes; its name was made durable when the change was made. */
-	rf_cache_file(edits->directory, edit->number, "", bytes);
-	error = rf_cache_sync(bytes);
-	if (error != 0)
-		return error;
+	flushed = fsync(descriptor);
+	if (flushed != 0)
+		return errno;
 
 	/* Succeeded: the bytes are on the disk. */
 	return 0;
@@ -495,6 +499,35 @@ rf_edits_end(
 	edits_entry_free(entry);
 
 	/* Succeeded: the change is finished. */
+	return 0;
+}
+
+/* Flushes the directory that holds path, so that a new name in it is durable. */
+static int
+edits_sync_parent(
+	const char *path)
+{
+	char parent[RF_CACHE_FILE_MOST];
+	const char *slash;
+	size_t length;
+	int error;
+
+	/* The part up to the last slash, and the current directory for a bare name. */
+	slash = strrchr(path, '/');
+	if (slash == NULL) {
+		memcpy(parent, ".", 2U);
+	} else {
+		length = (size_t)(slash - path) + 1U;
+		memcpy(parent, path, length);
+		parent[length] = '\0';
+	}
+
+	/* Flushes it. */
+	error = rf_cache_sync(parent);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the name is on the disk. */
 	return 0;
 }
 

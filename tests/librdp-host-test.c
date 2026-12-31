@@ -11,6 +11,7 @@
 
 #include "userland/desktop/librdp/cliprdr.h"
 #include "userland/desktop/librdp/rdp-internal.h"
+#include "userland/desktop/librdp/rdpsnd.h"
 
 #include "librdp-codec-clear-data.h"
 #include "librdp-codec-rfx-data.h"
@@ -63,6 +64,7 @@ struct loopback_peer {
 	uint32_t last_sync_flags;
 	struct rdp_client *resize_on_connect;	/* Asked for a size from on_connected. */
 	struct gfx_record *gfx;	/* What the graphics callbacks saw. */
+	struct snd_record *snd;	/* What the audio callbacks saw. */
 };
 
 /*
@@ -207,6 +209,30 @@ static void client_on_text(void *user, const char *text, size_t len);
 static void client_on_request(void *user);
 static void test_clip_client(void);
 static void test_clip_client_without(void);
+struct snd_record;
+struct snd_offer;
+static void scripted_connect_channels(struct scripted *x, const struct rdp_callbacks *ccb, uint32_t channels);
+static void scripted_open(struct scripted *x);
+static int snd_record_send(void *ctx, const uint8_t *msg, size_t len);
+static void snd_record_format(void *ctx, uint32_t rate, uint32_t channels);
+static void snd_record_data(void *ctx, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+static void snd_record_close(void *ctx);
+static void snd_open(struct snd_record *r, struct rdp_snd *snd);
+static void snd_feed(struct rdp_snd *snd, const uint8_t *msg, size_t len);
+static void snd_build_formats(struct rdp_buf *out, uint16_t version, uint16_t count, const struct snd_offer *offers, size_t offered);
+static void snd_expect_choice(const struct snd_offer *offers, size_t offered, uint16_t count, uint32_t rate, uint32_t channels);
+static void snd_expect_confirm(const struct snd_record *r, size_t i, uint16_t stamp, uint8_t block);
+static void test_snd_examples(void);
+static void test_snd_formats(void);
+static void test_snd_waves(void);
+static void test_snd_states(void);
+static void test_snd_client(void);
+static void test_snd_info_packet(void);
+static void expect_logon_flags(uint32_t channels, const uint8_t *flags);
+static void client_on_audio_format(void *user, uint32_t rate, uint32_t channels);
+static void client_on_audio_data(void *user, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+static void client_on_audio_close(void *user);
+static void unexpected_audio_format(void *user, uint32_t rate, uint32_t channels);
 static void expect_pictures(const struct rdp_client *c, enum rdp_codec_count codec, uint64_t pictures, uint64_t pixels);
 static void expect_surfaces(const struct rdp_client *c, uint64_t frames, uint32_t created, uint32_t width, uint32_t height);
 static void expect_channels(const struct rdp_client *c, uint32_t opened, uint32_t refused);
@@ -227,6 +253,10 @@ main(
 
 	/* A server without a clipboard takes a client that asks for one. */
 	test_loopback_session(0, RDP_CHANNEL_CLIPBOARD);
+
+	/* A server without a sound channel takes a client that asks for sound. */
+	test_loopback_session(0, RDP_CHANNEL_AUDIO);
+	test_loopback_session(1, RDP_CHANNEL_AUDIO);
 
 	/* Tests server authentication rejection path. */
 	test_auth_rejection();
@@ -283,6 +313,14 @@ main(
 	/* Tests the clipboard's channel through the client, and doing without it. */
 	test_clip_client();
 	test_clip_client_without();
+
+	/* Tests the sound's messages and states, and its channel through the client. */
+	test_snd_examples();
+	test_snd_formats();
+	test_snd_waves();
+	test_snd_states();
+	test_snd_client();
+	test_snd_info_packet();
 	printf("librdp-host-test: all tests passed\n");
 
 	/* Succeeded: all tests passed. */
@@ -630,6 +668,7 @@ test_loopback_session(
 	ccb.on_resize = peer_on_resize;
 	ccb.on_disconnect = peer_on_disconnect;
 	ccb.on_clip_ready = unexpected_clip_ready;
+	ccb.on_audio_format = unexpected_audio_format;
 	memset(&scb, 0, sizeof(scb));
 	scb.send_bytes = peer_send_bytes;
 	scb.on_tls_required = peer_on_tls;
@@ -1179,6 +1218,16 @@ scripted_connect(
 	struct scripted *x,
 	const struct rdp_callbacks *ccb)
 {
+	scripted_connect_channels(x, ccb, 0U);
+}
+
+/* The same, for a client that asks for the given channels. */
+static void
+scripted_connect_channels(
+	struct scripted *x,
+	const struct rdp_callbacks *ccb,
+	uint32_t channels)
+{
 	struct rdp_callbacks scb;
 	struct rdp_client_config ccfg;
 
@@ -1199,6 +1248,7 @@ scripted_connect(
 	ccfg.height = 720U;
 	ccfg.user_name = "awe";
 	ccfg.password = "pass123";
+	ccfg.channels = channels;
 	assert(rdp_client_connect(x->c, &ccfg) == RDP_OK);
 	pump_loopback(x->c, &x->cp, x->s, &x->sp, 0);
 	assert(rdp_server_tls_established(x->s) == RDP_OK);
@@ -5118,4 +5168,756 @@ test_clip_client_without(
 		assert(x.cp.tx.len == 0U && x.ready == 0);
 		clip_client_close(&x);
 	}
+}
+
+/* What the sound's operations or the client's audio callbacks were given. */
+struct snd_record {
+	uint8_t sent[16][64];
+	size_t sent_len[16];
+	size_t count;
+	uint32_t formats;
+	uint32_t rate;
+	uint32_t channels;
+	uint32_t closes;
+	uint32_t blocks;
+	uint8_t pcm[64];
+	size_t pcm_len;
+	uint16_t stamp;
+	uint8_t block;
+	char order[32];		/* 'F' and 'C' in the order format and close came. */
+	size_t order_len;
+	struct rdp_snd *confirm_inside;	/* Confirm each block from inside data. */
+	struct rdp_client *confirm_client;
+};
+
+/*
+ * The server's formats of MS-RDPEA 4.1.1: PCM 22050 Hz stereo, A-law, mu-law,
+ * and two ADPCM, at version 5.
+ */
+static const uint8_t snd_spec_formats[148] = {
+	0x07, 0x2b, 0x90, 0x00, 0x08, 0xfb, 0x8b, 0x00, 0xe0, 0xf1, 0x09, 0x00, 0x70, 0x27, 0x1f, 0x77,
+	0x00, 0x00, 0x05, 0x00, 0xff, 0x05, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x22, 0x56, 0x00, 0x00,
+	0x88, 0x58, 0x01, 0x00, 0x04, 0x00, 0x10, 0x00, 0x00, 0x00, 0x06, 0x00, 0x02, 0x00, 0x22, 0x56,
+	0x00, 0x00, 0x44, 0xac, 0x00, 0x00, 0x02, 0x00, 0x08, 0x00, 0x00, 0x00, 0x07, 0x00, 0x02, 0x00,
+	0x22, 0x56, 0x00, 0x00, 0x44, 0xac, 0x00, 0x00, 0x02, 0x00, 0x08, 0x00, 0x00, 0x00, 0x02, 0x00,
+	0x02, 0x00, 0x22, 0x56, 0x00, 0x00, 0x27, 0x57, 0x00, 0x00, 0x00, 0x04, 0x04, 0x00, 0x20, 0x00,
+	0xf4, 0x03, 0x07, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+	0xc0, 0x00, 0x40, 0x00, 0xf0, 0x00, 0x00, 0x00, 0xcc, 0x01, 0x30, 0xff, 0x88, 0x01, 0x18, 0xff,
+	0x11, 0x00, 0x02, 0x00, 0x22, 0x56, 0x00, 0x00, 0xb9, 0x56, 0x00, 0x00, 0x00, 0x04, 0x04, 0x00,
+	0x02, 0x00, 0xf9, 0x03
+};
+
+/* The answer to them: the one PCM format, at the client's version 8. */
+static const uint8_t snd_spec_answer[42] = {
+	0x07, 0x00, 0x26, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x22, 0x56, 0x00, 0x00,
+	0x88, 0x58, 0x01, 0x00, 0x04, 0x00, 0x10, 0x00, 0x00, 0x00
+};
+
+/* One format a server offers in a test. */
+struct snd_offer {
+	uint16_t tag;
+	uint16_t channels;
+	uint32_t rate;
+	uint16_t bits;
+	uint16_t align;
+	uint16_t extra;		/* cbSize, with that many bytes of extra data. */
+};
+
+/* Records a message the sound sends. */
+static int
+snd_record_send(
+	void *ctx,
+	const uint8_t *msg,
+	size_t len)
+{
+	struct snd_record *r;
+
+	r = (struct snd_record *)ctx;
+	assert(r->count < 16U && len <= sizeof(r->sent[0]));
+	memcpy(r->sent[r->count], msg, len);
+	r->sent_len[r->count] = len;
+	r->count++;
+	return RDP_OK;
+}
+
+/* Records a format. */
+static void
+snd_record_format(
+	void *ctx,
+	uint32_t rate,
+	uint32_t channels)
+{
+	struct snd_record *r;
+
+	r = (struct snd_record *)ctx;
+	r->formats++;
+	r->rate = rate;
+	r->channels = channels;
+	assert(r->order_len < sizeof(r->order) - 1U);
+	r->order[r->order_len++] = 'F';
+}
+
+/* Records a block, and confirms it from inside when asked. */
+static void
+snd_record_data(
+	void *ctx,
+	const uint8_t *pcm,
+	size_t len,
+	uint16_t stamp,
+	uint8_t block)
+{
+	struct snd_record *r;
+
+	r = (struct snd_record *)ctx;
+	assert(len <= sizeof(r->pcm));
+	memcpy(r->pcm, pcm, len);
+	r->pcm_len = len;
+	r->stamp = stamp;
+	r->block = block;
+	r->blocks++;
+	if (r->confirm_inside != NULL)
+		assert(rdp_snd_confirm(r->confirm_inside, (uint16_t)(stamp + 5U), block) == RDP_OK);
+}
+
+/* Records the end of the sound. */
+static void
+snd_record_close(
+	void *ctx)
+{
+	struct snd_record *r;
+
+	r = (struct snd_record *)ctx;
+	r->closes++;
+	assert(r->order_len < sizeof(r->order) - 1U);
+	r->order[r->order_len++] = 'C';
+}
+
+/* The operations of a recording sound. */
+static const struct rdp_snd_ops snd_record_ops = {
+	snd_record_send,
+	snd_record_format,
+	snd_record_data,
+	snd_record_close
+};
+
+/* Sets up a sound that records. */
+static void
+snd_open(
+	struct snd_record *r,
+	struct rdp_snd *snd)
+{
+	memset(r, 0, sizeof(*r));
+	rdp_snd_init(snd, &snd_record_ops, r);
+}
+
+/* Feeds one whole message from a heap copy of its exact length. */
+static void
+snd_feed(
+	struct rdp_snd *snd,
+	const uint8_t *msg,
+	size_t len)
+{
+	uint8_t *copy;
+
+	copy = (uint8_t *)malloc(len > 0U ? len : 1U);
+	assert(copy != NULL);
+	if (len > 0U)
+		memcpy(copy, msg, len);
+	assert(rdp_snd_feed(snd, copy, len) == RDP_OK);
+	free(copy);
+}
+
+/* Builds the server's formats message; count is what it claims to hold. */
+static void
+snd_build_formats(
+	struct rdp_buf *out,
+	uint16_t version,
+	uint16_t count,
+	const struct snd_offer *offers,
+	size_t offered)
+{
+	struct rdp_buf body;
+	size_t i;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_zeros(&body, 14U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, count) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, version) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0U) == RDP_OK);
+	for (i = 0U; i < offered; i++) {
+		assert(rdp_buf_append_u16_le(&body, offers[i].tag) == RDP_OK);
+		assert(rdp_buf_append_u16_le(&body, offers[i].channels) == RDP_OK);
+		assert(rdp_buf_append_u32_le(&body, offers[i].rate) == RDP_OK);
+		assert(rdp_buf_append_u32_le(&body, offers[i].rate * offers[i].align) == RDP_OK);
+		assert(rdp_buf_append_u16_le(&body, offers[i].align) == RDP_OK);
+		assert(rdp_buf_append_u16_le(&body, offers[i].bits) == RDP_OK);
+		assert(rdp_buf_append_u16_le(&body, offers[i].extra) == RDP_OK);
+		assert(rdp_buf_append_zeros(&body, offers[i].extra) == RDP_OK);
+	}
+	rdp_buf_clear(out);
+	assert(rdp_buf_append_u8(out, 0x07U) == RDP_OK);
+	assert(rdp_buf_append_u8(out, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(out, (uint16_t)body.len) == RDP_OK);
+	assert(rdp_buf_append(out, body.data, body.len) == RDP_OK);
+	rdp_buf_free(&body);
+}
+
+/* Feeds offers to a new sound and checks which rate and channels it takes (0: none). */
+static void
+snd_expect_choice(
+	const struct snd_offer *offers,
+	size_t offered,
+	uint16_t count,
+	uint32_t rate,
+	uint32_t channels)
+{
+	struct snd_record r;
+	struct rdp_snd snd;
+	struct rdp_buf msg;
+
+	snd_open(&r, &snd);
+	rdp_buf_init(&msg);
+	snd_build_formats(&msg, 5U, count, offers, offered);
+	snd_feed(&snd, msg.data, msg.len);
+	assert(r.count == 1U);
+	if (rate == 0U) {
+		assert(r.sent_len[0] == 24U && r.sent[0][2] == 20U && r.sent[0][18] == 0U);
+		assert(r.formats == 0U);
+	} else {
+		/* The one format as offered, with a cbSize of 0. */
+		assert(r.sent_len[0] == 42U && r.sent[0][2] == 38U && r.sent[0][18] == 1U);
+		assert(r.sent[0][40] == 0U && r.sent[0][41] == 0U);
+		assert(r.formats == 1U && r.rate == rate && r.channels == channels);
+		assert((uint32_t)r.sent[0][28] + ((uint32_t)r.sent[0][29] << 8) +
+		       ((uint32_t)r.sent[0][30] << 16) == rate);
+	}
+	rdp_snd_close(&snd);
+	rdp_buf_free(&msg);
+}
+
+/* The specification's example formats and training, byte for byte. */
+static void
+test_snd_examples(
+	void)
+{
+	/* MS-RDPEA 4.1.3's training, its unused data zero, and 4.1.4's answer. */
+	static const uint8_t training_head[8] = { 0x06, 0x23, 0xfc, 0x03, 0xda, 0x89, 0x00, 0x04 };
+	static const uint8_t training_answer[8] = { 0x06, 0x00, 0x04, 0x00, 0xda, 0x89, 0x00, 0x04 };
+	uint8_t training[1024];
+	struct snd_record r;
+	struct rdp_snd snd;
+
+	snd_open(&r, &snd);
+	snd_feed(&snd, snd_spec_formats, sizeof(snd_spec_formats));
+	assert(r.count == 1U && r.sent_len[0] == sizeof(snd_spec_answer));
+	assert(memcmp(r.sent[0], snd_spec_answer, sizeof(snd_spec_answer)) == 0);
+	assert(r.formats == 1U && r.rate == 22050U && r.channels == 2U);
+
+	memset(training, 0, sizeof(training));
+	memcpy(training, training_head, sizeof(training_head));
+	snd_feed(&snd, training, sizeof(training));
+	assert(r.count == 2U && r.sent_len[1] == sizeof(training_answer));
+	assert(memcmp(r.sent[1], training_answer, sizeof(training_answer)) == 0);
+	rdp_snd_close(&snd);
+	assert(r.closes == 1U);
+}
+
+/* The order of preference, and lists that do not add up. */
+static void
+test_snd_formats(
+	void)
+{
+	static const struct snd_offer best[] = {
+		{ 1, 2, 44100, 16, 4, 0 }, { 1, 1, 48000, 16, 2, 0 }, { 1, 2, 48000, 16, 4, 2 },
+		{ 1, 2, 96000, 16, 4, 0 }
+	};
+	static const struct snd_offer second[] = {
+		{ 1, 2, 96000, 16, 4, 0 }, { 1, 2, 44100, 16, 4, 0 }, { 1, 1, 48000, 16, 2, 0 }
+	};
+	static const struct snd_offer stereo[] = {
+		{ 1, 2, 22050, 16, 4, 0 }, { 1, 2, 96000, 16, 4, 0 }, { 1, 1, 192000, 16, 2, 0 }
+	};
+	static const struct snd_offer mono[] = {
+		{ 1, 1, 8000, 16, 2, 0 }, { 1, 1, 32000, 16, 2, 0 }
+	};
+	static const struct snd_offer unplayable[] = {
+		{ 1, 2, 48000, 8, 2, 0 }, { 1, 2, 48000, 24, 6, 0 }, { 1, 2, 48000, 16, 2, 0 },
+		{ 2, 2, 48000, 16, 4, 32 }, { 1, 2, 7999, 16, 4, 0 }, { 1, 2, 192001, 16, 4, 0 },
+		{ 1, 3, 48000, 16, 6, 0 }
+	};
+	static const struct snd_offer two[] = {
+		{ 1, 1, 8000, 16, 2, 0 }, { 1, 2, 48000, 16, 4, 0 }
+	};
+	static const struct snd_offer cut[] = {
+		{ 1, 1, 22050, 16, 2, 0 }, { 1, 2, 48000, 16, 4, 10 }
+	};
+	static const uint8_t quality[8] = { 0x0C, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	struct snd_record r;
+	struct rdp_snd snd;
+	struct rdp_buf msg;
+	size_t at;
+
+	snd_expect_choice(best, 4U, 4U, 48000U, 2U);
+	snd_expect_choice(second, 3U, 3U, 44100U, 2U);
+	snd_expect_choice(stereo, 3U, 3U, 96000U, 2U);
+	snd_expect_choice(mono, 2U, 2U, 32000U, 1U);
+	snd_expect_choice(unplayable, 7U, 7U, 0U, 0U);
+	snd_expect_choice(two, 2U, 65535U, 48000U, 2U);
+
+	/* The last entry's extra data is cut: the message's BodySize is shortened by 8. */
+	snd_open(&r, &snd);
+	rdp_buf_init(&msg);
+	snd_build_formats(&msg, 5U, 2U, cut, 2U);
+	at = msg.len - 4U - 8U;
+	msg.data[2] = (uint8_t)at;
+	msg.data[3] = (uint8_t)(at >> 8);
+	snd_feed(&snd, msg.data, msg.len - 8U);
+	assert(r.formats == 1U && r.rate == 22050U && r.channels == 1U);
+	rdp_snd_close(&snd);
+
+	/* From version 6 on a Quality Mode follows the formats, even with none taken. */
+	snd_open(&r, &snd);
+	snd_build_formats(&msg, 8U, 1U, mono, 1U);
+	snd_feed(&snd, msg.data, msg.len);
+	assert(r.count == 2U && r.sent_len[1] == sizeof(quality));
+	assert(memcmp(r.sent[1], quality, sizeof(quality)) == 0);
+	snd_build_formats(&msg, 6U, 1U, unplayable, 1U);
+	r.count = 0U;
+	snd_feed(&snd, msg.data, msg.len);
+	assert(r.count == 2U && r.sent_len[0] == 24U && r.sent[1][0] == 0x0CU);
+	rdp_snd_close(&snd);
+	rdp_buf_free(&msg);
+}
+
+/* Checks the confirmation of a stamp and block at index i of the record. */
+static void
+snd_expect_confirm(
+	const struct snd_record *r,
+	size_t i,
+	uint16_t stamp,
+	uint8_t block)
+{
+	assert(r->count > i && r->sent_len[i] == 8U);
+	assert(r->sent[i][0] == 0x05U && r->sent[i][1] == 0U && r->sent[i][2] == 4U && r->sent[i][3] == 0U);
+	assert(r->sent[i][4] == (uint8_t)stamp && r->sent[i][5] == (uint8_t)(stamp >> 8));
+	assert(r->sent[i][6] == block && r->sent[i][7] == 0U);
+}
+
+/* The data of Wave2, and of a WaveInfo with its Wave. */
+static void
+test_snd_waves(
+	void)
+{
+	/* Stamp 0x1234, format 0, block 7, audio time 9, eight bytes of PCM. */
+	static const uint8_t wave2[24] = {
+		0x0D, 0, 20, 0, 0x34, 0x12, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8
+	};
+	static const uint8_t wave2_odd[23] = {
+		0x0D, 0, 19, 0, 0x35, 0x12, 0, 0, 8, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7
+	};
+	static const uint8_t wave2_small[19] = {
+		0x0D, 0, 15, 0, 0x36, 0x12, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3
+	};
+	static const uint8_t wave2_format[20] = {
+		0x0D, 0, 16, 0, 0x37, 0x12, 1, 0, 10, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3, 4
+	};
+	static const uint8_t wave2_long[20] = {
+		0x0D, 0, 40, 0, 0x38, 0x12, 0, 0, 11, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3, 4
+	};
+	static const uint8_t wave2_stub[8] = { 0x0D, 0, 4, 0, 1, 0, 0, 0 };
+	/* WaveInfo: 12 bytes of data in all, 4 here, 8 in the Wave: BodySize 20. */
+	static const uint8_t info[16] = {
+		0x02, 0, 20, 0, 0x40, 0x12, 0, 0, 12, 0, 0, 0, 0x11, 0x12, 0x13, 0x14
+	};
+	static const uint8_t wave[12] = { 0, 0, 0, 0, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28 };
+	/* The same length, its first byte like a Close: still the Wave. */
+	static const uint8_t wave_like_close[12] = { 1, 0, 0, 0, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38 };
+	static const uint8_t info_format[16] = {
+		0x02, 0, 20, 0, 0x41, 0x12, 1, 0, 13, 0, 0, 0, 0x11, 0x12, 0x13, 0x14
+	};
+	static const uint8_t info_short[16] = {
+		0x02, 0, 8, 0, 0x42, 0x12, 0, 0, 14, 0, 0, 0, 0x11, 0x12, 0x13, 0x14
+	};
+	static const uint8_t expected[12] = {
+		0x11, 0x12, 0x13, 0x14, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28
+	};
+	struct snd_record r;
+	struct rdp_snd snd;
+
+	snd_open(&r, &snd);
+	snd_feed(&snd, snd_spec_formats, sizeof(snd_spec_formats));
+	r.count = 0U;
+
+	snd_feed(&snd, wave2, sizeof(wave2));
+	assert(r.blocks == 1U && r.pcm_len == 8U && memcmp(r.pcm, wave2 + 16, 8U) == 0);
+	assert(r.stamp == 0x1234U && r.block == 7U && r.count == 0U);
+
+	/* A block may be confirmed from inside on_audio_data. */
+	r.confirm_inside = &snd;
+	snd_feed(&snd, wave2, sizeof(wave2));
+	snd_expect_confirm(&r, 0U, 0x1239U, 7U);
+	r.confirm_inside = NULL;
+	r.count = 0U;
+
+	/* Seven bytes are cut to four; three are none at all. */
+	snd_feed(&snd, wave2_odd, sizeof(wave2_odd));
+	assert(r.blocks == 3U && r.pcm_len == 4U && r.count == 0U);
+	snd_feed(&snd, wave2_small, sizeof(wave2_small));
+	assert(r.blocks == 3U);
+	snd_expect_confirm(&r, 0U, 0x1236U, 9U);
+
+	/* Another format number and a BodySize past the message are confirmed. */
+	snd_feed(&snd, wave2_format, sizeof(wave2_format));
+	snd_expect_confirm(&r, 1U, 0x1237U, 10U);
+	snd_feed(&snd, wave2_long, sizeof(wave2_long));
+	snd_expect_confirm(&r, 2U, 0x1238U, 11U);
+	snd_feed(&snd, wave2_stub, sizeof(wave2_stub));
+	assert(r.count == 3U && r.blocks == 3U);
+	r.count = 0U;
+
+	/* A WaveInfo and its Wave make one block. */
+	snd_feed(&snd, info, sizeof(info));
+	assert(r.blocks == 3U && r.count == 0U);
+	snd_feed(&snd, wave, sizeof(wave));
+	assert(r.blocks == 4U && r.pcm_len == 12U && memcmp(r.pcm, expected, 12U) == 0);
+	assert(r.stamp == 0x1240U && r.block == 12U);
+	snd_feed(&snd, info, sizeof(info));
+	snd_feed(&snd, wave_like_close, sizeof(wave_like_close));
+	assert(r.blocks == 5U && r.closes == 0U && r.pcm[4] == 0x31U);
+
+	/* A Wave of the wrong length gives up its block; the next message is read again. */
+	snd_feed(&snd, info, sizeof(info));
+	snd_feed(&snd, wave, sizeof(wave) - 1U);
+	assert(r.blocks == 5U);
+	snd_expect_confirm(&r, 0U, 0x1240U, 12U);
+	snd_feed(&snd, info_format, sizeof(info_format));
+	snd_feed(&snd, wave, sizeof(wave));
+	snd_expect_confirm(&r, 1U, 0x1241U, 13U);
+	snd_feed(&snd, info_short, sizeof(info_short));
+	snd_expect_confirm(&r, 2U, 0x1242U, 14U);
+	snd_feed(&snd, wave2, sizeof(wave2));
+	assert(r.blocks == 6U && r.count == 3U);
+	rdp_snd_close(&snd);
+}
+
+/* Close once, formats again, and what comes before the formats. */
+static void
+test_snd_states(
+	void)
+{
+	static const uint8_t wave2[20] = {
+		0x0D, 0, 16, 0, 0x34, 0x12, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3, 4
+	};
+	static const uint8_t info[16] = {
+		0x02, 0, 12, 0, 0x40, 0x12, 0, 0, 12, 0, 0, 0, 0x11, 0x12, 0x13, 0x14
+	};
+	static const uint8_t wave[4] = { 0, 0, 0, 0 };
+	static const uint8_t training[8] = { 0x06, 0, 4, 0, 1, 0, 0, 0 };
+	static const uint8_t close[4] = { 0x01, 0, 0, 0 };
+	static const uint8_t unknown[4] = { 0x0E, 0, 0, 0 };
+	static const uint8_t short_formats[8] = { 0x07, 0, 4, 0, 1, 2, 3, 4 };
+	struct snd_record r;
+	struct rdp_snd snd;
+
+	/* Before the formats a training and waves are ignored. */
+	snd_open(&r, &snd);
+	snd_feed(&snd, training, sizeof(training));
+	snd_feed(&snd, wave2, sizeof(wave2));
+	snd_feed(&snd, info, sizeof(info));
+	snd_feed(&snd, wave, sizeof(wave));
+	snd_feed(&snd, unknown, sizeof(unknown));
+	snd_feed(&snd, short_formats, sizeof(short_formats));
+	snd_feed(&snd, wave2, 3U);
+	snd_feed(&snd, NULL, 0U);
+	assert(r.count == 0U && r.formats == 0U && r.blocks == 0U);
+
+	/* Close is told once; a wave after it is confirmed, and a training answered. */
+	snd_feed(&snd, snd_spec_formats, sizeof(snd_spec_formats));
+	snd_feed(&snd, close, sizeof(close));
+	snd_feed(&snd, close, sizeof(close));
+	assert(r.closes == 1U);
+	r.count = 0U;
+	snd_feed(&snd, wave2, sizeof(wave2));
+	assert(r.blocks == 0U);
+	snd_expect_confirm(&r, 0U, 0x1234U, 7U);
+	snd_feed(&snd, training, sizeof(training));
+	assert(r.count == 2U && r.sent[1][0] == 0x06U);
+
+	/* Formats a second time start over; a third one ends the sound first. */
+	snd_feed(&snd, snd_spec_formats, sizeof(snd_spec_formats));
+	snd_feed(&snd, snd_spec_formats, sizeof(snd_spec_formats));
+	assert(strcmp(r.order, "FCFCF") == 0);
+
+	/* The channel's end tells close once, and forgets the formats. */
+	rdp_snd_close(&snd);
+	rdp_snd_close(&snd);
+	assert(strcmp(r.order, "FCFCFC") == 0);
+	r.count = 0U;
+	snd_feed(&snd, training, sizeof(training));
+	assert(r.count == 0U);
+}
+
+/* A client's sound through its dynamic channel, and clients that do not take it. */
+static void
+test_snd_client(
+	void)
+{
+	static const uint8_t create_snd[] = "\x10\x03" RDP_DYNVC_NAME_AUDIO;
+	static const uint8_t create_lossy[] = "\x10\x04" "AUDIO_PLAYBACK_LOSSY_DVC";
+	static const uint8_t accepted[] = { 0x10, 3, 0, 0, 0, 0 };
+	static const uint8_t refused[] = { 0x10, 3, 0x05, 0x40, 0x00, 0x80 };
+	static const uint8_t refused_lossy[] = { 0x10, 4, 0x05, 0x40, 0x00, 0x80 };
+	static const uint8_t close_snd[] = { 0x40, 3 };
+	static const uint8_t wave2[20] = {
+		0x0D, 0, 16, 0, 0x34, 0x12, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3, 4
+	};
+	static const uint8_t confirm_inside[] = { 0x30, 3, 0x05, 0, 4, 0, 0x39, 0x12, 7, 0 };
+	static const uint8_t confirm_after[] = { 0x30, 3, 0x05, 0, 4, 0, 0x00, 0x20, 7, 0 };
+	struct scripted x;
+	struct rdp_callbacks ccb;
+	struct snd_record r;
+	struct rdp_buf dyn;
+	const uint8_t *answer;
+	size_t length;
+	size_t at;
+
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_audio_format = client_on_audio_format;
+	ccb.on_audio_data = client_on_audio_data;
+	ccb.on_audio_close = client_on_audio_close;
+	memset(&r, 0, sizeof(r));
+	rdp_buf_init(&dyn);
+
+	scripted_connect_channels(&x, &ccb, RDP_CHANNEL_AUDIO);
+	x.cp.snd = &r;
+	feed_demand_active(x.c, 1280U, 720U);
+	feed_font_map(x.c);
+
+	/* Without the channel a confirmation sends nothing. */
+	rdp_buf_clear(&x.cp.tx);
+	assert(rdp_client_audio_confirm(x.c, 1U, 1U) == RDP_OK && x.cp.tx.len == 0U);
+
+	answer = feed_dynvc(&x, create_snd, sizeof(create_snd), &length);
+	assert(length == sizeof(accepted) && memcmp(answer, accepted, sizeof(accepted)) == 0);
+	answer = feed_dynvc(&x, create_lossy, sizeof(create_lossy), &length);
+	assert(length == sizeof(refused_lossy) && memcmp(answer, refused_lossy, sizeof(refused_lossy)) == 0);
+
+	/* The formats in a DATA PDU: the answer, byte for byte. */
+	assert(rdp_dynvc_encode_data(&dyn, 3U, snd_spec_formats, sizeof(snd_spec_formats)) == RDP_OK);
+	answer = feed_dynvc(&x, dyn.data, dyn.len, &length);
+	assert(length == 2U + sizeof(snd_spec_answer) && answer[0] == 0x30U && answer[1] == 3U);
+	assert(memcmp(answer + 2, snd_spec_answer, sizeof(snd_spec_answer)) == 0);
+	assert(r.formats == 1U && r.rate == 22050U && r.channels == 2U);
+
+	/* A Wave2 split over two PDUs, confirmed from inside the callback. */
+	r.confirm_client = x.c;
+	rdp_buf_clear(&dyn);
+	assert(rdp_dynvc_encode_data_first(&dyn, 3U, sizeof(wave2), wave2, 10U) == RDP_OK);
+	(void)feed_dynvc(&x, dyn.data, dyn.len, &length);
+	assert(length == 0U && r.blocks == 0U);
+	rdp_buf_clear(&dyn);
+	assert(rdp_dynvc_encode_data(&dyn, 3U, wave2 + 10, sizeof(wave2) - 10U) == RDP_OK);
+	answer = feed_dynvc(&x, dyn.data, dyn.len, &length);
+	assert(r.blocks == 1U && r.pcm_len == 4U && r.stamp == 0x1234U && r.block == 7U);
+	assert(length == sizeof(confirm_inside) && memcmp(answer, confirm_inside, sizeof(confirm_inside)) == 0);
+	r.confirm_client = NULL;
+
+	/* A confirmation after the callback. */
+	rdp_buf_clear(&x.cp.tx);
+	assert(rdp_client_audio_confirm(x.c, 0x2000U, 7U) == RDP_OK);
+	at = 0U;
+	answer = next_dynvc(&x.cp.tx, &at, &length);
+	assert(length == sizeof(confirm_after) && memcmp(answer, confirm_after, sizeof(confirm_after)) == 0);
+
+	/* A message too long to keep is dropped, not the connection. */
+	rdp_buf_clear(&dyn);
+	assert(rdp_dynvc_encode_data_first(&dyn, 3U, RDP_MAX_PDU_SIZE + 1U, wave2, 10U) == RDP_OK);
+	(void)feed_dynvc(&x, dyn.data, dyn.len, &length);
+	assert(length == 0U && r.closes == 0U);
+
+	/* The channel's CLOSE ends the sound and is answered. */
+	answer = feed_dynvc(&x, close_snd, sizeof(close_snd), &length);
+	assert(length == sizeof(close_snd) && memcmp(answer, close_snd, sizeof(close_snd)) == 0);
+	assert(r.closes == 1U);
+	rdp_buf_clear(&x.cp.tx);
+	assert(rdp_client_audio_confirm(x.c, 1U, 1U) == RDP_OK && x.cp.tx.len == 0U);
+
+	/* A second CREATE ends the first one's sound; destroying the client ends the last. */
+	(void)feed_dynvc(&x, create_snd, sizeof(create_snd), &length);
+	rdp_buf_clear(&dyn);
+	assert(rdp_dynvc_encode_data(&dyn, 3U, snd_spec_formats, sizeof(snd_spec_formats)) == RDP_OK);
+	(void)feed_dynvc(&x, dyn.data, dyn.len, &length);
+	(void)feed_dynvc(&x, create_snd, sizeof(create_snd), &length);
+	assert(r.closes == 2U);
+	(void)feed_dynvc(&x, dyn.data, dyn.len, &length);
+	scripted_close(&x);
+	assert(strcmp(r.order, "FCFCFC") == 0);
+	rdp_buf_free(&dyn);
+
+	/* A client that asked for no sound refuses the channel. */
+	scripted_open(&x);
+	feed_demand_active(x.c, 1280U, 720U);
+	feed_font_map(x.c);
+	answer = feed_dynvc(&x, create_snd, sizeof(create_snd), &length);
+	assert(length == sizeof(refused) && memcmp(answer, refused, sizeof(refused)) == 0);
+	rdp_buf_clear(&x.cp.tx);
+	assert(rdp_client_audio_confirm(x.c, 1U, 1U) == RDP_OK && x.cp.tx.len == 0U);
+	scripted_close(&x);
+	assert(rdp_client_audio_confirm(NULL, 1U, 1U) == RDP_ERR_INVAL);
+}
+
+/* The logon tells the server to play no sound here unless the client asked for sound. */
+static void
+test_snd_info_packet(
+	void)
+{
+	/* Flags of the logon with a password: with NOAUDIOPLAYBACK, and without. */
+	static const uint8_t quiet[4] = { 0x5B, 0x01, 0x0A, 0x00 };
+	static const uint8_t sound[4] = { 0x5B, 0x01, 0x02, 0x00 };
+	struct rdp_client_config cfg;
+	struct rdp_buf out;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.domain = "";
+	cfg.user_name = "a";
+	cfg.password = "b";
+	rdp_buf_init(&out);
+	assert(rdp_sec_encode_info_pkt(&out, &cfg) == RDP_OK);
+	assert(memcmp(out.data + 8, quiet, 4U) == 0);
+	rdp_buf_clear(&out);
+	cfg.channels = RDP_CHANNEL_CLIPBOARD;
+	assert(rdp_sec_encode_info_pkt(&out, &cfg) == RDP_OK);
+	assert(memcmp(out.data + 8, quiet, 4U) == 0);
+	rdp_buf_clear(&out);
+	cfg.channels = RDP_CHANNEL_AUDIO;
+	assert(rdp_sec_encode_info_pkt(&out, &cfg) == RDP_OK);
+	assert(memcmp(out.data + 8, sound, 4U) == 0);
+	rdp_buf_free(&out);
+
+	/* The same from a client: the channels it asked for reach its logon. */
+	expect_logon_flags(0U, quiet);
+	expect_logon_flags(RDP_CHANNEL_AUDIO, sound);
+}
+
+/* Logs a client with these channels on and finds the flags of its Client Info in its bytes. */
+static void
+expect_logon_flags(
+	uint32_t channels,
+	const uint8_t *flags)
+{
+	/* The security header of an info packet and a code page of 0. */
+	static const uint8_t head[8] = { 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client_config ccfg;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_buf sent;
+	size_t at;
+	int found;
+
+	memset(&cp, 0, sizeof(cp));
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&cp.tx);
+	rdp_buf_init(&sp.tx);
+	rdp_buf_init(&sent);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_auth_request = peer_on_auth;
+	sp.hold_auth = 1;
+	s = rdp_server_create(&scb, &sp, NULL);
+	assert(s != NULL);
+	sp.srv_handle = s;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	ccfg.channels = channels;
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	pump_and_keep(c, &cp, s, &sp, &sent);
+
+	found = 0;
+	for (at = 0U; at + sizeof(head) + 4U <= sent.len; at++) {
+		if (memcmp(sent.data + at, head, sizeof(head)) != 0)
+			continue;
+		assert(memcmp(sent.data + at + sizeof(head), flags, 4U) == 0);
+		found++;
+	}
+	assert(found == 1);
+
+	rdp_client_destroy(c);
+	rdp_server_destroy(s);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&sp.tx);
+	rdp_buf_free(&sent);
+}
+
+/* The client's audio callbacks of the loopback peer. */
+static void
+client_on_audio_format(
+	void *user,
+	uint32_t rate,
+	uint32_t channels)
+{
+	struct loopback_peer *p;
+
+	p = (struct loopback_peer *)user;
+	assert(p->snd != NULL);
+	snd_record_format(p->snd, rate, channels);
+}
+
+/* Records a block of the client, and confirms it from inside when asked. */
+static void
+client_on_audio_data(
+	void *user,
+	const uint8_t *pcm,
+	size_t len,
+	uint16_t stamp,
+	uint8_t block)
+{
+	struct loopback_peer *p;
+	struct rdp_client *confirm;
+
+	p = (struct loopback_peer *)user;
+	assert(p->snd != NULL);
+	confirm = p->snd->confirm_client;
+	snd_record_data(p->snd, pcm, len, stamp, block);
+	if (confirm != NULL)
+		assert(rdp_client_audio_confirm(confirm, (uint16_t)(stamp + 5U), block) == RDP_OK);
+}
+
+/* Records the end of the client's sound. */
+static void
+client_on_audio_close(
+	void *user)
+{
+	struct loopback_peer *p;
+
+	p = (struct loopback_peer *)user;
+	assert(p->snd != NULL);
+	snd_record_close(p->snd);
+}
+
+/* A server without a sound channel must not call any of them. */
+static void
+unexpected_audio_format(
+	void *user,
+	uint32_t rate,
+	uint32_t channels)
+{
+	UNUSED_PARAMETER(user);
+	UNUSED_PARAMETER(rate);
+	UNUSED_PARAMETER(channels);
+	assert(0);
 }

@@ -347,6 +347,9 @@ int vm_jit_raw_ends(uint32_t operation);
 /* The templates of the memory's instructions and of the globals (baseline-raw-memory.c): as vm_jit_raw_template. */
 int vm_jit_raw_memory(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 
+/* The templates of the integer multiplications, divisions, rotations and i64 shifts (baseline-raw-number.c): as vm_jit_raw_template. */
+int vm_jit_raw_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+
 /* The C functions their machine code calls: the instruction at run->pc, which goes on at the next one, or wherever the run is then (INTERPRETER_AGAIN). */
 int VM_JIT_ABI vm_jit_raw_next(struct interpreter *run);
 int VM_JIT_ABI vm_jit_raw_go(struct interpreter *run);

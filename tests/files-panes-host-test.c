@@ -594,6 +594,7 @@ void fm_action_paste(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_action_duplicate(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_action_trash(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_action_delete(struct fm_app *a) { UNUSED_PARAMETER(a); }
+void fm_action_trash_paths(struct fm_app *a, char *const *p, size_t c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); UNUSED_PARAMETER(c); }
 void fm_action_empty_trash(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_action_clear_recents(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_action_confirm(struct fm_app *a, int c) { UNUSED_PARAMETER(c); a->dialog = FM_DIALOG_NONE; a->dirty = 1; }

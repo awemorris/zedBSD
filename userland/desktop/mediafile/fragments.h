@@ -27,6 +27,10 @@
  * an append, destroy.  One parser serves one byte stream (one
  * SourceBuffer) and is used from one thread at a time.
  *
+ * The structures and callbacks here (struct media_fragments_track, _init,
+ * struct media_coded_frame and _callbacks) are also what the push parser of
+ * WebM (webm-stream.h) calls back with.
+ *
  * The desktop's internal API (with mediafile.h); not part of any SDK.
  */
 
@@ -62,7 +66,8 @@ struct media_fragments_track {
 	struct media_track info;
 	uint32_t id;
 	uint32_t timescale;
-	int64_t shift_us;	/* the edit list's shift (microseconds): the media time of its first edit that is not empty, less the empty edits before it; the caller subtracts it from the frames' times. 0 without an edit list */
+	int64_t shift_us;	/* an MP4 edit list's shift (microseconds): the media time of its first edit that is not empty, less the empty edits before it; the caller subtracts it from the frames' times. 0 without an edit list */
+	int64_t delay_us;	/* the codec's delay (microseconds): how far the decoder's output lags; the caller subtracts it from the times of the frames it hands a decoder. 0 when the container does not say */
 };
 
 /*
@@ -86,10 +91,11 @@ struct media_fragments_init {
  * One coded frame of a media segment: the index of its track in the
  * latest initialization segment's tracks, that segment's generation, its
  * decode and presentation times and its duration (microseconds, from the
- * track's timescale; pts = dts + the composition offset), whether a
- * decoder can start at it (the sample is not a non-sync sample), and its
- * bytes.  data is valid only during the callback: the caller copies what
- * it keeps.
+ * track's timescale or the container's ticks; pts = dts + the composition
+ * offset; a duration of 0 is one the stream does not say), whether a
+ * decoder can start at it (for MP4 the sample is not a non-sync sample),
+ * and its bytes.  data is valid only during the callback: the caller copies
+ * what it keeps.
  */
 struct media_coded_frame {
 	unsigned track;
@@ -103,8 +109,8 @@ struct media_coded_frame {
 };
 
 /*
- * What the parser calls back during media_fragments_append, on the
- * appending thread: init with each initialization segment, frame with each
+ * What a parser calls back during its append (media_fragments_append or
+ * media_webm_stream_append), on the appending thread: init with each initialization segment, frame with each
  * coded frame.  Either returns 0 to go on, or an errno value, which ends
  * the append with that value (the parser is then in the error state, as
  * for a damaged stream).  context is passed back as it is.
