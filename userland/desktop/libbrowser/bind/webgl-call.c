@@ -86,8 +86,6 @@ static int webgl_member_set(struct vm_realm *realm, const vm_value *object, cons
 static int webgl_get_error_run(struct webgl_call *call, vm_value *result);
 static int webgl_context_attributes_run(struct webgl_call *call, vm_value *result);
 static int webgl_context_lost_run(struct webgl_call *call, vm_value *result);
-static int webgl_extensions_run(struct webgl_call *call, vm_value *result);
-static int webgl_extension_run(struct webgl_call *call, vm_value *result);
 static int webgl_canvas_run(struct webgl_call *call, vm_value *result);
 static int webgl_width_run(struct webgl_call *call, vm_value *result);
 static int webgl_height_run(struct webgl_call *call, vm_value *result);
@@ -99,8 +97,8 @@ static const struct webgl_method webgl_context_methods[] = {
 	{ "drawingBufferHeight", "", 0, 0, webgl_height_run },
 	{ "getContextAttributes", "", 0, 0, webgl_context_attributes_run },
 	{ "isContextLost", "", 0, 0, webgl_context_lost_run },
-	{ "getSupportedExtensions", "", 0, 0, webgl_extensions_run },
-	{ "getExtension", "G", 0, 0, webgl_extension_run },
+	{ "getSupportedExtensions", "", 0, 0, bind_webgl_extension_names },
+	{ "getExtension", "N", 0, 0, bind_webgl_extension_get },
 	{ "getError", "", 0, 0, webgl_get_error_run },
 	{ NULL, NULL, 0, 0, NULL }
 };
@@ -230,13 +228,8 @@ webgl_dispatch(
 	const struct webgl_method *method;
 	struct vm_object *object;
 	struct bind_webgl *webgl;
-	struct webgl_call call;
-	vm_value made;
 	uint32_t number;
 	uint32_t index;
-	size_t needed;
-	size_t mark;
-	size_t at;
 	int is_object;
 	int error;
 	int status;
@@ -267,7 +260,38 @@ webgl_dispatch(
 		return status;
 	}
 
+	/* The member on the context. */
+	status = bind_webgl_method_run(realm, webgl, method, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the member ran. */
+	return 0;
+}
+
+/*
+ * Runs one method on a context for the arguments a script gave: converts
+ * them as its signature says and runs it.
+ */
+int
+bind_webgl_method_run(
+	struct vm_realm *realm,
+	struct bind_webgl *webgl,
+	const struct webgl_method *method,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webgl_call call;
+	vm_value body;
+	vm_value made;
+	size_t needed;
+	size_t mark;
+	size_t at;
+	int status;
+
 	/* The form the number of arguments picks, and the arguments it names; more are ignored. */
+	*result = VM_VALUE_UNDEFINED;
 	memset(&call, 0, sizeof(call));
 	status = webgl_signature_pick(realm, method, count, &call, &needed);
 	if (status != 0)
@@ -280,9 +304,11 @@ webgl_dispatch(
 	call.operation = method->operation;
 	call.count = count;
 
-	/* Keeps the receiver, the arguments and the answer in slots over the conversions, which may collect. */
+	/* Keeps the context, the arguments and the answer in slots over the conversions, which may collect. */
 	mark = vm_pin_enter(realm->heap);
-	vm_pin_argument(realm->heap, &this_value);
+	body = vm_value_cell(&webgl->cell);
+	made = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &body);
 	for (at = 0; at < needed; at++)
 		call.values[at] = args[at];
 	vm_pin_local_values(realm->heap, call.values, needed);
@@ -380,8 +406,10 @@ webgl_call_run(
 
 	/* The member, what the layer refused of it on the console, and the picture it drew. */
 	status = method->run(call, result);
-	if (call->context != NULL)
+	if (call->context != NULL) {
 		webgl_said_flush(call->webgl);
+		bind_webgl_loss_notice(call->webgl);
+	}
 	if (method->draws == WEBGL_DRAWS && call->context != NULL)
 		webgl_drawn_note(call->webgl);
 	if (status != 0)
@@ -1096,6 +1124,12 @@ webgl_get_error_run(
 	if (call->context != NULL)
 		error = webgl_get_error(call->context);
 
+	/* A loseContext or a restoreContext refused is told once, after what the layer holds. */
+	if (error == GL_NO_ERROR && call->context != NULL && call->webgl->lost_operation) {
+		call->webgl->lost_operation = 0;
+		error = GL_INVALID_OPERATION;
+	}
+
 	/* Succeeded: the error's number. */
 	*result = vm_value_int32((int32_t)error);
 	return 0;
@@ -1199,45 +1233,6 @@ webgl_context_lost_run(
 
 	/* Succeeded: whether it is. */
 	*result = webgl_boolean(lost);
-	return 0;
-}
-
-/* getSupportedExtensions(): none yet, or null once lost. */
-static int
-webgl_extensions_run(
-	struct webgl_call *call,
-	vm_value *result)
-{
-	struct vm_object *array;
-	int lost;
-	int status;
-
-	/* Null once the context is lost or left. */
-	*result = VM_VALUE_NULL;
-	if (call->context == NULL)
-		return 0;
-	lost = webgl_context_lost(call->context);
-	if (lost)
-		return 0;
-	status = bind_array_create(call->realm, &array);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the empty list. */
-	*result = vm_value_cell(array);
-	return 0;
-}
-
-/* getExtension(name): none yet. */
-static int
-webgl_extension_run(
-	struct webgl_call *call,
-	vm_value *result)
-{
-	UNUSED_PARAMETER(call);
-
-	/* Succeeded: no extension of that name. */
-	*result = VM_VALUE_NULL;
 	return 0;
 }
 

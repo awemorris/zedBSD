@@ -42,7 +42,10 @@ enum intern_kind {
 	INTERN_OFFSET_DATA,
 	INTERN_SHAPE,
 	INTERN_SHAPE_POINTS,
-	INTERN_SHAPE_COMMANDS
+	INTERN_SHAPE_COMMANDS,
+	INTERN_BORDER_IMAGE,
+	INTERN_NAME_LINES,
+	INTERN_MASK_LAYERS
 };
 
 /* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
@@ -57,6 +60,8 @@ union intern_item {
 	struct css_shape shape;
 	struct css_length point[2];
 	struct css_shape_command command;
+	struct css_border_image border_image;
+	struct css_mask_more mask_layers;
 };
 
 /*
@@ -421,6 +426,79 @@ css_intern_shape(
 }
 
 /*
+ * Finds or adds a border image.  Its image, gradient and image-set pointers
+ * are the caller's and are kept as they are (they live as long as the engine).
+ */
+int
+css_intern_border_image(
+	struct css_intern *table,
+	const struct css_border_image *image,
+	const struct css_border_image **kept)
+{
+	const void *found;
+	int error;
+
+	/* One value of the whole struct. */
+	*kept = NULL;
+	error = intern_add(table, INTERN_BORDER_IMAGE, image, 1, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the border image is in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
+ * Finds or adds the lists of a mask's layers.  Their image, gradient and
+ * image-set pointers are the caller's and are kept as they are.
+ */
+int
+css_intern_mask_layers(
+	struct css_intern *table,
+	const struct css_mask_more *more,
+	const struct css_mask_more **kept)
+{
+	const void *found;
+	int error;
+
+	/* One value of the whole struct. */
+	*kept = NULL;
+	error = intern_add(table, INTERN_MASK_LAYERS, more, 1, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the lists are in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
+ * Finds or adds the line names of a template's tracks, the whole run of them
+ * (the value's count is its bytes).
+ */
+int
+css_intern_name_lines(
+	struct css_intern *table,
+	const struct css_name_lines *names,
+	const struct css_name_lines **kept)
+{
+	const void *found;
+	size_t bytes;
+	int error;
+
+	*kept = NULL;
+	bytes = sizeof(*names) + (size_t)names->count * sizeof(names->lines[0]);
+	error = intern_add(table, INTERN_NAME_LINES, names, (int)bytes, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the names are in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
  * Marks the values a style points at as held.
  */
 void
@@ -443,9 +521,29 @@ css_intern_mark_style(
 	/* The background's lists an animation mixed (the others are the engine's arena's, which no sweep frees). */
 	intern_mark(table, INTERN_BACKGROUNDS, style->background_more, style->background_more != NULL ? 1 : 0);
 
+	/* The border image a transition or an animation mixed (the others are the engine's arena's). */
+	intern_mark(table, INTERN_BORDER_IMAGE, style->border_image, style->border_image != NULL ? 1 : 0);
+
+	/* The mask's lists a transition mixed (the others are the engine's arena's). */
+	intern_mark(table, INTERN_MASK_LAYERS, style->mask_more, style->mask_more != NULL ? 1 : 0);
+
 	/* The shapes of clip-path and shape-outside a transition mixed (the others are the engine's arena's). */
 	intern_mark_shape(table, style->clip_shape);
 	intern_mark_shape(table, style->shape_outside);
+
+	/* The line names a transition or an animation kept (the others are the engine's arena's, or the layout's). */
+	if (style->column_names != NULL)
+		intern_mark(table, INTERN_NAME_LINES, style->column_names,
+		    (int)(sizeof(*style->column_names) + (size_t)style->column_names->count * sizeof(style->column_names->lines[0])));
+	if (style->row_names != NULL)
+		intern_mark(table, INTERN_NAME_LINES, style->row_names,
+		    (int)(sizeof(*style->row_names) + (size_t)style->row_names->count * sizeof(style->row_names->lines[0])));
+
+	/* The written track lists a transition mixed (the others are the engine's arena's). */
+	if (style->column_declared != NULL)
+		intern_mark(table, INTERN_OFFSET_DATA, style->column_declared, (int)(strlen(style->column_declared) + 1U));
+	if (style->row_declared != NULL)
+		intern_mark(table, INTERN_OFFSET_DATA, style->row_declared, (int)(strlen(style->row_declared) + 1U));
 
 	/* The offset-path an animation mixed: mark both descriptor and path() data string (arena values are skipped). */
 	if (style->offset_path != NULL) {
@@ -569,6 +667,7 @@ intern_item_bytes(
 	case INTERN_OFFSET_PATH:
 		return sizeof(struct css_offset_path);
 	case INTERN_OFFSET_DATA:
+	case INTERN_NAME_LINES:
 		return sizeof(char);
 	case INTERN_SHAPE:
 		return sizeof(struct css_shape);
@@ -576,6 +675,10 @@ intern_item_bytes(
 		return sizeof(struct css_length[2]);
 	case INTERN_SHAPE_COMMANDS:
 		return sizeof(struct css_shape_command);
+	case INTERN_BORDER_IMAGE:
+		return sizeof(struct css_border_image);
+	case INTERN_MASK_LAYERS:
+		return sizeof(struct css_mask_more);
 	default:
 		return sizeof(struct css_track);
 	}

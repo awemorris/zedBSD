@@ -2273,6 +2273,8 @@ struct css_text_target {
 	struct css_length text_underline_offset;
 	struct css_length tab_size;
 	float font_stretch;
+	int font_adjust_metric;
+	float font_adjust;
 	float border_spacing[2];
 	uint32_t caret_color;
 	uint32_t accent_color;
@@ -3336,6 +3338,15 @@ int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
+
+/* Whether two written track lists have the same tracks and repeats, so that they mix track by track. */
+int css_grid_declared_alike(const char *a, const char *b);
+
+/*
+ * Writes a written track list again with the tracks of a mixed list (its repeats written out, count of them) in place of its own.
+ * EINVAL for a list it does not fit, ENOTSUP for a length it cannot write, ENOMEM.
+ */
+int css_grid_declared_mixed(const char *declared, const struct css_track *tracks, int count, struct wb_units *out);
 const struct css_line_names *css_name_line(const struct css_name_lines *names, int line);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
@@ -3523,6 +3534,7 @@ int css_engine_media_holds(const struct css_engine *engine, const struct css_med
 #define CSS_MEDIA_EM_PIXELS 16.0f
 
 struct css_token;
+struct css_style_query;
 
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
@@ -3561,8 +3573,8 @@ struct css_media_env {
 	 * for a container condition, with measure_context too; NULL: the viewport's.
 	 */
 	float (*query_size)(void *context, int vertical);
-	/* Answers what is inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
-	int (*style)(void *context, const struct css_token *tokens, size_t count);
+	/* Answers a query inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
+	int (*style)(void *context, const struct css_style_query *query);
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -4305,6 +4317,7 @@ void css_background_layer(const struct css_style *style, int index, struct css_b
 int css_mask_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's mask lists that belong to a layer (a list shorter than the layers repeats). */
 void css_mask_layer(const struct css_style *style, int index, struct css_mask_layer *layer);
+void css_mask_lists(const struct css_style *style, struct css_mask_more *out);
 /* Whether some layer of a style's mask has an image or a gradient. */
 int css_style_masked(const struct css_style *style);
 /* How many animations a style has: the entries of its animation-name list (at least one), cut at CSS_ANIMATIONS. */
