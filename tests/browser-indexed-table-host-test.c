@@ -7,7 +7,7 @@
 
 /*
  * Host test of the pure parts under the IndexedDB engine: the ordered table
- * (storage/indexed-table).
+ * (storage/indexed-table) and the names of the records (storage/indexed-name).
  *
  * Built twice by tests/browser-indexed-table-host-test.sh: with ASan and UBSan
  * (random operations against a plain sorted array), and with
@@ -22,7 +22,9 @@
 
 #include "base/base.h"
 #include "storage/indexed-key.h"
+#include "storage/indexed-name.h"
 #include "storage/indexed-table.h"
+#include "storage/records.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -105,6 +107,12 @@ static size_t random_key(unsigned char *out);
 static void check_around(const struct wb_idb_table *table, const struct model *model, const unsigned char *key, size_t length);
 static void test_table_random(void);
 static void test_table_rules(void);
+static void expected_name(const struct wb_idb_name *name, char *out);
+static uint64_t random_wide(void);
+static void random_name(struct wb_idb_name *name);
+static void test_names(void);
+static void test_names_refused(void);
+static void test_names_walk(void);
 #else
 static double seconds_now(void);
 static void timed_key(unsigned char *out, size_t *length, unsigned kind, unsigned index);
@@ -123,6 +131,11 @@ main(void)
 	/* The table against the plain array, and its rules. */
 	test_table_rules();
 	test_table_random();
+
+	/* The names of the records. */
+	test_names();
+	test_names_refused();
+	test_names_walk();
 #else
 	/* What needs the allocator counted. */
 	test_table_time();
@@ -489,6 +502,257 @@ test_table_rules(void)
 	CHECK(wb_idb_table_find(&first, (const unsigned char *)"b", 1) == one);
 	wb_idb_entry_free(other);
 	wb_idb_table_release(&first);
+}
+
+/* Writes a name with printf, as the description of the names says. */
+static void
+expected_name(
+	const struct wb_idb_name *name,
+	char *out)
+{
+	unsigned long long h;
+	unsigned long long k;
+	unsigned long long database;
+	unsigned long long number;
+	unsigned long long part;
+
+	h = name->h;
+	k = name->k;
+	database = name->database;
+	number = name->number;
+	part = name->part;
+
+	/* One form for each kind. */
+	switch (name->kind) {
+	case 'c':
+		snprintf(out, WB_IDB_NAME_MAX, "c-%016llx-%llx", h, number);
+		break;
+	case 'b':
+		snprintf(out, WB_IDB_NAME_MAX, "b-%016llx-%016llx-%llx", h, k, database);
+		break;
+	case 'e':
+		snprintf(out, WB_IDB_NAME_MAX, "e-%016llx-%016llx-%llx-%llx-%llx", h, k, database, number, part);
+		break;
+	default:
+		snprintf(out, WB_IDB_NAME_MAX, "%c-%016llx-%016llx-%llx-%llx", name->kind, h, k, database, number);
+		break;
+	}
+}
+
+/* Gives a number of a random width, often a small or an extreme one. */
+static uint64_t
+random_wide(void)
+{
+	unsigned width;
+
+	/* The extremes now and then, else a number of 0 to 64 bits. */
+	if (test_random() % 16U == 0)
+		return UINT64_MAX;
+	width = (unsigned)(test_random() % 65U);
+	if (width == 0)
+		return 0;
+
+	/* Succeeded: the number. */
+	return test_random() >> (64U - width);
+}
+
+/* Makes the name of a random record, with the fields its kind has. */
+static void
+random_name(
+	struct wb_idb_name *name)
+{
+	static const char kinds[] = "cbdae";
+
+	/* The kind and H. */
+	memset(name, 0, sizeof(*name));
+	name->kind = kinds[test_random() % 5U];
+	name->h = random_wide();
+
+	/* The other fields of the kind. */
+	if (name->kind != 'c') {
+		name->k = random_wide();
+		name->database = random_wide();
+	}
+
+	if (name->kind != 'b')
+		name->number = random_wide();
+	if (name->kind == 'e')
+		name->part = random_wide();
+}
+
+/* Writes and reads 10,000 names, and their prefixes. */
+static void
+test_names(void)
+{
+	struct wb_idb_name name;
+	struct wb_idb_name back;
+	char text[WB_IDB_NAME_MAX];
+	char wanted[WB_IDB_NAME_MAX];
+	char prefix[WB_IDB_NAME_MAX];
+	unsigned index;
+	int fields;
+
+	for (index = 0; index < 10000U; index++) {
+		random_name(&name);
+		wb_idb_name_write(&name, text);
+		expected_name(&name, wanted);
+		CHECK(strcmp(text, wanted) == 0);
+		CHECK(wb_storage_key_valid(text));
+		CHECK(strlen(text) < WB_IDB_NAME_MAX);
+		CHECK(wb_idb_name_read(text, &back) == 0);
+		CHECK(back.kind == name.kind && back.h == name.h && back.k == name.k);
+		CHECK(back.database == name.database && back.number == name.number && back.part == name.part);
+
+		/* A prefix ends in '-' and begins the name. */
+		for (fields = 1; fields <= 3; fields++) {
+			wb_idb_name_prefix(&name, fields, prefix);
+			if (name.kind == 'c' && fields > 1) {
+				CHECK(strchr(prefix, '?') != NULL);
+				continue;
+			}
+
+			if (name.kind == 'b' && fields == 3) {
+				CHECK(prefix[strlen(prefix) - 1U] == '-');
+				continue;
+			}
+
+			CHECK(prefix[strlen(prefix) - 1U] == '-');
+			CHECK(strncmp(text, prefix, strlen(prefix)) == 0);
+			CHECK(wb_storage_key_valid(prefix));
+		}
+
+		/* Fields there are not match nothing. */
+		wb_idb_name_prefix(&name, 0, prefix);
+		CHECK(!wb_storage_key_valid(prefix));
+		wb_idb_name_prefix(&name, 4, prefix);
+		CHECK(!wb_storage_key_valid(prefix));
+	}
+
+	/* The longest name. */
+	memset(&name, 0xff, sizeof(name));
+	name.kind = 'e';
+	wb_idb_name_write(&name, text);
+	CHECK(strlen(text) == 86U);
+
+	/* An unknown kind has no name. */
+	name.kind = 'z';
+	wb_idb_name_write(&name, text);
+	CHECK(text[0] == '\0');
+}
+
+/* The texts that are not names. */
+static void
+test_names_refused(void)
+{
+	static const char *const refused[] = {
+		"",
+		"c",
+		"c-",
+		"x-0123456789abcdef-1",
+		"C-0123456789abcdef-1",
+		"c-0123456789abcde-1",
+		"c-0123456789abcdef0-1",
+		"c-0123456789ABCDEF-1",
+		"c-0123456789abcdef",
+		"c-0123456789abcdef-",
+		"c-0123456789abcdef-01",
+		"c-0123456789abcdef-00",
+		"c-0123456789abcdef-A",
+		"c-0123456789abcdef-1-",
+		"c-0123456789abcdef-1-2",
+		"c-0123456789abcdef--1",
+		"c0123456789abcdef-1",
+		"c-0123456789abcdef-10000000000000000",
+		"b-0123456789abcdef-0123456789abcdef",
+		"b-0123456789abcdef-0123456789abcde-1",
+		"b-0123456789abcdef-1",
+		"b-0123456789abcdef-0123456789abcdef-1-2",
+		"d-0123456789abcdef-0123456789abcdef-1",
+		"a-0123456789abcdef-0123456789abcdef-1-2-3",
+		"e-0123456789abcdef-0123456789abcdef-1-2",
+		"e-0123456789abcdef-0123456789abcdef-1-2-3-4",
+		"e-0123456789abcdef-0123456789abcdef-1-2-03",
+		"e-0123456789abcdef-0123456789abcdef-1-2- "
+	};
+	static const char *const accepted[] = {
+		"c-0123456789abcdef-0",
+		"c-0123456789abcdef-ffffffffffffffff",
+		"b-0000000000000000-0000000000000000-0",
+		"d-0123456789abcdef-fedcba9876543210-1-10",
+		"e-0123456789abcdef-fedcba9876543210-1-a-0"
+	};
+	struct wb_idb_name name;
+	size_t index;
+
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		name.kind = 'q';
+		CHECK(wb_idb_name_read(refused[index], &name) == EINVAL);
+		CHECK(name.kind == 'q');
+	}
+
+	for (index = 0; index < sizeof(accepted) / sizeof(accepted[0]); index++)
+		CHECK(wb_idb_name_read(accepted[index], &name) == 0);
+}
+
+/* Walking the names of one database finds none of databases 16 and 26. */
+static void
+test_names_walk(void)
+{
+	static const uint64_t databases[3] = { 1, 0x10, 0x1a };
+	struct wb_idb_table table;
+	struct wb_idb_entry *entry;
+	struct wb_idb_name name;
+	struct wb_idb_name seen;
+	char text[WB_IDB_NAME_MAX];
+	char prefix[WB_IDB_NAME_MAX];
+	size_t length;
+	unsigned which;
+	unsigned number;
+	unsigned found;
+
+	/* Ten leaves and a manifest for each database. */
+	wb_idb_table_init(&table, 11);
+	for (which = 0; which < 3U; which++) {
+		for (number = 0; number <= 10U; number++) {
+			memset(&name, 0, sizeof(name));
+			name.kind = 'd';
+			name.h = 5;
+			name.k = 7;
+			name.database = databases[which];
+			name.number = number * 3U;
+			if (number == 10U)
+				name.kind = 'b';
+			if (number == 10U)
+				name.number = 0;
+			wb_idb_name_write(&name, text);
+			CHECK(wb_idb_entry_new(&table, (const unsigned char *)text, strlen(text), 0, &entry) == 0);
+			CHECK(wb_idb_table_insert(&table, entry) == 0);
+		}
+	}
+
+	/* The leaves of database 1 and no others. */
+	memset(&name, 0, sizeof(name));
+	name.kind = 'd';
+	name.h = 5;
+	name.k = 7;
+	name.database = 1;
+	wb_idb_name_prefix(&name, 3, prefix);
+	length = strlen(prefix);
+	found = 0;
+	entry = wb_idb_table_from(&table, (const unsigned char *)prefix, length, 0);
+	while (entry != NULL) {
+		if (entry->key_length < length || memcmp(entry->key, prefix, length) != 0)
+			break;
+		memcpy(text, entry->key, entry->key_length);
+		text[entry->key_length] = '\0';
+		CHECK(wb_idb_name_read(text, &seen) == 0);
+		CHECK(seen.database == 1);
+		found++;
+		entry = wb_idb_table_next(entry);
+	}
+
+	CHECK(found == 10U);
+	wb_idb_table_release(&table);
 }
 #endif
 
