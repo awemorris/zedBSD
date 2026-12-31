@@ -345,8 +345,9 @@ drv_text_draw(
 }
 
 /*
- * Moves the grid up by one row and fills the last row with blank, drawing only
- * the runs of cells that changed; the screen must show the cells as they are.
+ * Moves the grid up by lines rows and fills the rows left at the bottom with
+ * blank, drawing only the runs of cells that changed; the screen must show the
+ * cells as they are.
  * A cell of the loader's picture becomes a space, so no part of the picture
  * moves or stays.
  */
@@ -355,7 +356,8 @@ drv_text_scroll(
 	const struct drv_text_surface *surface,
 	const struct drv_text_layout *layout,
 	uint16_t *cells,
-	uint16_t blank)
+	uint16_t blank,
+	unsigned lines)
 {
 	uint16_t *line;
 	uint16_t cell;
@@ -364,15 +366,15 @@ drv_text_scroll(
 	unsigned first;
 	unsigned run;
 
-	/* Each row takes the one below, the last one the blank. */
+	/* Each row takes the one lines below it, those at the bottom the blank. */
 	for (row = 0U; row < layout->rows; row++) {
 		line = cells + (size_t)row * layout->columns;
 		first = 0U;
 		run = 0U;
 		for (column = 0U; column < layout->columns; column++) {
 			cell = blank;
-			if (row + 1U < layout->rows)
-				cell = line[layout->columns + column];
+			if (lines < layout->rows - row)
+				cell = line[(size_t)lines * layout->columns + column];
 			if ((cell & 0xffU) == DRV_TEXT_PICTURE)
 				cell = (uint16_t)((cell & 0xff00U) | ' ');
 

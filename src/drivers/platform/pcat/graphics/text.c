@@ -438,7 +438,7 @@ scroll_locked(
 		surface = NULL;
 		if (text_ready && !text_hidden)
 			surface = &text_target;
-		drv_text_scroll(surface, &text_layout, text_cells, blank);
+		drv_text_scroll(surface, &text_layout, text_cells, blank, 1U);
 	}
 
 	/* The cell under the cursor is drawn without the cursor's image whatever it held. */

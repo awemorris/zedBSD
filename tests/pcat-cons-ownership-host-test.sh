@@ -189,7 +189,7 @@ mutate M17 's/\t\tdrv_text_fill\(&console_surface, 0U, 0U, console_surface\.widt
 # M18: the cursor's old cell is not drawn again when it moves (T21).
 mutate M18 's/\t\tif \(framebuffer_cursor_drawn\)\n\t\t\tcell_draw_locked\(drawn_cursor_row, drawn_cursor_column, 0\);\n//'
 # M19: a suspended console scrolls (T19).
-mutate M19 's/\tif \(console_suspended\)\n\t\treturn;\n\n\t\/\* Moves/\t\/* Moves/'
+mutate M19 's/\tif \(console_suspended\)\n\t\treturn 1U;\n\n\t\/\* Moves/\t\/* Moves/'
 # M20: a scroll moves the cells and draws nothing (T18).
 mutate M20 's/drv_text_scroll\(&console_surface,/drv_text_scroll(NULL,/'
 # M21: a fatal report on a console that drew paints nothing (T20).
@@ -199,6 +199,9 @@ mutate M22 's/\tif \(!console_fatal_painted &&\n\t    !console_suspended &&/\tif
 
 # M23: a fatal report after a stop inside a scroll does not finish the line change (T23).
 mutate M23 's/\tif \(!console_suspended && cursor_row >= console_rows\)\n\t\tnewline_locked\(\);\n//'
+
+# M24: a full framebuffer console moves up one row at a time (T16).
+mutate M24 's/#define PCAT_CONS_SCROLL_ROWS\t8U/#define PCAT_CONS_SCROLL_ROWS\t1U/'
 
 echo "mutations: $n run, $survived survived"
 [ "$survived" = 0 ]
