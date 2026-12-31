@@ -6,8 +6,8 @@
  */
 
 /*
- * The host test of the UEFI loader's start hint and wait, and of logo=firmware,
- * which keeps the picture the firmware left on the screen.
+ * The host test of the UEFI loader's first screen and its wait for a key, and
+ * of logo=firmware, which keeps the picture the firmware left on the screen.
  *
  * It builds bootloader/uefi/bootx64.c into the program and gives it a fake
  * firmware: a screen in memory that Blt and the framebuffer share, a key
@@ -37,9 +37,19 @@ unsigned char zbl_transition_end[4];
 /* The largest screen of the fake display and its pixels. */
 #define SCREEN_PIXELS		(1920U * 1080U)
 
-/* The colour of the hint's filled bar over black, and over a picture. */
-#define HINT_FILL_BLACK		0x7fb2eaU
-#define HINT_FILL_PICTURE	0x2f6fb7U
+/* The rows of the first screen without a notice: what is started, the hint of the keys and the dots. */
+#define ROW_BOOT		7U
+#define ROW_HINT		9U
+#define ROW_DOTS		10U
+
+/* The row of the dots when one notice stands before what is started. */
+#define ROW_DOTS_NOTICE		12U
+
+/* The text of the hint of the keys. */
+#define KEY_HINT		"Return: command line    Any other key: menu"
+
+/* What the first screen says of the settings of BASE_TEXT, on a volume of no partition number. */
+#define BOOT_LINE		"Boot device: disk0  File and args: /vmunix kmsg=quiet login=graphics"
 
 /* The keys a script may hold. */
 #define SCRIPT_KEYS		16U
@@ -59,6 +69,14 @@ struct scripted_key {
 	unsigned read;
 	CHAR16 character;
 	UINT32 shift;
+};
+
+/* One length of a wait on one screen and what it shows at its end. */
+struct dot_case {
+	unsigned mode;
+	unsigned seconds;
+	unsigned dots;
+	unsigned stalls;
 };
 
 static const UINT32 mode_width[] = { 1920U, 640U, 639U };
@@ -454,6 +472,7 @@ struct fake_file {
 static struct fake_file fake_root;
 static struct fake_file fake_usual;
 static struct fake_file fake_once;
+static struct fake_file fake_backup;
 
 static EFI_STATUS EFIAPI
 fake_file_close(
@@ -562,6 +581,8 @@ fake_file_open(
 		found = &fake_usual;
 	if (strcasecmp(name, "\\zedonce.cfg") == 0)
 		found = &fake_once;
+	if (strcasecmp(name, "\\zedbsd.bak") == 0)
+		found = &fake_backup;
 	if (found == 0 || !found->present)
 		return EFI_NOT_FOUND;
 	open_fake(found);
@@ -609,6 +630,11 @@ reset(
 	console_text[0] = 0;
 	held_start = 0;
 	held_length = 0;
+	fake_usual.present = 0;
+	fake_once.present = 0;
+	fake_backup.present = 0;
+	memset(&volume, 0, sizeof(volume));
+	root_partition.mounted = 0;
 
 	memset(&loader, 0, sizeof(loader));
 	loader.system = &system_table;
@@ -630,6 +656,16 @@ add_key(
 	script_count++;
 }
 
+static void
+add_return(
+	unsigned read)
+{
+	script[script_count].read = read;
+	script[script_count].character = '\r';
+	script[script_count].shift = 0U;
+	script_count++;
+}
+
 /* A screen that is neither black nor one colour. */
 static void
 paint_picture(void)
@@ -641,22 +677,6 @@ paint_picture(void)
 	for (index = 0; index < pixels; index++)
 		screen[index] = 0x00c0d0e0U ^ (uint32_t)(index % 251U);
 	memcpy(before_screen, screen, sizeof(screen));
-}
-
-static size_t
-count_colour(
-	const uint32_t *pixels,
-	uint32_t colour)
-{
-	size_t index;
-	size_t count;
-
-	count = 0;
-	for (index = 0; index < SCREEN_PIXELS; index++) {
-		if (pixels[index] == colour)
-			count++;
-	}
-	return count;
 }
 
 static int
@@ -673,78 +693,137 @@ screen_is_black(void)
 	return 1;
 }
 
-/* Runs one start wait with the fake menu keys; reports what it returned. */
-static int
+/* Runs one start wait with the fake menu keys on a view, or none; reports how it ended. */
+static enum zbl_uefi_start_end
 run_wait(
-	unsigned seconds,
-	int shown,
-	int on_picture)
+	struct zbl_uefi_text_view *view,
+	unsigned row,
+	unsigned seconds)
 {
 	struct zbl_uefi_wait wait;
 
 	zbl_uefi_wait_open(&wait, &boot_services, &loader.menu_keys);
-	return zbl_uefi_start_wait(&wait, &gop, seconds, shown, on_picture);
+	return zbl_uefi_start_wait(&wait, view, row, seconds);
+}
+
+/*
+ * Reports whether a row of the pixels shows exactly the text, with the cursor
+ * at a column or none, and the part of the mark of mark_row.
+ */
+static int
+row_shows(
+	const uint32_t *pixels,
+	unsigned row,
+	const char *text,
+	int cursor,
+	int mark_row)
+{
+	static uint32_t picture[ZBL_TEXT_COLUMNS * ZBL_GALLANT_WIDTH * 2U * ZBL_GALLANT_HEIGHT * 2U];
+	struct zbl_text_layout layout;
+	struct zbl_canvas canvas;
+	unsigned width;
+	unsigned height;
+	unsigned y;
+	size_t at;
+
+	zbl_text_layout_make(&layout, mode_info.HorizontalResolution, mode_info.VerticalResolution);
+	width = layout.columns * ZBL_GALLANT_WIDTH * layout.scale;
+	height = ZBL_GALLANT_HEIGHT * layout.scale;
+	zbl_canvas_init(&canvas, picture, width, height, width);
+	zbl_text_row_draw(&canvas, &layout, text, strlen(text), cursor, mark_row);
+	for (y = 0; y < height; y++) {
+		at = ((size_t)layout.top + row * height + y) * mode_info.HorizontalResolution + (size_t)layout.left;
+		if (memcmp(pixels + at, picture + (size_t)y * width, width * 4U) != 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* Reports whether a row shows that many dots followed by the cursor and nothing else. */
+static int
+dots_shown(
+	const uint32_t *pixels,
+	unsigned row,
+	unsigned dots)
+{
+	char text[ZBL_TEXT_COLUMNS + 1U];
+
+	memset(text, '.', dots);
+	text[dots] = '\0';
+	return row_shows(pixels, row, text, (int)dots, ZBL_TEXT_NO_MARK);
 }
 
 /* (a) The wait's length and what ends it. */
 static void
 test_wait(void)
 {
-	int typed;
+	enum zbl_uefi_start_end ended;
 	unsigned reads[] = { 1U, 25U, 50U };
 	unsigned index;
 
 	reset(MODE_FULL);
-	typed = run_wait(1U, 0, 0);
-	check(typed == 0 && stall_calls == 50U && stall_microseconds == 1000000U, "wait 1 s", "50 stalls of 20 ms");
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U && stall_microseconds == 1000000U, "wait 1 s", "50 stalls of 20 ms");
 
 	reset(MODE_FULL);
-	typed = run_wait(3U, 0, 0);
-	check(typed == 0 && stall_calls == 150U && stall_microseconds == 3000000U, "wait 3 s", "150 stalls");
+	ended = run_wait(0, 0U, 3U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 150U && stall_microseconds == 3000000U, "wait 3 s", "150 stalls");
 
 	reset(MODE_FULL);
-	typed = run_wait(0U, 0, 0);
-	check(typed == 0 && stall_calls == 0U, "wait 0 s", "no stall");
+	ended = run_wait(0, 0U, 0U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 0U, "wait 0 s", "no stall");
 
 	for (index = 0; index < 3U; index++) {
 		reset(MODE_FULL);
 		add_key(reads[index], 0U);
-		typed = run_wait(1U, 0, 0);
-		check(typed == 1 && stall_calls == reads[index] - 1U, "plain key", "ends the wait at its read");
+		ended = run_wait(0, 0U, 1U);
+		check(ended == ZBL_UEFI_START_KEY && stall_calls == reads[index] - 1U, "plain key", "ends the wait at its read");
 	}
+
+	reset(MODE_FULL);
+	add_return(25U);
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_RETURN && stall_calls == 24U, "Return", "ends the wait as Return");
 
 	reset(MODE_FULL);
 	hold_from = 1U;
 	hold_shift = EFI_LEFT_SHIFT_PRESSED;
-	typed = run_wait(1U, 0, 0);
-	check(typed == 0 && stall_calls == 50U, "modifier alone", "waits to the end");
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier alone", "waits to the end");
 
 	/* A modifier seen earlier: a later plain key counts for nothing. */
 	reset(MODE_FULL);
 	hold_from = 5U;
 	hold_shift = EFI_LEFT_CONTROL_PRESSED;
 	add_key(10U, 0U);
-	typed = run_wait(1U, 0, 0);
-	check(typed == 0 && stall_calls == 50U, "modifier then key", "waits to the end");
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier then key", "waits to the end");
+
+	reset(MODE_FULL);
+	hold_from = 5U;
+	hold_shift = EFI_LEFT_CONTROL_PRESSED;
+	add_return(10U);
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier then Return", "waits to the end");
 
 	reset(MODE_FULL);
 	add_key(10U, EFI_LEFT_SHIFT_PRESSED);
-	typed = run_wait(1U, 0, 0);
-	check(typed == 0 && stall_calls == 50U, "key with modifier", "waits to the end");
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "key with modifier", "waits to the end");
 
 	/* Many keys at once: the modified ones are eaten without lengthening the wait. */
 	reset(MODE_FULL);
 	burst_from = 1U;
 	burst_count = 100U;
 	burst_shift = EFI_LEFT_ALT_PRESSED;
-	typed = run_wait(1U, 0, 0);
-	check(typed == 0 && stall_calls == 50U && key_reads >= 100U, "burst", "waits one second");
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U && key_reads >= 100U, "burst", "waits one second");
 
 	reset(MODE_FULL);
 	burst_from = 3U;
 	burst_count = 100U;
-	typed = run_wait(1U, 0, 0);
-	check(typed == 1 && stall_calls == 2U, "plain burst", "the first ends the wait");
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_KEY && stall_calls == 2U, "plain burst", "the first ends the wait");
 
 	/* A firmware without the extended input. */
 	reset(MODE_FULL);
@@ -752,80 +831,76 @@ test_wait(void)
 	system_table.ConIn = &input_plain;
 	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
 	add_key(25U, 0U);
-	typed = run_wait(1U, 0, 0);
-	check(typed == 1 && stall_calls == 24U, "plain input", "its key ends the wait");
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_KEY && stall_calls == 24U, "plain input", "its key ends the wait");
 
 	reset(MODE_FULL);
 	loader.keys.input = 0;
 	system_table.ConIn = &input_plain;
 	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
-	typed = run_wait(1U, 0, 0);
-	check(typed == 0 && stall_calls == 50U, "plain input, no key", "waits to the end");
+	add_return(25U);
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_RETURN && stall_calls == 24U, "plain input, Return", "ends the wait as Return");
+
+	reset(MODE_FULL);
+	loader.keys.input = 0;
+	system_table.ConIn = &input_plain;
+	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
+	ended = run_wait(0, 0U, 1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "plain input, no key", "waits to the end");
 	system_table.ConIn = 0;
 }
 
-/* (b) The hint is drawn while waiting and taken away after. */
+/* (b) A dot appears every 0.2 seconds, up to one column short of the row. */
 static void
-test_hint(void)
+test_dots(void)
 {
-	size_t early;
-	size_t late;
+	static const struct dot_case cases[] = {
+		{ MODE_FULL, 1U, 5U, 50U },
+		{ MODE_FULL, 3U, 15U, 150U },
+		{ MODE_FULL, 30U, 79U, 1500U },
+		{ MODE_VGA, 30U, 52U, 1500U }
+	};
+	struct zbl_uefi_text_view view;
+	enum zbl_uefi_start_end ended;
+	unsigned index;
+	int opened;
 
-	/* Over black. */
-	reset(MODE_FULL);
-	memcpy(before_screen, screen, sizeof(screen));
-	snapshot_at = 25U;
-	(void)run_wait(1U, 1, 0);
-	check(snapshot_taken && memcmp(snapshot, before_screen, sizeof(screen)) != 0, "hint on black", "something is shown");
-	check(count_colour(snapshot, HINT_FILL_BLACK) > 0U, "hint on black", "the bar fills");
-	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "hint on black", "the screen is as before");
-	check(pools_held() == 0U && blt_bad == 0U && stall_calls == 50U, "hint on black", "nothing is left");
+	for (index = 0; index < 4U; index++) {
+		reset(cases[index].mode);
+		opened = zbl_uefi_text_view_open(&view, &boot_services, &gop);
+		check(opened == 1, "dots", "the view opens");
+		blt_calls = 0;
+		ended = run_wait(&view, ROW_DOTS, cases[index].seconds);
+		check(ended == ZBL_UEFI_START_TIME && stall_calls == cases[index].stalls, "dots", "the whole wait");
+		check(dots_shown(screen, ROW_DOTS, cases[index].dots), "dots", "their number and the cursor");
+		check(blt_calls == cases[index].dots, "dots", "a row is drawn only when a dot is added");
+		zbl_uefi_text_view_close(&view);
+		check(pools_held() == 0U && blt_bad == 0U, "dots", "nothing is left");
+	}
 
-	/* The bar grows. */
+	/* The first dot stands at once and the second after ten turns. */
 	reset(MODE_FULL);
+	(void)zbl_uefi_text_view_open(&view, &boot_services, &gop);
 	snapshot_at = 10U;
-	(void)run_wait(1U, 1, 0);
-	early = count_colour(snapshot, HINT_FILL_BLACK);
-	reset(MODE_FULL);
-	snapshot_at = 40U;
-	(void)run_wait(1U, 1, 0);
-	late = count_colour(snapshot, HINT_FILL_BLACK);
-	check(late > early && early > 0U, "bar", "grows");
+	(void)run_wait(&view, ROW_DOTS, 1U);
+	check(snapshot_taken && dots_shown(snapshot, ROW_DOTS, 1U), "first dot", "one dot before 0.2 s");
+	zbl_uefi_text_view_close(&view);
 
-	/* Over a picture. */
 	reset(MODE_FULL);
-	paint_picture();
-	snapshot_at = 25U;
-	(void)run_wait(1U, 1, 1);
-	check(snapshot_taken && memcmp(snapshot, before_screen, sizeof(screen)) != 0, "hint on picture", "something is shown");
-	check(count_colour(snapshot, HINT_FILL_PICTURE) > 0U, "hint on picture", "the picture's colours");
-	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "hint on picture", "the screen is as before");
+	(void)zbl_uefi_text_view_open(&view, &boot_services, &gop);
+	snapshot_at = 11U;
+	(void)run_wait(&view, ROW_DOTS, 1U);
+	check(snapshot_taken && dots_shown(snapshot, ROW_DOTS, 2U), "second dot", "two dots after 0.2 s");
+	zbl_uefi_text_view_close(&view);
 
-	/* The smallest screen. */
-	reset(MODE_VGA);
-	paint_picture();
-	(void)run_wait(1U, 1, 0);
-	check(memcmp(screen, before_screen, sizeof(screen)) == 0 && blt_bad == 0U, "hint on 640x480", "stays on the screen");
-
-	/* A key ends the wait with the hint taken away. */
+	/* A key ends the wait with the dots left on the screen. */
 	reset(MODE_FULL);
-	paint_picture();
+	(void)zbl_uefi_text_view_open(&view, &boot_services, &gop);
 	add_key(25U, 0U);
-	(void)run_wait(1U, 1, 0);
-	check(memcmp(screen, before_screen, sizeof(screen)) == 0 && pools_held() == 0U, "hint and key", "the screen is as before");
-
-	/* Failures of the pool and of Blt only take the hint away. */
-	reset(MODE_FULL);
-	paint_picture();
-	pool_refused = 1;
-	(void)run_wait(1U, 1, 0);
-	check(stall_calls == 50U && memcmp(screen, before_screen, sizeof(screen)) == 0, "no pool", "waits without the hint");
-
-	reset(MODE_FULL);
-	paint_picture();
-	blt_fails = 1;
-	(void)run_wait(1U, 1, 0);
-	check(stall_calls == 50U && pools_held() == 0U, "no Blt", "waits without the hint");
+	ended = run_wait(&view, ROW_DOTS, 1U);
+	check(ended == ZBL_UEFI_START_KEY && dots_shown(screen, ROW_DOTS, 3U), "dots and key", "the dots stay");
+	zbl_uefi_text_view_close(&view);
 }
 
 /* Parses a configuration into config and keeps a copy. */
@@ -839,11 +914,23 @@ take_configuration(
 	check(result == ZBL_UEFI_KERN_CONFIG_OK, "configuration", "parses");
 }
 
-/* What efi_main() does from the keys to the notice. */
+/* Shows the first screen over the configuration as it is now, as usual_start() does. */
+static unsigned
+show_first_screen(
+	struct zbl6_framebuffer *framebuffer,
+	struct zbl_uefi_framebuffer_mapping *mapping,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *output,
+	unsigned held,
+	int typed)
+{
+	byte_copy(&unchanged, &config, sizeof(config));
+	return first_screen(&loader, &volume, &config, &unchanged, output, framebuffer, mapping, held, typed);
+}
+
+/* What efi_main() does from the keys to the logo of a start that no key stops. */
 static unsigned
 run_start(
 	const char *text,
-	int logo,
 	struct zbl6_framebuffer *framebuffer)
 {
 	struct zbl_uefi_framebuffer_mapping mapping;
@@ -860,9 +947,9 @@ run_start(
 	byte_copy(&unchanged, &config, sizeof(config));
 	check(apply_boot_keys(&loader, &config, held) == EFI_SUCCESS, "keys", "apply");
 	prepare_screen(&loader, &volume, &config, &gop, framebuffer, &mapping, held);
-	if (logo)
-		paint_picture();
-	held = start_notice(&loader, &volume, &config, &unchanged, &gop, framebuffer, &mapping, held, typed, logo);
+	held = first_screen(&loader, &volume, &config, &unchanged, &gop, framebuffer, &mapping, held, typed);
+	if (loader.asked == ZBL_UEFI_START_TIME)
+		show_chosen(&loader, &volume, &config, &gop, framebuffer, 1);
 	notice_boot_keys(&loader, &config, held);
 	return held;
 }
@@ -918,7 +1005,7 @@ test_modifiers(void)
 			reset(MODE_FULL);
 			hold_from = late ? 10U : 1U;
 			hold_shift = shifts[index];
-			(void)run_start(BASE_TEXT, 0, &framebuffer);
+			(void)run_start(BASE_TEXT, &framebuffer);
 			text = config.parameter_record.text;
 			check((strstr(text, "kmsg=console") != 0) == control, "modifiers", "kmsg");
 			check((strstr(text, "kmsg=quiet") == 0) == control, "modifiers", "quiet");
@@ -928,7 +1015,7 @@ test_modifiers(void)
 			check(mode_info.HorizontalResolution == (control ? 640U : 1920U), "modifiers", "mode");
 			check(framebuffer.width == mode_info.HorizontalResolution, "modifiers", "framebuffer follows the mode");
 			check(stall_calls == 50U, "modifiers", "the wait is one second");
-			check(screen_is_black(), "modifiers", "no hint is left");
+			check(screen_is_black(), "modifiers", "the first screen is gone");
 			check(occurrences(console_text, "Boot: kernel messages (Ctrl)") == (control ? 1U : 0U), "modifiers", "the notice once");
 			check((console_calls != 0U) == control, "modifiers", "text flows with Ctrl only");
 
@@ -944,115 +1031,257 @@ test_modifiers(void)
 
 	/*
 	 * A modifier first seen after the last turn of the wait: read 1 is the
-	 * look before it, reads 2 to 51 its fifty turns, read 52 the look after.
+	 * look before it, read 2 the look once the screen is drawn, reads 3 to
+	 * 52 its fifty turns, read 53 the look after.
 	 */
 	reset(MODE_FULL);
-	hold_from = 52U;
+	hold_from = 53U;
 	hold_shift = EFI_LEFT_SHIFT_PRESSED;
-	(void)run_start(BASE_TEXT, 0, &framebuffer);
+	(void)run_start(BASE_TEXT, &framebuffer);
 	check(strstr(config.parameter_record.text, "login=console") != 0, "modifier at the end", "counts");
+	check(stall_calls == 50U, "modifier at the end", "after the whole wait");
 
 	/* Ctrl appearing on a screen already 640x480 still clears it. */
 	reset(MODE_VGA);
 	hold_from = 10U;
 	hold_shift = EFI_LEFT_CONTROL_PRESSED;
-	(void)run_start(BASE_TEXT, 1, &framebuffer);
-	check(screen_is_black(), "Ctrl on 640x480", "the logo is cleared");
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(screen_is_black(), "Ctrl on 640x480", "the first screen is cleared");
 }
 
-/* (c) When there is no wait, and when the text flows instead of the hint. */
+/* The first screen of a usual boot: the banner, what is started and the keys. */
 static void
-test_notice(void)
+test_first_screen(void)
 {
 	struct zbl6_framebuffer framebuffer;
 	struct zbl_uefi_framebuffer_mapping mapping;
 
-	/* A usual boot: black screen, hint, nothing on the console. */
+	/* A usual boot: the screen drawn, nothing on the console, black after one second. */
 	reset(MODE_FULL);
 	paint_picture();
 	snapshot_at = 25U;
-	(void)run_start(BASE_TEXT, 0, &framebuffer);
+	(void)run_start(BASE_TEXT, &framebuffer);
 	check(console_calls == 0U, "usual boot", "no console call");
-	check(snapshot_taken && count_colour(snapshot, HINT_FILL_BLACK) > 0U, "usual boot", "hint over black");
-	check(screen_is_black() && stall_calls == 50U, "usual boot", "black after one second");
+	check(snapshot_taken && row_shows(snapshot, 0U, "", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "usual boot", "white at the top");
+	check(row_shows(snapshot, 1U, "", ZBL_TEXT_NO_CURSOR, -1), "usual boot", "the mark's top");
+	check(row_shows(snapshot, 2U, "        zedBSD Boot", ZBL_TEXT_NO_CURSOR, 0) ||
+	      row_shows(snapshot, 3U, "        zedBSD Boot", ZBL_TEXT_NO_CURSOR, 1), "usual boot", "the loader's line");
+	check(row_shows(snapshot, ROW_BOOT, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "usual boot", "what is started");
+	check(row_shows(snapshot, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "usual boot", "the keys");
+	check(dots_shown(snapshot, ROW_DOTS, 3U), "usual boot", "three dots after 0.48 s");
+	check(screen_is_black() && stall_calls == 50U && pools_held() == 0U, "usual boot", "black after one second");
 
-	/* The same over a logo, which is left as it was. */
+	/* The device is the partition the kernel is on. */
 	reset(MODE_FULL);
-	snapshot_at = 25U;
-	(void)run_start(BASE_TEXT, 1, &framebuffer);
-	check(console_calls == 0U && memcmp(screen, before_screen, sizeof(screen)) == 0, "logo boot", "logo stays");
-	check(count_colour(snapshot, HINT_FILL_PICTURE) > 0U, "logo boot", "hint over the logo");
+	volume.path.partition_number = 3U;
+	take_configuration(BASE_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(row_shows(screen, ROW_BOOT, "Boot device: disk0:3  File and args: /vmunix kmsg=quiet login=graphics",
+			ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "partition number", "shown");
 
-	/* A plain key typed before the wait: no hint, no wait. */
+	/* A root that cannot be opened is named by its PARTUUID, and the line goes on in a second row. */
+	reset(MODE_FULL);
+	strcpy(volume.uuid, "1234-ABCD");
+	{
+		static const char root_text[] = "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=030201a1-0504-0706-0809-0a0b0c0d0e0f\n";
+		unsigned hold;
+
+		check(parse_configuration(&loader, &volume, ZBL_UEFI_CONFIG_FILE_ZEDBSD, (const uint8_t *)root_text,
+					  sizeof(root_text) - 1U, &config, &hold) == EFI_SUCCESS, "root", "parses");
+	}
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(row_shows(screen, ROW_BOOT, "Boot device: PARTUUID=030201a1-0504-0706-0809-0a0b0c0d0e0f  File and args: /boot",
+			ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "root", "its PARTUUID");
+	check(row_shows(screen, ROW_BOOT + 1U, "/vmunix", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "root", "the second row");
+	check(dots_shown(screen, ROW_DOTS + 1U, 5U) && loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "root", "waits");
+
+	/* A plain key typed before the screen: no screen, no wait. */
 	reset(MODE_FULL);
 	add_key(1U, 0U);
-	(void)run_start(BASE_TEXT, 0, &framebuffer);
-	check(stall_calls == 0U && screen_is_black(), "key before", "no wait");
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls == 0U, "key before", "no screen");
+
+	/* A Return typed before the screen is dropped. */
+	reset(MODE_FULL);
+	add_return(1U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return before", "dropped");
+
+	/* A key typed while the screen is drawn needs no wait. */
+	reset(MODE_FULL);
+	add_key(2U, 0U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls != 0U, "key while drawing", "no wait");
+
+	reset(MODE_FULL);
+	add_return(2U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return while drawing", "dropped");
 
 	/* With a modifier too, it is the modifier that counts. */
 	reset(MODE_FULL);
 	add_key(1U, 0U);
 	hold_from = 2U;
 	hold_shift = EFI_LEFT_SHIFT_PRESSED;
-	(void)run_start(BASE_TEXT, 0, &framebuffer);
-	check(stall_calls == 50U, "key and modifier before", "waits");
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "key and modifier before", "waits");
 
 	reset(MODE_FULL);
 	loader.wait_seconds = 0U;
-	snapshot_at = 1U;
-	(void)run_start(BASE_TEXT, 0, &framebuffer);
-	check(stall_calls == 0U && console_calls == 0U, "menu.wait=0", "no wait");
+	take_configuration(BASE_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls == 0U && loader.screen_used == 0,
+	      "menu.wait=0", "no screen, no wait");
 
 	/* A screen too small for the pictures. */
 	reset(MODE_SHORT);
-	(void)run_start(BASE_TEXT, 0, &framebuffer);
-	check(stall_calls == 0U, "639x480", "no wait");
+	take_configuration(BASE_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(stall_calls == 0U && blt_calls == 0U, "639x480", "no wait");
 
 	/* No GOP: nothing of the screen. */
 	reset(MODE_FULL);
 	loader.quiet_console = 0;
 	take_configuration(BASE_TEXT);
-	byte_copy(&unchanged, &config, sizeof(config));
-	(void)start_notice(&loader, &volume, &config, &unchanged, 0, &framebuffer, &mapping, 0U, 0, 0);
+	(void)show_first_screen(&framebuffer, &mapping, 0, 0U, 0);
 	check(stall_calls == 0U && blt_calls == 0U, "no GOP", "no wait");
 
-	/* kmsg=console and no logo: the text flows, no hint, still a wait. */
+	/* A screen that cannot be used holds a notice for its time. */
+	reset(MODE_SHORT);
+	take_configuration(BASE_TEXT);
+	loader.notices[1] = "a notice";
+	loader.notice_seconds = 10U;
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(stall_calls == 10U && stall_microseconds == 10000000U && loader.asked == ZBL_UEFI_START_TIME,
+	      "notice on a small screen", "held for 10 s");
+
+	/* No pool for a row, or no Blt: the wait without the screen. */
 	reset(MODE_FULL);
 	paint_picture();
-	snapshot_at = 25U;
-	(void)run_start("kernel=vmunix\nkmsg=console\n", 0, &framebuffer);
-	check(stall_calls == 50U && console_calls != 0U, "kmsg=console", "flows and waits");
-	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "kmsg=console", "no hint");
+	pool_refused = 1;
+	take_configuration(BASE_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(stall_calls == 50U && memcmp(screen, before_screen, sizeof(screen)) == 0, "no pool", "waits without the screen");
 
-	/* kmsg=console with a logo: the hint, and no text. */
+	reset(MODE_FULL);
+	blt_fails = 1;
+	take_configuration(BASE_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(stall_calls == 50U && pools_held() == 0U, "no Blt", "waits without the screen");
+
+	/* kmsg=console: the screen first, then the text kept back. */
 	reset(MODE_FULL);
 	snapshot_at = 25U;
-	(void)run_start("kernel=vmunix\nkmsg=console\n", 1, &framebuffer);
-	check(console_calls == 0U && count_colour(snapshot, HINT_FILL_PICTURE) > 0U, "kmsg=console and logo", "hint");
+	take_configuration("kernel=vmunix\nkmsg=console\n");
+	console_ascii(&loader, "loader: kept\n");
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(console_calls == 0U && snapshot_taken && row_shows(snapshot, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "kmsg=console", "the screen, no text");
+	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
+	check(console_calls != 0U && screen_is_black(), "kmsg=console", "black, then the text");
 
-	/* The wait comes from the configuration that is booted. */
+	/* A notice stands before what is started and lengthens the wait to ten seconds. */
+	reset(MODE_FULL);
+	take_configuration(BASE_TEXT);
+	loader.notices[0] = "zedonce.cfg rejected: invalid-character (line 2)";
+	loader.notice_seconds = 10U;
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(stall_calls == 500U, "notice", "ten seconds");
+	check(row_shows(screen, ROW_BOOT, "zedonce.cfg rejected: invalid-character (line 2)", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "notice", "shown");
+	check(row_shows(screen, ROW_BOOT + 2U, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "notice", "before what is started");
+	check(dots_shown(screen, ROW_DOTS_NOTICE, 50U), "notice", "fifty dots");
+
+	reset(MODE_FULL);
+	loader.wait_seconds = 0U;
+	take_configuration(BASE_TEXT);
+	loader.notices[1] = "a notice";
+	loader.notice_seconds = 10U;
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(stall_calls == 500U && row_shows(screen, ROW_BOOT, "a notice", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "notice with menu.wait=0", "shown for ten seconds");
+
+	/* A notice without a time of its own does not lengthen the wait, and the two stand in their order. */
+	reset(MODE_FULL);
+	take_configuration(BASE_TEXT);
+	loader.notices[0] = "first";
+	loader.notices[1] = "second";
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(stall_calls == 50U, "notice without a time", "the usual wait");
+	check(row_shows(screen, ROW_BOOT, "first", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_BOOT + 1U, "second", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_BOOT + 3U, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "notices", "in their order");
+}
+
+/* Puts the volume's configurations up and reads them, as efi_main() does. */
+static EFI_STATUS
+load_volume(void)
+{
+	open_fake(&fake_usual);
+	open_fake(&fake_once);
+	open_fake(&fake_backup);
+	fake_root.protocol.Open = fake_file_open;
+	volume.root = &fake_root.protocol;
+	volume.config = &fake_usual.protocol;
+	strcpy(volume.uuid, "1234-ABCD");
+	return load_selected_configuration(&loader, &volume, &config);
+}
+
+/* The wait and the notices come from the configurations that are read. */
+static void
+test_loaded(void)
+{
 	reset(MODE_FULL);
 	fake_usual.text = "kernel=vmunix\nmenu.wait=2\n";
 	fake_usual.present = 1;
-	fake_once.present = 0;
-	fake_root.protocol.Open = fake_file_open;
-	open_fake(&fake_once);
-	memset(&volume, 0, sizeof(volume));
-	volume.root = &fake_root.protocol;
-	open_fake(&fake_usual);
-	volume.config = &fake_usual.protocol;
-	strcpy(volume.uuid, "1234-ABCD");
-	loader.quiet_console = 1;
-	check(load_selected_configuration(&loader, &volume, &config) == EFI_SUCCESS, "menu.wait", "loads");
-	check(loader.wait_seconds == 2U, "menu.wait", "from zedbsd.cfg");
+	check(load_volume() == EFI_SUCCESS, "menu.wait", "loads");
+	check(loader.wait_seconds == 2U && loader.notices[0] == 0 && loader.notices[1] == 0 && loader.notice_seconds == 0U,
+	      "menu.wait", "from zedbsd.cfg");
 
 	reset(MODE_FULL);
+	fake_usual.text = "kernel=vmunix\nmenu.wait=2\n";
+	fake_usual.present = 1;
 	fake_once.text = "kernel=vmunix\nmenu.wait=3\n";
 	fake_once.present = 1;
-	open_fake(&fake_usual);
-	volume.config = &fake_usual.protocol;
-	check(load_selected_configuration(&loader, &volume, &config) == EFI_SUCCESS, "menu.wait once", "loads");
-	check(loader.wait_seconds == 3U && fake_once.present == 0, "menu.wait once", "from zedonce.cfg");
+	check(load_volume() == EFI_SUCCESS, "menu.wait once", "loads");
+	check(loader.wait_seconds == 3U && fake_once.present == 0 && loader.once_used == 1, "menu.wait once", "from zedonce.cfg");
+	check(loader.notices[0] == 0 && loader.notices[1] == 0 && stall_calls == 0U, "menu.wait once", "no notice");
+
+	/* A rejected zedonce.cfg: its first line on the first screen for ten seconds, both on the console. */
+	reset(MODE_FULL);
+	fake_usual.text = "kernel=vmunix\n";
+	fake_usual.present = 1;
+	fake_once.text = "kernel=vmunix\nmenu.wait=1 x=y\n";
+	fake_once.present = 1;
+	check(load_volume() == EFI_SUCCESS, "rejected once", "loads");
+	check(stall_calls == 0U && loader.notice_seconds == 10U && loader.once_used == 0, "rejected once", "no hold yet");
+	check(loader.notices[0] != 0 &&
+	      strcmp(loader.notices[0], "zedonce.cfg rejected: invalid-character (line 2)") == 0, "rejected once", "the notice");
+	console_flush(&loader);
+	check(strstr(console_text, "zedonce.cfg: one parameter per line") != 0, "rejected once", "both lines on the console");
+
+	/* The settings before stand in for a zedbsd.cfg that cannot be used. */
+	reset(MODE_FULL);
+	fake_usual.text = "junk line\n";
+	fake_usual.present = 1;
+	fake_backup.text = "kernel=vmunix\n";
+	fake_backup.present = 1;
+	check(load_volume() == EFI_SUCCESS, "backup", "loads");
+	check(stall_calls == 0U && loader.notice_seconds == 10U, "backup", "no hold yet");
+	check(loader.notices[0] == 0 && loader.notices[1] != 0 &&
+	      strcmp(loader.notices[1], "zedbsd.cfg cannot be used. The settings before it are used.") == 0, "backup", "the notice");
 }
 
 /* What efi_main() does from the configuration to the logo; returns what show_logo() said. */
@@ -1078,26 +1307,34 @@ static void
 test_firmware_logo(void)
 {
 	struct zbl6_framebuffer framebuffer;
+	struct zbl_uefi_framebuffer_mapping mapping;
 	int shown;
 	UINTN kept;
 
-	fake_root.protocol.Open = fake_file_open;
-	memset(&volume, 0, sizeof(volume));
-	volume.root = &fake_root.protocol;
-
 	/* A 640x480 screen without an EDID: the picture stays and nothing is asked for. */
 	reset(MODE_VGA);
+	fake_root.protocol.Open = fake_file_open;
+	volume.root = &fake_root.protocol;
 	kept = held_length;
-	snapshot_at = 25U;
 	shown = draw_logo("kernel=vmunix\nkmsg=quiet\nlogo=firmware\n", &framebuffer);
 	check(shown == 1, "firmware logo", "is the logo");
 	check(file_opens == 0U, "firmware logo", "no file is opened");
 	check(set_mode_calls == 0U && mode_info.HorizontalResolution == 640U, "firmware logo", "the mode stays");
 	check(console_calls == 0U && held_length == kept, "firmware logo", "no text");
 	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "firmware logo", "the picture stays");
-	(void)start_notice(&loader, &volume, &config, &unchanged, &gop, &framebuffer, 0, 0U, 0, shown);
-	check(count_colour(snapshot, HINT_FILL_PICTURE) > 0U, "firmware logo", "hint over the picture");
-	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "firmware logo", "left after the hint");
+
+	/* With no wait the picture is left as it is. */
+	loader.wait_seconds = 0U;
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
+	check(memcmp(screen, before_screen, sizeof(screen)) == 0 && stall_calls == 0U, "firmware logo", "left with menu.wait=0");
+
+	/* The first screen covers it, and the screen under the boot is black. */
+	loader.wait_seconds = 1U;
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
+	check(screen_is_black() && stall_calls == 50U, "firmware logo", "black after the first screen");
 
 	/* A 1920x1080 screen of the splash's size is left alone too. */
 	reset(MODE_FULL);
@@ -1110,12 +1347,13 @@ test_firmware_logo(void)
 	hold_screen(&loader, 1U);
 	shown = draw_logo("kernel=vmunix\nkmsg=quiet\nlogo=firmware\n", &framebuffer);
 	check(shown == 0 && file_opens == 0U, "text before", "no logo and no file");
-	(void)start_notice(&loader, &volume, &config, &unchanged, &gop, &framebuffer, 0, 0U, 0, shown);
+	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
 	check(screen_is_black(), "text before", "black");
 
 	/* A file of another name is still opened and still asks for the splash's size. */
 	reset(MODE_VGA);
-	fake_usual.present = 0;
+	fake_root.protocol.Open = fake_file_open;
+	volume.root = &fake_root.protocol;
 	shown = draw_logo("kernel=vmunix\nlogo=logo.ppm\n", &framebuffer);
 	check(shown == 0 && file_opens != 0U, "logo file", "is opened");
 	check(set_mode_calls == 1U && mode_info.HorizontalResolution == 1920U, "logo file", "asks for 1920x1080");
@@ -1217,9 +1455,10 @@ main(void)
 	input_plain.ReadKeyStroke = fake_read_key_plain;
 
 	test_wait();
-	test_hint();
+	test_dots();
 	test_modifiers();
-	test_notice();
+	test_first_screen();
+	test_loaded();
 	test_firmware_logo();
 	test_text();
 
