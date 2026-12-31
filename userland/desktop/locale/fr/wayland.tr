@@ -891,4 +891,8 @@ msg	Use four to six digits.	Utilisez de quatre à six chiffres.
 msg	The two do not match. Choose again.	Les deux saisies diffèrent. Choisissez à nouveau.
 msg	Use at least 8 characters.	Utilisez au moins 8 caractères.
 msg	The PIN was set	Le code PIN a été défini
+msg	The Secure PIN cannot be used now. Use your password.	Le Secure PIN ne peut pas être utilisé pour le moment. Utilisez votre mot de passe.
+msg	The Secure PIN cannot be used now. Use your recovery code.	Le Secure PIN ne peut pas être utilisé pour le moment. Utilisez votre code de secours.
+msg	The Secure PIN cannot be used now. Use another way to sign in.	Le Secure PIN ne peut pas être utilisé pour le moment. Connectez-vous d’une autre manière.
+msg	The Secure PIN was set	Le Secure PIN a été défini
 msg	If this was not you, look at Sign-in in Settings.	Si ce n'est pas vous, vérifiez « Méthodes de connexion » dans les Paramètres.
