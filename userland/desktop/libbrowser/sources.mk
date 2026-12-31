@@ -270,17 +270,22 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/device.c \
 	$(LIBBROWSER_DIR)/webgpu/dispatch.c \
+	$(LIBBROWSER_DIR)/webgpu/encoder.c \
 	$(LIBBROWSER_DIR)/webgpu/error.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
 	$(LIBBROWSER_DIR)/webgpu/stream.c \
+	$(LIBBROWSER_DIR)/webgpu/submit.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
+	$(LIBBROWSER_DIR)/webgpu/texture-object.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/webgpu/wait.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
@@ -697,7 +702,9 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgl-picture.c \
 	$(LIBBROWSER_DIR)/bind/webgl-framebuffer.c \
 	$(LIBBROWSER_DIR)/bind/webgl-program.c \
-	$(LIBBROWSER_DIR)/bind/webgl-uniform.c
+	$(LIBBROWSER_DIR)/bind/webgl-uniform.c \
+	$(LIBBROWSER_DIR)/bind/webgl-extension.c \
+	$(LIBBROWSER_DIR)/bind/webgl-loss.c
 
 # The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
 LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c

@@ -80,6 +80,7 @@ struct webgpu_object {
 	uint8_t invalid;
 	uint8_t destroyed;
 	struct webgpu_object *orphan_next;	/* the page's: the next handle whose release could not be sent */
+	uint64_t used_by;		/* the number of the list of commands that named it last (encoder.h) */
 };
 
 /* Making, setting up and keeping an object (object.c). */
