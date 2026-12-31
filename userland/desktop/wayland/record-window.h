@@ -58,8 +58,9 @@ uint64_t kwl_record_window_mark(struct kwl_server *server);
 /*
  * Records the drawing of the window's picture, before the frame's own pass,
  * and gives the image, left in TRANSFER_SRC_OPTIMAL; VK_NULL_HANDLE when
- * nothing is to be taken.  A window of another size than at the start stops
- * the recording.
+ * nothing is to be taken.  A window larger than at the start, or on a display
+ * of another scale, stops the recording; a smaller one is drawn at the top
+ * left.
  */
 VkImage kwl_record_window_draw(struct kwl_server *server, struct kwl_list *command);
 

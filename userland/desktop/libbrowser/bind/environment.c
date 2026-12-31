@@ -1296,7 +1296,7 @@ static int environment_fragment_find(struct bind_window *window, const char *byt
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
 static struct dom_node *environment_reveal_parent(const struct dom_node *node);
 static int environment_scroll_to_element(struct bind_window *window, const struct wb_buffer *fragment, int stay, int *found);
-static int environment_scroll_to_text(struct bind_window *window, int stay, int loading, int *shown);
+static int environment_scroll_to_text(struct bind_window *window, int stay, int loading, int still, int *shown);
 static int environment_hidden_until_found(const struct vm_string *value);
 static int environment_open_details(struct vm_realm *realm, struct dom_element *element);
 static int environment_image_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1672,6 +1672,13 @@ environment_blocking_attribute(
 	/* What either says of blocking, and for which media. */
 	if (element->tag == DOM_TAG_LINK || element->tag == DOM_TAG_STYLE) {
 		matched = vm_string_equal_ascii(name, "media") || vm_string_equal_ascii(name, "blocking");
+		if (matched)
+			return 1;
+	}
+
+	/* A script's mark, which may end its wait. */
+	if (element->tag == DOM_TAG_SCRIPT) {
+		matched = vm_string_equal_ascii(name, "blocking");
 		if (matched)
 			return 1;
 	}
@@ -2127,10 +2134,10 @@ bind_scroll_to_fragment(
 
 	/* The text a waiting directive names goes first; while it is still looked for, no element is scrolled to. */
 	incomplete = strcmp(window->ready_state, "complete");
-	error = environment_scroll_to_text(window, stay, incomplete != 0, &shown);
+	error = environment_scroll_to_text(window, stay, incomplete != 0, 0, &shown);
 	if (error != 0)
 		return error;
-	pending = window->text_target != NULL && window->text_target->pending;
+	pending = window->text_target != NULL && window->text_target->pending && window->text_target->allowed == BIND_TEXT_SCROLL;
 	if (shown || pending) {
 		*found = 1;
 		return 0;
@@ -2370,8 +2377,9 @@ bind_scroll_to_url_fragment(
 	if (error != 0)
 		return error;
 	if (url.fragment == NULL) {
+		/* A URL that lost its fragment since may still have the text its history entry names. */
 		net_url_release(&url);
-		return 0;
+		return environment_scroll_to_text(window, 1, !last, window->load_at_top, &shown);
 	}
 	*present = 1;
 	wb_buffer_init(&fragment);
@@ -2383,15 +2391,28 @@ bind_scroll_to_url_fragment(
 	}
 
 	/* The text a waiting directive names, or the one found at the first call of the load. */
-	error = environment_scroll_to_text(window, 1, !last, &shown);
-	pending = window->text_target != NULL && window->text_target->pending;
+	error = environment_scroll_to_text(window, 1, !last, window->load_at_top, &shown);
+	pending = window->text_target != NULL && window->text_target->pending && window->text_target->allowed == BIND_TEXT_SCROLL;
 	if (error != 0 || shown || pending) {
 		wb_buffer_release(&fragment);
 		return error;
 	}
 
-	/* The element it names becomes the target and is scrolled to. */
+	/* A directive leaves an empty fragment behind: it names no place, and going to the top would lay the page out for it. */
+	if (fragment.length == 0U && window->text_target != NULL && window->text_target->arrived != NULL) {
+		wb_buffer_release(&fragment);
+		return 0;
+	}
+
+	/* A document that loads at its top has its target and no scroll. */
 	found = 0;
+	if (window->load_at_top) {
+		error = bind_mark_fragment(window, &fragment, &found);
+		wb_buffer_release(&fragment);
+		return error;
+	}
+
+	/* The element it names becomes the target and is scrolled to. */
 	error = environment_scroll_to_element(window, &fragment, 1, &found);
 	if (error != 0) {
 		wb_buffer_release(&fragment);
@@ -8986,13 +9007,16 @@ environment_reveal_parent(
  * to be scrolled to now (found now, or at the first call of the load), makes
  * the element around the place the target, opens what hides it and scrolls
  * it to the middle, and Tab goes on from there.  With loading, a later call
- * of the load scrolls there again.  *shown says whether it scrolled.
+ * of the load scrolls there again.  With still (a document that loads at its
+ * top), the element is the target and nothing is opened or scrolled.  *shown
+ * says whether the text was shown so.
  */
 static int
 environment_scroll_to_text(
 	struct bind_window *window,
 	int stay,
 	int loading,
+	int still,
 	int *shown)
 {
 	struct bind_highlight_range range;
@@ -9006,10 +9030,10 @@ environment_scroll_to_text(
 	int moved;
 	int error;
 
-	/* The directive is put to the document; a parse that goes on looks again later. */
+	/* The directive is put to the document; a parse or a load that goes on looks again later. */
 	*shown = 0;
 	parsed = strcmp(window->ready_state, "loading") != 0;
-	error = bind_text_target_apply(window, parsed, &scroll);
+	error = bind_text_target_apply(window, parsed && !loading, &scroll);
 	if (error != 0)
 		return error;
 	if (!scroll && window->text_target != NULL)
@@ -9033,6 +9057,13 @@ environment_scroll_to_text(
 	if (window->document->target != common) {
 		window->document->target = common;
 		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
+	}
+
+	/* A document that loads at its top stays there; a later call of the load leaves the target as it is. */
+	if (still) {
+		window->text_target->seek = loading;
+		*shown = 1;
+		return 0;
 	}
 
 	/* What hides the text is opened, but not while the parser still adds to it; the listeners may change the document. */

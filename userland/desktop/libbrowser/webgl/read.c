@@ -177,6 +177,7 @@ webgl_copy_tex_image_2d(
 {
 	struct webgl_texture *texture;
 	uint64_t kept;
+	uint64_t wanted;
 	GLenum colour;
 	int lost;
 	int image;
@@ -185,6 +186,7 @@ webgl_copy_tex_image_2d(
 	int begun;
 	int layered;
 	int failed;
+	int error;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -222,6 +224,14 @@ webgl_copy_tex_image_2d(
 	if (!valid)
 		return;
 
+	/* The level's memory, counted before OpenGL ES lets the old level go. */
+	wanted = webgl_texture_bytes_with(texture, target, level, width, height);
+	error = webgl_texture_reserve(context, texture, wanted);
+	if (error != 0) {
+		webgl_memory_refused(context, "copyTexImage2D", "no memory for the level");
+		return;
+	}
+
 	/* A level of no pixels is made empty; else OpenGL ES copies, and its errors are kept apart from this call's. */
 	if (width == 0 || height == 0) {
 		webgl_error_gather(context);
@@ -234,6 +244,7 @@ webgl_copy_tex_image_2d(
 		read_source_end(context, layered);
 	}
 	if (failed) {
+		webgl_texture_settle(context, texture);
 		read_failed(context);
 		webgl_error(context, "copyTexImage2D", GL_OUT_OF_MEMORY, "no memory for the level");
 		return;
@@ -241,6 +252,7 @@ webgl_copy_tex_image_2d(
 
 	/* The level is the texture's, and what was copied stays in the recording until a submit. */
 	webgl_texture_level_set(texture, target, level, width, height, internal_format, GL_UNSIGNED_BYTE);
+	webgl_texture_settle(context, texture);
 	kept = (uint64_t)width * (uint64_t)height * READ_PIXEL_BYTES;
 	webgl_context_spend(context, kept);
 }

@@ -14,6 +14,10 @@
  * In the made-up tree a name starting with "f" or "n" is a file, one
  * starting with "d" or "v" a directory, "loop" a symbolic link to a
  * directory, and "dup" a directory.  A file holds "hello\n".
+ *
+ * Three ways are only slow: "slow-list" never ends a listing and takes its
+ * time over each answer, "slow-change" takes its time over each REMOVE and
+ * SETSTAT, and "stall" answers the first READ after BAD_STALL_SECONDS.
  */
 
 #include <errno.h>
@@ -30,6 +34,13 @@
 
 /* The names of one READDIR answer of the endless listing. */
 #define BAD_ENDLESS_NAMES	1000U
+
+/* How long the slow ways take over one answer, in microseconds, and the stall in seconds. */
+#define BAD_SLOW_US		50000U
+#define BAD_STALL_SECONDS	4U
+
+/* The names of a directory in the slow-change way. */
+#define BAD_CHANGE_NAMES	200U
 
 /* One open file or directory: its path, and whether it has been listed. */
 struct bad_handle {
@@ -121,6 +132,7 @@ bad_answer(
 {
 	struct ssh_sftp_attrs attrs;
 	struct bad_handle *handle;
+	const char *name;
 	char path[SSH_SFTP_PATH_MAX + 1U];
 	uint8_t number[4];
 	size_t start;
@@ -208,15 +220,22 @@ bad_answer(
 			ssh_sftp_put_status(request->id, SSH_FX_OK, "OK", out);
 		break;
 	case SSH_FXP_REALPATH:
+		name = "/home/vhome";
+		if (bad_is("realpath-dots"))
+			name = "/home/..";
+		if (bad_is("realpath-dash"))
+			name = "-home";
 		start = out->size;
 		ssh_buf_put_u32(out, 0U);
 		ssh_buf_put_u8(out, SSH_FXP_NAME);
 		ssh_buf_put_u32(out, request->id);
 		ssh_buf_put_u32(out, 1U);
-		bad_put_entry(out, bad_is("realpath-dots") ? "/home/.." : "/home/vhome", bad_is("realpath-dots") ? 8U : 11U, 2);
+		bad_put_entry(out, name, strlen(name), 2);
 		(void)ssh_sftp_end_packet(out, start);
 		break;
 	default:
+		if (bad_is("slow-change"))
+			(void)usleep(BAD_SLOW_US);
 		ssh_sftp_put_status(request->id, SSH_FX_OK, "OK", out);
 		break;
 	}
@@ -278,6 +297,8 @@ bad_attrs(
 			attrs->size = (uint64_t)1 << 63;
 		if (bad_is("mid-die") || bad_is("hang"))
 			attrs->size = 1048576U;
+		if (bad_is("stall"))
+			attrs->size = 8388608U;
 		if (bad_is("short-data"))
 			attrs->size = 5000U;
 	}
@@ -318,7 +339,7 @@ bad_list(
 	size_t outside_size;
 
 	/* The endless listing never says EOF. */
-	if (handle->listed && !bad_is("endless")) {
+	if (handle->listed && !bad_is("endless") && !bad_is("slow-list")) {
 		ssh_sftp_put_status(id, SSH_FX_EOF, "EOF", out);
 		return;
 	}
@@ -333,6 +354,17 @@ bad_list(
 		ssh_buf_put_u32(out, BAD_ENDLESS_NAMES);
 		for (index = 0; index < BAD_ENDLESS_NAMES; index++) {
 			count = (unsigned long)sprintf(name, "n%07lu", bad_next_name++);
+			bad_put_entry(out, name, count, 1);
+		}
+	} else if (bad_is("slow-list")) {
+		(void)usleep(BAD_SLOW_US);
+		ssh_buf_put_u32(out, 1U);
+		count = (unsigned long)sprintf(name, "n%07lu", bad_next_name++);
+		bad_put_entry(out, name, count, 1);
+	} else if (bad_is("slow-change")) {
+		ssh_buf_put_u32(out, BAD_CHANGE_NAMES);
+		for (index = 0; index < BAD_CHANGE_NAMES; index++) {
+			count = (unsigned long)sprintf(name, "f%03lu", index);
 			bad_put_entry(out, name, count, 1);
 		}
 	} else if (bad_is("dotdot")) {
@@ -414,6 +446,8 @@ bad_read(
 	reads++;
 	if (bad_is("hang"))
 		return;
+	if (bad_is("stall") && reads == 1U)
+		(void)sleep(BAD_STALL_SECONDS);
 	if (bad_is("zero-data")) {
 		ssh_sftp_put_data(request->id, data, 0U, out);
 		return;

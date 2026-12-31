@@ -20,6 +20,7 @@
 #define KEILAND_BROWSER_BIND_WEBGL_H
 
 #include "bind/internal.h"
+#include "vm/gc.h"
 
 /* The state behind a WebGLRenderingContext: a body that never moves. */
 struct bind_webgl;
@@ -40,9 +41,11 @@ struct bind_webgl *bind_webgl_of(const struct vm_object *context);
  * Makes the context of a canvas element that has none, and attaches it.  *made
  * is NULL when it cannot be made (the reason goes to the console) and when a
  * script made one while the attributes were read; the element's context tells
- * which.  May run script.  0, ENOMEM or VM_THROWN.
+ * which.  cover is that of the native getContext: at the most contexts a heap
+ * may have, a collection with it frees those the page let go.  May run script.
+ * 0, ENOMEM or VM_THROWN.
  */
-int bind_webgl_make(struct vm_realm *realm, struct dom_element *element, vm_value options, struct vm_object **made);
+int bind_webgl_make(struct vm_cover cover, struct vm_realm *realm, struct dom_element *element, vm_value options, struct vm_object **made);
 
 /*
  * Makes the context of an OffscreenCanvas that has none, and attaches it, as
@@ -50,7 +53,7 @@ int bind_webgl_make(struct vm_realm *realm, struct dom_element *element, vm_valu
  * or transferred the canvas while the attributes were read; the canvas tells
  * which.  May run script.  0, ENOMEM or VM_THROWN.
  */
-int bind_webgl_offscreen_make(struct vm_realm *realm, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
+int bind_webgl_offscreen_make(struct vm_cover cover, struct vm_realm *realm, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
 
 /*
  * Takes the picture of an OffscreenCanvas's WebGL context

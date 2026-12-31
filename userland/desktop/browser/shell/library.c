@@ -139,12 +139,16 @@ shell_library_open(
 	opened = calloc(1, sizeof(*opened));
 	if (opened == NULL)
 		return ENOMEM;
+
+	/* The folder of the library under the given one. */
 	length = strlen(directory) + sizeof("/" LIBRARY_FOLDER);
 	opened->folder = malloc(length);
 	if (opened->folder == NULL) {
 		free(opened);
 		return ENOMEM;
 	}
+
+	/* Names the folder, and keeps whom to wake. */
 	snprintf(opened->folder, length, "%s/%s", directory, LIBRARY_FOLDER);
 	opened->wake = wake;
 	opened->context = context;
@@ -156,6 +160,8 @@ shell_library_open(
 		free(opened);
 		return error;
 	}
+
+	/* The thread waits on a condition. */
 	error = kl_cond_init(&opened->cond);
 	if (error != 0) {
 		kl_mutex_destroy(&opened->mutex);
@@ -213,12 +219,19 @@ shell_library_load(
 	job = calloc(1, sizeof(*job));
 	if (job == NULL)
 		return ENOMEM;
+
+	/* Asks for the history to be read. */
 	job->kind = LIBRARY_LOAD;
 
 	/* Gives it to the thread. */
 	error = library_ask(library, job);
 
-	return error;
+	/* Reports why the load could not be asked. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -240,6 +253,8 @@ shell_library_erase(
 	job = calloc(1, sizeof(*job));
 	if (job == NULL)
 		return ENOMEM;
+
+	/* Asks for the visits to be erased. */
 	job->kind = LIBRARY_ERASE;
 	job->from_ms = erase->from_ms;
 	job->to_ms = erase->to_ms;
@@ -250,6 +265,8 @@ shell_library_erase(
 			return ENOMEM;
 		}
 	}
+
+	/* Copies the site whose visits go. */
 	if (erase->host != NULL) {
 		job->host = strdup(erase->host);
 		if (job->host == NULL) {
@@ -261,7 +278,12 @@ shell_library_erase(
 	/* Gives it to the thread. */
 	error = library_ask(library, job);
 
-	return error;
+	/* Reports why the erasing could not be asked. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -282,12 +304,19 @@ shell_library_bookmarks(
 	job = calloc(1, sizeof(*job));
 	if (job == NULL)
 		return ENOMEM;
+
+	/* Asks for the bookmarks to be read. */
 	job->kind = LIBRARY_BOOKMARKS;
 
 	/* Gives it to the thread. */
 	error = library_ask(library, job);
 
-	return error;
+	/* Reports why the load could not be asked. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -310,6 +339,8 @@ shell_library_change(
 	job = calloc(1, sizeof(*job));
 	if (job == NULL)
 		return ENOMEM;
+
+	/* Asks for the change, with the asker's number. */
 	job->kind = LIBRARY_CHANGE;
 	job->change = *change;
 	job->ticket = ticket;
@@ -321,21 +352,32 @@ shell_library_change(
 			library_job_release(job);
 			return ENOMEM;
 		}
+
+		/* The change reads the job's own copy of the URL. */
 		job->change.url = job->url;
 	}
+
+	/* The title is copied as well. */
 	if (change->title != NULL) {
 		job->title = strdup(change->title);
 		if (job->title == NULL) {
 			library_job_release(job);
 			return ENOMEM;
 		}
+
+		/* The change reads the job's own copy of the title. */
 		job->change.title = job->title;
 	}
 
 	/* Gives it to the thread. */
 	error = library_ask(library, job);
 
-	return error;
+	/* Reports why the change could not be asked. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -354,7 +396,12 @@ shell_library_import(
 	/* The work of reading it, with the folder's name. */
 	error = library_transfer(library, LIBRARY_IMPORT, path, folder, now_ms, ticket);
 
-	return error;
+	/* Reports why the import could not be asked. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -371,7 +418,12 @@ shell_library_export(
 	/* The work of writing it. */
 	error = library_transfer(library, LIBRARY_EXPORT, path, NULL, 0, ticket);
 
-	return error;
+	/* Reports why the export could not be asked. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -388,6 +440,7 @@ shell_library_ticket(
 	/* The next one, with the bit of the library's windows. */
 	library->tickets++;
 
+	/* Succeeded: a number no other window has. */
 	return SHELL_LIBRARY_TICKET | library->tickets;
 }
 
@@ -402,12 +455,19 @@ shell_library_answers(
 	int change;
 
 	/* Only a change's or an export's, with that number. */
-	change = answer->kind == SHELL_LIBRARY_BOOKMARKS && answer->changed;
+	change = 0;
+	if (answer->kind == SHELL_LIBRARY_BOOKMARKS && answer->changed)
+		change = 1;
+
+	/* Refuses an answer of another kind, and the number zero, which is no asker's. */
 	if ((!change && answer->kind != SHELL_LIBRARY_EXPORTED) || ticket == 0U)
 		return 0;
+
+	/* Another asker's answer is not this one's. */
 	if (answer->ticket != ticket)
 		return 0;
 
+	/* Succeeded: the answer is this asker's. */
 	return 1;
 }
 
@@ -433,6 +493,8 @@ shell_library_take(
 		if (library->answers == NULL)
 			library->answers_last = NULL;
 	}
+
+	/* Gives what was taken after the lock is let go. */
 	kl_mutex_unlock(&library->mutex);
 	if (taken == NULL)
 		return 0;
@@ -475,6 +537,8 @@ shell_library_close(
 		free(answer);
 		answer = next;
 	}
+
+	/* Frees the condition, the lock and the folder. */
 	kl_cond_destroy(&library->cond);
 	kl_mutex_destroy(&library->mutex);
 	free(library->folder);
@@ -490,6 +554,7 @@ shell_library_now(
 {
 	int64_t now;
 
+	/* Succeeded: the clock's moment. */
 	now = library_clock_ms();
 	return now;
 }
@@ -530,6 +595,8 @@ library_record(
 			printf("ZBROWSER ERROR history-queue\n");
 			fflush(stdout);
 		}
+
+		/* The line is dropped. */
 		return;
 	}
 
@@ -553,6 +620,8 @@ library_record(
 			library->waiting_lines++;
 			kl_cond_signal(&library->cond);
 		}
+
+		/* Lets the thread go on and drops the line not taken. */
 		kl_mutex_unlock(&library->mutex);
 		free(line);
 		return;
@@ -565,6 +634,8 @@ library_record(
 		free(line);
 		return;
 	}
+
+	/* The job owns the lines. */
 	job->kind = LIBRARY_LINES;
 	job->lines = line;
 	job->length = length;
@@ -594,7 +665,12 @@ library_start(
 	options.stack_size = 0U;
 	error = kl_thread_start(&options, &library->thread);
 
-	return error;
+	/* Reports why the thread could not be started. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Gives the thread an import or an export, with copies of the path and the folder's name. */
@@ -618,6 +694,8 @@ library_transfer(
 	job = calloc(1, sizeof(*job));
 	if (job == NULL)
 		return ENOMEM;
+
+	/* The kind, the moment and the asker. */
 	job->kind = kind;
 	job->from_ms = now_ms;
 	job->ticket = ticket;
@@ -626,6 +704,8 @@ library_transfer(
 		library_job_release(job);
 		return ENOMEM;
 	}
+
+	/* An import takes the folder it goes into. */
 	if (folder != NULL) {
 		job->title = strdup(folder);
 		if (job->title == NULL) {
@@ -637,7 +717,12 @@ library_transfer(
 	/* Gives it to the thread. */
 	error = library_ask(library, job);
 
-	return error;
+	/* Reports why the file's work could not be asked. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Gives a load, an erase, a change, an import or an export to the thread; the job is freed when it cannot be taken. */
@@ -653,11 +738,18 @@ library_ask(
 	error = library_start(library);
 	if (error == 0)
 		library_enqueue(library, job);
+
+	/* A job not taken is released. */
 	kl_mutex_unlock(&library->mutex);
 	if (error != 0)
 		library_job_release(job);
 
-	return error;
+	/* Reports why the job could not be given to the thread. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Puts work at the end of the list and wakes the thread; the mutex is held. */
@@ -671,6 +763,8 @@ library_enqueue(
 		library->last->next = job;
 	else
 		library->first = job;
+
+	/* It is the last now. */
 	library->last = job;
 	kl_cond_signal(&library->cond);
 }
@@ -684,12 +778,15 @@ library_run(
 	struct library_job *job;
 	int stopping;
 
+	/* The library whose jobs are done. */
 	library = argument;
 	kl_mutex_lock(&library->mutex);
 	while (1) {
 		/* Waits for work, or for the end. */
 		while (library->first == NULL && !library->stopping)
 			kl_cond_wait(&library->cond, &library->mutex);
+
+		/* No work left means the thread ends. */
 		job = library->first;
 		if (job == NULL)
 			break;
@@ -698,6 +795,8 @@ library_run(
 		library->first = job->next;
 		if (library->first == NULL)
 			library->last = NULL;
+
+		/* The lines it takes are no longer waiting. */
 		library->waiting_lines -= job->count;
 		stopping = library->stopping;
 
@@ -707,6 +806,8 @@ library_run(
 		library_job_release(job);
 		kl_mutex_lock(&library->mutex);
 	}
+
+	/* Lets the lock go at the end. */
 	kl_mutex_unlock(&library->mutex);
 }
 
@@ -737,6 +838,8 @@ library_do(
 		library_do_import(library, job);
 		return;
 	}
+
+	/* Writes the bookmarks to a file. */
 	if (job->kind == LIBRARY_EXPORT) {
 		library_do_export(library, job);
 		return;
@@ -747,6 +850,8 @@ library_do(
 	if (job->kind == LIBRARY_LOAD) {
 		if (stopping)
 			return;
+
+		/* Reads the history. */
 		answer.kind = SHELL_LIBRARY_HISTORY;
 		answer.error = history_store_load(library->folder, &answer.list);
 	} else {
@@ -757,6 +862,8 @@ library_do(
 		erase.host = job->host;
 		answer.error = history_store_erase(library->folder, &erase, &answer.removed);
 	}
+
+	/* Gives the answer to the window. */
 	library_answer(library, &answer);
 }
 
@@ -775,6 +882,8 @@ library_do_bookmarks(
 	if (job->kind == LIBRARY_BOOKMARKS) {
 		if (stopping)
 			return;
+
+		/* Reads the bookmarks. */
 		answer.error = bookmark_store_load(library->folder, &answer.bookmarks);
 	} else {
 		answer.changed = 1;
@@ -783,6 +892,8 @@ library_do_bookmarks(
 		if (answer.error == 0 && job->change.kind == BOOKMARK_ADD)
 			answer.made = job->change.id;
 	}
+
+	/* Gives the answer to the window. */
 	library_answer(library, &answer);
 }
 
@@ -805,6 +916,8 @@ library_do_import(
 		printf("ZBROWSER ERROR bookmarks-import error=%d\n", answer.error);
 		fflush(stdout);
 	}
+
+	/* Gives the answer to the window. */
 	library_answer(library, &answer);
 }
 
@@ -829,6 +942,8 @@ library_import_read(
 	error = library_path_split(job->url, &folder, &name);
 	if (error != 0)
 		return error;
+
+	/* Reads the file. */
 	data = NULL;
 	length = 0U;
 	error = library_file_read(folder, name, LIBRARY_IMPORT_MOST, &data, &length);
@@ -845,8 +960,12 @@ library_import_read(
 	free(data);
 	if (error == ENOENT)
 		answer->outcome = BOOKMARK_IMPORT_NONE;
+
+	/* More than the most bookmarks could take is refused. */
 	if (error == ENOSPC)
 		answer->outcome = BOOKMARK_IMPORT_TOO_MANY;
+
+	/* Another failure ends the import. */
 	if (error != 0)
 		return error;
 
@@ -856,9 +975,13 @@ library_import_read(
 		if (changes[i].url != NULL)
 			answer->imported++;
 	}
+
+	/* The changes are no longer needed. */
 	bookmark_changes_free(changes, count);
 	if (error == ENOSPC)
 		answer->outcome = BOOKMARK_IMPORT_TOO_MANY;
+
+	/* Another failure ends the import. */
 	if (error != 0)
 		return error;
 
@@ -888,14 +1011,20 @@ library_do_export(
 	error = bookmark_store_load(library->folder, &list);
 	if (error == 0)
 		error = bookmark_html_write(&list, &text, &length);
+
+	/* The list is no longer needed. */
 	bookmark_release(&list);
 	if (error == 0)
 		error = library_export_write(job->url, text, length);
+
+	/* The text is no longer needed. */
 	free(text);
 	if (error != 0) {
 		printf("ZBROWSER ERROR bookmarks-export error=%d\n", error);
 		fflush(stdout);
 	}
+
+	/* Gives the answer to the window. */
 	answer.error = error;
 	library_answer(library, &answer);
 }
@@ -921,8 +1050,12 @@ library_path_split(
 			length = (size_t)(slash - path);
 			(*folder)[length] = '\0';
 		}
+
+		/* The name is what follows the last slash. */
 		*name = strdup(slash + 1);
 	}
+
+	/* A copy that failed frees both and gives nothing. */
 	if (*folder == NULL || *name == NULL) {
 		free(*folder);
 		free(*name);
@@ -956,6 +1089,8 @@ library_export_write(
 	beside = malloc(room);
 	if (beside == NULL)
 		return ENOMEM;
+
+	/* Names the new file beside the old one. */
 	(void)snprintf(beside, room, "%s.new", path);
 	status = stat(beside, &information);
 	free(beside);
@@ -966,11 +1101,18 @@ library_export_write(
 	error = library_path_split(path, &folder, &name);
 	if (error != 0)
 		return error;
+
+	/* Puts the new file in the old one's place. */
 	error = library_file_replace(folder, name, text, length);
 	free(folder);
 	free(name);
 
-	return error;
+	/* Reports why the file could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Frees what an answer holds. */
@@ -1003,8 +1145,12 @@ library_write(
 		if (library->said[i] == error)
 			return;
 	}
+
+	/* Keeps room for no more than the most errors said. */
 	if (library->said_count == LIBRARY_SAID_MOST)
 		return;
+
+	/* Says the error once. */
 	library->said[library->said_count] = error;
 	library->said_count++;
 	printf("ZBROWSER ERROR history-write error=%d\n", error);
@@ -1027,6 +1173,8 @@ library_answer(
 		library_answer_release(&lost);
 		return;
 	}
+
+	/* The node holds the answer at the queue's end. */
 	node->next = NULL;
 	node->answer = *answer;
 
@@ -1036,6 +1184,8 @@ library_answer(
 		library->answers_last->next = node;
 	else
 		library->answers = node;
+
+	/* It is the last now. */
 	library->answers_last = node;
 	kl_mutex_unlock(&library->mutex);
 

@@ -462,6 +462,8 @@ struct list_walk {
 	int isolators_full;
 	int vt_capturing;
 	const struct layout_box *vt_capture;
+	/* The box painted without its own transform, which the transition's group gives it: the one captured (NULL: none). */
+	const struct layout_box *vt_plain;
 	/* Whether the loop over the layers opens and closes a layer's filter group (so its positioned descendants are inside it). */
 	int loop_groups;
 	/* The layers whose filter groups are open in that loop. */
@@ -728,7 +730,7 @@ static int list_group_escaped(const struct list_walk *walk, const struct layout_
 static int list_filter_grouped(const struct layout_box *box);
 static int list_opacity_grouped(const struct list_walk *walk, const struct layout_box *box);
 static int list_group_holds(const struct list_walk *walk, const struct layout_box *box);
-static int list_box_turns(const struct layout_box *box);
+static int list_box_turns(const struct list_walk *walk, const struct layout_box *box);
 static int list_effect_grouped(const struct list_walk *walk, const struct layout_box *box);
 static int list_box_isolates(const struct list_walk *walk, const struct layout_box *box);
 static int list_box_blends(const struct layout_box *box);
@@ -1183,6 +1185,8 @@ paint_build_items(
 			first = list->items.count;
 
 			list_layer_turn(&walk, turn);
+			/* A group's scale, which its pictures are in (its turn is a group of its own, opened above). */
+			list_layer_scale(&walk, first, layer, NULL);
 			if (fade < 1.0f)
 				list_fade(&walk, first, fade);
 			while (clips > 0) {
@@ -1717,10 +1721,11 @@ paint_add_unclip(
 /*
  * Opens what a box's drawing over a list after everything painted so far
  * (box NULL: nothing) is drawn in, as the box's content is in the walk: the
- * box and each ancestor, the outermost first, turn it in a group or scale
- * it (paint_around_end), and cut it by their clip-path or clip: rect() (the
- * rectangle around a polygon) and when it is a clipping box around the box
+ * box and each ancestor, the outermost first, turn or filter it in a group or
+ * scale it (paint_around_end), and cut it by their clip-path or clip: rect()
+ * (the rectangle around a polygon) and when it is a clipping box around the box
  * that the box does not get out of, or the box itself when own and it clips.
+ * Their opacity fades it at the end.
  */
 int
 paint_around_begin(
@@ -1733,12 +1738,13 @@ paint_around_begin(
 	const struct layout_box *clips[LAYOUT_CLIP_DEPTH];
 	const struct layout_box *chain[PAINT_AROUND_DEPTH];
 	unsigned char cuts[PAINT_AROUND_DEPTH];
+	unsigned char filters[PAINT_AROUND_DEPTH];
 	unsigned char shapes[PAINT_AROUND_DEPTH];
 	struct paint_around_box *level;
 	struct layout_paint_map map;
 	const struct layout_box *up;
 	struct list_walk walk;
-	struct paint_item item;
+	struct paint_item *item;
 	size_t at;
 	int count;
 	int clip;
@@ -1746,12 +1752,23 @@ paint_around_begin(
 	int cut;
 	int mapped;
 	int shaped;
+	int filtered;
 	int error;
 
-	/* The box and its ancestors that cut or map it, the nearest first. */
+	/* Nothing is opened yet. */
 	around->count = 0;
+	around->first = list->items.count;
+	around->fade = 1.0f;
 	if (box == NULL)
 		return 0;
+
+	/* The opacity of the box and of its ancestors (a text's box, and a cut box's part between its blocks, are in a box of the same style). */
+	for (up = box; up != NULL; up = layout_map_above(up)) {
+		if (up->kind != LAYOUT_TEXT && up->split_part != 3)
+			around->fade *= up->style->opacity;
+	}
+
+	/* The box and its ancestors that cut, map or filter it, the nearest first. */
 	count = layout_layer_clips(box, clips, LAYOUT_CLIP_DEPTH);
 	clip = 0;
 	maps = 0;
@@ -1763,10 +1780,12 @@ paint_around_begin(
 
 		/* A text's box has the style of the element it is in, whose clip-path is the element's box's. */
 		shaped = up->kind != LAYOUT_TEXT && (up->style->clip_url != NULL || up->style->clip_shape != NULL || up->style->clip_rect);
-		if (!cut && !mapped && !shaped)
+		filtered = up->kind != LAYOUT_TEXT && up->split_part != 3 && list_filter_grouped(up);
+		if (!cut && !mapped && !shaped && !filtered)
 			continue;
 		maps += mapped;
 		chain[around->count] = up;
+		filters[around->count] = (unsigned char)filtered;
 		shapes[around->count] = (unsigned char)shaped;
 		cuts[around->count++] = (unsigned char)cut;
 	}
@@ -1781,25 +1800,30 @@ paint_around_begin(
 		memset(level, 0, sizeof(*level));
 		level->box = up;
 		level->start = list->items.count;
-		if (layout_paint_map(up, &map)) {
+		mapped = layout_paint_map(up, &map);
+		if (mapped)
 			level->scaled = (unsigned char)layout_paint_map_plain(up, &map);
-			if (!level->scaled) {
-				memset(&item, 0, sizeof(item));
-				item.kind = PAINT_GROUP;
-				item.x = up->x;
-				item.y = up->y;
-				item.width = up->border[CSS_LEFT] + up->padding[CSS_LEFT] + up->width + up->padding[CSS_RIGHT] + up->border[CSS_RIGHT];
-				item.height = up->border[CSS_TOP] + up->padding[CSS_TOP] + up->height + up->padding[CSS_BOTTOM] + up->border[CSS_BOTTOM];
-				item.transformed = 1;
-				list_group_map(&item, &map);
-				item.turned_by = up;
-				item.magnify = list_magnify(up);
-				item.pin = layout_pin_of(tree, up);
-				level->group = list->items.count;
-				error = wb_vector_push(&list->items, &item);
-				if (error != 0)
-					return error;
-				level->grouped = 1;
+		filtered = filters[around->count - 1 - count];
+		if (filtered || (mapped && !level->scaled)) {
+			/* The group, with the box's filters: one that filters is just as large as what is drawn in it (its picture is drawn apart). */
+			level->group = list->items.count;
+			list_filter_items(&walk, up, up->style->filters, filtered ? up->style->filter_count : 0, PAINT_GROUP);
+			if (walk.error != 0)
+				return walk.error;
+			level->grouped = 1;
+			item = wb_vector_at(&list->items, level->group);
+			item->pin = layout_pin_of(tree, up);
+			if (filtered) {
+				item->width = 0;
+				item->height = 0;
+			}
+
+			/* The map of a transform that turns. */
+			if (mapped && !level->scaled) {
+				item->transformed = 1;
+				list_group_map(item, &map);
+				item->turned_by = up;
+				item->magnify = list_magnify(up);
 			}
 		}
 		at = list->items.count;
@@ -1824,7 +1848,8 @@ paint_around_begin(
 /*
  * Ends what paint_around_begin opened, the innermost first, with the pin of
  * what was drawn inside: each clip ends, each group is fitted to what it
- * holds and ends, and each scale is done to what was added for its box.
+ * holds and ends, and each scale is done to what was added for its box.  What
+ * was drawn is then faded by the opacity of the boxes.
  */
 int
 paint_around_end(
@@ -1861,6 +1886,10 @@ paint_around_end(
 				return walk.error;
 		}
 	}
+
+	/* The opacity of the boxes, which nothing opened applied. */
+	if (around->fade < 1.0f)
+		list_fade(&walk, around->first, around->fade);
 
 	/* Succeeded: everything opened is ended. */
 	return 0;
@@ -3090,7 +3119,7 @@ list_group_begin(
 	if (walk->blends != 0 && list_box_blends(box))
 		item->blend = (uint8_t)box->style->mix_blend_mode;
 	item->isolate = list_box_isolates(walk, box);
-	if (!list_box_turns(box))
+	if (!list_box_turns(walk, box))
 		return;
 
 	/* The map of the box's transform. */
@@ -3195,7 +3224,7 @@ list_backdrop_before(
 		return 0;
 
 	/* A group that turns what is in it keeps the backdrop inside. */
-	turns = list_box_turns(box);
+	turns = list_box_turns(walk, box);
 	if (turns)
 		return 0;
 
@@ -3269,10 +3298,15 @@ list_group_backdrop(
 
 /* Tells whether a box's transform maps what is painted for it and inside it by more than a plain scale (a group maps it). */
 static int
-list_box_turns(const struct layout_box *box)
+list_box_turns(
+	const struct list_walk *walk,
+	const struct layout_box *box)
 {
 	struct layout_paint_map map;
 
+	/* The captured box keeps its own transform off. */
+	if (box == walk->vt_plain)
+		return 0;
 	return layout_paint_map(box, &map) && !layout_paint_map_plain(box, &map);
 }
 
@@ -3291,7 +3325,7 @@ list_effect_grouped(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	return list_filter_grouped(box) || list_opacity_grouped(walk, box) || list_box_turns(box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box) || list_mask_grouped(walk, box);
+	return list_filter_grouped(box) || list_opacity_grouped(walk, box) || list_box_turns(walk, box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box) || list_mask_grouped(walk, box);
 }
 
 /* Tells whether a box's mask makes its painting a group (one that paints only its background color is masked by list_mask instead). */
@@ -4153,7 +4187,7 @@ static int
 list_paints_whole(const struct list_walk *walk, const struct layout_box *box)
 {
 	return box->style->opacity < 1.0f || box->style->filter_count != 0 || box->style->backdrop_filter_count != 0 ||
-	    list_box_turns(box) || list_mask_grouped(walk, box);
+	    list_box_turns(walk, box) || list_mask_grouped(walk, box);
 }
 
 /* Opens the filter groups a layer is painted in: those of the boxes that are not its ancestors end first, then each filtered ancestor (or the layer itself) whose group is not open is opened, the outermost first.  A group in the flow ended with its box's painting, so a filtered box around a layer is opened again for it. */
@@ -4200,7 +4234,7 @@ list_layer_groups(
 			return;
 
 		/* The group of a box that turns what is in it is mapped as the scales around it map it, and a mask is scaled by them. */
-		if (list_box_turns(chain[count]) || list_mask_grouped(walk, chain[count]))
+		if (list_box_turns(walk, chain[count]) || list_mask_grouped(walk, chain[count]))
 			list_layer_scale(walk, walk->group_items[walk->group_depth], chain[count], NULL);
 		walk->groups[walk->group_depth++] = chain[count];
 	}
@@ -18383,8 +18417,8 @@ list_scale(
 	int lengths;
 	int error;
 
-	/* Only a box with a plain scale, about its origin in the document. */
-	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
+	/* Only a box with a plain scale, about its origin in the document, and not the captured box's own. */
+	if (box == walk->vt_plain || !layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
 		return;
 
 	/* Each item. */
@@ -20738,15 +20772,28 @@ list_pin_moved(
  * state, moved and scaled from the border box it was painted in to the image's box.
  */
 
-/* Tells whether a box is a named one of the transition (the root is not: it is the page). */
+/*
+ * Tells whether a box is a named one of the transition (the root is not: it is the page), or a captured element that
+ * has its name no longer.
+ */
 static int
 list_vt_named(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	if (walk->transition == NULL || box->parent == NULL || !layout_transition_named(box))
+	size_t index;
+
+	if (walk->transition == NULL || box->parent == NULL)
 		return 0;
-	return layout_transition_find(walk->transition, layout_transition_name_of(walk->transition, box)) != NULL;
+	if (layout_transition_named(box))
+		return layout_transition_find(walk->transition, layout_transition_name_of(walk->transition, box)) != NULL;
+	if (!box->node_element || box->pseudo != CSS_PSEUDO_ELEMENT_NONE)
+		return 0;
+	for (index = 0; index < walk->transition->count; index++) {
+		if (walk->transition->names[index].has_new && walk->transition->names[index].new_node == box->node)
+			return 1;
+	}
+	return 0;
 }
 
 /* Tells whether a box is not painted into what is captured: the transition's own boxes, or a named box but the one captured. */
@@ -20869,6 +20916,7 @@ list_vt_paint(
 	sub.vt_hide = 1;
 	sub.vt_capturing = 1;
 	sub.vt_capture = capture;
+	sub.vt_plain = capture;
 	sub.loop_groups = 0;
 	sub.group_depth = 0;
 	/* It paints the backgrounds it shows itself, and leaves the walk's fills as they are. */
@@ -21156,7 +21204,7 @@ list_vt_image(
 		from.width = walk->tree->viewport_width;
 		from.height = walk->tree->viewport_height;
 	} else {
-		live = layout_transition_box(walk->transition, walk->tree->root, entry->name, 0);
+		live = layout_transition_live_box(walk->transition, walk->tree->root, entry);
 		if (live == NULL)
 			return;
 		if (!layout_transition_box_rect(live, &from))

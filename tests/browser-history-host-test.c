@@ -145,6 +145,9 @@ test_schemes(void)
 	check_kept("http://example.org/a", "http://example.org/a", "1 http is kept");
 	check_kept("HTTPS://example.org/a", "HTTPS://example.org/a", "1 the scheme's case does not matter");
 	check_kept("file:///home/a/x.html", "file:///home/a/x.html", "1 file is kept unchanged");
+	check_kept("/home/u/a.html", "file:///home/u/a.html", "2 a local page's path is kept as a file: URL");
+	check_kept("/tmp/a b#1?%.html", "file:///tmp/a%20b%231%3F%25.html", "2 a path's space, hash, question mark and percent are encoded");
+	check_kept("/tmp/\xc3\xa9.html", "file:///tmp/%C3%A9.html", "2 a path's bytes past ASCII are encoded");
 	check_refused("ftp://example.org/", "2 ftp is not kept");
 	check_refused("data:text/plain,x", "2 data is not kept");
 	check_refused("about:blank", "2 about is not kept");

@@ -116,6 +116,8 @@ mu_tags_id3(
 	error = id3_read_v2(fd, size, tags);
 	if (error != 0)
 		return error;
+
+	/* Then the tag at the end, for what is still missing. */
 	error = id3_read_v1(fd, size, tags);
 	if (error != 0)
 		return error;
@@ -140,6 +142,8 @@ mu_tags_utf8(
 	/* The value checked, then fitted to the field. */
 	if (field[0] != '\0')
 		return;
+
+	/* The value checked as UTF-8. */
 	length = id3_decode(ID3_UTF8, value, size, text, sizeof(text));
 	mu_tags_text(text, length, field);
 }
@@ -162,17 +166,24 @@ mu_tags_picture(
 	/* A JPEG or PNG of a kept size. */
 	if (size > MU_COVER_MAX)
 		return;
+
+	/* Looks at the bytes' signature. */
 	image = id3_picture_bytes(data, size);
 	if (!image)
 		return;
 
 	/* Kept unless one is already, except that the front cover wins over another. */
-	if (tags->cover != NULL && (*front_taken || !front))
+	if (tags->cover != NULL &&
+	    (*front_taken || !front))
 		return;
+
+	/* The album has a cover, even if it cannot be copied. */
 	tags->has_cover = 1;
 	copy = malloc(size);
 	if (copy == NULL)
 		return;
+
+	/* Keeps the copy in place of the one before. */
 	memcpy(copy, data, size);
 	free(tags->cover);
 	tags->cover = copy;
@@ -197,9 +208,15 @@ id3_read_v2(
 	got = pread(fd, header, sizeof(header), 0);
 	if (got != (ssize_t)sizeof(header))
 		return 0;
+
+	/* A version from 2.2 to 2.4. */
 	compared = memcmp(header, "ID3", 3);
-	if (compared != 0 || header[3] < 2U || header[3] > 4U)
+	if (compared != 0 ||
+	    header[3] < 2U ||
+	    header[3] > 4U)
 		return 0;
+
+	/* The size bytes have no high bit. */
 	if (((header[6] | header[7] | header[8] | header[9]) & 0x80U) != 0U)
 		return 0;
 
@@ -214,20 +231,32 @@ id3_read_v2(
 	length = id3_syncsafe(header + 6);
 	if (size < ID3_HEADER)
 		return 0;
+
+	/* No more than the file holds. */
 	if (length > size - ID3_HEADER)
 		length = size - ID3_HEADER;
+
+	/* No more than is read at once. */
 	if (length > ID3_MAX)
 		length = ID3_MAX;
+
+	/* An empty tag has no frames. */
 	if (length == 0U)
 		return 0;
+
+	/* Room for the tag's bytes. */
 	tag.body = malloc((size_t)length);
 	if (tag.body == NULL)
 		return ENOMEM;
+
+	/* Reads them. */
 	got = pread(fd, tag.body, (size_t)length, ID3_HEADER);
 	if (got <= 0) {
 		free(tag.body);
 		return 0;
 	}
+
+	/* What was read is the tag. */
 	tag.size = (size_t)got;
 
 	/* Before ID3v2.4 the whole tag, the frames' headers too, is unsynchronised. */
@@ -269,9 +298,13 @@ id3_frames(
 		length = id3_frame_size(tag, at);
 		if (length > tag->size - at - header)
 			break;
+
+		/* ID3v2.2 has no frame flags. */
 		flags = 0U;
 		if (tag->version != 2U)
 			flags = tag->body[at + 9U];
+
+		/* Takes the frame's value and moves past it. */
 		id3_frame(tag, tag->body + at, flags, tag->body + at + header, length, tags);
 		at += header + length;
 	}
@@ -287,6 +320,8 @@ id3_extended(
 	/* Only ID3v2.3 and 2.4 have one. */
 	if (tag->version == 2U || (tag->flags & ID3_FLAG_EXTENDED) == 0U)
 		return 0U;
+
+	/* Too little for its size field. */
 	if (tag->size < 4U)
 		return tag->size;
 
@@ -295,6 +330,8 @@ id3_extended(
 		length = (uint64_t)id3_be32(tag->body) + 4U;
 	else
 		length = id3_syncsafe(tag->body);
+
+	/* One that runs past the tag leaves no frames. */
 	if (length > tag->size)
 		return tag->size;
 
@@ -331,6 +368,8 @@ id3_frame_size(
 	/* ID3v2.4: 7-bit bytes, unless a high bit is set. */
 	if (((bytes[4] | bytes[5] | bytes[6] | bytes[7]) & 0x80U) != 0U)
 		return plain;
+
+	/* Reads the size as ID3v2.4 writes it. */
 	safe = id3_syncsafe(bytes + 4);
 	if (safe == plain)
 		return safe;
@@ -340,6 +379,8 @@ id3_frame_size(
 	plain_follows = id3_frame_follows(tag, at + ID3_HEADER + plain);
 	if (!safe_follows && plain_follows)
 		return plain;
+
+	/* Otherwise the 7-bit size stands. */
 	return safe;
 }
 
@@ -355,19 +396,28 @@ id3_frame_follows(
 	/* The end of the tag, or the padding. */
 	if (at == tag->size)
 		return 1;
+
+	/* Past the end nothing follows. */
 	if (at > tag->size)
 		return 0;
+
+	/* The padding follows. */
 	if (tag->body[at] == 0U)
 		return 1;
+
+	/* Too little for another identifier. */
 	if (tag->size - at < 4U)
 		return 0;
 
 	/* A frame's identifier: capital letters and digits. */
 	for (i = 0U; i < 4U; i++) {
 		byte = tag->body[at + i];
-		if ((byte < 'A' || byte > 'Z') && (byte < '0' || byte > '9'))
+		if ((byte < 'A' || byte > 'Z') &&
+		    (byte < '0' || byte > '9'))
 			return 0;
 	}
+
+	/* Succeeded: a frame follows. */
 	return 1;
 }
 
@@ -389,46 +439,115 @@ id3_frame(
 	int album;
 	int track;
 	int picture;
+	int compared;
 
 	/* A compressed or encrypted frame is not read; the extra bytes of the other flags come before the data. */
 	skip = 0U;
 	if (tag->version == 3U) {
 		if ((flags & (ID3_V23_COMPRESSED | ID3_V23_ENCRYPTED)) != 0U)
 			return;
+
+		/* A grouped frame has a byte before its data. */
 		if ((flags & ID3_V23_GROUPED) != 0U)
 			skip = 1U;
 	} else if (tag->version == 4U) {
 		if ((flags & (ID3_V24_COMPRESSED | ID3_V24_ENCRYPTED)) != 0U)
 			return;
+
+		/* An unsynchronised frame is undone. */
 		if ((flags & ID3_V24_UNSYNC) != 0U || (tag->flags & ID3_FLAG_UNSYNC) != 0U)
 			size = id3_unsynchronise(data, size);
+
+		/* The group byte comes first. */
 		if ((flags & ID3_V24_GROUPED) != 0U)
 			skip = 1U;
+
+		/* Then the four bytes of its length. */
 		if ((flags & ID3_V24_LENGTH) != 0U)
 			skip += 4U;
 	}
+
+	/* A frame shorter than what comes before its data. */
 	if (skip > size)
 		return;
+
+	/* The data starts after it. */
 	data += skip;
 	size -= skip;
 
-	/* The frame's kind, by its identifier. */
+	/* The frame's kind, by its identifier in the version's form (ID3v2.2 has no picture read here). */
 	width = 4U;
 	if (tag->version == 2U) {
 		width = 3U;
-		title = memcmp(id, "TT2", width) == 0;
-		artist = memcmp(id, "TP1", width) == 0;
-		album_artist = memcmp(id, "TP2", width) == 0;
-		album = memcmp(id, "TAL", width) == 0;
-		track = memcmp(id, "TRK", width) == 0;
+
+		/* The title. */
+		title = 0;
+		compared = memcmp(id, "TT2", width);
+		if (compared == 0)
+			title = 1;
+
+		/* The artist. */
+		artist = 0;
+		compared = memcmp(id, "TP1", width);
+		if (compared == 0)
+			artist = 1;
+
+		/* The album's artist. */
+		album_artist = 0;
+		compared = memcmp(id, "TP2", width);
+		if (compared == 0)
+			album_artist = 1;
+
+		/* The album. */
+		album = 0;
+		compared = memcmp(id, "TAL", width);
+		if (compared == 0)
+			album = 1;
+
+		/* The number on the album. */
+		track = 0;
+		compared = memcmp(id, "TRK", width);
+		if (compared == 0)
+			track = 1;
+
+		/* No picture. */
 		picture = 0;
 	} else {
-		title = memcmp(id, "TIT2", width) == 0;
-		artist = memcmp(id, "TPE1", width) == 0;
-		album_artist = memcmp(id, "TPE2", width) == 0;
-		album = memcmp(id, "TALB", width) == 0;
-		track = memcmp(id, "TRCK", width) == 0;
-		picture = memcmp(id, "APIC", width) == 0;
+		/* The title. */
+		title = 0;
+		compared = memcmp(id, "TIT2", width);
+		if (compared == 0)
+			title = 1;
+
+		/* The artist. */
+		artist = 0;
+		compared = memcmp(id, "TPE1", width);
+		if (compared == 0)
+			artist = 1;
+
+		/* The album's artist. */
+		album_artist = 0;
+		compared = memcmp(id, "TPE2", width);
+		if (compared == 0)
+			album_artist = 1;
+
+		/* The album. */
+		album = 0;
+		compared = memcmp(id, "TALB", width);
+		if (compared == 0)
+			album = 1;
+
+		/* The number on the album. */
+		track = 0;
+		compared = memcmp(id, "TRCK", width);
+		if (compared == 0)
+			track = 1;
+
+		/* The picture. */
+		picture = 0;
+		compared = memcmp(id, "APIC", width);
+		if (compared == 0)
+			picture = 1;
 	}
 
 	/* Its value. */
@@ -458,27 +577,39 @@ id3_picture(
 	unsigned encoding;
 	unsigned type;
 	size_t at;
+	int front;
 
 	/* The encoding and the media type, ended by a NUL. */
 	if (size < 2U)
 		return;
+
+	/* The description's encoding, and the media type's end. */
 	encoding = data[0];
 	end = memchr(data + 1, 0, size - 1U);
 	if (end == NULL)
 		return;
+
+	/* The type follows the media type. */
 	at = (size_t)(end - data) + 1U;
 
 	/* The picture's type and the description, ended by a NUL of the encoding. */
 	if (at >= size)
 		return;
+
+	/* The picture's type. */
 	type = data[at];
 	at++;
 	at += id3_terminated(encoding, data + at, size - at);
 	if (at >= size)
 		return;
 
+	/* Whether it is the front cover. */
+	front = 0;
+	if (type == ID3_FRONT_COVER)
+		front = 1;
+
 	/* The bytes after them. */
-	mu_tags_picture(data + at, size - at, type == ID3_FRONT_COVER, &tag->front, tags);
+	mu_tags_picture(data + at, size - at, front, &tag->front, tags);
 }
 
 /* Tells whether bytes start as a JPEG or a PNG does. */
@@ -491,14 +622,23 @@ id3_picture_bytes(
 	int compared;
 
 	/* JPEG: the start-of-image marker and the start of another. */
-	if (size >= 3U && data[0] == 0xffU && data[1] == 0xd8U && data[2] == 0xffU)
+	if (size >= 3U &&
+	    data[0] == 0xffU &&
+	    data[1] == 0xd8U &&
+	    data[2] == 0xffU)
 		return 1;
 
 	/* PNG: its signature. */
 	if (size < sizeof(png))
 		return 0;
+
+	/* The signature must match. */
 	compared = memcmp(data, png, sizeof(png));
-	return compared == 0;
+	if (compared != 0)
+		return 0;
+
+	/* Succeeded: a PNG. */
+	return 1;
 }
 
 /* Reads a text frame (the encoding, then the values) into a field not yet filled. */
@@ -514,6 +654,8 @@ id3_text_frame(
 	/* The first value in UTF-8. */
 	if (field[0] != '\0' || size < 1U)
 		return;
+
+	/* The first value converted. */
 	length = id3_decode(data[0], data + 1, size - 1U, text, sizeof(text));
 	mu_tags_text(text, length, field);
 }
@@ -533,10 +675,14 @@ id3_number_frame(
 	/* The first value's leading digits, within a sensible number. */
 	if (*number != 0 || size < 1U)
 		return;
+
+	/* The first value converted. */
 	length = id3_decode(data[0], data + 1, size - 1U, text, sizeof(text));
 	value = 0;
 	for (i = 0U; i < length && text[i] >= '0' && text[i] <= '9' && value < 100000; i++)
 		value = value * 10 + (text[i] - '0');
+
+	/* Keeps the number. */
 	*number = value;
 }
 
@@ -555,8 +701,10 @@ id3_decode(
 	size_t step;
 
 	/* UTF-16 is converted on its own. */
-	if (encoding == ID3_UTF16 || encoding == ID3_UTF16BE)
-		return id3_decode_utf16(encoding, data, size, out, room);
+	if (encoding == ID3_UTF16 || encoding == ID3_UTF16BE) {
+		used = id3_decode_utf16(encoding, data, size, out, room);
+		return used;
+	}
 
 	/* Latin-1 is one byte a character; UTF-8 is checked, a damaged character replaced.  A NUL ends the value. */
 	used = 0U;
@@ -565,6 +713,8 @@ id3_decode(
 		code = data[at];
 		if (encoding != ID3_LATIN1)
 			step = id3_utf8_next(data + at, size - at, &code);
+
+		/* Adds the character. */
 		used = id3_utf8_put(code, out, used, room);
 	}
 
@@ -588,7 +738,11 @@ id3_decode_utf16(
 	int big;
 
 	/* The byte order: given, or said by a mark (little-endian without one). */
-	big = encoding == ID3_UTF16BE;
+	big = 0;
+	if (encoding == ID3_UTF16BE)
+		big = 1;
+
+	/* A mark at the start says the order and is passed over. */
 	at = 0U;
 	if (encoding == ID3_UTF16 && size >= 2U) {
 		if (data[0] == 0xfeU && data[1] == 0xffU) {
@@ -602,12 +756,29 @@ id3_decode_utf16(
 	/* Each code unit, and the pair of a character beyond the first plane. */
 	used = 0U;
 	while (at + 2U <= size) {
-		code = big ? (uint32_t)data[at] << 8 | data[at + 1U] : (uint32_t)data[at + 1U] << 8 | data[at];
+		/* The unit, by the byte order. */
+		if (big)
+			code = (uint32_t)data[at] << 8 | data[at + 1U];
+		else
+			code = (uint32_t)data[at + 1U] << 8 | data[at];
+
+		/* A byte order mark is passed over. */
 		at += 2U;
+
+		/* A NUL ends the value. */
 		if (code == 0U)
 			break;
-		if (code >= 0xd800U && code <= 0xdbffU && at + 2U <= size) {
-			low = big ? (uint32_t)data[at] << 8 | data[at + 1U] : (uint32_t)data[at + 1U] << 8 | data[at];
+
+		/* A high half takes the low half after it. */
+		if (code >= 0xd800U &&
+		    code <= 0xdbffU &&
+		    at + 2U <= size) {
+			if (big)
+				low = (uint32_t)data[at] << 8 | data[at + 1U];
+			else
+				low = (uint32_t)data[at + 1U] << 8 | data[at];
+
+			/* Only a low half completes the pair. */
 			if (low >= 0xdc00U && low <= 0xdfffU) {
 				code = 0x10000U + ((code - 0xd800U) << 10) + (low - 0xdc00U);
 				at += 2U;
@@ -617,6 +788,8 @@ id3_decode_utf16(
 		/* Half a pair on its own is damage. */
 		if (code >= 0xd800U && code <= 0xdfffU)
 			code = ID3_REPLACEMENT;
+
+		/* Adds the character. */
 		used = id3_utf8_put(code, out, used, room);
 	}
 
@@ -640,6 +813,8 @@ id3_utf8_next(
 	*code = data[0];
 	if (data[0] < 0x80U)
 		return 1U;
+
+	/* A damaged character until the whole one is read. */
 	*code = ID3_REPLACEMENT;
 	if ((data[0] & 0xe0U) == 0xc0U) {
 		length = 2U;
@@ -656,6 +831,8 @@ id3_utf8_next(
 	} else {
 		return 1U;
 	}
+
+	/* A character cut short is damage. */
 	if (length > size)
 		return 1U;
 
@@ -663,13 +840,21 @@ id3_utf8_next(
 	for (i = 1U; i < length; i++) {
 		if ((data[i] & 0xc0U) != 0x80U)
 			return 1U;
+
+		/* Six bits of the continuation byte. */
 		value = value << 6 | (data[i] & 0x3fU);
 	}
 
 	/* Too long a form, a surrogate or a value past the last character is damage. */
-	if (value < least || value > 0x10ffffU || (value >= 0xd800U && value <= 0xdfffU))
+	if (value < least ||
+	    value > 0x10ffffU ||
+	    (value >= 0xd800U && value <= 0xdfffU))
 		return 1U;
+
+	/* The character. */
 	*code = value;
+
+	/* Succeeded: the bytes it takes. */
 	return length;
 }
 
@@ -708,7 +893,11 @@ id3_utf8_put(
 	/* Whole or not at all. */
 	if (length > room - used)
 		return used;
+
+	/* Copies it after what is there. */
 	memcpy(out + used, bytes, length);
+
+	/* Succeeded: the new length. */
 	return used + length;
 }
 
@@ -727,6 +916,8 @@ id3_terminated(
 			if (data[at] == 0U && data[at + 1U] == 0U)
 				return at + 2U;
 		}
+
+		/* The whole text without a NUL. */
 		return size;
 	}
 
@@ -735,6 +926,8 @@ id3_terminated(
 		if (data[at] == 0U)
 			return at + 1U;
 	}
+
+	/* The whole text without a NUL. */
 	return size;
 }
 
@@ -752,9 +945,13 @@ id3_unsynchronise(
 	for (from = 0U; from < size; from++) {
 		data[to] = data[from];
 		to++;
-		if (data[from] == 0xffU && from + 1U < size && data[from + 1U] == 0U)
+		if (data[from] == 0xffU &&
+		    from + 1U < size &&
+		    data[from + 1U] == 0U)
 			from++;
 	}
+
+	/* The new size. */
 	return to;
 }
 
@@ -772,9 +969,13 @@ id3_read_v1(
 	/* The last 128 bytes, beginning "TAG". */
 	if (size < ID3_V1_SIZE)
 		return 0;
+
+	/* Reads the last bytes. */
 	got = pread(fd, tag, sizeof(tag), (off_t)(size - ID3_V1_SIZE));
 	if (got != (ssize_t)sizeof(tag))
 		return 0;
+
+	/* An ID3v1 tag begins with "TAG". */
 	compared = memcmp(tag, "TAG", 3);
 	if (compared != 0)
 		return 0;
@@ -785,7 +986,9 @@ id3_read_v1(
 	id3_v1_field(tag + 63, tags->album);
 
 	/* ID3v1.1: a zero before the comment's last byte makes that byte the number on the album. */
-	if (tags->track == 0 && tag[125] == 0U && tag[126] != 0U)
+	if (tags->track == 0 &&
+	    tag[125] == 0U &&
+	    tag[126] != 0U)
 		tags->track = tag[126];
 
 	/* Succeeded: the tag is read. */
@@ -801,14 +1004,20 @@ id3_v1_field(
 	unsigned char text[ID3_TEXT_ROOM];
 	size_t length;
 
-	/* Up to a NUL, the trailing spaces left out. */
+	/* A field already filled keeps its value. */
 	if (field[0] != '\0')
 		return;
+
+	/* Up to a NUL, the trailing spaces left out. */
 	length = 0U;
 	while (length < 30U && data[length] != 0U)
 		length++;
+
+	/* Drops the padding spaces. */
 	while (length > 0U && data[length - 1U] == ' ')
 		length--;
+
+	/* The field's text in UTF-8. */
 	length = id3_decode(ID3_LATIN1, data, length, text, sizeof(text));
 	mu_tags_text(text, length, field);
 }
@@ -823,6 +1032,8 @@ id3_be32(
 	/* The most significant byte first. */
 	number = (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16;
 	number |= (uint32_t)bytes[2] << 8 | bytes[3];
+
+	/* The number. */
 	return number;
 }
 
@@ -836,5 +1047,7 @@ id3_syncsafe(
 	/* The most significant seven bits first. */
 	number = (uint32_t)(bytes[0] & 0x7fU) << 21 | (uint32_t)(bytes[1] & 0x7fU) << 14;
 	number |= (uint32_t)(bytes[2] & 0x7fU) << 7 | (bytes[3] & 0x7fU);
+
+	/* The number. */
 	return number;
 }

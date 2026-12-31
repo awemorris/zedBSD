@@ -5,7 +5,9 @@
 # no animation frame runs while the update callback does; that the pseudo-elements' @keyframes run as a page's own (every property, their
 # events, their order, a paused one holding the transition open, none left after it) and that their events wait with the rendering; that a
 # box split into columns ends the transition, and that what it captured is not hit where it stands while its pictures are; that a blurred
-# inline box in a captured box is blurred in its picture.
+# inline box in a captured box is blurred in its picture; that a box under a scale, a turned one and one in perspective are captured flat
+# and shown by their group where they stood; that a group follows a turn made while it shows; and that a captured element stays flat and
+# shown once it has its name no longer.
 # Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -32,6 +34,8 @@ html::view-transition-old(*), html::view-transition-new(*) { animation: unset; }
 ORDER = '::view-transition,::view-transition-group(a),::view-transition-image-pair(a),::view-transition-old(a),::view-transition-new(a)'
 # What is hit while a transition keeps a box's old picture to its right: under the box nothing of it, on the picture the root, and beside it the
 # element there.
+HOLD_NEW = '''html::view-transition-group(*) { animation-duration: 300s; }
+html::view-transition-new(*) { animation: unset; opacity: 1; } html::view-transition-old(*) { animation: unset; opacity: 0; }'''
 HITS = '''html::view-transition { pointer-events: none; } html::view-transition-group(*) { pointer-events: auto; }
 html::view-transition-group(a) { animation-delay: 300s; } html::view-transition-new(a) { display: none; } html::view-transition-old(a) { animation: unset; opacity: 1; }
 #a { position: relative; width: 100px; height: 100px; background: #ff0; view-transition-name: a; } #a.before { left: 200px; } #b { width: 100px; height: 50px; }'''
@@ -115,6 +119,15 @@ a.onanimationend = () => console.log("end held " + held); });</script>''', None,
      '<div id=c><div id=s></div><div id=a></div></div>', '',
      'requestAnimationFrame(() => document.getElementById("c").style.columns = 2); t.finished.then(() => console.log("finished " + document.documentElement.getAnimations({ subtree: true }).length));',
      [], 'finished 0'),
+    # A turn made while the transition shows is on the group: the box's picture is taken without it.
+    ('turned-later', HOLD_NEW + 'html::view-transition-group(*) { animation: unset; } #a { position: absolute; left: 200px; top: 200px; width: 100px; height: 100px; background: #00f; view-transition-name: a; }',
+     '<div id=a></div>', '', 'requestAnimationFrame(() => { a.style.transform = "rotate(45deg)"; });',
+     [(250, 250, '0000ff'), (315, 250, '0000ff'), (205, 205, 'ffffff'), (295, 295, 'ffffff')], ''),
+    # A captured element whose name is taken away is still shown by its new picture, and keeps no depth.
+    ('removed', HOLD_NEW + '''body { perspective: 1000px; height: 500px; } #a, #a div { position: absolute; left: 0; top: 0; width: 100px; height: 100px; }
+#a { background: #f00; transform-style: preserve-3d; } #a.named { view-transition-name: a; } #a div { background: #0f0; transform: translateZ(-500px); }''',
+     '<div id=a class=named><div></div></div>', '', 'requestAnimationFrame(() => { a.className = ""; });',
+     [(5, 5, '00ff00'), (95, 95, '00ff00'), (150, 110, 'ffffff')], ''),
     ('hit', HITS + ':root { view-transition-name: none; }', HIT_BODY, HIT_CHANGE, HIT_READY, [], 'hit BODY HTML b BODY,HTML'),
     ('hit-root', 'html::view-transition, html::view-transition-group(*) { pointer-events: none; } html::view-transition-group(*) { animation-duration: 300s; }'
      + 'body { margin: 0; } div { width: 100px; height: 100px; }', '<div id=a></div>', '',
@@ -128,7 +141,7 @@ for case, style, body, change, ready, points, line in CASES:
                   % (style, body, '' if change is None else START % (change, ready)))
     picture = os.path.join(work, case + '.ppm')
     # The tree follows its boxes as the view draws it; a view of its own threads draws every frame.
-    options = ['--threads'] if case == 'fragment' else []
+    options = ['--threads'] if case in ('fragment', 'turned-later', 'removed') else []
     ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture] + options + [page],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
     lines = line if isinstance(line, list) else [line]
@@ -167,6 +180,36 @@ if len(pictures) == 2:
     if differ:
         failed = 1
         print('FAIL blur: %d values differ from the still page' % differ)
+# A box its transform or an ancestor's puts elsewhere looks, held in its group by either picture, as the page without a transition does:
+# only the edges may round apart (some of the colour values of a box of this size).
+NAMED_A = '#a { width: 100px; height: 100px; background: #00f; view-transition-name: a; } #a div { width: 30px; height: 30px; background: #f00; }'
+PLACED = [
+    ('scaled', '#o { transform: scale(2); transform-origin: 0 0; }', '<div id=o><div id=a><div></div></div></div>'),
+    ('scaled-about', '#o { margin: 200px; width: 100px; transform: scale(0.5); }', '<div id=o><div id=a><div></div></div></div>'),
+    ('turned', '#a { margin: 100px; transform: rotate(30deg); }', '<div id=a><div></div></div>'),
+    ('seen', 'body { perspective: 500px; height: 500px; } #a { margin: 100px; transform: rotateY(60deg); }', '<div id=a><div></div></div>'),
+]
+for case, style, body in PLACED:
+    pictures = []
+    for held in (None, HOLD, HOLD_NEW):
+        page = os.path.join(work, case + '.html')
+        with open(page, 'w') as out:
+            out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s %s %s</style></head><body>%s%s</body></html>'
+                      % (held or '', NAMED_A, style, body, '' if held is None else START % ('', '')))
+        picture = os.path.join(work, case + '.ppm')
+        ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture, page],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
+        if ran.returncode != 0:
+            failed = 1
+            print('FAIL %s: status %d, %r' % (case, ran.returncode, ran.stdout[-300:]))
+            break
+        with open(picture, 'rb') as data:
+            pictures.append(data.read()[-800 * 600 * 3:])
+    for which, got in enumerate(pictures[1:]):
+        differ = sum(1 for a, b in zip(pictures[0], got) if abs(a - b) > 2)
+        if differ > 1200:
+            failed = 1
+            print('FAIL %s with the %s picture: %d values differ from the still page' % (case, ('old', 'new')[which], differ))
 sys.exit(failed)
 PY
 then

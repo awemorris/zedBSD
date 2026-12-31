@@ -590,6 +590,9 @@ struct page_link_event {
 	char *nonce;
 };
 
+/* What page_load_begin's *finish says when the parser waits for a script: the parse goes on as a document fed in pieces does. */
+#define PAGE_LOAD_PARSING 2
+
 /* How long after a document began its render-blocking elements are waited for at most (render-block.c). */
 #define PAGE_RENDER_WAIT_MS 30000.0
 
@@ -1233,6 +1236,18 @@ struct page_anchor {
 	uint64_t path;			/* what of its style and its ancestors' says a move is the page's own */
 };
 
+/*
+ * The names the boxes of a layout give their scroll timelines, and the
+ * elements whose timeline-scope holds names (timeline.c).  Its elements are
+ * only to be read while the layout it was gathered of stands: serial is that
+ * layout's (0: to be gathered again).
+ */
+struct page_timeline_table {
+	struct wb_vector definers;
+	struct wb_vector scopes;
+	uint32_t serial;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1263,6 +1278,8 @@ struct page {
 	struct css_motions *motions;
 	/* The search in the page browser_view_find asked for (find.c; NULL when there is none). */
 	struct page_find *find;
+	/* The names the layout gives the scroll timelines of the page's own animations. */
+	struct page_timeline_table timelines;
 	/* The engine css took the place of, kept until a layout is made of css, for what the styles changed from (NULL for none). */
 	struct css_engine *retired_css;
 	struct text_system text;
@@ -2300,6 +2317,8 @@ enum page_opener_policy page_policy_opener(const char *headers, size_t headers_l
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Tells whether the response's Document-Policy asks for the document to load at its top (force-load-at-top). */
+int page_policy_load_at_top(const char *headers, size_t headers_length);
 /*
  * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
  * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
@@ -2551,13 +2570,17 @@ void page_sheets_release(struct page *page);
 void page_render_block_init(struct page *page);
 void page_render_block_release(struct page *page);
 int page_render_blocked(const struct page *page);
-void page_render_block_script(struct page *page, struct dom_element *script);
+void page_render_block_script(struct page *page, struct dom_element *script, int implicit);
 void page_render_block_judge(struct page *page, struct dom_element *element);
 void page_render_block_closed(void *context, struct dom_element *element);
 void page_render_block_inserted(struct page *page, struct dom_node *root);
 void page_render_block_removed(struct page *page, const struct dom_node *root);
 void page_render_block_done(struct page *page, const struct dom_element *element);
 void page_render_block_parsed(struct page *page);
+
+/* The page's own parser waiting for a script (script.c). */
+int page_parse_blocked(const struct page *page);
+int page_scripts_wait_parser(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
@@ -3294,6 +3317,7 @@ int page_timelines_settle(struct page *page);
 int page_child_timelines_settle(struct page *page, struct bind_window *window, const struct layout_tree *tree, double width, double height, double zoom);
 void page_timelines_changed(void *context, unsigned count);
 void page_child_timelines_changed(void *context, unsigned count);
+void page_timeline_table_release(struct page_timeline_table *table);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
 int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree, double width, double height, double zoom);
 void page_snap_forget(struct page *page);

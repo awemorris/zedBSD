@@ -2292,24 +2292,26 @@ A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App
 Home.
 
-**On a touch pad these two swipes are slow ones.** A scroll often begins at the
-bottom or the top edge and goes the same way as the swipe, so only its speed
-tells them apart. The first 4 mm of the two fingers are held back, and decide:
-at most 60 mm/s is the swipe, faster is a scroll, which then gets the held-back
-travel too, with the time it took. The decision holds until the fingers lift. The speed is the one over the
-last 30 ms before the decision, not the mean of the 4 mm: fingers start from
-rest, often after lying on the pad a while, so the mean of a quick scroll is
-slow. The left and the right edges' swipes, three fingers and the touch screen
-have no such limit (`touchpad.c`).
+**On a touch pad these two swipes begin with a rest.** A scroll often begins at
+the bottom or the top edge and goes the same way as the swipe, so the fingers
+say which they mean: two fingers laid on the edge and held there for half a
+second (counted from the second one; they may shake by 2 mm) swipe from then
+on, at any speed. Fingers that move further before that scroll at once, by the
+travel held back so far too, with the time it took. Only fingers that landed at
+the edge count: a scroll stays a scroll until the fingers lift, also when it
+stops at an edge or comes to one from elsewhere. After the rest a move that
+does not go inward scrolls as usual. The left and the right edges' swipes,
+three fingers and the touch screen ask no rest (`touchpad.c`).
 
-- On App Home two quick fingers down from the top edge close it following them,
-  as two fingers down from anywhere else on the pad do; up from the bottom edge
-  they turn its pages, as anywhere else.
-- On Wiseview quick fingers down choose the current tile, as slow ones do; up
-  from the bottom edge they do nothing, where slow ones close it.
+- On App Home two fingers down from the top edge without the rest close it
+  following them, as two fingers down from anywhere else on the pad do; up from
+  the bottom edge they turn its pages, as anywhere else.
+- On Wiseview fingers down choose the current tile with the rest or without; up
+  from the bottom edge they do nothing without it, and close it with it.
 - With `--log-frames` the compositor writes a `KWL PAD edge=` line for each
-  such decision: the edge, `swipe` or `scroll`, the speed (micrometres a
-  second), the travel and the time it was held back.
+  touch from these edges that went the swipe's way: the edge, `swipe` or
+  `scroll` (the latter also for App Home's swipe down), the travel (micrometres)
+  and how long the fingers rested (milliseconds).
 
 **App Home and Wiseview do not lead to each other by a swipe.** While App Home
 covers the desktop, the swipe down from the top edge does not open Wiseview,
@@ -2517,8 +2519,11 @@ translucent, the ground is one plain colour (light `#F2F3F5`, dark
 `#1E1F22`), and the parts are drawn as opaque as the window's body whatever
 the windows' opacity setting is. The size is the window's size in units times
 its display's scale, rounded down to even pixels, at most the GPU's largest
-image and 16384 a side, and stays for the whole file: a window of another
-size, even by a pixel, ends the recording, as does a window that closes. A
+image and 16384 a side, and stays for the whole file. A window that becomes
+smaller, as a docked one does while the on-screen keyboard shows, is drawn at
+the top left with the plain colour around it; one that becomes larger than at
+the start, even by a pixel, or moves to a display of another scale, ends the
+recording, as does a window that closes. A
 window that is covered, minimized, on another desktop or under App Home is
 recorded on and its client is told its frames were shown. Other applications'
 notifications show as usual while a window is recorded.
@@ -2559,7 +2564,7 @@ whole fragment.
 | A lock or a sleep during the count | the count is given up | nothing is said |
 | Log out, power off, the session's end | the recorder is told to stop and is not waited for; one the session's cleanup kills leaves the fragmented file, which plays | nothing is said |
 | The display gone, or of another size or angle | stops | The display changed. |
-| A recorded window of another size | stops | The window changed its size. |
+| A recorded window larger than at the start, or on a display of another scale | stops | The window changed its size. |
 | A recorded window closed, or its client gone | stops | The window was closed. |
 | The chosen window closed while its start waits for the display | nothing is recorded | Recording not started: The window was closed. |
 | The GPU lost | stops | The graphics device was reset. |

@@ -36,8 +36,8 @@
 
 /* Where the channels of a WAVE file are heard from, in the order it gives them. */
 static const uint8_t pcm_places[PCM_CHANNELS_MAX] = {
-    MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW,
-    MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT, MEDIA_PLACE_SIDE_LEFT, MEDIA_PLACE_SIDE_RIGHT};
+	MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW,
+	MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT, MEDIA_PLACE_SIDE_LEFT, MEDIA_PLACE_SIDE_RIGHT};
 
 /*
  * The decoder: the samples' form, the channels, the gains of the channels

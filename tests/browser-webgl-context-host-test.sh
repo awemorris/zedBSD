@@ -212,6 +212,40 @@ for gc in usual moving; do
 	done
 done
 
+# The most contexts of a page, the most sessions of the process and the most memory (with a ceiling of 64 MiB).
+for gc in usual moving; do
+	(
+		BROWSER_WEBGL=1
+		settle=5000
+		export BROWSER_WEBGL
+		if [ "$gc" = moving ]; then
+			VM_GC_MOVE=64 VM_GC_BODIES=1
+			export VM_GC_MOVE VM_GC_BODIES
+		fi
+		render limits-$gc limits --render --gpu-first
+	)
+	judge limits-$gc $? limits
+	lost=$(grep -c '^console: WebGL: too many contexts, the oldest one was lost\.' "$work/limits-$gc.log")
+	if [ "$lost" -ne 2 ]; then
+		echo "FAIL: limits-$gc: the loss is written $lost times"
+		failures=$((failures + 1))
+	fi
+	(
+		BROWSER_WEBGL=1
+		BROWSER_WEBGL_MEMORY=64
+		settle=20000
+		export BROWSER_WEBGL BROWSER_WEBGL_MEMORY
+		if [ "$gc" = moving ]; then
+			VM_GC_MOVE=64 VM_GC_BODIES=1
+			export VM_GC_MOVE VM_GC_BODIES
+		fi
+		render memory-$gc memory --render --gpu-first
+	)
+	judge memory-$gc $? memory
+done
+(BROWSER_WEBGL=1; settle=20000; export BROWSER_WEBGL; render sessions sessions --render --async --gpu-first)
+judge sessions $? sessions
+
 if [ $failures -eq 0 ]; then
 	echo "$name: PASS"
 	exit 0

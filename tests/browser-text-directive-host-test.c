@@ -198,17 +198,17 @@ test_allowed(void)
 	/* 3: not text. */
 	allowed_case(window, "not text", "text=x", "http://a.test", 1, 1, 0, 1, 0, 0);
 	/* A traversal or a reload only marks. */
-	allowed_case(window, "history", "text=x", "http://a.test", 1, 1, 1, 1, 1, 0);
+	allowed_case(window, "history", "text=x", "http://a.test", 1, 1, 1, 1, 1, BIND_TEXT_MARK);
 	/* 4: the program's own, whatever else. */
-	allowed_case(window, "the program", "text=x", NULL, 1, 1, 0, 0, 1, 1);
+	allowed_case(window, "the program", "text=x", NULL, 1, 1, 0, 0, 1, BIND_TEXT_SCROLL);
 	/* 2 and 5: no user's activation, even of the same origin and alone. */
 	allowed_case(window, "no activation", "text=x", "http://a.test", 0, 0, 0, 1, 1, 0);
 	/* 7: a user's activation from the same origin. */
-	allowed_case(window, "same origin", "text=x", "http://a.test", 1, 0, 0, 0, 1, 1);
+	allowed_case(window, "same origin", "text=x", "http://a.test", 1, 0, 0, 0, 1, BIND_TEXT_SCROLL);
 	/* Another port is another origin, and others can reach the window: refused. */
 	allowed_case(window, "another port", "text=x", "http://a.test:81", 1, 0, 0, 0, 1, 0);
 	/* 8: another origin, but alone; with others, refused. */
-	allowed_case(window, "another origin, alone", "text=x", "http://b.test", 1, 0, 0, 1, 1, 1);
+	allowed_case(window, "another origin, alone", "text=x", "http://b.test", 1, 0, 0, 1, 1, BIND_TEXT_SCROLL);
 	allowed_case(window, "another origin, not alone", "text=x", "http://b.test", 1, 0, 0, 0, 1, 0);
 	allowed_case(window, "no initiator, not alone", "text=x", NULL, 1, 0, 0, 0, 1, 0);
 	/* 6: in a frame, even of the same origin and alone. */
@@ -221,6 +221,38 @@ test_allowed(void)
 	file_page = open_page("file:///tmp/p.html");
 	allowed_case(file_page->window, "opaque origins", "text=x", "null", 1, 0, 0, 0, 1, 0);
 	page_destroy(file_page);
+}
+
+/* Whether the headers of a response ask for its document to load at its top. */
+static void
+top_case(
+	const char *headers,
+	int expected)
+{
+	int answer;
+
+	answer = page_policy_load_at_top(headers, strlen(headers));
+	check(answer == expected, "force-load-at-top", headers);
+}
+
+/* The header's values as one dictionary of Structured Fields. */
+static void
+test_load_at_top(void)
+{
+	top_case("Document-Policy: force-load-at-top\n", 1);
+	top_case("document-policy: force-load-at-top=?1\n", 1);
+	top_case("Document-Policy: force-load-at-top=?0\n", 0);
+	top_case("Document-Policy: force-load-at-top;a=1\n", 1);
+	top_case("Document-Policy: x=(1 2), force-load-at-top\n", 1);
+	top_case("Document-Policy: x=\"a,b\";q, force-load-at-top\n", 1);
+	top_case("Document-Policy: x=1\nDocument-Policy: force-load-at-top\n", 1);
+	top_case("Document-Policy: force-load-at-top, force-load-at-top=?0\n", 0);
+	top_case("Document-Policy: force-load-at-top=1\n", 0);
+	top_case("Document-Policy: ,\n", 0);
+	top_case("Document-Policy: force-load-at-top,\n", 0);
+	top_case("Document-Policy: force-load-at-top x\n", 0);
+	top_case("Permissions-Policy: force-load-at-top\n", 0);
+	top_case("Content-Type: text/html\n", 0);
 }
 
 /* Nothing: the registry calls it when something waits for a window. */
@@ -292,6 +324,7 @@ main(void)
 	load_case("http://a.test/p#a", "http://a.test/p#a", NULL);
 
 	test_allowed();
+	test_load_at_top();
 	test_alone();
 
 	if (failures != 0) {

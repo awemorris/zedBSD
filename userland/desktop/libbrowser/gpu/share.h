@@ -85,6 +85,9 @@ int gpu_share_process(struct gpu_share **share);
  */
 int gpu_share_make(struct gpu_share *share, uint32_t width, uint32_t height, struct gpu_share_layout *layout, int *descriptor);
 
+/* The bytes of the largest heap of the maker's device. */
+uint64_t gpu_share_heap_bytes(const struct gpu_share *share);
+
 /* Tells whether the maker is on the physical device of these UUIDs (VK_UUID_SIZE bytes each); 0 when it does not know its own. */
 int gpu_share_same_device(const struct gpu_share *share, const uint8_t *device, const uint8_t *driver);
 

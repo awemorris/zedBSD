@@ -38457,6 +38457,8 @@ cascade_animation_timelines(
 {
 	const struct css_timeline_uses *uses;
 	const struct css_timeline_use *use;
+	const struct css_range_edge *start;
+	const struct css_range_edge *end;
 	int key;
 	int index;
 
@@ -38465,7 +38467,7 @@ cascade_animation_timelines(
 	if (uses == NULL && css_motions_timelines(engine->motions) == 0U)
 		return;
 
-	/* The list of animation-timeline repeats, as the other animation lists do; none written is auto. */
+	/* The lists of animation-timeline and animation-range repeat, as the other animation lists do; none written is auto and normal. */
 	key = cascade_motion_key(engine, pseudo);
 	for (index = 0; index < count; index++) {
 		if (names[index] == NULL)
@@ -38473,7 +38475,13 @@ cascade_animation_timelines(
 		use = NULL;
 		if (uses != NULL && uses->timeline_count != 0U)
 			use = &uses->timelines[index % uses->timeline_count];
-		css_motions_animation_timeline(engine->motions, element, key, index, use);
+		start = NULL;
+		if (uses != NULL && uses->start_count != 0U)
+			start = &uses->start[index % uses->start_count];
+		end = NULL;
+		if (uses != NULL && uses->end_count != 0U)
+			end = &uses->end[index % uses->end_count];
+		css_motions_animation_timeline(engine->motions, element, key, index, use, start, end);
 	}
 }
 

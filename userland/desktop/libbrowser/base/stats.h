@@ -420,6 +420,8 @@ enum wb_stat {
 	WB_STAT_MEDIA_ELEMENTS,
 	/* The boxes the measures of what a box scrolls over walked into (not those whose kept cover stood). */
 	WB_STAT_LAYOUT_SCROLL_COVER_COUNT,
+	/* The walks of a layout's boxes that gathered the names of its scroll timelines. */
+	WB_STAT_TIMELINE_WALK_COUNT,
 	WB_STAT_COUNT
 };
 

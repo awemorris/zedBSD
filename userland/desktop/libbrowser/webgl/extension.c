@@ -37,6 +37,7 @@ webgl_extension_offered(
 	case WEBGL_EXT_INDEX_UINT:
 	case WEBGL_EXT_DERIVATIVES:
 		return 1;
+	case WEBGL_EXT_VERTEX_ARRAY:
 	case WEBGL_EXT_INSTANCED:
 	case WEBGL_EXT_MINMAX:
 		return context->three;
@@ -58,6 +59,9 @@ webgl_extension_enable(
 {
 	/* What the page may do from now on. */
 	switch (extension) {
+	case WEBGL_EXT_VERTEX_ARRAY:
+		context->vertex_arrays = 1;
+		break;
 	case WEBGL_EXT_INDEX_UINT:
 		context->element_index_uint = 1;
 		break;

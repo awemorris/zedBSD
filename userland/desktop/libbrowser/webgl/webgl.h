@@ -128,6 +128,27 @@ int webgl_context_lost(const struct webgl_context *context);
 int webgl_context_device_lost(const struct webgl_context *context);
 void webgl_context_lose(struct webgl_context *context);
 
+/*
+ * Memory.  A call that needs more GPU memory than the process may hold is
+ * refused with OUT_OF_MEMORY and changes nothing.  short tells whether a call
+ * was refused for memory before it changed anything since it was last asked,
+ * and forgets it; with defer set such a call records no error, so that its
+ * caller may collect its heap and run it again.  bytes are those of the
+ * drawing buffer and of the images that show it.
+ */
+int webgl_context_short(struct webgl_context *context);
+void webgl_context_defer_short(struct webgl_context *context, int defer);
+size_t webgl_context_bytes(const struct webgl_context *context);
+
+/*
+ * Gives back the memory of the objects that went since the context was last
+ * used, which does not count as a use; for a context that lives.
+ */
+void webgl_context_collect(struct webgl_context *context);
+
+/* When a context was last drawn with, read or set: a number larger than that of one used before it. */
+uint64_t webgl_context_used(const struct webgl_context *context);
+
 /* Whether a context has an extension, and the page's turning it on (getExtension). */
 int webgl_extension_offered(const struct webgl_context *context, enum webgl_extension extension);
 void webgl_extension_enable(struct webgl_context *context, enum webgl_extension extension);
@@ -149,7 +170,8 @@ enum webgl_kind {
 	WEBGL_PROGRAM,
 	WEBGL_TEXTURE,
 	WEBGL_FRAMEBUFFER,
-	WEBGL_RENDERBUFFER
+	WEBGL_RENDERBUFFER,
+	WEBGL_VERTEX_ARRAY
 };
 
 /*
@@ -341,6 +363,13 @@ void webgl_uniform_matrix(struct webgl_context *context, const char *function, c
 
 /* The divisor query of WebGL 2 and of the extension of WebGL 1. */
 #define WEBGL_VERTEX_ATTRIB_ARRAY_DIVISOR	0x88FEU
+
+/* The vertex arrays of OES_vertex_array_object; webgl_expired_vertex_array is what an object of before a restore makes. */
+struct webgl_object *webgl_create_vertex_array(struct webgl_context *context);
+struct webgl_object *webgl_expired_vertex_array(struct webgl_context *context);
+void webgl_delete_vertex_array(struct webgl_context *context, struct webgl_object *array);
+int webgl_is_vertex_array(struct webgl_context *context, struct webgl_object *array);
+void webgl_bind_vertex_array(struct webgl_context *context, struct webgl_object *array);
 
 struct webgl_object *webgl_create_buffer(struct webgl_context *context);
 void webgl_delete_buffer(struct webgl_context *context, struct webgl_object *buffer);

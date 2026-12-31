@@ -1273,7 +1273,7 @@ i915_video_format_properties(
 
 /*
  * The codec operations of each queue family: [physical][count] ->
- * [present][count]{operations}.  Family 1 decodes H.264 and H.265.
+ * [present][count]{operations}.  Family 1 decodes H.264, H.265 and VP9 and encodes H.264.
  */
 static int
 i915_video_family_properties(
@@ -1292,13 +1292,13 @@ i915_video_family_properties(
 	if (reader->error != 0 || count != 2U)
 		return EINVAL;
 
-	/* Replies one word for each family: none for graphics, H.264 and H.265 decode for the video family. */
+	/* Replies one word for each family: none for graphics, the codec operations for the video family. */
 	drv_i915_wire_reply_u64(reply, 1U);
 	drv_i915_wire_reply_u32(reply, count);
 	for (index = 0U; index < count; index++) {
 		/* Only the video family decodes and encodes. */
 		if (index == 1U)
-			drv_i915_wire_reply_u32(reply, I915_VIDEO_OP_DECODE_H264 | I915_VIDEO_OP_DECODE_H265 | I915_VIDEO_OP_ENCODE_H264);
+			drv_i915_wire_reply_u32(reply, I915_VIDEO_OP_DECODE_H264 | I915_VIDEO_OP_DECODE_H265 | I915_VIDEO_OP_DECODE_VP9 | I915_VIDEO_OP_ENCODE_H264);
 		else
 			drv_i915_wire_reply_u32(reply, 0U);
 	}
@@ -4092,9 +4092,9 @@ i915_video_check_range(
 
 /*
  * Checks one picture of a decode: its
- * view's image must be NV12, large enough for the sequence, at a coded
- * offset and layer of zero, page-aligned, and, for a reference, laid out as
- * the output is.
+ * view's image must be NV12 in the Y tiles the decoder reads and writes,
+ * large enough for the sequence, at a coded offset and layer of zero,
+ * page-aligned, and, for a reference, laid out as the output is.
  */
 static const char *
 i915_video_check_picture(
@@ -4113,6 +4113,8 @@ i915_video_check_picture(
 		return "picture without a bound image";
 	if (image->format != I915_VIDEO_FORMAT_NV12 || image->planar == 0U)
 		return "picture not NV12";
+	if (image->linear != 0U)
+		return "picture not in Y tiles";
 
 	/* The whole picture from the image's origin. */
 	if (picture->x != 0 || picture->y != 0 || picture->layer != 0U)
@@ -4812,8 +4814,6 @@ i915_video_vp9_prepare(
 	reason = i915_video_check_picture(session, &command->destination, i915_video_mbs(picture->width), i915_video_mbs(picture->height), NULL);
 	if (reason != NULL)
 		return reason;
-	if (destination->linear != 0U)
-		return "picture not in Y tiles";
 	decode->output.address = i915_video_picture_address(session, command->destination.view);
 	decode->output.pitch = destination->pitch;
 	decode->output.chroma_rows = destination->chroma_rows;
@@ -4831,8 +4831,6 @@ i915_video_vp9_prepare(
 		if (reason != NULL)
 			return reason;
 		image = i915_video_view_image(session, bound->picture.view);
-		if (image->linear != 0U)
-			return "reference not in Y tiles";
 		surface = &decode->references[index];
 		surface->address = i915_video_picture_address(session, bound->picture.view);
 		surface->pitch = image->pitch;

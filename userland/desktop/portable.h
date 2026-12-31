@@ -94,6 +94,25 @@ typedef SSIZE_T ssize_t;
  */
 #define PORTABLE_CLEAR_CACHE(begin, end)	((void)(begin), (void)(end))
 
+/* The zeros above the highest set bit of a 64-bit value that is not zero. */
+static __inline int
+portable_clzll(
+	unsigned __int64 value)
+{
+	unsigned long index;
+	unsigned char found;
+
+	/* The upper half first, in two 32-bit scans that every target of cl.exe has. */
+	found = _BitScanReverse(&index, (unsigned long)(value >> 32));
+	if (found != 0)
+		return 31 - (int)index;
+
+	/* Else the highest set bit is in the lower half. */
+	(void)_BitScanReverse(&index, (unsigned long)value);
+	return 63 - (int)index;
+}
+#define PORTABLE_CLZLL(value)	portable_clzll(value)
+
 #else
 
 /*
@@ -153,6 +172,9 @@ typedef SSIZE_T ssize_t;
  * instruction fetch (nothing on x86, the caches' maintenance elsewhere).
  */
 #define PORTABLE_CLEAR_CACHE(begin, end)	__builtin___clear_cache((char *)(begin), (char *)(end))
+
+/* The zeros above the highest set bit of a 64-bit value that is not zero. */
+#define PORTABLE_CLZLL(value)	__builtin_clzll(value)
 
 #endif
 

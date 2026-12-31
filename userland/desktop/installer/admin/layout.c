@@ -53,7 +53,10 @@ layout_free_make(
 	int error;
 
 	/* A missing table, disk, plan or layout. */
-	if (table == NULL || disk == NULL || plan == NULL || layout == NULL)
+	if (table == NULL ||
+	    disk == NULL ||
+	    plan == NULL ||
+	    layout == NULL)
 		return EINVAL;
 
 	/* Only a GPT that the editor may change. */
@@ -79,6 +82,8 @@ layout_free_make(
 	error = layout_place(disk, plan, layout);
 	if (error != 0)
 		return error;
+
+	/* The slots the three take. */
 	error = layout_slots(table, plan, layout);
 	if (error != 0)
 		return error;
@@ -87,6 +92,8 @@ layout_free_make(
 	error = layout_rehearse(table, plan, layout);
 	if (error != 0)
 		return error;
+
+	/* The table in memory must be the planned one. */
 	error = layout_free_check(table, layout);
 	if (error != 0)
 		return error;
@@ -135,9 +142,13 @@ layout_free_check(
 	error = layout_entry_new(table, &layout->esp, layout->esp_slot, KERN_GPT_TYPE_EFI_SYSTEM);
 	if (error != 0)
 		return error;
+
+	/* The swap partition. */
 	error = layout_entry_new(table, &layout->swap, layout->swap_slot, KERN_GPT_TYPE_ZEDBSD_SWAP);
 	if (error != 0)
 		return error;
+
+	/* The root. */
 	error = layout_entry_new(table, &layout->root, layout->root_slot, KERN_GPT_TYPE_ZEDBSD_UFS);
 	if (error != 0)
 		return error;
@@ -164,14 +175,20 @@ layout_gpt_marked(
 	/* A disk that cannot be read, or one of a sector size no table is read at. */
 	if (io == NULL || io->read == NULL)
 		return 0;
+
+	/* A sector of 512 or 4096 bytes. */
 	if (io->sector_size != 512U && io->sector_size != 4096U)
 		return 0;
+
+	/* A header needs the second sector. */
 	if (io->sectors < 2U)
 		return 0;
 
 	/* A protective record among the four of the first sector. */
 	error = io->read(io->context, 0U, sector, io->sector_size);
-	if (error == 0 && sector[510] == 0x55U && sector[511] == 0xaaU) {
+	if (error == 0 &&
+	    sector[510] == 0x55U &&
+	    sector[511] == 0xaaU) {
 		for (i = 0; i < 4U; i++) {
 			if (sector[446U + i * 16U + 4U] == 0xeeU)
 				return 1;
@@ -185,6 +202,8 @@ layout_gpt_marked(
 		error = io->read(io->context, header[i] * io->sector_size, sector, io->sector_size);
 		if (error != 0)
 			continue;
+
+		/* The signature of a GPT header. */
 		same = memcmp(sector, "EFI PART", 8U);
 		if (same == 0)
 			return 1;
@@ -258,6 +277,8 @@ layout_same_partition(
 	/* The same range in the same sectors. */
 	if (opened->parent_offset != seen->parent_offset || opened->sector_count != seen->sector_count)
 		return 0;
+
+	/* Sectors of the same size. */
 	if (opened->sector_size != seen->sector_size)
 		return 0;
 
@@ -280,6 +301,8 @@ layout_table_format(
 	if (load_error == 0 && table != NULL) {
 		if (table->format == DP_GPT)
 			return "gpt";
+
+		/* An MBR. */
 		if (table->format == DP_MBR)
 			return "mbr";
 	}
@@ -320,6 +343,8 @@ layout_find_deletes(
 			part = &table->parts[j];
 			if (part->start != tuple->start || part->count != tuple->sectors)
 				continue;
+
+			/* Its PARTUUID, the case of the digits apart. */
 			differs = strcasecmp(part->uuid, tuple->partuuid);
 			if (differs == 0)
 				slot = part->slot;
@@ -328,6 +353,8 @@ layout_find_deletes(
 		/* Refuses a partition the table no longer has. */
 		if (slot == 0U)
 			return ESTALE;
+
+		/* The slot the delete clears. */
 		layout->delete_slot[i] = slot;
 	}
 
@@ -366,6 +393,8 @@ layout_keep(
 		/* Refuses a table that holds more than the array. */
 		if (layout->kept_count == LAYOUT_ENTRIES_MAX)
 			return ENOSPC;
+
+		/* Kept as it is. */
 		layout->kept[layout->kept_count] = *part;
 		layout->kept_count++;
 	}
@@ -417,12 +446,16 @@ layout_place(
 	/* The sizes in sectors. */
 	if (disk->sector_bytes == 0U)
 		return EINVAL;
+
+	/* Each in whole sectors. */
 	esp_sectors = plan->free_esp_bytes / disk->sector_bytes;
 	swap_sectors = plan->free_swap_bytes / disk->sector_bytes;
 
 	/* Refuses sizes that leave the root nothing. */
 	if (esp_sectors == 0U || swap_sectors == 0U)
 		return EINVAL;
+
+	/* Each leaves some of the range for the next. */
 	if (esp_sectors >= plan->free.sectors || swap_sectors >= plan->free.sectors - esp_sectors)
 		return EINVAL;
 
@@ -478,6 +511,8 @@ layout_slots(
 		usable = layout_slot_usable(table, plan, layout, candidate);
 		if (!usable)
 			continue;
+
+		/* Takes it. */
 		slot[found] = candidate;
 		found++;
 	}
@@ -489,6 +524,8 @@ layout_slots(
 			usable = layout_slot_usable(table, plan, layout, candidate);
 			if (!usable)
 				continue;
+
+			/* Takes it. */
 			slot[found] = candidate;
 			found++;
 		}
@@ -613,6 +650,8 @@ layout_entry_same(
 	/* Its range and attributes. */
 	if (entry->start != kept->start || entry->count != kept->count)
 		return 0;
+
+	/* Its attribute bits. */
 	if (entry->attributes != kept->attributes)
 		return 0;
 
@@ -620,6 +659,8 @@ layout_entry_same(
 	differs = strcasecmp(entry->type, kept->type);
 	if (differs != 0)
 		return 0;
+
+	/* The PARTUUID. */
 	differs = strcasecmp(entry->uuid, kept->uuid);
 	if (differs != 0)
 		return 0;
@@ -657,6 +698,8 @@ layout_entry_new(
 	differs = strcasecmp(entry->type, type);
 	if (differs != 0)
 		return EIO;
+
+	/* The PARTUUID. */
 	differs = strcasecmp(entry->uuid, tuple->partuuid);
 	if (differs != 0)
 		return EIO;

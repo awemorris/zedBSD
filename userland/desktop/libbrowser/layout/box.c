@@ -4455,6 +4455,17 @@ box_build_element(
 	box->atomic = atomic;
 	box->svg_fo = foreign;
 
+	/* An element a shown view transition captured paints as one while it is shown, whatever name it has by then. */
+	if (tree->transition != NULL && tree->transition->show && box->style->transform_3d &&
+	    layout_transition_captured(tree->transition, &element->node)) {
+		own = layout_style_w(tree, box);
+		if (own == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		own->transform_3d = 0;
+	}
+
 	/* Adjusts the writable style copy of a broken image with alternative text. */
 	if (broken_alt != 0) {
 		box->broken = (unsigned char)(broken_quirks ? 2 : 1);

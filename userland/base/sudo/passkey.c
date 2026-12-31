@@ -189,6 +189,8 @@ passkey_authenticate(
 		outcome = passkey_fall_back(who, unavailable);
 		return outcome;
 	}
+
+	/* The program that checks must be there to run. */
 	executable = access(SUDO_PASSKEY_PROGRAM, X_OK);
 	if (executable != 0) {
 		outcome = passkey_fall_back(who, unavailable);
@@ -216,6 +218,8 @@ passkey_authenticate(
 		outcome = passkey_fall_back(who, PASSKEY_NOT_ENROLLED);
 		return outcome;
 	}
+
+	/* What is registered, as passkey tells it. */
 	run = passkey_run(request, (size_t)length, SUDO_PASSKEY_ENROLLED_MS, -1, who->password, &passkey_answer);
 	if (run == PASSKEY_RUN_SIGNAL) {
 		passkey_terminal_close(terminal);
@@ -235,6 +239,8 @@ passkey_authenticate(
 		} else {
 			passkey_log(record, "no answer");
 		}
+
+		/* The PIN and the key cannot be used. */
 		passkey_terminal_close(terminal);
 		outcome = passkey_fall_back(who, PASSKEY_NOT_ENROLLED);
 		return outcome;
@@ -460,6 +466,8 @@ passkey_by_key(
 		outcome = passkey_fall_back(who, "the security key could not be used");
 		return outcome;
 	}
+
+	/* The key is waited for. */
 	run = passkey_run(request, (size_t)length, SUDO_PASSKEY_KEY_MS, terminal, who->password, &passkey_answer);
 	if (run == PASSKEY_RUN_SIGNAL)
 		return PASSKEY_GIVEN_UP;
@@ -488,12 +496,16 @@ passkey_by_key(
 		outcome = passkey_fall_back(who, "the security key could not be used");
 		return outcome;
 	}
+
+	/* The word of the refusal. */
 	good = passkey_reply_word(passkey_answer.line, word, sizeof(word));
 	if (!good) {
 		passkey_log(record, "unknown");
 		outcome = passkey_fall_back(who, "the security key could not be used");
 		return outcome;
 	}
+
+	/* The log has passkey's word, and the caller its meaning. */
 	passkey_log(record, word);
 	said = passkey_reply_reason(word);
 	outcome = passkey_fall_back(who, said);
@@ -621,12 +633,16 @@ passkey_pin(
 		*outcome = PASSKEY_USE_PASSWORD;
 		return 0;
 	}
+
+	/* Its length. */
 	length = strlen(pin);
 
 	/* Too short, too long or with a control character: not sent to the key. */
 	bad = 0;
 	if (length < PASSKEY_PIN_LEAST || length > PASSKEY_PIN_MOST)
 		bad = 1;
+
+	/* A control character is no PIN's. */
 	for (index = 0U; index < length; index++) {
 		byte = (unsigned char)pin[index];
 		if (byte < 0x20U || byte == 0x7fU)
@@ -744,6 +760,8 @@ passkey_run(
 		explicit_bzero(request, length);
 		return PASSKEY_RUN_NONE;
 	}
+
+	/* The answer's pipe. */
 	error = pipe2(output, O_CLOEXEC);
 	if (error != 0) {
 		explicit_bzero(request, length);
@@ -757,10 +775,14 @@ passkey_run(
 	(void)sigemptyset(&held);
 	for (index = 0U; index < PASSKEY_SIGNALS; index++)
 		(void)sigaddset(&held, passkey_signals[index]);
+
+	/* Held until the child has its pipes. */
 	(void)sigprocmask(SIG_BLOCK, &held, &previous);
 	child = fork();
 	if (child == 0)
 		passkey_child(input[0], output[1]);
+
+	/* The parent takes its own mask back. */
 	(void)sigprocmask(SIG_SETMASK, &previous, NULL);
 	(void)close(input[0]);
 	(void)close(output[1]);
@@ -771,6 +793,8 @@ passkey_run(
 		passkey_signals_release(saved, &stop, &broken);
 		if (passkey_signal == 0)
 			return PASSKEY_RUN_NONE;
+
+		/* A signal that came meanwhile ends sudo. */
 		(void)raise((int)passkey_signal);
 		return PASSKEY_RUN_SIGNAL;
 	}
@@ -781,10 +805,16 @@ passkey_run(
 		amount = write(input[1], request + done, length - done);
 		if (amount < 0 && errno == EINTR)
 			continue;
+
+		/* The pipe takes no more. */
 		if (amount <= 0)
 			break;
+
+		/* The bytes passkey has taken. */
 		done += (size_t)amount;
 	}
+
+	/* Nothing of the request stays. */
 	explicit_bzero(request, length);
 	(void)close(input[1]);
 
@@ -806,6 +836,8 @@ passkey_run(
 			outcome = PASSKEY_RUN_NONE;
 			break;
 		}
+
+		/* The time left before the deadline. */
 		remaining = deadline - now;
 		wait = PASSKEY_SLICE_MS;
 		if (remaining < (uint64_t)wait)
@@ -818,6 +850,8 @@ passkey_run(
 		waits[1].fd = -1;
 		if (watching)
 			waits[1].fd = terminal;
+
+		/* A terminal watched gives its input. */
 		waits[1].events = POLLIN;
 		waits[1].revents = 0;
 		ready = poll(waits, 2U, wait);
@@ -829,10 +863,14 @@ passkey_run(
 			amount = read(output[0], answer->text + answer->length, sizeof(answer->text) - answer->length);
 			if (amount < 0 && errno == EINTR)
 				continue;
+
+			/* The end of the answer, or a failed read. */
 			if (amount <= 0)
 				ended = 1;
 			else
 				answer->length += (size_t)amount;
+
+			/* What the whole of it says so far. */
 			answer->result = passkey_reply_read(answer->text, answer->length, ended, &touch, answer->line, sizeof(answer->line));
 
 			/* The first time the key waits: said at the terminal, and Enter watched for. */
@@ -858,14 +896,20 @@ passkey_run(
 			gone = waits[1].revents & (POLLHUP | POLLERR | POLLNVAL);
 			if (amount == 0 && gone == 0)
 				continue;
+
+			/* A terminal that is gone is not watched again. */
 			if (amount <= 0) {
 				(void)tcsetattr(terminal, TCSAFLUSH, &original);
 				watching = 0;
 				continue;
 			}
+
+			/* A line ends with Enter or a carriage return. */
 			enter = memchr(typed, '\n', (size_t)amount);
 			if (enter == NULL)
 				enter = memchr(typed, '\r', (size_t)amount);
+
+			/* Nothing typed stays. */
 			explicit_bzero(typed, sizeof(typed));
 			if (enter != NULL) {
 				outcome = PASSKEY_RUN_ENTER;
@@ -878,12 +922,16 @@ passkey_run(
 	count = 0;
 	if (outcome != PASSKEY_RUN_ANSWERED || !ended)
 		count = 1;
+
+	/* passkey's end, forced when it has not answered. */
 	status = passkey_end(child, count, deadline);
 	answer->status = status;
 
 	/* The terminal and the signals as before. */
 	if (watching)
 		(void)tcsetattr(terminal, TCSAFLUSH, &original);
+
+	/* The answer's pipe is done. */
 	(void)close(output[0]);
 	passkey_signals_release(saved, &stop, &broken);
 
@@ -929,12 +977,18 @@ passkey_child(
 	error = setgroups(0, NULL);
 	if (error != 0)
 		_exit(127);
+
+	/* Root's group. */
 	error = setgid(0);
 	if (error != 0)
 		_exit(127);
+
+	/* Root's user. */
 	error = setuid(0);
 	if (error != 0)
 		_exit(127);
+
+	/* The root directory. */
 	error = chdir("/");
 	if (error != 0)
 		_exit(127);
@@ -943,6 +997,8 @@ passkey_child(
 	error = dup2(input, 0);
 	if (error < 0)
 		_exit(127);
+
+	/* The answer goes to the pipe. */
 	error = dup2(output, 1);
 	if (error < 0)
 		_exit(127);
@@ -951,9 +1007,13 @@ passkey_child(
 	descriptor = open("/dev/null", O_RDWR);
 	if (descriptor < 0)
 		_exit(127);
+
+	/* Nothing is said on standard error. */
 	error = dup2(descriptor, 2);
 	if (error < 0)
 		_exit(127);
+
+	/* Nothing else of sudo's stays open. */
 	error = closefrom(3);
 	if (error != 0)
 		_exit(127);
@@ -964,6 +1024,8 @@ passkey_child(
 	action.sa_handler = SIG_DFL;
 	for (number = 1; number < NSIG; number++)
 		(void)sigaction(number, &action, NULL);
+
+	/* No signal held. */
 	(void)sigemptyset(&none);
 	(void)sigprocmask(SIG_SETMASK, &none, NULL);
 	(void)umask(077);
@@ -1000,11 +1062,17 @@ passkey_end(
 			reaped = waitpid(child, &status, WNOHANG);
 			if (reaped < 0 && errno == EINTR)
 				reaped = 0;
+
+			/* Reaped, or the wait failed. */
 			if (reaped != 0)
 				break;
+
+			/* The time now, against the deadline. */
 			now = passkey_now_ms();
 			if (now >= deadline || passkey_signal != 0)
 				break;
+
+			/* A short rest before the next look. */
 			(void)poll(NULL, 0, PASSKEY_REAP_MS);
 		}
 	}
@@ -1018,13 +1086,19 @@ passkey_end(
 			reaped = waitpid(child, &status, WNOHANG);
 			if (reaped < 0 && errno == EINTR)
 				reaped = 0;
+
+			/* Reaped, or the wait failed. */
 			if (reaped != 0)
 				break;
+
+			/* Past the limit it is killed. */
 			now = passkey_now_ms();
 			if (!killed && now >= limit) {
 				passkey_kill(child, SIGKILL);
 				killed = 1;
 			}
+
+			/* A short rest before the next look. */
 			(void)poll(NULL, 0, PASSKEY_REAP_MS);
 		}
 
@@ -1035,6 +1109,8 @@ passkey_end(
 	/* A status only when it was reaped and ended by exit. */
 	if (reaped != child)
 		return -1;
+
+	/* One that exited has a status. */
 	ended = WIFEXITED(status);
 	if (!ended)
 		return -1;
@@ -1132,6 +1208,8 @@ passkey_signals_release(
 	/* Each as before. */
 	for (index = 0U; index < PASSKEY_SIGNALS; index++)
 		(void)sigaction(passkey_signals[index], &saved[index], NULL);
+
+	/* The two held off, as before. */
 	(void)sigaction(SIGTSTP, stop, NULL);
 	(void)sigaction(SIGPIPE, broken, NULL);
 }

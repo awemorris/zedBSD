@@ -112,6 +112,8 @@ webgl_delete_renderbuffer(
 		glDeleteRenderbuffers(1, &renderbuffer->name);
 		renderbuffer->name = 0U;
 		deleted->bytes = 0U;
+		webgl_memory_give(context, deleted->taken);
+		deleted->taken = 0U;
 	}
 	webgl_object_drop(renderbuffer);
 }
@@ -217,9 +219,12 @@ webgl_renderbuffer_storage(
 	struct webgl_renderbuffer *renderbuffer;
 	GLenum kept;
 	uint64_t texel;
+	uint64_t wanted;
+	uint64_t grown;
 	int lost;
 	int begun;
 	int failed;
+	int error;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -252,6 +257,18 @@ webgl_renderbuffer_storage(
 	if (begun != 0)
 		return;
 
+	/* The new storage, counted while the old one still holds its picture. */
+	wanted = (uint64_t)width * (uint64_t)height * texel;
+	grown = 0U;
+	if (wanted > renderbuffer->taken)
+		grown = wanted - renderbuffer->taken;
+	error = webgl_memory_take(context, grown);
+	if (error != 0) {
+		webgl_memory_refused(context, "renderbufferStorage", "no memory for the renderbuffer");
+		return;
+	}
+	renderbuffer->taken += grown;
+
 	/* OpenGL ES's storage, of its sized name for DEPTH_STENCIL, cleared before the page can see it. */
 	kept = internal_format;
 	if (internal_format == GL_DEPTH_STENCIL)
@@ -270,15 +287,21 @@ webgl_renderbuffer_storage(
 		renderbuffer->width = 0;
 		renderbuffer->height = 0;
 		renderbuffer->bytes = 0U;
+		webgl_memory_give(context, renderbuffer->taken);
+		renderbuffer->taken = 0U;
 		webgl_error(context, "renderbufferStorage", GL_OUT_OF_MEMORY, "no memory for the renderbuffer");
 		return;
 	}
+
+	/* What a smaller storage does not use is given back. */
+	webgl_memory_give(context, renderbuffer->taken - wanted);
+	renderbuffer->taken = wanted;
 
 	/* The layer's record of it, and what the clear and the old storage leave in the recording. */
 	renderbuffer->format = internal_format;
 	renderbuffer->width = width;
 	renderbuffer->height = height;
-	renderbuffer->bytes = (uint64_t)width * (uint64_t)height * texel;
+	renderbuffer->bytes = wanted;
 	webgl_context_spend(context, renderbuffer->bytes);
 }
 

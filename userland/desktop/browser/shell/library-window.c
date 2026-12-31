@@ -128,6 +128,8 @@ shell_library_window_open(
 	w = calloc(1U, sizeof(*w));
 	if (w == NULL)
 		return ENOMEM;
+
+	/* Keeps what the window needs. */
 	w->library = library;
 	w->app = app;
 	w->ticket = shell_library_ticket(library);
@@ -138,12 +140,16 @@ shell_library_window_open(
 		free(w);
 		return error;
 	}
+
+	/* The text engine. */
 	w->view_made = 1;
 	error = window_text_open(w, fonts);
 	if (error != 0) {
 		shell_library_window_close(w);
 		return error;
 	}
+
+	/* The widgets. */
 	w->ui = kl_ui_create();
 	if (w->ui == NULL) {
 		shell_library_window_close(w);
@@ -162,13 +168,19 @@ shell_library_window_open(
 		error = EIO;
 		if (errno != 0)
 			error = errno;
+
+		/* A window that cannot be made closes what was. */
 		shell_library_window_close(w);
 		return error;
 	}
+
+	/* Follows the display's scale. */
 	(void)kl_window_follow_scale(w->window);
 	w->scale = kl_window_scale(w->window);
 	if (w->scale == 0U)
 		w->scale = KL_SCALE_BASE;
+
+	/* Gives the widgets the scale and paces their motion. */
 	kl_ui_set_scale(w->ui, w->scale);
 	(void)kl_window_set_pacing(w->window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 
@@ -212,15 +224,25 @@ shell_library_window_close(
 		window_pane_keep(w, kl_clock_us(), 1);
 		library_view_release(&w->view);
 	}
+
+	/* Frees the widgets. */
 	if (w->ui != NULL)
 		kl_ui_destroy(w->ui);
+
+	/* The canvas, then its pixels. */
 	if (w->canvas_made)
 		kl_canvas_release(&w->canvas);
+
+	/* The pixels and the window. */
 	free(w->pixels);
 	if (w->window != NULL)
 		kl_window_close(w->window);
+
+	/* The text engine. */
 	if (w->text_open)
 		kl_text_close(&w->text);
+
+	/* The URLs kept, then the window. */
 	free(w->middle_url);
 	free(w->given_url);
 	free(w);
@@ -260,6 +282,8 @@ shell_library_window_reload(
 	if (error == 0) {
 		if (!w->answered)
 			w->view.loading = 1;
+
+		/* The window is drawn again. */
 		w->dirty = 1;
 		return;
 	}
@@ -302,6 +326,8 @@ shell_library_window_place(
 	/* From a folder to the history. */
 	if (!bookmarks && w->view.place != LIBRARY_PLACE_HISTORY)
 		library_view_go(&w->view, LIBRARY_PLACE_HISTORY);
+
+	/* The view is drawn again. */
 	w->dirty = 1;
 }
 
@@ -321,6 +347,8 @@ shell_library_window_answer(
 		mine = shell_library_answers(answer, w->ticket);
 		if (!mine)
 			return;
+
+		/* The export's end is said. */
 		library_view_exported(&w->view, answer->error);
 		w->dirty = 1;
 		return;
@@ -331,15 +359,21 @@ shell_library_window_answer(
 		mine = shell_library_answers(answer, w->ticket);
 		if (!mine)
 			return;
+
+		/* An import and a change are said apart. */
 		if (answer->import)
 			library_view_imported(&w->view, answer->outcome, answer->imported);
 		else
 			library_view_answer(&w->view, answer->error, answer->made);
+
+		/* What was said is drawn. */
 		w->dirty = 1;
 
 		/* One removed by another browser: what there is now is read. */
 		if (answer->error == ENOENT && !answer->import)
 			shell_library_window_reload(w);
+
+		/* The answer is done with. */
 		return;
 	}
 
@@ -349,6 +383,8 @@ shell_library_window_answer(
 		w->dirty = 1;
 		if (answer->error == 0)
 			shell_library_window_reload(w);
+
+		/* The answer is done with. */
 		return;
 	}
 
@@ -380,6 +416,7 @@ shell_library_window_event(
 	if (event->kind != KL_WINDOW_MOTION)
 		w->dirty = 1;
 
+	/* Takes the event by its kind. */
 	switch (event->kind) {
 	case KL_WINDOW_MOTION:
 		/* A drag draws everything; another widget under the pointer only its part. */
@@ -388,6 +425,7 @@ shell_library_window_event(
 			w->dirty = 1;
 		else if (redraw)
 			w->lit_changed = 1;
+
 		break;
 	case KL_WINDOW_BUTTON:
 		window_button(w, event);
@@ -415,6 +453,8 @@ shell_library_window_event(
 		w->scale = kl_window_scale(w->window);
 		if (w->scale == 0U)
 			w->scale = KL_SCALE_BASE;
+
+		/* Lays the view out again at the new scale. */
 		kl_ui_set_scale(w->ui, w->scale);
 		w->resized = 1;
 		break;
@@ -478,6 +518,8 @@ shell_library_window_round(
 	/* Nothing changed, or nothing to draw into. */
 	if (!w->dirty && !w->moving && !w->lit_changed)
 		return 0;
+
+	/* A window with no frame has nothing to draw into. */
 	if (w->pixels == NULL)
 		return 0;
 
@@ -511,6 +553,8 @@ shell_library_window_wait(
 	pane = pn_wait(&w->view.panes, kl_clock_us());
 	if (pane < 0)
 		return frame;
+
+	/* The pane's wait when it is the shorter. */
 	if (frame < 0 || pane < frame)
 		return pane;
 
@@ -560,6 +604,8 @@ window_wait_frame(
 	/* Nothing to draw. */
 	if (w->pixels == NULL)
 		return -1;
+
+	/* Nothing changed. */
 	if (!w->dirty && !w->moving && !w->lit_changed)
 		return -1;
 
@@ -596,10 +642,14 @@ window_text_open(
 		sans = fonts->sans;
 		other = fonts->fallback;
 	}
+
+	/* The desktop's fonts, when the browser gave none. */
 	if (sans == NULL) {
 		error = kl_data_directory(directory, sizeof(directory));
 		if (error != 0)
 			return error;
+
+		/* Names the fonts in the data directory. */
 		(void)snprintf(primary, sizeof(primary), "%s/fonts/keiland.ttf", directory);
 		(void)snprintf(fallback, sizeof(fallback), "%s/fonts/keiland-fallback.ttf", directory);
 		sans = primary;
@@ -611,6 +661,8 @@ window_text_open(
 	error = kl_text_open(&w->text, sans, other);
 	if (error != 0)
 		return error;
+
+	/* The text engine is open. */
 	w->text_open = 1;
 
 	/* Succeeded: the view can be written. */
@@ -636,10 +688,14 @@ window_key(
 	    (event->code == LIBRARY_KEY_W || event->code == LIBRARY_KEY_Q)) {
 		if (event->repeated)
 			return;
+
+		/* Ctrl+W closes the window, Ctrl+Q the program. */
 		if (event->code == LIBRARY_KEY_W)
 			w->closing = 1;
 		else
 			w->quitting = 1;
+
+		/* The key is taken. */
 		return;
 	}
 
@@ -677,6 +733,8 @@ window_button(
 	if (event->code == KL_BUTTON_RIGHT) {
 		if (!event->pressed)
 			return;
+
+		/* The menu is the row's under the point. */
 		x = (int)window_units(w->scale, event->x);
 		y = (int)window_units(w->scale, event->y);
 		library_view_context(&w->view, x, y);
@@ -688,14 +746,20 @@ window_button(
 		(void)kl_ui_window_input(w->ui, event);
 		return;
 	}
+
+	/* A release says nothing. */
 	if (!event->pressed)
 		return;
+
+	/* Finds the row and its page. */
 	x = (int)window_units(w->scale, event->x);
 	y = (int)window_units(w->scale, event->y);
 	row = library_view_row_at(&w->view, &w->style, (int)w->logical_width, (int)w->logical_height, x, y);
 	url = library_view_row_url(&w->view, row);
 	if (url == NULL)
 		return;
+
+	/* Keeps the page to open behind. */
 	free(w->middle_url);
 	w->middle_url = strdup(url);
 }
@@ -717,6 +781,8 @@ window_focus(
 	now = shell_library_now();
 	if (now - w->loaded_ms <= LIBRARY_STALE_MS)
 		return;
+
+	/* Reads again what was read too long ago. */
 	shell_library_window_reload(w);
 }
 
@@ -747,17 +813,23 @@ window_resize(
 	/* A frame's pixels and the canvas on them, in place of the old ones. */
 	if (w->canvas_made)
 		kl_canvas_release(&w->canvas);
+
+	/* The old canvas and pixels go. */
 	w->canvas_made = 0;
 	free(w->pixels);
 	w->pixels = NULL;
 	pixels = malloc((size_t)w->width * (size_t)w->height * sizeof(*pixels));
 	if (pixels == NULL)
 		return;
+
+	/* Puts a canvas on the new pixels. */
 	error = kl_canvas_init(&w->canvas, pixels, (size_t)w->width, (int)w->width, (int)w->height);
 	if (error != 0) {
 		free(pixels);
 		return;
 	}
+
+	/* The view draws there from now on. */
 	w->pixels = pixels;
 	w->canvas_made = 1;
 	w->style.canvas = &w->canvas;
@@ -797,9 +869,13 @@ window_frame(
 			w->lit_changed = 0;
 			return;
 		}
+
+		/* A whole frame draws every part. */
 		if (need == KL_FRAME_WHOLE)
 			count = 0U;
 	}
+
+	/* The frame about to be drawn takes what was asked. */
 	w->lit_changed = 0;
 	w->dirty = 0;
 
@@ -809,6 +885,8 @@ window_frame(
 	/* The whole view, or each part in turn with the rest keeping the last frame's pixels. */
 	if (count == 0U)
 		library_view_draw(&w->view, w->ui, &w->style, (int)w->logical_width, (int)w->logical_height, now_us, act);
+
+	/* Draws each part that changed. */
 	for (index = 0U; index < count; index++) {
 		kl_canvas_clip_push(&w->canvas, &parts[index]);
 		library_view_draw(&w->view, w->ui, &w->style, (int)w->logical_width, (int)w->logical_height, now_us, &chosen);
@@ -816,6 +894,8 @@ window_frame(
 		if (chosen.kind != LIBRARY_ACT_NONE)
 			*act = chosen;
 	}
+
+	/* What the view still moves is drawn next. */
 	w->moving = w->view.moving;
 	if (w->view.redraw)
 		w->dirty = 1;
@@ -830,6 +910,8 @@ window_frame(
 	whole = 0;
 	if (count == 0U)
 		whole = 1;
+
+	/* Tells the panes the frame was drawn. */
 	pn_drawn(&w->view.panes, now_us, ended, whole);
 
 	/* The keys no widget took are the view's. */
@@ -852,26 +934,36 @@ window_act(
 		act->kind = LIBRARY_ACT_NONE;
 		return;
 	}
+
+	/* A menu is shown here. */
 	if (act->kind == LIBRARY_ACT_MENU) {
 		window_menu(w, act->x, act->y);
 		act->kind = LIBRARY_ACT_NONE;
 		return;
 	}
+
+	/* A change goes to the library's thread. */
 	if (act->kind == LIBRARY_ACT_CHANGE) {
 		/* A change the library's thread makes; one it cannot take is said at once. */
 		error = shell_library_change(w->library, &act->change, w->ticket);
 		if (error != 0)
 			library_view_answer(&w->view, error, 0U);
+
+		/* The request is taken. */
 		act->kind = LIBRARY_ACT_NONE;
 		w->dirty = 1;
 		return;
 	}
+
+	/* A chooser asks for the file. */
 	if (act->kind == LIBRARY_ACT_IMPORT || act->kind == LIBRARY_ACT_EXPORT) {
 		/* The file is chosen in a chooser of its own over the window. */
 		window_choose(w, act->kind == LIBRARY_ACT_EXPORT);
 		act->kind = LIBRARY_ACT_NONE;
 		return;
 	}
+
+	/* What is left is an erasure. */
 	if (act->kind != LIBRARY_ACT_ERASE)
 		return;
 
@@ -879,6 +971,8 @@ window_act(
 	error = shell_library_erase(w->library, &act->erase);
 	if (error == 0)
 		return;
+
+	/* An erasure that could not be asked is said. */
 	library_view_erased(&w->view, error);
 	act->kind = LIBRARY_ACT_NONE;
 	w->dirty = 1;
@@ -933,6 +1027,8 @@ window_choose(
 		options.title = kl_tr("Export Bookmarks");
 		options.name = "bookmarks.html";
 	}
+
+	/* The files the chooser shows. */
 	filters[0].label = kl_tr("Bookmark files");
 	filters[0].extensions = "html htm";
 	filters[1].label = kl_tr("All files");
@@ -947,6 +1043,8 @@ window_choose(
 		w->view.choosing = 1;
 		return;
 	}
+
+	/* A chooser that cannot be opened is said. */
 	error = errno;
 	printf("ZBROWSER ERROR bookmarks-chooser error=%d\n", error);
 	fflush(stdout);
@@ -954,6 +1052,8 @@ window_choose(
 		library_view_exported(&w->view, error);
 	else
 		library_view_imported(&w->view, BOOKMARK_IMPORT_FAILED, 0U);
+
+	/* The window is drawn again. */
 	w->dirty = 1;
 }
 
@@ -969,6 +1069,7 @@ window_chosen(
 	struct shell_library_window *w;
 	int error;
 
+	/* The window the chooser belongs to. */
 	(void)filter;
 	w = data;
 	if (result != KL_FILE_CHOOSER_CHOSEN || path == NULL || path[0] == '\0') {
@@ -980,6 +1081,8 @@ window_chosen(
 	} else {
 		window_import(w, path);
 	}
+
+	/* The chooser is done with. */
 	kl_file_chooser_destroy(chooser);
 	w->chooser = NULL;
 	w->dirty = 1;
@@ -1006,6 +1109,8 @@ window_import(
 	date[0] = '\0';
 	if (local != NULL)
 		(void)strftime(date, sizeof(date), "%Y-%m-%d", local);
+
+	/* Names the folder the import goes into. */
 	failed = kl_tr_format(name, sizeof(name), kl_tr("Imported {1}"), date, (const char *)NULL);
 	if (failed != 0)
 		(void)snprintf(name, sizeof(name), "Imported %s", date);
@@ -1041,6 +1146,8 @@ window_keys(
 			if ((flags & PN_TOOK) != 0U)
 				continue;
 		}
+
+		/* The view takes the keys nothing else took. */
 		used = library_view_key(&w->view, &event);
 		if (used)
 			w->dirty = 1;
@@ -1126,6 +1233,8 @@ window_glass(
 		panels[i].height = window_pixel(panels[i].height, w->scale);
 		panels[i].radius = window_pixel(panels[i].radius, w->scale);
 	}
+
+	/* Tells the compositor where the glass is. */
 	error = kl_window_set_glass(w->window, panels, count);
 	if (error != 0) {
 		w->style.glass = 0;
@@ -1160,7 +1269,13 @@ window_present(
 	error = kl_window_present_parts(w->window, w->pixels, (size_t)w->width, pixel_parts, count);
 	if (error == EAGAIN)
 		w->resized = 1;
-	w->present_busy = (error == EBUSY);
+
+	/* A busy window presents again. */
+	w->present_busy = 0;
+	if (error == EBUSY)
+		w->present_busy = 1;
+
+	/* A busy window draws the frame again. */
 	if (w->present_busy)
 		w->dirty = 1;
 }
@@ -1174,6 +1289,8 @@ window_units(
 	/* At 100 % the pixels are the units. */
 	if (scale == 0U || scale == KL_SCALE_BASE)
 		return pixels;
+
+	/* Succeeded: the pixels in units. */
 	return pixels * (double)KL_SCALE_BASE / (double)scale;
 }
 
@@ -1186,5 +1303,7 @@ window_pixel(
 	/* At 100 % the units are the pixels. */
 	if (scale == 0U || scale == KL_SCALE_BASE)
 		return units;
+
+	/* Succeeded: the units in pixels, to the nearest. */
 	return (units * (int)scale + (int)KL_SCALE_BASE / 2) / (int)KL_SCALE_BASE;
 }

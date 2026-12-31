@@ -2303,6 +2303,8 @@ engine_sound_frame_us(
 	engine->sound_frame_us = 0;
 	if (track->codec == MEDIA_CODEC_AAC && track->sample_rate != 0U)
 		engine->sound_frame_us = (1024000000LL + (int64_t)track->sample_rate / 2) / (int64_t)track->sample_rate;
+
+	/* No presentation time has been taken yet. */
 	engine->sound_pts_valid = 0;
 }
 
