@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: a frame makes a context, the page's script draws with it, and the
+  frame is loaded again, ten times.  With the view's own threads the frame's
+  document and the page's script run on threads that take turns, and the
+  context is ended on the frame's thread.  Prints WEBGL PASS / WEBGL FAIL,
+  and WEBGL DONE.
+-->
+<html><body>
+<iframe id="host"></iframe>
+<script>
+var ROUNDS = 10;
+var round = 0;
+var host = document.getElementById('host');
+var child =
+  '<canvas id="c" width="64" height="64"></canvas><script>' +
+  'var gl = document.getElementById("c").getContext("webgl");' +
+  'gl.clearColor(1, 0, 0, 1);' +
+  'gl.clear(gl.COLOR_BUFFER_BIT);' +
+  'parent.postMessage("ready", "*");' +
+  '<' + '/script>';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS turns ' + name : 'WEBGL FAIL turns ' + name + ' ' + answer);
+}
+
+function pixel(gl) {
+  var read = new Uint8Array(4);
+  gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, read);
+  return Array.prototype.join.call(read, ',');
+}
+
+function again() {
+  if (round === ROUNDS) {
+    console.log('WEBGL DONE');
+    return;
+  }
+  round++;
+  host.srcdoc = child + '<!-- ' + round + ' -->';
+}
+
+window.addEventListener('message', function () {
+  var gl = host.contentWindow.gl;
+  check('error ' + round, function () { var e = gl.getError(); return e === 0 || e; });
+  check('draw ' + round, function () {
+    gl.clearColor(0, 1, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    var read = pixel(gl);
+    return read === '0,255,0,255' || read;
+  });
+  again();
+});
+
+again();
+</script>
+</body></html>

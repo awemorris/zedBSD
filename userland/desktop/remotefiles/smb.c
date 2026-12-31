@@ -9,10 +9,8 @@
  * The table of the SMB backend (backend.h) on a signed-in connection
  * (smb-connect.h).  The server object is the struct rf_smb_server itself.
  *
- * Removing and renaming are not offered yet and answer EROFS, and the table
- * says it is read only.  A link or a junction the server lets be opened is
- * shown as what it leads to, in a list as in a look.  Names are given to the
- * caller with no lock held.
+ * A link or a junction the server lets be opened is shown as what it leads to,
+ * in a list as in a look.  Names are given to the caller with no lock held.
  *
  * The read of a file is in smb-read.c, the other changes in smb-write.c.
  */
@@ -39,6 +37,10 @@
 #define SMB_MODE_FILE		0644U
 #define SMB_MODE_LOCKED		0444U
 
+/* The rights of a share to write the data of a file and to add to one. */
+#define SMB_SHARE_WRITE		0x00000002U
+#define SMB_SHARE_APPEND	0x00000004U
+
 /* One request other than a READ or a WRITE; a list's names are copied by the reply. */
 struct smb_ask {
 	struct rf_smb_ask ask;
@@ -57,11 +59,6 @@ static int smb_look(void *server, struct rf_call *call, const char *path, int fo
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
-static int smb_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
-static int smb_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
-static int smb_remove_file(void *server, struct rf_call *call, const char *path);
-static int smb_remove_folder(void *server, struct rf_call *call, const char *path);
-static int smb_rename(void *server, struct rf_call *call, const char *from, const char *to, unsigned flags);
 static int smb_space(void *server, struct rf_call *call, uint64_t *total, uint64_t *left);
 
 /* The SMB protocol's table; a constant that lives as long as the program. */
@@ -85,13 +82,13 @@ const struct rf_backend rf_smb_backend = {
 	rf_smb_resize,
 	rf_smb_flush,
 	smb_close_file,
-	smb_look_file,
-	smb_set_file,
+	rf_smb_look_file,
+	rf_smb_set_file,
 	rf_smb_set,
 	rf_smb_make_folder,
-	smb_remove_file,
-	smb_remove_folder,
-	smb_rename,
+	rf_smb_remove_file,
+	rf_smb_remove_folder,
+	rf_smb_rename,
 	smb_space
 };
 
@@ -301,6 +298,46 @@ rf_smb_request(
 	return error;
 }
 
+/*
+ * Tells what an open file is now, also when its name is gone or leads to
+ * another file.  The kind is the one the open told: the handle keeps it.
+ */
+int
+rf_smb_look_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	int error;
+
+	/* A connection that ended gets nothing. */
+	place = server;
+	error = rf_smb_dead(place);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* Asks about the handle, which changes nothing. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_LOOK_FILE;
+	request.handle = &file->handle;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the facts of the file the handle holds. */
+	smb_convert(&reply.info, info);
+	info->kind = file->info.kind;
+	return 0;
+}
+
 /* Connects and signs in. */
 static int
 smb_open_server(
@@ -388,14 +425,17 @@ smb_server_abilities(
 
 	rf_smb_unlock(place->smb);
 
-	/* Writing is offered to the framework only when the rest of the changes are; names that differ only in case are one. */
+	/* Names that differ only in case are one; a replacement is one step of the server. */
 	memset(abilities, 0, sizeof(*abilities));
-	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH;
+	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH | RF_CAN_REPLACE;
 	abilities->time_grain_ns = SMB_TIME_GRAIN_NS;
 	abilities->read_best = facts.read_max;
 	abilities->write_best = facts.write_max;
 	abilities->name_max = SMB_NAME_MOST;
-	abilities->read_only = 1;
+
+	/* Read only when the share says it gives no right to write. */
+	if (place->access != 0 && (place->access & (SMB_SHARE_WRITE | SMB_SHARE_APPEND)) == 0)
+		abilities->read_only = 1;
 }
 
 /* Tells each name of a folder. */
@@ -712,96 +752,6 @@ smb_close_file(
 	return 0;
 }
 
-/* Tells nothing of an open file: it is not done for SMB yet. */
-static int
-smb_look_file(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	struct rf_info *info)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)info;
-
-	/* Reports that nothing may be changed. */
-	return EROFS;
-}
-
-/* Changes no attribute of an open file. */
-static int
-smb_set_file(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	unsigned which,
-	const struct rf_info *info)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)which;
-	(void)info;
-
-	/* Reports that nothing may be changed. */
-	return EROFS;
-}
-
-/* Removes no file. */
-static int
-smb_remove_file(
-	void *server,
-	struct rf_call *call,
-	const char *path)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)path;
-
-	/* Reports that nothing may be removed. */
-	return EROFS;
-}
-
-/* Removes no folder. */
-static int
-smb_remove_folder(
-	void *server,
-	struct rf_call *call,
-	const char *path)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)path;
-
-	/* Reports that nothing may be removed. */
-	return EROFS;
-}
-
-/* Renames nothing. */
-static int
-smb_rename(
-	void *server,
-	struct rf_call *call,
-	const char *from,
-	const char *to,
-	unsigned flags)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)from;
-	(void)to;
-	(void)flags;
-
-	/* Reports that nothing may be renamed. */
-	return EROFS;
-}
-
 /* Tells the space of the share. */
 static int
 smb_space(
@@ -877,6 +827,15 @@ smb_queue(
 		break;
 	case RF_SMB_LOOK:
 		error = smb_client_look(client, tree, request->path, id);
+		break;
+	case RF_SMB_LOOK_FILE:
+		error = smb_client_look_handle(client, request->handle, id);
+		break;
+	case RF_SMB_REMOVE:
+		error = smb_client_remove(client, tree, request->path, request->folder, id);
+		break;
+	case RF_SMB_RENAME:
+		error = smb_client_rename(client, tree, request->path, request->to, request->replace, id);
 		break;
 	default:
 		error = EINVAL;

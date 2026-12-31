@@ -87,8 +87,10 @@ check(re.search(r'^text .* bold 1 #ff757575 "hint"$', bold, re.M) is not None, "
 mono = paint("::placeholder{font-family:monospace}", FIELD)
 check(re.search(r'^text .* face 1 .*"hint"$', mono, re.M) is not None, "font-family")
 
+# The caret is one wide; the dots of a textarea's resizing corner are not it.
 def caret(css, body):
-    return re.findall(r"^rect (\S+) (\S+) 1\.00 (\S+) .*$", paint(css, body, "e.focus();"), re.M)
+    bars = re.findall(r"^rect (\S+) (\S+) 1\.00 (\S+) .*$", paint(css, body, "e.focus();"), re.M)
+    return [bar for bar in bars if bar[2] != "1.00"]
 
 plain, smaller = caret("", FIELD), caret("::placeholder{font-size:10px}", FIELD)
 check(len(plain) == 1 and plain == smaller, "the caret is as the field's (%s, %s)" % (plain, smaller))

@@ -99,6 +99,9 @@ void rdpd_session_resize(struct rdpd_session *sess, uint32_t width, uint32_t hei
 /* Sends a FORCE_KEY control message to the headless compositor. */
 void rdpd_session_force_key(struct rdpd_session *sess);
 
+/* Sends the client's clipboard text (UTF-8, 1 to 64 KiB) to the headless compositor. */
+void rdpd_session_clip(struct rdpd_session *sess, const char *text, size_t len);
+
 /* Looks up a one-shot extend NT hash via /run/sessiond-rdp.sock. */
 int rdpd_extend_lookup(const char *user, uint8_t out_nt_hash[16]);
 

@@ -113,7 +113,8 @@
  * failed (an errno value) and whether the decoding add-in was the reason
  * (MEDIA_PROBLEM_*, 0 for none), the picture's size (that of the latest
  * picture media_engine_picture took; before the first, the video track's;
- * 0 without pictures), whether there are pictures and sound, the length
+ * 0 without pictures; both the size the picture is shown at, its sides
+ * exchanged when the track turns it by a quarter turn or three), whether there are pictures and sound, the length
  * (0 when unknown, as for a feed) and the position
  * (seconds), the number of the latest picture taken (it grows by one
  * each time media_engine_picture takes a newer one) and that picture's
@@ -136,6 +137,9 @@
  * asked for them and gives pictures in the CPU's memory instead, and
  * gpu_waits how many times the decoding had to wait for the caller to
  * free a picture because every slot of the decoder was in use.
+ *
+ * turn is how many quarter turns clockwise the video track's stored
+ * pictures are turned to be shown (0 to 3; 0 without pictures).
  */
 struct media_status {
 	unsigned state;
@@ -158,6 +162,7 @@ struct media_status {
 	unsigned gpu_hold;
 	int gpu_readback;
 	uint64_t gpu_waits;
+	unsigned turn;
 };
 
 struct media_engine;

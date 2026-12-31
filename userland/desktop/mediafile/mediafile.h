@@ -80,6 +80,7 @@ struct media_track {
 	int colour_present;
 	int full_range;
 	int decode_order_times;	/* No container composition times: assign this time sequence after picture reordering. */
+	unsigned turn;	/* How many quarter turns clockwise the stored picture is turned to be shown (0 to 3); width, height and the aspect are the stored picture's. */
 };
 
 /*
@@ -121,5 +122,22 @@ uint64_t media_file_dropped(const struct media_file *file);
 int media_file_read(struct media_file *file, struct media_packet *packet);
 int media_file_seek(struct media_file *file, int64_t time_us);
 void media_file_close(struct media_file *file);
+
+/* Gives the size a track's picture is shown at: its own, its sides exchanged by a quarter turn or three. */
+static inline void
+media_track_shown_size(
+	const struct media_track *track,
+	uint32_t *width,
+	uint32_t *height)
+{
+	/* The stored picture's sides, exchanged when it is turned on its side. */
+	if ((track->turn & 1U) != 0U) {
+		*width = track->height;
+		*height = track->width;
+	} else {
+		*width = track->width;
+		*height = track->height;
+	}
+}
 
 #endif

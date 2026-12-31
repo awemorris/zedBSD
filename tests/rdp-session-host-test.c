@@ -17,7 +17,10 @@
  * they hold no name, address, password or certificate.  And the text
  * clipboard of a connection with a PIN: both ways, an offer made before the
  * connection, sessions stopped with texts on the way, and no text of it left
- * in freed memory.
+ * in freed memory.  And the sound of a connection with a PIN, against
+ * stand-in playback streams: the blocks reach the stream and are confirmed,
+ * a stop closes the stream, a connection without a PIN asks for none, and a
+ * server without the sound channel opens no stream at all.
  *
  * Built by rdp-session-host-test.sh with short time limits and with free and
  * realloc wrapped, so that every block the client gives back is searched.
@@ -68,6 +71,11 @@
 
 /* The clipboard's channel: the second one the client names. */
 #define CLIP_CHANNEL	(RDP_MCS_DRDYNVC_CHANNEL + 1U)
+
+/* The sound channel's id of the server, its blocks, and their bytes (5 ms of 48 kHz stereo). */
+#define AUDIO_CHANNEL	7U
+#define AUDIO_TEST_BLOCKS	20U
+#define AUDIO_TEST_BYTES	960U
 
 /* The most of one session's diagnostic lines that the test reads. */
 #define TEST_LINES	16384U
@@ -187,6 +195,23 @@ struct clip_server {
 	char answer[256];	/* Else its text. */
 };
 
+/* The server's side of the sound, and what it saw of the client's. */
+struct audio_server {
+	size_t at;		/* How far of the client's bytes were read. */
+	atomic_int answered;	/* The client's answer to the channel. */
+	atomic_int refused;	/* It refused the channel. */
+	atomic_int confirms;	/* The blocks confirmed. */
+	uint8_t blocks[64];	/* Their numbers, in order. */
+};
+
+/* The stand-in playback stream: what was written, and whether it plays. */
+struct kl_audio_stream {
+	uint64_t written;
+	uint64_t consumed;
+	unsigned channels;
+	int running;
+};
+
 /* The posts of the session threads. */
 struct post_record {
 	uint32_t code;
@@ -246,6 +271,19 @@ static atomic_int decoder_produce;
 static atomic_int scale_calls;
 static atomic_size_t realloc_fail_above;
 static int stand_in_storage;
+
+/* What the stand-in playback streams saw. */
+static struct audio_server audio_server;
+static atomic_uint audio_opens;
+static atomic_uint audio_closes;
+static atomic_uint audio_starts;
+static atomic_uint audio_drains;
+static atomic_uint audio_rate;
+static atomic_uint audio_channels;
+static atomic_int audio_holds;		/* The device takes nothing. */
+static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t audio_bytes[AUDIO_TEST_BLOCKS * AUDIO_TEST_BYTES];
+static size_t audio_length;
 
 /* Freed blocks that still held the password; the server's threads are not searched. */
 static atomic_int password_left;
@@ -353,6 +391,12 @@ static void capture_lines(struct server *server, const char *value, const char *
 static void expect_lines(const char *lines, const char *const *expected, size_t count);
 static void expect_no_secrets(const char *lines, uint16_t port);
 static void test_diagnostic_lines(void);
+static void script_audio(struct server *server);
+static void audio_server_read(struct server *server);
+static void audio_server_send(struct server *server, const uint8_t *message, size_t length);
+static void audio_reset(void);
+static void audio_wait_for(atomic_uint *count, unsigned least);
+static void test_audio(void);
 
 /* Runs the cases; with "stress" only the start and stop loop. */
 int
@@ -402,6 +446,11 @@ main(
 		test_clipboard();
 		test_clipboard_cancel();
 		test_cancel();
+
+		/* None of those servers had a sound channel: no stream was asked for. */
+		assert(atomic_load(&audio_opens) == 0U);
+		printf("no sound channel, no stream: ok\n");
+		test_audio();
 	}
 
 	assert(atomic_load(&password_left) == 0);
@@ -696,6 +745,106 @@ kl_app_post(
 	post_count++;
 	pthread_cond_broadcast(&post_changed);
 	pthread_mutex_unlock(&post_lock);
+	return 0;
+}
+
+/* The stand-in streams: they keep the bytes and play them once running. */
+int
+kl_audio_stream_open(
+	const struct kl_audio_format *format,
+	struct kl_audio_stream **stream)
+{
+	struct kl_audio_stream *made;
+
+	assert(format->format == KL_AUDIO_FORMAT_S16_LE);
+	made = calloc(1U, sizeof(*made));
+	assert(made != NULL);
+	made->channels = format->channels;
+	atomic_store(&audio_rate, format->rate);
+	atomic_store(&audio_channels, format->channels);
+	atomic_fetch_add(&audio_opens, 1U);
+	*stream = made;
+	return 0;
+}
+
+void
+kl_audio_stream_close(
+	struct kl_audio_stream *stream)
+{
+	atomic_fetch_add(&audio_closes, 1U);
+	free(stream);
+}
+
+int
+kl_audio_stream_start(
+	struct kl_audio_stream *stream)
+{
+	stream->running = 1;
+	atomic_fetch_add(&audio_starts, 1U);
+	return 0;
+}
+
+int
+kl_audio_stream_stop(
+	struct kl_audio_stream *stream)
+{
+	stream->running = 0;
+	return 0;
+}
+
+int
+kl_audio_stream_drain(
+	struct kl_audio_stream *stream)
+{
+	stream->running = 1;
+	atomic_fetch_add(&audio_drains, 1U);
+	return 0;
+}
+
+size_t
+kl_audio_stream_write(
+	struct kl_audio_stream *stream,
+	const void *frames,
+	size_t count)
+{
+	size_t bytes;
+
+	bytes = count * 2U * stream->channels;
+	pthread_mutex_lock(&audio_lock);
+	assert(bytes <= sizeof(audio_bytes) - audio_length);
+	memcpy(audio_bytes + audio_length, frames, bytes);
+	audio_length += bytes;
+	pthread_mutex_unlock(&audio_lock);
+	stream->written += count;
+	return count;
+}
+
+uint64_t
+kl_audio_stream_written(
+	const struct kl_audio_stream *stream)
+{
+	return stream->written;
+}
+
+uint64_t
+kl_audio_stream_consumed(
+	const struct kl_audio_stream *stream)
+{
+	struct kl_audio_stream *own;
+
+	own = (struct kl_audio_stream *)stream;
+	if (own->running != 0 && atomic_load(&audio_holds) == 0)
+		own->consumed = own->written;
+	return own->consumed;
+}
+
+int
+kl_audio_stream_dispatch(
+	struct kl_audio_stream *stream,
+	unsigned *events)
+{
+	(void)stream;
+	*events = 0U;
 	return 0;
 }
 
@@ -4226,4 +4375,228 @@ test_clipboard_cancel(void)
 	assert(atomic_load(&clip_left) == 0);
 	assert(atomic_load(&password_left) == 0);
 	printf("clipboard stopped midway: ok\n");
+}
+
+/*
+ * The server's sound: once the graphics are up it opens the sound channel,
+ * offers one format, sends its blocks and closes the sound.
+ */
+static void
+script_audio(
+	struct server *server)
+{
+	static const uint8_t formats[42] = {
+		0x07U, 0U, 38U, 0U,
+		0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+		1U, 0U, 0U, 6U, 0U, 0U,
+		1U, 0U, 2U, 0U, 0x80U, 0xBBU, 0U, 0U, 0U, 0xEEU, 2U, 0U, 4U, 0U, 16U, 0U, 0U, 0U
+	};
+	static const uint8_t close_sound[4] = { 0x01U, 0U, 0U, 0U };
+	uint8_t wave[4U + 12U + AUDIO_TEST_BYTES];
+	struct rdp_buf dyn;
+	unsigned block;
+	unsigned at;
+
+	if (server->rdp == NULL || server->connected == 0)
+		return;
+	audio_server_read(server);
+	if (server->step != 0 || rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	server->step = 1;
+
+	/* The channel, then the server's format. */
+	not_searched = 1;
+	rdp_buf_init(&dyn);
+	assert(rdp_dynvc_encode_create_req(&dyn, AUDIO_CHANNEL, RDP_DYNVC_NAME_AUDIO) == RDP_OK);
+	server_send_dynvc(server, &dyn);
+	rdp_buf_free(&dyn);
+	audio_server_send(server, formats, sizeof(formats));
+
+	/* Each block is a Wave2 of its own bytes, stamped by its number. */
+	for (block = 0U; block < AUDIO_TEST_BLOCKS; block++) {
+		memset(wave, 0, sizeof(wave));
+		wave[0] = 0x0DU;
+		wave[2] = (uint8_t)((12U + AUDIO_TEST_BYTES) & 0xFFU);
+		wave[3] = (uint8_t)((12U + AUDIO_TEST_BYTES) >> 8);
+		wave[4] = (uint8_t)(block * 5U);
+		wave[8] = (uint8_t)(block + 1U);
+		for (at = 0U; at < AUDIO_TEST_BYTES; at++)
+			wave[16U + at] = (uint8_t)(block * 7U + at);
+		audio_server_send(server, wave, sizeof(wave));
+	}
+	audio_server_send(server, close_sound, sizeof(close_sound));
+}
+
+/* Takes the sound channel's messages out of the client's bytes. */
+static void
+audio_server_read(
+	struct server *server)
+{
+	struct rdp_mcs_pdu pdu;
+	const unsigned char *packet;
+	const uint8_t *data;
+	size_t length;
+	int confirms;
+	int error;
+
+	while (server->seen_length - audio_server.at >= 4U) {
+		packet = server->seen + audio_server.at;
+		if (packet[0] == 3U)
+			length = ((size_t)packet[2] << 8) | packet[3];
+		else if ((packet[1] & 0x80U) != 0U)
+			length = ((size_t)(packet[1] & 0x7FU) << 8) | packet[2];
+		else
+			length = packet[1];
+		assert(length >= 2U);
+		if (length > server->seen_length - audio_server.at)
+			return;
+		audio_server.at += length;
+
+		/* Only data on the dynamic channels' channel can be the sound's. */
+		if (packet[0] != 3U || length < 8U || packet[5] != 0xF0U)
+			continue;
+		error = rdp_mcs_decode_pdu(packet + 7, length - 7U, &pdu);
+		if (error != RDP_OK || pdu.choice != 25U || pdu.channel_id != RDP_MCS_DRDYNVC_CHANNEL)
+			continue;
+
+		/* A whole chunk: the channel header, then the dynamic channel's PDU. */
+		if (pdu.payload_len < 10U)
+			continue;
+		data = pdu.payload + 8;
+		if (data[0] == 0x10U && data[1] == AUDIO_CHANNEL) {
+			atomic_store(&audio_server.refused, data[2] != 0U || data[3] != 0U);
+			atomic_store(&audio_server.answered, 1);
+		}
+		if (data[0] == 0x30U && data[1] == AUDIO_CHANNEL && data[2] == 0x05U) {
+			assert(pdu.payload_len == 8U + 10U);
+			confirms = atomic_load(&audio_server.confirms);
+			assert(confirms < 64);
+			audio_server.blocks[confirms] = data[8];
+			atomic_store(&audio_server.confirms, confirms + 1);
+		}
+	}
+}
+
+/* Sends one message of the sound channel. */
+static void
+audio_server_send(
+	struct server *server,
+	const uint8_t *message,
+	size_t length)
+{
+	struct rdp_buf dyn;
+
+	not_searched = 1;
+	rdp_buf_init(&dyn);
+	assert(rdp_dynvc_encode_data(&dyn, AUDIO_CHANNEL, message, length) == RDP_OK);
+	server_send_dynvc(server, &dyn);
+	rdp_buf_free(&dyn);
+}
+
+/* A new case's sound. */
+static void
+audio_reset(void)
+{
+	memset(&audio_server, 0, sizeof(audio_server));
+	atomic_store(&audio_opens, 0U);
+	atomic_store(&audio_closes, 0U);
+	atomic_store(&audio_starts, 0U);
+	atomic_store(&audio_drains, 0U);
+	atomic_store(&audio_holds, 0);
+	pthread_mutex_lock(&audio_lock);
+	audio_length = 0U;
+	pthread_mutex_unlock(&audio_lock);
+}
+
+/* Waits until a count of the sound reaches least. */
+static void
+audio_wait_for(
+	atomic_uint *count,
+	unsigned least)
+{
+	int64_t until;
+
+	until = now_ms() + 10000;
+	while (atomic_load(count) < least && now_ms() < until)
+		usleep(5000);
+	assert(atomic_load(count) >= least);
+}
+
+/* The sound of a connection with a PIN, a stop while it plays, and none without a PIN. */
+static void
+test_audio(void)
+{
+	static struct server server;
+	static struct server stopped;
+	static struct server sink;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	int64_t until;
+	unsigned block;
+	unsigned at;
+
+	/* Every block reaches the stream as it came, and is confirmed in order. */
+	audio_reset();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_audio;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	until = now_ms() + 10000;
+	while (atomic_load(&audio_server.confirms) < (int)AUDIO_TEST_BLOCKS && now_ms() < until)
+		usleep(5000);
+	assert(atomic_load(&audio_server.confirms) == (int)AUDIO_TEST_BLOCKS);
+	assert(atomic_load(&audio_server.refused) == 0);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	for (block = 0U; block < AUDIO_TEST_BLOCKS; block++)
+		assert(audio_server.blocks[block] == block + 1U);
+	assert(atomic_load(&audio_opens) == 1U && atomic_load(&audio_closes) == 1U);
+	assert(atomic_load(&audio_rate) == 48000U && atomic_load(&audio_channels) == 2U);
+	assert(atomic_load(&audio_starts) == 1U && atomic_load(&audio_drains) == 1U);
+	assert(audio_length == sizeof(audio_bytes));
+	for (block = 0U; block < AUDIO_TEST_BLOCKS; block++) {
+		for (at = 0U; at < AUDIO_TEST_BYTES; at++)
+			assert(audio_bytes[block * AUDIO_TEST_BYTES + at] == (uint8_t)(block * 7U + at));
+	}
+	forget_posts();
+	printf("sound: ok\n");
+
+	/* A stop while the sound plays closes the stream once, and confirms nothing. */
+	audio_reset();
+	atomic_store(&audio_holds, 1);
+	memset(&stopped, 0, sizeof(stopped));
+	stopped.mode = SERVER_SESSION;
+	stopped.script = script_audio;
+	session = start_script(&stopped, RDP_VERIFY_PIN, certificate_fingerprint);
+	audio_wait_for(&audio_starts, 1U);
+	usleep(100000);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	assert(end.reason == RDP_END_CANCELLED);
+	rdp_app_session_stop(session);
+	server_stop(&stopped);
+	assert(atomic_load(&audio_opens) == 1U && atomic_load(&audio_closes) == 1U);
+	assert(atomic_load(&audio_server.confirms) == 0);
+	forget_posts();
+	printf("sound stopped while playing: ok\n");
+
+	/* A connection without a PIN refuses the channel and opens no stream. */
+	audio_reset();
+	memset(&sink, 0, sizeof(sink));
+	sink.mode = SERVER_SESSION;
+	sink.script = script_audio;
+	session = start_script(&sink, RDP_VERIFY_NONE, NULL);
+	until = now_ms() + 10000;
+	while (atomic_load(&audio_server.answered) == 0 && now_ms() < until)
+		usleep(5000);
+	assert(atomic_load(&audio_server.answered) == 1);
+	assert(atomic_load(&audio_server.refused) == 1);
+	rdp_app_session_stop(session);
+	server_stop(&sink);
+	assert(atomic_load(&audio_opens) == 0U);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	printf("sound without a PIN: ok\n");
 }

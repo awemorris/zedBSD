@@ -16,7 +16,8 @@
  *
  * The right side of && and || is evaluated whatever the left one is, unless
  * it does more than give a value (emit-effect.c): then a selection evaluates
- * it only when it decides the answer.
+ * it only when it decides the answer.  One that a constant left side leaves
+ * unevaluated has no values, and is not emitted at all.
  */
 
 #include "wgsl/emit-internal.h"
@@ -77,6 +78,8 @@ static uint32_t operator_unary_node(struct wgsl_emitter *emitter, uint32_t node)
 static uint32_t operator_components(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t operator_logical(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t operator_matrix(struct wgsl_emitter *emitter, uint32_t node);
+static uint32_t operator_matrix_values(struct wgsl_emitter *emitter, uint32_t operator, uint32_t type, uint32_t left_type, uint32_t right_type, uint32_t left, uint32_t right);
+static uint32_t operator_of_compound(uint32_t sign);
 static uint32_t operator_columns(struct wgsl_emitter *emitter, uint32_t opcode, uint32_t type, uint32_t left, uint32_t right);
 static int operator_safe(struct wgsl_emitter *emitter, uint32_t operator, uint32_t node);
 static uint32_t operator_opcode(struct wgsl_emitter *emitter, uint32_t operator, uint32_t component);
@@ -227,6 +230,57 @@ wgsl_emit_binary(
 	return id;
 }
 
+/*
+ * Gives the value a compound assignment stores: the operator it is named after
+ * on the value left, read from the place of this type, and on its right side,
+ * which is evaluated here.
+ */
+uint32_t
+wgsl_emit_compound(
+	struct wgsl_emitter *emitter,
+	uint32_t node,
+	uint32_t type,
+	uint32_t left)
+{
+	const struct wgsl_node *statement;
+	const struct wgsl_type *left_found;
+	const struct wgsl_type *right_found;
+	uint32_t operator;
+	uint32_t right_node;
+	uint32_t right_type;
+	uint32_t right;
+	uint32_t left_count;
+	uint32_t right_count;
+	uint32_t id;
+	int safe;
+
+	/* The operator, and whether a constant right side makes its guard needless. */
+	statement = &emitter->tree->nodes[node];
+	operator = operator_of_compound(statement->detail);
+	right_node = statement->b;
+	right_type = wgsl_emit_type_of(emitter, right_node);
+	safe = operator_safe(emitter, operator, right_node);
+	right = wgsl_emit_value(emitter, right_node);
+
+	/* A matrix on either side has operators of its own. */
+	left_found = wgsl_type_at(&emitter->checked->types, type);
+	right_found = wgsl_type_at(&emitter->checked->types, right_type);
+	if (left_found->kind == WGSL_TYPE_MATRIX || right_found->kind == WGSL_TYPE_MATRIX) {
+		id = operator_matrix_values(emitter, operator, type, type, right_type, left, right);
+		return id;
+	}
+
+	/* A scalar beside a vector is spread over it. */
+	left_count = wgsl_emit_component_count(emitter, type);
+	right_count = wgsl_emit_component_count(emitter, right_type);
+	if (left_count != 0U && right_count == 0U)
+		right = wgsl_emit_splat(emitter, right, type);
+	id = wgsl_emit_binary(emitter, operator, type, left, right, safe);
+
+	/* Succeeded: the value to store. */
+	return id;
+}
+
 /* The value of a unary expression. */
 static uint32_t
 operator_unary_node(
@@ -313,10 +367,28 @@ operator_logical(
 	uint32_t right;
 	uint32_t then_label;
 	uint32_t merge_label;
+	uint32_t number;
 	uint32_t id;
+	union wgsl_slot slot;
+	int settled;
+
+	/* A constant left side that settles the answer is the answer. */
+	expression = &emitter->tree->nodes[node];
+	number = emitter->checked->node_constants[expression->a];
+	settled = 0;
+	if (number != 0U && emitter->checked->node_stages[expression->a] == WGSL_STAGE_CONST) {
+		slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+		if (expression->detail == WGSL_TOKEN_AND_AND && slot.integer == 0)
+			settled = 1;
+		if (expression->detail == WGSL_TOKEN_OR_OR && slot.integer != 0)
+			settled = 1;
+	}
+	if (settled != 0) {
+		id = wgsl_emit_value(emitter, expression->a);
+		return id;
+	}
 
 	/* Both sides, one instruction on them. */
-	expression = &emitter->tree->nodes[node];
 	if (emitter->effects[expression->b] == 0U) {
 		left = wgsl_emit_value(emitter, expression->a);
 		right = wgsl_emit_value(emitter, expression->b);
@@ -365,17 +437,11 @@ operator_matrix(
 	uint32_t node)
 {
 	const struct wgsl_node *expression;
-	const struct wgsl_type *left_found;
-	const struct wgsl_type *right_found;
 	uint32_t left_type;
 	uint32_t right_type;
-	uint32_t left_kind;
-	uint32_t right_kind;
 	uint32_t type;
-	uint32_t type_id;
 	uint32_t left;
 	uint32_t right;
-	uint32_t opcode;
 	uint32_t id;
 
 	/* The shapes of the sides and of the result. */
@@ -383,25 +449,51 @@ operator_matrix(
 	type = wgsl_emit_type_of(emitter, node);
 	left_type = wgsl_emit_type_of(emitter, expression->a);
 	right_type = wgsl_emit_type_of(emitter, expression->b);
+
+	/* The operands, left then right. */
+	left = wgsl_emit_value(emitter, expression->a);
+	right = wgsl_emit_value(emitter, expression->b);
+	id = operator_matrix_values(emitter, expression->detail, type, left_type, right_type, left, right);
+
+	/* Succeeded: the result. */
+	return id;
+}
+
+/* An operator with a matrix on two values: the result's type and the types of the sides say which. */
+static uint32_t
+operator_matrix_values(
+	struct wgsl_emitter *emitter,
+	uint32_t operator,
+	uint32_t type,
+	uint32_t left_type,
+	uint32_t right_type,
+	uint32_t left,
+	uint32_t right)
+{
+	const struct wgsl_type *left_found;
+	const struct wgsl_type *right_found;
+	uint32_t left_kind;
+	uint32_t right_kind;
+	uint32_t type_id;
+	uint32_t opcode;
+	uint32_t id;
+
+	/* The shapes of the sides. */
 	left_found = wgsl_type_at(&emitter->checked->types, left_type);
 	right_found = wgsl_type_at(&emitter->checked->types, right_type);
 	left_kind = left_found->kind;
 	right_kind = right_found->kind;
 
-	/* The operands, left then right. */
-	left = wgsl_emit_value(emitter, expression->a);
-	right = wgsl_emit_value(emitter, expression->b);
-
 	/* + and - work on each column. */
-	if (expression->detail == WGSL_TOKEN_PLUS) {
+	if (operator == WGSL_TOKEN_PLUS) {
 		id = operator_columns(emitter, SPV_OP_F_ADD, type, left, right);
 		return id;
 	}
-	if (expression->detail == WGSL_TOKEN_MINUS) {
+	if (operator == WGSL_TOKEN_MINUS) {
 		id = operator_columns(emitter, SPV_OP_F_SUB, type, left, right);
 		return id;
 	}
-	if (expression->detail != WGSL_TOKEN_STAR)
+	if (operator != WGSL_TOKEN_STAR)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 
 	/* The product of each pair of shapes; a scalar is always the second operand of its instruction. */
@@ -465,6 +557,39 @@ operator_columns(
 
 	/* Succeeded: the matrix. */
 	return id;
+}
+
+/* The operator a compound assignment's sign is named after. */
+static uint32_t
+operator_of_compound(
+	uint32_t sign)
+{
+	/* Each sign applies its operator. */
+	switch (sign) {
+	case WGSL_TOKEN_PLUS_ASSIGN:
+		return WGSL_TOKEN_PLUS;
+	case WGSL_TOKEN_MINUS_ASSIGN:
+		return WGSL_TOKEN_MINUS;
+	case WGSL_TOKEN_STAR_ASSIGN:
+		return WGSL_TOKEN_STAR;
+	case WGSL_TOKEN_SLASH_ASSIGN:
+		return WGSL_TOKEN_SLASH;
+	case WGSL_TOKEN_PERCENT_ASSIGN:
+		return WGSL_TOKEN_PERCENT;
+	case WGSL_TOKEN_AND_ASSIGN:
+		return WGSL_TOKEN_AND;
+	case WGSL_TOKEN_OR_ASSIGN:
+		return WGSL_TOKEN_OR;
+	case WGSL_TOKEN_CARET_ASSIGN:
+		return WGSL_TOKEN_CARET;
+	case WGSL_TOKEN_SHIFT_LEFT_ASSIGN:
+		return WGSL_TOKEN_SHIFT_LEFT;
+	default:
+		break;
+	}
+
+	/* The last sign, >>=. */
+	return WGSL_TOKEN_SHIFT_RIGHT;
 }
 
 /*
