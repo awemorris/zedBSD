@@ -2381,6 +2381,7 @@ change_leave_top_layer(
 		if (node->type == DOM_ELEMENT) {
 			element = (struct dom_element *)node;
 			element->popover_open = 0;
+			element->popover_invoker = NULL;
 			element->dialog_modal = 0;
 			element->fullscreen = 0;
 			element->scroll_x = 0.0;

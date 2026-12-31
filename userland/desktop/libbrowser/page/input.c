@@ -100,8 +100,20 @@ struct input_radio_groups {
 #define INPUT_STOP_FOCUS	0x1U
 #define INPUT_STOP_SCOPE	0x2U
 #define INPUT_STOP_MARK		0x4U
+#define INPUT_STOP_POPOVER	0x8U
 #define INPUT_DEPTH_SCOPES	128
 #define INPUT_SCOPE_ROOM	16U
+
+/*
+ * The popovers of a document that Tab's order takes from their places: each was shown by an element that is still
+ * in the document and outside the popover, its invoker, and the order puts it after that element.  One per invoker.
+ * Gathered for one move of the focus; a popover past the room stays in its place.
+ */
+#define INPUT_POPOVERS		16U
+struct input_popovers {
+	struct dom_element *shown[INPUT_POPOVERS];
+	size_t count;
+};
 
 /* The keys that scroll, by the DOM's names (Space is told apart by Shift and by what is focused). */
 struct input_scroll_key {
@@ -178,7 +190,12 @@ static int input_link_by_window(struct page *page, const struct dom_node *node, 
 static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
-static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
+static struct dom_node *input_scope_after(const struct dom_node *node, const struct dom_node *root);
+static int input_scope_order(struct page *page, struct layout_tree *tree, const struct input_popovers *popovers, const struct dom_element *opening, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
+static void input_popovers_collect(struct dom_document *document, struct dom_node *root, unsigned depth, struct input_popovers *popovers, int *found);
+static void input_popovers_add(struct dom_document *document, struct dom_element *popover, struct input_popovers *popovers);
+static struct dom_element *input_popover_of(const struct input_popovers *popovers, const struct dom_element *invoker);
+static int input_popover_away(const struct input_popovers *popovers, const struct dom_node *node);
 static struct dom_node *input_gap_next(struct dom_node *parent, struct dom_node *previous);
 static void input_space_disarm(struct page *page);
 static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
@@ -1178,8 +1195,8 @@ page_focus_any(
  * for the document itself (a stop whose document is set) when it has
  * none; one that shows another agent's is a stop itself, and one that shows
  * none yet is left out.
- * It is the document's scope, with the scopes of its shadow hosts and slots
- * in their places (input_scope_order).
+ * It is the document's scope, with the scopes of its shadow hosts, slots and
+ * shown popovers in their places (input_scope_order).
  */
 static int
 input_order(
@@ -1190,15 +1207,142 @@ input_order(
 	int depth)
 {
 	struct layout_tree *tree;
+	struct input_popovers popovers;
 	layout_unit left;
 	layout_unit top;
 	int found;
+	int invoked;
+	int error;
 
 	/* A document not laid out (an iframe's not painted yet) has no order. */
 	found = page_frame_tree(page, document, &tree, &left, &top);
 	if (!found)
 		return 0;
-	return input_scope_order(page, tree, &document->node, stops, count, depth, 0);
+
+	/* The popovers shown by an element of the document, which go after it; none once no popover keeps one. */
+	popovers.count = 0;
+	if (document->popover_invoked != 0) {
+		invoked = 0;
+		input_popovers_collect(document, &document->node, 0U, &popovers, &invoked);
+		document->popover_invoked = invoked;
+	}
+
+	/* The document's scope. */
+	error = input_scope_order(page, tree, &popovers, NULL, &document->node, stops, count, depth, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document's order is added. */
+	return 0;
+}
+
+/*
+ * Gathers the popovers of a tree of the document, shadow trees included, that were shown by an element; found is 1
+ * when any popover keeps one, whether or not it can be put after it.
+ */
+static void
+input_popovers_collect(
+	struct dom_document *document,
+	struct dom_node *root,
+	unsigned depth,
+	struct input_popovers *popovers,
+	int *found)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	/* Each element below the root, in tree order. */
+	for (node = root; node != NULL; node = input_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+
+		/* A popover shown by an element. */
+		if (element->popover_invoker != NULL) {
+			*found = 1;
+			input_popovers_add(document, element, popovers);
+		}
+
+		/* The popovers of its shadow tree, whose depth is bounded. */
+		if (element->shadow_root != NULL && depth < INPUT_DEPTH_SCOPES)
+			input_popovers_collect(document, element->shadow_root, depth + 1U, popovers, found);
+	}
+}
+
+/*
+ * Adds a popover to those to put after their invokers.  One whose invoker has left the document, or is in the
+ * popover itself, stays in its place; of two shown by one element the one shown later (the higher in the top
+ * layer) is added, and the other stays in its place.
+ */
+static void
+input_popovers_add(
+	struct dom_document *document,
+	struct dom_element *popover,
+	struct input_popovers *popovers)
+{
+	const struct dom_node *walk;
+	size_t index;
+
+	/* Up from the invoker, by the slots and the hosts it is shown in, to the document without passing the popover. */
+	walk = &popover->popover_invoker->node;
+	while (walk != NULL && walk != &document->node) {
+		if (walk == &popover->node)
+			return;
+		walk = dom_event_parent(walk, walk, 1);
+	}
+	if (walk == NULL)
+		return;
+
+	/* The one already added for the same invoker gives way when this one was shown later. */
+	for (index = 0; index < popovers->count; index++) {
+		if (popovers->shown[index]->popover_invoker != popover->popover_invoker)
+			continue;
+		if (popover->top_place > popovers->shown[index]->top_place)
+			popovers->shown[index] = popover;
+		return;
+	}
+
+	/* A new one, while there is room. */
+	if (popovers->count < INPUT_POPOVERS) {
+		popovers->shown[popovers->count] = popover;
+		popovers->count++;
+	}
+}
+
+/* Reports the popover an element shows, which Tab's order puts after it, or NULL. */
+static struct dom_element *
+input_popover_of(
+	const struct input_popovers *popovers,
+	const struct dom_element *invoker)
+{
+	size_t index;
+
+	/* The popovers are few. */
+	for (index = 0; index < popovers->count; index++) {
+		if (popovers->shown[index]->popover_invoker == invoker)
+			return popovers->shown[index];
+	}
+
+	/* The element shows none. */
+	return NULL;
+}
+
+/* Tells whether a node is a popover whose place in Tab's order is after its invoker. */
+static int
+input_popover_away(
+	const struct input_popovers *popovers,
+	const struct dom_node *node)
+{
+	size_t index;
+
+	/* The popovers are few. */
+	for (index = 0; index < popovers->count; index++) {
+		if (&popovers->shown[index]->node == node)
+			return 1;
+	}
+
+	/* The node stays where it is. */
+	return 0;
 }
 
 /* Tells whether an element owns a focus navigation scope of its own: a shadow host, or a slot. */
@@ -1241,6 +1385,15 @@ input_scope_next(
 {
 	if (node->first_child != NULL && (node->type != DOM_ELEMENT || !input_scope_owner((const struct dom_element *)node)))
 		return node->first_child;
+	return input_scope_after(node, root);
+}
+
+/* Finds the node after a node's subtree in a scope's tree order, within a root, or NULL at its end. */
+static struct dom_node *
+input_scope_after(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
 	while (node != NULL && node != root) {
 		if (node->next != NULL)
 			return node->next;
@@ -1289,11 +1442,16 @@ input_gap_next(
 	return NULL;
 }
 
-/* Adds the members of a subtree of a scope (from top, top included) to own (own_room of them fit; it grows). */
+/*
+ * Adds the members of a subtree of a scope (from top, top included) to own (own_room of them fit; it grows).  A
+ * popover that goes after its invoker is left out, but for opening, the popover whose scope is gathered (NULL: none).
+ */
 static int
 input_scope_gather(
 	struct page *page,
 	struct layout_tree *tree,
+	const struct input_popovers *popovers,
+	const struct dom_element *opening,
 	struct dom_node *top,
 	struct input_stop **own,
 	size_t *own_count,
@@ -1302,8 +1460,10 @@ input_scope_gather(
 {
 	struct input_stop *grown;
 	struct dom_element *element;
+	struct dom_element *popover;
 	size_t room;
 	struct dom_node *node;
+	struct dom_node *following;
 	long mark_order;
 	long order;
 	long value;
@@ -1311,8 +1471,21 @@ input_scope_gather(
 	int owner;
 	int set;
 	int stop;
+	int away;
+	int held;
 
-	for (node = top; node != NULL && *own_count < INPUT_FOCUS_MAX; node = input_scope_next(node, top)) {
+	for (node = top; node != NULL && *own_count < INPUT_FOCUS_MAX; node = following) {
+		/* A popover shown by an element is not in its place here, nor is what it holds: it goes after that element. */
+		away = 0;
+		if (popovers->count != 0 && (opening == NULL || node != &opening->node))
+			away = input_popover_away(popovers, node);
+		if (away) {
+			following = input_scope_after(node, top);
+			continue;
+		}
+
+		/* The node after this one, and this one's place in the scope's order. */
+		following = input_scope_next(node, top);
 		(*position)++;
 
 		/* Inserts a starting-point mark ahead of the node itself (including non-element nodes). */
@@ -1363,22 +1536,31 @@ input_scope_gather(
 		if (element == page->tab_start)
 			stop = 1;
 		owner = input_scope_owner(element);
+		popover = NULL;
+		if (popovers->count != 0)
+			popover = input_popover_of(popovers, element);
 
 		/*
-		 * An owner of a scope takes its tabindex's place, or the first when it has none.  A negative one leaves its scope
-		 * out too, unless the order starts in it: the move goes on from there.
+		 * An owner of a scope, or the invoker of a shown popover, takes its tabindex's place, or the first when it has none.
+		 * A negative one leaves its scope and its popover out too, unless the order starts in it: the move goes on from there.
 		 */
-		if (owner) {
+		if (owner || popover != NULL) {
 			set = input_tabindex(page, element, &value);
 			if (set == INPUT_TABINDEX_SET && value < 0) {
-				owner = input_scope_holds_start(page, element);
-				if (!owner && !stop)
+				if (owner)
+					owner = input_scope_holds_start(page, element);
+				if (popover != NULL && popover != page->tab_start) {
+					held = input_scope_holds_start(page, popover);
+					if (!held)
+						popover = NULL;
+				}
+				if (!owner && popover == NULL && !stop)
 					continue;
 			}
 			if (!focusable)
 				order = set == INPUT_TABINDEX_SET ? value : 0;
 		}
-		if (!stop && !owner)
+		if (!stop && !owner && popover == NULL)
 			continue;
 
 		/* The room doubles when it is full. */
@@ -1398,7 +1580,7 @@ input_scope_gather(
 		(*own)[*own_count].document = NULL;
 		(*own)[*own_count].order = order;
 		(*own)[*own_count].position = *position;
-		(*own)[*own_count].kind = (stop ? INPUT_STOP_FOCUS : 0) | (owner ? INPUT_STOP_SCOPE : 0);
+		(*own)[*own_count].kind = (stop ? INPUT_STOP_FOCUS : 0) | (owner ? INPUT_STOP_SCOPE : 0) | (popover != NULL ? INPUT_STOP_POPOVER : 0);
 		(*own_count)++;
 	}
 	return 0;
@@ -1406,14 +1588,17 @@ input_scope_gather(
 
 /*
  * Adds the sequential focus order of a focus navigation scope (the document, the
- * shadow tree of a host, or the nodes assigned to a slot, its own children when
- * none) to stops: the same order as input_order within the scope, with a host's
- * and a slot's own scope after it.
+ * shadow tree of a host, the nodes assigned to a slot, its own children when
+ * none, or a shown popover, opening, with what it holds) to stops: the same
+ * order as input_order within the scope, with a host's and a slot's own scope
+ * after it, and the popover an element shows after that element.
  */
 static int
 input_scope_order(
 	struct page *page,
 	struct layout_tree *tree,
+	const struct input_popovers *popovers,
+	const struct dom_element *opening,
 	struct dom_node *scope,
 	struct input_stop *stops,
 	size_t *count,
@@ -1425,6 +1610,7 @@ input_scope_order(
 	struct dom_document *child;
 	struct dom_element *element;
 	struct dom_element *host;
+	struct dom_element *popover;
 	struct dom_node *node;
 	size_t own_count;
 	size_t own_room;
@@ -1432,6 +1618,7 @@ input_scope_order(
 	size_t moved;
 	size_t position;
 	size_t before;
+	size_t fixed;
 	int comparison;
 	int assigned;
 	int error;
@@ -1450,10 +1637,13 @@ input_scope_order(
 	error = 0;
 	own_count = 0;
 	position = 0;
-	if (scope->type == DOM_ELEMENT && ((struct dom_element *)scope)->shadow_root != NULL) {
+	if (opening != NULL) {
+		/* A popover: itself and what it holds. */
+		error = input_scope_gather(page, tree, popovers, opening, scope, &own, &own_count, &own_room, &position);
+	} else if (scope->type == DOM_ELEMENT && ((struct dom_element *)scope)->shadow_root != NULL) {
 		node = ((struct dom_element *)scope)->shadow_root;
 		for (node = node->first_child; node != NULL && error == 0; node = node->next)
-			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 	} else if (scope->type == DOM_ELEMENT) {
 		/* A slot: the host's children that ask for its name when it is the first with that name, otherwise its own. */
 		assigned = 0;
@@ -1463,36 +1653,43 @@ input_scope_order(
 			for (node = dom_slot_next_assigned((const struct dom_element *)scope, NULL); node != NULL && error == 0;
 			    node = dom_slot_next_assigned((const struct dom_element *)scope, node)) {
 				assigned = 1;
-				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+				error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 			}
 		} else if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
 			for (node = host->node.first_child; node != NULL && error == 0; node = node->next) {
 				if (!dom_slot_assignable((const struct dom_element *)scope, node))
 					continue;
 				assigned = 1;
-				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+				error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 			}
 		}
 		if (!assigned) {
 			for (node = scope->first_child; node != NULL && error == 0; node = node->next)
-				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+				error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 		}
 	} else {
 		for (node = scope->first_child; node != NULL && error == 0; node = node->next)
-			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 	}
 	if (error != 0) {
 		free(own);
 		return error;
 	}
 
+	/* A popover comes first in its own scope, whatever the tabindex of what it holds (a starting-point mark may stand before it). */
+	fixed = 0;
+	for (index = 0; opening != NULL && index < own_count && index < 2U; index++) {
+		if (own[index].element == opening)
+			fixed = index + 1U;
+	}
+
 	/* The order: tabindex 1 and up first, in their order, then the others; ties in the scope's order. */
-	for (index = 1; index < own_count && page->tab_start == NULL && !page->tab_mark_tree; index++) {
+	for (index = fixed + 1U; index < own_count && page->tab_start == NULL && !page->tab_mark_tree; index++) {
 		stop = own[index];
 
 		/* The element moves back past every one that goes after it. */
 		moved = index;
-		while (moved > 0) {
+		while (moved > fixed) {
 			comparison = input_compare_stops(&stop, &own[moved - 1U]);
 			if (comparison >= 0)
 				break;
@@ -1504,7 +1701,7 @@ input_scope_order(
 		own[moved] = stop;
 	}
 
-	/* Into the order, each iframe's document and each owned scope in its place. */
+	/* Into the order, each iframe's document, each shown popover and each owned scope in its place. */
 	error = 0;
 	for (index = 0; index < own_count && *count < INPUT_FOCUS_MAX && error == 0; index++) {
 		/* Copies a starting-point mark straight into stops without frame or scope expansion. */
@@ -1538,9 +1735,15 @@ input_scope_order(
 			}
 		}
 
+		/* The popover an element shows goes right after the element. */
+		if (error == 0 && (own[index].kind & INPUT_STOP_POPOVER) != 0) {
+			popover = input_popover_of(popovers, element);
+			error = input_scope_order(page, tree, popovers, popover, &popover->node, stops, count, depth, nesting + 1);
+		}
+
 		/* A host's shadow tree or a slot goes after the element itself. */
 		if (error == 0 && (own[index].kind & INPUT_STOP_SCOPE) != 0)
-			error = input_scope_order(page, tree, &element->node, stops, count, depth, nesting + 1);
+			error = input_scope_order(page, tree, popovers, NULL, &element->node, stops, count, depth, nesting + 1);
 	}
 
 	/* The scope's own elements are not needed any more. */
@@ -5343,11 +5546,12 @@ input_focusable(
 /*
  * Tells whether an element can be focused, and its place in the sequential
  * focus order (*order: its tabindex, or 0 without one; negative keeps it
- * out of the order).  A tabindex makes any element focusable; without one,
+ * out of the order).  A disabled button, input, select or textarea (by itself
+ * or a fieldset) never is.  A tabindex makes any other element focusable; without one,
  * an HTML link or area with an href, an iframe, a details element's
  * summary (or the details, for the summary it shows when it has none),
- * a button, a select, a textarea and an input that is not hidden
- * (unless disabled, by itself or a fieldset), an editing host, a dialog
+ * a button, a select, a textarea and an input that is not hidden,
+ * an editing host, a dialog
  * (out of the order), and an SVG link with an href or an xlink:href can be.
  * Whether it is drawn is asked apart (input_rendered), and whether it is
  * inert in input_focusable.
@@ -5371,6 +5575,17 @@ input_focusable_kind(
 
 	/* A disabled form-associated custom element takes no focus, whatever its tabindex says. */
 	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		present = bind_element_disabled((struct dom_element *)element);
+		if (present)
+			return 0;
+	}
+
+	/* A disabled form control (by itself or a fieldset) takes no focus, whatever its tabindex says. */
+	if (element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_BUTTON ||
+	     element->tag == DOM_TAG_INPUT ||
+	     element->tag == DOM_TAG_SELECT ||
+	     element->tag == DOM_TAG_TEXTAREA)) {
 		present = bind_element_disabled((struct dom_element *)element);
 		if (present)
 			return 0;
@@ -5427,11 +5642,6 @@ input_focusable_kind(
 	    element->tag != DOM_TAG_SELECT &&
 	    element->tag != DOM_TAG_TEXTAREA)
 		return dom_element_editing_host(element);
-
-	/* The form controls, unless disabled (a disabled fieldset disables them too). */
-	present = bind_element_disabled((struct dom_element *)element);
-	if (present)
-		return 0;
 
 	/* An input of the hidden type is never focused. */
 	if (element->tag == DOM_TAG_INPUT) {

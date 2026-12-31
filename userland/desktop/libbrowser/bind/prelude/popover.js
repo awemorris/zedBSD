@@ -224,7 +224,7 @@
       if (kind(element) !== type) throw new SAFE_DOM_EXCEPTION('The popover attribute changed while the element was being shown.', 'InvalidStateError');
       needShowable(element, doc);
       focused = native.focused();
-      native.setPopover(element, true);
+      native.setPopover(element, true, false, source || null);
       unwatch(element);
       unlist(element);
       // An auto popover shown in a hint is one of the hints, and the first hint is of the auto popover it is in.
