@@ -830,14 +830,9 @@ test_read_only_mount(void)
 	expect_number("read-only: read", read_all(file, &read), 0);
 	expect("read-only: the bytes", same_bytes(&read, &old));
 
-	/*
-	 * The kernel refuses to write on a read-only mount before the daemon is
-	 * asked; a write that reaches the daemon anyway is refused too.
-	 */
-	error = fake_write(file, 0U, "new", 3U);
-	expect("read-only: a write is refused", error != 0);
-	error = fake_truncate(file, 0U);
-	expect("read-only: a truncation is refused", error != 0);
+	/* The kernel refuses to write on a read-only mount before the daemon is asked. */
+	expect_number("read-only: a write", fake_write(file, 0U, "new", 3U), EROFS);
+	expect_number("read-only: a truncation", fake_truncate(file, 0U), EROFS);
 	fake_close(file);
 
 	expect("read-only: the server is as it was", server_has("ro", "notes", &old));

@@ -1553,6 +1553,9 @@ fake_modify(
 	ssize_t got;
 	int error;
 
+	/* The kernel refuses a write on a read-only mount before it asks. */
+	if ((session->flags & USERFS_MOUNT_READONLY) != 0U)
+		return EROFS;
 	if (content->modified != 0)
 		return 0;
 	error = fake_fetch_range(session, content, 0U, content->size);
