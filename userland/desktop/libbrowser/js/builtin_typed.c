@@ -1191,6 +1191,44 @@ js_typed_elements(
 }
 
 /*
+ * Tells what a typed array or a DataView holds, detached or not; JS_VIEW_NONE
+ * for any other value.
+ */
+enum js_typed_view
+js_typed_view_kind(
+	vm_value value)
+{
+	const struct typed_view *view;
+	struct vm_object *object;
+	int is_object;
+
+	/* A typed array answers by its element type. */
+	view = typed_view_of(value);
+	if (view != NULL) {
+		if (view->type == TYPED_UINT8)
+			return JS_VIEW_UINT8;
+		if (view->type == TYPED_UINT8_CLAMPED)
+			return JS_VIEW_UINT8_CLAMPED;
+		if (view->type == TYPED_UINT16)
+			return JS_VIEW_UINT16;
+		if (view->type == TYPED_FLOAT32)
+			return JS_VIEW_FLOAT32;
+		return JS_VIEW_OTHER;
+	}
+
+	/* A DataView holds no elements of one type. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return JS_VIEW_NONE;
+	object = vm_object_of(value);
+	if (object->kind == VM_KIND_DATA_VIEW)
+		return JS_VIEW_OTHER;
+
+	/* Succeeded: no view at all. */
+	return JS_VIEW_NONE;
+}
+
+/*
  * Makes a typed array of one of the host's element types over a new
  * ArrayBuffer holding a copy of count elements (for the host's own users).
  */

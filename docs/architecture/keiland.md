@@ -2630,7 +2630,7 @@ behaves like the desktop. sessiond starts it like this:
    | Request | Answer |
    | --- | --- |
    | `READY` | `GO` once nothing else holds the display |
-   | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
+   | `STYLES name` | `STYLES password[ pin\|secure-pin][ fido2]`: the ways the account can log in now. A Secure PIN is told as `secure-pin` (its request is still `AUTH name pin`), and the PIN is left out while it may not be tried |
    | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
@@ -2665,10 +2665,15 @@ from passkey's own ([the request](security.md#the-request)):
 | `bad-secret` | `bad-secret`, `no-such-user`, `not-enrolled`, `bad-key-pin`, `pin-policy`, and any word not in this table |
 | `locked` | `locked-account`, `key-locked`, `key-replug` |
 | `device` | `device`, `no-pin`, `not-allowed`, `pin-set` |
+| `chip-gone` | `chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`; or none, when sessiond keeps the PIN away and does not ask passkey |
 | `timeout` | `timeout`, `canceled`; or none, when sessiond stopped passkey |
-| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request` | the same word |
+| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request`, and an enrolment's `chip-none`, `chip-unfit`, `changed-meanwhile` | the same word |
 | `internal` | `internal`; or none, when passkey ended by itself or is not there |
 | `pin-off` | `pin-off`; or none, when sessiond has turned the PIN off and does not ask passkey |
+
+A Secure PIN that the chip did not judge (`chip-gone`, `device` or `busy`) is
+not counted and is told without a delay
+([The Secure PIN](security.md#the-secure-pin)).
 
 The session's other requests about the PIN and the keys (below) are told
 passkey's own word.
@@ -2713,7 +2718,7 @@ signing in, and two others:
 | Request | Meaning |
 | --- | --- |
 | `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
-| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
+| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES` (`secure-pin` for a Secure PIN, unlocked with `UNLOCK pin`). |
 | `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
 | `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Sign-in pages). |
