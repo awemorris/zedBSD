@@ -1656,6 +1656,12 @@ int bind_document_url(struct dom_document *document, int use_base, struct wb_buf
 int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, const char *base, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
+/* What the window asks the registry of the views' windows through its host (op, a BIND_OPENER_).  ENOENT when it reaches none. */
+int bind_opener_ask(struct bind_window *window, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+
+/* What the console says of a window a script asks to close but may not. */
+#define BIND_UNCLOSABLE		"Scripts may close only the windows that were opened by them."
+
 /* Appends one part (a BIND_LOCATION_) of an address. */
 int bind_location_text(const char *url, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);

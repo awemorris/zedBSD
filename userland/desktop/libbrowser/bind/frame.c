@@ -1343,6 +1343,7 @@ bind_frame_closed(
 	vm_value *result)
 {
 	struct bind_window *window;
+	uint64_t answer;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1355,7 +1356,15 @@ bind_frame_closed(
 
 	/* Retirement changes state without destroying reachable script objects. */
 	*result = VM_VALUE_FALSE;
-	if (window->detached)
+	if (window->detached) {
+		*result = VM_VALUE_TRUE;
+		return 0;
+	}
+
+	/* A window asked to close is closed at once; one the registry does not know stays open. */
+	answer = 0U;
+	status = bind_opener_ask(window, BIND_OPENER_CLOSED, 0U, NULL, &answer);
+	if (status == 0 && answer != 0U)
 		*result = VM_VALUE_TRUE;
 
 	/* Succeeded: the receiver's lifecycle state is reported. */

@@ -431,6 +431,8 @@ static int prelude_open_window(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_download(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_downloads(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_opener_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_opener_leave(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_blob_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *type, int *has_blob, const unsigned char **bytes, size_t *length);
 static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned first, struct bind_post **post, int *refused);
@@ -2013,6 +2015,79 @@ prelude_can_open_window(
 	/* The page's own answer, which a frame has from its page. */
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window != NULL && !window->detached && window->host.window_opener != NULL && window->host.window_opener(window->host.context));
+	return 0;
+}
+
+/* openerWindow(): the window of another view that opened this one, as this window sees it, or null. */
+static int
+prelude_opener_window(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint64_t number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window with no opener the registry tells of has null. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	number = 0U;
+	status = bind_opener_ask(window, BIND_OPENER_READ, 0U, NULL, &number);
+	if (status != 0 || number == 0U)
+		return 0;
+
+	/* The object of the window of that number, the same one each time. */
+	status = bind_opener_proxy(window, number, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the opener. */
+	return 0;
+}
+
+/* openerLeave(what): the window lets go of its opener (0), or closes itself (1). */
+static int
+prelude_opener_leave(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint64_t answer;
+	double what;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Which of the two. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	status = vm_to_number(realm, js_argument(args, count, 0), &what);
+	if (status != 0)
+		return status;
+
+	/* The opener tie ends; a window with none, or outside the registry, has nothing to end. */
+	answer = 0U;
+	if (what != 1.0) {
+		(void)bind_opener_ask(window, BIND_OPENER_DISOWN, 0U, NULL, &answer);
+		return 0;
+	}
+
+	/* The window asks to close; one that may not be closed says so on the console. */
+	status = bind_opener_ask(window, BIND_OPENER_CLOSE, 0U, NULL, &answer);
+	if (status == EACCES)
+		bind_console(window, BIND_CONSOLE_WARN, BIND_UNCLOSABLE);
+
+	/* Succeeded: asked. */
 	return 0;
 }
 
@@ -17876,6 +17951,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "canOpenWindow", 0, prelude_can_open_window, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "canOpenWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "openerWindow", 0, prelude_opener_window, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "openerWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "openerLeave", 1, prelude_opener_leave, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "openerLeave", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "planForm", 1, prelude_plan_form, NULL, &function);
 	if (status == 0)
