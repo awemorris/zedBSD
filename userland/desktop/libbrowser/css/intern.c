@@ -43,7 +43,8 @@ enum intern_kind {
 	INTERN_SHAPE,
 	INTERN_SHAPE_POINTS,
 	INTERN_SHAPE_COMMANDS,
-	INTERN_BORDER_IMAGE
+	INTERN_BORDER_IMAGE,
+	INTERN_NAME_LINES
 };
 
 /* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
@@ -447,6 +448,31 @@ css_intern_border_image(
 }
 
 /*
+ * Finds or adds the line names of a template's tracks, the whole run of them
+ * (the value's count is its bytes).
+ */
+int
+css_intern_name_lines(
+	struct css_intern *table,
+	const struct css_name_lines *names,
+	const struct css_name_lines **kept)
+{
+	const void *found;
+	size_t bytes;
+	int error;
+
+	*kept = NULL;
+	bytes = sizeof(*names) + (size_t)names->count * sizeof(names->lines[0]);
+	error = intern_add(table, INTERN_NAME_LINES, names, (int)bytes, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the names are in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
  * Marks the values a style points at as held.
  */
 void
@@ -475,6 +501,14 @@ css_intern_mark_style(
 	/* The shapes of clip-path and shape-outside a transition mixed (the others are the engine's arena's). */
 	intern_mark_shape(table, style->clip_shape);
 	intern_mark_shape(table, style->shape_outside);
+
+	/* The line names a transition or an animation kept (the others are the engine's arena's, or the layout's). */
+	if (style->column_names != NULL)
+		intern_mark(table, INTERN_NAME_LINES, style->column_names,
+		    (int)(sizeof(*style->column_names) + (size_t)style->column_names->count * sizeof(style->column_names->lines[0])));
+	if (style->row_names != NULL)
+		intern_mark(table, INTERN_NAME_LINES, style->row_names,
+		    (int)(sizeof(*style->row_names) + (size_t)style->row_names->count * sizeof(style->row_names->lines[0])));
 
 	/* The written track lists a transition mixed (the others are the engine's arena's). */
 	if (style->column_declared != NULL)
@@ -604,6 +638,7 @@ intern_item_bytes(
 	case INTERN_OFFSET_PATH:
 		return sizeof(struct css_offset_path);
 	case INTERN_OFFSET_DATA:
+	case INTERN_NAME_LINES:
 		return sizeof(char);
 	case INTERN_SHAPE:
 		return sizeof(struct css_shape);

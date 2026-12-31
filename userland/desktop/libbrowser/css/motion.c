@@ -534,7 +534,10 @@ struct motion_value {
 	int keyword;
 	const struct css_track *tracks;
 	int track_count;
-	/* A grid axis's line names, automatic repeat and written list (an owned value's written list is its own copy). */
+	/*
+	 * A grid axis's line names, automatic repeat and written list.  An owned value's names and written list are its own
+	 * copies: the engine whose arena holds the style's can go before the value does.
+	 */
 	const struct css_name_lines *track_names;
 	struct css_track_repeat track_repeat;
 	const char *track_declared;
@@ -800,6 +803,7 @@ static struct css_length *motion_image_sides(struct css_border_image *image, int
 static int motion_image_alike(const struct motion_value *a, const struct motion_value *b, int which);
 static void motion_image_mix(const struct motion_value *a, const struct motion_value *b, float t, int which, struct css_calc_holder *holder, struct motion_value *out);
 static int motion_image_put(struct css_intern *intern, struct css_style *style, int which, const struct motion_value *value);
+static int motion_names_same(const struct css_name_lines *a, const struct css_name_lines *b);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
@@ -903,6 +907,7 @@ motion_value_clear(
 {
 	free((void *)value->ops);
 	free((void *)value->tracks);
+	free((void *)value->track_names);
 	free((void *)value->track_declared);
 	free((void *)value->items);
 	free((void *)value->shape);
@@ -965,6 +970,8 @@ motion_keep(
 	struct css_shape *shape;
 	void *items;
 	char *declared;
+	struct css_name_lines *names;
+	size_t bytes;
 
 	/* The kept calculations the value holds live while the table keeps it (css_motions_rehold holds them again). */
 	motion_value_hold(from, holder);
@@ -1016,12 +1023,28 @@ motion_keep(
 			return ENOMEM;
 		}
 	}
+	names = NULL;
+	if (from->track_names != NULL) {
+		bytes = sizeof(*names) + (size_t)from->track_names->count * sizeof(names->lines[0]);
+		names = malloc(bytes);
+		if (names == NULL) {
+			free(copy);
+			free(tracks);
+			free(items);
+			free(shape);
+			free(declared);
+			return ENOMEM;
+		}
+		memcpy(names, from->track_names, bytes);
+	}
 	free((void *)to->ops);
 	free((void *)to->tracks);
+	free((void *)to->track_names);
 	free((void *)to->track_declared);
 	free((void *)to->items);
 	free((void *)to->shape);
 	*to = *from;
+	to->track_names = names;
 	to->track_declared = declared;
 	to->ops = copy;
 	to->tracks = tracks;
@@ -1885,6 +1908,7 @@ motion_put(
 	const struct css_shadow *shadows;
 	const struct css_filter *filters;
 	const struct css_shape *kept_shape;
+	const struct css_name_lines *names;
 	const struct motion_field *field;
 	const char *declared;
 	struct css_shadow copy[CSS_SHADOWS];
@@ -1942,16 +1966,20 @@ motion_put(
 		error = motion_written_tracks(intern, value, &declared);
 		if (error != 0)
 			return error;
+		names = value->track_names;
+		error = intern != NULL && names != NULL ? css_intern_name_lines(intern, value->track_names, &names) : 0;
+		if (error != 0)
+			return error;
 		if (channel == MOTION_GRID_COLUMNS) {
 			style->columns = tracks;
 			style->column_count = value->track_count;
-			style->column_names = value->track_names;
+			style->column_names = names;
 			style->column_repeat = value->track_repeat;
 			style->column_declared = declared;
 		} else {
 			style->rows = tracks;
 			style->row_count = value->track_count;
-			style->row_names = value->track_names;
+			style->row_names = names;
 			style->row_repeat = value->track_repeat;
 			style->row_declared = declared;
 		}
@@ -2315,6 +2343,34 @@ motion_filters_same(
 	return 1;
 }
 
+/* Whether two templates give their lines the same names (the names are atoms, one for each text). */
+static int
+motion_names_same(
+	const struct css_name_lines *a,
+	const struct css_name_lines *b)
+{
+	int line;
+	int name;
+
+	if (a == NULL || b == NULL)
+		return a == b;
+	if (a->count != b->count)
+		return 0;
+
+	/* Line by line, name by name. */
+	for (line = 0; line < a->count; line++) {
+		if (a->lines[line].count != b->lines[line].count)
+			return 0;
+		for (name = 0; name < a->lines[line].count; name++) {
+			if (a->lines[line].names[name] != b->lines[line].names[name])
+				return 0;
+		}
+	}
+
+	/* Succeeded: the names are the same. */
+	return 1;
+}
+
 /* Whether two values of a property are the same. */
 static int
 motion_equal(
@@ -2325,6 +2381,7 @@ motion_equal(
 	int same;
 	int index;
 	int written;
+	int named;
 
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
@@ -2349,7 +2406,8 @@ motion_equal(
 			written = a->track_declared == b->track_declared;
 		else
 			written = strcmp(a->track_declared, b->track_declared) == 0;
-		return written && a->keyword == b->keyword && a->track_count == b->track_count && a->track_names == b->track_names &&
+		named = motion_names_same(a->track_names, b->track_names);
+		return written && named && a->keyword == b->keyword && a->track_count == b->track_count &&
 		    memcmp(&a->track_repeat, &b->track_repeat, sizeof(a->track_repeat)) == 0 &&
 		    (a->track_count == 0 || memcmp(a->tracks, b->tracks, (size_t)a->track_count * sizeof(*a->tracks)) == 0);
 	default:

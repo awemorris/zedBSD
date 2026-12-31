@@ -67,6 +67,9 @@ int css_intern_offset_path(struct css_intern *table, const struct css_offset_pat
 /* Finds or adds a NUL-terminated path() data string of length bytes (excluding NUL). */
 int css_intern_offset_data(struct css_intern *table, const char *data, size_t length, const char **kept);
 
+/* Finds or adds the line names of a template's tracks. */
+int css_intern_name_lines(struct css_intern *table, const struct css_name_lines *names, const struct css_name_lines **kept);
+
 /*
  * Finds or adds a basic shape (zeroed before it is filled): its points, commands and path() text first, then the shape that
  * points at the table's copies of them.  Returns 0, or ENOMEM (*kept is then NULL).
