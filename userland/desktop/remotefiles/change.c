@@ -715,9 +715,9 @@ rf_changes_leave(
 /*
  * Waits, through done, until the server has a change.  After sync_ms an fsync
  * of bytes durable here whose sending goes on is answered 0: they are not yet
- * on the server, and a failure after that is told by troubled.  After a failure of the
- * disk here that may have lost bytes, the answer is EIO until the file is saved
- * again from empty.
+ * on the server, and a failure after that is told by troubled.  After a
+ * failure of the disk here that may have lost bytes, the answer is EIO until
+ * the file is saved again from empty.
  */
 void
 rf_changes_sync(
