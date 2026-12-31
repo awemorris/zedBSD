@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -408,6 +409,8 @@ write_file(
 {
 	FILE *file;
 
+	/* passwd leaves the shadow it wrote readable only. */
+	(void)chmod(path, 0600);
 	file = fopen(path, "w");
 	if (file == NULL) {
 		expect(0, path);

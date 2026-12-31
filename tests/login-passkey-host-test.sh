@@ -100,6 +100,7 @@ exit 0
 EOF
 chmod 755 "$out/fake/passkey" "$out/fake/shell" || exit 2
 
+objects=
 build_object() {
 	source=$1
 	shift
