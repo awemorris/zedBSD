@@ -1800,7 +1800,7 @@ const struct css_index_bucket *css_index_find(const struct css_index_table *tabl
 uint32_t css_index_name_hash(const struct vm_string *name);
 unsigned css_index_user_state(int pseudo);
 
-/* Writes a calc(), min(), max() or clamp() as style values are written (anchor.c); handled 0 when it is as it was. */
+/* Writes a math function as style values are written (anchor.c); handled 0 when it is as it was. */
 int css_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
 
 /* Conditions (condition.c). */
@@ -1863,6 +1863,13 @@ int css_syntax_parse_tokens(struct wb_arena *arena, const struct css_token *toke
 int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
 int css_is_math_function(const struct css_token *token);
 int css_math_fold_constants(struct wb_arena *arena, const struct css_token *in, size_t count, struct css_token **out, size_t *out_count);
+
+/*
+ * Writes one math function, from its name to its closing parenthesis, in the form a declaration writes it
+ * (math-text.c), appended to out.  *read is 0, with nothing appended, for a form that is not read.  Returns 0 or
+ * ENOMEM.
+ */
+int css_math_text(struct wb_arena *arena, const struct css_token *tokens, size_t count, struct wb_units *out, int *read);
 
 /* Gives the pixels of a number of a unit (CSS_DUNIT_*, CSS_DUNIT_PERCENT for %) as an element measures them. */
 typedef double (*css_math_measure_fn)(void *context, int unit, double number);
