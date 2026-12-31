@@ -61,11 +61,7 @@ static const struct texel_case texel_cases[] = {
 	 "u32((v.r + 10.0 * v.g + 100.0 * v.a + 1000.0 * (v.b + 2.0)) * 2.0)", 1}
 };
 
-static struct webgpu_texture *make_texture(enum webgpu_dimension dimension, enum webgpu_format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t levels, uint32_t samples, uint32_t usage, enum webgpu_format viewed);
-static struct webgpu_view *make_view(struct webgpu_texture *texture, enum webgpu_format format, enum webgpu_view_dimension dimension, enum webgpu_aspect aspect, uint32_t usage, uint32_t base_level, uint32_t levels);
 static struct webgpu_sampler *make_sampler(enum webgpu_address address);
-static struct webgpu_group *resource_group(struct webgpu_compute_pipeline *pipeline, uint32_t index, struct webgpu_object **resources, uint32_t count);
-static void destroy_texture(struct webgpu_texture *texture);
 static struct webgpu_compute_pipeline *make_writer(const struct texel_case *texel, const char *dimension, uint32_t width, uint32_t height);
 static struct webgpu_compute_pipeline *make_reader(const struct texel_case *texel, const char *dimension, uint32_t width, uint32_t height, uint32_t depth);
 static void record(struct webgpu_compute_pass *pass, struct webgpu_compute_pipeline *pipeline, struct webgpu_group *group, uint32_t x, uint32_t y);
@@ -104,7 +100,7 @@ run_texture_checks(void)
 }
 
 /* createTexture, with one format it may also be viewed in unless it is NONE. */
-static struct webgpu_texture *
+struct webgpu_texture *
 make_texture(
 	enum webgpu_dimension dimension,
 	enum webgpu_format format,
@@ -150,7 +146,7 @@ make_texture(
 }
 
 /* createView of some levels and every layer. */
-static struct webgpu_view *
+struct webgpu_view *
 make_view(
 	struct webgpu_texture *texture,
 	enum webgpu_format format,
@@ -196,7 +192,7 @@ make_sampler(
 }
 
 /* createBindGroup of a pipeline's group, with resources at bindings 0, 1, ...; a buffer is given whole. */
-static struct webgpu_group *
+struct webgpu_group *
 resource_group(
 	struct webgpu_compute_pipeline *pipeline,
 	uint32_t index,
@@ -229,7 +225,7 @@ resource_group(
 }
 
 /* GPUTexture.destroy. */
-static void
+void
 destroy_texture(
 	struct webgpu_texture *texture)
 {

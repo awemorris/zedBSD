@@ -410,6 +410,41 @@ run_image_aspects(
 	return VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
+/*
+ * The layout one level and layer of a texture is in for the WEBGPU_ASPECT bits
+ * given, after the last command entered: the run's own for an image of depth
+ * and stencil, else the one the track's uses ask for (a union of reads keeps
+ * the read layout).
+ */
+VkImageLayout
+webgpu_run_part_layout(
+	const struct webgpu_texture *texture,
+	uint32_t level,
+	uint32_t layer,
+	uint32_t aspects)
+{
+	const struct webgpu_run_texture *kept;
+	const struct webgpu_run_part *part;
+	VkImageLayout layout;
+	uint32_t aspect;
+	uint16_t uses;
+
+	/* An image of depth and stencil has one layout for both, which the barriers keep. */
+	kept = texture->object.native;
+	if (kept->parts != NULL) {
+		part = &kept->parts[level * texture->track.shape.layers + layer];
+		return part->layout;
+	}
+
+	/* The stencil of a two aspect track is its second. */
+	aspect = 0U;
+	if (texture->track.shape.aspects == 2U && aspects == WEBGPU_ASPECT_STENCIL)
+		aspect = 1U;
+	uses = webgpu_track_use(&texture->track, level, layer, aspect);
+	layout = run_texture_layout(texture, uses);
+	return layout;
+}
+
 /* The VkImage usage that WebGPU's usage bits ask for. */
 static VkImageUsageFlags
 run_image_usage(
