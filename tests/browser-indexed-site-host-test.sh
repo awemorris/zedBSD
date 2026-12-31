@@ -26,6 +26,7 @@ srcs="tests/browser-indexed-site-host-test.c \
 	$LB/storage/indexed-catalogue.c \
 	$LB/storage/indexed-database.c \
 	$LB/storage/indexed-room.c \
+	$LB/storage/indexed-ledger.c \
 	$LB/storage/indexed-transaction.c \
 	$LB/storage/indexed-commit.c \
 	$LB/storage/indexed-checkpoint.c \
