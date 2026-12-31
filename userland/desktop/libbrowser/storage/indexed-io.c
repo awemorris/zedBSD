@@ -64,7 +64,8 @@ enum io_kind {
  * alone in the list of completions; older and newer link the operations of
  * one name that have not been given to the queue.  The spare entries are
  * allocated with it, so that neither the names table nor the unsent table
- * needs memory afterwards.
+ * needs memory afterwards.  A direct operation belongs to the call that waits
+ * for it, which frees it once settled.
  */
 struct io_op {
 	struct io_op *next;
@@ -80,7 +81,15 @@ struct io_op {
 	struct wb_buffer bytes;
 	size_t length;
 	uint64_t sequence;		/* the number it was given to the queue with */
+	uint64_t mark;			/* a remove that waits: the last number given when it was asked */
 	int error;
+	int direct;
+	int settled;
+};
+
+/* The remove that waits for a flush, of one name (the region of an entry of later). */
+struct io_later {
+	struct io_op *op;
 };
 
 /* What the engine knows of a name on the disk (the region of an entry of names). */
@@ -121,8 +130,9 @@ struct wb_idb_batch {
  * has not left yet; the condition is signalled when either changes.  The rest
  * is the engine thread's: the waiting list and its bytes, the bytes in the
  * queue's hands, the numbers (sequence: the last given; flushed: the largest
- * of a write that succeeded), the back-off of a full queue, the tables and the
- * batches.
+ * of a write that succeeded), the back-off of a full queue, the tables, the
+ * removes that wait for a flush (in the order they were asked, so that their
+ * marks never fall) and the batches.
  */
 struct wb_idb_io {
 	struct wb_storage_queue *queue;
@@ -145,6 +155,9 @@ struct wb_idb_io {
 	unsigned no_memory_waits;
 	struct wb_idb_table names;
 	struct wb_idb_table unsent;
+	struct wb_idb_table later;
+	struct io_op *later_head;
+	struct io_op *later_tail;
 	struct wb_idb_batch *batches;
 	struct wb_idb_batch *ready_head;
 	struct wb_idb_batch *ready_tail;
@@ -180,6 +193,13 @@ static void io_batch_check(struct wb_idb_batch *batch);
 static void io_batch_unlink(struct wb_idb_batch *batch);
 static void io_call_ready(struct wb_idb_io *io);
 static int io_batch_add(struct wb_idb_batch *batch, enum io_kind kind, const char *name, struct wb_buffer *bytes);
+static enum wb_idb_result io_direct(struct wb_idb_io *io, enum io_kind kind, const char *name, const void *bytes, size_t length);
+static void io_wait(struct wb_idb_io *io, const struct io_op *op);
+static void io_later_append(struct wb_idb_io *io, struct io_op *op);
+static void io_later_unlink(struct wb_idb_io *io, struct io_op *op);
+static void io_later_withdraw(struct wb_idb_io *io, const char *name);
+static void io_later_send(struct wb_idb_io *io);
+static uint32_t io_kind_of_name(const char *name);
 
 /*
  * Makes the layer over a queue.
@@ -230,6 +250,7 @@ wb_idb_io_open(
 		seed = 1;
 	wb_idb_table_init(&made->names, seed);
 	wb_idb_table_init(&made->unsent, seed ^ UINT64_C(0x5555555555555555));
+	wb_idb_table_init(&made->later, seed ^ UINT64_C(0xaaaaaaaaaaaaaaaa));
 
 	/* Succeeded: the caller owns the layer. */
 	*io = made;
@@ -272,6 +293,12 @@ wb_idb_io_close(
 		io_op_free(op);
 	}
 
+	/* Frees the removes that still waited for a flush. */
+	for (op = io->later_head; op != NULL; op = next) {
+		next = op->next;
+		io_op_free(op);
+	}
+
 	/* Frees every batch; no done runs. */
 	for (batch = io->batches; batch != NULL; batch = batch_next) {
 		batch_next = batch->next;
@@ -281,6 +308,7 @@ wb_idb_io_close(
 	/* Frees the tables and the layer. */
 	wb_idb_table_release(&io->names);
 	wb_idb_table_release(&io->unsent);
+	wb_idb_table_release(&io->later);
 	wb_cond_destroy(&io->arrived);
 	wb_mutex_destroy(&io->lock);
 	free(io);
@@ -361,6 +389,9 @@ wb_idb_io_pump(
 	/* What the storage thread finished. */
 	io_take_arrived(io);
 
+	/* The removes whose flush has happened. */
+	io_later_send(io);
+
 	/* What waits for room in the queue. */
 	io_send(io);
 
@@ -391,8 +422,10 @@ wb_idb_io_wait_ms(
 	if (landed != 0)
 		return 0;
 
-	/* So is a done that is due. */
+	/* So is a done that is due, and a remove whose flush happened. */
 	if (io->ready_head != NULL)
+		return 0;
+	if (io->later_head != NULL && io->later_head->mark < io->flushed)
 		return 0;
 
 	/* What waits and can be sent at once, or after the back-off. */
@@ -542,6 +575,201 @@ wb_idb_batch_close(
 	/* The done is due once everything added was handled. */
 	batch->closed = 1;
 	io_batch_check(batch);
+}
+
+/*
+ * Writes a record after what was added before, and waits.
+ */
+enum wb_idb_result
+wb_idb_io_write_now(
+	struct wb_idb_io *io,
+	const char *name,
+	const void *bytes,
+	size_t length)
+{
+	enum wb_idb_result result;
+
+	/* Refuses a length without bytes. */
+	if (bytes == NULL && length > 0)
+		return WB_IDB_FAILED;
+
+	/* Writes and waits. */
+	result = io_direct(io, IO_WRITE, name, bytes, length);
+	return result;
+}
+
+/*
+ * Removes a record after what was added before, and waits.
+ */
+enum wb_idb_result
+wb_idb_io_remove_now(
+	struct wb_idb_io *io,
+	const char *name)
+{
+	enum wb_idb_result result;
+
+	/* Removes and waits. */
+	result = io_direct(io, IO_REMOVE, name, NULL, 0);
+	return result;
+}
+
+/*
+ * Removes a record when it can.
+ */
+void
+wb_idb_io_remove(
+	struct wb_idb_io *io,
+	const char *name)
+{
+	struct io_op *op;
+	int ready;
+	int valid;
+	int error;
+
+	/* Without the names nothing is changed; the record stays an orphan. */
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return;
+	valid = io_name_valid(name);
+	if (valid == 0)
+		return;
+
+	/* Without memory the record stays an orphan too. */
+	error = io_op_new(io, IO_REMOVE, name, &op);
+	if (error != 0)
+		return;
+
+	/* Sends it behind what waits. */
+	io_enqueue(io, op);
+	io_send(io);
+}
+
+/*
+ * Removes a record once a later write has flushed the directory.
+ */
+void
+wb_idb_io_remove_later(
+	struct wb_idb_io *io,
+	const char *name)
+{
+	struct wb_idb_entry *entry;
+	struct io_later *later;
+	struct io_op *op;
+	size_t length;
+	int ready;
+	int valid;
+	int error;
+
+	/* Without the names nothing is remembered; the record stays an orphan. */
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return;
+	valid = io_name_valid(name);
+	if (valid == 0)
+		return;
+
+	/* A wish already there is asked again: it waits for a write after this call. */
+	entry = io_find(&io->later, name);
+	if (entry != NULL) {
+		later = entry->extra;
+		op = later->op;
+		io_later_unlink(io, op);
+		op->mark = io->sequence;
+		io_later_append(io, op);
+		return;
+	}
+
+	/* The operation and its place in the table are made now, so that sending it later cannot fail. */
+	error = io_op_new(io, IO_REMOVE, name, &op);
+	if (error != 0)
+		return;
+	length = strlen(name);
+	error = wb_idb_entry_new(&io->later, (const unsigned char *)name, length, sizeof(*later), &entry);
+	if (error != 0) {
+		io_op_free(op);
+		return;
+	}
+
+	/* Remembers it with the last number given so far. */
+	later = entry->extra;
+	later->op = op;
+	error = wb_idb_table_insert(&io->later, entry);
+	(void)error;
+	op->mark = io->sequence;
+	io_later_append(io, op);
+}
+
+/*
+ * Reads a record back after its write failed.
+ */
+int
+wb_idb_io_placed(
+	struct wb_idb_io *io,
+	const char *name,
+	int had,
+	uint64_t checksum)
+{
+	struct wb_buffer bytes;
+	struct wb_idb_entry *entry;
+	const unsigned char *body;
+	size_t body_length;
+	uint64_t found_checksum;
+	uint32_t kind;
+	int ready;
+	int valid;
+	int found;
+	int error;
+
+	/* What cannot be asked counts as placed. */
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return 1;
+	valid = io_name_valid(name);
+	if (valid == 0)
+		return 1;
+
+	/* Reads it once. */
+	wb_buffer_init(&bytes);
+	found = 0;
+	error = wb_storage_queue_read(io->queue, BROWSER_STORAGE_INDEXED, name, &bytes, &found);
+	if (error != 0) {
+		wb_buffer_release(&bytes);
+		return 1;
+	}
+
+	/* A new record that is not there was never placed; its name goes. */
+	if (had == 0) {
+		wb_buffer_release(&bytes);
+		if (found != 0)
+			return 1;
+		entry = io_find(&io->names, name);
+		if (entry != NULL)
+			io_drop_entry(&io->names, entry);
+		return 0;
+	}
+
+	/* The record that was there is gone or cannot be told from another: placed. */
+	if (found == 0) {
+		wb_buffer_release(&bytes);
+		return 1;
+	}
+
+	/* The same whole record as before means the write was not placed. */
+	kind = io_kind_of_name(name);
+	error = wb_idb_record_check(bytes.data, bytes.length, kind, &body, &body_length);
+	if (error != 0) {
+		wb_buffer_release(&bytes);
+		return 1;
+	}
+	error = wb_idb_record_checksum(bytes.data, bytes.length, &found_checksum);
+	wb_buffer_release(&bytes);
+	if (error != 0)
+		return 1;
+	if (found_checksum != checksum)
+		return 1;
+
+	/* It is the record that was there before. */
+	return 0;
 }
 
 /*
@@ -1168,6 +1396,13 @@ io_finish(
 {
 	struct wb_idb_batch *batch;
 
+	/* A direct one is left to the call that waits for it. */
+	if (op->direct != 0) {
+		op->error = error;
+		op->settled = 1;
+		return;
+	}
+
 	/* An operation of no batch is only freed. */
 	batch = op->batch;
 	io_op_free(op);
@@ -1358,6 +1593,10 @@ io_batch_add(
 		op->length = op->bytes.length;
 	}
 
+	/* A write of a name takes back the wish to remove it. */
+	if (kind == IO_WRITE)
+		io_later_withdraw(io, name);
+
 	/* Adds it and sends what can go. */
 	op->batch = batch;
 	batch->pending++;
@@ -1370,4 +1609,192 @@ io_batch_add(
 
 	/* Succeeded: the batch holds the operation. */
 	return WB_IDB_OK;
+}
+
+/* Queues a direct operation behind what waits and waits for its outcome. */
+static enum wb_idb_result
+io_direct(
+	struct wb_idb_io *io,
+	enum io_kind kind,
+	const char *name,
+	const void *bytes,
+	size_t length)
+{
+	struct io_op *op;
+	enum wb_idb_result result;
+	int ready;
+	int valid;
+	int error;
+
+	/* Nothing is written while the names are not known. */
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return ready;
+	valid = io_name_valid(name);
+	if (valid == 0)
+		return WB_IDB_FAILED;
+
+	/* Makes the operation and its copy of the bytes. */
+	error = io_op_new(io, kind, name, &op);
+	if (error != 0)
+		return WB_IDB_NO_MEMORY;
+	if (length > 0) {
+		error = wb_buffer_append(&op->bytes, bytes, length);
+		if (error != 0) {
+			io_op_free(op);
+			return WB_IDB_NO_MEMORY;
+		}
+		op->length = length;
+	}
+
+	/* A write of a name takes back the wish to remove it. */
+	if (kind == IO_WRITE)
+		io_later_withdraw(io, name);
+
+	/* Queues it behind what waits and sleeps until it is done. */
+	op->direct = 1;
+	io_enqueue(io, op);
+	io_wait(io, op);
+
+	/* Tells how it went. */
+	result = io_result(op->error);
+	io_op_free(op);
+	return result;
+}
+
+/* Sends and handles completions until a direct operation is settled; no done runs. */
+static void
+io_wait(
+	struct wb_idb_io *io,
+	const struct io_op *op)
+{
+	int status;
+	int slept;
+
+	/* Sleeps between the rounds until a completion or the back-off. */
+	for (;;) {
+		io_take_arrived(io);
+		io_send(io);
+		if (op->settled != 0)
+			return;
+
+		/* Nothing landed meanwhile: waits for it. */
+		slept = 0;
+
+		wb_mutex_lock(&io->lock);
+
+		if (io->arrived_head == NULL) {
+			status = wb_cond_wait_for(&io->arrived, &io->lock, IO_RETRY_MS);
+			if (status == ETIMEDOUT)
+				slept = 1;
+		}
+
+		wb_mutex_unlock(&io->lock);
+
+		/* The back-off of a full queue passed in real time, whatever the clock says. */
+		if (slept != 0 && io->blocked != 0) {
+			io->blocked = 0;
+			if (io->no_memory != 0)
+				io->no_memory_waits++;
+		}
+	}
+}
+
+/* Appends a remove that waits to the end of the later list. */
+static void
+io_later_append(
+	struct wb_idb_io *io,
+	struct io_op *op)
+{
+	/* The marks never fall along the list. */
+	op->next = NULL;
+	op->previous = io->later_tail;
+	if (io->later_tail != NULL)
+		io->later_tail->next = op;
+	else
+		io->later_head = op;
+	io->later_tail = op;
+}
+
+/* Takes a remove that waits out of the later list. */
+static void
+io_later_unlink(
+	struct wb_idb_io *io,
+	struct io_op *op)
+{
+	/* Patches the neighbours. */
+	if (op->previous != NULL)
+		op->previous->next = op->next;
+	else
+		io->later_head = op->next;
+	if (op->next != NULL)
+		op->next->previous = op->previous;
+	else
+		io->later_tail = op->previous;
+	op->next = NULL;
+	op->previous = NULL;
+}
+
+/* Forgets the wish to remove a name. */
+static void
+io_later_withdraw(
+	struct wb_idb_io *io,
+	const char *name)
+{
+	struct wb_idb_entry *entry;
+	struct io_later *later;
+	struct io_op *op;
+
+	/* Nothing to do when there is no wish. */
+	entry = io_find(&io->later, name);
+	if (entry == NULL)
+		return;
+
+	/* Frees the operation with the wish. */
+	later = entry->extra;
+	op = later->op;
+	io_later_unlink(io, op);
+	io_drop_entry(&io->later, entry);
+	io_op_free(op);
+}
+
+/* Moves to the waiting list the removes a write given after them has flushed. */
+static void
+io_later_send(
+	struct wb_idb_io *io)
+{
+	struct wb_idb_entry *entry;
+	struct io_op *op;
+
+	/* The list is in the order of the marks, so the ready ones lead it. */
+	for (op = io->later_head; op != NULL; op = io->later_head) {
+		if (op->mark >= io->flushed)
+			break;
+		io_later_unlink(io, op);
+		entry = io_find(&io->later, op->name);
+		io_drop_entry(&io->later, entry);
+		io_enqueue(io, op);
+	}
+}
+
+/* Gives the kind of record a name is of, 0 for none. */
+static uint32_t
+io_kind_of_name(
+	const char *name)
+{
+	/* The first letter says it (storage/indexed-name.h). */
+	switch (name[0]) {
+	case 'c':
+		return WB_IDB_RECORD_CATALOGUE;
+	case 'b':
+		return WB_IDB_RECORD_MANIFEST;
+	case 'd':
+		return WB_IDB_RECORD_LEAF;
+	case 'a':
+		return WB_IDB_RECORD_LOG;
+	case 'e':
+		return WB_IDB_RECORD_VALUE;
+	default:
+		return 0;
+	}
 }

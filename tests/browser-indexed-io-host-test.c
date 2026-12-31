@@ -72,6 +72,12 @@ static int failing_list(void *context, unsigned space, int (*each)(void *each_co
 static void test_list_failure(void);
 static void test_queue_full(void);
 static void test_close(void);
+static void make_record(struct wb_buffer *out, uint32_t kind, const char *body);
+static uint64_t record_sum(const struct wb_buffer *record);
+static void write_one(struct rig *rig, const char *name, enum wb_idb_result expected);
+static void test_waiting_writes(void);
+static void test_remove_later(void);
+static void test_placed(void);
 
 /* Records one check and names the failing line. */
 #define CHECK(ok) test_check((ok), #ok, __LINE__)
@@ -97,6 +103,11 @@ main(void)
 	test_list_failure();
 	test_queue_full();
 	test_close();
+
+	/* Waiting writes, removes that wait for a flush and the read-back. */
+	test_waiting_writes();
+	test_remove_later();
+	test_placed();
 
 	/* Reports the counts; the last line says whether all passed. */
 	printf("checks=%u failures=%u\n", test_checks, test_failures);
@@ -687,5 +698,236 @@ test_close(void)
 	CHECK(seen.calls == 0);
 	CHECK(store_has(&rig, NAME_A) == 1);
 	CHECK(store_has(&rig, NAME_B) == 0);
+	rig_close(&rig);
+}
+
+/* A whole record of a kind holding body, as the engine writes one. */
+static void
+make_record(
+	struct wb_buffer *out,
+	uint32_t kind,
+	const char *body)
+{
+	size_t start;
+
+	/* Header, body, checksum. */
+	wb_buffer_init(out);
+	CHECK(wb_idb_record_begin(out, kind, &start) == 0);
+	CHECK(wb_buffer_append(out, body, strlen(body)) == 0);
+	CHECK(wb_idb_record_end(out, start) == 0);
+}
+
+/* The checksum a record holds. */
+static uint64_t
+record_sum(
+	const struct wb_buffer *record)
+{
+	uint64_t checksum;
+
+	/* Of a record the test made. */
+	checksum = 0;
+	CHECK(wb_idb_record_checksum(record->data, record->length, &checksum) == 0);
+	return checksum;
+}
+
+/* Writes a small record in a batch of its own and settles. */
+static void
+write_one(
+	struct rig *rig,
+	const char *name,
+	enum wb_idb_result expected)
+{
+	struct done_seen seen;
+	struct wb_idb_batch *batch;
+
+	/* One write, one done. */
+	memset(&seen, 0, sizeof(seen));
+	CHECK(wb_idb_batch_open(rig->io, done_count, &seen, &batch) == WB_IDB_OK);
+	CHECK(batch_put(batch, name, 10, 7) == WB_IDB_OK);
+	wb_idb_batch_close(batch);
+	rig_settle(rig);
+	CHECK(seen.calls == 1);
+	CHECK(seen.result == expected);
+}
+
+/* The waiting write goes after what was added, waits, and runs no done. */
+static void
+test_waiting_writes(void)
+{
+	struct rig rig;
+	struct done_seen seen;
+	struct wb_idb_batch *batch;
+	size_t a;
+	size_t c;
+	size_t d;
+
+	/* A batch waiting for the window is in front of the write. */
+	CHECK(rig_open(&rig) == 0);
+	wb_crash_store_enable_log(rig.store, 1);
+	memset(&seen, 0, sizeof(seen));
+	CHECK(wb_idb_batch_open(rig.io, done_count, &seen, &batch) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_A, 3 * MIB, 1) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_B, 3 * MIB, 2) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_C, 3 * MIB, 3) == WB_IDB_OK);
+	wb_idb_batch_close(batch);
+	CHECK(wb_idb_io_write_now(rig.io, NAME_D, "d", 1) == WB_IDB_OK);
+	CHECK(store_has(&rig, NAME_D) == 1);
+	CHECK(names_has(&rig, NAME_D) == 1);
+	a = log_find(&rig, 'W', NAME_A, 0);
+	c = log_find(&rig, 'W', NAME_C, 0);
+	d = log_find(&rig, 'W', NAME_D, 0);
+	CHECK(a < c && c < d);
+
+	/* The batch is complete, but its done waits for the pump. */
+	CHECK(seen.calls == 0);
+	CHECK(wb_idb_io_wait_ms(rig.io) == 0);
+	wb_idb_io_pump(rig.io);
+	CHECK(seen.calls == 1);
+	CHECK(seen.result == WB_IDB_OK);
+
+	/* The waiting remove, and the failures of both. */
+	CHECK(wb_idb_io_remove_now(rig.io, NAME_D) == WB_IDB_OK);
+	CHECK(store_has(&rig, NAME_D) == 0);
+	CHECK(names_has(&rig, NAME_D) == 0);
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, EIO);
+	CHECK(wb_idb_io_write_now(rig.io, NAME_D, "d", 1) == WB_IDB_FAILED);
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, ENOSPC);
+	CHECK(wb_idb_io_write_now(rig.io, NAME_E, "e", 1) == WB_IDB_FULL);
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, EIO);
+	CHECK(wb_idb_io_remove_now(rig.io, NAME_A) == WB_IDB_FAILED);
+	CHECK(names_has(&rig, NAME_A) == 1);
+
+	/* A best-effort remove. */
+	wb_idb_io_remove(rig.io, NAME_B);
+	rig_settle(&rig);
+	CHECK(store_has(&rig, NAME_B) == 0);
+	CHECK(names_has(&rig, NAME_B) == 0);
+	rig_close(&rig);
+}
+
+/* A remove that waits happens only after a write given after the call succeeded. */
+static void
+test_remove_later(void)
+{
+	struct rig rig;
+	struct done_seen seen;
+	struct wb_idb_batch *batch;
+	size_t c;
+	size_t x;
+
+	/* A write given before the call does not let the remove go. */
+	CHECK(rig_open(&rig) == 0);
+	wb_crash_store_enable_log(rig.store, 1);
+	CHECK(wb_crash_store_put(rig.store, BROWSER_STORAGE_INDEXED, NAME_A, "a", 1) == 0);
+	CHECK(wb_idb_io_ready(rig.io) == WB_IDB_OK);
+	wb_crash_store_set_gate(rig.store, 1);
+	memset(&seen, 0, sizeof(seen));
+	CHECK(wb_idb_batch_open(rig.io, done_count, &seen, &batch) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_B, 10, 1) == WB_IDB_OK);
+	wb_idb_io_remove_later(rig.io, NAME_A);
+	wb_idb_batch_close(batch);
+	wb_crash_store_set_gate(rig.store, 0);
+	rig_settle(&rig);
+	CHECK(seen.result == WB_IDB_OK);
+	CHECK(store_has(&rig, NAME_A) == 1);
+	CHECK(names_has(&rig, NAME_A) == 1);
+	CHECK(wb_idb_io_wait_ms(rig.io) == UINT32_MAX);
+
+	/* A failed write after it does not either. */
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, EIO);
+	write_one(&rig, NAME_C, WB_IDB_FAILED);
+	CHECK(store_has(&rig, NAME_A) == 1);
+
+	/* A successful one does, and the remove comes after it. */
+	write_one(&rig, NAME_D, WB_IDB_OK);
+	CHECK(store_has(&rig, NAME_A) == 0);
+	CHECK(names_has(&rig, NAME_A) == 0);
+	c = log_find(&rig, 'W', NAME_D, 0);
+	x = log_find(&rig, 'X', NAME_A, 0);
+	CHECK(c < x && x < wb_crash_store_log_count(rig.store));
+
+	/* A write of the name takes the wish back. */
+	CHECK(wb_crash_store_put(rig.store, BROWSER_STORAGE_INDEXED, NAME_E, "e", 1) == 0);
+	CHECK(rig_restart(&rig, 0) == 0);
+	wb_crash_store_enable_log(rig.store, 1);
+	wb_idb_io_remove_later(rig.io, NAME_E);
+	write_one(&rig, NAME_E, WB_IDB_OK);
+	write_one(&rig, NAME_B, WB_IDB_OK);
+	CHECK(store_has(&rig, NAME_E) == 1);
+	CHECK(log_find(&rig, 'X', NAME_E, 0) == wb_crash_store_log_count(rig.store));
+
+	/* Asked twice, it waits for a write after the later call. */
+	wb_idb_io_remove_later(rig.io, NAME_E);
+	wb_crash_store_set_gate(rig.store, 1);
+	memset(&seen, 0, sizeof(seen));
+	CHECK(wb_idb_batch_open(rig.io, done_count, &seen, &batch) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_C, 10, 1) == WB_IDB_OK);
+	wb_idb_io_remove_later(rig.io, NAME_E);
+	wb_idb_batch_close(batch);
+	wb_crash_store_set_gate(rig.store, 0);
+	rig_settle(&rig);
+	CHECK(store_has(&rig, NAME_E) == 1);
+	write_one(&rig, NAME_D, WB_IDB_OK);
+	CHECK(store_has(&rig, NAME_E) == 0);
+
+	/* What still waits at close is dropped. */
+	wb_idb_io_remove_later(rig.io, NAME_B);
+	CHECK(rig_restart(&rig, 0) == 0);
+	write_one(&rig, NAME_C, WB_IDB_OK);
+	CHECK(store_has(&rig, NAME_B) == 1);
+	rig_close(&rig);
+}
+
+/* The read-back after a failed write. */
+static void
+test_placed(void)
+{
+	struct rig rig;
+	struct wb_buffer old;
+	struct wb_buffer new;
+	uint64_t sum;
+
+	/* A new record whose write failed before it was placed. */
+	CHECK(rig_open(&rig) == 0);
+	make_record(&old, WB_IDB_RECORD_LOG, "old");
+	make_record(&new, WB_IDB_RECORD_LOG, "new");
+	sum = record_sum(&old);
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, ENOSPC);
+	CHECK(wb_idb_io_write_now(rig.io, NAME_A, new.data, new.length) == WB_IDB_FULL);
+	CHECK(names_has(&rig, NAME_A) == 1);
+	CHECK(wb_idb_io_placed(rig.io, NAME_A, 0, 0) == 0);
+	CHECK(names_has(&rig, NAME_A) == 0);
+
+	/* One that was placed and said it failed. */
+	wb_crash_store_fail_placed(rig.store, wb_crash_store_attempts(rig.store), EIO);
+	CHECK(wb_idb_io_write_now(rig.io, NAME_A, new.data, new.length) == WB_IDB_FAILED);
+	CHECK(wb_idb_io_placed(rig.io, NAME_A, 0, 0) == 1);
+	CHECK(names_has(&rig, NAME_A) == 1);
+
+	/* Over an old record: not placed. */
+	CHECK(wb_idb_io_write_now(rig.io, NAME_B, old.data, old.length) == WB_IDB_OK);
+	wb_crash_store_fail_at(rig.store, wb_crash_store_attempts(rig.store), 1, EIO);
+	CHECK(wb_idb_io_write_now(rig.io, NAME_B, new.data, new.length) == WB_IDB_FAILED);
+	CHECK(wb_idb_io_placed(rig.io, NAME_B, 1, sum) == 0);
+	CHECK(names_has(&rig, NAME_B) == 1);
+
+	/* Over an old record: placed. */
+	wb_crash_store_fail_placed(rig.store, wb_crash_store_attempts(rig.store), EIO);
+	CHECK(wb_idb_io_write_now(rig.io, NAME_B, new.data, new.length) == WB_IDB_FAILED);
+	CHECK(wb_idb_io_placed(rig.io, NAME_B, 1, sum) == 1);
+	CHECK(wb_idb_io_placed(rig.io, NAME_B, 1, record_sum(&new)) == 0);
+
+	/* What cannot be read, what is said absent and what is damaged count as placed. */
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_B, EIO, 1) == 0);
+	CHECK(wb_idb_io_placed(rig.io, NAME_B, 1, record_sum(&new)) == 1);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_B, ENOENT, 1) == 0);
+	CHECK(wb_idb_io_placed(rig.io, NAME_B, 1, record_sum(&new)) == 1);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_B, EINVAL, 1) == 0);
+	CHECK(wb_idb_io_placed(rig.io, NAME_B, 1, record_sum(&new)) == 1);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EIO, 1) == 0);
+	CHECK(wb_idb_io_placed(rig.io, NAME_A, 0, 0) == 1);
+
+	wb_buffer_release(&old);
+	wb_buffer_release(&new);
 	rig_close(&rig);
 }
