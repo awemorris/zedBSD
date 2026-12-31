@@ -447,6 +447,7 @@ paint_scene_renew(
 	scene->list.height = old->list.height;
 	scene->list.canvas_set = old->list.canvas_set;
 	scene->list.pin_flags = old->list.pin_flags;
+	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
 	/* Where the frames are in the items, the same as old's (the scene shared holds the frames). */
@@ -994,6 +995,7 @@ paint_scene_reframe(
 	scene->list.height = old->list.height;
 	scene->list.canvas_set = old->list.canvas_set;
 	scene->list.pin_flags = old->list.pin_flags;
+	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
 	for (face = 0; face < TEXT_FACES; face++) {

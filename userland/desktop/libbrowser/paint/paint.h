@@ -479,6 +479,8 @@ struct paint_list {
 	size_t stats_bytes;
 	/* Why the drawing may not scroll the list's items by a scroll other than the committed one (PAINT_PIN_*; 0: it may). */
 	unsigned pin_flags;
+	/* Moving the items by their pins would not draw what painting the page again draws. */
+	int pins_apart;
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
