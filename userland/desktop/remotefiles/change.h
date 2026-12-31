@@ -20,6 +20,10 @@
  * empty.
  * Changes left by an earlier run are not sent; they are only counted as
  * waiting.
+ *
+ * An fsync that answers 0 after its wait says that the bytes are on this disk
+ * and their sending goes on, not that the server has them; what stops it
+ * after that is told by troubled and listed by rf_changes_list.
  */
 
 #ifndef REMOTEFILES_CHANGE_H
@@ -104,7 +108,11 @@ int rf_changes_modify(struct rf_changes *changes, struct rf_change *change);	/* 
 /* The caller uses it no more.  The times are those of the RELEASE; NULL unless RF_CHANGE_CHANGED.  Does not wait. */
 void rf_changes_leave(struct rf_changes *changes, struct rf_change *change, enum rf_change_end end, const struct timespec *modified, const struct timespec *changed);
 
-/* fsync: done is called once, with 0 or an errno, maybe before this returns.  Does not wait. */
+/*
+ * fsync: done is called once, with 0 or an errno, maybe before this returns.
+ * Does not wait.  0 after sync_ms may be of bytes still on their way (see the
+ * top of this file).
+ */
 void rf_changes_sync(struct rf_changes *changes, struct rf_change *change, void (*done)(void *context, int error), void *context);
 int rf_changes_shown(struct rf_changes *changes, uint64_t node, struct rf_info *info);	/* 1: the node has a change, and looks like this */
 void rf_changes_count(struct rf_changes *changes, unsigned *waiting, unsigned *blocked);
