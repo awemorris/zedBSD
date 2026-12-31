@@ -55,7 +55,7 @@ picture vp9.mp4 -f mp4
 
 cd "$ROOT" || exit 2
 M=userland/desktop/mediafile
-sources="tests/webm-opus-reader-host-test.c $(ls $M/*.c) userland/desktop/libmedia/mp3/mp3-header.c userland/desktop/libmedia/flac/flac-header.c userland/desktop/libmedia/media-os-posix.c"
+sources="tests/webm-opus-reader-host-test.c tests/webm-build.c $(ls $M/*.c) userland/desktop/libmedia/mp3/mp3-header.c userland/desktop/libmedia/flac/flac-header.c userland/desktop/libmedia/media-os-posix.c"
 "$CC" -std=gnu17 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/inc" -I. -Iuserland/desktop/libmedia \
     $sources -o "$OUT/$name" || { echo "$name: FAIL (build)"; exit 2; }
