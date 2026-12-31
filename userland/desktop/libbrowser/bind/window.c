@@ -1415,14 +1415,19 @@ bind_window_inherit_screen(
 }
 
 /*
- * Tells the window the view's color scheme (dark nonzero for the dark
- * one), which its media queries and matchMedia see.
+ * Tells the window, and the frames nested in its document, the view's color
+ * scheme (dark nonzero for the dark one), which their media queries and
+ * matchMedia see.
  */
 void
 bind_window_set_color_scheme(
 	struct bind_window *window,
 	int dark)
 {
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
 	/* The media query lists are asked again when the scheme changes. */
 	if ((dark != 0) != (window->dark != 0))
 		window->media_changed = 1;
@@ -1431,6 +1436,15 @@ bind_window_set_color_scheme(
 	window->dark = 0;
 	if (dark)
 		window->dark = 1;
+
+	/* The frames' documents, to the depth the timers go to. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && !child->detached)
+			bind_window_set_color_scheme(child, dark);
+	}
 }
 
 /*
