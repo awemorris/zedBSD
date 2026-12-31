@@ -301,6 +301,11 @@ drv_wave5_attach(
 		kern_free(booted);
 		return error;
 	}
+
+	/* Names the line for lsirq. */
+	kern_irq_name((int)place->interrupt, interrupt_handler, booted, "wave5");
+
+	/* Records the handler and lets the line through. */
 	booted->irq_installed = 1;
 	kern_irq_unmask((int)place->interrupt);
 

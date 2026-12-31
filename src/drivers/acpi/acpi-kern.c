@@ -676,6 +676,9 @@ start_events(void)
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)irq, sci_interrupt, NULL, "acpi");
+
 	/* Posts the power and sleep buttons as the system's events. */
 	error = drv_acpi_fixed_event_install(DRV_ACPI_EVENT_POWER_BUTTON, power_button, NULL);
 	if (error != 0 && error != ENODEV)
