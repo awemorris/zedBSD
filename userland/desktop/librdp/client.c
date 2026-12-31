@@ -89,6 +89,7 @@ struct rdp_client {
 	int size_changed;	/* A reactivation changed the desktop's size. */
 	unsigned reactivations;	/* Counted since reactivation_since. */
 	time_t reactivation_since;
+	struct rdp_client_statistics statistics;	/* Without the open graphics pipeline's part. */
 };
 
 static int send_raw(struct rdp_client *c, const struct rdp_buf *buf);
@@ -410,6 +411,7 @@ rdp_client_feed(
 			step = RDP_NLA_SEND;
 			error = rdp_nla_client_feed(client->nla, client->rx.data, pdu_len,
 						    &out, &step, &fail);
+			client->statistics.credssp_version = rdp_nla_client_server_version(client->nla);
 			rdp_buf_consume(&client->rx, pdu_len);
 			if (error != RDP_OK) {
 				if (fail.kind != RDP_FAIL_NONE)
@@ -617,6 +619,30 @@ rdp_client_has_graphics(
 
 	/* Succeeded: the pipeline is agreed. */
 	return 1;
+}
+
+/*
+ * Fills in the numbers of the connection so far: the channels, the sign-in,
+ * and the graphics of every channel that was open, the current one included.
+ *
+ * Without a client they are all 0.  A client without on_gfx_frame has no
+ * graphics numbers.
+ */
+void
+rdp_client_statistics(
+	const struct rdp_client *client,
+	struct rdp_client_statistics *statistics)
+{
+	/* Nowhere to write means nothing to do. */
+	if (statistics == NULL)
+		return;
+	memset(statistics, 0, sizeof(*statistics));
+	if (client == NULL)
+		return;
+
+	/* The kept totals, then what the open pipeline has counted. */
+	*statistics = client->statistics;
+	rdp_gfx_statistics(client->gfx, statistics);
 }
 
 /*
@@ -1786,6 +1812,12 @@ handle_dynvc_create(
 		status = RDP_DYNVC_CREATE_REFUSED;
 	}
 
+	/* Counts the request by what it is answered; its name is not kept. */
+	if (status == 0U)
+		c->statistics.channels_opened++;
+	else
+		c->statistics.channels_refused++;
+
 	rdp_buf_init(&out);
 	error = rdp_dynvc_encode_create_rsp(&out, msg->channel_id, status);
 	if (error == RDP_OK)
@@ -2120,6 +2152,9 @@ static void
 graphics_close(
 	struct rdp_client *c)
 {
+	/* Its counts outlive it in the client's totals. */
+	rdp_gfx_statistics(c->gfx, &c->statistics);
+
 	/* The pipeline goes first, while the client still has it for its callbacks. */
 	rdp_gfx_free(c->gfx);
 	c->gfx = NULL;

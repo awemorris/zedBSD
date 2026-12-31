@@ -36,7 +36,6 @@
 /* The words of a request the machine did not take. */
 #define TEXT_NO_SETTINGS	"The firmware settings cannot be opened from here."
 #define TEXT_NO_RESET		"The firmware did not do it. Use the power button."
-#define TEXT_NO_SAVE		"Nothing can be saved here."
 #define TEXT_NO_NEXT		"The firmware did not take the choice. Use the firmware's own boot menu."
 
 /* The words shown while the firmware resets the machine, which can take many seconds. */
@@ -85,8 +84,8 @@ static size_t words_add(char *words, size_t used, size_t size, const char *text)
 /*
  * Shows the menu until a start or a leave is asked for, beginning with an
  * action the caller still has to have done (DRAW for a new menu).  Every
- * page it took is given back.  Returns BOOT or LEAVE, or NONE when the menu
- * could not be shown.
+ * page it took is given back.  Returns BOOT, SAVE_AND_BOOT or LEAVE, or NONE
+ * when the menu could not be shown.
  */
 enum zbl_menu_action
 zbl_uefi_menu_run(
@@ -119,6 +118,7 @@ zbl_uefi_menu_run(
 		drawn = 1;
 		switch (action) {
 		case ZBL_MENU_BOOT:
+		case ZBL_MENU_SAVE_AND_BOOT:
 		case ZBL_MENU_LEAVE:
 			/* The command line shows what it wrote last, as what is about to start. */
 			console = zbl_menu_console(run->menu);
@@ -153,10 +153,6 @@ zbl_uefi_menu_run(
 			break;
 		case ZBL_MENU_POWER_OFF:
 			machine_reset(run, &display, ZBL_UEFI_RESET_POWER_OFF, TEXT_POWER_OFF);
-			drawn = display_draw(&display, run);
-			break;
-		case ZBL_MENU_SAVE_AND_BOOT:
-			zbl_menu_refuse(run->menu, TEXT_NO_SAVE);
 			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_DISKS:
