@@ -86,20 +86,41 @@ step();
 </script>
 HTML
 
-# A page that does nothing more: only a timer far away is left, which is not what brings the call.
-cat > "$work/idle.html" <<'HTML'
-<!DOCTYPE html><title>idle</title><body><script src="common.js"></script><script>
-var began = performance.now(), last = 20000, called = false;
+# What does nothing more once its objects are dead: they are held until they are among the old cells, whose collection
+# comes in the wait after that and not at the end of a callback.  Only a timer far away is left, which is not what
+# brings the call.
+cat > "$work/quiet.js" <<'JS'
+var last = 20000, began = 0, called = false, list = [], steps = 0, k;
 var registry = new FinalizationRegistry(function () {
 	if (called) return;
 	called = true;
 	var took = performance.now() - began;
-	console.log(took < last / 2 ? 'done' : 'FAIL the call waited for the timer, ' + Math.round(took) + ' ms');
+	if (list) report('FAIL a target the script holds');
+	report(took < last / 2 ? 'done' : 'FAIL the call waited for the timer, ' + Math.round(took) + ' ms');
 });
-setTimeout(function () { if (!called) console.log('FAIL no call before the timer'); }, last);
-setTimeout(function () { targets(registry, 0, 50); churn(CHURN); }, 50);
+for (k = 0; k < 50; k++) { list.push({ number: k }); registry.register(list[k], k); }
+function step() {
+	churn(100);
+	if (++steps < 6) { setTimeout(step, 20); return; }
+	list = null;
+	began = performance.now();
+}
+setTimeout(step, 20);
+setTimeout(function () { if (!called) report('FAIL no call before the timer'); }, last);
+JS
+cat > "$work/idle.html" <<'HTML'
+<!DOCTYPE html><title>idle</title><body><script src="common.js"></script><script>
+function report(text) { console.log(text); }
+</script><script src="quiet.js"></script>
+HTML
+cat > "$work/worker.html" <<'HTML'
+<!DOCTYPE html><title>worker</title><body><script>
+var worker = new Worker('worker.js');
+worker.onmessage = function (event) { console.log(event.data); };
+worker.onerror = function (event) { console.log('FAIL ' + event.message); };
 </script>
 HTML
+{ cat "$work/common.js"; echo 'function report(text) { postMessage(text); }'; cat "$work/quiet.js"; } > "$work/worker.js"
 
 # Frames whose function is the cleanup function: one that stays has its calls, one that is taken away has none.
 cat > "$work/frame.html" <<'HTML'
@@ -134,20 +155,6 @@ onload = function () {
 </script>
 HTML
 
-# A worker that gets no message and has no timer after its objects died.
-cat > "$work/worker.html" <<'HTML'
-<!DOCTYPE html><title>worker</title><body><script>
-var worker = new Worker('worker.js'), got = 0;
-worker.onmessage = function (event) { got++; if (got === 1) console.log(event.data); };
-worker.onerror = function (event) { console.log('FAIL ' + event.message); };
-setTimeout(function () { if (!got) console.log('FAIL no call in the worker'); }, 20000);
-</script>
-HTML
-cat > "$work/worker-body.js" <<'JS'
-var registry = new FinalizationRegistry(function (value) { postMessage(typeof value === 'number' ? 'done' : 'FAIL held ' + value); });
-setTimeout(function () { targets(registry, 0, 50); churn(CHURN); }, 50);
-JS
-
 # The pages in a form: its name, how many objects are made in a step of those that go on, and the program's options.
 form() {
 	label=$1
@@ -159,23 +166,20 @@ form() {
 	done
 }
 
-# The ones that make nothing more, which only the view's own threads wait for in real time (workers need those as
-# well): the name of the form, and how many objects are made before that.
+# The two that make nothing more, which only the view's own threads wait for in real time (workers need those as well).
 quiet() {
-	sed "s/CHURN/$2/" "$work/idle.html" > "$work/idle-now.html"
-	{ cat "$work/common.js"; sed "s/CHURN/$2/" "$work/worker-body.js"; } > "$work/worker.js"
 	run "worker-$1" worker --threads
-	run "idle-$1" idle-now --threads
+	run "idle-$1" idle --threads
 }
 
 form calls 20000 --async
 form threads 20000 --threads
-quiet threads 60000
+quiet threads
 VM_GC_MOVE=64 VM_GC_BODIES=1
 export VM_GC_MOVE VM_GC_BODIES
 form calls-moving 500 --async
 form threads-moving 500 --threads
-quiet threads-moving 5000
+quiet threads-moving
 
 if [ "$status" -eq 0 ]; then
 	echo "$name: PASS"
