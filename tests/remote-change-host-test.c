@@ -21,7 +21,8 @@
  * failure with the connection kept never stops a change for good; and that
  * what another client wrote is left as it is.
  *
- * fsync is wrapped (--wrap) for the failures of the disk, and pread to make
+ * fsync is wrapped (--wrap) for the failures of the disk, with open and close
+ * for the disk that loses bytes (tests/remote-disk-fake.h), and pread to make
  * the comparing of a long file slow.
  *
  *   remote-change-host-test DIR [--small]
@@ -32,6 +33,7 @@
 
 #include "userland/desktop/remotefiles/change.h"
 #include "tests/remote-backend-fake.h"
+#include "tests/remote-disk-fake.h"
 
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -130,6 +132,7 @@ struct world {
 	int64_t retry_ms;
 	int64_t sync_ms;
 	int64_t still_ms;
+	int64_t grow_ms;	/* 0: the framework's own */
 };
 
 /* What a content holds: the copy, its descriptor and what the file should be. */
@@ -245,6 +248,11 @@ static void test_halt(void);
 static void test_end_failure(void);
 static void test_take_after_move(void);
 static void test_sync_failure(void);
+static void test_disk_lost(void);
+static void test_disk_grow(void);
+static void test_disk_passing(void);
+static void test_disk_settled(void);
+static void test_disk_newer(void);
 static void test_left(void);
 static void test_concurrent(void);
 static void test_sweep(void);
@@ -297,6 +305,11 @@ main(
 	test_end_failure();
 	test_take_after_move();
 	test_sync_failure();
+	test_disk_lost();
+	test_disk_grow();
+	test_disk_passing();
+	test_disk_settled();
+	test_disk_newer();
 	test_left();
 	test_concurrent();
 	test_other_between_fsyncs();
@@ -349,7 +362,7 @@ __wrap_fsync(
 		errno = error;
 		return -1;
 	}
-	return __real_fsync(descriptor);
+	return disk_fake_fsync(descriptor);
 }
 
 /* Reads through the slowing. */
@@ -890,6 +903,7 @@ world_open(
 	(void)pthread_cond_init(&world->wake, NULL);
 	rf_fake_reset(world->host);
 	spy_reset(world->host);
+	disk_fake_reset();
 	world_start(world);
 }
 
@@ -954,6 +968,8 @@ world_start(
 	options.sync_ms = world->sync_ms;
 	options.still_ms = world->still_ms;
 	options.retry_ms = world->retry_ms;
+	if (world->grow_ms != 0)
+		options.grow_ms = world->grow_ms;
 	error = rf_changes_open(&options, &world->changes);
 	if (error != 0) {
 		fprintf(stderr, "rf_changes_open: %s\n", strerror(error));
@@ -1559,7 +1575,22 @@ test_read_only(void)
 	CHECK(edit_files(&world) == 0U);
 	content_close(&content);
 	world_close(&world);
-	printf("read-only: EROFS\n");
+
+	/* A server that tells no time and no count of changes is read only for writing. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 1000, 1);
+	content_open(&world, "a.txt", &content);
+	content.copy->version.known &= (unsigned)RF_INFO_ID;
+	CHECK(rf_changes_begin(world.changes, NODE, content.copy, &change) == EROFS);
+	CHECK(content.copy->number != 0);
+	server_look(&world, "a.txt", &info);
+	rf_version_of(&info, &version);
+	version.known &= (unsigned)RF_INFO_ID;
+	CHECK(rf_changes_begin_empty(world.changes, NODE, "a.txt", &version, &change, &descriptor) == EROFS);
+	CHECK(edit_files(&world) == 0U);
+	content_close(&content);
+	world_close(&world);
+	printf("read-only, and no time or count of changes: EROFS\n");
 }
 
 /* Without a connection a MODIFY is taken, the record is CLOSED, an fsync is ENETUNREACH, and it goes when the server is back. */
@@ -2330,10 +2361,14 @@ test_sync_failure(void)
 	struct content content;
 	struct fsync_result result;
 	struct rf_change *joined;
+	struct rf_change *newer;
 	struct rf_info info;
+	struct rf_version version;
 	unsigned char *bytes;
 	unsigned char original[100000];
 	size_t size;
+	unsigned waiting;
+	unsigned blocked;
 	int descriptor;
 	struct fsync_result again;
 
@@ -2353,16 +2388,39 @@ test_sync_failure(void)
 	CHECK(server_is(&world, "a.txt", original, sizeof(original)));
 	CHECK(spy_calls(SPY_OPEN_FILE) == 0U);
 
-	/* The next fsync hears of it, and the one after goes through. */
+	/* Every fsync hears of it, though the disk works again. */
 	result_open(&result);
 	rf_changes_sync(world.changes, joined, result_done, &result);
 	CHECK(result_wait(&result, LONG_MS) == EIO);
 	result_open(&again);
 	rf_changes_sync(world.changes, joined, result_done, &again);
-	CHECK(result_wait(&again, LONG_MS) == 0);
-	CHECK(server_is(&world, "a.txt", bytes, size));
-	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
-	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(result_wait(&again, LONG_MS) == EIO);
+
+	/* Later writes are kept here, and nothing of them is sent. */
+	CHECK(rf_changes_modify(world.changes, joined) == 0);
+	CHECK(pwrite(descriptor, "later", 5, 200) == 5);
+	result_open(&result);
+	rf_changes_sync(world.changes, joined, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == EIO);
+	rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, NULL, NULL);
+	pause_ms(200);
+	counts(&world, &waiting, &blocked);
+	CHECK(waiting == 0 && blocked == 1);
+	CHECK(server_is(&world, "a.txt", original, sizeof(original)));
+	CHECK(spy_calls(SPY_OPEN_FILE) == 0U);
+	(void)close(descriptor);
+
+	/* A save from empty is sent, and the old change goes. */
+	server_look(&world, "a.txt", &info);
+	rf_version_of(&info, &version);
+	CHECK(rf_changes_begin_empty(world.changes, NODE, "a.txt", &version, &newer, &descriptor) == 0);
+	CHECK(pwrite(descriptor, "saved again", 11, 0) == 11);
+	rf_changes_leave(world.changes, newer, RF_CHANGE_CHANGED, NULL, NULL);
+	CHECK(wait_ended(&world, 2, LONG_MS));
+	CHECK(server_is(&world, "a.txt", (const unsigned char *)"saved again", 11));
+	CHECK(edit_files(&world) == 0U);
+	counts(&world, &waiting, &blocked);
+	CHECK(waiting == 0 && blocked == 0);
 	(void)close(descriptor);
 	free(bytes);
 	content_close(&content);
@@ -2370,7 +2428,277 @@ test_sync_failure(void)
 	(void)pthread_mutex_lock(&fault_lock);
 	fault_hits = 0;
 	(void)pthread_mutex_unlock(&fault_lock);
-	printf("flush of the bytes failed: record OPEN, blocked, fsync EIO once, then sent\n");
+	printf("flush of the bytes failed: record OPEN, every fsync EIO, nothing sent, healed by a save from empty\n");
+}
+
+/*
+ * The disk loses a part of what a program wrote when it writes it back: the
+ * server's file stays as it was, every fsync says EIO, and nothing is sent.
+ * In the second turn the program's own fsync is told first, and only the
+ * descriptor opened when the change began still sees it.
+ */
+static void
+test_disk_lost(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	struct fsync_result again;
+	struct rf_change *joined;
+	struct rf_info info;
+	unsigned char original[100000];
+	int descriptor;
+	int by_program;
+	int flushed;
+	int same;
+
+	for (by_program = 0; by_program < 2; by_program++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", sizeof(original), 1);
+		pattern(original, sizeof(original), 1);
+		content_open(&world, "a.txt", &content);
+		disk_fake_arm(world.edit_dir, EIO, 110, 100, 1);
+		content_begin(&world, &content);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		content_write(&content, 10, 200, 2);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		if (by_program != 0) {
+			flushed = fsync(descriptor);
+			CHECK(flushed != 0 && errno == EIO);
+		}
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(wait_blocked(&world, 1, LONG_MS));
+		result_open(&result);
+		rf_changes_sync(world.changes, joined, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == EIO);
+		result_open(&again);
+		rf_changes_sync(world.changes, joined, result_done, &again);
+		CHECK(result_wait(&again, LONG_MS) == EIO);
+		pause_ms(200);
+		same = server_is(&world, "a.txt", original, sizeof(original));
+		if (same == 0)
+			fprintf(stderr, "the server holds torn bytes\n");
+		CHECK(same);
+		CHECK(record_says(&world, "phase open"));
+		CHECK(disk_fake_failures() != 0U);
+		rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+		(void)close(descriptor);
+		content_close(&content);
+		world_close(&world);
+		if (by_program == 0)
+			printf("disk lost bytes after the close: fsync EIO twice, the server keeps the old file\n");
+		else
+			printf("disk lost bytes, the program told first: the close sends nothing, the server keeps the old file\n");
+	}
+}
+
+/*
+ * A file that stays open and grows: the system writes it back by itself,
+ * fails and drops a part before the framework reads it.  What grew is flushed
+ * before it is sent, so the torn bytes never reach the server.
+ */
+static void
+test_disk_grow(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	unsigned char original[100000];
+	int same;
+
+	world_open(&world, 2, 20);
+	world_stop(&world);
+	world.grow_ms = 500;
+	world_start(&world);
+	server_put(&world, "a.txt", sizeof(original), 1);
+	pattern(original, sizeof(original), 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, EIO, 3U * UNIT, 1000, 1);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	content_begin(&world, &content);
+	content_write(&content, sizeof(original), 5U * UNIT - sizeof(original), 2);
+	disk_fake_write_back();
+	pause_ms(1500);
+	same = server_is(&world, "a.txt", original, sizeof(original));
+	if (same == 0)
+		fprintf(stderr, "the server holds torn bytes\n");
+	CHECK(same);
+	CHECK(spy.writes == 0U);
+	CHECK(disk_fake_failures() == 1U);
+	result_open(&result);
+	rf_changes_sync(world.changes, content.change, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == EIO);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	pause_ms(200);
+	CHECK(server_is(&world, "a.txt", original, sizeof(original)));
+	CHECK(record_says(&world, "phase open"));
+	content_close(&content);
+	world_close(&world);
+	printf("disk lost bytes of a growing file: flushed before sending, nothing sent\n");
+}
+
+/* A flush that fails for want of memory loses nothing: tried again until it passes, and a halt does not wait for it. */
+static void
+test_disk_passing(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	struct rf_change *joined;
+	struct rf_info info;
+	unsigned char *bytes;
+	size_t size;
+	unsigned waiting;
+	unsigned blocked;
+	int descriptor;
+	int64_t began;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, ENOMEM, 0, 0, 3);
+	content_begin(&world, &content);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	content_write(&content, 10, 200, 2);
+	bytes = content_bytes(&content, &size);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	result_open(&result);
+	rf_changes_sync(world.changes, joined, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == 0);
+	CHECK(disk_fake_failures() == 3U);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	counts(&world, &waiting, &blocked);
+	CHECK(blocked == 0);
+	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	(void)close(descriptor);
+	free(bytes);
+	content_close(&content);
+	world_close(&world);
+
+	/* One that goes on failing is waited for by nobody at the halt. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, ENOMEM, 0, 0, 1000000);
+	content_begin(&world, &content);
+	content_write(&content, 10, 200, 2);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	pause_ms(200);
+	counts(&world, &waiting, &blocked);
+	CHECK(waiting == 1 && blocked == 0);
+	CHECK(record_says(&world, "phase open"));
+	content_close(&content);
+	began = now_ms();
+	world_close(&world);
+	CHECK(now_ms() - began < 3000);
+	printf("flush failed for want of memory: tried again until it passed, then sent\n");
+}
+
+/* A release already whole on the disk is not flushed again, so a disk that fails later does not stop it. */
+static void
+test_disk_settled(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	struct rf_change *joined;
+	struct rf_info info;
+	unsigned char *bytes;
+	size_t size;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, EIO, 0, 0, 0);
+	content_begin(&world, &content);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	content_write(&content, 10, 200, 2);
+	bytes = content_bytes(&content, &size);
+	spy_plan(SPY_OPEN_FILE, 1, SPY_ERRNO, EACCES, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(record_says(&world, "phase closed"));
+	disk_fake_arm(world.edit_dir, EIO, 0, 100000, 1);
+	result_open(&result);
+	rf_changes_sync(world.changes, joined, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == 0);
+	CHECK(disk_fake_failures() == 0U);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	(void)close(descriptor);
+	free(bytes);
+	content_close(&content);
+	world_close(&world);
+	printf("a release on the disk: not flushed again\n");
+}
+
+/*
+ * A newer save from empty whose own flush fails keeps the older change too.
+ * And the fsyncs of an unused save from empty that move to a change whose disk
+ * lost bytes are answered at once.
+ */
+static void
+test_disk_newer(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	struct rf_change *newer;
+	struct rf_info info;
+	struct rf_version version;
+	unsigned char original[100000];
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", sizeof(original), 1);
+	pattern(original, sizeof(original), 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, EIO, 0, 0, 0);
+	content_begin(&world, &content);
+	content_write(&content, 10, 200, 2);
+	spy_plan(SPY_OPEN_FILE, 1, SPY_ERRNO, EACCES, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	server_look(&world, "a.txt", &info);
+	rf_version_of(&info, &version);
+	CHECK(rf_changes_begin_empty(world.changes, NODE, "a.txt", &version, &newer, &descriptor) == 0);
+	CHECK(pwrite(descriptor, "newer", 5, 0) == 5);
+	disk_fake_arm(world.edit_dir, EIO, 0, 5, 1);
+	rf_changes_leave(world.changes, newer, RF_CHANGE_CHANGED, NULL, NULL);
+	CHECK(wait_blocked(&world, 2, LONG_MS));
+	CHECK(edit_files(&world) == 4U);
+	CHECK(server_is(&world, "a.txt", original, sizeof(original)));
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+
+	/* The older one is doubtful; the newer one is unused while an fsync of it waits. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", sizeof(original), 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, EIO, 0, 100, 1);
+	content_begin(&world, &content);
+	content_write(&content, 10, 200, 2);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	server_look(&world, "a.txt", &info);
+	rf_version_of(&info, &version);
+	rf_fake_stall(world.host, 1);
+	CHECK(rf_changes_begin_empty(world.changes, NODE, "a.txt", &version, &newer, &descriptor) == 0);
+	result_open(&result);
+	rf_changes_sync(world.changes, newer, result_done, &result);
+	pause_ms(100);
+	rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
+	CHECK(result_wait(&result, 1000) == EIO);
+	rf_fake_stall(world.host, 0);
+	CHECK(server_is(&world, "a.txt", original, sizeof(original)));
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("a doubtful change: kept under a newer one that fails too, and fsyncs moved to it hear EIO\n");
 }
 
 /* What an earlier run left, of any phase that is not SENT, is counted and not sent. */
@@ -2801,6 +3129,7 @@ test_single_failures(void)
 	struct rf_info info;
 	unsigned char *bytes;
 	size_t size;
+	int64_t until;
 	unsigned which;
 	int descriptor;
 	int error;
@@ -2820,6 +3149,10 @@ test_single_failures(void)
 		spy.server = world.server;
 		(void)pthread_mutex_unlock(&spy.lock);
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		/* The failure comes before the fsync below: one asked earlier is answered by it and nothing asks again. */
+		until = now_ms() + LONG_MS;
+		while (cases[which].mode != SPY_PASS && spy_failed() == 0U && now_ms() < until)
+			pause_ms(2);
 		pause_ms(600);
 
 		/* What is left blocked is asked for once more. */
@@ -2958,15 +3291,17 @@ test_long_compare(void)
 	struct content content;
 	struct rf_change *newer;
 	struct rf_version version;
+	struct rf_info info;
 	int descriptor;
 	int64_t began;
 	int which;
 	int round;
 
-	memset(&version, 0, sizeof(version));
 	for (which = 0; which < 3; which++) {
 		world_open(&world, 2, 20);
 		slow_compare(&world, &content);
+		server_look(&world, "big", &info);
+		rf_version_of(&info, &version);
 		if (which == 0) {
 			began = now_ms();
 			rf_changes_halt(world.changes);
@@ -3012,17 +3347,23 @@ test_disk_full(void)
 	unsigned waiting;
 	unsigned blocked;
 	unsigned skip;
+	unsigned turn;
+	int failure;
 	int64_t until;
 
 	/* The flushes of files after a release: the bytes, then the records CLOSED, sending and seen. */
-	for (skip = 1; skip <= 3U; skip++) {
+	for (turn = 0; turn < 6U; turn++) {
+		skip = turn % 3U + 1U;
+		failure = ENOSPC;
+		if (turn >= 3U)
+			failure = ENOMEM;
 		world_open(&world, 2, 200);
 		server_put(&world, "a.txt", 100000, 1);
 		content_open(&world, "a.txt", &content);
 		content_begin(&world, &content);
 		content_write(&content, 10, 100, 2);
 		bytes = content_bytes(&content, &size);
-		fault_arm(0, skip, 0, ENOSPC);
+		fault_arm(0, skip, 0, failure);
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 		until = now_ms() + LONG_MS;
 		while (fault_count() == 0U && now_ms() < until)
@@ -3040,7 +3381,7 @@ test_disk_full(void)
 		fault_hits = 0;
 		(void)pthread_mutex_unlock(&fault_lock);
 	}
-	printf("no room for a record: tried again by itself\n");
+	printf("no room or no memory for a record: tried again by itself\n");
 }
 
 /* A release while a refused write is under way: the bytes are still made CLOSED, and tried once more. */

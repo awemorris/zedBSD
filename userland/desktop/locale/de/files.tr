@@ -497,6 +497,7 @@ msg	No such file or directory	Datei oder Verzeichnis nicht gefunden
 msg	Permission denied	Keine Berechtigung
 msg	No space left on device	Kein Speicherplatz mehr auf dem Gerät
 msg	Read-only file system	Dateisystem ist schreibgeschützt
+msg	Device or resource busy	Gerät oder Ressource wird verwendet
 msg	Input/output error	Ein-/Ausgabefehler
 msg	File exists	Datei existiert bereits
 msg	Is a directory	Ist ein Verzeichnis

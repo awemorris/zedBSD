@@ -80,6 +80,7 @@
 /* Dynamic virtual channel names. */
 #define RDP_DYNVC_NAME_GFX	"Microsoft::Windows::RDS::Graphics"
 #define RDP_DYNVC_NAME_DISP	"Microsoft::Windows::RDS::DisplayControl"
+#define RDP_DYNVC_NAME_AUDIO	"AUDIO_PLAYBACK_DVC"
 
 /* Fast-path input event types (3-bit code). */
 #define RDP_FP_INPUT_SCANCODE	0U
