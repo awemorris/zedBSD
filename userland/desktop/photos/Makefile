@@ -9,12 +9,16 @@ PHOTOS_SOURCES := \
 	userland/desktop/photos/main.c \
 	userland/desktop/photos/media-worker.c \
 	userland/desktop/photos/view.c \
+	userland/desktop/photos/pick.c \
+	userland/desktop/photos/zoom.c \
+	userland/desktop/photos/pan.c \
 	userland/desktop/photos/thumbs.c \
 	userland/desktop/photos/decode.c \
 	userland/desktop/photos/library.c \
 	userland/desktop/photos/exif.c \
 	userland/desktop/photos/snapshot.c \
 	userland/desktop/photos/cache-folders.c \
+	userland/desktop/drop-path/drop-path.c \
 	userland/desktop/panes/panes.c \
 	userland/desktop/panes/panes-keep.c \
 	userland/desktop/picture/png-write.c \

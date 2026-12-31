@@ -15,33 +15,33 @@
  * utmpx.  An account whose home directory is not there yet gets it at its
  * first login.
  *
- * The session's user is also given the group "network" (2026-09-28 user
- * decision): networkd's socket admits that group, and the
- * system bar's network menu speaks to networkd as the session's user.
+ * The session's user is also given the group "network" (user decision):
+ * networkd's socket admits that group, and the system bar's network menu
+ * speaks to networkd as the session's user.
  *
- * networkd is told when the session opens and when it has ended
- * (2026-10-02 user decision): while the session is open, the
- * Wi-Fi networks saved in the user's own store are ones networkd joins on its
- * own; after the logout they are not, and what was joined with them ends.
- * The telling runs "net wifi session open|close UID" in the background, so a
- * slow or absent networkd never holds up a login or a logout.  The opening
- * is told again until networkd answers, since networkd starts after the
- * session of an automatic login at boot, and the closing waits for the
- * opening, so the two reach networkd in order.
+ * networkd is told when the session opens and when it has ended (user
+ * decision): while the session is open, the Wi-Fi networks saved in the
+ * user's own store are ones networkd joins on its own; after the logout they
+ * are not, and what was joined with them ends.  The telling runs "net wifi
+ * session open|close UID" in the background, so a slow or absent networkd
+ * never holds up a login or a logout.  The opening is told again until
+ * networkd answers, since networkd starts after the session of an automatic
+ * login at boot, and the closing waits for the opening, so the two reach
+ * networkd in order.
  *
- * The session ends when the script ends (the compositor's Log Out).  Whatever of
- * it is left is ended too: its process group, and every process of the
+ * The session ends when the script ends (the compositor's Log Out).  Whatever
+ * of it is left is ended too: its process group, and every process of the
  * user (not for root, whose processes are the system's).
  *
- * The hand-over of the display: the script is given one end of
- * a socket pair as descriptor 3 and the option --control-fd=3 for the compositor
- * (and its seat socket as descriptor 4 with --seat-fd=4, on which sessiond
- * opens the input devices for it while it holds the seat, seat.c).
- * The greeter stays on the screen while the session starts; the compositor says
- * READY when it is about to take the display, sessiond then has the
- * greeter give it back and answers GO.  A session that never says READY
- * (another script) has the greeter ended after SESSION_READY_SECONDS.  The
- * session's requests on the socket, one line each:
+ * The hand-over of the display: the script is given one end of a socket pair
+ * as descriptor 3 and the option --control-fd=3 for the compositor (and its
+ * seat socket as descriptor 4 with --seat-fd=4, on which sessiond opens the
+ * input devices for it while it holds the seat, seat.c).  The greeter stays
+ * on the screen while the session starts; the compositor says READY when it
+ * is about to take the display, sessiond then has the greeter give it back
+ * and answers GO.  A session that never says READY (another script) has the
+ * greeter ended after SESSION_READY_SECONDS.  The session's requests on the
+ * socket, one line each:
  *
  *   LOCKED, UNLOCKED the lock screen shows, or has gone; no answer.  A
  *                    session that crashes (sessiond_session_crashed) is
@@ -57,6 +57,11 @@
  *                    /usr/sbin/passkey checks the session user's
  *                    password, PIN or key as a login does (auth.c);
  *                    OK, or FAIL reason after a delay
+ *   CHANGE, CONFIRM, GIVE
+ *                    a change of the PIN that sessiond keeps and has the
+ *                    person confirm (confirm.c); the lines and their secrets
+ *                    are those of confirm-rules.h.  The lock screen, a sleep
+ *                    and the session's end end it
  *   STYLES, ENROLLED, ENROLL pin|fido2 label, REMOVE pin|fido2 id, CANCEL
  *                    the session user's ways to unlock, and their changes
  *                    (Settings > Users); the current password and the new
@@ -81,6 +86,7 @@
  */
 
 #include "auth.h"
+#include "confirm.h"
 #include "fallback-rules.h"
 #include "runtime-dir.h"
 #include "sweep-rules.h"
@@ -145,7 +151,8 @@ static void session_network_worker_signals(void);
 static void session_network_worker_descriptors(int first, int second);
 static int session_network_tell(const char *change, const char *uid);
 static int session_handoff(struct sessiond *daemon, int control);
-static int session_request(struct sessiond *daemon, struct sessiond_account *account, int control, struct sessiond_exchange *exchange);
+static int session_request(struct sessiond *daemon, struct sessiond_account *account, int control, struct sessiond_exchange *exchange,
+    struct sessiond_confirm *confirm);
 static void session_logout(struct sessiond *daemon, int control);
 static void session_record(int type, pid_t pid, const char *user);
 static void session_sweep(struct sessiond_account *account, pid_t leader);
@@ -169,7 +176,8 @@ sessiond_session_run(
 	struct sessiond_account *account)
 {
 	struct sessiond_exchange exchange;
-	struct pollfd entry[5 + SESSIOND_SEAT_SOCKETS];
+	struct sessiond_confirm confirm;
+	struct pollfd entry[6 + SESSIOND_SEAT_SOCKETS];
 	char directory[64];
 	pid_t child;
 	pid_t waited;
@@ -184,6 +192,7 @@ sessiond_session_run(
 	int leaving;
 	int hung;
 	nfds_t entries;
+	nfds_t confirm_slot;
 	nfds_t sleep_slot;
 	nfds_t seat_slot;
 	nfds_t sockets_first;
@@ -191,6 +200,7 @@ sessiond_session_run(
 	int timeout;
 	int stop;
 	int busy;
+	int changing;
 	int ready;
 	int plugged;
 	int status;
@@ -272,13 +282,17 @@ sessiond_session_run(
 	daemon->session_ready = session_handoff(daemon, control);
 	sessiond_exchange_init(&exchange, control, account, NULL);
 
+	/* The changes of the PIN the session asks for, none under way yet. */
+	sessiond_confirm_init(&confirm, control, account);
+
 	/* The admin actions of this session, nothing kept from one before. */
 	sessiond_admin_begin(control, account, daemon->session_locked);
 
 	/*
-	 * Waits for it to end, answering it, and giving a device that comes to
-	 * the user.  The wait is a second at most, for the session's end, which
-	 * is seen by waitpid (no event of a child that ends wakes the poll).
+	 * Waits for it to end, answering it, and giving a device that comes
+	 * to the user.  The wait is a second at most, for the session's end,
+	 * which is seen by waitpid (no event of a child that ends wakes the
+	 * poll).
 	 */
 	status = 0;
 	leaving = 0;
@@ -319,6 +333,14 @@ sessiond_session_run(
 		if (entry[1].fd >= 0)
 			entries = 2;
 
+		/* The passkey of a change under way. */
+		confirm_slot = entries;
+		entry[confirm_slot].fd = sessiond_confirm_fd(&confirm);
+		entry[confirm_slot].events = POLLIN;
+		entry[confirm_slot].revents = 0;
+		if (entry[confirm_slot].fd >= 0)
+			entries++;
+
 		/* A sleep's answer, whoever asked it (sleep.c). */
 		sleep_slot = entries;
 		entry[sleep_slot].fd = sessiond_sleep_fd();
@@ -350,16 +372,18 @@ sessiond_session_run(
 		sockets = sessiond_seat_poll_fill(entry + sockets_first, SESSIOND_SEAT_SOCKETS);
 		entries += sockets;
 		busy = sessiond_exchange_busy(&exchange);
+		changing = sessiond_confirm_busy(&confirm);
 		timeout = 1000;
-		if (busy)
+		if (busy || changing)
 			timeout = SESSIOND_EXCHANGE_TICK_MS;
 		ready = poll(entry, entries, timeout);
 		if (ready > 0 && entry[0].revents != 0) {
-			leaving |= session_request(daemon, account, control, &exchange);
+			leaving |= session_request(daemon, account, control, &exchange, &confirm);
 
 			/* A session that closed its end says nothing more, and its attempt ends. */
 			if ((entry[0].revents & (POLLHUP | POLLERR)) != 0 && (entry[0].revents & POLLIN) == 0) {
 				sessiond_exchange_stop(&exchange);
+				sessiond_confirm_stop(&confirm);
 				sessiond_admin_end(control);
 				sessiond_sleep_forget(control);
 				(void)close(control);
@@ -383,6 +407,7 @@ sessiond_session_run(
 		/* An attempt under way moves on, and an admin request nobody answered runs out. */
 		if (control >= 0) {
 			sessiond_exchange_tick(&exchange);
+			sessiond_confirm_tick(&confirm);
 			sessiond_admin_tick();
 		}
 
@@ -391,8 +416,13 @@ sessiond_session_run(
 			sessiond_seat_give(account->passwd.pw_uid, account->passwd.pw_gid, 1);
 	}
 
-	/* The session has ended: what is left of it goes, and the record says so. */
+	/* The session has ended and shows nothing more (a Log Out's greeter may). */
+	sessiond_login_gone(daemon);
+
+	/* What is left of it goes, and the record says so.  The next person signs in anew. */
 	sessiond_exchange_stop(&exchange);
+	sessiond_confirm_stop(&confirm);
+	sessiond_recent_forget();
 	sessiond_admin_end(control);
 	sessiond_sleep_forget(control);
 	sessiond_extend_forget(control);
@@ -487,7 +517,8 @@ session_request(
 	struct sessiond *daemon,
 	struct sessiond_account *account,
 	int control,
-	struct sessiond_exchange *exchange)
+	struct sessiond_exchange *exchange,
+	struct sessiond_confirm *confirm)
 {
 	char line[SESSIOND_LINE_MAX];
 	struct sessiond_fds fds;
@@ -505,6 +536,16 @@ session_request(
 	/* The secret line after an ADMIN PASSWORD, erased unread. */
 	match = sessiond_admin_secret(control, line);
 	if (match) {
+		sessiond_fds_close(&fds);
+		return 0;
+	}
+
+	/* A change's line, or a secret's line after one, unless the line after a request of the exchange is one. */
+	match = 0;
+	if (exchange->lines_wanted == exchange->lines_have)
+		match = sessiond_confirm_take(confirm, line, daemon->session_locked);
+	if (match) {
+		memset(line, 0, sizeof(line));
 		sessiond_fds_close(&fds);
 		return 0;
 	}
@@ -541,9 +582,16 @@ session_request(
 		return 0;
 	}
 
-	/* Power Off or Restart. */
+	/* Power Off, Restart or sleep; a sleep ends a change and what was recent. */
 	match = strncmp(line, "POWER ", 6);
 	if (match == 0) {
+		match = strcmp(line + 6, "suspend");
+		if (match == 0) {
+			sessiond_confirm_cancel(confirm);
+			sessiond_recent_forget();
+		}
+
+		/* The machine's end or sleep, as power.c takes it. */
 		sessiond_power_session(account, control, line + 6);
 		return 0;
 	}
@@ -574,6 +622,8 @@ session_request(
 	if (match == 0) {
 		daemon->session_locked = 1;
 		sessiond_admin_lock(control, 1);
+		sessiond_confirm_cancel(confirm);
+		sessiond_recent_forget();
 		sessiond_log("SESSIOND SESSION locked user=%s", account->passwd.pw_name);
 		return 0;
 	}
@@ -871,8 +921,8 @@ session_child(
 
 	/*
 	 * The session script, told the descriptors and whether it starts
-	 * locked (it hands its arguments to the compositor); only a failed exec
-	 * comes back.
+	 * locked (it hands its arguments to the compositor); only a failed
+	 * exec comes back.
 	 */
 	arguments[0] = "sh";
 	arguments[1] = (char *)daemon->session;

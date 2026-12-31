@@ -484,24 +484,78 @@ mx_address_local(
 /*
  * Writes a time in the form of the From line of a mailbox.
  *
- * The form is "Tue Dec 15 10:30:00 2026", in the local time and with the
- * English names, whatever the locale is.
+ * The form is "Tue Dec 15 10:30:00 2026", in UTC as the mail-deliver utility
+ * writes it and with the English names, whatever the locale is.
  */
 void
 mx_date_ctime(
 	time_t when,
 	char text[32])
 {
-	struct tm local;
+	struct tm universal;
 	struct tm *converted;
 
-	/* Breaks the time into the local calendar; a time that cannot be shown is shown as the epoch. */
-	converted = localtime_r(&when, &local);
+	/* Breaks the time into the universal calendar; a time that cannot be shown is shown as the epoch. */
+	converted = gmtime_r(&when, &universal);
 	if (converted == NULL)
-		memset(&local, 0, sizeof(local));
+		memset(&universal, 0, sizeof(universal));
 
 	/* Writes the time. */
-	snprintf(text, 32, "%s %s %2d %02d:%02d:%02d %d", day_names[local.tm_wday % 7], month_names[local.tm_mon % 12], local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec, local.tm_year + 1900);
+	snprintf(text, 32, "%s %s %2d %02d:%02d:%02d %d", day_names[universal.tm_wday % 7], month_names[universal.tm_mon % 12], universal.tm_mday, universal.tm_hour, universal.tm_min, universal.tm_sec, universal.tm_year + 1900);
+}
+
+/*
+ * Turns the date of a From line into the local time, to be shown.
+ *
+ * The text is the date as mx_date_ctime writes it, in UTC; what is given is
+ * its day, month and time to the minute, "Tue Dec 15 10:30".  Returns 0, or
+ * -1 when the text is not of that form.
+ */
+int
+mx_date_local(
+	const char *text,
+	char shown[17])
+{
+	struct tm fields;
+	struct tm local;
+	struct tm *converted;
+	char month[4];
+	char whole[64];
+	time_t when;
+	int index;
+	int year;
+	int count;
+	int same;
+
+	/* Takes the fields apart; the name of the day follows from them. */
+	memset(&fields, 0, sizeof(fields));
+	count = sscanf(text, "%*3s %3s %2d %2d:%2d:%2d %4d", month, &fields.tm_mday, &fields.tm_hour, &fields.tm_min, &fields.tm_sec, &year);
+	if (count != 6)
+		return -1;
+
+	/* Finds the month by its English name. */
+	for (index = 0; index < 12; index++) {
+		same = strcmp(month, month_names[index]);
+		if (same == 0)
+			break;
+	}
+
+	/* A name of no month is not a date. */
+	if (index == 12)
+		return -1;
+
+	/* Breaks the time into the local calendar. */
+	fields.tm_mon = index;
+	fields.tm_year = year - 1900;
+	when = timegm(&fields);
+	converted = localtime_r(&when, &local);
+	if (converted == NULL)
+		return -1;
+
+	/* Succeeded: writes what is shown. */
+	snprintf(whole, sizeof(whole), "%s %s %2d %02d:%02d", day_names[local.tm_wday % 7], month_names[local.tm_mon % 12], local.tm_mday, local.tm_hour, local.tm_min);
+	snprintf(shown, 17, "%.16s", whole);
+	return 0;
 }
 
 /*

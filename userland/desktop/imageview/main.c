@@ -6,24 +6,26 @@
  */
 
 /*
- * Image Viewer (ws091): PNG, JPEG and GIF images in a Wayland window,
- * decoded on the CPU and drawn with Vulkan.
+ * Image Viewer: PNG, JPEG and GIF images in a Wayland window, decoded on the
+ * CPU and drawn with Vulkan.
  *
  *   imageview [--display=NAME] [--font=PATH] [--width=N] [--height=N]
  *             [--fullscreen] [--timeout-s=N] [FILE|FOLDER]
  *
  * The file is opened from the command line (with the other images of its
- * folder to go through), or with File > Open (Ctrl+O).  The outcome is
- * one line on standard error: IMAGEVIEW DONE with the reason, or
- * IMAGEVIEW FAILED naming what failed; IMAGEVIEW READY says the first
- * frame is shown, and IMAGEVIEW SHOW each image shown.  ws090-p008: the
- * window and its input are libkeiland's (kl_window); the viewer's own
- * presenter draws the image and the canvas on its surface.
+ * folder to go through), or with File > Open (Ctrl+O).  The outcome is one
+ * line on standard error: IMAGEVIEW DONE with the reason, or IMAGEVIEW FAILED
+ * naming what failed; IMAGEVIEW READY says the first frame is shown, and
+ * IMAGEVIEW SHOW each image shown.  The window and its input are libkeiland's
+ * (kl_window); the viewer's own presenter draws the image and the canvas on
+ * its surface.
  */
 
 #include "window.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
+#include "userland/desktop/picture/png-write.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -105,6 +107,9 @@ static struct iv_touch main_touch;
  */
 static struct kl_file_chooser *main_chooser;
 
+/* Whether the drag now over the window is the window's own, which is not taken; set when it enters. */
+static int main_drop_own;
+
 /* The font the chooser draws with: the viewer's own. */
 static const char *main_font;
 
@@ -124,9 +129,9 @@ static uint32_t *main_pixels;
 static struct iv_canvas main_canvas;
 
 /*
- * The application (WS131 p017, libkeiland's kl_app): the connection, its
- * one queue of inputs (the window's, the actions of its menus and
- * controls), and the desktop's appearance, which the viewer draws in.
+ * The application (libkeiland's kl_app): the connection, its one queue of
+ * inputs (the window's, the actions of its menus and controls), and the
+ * desktop's appearance, which the viewer draws in.
  */
 static struct kl_app *main_kl;
 
@@ -140,13 +145,19 @@ static int main_loop(const struct main_options *options);
 static int main_frame(void);
 static int main_resize(void);
 static void main_window_event(const struct kl_window_event *event);
+static void main_drop(const struct kl_window_event *event);
 static void main_event(enum iv_event_type type, const struct kl_window_event *event, struct iv_event *input);
 static void main_choose(void);
 static void main_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static int main_canvas_make(void);
 static void main_state(struct iv_state *state);
 static void main_opened(void);
+static void main_title_refresh(void);
+static void main_words_open(const char *language);
+static void main_language(const char *language);
 static void main_share(void);
+static void main_undo(void);
+static void main_copy(void);
 static void main_openers(void);
 static void main_fullscreen(void);
 static void main_appearance_changed(void);
@@ -193,9 +204,12 @@ main(
 		return 1;
 	}
 
+	/* The viewer's words in the desktop's language, before anything is named. */
+	main_words_open(kl_app_language(main_kl));
+
 	/* The window, whose surface the viewer's own presenter draws on. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Image Viewer";
+	window_options.title = kl_tr("Image Viewer");
 	window_options.width = options.width;
 	window_options.height = options.height;
 	window_options.present = KL_PRESENT_NONE;
@@ -209,6 +223,11 @@ main(
 
 	/* The applications that open the image are started from the viewer's window. */
 	iv_share_attach(main_kl, main_window.kui);
+
+	/* Files dragged from other windows are taken and the first one opened. */
+	error = kl_window_accept_drops(main_window.kui, KL_DROP_URIS);
+	if (error != 0)
+		iv_log("DND none errno=%d", error);
 
 	/* The presenter. */
 	result = iv_present_open(&main_present, &main_window);
@@ -487,6 +506,8 @@ main_loop(
 			taken = kl_app_take(main_kl, &app_event);
 			if (taken == 0)
 				break;
+			if (app_event.kind == KL_APP_LANGUAGE)
+				main_language(app_event.language);
 			if (app_event.kind == KL_APP_THEME)
 				main_appearance_changed();
 			if (app_event.kind == KL_APP_WINDOW && app_event.window == main_window.kui)
@@ -496,8 +517,12 @@ main_loop(
 		/* The chooser the viewer asked for (File > Open), or one it no longer waits for closed. */
 		main_choose();
 
-		/* The image to the trash, or to an application of Open With, when asked (ws128-p005). */
+		/* The image to the trash, or to an application of Open With, when asked. */
 		main_share();
+
+		/* The image put back, or the one shown onto the clipboard, when asked. */
+		main_undo();
+		main_copy();
 
 		/* An image opened: its title and the recent files; the full screen asked for or given. */
 		main_opened();
@@ -665,12 +690,22 @@ main_window_event(
 		iv_app_event(&main_app, &input);
 		break;
 	case KL_WINDOW_AXIS:
+		/* A touch pad's fingers move an image larger than the window, with libkeiland's scroller. */
+		if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
+			iv_touch_pad(&main_touch, &main_app, event);
+			break;
+		}
+
 		/* Only the vertical wheel zooms or moves the image. */
 		if (event->dy == 0.0)
 			break;
 		main_event(IV_EVENT_AXIS, event, &input);
 		input.scroll = (int)event->dy;
 		iv_app_event(&main_app, &input);
+		break;
+	case KL_WINDOW_AXIS_STOP:
+		/* The touch pad's fingers lift: the view flies on. */
+		iv_touch_pad_stop(&main_touch, event);
 		break;
 	case KL_WINDOW_KEY:
 		/* The key, whether it went down, and whether it is a held key's repeat. */
@@ -693,11 +728,86 @@ main_window_event(
 	case KL_WINDOW_TOUCH_CANCEL:
 		iv_touch_event(&main_touch, &main_app, event);
 		break;
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+	case KL_WINDOW_DROP_LEAVE:
+	case KL_WINDOW_DROP:
+		main_drop(event);
+		break;
 	case KL_WINDOW_RESIZE:
 		main_resized = 1;
 		break;
 	case KL_WINDOW_CLOSE:
 		main_closed = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * the chooser is up or the drag is the window's own, and a drop opens the
+ * first file (or folder) in this window.
+ */
+static void
+main_drop(
+	const struct kl_window_event *event)
+{
+	char path[IV_PATH_MAX];
+	char *list;
+	size_t length;
+	unsigned type;
+	unsigned files;
+	int refused;
+	int error;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		main_drop_own = event->pressed;
+	refused = 0;
+	if (main_drop_own || main_app.chooser_open)
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused) {
+			kl_window_answer_drop(main_window.kui, 0U, 0U);
+		} else {
+			kl_window_answer_drop(main_window.kui, KL_DND_COPY, KL_DND_COPY);
+		}
+
+		/* Answered. */
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		main_drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		error = kl_window_receive_drop(main_window.kui, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			iv_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The first file of this machine it names. */
+		error = dp_first_path(list, length, path, sizeof(path), &files);
+		free(list);
+		iv_log("DROP files=%u error=%d", files, error);
+		if (error != 0) {
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The source is let go before the image is read, then it is opened. */
+		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+		(void)iv_app_open(&main_app, path);
+		main_app.dirty = 1;
+		main_app.ui_dirty = 1;
 		break;
 	default:
 		break;
@@ -799,6 +909,8 @@ main_choose(void)
 	static const struct kl_file_chooser_listener listener = {
 		main_chosen
 	};
+	struct kl_file_filter filters[sizeof(main_filters) / sizeof(main_filters[0])];
+	size_t index;
 
 	/* A chooser the viewer no longer waits for goes. */
 	if (!main_app.chooser_open) {
@@ -820,8 +932,13 @@ main_choose(void)
 	options.mode = KL_FILE_CHOOSER_OPEN;
 	options.application = MAIN_APPLICATION;
 	options.folder = main_app.chooser_folder;
-	options.filters = main_filters;
-	options.filter_count = sizeof(main_filters) / sizeof(main_filters[0]);
+
+	/* The filters' names in the desktop's language (the chooser copies them). */
+	memcpy(filters, main_filters, sizeof(filters));
+	for (index = 0; index < sizeof(filters) / sizeof(filters[0]); index++)
+		filters[index].label = kl_tr(filters[index].label);
+	options.filters = filters;
+	options.filter_count = sizeof(filters) / sizeof(filters[0]);
 	options.filter = 0;
 	options.font = main_font;
 
@@ -860,6 +977,9 @@ static void
 main_state(
 	struct iv_state *state)
 {
+	int png;
+	int jpeg;
+
 	/* A clean state, so that states compare by their bytes. */
 	memset(state, 0, sizeof(*state));
 
@@ -871,12 +991,21 @@ main_state(
 	state->playing = main_app.playing;
 	state->fullscreen = main_app.fullscreen;
 	state->slideshow = main_app.slideshow;
+	state->can_undo = iv_share_can_undo();
 
 	/* Only an image that was decoded can be zoomed and turned. */
 	if (main_app.has_image &&
 	    main_app.current != NULL &&
 	    main_app.current->error == 0)
 		state->can_show = 1;
+
+	/* A wallpaper is a PNG or a JPEG. */
+	if (state->can_show != 0) {
+		png = strcmp(main_app.current->format, "PNG");
+		jpeg = strcmp(main_app.current->format, "JPEG");
+		if (png == 0 || jpeg == 0)
+			state->wallpaper = 1;
+	}
 
 	/* Only an animated image plays. */
 	if (main_app.has_image &&
@@ -890,8 +1019,6 @@ static void
 main_opened(void)
 {
 	char resolved[PATH_MAX];
-	char title[IV_PATH_MAX + 32];
-	const char *name;
 	char *absolute;
 	int error;
 
@@ -899,26 +1026,14 @@ main_opened(void)
 	if (!main_app.opened)
 		return;
 
-	/* The opening is being answered now; Open With follows the image (ws128-p005). */
+	/* The opening is being answered now; Open With follows the image. */
 	main_app.opened = 0;
 	main_openers();
 
-	/* Without an image, the application's name. */
-	if (!main_app.has_image || main_app.current == NULL) {
-		kl_window_set_title(main_window.kui, "Image Viewer");
+	/* The window's title names it (the application's name without one). */
+	main_title_refresh();
+	if (!main_app.has_image || main_app.current == NULL)
 		return;
-	}
-
-	/* The file's name: the part of the path after its last slash. */
-	name = strrchr(main_app.current->path, '/');
-	if (name == NULL)
-		name = main_app.current->path;
-	else
-		name++;
-
-	/* The title: the file's name and the application's. */
-	snprintf(title, sizeof(title), "%s \xe2\x80\x94 Image Viewer", name);
-	kl_window_set_title(main_window.kui, title);
 
 	/* The recent files, by the absolute path. */
 	absolute = realpath(main_app.current->path, resolved);
@@ -931,10 +1046,65 @@ main_opened(void)
 		iv_log("RECENT failed errno=%d", error);
 }
 
+/* Names the window in the desktop's language: the image's file and the application, or the application alone. */
+static void
+main_title_refresh(void)
+{
+	char title[IV_PATH_MAX + 256];
+	const char *name;
+
+	/* Without an image, the application's name. */
+	if (!main_app.has_image || main_app.current == NULL) {
+		kl_window_set_title(main_window.kui, kl_tr("Image Viewer"));
+		return;
+	}
+
+	/* The file's name: the part of the path after its last slash. */
+	name = strrchr(main_app.current->path, '/');
+	if (name == NULL)
+		name = main_app.current->path;
+	else
+		name++;
+
+	/* The title: the file's name and the application's. */
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} \xe2\x80\x94 Image Viewer"), name, (const char *)NULL);
+	kl_window_set_title(main_window.kui, title);
+}
+
+/* Opens the viewer's catalog and the shared one for a language (English when there is none). */
+static void
+main_words_open(
+	const char *language)
+{
+	int error;
+
+	/* The words; a failure leaves the English ones. */
+	error = kl_tr_open("imageview", language);
+	if (error != 0)
+		iv_log("LANGUAGE error=%d", error);
+}
+
+/* The desktop's language changed: the words, the title, the menus and the frame follow (the titlebar's controls are sent each round). */
+static void
+main_language(
+	const char *language)
+{
+	/* The words. */
+	main_words_open(language);
+
+	/* The window's title and its menus. */
+	main_title_refresh();
+	iv_menu_language(&main_menu);
+
+	/* A new frame with the new words. */
+	main_app.ui_dirty = 1;
+	main_app.dirty = 1;
+}
+
 /*
- * Carries out what the viewer asked of the files (ws128-p005): the image
- * shown into the trash (the viewer then goes on to the next image), or
- * the image opened in an application of Open With.
+ * Carries out what the viewer asked of the files: the image shown into the
+ * trash (the viewer then goes on to the next image), or the image opened in
+ * an application of Open With.
  */
 static void
 main_share(void)
@@ -959,9 +1129,22 @@ main_share(void)
 			if (error == 0) {
 				iv_app_removed(&main_app);
 				iv_app_message(&main_app, "Moved to the Trash", 1500U);
+			} else if (error == EALREADY) {
+				iv_app_message(&main_app, "Already in the Trash", 3000U);
 			} else {
 				iv_app_message(&main_app, "The image could not be moved to the Trash.", 3000U);
 			}
+		}
+	}
+
+	/* The image as the wallpaper, set by Settings, which shows how it went. */
+	if (main_app.want_wallpaper) {
+		main_app.want_wallpaper = 0;
+		if (main_app.has_image && main_app.current != NULL) {
+			error = iv_share_wallpaper(main_app.current->path);
+			iv_log("WALLPAPER path=%s errno=%d", main_app.current->path, error);
+			if (error != 0)
+				iv_app_message(&main_app, "The application could not be started.", 3000U);
 		}
 	}
 
@@ -976,6 +1159,111 @@ main_share(void)
 				iv_app_message(&main_app, "The application could not be started.", 3000U);
 		}
 	}
+}
+
+/* Puts the last image moved to the trash back and shows it, when asked. */
+static void
+main_undo(void)
+{
+	char path[IV_PATH_MAX];
+	int can;
+	int error;
+
+	/* Only when it was asked. */
+	if (!main_app.want_undo)
+		return;
+	main_app.want_undo = 0;
+
+	/* With nothing moved, nothing happens. */
+	can = iv_share_can_undo();
+	if (!can)
+		return;
+
+	/* The image back to where it was. */
+	error = iv_share_undo(path, sizeof(path));
+	if (error != 0)
+		snprintf(path, sizeof(path), "-");
+	iv_log("UNDO path=%s errno=%d", path, error);
+
+	/* Why it could not be put back. */
+	if (error == EEXIST) {
+		iv_app_message(&main_app, "There is another file with that name.", 3000U);
+		return;
+	}
+
+	/* One that left the trash is forgotten. */
+	if (error == ENOENT) {
+		iv_app_message(&main_app, "The image is no longer in the Trash.", 3000U);
+		return;
+	}
+
+	/* Any other failure can be tried again. */
+	if (error != 0) {
+		iv_app_message(&main_app, "The image could not be put back.", 3000U);
+		return;
+	}
+
+	/* A slideshow stops, the image is shown, and then the message that says so. */
+	iv_app_slideshow(&main_app, 0);
+	(void)iv_app_open(&main_app, path);
+	iv_app_message(&main_app, "Put back", 1500U);
+}
+
+/* Puts the image shown (an animated one's frame shown) on the clipboard as a PNG picture, when asked. */
+static void
+main_copy(void)
+{
+	const struct iv_image *image;
+	const uint32_t *pixels;
+	struct kl_drag_data item;
+	unsigned char *png;
+	size_t size;
+	int width;
+	int height;
+	int error;
+
+	/* Only when it was asked. */
+	if (!main_app.want_copy)
+		return;
+	main_app.want_copy = 0;
+
+	/* Only an image that was decoded. */
+	image = main_app.current;
+	if (!main_app.has_image || image == NULL || image->error != 0)
+		return;
+
+	/* The pixels shown, as the file is turned: neither the view's turns nor its scale. */
+	width = image->levels[0].width;
+	height = image->levels[0].height;
+	pixels = image->levels[0].pixels;
+	if (image->frame_count > 1U)
+		pixels = image->frames[main_app.frame];
+
+	/* The picture, written as a PNG in memory. */
+	png = NULL;
+	size = 0;
+	error = kl_picture_png(pixels, width, height, (size_t)width, &png, &size);
+
+	/* The clipboard takes its own copy. */
+	if (error == 0) {
+		item.type = "image/png";
+		item.data = png;
+		item.length = size;
+		error = kl_window_copy_items(main_window.kui, &item, 1U, 0U);
+	}
+
+	/* The memory goes; the log line the tests read. */
+	free(png);
+	iv_log("COPY width=%d height=%d bytes=%lu errno=%d", width, height, (unsigned long)size, error);
+
+	/* How it went. */
+	if (error != 0) {
+		iv_app_message(&main_app, "The image could not be copied.", 3000U);
+		return;
+	}
+
+	/* Succeeded: the image is on the clipboard. */
+	iv_app_message(&main_app, "Copied", 1500U);
 }
 
 /* Gives File > Open With the applications for the image shown (none without one). */

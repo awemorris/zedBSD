@@ -145,6 +145,13 @@ void kwl_backend_seat_tick(struct kwl_server *server) { (void)server; test_seat_
 void kwl_clipboard_poll(struct kwl_server *server) { (void)server; }
 void kwl_data_tick(struct kwl_server *server) { (void)server; }
 void kwl_shot_tick(struct kwl_server *server) { (void)server; }
+void kwl_record_tick(struct kwl_server *server, uint64_t now) { (void)server; (void)now; }
+int kwl_record_child_ended(struct kwl_server *server, long child, int status) { (void)server; (void)child; (void)status; return 0; }
+void kwl_record_finish(struct kwl_server *server) { (void)server; }
+void kwl_record_panel_tick(struct kwl_server *server) { (void)server; }
+void kwl_bridge_tick(struct kwl_server *server) { (void)server; }
+void kwl_rdp_poll(struct kwl_server *server) { (void)server; }
+int kwl_retire_tick(struct kwl_server *server) { (void)server; return 0; }
 void kwl_schedule(struct kwl_server *server) { server->dirty = 0U; }
 int kwl_retire_ready(struct kwl_server *server, uint64_t now) { (void)server; (void)now; return 0; }
 void kwl_retire_pace(struct kwl_server *server) { (void)server; }

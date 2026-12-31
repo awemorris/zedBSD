@@ -23,6 +23,10 @@
 #define MF_TAG_CONFIG		4U
 #define MF_TAG_SPECIFIC		5U
 
+/* An OpusHead's length without its channel mapping, and with the longest one (two counts and 255 channels). */
+#define MF_OPUS_HEAD		19U
+#define MF_OPUS_HEAD_MAX	(MF_OPUS_HEAD + 2U + 255U)
+
 /* A sample entry's type and the codec it carries. */
 struct mf_entry_codec {
 	const char *type;
@@ -49,6 +53,7 @@ static const struct mf_entry_codec entry_codecs[] = {
 
 static int read_visual_entry(const struct mf_box *entry, struct media_track *info);
 static int read_audio_entry(const struct mf_box *entry, struct media_track *info);
+static int keep_opus_head(const struct mf_box *dops, struct media_track *info);
 static int read_esds(const struct mf_box *esds, struct media_track *info);
 static int descriptor_next(const unsigned char *data, size_t size, size_t *offset, unsigned *tag, size_t *length);
 static void codec_of(struct media_track *info, const char *type);
@@ -659,7 +664,8 @@ mf_mp4_trun_sample(
 
 /*
  * Reads a visual sample entry: the picture's size, then its child boxes
- * (avcC, hvcC, av1C, vpcC or esds) for the codec's private data.
+ * (avcC, hvcC, av1C, vpcC or esds) for the codec's private data.  A colr
+ * box's colour numbers win over a vpcC box's, in either order.
  */
 static int
 read_visual_entry(
@@ -668,6 +674,10 @@ read_visual_entry(
 {
 	struct mf_box child;
 	size_t offset;
+	unsigned vpcc_matrix;
+	int vpcc_full_range;
+	int vpcc_read;
+	int colr_read;
 	int configuration;
 	int compared;
 	int error;
@@ -682,11 +692,15 @@ read_visual_entry(
 
 	/* The child boxes after the fixed part. */
 	offset = 78U;
+	vpcc_matrix = 0U;
+	vpcc_full_range = 0;
+	vpcc_read = 0;
+	colr_read = 0;
 	for (;;) {
 		/* The next child; the end or a damaged one ends the search. */
 		error = mf_box_next(entry->payload, entry->size, &offset, &child);
 		if (error != 0)
-			return 0;
+			break;
 
 		/* An MPEG-4 Part 2 stream keeps its configuration in an esds. */
 		compared = memcmp(child.type, "esds", 4);
@@ -718,11 +732,13 @@ read_visual_entry(
 				info->colour_present = 1;
 				info->colour_matrix = mf_be16(child.payload + 8U);
 				info->full_range = (child.payload[10] >> 7U) & 1U;
+				colr_read = 1;
 			} else {
 				compared = memcmp(child.payload, "nclc", 4U);
 				if (compared == 0) {
 					info->colour_present = 1;
 					info->colour_matrix = mf_be16(child.payload + 8U);
+					colr_read = 1;
 				}
 			}
 
@@ -735,15 +751,36 @@ read_visual_entry(
 			error = mf_keep_private(info, child.payload, child.size);
 			if (error != 0)
 				return error;
+
+			/* A VP9 configuration of version 1 also says the range and the matrix. */
+			compared = memcmp(child.type, "vpcC", 4U);
+			if (compared == 0 && child.size >= 10U && child.payload[0] == 1U) {
+				vpcc_full_range = child.payload[6] & 1U;
+				vpcc_matrix = child.payload[9];
+				vpcc_read = 1;
+			}
+
 			continue;
 		}
 	}
+
+	/* The vpcC's numbers, when no colr said its own; a matrix of 2 is unspecified. */
+	if (vpcc_read && !colr_read) {
+		info->full_range = vpcc_full_range;
+		if (vpcc_matrix != 2U) {
+			info->colour_present = 1;
+			info->colour_matrix = vpcc_matrix;
+		}
+	}
+
+	/* Succeeded: the entry is read. */
+	return 0;
 }
 
 /*
  * Reads a sound sample entry (versions 0, 1 and 2 of QuickTime's layout):
  * the channels and rate, then its child boxes (esds, dOps) for the codec's
- * private data.
+ * private data.  A dOps is kept as the OpusHead the other containers hold.
  */
 static int
 read_audio_entry(
@@ -801,17 +838,90 @@ read_audio_entry(
 			return 0;
 		}
 
-		/* Opus keeps its header in dOps, kept whole. */
+		/* Opus keeps its header in dOps. */
 		compared = memcmp(child.type, "dOps", 4);
 		if (compared == 0) {
-			error = mf_keep_private(info, child.payload, child.size);
-			if (error != 0)
+			error = keep_opus_head(&child, info);
+			if (error == ENOMEM)
 				return error;
+
+			/* A damaged header leaves the sound without a codec; the file's other tracks still play. */
+			if (error != 0)
+				info->codec = MEDIA_CODEC_UNKNOWN;
 
 			/* Succeeded: the dOps is the last box read. */
 			return 0;
 		}
 	}
+}
+
+/*
+ * Keeps an Opus track's header as OpusHead (RFC 7845, section 5.1), made
+ * from a dOps box, whose numbers are big-endian and whose version is 0.
+ * Returns 0, EINVAL for a box of another version, one too short, or a count
+ * of channels its mapping family does not allow, or ENOMEM.
+ */
+static int
+keep_opus_head(
+	const struct mf_box *dops,
+	struct media_track *info)
+{
+	unsigned char head[MF_OPUS_HEAD_MAX];
+	const unsigned char *data;
+	unsigned channels;
+	unsigned family;
+	size_t length;
+	int error;
+
+	/* The version, channels, pre-skip, rate, gain and family. */
+	data = dops->payload;
+	if (dops->size < 11U || data[0] != 0U)
+		return EINVAL;
+
+	/* Family 0 is mono or stereo; every family has a channel. */
+	channels = data[1];
+	family = data[10];
+	if (channels == 0U || (family == 0U && channels > 2U))
+		return EINVAL;
+
+	/* Another family's mapping: the stream and coupled counts and a byte a channel. */
+	if (family != 0U && dops->size < 13U + channels)
+		return EINVAL;
+
+	/* The magic, version 1 and the channels. */
+	memcpy(head, "OpusHead", 8U);
+	head[8] = 1U;
+	head[9] = (unsigned char)channels;
+
+	/* The pre-skip, little-endian. */
+	head[10] = data[3];
+	head[11] = data[2];
+
+	/* The input's sampling rate, little-endian. */
+	head[12] = data[7];
+	head[13] = data[6];
+	head[14] = data[5];
+	head[15] = data[4];
+
+	/* The output gain, little-endian, and the family. */
+	head[16] = data[9];
+	head[17] = data[8];
+	head[18] = (unsigned char)family;
+	length = MF_OPUS_HEAD;
+
+	/* The channel mapping, as it is. */
+	if (family != 0U) {
+		memcpy(head + length, data + 11, 2U + channels);
+		length += 2U + channels;
+	}
+
+	/* Kept as the track's private data. */
+	error = mf_keep_private(info, head, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the header is kept. */
+	return 0;
 }
 
 /*

@@ -6,8 +6,8 @@
  */
 
 /*
- * The namespace and evaluation results as text, for /dev/acpi and the
- * host tests.
+ * The namespace, evaluation results and table bytes as text, for
+ * /dev/acpi and the host tests.
  */
 
 #ifndef KERN_DRIVERS_ACPI_ACPI_TEXT_H
@@ -54,6 +54,12 @@ drv_acpi_text_evaluate(
 	struct drv_acpi_node *scope,
 	const char *path,
 	const char *label);
+
+int
+drv_acpi_text_bytes(
+	struct drv_acpi_text *text,
+	const uint8_t *data,
+	size_t length);
 
 /*
  * Publishes /dev/acpi, which reads this text (the kernel's acpi-dev.c).

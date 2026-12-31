@@ -1,0 +1,186 @@
+.TH SECURITY 4
+.SH NAME
+security \- security chips (TPM 2.0)
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_TPM=y
+/dev/security\fIN\fP
+.fi
+.PP
+The option needs
+.BR CONFIG_DRIVER_ACPI .
+It is set by default on x86_64.
+.SH DESCRIPTION
+A TPM 2.0 that the firmware describes is one node,
+.BI /dev/security N ,
+whose number
+.I N
+is the lowest that is free.
+The node relays the chip's own commands and responses as bytes.
+What they mean is the program's affair; the kernel reads only the header of a
+command and the handles behind it.
+.PP
+The chip is found through the firmware's
+.B TPM2
+table, and the device
+.B MSFT0101
+of the namespace says whether it is there.
+A chip with the FIFO interface (start method 6 of the table) or with the
+command and response buffer interface (start method 7) is attached.
+So is one whose commands are started through a firmware method (start methods 2
+and 8), when the firmware has that method.
+.PP
+Any number of opens may ask what the chip is.
+.B SECURITY_CLAIM
+gives the chip to one open, which alone may then send commands, until
+.B SECURITY_RELEASE
+or its last close.
+Every claim begins and ends with no key and no session loaded in the chip.
+.BR read (2),
+.BR write (2)
+and
+.BR poll (2)
+are refused.
+.PP
+Only these commands pass: StartAuthSession, CreatePrimary, Create, Load, Sign,
+FlushContext and GetCapability, and only with these handles:
+CreatePrimary under the owner; StartAuthSession with a loaded key and bound to
+no entity; Create, Load and Sign with loaded keys; FlushContext of a loaded key
+or session.
+Nothing that changes the chip's ownership, its counts, its stored values or its
+measurements passes.
+The list keeps a program to its purpose; it is not a wall against root.
+.SH IOCTLS
+The requests and structures are defined in
+.I <uapi/security.h>
+and use the group character
+.BR K .
+An unknown request fails with
+.BR ENOTTY .
+.TP
+.B SECURITY_GET_INFO
+Return a
+.I "struct security_info"
+that describes the chip: its kind, the interface that reaches it, the start
+method of the firmware's table, the state, flags, the generation, the
+manufacturer and firmware version, and the largest command and response.
+The flag
+.B SECURITY_INFO_CLAIMED
+says that this open holds the claim.
+The chip is not touched, so the request never waits for a command.
+.TP
+.B SECURITY_CLAIM
+Take the claim for this open and return in a
+.I "struct security_claim"
+the generation that goes into every command of the claim.
+The reserved words must be zero.
+It fails with
+.B EPERM
+when the effective user is not root,
+.B EBUSY
+when another open holds the claim,
+.B EALREADY
+when this open holds it,
+.B EAGAIN
+while the system sleeps or wakes,
+.B EIO
+when a stuck chip did not come back, and
+.B ENXIO
+when the chip failed or the power is going away.
+.TP
+.B SECURITY_RELEASE
+Unload what the claim loaded and give the chip up.
+It fails with
+.B EPERM
+when this open does not hold the claim.
+.TP
+.B SECURITY_TRANSMIT
+Send a command and receive the response, with a
+.I "struct security_transmit"
+that holds the address and size of the command, the address and capacity of the
+response, a timeout in milliseconds and the claim's generation.
+The kernel stores the size of the response.
+The timeout is 30000 when it is given as 0 and is cut to 60000.
+A command and a response are at least 10 bytes (the header) and at most 4096;
+the chip may take less.
+It fails with
+.B EPERM
+when this open does not hold the claim, or when the command or a handle in it
+is not allowed,
+.B EINVAL
+for a wrong size, header or reserved word,
+.B ESTALE
+when the chip lost its keys and sessions since the claim,
+.B ETIMEDOUT
+when the command passed its time,
+.B EINTR
+when the process is being killed,
+.B EMSGSIZE
+when the response is larger than its room (the command was carried out),
+.B EIO
+when the chip answered against the specification or is stuck,
+.B EAGAIN
+while the system sleeps or wakes, and
+.B ENXIO
+when the chip failed or the power is going away.
+A response code of the chip is never an errno; it stays in the response.
+.SH FILES
+.TP
+.BI /dev/security N
+Mode 0600, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "tpm: TPM2 table start=" N " control=" 0x... " log=" 0x... + N
+The firmware describes a chip.
+A machine without the table says nothing.
+.TP
+.BI "tpm: start method " N " needs a firmware method that is not there"
+The chip is started through a firmware method, and the device
+.B MSFT0101
+is missing or has no
+.B _DSM
+with it.
+The chip is left alone.
+.TP
+.BI "tpm: start method " N " has not been tried on a machine"
+The node of a chip that is started through a firmware method was published.
+.TP
+.BI "tpm: command buffer " 0x... + N ", response buffer " 0x... + N
+Where a chip with a command buffer interface says its two buffers are.
+.TP
+.BI "tpm: the control area at " 0x... " is not where a chip with a command buffer has it"
+The table's address cannot be the control area of such a chip.
+.TP
+.BI "tpm: start method " N " is not supported"
+The table names another way of starting commands.
+.TP
+.B "tpm: the firmware says the chip is not present"
+The namespace names the chip's device and every one is switched off.
+.TP
+.BI "tpm: the registers at " 0x... " are outside the device's memory"
+The table's address is not among the device's resources.
+.TP
+.BI "tpm: no chip with the FIFO interface at " 0x... " (error " N )
+Nothing answers there, or the chip has another interface.
+.TP
+.BI "tpm: no chip with the command buffer interface at " 0x... " (error " N )
+Nothing answers there, the chip has another interface, or its buffers cannot
+be used.
+.TP
+.BI "tpm: the chip did not answer as it should (state " N )
+The node was published with the chip stuck (3) or failed (4).
+A later claim tries to free a stuck chip; nothing frees a failed one before a
+restart.
+.TP
+.BI "security: /dev/security" N
+The node was published.
+.SH BUGS
+Start methods 2 and 8 have not been tried on a machine.
+The firmware's method of some machines returns only when the command has ended;
+a command cannot be cancelled there, and a sleep waits up to 3 seconds for it.
+The attachment of a chip that answers neither a command nor its cancelling
+takes about 5 seconds.
+.SH SEE ALSO
+.BR acpi (4),
+.BR devfs (4),
+.BR system (4)

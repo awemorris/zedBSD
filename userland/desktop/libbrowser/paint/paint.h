@@ -194,15 +194,21 @@ struct paint_item {
 	int filter_count;
 	/*
 	 * A group with a filter's program (PAINT_GROUP): its box's border box's top left from the item's (x, y), from
-	 * which the program's lengths are measured, and the opacity its filtered pixels are drawn with (the items in it
-	 * are not faded by it).
+	 * which the program's lengths are measured.
 	 */
 	layout_unit filter_x;
 	layout_unit filter_y;
-	float filter_fade;
+	/*
+	 * A group whose picture is drawn with an opacity, after its filters and before its mask (PAINT_GROUP, faded 1; the
+	 * items in it are not faded by it), and that opacity, 0 to 1.
+	 */
+	uint8_t faded;
+	float fade;
 	/* A backdrop's, a clip's or a rectangle's rounded corners (a rounded rectangle does not cover outside its curves; horizontal and vertical radius of each, clockwise from the top left), when it has any. */
 	int rounded;
 	layout_unit radius[4][2];
+	/* A rounded rectangle's ring: it covers only this far in from its edge (a border of one width and color); 0: the whole. */
+	layout_unit ring;
 	/* A frame item's frame number (PAINT_FRAME). */
 	uint64_t frame;
 	/* A video item's layer number, whether a layer may show it, and the video's size in pixels (PAINT_VIDEO). */
@@ -215,9 +221,13 @@ struct paint_item {
 	/* A group's blend with what is under it (PAINT_GROUP): 0 normal, 1 plus-lighter, 2 and up css_blend_names; and whether it is drawn apart over nothing (isolate), so that blends inside see only what it holds. */
 	uint8_t blend;
 	uint8_t isolate;
-	/* A group of a transformed box (PAINT_GROUP): what is in it is mapped by map (a, b, c, d: x' = a x + c y, y' = b x + d y) about the point (map_x, map_y). */
+	/*
+	 * A group of a transformed box (PAINT_GROUP): what is in it is mapped about the point (map_x, map_y) by map, which is
+	 * a, b, c, d, e, f, g, h: w = 1 + g x + h y, x' = (a x + c y + e) / w, y' = (b x + d y + f) / w.  e to h are 0 but
+	 * under a perspective (e and f in layout units, g and h for each layout unit).
+	 */
 	int transformed;
-	float map[4];
+	float map[8];
 	layout_unit map_x;
 	layout_unit map_y;
 	/* The box of the list's own tree whose transform a transformed group's map is (NULL: none, such as a group copied from a frame's list). */
@@ -864,7 +874,9 @@ struct paint_picker_row {
 /*
  * The open picker of a select, as the page placed it: its border box, a row's
  * height, the frame's and the scroll thumb's width (0: every row shows), the
- * rows that show, and where they are among all (first, total).
+ * rows that show, and where they are among all: the first of them (first),
+ * how much of it is above the list (offset), how many whole rows fit (shown)
+ * and all of them (total).  With an offset the rows include a part of one more.
  */
 struct paint_picker {
 	layout_unit x;
@@ -882,6 +894,8 @@ struct paint_picker {
 	long count;
 	long first;
 	long total;
+	layout_unit offset;
+	long shown;
 };
 
 /* How one cell of a calendar is drawn. */
@@ -1030,6 +1044,8 @@ void paint_gradient_scale(const struct css_gradient *gradient, float factor, str
 int paint_dump(const struct paint_list *list, struct wb_buffer *out);
 void paint_clips_init(struct paint_clips *clips, int width, int height);
 void paint_shadow_shape(const struct paint_item *item, layout_unit scroll_y, struct vec_rrect *shape);
+/* The whole pixels of a rounded rectangle's ring as a shape of a width and height (on whole pixels) draws it (0: it covers the whole). */
+float paint_ring_pixels(const struct paint_item *item, float width, float height);
 void paint_clips_push(struct paint_clips *clips, const struct paint_item *item, layout_unit scroll_y);
 void paint_clips_pop(struct paint_clips *clips);
 const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
@@ -1086,6 +1102,7 @@ void paint_budget_release(struct paint_budget *budget);
 /* The CPU reference renderer (software.c). */
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
+int paint_glyph_failed(const struct paint_item *item, uint32_t code_point, int error);
 int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);
@@ -1094,6 +1111,8 @@ int paint_video_hole_meets(const struct paint_item *item, layout_unit scroll_y, 
 int paint_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);
+int paint_group_only_fades(const struct paint_item *group);
+void paint_item_fade(struct paint_item *item, float opacity);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
 int paint_software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_blended(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);

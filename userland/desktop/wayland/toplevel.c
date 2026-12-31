@@ -32,6 +32,7 @@
 
 #include "toplevel.h"
 #include "extras.h"
+#include "half.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -411,9 +412,40 @@ kwl_toplevel_resize_start(
 	surface->window_width = (uint32_t)width;
 	surface->window_height = (uint32_t)height;
 
+	/* A window resized by its frame is a window of its own size again. */
+	surface->half = KWL_HALF_NONE;
+
 	/* Succeeded: the log line the tests read. */
 	printf("KWL RESIZE start surface=%u edges=%u width=%d height=%d client=%llu\n", surface->id, edges, width, height, (unsigned long long)surface->client->number);
 	return 0;
+}
+
+/*
+ * Asks a window to close (a press of its close button): the close event
+ * goes to its client, and the client is pinged so that one which does not
+ * answer can be offered to be ended.
+ */
+void
+kwl_toplevel_close_ask(
+	struct kwl_object *surface)
+{
+	struct kwl_client *client;
+
+	/* The close event (xdg_toplevel.close, 1) first: a client that responds does as it always did. */
+	client = surface->client;
+	(void)kwl_emit(client, surface->role->top->id, 1U, NULL, 0U);
+
+	/* The person asked for it: a silence from now on is offered to be ended. */
+	client->close_asked = 1U;
+
+	/* A client already known not to respond is offered at once. */
+	if (client->unresponsive) {
+		kwl_notify_client_stuck(client);
+		return;
+	}
+
+	/* Otherwise a ping says whether it answers. */
+	kwl_ping_send(client);
 }
 
 /*
@@ -468,8 +500,9 @@ kwl_ping_pong(
 	if (serial == 0U || serial != client->ping_serial)
 		return;
 
-	/* No ping is out any more. */
+	/* No ping is out any more, and the client answered: its close is its own again. */
 	client->ping_serial = 0;
+	client->close_asked = 0U;
 	printf("KWL PING pong client=%llu\n", (unsigned long long)client->number);
 
 	/* A client that was not responding is again, and its title bars are drawn so. */
@@ -995,6 +1028,10 @@ ping_fired(
 		client->unresponsive = 1;
 		server->dirty = 1;
 		printf("KWL PING unresponsive client=%llu\n", (unsigned long long)client->number);
+
+		/* A window of it was asked to close: the person is offered to end it. */
+		if (client->close_asked != 0U)
+			kwl_notify_client_stuck(client);
 	}
 
 	/* The next ping's end. */

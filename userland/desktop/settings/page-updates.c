@@ -7,10 +7,11 @@
 
 /*
  * The Updates page (SE_PAGE_UPDATES): shows the installed system version,
- * checks for newer releases and package versions with "sysinst list -u" (an
+ * checks for newer releases and package versions with "sysinst -m list -u" (an
  * ordinary process: it needs no administrator), and installs updates with
- * the sysinst-upgrade action, which runs "sysinst upgrade" as an
- * administrator.  What the two print is read in updates-check.c.
+ * the sysinst-upgrade action, which runs "sysinst -m upgrade" as an
+ * administrator.  -m asks for the lines that other programs read; what the two
+ * print is read in updates-check.c.
  */
 
 #include "settings.h"
@@ -40,12 +41,12 @@ updates_read_version(
 {
 	struct se_updates *u;
 
-	/* Copies the release tag held by the application, or "unknown" when empty or not arrived yet. */
+	/* Copies the release tag held by the application, or "Unknown" when empty or not arrived yet. */
 	u = &app->updates;
 	if (app->install.release[0] != '\0')
 		(void)snprintf(u->current, sizeof(u->current), "%s", app->install.release);
 	else
-		(void)snprintf(u->current, sizeof(u->current), "%s", "unknown");
+		(void)snprintf(u->current, sizeof(u->current), "%s", kl_tr("Unknown"));
 }
 
 static void
@@ -65,8 +66,8 @@ updates_ensure_loaded(struct se_app *app)
 static void
 updates_start_action(struct se_app *app, const char *action, unsigned kind)
 {
-	const char *const list_argv[] = { "/sbin/sysinst", "list", "-u", NULL };
-	const char *const upgrade_argv[] = { "upgrade", NULL };
+	const char *const list_argv[] = { "/sbin/sysinst", "-m", "list", "-u", NULL };
+	const char *const upgrade_argv[] = { "-m", "upgrade", NULL };
 	struct se_updates *u = &app->updates;
 	int err;
 

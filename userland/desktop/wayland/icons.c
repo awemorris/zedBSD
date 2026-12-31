@@ -671,6 +671,20 @@ static const struct icon_part icon_parts[GLASS_ICON_COUNT][ICON_PARTS] = {
 		{ ICON_SEGMENT | ICON_CUT, 14.8f, 7.2f, 10.4f, 7.2f, 1.7f, 0.0f },
 		{ ICON_SEGMENT | ICON_CUT, 14.8f, 7.2f, 14.8f, 11.6f, 1.7f, 0.0f },
 		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Calculator: a body with its display and keys knocked out, the last key a tall one. */
+	{
+		{ ICON_BOX, 4.5f, 2.5f, 19.5f, 21.5f, 2.6f, 0.0f },
+		{ ICON_BOX | ICON_CUT, 7.2f, 5.2f, 16.8f, 9.2f, 1.0f, 0.0f },
+		{ ICON_DOT | ICON_CUT, 8.4f, 12.2f, 1.15f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT | ICON_CUT, 12.0f, 12.2f, 1.15f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT | ICON_CUT, 15.6f, 12.2f, 1.15f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT | ICON_CUT, 8.4f, 15.3f, 1.15f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT | ICON_CUT, 12.0f, 15.3f, 1.15f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT | ICON_CUT, 8.4f, 18.4f, 1.15f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT | ICON_CUT, 12.0f, 18.4f, 1.15f, 0.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT | ICON_CUT, 15.6f, 15.3f, 15.6f, 18.4f, 2.3f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
 	}
 };
 
@@ -700,7 +714,8 @@ static const char *const icon_app_names[GLASS_ICON_APPS] = {
 	"music",
 	"photos",
 	"installer",
-	"remote"
+	"remote",
+	"calculator"
 };
 
 /*
@@ -731,7 +746,8 @@ static const struct icon_bands icon_app_bands[GLASS_ICON_APPS] = {
 	{ 0xffc933U, 0xf2a900U },
 	{ 0xffd27aU, 0xf59e2bU },
 	{ 0x8fd8ffU, 0x2f6fe0U },
-	{ 0x9aa5ffU, 0x5b67f0U }
+	{ 0x9aa5ffU, 0x5b67f0U },
+	{ 0xb7e07aU, 0x86bf3fU }
 };
 
 /* The known programs' windows, found by their exact application ID. */
@@ -755,7 +771,9 @@ static const struct icon_app_id icon_app_ids[] = {
 	{ "music", GLASS_ICON_APP_MUSIC },
 	{ "photos", GLASS_ICON_APP_PHOTOS },
 	{ "installer", GLASS_ICON_APP_INSTALLER },
-	{ "rdp", GLASS_ICON_APP_REMOTE }
+	{ "rdp", GLASS_ICON_APP_REMOTE },
+	{ "calculator", GLASS_ICON_APP_CALCULATOR },
+	{ "remotefiles", GLASS_ICON_APP_FILES }
 };
 
 static float icon_distance(const struct icon_part *part, float x, float y);

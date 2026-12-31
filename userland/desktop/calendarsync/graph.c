@@ -16,6 +16,7 @@
  */
 
 #include "userland/desktop/calendarsync/graph.h"
+#include "userland/desktop/calendarsync/graph-internal.h"
 
 #include "userland/desktop/calendarsync/graph-event.h"
 #include "userland/desktop/libonline/link.h"
@@ -43,6 +44,11 @@
 #define CG_POLL_MS		(30LL * 60LL * 1000LL)
 #endif
 
+/* Whether its calendars may be written; a test builds it without. */
+#ifndef CG_WRITES
+#define CG_WRITES		1
+#endif
+
 static void cg_calendars(struct ol_worker *worker, const char *base, struct cs_found *found, struct ol_outcome *outcome);
 static int calendars_page(struct mj_value *root, struct cs_found *found);
 static void calendars_first(struct cs_found *found);
@@ -50,12 +56,22 @@ static void outcome_end(struct ol_outcome *outcome, unsigned kind, const char *w
 
 static const struct cs_service cg_row = {
 	KL_ONLINE_SERVICE_MICROSOFT_WORK,
-	0,
+	CG_WRITES,
 	cg_calendars,
 	cg_page,
 	cg_page_end,
 	cg_scope,
-	CG_POLL_MS
+	CG_POLL_MS,
+	cg_create,
+	cg_created,
+	cg_fetch,
+	cg_change,
+	cg_remove,
+	cg_others,
+	cg_as_told,
+	cg_answer,
+	cg_cancelled,
+	0
 };
 
 /*

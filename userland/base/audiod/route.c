@@ -223,6 +223,7 @@ static void route_fill_route(uint32_t route, struct audiod_route_info *info);
 static void route_broadcast_volume(void);
 static void route_copy_text(char *target, const char *source, size_t size);
 static int route_flowing(void);
+static struct route_endpoint *route_streams_output(void);
 static struct route_endpoint *route_far(uint32_t kind);
 static int route_flow_ready(struct route_endpoint *endpoint, uint32_t rate_in, uint32_t rate_out);
 static double route_fill_average(struct route_endpoint *endpoint, double fill);
@@ -456,15 +457,25 @@ audiod_route_timeout_ms(
 	return (int)(nearest_ns / 1000000) + 1;
 }
 
-/* Tells whether the media streams play on a kernel device now (its route's output is an internal endpoint). */
+/*
+ * Tells whether the streams play to a daemon's sink now, not to a kernel
+ * device (nor to nothing).
+ */
 int
-audiod_route_media_to_device(
+audiod_route_streams_to_sink(
 	void)
 {
 	struct route_endpoint *output;
 
-	output = route_find(route_media.output);
-	return output != NULL && output->owner == NULL;
+	/* An output a daemon registered. */
+	output = route_streams_output();
+
+	/* No output, or the kernel's device. */
+	if (output == NULL || output->owner == NULL)
+		return 0;
+
+	/* Succeeded: a daemon's sink. */
+	return 1;
 }
 
 /*
@@ -499,6 +510,23 @@ audiod_route_capture_allowed(
 
 	/* Succeeded or not: the seat's user, root or the daemon. */
 	allowed = route_may_choose(client);
+	return allowed;
+}
+
+/*
+ * Tells whether a client may record what the streams play (a monitor
+ * stream): who may choose routes, the seat's user, root and the daemon.
+ */
+int
+audiod_route_monitor_allowed(
+	const struct audiod_client *client)
+{
+	int allowed;
+
+	/* Who may choose routes. */
+	allowed = route_may_choose(client);
+
+	/* Succeeded or not. */
 	return allowed;
 }
 
@@ -2062,10 +2090,12 @@ audiod_route_fill_fragments(
 }
 
 /*
- * Tells how far behind what was read what is heard now is, in seconds
- *: the device's fragments ahead and the kernel's lead for device:out;
- * the ring's fill and the daemon's latency for a daemon's sink (an
- * endpoint's converter adds its half window, under a millisecond, left out).
+ * Tells, while a period is being mixed and before it goes to its output,
+ * how far behind the period's end what is heard now is, in seconds: the
+ * device's fragments ahead (the period among them) and the kernel's lead
+ * for device:out; the ring's fill, the period and the daemon's latency for
+ * a daemon's sink (an endpoint's converter adds its half window, under a
+ * millisecond, left out).
  */
 double
 audiod_route_output_delay(
@@ -2076,13 +2106,9 @@ audiod_route_output_delay(
 	double seconds;
 	uint64_t fill;
 	int faulted;
-	int flowing;
 
-	/* The output the streams play to: the call's while one flows, else the media's. */
-	output = route_find(route_media.output);
-	flowing = route_flowing();
-	if (flowing)
-		output = route_find(route_call.output);
+	/* The output the streams play to. */
+	output = route_streams_output();
 	if (output == NULL || audiod_device.rate == 0U || audiod_device.frame_bytes == 0U)
 		return 0.0;
 
@@ -2114,7 +2140,15 @@ audiod_route_output_delay(
 	audiod_bus_armed = 0;
 	if (fill > output->capacity_frames)
 		fill = 0U;
-	seconds = (double)fill / (double)output->rate + (double)output->latency_us / 1000000.0;
+
+	/* The first period goes in behind the silence that fills the ring to its target. */
+	if (!output->primed)
+		fill += output->target_frames;
+
+	/* What the ring holds, the period behind it, and what the daemon adds. */
+	seconds = (double)fill / (double)output->rate;
+	seconds += (double)audiod_device.period_frames / (double)audiod_device.rate;
+	seconds += (double)output->latency_us / 1000000.0;
 
 	/* Succeeded. */
 	return seconds;
@@ -2282,6 +2316,22 @@ route_flowing(
 
 	/* Succeeded or not. */
 	return route_call.audio_here != 0U;
+}
+
+/* Gives the output the streams play to: the call's while one flows, else the media's (NULL without one). */
+static struct route_endpoint *
+route_streams_output(
+	void)
+{
+	int flowing;
+
+	/* The call's. */
+	flowing = route_flowing();
+	if (flowing)
+		return route_find(route_call.output);
+
+	/* The media's. */
+	return route_find(route_media.output);
 }
 
 /* Finds the call's far endpoint of a kind (the far sink takes the user's voice, the far source gives the far one). */

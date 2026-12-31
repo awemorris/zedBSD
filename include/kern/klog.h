@@ -35,28 +35,15 @@ __attribute__((format(printf, 1, 2)));
  * administrator set, the short summary of a device -- is logged with
  * kern_logf() instead.
  *
- * kmsg.debug= takes the name given with each class, and also gpu (the
- * classes of the GPU drivers: i915, xe, nvrtx and amdrdna), all (every
- * class) and off (no class).
+ * The classes and their names are the rows of klog-classes.def.  kmsg.debug=
+ * takes the name of each class, and also gpu (the classes of the GPU
+ * drivers: i915, xe, nvrtx and amdrdna), all (every class) and off (no
+ * class).
  */
 enum kern_log_class {
-	/* "i915": the Intel i915 GPU driver. */
-	KERN_LOG_CLASS_I915,
-
-	/* "xe": the Intel xe GPU driver. */
-	KERN_LOG_CLASS_XE,
-
-	/* "nvrtx": the NVIDIA RTX GPU driver. */
-	KERN_LOG_CLASS_NVRTX,
-
-	/* "amdrdna": the AMD RDNA GPU driver. */
-	KERN_LOG_CLASS_AMDRDNA,
-
-	/* "boot": what the log measured of the boot (kern_log_console_report()). */
-	KERN_LOG_CLASS_BOOT,
-
-	/* "hal": what the HAL measured and found while it brought the machine up. */
-	KERN_LOG_CLASS_HAL,
+	/* One constant for each class row of the table, in its order. */
+#define KERN_LOG_CLASS_ROW(key, name, menu) KERN_LOG_CLASS_##key,
+#include "klog-classes.def"
 
 	/* The number of classes; names no class. */
 	KERN_LOG_CLASS_COUNT
@@ -231,7 +218,7 @@ kern_log_boot_step(
  * value: the text after "kmsg.debug=", up to the end of the token;
  * length: its bytes.  It need not be terminated.  NULL or a length of 0
  * names no class.  Names are separated by commas; i915, xe, nvrtx,
- * amdrdna, boot, hal, gpu, all and off are known.  A name the log does not
+ * amdrdna, boot, hal, ucsi, gpu, all and off are known.  A name the log does not
  * know is left out, and one record
  * "kmsg: kmsg.debug= names no class NAME; it is ignored\n" is logged for
  * it, NAME cut at 15 bytes.  Bytes that are not names or commas need no

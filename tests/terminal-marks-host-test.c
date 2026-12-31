@@ -45,6 +45,7 @@ static void test_grid(void);
 static void test_placing(void);
 static void test_editing(void);
 static void test_history(void);
+static void test_resize(void);
 static void test_copy(void);
 static void test_search(void);
 static void test_pairs(void);
@@ -113,6 +114,7 @@ main(
 	test_placing();
 	test_editing();
 	test_history();
+	test_resize();
 	test_copy();
 	test_search();
 	test_pairs();
@@ -312,14 +314,14 @@ test_editing(void)
 	terminal_screen_resize(&test_screen, 20U, 6U);
 	test_check("a resize keeps the mark", terminal_screen_cell(&test_screen, 0U, 0U)->marks != 0U && test_total_marks() == 1U);
 
-	/* The alternate screen starts blank, and leaving it brings nothing back. */
+	/* The alternate screen starts blank, and leaving it brings the main screen back. */
 	test_init(10U, 4U);
 	test_write("e\xcc\x81");
 	test_check("the mark is there before the alternate screen", test_total_marks() == 1U);
 	test_write("\x1b[?1049h");
 	test_check("switching to the alternate screen clears the marks", test_total_marks() == 0U);
 	test_write("\x1b[?1049l");
-	test_check("leaving the alternate screen brings no mark back", test_total_marks() == 0U);
+	test_check("leaving the alternate screen brings the mark back", test_total_marks() == 1U);
 }
 
 /* The scrollback keeps marks, and a slot used again keeps none past a narrower grid. */
@@ -347,6 +349,37 @@ test_history(void)
 	terminal_screen_resize(&test_screen, 40U, 2U);
 	cell = terminal_screen_line_cell(&test_screen, 30U, test_screen.scrolled - 1UL);
 	test_check("a reused slot has no mark past the narrower grid", cell != NULL && cell->marks == 0U);
+}
+
+/* A lower grid keeps the row of the cursor, its rows above in the scrollback; a higher one takes them back. */
+static void
+test_resize(void)
+{
+	struct terminal_cell *cell;
+
+	/* Four rows of text, the cursor on the last. */
+	test_init(10U, 4U);
+	test_write("a\r\nb\r\nc\r\nd$");
+	terminal_screen_resize(&test_screen, 10U, 2U);
+	cell = terminal_screen_cell(&test_screen, 0U, 1U);
+	test_check("a lower grid keeps the cursor's row", cell->codepoint == 'd' && test_screen.cursor_row == 1U);
+	cell = terminal_screen_line_cell(&test_screen, 0U, 0UL);
+	test_check("the rows above are in the scrollback", test_screen.history_count == 2U && cell != NULL && cell->codepoint == 'a');
+
+	/* Higher again: the rows come back, and the rest is empty. */
+	terminal_screen_resize(&test_screen, 10U, 6U);
+	test_check("a higher grid takes the rows back", terminal_screen_cell(&test_screen, 0U, 0U)->codepoint == 'a' && test_screen.history_count == 0U);
+	test_check("the cursor follows its row", terminal_screen_cell(&test_screen, 0U, 3U)->codepoint == 'd' && test_screen.cursor_row == 3U && test_screen.scrolled == 0UL);
+
+	/* A cursor that has room below moves nothing. */
+	terminal_screen_resize(&test_screen, 10U, 5U);
+	test_check("a grid with room keeps its top", terminal_screen_cell(&test_screen, 0U, 0U)->codepoint == 'a' && test_screen.cursor_row == 3U);
+
+	/* A program's alternate screen leaves nothing in the scrollback; the main screen set aside keeps its rows there when lower. */
+	test_write("\x1b[?1049h\x1b[5;1Hx");
+	terminal_screen_resize(&test_screen, 10U, 2U);
+	cell = terminal_screen_line_cell(&test_screen, 0U, 0UL);
+	test_check("the alternate screen is not kept", test_screen.history_count == 2U && cell != NULL && cell->codepoint == 'a');
 }
 
 /* Copying gives back the bytes written, and a short buffer is cut at a whole row. */

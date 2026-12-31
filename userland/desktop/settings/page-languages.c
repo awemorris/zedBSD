@@ -6,19 +6,16 @@
  */
 
 /*
- * The Languages page (WS154 p002, ws158-p004):
+ * The Languages page:
  *
  *   Input method      which input method the keyboard types through:
  *                     Japanese (the system's own), SKK, or none
- *                     (English); one is
- *                     chosen at a time, and the desktop starts the input
+ *                     (English); one is chosen at a time, and the desktop starts the input
  *                     method again with it at once (ime.method).
- *   Display language  the language of the desktop's words (ui.language,
- *                     WS158): English or Japanese, each named in its own
- *                     language; the desktop and its programs follow at once.
+ *   Display language  the language of the desktop's words (ui.language),
+ *                     each named in its own language; the desktop and its programs follow at once.
  *   Login screen      for an administrator only: the language of the login
- *                     screen (the system's, which the desktop reads,
- *                     ws188-p002: libkeiland's
+ *                     screen (the system's, which the desktop reads:
  *                     kl_system_machine_login_language), changed through
  *                     the compositor's dialog, in which the administrator
  *                     allows the change, and account-admin's system-language.
@@ -48,6 +45,9 @@
 #define LANGUAGES_SHORT_ROW	48
 #define LANGUAGES_TEXT_TITLE	15U
 #define LANGUAGES_TEXT_SMALL	13U
+
+/* The height of a row's switch, whose middle a language's name stands at. */
+#define LANGUAGES_SWITCH	24
 
 /* Where the current value starts in the card. */
 #define LANGUAGES_FIELD_X	200
@@ -147,11 +147,12 @@ se_languages_display_draw(
 	int y;
 	int i;
 
-	height = se_card_height(0, width > 360 ? 1 : 0) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
+	/* The card, which has its title whether or not the words under it have room. */
+	height = se_card_height(0, 1) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Display language"), width > 360 ? kl_tr("The language of the desktop's words. The change applies at once.") : NULL);
 	kl_text_metrics(app->text, LANGUAGES_TEXT_TITLE, &line);
 	for (i = 0; i < LANGUAGES_COUNT; i++) {
-		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + (LANGUAGES_SWITCH - line.height) / 2 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 		se_toggle_draw(app, canvas, x + width - LANGUAGES_PAD - 44, y + 10, app->look.ui_language == i, app->look.writable, base_index + i);
 		y += LANGUAGES_SHORT_ROW;
 	}
@@ -210,7 +211,7 @@ languages_draw_system(
 	kl_text_metrics(app->text, LANGUAGES_TEXT_TITLE, &line);
 	for (i = 0; i < LANGUAGES_COUNT; i++) {
 		/* The name, and its switch (on for the one chosen). */
-		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + (LANGUAGES_SWITCH - line.height) / 2 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 		se_toggle_draw(app, canvas, x + width - LANGUAGES_PAD - 44, y + 10, languages->chosen == i, 1, LANGUAGES_SYSTEM_EN + i);
 		y += LANGUAGES_SHORT_ROW;
 	}
@@ -326,7 +327,7 @@ se_languages_result(
 	/*
 	 * Made: the language is read again by the desktop, and the change's
 	 * log line waits for that reading (se_languages_reloaded), so that it
-	 * carries the language set (ws188-p002).
+	 * carries the language set.
 	 */
 	if (error == 0) {
 		(void)snprintf(languages->message, sizeof(languages->message), "%s", kl_tr("Changed. The login screen uses it from the next time it shows."));

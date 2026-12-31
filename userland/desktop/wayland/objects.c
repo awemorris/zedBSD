@@ -12,6 +12,7 @@
 #include "desktop.h"
 #include "kwl.h"
 #include "compose.h"
+#include "confirm-ask.h"
 #include "menu.h"
 #include "titlebar.h"
 #include "popup.h"
@@ -27,6 +28,7 @@
 #include "input-mode.h"
 #include "touch.h"
 #include "key-ask-rules.h"
+#include "record-window.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include <unistd.h>
 #include <errno.h>
@@ -449,6 +451,8 @@ kwl_object_destroy(
 
 	/* Seat leave events must name the surface before its identity is retired; a resize of it ends. */
 	if (object->kind == KWL_SURFACE) {
+		/* A recording of this window ends before anything of it goes (record-window.c). */
+		kwl_record_window_gone(object->client->server, object);
 		kwl_seat_surface_gone(object);
 		kwl_toplevel_surface_gone(object);
 		kwl_tablet_object_gone(object);
@@ -456,8 +460,10 @@ kwl_object_destroy(
 	}
 
 	/* Destroying a toplevel role also cancels its borrowed interactive operation. */
-	if (object->kind == KWL_TOPLEVEL && object->surface != NULL)
+	if (object->kind == KWL_TOPLEVEL && object->surface != NULL) {
+		kwl_record_window_gone(object->client->server, object->surface);
 		kwl_toplevel_surface_gone(object->surface);
+	}
 
 	/* The popups stop naming this one: a positioner's rules go, a popup's grab ends, a parent's popups close (popup.c). */
 	if (object->kind == KWL_SURFACE ||
@@ -525,6 +531,10 @@ kwl_object_destroy(
 	    object->kind == KWL_SURFACE ||
 	    object->kind == KWL_TOPLEVEL)
 		kwl_key_ask_gone(object);
+
+	/* A change of the person's PIN asked from a window that goes is given up (confirm-ask.c). */
+	if (object->kind == KWL_SURFACE || object->kind == KWL_TOPLEVEL)
+		kwl_confirm_ask_gone(object);
 
 	/* A phone object's hearing, what it was owed and its sync waiting go (phone-shell.c, ws197-p004a). */
 	if (object->kind == KWL_SYSTEM_PHONE)

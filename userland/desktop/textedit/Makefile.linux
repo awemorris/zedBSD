@@ -18,6 +18,16 @@ KEILAND_LINUX_TEXTEDIT_SOURCES := \
 	userland/desktop/textedit/find.c \
 	userland/desktop/textedit/canvas.c \
 	userland/desktop/textedit/text.c \
-	userland/desktop/picture/color-glyph.c
+	userland/desktop/textedit/encoding.c \
+	userland/desktop/libbrowser/base/encoding.c \
+	userland/desktop/libbrowser/base/encoding-table.c \
+	userland/desktop/libbrowser/base/buffer.c \
+	userland/desktop/libbrowser/base/utf.c \
+	userland/desktop/picture/color-glyph.c \
+	userland/desktop/drop-path/drop-path.c
+
+# The encodings' headers are the browser engine's, named from its folder.
+KEILAND_LINUX_CPPFLAGS_userland_desktop_textedit_ := -Iuserland/desktop/libbrowser
+KEILAND_LINUX_CPPFLAGS_userland_desktop_libbrowser_base_ := -Iuserland/desktop/libbrowser
 
 $(eval $(call KEILAND_LINUX_PROGRAM,textedit,bin,$(KEILAND_LINUX_TEXTEDIT_SOURCES),libkeiland.so libtruetype.so libpng.so libz.so libwayland-client.so libvulkan.so.1,-lm))

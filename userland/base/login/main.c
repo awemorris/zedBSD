@@ -15,6 +15,7 @@
 #include <pwd.h>
 #include <utmpx.h>
 
+#include "passkey-check.h"
 #include "verify.h"
 
 #include <errno.h>
@@ -37,6 +38,7 @@
 static int read_line(char *buffer, size_t size, int echo);
 static void drop_controls(char *name);
 static void utmp_fill(struct utmpx *entry, int type, pid_t pid, const char *user, const char *line);
+static int sign_in_without_password(const char *name, char *secret, size_t size, struct passwd *account, char *buffer, size_t capacity);
 
 /*
  * Runs the login command.
@@ -58,6 +60,7 @@ main(
 	char *shell_argv[2];
 	char *environment[6];
 	char home[320], user[96], logname[96];
+	int passwordless;
 
 	status = 0;
 
@@ -93,23 +96,31 @@ main(
 		} while (name[0] == '\0');
 	}
 
-	printf("Password: ");
-	fflush(stdout);
+	/* Signs an account without a password in with its Secure PIN or recovery code, any other with its password. */
+	passwordless = login_without_password(name);
+	if (passwordless) {
+		verified = sign_in_without_password(name, password, sizeof(password), &account, pwbuf, sizeof(pwbuf));
+		if (verified != 0)
+			return 1;
+	} else {
+		printf("Password: ");
+		fflush(stdout);
 
-	/* Handles a failed read line operation. */
-	if (read_line(password, sizeof(password), 0) != 0) {
+		/* Handles a failed read line operation. */
+		if (read_line(password, sizeof(password), 0) != 0) {
+			memset(password, 0, sizeof(password));
+			return 1;
+		}
+
+		/* Checks the password against shadow, which erases it (verify.c). */
+		verified = login_verify(name, password, &account, pwbuf, sizeof(pwbuf));
 		memset(password, 0, sizeof(password));
-		return 1;
-	}
+		if (verified != 0) {
+			puts("Login incorrect");
 
-	/* Checks the password against shadow, which erases it (verify.c). */
-	verified = login_verify(name, password, &account, pwbuf, sizeof(pwbuf));
-	memset(password, 0, sizeof(password));
-	if (verified != 0) {
-		puts("Login incorrect");
-
-		/* Reports operation failure. */
-		return 1;
+			/* Reports operation failure. */
+			return 1;
+		}
 	}
 
 	/* Launch a child process. */
@@ -294,4 +305,53 @@ utmp_fill(
 		entry->ut_tv.tv_sec = now.tv_sec;
 		entry->ut_tv.tv_usec = (long)(now.tv_nsec / 1000L);
 	}
+}
+
+/*
+ * Asks an account without a password for its Secure PIN or recovery code, what
+ * is typed not shown, and fills account (its strings in buffer) when it is
+ * right.  Returns 0, or -1 with why said.
+ */
+static int
+sign_in_without_password(
+	const char *name,
+	char *secret,
+	size_t size,
+	struct passwd *account,
+	char *buffer,
+	size_t capacity)
+{
+	struct passwd *found;
+	const char *said;
+	int error;
+	int refused;
+
+	/* Asks for it. */
+	printf("Secure PIN or recovery code: ");
+	fflush(stdout);
+	error = read_line(secret, size, 0);
+	if (error != 0) {
+		explicit_bzero(secret, size);
+		return -1;
+	}
+
+	/* Looks the account up, then has passkey judge the secret, which erases it. */
+	said = NULL;
+	found = NULL;
+	refused = 1;
+	error = getpwnam_r(name, account, buffer, capacity, &found);
+	if (error == 0 && found != NULL)
+		refused = login_passkey_check(name, account->pw_uid, secret, &said);
+	explicit_bzero(secret, size);
+
+	/* A wrong one, or why it cannot be checked. */
+	if (refused) {
+		if (said == NULL)
+			said = "Login incorrect";
+		puts(said);
+		return -1;
+	}
+
+	/* Succeeded: the account may log in. */
+	return 0;
 }

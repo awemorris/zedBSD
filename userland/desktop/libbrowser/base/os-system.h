@@ -87,7 +87,9 @@ int wb_os_commit(void *memory, size_t offset, size_t size);
 
 /*
  * Releases a block from wb_os_reserve or wb_os_code_reserve, committed bytes
- * and all.  NULL does nothing.
+ * and all.  NULL does nothing.  The caller is done with the block even when
+ * the system does not take it back now: the layer tries again at the next
+ * releases (POSIX).
  *
  * size: the size given to wb_os_reserve or wb_os_code_reserve.
  * POSIX: munmap.  Windows: VirtualFree MEM_RELEASE.

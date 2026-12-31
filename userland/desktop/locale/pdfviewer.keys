@@ -1,0 +1,79 @@
+# PDF Viewer's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus and the context menu (menu.c's tables) and the titlebar's controls (titlebar.c).
+msg	File
+msg	Open...
+msg	Annotate in Notes
+msg	Print
+msg	Close
+msg	Quit PDF Viewer
+msg	Edit
+msg	Copy
+msg	Select All
+msg	Find...
+msg	Find Next
+msg	Find Previous
+msg	View
+msg	Page Thumbnails
+msg	Contents
+msg	Continuous Scroll
+msg	Single Page
+msg	Fit Width
+msg	Fit Page
+msg	Zoom In
+msg	Zoom Out
+msg	Reset Zoom
+msg	Rotate Right
+msg	Rotate Left
+msg	Go
+msg	Previous Page
+msg	Next Page
+msg	First Page
+msg	Last Page
+msg	Go to Page...
+msg	No document
+msg	Find
+# The find field and the question before a print (bar.c), the sidebar's switch (contents.c).
+msg	Cancel
+msg	Page
+msg	Pages
+msg	Not a page
+# The empty window, the notice and the password card (draw.c).
+msg	Some content could not be shown
+msg	Open
+# Find's answers (find.c).
+msg	Not found (some text could not be read)
+msg	Not found
+# The window's title, the application's name and the chooser's filters (main.c).
+msg	PDF Viewer
+msg	PDF Documents
+msg	All Files
+# The messages (main.c).
+msg	The file chooser could not be shown.
+msg	Notes is not installed on this system.
+msg	Notes could not be started.
+msg	This desktop cannot print.
+msg	No printer is set up. Add one in Settings.
+msg	The document could not be printed.
+msg	Sending to the printer...
+msg	No printer took it. Add a printer in Settings.
+msg	Printed.
+msg	The printing was cancelled.
+msg	The printer could not print the document.
+# A document that cannot be opened, and why (view.c).
+msg	it uses PDF features this version does not read yet
+msg	the file is damaged or is not a PDF
+msg	there is no such file
+msg	permission denied
+msg	not enough memory
+msg	the file is too large
+msg	the document has no pages
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory
+msg	Permission denied
+msg	No space left on device
+msg	Read-only file system
+msg	Input/output error
+msg	File exists
+msg	Is a directory
+msg	Operation not permitted
+msg	Cannot allocate memory

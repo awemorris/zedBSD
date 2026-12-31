@@ -335,7 +335,7 @@ drv_ucsi_start(
 	ucsi->transport = transport;
 	ucsi->layout = layout;
 	ucsi->version = version;
-	drv_typec_os_log("ucsi: version %x.%x.%x, %s mailbox\n", version >> 8, (version >> 4) & 0xFU, version & 0xFU, layout->name);
+	drv_typec_os_log_debug("ucsi: version %x.%x.%x, %s mailbox\n", version >> 8, (version >> 4) & 0xFU, version & 0xFU, layout->name);
 
 	/* Resets the PPM and reads every connector. */
 	error = ucsi_enumerate(ucsi, false);
@@ -571,7 +571,13 @@ drv_ucsi_request(
 	if (request_error == 0)
 		request_error = ucsi_command(ucsi, control);
 	information = ucsi->error_information;
-	drv_typec_os_log("ucsi: connector %u request %u kind %u error %d information 0x%04x\n", number, (unsigned)request->serial, (unsigned)request->kind, request_error, (unsigned)information);
+
+	/* A failed operation is for everyone; a success only for a reader of the diagnostics. */
+	if (request_error != 0) {
+		drv_typec_os_log("ucsi: connector %u request %u kind %u error %d information 0x%04x\n", number, (unsigned)request->serial, (unsigned)request->kind, request_error, (unsigned)information);
+	} else {
+		drv_typec_os_log_debug("ucsi: connector %u request %u kind %u error %d information 0x%04x\n", number, (unsigned)request->serial, (unsigned)request->kind, request_error, (unsigned)information);
+	}
 
 	/* The outcome in the record. */
 	error = drv_typec_request_finish(request, request_error, information);
@@ -1117,11 +1123,11 @@ ucsi_record_write(
 	ucsi->recorded++;
 
 	/* The line, numbered so a line lost from the log is seen. */
-	drv_typec_os_log("ucsi: rec %u W %016llx\n", ucsi->recorded, (unsigned long long)control);
+	drv_typec_os_log_debug("ucsi: rec %u W %016llx\n", ucsi->recorded, (unsigned long long)control);
 
 	/* The last line a full record takes says so. */
 	if (ucsi->recorded == UCSI_RECORD_MAX)
-		drv_typec_os_log("ucsi: rec %u end (the record is full)\n", ucsi->recorded);
+		drv_typec_os_log_debug("ucsi: rec %u end (the record is full)\n", ucsi->recorded);
 }
 
 /*
@@ -1155,7 +1161,7 @@ ucsi_record_read(
 	length = (cci >> UCSI_CCI_LENGTH_SHIFT) & UCSI_CCI_LENGTH_MASK;
 	if (length > size)
 		length = size;
-	drv_typec_os_log("ucsi: rec %u R %08x %u %u\n", ucsi->recorded, (unsigned)cci, (unsigned)refresh, (unsigned)length);
+	drv_typec_os_log_debug("ucsi: rec %u R %08x %u %u\n", ucsi->recorded, (unsigned)cci, (unsigned)refresh, (unsigned)length);
 
 	/* MESSAGE IN, a chunk a line. */
 	for (offset = 0U; offset < length; offset += UCSI_RECORD_CHUNK) {
@@ -1168,12 +1174,12 @@ ucsi_record_read(
 
 		/* The chunk's line. */
 		hex[at] = '\0';
-		drv_typec_os_log("ucsi: rec %u I %u %s\n", ucsi->recorded, (unsigned)offset, hex);
+		drv_typec_os_log_debug("ucsi: rec %u I %u %s\n", ucsi->recorded, (unsigned)offset, hex);
 	}
 
 	/* The last line a full record takes says so. */
 	if (ucsi->recorded == UCSI_RECORD_MAX)
-		drv_typec_os_log("ucsi: rec %u end (the record is full)\n", ucsi->recorded);
+		drv_typec_os_log_debug("ucsi: rec %u end (the record is full)\n", ucsi->recorded);
 }
 
 /*
@@ -1348,7 +1354,7 @@ ucsi_capability(
 	ucsi->connector_count = ucsi_bits(ucsi->message_in, ucsi->message_length, 32, 7);
 	ucsi->optional_features = ucsi_bits(ucsi->message_in, ucsi->message_length, 40, 24);
 	ucsi->alt_mode_count = ucsi_bits(ucsi->message_in, ucsi->message_length, 64, 8);
-	drv_typec_os_log("ucsi: %u connectors, %u Alternate Modes, features 0x%06x\n", ucsi->connector_count, ucsi->alt_mode_count, (unsigned)ucsi->optional_features);
+	drv_typec_os_log_debug("ucsi: %u connectors, %u Alternate Modes, features 0x%06x\n", ucsi->connector_count, ucsi->alt_mode_count, (unsigned)ucsi->optional_features);
 
 	/* Keeps the connectors the Type-C layer has room for. */
 	if (ucsi->connector_count > DRV_TYPEC_CONNECTOR_MAX)

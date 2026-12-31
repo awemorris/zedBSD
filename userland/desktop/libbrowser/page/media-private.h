@@ -22,6 +22,7 @@
 #include "page/mse.h"
 #include "base/audio.h"
 #include "base/ranges.h"
+#include "webaudio/tap.h"
 
 #include "userland/desktop/libmedia/media.h"
 
@@ -173,6 +174,8 @@ struct page_media {
 	int local;
 	int answered;
 	int foreign;
+	/* PAGE_CORS_*: how the crossorigin attribute asks for the resource now loading (read once when its fetching starts). */
+	int cors;
 	/* The redirect of this fetching was told to the policies already (a ranged fetching is redirected at every block). */
 	int policy_told;
 	/* The controls the page's list was last made again for (media_overlay_moved): shown, usable, paused, muted, size, played, quarter-second tick, and displayed time seconds. */
@@ -254,6 +257,7 @@ struct page_media {
 	char *current_src;		/* malloc'd, NULL for "" */
 	struct wb_audio_source *sound;
 	struct media_sound sink;
+	struct webaudio_tap *tap;		/* held; the sound goes to it, not the mixer, from then on (NULL for none) */
 	struct media_mse *mse;		/* the MediaSource attached, NULL for none */
 	int readying;			/* the ready state is being moved (set_ready is under way) */
 	uint64_t quality_decoded;	/* the pictures decoded by the engines closed since the load */
@@ -346,6 +350,7 @@ int media_attribute(struct page *page, const struct dom_element *element, const 
 struct bind_window *media_window(const struct page_media *media);
 int media_resolve(struct page_media *media, const char *href, struct wb_buffer *location);
 int media_fetch_start(struct page_media *media, const char *location);
+void media_blob_start(struct page_media *media, const char *location);
 /* Whether the media-src of the element's window refuses a source (reached: where a redirect came to, or NULL); tells of it. */
 int media_policy_refused(struct page_media *media, const char *location, const char *reached);
 void media_engine_stop(struct page_media *media);

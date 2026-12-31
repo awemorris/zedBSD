@@ -1,0 +1,71 @@
+# Image Viewer's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus (menu.c's tables) and the context menu.
+msg	File
+msg	Open...
+msg	Open With
+msg	Set as Wallpaper
+msg	Move to Trash
+msg	Close
+msg	Quit Image Viewer
+msg	Edit
+msg	Undo Move to Trash
+msg	Copy
+msg	View
+msg	Fit to Window
+msg	Actual Size
+msg	Zoom In
+msg	Zoom Out
+msg	Rotate Right
+msg	Rotate Left
+msg	Play Animation
+msg	Full Screen
+msg	Slideshow
+msg	Go
+msg	Previous Image
+msg	Next Image
+msg	First Image
+msg	Last Image
+msg	Help
+msg	About Image Viewer
+# Open With's application names (Image Viewer itself among them).
+msg	Image Viewer
+# The titlebar's controls (titlebar.c).
+msg	No image
+msg	Fit
+msg	Rotate
+# The file chooser's filters, and the window's title (main.c).
+msg	Images
+msg	All Files
+# The messages (main.c, view.c), translated where they are shown.
+msg	The file chooser could not be shown.
+msg	Moved to the Trash
+msg	The image could not be moved to the Trash.
+msg	Already in the Trash
+msg	The application could not be started.
+msg	There is another file with that name.
+msg	The image is no longer in the Trash.
+msg	The image could not be put back.
+msg	Put back
+msg	The image could not be copied.
+msg	Copied
+msg	Cannot read that folder.
+msg	There are no images in that folder.
+msg	There is not enough memory to open that.
+msg	Slideshow stopped
+msg	There are no images for a slideshow.
+msg	Slideshow — Esc stops
+msg	Paused
+msg	Playing
+msg	Last image
+msg	First image
+msg	Image Viewer — zedBSD
+# The empty window and the card of an image that cannot be shown (draw.c).
+# Why an image cannot be shown (image.c), translated where it is drawn.
+msg	The file cannot be read
+msg	This is not a PNG, JPEG or GIF image
+msg	There is not enough memory for this image
+msg	Interlaced PNG images are not supported
+msg	The PNG image is damaged
+msg	The image is too large
+msg	The JPEG image is damaged or of a kind not supported
+msg	The GIF image is damaged

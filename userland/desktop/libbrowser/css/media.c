@@ -44,6 +44,9 @@
 /* How deep a math function may nest. */
 #define MEDIA_CALC_DEPTH 8
 
+/* The name of a test that is a container's style(), which names no feature. */
+#define MEDIA_NAME_STYLE (-1)
+
 /* The features a test measures. */
 enum media_feature {
 	MEDIA_FEATURE_WIDTH,
@@ -105,6 +108,20 @@ enum media_calc_kind {
 };
 
 /*
+ * Where a walk over the tokens of a container's style() is: the type of the
+ * last token but spaces (an opening parenthesis at the start), whether that
+ * token is a custom property's name that starts a query, how deep the groups
+ * are, and the depth of the group whose query's value is being passed (-1:
+ * none).
+ */
+struct media_style_walk {
+	int before;
+	int named;
+	int depth;
+	int value;
+};
+
+/*
  * One name a feature is written by: what it measures, the comparison its
  * min- or max- form makes, and the tables that have it.
  */
@@ -137,7 +154,8 @@ struct media_container_reading {
  * comparisons of the feature with a value.  The comparisons are those of
  * name op value whatever side the value was written on.  A value is a number
  * decided while parsing, or one that is measured at each test from the
- * copy of its tokens.
+ * copy of its tokens.  A container's style() has no name (MEDIA_NAME_STYLE)
+ * and keeps what is inside it as its first value's tokens.
  */
 struct css_media_test {
 	int name;
@@ -245,6 +263,8 @@ static int media_leaf_read(void *context, struct wb_arena *arena, const struct c
 static int media_container_item(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_token **name, const struct css_condition **condition, unsigned *axes);
 static int media_container_leaf_read(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
 static unsigned media_feature_axes(int feature);
+static int media_style_read(struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
+static void media_style_step(struct media_style_walk *walk, const struct css_token *token);
 static int media_feature_read(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test);
 static int media_value_first_read(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test);
 static int media_value_set(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test, int slot);
@@ -269,6 +289,7 @@ static size_t media_close(const struct css_token *tokens, size_t count, size_t o
 static int media_depth_after(int type, int depth);
 static int media_write_query(const struct css_media_query *query, const uint16_t *units, struct wb_units *out);
 static int media_write_condition(const struct css_condition *condition, const uint16_t *units, struct wb_units *out);
+static int media_write_style(const struct css_media_test *test, const uint16_t *units, struct wb_units *out);
 static int media_write_test(const struct css_media_test *test, const uint16_t *units, struct wb_units *out);
 static int media_write_value(const struct css_media_test *test, int slot, const uint16_t *units, struct wb_units *out);
 static int media_write_part(const struct css_token *tokens, size_t count, const uint16_t *units, struct wb_units *out);
@@ -931,6 +952,12 @@ media_write_test(
 	const char *name;
 	int error;
 
+	/* A container's style() is written as it was. */
+	if (test->name == MEDIA_NAME_STYLE) {
+		error = media_write_style(test, units, out);
+		return error;
+	}
+
 	/* The parenthesis; a value written first comes before the name. */
 	name = media_names[test->name].name;
 	error = media_write_ascii("(", out);
@@ -959,6 +986,75 @@ media_write_test(
 		error = media_write_ascii(media_operator_text(test->comparison[1]), out);
 		if (error == 0)
 			error = media_write_value(test, 1, units, out);
+	}
+
+	/* The closing parenthesis. */
+	if (error == 0)
+		error = media_write_ascii(")", out);
+	return error;
+}
+
+/*
+ * Writes a container's style() as it was written, comments and all, but for
+ * one space after the colon that follows each property's name and none at the
+ * ends of the groups that hold the queries.
+ */
+static int
+media_write_style(
+	const struct css_media_test *test,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const struct css_token *tokens;
+	const struct css_token *token;
+	struct media_style_walk walk;
+	size_t count;
+	size_t index;
+	size_t written;
+	int colon;
+	int spaced;
+	int next;
+	int error;
+
+	/* Each token as its text, after whatever comments stood before it. */
+	error = media_write_ascii("style(", out);
+	tokens = test->tokens[0];
+	count = test->token_count[0];
+	memset(&walk, 0, sizeof(walk));
+	walk.before = CSS_TOKEN_OPEN_PAREN;
+	walk.value = -1;
+	written = tokens[0].source_start;
+	spaced = 0;
+	for (index = 0; error == 0 && index < count; index++) {
+		token = &tokens[index];
+		next = CSS_TOKEN_CLOSE_PAREN;
+		if (index + 1U < count)
+			next = token[1].type;
+		error = wb_units_append(out, units + written, token->source_start - written);
+		written = token->source_end;
+
+		/*
+		 * The spaces left out: those after a property's colon, at the start of
+		 * a group, before a property's colon, and at the end of a group.
+		 */
+		if (token->type == CSS_TOKEN_WHITESPACE) {
+			if (spaced)
+				continue;
+			if (walk.value < 0 && (walk.before == CSS_TOKEN_OPEN_PAREN || next == CSS_TOKEN_CLOSE_PAREN ||
+			    (walk.named && next == CSS_TOKEN_COLON)))
+				continue;
+			if (walk.value == walk.depth && next == CSS_TOKEN_CLOSE_PAREN)
+				continue;
+		}
+
+		/* The token, and the one space a property's colon takes. */
+		colon = token->type == CSS_TOKEN_COLON && walk.value < 0 && walk.named;
+		if (error == 0)
+			error = wb_units_append(out, units + token->source_start, token->source_end - token->source_start);
+		if (error == 0 && colon)
+			error = media_write_ascii(" ", out);
+		spaced = colon;
+		media_style_step(&walk, token);
 	}
 
 	/* The closing parenthesis. */
@@ -1438,6 +1534,12 @@ media_container_leaf_read(
 	const struct css_media_test *test;
 	int error;
 
+	/* A style() with a query of custom properties measures no axis; any other is not understood. */
+	if (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "style")) {
+		error = media_style_read(arena, tokens + 1, media_close(tokens, count, 0) - 1U, leaf);
+		return error;
+	}
+
 	/* The feature as @media reads one, from the container's table. */
 	reading = context;
 	error = media_leaf_read(&reading->features, arena, tokens, count, leaf);
@@ -1448,6 +1550,86 @@ media_container_leaf_read(
 	test = *leaf;
 	reading->axes |= media_feature_axes(media_names[test->name].feature);
 	return 0;
+}
+
+/*
+ * Reads what is inside a container condition's style() into a test in the
+ * arena.  EINVAL for an empty one and for a query of a property that is not
+ * a custom one, which leaves the whole group unknown.
+ */
+static int
+media_style_read(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	const void **leaf)
+{
+	struct media_style_walk walk;
+	const struct css_token *token;
+	struct css_media_test *test;
+	struct css_token *copy;
+	size_t index;
+	int negation;
+
+	/* There has to be a query. */
+	index = media_skip_space(tokens, count, 0);
+	if (index >= count)
+		return EINVAL;
+
+	/* Each word a query starts with is a custom property's name (or the not of a condition). */
+	memset(&walk, 0, sizeof(walk));
+	walk.before = CSS_TOKEN_OPEN_PAREN;
+	walk.value = -1;
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (walk.value < 0 && walk.before == CSS_TOKEN_OPEN_PAREN && token->type == CSS_TOKEN_IDENT) {
+			negation = css_ident_equal(token, "not");
+			if (!negation && (token->length < 3U || token->text[0] != '-' || token->text[1] != '-'))
+				return EINVAL;
+		}
+		media_style_step(&walk, token);
+	}
+
+	/* The copy lives as long as the rule. */
+	test = wb_arena_alloc(arena, sizeof(*test));
+	copy = wb_arena_alloc(arena, count * sizeof(*copy));
+	if (test == NULL || copy == NULL)
+		return ENOMEM;
+	memset(test, 0, sizeof(*test));
+	memcpy(copy, tokens, count * sizeof(*copy));
+	test->name = MEDIA_NAME_STYLE;
+	test->tokens[0] = copy;
+	test->token_count[0] = count;
+
+	/* Succeeded: the leaf is the test. */
+	*leaf = test;
+	return 0;
+}
+
+/* Moves a walk over the tokens of a style() past one of them. */
+static void
+media_style_step(
+	struct media_style_walk *walk,
+	const struct css_token *token)
+{
+	int type;
+
+	/* Spaces change nothing. */
+	type = token->type;
+	if (type == CSS_TOKEN_WHITESPACE)
+		return;
+
+	/* A property's value starts after its colon and ends with the group that holds the query. */
+	if (type == CSS_TOKEN_COLON && walk->value < 0 && walk->named)
+		walk->value = walk->depth;
+	walk->named = walk->value < 0 && walk->before == CSS_TOKEN_OPEN_PAREN && type == CSS_TOKEN_IDENT &&
+	    token->length >= 3U && token->text[0] == '-' && token->text[1] == '-';
+	if (type == CSS_TOKEN_CLOSE_PAREN && walk->value == walk->depth)
+		walk->value = -1;
+
+	/* How deep the next token is. */
+	walk->depth = media_depth_after(type, walk->depth);
+	walk->before = type;
 }
 
 /* Tells which axes of a container a feature measures. */
@@ -2236,6 +2418,14 @@ media_test_holds(
 	int holds;
 	int slot;
 	int error;
+
+	/* A style() is the container's to answer. */
+	if (test->name == MEDIA_NAME_STYLE) {
+		if (env->style == NULL)
+			return -1;
+		holds = env->style(env->measure_context, test->tokens[0], test->token_count[0]);
+		return holds;
+	}
 
 	/* A discrete feature was decided when it was read. */
 	feature = media_names[test->name].feature;

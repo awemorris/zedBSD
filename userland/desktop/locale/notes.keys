@@ -1,0 +1,146 @@
+# Notes's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus (menu.c's tables) and their recent notebooks' line.
+msg	File
+msg	New Note
+msg	New Page
+msg	Open...
+msg	Open Recent
+msg	Save
+msg	Save As...
+msg	Save Clean Copy...
+msg	Open Clean Copy
+msg	Close
+msg	Edit
+msg	Undo
+msg	Redo
+msg	Cut
+msg	Copy
+msg	Paste
+msg	Select All
+msg	Edit Text
+msg	Insert Image...
+msg	Replace Image...
+msg	Delete
+msg	Reset
+msg	Page
+msg	Previous Page
+msg	Next Page
+msg	Delete Page
+msg	Tool
+msg	Pen
+msg	Marker
+msg	Brush
+msg	Pencil
+msg	Watercolor
+msg	Fill
+msg	Eraser
+msg	Select
+msg	Text
+msg	View
+msg	Full Screen
+msg	Zoom In
+msg	Zoom Out
+msg	Whole Page
+msg	No Recent Notes
+# The toolbar's words (ui.c), short to fit the card.
+ctx	toolbar	Pen
+ctx	toolbar	Brush
+ctx	toolbar	Pencil
+ctx	toolbar	Water
+ctx	toolbar	Marker
+ctx	toolbar	Fill
+ctx	toolbar	Eraser
+ctx	toolbar	Part Eraser
+ctx	toolbar	Select
+ctx	toolbar	Text
+ctx	toolbar	Finger
+ctx	toolbar	Undo
+ctx	toolbar	Redo
+ctx	toolbar	+ Page
+ctx	toolbar	Save
+ctx	toolbar	Edit
+ctx	toolbar	Delete
+ctx	toolbar	Reset
+ctx	toolbar	Image
+ctx	toolbar	Replace
+ctx	toolbar	Font
+ctx	toolbar	Sans
+ctx	toolbar	Mono
+ctx	toolbar	Japanese
+ctx	toolbar	Original
+# The text box's hints (box.c).
+# The window's title and the application's name.
+msg	Notes
+# A fill that was refused (fill-page.c).
+msg	The area is too complex to fill
+msg	Fill inside the page
+msg	The area is too small to fill
+msg	Already filled
+msg	Could not fill the area
+# How the notebook started (main.c).
+msg	Writing on the PDF; it stays as it was under your ink
+msg	Pages changed by another program are now background
+msg	The edits no longer match this PDF; it opened as it looks
+msg	The PDF is encrypted; Notes cannot write on it. Started a new note
+msg	The PDF is signed; Notes does not write on it. Started a new note
+msg	The PDF uses features Notes cannot read yet. Started a new note
+msg	Cannot open the PDF; started a new note
+# The statuses (main.c), translated where they are shown.
+msg	Could not add a page
+msg	One finger writes, two fingers scroll
+msg	Fingers scroll and zoom
+msg	Could not keep the stroke
+msg	Tap to fill
+msg	Filling...
+msg	Saved
+msg	The file chooser could not be shown
+msg	That notebook is open
+msg	Opened
+msg	Could not start a new note
+msg	Could not delete the page
+msg	Page deleted. Undo brings it back
+msg	Choose another file for the clean copy
+msg	Could not save the clean copy
+msg	Clean copy saved. This notebook keeps removed items in its history
+msg	Saved a clean copy. File > Open Clean Copy opens it
+msg	The objects of this page cannot be edited
+msg	This page cannot be edited: part of it cannot be read
+msg	Clipped: what moves out of the clip stays hidden
+msg	Could not move the object
+msg	Could not delete the object
+msg	Could not reset the object
+msg	This image cannot be put in a PDF (JPEG or PNG; not CMYK)
+msg	The image is too large
+msg	Could not read the image
+msg	Could not put the image on this page
+msg	Could not move the strokes
+msg	Could not delete the strokes
+msg	Could not copy the strokes
+msg	Could not paste the strokes
+msg	The words of this line cannot be changed (they can be moved or deleted)
+msg	The text box cannot be shown: its font is missing
+msg	The text box cannot be drawn
+msg	Could not delete the words
+msg	Could not keep the words
+msg	The line's font lacks some of these characters; it now uses Sans
+msg	No font for these words is installed
+msg	No font has some of these characters; change them to keep the words
+msg	These words cannot be written on this page
+# The file chooser's titles and filters (main.c).
+msg	Save As
+msg	Save Clean Copy
+msg	Insert Image
+msg	Replace Image
+msg	PDF documents
+msg	All files
+msg	Images
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory
+msg	Permission denied
+msg	No space left on device
+msg	Read-only file system
+msg	Input/output error
+msg	File exists
+msg	Is a directory
+msg	Operation not permitted
+msg	Cannot allocate memory

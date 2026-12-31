@@ -43,26 +43,34 @@
 #define NOTES_KEYS		64U
 #define NOTES_ACTIONS		32U
 
-/* How many touch inputs wait for the main loop at most (ws081-p013). */
+/* How many touch inputs wait for the main loop at most. */
 #define NOTES_TOUCH_EVENTS	256U
 
+/* How many wheel's and touch pad's inputs wait for the main loop at most. */
+#define NOTES_AXES		32U
+
 /*
- * What a press changed of the tools (notes_ui_tools_press(), ws216-p006):
- * a tool was chosen (logged), the strip of drawing tools opened, closed.
+ * What a press changed of the tools (notes_ui_tools_press()): a tool was
+ * chosen (logged), the strip of drawing tools opened, closed.
  */
 #define NOTES_TOOLS_CHOSEN	0x01U
 #define NOTES_TOOLS_OPENED	0x02U
 #define NOTES_TOOLS_CLOSED	0x04U
 
-/* What notes_ui_tool() gives for an action that is not a drawing tool's (ws216-p006). */
+/* The context menus: of what is chosen, of the page, and of the open text box. */
+#define NOTES_CONTEXT_CHOSEN	0U
+#define NOTES_CONTEXT_PAGE	1U
+#define NOTES_CONTEXT_BOX	2U
+
+/* What notes_ui_tool() gives for an action that is not a drawing tool's. */
 #define NOTES_UI_NOT_DRAWING	0xffffffffU
 
-/* The most buttons the toolbar has (ws216-p006: its strip of drawing tools too). */
+/* The most buttons the toolbar has (its strip of drawing tools too). */
 #define NOTES_BUTTONS		48U
 
 /*
- * The largest page picture, in pixels on either side (ws081-p013: a page
- * zoomed by the fingers is larger than the window; Vulkan guarantees 4096).
+ * The largest page picture, in pixels on either side (a page zoomed by the
+ * fingers is larger than the window; Vulkan guarantees 4096).
  */
 #define NOTES_PICTURE_MAX	4096U
 
@@ -103,10 +111,10 @@
 #define NOTES_ACTION_WIDTH		30U
 
 /*
- * ws175-p008: the Select tool (the PDF's images and graphics chosen,
- * moved, sized), and what it does to the object chosen: an image inserted
- * (a file chosen), the object's image replaced, the object deleted, the
- * page's own object put back as the page has it.
+ * The Select tool (the PDF's images and graphics chosen, moved, sized), and
+ * what it does to the object chosen: an image inserted (a file chosen), the
+ * object's image replaced, the object deleted, the page's own object put back
+ * as the page has it.
  */
 #define NOTES_ACTION_SELECT		16U
 #define NOTES_ACTION_INSERT_IMAGE	17U
@@ -115,10 +123,9 @@
 #define NOTES_ACTION_RESET_OBJECT	40U
 
 /*
- * ws175-p008 (with ws079-p017): the Text tool (words put on the page in a
- * box), the box opened on the chosen line of text, the font of the box or
- * of the chosen text changed to the next one, and its size made smaller
- * or larger.
+ * The Text tool (words put on the page in a box), the box opened on the
+ * chosen line of text, the font of the box or of the chosen text changed to
+ * the next one, and its size made smaller or larger.
  */
 #define NOTES_ACTION_TEXT		41U
 #define NOTES_ACTION_EDIT_TEXT		42U
@@ -126,16 +133,16 @@
 #define NOTES_ACTION_SIZE_DOWN		44U
 #define NOTES_ACTION_SIZE_UP		45U
 
-/* ws175-p009: a clean copy of the notebook saved as another file (File > Save Clean Copy). */
+/* A clean copy of the notebook saved as another file (File > Save Clean Copy). */
 #define NOTES_ACTION_SAVE_CLEAN	46U
 
-/* ws177-p011: the clean copy saved last opened in place of the notebook (File > Open Clean Copy). */
+/* The clean copy saved last opened in place of the notebook (File > Open Clean Copy). */
 #define NOTES_ACTION_OPEN_CLEAN	47U
 
 /*
- * ws216-p006: the toolbar's drawing tool button (the drawing tool used
- * last, or its strip of drawing tools), and the brush, the pencil, the
- * watercolour and the fill (the pen and the marker keep their numbers).
+ * The toolbar's drawing tool button (the drawing tool used last, or its strip
+ * of drawing tools), and the brush, the pencil, the watercolour and the fill
+ * (the pen and the marker keep their numbers).
  */
 #define NOTES_ACTION_DRAW		48U
 #define NOTES_ACTION_BRUSH		49U
@@ -144,11 +151,33 @@
 #define NOTES_ACTION_FILL		52U
 
 /*
+ * A new notebook (File > New Note), the page shown deleted (Page > Delete
+ * Page), the greyed line of an empty File > Open Recent, and the recent
+ * notebooks: NOTES_ACTION_RECENT and the NOTES_RECENT_MAX - 1 after it.
+ */
+#define NOTES_ACTION_NEW_NOTE		53U
+#define NOTES_ACTION_DELETE_PAGE	54U
+#define NOTES_ACTION_RECENT_NONE	55U
+#define NOTES_ACTION_RECENT		60U
+#define NOTES_RECENT_MAX		8U
+
+/* The chosen strokes cut and copied, the copied ones pasted, and every stroke of the page chosen. */
+#define NOTES_ACTION_CUT		68U
+#define NOTES_ACTION_COPY		69U
+#define NOTES_ACTION_PASTE		70U
+#define NOTES_ACTION_SELECT_ALL		71U
+
+/* The page zoomed a step in or out, or back to the whole page. */
+#define NOTES_ACTION_ZOOM_IN		72U
+#define NOTES_ACTION_ZOOM_OUT		73U
+#define NOTES_ACTION_ZOOM_WHOLE		74U
+
+/*
  * The pipelines a draw uses (render.c).  The first five are made with the
- * renderer; the pencil's grain and the watercolour's Multiply (ws216-p004)
- * are made in two groups before the first frame that uses them, and a
- * device that cannot make a group draws its draws with the fringe and the
- * cover instead (its vertices carry what those draw: see geometry.c).
+ * renderer; the pencil's grain and the watercolour's Multiply are made in two
+ * groups before the first frame that uses them, and a device that cannot make
+ * a group draws its draws with the fringe and the cover instead (its vertices
+ * carry what those draw: see geometry.c).
  */
 #define NOTES_PIPE_STENCIL		0U
 #define NOTES_PIPE_FRINGE		1U
@@ -175,9 +204,9 @@
 #define NOTES_GROUP_REFUSED		2
 
 /*
- * The vertex chunks (ws216-p004): the most bytes one chunk of the frame's
- * vertices has, and the fewest it is halved to when the device refuses
- * one.  A chunk holds a whole number of triangles.
+ * The vertex chunks: the most bytes one chunk of the frame's vertices has,
+ * and the fewest it is halved to when the device refuses one.  A chunk holds
+ * a whole number of triangles.
  */
 #define NOTES_CHUNK_BYTES		(4U * 1024U * 1024U)
 #define NOTES_CHUNK_BYTES_MIN		(256U * 1024U)
@@ -186,10 +215,10 @@
 #define NOTES_VERTEX_FLOATS	8U
 
 /*
- * The pictures a texture draw shows: the toolbar, the page with its
- * finished strokes, the page of the PDF the notebook writes on (drawn
- * into the page's picture under the strokes), and the overlay the text box
- * is drawn on (ws175-p008, the window's size).
+ * The pictures a texture draw shows: the toolbar, the page with its finished
+ * strokes, the page of the PDF the notebook writes on (drawn into the page's
+ * picture under the strokes), and the overlay the text box is drawn on (the
+ * window's size).
  */
 #define NOTES_TEXTURE_TOOLBAR	0U
 #define NOTES_TEXTURE_PAGE	1U
@@ -197,15 +226,15 @@
 #define NOTES_TEXTURE_OVERLAY	3U
 
 /*
- * The pencil's grain (ws216-p004): its tile at three sizes, each its own
- * picture (the Raspberry Pi 4's driver takes one mip level only), from
- * NOTES_TEXTURE_GRAIN on, the finest first.
+ * The pencil's grain: its tile at three sizes, each its own picture (the
+ * Raspberry Pi 4's driver takes one mip level only), from NOTES_TEXTURE_GRAIN
+ * on, the finest first.
  */
 #define NOTES_TEXTURE_GRAIN	4U
 #define NOTES_GRAIN_LEVELS	3U
 #define NOTES_TEXTURES		7U
 
-/* How many of the window's inputs wait for the text box at most (ws175-p008). */
+/* How many of the window's inputs wait for the text box at most. */
 #define NOTES_BOX_EVENTS	64U
 
 /*
@@ -221,14 +250,14 @@ struct notes_window;
 /*
  * The Wayland window and what arrived for the main loop.
  *
- * The window is libkeiland's application's (WS131 p018: the toplevel, the
- * seat's input, the menus and a pen tablet; Notes draws on its surface with
- * its own Vulkan).  The pointer's left button is turned into
- * NOTES_SOURCE_POINTER input events (window.c); a tablet's tools add pen
- * and eraser events with their pressure and tilt through
- * notes_window_input() (tablet.c).  ws081-p013: the touch screen's events
- * wait in a queue of their own for touch.c (a window with wl_touch hears
- * fingers only by it, so a finger no longer writes as the pointer).
+ * The window is libkeiland's application's (the toplevel, the seat's input,
+ * the menus and a pen tablet; Notes draws on its surface with its own
+ * Vulkan).  The pointer's left button is turned into NOTES_SOURCE_POINTER
+ * input events (window.c); a tablet's tools add pen and eraser events with
+ * their pressure and tilt through notes_window_input() (tablet.c).  The touch
+ * screen's events wait in a queue of their own for touch.c (a window with
+ * wl_touch hears fingers only by it, so a finger no longer writes as the
+ * pointer).
  */
 struct notes_window {
 	/*
@@ -239,6 +268,10 @@ struct notes_window {
 	struct kl_window *kui;
 	struct wl_display *display;
 	struct xdg_toplevel *toplevel;
+
+	/* The desktop's language heard last, and whether it changed since the main loop took it. */
+	char language[KL_TR_NAME_MAX + 1U];
+	int language_changed;
 
 	/* The size the compositor gave, whether it changed since taken, and whether the window is fullscreen. */
 	uint32_t width;
@@ -255,6 +288,11 @@ struct notes_window {
 	int pointer_down;
 	uint32_t modifiers;
 
+	/* Whether the right button asked for a context menu since the main loop looked, and where (surface pixels). */
+	int context_asked;
+	float context_x;
+	float context_y;
+
 	/* The input events, keys and menu choices not yet taken by the main loop, oldest first. */
 	struct notes_input inputs[NOTES_INPUTS];
 	unsigned input_count;
@@ -267,32 +305,42 @@ struct notes_window {
 	struct notes_touch_event touches[NOTES_TOUCH_EVENTS];
 	unsigned touch_count;
 
+	/* The wheel's and the touch pad's inputs not yet taken by the main loop, oldest first. */
+	struct kl_window_event axes[NOTES_AXES];
+	unsigned axis_count;
+
 	/* Whether the window shows the menus (menu.c; not without the System Menu). */
 	int menu_shown;
 
+	/* File > Open Recent's items (menu.c), and whether the keyboard came to the window since the main loop looked. */
+	struct kl_menu_entry recent[NOTES_RECENT_MAX];
+	unsigned recent_count;
+	int focus_came;
+
 	/*
-	 * ws175-p008: while the text box is open, the window's inputs it takes
-	 * (the pointer, the keys with their repeats, an input method's text) wait
-	 * for it here, oldest first; the keys then do not reach the main loop's.
+	 * While the text box is open, the window's inputs it takes (the
+	 * pointer, the keys with their repeats, an input method's text) wait
+	 * for it here, oldest first; the keys then do not reach the main
+	 * loop's.
 	 */
 	int box_open;
 	struct kl_window_event box_events[NOTES_BOX_EVENTS];
 	unsigned box_count;
 
 	/*
-	 * ws177-p012: the box's rectangle in the window, and the finger that
-	 * went down on it (box_touching): its touches are the box's alone, so
-	 * that a finger moves the caret and selects instead of moving the page.
+	 * The box's rectangle in the window, and the finger that went down on
+	 * it (box_touching): its touches are the box's alone, so that a
+	 * finger moves the caret and selects instead of moving the page.
 	 */
 	struct kl_rect box_rect;
 	int box_touching;
 	int32_t box_touch_id;
 
 	/*
-	 * Drag and drop with other windows (ws189-p003): a picture's drag over
-	 * the window and where it is, whether it is Notes' own, whether its
-	 * place changed since the main loop answered, whether it was dropped
-	 * and waits; and whether Notes' own drag out ended (dropped or not).
+	 * Drag and drop with other windows: a picture's drag over the window
+	 * and where it is, whether it is Notes' own, whether its place
+	 * changed since the main loop answered, whether it was dropped and
+	 * waits; and whether Notes' own drag out ended (dropped or not).
 	 */
 	int drop_over;
 	double drop_x;
@@ -318,12 +366,11 @@ struct notes_button {
 /*
  * What the toolbar and the menus show of Notes' state: the tool (its
  * NOTES_ACTION_PEN, _HIGHLIGHTER or _ERASER) and whether the eraser cuts
- * parts, the colour's and the width's index, the page and the count,
- * whether undo and redo can go, whether there are unsaved changes and
- * fullscreen, whether one finger writes (the toolbar's Finger,
- * ws081-p015), and a status line.  ws175-p008: whether the page takes an
- * inserted image, and whether an object is chosen, its image can be
- * replaced and it has an edit to reset.
+ * parts, the colour's and the width's index, the page and the count, whether
+ * undo and redo can go, whether there are unsaved changes and fullscreen,
+ * whether one finger writes (the toolbar's Finger), and a status line.
+ * Whether the page takes an inserted image, and whether an object is chosen,
+ * its image can be replaced and it has an edit to reset.
  */
 struct notes_ui_state {
 	unsigned tool;
@@ -344,8 +391,8 @@ struct notes_ui_state {
 	int can_reset;
 
 	/*
-	 * ws175-p008: whether the chosen object is a line of text and its words
-	 * can be changed; the font's name the toolbar shows (the Text tool's, the
+	 * Whether the chosen object is a line of text and its words can be
+	 * changed; the font's name the toolbar shows (the Text tool's, the
 	 * box's, the chosen text's) and the size in points (0: not shown).
 	 */
 	int text_selected;
@@ -353,18 +400,28 @@ struct notes_ui_state {
 	const char *font_label;
 	float text_size;
 
-	/* ws177-p011: whether a clean copy was saved this session, which File > Open Clean Copy opens. */
+	/* Whether a clean copy was saved this session, which File > Open Clean Copy opens. */
 	int can_open_clean;
 
-	/* ws216-p006: the drawing tool used last (its NOTES_ACTION_*), and whether the strip of drawing tools is open. */
+	/* Whether Page > Delete Page can delete the page shown. */
+	int can_delete_page;
+
+	/* Whether Edit's Cut and Copy, Paste, and Select All can do something. */
+	int can_copy;
+	int can_paste;
+	int can_select_all;
+
+	/* The drawing tool used last (its NOTES_ACTION_*), and whether the strip of drawing tools is open. */
 	unsigned draw_tool;
 	int draws_open;
+
+	/* Whether the page is zoomed past the whole, which Zoom Out and Whole Page undo. */
+	int zoomed;
 };
 
 /*
- * The tools' state a press changes (ws216-p006): the tool chosen (its
- * NOTES_ACTION_*), the drawing tool used last, and whether the strip of
- * drawing tools is open.
+ * The tools' state a press changes: the tool chosen (its NOTES_ACTION_*), the
+ * drawing tool used last, and whether the strip of drawing tools is open.
  */
 struct notes_tools {
 	unsigned tool;
@@ -382,7 +439,6 @@ struct notes_ui {
 	struct kl_text text;
 	int text_ready;
 	unsigned font_pixels;
-	int ascent;
 	uint32_t *text_pixels;
 	int text_width;
 	int text_height;
@@ -391,8 +447,8 @@ struct notes_ui {
 
 	/*
 	 * The picture: its size, its pixels (borrowed from the renderer) and
-	 * their row pitch, and whether the layout draws into it (0 while it only
-	 * measures the card).
+	 * their row pitch, and whether the layout draws into it (0 while it
+	 * only measures the card).
 	 */
 	uint32_t width;
 	uint32_t height;
@@ -400,13 +456,23 @@ struct notes_ui {
 	size_t pitch;
 	int drawing;
 
+	/*
+	 * How the card fits the window's width (0: with its full room),
+	 * whether its buttons have the least room around them for long words,
+	 * and the room kept before Undo, so that Undo and the buttons after
+	 * it stay put from one tool to another.
+	 */
+	int tight;
+	int narrow;
+	int32_t spare;
+
 	/* The buttons, as last laid out. */
 	struct notes_button buttons[NOTES_BUTTONS];
 	unsigned button_count;
 
 	/*
-	 * ws216-p006: the drawing tool button's left edge as last laid out, the
-	 * strip of drawing tools' rectangle when it was drawn (strip_shown), and
+	 * The drawing tool button's left edge as last laid out, the strip of
+	 * drawing tools' rectangle when it was drawn (strip_shown), and
 	 * whether a button too many was logged (once).
 	 */
 	int32_t draw_x;
@@ -419,16 +485,15 @@ struct notes_ui {
 };
 
 /*
- * The text box (box.c, ws175-p008 with ws079-p017): libkeiland's widget
- * over the page, drawn on the renderer's overlay -- a field for a line's
- * words (NOTES_BOX_LINE), or a text area for the words put on a page
- * (NOTES_BOX_AREA, several lines).  It holds its widgets' state, its own
- * font, the canvas over the overlay, the words as they were when it was
- * opened, whether it is open and its rectangle in the window, the
- * rectangle it covered when last drawn (with its shadow), what the
- * widget reported since taken (KL_FIELD_*), and whether it wants another
- * frame (keys typed faster than the widget takes them wait for the next
- * frames, one at a time).
+ * The text box (box.c): libkeiland's widget over the page, drawn on the
+ * renderer's overlay -- a field for a line's words (NOTES_BOX_LINE), or a
+ * text area for the words put on a page (NOTES_BOX_AREA, several lines).  It
+ * holds its widgets' state, its own font, the canvas over the overlay, the
+ * words as they were when it was opened, whether it is open and its rectangle
+ * in the window, the rectangle it covered when last drawn (with its shadow),
+ * what the widget reported since taken (KL_FIELD_*), and whether it wants
+ * another frame (keys typed faster than the widget takes them wait for the
+ * next frames, one at a time).
  */
 #define NOTES_BOX_LINE		0U
 #define NOTES_BOX_AREA		1U
@@ -488,7 +553,8 @@ struct notes_frame {
 };
 
 /*
- * Where the page is in the window: its top left in pixels, and pixels per point.
+ * Where the page is in the window: its top left in pixels, and pixels per
+ * point.
  */
 struct notes_view {
 	float x;
@@ -507,9 +573,9 @@ struct notes_target {
 };
 
 /*
- * One chunk of a frame's vertices: a host-visible buffer mapped for good,
- * of the renderer's chunk size (ws216-p004).  The chunks are kept from
- * frame to frame and only added to, until a refusal makes them smaller.
+ * One chunk of a frame's vertices: a host-visible buffer mapped for good, of
+ * the renderer's chunk size.  The chunks are kept from frame to frame and
+ * only added to, until a refusal makes them smaller.
  */
 struct notes_chunk {
 	VkBuffer buffer;
@@ -518,9 +584,8 @@ struct notes_chunk {
 };
 
 /*
- * One size of the pencil's grain on the GPU (ws216-p004): a linear image
- * the host filled once, its side in texels, and whether it has left its
- * first layout.
+ * One size of the pencil's grain on the GPU: a linear image the host filled
+ * once, its side in texels, and whether it has left its first layout.
  */
 struct notes_grain_picture {
 	VkImage image;
@@ -570,17 +635,17 @@ struct notes_renderer {
 	VkDescriptorSet sets[NOTES_TEXTURES];
 	VkSampler sampler;
 
-	/* A sampler that blends, for the background (ws216-p005: the fill's band draws it larger). */
+	/* A sampler that blends, for the background (the fill's band draws it larger). */
 	VkSampler linear_sampler;
 
 	/*
 	 * The page's picture: the page and its finished strokes, drawn by the
-	 * same pipelines through two passes that differ only in what they start
-	 * from -- a cleared picture, or the picture as the last frame left it
-	 * (to add strokes on top) -- and sampled by the frame.  Its size in
-	 * pixels (0: not made), and a serial that grows each time it is made
-	 * again, which tells the caller that its content is gone.  The picture
-	 * has a stencil buffer of its own, of its size (ws081-p013: a zoomed
+	 * same pipelines through two passes that differ only in what they
+	 * start from -- a cleared picture, or the picture as the last frame
+	 * left it (to add strokes on top) -- and sampled by the frame.  Its
+	 * size in pixels (0: not made), and a serial that grows each time it
+	 * is made again, which tells the caller that its content is gone.
+	 * The picture has a stencil buffer of its own, of its size (a zoomed
 	 * page is larger than the window's).
 	 */
 	VkRenderPass page_clear_pass;
@@ -597,12 +662,12 @@ struct notes_renderer {
 	unsigned long page_serial;
 
 	/*
-	 * The fill's band (ws216-p005): rows of the page drawn off the screen
-	 * at the fill's scale and read back by the host.  A pass like the
-	 * page's that leaves its picture to be copied, the picture and its
-	 * stencil buffer, the framebuffer, and a host-visible buffer the
-	 * picture is copied to (mapped while it lives), of a size (0: not
-	 * made).  They are made for a fill and freed after it.
+	 * The fill's band: rows of the page drawn off the screen at the
+	 * fill's scale and read back by the host.  A pass like the page's
+	 * that leaves its picture to be copied, the picture and its stencil
+	 * buffer, the framebuffer, and a host-visible buffer the picture is
+	 * copied to (mapped while it lives), of a size (0: not made).  They
+	 * are made for a fill and freed after it.
 	 */
 	VkRenderPass band_pass;
 	VkImage band;
@@ -619,9 +684,9 @@ struct notes_renderer {
 	uint32_t band_height;
 
 	/*
-	 * The toolbar's image: host-written and linear, its rows (mapped for as
-	 * long as the image lives) and their pitch, and whether it has left its
-	 * first layout.
+	 * The toolbar's image: host-written and linear, its rows (mapped for
+	 * as long as the image lives) and their pitch, and whether it has
+	 * left its first layout.
 	 */
 	VkImage toolbar;
 	VkDeviceMemory toolbar_memory;
@@ -645,8 +710,8 @@ struct notes_renderer {
 	int background_ready;
 
 	/*
-	 * The overlay's image (ws175-p008), like the background's: the text box
-	 * as the host drew it at the window's size.
+	 * The overlay's image, like the background's: the text box as the
+	 * host drew it at the window's size.
 	 */
 	VkImage overlay;
 	VkDeviceMemory overlay_memory;
@@ -659,8 +724,8 @@ struct notes_renderer {
 
 	/*
 	 * The groups of pipelines made when first used (NOTES_GROUP_*), what
-	 * became of each, and the grain's pictures and the sampler that repeats
-	 * them (made with the grain's group).
+	 * became of each, and the grain's pictures and the sampler that
+	 * repeats them (made with the grain's group).
 	 */
 	int groups[NOTES_GROUPS];
 	struct notes_grain_picture grain[NOTES_GRAIN_LEVELS];
@@ -706,8 +771,12 @@ void notes_tablet_input(struct notes_window *window, const struct kl_window_even
 /* The menus (menu.c). */
 int notes_menu_open(struct notes_window *window);
 void notes_menu_refresh(struct notes_window *window, const struct notes_ui_state *state);
+void notes_menu_recent(struct notes_window *window, const char *const *paths, const int *present, unsigned count);
 void notes_menu_close(struct notes_window *window);
 void notes_menu_chosen(struct notes_window *window, const struct kl_window_event *event);
+
+/* Opens a context menu (NOTES_CONTEXT_*) at a place of the window, for its last press. */
+void notes_menu_context(struct notes_window *window, unsigned which, int x, int y);
 
 /* The drawing (render.c). */
 VkResult notes_renderer_open(struct notes_renderer *renderer, struct notes_window *window);
@@ -735,22 +804,21 @@ void notes_frame_texture(struct notes_frame *frame, unsigned texture, float x, f
 
 /*
  * Draws the rows of a page's background (the page of the PDF the notebook
- * writes on, with its edits) for the fill (ws216-p006, review-1 M-5):
- * from top, width by height pixels at a scale, into the renderer's
- * background picture, which the fill's band then shows one to one.
- * Returns 0 or an errno value.
+ * writes on, with its edits) for the fill: from top, width by height pixels
+ * at a scale, into the renderer's background picture, which the fill's band
+ * then shows one to one.  Returns 0 or an errno value.
  */
 typedef int notes_fill_background(void *context, uint32_t top, uint32_t width, uint32_t height, double scale);
 
-/* The fill tool on a page (fill-page.c, ws216-p005). */
+/* The fill tool on a page (fill-page.c). */
 int notes_fill_page(struct notes_renderer *renderer, struct notes_document *document, size_t page, float x, float y, uint32_t color, notes_fill_background *background, void *context, size_t *place);
 const char *notes_fill_notice(int error);
 void notes_view_layout(struct notes_view *view, uint32_t width, uint32_t height, float page_width, float page_height);
 
-/* The image files put on a page (picture-file.c, ws175-p008). */
+/* The image files put on a page (picture-file.c). */
 int notes_picture_load(struct notes_document *document, const char *path, struct notes_image **image);
 
-/* The text box (box.c, ws175-p008). */
+/* The text box (box.c). */
 int notes_box_open(struct notes_box *box, unsigned shape, const struct kl_rect *rect, const char *text);
 void notes_box_close(struct notes_box *box);
 void notes_box_input(struct notes_box *box, const struct kl_window_event *event);

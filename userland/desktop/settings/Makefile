@@ -31,9 +31,10 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-users-keys.c \
 	userland/desktop/settings/page-users-password.c \
 	userland/desktop/settings/dialog.c \
-	userland/desktop/settings/page-soon.c \
 	userland/desktop/settings/page-power.c \
 	userland/desktop/settings/page-notifications.c \
+	userland/desktop/settings/page-apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/settings/page-network.c \
 	userland/desktop/settings/page-wired.c \
 	userland/desktop/settings/wired.c \
@@ -61,6 +62,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/look.c \
 	userland/desktop/settings/palette.c \
 	userland/desktop/settings/page-look.c \
+	userland/desktop/settings/wallpaper-own.c \
 	userland/desktop/settings/page-display.c \
 	userland/desktop/settings/arrange.c \
 	userland/desktop/settings/rotate.c \

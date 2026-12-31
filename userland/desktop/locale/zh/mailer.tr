@@ -1,0 +1,330 @@
+# Mail's texts in Chinese (domain mailer).
+# The menu (main.c ml_menu_set).
+msg	File	文件
+msg	New Message	新建邮件
+msg	Get Mail	收取邮件
+msg	Add Account	添加账户
+msg	Edit Account	编辑账户
+msg	Quit Mail	退出邮件
+msg	Message	邮件
+msg	Send	发送
+msg	Reply	回复
+msg	Reply All	全部回复
+msg	Forward	转发
+msg	Archive	归档
+msg	Delete	删除
+# The window, its title and its buttons (main.c, view.c).
+msg	Mail	邮件
+msg	Cancel	取消
+msg	Save	保存
+msg	Back	返回
+msg	Close	关闭
+msg	Copy	复制
+msg	OK	确定
+msg	Try Again	重试
+msg	Details	详情
+msg	Search mail	搜索邮件
+msg	No messages	没有邮件
+msg	No message selected	未选择邮件
+msg	Other Folders	其他文件夹
+msg	{1} · {2}, {3} unread	{1} · {2}，{3} 封未读
+plural	{1} messages	{1} messages	{1} 封邮件
+msg	{1} · {2} to send	{1} · {2} 封待发送
+msg	To: {1}	收件人：{1}
+msg	To: {1} · {2}	收件人：{1} · {2}
+msg	(No recipient)	（无收件人）
+msg	(No subject)	（无主题）
+msg	Getting the message...	正在收取邮件...
+msg	Sign-in code found in this message	此邮件中有登录验证码
+msg	Allow Browser to fill it in under Add Account.	可在“添加账户”中允许浏览器自动填写。
+msg	Browser can fill it in for you.	浏览器可以替您填写。
+msg	This account can only be read for now.	此账户目前只能阅读。
+# The folders (shown.c, store.c; translated where they are drawn).
+msg	Inbox	收件箱
+msg	Sent	已发送
+msg	Drafts	草稿
+ctx	folder	Archive	归档
+msg	Trash	废纸篓
+msg	Junk	垃圾邮件
+msg	Outbox	发件箱
+# The dates (store.c).
+ctx	message date	{1}, {2} {3} {4} at {5}	{4}年{3}{2}日 {1} {5}
+ctx	short date	{1} {2} {3}	{3}{2}日 {1}
+ctx	short date with year	{1} {2} {3}	{3}年{2}{1}日
+msg	Yesterday	昨天
+ctx	weekday	Sunday	星期日
+ctx	weekday	Monday	星期一
+ctx	weekday	Tuesday	星期二
+ctx	weekday	Wednesday	星期三
+ctx	weekday	Thursday	星期四
+ctx	weekday	Friday	星期五
+ctx	weekday	Saturday	星期六
+ctx	weekday	Sun	周日
+ctx	weekday	Mon	周一
+ctx	weekday	Tue	周二
+ctx	weekday	Wed	周三
+ctx	weekday	Thu	周四
+ctx	weekday	Fri	周五
+ctx	weekday	Sat	周六
+ctx	month	January	1月
+ctx	month	February	2月
+ctx	month	March	3月
+ctx	month	April	4月
+ctx	month	May	5月
+ctx	month	June	6月
+ctx	month	July	7月
+ctx	month	August	8月
+ctx	month	September	9月
+ctx	month	October	10月
+ctx	month	November	11月
+ctx	month	December	12月
+ctx	month	Jan	1月
+ctx	month	Feb	2月
+ctx	month	Mar	3月
+ctx	month	Apr	4月
+ctx	month	Jun	6月
+ctx	month	Jul	7月
+ctx	month	Aug	8月
+ctx	month	Sep	9月
+ctx	month	Oct	10月
+ctx	month	Nov	11月
+ctx	month	Dec	12月
+# Writing a message (view.c, writing.c).
+msg	To	收件人
+msg	Cc	抄送
+msg	Subject	主题
+msg	Write your message here.	在此撰写邮件。
+msg	Attach...	附件...
+msg	Delete Draft	删除草稿
+msg	Saved in Drafts	已存入草稿
+msg	Delete this draft?	要删除此草稿吗？
+msg	It cannot be brought back.	此操作无法撤销。
+msg	On {1}, {2} wrote:	{1}，{2} 写道：
+msg	Attach Files	添加附件
+msg	The file chooser could not be shown.	无法显示文件选择器。
+msg	The file could not be read.	无法读取文件。
+msg	The file is too large to send.	文件太大，无法发送。
+msg	No more files fit in this message.	此邮件无法再添加附件。
+msg	A message can go to at most 50 people.	一封邮件最多发送给 50 人。
+msg	Write whom the message is to.	请填写收件人。
+msg	"{1}" is not an address.	“{1}”不是邮件地址。
+msg	Add an account to send mail.	请添加账户以发送邮件。
+msg	The message could not be written.	无法生成邮件。
+msg	The draft could not be saved.	无法保存草稿。
+msg	The draft could not be saved: the disk is full.	无法保存草稿：磁盘已满。
+msg	The draft could not be opened.	无法打开草稿。
+msg	The account was removed. The draft was saved on this computer.	账户已删除。草稿已保存在此计算机上。
+# Sending (main.c, shown.c, outbox.c, view.c).
+msg	Sending...	正在发送...
+msg	Message sent.	邮件已发送。
+msg	The message is being sent.	正在发送邮件。
+msg	The message will be sent when the network is back.	网络恢复后将发送邮件。
+msg	The message could not be sent.	无法发送邮件。
+msg	The message could not be sent: the disk is full.	无法发送邮件：磁盘已满。
+msg	An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.	此邮件的较早版本已在等待发送。请在“发件箱”中放弃它，再发送这一封。
+msg	An earlier version of this message was already sent. Send again to send this one too.	此邮件的较早版本已发送。若也要发送此版本，请再次发送。
+msg	That could not be asked.	无法提交请求。
+msg	The message could not be sent again.	无法重新发送邮件。
+msg	The message could not be discarded.	无法放弃邮件。
+msg	The message is being sent now.	此邮件正在发送。
+msg	Mail is not being updated right now.	邮件目前未在更新。
+msg	The message was moved to Drafts.	邮件已移到“草稿”。
+msg	The message could not be moved to Drafts.	无法将邮件移到“草稿”。
+msg	The message had been sent.	该邮件已经发送过了。
+msg	Move to Drafts	移到草稿
+msg	Moving to Drafts...	正在移到草稿...
+msg	It had been sent.	邮件已经发送过了。
+msg	Not found in Sent yet. Checked at {1}.	“已发送”中尚未找到。检查时间：{1}。
+msg	Could not check now.	现在无法检查。
+msg	Checking whether it was sent...	正在检查是否已发送...
+msg	Waiting to be sent	等待发送
+msg	The message is too large for this service.	邮件超出此服务的大小限制。
+msg	Check it in Drafts.	请在“草稿”中检查。
+msg	Take out attachments in Drafts.	请在“草稿”中移除附件。
+msg	It is not known whether this was sent.	不确定此邮件是否已发送。
+msg	If it is sent again, it may arrive twice.	如果重新发送，对方可能收到两封。
+msg	It is not known whether this was sent. If it is sent again, it may arrive twice.	不确定此邮件是否已发送。如果重新发送，对方可能收到两封。
+msg	The account came back.	账户已恢复。
+msg	Send this message?	要发送此邮件吗？
+msg	Checking...	正在检查...
+msg	Check Sent Mail	检查已发送
+msg	Send Again	重新发送
+msg	Send Again...	重新发送...
+msg	Discard This Message...	放弃此邮件...
+msg	It may arrive twice.	对方可能收到两封。
+msg	Send Again Although It May Arrive Twice	即使可能收到两封也重新发送
+msg	Discard this message?	要放弃此邮件吗？
+msg	Discard	放弃
+msg	It will not be sent, and it is not kept anywhere.	邮件不会发送，也不会保留。
+msg	It may have arrived already. It will not be sent, and it is not kept anywhere.	对方可能已经收到。邮件不会再发送，也不会保留。
+# Moving and deleting (view.c, main.c).
+msg	This account cannot delete messages for good.	此账户无法永久删除邮件。
+msg	Delete this message for good?	要永久删除此邮件吗？
+msg	Sent messages and drafts cannot be archived.	已发送的邮件和草稿无法归档。
+msg	This account has no Archive folder.	此账户没有“归档”文件夹。
+msg	This account has no Trash folder.	此账户没有“废纸篓”文件夹。
+msg	The message is deleted for good.	邮件已永久删除。
+msg	The change could not be saved.	无法保存更改。
+msg	The change could not be saved: the disk is full.	无法保存更改：磁盘已满。
+msg	This account is being removed.	正在删除此账户。
+plural	{1} change could not be made	{1} changes could not be made	{1} 项更改未能完成
+plural	{1} message could not be sent	{1} messages could not be sent	{1} 封邮件未能发送
+msg	The mail is shown as the server has it.	邮件按服务器上的状态显示。
+# The status line and the notification (main.c).
+msg	Getting mail...	正在收取邮件...
+msg	Getting mail: {1} of {2}	正在收取：{1} / {2}
+msg	Offline	离线
+msg	Updated {1}	{1} 已更新
+msg	Mail cannot reach the servers.	邮件无法连接服务器。
+msg	Mail cannot reach the servers ({1}).	邮件无法连接服务器（{1}）。
+msg	New mail from {1}	{1} 发来新邮件
+msg	{1}: the saved password could not be read. Mail will try again.	{1}：无法读取已保存的密码。邮件将重试。
+msg	{1} and {2} more: the saved passwords could not be read. Mail will try again.	{1} 等另外 {2} 个：无法读取已保存的密码。邮件将重试。
+msg	{1}: no saved password. Enter it in Edit Account.	{1}：没有保存密码。请在“编辑账户”中输入。
+msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.	{1} 等另外 {2} 个：没有保存密码。请在“编辑账户”中输入。
+# Adding and editing an account (view.c, services.c, main.c).
+msg	Add an Account	添加账户
+msg	Choose the mail you use.	选择您使用的邮箱。
+msg	The others sign in under Online Accounts in Settings. The account then appears here.	其他服务请在“设置”的“在线账户”中登录，登录后账户会显示在这里。
+msg	Finish signing in in Settings. The account appears here by itself.	请在“设置”中完成登录。账户会自动显示在这里。
+msg	{1} is signed in. Turn on Mail in Settings.	{1} 已登录。请在“设置”中开启邮件。
+msg	Work or school account	工作或学校账户
+msg	Personal Microsoft account	个人 Microsoft 账户
+msg	Other (IMAP)	其他（IMAP）
+msg	Enter the servers' names and a password	输入服务器名称和密码
+msg	Settings could not be opened.	无法打开“设置”。
+msg	Your name	您的姓名
+msg	Email	邮箱地址
+msg	Password	密码
+msg	IMAP server	IMAP 服务器
+msg	SMTP server	SMTP 服务器
+msg	Sign In	登录
+msg	Sign-in codes	登录验证码
+msg	Let Browser fill in sign-in codes from the mail that comes in.	允许浏览器填写邮件中收到的登录验证码。
+msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	邮件通过 IMAP 收取，通过 SMTP 发送。Gmail 请使用应用专用密码。
+msg	For this address, go back and choose Outlook.com.	对于此地址，请返回并选择 Outlook.com。
+msg	For this address, go back and choose Google.	对于此地址，请返回并选择 Google。
+msg	For this address, go back and choose Apple Account.	对于此地址，请返回并选择 Apple Account。
+msg	Write the email address and its password.	请输入邮箱地址和密码。
+msg	A server is not written right.	服务器填写有误。
+msg	Signing in...	正在登录...
+msg	Checking the account...	正在检查账户...
+msg	The account is changed.	账户已更改。
+msg	Remove Account	删除账户
+msg	Remove this account?	要删除此账户吗？
+msg	Mail forgets the account and its password on this computer. Its messages stay on the server.	将从此计算机上清除该账户及其密码。邮件仍保留在服务器上。
+msg	Remove	移除
+msg	The account is removed.	账户已删除。
+msg	The account could not be removed. ({1})	无法删除账户。（{1}）
+msg	The account is removed, but its saved password could not be erased.	账户已删除，但无法清除已保存的密码。
+msg	The password could not be saved. Mail will ask for it again after it is closed.	无法保存密码。邮件关闭后会再次要求输入。
+msg	The change could not be saved. Mail will go back to the settings before it when it is opened again.	无法保存更改。下次打开时将恢复之前的设置。
+# The certificate (main.c).
+msg	Trust	信任
+msg	Trust the certificate of {1}?	要信任 {1} 的证书吗？
+msg	Mail cannot verify it: {1} Trust it only for a server you know, such as your own. SHA-256 {2}	邮件无法验证：{1} 仅当您了解该服务器（例如自己的服务器）时才信任。SHA-256 {2}
+msg	Send the message again.	请重新发送邮件。
+msg	The certificate is trusted. Send the message again.	已信任证书。请重新发送邮件。
+# What failed with a server by hand (sync.c gives the numbers, main.c the words).
+msg	The saved passwords could not be read. Mail will try again.	无法读取已保存的密码。邮件将重试。
+msg	The account has no saved password. Enter it in Edit Account.	此账户没有保存密码。请在“编辑账户”中输入。
+msg	Lost the connection to {1}: {2}.	与 {1} 的连接已断开：{2}。
+msg	Cannot add {1}: {2}.	无法添加 {1}：{2}。
+msg	Cannot sign in to {1}: {2}.	无法登录 {1}：{2}。
+msg	Cannot mark the message read on {1}: {2}.	无法在 {1} 上将邮件标为已读：{2}。
+msg	Cannot move the message on {1}: {2}.	无法在 {1} 上移动邮件：{2}。
+msg	Cannot delete the message on {1}: {2}.	无法在 {1} 上删除邮件：{2}。
+msg	Cannot read the folders on {1}: {2}.	无法读取 {1} 上的文件夹：{2}。
+msg	Cannot send through {1}: {2}.	无法通过 {1} 发送：{2}。
+msg	Cannot get mail from {1}: {2}.	无法从 {1} 收取邮件：{2}。
+msg	Cannot get a large message from {1}: {2}.	无法从 {1} 收取较大的邮件：{2}。
+msg	its certificate is not trusted ({1})	其证书不受信任（{1}）
+msg	Mail has as many accounts as it can keep	账户数量已达上限
+msg	the receivers are not written right	收件人填写有误
+msg	the server does not offer TLS, so the password is not sent	服务器不支持 TLS，因此未发送密码
+msg	the server's name was not found	找不到服务器名称
+msg	the server did not answer in time	服务器未及时响应
+msg	the server refused the connection	服务器拒绝了连接
+msg	the network cannot reach the server	网络无法到达服务器
+msg	the server closed the connection	服务器关闭了连接
+msg	TLS cannot be set up	无法建立 TLS
+msg	the TLS connection could not be made ({1})	无法建立 TLS 连接（{1}）
+msg	the server turned the connection away ({1})	服务器未接受连接（{1}）
+msg	the server ended the session ({1})	服务器结束了会话（{1}）
+msg	the server refused the user name or the password	服务器拒绝了用户名或密码
+msg	it failed ({1})	失败（{1}）
+# A file's kind and size (store.c).
+msg	File, {1} MB	文件，{1} MB
+msg	File, {1} KB	文件，{1} KB
+# Why a file could not be written (strerror).
+msg	No such file or directory	找不到文件或文件夹
+msg	Permission denied	权限不足
+msg	No space left on device	磁盘空间不足
+msg	Read-only file system	只读文件系统
+msg	Input/output error	读写磁盘失败（输入/输出错误）
+msg	File exists	文件已存在
+msg	Is a directory	这是一个文件夹
+msg	Operation not permitted	不允许此操作
+msg	Cannot allocate memory	内存不足
+# Why the service refused, and what to do next (libonline/words.c).
+msg	The service gave an unexpected reply.	服务返回了意外的应答。
+msg	Check the details and try again.	请查看详情后重试。
+msg	This name cannot be used at the service.	服务上不能使用此名称。
+msg	Rename it.	请重命名。
+msg	The folder path and name are too long.	文件夹路径和名称过长。
+msg	Shorten the name or move it to a higher folder.	请缩短名称或移到上层文件夹。
+msg	This is larger than the service allows.	超过了服务允许的大小。
+msg	Split it or move it to a local folder.	请拆分或移到本地文件夹。
+msg	Changes cannot be saved in this location.	无法在此位置保存更改。
+msg	Move it to another folder.	请移到其他文件夹。
+msg	The destination folder was deleted at the service.	目标文件夹已在服务上删除。
+msg	The file on this computer cannot be read.	无法读取此计算机上的文件。
+msg	Check the original file.	请检查原始文件。
+msg	This was also changed elsewhere.	此项在别处也被更改。
+msg	Choose which version to keep.	请选择要保留的版本。
+msg	An earlier change this depends on was discarded.	它依赖的先前更改已被放弃。
+msg	Try again or discard this change.	请重试或放弃此更改。
+msg	This change was made while the account was removed.	此更改是在帐户被移除期间进行的。
+msg	Choose whether to send or discard it.	请选择发送或放弃。
+msg	It is not known whether it was sent.	不确定是否已发送。
+msg	Check the service. Sending again may send it twice.	请查看服务。再次发送可能会重复。
+msg	The saved record is damaged.	保存的记录已损坏。
+msg	Check the contents and save again.	请检查内容并重新保存。
+msg	The address was refused.	地址被拒绝。
+msg	Check the address.	请检查地址。
+msg	This occurrence cannot cross a neighboring one.	此次事件不能越过相邻的事件。
+msg	Choose another date or time.	请选择其他日期或时间。
+msg	This repeat rule cannot be used at the service.	服务上不能使用此重复规则。
+msg	Change how it repeats.	请更改重复方式。
+msg	You are not invited to this event.	您未受邀参加此活动。
+msg	Check with the organizer.	请向组织者确认。
+msg	The service will not share this file.	服务不提供此文件。
+msg	Check it at the service.	请在服务上查看。
+msg	No progress for 5 minutes.	5 分钟没有进展。
+msg	Sync will try again automatically. You can also start over.	同步将自动重试。您也可以重新开始。
+msg	Failed repeatedly.	多次失败。
+msg	This item is still in use.	此项目仍在使用中。
+msg	Close the application using it to sync.	要同步，请关闭正在使用它的应用。
+msg	Another person has this open.	其他人正在打开此项。
+msg	Sync will continue automatically once it is closed.	关闭后同步将自动继续。
+msg	This computer is out of storage.	此计算机存储空间不足。
+msg	Free up some space on this computer.	请释放此计算机的空间。
+msg	The service is out of storage.	服务的存储空间已满
+msg	Free up some space.	请释放空间。
+msg	You need to sign in again.	需要重新登录。
+msg	Sign in.	请登录。
+msg	This cannot be used with this account.	此账户无法使用
+msg	Check with your administrator.	请联系管理员。
+msg	Offline.	离线。
+msg	Sync will continue when connected.	连接后同步将继续。
+msg	This record was created by a newer version and cannot sync here.	此记录由较新版本创建，无法在此版本中同步。
+msg	Update the system to continue. Nothing was erased.	更新系统后即可继续。没有删除任何内容。
+msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
+msg	Check Settings.	请在“设置”中检查。
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud 是链接或文件，不是文件夹，因此无法显示云端文件。
+msg	Rename it or move it to another folder.	请重命名，或将其移到其他文件夹。
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	无法创建或更改文件夹 ~/Cloud，因此无法显示云端文件。
+msg	Check the permissions of the home folder and of ~/Cloud.	请检查主文件夹和 ~/Cloud 的权限。
+msg	There are too many files, so only some are shown.	文件过多，仅显示其中一部分。
+msg	The service is having trouble.	服务出现问题。
+msg	Sync will try again automatically.	同步将自动重试。

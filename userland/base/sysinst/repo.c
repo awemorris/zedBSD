@@ -31,6 +31,7 @@
  */
 
 #include "pkg.h"
+#include "report.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -41,6 +42,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The longest URL the tool builds: the repository, the machine and a file name. */
@@ -49,6 +51,9 @@
 /* The cache and the scratch directory of a user who does not write the system. */
 #define REPO_CACHE_DIRECTORY	"/var/pkg/cache"
 #define REPO_SCRATCH_PARENT	"/tmp"
+
+/* How often the size of a file being downloaded is looked at, in nanoseconds. */
+#define REPO_PROGRESS_NSEC	200000000L
 
 /* The places the download program is looked for when the settings do not name it. */
 #define REPO_FETCH_FIRST	"/bin/fetch"
@@ -77,8 +82,8 @@ static int repo_build_url(const struct pkg_conf *conf, const char *file, char *u
 static int repo_local_path(const struct pkg_conf *conf, const char *file, char *path, size_t capacity);
 static int repo_cache_path(const struct pkg_conf *conf, const char *file, char *path, size_t capacity);
 static int repo_cache_prepare(const struct pkg_conf *conf, char *directory, size_t capacity, int *scratch);
-static int repo_download(const struct pkg_conf *conf, const char *file, const char *output);
-static int repo_run_fetch(const struct pkg_conf *conf, const char *url, const char *output);
+static int repo_download(const struct pkg_conf *conf, const char *file, const char *output, const struct pkg_index_entry *entry);
+static int repo_run_fetch(const struct pkg_conf *conf, const char *url, const char *output, const struct pkg_index_entry *entry);
 static int repo_find_fetch(const struct pkg_conf *conf, const char **program);
 static int repo_verify_package(const char *path, const struct pkg_index_entry *entry);
 static void repo_unlink_quietly(const char *path);
@@ -151,7 +156,7 @@ repo_load_index(
 
 	/* Downloads the index. */
 	repo_unlink_quietly(temporary);
-	error = repo_download(conf, "INDEX", temporary);
+	error = repo_download(conf, "INDEX", temporary, NULL);
 	if (error != 0) {
 		repo_unlink_quietly(temporary);
 		if (scratch)
@@ -331,7 +336,7 @@ repo_fetch_package(
 
 	/* Downloads the file. */
 	repo_unlink_quietly(part);
-	error = repo_download(conf, entry->file, part);
+	error = repo_download(conf, entry->file, part, entry);
 	if (error != 0) {
 		repo_unlink_quietly(part);
 		return error;
@@ -692,12 +697,13 @@ repo_cache_prepare(
 	return 0;
 }
 
-/* Downloads a file of this machine's directory to a path. */
+/* Downloads a file of this machine's directory to a path; entry is the package's, or NULL for the INDEX. */
 static int
 repo_download(
 	const struct pkg_conf *conf,
 	const char *file,
-	const char *output)
+	const char *output,
+	const struct pkg_index_entry *entry)
 {
 	char url[REPO_URL_MAX];
 	int error;
@@ -708,7 +714,7 @@ repo_download(
 		return error;
 
 	/* Runs the download program. */
-	error = repo_run_fetch(conf, url, output);
+	error = repo_run_fetch(conf, url, output, entry);
 	if (error != 0)
 		return error;
 
@@ -720,20 +726,27 @@ repo_download(
  * Runs the download program: PROGRAM -q -o FILE URL.
  *
  * Succeeds when the program exits with status 0.  The program says why
- * on its own error output when it fails.
+ * on its own error output when it fails.  When a package (entry) is downloaded
+ * a person is told how far it is, by the size of the file as it grows.
  */
 static int
 repo_run_fetch(
 	const struct pkg_conf *conf,
 	const char *url,
-	const char *output)
+	const char *output,
+	const struct pkg_index_entry *entry)
 {
 	const char *program;
 	char *argument[6];
+	char what[PKG_NAME_MAX + PKG_VERSION_MAX];
+	struct stat downloaded;
+	struct timespec pause;
 	pid_t child;
 	pid_t waited;
 	int status;
 	int error;
+	int follow;
+	int complete;
 
 	/* Finds the program. */
 	error = repo_find_fetch(conf, &program);
@@ -755,18 +768,46 @@ repo_run_fetch(
 		return error;
 	}
 
-	/* Waits for it to end. */
+	/* Starts the telling of a package's download. */
+	follow = 0;
+	if (entry != NULL) {
+		snprintf(what, sizeof(what), "%s %s", entry->name, entry->version);
+		report_progress_begin(what, entry->size);
+		follow = report_on_terminal();
+	}
+
+	/* Waits for it to end, looking at the file's size meanwhile when a person can see it change. */
+	pause.tv_sec = 0;
+	pause.tv_nsec = REPO_PROGRESS_NSEC;
 	for (;;) {
-		waited = waitpid(child, &status, 0);
+		if (follow) {
+			waited = waitpid(child, &status, WNOHANG);
+		} else {
+			waited = waitpid(child, &status, 0);
+		}
 		if (waited < 0 && errno == EINTR)
 			continue;
-		break;
+		if (waited != 0)
+			break;
+
+		/* It is still going: the bytes that are there so far. */
+		error = lstat(output, &downloaded);
+		if (error == 0)
+			report_progress((uint64_t)downloaded.st_size);
+		(void)nanosleep(&pause, NULL);
 	}
 	if (waited < 0) {
 		error = errno;
+		report_progress_end(0);
 		pkg_error("waiting for %s: %s", program, strerror(error));
 		return error;
 	}
+
+	/* The line of the download is ended before anything else is written. */
+	complete = 0;
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		complete = 1;
+	report_progress_end(complete);
 
 	/* Only an ordinary exit with status 0 is a download. */
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {

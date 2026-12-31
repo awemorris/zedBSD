@@ -15,6 +15,9 @@
  * Message-ID, which a cut answer may have left.  A draft that has become a
  * sent message proves arrival.  One that still is a draft proves nothing: a
  * message the service has not sent yet looks the same.
+ *
+ * A message too large for one request has its draft made without the
+ * attachments, which are then added one by one (graph-attach.c).
  */
 
 #include "userland/desktop/mailsync/graph.h"
@@ -35,8 +38,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/* The largest message one request takes: its base64 and the rest stay under Graph's 4 MB. */
-#define SEND_MIME_MAX		2900000
+/* The largest file of a message taken: the most attachments, encoded, and the words. */
+#define SEND_PAYLOAD_MAX	(40 * 1024 * 1024)
 
 /* Room of a Message-ID, of its form in a filter, and of that encoded. */
 #define MID_ROOM		1024U
@@ -66,6 +69,7 @@ static int send_prepare(void *context, struct mail_sending *sending, const struc
 static unsigned send_deliver(void *context, struct mail_sending *sending, const struct ol_change *change, const char *payload, const struct mail_stage *stage, struct ol_outcome *outcome);
 static unsigned send_arrived(void *context, const struct ol_change *change, const struct mail_stage *stage, struct ol_outcome *outcome);
 static void send_drop_draft(void *context, const struct mail_stage *stage);
+static int draft_take(struct mail_line *line, const char *mid, const void *mime, size_t length, int anew, struct mail_stage *stage, int *fresh, struct ol_outcome *outcome);
 static void draft_ask(struct mail_line *line, const char *id, int *is_draft, struct ol_outcome *outcome);
 static void find_message(struct mail_line *line, const char *folder, const char *mid, char **id, struct ol_outcome *outcome);
 static void make_draft(struct mail_line *line, const unsigned char *mime, size_t length, char **id, struct ol_outcome *outcome);
@@ -74,7 +78,6 @@ static int payload_read(const char *path, unsigned char **bytes, size_t *length)
 static const char *change_mid(const struct ol_change *change);
 static int quoted(const char *text, char *room, size_t size);
 static void prepare_failure(struct ol_outcome *outcome);
-static int id_url(const struct mail_line *line, const char *id, const char *tail, char *url, size_t room);
 
 /* Graph's sending: the service keeps the copy of a sent message itself. */
 const struct mail_sender mg_sender = {
@@ -86,9 +89,33 @@ const struct mail_sender mg_sender = {
 	0			/* own_outbox */
 };
 
+/* Writes the address of a request about one message: tail follows its id. */
+int
+mg_message_url(
+	const struct mail_line *line,
+	const char *id,
+	const char *tail,
+	char *url,
+	size_t room)
+{
+	char encoded[MG_ID_MAX * 3U + 1U];
+	int error;
+
+	error = mg_encode(id, encoded, sizeof(encoded));
+	if (error != 0)
+		return error;
+	error = mg_url(line, url, room, "/me/messages/%s%s", encoded, tail);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is written. */
+	return 0;
+}
+
 /*
- * Makes the service hold a draft of the message and keeps its id in the
- * stage.  1: the draft of the stage had already been sent.
+ * Makes the service hold a draft of the message, with all its attachments,
+ * and keeps its id in the stage.  1: the draft of the stage had already been
+ * sent.
  */
 static int
 send_prepare(
@@ -101,10 +128,17 @@ send_prepare(
 {
 	struct mail_line *line = context;
 	unsigned char *mime;
+	const void *made;
 	const char *mid;
+	char *rest;
 	size_t length;
-	char *id;
-	int is_draft;
+	size_t made_length;
+	size_t rest_length;
+	int attachments;
+	int anew;
+	int fresh;
+	int again;
+	int sent;
 	int error;
 
 	/* The message is found again by its Message-ID. */
@@ -116,7 +150,7 @@ send_prepare(
 		return 0;
 	}
 
-	/* Takes the message; one too large for a request is refused without one. */
+	/* Takes the message; one too large is refused without a request. */
 	error = payload_read(payload, &mime, &length);
 	if (error != 0) {
 		outcome->kind = OL_FAILED;
@@ -127,45 +161,122 @@ send_prepare(
 		return 0;
 	}
 
+	/* One too large for a request gets a draft without its attachments. */
+	made = mime;
+	made_length = length;
+	rest = NULL;
+	attachments = length > MG_SEND_MIME_MAX;
+	if (attachments != 0) {
+		error = mg_attach_rest((const char *)mime, length, &rest, &rest_length, outcome);
+		if (error != 0) {
+			free(mime);
+			return 0;
+		}
+		made = rest;
+		made_length = rest_length;
+	}
+
+	/* A draft that does not hold what it should is made anew, once. */
+	sent = 0;
+	anew = 0;
+	for (;;) {
+		sent = draft_take(line, mid, made, made_length, anew, stage, &fresh, outcome);
+		if (sent != 0 || outcome->kind != OL_DONE)
+			break;
+
+		/* The table holds the draft before anything more; a send stays a send. */
+		if (stage->stage == MAIL_STAGE_NONE)
+			stage->stage = MAIL_STAGE_DRAFT;
+		error = mail_stage_store(sending, change, stage);
+		if (error != 0) {
+			outcome->kind = OL_FAILED;
+			break;
+		}
+		if (attachments == 0)
+			break;
+
+		again = mg_attach(line, sending, change, (const char *)mime, length, fresh, stage, outcome);
+		if (again == 0)
+			break;
+		if (anew != 0) {
+			outcome->kind = OL_BROKEN;
+			break;
+		}
+
+		/* What may have arrived is not taken away, only forgotten. */
+		if (stage->maybe == 0)
+			send_drop_draft(context, stage);
+		free(stage->draft);
+		stage->draft = NULL;
+		stage->attached = 0U;
+		anew = 1;
+		memset(outcome, 0, sizeof(*outcome));
+	}
+	free(rest);
+	free(mime);
+
+	/* A draft that was sent needs nothing more. */
+	if (sent != 0)
+		return 1;
+	if (outcome->kind != OL_DONE)
+		prepare_failure(outcome);
+	return 0;
+}
+
+/*
+ * Takes the draft to send: the stage's, unless it has gone; else, unless one
+ * is to be made anew, one of the same Message-ID that a cut answer left; else
+ * a new one.  fresh: it was made just now.  1: the stage's had been sent.
+ */
+static int
+draft_take(
+	struct mail_line *line,
+	const char *mid,
+	const void *mime,
+	size_t length,
+	int anew,
+	struct mail_stage *stage,
+	int *fresh,
+	struct ol_outcome *outcome)
+{
+	char *id;
+	int is_draft;
+
 	/* The draft of an earlier try, unless it has gone or been sent. */
+	*fresh = 0;
 	if (stage->draft != NULL) {
 		draft_ask(line, stage->draft, &is_draft, outcome);
-		if (outcome->kind == OL_DONE) {
-			free(mime);
-			if (is_draft == 0)
-				return 1;
+		if (outcome->kind == OL_DONE)
+			return is_draft == 0;
+		if (outcome->kind != OL_MISSING)
 			return 0;
-		}
-		if (outcome->kind != OL_MISSING) {
-			free(mime);
-			prepare_failure(outcome);
-			return 0;
-		}
 		free(stage->draft);
 		stage->draft = NULL;
 		memset(outcome, 0, sizeof(*outcome));
 	}
 
 	/* A draft a cut answer left is used again; else one is made. */
+	stage->attached = 0U;
 	id = NULL;
-	find_message(line, "drafts", mid, &id, outcome);
-	if (outcome->kind == OL_DONE && id == NULL) {
+	if (anew == 0) {
+		find_message(line, "drafts", mid, &id, outcome);
+		if (outcome->kind != OL_DONE) {
+			free(id);
+			return 0;
+		}
+	}
+	if (id == NULL) {
 		memset(outcome, 0, sizeof(*outcome));
 		make_draft(line, mime, length, &id, outcome);
+		if (outcome->kind != OL_DONE) {
+			free(id);
+			return 0;
+		}
+		*fresh = 1;
 	}
-	free(mime);
-	if (outcome->kind != OL_DONE) {
-		free(id);
-		prepare_failure(outcome);
-		return 0;
-	}
-
-	/* The table holds the draft before anything more. */
 	stage->draft = id;
-	stage->stage = MAIL_STAGE_DRAFT;
-	error = mail_stage_store(sending, change, stage);
-	if (error != 0)
-		outcome->kind = OL_FAILED;
+
+	/* Succeeded: the stage names the draft. */
 	return 0;
 }
 
@@ -192,7 +303,7 @@ send_deliver(
 	/* The address of the draft's send. */
 	error = EINVAL;
 	if (stage->draft != NULL)
-		error = id_url(line, stage->draft, "/send", url, sizeof(url));
+		error = mg_message_url(line, stage->draft, "/send", url, sizeof(url));
 	if (error != 0) {
 		outcome->kind = OL_FAILED;
 		return MAIL_DELIVER_NOT_ASKED;
@@ -290,7 +401,7 @@ send_drop_draft(
 		return;
 	}
 	ol_outcome_clear(&outcome);
-	error = id_url(line, stage->draft, "", url, sizeof(url));
+	error = mg_message_url(line, stage->draft, "", url, sizeof(url));
 	if (error != 0)
 		return;
 
@@ -317,7 +428,7 @@ draft_ask(
 	int error;
 
 	*is_draft = 0;
-	error = id_url(line, id, "?$select=id,isDraft", url, sizeof(url));
+	error = mg_message_url(line, id, "?$select=id,isDraft", url, sizeof(url));
 	if (error != 0) {
 		outcome->kind = OL_FAILED;
 		return;
@@ -506,7 +617,7 @@ payload_read(
 		(void)close(file);
 		return EINVAL;
 	}
-	if (about.st_size > SEND_MIME_MAX) {
+	if (about.st_size > SEND_PAYLOAD_MAX) {
 		(void)close(file);
 		return EFBIG;
 	}
@@ -612,23 +723,4 @@ prepare_failure(
 	(void)snprintf(outcome->word, sizeof(outcome->word), "refused");
 	if (large != 0)
 		(void)snprintf(outcome->word, sizeof(outcome->word), "large");
-}
-
-/* Writes the address of a request about one message. */
-static int
-id_url(
-	const struct mail_line *line,
-	const char *id,
-	const char *tail,
-	char *url,
-	size_t room)
-{
-	char encoded[MG_ID_MAX * 3U + 1U];
-	int error;
-
-	error = mg_encode(id, encoded, sizeof(encoded));
-	if (error != 0)
-		return error;
-	error = mg_url(line, url, room, "/me/messages/%s%s", encoded, tail);
-	return error;
 }

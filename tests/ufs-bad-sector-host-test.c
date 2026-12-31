@@ -366,6 +366,9 @@ static void scenario_line_discard_counts(void);
 static void scenario_left_revoked(void);
 static void scenario_left_revoked_during(void);
 static void scenario_left_revoked_backing(void);
+static void scenario_number_again(void);
+static void scenario_rename_shorter(void);
+static void scenario_sync_flushes_rest(void);
 static void scenario_lost_lines_discard(void);
 static void scenario_lost_lines_partition(void);
 static void scenario_lost_lines_none(void);
@@ -634,7 +637,10 @@ static const struct scenario scenarios[] = {
 	{ "range-discard-reread", scenario_range_discard_reread },
 	{ "drop-range", scenario_drop_range },
 	{ "drop-range-wide", scenario_drop_range_wide },
-	{ "drop-range-many", scenario_drop_range_many }
+	{ "drop-range-many", scenario_drop_range_many },
+	{ "number-again", scenario_number_again },
+	{ "rename-shorter", scenario_rename_shorter },
+	{ "sync-flushes-rest", scenario_sync_flushes_rest }
 };
 
 /*
@@ -6164,4 +6170,87 @@ scenario_drop_range_many(void)
 	ANSWER(buf_invalidate_disk(wide, 0), 0);
 	buf_get_stats(&stats);
 	CHECK(stats.buffers == before);
+}
+
+/* Where the volume records the generation of an inode of its first group. */
+static uint8_t *
+recorded_generation(
+	uint64_t number)
+{
+	const uint8_t *super;
+	uint32_t inodes;
+	uint32_t fragment;
+
+	/* The superblock says where the inodes of the first group begin. */
+	super = image + 65536;
+	kern_memcpy(&inodes, super + 16, sizeof(inodes));
+	kern_memcpy(&fragment, super + 52, sizeof(fragment));
+
+	/* Each takes 256 bytes, and the generation is the word at 80. */
+	return image + (uint64_t)inodes * fragment + number * 256 + 80;
+}
+
+/* A file that takes the number of a removed one has the next generation, and the disk has it. */
+static void
+scenario_number_again(void)
+{
+	struct inode *inode;
+	uint64_t number;
+	uint32_t generation;
+
+	/* Every free number had a file before, the 41st of its number. */
+	generation = 41;
+	for (number = 3; number < 32; number++)
+		kern_memcpy(recorded_generation(number), &generation, sizeof(generation));
+
+	/* The next file of one of them is the 42nd. */
+	volume_mount(0);
+	inode = small_file("again", 512, 0x11);
+	number = (uint64_t)inode->i_ino;
+	inode_release(inode);
+	CHECK(number >= 3 && number < 32);
+	ANSWER(mount_sync_all(), 0);
+	kern_memcpy(&generation, recorded_generation(number), sizeof(generation));
+	CHECK(generation == 42);
+}
+
+/* A rename to a shorter name reads no byte after the shorter name. */
+static void
+scenario_rename_shorter(void)
+{
+	static const char only[1] = { 'a' };
+	struct componentname from;
+	struct componentname to;
+
+	/* The names agree as far as the shorter one goes. */
+	volume_mount(0);
+	make_directory(volume->m_root, "abcd", NULL);
+	from.cn_nameptr = "abcd";
+	from.cn_namelen = 4;
+	from.cn_flags = 0;
+	to.cn_nameptr = only;
+	to.cn_namelen = sizeof(only);
+	to.cn_flags = 0;
+	ANSWER(inode_rename(volume->m_root, &from, volume->m_root, &to, 0), 0);
+	CHECK(have_directory("a"));
+	CHECK(!have_directory("abcd"));
+}
+
+/* One block the disk refuses does not keep a sync from flushing what it took. */
+static void
+scenario_sync_flushes_rest(void)
+{
+	unsigned flushed;
+
+	/* The device has a cache, and one of two blocks is bad. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 0, 0x11);
+	put_block(1600, 0, 0x22);
+	bad(800, 1);
+
+	/* The sync says so, after the flush that makes the other durable. */
+	flushed = flushes;
+	ANSWER(disk_sync(volume_disk), EIO);
+	CHECK(image_byte(1600) == 0x22);
+	CHECK(flushes > flushed);
 }

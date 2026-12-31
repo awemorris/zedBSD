@@ -23,9 +23,10 @@
  *
  * The realtime clock is the monotonic time plus an offset seeded from the
  * RTC and adjusted by clock_settime(); the offset is published through a
- * sequence lock so that readers never see a torn value.  The remaining
- * functions are the timespec arithmetic shared by the timer and sleep
- * paths.
+ * sequence lock so that readers never see a torn value.  Where a driver
+ * can set the machine's own clock, clock_settime() sets it too.  The
+ * remaining functions are the timespec arithmetic shared by the timer and
+ * sleep paths.
  */
 
 #include "kern/random.h"
@@ -34,11 +35,14 @@
 #include "kern/cpuperf.h"
 #include "kern/atomic.h"
 #include "kern/cred.h"
+#include "kern/process.h"
 #include "kern/process-timer.h"
 #include "kern/sched.h"
+#include "kern/thread.h"
 #include "kern/usync.h"
 #include "kern/waitq.h"
 #include "kern/lock.h"
+#include "kern/klog.h"
 #include "kern/panic.h"
 
 #include <uapi/errno.h>
@@ -112,12 +116,26 @@ static int realtime_synchronized;
 static volatile unsigned realtime_sequence;
 static atomic_uint_t realtime_writer;
 
+/*
+ * Held while the RTC's registers are used after boot, so a read and a write
+ * of them never mix.  Made by kern_clock_init().
+ */
+static struct spinlock rtc_lock;
+
+/*
+ * The function that sets the RTC, or NULL where no driver can.  Set once
+ * during boot, with release, and never changed after.
+ */
+static kern_clock_rtc_write_fn rtc_writer;
+
+static bool clock_cpu_time_id(clockid_t clock, int32_t *tid);
 static void tick_cpu0(void);
 static unsigned tick_far(uint64_t now, uint64_t next);
 static bool counter_elapsed(uint64_t *elapsed, uint64_t *frequency);
 static uint64_t global_next_swap(uint64_t value);
 static void realtime_write_begin(void);
 static void realtime_write_end(void);
+static void rtc_store(void);
 static uint64_t scale_floor(uint64_t value, uint64_t multiplier, uint64_t divisor);
 static uint64_t scale_ceil(uint64_t value, uint64_t multiplier, uint64_t divisor);
 
@@ -141,6 +159,7 @@ kern_clock_init(
 	realtime_offset.tv_nsec = 0;
 	atomic_raw_store_release((volatile unsigned *)&realtime_synchronized, 0);
 	process_timer_init();
+	spin_init(&rtc_lock, LOCK_RANK_DEVICE, "rtc");
 
 	/* Adopts the RTC time when the platform can read it. */
 	if (hal_rtc_read_epoch_time(&seconds)) {
@@ -969,7 +988,7 @@ kern_deadline_remaining(
 }
 
 /*
- * Reads the monotonic or realtime clock.
+ * Reads the monotonic, the realtime or a CPU-time clock.
  */
 int
 kern_clock_gettime(
@@ -986,12 +1005,31 @@ kern_clock_gettime(
 	uint64_t ticks;
 	unsigned before;
 	unsigned after;
+	int32_t tid;
 	bool counted;
+	bool cpu_time;
 	int error;
 
-	/* Rejects a missing result or an unsupported clock. */
+	/* Rejects a missing result. */
 	if (result == NULL)
 		return EINVAL;
+
+	/* A CPU-time clock is the sum of the counts its threads spent on CPUs. */
+	cpu_time = clock_cpu_time_id(clock, &tid);
+	if (cpu_time) {
+		error = kern_clock_cpu_time(tid, result);
+
+		/* A number naming no thread of the process names no clock. */
+		if (error == ESRCH)
+			return EINVAL;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the CPU time. */
+		return 0;
+	}
+
+	/* Rejects an unsupported clock. */
 	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
 		return EINVAL;
 
@@ -1036,20 +1074,31 @@ kern_clock_gettime(
 }
 
 /*
- * Reports the resolution of the monotonic and realtime clocks: one step of
- * the counter, rounded up, or without one the step of the units.
+ * Reports the resolution of the monotonic, realtime and CPU-time clocks: one
+ * step of the counter, rounded up, or without one the step of the units.  A
+ * CPU-time clock exists only with a counter.
  */
 int
 kern_clock_getres(
 	clockid_t clock,
 	struct timespec *result)
 {
+	struct timespec used;
 	uint64_t step;
 	unsigned mode;
+	int32_t tid;
+	bool cpu_time;
+	int error;
 
-	/* Rejects an unsupported clock. */
-	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
+	/* A CPU-time clock exists when it can be read. */
+	cpu_time = clock_cpu_time_id(clock, &tid);
+	if (cpu_time) {
+		error = kern_clock_cpu_time(tid, &used);
+		if (error != 0)
+			return EINVAL;
+	} else if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) {
 		return EINVAL;
+	}
 
 	/* The step the clocks are read to. */
 	mode = atomic_raw_load_acquire(&counter_mode);
@@ -1069,10 +1118,85 @@ kern_clock_getres(
 }
 
 /*
+ * Reads the CPU time of the calling process (tid 0) or of one of its threads,
+ * to the step of the counter.
+ */
+int
+kern_clock_cpu_time(
+	int32_t tid,
+	struct timespec *result)
+{
+	struct process *process;
+	uint64_t counts;
+	uint64_t nanoseconds;
+	unsigned long irq;
+	unsigned mode;
+	int error;
+
+	/* Rejects a missing result. */
+	if (result == NULL)
+		return EINVAL;
+
+	/* Without a counter no CPU time is counted. */
+	mode = atomic_raw_load_acquire(&counter_mode);
+	if (mode == 0U)
+		return EINVAL;
+
+	/* The counts of the whole process, or of the one thread asked for. */
+	process = curthread->proc;
+	if (tid == 0) {
+		irq = spin_lock_irqsave(&process->lock);
+
+		counts = process_cpu_counts_locked(process);
+
+		spin_unlock_irqrestore(&process->lock, irq);
+	} else {
+		error = process_thread_cpu_counts(process, tid, &counts);
+		if (error != 0)
+			return error;
+	}
+
+	/* Publishes the counts as time. */
+	nanoseconds = scale_floor(counts, KERN_NSEC_PER_SEC, base_frequency);
+	result->tv_sec = (time_t)(nanoseconds / KERN_NSEC_PER_SEC);
+	result->tv_nsec = (long)(nanoseconds % KERN_NSEC_PER_SEC);
+
+	/* Succeeded: the CPU time. */
+	return 0;
+}
+
+/*
+ * Converts counts of the monotonic counter to units of 1/rate second.
+ *
+ * The result is false, and nothing is written, without a counter.
+ */
+bool
+kern_clock_counts_to_rate(
+	uint64_t counts,
+	uint64_t rate,
+	uint64_t *result)
+{
+	unsigned mode;
+
+	/* Without a counter the counts mean nothing. */
+	mode = atomic_raw_load_acquire(&counter_mode);
+	if (mode == 0U)
+		return false;
+
+	/* Publishes the scaled counts, rounded down. */
+	*result = scale_floor(counts, rate, base_frequency);
+
+	/* Succeeded: the counts in the units asked for. */
+	return true;
+}
+
+/*
  * Sets the realtime clock.
  *
  * Only the superuser may set it.  The new offset is published under the
- * sequence lock and marks the clock synchronized.
+ * sequence lock and marks the clock synchronized.  The RTC is then set to
+ * the new time where a driver can; its failure is logged and does not fail
+ * the call.
  */
 int
 kern_clock_settime(
@@ -1116,10 +1240,14 @@ kern_clock_settime(
 		atomic_raw_store_release((volatile unsigned *)&realtime_synchronized, 1);
 	realtime_write_end();
 
-	/* Wakes absolute-time waiters, and has CPU 0 look at its realtime timers again, after a successful change. */
+	/*
+	 * After a successful change, wakes absolute-time waiters, has CPU 0
+	 * look at its realtime timers again, and sets the RTC to the new time.
+	 */
 	if (error == 0) {
 		usync_realtime_changed();
 		kern_clock_timer_armed(0U);
+		rtc_store();
 	}
 
 	/* Reports why the change failed. */
@@ -1128,6 +1256,42 @@ kern_clock_settime(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Names the function that sets the RTC.
+ *
+ * clock_settime() calls it from then on.  Called once, during boot.
+ */
+void
+kern_clock_set_rtc_writer(
+	kern_clock_rtc_write_fn write)
+{
+	/* Publishes the function for every CPU that sets the clock. */
+	__atomic_store_n(&rtc_writer, write, __ATOMIC_RELEASE);
+}
+
+/*
+ * Reads the RTC as whole seconds since the epoch.
+ *
+ * No CPU sets it meanwhile.  Reports false when it cannot be read.
+ */
+bool
+kern_clock_read_rtc(
+	uint64_t *unix_seconds)
+{
+	unsigned long irq;
+	bool read;
+
+	/* Reads the registers while no writer is at them. */
+	irq = spin_lock_irqsave(&rtc_lock);
+
+	read = hal_rtc_read_epoch_time(unix_seconds);
+
+	spin_unlock_irqrestore(&rtc_lock, irq);
+
+	/* Whether the RTC gave a time. */
+	return read;
 }
 
 /*
@@ -1341,6 +1505,45 @@ counter_elapsed(
 	return true;
 }
 
+/*
+ * Reports whether a clock number names a CPU-time clock, and whose: *tid is
+ * 0 for the process, else a thread of it.
+ */
+static bool
+clock_cpu_time_id(
+	clockid_t clock,
+	int32_t *tid)
+{
+	int32_t thread;
+
+	/* The whole process. */
+	if (clock == CLOCK_PROCESS_CPUTIME_ID) {
+		*tid = 0;
+		return true;
+	}
+
+	/* The calling thread. */
+	if (clock == CLOCK_THREAD_CPUTIME_ID) {
+		*tid = curthread->tid;
+		return true;
+	}
+
+	/* A negative number has the thread bit set too, and names nothing. */
+	if (clock < 0)
+		return false;
+	if ((clock & KERN_CLOCK_THREAD_CPUTIME) == 0)
+		return false;
+
+	/* The bit with no thread number names nothing. */
+	thread = clock & ~KERN_CLOCK_THREAD_CPUTIME;
+	if (thread == 0)
+		return false;
+
+	/* Succeeded: the clock of the numbered thread. */
+	*tid = thread;
+	return true;
+}
+
 /* Reports 1 when a deadline is at least the margin off, so that a CPU may slow down. */
 static unsigned
 tick_far(
@@ -1400,6 +1603,50 @@ realtime_write_end(
 	/* Marks the offset as stable again and releases the writer. */
 	(void)atomic_raw_fetch_add_relaxed(&realtime_sequence, 1U);
 	atomic_store_release(&realtime_writer, 0);
+}
+
+/*
+ * Sets the RTC to the realtime clock's time, rounded to the nearest second,
+ * where a driver can.
+ */
+static void
+rtc_store(
+	void)
+{
+	kern_clock_rtc_write_fn write;
+	time_t seconds;
+	long nanoseconds;
+	unsigned long irq;
+	int error;
+
+	/* A machine with no function to set the RTC keeps it as it is. */
+	write = __atomic_load_n(&rtc_writer, __ATOMIC_ACQUIRE);
+	if (write == NULL)
+		return;
+
+	/*
+	 * The time is read before the lock.  The realtime sequence lock's
+	 * writer leaves interrupts on, so waiting for it with them off could
+	 * spin forever on a writer this CPU interrupted.
+	 */
+	clock_realtime(&seconds, &nanoseconds);
+	if (nanoseconds >= (long)(KERN_NSEC_PER_SEC / 2U))
+		seconds++;
+
+	/* Sets the RTC while nothing else uses its registers; it has no time before the epoch. */
+	if (seconds < 0) {
+		error = ERANGE;
+	} else {
+		irq = spin_lock_irqsave(&rtc_lock);
+
+		error = write((uint64_t)seconds);
+
+		spin_unlock_irqrestore(&rtc_lock, irq);
+	}
+
+	/* The kernel's clock is set all the same, so the failure is only logged. */
+	if (error != 0)
+		kern_logf("clock: the machine's clock could not be set (error %d)\n", error);
 }
 
 /*

@@ -148,6 +148,13 @@ struct ml_parsed {
 };
 
 /*
+ * How the words of a failure begin when a server sent us off, in its greeting
+ * or with a goodbye; the server's own words follow.
+ */
+#define ML_SAID_TURNED_AWAY	"the server turned the connection away: "
+#define ML_SAID_ENDED		"the server ended the session: "
+
+/*
  * An IMAP session: the connection, the number of the next command's tag,
  * the tag of an IDLE going on (0 for none), how many messages the folder
  * selected has, what the server can do (ML_IMAP_*), and the server's
@@ -255,6 +262,12 @@ struct ml_attachment {
 
 int ml_compose_with(const struct ml_account_config *account, const char *to, const char *cc, const char *subject, const char *body, const char *reply_to_id,
     const struct ml_attachment *attachments, size_t count, time_t now, char **raw, size_t *length);
+
+/* A message still being written, as a file to keep: the receivers as written, no sender and no Message-ID; unsure: "X-Keiland-Unsure: 1". */
+int ml_compose_draft(const char *to, const char *cc, const char *subject, const char *body, const char *reply_to_id, const struct ml_attachment *attachments, size_t count, int unsure, time_t now, char **raw, size_t *length);
+
+/* The same message without the lines of one field of its head; the caller's. */
+int ml_compose_without(const char *raw, size_t length, const char *field, char **rest, size_t *rest_length);
 
 /* The Japanese character sets (jis.c, ws177-p016): which one a charset name is, and its next character. */
 #define ML_JIS_NONE		0

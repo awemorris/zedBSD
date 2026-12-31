@@ -15,10 +15,18 @@
  * with it.  A change the service refused is not laid over, and a message the
  * service already moved is shown only under its new key.
  *
+ * The drafts in drafts/ are given with every view: the ones that are still
+ * the user's to write, and the names of those sent meanwhile, which the
+ * caller removes.  So are the messages still to be sent, those that wait
+ * for the user first; one the service accepted and only waits for its copy
+ * in Sent is not among them.
+ *
  * Nothing here writes the directory, uses the network or knows the window.
  */
 
 #include "userland/desktop/mailer/account-read.h"
+#include "userland/desktop/libonline/detail.h"
+#include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/sync.h"
 
 #include <errno.h>
@@ -28,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -35,13 +44,25 @@
 /* Room of the prefix of a folder's messages: "i/", the stream, "/" and the end. */
 #define PREFIX_ROOM		(sizeof("i//") - 1U + MB_STREAM_ROOM)
 
+/* Room of the lines of the service's details of a message not sent. */
+#define SEND_DETAIL_ROOM	1024U
+
+/* The largest file of a message to send that is read whole: its attachments in base64, and its words. */
+#define SEND_FILE_MAX		((size_t)64 * 1024 * 1024)
+
 /* The word of a body whose file cannot be read as a message. */
 #define BODY_DAMAGED		"damaged"
+
+/* A draft as it was when the last view was made. */
+struct seen_draft {
+	char uuid[37];
+	int64_t saved;
+};
 
 /*
  * One reader of one account: the table it reads, and what its last view was
  * made of, so that an unchanged account is told apart from a changed one.
- * pending, stream and made are meaningful together.
+ * pending, stream, seen and made are meaningful together.
  */
 struct mr_reader {
 	char *directory;
@@ -49,6 +70,9 @@ struct mr_reader {
 	struct ol_db *db;
 	struct ol_pending pending;
 	char stream[MB_STREAM_ROOM];
+	struct seen_draft *seen;
+	size_t seen_count;
+	uint64_t sends_mark;		/* of the stages of the sends the last view was made of */
 	int made;
 };
 
@@ -68,9 +92,20 @@ struct reading {
 	int wanted;
 };
 
+static int drafts_same(const struct mr_reader *reader, const struct mb_draft *drafts, size_t count);
+static int drafts_take(struct mr_reader *reader, const struct ol_pending *pending, struct mr_view *view, struct mb_draft *drafts, size_t count);
 static int view_make(struct mr_reader *reader, const struct ol_pending *pending, const char *stream, struct mr_view **view);
 static int reading_fill(struct reading *reading, const struct ol_pending *pending);
 static int changes_index(struct reading *reading, const struct ol_pending *pending);
+static int sends_collect(struct reading *reading, const struct ol_pending *pending);
+static int send_take(struct mr_send *send, const struct ol_change *change, int maybe);
+static int send_receivers(struct mj_value *patch, char **text);
+static int send_detail(const char *json, char **lines);
+static size_t send_place(const struct mr_view *view, const struct mr_send *send);
+static void send_clear(struct mr_send *send);
+static uint64_t sends_stages(struct ol_db *db, const struct ol_pending *pending);
+static int send_path(const char *directory, const char *uuid, const char *payload, char *path, size_t room);
+static int send_file(const char *path, char **raw, size_t *length);
 static int change_order(const void *first, const void *second);
 static size_t changes_of(const struct reading *reading, const char *key, size_t *first);
 static unsigned changes_marks(const struct reading *reading, size_t first, size_t count);
@@ -158,7 +193,11 @@ mr_reader_read(
 {
 	struct ol_pending pending;
 	struct mr_view *made;
+	struct mb_draft *drafts;
 	const char *wanted;
+	uint64_t mark;
+	size_t draft_count;
+	size_t damaged;
 	size_t length;
 	int differs;
 	int same;
@@ -182,13 +221,30 @@ mr_reader_read(
 	if (error != 0)
 		return error;
 
+	/* The drafts on this computer; a drafts/ that cannot be read gives none. */
+	drafts = NULL;
+	draft_count = 0U;
+	error = mb_drafts_read(reader->directory, &drafts, &draft_count, &damaged);
+	if (error == ENOMEM) {
+		ol_pending_clear(&pending);
+		return error;
+	}
+
+	/* How far each message to send has come, which alone may change. */
+	mark = sends_stages(reader->db, &pending);
+
 	/* Nothing is made when nothing differs from the last view of this folder. */
 	same = 0;
 	if (reader->made != 0)
 		same = ol_pending_same(&reader->pending, &pending);
+	if (same != 0 && mark != reader->sends_mark)
+		same = 0;
+	if (same != 0)
+		same = drafts_same(reader, drafts, draft_count);
 	if (same != 0) {
 		differs = strcmp(reader->stream, wanted);
 		if (differs == 0) {
+			mb_drafts_free(drafts, draft_count);
 			ol_pending_clear(&pending);
 			return 0;
 		}
@@ -197,6 +253,15 @@ mr_reader_read(
 	/* Makes the view of the folder. */
 	error = view_make(reader, &pending, wanted, &made);
 	if (error != 0) {
+		mb_drafts_free(drafts, draft_count);
+		ol_pending_clear(&pending);
+		return error;
+	}
+
+	/* Gives the view the drafts, which it takes, and remembers them. */
+	error = drafts_take(reader, &pending, made, drafts, draft_count);
+	if (error != 0) {
+		mr_view_free(made);
 		ol_pending_clear(&pending);
 		return error;
 	}
@@ -205,6 +270,7 @@ mr_reader_read(
 	ol_pending_clear(&reader->pending);
 	reader->pending = pending;
 	memcpy(reader->stream, wanted, length + 1U);
+	reader->sends_mark = mark;
 	reader->made = 1;
 
 	/* Succeeded: the caller owns the view. */
@@ -274,6 +340,140 @@ mr_reader_body(
 }
 
 /*
+ * Reads the body of a message that is still to be sent, by its uuid in the
+ * last view.  The resident may take it from incoming/ into payload/ while it
+ * is looked for, so payload/ is looked at once more.  ENOENT when the message
+ * is not among them or its file is gone.
+ */
+int
+mr_reader_send_body(
+	struct mr_reader *reader,
+	const char *uuid,
+	struct mr_body *body)
+{
+	const struct ol_change *change;
+	const char *payload;
+	char path[PATH_MAX];
+	size_t at;
+	unsigned look;
+	int differs;
+	int error;
+
+	/* Gives the caller an empty body until it is read. */
+	if (body == NULL)
+		return EINVAL;
+	memset(body, 0, sizeof(*body));
+	if (reader == NULL || uuid == NULL)
+		return EINVAL;
+
+	/* Finds the message among those the last view was made of. */
+	change = NULL;
+	for (at = 0U; at < reader->pending.count && change == NULL; at++) {
+		if (reader->pending.changes[at].op != MB_OP_SEND)
+			continue;
+		differs = strcmp(reader->pending.changes[at].uuid, uuid);
+		if (differs == 0)
+			change = &reader->pending.changes[at];
+	}
+	if (change == NULL || change->payload == NULL)
+		return ENOENT;
+
+	/* payload/, then incoming/ where it is not taken yet, then payload/ again. */
+	for (look = 0U; look < 3U; look++) {
+		payload = change->payload;
+		if (look == 1U)
+			payload = NULL;
+		error = send_path(reader->directory, uuid, payload, path, sizeof(path));
+		if (error == ENOENT)
+			continue;
+		if (error != 0)
+			return error;
+		body->state = MB_BODY_THERE;
+		error = body_load(path, MB_BODY_WHOLE, body);
+		if (error != 0) {
+			mr_body_clear(body);
+			return error;
+		}
+		if (body->state != MB_BODY_NOT_ASKED)
+			return 0;
+	}
+
+	/* The file is nowhere. */
+	mr_body_clear(body);
+	return ENOENT;
+}
+
+/*
+ * Reads a message still to be sent as it is sent, from payload/ or, where it
+ * is not taken yet, incoming/; payload/ once more, as the resident may take it
+ * meanwhile.  payload: the change's.  ENOENT when its file is nowhere.
+ */
+int
+mr_send_raw(
+	const char *directory,
+	const char *uuid,
+	const char *payload,
+	char **raw,
+	size_t *length)
+{
+	const char *name;
+	char path[PATH_MAX];
+	unsigned look;
+	int error;
+
+	/* Gives the caller nothing on every failure. */
+	if (directory == NULL || uuid == NULL || raw == NULL || length == NULL)
+		return EINVAL;
+	*raw = NULL;
+	*length = 0;
+
+	for (look = 0U; look < 3U; look++) {
+		name = payload;
+		if (look == 1U)
+			name = NULL;
+		error = send_path(directory, uuid, name, path, sizeof(path));
+		if (error == 0)
+			error = send_file(path, raw, length);
+		if (error != ENOENT)
+			return error;
+	}
+
+	return ENOENT;
+}
+
+/*
+ * Tells what a draft of the account is next to the changes that wait, and
+ * marks it unsure when it may have been sent already.
+ */
+int
+mr_reader_draft_state(
+	struct mr_reader *reader,
+	struct mb_draft *draft,
+	unsigned *state)
+{
+	struct ol_pending pending;
+	int unsure;
+	int error;
+
+	if (reader == NULL || draft == NULL || state == NULL)
+		return EINVAL;
+
+	/* The changes that wait now. */
+	error = ol_pending_read(reader->db, reader->directory, &pending);
+	if (error != 0)
+		return error;
+	error = mb_draft_state(reader->db, pending.changes, pending.count, draft, state, &unsure);
+	ol_pending_clear(&pending);
+	if (error != 0)
+		return error;
+	if (unsure != 0)
+		draft->unsure = 1;
+
+	/* Succeeded: the state is told. */
+	return 0;
+}
+
+/*
  * Closes a reader and releases what it remembers.
  */
 void
@@ -284,6 +484,7 @@ mr_reader_close(
 	if (reader == NULL)
 		return;
 
+	free(reader->seen);
 	ol_pending_clear(&reader->pending);
 	ol_db_close(reader->db);
 	free(reader->directory);
@@ -310,6 +511,12 @@ mr_view_free(
 	}
 
 	free(view->lines);
+	mb_drafts_free(view->drafts, view->draft_count);
+	free(view->draft_moving);
+	for (at = 0U; at < view->send_count; at++)
+		send_clear(&view->sends[at]);
+	free(view->sends);
+	free(view->going);
 	mb_folders_free(view->folders, view->folder_count);
 	free(view);
 }
@@ -327,6 +534,96 @@ mr_body_clear(
 
 	ml_mime_release(&body->parsed);
 	memset(body, 0, sizeof(*body));
+}
+
+/* Whether the drafts are those of the last view, saved at the same times. */
+static int
+drafts_same(
+	const struct mr_reader *reader,
+	const struct mb_draft *drafts,
+	size_t count)
+{
+	size_t index;
+	int differs;
+
+	if (count != reader->seen_count)
+		return 0;
+
+	for (index = 0U; index < count; index++) {
+		differs = strcmp(drafts[index].uuid, reader->seen[index].uuid);
+		if (differs != 0 || drafts[index].saved != reader->seen[index].saved)
+			return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * Puts the drafts that are the user's into the view, with those still being
+ * taken back from a send that waits (marked as moving), and names those that
+ * were sent.  Takes drafts, also when it fails.
+ */
+static int
+drafts_take(
+	struct mr_reader *reader,
+	const struct ol_pending *pending,
+	struct mr_view *view,
+	struct mb_draft *drafts,
+	size_t count)
+{
+	struct seen_draft *seen;
+	size_t index;
+	unsigned state;
+	int unsure;
+	int error;
+
+	/* What this view is made of, and room for both lists. */
+	seen = calloc(count + 1U, sizeof(*seen));
+	view->going = calloc(count + 1U, sizeof(view->going[0]));
+	view->draft_moving = calloc(count + 1U, sizeof(view->draft_moving[0]));
+	if (seen == NULL || view->going == NULL || view->draft_moving == NULL) {
+		free(seen);
+		mb_drafts_free(drafts, count);
+		return ENOMEM;
+	}
+
+	/* Each draft's state; one that cannot be told is shown. */
+	for (index = 0U; index < count; index++) {
+		(void)snprintf(seen[index].uuid, sizeof(seen[index].uuid), "%s", drafts[index].uuid);
+		seen[index].saved = drafts[index].saved;
+		state = MB_DRAFT_MINE;
+		unsure = 0;
+		error = mb_draft_state(reader->db, pending->changes, pending->count, &drafts[index], &state, &unsure);
+		if (error != 0)
+			state = MB_DRAFT_MINE;
+		if (unsure != 0)
+			drafts[index].unsure = 1;
+
+		/* Sent: named for the caller to remove. */
+		if (state == MB_DRAFT_GOING) {
+			(void)snprintf(view->going[view->going_count], sizeof(view->going[0]), "%s", drafts[index].uuid);
+			view->going_count++;
+		}
+
+		/* The user's, or becoming so: it stays in the list, moved down over those left out. */
+		if (state == MB_DRAFT_MINE || state == MB_DRAFT_MOVING) {
+			view->draft_moving[view->draft_count] = state == MB_DRAFT_MOVING;
+			drafts[view->draft_count] = drafts[index];
+			view->draft_count++;
+			if (view->draft_count != index + 1U)
+				mb_draft_init(&drafts[index]);
+			continue;
+		}
+		mb_draft_clear(&drafts[index]);
+	}
+	view->drafts = drafts;
+
+	free(reader->seen);
+	reader->seen = seen;
+	reader->seen_count = count;
+
+	/* Succeeded: the view has the drafts. */
+	return 0;
 }
 
 /* Makes a view of one folder from the table and the changes that wait. */
@@ -378,8 +675,11 @@ reading_fill(
 
 	view = reading->view;
 
-	/* Indexes the changes by the message they are of. */
+	/* Indexes the changes by the message they are of, and takes the messages to send. */
 	error = changes_index(reading, pending);
+	if (error != 0)
+		return error;
+	error = sends_collect(reading, pending);
 	if (error != 0)
 		return error;
 
@@ -431,7 +731,7 @@ reading_fill(
 	return 0;
 }
 
-/* Lists the changes that are not sends, by message and order, and counts the refused. */
+/* Lists the changes that are not sends, by message and order, and counts the refused and the messages not sent. */
 static int
 changes_index(
 	struct reading *reading,
@@ -486,6 +786,406 @@ change_order(
 	if (left > right)
 		return 1;
 
+	return 0;
+}
+
+/*
+ * Takes the messages still to be sent, in the Outbox's order: those that wait
+ * for the user first, then the others, each the newest put first.  One the
+ * service accepted, of which only the copy into Sent is left, is left out.
+ */
+static int
+sends_collect(
+	struct reading *reading,
+	const struct ol_pending *pending)
+{
+	const struct ol_change *change;
+	struct mail_stage stage;
+	struct mr_send made;
+	struct mr_view *view;
+	size_t place;
+	size_t at;
+	int maybe;
+	int sent;
+	int error;
+
+	/* Room for every change. */
+	view = reading->view;
+	view->sends = calloc(pending->count + 1U, sizeof(*view->sends));
+	if (view->sends == NULL)
+		return ENOMEM;
+
+	for (at = 0U; at < pending->count; at++) {
+		change = &pending->changes[at];
+		if (change->op != MB_OP_SEND)
+			continue;
+
+		/* How far it came; a record that cannot be read says it may have arrived. */
+		error = mail_stage_read(reading->db, change->uuid, &stage);
+		if (error == ENOMEM)
+			return error;
+		maybe = stage.maybe;
+		if (error != 0 && error != ENOENT)
+			maybe = 1;
+		sent = stage.stage == MAIL_STAGE_SENT;
+		mail_stage_clear(&stage);
+		if (sent)
+			continue;
+
+		/* Its words. */
+		error = send_take(&made, change, maybe);
+		if (error != 0)
+			return error;
+		if (made.state == MR_SEND_BLOCKED)
+			view->unsent++;
+
+		/* In its place among those taken. */
+		place = send_place(view, &made);
+		memmove(&view->sends[place + 1U], &view->sends[place], (view->send_count - place) * sizeof(*view->sends));
+		view->sends[place] = made;
+		view->send_count++;
+	}
+
+	/* Succeeded: every message still to be sent is there. */
+	return 0;
+}
+
+/* Makes what the Outbox shows of one change to send; maybe: it may have arrived. */
+static int
+send_take(
+	struct mr_send *send,
+	const struct ol_change *change,
+	int maybe)
+{
+	const struct mj_value *member;
+	const char *subject;
+	int error;
+
+	/* What the change says of itself. */
+	memset(send, 0, sizeof(*send));
+	send->seq = change->seq;
+	(void)snprintf(send->uuid, sizeof(send->uuid), "%s", change->uuid);
+	(void)snprintf(send->word, sizeof(send->word), "%s", change->error);
+	send->added = change->added;
+	if (change->unsure != 0 || maybe != 0)
+		send->unsure = 1;
+
+	/* How it stands. */
+	send->state = MR_SEND_WAITS;
+	if (change->state == OL_CHANGE_SENDING)
+		send->state = MR_SEND_AT_WORK;
+	if (change->unsure != 0)
+		send->state = MR_SEND_CHECKS;
+	if (change->state == OL_CHANGE_BLOCKED)
+		send->state = MR_SEND_BLOCKED;
+
+	/* Its receivers, its subject and the service's details. */
+	error = send_receivers(change->patch, &send->to);
+	if (error == 0) {
+		subject = "";
+		member = NULL;
+		if (change->patch != NULL)
+			member = mj_get(change->patch, "subject");
+		if (member != NULL && member->type == MJ_STRING && member->text != NULL)
+			subject = member->text;
+		send->subject = strdup(subject);
+		if (send->subject == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0)
+		error = send_detail(change->detail, &send->detail);
+	if (error != 0) {
+		send_clear(send);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the words. */
+	return 0;
+}
+
+/* Joins the receivers of a send's patch as "a@example.com, b@example.com". */
+static int
+send_receivers(
+	struct mj_value *patch,
+	char **text)
+{
+	const struct mj_value *list;
+	const struct mj_value *one;
+	const char *between;
+	char *made;
+	size_t room;
+	size_t at;
+	int written;
+
+	/* The list of the patch; none gives no words. */
+	list = NULL;
+	if (patch != NULL)
+		list = mj_get(patch, "to");
+	one = NULL;
+	if (list != NULL && list->type == MJ_ARRAY)
+		one = list->child;
+
+	/* The room the words take. */
+	room = 1U;
+	for (; one != NULL; one = one->next) {
+		if (one->type == MJ_STRING && one->text != NULL)
+			room += strlen(one->text) + 2U;
+	}
+	made = malloc(room);
+	if (made == NULL)
+		return ENOMEM;
+	made[0] = '\0';
+
+	/* Each receiver after the one before. */
+	at = 0U;
+	between = "";
+	one = NULL;
+	if (list != NULL && list->type == MJ_ARRAY)
+		one = list->child;
+	for (; one != NULL; one = one->next) {
+		if (one->type != MJ_STRING || one->text == NULL)
+			continue;
+		written = snprintf(made + at, room - at, "%s%s", between, one->text);
+		if (written < 0 || (size_t)written >= room - at)
+			break;
+		at += (size_t)written;
+		between = ", ";
+	}
+
+	/* Succeeded: the caller owns the words. */
+	*text = made;
+	return 0;
+}
+
+/* Makes the lines of the details a change kept, as they are shown and copied; NULL for none. */
+static int
+send_detail(
+	const char *json,
+	char **lines)
+{
+	struct ol_detail detail;
+	char *made;
+	int error;
+
+	/* A change without details has none to show. */
+	*lines = NULL;
+	if (json == NULL)
+		return 0;
+	error = ol_detail_read(json, &detail);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return 0;
+
+	/* The lines; an empty text is none. */
+	made = calloc(1U, SEND_DETAIL_ROOM);
+	if (made == NULL)
+		return ENOMEM;
+	(void)ol_detail_lines(&detail, made, SEND_DETAIL_ROOM);
+	if (made[0] == '\0') {
+		free(made);
+		return 0;
+	}
+
+	/* Succeeded: the caller owns the lines. */
+	*lines = made;
+	return 0;
+}
+
+/* Finds where a message to send goes among those already in order; one of the same time goes before those taken before it. */
+static size_t
+send_place(
+	const struct mr_view *view,
+	const struct mr_send *send)
+{
+	const struct mr_send *other;
+	size_t at;
+	int blocked;
+	int other_blocked;
+
+	blocked = send->state == MR_SEND_BLOCKED;
+	for (at = 0U; at < view->send_count; at++) {
+		other = &view->sends[at];
+		other_blocked = other->state == MR_SEND_BLOCKED;
+		if (blocked && !other_blocked)
+			break;
+		if (blocked == other_blocked && send->added >= other->added)
+			break;
+	}
+
+	return at;
+}
+
+/* Releases the words of a message to send. */
+static void
+send_clear(
+	struct mr_send *send)
+{
+	free(send->detail);
+	free(send->to);
+	free(send->subject);
+	send->detail = NULL;
+	send->to = NULL;
+	send->subject = NULL;
+}
+
+/* Mixes how far each message to send has come, which may change while the changes themselves do not. */
+static uint64_t
+sends_stages(
+	struct ol_db *db,
+	const struct ol_pending *pending)
+{
+	const struct ol_change *change;
+	struct mail_stage stage;
+	uint64_t mark;
+	uint64_t value;
+	size_t at;
+	int error;
+
+	mark = 14695981039346656037ULL;
+	for (at = 0U; at < pending->count; at++) {
+		change = &pending->changes[at];
+		if (change->op != MB_OP_SEND)
+			continue;
+		error = mail_stage_read(db, change->uuid, &stage);
+		value = (uint64_t)stage.stage * 8U;
+		if (stage.maybe != 0)
+			value += 1U;
+		if (change->unsure != 0)
+			value += 2U;
+		if (error != 0 && error != ENOENT)
+			value += 4U;
+		mail_stage_clear(&stage);
+		mark = (mark ^ value) * 1099511628211ULL;
+	}
+
+	return mark;
+}
+
+/*
+ * Names the file of a message to send: payload/<payload>, or with no payload
+ * name the one of incoming/ that ends with "-<uuid>.data".  ENOENT when there
+ * is none.
+ */
+static int
+send_path(
+	const char *directory,
+	const char *uuid,
+	const char *payload,
+	char *path,
+	size_t room)
+{
+	char incoming[PATH_MAX];
+	char end[48];
+	struct dirent *entry;
+	DIR *opened;
+	size_t length;
+	size_t tail;
+	int written;
+	int differs;
+	int error;
+
+	/* A taken one is named by the change; only a plain name is followed. */
+	if (payload != NULL) {
+		if (strchr(payload, '/') != NULL || payload[0] == '.')
+			return EINVAL;
+		written = snprintf(path, room, "%s/payload/%s", directory, payload);
+		if (written < 0 || (size_t)written >= room)
+			return ENAMETOOLONG;
+		return 0;
+	}
+
+	/* One not taken is named by when it was put and by its uuid. */
+	written = snprintf(incoming, sizeof(incoming), "%s/incoming", directory);
+	if (written < 0 || (size_t)written >= sizeof(incoming))
+		return ENAMETOOLONG;
+	opened = opendir(incoming);
+	if (opened == NULL)
+		return errno;
+	(void)snprintf(end, sizeof(end), "-%s.data", uuid);
+	tail = strlen(end);
+	error = ENOENT;
+	for (;;) {
+		entry = readdir(opened);
+		if (entry == NULL)
+			break;
+		length = strlen(entry->d_name);
+		if (length <= tail)
+			continue;
+		differs = strcmp(entry->d_name + length - tail, end);
+		if (differs != 0)
+			continue;
+		error = 0;
+		written = snprintf(path, room, "%s/%s", incoming, entry->d_name);
+		if (written < 0 || (size_t)written >= room)
+			error = ENAMETOOLONG;
+		break;
+	}
+	(void)closedir(opened);
+	return error;
+}
+
+/* Reads a whole message's file; an empty one is not there. */
+static int
+send_file(
+	const char *path,
+	char **raw,
+	size_t *length)
+{
+	struct stat status;
+	char *bytes;
+	size_t size;
+	size_t done;
+	ssize_t got;
+	int descriptor;
+	int result;
+	int error;
+
+	/* Only a regular file, opened without waiting for a writer of a FIFO in its place. */
+	descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (descriptor < 0)
+		return errno;
+	result = fstat(descriptor, &status);
+	error = 0;
+	if (result != 0)
+		error = errno;
+	else if (!S_ISREG(status.st_mode))
+		error = EINVAL;
+	else if (status.st_size <= 0)
+		error = ENOENT;
+	else if ((uint64_t)status.st_size > (uint64_t)SEND_FILE_MAX)
+		error = EFBIG;
+	if (error != 0) {
+		(void)close(descriptor);
+		return error;
+	}
+	size = (size_t)status.st_size;
+	bytes = malloc(size + 1U);
+	if (bytes == NULL) {
+		(void)close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Every byte. */
+	for (done = 0; done < size; done += (size_t)got) {
+		got = read(descriptor, bytes + done, size - done);
+		if (got < 0 && errno == EINTR) {
+			got = 0;
+			continue;
+		}
+		if (got <= 0)
+			break;
+	}
+	(void)close(descriptor);
+	if (done != size) {
+		free(bytes);
+		return EIO;
+	}
+	bytes[size] = '\0';
+
+	/* Succeeded: the message is the caller's. */
+	*raw = bytes;
+	*length = size;
 	return 0;
 }
 

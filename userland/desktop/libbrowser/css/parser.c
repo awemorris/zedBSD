@@ -66,6 +66,8 @@ struct parser_state {
 	/* The text offset of each @import's at-keyword (size_t), in step with imports. */
 	struct wb_vector import_starts;
 	struct wb_vector font_faces;
+	/* The @font-palette-values rules (struct css_sheet_palette). */
+	struct wb_vector palettes;
 	struct wb_vector try_rules;
 	struct wb_vector keyframes;
 	struct wb_vector properties;
@@ -139,6 +141,12 @@ static PORTABLE_THREAD_LOCAL unsigned parser_arguments_depth;
 static PORTABLE_THREAD_LOCAL int parser_user_agent;
 
 /*
+ * Nonzero while the selectors of a sheet or of a script's list of a document in quirks mode are read: their class and id
+ * names are folded to ASCII lower case, as the elements' are where they are compared (cascade.c).
+ */
+static PORTABLE_THREAD_LOCAL int parser_fold_names;
+
+/*
  * What may follow a pseudo-element in its compound (PARSER_AFTER_*), plus one, while the arguments of a logical
  * pseudo-class after one are read: each is then one compound of what may follow it.  Zero elsewhere.
  */
@@ -187,7 +195,7 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "marker", CSS_PSEUDO_ELEMENT_MARKER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "backdrop", CSS_PSEUDO_ELEMENT_BACKDROP, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "placeholder", CSS_PSEUDO_ELEMENT_PLACEHOLDER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
-	{ "selection", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SELECTION },
+	{ "selection", CSS_PSEUDO_ELEMENT_SELECTION, PARSER_FORM_NAME, PARSER_AFTER_SELECTION },
 	{ "file-selector-button", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "cue", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME | PARSER_FORM_FUNCTION, PARSER_AFTER_ACTION },
 	{ "grammar-error", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
@@ -292,7 +300,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "user-invalid", CSS_PSEUDO_USER_INVALID },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
-	{ "hover", CSS_PSEUDO_HOVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_FOCUS },
+	{ "hover", CSS_PSEUDO_HOVER }, { "active", CSS_PSEUDO_ACTIVE }, { "focus", CSS_PSEUDO_FOCUS },
 	{ "focus-visible", CSS_PSEUDO_FOCUS_VISIBLE }, { "focus-within", CSS_PSEUDO_FOCUS_WITHIN },
 	{ "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
 	{ "fullscreen", CSS_PSEUDO_FULLSCREEN }, { "-webkit-full-screen", CSS_PSEUDO_FULLSCREEN },
@@ -342,9 +350,11 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
 static int parser_block_closer(int type);
+static int parser_close_value(struct wb_arena *arena, struct token_range *value);
 static int parser_declaration_value(struct token_range value, int custom);
 static int parser_whole_curly_decl(const struct css_token *tokens, size_t count, size_t colon, size_t *end_out);
 static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
+static int parser_attr_arguments(const struct css_token *tokens, size_t count, size_t index);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_rules_list(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -361,6 +371,7 @@ static int parser_initial_computed(struct wb_arena *arena, struct css_property_r
 static int parser_resolve_property_initial(struct css_sheet *sheet, struct css_property_rule *rule, css_url_resolver resolve, void *context);
 static int parser_resolve_image_set(struct css_image_set *set, css_url_resolver resolve, void *context);
 static int parser_resolve_declaration(struct css_declaration *declaration, css_url_resolver resolve, void *context);
+static void parser_keep_base(struct css_declaration *declaration, struct vm_string *base);
 static size_t parser_component_span(const struct css_token *tokens, size_t count);
 static int parser_ident_disallowed_custom(const struct css_token *token);
 static int parser_color_with_current(const struct css_token *tokens, size_t count, int *matched_out);
@@ -370,6 +381,13 @@ static int parser_syntax_parse(struct wb_arena *arena, const uint16_t *text, siz
 static int parser_syntax_matches_single(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 static int parser_value_independent(const struct css_token *tokens, size_t count, int check_dimensions);
 static int parser_descriptor_important(struct token_range value);
+static const struct css_token *parser_palette_name(const struct css_token *prelude, size_t prelude_count);
+static int parser_palette_parse(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name_tokens, size_t name_count, const struct css_token *body, size_t body_count, struct css_palette_rule *rule, int *valid);
+static int parser_palette_families(struct vm_heap *heap, struct wb_arena *arena, struct token_range value, struct vm_string ***families, size_t *family_count, int *valid);
+static int parser_palette_colors(struct wb_arena *arena, struct token_range value, struct css_palette_color **colors, size_t *color_count, int *valid);
+static int parser_palette_number(const struct css_token *token, uint32_t *number);
+static int parser_palette_absolute(struct token_range value);
+static size_t parser_palette_comma(struct token_range value, size_t start);
 static int parser_position_try(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_font_descriptor(struct parser_state *state, const struct css_token *name, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_family(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **family);
@@ -379,9 +397,14 @@ static int parser_font_style(const struct css_token *tokens, size_t count, int *
 static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
 static int parser_font_tech_list(const struct css_token *tokens, size_t count);
-static int parser_font_local(const struct css_token *tokens, size_t count);
+static int parser_font_local(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **name);
 static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
+static void parser_font_stretch(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
+static int parser_font_width(struct css_parse *parse, const struct css_token *token, float *width);
+static int parser_font_variations(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_keep_font_faces(struct parser_state *state);
+static int parser_keep_palettes(struct parser_state *state);
+static int parser_palette_rule(struct parser_state *state, const struct css_token *name_tokens, size_t name_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
 static uint32_t parser_selector_depth(const struct css_selector *selector);
 static int parser_selectors(struct vm_heap *heap, struct wb_arena *arena, struct token_range prelude, struct css_selector **selectors, size_t *count);
@@ -421,6 +444,8 @@ static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, str
 static int parser_all(struct wb_vector *list, struct token_range value, int important);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
+static int parser_measured_math(struct css_parse *parse, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
+static double parser_measure_as_pixels(void *context, int unit, double number);
 static int parser_takes_color(const struct css_token *name);
 static int parser_scheme_value(const struct css_token *name, struct token_range value);
 static int parser_current_value(struct token_range value);
@@ -560,6 +585,7 @@ parser_sheet_back(
 	wb_vector_init(&state.import_media, sizeof(struct css_media *));
 	wb_vector_init(&state.import_starts, sizeof(size_t));
 	wb_vector_init(&state.font_faces, sizeof(struct css_font_face));
+	wb_vector_init(&state.palettes, sizeof(struct css_sheet_palette));
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
 	wb_vector_init(&state.properties, sizeof(struct css_property_rule));
@@ -569,17 +595,23 @@ parser_sheet_back(
 	if (sheet->origin == CSS_ORIGIN_USER_AGENT)
 		parser_user_agent = 1;
 
+	/* A quirks-mode document's sheet names classes and ids without case. */
+	parser_fold_names = sheet->quirks;
+
 	/* Reads them. */
 	error = parser_rules(&state, tokens, count, NULL);
 
 	/* Takes the names back: nothing read after the sheet's rules may use them. */
 	parser_user_agent = 0;
+	parser_fold_names = 0;
 	if (error == 0)
 		error = parser_keep_imports(&state);
 	if (error == 0)
 		error = parser_keep_layers(&state);
 	if (error == 0)
 		error = parser_keep_font_faces(&state);
+	if (error == 0)
+		error = parser_keep_palettes(&state);
 	if (error == 0 && state.try_rules.count != 0) {
 		sheet->try_rules = wb_arena_alloc(&sheet->arena, state.try_rules.count * sizeof(struct css_try_rule));
 		if (sheet->try_rules == NULL)
@@ -592,6 +624,7 @@ parser_sheet_back(
 	wb_vector_release(&state.import_media);
 	wb_vector_release(&state.import_starts);
 	wb_vector_release(&state.font_faces);
+	wb_vector_release(&state.palettes);
 	if (error == 0 && state.keyframes.count != 0) {
 		sheet->keyframes = wb_arena_alloc(&sheet->arena, state.keyframes.count * sizeof(struct css_keyframes_rule));
 		if (sheet->keyframes == NULL)
@@ -952,16 +985,38 @@ css_sheet_wide(
 }
 
 /*
- * Parses a selector list a script gave (querySelector, matches and
- * closest).  Returns 0 with a list the caller frees with
- * css_query_destroy, EINVAL when the text is not a selector list (the
- * script's SyntaxError), or ENOMEM.
+ * Parses a selector list as css_query_parse_quirks does for a document in standards mode.
  */
 int
 css_query_parse(
 	struct vm_heap *heap,
 	const uint16_t *units,
 	size_t length,
+	struct css_query **query)
+{
+	int error;
+
+	/* Names keep their case. */
+	error = css_query_parse_quirks(heap, units, length, 0, query);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is the caller's. */
+	return 0;
+}
+
+/*
+ * Parses a selector list a script gave (querySelector, matches and
+ * closest) of a document in quirks mode when quirks is nonzero.  Returns 0
+ * with a list the caller frees with css_query_destroy, EINVAL when the text
+ * is not a selector list (the script's SyntaxError), or ENOMEM.
+ */
+int
+css_query_parse_quirks(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int quirks,
 	struct css_query **query)
 {
 	struct css_query *made;
@@ -997,7 +1052,9 @@ css_query_parse(
 	}
 
 	/* A list that does not parse is the script's syntax error. */
+	parser_fold_names = quirks;
 	error = parser_selectors(heap, &made->arena, range, &made->selectors, &made->count);
+	parser_fold_names = 0;
 	if (error != 0) {
 		css_query_destroy(made);
 		return error;
@@ -1290,6 +1347,7 @@ parser_resolve_declaration(
 {
 	struct css_value *item;
 	struct css_declared_filter *filter;
+	struct css_cursor_images *cursors;
 	struct vm_string *resolved;
 	size_t entry;
 	int error;
@@ -1335,6 +1393,21 @@ parser_resolve_declaration(
 				return error;
 			if (error == 0)
 				declaration->value.content->items[entry].text = resolved;
+		}
+		return 0;
+	}
+
+	/* A cursor carries a URL for each of its images. */
+	if (declaration->value.kind == CSS_VALUE_CURSOR && declaration->value.cursor_images != NULL) {
+		cursors = (struct css_cursor_images *)(uintptr_t)declaration->value.cursor_images;
+		for (entry = 0; entry < cursors->count && entry < CSS_CURSOR_IMAGES; entry++) {
+			if (cursors->urls[entry] == NULL)
+				continue;
+			error = resolve(context, cursors->urls[entry], &resolved);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0)
+				cursors->urls[entry] = resolved;
 		}
 		return 0;
 	}
@@ -1386,11 +1459,13 @@ parser_resolve_declaration(
 /*
  * Resolves every URL the sheet's declarations name (those of its keyframes too, and its imports)
  * with the caller's resolver, so that they no longer depend on where the
- * sheet came from.
+ * sheet came from.  A declaration whose value is known only per element (one
+ * with var(), and a custom property) keeps base for that time.
  */
 int
 css_sheet_resolve_urls(
 	struct css_sheet *sheet,
+	struct vm_string *base,
 	css_url_resolver resolve,
 	void *context)
 {
@@ -1404,6 +1479,7 @@ css_sheet_resolve_urls(
 	/* The declarations of every rule. */
 	for (rule = 0; rule < sheet->rule_count; rule++) {
 		for (position = 0; position < sheet->rules[rule].declaration_count; position++) {
+			parser_keep_base(&sheet->rules[rule].declarations[position], base);
 			error = parser_resolve_declaration(&sheet->rules[rule].declarations[position], resolve, context);
 			if (error != 0)
 				return error;
@@ -1415,6 +1491,7 @@ css_sheet_resolve_urls(
 		for (entry = 0; entry < sheet->keyframes[rule].frame_count; entry++) {
 			frame = &sheet->keyframes[rule].frames[entry];
 			for (position = 0; position < frame->declaration_count; position++) {
+				parser_keep_base(&frame->declarations[position], base);
 				error = parser_resolve_declaration(&frame->declarations[position], resolve, context);
 				if (error != 0)
 					return error;
@@ -1431,9 +1508,11 @@ css_sheet_resolve_urls(
 			sheet->imports[position] = resolved;
 	}
 
-	/* The sources of the @font-face rules. */
+	/* The sources of the @font-face rules (a local() source's name is no URL). */
 	for (rule = 0; rule < sheet->font_face_count; rule++) {
 		for (position = 0; position < sheet->font_faces[rule].source_count; position++) {
+			if (sheet->font_faces[rule].formats[position] == CSS_FONT_FORMAT_LOCAL)
+				continue;
 			error = resolve(context, sheet->font_faces[rule].sources[position], &resolved);
 			if (error == ENOMEM)
 				return error;
@@ -1453,11 +1532,66 @@ css_sheet_resolve_urls(
 	return 0;
 }
 
+/* Keeps where a declaration was written when its value is known only per element. */
+static void
+parser_keep_base(
+	struct css_declaration *declaration,
+	struct vm_string *base)
+{
+	/* Only a var() declaration and a custom property end with values resolved later. */
+	if (declaration->property == CSS_PROP_PENDING || declaration->property == CSS_PROP_CUSTOM)
+		declaration->base = base;
+}
+
 /* Resolves relative <url> and <image> tokens inside a registered property's initial value. */
 static int
 parser_resolve_property_initial(
 	struct css_sheet *sheet,
 	struct css_property_rule *rule,
+	css_url_resolver resolve,
+	void *context)
+{
+	int takes_url;
+
+	/* Only a syntax that takes URLs has any. */
+	if (sheet->heap == NULL || rule->initial == NULL || rule->initial_count == 0U)
+		return 0;
+	takes_url = css_property_rule_takes_url(rule);
+	if (!takes_url)
+		return 0;
+	return css_resolve_token_urls(sheet->heap, &sheet->arena, &rule->initial, rule->initial_count, resolve, context);
+}
+
+/* Tells whether a registered property's syntax takes a URL (<url> or <image>). */
+int
+css_property_rule_takes_url(
+	const struct css_property_rule *rule)
+{
+	size_t branch;
+
+	/* The universal syntax keeps what was written. */
+	if (rule->syntax == CSS_SYNTAX_ANY)
+		return 0;
+	if (rule->syntax == CSS_SYNTAX_URL || rule->syntax == CSS_SYNTAX_IMAGE)
+		return 1;
+	for (branch = 0U; branch < rule->component_count; branch++) {
+		if (rule->components[branch].kind == CSS_SYNTAX_URL || rule->components[branch].kind == CSS_SYNTAX_IMAGE)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Makes the URLs of a list of tokens (url() tokens and url() of a string)
+ * absolute with resolve: *tokens is replaced by a copy in the arena when one
+ * changes, its new texts in the arena too.
+ */
+int
+css_resolve_token_urls(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const struct css_token **tokens,
+	size_t count,
 	css_url_resolver resolve,
 	void *context)
 {
@@ -1468,42 +1602,30 @@ parser_resolve_property_initial(
 	uint16_t *kept;
 	size_t index;
 	size_t target;
-	size_t branch;
-	int needs_url;
 	int is_url_fn;
 	int error;
 
-	if (sheet->heap == NULL || rule->initial == NULL || rule->initial_count == 0U || rule->syntax == CSS_SYNTAX_ANY)
-		return 0;
-	needs_url = rule->syntax == CSS_SYNTAX_URL || rule->syntax == CSS_SYNTAX_IMAGE;
-	for (branch = 0U; !needs_url && branch < rule->component_count; branch++) {
-		if (rule->components[branch].kind == CSS_SYNTAX_URL || rule->components[branch].kind == CSS_SYNTAX_IMAGE)
-			needs_url = 1;
-	}
-	if (!needs_url)
-		return 0;
-
-	/* Copies the token array on demand so resolved URLs stay in the sheet arena. */
+	/* Copies the token array on demand so resolved URLs stay in the arena. */
 	copy = NULL;
-	for (index = 0U; index < rule->initial_count; index++) {
-		target = rule->initial_count;
+	for (index = 0U; index < count; index++) {
+		target = count;
 		is_url_fn = 0;
-		if (rule->initial[index].type == CSS_TOKEN_FUNCTION)
-			is_url_fn = css_ident_equal(&rule->initial[index], "url");
-		if (rule->initial[index].type == CSS_TOKEN_URL) {
+		if ((*tokens)[index].type == CSS_TOKEN_FUNCTION)
+			is_url_fn = css_ident_equal(&(*tokens)[index], "url");
+		if ((*tokens)[index].type == CSS_TOKEN_URL) {
 			target = index;
 		} else if (is_url_fn) {
 			target = index + 1U;
-			while (target < rule->initial_count && rule->initial[target].type == CSS_TOKEN_WHITESPACE)
+			while (target < count && (*tokens)[target].type == CSS_TOKEN_WHITESPACE)
 				target++;
-			if (target >= rule->initial_count || rule->initial[target].type != CSS_TOKEN_STRING)
-				target = rule->initial_count;
+			if (target >= count || (*tokens)[target].type != CSS_TOKEN_STRING)
+				target = count;
 		}
-		if (target >= rule->initial_count)
+		if (target >= count)
 			continue;
 
 		/* Allocates a fixed string so a GC inside the resolver cannot relocate it. */
-		raw = vm_string_fixed_units(sheet->heap, rule->initial[target].text, rule->initial[target].length);
+		raw = vm_string_fixed_units(heap, (*tokens)[target].text, (*tokens)[target].length);
 		if (raw == NULL)
 			return ENOMEM;
 		resolved = NULL;
@@ -1519,15 +1641,15 @@ parser_resolve_property_initial(
 			return error;
 		}
 		if (copy == NULL) {
-			copy = wb_arena_alloc(&sheet->arena, rule->initial_count * sizeof(*copy));
+			copy = wb_arena_alloc(arena, count * sizeof(*copy));
 			if (copy == NULL) {
 				wb_units_release(&units);
 				return ENOMEM;
 			}
-			memcpy(copy, rule->initial, rule->initial_count * sizeof(*copy));
-			rule->initial = copy;
+			memcpy(copy, *tokens, count * sizeof(*copy));
+			*tokens = copy;
 		}
-		kept = wb_arena_alloc(&sheet->arena, (units.length > 0U ? units.length : 1U) * sizeof(*kept));
+		kept = wb_arena_alloc(arena, (units.length > 0U ? units.length : 1U) * sizeof(*kept));
 		if (kept == NULL) {
 			wb_units_release(&units);
 			return ENOMEM;
@@ -1685,6 +1807,7 @@ parser_declaration_value(
 	int closer;
 	int type;
 	int valid_var;
+	int valid_attr;
 
 	/* Inspects each token while tracking open delimiters. */
 	depth = 0;
@@ -1697,6 +1820,11 @@ parser_declaration_value(
 		if (type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "var")) {
 			valid_var = parser_var_arguments(value.tokens, value.count, index);
 			if (!valid_var)
+				return 0;
+		}
+		if (type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "attr")) {
+			valid_attr = parser_attr_arguments(value.tokens, value.count, index);
+			if (!valid_attr)
 				return 0;
 		}
 
@@ -1815,6 +1943,74 @@ parser_var_arguments(
 		return 0;
 
 	return 1;
+}
+
+/*
+ * Checks the arguments of the attr() at tokens[index]: a name, then at most
+ * one of type(<syntax>), raw-string, number, a unit's name or %, then a
+ * comma and a fallback or the end.  0 for another form, which makes the
+ * declaration none.
+ */
+static int
+parser_attr_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index)
+{
+	const struct css_syntax_component *components;
+	struct wb_arena scratch;
+	size_t components_count;
+	size_t part;
+	size_t pos;
+	size_t limit;
+	size_t end;
+	size_t close;
+	int kind;
+	int error;
+	int valid;
+
+	/* Finds the closing parenthesis of this attr(). */
+	end = parser_skip_block(tokens, count, index);
+	limit = end;
+	if (end > index + 1U && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		limit = end - 1U;
+
+	/* The attribute's name. */
+	pos = index + 1U;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos >= limit || tokens[pos].type != CSS_TOKEN_IDENT)
+		return 0;
+	pos++;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+
+	/* The type, which is a syntax in type() read as @property reads one (but no URL), a unit's name or %. */
+	if (pos < limit && tokens[pos].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[pos], "type")) {
+		close = parser_skip_block(tokens, limit, pos);
+		if (close > pos + 1U && tokens[close - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+			close--;
+		wb_arena_init(&scratch, 256U);
+		error = css_syntax_parse_tokens(&scratch, tokens + pos + 1U, close - pos - 1U, &kind, &components, &components_count);
+		valid = error == 0 || error == ENOMEM;
+		for (part = 0; error == 0 && valid && part < components_count; part++) {
+			if (components[part].kind == CSS_SYNTAX_URL)
+				valid = 0;
+		}
+		if (error == 0 && kind == CSS_SYNTAX_URL)
+			valid = 0;
+		wb_arena_release(&scratch);
+		if (!valid)
+			return 0;
+		pos = parser_skip_block(tokens, limit, pos);
+	} else if (pos < limit && (tokens[pos].type == CSS_TOKEN_IDENT || (tokens[pos].type == CSS_TOKEN_DELIM && tokens[pos].delim == '%'))) {
+		pos++;
+	}
+
+	/* Then the end or a comma, whatever the fallback after it is. */
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	return pos >= limit || tokens[pos].type == CSS_TOKEN_COMMA;
 }
 
 /* Skips an at-rule: to its semicolon, or past its block. */
@@ -2244,6 +2440,7 @@ parser_at_rule(
 	int is_keyframes;
 	int is_property;
 	int is_starting;
+	int is_palette;
 	int is_kept;
 	int outer_starting;
 	int holds;
@@ -2275,13 +2472,13 @@ parser_at_rule(
 	is_keyframes = css_ident_equal(&tokens[0], "keyframes") || css_ident_equal(&tokens[0], "-webkit-keyframes");
 	is_property = css_ident_equal(&tokens[0], "property");
 	is_starting = css_ident_equal(&tokens[0], "starting-style");
+	is_palette = css_ident_equal(&tokens[0], "font-palette-values");
 
 	/* The rules the CSSOM keeps that are not acted on here: their block ends the place of an @import all the same. */
 	is_kept = css_ident_equal(&tokens[0], "page") || css_ident_equal(&tokens[0], "counter-style") ||
-	    css_ident_equal(&tokens[0], "font-feature-values") || css_ident_equal(&tokens[0], "font-palette-values") ||
-	    css_ident_equal(&tokens[0], "view-transition");
+	    css_ident_equal(&tokens[0], "font-feature-values") || css_ident_equal(&tokens[0], "view-transition");
 	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes &&
-	    !is_property && !is_starting && !is_kept)
+	    !is_property && !is_starting && !is_palette && !is_kept)
 		return 0;
 	open = 1;
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY) {
@@ -2307,7 +2504,7 @@ parser_at_rule(
 	}
 
 	/* In a style rule, and right in an @scope nested in one, only the blocks that group rules count. */
-	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try))
+	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try || is_palette))
 		return 0;
 
 	/* What is before the block.  An @layer block with a bad name is dropped, as if it were not there: an @import may still follow. */
@@ -2337,6 +2534,12 @@ parser_at_rule(
 		if (error == ENOMEM)
 			return error;
 		return 0;
+	}
+
+	/* An @font-palette-values block's descriptors (kept with the media list it is nested in). */
+	if (is_palette) {
+		error = parser_palette_rule(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
+		return error;
 	}
 
 	/* An @keyframes block's keyframes, kept under its name (with the media list it is nested in). */
@@ -2427,9 +2630,56 @@ parser_at_rule(
 	return 0;
 }
 
+/* Whether a token is a keyframe offset (from, to or a percentage from 0% to 100%), which is stored in *offset. */
+static int
+parser_keyframe_offset(
+	const struct css_token *token,
+	float *offset)
+{
+	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "from")) {
+		*offset = 0.0f;
+		return 1;
+	}
+	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "to")) {
+		*offset = 1.0f;
+		return 1;
+	}
+	if (token->type == CSS_TOKEN_PERCENTAGE && token->number >= 0 && token->number <= 100) {
+		*offset = (float)(token->number / 100.0);
+		return 1;
+	}
+
+	/* Anything else is no offset. */
+	return 0;
+}
+
+/* Whether tokens[start..end) is a list of keyframe offsets separated by commas. */
+static int
+parser_keyframe_list(
+	const struct css_token *tokens,
+	size_t start,
+	size_t end)
+{
+	float offset;
+	size_t at;
+	int wanted;
+
+	/* An offset and a comma take turns, an offset first and last. */
+	wanted = 1;
+	for (at = start; at < end; at++) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (wanted ? !parser_keyframe_offset(&tokens[at], &offset) : tokens[at].type != CSS_TOKEN_COMMA)
+			return 0;
+		wanted = !wanted;
+	}
+	return !wanted;
+}
+
 /*
  * Reads an @keyframes rule: its name (an identifier or a string) and its keyframes, each a list of offsets (from, to or
- * a percentage) with the declarations of its block (one keyframe a offset).
+ * a percentage) with the declarations of its block (one keyframe a offset).  A keyframe whose list holds anything else
+ * is dropped.
  */
 static int
 parser_keyframes(
@@ -2479,6 +2729,10 @@ parser_keyframes(
 		if (open >= body_count)
 			break;
 		end = parser_skip_block(body, body_count, open);
+		if (!parser_keyframe_list(body, index, open)) {
+			index = end;
+			continue;
+		}
 		block.tokens = body + open + 1U;
 		block.count = end - open - 1U;
 		if (block.count > 0 && block.tokens[block.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
@@ -2490,13 +2744,7 @@ parser_keyframes(
 
 		/* One keyframe for each offset of the list. */
 		for (at = index; at < open; at++) {
-			if (body[at].type == CSS_TOKEN_IDENT && css_ident_equal(&body[at], "from"))
-				frame.offset = 0.0f;
-			else if (body[at].type == CSS_TOKEN_IDENT && css_ident_equal(&body[at], "to"))
-				frame.offset = 1.0f;
-			else if (body[at].type == CSS_TOKEN_PERCENTAGE && body[at].number >= 0 && body[at].number <= 100)
-				frame.offset = (float)(body[at].number / 100.0);
-			else
+			if (!parser_keyframe_offset(&body[at], &frame.offset))
 				continue;
 			error = wb_vector_push(&frames, &frame);
 			if (error != 0)
@@ -3129,7 +3377,10 @@ parser_supports_group(
 	if (inner_count > 0 && tokens[count - 1U].type == CSS_TOKEN_CLOSE_PAREN)
 		inner_count--;
 
-	/* at-rule() holds when this pass acts on the at-rule it names, selector() when it reads its selector list; other functions do not hold. */
+	/*
+	 * at-rule() holds when this pass acts on the at-rule it names, selector() when it reads its selector list, and
+	 * font-tech() and font-format() when a font of the one thing they name is read; other functions do not hold.
+	 */
 	if (tokens[0].type == CSS_TOKEN_FUNCTION) {
 		value.tokens = inner;
 		value.count = inner_count;
@@ -3143,6 +3394,11 @@ parser_supports_group(
 			}
 			return 0;
 		}
+		if (css_ident_equal(&tokens[0], "font-tech"))
+			return value.count == 1U && parser_font_tech_list(value.tokens, value.count);
+		if (css_ident_equal(&tokens[0], "font-format"))
+			return value.count == 1U && value.tokens[0].type == CSS_TOKEN_IDENT &&
+			    parser_font_format(&value.tokens[0]) != CSS_FONT_FORMAT_OTHER;
 		is_selector = css_ident_equal(&tokens[0], "selector");
 		if (!is_selector)
 			return 0;
@@ -4231,7 +4487,7 @@ parser_compound(
 		} else if (token->type == CSS_TOKEN_HASH && token->hash_is_id) {
 			/* An id selector. */
 			simple->kind = CSS_SIMPLE_ID;
-			simple->name = parser_atom(heap, token, 0);
+			simple->name = parser_atom(heap, token, parser_fold_names);
 			if (simple->name == NULL)
 				return ENOMEM;
 			*specificity += 1U << 16;
@@ -4240,7 +4496,7 @@ parser_compound(
 			/* A class selector. */
 			(*index)++;
 			simple->kind = CSS_SIMPLE_CLASS;
-			simple->name = parser_atom(heap, &tokens[*index], 0);
+			simple->name = parser_atom(heap, &tokens[*index], parser_fold_names);
 			if (simple->name == NULL)
 				return ENOMEM;
 			*specificity += 1U << 8;
@@ -5573,6 +5829,15 @@ parser_declarations(
 		if (keyframe && important)
 			continue;
 
+		/* The end of the text closes what the last value leaves open (a custom property keeps its text). */
+		if (end == block.count && !(name->length > 2U && name->text[0] == '-' && name->text[1] == '-')) {
+			error = parser_close_value(arena, &value);
+			if (error != 0) {
+				wb_vector_release(&list);
+				return error;
+			}
+		}
+
 		/* all gives its CSS-wide keyword to every longhand (a keyframe ignores it, as it does the animation shorthand). */
 		if (css_ident_equal(name, "all")) {
 			if (keyframe)
@@ -5618,6 +5883,14 @@ parser_declarations(
 			return error;
 		}
 
+		/* One whose math reads once its relative lengths are known waits for the element's font size. */
+		if (made == 0 && error != 0 && error != ENOMEM)
+			error = parser_measured_math(&parse, arena, name, value, expanded, &made);
+		if (error == ENOMEM) {
+			wb_vector_release(&list);
+			return error;
+		}
+
 		/* Keeps each longhand with the importance and quirks mode. */
 		for (item = 0; item < made; item++) {
 			expanded[item].important = important;
@@ -5652,6 +5925,55 @@ parser_declarations(
 }
 
 /*
+ * Closes the functions and blocks a value leaves open at its end, as the end of the text does: the value becomes a copy
+ * in the arena with their closing tokens.  A value nested deeper than the parser reads is left as it is.  0, or ENOMEM.
+ */
+static int
+parser_close_value(
+	struct wb_arena *arena,
+	struct token_range *value)
+{
+	int closers[PARSER_NEST_MAX];
+	struct css_token *closed;
+	size_t depth;
+	size_t index;
+	int closer;
+
+	/* The tokens that would close what is open, the innermost last. */
+	depth = 0;
+	for (index = 0; index < value->count; index++) {
+		closer = parser_block_closer(value->tokens[index].type);
+		if (closer >= 0) {
+			if (depth == PARSER_NEST_MAX)
+				return 0;
+			closers[depth++] = closer;
+		} else if (depth > 0 && value->tokens[index].type == closers[depth - 1U]) {
+			depth--;
+		}
+	}
+
+	/* Most values leave nothing open. */
+	if (depth == 0)
+		return 0;
+
+	/* The value with them. */
+	closed = wb_arena_alloc(arena, (value->count + depth) * sizeof(*closed));
+	if (closed == NULL)
+		return ENOMEM;
+	memcpy(closed, value->tokens, value->count * sizeof(*closed));
+	memset(closed + value->count, 0, depth * sizeof(*closed));
+	value->tokens = closed;
+	while (depth > 0) {
+		depth--;
+		closed[value->count].type = closers[depth];
+		value->count++;
+	}
+
+	/* Succeeded: every block of the value is closed. */
+	return 0;
+}
+
+/*
  * Reads the all shorthand: one CSS-wide keyword, which every longhand but direction takes (the custom properties keep theirs).
  * Its declarations go onto the list with the importance; EINVAL drops any other value.
  */
@@ -5676,6 +5998,7 @@ parser_all(
 	 */
 	for (property = 0; property < CSS_PROP_COUNT; property++) {
 		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||
+		    property == CSS_PROP_OVERSCROLL_INLINE || property == CSS_PROP_OVERSCROLL_BLOCK ||
 		    (property >= CSS_PROP_MARGIN_INLINE_START && property <= CSS_PROP_MARGIN_BLOCK_END) ||
 		    (property >= CSS_PROP_PADDING_INLINE_START && property <= CSS_PROP_MAX_BLOCK_SIZE) ||
 		    (property >= CSS_PROP_SCROLL_MARGIN_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END) ||
@@ -5732,7 +6055,7 @@ parser_special(
 	is_var = 0;
 	for (index = 0; index < value.count && !is_var; index++) {
 		if (value.tokens[index].type == CSS_TOKEN_FUNCTION)
-			is_var = css_ident_equal(&value.tokens[index], "var") || css_ident_equal(&value.tokens[index], "sign") ||
+			is_var = css_ident_equal(&value.tokens[index], "var") ||
 			    css_ident_equal(&value.tokens[index], "sibling-index") || css_ident_equal(&value.tokens[index], "sibling-count");
 	}
 
@@ -5875,6 +6198,58 @@ parser_substitutes_late(
 		}
 	}
 	return late;
+}
+
+/*
+ * Keeps a declaration the parser refused as tokens when it reads with its
+ * relative lengths taken as pixels: its math is worked out with the
+ * element's font size.  *made is 0 (and EINVAL given) for one that is
+ * invalid all the same; ENOMEM.
+ */
+static int
+parser_measured_math(
+	struct css_parse *parse,
+	struct wb_arena *arena,
+	const struct css_token *name,
+	struct token_range value,
+	struct css_declaration *out,
+	size_t *made)
+{
+	const struct css_token *measured;
+	int found;
+	int error;
+
+	/* Only a value with a length to measure can read another way. */
+	*made = 0;
+	error = css_math_measure(arena, value.tokens, value.count, parser_measure_as_pixels, NULL, &measured, &found);
+	if (error != 0)
+		return error;
+	if (!found)
+		return EINVAL;
+
+	/* The trial's declarations are not kept. */
+	error = css_parse_value(parse, measured, value.count, name, out, made, PARSER_EXPANSION_MAX);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0 || *made == 0) {
+		*made = 0;
+		return EINVAL;
+	}
+
+	/* Succeeded: the value waits as it was written. */
+	return parser_keep_pending(arena, name, value, &out[0], made);
+}
+
+/* Takes a number of a relative unit as that number of pixels (a value read only to tell whether it is one). */
+static double
+parser_measure_as_pixels(
+	void *context,
+	int unit,
+	double number)
+{
+	(void)context;
+	(void)unit;
+	return number;
 }
 
 /*
@@ -6263,7 +6638,7 @@ parser_font_face(
 	}
 
 	/* A face without a family or a source names nothing to load. */
-	if (face.family == NULL || (face.source_count == 0 && !face.local_only)) {
+	if (face.family == NULL || face.source_count == 0) {
 		wb_units_release(&descriptors);
 		return 0;
 	}
@@ -6362,6 +6737,18 @@ parser_font_descriptor(
 		return 0;
 	}
 
+	/* font-stretch (or font-width): auto, a width, or two for a range (one that does not read is passed by). */
+	if (css_ident_equal(name, "font-stretch") || css_ident_equal(name, "font-width")) {
+		parser_font_stretch(state, tokens, count, face);
+		return 0;
+	}
+
+	/* font-variation-settings: normal, or the axes' values the face is set to. */
+	if (css_ident_equal(name, "font-variation-settings")) {
+		error = parser_font_variations(state, tokens, count, face);
+		return error;
+	}
+
 	/* font-style: a style, or an oblique angle or range (one that does not read is passed by). */
 	is_style = css_ident_equal(name, "font-style");
 	if (is_style) {
@@ -6425,6 +6812,109 @@ parser_font_descriptor(
 	}
 
 	/* A descriptor this pass does not use. */
+	return 0;
+}
+
+/*
+ * Reads an @font-face font-stretch or font-width descriptor: auto (no width
+ * given), one width or two for a range, whose ends are swapped when they come
+ * the wrong way round.  A value that does not read leaves the face as it was.
+ */
+static void
+parser_font_stretch(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_font_face *face)
+{
+	struct css_parse parse;
+	size_t second;
+	float low;
+	float high;
+	float swap;
+	int error;
+
+	/* auto: the face's widths are its font's. */
+	if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "auto")) {
+		face->stretch_min = 0.0f;
+		face->stretch_max = 0.0f;
+		return;
+	}
+
+	/* The first width, and the second of a range. */
+	parse.heap = state->heap;
+	parse.arena = &state->sheet->arena;
+	parse.quirks = 0;
+	error = parser_font_width(&parse, &tokens[0], &low);
+	if (error != 0)
+		return;
+	high = low;
+	second = 1;
+	while (second < count && tokens[second].type == CSS_TOKEN_WHITESPACE)
+		second++;
+	if (second < count) {
+		error = parser_font_width(&parse, &tokens[second], &high);
+		if (error != 0 || second + 1U != count)
+			return;
+	}
+	if (high < low) {
+		swap = low;
+		low = high;
+		high = swap;
+	}
+	face->stretch_min = low;
+	face->stretch_max = high;
+}
+
+/* Reads one width of a descriptor, a keyword or a percentage as font-stretch reads it; a width of 0 is kept above 0, which means none. */
+static int
+parser_font_width(
+	struct css_parse *parse,
+	const struct css_token *token,
+	float *width)
+{
+	struct css_declaration read;
+	size_t made;
+	int error;
+
+	/* The property's own reading of one token. */
+	made = 0;
+	error = css_parse_value_as(parse, CSS_PROP_FONT_STRETCH, token, 1U, &read, &made);
+	if (error != 0)
+		return error;
+	*width = read.value.number;
+	if (*width < 0.001f)
+		*width = 0.001f;
+
+	/* Succeeded: the width is read. */
+	return 0;
+}
+
+/* Reads an @font-face font-variation-settings descriptor as the property reads it (one that does not read is passed by). */
+static int
+parser_font_variations(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_font_face *face)
+{
+	struct css_parse parse;
+	struct css_declaration read;
+	size_t made;
+	int error;
+
+	/* The property's own reading of the value; normal keeps no atom. */
+	parse.heap = state->heap;
+	parse.arena = &state->sheet->arena;
+	parse.quirks = 0;
+	made = 0;
+	error = css_parse_value_as(&parse, CSS_PROP_FONT_VARIATION_SETTINGS, tokens, count, &read, &made);
+	if (error == ENOMEM)
+		return error;
+	if (error == 0)
+		face->variation_settings = read.value.ident;
+
+	/* Succeeded: the descriptor is read. */
 	return 0;
 }
 
@@ -6666,11 +7156,10 @@ parser_font_family(
 
 /*
  * Reads src: a comma-separated list of url() sources, each optionally
- * followed by format(); local() sources are passed by, and so are those
- * whose format this browser does not read.  A src with a source that is
- * kept replaces the sources of an earlier one (a rule may give a plain
- * url() first for old browsers and the full list after it), and so does a
- * src of local() sources alone, which leaves the face none to fetch.
+ * followed by format(), and local() sources naming a face; those whose format
+ * this browser does not read are passed by.  A src with a source that is kept
+ * replaces the sources of an earlier one (a rule may give a plain url() first
+ * for old browsers and the full list after it).
  */
 static int
 parser_font_sources(
@@ -6680,6 +7169,7 @@ parser_font_sources(
 	struct css_font_face *face)
 {
 	struct vm_string *url;
+	struct vm_string *local;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	const struct css_token *arg;
 	size_t index;
@@ -6696,21 +7186,21 @@ parser_font_sources(
 	int seen_format;
 	int seen_tech;
 	int seen_local;
-	int named_local;
 	int invalid;
+	int error;
 
 	/* Walks the list, one source up to each comma. */
 	used = 0;
 	index = 0;
 	url = NULL;
+	local = NULL;
 	format_kind = CSS_FONT_FORMAT_UNKNOWN;
 	seen_format = 0;
 	seen_tech = 0;
 	seen_local = 0;
-	named_local = 0;
 	invalid = 0;
 	while (index <= count) {
-		/* A comma, or the end, ends the source: a valid URL is kept with its format. */
+		/* A comma, or the end, ends the source: a valid URL is kept with its format, a local() source with its name. */
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
 			if (!invalid && url != NULL && format_kind != CSS_FONT_FORMAT_OTHER && used < CSS_FONT_SOURCES) {
 				sources[used] = url;
@@ -6718,12 +7208,16 @@ parser_font_sources(
 				used++;
 			}
 
-			/* A local() source on its own names a face, though no font of the system is looked up by name. */
-			if (!invalid && seen_local)
-				named_local = 1;
+			/* So is a local() source, which names a face of the system's fonts. */
+			if (!invalid && local != NULL && used < CSS_FONT_SOURCES) {
+				sources[used] = local;
+				formats[used] = CSS_FONT_FORMAT_LOCAL;
+				used++;
+			}
 
 			/* The next source starts empty. */
 			url = NULL;
+			local = NULL;
 			format_kind = CSS_FONT_FORMAT_UNKNOWN;
 			seen_format = 0;
 			seen_tech = 0;
@@ -6789,12 +7283,15 @@ parser_font_sources(
 				}
 			}
 		} else if (is_local) {
-			/* local() sources are not looked up; one is noted when it names a font as it must. */
+			/* local() names a font as it must, or the source is invalid. */
 			if (url != NULL || seen_format || seen_tech || seen_local) {
 				invalid = 1;
 			} else {
-				seen_local = parser_font_local(tokens + index + 1U, close - (index + 1U));
-				if (!seen_local)
+				seen_local = 1;
+				error = parser_font_local(state, tokens + index + 1U, close - (index + 1U), &local);
+				if (error != 0)
+					return error;
+				if (local == NULL)
 					invalid = 1;
 			}
 		} else if (is_format) {
@@ -6832,53 +7329,68 @@ parser_font_sources(
 		index = close < count ? close + 1U : count;
 	}
 
-	/* A list without a url() source leaves what an earlier src gave, except that one of local() sources takes its place. */
-	if (used == 0) {
-		if (named_local) {
-			face->source_count = 0;
-			face->local_only = 1;
-		}
+	/* A list with no source kept leaves what an earlier src gave. */
+	if (used == 0)
 		return 0;
-	}
 
 	/* This src's sources are the face's. */
 	memcpy(face->sources, sources, used * sizeof(sources[0]));
 	memcpy(face->formats, formats, used * sizeof(formats[0]));
 	face->source_count = used;
-	face->local_only = 0;
 
 	/* Succeeded: the sources are read. */
 	return 0;
 }
 
-/* Tells whether local()'s argument names a font: one string, or identifiers. */
+/*
+ * Reads local()'s argument: one string, or identifiers joined by single spaces.  *name is the name's atom, or NULL for an
+ * argument that names no font.  Returns 0 or ENOMEM.
+ */
 static int
 parser_font_local(
+	struct parser_state *state,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	struct vm_string **name)
 {
+	struct wb_units units;
 	size_t index;
 	size_t strings;
 	size_t identifiers;
+	uint16_t space;
+	int error;
 
-	/* Counts the strings and identifiers; anything else names no font. */
+	/* The strings and identifiers, the identifiers' text gathered; anything else names no font. */
+	*name = NULL;
 	strings = 0;
 	identifiers = 0;
-	for (index = 0; index < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_STRING)
+	space = ' ';
+	error = 0;
+	wb_units_init(&units);
+	for (index = 0; index < count && error == 0; index++) {
+		if (tokens[index].type == CSS_TOKEN_STRING) {
 			strings++;
-		else if (tokens[index].type == CSS_TOKEN_IDENT)
+			error = wb_units_append(&units, tokens[index].text, tokens[index].length);
+		} else if (tokens[index].type == CSS_TOKEN_IDENT) {
+			if (identifiers != 0U)
+				error = wb_units_append(&units, &space, 1U);
 			identifiers++;
-		else if (tokens[index].type != CSS_TOKEN_WHITESPACE)
+			if (error == 0)
+				error = wb_units_append(&units, tokens[index].text, tokens[index].length);
+		} else if (tokens[index].type != CSS_TOKEN_WHITESPACE) {
+			wb_units_release(&units);
 			return 0;
+		}
 	}
 
 	/* One string alone, or identifiers alone. */
-	if (strings == 1U && identifiers == 0U)
-		return 1;
-	if (strings == 0U && identifiers != 0U)
-		return 1;
-	return 0;
+	if (error == 0 && ((strings == 1U && identifiers == 0U) || (strings == 0U && identifiers != 0U))) {
+		*name = css_atom_from_units(state->heap, units.data, units.length);
+		if (*name == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&units);
+	return error;
 }
 
 /* Names the format a format() string or identifier declares. */
@@ -7013,6 +7525,31 @@ parser_keep_font_faces(
 
 	/* Succeeded: the sheet has its faces. */
 	sheet->font_face_count = count;
+	return 0;
+}
+
+/* Moves the @font-palette-values rules into the sheet's arena. */
+static int
+parser_keep_palettes(
+	struct parser_state *state)
+{
+	struct css_sheet *sheet;
+	size_t count;
+
+	/* A sheet without rules keeps nothing. */
+	sheet = state->sheet;
+	count = state->palettes.count;
+	if (count == 0)
+		return 0;
+
+	/* The rules. */
+	sheet->palettes = wb_arena_alloc(&sheet->arena, count * sizeof(struct css_sheet_palette));
+	if (sheet->palettes == NULL)
+		return ENOMEM;
+	memcpy(sheet->palettes, state->palettes.items, count * sizeof(struct css_sheet_palette));
+
+	/* Succeeded: the sheet has its rules. */
+	sheet->palette_count = count;
 	return 0;
 }
 
@@ -8567,5 +9104,525 @@ css_property_text_valid(
 		}
 	}
 	wb_arena_release(&arena);
+	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/* Reads a sheet's @font-palette-values rule, kept when its name reads. */
+static int
+parser_palette_rule(
+	struct parser_state *state,
+	const struct css_token *name_tokens,
+	size_t name_count,
+	const struct css_token *body,
+	size_t body_count,
+	const struct css_media *media)
+{
+	struct css_sheet_palette palette;
+	int valid;
+	int error;
+
+	/* The rule, its lists in the sheet's arena. */
+	error = parser_palette_parse(state->heap, &state->sheet->arena, name_tokens, name_count, body, body_count, &palette.rule, &valid);
+	if (error != 0)
+		return error;
+	if (!valid)
+		return 0;
+
+	/* Kept with the @media around it. */
+	palette.media = media;
+	error = wb_vector_push(&state->palettes, &palette);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the sheet has the rule. */
+	return 0;
+}
+
+/* Finds the name of an @font-palette-values rule in its prelude: one <dashed-ident>, or NULL. */
+static const struct css_token *
+parser_palette_name(
+	const struct css_token *prelude,
+	size_t prelude_count)
+{
+	const struct css_token *name;
+	size_t index;
+
+	/* One identifier besides the space. */
+	name = NULL;
+	for (index = 0U; index < prelude_count; index++) {
+		if (prelude[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (name != NULL || prelude[index].type != CSS_TOKEN_IDENT)
+			return NULL;
+		name = &prelude[index];
+	}
+	if (name == NULL || name->length < 2U || name->text[0] != '-' || name->text[1] != '-')
+		return NULL;
+
+	/* Succeeded: the name. */
+	return name;
+}
+
+/*
+ * Parses an @font-palette-values rule's prelude and body into *rule.  A descriptor that does not read is dropped, the last
+ * one that reads wins, and a nested rule is passed over.
+ */
+static int
+parser_palette_parse(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const struct css_token *name_tokens,
+	size_t name_count,
+	const struct css_token *body,
+	size_t body_count,
+	struct css_palette_rule *rule,
+	int *valid)
+{
+	const struct css_token *name;
+	struct css_palette_color *colors;
+	struct vm_string **families;
+	struct token_range value;
+	size_t family_count;
+	size_t color_count;
+	size_t start;
+	size_t index;
+	size_t colon;
+	size_t at;
+	uint32_t number;
+	int block;
+	int is_important;
+	int is_word;
+	int taken;
+	int error;
+
+	/* Nothing of the rule until its name reads. */
+	*valid = 0;
+	memset(rule, 0, sizeof(*rule));
+	name = parser_palette_name(name_tokens, name_count);
+	if (name == NULL)
+		return 0;
+	rule->name = css_atom_from_units(heap, name->text, name->length);
+	if (rule->name == NULL)
+		return ENOMEM;
+
+	/* Each declaration runs to a semicolon outside blocks, and a {} block (a nested rule's) ends one too. */
+	start = 0U;
+	while (start < body_count) {
+		index = start;
+		block = 0;
+		while (index < body_count && body[index].type != CSS_TOKEN_SEMICOLON && !block) {
+			if (body[index].type == CSS_TOKEN_OPEN_CURLY)
+				block = 1;
+			if (body[index].type == CSS_TOKEN_FUNCTION || body[index].type == CSS_TOKEN_OPEN_PAREN ||
+			    body[index].type == CSS_TOKEN_OPEN_SQUARE || body[index].type == CSS_TOKEN_OPEN_CURLY)
+				index = parser_skip_block(body, body_count, index);
+			else
+				index++;
+		}
+		at = start;
+		while (at < index && body[at].type == CSS_TOKEN_WHITESPACE)
+			at++;
+		colon = at + 1U;
+		while (colon < index && body[colon].type == CSS_TOKEN_WHITESPACE)
+			colon++;
+
+		/* The next one starts after the semicolon, or right after a block. */
+		start = block ? index : index + 1U;
+		if (at >= index || body[at].type != CSS_TOKEN_IDENT || colon >= index || body[colon].type != CSS_TOKEN_COLON)
+			continue;
+
+		/* Its value, without the space around it; an empty one and an !important one are not valid. */
+		value.tokens = body + colon + 1U;
+		value.count = index - colon - 1U;
+		value = parser_trim(value);
+		if (value.count == 0U)
+			continue;
+		is_important = parser_descriptor_important(value);
+		if (is_important)
+			continue;
+
+		/* font-family: the families whose palettes the rule makes. */
+		is_word = css_ident_equal(&body[at], "font-family");
+		if (is_word) {
+			error = parser_palette_families(heap, arena, value, &families, &family_count, &taken);
+			if (error != 0)
+				return error;
+			if (taken) {
+				rule->families = families;
+				rule->family_count = family_count;
+			}
+			continue;
+		}
+
+		/* base-palette: light, dark or the number of a palette. */
+		is_word = css_ident_equal(&body[at], "base-palette");
+		if (is_word) {
+			if (value.count != 1U)
+				continue;
+			is_word = css_ident_equal(&value.tokens[0], "light");
+			if (value.tokens[0].type == CSS_TOKEN_IDENT && is_word) {
+				rule->base = CSS_FONT_PALETTE_LIGHT;
+				continue;
+			}
+			is_word = css_ident_equal(&value.tokens[0], "dark");
+			if (value.tokens[0].type == CSS_TOKEN_IDENT && is_word) {
+				rule->base = CSS_FONT_PALETTE_DARK;
+				continue;
+			}
+			taken = parser_palette_number(&value.tokens[0], &number);
+			if (taken) {
+				rule->base = CSS_FONT_PALETTE_NAMED;
+				rule->base_index = number;
+			}
+			continue;
+		}
+
+		/* override-colors: the colours that take the place of entries. */
+		is_word = css_ident_equal(&body[at], "override-colors");
+		if (is_word) {
+			error = parser_palette_colors(arena, value, &colors, &color_count, &taken);
+			if (error != 0)
+				return error;
+			if (taken) {
+				rule->colors = colors;
+				rule->color_count = color_count;
+			}
+		}
+	}
+
+	/* Succeeded: the rule. */
+	*valid = 1;
+	return 0;
+}
+
+/*
+ * Reads font-family's value: names separated by commas, each a string or identifiers joined by spaces that are no reserved
+ * word.  *valid is 0 when any name does not read.
+ */
+static int
+parser_palette_families(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	struct token_range value,
+	struct vm_string ***families,
+	size_t *family_count,
+	int *valid)
+{
+	struct vm_string **made;
+	struct wb_units joined;
+	struct token_range part;
+	uint16_t space;
+	size_t start;
+	size_t end;
+	size_t index;
+	size_t count;
+	size_t idents;
+	int reserved;
+	int error;
+
+	/* A list as long as the commas allow. */
+	*valid = 0;
+	made = wb_arena_alloc(arena, (value.count + 1U) * sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Each name between the commas. */
+	space = ' ';
+	count = 0U;
+	for (start = 0U; start <= value.count; start = end + 1U) {
+		end = parser_palette_comma(value, start);
+		part.tokens = value.tokens + start;
+		part.count = end - start;
+		part = parser_trim(part);
+		if (part.count == 0U)
+			return 0;
+
+		/* A string names itself. */
+		if (part.count == 1U && part.tokens[0].type == CSS_TOKEN_STRING) {
+			made[count] = css_atom_from_units(heap, part.tokens[0].text, part.tokens[0].length);
+			if (made[count] == NULL)
+				return ENOMEM;
+			count++;
+			continue;
+		}
+
+		/* Identifiers joined by a space, which none of the reserved words may be. */
+		wb_units_init(&joined);
+		idents = 0U;
+		error = 0;
+		for (index = 0U; index < part.count && error == 0; index++) {
+			if (part.tokens[index].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (part.tokens[index].type != CSS_TOKEN_IDENT) {
+				wb_units_release(&joined);
+				return 0;
+			}
+			if (idents != 0U)
+				error = wb_units_append(&joined, &space, 1U);
+			if (error == 0)
+				error = wb_units_append(&joined, part.tokens[index].text, part.tokens[index].length);
+			idents++;
+		}
+		if (error != 0) {
+			wb_units_release(&joined);
+			return error;
+		}
+		reserved = css_palette_name_reserved(joined.data, joined.length);
+		if (reserved) {
+			wb_units_release(&joined);
+			return 0;
+		}
+		made[count] = css_atom_from_units(heap, joined.data, joined.length);
+		wb_units_release(&joined);
+		if (made[count] == NULL)
+			return ENOMEM;
+		count++;
+	}
+
+	/* Succeeded: the names. */
+	*families = made;
+	*family_count = count;
+	*valid = 1;
+	return 0;
+}
+
+/*
+ * Reads override-colors' value: entries separated by commas, each the number of a palette entry and an absolute colour.
+ * *valid is 0 when any entry does not read.
+ */
+static int
+parser_palette_colors(
+	struct wb_arena *arena,
+	struct token_range value,
+	struct css_palette_color **colors,
+	size_t *color_count,
+	int *valid)
+{
+	struct css_palette_color *made;
+	struct token_range part;
+	struct token_range color;
+	size_t start;
+	size_t end;
+	size_t count;
+	uint32_t entry;
+	uint32_t word;
+	int taken;
+	int error;
+
+	/* A list as long as the commas allow. */
+	*valid = 0;
+	made = wb_arena_alloc(arena, (value.count + 1U) * sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Each entry between the commas. */
+	count = 0U;
+	for (start = 0U; start <= value.count; start = end + 1U) {
+		end = parser_palette_comma(value, start);
+		part.tokens = value.tokens + start;
+		part.count = end - start;
+		part = parser_trim(part);
+		if (part.count < 2U || part.tokens[1].type != CSS_TOKEN_WHITESPACE)
+			return 0;
+		taken = parser_palette_number(&part.tokens[0], &entry);
+		if (!taken)
+			return 0;
+
+		/* The colour after the number, which may not depend on where it is used. */
+		color.tokens = part.tokens + 1;
+		color.count = part.count - 1U;
+		color = parser_trim(color);
+		taken = parser_palette_absolute(color);
+		if (!taken)
+			return 0;
+		error = css_parse_color(color.tokens, color.count, &word);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0)
+			return 0;
+		made[count].entry = entry;
+		made[count].color = word;
+		made[count].start = color.tokens[0].source_start;
+		made[count].end = color.tokens[color.count - 1U].source_end;
+		count++;
+	}
+
+	/* Succeeded: the entries. */
+	*colors = made;
+	*color_count = count;
+	*valid = 1;
+	return 0;
+}
+
+/* Reads a palette's or an entry's number: an integer of 0 or more, held to 2147483647. */
+static int
+parser_palette_number(
+	const struct css_token *token,
+	uint32_t *number)
+{
+	if (token->type != CSS_TOKEN_NUMBER || !token->integer || token->number < 0.0)
+		return 0;
+	if (token->number > 2147483647.0)
+		*number = 2147483647U;
+	else
+		*number = (uint32_t)token->number;
+
+	/* Succeeded: the number. */
+	return 1;
+}
+
+/* Tells whether a colour's tokens name no colour that depends on where it is used, at any depth. */
+static int
+parser_palette_absolute(
+	struct token_range value)
+{
+	uint32_t system;
+	size_t index;
+	int current;
+	int error;
+	int function;
+
+	/* Each identifier and function, the nested ones among them. */
+	for (index = 0U; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_IDENT) {
+			current = css_ident_equal(&value.tokens[index], "currentcolor");
+			if (current)
+				return 0;
+			error = css_system_color(&value.tokens[index], 0, &system);
+			if (error == 0)
+				return 0;
+		} else if (value.tokens[index].type == CSS_TOKEN_FUNCTION) {
+			function = css_ident_equal(&value.tokens[index], "light-dark") || css_ident_equal(&value.tokens[index], "var") ||
+			    css_ident_equal(&value.tokens[index], "env") || css_ident_equal(&value.tokens[index], "attr");
+			if (function)
+				return 0;
+		}
+	}
+
+	/* The colour is the same everywhere. */
+	return 1;
+}
+
+/* Finds the next comma outside blocks at or after start, or the end. */
+static size_t
+parser_palette_comma(
+	struct token_range value,
+	size_t start)
+{
+	size_t index;
+
+	index = start;
+	while (index < value.count && value.tokens[index].type != CSS_TOKEN_COMMA) {
+		if (value.tokens[index].type == CSS_TOKEN_FUNCTION || value.tokens[index].type == CSS_TOKEN_OPEN_PAREN ||
+		    value.tokens[index].type == CSS_TOKEN_OPEN_SQUARE || value.tokens[index].type == CSS_TOKEN_OPEN_CURLY)
+			index = parser_skip_block(value.tokens, value.count, index);
+		else
+			index++;
+	}
+
+	/* Succeeded: the comma's place, or the end. */
+	return index;
+}
+
+/*
+ * Reads an @font-palette-values rule from its prelude and body text into *rule, whose names are atoms of heap and whose
+ * lists are in arena.  *valid is 0 when the name is not one <dashed-ident>.  Returns 0, or ENOMEM.
+ */
+int
+css_palette_rule_parse(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const uint16_t *prelude,
+	size_t prelude_length,
+	const uint16_t *body,
+	size_t body_length,
+	struct css_palette_rule *rule,
+	int *valid)
+{
+	struct css_token *pre_tokens;
+	struct css_token *body_tokens;
+	size_t pre_count;
+	size_t body_count;
+	int error;
+
+	/* The two texts as tokens, without their ends. */
+	*valid = 0;
+	memset(rule, 0, sizeof(*rule));
+	pre_tokens = NULL;
+	body_tokens = NULL;
+	pre_count = 0U;
+	body_count = 0U;
+	error = css_tokenize(arena, prelude, prelude_length, &pre_tokens, &pre_count);
+	if (error == 0)
+		error = css_tokenize(arena, body, body_length, &body_tokens, &body_count);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
+	if (pre_count > 0U && pre_tokens[pre_count - 1U].type == CSS_TOKEN_EOF)
+		pre_count--;
+	if (body_count > 0U && body_tokens[body_count - 1U].type == CSS_TOKEN_EOF)
+		body_count--;
+
+	/* The rule. */
+	error = parser_palette_parse(heap, arena, pre_tokens, pre_count, body_tokens, body_count, rule, valid);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *valid says whether there is one. */
+	return 0;
+}
+
+/*
+ * Tells whether a whole "@font-palette-values <name> { ... }" rule text makes a rule, for the CSSOM rule model: its name
+ * reads and it has a block (a bad descriptor is only dropped).  Returns 0, or ENOMEM.
+ */
+int
+css_palette_text_valid(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int *valid_out)
+{
+	const struct css_token *name;
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	size_t block_open;
+	int is_palette;
+	int error;
+
+	/* The rule's text as tokens. */
+	(void)heap;
+	*valid_out = 0;
+	wb_arena_init(&arena, 1024U);
+	tokens = NULL;
+	count = 0U;
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error == 0) {
+		if (count > 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+			count--;
+		index = 0U;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		is_palette = 0;
+		if (index < count && tokens[index].type == CSS_TOKEN_AT_KEYWORD)
+			is_palette = css_ident_equal(&tokens[index], "font-palette-values");
+
+		/* The name before the block that opens. */
+		if (is_palette) {
+			block_open = index + 1U;
+			while (block_open < count && tokens[block_open].type != CSS_TOKEN_OPEN_CURLY &&
+			    tokens[block_open].type != CSS_TOKEN_SEMICOLON)
+				block_open++;
+			if (block_open < count && tokens[block_open].type == CSS_TOKEN_OPEN_CURLY) {
+				name = parser_palette_name(tokens + index + 1U, block_open - index - 1U);
+				if (name != NULL)
+					*valid_out = 1;
+			}
+		}
+	}
+	wb_arena_release(&arena);
+
+	/* Succeeded unless memory ran out. */
 	return error == ENOMEM ? ENOMEM : 0;
 }

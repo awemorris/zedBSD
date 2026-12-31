@@ -11,7 +11,7 @@
  * each (found again by their words).
  */
 
-#include "emit.h"
+#include "module.h"
 
 #include <string.h>
 
@@ -23,10 +23,28 @@
 /* The length of the module header in words. */
 #define MODULE_HEADER		5U
 
+/*
+ * The most operands of an instruction with a string: room for two ids and a
+ * name of 263 bytes (libGLESv2's longest) with its zero byte.
+ */
+#define MODULE_STRING_OPERANDS	72U
+
+/* The buckets of the table of declarations at its start (a power of two). */
+#define MODULE_BUCKETS		64U
+
+/*
+ * How many entries of a chain a limited module looks at for a constant before
+ * it declares it anew: values a page chooses can all hash alike.
+ */
+#define MODULE_CHAIN_LIMIT	64U
+
 static void module_grow(struct glsl_module *module, struct glsl_words *words, size_t more);
+static unsigned module_result_at(uint32_t opcode);
 static uint32_t module_hash(const uint32_t *words, size_t count);
 static uint32_t module_find(struct glsl_module *module, uint32_t hash, const uint32_t *words, size_t count);
 static void module_remember(struct glsl_module *module, uint32_t hash, size_t offset, uint32_t length, uint32_t id);
+static void module_link(struct glsl_module *module, unsigned number);
+static uint32_t module_bucket(const struct glsl_module *module, uint32_t hash);
 static void module_append(struct glsl_module *module, uint32_t *out, size_t *at, const struct glsl_words *words);
 
 /*
@@ -64,6 +82,10 @@ glsl_module_id(
 {
 	uint32_t id;
 
+	/* A web page's module hands out no id past its limit. */
+	if (module->limited && module->next_id > GLSL_WEBGL_IDS)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
 	/* The id, and the next one after it. */
 	id = module->next_id;
 	module->next_id++;
@@ -83,6 +105,15 @@ glsl_words_add(
 	const uint32_t *operands,
 	unsigned count)
 {
+	/* A longer instruction than SPIR-V's 16-bit word count allows fails the link. */
+	if (count >= 0xffffU)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
+	/* A web page's module is bounded in all. */
+	module->words += (size_t)count + 1U;
+	if (module->limited && module->words > GLSL_WEBGL_WORDS)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
 	/* Room for the instruction. */
 	module_grow(module, words, (size_t)count + 1U);
 
@@ -106,15 +137,15 @@ glsl_words_string(
 	unsigned before_count,
 	const char *text)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t operands[MODULE_STRING_OPERANDS];
 	size_t length;
 	size_t string_words;
 
 	/* The string's words, at least one zero byte after it. */
 	length = strlen(text);
 	string_words = length / 4U + 1U;
-	if (before_count + string_words > GLSL_MAX_OPERANDS) {
-		length = (GLSL_MAX_OPERANDS - before_count - 1U) * 4U;
+	if (before_count + string_words > MODULE_STRING_OPERANDS) {
+		length = (MODULE_STRING_OPERANDS - before_count - 1U) * 4U;
 		string_words = length / 4U + 1U;
 	}
 
@@ -144,19 +175,21 @@ glsl_module_declare(
 	unsigned count,
 	int unique)
 {
-	uint32_t key[GLSL_MAX_OPERANDS + 1U];
-	uint32_t words[GLSL_MAX_OPERANDS];
+	uint32_t small[GLSL_MAX_OPERANDS + 1U];
+	uint32_t *key;
 	uint32_t hash;
 	uint32_t id;
 	unsigned result_at;
 	unsigned index;
 	size_t offset;
 
-	/* A constant's result id is its second operand, a type's its first. */
-	result_at = 0U;
-	if (opcode == SPV_OP_CONSTANT || opcode == SPV_OP_CONSTANT_COMPOSITE ||
-	    opcode == SPV_OP_CONSTANT_TRUE || opcode == SPV_OP_CONSTANT_FALSE)
-		result_at = 1U;
+	/* Where the result id stands among the operands. */
+	result_at = module_result_at(opcode);
+
+	/* Room for the key: a struct's members or a composite's parts can be any number. */
+	key = small;
+	if (count > GLSL_MAX_OPERANDS)
+		key = glsl_alloc(module->arena, ((size_t)count + 1U) * sizeof(*key));
 
 	/* The key: the opcode and the operands but the result id. */
 	key[0] = opcode;
@@ -176,12 +209,11 @@ glsl_module_declare(
 			return id;
 	}
 
-	/* A new declaration with a new id. */
+	/* A new declaration with a new id, in the key's place for it. */
 	id = glsl_module_id(module);
-	memcpy(words, operands, count * sizeof(uint32_t));
-	words[result_at] = id;
+	key[result_at + 1U] = id;
 	offset = module->globals.count;
-	glsl_words_add(module, &module->globals, opcode, words, count);
+	glsl_words_add(module, &module->globals, opcode, key + 1U, count);
 
 	/* It is found again by its key (a unique one never is). */
 	if (!unique)
@@ -247,10 +279,11 @@ glsl_module_composite(
 	const uint32_t *parts,
 	unsigned count)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	uint32_t id;
 
 	/* OpConstantComposite type id parts... */
+	operands = glsl_alloc(module->arena, ((size_t)count + 2U) * sizeof(*operands));
 	operands[0] = type;
 	operands[1] = 0U;
 	memcpy(operands + 2, parts, count * sizeof(uint32_t));
@@ -456,6 +489,25 @@ module_grow(
 	words->capacity = capacity;
 }
 
+/* The place of the result id among an instruction's operands: second for a constant or an undefined value, first for a type. */
+static unsigned
+module_result_at(
+	uint32_t opcode)
+{
+	/* The instructions whose first operand is their result type. */
+	switch (opcode) {
+	case SPV_OP_CONSTANT:
+	case SPV_OP_CONSTANT_COMPOSITE:
+	case SPV_OP_CONSTANT_TRUE:
+	case SPV_OP_CONSTANT_FALSE:
+	case SPV_OP_CONSTANT_NULL:
+	case SPV_OP_UNDEF:
+		return 1U;
+	default:
+		return 0U;
+	}
+}
+
 /* Hashes words (FNV-1a over their bytes' values). */
 static uint32_t
 module_hash(
@@ -486,14 +538,35 @@ module_find(
 {
 	const struct glsl_module_entry *entry;
 	const uint32_t *declared;
-	unsigned index;
+	unsigned next;
+	unsigned looked;
 	unsigned operand;
 	unsigned result_at;
+	int bounded;
 	int same;
 
-	/* The entries of the same hash and length. */
-	for (index = 0U; index < module->entry_count; index++) {
-		entry = &module->entries[index];
+	/* Nothing has been remembered. */
+	if (module->bucket_count == 0U)
+		return 0U;
+
+	/*
+	 * A limited module's constants are chosen by the page, so their chains
+	 * are followed only so far; a type's chain is followed to its end, for two
+	 * declarations of one type would be two types.
+	 */
+	bounded = 0;
+	if (module->limited && (words[0] < SPV_OP_TYPE_VOID || words[0] > SPV_OP_TYPE_FUNCTION))
+		bounded = 1;
+
+	/* The entries of the hash's chain, of the same hash and length. */
+	looked = 0U;
+	for (next = module->buckets[module_bucket(module, hash)];
+	     next != 0U;
+	     next = entry->next) {
+		if (bounded && looked >= MODULE_CHAIN_LIMIT)
+			break;
+		looked++;
+		entry = &module->entries[next - 1U];
 		if (entry->hash != hash || entry->length != count)
 			continue;
 
@@ -501,10 +574,7 @@ module_find(
 		declared = module->globals.data + entry->offset;
 		if ((declared[0] & 0xffffU) != words[0])
 			continue;
-		result_at = 1U;
-		if (words[0] == SPV_OP_CONSTANT || words[0] == SPV_OP_CONSTANT_COMPOSITE ||
-		    words[0] == SPV_OP_CONSTANT_TRUE || words[0] == SPV_OP_CONSTANT_FALSE)
-			result_at = 2U;
+		result_at = module_result_at(words[0]) + 1U;
 
 		/* Every operand but the result id. */
 		same = 1;
@@ -533,6 +603,8 @@ module_remember(
 {
 	struct glsl_module_entry *grown;
 	unsigned capacity;
+	unsigned buckets;
+	unsigned number;
 
 	/* Room for one more entry. */
 	if (module->entry_count == module->entry_capacity) {
@@ -552,6 +624,56 @@ module_remember(
 	module->entries[module->entry_count].length = length;
 	module->entries[module->entry_count].id = id;
 	module->entry_count++;
+
+	/* The entry goes at the head of its chain while the buckets are enough. */
+	if (module->entry_count <= module->bucket_count) {
+		module_link(module, module->entry_count - 1U);
+		return;
+	}
+
+	/* Twice as many buckets (the old array stays in the arena unused), and every entry linked again. */
+	buckets = module->bucket_count * 2U;
+	if (buckets < MODULE_BUCKETS)
+		buckets = MODULE_BUCKETS;
+	module->buckets = glsl_alloc(module->arena, buckets * sizeof(*module->buckets));
+	module->bucket_count = buckets;
+	for (number = 0U; number < module->entry_count; number++)
+		module_link(module, number);
+}
+
+/* Puts an entry at the head of its hash's chain. */
+static void
+module_link(
+	struct glsl_module *module,
+	unsigned number)
+{
+	unsigned bucket;
+
+	/* The newest of a hash is found first. */
+	bucket = module_bucket(module, module->entries[number].hash);
+	module->entries[number].next = module->buckets[bucket];
+	module->buckets[bucket] = number + 1U;
+}
+
+/* The bucket of a hash. */
+static uint32_t
+module_bucket(
+	const struct glsl_module *module,
+	uint32_t hash)
+{
+	/*
+	 * The words' high bits reach the hash's low bits only through this
+	 * mixing: without it, float constants (whose low bits are zero) would
+	 * all fall into one bucket.
+	 */
+	hash ^= hash >> 16;
+	hash *= 0x85ebca6bU;
+	hash ^= hash >> 13;
+	hash *= 0xc2b2ae35U;
+	hash ^= hash >> 16;
+
+	/* Succeeded: the bucket. */
+	return hash & (module->bucket_count - 1U);
 }
 
 /* Copies a section to the output. */

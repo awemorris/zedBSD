@@ -19,6 +19,8 @@ LIBPDF_SOURCES := \
 	userland/desktop/libpdf/display.c \
 	userland/desktop/libpdf/content.c \
 	userland/desktop/libpdf/editor.c \
+	userland/desktop/libpdf/links.c \
+	userland/desktop/libpdf/outline-tree.c \
 	userland/desktop/libpdf/tounicode.c \
 	userland/desktop/libpdf/intake.c \
 	userland/desktop/libpdf/replace.c \
@@ -33,6 +35,12 @@ LIBPDF_SOURCES := \
 	userland/desktop/libpdf/type1.c \
 	userland/desktop/libpdf/cff.c \
 	userland/desktop/libpdf/cffdata.c \
+	userland/desktop/libpdf/cjk.c \
 	userland/desktop/libpdf/crypt.c
 
-$(eval $(call USERLAND_PACKAGE,libpdf,libpdf,*,y,library,$(LIBPDF_SOURCES),y,desktop,desktop/libpdf,base/libz desktop/libjpeg desktop/libtruetype,,shared-library,,,usr/lib))
+# The notice of the tables cjk-table.inc carries (the WHATWG Encoding Standard's indexes).
+LIBPDF_IMAGE_DATA := \
+	/usr/share/licenses/libpdf/WHATWG-encoding=userland/base/licenses/browser/WHATWG-encoding \
+	/usr/share/licenses/libpdf/+LICENSE=userland/base/licenses/libpdf/+LICENSE
+
+$(eval $(call USERLAND_PACKAGE,libpdf,libpdf,*,y,library,$(LIBPDF_SOURCES),y,desktop,desktop/libpdf,base/libz desktop/libjpeg desktop/libtruetype,,shared-library,$(LIBPDF_IMAGE_DATA),,usr/lib))

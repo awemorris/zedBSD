@@ -79,6 +79,7 @@ fm_desktop_drag_motion(
 {
 	struct fm_desktop *desk;
 	struct fm_tab *tab;
+	uint64_t bytes;
 	int dx;
 	int dy;
 
@@ -109,10 +110,13 @@ fm_desktop_drag_motion(
 	/*
 	 * The compositor carries the selection from here (main.c starts it):
 	 * drag_outside says the drag is the desktop's own, so that its drop
-	 * back on the desktop is known as such, until the drag's end.
+	 * back on the desktop is known as such, until the drag's end.  The
+	 * pressed item and the count are what the drag's picture shows.
 	 */
 	desk->dragging = 1;
 	desk->click_index = -1;
+	app->press_index = desk->press_index;
+	app->drag_count = fm_select_count(tab, &bytes);
 	app->drag_outside = 1;
 	app->request = FM_REQUEST_DRAG_OUT;
 	app->dirty = 1;
@@ -215,7 +219,7 @@ fm_desktop_drop_event(
 
 		/* The folder and the operation (a copy when the compositor chose one). */
 		snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", app->drag_folder);
-		app->drop_operation = FM_TASK_MOVE;
+		app->drop_operation = FM_TASK_DROP;
 		if (app->drop_action == FM_DND_COPY)
 			app->drop_operation = FM_TASK_COPY;
 		app->request = FM_REQUEST_DROP;

@@ -9,10 +9,10 @@
  * The shell of browser: the compositor window, its titlebar and
  * toolbar, the tabs and the input.
  *
- * main.c hands the window mode here.  The host tests build the engine
- * without this directory and supply their own shell_run that refuses.
- * The shell and main.c use the engine through <browser/browser.h> only (the
- * engine is libbrowser.so, ws074-p057).
+ * main.c hands the window mode here.  The host tests build the engine without
+ * this directory and supply their own shell_run that refuses.  The shell and
+ * main.c use the engine through <browser/browser.h> only (the engine is
+ * libbrowser.so).
  */
 
 #ifndef KEILAND_BROWSER_SHELL_H
@@ -45,12 +45,12 @@
 #endif
 
 /*
- * What the command line asked of the window: the display, the page to
- * open, the window's size, the fonts, and whether to draw with the CPU
- * and not try the GPU (no_gpu; a window whose GPU cannot be used draws with
- * the CPU anyway), and whether to keep a video in the page's frame and not
- * show it under the window (no_video_layer).  search is the URL a search for words typed into the
- * location begins with, to which the words are appended.
+ * What the command line asked of the window: the display, the page to open,
+ * the window's size, the fonts, and whether to draw with the CPU and not try
+ * the GPU (no_gpu; a window whose GPU cannot be used draws with the CPU
+ * anyway), and whether to keep a video in the page's frame and not show it
+ * under the window (no_video_layer).  search is the URL a search for words
+ * typed into the location begins with, to which the words are appended.
  */
 struct shell_options {
 	int no_gpu;

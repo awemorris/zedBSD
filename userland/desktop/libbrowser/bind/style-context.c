@@ -120,6 +120,9 @@ static unsigned style_context_change_scope(void *argument, struct dom_element *e
 static void style_context_change_removed(void *argument, struct dom_node *node);
 static void style_context_changed(void *context, struct dom_element *element);
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
+static int style_context_resolve_base_url(void *argument, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
+static int style_context_resolve_against(void *argument, const struct vm_string *url, struct vm_string **resolved);
+static int style_context_resolve_sheet(struct bind_style_context *context, struct css_sheet *sheet);
 static float style_context_viewport(double exact, double scale);
 
 /*
@@ -686,6 +689,7 @@ style_context_create(
 	if (error == 0) {
 		context->has_base = 1;
 		css_engine_set_url_resolver(context->engine, style_context_resolve_url, context);
+		css_engine_set_base_url_resolver(context->engine, style_context_resolve_base_url, context);
 		error = net_url_serialize(&context->base, 1, &context->base_text);
 		if (error != 0) {
 			style_context_destroy(context);
@@ -1390,8 +1394,8 @@ style_context_compute_work(
 	if (args->pseudo == CSS_PSEUDO_ELEMENT_NONE || parent == NULL)
 		return 0;
 
-	/* A highlight inherits from the same highlight of the elements above. */
-	if (args->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+	/* A highlight, or the selection, inherits from the same one of the elements above. */
+	if (args->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || args->pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
 		return style_context_highlight(args);
 
 	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
@@ -1413,7 +1417,7 @@ style_context_compute_work(
 	return 0;
 }
 
-/* Computes the style of a ::highlight() of the last ancestor (the element), inheriting from the same highlight of those above. */
+/* Computes the style of a ::highlight() or the ::selection of the last ancestor (the element), inheriting from the same one of those above. */
 static int
 style_context_highlight(
 	struct style_context_args *args)
@@ -2054,7 +2058,7 @@ style_context_sheet(
 
 	/* Its url() values name what the document's base URL says, not the page's. */
 	if (context->has_base) {
-		error = css_sheet_resolve_urls(made, style_context_resolve_url, context);
+		error = style_context_resolve_sheet(context, made);
 		if (error != 0) {
 			css_sheet_destroy(made);
 			return error;
@@ -2395,6 +2399,83 @@ style_context_resolve_url(
 
 	/* Succeeded: the URL was resolved against the style context's base. */
 	return 0;
+}
+
+/* The base a var() value's URL is resolved against, parsed, and the heap its atom is made in. */
+struct style_context_against {
+	struct vm_heap *heap;
+	struct net_url url;
+};
+
+/* Resolves a URL against a parsed base (one of a var() value), as an atom. */
+static int
+style_context_resolve_against(
+	void *argument,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct style_context_against *against;
+
+	/* A -webkit-cross-fade() names two URLs, each resolved here in its turn. */
+	against = argument;
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return bind_resolve_cross_fade(against->heap, url, style_context_resolve_against, argument, resolved);
+	return bind_resolve_css_url(against->heap, &against->url, url, resolved);
+}
+
+/* Resolves a URL a var() value ends with against the base of the declaration that used var() (EINVAL: as written). */
+static int
+style_context_resolve_base_url(
+	void *argument,
+	const struct vm_string *base,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct bind_style_context *context;
+	struct style_context_against against;
+	struct wb_buffer text;
+	int error;
+
+	/* The base atom parsed. */
+	context = argument;
+	against.heap = context->heap;
+	memset(&against.url, 0, sizeof(against.url));
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(base, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &against.url);
+	if (error == 0)
+		error = style_context_resolve_against(&against, url, resolved);
+	net_url_release(&against.url);
+	wb_buffer_release(&text);
+	return error;
+}
+
+/* Resolves a sheet's URLs against the document's base URL, which its var() and custom declarations keep for theirs. */
+static int
+style_context_resolve_sheet(
+	struct bind_style_context *context,
+	struct css_sheet *sheet)
+{
+	struct wb_units units;
+	struct vm_string *base;
+	int error;
+
+	/* The base's text as an atom. */
+	base = NULL;
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)context->base_text.data, context->base_text.length, &units);
+	if (error == 0) {
+		base = vm_atom_from_units(context->heap, units.data, units.length);
+		if (base == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&units);
+	if (error == ENOMEM)
+		return error;
+
+	/* The sheet's own URLs. */
+	return css_sheet_resolve_urls(sheet, base, style_context_resolve_url, context);
 }
 
 /*

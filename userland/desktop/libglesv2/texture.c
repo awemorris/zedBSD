@@ -102,6 +102,7 @@
 static struct gles_texture *texture_bound(struct zegl_context *context, GLenum target, unsigned takes, unsigned *face);
 static struct gles_texture *texture_changing(struct zegl_context *context, GLenum target, unsigned takes, unsigned *face);
 static unsigned char *texture_compressed(struct zegl_context *context, const struct gles_format *format, GLsizei width, GLsizei height, GLsizei depth, GLsizei imageSize, const void *data);
+static int texture_range_inside(GLint offset, GLsizei size, int limit);
 static int texture_compressed_rectangle(const struct gles_level *level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth);
 static struct gles_texture *texture_new(GLuint name, GLenum target);
 static void texture_level_set(struct gles_texture *texture, unsigned face, GLint level, int width, int height, int depth, unsigned char *pixels, const struct gles_format *format);
@@ -120,6 +121,7 @@ static void texture_opaque(const struct gles_format *format, VkComponentMapping 
 static unsigned char *texture_convert(struct zegl_context *context, GLenum format, GLenum type, GLsizei width, GLsizei height, const void *pixels);
 static unsigned char *texture_texels(struct zegl_context *context, const struct gles_format *storage, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels);
 static unsigned char *texture_from_framebuffer(struct zegl_context *context, const struct gles_format *storage, GLint x, GLint y, GLsizei width, GLsizei height);
+static void texture_legacy_channels(GLenum base, unsigned char *pixels, size_t texels);
 static void texture_rows_place(struct gles_level *destination, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, const unsigned char *rows);
 static void texture_split_stencil(unsigned char *out, const unsigned char *kept, size_t texels);
 static int texture_volume_size(struct gles_state *state, const struct gles_texture *texture, GLsizei width, GLsizei height, GLsizei depth);
@@ -137,6 +139,7 @@ static uint32_t texture_levels(struct gles_texture *texture);
 static VkFilter texture_filter(GLenum filter);
 static VkSamplerAddressMode texture_wrap(GLenum wrap);
 static VkComponentSwizzle texture_swizzle(GLenum source, VkComponentSwizzle identity);
+static VkImageView texture_image_view(struct gles_state *state, const struct gles_texture *texture, VkImage image, const struct gles_format *format);
 
 /*
  * Brings a texture's device image up to date with its levels from the
@@ -186,6 +189,19 @@ gles_texture_sync(
 	int mutable_format;
 	int alias;
 	int status;
+
+	/* A memory object's image stays (its texels are the device's alone); a change of its parameters makes its view again. */
+	if (texture->imported != NULL) {
+		if (!texture->dirty)
+			return 0;
+		image_view = texture_image_view(state, texture, texture->image, texture->image_format);
+		if (image_view == VK_NULL_HANDLE)
+			return -1;
+		gles_throw_away(state, VK_NULL_HANDLE, VK_NULL_HANDLE, texture->view, VK_NULL_HANDLE);
+		texture->view = image_view;
+		texture->dirty = 0;
+		return 0;
+	}
 
 	/* An image that is up to date stays. */
 	if (!texture->dirty && texture->image != VK_NULL_HANDLE)
@@ -1028,6 +1044,9 @@ gles_texture_free(
 	struct gles_garbage objects;
 	unsigned level;
 
+	/* A memory object's image is handed back, and the object loses the texture. */
+	gles_memory_forget(state, texture);
+
 	/* The device image and the views of its faces. */
 	gles_throw_away(state, VK_NULL_HANDLE, texture->image, texture->view, texture->memory);
 	texture_views_free(state, texture);
@@ -1043,6 +1062,57 @@ gles_texture_free(
 	for (level = 0U; level < GLES_FACES * GLES_LEVELS; level++)
 		free(texture->levels[level].pixels);
 	free(texture);
+}
+
+/*
+ * Gives a 2D texture the image of a memory object, already bound to it, as
+ * its one immutable level of width by height texels in a format; the image
+ * the texture had before goes with its views.  Returns 0, or -1 when no
+ * view of the image can be made (the texture is unchanged).
+ */
+int
+gles_texture_adopt(
+	struct gles_state *state,
+	struct gles_texture *texture,
+	VkImage image,
+	const struct gles_format *format,
+	int width,
+	int height,
+	VkImageUsageFlags usage)
+{
+	VkImageView view;
+	GLint level;
+
+	/* The view draws sample, with the texture's swizzle. */
+	view = texture_image_view(state, texture, image, format);
+	if (view == VK_NULL_HANDLE)
+		return -1;
+
+	/* The image before, gone with its views once the frames that use it are done. */
+	gles_throw_away(state, VK_NULL_HANDLE, texture->image, texture->view, texture->memory);
+	texture_views_free(state, texture);
+
+	/* The new one, whose memory is the memory object's. */
+	texture->image = image;
+	texture->memory = VK_NULL_HANDLE;
+	texture->view = view;
+	texture->level_count = 1U;
+	texture->image_format = format;
+	texture->storage = 0;
+	texture->sampled = 1;
+	texture->mutable_format = 0;
+	texture->image_usage = usage;
+
+	/* One level, its texels on the device only, and no level beyond it. */
+	gles_texture_define(texture, 0U, 0, width, height, NULL, format);
+	for (level = 1; level < (GLint)GLES_LEVELS; level++)
+		gles_texture_define(texture, 0U, level, 0, 0, NULL, NULL);
+	texture->immutable = 1;
+	texture->immutable_levels = 1;
+	texture->dirty = 0;
+
+	/* Succeeded: the texture is of the image. */
+	return 0;
 }
 
 /*
@@ -1644,6 +1714,8 @@ glTexSubImage2D(
 	size_t bytes;
 	unsigned face;
 	GLsizei row;
+	int across;
+	int up;
 
 	/* The bound texture (a cube map's face) and a rectangle inside a specified level. */
 	context = gles_context();
@@ -1657,8 +1729,9 @@ glTexSubImage2D(
 
 	/* The level. */
 	destination = &texture->levels[face * GLES_LEVELS + (unsigned)level];
-	if (xoffset < 0 || yoffset < 0 || width < 0 || height < 0 ||
-	    xoffset + width > destination->width || yoffset + height > destination->height) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	if (!across || !up) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -1711,7 +1784,13 @@ glCopyTexImage2D(
 	texture = texture_changing(context, target, TEXTURE_IMAGE_2D, &face);
 	if (texture == NULL)
 		return;
-	if (level < 0 || level >= (GLint)GLES_LEVELS || width <= 0 || height <= 0 || border != 0) {
+	if (level < 0 ||
+	    level >= (GLint)GLES_LEVELS ||
+	    width <= 0 ||
+	    height <= 0 ||
+	    width > 16384 ||
+	    height > 16384 ||
+	    border != 0) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -1767,6 +1846,8 @@ glCopyTexSubImage2D(
 	size_t bytes;
 	unsigned face;
 	GLsizei row;
+	int across;
+	int up;
 
 	/* The bound texture (a cube map's face) and a rectangle inside a specified level. */
 	context = gles_context();
@@ -1780,8 +1861,9 @@ glCopyTexSubImage2D(
 
 	/* The level. */
 	destination = &texture->levels[face * GLES_LEVELS + (unsigned)level];
-	if (xoffset < 0 || yoffset < 0 || width <= 0 || height <= 0 ||
-	    xoffset + width > destination->width || yoffset + height > destination->height) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	if (width == 0 || height == 0 || !across || !up) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -2130,6 +2212,9 @@ glTexSubImage3D(
 	struct gles_level *destination;
 	unsigned char *converted;
 	unsigned face;
+	int across;
+	int up;
+	int deep;
 
 	/* The bound 3D or 2D array texture and a level. */
 	context = gles_context();
@@ -2143,15 +2228,10 @@ glTexSubImage3D(
 
 	/* A box inside the level. */
 	destination = &texture->levels[level];
-	if (xoffset < 0 ||
-	    yoffset < 0 ||
-	    zoffset < 0 ||
-	    width < 0 ||
-	    height < 0 ||
-	    depth < 0 ||
-	    xoffset + width > destination->width ||
-	    yoffset + height > destination->height ||
-	    zoffset + depth > destination->depth) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	deep = texture_range_inside(zoffset, depth, destination->depth);
+	if (!across || !up || !deep) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -2196,6 +2276,9 @@ glCopyTexSubImage3D(
 	struct gles_level *destination;
 	unsigned char *pixels;
 	unsigned face;
+	int across;
+	int up;
+	int deep;
 
 	/* The bound 3D or 2D array texture and a level. */
 	context = gles_context();
@@ -2209,14 +2292,10 @@ glCopyTexSubImage3D(
 
 	/* A rectangle inside one slice of the level. */
 	destination = &texture->levels[level];
-	if (xoffset < 0 ||
-	    yoffset < 0 ||
-	    zoffset < 0 ||
-	    width <= 0 ||
-	    height <= 0 ||
-	    xoffset + width > destination->width ||
-	    yoffset + height > destination->height ||
-	    zoffset >= destination->depth) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	deep = texture_range_inside(zoffset, 1, destination->depth);
+	if (width == 0 || height == 0 || !across || !up || !deep) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -3281,6 +3360,25 @@ texture_compressed(
 	return texels;
 }
 
+/* Reports whether a range of a level's texels along one axis lies inside it (without the sum of the two, which may be past the largest int). */
+static int
+texture_range_inside(
+	GLint offset,
+	GLsizei size,
+	int limit)
+{
+	/* From the start on. */
+	if (offset < 0 || size < 0)
+		return 0;
+
+	/* No larger than what the offset leaves. */
+	if (size > limit - offset)
+		return 0;
+
+	/* Succeeded: inside. */
+	return 1;
+}
+
 /*
  * Reports whether a box is whole compressed blocks inside a level: its
  * offsets multiples of 4 and its sizes too, unless they reach the level's
@@ -3296,16 +3394,15 @@ texture_compressed_rectangle(
 	GLsizei height,
 	GLsizei depth)
 {
+	int across;
+	int up;
+	int deep;
+
 	/* Inside the level. */
-	if (xoffset < 0 ||
-	    yoffset < 0 ||
-	    zoffset < 0 ||
-	    width < 0 ||
-	    height < 0 ||
-	    depth < 0 ||
-	    xoffset + width > level->width ||
-	    yoffset + height > level->height ||
-	    zoffset + depth > level->depth)
+	across = texture_range_inside(xoffset, width, level->width);
+	up = texture_range_inside(yoffset, height, level->height);
+	deep = texture_range_inside(zoffset, depth, level->depth);
+	if (!across || !up || !deep)
 		return 0;
 
 	/* On block corners. */
@@ -3341,6 +3438,12 @@ texture_changing(
 	texture = texture_bound(context, target, takes, face);
 	if (texture == NULL)
 		return NULL;
+
+	/* A memory object's image is changed by drawing into it only. */
+	if (texture->imported != NULL) {
+		gles_error(context, GL_INVALID_OPERATION);
+		return NULL;
+	}
 
 	/* What the device drew into it, on the CPU before the change. */
 	status = gles_texture_fetch(context, texture);
@@ -3667,9 +3770,11 @@ texture_from_framebuffer(
 		return NULL;
 	}
 
-	/* RGBA8 kept texels are the pixels. */
-	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM)
+	/* RGBA8 kept texels are the pixels, after a luminance or alpha level's channels are put where it keeps them. */
+	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM) {
+		texture_legacy_channels(storage->base, pixels, (size_t)width * (size_t)height);
 		return pixels;
+	}
 
 	/* Any other kept form through four channels. */
 	converted = NULL;
@@ -3682,6 +3787,44 @@ texture_from_framebuffer(
 
 	/* Succeeded: the kept texels. */
 	return converted;
+}
+
+/*
+ * Puts RGBA8 pixels in the form an OpenGL ES 2 luminance or alpha level keeps,
+ * its luminance being the red: (R, R, R, 1), (0, 0, 0, A) or (R, R, R, A), as
+ * an upload keeps them.  Pixels of the other formats are left as they are.
+ */
+static void
+texture_legacy_channels(
+	GLenum base,
+	unsigned char *pixels,
+	size_t texels)
+{
+	unsigned char *texel;
+	size_t index;
+
+	/* Only these three keep a channel elsewhere. */
+	if (base != GL_LUMINANCE &&
+	    base != GL_ALPHA &&
+	    base != GL_LUMINANCE_ALPHA)
+		return;
+
+	/* Each texel's colour, then its alpha. */
+	for (index = 0U; index < texels; index++) {
+		texel = pixels + index * 4U;
+		if (base == GL_ALPHA) {
+			texel[0] = 0U;
+			texel[1] = 0U;
+			texel[2] = 0U;
+		} else {
+			texel[1] = texel[0];
+			texel[2] = texel[0];
+		}
+
+		/* A luminance level alone has no alpha of its own. */
+		if (base == GL_LUMINANCE)
+			texel[3] = 255U;
+	}
 }
 
 /* Copies tight rows of kept texels, slice by slice, into a box of a level at an offset (the caller checked the box fits). */
@@ -5215,4 +5358,40 @@ texture_split_stencil(
 		memcpy(out + index * 4U, kept + index * 8U, 4U);
 		out[texels * 4U + index] = kept[index * 8U + 4U];
 	}
+}
+
+/* Makes the view of a 2D image of one level whose channels follow a texture's swizzle; VK_NULL_HANDLE when the device makes none. */
+static VkImageView
+texture_image_view(
+	struct gles_state *state,
+	const struct gles_texture *texture,
+	VkImage image,
+	const struct gles_format *format)
+{
+	VkImageViewCreateInfo create;
+	VkImageView view;
+	VkResult result;
+
+	/* The whole image, as a 2D texture is sampled. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	create.image = image;
+	create.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	create.format = format->vk;
+	create.components.r = texture_swizzle(texture->swizzle[0], VK_COMPONENT_SWIZZLE_R);
+	create.components.g = texture_swizzle(texture->swizzle[1], VK_COMPONENT_SWIZZLE_G);
+	create.components.b = texture_swizzle(texture->swizzle[2], VK_COMPONENT_SWIZZLE_B);
+	create.components.a = texture_swizzle(texture->swizzle[3], VK_COMPONENT_SWIZZLE_A);
+	texture_opaque(format, &create.components);
+	create.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	create.subresourceRange.levelCount = 1U;
+	create.subresourceRange.layerCount = 1U;
+
+	/* Made by the device. */
+	result = vkCreateImageView(state->device, &create, NULL, &view);
+	if (result != VK_SUCCESS)
+		return VK_NULL_HANDLE;
+
+	/* Succeeded: the view. */
+	return view;
 }

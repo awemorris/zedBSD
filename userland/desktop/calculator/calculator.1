@@ -1,0 +1,82 @@
+.TH CALCULATOR 1
+.SH NAME
+calculator \- calculator
+.SH SYNOPSIS
+\fBcalculator\fR
+.SH DESCRIPTION
+\fBcalculator\fR opens a window with the expression above and the keys below. A whole expression is typed first and worked out when \fB=\fR is pressed; while it is typed, the answer so far shows under it when the expression makes sense up to there. The keys are pressed with the mouse or with fingers, several at once, or typed on the keyboard.
+.PP
+Multiplication and division are worked out before addition and subtraction, each from left to right. Parentheses group; one key enters both, and \fB=\fR closes those still open. After \fB%\fR, a value is divided by 100, except that \fIa\fR\fB+\fR\fIb\fR\fB%\fR and \fIa\fR\fB\-\fR\fIb\fR\fB%\fR add or take \fIb\fR percent of \fIa\fR: 100 + 10% is 110.
+.PP
+Numbers are worked out with 34 significant digits and shown with 15. After \fB=\fR, a digit starts a new expression and an operator goes on from the answer. A calculation that cannot be done, such as a division by zero, says why and keeps the expression for correction.
+.PP
+The angles of the functions are in degrees or radians, chosen in the View menu or with the \fBdeg\fR key and kept for the next time. The numbers' point and group sign follow the display language.
+.SH SCIENTIFIC
+\fBBasic\fR and \fBScientific\fR, in the titlebar, the View menu or \fBCtrl+1\fR and \fBCtrl+2\fR, choose the keys; the choice is kept for the next time, and a window opened in Scientific is wider. Scientific adds trigonometric and hyperbolic functions, logarithms, roots, powers, factorials, the constants \(*p and e, and \fBEXP\fR, the power of ten of a number. \fBinv\fR turns the next sin, cos, tan, sinh, cosh or tanh into its inverse. A window too narrow for both groups shows one at a time: \fB\(Fn\fR shows the functions and \fB123\fR the digits again.
+.PP
+In Scientific the functions and constants are typed by name: \fBsin cos tan asin acos atan sinh cosh tanh asinh acosh atanh ln log lb sqrt cbrt abs\fR and \fBpi e ans\fR, in either case; \fBlog2\fR is the logarithm to base 2, \fBans\fR is the last answer and \fBx\fR is always the times sign. A letter that goes on no name is not typed; a name is made when something else follows it. \fBe\fR is the constant, so \fB2e3\fR is 2 times e times 3; a power of ten is entered with the \fBEXP\fR key.
+.SH HISTORY
+Every calculation made with \fB=\fR goes to the top of the history, which keeps the newest 200. The History button in the titlebar, the History menu or \fBCtrl+H\fR shows it: in a pane at the right of a window 640 wide or more, whose width can be dragged, and over the keys of a narrower one. A press on a calculation puts its answer into the expression at the caret; a second press at once takes the whole calculation back. A long press or the right button opens a menu to copy it, to copy its expression, to insert it or to delete it. \fBClear\fR removes them all after a question.
+.PP
+The history is saved a second after a calculation and when the window closes. With \fBKeep History When Closed\fR turned off in the History menu, its file is emptied and nothing more is written; turned on again, what the window holds is written.
+.SH KEYS
+A long press or the right button on the expression or the answer opens a menu to copy and paste.
+.TP
+\fBdigits, . + \- * / ( ) % ^ !\fR
+Type the expression; in Scientific, names too.
+.TP
+\fBEnter\fR, \fB=\fR
+Work the expression out.
+.TP
+\fBBackspace\fR, \fBDelete\fR
+Remove what is before or after the caret; a held Backspace goes on removing.
+.TP
+\fBLeft\fR, \fBRight\fR, \fBHome\fR, \fBEnd\fR
+Move the caret.
+.TP
+\fBEscape\fR
+Close the history over the keys; else clear the expression.
+.TP
+\fBUp\fR, \fBDown\fR
+Show the calculation before or after in the history; Down past the newest shows what was typed before the first Up.
+.TP
+\fBCtrl+H\fR
+Show or hide the history.
+.TP
+\fBCtrl+1\fR, \fBCtrl+2\fR
+Show the Basic or the Scientific keys.
+.TP
+\fBTab\fR, \fBShift+Tab\fR
+Put the keyboard's focus on the keys, or take it away. With the focus on a key, the arrows move it and Enter or Space presses the key; Escape or typing takes the focus away.
+.TP
+\fBCtrl+C\fR
+Copy the answer, or the answer so far.
+.TP
+\fBCtrl+Shift+C\fR
+Copy the expression, with its answer once it has one.
+.TP
+\fBCtrl+V\fR
+Paste an expression.
+.TP
+\fBCtrl+Z\fR, \fBCtrl+Shift+Z\fR
+Undo and redo.
+.TP
+\fBCtrl+Q\fR
+Quit.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The window could not be opened, or the display was lost.
+.TP
+2
+The usage was wrong.
+.SH FILES
+.TP
+\fB~/.config/keiland/calculator.conf\fR
+The mode, the angles' unit, whether the history shows and is kept, and its pane's width.
+.TP
+\fB~/.local/share/keiland/calculator/history\fR
+The history, readable by its user alone; under \fB$XDG_DATA_HOME\fR when that is set.

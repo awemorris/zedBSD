@@ -1,0 +1,228 @@
+#!/bin/sh
+# Builds the host test of the SPIR-V translation with AddressSanitizer and UndefinedBehaviorSanitizer and runs it,
+# from the top of the tree: every module goes to spirv-val, to the GPU drivers' front ends
+# (tests/browser-wgsl-emit-front.c) and, where the host has lavapipe, is run there with the Khronos validation
+# layer's messages counted (tests/browser-wgsl-emit-device.c).  glslc makes the modules the tools' own cases use.
+# Each translation's allocations are failed one by one.  Each run writes its modules into a new directory, and none
+# is removed.  --fuzz SECONDS runs libFuzzer for that long instead, translating every entry point of the sources it
+# makes and checking each module with SPIRV-Tools.
+# Last line: browser-wgsl-emit-host-test: PASS, PASS (not run on a device) or FAIL.
+#   sh tests/browser-wgsl-emit-host-test.sh [--fuzz SECONDS] [BUILD_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.." || exit 1
+name=browser-wgsl-emit-host-test
+fuzz=
+if [ "${1:-}" = --fuzz ]; then
+	fuzz=$2
+	shift 2
+fi
+out=${1:-build/tmp/$name}
+glsl=userland/desktop/libglesv2/glsl
+powervr=src/drivers/gpu/powervr/compiler
+shaders=$out/shaders
+mkdir -p "$out/objects" "$shaders" || exit 1
+fail() {
+	echo "$name: FAIL ($1)"
+	exit 1
+}
+
+# The translation and what it needs: the reader, the check, the validation and the SPIR-V module builder.  The
+# translation, the builder, the entry points' inputs and outputs and the array they grow are compiled with the test's
+# allocator, so that each of a translation's allocations can be made to fail.
+directory=userland/desktop/libbrowser
+wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-resource.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/entry.c base/vector.c"
+plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/uses.c wgsl/shader-stage.c wgsl/memory.c wgsl/handles.c wgsl/uniform.c wgsl/uniform-expression.c wgsl/uniform-statement.c wgsl/uniform-join.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
+# The effects' marking, which the test compiles under another name so that its cases can mark nodes of their own.
+effects=wgsl/emit-effect.c
+language="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -I. -I$directory"
+
+# The libFuzzer run: everything compiled for coverage, from a few shaders and a dictionary.
+if [ -n "$fuzz" ]; then
+	sources="$glsl/module.c $glsl/arena.c"
+	for source in $wrapped $effects $plain; do
+		sources="$sources $directory/$source"
+	done
+	tools=/usr/lib/x86_64-linux-gnu/libSPIRV-Tools.a
+	[ -f "$tools" ] || fail "no SPIRV-Tools library"
+	mkdir -p "$out/corpus" || fail "mkdir"
+	printf '@compute @workgroup_size(1) fn main() { let a = true; let n = 7i; let m = mat2x2f(1.0, 2.0, 3.0, 4.0); let v = vec2f(f32(n), 2.0); _ = (a && !a) || (bool(n / (n - 7i)) && v.x %% 0.5 > 0.0); _ = m * v; _ = v * m; _ = m * m - m; _ = vec2i(v) << vec2u(u32(n)); _ = vec2<bool>(v); }' > "$out/corpus/f"
+	printf '@vertex fn v(@location(0) p: vec4f, @builtin(vertex_index) i: u32) -> @builtin(position) @invariant vec4f { let k = p.xy * 2.0; return vec4f(k, p.z, p.w); }' > "$out/corpus/a"
+	printf 'struct V { @builtin(position) p: vec4f, @location(0) @interpolate(linear, centroid) a: vec3f, @location(1) @interpolate(flat) b: u32 } @vertex fn v() -> V { return V(vec4f(), vec3f(1.0), 4u); } @fragment fn f(v: V) -> @location(0) vec4f { _ = v.b; return vec4f(v.a, 1.0); }' > "$out/corpus/b"
+	printf 'struct S { c: vec2f, d: u32 } struct T { a: i32, b: S } @compute @workgroup_size(2) fn m(@builtin(global_invocation_id) g: vec3u) { let t = T(5, S(vec2f(0.0, 1.0), g.x)); let a = array<i32, 3>(1, 2, -1); let m = mat2x2f(1.0, 2.0, 3.0, 4.0); _ = -t.a * 2 + a[1]; _ = t.b.c.yx; }' > "$out/corpus/c"
+	printf '@fragment fn f(@builtin(position) p: vec4f, @builtin(sample_mask) m: u32, @builtin(front_facing) r: bool) -> @builtin(frag_depth) f32 { const k = 2.0; { let q = p.wzyx / k - 1.0; return q[2]; } }' > "$out/corpus/d"
+	printf 'struct U { k: f32, v: vec3f, m: mat3x3f, a: array<vec4f, 3> } struct S { x: u32, a: array<mat3x3f, 2>, t: array<vec3f> } @group(0) @binding(0) var<uniform> u: U; @group(0) @binding(1) var<storage, read_write> s: S; @group(0) @binding(2) var<storage> i: array<i32>; const L = array<u32, 3>(1u, 2u, 3u); @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) g: vec3u) { let p = &s.a[i[0]]; (*p)[i[1]][g.x] = u.k; s.t[i[2]] = u.m[i[3]] * u.a[g.x].xyz; s.x = L[i[4]]; let q = &u.v; _ = q.xy; _ = &s.t[1000]; }' > "$out/corpus/e"
+	: > "$out/dict"
+	for word in '@vertex' '@fragment' '@compute' '@workgroup_size(1)' '@location(0)' '@location(1)' '@builtin(position)' \
+		'@builtin(vertex_index)' '@builtin(instance_index)' '@builtin(front_facing)' '@builtin(frag_depth)' \
+		'@builtin(sample_index)' '@builtin(sample_mask)' '@builtin(local_invocation_index)' '@builtin(num_workgroups)' \
+		'@interpolate(flat)' '@interpolate(linear, sample)' '@invariant' 'fn f(' '-> ' 'struct S {' 'let x = ' 'const c = ' \
+		'return ' '_ = ' 'vec4f(' 'vec3u(' 'vec2i(' 'array<f32, 2>(' 'mat2x2f(' '.xyz' '.a' '[1]' 'f32' 'i32' 'u32' 'bool' 'true' \
+		'1.0' '4u' '-1' '0x1p-149f' ' + ' ' - ' ' * ' ' / ' '{' '}' '(' ')' ';' ':' ',' '=' \
+		'&&' '||' '!' '~' '<<' '>>' '%' '==' '!=' '<=' 'bool(' 'i32(' 'u32(' 'vec2<bool>(' '@group(0)' '@binding(0)' '@binding(1)' 'var<uniform> u: ' 'var<storage> r: ' 'var<storage, read_write> w: ' 'array<f32>' \
+		'array<vec3f>' 'mat3x3f' 'let p = &' '(*p)' '[i]' '.xy' '&' '*'; do
+		printf '"%s"\n' "$word" >> "$out/dict"
+	done
+	${CC:-clang} $language -O1 -g -Wall -Wextra -Werror -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+		tests/browser-wgsl-emit-fuzz.c tests/browser-wgsl-emit-chain.c $sources "$tools" -lstdc++ -lm -o "$out/fuzz" > "$out/fuzz-build.log" 2>&1 ||
+		{ cat "$out/fuzz-build.log"; fail "libFuzzer does not link here"; }
+	ASAN_OPTIONS=detect_leaks=1 timeout $((fuzz + 120)) "$out/fuzz" -max_total_time="$fuzz" -max_len=4096 -dict="$out/dict" \
+		-artifact_prefix="$out/" "$out/corpus" > "$out/fuzz.log" 2>&1
+	status=$?
+	tail -3 "$out/fuzz.log"
+	[ $status -eq 0 ] || fail "fuzzer, $out/fuzz.log"
+	echo "$name: PASS"
+	exit 0
+fi
+command -v spirv-val > /dev/null || fail "no spirv-val"
+command -v glslc > /dev/null || fail "no glslc"
+
+# The modules the tools are tried with.
+cat > "$shaders/compute.comp" <<'EOF'
+#version 450
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 0) readonly buffer In { uint values[]; };
+layout(set = 0, binding = 1) buffer Out { uint results[]; };
+void main() { uint i = gl_GlobalInvocationID.x; results[i] = values[i] * 3u + 1u; }
+EOF
+cat > "$shaders/other-binding.comp" <<'EOF'
+#version 450
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 2) readonly buffer In { uint values[]; };
+layout(set = 0, binding = 1) buffer Out { uint results[]; };
+void main() { uint i = gl_GlobalInvocationID.x; results[i] = values[i]; }
+EOF
+cat > "$shaders/picture.comp" <<'EOF'
+#version 450
+layout(local_size_x = 4, local_size_y = 4) in;
+layout(set = 0, binding = 0) uniform usampler2D picture;
+layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D written;
+layout(set = 1, binding = 0) buffer Out { uint results[]; };
+void main()
+{
+	ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	uint value = texelFetch(picture, at, 0).x;
+	imageStore(written, at, uvec4(value + 1u));
+	results[at.y * 4 + at.x] = value + 2u;
+}
+EOF
+cat > "$shaders/nested-barrier.comp" <<'EOF'
+#version 450
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 1) buffer Out { uint results[]; };
+shared uint held[4];
+void main()
+{
+	for (uint i = 0u; i < 1u; i++) {
+		for (uint j = 0u; j < results[0]; j++) {
+			held[gl_LocalInvocationIndex] = j;
+			barrier();
+		}
+	}
+	results[gl_LocalInvocationIndex] = held[0];
+}
+EOF
+cat > "$shaders/draw.vert" <<'EOF'
+#version 450
+layout(location = 0) in vec2 position;
+void main()
+{
+	gl_Position = vec4(position, 0.0, 1.0);
+	gl_PointSize = 1.0;
+}
+EOF
+cat > "$shaders/draw.frag" <<'EOF'
+#version 450
+layout(set = 0, binding = 0) uniform Colour { vec4 colour; };
+layout(location = 0) out vec4 result;
+void main() { result = colour; }
+EOF
+for shader in compute.comp other-binding.comp picture.comp nested-barrier.comp draw.vert draw.frag; do
+	case $shader in
+	draw.vert) module=draw-vertex ;;
+	draw.frag) module=draw-fragment ;;
+	*) module=${shader%.comp} ;;
+	esac
+	glslc --target-env=vulkan1.0 -o "$shaders/$module.spv" "$shaders/$shader" || fail "glslc $shader"
+done
+
+sanitize="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+
+# The drivers' front ends; their warnings are not this test's.
+${CC:-cc} -std=c11 -D_GNU_SOURCE $sanitize -Isrc -Iinclude -I. -c -o "$out/objects/front.o" \
+	tests/browser-wgsl-emit-front.c > "$out/front-build.log" 2>&1 || { cat "$out/front-build.log"; fail "build"; }
+for source in $powervr/*.c; do
+	object=$out/objects/$(basename "$source" .c).o
+	${CC:-cc} -std=c11 -D_GNU_SOURCE $sanitize -Isrc -Iinclude -c -o "$object" "$source" \
+		>> "$out/front-build.log" 2>&1 || { cat "$out/front-build.log"; fail "build"; }
+done
+
+# The translation, its sources wrapped with the test's allocator or compiled as they are.
+mkdir -p "$out/translation" || fail "mkdir"
+cat > "$out/alloc-wrap.h" <<'EOF'
+#include <stddef.h>
+#include <stdlib.h>
+void *wgsl_test_malloc(size_t size);
+void *wgsl_test_calloc(size_t count, size_t size);
+void *wgsl_test_realloc(void *pointer, size_t size);
+#define malloc(sz) wgsl_test_malloc(sz)
+#define calloc(n, sz) wgsl_test_calloc((n), (sz))
+#define realloc(p, sz) wgsl_test_realloc((p), (sz))
+EOF
+: > "$out/test-build.log"
+objects=
+compile() {
+	source=$1
+	shift
+	object=$out/translation/$(echo "${source%.c}" | tr / -).o
+	${CC:-cc} $language $sanitize -Wall -Wextra -Werror "$@" -c "$source" -o "$object" >> "$out/test-build.log" 2>&1 ||
+		{ cat "$out/test-build.log"; fail "build"; }
+	objects="$objects $object"
+}
+for source in $wrapped; do
+	compile "$directory/$source" -include "$out/alloc-wrap.h"
+done
+for source in $glsl/module.c $glsl/arena.c; do
+	compile "$source" -include "$out/alloc-wrap.h"
+done
+for source in $plain; do
+	compile "$directory/$source"
+done
+compile "$directory/$effects" -Dwgsl_emit_effects=wgsl_emit_effects_real
+
+# The test: warnings are errors.  A bundle adds its case file to this list.
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 $sanitize -Wall -Wextra -Werror -I. -I$directory -o "$out/test" \
+	tests/$name.c \
+	tests/browser-wgsl-emit-tools-cases.c \
+	tests/browser-wgsl-emit-core-cases.c \
+	tests/browser-wgsl-emit-memory-cases.c \
+	tests/browser-wgsl-emit-operator-cases.c \
+	tests/browser-wgsl-emit-chain.c \
+	tests/browser-wgsl-emit-device.c \
+	$objects "$out"/objects/*.o -lvulkan -lm -pthread >> "$out/test-build.log" 2>&1 ||
+	{ cat "$out/test-build.log"; fail "build"; }
+
+# The run, on lavapipe.
+VK_DRIVER_FILES=${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/lvp_icd.json}
+VK_ICD_FILENAMES=$VK_DRIVER_FILES
+export VK_DRIVER_FILES VK_ICD_FILENAMES
+directory=$(mktemp -d "$out/modules.XXXXXX") || exit 1
+ASAN_OPTIONS=detect_leaks=1 timeout 600 "$out/test" "$directory" "$shaders" > "$out/test.log" 2>&1
+status=$?
+cat "$out/test.log"
+grep -qE 'ERROR: (Address|Leak)Sanitizer|runtime error:' "$out/test.log" && status=1
+
+# Every module is valid SPIR-V for Vulkan 1.0.
+modules=0
+for module in "$directory"/*.spv; do
+	[ -f "$module" ] || continue
+	spirv-val --target-env vulkan1.0 "$module" || { echo "FAIL spirv-val $module"; status=1; }
+	modules=$((modules + 1))
+done
+echo "$modules modules checked by spirv-val"
+
+case $status in
+0) [ "$modules" -gt 0 ] || fail "no module"; echo "$name: PASS" ;;
+3) echo "$name: PASS (not run on a device)" ;;
+*) fail "exit $status" ;;
+esac

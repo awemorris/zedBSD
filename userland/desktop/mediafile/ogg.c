@@ -6,14 +6,14 @@
  */
 
 /*
- * The Ogg reader (ws177-p029): Opus (.opus, .ogg), Vorbis (.ogg) and
- * Theora (.ogv) streams of one Ogg physical stream.  The streams are the
- * ones whose first page (BOS) opens the file; their header packets (2 for
- * Opus, 3 for Vorbis and Theora) are read at the start and kept as the
- * track's private data (OpusHead; Vorbis's and Theora's three headers in
- * Xiph lacing, as Matroska's CodecPrivate holds them).  Then the pages are
- * read in the file's order, each checked by its CRC, and each packet that
- * ends on a page is handed out.
+ * The Ogg reader: Opus (.opus, .ogg), Vorbis (.ogg) and Theora (.ogv) streams
+ * of one Ogg physical stream.  The streams are the ones whose first page
+ * (BOS) opens the file; their header packets (2 for Opus, 3 for Vorbis and
+ * Theora) are read at the start and kept as the track's private data
+ * (OpusHead; Vorbis's and Theora's three headers in Xiph lacing, as
+ * Matroska's CodecPrivate holds them).  Then the pages are read in the file's
+ * order, each checked by its CRC, and each packet that ends on a page is
+ * handed out.
  *
  * A packet's time comes from the granule positions: the first packets of
  * a stream (and the first after a seek or a lost page) are timed back from
@@ -48,6 +48,9 @@
 #define OGG_OPUS		1U
 #define OGG_VORBIS		2U
 #define OGG_THEORA		3U
+
+/* The most samples at 48 kHz an Opus packet holds (120 milliseconds). */
+#define OGG_OPUS_PACKET_SAMPLES	5760U
 
 /* The largest packet put together (one larger is left out). */
 #define OGG_PACKET_MAX		(16U * 1024U * 1024U)
@@ -189,7 +192,6 @@ static int take_page(struct media_file *file, struct ogg_state *state, int heade
 static int finish_packet(struct media_file *file, struct ogg_state *state, unsigned index, int headers);
 static void time_packets(struct ogg_state *state, unsigned index, unsigned first);
 static int64_t packet_length(struct ogg_stream *stream, const unsigned char *data, size_t size);
-static int64_t opus_samples(const unsigned char *data, size_t size);
 static int64_t vorbis_samples(struct ogg_stream *stream, const unsigned char *data, size_t size);
 static int64_t granule_end(const struct ogg_stream *stream, int64_t granule);
 static int64_t granule_us(const struct ogg_stream *stream, int64_t start);
@@ -230,6 +232,55 @@ mf_ogg_detect(
 
 	/* An Ogg file. */
 	return 1;
+}
+
+/*
+ * Tells an Opus packet's samples at 48 kHz from its first bytes, or 0 for a
+ * packet that says none or more than 120 milliseconds.  The TOC byte names
+ * the frame's length by the configuration and the number of frames by the
+ * code (RFC 6716, section 3.1).
+ */
+int64_t
+mf_opus_samples(
+	const unsigned char *data,
+	size_t size)
+{
+	static const unsigned silk[4] = { 480U, 960U, 1920U, 2880U };
+	static const unsigned hybrid[2] = { 480U, 960U };
+	static const unsigned celt[4] = { 120U, 240U, 480U, 960U };
+	unsigned config;
+	unsigned frame;
+	unsigned frames;
+
+	/* An empty packet has none. */
+	if (size == 0)
+		return 0;
+
+	/* The frame's length by the configuration: SILK, hybrid, CELT. */
+	config = data[0] >> 3;
+	if (config < 12U)
+		frame = silk[config & 3U];
+	else if (config < 16U)
+		frame = hybrid[config & 1U];
+	else
+		frame = celt[config & 3U];
+
+	/* The frames: one, two, or the count in the next byte (none without it). */
+	frames = 1U;
+	if ((data[0] & 3U) == 1U || (data[0] & 3U) == 2U)
+		frames = 2U;
+	if ((data[0] & 3U) == 3U) {
+		if (size < 2U)
+			return 0;
+		frames = data[1] & 0x3fU;
+	}
+
+	/* Refuses a packet of more than 120 milliseconds. */
+	if (frame * frames > OGG_OPUS_PACKET_SAMPLES)
+		return 0;
+
+	/* The samples. */
+	return (int64_t)frame * frames;
 }
 
 /*
@@ -1485,52 +1536,12 @@ packet_length(
 	/* By the stream's kind. */
 	length = 1;
 	if (stream->kind == OGG_OPUS)
-		length = opus_samples(data, size);
+		length = mf_opus_samples(data, size);
 	else if (stream->kind == OGG_VORBIS)
 		length = vorbis_samples(stream, data, size);
 
 	/* The length. */
 	return length;
-}
-
-/*
- * Tells an Opus packet's samples (48 kHz) from its TOC byte: the frame's
- * length by the configuration, times the frames the code says.
- */
-static int64_t
-opus_samples(
-	const unsigned char *data,
-	size_t size)
-{
-	static const unsigned silk[4] = { 480U, 960U, 1920U, 2880U };
-	static const unsigned hybrid[2] = { 480U, 960U };
-	static const unsigned celt[4] = { 120U, 240U, 480U, 960U };
-	unsigned config;
-	unsigned frame;
-	unsigned frames;
-
-	/* An empty packet has none. */
-	if (size == 0)
-		return 0;
-
-	/* The frame's length by the configuration: SILK, hybrid, CELT. */
-	config = data[0] >> 3;
-	if (config < 12U)
-		frame = silk[config & 3U];
-	else if (config < 16U)
-		frame = hybrid[config & 1U];
-	else
-		frame = celt[config & 3U];
-
-	/* The frames: one, two, or the count in the next byte. */
-	frames = 1U;
-	if ((data[0] & 3U) == 1U || (data[0] & 3U) == 2U)
-		frames = 2U;
-	if ((data[0] & 3U) == 3U && size >= 2U)
-		frames = data[1] & 0x3fU;
-
-	/* The samples. */
-	return (int64_t)frame * frames;
 }
 
 /*

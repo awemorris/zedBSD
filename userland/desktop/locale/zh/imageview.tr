@@ -1,0 +1,76 @@
+# Image Viewer's texts in zh (domain imageview).
+# The menus (menu.c's tables) and the context menu.
+msg	File	文件
+msg	Open...	打开...
+msg	Open With	打开方式
+msg	Set as Wallpaper	设为墙纸
+msg	Move to Trash	移到废纸篓
+msg	Close	关闭
+msg	Quit Image Viewer	退出图像查看器
+msg	Edit	编辑
+msg	Undo Move to Trash	撤销移到废纸篓
+msg	Copy	复制
+msg	View	视图
+msg	Fit to Window	适合窗口
+msg	Actual Size	实际大小
+msg	Zoom In	放大
+msg	Zoom Out	缩小
+msg	Rotate Right	向右旋转
+msg	Rotate Left	向左旋转
+msg	Play Animation	播放动画
+msg	Full Screen	全屏
+msg	Slideshow	幻灯片放映
+msg	Go	前往
+msg	Previous Image	上一张图像
+msg	Next Image	下一张图像
+msg	First Image	第一张图像
+msg	Last Image	最后一张图像
+msg	Help	帮助
+msg	About Image Viewer	关于图像查看器
+# Open With's application names (Image Viewer itself among them).
+msg	Image Viewer	图像查看器
+# The titlebar's controls (titlebar.c).
+msg	No image	无图像
+msg	Fit	适应
+msg	Rotate	旋转
+# The file chooser's filters, and the window's title (main.c).
+msg	Images	图像
+msg	All Files	所有文件
+msg	{1} — Image Viewer	{1} — 图像查看器
+# The messages (main.c, view.c), translated where they are shown.
+msg	The file chooser could not be shown.	无法显示文件选择器。
+msg	Moved to the Trash	已移到废纸篓
+msg	The image could not be moved to the Trash.	无法将图像移到废纸篓。
+msg	Already in the Trash	已在废纸篓中
+msg	The application could not be started.	无法启动应用程序。
+msg	There is another file with that name.	已有同名的其他文件。
+msg	The image is no longer in the Trash.	该图像已不在废纸篓中。
+msg	The image could not be put back.	无法放回图像。
+msg	Put back	已放回原处
+msg	The image could not be copied.	无法复制图像。
+msg	Copied	已复制
+msg	Cannot read that folder.	无法读取该文件夹。
+msg	There are no images in that folder.	该文件夹中没有图像。
+msg	There is not enough memory to open that.	内存不足，无法打开。
+msg	Slideshow stopped	幻灯片放映已停止
+msg	There are no images for a slideshow.	没有可放映的图像。
+msg	Slideshow — Esc stops	幻灯片放映 — 按 Esc 停止
+msg	Paused	已暂停
+msg	Playing	正在播放
+msg	Last image	已是最后一张图像
+msg	First image	已是第一张图像
+msg	Image Viewer — zedBSD	图像查看器 — zedBSD
+# The empty window and the card of an image that cannot be shown (draw.c).
+msg	Open an image	打开图像
+msg	PNG, JPEG and GIF images	PNG、JPEG 和 GIF 图像
+msg	Open…	打开…
+msg	Can't show this image	无法显示此图像
+# Why an image cannot be shown (image.c), translated where it is drawn.
+msg	The file cannot be read	无法读取文件
+msg	This is not a PNG, JPEG or GIF image	这不是 PNG、JPEG 或 GIF 图像
+msg	There is not enough memory for this image	内存不足，无法处理此图像
+msg	Interlaced PNG images are not supported	不支持隔行扫描的 PNG 图像
+msg	The PNG image is damaged	PNG 图像已损坏
+msg	The image is too large	图像太大
+msg	The JPEG image is damaged or of a kind not supported	JPEG 图像已损坏或类型不受支持
+msg	The GIF image is damaged	GIF 图像已损坏

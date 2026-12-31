@@ -84,6 +84,7 @@ include userland/desktop/files/Makefile.linux
 include userland/desktop/settings/Makefile.linux
 include userland/desktop/notes/Makefile.linux
 include userland/desktop/monitor/Makefile.linux
+include userland/desktop/calculator/Makefile.linux
 include userland/desktop/textedit/Makefile.linux
 include userland/desktop/imageview/Makefile.linux
 include userland/desktop/pdfviewer/Makefile.linux
@@ -111,13 +112,13 @@ KEILAND_LINUX_ALL += $(KEILAND_LINUX_BUILD)/bin/keiland-desktop
 KEILAND_LINUX_INSTALL += bin/keiland-desktop
 
 # The bundled gradients are PNGs of the tree (userland/desktop/wallpapers/generate.py draws them, on a host); the
-# default picture is Dawn, and Birch-Lake.png is in the catalogue.
+# default picture is Tokyo-Morning.jpg, and Birch-Lake.png is in the catalogue.
 KEILAND_LINUX_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_LINUX_WALLPAPERS := $(addprefix $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_LINUX_WALLPAPER_NAMES)))
 $(KEILAND_LINUX_WALLPAPERS): $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/%.png: userland/desktop/wallpapers/%.png
 	@mkdir -p $(dir $@)
 	cp $< $@
-KEILAND_LINUX_WALLPAPER ?= userland/desktop/wallpapers/Dawn.png
+KEILAND_LINUX_WALLPAPER ?= userland/desktop/wallpapers/Tokyo-Morning.jpg
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpaper.png,$(KEILAND_LINUX_WALLPAPER)))
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Birch-Lake.png,userland/desktop/wallpapers/Birch-Lake.png))
 # The compositor's own landscape is offered in the catalogue too.
@@ -126,7 +127,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Tokyo-Dawn.jpg,userlan
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Tokyo-Morning.jpg,userland/desktop/wallpapers/Tokyo-Morning.jpg))
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Tokyo-Night.jpg,userland/desktop/wallpapers/Tokyo-Night.jpg))
 KEILAND_LINUX_ALL += $(KEILAND_LINUX_WALLPAPERS)
-KEILAND_LINUX_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_LINUX_WALLPAPER_NAMES))))
+KEILAND_LINUX_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_LINUX_WALLPAPER_NAMES)))
 
 # The Japanese dictionary is in the tree (userland/desktop/ime/dict/SKK-JISYO.ja, one file of the supplement and
 # REmacs's dictionary); the copyright holder's relicensing places it under the project license.

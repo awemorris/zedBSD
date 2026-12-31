@@ -76,6 +76,10 @@ dom_adopt(
 	if (origin->svg_foreign_seen)
 		document->svg_foreign_seen = 1;
 
+	/* Or marquees. */
+	if (origin->marquee_seen)
+		document->marquee_seen = 1;
+
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);
 	if (status != 0)
@@ -235,6 +239,9 @@ adopt_tree(
 				/* Its URLs are resolved again against the base URL of the new Document (the adopting steps). */
 				((struct dom_element *)walk)->url_epoch = target->url_epoch;
 
+				/* The numbers of the parser's forms are the old Document's. */
+				((struct dom_element *)walk)->parser_form = 0;
+
 				/* The picture an <img> took in the old Document is asked of the policies of the new one. */
 				((struct dom_element *)walk)->image_ungoverned = 0;
 
@@ -279,6 +286,8 @@ adopt_tree(
 			}
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 				target->svg_foreign_seen = 1;
+			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_MARQUEE)
+				target->marquee_seen = 1;
 			for (index = 0; index < element->attribute_count; index++) {
 				if (element->attributes[index].attr != NULL) {
 					element->attributes[index].attr->node.document = target;

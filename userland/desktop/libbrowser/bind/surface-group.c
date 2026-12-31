@@ -140,7 +140,9 @@ static const struct surface_group_natives surface_group_lists[] = {
 	{ "scheduler", bind_scheduler_group_natives },
 	{ "streams-bytes", bind_streams_group_natives },
 	{ "trusted-types", bind_trusted_natives },
-	{ "typed-om", bind_typed_om_natives }
+	{ "typed-om", bind_typed_om_natives },
+	{ "url-pattern", bind_url_pattern_natives },
+	{ "web-audio", bind_web_audio_natives }
 };
 
 /*

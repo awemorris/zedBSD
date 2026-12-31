@@ -33,9 +33,6 @@
 #include <strings.h>
 #include <unistd.h>
 
-/* The most an answer to a write may hold when it goes to no file. */
-#define WRITE_OUTPUT_MAX	(64ULL * 1024ULL * 1024ULL)
-
 static int message_url(const struct mail_line *line, const char *id, const char *tail, char *url, size_t room);
 static int object_text(const char *key, int type, const char *text, char **body, size_t *length);
 static void write_call(struct mail_line *line, const char *url, const char *method, const char *body, size_t length, int output, struct ol_outcome *outcome);
@@ -293,7 +290,7 @@ write_call(
 	mg_call_write(&call, method, MG_BODY_JSON, body, length);
 	call.request.output = output;
 	call.request.output_offset = 0;
-	call.request.output_max = WRITE_OUTPUT_MAX;
+	call.request.output_max = MG_DISCARD_MAX;
 	if (output < 0)
 		call.request.output_max = OL_HTTP_BODY_MAX;
 	ol_session_call(line->session, line->http, &call, outcome);

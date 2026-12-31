@@ -16,7 +16,18 @@
 
 #include "js/compile.h"
 
+#include <errno.h>
 #include <string.h>
+
+/* The digits of a BigInt literal taken at a time while its decimal numeral is made (their value fits a uint32_t in any radix up to 16). */
+#define NUMERAL_GROUP		7U
+
+/* The decimal digits a part of the numeral has, and one more than its largest value. */
+#define NUMERAL_PART_DIGITS	9U
+#define NUMERAL_PART		1000000000U
+
+/* The parts worked on between two looks for a request to stop. */
+#define NUMERAL_POLL_PARTS	65536U
 
 /* A property evaluated and not yet written: the registers of its object and key, and for super of its base. */
 struct expr_reference {
@@ -31,7 +42,16 @@ struct expr_reference {
  */
 static const uint16_t expr_no_name[1] = { 0 };
 
+/*
+ * The word this, which the error of reading a this that is not bound yet
+ * names instead of the hidden binding.  A constant for the life of the
+ * program.
+ */
+#define EXPR_THIS_WORD_LENGTH	4U
+static const uint16_t expr_this_word[EXPR_THIS_WORD_LENGTH] = { 't', 'h', 'i', 's' };
+
 static void expr_bigint(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static const uint16_t *expr_bigint_key(struct js_function_compiler *fc, const struct js_node *key, size_t *length);
 static vm_value expr_bigint_value(struct vm_heap *heap, const char *digits, size_t count, int radix, int *error);
 static void expr_function(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 static void expr_array(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -72,8 +92,12 @@ static uint32_t expr_arguments(struct js_function_compiler *fc, struct js_node *
 static struct js_node *expr_unwrap(struct js_node *node);
 static void expr_template(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_this(struct js_function_compiler *fc, uint32_t target);
+static void expr_raw_this(struct js_function_compiler *fc, uint32_t target);
+static void expr_put_raw_this(struct js_function_compiler *fc, uint32_t source);
+static int expr_binds_super(const struct js_function_compiler *fc);
 static void expr_home(struct js_function_compiler *fc, const struct js_node *node, uint32_t target);
 static void expr_super_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_super_call_shared(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_new_target(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_class_method(struct js_function_compiler *fc, struct js_node *member, uint32_t constructor, uint32_t prototype);
 static void expr_private_names(struct js_function_compiler *fc, struct js_node *class_node);
@@ -281,6 +305,8 @@ expr_load_binding_plain(
 	uint32_t object;
 	uint32_t global;
 	uint32_t end;
+	int pending;
+	int late;
 
 	/* A global (or a script's top-level let or const, which the global lookup checks). */
 	binding = js_scope_resolve(fc, name, length, &hops);
@@ -316,6 +342,15 @@ expr_load_binding_plain(
 		return;
 	}
 
+	/* A parameter that is not bound yet reads as a let before its declaration. */
+	pending = js_scope_parameter_pending(fc, binding, name, length);
+	if (pending) {
+		key = js_constant_key(fc, name, length);
+		js_emit1(fc, VM_OP_LOAD_EMPTY, target);
+		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
+		return;
+	}
+
 	/* A captured binding in an environment, or a binding of this function's frame. */
 	if (binding->in_env) {
 		js_emit4(fc, VM_OP_GET_ENV, target, fc->env_register, hops, binding->location);
@@ -323,9 +358,15 @@ expr_load_binding_plain(
 		js_emit2(fc, VM_OP_MOV, target, binding->location);
 	}
 
-	/* A let or const cannot be read before its declaration runs. */
-	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) {
-		key = js_constant_key(fc, name, length);
+	/* A let or const cannot be read before its declaration runs, nor another function's late parameter or this before its turn. */
+	late = js_scope_binding_late(fc, binding, name, length);
+	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST || late) {
+		/* The error names what the script wrote, not the hidden binding. */
+		if (binding->kind == JS_BINDING_THIS) {
+			key = js_constant_key(fc, expr_this_word, EXPR_THIS_WORD_LENGTH);
+		} else {
+			key = js_constant_key(fc, name, length);
+		}
 		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
 	}
 }
@@ -561,6 +602,7 @@ expr_store_resolved(
 	uint32_t key;
 	uint32_t mark;
 	uint32_t current;
+	int late;
 
 	UNUSED_PARAMETER(node);
 
@@ -599,8 +641,9 @@ expr_store_resolved(
 		return;
 	}
 
-	/* A let or const: its declaration must have run, and a const is never assigned. */
-	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) {
+	/* A let or const: its declaration must have run, and a const is never assigned; another function's late parameter must have its value. */
+	late = js_scope_binding_late(fc, binding, name, length);
+	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST || late) {
 		mark = fc->temp_top;
 		current = js_temp(fc);
 		expr_load_binding_plain(fc, name, length, current, 0);
@@ -1029,20 +1072,113 @@ js_store_target(
 	fc->temp_top = mark;
 }
 
+/*
+ * Puts the this of a constructor whose arrow functions call super(...) in
+ * its frame: those calls bind the hidden binding, which the frame does not
+ * see until this copies it there, before an instruction that reads this
+ * from the frame.
+ */
+void
+js_sync_this(
+	struct js_function_compiler *fc)
+{
+	uint32_t mark;
+	uint32_t value;
+	int binds;
+
+	/* Only such a constructor. */
+	binds = expr_binds_super(fc);
+	if (!binds)
+		return;
+
+	/* The hidden this, the empty value while none is bound. */
+	mark = fc->temp_top;
+	value = js_temp(fc);
+	expr_raw_this(fc, value);
+	js_emit1(fc, VM_OP_BIND_THIS, value);
+	fc->temp_top = mark;
+}
+
 /* Reads this: an arrow function's is the one of the function around it (its hidden binding). */
 static void
 expr_this(
 	struct js_function_compiler *fc,
 	uint32_t target)
 {
+	uint16_t flags;
+
 	/* An arrow function reads the this of the function around it. */
 	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U && !fc->info->program) {
 		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, target);
 		return;
 	}
 
-	/* Any other function its own. */
+	/* So does a direct eval's code that may call super(), which binds it. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		flags = vm_string_at(fc->compiler->eval_record, 0);
+		if ((flags & VM_EVAL_RECORD_SUPER_CALL) != 0U) {
+			js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, target);
+			return;
+		}
+	}
+
+	/* Any other function its own (which its arrow functions' super(...) may have bound). */
+	js_sync_this(fc);
 	js_emit1(fc, VM_OP_LOAD_THIS, target);
+}
+
+/* Reads the hidden this, the empty value included (this not bound yet), with no check. */
+static void
+expr_raw_this(
+	struct js_function_compiler *fc,
+	uint32_t target)
+{
+	struct js_binding *binding;
+	uint32_t hops;
+
+	/* The binding, which the scope pass declared where super(...) is called. */
+	binding = js_scope_resolve(fc, js_this_name, JS_THIS_NAME_LENGTH, &hops);
+	if (binding->in_env)
+		js_emit4(fc, VM_OP_GET_ENV, target, fc->env_register, hops, binding->location);
+	else
+		js_emit2(fc, VM_OP_MOV, target, binding->location);
+}
+
+/* Writes the hidden this, whatever it holds (the caller saw to it that it may be bound now). */
+static void
+expr_put_raw_this(
+	struct js_function_compiler *fc,
+	uint32_t source)
+{
+	struct js_binding *binding;
+	uint32_t hops;
+
+	/* The binding, which the scope pass declared where super(...) is called. */
+	binding = js_scope_resolve(fc, js_this_name, JS_THIS_NAME_LENGTH, &hops);
+	if (binding->in_env) {
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, hops, binding->location, source);
+	} else {
+		js_emit2(fc, VM_OP_MOV, binding->location, source);
+	}
+}
+
+/* Tells whether a function is a constructor whose arrow functions call super(...), which bind its this for it. */
+static int
+expr_binds_super(
+	const struct js_function_compiler *fc)
+{
+	const struct js_binding *binding;
+
+	/* An arrow function and a program have no constructor's this of their own. */
+	if (fc->info->program || (fc->info->node->flags & JS_FLAG_ARROW) != 0U)
+		return 0;
+
+	/* The function's own hidden binding of itself, which the scope pass declares for such a super(...). */
+	for (binding = fc->info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (binding->kind == JS_BINDING_SUPER_CALLEE)
+			return 1;
+	}
+	return 0;
 }
 
 /* Reads the home object for super: a method's own, or for an arrow function the method's around it. */
@@ -1056,6 +1192,12 @@ expr_home(
 
 	/* An arrow function reads the hidden binding of the method around it. */
 	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U && !fc->info->program) {
+		js_load_binding(fc, js_home_name, JS_HOME_NAME_LENGTH, target);
+		return;
+	}
+
+	/* A direct eval's code reads that of the method around its call. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
 		js_load_binding(fc, js_home_name, JS_HOME_NAME_LENGTH, target);
 		return;
 	}
@@ -1083,7 +1225,19 @@ expr_super_call(
 	uint32_t hops;
 	int spread;
 
-	/* Only a derived class's constructor itself (an arrow function's super call comes later). */
+	/* An arrow function's call, and that of a constructor whose arrow functions call too, goes through the hidden bindings. */
+	if (!fc->info->program && ((fc->info->node->flags & JS_FLAG_ARROW) != 0U || expr_binds_super(fc))) {
+		expr_super_call_shared(fc, node, target);
+		return;
+	}
+
+	/* So does a direct eval's code, for the constructor around its call. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		expr_super_call_shared(fc, node, target);
+		return;
+	}
+
+	/* Else only a derived class's constructor itself. */
 	if (fc->info->class_node == NULL || fc->info->class_node->first == NULL)
 		js_compile_unsupported(fc->compiler, node, "super outside a derived class's constructor");
 
@@ -1110,6 +1264,61 @@ expr_super_call(
 	/* The instance fields, on the object just made. */
 	if (fc->info->field_init != NULL)
 		js_compile_field_init_call(fc, target);
+}
+
+/*
+ * Compiles super(...) where the constructor's this is kept in the hidden
+ * binding: in an arrow function inside a derived class's constructor, in a
+ * direct eval's code there, and in that constructor itself.  The parent
+ * constructs with the constructor's function and new.target; then, unless
+ * this is bound already, the object becomes this and the instance fields
+ * are defined on it.
+ */
+static void
+expr_super_call_shared(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	uint32_t mark;
+	uint32_t arguments;
+	uint32_t callee;
+	uint32_t new_target;
+	uint32_t so_far;
+	uint32_t fields;
+	uint32_t test;
+	uint32_t first;
+	uint32_t done;
+
+	/* The arguments in an array, then what the constructor keeps of itself. */
+	mark = fc->temp_top;
+	arguments = js_temp(fc);
+	expr_spread_list(fc, node->second, arguments);
+	callee = js_temp(fc);
+	new_target = js_temp(fc);
+	js_load_binding(fc, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH, callee);
+	js_load_binding(fc, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, new_target);
+	js_emit4(fc, VM_OP_SUPER_CALL, target, callee, new_target, arguments);
+
+	/* this is bound once: what it holds is read after the construction, which may have bound it. */
+	so_far = js_temp(fc);
+	expr_raw_this(fc, so_far);
+	js_emit1(fc, VM_OP_CHECK_UNBOUND, so_far);
+	expr_put_raw_this(fc, target);
+
+	/* The instance fields, when the class has some, on the object just made. */
+	fields = js_temp(fc);
+	test = js_temp(fc);
+	first = js_temp(fc);
+	done = js_label_new(fc);
+	js_load_binding(fc, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH, fields);
+	js_emit2(fc, VM_OP_IS_NULLISH, test, fields);
+	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, test, done);
+	js_emit5(fc, VM_OP_CALL, fields, fields, target, first, 0);
+	js_label_place(fc, done);
+
+	/* The temporaries are free again. */
+	fc->temp_top = mark;
 }
 
 /* Reads new.target, or import.meta. */
@@ -2076,9 +2285,7 @@ expr_property_key(
 
 	/* A BigInt is its decimal numeral's key. */
 	if (key->kind == JS_NODE_BIGINT) {
-		numeral = js_bigint_numeral(fc->compiler->arena, key, &length);
-		if (numeral == NULL)
-			js_compile_out_of_memory(fc->compiler);
+		numeral = expr_bigint_key(fc, key, &length);
 		constant = js_constant_key(fc, numeral, length);
 		return constant;
 	}
@@ -2130,9 +2337,7 @@ expr_key_function_name(
 		if (key->kind == JS_NODE_PRIVATE_NAME) {
 			text = js_private_name(fc->compiler, key, &text_length);
 		} else if (key->kind == JS_NODE_BIGINT) {
-			text = js_bigint_numeral(fc->compiler->arena, key, &text_length);
-			if (text == NULL)
-				js_compile_out_of_memory(fc->compiler);
+			text = expr_bigint_key(fc, key, &text_length);
 		} else {
 			text = key->text;
 			text_length = key->text_length;
@@ -3578,14 +3783,15 @@ expr_direct_eval(
 		js_emit2(fc, VM_OP_MOV, source, first);
 	}
 
-	/* An arrow function passes the this of the function around it; any other's is the frame's. */
+	/* An arrow function passes the this of the function around it, bound or not (the code checks it); any other's is the frame's. */
 	eval_this = target;
 	if (!fc->info->program && (fc->info->node->flags & JS_FLAG_ARROW) != 0U) {
 		eval_this = js_temp(fc);
-		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, eval_this);
+		expr_raw_this(fc, eval_this);
 	}
 
-	/* The direct eval. */
+	/* The direct eval, which reads the frame's this: a constructor's arrow functions may have bound it. */
+	js_sync_this(fc);
 	record = js_eval_record(fc, node);
 	js_emit5(fc, VM_OP_DIRECT_EVAL, target, source, eval_this, fc->env_register, record);
 	js_emit_jump(fc, VM_OP_JUMP, 0, end);
@@ -4000,6 +4206,30 @@ expr_unsupported(
 	js_compile_unsupported(fc->compiler, node, what);
 }
 
+/* Gives the numeral of a BigInt literal that is a key; the compile ends when it cannot. */
+static const uint16_t *
+expr_bigint_key(
+	struct js_function_compiler *fc,
+	const struct js_node *key,
+	size_t *length)
+{
+	const uint16_t *numeral;
+	int error;
+
+	/* The numeral. */
+	numeral = js_bigint_numeral(fc->compiler->realm->heap, fc->compiler->arena, key, length, &error);
+	if (numeral == NULL && error == VM_TERMINATED) {
+		/* The task was asked to end: the compile stops with that, not as out of memory. */
+		fc->compiler->status = VM_TERMINATED;
+		longjmp(fc->compiler->failure, 1);
+	}
+	if (numeral == NULL)
+		js_compile_out_of_memory(fc->compiler);
+
+	/* Succeeded: the numeral. */
+	return numeral;
+}
+
 /* Allocates a BigInt constant's value while keeping its pin outside compiler longjmp paths. */
 static vm_value
 expr_bigint_value(
@@ -4085,26 +4315,36 @@ expr_bigint(
 
 /*
  * Gives a BigInt literal's value as a decimal numeral (what it is as a
- * property key), in an arena; NULL when the arena is out of memory.
+ * property key), in an arena.  Reports NULL when there is none, with
+ * *error ENOMEM, or VM_TERMINATED when the task was asked to end meanwhile
+ * (the work grows with the square of the digits).
  */
 const uint16_t *
 js_bigint_numeral(
+	struct vm_heap *heap,
 	struct wb_arena *arena,
 	const struct js_node *node,
-	size_t *length)
+	size_t *length,
+	int *error)
 {
 	uint16_t *units;
-	uint16_t swap;
+	uint32_t *parts;
 	uint32_t radix;
-	uint32_t carry;
-	uint32_t digit;
+	uint32_t scale;
+	uint32_t group;
+	uint32_t part;
+	uint64_t carry;
 	size_t end;
 	size_t index;
 	size_t count;
 	size_t place;
+	size_t work;
+	size_t written;
+	unsigned digit;
 	uint16_t c;
 
 	/* The digits: without the final n, after a 0x, 0o or 0b prefix. */
+	*error = 0;
 	end = node->text_length;
 	if (end > 0 && node->text[end - 1] == 'n')
 		end--;
@@ -4121,42 +4361,75 @@ js_bigint_numeral(
 			index = 2;
 	}
 
-	/* Room for the decimal digits (fewer than two for each digit in any radix up to 16). */
-	units = wb_arena_alloc(arena, (2U * (end - index) + 1U) * sizeof(uint16_t));
-	if (units == NULL)
+	/* Room for the value in parts of nine decimal digits, lowest first (a digit in any radix up to 16 is fewer than two of them). */
+	parts = wb_arena_alloc(arena, ((end - index) / 4U + 2U) * sizeof(*parts));
+	if (parts == NULL) {
+		*error = ENOMEM;
 		return NULL;
+	}
 
-	/* Each digit (separators left out) multiplies the decimal digits so far, lowest first, by the radix and adds itself. */
+	/* Each group of up to NUMERAL_GROUP digits (separators left out) multiplies the parts so far and adds itself. */
 	count = 0;
-	for (; index < end; index++) {
-		c = node->text[index];
-		if (c == '_')
-			continue;
-		digit = c <= '9' ? (uint32_t)(c - '0') : (uint32_t)((c | 0x20U) - 'a' + 10U);
-		carry = digit;
+	work = 0;
+	while (index < end) {
+		/* The group's value, and what one so long multiplies by. */
+		scale = 1U;
+		group = 0U;
+		for (digit = 0; digit < NUMERAL_GROUP && index < end; index++) {
+			c = node->text[index];
+			if (c == '_')
+				continue;
+			if (c <= '9')
+				group = group * radix + (uint32_t)(c - '0');
+			else
+				group = group * radix + (uint32_t)((c | 0x20U) - 'a' + 10U);
+			scale *= radix;
+			digit++;
+		}
+
+		/* The parts by it. */
+		carry = group;
 		for (place = 0; place < count; place++) {
-			carry += (uint32_t)units[place] * radix;
-			units[place] = (uint16_t)(carry % 10U);
-			carry /= 10U;
+			carry += (uint64_t)parts[place] * scale;
+			parts[place] = (uint32_t)(carry % NUMERAL_PART);
+			carry /= NUMERAL_PART;
 		}
-		while (carry != 0U) {
-			units[count++] = (uint16_t)(carry % 10U);
-			carry /= 10U;
-		}
+		if (carry != 0U)
+			parts[count++] = (uint32_t)carry;
+
+		/* Now and then, a look for a request to stop. */
+		work += count + 1U;
+		if (work < NUMERAL_POLL_PARTS)
+			continue;
+		work = 0;
+		*error = vm_heap_check_termination(heap);
+		if (*error != 0)
+			return NULL;
 	}
 	if (count == 0)
-		units[count++] = 0;
+		parts[count++] = 0U;
 
-	/* The digits as characters, highest first. */
-	for (place = 0; place < count / 2U; place++) {
-		swap = units[place];
-		units[place] = units[count - 1U - place];
-		units[count - 1U - place] = swap;
+	/* The digits as characters, lowest first from the end of their room. */
+	units = wb_arena_alloc(arena, count * NUMERAL_PART_DIGITS * sizeof(*units));
+	if (units == NULL) {
+		*error = ENOMEM;
+		return NULL;
 	}
-	for (place = 0; place < count; place++)
-		units[place] = (uint16_t)(units[place] + '0');
+	written = count * NUMERAL_PART_DIGITS;
+	for (place = 0; place < count; place++) {
+		part = parts[place];
+		for (digit = 0; digit < NUMERAL_PART_DIGITS; digit++) {
+			units[--written] = (uint16_t)('0' + part % 10U);
+			part /= 10U;
+		}
+	}
+
+	/* The highest part's leading zeros are no digits of the numeral (one is left of a zero). */
+	end = count * NUMERAL_PART_DIGITS;
+	while (written + 1U < end && units[written] == '0')
+		written++;
 
 	/* Succeeded: the numeral. */
-	*length = count;
-	return units;
+	*length = end - written;
+	return units + written;
 }

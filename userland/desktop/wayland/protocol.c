@@ -11,6 +11,7 @@
 
 #include "desktop.h"
 #include "kwl.h"
+#include "half.h"
 #include "plain-bar-layout.h"
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
 #include "userland/desktop/libkeiland/audio/kl-audio-protocol.h"
@@ -2117,7 +2118,10 @@ kwl_window_leave_fullscreen(
 	} else if (surface->placed) {
 		surface->x = surface->window_x;
 		surface->y = surface->window_y;
-		if (server->glass && surface->window_width != 0U)
+		/* A half is inside the arrangement's work area already: fitting it again would move it down. */
+		if (server->glass &&
+		    surface->window_width != 0U &&
+		    surface->half == KWL_HALF_NONE)
 			kwl_glass_fit(server, (int32_t)surface->window_width, (int32_t)surface->window_height, &surface->x, &surface->y);
 		if (!server->glass)
 			surface->y = kwl_plain_clamp_top(kwl_plain_bar_top(server), surface->y);
@@ -2339,6 +2343,9 @@ commit_fence(
 	unsigned attached)
 {
 	unsigned index;
+
+	/* When the commit arrived (KWL PERF pace). */
+	surface->commit_us = kwl_microseconds();
 
 	/* Give libkeiland-backend the attached GPU buffer before moving commit fences. */
 	if (attached &&

@@ -154,6 +154,14 @@ static void test_stays_chosen(void);
 static void test_not_allowed(void);
 static void test_folded_folders(void);
 static void test_no_account_by_hand(void);
+static void draw_low(struct harness *h, int height);
+static void test_service_rows(void);
+static void test_service_presses(void);
+static void test_service_keys(void);
+static void offers_set(struct harness *h, unsigned services);
+static void test_service_offers(void);
+static void test_form_hints(void);
+static void pictures_services(const char *directory, unsigned appearance, const char *name);
 static void test_pictures(const char *directory);
 static void picture(struct harness *h, const char *directory, const char *name, int glass);
 
@@ -189,6 +197,11 @@ main(
 	test_not_allowed();
 	test_folded_folders();
 	test_no_account_by_hand();
+	test_service_rows();
+	test_service_presses();
+	test_service_keys();
+	test_service_offers();
+	test_form_hints();
 	test_pictures(argv[3]);
 	ml_store_release();
 	kl_text_close(&test_font);
@@ -924,7 +937,7 @@ test_folders_and_words(void)
 	check("V1 dates", message->date_short[0] != '\0' && message->date_long[0] != '\0');
 	message = &shown->messages[1];
 	check("V1 receivers", strncmp(message->to, "Cy <cy@example.com>, Cy <cy@example.com>", 40) == 0);
-	check("V1 more receivers", strstr(message->to, "> and 10 more") != NULL);
+	check("V1 more receivers", strstr(message->to, "> (+10)") != NULL);
 	check("V1 copy", strcmp(message->cc, "Cy <cy@example.com>") == 0);
 	check("V1 read with a file", message->flags == ML_ATTACHMENT);
 	check("V1 id and marks", strcmp(message->message_id, "<id@example.com>") == 0 && message->marks == MR_WAITING);
@@ -1258,6 +1271,9 @@ test_not_allowed(void)
 	static struct sample s;
 	static struct harness h;
 	static const unsigned actions[5] = { ML_ACTION_NEW, ML_ACTION_REPLY, ML_ACTION_REPLY_ALL, ML_ACTION_ARCHIVE, ML_ACTION_DELETE };
+	static const char *const kept[2] = { "sent", "drafts" };
+	static const char *const names[2] = { "Sent", "Drafts" };
+	const struct note *row;
 	size_t index;
 
 	/* Nothing allowed. */
@@ -1298,6 +1314,39 @@ test_not_allowed(void)
 	ml_view_action(&h.view, ML_ACTION_NEW, h.now);
 	check("V6 new written", h.view.composing);
 	harness_close(&h);
+
+	/* A sent message and a draft are deleted, but not archived. */
+	for (index = 0; index < 2U; index++) {
+		ml_store_release();
+		sample_start(&s, TEST_ACCOUNT, "taro@example.com");
+		sample_usual_folders(&s);
+		sample_of(&s, kept[index]);
+		sample_message(&s, "Ann", "mail", "p", TEST_WHEN - 10);
+		sample_put(&s, ML_ALLOW_CHANGE | ML_ALLOW_SEND);
+		if (harness_open(&h, TEST_WIDE) != 0) {
+			check("V6 open kept", 0);
+			return;
+		}
+		(void)take(&h);
+		row = note_last(names[index], TEST_LIST_LEFT);
+		if (row != NULL)
+			click(&h, row->x + 3, row->y - 4);
+		(void)take(&h);
+		sample_put(&s, ML_ALLOW_CHANGE | ML_ALLOW_SEND);
+		draw(&h);
+		(void)click_words(&h, "mail", TEST_LIST_LEFT);
+		(void)take(&h);
+		check("V6 kept folder", strcmp(h.view.stream, kept[index]) == 0 && h.view.selected == 0L);
+		check("V6 no archive tool", drew_icon(KL_ICON_TRASH, TEST_READER_LEFT) && !drew_icon(KL_ICON_FOLDER_LINE, TEST_READER_LEFT));
+		ml_view_action(&h.view, ML_ACTION_ARCHIVE, h.now);
+		check("V6 archive told", strcmp(h.view.notice, "Sent messages and drafts cannot be archived.") == 0);
+		(void)take(&h);
+		check("V6 not archived", taken_of(ML_ACTION_ARCHIVE) == 0U && h.view.selected == 0L);
+		ml_view_action(&h.view, ML_ACTION_DELETE, h.now);
+		(void)take(&h);
+		check("V6 deleted", taken_of(ML_ACTION_DELETE) == 1U);
+		harness_close(&h);
+	}
 }
 
 /* Checks the folded folders and scrolling to the last of many (V7). */
@@ -1385,6 +1434,386 @@ test_no_account_by_hand(void)
 	draw(&h);
 	check("V8 cancelled", !drew("Add an Account", 0));
 	harness_close(&h);
+}
+
+/* Draws one frame of a window of a height no larger than the canvas's. */
+static void
+draw_low(
+	struct harness *h,
+	int height)
+{
+	/* The frame's notes start empty. */
+	test_note_count = 0;
+	h->now += 16000U;
+	kl_ui_begin(h->ui, h->now);
+	ml_view_draw(&h->view, h->ui, &h->style, h->width, height, h->now);
+	(void)kl_ui_end(h->ui, h->now);
+}
+
+/* Checks the rows the page of a new account offers (V10). */
+static void
+test_service_rows(void)
+{
+	static struct harness h;
+
+	/* No account at all, asked to add one. */
+	ml_store_release();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V10 open", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	check("V10 page", drew("Add an Account", 0) && drew("Choose the mail you use.", 0));
+	check("V10 the two Microsoft services", drew("Microsoft 365 \xc2\xb7 Exchange Online", 0) && drew("Work or school account", 0) && drew("Outlook.com", 0) && drew("Personal Microsoft account", 0));
+	check("V10 other", drew("Other (IMAP)", 0) && drew("Enter the servers' names and a password", 0));
+	check("V10 google", drew("Google", 0) && drew("Gmail", 0));
+	check("V10 no service the resident cannot keep", !drew("Apple Account", 0) && !drew("iCloud Mail", 0));
+	check("V10 where the others sign in", drew("The others sign in", 0));
+	check("V10 no form", !drew("IMAP server", 0));
+	check("V10 no cancel", !drew("Cancel", 0) && !drew("Back", 0));
+	harness_close(&h);
+}
+
+/* Checks what pressing the rows and Back does (V11). */
+static void
+test_service_presses(void)
+{
+	static struct harness h;
+
+	/* No account at all, asked to add one. */
+	ml_store_release();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V11 open", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	(void)take(&h);
+
+	/* A service's row asks the window for Settings; the page stays. */
+	check("V11 press", click_words(&h, "Outlook.com", 0));
+	(void)take(&h);
+	check("V11 one request", taken_of(ML_ACTION_ADD_SERVICE) == 1U && test_taken_count == 1U && test_taken[0].message == (long)KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
+	check("V11 page stays", drew("Choose the mail you use.", 0));
+
+	/* Once Settings was opened, the last line says so. */
+	h.view.asked = 1;
+	draw(&h);
+	check("V11 finish words", drew("Finish signing in in Settings.", 0) && !drew("The others sign in", 0));
+	h.view.asked = 0;
+
+	/* Other: the form, with Back and no Cancel. */
+	check("V11 other", click_words(&h, "Other (IMAP)", 0));
+	draw(&h);
+	check("V11 form", drew("IMAP server", 0) && drew("Back", 0) && !drew("Cancel", 0));
+
+	/* What was written stays over Back. */
+	kl_field_set(&h.view.setup_name, "Alex");
+	check("V11 back", click_words(&h, "Back", 0));
+	draw(&h);
+	check("V11 list again", drew("Choose the mail you use.", 0) && h.view.setup_name.length == 4U);
+	harness_close(&h);
+
+	/* With an account there, the list can be cancelled, and Add Account starts over with empty fields. */
+	add_hand_account();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V11 open with an account", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	kl_field_set(&h.view.setup_name, "Alex");
+	check("V11 cancel offered", drew("Cancel", 0));
+	check("V11 cancel", click_words(&h, "Cancel", 0));
+	draw(&h);
+	check("V11 cancelled", !drew("Choose the mail you use.", 0) && !h.view.adding);
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	check("V11 fields empty", drew("Choose the mail you use.", 0) && h.view.setup_name.length == 0U && h.view.choice == -1);
+
+	/* Edit Account shows the form of the account at once. */
+	ml_view_action(&h.view, ML_ACTION_CANCEL, h.now);
+	ml_view_action(&h.view, ML_ACTION_EDIT_ACCOUNT, h.now);
+	draw(&h);
+	check("V11 edit form", drew("Edit Account", 0) && drew("Remove Account", 0) && drew("Cancel", 0) && !drew("Back", 0));
+	harness_close(&h);
+}
+
+/* Checks the keyboard on the page and a small window (V12). */
+static void
+test_service_keys(void)
+{
+	static struct harness h;
+	const struct note *row;
+	const struct note *cancel;
+
+	/* No account at all: Up and Down stop at the ends, Enter presses, Esc does not close. */
+	ml_store_release();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V12 open", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	(void)take(&h);
+	ml_view_key(&h.view, KL_KEY_UP, 0U, h.now);
+	check("V12 up stops at the top", h.view.choice == 0);
+	ml_view_key(&h.view, KL_KEY_ESC, 0U, h.now);
+	draw(&h);
+	check("V12 esc keeps the page", drew("Choose the mail you use.", 0) && h.view.adding);
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	draw(&h);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	check("V12 down stops at the bottom", h.view.choice == 3);
+	ml_view_key(&h.view, KL_KEY_ENTER, 0U, h.now);
+	draw(&h);
+	check("V12 enter on other", drew("IMAP server", 0));
+	harness_close(&h);
+
+	/* Enter on a service asks for it; with an account there, Esc closes. */
+	add_hand_account();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V12 open with an account", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	(void)take(&h);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	ml_view_key(&h.view, KL_KEY_ENTER, 0U, h.now);
+	(void)take(&h);
+	check("V12 enter on a service", taken_of(ML_ACTION_ADD_SERVICE) == 1U && test_taken[0].message == (long)KL_ONLINE_SERVICE_MICROSOFT_WORK);
+	ml_view_key(&h.view, KL_KEY_ESC, 0U, h.now);
+	draw(&h);
+	check("V12 esc closes", !drew("Choose the mail you use.", 0) && !h.view.adding);
+
+	/* A narrow and low window: every row and Cancel inside it. */
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	harness_size(&h, TEST_NARROW);
+	draw_low(&h, 500);
+	row = note_find("Other (IMAP)", 0);
+	cancel = note_find("Cancel", 0);
+	check("V12 low rows", row != NULL && row->y < 500 && note_find("Outlook.com", 0) != NULL && note_find("Google", 0) != NULL);
+	check("V12 low cancel", cancel != NULL && cancel->y < 500);
+	harness_close(&h);
+}
+
+/* Gives the view an answer of the online accounts that can add services. */
+static void
+offers_set(
+	struct harness *h,
+	unsigned services)
+{
+	/* No account with its mail off. */
+	memset(&h->view.offers, 0, sizeof(h->view.offers));
+	h->view.offers.known = 1;
+	h->view.offers.services = services;
+}
+
+/* Checks the rows the online accounts allow and the rows of an account whose mail is off (V13). */
+static void
+test_service_offers(void)
+{
+	static struct harness h;
+	static uint32_t short_pixels[TEST_WIDE * TEST_HEIGHT];
+	char address[ML_TEXT_MAX];
+	char words[ML_TEXT_MAX + 64];
+	size_t at;
+	size_t index;
+	int icon_x;
+	int differs;
+	int x;
+	int y;
+
+	/* No account at all, asked to add one: before an answer, every row. */
+	ml_store_release();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V13 open", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	draw(&h);
+	(void)take(&h);
+	check("V13 unknown", drew("Microsoft 365 \xc2\xb7 Exchange Online", 0) && drew("Outlook.com", 0) && drew("Google", 0) && drew("Other (IMAP)", 0));
+
+	/* A choice made before the answer is none once the rows change. */
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	check("V13 third row chosen", h.view.choice == 2);
+
+	/* No service can be added: Other alone, and no words about the others. */
+	offers_set(&h, 0U);
+	draw(&h);
+	check("V13 other only", drew("Other (IMAP)", 0) && !drew("Outlook.com", 0) && !drew("Google", 0) && !drew("Microsoft 365 \xc2\xb7 Exchange Online", 0));
+	check("V13 no words below", !drew("The others sign in", 0));
+	check("V13 choice dropped", h.view.choice == -1);
+
+	/* One service: two rows, the second is Other. */
+	offers_set(&h, 1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
+	draw(&h);
+	check("V13 one service", drew("Outlook.com", 0) && drew("Other (IMAP)", 0) && !drew("Google", 0) && drew("The others sign in", 0));
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+	check("V13 second chosen", h.view.choice == 1);
+	ml_view_key(&h.view, KL_KEY_ENTER, 0U, h.now);
+	draw(&h);
+	(void)take(&h);
+	check("V13 enter on other", drew("IMAP server", 0) && taken_of(ML_ACTION_ADD_SERVICE) == 0U);
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+
+	/* An account whose mail is off: its row is there though the service cannot be added, and says so. */
+	offers_set(&h, 0U);
+	(void)snprintf(h.view.offers.off[KL_ONLINE_SERVICE_MICROSOFT_PERSONAL], sizeof(h.view.offers.off[0]), "%s", "jiro@example.org");
+	draw(&h);
+	check("V13 mail off row", drew("Outlook.com", 0) && drew("jiro@example.org is signed in. Turn on Mail in Settings.", 0) && !drew("Personal Microsoft account", 0));
+	check("V13 press the row", click_words(&h, "Outlook.com", 0));
+	(void)take(&h);
+	check("V13 asked for", taken_of(ML_ACTION_ADD_SERVICE) == 1U && test_taken[0].message == (long)KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
+
+	/* A long address is cut inside its card: nothing right of the row's mark changes. */
+	draw(&h);
+	icon_x = 0;
+	for (index = 0; index < test_note_count; index++) {
+		if (test_notes[index].icon == (int)KL_ICON_DISCLOSURE && test_notes[index].x > icon_x)
+			icon_x = test_notes[index].x;
+	}
+	check("V13 mark found", icon_x != 0);
+	memcpy(short_pixels, h.pixels, sizeof(short_pixels));
+	for (at = 0; at < 200U; at++)
+		address[at] = 'm';
+	address[at] = '\0';
+	(void)snprintf(h.view.offers.off[KL_ONLINE_SERVICE_MICROSOFT_PERSONAL], sizeof(h.view.offers.off[0]), "%s", address);
+	draw(&h);
+	(void)snprintf(words, sizeof(words), "%s is signed in. Turn on Mail in Settings.", address);
+	check("V13 long address drawn", drew(words, 0));
+	differs = 0;
+	for (y = 0; y < TEST_HEIGHT; y++) {
+		for (x = icon_x; x < TEST_WIDE; x++) {
+			if (h.pixels[y * TEST_WIDE + x] != short_pixels[y * TEST_WIDE + x])
+				differs = 1;
+		}
+	}
+	check("V13 long address cut", !differs);
+	harness_close(&h);
+}
+
+/* Checks the line of the form that names the row for an address (V14). */
+static void
+test_form_hints(void)
+{
+	static const struct {
+		const char *address;
+		const char *words;
+	} table[] = {
+		{ "a@outlook.com", "For this address, go back and choose Outlook.com." },
+		{ "a@hotmail.com", "For this address, go back and choose Outlook.com." },
+		{ "a@live.com", "For this address, go back and choose Outlook.com." },
+		{ "a@msn.com", "For this address, go back and choose Outlook.com." },
+		{ "A@OutLook.COM", "For this address, go back and choose Outlook.com." },
+		{ "a@gmail.com", "For this address, go back and choose Google." },
+		{ "a@googlemail.com", "For this address, go back and choose Google." },
+		{ "a@icloud.com", NULL },
+		{ "a@me.com", NULL },
+		{ "a@mac.com", NULL },
+		{ "a@gmail.com.example.net", NULL },
+		{ "a@example.net", NULL },
+		{ "outlook.com", NULL },
+		{ "a@", NULL },
+		{ "", NULL }
+	};
+	static const char usual[] = "Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.";
+	static struct harness h;
+	const char *words;
+	size_t index;
+	int shown;
+
+	/* The form of a new account. */
+	ml_store_release();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V14 open", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+	h.view.choosing = 0;
+
+	/* Each address: Apple has no row, so its addresses keep the usual words. */
+	for (index = 0; index < sizeof(table) / sizeof(table[0]); index++) {
+		kl_field_set(&h.view.setup_address, table[index].address);
+		draw(&h);
+		words = table[index].words;
+		if (words == NULL)
+			words = usual;
+		shown = drew(words, 0);
+		if (!shown)
+			printf("V14 row %zu\n", index);
+		check("V14 hint", shown);
+	}
+
+	/* A service that cannot be added has no row to name. */
+	offers_set(&h, 1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
+	kl_field_set(&h.view.setup_address, "a@gmail.com");
+	draw(&h);
+	check("V14 no google row", drew(usual, 0));
+	offers_set(&h, 0U);
+	kl_field_set(&h.view.setup_address, "a@outlook.com");
+	draw(&h);
+	check("V14 no outlook row", drew(usual, 0));
+	harness_close(&h);
+
+	/* The form of an account edited keeps the usual words. */
+	add_hand_account();
+	if (harness_open(&h, TEST_WIDE) != 0) {
+		check("V14 open edit", 0);
+		return;
+	}
+	ml_view_action(&h.view, ML_ACTION_EDIT_ACCOUNT, h.now);
+	kl_field_set(&h.view.setup_address, "a@gmail.com");
+	draw(&h);
+	check("V14 edit", drew("Edit Account", 0) && drew(usual, 0));
+	harness_close(&h);
+}
+
+/* Writes pictures of the page of a new account, wide on glass and narrow (V9). */
+static void
+pictures_services(
+	const char *directory,
+	unsigned appearance,
+	const char *name)
+{
+	static struct harness h;
+	char file[64];
+	int narrow;
+	int width;
+
+	/* Each width. */
+	test_appearance = appearance;
+	keiui_theme_set(test_appearance, 0U);
+	for (narrow = 0; narrow < 2; narrow++) {
+		width = TEST_WIDE;
+		if (narrow != 0)
+			width = TEST_NARROW;
+		ml_store_release();
+		add_hand_account();
+		if (harness_open(&h, width) != 0) {
+			check("V9 open services", 0);
+			return;
+		}
+		h.view.glass = !narrow;
+		ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
+		draw(&h);
+		ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
+		draw(&h);
+		(void)snprintf(file, sizeof(file), "services-%s-%s", narrow ? "narrow" : "wide", name);
+		picture(&h, directory, file, !narrow);
+		harness_close(&h);
+	}
 }
 
 /* Writes pictures of the window: wide and narrow, opaque and glass, light and dark, and with other pane widths (V9). */
@@ -1486,6 +1915,10 @@ test_pictures(
 		picture(&h, directory, name, 0);
 		harness_close(&h);
 	}
+
+	/* The page of a new account. */
+	pictures_services(directory, KL_APPEARANCE_LIGHT, "light");
+	pictures_services(directory, KL_APPEARANCE_DARK, "dark");
 
 	/* Back to light. */
 	test_appearance = KL_APPEARANCE_LIGHT;

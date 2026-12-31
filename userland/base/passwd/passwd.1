@@ -8,7 +8,9 @@ passwd \- change a password
 .SH DESCRIPTION
 Change a user's password. Without \fB\-s\fR, ask on the terminal for the current password (not for the superuser) and then for the new one twice. Only \fBroot\fR may name another user. The program runs with the set\-user\-ID bit and uses its privilege only to read and replace \fB/etc/shadow\fR; the account changed is the caller's own, by real user ID, unless the caller is \fBroot\fR. A wrong current password costs two seconds; once an account has expired, only \fBroot\fR can change its password. Every change and refusal is written to the system log (facility \fBauth\fR).
 .PP
-With \fB\-s\fR, read the passwords from standard input, one per line, without prompts: the current and the new password for the caller's own password (the superuser's current password is read but not checked), or only the new password when \fBroot\fR sets another user's. This is for programs, such as Settings, that run \fBpasswd\fR instead of holding privilege themselves.
+An account without a password (its shadow entry is exactly \fB*passkey\fR) that changes its own is asked for its \fBSecure PIN or recovery code\fR in place of the current password, as \fBlogin\fR(1) asks for it, and the new password is then written. From then on it signs in with the password too; its PIN stays, and its recovery code signs in nobody. A wrong one costs two seconds like a wrong password.
+.PP
+With \fB\-s\fR, read the passwords from standard input, one per line, without prompts: the current password (or the Secure PIN or recovery code) and the new password for the caller's own password (the superuser's current password is read but not checked), or only the new password when \fBroot\fR sets another user's. This is for programs, such as Settings, that run \fBpasswd\fR instead of holding privilege themselves.
 .SH OPTIONS
 .TP
 \fB\-s\fR
@@ -29,7 +31,7 @@ The command failed.
 The usage was wrong.
 .TP
 3
-The current password is wrong.
+The current password, or the Secure PIN or recovery code, is wrong.
 .TP
 4
 The new password is refused, for example because it is too short.

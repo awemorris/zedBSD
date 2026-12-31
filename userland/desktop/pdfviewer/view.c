@@ -17,19 +17,18 @@
  * or fast enough, turns to the next or the previous page, which slides in
  * (a swipe); the keys and the wheel turn pages too.
  *
- * ws079-p015: the sidebar of page thumbnails takes the left of the window
- * while it is shown; a click on a thumbnail shows its page, the wheel and a
- * drag scroll the column, and the column follows the page in view.  An
- * encrypted document the empty password does not open shows the password
- * card, which takes every key and click until the document opens or the
- * card is cancelled.
+ * The sidebar of page thumbnails takes the left of the window while it is
+ * shown; a click on a thumbnail shows its page, the wheel and a drag scroll
+ * the column, and the column follows the page in view.  An encrypted document
+ * the empty password does not open shows the password card, which takes every
+ * key and click until the document opens or the card is cancelled.
  *
- * ws128-p004: Find and the selection (find.c): Ctrl+F gives the titlebar's
- * find field the keyboard, F3 and Shift+F3 show the next and the previous
- * place found, a press on a page's words selects instead of dragging the
- * view, Ctrl+C copies the selection, Esc lets both go.
+ * Find and the selection (find.c): Ctrl+F gives the titlebar's find field the
+ * keyboard, F3 and Shift+F3 show the next and the previous place found, a
+ * press on a page's words selects instead of dragging the view, Ctrl+C copies
+ * the selection, Esc lets both go.
  *
- * ws081-p012: the touch screen's gestures (touch.c) use the places below
+ * The touch screen's gestures (touch.c) use the places below
  * (pv_app_place_at, pv_app_show_place) to keep the point under two fingers
  * while they zoom, and end a swipe as the pointer's release does.
  *
@@ -38,6 +37,8 @@
  */
 
 #include "viewer.h"
+
+#include <keiland/keiland.h>
 
 #include "userland/desktop/typed-log.h"
 
@@ -69,14 +70,18 @@
 #define VIEW_INDICATOR_MS	1400U
 
 /*
- * How long the window's size must stay still before the pages are drawn
- * again at their new scale, in milliseconds (BUG-259, the 2026-10-08 UAT:
- * while the window is resized the pages' rasters are stretched).
+ * How long the window's size must stay still before the pages are drawn again
+ * at their new scale, in milliseconds (while the window is resized
+ * the pages' rasters are stretched).
  */
 #define VIEW_RESIZE_SETTLE_MS	200U
 
 /* The wheel's travel that turns a page in the page mode, in pixels. */
 #define VIEW_WHEEL_TURN		90.0
+
+/* The size of the Open button of a window without a document. */
+#define VIEW_OPEN_WIDTH		112
+#define VIEW_OPEN_HEIGHT	34
 
 /* The longest a message stays by default, in milliseconds. */
 #define VIEW_MESSAGE_MS		6000U
@@ -123,10 +128,12 @@ static const char *reason_of(int error);
 static double page_mode_top(const struct pv_app *app);
 static int open_document(struct pv_app *app, const char *path, const char *password);
 static void relayout(struct pv_app *app);
+static void show_contents(struct pv_app *app);
 static int sidebar_takes(const struct pv_app *app, const struct pv_event *event, int sidebar);
 static void sidebar_event(struct pv_app *app, const struct pv_event *event);
 static int thumbnail_at(const struct pv_app *app, int y, size_t *index);
 static void clamp_sidebar(struct pv_app *app);
+static double thumbnail_largest(const struct pv_app *app);
 static void reveal_thumbnail(struct pv_app *app, size_t index);
 static void ask_password(struct pv_app *app, const char *path, int wrong);
 static void password_event(struct pv_app *app, const struct pv_event *event);
@@ -176,8 +183,8 @@ pv_app_release(
 
 /*
  * Opens a PDF file in place of the one shown; a file that cannot be opened
- * leaves a message and no document, and an encrypted one the empty
- * password does not open shows the password card.
+ * leaves a message and the document shown before, and an encrypted one the
+ * empty password does not open shows the password card.
  *
  * Returns 0, or an errno value (PDF_EPASSWORD while the card asks).
  */
@@ -221,20 +228,26 @@ pv_app_close_document(
 	app->thumbnail_pressed = 0;
 	app->thumbnail_dragging = 0;
 	app->thumbnail_scroll = 0.0;
+	pv_contents_end(app);
+	app->contents = 0;
+	app->contents_scroll = 0.0;
+	app->sidebar_pull = 0.0;
 	app->dirty = 1;
 
-	/* Nothing selected or found (the pages' words went with them). */
+	/* Nothing selected or found (the pages' words went with them), no page asked for and no print asked. */
 	pv_find_clear(app);
+	pv_page_bar_close(app);
+	app->ask_print = 0;
 
 	/* The pages take the whole window again: the sidebar needs a document. */
 	app->width = app->window_width;
 }
 
 /*
- * Takes a new window size, keeping the page in view.  The pages are not
- * drawn again for it at once: until the size has stayed still for
+ * Takes a new window size, keeping the page in view.  The pages are not drawn
+ * again for it at once: until the size has stayed still for
  * VIEW_RESIZE_SETTLE_MS (pv_app_tick), the frame shows their rasters
- * stretched to the new scale (BUG-259).
+ * stretched to the new scale.
  */
 void
 pv_app_resize(
@@ -279,8 +292,8 @@ pv_app_event(
 
 	/*
 	 * Each key pressed or repeated is logged for the tests, except on the
-	 * password card, whose keys make the password.  A key's code tells what
-	 * was typed, so it is written only when asked for.
+	 * password card, whose keys make the password.  A key's code tells
+	 * what was typed, so it is written only when asked for.
 	 */
 	if (event->type == PV_EVENT_KEY && event->pressed && !app->asking_password) {
 		shown = typed_log_shown();
@@ -292,8 +305,8 @@ pv_app_event(
 
 	/*
 	 * A key held repeats only where more of the same makes sense (moving,
-	 * zooming); a key that opens, closes, toggles or confirms does not, since
-	 * a late release would do it again (BUG-111).
+	 * zooming); a key that opens, closes, toggles or confirms does not,
+	 * since a late release would do it again.
 	 */
 	if (event->type == PV_EVENT_KEY && event->repeat) {
 		taken = toggle_key(event);
@@ -319,7 +332,7 @@ pv_app_event(
 	local = *event;
 	local.x -= sidebar;
 
-	/* Handles it by its kind (the selection takes the button and the motion first, ws128-p004). */
+	/* Handles it by its kind (the selection takes the button and the motion first). */
 	switch (local.type) {
 	case PV_EVENT_KEY:
 		if (local.pressed)
@@ -355,6 +368,7 @@ pv_app_action(
 	enum pv_action action)
 {
 	size_t page;
+	unsigned quarters;
 
 	/* The page the view is on, which most actions keep. */
 	page = current_page(app);
@@ -442,13 +456,37 @@ pv_app_action(
 	case PV_ACTION_THUMBNAILS:
 		/* The sidebar comes or goes; the pages are laid out again around the same page, which it then shows. */
 		app->thumbnails = !app->thumbnails;
+		app->sidebar_asked = 0;
 		app->thumbnail_followed = (size_t)-1;
 		relayout(app);
 		pv_log("THUMBNAILS shown=%d sidebar=%d", app->thumbnails, pv_app_sidebar_width(app));
 		break;
+	case PV_ACTION_CONTENTS:
+		show_contents(app);
+		break;
 	case PV_ACTION_FIND:
-		/* The titlebar's find field takes the keyboard (main.c, ws128-p004). */
+		/* The titlebar's find field takes the keyboard (main.c). */
 		app->want_find_focus = 1;
+		break;
+	case PV_ACTION_ROTATE_RIGHT:
+	case PV_ACTION_ROTATE_LEFT:
+		/* Every page a quarter turn; the page in view stays at its top, and a fit is chosen anew. */
+		if (!app->has_document)
+			break;
+		quarters = 1U;
+		if (action == PV_ACTION_ROTATE_LEFT)
+			quarters = 3U;
+		pv_document_turn(&app->document, quarters);
+		app->scroll_x = 0.0;
+		app->swipe = 0.0;
+		app->turning = 0;
+		app->thumbnail_followed = (size_t)-1;
+		show_page(app, page);
+		pv_log("ROTATE turns=%u", app->document.turns);
+		break;
+	case PV_ACTION_GO_TO_PAGE:
+		/* The panel inside the window asks the page's number, with the titlebar too. */
+		pv_page_bar_open(app);
 		break;
 	case PV_ACTION_FIND_NEXT:
 		pv_find_next(app, 1);
@@ -517,7 +555,7 @@ pv_app_tick(
 		app->dirty = 1;
 	}
 
-	/* A resize settled (BUG-259): the pages are drawn again at their new scale. */
+	/* A resize settled: the pages are drawn again at their new scale. */
 	if (app->resizing && now >= app->resized_at + VIEW_RESIZE_SETTLE_MS) {
 		app->resizing = 0;
 		app->dirty = 1;
@@ -566,7 +604,7 @@ pv_app_tick(
 			due = (int)(app->message_until - now);
 	}
 
-	/* The places of Find are counted a few pages a tick (ws177-p041). */
+	/* The places of Find are counted a few pages a tick. */
 	counting = pv_find_tick(app);
 	if (counting >= 0 && (due < 0 || counting < due))
 		due = counting;
@@ -598,6 +636,7 @@ pv_app_prefetch(
 	double scale;
 	double difference;
 	int sidebar;
+	int contents;
 	int error;
 
 	/* Nothing while there is no document, or while the view moves (by the pointer or by touch) or the window is resized. */
@@ -609,9 +648,10 @@ pv_app_prefetch(
 	    app->resizing)
 		return 0;
 
-	/* The sidebar's thumbnails in view and just past it, one at a time. */
+	/* The sidebar's thumbnails in view and just past it, one at a time (not while it shows the contents). */
 	sidebar = pv_app_sidebar_width(app);
-	if (sidebar > 0 && !app->thumbnail_pressed) {
+	contents = pv_contents_shown(app);
+	if (sidebar > 0 && !contents && !app->thumbnail_pressed) {
 		pv_thumbnail_range(app, &first, &last);
 		last += VIEW_THUMBNAIL_AHEAD;
 		if (last >= app->document.count)
@@ -834,7 +874,8 @@ pv_app_content_width(
 }
 
 /*
- * Shows a message over the view for a while (0: until replaced).
+ * Shows a message of something that went wrong over the view for a while
+ * (0: until replaced), in red.
  */
 void
 pv_app_message(
@@ -842,13 +883,42 @@ pv_app_message(
 	const char *message,
 	uint64_t duration)
 {
-	/* Keeps the text and when it goes. */
-	snprintf(app->message, sizeof(app->message), "%s", message);
+	/* Keeps the text, in the desktop's language, and when it goes. */
+	snprintf(app->message, sizeof(app->message), "%s", kl_tr(message));
 	app->message_until = 0;
 	if (duration != 0)
 		app->message_until = app->now + duration;
 	app->dirty = 1;
+	app->message_plain = 0;
 	pv_log("MESSAGE %s", message);
+}
+
+/* Shows a message of how something went, as pv_app_message, in the ordinary text's colour. */
+void
+pv_app_tell(
+	struct pv_app *app,
+	const char *message,
+	uint64_t duration)
+{
+	/* The same card, its words plain. */
+	pv_app_message(app, message, duration);
+	app->message_plain = 1;
+}
+
+/* Places the button that opens a file on a window without a document. */
+void
+pv_app_open_button(
+	const struct pv_app *app,
+	int *x,
+	int *y,
+	int *width,
+	int *height)
+{
+	/* Under the words, in the middle. */
+	*width = VIEW_OPEN_WIDTH;
+	*height = VIEW_OPEN_HEIGHT;
+	*x = (app->width - VIEW_OPEN_WIDTH) / 2;
+	*y = app->height / 2 + 44;
 }
 
 /*
@@ -898,6 +968,31 @@ pv_app_sidebar_width(
 }
 
 /*
+ * Asks main.c for the pages' context menu at a place over the pages.  It
+ * does not open without a document, over the password card or the file
+ * chooser, or while the pointer selects, drags or turns the pages.
+ */
+void
+pv_app_ask_context(
+	struct pv_app *app,
+	int x,
+	int y)
+{
+	/* Nothing to offer a menu for, or a card or the chooser in front. */
+	if (!app->has_document || app->asking_password || app->choosing)
+		return;
+
+	/* The pointer is busy with the pages. */
+	if (app->selecting || app->text_drag_armed || app->pressed || app->turning)
+		return;
+
+	/* The place in the window: right of the sidebar. */
+	app->want_context = 1;
+	app->context_x = x + pv_app_sidebar_width(app);
+	app->context_y = y;
+}
+
+/*
  * Reports the pages whose slots meet the sidebar's view, the first and the
  * last (last < first for a document without pages).
  */
@@ -917,8 +1012,8 @@ pv_thumbnail_range(
 		return;
 
 	/* The slots across the view's top and its bottom, within the document. */
-	top = app->thumbnail_scroll - PV_THUMBNAIL_TOP;
-	bottom = top + (double)app->height;
+	top = app->thumbnail_scroll + app->sidebar_pull - PV_THUMBNAIL_TOP;
+	bottom = top + (double)(app->height - pv_contents_switch_height(app));
 	if (top < 0.0)
 		top = 0.0;
 	*first = (size_t)(top / PV_THUMBNAIL_SLOT);
@@ -958,14 +1053,14 @@ pv_thumbnail_place(
 	*height = (int)ceil(page->height * scale - 1e-6);
 
 	/* The box in the slot, under the slot's top space; the thumbnail centred across it, on its bottom. */
-	slot_top = PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - app->thumbnail_scroll;
+	slot_top = pv_contents_switch_height(app) + PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - (app->thumbnail_scroll + app->sidebar_pull);
 	*x = (PV_SIDEBAR_WIDTH - *width) / 2;
 	*y = (int)floor(slot_top) + 8 + (PV_THUMBNAIL_HEIGHT - *height);
 }
 
 /*
- * Places the password card in the middle of the window, or of the part
- * of it the on-screen keyboard leaves (ws090-p008).
+ * Places the password card in the middle of the window, or of the part of it
+ * the on-screen keyboard leaves.
  */
 void
 pv_password_layout(
@@ -995,6 +1090,39 @@ pv_password_layout(
 	/* In its middle. */
 	*x = (shown_width - *width) / 2;
 	*y = (shown_height - *height) / 2;
+}
+
+/*
+ * Gives the scroll of the column the sidebar shows: the table of contents'
+ * or the thumbnails'.
+ */
+double *
+pv_sidebar_scroll(
+	struct pv_app *app)
+{
+	int contents;
+
+	/* The column shown. */
+	contents = pv_contents_shown(app);
+	if (contents)
+		return &app->contents_scroll;
+	return &app->thumbnail_scroll;
+}
+
+/*
+ * Gives the furthest the column the sidebar shows scrolls.
+ */
+double
+pv_sidebar_largest(
+	const struct pv_app *app)
+{
+	int contents;
+
+	/* The column shown. */
+	contents = pv_contents_shown(app);
+	if (contents)
+		return pv_contents_largest(app);
+	return thumbnail_largest(app);
 }
 
 /*
@@ -1159,8 +1287,8 @@ pv_app_show_place(
 }
 
 /*
- * Shows a page (ws128-p004: the page of a place found): its top in the
- * scroll mode, the page itself in the page mode.
+ * Shows a page (the page of a place found): its top in the scroll mode, the
+ * page itself in the page mode.
  */
 void
 pv_app_go_to(
@@ -1432,6 +1560,8 @@ toggle_key(
 		case PV_KEY_E:
 		case PV_KEY_0:
 		case PV_KEY_F:
+		case PV_KEY_G:
+		case PV_KEY_R:
 		case PV_KEY_C:
 			return 1;
 		default:
@@ -1520,6 +1650,16 @@ handle_key(
 		case PV_KEY_F:
 			pv_app_action(app, PV_ACTION_FIND);
 			break;
+		case PV_KEY_G:
+			pv_app_action(app, PV_ACTION_GO_TO_PAGE);
+			break;
+		case PV_KEY_R:
+			/* Right, or left with Shift. */
+			if ((event->modifiers & PV_MOD_SHIFT) != 0)
+				pv_app_action(app, PV_ACTION_ROTATE_LEFT);
+			else
+				pv_app_action(app, PV_ACTION_ROTATE_RIGHT);
+			break;
 		case PV_KEY_C:
 			pv_app_action(app, PV_ACTION_COPY);
 			break;
@@ -1601,18 +1741,29 @@ handle_key(
 	case PV_KEY_END:
 		pv_app_action(app, PV_ACTION_LAST);
 		break;
+	case PV_KEY_ENTER:
+	case PV_KEY_KP_ENTER:
+		/* Presses the Open button of a window without a document. */
+		if (!app->has_document)
+			pv_app_action(app, PV_ACTION_OPEN);
+		break;
 	case PV_KEY_F9:
 		pv_app_action(app, PV_ACTION_THUMBNAILS);
 		break;
 	case PV_KEY_F3:
-		/* The next place found, the one before with Shift (ws128-p004). */
+		/* The next place found, the one before with Shift. */
 		if ((event->modifiers & PV_MOD_SHIFT) != 0)
 			pv_app_action(app, PV_ACTION_FIND_PREVIOUS);
 		else
 			pv_app_action(app, PV_ACTION_FIND_NEXT);
 		break;
 	case PV_KEY_ESCAPE:
-		/* The selection and the places found let go, and the find field inside the window closes (ws177-p043). */
+		/* The selection and the places found let go, and the find field inside the window closes. */
+		if (app->bar_open && app->bar_page) {
+			/* A page's panel closes alone, the marks kept. */
+			pv_page_bar_close(app);
+			break;
+		}
 		pv_find_clear(app);
 		pv_find_bar_close(app);
 		break;
@@ -1632,9 +1783,32 @@ handle_button(
 	struct pv_app *app,
 	const struct pv_event *event)
 {
+	int x;
+	int y;
+	int width;
+	int height;
+
+	/*
+	 * A right press asks for the context menu.  Its release is the menu's
+	 * and may not come, so it starts no press of the pages.
+	 */
+	if (event->button == PV_BUTTON_RIGHT) {
+		if (event->pressed)
+			pv_app_ask_context(app, event->x, event->y);
+		return;
+	}
+
 	/* Only the left button. */
 	if (event->button != PV_BUTTON_LEFT)
 		return;
+
+	/* Without a document only the Open button acts. */
+	if (!app->has_document) {
+		pv_app_open_button(app, &x, &y, &width, &height);
+		if (event->pressed && event->x >= x && event->x < x + width && event->y >= y && event->y < y + height)
+			pv_app_action(app, PV_ACTION_OPEN);
+		return;
+	}
 
 	/* A press starts a drag from where the view is. */
 	if (event->pressed) {
@@ -1697,7 +1871,7 @@ handle_motion(
 		if (distance_x < VIEW_DRAG_START && distance_y < VIEW_DRAG_START)
 			return;
 
-		/* A press held still on an image first drags the image out of the window, not the view (ws189-p003). */
+		/* A press held still on an image first drags the image out of the window, not the view. */
 		if (event->time - app->press_time >= PV_DRAG_HOLD_MS) {
 			found = image_at(app, app->press_x, app->press_y);
 			if (found) {
@@ -1859,9 +2033,9 @@ reason_of(
 
 /*
  * Opens a document with a password (NULL: none) in place of the one shown.
- * A file that cannot be opened leaves a message and no document; an
- * encrypted one the password does not open shows the password card, saying
- * so when a password was tried.
+ * A file that cannot be opened leaves a message and the document shown
+ * before; an encrypted one the password does not open shows the password
+ * card, saying so when a password was tried.
  *
  * Returns 0, or an errno value.
  */
@@ -1872,17 +2046,15 @@ open_document(
 	const char *password)
 {
 	char message[sizeof(app->message)];
+	struct pv_document opened;
 	const char *name;
 	const char *reason;
 	int encrypted;
 	int checked;
 	int error;
 
-	/* Closes the document shown. */
-	pv_app_close_document(app);
-
-	/* Opens the new one. */
-	error = pv_document_open(&app->document, path, password);
+	/* Opens the new one, the one shown staying until it is open. */
+	error = pv_document_open(&opened, path, password);
 	if (error != 0) {
 		name = strrchr(path, '/');
 		if (name == NULL) {
@@ -1908,11 +2080,15 @@ open_document(
 
 		/* Anything else is told in words, and logged for the tests. */
 		reason = reason_of(error);
-		snprintf(message, sizeof(message), "Cannot open %s: %s.", name, reason);
+		(void)kl_tr_format(message, sizeof(message), kl_tr("Cannot open {1}: {2}."), name, kl_tr(reason), (const char *)NULL);
 		pv_app_message(app, message, VIEW_MESSAGE_MS * 2U);
 		pv_log("OPEN failed path=%s error=%d", path, error);
 		return error;
 	}
+
+	/* The document shown before goes, and the new one takes its place. */
+	pv_app_close_document(app);
+	app->document = opened;
 
 	/* Starts at its first page, fitting the mode, the sidebar at its top. */
 	app->has_document = 1;
@@ -1929,6 +2105,10 @@ open_document(
 	app->indicator_until = app->now + VIEW_INDICATOR_MS;
 	app->thumbnail_scroll = 0.0;
 	app->thumbnail_followed = 0;
+	app->contents = 0;
+	app->contents_scroll = 0.0;
+	app->sidebar_pull = 0.0;
+	pv_contents_start(app);
 	app->width = app->window_width - pv_app_sidebar_width(app);
 	clamp_view(app);
 	app->dirty = 1;
@@ -1955,6 +2135,39 @@ relayout(
 	clamp_view(app);
 	clamp_sidebar(app);
 	app->dirty = 1;
+}
+
+/* Shows the table of contents in the sidebar, opening it if need be; asked again while shown, the thumbnails. */
+static void
+show_contents(
+	struct pv_app *app)
+{
+	int switch_height;
+	int sidebar;
+
+	/* Only a document with a table of contents. */
+	switch_height = pv_contents_switch_height(app);
+	if (switch_height == 0)
+		return;
+	app->sidebar_asked = 0;
+
+	/* The other column when the contents are shown, else the contents, the sidebar open. */
+	app->sidebar_pull = 0.0;
+	sidebar = pv_app_sidebar_width(app);
+	if (sidebar > 0 && app->contents) {
+		app->contents = 0;
+	} else {
+		app->contents = 1;
+		if (!app->thumbnails) {
+			app->thumbnails = 1;
+			app->thumbnail_followed = (size_t)-1;
+			relayout(app);
+		}
+	}
+
+	clamp_sidebar(app);
+	app->dirty = 1;
+	pv_log("CONTENTS shown=%d", app->contents);
 }
 
 /*
@@ -1998,8 +2211,8 @@ sidebar_takes(
 
 /*
  * Handles the sidebar's pointer input: a press and a release in place
- * shows the page of the thumbnail under it, a press moved along drags the
- * column, and the wheel scrolls it.
+ * chooses the switch's column, the contents' row or the thumbnail under it,
+ * a press moved along drags the column, and the wheel scrolls it.
  */
 static void
 sidebar_event(
@@ -2007,8 +2220,19 @@ sidebar_event(
 	const struct pv_event *event)
 {
 	size_t index;
+	size_t row;
+	double *scroll;
+	int arrow;
 	int moved;
 	int found;
+	int contents;
+	int switch_height;
+
+	/* The column the sidebar shows. */
+	contents = pv_contents_shown(app);
+	scroll = &app->thumbnail_scroll;
+	if (contents)
+		scroll = &app->contents_scroll;
 
 	/* Handles it by its kind. */
 	switch (event->type) {
@@ -2022,7 +2246,7 @@ sidebar_event(
 			app->thumbnail_pressed = 1;
 			app->thumbnail_dragging = 0;
 			app->thumbnail_press_y = event->y;
-			app->thumbnail_press_scroll = app->thumbnail_scroll;
+			app->thumbnail_press_scroll = *scroll;
 			return;
 		}
 
@@ -2030,6 +2254,25 @@ sidebar_event(
 		app->thumbnail_pressed = 0;
 		if (app->thumbnail_dragging) {
 			app->thumbnail_dragging = 0;
+			return;
+		}
+
+		/* The switch over the columns chooses one by its half. */
+		switch_height = pv_contents_switch_height(app);
+		if (event->y < switch_height) {
+			app->contents = event->x >= PV_SIDEBAR_WIDTH / 2;
+			app->sidebar_pull = 0.0;
+			clamp_sidebar(app);
+			app->dirty = 1;
+			pv_log("CONTENTS shown=%d", app->contents);
+			return;
+		}
+
+		/* The contents' row under the release. */
+		if (contents) {
+			found = pv_contents_row_at(app, event->y, &row, &arrow, event->x);
+			if (found)
+				pv_contents_choose(app, row, arrow);
 			return;
 		}
 
@@ -2050,13 +2293,13 @@ sidebar_event(
 		}
 
 		/* The column follows the pointer. */
-		app->thumbnail_scroll = app->thumbnail_press_scroll - (double)moved;
+		*scroll = app->thumbnail_press_scroll - (double)moved;
 		clamp_sidebar(app);
 		app->dirty = 1;
 		break;
 	case PV_EVENT_AXIS:
 		/* The wheel scrolls the column. */
-		app->thumbnail_scroll += (double)event->scroll;
+		*scroll += (double)event->scroll;
 		clamp_sidebar(app);
 		app->dirty = 1;
 		break;
@@ -2076,8 +2319,8 @@ thumbnail_at(
 {
 	double place;
 
-	/* The place in the column, under the space above the first slot. */
-	place = (double)y + app->thumbnail_scroll - PV_THUMBNAIL_TOP;
+	/* The place in the column, under the switch and the space above the first slot. */
+	place = (double)(y - pv_contents_switch_height(app)) + app->thumbnail_scroll + app->sidebar_pull - PV_THUMBNAIL_TOP;
 	if (place < 0.0)
 		return 0;
 
@@ -2097,18 +2340,31 @@ clamp_sidebar(
 {
 	double largest;
 
-	/* The column's height, with the space above and below, less the view's. */
-	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)app->height;
-	if (!app->has_document)
-		largest = 0.0;
-	if (largest < 0.0)
-		largest = 0.0;
-
-	/* The view's top within it. */
+	/* The view's top within the column. */
+	largest = thumbnail_largest(app);
 	if (app->thumbnail_scroll > largest)
 		app->thumbnail_scroll = largest;
 	if (app->thumbnail_scroll < 0.0)
 		app->thumbnail_scroll = 0.0;
+
+	/* The contents' column too. */
+	pv_contents_clamp(app);
+}
+
+/* Gives the furthest the column of thumbnails scrolls. */
+static double
+thumbnail_largest(
+	const struct pv_app *app)
+{
+	double largest;
+
+	/* The column's height, with the space above and below, less the view's below the switch. */
+	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)(app->height - pv_contents_switch_height(app));
+	if (!app->has_document)
+		largest = 0.0;
+	if (largest < 0.0)
+		largest = 0.0;
+	return largest;
 }
 
 /* Scrolls the sidebar the least that shows a page's whole slot. */
@@ -2119,16 +2375,18 @@ reveal_thumbnail(
 {
 	double top;
 	double bottom;
+	double view;
 
 	/* The slot's top and bottom in the column, with the space around it. */
 	top = (double)index * PV_THUMBNAIL_SLOT;
 	bottom = top + PV_THUMBNAIL_SLOT + 2.0 * PV_THUMBNAIL_TOP;
 
-	/* Up to its top, or down to its bottom. */
+	/* Up to its top, or down to its bottom, in the view below the switch. */
+	view = (double)(app->height - pv_contents_switch_height(app));
 	if (top < app->thumbnail_scroll)
 		app->thumbnail_scroll = top;
-	if (bottom > app->thumbnail_scroll + (double)app->height)
-		app->thumbnail_scroll = bottom - (double)app->height;
+	if (bottom > app->thumbnail_scroll + view)
+		app->thumbnail_scroll = bottom - view;
 	clamp_sidebar(app);
 	app->dirty = 1;
 }
@@ -2351,9 +2609,9 @@ page_mode_top(
 }
 
 /*
- * Finds the image of the page under a point of the pages' view (ws189-p003):
- * 1 with its page and corners kept for the drag (app->drag_page and
- * drag_quad, page points from the top left), 0 when no image is there.
+ * Finds the image of the page under a point of the pages' view: 1 with its
+ * page and corners kept for the drag (app->drag_page and drag_quad, page
+ * points from the top left), 0 when no image is there.
  */
 static int
 image_at(
@@ -2371,6 +2629,9 @@ image_at(
 	pv_app_place_at(app, (double)x, (double)y, &place);
 	if (place.page >= app->document.count)
 		return 0;
+
+	/* The point as libpdf knows the page, before the turns. */
+	pv_document_unturn_point(&app->document, place.page, &place.x, &place.y);
 
 	/* The page's objects, and the one at the point. */
 	error = pdf_page_editor_open(app->document.document, place.page, &editor);

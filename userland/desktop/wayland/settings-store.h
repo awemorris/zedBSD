@@ -64,11 +64,12 @@ struct kwl_settings_change {
 
 /*
  * The writer that merges a session's changes into the file without the
- * event loop waiting (the Log Out): the changes taken when it was given,
+ * event loop waiting (a little after a change, and at the Log Out): the changes taken when it was given,
  * how many, its error once it ended, whether its thread runs or has not
  * been joined yet (started), and whether it was given to a thread of the
  * caller's instead (given: the caller runs kwl_settings_store_save_run
- * there and has it end before kwl_settings_store_finish).  lock guards
+ * there and has it end before kwl_settings_store_save_taken or
+ * kwl_settings_store_finish).  lock guards
  * done and error; only the event loop gives, starts and joins it.
  */
 struct kwl_settings_writer {
@@ -120,6 +121,7 @@ int kwl_settings_store_save(struct kwl_settings_store *store);
 int kwl_settings_store_save_later(struct kwl_settings_store *store);
 int kwl_settings_store_save_give(struct kwl_settings_store *store);
 void kwl_settings_store_save_run(struct kwl_settings_writer *writer);
+void kwl_settings_store_save_taken(struct kwl_settings_store *store);
 int kwl_settings_store_finish(struct kwl_settings_store *store);
 
 #endif

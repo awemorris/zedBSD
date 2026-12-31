@@ -717,6 +717,44 @@ kwl_online_bar_width(struct kwl_server *server)
 	return 0;
 }
 
+/* Stub: the clock the recording mark's tick is given. */
+uint64_t
+kwl_milliseconds(void)
+{
+	return 0U;
+}
+
+/* Stub: nothing is recorded. */
+int
+kwl_recording_bar_width(void)
+{
+	return 0;
+}
+
+void
+kwl_recording_bar_tick(struct kwl_server *server, uint64_t now)
+{
+	(void)server;
+	(void)now;
+}
+
+int
+kwl_record_mark_width(void)
+{
+	return 0;
+}
+
+void
+kwl_record_mark_draw(struct kwl_server *server, struct kwl_list *command, unsigned slot, int32_t x, int32_t top, const float *ink)
+{
+	(void)server;
+	(void)command;
+	(void)slot;
+	(void)x;
+	(void)top;
+	(void)ink;
+}
+
 /* Stub: where the status pill is is not asked of the drawing, which this test does not run. */
 void
 kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right)

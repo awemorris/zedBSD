@@ -1,0 +1,76 @@
+# Image Viewer's texts in ja (domain imageview).
+# The menus (menu.c's tables) and the context menu.
+msg	File	ファイル
+msg	Open...	開く...
+msg	Open With	このアプリケーションで開く
+msg	Set as Wallpaper	壁紙に設定
+msg	Move to Trash	ゴミ箱に入れる
+msg	Close	閉じる
+msg	Quit Image Viewer	画像ビューアを終了
+msg	Edit	編集
+msg	Undo Move to Trash	ゴミ箱への移動を取り消す
+msg	Copy	コピー
+msg	View	表示
+msg	Fit to Window	ウインドウに合わせる
+msg	Actual Size	実際のサイズ
+msg	Zoom In	拡大
+msg	Zoom Out	縮小
+msg	Rotate Right	右に回転
+msg	Rotate Left	左に回転
+msg	Play Animation	アニメーションを再生
+msg	Full Screen	フルスクリーン
+msg	Slideshow	スライドショー
+msg	Go	移動
+msg	Previous Image	前の画像
+msg	Next Image	次の画像
+msg	First Image	最初の画像
+msg	Last Image	最後の画像
+msg	Help	ヘルプ
+msg	About Image Viewer	画像ビューアについて
+# Open With's application names (Image Viewer itself among them).
+msg	Image Viewer	画像ビューア
+# The titlebar's controls (titlebar.c).
+msg	No image	画像なし
+msg	Fit	全体表示
+msg	Rotate	回転
+# The file chooser's filters, and the window's title (main.c).
+msg	Images	画像
+msg	All Files	すべてのファイル
+msg	{1} — Image Viewer	{1} — 画像ビューア
+# The messages (main.c, view.c), translated where they are shown.
+msg	The file chooser could not be shown.	ファイルを選ぶ画面を表示できませんでした。
+msg	Moved to the Trash	ゴミ箱に入れました
+msg	The image could not be moved to the Trash.	画像をゴミ箱に入れられませんでした。
+msg	Already in the Trash	すでにゴミ箱にあります
+msg	The application could not be started.	アプリケーションを起動できませんでした。
+msg	There is another file with that name.	同じ名前の別のファイルがあります。
+msg	The image is no longer in the Trash.	画像はもうゴミ箱にありません。
+msg	The image could not be put back.	画像を元に戻せませんでした。
+msg	Put back	元に戻しました
+msg	The image could not be copied.	画像をコピーできませんでした。
+msg	Copied	コピーしました
+msg	Cannot read that folder.	そのフォルダを読めません。
+msg	There are no images in that folder.	そのフォルダには画像がありません。
+msg	There is not enough memory to open that.	メモリが足りないため開けません。
+msg	Slideshow stopped	スライドショーを止めました
+msg	There are no images for a slideshow.	スライドショーにする画像がありません。
+msg	Slideshow — Esc stops	スライドショー — Esc で停止
+msg	Paused	一時停止
+msg	Playing	再生中
+msg	Last image	最後の画像です
+msg	First image	最初の画像です
+msg	Image Viewer — zedBSD	画像ビューア — zedBSD
+# The empty window and the card of an image that cannot be shown (draw.c).
+msg	Open an image	画像を開いてください
+msg	PNG, JPEG and GIF images	PNG、JPEG、GIF の画像
+msg	Open…	開く…
+msg	Can't show this image	この画像を表示できません
+# Why an image cannot be shown (image.c), translated where it is drawn.
+msg	The file cannot be read	ファイルを読めません
+msg	This is not a PNG, JPEG or GIF image	PNG、JPEG、GIF の画像ではありません
+msg	There is not enough memory for this image	この画像に使うメモリが足りません
+msg	Interlaced PNG images are not supported	インターレース PNG には対応していません
+msg	The PNG image is damaged	PNG 画像が壊れています
+msg	The image is too large	画像が大きすぎます
+msg	The JPEG image is damaged or of a kind not supported	JPEG 画像が壊れているか、対応していない形式です
+msg	The GIF image is damaged	GIF 画像が壊れています

@@ -80,6 +80,29 @@ kwl_edge_classify_band(
 }
 
 /*
+ * Tells whether the swipe in from an edge does not open its screen with what
+ * covers the desktop (KWL_EDGE_COVER_*): App Home and Wiseview do not lead to
+ * each other, so the top edge's (to Wiseview) is dead on App Home, and the
+ * bottom edge's (to App Home) on Wiseview.
+ */
+int
+kwl_edge_swipe_dead(
+	unsigned edge,
+	unsigned covers)
+{
+	/* From the top edge, on App Home. */
+	if (edge == KWL_EDGE_TOP_BAND && (covers & KWL_EDGE_COVER_HOME) != 0U)
+		return 1;
+
+	/* From the bottom edge, on Wiseview. */
+	if (edge == KWL_EDGE_BOTTOM_STRIP && (covers & KWL_EDGE_COVER_WISEVIEW) != 0U)
+		return 1;
+
+	/* Succeeded: the swipe does what it does. */
+	return 0;
+}
+
+/*
  * Tells what a press held in the top band is after it moved by (dx, dy):
  * down by KWL_EDGE_BAND_START and more down than across, Wiseview's swipe;
  * across or up by more than KWL_EDGE_BAND_SLIP, the press of what is under

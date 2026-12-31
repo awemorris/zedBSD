@@ -25,6 +25,8 @@
  */
 
 #include "userland/desktop/calendarsync/calendarsync.h"
+#include "userland/desktop/calendarsync/caldav.h"
+#include "userland/desktop/calendarsync/google.h"
 #include "userland/desktop/calendarsync/graph.h"
 
 #include "userland/desktop/calendar/choices.h"
@@ -117,6 +119,14 @@ cs_service_of(
 		row = cg_service();
 		return row;
 	}
+
+	/* Google Calendar. */
+	if (service == KL_ONLINE_SERVICE_GOOGLE)
+		return gc_service();
+
+	/* An Apple account's calendars, by CalDAV. */
+	if (service == KL_ONLINE_SERVICE_APPLE)
+		return cd_service();
 
 	/* Succeeded: no other service has calendars here. */
 	return NULL;
@@ -215,6 +225,9 @@ cs_round(
 	}
 	account_calendars(state, calendars, count, outcome);
 	cs_calendars_free(calendars, count);
+
+	/* What the round wrote may bring an alarm that is due. */
+	cs_table_written();
 }
 
 /*

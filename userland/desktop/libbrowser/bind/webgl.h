@@ -1,0 +1,76 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The WebGL context (WebGLRenderingContext) of a canvas element, as the rest
+ * of libbrowser's bindings see it.  webgl.c is the context, webgl-call.c the
+ * conversion of a page's arguments, webgl-state.c, webgl-buffer.c,
+ * webgl-texture.c, webgl-framebuffer.c, webgl-program.c and webgl-uniform.c
+ * its operations and webgl-object.c the page's objects; webgl-none.c answers every call of this header in a build
+ * that has no WebGL (the Windows port and the host tests that link the
+ * engine's objects alone).  This header names no EGL or OpenGL ES.
+ */
+
+#ifndef KEILAND_BROWSER_BIND_WEBGL_H
+#define KEILAND_BROWSER_BIND_WEBGL_H
+
+#include "bind/internal.h"
+
+/* The state behind a WebGLRenderingContext: a body that never moves. */
+struct bind_webgl;
+
+/* Tells whether BROWSER_WEBGL asks for WebGL; the environment is read once in the process. */
+int bind_webgl_shown(void);
+
+/* Tells whether a word of getContext names a WebGL this build gives. */
+int bind_webgl_kind(const struct vm_string *kind);
+
+/* The WebGL context a canvas's context object is; NULL for another kind of context's object. */
+struct bind_webgl *bind_webgl_of(const struct vm_object *context);
+
+/*
+ * Makes the context of a canvas element that has none, and attaches it.  *made
+ * is NULL when it cannot be made (the reason goes to the console) and when a
+ * script made one while the attributes were read; the element's context tells
+ * which.  May run script.  0, ENOMEM or VM_THROWN.
+ */
+int bind_webgl_make(struct vm_realm *realm, struct dom_element *element, vm_value options, struct vm_object **made);
+
+/* The picture as the page shows it, of the natural size width by height; NULL for none. */
+const struct img_bitmap *bind_webgl_shown_picture(struct bind_webgl *webgl, int width, int height);
+
+/*
+ * The picture of the drawing buffer as it is now, with its colours not
+ * multiplied by alpha and at the canvas's size, read back from the GPU; NULL
+ * when there is none (a lost context, one the page left, or no memory), which
+ * is transparent.  It is the canvas's own and stays until the next call, the
+ * next picture the page is given or a change of the canvas.  The canvas's
+ * context is left current: a caller with a context of its own begins it
+ * again.
+ */
+const struct img_bitmap *bind_webgl_picture(struct vm_realm *realm, struct bind_webgl *webgl);
+
+/* The canvas's width or height was set: the context starts again at the new size, its picture transparent. */
+void bind_webgl_reset(struct vm_realm *realm, struct bind_webgl *webgl);
+
+/* The rendering update: gives the page what the window's contexts drew.  0, or ENOMEM. */
+int bind_webgl_deliver(struct bind_window *window);
+
+/* Closes, on the page's thread, the contexts the collector let go. */
+void bind_webgl_process(void *host);
+
+/* Closes the contexts of a window that is detached. */
+void bind_webgl_forget(struct bind_window *window);
+
+/* Closes the contexts of a page that goes. */
+void bind_webgl_leave(void *host);
+
+/* The natives of bind/surface.inc: an operation, and an attribute's getter. */
+int bind_webgl_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgl_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+#endif

@@ -665,6 +665,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/display/hpd.c \
 	src/drivers/gpu/i915/display/interrupts.c \
 	src/drivers/gpu/i915/display/output.c \
+	src/drivers/gpu/i915/display/output-modes.c \
 	src/drivers/gpu/i915/display/present.c \
 	src/drivers/gpu/i915/display/overlay.c \
 	src/drivers/gpu/i915/display/vga.c \
@@ -815,6 +816,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/display/dp.c \
 	src/drivers/gpu/xe/display/cx0.c \
 	src/drivers/gpu/xe/display/tc.c \
+	src/drivers/gpu/xe/display/firmware-pipes.c \
 	src/drivers/gpu/xe/display/gmbus.c \
 	src/drivers/gpu/xe/display/hdmi.c \
 	src/drivers/gpu/xe/display/connector.c \
@@ -1739,6 +1741,18 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_SMARTCARD=1
 KERN_SOURCES += \
 	src/drivers/generic/smartcard.c
 KERN_MANPAGES += smartcard
+endif
+
+# [TPM 2.0 driver] (/dev/security)
+ifneq ($(filter y,$(CONFIG_DRIVER_TPM)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_TPM=1
+KERN_SOURCES += \
+	src/drivers/generic/security.c \
+	src/drivers/tpm/tpm-acpi.c \
+	src/drivers/tpm/tpm-crb.c \
+	src/drivers/tpm/tpm-tis.c \
+	src/drivers/tpm/tpm2.c
+KERN_MANPAGES += security
 endif
 
 # [x86 Power Control driver]

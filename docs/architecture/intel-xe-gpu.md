@@ -51,7 +51,7 @@ timing), SPIR-V front end and command stream codec.
 | Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1). |
 | Video decode and encode | A part of the executor ([Vulkan Video](../specs/vulkan-video.md)): H.264 decode on the MFX unit, H.265 decode on the HCP unit and H.264 encode on the VDEnc and MFX units of the media GT's first video engine (VCS0), offered when the device has that engine. Section 2.1 says how decode is divided and section 2.2 how encode runs. |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
-| Display | Takes over the head the firmware lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. On display 20 the external ports the VBT names are further outputs (section 3.2): listed with hotplug, lit on pipe B only for a lease holder's frames, in the mode the frames pick. The panel's mode is not changed. On display 20 the panel also has one NV12 overlay plane for decoded video, shown under or over the desktop by the display engine (section 3.1). |
+| Display | Takes over the head the firmware lit for the panel, stopping any other head it lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. On display 20 the external ports the VBT names are further outputs (section 3.2): listed with hotplug, lit on pipe B only for a lease holder's frames, in the mode the frames pick. The panel's mode is not changed. On display 20 the panel also has one NV12 overlay plane for decoded video, shown under or over the desktop by the display engine (section 3.1). |
 
 ### 2.1 Video decode
 
@@ -195,14 +195,12 @@ Not done: H.265 and AV1 encode, B pictures, more than one reference
 picture, more than one slice, rate control other than constant QP (it needs
 the HuC), interlaced content, 10 bit, 4:2:2 and 4:4:4.
 
-Not verified on hardware: that a real VCS0 on Lunar Lake takes the commands
-above and finishes the frame (nothing has been encoded on one), that the
-bitstream it writes decodes, that its byte count register reads the frame's
-size, that the cached memory-object attributes suit the encoder's buffers,
-and that the media GT's forcewake covers the VDEnc unit. The decode path's
+Verified on hardware: a Lunar Lake laptop's VCS0 takes the commands above and
+finishes frames, and a stream of I and P pictures it writes decodes to
+pictures that match the source (PSNR 48 dB or more). The decode path's
 `MFX_PIPE_BUF_ADDR_STATE` is 65 dwords while the encode writes the 68 that
 Intel's media driver writes on Xe2; that the engine takes 65 for decode is
-not verified either.
+not verified.
 
 ---
 
@@ -245,8 +243,8 @@ nonzero, finds `/dev/gpu0`.
   an NV12 overlay plane on display 20 only (the overlay bullet below).
   How frames reach the panel depends on the display version. On display 20
   the external outputs follow it (section 3.2).
-- **Display 20, flipped natively.** When exactly one pipe is lit, its
-  transcoder runs, and its first plane scans the loader's framebuffer out
+- **Display 20, flipped natively.** When the panel's pipe (below) runs
+  its transcoder, and its first plane scans the loader's framebuffer out
   in linear 32-bit XRGB with no rotation, offset, asynchronous flip or
   panel self refresh, the driver takes that plane over without touching
   the pipe, the port, the clocks or the PLLs. It holds the DC states off,
@@ -265,6 +263,34 @@ nonzero, finds `/dev/gpu0`.
   within a second puts the plane back on the firmware's framebuffer and the
   copies below take over for the rest of the boot. The end of a lease, and
   the device's stop, put the plane back on the firmware's framebuffer.
+- **The pipes the firmware lit (display 20).** The firmware may light an
+  external screen together with the panel, or alone. Before writing
+  anything the driver reads each pipe's first plane, transcoder and the port
+  its DDI function names. The panel's pipe is the only lit one on port A
+  (the panel's eDP port), or the single lit pipe when it names no port.
+  Its plane is taken as the panel's; when the start kept more than one lit
+  plane, or it is not the first one, it must also read the loader's
+  framebuffer, or the takeover is refused like the cases that follow. When no
+  pipe can be told to be the panel's (only external screens are lit, or two
+  pipes drive port A), nothing is written, no panel light is made and the
+  copies below stay. A panel the driver cannot take over (its plane's
+  format, or panel self refresh) also leaves every pipe as the firmware
+  left it.
+- **Stopping the other pipes.** When the panel is taken over, every other
+  pipe that is on is stopped, after the DC states are held off and the power
+  wells are the driver's, and before anything of the panel's state is
+  recorded: the first plane, the transcoder, its AVI InfoFrame, the port's
+  DDI buffer and clock, then each port once (the PHY's PLL, the AUX power,
+  and for a Type-C port the ownership and TCSS power), and the pipe's power
+  well. The PICA's well is held until every Type-C port is given back. A
+  Thunderbolt port's PHY, ownership and power are left alone. A step that
+  times out is logged and the next goes on. The display buffer, the memory
+  bus, the power demand and the CD clock are not changed: they are as after
+  an external output was lit and turned dark. The port is then free for its
+  external output, which lights it as after a hotplug (section 3.2). If the
+  takeover fails after this, the panel stays on the firmware's settings with
+  the copies, and the external screen stays dark. The external outputs are
+  made only for a panel on pipe A.
 - **The panel's own extent (display 20).** The firmware may light the panel
   at its own timing and show a smaller source through a pipe scaler (a GOP
   mode chosen for the boot splash). The transcoder's active extent is the
@@ -454,7 +480,9 @@ nonzero, finds `/dev/gpu0`.
   panel's own brightness over the eDP AUX channel (the VESA DPCD
   registers, with the panel put in that mode). The light is a backlight
   device (`/dev/backlight`), and `GPU_DISPLAY_POWER` turns it off and on
-  for the lease holder; the end of the lease turns it on.
+  for the lease holder; the end of the lease turns it on. While no lease
+  holds the panel and an external output is lit, the light is off: the
+  panel's next lease or the end of the external output's lease turns it on.
 - **Copies (other versions, or after a failed flip).** The mode is reported
   at 60 Hz (the firmware's refresh is not read) with refresh boundaries
   from a virtual clock, and there is no cursor and no power control.
@@ -484,7 +512,8 @@ nonzero, finds `/dev/gpu0`.
 The scanout rule of every GPU driver holds: the driver lights nothing but
 the head the firmware lit, unless the graphical session asks. So the
 external outputs are listed and watched, and an output is lit only by its
-lease holder's first frame.
+lease holder's first frame. An external screen the firmware lit is turned
+off when the panel is taken over (section 3.1).
 
 - **Listing.** The VBT's child devices name the external ports: A and B on
   C10 PHYs, TC1 to TC4 on C20 PHYs. Each child gives the signals (DP, HDMI,
@@ -494,8 +523,11 @@ lease holder's first frame.
   port is an output from display 2 on, with or without a sink
   (`GPU_DISPLAY_QUERY`'s count is one more than the ports). Its key is
   `zedbsd-port-v1:pci:<address>:dp:TC1` or `...:hdmi:B`. The outputs need
-  the display engine the native panel took over: without the native
-  display, or without a VBT, the node lists the panel alone.
+  the display engine the native panel took over, and the panel on pipe A
+  (the outputs light pipe B): without the native display, with the panel on
+  another pipe, or without a VBT, the node lists the panel alone. An
+  external screen the firmware lit is stopped at the panel's takeover
+  (section 3.1) and lit again as any other output.
 - **Hotplug.** No display interrupt is used. A thread reads the ports'
   hotplug live status every 500 ms: the PICA's status for DP alternate mode
   and Thunderbolt, the south display's for a fixed connector. A status read

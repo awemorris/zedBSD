@@ -187,10 +187,22 @@ enum css_calc_operation {
 	CSS_CALC_CLAMP,
 	CSS_CALC_ROUND,
 	CSS_CALC_MOD,
-	CSS_CALC_REM
+	CSS_CALC_REM,
+	/* The square root of the sum of the squares of the arguments; one argument's is its size (abs() too). */
+	CSS_CALC_HYPOT
 };
 
 /* The kinds of declared value. */
+/*
+ * The forms math-depth takes as a keyword value: auto-add, and add() of the
+ * integer in the value's number.  A bare integer is a number value.
+ */
+#define CSS_MATH_DEPTH_AUTO_ADD 1
+#define CSS_MATH_DEPTH_ADD 2
+
+/* The largest math-depth kept (the smallest is its negation): the depth only scales the font size. */
+#define CSS_MATH_DEPTH_LIMIT 32767
+
 enum css_value_kind {
 	CSS_VALUE_KEYWORD,
 	CSS_VALUE_LENGTH,
@@ -248,6 +260,8 @@ enum css_declared_unit {
 	CSS_DUNIT_VW,
 	CSS_DUNIT_VH,
 	CSS_DUNIT_FONT_KEYWORD,
+	/* font-size: math, the parent's size scaled by the change of math-depth. */
+	CSS_DUNIT_FONT_MATH,
 	CSS_DUNIT_VMIN,
 	CSS_DUNIT_VMAX,
 	CSS_DUNIT_CALC,
@@ -351,6 +365,7 @@ enum css_property {
 	CSS_PROP_BACKGROUND_REPEAT,
 	CSS_PROP_BACKGROUND_ATTACHMENT,
 	CSS_PROP_BACKGROUND_CLIP,
+	CSS_PROP_BACKGROUND_ORIGIN,
 	CSS_PROP_BACKGROUND_POSITION_X,
 	CSS_PROP_BACKGROUND_POSITION_Y,
 	CSS_PROP_BACKGROUND_SIZE_WIDTH,
@@ -530,6 +545,8 @@ enum css_property {
 	CSS_PROP_RUBY_POSITION,
 	CSS_PROP_RUBY_ALIGN,
 	CSS_PROP_RUBY_OVERHANG,
+	CSS_PROP_MATH_STYLE,
+	CSS_PROP_MATH_DEPTH,
 	CSS_PROP_TEXT_EMPHASIS_STYLE,
 	CSS_PROP_TEXT_EMPHASIS_COLOR,
 	CSS_PROP_TEXT_EMPHASIS_POSITION,
@@ -601,6 +618,9 @@ enum css_property {
 	CSS_PROP_TAB_SIZE,
 	/* The distance from the viewer to the plane z = 0 of the children, or none. */
 	CSS_PROP_PERSPECTIVE,
+	/* backface-visibility: visible or hidden; transform-style: flat or preserve-3d. */
+	CSS_PROP_BACKFACE_VISIBILITY,
+	CSS_PROP_TRANSFORM_STYLE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
@@ -659,6 +679,14 @@ enum css_property {
 	CSS_PROP_SCROLL_SNAP_TYPE,
 	CSS_PROP_SCROLL_SNAP_ALIGN,
 	CSS_PROP_SCROLL_SNAP_STOP,
+	/* overscroll-behavior's axes (the flow-relative ones become physical in the cascade), scrollbar-width and -gutter, and scroll-behavior. */
+	CSS_PROP_OVERSCROLL_X,
+	CSS_PROP_OVERSCROLL_Y,
+	CSS_PROP_OVERSCROLL_INLINE,
+	CSS_PROP_OVERSCROLL_BLOCK,
+	CSS_PROP_SCROLLBAR_WIDTH,
+	CSS_PROP_SCROLLBAR_GUTTER,
+	CSS_PROP_SCROLL_BEHAVIOR,
 	/* overlay: UA-controlled top-layer participation (none or auto). */
 	CSS_PROP_OVERLAY,
 	/* perspective-origin: horizontal and vertical 2D origin. */
@@ -679,6 +707,20 @@ enum css_property {
 	CSS_PROP_FONT_FEATURE_SETTINGS,
 	CSS_PROP_FONT_SIZE_ADJUST,
 	CSS_PROP_FONT_LANGUAGE_OVERRIDE,
+	/* font-palette: not a part of the font shorthand, so it stands outside the range above. */
+	CSS_PROP_FONT_PALETTE,
+	CSS_PROP_FIELD_SIZING,
+	CSS_PROP_TEXT_ALIGN_LAST,
+	CSS_PROP_TEXT_SPACING_TRIM,
+	CSS_PROP_MATH_SHIFT,
+	/* The keyword properties of css_style.hints, in the order of enum css_hint: all but the first are inherited. */
+	CSS_PROP_RESIZE,
+	CSS_PROP_TEXT_RENDERING,
+	CSS_PROP_PRINT_COLOR_ADJUST,
+	CSS_PROP_FONT_SMOOTHING,
+	CSS_PROP_FORCED_COLOR_ADJUST,
+	CSS_PROP_EMPTY_CELLS,
+	CSS_PROP_TEXT_SIZE_ADJUST,
 	CSS_PROP_COUNT
 };
 
@@ -920,9 +962,15 @@ struct css_declared_track {
 	int maximum_rule;
 };
 
-/* A declared grid template, kept in the parse's arena (none is an empty list). */
+/*
+ * A declared grid template, kept in the parse's arena (none is an empty
+ * list).  Its tracks and line names grow as they are read: room is 0 with
+ * both NULL, or else tracks holds room of them and names room + 1, the ones
+ * not used zero.
+ */
 struct css_track_list {
-	struct css_declared_track tracks[CSS_TRACKS];
+	struct css_declared_track *tracks;
+	size_t room;
 	size_t count;
 	/* The one auto-fill or auto-fit repeat(): where its tracks start, how many, and whether it is auto-fit. */
 	int repeat_at;
@@ -932,7 +980,7 @@ struct css_track_list {
 	int repeat_name_prefix;
 	int repeat_name_end;
 	/* The names of the count + 1 lines around the tracks, and whether any line has one. */
-	struct css_line_names names[CSS_TRACKS + 1];
+	struct css_line_names *names;
 	int named;
 	/* A subgrid's value as it serializes ("subgrid" and its line-name lists), NUL-terminated in the arena; NULL otherwise. */
 	const char *subgrid;
@@ -1018,12 +1066,14 @@ struct css_declared_inset {
 /*
  * One declared box shadow: its offset, blur and spread as
  * declared lengths (the missing ones zero pixels), how many of them were
- * written, its color and whether it is inset.
+ * written, its color (and the space it was written in, NULL for none) and
+ * whether it is inset.
  */
 struct css_declared_shadow {
 	struct css_value lengths[4];
 	int written;
 	uint32_t color;
+	const struct css_spaced_color *spaced;
 	int inset;
 };
 
@@ -1079,6 +1129,11 @@ struct css_declaration {
 	int scheme_colors;
 	/* Nonzero for a pending declaration parsed in quirks mode, so var() substitution re-parses it in quirks mode. */
 	int quirks;
+	/*
+	 * The absolute URL of where a pending or custom declaration was written (an atom), which the URLs its value ends with are
+	 * resolved by; NULL: the element's own base.  Only those two kinds read it.
+	 */
+	struct vm_string *base;
 };
 
 /*
@@ -1094,7 +1149,16 @@ struct css_custom {
 	int invalid;
 	/* For a node the engine keeps, how many nodes its list has, itself and those after it (0 for another); not part of its content. */
 	size_t length;
+	/* For a draft, whether its references are replaced yet (cascade_custom_state); 0 (resolved) for a node the engine keeps. */
+	unsigned char state;
+	/* For a node being drafted, the base of the declaration that set it (NULL for a node the engine keeps); not part of its content. */
+	const struct vm_string *base;
+	/* For a node the engine keeps, the engine whose arena it is in (NULL for another); not part of its content. */
+	struct css_engine *home;
 };
+
+/* How many custom properties with a value a style has, and the name of the one at a place of its list (NULL past the last). */
+size_t css_custom_listed(const struct css_style *style, size_t place, struct vm_string **name);
 
 /* The kinds of node a condition is made of (condition.c). */
 enum css_condition_kind {
@@ -1320,6 +1384,12 @@ struct css_layer_use {
  * nested in), the URLs its @import rules name (atoms, in order) and their
  * media lists, its rule index and the arena all of them live in.
  */
+/* An @font-palette-values rule of a sheet, and the @media it is nested in (NULL: none). */
+struct css_sheet_palette {
+	struct css_palette_rule rule;
+	const struct css_media *media;
+};
+
 /* A @position-try rule: its name (an atom) and its declarations (in the sheet's arena). */
 struct css_try_rule {
 	struct vm_string *name;
@@ -1428,6 +1498,7 @@ struct css_property_rule {
 #define CSS_HAS_PEERS		0x800U	/* :default or :indeterminate, which the change of another control can alter */
 #define CSS_HAS_COUNTED		0x1000U	/* an :nth-child(of S), which the change of a sibling, before or after, can alter */
 #define CSS_HAS_OUTER		0x2000U	/* an :is(), :where(), :not() or :nth-child(of) inside :has() has a complex selector: anchor may be below or on the changed element */
+#define CSS_HAS_DIR		0x8000U	/* :dir(), which the text and the dir of any element above the one it is asked of decide */
 #define CSS_HAS_OUTER_SIBLING	0x4000U	/* that inner complex selector joins siblings (+ or ~): anchor may also be in or below a following sibling */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
@@ -1562,6 +1633,9 @@ struct css_sheet {
 	size_t *import_layer_uses;
 	struct css_font_face *font_faces;
 	size_t font_face_count;
+	/* The sheet's @font-palette-values rules, in the order written. */
+	struct css_sheet_palette *palettes;
+	size_t palette_count;
 	struct css_try_rule *try_rules;
 	size_t try_rule_count;
 	struct css_keyframes_rule *keyframes;
@@ -1659,6 +1733,8 @@ struct css_query {
 /* The user agent's style sheet (ua.c). */
 extern const char css_user_agent_sheet[];
 extern const char css_user_agent_any_sheet[];
+extern const char css_user_agent_math_sheet[];
+extern const char css_user_agent_quirks_sheet[];
 
 /* The tokenizer (tokenizer.c). */
 int css_tokenize(struct wb_arena *arena, const uint16_t *units, size_t length, struct css_token **tokens, size_t *count);
@@ -1762,18 +1838,42 @@ int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
 /* Tells whether a value's functions and parentheses nest deeper than its recursive parsers allow. */
 int css_value_nests_too_deeply(const struct css_token *tokens, size_t count);
+/* Tells whether a property number (css_property_lookup's) is the font shorthand's. */
+int css_property_is_font_shorthand(int property);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
+/* Tells whether a registered property's syntax takes a URL (<url> or <image>). */
+int css_property_rule_takes_url(const struct css_property_rule *rule);
+/* Makes the URLs of a list of tokens absolute with resolve: *tokens becomes a copy in the arena when one changes. */
+int css_resolve_token_urls(struct vm_heap *heap, struct wb_arena *arena, const struct css_token **tokens, size_t count, css_url_resolver resolve, void *context);
 int css_syntax_parse_tokens(struct wb_arena *arena, const struct css_token *tokens, size_t count, int *kind_out, const struct css_syntax_component **components_out, size_t *count_out);
 int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
 int css_is_math_function(const struct css_token *token);
 int css_math_fold_constants(struct wb_arena *arena, const struct css_token *in, size_t count, struct css_token **out, size_t *out_count);
+
+/* Gives the pixels of a number of a unit (CSS_DUNIT_*, CSS_DUNIT_PERCENT for %) as an element measures them. */
+typedef double (*css_math_measure_fn)(void *context, int unit, double number);
+
+/* Tells whether css_math_measure() would replace a token. */
+int css_math_measurable(const struct css_token *tokens, size_t count);
+
+/*
+ * Copies tokens into the arena with each relative length in a math function
+ * that needs its values worked out (and each percentage in a sign()) as
+ * pixels; without one, *measured is the tokens themselves and *found 0.
+ * ENOMEM.
+ */
+int css_math_measure(struct wb_arena *arena, const struct css_token *tokens, size_t count, css_math_measure_fn measure, void *context, const struct css_token **measured, int *found);
 double css_math_round(int strategy, double value, double step);
 double css_math_modulo(int is_mod, double first, double second);
 int css_is_image_function(const struct css_token *token);
 size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
 int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
+/* Tells whether a whole "@font-palette-values <name> { ... }" rule text makes a rule (0, or ENOMEM). */
+int css_palette_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
+/* Tells whether an unquoted family name of an @font-palette-values rule is one it may not give. */
+int css_palette_name_reserved(const uint16_t *units, size_t length);
 int css_unit_known(const struct css_token *token);
 
 /*
@@ -1784,6 +1884,8 @@ struct css_custom_metrics {
 	float font_size;
 	float root_font_size;
 	float line_height;
+	/* The root element's line height (rlh). */
+	float root_line_height;
 	float viewport_width;
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */
@@ -1925,5 +2027,9 @@ void css_atom_concurrent_end(struct vm_heap *heap);
 /* Takes the lock of the atoms when an engine is shared, around a call that may make atoms or strings in the heap (a URL resolver); returns what css_atom_leave is given. */
 int css_atom_enter(void);
 void css_atom_leave(int locked);
+
+/* The lengths of two basic shapes mixed, and a shape's length added to another's (css/cascade.c, for css/shape-mix.c). */
+int css_length_add_plain(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
+int css_length_mix_plain(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
 
 #endif

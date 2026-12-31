@@ -6,18 +6,24 @@
  */
 
 /*
- * The custom highlights (::highlight()) over the texts of a page, as the
- * painting reads them: for each text node a row of parts, each with the
- * highlights that cover it in their painting order.
+ * The custom highlights (::highlight()) and the selection (::selection) over
+ * the texts of a page, as the painting reads them: for each text node a row of
+ * parts, each with the highlights that cover it in their painting order, the
+ * selection over them all, and over that the places find in the page found
+ * (the one marked darker), which no script sees.
  *
  * page_paint brings the copies of the windows' registries up to date on the
  * page's thread (that runs script, page_highlights_refresh);
  * page_highlights_make makes the table of one window's document from its copy
  * when a painting starts, on whatever thread paints, and calls no script;
  * page_highlights_release frees it once the list is built.  The nodes and
- * names it keeps are those the copy keeps, for that time only.
+ * names it keeps are those the copy keeps, for that time only.  The texts the
+ * selection's rules paint stay in the tree (selection_texts) until the next
+ * table, for the engine's own color not to be laid over them, and so does the
+ * style of the selection in the focused field, whose text the list draws.
  */
 
+#include "page/find.h"
 #include "page/page.h"
 
 #include "bind/internal.h"
@@ -40,7 +46,7 @@
 /* The memory's first size, which it doubles from. */
 #define HIGHLIGHT_MEMO_FIRST	64U
 
-/* A registered highlight that can paint, at its rank in the painting order. */
+/* A registered highlight that can paint, at its rank in the painting order; the selection's has no name. */
 struct highlight_given {
 	int index;
 	int priority;
@@ -87,6 +93,7 @@ struct highlight_kept {
 struct highlight_making {
 	struct page *page;
 	struct css_engine *engine;
+	struct layout_tree *tree;
 	struct layout_highlights *table;
 	struct highlight_given *given;
 	struct highlight_memo *memo;
@@ -98,10 +105,22 @@ struct highlight_making {
 	/* The style being computed, and the one above it as the computing reads it. */
 	struct css_style *scratch;
 	struct css_style *above;
+	/* The selection's rank (UINT32_MAX without one), whether the text being cut can be selected, and was painted by its rules. */
+	uint32_t selection;
+	int selectable;
+	int selected;
+	/* The rank of find's places (the marked one's one higher; UINT32_MAX without them), and their two styles. */
+	uint32_t find;
+	uint32_t find_styles[2];
 };
 
+static int highlight_control(struct highlight_making *making, struct dom_element *element);
+static struct dom_element *highlight_field(const struct page *page, const struct layout_tree *tree, const struct dom_document *document);
+static int highlight_selectable(struct highlight_making *making, const struct dom_element *element, const struct dom_node *node);
 static int highlight_order(const void *a, const void *b);
 static int highlight_entry_order(const void *a, const void *b);
+static int highlight_marks(struct wb_vector *entries, const struct page *page, const struct dom_document *document, uint32_t rank);
+static int highlight_found_styles(struct highlight_making *making);
 static int highlight_gather(struct wb_vector *entries, const struct dom_document *document, const struct bind_highlight_range *range, uint32_t rank, size_t *looked);
 static int highlight_end_holds(const struct dom_node *node, const struct dom_document *document, uint32_t offset);
 static const struct dom_node *highlight_root(const struct dom_node *node);
@@ -146,9 +165,37 @@ page_highlights_refresh(
 }
 
 /*
- * Makes the table of the custom highlights of a window's document for one
- * painting of a tree.  Without any highlight, or without memory, the tree
- * has none and paints as before.
+ * Gives the range of the selection a painting styles: the window's, while the
+ * view has the focus and it covers something.  0 when there is none.
+ */
+int
+page_highlights_selection(
+	struct page *page,
+	struct bind_window *window,
+	struct bind_highlight_range *range)
+{
+	int backward;
+	int found;
+
+	/* Only a view with the focus shows its selection. */
+	if (!page->window_focused)
+		return 0;
+	found = bind_selection_points(window, &range->start, &range->start_offset, &range->end, &range->end_offset, &backward);
+	if (!found)
+		return 0;
+
+	/* A caret covers nothing. */
+	if (range->start == range->end && range->start_offset == range->end_offset)
+		return 0;
+
+	/* Succeeded: the range. */
+	return 1;
+}
+
+/*
+ * Makes the table of the custom highlights and the selection of a window's
+ * document for one painting of a tree.  Without any, or without an engine or
+ * memory, the tree has none and paints as before.
  */
 void
 page_highlights_make(
@@ -160,9 +207,11 @@ page_highlights_make(
 	struct highlight_making making;
 	struct bind_highlight highlight;
 	struct bind_highlight_range range;
+	struct bind_highlight_range selection;
 	struct wb_vector given;
 	struct wb_vector entries;
 	struct highlight_given one;
+	struct dom_element *field;
 	const struct highlight_entry *all;
 	struct highlight_given *ranked;
 	size_t looked;
@@ -170,22 +219,44 @@ page_highlights_make(
 	size_t at;
 	size_t first;
 	size_t last;
+	int selected;
+	int marked;
 	int index;
 	int found;
 	int error;
 
-	/* A page without highlights ends here, before anything is taken. */
+	/* What the last painting's selection styled no longer counts. */
 	tree->highlights = NULL;
-	if (window == NULL || window->detached || window->document == NULL)
+	wb_vector_release(&tree->selection_texts);
+	wb_vector_init(&tree->selection_texts, sizeof(struct dom_node *));
+	tree->selection_control = NULL;
+	if (engine == NULL || window == NULL || window->detached || window->document == NULL)
 		return;
+
+	/* The selection counts only where a ::selection rule has matched; composed text is marked by its grounds instead. */
+	selected = 0;
+	field = NULL;
+	found = css_engine_selection_seen(engine);
+	if (found != 0 && !tree->composition_marked) {
+		selected = page_highlights_selection(page, window, &selection);
+		field = highlight_field(page, tree, window->document);
+	}
+
+	/* The places find in the page found in this document. */
+	marked = page_find_marked(page, window->document);
+
+	/* A page without highlights, selection and places ends here, before anything is taken. */
 	found = bind_highlights_at(window, 0, &highlight);
-	if (found == 0)
+	if (found == 0 && !selected && field == NULL && !marked)
 		return;
 
 	/* The highlights with a name and a range, which can paint. */
 	memset(&making, 0, sizeof(making));
 	making.page = page;
 	making.engine = engine;
+	making.tree = tree;
+	making.selection = UINT32_MAX;
+	making.find = UINT32_MAX;
 	wb_vector_init(&given, sizeof(struct highlight_given));
 	wb_vector_init(&entries, sizeof(struct highlight_entry));
 	wb_vector_init(&making.active, sizeof(struct highlight_active));
@@ -210,6 +281,18 @@ page_highlights_make(
 	if (error == 0 && given.count != 0)
 		qsort(ranked, given.count, sizeof(*ranked), highlight_order);
 
+	/* The selection goes over every highlight, its own range gathered after theirs. */
+	if (error == 0 && (selected || field != NULL)) {
+		memset(&one, 0, sizeof(one));
+		making.selection = (uint32_t)given.count;
+		error = wb_vector_push(&given, &one);
+		ranked = given.items;
+	}
+
+	/* Find's places go over the selection; they are no highlight of the registry. */
+	if (marked)
+		making.find = (uint32_t)given.count;
+
 	/* The parts of texts the ranges cover. */
 	looked = 0;
 	for (rank = 0; error == 0 && rank < given.count && looked <= HIGHLIGHT_NODES_MAX; rank++) {
@@ -219,9 +302,13 @@ page_highlights_make(
 				error = highlight_gather(&entries, window->document, &range, (uint32_t)rank, &looked);
 		}
 	}
+	if (error == 0 && selected)
+		error = highlight_gather(&entries, window->document, &selection, making.selection, &looked);
+	if (error == 0 && marked)
+		error = highlight_marks(&entries, page, window->document, making.find);
 
 	/* The table, its parts found a text node at a time. */
-	if (error == 0 && entries.count != 0) {
+	if (error == 0 && (entries.count != 0 || field != NULL)) {
 		making.table = malloc(sizeof(*making.table));
 		making.scratch = malloc(sizeof(*making.scratch));
 		making.above = malloc(sizeof(*making.above));
@@ -236,6 +323,8 @@ page_highlights_make(
 			wb_vector_init(&making.table->styles, sizeof(struct layout_highlight_style));
 			making.given = ranked;
 			qsort(entries.items, entries.count, sizeof(struct highlight_entry), highlight_entry_order);
+			if (marked)
+				error = highlight_found_styles(&making);
 		}
 	}
 	all = entries.items;
@@ -245,10 +334,17 @@ page_highlights_make(
 		error = highlight_text(&making, all + first, last - first);
 	}
 
-	/* The tree takes the table; after a failure it takes none. */
+	/* The focused field's selection, drawn with its text. */
+	if (error == 0 && making.table != NULL && field != NULL)
+		error = highlight_control(&making, field);
+
+	/* The tree takes the table; after a failure it takes none, and the selection is the engine's color. */
 	tree->highlights = making.table;
-	if (error != 0)
+	if (error != 0) {
+		tree->selection_texts.count = 0;
+		tree->selection_control = NULL;
 		page_highlights_release(tree);
+	}
 	free(making.memo);
 	free(making.scratch);
 	free(making.above);
@@ -275,6 +371,140 @@ page_highlights_release(
 	wb_vector_release(&table->styles);
 	free(table);
 	tree->highlights = NULL;
+}
+
+/*
+ * Gives the focused element of a painting when it is a field of the document
+ * with a selection to show (not while text is composed in it), or NULL.
+ */
+static struct dom_element *
+highlight_field(
+	const struct page *page,
+	const struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	const struct dom_control *control;
+	const struct dom_element *element;
+
+	/* The element the focus is on, of this document, while the view has the focus. */
+	element = tree->focused;
+	if (!page->window_focused || element == NULL || element->node.document != document)
+		return NULL;
+
+	/* A field with something selected. */
+	control = element->control;
+	if (control == NULL || control->caret == control->anchor || control->compose_length != 0)
+		return NULL;
+
+	/* Succeeded: the field. */
+	return (struct dom_element *)element;
+}
+
+/* Adds the parts of texts find's places cover, at their rank (the marked place's one higher). */
+static int
+highlight_marks(
+	struct wb_vector *entries,
+	const struct page *page,
+	const struct dom_document *document,
+	uint32_t rank)
+{
+	const struct page_find_mark *found;
+	struct highlight_entry entry;
+	struct wb_vector marks;
+	size_t index;
+	int error;
+
+	/* The places of the search in this document. */
+	wb_vector_init(&marks, sizeof(struct page_find_mark));
+	error = page_find_marks(page, document, &marks);
+
+	/* Each as an entry of its text, up to as many as a table takes. */
+	for (index = 0; error == 0 && index < marks.count && entries->count < HIGHLIGHT_ENTRIES_MAX; index++) {
+		found = wb_vector_at(&marks, index);
+		entry.node = found->node;
+		entry.from = found->from;
+		entry.to = found->to;
+		entry.rank = rank + (found->current ? 1U : 0U);
+		error = wb_vector_push(entries, &entry);
+	}
+	wb_vector_release(&marks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the places are among the entries. */
+	return 0;
+}
+
+/* Puts the two styles of find's places first in the table: black text on pale yellow, and on orange for the marked one. */
+static int
+highlight_found_styles(
+	struct highlight_making *making)
+{
+	static const uint32_t grounds[2] = { 0xffffe066U, 0xffff9632U };
+	struct layout_highlight_style style;
+	struct highlight_kept kept;
+	size_t index;
+	int error;
+
+	/* Each style, with what elements below it would inherit kept beside it. */
+	for (index = 0; index < 2U; index++) {
+		memset(&style, 0, sizeof(style));
+		style.declared = CSS_HIGHLIGHT_BACKGROUND | CSS_HIGHLIGHT_COLOR;
+		style.color = 0xff000000U;
+		style.background = grounds[index];
+		memset(&kept, 0, sizeof(kept));
+		making->find_styles[index] = (uint32_t)making->table->styles.count;
+		error = wb_vector_push(&making->table->styles, &style);
+		if (error == 0)
+			error = wb_vector_push(&making->kept, &kept);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the styles are in the table. */
+	return 0;
+}
+
+/* Keeps in the tree the style of the focused field's selection, when a ::selection rule gives it one. */
+static int
+highlight_control(
+	struct highlight_making *making,
+	struct dom_element *element)
+{
+	uint32_t style;
+	int error;
+
+	/* The selection's style over the field, inherited as a text's is. */
+	error = highlight_style(making, element, making->selection, &style);
+	if (error != 0)
+		return error;
+	if (style == HIGHLIGHT_NO_STYLE)
+		return 0;
+
+	/* The list draws the field's text in it. */
+	making->tree->selection_control = element;
+	making->tree->selection_style = ((const struct layout_highlight_style *)making->table->styles.items)[style];
+
+	/* Succeeded: the style is kept. */
+	return 0;
+}
+
+/* Tells whether a text of an element can be selected: not one its user-select keeps out, unless it is edited. */
+static int
+highlight_selectable(
+	struct highlight_making *making,
+	const struct dom_element *element,
+	const struct dom_node *node)
+{
+	const struct css_style *style;
+	int allowed;
+
+	/* An element the engine keeps no style of is not kept out. */
+	style = css_engine_kept_style(making->engine, element);
+	if (style == NULL)
+		return 1;
+	allowed = page_selection_allows(style, node);
+	return allowed;
 }
 
 /* Orders highlights as they paint: by priority, then by registration. */
@@ -530,6 +760,10 @@ highlight_text(
 		return 0;
 	element = (struct dom_element *)above;
 
+	/* Whether the text can be selected, which only the selection asks. */
+	making->selected = 0;
+	making->selectable = highlight_selectable(making, element, entries[0].node);
+
 	making->active.count = 0;
 	first_span = making->table->spans.count;
 	at = entries[0].from;
@@ -581,7 +815,16 @@ highlight_text(
 	text.node = entries[0].node;
 	text.first = first_span;
 	text.count = making->table->spans.count - first_span;
-	return wb_vector_push(&making->table->texts, &text);
+	error = wb_vector_push(&making->table->texts, &text);
+	if (error != 0)
+		return error;
+
+	/* A text the selection's rules paint is not painted the engine's color; the texts come in the order of their addresses. */
+	if (making->selected)
+		return wb_vector_push(&making->tree->selection_texts, &entries[0].node);
+
+	/* Succeeded: the text is cut. */
+	return 0;
 }
 
 /* Adds a highlight to those covering the walk's place, kept in ascending ranks; one already there goes on to the further end. */
@@ -657,11 +900,15 @@ highlight_span(
 		index = making->active.count - LAYOUT_HIGHLIGHT_LAYERS;
 	count = 0;
 	for (; index < making->active.count; index++) {
+		if (active[index].rank == making->selection && !making->selectable)
+			continue;
 		error = highlight_style(making, element, active[index].rank, &style);
 		if (error != 0)
 			return error;
 		if (style == HIGHLIGHT_NO_STYLE)
 			continue;
+		if (active[index].rank == making->selection)
+			making->selected = 1;
 		layers[count].style = style;
 		layers[count].rank = active[index].rank;
 		count++;
@@ -713,6 +960,12 @@ highlight_style(
 	uint32_t found;
 	size_t index;
 	int error;
+
+	/* Find's places have their fixed styles. */
+	if (rank >= making->find) {
+		*style = making->find_styles[rank - making->find];
+		return 0;
+	}
 
 	/* Goes up from the element to the first one already known, keeping the others (no recursion, the tree may be deep). */
 	making->chain.count = 0;
@@ -775,14 +1028,25 @@ highlight_compute(
 		return 0;
 	}
 
+	/* An element no ::selection rule matched takes what the one above takes, without a cascade. */
+	if (rank == making->selection && (element_style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_SELECTION)) == 0) {
+		*style = above;
+		return 0;
+	}
+
 	/* The cascade of the highlight over the element, inheriting from the one above. */
 	inherited = highlight_inherited(making, above);
 	error = css_engine_compute_highlight(making->engine, element, making->given[rank].name, element_style, inherited, making->scratch);
 	if (error != 0)
 		return error;
 
-	/* A style that paints nothing is none, and the elements below inherit nothing from it. */
+	/*
+	 * A style that paints nothing is none, and the elements below inherit nothing from it.  A selection's counts with whatever
+	 * its rules give it, a transparent ground too: it takes the place of the engine's color.
+	 */
 	painted = making->scratch->highlight_declared & HIGHLIGHT_PAINTED;
+	if (rank == making->selection)
+		painted = making->scratch->highlight_declared;
 	if (painted == 0U) {
 		*style = HIGHLIGHT_NO_STYLE;
 		return 0;

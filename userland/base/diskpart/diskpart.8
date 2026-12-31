@@ -13,6 +13,8 @@ diskpart \- list and edit disk partition tables
 \fBdiskpart\fR \fBinit\fR \fIdisk\fR \fIdiskuuid\fR [\fIstart\fR \fIcount\fR \fItype\fR \fIpartuuid\fR \fIname\fR]...
 .br
 \fBdiskpart\fR \fBbatch\fR \fIdisk\fR \fIoperation\fR...
+.br
+\fBdiskpart\fR \fBrepair\fR \fIdisk\fR [\fBfrom\fR \fBprimary\fR|\fBbackup\fR]
 .SH DESCRIPTION
 List the disks and partitions, and edit the GPT or primary MBR partition table of a disk. \fIdisk\fR is a disk device name, with or without the \fB/dev/\fR prefix. A \fIslot\fR is one\-based; \fIstart\fR and \fIcount\fR are in decimal logical sectors. A \fItype\fR is a GPT type GUID (the \fIpartuuid\fR is then required) or a hexadecimal primary\-MBR type.
 .PP
@@ -34,17 +36,39 @@ Ask the kernel to reread the partition table.
 Edit as described above.
 .TP
 \fBbatch\fR \fIdisk\fR \fIoperation\fR...
-Do several operations in one write. An \fIoperation\fR is \fBadd\fR \fIslot\fR \fIstart\fR \fIcount\fR \fItype\fR \fIpartuuid\fR \fIname\fR, \fBdelete\fR \fIslot\fR, or, for GPT only, \fBset\fR \fIslot\fR \fItype\fR \fIpartuuid\fR \fIname\fR \fIattributes\fR.
+Do several operations in one write. The disk is reserved from just before the write until the reload, so that no partition of it is opened or mounted meanwhile (a disk that cannot be reserved, as a file-backed one, is written without this); a reload refused because the disk is busy is tried again for a few seconds. An \fIoperation\fR is \fBadd\fR \fIslot\fR \fIstart\fR \fIcount\fR \fItype\fR \fIpartuuid\fR \fIname\fR, \fBdelete\fR \fIslot\fR, \fBdelete\-exact\fR \fIslot\fR \fIstart\fR \fIcount\fR \fIpartuuid\fR (the entry of \fIslot\fR is deleted only when its first sector, size and PARTUUID are the ones given, the case of the PARTUUID aside; otherwise the batch is refused and nothing is written), or, for GPT only, \fBset\fR \fIslot\fR \fItype\fR \fIpartuuid\fR \fIname\fR \fIattributes\fR.
+.TP
+\fBrepair\fR \fIdisk\fR
+Look at the two copies of a GPT, the primary at sector 1 and the backup at the last sector, each on its own, and report their state (\fBvalid\fR, \fBdamaged header\fR, \fBdamaged entries\fR, \fBinvalid entries\fR or \fBcannot be read\fR), the tables of the valid ones and, when both are valid and differ, the slots that differ. Nothing is written, so a disk in use can be looked at.
+.TP
+\fBrepair\fR \fIdisk\fR \fBfrom\fR \fBprimary\fR|\fBbackup\fR
+Write the other copy from the named one. The word after \fBfrom\fR names the copy that is kept, not the one that is repaired. Only that other copy is written: the kept copy, the protective MBR and all partition data are not. The sectors to be written are shown, and the phrase \fBWRITE\fR and the device identity are required. When the two copies are valid and differ, the replaced one cannot be brought back; a write of \fBbatch\fR or of the installer that stopped part way leaves the newer table in the backup, which was written first. If the power is lost while a repair writes, the kept copy is untouched and the repair can be run again.
+.PP
+The disk is reserved, so it must not be in use: a disk with a mounted or open partition, a disk the system was started from, a file\-backed disk and a read\-only one are refused. Start from another medium to repair the system disk. Also refused: a disk that is not GPT; a protective MBR that is damaged, hybrid or not of the disk's size; a table made for a disk of another size (larger or smaller); a header that is not 92 bytes, entries that are not 128 bytes, an entry array that is not a whole number of sectors or not in its usual place (sector 2, or just below the last sector), since boot code may sit there; a copy that cannot be read; and a disk with no valid copy.
 .TP
 \fB\-\-machine\fR
 Write records of numeric fields and kernel device and GUID tokens only, for programs.
 .SH EXIT STATUS
-0 on success, nonzero on an error.
+0 on success; for \fBrepair\fR, also when the two copies agree. 1 on a refusal or a failure. 2 for a wrong command line. 3 when a table was written and verified but the kernel did not reread it, so a restart is needed. 4 when \fBrepair\fR without \fBfrom\fR finds a difference that can be repaired; nothing was written.
 .SH EXAMPLES
 Show the disks:
 .RS
 .EX
 diskpart list
+.EE
+.RE
+.PP
+Look at the two copies of the table of a disk, writing nothing:
+.RS
+.EX
+diskpart repair sda
+.EE
+.RE
+.PP
+Keep the backup copy and rewrite the primary from it:
+.RS
+.EX
+diskpart repair sda from backup
 .EE
 .RE
 .SH SEE ALSO

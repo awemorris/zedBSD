@@ -142,9 +142,39 @@ static const char *test_font_path;
 static const char *test_fallback_path;
 static const char *test_picture_path;
 static char launched[64];
+static char launched_next[64];
+static char launched_last[64];
+static int launch_error;
+
+/* The most answers of the online accounts queued at once. */
+#define TEST_OFFERS_MAX		16U
+
+/* One answer of the fake online accounts, with what its pointers point at. */
+struct test_offer {
+	struct kl_online_answer answer;
+	struct kl_online_account account;
+	const struct kl_online_account *pointers[1];
+	char address[256];
+};
+
+/* The fake online accounts: how they were used, the answers queued and who to wake. */
+struct kl_online_accounts {
+	struct kl_online_accounts_options options;
+};
+
+static struct kl_online_accounts offers_handle;
+static struct test_offer *offers_queue[TEST_OFFERS_MAX];
+static size_t offers_queued;
+static uint32_t offers_request;
+static unsigned offers_opens;
+static unsigned offers_lists;
+static unsigned offers_closes;
+static int offers_unsupported;
 
 /* The window's last frame shown. */
 static const uint32_t *shown_pixels;
+static uint32_t shown_width = 1180U;	/* the size the window is given */
+static uint32_t shown_height = 740U;
 
 /*
  * The window's turn: it runs while the time is before turn_until, then waits
@@ -205,6 +235,17 @@ static void test_window(void (*scenario)(void));
 static void window_online(void);
 static void window_none(void);
 static void window_written(void);
+static void window_service(void);
+static void window_second(void);
+static void window_stays(void);
+static void window_two_accounts(const char *name, struct test_account *first, char *mail, size_t room);
+static void window_second_arrive(struct test_account *second);
+static void window_offers(void);
+static void window_offers_unsupported(void);
+static void window_offers_mail_off(void);
+static void offers_queue_answer(unsigned kind, unsigned services, const char *address, unsigned uses);
+static void offers_say(unsigned services, const char *address, unsigned uses);
+static void offers_changed(void);
 static void window_open(void);
 static void window_close(void);
 static void *window_run(void *argument);
@@ -279,6 +320,12 @@ main(
 	test_window(window_online);
 	test_window(window_none);
 	test_window(window_written);
+	test_window(window_service);
+	test_window(window_second);
+	test_window(window_stays);
+	test_window(window_offers);
+	test_window(window_offers_unsupported);
+	test_window(window_offers_mail_off);
 
 	/* Reports the failures. */
 	if (failures != 0) {
@@ -1517,7 +1564,8 @@ window_online(
 	receiver_notify("acct-a");
 	window_for(800);
 	window_look();
-	CHECK(window_has("1 change could not be made"));
+	/* The read of the message opened above was kept too: two changes are held. */
+	CHECK(window_has("2 changes could not be made"));
 
 	/* The resident gone for a while. */
 	receiver_stop();
@@ -1583,6 +1631,9 @@ window_written(
 	window_for(600);
 	window_look();
 	CHECK(window_has("Add an Account"));
+	window_click("Other (IMAP)", 5);
+	window_for(300);
+	window_look();
 	window_click("Your name", 150);
 	window_for(200);
 	memset(&input, 0, sizeof(input));
@@ -1605,6 +1656,413 @@ window_written(
 	window_close();
 	receiver_stop();
 	test_account_close(&a);
+}
+
+/*
+ * No account at all: a service's row starts Settings on that service, and
+ * the account that comes then takes the page's place with its inbox.
+ */
+static void
+window_service(
+	void)
+{
+	struct test_account a;
+	char mail[PATH_MAX];
+
+	test_home("w5", mail, sizeof(mail));
+	receiver_start(mail);
+	window_open();
+	window_for(600);
+	window_look();
+	CHECK(window_has("Choose the mail you use."));
+	CHECK(!window_has("Cancel"));
+	CHECK(window_has("The others sign in under Online Accounts in Settings. The account then appears here."));
+
+	window_click("Outlook.com", 5);
+	window_for(300);
+	CHECK(strcmp(launched, "cloud") == 0);
+	CHECK(strcmp(launched_next, "add") == 0);
+	CHECK(strcmp(launched_last, "microsoft-personal") == 0);
+	window_look();
+	CHECK(window_has("Finish signing in in Settings. The account appears here by itself."));
+	window_picture("add-asked");
+
+	test_account_make(&a, mail, "acct-e", 1);
+	test_put(&a, a.inbox, "Later", 1000);
+	receiver_status_account("acct-e");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_for(2000);
+	window_look();
+	CHECK(!window_has("Choose the mail you use."));
+	CHECK(window_has("Later"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&a);
+}
+
+/* Starts the window on one account of the resident with one message. */
+static void
+window_two_accounts(
+	const char *name,
+	struct test_account *first,
+	char *mail,
+	size_t room)
+{
+	test_home(name, mail, room);
+	test_account_make(first, mail, "acct-f", 1);
+	test_put(first, first->inbox, "Alpha", 1000);
+	receiver_start(mail);
+	receiver_status_account("acct-f");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	CHECK(window_has("Alpha"));
+}
+
+/* The second account comes, with a message of its own. */
+static void
+window_second_arrive(
+	struct test_account *second)
+{
+	test_put(second, second->inbox, "Beta", 2000);
+	receiver_status_account("acct-g");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_for(2000);
+	window_look();
+}
+
+/*
+ * With an account there: new mail of it leaves the page of a new account as
+ * it is, and the second account that comes takes the page's place.
+ */
+static void
+window_second(
+	void)
+{
+	struct test_account first;
+	struct test_account second;
+	char mail[PATH_MAX];
+
+	window_two_accounts("w6", &first, mail, sizeof(mail));
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	CHECK(window_has("Choose the mail you use."));
+	CHECK(window_has("Cancel"));
+
+	test_put(&first, first.inbox, "Newer", 1500);
+	receiver_notify("acct-f");
+	window_for(800);
+	window_look();
+	CHECK(window_has("Choose the mail you use."));
+
+	test_account_make(&second, mail, "acct-g", 1);
+	window_second_arrive(&second);
+	CHECK(!window_has("Choose the mail you use."));
+	CHECK(window_has("Beta"));
+	CHECK(!window_has("Newer"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&first);
+	test_account_close(&second);
+}
+
+/*
+ * A second account that comes while a form is written or a message is read
+ * moves nothing; Edit Account of an account of the resident starts Settings;
+ * Settings that does not start is said, and the page's last line stays.
+ */
+static void
+window_stays(
+	void)
+{
+	struct test_account first;
+	struct test_account second;
+	struct kl_window_event input;
+	char mail[PATH_MAX];
+
+	window_two_accounts("w7", &first, mail, sizeof(mail));
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	window_click("Other (IMAP)", 5);
+	window_for(300);
+	window_look();
+	window_click("Your name", 150);
+	window_for(200);
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_TEXT_COMMIT;
+	(void)snprintf(input.text, sizeof(input.text), "%s", "Alex");
+	window_input(&input);
+	window_for(300);
+	test_account_make(&second, mail, "acct-g", 1);
+	window_second_arrive(&second);
+	CHECK(window_has("Add an Account"));
+	CHECK(window_has("IMAP server"));
+	CHECK(window_has("Alex"));
+
+	/* A message read: the form closed with Cancel's Back to the list, then Cancel. */
+	window_click("Back", 5);
+	window_for(300);
+	window_look();
+	window_click("Cancel", 5);
+	window_for(300);
+	window_look();
+	window_click("Alpha", 5);
+	window_for(300);
+	window_look();
+	CHECK(!window_has("Choose the mail you use."));
+
+	/* Edit Account of an account of the resident is Settings' page. */
+	launched[0] = '\0';
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_ACTION;
+	input.code = ML_ACTION_EDIT_ACCOUNT;
+	window_input(&input);
+	window_for(300);
+	CHECK(strcmp(launched, "cloud") == 0);
+	CHECK(launched_next[0] == '\0');
+
+	/* Settings that does not start. */
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	launch_error = 5;
+	window_click("Outlook.com", 5);
+	window_for(300);
+	window_look();
+	CHECK(window_has("Settings could not be opened."));
+	CHECK(window_has("The others sign in under Online Accounts in Settings. The account then appears here."));
+	CHECK(!window_has("Finish signing in in Settings. The account appears here by itself."));
+	launch_error = 0;
+
+	window_close();
+	receiver_stop();
+	test_account_close(&first);
+	test_account_close(&second);
+}
+
+/*
+ * The online accounts are asked only once the page of a new account shows:
+ * the rows follow their answers, and a change lists them again.
+ */
+static void
+window_offers(
+	void)
+{
+	struct test_account first;
+	char mail[PATH_MAX];
+
+	window_two_accounts("w8", &first, mail, sizeof(mail));
+	CHECK(offers_opens == 0U);
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	CHECK(offers_opens == 1U && offers_lists == 1U);
+	CHECK(window_has("Outlook.com"));
+	CHECK(window_has("Google"));
+	CHECK(window_has("Microsoft 365 \xc2\xb7 Exchange Online"));
+
+	/* The answer leaves only the service the system can add. */
+	offers_say(1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "", 0U);
+	window_for(300);
+	window_look();
+	CHECK(window_has("Outlook.com"));
+	CHECK(!window_has("Google"));
+	CHECK(!window_has("Microsoft 365 \xc2\xb7 Exchange Online"));
+
+	/* A change lists again, and its answer is taken. */
+	offers_changed();
+	window_for(300);
+	CHECK(offers_lists == 2U);
+	offers_say(0U, "", 0U);
+	window_for(300);
+	window_look();
+	CHECK(window_has("Other (IMAP)"));
+	CHECK(!window_has("Outlook.com"));
+
+	window_close();
+	CHECK(offers_opens == 1U);
+	CHECK(offers_closes == 1U);
+	receiver_stop();
+	test_account_close(&first);
+}
+
+/* A system without online accounts offers Other alone. */
+static void
+window_offers_unsupported(
+	void)
+{
+	struct test_account first;
+	char mail[PATH_MAX];
+
+	offers_unsupported = 1;
+	window_two_accounts("w8u", &first, mail, sizeof(mail));
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	CHECK(offers_opens == 1U);
+	CHECK(window_has("Other (IMAP)"));
+	CHECK(!window_has("Outlook.com"));
+	CHECK(!window_has("Google"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&first);
+}
+
+/*
+ * An account signed in with its mail off: its row says so and opens Settings
+ * on the accounts' page; once the account is one of the resident's, it takes
+ * the page's place.
+ */
+static void
+window_offers_mail_off(
+	void)
+{
+	struct test_account first;
+	struct test_account second;
+	char mail[PATH_MAX];
+
+	window_two_accounts("w9", &first, mail, sizeof(mail));
+	window_click("Add Account", 5);
+	window_for(300);
+	offers_say(1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "taro@example.com", KL_ONLINE_USE_STORAGE);
+	window_for(300);
+	window_look();
+	CHECK(window_has("taro@example.com is signed in. Turn on Mail in Settings."));
+	window_picture("add-mail-off");
+	window_click("Outlook.com", 5);
+	window_for(300);
+	window_look();
+	CHECK(strcmp(launched, "cloud") == 0);
+	CHECK(launched_next[0] == '\0');
+	CHECK(!window_has("Finish signing in in Settings. The account appears here by itself."));
+
+	test_account_make(&second, mail, "acct-g", 1);
+	window_second_arrive(&second);
+	CHECK(!window_has("Choose the mail you use."));
+	CHECK(window_has("Beta"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&first);
+	test_account_close(&second);
+}
+
+/* Queues an answer of the fake online accounts and wakes the program, as the library's thread does. */
+static void
+offers_queue_answer(
+	unsigned kind,
+	unsigned services,
+	const char *address,
+	unsigned uses)
+{
+	struct test_offer *offer;
+
+	CHECK(offers_queued < TEST_OFFERS_MAX && offers_handle.options.notify != NULL);
+	if (offers_queued >= TEST_OFFERS_MAX || offers_handle.options.notify == NULL)
+		return;
+	offer = calloc(1U, sizeof(*offer));
+	CHECK(offer != NULL);
+	if (offer == NULL)
+		return;
+	offer->answer.kind = kind;
+	offer->answer.result = KL_ONLINE_OK;
+	if (kind == KL_ONLINE_ANSWER_ACCOUNTS) {
+		offer->answer.request = offers_request;
+		offer->answer.services = services;
+		if (address[0] != '\0') {
+			(void)snprintf(offer->address, sizeof(offer->address), "%s", address);
+			offer->account.id = "0123456789abcdef0123456789abcdef";
+			offer->account.service = KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
+			offer->account.uses = uses;
+			offer->account.address = offer->address;
+			offer->account.name = offer->address;
+			offer->pointers[0] = &offer->account;
+			offer->answer.accounts = offer->pointers;
+			offer->answer.account_count = 1U;
+		}
+	}
+	offers_queue[offers_queued++] = offer;
+	offers_handle.options.notify(offers_handle.options.context);
+}
+
+/* The answer to the latest list: the services, and one account of Outlook.com when address is one. */
+static void
+offers_say(
+	unsigned services,
+	const char *address,
+	unsigned uses)
+{
+	offers_queue_answer(KL_ONLINE_ANSWER_ACCOUNTS, services, address, uses);
+}
+
+/* The notice that the accounts changed. */
+static void
+offers_changed(
+	void)
+{
+	offers_queue_answer(KL_ONLINE_ANSWER_CHANGED, 0U, "", 0U);
+}
+
+int
+kl_online_accounts_open(
+	const struct kl_online_accounts_options *options,
+	struct kl_online_accounts **accounts)
+{
+	offers_opens++;
+	if (offers_unsupported)
+		return ENOTSUP;
+	offers_handle.options = *options;
+	*accounts = &offers_handle;
+	return 0;
+}
+
+void
+kl_online_accounts_close(
+	struct kl_online_accounts *accounts)
+{
+	(void)accounts;
+	offers_closes++;
+	offers_handle.options.notify = NULL;
+}
+
+int
+kl_online_accounts_list(
+	struct kl_online_accounts *accounts,
+	unsigned uses,
+	uint32_t *request)
+{
+	(void)accounts;
+	CHECK(uses == 0U);
+	offers_lists++;
+	*request = ++offers_request;
+	return 0;
+}
+
+int
+kl_online_accounts_take(
+	struct kl_online_accounts *accounts,
+	struct kl_online_answer **answer)
+{
+	(void)accounts;
+	if (offers_queued == 0U)
+		return 0;
+	*answer = &offers_queue[0]->answer;
+	offers_queued--;
+	memmove(offers_queue, offers_queue + 1, offers_queued * sizeof(offers_queue[0]));
+	return 1;
+}
+
+void
+kl_online_answer_free(
+	struct kl_online_answer *answer)
+{
+	free(answer);
 }
 
 /* Starts the window and waits until it first waits. */
@@ -1840,8 +2298,8 @@ window_picture(
 	CHECK(file != NULL);
 	if (file == NULL)
 		return;
-	fprintf(file, "P6\n1180 740\n255\n");
-	for (index = 0; index < 1180U * 740U; index++) {
+	fprintf(file, "P6\n%u %u\n255\n", shown_width, shown_height);
+	for (index = 0; index < (size_t)shown_width * shown_height; index++) {
 		pixel = shown_pixels[index];
 		rgb[0] = (unsigned char)(pixel >> 16);
 		rgb[1] = (unsigned char)(pixel >> 8);
@@ -2037,7 +2495,14 @@ kl_launch(
 {
 	(void)app;
 	(void)snprintf(launched, sizeof(launched), "%s", options->argv[1]);
-	return 0;
+	launched_next[0] = '\0';
+	launched_last[0] = '\0';
+	if (options->argv[2] != NULL) {
+		(void)snprintf(launched_next, sizeof(launched_next), "%s", options->argv[2]);
+		if (options->argv[3] != NULL)
+			(void)snprintf(launched_last, sizeof(launched_last), "%s", options->argv[3]);
+	}
+	return launch_error;
 }
 
 uint64_t
@@ -2056,6 +2521,43 @@ kl_window_follow_scale(
 {
 	(void)window;
 	return 0;
+}
+
+/*
+ * Stub window title: the test shows none.
+ */
+void
+kl_window_set_title(
+	struct kl_window *window,
+	const char *title)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(title);
+}
+
+/*
+ * Stub language: no desktop tells one, so Mail is in English.
+ */
+const char *
+kl_app_language(
+	const struct kl_app *app)
+{
+	UNUSED_PARAMETER(app);
+
+	return "en";
+}
+
+/* What was last put on the clipboard, for the tests that look at it. */
+static char window_copied[2048];
+
+void
+kl_window_copy(
+	struct kl_window *window,
+	const char *text,
+	size_t length)
+{
+	(void)window;
+	(void)snprintf(window_copied, sizeof(window_copied), "%.*s", (int)length, text);
 }
 
 unsigned
@@ -2143,8 +2645,8 @@ kl_window_present_resize(
 	uint32_t *height)
 {
 	(void)window;
-	*width = 1180U;
-	*height = 740U;
+	*width = shown_width;
+	*height = shown_height;
 	return 0;
 }
 

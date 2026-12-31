@@ -20,7 +20,10 @@
  * power references), two buffers at its mode's size.  Its DBUF share is
  * computed for both pipes, and so must the resident output's: when the
  * resident output was lit for one pipe, the window is left and the
- * resident output lit again for two first (present.c).  Each frame is
+ * resident output lit again for two first (present.c).  The CD clock is
+ * not changed while the resident pipe is lit: a head that needs a higher
+ * step or voltage level than the running one gets it the same way, set by
+ * the resident run while every pipe is dark.  Each frame is
  * copied into the head's back buffer and flipped to, as the resident
  * output's are.  The head's release, and the window's end, stop it and
  * the output goes dark (D-RELEASE, no hold).
@@ -36,6 +39,7 @@
  */
 
 #include "internal.h"
+#include "clock.h"
 #include "head.h"
 #include "output.h"
 #include "present.h"
@@ -109,6 +113,9 @@ enum i915_head_claim_way {
 	I915_HEAD_CLAIM_LIMIT
 };
 
+/* A head that did not come up this many times in a row is latched limited. */
+#define I915_HEAD_LIGHT_FAILURES	2U
+
 static int i915_head_light(struct i915_display *display);
 static int i915_head_light_once(struct i915_display *display, int *enable_rc);
 static int i915_head_buffers(struct i915_display *display);
@@ -125,6 +132,7 @@ static const char *i915_head_kind_name(enum i915_output_kind kind);
 static int i915_head_resident_leased(struct i915_display *display);
 static unsigned i915_head_held_refs(const struct i915_lcd_kernel *k);
 static int i915_head_may_light_locked(struct i915_display *display);
+static unsigned i915_head_clock_need(struct i915_display *display, uint32_t clock_khz, uint32_t rate_khz, struct i915_xd_clock_need *need);
 static void i915_head_log_dbuf(struct i915_display *display, const char *when);
 static enum i915_head_claim_way i915_head_claim_way(const struct i915_head_claim_facts *facts, const char **reason);
 
@@ -251,6 +259,10 @@ drv_i915_head_claim(
 		return ENOSPC;
 	}
 
+	/* Another connector, or the same one plugged again, starts its lighting failures over. */
+	if (head->connector != connector || head->generation != generation)
+		head->light_failures = 0U;
+
 	head->owner = session;
 	head->lease = *lease;
 	head->sequence = 0U;
@@ -270,7 +282,7 @@ drv_i915_head_claim(
 	mutex_unlock(&head->mutex);
 
 	/* Succeeded: the session holds the head; its first frame lights it. */
-	kern_logf("i915: display head: lease %llu claimed (connector %u, %s, pipe %c)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: lease %llu claimed (connector %u, %s, pipe %c)\n",
 	    (unsigned long long)*lease,
 	    connector,
 	    i915_head_kind_name(next.kind),
@@ -362,7 +374,7 @@ drv_i915_head_release(
 
 	mutex_unlock(&head->mutex);
 
-	kern_logf("i915: display head: lease %llu released after %llu frame(s) (connector %u)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: lease %llu released after %llu frame(s) (connector %u)\n",
 	    (unsigned long long)lease,
 	    (unsigned long long)frames,
 	    head->connector);
@@ -485,6 +497,51 @@ drv_i915_head_connector_state(
 }
 
 /*
+ * Reports the head's present mode when the connector is the head: its size
+ * and its refresh in millihertz.  0, or ENOENT when the connector is not
+ * the head.
+ */
+int
+drv_i915_head_mode(
+	struct i915_display *display,
+	unsigned connector,
+	uint32_t *width,
+	uint32_t *height,
+	uint32_t *refresh_millihz)
+{
+	struct i915_display_head *head;
+	struct i915_display_mode mode;
+	uint64_t pixels;
+	unsigned long irq;
+	int claimed;
+
+	head = &display->head;
+
+	/* The mode as the claim or the last present left it. */
+	irq = spin_lock_irqsave(&display->device->irq_lock);
+
+	claimed = head->claimed != 0 && head->connector == connector;
+	mode = head->output.mode;
+
+	spin_unlock_irqrestore(&display->device->irq_lock, irq);
+
+	/* Not the head's connector. */
+	if (!claimed)
+		return ENOENT;
+
+	/* The size, and the refresh its clock and totals give. */
+	pixels = (uint64_t)mode.htotal * mode.vtotal;
+	*width = mode.hdisplay;
+	*height = mode.vdisplay;
+	*refresh_millihz = 0U;
+	if (pixels != 0U)
+		*refresh_millihz = (uint32_t)(((uint64_t)mode.clock_khz * 1000000ULL + pixels / 2U) / pixels);
+
+	/* Succeeded: the head's mode. */
+	return 0;
+}
+
+/*
  * Gives the pipes besides the resident output's that the resident run is
  * to leave DBUF room for: BIT(the claimed head's pipe) while the head may
  * be lit (i915_head_may_light_locked), else 0.  Runs on the worker as the
@@ -516,6 +573,53 @@ drv_i915_head_run_pipes(
 }
 
 /*
+ * Gives the CD clock and the voltage level the claimed head needs, for the
+ * resident run to set with its own while every pipe is dark: 0 and 0 while
+ * the head may not be lit (i915_head_may_light_locked), has no mode, or no
+ * step gives its need.  Runs on the worker as the run begins.
+ */
+void
+drv_i915_head_run_clock(
+	struct i915_display *display,
+	uint32_t *khz,
+	uint8_t *level)
+{
+	struct i915_display_head *head;
+	struct i915_xd_clock_need need;
+	unsigned long irq;
+	uint32_t rate_khz;
+	unsigned refused;
+	int clock_khz;
+	int may;
+
+	head = &display->head;
+	*khz = 0U;
+	*level = 0U;
+
+	/* The claim's mode and link, as the claim left them. */
+	irq = spin_lock_irqsave(&display->device->irq_lock);
+
+	may = i915_head_may_light_locked(display);
+	clock_khz = head->output.mode.clock_khz;
+	rate_khz = head->output.link.rate_khz;
+
+	spin_unlock_irqrestore(&display->device->irq_lock, irq);
+
+	/* A head that may not be lit, or without a mode, needs nothing. */
+	if (!may || clock_khz <= 0)
+		return;
+
+	/* A need no step gives is left to the head's own light, which refuses it. */
+	refused = i915_head_clock_need(display, (uint32_t)clock_khz, rate_khz, &need);
+	if (refused != I915_XD_PLAN_OK)
+		return;
+
+	/* The head's step and level. */
+	*khz = need.step_khz;
+	*level = need.level;
+}
+
+/*
  * Latches the claimed head's connector limited for its generation
  * (D-LIMIT): its claims are the limit until the connector is
  * plugged again, and no resident run leaves room for it meanwhile.
@@ -544,13 +648,14 @@ drv_i915_head_limit(
 }
 
 /*
- * Tells whether a frame of the head needs the resident output lit again,
- * for two pipes, first: the head is not lit, it may be lit, and the
- * resident run left no DBUF room for its pipe.  A head that may not be lit
- * never asks for it (otherwise the frame, which stays at the
- * head of the queue, would light the resident output again and again).
- * Runs on the worker inside the window; the caller holds the device IRQ
- * lock.
+ * Tells whether a frame of the head needs the resident output lit again
+ * first: the head is not lit, it may be lit, and the resident run left no
+ * DBUF room for its pipe, or the head needs a higher CD clock or voltage
+ * level than the running one and than the run aimed for.  A head that may
+ * not be lit never asks for it, and a change the run could not set is not
+ * asked for again (otherwise the frame, which stays at the head of the
+ * queue, would light the resident output again and again).  Runs on the
+ * worker inside the window; the caller holds the device IRQ lock.
  */
 int
 drv_i915_head_needs_relight(
@@ -558,7 +663,9 @@ drv_i915_head_needs_relight(
 {
 	struct i915_display *display;
 	struct i915_display_head *head;
+	struct i915_xd_clock_need need;
 	unsigned pipe;
+	unsigned refused;
 	int may;
 
 	display = device->display;
@@ -571,21 +678,41 @@ drv_i915_head_needs_relight(
 	if (!may)
 		return 0;
 
-	/* The run left room for the head's pipe already. */
+	/* The run left no room for the head's pipe: the resident output is to be lit again for two pipes. */
 	pipe = 1U << head->pipe;
-	if ((display->window.run_pipes & pipe) != 0U)
+	if ((display->window.run_pipes & pipe) == 0U)
+		return 1;
+
+	/* A need no step gives is refused by the head's light; no new lighting helps it. */
+	refused = i915_head_clock_need(display, (uint32_t)head->output.mode.clock_khz, head->output.link.rate_khz, &need);
+	if (refused != I915_XD_PLAN_OK)
 		return 0;
 
-	/* Succeeded: the resident output is to be lit again for two pipes. */
-	return 1;
+	/*
+	 * A step above the running one is set by the resident run while every
+	 * pipe is dark.  It is asked for only above what the run already aimed
+	 * for, so that a change that failed is not asked for again and again.
+	 */
+	if (need.step_khz > display->cdclk.hw.cdclk &&
+	    need.step_khz > display->window.run_clock_khz)
+		return 1;
+
+	/* So is a voltage level above the running one. */
+	if (need.level > display->cdclk.hw.voltage_level &&
+	    need.level > display->window.run_clock_level)
+		return 1;
+
+	/* Succeeded: the running step and level carry the head. */
+	return 0;
 }
 
 /*
  * Shows one frame of the head from inside the window, lighting the head
  * first when it is not lit: a CPU copy, or the GPU copy the frame's
  * builder makes, into the back buffer, then a flip on the head's screen.
- * Returns 0, ENXIO when the head cannot be lit (it is latched limited) or
- * is not claimed, or EIO when the copy or the flip failed.
+ * Returns 0, ENXIO when the head cannot be lit (after two failures in a
+ * row it is latched limited) or is not claimed, or EIO when the copy or the
+ * flip failed.
  */
 int
 drv_i915_head_frame(
@@ -718,13 +845,13 @@ drv_i915_head_stop(
 
 		head->front = 0U;
 		head->dormant = 1;
-		kern_logf("i915: display head: stopped with the window (connector %u); its picture is kept for the next window\n", head->connector);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: stopped with the window (connector %u); its picture is kept for the next window\n", head->connector);
 		return;
 	}
 
 	/* Succeeded: the buffers are given back and the output is dark. */
 	i915_head_buffers_release(display, 1);
-	kern_logf("i915: display head: stopped (connector %u); the output is dark\n", head->connector);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: stopped (connector %u); the output is dark\n", head->connector);
 }
 
 /*
@@ -778,7 +905,7 @@ drv_i915_head_resume(
 /*
  * Lights the head: its run once, and at a lower DP link while the link
  * does not train (a bounded number of times).  A head that does not come
- * up is latched limited.  Returns 0, or ENXIO.
+ * up twice in a row is latched limited.  Returns 0, or ENXIO.
  */
 static int
 i915_head_light(
@@ -820,15 +947,23 @@ i915_head_light(
 			break;
 	}
 
-	/* A head that did not come up is the limit until the topology moves. */
+	/*
+	 * One failure leaves the head claimed, so that a change of mode can be
+	 * undone; a second in a row is the limit until the topology moves.
+	 */
 	if (error != 0) {
-		drv_i915_head_limit(display, "it could not be lit");
+		head->light_failures++;
+		if (head->light_failures >= I915_HEAD_LIGHT_FAILURES)
+			drv_i915_head_limit(display, "it could not be lit");
+		else
+			kern_logf("i915: display head: connector %u could not be lit; it may be lit once more\n", head->connector);
 		return ENXIO;
 	}
+	head->light_failures = 0U;
 
 	/* Succeeded: the head is lit; the DBUF state it left shows that both pipes have their share. */
 	i915_head_log_dbuf(display, "lit");
-	kern_logf("i915: display head: lit (connector %u, %s, %ux%u, pipe %c)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: lit (connector %u, %s, %ux%u, pipe %c)\n",
 	    head->connector,
 	    i915_head_kind_name(head->output.kind),
 	    head->buf[0].width,
@@ -910,19 +1045,14 @@ i915_head_light_once(
 	head->cfg.fb_pitch = head->buf[0].pitch;
 	head->cfg.fb_surf = (uint32_t)head->buf[0].surf;
 
-	/* The plan of the head's screen: raises CDCLK if needed, otherwise nothing is written if it refuses. */
+	/*
+	 * The plan of the head's screen.  The CD clock is not changed while the
+	 * resident pipe is lit: the resident run set the step and level the head
+	 * needs while every pipe was dark, and a running step and level above the
+	 * need are taken as they are.  A refusal writes nothing.
+	 */
+	head->cfg.clock_at_least = 1;
 	prepare_error = drv_i915_xd_picture_prepare(&display->xd.pictures, I915_XD_PICTURE_HEAD, &head->cfg, &head->k.ops);
-	if (prepare_error != 0) {
-		drv_i915_xd_picture_status(&display->xd.pictures, I915_XD_PICTURE_HEAD, &status);
-		if (status.cdclk_change_needed &&
-		    status.cdclk_required_khz > (int)head->cfg.cdclk.cdclk_khz &&
-		    drv_i915_display_cdclk_apply(display, &status, 0) == 0) {
-			head->cfg.cdclk.cdclk_khz = display->cdclk.hw.cdclk;
-			head->cfg.cdclk.vco_khz = display->cdclk.hw.vco;
-			head->cfg.cdclk.voltage = display->cdclk.hw.voltage_level;
-			prepare_error = drv_i915_xd_picture_prepare(&display->xd.pictures, I915_XD_PICTURE_HEAD, &head->cfg, &head->k.ops);
-		}
-	}
 	if (prepare_error != 0) {
 		kern_logf("i915: display head: the configuration beside the resident output was refused (%d): nothing was written\n", prepare_error);
 		i915_head_buffers_release(display, 1);
@@ -1459,6 +1589,42 @@ i915_head_may_light_locked(
 	return 1;
 }
 
+/* Computes the CD clock a head's pipe needs, for its pixel clock and its port's link rate, from the CD clock now. */
+static unsigned
+i915_head_clock_need(
+	struct i915_display *display,
+	uint32_t clock_khz,
+	uint32_t rate_khz,
+	struct i915_xd_clock_need *need)
+{
+	const struct i915_xd_platform *platform;
+	struct i915_xd_cdclk now;
+	uint32_t max_khz;
+	unsigned refused;
+
+	/* A display without a description names no step. */
+	platform = display->xd.choice.platform;
+	if (platform == NULL)
+		return I915_XD_PLAN_CDCLK;
+
+	/* The CD clock running, as the plan reads it. */
+	kern_memset(&now, 0, sizeof(now));
+	now.ref_khz = display->cdclk.hw.ref;
+	now.vco_khz = display->cdclk.hw.vco;
+	now.cdclk_khz = display->cdclk.hw.cdclk;
+	now.bypass_khz = display->cdclk.hw.bypass;
+	now.voltage = display->cdclk.hw.voltage_level;
+
+	/* The need of a plane of 4 bytes a pixel, up to the reference's highest step. */
+	max_khz = drv_i915_cdclk_max(&display->cdclk);
+	refused = drv_i915_xd_screen_clock_need(platform, &now, max_khz, clock_khz, 4U, rate_khz, need);
+	if (refused != I915_XD_PLAN_OK)
+		return refused;
+
+	/* Succeeded: a step gives the need. */
+	return I915_XD_PLAN_OK;
+}
+
 /*
  * Logs the device's DBUF state as the head's screen last committed it:
  * the active pipes (the reserved one included), the slices and the MBUS
@@ -1475,7 +1641,7 @@ i915_head_log_dbuf(
 	/* The head's screen's view of the DBUF. */
 	drv_i915_xd_picture_status(&display->xd.pictures, I915_XD_PICTURE_HEAD, &status);
 
-	kern_logf("i915: display head: DBUF %s: pipes 0x%x slices 0x%x MBUS joined %d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: DBUF %s: pipes 0x%x slices 0x%x MBUS joined %d\n",
 	    when,
 	    status.dbuf_active_pipes_now,
 	    (unsigned)status.dbuf_slices_now,

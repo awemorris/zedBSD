@@ -75,7 +75,6 @@ static void i915_gfx_frame_stat(struct i915_render_session *session, struct i915
  *
  * Returns NULL when an object cannot be made; the callers report it as the
  * GPU's memory run out (ENOSPC), which the three objects are made of.
- * XXX: the objects made before the one that failed are not released.
  */
 struct i915_gfx_session *
 drv_i915_gfx_session_get(
@@ -103,6 +102,7 @@ drv_i915_gfx_session_get(
 	/* Makes the batch object. */
 	error = i915_draw_object_create(session, I915_GFX_BATCH_BYTES, &work->batch);
 	if (error != 0) {
+		i915_draw_object_destroy(session, work->state);
 		kern_free(work);
 		return NULL;
 	}
@@ -110,6 +110,8 @@ drv_i915_gfx_session_get(
 	/* Makes the kernel object of the instruction windows. */
 	error = i915_draw_object_create(session, I915_GFX_KERNEL_BYTES, &work->kernels);
 	if (error != 0) {
+		i915_draw_object_destroy(session, work->batch);
+		i915_draw_object_destroy(session, work->state);
 		kern_free(work);
 		return NULL;
 	}
@@ -945,17 +947,18 @@ drv_i915_gfx_draw(
 	work->draws++;
 	if (work->draws == 1U && target != NULL) {
 		target_va = drv_i915_gfx_memory_va(target->memory, target->offset);
-		kern_logf("i915: vk: first draw: batch %u dwords at 0x%llx, state at 0x%llx, target %ux%u at 0x%llx, "
-			  "depth %s, %u %s\n",
-			  dwords,
-			  (unsigned long long)work->batch->va,
-			  (unsigned long long)space.slot_va,
-			  target->width,
-			  target->height,
-			  (unsigned long long)target_va,
-			  depth != NULL ? "yes" : "no",
-			  args->count,
-			  counted);
+		kern_logf_debug(KERN_LOG_CLASS_I915,
+				"i915: vk: first draw: batch %u dwords at 0x%llx, state at 0x%llx, target %ux%u at 0x%llx, "
+				"depth %s, %u %s\n",
+				dwords,
+				(unsigned long long)work->batch->va,
+				(unsigned long long)space.slot_va,
+				target->width,
+				target->height,
+				(unsigned long long)target_va,
+				depth != NULL ? "yes" : "no",
+				args->count,
+				counted);
 	}
 
 	/* Lets the test build look at what the first three draws left in the target, which needs them run. */
@@ -1263,22 +1266,23 @@ i915_draw_scratch_grow(
 	work->scratch_offset[I915_DRAW_SCRATCH_COMPUTE] = compute_offset;
 	work->scratch_per_thread[I915_DRAW_SCRATCH_GEOMETRY] = geometry_bytes;
 	work->scratch_offset[I915_DRAW_SCRATCH_GEOMETRY] = geometry_offset;
-	kern_logf("i915: vk: scratch: %llu bytes at 0x%llx: vertex %u bytes a thread for %u ids at +0x%x, pixel %u for %llu ids at +0x%llx, "
-		  "compute %u for %u ids at +0x%llx, geometry %u for %u ids at +0x%llx\n",
-		  (unsigned long long)bytes,
-		  (unsigned long long)object->va,
-		  vertex_bytes,
-		  I915_GFX_VS_SCRATCH_IDS,
-		  I915_GFX_SCRATCH_GUARD,
-		  pixel_bytes,
-		  (unsigned long long)pixel_ids,
-		  (unsigned long long)pixel_offset,
-		  compute_bytes,
-		  I915_GFX_CS_SCRATCH_IDS,
-		  (unsigned long long)compute_offset,
-		  geometry_bytes,
-		  I915_GFX_GS_SCRATCH_IDS,
-		  (unsigned long long)geometry_offset);
+	kern_logf_debug(KERN_LOG_CLASS_I915,
+			"i915: vk: scratch: %llu bytes at 0x%llx: vertex %u bytes a thread for %u ids at +0x%x, pixel %u for %llu ids at +0x%llx, "
+			"compute %u for %u ids at +0x%llx, geometry %u for %u ids at +0x%llx\n",
+			(unsigned long long)bytes,
+			(unsigned long long)object->va,
+			vertex_bytes,
+			I915_GFX_VS_SCRATCH_IDS,
+			I915_GFX_SCRATCH_GUARD,
+			pixel_bytes,
+			(unsigned long long)pixel_ids,
+			(unsigned long long)pixel_offset,
+			compute_bytes,
+			I915_GFX_CS_SCRATCH_IDS,
+			(unsigned long long)compute_offset,
+			geometry_bytes,
+			I915_GFX_GS_SCRATCH_IDS,
+			(unsigned long long)geometry_offset);
 
 	/* Succeeded: the buffer has room for every kernel. */
 	return 0;
@@ -1633,18 +1637,19 @@ i915_gfx_frame_stat(
 	/* The busy sessions' line: per submission, in microseconds. */
 	if (work->stat_submits >= 50U) {
 		per = work->stat_submits;
-		kern_logf("i915: vk: session %u: frames %u in %u ms: per submit %u runs (%u full) %u ops (most %u), in submit %u us (runs %u, record %u), between %u us\n",
-			  session->gpu->identifier,
-			  work->stat_submits,
-			  (unsigned)(window / 1000000U),
-			  (unsigned)((work->stat_runs + per / 2U) / per),
-			  work->stat_full,
-			  (unsigned)(work->stat_ops / per),
-			  work->stat_ops_max,
-			  (unsigned)(work->stat_submit_ns / per / 1000U),
-			  (unsigned)(work->stat_run_ns / per / 1000U),
-			  (unsigned)((work->stat_submit_ns - work->stat_run_ns) / per / 1000U),
-			  (unsigned)((window - work->stat_submit_ns) / per / 1000U));
+		kern_logf_debug(KERN_LOG_CLASS_I915,
+				"i915: vk: session %u: frames %u in %u ms: per submit %u runs (%u full) %u ops (most %u), in submit %u us (runs %u, record %u), between %u us\n",
+				session->gpu->identifier,
+				work->stat_submits,
+				(unsigned)(window / 1000000U),
+				(unsigned)((work->stat_runs + per / 2U) / per),
+				work->stat_full,
+				(unsigned)(work->stat_ops / per),
+				work->stat_ops_max,
+				(unsigned)(work->stat_submit_ns / per / 1000U),
+				(unsigned)(work->stat_run_ns / per / 1000U),
+				(unsigned)((work->stat_submit_ns - work->stat_run_ns) / per / 1000U),
+				(unsigned)((window - work->stat_submit_ns) / per / 1000U));
 	}
 
 	/* A new window starts. */

@@ -21,6 +21,7 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
 #include "userland/desktop/mailsync/fetch.h"
+#include "userland/desktop/mailsync/keep.h"
 #include "userland/desktop/mediastorage/json.h"
 
 #include <keiland/keiland_online_account.h>
@@ -36,9 +37,16 @@
 /* The requests an account makes at once. */
 #define MAIN_PARALLEL		2U
 
+/*
+ * The weight of Gmail's requests an account spends in a minute: half of the
+ * service's limit per person, which other machines of the person share.
+ */
+#define MAIN_GMAIL_UNITS	3000U
+
 /* How often the power and the network are looked at. */
 #define MAIN_TICK_MS		(60LL * 1000LL)
 
+static unsigned service_budget(unsigned service);
 static int window_urgent(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
 static int window_search(struct ol_worker *worker, struct mj_value *json, struct mj_value **answer);
 static int64_t machine_tick(struct ol_daemon *daemon, struct kl_system *system, int64_t now);
@@ -80,20 +88,37 @@ main(
 	kind.use = KL_ONLINE_USE_MAIL;
 	kind.services = mail_services(&kind.service_count);
 	kind.parallel = MAIN_PARALLEL;
+	kind.budget = service_budget;
 	kind.queue = &change_ops;
 	kind.begin = mail_begin;
 	kind.round = mail_round;
 	kind.end = mail_end;
+	kind.unsent = mail_unsent;
+	kind.keep = mail_keep;
+	kind.forget = mail_forget;
 	kind.front_ms = MAIN_FRONT_MS;
 	kind.back_ms = MAIN_BACK_MS;
 	kind.battery_ms = MAIN_BATTERY_MS;
 	kind.urgent = window_urgent;
 	kind.tick = machine_tick;
+	kind.program = "mailer";
 
 	status = ol_daemon_main(&kind, argc, argv);
 
 	/* Succeeded: the loop's own status. */
 	return status;
+}
+
+/* The weight a service's requests may have in a minute; 0: no limit of ours. */
+static unsigned
+service_budget(
+	unsigned service)
+{
+	if (service == KL_ONLINE_SERVICE_GOOGLE)
+		return MAIN_GMAIL_UNITS;
+
+	/* Succeeded: the others say their own limits by refusing. */
+	return 0U;
 }
 
 /*

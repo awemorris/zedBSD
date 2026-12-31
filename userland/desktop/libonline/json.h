@@ -10,9 +10,9 @@
  * the mediastorage JSON tree.
  *
  * ol_json_parse checks UTF-8 validity, NUL absence, nesting depth and total
- * value count in one pass before parsing via fmemopen and mj_read, replacing
- * escaped lone surrogates and \u0000 with U+FFFD without modifying the caller's
- * buffer.  ol_json_write runs the same pre-check on its output so a 0 return
+ * value count in one pass before parsing in place with mj_read_bytes, replacing
+ * escaped lone surrogates and \u0000 with U+FFFD in a copy it wipes, without
+ * modifying the caller's buffer.  ol_json_write runs the same pre-check on its output so a 0 return
  * guarantees the text can be parsed back by ol_json_parse.  Typed getters avoid
  * silent coercion while supporting 64-bit integer identifiers encoded as either
  * JSON numbers or digit strings, and RFC 3339 timestamps with mandatory UTC or

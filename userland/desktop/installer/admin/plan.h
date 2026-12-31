@@ -13,24 +13,30 @@
  *
  *   probe
  *   cancel
- *   edit delete DISK part TUPLE
- *   edit create DISK new START COUNT
- *   edit create-with-esp DISK esp START COUNT new START COUNT
  *   install DISK LAYOUT units N NAME... user FIELD fullname FIELD
- *           password FIELD root-password FIELD autologin yes|no
+ *           (password|recovery) FIELD (pin|secure-pin) FIELD autologin yes|no
  *           hostname FIELD [packages yes|no]
  *
  * where DISK is "disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST" (the
  * disk's registration number, its device name, its logical sector size,
  * its size in sectors and the SHA-256, in hex, of the partition table the
- * screen showed), LAYOUT is "whole ESP-BYTES SWAP-BYTES" (the whole disk,
- * no swap partition when SWAP-BYTES is 0) or "chosen esp TUPLE root TUPLE
- * swap TUPLE|none", and TUPLE is REGISTRATION:START:SECTORS:PARTUUID (the
- * disk's registration number, the partition's first sector and its size
- * in sectors, and its PARTUUID).  START and COUNT are sectors.  A FIELD,
+ * screen showed), LAYOUT is "whole ESP-BYTES SWAP-BYTES" (the whole disk)
+ * or "free START COUNT ESP-BYTES SWAP-BYTES delete N TUPLE{N}" (the ESP,
+ * the swap partition and the root are made, in that order, in the COUNT
+ * sectors from START; the N partitions of the TUPLEs, at most 16, are
+ * deleted in the same write, and every other partition stays), and TUPLE
+ * is REGISTRATION:START:SECTORS:PARTUUID (the disk's registration number,
+ * the partition's first sector and its size in sectors, and its
+ * PARTUUID).  START and COUNT are sectors, and SWAP-BYTES is never 0.  A FIELD,
  * the text a person typed, is LENGTH:BYTES -- the byte count in decimal,
  * a colon and exactly that many bytes -- so no space or newline in it can
  * break the request.  Other tokens are printable ASCII without a space.
+ * pin is the PIN the user signs in with at the login screen: four to six
+ * digits.  secure-pin is a Secure PIN instead: the account's whole "tpm"
+ * line of /etc/passkey, as passkey's make-line made it (the PIN itself is
+ * not sent).  password is the user's password; recovery, only with
+ * secure-pin, is the recovery code of a user without one, as it is kept
+ * (twenty characters, no spaces).  Root is given no password.
  * "packages no" asks for the default packages (the helper's settings name
  * them) to be left out; without the word they are installed.
  */
@@ -40,21 +46,30 @@
 
 #include "index.h"
 
+#include "userland/base/passkey/recovery.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
 /* The longest request the session holds. */
 #define PLAN_REQUEST_MAX	16384U
 
-/* The longest device name, login name, display name, password and hostname. */
+/* The longest device name, login name, display name, password, PIN and hostname. */
 #define PLAN_DEVICE_MAX		32U
 #define PLAN_USER_MAX		32U
 #define PLAN_FULLNAME_MAX	64U
 #define PLAN_PASSWORD_MAX	256U
+#define PLAN_PIN_MAX		6U
 #define PLAN_HOSTNAME_MAX	63U
+
+/* The longest line of a Secure PIN. */
+#define PLAN_SECURE_PIN_MAX	1100U
 
 /* The text of a GUID: 8-4-4-4-12 hex digits. */
 #define PLAN_GUID_TEXT		36U
+
+/* The most partitions one request may delete: a table holds no more. */
+#define PLAN_DELETES_MAX	16U
 
 /* The units one plan may name. */
 #define PLAN_UNITS_MAX		INDEX_UNITS_MAX
@@ -70,16 +85,13 @@
 enum plan_verb {
 	PLAN_PROBE = 1,
 	PLAN_CANCEL,
-	PLAN_EDIT_DELETE,
-	PLAN_EDIT_CREATE,
-	PLAN_EDIT_CREATE_WITH_ESP,
 	PLAN_INSTALL
 };
 
 /* How an installation lays out its disk. */
 enum plan_layout {
 	PLAN_WHOLE = 1,
-	PLAN_CHOSEN
+	PLAN_FREE
 };
 
 /* The disk a request is about, as the screen saw it. */
@@ -115,16 +127,19 @@ struct install_plan {
 	enum plan_layout layout;
 	uint64_t whole_esp_bytes;
 	uint64_t whole_swap_bytes;
-	struct plan_tuple esp;
-	struct plan_tuple root;
-	struct plan_tuple swap;
-	int has_swap_partition;
+	struct plan_extent free;		/* the sectors the three partitions are made in */
+	uint64_t free_esp_bytes;
+	uint64_t free_swap_bytes;
+	struct plan_tuple deleted[PLAN_DELETES_MAX];
+	unsigned delete_count;
 	char unit[PLAN_UNITS_MAX][INDEX_NAME_MAX];
 	unsigned unit_count;
 	char user[PLAN_USER_MAX + 1U];
 	char fullname[PLAN_FULLNAME_MAX + 1U];
-	char password[PLAN_PASSWORD_MAX + 1U];
-	char root_password[PLAN_PASSWORD_MAX + 1U];
+	char password[PLAN_PASSWORD_MAX + 1U];	/* empty for an account without one, which has recovery */
+	char pin[PLAN_PIN_MAX + 1U];		/* empty for a Secure PIN, which has secure_pin */
+	char secure_pin[PLAN_SECURE_PIN_MAX + 1U];	/* the account's whole tpm line of /etc/passkey */
+	char recovery[PASSKEY_RECOVERY_SIZE];	/* the recovery code of an account without a password */
 	int autologin;
 	char hostname[PLAN_HOSTNAME_MAX + 1U];
 	int packages;
@@ -134,9 +149,6 @@ struct install_plan {
 struct plan_request {
 	enum plan_verb verb;
 	struct plan_disk disk;
-	struct plan_tuple part;
-	struct plan_extent esp_new;
-	struct plan_extent part_new;
 	struct install_plan install;
 };
 
@@ -149,7 +161,6 @@ struct plan_cfg {
 
 int plan_request_read(const char *text, size_t length, struct plan_request *request, size_t *consumed);
 int plan_install_check(const struct plan_disk *disk, const struct install_plan *plan);
-int plan_edit_check(const struct plan_request *request);
 int plan_user_valid(const char *name);
 int plan_fullname_valid(const char *text);
 int plan_password_valid(const char *password);

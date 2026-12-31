@@ -52,7 +52,7 @@
 #define LOG_ARROW_GAP		8
 
 /* The clearing board's button, in pixels. */
-#define LOG_BUTTON_WIDTH	220
+#define LOG_BUTTON_WIDTH	268
 #define LOG_BUTTON_HEIGHT	32
 
 /* The parts of the board a press lands on. */
@@ -192,6 +192,7 @@ kwl_notify_log_draw(
 	int32_t middle;
 	int32_t left;
 	int32_t top;
+	unsigned kept;
 
 	/* Only an open board. */
 	if (!log_view.open)
@@ -226,10 +227,12 @@ kwl_notify_log_draw(
 		left = log_view.left + (log_view.width - LOG_BUTTON_WIDTH) / 2;
 		top = middle - LOG_BUTTON_HEIGHT / 2;
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, opacity, fill);
+		kept = kwl_accent_as_is(server);
 		glass_draw_solid(server, command, (float)left, (float)top, (float)LOG_BUTTON_WIDTH, (float)LOG_BUTTON_HEIGHT, 8.0f, fill);
 		memcpy(ink, white, sizeof(ink));
 		ink[3] = opacity;
 		glass_draw_text_centred(server, command, SIZE_BAR, left + LOG_BUTTON_WIDTH / 2, top + 21, kl_tr("Clear all notifications"), LOG_BUTTON_WIDTH, ink);
+		kwl_accent_done(server, kept);
 	}
 
 	/* The arrows beside the board (the ring has the clearing board too). */
@@ -240,7 +243,8 @@ kwl_notify_log_draw(
 /*
  * Takes a pointer button while the board is open: a press on an arrow
  * goes round the ring, on a card's close sign takes that notification out,
- * on the clearing button clears; a press outside closes the board (and is
+ * on the card's body opens what it tells of, on the clearing button clears;
+ * a press outside closes the board (and is
  * left to what is under it).  Returns 1 when the button was the board's.
  */
 int
@@ -316,8 +320,18 @@ kwl_notify_log_button(
 			log_view.place = count;
 		server->dirty = 1;
 		break;
+	case LOG_PART_CARD:
+		/* The body acts as on the popup: an ACTION notification is activated and goes, the board closing; another's does nothing. */
+		item = log_item(log_view.place);
+		if (item == NULL || (item->flags & KWL_NOTIFY_ACTION) == 0U)
+			break;
+		id = item->id;
+		log_close(server, "activate");
+		error = kwl_notify_activate(server, id);
+		if (error == 0)
+			printf("KWL NOTIFY log activate id=%u\n", id);
+		break;
 	default:
-		/* A card's body does nothing. */
 		break;
 	}
 
@@ -331,6 +345,30 @@ kwl_notify_log_showing(void)
 {
 	/* Open or not. */
 	return log_view.open;
+}
+
+/* Opens the board for a press elsewhere (the control panel's row); an open one stays as it is. */
+void
+kwl_notify_log_show(
+	struct kwl_server *server)
+{
+	/* Already open. */
+	if (log_view.open)
+		return;
+
+	/* Opens on the newest. */
+	log_open(server);
+}
+
+/* Reports how many notifications the log keeps. */
+size_t
+kwl_notify_log_length(void)
+{
+	size_t count;
+
+	/* The log's own count. */
+	count = log_count();
+	return count;
 }
 
 /* Opens the board on the newest notification. */
@@ -369,6 +407,36 @@ kwl_notify_log_dismiss(
 	if (!log_view.open)
 		return;
 	log_close(server, via);
+}
+
+/*
+ * Tells the open board that a notification came into the log, as its
+ * newest: a board on the newest, or one that said there is none, shows it
+ * and stays its time from now on; a board on an older one, or on the
+ * clearing board, stays where it is.
+ */
+void
+kwl_notify_log_arrived(
+	struct kwl_server *server)
+{
+	size_t count;
+
+	/* Only an open board. */
+	if (!log_view.open)
+		return;
+
+	/* The first one: from "No notifications" to it. */
+	count = log_count();
+	if (log_view.place == 0U && count == 1U)
+		log_view.place = 1U;
+	else if (log_view.place > 1U && log_view.place < count)
+		log_view.place++;
+
+	/* One come into sight stays as long as one gone to. */
+	if (log_view.place == 1U)
+		log_view.used_ms = kwl_milliseconds();
+	server->dirty = 1;
+	printf("KWL NOTIFY log arrived place=%lu count=%lu\n", (unsigned long)log_view.place, (unsigned long)count);
 }
 
 /* Closes the board, saying why. */

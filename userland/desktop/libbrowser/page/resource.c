@@ -17,7 +17,12 @@
 #include <string.h>
 
 /* How many leading bytes of a body tell its type. */
-#define RESOURCE_SNIFF_LENGTH	1445U
+#define RESOURCE_SNIFF_LENGTH	PAGE_DOCUMENT_SNIFF_BYTES
+
+/* What a declared Content-Type says of a response's type: all of it, nothing, or only that a server sent it for any file. */
+#define RESOURCE_DECLARED	0
+#define RESOURCE_UNKNOWN	1
+#define RESOURCE_VAGUE		2
 
 /* How a row of the sniffing table compares its bytes. */
 #define RESOURCE_SNIFF_SPACED	0x01U	/* leading white space is passed over */
@@ -109,9 +114,12 @@ static const char *const resource_shown_types[] = {
 static int resource_essence(const char *mime, size_t length, size_t *start, size_t *slash, size_t *end, size_t *limit);
 static size_t resource_value_end(const char *mime, size_t length, size_t position);
 static int resource_value_essence(const char *mime, size_t first, size_t last, size_t *start, size_t *slash, size_t *end, size_t *limit);
+static int resource_declaration(const char *mime, size_t mime_length, int nosniff, size_t *start, size_t *end, size_t *limit);
 static const char *resource_computed(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, size_t *computed_length);
 static const char *resource_sniff(const unsigned char *bytes, size_t length, int nosniff);
 static int resource_matches(const struct resource_pattern *pattern, const unsigned char *bytes, size_t length);
+static int resource_mp3(const unsigned char *bytes, size_t length);
+static size_t resource_mp3_frame(const unsigned char *bytes);
 static int resource_binary(const unsigned char *bytes, size_t length);
 static int resource_shows(const char *type, size_t length);
 static int resource_image(const char *type);
@@ -273,6 +281,30 @@ page_document_choose(
 	/* Every other markup type than HTML is read by the XML parser. */
 	if (choice->content != DOM_CONTENT_HTML)
 		choice->kind = PAGE_DOCUMENT_XML;
+}
+
+/*
+ * Tells whether a response's first bytes are needed to decide its type: the
+ * declaration is missing or says nothing, or is one servers send for any
+ * file and sniffing is not forbidden.  Such a response is decided once
+ * PAGE_DOCUMENT_SNIFF_BYTES bytes or all of it came.
+ */
+int
+page_document_sniffs(
+	const char *mime,
+	size_t mime_length,
+	int nosniff)
+{
+	size_t start;
+	size_t end;
+	size_t limit;
+	int declared;
+
+	/* What the declaration says alone. */
+	declared = resource_declaration(mime, mime_length, nosniff, &start, &end, &limit);
+
+	/* Succeeded: the bytes matter unless it names the type. */
+	return declared != RESOURCE_DECLARED;
 }
 
 /*
@@ -461,6 +493,58 @@ resource_value_essence(
 	return 0;
 }
 
+/* Tells what a declared Content-Type says of a response's type, with the essence's bounds when it says anything. */
+static int
+resource_declaration(
+	const char *mime,
+	size_t mime_length,
+	int nosniff,
+	size_t *start,
+	size_t *end,
+	size_t *limit)
+{
+	size_t slash;
+	size_t index;
+	size_t count;
+	size_t vague_length;
+	int same;
+	int differs;
+	int error;
+
+	/* A missing, empty or unreadable declaration says nothing. */
+	error = EINVAL;
+	if (mime != NULL && mime_length != 0)
+		error = resource_essence(mime, mime_length, start, &slash, end, limit);
+	if (error != 0)
+		return RESOURCE_UNKNOWN;
+
+	/* Nor does a declaration that names no type. */
+	count = sizeof(resource_unknown_types) / sizeof(resource_unknown_types[0]);
+	for (index = 0; index < count; index++) {
+		same = resource_equal(mime + *start, *end - *start, resource_unknown_types[index]);
+		if (same)
+			return RESOURCE_UNKNOWN;
+	}
+
+	/* A response that forbids sniffing keeps what it declares. */
+	if (nosniff)
+		return RESOURCE_DECLARED;
+
+	/* Whether the declared value is one of those servers send for any file. */
+	count = sizeof(resource_vague_text) / sizeof(resource_vague_text[0]);
+	for (index = 0; index < count; index++) {
+		vague_length = strlen(resource_vague_text[index]);
+		if (vague_length != *limit - *start)
+			continue;
+		differs = memcmp(mime + *start, resource_vague_text[index], vague_length);
+		if (differs == 0)
+			return RESOURCE_VAGUE;
+	}
+
+	/* Succeeded: the declaration says the type. */
+	return RESOURCE_DECLARED;
+}
+
 /* Decides the type of a response: the declared one, or one its bytes tell.  The result has no parameter. */
 static const char *
 resource_computed(
@@ -473,61 +557,21 @@ resource_computed(
 {
 	const char *computed;
 	size_t start;
-	size_t slash;
 	size_t end;
 	size_t limit;
-	size_t index;
-	size_t count;
-	size_t vague_length;
-	int unknown;
-	int vague;
-	int same;
+	int declared;
 	int binary;
-	int differs;
-	int error;
 
-	/* A missing, empty or unreadable declaration says nothing. */
-	error = EINVAL;
-	if (mime != NULL && mime_length != 0)
-		error = resource_essence(mime, mime_length, &start, &slash, &end, &limit);
-
-	/* Nor does a declaration that names no type. */
-	unknown = 1;
-	if (error == 0) {
-		unknown = 0;
-		count = sizeof(resource_unknown_types) / sizeof(resource_unknown_types[0]);
-		for (index = 0; index < count; index++) {
-			same = resource_equal(mime + start, end - start, resource_unknown_types[index]);
-			if (same)
-				unknown = 1;
-		}
-	}
-
-	/* The bytes alone tell the type then. */
-	if (unknown) {
+	/* What the declaration says; when it says nothing, the bytes alone tell the type. */
+	declared = resource_declaration(mime, mime_length, nosniff, &start, &end, &limit);
+	if (declared == RESOURCE_UNKNOWN) {
 		computed = resource_sniff(bytes, length, nosniff);
 		*computed_length = strlen(computed);
 		return computed;
 	}
 
-	/* Whether the declared value is one of those servers send for any file. */
-	vague = 0;
-	count = sizeof(resource_vague_text) / sizeof(resource_vague_text[0]);
-	for (index = 0; index < count; index++) {
-		vague_length = strlen(resource_vague_text[index]);
-		if (vague_length != limit - start)
-			continue;
-		differs = memcmp(mime + start, resource_vague_text[index], vague_length);
-		if (differs == 0)
-			vague = 1;
-	}
-
-	/* A response that forbids sniffing keeps what it declares. */
-	if (nosniff)
-		vague = 0;
-
-	/* Such a response is text unless its first bytes hold a binary one (a byte order mark is text). */
-	if (vague) {
+	/* A response sent as text for any file is text unless its first bytes hold a binary one (a byte order mark is text). */
+	if (declared == RESOURCE_VAGUE) {
 		binary = resource_binary(bytes, length);
 		computed = "text/plain";
 		if (binary)
@@ -582,6 +626,11 @@ resource_sniff(
 		if (matched)
 			return resource_patterns[index].type;
 	}
+
+	/* An MP3 without an ID3 tag: two frames in a row (MIME Sniffing Standard). */
+	matched = resource_mp3(bytes, length);
+	if (matched)
+		return "audio/mpeg";
 
 	/* Text holds no binary byte (nor does an empty body). */
 	binary = resource_binary(bytes, length);
@@ -770,6 +819,70 @@ resource_media(
 
 	/* Succeeded: it is a sound's or a video's. */
 	return 1;
+}
+
+/*
+ * Tells whether bytes are an MP3 without an ID3 tag: a Layer III frame's
+ * header, and at the frame's end another of the same version, layer and rate.
+ */
+static int
+resource_mp3(
+	const unsigned char *bytes,
+	size_t length)
+{
+	size_t size;
+	size_t second;
+
+	/* The first frame's header. */
+	if (length < 4U)
+		return 0;
+	size = resource_mp3_frame(bytes);
+	if (size == 0U || size > length - 4U)
+		return 0;
+
+	/* The second's, where the first ends. */
+	second = resource_mp3_frame(bytes + size);
+	if (second == 0U)
+		return 0;
+	return bytes[size + 1U] == bytes[1] && (bytes[size + 2U] & 0x0cU) == (bytes[2] & 0x0cU);
+}
+
+/*
+ * Returns the size of the Layer III frame a four-byte header starts (ISO/IEC
+ * 11172-3 2.4.2.3 and 13818-3 2.4.2.3), or 0 for bytes that are no such
+ * header or the free format.
+ */
+static size_t
+resource_mp3_frame(
+	const unsigned char *bytes)
+{
+	static const unsigned short high[15] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 };
+	static const unsigned short low[15] = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 };
+	static const unsigned rates[3] = { 44100U, 48000U, 32000U };
+	unsigned version;
+	unsigned index;
+	unsigned rate_index;
+	unsigned rate;
+	unsigned padding;
+
+	/* The eleven sync bits, a version, Layer III, a bit rate and a sampling rate. */
+	if (bytes[0] != 0xffU || (bytes[1] & 0xe0U) != 0xe0U)
+		return 0U;
+	version = (bytes[1] >> 3) & 3U;
+	index = bytes[2] >> 4;
+	rate_index = (bytes[2] >> 2) & 3U;
+	if (version == 1U || ((bytes[1] >> 1) & 3U) != 1U || index == 0U || index == 15U || rate_index == 3U)
+		return 0U;
+
+	/* MPEG-1 has 1152 samples a frame; MPEG-2 halves the rate and MPEG-2.5 quarters it, with 576. */
+	rate = rates[rate_index];
+	padding = (bytes[2] >> 1) & 1U;
+	if (version == 3U)
+		return (size_t)144000U * high[index] / rate + padding;
+	rate /= 2U;
+	if (version == 0U)
+		rate /= 2U;
+	return (size_t)72000U * low[index] / rate + padding;
 }
 
 /* Recognizes the white space that may stand before markup: HTTP's and the form feed. */

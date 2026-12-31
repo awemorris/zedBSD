@@ -1113,7 +1113,8 @@ vm_throw_error(
 	const char *message)
 {
 	static const char *const names[] = {
-		"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"
+		"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError",
+		"CompileError", "LinkError", "RuntimeError"
 	};
 	vm_value error_value;
 	char text[256];
@@ -1727,13 +1728,14 @@ vm_value_from_units(
 }
 
 /*
- * Throws the SyntaxError of a let or const declaring a name a script has
- * declared already (a name, the key).
+ * Throws the error (a VM_ERROR_ kind) of declaring a name that is declared
+ * already (a name, the key).
  */
 int
 vm_throw_redeclared(
 	struct vm_realm *realm,
-	vm_value key)
+	vm_value key,
+	int kind)
 {
 	char text[200];
 	int status;
@@ -1744,7 +1746,7 @@ vm_throw_redeclared(
 		return status;
 
 	/* Reports the throw. */
-	status = vm_throw_error(realm, VM_ERROR_SYNTAX, text);
+	status = vm_throw_error(realm, kind, text);
 	return status;
 }
 

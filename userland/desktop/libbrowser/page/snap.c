@@ -30,14 +30,14 @@
 #define SNAP_FLICK	50.0
 
 /*
- * The glide that fingers lifting at a velocity start, as the program's scroller coasts (libkeiland's): the velocity
- * decays over SNAP_GLIDE_TAU seconds and a friction (pixels a second squared) on it; below SNAP_GLIDE_MIN there is
- * none, and none is faster than SNAP_GLIDE_MAX (pixels a second).
+ * The glide that fingers lifting at a velocity start, as the program's scroller coasts (libkeiland's): the way of a
+ * whole glide is SNAP_GLIDE_TAU seconds times the speed it loses, down to SNAP_GLIDE_END (pixels a second) where it
+ * ends; below SNAP_GLIDE_MIN there is none, and none is faster than SNAP_GLIDE_MAX (pixels a second).
  */
-#define SNAP_GLIDE_TAU		0.45
-#define SNAP_GLIDE_FRICTION	300.0
-#define SNAP_GLIDE_MIN		300.0
-#define SNAP_GLIDE_MAX		8000.0
+#define SNAP_GLIDE_TAU		0.4995
+#define SNAP_GLIDE_END		10.0
+#define SNAP_GLIDE_MIN		100.0
+#define SNAP_GLIDE_MAX		20000.0
 
 static const struct layout_box *snap_scroller_box(struct page *page, const struct dom_node *node);
 static void snap_of_box(const struct layout_box *box, struct layout_snap_scroller *scroller);
@@ -222,8 +222,8 @@ page_snap_release(
 
 	/* It settles there, starting with the fingers' velocity. */
 	snap_remember(page, &port, &element->node, next_x * zoom, next_y * zoom);
-	page_scroll_motion_to(page, element, next_x, next_y, PAGE_MOTION_SETTLE, 0.0);
-	page_scroll_motion_velocity(page, vx / zoom, vy / zoom);
+	page_scroll_motion_to(page, &element->node, next_x, next_y, PAGE_MOTION_SETTLE, 0.0);
+	page_scroll_motion_velocity(page, element, vx / zoom, vy / zoom);
 
 	/* Succeeded: it moves. */
 	return 1;
@@ -231,7 +231,8 @@ page_snap_release(
 
 /*
  * Takes a key's scroll of a scroller that snaps (a distance of the layout's pixels; way: LAYOUT_SNAP_AHEAD for an arrow
- * or a page, LAYOUT_SNAP_END for Home and End, which go past every position): it goes smoothly to the position.
+ * or a page, which stops at the last position it reaches so that no content is skipped, LAYOUT_SNAP_END for Home and
+ * End, which go past every position): it goes smoothly to the position.
  * Returns whether the key was taken.
  */
 int
@@ -275,7 +276,7 @@ page_snap_key(
 	query.from_x = state.x;
 	query.from_y = state.y;
 	query.axes = 3U;
-	query.way = way;
+	query.way = way == LAYOUT_SNAP_AHEAD ? LAYOUT_SNAP_PAGE : way;
 	snap_of_box(box, &port);
 	found = layout_snap_find(&port, &query, &answer);
 	if (!found)
@@ -666,16 +667,16 @@ snap_glide(
 	double velocity,
 	double speed)
 {
-	double friction;
+	double lost;
 	double distance;
 
 	/* An axis with no velocity does not move. */
 	if (velocity == 0.0)
 		return 0.0;
 
-	/* The velocity decays over tau and by the friction until it stops. */
-	friction = SNAP_GLIDE_FRICTION * fabs(velocity) / speed;
-	distance = SNAP_GLIDE_TAU * (fabs(velocity) - friction * SNAP_GLIDE_TAU * log(1.0 + fabs(velocity) / (friction * SNAP_GLIDE_TAU)));
+	/* It loses its speed but its share of the speed the glide ends at. */
+	lost = fabs(velocity) - SNAP_GLIDE_END * fabs(velocity) / speed;
+	distance = SNAP_GLIDE_TAU * lost;
 
 	/* Succeeded: the way of the velocity. */
 	return velocity > 0.0 ? distance : -distance;
@@ -707,7 +708,7 @@ snap_move(
 		return 0;
 	snap_of_box(box, &port);
 	snap_remember(page, &port, &element->node, next_x * zoom, next_y * zoom);
-	page_scroll_motion_to(page, element, next_x, next_y, kind, input_at);
+	page_scroll_motion_to(page, &element->node, next_x, next_y, kind, input_at);
 
 	/* Succeeded: it moves. */
 	return 1;
@@ -732,6 +733,7 @@ page_snap_settle(
 	double zoom)
 {
 	struct page_snap_record *record;
+	const struct page_scroll_motion *motion;
 	struct layout_snap_scroller port;
 	struct layout_snap_answer answer;
 	const struct layout_box *box;
@@ -753,7 +755,8 @@ page_snap_settle(
 		if (box->node == NULL || box->node->type != DOM_ELEMENT || box->node->document != document)
 			continue;
 		element = (struct dom_element *)box->node;
-		if (page->snap.scroller == box->node || page->motion.scroller == box->node)
+		motion = page_scroll_motion_find(page, box->node);
+		if (page->snap.scroller == box->node || motion != NULL)
 			continue;
 		if (page->scroll_latch == box->node && page->scroll_gesture != 0U)
 			continue;
@@ -802,6 +805,7 @@ snap_settle_viewport(
 	struct page_snap_record *record;
 	struct layout_snap_scroller port;
 	struct layout_snap_answer answer;
+	const struct page_scroll_motion *motion;
 	const struct layout_box *root;
 	double x;
 	double y;
@@ -816,6 +820,13 @@ snap_settle_viewport(
 		return 0;
 	own = document == page->document;
 	if (own && page->scroll_gesture != 0U && page->scroll_latch == NULL)
+		return 0;
+
+	/* The page's own scroll that moves by itself is left to it, as an element's is. */
+	motion = NULL;
+	if (own)
+		motion = page_scroll_motion_find(page, &document->node);
+	if (motion != NULL)
 		return 0;
 
 	/* Where it is, within the range. */

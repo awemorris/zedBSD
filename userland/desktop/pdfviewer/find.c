@@ -6,45 +6,44 @@
  */
 
 /*
- * Find and the selection of PDF Viewer (ws128-p004): the words of the
- * pages, as libpdf reads them (pdf_page_text_open: each character with its
- * corners on the page), searched and selected.
+ * Find and the selection of PDF Viewer: the words of the pages, as libpdf
+ * reads them (pdf_page_text_open: each character with its corners on the
+ * page), searched and selected.
  *
- * Find: the titlebar's find field (Ctrl+F gives it the keyboard; without
- * the titlebar, the find field inside the window, ws177-p043) brings the
- * words as they are typed; the first place they are found from the page
- * in view is shown and marked, and Enter in the field, F3 or Edit > Find
- * Next go on to the next (Shift+F3, Find Previous: back), round the
- * document.  Every place the words are found on a page drawn is marked in
- * yellow, the one shown in orange.
+ * Find: the titlebar's find field (Ctrl+F gives it the keyboard; without the
+ * titlebar, the find field inside the window) brings the words as they are
+ * typed; the first place they are found from the page in view is shown and
+ * marked, and Enter in the field, F3 or Edit > Find Next go on to the next
+ * (Shift+F3, Find Previous: back), round the document.  Every place the words
+ * are found on a page drawn is marked in yellow, the one shown in orange.
  *
- * ws177-p041: the words and each page's characters are compared as keys:
- * the characters folded (the cases of Latin, Greek and Cyrillic letters,
- * full and half width, a voiced mark composed with its kana, ligatures and
- * a sharp s spelled out), each run of spaces one space, and after a line's
- * end a space that may be passed over (a hyphen that ends a line may be
- * too), so that a word broken across lines is found as one.  As the clock
- * ticks, the pages are read in turn and the places counted ("Match 3 of
- * 17"); words found nowhere when some characters could not be read
- * (U+FFFD) say so.
+ * The words and each page's characters are compared as keys: the characters
+ * folded (the cases of Latin, Greek and Cyrillic letters, full and half
+ * width, a voiced mark composed with its kana, ligatures and a sharp s
+ * spelled out), each run of spaces one space, and after a line's end a space
+ * that may be passed over (a hyphen that ends a line may be too), so that a
+ * word broken across lines is found as one.  As the clock ticks, the pages
+ * are read in turn and the places counted ("Match 3 of 17"); words found
+ * nowhere when some characters could not be read (U+FFFD) say so.
  *
- * The selection: a press of the pointer on a character of a page starts
- * a selection there instead of a drag of the view; the drag selects the
- * characters up to the one nearest the pointer, on whichever page it is
- * over (ws177-p042), in the pages' order; a press without a drag lets it
- * go.  Two clicks select a word, three a line; Ctrl+A (Edit > Select All)
- * the whole document.  A long press of a finger selects a word and shows
- * two handles, which a finger moves (touch.c).  Ctrl+C (Edit > Copy) copies
- * the characters, a newline at each line's and each page's end, for main.c
- * to put on the clipboard.  Esc lets the selection and the marks go.  The
- * marks fill each character's corners as they lie (a turned character
- * turned).
+ * The selection: a press of the pointer on a character of a page starts a
+ * selection there instead of a drag of the view; the drag selects the
+ * characters up to the one nearest the pointer, on whichever page it is over,
+ * in the pages' order; a press without a drag lets it go.  Two clicks select
+ * a word, three a line; Ctrl+A (Edit > Select All) the whole document.  A
+ * long press of a finger selects a word and shows two handles, which a finger
+ * moves (touch.c).  Ctrl+C (Edit > Copy) copies the characters, a newline at
+ * each line's and each page's end, for main.c to put on the clipboard.  Esc
+ * lets the selection and the marks go.  The marks fill each character's
+ * corners as they lie (a turned character turned).
  *
  * The pages' words and keys are read once a page and kept with the page
  * (document.c frees them).
  */
 
 #include "viewer.h"
+
+#include <keiland/keiland.h>
 
 #include "userland/desktop/typed-log.h"
 
@@ -59,13 +58,16 @@
 #define FIND_CURRENT		0x80ff8a00U
 #define FIND_SELECTION		((pv_draw_accent() & 0x00ffffffU) | 0x50000000U)
 
+/* Characters farther apart across than this share of their height (or a space wider) are not one line. */
+#define FIND_LINE_GAP		1.5
+
 /* Where the place shown stands in the view: across its middle, a third down. */
 #define FIND_SHOW_DOWN		3.0
 
-/* How far a press in the selection moves before its words are dragged out of the window (pixels, ws189-p003). */
+/* How far a press in the selection moves before its words are dragged out of the window (pixels). */
 #define FIND_DRAG_DISTANCE	6
 
-/* How long the ticks may read pages to count the places found, each time (milliseconds, ws177-p041). */
+/* How long the ticks may read pages to count the places found, each time (milliseconds). */
 #define FIND_COUNT_BUDGET_MS	8U
 
 /* How long the message of a place found stays (milliseconds). */
@@ -84,6 +86,9 @@
 /* The handles of a selection made with a finger: their radius, and how far from one a finger still takes it (pixels). */
 #define FIND_HANDLE_RADIUS	8
 #define FIND_HANDLE_REACH	24.0
+
+/* The largest number a page's field is read as (past it is the last page anyway). */
+#define FIND_PAGE_MAX		1000000UL
 
 /* The kinds of characters a word is a run of (two clicks, a long press). */
 #define FIND_CLASS_OTHER	0
@@ -134,7 +139,12 @@ static size_t find_page_count(const struct pv_find_key *key, const uint32_t *que
 static void find_announce(struct pv_app *app);
 static int find_unreadable(struct pv_app *app);
 static void find_reveal(struct pv_app *app);
+static int find_space_at(const unsigned char *at, const unsigned char *end);
+static int find_space_before(const unsigned char *at, const unsigned char *end);
 static int find_character_at(const struct pdf_page_text *text, double x, double y, int nearest, size_t *index);
+static void find_box(const double *quad, double *left, double *top, double *right, double *bottom);
+static int find_joined(const struct pdf_text_character *one, const struct pdf_text_character *next);
+static void find_across(const struct pdf_page_text *text, size_t at, double *left, double *right);
 static void find_mark(struct pv_canvas *canvas, const struct pdf_page_text *text, size_t from, size_t count, int x, int y, double scale, uint32_t color);
 static size_t find_utf8(uint32_t character, char *out);
 static void find_bounds(const struct pv_app *app, size_t *first_page, size_t *first, size_t *last_page, size_t *last);
@@ -303,11 +313,11 @@ pv_find_next(
 }
 
 /*
- * Moves the count of the places found on (ws177-p041): reads and counts
- * the pages not counted yet for the words, in the pages' order, for at
- * most FIND_COUNT_BUDGET_MS of the clock (at least one page), and logs the
- * total once every page is counted.  Returns how many milliseconds until
- * it wants the next tick (-1: nothing left to count).
+ * Moves the count of the places found on: reads and counts the pages not
+ * counted yet for the words, in the pages' order, for at most
+ * FIND_COUNT_BUDGET_MS of the clock (at least one page), and logs the total
+ * once every page is counted.  Returns how many milliseconds until it wants
+ * the next tick (-1: nothing left to count).
  */
 int
 pv_find_tick(
@@ -375,6 +385,8 @@ pv_find_status(
 	size_t size)
 {
 	const struct pv_find_key *key;
+	char number[24];
+	char total[24];
 	size_t before;
 	size_t index;
 	size_t at;
@@ -388,7 +400,8 @@ pv_find_status(
 
 	/* Its page until every page is counted. */
 	if (!app->find_counted) {
-		(void)snprintf(out, size, "Match on page %lu", (unsigned long)(app->find_page + 1U));
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)(app->find_page + 1U));
+		(void)kl_tr_format(out, size, kl_tr("Match on page {1}"), number, (const char *)NULL);
 		return;
 	}
 
@@ -404,7 +417,9 @@ pv_find_status(
 	}
 
 	/* Its number among all. */
-	(void)snprintf(out, size, "Match %lu of %lu", (unsigned long)(before + 1U), (unsigned long)app->find_total);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)(before + 1U));
+	(void)snprintf(total, sizeof(total), "%lu", (unsigned long)app->find_total);
+	(void)kl_tr_format(out, size, kl_tr("Match {1} of {2}"), number, total, (const char *)NULL);
 }
 
 /*
@@ -457,7 +472,7 @@ pv_select_button(
 	if (event->button != PV_BUTTON_LEFT || !app->has_document)
 		return 0;
 
-	/* A release of a press in the selection that did not drag: a click, which lets the selection go (ws189-p003). */
+	/* A release of a press in the selection that did not drag: a click, which lets the selection go. */
 	if (!event->pressed && app->text_drag_armed) {
 		app->text_drag_armed = 0;
 		app->has_selection = 0;
@@ -536,7 +551,7 @@ pv_select_button(
 		return 1;
 	}
 
-	/* A press in the selection may drag its words out of the window, once it moves (ws189-p003). */
+	/* A press in the selection may drag its words out of the window, once it moves. */
 	if (app->has_selection) {
 		find_bounds(app, &first_page, &low, &last_page, &high);
 		inside = 0;
@@ -595,7 +610,7 @@ pv_select_motion(
 	int distance_y;
 	int hit;
 
-	/* A press in the selection moved far enough: its words are dragged out (main.c, ws189-p003). */
+	/* A press in the selection moved far enough: its words are dragged out (main.c). */
 	if (app->text_drag_armed) {
 		distance_x = abs(event->x - app->text_press_x);
 		distance_y = abs(event->y - app->text_press_y);
@@ -657,9 +672,8 @@ pv_select_all(
 }
 
 /*
- * Selects the word under a point of the pages' view (a finger's long
- * press, ws177-p042) and shows the handles.  Returns 1 when a word was
- * selected.
+ * Selects the word under a point of the pages' view (a finger's long press)
+ * and shows the handles.  Returns 1 when a word was selected.
  */
 int
 pv_select_word_at(
@@ -796,6 +810,7 @@ pv_select_copy(
 	struct pv_app *app)
 {
 	char message[128];
+	char number[24];
 	char *out;
 	size_t first_page;
 	size_t last_page;
@@ -845,22 +860,25 @@ pv_select_copy(
 
 	/* Told when it was cut short. */
 	if (copied_pages < last_page - first_page + 1U) {
-		(void)snprintf(message, sizeof(message), "Copied the first %lu pages", (unsigned long)copied_pages);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)copied_pages);
+		(void)kl_tr_format(message, sizeof(message), kl_trn("Copied the first {1} pages", "Copied the first {1} pages", (unsigned long)copied_pages),
+				   number, (const char *)NULL);
 		pv_app_message(app, message, FIND_MESSAGE_MS);
 		return;
 	}
 
 	/* Told when some characters could not be read (they are copied as U+FFFD). */
 	if (unreadable > 0U) {
-		(void)snprintf(message, sizeof(message), "%lu characters could not be read", (unsigned long)unreadable);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)unreadable);
+		(void)kl_tr_format(message, sizeof(message), kl_trn("{1} characters could not be read", "{1} characters could not be read", (unsigned long)unreadable),
+				   number, (const char *)NULL);
 		pv_app_message(app, message, FIND_MESSAGE_MS);
 	}
 }
 
 /*
- * Opens the find field inside the window (ws177-p043: Ctrl+F or Edit >
- * Find without the titlebar's field) and asks main.c to give it the
- * keyboard.
+ * Opens the find field inside the window (Ctrl+F or Edit > Find without the
+ * titlebar's field) and asks main.c to give it the keyboard.
  */
 void
 pv_find_bar_open(
@@ -870,8 +888,9 @@ pv_find_bar_open(
 	if (!app->has_document)
 		return;
 
-	/* Open, with the keyboard asked for (logged). */
+	/* Open for words, with the keyboard asked for (logged). */
 	app->bar_open = 1;
+	app->bar_page = 0;
 	app->want_bar_focus = 1;
 	app->dirty = 1;
 	pv_log("FIND bar open");
@@ -889,12 +908,132 @@ pv_find_bar_close(
 	if (!app->bar_open)
 		return;
 
+	/* A page's field leaves Find's marks alone. */
+	if (app->bar_page) {
+		pv_page_bar_close(app);
+		return;
+	}
+
 	/* Closed, the places found no longer marked (logged). */
 	app->bar_open = 0;
 	app->want_bar_focus = 0;
 	app->find_found = 0;
 	app->dirty = 1;
 	pv_log("FIND bar close");
+}
+
+/*
+ * Opens the panel inside the window for a page's number (Go to Page), in
+ * place of Find's words, and asks main.c to give it the keyboard.
+ */
+void
+pv_page_bar_open(
+	struct pv_app *app)
+{
+	/* A document to move in, and no password card over it. */
+	if (!app->has_document || app->asking_password)
+		return;
+
+	/* Open for a number, with the keyboard asked for (logged). */
+	app->bar_open = 1;
+	app->bar_page = 1;
+	app->bar_wrong = 0;
+	app->want_bar_focus = 1;
+	app->dirty = 1;
+	pv_log("PAGE bar open");
+}
+
+/*
+ * Closes the panel of a page's number; what Find marked stays marked.
+ */
+void
+pv_page_bar_close(
+	struct pv_app *app)
+{
+	/* Nothing open for a number. */
+	if (!app->bar_open || !app->bar_page)
+		return;
+
+	/* Closed (logged). */
+	app->bar_open = 0;
+	app->bar_page = 0;
+	app->bar_wrong = 0;
+	app->want_bar_focus = 0;
+	app->dirty = 1;
+	pv_log("PAGE bar close");
+}
+
+/*
+ * Reads a page's number as typed, spaces around it aside, in ASCII or
+ * full-width digits: the index of the page within a document of count pages
+ * (0 is the first page's number's, a number past the last is the last's).
+ * Returns 0 for anything else.
+ */
+int
+pv_page_number(
+	const char *text,
+	size_t count,
+	size_t *index)
+{
+	const unsigned char *at;
+	const unsigned char *end;
+	unsigned long number;
+	unsigned digit;
+	int digits;
+	int spaces;
+
+	/* Nothing to go to in an empty document. */
+	if (count == 0U)
+		return 0;
+
+	/* The text less the spaces around it, the ideographic space too. */
+	at = (const unsigned char *)text;
+	end = at + strlen(text);
+	for (;;) {
+		spaces = find_space_at(at, end);
+		if (spaces == 0)
+			break;
+		at += spaces;
+	}
+	for (;;) {
+		spaces = find_space_before(at, end);
+		if (spaces == 0)
+			break;
+		end -= spaces;
+	}
+
+	/* The digits, the number kept from overflowing. */
+	number = 0UL;
+	digits = 0;
+	while (at < end) {
+		if (*at >= '0' && *at <= '9') {
+			digit = (unsigned)(*at - '0');
+			at += 1;
+		} else if (end - at >= 3 && at[0] == 0xefU && at[1] == 0xbcU && at[2] >= 0x90U && at[2] <= 0x99U) {
+			digit = (unsigned)(at[2] - 0x90U);
+			at += 3;
+		} else {
+			return 0;
+		}
+
+		/* One more digit. */
+		number = number * 10UL + digit;
+		if (number > FIND_PAGE_MAX)
+			number = FIND_PAGE_MAX;
+		digits++;
+	}
+	if (digits == 0)
+		return 0;
+
+	/* The nearest page there is. */
+	if (number == 0UL)
+		number = 1UL;
+	if (number > count)
+		number = (unsigned long)count;
+
+	/* Succeeded: its index. */
+	*index = (size_t)(number - 1UL);
+	return 1;
 }
 
 /*
@@ -1044,6 +1183,7 @@ find_page_text(
 			page->text = NULL;
 			pv_log("TEXT failed page=%lu error=%d", (unsigned long)index, error);
 		} else {
+			pv_document_turn_text(&app->document, index, page->text);
 			pv_log("TEXT page=%lu characters=%lu", (unsigned long)index, (unsigned long)page->text->count);
 		}
 	}
@@ -1586,7 +1726,7 @@ find_announce(
 	/* Its words, kept a moment. */
 	pv_find_status(app, status, sizeof(status));
 	if (status[0] != '\0')
-		pv_app_message(app, status, FIND_MESSAGE_MS);
+		pv_app_tell(app, status, FIND_MESSAGE_MS);
 }
 
 /* Tells whether a page read so far has characters that could not be read (U+FFFD). */
@@ -1639,7 +1779,12 @@ find_reveal(
 
 /*
  * Finds the character of a page at a point (points): the one whose corners
- * hold it, or (nearest) the one nearest it.  Returns 1 when one is found.
+ * hold it, or (nearest) the one nearest it, up and down counting more than
+ * across.  One of a line across whose height, widened by half of it above
+ * and below, holds the point's is taken before any other, and in the same
+ * column the line at the point's own height before a nearer one above or
+ * below it (a point past a short line's end stays on it).  Returns 1 when
+ * one is found.
  */
 static int
 find_character_at(
@@ -1654,29 +1799,31 @@ find_character_at(
 	double right;
 	double top;
 	double bottom;
+	double held_left;
+	double held_right;
 	double away_x;
 	double away_y;
 	double distance;
 	double best;
+	double held_distance;
 	size_t at;
-	unsigned corner;
+	size_t held;
 	int found;
+	int has_held;
+	int across;
+	int off;
+	int best_off;
 
 	/* Each character's box. */
 	found = 0;
+	has_held = 0;
+	held = 0;
+	held_distance = 0.0;
 	best = 0.0;
+	best_off = 1;
 	for (at = 0; at < text->count; at++) {
 		quad = text->characters[at].quad;
-		left = quad[0];
-		right = quad[0];
-		top = quad[1];
-		bottom = quad[1];
-		for (corner = 1; corner < 4U; corner++) {
-			left = fmin(left, quad[corner * 2U]);
-			right = fmax(right, quad[corner * 2U]);
-			top = fmin(top, quad[corner * 2U + 1U]);
-			bottom = fmax(bottom, quad[corner * 2U + 1U]);
-		}
+		find_box(quad, &left, &top, &right, &bottom);
 
 		/* How far the point is from the box (0 inside). */
 		away_x = fmax(fmax(left - x, x - right), 0.0);
@@ -1687,22 +1834,154 @@ find_character_at(
 			return 1;
 		}
 
-		/* The nearest so far. */
-		if (nearest && (!found || distance < best)) {
+		/* The nearest so far, one of a line across near the point's height first (a turned line has no such height). */
+		across = 1;
+		if (fabs(quad[3] - quad[1]) > fabs(quad[2] - quad[0]))
+			across = 0;
+		off = 1;
+		if (across && away_y <= (bottom - top) / 2.0)
+			off = 0;
+		if (nearest && (!found || off < best_off || (off == best_off && distance < best))) {
 			best = distance;
+			best_off = off;
 			*index = at;
 			found = 1;
 		}
+
+		/* The nearest line across whose own height holds the point's. */
+		if (across && away_y == 0.0 && (!has_held || distance < held_distance)) {
+			has_held = 1;
+			held = at;
+			held_distance = distance;
+		}
+	}
+
+	/* In the same column, the line at the point's height wins. */
+	if (found && has_held && held != *index) {
+		find_across(text, held, &held_left, &held_right);
+		find_across(text, *index, &left, &right);
+		if (held_left < right && left < held_right)
+			*index = held;
 	}
 
 	/* The nearest, when asked for. */
 	return found;
 }
 
+/* Gives the upright box around a character's corners. */
+static void
+find_box(
+	const double *quad,
+	double *left,
+	double *top,
+	double *right,
+	double *bottom)
+{
+	unsigned corner;
+
+	/* From the first corner, widened to the others. */
+	*left = quad[0];
+	*right = quad[0];
+	*top = quad[1];
+	*bottom = quad[1];
+	for (corner = 1; corner < 4U; corner++) {
+		*left = fmin(*left, quad[corner * 2U]);
+		*right = fmax(*right, quad[corner * 2U]);
+		*top = fmin(*top, quad[corner * 2U + 1U]);
+		*bottom = fmax(*bottom, quad[corner * 2U + 1U]);
+	}
+}
+
 /*
- * Fills the corners of characters of a page drawn at a place and a scale
- * with a translucent colour, each as its four corners lie (a turned
- * character turned, ws177-p042).
+ * Tells whether two characters, one after the other, are of one line across:
+ * no line ends between them, and no gap or space as wide as between two
+ * columns parts them.
+ */
+static int
+find_joined(
+	const struct pdf_text_character *one,
+	const struct pdf_text_character *next)
+{
+	double left;
+	double top;
+	double right;
+	double bottom;
+	double next_left;
+	double next_top;
+	double next_right;
+	double next_bottom;
+	double tall;
+	double gap;
+
+	/* The line's own end. */
+	if ((one->flags & PDF_TEXT_LINE_END) != 0U)
+		return 0;
+
+	/* A gap across, either way. */
+	find_box(one->quad, &left, &top, &right, &bottom);
+	find_box(next->quad, &next_left, &next_top, &next_right, &next_bottom);
+	tall = fmax(bottom - top, next_bottom - next_top);
+	gap = fmax(next_left - right, left - next_right);
+	if (gap > tall * FIND_LINE_GAP)
+		return 0;
+
+	/* A space standing for such a gap. */
+	if (one->character == ' ' && right - left > tall * FIND_LINE_GAP)
+		return 0;
+	if (next->character == ' ' && next_right - next_left > tall * FIND_LINE_GAP)
+		return 0;
+
+	/* One line. */
+	return 1;
+}
+
+/* Gives how far across the line of a character reaches. */
+static void
+find_across(
+	const struct pdf_page_text *text,
+	size_t at,
+	double *left,
+	double *right)
+{
+	double box_left;
+	double box_top;
+	double box_right;
+	double box_bottom;
+	size_t first;
+	size_t last;
+	size_t index;
+	int joined;
+
+	/* Back to the line's first character, and on to its last. */
+	first = at;
+	while (first > 0) {
+		joined = find_joined(&text->characters[first - 1U], &text->characters[first]);
+		if (!joined)
+			break;
+		first--;
+	}
+
+	last = at;
+	while (last + 1U < text->count) {
+		joined = find_joined(&text->characters[last], &text->characters[last + 1U]);
+		if (!joined)
+			break;
+		last++;
+	}
+
+	/* The widest the line's boxes reach. */
+	find_box(text->characters[at].quad, left, &box_top, right, &box_bottom);
+	for (index = first; index <= last; index++) {
+		find_box(text->characters[index].quad, &box_left, &box_top, &box_right, &box_bottom);
+		*left = fmin(*left, box_left);
+		*right = fmax(*right, box_right);
+	}
+}
+
+/*
+ * Fills the corners of characters of a page drawn at a place and a scale with
+ * a translucent colour, each as its four corners lie (a turned character
+ * turned).
  */
 static void
 find_mark(
@@ -2131,5 +2410,37 @@ find_copy_page(
 
 	/* Succeeded: ended. */
 	(*out)[*length] = '\0';
+	return 0;
+}
+
+/* How many bytes of a space (ASCII's space or tab, or the ideographic space) begin at a place: 0 for none. */
+static int
+find_space_at(
+	const unsigned char *at,
+	const unsigned char *end)
+{
+	/* The ASCII ones. */
+	if (at < end && (*at == ' ' || *at == '\t'))
+		return 1;
+
+	/* U+3000, as an input method gives it. */
+	if (end - at >= 3 && at[0] == 0xe3U && at[1] == 0x80U && at[2] == 0x80U)
+		return 3;
+	return 0;
+}
+
+/* The same for the space that ends at a place, of a text that begins at at. */
+static int
+find_space_before(
+	const unsigned char *at,
+	const unsigned char *end)
+{
+	/* The ASCII ones. */
+	if (at < end && (end[-1] == ' ' || end[-1] == '\t'))
+		return 1;
+
+	/* U+3000. */
+	if (end - at >= 3 && end[-3] == 0xe3U && end[-2] == 0x80U && end[-1] == 0x80U)
+		return 3;
 	return 0;
 }

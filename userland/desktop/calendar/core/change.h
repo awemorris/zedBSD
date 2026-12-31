@@ -52,9 +52,12 @@ struct ce_changes {
  * when the user was asked and agreed that others are told.
  */
 int ce_change_create(const char *stream, const struct ce_event *event, const char *rule, const char *from, struct ce_changes *changes);	/* rule without "RRULE:", NULL: once; from: NULL or "copy" */
+/* A new event that is a whole series, with its added and removed days; its turns changed on their own are left out. */
+int ce_change_create_series(const char *stream, const struct ce_group *group, const char *from, struct ce_changes *changes);	/* from: NULL or "copy" */
 int ce_change_edit(const struct ce_target *target, unsigned reach, const char *name, const struct ce_edit *edit, int tell, struct ce_changes *changes);	/* EACCES, ENOTSUP, EDOM, ENOENT, EMSGSIZE, EINVAL, ENOMEM; 0 with no change: nothing differs */
 int ce_change_remove(const struct ce_target *target, unsigned reach, const char *name, int tell, struct ce_changes *changes);
 int ce_change_answer(const struct ce_target *target, const char *name, unsigned answer, int tell, struct ce_changes *changes);	/* name NULL: the whole series */
+int ce_change_again(const struct ol_change *refused, const struct ce_group *now, const char *etag, int tell, struct ce_changes *changes);	/* a refused CHANGE or DELETE against the event as it is now; ENOENT: the turn is no more; EINVAL, ENOTSUP, ENOMEM */
 void ce_changes_clear(struct ce_changes *changes);
 
 #endif

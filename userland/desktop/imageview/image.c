@@ -6,22 +6,21 @@
  */
 
 /*
- * The images of Image Viewer (ws091): a PNG (libpng), a JPEG
- * (libjpeg, turned as its EXIF orientation says) or a GIF
- * (libgif, every frame of an animated one composed) decoded into
- * premultiplied 0xAARRGGBB words.  The kind is told by the file's first
- * bytes, not by its name.
+ * The images of Image Viewer: a PNG (libpng), a JPEG (libjpeg, turned as its
+ * EXIF orientation says) or a GIF (libgif, every frame of an animated one
+ * composed) decoded into premultiplied 0xAARRGGBB words.  The kind is told by
+ * the file's first bytes, not by its name.
  *
  * An image larger than the viewer keeps (the presenter's largest texture,
  * IV_IMAGE_PIXELS_MAX pixels) is halved until it fits.  Transparent parts
- * are laid over a light checkerboard, so that every pixel the presenter
- * gets is opaque.  A still image then gets its levels of halves, each the
+ * stay transparent in the pixels kept (a copy of the image has them too);
+ * they are laid over a light checkerboard only as the image is shown
+ * (iv_image_shown()).  A still image then gets its levels of halves, each the
  * box average of the one before, down to a side of IV_LEVEL_SMALLEST, for
  * showing it small without shimmering.
  *
  * The JPEG decoding, the EXIF orientation and the drawing of a GIF's frame
- * are shared with the file manager's thumbnails (userland/desktop/picture,
- * ws094-p013).
+ * are shared with the file manager's thumbnails (userland/desktop/picture).
  */
 
 #include "imageview.h"
@@ -75,7 +74,6 @@ static int image_gif_frames(struct iv_image *image, GifFileType *gif, uint32_t *
 static void image_gif_clear(GifFileType *gif, int index, uint32_t *screen);
 static int image_halve(const uint32_t *pixels, int width, int height, uint32_t **result, int *result_width, int *result_height);
 static int image_fit(struct iv_image *image, struct kl_picture *picture, int max_dimension);
-static void image_checker(uint32_t *pixels, int width, int height);
 static int image_levels(struct iv_image *image);
 static void image_refuse(struct iv_image *image, int error, const char *reason);
 
@@ -147,10 +145,6 @@ iv_image_load(
 
 	/* An animated image is ready as its frames; the rest is for a still image. */
 	if (image->frame_count == 0U) {
-		/* Transparent parts are laid over the checkerboard once, here. */
-		if (image->has_alpha)
-			image_checker(image->levels[0].pixels, image->width, image->height);
-
 		/* The levels of halves for showing the image small. */
 		error = image_levels(image);
 		if (error != 0) {
@@ -213,6 +207,43 @@ iv_image_free(
 	image->frame_count = 0;
 	image->width = 0;
 	image->height = 0;
+}
+
+/*
+ * Reports how a pixel of an image (premultiplied) is shown at its place in
+ * the image: as it is when opaque, otherwise over the checkerboard's square
+ * there, opaque.  The image's own pixels keep their transparency.
+ */
+uint32_t
+iv_image_shown(
+	uint32_t pixel,
+	int x,
+	int y)
+{
+	uint32_t square;
+	uint32_t alpha;
+	uint32_t out;
+	int channel;
+
+	/* Nothing shows through an opaque pixel. */
+	alpha = pixel >> 24;
+	if (alpha == 255U)
+		return pixel;
+
+	/* The square under it: light and dark alternate along both axes. */
+	square = IMAGE_CHECKER_LIGHT;
+	if (((x / IMAGE_CHECKER_SIDE) + (y / IMAGE_CHECKER_SIDE)) % 2 != 0)
+		square = IMAGE_CHECKER_DARK;
+
+	/* Each colour: the pixel's plus what it lets through of the square. */
+	out = 0xff000000U;
+	for (channel = 0; channel < 3; channel++) {
+		out |= (((pixel >> (channel * 8)) & 0xffU) +
+		    (((square >> (channel * 8)) & 0xffU) * (255U - alpha) + 127U) / 255U) << (channel * 8);
+	}
+
+	/* Reports the pixel over its square. */
+	return out;
 }
 
 /*
@@ -398,7 +429,7 @@ image_png(
 	for (index = 0; index < count; index++) {
 		picture->pixels[index] = kl_picture_premultiply(bytes[index * 4U], bytes[index * 4U + 1U], bytes[index * 4U + 2U], bytes[index * 4U + 3U]);
 
-		/* A pixel that lets anything through makes the picture need the checkerboard. */
+		/* A pixel that lets anything through is shown over the checkerboard. */
 		if (bytes[index * 4U + 3U] != 255U)
 			picture->has_alpha = 1;
 	}
@@ -568,7 +599,7 @@ image_gif(
 /*
  * Composes a GIF's frames on the screen.  With one frame, or frames too
  * large to keep, only the first is composed (on the screen); otherwise
- * each composed frame is kept, over the checkerboard, with its delay.
+ * each composed frame is kept with its delay.
  */
 static int
 image_gif_frames(
@@ -643,7 +674,7 @@ image_gif_frames(
 		/* The frame over what the frames before it left. */
 		kl_picture_gif_draw(gif, index, control.TransparentColor, screen);
 
-		/* The composed frame over the checkerboard. */
+		/* Room for the composed frame. */
 		image->frames[index] = malloc(count * sizeof(uint32_t));
 		if (image->frames[index] == NULL) {
 			free(saved);
@@ -652,7 +683,6 @@ image_gif_frames(
 
 		/* The composed frame, kept. */
 		memcpy(image->frames[index], screen, count * sizeof(uint32_t));
-		image_checker(image->frames[index], gif->SWidth, gif->SHeight);
 		image->frame_count = (size_t)index + 1U;
 
 		/* Its delay, in milliseconds, no shorter than browsers show one. */
@@ -860,49 +890,6 @@ image_fit(
 
 	/* Succeeded: level 0 is the image. */
 	return 0;
-}
-
-/* Lays a picture's transparent parts over the checkerboard (premultiplied source over opaque squares). */
-static void
-image_checker(
-	uint32_t *pixels,
-	int width,
-	int height)
-{
-	uint32_t square;
-	uint32_t pixel;
-	uint32_t alpha;
-	uint32_t out;
-	int channel;
-	int x;
-	int y;
-
-	/* Each pixel that is not opaque. */
-	for (y = 0; y < height; y++) {
-		for (x = 0; x < width; x++) {
-			pixel = pixels[(size_t)y * (size_t)width + (size_t)x];
-			alpha = pixel >> 24;
-			if (alpha == 255U)
-				continue;
-
-			/* The square under it: light and dark alternate along both axes. */
-			if (((x / IMAGE_CHECKER_SIDE) + (y / IMAGE_CHECKER_SIDE)) % 2 != 0) {
-				square = IMAGE_CHECKER_DARK;
-			} else {
-				square = IMAGE_CHECKER_LIGHT;
-			}
-
-			/* Each colour: the pixel's plus what it lets through of the square. */
-			out = 0xff000000U;
-			for (channel = 0; channel < 3; channel++) {
-				out |= (((pixel >> (channel * 8)) & 0xffU) +
-				    (((square >> (channel * 8)) & 0xffU) * (255U - alpha) + 127U) / 255U) << (channel * 8);
-			}
-
-			/* The pixel over its square, opaque. */
-			pixels[(size_t)y * (size_t)width + (size_t)x] = out;
-		}
-	}
 }
 
 /* Makes a still image's levels of halves after level 0, down to IV_LEVEL_SMALLEST. */

@@ -6,8 +6,7 @@
  */
 
 /*
- * The touch screen of the browser's window (ws081-p006,
- * plan/ws081/design.md section 5).
+ * The touch screen of the browser's window.
  *
  * A finger (or two, by their centroid) drags the page, and a flick glides
  * on (libkeiland's scroller): past either end of the document the content
@@ -27,13 +26,13 @@
  * told pointercancel).  An answer that has not come within a short while
  * is the scroller's.
  *
- * The view's answer of which scroller a drag moves (shell_touch_target) may be
- * slow, as the page's scripts are busy.  The drag waits for it only a short
- * while (SHELL_TOUCH_ANSWER_GUESS_US), then moves the page for the time being
- * and keeps the question open; if within SHELL_TOUCH_ANSWER_WAIT_US the answer
- * names an inner scroller, the page's scroll goes back to where it was and what
- * the drag moved since goes to the inner scroller.  An answer after that, or
- * after the drag is over, leaves the page as it was moved.
+ * The view's answer of which scroller a drag moves (shell_touch_target) may
+ * be slow, as the page's scripts are busy.  The drag waits for it only a
+ * short while (SHELL_TOUCH_ANSWER_GUESS_US), then moves the page for the time
+ * being and keeps the question open; if within SHELL_TOUCH_ANSWER_WAIT_US the
+ * answer names an inner scroller, the page's scroll goes back to where it was
+ * and what the drag moved since goes to the inner scroller.  An answer after
+ * that, or after the drag is over, leaves the page as it was moved.
  *
  * An inner scroller that snaps is not glided here: when the fingers lift, its
  * gesture ends at once and the velocity of the scroll then is given to the
@@ -76,7 +75,8 @@
 /*
  * The state of the wheel's gesture: none, the view asked which scroller the
  * wheel moves (the turns wait), the page's scroll placed here, or the view
- * given the turns as they come (an inner scroller, or a page that may stop them).
+ * given the turns as they come (an inner scroller, or a page that may stop
+ * them).
  */
 #define SHELL_TOUCH_WHEEL_NONE		0
 #define SHELL_TOUCH_WHEEL_ASKING	1
@@ -106,9 +106,10 @@
 #define SHELL_TOUCH_WHEEL_UNDO_US	2000000ULL
 
 /*
- * A touch pad's two fingers (ws090-p019): a move of the scroll (y as a
- * wheel scrolls, surface pixels) and their lift, which libkeiland's
- * scroller turns into the same flight as a finger's on the screen.
+ * A touch pad's two fingers: a move of the scroll (x and y as a wheel
+ * scrolls, surface pixels; neither: the fingers rest) and their lift, which
+ * libkeiland's scroller turns into the same flight as a finger's on the
+ * screen.
  */
 #define SHELL_TOUCH_PAD		4U
 #define SHELL_TOUCH_PAD_STOP	5U
@@ -171,9 +172,11 @@ struct shell_touch_question {
 #define SHELL_TOUCH_PAD_HELD	16U
 
 /*
- * How long the page's answer is waited for after the finger went down, in microseconds (for the wheel, and for the touch-action's answer); for
- * the view's answer of which scroller a drag moves, how long after the question the page's scroll that was moved meanwhile may still be taken
- * back, and how long the question stays open.
+ * How long the page's answer is waited for after the finger went down, in
+ * microseconds (for the wheel, and for the touch-action's answer); for the
+ * view's answer of which scroller a drag moves, how long after the question
+ * the page's scroll that was moved meanwhile may still be taken back, and how
+ * long the question stays open.
  */
 #define SHELL_TOUCH_ANSWER_WAIT_US	150000ULL
 
@@ -243,11 +246,11 @@ struct shell_touch_finger {
  * token is the page the scroll belongs to (another page is taken over as a
  * scroll set elsewhere), largest how far it scrolls and height the view's
  * (bounds_* as the scroller last got them).  origin is the scroll the
- * scroller counts from (0, until the page moves its scroll with the
- * content while the scroller owns it, shell_touch_held).  scroll is where the fingers
- * last put the page (pixels, within the document) and overscroll how far
- * past an end they stretch it (pixels, positive down: the content moved
- * down past the top); changed says the main loop has not taken them.
+ * scroller counts from (0, until the page moves its scroll with the content
+ * while the scroller owns it, shell_touch_held).  scroll is where the fingers
+ * last put the page (pixels, within the document) and overscroll how far past
+ * an end they stretch it (pixels, positive down: the content moved down past
+ * the top); changed says the main loop has not taken them.
  *
  * pressed says the scroller holds the touch, moving that it owns the
  * scroll (from a touch until it rests), dragging that the drag scrolls,
@@ -257,13 +260,13 @@ struct shell_touch_finger {
  * repress that the scroll was taken over under a finger and the next tick
  * presses the scroller again.
  *
- * owner says who has the fingers (SHELL_TOUCH_OWNER_*).  uses is whether
- * the page shown has any touch-action (as the main loop last said) and
- * page_uses its value when the first finger went down, wait_page that the drag waited for the page's answer; down_us is when
- * that was and begin_us when the drag began (microseconds), drag_x and
- * drag_y how far the fingers had moved then.  fingers are the ones the
- * page was told of; last_contact is the one lifted last.  pages are the
- * events for the page not yet taken, oldest first.
+ * owner says who has the fingers (SHELL_TOUCH_OWNER_*).  uses is whether the
+ * page shown has any touch-action (as the main loop last said) and page_uses
+ * its value when the first finger went down, wait_page that the drag waited
+ * for the page's answer; down_us is when that was and begin_us when the drag
+ * began (microseconds), drag_x and drag_y how far the fingers had moved then.
+ * fingers are the ones the page was told of; last_contact is the one lifted
+ * last.  pages are the events for the page not yet taken, oldest first.
  */
 struct shell_touch {
 	struct kl_gesture *gesture;
@@ -315,20 +318,25 @@ struct shell_touch {
 	double lift_vy;
 
 	/*
-	 * The scroller the gesture moves (SHELL_TOUCH_TARGET_*) and its number
-	 * (scroll_gesture, 0: none), the question for the view not yet taken (asked) and when it
-	 * was made, the gesture whose end the view is not told yet (ended, 0:
-	 * none), and an inner scroller's range and place (its pixels) as the
-	 * fingers last put it, with the distance the main loop has not taken.
-	 * inner_bounds says the scroller holds the inner one's bounds, and
-	 * inner_gesture is the gesture of the inner scroller whose distance is
-	 * not taken yet (it stays after the gesture is over, until the view gets it).
-	 * pad_held moves of the touch pad (pad_held_dx, pad_held_dy and the time of each, pad_held_us) are kept while the view is asked, to go to
-	 * the scroller after the answer.  pad_lifted says the pad's fingers lifted (at pad_stop_us) before the answer: the gesture is carried
-	 * out when it comes.  lifted says the same of a finger drag that waited (lift_x and lift_y are how far it had moved, lift_vx and
+	 * The scroller the gesture moves (SHELL_TOUCH_TARGET_*) and its
+	 * number (scroll_gesture, 0: none), the question for the view not yet
+	 * taken (asked) and when it was made, the gesture whose end the view
+	 * is not told yet (ended, 0: none), and an inner scroller's range and
+	 * place (its pixels) as the fingers last put it, with the distance
+	 * the main loop has not taken.  inner_bounds says the scroller holds
+	 * the inner one's bounds, and inner_gesture is the gesture of the
+	 * inner scroller whose distance is not taken yet (it stays after the
+	 * gesture is over, until the view gets it).  pad_held moves of the
+	 * touch pad (pad_held_dx, pad_held_dy and the time of each,
+	 * pad_held_us) are kept while the view is asked, to go to the
+	 * scroller after the answer.  pad_lifted says the pad's fingers
+	 * lifted (at pad_stop_us) before the answer: the gesture is carried
+	 * out when it comes.  lifted says the same of a finger drag that
+	 * waited (lift_x and lift_y are how far it had moved, lift_vx and
 	 * lift_vy its velocity); its fingers stay (lifted) until then.
-	 * pad_down says the touch pad's fingers move the page's scroll and have not lifted (a scroll taken over
-	 * under them is the same gesture).
+	 * pad_down says the touch pad's fingers move the page's scroll and
+	 * have not lifted (a scroll taken over under them is the same
+	 * gesture).
 	 */
 	int target;
 	uint32_t scroll_gesture;
@@ -345,10 +353,13 @@ struct shell_touch {
 	struct shell_touch_question question;
 
 	/*
-	 * guessed says the question is still open while the page is moved for the time being: guess_scroll is the page's scroll when it
-	 * began, guess_base_x and guess_base_y the offset the finger's drag was measured from, guess_pad_x and guess_pad_y the touch pad's
-	 * moves given to the page since.  An answer within the while that names an inner scroller takes them back and gives them to it.
-	 * tick_us is the time of the last tick.
+	 * guessed says the question is still open while the page is moved for
+	 * the time being: guess_scroll is the page's scroll when it began,
+	 * guess_base_x and guess_base_y the offset the finger's drag was
+	 * measured from, guess_pad_x and guess_pad_y the touch pad's moves
+	 * given to the page since.  An answer within the while that names an
+	 * inner scroller takes them back and gives them to it.  tick_us is
+	 * the time of the last tick.
 	 */
 	int guessed;
 	double guess_scroll;
@@ -356,6 +367,9 @@ struct shell_touch {
 	double guess_base_y;
 	double guess_pad_x;
 	double guess_pad_y;
+
+	/* How far the touch pad's fingers moved sideways over the page, not taken by the main loop yet (pixels). */
+	double across;
 	uint64_t tick_us;
 	uint64_t ask_us;
 	uint32_t ended;
@@ -379,16 +393,21 @@ struct shell_touch {
 	double released_vy;
 
 	/*
-	 * The mouse wheel's gesture (SHELL_TOUCH_WHEEL_*), where it began (x, y) and its page, and where and when
-	 * the last turn came.  The question for the view it made and has no answer for (asked: its number, 0 for
-	 * none; asked_us: when; asked_x, asked_y: where; wait_us: how long the turns wait for it), which may outlast
-	 * the gesture and go on for the next one there; the turns
-	 * placed before that answer (placed_*), which the page is not told of yet, and how far they moved the
-	 * page's scroll (moved).  A turn not yet taken in (in_*: its distances, its place and its time) waits for
-	 * the next round; the turns held while the view is asked add up in held_*.  What the gesture made for the
-	 * view and the main loop has not taken: the notice of the turns it scrolled for (notify_*) and the turns
-	 * for the view to scroll (engine_*), each at the latest place.  The view's last answer that the page
-	 * scrolls (cache_*: its page, place and time) lets the next gesture there wait less.
+	 * The mouse wheel's gesture (SHELL_TOUCH_WHEEL_*), where it began (x,
+	 * y) and its page, and where and when the last turn came.  The
+	 * question for the view it made and has no answer for (asked: its
+	 * number, 0 for none; asked_us: when; asked_x, asked_y: where;
+	 * wait_us: how long the turns wait for it), which may outlast the
+	 * gesture and go on for the next one there; the turns placed before
+	 * that answer (placed_*), which the page is not told of yet, and how
+	 * far they moved the page's scroll (moved).  A turn not yet taken in
+	 * (in_*: its distances, its place and its time) waits for the next
+	 * round; the turns held while the view is asked add up in held_*.
+	 * What the gesture made for the view and the main loop has not taken:
+	 * the notice of the turns it scrolled for (notify_*) and the turns
+	 * for the view to scroll (engine_*), each at the latest place.  The
+	 * view's last answer that the page scrolls (cache_*: its page, place
+	 * and time) lets the next gesture there wait less.
 	 */
 	int wheel_state;
 	uint32_t wheel_asked;
@@ -439,6 +458,8 @@ int shell_touch_open(struct shell_touch *touch);
 void shell_touch_close(struct shell_touch *touch);
 void shell_touch_held(struct shell_touch *touch, unsigned long token, double shift);
 void shell_touch_layout(struct shell_touch *touch, unsigned long token, double scroll, double largest, double height, int pending);
+void shell_touch_scale(struct shell_touch *touch, unsigned scale);
+int shell_touch_across(struct shell_touch *touch);
 void shell_touch_event(struct shell_touch *touch, const struct shell_touch_event *event);
 int shell_touch_tick(struct shell_touch *touch, uint64_t now);
 int shell_touch_scroll(struct shell_touch *touch, double *scroll, double *overscroll);

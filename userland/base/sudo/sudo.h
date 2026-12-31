@@ -72,15 +72,17 @@
 #define PASSKEY_ANSWER_FAIL		2	/* its last line is "fail ..." */
 #define PASSKEY_ANSWER_BAD		3	/* no answer of passkey's */
 
-/* What --passkey came to (passkey_authenticate). */
+/* What passkey_authenticate came to. */
 #define PASSKEY_SIGNED			0	/* the security key signed the caller in */
-#define PASSKEY_USE_PASSWORD		1	/* no key: the password is asked, why said when there is a reason */
-#define PASSKEY_GIVEN_UP		2	/* the PIN's prompt was given up: nothing runs */
+#define PASSKEY_USE_PASSWORD		1	/* not signed in: the password is next, when the account has one */
+#define PASSKEY_GIVEN_UP		2	/* a PIN's prompt was given up: nothing runs */
+#define PASSKEY_SIGNED_PIN		3	/* the account's PIN signed the caller in */
 
 /* What the caller's line of the shadow file says (account_state). */
 #define ACCOUNT_STATE_GOOD		0
 #define ACCOUNT_STATE_NO_PASSWORD	1	/* locked, or without a line: only a rule without a password */
 #define ACCOUNT_STATE_REFUSED		2	/* expired */
+#define ACCOUNT_STATE_PASSKEY		3	/* no password: a PIN or a security key alone */
 
 /*
  * What a command line asks for.  Each flag is nonzero when its option was
@@ -139,6 +141,18 @@ struct sudo_environment_input {
 	const char *sudo_command;	/* the command and its arguments, as one text */
 	uid_t sudo_uid;		/* the caller's IDs */
 	gid_t sudo_gid;
+};
+
+/*
+ * Whom passkey_authenticate is to know, and how: password says that the
+ * account has one, which is then the next way; from_stdin (-S) takes the PIN
+ * from one line of standard input, asks once and asks for no key.
+ */
+struct passkey_who {
+	const char *name;
+	uid_t uid;
+	int password;
+	int from_stdin;
 };
 
 /* One line of the log.  A NULL field is left out, except the terminal, the directory and the target, written "?". */
@@ -290,13 +304,14 @@ int authenticate(const char *name, const char *prompt, int from_stdin, struct su
 char *authenticate_ask(const char *prompt, char *buffer, size_t size, int flags);
 
 /*
- * Knows the caller, name with the user ID uid, by a security key registered
- * for the account (--passkey).  Why it is not used is said, and passkey's
- * word of a failure written to the log as record.  Returns PASSKEY_SIGNED,
+ * Knows the caller by the account's PIN or a security key registered for the
+ * account (--passkey, or an account without a password), the PIN first.  Why
+ * one is not used is said, and passkey's word of a failure written to the log
+ * as record.  Returns PASSKEY_SIGNED_PIN, PASSKEY_SIGNED (the key),
  * PASSKEY_USE_PASSWORD or PASSKEY_GIVEN_UP; a signal that ends sudo while
  * passkey runs ends it first and is then raised.
  */
-int passkey_authenticate(const char *name, uid_t uid, struct sudo_record *record);
+int passkey_authenticate(const struct passkey_who *who, struct sudo_record *record);
 
 /*
  * Reads what passkey wrote so far (ended: it will write no more).  *touch
@@ -314,6 +329,12 @@ int passkey_reply_signed(const char *line, uid_t uid);
  * or 0.
  */
 int passkey_reply_enrolled(const char *line, uid_t uid, int *key_pin);
+
+/*
+ * Reads the "ok" line of "enrolled": whether uid has a PIN that the sign-in
+ * methods take.  Returns 1 or 0.
+ */
+int passkey_reply_pin(const char *line, uid_t uid);
 
 /* Gives the word of a "fail" line in word.  Returns 1, or 0 with word empty when it has none or does not fit. */
 int passkey_reply_word(const char *line, char *word, size_t size);

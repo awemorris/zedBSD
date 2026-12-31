@@ -125,6 +125,7 @@ static void access_key_list_trace(struct vm_visitor *visitor, struct vm_cell *ce
 static void access_for_in_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int access_string_property(struct vm_realm *realm, vm_value string, vm_key key, vm_value *result, int *found);
 static int access_refuse(struct vm_realm *realm, int strict, const char *message);
+static int access_refuse_write(struct vm_realm *realm, int strict, const vm_value *base, vm_key key);
 static struct vm_object *access_primitive_prototype(struct vm_realm *realm, vm_value value);
 static PORTABLE_NOINLINE struct vm_object *access_string_holder(struct vm_realm *realm, vm_value base, vm_key key);
 static vm_value access_data_property(struct vm_object *object, vm_key key);
@@ -1446,7 +1447,7 @@ vm_property_set(
 		if (vm_object_of(*base)->kind == VM_KIND_PROXY)
 			status = access_refuse(realm, strict, "Proxy set trap returned false");
 		else
-			status = access_refuse(realm, strict, "Cannot assign to read only property");
+			status = access_refuse_write(realm, strict, base, key);
 		if (status != 0)
 			return status;
 	}
@@ -2302,31 +2303,63 @@ vm_delete_global(
  * Declares a script's top-level let or const in the realm's record of
  * them, holding the empty value until its declaration runs.  A name the
  * record has already (from this or an earlier script) is a SyntaxError.
+ * mode is one of vm_global_declaration: a check declares nothing.
  */
 int
 vm_define_global_lexical(
 	struct vm_realm *realm,
 	vm_key key,
-	int is_const)
+	uint32_t mode)
 {
 	struct vm_property property;
+	vm_value global;
 	vm_value lexicals;
 	vm_value uninitialized;
 	uint32_t attributes;
+	uint32_t present;
 	size_t mark;
 	int found;
+	int is_function;
 	int status;
 
-	/* A name declared already. */
-	found = vm_object_get_own_ordinary(realm->lexicals, key, &property);
+	/* A name declared already (a script's functions are among the names checked as its vars). */
+	is_function = mode == VM_GLOBAL_CHECK_FUNCTION || mode == VM_GLOBAL_CHECK_EVAL_FUNCTION;
+	found = !is_function && vm_object_get_own_ordinary(realm->lexicals, key, &property);
 	if (found) {
-		status = vm_throw_redeclared(realm, key);
+		status = vm_throw_redeclared(realm, key, VM_ERROR_SYNTAX);
 		return status;
 	}
 
+	/* A var may share its name with any property. */
+	if (mode == VM_GLOBAL_CHECK_VAR)
+		return 0;
+
+	/* So is a property of the global object that cannot be redefined (undefined, a window's top, an earlier script's var). */
+	global = vm_value_cell(realm->global);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &global);
+	found = vm_property_own_attributes(&global, key, &present);
+	vm_pin_leave(realm->heap, mark);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		return status;
+	}
+	if (found && (present & VM_PROPERTY_CONFIGURABLE) == 0U) {
+		/* A function takes the place of a variable all the same. */
+		attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE;
+		if (is_function && (present & (VM_PROPERTY_ACCESSOR | attributes)) == attributes)
+			return 0;
+		status = vm_throw_redeclared(realm, key, mode == VM_GLOBAL_CHECK_EVAL_FUNCTION ? VM_ERROR_TYPE : VM_ERROR_SYNTAX);
+		return status;
+	}
+
+	/* A name that is only checked may be declared. */
+	if (mode != VM_GLOBAL_DECLARE_LET && mode != VM_GLOBAL_DECLARE_CONST)
+		return 0;
+
 	/* A const is a property that cannot be written; a let one that can. */
 	attributes = VM_PROPERTY_ENUMERABLE;
-	if (!is_const)
+	if (mode == VM_GLOBAL_DECLARE_LET)
 		attributes |= VM_PROPERTY_WRITABLE;
 	uninitialized = VM_VALUE_EMPTY;
 	mark = vm_pin_enter(realm->heap);
@@ -3568,6 +3601,102 @@ access_refuse(
 	/* Strict code throws. */
 	status = vm_throw_type_error(realm, message);
 	return status;
+}
+
+/*
+ * The refusal of an assignment to an object's property: a TypeError in strict
+ * code, which says, as V8 does, when the property is an accessor without a
+ * setter; nothing of the script's is run.
+ */
+static int
+access_refuse_write(
+	struct vm_realm *realm,
+	int strict,
+	const vm_value *base,
+	vm_key key)
+{
+	const struct vm_accessor *accessor;
+	struct vm_property property;
+	struct vm_object *holder;
+	struct wb_buffer text;
+	vm_value owner;
+	vm_value constructor;
+	const struct vm_cell *cell;
+	unsigned depth;
+	size_t mark;
+	int getter_only;
+	int is_cell;
+	int named;
+	int found;
+	int status;
+
+	/* Sloppy code ignores it. */
+	if (!strict)
+		return 0;
+
+	/* Keeps in a slot the object looked at, for a lookup may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &owner);
+
+	/* The nearest object of the chain that has the key decides; a proxy's answer is not asked. */
+	getter_only = 0;
+	owner = vm_value_cell(vm_object_of(*base));
+	for (depth = 0; depth < 64U; depth++) {
+		if (vm_object_of(owner)->kind == VM_KIND_PROXY)
+			break;
+		found = vm_property_find_own(&owner, key, &property);
+		if (found < 0)
+			return vm_pin_return(realm->heap, mark, -found);
+		if (found > 0) {
+			if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U) {
+				accessor = (const struct vm_accessor *)vm_value_as_cell(*property.value);
+				getter_only = accessor->setter == VM_VALUE_UNDEFINED;
+			}
+			break;
+		}
+		holder = vm_object_prototype(vm_object_of(owner));
+		if (holder == NULL)
+			break;
+		owner = vm_value_cell(holder);
+	}
+
+	/* Any other refusal is of a property that takes no value. */
+	if (!getter_only) {
+		status = vm_throw_type_error(realm, "Cannot assign to read only property");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* "Cannot set property NAME of #<CONSTRUCTOR> which has only a getter". */
+	wb_buffer_init(&text);
+	named = 0;
+	status = wb_buffer_append_string(&text, "Cannot set property ");
+	if (status == 0)
+		status = access_key_name(realm, key, &text, &named);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, " of ");
+
+	/* A function is named by its source; another object by its constructor, or as a plain object. */
+	named = 0;
+	holder = vm_object_of(*base);
+	if (status == 0 && holder->cell.type == &vm_function_type) {
+		status = access_key_name(realm, *base, &text, &named);
+	} else if (status == 0) {
+		constructor = access_data_property(holder, vm_common_key(realm->heap, VM_COMMON_KEY_CONSTRUCTOR));
+		is_cell = vm_value_is_cell(constructor);
+		if (is_cell) {
+			cell = vm_value_as_cell(constructor);
+			if (cell->type == &vm_function_type)
+				status = access_constructor_name(realm, vm_function_of(constructor), &text, &named);
+		}
+	}
+	if (status == 0 && !named)
+		status = wb_buffer_append_string(&text, "#<Object>");
+	if (status == 0)
+		status = wb_buffer_append_string(&text, " which has only a getter");
+	if (status == 0)
+		status = vm_throw_type_error(realm, wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Evaluates instanceof on two operands in slots. */

@@ -352,7 +352,8 @@ header (`L` or `X`, 10-digit decimal generation, and `\n`).
 Local mutations (`queue.h`, `queue.c`, `queue-run.c`) live under `q/<seq>`
 (20-digit zero-padded sequence) with monotonic sequence numbers tracked in
 `n/last`, outcome deduplication in `u/<uuid>` (retained for 30 days after all
-older queued changes finish), created-object ID mappings in
+older queued changes finish; `ol_queue_record` reads what became of a change),
+created-object ID mappings in
 `a/<temporary name>`, and kind-owned multi-step send checkpoints in
 `k/send/<uuid>`.
 
@@ -515,6 +516,9 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   `76` within 3 seconds).  Clean exit `0` occurs only when `known == 1`, no
   accountd target, `extra` account, or account directory exists, and
   `kind->background` is not `1` for 60 seconds.
+- **A kind's commands**: an operation from `256` up that `urgent` passes on runs
+  `kind->command` on a second thread of the account, one at a time in order, so a
+  round waiting for the service does not hold it; that thread ends before the last `end`.
 - **Account lifecycle and adoption**: keeps `<kind>/held` on disk whenever at
   least one account directory exists.  While `known == 0`, `extra` accounts
   sync normally and existing accountd directories remain readable on the
@@ -532,7 +536,9 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   tables reset all streams and clear `ol_db_damage_done` only after `begin`
   returns `0`, `n/begin` preserves `ol_worker_damaged` across missing-`n/last`
   restarts, `OLDB0002` (`ENOTSUP`) leaves files untouched with `broken`/`newer`,
-  and runtime `EIO` triggers `end` -> reopen -> `begin`.
+  and runtime `EIO` triggers `end` -> reopen -> `begin`.  A kind says why its
+  `begin` or `round` is about to fail with `ol_worker_reason` (a word of
+  `words.c`), which the status then carries with `broken` until the next `begin`.
 - **Pause persistence and isolation**: `PAUSE`/`RESUME` persist atomically
   via `control.json` (`temp -> fsync -> rename`), stopping automatic `round`
   and `ol_queue_run` while still collecting `incoming/` via `TAKE` and
@@ -541,7 +547,8 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
 - **Compositor supervision and status (`online-daemons.c`, `online-bar.c`,
   `online-zedbsd.c`)**: inside an unlocked/active user session, the compositor
   watches account lists from `accountd` and manages `mailsync`,
-  `calendarsync`, and `cloudsync` lifecycles (restarting after idle exit `0`
+  `calendarsync`, `cloudsync` and `remotefilesd` (held only: no account starts
+  it) lifecycles (restarting after idle exit `0`
   or lock contention `75` in 60 seconds, backing off crash loops from 2
   seconds to 10 minutes after four failures in 60 seconds, and avoiding tight
   respawns for missing executables). When at least one readable Storage
@@ -598,9 +605,10 @@ sequence split between `keep.[ch]` (CORE), `leave.[ch]` (NET) and `daemon.[ch]`:
   deletions and restores interrupted `purge-<id>/` directories before
   reconciliation and adoption run.
 
-## Settings' Cloud page
+## Settings' Online Accounts page
 
-Settings follows the daemons with `ol_watch` while its Cloud page is open
+Settings follows the daemons with `ol_watch` while its Online Accounts page (the
+Cloud page in the code and below) is open
 (`userland/desktop/settings/cloud.c`), only those whose program is installed.
 Under an account's switches, each use turned on has one line, the first of
 these that holds (`se_cloud_sync_line`): none for an account that waits for a

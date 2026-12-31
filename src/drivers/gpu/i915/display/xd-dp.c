@@ -1197,6 +1197,10 @@ drv_i915_xd_dp_probe_configure_converter(
 	long read;
 	int written;
 	int first_error;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = env->warn != NULL ? env->warn : env->log;
 
 	/* A sink before DPCD 1.3 has no converter controls. */
 	if (sink->dpcd[I915_XD_DP_PROBE_DPCD_REV] < I915_XD_DP_PROBE_DPCD_REV_13)
@@ -1215,14 +1219,14 @@ drv_i915_xd_dp_probe_configure_converter(
 	/* Writes the selection; a failure is logged and kept. */
 	written = i915_xd_dp_probe_dpcd_writeb(env, I915_XD_DP_PROBE_CONVERTER_CONTROL_0, control);
 	if (written != 0) {
-		env->log(env->ctx, "i915: DP-ext: protocol converter HDMI mode %d not set: rc %d\n", sink->has_hdmi_sink, written);
+		say(env->ctx, "i915: DP-ext: protocol converter HDMI mode %d not set: rc %d\n", sink->has_hdmi_sink, written);
 		first_error = i915_xd_dp_probe_first_error(first_error, written);
 	}
 
 	/* Turns the YCbCr 4:4:4 to 4:2:0 conversion off: the stream is RGB. */
 	written = i915_xd_dp_probe_dpcd_writeb(env, I915_XD_DP_PROBE_CONVERTER_CONTROL_1, 0u);
 	if (written != 0) {
-		env->log(env->ctx, "i915: DP-ext: protocol converter 4:2:0 conversion not turned off: rc %d\n", written);
+		say(env->ctx, "i915: DP-ext: protocol converter 4:2:0 conversion not turned off: rc %d\n", written);
 		first_error = i915_xd_dp_probe_first_error(first_error, written);
 	}
 
@@ -1236,7 +1240,7 @@ drv_i915_xd_dp_probe_configure_converter(
 
 	/* Reports a control that could not be read or written back. */
 	if (written != 0) {
-		env->log(env->ctx, "i915: DP-ext: protocol converter RGB to YCbCr conversion not turned off: read %ld, rc %d\n", read, written);
+		say(env->ctx, "i915: DP-ext: protocol converter RGB to YCbCr conversion not turned off: read %ld, rc %d\n", read, written);
 		first_error = i915_xd_dp_probe_first_error(first_error, written);
 	}
 
@@ -1388,9 +1392,13 @@ drv_i915_xd_dp_probe_log(
 	unsigned i;
 	int sink_top;
 	int source_top;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A probe that failed or could not tell is for everyone; the diagnostics only for their reader. */
+	say = ((sink->error != 0 || sink->status == I915_XD_DP_PROBE_UNKNOWN) && env->warn != NULL) ? env->warn : env->log;
 
 	/* The conclusion and where the probe stopped. */
-	env->log(env->ctx, "i915: DP-ext %s: %s (step %s, rc %d)\n",
+	say(env->ctx, "i915: DP-ext %s: %s (step %s, rc %d)\n",
 		 name,
 		 drv_i915_xd_dp_probe_status_name(sink->status),
 		 drv_i915_xd_dp_probe_step_name(sink->step),
@@ -2685,6 +2693,10 @@ i915_xd_dp_probe_set_rates(
 	unsigned made_up;
 	unsigned index;
 	uint8_t repeater_code;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = env->warn != NULL ? env->warn : env->log;
 
 	/* The repeaters' limit counts only when their capabilities were read. */
 	repeater_code = 0;
@@ -2697,9 +2709,9 @@ i915_xd_dp_probe_set_rates(
 
 	/* Notes a sink that offered nothing, and ends that meet nowhere. */
 	if ((made_up & I915_XD_DP_RATES_SINK_NONE) != 0)
-		env->log(env->ctx, "i915: DP-ext: invalid DPCD with no link rates (max code 0x%02x), using RBR\n", sink->dpcd[I915_XD_DP_PROBE_MAX_LINK_RATE]);
+		say(env->ctx, "i915: DP-ext: invalid DPCD with no link rates (max code 0x%02x), using RBR\n", sink->dpcd[I915_XD_DP_PROBE_MAX_LINK_RATE]);
 	if ((made_up & I915_XD_DP_RATES_SHARED_NONE) != 0)
-		env->log(env->ctx, "i915: DP-ext: the source and the sink share no link rate, using RBR\n");
+		say(env->ctx, "i915: DP-ext: the source and the sink share no link rate, using RBR\n");
 
 	/* The source's rates. */
 	sink->num_source_rates = (int)rates.source_count;
@@ -2738,13 +2750,17 @@ i915_xd_dp_probe_set_lanes(
 	int source_max;
 	int lttpr_max;
 	int lanes;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = env->warn != NULL ? env->warn : env->log;
 
 	/* The sink's lanes; a count other than 1, 2 or 4 is invalid and becomes 1. */
 	sink_max = (int)(sink->dpcd[I915_XD_DP_PROBE_MAX_LANE_COUNT] & I915_XD_DP_PROBE_MAX_LANE_COUNT_MASK);
 	if (sink_max != 1 &&
 	    sink_max != 2 &&
 	    sink_max != 4) {
-		env->log(env->ctx, "i915: DP-ext: invalid DPCD max lane count (%d), using 1\n", sink_max);
+		say(env->ctx, "i915: DP-ext: invalid DPCD max lane count (%d), using 1\n", sink_max);
 		sink_max = 1;
 	}
 
@@ -2891,6 +2907,10 @@ i915_xd_dp_probe_classify(
 {
 	uint8_t type;
 	int answered;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = env->warn != NULL ? env->warn : env->log;
 
 	/* A sink that is no branch is the display itself. */
 	if (!sink->branch)
@@ -2917,7 +2937,7 @@ i915_xd_dp_probe_classify(
 	}
 
 	/* A branch that gives no sign of a display is out of specification and ignored. */
-	env->log(env->ctx, "i915: DP-ext: broken DP branch device (port 0 %02x), ignoring\n", sink->downstream[0]);
+	say(env->ctx, "i915: DP-ext: broken DP branch device (port 0 %02x), ignoring\n", sink->downstream[0]);
 	return I915_XD_DP_PROBE_DISCONNECTED;
 }
 
@@ -3321,6 +3341,10 @@ i915_xd_dp_probe_ack_service_irq(
 	uint8_t vector;
 	long read;
 	int written;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = env->warn != NULL ? env->warn : env->log;
 
 	/* Reads the vector; nothing raised, or nothing read, needs no acknowledgement. */
 	read = env->dpcd_read(env->ctx, offset, &vector, 1u);
@@ -3331,7 +3355,7 @@ i915_xd_dp_probe_ack_service_irq(
 
 	/* Writes the raised bits back, which clears them, and logs what was not handled. */
 	written = i915_xd_dp_probe_dpcd_writeb(env, offset, vector);
-	env->log(env->ctx, "i915: DP-ext: %s service interrupt 0x%02x acknowledged (rc %d), not handled\n", what, vector, written);
+	say(env->ctx, "i915: DP-ext: %s service interrupt 0x%02x acknowledged (rc %d), not handled\n", what, vector, written);
 }
 
 /* Keeps the first of a series of errors: the one already kept, or this one. */

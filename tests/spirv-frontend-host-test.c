@@ -91,6 +91,7 @@ static int test_nops(void);
 static int test_inline_doubling(void);
 static int test_valid_composites(void);
 static int test_switch_outside_loop(void);
+static int test_implicit_level(int compute, int bias);
 
 /* The opcodes the modules here use. */
 #define T_OP_EXT_INST_IMPORT 11U
@@ -124,6 +125,7 @@ static int test_switch_outside_loop(void);
 #define T_OP_COMPOSITE_INSERT 82U
 #define T_OP_COPY_OBJECT 83U
 #define T_OP_FADD 129U
+#define T_OP_IMAGE_SAMPLE_IMPLICIT_LOD 87U
 #define T_OP_SELECTION_MERGE 247U
 #define T_OP_LABEL 248U
 #define T_OP_SWITCH 251U
@@ -241,6 +243,14 @@ main(
 		failed |= test_valid_composites();
 	if (only == 0 || only == 15)
 		failed |= test_switch_outside_loop();
+	if (only == 0 || only == 16)
+		failed |= test_implicit_level(1, 0);
+	if (only == 0 || only == 17)
+		failed |= test_implicit_level(1, 1);
+	if (only == 0 || only == 18)
+		failed |= test_implicit_level(0, 0);
+	if (only == 0 || only == 19)
+		failed |= test_implicit_level(0, 1);
 
 	/* Any failure fails the test. */
 	if (failed != 0) {
@@ -912,4 +922,130 @@ test_switch_outside_loop(void)
 	/* The reason, where there is one, names no loop. */
 	back_edge = outcome.reason != NULL && strstr(outcome.reason, "loop's header") != NULL;
 	return report("a switch outside a loop is not taken for a back edge", outcome.error != 0 && !back_edge, &outcome);
+}
+
+/*
+ * A 2D sample with an implicit level, with a Bias or not.  In a fragment
+ * shader the derivatives choose the level; in a compute shader, which has
+ * none, the sample is at level 0 and a bias is dropped.
+ */
+static int
+test_implicit_level(
+	int compute,
+	int bias)
+{
+	struct module m;
+	struct outcome outcome;
+	struct drv_gpu_compile_diagnostic diagnostic;
+	struct drv_gpu_shader_ir *ir;
+	const struct drv_gpu_shader_ir_inst *inst;
+	const struct drv_gpu_shader_ir_inst *other;
+	enum drv_gpu_shader_stage stage;
+	uint32_t main_id, vd, fn, fl, v2, v4, img, si, p, var, f0, coord, l, sampled, result;
+	uint32_t index;
+	uint32_t search;
+	uint32_t plain;
+	uint32_t biased;
+	uint32_t at_level;
+	uint32_t at_zero;
+	int passed;
+	const char *name;
+
+	/* The entry point, its sampler and the constant coordinate. */
+	module_init(&m);
+	main_id = module_id(&m); vd = module_id(&m); fn = module_id(&m); fl = module_id(&m);
+	v2 = module_id(&m); v4 = module_id(&m); img = module_id(&m); si = module_id(&m);
+	p = module_id(&m); var = module_id(&m); f0 = module_id(&m); coord = module_id(&m);
+	l = module_id(&m); sampled = module_id(&m); result = module_id(&m);
+	if (compute != 0) {
+		module_header(&m, 5U, main_id, 0U);
+		module_ins(&m, T_OP_EXECUTION_MODE, 5U, main_id, 17U, 1U, 1U, 1U);
+	} else {
+		module_header(&m, 4U, main_id, 0U);
+		module_ins(&m, T_OP_EXECUTION_MODE, 2U, main_id, 7U);
+	}
+	module_ins(&m, T_OP_DECORATE, 3U, var, 34U, 0U);
+	module_ins(&m, T_OP_DECORATE, 3U, var, 33U, 0U);
+	module_ins(&m, T_OP_TYPE_VOID, 1U, vd);
+	module_ins(&m, T_OP_TYPE_FUNCTION, 2U, fn, vd);
+	module_ins(&m, T_OP_TYPE_FLOAT, 2U, fl, 32U);
+	module_ins(&m, T_OP_TYPE_VECTOR, 3U, v2, fl, 2U);
+	module_ins(&m, T_OP_TYPE_VECTOR, 3U, v4, fl, 4U);
+	module_ins(&m, T_OP_TYPE_IMAGE, 8U, img, fl, 1U, 0U, 0U, 0U, 1U, 0U);
+	module_ins(&m, T_OP_TYPE_SAMPLED_IMAGE, 2U, si, img);
+	module_ins(&m, T_OP_TYPE_POINTER, 3U, p, 0U, si);
+	module_ins(&m, T_OP_VARIABLE, 3U, p, var, 0U);
+	module_ins(&m, T_OP_CONSTANT, 3U, fl, f0, 0x3F800000U);
+	module_ins(&m, T_OP_CONSTANT_COMPOSITE, 4U, v2, coord, f0, f0);
+
+	/* One implicit-level sample, the bias being the constant 1. */
+	module_ins(&m, T_OP_FUNCTION, 4U, vd, main_id, 0U, fn);
+	module_ins(&m, T_OP_LABEL, 1U, l);
+	module_ins(&m, T_OP_LOAD, 3U, si, sampled, var);
+	if (bias != 0) {
+		module_ins(&m, T_OP_IMAGE_SAMPLE_IMPLICIT_LOD, 6U, v4, result, sampled, coord, 0x1U, f0);
+	} else {
+		module_ins(&m, T_OP_IMAGE_SAMPLE_IMPLICIT_LOD, 4U, v4, result, sampled, coord);
+	}
+	fragment_epilogue(&m);
+
+	/* Parses for the module's stage and keeps the IR. */
+	stage = DRV_GPU_STAGE_FRAGMENT;
+	if (compute != 0)
+		stage = DRV_GPU_STAGE_COMPUTE;
+	ir = NULL;
+	memset(&diagnostic, 0, sizeof(diagnostic));
+	memset(&outcome, 0, sizeof(outcome));
+	live_bytes = 0U;
+	peak_bytes = 0U;
+	limit_bytes = T_LIMIT_BYTES;
+	outcome.error = drv_gpu_shader_parse_features(m.word,
+						      m.count,
+						      stage,
+						      DRV_GPU_SPIRV_FEATURES_GHCI,
+						      &ir,
+						      &diagnostic);
+	outcome.peak = peak_bytes;
+	free(m.word);
+	m.word = NULL;
+
+	/* Counts the sample messages, and those whose level is the constant 0. */
+	plain = 0U;
+	biased = 0U;
+	at_level = 0U;
+	at_zero = 0U;
+	for (index = 0U; ir != NULL && index < ir->instruction_count; index++) {
+		inst = &ir->instructions[index];
+		if (inst->op == DRV_GPU_IR_SAMPLE)
+			plain++;
+		if (inst->op == DRV_GPU_IR_SAMPLE_BIAS)
+			biased++;
+		if (inst->op != DRV_GPU_IR_SAMPLE_LOD)
+			continue;
+		at_level++;
+		for (search = 0U; search < index; search++) {
+			other = &ir->instructions[search];
+			if (other->op == DRV_GPU_IR_CONST &&
+			    other->dst == inst->src[2] &&
+			    other->immediate == 0U)
+				at_zero++;
+		}
+	}
+	if (ir != NULL)
+		drv_gpu_shader_ir_free(ir);
+
+	/* Compute takes level 0; a fragment shader keeps the implicit message. */
+	if (compute != 0) {
+		passed = at_level == 1U && at_zero == 1U && plain == 0U && biased == 0U;
+		name = "a compute sample with an implicit level is at level 0";
+		if (bias != 0)
+			name = "a compute sample with a bias is at level 0";
+	} else if (bias != 0) {
+		passed = biased == 1U && plain == 0U && at_level == 0U;
+		name = "a fragment sample keeps its bias";
+	} else {
+		passed = plain == 1U && biased == 0U && at_level == 0U;
+		name = "a fragment sample keeps its implicit level";
+	}
+	return report(name, outcome.error == 0 && passed, &outcome);
 }

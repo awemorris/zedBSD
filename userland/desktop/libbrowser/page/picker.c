@@ -29,6 +29,11 @@
  * Releasing a row, or a finger's tap on one, chooses it; the select then gets
  * pointerup, mouseup and click.
  *
+ * A list with more rows than it shows (a select's or a datalist's) also
+ * scrolls by the pixel under a finger or a touch pad's fingers: the program's
+ * scroll gesture that begins over it is the list's (page_picker_scroll_range
+ * and page_picker_scroll_by), so that nothing else moves until it ends.
+ *
  * The calendar of a date or time input (page/calendar.c) is the other kind of
  * picker: it is placed, framed, closed by a press outside and given the keys,
  * the pointer and the finger the same way, and what is in it is its own.
@@ -82,6 +87,7 @@ static int picker_measure(struct page *page, struct layout_tree *tree, const str
 static int picker_view_rows(struct page *page, const struct css_style *style);
 static int picker_label(const struct page_picker_row *row, struct wb_units *label);
 static void picker_drop(struct page *page);
+static void picker_tell(struct page *page, int open);
 static int picker_suggest_outside(struct page *page, const struct page_pointer *pointer);
 
 /*
@@ -118,6 +124,7 @@ page_picker_open(
 		error = page_calendar_open(page, select);
 		if (error != 0)
 			return error;
+		picker_tell(page, 1);
 		return page_suggest_click(page, select);
 	}
 
@@ -158,6 +165,7 @@ page_picker_open(
 	/* The next page_paint places it (the layout may be old in a script). */
 	page->select_typed_length = 0;
 	page->focus_generation++;
+	picker_tell(page, 1);
 
 	/* Succeeded: the picker is open. */
 	return 0;
@@ -497,6 +505,7 @@ page_picker_wheel(
 	long rows;
 	long first;
 	long last;
+	int between;
 	int inside;
 	int open;
 
@@ -519,7 +528,12 @@ page_picker_wheel(
 	picker->wheel_rest += pointer->delta_y;
 	rows = (long)(picker->wheel_rest / row);
 	picker->wheel_rest -= (double)rows * row;
+
+	/* A list between rows is put on a row's boundary first: going up, the row at its top is that step. */
+	between = rows != 0 && picker->offset > 0;
 	first = picker->first + rows;
+	if (between && rows < 0)
+		first++;
 	last = picker->total - picker->shown;
 	if (first > last) {
 		first = last;
@@ -529,11 +543,115 @@ page_picker_wheel(
 		first = 0;
 		picker->wheel_rest = 0.0;
 	}
-	if (first != picker->first) {
+	if (first != picker->first || between) {
 		picker->first = first;
+		picker->offset = 0;
 		page->focus_generation++;
 	}
 	return 0;
+}
+
+/*
+ * Tells whether the list under a place (in the page's document, in pixels)
+ * scrolls, a select's or a datalist's with more rows than it shows, and if it
+ * does gives *state where it is scrolled, how far it goes and its size.
+ */
+int
+page_picker_scroll_range(
+	struct page *page,
+	const struct page_pointer *pointer,
+	struct page_scroll_state *state)
+{
+	const struct page_picker *picker;
+	layout_unit position;
+	layout_unit end;
+	int inside;
+	int open;
+
+	memset(state, 0, sizeof(*state));
+	open = picker_sync(page);
+	if (!open)
+		return 0;
+
+	/* A calendar turns by months, and a list whose rows all show does not move. */
+	picker = &page->picker;
+	if (picker->kind == PAGE_PICKER_CALENDAR || !picker->placed || picker->row <= 0 || picker->total <= picker->shown)
+		return 0;
+	inside = page_picker_hit(page, pointer->x, pointer->y);
+	if (!inside)
+		return 0;
+
+	/* It goes down and up only. */
+	position = (layout_unit)picker->first * picker->row + picker->offset;
+	end = (layout_unit)(picker->total - picker->shown) * picker->row;
+	state->zoom = 1.0;
+	state->y = (double)layout_to_px(position);
+	state->high_y = (double)layout_to_px(end);
+	state->width = (double)layout_to_px(picker->width);
+	state->height = (double)layout_to_px(picker->height);
+
+	/* Succeeded: the list scrolls. */
+	return 1;
+}
+
+/*
+ * Moves the open list by a finger's distance in pixels (positive scrolls
+ * down), within its ends.  A distance too short to show is kept for the next.
+ * Reports whether the list took the distance: 0 at an end it goes against, or
+ * with no list that scrolls.
+ */
+int
+page_picker_scroll_by(
+	struct page *page,
+	double delta_y)
+{
+	struct page_picker *picker;
+	long long position;
+	long long target;
+	long long end;
+	double distance;
+	layout_unit move;
+	int open;
+
+	/* The list as it is now, which may have closed or lost rows since the gesture began. */
+	open = picker_sync(page);
+	if (!open)
+		return 0;
+	picker = &page->picker;
+	if (picker->kind == PAGE_PICKER_CALENDAR || !picker->placed || picker->row <= 0 || picker->total <= picker->shown)
+		return 0;
+
+	/* At an end, a move that goes past it goes nowhere. */
+	position = (long long)picker->first * picker->row + picker->offset;
+	end = (long long)(picker->total - picker->shown) * picker->row;
+	if ((delta_y > 0.0 && position >= end) || (delta_y < 0.0 && position <= 0)) {
+		picker->gesture_rest = 0.0;
+		return 0;
+	}
+
+	/* Takes the whole layout units of the distance and keeps the rest, so that a slow finger moves it too. */
+	distance = delta_y + picker->gesture_rest;
+	move = layout_from_px((float)distance);
+	picker->gesture_rest = distance - (double)layout_to_px(move);
+	target = position + move;
+	if (target < 0) {
+		target = 0;
+		picker->gesture_rest = 0.0;
+	}
+	if (target > end) {
+		target = end;
+		picker->gesture_rest = 0.0;
+	}
+
+	/* The first row shown and how much of it is above the list. */
+	if (target != position) {
+		picker->first = (long)(target / picker->row);
+		picker->offset = (layout_unit)(target % picker->row);
+		page->focus_generation++;
+	}
+
+	/* Succeeded: the list took the distance. */
+	return 1;
 }
 
 /*
@@ -588,6 +706,28 @@ page_picker_touch(
 			return page_calendar_touch(page, kind, pointer);
 	}
 	return 0;
+}
+
+/*
+ * Scrolls an open list by the least that shows a row whole: a first row partly
+ * above the list, or one below the rows that fit, is moved into it.
+ */
+void
+page_picker_reveal_row(
+	struct page_picker *picker,
+	long index)
+{
+	/* A row at or above the top goes to the top, whole. */
+	if (index < picker->first || (index == picker->first && picker->offset > 0)) {
+		picker->first = index;
+		picker->offset = 0;
+	}
+
+	/* A row below the whole ones goes to the bottom, with the list on a row's boundary. */
+	if (index >= picker->first + picker->shown) {
+		picker->first = index - picker->shown + 1;
+		picker->offset = 0;
+	}
 }
 
 /*
@@ -682,6 +822,7 @@ page_picker_place(
 	}
 	if (!open)
 		return;
+	picker_tell(page, 1);
 	select = picker->owner;
 	found = page_frame_tree(page, select->node.document, &tree, &left, &top);
 	box = found ? layout_box_of(tree, &select->node) : NULL;
@@ -806,6 +947,8 @@ page_picker_place(
 		picker->first = 0;
 	picker->row = row;
 	picker->border = border;
+	if (picker->first >= total - shown || picker->offset >= row)
+		picker->offset = 0;
 	picker_position(page, tree, box, &rect, width, height, upward);
 
 	/* The rows that show, for the painting; without them it cannot be drawn. */
@@ -847,6 +990,8 @@ page_picker_paint(
 	drawing.count = picker->view_count;
 	drawing.first = picker->first;
 	drawing.total = picker->total;
+	drawing.offset = picker->offset;
+	drawing.shown = picker->shown;
 
 	/* The items, pinned with the element's box. */
 	first = page->paint.items.count;
@@ -870,6 +1015,7 @@ void
 page_picker_release(
 	struct page *page)
 {
+	page->picker.owner = NULL;
 	page_picker_clear(page);
 	page_suggest_release(page);
 }
@@ -1085,6 +1231,7 @@ picker_row_at(
 	layout_unit at_x;
 	layout_unit at_y;
 	long index;
+	long end;
 
 	picker = &page->picker;
 	if (picker->owner == NULL || !picker->placed || picker->row <= 0)
@@ -1093,10 +1240,13 @@ picker_row_at(
 	at_y = (layout_unit)y * LAYOUT_UNIT;
 	if (at_x < picker->x + picker->border || at_x >= picker->x + picker->width - picker->border - picker->thumb)
 		return NULL;
-	if (at_y < picker->y + picker->border)
+	if (at_y < picker->y + picker->border || at_y >= picker->y + picker->height - picker->border)
 		return NULL;
-	index = picker->first + (long)((at_y - picker->y - picker->border) / picker->row);
-	if (index >= picker->first + picker->shown || index >= (long)picker->row_count || !picker->rows[index].choosable)
+	index = picker->first + (long)((at_y - picker->y - picker->border + picker->offset) / picker->row);
+	end = picker->first + picker->shown;
+	if (picker->offset > 0)
+		end++;
+	if (index >= end || index >= (long)picker->row_count || !picker->rows[index].choosable)
 		return NULL;
 	return picker->rows[index].element;
 }
@@ -1246,10 +1396,7 @@ picker_reveal(
 	index = picker_index(page, picker->highlight);
 	if (index < 0)
 		return;
-	if (index < picker->first)
-		picker->first = index;
-	if (index >= picker->first + picker->shown)
-		picker->first = index - picker->shown + 1;
+	page_picker_reveal_row(picker, index);
 }
 
 /*
@@ -1397,13 +1544,18 @@ picker_view_rows(
 	struct paint_picker_row *view;
 	struct wb_units label;
 	long number;
+	long count;
 	int error;
 
+	/* A list between rows shows a part of one more. */
 	picker = &page->picker;
+	count = picker->shown;
+	if (picker->offset > 0)
+		count++;
 	picker->view_count = 0;
 	wb_units_init(&label);
 	error = 0;
-	for (number = 0; number < picker->shown && picker->first + number < picker->total && number < PAGE_PICKER_SHOWN_MAX; number++) {
+	for (number = 0; number < count && picker->first + number < picker->total && number < PAGE_PICKER_VIEW_MAX; number++) {
 		row = &picker->rows[picker->first + number];
 		error = picker_label(row, &label);
 		if (error == 0)
@@ -1435,6 +1587,29 @@ picker_label(
 	return dom_option_text(row->element, label);
 }
 
+/*
+ * Tells the styles that the element of the picker shows it or not any more (:open).  A list of suggestions is no picker of its
+ * field's to them.
+ */
+static void
+picker_tell(
+	struct page *page,
+	int open)
+{
+	struct dom_element *element;
+
+	/* Nothing is open, a list of suggestions is, or it was told before. */
+	element = page->picker.owner;
+	if (element == NULL || page->picker.kind == PAGE_PICKER_SUGGEST || element->picker_open == open)
+		return;
+
+	/* Only styles read it, so no box is made again for it. */
+	element->picker_open = open;
+	element->picker_told = 1;
+	dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
+	element->picker_told = 0;
+}
+
 /* Closes the picker's state and frees what it keeps, without telling the page anything. */
 void
 page_picker_clear(
@@ -1443,9 +1618,11 @@ page_picker_clear(
 	struct page_picker *picker;
 	size_t index;
 
+	picker_tell(page, 0);
+	page->picker_gesture = 0U;
 	picker = &page->picker;
 	free(picker->rows);
-	for (index = 0; index < PAGE_PICKER_SHOWN_MAX; index++)
+	for (index = 0; index < PAGE_PICKER_VIEW_MAX; index++)
 		layout_shown_release(&picker->view_text[index]);
 	page_calendar_free(picker->calendar);
 	page_suggest_free(picker->suggest);

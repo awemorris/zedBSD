@@ -7,7 +7,7 @@
 # Last line: browser-pdf-frame-host-test: PASS or FAIL.
 #   sh tests/browser-pdf-frame-host-test.sh [BUILD]
 # BUILD is a Linux browser build directory (default build/browser-linux-entry),
-# built here with WB_PDF_ENTRY=1.
+# built here.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -18,14 +18,17 @@ name=browser-pdf-frame-host-test
 mkdir -p "$work" || exit 1
 export TMPDIR="$work"
 make -s -j4 -f apps/browser/linux/Makefile CC=clang MIKUSCAPE_LINUX_BUILD="$build" \
-    KEILAND_LINUX_EXTRA_CPPFLAGS=-DWB_PDF_ENTRY=1 all > "$work/make.log" 2>&1 || { echo "$name: FAIL (build)"; exit 1; }
+    all > "$work/make.log" 2>&1 || { echo "$name: FAIL (build)"; exit 1; }
 library=userland/desktop/libbrowser
 objects=$(make -s -f apps/browser/linux/Makefile CC=clang MIKUSCAPE_LINUX_BUILD="$build" \
     --eval 'print-objs: ; @echo $(MIKUSCAPE_LINUX_ENGINE_OBJECTS)' print-objs)
 clang -O1 -g -std=gnu17 -Wall -Wextra -Werror -Wno-format-truncation -D_GNU_SOURCE \
     -I. -Iapps/keiland/include -I"$build/include" -I$library -Iuserland/desktop/browser -Iuserland/desktop/libmedia \
     -c tests/browser-pdf-frame-host-test.c -o "$work/test.o" || { echo "$name: FAIL (compile)"; exit 1; }
-clang -o "$work/host-pdf-frame" "$work/test.o" $objects "$build/obj/userland/desktop/browser/shell/threads.o" \
+clang -O1 -g -std=gnu17 -Wall -Wextra -Werror -D_GNU_SOURCE -DVM_HEAP_NEW=1 \
+    -I. -Iapps/keiland/include -I"$build/include" -I$library -Iuserland/desktop/browser -Iuserland/desktop/libmedia \
+    -c $library/bind/webgl-none.c -o "$work/webgl-none.o" || { echo "$name: FAIL (compile)"; exit 1; }
+clang -o "$work/host-pdf-frame" "$work/test.o" "$work/webgl-none.o" $objects "$build/obj/userland/desktop/browser/shell/threads.o" \
     -Wl,-rpath,"$root/$build/lib" -L"$build/lib" \
     -l:libtruetype.so -l:libjpeg.so -l:libpng.so -l:libz.so -l:libgif.so -l:libvulkan.so.1 -l:libkeiland.so -lm -ldl -lpthread \
     || { echo "$name: FAIL (link)"; exit 1; }
@@ -87,6 +90,13 @@ def routes(port):
     pdf_type = ("Content-Type", "application/pdf")
     done = b"<script>onload = function () { console.log('done'); };</script>"
     return {
+        "/navigator": html(b"<script>function tell(who, n) { console.log(who + ' ' + n.pdfViewerEnabled + ' '"
+                           b" + n.plugins.length + ' ' + n.mimeTypes.length); }"
+                           b"tell('page', navigator);</script>"
+                           b"<iframe src='/teller'></iframe>"),
+        "/teller": html(b"<script>var n = navigator; parent.console.log('frame ' + n.pdfViewerEnabled + ' '"
+                        b" + n.plugins.length + ' ' + n.mimeTypes.length);</script>"),
+        "/plain": html(done + frame("a", 'src="/a.pdf"')),
         "/a.pdf": (200, [pdf_type], PDF),
         "/404.pdf": (404, [pdf_type], PDF),
         "/go.pdf": (302, [("Location", "/a.pdf")], b""),
@@ -162,8 +172,12 @@ while [ ! -s "$work/port" ] && [ "$tries" -lt 100 ]; do
 done
 port=$(cat "$work/port")
 status=0
-for mode in caller threads; do
-	if [ -n "$port" ] && timeout 300 "$work/host-pdf-frame" "$root/$build/libexec/keiland-pdf" "$port" "$mode" > "$work/$mode.log" 2>&1; then
+for mode in caller threads absent; do
+	helper=$root/$build/libexec/keiland-pdf
+	if [ "$mode" = absent ]; then
+		helper=$work/no-such-helper
+	fi
+	if [ -n "$port" ] && timeout 300 "$work/host-pdf-frame" "$helper" "$port" "$mode" > "$work/$mode.log" 2>&1; then
 		tail -n 1 "$work/$mode.log"
 	else
 		tail -n 30 "$work/$mode.log"

@@ -81,6 +81,12 @@ parameters).
                                                                 +--------------------------+
 ```
 
+`sessiond` leaves two marks in `/run`. `desktop-shown` tells `init` not to wait
+any longer: it is also made when the graphical login fails to start, and it
+stays. `login-shown` says that the login screen or a desktop is on the display
+now: it is made when one takes the display, kept as the same file while one is
+there, and removed when none is left.
+
 ---
 
 ## 3. The Greeter Phase
@@ -111,7 +117,9 @@ Once authenticated, `sessiond` launches the user's desktop environment:
 
 1. **Environment & Seat Setup**:
    - Initializes environment variables (`HOME`, `USER`, `LOGNAME`, `SHELL`,
-     `XDG_RUNTIME_DIR`).
+     `XDG_RUNTIME_DIR`). `sshd` gives `XDG_RUNTIME_DIR` to its own logins too
+     while the directory is there and the user's alone, so that a command run
+     over SSH (`displayctl`, for one) reaches the desktop.
    - Ensures `$XDG_RUNTIME_DIR` exists (`/run/user/<uid>`) with mode `0700` and
      user ownership. `sessiond` and `rdpd` share one rule for it
      (`userland/desktop/sessiond/runtime-dir.c`): `/run/user` must be root's and
@@ -139,7 +147,9 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      (`mailsync`, `calendarsync`, `cloudsync`) whenever at least one account
      enables that use, its background setting is enabled, or its local `held`
      marker exists, stopping them gracefully with `SIGTERM` (and `SIGKILL` after
-     10 seconds) on logout or when no longer wanted.
+     10 seconds) on logout or when no longer wanted.  The daemon of Remote
+     Files, `remotefilesd`, is watched in the same way and is started by its
+     `held` marker alone.
 
 ---
 

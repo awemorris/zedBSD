@@ -833,7 +833,7 @@ model_conflict_copies(
 
 	count = 0U;
 	for (i = 0U; i < m->item_count; i++) {
-		if (m->items[i].used == 0 || strstr(m->items[i].name, "\xe7\xab\xb6\xe5\x90\x88") == NULL)
+		if (m->items[i].used == 0 || strstr(m->items[i].name, " (Conflict ") == NULL)
 			continue;
 		(void)snprintf(id, sizeof(id), "%s", m->items[i].id);
 		if (cl_model_get_item(m, id, &got) != 0)
@@ -4086,7 +4086,7 @@ two_check(
 		item = &w->model.items[i];
 		if (two_live(w, item) == 0)
 			continue;
-		if (strstr(item->name, "\xe7\xab\xb6\xe5\x90\x88") != NULL)
+		if (strstr(item->name, " (Conflict ") != NULL)
 			copies++;
 		if (item->kind != (unsigned)CL_FILE || item->len == 0U)
 			continue;
@@ -4492,6 +4492,56 @@ test_group14_replaced_again(const char *base)
 	}
 }
 
+/*
+ * A thing moved over another: what was replaced goes to the service's bin and
+ * leaves the tree at once, although the next page of changes never comes.
+ */
+static void
+test_binned_target_stays_away(const char *base)
+{
+	struct cl_model model;
+	struct test_env env;
+	struct cl_model_fault flt;
+	struct cl_seen seen;
+	char one[128];
+	char two[128];
+	char v_one[64];
+	uint64_t seq;
+	int error;
+
+	quickxor_version("one", 3U, v_one);
+	cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
+	model.now_wall = fake_wall_now;
+	CHECK(cl_model_put_file(&model, "R1", "one.txt", "one", 3U, 10, one) == 0);
+	CHECK(cl_model_put_file(&model, "R1", "two.txt", "two", 3U, 20, two) == 0);
+	env_open(&env, base, "binned", &model, 1, 0);
+	env_sync_round(&env);
+	env_add_simple(&env, two, CL_MOVE, 0, "R1", "one.txt", "", NULL, one, v_one, 0, &seq);
+
+	/* The move goes, and the page asked for after it fails. */
+	memset(&flt, 0, sizeof(flt));
+	flt.kind = CL_MODEL_FAULT_OUTCOME;
+	flt.outcome_kind = OL_FAILED;
+	flt.op_filter = 5;
+	cl_model_add_fault(&model, &flt);
+	env_bypass_debounce_and_send(&env);
+	CHECK(model.faults[0].active == 0);
+
+	CHECK(cl_model_count_live(&model, "R1", "one.txt") == 1U);
+	cl_account_lock(env.acct);
+	error = cl_tree_get(env.acct->tree, one, &seen);
+	cl_account_unlock(env.acct);
+	CHECK(error == ENOENT);
+	CHECK(top_shows(&env, "one.txt") == 1 && top_shows(&env, "two.txt") == 0);
+
+	/* The next round changes nothing about it. */
+	env_sync_round(&env);
+	CHECK(top_shows(&env, "one.txt") == 1);
+	check_model_file(&model, "R1", "one.txt", "two");
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 static void
 test_tsan(const char *base)
 {
@@ -4635,7 +4685,7 @@ test_group15_copy_worked_on(const char *base)
 			make_seq = waiting_creation(&env, copy);
 		} else {
 			for (i = 0U; i < model.item_count; i++) {
-				if (strstr(model.items[i].name, "\xe7\xab\xb6\xe5\x90\x88") != NULL)
+				if (strstr(model.items[i].name, " (Conflict ") != NULL)
 					(void)snprintf(copy, sizeof(copy), "%s", model.items[i].id);
 			}
 		}
@@ -4710,6 +4760,8 @@ main(int argc, char **argv)
 
 	if (strcmp(mode, "again") == 0) {
 		test_group14_replaced_again(base);
+	} else if (strcmp(mode, "binned") == 0) {
+		test_binned_target_stays_away(base);
 	} else if (strcmp(mode, "worked") == 0) {
 		test_group15_copy_worked_on(base);
 	} else if (strcmp(mode, "two") == 0) {
@@ -4730,6 +4782,7 @@ main(int argc, char **argv)
 		test_group14_replaced_again(base);
 		test_group15_copy_worked_on(base);
 		test_group13_two_machines(base);
+		test_binned_target_stays_away(base);
 		printf("cloud-engine (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_tsan(base);

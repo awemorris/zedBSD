@@ -25,6 +25,8 @@
  */
 
 #include "bind/internal.h"
+#include "bind/canvas-placeholder.h"
+#include "bind/webgl.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -440,7 +442,7 @@ bind_run_timers_covered(
 	}
 
 	/* A change of the viewport comes first: the resize event and the media query lists' change events. */
-	status = bind_viewport_steps(window);
+	status = bind_viewport_steps(cover, window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);
@@ -2120,6 +2122,20 @@ timer_run_frame(
 		}
 	}
 
+	/* The pictures OffscreenCanvases drew go to their placeholders; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->canvas_noted != NULL) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_canvas_placeholders_deliver(window);
+		bind_unit_end(unit);
+	}
+
+	/* So do the pictures of the WebGL contexts that drew; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->webgl_noted) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_webgl_deliver(window);
+		bind_unit_end(unit);
+	}
+
 	/* The page's rendering is updated after the callbacks, so that what they changed is laid out once; a unit of work of its own. */
 	if (!window->detached && window->host.rendering != NULL) {
 		unit = bind_unit_begin(window, 0);
@@ -2140,6 +2156,10 @@ timer_run_frame(
 		status = bind_environment_rendering_covered(cover, window);
 		bind_unit_end(unit);
 	}
+
+	/* The update is shown: the events that waited for it become their entries. */
+	if (status == 0 && !window->detached)
+		bind_performance_event_presented(window);
 	window->rendering_active = 0;
 
 	/* A callback that stopped the update leaves the callbacks after it, and the observers, to the next update. */

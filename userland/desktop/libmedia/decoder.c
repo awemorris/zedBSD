@@ -11,12 +11,12 @@
  * end of the table that takes its codec; the decoder, its pictures and
  * their scaler keep the back end that made them, and every call goes to
  * it. The native table contains standard Vulkan Video H.264, the software
- * H.264 decoder and original AAC-LC reconstruction.  A back end that
+ * H.264 decoder, original AAC-LC and MP3 reconstruction and PCM.  A back end that
  * refuses a stream after opening it is replaced by the next one that takes
  * the track (see media_decoder_send).
  */
 
-#include "h264sw-backend.h"
+#include "userland/desktop/libmedia/h264/h264sw-backend.h"
 #include "media-private.h"
 
 #include <errno.h>
@@ -111,6 +111,8 @@ static const struct media_decoder_ops *const decoder_backends[] = {
 	&media_vkvideo_ops,
 	&media_h264sw_ops,
 	&media_aac_ops,
+	&media_mp3_ops,
+	&media_flac_ops,
 	&media_pcm_ops,
 };
 
@@ -798,7 +800,7 @@ media_decoder_gpu_status(
 	decoder->ops->gpu_info(decoder->state, hold, gpu);
 }
 
-#include "picture.h"
+#include "userland/desktop/libmedia/video/picture.h"
 
 _Static_assert(sizeof(struct gpu_image_descriptor) <= MEDIA_GPU_DESCRIPTION_MAX, "a kernel image description fits media_gpu_description");
 

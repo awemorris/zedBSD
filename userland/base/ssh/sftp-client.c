@@ -41,12 +41,20 @@
 				 SSH_FILEXFER_ATTR_PERMISSIONS | \
 				 SSH_FILEXFER_ATTR_ACMODTIME)
 
+/* One extension of OpenSSH's sftp-server this client knows: the name and version data SSH_FXP_VERSION tells it by. */
+struct client_extension {
+	unsigned flag;
+	const char *name;
+	const char *version;
+};
+
 /* One request waiting for its reply from the server. */
 struct sftp_inflight {
 	int active;
 	uint32_t id;
 	uint8_t type;
 	uint32_t read_length;
+	unsigned extension;
 };
 
 /*
@@ -55,7 +63,8 @@ struct sftp_inflight {
  * input holds bytes fed from the channel; packet holds the last packet
  * taken from input so reply pointers stay valid until the next
  * sftp_client_next; out holds queued outgoing packets.  name_reader and
- * name_left walk the entries of the last SSH_FXP_NAME reply.
+ * name_left walk the entries of the last SSH_FXP_NAME reply.  extensions
+ * are the SFTP_CLIENT_* the server told of in SSH_FXP_VERSION.
  */
 struct sftp_client {
 	struct ssh_buf input;
@@ -64,26 +73,44 @@ struct sftp_client {
 	struct ssh_reader name_reader;
 	uint32_t name_left;
 	int version_seen;
+	unsigned extensions;
 	uint32_t next_id;
 	struct sftp_inflight inflight[SFTP_CLIENT_REQUESTS];
 	unsigned inflight_count;
 };
 
+/*
+ * The extensions told apart, each with the only version of it this client
+ * speaks (OpenSSH PROTOCOL 4).  A constant table, read by the VERSION
+ * parser and by the requests; nothing writes it.
+ */
+static const struct client_extension client_extensions[] = {
+	{ SFTP_CLIENT_POSIX_RENAME, "posix-rename@openssh.com", "1" },
+	{ SFTP_CLIENT_STATVFS, "statvfs@openssh.com", "2" },
+	{ SFTP_CLIENT_FSYNC, "fsync@openssh.com", "1" },
+	{ SFTP_CLIENT_LIMITS, "limits@openssh.com", "1" }
+};
+
 static int client_id_in_flight(const struct sftp_client *client, uint32_t id, unsigned *slot);
 static uint32_t client_alloc_id(struct sftp_client *client);
 static int client_begin_request(struct sftp_client *client, uint8_t type, uint32_t read_length, unsigned *slot, size_t *start);
+static int client_check_extension(const struct sftp_client *client, unsigned flag);
+static int client_begin_extension(struct sftp_client *client, unsigned flag, unsigned *slot, size_t *start);
+static unsigned client_extension_of(const uint8_t *name, size_t name_size, const uint8_t *data, size_t data_size);
 static int client_finish_request(struct sftp_client *client, unsigned slot, size_t start, uint32_t *id);
 static int client_check_path(const uint8_t *path, size_t size);
 static int client_check_handle(const uint8_t *handle, size_t size);
 static void client_put_attrs(const struct ssh_sftp_attrs *attrs, struct ssh_buf *out);
 static int client_parse_attrs(struct ssh_reader *reader, struct ssh_sftp_attrs *attrs);
 static int client_parse_version(struct sftp_client *client, struct ssh_reader *reader, struct sftp_client_reply *reply);
-static int client_reply_matches(uint8_t request_type, uint8_t reply_type);
+static int client_reply_matches(const struct sftp_inflight *request, uint8_t reply_type);
 static void client_parse_status(struct ssh_reader *reader, struct sftp_client_reply *reply);
 static void client_parse_handle(struct ssh_reader *reader, struct sftp_client_reply *reply);
 static void client_parse_data(struct ssh_reader *reader, uint32_t read_length, struct sftp_client_reply *reply);
 static void client_parse_name(struct sftp_client *client, struct ssh_reader *reader, struct sftp_client_reply *reply);
 static void client_parse_attrs_reply(struct ssh_reader *reader, struct sftp_client_reply *reply);
+static void client_parse_space(struct ssh_reader *reader, struct sftp_client_reply *reply);
+static void client_parse_limits(struct ssh_reader *reader, struct sftp_client_reply *reply);
 static int client_queue_path_only(struct sftp_client *client, uint8_t type, const uint8_t *path, size_t size, uint32_t *id);
 static int client_queue_handle_only(struct sftp_client *client, uint8_t type, const uint8_t *handle, size_t size, uint32_t *id);
 
@@ -226,6 +253,7 @@ sftp_client_next(
 	uint8_t type;
 	uint32_t id;
 	uint32_t read_length;
+	unsigned extension;
 	unsigned slot;
 	int in_flight;
 	int matches;
@@ -280,12 +308,13 @@ sftp_client_next(
 		return EPROTO;
 
 	/* Rejects a reply type that cannot answer the matching request. */
-	matches = client_reply_matches(client->inflight[slot].type, type);
+	matches = client_reply_matches(&client->inflight[slot], type);
 	if (!matches)
 		return EPROTO;
 
 	/* Retires the in-flight slot now that its reply arrived. */
 	read_length = client->inflight[slot].read_length;
+	extension = client->inflight[slot].extension;
 	client->inflight[slot].active = 0;
 	client->inflight_count--;
 
@@ -309,6 +338,13 @@ sftp_client_next(
 		break;
 	case SSH_FXP_ATTRS:
 		client_parse_attrs_reply(&reader, reply);
+		break;
+	case SSH_FXP_EXTENDED_REPLY:
+		/* Only statvfs and limits are answered so (client_reply_matches). */
+		if (extension == SFTP_CLIENT_STATVFS)
+			client_parse_space(&reader, reply);
+		else
+			client_parse_limits(&reader, reply);
 		break;
 	default:
 		return EPROTO;
@@ -372,6 +408,17 @@ sftp_client_room(
 
 	/* Returns the remaining in-flight slots. */
 	return SFTP_CLIENT_REQUESTS - client->inflight_count;
+}
+
+/*
+ * Returns the extensions the server told of.
+ */
+unsigned
+sftp_client_extensions(
+	const struct sftp_client *client)
+{
+	/* Zero until SSH_FXP_VERSION has been read. */
+	return client->extensions;
 }
 
 /*
@@ -912,6 +959,160 @@ sftp_client_symlink(
 	return 0;
 }
 
+/*
+ * Queues posix-rename@openssh.com from old_path to new_path.
+ */
+int
+sftp_client_posix_rename(
+	struct sftp_client *client,
+	const uint8_t *old_path,
+	size_t old_size,
+	const uint8_t *new_path,
+	size_t new_size,
+	uint32_t *id)
+{
+	unsigned slot;
+	size_t start;
+	int error;
+
+	/* Refuses it before VERSION or when the server did not tell of it. */
+	error = client_check_extension(client, SFTP_CLIENT_POSIX_RENAME);
+	if (error != 0)
+		return error;
+
+	/* Validates both paths and reserves an in-flight slot. */
+	error = client_check_path(old_path, old_size);
+	if (error != 0)
+		return EINVAL;
+	error = client_check_path(new_path, new_size);
+	if (error != 0)
+		return EINVAL;
+	error = client_begin_extension(client, SFTP_CLIENT_POSIX_RENAME, &slot, &start);
+	if (error != 0)
+		return error;
+
+	/* Appends oldpath and newpath. */
+	ssh_buf_put_string(&client->out, old_path, old_size);
+	ssh_buf_put_string(&client->out, new_path, new_size);
+
+	/* Finalizes the packet length and commits the in-flight slot. */
+	error = client_finish_request(client, slot, start, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the posix-rename request is queued. */
+	return 0;
+}
+
+/*
+ * Queues statvfs@openssh.com for path.
+ */
+int
+sftp_client_statvfs(
+	struct sftp_client *client,
+	const uint8_t *path,
+	size_t size,
+	uint32_t *id)
+{
+	unsigned slot;
+	size_t start;
+	int error;
+
+	/* Refuses it before VERSION or when the server did not tell of it. */
+	error = client_check_extension(client, SFTP_CLIENT_STATVFS);
+	if (error != 0)
+		return error;
+
+	/* Validates the path and reserves an in-flight slot. */
+	error = client_check_path(path, size);
+	if (error != 0)
+		return EINVAL;
+	error = client_begin_extension(client, SFTP_CLIENT_STATVFS, &slot, &start);
+	if (error != 0)
+		return error;
+
+	/* Appends the path. */
+	ssh_buf_put_string(&client->out, path, size);
+
+	/* Finalizes the packet length and commits the in-flight slot. */
+	error = client_finish_request(client, slot, start, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the statvfs request is queued. */
+	return 0;
+}
+
+/*
+ * Queues fsync@openssh.com for handle.
+ */
+int
+sftp_client_fsync(
+	struct sftp_client *client,
+	const uint8_t *handle,
+	size_t handle_size,
+	uint32_t *id)
+{
+	unsigned slot;
+	size_t start;
+	int error;
+
+	/* Refuses it before VERSION or when the server did not tell of it. */
+	error = client_check_extension(client, SFTP_CLIENT_FSYNC);
+	if (error != 0)
+		return error;
+
+	/* Validates the handle and reserves an in-flight slot. */
+	error = client_check_handle(handle, handle_size);
+	if (error != 0)
+		return EINVAL;
+	error = client_begin_extension(client, SFTP_CLIENT_FSYNC, &slot, &start);
+	if (error != 0)
+		return error;
+
+	/* Appends the handle. */
+	ssh_buf_put_string(&client->out, handle, handle_size);
+
+	/* Finalizes the packet length and commits the in-flight slot. */
+	error = client_finish_request(client, slot, start, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the fsync request is queued. */
+	return 0;
+}
+
+/*
+ * Queues limits@openssh.com, which has no fields after its name.
+ */
+int
+sftp_client_limits(
+	struct sftp_client *client,
+	uint32_t *id)
+{
+	unsigned slot;
+	size_t start;
+	int error;
+
+	/* Refuses it before VERSION or when the server did not tell of it. */
+	error = client_check_extension(client, SFTP_CLIENT_LIMITS);
+	if (error != 0)
+		return error;
+
+	/* Reserves an in-flight slot. */
+	error = client_begin_extension(client, SFTP_CLIENT_LIMITS, &slot, &start);
+	if (error != 0)
+		return error;
+
+	/* Finalizes the packet length and commits the in-flight slot. */
+	error = client_finish_request(client, slot, start, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the limits request is queued. */
+	return 0;
+}
+
 /* Reports whether id is currently in flight and sets *slot to its index. */
 static int
 client_id_in_flight(
@@ -993,8 +1194,101 @@ client_begin_request(
 	client->inflight[index].id = req_id;
 	client->inflight[index].type = type;
 	client->inflight[index].read_length = read_length;
+	client->inflight[index].extension = 0U;
 	*slot = index;
 	return 0;
+}
+
+/* Refuses an extension before SSH_FXP_VERSION or one the server did not tell of. */
+static int
+client_check_extension(
+	const struct sftp_client *client,
+	unsigned flag)
+{
+	/* No request may be queued before VERSION. */
+	if (!client->version_seen)
+		return EINVAL;
+
+	/* The server answers only what it told of. */
+	if ((client->extensions & flag) == 0U)
+		return ENOTSUP;
+
+	/* Succeeded: the extension may be used. */
+	return 0;
+}
+
+/* Starts an SSH_FXP_EXTENDED request naming the extension of flag, and marks its slot. */
+static int
+client_begin_extension(
+	struct sftp_client *client,
+	unsigned flag,
+	unsigned *slot,
+	size_t *start)
+{
+	size_t count;
+	size_t index;
+	int error;
+
+	/* Reserves the slot and writes the header. */
+	error = client_begin_request(client, SSH_FXP_EXTENDED, 0U, slot, start);
+	if (error != 0)
+		return error;
+
+	/* Appends the extension's name (the flag is one of the table's). */
+	count = sizeof(client_extensions) / sizeof(client_extensions[0]);
+	for (index = 0; index < count; index++) {
+		if (client_extensions[index].flag == flag)
+			ssh_buf_put_cstring(&client->out, client_extensions[index].name);
+	}
+
+	/* Keeps which one it is, for the reply that will come. */
+	client->inflight[*slot].extension = flag;
+
+	/* Succeeded: the request's header and name are queued. */
+	return 0;
+}
+
+/* Returns the flag of the extension one VERSION pair tells of, 0 for any other name or version. */
+static unsigned
+client_extension_of(
+	const uint8_t *name,
+	size_t name_size,
+	const uint8_t *data,
+	size_t data_size)
+{
+	const struct client_extension *known;
+	size_t count;
+	size_t index;
+	size_t length;
+	int different;
+
+	/* Compares the pair with each known name and version. */
+	count = sizeof(client_extensions) / sizeof(client_extensions[0]);
+	for (index = 0; index < count; index++) {
+		known = &client_extensions[index];
+
+		/* The name must be the whole of the pair's. */
+		length = strlen(known->name);
+		if (length != name_size)
+			continue;
+		different = memcmp(known->name, name, length);
+		if (different != 0)
+			continue;
+
+		/* The version is text, not a number. */
+		length = strlen(known->version);
+		if (length != data_size)
+			return 0U;
+		different = memcmp(known->version, data, length);
+		if (different != 0)
+			return 0U;
+
+		/* Succeeded: this pair tells of the extension. */
+		return known->flag;
+	}
+
+	/* A name not known here. */
+	return 0U;
 }
 
 /* Finalizes the packet length and activates the in-flight slot on success. */
@@ -1156,7 +1450,7 @@ client_parse_attrs(
 	return 0;
 }
 
-/* Parses SSH_FXP_VERSION and skips any server extension pairs. */
+/* Parses SSH_FXP_VERSION and keeps which of the known extensions the server told of. */
 static int
 client_parse_version(
 	struct sftp_client *client,
@@ -1168,6 +1462,7 @@ client_parse_version(
 	const uint8_t *ext_data;
 	size_t ext_data_size;
 	uint32_t version;
+	unsigned extensions;
 	unsigned pairs;
 	size_t left;
 	int error;
@@ -1178,7 +1473,8 @@ client_parse_version(
 	if (error != 0 || version < SSH_SFTP_VERSION)
 		return EPROTO;
 
-	/* Skips any extension name/data pairs (capped at SSH_SFTP_EXTENDED_MAX). */
+	/* Reads the extension name/data pairs (capped at SSH_SFTP_EXTENDED_MAX); a name told twice counts when either matches. */
+	extensions = 0U;
 	pairs = 0;
 	for (;;) {
 		left = ssh_reader_left(reader);
@@ -1191,6 +1487,7 @@ client_parse_version(
 		error = ssh_reader_error(reader);
 		if (error != 0)
 			return EPROTO;
+		extensions |= client_extension_of(ext_name, ext_name_size, ext_data, ext_data_size);
 		pairs++;
 	}
 
@@ -1200,15 +1497,16 @@ client_parse_version(
 
 	/* Marks the handshake complete and returns the VERSION reply. */
 	client->version_seen = 1;
+	client->extensions = extensions;
 	reply->type = SSH_FXP_VERSION;
 	reply->version = version;
 	return 0;
 }
 
-/* Reports whether reply_type is a valid response for request_type. */
+/* Reports whether reply_type is a valid response for the request. */
 static int
 client_reply_matches(
-	uint8_t request_type,
+	const struct sftp_inflight *request,
 	uint8_t reply_type)
 {
 	/* SSH_FXP_STATUS is valid for every request. */
@@ -1216,7 +1514,7 @@ client_reply_matches(
 		return 1;
 
 	/* Checks the request-specific data-bearing reply type. */
-	switch (request_type) {
+	switch (request->type) {
 	case SSH_FXP_OPEN:
 	case SSH_FXP_OPENDIR:
 		if (reply_type == SSH_FXP_HANDLE)
@@ -1236,6 +1534,15 @@ client_reply_matches(
 	case SSH_FXP_FSTAT:
 	case SSH_FXP_STAT:
 		if (reply_type == SSH_FXP_ATTRS)
+			return 1;
+		return 0;
+	case SSH_FXP_EXTENDED:
+		/* posix-rename and fsync are answered by a status alone. */
+		if (reply_type != SSH_FXP_EXTENDED_REPLY)
+			return 0;
+		if (request->extension == SFTP_CLIENT_STATVFS)
+			return 1;
+		if (request->extension == SFTP_CLIENT_LIMITS)
 			return 1;
 		return 0;
 	default:
@@ -1406,6 +1713,57 @@ client_parse_attrs_reply(
 	if (error != 0) {
 		reply->error = EPROTO;
 		memset(&reply->attrs, 0, sizeof(reply->attrs));
+	}
+}
+
+/* Parses the SSH_FXP_EXTENDED_REPLY of statvfs@openssh.com into reply; bytes after the known fields are passed over. */
+static void
+client_parse_space(
+	struct ssh_reader *reader,
+	struct sftp_client_reply *reply)
+{
+	int error;
+
+	/* The eleven counts in the order of OpenSSH's PROTOCOL document. */
+	reply->space.block_size = ssh_reader_get_u64(reader);
+	reply->space.fragment_size = ssh_reader_get_u64(reader);
+	reply->space.blocks = ssh_reader_get_u64(reader);
+	reply->space.blocks_free = ssh_reader_get_u64(reader);
+	reply->space.blocks_available = ssh_reader_get_u64(reader);
+	reply->space.files = ssh_reader_get_u64(reader);
+	reply->space.files_free = ssh_reader_get_u64(reader);
+	reply->space.files_available = ssh_reader_get_u64(reader);
+	reply->space.id = ssh_reader_get_u64(reader);
+	reply->space.flags = ssh_reader_get_u64(reader);
+	reply->space.name_max = ssh_reader_get_u64(reader);
+
+	/* A reply with less fails only this request. */
+	error = ssh_reader_error(reader);
+	if (error != 0) {
+		reply->error = EPROTO;
+		memset(&reply->space, 0, sizeof(reply->space));
+	}
+}
+
+/* Parses the SSH_FXP_EXTENDED_REPLY of limits@openssh.com into reply; bytes after the known fields are passed over. */
+static void
+client_parse_limits(
+	struct ssh_reader *reader,
+	struct sftp_client_reply *reply)
+{
+	int error;
+
+	/* The four counts in the order of OpenSSH's PROTOCOL document. */
+	reply->limits.packet_max = ssh_reader_get_u64(reader);
+	reply->limits.read_max = ssh_reader_get_u64(reader);
+	reply->limits.write_max = ssh_reader_get_u64(reader);
+	reply->limits.handles_max = ssh_reader_get_u64(reader);
+
+	/* A reply with less fails only this request. */
+	error = ssh_reader_error(reader);
+	if (error != 0) {
+		reply->error = EPROTO;
+		memset(&reply->limits, 0, sizeof(reply->limits));
 	}
 }
 

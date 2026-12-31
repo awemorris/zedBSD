@@ -12,7 +12,8 @@
  * When a table of words is open, splitting runs both the dictionary
  * segmenter (without the user dictionary) and the table's lattice, then
  * chooses per aligned range between them so that everyday words stay with
- * the dictionary while other text uses the table.  Any other clause typed on
+ * the dictionary while other text uses the table, unless the table splits a
+ * range of everyday words much more cheaply.  Any other clause typed on
  * its own uses the table when the table also reads it as one clause that
  * begins with a word it knows, because the dictionary does not order its
  * words by how often they are used; otherwise it stays with the dictionary.
@@ -24,7 +25,14 @@
  * candidate list goes through the dictionaries alone.
  *
  * For an everyday word the dictionary's first candidate goes before the
- * table's, unless the word before a particle decided the table's candidate.
+ * table's, unless the word before a particle decided the table's candidate,
+ * or the table writes its own much more cheaply than the dictionary's: by
+ * less when the words around it are known, except for a conjugated word
+ * (行こう) against a word that is not one.  A word no dictionary has, written
+ * over as many kana of the reading, gives way as it would alone.  A writing
+ * that keeps the honorific お or ご in kana holds against one that reads it
+ * into another word, and so does a whole phrase of the dictionary (道が混む).
+ * A helping verb after て is written in kana (食べてみる, 置いておく).
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -42,6 +50,50 @@
 #define CONVERT_TAILS_MAX	3U
 
 /*
+ * How much cheaper the table's best writing of everyday words may be before
+ * it is taken (256 is one nat): of words typed alone or that the dictionary
+ * writes in kana, and of words with others around them.
+ */
+#ifndef CONVERT_EVERYDAY_MARGIN
+#define CONVERT_EVERYDAY_MARGIN	2048
+#endif
+#ifndef CONVERT_CONTEXT_MARGIN
+#define CONVERT_CONTEXT_MARGIN	896
+#endif
+
+/*
+ * How much cheaper the table's split of a range must be before the split of
+ * the dictionary's everyday words gives way to it (256 is one nat).
+ */
+#define CONVERT_SPLIT_MARGIN	1536
+
+/*
+ * The same margin for a writing that keeps the honorific お or ご in kana
+ * where the table's writing does not; a writing the table does not list
+ * never gives way.
+ */
+#define CONVERT_HONORIFIC_MARGIN	4096
+
+/* The same margin for a whole phrase of the dictionary (道が混む), whose words settle each other. */
+#define CONVERT_PHRASE_MARGIN	4096
+
+/*
+ * How many candidates the table lists at most (ja_lattice_candidates());
+ * LATTICE_CANDIDATES of ja-lattice.c must keep the same value.
+ */
+#define CONVERT_LISTED_MAX	12U
+
+/*
+ * A verb or an adjective that helps the て form before it: its stem, and the
+ * letter and the conjugation its endings follow.
+ */
+struct convert_helper {
+	const char *stem;
+	char letter;
+	enum ja_conjugation conjugation;
+};
+
+/*
  * The lattice of an open table and the scratch arrays reused across
  * conversions.
  *
@@ -54,6 +106,30 @@ struct ja_convert {
 	struct ja_span table_spans[JA_UNITS_MAX];
 	struct ja_text part;
 	struct ja_segment work;
+};
+
+/*
+ * The helping verbs and adjectives that are written in kana after a て form.
+ * The table is read only; 来る has endings of its own (ja-inflect.c) and is
+ * not listed.
+ */
+static const struct convert_helper convert_helpers[] = {
+	{ "い", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "い", 'k', JA_CONJUGATION_GODAN },
+	{ "お", 'k', JA_CONJUGATION_GODAN },
+	{ "お", 'r', JA_CONJUGATION_GODAN },
+	{ "あ", 'r', JA_CONJUGATION_GODAN },
+	{ "や", 'r', JA_CONJUGATION_GODAN },
+	{ "み", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "みせ", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "あげ", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "くれ", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "くださ", 'r', JA_CONJUGATION_GODAN },
+	{ "しま", 'w', JA_CONJUGATION_GODAN },
+	{ "もら", 'w', JA_CONJUGATION_GODAN },
+	{ "いただ", 'k', JA_CONJUGATION_GODAN },
+	{ "ほし", 'i', JA_CONJUGATION_ADJECTIVE },
+	{ "ほし", 'k', JA_CONJUGATION_ADJECTIVE }
 };
 
 static bool convert_code_is_symbol(uint32_t code);
@@ -78,6 +154,17 @@ static size_t convert_find_candidate(const struct ja_segment *segment, const cha
 static void convert_move_candidate(struct ja_segment *segment, size_t from, size_t to);
 static void convert_place_candidate(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, size_t target_pos);
 static void convert_append_body(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t tail_lengths[CONVERT_TAILS_MAX], size_t tail_count);
+static bool convert_after_te(const struct ja_model *model, const struct ja_text *text, size_t start, const struct ja_left *left);
+static bool convert_is_helper(const struct ja_text *text, size_t start, size_t end);
+static void convert_reading_first(const struct ja_text *text, struct ja_segment *listed);
+static void convert_weigh_splits(struct ja_convert *convert, const struct ja_text *text, const struct ja_left *left, const struct ja_user *chosen, size_t dict_count, size_t table_count);
+static bool convert_split_cost(struct ja_convert *convert, const struct ja_text *text, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, const struct ja_span *spans, size_t count, int32_t *cost);
+static size_t convert_own_kana(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
+static size_t convert_ending(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
+static bool convert_is_conjugated(const struct ja_text *text, size_t start, size_t end);
+static bool convert_is_honorific(const char *writing);
+static bool convert_is_phrase(const char *writing);
+static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin, bool absent);
 
 /*
  * Allocates the conversion state and builds the lattice for an open table.
@@ -154,7 +241,8 @@ ja_convert_clear_scratch(
  *
  * Without an open table, delegates directly to ja_segment_split.  With an
  * open table, splits with both the dictionaries (without the user
- * dictionary) and the lattice, then merges each aligned range through
+ * dictionary) and the lattice, weighs the two splits of the ranges of
+ * everyday words, then merges each aligned range through
  * ja_convert_choose_spans.  Returns the number of spans written, up to max.
  */
 size_t
@@ -245,6 +333,9 @@ ja_convert_split(
 		return count;
 	}
 
+	/* Everyday words split where the table reads much cheaper ones are not taken as everyday. */
+	convert_weigh_splits(convert, text, left, chosen, dict_count, table_count);
+
 	/* Chooses per aligned range between the dictionary split and the table split. */
 	count = ja_convert_choose_spans(text,
 					start,
@@ -271,7 +362,9 @@ ja_convert_split(
  * edges also stays with the dictionary, unless the table reads the piece as
  * one span that begins with a word it knows.  Every other range stays with
  * the table.  Spans made solely of sentence-ending marks always receive
- * JA_SPAN_DICTIONARY.  Returns the number of spans written, up to max.
+ * JA_SPAN_DICTIONARY.  A dictionary span keeps the number of the table's word
+ * that begins where it does, for the span before it.  Returns the number of
+ * spans written, up to max.
  */
 size_t
 ja_convert_choose_spans(
@@ -420,18 +513,26 @@ ja_convert_choose_spans(
 
 		/* Copies the chosen side's spans into the output with their source tags. */
 		if (use_dict) {
+			j = n_from;
 			for (i = o_from; i < o_to; i++) {
 				if (out_count >= max) {
 					truncated = true;
 					break;
 				}
 
+				/* Finds the table's span that begins here, if one does. */
+				while (j + 1U < n_to && table_spans[j].start < dict_spans[i].start)
+					j++;
+
 				chosen = dict_spans[i];
 				chosen.first_lexeme = 0;
+				if (table_spans[j].start == chosen.start && table_spans[j].first_lexeme != JA_MODEL_WORD_UNKNOWN)
+					chosen.first_lexeme = table_spans[j].first_lexeme;
 				chosen.last_lexeme = 0;
 				chosen.user_choice = false;
 				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
 				if (span_marks) {
+					chosen.first_lexeme = 0;
 					chosen.source = JA_SPAN_DICTIONARY;
 				} else {
 					chosen.source = JA_SPAN_EVERYDAY;
@@ -540,10 +641,26 @@ ja_convert_candidates(
 	size_t found;
 	size_t before;
 	size_t kept;
+	size_t listed_limit;
+	size_t ending;
+	size_t table_ending;
 	size_t i;
 	uint32_t alone_attached_class;
+	int32_t margin;
+	bool absent;
+	bool conjugated;
+	bool honorific;
+	bool table_honorific;
+	bool phrase;
+	bool cheaper;
+	size_t own_kana;
+	size_t table_kana;
+	size_t table_in_dictionary;
 	bool promote_dict;
 	bool across_wins;
+	bool dictionary_listed;
+	bool after_te;
+	bool helping;
 	bool alone_fits;
 	bool kana_copy;
 	bool is_tail;
@@ -635,7 +752,13 @@ ja_convert_candidates(
 		}
 	}
 
-	/* Lists the lattice's candidates up to limit (which may be zero). */
+	/*
+	 * Lists the lattice's candidates up to limit (which may be zero).  An
+	 * everyday span lists them all, to price the dictionary's writing.
+	 */
+	listed_limit = limit;
+	if (source == JA_SPAN_EVERYDAY)
+		listed_limit = IME_CANDIDATES_MAX;
 	ja_lattice_candidates(convert->lattice,
 			      text,
 			      segment->start,
@@ -643,8 +766,104 @@ ja_convert_candidates(
 			      left,
 			      right,
 			      chosen,
-			      limit,
+			      listed_limit,
 			      segment);
+
+	/* The dictionary's candidates are listed without the user dictionary into scratch, once. */
+	dict_lexicon = core->lexicon;
+	dict_lexicon.user = NULL;
+	work = &convert->work;
+	work->start = segment->start;
+	work->end = segment->end;
+	dictionary_listed = false;
+
+	/*
+	 * A helping verb after て is written in kana, and any other everyday span
+	 * the table writes much more cheaply is read as the table's.
+	 */
+	if (source == JA_SPAN_EVERYDAY &&
+	    segment->candidate_count != 0U &&
+	    !segment->words[0].user_choice) {
+		ja_segment_candidates(&dict_lexicon, text, work);
+		dictionary_listed = true;
+
+		/* Tells a helping verb: one of its forms, after a て form. */
+		helping = false;
+		after_te = convert_after_te(&core->model, text, segment->start, left);
+		if (after_te)
+			helping = convert_is_helper(text, segment->start, segment->end);
+
+		if (helping) {
+			/* The reading leads the dictionary's candidates and so the list. */
+			convert_reading_first(text, work);
+		} else if (work->candidate_count != 0U) {
+			/* The words around it decide sooner than its own cost, but not against a word written in kana. */
+			margin = CONVERT_CONTEXT_MARGIN;
+			absent = false;
+			candidate = work->candidates[0];
+			candidate_length = strlen(candidate);
+			kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+
+			/* A word alone, or one the dictionary writes in kana, keeps the whole margin. */
+			if (kana_copy ||
+			    (right == 0U &&
+			     (left == NULL || left->surface == NULL))) {
+				margin = CONVERT_EVERYDAY_MARGIN;
+			} else {
+				/* Counts the kana the dictionary's and the table's first writings end with. */
+				ending = convert_ending(text, segment, candidate);
+				table_ending = convert_ending(text, segment, segment->candidates[0]);
+
+				/*
+				 * A writing missing from the table's list is priced only when it ends with
+				 * okurigana and the table's does not.
+				 */
+				if (ending != 0U && table_ending == 0U)
+					absent = true;
+
+				/* A conjugated word gives way to a word that is not one no sooner than it does alone. */
+				conjugated = convert_is_conjugated(text, segment->end - ending, segment->end);
+				if (conjugated && table_ending == 0U)
+					margin = CONVERT_EVERYDAY_MARGIN;
+
+				/* A word no dictionary has, over as many kana, is no likelier than it is alone. */
+				own_kana = convert_own_kana(text, segment, candidate);
+				table_kana = convert_own_kana(text, segment, segment->candidates[0]);
+				table_in_dictionary = convert_find_candidate(work, segment->candidates[0], strlen(segment->candidates[0]));
+				if (!conjugated && own_kana == table_kana && table_in_dictionary >= work->candidate_count)
+					margin = CONVERT_EVERYDAY_MARGIN;
+
+				/* An honorific the dictionary keeps in kana, which the table reads into another word. */
+				honorific = convert_is_honorific(candidate);
+				table_honorific = convert_is_honorific(segment->candidates[0]);
+				if (honorific && !table_honorific) {
+					margin = CONVERT_HONORIFIC_MARGIN;
+					absent = false;
+				}
+			}
+
+			/* A phrase of the dictionary, alone or not, whose words settle each other. */
+			phrase = convert_is_phrase(candidate);
+			if (phrase) {
+				margin = CONVERT_PHRASE_MARGIN;
+				absent = false;
+			}
+
+			/* Takes the table's writing when the dictionary's is that much dearer. */
+			cheaper = convert_table_cheaper(segment, candidate, margin, absent);
+			if (cheaper)
+				source = JA_SPAN_TABLE;
+		}
+	}
+
+	/* Drops what was listed only for the price; a limit of zero lists one. */
+	if (listed_limit != limit) {
+		kept = limit;
+		if (kept == 0U)
+			kept = 1U;
+		if (segment->candidate_count > kept)
+			segment->candidate_count = kept;
+	}
 
 	/*
 	 * At the start of a sentence, a standalone choice for the content part
@@ -699,13 +918,9 @@ ja_convert_candidates(
 		}
 	}
 
-	/* Lists the dictionary's candidates without the user dictionary into scratch. */
-	dict_lexicon = core->lexicon;
-	dict_lexicon.user = NULL;
-	work = &convert->work;
-	work->start = segment->start;
-	work->end = segment->end;
-	ja_segment_candidates(&dict_lexicon, text, work);
+	/* Lists the dictionary's candidates unless the price already listed them. */
+	if (!dictionary_listed)
+		ja_segment_candidates(&dict_lexicon, text, work);
 
 	/*
 	 * Decides whether the dictionary's first candidate belongs at the front.
@@ -2159,10 +2374,8 @@ convert_span_right(
 	if (index + 1U >= count)
 		return 0U;
 
-	/* Adjacent table spans pass the next span's first word when known. */
-	if (spans[index].source == JA_SPAN_TABLE &&
-	    spans[index + 1U].source == JA_SPAN_TABLE &&
-	    spans[index + 1U].first_lexeme != 0U)
+	/* The next span's first word, when the table knows it. */
+	if (spans[index + 1U].first_lexeme != 0U)
 		return spans[index + 1U].first_lexeme;
 
 	/* Otherwise leaves the right-side word undecided. */
@@ -2565,4 +2778,509 @@ convert_append_body(
 	added = ja_segment_add_candidate(segment, candidate, length);
 	if (added && segment->candidate_count > before)
 		ja_lattice_describe(lattice, text, segment, before);
+}
+
+/*
+ * Compares the two splits of each smallest aligned range whose dictionary
+ * spans are all everyday but cut otherwise than the table's, and drops the
+ * everyday flag of those spans when the table's split is cheaper by more
+ * than CONVERT_SPLIT_MARGIN, so that ja_convert_choose_spans() takes the
+ * table's (似合って, not に会って).  Uses the scratch segment.
+ */
+static void
+convert_weigh_splits(
+	struct ja_convert *convert,
+	const struct ja_text *text,
+	const struct ja_left *left,
+	const struct ja_user *chosen,
+	size_t dict_count,
+	size_t table_count)
+{
+	struct ja_span *dict;
+	const struct ja_span *table;
+	const struct ja_left *before;
+	struct ja_left previous;
+	char buffer[IME_CANDIDATE_MAX];
+	size_t dict_from;
+	size_t table_from;
+	size_t dict_to;
+	size_t table_to;
+	size_t i;
+	uint32_t right;
+	int32_t dict_cost;
+	int32_t table_cost;
+	bool everyday;
+	bool marks;
+	bool priced;
+
+	/* Walks both splits together, one aligned range at a time. */
+	dict = convert->dict_spans;
+	table = convert->table_spans;
+	dict_to = 0;
+	table_to = 0;
+	while (dict_to < dict_count && table_to < table_count) {
+		/* Takes one span of each split, then more of the one that ends first until both end together. */
+		dict_from = dict_to;
+		table_from = table_to;
+		dict_to++;
+		table_to++;
+		while (dict[dict_to - 1U].end != table[table_to - 1U].end) {
+			/* A split with nothing left leaves the rest as it is. */
+			if (dict[dict_to - 1U].end < table[table_to - 1U].end) {
+				if (dict_to >= dict_count)
+					return;
+
+				dict_to++;
+			} else {
+				if (table_to >= table_count)
+					return;
+
+				table_to++;
+			}
+		}
+
+		/* The same single span is no other split. */
+		if (dict_to - dict_from == 1U && table_to - table_from == 1U)
+			continue;
+
+		/* Only everyday words are taken before the table's. */
+		everyday = true;
+		for (i = dict_from; i < dict_to; i++) {
+			if (!dict[i].everyday)
+				everyday = false;
+		}
+
+		if (!everyday)
+			continue;
+
+		/* A range with a mark in it has no price. */
+		marks = ja_convert_range_has_mark(text, dict[dict_from].start, dict[dict_to - 1U].end);
+		if (marks)
+			continue;
+
+		/* The word before the range: the caller's, or the last word of the table's span there. */
+		before = NULL;
+		if (table_from == 0U) {
+			before = left;
+		} else {
+			/* A mark before the range leaves it at the start of a sentence. */
+			marks = ja_convert_range_all_marks(text, table[table_from - 1U].start, table[table_from - 1U].end);
+			if (!marks) {
+				/* Writes the table's span before and takes its last word. */
+				convert->work.start = table[table_from - 1U].start;
+				convert->work.end = table[table_from - 1U].end;
+				ja_lattice_candidates(convert->lattice, text, convert->work.start, convert->work.end,
+						      NULL, UINT32_MAX, chosen, 1U, &convert->work);
+				ja_convert_segment_left(text, &convert->work, &previous, buffer);
+				before = &previous;
+			}
+		}
+
+		/* The word after it: the table's, undecided when it has no number, or the end of the sentence. */
+		right = 0;
+		if (table_to < table_count) {
+			right = table[table_to].first_lexeme;
+			if (right == JA_MODEL_WORD_UNKNOWN)
+				right = UINT32_MAX;
+		}
+
+		/* Prices the dictionary's split between the words around the range. */
+		priced = convert_split_cost(convert, text, before, right, chosen, dict + dict_from, dict_to - dict_from, &dict_cost);
+		if (!priced)
+			continue;
+
+		/* Prices the table's split between the same words. */
+		priced = convert_split_cost(convert, text, before, right, chosen, table + table_from, table_to - table_from, &table_cost);
+		if (!priced)
+			continue;
+
+		/* A much cheaper split of the table leaves the range to it. */
+		if (dict_cost - table_cost > CONVERT_SPLIT_MARGIN) {
+			for (i = dict_from; i < dict_to; i++)
+				dict[i].everyday = false;
+		}
+	}
+}
+
+/*
+ * Adds up the table's cheapest writing of each span of a split, each priced
+ * after the one before it, between the words left and right of the split.
+ * Returns false when the table has no writing for a span.  The sum is of at
+ * most JA_UNITS_MAX clauses and fits.
+ */
+static bool
+convert_split_cost(
+	struct ja_convert *convert,
+	const struct ja_text *text,
+	const struct ja_left *left,
+	uint32_t right,
+	const struct ja_user *chosen,
+	const struct ja_span *spans,
+	size_t count,
+	int32_t *cost)
+{
+	struct ja_left previous;
+	const struct ja_left *before;
+	char buffer[IME_CANDIDATE_MAX];
+	size_t i;
+	uint32_t after;
+
+	/* Prices each span; only the last has a word decided after it. */
+	*cost = 0;
+	before = left;
+	for (i = 0; i < count; i++) {
+		/* The word after the split is known to its last span alone. */
+		after = UINT32_MAX;
+		if (i + 1U == count)
+			after = right;
+
+		/* Writes the span the table's cheapest way. */
+		convert->work.start = spans[i].start;
+		convert->work.end = spans[i].end;
+		ja_lattice_candidates(convert->lattice, text, spans[i].start, spans[i].end,
+				      before, after, chosen, 1U, &convert->work);
+		if (convert->work.candidate_count == 0U)
+			return false;
+
+		*cost += convert->work.words[0].cost;
+
+		/* Its last word is before the next span; the candidate is copied before the segment is used again. */
+		ja_convert_segment_left(text, &convert->work, &previous, buffer);
+		before = &previous;
+	}
+
+	/* Succeeded: the whole split has a price. */
+	return true;
+}
+
+/*
+ * Counts the characters of the reading that a writing ends with as typed, a
+ * particle among them: the kana after its last kanji (2 of 行こう, 1 of 版は),
+ * or the whole of a writing all in hiragana.
+ */
+static size_t
+convert_own_kana(
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	const char *writing)
+{
+	size_t position;
+	size_t unit;
+	size_t used;
+	uint32_t code;
+	uint32_t reading_code;
+
+	/* Walks back while the writing has the reading's own kana, each of three bytes. */
+	position = strlen(writing);
+	unit = segment->end;
+	while (unit > segment->start && position >= 3U) {
+		/* Reads the writing's last character and the reading's unit beside it. */
+		code = 0;
+		used = ja_utf8_decode(writing + position - 3U, 3U, &code);
+		reading_code = convert_unit_code(text, unit - 1U);
+
+		/* A kanji or another character ends the kana. */
+		if (used != 3U || code != reading_code)
+			break;
+
+		position -= 3U;
+		unit--;
+	}
+
+	/* Succeeded: the characters walked over. */
+	return segment->end - unit;
+}
+
+/*
+ * Counts the okurigana a writing ends with: its kana after its last kanji
+ * as typed (2 of 行こう), where a particle alone after the kanji is not
+ * counted (版は has 0) and a writing all in hiragana counts whole.
+ */
+static size_t
+convert_ending(
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	const char *writing)
+{
+	size_t kana;
+	size_t unit;
+	bool particle;
+
+	/* A particle after the kanji is no part of the word; each kana is three bytes. */
+	kana = convert_own_kana(text, segment, writing);
+	unit = segment->end - kana;
+	if (kana != 0U && strlen(writing) != kana * 3U) {
+		particle = ja_is_particle(text, unit, segment->end);
+		if (particle)
+			return 0;
+	}
+
+	return kana;
+}
+
+/*
+ * Tells whether the kana after a word's last kanji show that it is
+ * conjugated: た (来た), or more than one kana before any particle (行こう).
+ * One other kana may as well end a noun (話し) or a plain form that shares
+ * its reading with a noun (焼く, 役).
+ */
+static bool
+convert_is_conjugated(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	uint32_t code;
+	bool particle;
+
+	/* No kana follow the kanji. */
+	if (start >= end)
+		return false;
+
+	/* Reads the first of those kana: た writes the past. */
+	code = convert_unit_code(text, start);
+	if (code == 0x305fU)
+		return true;
+
+	/* One kana alone. */
+	if (start + 1U == end)
+		return false;
+
+	/* One kana and a particle after it. */
+	particle = ja_is_particle(text, start + 1U, end);
+	if (particle)
+		return false;
+
+	/* Succeeded: two kana or more before any particle. */
+	return true;
+}
+
+/*
+ * Tells whether a writing begins with the honorific お or ご written in kana.
+ */
+static bool
+convert_is_honorific(
+	const char *writing)
+{
+	int differs_o;
+	int differs_go;
+
+	differs_o = strncmp(writing, "お", strlen("お"));
+	differs_go = strncmp(writing, "ご", strlen("ご"));
+	if (differs_o != 0 && differs_go != 0)
+		return false;
+
+	/* Succeeded: it begins with one. */
+	return true;
+}
+
+/*
+ * Tells whether a writing is a phrase: を, が or に with a character other
+ * than hiragana on both sides of it (道が混む, 肩が凝る).
+ */
+static bool
+convert_is_phrase(
+	const char *writing)
+{
+	size_t length;
+	size_t position;
+	size_t used;
+	uint32_t code;
+	bool hiragana;
+	bool word_before;
+	bool particle_before;
+
+	/* Walks the characters, each beside the one before it. */
+	length = strlen(writing);
+	word_before = false;
+	particle_before = false;
+	for (position = 0; position < length; position += used) {
+		code = 0;
+		used = ja_utf8_decode(writing + position, length - position, &code);
+		if (used == 0U)
+			return false;
+
+		/* A word follows a particle that follows a word. */
+		hiragana = ja_is_hiragana(code);
+		if (particle_before && !hiragana)
+			return true;
+
+		/* を, が and に join the words of a phrase. */
+		particle_before = false;
+		if (word_before && (code == 0x3092U || code == 0x304cU || code == 0x306bU))
+			particle_before = true;
+
+		word_before = !hiragana;
+	}
+
+	/* No particle has a word on both sides. */
+	return false;
+}
+
+/*
+ * Whether the table writes a range so much more cheaply than the dictionary's
+ * writing of it that the table's writing is taken: by more than margin.
+ * listed holds the table's candidates of the range.  A writing the table has
+ * no word for is kept; one missing from a full list is judged by the last on
+ * the list when absent is set, else kept.
+ */
+static bool
+convert_table_cheaper(
+	const struct ja_segment *listed,
+	const char *writing,
+	int32_t margin,
+	bool absent)
+{
+	const struct ja_candidate_words *last;
+	size_t i;
+	int differs;
+
+	/* The dictionary's writing among the table's, with a word the table knows. */
+	for (i = 0; i < listed->candidate_count; i++) {
+		differs = strcmp(listed->candidates[i], writing);
+		if (differs != 0)
+			continue;
+		if (!listed->words[i].content_known)
+			return false;
+		if (listed->words[i].cost - listed->words[0].cost > margin)
+			return true;
+		return false;
+	}
+
+	/* The writing costs more than the last of a full list, so it is dearer still. */
+	if (absent && listed->candidate_count >= CONVERT_LISTED_MAX) {
+		last = &listed->words[listed->candidate_count - 1U];
+		if (last->cost - listed->words[0].cost > margin)
+			return true;
+	}
+
+	/* The table gives no price for it. */
+	return false;
+}
+
+/*
+ * Whether the word left of a range is the て or で of a て form (行って,
+ * 読んで), not the particle で nor a word that only ends so (初めて).
+ */
+static bool
+convert_after_te(
+	const struct ja_model *model,
+	const struct ja_text *text,
+	size_t start,
+	const struct ja_left *left)
+{
+	size_t end;
+	uint32_t place;
+	int differs;
+	bool particle;
+	bool matched;
+
+	/* Nothing is before the start of a sentence. */
+	if (left == NULL || left->surface == NULL)
+		return false;
+
+	/* The て is a word of its own. */
+	differs = strcmp(left->surface, "て");
+	if (differs == 0)
+		return true;
+
+	/* The voiced one shares its writing with the particle, which the table lists as one. */
+	differs = strcmp(left->surface, "で");
+	if (differs == 0 && left->lexeme > JA_MODEL_WORD_SYMBOL) {
+		particle = ja_model_particle(model, left->lexeme, &place);
+		if (particle)
+			return false;
+
+		/* Succeeded: a で the table does not keep as a particle. */
+		return true;
+	}
+
+	/* なって may be read as な and the particle って. */
+	differs = strcmp(left->surface, "って");
+	if (differs == 0 && start >= 3U) {
+		matched = ja_text_match(text, start - 3U, "なって", &end);
+		if (matched)
+			return true;
+	}
+
+	/* Another word. */
+	return false;
+}
+
+/*
+ * Whether a range reads as a form of a helping verb with the particles after
+ * it (みます, おいたので, くれた).
+ */
+static bool
+convert_is_helper(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	bool ends[JA_UNITS_MAX + 1U];
+	bool tails[JA_UNITS_MAX + 1U];
+	size_t stem_end;
+	size_t i;
+	bool matched;
+
+	/* Marks where the forms of 来る can end. */
+	memset(ends, 0, sizeof(ends));
+	ja_inflect_kuru_ends(text, start, ends);
+
+	/* Adds where the forms of each listed verb can end. */
+	for (i = 0; i < sizeof(convert_helpers) / sizeof(convert_helpers[0]); i++) {
+		matched = ja_text_match(text, start, convert_helpers[i].stem, &stem_end);
+		if (matched)
+			ja_inflect_conjugated_ends(text, stem_end, convert_helpers[i].letter, convert_helpers[i].conjugation, ends);
+	}
+
+	/* One of the forms must reach the end, with particles or without. */
+	for (i = start + 1U; i <= end; i++) {
+		if (!ends[i])
+			continue;
+
+		/* Marks where the particles after this form can end. */
+		memset(tails, 0, sizeof(tails));
+		ja_particle_ends(text, i, tails);
+		if (tails[end])
+			return true;
+	}
+
+	/* No helping verb. */
+	return false;
+}
+
+/*
+ * Puts the reading as typed before a segment's other candidates.  A reading
+ * too long to be a candidate leaves the list as it is.
+ */
+static void
+convert_reading_first(
+	const struct ja_text *text,
+	struct ja_segment *listed)
+{
+	const char *reading;
+	size_t length;
+	size_t found;
+	bool added;
+
+	/* Looks for the reading among the candidates. */
+	reading = text->bytes + text->offsets[listed->start];
+	length = text->offsets[listed->end] - text->offsets[listed->start];
+	found = convert_find_candidate(listed, reading, length);
+
+	/* Adds it at the end; it takes the last place of a full list that lacks it. */
+	if (found >= listed->candidate_count) {
+		if (listed->candidate_count >= IME_CANDIDATES_MAX)
+			listed->candidate_count = IME_CANDIDATES_MAX - 1U;
+
+		added = ja_segment_add_candidate(listed, reading, length);
+		if (!added)
+			return;
+
+		found = listed->candidate_count - 1U;
+	}
+
+	/* The others keep their order. */
+	convert_move_candidate(listed, found, 0U);
 }

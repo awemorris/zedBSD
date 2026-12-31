@@ -65,7 +65,7 @@ compile ui "$ui" \
 base="-O1 -g -Wall -Werror -D_GNU_SOURCE -I$out/include -I. -I$kl"
 compile kl "$base" \
 	$kl/settings-cache.c $kl/settings-app.c $kl/translate-follow.c $kl/translate.c \
-	$kl/scroll.c $kl/recent.c userland/desktop/settings-keys/settings-keys.c
+	$kl/scroll.c $kl/scroll-pad.c $kl/recent.c userland/desktop/settings-keys/settings-keys.c
 compile thr "$base -std=gnu17" $kl/platform/thread-posix.c
 compile ol "-O1 -g -std=gnu11 -Wall -Werror -D_GNU_SOURCE -I$out/include -I. -include tests/accountd-peer-host.h" \
 	userland/desktop/libonline/control.c userland/desktop/libonline/words.c userland/desktop/libonline/detail.c
@@ -84,6 +84,8 @@ for file in $src/*.c; do
 	esac
 	compile se "$se_flags" "$file"
 done
+
+compile ow "$base ${EXTRA_CFLAGS:-}" userland/desktop/open-with/open-with.c
 
 host_flags="-O1 -g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -D_GNU_SOURCE -I$out/include -I$src -I$kl -I."
 compile host "$host_flags" tests/settings-host-render.c tests/settings-host-stubs.c

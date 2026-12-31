@@ -31,7 +31,11 @@
  * sign-in codes, off until the user allows it in Mail.
  * notify.allow.<application> lets an application's notifications show, on
  * unless the user turns it off on Settings' Notifications page (Mail,
- * Calendar, Phone, Browser).  phone.backend chooses the phone's backend:
+ * Calendar, Phone, Browser).  calendar.background is 1 while the compositor
+ * keeps calendarsync running without an account, for the alarms of this
+ * computer's events: on at first, set by Calendar as it has alarms to come,
+ * and turned off by calendarsync when there is none.
+ * phone.backend chooses the phone's backend:
  * 0 none, 1 loopback (the tests' and a demo's), 2 the paired phone by
  * Bluetooth (set by Settings' "Use as phone").  The one pointer setting of
  * before (pointer.*) is only read, to be moved to the mouse's
@@ -48,6 +52,11 @@
  * its screen (0 never, which it is unless chosen).
  * desktop.look is the look the next login draws: 0 the glass look, 1 the
  * solid look (glass without blur, wallpaper or see-through panels).
+ * recording.sound is 1 while a screen recording is to take the system's
+ * sound (the choice of the recording's panel), recording.full 1 while it is
+ * recorded at the display's own size; the microphone is never kept.
+ * recording.range is what a recording takes: 0 the screen, 1 an area of it
+ * (2, a window, is read as the screen until it can be chosen).
  * terminal.font and terminal.fallback-font are the font files the
  * terminal draws with (empty: its own), terminal.columns and
  * terminal.rows the grid its window opens with, and terminal.term the
@@ -67,6 +76,7 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "mouse.natural", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, KL_SETTINGS_KEY_KEPT },
 	{ "touchpad.speed", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 25, 300, 100, KL_SETTINGS_KEY_KEPT },
 	{ "touchpad.acceleration", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 3, 2, KL_SETTINGS_KEY_KEPT },
+	{ "touchpad.scroll-speed", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 25, 300, 100, KL_SETTINGS_KEY_KEPT },
 	{ "touchpad.natural", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "pointer.speed", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 25, 300, 100, KL_SETTINGS_KEY_KEPT | KL_SETTINGS_KEY_READ_ONLY },
 	{ "pointer.natural", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, KL_SETTINGS_KEY_KEPT | KL_SETTINGS_KEY_READ_ONLY },
@@ -89,6 +99,10 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "notify.allow.calendar", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "notify.allow.phone", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "notify.allow.browser", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
+	{ "calendar.background", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
+	{ "recording.sound", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
+	{ "recording.full", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, KL_SETTINGS_KEY_KEPT },
+	{ "recording.range", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 2, 0, KL_SETTINGS_KEY_KEPT },
 	{ "phone.backend", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 2, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.ac", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.battery", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },
@@ -114,6 +128,12 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "notes.clean-copy-told", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, 0U },
 	{ "mailer.pane.folders", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "mailer.pane.messages", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
+	{ "browser.pane.library", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
+	{ "calculator.angle", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 1, 0, 0U },
+	{ "calculator.history-kept", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, 0U },
+	{ "calculator.history-shown", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, 0U },
+	{ "calculator.pane.history", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
+	{ "calculator.scientific", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, 0U },
 	{ "calendar.pane.calendars", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "calendar.pane.panel", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "music.pane.albums", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },

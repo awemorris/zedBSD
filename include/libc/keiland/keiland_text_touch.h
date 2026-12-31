@@ -25,15 +25,20 @@ struct kl_text;
 struct kl_theme;
 
 /*
- * The touch of a view of editable text (text-touch.c): in a text editor's
- * body and a text field, one finger's drag selects and two fingers scroll.
+ * The touch of a view of editable text (text-touch.c): a text editor's
+ * body, a text field and a text area.
  *
- * A tap puts the caret, a double tap selects a word, one finger's drag
- * selects from where it touched (the content scrolls by itself while the
- * finger is near the view's edge), and a long press asks for the context
- * menu.  A selection made by touch shows a handle at each end; dragging a
- * handle moves that end.  Two fingers are the scroll's (kl_ui gives them
- * to it).
+ * Under kl_ui one finger's drag scrolls the text, which flies on after the
+ * lift.  A tap puts the caret, a double tap selects a word, and a long press
+ * on text selects the word under it; the finger that goes on dragging then
+ * moves the selection's end (the content scrolls by itself while the finger
+ * is near the view's edge).  A long press on empty space asks for the
+ * context menu.  A selection made by touch shows a handle at each end;
+ * dragging a handle moves that end.  A tap inside the selection shows or
+ * hides the bar of editing buttons.
+ *
+ * A program that hands the fingers out on its own may make one finger's drag
+ * select instead (kl_text_touch_drag_begin, _drag and _drag_end).
  *
  * The view gives three answers in its content's coordinates (the scroll
  * already undone): the text position nearest a point, the caret's

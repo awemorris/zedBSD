@@ -92,9 +92,14 @@ static void test_known_zero_and_idle_exit(void);
 static void test_accountd_sync_hardening_and_urgent(void);
 static void test_missing_adoption_and_returned(void);
 static void test_pause_persistence_and_resume(void);
+static void test_pause_and_resume_while_running(void);
+static int64_t get_server_requests(unsigned ctrl_port);
 static void test_extra_accounts_and_restart_order(void);
 static void test_apart_offline_isolation(void);
 static void test_damaged_newer_and_eio(void);
+static void start_waiting_round(const char *name, char *home, size_t room, pid_t *acct_pid, pid_t *daemon_pid, struct ol_watch **watch_out);
+static void test_command_while_waiting(void);
+static void test_command_order(void);
 
 int
 main(
@@ -123,9 +128,12 @@ main(
 	test_accountd_sync_hardening_and_urgent();
 	test_missing_adoption_and_returned();
 	test_pause_persistence_and_resume();
+	test_pause_and_resume_while_running();
 	test_extra_accounts_and_restart_order();
 	test_apart_offline_isolation();
 	test_damaged_newer_and_eio();
+	test_command_while_waiting();
+	test_command_order();
 
 	if (test_failures != 0) {
 		printf("online-daemon: FAIL (%d)\n", test_failures);
@@ -1140,6 +1148,184 @@ test_pause_persistence_and_resume(void)
 	stop_proc_sigterm(acct_pid, NULL, NULL);
 }
 
+/* Returns how many requests the service has had since its last reset, or -1. */
+static int64_t
+get_server_requests(
+	unsigned ctrl_port)
+{
+	char *out;
+	struct mj_value *root;
+	int64_t total;
+	int error;
+
+	out = NULL;
+	error = ctrl_http(ctrl_port, "GET", "/stats", NULL, &out);
+	if (error != 0 || out == NULL)
+		return -1;
+	root = NULL;
+	error = ol_json_parse(out, strlen(out), &root);
+	free(out);
+	if (error != 0)
+		return -1;
+	total = -1;
+	(void)ol_json_integer(root, "total_requests", &total);
+	mj_free(root);
+
+	/* Succeeded: the count is read. */
+	return total;
+}
+
+/*
+ * A pause and a resume of a daemon that keeps running: no request goes out
+ * while it is paused, a call in progress is cut, and the calls after the
+ * resume reach the service again.
+ */
+static void
+test_pause_and_resume_while_running(void)
+{
+	char home[256];
+	char acct_sock[512];
+	char acct_file[512];
+	const char *kinds[1] = { "sample" };
+	pid_t acct_pid;
+	pid_t d1;
+	struct ol_watch *w;
+	char *ans;
+	int64_t base_created;
+	int64_t created;
+	int64_t dups;
+	int64_t before;
+	int64_t after;
+	int64_t deadline;
+	uint32_t request;
+	int found;
+	int i;
+
+	printf("== test_pause_and_resume_while_running\n");
+	(void)snprintf(home, sizeof(home), "%s/9", work_dir);
+	mkdir_p(home);
+	(void)snprintf(acct_sock, sizeof(acct_sock), "%s/acct.sock", home);
+	(void)snprintf(acct_file, sizeof(acct_file), "%s/accts.txt", home);
+	write_file_str(acct_file, ID_A "\t1\t1\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+
+	reset_sample_server(main_ctrl_port, NULL, 1);
+	base_created = 0;
+	dups = 0;
+	(void)get_server_stats(main_ctrl_port, &base_created, &dups);
+	start_acct_fake(acct_sock, acct_file, &acct_pid);
+	CHECK(start_sample_daemon(home, acct_sock, &d1) == 0);
+	(void)setenv("HOME", home, 1);
+
+	w = NULL;
+	CHECK(ol_watch_open(kinds, 1U, "test", on_watch_notify, NULL, &w) == 0);
+	CHECK(wait_status_cond(w, ID_A, "idle", 0, 5000) == 1);
+
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_PAUSE, "{}", 2000, &ans) == 0);
+	CHECK(json_err_code(ans) == 0);
+	free(ans);
+	CHECK(wait_status_cond(w, ID_A, "paused", 1, 3000) == 1);
+	sleep_ms(200);
+
+	/* A change on each side while paused makes no request. */
+	before = get_server_requests(main_ctrl_port);
+	add_sample_item(main_ctrl_port, "live-1", "live one");
+	CHECK(enqueue_local_change(home, ID_A, SAMPLE_OP_CREATE, "new-l1", "live-local-1", NULL) == 0);
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_TAKE, "{\"account\":\"" ID_A "\"}", 2000, &ans) == 0);
+	free(ans);
+	sleep_ms(400);
+	after = get_server_requests(main_ctrl_port);
+	CHECK(before >= 0 && after == before);
+
+	/* Resumed, the same process fetches and sends. */
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_RESUME, "{}", 2000, &ans) == 0);
+	CHECK(json_err_code(ans) == 0);
+	free(ans);
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_SYNC, "{}", 2000, &ans) == 0);
+	free(ans);
+	found = 0;
+	created = -1;
+	deadline = mono_ms() + 5000;
+	while (mono_ms() < deadline) {
+		found = db_has_key(home, ID_A, "i/items/live-1", NULL);
+		(void)get_server_stats(main_ctrl_port, &created, &dups);
+		if (found == 1 && created == base_created + 1)
+			break;
+		sleep_ms(30);
+	}
+	CHECK(found == 1);
+	CHECK(created == base_created + 1 && dups == 0);
+
+	/*
+	 * A pause cuts the call in progress: the service holds its answer for
+	 * five seconds, and the fetch after the resume is done well before.
+	 */
+	reset_sample_server(main_ctrl_port,
+		"{\"rules\":[{\"method\":\"GET\",\"path\":\"/v1/items/changes\",\"count\":1,\"do\":{\"delay_ms\":5000}}]}",
+		1);
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_SYNC, "{}", 2000, &ans) == 0);
+	free(ans);
+	sleep_ms(300);
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_PAUSE, "{}", 2000, &ans) == 0);
+	free(ans);
+	sleep_ms(300);
+	add_sample_item(main_ctrl_port, "live-2", "live two");
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_RESUME, "{}", 2000, &ans) == 0);
+	free(ans);
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_SYNC, "{}", 2000, &ans) == 0);
+	free(ans);
+	found = 0;
+	deadline = mono_ms() + 3000;
+	while (mono_ms() < deadline) {
+		found = db_has_key(home, ID_A, "i/items/live-2", NULL);
+		if (found == 1)
+			break;
+		sleep_ms(30);
+	}
+	CHECK(found == 1);
+
+	/* Pause and resume at once, over and over, while calls are running. */
+	reset_sample_server(main_ctrl_port,
+		"{\"rules\":[{\"method\":\"GET\",\"path\":\"/v1/items/changes\",\"count\":null,\"do\":{\"delay_ms\":100}}]}",
+		1);
+	for (i = 0; i < 40; i++) {
+		request = 0U;
+		CHECK(ol_watch_send(w, 0U, OL_OP_SYNC, "{}", &request) == 0);
+		sleep_ms((i % 8) * 20);
+		ans = NULL;
+		CHECK(send_sync_and_wait(w, OL_OP_PAUSE, "{}", 2000, &ans) == 0);
+		free(ans);
+		ans = NULL;
+		CHECK(send_sync_and_wait(w, OL_OP_RESUME, "{}", 2000, &ans) == 0);
+		free(ans);
+	}
+	reset_sample_server(main_ctrl_port, NULL, 1);
+	add_sample_item(main_ctrl_port, "live-3", "live three");
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_SYNC, "{}", 2000, &ans) == 0);
+	free(ans);
+	found = 0;
+	deadline = mono_ms() + 5000;
+	while (mono_ms() < deadline) {
+		found = db_has_key(home, ID_A, "i/items/live-3", NULL);
+		if (found == 1)
+			break;
+		sleep_ms(30);
+	}
+	CHECK(found == 1);
+
+	ol_watch_close(w);
+	stop_proc_sigterm(d1, NULL, NULL);
+	stop_proc_sigterm(acct_pid, NULL, NULL);
+}
+
 static void
 test_extra_accounts_and_restart_order(void)
 {
@@ -1459,4 +1645,145 @@ test_damaged_newer_and_eio(void)
 	ol_watch_close(w);
 	stop_proc_sigterm(d1, NULL, NULL);
 	stop_proc_sigterm(acct_pid, NULL, NULL);
+}
+
+/*
+ * A sample daemon whose round waits in the session for a service that refused
+ * it for two minutes: what a command asks for then has to be answered anyway.
+ */
+static void
+start_waiting_round(
+	const char *name,
+	char *home,
+	size_t room,
+	pid_t *acct_pid,
+	pid_t *daemon_pid,
+	struct ol_watch **watch_out)
+{
+	char acct_sock[512];
+	char acct_file[512];
+	const char *kinds[1] = { "sample" };
+	struct ol_watch *w;
+	struct ol_status st;
+	char *ans;
+	int64_t before;
+	int64_t after;
+	int syncing;
+
+	(void)snprintf(home, room, "%s/%s", work_dir, name);
+	mkdir_p(home);
+	(void)snprintf(acct_sock, sizeof(acct_sock), "%s/acct.sock", home);
+	(void)snprintf(acct_file, sizeof(acct_file), "%s/accts.txt", home);
+	write_file_str(acct_file, ID_A "\t1\t1\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+
+	reset_sample_server(main_ctrl_port, NULL, 1);
+	start_acct_fake(acct_sock, acct_file, acct_pid);
+	CHECK(start_sample_daemon(home, acct_sock, daemon_pid) == 0);
+	(void)setenv("HOME", home, 1);
+
+	w = NULL;
+	CHECK(ol_watch_open(kinds, 1U, "test", on_watch_notify, NULL, &w) == 0);
+	CHECK(wait_status_cond(w, ID_A, "idle", 0, 5000) == 1);
+
+	/* The fetch is refused with a long wait: the round ends and the next one waits in the session. */
+	reset_sample_server(main_ctrl_port,
+		"{\"rules\":[{\"method\":\"GET\",\"path\":\"/v1/items/changes\",\"count\":null,\"do\":{\"status\":500,\"retry_after\":120}}]}",
+		1);
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_SYNC, "{}", 2000, &ans) == 0);
+	free(ans);
+	CHECK(wait_status_cond(w, ID_A, "waiting", 0, 5000) == 1);
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, OL_OP_SYNC, "{}", 2000, &ans) == 0);
+	free(ans);
+	CHECK(wait_status_cond(w, ID_A, "syncing", 0, 5000) == 1);
+
+	/* No request goes out and the round stays: it is in the session's gate. */
+	before = get_server_requests(main_ctrl_port);
+	sleep_ms(400);
+	after = get_server_requests(main_ctrl_port);
+	CHECK(before >= 1 && after == before);
+	memset(&st, 0, sizeof(st));
+	(void)ol_watch_get(w, 0U, &st);
+	syncing = st.count == 1U && strcmp(st.accounts[0].phase, "syncing") == 0;
+	CHECK(syncing);
+	*watch_out = w;
+}
+
+static void
+test_command_while_waiting(void)
+{
+	char home[256];
+	pid_t acct_pid;
+	pid_t d1;
+	struct ol_watch *w;
+	char *ans;
+	int64_t elapsed;
+	int code;
+
+	printf("== test_command_while_waiting\n");
+	start_waiting_round("10", home, sizeof(home), &acct_pid, &d1, &w);
+
+	ans = NULL;
+	CHECK(send_sync_and_wait(w, SAMPLE_CTL_COMMAND, "{\"account\":\"" ID_A "\"}", 2000, &ans) == 0);
+	CHECK(json_has_int(ans, "command", 1) == 1);
+	free(ans);
+
+	/* The wait does not hold the stop either. */
+	code = 0;
+	elapsed = 0;
+	stop_proc_sigterm(d1, &code, &elapsed);
+	CHECK(code == 76);
+	CHECK(elapsed <= 5000);
+
+	ol_watch_close(w);
+	stop_proc_sigterm(acct_pid, NULL, NULL);
+	reset_sample_server(main_ctrl_port, NULL, 1);
+}
+
+static void
+test_command_order(void)
+{
+	char home[256];
+	pid_t acct_pid;
+	pid_t d1;
+	struct ol_watch *w;
+	char *ans;
+	uint32_t request[20];
+	uint32_t answered;
+	size_t kind;
+	size_t at;
+	size_t done;
+	int64_t deadline;
+	int in_order;
+
+	printf("== test_command_order\n");
+	start_waiting_round("11", home, sizeof(home), &acct_pid, &d1, &w);
+
+	for (at = 0U; at < 20U; at++) {
+		request[at] = 0U;
+		CHECK(ol_watch_send(w, 0U, SAMPLE_CTL_COMMAND, "{\"account\":\"" ID_A "\"}", &request[at]) == 0);
+	}
+
+	done = 0U;
+	in_order = 1;
+	deadline = mono_ms() + 5000;
+	while (done < 20U && mono_ms() < deadline) {
+		ans = NULL;
+		if (ol_watch_answer(w, &kind, &answered, &ans) == 0) {
+			sleep_ms(10);
+			continue;
+		}
+		if (answered != request[done] || json_has_int(ans, "command", 1) != 1)
+			in_order = 0;
+		done++;
+		free(ans);
+	}
+	CHECK(done == 20U);
+	CHECK(in_order == 1);
+
+	ol_watch_close(w);
+	stop_proc_sigterm(d1, NULL, NULL);
+	stop_proc_sigterm(acct_pid, NULL, NULL);
+	reset_sample_server(main_ctrl_port, NULL, 1);
 }

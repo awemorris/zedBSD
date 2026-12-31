@@ -1,0 +1,16 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html>
+<title>A page key stops at each snap position it reaches</title>
+<style>
+body { margin: 0; }
+#s { height: 600px; width: 300px; overflow: auto; scroll-snap-type: y mandatory; }
+#s div { box-sizing: border-box; height: 550px; border: 1px solid; scroll-snap-align: center; }
+#s .short { height: 150px; }
+</style>
+<div id="s" tabindex="0"><div>1</div><div class="short">2</div><div>3</div><div class="short">4</div><div class="short">5</div><div>6</div></div>
+<script>
+const s = document.getElementById("s");
+s.scrollTop = Number(new URLSearchParams(location.search).get("from"));
+s.focus();
+s.addEventListener("scrollend", () => console.log("TT at " + Math.round(s.scrollTop)));
+</script>

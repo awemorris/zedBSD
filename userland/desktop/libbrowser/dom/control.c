@@ -82,6 +82,16 @@ static int control_text_of(const struct dom_node *node, struct wb_units *out);
 static int control_collapse(const struct wb_units *text, struct wb_units *out);
 static void control_normalize_newlines(struct wb_units *units);
 static void control_files_clear(struct dom_control *control);
+static int control_value_mode(int type);
+static int control_units_are(const struct wb_units *units, const struct vm_string *text);
+static void control_value_forget(struct dom_element *element);
+static int control_type_to_attribute(struct dom_element *element);
+static int control_type_resanitize(struct dom_element *element, int old_type, int type);
+
+/* Where an input type keeps its value (control_value_mode). */
+#define CONTROL_VALUE_OWN		0
+#define CONTROL_VALUE_ATTRIBUTE		1
+#define CONTROL_VALUE_FILE		2
 static const struct control_file_words *control_words(void);
 static int control_utf8(const char *text, struct wb_units *out);
 static int control_selected_by(struct dom_element *element);
@@ -217,7 +227,7 @@ dom_control_value(
 	/* A dirty value is the control's own. */
 	wb_units_clear(out);
 
-	/* Dirty state or range-initialized state remains independent of later default text and attribute changes. */
+	/* Dirty state or initialized state remains independent of later default text and attribute changes. */
 	if (element->control != NULL && (element->control->dirty || element->control->value_initialized)) {
 		error = wb_units_append(out, element->control->value.data, element->control->value.length);
 		if (error != 0)
@@ -1247,8 +1257,9 @@ dom_input_clone_value(
 }
 
 /*
- * Captures a range input's current sanitized value before min, max, or step
- * changes, without setting the dirty value flag.  Returns 0 or ENOMEM.
+ * Captures an input's current sanitized value before its type changes, or a
+ * range input's before min, max, or step does, without setting the dirty value
+ * flag.  Returns 0 or ENOMEM.
  */
 int
 dom_input_range_before_attribute(
@@ -1257,15 +1268,28 @@ dom_input_range_before_attribute(
 {
 	struct dom_control *control;
 	struct wb_units current;
+	const struct vm_string *attribute;
 	int status;
+	int type;
+	int type_changes;
 
-	/* Only range inputs preserve their current value across min, max, and step mutations. */
+	/* Only HTML inputs have types and values to keep. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
 		return 0;
-	if (dom_input_type(element) != DOM_INPUT_RANGE)
+
+	/* The type before a change of it, for what follows the change (dom_input_type_changed). */
+	type_changes = vm_string_equal_ascii(name, "type");
+	if (type_changes)
+		element->node.document->input_type_before = dom_input_type(element);
+
+	/* Only range inputs preserve their current value across min, max, and step mutations; a type hands its value to the next. */
+	type = dom_input_type(element);
+	if (type_changes) {
+		if (control_value_mode(type) != CONTROL_VALUE_OWN)
+			return 0;
+	} else if (type != DOM_INPUT_RANGE || !control_range_constraint_name(name)) {
 		return 0;
-	if (!control_range_constraint_name(name))
-		return 0;
+	}
 
 	/* A control that already owns its value keeps it as is. */
 	if (element->control != NULL && (element->control->dirty || element->control->value_initialized))
@@ -1274,9 +1298,18 @@ dom_input_range_before_attribute(
 	/* Read the current sanitized value before the attribute changes. */
 	wb_units_init(&current);
 	status = dom_control_value(element, &current);
+	if (status == 0 && type == DOM_INPUT_COLOR && element->node.document->color_sanitize != NULL)
+		status = element->node.document->color_sanitize(&current);
 	if (status != 0) {
 		wb_units_release(&current);
 		return status;
+	}
+
+	/* The value attribute's own text needs no copy for the next type. */
+	attribute = dom_attribute_ascii(element, "value");
+	if (type_changes && control_units_are(&current, attribute)) {
+		wb_units_release(&current);
+		return 0;
 	}
 
 	/* Store the value on the control without setting dirty. */
@@ -1295,8 +1328,8 @@ dom_input_range_before_attribute(
 
 /*
  * Updates a range input's stored value after a no-namespace content attribute
- * changes: value clears clean range-initialized state, type drops it when
- * leaving range, and min, max, or step re-sanitizes the stored value.
+ * changes: value clears clean initialized state, and min, max, or step
+ * re-sanitizes the stored value (dom_input_type_changed does for a type).
  */
 void
 dom_input_range_after_attribute(
@@ -1334,22 +1367,22 @@ dom_input_range_after_attribute(
 		type = dom_input_type(element);
 		if (type != DOM_INPUT_FILE)
 			control_files_clear(control);
-
-		/* A clean range value is dropped by an input that is no slider any more. */
-		if (!control->dirty && control->value_initialized && dom_input_type(element) != DOM_INPUT_RANGE) {
-			control->value_initialized = 0;
-			wb_units_clear(&control->value);
-		}
 		return;
 	}
 
-	/* Re-sanitize the stored range value against the new min, max, or step. */
-	if (dom_input_type(element) != DOM_INPUT_RANGE)
+	/* Re-sanitize the stored range value against the new min, max, or step, and an email value against multiple. */
+	type = dom_input_type(element);
+	if (type == DOM_INPUT_RANGE) {
+		if (!control_range_constraint_name(name))
+			return;
+		if (!control->dirty && !control->value_initialized)
+			return;
+	} else if (type == DOM_INPUT_EMAIL) {
+		if (!vm_string_equal_ascii(name, "multiple") || !control->dirty)
+			return;
+	} else {
 		return;
-	if (!control_range_constraint_name(name))
-		return;
-	if (!control->dirty && !control->value_initialized)
-		return;
+	}
 
 	wb_units_init(&sanitized);
 	status = wb_units_append(&sanitized, control->value.data, control->value.length);
@@ -1359,6 +1392,7 @@ dom_input_range_after_attribute(
 		wb_units_release(&control->value);
 		control->value = sanitized;
 		control->compose_length = 0;
+		dom_control_clamp(control, control->value.length);
 	} else {
 		wb_units_release(&sanitized);
 	}
@@ -1564,6 +1598,275 @@ dom_input_file_shown(
 
 	/* Succeeded: the count is written. */
 	return 0;
+}
+
+/*
+ * Tells whether the selection API serves an input type: text, search, url,
+ * tel and password.
+ */
+int
+dom_input_type_selects(
+	int type)
+{
+	return type == DOM_INPUT_TEXT || type == DOM_INPUT_SEARCH || type == DOM_INPUT_URL ||
+	    type == DOM_INPUT_TEL || type == DOM_INPUT_PASSWORD;
+}
+
+/*
+ * Finishes a change of an input's type, whose attribute is already the new
+ * one (old_type: the DOM_INPUT_* it was).  A value moves into the value
+ * attribute or comes back from it as the two types' value modes say, a value
+ * of the control's own is sanitized as the new type does, a radio button
+ * takes the check of its group and the selection starts over for a type that
+ * gains one.  The caller roots the element.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_type_changed(
+	struct dom_element *element,
+	int old_type)
+{
+	struct dom_control *control;
+	int type;
+	int old_mode;
+	int mode;
+	int checked;
+	int status;
+
+	/* The same kind of type changes nothing. */
+	type = dom_input_type(element);
+	if (type == old_type)
+		return 0;
+	old_mode = control_value_mode(old_type);
+	mode = control_value_mode(type);
+
+	/* The value: to the value attribute, from it, none for a file, or re-sanitized. */
+	status = 0;
+	if (old_mode == CONTROL_VALUE_OWN && mode == CONTROL_VALUE_ATTRIBUTE) {
+		status = control_type_to_attribute(element);
+	} else if ((old_mode != CONTROL_VALUE_OWN && mode == CONTROL_VALUE_OWN) || mode == CONTROL_VALUE_FILE) {
+		control_value_forget(element);
+	} else if (old_mode == CONTROL_VALUE_OWN && mode == CONTROL_VALUE_OWN) {
+		status = control_type_resanitize(element, old_type, type);
+	}
+	if (status != 0)
+		return status;
+
+	/* A radio button that comes checked takes the check of the others of its group. */
+	control = element->control;
+	checked = 0;
+	if (type == DOM_INPUT_RADIO)
+		checked = dom_control_checked(element);
+	if (checked) {
+		status = dom_input_set_checked(element, 1, control != NULL && control->checked_dirty);
+		if (status != 0)
+			return status;
+		control = element->control;
+	}
+
+	/* A type that has a selection where the one before had none starts it at the start. */
+	if (control != NULL && !dom_input_type_selects(old_type) && dom_input_type_selects(type))
+		dom_control_collapse(control, 0);
+
+	/* What is drawn and the date fields follow the new type. */
+	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	dom_datetime_read(element);
+
+	/* Succeeded: the input holds what the new type makes of it. */
+	return 0;
+}
+
+/* Tells where an input type keeps its value: its own, in the value attribute, or a list of files. */
+static int
+control_value_mode(
+	int type)
+{
+	switch (type) {
+	case DOM_INPUT_HIDDEN:
+	case DOM_INPUT_CHECKBOX:
+	case DOM_INPUT_RADIO:
+	case DOM_INPUT_SUBMIT:
+	case DOM_INPUT_IMAGE:
+	case DOM_INPUT_RESET:
+	case DOM_INPUT_BUTTON:
+		return CONTROL_VALUE_ATTRIBUTE;
+	case DOM_INPUT_FILE:
+		return CONTROL_VALUE_FILE;
+	default:
+		break;
+	}
+
+	/* Succeeded: every other type holds a value of its own. */
+	return CONTROL_VALUE_OWN;
+}
+
+/* Drops the value a control holds: the value attribute gives it from now on. */
+static void
+control_value_forget(
+	struct dom_element *element)
+{
+	struct dom_control *control;
+
+	control = element->control;
+	if (control == NULL)
+		return;
+
+	/* An input method's composing text goes with the value. */
+	if (control->compose_length != 0) {
+		element->node.document->compose_session++;
+		control->compose_length = 0;
+	}
+	wb_units_clear(&control->value);
+	control->dirty = 0;
+	control->value_initialized = 0;
+	control->user_edited = 0;
+
+	/* The edits of that value cannot be undone in another one. */
+	control->text_serial++;
+}
+
+/*
+ * Writes a value the control holds of its own into the value attribute, which
+ * gives the value of the new type, and drops it from the control.
+ */
+static int
+control_type_to_attribute(
+	struct dom_element *element)
+{
+	struct dom_control *control;
+	struct dom_document *document;
+	struct vm_string *value;
+	struct vm_string *name;
+	struct vm_cell *roots[2];
+	unsigned registered;
+	unsigned index;
+	int status;
+
+	/* A clean value is the value attribute already; an empty one is not written. */
+	control = element->control;
+	if (control == NULL || !control->dirty || control->value.length == 0) {
+		control_value_forget(element);
+		return 0;
+	}
+
+	/* The two strings live across the allocations and the attribute's notification. */
+	document = element->node.document;
+	roots[0] = NULL;
+	roots[1] = NULL;
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 2U && status == 0; index++) {
+		status = vm_heap_add_root(document->heap, &roots[index]);
+		if (status == 0)
+			registered++;
+	}
+	if (status != 0)
+		goto cleanup;
+	value = vm_string_fixed_units(document->heap, control->value.data, control->value.length);
+	if (value == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[0] = &value->cell;
+	name = vm_atom_from_ascii(document->heap, "value");
+	if (name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[1] = &name->cell;
+
+	/* The attribute takes the value, and the control holds none. */
+	status = dom_element_set_attribute(element, name, value);
+	if (status == 0)
+		control_value_forget(element);
+
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(document->heap, &roots[registered]);
+	}
+
+	/* Succeeded or out of memory. */
+	return status;
+}
+
+/*
+ * Sanitizes a value the control holds of its own as the new type does; a
+ * color field's value is first written as the field showed it.
+ */
+static int
+control_type_resanitize(
+	struct dom_element *element,
+	int old_type,
+	int type)
+{
+	struct dom_control *control;
+	struct dom_document *document;
+	struct wb_units value;
+	int same;
+	int status;
+
+	/* A clean value no type before left is made from the attribute when it is read; only a shorter one can leave the selection past its end. */
+	control = element->control;
+	if (control == NULL)
+		return 0;
+	wb_units_init(&value);
+	if (!control->dirty && !control->value_initialized) {
+		status = dom_control_value(element, &value);
+		if (status == 0)
+			dom_control_clamp(control, value.length);
+		wb_units_release(&value);
+		return status;
+	}
+
+	/* A copy is made to the new type's form, a color's by CSS in a document that can read it. */
+	document = element->node.document;
+	status = wb_units_append(&value, control->value.data, control->value.length);
+	if (status == 0 && old_type == DOM_INPUT_COLOR && document->color_sanitize != NULL)
+		status = document->color_sanitize(&value);
+	if (status == 0 && type == DOM_INPUT_COLOR && document->color_sanitize != NULL)
+		status = document->color_sanitize(&value);
+	if (status == 0 && type != DOM_INPUT_COLOR)
+		status = dom_input_sanitize(element, &value);
+
+	/* A clean value stays one: the value attribute replaces it when it changes. */
+	if (status == 0 && !control->dirty) {
+		wb_units_release(&control->value);
+		control->value = value;
+		dom_control_clamp(control, control->value.length);
+		return 0;
+	}
+
+	/* A value that changed is stored, with the caret after it. */
+	if (status == 0) {
+		same = value.length == control->value.length &&
+		    (value.length == 0 || memcmp(value.data, control->value.data, value.length * sizeof(uint16_t)) == 0);
+		if (!same)
+			status = dom_input_set_value(element, value.data, value.length);
+	}
+	wb_units_release(&value);
+	return status;
+}
+
+/* Tells whether units are the text of an attribute, or none for one that is not there (NULL). */
+static int
+control_units_are(
+	const struct wb_units *units,
+	const struct vm_string *text)
+{
+	size_t index;
+
+	/* As long as it. */
+	if (text == NULL)
+		return units->length == 0;
+	if (units->length != text->length)
+		return 0;
+
+	/* Every unit the same. */
+	for (index = 0; index < units->length; index++) {
+		if (units->data[index] != vm_string_at(text, index))
+			return 0;
+	}
+	return 1;
 }
 
 /* Tells whether an attribute name is one of a range input's constraint attributes. */

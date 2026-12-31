@@ -20,6 +20,8 @@ SESSIOND_SOURCES := \
 	userland/desktop/sessiond/seat.c \
 	userland/desktop/sessiond/auth.c \
 	userland/desktop/sessiond/auth-policy.c \
+	userland/desktop/sessiond/confirm.c \
+	userland/desktop/sessiond/confirm-rules.c \
 	userland/desktop/sessiond/power.c \
 	userland/desktop/sessiond/power-rules.c \
 	userland/desktop/sessiond/sleep.c \
@@ -29,6 +31,7 @@ SESSIOND_SOURCES := \
 	userland/desktop/sessiond/admin.c \
 	userland/desktop/sessiond/admin-rules.c \
 	userland/desktop/sessiond/fallback-rules.c \
+	userland/desktop/sessiond/login-mark.c \
 	userland/base/common/account.c \
 	userland/base/service/rcconf.c \
 	userland/base/service/service-config.c \

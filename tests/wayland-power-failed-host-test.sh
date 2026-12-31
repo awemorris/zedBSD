@@ -29,5 +29,6 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     userland/desktop/wayland/lock-keypad.c userland/desktop/wayland/lock-swipe.c \
     userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
     userland/desktop/wayland/typed-character.c userland/desktop/wayland/text-wrap.c \
+    userland/desktop/wayland/pin-words.c \
     -o "$WORK/power-failed" -lm
 "$WORK/power-failed"

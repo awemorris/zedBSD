@@ -6,10 +6,9 @@
  */
 
 /*
- * The System Monitor's window and drawing (plan/ws134/design.md sections
- * 2 to 4): the glyph atlas the text is drawn from, the list of shapes a
- * frame is made of, the Vulkan renderer that draws it, the screen's layout,
- * and the application's state.
+ * The System Monitor's window and drawing: the glyph atlas the text is
+ * drawn from, the list of shapes a frame is made of, the Vulkan renderer that
+ * draws it, the screen's layout, and the application's state.
  */
 
 #ifndef MONITOR_APP_H
@@ -21,6 +20,7 @@
 #include <keiland/keiland.h>
 
 #include "monitor.h"
+#include "processes.h"
 
 /* Marks a parameter a function does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -41,7 +41,7 @@
 #define SM_PIPE_GLYPH		1U
 #define SM_PIPES		2U
 
-/* The text styles the atlas holds (design.md section 2.4). */
+/* The text styles the atlas holds. */
 enum sm_style {
 	SM_STYLE_TITLE,
 	SM_STYLE_NOTE,
@@ -68,9 +68,9 @@ struct sm_glyph {
 
 /*
  * The atlas: every style's glyphs drawn once on the CPU, white with their
- * coverage as alpha, uploaded once (design.md section 4.1).  Each glyph's
- * cell is the pen's advance wide and the line high, with a margin, and is
- * drawn with its top at the baseline less the ascent.
+ * coverage as alpha, uploaded once.  Each glyph's cell is the pen's advance
+ * wide and the line high, with a margin, and is drawn with its top at the
+ * baseline less the ascent.
  */
 struct sm_atlas {
 	uint32_t *pixels;
@@ -109,9 +109,9 @@ struct sm_target {
 };
 
 /*
- * How long the parts of one frame took, in microseconds (ws134-p003): the
- * wait for an image, recording the commands, the submit, the present and
- * the wait for the frame's fence.  The frame report prints their means.
+ * How long the parts of one frame took, in microseconds: the wait for an
+ * image, recording the commands, the submit, the present and the wait for the
+ * frame's fence.  The frame report prints their means.
  */
 struct sm_frame_times {
 	uint64_t acquire_us;
@@ -173,7 +173,7 @@ struct sm_box {
 	float height;
 };
 
-/* The plates of the screen (design.md section 2.3). */
+/* The plates of the screen. */
 enum sm_plate {
 	SM_PLATE_CPU,
 	SM_PLATE_GPU,
@@ -191,16 +191,21 @@ enum sm_plate {
 	SM_PLATES
 };
 
-/* The layout: the window's size, the scales, the header's band and each plate's box. */
+/*
+ * The layout: the window's size, the scale of the text, the header's band
+ * and each plate's box.  A small window has the compact layout: the
+ * summaries, the state and the events alone, the other plates' boxes empty.
+ */
 struct sm_layout {
 	float width;
 	float height;
 	float scale;
+	int compact;
 	struct sm_box header;
 	struct sm_box plates[SM_PLATES];
 };
 
-/* An event the Events strip lists (design.md section 3.8). */
+/* An event the Events strip lists. */
 #define SM_EVENTS_MAX		200U
 struct sm_event {
 	uint64_t time_ms;
@@ -209,8 +214,8 @@ struct sm_event {
 };
 
 /*
- * A value's slide (design.md section 3.1): the text shown, the one before
- * it, when it changed, and whether it rose (1) or fell (-1).
+ * A value's slide: the text shown, the one before it, when it changed, and
+ * whether it rose (1) or fell (-1).
  */
 struct sm_slide {
 	char text[48];
@@ -220,13 +225,12 @@ struct sm_slide {
 };
 
 /*
- * The motion's state (design.md sections 3.1 and 3.2): the pointer's
- * place (from -1 to 1 across the window), the camera's tilt following it
- * on a spring, the core's measures following the values, and the phases
- * of what turns and flows.  The tilt is advanced by the time between
- * frames; the measures and the phases by whole steps of the animation's
- * frame time from step_ms, so an input's frame between two of the
- * animation's leaves them where the last one put them.
+ * The motion's state: the pointer's place (from -1 to 1 across the window),
+ * the camera's tilt following it on a spring, the core's measures following
+ * the values, and the phases of what turns and flows.  The tilt is advanced
+ * by the time between frames; the measures and the phases by whole steps of
+ * the animation's frame time from step_ms, so an input's frame between two of
+ * the animation's leaves them where the last one put them.
  */
 struct sm_motion {
 	uint64_t last_ms;
@@ -252,11 +256,11 @@ struct sm_motion {
 };
 
 /*
- * The card brought forward (design.md section 3.9): the plate (-1: none),
- * how far it has come out (0 to 1, eased when drawn), whether it is coming
- * or going, whether it is pinned, the plate the keyboard is on (-1: none),
- * the last tick's time, and the plate whose card was last drawn all the
- * way out plus one (the log says so once; zero: none).
+ * The card brought forward: the plate (-1: none), how far it has come out (0
+ * to 1, eased when drawn), whether it is coming or going, whether it is
+ * pinned, the plate the keyboard is on (-1: none), the last tick's time, and
+ * the plate whose card was last drawn all the way out plus one (the log says
+ * so once; zero: none).
  */
 struct sm_focus {
 	int plate;
@@ -272,14 +276,14 @@ struct sm_focus {
 #define SM_FINGERS		5U
 
 /*
- * The fingers and the pointer (design.md section 3.10): libkeiland's
- * gestures, the fingers down (a slot holds a finger's id plus one, zero is
- * free) and where each touched and is now, the most down in this contact,
- * when its first and second fingers touched and the two's middle (a
- * two-finger tap), whether a finger moved past the slop and whether a
- * pinch already acted, a lone finger's movement when it lifted (a swipe),
- * the drag in progress (whether it turns the core, or may be a swipe), the
- * pointer's press (press_ms by the real clock), and the core's turn.
+ * The fingers and the pointer: libkeiland's gestures, the fingers down (a
+ * slot holds a finger's id plus one, zero is free) and where each touched and
+ * is now, the most down in this contact, when its first and second fingers
+ * touched and the two's middle (a two-finger tap), whether a finger moved
+ * past the slop and whether a pinch already acted, a lone finger's movement
+ * when it lifted (a swipe), the drag in progress (whether it turns the core,
+ * or may be a swipe), the pointer's press (press_ms by the real clock), and
+ * the core's turn.
  */
 struct sm_touch {
 	struct kl_gesture *gesture;
@@ -312,9 +316,9 @@ struct sm_touch {
 };
 
 /*
- * The system's source (system-source.c, WS134 p013): the desktop's system
- * and its monitor, the newest frame of rates, and how many times its info
- * changed when it was last taken.
+ * The system's source (system-source.c): the desktop's system and its
+ * monitor, the newest frame of rates, and how many times its info changed
+ * when it was last taken.
  */
 struct sm_system {
 	struct kl_system *system;
@@ -388,6 +392,11 @@ struct sm_app {
 	struct sm_slide slides[SM_PLATES];
 	char shown[SM_PLATES][48];
 
+	/* The CPU card's list of processes, whether it is being read (the card out), and when its next sample is due. */
+	struct sm_processes processes;
+	int processes_reading;
+	uint64_t processes_due_us;
+
 	/* The clock and the reports. */
 	uint64_t start_us;
 	uint64_t frames;
@@ -395,8 +404,8 @@ struct sm_app {
 	uint64_t frame_wait_us;
 
 	/*
-	 * The report's sums since it was last printed (ws134-p003): the parts of
-	 * the frames, building the scenes, and the time from asking for a frame
+	 * The report's sums since it was last printed: the parts of the
+	 * frames, building the scenes, and the time from asking for a frame
 	 * callback to the compositor's answer (callback_us, callback_count
 	 * answers).  frame_asked_us is when the pending callback was asked.
 	 */

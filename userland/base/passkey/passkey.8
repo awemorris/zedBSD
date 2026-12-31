@@ -6,22 +6,43 @@ passkey \- check a credential or change the sign\-in data of an account
 .SH DESCRIPTION
 \fBpasskey\fR is a helper of \fBsessiond\fR and of \fBsudo \-\-passkey\fR; it is not started by a user. It checks one credential of an account, or changes the file \fB/etc/passkey\fR, for the login and lock screens and for \fBsudo\fR. It runs only as root (its real user ID; mode 0500, not set\-user\-ID), reads one request from standard input, does that one thing, and writes the answer to standard output. It reads nothing from its arguments or its environment; it clears its environment, turns off core dumps and sends its standard error to \fB/dev/null\fR.
 .PP
-Passwords and PINs are checked here with the library's \fBcrypt\fR only. Requests of the security key style are handed to \fBpasskey\-fido2\fR with the same request; while it runs \fBpasskey\fR ignores \fBSIGTERM\fR, \fBSIGHUP\fR and \fBSIGPIPE\fR and waits for it.
+Passwords and hashed PINs are checked here with the library's \fBcrypt\fR only. Requests of the security key style are handed to \fBpasskey\-fido2\fR with the same request; while it runs \fBpasskey\fR ignores \fBSIGTERM\fR, \fBSIGHUP\fR and \fBSIGPIPE\fR and waits for it.
+.PP
+A PIN may be kept by the machine's security chip instead of a hash in the file: a \fISecure PIN\fR, the account's line of kind \fBtpm\fR. \fBauth\fR with such a PIN, \fBenroll\-tpm\fR, \fBmake\-line\fR and \fBchip\-state\fR are handed to \fBpasskey\-tpm\fR with the same request, and \fBpasskey\fR waits for it in the same way. When an account has both a \fBpin\fR and a \fBtpm\fR line, the \fBpin\fR line counts.
+.PP
+\fBpasskey\fR counts the wrong PINs in a row of each account, of a PIN and of a Secure PIN alike. After five the PIN is off, whichever program asks, and a right PIN is answered \fBpin\-off\fR too. An account without a password (\fB*passkey\fR in \fB/etc/shadow\fR) has none to turn it on again with: after five, a PIN is looked at once 300 seconds have passed since the last one looked at, and every other is answered \fBpin\-off\fR without being looked at. A try of a Secure PIN that the chip did not judge is given back (see ANSWER). The count starts again after a right PIN, after the password, a security key or the recovery code signs in, after the PIN, a Secure PIN or a security key is set or removed, after the sign\-in settings are changed (\fBset\-options\fR, \fBset\-methods\fR) and after a security key is reset. When the count cannot be kept, the PIN is off.
 .SH REQUEST
 A request is one field on each line, every line ended by a newline, the first line being the operation. The number of fields is fixed for each operation; there must be no control character other than the newline, and the request is at most 4096 bytes with at most 1024 bytes in a field. The operations and their fields after the operation word are:
 .SH OPERATIONS
-\fBauth\fR \fIname\fR \fIstyle\fR \fIsecret\fR: check a credential, the style being \fBpassword\fR, \fBpin\fR or \fBfido2\fR; \fBstyles\fR \fIname\fR: the styles the account can sign in with; \fBenrolled\fR \fIname\fR: the styles the account has set up; \fBenroll\-pin\fR \fIname\fR \fIpassword\fR \fIpin\fR: set the PIN (4 to 6 digits) after checking the password; \fBremove\-pin\fR \fIname\fR \fIpassword\fR; \fBset\-options\fR \fIname\fR \fIpassword\fR \fIkey\-pin\fR \fIkey\-touch\fR: whether a security key asks for its PIN and a touch; \fBset\-methods\fR \fIname\fR \fIpassword\fR \fImethods\fR: the sign\-in methods (\fBpassword\fR, \fBpin\fR, \fBfido2\fR, separated by commas).
+\fBauth\fR \fIname\fR \fIstyle\fR \fIsecret\fR: check a credential, the style being \fBpassword\fR, \fBpin\fR (a PIN or a Secure PIN), \fBfido2\fR or \fBrecovery\fR (the recovery code of an account without a password, see below); \fBstyles\fR \fIname\fR: the styles the account can sign in with; \fBenrolled\fR \fIname\fR: the styles the account has set up; \fBenroll\-pin\fR \fIname\fR \fIpassword\fR \fIpin\fR: set the PIN (4 to 6 digits) after checking the password; a Secure PIN and a recovery code are removed; \fBset\-pin\fR \fIname\fR \fIpin\fR \fIpassword\fR: set the PIN and, unless \fIpassword\fR is empty, the password, without asking for the old ones (\fBsessiond\fR has confirmed the person); an account without a password (\fB*passkey\fR in \fB/etc/shadow\fR) must be given one; a Secure PIN and a recovery code are removed; \fBremove\-pin\fR \fIname\fR \fIpassword\fR: remove the PIN, a Secure PIN included; \fBset\-options\fR \fIname\fR \fIpassword\fR \fIkey\-pin\fR \fIkey\-touch\fR: whether a security key asks for its PIN and a touch; \fBset\-methods\fR \fIname\fR \fIpassword\fR \fImethods\fR: the sign\-in methods (\fBpassword\fR, \fBpin\fR, \fBfido2\fR, separated by commas).
+.PP
+The operations on a Secure PIN are done by \fBpasskey\-tpm\fR; see its page. \fBenroll\-tpm\fR \fIname\fR \fIpin\fR \fIchip\fR: set the Secure PIN (4 to 6 digits) in the place of the account's PIN lines, \fIchip\fR being \fBsame\fR, or \fBchanged\fR when the user was told that the chip is another one than before; no password is asked for, so the caller has to have confirmed the person. \fBmake\-line\fR \fIname\fR \fIuid\fR \fIpin\fR: answer the line of a Secure PIN for an account of the name and user ID, without reading or changing any file (the name need not exist here). \fBchip\-state\fR \fIname\fR: what the chip is and can do for the account.
+.PP
+\fBauth\fR with the style \fBrecovery\fR signs in an account without a password (\fB*passkey\fR in \fB/etc/shadow\fR) with the recovery code of its line in \fB/etc/passkey\fR; see \fBpasskey\fR(5) for how a typed code is read. The sign\-in methods do not turn it off, wrong codes are not counted, and the code stays good after it is used.
 .PP
 The operations on a security key are done by \fBpasskey\-fido2\fR: \fBauth\-fido2\fR, \fBenroll\-fido2\fR, \fBremove\-fido2\fR, \fBkey\-info\fR, \fBkey\-set\-pin\fR, \fBkey\-change\-pin\fR, \fBkey\-reset\fR and \fBkey\-owner\fR; see its page.
 .SH ANSWER
-\fBstatus\fR lines may come first, then one line: \fBok uid=\fR\fIn\fR (with more data after it for some operations, such as \fBstyles=\fR\fIlist\fR) or \fBfail \fR\fIreason\fR. The reasons include \fBbad\-request\fR, \fBno\-such\-user\fR, \fBstyle\-off\fR (the method is turned off for the account), \fBbad\-secret\fR, \fBlocked\-account\fR, \fBnot\-enrolled\fR, \fBno\-key\fR, \fBbusy\fR and \fBinternal\fR.
+\fBstatus\fR lines may come first, then one line: \fBok uid=\fR\fIn\fR (with more data after it for some operations, such as \fBstyles=\fR\fIlist\fR), \fBok line=\fR\fIline\fR after \fBmake\-line\fR, or \fBfail \fR\fIreason\fR. The reasons include \fBbad\-request\fR, \fBno\-such\-user\fR, \fBstyle\-off\fR (the method is turned off for the account), \fBbad\-secret\fR, \fBpin\-off\fR (too many wrong PINs in a row, for an account without a password until its wait is over, or their count cannot be kept), \fBlocked\-account\fR, \fBnot\-enrolled\fR (nothing of the kind is set up for the account; for a recovery code, also when the account has a password), \fBno\-key\fR, \fBbusy\fR and \fBinternal\fR.
+.PP
+\fBstyles\fR puts \fBsecure\-pin=1\fR before \fBstyles=\fR when the account's PIN is a Secure PIN; its style is still \fBpin\fR. \fBenrolled\fR answers \fBpin=0\fR when the account has no PIN, \fBpin=1\fR for a PIN and \fBpin=3\fR for a Secure PIN.
+.PP
+For a Secure PIN the reasons also include \fBchip\-gone\fR, \fBchip\-changed\fR, \fBchip\-locked\fR, \fBchip\-owned\fR, \fBdevice\fR and \fBbusy\fR, where the chip did not judge the PIN and the try does not count, and for an enrolment also \fBchip\-unfit\fR, \fBchip\-none\fR and \fBchanged\-meanwhile\fR. Every other failure of a sign\-in, \fBbad\-secret\fR and \fBinternal\fR among them, counts. \fBpasskey\-tpm\fR(8) says what each means. On a system without \fBpasskey\-tpm\fR, \fBauth\fR with a Secure PIN answers \fBfail chip\-gone\fR, \fBenroll\-tpm\fR and \fBmake\-line\fR answer \fBfail chip\-none\fR, and \fBchip\-state\fR answers \fBchip=none\fR.
 .SH FILES
 .TP
 /etc/passkey
-The records of the PINs, security keys and options of the accounts, read and written whole (at most 64 KiB). Its first line is \fB# zedBSD passkey 1\fR.
+The records of the PINs, Secure PINs, security keys, recovery codes and options of the accounts, read and written whole (at most 65535 bytes; a change that would make it larger fails and leaves it as it was). Its first line is \fB# zedBSD passkey 1\fR.
+.TP
+/var/db/passkey/\fIuid\fR
+The wrong PINs in a row of the account with that user ID: a digit and a newline, root's alone (mode 0600, in a directory of mode 0700). It stays across a restart.
+.TP
+/var/db/passkey/\fIuid\fR.wait
+When the last PIN of an account without a password was looked at, once five were wrong: the seconds of the monotonic clock and a newline, root's alone (mode 0600). A restart starts the wait anew.
 .TP
 /usr/libexec/passkey\-fido2
 The program of the security key style.
+.TP
+/usr/libexec/passkey\-tpm
+The program of the Secure PIN.
 .SH EXIT STATUS
 .TP
 0
@@ -32,8 +53,18 @@ The program of the security key style.
 .TP
 2
 An internal error, or it was not run by root.
+.SH NOTES
+An older system does not know a Secure PIN. Before going back to one:
+.IP 1. 3
+Give the account a password. An account without a password (\fB*passkey\fR) cannot sign in there with a Secure PIN.
+.IP 2. 3
+An older system keeps the line of the Secure PIN. When a PIN is set there and the newer system comes back, the PIN set last counts and the Secure PIN is dropped at the next change.
+.IP 3. 3
+When a PIN is only removed there, the Secure PIN of before is back with the newer system.
 .SH SEE ALSO
+.BR passkey (5),
 .BR passkey-fido2 (8),
+.BR passkey-tpm (8),
 .BR sessiond (8),
 .BR sudo (1),
 .BR fidoctl (1)

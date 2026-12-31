@@ -7,7 +7,8 @@
 
 /*
  * Launching and watching the per-kind online synchronization daemons
- * (mailsync, calendarsync, cloudsync).
+ * (mailsync, calendarsync, cloudsync) and the daemon of Remote Files
+ * (remotefilesd).
  *
  * A daemon whose words the compositor has to believe (mailsync, for the
  * arrivals of mail) is started on a connection the compositor made, and
@@ -19,8 +20,11 @@
  * --testing).  Each kind is wanted while at least one account enables its
  * use (once the account list is readable), its background settings key is
  * 1, or its local held marker exists under ~/.local/share/keiland/<kind>.
+ * remotefilesd has no account: only its held marker starts it.
  * While the account list is unreadable, background keys and held markers
- * still start daemons, and no running daemon is stopped.
+ * still start daemons, and no running daemon is stopped.  A held marker is
+ * a file that no event tells of, so while a kind is not running a timer
+ * has it looked for again every few seconds.
  */
 
 #include "kwl.h"
@@ -43,7 +47,7 @@
 #include <unistd.h>
 
 /* Number of managed online daemon kinds. */
-#define ONLINE_DAEMONS_MAX	3U
+#define ONLINE_DAEMONS_MAX	4U
 
 /* Grace period after SIGTERM before sending SIGKILL, in milliseconds. */
 #define ONLINE_STOP_KILL_MS	10000ULL
@@ -57,6 +61,9 @@
 #define ONLINE_WAIT_BURST_MS	600000ULL
 #define ONLINE_BURST_WINDOW_MS	60000ULL
 #define ONLINE_BURST_LIMIT	4U
+
+/* How long a held marker or a key may go unseen while a kind is not running. */
+#define ONLINE_LOOK_MS		4000ULL
 
 /* Runtime state tracked for one managed daemon kind. */
 struct online_daemon_state {
@@ -80,13 +87,16 @@ struct online_daemon_state {
  * Default table of managed sync daemons.
  *
  * The fourth field names the settings key that keeps the daemon running
- * without an account; mail and calendar add theirs with their keys.  The
- * fifth is set for the daemon started on a lent connection.
+ * without an account: the calendar's is on while an alarm of this computer's
+ * events is to come; mail adds its own with its key.  The fifth is set for
+ * the daemon started on a lent connection.  Use 0 is a daemon no account
+ * starts.
  */
 static const struct kwl_online_daemon_spec online_default_specs[ONLINE_DAEMONS_MAX] = {
 	{ KL_ONLINE_USE_MAIL, "mail", KEILAND_LIBEXECDIR "/mailsync", NULL, 1U },
-	{ KL_ONLINE_USE_CALENDAR, "calendar", KEILAND_LIBEXECDIR "/calendarsync", NULL, 0U },
-	{ KL_ONLINE_USE_STORAGE, "cloud", KEILAND_LIBEXECDIR "/cloudsync", NULL, 0U }
+	{ KL_ONLINE_USE_CALENDAR, "calendar", KEILAND_LIBEXECDIR "/calendarsync", "calendar.background", 0U },
+	{ KL_ONLINE_USE_STORAGE, "cloud", KEILAND_LIBEXECDIR "/cloudsync", NULL, 0U },
+	{ 0U, "remote", KEILAND_LIBEXECDIR "/remotefilesd", NULL, 0U }
 };
 
 /*
@@ -723,7 +733,7 @@ online_daemon_fail_delay(
 	return wait_ms;
 }
 
-/* Arms the wake timer for the earliest pending restart or SIGKILL deadline. */
+/* Arms the wake timer for the earliest restart, SIGKILL deadline or look for a held marker. */
 static void
 online_daemons_arm_timer(
 	struct kwl_server *server,
@@ -733,6 +743,7 @@ online_daemons_arm_timer(
 	uint64_t earliest;
 	uint64_t due;
 	size_t index;
+	int wanted;
 
 	if (server == NULL)
 		return;
@@ -748,9 +759,16 @@ online_daemons_arm_timer(
 			due = daemon->lost_ms + ONLINE_LOST_MS;
 			if (due < earliest)
 				earliest = due;
-		} else if (daemon->pid == 0 && daemon->starting == 0U && daemon->missing_logged == 0U && daemon->wait_until > now) {
-			if (online_daemon_wanted(server, daemon->spec) != 0 && daemon->wait_until < earliest)
-				earliest = daemon->wait_until;
+		} else if (daemon->pid == 0 && daemon->starting == 0U && daemon->missing_logged == 0U) {
+			/* A wanted kind in backoff starts when its wait ends; any other is looked at again soon. */
+			due = now + ONLINE_LOOK_MS;
+			if (daemon->wait_until > now) {
+				wanted = online_daemon_wanted(server, daemon->spec);
+				if (wanted != 0)
+					due = daemon->wait_until;
+			}
+			if (due < earliest)
+				earliest = due;
 		}
 	}
 

@@ -6,18 +6,18 @@
  */
 
 /*
- * The touch screen of Notes (ws081-p013): the fingers scroll and zoom the
- * page with libkeiland's gestures and scroll (kl_scroll, ws090-p015), the
- * toolbar takes their taps, and a palm is told from a finger by the pen
- * (touch.h).
+ * The touch screen of Notes: the fingers scroll and zoom the page with
+ * libkeiland's gestures and scroll (kl_scroll), the toolbar takes their taps,
+ * and a palm is told from a finger by the pen (touch.h).  The menu, the keys
+ * and a wheel or a touch pad zoom and scroll the same page.
  *
- * The page's place is a function of the zoom and the scroll: on an axis
- * where the zoomed page (with its margin) fits the room it is centred as
- * the whole page is, otherwise the scroll moves it.  At the zoom of 1 the
- * place is the whole page's (notes_view_layout).  While writing with a
- * finger is on (ws081-p015), the first finger on the page is not given to
- * the gestures: its events wait for the main loop as a line's.  The lines
- * starting with "NOTES TOUCH" are what the tests read.
+ * The page's place is a function of the zoom and the scroll: on an axis where
+ * the zoomed page (with its margin) fits the room it is centred as the whole
+ * page is, otherwise the scroll moves it.  At the zoom of 1 the place is the
+ * whole page's (notes_view_layout).  While writing with a finger is on, the
+ * first finger on the page is not given to the gestures: its events wait for
+ * the main loop as a line's.  The lines starting with "NOTES TOUCH" are what
+ * the tests read.
  */
 
 #include "touch.h"
@@ -43,6 +43,15 @@
 /* A zoom this close to 1 is the whole page. */
 #define TOUCH_ZOOM_WHOLE	1.001f
 
+/* How much a step of the menu, a key or a wheel's notch zooms. */
+#define TOUCH_ZOOM_STEP		1.25f
+
+/* The distance a touch pad's fingers move for a step of zoom, in pixels. */
+#define TOUCH_ZOOM_PAD_STEP	60.0f
+
+/* How long after a wheel's zoom the page's picture is still stretched, in microseconds. */
+#define TOUCH_ZOOM_SETTLE_US	120000U
+
 static uint64_t touch_time(const struct notes_touch_event *event);
 static struct notes_touch_finger *touch_finger(struct notes_touch *touch, int32_t id);
 static int touch_palm(const struct notes_touch *touch, uint64_t now);
@@ -58,6 +67,9 @@ static void touch_fit(struct notes_touch *touch);
 static void touch_extent(const struct notes_touch *touch, double *largest_x, double *largest_y);
 static void touch_bounds(struct notes_touch *touch);
 static void touch_zoom_about(struct notes_touch *touch, float zoom, float anchor_x, float anchor_y, float x, float y);
+static int touch_busy(const struct notes_touch *touch);
+static void touch_zoom_at(struct notes_touch *touch, float zoom, float x, float y);
+static float touch_zoom_step(const struct notes_touch *touch, unsigned step);
 static void touch_place(struct notes_touch *touch);
 static void touch_stop(struct notes_touch *touch, uint64_t now);
 static void touch_write_push(struct notes_touch *touch, unsigned kind, uint64_t time);
@@ -144,11 +156,11 @@ notes_touch_layout(
 }
 
 /*
- * Holds the page's picture to a number of pixels, which the device could
- * hold where it could not hold a larger one (BUG-296: i915's allocations
- * are at most 16 MiB): the zoom is lowered to the most that keeps the
- * whole page's picture within them (never below the whole page), and the
- * page is placed again.  A limit is only ever lowered.
+ * Holds the page's picture to a number of pixels, which the device could hold
+ * where it could not hold a larger one (i915's allocations are at most 16
+ * MiB): the zoom is lowered to the most that keeps the whole page's picture
+ * within them (never below the whole page), and the page is placed again.  A
+ * limit is only ever lowered.
  */
 void
 notes_touch_picture_limit(
@@ -305,8 +317,9 @@ notes_touch_pen(
  * moves the scroll with a drag, and places the page where the scroll is at
  * the frame's time.
  *
- * Returns how many milliseconds until the page should be placed again (-1
- * when it rests and no finger is followed).
+ * Returns how many milliseconds until the page should be placed again, or
+ * until a wheel's zoom is drawn anew (-1 when it rests and no finger is
+ * followed).
  */
 int
 notes_touch_tick(
@@ -316,6 +329,8 @@ notes_touch_tick(
 	double dx;
 	double dy;
 	int animating;
+	int holding;
+	int wait;
 	int error;
 
 	/* Nothing without the gestures. */
@@ -325,12 +340,24 @@ notes_touch_tick(
 	/* The gestures found by now (a long press among them). */
 	touch_gestures(touch, now);
 
+	/* A wheel's zoom is drawn anew once the wheel has rested; until then the wait for that. */
+	wait = -1;
+	if (touch->zoom_until_us != 0U &&
+	    !touch->pinching) {
+		if (now >= touch->zoom_until_us) {
+			touch->zooming = 0;
+			touch->zoom_until_us = 0U;
+		} else {
+			wait = (int)((touch->zoom_until_us - now + 999U) / 1000U);
+		}
+	}
+
 	/* Nothing to do while nothing is touched or moving. */
 	if (!touch->pressed &&
 	    !touch->moving &&
 	    !touch->pinching &&
 	    touch->followed == 0U)
-		return -1;
+		return wait;
 
 	/* Two fingers zoom; when they stop, the page is drawn at its new scale. */
 	touch_pinch(touch, now);
@@ -355,8 +382,10 @@ notes_touch_tick(
 		touch_place(touch);
 	}
 
-	/* The page rests once it stops with no finger on it. */
+	/* The page rests once it stops with no finger on it or on a touch pad. */
+	holding = kl_scroll_axis_holding(&touch->scroll);
 	if (!animating &&
+	    !holding &&
 	    !touch->pressed &&
 	    touch->followed == 0U &&
 	    touch->moving) {
@@ -367,11 +396,12 @@ notes_touch_tick(
 
 	/* Fingers followed or a gliding page want the next tick soon. */
 	if (animating ||
+	    holding ||
 	    touch->followed > 0U)
 		return TOUCH_TICK_MS;
 
-	/* Nothing moves: no tick is due. */
-	return -1;
+	/* Nothing moves: no tick is due but a wheel's zoom's. */
+	return wait;
 }
 
 /*
@@ -491,6 +521,180 @@ notes_touch_top(
 	if (touch->gesture != NULL)
 		kl_scroll_move_to(&touch->scroll, touch->scroll_x, touch->scroll_y, 0, notes_touch_clock());
 	touch_place(touch);
+}
+
+/*
+ * Zooms a step in or out about a place of the window (surface pixels), or
+ * back to the whole page.  Does nothing while a finger is on the page.
+ * Returns 1 when the zoom changed.
+ */
+int
+notes_touch_zoom(
+	struct notes_touch *touch,
+	unsigned step,
+	float x,
+	float y)
+{
+	float target;
+	float was;
+	int busy;
+
+	/* Not while a finger is on the page. */
+	busy = touch_busy(touch);
+	if (busy)
+		return 0;
+
+	/* The zoom asked for, with the place kept still. */
+	target = touch_zoom_step(touch, step);
+	was = touch->zoom;
+	touch_zoom_at(touch, target, x, y);
+	if (touch->zoom == was)
+		return 0;
+
+	/* The tests' line. */
+	printf("NOTES ZOOM zoom=%.3f\n", (double)touch->zoom);
+	fflush(stdout);
+	return 1;
+}
+
+/* The place notes_touch_zoom keeps still for the menu and the keys: the middle of the page's room. */
+void
+notes_touch_middle(
+	const struct notes_touch *touch,
+	float *x,
+	float *y)
+{
+	/* The room is the window below the toolbar. */
+	*x = touch->width / 2.0f;
+	*y = touch->top + (touch->height - touch->top) / 2.0f;
+}
+
+/*
+ * Takes a wheel's or a touch pad's motion over the page: scrolls a page
+ * larger than the room, or with zoom not 0 zooms about the pointer's place.
+ * event has the distances in dx and dy.  Returns 1 when it was used.
+ */
+int
+notes_touch_axis(
+	struct notes_touch *touch,
+	const struct kl_window_event *event,
+	int zoom)
+{
+	double largest_x;
+	double largest_y;
+	double dx;
+	double dy;
+	float target;
+	float was;
+	int busy;
+	int resting;
+	int gliding;
+
+	/* Not while a finger is on the page, nor over the toolbar. */
+	busy = touch_busy(touch);
+	if (busy)
+		return 0;
+	if (event->y < (double)touch->top)
+		return 0;
+
+	/* A touch pad's fingers that have come and not moved (nothing on either axis). */
+	resting = 0;
+	if (event->axis_source == KL_AXIS_SOURCE_FINGER && event->dx == 0.0 && event->dy == 0.0)
+		resting = 1;
+
+	/* They only stop a page that glides; a page at rest is left alone. */
+	if (resting) {
+		gliding = touch->scroll.gliding || (touch->scroll.touched && touch->scroll.released);
+		if (!gliding)
+			return 0;
+
+		/* The fingers hold the page where it is. */
+		touch_bounds(touch);
+		(void)kl_scroll_axis_at(&touch->scroll, 0.0, 0.0, KL_AXIS_SOURCE_FINGER, event->time_us, event->arrival_us);
+		touch->moving = 1;
+		return 1;
+	}
+
+	/* With Control: a touch pad's fingers zoom by their distance, a wheel a step a notch. */
+	if (zoom) {
+		if (event->axis_source == KL_AXIS_SOURCE_FINGER)
+			target = touch->zoom * powf(TOUCH_ZOOM_STEP, -(float)event->dy / TOUCH_ZOOM_PAD_STEP);
+		else if (event->dy < 0.0)
+			target = touch_zoom_step(touch, NOTES_ZOOM_IN);
+		else if (event->dy > 0.0)
+			target = touch_zoom_step(touch, NOTES_ZOOM_OUT);
+		else
+			return 0;
+
+		/* About the pointer's place. */
+		was = touch->zoom;
+		touch_zoom_at(touch, target, (float)event->x, (float)event->y);
+		if (touch->zoom == was)
+			return 0;
+
+		/* The picture is stretched while the wheel turns, and drawn anew once it rests. */
+		touch->zooming = 1;
+		touch->zoom_until_us = event->arrival_us + TOUCH_ZOOM_SETTLE_US;
+		printf("NOTES ZOOM zoom=%.3f\n", (double)touch->zoom);
+		fflush(stdout);
+		return 1;
+	}
+
+	/* Without it: only a page larger than the room scrolls. */
+	touch_extent(touch, &largest_x, &largest_y);
+	if (largest_x == 0.0 && largest_y == 0.0)
+		return 0;
+
+	/* With Shift a wheel turns across. */
+	dx = event->dx;
+	dy = event->dy;
+	if ((event->modifiers & KL_MOD_SHIFT) != 0U &&
+	    event->axis_source != KL_AXIS_SOURCE_FINGER) {
+		dx = dy;
+		dy = 0.0;
+	}
+
+	/* An axis where the page fits does not move. */
+	if (largest_x == 0.0)
+		dx = 0.0;
+	if (largest_y == 0.0)
+		dy = 0.0;
+	if (dx == 0.0 && dy == 0.0)
+		return 0;
+
+	/* The scroll owns the page until it rests: a wheel glides it, a touch pad's fingers hold it. */
+	touch_bounds(touch);
+	(void)kl_scroll_axis_at(&touch->scroll, dx, dy, event->axis_source, event->time_us, event->arrival_us);
+	touch->moving = 1;
+	return 1;
+}
+
+/*
+ * The touch pad's fingers lifted: the page flies on, or with fly 0 (something
+ * is being drawn on it) stays where it is.  Either way the fingers no longer
+ * hold it.
+ */
+void
+notes_touch_axis_stop(
+	struct notes_touch *touch,
+	const struct kl_window_event *event,
+	int fly)
+{
+	int holding;
+
+	/* Nothing without the scroll. */
+	if (touch->gesture == NULL)
+		return;
+
+	/* Only a page the pad's fingers held. */
+	holding = kl_scroll_axis_holding(&touch->scroll);
+	if (!holding)
+		return;
+
+	/* They let it go; a page that must not move is then stopped where it is drawn. */
+	(void)kl_scroll_axis_stop_at(&touch->scroll, event->time_us, event->arrival_us, NULL, NULL);
+	if (!fly)
+		touch_stop(touch, event->arrival_us);
 }
 
 /*
@@ -712,8 +916,9 @@ touch_gestures(
 		switch (gesture.kind) {
 		case KL_GESTURE_TAP:
 			/*
-			 * A tap waits for the main loop: on the toolbar it presses its
-			 * button, on the page it ends an open text box (ws177-p012).
+			 * A tap waits for the main loop: on the toolbar it
+			 * presses its button, on the page it ends an open
+			 * text box.
 			 */
 			if (touch->tap_count < NOTES_TOUCH_TAPS) {
 				touch->tap_x[touch->tap_count] = (float)gesture.x;
@@ -865,6 +1070,7 @@ touch_pinch(
 			return;
 		touch->pinching = 1;
 		touch->zooming = 1;
+		touch->zoom_until_us = 0U;
 		touch->pinch_ratio = ratio;
 		touch->pinch_zoom = touch->zoom;
 		touch->anchor_x = ((float)x - touch->view_x) / touch->view_scale;
@@ -919,7 +1125,7 @@ touch_zoom_max(
 	longest *= touch->fit_scale;
 	area = (double)touch->page_width * (double)touch->fit_scale * (double)touch->page_height * (double)touch->fit_scale;
 
-	/* The picture's side, the zoom's own limit, and the picture's pixels as the device told them (BUG-296). */
+	/* The picture's side, the zoom's own limit, and the picture's pixels as the device told them. */
 	zoom = NOTES_TOUCH_ZOOM_MAX;
 	if (longest > 0.0f && NOTES_TOUCH_PICTURE_MAX / longest < zoom)
 		zoom = NOTES_TOUCH_PICTURE_MAX / longest;
@@ -1077,6 +1283,64 @@ touch_zoom_about(
 	/* The scroll takes the page there at once (a finger down presses it again from there), and the page is placed. */
 	kl_scroll_move_to(&touch->scroll, touch->scroll_x, touch->scroll_y, 0, notes_touch_clock());
 	touch_place(touch);
+}
+
+/* Tells whether the menu, the keys and the wheel must leave the page alone: a finger is on it or writes. */
+static int
+touch_busy(
+	const struct notes_touch *touch)
+{
+	/* Nothing without the gestures. */
+	if (touch->gesture == NULL)
+		return 1;
+
+	/* A finger the gestures follow, or one writing. */
+	if (touch->followed > 0U || touch->writing)
+		return 1;
+
+	/* The page is free. */
+	return 0;
+}
+
+/* Zooms with the page's point under a place of the window kept there; a gliding page stops. */
+static void
+touch_zoom_at(
+	struct notes_touch *touch,
+	float zoom,
+	float x,
+	float y)
+{
+	float anchor_x;
+	float anchor_y;
+
+	/* The page's point under the place. */
+	anchor_x = (x - touch->view_x) / touch->view_scale;
+	anchor_y = (y - touch->view_y) / touch->view_scale;
+	touch_zoom_about(touch, zoom, anchor_x, anchor_y, x, y);
+	touch->moving = 0;
+}
+
+/* Reports the zoom a step in or out from the current one, or the whole page's (NOTES_ZOOM_*). */
+static float
+touch_zoom_step(
+	const struct notes_touch *touch,
+	unsigned step)
+{
+	float zoom;
+
+	/* A step in (touch_zoom_about holds it to the most). */
+	if (step == NOTES_ZOOM_IN)
+		return touch->zoom * TOUCH_ZOOM_STEP;
+
+	/* A step out, ending at the whole page. */
+	if (step == NOTES_ZOOM_OUT) {
+		zoom = touch->zoom / TOUCH_ZOOM_STEP;
+		if (zoom > TOUCH_ZOOM_WHOLE)
+			return zoom;
+	}
+
+	/* The whole page. */
+	return 1.0f;
 }
 
 /*

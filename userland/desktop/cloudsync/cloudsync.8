@@ -1,0 +1,39 @@
+.TH CLOUDSYNC 8
+.SH NAME
+cloudsync \- cloud storage daemon
+.SH SYNOPSIS
+\fBcloudsync\fR
+.SH DESCRIPTION
+\fBcloudsync\fR shows the files of the user's online accounts of storage (OneDrive and Google Drive) as folders in \fI~/Cloud\fR and keeps them and the service alike. The compositor starts it for the user when an account is used for storage; it runs as that user and asks \fBaccountd\fR for the access tokens.
+.PP
+Each account is mounted at \fI~/Cloud/OneDrive\fR or \fI~/Cloud/Google Drive\fR. When the name is taken by something that is not an empty directory of the user's, a number from 2 to 99 is added, and the name chosen is kept. \fI~/Cloud\fR is made with mode 0700 when the first account is mounted; an existing directory is used as it is. When \fI~/Cloud\fR is not a directory (a symbolic link is not one), cannot be made or cannot be written, the account is not mounted and nothing is put anywhere else; the Cloud page of the settings says why, and the account is mounted within five minutes once the directory can be used. A file is fetched from the service when a program reads it, or when the user asks for it; a file written, renamed or removed under the folder is sent in the background. While the service cannot be reached, the files already fetched can be read, and what is written waits.
+.PP
+The files window marks what is on its way and what could not be sent, and the list of them gives the reason and offers to try again. A file may be downloaded to stay on this computer, or its local copy let go when the service has it. Removing a file or a folder through the files window moves it to the service's trash.
+.PP
+What could not be sent may also be renamed, when the service does not take its name, given up, or moved to this computer. Moving puts the newest content in \fI~/Documents/Files Moved from <service>\fR, named in the screen's language, with the folders it was in under \fI~/Cloud/<service>\fR; it never replaces a file there, and adds a number to the name instead. Giving up discards the changes that were not sent, and the service's version shows again under \fI~/Cloud/<service>\fR. Neither is done while a program is writing the file.
+.PP
+A file that was written but not yet stored when the machine lost power is kept and sent again. Bytes found without a record are copied into \fI~/Documents/<service> Recovered Files\fR, named in the screen's language. They never replace a file there: when the name is taken, by a file of yours or of another account of the service, a number is added to it.
+.PP
+The daemon writes to the system log. It puts no file name, path, address or token there.
+.SH FILES
+.TP
+~/.local/share/keiland/cloud/\fIaccount\fR
+The table, the bytes waiting to be sent and the files fetched of one account.
+.TP
+~/.local/share/keiland/cloud/control.sock
+The control socket of the windows.
+.SH EXIT STATUS
+.TP
+0
+The daemon was told to end (by \fBSIGTERM\fR or \fBSIGINT\fR), or no account has used it for a minute.
+.TP
+75
+Another \fBcloudsync\fR of the user is running, or it could not start now.
+.TP
+76
+It did not end in time when told to.
+.TP
+78
+The home directory or its own files cannot be used.
+.SH SEE ALSO
+.BR accountd (8)

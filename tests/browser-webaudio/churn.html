@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: nodes made and let go.  Makes COUNT nodes of one context in rounds, connected among themselves and to
+  the destination, and keeps none of them; the test script reads the process's memory, which must not grow with the
+  number of nodes.  The rounds are tasks apart so that the context's own holds end.  Prints WEBAUDIO DONE after the
+  last round.
+-->
+<html><body>
+<script>
+var COUNT = 10000;
+var ROUND = 100;
+var context = new OfflineAudioContext(2, 128, 8000);
+var made = 0;
+function round() {
+  var i, gain, source;
+  for (i = 0; i < ROUND && made < COUNT; i += 2) {
+    source = context.createConstantSource();
+    gain = new GainNode(context, {channelCount: 32});
+    source.connect(gain);
+    source.connect(gain.gain);
+    if (i % 4 === 0) gain.connect(context.destination);
+    made += 2;
+  }
+  if (made < COUNT) setTimeout(round, 0);
+  else console.log('WEBAUDIO DONE');
+}
+round();
+</script>
+</body></html>

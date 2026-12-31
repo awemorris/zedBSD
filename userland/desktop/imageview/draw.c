@@ -6,15 +6,14 @@
  */
 
 /*
- * The canvas of Image Viewer (ws091): the viewer's own words and cards,
- * drawn over the image (which the presenter draws beneath it) only when
- * they change.  The canvas is clear wherever the image or the window's
- * glass should show.
+ * The canvas of Image Viewer: the viewer's own words and cards, drawn over
+ * the image (which the presenter draws beneath it) only when they change.
+ * The canvas is clear wherever the image or the window's glass should show.
  *
- * It holds the empty window (the mark, what to do, the Open button),
- * the card of an image that cannot be shown, the chip at the bottom (the
- * image's name, its place in the folder, its size and the zoom), a
- * message (the file chooser is libkeiland's window of its own, ws090-p008).
+ * It holds the empty window (the mark, what to do, the Open button), the card
+ * of an image that cannot be shown, the chip at the bottom (the image's name,
+ * its place in the folder, its size and the zoom), a message (the file
+ * chooser is libkeiland's window of its own).
  */
 
 #include "imageview.h"
@@ -134,6 +133,7 @@ draw_empty(
 	struct iv_canvas *canvas,
 	struct kl_canvas *kl)
 {
+	const char *label;
 	int label_width;
 	int x;
 	int y;
@@ -144,14 +144,15 @@ draw_empty(
 	draw_mark(canvas, (canvas->width - (int)DRAW_MARK) / 2, canvas->height / 2 - (int)DRAW_MARK - 24, DRAW_MARK);
 
 	/* What the window is for, and what to do. */
-	draw_centred(app, canvas, kl, canvas->height / 2 + 12, "Open an image", DRAW_TEXT_LARGE, DRAW_TITLE);
-	draw_centred(app, canvas, kl, canvas->height / 2 + 40, "PNG, JPEG and GIF images", DRAW_TEXT, DRAW_HINT);
+	draw_centred(app, canvas, kl, canvas->height / 2 + 12, kl_tr("Open an image"), DRAW_TEXT_LARGE, DRAW_TITLE);
+	draw_centred(app, canvas, kl, canvas->height / 2 + 40, kl_tr("PNG, JPEG and GIF images"), DRAW_TEXT, DRAW_HINT);
 
 	/* The Open button. */
 	iv_app_open_button(app, &x, &y, &width, &height);
 	iv_canvas_round(canvas, x, y, width, height, height / 2, DRAW_BUTTON);
-	label_width = draw_text_width(app, "Open\xe2\x80\xa6", DRAW_TEXT);
-	draw_text(app, kl, x + (width - label_width) / 2, y + height / 2 + 5, "Open\xe2\x80\xa6", DRAW_TEXT, DRAW_BUTTON_TEXT);
+	label = kl_tr("Open\xe2\x80\xa6");
+	label_width = draw_text_width(app, label, DRAW_TEXT);
+	draw_text(app, kl, x + (width - label_width) / 2, y + height / 2 + 5, label, DRAW_TEXT, DRAW_BUTTON_TEXT);
 }
 
 /* Draws the card of an image that cannot be shown: what went wrong, why, and which file. */
@@ -161,14 +162,28 @@ draw_failed(
 	struct iv_canvas *canvas,
 	struct kl_canvas *kl)
 {
+	const char *heading;
+	const char *reason;
 	const char *name;
+	int heading_width;
+	int reason_width;
 	int width;
 	int height;
 	int x;
 	int y;
 
-	/* A card in the middle of the area. */
+	/* What went wrong and why, in the desktop's language. */
+	heading = kl_tr("Can't show this image");
+	reason = kl_tr(app->current->reason);
+	heading_width = draw_text_width(app, heading, DRAW_TEXT_LARGE - 4U);
+	reason_width = draw_text_width(app, reason, DRAW_TEXT);
+
+	/* A card in the middle of the area, wide enough for the words. */
 	width = 420;
+	if (heading_width + 84 > width)
+		width = heading_width + 84;
+	if (reason_width + 84 > width)
+		width = reason_width + 84;
 	if (width > app->area_width - 32)
 		width = app->area_width - 32;
 	height = 132;
@@ -180,8 +195,8 @@ draw_failed(
 	/* A warning mark, what went wrong and why. */
 	iv_canvas_round(canvas, x + 24, y + 26, 22, 22, 11, DRAW_WARNING);
 	draw_text(app, kl, x + 34, y + 43, "!", DRAW_TEXT, 0xffffffffU);
-	draw_text(app, kl, x + 60, y + 43, "Can't show this image", DRAW_TEXT_LARGE - 4U, DRAW_TITLE);
-	draw_text(app, kl, x + 60, y + 72, app->current->reason, DRAW_TEXT, DRAW_HINT);
+	draw_text(app, kl, x + 60, y + 43, heading, DRAW_TEXT_LARGE - 4U, DRAW_TITLE);
+	draw_text(app, kl, x + 60, y + 72, reason, DRAW_TEXT, DRAW_HINT);
 
 	/* The file's name: the part of the path after its last slash. */
 	name = strrchr(app->current->path, '/');
@@ -305,8 +320,8 @@ draw_mark(
 	unsigned pixels)
 {
 	/*
-	 * The layers at the size last drawn (zero before the first); a new size
-	 * renders them again.  They live for the program's life.
+	 * The layers at the size last drawn (zero before the first); a new
+	 * size renders them again.  They live for the program's life.
 	 */
 	static uint8_t layers[KL_MARK_LAYERS][DRAW_MARK_MAX * DRAW_MARK_MAX];
 	static unsigned layers_pixels;

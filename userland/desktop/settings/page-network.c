@@ -6,7 +6,7 @@
  */
 
 /*
- * The network pages (ws089-p003, the user's "network at the centre"):
+ * The network pages:
  *
  *   Network   the connection's state in four tiles, the Wi-Fi networks
  *             around, the wired interface, the DNS servers, and the
@@ -15,12 +15,12 @@
  *             network around, with the key typed for a new one;
  *   Ethernet  each wired interface's addresses and counters.
  *
- * They draw what network.c keeps (struct se_network) and ask it to act.
- * A click on a network joins it when its key is saved, or opens a line
- * under it to type its key; the key is shown as dots unless Show is on.
- * The list follows the scans by itself while it is shown (ws089-p021:
- * there is no Scan button), and the network the machine is on has a
- * Disconnect button on its row, a picture (a cross in a circle).
+ * They draw what network.c keeps (struct se_network) and ask it to act.  A
+ * click on a network joins it when its key is saved, or opens a line under it
+ * to type its key; the key is shown as dots unless Show is on.  The list
+ * follows the scans by itself while it is shown (there is no Scan button),
+ * and the network the machine is on has a Disconnect button on its row, a
+ * picture (a cross in a circle).
  */
 
 #include "settings.h"
@@ -166,11 +166,10 @@ se_wifi_page_draw(
 {
 	const struct se_network *network;
 	struct kl_text_line line;
-	char words[96];
 	int on;
 	int y;
 
-	/* The switch's card: the Wi-Fi's state in words and the switch, at the position asked while it waits (BUG-183). */
+	/* The switch's card: the Wi-Fi's state in words and the switch, at the position asked while it waits. */
 	network = &app->network;
 	on = se_network_wifi_on(network);
 	(void)network_header(app, canvas, x, top, width, NETWORK_HEADER + 8, kl_tr("Wi-Fi"), network_wifi_words(&app->network));
@@ -181,8 +180,7 @@ se_wifi_page_draw(
 
 	/* A note on where the keys are kept. */
 	kl_text_metrics(app->text, NETWORK_TEXT_SMALL, &line);
-	(void)snprintf(words, sizeof(words), "%s", kl_tr("Keys are kept in your account and used again when a network is in reach."));
-	(void)kl_text_draw_fit(app->text, canvas, x + 4, y + 14 + line.ascent, words, NETWORK_TEXT_SMALL, 0, width - 8, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, x + 4, y + 14 + line.ascent, kl_tr("Keys are kept in your account and used again when a network is in reach."), NETWORK_TEXT_SMALL, 0, width - 8, SE_COLOR_TEXT_SECONDARY);
 
 	/* The edge below the note. */
 	return y + 14 + line.height;
@@ -219,7 +217,7 @@ se_ethernet_page_draw(
 		shown++;
 	}
 
-	/* The last Apply's answer once the editor closed (ws089-p022). */
+	/* The last Apply's answer once the editor closed. */
 	if (app->wired.interface[0] == '\0' && app->wired.message[0] != '\0') {
 		(void)kl_text_draw_fit(app->text, canvas, x + 2, y + NETWORK_GAP + 16, app->wired.message, NETWORK_TEXT_SUB, 0, width, SE_COLOR_TEXT_SECONDARY);
 		y += NETWORK_GAP + 24;
@@ -575,9 +573,9 @@ network_wifi_card(
 
 	/*
 	 * The header: the title, the state in words, and the switch on the
-	 * compact card (the Wi-Fi page has it on its own card above).  The list
-	 * follows the scans by itself (ws089-p021): "Searching..." stands until
-	 * the first scan comes.
+	 * compact card (the Wi-Fi page has it on its own card above).  The
+	 * list follows the scans by itself: "Searching..." stands until the
+	 * first scan comes.
 	 */
 	title = kl_tr("Networks");
 	if (compact != 0)
@@ -747,9 +745,9 @@ network_row_draw(
 		joining = 1;
 
 	/*
-	 * A join still waiting in the slot behind the outstanding request (the
-	 * page's own scan, usually) is being joined too: the row says so from
-	 * the click, not only once the join is sent (BUG-154).
+	 * A join still waiting in the slot behind the outstanding request
+	 * (the page's own scan, usually) is being joined too: the row says so
+	 * from the click, not only once the join is sent.
 	 */
 	if (network->pending_request != SE_NETWORK_NONE && network->pending_step != SE_JOIN_NONE) {
 		differs = strcmp(row->ssid, network->pending_ssid);
@@ -814,16 +812,16 @@ network_row_draw(
 	if (row->index >= 0)
 		se_ui_hit(app, &rect, SE_HIT_CONTROL, control);
 
-	/* The network in use has Disconnect left of its lock, over the row's region (ws089-p021: a picture, not a word). */
+	/* The network in use has Disconnect left of its lock, over the row's region (a picture, not a word). */
 	if (current != 0)
 		se_icon_button_draw(app, canvas, x + width - 70 - NETWORK_DISCONNECT_ROOM + 4, y + (NETWORK_ROW - 32) / 2, KL_ICON_DISCONNECT, NETWORK_DISCONNECT);
 }
 
 /*
  * Scrolls the page pane, once after the line for a key opened, so that the
- * network's row and the line under it (top to bottom, on the canvas) are
- * in sight (BUG-160: a network low on the page opened its line out of
- * sight, at the bottom of the screen).  The next frame draws the new scroll.
+ * network's row and the line under it (top to bottom, on the canvas) are in
+ * sight (a network low on the page opened its line out of sight, at the
+ * bottom of the screen).  The next frame draws the new scroll.
  */
 static void
 network_key_reveal(
@@ -895,7 +893,7 @@ network_key_draw(
 	field.height = 36;
 	se_ui_hit(app, &field, SE_HIT_CONTROL, NETWORK_KEY_FIELD);
 
-	/* libkeiland's field: the key as dots, or plain when shown; never an input method (ws090-p007). */
+	/* libkeiland's field: the key as dots, or plain when shown; never an input method. */
 	kind = SE_FIELD_SECRET;
 	if (network->key_shown != 0)
 		kind = SE_FIELD_PLAIN;
@@ -1160,8 +1158,8 @@ network_link_card(
 
 	/*
 	 * The link: connected with an address, a cable without an address, up
-	 * without a cable (BUG-213: that was "No address", beside an address
-	 * the interface still held), or down.
+	 * without a cable (that was "No address", beside an address the
+	 * interface still held), or down.
 	 */
 	if (link->running != 0 && link->address[0] != '\0') {
 		y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), kl_tr("Connected"), 0);
@@ -1173,7 +1171,7 @@ network_link_card(
 		y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), kl_tr("Down"), 0);
 	}
 
-	/* The speed the link was brought up at, as its driver last heard it (BUG-222). */
+	/* The speed the link was brought up at, as its driver last heard it. */
 	network_speed_text(link->link_mbps, number, sizeof(number));
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Link speed"), number, 0);
 
@@ -1288,9 +1286,9 @@ network_wired(
 		return 0;
 
 	/*
-	 * Nor any radio the system tells (KL_VERSION 76): the service names its
-	 * radio only while it has one in use, and a radio that is up without a
-	 * network was drawn as an Ethernet card with no cable (BUG-284).
+	 * Nor any radio the system tells (KL_VERSION 76): the service names
+	 * its radio only while it has one in use, and a radio that is up
+	 * without a network was drawn as an Ethernet card with no cable.
 	 */
 	if (network->links[index].wireless != 0)
 		return 0;
@@ -1335,7 +1333,7 @@ network_speed_text(
 
 	/* A speed the driver has not heard. */
 	if (mbps == 0U) {
-		(void)snprintf(text, size, "%s", "Unknown");
+		(void)snprintf(text, size, "%s", kl_tr("Unknown"));
 		return;
 	}
 
@@ -1383,7 +1381,7 @@ network_prefix(
 	return bits;
 }
 
-/* Says the Wi-Fi's state in words for the Wi-Fi page's header (the network being joined named, BUG-185). */
+/* Says the Wi-Fi's state in words for the Wi-Fi page's header (the network being joined named). */
 static const char *
 network_wifi_words(
 	struct se_network *network)

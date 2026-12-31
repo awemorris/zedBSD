@@ -267,7 +267,7 @@ drv_i915_resident_run(
 		if (display->dprobe.power_release_deferred) {
 			display->dprobe.power_release_deferred = 0;
 			drv_i915_display_power_serve(&display->power, &display->dprobe);
-			kern_logf("i915: takeover: the start's power reference went back: wells on %u -> %u\n", display->dprobe.wells_on_before, display->dprobe.wells_on_after);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: the start's power reference went back: wells on %u -> %u\n", display->dprobe.wells_on_before, display->dprobe.wells_on_after);
 		}
 	}
 
@@ -301,6 +301,11 @@ drv_i915_resident_run(
 	display->window.run_pipes = drv_i915_head_run_pipes(display);
 	env->cfg.also_pipes = (uint8_t)display->window.run_pipes;
 
+	/* The CD clock and level that head needs too: the run sets the larger need while every pipe is dark. */
+	drv_i915_head_run_clock(display, &display->window.run_clock_khz, &display->window.run_clock_level);
+	env->cfg.clock_floor_khz = display->window.run_clock_khz;
+	env->cfg.clock_floor_level = display->window.run_clock_level;
+
 	/* Kept buffers of another size (the output changed meanwhile) are given back and made again. */
 	mode = &env->cfg.mode;
 	if (kept &&
@@ -317,7 +322,7 @@ drv_i915_resident_run(
 	/* Creates, pins, clears and publishes both buffers at the output's size, or takes the ones kept for this run. */
 	if (kept) {
 		display->window.keep_buffers = 0;
-		kern_logf("i915: resident display: the buffers and their picture are kept for this lighting (pipes besides it 0x%x)\n", display->window.run_pipes);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the buffers and their picture are kept for this lighting (pipes besides it 0x%x)\n", display->window.run_pipes);
 	} else {
 		buffers_error = resident_buffers(display, d, mode);
 		if (buffers_error != 0) {
@@ -377,15 +382,26 @@ drv_i915_resident_run(
 	if (rep->first_anomaly != NULL)
 		first_anomaly = rep->first_anomaly;
 
-	/* Logs how the run ended. */
-	kern_logf("i915: resident display: ended %s (show rc=%d; flips %u, stop %s, buffers released=%d, power refs held %d, first anomaly: %s)\n",
-	    verdict,
-	    show_result,
-	    k->flips_done,
-	    stop,
-	    released,
-	    held,
-	    first_anomaly);
+	/* Logs how the run ended: a run that did not pass is for everyone. */
+	if (!passed || !released || held != 0) {
+		kern_logf("i915: resident display: ended %s (show rc=%d; flips %u, stop %s, buffers released=%d, power refs held %d, first anomaly: %s)\n",
+		    verdict,
+		    show_result,
+		    k->flips_done,
+		    stop,
+		    released,
+		    held,
+		    first_anomaly);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: ended %s (show rc=%d; flips %u, stop %s, buffers released=%d, power refs held %d, first anomaly: %s)\n",
+		    verdict,
+		    show_result,
+		    k->flips_done,
+		    stop,
+		    released,
+		    held,
+		    first_anomaly);
+	}
 
 	/* The serve loop is no longer called, and the run's parameters are gone. */
 	display->resident_serve = NULL;
@@ -1126,7 +1142,7 @@ resident_at_stage(
 		/* i915.debug=display prints the light's run log now, failed or not. */
 		debug = drv_i915_lcd_debug_enabled();
 		if (debug) {
-			kern_logf("i915: resident display: the run log up to the light's return follows\n");
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the run log up to the light's return follows\n");
 			drv_i915_lcd_log_trace(&display->show_trace);
 		}
 
@@ -1172,7 +1188,7 @@ resident_read32(
 
 	/* The register trace prints every access (a diagnostic switch). */
 	if (k->display->i915_lcd_reg_trace)
-		kern_logf("i915: takeover: read 0x%05x = 0x%08x\n", reg, value);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: read 0x%05x = 0x%08x\n", reg, value);
 
 	/* The update's probe (observation only): the first scan line read after the trigger. */
 	if (k->probe_watch && reg == I915_RESIDENT_PIPE_DSL_A) {
@@ -1198,7 +1214,7 @@ resident_write32(
 
 	/* The register trace prints every access (a diagnostic switch). */
 	if (k->display->i915_lcd_reg_trace)
-		kern_logf("i915: takeover: write 0x%05x = 0x%08x\n", reg, value);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: write 0x%05x = 0x%08x\n", reg, value);
 
 	/* Writes the register. */
 	drv_i915_write32(k->d->mmio, reg, value);
@@ -1357,9 +1373,9 @@ resident_lock(
 	/* The register trace names every lock step (a diagnostic switch). */
 	if (k->display->i915_lcd_reg_trace) {
 		if (take) {
-			kern_logf("i915: takeover: lock %d take\n", which);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: lock %d take\n", which);
 		} else {
-			kern_logf("i915: takeover: lock %d give back\n", which);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: lock %d give back\n", which);
 		}
 	}
 
@@ -1929,7 +1945,7 @@ resident_preflight_panel(
 		masked = 1;
 
 	/* Logs what the preflight found. */
-	kern_logf("i915: resident display: preflight: DDI / PLL idle=%d (pipe A registers read TRANSCONF 0x%08x PLANE_CTL 0x%08x IMR 0x%08x with its power well off) | interrupt state pipe A mask 0x%08x: vblank + underrun masked=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: preflight: DDI / PLL idle=%d (pipe A registers read TRANSCONF 0x%08x PLANE_CTL 0x%08x IMR 0x%08x with its power well off) | interrupt state pipe A mask 0x%08x: vblank + underrun masked=%d\n",
 	    idle,
 	    transconf,
 	    plane_ctl,
@@ -1974,7 +1990,7 @@ resident_preflight_hdmi(
 	}
 
 	/* Logs what was read. */
-	kern_logf("i915: HDMI preflight: TRANSCONF(%c)=0x%08x DDI_BUF_CTL(%c)=0x%08x SDEISR=0x%08x DPLL0=0x%08x DPLL1=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: HDMI preflight: TRANSCONF(%c)=0x%08x DDI_BUF_CTL(%c)=0x%08x SDEISR=0x%08x DPLL0=0x%08x DPLL1=0x%08x\n",
 	    (char)('A' + k->p->pipe),
 	    transconf,
 	    (char)('A' + k->p->port),
@@ -2018,7 +2034,7 @@ resident_preflight_dp_ext(
 	}
 
 	/* Logs the pipe and the port. */
-	kern_logf("i915: DP-ext preflight: TRANSCONF(%c)=0x%08x DDI_BUF_CTL(0x%05x)=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: DP-ext preflight: TRANSCONF(%c)=0x%08x DDI_BUF_CTL(0x%05x)=0x%08x\n",
 	    (char)('A' + k->p->pipe),
 	    transconf,
 	    buf_ctl_reg,
@@ -2151,7 +2167,7 @@ resident_config_panel(
 	resident_config_link(&edp->mode, &edp->link, config);
 
 	/* Logs every input. */
-	kern_logf("i915: resident display: inputs: VBT low_vswing=%d hobl=%d afc_override=%d backlight present=%d active_low=%d controller=%d pwm=%u Hz min=%u | rawclk=%u kHz | DDI_BUF_CTL at connector init 0x%08x -> saved bits 0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: inputs: VBT low_vswing=%d hobl=%d afc_override=%d backlight present=%d active_low=%d controller=%d pwm=%u Hz min=%u | rawclk=%u kHz | DDI_BUF_CTL at connector init 0x%08x -> saved bits 0x%x\n",
 	    config->vbt_low_vswing,
 	    config->vbt_hobl,
 	    config->afc_override,
@@ -2163,7 +2179,7 @@ resident_config_panel(
 	    config->rawclk_khz,
 	    edp->ddi_buf_ctl_readout,
 	    config->kept);
-	kern_logf("i915: resident display: inputs: wm levels=%u latency %u/%u/%u/%u/%u/%u/%u/%u us ipc=%d sagv_block=%u us | DBUF slices now 0x%x MBUS_CTL=0x%08x joined=%d | CDCLK now %u kHz vco %u ref %u bypass %u level %u max %u | QGV mask 0x%x -> allowed 0x%x bw %u MB/s | DMC programs 0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: inputs: wm levels=%u latency %u/%u/%u/%u/%u/%u/%u/%u us ipc=%d sagv_block=%u us | DBUF slices now 0x%x MBUS_CTL=0x%08x joined=%d | CDCLK now %u kHz vco %u ref %u bypass %u level %u max %u | QGV mask 0x%x -> allowed 0x%x bw %u MB/s | DMC programs 0x%x\n",
 	    config->wm_levels,
 	    config->wm_latency[0],
 	    config->wm_latency[1],
@@ -2234,7 +2250,7 @@ resident_config_hdmi(
 	resident_config_link(&output->mode, &output->link, config);
 
 	/* Logs what the run drives. */
-	kern_logf("i915: resident display: HDMI on port %u, pipe %u, DVI mode: %ux%u %d kHz | PLL cfgcr0=0x%08x cfgcr1=0x%08x | VBT level shift %d | saved DDI_BUF_CTL bits 0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: HDMI on port %u, pipe %u, DVI mode: %ux%u %d kHz | PLL cfgcr0=0x%08x cfgcr1=0x%08x | VBT level shift %d | saved DDI_BUF_CTL bits 0x%x\n",
 	    config->ddi,
 	    config->pipe,
 	    output->mode.hdisplay,
@@ -2288,7 +2304,7 @@ resident_config_dp_ext(
 	resident_config_link(&output->mode, &output->link, config);
 
 	/* Logs what the run drives. */
-	kern_logf("i915: resident display: DP on TC%u (port %u), pipe %u: %ux%u %d kHz | link %u kHz x%u %u bpp | TC PLL %u | DPCD rev 0x%02x branch %d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: DP on TC%u (port %u), pipe %u: %ux%u %d kHz | link %u kHz x%u %u bpp | TC PLL %u | DPCD rev 0x%02x branch %d\n",
 	    output->tc_port + 1U,
 	    config->ddi,
 	    config->pipe,
@@ -2350,7 +2366,7 @@ resident_window(
 
 	/* The buffers are the GPU's to draw into from here on. */
 	display->resident_up = 1;
-	kern_logf("i915: resident display: picture up (buffer A surf 0x%08x); serving presentation\n", (uint32_t)display->resident_buf[0].surf);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: picture up (buffer A surf 0x%08x); serving presentation\n", (uint32_t)display->resident_buf[0].surf);
 
 	/* Serves until the display is to be given back. */
 	(void)display->resident_serve(display->resident_serve_ctx);
@@ -2382,7 +2398,7 @@ resident_window(
 
 	/* The buffers are not the GPU's any more. */
 	display->resident_up = 0;
-	kern_logf("i915: resident display: released after %u flip(s); the stop follows\n", k->flips_done);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: released after %u flip(s); the stop follows\n", k->flips_done);
 
 	/* The window passed. */
 	return 0;
@@ -2442,7 +2458,7 @@ resident_buffers(
 	}
 
 	/* Names both buffers: the kernel addresses let a debugger or a virtual machine's monitor read the picture. */
-	kern_logf("i915: resident display: buffers %ux%u pitch %u: A surf 0x%08x cpu %p, B surf 0x%08x cpu %p\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: buffers %ux%u pitch %u: A surf 0x%08x cpu %p, B surf 0x%08x cpu %p\n",
 	    a->width,
 	    a->height,
 	    a->pitch,
@@ -2589,7 +2605,7 @@ resident_takeover(
 	int error;
 
 	/* What the firmware left lit. */
-	kern_logf("i915: takeover: lit pipes 0x%x, output %s (pipe %c, DDI %d)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: lit pipes 0x%x, output %s (pipe %c, DDI %d)\n",
 	    display->xd.firmware.lit_pipes,
 	    drv_i915_xd_firmware_output_name(display->xd.firmware.output),
 	    'A' + (int)display->xd.firmware.output_pipe,
@@ -2600,10 +2616,20 @@ resident_takeover(
 	power.put = resident_takeover_power_put;
 	power.context = display;
 	error = drv_i915_xd_takeover(&display->xd, &power, &outcome);
-	kern_logf("i915: takeover: rc=%d, crtcs stopped %u, still active 0x%x\n",
-	    error,
-	    (unsigned)__builtin_popcount(outcome.stopped),
-	    outcome.still_lit);
+	/* Logs how the takeover ended: a failure is for everyone. */
+	if (error != 0) {
+		kern_logf("i915: takeover: rc=%d, crtcs stopped %u, still active 0x%x\n",
+		    error,
+		    (unsigned)__builtin_popcount(outcome.stopped),
+		    outcome.still_lit);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: takeover: rc=%d, crtcs stopped %u, still active 0x%x\n",
+		    error,
+		    (unsigned)__builtin_popcount(outcome.stopped),
+		    outcome.still_lit);
+	}
+
+	/* A takeover that failed ends the run. */
 	if (error != 0)
 		return error;
 
@@ -2679,12 +2705,12 @@ resident_log_run(
 
 	/* A run whose display was unplugged fails as expected. */
 	if (unplugged) {
-		kern_logf("i915: resident display: run log not printed: its display was unplugged (%u entries kept)\n", rep->trace->n);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: run log not printed: its display was unplugged (%u entries kept)\n", rep->trace->n);
 		return;
 	}
 
 	/* A run that passed: its counters. */
-	kern_logf("i915: resident display: run log %u writes, %u rmw, %u waits (0 timed out), 0 errors, 0 unresolved steps (%u entries kept, %u not kept)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: run log %u writes, %u rmw, %u waits (0 timed out), 0 errors, 0 unresolved steps (%u entries kept, %u not kept)\n",
 	    rep->trace->writes,
 	    rep->trace->rmws,
 	    rep->trace->waits,

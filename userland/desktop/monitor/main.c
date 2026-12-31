@@ -6,22 +6,22 @@
  */
 
 /*
- * The System Monitor (plan/ws134/design.md): a Keiland window that shows
- * the machine's CPU, GPU, memory, network and disks as plates in layers,
- * with the system's state graded at its centre.
+ * The System Monitor: a Keiland window that shows the machine's CPU, GPU,
+ * memory, network and disks as plates in layers, with the system's state
+ * graded at its centre.
  *
  *	monitor [--source=auto|system|sim|replay:FILE] [--seed=N] [--period-ms=N] [--fps=N]
  *		[--size=WxH] [--cpus=N] [--gpus=N] [--calm] [--clock=fixed:MS]
  *		[--range=0..3] [--timeout-s=N] [--token=T]
  *
- * The window is libkeiland's (KL_PRESENT_NONE) and the drawing the
- * monitor's own Vulkan (render.c), like Notes.  A frame is drawn only once
- * the compositor has shown the last one: the monitor asks for a frame
- * callback with each frame and waits for it before the next, so a hidden
- * window costs nothing and never makes the WSI's present wait (design.md
- * section 4.3).
+ * The window is libkeiland's (KL_PRESENT_NONE) and the drawing the monitor's
+ * own Vulkan (render.c), like Notes.  A frame is drawn only once the
+ * compositor has shown the last one: the monitor asks for a frame callback
+ * with each frame and waits for it before the next, so a hidden window costs
+ * nothing and never makes the WSI's present wait.
  *
- * The log (stdout) is what the tests read: ZMON PLATE (each plate's box),
+ * The log (stdout) is what the tests read: ZMON PROC (the CPU card's
+ * processes, processes.c), ZMON PLATE (each plate's box),
  * READY, SAMPLE, TEXT (each plate's value as drawn), LEVEL, VISIBLE, FRAME
  * (the frame rate and times every 5 seconds), MEM (the monitor's own
  * allocations every 30 seconds), the input's CARD, VIEW, RANGE, FOCUS and
@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "userland/desktop/paths.h"
 
@@ -56,17 +57,17 @@
 #define MAIN_INPUT_MS		16
 
 /*
- * The frame rate of the animation (the graphs' slide, the values, the
- * core's motion) when nothing else asks for a frame, and --fps's default.
- * The monitor is heavy to draw, so the animation is drawn at most twice a
- * second (2026-10-12 user); the input still draws at the compositor's rate.
+ * The frame rate of the animation (the graphs' slide, the values, the core's
+ * motion) when nothing else asks for a frame, and --fps's default.  The
+ * monitor is heavy to draw, so the animation is drawn at most twice a second;
+ * the input still draws at the compositor's rate.
  */
 #define MAIN_ANIMATION_FPS	2U
 
 /*
  * The titlebar's controls: the time ranges, as text pills (a segmented
- * group's faces are icons in the compositor, and a text control in one shows as
- * "...").
+ * group's faces are icons in the compositor, and a text control in one shows
+ * as "...").
  */
 #define MAIN_CONTROL_RANGE	1U
 
@@ -74,6 +75,9 @@
 #define MAIN_SOURCE_AUTO	0
 #define MAIN_SOURCE_SYSTEM	1
 #define MAIN_SOURCE_SIM		2
+
+/* The time between samples of the processes while the CPU's card is out, in microseconds. */
+#define MAIN_PROCESSES_US	1000000U
 
 /* The history the simulation fills before the window shows, in milliseconds (the 5 minutes' range). */
 #define MAIN_PREFILL_MS		300000U
@@ -90,6 +94,7 @@ static void main_control_activated(void *data, struct kl_titlebar *titlebar, uin
 static void main_frame_done(void *data, struct wl_callback *callback, uint32_t time);
 static uint64_t main_now(const struct sm_app *app);
 static void main_take_frames(struct sm_app *app, uint64_t now);
+static void main_processes(struct sm_app *app);
 static void main_event(struct sm_app *app, uint64_t time_ms, enum sm_level level, const char *text);
 static void main_input(struct sm_app *app);
 static int main_resize(struct sm_app *app);
@@ -150,6 +155,9 @@ main(
 		main_input(&app);
 		now = main_now(&app);
 		main_take_frames(&app, now);
+
+		/* The CPU card's processes: its buttons and its samples. */
+		main_processes(&app);
 
 		/* The input's time: while it moves or a finger is down, frames keep coming (a long press is found by the clock). */
 		app.input_active = sm_interact_tick(&app, now);
@@ -220,7 +228,7 @@ main_options(
 	int index;
 	int status;
 
-	/* The defaults (design.md section 4.3; the animation's rate is MAIN_ANIMATION_FPS). */
+	/* The defaults (the animation's rate is MAIN_ANIMATION_FPS). */
 	app->seed = 1;
 	app->period_ms = 1000;
 	app->fps = MAIN_ANIMATION_FPS;
@@ -370,6 +378,7 @@ main_open(
 
 	/* The window, drawn by the monitor's own Vulkan. */
 	app->start_us = kl_clock_us();
+	sm_processes_init(&app->processes, (uint32_t)geteuid(), (int)getpid());
 	memset(&options, 0, sizeof(options));
 	options.title = "System Monitor";
 	options.application = "monitor";
@@ -489,6 +498,7 @@ main_close(
 	sm_atlas_release(&app->atlas);
 	sm_source_close(&app->source);
 	sm_system_close(&app->system);
+	sm_processes_release(&app->processes);
 	sm_interact_close(app);
 	if (app->frame_callback != NULL)
 		wl_callback_destroy(app->frame_callback);
@@ -517,7 +527,7 @@ main_appearance_changed(
 	app->dirty = 1;
 }
 
-/* Gives the window its titlebar: the time ranges as a segmented group of controls (design.md section 2.1). */
+/* Gives the window its titlebar: the time ranges as a segmented group of controls. */
 static void
 main_titlebar(
 	struct sm_app *app)
@@ -652,6 +662,80 @@ main_take_frames(
 		printf("ZMON SAMPLE t=%llu cpu=%.3f used=%llu rx=%.0f tx=%.0f read=%.0f write=%.0f latency=%.2f gpu=%.3f valid=0x%x simulated=0x%x\n",
 		       (unsigned long long)frame.time_ms, frame.cpu, (unsigned long long)frame.memory_used, frame.rx_rate, frame.tx_rate,
 		       frame.read_rate, frame.write_rate, frame.disk_latency_ms, frame.gpu_busy[0], frame.valid, frame.simulated);
+	}
+}
+
+/*
+ * The CPU card's processes: a press of its buttons taken, a sample once a
+ * second while that card is out in front of a visible window, and the lines
+ * for Events.
+ */
+static void
+main_processes(
+	struct sm_app *app)
+{
+	struct sm_processes *list;
+	struct sm_process_note note;
+	enum sm_level level;
+	uint64_t now_us;
+	int reading;
+	int changed;
+	int took;
+	int error;
+
+	/* The list shows only the system's processes, with a running clock and a reader that works. */
+	list = &app->processes;
+	list->listed = 0;
+	if (app->source.kind == SM_SOURCE_SYSTEM && !app->fixed_clock && !list->unavailable)
+		list->listed = 1;
+
+	/* A button pressed on the card (interact.c). */
+	now_us = kl_clock_us();
+	if (list->pressed) {
+		list->pressed = 0;
+		sm_processes_press(list, list->pressed_pid, list->pressed_started, now_us / 1000U);
+		app->dirty = 1;
+	}
+
+	/* The processes are read only while the CPU's card is out and the window shows. */
+	reading = 0;
+	if (list->listed && app->visible && app->focus.plate == SM_PLATE_CPU && app->focus.opening)
+		reading = 1;
+
+	/* A card that just came out measures afresh, from a sample taken now. */
+	if (reading && !app->processes_reading) {
+		sm_processes_restart(list);
+		app->processes_due_us = now_us;
+	}
+	app->processes_reading = reading;
+
+	/* The sample that is due; a reader that fails leaves the card its graph. */
+	if (reading && now_us >= app->processes_due_us) {
+		error = sm_processes_sample(list, now_us);
+		if (error != 0) {
+			list->unavailable = 1;
+			list->listed = 0;
+			printf("ZMON PROC none errno=%d\n", error);
+		}
+		app->processes_due_us = now_us + MAIN_PROCESSES_US;
+		app->dirty = 1;
+	}
+
+	/* The questions' and the signalled processes' time. */
+	changed = sm_processes_tick(list, now_us / 1000U);
+	if (changed)
+		app->dirty = 1;
+
+	/* What happened to a process the person ended goes into Events. */
+	for (;;) {
+		took = sm_processes_take_note(list, &note);
+		if (!took)
+			break;
+		level = SM_LEVEL_NORMAL;
+		if (note.failed)
+			level = SM_LEVEL_WARNING;
+		main_event(app, app->frame.time_ms, level, note.text);
+		app->dirty = 1;
 	}
 }
 
@@ -889,6 +973,15 @@ main_timeout(
 	else if (due <= now)
 		wait = 0;
 
+	/* The next sample of the processes, while they are read. */
+	if (app->processes_reading) {
+		now_us = kl_clock_us();
+		if (app->processes_due_us <= now_us)
+			return 0;
+		if ((app->processes_due_us - now_us) / 1000U < (uint64_t)wait)
+			wait = (int)((app->processes_due_us - now_us) / 1000U);
+	}
+
 	/* The next frame of the sliding graphs, when one is allowed. */
 	if (app->frame_allowed &&
 	    app->have_frame &&
@@ -941,7 +1034,7 @@ main_reports(
 		if (app->callback_count != 0U)
 			callback_ms = (double)app->callback_us / 1000.0 / (double)app->callback_count;
 
-		/* The rate, then the mean of each part of a frame (ws134-p003). */
+		/* The rate, then the mean of each part of a frame. */
 		printf("ZMON FRAME fps=%.1f wait_ms=%.2f visible=%d build_ms=%.2f acquire_ms=%.2f record_ms=%.2f submit_ms=%.2f present_ms=%.2f callback_ms=%.2f\n",
 		    (double)frames / seconds, wait_ms, app->visible,
 		    (double)app->build_us * per_frame,

@@ -6,16 +6,18 @@
  */
 
 /*
- * The pages of the input and of the sound (ws089-p005):
+ * The pages of the input and of the sound:
  *
  *   Mouse     a mouse's speed, acceleration and natural scrolling;
- *   Touchpad  the same for the touch pads (ws089-p024);
+ *   Touchpad  the same for the touch pads, and their scrolling's speed;
  *   Keyboard  how fast a held key repeats and how long before it starts;
- *   Sound     the volume and mute (the system bar's, sound.c, ws100-p005) and
+ *   Sound     the volume and mute (the system bar's, sound.c) and
  *             whether the sound service runs.
  *
  * The sliders are saved when let go, the switch when clicked, into the
  * user's preferences (look.c), which the compositor follows within a second.
+ * The scrolling speed is also saved at each step while its slider is held,
+ * so that it is felt at once.
  */
 
 #include "settings.h"
@@ -39,6 +41,12 @@
 #define INPUT_LAYOUT_FIRST	12
 #define INPUT_LAYOUT_COUNT	6
 #define INPUT_LAYOUT_LAST	(INPUT_LAYOUT_FIRST + INPUT_LAYOUT_COUNT - 1)
+#define INPUT_PAD_SCROLL	(INPUT_LAYOUT_LAST + 1)
+
+/* The last slider must have its place in se_look.sliders. */
+#if INPUT_PAD_SCROLL - INPUT_SPEED >= SE_INPUT_SLIDERS
+#error "se_look.sliders is too small for the input pages' sliders"
+#endif
 
 /* The ranges, defaults and steps of the keys, as the compositor takes them (settings-keys.c). */
 #define INPUT_SPEED_MIN		25
@@ -50,6 +58,7 @@
 #define INPUT_ACCEL_MAX		3
 #define INPUT_ACCEL_MOUSE	3
 #define INPUT_ACCEL_PAD		2
+#define INPUT_SCROLL_PAD	100
 #define INPUT_RATE_MIN		5
 #define INPUT_RATE_MAX		60
 #define INPUT_RATE_DEFAULT	25
@@ -61,7 +70,9 @@
 /* The space between two cards, a card's inner margin, a slider's block, and the text sizes. */
 #define INPUT_GAP		16
 #define INPUT_PAD		18
-#define INPUT_BLOCK		84
+#define INPUT_BLOCK		96
+#define INPUT_SWITCH		24
+#define INPUT_LINE_GAP		8
 #define INPUT_TEXT_TITLE	15U
 #define INPUT_TEXT_SMALL	13U
 
@@ -81,14 +92,15 @@ struct input_slider {
 	const char *right;
 };
 
-/* The sliders, in the order of look->sliders (index - INPUT_SPEED, the switch's place unused). */
+/* The sliders; each one's place in look->sliders is its control less INPUT_SPEED. */
 static const struct input_slider input_sliders[] = {
 	{ INPUT_SPEED, "mouse.speed", "Pointer speed", INPUT_SPEED_MIN, INPUT_SPEED_MAX, INPUT_SPEED_MOUSE, INPUT_SPEED_STEP, "Slow", "Fast" },
 	{ INPUT_RATE, "keyboard.repeat.rate", "Repeat rate", INPUT_RATE_MIN, INPUT_RATE_MAX, INPUT_RATE_DEFAULT, 1, "Slow", "Fast" },
 	{ INPUT_DELAY, "keyboard.repeat.delay", "Delay before repeat", INPUT_DELAY_MIN, INPUT_DELAY_MAX, INPUT_DELAY_DEFAULT, INPUT_DELAY_STEP, "Short", "Long" },
 	{ INPUT_ACCEL, "mouse.acceleration", "Acceleration", INPUT_ACCEL_MIN, INPUT_ACCEL_MAX, INPUT_ACCEL_MOUSE, 1, "None", "Strong" },
 	{ INPUT_PAD_SPEED, "touchpad.speed", "Pointer speed", INPUT_SPEED_MIN, INPUT_SPEED_MAX, INPUT_SPEED_PAD, INPUT_SPEED_STEP, "Slow", "Fast" },
-	{ INPUT_PAD_ACCEL, "touchpad.acceleration", "Acceleration", INPUT_ACCEL_MIN, INPUT_ACCEL_MAX, INPUT_ACCEL_PAD, 1, "None", "Strong" }
+	{ INPUT_PAD_ACCEL, "touchpad.acceleration", "Acceleration", INPUT_ACCEL_MIN, INPUT_ACCEL_MAX, INPUT_ACCEL_PAD, 1, "None", "Strong" },
+	{ INPUT_PAD_SCROLL, "touchpad.scroll-speed", "Scroll speed", INPUT_SPEED_MIN, INPUT_SPEED_MAX, INPUT_SCROLL_PAD, INPUT_SPEED_STEP, "Slow", "Fast" }
 };
 
 /* The acceleration's levels in words. */
@@ -98,13 +110,13 @@ static const struct input_slider *input_slider_of(int index);
 static int *input_value(struct se_app *app, int index);
 static void input_value_text(int index, int value, char *text, size_t size);
 static int input_slider_block(struct se_app *app, struct kl_canvas *canvas, const struct input_slider *slider, int x, int y, int width);
-static int input_pointer_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *title, int speed, int acceleration, int natural, int on, const char *line);
+static int input_pointer_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *title, int speed, int acceleration, int scroll, int natural, int on, const char *line);
 static int input_note(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *text);
 static int input_saving(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 
 /*
- * Draws the Mouse page: a mouse's speed, acceleration and natural
- * scrolling (ws089-p024).  Returns the edge below it.
+ * Draws the Mouse page: a mouse's speed, acceleration and natural scrolling.
+ * Returns the edge below it.
  */
 int
 se_mouse_draw(
@@ -121,7 +133,7 @@ se_mouse_draw(
 	card = input_saving(app, canvas, x, top, width);
 
 	/* The card, then what it applies to. */
-	y = input_pointer_card(app, canvas, x, card, width, kl_tr("Pointer"), INPUT_SPEED, INPUT_ACCEL, INPUT_NATURAL, app->look.mouse_natural, kl_tr("The content moves the way the wheel turns."));
+	y = input_pointer_card(app, canvas, x, card, width, kl_tr("Pointer"), INPUT_SPEED, INPUT_ACCEL, -1, INPUT_NATURAL, app->look.mouse_natural, kl_tr("The content moves the way the wheel turns."));
 	y = input_note(app, canvas, x, y + INPUT_GAP, width, kl_tr("These apply to a mouse. A touch pad has its own page; a touch screen or a tablet places the pointer where it is touched."));
 
 	/* The edge below the cards. */
@@ -129,8 +141,8 @@ se_mouse_draw(
 }
 
 /*
- * Draws the Touchpad page: the touch pads' speed, acceleration and natural
- * scrolling (ws089-p024).  Returns the edge below it.
+ * Draws the Touchpad page: the touch pads' speed, acceleration, scrolling
+ * speed and natural scrolling.  Returns the edge below it.
  */
 int
 se_touchpad_draw(
@@ -146,8 +158,8 @@ se_touchpad_draw(
 	/* A line about saving first, when nothing can be saved. */
 	card = input_saving(app, canvas, x, top, width);
 
-	/* The card, then the gestures the touch pad knows (WS159 taps, WS142 gestures). */
-	y = input_pointer_card(app, canvas, x, card, width, kl_tr("Pointer"), INPUT_PAD_SPEED, INPUT_PAD_ACCEL, INPUT_PAD_NATURAL, app->look.touchpad_natural, kl_tr("The content moves with two fingers, as on a phone."));
+	/* The card, then the gestures the touch pad knows (taps, and gestures of several fingers). */
+	y = input_pointer_card(app, canvas, x, card, width, kl_tr("Pointer"), INPUT_PAD_SPEED, INPUT_PAD_ACCEL, INPUT_PAD_SCROLL, INPUT_PAD_NATURAL, app->look.touchpad_natural, kl_tr("The content moves with two fingers, as on a phone."));
 	top = y + INPUT_GAP;
 	y = se_card_begin(app, canvas, x, top, width, se_card_height(4, 1), kl_tr("Gestures"), NULL);
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Click"), kl_tr("Tap with one finger"), 0);
@@ -182,6 +194,7 @@ se_keyboard_draw(
 	/* The card of the repeat: its rate, then its delay. */
 	height = se_card_height(0, 1) + 2 * INPUT_BLOCK;
 	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Key Repeat"), NULL);
+	y += INPUT_LINE_GAP;
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_RATE), x, y, width);
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_DELAY), x, y, width);
 
@@ -190,7 +203,7 @@ se_keyboard_draw(
 		struct kl_text_line line;
 		int enabled;
 
-		card = y + INPUT_GAP;
+		card = card + height + INPUT_GAP;
 		height = se_card_height(0, 1) + 2 * 56;
 		y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Modifier Keys"), NULL);
 		kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
@@ -249,7 +262,7 @@ se_keyboard_layout_draw(
 	for (i = 0; i < INPUT_LAYOUT_COUNT; i++) {
 		if (i > 0)
 			kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
-		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, kl_tr(layout_names[i]), INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + (INPUT_SWITCH - line.height) / 2 + line.ascent, kl_tr(layout_names[i]), INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
 		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 10, app->look.keyboard_layout == i, enabled, base_index + i);
 		y += 48;
 	}
@@ -258,9 +271,9 @@ se_keyboard_layout_draw(
 }
 
 /*
- * Draws the Sound page: the volume's slider and the mute switch (the
- * system bar's volume, ws100-p005), and whether the sound service runs.
- * Returns the edge below it.
+ * Draws the Sound page: the volume's slider and the mute switch (the system
+ * bar's volume), and whether the sound service runs.  Returns the edge below
+ * it.
  */
 int
 se_sound_draw(
@@ -288,10 +301,11 @@ se_sound_draw(
 	available = se_sound_available(app);
 	height = se_card_height(0, 1) + INPUT_BLOCK + 56;
 	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Volume"), NULL);
+	y += INPUT_LINE_GAP;
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
 	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + line.ascent, kl_tr("Output volume"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	if (available == 0) {
-		/* Without a sound output there is no volume to show (ws089-p012 C4). */
+		/* Without a sound output there is no volume to show. */
 		(void)snprintf(value, sizeof(value), "%s", "\xe2\x80\x94");
 	} else if (app->sound.muted) {
 		(void)snprintf(value, sizeof(value), "%s", kl_tr("Muted"));
@@ -521,6 +535,7 @@ se_input_drag(
 	float fraction;
 	int *value;
 	int number;
+	int moved;
 
 	/* Only a slider is dragged. */
 	slider = input_slider_of(index);
@@ -538,11 +553,18 @@ se_input_drag(
 
 	/* While held the page shows it; the release saves it. */
 	value = input_value(app, index);
+	moved = 0;
+	if (*value != number)
+		moved = 1;
 	*value = number;
 	app->dirty = 1;
 	app->look.dragging = 1;
-	if (phase != SE_DRAG_END)
+	if (phase != SE_DRAG_END) {
+		/* The scrolling's speed is felt while its slider is held: saved at each new step. */
+		if (index == INPUT_PAD_SCROLL && moved != 0)
+			se_look_set_number(app, slider->key, number, slider->fallback);
 		return;
+	}
 
 	/* Let go: saved, and the compositor follows. */
 	app->look.dragging = 0;
@@ -582,6 +604,8 @@ input_value(
 		return &app->look.touchpad_speed;
 	case INPUT_PAD_ACCEL:
 		return &app->look.touchpad_acceleration;
+	case INPUT_PAD_SCROLL:
+		return &app->look.touchpad_scroll_speed;
 	case INPUT_RATE:
 		return &app->look.repeat_rate;
 	default:
@@ -604,6 +628,7 @@ input_value_text(
 	switch (index) {
 	case INPUT_SPEED:
 	case INPUT_PAD_SPEED:
+	case INPUT_PAD_SCROLL:
 		(void)snprintf(text, size, "%d%%", value);
 		break;
 	case INPUT_ACCEL:
@@ -660,6 +685,8 @@ input_slider_block(
 	if (app->look.writable)
 		enabled = 1;
 	se_slider_draw(app, canvas, x + INPUT_PAD + 14, y + 24, width - 2 * INPUT_PAD - 28, fraction, enabled, slider->index, &app->look.sliders[slider->index - INPUT_SPEED]);
+	if (enabled != 0)
+		se_slider_steps(app, (slider->maximum - slider->minimum) / slider->step);
 
 	/* The ends' words. */
 	kl_text_metrics(app->text, INPUT_TEXT_SMALL, &line);
@@ -677,8 +704,9 @@ input_slider_block(
 
 /*
  * Draws a pointer's card: its title, the speed's and the acceleration's
- * sliders, and the switch of natural scrolling (on or not) with its line.
- * Returns the edge below it.
+ * sliders, the scrolling speed's when scroll is its control (none for -1),
+ * and the switch of natural scrolling (on or not) with its line.  Returns
+ * the edge below it.
  */
 static int
 input_pointer_card(
@@ -690,6 +718,7 @@ input_pointer_card(
 	const char *title,
 	int speed,
 	int acceleration,
+	int scroll,
 	int natural,
 	int on,
 	const char *line_text)
@@ -699,11 +728,16 @@ input_pointer_card(
 	int height;
 	int y;
 
-	/* The card: the two sliders, then the switch. */
+	/* The card: the two sliders (three with the scrolling's), then the switch. */
 	height = se_card_height(0, 1) + 2 * INPUT_BLOCK + 56;
+	if (scroll >= 0)
+		height += INPUT_BLOCK;
 	y = se_card_begin(app, canvas, x, top, width, height, title, NULL);
+	y += INPUT_LINE_GAP;
 	y = input_slider_block(app, canvas, input_slider_of(speed), x, y, width);
 	y = input_slider_block(app, canvas, input_slider_of(acceleration), x, y, width);
+	if (scroll >= 0)
+		y = input_slider_block(app, canvas, input_slider_of(scroll), x, y, width);
 
 	/* Natural scrolling: its label and line at the left, the switch at the right. */
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);

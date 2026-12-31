@@ -13,6 +13,7 @@
 
 #include "paint/diagnose.h"
 #include "paint/layer.h"
+#include "paint/mapping.h"
 #include "paint/shaders.h"
 
 #include "base/stats.h"
@@ -124,8 +125,6 @@ static void layer_draw(struct paint_gpu *gpu, VkCommandBuffer commands, VkPipeli
 static void layer_record_stage(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_stage *stage);
 static int build_other(struct layer_build *build, size_t grab, size_t *spare, int *spare_taken, size_t current, uint32_t width, uint32_t height, size_t *target);
 static void layer_barrier(VkCommandBuffer commands, const struct paint_gpu_layer *layer, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source_stage, VkPipelineStageFlags target_stage, VkAccessFlags source_access, VkAccessFlags target_access);
-
-_Static_assert(CSS_FILTERS <= LAYER_FUNCTIONS, "a composition applies every color function a filter list can end with");
 
 /*
  * Makes the pool of pictures for a renderer: the render pass and the samplers
@@ -378,6 +377,7 @@ layer_acquire(
 			continue;
 		layer->used = gpu->frame;
 		layer->stamp = wb_stats_now_us();
+		layer->found = 1;
 		layers->taken++;
 		*index = slot;
 		*cached = 1;
@@ -415,11 +415,14 @@ layer_acquire(
 		}
 	}
 
-	/* A drawn picture of a group is given up for the new one only when the budget has no room for another image. */
+	/*
+	 * A drawn picture of a group is given up for the new one only when the budget has no room for another image, or when
+	 * no frame has found it since it was drawn: a group that changes with each frame then goes through a few pictures.
+	 */
 	estimate = (size_t)round_width * (size_t)round_height * 4U;
 	stale = NULL;
 	stale_index = 0;
-	if (best != NULL && best->state == LAYER_DRAWN && !best->temp && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
+	if (best != NULL && best->state == LAYER_DRAWN && !best->temp && (best->found || best->used + LAYER_UNFOUND_FRAMES > gpu->frame) && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
 		stale = best;
 		stale_index = best_index;
 		best = NULL;
@@ -446,6 +449,7 @@ layer_acquire(
 	best->discard = 0;
 	best->temp = temp;
 	best->shared = 0;
+	best->found = 0;
 	best->used = gpu->frame;
 	best->stamp = wb_stats_now_us();
 	best->state = LAYER_RESERVED;
@@ -1058,7 +1062,7 @@ layer_pipeline(
 	};
 	VkPipelineShaderStageCreateInfo stages[2];
 	VkVertexInputBindingDescription bindings[1];
-	VkVertexInputAttributeDescription attributes[4];
+	VkVertexInputAttributeDescription attributes[5];
 	VkPipelineVertexInputStateCreateInfo input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
 	VkPipelineViewportStateCreateInfo viewport;
@@ -1082,13 +1086,13 @@ layer_pipeline(
 	stages[1].module = fragment;
 	stages[1].pName = "main";
 
-	/* One binding, and its four vectors at locations 0 to 3. */
+	/* One binding, and its five vectors at locations 0 to 4. */
 	memset(bindings, 0, sizeof(bindings));
 	bindings[0].binding = 0U;
 	bindings[0].stride = LAYER_VERTEX_BYTES;
 	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 	memset(attributes, 0, sizeof(attributes));
-	for (index = 0U; index < 4U; index++) {
+	for (index = 0U; index < 5U; index++) {
 		attributes[index].location = index;
 		attributes[index].binding = 0U;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -1100,7 +1104,7 @@ layer_pipeline(
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	input.vertexBindingDescriptionCount = 1U;
 	input.pVertexBindingDescriptions = bindings;
-	input.vertexAttributeDescriptionCount = 4U;
+	input.vertexAttributeDescriptionCount = 5U;
 	input.pVertexAttributeDescriptions = attributes;
 	memset(&assembly, 0, sizeof(assembly));
 	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -3215,9 +3219,9 @@ layer_filters(
 		functions++;
 	}
 
-	/* The color functions the list ends with go with the composition (unless the picture is turned: the CPU renderer applies them before it resamples the picture, which the composition would do after). */
+	/* The color functions the list ends with go with the composition (unless the picture is turned: the CPU renderer applies them before it resamples the picture, which the composition would do after); one composition applies LAYER_FUNCTIONS at most, as layer_filter_lead counts. */
 	trail = 0;
-	while (!turned && trail < functions && layer_filter_is_color(used[functions - 1 - trail]))
+	while (!turned && trail < functions && trail < LAYER_FUNCTIONS && layer_filter_is_color(used[functions - 1 - trail]))
 		trail++;
 	lead = functions - trail;
 
@@ -3339,7 +3343,8 @@ layer_quad(
 		vertex[1] = rect[1] + corners[corner][1] * (rect[3] - rect[1]);
 		vertex[2] = (part[0] + corners[corner][0] * (part[2] - part[0])) / (float)layer->width;
 		vertex[3] = (part[1] + corners[corner][1] * (part[3] - part[1])) / (float)layer->height;
-		memset(vertex + 4, 0, 12U * sizeof(float));
+		memset(vertex + 4, 0, 16U * sizeof(float));
+		vertex[16] = 1.0f;
 		vertex += LAYER_VERTEX_BYTES / sizeof(float);
 	}
 }
@@ -3369,6 +3374,8 @@ layer_stage(
 	float whole[4];
 	float x;
 	float y;
+	float w;
+	int divides;
 	size_t index;
 	size_t pass;
 	size_t corner;
@@ -3443,8 +3450,21 @@ layer_stage(
 			/* The corner in the parent's pixels before the map, then where the map puts it. */
 			x = (float)job->origin_x + corners[corner][0] * (float)(job->width * job->scale);
 			y = (float)job->origin_y + corners[corner][1] * (float)(job->height * job->scale);
-			vertex[0] = job->map_x + job->map[0] * (x - job->map_x) + job->map[2] * (y - job->map_y);
-			vertex[1] = job->map_y + job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y);
+
+			/* In perspective, over the corner's w, which the shader takes to interpolate the picture. */
+			w = 1.0f;
+			divides = paint_map_divides(job->map);
+			if (divides) {
+				/* A corner a whole texel past the cut at the viewer is held at the nearest depth drawn. */
+				w = 1.0f + job->map[6] * (x - job->map_x) + job->map[7] * (y - job->map_y);
+				if (w < LAYOUT_MAP_NEAR)
+					w = LAYOUT_MAP_NEAR;
+				vertex[0] = job->map_x + (job->map[0] * (x - job->map_x) + job->map[2] * (y - job->map_y) + job->map[4]) / w;
+				vertex[1] = job->map_y + (job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y) + job->map[5]) / w;
+			} else {
+				vertex[0] = job->map_x + job->map[0] * (x - job->map_x) + job->map[2] * (y - job->map_y);
+				vertex[1] = job->map_y + job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y);
+			}
 
 			/* The part of the image the picture fills (the image is a multiple of a step wider). */
 			vertex[2] = ((float)job->part_x + corners[corner][0] * (float)job->width) / (float)layer->width;
@@ -3456,6 +3476,10 @@ layer_stage(
 				vertex[8 + known] = job->radius_x[known];
 				vertex[12 + known] = job->radius_y[known];
 			}
+			vertex[16] = w;
+			vertex[17] = 0.0f;
+			vertex[18] = 0.0f;
+			vertex[19] = 0.0f;
 			vertex += LAYER_VERTEX_BYTES / sizeof(float);
 		}
 	}

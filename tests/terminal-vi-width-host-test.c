@@ -207,6 +207,10 @@ test_ambiguous_width(
 	test_check("ambiguous wide: vi_text_offset_at_column(2) points to second char",
 	    vi_text_offset_at_column(ambiguous, strlen(ambiguous), 2U) == 3U);
 
+	/* A full reset (ESC c) keeps the user's setting. */
+	term_col = terminal_column_after("\x1b" "c" "\xe2\x97\x8b", 1);
+	test_check("ambiguous wide after a full reset: terminal column is 2", term_col == 2U);
+
 	unsetenv("ZEDBSD_AMBIGUOUS_WIDE");
 }
 

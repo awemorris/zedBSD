@@ -9,18 +9,18 @@
  * The system sleep to idle, S0ix (docs/architecture/power-management.md).
  *
  * The thread of the sleep request is the coordinator.  It freezes the user
- * processes, suspends the devices, tells the firmware (LPS0) and leaves
- * only the wake GPEs and the wake IRQs (the SCI), then sets the state to
- * ENTER and sleeps.  Each CPU's idle loop, finding ENTER, enters the HAL's
- * suspend-to-idle (its tick stopped); when all of them are in, the
- * platform lowers itself to SLP_S0.  The first CPU an interrupt brings
- * back turns ENTER into WAKE and wakes the coordinator, which brings the
- * other CPUs back and works out why the system woke: a note a driver left
- * (the power button, the lid, the AC adapter), a GPE that fired (the
- * embedded controller's is a key unless it only told of a battery; another
- * is a device's PME, USB), or nothing (spurious: everything stays
- * suspended and the CPUs go back to sleep, up to SLEEP_SPURIOUS_MAX times).
- * Then every step is undone in reverse order.
+ * processes, stops the security chip, suspends the devices, tells the
+ * firmware (LPS0) and leaves only the wake GPEs and the wake IRQs (the
+ * SCI), then sets the state to ENTER and sleeps.  Each CPU's idle loop,
+ * finding ENTER, enters the HAL's suspend-to-idle (its tick stopped); when
+ * all of them are in, the platform lowers itself to SLP_S0.  The first CPU
+ * an interrupt brings back turns ENTER into WAKE and wakes the coordinator,
+ * which brings the other CPUs back and works out why the system woke: a
+ * note a driver left (the power button, the lid, the AC adapter), a GPE
+ * that fired (the embedded controller's is a key unless it only told of a
+ * battery; another is a device's PME, USB), or nothing (spurious: everything
+ * stays suspended and the CPUs go back to sleep, up to SLEEP_SPURIOUS_MAX
+ * times).  Then every step is undone in reverse order.
  *
  * CPU 0 brings the tick count forward around its own suspend-to-idle
  * (clock.c), from the counter that keeps running; the coordinator compares
@@ -104,6 +104,8 @@ extern int drv_acpi_events_sleep_begin(void) __attribute__((weak));
 extern int drv_acpi_events_sleep_end(unsigned *woken) __attribute__((weak));
 extern int drv_acpi_events_sleep_woken(unsigned *woken) __attribute__((weak));
 extern int drv_acpi_ec_gpe(unsigned *gpe) __attribute__((weak));
+extern void drv_security_suspend_all(void) __attribute__((weak));
+extern void drv_security_resume_all(void) __attribute__((weak));
 
 /*
  * The sleep's state, and the queue and lock the coordinator waits on.
@@ -228,9 +230,15 @@ kern_sleep_s0idle(
 	/* The lockup detector judges nothing while the CPUs take no clock interrupt. */
 	sched_lockup_pause();
 
+	/* The security chip is not a PCI device: it is stopped here, before the devices it may sit behind. */
+	if (drv_security_suspend_all != NULL)
+		drv_security_suspend_all();
+
 	/* The devices, the firmware and the interrupts; a step that fails is undone with the ones before. */
 	status = sleep_suspend(outcome);
 	if (status != 0) {
+		if (drv_security_resume_all != NULL)
+			drv_security_resume_all();
 		sched_lockup_resume();
 		kern_thaw_user();
 		sleep_watch(false);
@@ -261,6 +269,10 @@ kern_sleep_s0idle(
 	if (status != 0)
 		kern_logf("sleep: the LPS0 exit failed (error %d)\n", status);
 	outcome->resume_result = drv_pci_resume_all();
+
+	/* The security chip is started once the devices, a bridge in front of it among them, are back. */
+	if (drv_security_resume_all != NULL)
+		drv_security_resume_all();
 
 	/* The lockup detector counts every CPU from now. */
 	sched_lockup_resume();
@@ -486,7 +498,7 @@ sleep_wait_wake(
 	counter_start = 0U;
 	counted = hal_rtc_read_counter(&counter_start, &frequency);
 	rtc_start = 0U;
-	dated = hal_rtc_read_epoch_time(&rtc_start);
+	dated = kern_clock_read_rtc(&rtc_start);
 
 	/* Each entry: the notes cleared, ENTER, the CPUs told, and the coordinator asleep until a CPU is back. */
 	spurious = 0U;
@@ -535,7 +547,7 @@ sleep_wait_wake(
 	if (counted)
 		counted = hal_rtc_read_counter(&counter_end, &frequency);
 	if (dated)
-		dated = hal_rtc_read_epoch_time(&rtc_end);
+		dated = kern_clock_read_rtc(&rtc_end);
 	if (counted && dated && frequency != 0U) {
 		counter_seconds = (counter_end - counter_start) / frequency;
 		rtc_seconds = rtc_end - rtc_start;

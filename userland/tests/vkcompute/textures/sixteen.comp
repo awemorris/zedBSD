@@ -1,0 +1,83 @@
+#version 450
+// Sixteen combined samplers of set 1, each a view of one layer, read past the edge: clamped or repeated by its sampler.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Out { uint o[]; };
+layout(set = 1, binding = 0) uniform sampler2D t0;
+layout(set = 1, binding = 1) uniform sampler2D t1;
+layout(set = 1, binding = 2) uniform sampler2D t2;
+layout(set = 1, binding = 3) uniform sampler2D t3;
+layout(set = 1, binding = 4) uniform sampler2D t4;
+layout(set = 1, binding = 5) uniform sampler2D t5;
+layout(set = 1, binding = 6) uniform sampler2D t6;
+layout(set = 1, binding = 7) uniform sampler2D t7;
+layout(set = 1, binding = 8) uniform sampler2D t8;
+layout(set = 1, binding = 9) uniform sampler2D t9;
+layout(set = 1, binding = 10) uniform sampler2D t10;
+layout(set = 1, binding = 11) uniform sampler2D t11;
+layout(set = 1, binding = 12) uniform sampler2D t12;
+layout(set = 1, binding = 13) uniform sampler2D t13;
+layout(set = 1, binding = 14) uniform sampler2D t14;
+layout(set = 1, binding = 15) uniform sampler2D t15;
+uint pack(vec4 v)
+{
+	uvec4 u = uvec4(v * 255.0 + 0.5);
+	return u.r | (u.g << 8) | (u.b << 16) | (u.a << 24);
+}
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	vec2 uv = vec2(1.0 + 1.5 / 16.0, (float(i % 16u) + 0.5) / 16.0);
+	vec4 v;
+	switch (i / 16u) {
+	case 0u:
+		v = textureLod(t0, uv, 0.0);
+		break;
+	case 1u:
+		v = textureLod(t1, uv, 0.0);
+		break;
+	case 2u:
+		v = textureLod(t2, uv, 0.0);
+		break;
+	case 3u:
+		v = textureLod(t3, uv, 0.0);
+		break;
+	case 4u:
+		v = textureLod(t4, uv, 0.0);
+		break;
+	case 5u:
+		v = textureLod(t5, uv, 0.0);
+		break;
+	case 6u:
+		v = textureLod(t6, uv, 0.0);
+		break;
+	case 7u:
+		v = textureLod(t7, uv, 0.0);
+		break;
+	case 8u:
+		v = textureLod(t8, uv, 0.0);
+		break;
+	case 9u:
+		v = textureLod(t9, uv, 0.0);
+		break;
+	case 10u:
+		v = textureLod(t10, uv, 0.0);
+		break;
+	case 11u:
+		v = textureLod(t11, uv, 0.0);
+		break;
+	case 12u:
+		v = textureLod(t12, uv, 0.0);
+		break;
+	case 13u:
+		v = textureLod(t13, uv, 0.0);
+		break;
+	case 14u:
+		v = textureLod(t14, uv, 0.0);
+		break;
+	default:
+		v = textureLod(t15, uv, 0.0);
+		break;
+	}
+	o[i] = pack(v);
+}

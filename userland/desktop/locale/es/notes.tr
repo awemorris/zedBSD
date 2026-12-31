@@ -1,0 +1,151 @@
+# Notes's texts in es (domain notes).
+# The menus (menu.c's tables) and their recent notebooks' line.
+msg	File	Archivo
+msg	New Note	Nueva nota
+msg	New Page	Nueva página
+msg	Open...	Abrir...
+msg	Open Recent	Abrir recientes
+msg	Save	Guardar
+msg	Save As...	Guardar como...
+msg	Save Clean Copy...	Guardar copia limpia...
+msg	Open Clean Copy	Abrir copia limpia
+msg	Close	Cerrar
+msg	Edit	Editar
+msg	Undo	Deshacer
+msg	Redo	Rehacer
+msg	Cut	Cortar
+msg	Copy	Copiar
+msg	Paste	Pegar
+msg	Select All	Seleccionar todo
+msg	Edit Text	Editar texto
+msg	Insert Image...	Insertar imagen...
+msg	Replace Image...	Reemplazar imagen...
+msg	Delete	Eliminar
+msg	Reset	Restablecer
+msg	Page	Página
+msg	Previous Page	Página anterior
+msg	Next Page	Página siguiente
+msg	Delete Page	Eliminar página
+msg	Tool	Herramienta
+msg	Pen	Pluma
+msg	Marker	Marcador
+msg	Brush	Pincel
+msg	Pencil	Lápiz
+msg	Watercolor	Acuarela
+msg	Fill	Relleno
+msg	Eraser	Borrador
+msg	Select	Seleccionar
+msg	Text	Texto
+msg	View	Ver
+msg	Full Screen	Pantalla completa
+msg	Zoom In	Acercar
+msg	Zoom Out	Alejar
+msg	Whole Page	Página completa
+msg	No Recent Notes	No hay notas recientes
+# The toolbar's words (ui.c), short to fit the card.
+ctx	toolbar	Pen	Pluma
+ctx	toolbar	Brush	Pincel
+ctx	toolbar	Pencil	Lápiz
+ctx	toolbar	Water	Acuar.
+ctx	toolbar	Marker	Marc.
+ctx	toolbar	Fill	Relleno
+ctx	toolbar	Eraser	Goma
+ctx	toolbar	Part Eraser	Goma parcial
+ctx	toolbar	Select	Elegir
+ctx	toolbar	Text	Texto
+ctx	toolbar	Finger	Dedo
+ctx	toolbar	Undo	Deshacer
+ctx	toolbar	Redo	Rehacer
+ctx	toolbar	+ Page	+ Pág.
+ctx	toolbar	Save	Guardar
+ctx	toolbar	Edit	Editar
+ctx	toolbar	Delete	Borrar
+ctx	toolbar	Reset	Restaurar
+ctx	toolbar	Image	Imagen
+ctx	toolbar	Replace	Cambiar
+ctx	toolbar	Font	Letra
+ctx	toolbar	Sans	Sans
+ctx	toolbar	Mono	Mono
+ctx	toolbar	Japanese	Japonés
+ctx	toolbar	Original	Original
+# The text box's hints (box.c).
+msg	Type here	Escriba aquí
+msg	Type the line	Escriba la línea
+# The window's title and the application's name.
+msg	Notes	Notas
+msg	{1} — Notes	{1} — Notas
+# A fill that was refused (fill-page.c).
+msg	The area is too complex to fill	La zona es demasiado compleja para rellenarla
+msg	Fill inside the page	Rellena dentro de la página
+msg	The area is too small to fill	La zona es demasiado pequeña para rellenarla
+msg	Already filled	Ya está relleno
+msg	Could not fill the area	No se pudo rellenar la zona
+# How the notebook started (main.c).
+plural	Recovered {1} strokes	Recovered {1} strokes	{1} trazo recuperado	{1} trazos recuperados
+msg	Writing on the PDF; it stays as it was under your ink	Se escribe sobre el PDF; queda como estaba bajo su tinta
+msg	Pages changed by another program are now background	Las páginas cambiadas por otro programa ahora son el fondo
+msg	The edits no longer match this PDF; it opened as it looks	Los cambios ya no encajan con este PDF; se abrió tal como se ve
+msg	The PDF is encrypted; Notes cannot write on it. Started a new note	El PDF está cifrado; Notas no puede escribir en él. Se empezó una nota nueva
+msg	The PDF is signed; Notes does not write on it. Started a new note	El PDF está firmado; Notas no escribe en él. Se empezó una nota nueva
+msg	The PDF uses features Notes cannot read yet. Started a new note	El PDF usa funciones que Notas aún no puede leer. Se empezó una nota nueva
+msg	Cannot open the PDF; started a new note	No se puede abrir el PDF; se empezó una nota nueva
+# The statuses (main.c), translated where they are shown.
+msg	Could not add a page	No se pudo añadir una página
+msg	One finger writes, two fingers scroll	Un dedo escribe, dos dedos desplazan
+msg	Fingers scroll and zoom	Los dedos desplazan y amplían
+msg	Could not keep the stroke	No se pudo conservar el trazo
+msg	Tap to fill	Toque para rellenar
+msg	Filling...	Rellenando...
+msg	Could not save: {1}	No se pudo guardar: {1}
+msg	Saved	Guardado
+msg	The file chooser could not be shown	No se pudo mostrar el selector de archivos
+msg	That notebook is open	Esa nota ya está abierta
+msg	Opened	Abierto
+msg	Could not start a new note	No se pudo empezar una nota nueva
+msg	Could not delete the page	No se pudo eliminar la página
+msg	Page deleted. Undo brings it back	Página eliminada. Deshacer la recupera
+msg	Choose another file for the clean copy	Elija otro archivo para la copia limpia
+msg	Could not save the clean copy	No se pudo guardar la copia limpia
+msg	Clean copy saved. This notebook keeps removed items in its history	Copia limpia guardada. Esta nota conserva en su historial lo eliminado
+msg	Saved a clean copy. File > Open Clean Copy opens it	Copia limpia guardada. Archivo > Abrir copia limpia la abre
+msg	The objects of this page cannot be edited	No se pueden editar los objetos de esta página
+msg	This page cannot be edited: part of it cannot be read	No se puede editar esta página: una parte no se puede leer
+msg	Clipped: what moves out of the clip stays hidden	Recortado: lo que salga del recorte queda oculto
+msg	Could not move the object	No se pudo mover el objeto
+msg	Could not delete the object	No se pudo eliminar el objeto
+msg	Could not reset the object	No se pudo restablecer el objeto
+msg	This image cannot be put in a PDF (JPEG or PNG; not CMYK)	Esta imagen no se puede poner en un PDF (JPEG o PNG; no CMYK)
+msg	The image is too large	La imagen es demasiado grande
+msg	Could not read the image	No se pudo leer la imagen
+msg	Could not put the image on this page	No se pudo poner la imagen en esta página
+msg	Could not move the strokes	No se pudieron mover los trazos
+msg	Could not delete the strokes	No se pudieron eliminar los trazos
+msg	Could not copy the strokes	No se pudieron copiar los trazos
+msg	Could not paste the strokes	No se pudieron pegar los trazos
+msg	The words of this line cannot be changed (they can be moved or deleted)	No se pueden cambiar las palabras de esta línea (se pueden mover o eliminar)
+msg	The text box cannot be shown: its font is missing	No se puede mostrar el cuadro de texto: falta su fuente
+msg	The text box cannot be drawn	No se puede dibujar el cuadro de texto
+msg	Could not delete the words	No se pudo eliminar el texto
+msg	Could not keep the words	No se pudo conservar el texto
+msg	The line's font lacks some of these characters; it now uses Sans	A la fuente de la línea le faltan caracteres; ahora usa Sans
+msg	No font for these words is installed	No hay ninguna fuente instalada para estas palabras
+msg	No font has some of these characters; change them to keep the words	Ninguna fuente tiene algunos de estos caracteres; cámbialos para conservar el texto
+msg	These words cannot be written on this page	No se pueden escribir estas palabras en esta página
+# The file chooser's titles and filters (main.c).
+msg	Save As	Guardar como
+msg	Save Clean Copy	Guardar copia limpia
+msg	Insert Image	Insertar imagen
+msg	Replace Image	Reemplazar imagen
+msg	PDF documents	Documentos PDF
+msg	All files	Todos los archivos
+msg	Images	Imágenes
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	No existe el archivo o el directorio
+msg	Permission denied	Permiso denegado
+msg	No space left on device	No queda espacio en el dispositivo
+msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Input/output error	Error de entrada/salida
+msg	File exists	El archivo ya existe
+msg	Is a directory	Es un directorio
+msg	Operation not permitted	Operación no permitida
+msg	Cannot allocate memory	No se puede reservar memoria

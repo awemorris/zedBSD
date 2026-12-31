@@ -56,23 +56,26 @@ TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 
 # include/libc is searched last: only <sha2.h> is found there.
 compile ml "$STRICT $TIMES" "$U/mailer/feed.c"
-compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/store.c" \
+compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/outbox.c" "$U/mailer/store.c" \
 	"$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c" \
-	"$U/mailsync/mailbox.c" "$U/mailsync/waiting.c"
+	"$U/mailsync/mailbox.c" "$U/mailsync/waiting.c" "$U/mailsync/draft.c" "$U/mailsync/local.c" "$U/mailsync/stage.c" \
+	"$U/mailer/writing.c" "$U/mailer/restore.c" "$U/mailer/parts.c"
+# compose.c for the drafts; the test keeps its own ml_compose_with.
+compile ml "$STRICT -Dml_compose_with=ml_compose_with_linked" "$U/mailer/compose.c"
 compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h" \
 	"$U/libonline/db.c" "$U/libonline/json.c" "$U/libonline/sync-core.c" "$U/libonline/sync.c" \
 	"$U/libonline/queue.c" "$U/libonline/pending.c" "$U/libonline/words.c" "$U/libonline/stall.c" \
 	"$U/libonline/detail.c" "$U/libonline/control.c" "$U/mediastorage/json.c" src/libc/openbsd-sha2.c
 compile test "$TEST_FLAGS" tests/mailer-feed-host-test.c
 compile ml "$STRICT -Wno-format-truncation -Dmain=mailer_main" "$U/mailer/main.c"
-compile ml "$STRICT" "$U/mailer/view.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
+compile ml "$STRICT" "$U/mailer/view.c" "$U/mailer/services.c" "$U/mailer/offers.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/drop-look.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
 	"$K/input.c" "$K/scroll.c" "$K/scroll-bar.c" "$K/text-touch.c" \
 	"$K/text-bar.c" "$K/text-select.c" "$K/ui.c" "$K/widgets.c" \
 	"$K/field.c" "$K/text-area.c" "$K/list.c" "$K/cards.c"
 compile kl "$UI_FLAGS" \
-	"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/translate.c" \
+	"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/scroll-pad.c" "$L/translate.c" \
 	"$U/picture/color-glyph.c" \
 	userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	"$U/libpng/read.c"

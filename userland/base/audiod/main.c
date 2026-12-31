@@ -68,6 +68,8 @@ static void destroy_stream(struct audiod_client *client, struct audiod_stream *s
 static void drop_client(struct audiod_client *client);
 static void reap_clients(void);
 static void broadcast_volume(void);
+static void recording_count(uint32_t *captures, uint32_t *monitors);
+static void recording_send(struct audiod_client *client, uint32_t captures, uint32_t monitors);
 static int peer_uid(int fd, uid_t *uid);
 
 /* Sends one message to a client (route.c's way to send_message). */
@@ -259,6 +261,9 @@ main(
 				read_client(clients[index]);
 		}
 		reap_clients();
+
+		/* Who subscribed to the recordings hears of a change once a turn. */
+		audiod_recording_tell();
 
 		/* The endpoints the routes use, opened and closed. */
 		audiod_route_tick(audiod_now_ns());
@@ -474,6 +479,8 @@ handle_message(
 	struct audiod_welcome welcome;
 	struct audiod_stream_created created;
 	struct audiod_stream *stream;
+	uint32_t captures;
+	uint32_t monitors;
 	int error;
 	int fd;
 
@@ -494,6 +501,10 @@ handle_message(
 		/* The version both speak: the client's, at most audiod's; a short HELLO or 0 is version 1. */
 		client->version = AUDIOD_PROTOCOL_VERSION_1;
 		if (length >= sizeof(request.hello) && request.hello.version >= AUDIOD_PROTOCOL_VERSION_2)
+			client->version = request.hello.version;
+
+		/* Never more than audiod's. */
+		if (client->version > AUDIOD_PROTOCOL_VERSION)
 			client->version = AUDIOD_PROTOCOL_VERSION;
 		memset(&welcome, 0, sizeof(welcome));
 		welcome.header.type = AUDIOD_WELCOME;
@@ -524,6 +535,22 @@ handle_message(
 		if (stream != NULL) {
 			error = EEXIST;
 			break;
+		}
+
+		/* A monitor records what everyone plays: version 3's 48-byte request without a role, from the seat's user or root. */
+		if (request.create.direction == AUDIOD_MONITOR) {
+			if (client->version < AUDIOD_PROTOCOL_VERSION_3 ||
+			    length != sizeof(request.create2) || role != AUDIOD_ROLE_MEDIA) {
+				error = EINVAL;
+				break;
+			}
+
+			/* The seat's user or root alone. */
+			allowed = audiod_route_monitor_allowed(client);
+			if (!allowed) {
+				error = EACCES;
+				break;
+			}
 		}
 
 		/* While a call is set, recording is the seat's. */
@@ -672,13 +699,32 @@ handle_message(
 		break;
 
 	case AUDIOD_SUBSCRIBE:
-		/* A new subscriber is told the volume as it stands; version 1 has only the volume's bit. */
+		/* Others are told of a change in the recordings first, so that this subscriber hears each count once. */
+		audiod_recording_tell();
+
+		/*
+		 * A new subscriber is told the volume and the recordings as they
+		 * stand; version 1 has only the volume's bit, and only version 3
+		 * the recordings'.
+		 */
 		client->subscribed = request.subscribe.mask;
 		if (client->version < AUDIOD_PROTOCOL_VERSION_2)
 			client->subscribed &= AUDIOD_SUBSCRIBE_VOLUME;
+
+		/* The recordings' bit is version 3's. */
+		if (client->version < AUDIOD_PROTOCOL_VERSION_3)
+			client->subscribed &= ~AUDIOD_SUBSCRIBE_RECORDING;
+
+		/* Taken, then what stands is told. */
 		send_result(client, &request.header, 0);
 		if ((client->subscribed & AUDIOD_SUBSCRIBE_VOLUME) != 0U)
 			audiod_route_send_volume(client);
+
+		/* And the recordings as they are counted now. */
+		if ((client->subscribed & AUDIOD_SUBSCRIBE_RECORDING) != 0U) {
+			recording_count(&captures, &monitors);
+			recording_send(client, captures, monitors);
+		}
 		return;
 
 	case AUDIOD_FORMAT_LIST:
@@ -787,15 +833,22 @@ create_stream(
 	count = 0U;
 	for (stream = client->streams; stream != NULL; stream = stream->next)
 		count++;
+
+	/* No more streams than a client may hold. */
 	if (count >= AUDIOD_STREAMS_MAX)
 		return ENOMEM;
 
 	/* Refuses what audiod cannot convert. */
-	if (request->direction > AUDIOD_CAPTURE ||
+	if (request->direction > AUDIOD_MONITOR ||
 	    request->format < AUDIOD_FORMAT_S16_LE ||
 	    request->format > AUDIOD_FORMAT_F32_LE ||
 	    request->channels < 1U || request->channels > 2U ||
 	    request->rate < 8000U || request->rate > 192000U)
+		return EINVAL;
+
+	/* A monitor records S16 stereo only. */
+	if (request->direction == AUDIOD_MONITOR &&
+	    (request->format != AUDIOD_FORMAT_S16_LE || request->channels != 2U))
 		return EINVAL;
 	capacity = request->buffer_frames != 0U ? request->buffer_frames :
 	    4U * audiod_device.period_frames;
@@ -944,6 +997,84 @@ broadcast_volume(
 		if ((client->subscribed & AUDIOD_SUBSCRIBE_VOLUME) != 0U)
 			audiod_route_send_volume(client);
 	}
+}
+
+/*
+ * Tells the subscribers of the recordings how many capture and monitor
+ * streams run, when either count has changed since they were last told.
+ */
+void
+audiod_recording_tell(
+	void)
+{
+	static uint32_t told_captures;
+	static uint32_t told_monitors;
+	struct audiod_client *client;
+	uint32_t captures;
+	uint32_t monitors;
+
+	/* Nothing new to say. */
+	recording_count(&captures, &monitors);
+	if (captures == told_captures && monitors == told_monitors)
+		return;
+
+	/* What the subscribers now know. */
+	told_captures = captures;
+	told_monitors = monitors;
+
+	/* A client that cannot take it is only marked dead, and the list stays as it is. */
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		if ((client->subscribed & AUDIOD_SUBSCRIBE_RECORDING) != 0U)
+			recording_send(client, captures, monitors);
+	}
+}
+
+/* Counts the running capture and monitor streams of every client, the broken ones left out. */
+static void
+recording_count(
+	uint32_t *captures,
+	uint32_t *monitors)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+
+	/* From none. */
+	*captures = 0U;
+	*monitors = 0U;
+
+	/* Each running stream that records. */
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (!stream->running || stream->broken)
+				continue;
+
+			/* One of the microphone's or of the mix's. */
+			if (stream->direction == AUDIOD_CAPTURE)
+				(*captures)++;
+
+			/* A monitor records the mix. */
+			if (stream->direction == AUDIOD_MONITOR)
+				(*monitors)++;
+		}
+	}
+}
+
+/* Sends one client the counts of the recordings. */
+static void
+recording_send(
+	struct audiod_client *client,
+	uint32_t captures,
+	uint32_t monitors)
+{
+	struct audiod_recording_info info;
+
+	/* The event, about no request and no stream. */
+	memset(&info, 0, sizeof(info));
+	info.header.type = AUDIOD_RECORDING_INFO;
+	info.header.length = sizeof(info);
+	info.captures = captures;
+	info.monitors = monitors;
+	send_message(client, &info, sizeof(info), -1);
 }
 
 /* Frees a client and its streams. */

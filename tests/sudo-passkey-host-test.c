@@ -6,7 +6,8 @@
  */
 
 /*
- * Host test of sudo --passkey: the reading of passkey's answer
+ * Host test of sudo's PIN and security key (--passkey, and an account without
+ * a password): the reading of passkey's answer
  * (passkey-reply.c), the run of /usr/sbin/passkey and what sudo says, logs
  * and leaves behind (passkey.c, with authenticate.c's prompt, record.c's log
  * line and the C library's own readpassphrase), and the wait for a card just
@@ -57,9 +58,14 @@
 #define RUN_BACKGROUND		2
 
 /* The sentences sudo says, and the lines of a touch. */
-#define SAID_UNAVAILABLE	"sudo: security keys are not available here; using the password\n"
-#define SAID_TERMINAL		"sudo: a terminal is required for the security key; using the password\n"
-#define SAID_NOT_SET		"sudo: no security key is set up for kei; using the password\n"
+#define SAID_UNAVAILABLE	"sudo: --passkey is not available here; using the password\n"
+#define SAID_TERMINAL		"sudo: a terminal is required for --passkey; using the password\n"
+#define SAID_NOT_SET		"sudo: no PIN or security key is set up for kei; using the password\n"
+#define SAID_PIN_WRONG		"sudo: the PIN is wrong\n"
+#define SAID_PIN_THREE		"sudo: three wrong PINs\n"
+#define SAID_PIN_SHAPE		"sudo: a PIN is four to six digits\n"
+#define SAID_PIN_OFF		"sudo: the PIN is off after too many wrong tries\n"
+#define SAID_PIN_UNUSABLE	"sudo: the PIN could not be used\n"
 #define SAID_UNUSABLE		"sudo: the security key could not be used; using the password\n"
 #define SAID_WRONG_PIN		"sudo: the PIN of the security key was wrong; using the password\n"
 #define SAID_LOCKED		"sudo: the security key is locked, or must be plugged in again; using the password\n"
@@ -67,11 +73,37 @@
 #define TOUCH_FIRST		"sudo: touch the security key, or lift it for a second and hold it to the NFC reader"
 #define TOUCH_SECOND		"sudo: press Enter for the password (a USB key plugged in now is seen only by the next sudo)"
 #define PIN_PROMPT		"[sudo] PIN of the security key for kei (empty for the password): "
+#define SAID_NOT_ENROLLED	"sudo: the PIN and the security key could not be used; using the password\n"
+
+/* The same for an account without a password: nothing says what comes next. */
+#define ALONE_UNAVAILABLE	"sudo: passkey is not available here\n"
+#define ALONE_TERMINAL		"sudo: a terminal is required to read the PIN; use -S to read it from standard input\n"
+#define ALONE_NOT_SET		"sudo: no PIN or security key is set up for kei\n"
+#define ALONE_NO_PIN		"sudo: no PIN is set up for kei\n"
+#define ALONE_NOT_ENROLLED	"sudo: the PIN and the security key could not be used\n"
+#define ALONE_NOT_TOUCHED	"sudo: no registered security key was touched\n"
+#define ALONE_UNUSABLE		"sudo: the security key could not be used\n"
+#define ALONE_PROMPT		"[sudo] PIN for kei: "
+#define ALONE_KEY_PIN_PROMPT	"[sudo] PIN of the security key for kei: "
+#define ALONE_TOUCH_SECOND	"sudo: press Enter to give up (a USB key plugged in now is seen only by the next sudo)"
+#define ALONE_AGAIN		ALONE_PROMPT "\r\n" ALONE_PROMPT
+#define ALONE_THIRD		ALONE_AGAIN "\r\n" ALONE_PROMPT
+#define ACCOUNT_KEY_PROMPT	"[sudo] PIN for kei (empty for the security key): "
+#define ACCOUNT_PASSWORD_PROMPT	"[sudo] PIN for kei (empty for the password): "
+
+/* The account's prompt asked again, once and twice: the second and third tries. */
+#define ACCOUNT_KEY_AGAIN	ACCOUNT_KEY_PROMPT "\r\n" ACCOUNT_KEY_PROMPT
+#define ACCOUNT_KEY_THIRD	ACCOUNT_KEY_AGAIN "\r\n" ACCOUNT_KEY_PROMPT
 
 /* An answer of "enrolled" for kei with a key that may sign in. */
 #define ENROLLED_PIN		"w ok uid=1000 pin=0 fido2=1 key-pin=1 key-touch=1 methods=7\nx 0\n"
 #define ENROLLED_NO_PIN		"w ok uid=1000 pin=0 fido2=1 key-pin=0 key-touch=1 methods=4\nx 0\n"
+#define ENROLLED_BOTH		"w ok uid=1000 pin=1 fido2=1 key-pin=0 key-touch=1 methods=7\nx 0\n"
+#define ENROLLED_BOTH_KEY_PIN	"w ok uid=1000 pin=1 fido2=1 key-pin=1 key-touch=1 methods=7\nx 0\n"
+#define ENROLLED_ONLY_PIN	"w ok uid=1000 pin=1 fido2=0 key-pin=1 key-touch=1 methods=7\nx 0\n"
 #define SIGNED			"w status touch\nw status touch\ns 100\nw ok uid=1000\nx 0\n"
+#define PIN_RIGHT		"w ok uid=1000\nx 0\n"
+#define PIN_BAD			"w fail bad-secret\nx 1\n"
 #define WAITING			"w status touch\nh\n"
 
 /* A step that hangs the terminal up: no text, this for the signal. */
@@ -99,8 +131,10 @@ struct run {
 	char calls[1024];
 	char facts[1024];
 	char request[1024];	/* auth-fido2's, empty when it was not asked */
+	char pin_request[1024];	/* the last request of the account's PIN, empty when not asked */
 	char enrolled[256];	/* enrolled's request, empty when passkey was not run */
-	char wiped[256];	/* "seen" once the key's request was written, "dirty" for each look that found it left */
+	char wiped[256];	/* "seen" for each request with a secret written, "dirty" for each look that found it left */
+	char rest[256];		/* what -S left of standard input, for the command */
 	int left;		/* passkeys, and their children, still there */
 };
 
@@ -115,12 +149,23 @@ static int test_fork_fails;		/* which fork fails, with SIGTERM waiting, 0 for no
 static int test_fork_signal;		/* whether that fork has the signal */
 static int test_block_hang_up;		/* whether sudo runs with SIGHUP held */
 
+/* The account's PIN's answers: every run's, and the first run's alone when given. */
+static const char *test_auth_script = "w fail internal\nx 1\n";
+static const char *test_auth_first_script;
+
+/* How the account is asked: with a password or without one, and -S's standard input. */
+static int test_password = 1;
+static int test_stdin;
+static const char *test_input = "";
+
 /* The run's process, and what was seen in it. */
 static pid_t test_sudo_pid;
 static int test_releases;
 static int test_forks;
 static const unsigned char *test_request;
 static size_t test_request_length;
+static const unsigned char *test_pin_request;
+static size_t test_pin_request_length;
 
 static void check(int good, int line, const char *text);
 static void check_text(const char *actual, const char *expected, int line);
@@ -128,6 +173,18 @@ static void test_reply(void);
 static void test_tap(void);
 static void test_signed(void);
 static void test_pin(void);
+static void test_account_pin(void);
+static void test_no_password(void);
+static void alone_both(void);
+static void alone_one(void);
+static void alone_failures(void);
+static void alone_from_stdin(void);
+static void alone_before(void);
+static void check_no_word(const struct run *run, int line);
+static void stdin_give(void);
+static void stdin_rest(void);
+static void account_pin_wrong(void);
+static void account_pin_failures(void);
 static void test_refusals(void);
 static void test_answers(void);
 static void test_waits(void);
@@ -138,6 +195,7 @@ static void test_interrupted(void);
 static void test_late_signals(void);
 static void test_end_of_file(void);
 static void request_look(void);
+static void request_check(const unsigned char *request, size_t length);
 static void run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int terminal, const struct step *steps);
 static void run_child(uid_t uid, int terminal, const char *slave);
 static void run_authenticate(uid_t uid);
@@ -173,6 +231,7 @@ main(int argc, char **argv)
 	test_tap();
 	test_signed();
 	test_pin();
+	test_account_pin();
 	test_refusals();
 	test_answers();
 	test_waits();
@@ -182,6 +241,7 @@ main(int argc, char **argv)
 	test_interrupted();
 	test_late_signals();
 	test_end_of_file();
+	test_no_password();
 	printf("sudo-passkey-host-test: %d checks, %d failures\n", checks, failures);
 	if (failures != 0) {
 		printf("sudo-passkey-host-test: FAIL\n");
@@ -297,6 +357,21 @@ test_reply(void)
 	CHECK(passkey_reply_enrolled("ok uid=1000 key-pin=1 methods=7", 1000, &key_pin) == 0);
 	CHECK(passkey_reply_enrolled("ok uid=1000 fido2=x key-pin=1 methods=7", 1000, &key_pin) == 0);
 	CHECK(passkey_reply_enrolled("ok uid=1000 fido2= key-pin=1 methods=7", 1000, &key_pin) == 0);
+
+	/* A PIN that the sign-in methods take: the caller's, pin= 1, the PIN among the methods. */
+	CHECK(passkey_reply_pin("ok uid=1000 pin=1 fido2=1 key-pin=0 key-touch=1 methods=7", 1000) == 1);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=1 fido2=0 key-pin=1 key-touch=1 methods=3", 1000) == 1);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=0 fido2=1 methods=7", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=1 fido2=1 methods=5", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=2 methods=7", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=11 methods=7", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=3 fido2=1 key-pin=0 key-touch=1 methods=7", 1000) == 1);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=13 methods=7", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=4 methods=7", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1000 fido2=1 methods=7", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1000 pin=1 fido2=1", 1000) == 0);
+	CHECK(passkey_reply_pin("ok uid=1001 pin=1 methods=7", 1000) == 0);
+	CHECK(passkey_reply_pin("fail pin-off", 1000) == 0);
 
 	/* The word of a refusal, and what sudo says of each. */
 	CHECK(passkey_reply_word("fail no-key", word, sizeof(word)) == 1);
@@ -500,6 +575,172 @@ test_pin(void)
 	CHECK(run.echo);
 }
 
+/* The account's PIN: asked first, sent to passkey and never shown. */
+static void
+test_account_pin(void)
+{
+	static struct run run;
+	struct step one[] = { { ACCOUNT_KEY_PROMPT, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step empty[] = { { ACCOUNT_KEY_PROMPT, 0, "\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step empty_then_key[] = { { ACCOUNT_KEY_PROMPT, 0, "\n", 0 }, { PIN_PROMPT, 0, "1234\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step only[] = { { ACCOUNT_PASSWORD_PROMPT, 0, "\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step key_pin[] = { { PIN_PROMPT, 0, "1234\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step given_up[] = { { ACCOUNT_KEY_PROMPT, 0, "\003", 0 }, { NULL, 0, NULL, 0 } };
+
+	/* A right PIN: signed in, the key and the password not asked, the PIN nowhere. */
+	test_auth_script = PIN_RIGHT;
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, one);
+	CHECK(run.result == PASSKEY_SIGNED_PIN);
+	CHECK_TEXT(run.pin_request, "auth\nkei\npin\n4829\n");
+	CHECK_TEXT(run.request, "");
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.log, "");
+	CHECK(strstr(run.terminal, "4829") == NULL);
+	CHECK(count_of(run.terminal, ACCOUNT_KEY_PROMPT) == 1);
+	CHECK_TEXT(run.wiped, "seen\n");
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+
+	/* Empty, with a key: the key, nothing said. */
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, empty);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n\n");
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.log, "");
+
+	/* The key's own PIN is asked after it, as the account chose. */
+	run_sudo(&run, ENROLLED_BOTH_KEY_PIN, SIGNED, 1000, RUN_TERMINAL, empty_then_key);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n1234\n");
+	CHECK_TEXT(run.errors, "");
+
+	/* Empty, without a key: the password, the prompt saying so. */
+	run_sudo(&run, ENROLLED_ONLY_PIN, SIGNED, 1000, RUN_TERMINAL, only);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK(strstr(run.terminal, ACCOUNT_PASSWORD_PROMPT) != NULL);
+	CHECK(strstr(run.terminal, ACCOUNT_KEY_PROMPT) == NULL);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.request, "");
+	CHECK_TEXT(run.errors, "");
+
+	account_pin_wrong();
+	account_pin_failures();
+
+	/* ^C at the prompt: nothing runs, nothing is asked. */
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, given_up);
+	CHECK(run.result == PASSKEY_GIVEN_UP);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.request, "");
+	CHECK(strstr(run.log, "no password given") != NULL);
+	CHECK(run.echo);
+
+	/* The PIN turned off by the methods, a key there: as before, no PIN spoken of. */
+	run_sudo(&run, "w ok uid=1000 pin=1 fido2=1 key-pin=1 key-touch=1 methods=5\nx 0\n", SIGNED, 1000, RUN_TERMINAL, key_pin);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK(strstr(run.terminal, "PIN for kei") == NULL);
+	CHECK(count_of(run.terminal, PIN_PROMPT) == 1);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.errors, "");
+
+	test_auth_script = "w fail internal\nx 1\n";
+}
+
+/* A wrong PIN and one that is not a PIN: three tries, then the next way. */
+static void
+account_pin_wrong(void)
+{
+	static struct run run;
+	struct step again[] = { { ACCOUNT_KEY_PROMPT, 0, "1111\n", 0 }, { ACCOUNT_KEY_AGAIN, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step three[] = { { ACCOUNT_KEY_PROMPT, 0, "1111\n", 0 }, { ACCOUNT_KEY_AGAIN, 0, "2222\n", 0 },
+	    { ACCOUNT_KEY_THIRD, 0, "3333\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step shape[] = { { ACCOUNT_KEY_PROMPT, 0, "123\n", 0 }, { ACCOUNT_KEY_AGAIN, 0, "1234567\n", 0 },
+	    { ACCOUNT_KEY_THIRD, 0, "12a4\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step mixed[] = { { ACCOUNT_KEY_PROMPT, 0, "abcd\n", 0 }, { ACCOUNT_KEY_AGAIN, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+
+	/* Wrong once, then right: the same prompt, and signed in. */
+	test_auth_first_script = PIN_BAD;
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, again);
+	CHECK(run.result == PASSKEY_SIGNED_PIN);
+	CHECK_TEXT(run.errors, SAID_PIN_WRONG);
+	CHECK(count_of(run.terminal, ACCOUNT_KEY_PROMPT) == 2);
+	CHECK(count_of(run.log, "passkey: bad-secret") == 1);
+	CHECK_TEXT(run.pin_request, "auth\nkei\npin\n4829\n");
+	CHECK_TEXT(run.request, "");
+	CHECK(strstr(run.log, "1111") == NULL && strstr(run.log, "4829") == NULL);
+	CHECK_TEXT(run.wiped, "seen\nseen\n");
+	test_auth_first_script = NULL;
+
+	/* Wrong three times: the key is next, and it signs in. */
+	test_auth_script = PIN_BAD;
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, three);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.errors, SAID_PIN_WRONG SAID_PIN_WRONG SAID_PIN_WRONG SAID_PIN_THREE);
+	CHECK(count_of(run.terminal, ACCOUNT_KEY_PROMPT) == 3);
+	CHECK(count_of(run.log, "passkey: bad-secret") == 3);
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n\n");
+	CHECK(strstr(run.log, "3333") == NULL);
+
+	/* Not four to six digits: not sent, and counted among the three. */
+	test_auth_script = PIN_RIGHT;
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, shape);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.errors, SAID_PIN_SHAPE SAID_PIN_SHAPE SAID_PIN_SHAPE SAID_PIN_THREE);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.log, "");
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, mixed);
+	CHECK(run.result == PASSKEY_SIGNED_PIN);
+	CHECK_TEXT(run.errors, SAID_PIN_SHAPE);
+	CHECK_TEXT(run.pin_request, "auth\nkei\npin\n4829\n");
+
+	test_auth_script = "w fail internal\nx 1\n";
+}
+
+/* The PIN off, or not usable: said once, and the next way at once. */
+static void
+account_pin_failures(void)
+{
+	static struct run run;
+	struct step key[] = { { ACCOUNT_KEY_PROMPT, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step password[] = { { ACCOUNT_PASSWORD_PROMPT, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+	static const char *const scripts[][2] = {
+		{ "w fail not-enrolled\nx 1\n", "passkey: not-enrolled" },
+		{ "w fail style-off\nx 1\n", "passkey: style-off" },
+		{ "w fail \nx 1\n", "passkey: unknown" },
+		{ "w ok uid=1001\nx 0\n", "passkey: bad answer" },
+		{ "w ok uid=1000\nx 1\n", "passkey: bad answer" },
+		{ "p ok uid=1000\nx 0\n", "passkey: bad answer" },
+		{ "h\n", "passkey: no answer" }
+	};
+	size_t index;
+
+	/* Off: the key at once, without a key the password. */
+	test_auth_script = "w fail pin-off\nx 1\n";
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, key);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.errors, SAID_PIN_OFF);
+	CHECK(strstr(run.log, "passkey: pin-off") != NULL);
+	CHECK(count_of(run.terminal, ACCOUNT_KEY_PROMPT) == 1);
+	run_sudo(&run, ENROLLED_ONLY_PIN, SIGNED, 1000, RUN_TERMINAL, password);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_PIN_OFF);
+	CHECK_TEXT(run.request, "");
+
+	/* Any other refusal, a wrong answer or none. */
+	for (index = 0U; index < sizeof(scripts) / sizeof(scripts[0]); index++) {
+		test_auth_script = scripts[index][0];
+		run_sudo(&run, ENROLLED_ONLY_PIN, SIGNED, 1000, RUN_TERMINAL, password);
+		CHECK(run.result == PASSKEY_USE_PASSWORD);
+		CHECK_TEXT(run.errors, SAID_PIN_UNUSABLE);
+		CHECK(strstr(run.log, scripts[index][1]) != NULL);
+		CHECK(count_of(run.terminal, ACCOUNT_PASSWORD_PROMPT) == 1);
+		CHECK_TEXT(run.request, "");
+		CHECK(run.left == 0);
+	}
+
+	test_auth_script = "w fail internal\nx 1\n";
+}
+
 /* A refusal of the key's: the sentence and the word in the log. */
 static void
 test_refusals(void)
@@ -528,7 +769,7 @@ test_refusals(void)
 	/* enrolled refuses: passkey's word too, and the key not asked. */
 	run_sudo(&run, "w fail internal\nx 1\n", SIGNED, 1000, RUN_TERMINAL, NULL);
 	CHECK(run.result == PASSKEY_USE_PASSWORD);
-	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.errors, SAID_NOT_ENROLLED);
 	CHECK(strstr(run.log, "passkey: internal") != NULL);
 	CHECK_TEXT(run.request, "");
 
@@ -572,7 +813,7 @@ test_answers(void)
 	/* enrolled's answer too must end with status 0. */
 	run_sudo(&run, "w ok uid=1000 fido2=1 key-pin=0 key-touch=1 methods=7\nx 2\n", SIGNED, 1000, RUN_TERMINAL, NULL);
 	CHECK(run.result == PASSKEY_USE_PASSWORD);
-	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.errors, SAID_NOT_ENROLLED);
 	CHECK_TEXT(run.request, "");
 }
 
@@ -608,7 +849,7 @@ test_waits(void)
 	/* enrolled waited for too long (2 s here). */
 	run_sudo(&run, "h\n", SIGNED, 1000, RUN_TERMINAL, NULL);
 	CHECK(run.result == PASSKEY_USE_PASSWORD);
-	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.errors, SAID_NOT_ENROLLED);
 	CHECK(strstr(run.log, "passkey: no answer") != NULL);
 	CHECK(run.milliseconds >= 1900 && run.milliseconds < 4000);
 	CHECK_TEXT(run.request, "");
@@ -694,7 +935,7 @@ test_before(void)
 	CHECK(chmod(program, 0755) == 0);
 	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
 	CHECK(run.result == PASSKEY_USE_PASSWORD);
-	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.errors, SAID_NOT_ENROLLED);
 	CHECK(rename(aside, program) == 0);
 }
 
@@ -718,7 +959,7 @@ test_ended(void)
 	/* The same of "enrolled" (2 s here): the key is not asked. */
 	run_sudo(&run, "e\nw ok uid=1000 fido2=1 key-pin=0 key-touch=1 methods=7\nc\nh\n", SIGNED, 1000, RUN_TERMINAL, NULL);
 	CHECK(run.result == PASSKEY_USE_PASSWORD);
-	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.errors, SAID_NOT_ENROLLED);
 	CHECK_TEXT(run.request, "");
 	CHECK(run.left == 0);
 
@@ -778,7 +1019,7 @@ test_late_signals(void)
 		test_fork_signal = 0;
 		run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
 		CHECK(run.result == PASSKEY_USE_PASSWORD);
-		CHECK_TEXT(run.errors, SAID_UNUSABLE);
+		CHECK_TEXT(run.errors, which == 1 ? SAID_NOT_ENROLLED : SAID_UNUSABLE);
 		CHECK_TEXT(run.request, "");
 
 		test_fork_signal = 1;
@@ -828,6 +1069,297 @@ test_end_of_file(void)
 	test_block_hang_up = 0;
 }
 
+/* An account without a password: no password is spoken of or asked, and only the PIN and the key sign in. */
+static void
+test_no_password(void)
+{
+	test_password = 0;
+	alone_both();
+	alone_one();
+	alone_failures();
+	alone_from_stdin();
+	alone_before();
+	test_password = 1;
+	test_stdin = 0;
+	test_input = "";
+	test_auth_script = "w fail internal\nx 1\n";
+}
+
+/* The PIN and a key: the PIN first, an empty one the key, the Enter of the touch giving up. */
+static void
+alone_both(void)
+{
+	static struct run run;
+	struct step right[] = { { ACCOUNT_KEY_PROMPT, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step empty[] = { { ACCOUNT_KEY_PROMPT, 0, "\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step key_pin[] = { { ACCOUNT_KEY_PROMPT, 0, "\n", 0 }, { ALONE_KEY_PIN_PROMPT, 0, "1234\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step give_up[] = { { ACCOUNT_KEY_PROMPT, 0, "\n", 0 }, { ALONE_TOUCH_SECOND, 200, "\n", 0 }, { NULL, 0, NULL, 0 } };
+
+	test_auth_script = PIN_RIGHT;
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, right);
+	CHECK(run.result == PASSKEY_SIGNED_PIN);
+	CHECK_TEXT(run.pin_request, "auth\nkei\npin\n4829\n");
+	CHECK_TEXT(run.request, "");
+	CHECK_TEXT(run.errors, "");
+	check_no_word(&run, __LINE__);
+
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, empty);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n\n");
+	CHECK(count_of(run.terminal, ALONE_TOUCH_SECOND) == 1);
+	CHECK(count_of(run.terminal, TOUCH_SECOND) == 0);
+	CHECK_TEXT(run.errors, "");
+	check_no_word(&run, __LINE__);
+
+	/* The key's own PIN, its prompt without a next way. */
+	run_sudo(&run, ENROLLED_BOTH_KEY_PIN, SIGNED, 1000, RUN_TERMINAL, key_pin);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n1234\n");
+	check_no_word(&run, __LINE__);
+
+	/* The touch given up with Enter: nothing said by passkey.c. */
+	run_sudo(&run, ENROLLED_BOTH, WAITING, 1000, RUN_TERMINAL, give_up);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK(count_of(run.terminal, ALONE_TOUCH_SECOND) == 1);
+	CHECK_TEXT(run.errors, "");
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+	check_no_word(&run, __LINE__);
+}
+
+/* One of the two alone: its prompt names no next way, and an empty PIN is a wrong shape. */
+static void
+alone_one(void)
+{
+	static struct run run;
+	struct step empty_then_right[] = { { ALONE_PROMPT, 0, "\n", 0 }, { ALONE_AGAIN, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step empty[] = { { ALONE_PROMPT, 0, "\n", 0 }, { ALONE_AGAIN, 0, "\n", 0 }, { ALONE_THIRD, 0, "\n", 0 },
+	    { NULL, 0, NULL, 0 } };
+	struct step key_empty[] = { { ALONE_KEY_PIN_PROMPT, 0, "\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step key_pin[] = { { ALONE_KEY_PIN_PROMPT, 0, "1234\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step key_short[] = { { ALONE_KEY_PIN_PROMPT, 0, "123\n", 0 }, { NULL, 0, NULL, 0 } };
+
+	test_auth_script = PIN_RIGHT;
+	run_sudo(&run, ENROLLED_ONLY_PIN, SIGNED, 1000, RUN_TERMINAL, empty_then_right);
+	CHECK(run.result == PASSKEY_SIGNED_PIN);
+	CHECK_TEXT(run.errors, SAID_PIN_SHAPE);
+	CHECK(strstr(run.terminal, "(empty for") == NULL);
+	CHECK_TEXT(run.pin_request, "auth\nkei\npin\n4829\n");
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+
+	/* Three empty ones are the three tries. */
+	run_sudo(&run, ENROLLED_ONLY_PIN, SIGNED, 1000, RUN_TERMINAL, empty);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_PIN_SHAPE SAID_PIN_SHAPE SAID_PIN_SHAPE SAID_PIN_THREE);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+
+	/* A key alone: its PIN's prompt, an empty one the end. */
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, key_empty);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, key_pin);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n1234\n");
+	check_no_word(&run, __LINE__);
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, key_short);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_UNUSABLE);
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+}
+
+/* Neither signs in: each says why, and there is no next way. */
+static void
+alone_failures(void)
+{
+	static struct run run;
+	struct step three[] = { { ALONE_PROMPT, 0, "1111\n", 0 }, { ALONE_AGAIN, 0, "2222\n", 0 },
+	    { ALONE_THIRD, 0, "3333\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step one[] = { { ALONE_PROMPT, 0, "4829\n", 0 }, { NULL, 0, NULL, 0 } };
+
+	test_auth_script = PIN_BAD;
+	run_sudo(&run, ENROLLED_ONLY_PIN, SIGNED, 1000, RUN_TERMINAL, three);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_PIN_WRONG SAID_PIN_WRONG SAID_PIN_WRONG SAID_PIN_THREE);
+	CHECK(count_of(run.log, "passkey: bad-secret") == 3);
+	check_no_word(&run, __LINE__);
+
+	test_auth_script = "w fail pin-off\nx 1\n";
+	run_sudo(&run, ENROLLED_ONLY_PIN, SIGNED, 1000, RUN_TERMINAL, one);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_PIN_OFF);
+	check_no_word(&run, __LINE__);
+
+	run_sudo(&run, ENROLLED_NO_PIN, "w fail no-key\nx 1\n", 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_NOT_TOUCHED);
+	check_no_word(&run, __LINE__);
+
+	run_sudo(&run, "w ok uid=1000 pin=0 fido2=0 key-pin=1 key-touch=1 methods=7\nx 0\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_NOT_SET);
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+
+	run_sudo(&run, "w fail internal\nx 1\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_NOT_ENROLLED);
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+}
+
+/* -S: one line of standard input is the PIN, once, and no key; no terminal is needed. */
+static void
+alone_from_stdin(void)
+{
+	static struct run run;
+	static const char *const enrolled[] = { ENROLLED_ONLY_PIN, ENROLLED_BOTH };
+	size_t index;
+
+	test_stdin = 1;
+	test_input = "4829\nfor the command\n";
+	test_auth_script = PIN_RIGHT;
+	for (index = 0U; index < sizeof(enrolled) / sizeof(enrolled[0]); index++) {
+		run_sudo(&run, enrolled[index], SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+		CHECK(run.result == PASSKEY_SIGNED_PIN);
+		CHECK_TEXT(run.errors, ALONE_PROMPT);
+		CHECK_TEXT(run.pin_request, "auth\nkei\npin\n4829\n");
+		CHECK_TEXT(run.request, "");
+		CHECK_TEXT(run.rest, "for the command\n");
+		CHECK_TEXT(run.wiped, "seen\n");
+		check_no_word(&run, __LINE__);
+	}
+
+	/* The terminal there is not asked. */
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_SIGNED_PIN);
+	CHECK_TEXT(run.terminal, "");
+
+	/* A wrong one, checked once, and the key not asked. */
+	test_auth_script = PIN_BAD;
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_PROMPT SAID_PIN_WRONG);
+	CHECK(count_of(run.log, "passkey: bad-secret") == 1);
+	CHECK_TEXT(run.wiped, "seen\n");
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+
+	/* Turned off: the same, and the key not asked. */
+	test_auth_script = "w fail pin-off\nx 1\n";
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_PROMPT SAID_PIN_OFF);
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+
+	/* Empty, or the input at its end: not sent. */
+	test_auth_script = PIN_RIGHT;
+	test_input = "\n4829\n";
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_PROMPT SAID_PIN_SHAPE);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.request, "");
+	check_no_word(&run, __LINE__);
+	test_input = "";
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_PROMPT SAID_PIN_SHAPE);
+	CHECK_TEXT(run.pin_request, "");
+	check_no_word(&run, __LINE__);
+
+	/* No PIN set up: said, the line not read, the key not asked. */
+	test_input = "4829\n";
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_NO_PIN);
+	CHECK_TEXT(run.pin_request, "");
+	CHECK_TEXT(run.request, "");
+	CHECK_TEXT(run.rest, "4829\n");
+	check_no_word(&run, __LINE__);
+	test_stdin = 0;
+}
+
+/* What keeps passkey from being run, or the PIN from being asked. */
+static void
+alone_before(void)
+{
+	static struct run run;
+	char program[4096];
+
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 999, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_UNAVAILABLE);
+	CHECK_TEXT(run.enrolled, "");
+	check_no_word(&run, __LINE__);
+
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_TERMINAL);
+	CHECK_TEXT(run.enrolled, "");
+	check_no_word(&run, __LINE__);
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_BACKGROUND, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_TERMINAL);
+	check_no_word(&run, __LINE__);
+
+	file_path(program, sizeof(program), "passkey");
+	CHECK(chmod(program, 0644) == 0);
+	run_sudo(&run, ENROLLED_BOTH, SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, ALONE_UNAVAILABLE);
+	check_no_word(&run, __LINE__);
+	CHECK(chmod(program, 0755) == 0);
+}
+
+/* Nothing sudo says of an account without a password names one. */
+static void
+check_no_word(const struct run *run, int line)
+{
+	check(strstr(run->errors, "password") == NULL, line, "no password in the errors");
+	check(strstr(run->terminal, "password") == NULL, line, "no password at the terminal");
+}
+
+/* Puts test_input on standard input, its end after it. */
+static void
+stdin_give(void)
+{
+	int pipes[2];
+
+	if (pipe(pipes) != 0)
+		_exit(97);
+	(void)!write(pipes[1], test_input, strlen(test_input));
+	(void)close(pipes[1]);
+	if (dup2(pipes[0], 0) < 0)
+		_exit(98);
+	(void)close(pipes[0]);
+}
+
+/* What is left of standard input. */
+static void
+stdin_rest(void)
+{
+	char rest[256];
+	ssize_t amount;
+	size_t used;
+
+	used = 0U;
+	for (;;) {
+		amount = read(0, rest + used, sizeof(rest) - 1U - used);
+		if (amount <= 0)
+			break;
+		used += (size_t)amount;
+	}
+	rest[used] = '\0';
+	file_write("rest", rest, "w");
+}
+
 /*
  * Runs passkey_authenticate in a session of its own, with passkey's scripts,
  * the terminal and the steps (ended by one without a text or a signal).
@@ -854,6 +1386,8 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 	file_clear("facts");
 	file_clear("request-enrolled");
 	file_clear("request-auth-fido2");
+	file_clear("request-auth");
+	file_clear("script-auth-first");
 	file_clear("pids");
 	file_clear("grandchild");
 	file_clear("calls");
@@ -864,8 +1398,12 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 	file_clear("stopped");
 	file_clear("cpu");
 	file_clear("wiped");
+	file_clear("rest");
 	file_write("script-enrolled", enrolled, "w");
 	file_write("script-auth-fido2", auth, "w");
+	file_write("script-auth", test_auth_script, "w");
+	if (test_auth_first_script != NULL)
+		file_write("script-auth-first", test_auth_first_script, "w");
 
 	master = posix_openpt(O_RDWR | O_NOCTTY);
 	if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
@@ -963,6 +1501,8 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 	file_read("facts", run->facts, sizeof(run->facts));
 	file_read("request-enrolled", run->enrolled, sizeof(run->enrolled));
 	file_read("request-auth-fido2", run->request, sizeof(run->request));
+	file_read("request-auth", run->pin_request, sizeof(run->pin_request));
+	file_read("rest", run->rest, sizeof(run->rest));
 	run_left(run);
 }
 
@@ -1044,6 +1584,7 @@ run_authenticate(uid_t uid)
 {
 	static const char *const variables[] = { "A=1" };
 	static char *arguments[] = { NULL };
+	struct passkey_who who;
 	struct sudo_record record;
 	struct rusage before;
 	struct rusage after;
@@ -1060,9 +1601,18 @@ run_authenticate(uid_t uid)
 	record.path = "/bin/true";
 	record.arguments = arguments;
 	test_sudo_pid = getpid();
+	memset(&who, 0, sizeof(who));
+	who.name = "kei";
+	who.uid = uid;
+	who.password = test_password;
+	who.from_stdin = test_stdin;
+	if (test_stdin)
+		stdin_give();
 	(void)getrusage(RUSAGE_SELF, &before);
-	result = passkey_authenticate("kei", uid, &record);
+	result = passkey_authenticate(&who, &record);
 	(void)getrusage(RUSAGE_SELF, &after);
+	if (test_stdin)
+		stdin_rest();
 	used = (after.ru_utime.tv_sec - before.ru_utime.tv_sec + after.ru_stime.tv_sec - before.ru_stime.tv_sec) * 1000L +
 	    (after.ru_utime.tv_usec - before.ru_utime.tv_usec + after.ru_stime.tv_usec - before.ru_stime.tv_usec) / 1000L;
 	(void)fflush(stderr);
@@ -1209,13 +1759,18 @@ test_sigaction(int number, const struct sigaction *action, struct sigaction *old
 	return sigaction(number, action, old);
 }
 
-/* passkey.c's write: the key's request is remembered where it lies. */
+/* passkey.c's write: a request with a secret is remembered where it lies. */
 ssize_t
 test_write(int descriptor, const void *bytes, size_t count)
 {
 	if (test_request == NULL && count > 11U && memcmp(bytes, "auth-fido2\n", 11U) == 0) {
 		test_request = bytes;
 		test_request_length = count;
+		file_write("wiped", "seen\n", "a");
+	}
+	if (count > 5U && memcmp(bytes, "auth\n", 5U) == 0) {
+		test_pin_request = bytes;
+		test_pin_request_length = count;
 		file_write("wiped", "seen\n", "a");
 	}
 	return write(descriptor, bytes, count);
@@ -1229,16 +1784,31 @@ test_close(int descriptor)
 	return close(descriptor);
 }
 
-/* Notes a request still in its buffer (passkey_authenticate's, alive while passkey.c runs). */
+/*
+ * Notes a request still in its buffer.  The key's (passkey.c keeps it while it
+ * runs) is looked at from then on; the account's PIN's, whose buffer ends with
+ * its try, only at the first close after it is written, which is passkey_run's
+ * own while the buffer lives.
+ */
 static void
 request_look(void)
 {
+	if (test_pin_request != NULL) {
+		request_check(test_pin_request, test_pin_request_length);
+		test_pin_request = NULL;
+	}
+	if (test_request != NULL)
+		request_check(test_request, test_request_length);
+}
+
+/* Writes "dirty" when a request is not wiped. */
+static void
+request_check(const unsigned char *request, size_t length)
+{
 	size_t index;
 
-	if (test_request == NULL)
-		return;
-	for (index = 0U; index < test_request_length; index++) {
-		if (test_request[index] != 0U) {
+	for (index = 0U; index < length; index++) {
+		if (request[index] != 0U) {
 			file_write("wiped", "dirty\n", "a");
 			return;
 		}

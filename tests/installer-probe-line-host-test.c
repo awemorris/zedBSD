@@ -169,6 +169,18 @@ kl_tr(
 	return english;
 }
 
+int
+kl_tr_format(
+	char *out,
+	size_t size,
+	const char *pattern,
+	...)
+{
+	/* The reasons with places are not looked at here. */
+	(void)snprintf(out, size, "%s", pattern);
+	return 0;
+}
+
 uint64_t
 kl_clock_us(void)
 {

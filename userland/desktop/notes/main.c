@@ -6,10 +6,9 @@
  */
 
 /*
- * Notes, the handwritten notebook (plan/ws079/design-input-notes.md
- * section 5).
+ * Notes, the handwritten notebook.
  *
- *   notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [FILE.pdf]
+ *   notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [--page=N] [FILE.pdf]
  *
  * One process shows one notebook of A4 pages.  The pointer (and, once the
  * compositor offers the tablet protocol, a pen) draws strokes with the
@@ -25,47 +24,48 @@
  * the most recent journal when none is.  A new notebook is saved as
  * ~/Documents/Notes/note-YYYYMMDD-HHMMSS.pdf.
  *
- * Ctrl+N adds a page after the current one (one process is one notebook,
- * so a new page is what "new" makes).  FILE is opened from the edit data
- * its PDF carries (save.c).  Another program's PDF -- or a notebook whose
- * pages another program changed -- is written on: its pages are drawn under
- * the strokes (libpdf draws them into the background picture) and each
- * save adds the strokes to the file as a new revision, leaving its own
- * bytes as they were.  An encrypted or signed PDF is left as it is and a
- * new notebook starts.  Ctrl+O opens another PDF with libkeiland's file
- * chooser (the notebook shown is saved first), and Ctrl+Shift+S saves the
- * notebook as another file, which Notes goes on writing (ws128-p002).
+ * Ctrl+N adds a page after the current one (one process is one notebook, so a
+ * new page is what "new" makes).  FILE is opened from the edit data its PDF
+ * carries (save.c).  Another program's PDF -- or a notebook whose pages
+ * another program changed -- is written on: its pages are drawn under the
+ * strokes (libpdf draws them into the background picture) and each save adds
+ * the strokes to the file as a new revision, leaving its own bytes as they
+ * were.  An encrypted or signed PDF is left as it is and a new notebook
+ * starts.  Ctrl+O opens another PDF with libkeiland's file chooser (the
+ * notebook shown is saved first), and Ctrl+Shift+S saves the notebook as
+ * another file, which Notes goes on writing.
  *
- * ws081-p013: the fingers do not write.  One finger scrolls a page zoomed
- * past the window (with inertia), two fingers zoom, a double tap zooms in
- * or back to the whole page, and a tap on the toolbar presses its button;
- * a palm near the pen is left alone (touch.c).  ws081-p015: while the
- * toolbar's Finger is on, one finger writes as the pointer does and two
- * fingers scroll and zoom.
+ * The fingers do not write.  One finger scrolls a page zoomed past the window
+ * (with inertia), two fingers zoom, a double tap zooms in or back to the
+ * whole page, and a tap on the toolbar presses its button; a palm near the
+ * pen is left alone (touch.c).  While the toolbar's Finger is on, one finger
+ * writes as the pointer does and two fingers scroll and zoom.
  *
- * ws175-p008: the Select tool edits the PDF's images and graphics (plan/
- * ws175/phase001/design.md section 7): a press chooses the object under it
- * (framed in blue, a handle on each corner), a drag moves it, a handle's
- * drag sizes it (its proportions kept; Shift sizes the sides apart), the
- * arrow keys move it by a point (Shift: ten) and Delete deletes it; the
- * toolbar's Image inserts an image file, Replace puts one in the chosen
- * image's place and Reset puts a page's object back as the page has it.
- * Each is one change to undo.  A page with edits is drawn by its editor
- * (edit.c), again every MAIN_DRAG_PREVIEW_MS while a drag moves its
- * object.
+ * The Select tool edits the PDF's images and graphics: a press chooses the
+ * object under it (framed in blue, a handle on each corner), a drag moves it,
+ * a handle's drag sizes it (its proportions kept; Shift sizes the sides
+ * apart), the arrow keys move it by a point (Shift: ten) and Delete deletes
+ * it; the toolbar's Image inserts an image file, Replace puts one in the
+ * chosen image's place and Reset puts a page's object back as the page has
+ * it.  Each is one change to undo.  A page with edits is drawn by its editor
+ * (edit.c), again every MAIN_DRAG_PREVIEW_MS while a drag moves its object.
  *
- * ws175-p008 with ws079-p017: the Text tool puts words on the page and
- * changes the PDF's lines of text.  A press on a line opens its words in
- * the text box (box.c: libkeiland's field, which takes an input method's
- * text) under it, and the page shows the words as they are typed; a press
- * elsewhere opens a box of several lines there for new words (a drag
- * across sets the width they wrap at), in the toolbar's font, size and
- * pen colour.  Enter in a line's box, Esc, or a press outside the box
- * closes it keeping the words as one change -- once the page's editor
- * takes them: words no font writes keep the box open with the reason.
- * With the Select tool a line of text is chosen, moved and sized like an
- * image, and a double click (or Edit, or Enter) opens its words in the
- * box; its font and size are the toolbar's Font and A- / A+.
+ * The Text tool puts words on the page and changes the PDF's lines of text.
+ * A press on a line opens its words in the text box (box.c: libkeiland's
+ * field, which takes an input method's text) under it, and the page shows the
+ * words as they are typed; a press elsewhere opens a box of several lines
+ * there for new words (a drag across sets the width they wrap at), in the
+ * toolbar's font, size and pen colour.  Enter in a line's box, Esc, or a
+ * press outside the box closes it keeping the words as one change -- once the
+ * page's editor takes them: words no font writes keep the box open with the
+ * reason.  With the Select tool a line of text is chosen, moved and sized
+ * like an image, and a double click (or Edit, or Enter) opens its words in
+ * the box; its font and size are the toolbar's Font and A- / A+.
+ *
+ * The Select tool also chooses strokes of the notebook: a press on one, a
+ * rectangle dragged over several, Shift to put one in or take it out, and
+ * Ctrl+A for all of the page.  They are moved together, deleted, and copied,
+ * cut and pasted (on another page too); each is one change to undo.
  *
  * --timeout-s ends Notes after that many seconds as if it were closed (the
  * tests use it to bound a run).  The lines starting with "NOTES" on the
@@ -108,7 +108,7 @@
 /* How long a status stays on the toolbar, in milliseconds. */
 #define MAIN_STATUS_MS		4000U
 
-/* Notes' own settings (ws177-p011), and the key that remembers the clean copy's notice was given. */
+/* Notes' own settings, and the key that remembers the clean copy's notice was given. */
 #define MAIN_SETTINGS_APP	"notes"
 #define MAIN_CLEAN_TOLD_KEY	"notes.clean-copy-told"
 
@@ -137,23 +137,33 @@
 #define MAIN_KEY_DOWN		108U
 #define MAIN_KEY_DELETE		111U
 #define MAIN_KEY_ENTER		28U
+#define MAIN_KEY_0		11U
+#define MAIN_KEY_MINUS		12U
+#define MAIN_KEY_EQUAL		13U
+#define MAIN_KEY_KP_MINUS	74U
+#define MAIN_KEY_KP_PLUS	78U
+#define MAIN_KEY_KP_0		82U
 
-/* ws216-p006: the keys of the brush, the pencil and the fill (W, the watercolour's, is above). */
+/* The keys of the brush, the pencil and the fill (W, the watercolour's, is above). */
 #define MAIN_KEY_B		48U
 #define MAIN_KEY_L		38U
 #define MAIN_KEY_F		33U
+#define MAIN_KEY_A		30U
+#define MAIN_KEY_X		45U
+#define MAIN_KEY_C		46U
+#define MAIN_KEY_V		47U
 
 /* The points of a circle the pen's mark is drawn with. */
 #define MAIN_CIRCLE_POINTS	40U
 
 /*
- * The desk around the page: a soft wash like the desktop's blurred landscape --
- * pale sky at the top, a light haze a little below the middle, pale leaf
+ * The desk around the page: a soft wash like the desktop's blurred landscape
+ * -- pale sky at the top, a light haze a little below the middle, pale leaf
  * green at the bottom; in the dark appearance the system bar's black, a
  * little lighter in the haze; all three move with the desktop's ground
- * (main_desk_color), and the page stays white paper -- and the page's
- * slate shadow: its colour, its darkest alpha, how many pixels it fades over
- * and how far it drops below the page.
+ * (main_desk_color), and the page stays white paper -- and the page's slate
+ * shadow: its colour, its darkest alpha, how many pixels it fades over and
+ * how far it drops below the page.
  */
 #define MAIN_DESK_TOP		main_desk_color(0xd9e6f5U, 0x21262fU)
 #define MAIN_DESK_HAZE		main_desk_color(0xeef3f6U, 0x242932U)
@@ -178,26 +188,36 @@
 #define MAIN_CONTACT_TEXT	5U
 #define MAIN_CONTACT_BOX	6U
 
-/* ws216-p006: a press of the fill tool, which fills where it was pressed when it lifts close by. */
+/* A press of the fill tool, which fills where it was pressed when it lifts close by. */
 #define MAIN_CONTACT_FILL	7U
 
-/* How far a press of the fill tool may move, in window pixels, and still fill (plan/ws216/phase001/phase.md section 7). */
+/* How far a press of the fill tool may move, in window pixels, and still fill. */
 #define MAIN_FILL_SLOP		8.0f
 
 /*
- * The Select tool (ws175-p008): no object chosen; what a drag does (no
- * drag, the object moved, sized by a corner's handle); the handles' size
- * and how close a press must be to one, in pixels; the colour of the
- * chosen object's frame (the desktop's blue); how often a drag draws the page
- * again with the object where the drag has it, in milliseconds; the
- * smallest side an object is sized to and how many times the page's size
- * it may reach; how far the arrow keys move it (Shift: ten times), in
- * points.
+ * The Select tool: no object chosen; what a drag does (no drag, the object
+ * moved, sized by a corner's handle); the handles' size and how close a press
+ * must be to one, in pixels; the colour of the chosen object's frame (the
+ * desktop's blue); how often a drag draws the page again with the object
+ * where the drag has it, in milliseconds; the smallest side an object is
+ * sized to and how many times the page's size it may reach; how far the arrow
+ * keys move it (Shift: ten times), in points.
  */
 #define MAIN_NONE		((size_t)-1)
 #define MAIN_DRAG_NONE		0U
 #define MAIN_DRAG_MOVE		1U
 #define MAIN_DRAG_RESIZE	2U
+#define MAIN_DRAG_STROKES	3U
+#define MAIN_DRAG_MARQUEE	4U
+
+/*
+ * Chosen strokes: how far a paste goes from where the strokes were (page
+ * points) each time, how much of their frame stays on the page when they
+ * are moved, and the fill of the rectangle dragged to choose them.
+ */
+#define MAIN_PASTE_STEP		12.0f
+#define MAIN_STROKES_KEEP	8.0f
+#define MAIN_MARQUEE_COLOR	(((kl_theme_default()->accent & 0xffffffU) << 8) | 0x20U)
 #define MAIN_HANDLE_SIZE	8.0f
 #define MAIN_HANDLE_REACH	12.0f
 #define MAIN_SELECT_COLOR	(((kl_theme_default()->accent & 0xffffffU) << 8) | 0xffU)
@@ -209,7 +229,7 @@
 /*
  * How often a frame asks for a smaller page picture after the device could
  * not hold one, and the share of the refused picture's pixels the zoom is
- * then held to (BUG-296).
+ * then held to.
  */
 #define MAIN_PICTURE_TRIES	8U
 #define MAIN_PICTURE_SHRINK	0.75
@@ -219,13 +239,12 @@
 #define MAIN_NUDGE		1.0
 
 /*
- * ws175-p008 (with ws079-p017): what the text box edits -- a line of the
- * page's own, an inserted text, new words -- and the box's sizes in pixels
- * (a line's height; the words' box at least as wide, its height; the gap
- * between an object and the box under it; the least drag that sets the
- * width new words wrap at).  A double click is two presses within
- * MAIN_DOUBLE_MS.  The text's size goes by MAIN_SIZE_STEP points between
- * MAIN_SIZE_MIN and MAIN_SIZE_MAX, from MAIN_SIZE_DEFAULT.
+ * What the text box edits -- a line of the page's own, an inserted text, new
+ * words -- and the box's sizes in pixels (a line's height; the words' box at
+ * least as wide, its height; the gap between an object and the box under it;
+ * the least drag that sets the width new words wrap at).  A double click is
+ * two presses within MAIN_DOUBLE_MS.  The text's size goes by MAIN_SIZE_STEP
+ * points between MAIN_SIZE_MIN and MAIN_SIZE_MAX, from MAIN_SIZE_DEFAULT.
  */
 #define MAIN_BOX_LINE		0U
 #define MAIN_BOX_INSERTED	1U
@@ -241,7 +260,7 @@
 #define MAIN_SIZE_MAX		144.0f
 #define MAIN_SIZE_DEFAULT	12.0f
 
-/* What the file chooser is shown for: a PDF (Open, Save As), an image to insert, an image for the chosen object, a clean copy (ws175-p009). */
+/* What the file chooser is shown for: a PDF (Open, Save As), an image to insert, an image for the chosen object, a clean copy. */
 #define MAIN_CHOOSE_DOCUMENT	0U
 #define MAIN_CHOOSE_INSERT	1U
 #define MAIN_CHOOSE_REPLACE	2U
@@ -260,11 +279,11 @@ struct notes_app {
 	struct notes_view view;
 
 	/*
-	 * The fingers (touch.c): the gestures, the zoom and the scroll; when the
-	 * page's place is due again (milliseconds, -1: not), the page it was
-	 * last placed for (another page starts at its top), the place last
-	 * logged for the tests, and whether the last frame was drawn while two
-	 * fingers zoomed.
+	 * The fingers (touch.c): the gestures, the zoom and the scroll; when
+	 * the page's place is due again (milliseconds, -1: not), the page it
+	 * was last placed for (another page starts at its top), the place
+	 * last logged for the tests, and whether the last frame was drawn
+	 * while two fingers zoomed.
 	 */
 	struct notes_touch touch;
 	int touch_due;
@@ -272,11 +291,14 @@ struct notes_app {
 	struct notes_view logged_view;
 	int drawn_zooming;
 
+	/* Whether the page was zoomed past the whole when last looked at (the menu's Zoom Out and Whole Page follow it). */
+	int zoomed;
+
 	/*
-	 * Writing with a finger (ws081-p015): whether it is on (the toolbar's
-	 * Finger), and whether the contact under way is a writing finger's (its
-	 * later events belong to it only while it is; the pointer or the pen
-	 * taking the contact over clears it).
+	 * Writing with a finger: whether it is on (the toolbar's Finger), and
+	 * whether the contact under way is a writing finger's (its later
+	 * events belong to it only while it is; the pointer or the pen taking
+	 * the contact over clears it).
 	 */
 	int finger_write;
 	int finger_contact;
@@ -298,9 +320,9 @@ struct notes_app {
 	/*
 	 * The background of a page of the PDF the notebook writes on: the
 	 * drawing libpdf made of one page of the base (NULL: none yet), which
-	 * page it is, and whether drawing it failed; and the page, the scale and
-	 * the size the renderer's background picture was last drawn for (it is
-	 * drawn again when any of them changes).
+	 * page it is, and whether drawing it failed; and the page, the scale
+	 * and the size the renderer's background picture was last drawn for
+	 * (it is drawn again when any of them changes).
 	 */
 	struct pdf_display_list *background_list;
 	size_t background_source;
@@ -311,24 +333,24 @@ struct notes_app {
 	uint32_t background_height;
 
 	/*
-	 * ws175-p008: the background's drawing is of the page with its edits
-	 * (the page's editor) and of a drag under way: the page and the look
-	 * (app_look) it was made for; and the look the page's picture was drawn
-	 * with (it is drawn again from the start when the look changed).
+	 * The background's drawing is of the page with its edits (the page's
+	 * editor) and of a drag under way: the page and the look (app_look)
+	 * it was made for; and the look the page's picture was drawn with (it
+	 * is drawn again from the start when the look changed).
 	 */
 	const struct notes_page *background_list_page;
 	uint64_t background_look;
 	uint64_t picture_look;
 
 	/*
-	 * The Select tool (ws175-p008): the object chosen on the page shown (its
-	 * index among the page's editor's objects; MAIN_NONE: none), its kind
-	 * and whether it was inserted or has an edit (for the toolbar); the drag
+	 * The Select tool: the object chosen on the page shown (its index
+	 * among the page's editor's objects; MAIN_NONE: none), its kind and
+	 * whether it was inserted or has an edit (for the toolbar); the drag
 	 * under way (MAIN_DRAG_*), the corner whose handle it holds, where it
-	 * started (page points), the object's corners then, and the map of the
-	 * page's shown space it makes so far; the drags' previews drawn (they
-	 * count into the look), when the last was, and whether the map changed
-	 * since.
+	 * started (page points), the object's corners then, and the map of
+	 * the page's shown space it makes so far; the drags' previews drawn
+	 * (they count into the look), when the last was, and whether the map
+	 * changed since.
 	 */
 	size_t selected;
 	enum pdf_edit_kind selected_kind;
@@ -345,10 +367,29 @@ struct notes_app {
 	int drag_moved;
 
 	/*
-	 * Drag and drop with other windows (ws189-p003): the chosen image
-	 * dragged out of the window (the object and the page point it was
-	 * held at) while that drag goes on; and where a picture dragged over
-	 * the page would be put (window pixels), while that is shown.
+	 * The strokes chosen with the Select tool, by their numbers (none
+	 * while an object is chosen); the strokes copied (Cut and Copy), the
+	 * page they came from (MAIN_NONE after a Cut) and how often they have
+	 * been pasted since; and the rectangle dragged to choose strokes
+	 * (page points).
+	 */
+	uint32_t *stroke_ids;
+	size_t stroke_id_count;
+	size_t stroke_id_capacity;
+	struct notes_stroke **copied;
+	size_t copied_count;
+	size_t copied_page;
+	unsigned copied_pastes;
+	float marquee_x;
+	float marquee_y;
+	float marquee_to_x;
+	float marquee_to_y;
+
+	/*
+	 * Drag and drop with other windows: the chosen image dragged out of
+	 * the window (the object and the page point it was held at) while
+	 * that drag goes on; and where a picture dragged over the page would
+	 * be put (window pixels), while that is shown.
 	 */
 	int dragging_out;
 	size_t dnd_object;
@@ -359,11 +400,11 @@ struct notes_app {
 	float drop_y;
 
 	/*
-	 * ws175-p008: a text chosen (a line of the page's own or an inserted
-	 * one): whether its words cannot be changed, its font (enum
-	 * pdf_edit_font) and its size in points; and the last press of the
-	 * Select tool (when, on which object), which a second one soon after on
-	 * the same line of text makes a double click.
+	 * A text chosen (a line of the page's own or an inserted one):
+	 * whether its words cannot be changed, its font (enum pdf_edit_font)
+	 * and its size in points; and the last press of the Select tool
+	 * (when, on which object), which a second one soon after on the same
+	 * line of text makes a double click.
 	 */
 	int selected_fixed;
 	unsigned selected_font;
@@ -372,17 +413,17 @@ struct notes_app {
 	size_t select_press_object;
 
 	/*
-	 * The Text tool (ws175-p008 with ws079-p017): the font and the size new
-	 * words take (the colour is the pen's), and the press under way that
-	 * puts them (its place in the window; whether it is one).  The text box
-	 * and what it edits (MAIN_BOX_*): the object's index in the page's
-	 * editor, its state when the box opened (its words not kept), where new
-	 * words go (page points) and the width they wrap at (0: not wrapped),
-	 * and the font (and the one it opened with) and the size they are
-	 * written in.  While the box edits a line of the page's own, the page
-	 * shows the words typed (a preview in the page's editor): whether it
-	 * does, the previews drawn (they count into the look), when the last
-	 * was, and whether the words changed since.
+	 * The Text tool: the font and the size new words take (the colour is
+	 * the pen's), and the press under way that puts them (its place in
+	 * the window; whether it is one).  The text box and what it edits
+	 * (MAIN_BOX_*): the object's index in the page's editor, its state
+	 * when the box opened (its words not kept), where new words go (page
+	 * points) and the width they wrap at (0: not wrapped), and the font
+	 * (and the one it opened with) and the size they are written in.
+	 * While the box edits a line of the page's own, the page shows the
+	 * words typed (a preview in the page's editor): whether it does, the
+	 * previews drawn (they count into the look), when the last was, and
+	 * whether the words changed since.
 	 */
 	unsigned text_font;
 	float text_size;
@@ -416,12 +457,27 @@ struct notes_app {
 	float hover_y;
 	unsigned hover_source;
 
+	/* The recent notebooks of File > Open Recent, newest first, whether each is there, and the recent list's stamp read. */
+	char recent[NOTES_RECENT_MAX][MAIN_PATH_MAX];
+	int recent_present[NOTES_RECENT_MAX];
+	unsigned recent_count;
+	uint64_t recent_stamp;
+
 	/* The notebook, its file and the name shown in the title. */
 	struct notes_document document;
 	char path[MAIN_PATH_MAX];
 	const char *name;
 
-	/* The clean copy saved last this session (empty: none), which File > Open Clean Copy opens (ws177-p011). */
+	/*
+	 * Whether the notebook began empty in this run at a name Notes gave
+	 * it and only the autosave wrote it, whether it did, and the file as
+	 * it left it: such a notebook left blank is not kept.
+	 */
+	int fresh;
+	int fresh_saved;
+	struct stat fresh_file;
+
+	/* The clean copy saved last this session (empty: none), which File > Open Clean Copy opens. */
 	char clean_path[MAIN_PATH_MAX];
 
 	/*
@@ -436,17 +492,17 @@ struct notes_app {
 	int erase_parts;
 
 	/*
-	 * ws216-p006: the drawing tool used last (its NOTES_ACTION_*), which the
-	 * toolbar's drawing tool button names and goes back to, and whether its
-	 * strip of drawing tools is open.
+	 * The drawing tool used last (its NOTES_ACTION_*), which the
+	 * toolbar's drawing tool button names and goes back to, and whether
+	 * its strip of drawing tools is open.
 	 */
 	unsigned draw_tool;
 	int draws_open;
 
 	/*
-	 * ws216-p006: a press of the fill tool: where it was pressed (window
-	 * pixels) and whether it moved too far to fill; and a fill waiting for
-	 * the main loop (after the frame that says it is filling), at a place.
+	 * A press of the fill tool: where it was pressed (window pixels) and
+	 * whether it moved too far to fill; and a fill waiting for the main
+	 * loop (after the frame that says it is filling), at a place.
 	 */
 	float fill_press_x;
 	float fill_press_y;
@@ -464,8 +520,11 @@ struct notes_app {
 	uint64_t changed_at;
 
 	/* The status on the toolbar, and until when (0: none). */
-	char status[160];
+	char status[512];
 	uint64_t status_until;
+
+	/* Whether the status says the strokes were recovered from a journal, said in the desktop's language once the window is open. */
+	int recovered;
 
 	/* Whether the frame and the toolbar need drawing again, and the width and the signature of the buttons logged last. */
 	int redraw;
@@ -474,7 +533,7 @@ struct notes_app {
 	uint64_t buttons_signature;
 	int drawn;
 
-	/* The desktop's appearance watched (ws089-p017): the desk and the toolbar follow it; NULL without it. */
+	/* The desktop's appearance watched: the desk and the toolbar follow it; NULL without it. */
 	struct kl_appearance *appearance;
 
 	/* When Notes ends by itself (0: never), and whether it is ending. */
@@ -482,10 +541,10 @@ struct notes_app {
 	int quit;
 
 	/*
-	 * File > Open and Save As (ws128-p002): libkeiland's file chooser while it
-	 * is shown (NULL otherwise) and its mode, and the path it answered with,
-	 * kept until the main loop carries it out (ready says it waits; an empty
-	 * path is a cancel).
+	 * File > Open and Save As: libkeiland's file chooser while it is
+	 * shown (NULL otherwise) and its mode, and the path it answered with,
+	 * kept until the main loop carries it out (ready says it waits; an
+	 * empty path is a cancel).
 	 */
 	struct kl_file_chooser *chooser;
 	unsigned chooser_mode;
@@ -508,15 +567,21 @@ struct notes_app {
 static int app_start_document(struct notes_app *app, const char *file);
 static const char *app_opened_name(unsigned opened);
 static int app_background(struct notes_app *app, const struct notes_page *page, float scale);
-static int app_new_path(char *path, size_t size);
+static int app_new_path(char *path, size_t size, const char *current);
 static int app_make_folders(const char *path);
 static void app_set_title(struct notes_app *app);
 static void app_status(struct notes_app *app, const char *text);
+static void app_start_status(struct notes_app *app);
+static void app_language(struct notes_app *app);
 static void app_state(const struct notes_app *app, struct notes_ui_state *state);
 static void app_action(struct notes_app *app, uint32_t action);
 static void app_key(struct notes_app *app, const struct notes_key *key);
 static void app_input(struct notes_app *app, const struct notes_input *input);
+static void app_context(struct notes_app *app);
+static int app_context_choose(struct notes_app *app, float page_x, float page_y);
 static void app_touch(struct notes_app *app);
+static void app_axes(struct notes_app *app);
+static void app_zoom(struct notes_app *app, unsigned step);
 static void app_finger(struct notes_app *app);
 static void app_abort_contact(struct notes_app *app);
 static void app_hover(struct notes_app *app, const struct notes_input *input);
@@ -524,6 +589,7 @@ static void app_sample(struct notes_app *app, const struct notes_input *input);
 static void app_end_contact(struct notes_app *app, const struct notes_input *input);
 static void app_changed(struct notes_app *app);
 static int app_save(struct notes_app *app, const char *reason);
+static void app_drop_blank(struct notes_app *app);
 static void app_draw(struct notes_app *app);
 static VkResult app_picture(struct notes_app *app, const struct notes_page *page, struct notes_view *view);
 static struct notes_frame *app_page_frame(struct notes_app *app, const struct notes_page *page, float scale, int *clear);
@@ -540,6 +606,14 @@ static void app_choose(struct notes_app *app, unsigned mode, unsigned purpose);
 static void app_chooser_done(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void app_chosen(struct notes_app *app);
 static void app_open_file(struct notes_app *app, const char *path);
+static int app_replace(struct notes_app *app, const char *path);
+static void app_new_note(struct notes_app *app);
+static void app_open_recent(struct notes_app *app, unsigned index);
+static void app_recent_refresh(struct notes_app *app);
+static void app_recent_follow(struct notes_app *app);
+static int app_page_deletable(const struct notes_app *app);
+static void app_delete_page(struct notes_app *app);
+static void app_forget_page(struct notes_app *app, const struct notes_page *page);
 static void app_save_as(struct notes_app *app, const char *path);
 static void app_save_clean(struct notes_app *app, const char *path);
 static int app_clean_told(void);
@@ -565,6 +639,29 @@ static int app_selected_state(struct notes_app *app, struct notes_edit *state);
 static void app_drag_preview(struct notes_app *app, struct pdf_page_editor *editor);
 static void app_apply_map(struct notes_app *app, const double map[6]);
 static void app_delete_object(struct notes_app *app);
+static int app_object_drag(const struct notes_app *app);
+static int app_stroke_chosen(const struct notes_app *app, uint32_t id);
+static int app_choose_stroke(struct notes_app *app, uint32_t id);
+static void app_toggle_stroke(struct notes_app *app, uint32_t id);
+static int app_strokes_box(const struct notes_app *app, float box[4]);
+static void app_strokes_clamp(const struct notes_app *app, const float box[4], float *dx, float *dy);
+static int app_stroke_at(const struct notes_app *app, float page_x, float page_y, uint32_t *id);
+static void app_take_stroke(struct notes_app *app, uint32_t id, float page_x, float page_y);
+static void app_strokes_drag(struct notes_app *app, float page_x, float page_y);
+static void app_marquee_start(struct notes_app *app, float page_x, float page_y);
+static void app_marquee_choose(struct notes_app *app);
+static void app_move_strokes(struct notes_app *app, float dx, float dy);
+static void app_delete_strokes(struct notes_app *app);
+static int app_copy_strokes(struct notes_app *app);
+static void app_cut_strokes(struct notes_app *app);
+static void app_paste_strokes(struct notes_app *app);
+static void app_copied_free(struct notes_app *app);
+static void app_select_all_strokes(struct notes_app *app);
+static void app_nudge_strokes(struct notes_app *app, uint32_t key, float step);
+static void app_box_shortcut(struct notes_app *app, uint32_t action);
+static void app_frame_sides(struct notes_app *app, const struct notes_view *view, const double quad[8]);
+static void app_marquee_draw(struct notes_app *app, const struct notes_view *view);
+static void app_strokes_draw(struct notes_app *app, const struct notes_view *view);
 static void app_reset_object(struct notes_app *app);
 static void app_put_image(struct notes_app *app, const char *path, unsigned purpose);
 static void app_dnd(struct notes_app *app);
@@ -621,6 +718,8 @@ main(
 	int is_width;
 	int is_height;
 	int is_timeout;
+	int is_page;
+	size_t page;
 	int timeout;
 	int status;
 	int error;
@@ -628,6 +727,7 @@ main(
 
 	/* The options and the file. */
 	file = NULL;
+	page = 0U;
 	fullscreen = 0;
 	width = MAIN_WIDTH;
 	height = MAIN_HEIGHT;
@@ -637,6 +737,7 @@ main(
 		is_width = strncmp(argv[arg], "--width=", 8U);
 		is_height = strncmp(argv[arg], "--height=", 9U);
 		is_timeout = strncmp(argv[arg], "--timeout-s=", 12U);
+		is_page = strncmp(argv[arg], "--page=", 7U);
 
 		/* Each option takes its value; anything else is the file. */
 		if (is_fullscreen == 0) {
@@ -653,8 +754,10 @@ main(
 			value = strtoul(argv[arg] + 12, NULL, 10);
 			if (value != 0U)
 				app.deadline = notes_clock() + (uint64_t)value * 1000U;
+		} else if (is_page == 0) {
+			page = strtoul(argv[arg] + 7, NULL, 10);
 		} else if (argv[arg][0] == '-') {
-			fprintf(stderr, "usage: notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [FILE.pdf]\n");
+			fprintf(stderr, "usage: notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [--page=N] [FILE.pdf]\n");
 			return 2;
 		} else {
 			file = argv[arg];
@@ -675,6 +778,13 @@ main(
 		return 1;
 	}
 
+	/* The page asked for (counted from 1), or the last when there are fewer. */
+	if (page != 0U && app.document.page_count > 0U) {
+		if (page > app.document.page_count)
+			page = app.document.page_count;
+		app.page = page - 1U;
+	}
+
 	/* The window. */
 	status = notes_window_open(&app.window, width, height, fullscreen);
 	if (status != 0) {
@@ -685,6 +795,9 @@ main(
 	/* Its title names the file. */
 	app_set_title(&app);
 
+	/* What starting the notebook had to say, in the desktop's language. */
+	app_start_status(&app);
+
 	/* The desktop's appearance: the desk and the toolbar follow it (light under a compositor without it). */
 	error = kl_appearance_open(app.window.display, app_appearance_changed, &app, &app.appearance);
 	if (error != 0)
@@ -694,6 +807,7 @@ main(
 	error = notes_menu_open(&app.window);
 	if (error != 0)
 		printf("NOTES MENU none error=%d\n", error);
+	app_recent_refresh(&app);
 
 	/* The drawing. */
 	error = (int)notes_renderer_open(&app.renderer, &app.window);
@@ -739,6 +853,10 @@ main(
 			break;
 		}
 
+		/* The desktop's language changed: the words follow. */
+		if (app.window.language_changed)
+			app_language(&app);
+
 		/* A new size remakes the swapchain and the toolbar. */
 		if (app.window.resized) {
 			app.window.resized = 0;
@@ -760,10 +878,10 @@ main(
 
 		/*
 		 * The text box's inputs (the keys and an input method's text
-		 * counted for the tests' line), then its frame, which takes them
-		 * (ws175-p008); keys still waiting after a frame take the next
-		 * frames without new input (T1-324: the last letters and Esc of
-		 * a quick typing waited for the next event).
+		 * counted for the tests' line), then its frame, which takes
+		 * them; keys still waiting after a frame take the next frames
+		 * without new input (the last letters and Esc of a quick
+		 * typing waited for the next event).
 		 */
 		if (app.window.box_count != 0U || (app.box.open && app.box.again)) {
 			box_keys = 0;
@@ -784,10 +902,11 @@ main(
 			}
 
 			/*
-			 * The frame, and more while keys typed faster than the widget
-			 * takes them wait (one a frame), so that the box catches up
-			 * before the window is drawn (T1-331: the screenshot showed
-			 * "ZE" of "ZEBRA" while the rest waited for later frames).
+			 * The frame, and more while keys typed faster than
+			 * the widget takes them wait (one a frame), so that
+			 * the box catches up before the window is drawn (the
+			 * screenshot showed "ZE" of "ZEBRA" while the rest
+			 * waited for later frames).
 			 */
 			if (app.box.open)
 				app_box_frame(&app);
@@ -810,7 +929,10 @@ main(
 			app_input(&app, &app.window.inputs[index]);
 		app.window.input_count = 0;
 
-		/* What the file chooser answered (ws128-p002). */
+		/* The context menu the right button asked for. */
+		app_context(&app);
+
+		/* What the file chooser answered. */
 		if (app.chosen_ready)
 			app_chosen(&app);
 
@@ -818,9 +940,18 @@ main(
 		for (index = 0; index < app.window.touch_count; index++)
 			notes_touch_event(&app.touch, &app.window.touches[index]);
 		app.window.touch_count = 0;
+
+		/* The wheel and the touch pad on the page. */
+		app_axes(&app);
 		app_touch(&app);
 
-		/* A fill asked for: the frame that says so, then the fill (ws216-p006). */
+		/* The keyboard came back: Open Recent follows another program's change of the list. */
+		if (app.window.focus_came) {
+			app.window.focus_came = 0;
+			app_recent_follow(&app);
+		}
+
+		/* A fill asked for: the frame that says so, then the fill. */
 		if (app.fill_pending && !app.quit)
 			app_fill(&app);
 
@@ -863,7 +994,8 @@ main(
 			app_box_close(&app);
 	}
 
-	/* The notebook saved when it changed. */
+	/* The notebook saved when it changed; one that is blank again goes. */
+	app_drop_blank(&app);
 	if (app.document.dirty)
 		(void)app_save(&app, "close");
 
@@ -887,6 +1019,8 @@ main(
 	notes_journal_destroy(app.document.journal);
 	app.document.journal = NULL;
 	notes_document_free(&app.document);
+	app_copied_free(&app);
+	free(app.stroke_ids);
 
 	/* Succeeded: Notes ran to its end. */
 	return 0;
@@ -955,8 +1089,8 @@ app_start_document(
 		error = notes_journal_recover(journal_path, &app->document, recovered_path, sizeof(recovered_path), &records);
 
 		/*
-		 * A journal of a tool's constants this Notes does not know (a later
-		 * Notes wrote it, ws216-p003) is set aside, not written over by the
+		 * A journal of a tool's constants this Notes does not know (a
+		 * later Notes wrote it) is set aside, not written over by the
 		 * next change.
 		 */
 		if (error == ENOTSUP) {
@@ -974,9 +1108,9 @@ app_start_document(
 		}
 
 		/*
-		 * The edits of the PDF's objects must still apply (ws175-p007,
-		 * design.md [N8]); when one does not, the journal is set aside, not
-		 * replayed into a document that would lose it at the next save.
+		 * The edits of the PDF's objects must still apply; when one
+		 * does not, the journal is set aside, not replayed into a
+		 * document that would lose it at the next save.
 		 */
 		if (error == 0) {
 			error = notes_document_check_edits(&app->document);
@@ -993,6 +1127,7 @@ app_start_document(
 			printf("NOTES RECOVER records=%lu pages=%lu strokes=%lu path=%s\n", (unsigned long)records,
 			       (unsigned long)app->document.page_count, (unsigned long)notes_document_stroke_total(&app->document), app->path);
 			(void)snprintf(app->status, sizeof(app->status), "Recovered %lu strokes", (unsigned long)notes_document_stroke_total(&app->document));
+			app->recovered = 1;
 			app->status_until = notes_clock() + MAIN_STATUS_MS;
 		} else {
 			printf("NOTES RECOVER failed error=%d journal=%s\n", error, journal_path);
@@ -1043,14 +1178,21 @@ app_start_document(
 	}
 
 	/* Otherwise a new notebook, at the given path or a new one. */
+	app->fresh = 0;
+	app->fresh_saved = 0;
 	if (!found) {
 		error = notes_document_init(&app->document, app_unix_ms());
 		if (error != 0)
 			return error;
 		if (app->path[0] == '\0') {
-			error = app_new_path(app->path, sizeof(app->path));
+			error = app_new_path(app->path, sizeof(app->path), NULL);
 			if (error != 0)
 				return error;
+
+			/* The name is Notes' own while no file has it. */
+			exists = stat(app->path, &status);
+			if (exists != 0 && errno == ENOENT)
+				app->fresh = 1;
 		}
 	}
 
@@ -1103,10 +1245,9 @@ app_opened_name(
  * while the page is shown, and rasterizes it on the CPU over white; the
  * picture is drawn again only for another page, scale or size.
  *
- * ws175-p008: a page with edits of its objects (or one whose object a drag
- * moves) is drawn by its editor (edit.c), a page of Notes' own too (its
- * inserted images); the drawing is made again when the look (app_look)
- * changed.
+ * A page with edits of its objects (or one whose object a drag moves) is
+ * drawn by its editor (edit.c), a page of Notes' own too (its inserted
+ * images); the drawing is made again when the look (app_look) changed.
  */
 static int
 app_background(
@@ -1134,7 +1275,7 @@ app_background(
 
 	/* Nothing to draw without the PDF, or (a page of Notes' own) without edits, a drag or the text box's words. */
 	dragged = 0;
-	if (app->drag != MAIN_DRAG_NONE && app->drag_previews > 0U)
+	if (app_object_drag(app) && app->drag_previews > 0U)
 		dragged = 1;
 	if (app->box_previewing)
 		dragged = 1;
@@ -1173,7 +1314,7 @@ app_background(
 		app->background_look = look;
 		if (edited) {
 			error = notes_page_editor(&app->document, app->page, &editor);
-			if (error == 0 && app->drag != MAIN_DRAG_NONE && app->drag_previews > 0U)
+			if (error == 0 && app_object_drag(app) && app->drag_previews > 0U)
 				app_drag_preview(app, editor);
 			if (error == 0 && app->box_previewing)
 				app_box_preview(app, editor);
@@ -1244,17 +1385,31 @@ app_background(
 	return 1;
 }
 
-/* Writes the path of a new notebook: ~/Documents/Notes/note-YYYYMMDD-HHMMSS.pdf. */
+/*
+ * Writes the path of a new notebook:
+ * ~/Documents/Notes/note-YYYYMMDD-HHMMSS.pdf, or with -2 to -99 after the
+ * time when a file or a journal has that name already (or it is current, the
+ * notebook shown; NULL: none).  Returns 0, ENAMETOOLONG, or EEXIST when every
+ * name is taken.
+ */
 static int
 app_new_path(
 	char *path,
-	size_t size)
+	size_t size,
+	const char *current)
 {
+	char journal[MAIN_PATH_MAX];
+	char suffix[8];
+	struct stat status;
 	struct tm local;
 	struct tm *converted;
 	const char *home;
+	unsigned attempt;
 	time_t now;
 	int written;
+	int exists;
+	int same;
+	int error;
 
 	/* The home directory, or /tmp without one. */
 	home = getenv("HOME");
@@ -1266,13 +1421,43 @@ app_new_path(
 	converted = localtime_r(&now, &local);
 	if (converted == NULL)
 		memset(&local, 0, sizeof(local));
-	written = snprintf(path, size, "%s/Documents/Notes/note-%04d%02d%02d-%02d%02d%02d.pdf", home,
-			   local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
-	if (written < 0 || (size_t)written >= size)
-		return ENAMETOOLONG;
 
-	/* Succeeded: the path (its folder is made at the first save). */
-	return 0;
+	/* The first name no file or journal has. */
+	for (attempt = 1U; attempt < 100U; attempt++) {
+		suffix[0] = '\0';
+		if (attempt > 1U)
+			(void)snprintf(suffix, sizeof(suffix), "-%u", attempt);
+		written = snprintf(path, size, "%s/Documents/Notes/note-%04d%02d%02d-%02d%02d%02d%s.pdf", home,
+				   local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec, suffix);
+		if (written < 0 || (size_t)written >= size)
+			return ENAMETOOLONG;
+
+		/* Not the notebook shown, whose file may not be written yet. */
+		if (current != NULL) {
+			same = strcmp(path, current);
+			if (same == 0)
+				continue;
+		}
+
+		/* A file of the name, or one that cannot be looked at, is left alone. */
+		exists = stat(path, &status);
+		if (exists == 0 || errno != ENOENT)
+			continue;
+
+		/* A journal of the name holds another notebook's changes. */
+		error = notes_journal_path(path, journal, sizeof(journal));
+		if (error == 0) {
+			exists = stat(journal, &status);
+			if (exists == 0)
+				continue;
+		}
+
+		/* Succeeded: the path (its folder is made at the first save). */
+		return 0;
+	}
+
+	/* Every name is taken. */
+	return EEXIST;
 }
 
 /* Makes the folders of a file's path that are missing. */
@@ -1306,15 +1491,15 @@ app_make_folders(
 	return 0;
 }
 
-/* Sets the window's title: the file's name, a dash and "Notes", as PDF Viewer names its window (ws035-p122). */
+/* Sets the window's title: the file's name, a dash and "Notes", as PDF Viewer names its window. */
 static void
 app_set_title(
 	struct notes_app *app)
 {
-	char title[MAIN_PATH_MAX];
+	char title[MAIN_PATH_MAX + 64];
 
 	/* The title with the file's name. */
-	(void)snprintf(title, sizeof(title), "%s \xe2\x80\x94 Notes", app->name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} \xe2\x80\x94 Notes"), app->name, (const char *)NULL);
 	notes_window_set_title(&app->window, title);
 }
 
@@ -1324,11 +1509,65 @@ app_status(
 	struct notes_app *app,
 	const char *text)
 {
-	/* The text and its time. */
-	(void)snprintf(app->status, sizeof(app->status), "%s", text);
+	/* The text, in the desktop's language, and its time. */
+	(void)snprintf(app->status, sizeof(app->status), "%s", kl_tr(text));
 	app->status_until = notes_clock() + MAIN_STATUS_MS;
 	app->toolbar_dirty = 1;
 	app->redraw = 1;
+}
+
+/*
+ * Puts the status the notebook's start left into the desktop's language: it
+ * was written before the window, and so before the words, were there.
+ */
+static void
+app_start_status(
+	struct notes_app *app)
+{
+	char count[24];
+	char english[sizeof(app->status)];
+	unsigned long strokes;
+
+	/* Nothing to say. */
+	if (app->status[0] == '\0')
+		return;
+
+	/* The strokes recovered, counted again. */
+	if (app->recovered) {
+		strokes = (unsigned long)notes_document_stroke_total(&app->document);
+		(void)snprintf(count, sizeof(count), "%lu", strokes);
+		(void)kl_tr_format(app->status, sizeof(app->status), kl_trn("Recovered {1} strokes", "Recovered {1} strokes", strokes), count, (const char *)NULL);
+		return;
+	}
+
+	/* A sentence of its own. */
+	(void)snprintf(english, sizeof(english), "%s", app->status);
+	(void)snprintf(app->status, sizeof(app->status), "%s", kl_tr(english));
+}
+
+/* The desktop's language changed: the words, the title, the menus, the toolbar and the text box follow. */
+static void
+app_language(
+	struct notes_app *app)
+{
+	int error;
+
+	/* The words. */
+	app->window.language_changed = 0;
+	error = kl_tr_open("notes", app->window.language);
+	if (error != 0)
+		printf("NOTES LANGUAGE error=%d\n", error);
+
+	/* The window's title, and the menus again where the compositor shows them. */
+	app_set_title(app);
+	if (app->window.menu_shown)
+		(void)notes_menu_open(&app->window);
+
+	/* The toolbar and the frame, and the text box's hint. */
+	app->toolbar_dirty = 1;
+	app->redraw = 1;
+	if (app->box.open)
+		app_box_frame(app);
 }
 
 /* Gathers what the toolbar and the menus show. */
@@ -1351,6 +1590,10 @@ app_state(
 	state->draw_tool = app->draw_tool;
 	state->draws_open = app->draws_open;
 
+	/* A zoomed page can go back. */
+	if (app->touch.zoom > 1.001f)
+		state->zoomed = 1;
+
 	/* Undo while a change stands, redo while one was taken back. */
 	if (app->document.undo_done > 0U)
 		state->can_undo = 1;
@@ -1362,7 +1605,7 @@ app_state(
 	state->finger_write = app->finger_write;
 	state->status = app->status;
 
-	/* The Select tool's: an image inserted on a page drawn over the PDF, or on one of Notes' own; the chosen object's (ws175-p008). */
+	/* The Select tool's: an image inserted on a page drawn over the PDF, or on one of Notes' own; the chosen object's. */
 	page = app->document.pages[app->page];
 	if (page->origin != NOTES_ORIGIN_OVER || app->document.base != NULL)
 		state->can_insert = 1;
@@ -1374,9 +1617,32 @@ app_state(
 			state->can_reset = 1;
 	}
 
+	/* Chosen strokes can be deleted, cut and copied; a copy can be pasted; the open box has its own. */
+	if (app->stroke_id_count != 0U) {
+		state->selected = 1;
+		state->can_copy = 1;
+	}
+
+	if (app->copied_count != 0U)
+		state->can_paste = 1;
+	if (app->tool == NOTES_ACTION_SELECT && page->stroke_count != 0U)
+		state->can_select_all = 1;
+	if (app->box.open) {
+		state->can_copy = 1;
+		state->can_paste = 1;
+		state->can_select_all = 1;
+	}
+
 	/* A clean copy saved this session can be opened. */
 	if (app->clean_path[0] != '\0')
 		state->can_open_clean = 1;
+
+	/* The page shown can be deleted. */
+	state->can_delete_page = app_page_deletable(app);
+
+	/* The next words' font and size, by which the toolbar keeps the Text tool's room with every tool. */
+	state->font_label = app_font_label(app->text_font);
+	state->text_size = app->text_size;
 
 	/* A line of text chosen: its words in the box unless they cannot change, its font and size. */
 	if (app->selected != MAIN_NONE && app->selected_kind == PDF_EDIT_TEXT) {
@@ -1403,6 +1669,7 @@ app_action(
 	struct notes_app *app,
 	uint32_t action)
 {
+	const struct notes_page *leaving;
 	struct notes_edit which;
 	struct notes_tools tools;
 	unsigned changes;
@@ -1414,12 +1681,12 @@ app_action(
 	int error;
 
 	/*
-	 * The text box open (ws175-p008): an undo or a redo is the box's own,
-	 * one change a key (ws177-p013: the menu's Ctrl+Z and Ctrl+Shift+Z go to
-	 * its widget's history); another action than the box's own (its font,
-	 * size and colour, the window's) closes it first, keeping its words --
-	 * unless the editor refuses them, when the box stays and the action is
-	 * not carried out (Close ends Notes all the same).
+	 * The text box open: an undo or a redo is the box's own, one change a
+	 * key (the menu's Ctrl+Z and Ctrl+Shift+Z go to its widget's
+	 * history); another action than the box's own (its font, size and
+	 * colour, the window's) closes it first, keeping its words -- unless
+	 * the editor refuses them, when the box stays and the action is not
+	 * carried out (Close ends Notes all the same).
 	 */
 	if (app->box.open && action == NOTES_ACTION_UNDO) {
 		notes_box_key(&app->box, MAIN_KEY_Z, KL_MOD_CTRL);
@@ -1434,6 +1701,13 @@ app_action(
 		return;
 	}
 
+	/* Cut, Copy, Paste and Select All are the open box's own. */
+	if (app->box.open &&
+	    (action == NOTES_ACTION_CUT || action == NOTES_ACTION_COPY || action == NOTES_ACTION_PASTE || action == NOTES_ACTION_SELECT_ALL)) {
+		app_box_shortcut(app, action);
+		return;
+	}
+
 	/* Other actions close the box first. */
 	keeps = app_box_keeps(action);
 	if (app->box.open && !keeps) {
@@ -1444,7 +1718,7 @@ app_action(
 			app_box_close(app);
 	}
 
-	/* What the action does to the tools and the strip of drawing tools (ws216-p006). */
+	/* What the action does to the tools and the strip of drawing tools. */
 	was = app->tool;
 	tools.tool = app->tool;
 	tools.draw_tool = app->draw_tool;
@@ -1476,8 +1750,26 @@ app_action(
 		return;
 	}
 
+	/* A notebook of File > Open Recent. */
+	if (action >= NOTES_ACTION_RECENT && action < NOTES_ACTION_RECENT + NOTES_RECENT_MAX) {
+		app_open_recent(app, action - NOTES_ACTION_RECENT);
+		fflush(stdout);
+		app->toolbar_dirty = 1;
+		app->redraw = 1;
+		return;
+	}
+
 	/* The other actions. */
 	switch (action) {
+	case NOTES_ACTION_ZOOM_IN:
+		app_zoom(app, NOTES_ZOOM_IN);
+		break;
+	case NOTES_ACTION_ZOOM_OUT:
+		app_zoom(app, NOTES_ZOOM_OUT);
+		break;
+	case NOTES_ACTION_ZOOM_WHOLE:
+		app_zoom(app, NOTES_ZOOM_WHOLE);
+		break;
 	case NOTES_ACTION_PEN:
 	case NOTES_ACTION_HIGHLIGHTER:
 	case NOTES_ACTION_BRUSH:
@@ -1492,21 +1784,21 @@ app_action(
 		printf("NOTES TOOL %u name=%s\n", action, app_tool_name(action));
 		break;
 	case NOTES_ACTION_DRAW:
-		/* The drawing tool button (ws216-p006): back to the drawing tool used last, or the strip opened or closed above. */
+		/* The drawing tool button: back to the drawing tool used last, or the strip opened or closed above. */
 		if ((changes & NOTES_TOOLS_CHOSEN) != 0U) {
 			app_deselect(app);
 			printf("NOTES TOOL %u name=%s\n", app->tool, app_tool_name(app->tool));
 		}
 		break;
 	case NOTES_ACTION_ERASER:
-		/* The eraser; chosen again, it switches between whole strokes and parts (design-input-notes.md section 5.2). */
+		/* The eraser; chosen again, it switches between whole strokes and parts. */
 		if (was == NOTES_ACTION_ERASER)
 			app->erase_parts = !app->erase_parts;
 		app_deselect(app);
 		printf("NOTES TOOL %u parts=%d name=eraser\n", action, app->erase_parts);
 		break;
 	case NOTES_ACTION_INSERT_IMAGE:
-		/* An image file to insert on the page, chosen in the file chooser (ws175-p008). */
+		/* An image file to insert on the page, chosen in the file chooser. */
 		app_choose(app, KL_FILE_CHOOSER_OPEN, MAIN_CHOOSE_INSERT);
 		break;
 	case NOTES_ACTION_REPLACE_IMAGE:
@@ -1516,15 +1808,38 @@ app_action(
 		app_choose(app, KL_FILE_CHOOSER_OPEN, MAIN_CHOOSE_REPLACE);
 		break;
 	case NOTES_ACTION_DELETE_OBJECT:
-		/* The chosen object deleted. */
-		app_delete_object(app);
+		/* The chosen strokes, or the chosen object, deleted. */
+		if (app->stroke_id_count != 0U)
+			app_delete_strokes(app);
+		else
+			app_delete_object(app);
+		break;
+	case NOTES_ACTION_CUT:
+		/* The chosen strokes copied and deleted. */
+		app_cut_strokes(app);
+		break;
+	case NOTES_ACTION_COPY:
+		/* The chosen strokes copied. */
+		(void)app_copy_strokes(app);
+		break;
+	case NOTES_ACTION_PASTE:
+		/* The copied strokes put on the page, chosen with the Select tool. */
+		if (app->copied_count == 0U)
+			break;
+		if (app->tool != NOTES_ACTION_SELECT)
+			app_action(app, NOTES_ACTION_SELECT);
+		app_paste_strokes(app);
+		break;
+	case NOTES_ACTION_SELECT_ALL:
+		/* Every stroke of the page chosen. */
+		app_select_all_strokes(app);
 		break;
 	case NOTES_ACTION_RESET_OBJECT:
 		/* The chosen object as the page has it. */
 		app_reset_object(app);
 		break;
 	case NOTES_ACTION_EDIT_TEXT:
-		/* The chosen line's words in the text box (ws175-p008). */
+		/* The chosen line's words in the text box. */
 		if (app->selected != MAIN_NONE && app->selected_kind == PDF_EDIT_TEXT)
 			app_box_edit(app, app->selected);
 		break;
@@ -1568,6 +1883,9 @@ app_action(
 		break;
 	case NOTES_ACTION_REDO:
 		/* The last change taken back is made again, and its page shown (the chosen object let go). */
+		leaving = NULL;
+		if (app->document.undo_done < app->document.undo_count && app->document.undo[app->document.undo_done].kind == NOTES_UNDO_REMOVE_PAGE)
+			leaving = app->document.pages[app->document.undo[app->document.undo_done].page];
 		edit = 0;
 		if (app->document.undo_done < app->document.undo_count && app->document.undo[app->document.undo_done].kind == NOTES_UNDO_EDIT_OBJECT) {
 			edit = 1;
@@ -1579,6 +1897,8 @@ app_action(
 		error = notes_document_redo(&app->document, &page);
 		if (error != 0)
 			break;
+		if (leaving != NULL)
+			app_forget_page(app, leaving);
 		if (page >= app->document.page_count)
 			page = app->document.page_count - 1U;
 		app->page = page;
@@ -1620,24 +1940,32 @@ app_action(
 		printf("NOTES PAGE current=%lu count=%lu new\n", (unsigned long)app->page, (unsigned long)app->document.page_count);
 		app_changed(app);
 		break;
+	case NOTES_ACTION_DELETE_PAGE:
+		/* The page shown goes, undoably. */
+		app_delete_page(app);
+		break;
+	case NOTES_ACTION_NEW_NOTE:
+		/* An empty notebook in place of this one. */
+		app_new_note(app);
+		break;
 	case NOTES_ACTION_SAVE:
 		/* Saved now, even when nothing changed. */
 		(void)app_save(app, "request");
 		break;
 	case NOTES_ACTION_OPEN:
-		/* Another PDF, chosen in libkeiland's file chooser (ws128-p002). */
+		/* Another PDF, chosen in libkeiland's file chooser. */
 		app_choose(app, KL_FILE_CHOOSER_OPEN, MAIN_CHOOSE_DOCUMENT);
 		break;
 	case NOTES_ACTION_SAVE_AS:
-		/* The notebook as another file, chosen in the file chooser (ws128-p002). */
+		/* The notebook as another file, chosen in the file chooser. */
 		app_choose(app, KL_FILE_CHOOSER_SAVE, MAIN_CHOOSE_DOCUMENT);
 		break;
 	case NOTES_ACTION_SAVE_CLEAN:
-		/* A clean copy as another file, chosen in the file chooser (ws175-p009). */
+		/* A clean copy as another file, chosen in the file chooser. */
 		app_choose(app, KL_FILE_CHOOSER_SAVE, MAIN_CHOOSE_CLEAN);
 		break;
 	case NOTES_ACTION_OPEN_CLEAN:
-		/* The clean copy saved last, in place of the notebook (ws177-p011). */
+		/* The clean copy saved last, in place of the notebook. */
 		if (app->clean_path[0] != '\0')
 			app_open_file(app, app->clean_path);
 		break;
@@ -1716,13 +2044,40 @@ app_key(
 			app_action(app, NOTES_ACTION_REDO);
 			break;
 		case MAIN_KEY_N:
-			app_action(app, NOTES_ACTION_NEW_PAGE);
+			if (shift)
+				app_action(app, NOTES_ACTION_NEW_NOTE);
+			else
+				app_action(app, NOTES_ACTION_NEW_PAGE);
 			break;
 		case MAIN_KEY_O:
 			app_action(app, NOTES_ACTION_OPEN);
 			break;
 		case MAIN_KEY_W:
 			app_action(app, NOTES_ACTION_CLOSE);
+			break;
+		case MAIN_KEY_X:
+			app_action(app, NOTES_ACTION_CUT);
+			break;
+		case MAIN_KEY_C:
+			app_action(app, NOTES_ACTION_COPY);
+			break;
+		case MAIN_KEY_V:
+			app_action(app, NOTES_ACTION_PASTE);
+			break;
+		case MAIN_KEY_A:
+			app_action(app, NOTES_ACTION_SELECT_ALL);
+			break;
+		case MAIN_KEY_EQUAL:
+		case MAIN_KEY_KP_PLUS:
+			app_action(app, NOTES_ACTION_ZOOM_IN);
+			break;
+		case MAIN_KEY_MINUS:
+		case MAIN_KEY_KP_MINUS:
+			app_action(app, NOTES_ACTION_ZOOM_OUT);
+			break;
+		case MAIN_KEY_0:
+		case MAIN_KEY_KP_0:
+			app_action(app, NOTES_ACTION_ZOOM_WHOLE);
 			break;
 		default:
 			break;
@@ -1765,7 +2120,7 @@ app_key(
 		app_action(app, NOTES_ACTION_FILL);
 		break;
 	case MAIN_KEY_ENTER:
-		/* The chosen line's words in the text box (ws175-p008). */
+		/* The chosen line's words in the text box. */
 		if (app->selected != MAIN_NONE && app->selected_kind == PDF_EDIT_TEXT && !app->selected_fixed)
 			app_action(app, NOTES_ACTION_EDIT_TEXT);
 		break;
@@ -1773,7 +2128,7 @@ app_key(
 		app_action(app, NOTES_ACTION_FULLSCREEN);
 		break;
 	case MAIN_KEY_ESC:
-		/* The strip of drawing tools closed (ws216-p006), the chosen object let go, or fullscreen left. */
+		/* The strip of drawing tools closed, the chosen object let go, or fullscreen left. */
 		if (app->draws_open) {
 			app->draws_open = 0;
 			app->toolbar_dirty = 1;
@@ -1782,7 +2137,7 @@ app_key(
 			fflush(stdout);
 			break;
 		}
-		if (app->selected != MAIN_NONE) {
+		if (app->selected != MAIN_NONE || app->stroke_id_count != 0U) {
 			app_deselect(app);
 			break;
 		}
@@ -1792,20 +2147,24 @@ app_key(
 		break;
 	case MAIN_KEY_DELETE:
 	case MAIN_KEY_BACKSPACE:
-		/* The chosen object deleted (ws175-p008). */
-		if (app->selected != MAIN_NONE)
+		/* The chosen strokes or object deleted. */
+		if (app->selected != MAIN_NONE || app->stroke_id_count != 0U)
 			app_action(app, NOTES_ACTION_DELETE_OBJECT);
 		break;
 	case MAIN_KEY_LEFT:
 	case MAIN_KEY_RIGHT:
 	case MAIN_KEY_UP:
 	case MAIN_KEY_DOWN:
-		/* The chosen object moved by a point (Shift: ten). */
-		if (app->selected == MAIN_NONE || app->contact != MAIN_CONTACT_NONE)
+		/* The chosen strokes or object moved by a point (Shift: ten). */
+		if ((app->selected == MAIN_NONE && app->stroke_id_count == 0U) || app->contact != MAIN_CONTACT_NONE)
 			break;
 		step = MAIN_NUDGE;
 		if (shift)
 			step = MAIN_NUDGE * 10.0;
+		if (app->stroke_id_count != 0U) {
+			app_nudge_strokes(app, key->key, (float)step);
+			break;
+		}
 		map[0] = 1.0;
 		map[1] = 0.0;
 		map[2] = 0.0;
@@ -1847,9 +2206,9 @@ app_input(
 	int taken;
 
 	/*
-	 * The pen near the window or gone tells a palm from a finger
-	 * (ws081-p013).  A line a palm was writing is taken back now, before
-	 * the pen's own contact starts (ws081-p015).
+	 * The pen near the window or gone tells a palm from a finger.  A line
+	 * a palm was writing is taken back now, before the pen's own contact
+	 * starts.
 	 */
 	if (input->source != NOTES_SOURCE_POINTER) {
 		near = 1;
@@ -1891,7 +2250,7 @@ app_input(
 	app->frame_draw_us = 0;
 	app->frame_longest_us = 0;
 
-	/* A press while the strip of drawing tools is open is the strip's, or closes it (ws216-p006). */
+	/* A press while the strip of drawing tools is open is the strip's, or closes it. */
 	if (app->draws_open) {
 		taken = app_strip_press(app, input->x, input->y);
 		if (taken) {
@@ -1910,10 +2269,10 @@ app_input(
 	}
 
 	/*
-	 * The text box open (ws175-p008): a press on it is the box's (its widget
-	 * has it); a press outside it closes it first, keeping its words, and
-	 * goes on as a press of the tool -- unless the editor refused the words,
-	 * when the box stays with the keyboard.
+	 * The text box open: a press on it is the box's (its widget has it);
+	 * a press outside it closes it first, keeping its words, and goes on
+	 * as a press of the tool -- unless the editor refused the words, when
+	 * the box stays with the keyboard.
 	 */
 	if (app->box.open) {
 		inside = notes_box_hit(&app->box, input->x, input->y);
@@ -1930,14 +2289,14 @@ app_input(
 		}
 	}
 
-	/* The Select tool chooses, moves and sizes the page's objects (ws175-p008). */
+	/* The Select tool chooses, moves and sizes the page's objects. */
 	if (app->tool == NOTES_ACTION_SELECT && input->source != NOTES_SOURCE_ERASER) {
 		app->contact = MAIN_CONTACT_SELECT;
 		app_select_press(app, input->x, input->y, input->time_ms);
 		return;
 	}
 
-	/* The Text tool opens the text box: on a line of text, or for new words where it is pressed (ws175-p008). */
+	/* The Text tool opens the text box: on a line of text, or for new words where it is pressed. */
 	if (app->tool == NOTES_ACTION_TEXT && input->source != NOTES_SOURCE_ERASER) {
 		app->contact = MAIN_CONTACT_TEXT;
 		app_text_press(app, input->x, input->y);
@@ -1946,13 +2305,14 @@ app_input(
 
 	/* The eraser tool, or a pen's eraser end, erases. */
 	if (app->tool == NOTES_ACTION_ERASER || input->source == NOTES_SOURCE_ERASER) {
+		app_deselect(app);
 		app->contact = MAIN_CONTACT_ERASE;
 		notes_document_erase_begin(&app->document);
 		app_sample(app, input);
 		return;
 	}
 
-	/* The fill tool fills where it is pressed, once it lifts close by (ws216-p006). */
+	/* The fill tool fills where it is pressed, once it lifts close by. */
 	if (app->tool == NOTES_ACTION_FILL) {
 		app->contact = MAIN_CONTACT_FILL;
 		app->fill_press_x = input->x;
@@ -1978,6 +2338,121 @@ app_input(
 	app->live_start = input->time_ms;
 	app->contact = MAIN_CONTACT_DRAW;
 	app_sample(app, input);
+}
+
+/*
+ * Opens the context menu the right button asked for: the open text box's; with
+ * the Select tool, that of what is pressed (chosen first) or the page's; with
+ * any other tool the page's, and nothing is drawn.  Nothing opens over the
+ * toolbar, while the strip of drawing tools is open, or while a contact is
+ * under way.
+ */
+static void
+app_context(
+	struct notes_app *app)
+{
+	struct notes_ui_state state;
+	float page_x;
+	float page_y;
+	unsigned which;
+	int chosen;
+
+	/* Only when a press asked since the last look. */
+	if (!app->window.context_asked)
+		return;
+	app->window.context_asked = 0;
+
+	/* Not while something is drawn or dragged, the strip is open, or over the toolbar. */
+	if (app->contact != MAIN_CONTACT_NONE)
+		return;
+	if (app->draws_open)
+		return;
+	if (app->window.context_y < (float)NOTES_TOOLBAR_HEIGHT)
+		return;
+
+	/* The open box's menu (the box stays open); with the Select tool, that of what is pressed; else the page's. */
+	which = NOTES_CONTEXT_PAGE;
+	if (app->box.open) {
+		which = NOTES_CONTEXT_BOX;
+	} else if (app->tool == NOTES_ACTION_SELECT) {
+		page_x = (app->window.context_x - app->view.x) / app->view.scale;
+		page_y = (app->window.context_y - app->view.y) / app->view.scale;
+		chosen = app_context_choose(app, page_x, page_y);
+		if (chosen)
+			which = NOTES_CONTEXT_CHOSEN;
+	}
+
+	/* The items' states are sent before the menu opens, not with the next frame. */
+	app_state(app, &state);
+	notes_menu_refresh(&app->window, &state);
+	notes_menu_context(&app->window, which, (int)app->window.context_x, (int)app->window.context_y);
+}
+
+/*
+ * Chooses what a right press on a point of the page chose with the Select
+ * tool: the choice stays when the point is on it, else the stroke or the
+ * object there is chosen alone, else nothing.  No drag starts.  Returns 1 when
+ * something is chosen.
+ */
+static int
+app_context_choose(
+	struct notes_app *app,
+	float page_x,
+	float page_y)
+{
+	struct pdf_page_editor *editor;
+	float box[4];
+	size_t index;
+	uint32_t id;
+	unsigned status;
+	int inside;
+	int on_stroke;
+	int editable;
+	int error;
+
+	/* Inside the chosen strokes' frame the choice stays. */
+	inside = app_strokes_box(app, box);
+	if (inside && page_x >= box[0] && page_x <= box[2] && page_y >= box[1] && page_y <= box[3])
+		return 1;
+
+	/* The stroke seen there, and the page's editor when its objects can be chosen. */
+	on_stroke = app_stroke_at(app, page_x, page_y, &id);
+	editable = 0;
+	error = notes_page_editor(&app->document, app->page, &editor);
+	if (error == 0) {
+		status = pdf_page_editor_status(editor);
+		if ((status & PDF_EDIT_PAGE_READ_ONLY) == 0U)
+			editable = 1;
+	}
+
+	/*
+	 * The object there, unless a stroke lies over it on a page drawn over
+	 * another PDF, where the stroke is taken first as by the left button.
+	 * The object already chosen stays as it is.
+	 */
+	if (editable && (!on_stroke || app->document.pages[app->page]->origin == NOTES_ORIGIN_NEW)) {
+		error = pdf_page_editor_hit(editor, (double)page_x, (double)page_y, &index);
+		if (error == 0) {
+			if (index != app->selected)
+				app_select(app, index, 1);
+			return 1;
+		}
+	}
+
+	/* The stroke there, alone. */
+	if (on_stroke) {
+		app_deselect(app);
+		error = app_choose_stroke(app, id);
+		if (error != 0)
+			return 0;
+		printf("NOTES STROKES select page=%lu count=1\n", (unsigned long)app->page);
+		fflush(stdout);
+		return 1;
+	}
+
+	/* Nothing there: the choice goes. */
+	app_deselect(app);
+	return 0;
 }
 
 /*
@@ -2031,17 +2506,18 @@ app_touch(
 	float scale;
 	int toolbar;
 	int taken;
+	int zoomed;
 
 	/* A writing finger's line. */
 	app_finger(app);
 
-	/* Each tap on the toolbar presses the button under it; one on the page outside an open text box closes it, keeping its words (ws177-p012). */
+	/* Each tap on the toolbar presses the button under it; one on the page outside an open text box closes it, keeping its words. */
 	for (;;) {
 		taken = notes_touch_take_tap(&app->touch, &x, &y, &toolbar);
 		if (!taken)
 			break;
 
-		/* A tap while the strip of drawing tools is open is the strip's, or closes it (ws216-p006). */
+		/* A tap while the strip of drawing tools is open is the strip's, or closes it. */
 		if (app->draws_open) {
 			taken = app_strip_press(app, x, y);
 			if (taken)
@@ -2064,10 +2540,20 @@ app_touch(
 	/* The fingers' time moves on. */
 	app->touch_due = notes_touch_tick(&app->touch, notes_touch_clock());
 
+	/* A page newly zoomed or whole again changes what the menu offers. */
+	zoomed = 0;
+	if (app->touch.zoom > 1.001f)
+		zoomed = 1;
+	if (zoomed != app->zoomed) {
+		app->zoomed = zoomed;
+		app->toolbar_dirty = 1;
+		app->redraw = 1;
+	}
+
 	/*
-	 * A place other than the one last drawn (by the tick, or by a gesture of
-	 * the events before it, such as a double tap), or the start or end of a
-	 * zoom (the page is drawn at its new scale), is drawn.
+	 * A place other than the one last drawn (by the tick, or by a gesture
+	 * of the events before it, such as a double tap), or the start or end
+	 * of a zoom (the page is drawn at its new scale), is drawn.
 	 */
 	notes_touch_view(&app->touch, &x, &y, &scale);
 	if (x != app->view.x ||
@@ -2075,6 +2561,77 @@ app_touch(
 	    scale != app->view.scale ||
 	    app->touch.zooming != app->drawn_zooming)
 		app->redraw = 1;
+}
+
+/*
+ * Gives the wheel's and the touch pad's inputs to the page (with Control they
+ * zoom); while something is drawn or dragged, or the strip of drawing tools is
+ * open, their motion is dropped, and the lift of a touch pad's fingers lets the
+ * page go where it is.
+ */
+static void
+app_axes(
+	struct notes_app *app)
+{
+	const struct kl_window_event *event;
+	unsigned index;
+	int free_page;
+	int zoom;
+
+	/* The page is free while nothing is drawn or dragged and the strip is closed. */
+	free_page = 0;
+	if (app->contact == MAIN_CONTACT_NONE && !app->draws_open)
+		free_page = 1;
+
+	/* Each in turn. */
+	for (index = 0; index < app->window.axis_count; index++) {
+		event = &app->window.axes[index];
+
+		/* The touch pad's fingers lifted: always told to the page, which flies only when free. */
+		if (event->kind == KL_WINDOW_AXIS_STOP) {
+			notes_touch_axis_stop(&app->touch, event, free_page);
+			continue;
+		}
+
+		/* Motion over a page that is not free is dropped. */
+		if (!free_page)
+			continue;
+
+		/* A scroll, or a zoom with Control. */
+		zoom = 0;
+		if ((event->modifiers & KL_MOD_CTRL) != 0U)
+			zoom = 1;
+		(void)notes_touch_axis(&app->touch, event, zoom);
+	}
+
+	/* All taken. */
+	app->window.axis_count = 0U;
+}
+
+/*
+ * Zooms the page a step, or back to the whole page (NOTES_ZOOM_*), about the
+ * middle of its room; nothing while something is drawn or dragged.
+ */
+static void
+app_zoom(
+	struct notes_app *app,
+	unsigned step)
+{
+	float x;
+	float y;
+	int changed;
+
+	/* A contact under way keeps its page where it is. */
+	if (app->contact != MAIN_CONTACT_NONE)
+		return;
+
+	/* The page about its room's middle, drawn when it changed. */
+	notes_touch_middle(&app->touch, &x, &y);
+	changed = notes_touch_zoom(&app->touch, step, x, y);
+	if (!changed)
+		return;
+	app->toolbar_dirty = 1;
+	app->redraw = 1;
 }
 
 /* Adds a sample to the stroke being drawn, or erases at it. */
@@ -2203,7 +2760,7 @@ app_end_contact(
 	if (app->contact == MAIN_CONTACT_ERASE)
 		notes_document_erase_end(&app->document);
 
-	/* A press of the fill tool that lifted close by fills where it was pressed, after the frame that says so (ws216-p006). */
+	/* A press of the fill tool that lifted close by fills where it was pressed, after the frame that says so. */
 	if (app->contact == MAIN_CONTACT_FILL) {
 		if (input != NULL)
 			app_fill_track(app, input->x, input->y);
@@ -2212,12 +2769,12 @@ app_end_contact(
 			printf("NOTES FILL lost\n");
 			fflush(stdout);
 		} else if (app->fill_moved) {
-			/* A drag fills nothing, and says how to fill (the user's choice, 2026-10-13). */
+			/* A drag fills nothing, and says how to fill. */
 			printf("NOTES FILL moved\n");
 			fflush(stdout);
 			app_status(app, "Tap to fill");
 		} else if (!app_on_page(app, app->fill_press_x, app->fill_press_y)) {
-			/* A tap off the page is told at once (review-1 L-6). */
+			/* A tap off the page is told at once. */
 			app_notice(app, notes_fill_notice(EINVAL));
 		} else {
 			/* The fill, after the frame that says it is under way. */
@@ -2235,7 +2792,7 @@ app_end_contact(
 		app_select_release(app);
 	}
 
-	/* A press of the Text tool opens the box for new words (ws175-p008). */
+	/* A press of the Text tool opens the box for new words. */
 	if (app->contact == MAIN_CONTACT_TEXT)
 		app_text_release(app, input);
 
@@ -2249,10 +2806,10 @@ app_end_contact(
 }
 
 /*
- * Carries out a writing finger's events (ws081-p015): its line is drawn
- * (or erased along) as the pointer's would be, with the pointer's fixed
- * pressure, and a line taken back is dropped.  Once the pointer or the pen
- * takes the contact over, the finger's later events are left alone.
+ * Carries out a writing finger's events: its line is drawn (or erased along)
+ * as the pointer's would be, with the pointer's fixed pressure, and a line
+ * taken back is dropped.  Once the pointer or the pen takes the contact over,
+ * the finger's later events are left alone.
  */
 static void
 app_finger(
@@ -2340,9 +2897,13 @@ app_abort_contact(
 
 	/* A drag of the Select tool is dropped: the object stays where it was, the page's editor is made again. */
 	if (app->contact == MAIN_CONTACT_SELECT && app->drag != MAIN_DRAG_NONE) {
+		if (app_object_drag(app)) {
+			notes_page_close_editor(app->document.pages[app->page]);
+			app->drag_previews++;
+		}
+
+		/* The strokes stay where they were, the rectangle goes. */
 		app->drag = MAIN_DRAG_NONE;
-		notes_page_close_editor(app->document.pages[app->page]);
-		app->drag_previews++;
 	}
 
 	/* No contact is under way, and no finger's. */
@@ -2371,10 +2932,11 @@ app_save(
 	struct notes_app *app,
 	const char *reason)
 {
-	char text[160];
+	char text[512];
 	size_t edited_pages;
 	size_t edits;
 	size_t bytes;
+	int automatic;
 	int error;
 
 	/* The file's folder, then the file. */
@@ -2387,7 +2949,7 @@ app_save(
 	if (error != 0) {
 		printf("NOTES SAVE failed reason=%s error=%d path=%s\n", reason, error, app->path);
 		fflush(stdout);
-		(void)snprintf(text, sizeof(text), "Could not save: %s", strerror(error));
+		(void)kl_tr_format(text, sizeof(text), kl_tr("Could not save: {1}"), kl_tr(strerror(error)), (const char *)NULL);
 		app_status(app, text);
 		return error;
 	}
@@ -2396,8 +2958,18 @@ app_save(
 	if (app->document.journal != NULL)
 		(void)notes_journal_discard(app->document.journal);
 
+	/* A save the user asked for keeps the notebook, blank or not. */
+	automatic = strcmp(reason, "autosave");
+	if (automatic != 0)
+		app->fresh = 0;
+	app->fresh_saved = 1;
+	error = stat(app->path, &app->fresh_file);
+	if (error != 0)
+		app->fresh = 0;
+
 	/* The file is among the recent ones. */
-	(void)kl_recent_add(app->path, "notes");
+	(void)kl_recent_add(app->path, MAIN_APPLICATION);
+	app_recent_refresh(app);
 
 	/* The tests' line and the status. */
 	app_count_edits(app, &edits, &edited_pages);
@@ -2408,6 +2980,53 @@ app_save(
 
 	/* Succeeded: the file is the notebook as it stands. */
 	return 0;
+}
+
+/*
+ * Lets go of a notebook that began in this run and is blank as it is left
+ * (everything drawn on it was taken back): its journal, and the file the
+ * autosave wrote.  Any other notebook stays as it is.
+ */
+static void
+app_drop_blank(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct stat status;
+	int result;
+
+	/* Only one Notes named and saved by itself, on no other PDF. */
+	if (!app->fresh || app->document.base != NULL)
+		return;
+
+	/* A second page, a stroke or an edit is something to keep. */
+	if (app->document.page_count != 1U)
+		return;
+	page = app->document.pages[0];
+	if (page->stroke_count != 0U || page->edit_count != 0U)
+		return;
+
+	/* The file the autosave wrote goes, unless another program has written it since or it cannot go. */
+	if (app->fresh_saved) {
+		result = stat(app->path, &status);
+		if (result != 0)
+			return;
+		if (status.st_ino != app->fresh_file.st_ino ||
+		    status.st_size != app->fresh_file.st_size ||
+		    status.st_mtime != app->fresh_file.st_mtime)
+			return;
+		result = unlink(app->path);
+		if (result != 0)
+			return;
+		(void)kl_recent_remove(app->path);
+	}
+
+	/* Then the journal, and nothing is left to save. */
+	if (app->document.journal != NULL)
+		(void)notes_journal_discard(app->document.journal);
+	app->document.dirty = 0;
+	app->fresh_saved = 0;
+	printf("NOTES BLANK dropped path=%s\n", app->path);
 }
 
 /*
@@ -2441,9 +3060,9 @@ app_draw(
 	/* When the frame starts, for the frame times. */
 	started = app_microseconds();
 
-	/* A drag of the Select tool shows the page with the object where it is now, every MAIN_DRAG_PREVIEW_MS (ws175-p008). */
+	/* A drag of the Select tool shows the page with the object where it is now, every MAIN_DRAG_PREVIEW_MS. */
 	now = notes_clock();
-	if (app->drag != MAIN_DRAG_NONE && app->drag_moved && now - app->drag_previewed_at >= MAIN_DRAG_PREVIEW_MS) {
+	if (app_object_drag(app) && app->drag_moved && now - app->drag_previewed_at >= MAIN_DRAG_PREVIEW_MS) {
 		app->drag_previews++;
 		app->drag_previewed_at = now;
 		app->drag_moved = 0;
@@ -2473,9 +3092,9 @@ app_draw(
 	notes_touch_view(&app->touch, &view.x, &view.y, &view.scale);
 
 	/*
-	 * While two fingers zoom, a picture of the page as it stands (at another
-	 * scale) is stretched to the new one rather than drawn again every frame
-	 * (ws081-p013); the page is drawn at its scale when they stop.
+	 * While two fingers zoom, a picture of the page as it stands (at
+	 * another scale) is stretched to the new one rather than drawn again
+	 * every frame; the page is drawn at its scale when they stop.
 	 */
 	stretch = 1.0f;
 	stretched = 0;
@@ -2489,7 +3108,7 @@ app_draw(
 		stretch = view.scale / app->picture_scale;
 	}
 
-	/* The page's picture at the scale, which may lower the zoom (and so the place) where the device cannot hold it (BUG-296). */
+	/* The page's picture at the scale, which may lower the zoom (and so the place) where the device cannot hold it. */
 	if (!stretched) {
 		error = (int)app_picture(app, page, &view);
 		if (error != (int)VK_SUCCESS) {
@@ -2524,7 +3143,7 @@ app_draw(
 		notes_menu_refresh(&app->window, &state);
 		app->toolbar_dirty = 0;
 
-		/* The buttons' places, logged for the tests once per width and again when they change (another tool's, ws175-p010). */
+		/* The buttons' places, logged for the tests once per width and again when they change (another tool's). */
 		signature = app_buttons_signature(&app->ui);
 		if (app->buttons_logged != app->renderer.extent.width || app->buttons_signature != signature) {
 			app->buttons_logged = app->renderer.extent.width;
@@ -2561,17 +3180,17 @@ app_draw(
 			notes_frame_stroke(&app->frame, app->live, &view);
 	}
 
-	/* The chosen object's frame and handles (ws175-p008), where a picture dragged over the page would go (ws189-p003), then the pen's mark on the page. */
+	/* The chosen object's frame and handles, where a picture dragged over the page would go, then the pen's mark on the page. */
 	app_selection_draw(app, &view);
 	app_drop_draw(app);
 	app_mark(app, &view, 0);
 
-	/* The text box moved with the page shown (ws177-p012): its frame drawn again where it is now. */
+	/* The text box moved with the page shown: its frame drawn again where it is now. */
 	moved = app_box_follow(app);
 	if (moved)
 		app_box_frame(app);
 
-	/* The text box over the page (ws175-p008), on the overlay of the size it was drawn at. */
+	/* The text box over the page, on the overlay of the size it was drawn at. */
 	if (app->box.open && app->renderer.overlay != VK_NULL_HANDLE) {
 		notes_frame_clip(&app->frame, 0, 0.0f, 0.0f, 0.0f, 0.0f);
 		notes_frame_texture(&app->frame, NOTES_TEXTURE_OVERLAY, 0.0f, 0.0f, (float)app->renderer.overlay_width, (float)app->renderer.overlay_height);
@@ -2641,11 +3260,11 @@ app_draw(
 
 /*
  * Makes the page's picture at the view's scale, in whole pixels.  A device
- * that cannot hold a picture so large (BUG-296: i915's allocations are at
- * most 16 MiB, a page zoomed four times on the 5330 needs 40 for its
- * colour alone) is asked for a smaller one: the fingers' zoom is held to a
- * share of the refused picture's pixels and the view placed again, until a
- * picture is made or the zoom is the whole page's.
+ * that cannot hold a picture so large (i915's allocations are at most 16 MiB,
+ * a page zoomed four times on a large screen needs 40 for its colour alone) is
+ * asked for a smaller one: the fingers' zoom is held to a share of the
+ * refused picture's pixels and the view placed again, until a picture is made
+ * or the zoom is the whole page's.
  *
  * Returns VK_SUCCESS, or the renderer's error for a picture that could not
  * be made at any zoom.
@@ -2718,7 +3337,7 @@ app_page_frame(
 	int drawn;
 	int error;
 
-	/* The picture must be drawn from the start when anything but strokes on top changed (ws175-p008: the objects' look too). */
+	/* The picture must be drawn from the start when anything but strokes on top changed (the objects' look too). */
 	look = app_look(app);
 	*clear = 0;
 	if (app->picture_page != page) {
@@ -2746,8 +3365,8 @@ app_page_frame(
 
 	/*
 	 * A cleared picture starts with the white page, and on a page of the
-	 * PDF the notebook writes on, with that page drawn over it; one added to
-	 * starts at its first missing stroke.
+	 * PDF the notebook writes on, with that page drawn over it; one added
+	 * to starts at its first missing stroke.
 	 */
 	notes_frame_begin(&app->page_frame);
 	first = app->picture_strokes;
@@ -2756,7 +3375,7 @@ app_page_frame(
 		app->picture_strokes = 0;
 		notes_frame_rect(&app->page_frame, 0.0f, 0.0f, page->width * scale, page->height * scale, 0xffffffffU);
 		drawn = 0;
-		if (page->origin == NOTES_ORIGIN_OVER || page->edit_count > 0U || app->drag != MAIN_DRAG_NONE)
+		if (page->origin == NOTES_ORIGIN_OVER || page->edit_count > 0U || app_object_drag(app))
 			drawn = app_background(app, page, scale);
 		if (drawn) {
 			notes_frame_texture(&app->page_frame, NOTES_TEXTURE_BACKGROUND, 0.0f, 0.0f,
@@ -2816,9 +3435,9 @@ app_desk(
 	notes_frame_gradient(&app->frame, 0.0f, haze, window_width, window_height - haze, MAIN_DESK_HAZE, MAIN_DESK_BOTTOM);
 
 	/*
-	 * The shadow, dropped a little below the page: rings a pixel wide round
-	 * it, fading outwards.  Each ring is four thin strips, so only the
-	 * shadow's own pixels are drawn.
+	 * The shadow, dropped a little below the page: rings a pixel wide
+	 * round it, fading outwards.  Each ring is four thin strips, so only
+	 * the shadow's own pixels are drawn.
 	 */
 	for (ring = 0; ring < MAIN_SHADOW_RINGS; ring++) {
 		share = 1.0f - (float)ring / (float)MAIN_SHADOW_RINGS;
@@ -2884,7 +3503,7 @@ app_mark(
 		return;
 	}
 
-	/* The fill: a dot of its colour in a ring (ws216-p006). */
+	/* The fill: a dot of its colour in a ring. */
 	tool = notes_ui_tool(app->tool);
 	if (tool == NOTES_TOOL_FILL) {
 		color = notes_ui_color(tool, app->color);
@@ -3034,7 +3653,7 @@ app_timeout(
 	     app->deadline < due))
 		due = app->deadline;
 
-	/* The text box's words on the page, once typing let the preview's time pass (ws175-p008). */
+	/* The text box's words on the page, once typing let the preview's time pass. */
 	if (app->box_changed &&
 	    (due == 0U ||
 	     app->box_previewed_at + MAIN_DRAG_PREVIEW_MS < due))
@@ -3099,10 +3718,9 @@ app_microseconds(void)
 
 /*
  * Shows libkeiland's file chooser for File > Open (KL_FILE_CHOOSER_OPEN) or
- * Save As (KL_FILE_CHOOSER_SAVE), at the notebook's folder, the PDFs
- * shown first (ws128-p002).  One already shown answers in its time.
- * ws175-p008: for an image to insert or put in the chosen object's place
- * (purpose), the images shown first.
+ * Save As (KL_FILE_CHOOSER_SAVE), at the notebook's folder, the PDFs shown
+ * first.  One already shown answers in its time.  For an image to insert or
+ * put in the chosen object's place (purpose), the images shown first.
  */
 static void
 app_choose(
@@ -3122,6 +3740,7 @@ app_choose(
 		app_chooser_done
 	};
 	struct kl_file_chooser_options options;
+	struct kl_file_filter words[sizeof(filters) / sizeof(filters[0])];
 	char folder[MAIN_PATH_MAX];
 	char clean_name[MAIN_PATH_MAX];
 	const char *word;
@@ -3150,11 +3769,11 @@ app_choose(
 	options.filter = 0;
 	options.font = MAIN_FONT;
 	if (mode == KL_FILE_CHOOSER_SAVE) {
-		options.title = "Save As";
+		options.title = kl_tr("Save As");
 		options.name = app->name;
 	}
 
-	/* A clean copy starts with the notebook's name and "-clean" (ws175-p009). */
+	/* A clean copy starts with the notebook's name and "-clean". */
 	if (app->chooser_purpose == MAIN_CHOOSE_CLEAN) {
 		/* The name without its .pdf, then the suffix. */
 		(void)snprintf(clean_name, sizeof(clean_name), "%s", app->name);
@@ -3166,18 +3785,24 @@ app_choose(
 			clean_name[length - 4U] = '\0';
 		length = strlen(clean_name);
 		(void)snprintf(clean_name + length, sizeof(clean_name) - length, "-clean.pdf");
-		options.title = "Save Clean Copy";
+		options.title = kl_tr("Save Clean Copy");
 		options.name = clean_name;
 	}
 
-	/* An image's chooser shows the images (ws175-p008). */
+	/* An image's chooser shows the images. */
 	if (app->chooser_purpose == MAIN_CHOOSE_INSERT || app->chooser_purpose == MAIN_CHOOSE_REPLACE) {
 		options.filters = image_filters;
 		options.filter_count = sizeof(image_filters) / sizeof(image_filters[0]);
-		options.title = "Insert Image";
+		options.title = kl_tr("Insert Image");
 		if (app->chooser_purpose == MAIN_CHOOSE_REPLACE)
-			options.title = "Replace Image";
+			options.title = kl_tr("Replace Image");
 	}
+
+	/* The filters' names in the desktop's language (the chooser copies them; both lists are as long). */
+	memcpy(words, options.filters, options.filter_count * sizeof(words[0]));
+	for (length = 0; length < options.filter_count; length++)
+		words[length].label = kl_tr(words[length].label);
+	options.filters = words;
 
 	/* The chooser's window over Notes'; without it the status says why. */
 	app->chooser = kl_file_chooser_open(app->window.display, app->window.toplevel, &options, &listener, app);
@@ -3246,13 +3871,13 @@ app_chosen(
 		return;
 	}
 
-	/* A clean copy written there (ws175-p009). */
+	/* A clean copy written there. */
 	if (app->chosen_purpose == MAIN_CHOOSE_CLEAN) {
 		app_save_clean(app, path);
 		return;
 	}
 
-	/* An image inserted or put in the chosen object's place (ws175-p008). */
+	/* An image inserted or put in the chosen object's place. */
 	if (app->chosen_purpose != MAIN_CHOOSE_DOCUMENT) {
 		app_put_image(app, path, app->chosen_purpose);
 		return;
@@ -3267,10 +3892,10 @@ app_chosen(
 }
 
 /*
- * Opens another PDF in place of the notebook shown (File > Open,
- * ws128-p002): the notebook is saved first (a stroke being drawn is kept),
- * then the new one starts as at Notes' start -- its journal recovered,
- * its edit data read, or another program's PDF written on.
+ * Opens another PDF in place of the notebook shown (File > Open and Open
+ * Recent): the notebook is saved first, then the new one starts
+ * as at Notes' start -- its journal recovered, its edit data read, or
+ * another program's PDF written on -- and joins the recent files.
  */
 static void
 app_open_file(
@@ -3287,13 +3912,42 @@ app_open_file(
 		return;
 	}
 
+	/* The one shown is kept and the new one takes its place. */
+	error = app_replace(app, path);
+	if (error != 0)
+		return;
+
+	/* Named among the recent files. */
+	(void)kl_recent_add(app->path, MAIN_APPLICATION);
+	app_recent_refresh(app);
+	if (app->status[0] == '\0')
+		app_status(app, "Opened");
+	printf("NOTES OPENED pages=%lu strokes=%lu path=%s\n", (unsigned long)app->document.page_count,
+	       (unsigned long)notes_document_stroke_total(&app->document), app->path);
+	fflush(stdout);
+}
+
+/*
+ * Puts the notebook of a path in place of the one shown: the one shown is
+ * kept first (a stroke being drawn ends, and changes are saved).  Returns 0
+ * once the new one is shown, or an errno value with the one shown as it was
+ * (the save failed) or with no notebook left (Notes then ends).
+ */
+static int
+app_replace(
+	struct notes_app *app,
+	const char *path)
+{
+	int error;
+
 	/* The notebook shown is kept: a stroke being drawn ends, and changes are saved. */
 	if (app->live != NULL)
 		app_end_contact(app, NULL);
+	app_drop_blank(app);
 	if (app->document.dirty) {
 		error = app_save(app, "open");
 		if (error != 0)
-			return;
+			return error;
 	}
 
 	/* The notebook shown goes, with the pictures drawn of it. */
@@ -3310,9 +3964,11 @@ app_open_file(
 	app->touch_page = NULL;
 	app->selected = MAIN_NONE;
 	app->drag = MAIN_DRAG_NONE;
+	app->stroke_id_count = 0;
 	app->page = 0;
 	app->status[0] = '\0';
 	app->status_until = 0;
+	app->recovered = 0;
 
 	/* The new one; a notebook that cannot start at all leaves a new one at a new path. */
 	error = app_start_document(app, path);
@@ -3322,27 +3978,215 @@ app_open_file(
 		if (error != 0) {
 			fprintf(stderr, "notes: cannot start a notebook: %s\n", strerror(error));
 			app->quit = 1;
-			return;
+			return error;
 		}
 	}
 
-	/* The new notebook shown from its first page, named in the title, and among the recent files. */
+	/* The new notebook shown from its first page, named in the title, with what its start had to say. */
+	app_start_status(app);
 	app_place_page(app);
 	app_set_title(app);
-	(void)kl_recent_add(app->path, MAIN_APPLICATION);
-	if (app->status[0] == '\0')
-		app_status(app, "Opened");
-	printf("NOTES OPENED pages=%lu strokes=%lu path=%s\n", (unsigned long)app->document.page_count,
-	       (unsigned long)notes_document_stroke_total(&app->document), app->path);
-	fflush(stdout);
 	app->toolbar_dirty = 1;
 	app->redraw = 1;
+
+	/* Succeeded: it is shown. */
+	return 0;
+}
+
+/*
+ * Starts an empty notebook in place of the one shown (File > New Note), at a
+ * name of its own, so that no other notebook's journal is recovered.
+ */
+static void
+app_new_note(
+	struct notes_app *app)
+{
+	char path[MAIN_PATH_MAX];
+	int same;
+	int error;
+
+	/* A name no file or journal has. */
+	error = app_new_path(path, sizeof(path), app->path);
+	if (error != 0) {
+		printf("NOTES NEW failed error=%d\n", error);
+		app_status(app, "Could not start a new note");
+		return;
+	}
+
+	/* The notebook shown is kept (a failed save leaves it shown) and the empty one takes its place. */
+	error = app_replace(app, path);
+	if (error != 0)
+		return;
+
+	/* The name is Notes' own while no file has it: left blank, nothing is kept. */
+	same = strcmp(path, app->path);
+	if (same == 0)
+		app->fresh = 1;
+
+	/* A blank notebook left behind is gone from the list; the new one joins it when it is saved. */
+	app_recent_refresh(app);
+	printf("NOTES NEW path=%s\n", app->path);
+	fflush(stdout);
+}
+
+/* Opens the notebook of an item of File > Open Recent. */
+static void
+app_open_recent(
+	struct notes_app *app,
+	unsigned index)
+{
+	char path[MAIN_PATH_MAX];
+
+	/* An item the menu no longer has. */
+	if (index >= app->recent_count)
+		return;
+
+	/* Its path, copied: the save on the way reads the list again. */
+	(void)snprintf(path, sizeof(path), "%s", app->recent[index]);
+	app_open_file(app, path);
+}
+
+/*
+ * Reads the notebooks Notes used from the recent list, newest first and at
+ * most NOTES_RECENT_MAX, notes which are still there, and shows them in
+ * File > Open Recent.
+ */
+static void
+app_recent_refresh(
+	struct notes_app *app)
+{
+	static struct kl_recent_item items[64];
+	const char *paths[NOTES_RECENT_MAX];
+	size_t count;
+	size_t index;
+	unsigned kept;
+	int differs;
+	int status;
+	int error;
+
+	/* The list's stamp, then the list (an unreadable one shows nothing). */
+	(void)kl_recent_stamp(&app->recent_stamp);
+	count = 0;
+	error = kl_recent_list(items, sizeof(items) / sizeof(items[0]), &count);
+	if (error != 0) {
+		printf("NOTES RECENT list failed error=%d\n", error);
+		count = 0;
+	}
+
+	/* Notes' own notebooks, newest first. */
+	kept = 0U;
+	for (index = 0; index < count && kept < NOTES_RECENT_MAX; index++) {
+		differs = strcmp(items[index].application, MAIN_APPLICATION);
+		if (differs != 0)
+			continue;
+		(void)snprintf(app->recent[kept], sizeof(app->recent[kept]), "%s", items[index].path);
+		status = access(items[index].path, R_OK);
+		app->recent_present[kept] = 0;
+		if (status == 0)
+			app->recent_present[kept] = 1;
+		paths[kept] = app->recent[kept];
+		kept++;
+	}
+
+	/* How many Notes keeps, shown in the menu. */
+	app->recent_count = kept;
+	notes_menu_recent(&app->window, paths, app->recent_present, kept);
+}
+
+/* Reads File > Open Recent again when another program changed the recent list since it was read. */
+static void
+app_recent_follow(
+	struct notes_app *app)
+{
+	uint64_t stamp;
+	int error;
+
+	/* The list's stamp now; one that cannot be read changes nothing. */
+	error = kl_recent_stamp(&stamp);
+	if (error != 0)
+		return;
+
+	/* The same list: the menu is current. */
+	if (stamp == app->recent_stamp)
+		return;
+
+	/* Read again. */
+	app_recent_refresh(app);
+}
+
+/* Tells whether the page shown can be deleted: one Notes made, not the only one. */
+static int
+app_page_deletable(
+	const struct notes_app *app)
+{
+	/* The last page stays, and so does the PDF's own page. */
+	if (app->document.page_count < 2U)
+		return 0;
+	if (app->document.pages[app->page]->origin != NOTES_ORIGIN_NEW)
+		return 0;
+
+	/* It can go. */
+	return 1;
+}
+
+/* Deletes the page shown (Page > Delete Page); Undo brings it back. */
+static void
+app_delete_page(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	int deletable;
+	int error;
+
+	/* A stroke or an eraser drag under way ends first, on the page it is on. */
+	if (app->live != NULL || app->contact == MAIN_CONTACT_ERASE)
+		app_end_contact(app, NULL);
+	app_deselect(app);
+
+	/* A page the menu greys. */
+	deletable = app_page_deletable(app);
+	if (!deletable)
+		return;
+
+	/* Taken out of the notebook; the history holds it. */
+	page = app->document.pages[app->page];
+	error = notes_document_delete_page(&app->document, app->page);
+	if (error != 0) {
+		printf("NOTES PAGE delete failed error=%d\n", error);
+		app_status(app, "Could not delete the page");
+		return;
+	}
+
+	/* The page after it, or the one before when it was the last. */
+	app_forget_page(app, page);
+	if (app->page >= app->document.page_count)
+		app->page = app->document.page_count - 1U;
+	printf("NOTES PAGE current=%lu count=%lu deleted\n", (unsigned long)app->page, (unsigned long)app->document.page_count);
+	app_changed(app);
+	app_status(app, "Page deleted. Undo brings it back");
+}
+
+/* Drops the pictures kept of a page that left the notebook. */
+static void
+app_forget_page(
+	struct notes_app *app,
+	const struct notes_page *page)
+{
+	/* The background, its drawing, the strokes' picture and the fingers' place. */
+	if (app->background_page == page)
+		app->background_page = NULL;
+	if (app->background_list_page == page)
+		app->background_list_page = NULL;
+	if (app->picture_page == page)
+		app->picture_page = NULL;
+	if (app->touch_page == page)
+		app->touch_page = NULL;
 }
 
 /*
  * Saves the notebook as another file and goes on writing that one (File >
- * Save As, ws128-p002): the journal follows the new path, and the file the
- * notebook was saved as before stays as it was saved.
+ * Save As): the journal follows the new path, and the file the notebook was
+ * saved as before stays as it was saved.
  */
 static void
 app_save_as(
@@ -3385,10 +4229,10 @@ app_save_as(
 
 /*
  * Writes a clean copy of the notebook to another file (File > Save Clean
- * Copy, ws175-p009): the notebook is saved first, then its PDF is written
- * whole at the path without the earlier revisions, the resources no page
- * uses and the edit data.  The notebook stays at its own path; the copy
- * opens as another program's PDF.
+ * Copy): the notebook is saved first, then its PDF is written whole at the
+ * path without the earlier revisions, the resources no page uses and the edit
+ * data.  The notebook stays at its own path; the copy opens as another
+ * program's PDF.
  */
 static void
 app_save_clean(
@@ -3430,11 +4274,12 @@ app_save_clean(
 		return;
 	}
 
-	/* The copy is among the recent files, and File > Open Clean Copy opens it (ws177-p011). */
+	/* The copy is among the recent files, and File > Open Clean Copy opens it. */
 	(void)kl_recent_add(path, MAIN_APPLICATION);
+	app_recent_refresh(app);
 	(void)snprintf(app->clean_path, sizeof(app->clean_path), "%s", path);
 
-	/* The first clean copy ever tells, once, that the notebook itself still keeps what was removed (design.md D1). */
+	/* The first clean copy ever tells, once, that the notebook itself still keeps what was removed. */
 	told = app_clean_told();
 	if (!told) {
 		app_status(app, "Clean copy saved. This notebook keeps removed items in its history");
@@ -3503,7 +4348,7 @@ app_appearance_changed(
 	fflush(stdout);
 }
 
-/* Names a tool for the tests' line (design.md [L9]). */
+/* Names a tool for the tests' line. */
 static const char *
 app_tool_name(
 	unsigned tool)
@@ -3535,12 +4380,11 @@ app_tool_name(
 }
 
 /*
- * Takes a press (or a tap) while the strip of drawing tools is open
- * (ws216-p006): on the strip, its button's tool; anywhere else below the
- * toolbar's band, the strip closes and the press does nothing more (it
- * neither draws nor fills).  A press on the toolbar's band is left to the
- * toolbar (its button closes the strip as it is carried out).  Returns 1
- * when the press was taken.
+ * Takes a press (or a tap) while the strip of drawing tools is open: on the
+ * strip, its button's tool; anywhere else below the toolbar's band, the strip
+ * closes and the press does nothing more (it neither draws nor fills).  A
+ * press on the toolbar's band is left to the toolbar (its button closes the
+ * strip as it is carried out).  Returns 1 when the press was taken.
  */
 static int
 app_strip_press(
@@ -3574,11 +4418,10 @@ app_strip_press(
 }
 
 /*
- * Fills where a press of the fill tool asked (ws216-p006), after a frame
- * that shows the status "Filling..." (the fill holds the window while it
- * works, review-1 L-8 of ws216-p005): the page's background drawn for
- * each band when the page has one, the fill put on the page, and a
- * refusal's notice shown.
+ * Fills where a press of the fill tool asked, after a frame that shows the
+ * status "Filling..." (the fill holds the window while it works): the page's
+ * background drawn for each band when the page has one, the fill put on the
+ * page, and a refusal's notice shown.
  */
 static void
 app_fill(
@@ -3603,9 +4446,9 @@ app_fill(
 	y = (app->fill_y - app->view.y) / app->view.scale;
 
 	/*
-	 * The page's background is drawn for each band exactly when the screen
-	 * draws one for the page (app_background(), which makes its display
-	 * list; review-1 C-1); otherwise the page is white paper.
+	 * The page's background is drawn for each band exactly when the
+	 * screen draws one for the page (app_background(), which makes its
+	 * display list); otherwise the page is white paper.
 	 */
 	background = NULL;
 	shown = app_background(app, page, app->view.scale);
@@ -3624,7 +4467,7 @@ app_fill(
 		notice = notes_fill_notice(error);
 		app_notice(app, notice);
 	} else {
-		if (strcmp(app->status, "Filling...") == 0) {
+		if (strcmp(app->status, kl_tr("Filling...")) == 0) {
 			app->status[0] = '\0';
 			app->status_until = 0;
 		}
@@ -3662,7 +4505,7 @@ app_on_page(
 	return 1;
 }
 
-/* Shows a notice: a status that lasts MAIN_NOTICE_MS (review-1 L-6). */
+/* Shows a notice: a status that lasts MAIN_NOTICE_MS. */
 static void
 app_notice(
 	struct notes_app *app,
@@ -3689,10 +4532,10 @@ app_fill_track(
 }
 
 /*
- * Draws the rows of the shown page's background for a band of the fill
- * (the notes_fill_background function, ws216-p006): the page's display
- * list (made as the screen makes it) drawn on the CPU at the band's scale
- * from its top row, into the renderer's background picture.
+ * Draws the rows of the shown page's background for a band of the fill (the
+ * notes_fill_background function): the page's display list (made as the
+ * screen makes it) drawn on the CPU at the band's scale from its top row,
+ * into the renderer's background picture.
  */
 static int
 app_fill_background(
@@ -3731,7 +4574,7 @@ app_fill_background(
 		return error;
 	}
 
-	/* The renderer's background picture of the band's size (memory refused: a smaller band, review-1 L-5), the rows copied in. */
+	/* The renderer's background picture of the band's size (memory refused: a smaller band), the rows copied in. */
 	error = (int)notes_renderer_background(&app->renderer, width, height, &target, &pitch);
 	if (error == (int)VK_ERROR_OUT_OF_DEVICE_MEMORY || error == (int)VK_ERROR_OUT_OF_HOST_MEMORY) {
 		free(pixels);
@@ -3749,9 +4592,9 @@ app_fill_background(
 }
 
 /*
- * Gives the look of the pages' objects (ws175-p008): it grows when an edit
- * changes and when a drag's or the text box's preview is drawn, which is
- * when the page's background must be drawn again.
+ * Gives the look of the pages' objects: it grows when an edit changes and
+ * when a drag's or the text box's preview is drawn, which is when the page's
+ * background must be drawn again.
  */
 static uint64_t
 app_look(
@@ -3781,12 +4624,11 @@ app_count_edits(
 }
 
 /*
- * Starts a contact of the Select tool at a point of the window
- * (ws175-p008, design.md section 7.1): on a handle of the chosen object it
- * sizes it, on an image, a graphic or a line of text of the page it
- * chooses it and moves it, elsewhere it lets the chosen one go.  A second
- * press on the chosen line of text within MAIN_DOUBLE_MS of the first (at
- * the compositor's time) opens its words in the text box.
+ * Starts a contact of the Select tool at a point of the window: on a handle
+ * of the chosen object it sizes it, on an image, a graphic or a line of text
+ * of the page it chooses it and moves it, elsewhere it lets the chosen one
+ * go.  A second press on the chosen line of text within MAIN_DOUBLE_MS of the
+ * first (at the compositor's time) opens its words in the text box.
  */
 static void
 app_select_press(
@@ -3801,29 +4643,65 @@ app_select_press(
 	float page_y;
 	float corner_x;
 	float corner_y;
+	float box[4];
 	size_t index;
+	uint32_t id;
 	unsigned corner;
 	unsigned status;
+	int on_stroke;
+	int inside;
+	int shift;
 	int error;
 
-	/* The point on the page, and the page's editor. */
+	/* The point on the page. */
 	page_x = (x - app->view.x) / app->view.scale;
 	page_y = (y - app->view.y) / app->view.scale;
 	app->drag = MAIN_DRAG_NONE;
+
+	/* The chosen strokes are dragged from inside their frame; Shift puts a stroke in or takes it out. */
+	shift = 0;
+	if ((app->window.modifiers & NOTES_MODIFIER_SHIFT) != 0U)
+		shift = 1;
+	on_stroke = app_stroke_at(app, page_x, page_y, &id);
+	if (shift && on_stroke) {
+		app_toggle_stroke(app, id);
+		return;
+	}
+
+	/* A press inside the frame moves every chosen stroke. */
+	inside = app_strokes_box(app, box);
+	if (inside && page_x >= box[0] && page_x <= box[2] && page_y >= box[1] && page_y <= box[3]) {
+		app_strokes_drag(app, page_x, page_y);
+		return;
+	}
+
+	/* The page's editor; without one, only strokes can be chosen. */
 	error = notes_page_editor(&app->document, app->page, &editor);
 	if (error != 0) {
 		printf("NOTES EDIT page failed page=%lu error=%d\n", (unsigned long)app->page, error);
 		fflush(stdout);
+		if (on_stroke) {
+			app_take_stroke(app, id, page_x, page_y);
+			return;
+		}
+
+		/* Nothing under the point. */
 		app_status(app, "The objects of this page cannot be edited");
-		app_deselect(app);
+		app_marquee_start(app, page_x, page_y);
 		return;
 	}
 
-	/* A page with a stream that cannot be read cannot be edited (design.md [M5]). */
+	/* A page with a stream that cannot be read cannot be edited. */
 	status = pdf_page_editor_status(editor);
 	if ((status & PDF_EDIT_PAGE_READ_ONLY) != 0U) {
+		if (on_stroke) {
+			app_take_stroke(app, id, page_x, page_y);
+			return;
+		}
+
+		/* Nothing under the point. */
 		app_status(app, "This page cannot be edited: part of it cannot be read");
-		app_deselect(app);
+		app_marquee_start(app, page_x, page_y);
 		return;
 	}
 
@@ -3843,14 +4721,27 @@ app_select_press(
 		}
 	}
 
-	/* Otherwise the object under the point: an image, a graphic or a line of text. */
+	/* On a page drawn over another PDF the strokes lie on its graphics: one seen under the point is taken first. */
+	if (app->drag == MAIN_DRAG_NONE && on_stroke && app->document.pages[app->page]->origin != NOTES_ORIGIN_NEW) {
+		app->select_press_object = MAIN_NONE;
+		app_take_stroke(app, id, page_x, page_y);
+		return;
+	}
+
+	/* Otherwise the object under the point: an image, a graphic or a line of text; else a stroke, else a rectangle. */
 	if (app->drag == MAIN_DRAG_NONE) {
 		error = pdf_page_editor_hit(editor, (double)page_x, (double)page_y, &index);
 		if (error == 0)
 			error = pdf_page_editor_object(editor, index, &object);
 		if (error != 0) {
 			app->select_press_object = MAIN_NONE;
-			app_deselect(app);
+			if (on_stroke) {
+				app_take_stroke(app, id, page_x, page_y);
+				return;
+			}
+
+			/* Nothing there: the choice goes, and a drag makes a rectangle. */
+			app_marquee_start(app, page_x, page_y);
 			return;
 		}
 
@@ -3914,13 +4805,17 @@ app_select_motion(
 	double scale_y;
 	double page_x;
 	double page_y;
+	float box[4];
+	float offset_x;
+	float offset_y;
 	unsigned opposite;
+	int inside;
 
 	/* A drag under way, at the point on the page. */
 	if (app->drag == MAIN_DRAG_NONE)
 		return;
 
-	/* An image moved out of the window goes on as a drag to other windows (ws189-p003). */
+	/* An image moved out of the window goes on as a drag to other windows. */
 	if (app->drag == MAIN_DRAG_MOVE &&
 	    (x < 0.0f || y < 0.0f || x >= (float)app->window.width || y >= (float)app->window.height)) {
 		app_drag_out(app);
@@ -3931,6 +4826,27 @@ app_select_motion(
 	/* The point on the page. */
 	page_x = (double)((x - app->view.x) / app->view.scale);
 	page_y = (double)((y - app->view.y) / app->view.scale);
+
+	/* The rectangle's other corner. */
+	if (app->drag == MAIN_DRAG_MARQUEE) {
+		app->marquee_to_x = (float)page_x;
+		app->marquee_to_y = (float)page_y;
+		app->redraw = 1;
+		return;
+	}
+
+	/* The chosen strokes: by the point's way, held on the page. */
+	if (app->drag == MAIN_DRAG_STROKES) {
+		offset_x = (float)page_x - app->drag_x;
+		offset_y = (float)page_y - app->drag_y;
+		inside = app_strokes_box(app, box);
+		if (inside)
+			app_strokes_clamp(app, box, &offset_x, &offset_y);
+		app->drag_map[4] = (double)offset_x;
+		app->drag_map[5] = (double)offset_y;
+		app->redraw = 1;
+		return;
+	}
 
 	/* Moved: by the point's way. */
 	if (app->drag == MAIN_DRAG_MOVE) {
@@ -3999,6 +4915,19 @@ app_select_release(
 	app->drag = MAIN_DRAG_NONE;
 	memcpy(map, app->drag_map, sizeof(map));
 
+	/* The rectangle chooses the strokes inside it. */
+	if (drag == MAIN_DRAG_MARQUEE) {
+		app_marquee_choose(app);
+		return;
+	}
+
+	/* The chosen strokes moved as far as the drag went, on the edit data's grid. */
+	if (drag == MAIN_DRAG_STROKES) {
+		app_move_strokes(app, notes_quantize((float)map[4]), notes_quantize((float)map[5]));
+		app->redraw = 1;
+		return;
+	}
+
 	/* Whether it moved the object at all. */
 	moved = fabs(map[0] - 1.0) > 1e-6 || fabs(map[3] - 1.0) > 1e-6 || fabs(map[4]) > 1e-6 || fabs(map[5]) > 1e-6;
 	if (!moved) {
@@ -4054,7 +4983,8 @@ app_select(
 		return;
 	}
 
-	/* Chosen. */
+	/* Chosen; an object and strokes are not chosen at once. */
+	app->stroke_id_count = 0;
 	app->selected = index;
 	app->selected_kind = object.kind;
 	app->selected_inserted = (state.flags & NOTES_EDIT_INSERTED) != 0U;
@@ -4098,10 +5028,11 @@ app_deselect(
 	struct notes_app *app)
 {
 	/* None chosen, no drag. */
-	if (app->selected == MAIN_NONE && app->drag == MAIN_DRAG_NONE)
+	if (app->selected == MAIN_NONE && app->drag == MAIN_DRAG_NONE && app->stroke_id_count == 0U)
 		return;
 	app->selected = MAIN_NONE;
 	app->drag = MAIN_DRAG_NONE;
+	app->stroke_id_count = 0;
 	app->toolbar_dirty = 1;
 	app->redraw = 1;
 }
@@ -4249,7 +5180,7 @@ app_delete_object(
 	app_changed(app);
 }
 
-/* Puts the chosen object of the page back as the page has it (Reset, design.md [L10]), as one change. */
+/* Puts the chosen object of the page back as the page has it (Reset), as one change. */
 static void
 app_reset_object(
 	struct notes_app *app)
@@ -4276,10 +5207,10 @@ app_reset_object(
 }
 
 /*
- * Puts an image file on the page shown (ws175-p008): in the chosen object's
- * place, or inserted at the middle of the page's part in the window, at
- * most half the page's width and height and its own size at 72 dpi
- * (design.md section 5.3), then chosen with the Select tool.
+ * Puts an image file on the page shown: in the chosen object's place, or
+ * inserted at the middle of the page's part in the window, at most half the
+ * page's width and height and its own size at 72 dpi, then chosen with the
+ * Select tool.
  */
 static void
 app_put_image(
@@ -4319,11 +5250,11 @@ app_put_image(
 
 /*
  * Puts an image on the page shown: in the chosen object's place
- * (MAIN_CHOOSE_REPLACE), or inserted -- at a point of the page
- * (ws189-p003: where it was dropped), else at the middle of the page's
- * part in the window -- at most half the page's width and height and its
- * own size at 72 dpi, then chosen with the Select tool.  The caller's hold
- * on the image goes.  Returns 0 or an errno value.
+ * (MAIN_CHOOSE_REPLACE), or inserted -- at a point of the page (where it was
+ * dropped), else at the middle of the page's part in the window -- at most
+ * half the page's width and height and its own size at 72 dpi, then chosen
+ * with the Select tool.  The caller's hold on the image goes.  Returns 0 or
+ * an errno value.
  */
 static int
 app_place_image(
@@ -4453,20 +5384,28 @@ app_selection_draw(
 {
 	struct pdf_page_editor *editor;
 	struct pdf_edit_object object;
-	struct pdf_point edge[4];
 	double quad[8];
-	double along_x;
-	double along_y;
-	double length;
-	double thick;
 	float x;
 	float y;
 	unsigned corner;
-	unsigned next;
 	int error;
 
-	/* The Select tool's chosen object. */
-	if (app->tool != NOTES_ACTION_SELECT || app->selected == MAIN_NONE)
+	/* The Select tool's: the rectangle being dragged, the chosen strokes, or the chosen object. */
+	if (app->tool != NOTES_ACTION_SELECT)
+		return;
+	if (app->drag == MAIN_DRAG_MARQUEE) {
+		app_marquee_draw(app, view);
+		return;
+	}
+
+	/* Chosen strokes, with no object chosen. */
+	if (app->stroke_id_count != 0U) {
+		app_strokes_draw(app, view);
+		return;
+	}
+
+	/* The chosen object. */
+	if (app->selected == MAIN_NONE)
 		return;
 
 	/* Its corners: where the drag has them, or the editor's. */
@@ -4483,6 +5422,34 @@ app_selection_draw(
 			return;
 		memcpy(quad, object.quad, sizeof(quad));
 	}
+
+	/* Its sides. */
+	app_frame_sides(app, view, quad);
+
+	/* A handle on each corner: white with a blue square in it. */
+	for (corner = 0; corner < 4U; corner++) {
+		x = view->x + (float)quad[corner * 2U] * view->scale;
+		y = view->y + (float)quad[corner * 2U + 1U] * view->scale;
+		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f - 1.0f, y - MAIN_HANDLE_SIZE / 2.0f - 1.0f, MAIN_HANDLE_SIZE + 2.0f,
+				 MAIN_HANDLE_SIZE + 2.0f, 0xffffffffU);
+		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f, y - MAIN_HANDLE_SIZE / 2.0f, MAIN_HANDLE_SIZE, MAIN_HANDLE_SIZE, MAIN_SELECT_COLOR);
+	}
+}
+
+/* Draws the four sides of a quad of page points, two pixels wide, in the selection's colour. */
+static void
+app_frame_sides(
+	struct notes_app *app,
+	const struct notes_view *view,
+	const double quad[8])
+{
+	struct pdf_point edge[4];
+	double along_x;
+	double along_y;
+	double length;
+	double thick;
+	unsigned corner;
+	unsigned next;
 
 	/* Each side, a band two pixels wide. */
 	thick = 1.0 / (double)view->scale;
@@ -4503,15 +5470,690 @@ app_selection_draw(
 		edge[3].y = quad[corner * 2U + 1U] - along_x / length * thick;
 		notes_frame_polygon(&app->frame, edge, 4U, view, MAIN_SELECT_COLOR);
 	}
+}
 
-	/* A handle on each corner: white with a blue square in it. */
-	for (corner = 0; corner < 4U; corner++) {
-		x = view->x + (float)quad[corner * 2U] * view->scale;
-		y = view->y + (float)quad[corner * 2U + 1U] * view->scale;
-		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f - 1.0f, y - MAIN_HANDLE_SIZE / 2.0f - 1.0f, MAIN_HANDLE_SIZE + 2.0f,
-				 MAIN_HANDLE_SIZE + 2.0f, 0xffffffffU);
-		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f, y - MAIN_HANDLE_SIZE / 2.0f, MAIN_HANDLE_SIZE, MAIN_HANDLE_SIZE, MAIN_SELECT_COLOR);
+/* Draws the rectangle being dragged to choose strokes: a pale fill and a thin edge. */
+static void
+app_marquee_draw(
+	struct notes_app *app,
+	const struct notes_view *view)
+{
+	float left;
+	float top;
+	float width;
+	float height;
+
+	/* In window pixels, whichever way it was dragged. */
+	left = view->x + fminf(app->marquee_x, app->marquee_to_x) * view->scale;
+	top = view->y + fminf(app->marquee_y, app->marquee_to_y) * view->scale;
+	width = fabsf(app->marquee_to_x - app->marquee_x) * view->scale;
+	height = fabsf(app->marquee_to_y - app->marquee_y) * view->scale;
+	notes_frame_rect(&app->frame, left, top, width, height, MAIN_MARQUEE_COLOR);
+	notes_frame_rect(&app->frame, left, top, width, 1.0f, MAIN_SELECT_COLOR);
+	notes_frame_rect(&app->frame, left, top + height - 1.0f, width, 1.0f, MAIN_SELECT_COLOR);
+	notes_frame_rect(&app->frame, left, top, 1.0f, height, MAIN_SELECT_COLOR);
+	notes_frame_rect(&app->frame, left + width - 1.0f, top, 1.0f, height, MAIN_SELECT_COLOR);
+}
+
+/*
+ * Draws the chosen strokes' frame and, while they are dragged, the strokes
+ * where the drag has them (the notebook changes when it ends).
+ */
+static void
+app_strokes_draw(
+	struct notes_app *app,
+	const struct notes_view *view)
+{
+	struct notes_view shifted;
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	double quad[8];
+	float box[4];
+	float dx;
+	float dy;
+	size_t index;
+	int chosen;
+	int found;
+	int error;
+
+	/* How far the drag has them. */
+	dx = 0.0f;
+	dy = 0.0f;
+	if (app->drag == MAIN_DRAG_STROKES) {
+		dx = (float)app->drag_map[4];
+		dy = (float)app->drag_map[5];
 	}
+
+	/* The moved strokes over the page's picture. */
+	if (dx != 0.0f || dy != 0.0f) {
+		shifted = *view;
+		shifted.x += dx * view->scale;
+		shifted.y += dy * view->scale;
+		page = app->document.pages[app->page];
+		for (index = 0; index < page->stroke_count; index++) {
+			stroke = page->strokes[index];
+			chosen = app_stroke_chosen(app, stroke->id);
+			if (!chosen)
+				continue;
+			error = notes_stroke_outline(stroke);
+			if (error == 0)
+				notes_frame_stroke(&app->frame, stroke, &shifted);
+		}
+	}
+
+	/* The frame around them all. */
+	found = app_strokes_box(app, box);
+	if (!found)
+		return;
+	quad[0] = (double)(box[0] + dx);
+	quad[1] = (double)(box[1] + dy);
+	quad[2] = (double)(box[2] + dx);
+	quad[3] = (double)(box[1] + dy);
+	quad[4] = (double)(box[2] + dx);
+	quad[5] = (double)(box[3] + dy);
+	quad[6] = (double)(box[0] + dx);
+	quad[7] = (double)(box[3] + dy);
+	app_frame_sides(app, view, quad);
+}
+
+/* Tells whether a drag sizes or moves the chosen object, which the page's editor previews. */
+static int
+app_object_drag(
+	const struct notes_app *app)
+{
+	/* Moved or sized. */
+	if (app->drag == MAIN_DRAG_MOVE || app->drag == MAIN_DRAG_RESIZE)
+		return 1;
+
+	/* Another drag, or none. */
+	return 0;
+}
+
+/* Tells whether the stroke of a number is chosen. */
+static int
+app_stroke_chosen(
+	const struct notes_app *app,
+	uint32_t id)
+{
+	size_t index;
+
+	/* The chosen numbers. */
+	for (index = 0; index < app->stroke_id_count; index++) {
+		if (app->stroke_ids[index] == id)
+			return 1;
+	}
+
+	/* Not one of them. */
+	return 0;
+}
+
+/* Puts a stroke among the chosen ones (no object stays chosen).  Returns 0, or ENOMEM. */
+static int
+app_choose_stroke(
+	struct notes_app *app,
+	uint32_t id)
+{
+	uint32_t *larger;
+	size_t capacity;
+
+	/* Room for one more number. */
+	if (app->stroke_id_count == app->stroke_id_capacity) {
+		capacity = app->stroke_id_capacity * 2U + 16U;
+		larger = realloc(app->stroke_ids, capacity * sizeof(app->stroke_ids[0]));
+		if (larger == NULL)
+			return ENOMEM;
+		app->stroke_ids = larger;
+		app->stroke_id_capacity = capacity;
+	}
+
+	/* Chosen. */
+	app->selected = MAIN_NONE;
+	app->stroke_ids[app->stroke_id_count] = id;
+	app->stroke_id_count++;
+	app->toolbar_dirty = 1;
+	app->redraw = 1;
+
+	/* Succeeded: it is chosen. */
+	return 0;
+}
+
+/* Puts a stroke in the chosen ones, or takes it out (Shift and a press). */
+static void
+app_toggle_stroke(
+	struct notes_app *app,
+	uint32_t id)
+{
+	size_t index;
+
+	/* Taken out when it is in. */
+	for (index = 0; index < app->stroke_id_count; index++) {
+		if (app->stroke_ids[index] != id)
+			continue;
+		app->stroke_id_count--;
+		app->stroke_ids[index] = app->stroke_ids[app->stroke_id_count];
+		app->toolbar_dirty = 1;
+		app->redraw = 1;
+		printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+		fflush(stdout);
+		return;
+	}
+
+	/* Put in. */
+	(void)app_choose_stroke(app, id);
+	printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+	fflush(stdout);
+}
+
+/* Gives the box around the chosen strokes (left, top, right, bottom): 1 when there is one, else 0. */
+static int
+app_strokes_box(
+	const struct notes_app *app,
+	float box[4])
+{
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	size_t index;
+	int chosen;
+	int found;
+	int error;
+
+	/* Each chosen stroke of the page shown widens it. */
+	found = 0;
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count && app->stroke_id_count != 0U; index++) {
+		stroke = page->strokes[index];
+		chosen = app_stroke_chosen(app, stroke->id);
+		if (!chosen)
+			continue;
+		error = notes_stroke_outline(stroke);
+		if (error != 0)
+			continue;
+		if (!found) {
+			memcpy(box, stroke->bounds, sizeof(stroke->bounds));
+			found = 1;
+			continue;
+		}
+
+		box[0] = fminf(box[0], stroke->bounds[0]);
+		box[1] = fminf(box[1], stroke->bounds[1]);
+		box[2] = fmaxf(box[2], stroke->bounds[2]);
+		box[3] = fmaxf(box[3], stroke->bounds[3]);
+	}
+
+	/* Reports whether there is a box. */
+	return found;
+}
+
+/* Holds a move of strokes so that MAIN_STROKES_KEEP points of their box stay on the page. */
+static void
+app_strokes_clamp(
+	const struct notes_app *app,
+	const float box[4],
+	float *dx,
+	float *dy)
+{
+	const struct notes_page *page;
+	float keep_x;
+	float keep_y;
+
+	/* Less than that of a smaller box stays. */
+	page = app->document.pages[app->page];
+	keep_x = fminf(MAIN_STROKES_KEEP, box[2] - box[0]);
+	keep_y = fminf(MAIN_STROKES_KEEP, box[3] - box[1]);
+	*dx = fminf(fmaxf(*dx, keep_x - box[2]), page->width - keep_x - box[0]);
+	*dy = fminf(fmaxf(*dy, keep_y - box[3]), page->height - keep_y - box[1]);
+}
+
+/* Finds the number of the stroke seen on top at a point of the page: 1 found, 0 not. */
+static int
+app_stroke_at(
+	const struct notes_app *app,
+	float page_x,
+	float page_y,
+	uint32_t *id)
+{
+	size_t index;
+	int seen;
+
+	/* The topmost stroke holding the point. */
+	seen = notes_document_seen_at(&app->document, app->page, page_x, page_y, &index);
+	if (!seen)
+		return 0;
+	*id = app->document.pages[app->page]->strokes[index]->id;
+
+	/* One is there. */
+	return 1;
+}
+
+/* Chooses the one stroke pressed and starts dragging it. */
+static void
+app_take_stroke(
+	struct notes_app *app,
+	uint32_t id,
+	float page_x,
+	float page_y)
+{
+	int error;
+
+	/* Alone, whatever was chosen. */
+	app_deselect(app);
+	error = app_choose_stroke(app, id);
+	if (error != 0)
+		return;
+	printf("NOTES STROKES select page=%lu count=1\n", (unsigned long)app->page);
+	fflush(stdout);
+	app_strokes_drag(app, page_x, page_y);
+}
+
+/* Starts dragging the chosen strokes from a point of the page, moving nothing yet. */
+static void
+app_strokes_drag(
+	struct notes_app *app,
+	float page_x,
+	float page_y)
+{
+	/* The point the drag holds them at. */
+	app->drag = MAIN_DRAG_STROKES;
+	app->drag_x = page_x;
+	app->drag_y = page_y;
+	app->drag_map[4] = 0.0;
+	app->drag_map[5] = 0.0;
+	app->drag_moved = 0;
+	app->redraw = 1;
+}
+
+/* Lets the choice go and starts a rectangle at a point of the page. */
+static void
+app_marquee_start(
+	struct notes_app *app,
+	float page_x,
+	float page_y)
+{
+	/* A press on nothing chooses nothing. */
+	app_deselect(app);
+
+	/* The rectangle, empty so far. */
+	app->drag = MAIN_DRAG_MARQUEE;
+	app->marquee_x = page_x;
+	app->marquee_y = page_y;
+	app->marquee_to_x = page_x;
+	app->marquee_to_y = page_y;
+	app->redraw = 1;
+}
+
+/* Chooses the strokes that lie wholly in the rectangle dragged. */
+static void
+app_marquee_choose(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	size_t index;
+	int error;
+
+	/* The rectangle, whichever way it was dragged. */
+	left = fminf(app->marquee_x, app->marquee_to_x);
+	top = fminf(app->marquee_y, app->marquee_to_y);
+	right = fmaxf(app->marquee_x, app->marquee_to_x);
+	bottom = fmaxf(app->marquee_y, app->marquee_to_y);
+	app->redraw = 1;
+
+	/* Every stroke whose box is inside it. */
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count; index++) {
+		stroke = page->strokes[index];
+		error = notes_stroke_outline(stroke);
+		if (error != 0)
+			continue;
+		if (stroke->bounds[0] < left || stroke->bounds[1] < top || stroke->bounds[2] > right || stroke->bounds[3] > bottom)
+			continue;
+		error = app_choose_stroke(app, stroke->id);
+		if (error != 0)
+			break;
+	}
+
+	/* The tests' line. */
+	if (app->stroke_id_count != 0U) {
+		printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+		fflush(stdout);
+	}
+}
+
+/* Moves the chosen strokes by (dx, dy) page points, as one change. */
+static void
+app_move_strokes(
+	struct notes_app *app,
+	float dx,
+	float dy)
+{
+	float step;
+	int error;
+
+	/* A way shorter than the grid's step moves nothing. */
+	step = 1.0f / (float)NOTES_UNITS_PER_POINT;
+	if (app->stroke_id_count == 0U || (fabsf(dx) < step && fabsf(dy) < step))
+		return;
+
+	/* The strokes moved (their numbers change with them). */
+	error = notes_document_move_strokes(&app->document, app->page, app->stroke_ids, app->stroke_id_count, dx, dy);
+	if (error != 0) {
+		printf("NOTES STROKES move failed error=%d\n", error);
+		app_status(app, "Could not move the strokes");
+	} else {
+		printf("NOTES STROKES move page=%lu count=%lu dx=%.1f dy=%.1f\n", (unsigned long)app->page,
+		       (unsigned long)app->stroke_id_count, (double)dx, (double)dy);
+	}
+
+	/* The notebook changed, as far as it went. */
+	fflush(stdout);
+	app_changed(app);
+}
+
+/* Moves the chosen strokes an arrow key's step, held on the page. */
+static void
+app_nudge_strokes(
+	struct notes_app *app,
+	uint32_t key,
+	float step)
+{
+	float box[4];
+	float dx;
+	float dy;
+	int found;
+
+	/* The way of the arrow. */
+	dx = 0.0f;
+	dy = 0.0f;
+	if (key == MAIN_KEY_LEFT)
+		dx = -step;
+	if (key == MAIN_KEY_RIGHT)
+		dx = step;
+	if (key == MAIN_KEY_UP)
+		dy = -step;
+	if (key == MAIN_KEY_DOWN)
+		dy = step;
+
+	/* Held on the page, as a drag is. */
+	found = app_strokes_box(app, box);
+	if (found)
+		app_strokes_clamp(app, box, &dx, &dy);
+	app_move_strokes(app, notes_quantize(dx), notes_quantize(dy));
+}
+
+/* Deletes the chosen strokes, as one change. */
+static void
+app_delete_strokes(
+	struct notes_app *app)
+{
+	size_t count;
+	int error;
+
+	/* Nothing chosen. */
+	count = app->stroke_id_count;
+	if (count == 0U)
+		return;
+
+	/* Taken off the page. */
+	error = notes_document_remove_strokes(&app->document, app->page, app->stroke_ids, count);
+	if (error != 0) {
+		printf("NOTES STROKES delete failed error=%d\n", error);
+		app_status(app, "Could not delete the strokes");
+	} else {
+		printf("NOTES STROKES delete page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)count);
+	}
+
+	/* The choice goes with them. */
+	fflush(stdout);
+	app_deselect(app);
+	app_changed(app);
+}
+
+/*
+ * Keeps copies of the chosen strokes, in the page's order, for a paste.
+ * Returns 0, or ENOMEM with the copies kept before still there.
+ */
+static int
+app_copy_strokes(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	struct notes_stroke **copies;
+	size_t index;
+	size_t count;
+	int chosen;
+
+	/* Nothing chosen keeps what was copied. */
+	if (app->stroke_id_count == 0U)
+		return 0;
+
+	/* Room for them all. */
+	copies = calloc(app->stroke_id_count, sizeof(copies[0]));
+	if (copies == NULL) {
+		app_status(app, "Could not copy the strokes");
+		return ENOMEM;
+	}
+
+	/* Each chosen stroke, bottom first. */
+	count = 0;
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count && count < app->stroke_id_count; index++) {
+		stroke = page->strokes[index];
+		chosen = app_stroke_chosen(app, stroke->id);
+		if (!chosen)
+			continue;
+		copies[count] = notes_stroke_copy(stroke, 0U, 0.0f, 0.0f);
+		if (copies[count] == NULL) {
+			while (count > 0U) {
+				count--;
+				notes_stroke_free(copies[count]);
+			}
+
+			free(copies);
+			app_status(app, "Could not copy the strokes");
+			return ENOMEM;
+		}
+
+		count++;
+	}
+
+	/* They take the place of what was copied before. */
+	app_copied_free(app);
+	app->copied = copies;
+	app->copied_count = count;
+	app->copied_page = app->page;
+	app->copied_pastes = 0;
+
+	/* Succeeded: copied. */
+	return 0;
+}
+
+/* Copies the chosen strokes and deletes them. */
+static void
+app_cut_strokes(
+	struct notes_app *app)
+{
+	int error;
+
+	/* Nothing chosen. */
+	if (app->stroke_id_count == 0U)
+		return;
+
+	/* Kept first; a copy that failed deletes nothing. */
+	error = app_copy_strokes(app);
+	if (error != 0)
+		return;
+
+	/* The first paste puts them back where they were. */
+	app->copied_page = MAIN_NONE;
+	app_delete_strokes(app);
+}
+
+/*
+ * Puts the copied strokes on top of the page shown and chooses them: moved
+ * down and right of where they were, more each time, and held on the page.
+ */
+static void
+app_paste_strokes(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct notes_stroke **strokes;
+	float box[4];
+	float offset_x;
+	float offset_y;
+	size_t index;
+	size_t added;
+	unsigned times;
+	int found;
+	int error;
+
+	/* Nothing copied. */
+	if (app->copied_count == 0U)
+		return;
+
+	/* The box of the copies as they were. */
+	found = 0;
+	for (index = 0; index < app->copied_count; index++) {
+		error = notes_stroke_outline(app->copied[index]);
+		if (error != 0)
+			continue;
+		if (!found) {
+			memcpy(box, app->copied[index]->bounds, sizeof(box));
+			found = 1;
+			continue;
+		}
+
+		box[0] = fminf(box[0], app->copied[index]->bounds[0]);
+		box[1] = fminf(box[1], app->copied[index]->bounds[1]);
+		box[2] = fmaxf(box[2], app->copied[index]->bounds[2]);
+		box[3] = fmaxf(box[3], app->copied[index]->bounds[3]);
+	}
+
+	/* On the page they came from, a step further each paste. */
+	times = app->copied_pastes;
+	if (app->copied_page == app->page)
+		times++;
+	offset_x = MAIN_PASTE_STEP * (float)times;
+	offset_y = offset_x;
+
+	/* Held on the page; a box wider or taller than it keeps its top left on it. */
+	page = app->document.pages[app->page];
+	if (found) {
+		offset_x = fmaxf(fminf(offset_x, page->width - box[2]), -box[0]);
+		offset_y = fmaxf(fminf(offset_y, page->height - box[3]), -box[1]);
+	}
+
+	offset_x = notes_quantize(offset_x);
+	offset_y = notes_quantize(offset_y);
+
+	/* The strokes to put in. */
+	strokes = calloc(app->copied_count, sizeof(strokes[0]));
+	if (strokes == NULL) {
+		app_status(app, "Could not paste the strokes");
+		return;
+	}
+
+	for (index = 0; index < app->copied_count; index++) {
+		strokes[index] = notes_stroke_copy(app->copied[index], 0U, offset_x, offset_y);
+		if (strokes[index] == NULL)
+			break;
+	}
+
+	/* A copy that could not be made pastes nothing. */
+	added = 0;
+	error = ENOMEM;
+	if (index == app->copied_count) {
+		app_deselect(app);
+		error = notes_document_add_strokes(&app->document, app->page, strokes, app->copied_count, &added);
+	}
+
+	/* What went in is the page's and chosen; the rest goes. */
+	for (index = 0; index < added; index++)
+		(void)app_choose_stroke(app, strokes[index]->id);
+	for (index = added; index < app->copied_count; index++)
+		notes_stroke_free(strokes[index]);
+	free(strokes);
+	if (error != 0) {
+		printf("NOTES STROKES paste failed error=%d\n", error);
+		app_status(app, "Could not paste the strokes");
+	}
+
+	/* The next paste goes a step further. */
+	if (added != 0U) {
+		app->copied_pastes++;
+		printf("NOTES STROKES paste page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)added);
+		app_changed(app);
+	}
+
+	/* The line is out before the next input. */
+	fflush(stdout);
+}
+
+/* Frees the copied strokes. */
+static void
+app_copied_free(
+	struct notes_app *app)
+{
+	size_t index;
+
+	/* Each copy, then the list. */
+	for (index = 0; index < app->copied_count; index++)
+		notes_stroke_free(app->copied[index]);
+	free(app->copied);
+	app->copied = NULL;
+	app->copied_count = 0;
+}
+
+/* Chooses every stroke of the page (Ctrl+A with the Select tool). */
+static void
+app_select_all_strokes(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	size_t index;
+	int error;
+
+	/* Only the Select tool shows a choice. */
+	if (app->tool != NOTES_ACTION_SELECT)
+		return;
+
+	/* All of them, in place of what was chosen. */
+	app_deselect(app);
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count; index++) {
+		error = app_choose_stroke(app, page->strokes[index]->id);
+		if (error != 0)
+			break;
+	}
+
+	/* The tests' line. */
+	printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+	fflush(stdout);
+}
+
+/* Gives the open text box the Cut, Copy, Paste or Select All the menu took from the keyboard. */
+static void
+app_box_shortcut(
+	struct notes_app *app,
+	uint32_t action)
+{
+	uint32_t key;
+
+	/* The key of the action, with Control. */
+	key = MAIN_KEY_A;
+	if (action == NOTES_ACTION_CUT)
+		key = MAIN_KEY_X;
+	if (action == NOTES_ACTION_COPY)
+		key = MAIN_KEY_C;
+	if (action == NOTES_ACTION_PASTE)
+		key = MAIN_KEY_V;
+	notes_box_key(&app->box, key, KL_MOD_CTRL);
+	app_box_frame(app);
 }
 
 /* Multiplies two maps of the plane (a point goes through left, then right); product may be either. */
@@ -4563,8 +6205,8 @@ app_edit_object(
 
 /*
  * Chooses again, after an undo or a redo of an edit, the object it changed
- * when the page shown has it and it is not deleted (ws175-p008: its handles
- * stay for the next drag).
+ * when the page shown has it and it is not deleted (its handles stay for the
+ * next drag).
  */
 static void
 app_reselect(
@@ -4594,10 +6236,10 @@ app_reselect(
 }
 
 /*
- * Starts a press of the Text tool at a point of the window (ws175-p008,
- * design.md section 7.1): on a line of text it opens the line's words in
- * the text box; elsewhere on a page that can be edited the press is kept,
- * and its release opens the box for new words there.
+ * Starts a press of the Text tool at a point of the window: on a line of text
+ * it opens the line's words in the text box; elsewhere on a page that can be
+ * edited the press is kept, and its release opens the box for new words
+ * there.
  */
 static void
 app_text_press(
@@ -4631,7 +6273,7 @@ app_text_press(
 		return;
 	}
 
-	/* A page with a stream that cannot be read cannot be edited (design.md [M5]). */
+	/* A page with a stream that cannot be read cannot be edited. */
 	status = pdf_page_editor_status(editor);
 	if ((status & PDF_EDIT_PAGE_READ_ONLY) != 0U) {
 		app_status(app, "This page cannot be edited: part of it cannot be read");
@@ -4756,7 +6398,7 @@ app_box_edit(
 	if (object.text != NULL)
 		text = object.text;
 
-	/* A line longer than a field holds is edited in a box of several lines, its line ends made spaces when kept (ws177-p012). */
+	/* A line longer than a field holds is edited in a box of several lines, its line ends made spaces when kept. */
 	length = strlen(text);
 	if (length + 1U >= KL_FIELD_MAX) {
 		app->box_height = MAIN_BOX_AREA_HEIGHT;
@@ -4899,9 +6541,9 @@ app_box_rect(
 }
 
 /*
- * Moves the open box to where the page shown now puts it (ws177-p012: the
- * page zoomed or scrolled, by a finger or the keys, or the window sized).
- * Returns 1 when it moved (its frame is then drawn again), 0 otherwise.
+ * Moves the open box to where the page shown now puts it (the page zoomed or
+ * scrolled, by a finger or the keys, or the window sized).  Returns 1 when it
+ * moved (its frame is then drawn again), 0 otherwise.
  */
 static int
 app_box_follow(
@@ -5019,13 +6661,13 @@ app_box_frame(
 
 /*
  * Closes the box keeping its words, as one change, once the page's editor
- * takes them (ws175-p004: the model holds no words the PDF cannot be
- * written with): a line's new words and font, an inserted text's words,
- * font, size and colour, or new words put on the page (and chosen with
- * the Select tool's frame when it is that tool).  Words emptied delete
- * the line or take the inserted text off; words unchanged change nothing.
- * Returns 1 when the box closed, 0 when the editor refused the words (the
- * status says why; the box stays with the keyboard).
+ * takes them (the model holds no words the PDF cannot be written with): a
+ * line's new words and font, an inserted text's words, font, size and colour,
+ * or new words put on the page (and chosen with the Select tool's frame when
+ * it is that tool).  Words emptied delete the line or take the inserted text
+ * off; words unchanged change nothing.  Returns 1 when the box closed, 0 when
+ * the editor refused the words (the status says why; the box stays with the
+ * keyboard).
  */
 static int
 app_box_commit(
@@ -5048,7 +6690,7 @@ app_box_commit(
 		return 1;
 	(void)snprintf(text, sizeof(text), "%s", notes_box_text(&app->box));
 
-	/* A line's words are one line: the line ends a long line's box of several lines took are spaces (ws177-p012). */
+	/* A line's words are one line: the line ends a long line's box of several lines took are spaces. */
 	if (app->box_kind == MAIN_BOX_LINE) {
 		for (index = 0; text[index] != '\0'; index++) {
 			if (text[index] == '\n' || text[index] == '\r')
@@ -5175,9 +6817,9 @@ app_box_commit(
 }
 
 /*
- * Asks the page's editor whether it writes a state's words (notes_page_try_edit):
- * a font missing, characters no font has, or another refusal is shown and
- * logged.  Returns 0 when it does, or an errno value.
+ * Asks the page's editor whether it writes a state's words
+ * (notes_page_try_edit): a font missing, characters no font has, or another
+ * refusal is shown and logged.  Returns 0 when it does, or an errno value.
  */
 static int
 app_box_try(
@@ -5286,6 +6928,9 @@ app_box_keeps(
 	case NOTES_ACTION_FULLSCREEN:
 	case NOTES_ACTION_LEAVE_FULLSCREEN:
 	case NOTES_ACTION_FINGER:
+	case NOTES_ACTION_ZOOM_IN:
+	case NOTES_ACTION_ZOOM_OUT:
+	case NOTES_ACTION_ZOOM_WHOLE:
 		return 1;
 	default:
 		break;
@@ -5296,9 +6941,9 @@ app_box_keeps(
 }
 
 /*
- * Chooses the next font (ws175-p008): the open box's (a line's may go back
- * to its own), the chosen text's as one change once the page's editor
- * takes its words in it, or the Text tool's for the next words.
+ * Chooses the next font: the open box's (a line's may go back to its own),
+ * the chosen text's as one change once the page's editor takes its words in
+ * it, or the Text tool's for the next words.
  */
 static void
 app_text_font(
@@ -5371,10 +7016,10 @@ app_text_font(
 }
 
 /*
- * Makes the text's size smaller or larger by a step (ws175-p008), within
- * MAIN_SIZE_MIN and MAIN_SIZE_MAX: the open box's (new words', an inserted
- * text's), the chosen text's as one change (an inserted text's size, a
- * line sized about its top left), or the Text tool's for the next words.
+ * Makes the text's size smaller or larger by a step, within MAIN_SIZE_MIN and
+ * MAIN_SIZE_MAX: the open box's (new words', an inserted text's), the chosen
+ * text's as one change (an inserted text's size, a line sized about its top
+ * left), or the Text tool's for the next words.
  */
 static void
 app_text_size(
@@ -5451,7 +7096,7 @@ app_text_size(
 	fflush(stdout);
 }
 
-/* Gives the font after one (ws175-p008): Original (a line's own, when it may), Sans, Mono, Japanese, and round again. */
+/* Gives the font after one: Original (a line's own, when it may), Sans, Mono, Japanese, and round again. */
 static unsigned
 app_next_font(
 	unsigned font,
@@ -5586,9 +7231,9 @@ app_buttons_signature(
 }
 
 /*
- * Follows drag and drop with other windows (ws189-p003): the end of Notes'
- * own drag, a picture dragged over the page (answered for the place: a
- * copy, or a move of Notes' own image; nothing off the page), and a drop.
+ * Follows drag and drop with other windows: the end of Notes' own drag, a
+ * picture dragged over the page (answered for the place: a copy, or a move of
+ * Notes' own image; nothing off the page), and a drop.
  */
 static void
 app_dnd(
@@ -5637,11 +7282,11 @@ app_dnd(
 }
 
 /*
- * Drags the chosen image out of the window (ws189-p003): the move within
- * the page is given up (the image stays where it was), and the image goes
- * as a picture ("image/png"), a copy for other windows or a move back
- * onto Notes' own page.  Its PNG is made after the drag starts.  An object
- * that is not an image with its bytes stays in the page's move.
+ * Drags the chosen image out of the window: the move within the page is given
+ * up (the image stays where it was), and the image goes as a picture
+ * ("image/png"), a copy for other windows or a move back onto Notes' own
+ * page.  Its PNG is made after the drag starts.  An object that is not an
+ * image with its bytes stays in the page's move.
  */
 static void
 app_drag_out(
@@ -5705,9 +7350,9 @@ app_drag_out(
 }
 
 /*
- * Takes a picture dropped on the page (ws189-p003): Notes' own image moves
- * to the drop's point; another program's picture is put there as a new
- * image.  The drop is finished with what was done, or given up.
+ * Takes a picture dropped on the page: Notes' own image moves to the drop's
+ * point; another program's picture is put there as a new image.  The drop is
+ * finished with what was done, or given up.
  */
 static void
 app_drop_take(
@@ -5817,10 +7462,10 @@ app_drop_place(
 }
 
 /*
- * Draws where a picture dragged over the page would go (ws189-p003): a
- * frame of the accent, KL_DROP_RING wide around a square a third of the
- * window's shorter side, with the accent faint inside, at the drag's
- * point (as libkeiland's kl_drop_frame looks).
+ * Draws where a picture dragged over the page would go: a frame of the
+ * accent, KL_DROP_RING wide around a square a third of the window's shorter
+ * side, with the accent faint inside, at the drag's point (as libkeiland's
+ * kl_drop_frame looks).
  */
 static void
 app_drop_draw(

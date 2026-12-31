@@ -18,8 +18,9 @@
  * written by an administrator only: an ordinary user's "list -u" looks at the
  * repositories and keeps nothing.
  *
- * "list" prints a line a part of the base system ("kernel", "rootfs") and a
- * line a package, the fields separated by one tab:
+ * "list" writes a row for a part of the base system ("kernel", "rootfs") and a
+ * row for a package, through report.c: anywhere but a person's terminal the
+ * fields are separated by one tab:
  *
  *   NAME  VERSION  AVAILABLE  COMMENT
  *
@@ -28,6 +29,7 @@
  */
 
 #include "pkg.h"
+#include "report.h"
 #include "sysinst.h"
 #include "../../desktop/installer/admin/payload.h"
 #include "../../desktop/installer/admin/pkgcache.h"
@@ -64,7 +66,6 @@ static int sync_target(const char *text, size_t length, const struct release_con
 static void sync_available(int cached, unsigned offered, const struct su_base_state *state, const struct release_asset *target, char *available, size_t capacity);
 static void sync_base_rows(int root_fd, const char *text, size_t length, int cached);
 static void sync_package_rows(const struct pkg_conf *conf, const struct pkg_index *index, int have_index);
-static void sync_print_field(const char *text);
 
 /*
  * Gives the root the package commands work under.
@@ -151,7 +152,7 @@ su_cmd_update(
 	if (error == 0) {
 		free(text);
 		if (kept)
-			printf("releases: %u for this machine\n", count);
+			report_found_releases(count);
 	}
 	close(root_fd);
 
@@ -162,7 +163,7 @@ su_cmd_update(
 	if (error != 0) {
 		failed = 1;
 	} else {
-		printf("index: %lu packages\n", (unsigned long)index.count);
+		report_found_packages((unsigned long)index.count);
 		meta_index_free(&index);
 	}
 
@@ -317,6 +318,7 @@ su_cmd_list(
 
 	/* Then the packages'. */
 	sync_package_rows(&conf, &index, have_index);
+	report_rows_end();
 
 	/* Releases what was read. */
 	if (have_index)
@@ -393,7 +395,7 @@ su_cmd_clean(
 	}
 
 	/* Says how much went. */
-	printf("removed %u files\n", removed + helper_removed);
+	report_cleaned(removed + helper_removed);
 	if (failed)
 		return 1;
 
@@ -699,6 +701,7 @@ sync_base_rows(
 	struct release_asset target;
 	struct su_base_state state;
 	char available[RELEASE_TAG_MAX];
+	char comment[PKG_FIELD_MAX];
 	const char *version;
 	unsigned offered;
 	size_t i;
@@ -731,10 +734,11 @@ sync_base_rows(
 		version = "unknown";
 		if (state.known)
 			version = state.version.tag;
-		printf("%s\t%s\t%s\t%s", parts[i], version, available, comments[i]);
 		if (state.known && state.version.prerelease)
-			printf(" (nightly)");
-		printf("\n");
+			snprintf(comment, sizeof(comment), "%s (nightly)", comments[i]);
+		else
+			snprintf(comment, sizeof(comment), "%s", comments[i]);
+		report_row(parts[i], version, available, comment);
 	}
 }
 
@@ -765,7 +769,7 @@ sync_package_rows(
 	for (i = 0; i < names.count; i++) {
 		error = db_load_meta(conf, names.item[i], &meta);
 		if (error != 0) {
-			printf("%s\t?\t?\t(record damaged)\n", names.item[i]);
+			report_row(names.item[i], "?", "?", "(record damaged)");
 			continue;
 		}
 
@@ -782,30 +786,12 @@ sync_package_rows(
 			}
 		}
 
-		/* The line; the comment may not break it. */
-		printf("%s\t%s\t%s\t", meta.name, meta.version, available);
-		sync_print_field(meta.comment);
-		printf("\n");
+		/* The row; the comment may not break it. */
+		report_row(meta.name, meta.version, available, meta.comment);
 	}
 
 	/* Frees the list. */
 	pkg_names_free(&names);
-}
-
-/* Prints a field with each tab or line end in it as a blank, so that the line keeps its fields. */
-static void
-sync_print_field(
-	const char *text)
-{
-	const char *position;
-
-	/* Each character. */
-	for (position = text; *position != '\0'; position++) {
-		if (*position == '\t' || *position == '\n' || *position == '\r')
-			putchar(' ');
-		else
-			putchar(*position);
-	}
 }
 
 /*

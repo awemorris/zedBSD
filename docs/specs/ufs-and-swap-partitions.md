@@ -96,10 +96,9 @@ which is a check of the contents, not of the type.
 entry's type only to recognise an EFI system partition, and the UEFI loader
 finds the partition by the PARTUUID in the firmware's device path. Neither
 the kernel's table scan nor the loader looks for the UFS or swap type. The
-installer never offers the EFI system partition as a root or swap area, and
-treats the unassigned type (section 3) as holding nothing: it asks before it
-erases any other partition that is chosen. The UFS and swap types are written
-by zedBSD's tools so that other systems and tools recognise the partition, and
+installer makes its own partitions with these types and never takes an existing
+partition as a root or swap area. The UFS and swap types are written by
+zedBSD's tools so that other systems and tools recognise the partition, and
 `diskpart show` and the installer display them.
 
 ## 3. GPT partition types
@@ -122,10 +121,9 @@ specification; zedBSD's tools compare GUIDs without regard to case.
 | FreeBSD boot | `83BD6B9D-7F41-11DC-BE0B-001560B84F0F` | `FreeBSD-boot` |
 | Apple APFS | `7C3457EF-0000-11AA-AA11-00306543ECAC` | `Apple-APFS` |
 
-Any other GUID is printed as `-`. The unassigned type is for partitions the
-installer made and has not given a use yet: it replaces the type with the UFS
-or swap value only when the partition is chosen as the root or a swap area
-(see [installer](installer.md)). No other system claims that value, so such a
+Any other GUID is printed as `-`. The unassigned type marks a partition made
+for zedBSD and given no use. The installer does not make such partitions (see
+[installer](installer.md)); no other system claims that value, so such a
 partition holds nothing another system would miss. A GPT stores the first
 three fields of a GUID in little-endian order, so the bytes on disk differ from
 the text; the tools take care of that.
@@ -135,8 +133,8 @@ the text; the tools take care of that.
 Both formatters take a whole partition device, show what they are about to
 destroy, and ask for an exact phrase typed on input. There is no force option.
 Neither command creates the partition or sets its GPT type: make the partition
-and its type first with `diskpart` (section 6) or with the
-[installer](installer.md).
+and its type first with `diskpart` (section 6). The
+[installer](installer.md) makes and formats its own partitions.
 
 **UFS.**
 
@@ -251,6 +249,9 @@ storage](block-and-storage.md#2-diskpart):
   (`EOPNOTSUPP`), and `diskpart show` marks them as degraded or unsupported.
   A GPT made by Windows normally has the usual 128-byte entries. A disk
   with more than 16 active partitions cannot be edited.
+- **A table whose two copies disagree, or with one damaged copy,** is repaired
+  with `diskpart repair` before it is edited (see [block and
+  storage](block-and-storage.md#2-diskpart)).
 - **Logical sectors** of 512 and 4096 bytes are supported.
 - **An MBR** can be changed with `add` and `delete` (the type is a hexadecimal
   byte); `batch` and the GPT type GUIDs apply to a GPT only. An extended MBR

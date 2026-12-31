@@ -6,8 +6,8 @@
  */
 
 /*
- * Text Editor (WS092): plain UTF-8 text in a Wayland window, drawn on the
- * CPU and shown with Vulkan (plan/ws092/design.md).
+ * Text Editor: plain UTF-8 text in a Wayland window, drawn on the CPU and
+ * shown with Vulkan.
  *
  *   textedit [--display=NAME] [--font=PATH] [--fallback-font=PATH]
  *            [--ui-font=PATH] [--width=N] [--height=N] [--timeout-s=N]
@@ -23,6 +23,7 @@
 
 #include "window.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/typed-log.h"
 
@@ -47,26 +48,31 @@
 #define MAIN_TEXT_REGION	1U
 #define MAIN_DIALOG		2U
 
-/* The Replace panel's widgets (ws128-p003): its two fields and its three buttons. */
+/* The Replace panel's widgets: its two fields and its three buttons. */
 #define MAIN_REPLACE_FIND	3U
 #define MAIN_REPLACE_WITH	4U
 #define MAIN_REPLACE_ONE	5U
 #define MAIN_REPLACE_ALL	6U
 #define MAIN_REPLACE_DONE	7U
 
-/* The Find panel's widgets (BUG-248): its field and its three buttons. */
+/* The Find panel's widgets: its field and its three buttons. */
 #define MAIN_FIND_TEXT		8U
 #define MAIN_FIND_NEXT		9U
 #define MAIN_FIND_PREVIOUS	10U
 #define MAIN_FIND_DONE		11U
 
-/* The bar of editing buttons over the fingers' selection (ws190-p003). */
+/* The bar of editing buttons over the fingers' selection. */
 #define MAIN_TEXT_BAR		12U
 
-/* The Replace panel's size, its distance from the card's top, a field's and a button's height, and the space between rows. */
+/*
+ * The Replace panel's size, its distance from the card's top, the distance
+ * from the card's bottom of its lower place (above the line and column's
+ * chip), a field's and a button's height, and the space between rows.
+ */
 #define MAIN_REPLACE_WIDTH	560
-#define MAIN_REPLACE_HEIGHT	232
+#define MAIN_REPLACE_HEIGHT	220
 #define MAIN_REPLACE_TOP	28
+#define MAIN_REPLACE_BOTTOM	46
 #define MAIN_REPLACE_ROW	36
 #define MAIN_REPLACE_GAP	12
 
@@ -86,9 +92,9 @@
 #define MAIN_IDLE_MS		1000
 
 /*
- * How long READY waits for the keyboard after the first frame
- * (q807-i02): a key typed before the compositor gives the window the keyboard
- * goes nowhere, so READY says the window takes keys, or that this passed.
+ * How long READY waits for the keyboard after the first frame: a key typed
+ * before the compositor gives the window the keyboard goes nowhere, so READY
+ * says the window takes keys, or that this passed.
  */
 #define MAIN_READY_WAIT_MS	2000U
 
@@ -97,6 +103,9 @@
 
 /* The longest window title. */
 #define MAIN_TITLE_MAX		(TE_PATH_MAX + 64)
+
+/* What the window takes dropped: text, inserted, and files, of which the first is opened. */
+#define MAIN_DROPS		(KL_DROP_TEXT | KL_DROP_URIS)
 
 /*
  * What the command line asked for.
@@ -122,15 +131,19 @@ struct main_options {
  */
 static struct te_window main_window;
 
+/* Whether the drag now over the window carries files (a list of URIs); set when it enters. */
+static int main_drop_files;
+
 /* The size frames are drawn at (the presenter's), set when the window opens and when it changes size. */
 static uint32_t main_width;
 static uint32_t main_height;
 
 /*
  * The fingers' input (libkeiland): which part of the window a finger meant,
- * the text view's touch (one finger selects, two scroll) and the scroll,
- * and the bar of editing buttons over the fingers' selection.  It works in
- * the window's pixels, as the editor does (its scale stays KL_SCALE_BASE).
+ * the text view's touch (one finger scrolls, a long press selects, the
+ * handles move the ends) and the scroll, and the bar of editing buttons over
+ * the fingers' selection.  It works in the window's pixels, as the editor
+ * does; kl_ui_set_scale tells it the window's scale.
  * Made with the window, destroyed before it.
  */
 static struct kl_ui *main_input;
@@ -151,9 +164,9 @@ static int main_moving;
 static int main_busy;
 
 /*
- * The Find and Replace panels' fields (BUG-248, ws128-p003): the text to
- * find (both panels') and its replacement, filled from the editor each
- * time a panel opens (the editor's panel_fresh) and kept while it is open.
+ * The Find and Replace panels' fields: the text to find (both panels') and
+ * its replacement, filled from the editor each time a panel opens (the
+ * editor's panel_fresh) and kept while it is open.
  */
 static struct kl_field main_find_field;
 static struct kl_field main_with_field;
@@ -216,10 +229,9 @@ static char main_title[MAIN_TITLE_MAX];
 static struct kl_file_chooser *main_chooser;
 
 /*
- * The application (WS131 p016, libkeiland's kl_app): the connection, its
- * one queue of inputs (the window's, the actions of its menus and
- * controls), and the desktop's appearance, which the editor draws in
- * (draw.c, ws089-p017).
+ * The application (libkeiland's kl_app): the connection, its one queue of
+ * inputs (the window's, the actions of its menus and controls), and the
+ * desktop's appearance, which the editor draws in (draw.c).
  */
 static struct kl_app *main_kl;
 
@@ -249,6 +261,8 @@ static void main_opened(void);
 static void main_recent_refresh(void);
 static void main_recent_follow(void);
 static void main_replace_panel(uint64_t now_us, const struct kl_style *style, const struct kl_rect *area);
+static void main_float_panel(const struct kl_style *style, const struct kl_rect *panel);
+static void main_panel_place(const struct kl_rect *area, int height, struct kl_rect *panel);
 static void main_find_panel(uint64_t now_us, const struct kl_style *style, const struct kl_rect *area);
 static void main_panel_find_text(char *text, size_t size);
 static void main_host(struct te_app *app);
@@ -260,6 +274,7 @@ static void main_context_menu(void *data, int x, int y);
 static int main_choose(void *data, int saving, const char *folder, const char *name);
 static int main_drag_text(void *data, const char *text, size_t length);
 static void main_drop_event(const struct kl_window_event *event);
+static void main_drop_uris(const struct kl_window_event *event, char *list, size_t length);
 static void main_window_event(const struct kl_window_event *event);
 static void main_fingers(uint64_t now_us);
 static unsigned main_bar(void);
@@ -272,6 +287,8 @@ static void main_text_mode(void);
 static int main_resize(void);
 static void main_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void main_appearance_changed(void);
+static void main_words_open(const char *language);
+static void main_language(const char *language);
 static void main_action(const struct kl_window_event *event);
 static void main_rescale(unsigned scale);
 static void main_touch(const struct kl_window_event *event);
@@ -330,9 +347,12 @@ main(
 		return 1;
 	}
 
+	/* The words in the desktop's language, before the window's title. */
+	main_words_open(kl_app_language(main_kl));
+
 	/* The window, its frames shown with Vulkan. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Text Editor";
+	window_options.title = kl_tr("Text Editor");
 	window_options.width = options.width;
 	window_options.height = options.height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -347,8 +367,8 @@ main(
 
 	/*
 	 * The window follows the compositor's scale: its frames are drawn in
-	 * its pixels (KL_WINDOW_SCALE draws the text and the widgets again at a
-	 * new one).  A compositor without the fractional scale shows it at
+	 * its pixels (KL_WINDOW_SCALE draws the text and the widgets again at
+	 * a new one).  A compositor without the fractional scale shows it at
 	 * 100 %, enlarged.
 	 */
 	error = kl_window_follow_scale(main_window.kui);
@@ -366,8 +386,8 @@ main(
 		return 1;
 	}
 
-	/* Text dragged from other windows is taken (ws189-p003). */
-	error = kl_window_accept_drops(main_window.kui, KL_DROP_TEXT);
+	/* Text and files dragged from other windows are taken. */
+	error = kl_window_accept_drops(main_window.kui, MAIN_DROPS);
 	if (error != 0)
 		te_log("DND none errno=%d", error);
 
@@ -377,7 +397,8 @@ main(
 	main_host(&main_app);
 	main_app.glass = te_glass_open(&main_glass, &main_window, &main_app, kl_window_see_through(main_window.kui));
 
-	/* The file given on the command line. */
+	/* The file given on the command line, once the editor has the time: a file that cannot be opened says why for a while from now. */
+	main_app.now = te_clock();
 	if (options.file != NULL)
 		(void)te_app_open(&main_app, options.file);
 
@@ -396,8 +417,8 @@ main(
 		kl_ui_set_scale(main_panel_input, main_app.scale);
 
 	/*
-	 * The menus, shown in the titlebar's menu bar (BUG-248: the window
-	 * gives no titlebar controls, so the compositor shows its menu); a window
+	 * The menus, shown in the titlebar's menu bar (the window gives no
+	 * titlebar controls, so the compositor shows its menu); a window
 	 * without them goes on with its keys.
 	 */
 	main_state(&state);
@@ -677,7 +698,7 @@ main_loop(
 				timeout = due;
 		}
 
-		/* Waits (a key held repeats within, after its release if that came, BUG-111); a lost connection ends the run. */
+		/* Waits (a key held repeats within, after its release if that came); a lost connection ends the run. */
 		status = kl_app_dispatch(main_kl, timeout);
 		if (status != 0) {
 			te_log("DONE reason=disconnected");
@@ -693,6 +714,8 @@ main_loop(
 			taken = kl_app_take(main_kl, &app_event);
 			if (taken == 0)
 				break;
+			if (app_event.kind == KL_APP_LANGUAGE)
+				main_language(app_event.language);
 			if (app_event.kind == KL_APP_THEME)
 				main_appearance_changed();
 			if (app_event.kind == KL_APP_WINDOW && app_event.window == main_window.kui)
@@ -802,7 +825,7 @@ main_frame(void)
 		te_draw(&main_app, &main_canvas);
 		main_handles_draw();
 
-		/* The bar of editing buttons over the selection, laid out by the fingers' input (ws190-p003). */
+		/* The bar of editing buttons over the selection, laid out by the fingers' input. */
 		if (main_app.bar.count != 0U && main_widgets_text) {
 			style.canvas = &main_handles;
 			style.text = &main_widgets;
@@ -858,7 +881,7 @@ main_overlay(
 	struct te_rect card;
 	const char *const *labels;
 	const char *words;
-	char title[TE_PATH_MAX + 64];
+	char title[TE_PATH_MAX + 256];
 	int answer;
 	int count;
 	int taken;
@@ -883,13 +906,13 @@ main_overlay(
 	if (main_app.dialog == TE_DIALOG_NONE || main_panel_input == NULL)
 		return;
 
-	/* Edit > Replace's panel is a dialog of fields (ws128-p003). */
+	/* Edit > Replace's panel is a dialog of fields. */
 	if (main_app.dialog == TE_DIALOG_REPLACE) {
 		main_replace_panel(now_us, &style, &area);
 		return;
 	}
 
-	/* Edit > Find's panel too (BUG-248). */
+	/* Edit > Find's panel too. */
 	if (main_app.dialog == TE_DIALOG_FIND) {
 		main_find_panel(now_us, &style, &area);
 		return;
@@ -999,9 +1022,8 @@ main_state(
 
 /*
  * Tells the window's editing state -- a selection, something to paste,
- * something to undo or redo -- which the on-screen keyboard's editing
- * buttons follow (KL_VERSION 18, ws102-p023); the library sends it only
- * when it changed.
+ * something to undo or redo -- which the on-screen keyboard's editing buttons
+ * follow (KL_VERSION 18); the library sends it only when it changed.
  */
 static void
 main_edit_state(
@@ -1032,6 +1054,7 @@ main_title_refresh(void)
 {
 	char title[MAIN_TITLE_MAX];
 	const char *mark;
+	size_t length;
 	int modified;
 	int same;
 
@@ -1040,7 +1063,9 @@ main_title_refresh(void)
 	mark = "";
 	if (modified)
 		mark = "\xe2\x80\xa2 ";
-	snprintf(title, sizeof(title), "%s%s \xe2\x80\x94 Text Editor", mark, te_app_name(&main_app));
+	snprintf(title, sizeof(title), "%s", mark);
+	length = strlen(title);
+	(void)kl_tr_format(title + length, sizeof(title) - length, kl_tr("{1} \xe2\x80\x94 Text Editor"), te_app_name(&main_app), (const char *)NULL);
 
 	/* Sent only when it differs. */
 	same = strcmp(title, main_title);
@@ -1077,9 +1102,9 @@ main_opened(void)
 }
 
 /*
- * Reads File > Open Recent again when another program changed the recent
- * list since it was read (ws177-p008: emptied by Files, stopped by
- * Settings), as the window gets the keyboard.
+ * Reads File > Open Recent again when another program changed the recent list
+ * since it was read (emptied by Files, stopped by Settings), as the window
+ * gets the keyboard.
  */
 static void
 main_recent_follow(void)
@@ -1103,8 +1128,8 @@ main_recent_follow(void)
 
 /*
  * Reads the files Text Editor used from libkeiland's recent list, newest
- * first and at most TE_RECENT_MAX (ws128-p003), notes which are still
- * there, and shows them in File > Open Recent.
+ * first and at most TE_RECENT_MAX, notes which are still there, and shows
+ * them in File > Open Recent.
  */
 static void
 main_recent_refresh(void)
@@ -1147,12 +1172,75 @@ main_recent_refresh(void)
 	te_menu_recent(&main_menu, &main_app);
 }
 
+/* Draws the ground of a panel over the text: solid, as the text under it would show through a glass one. */
+static void
+main_float_panel(
+	const struct kl_style *style,
+	const struct kl_rect *panel)
+{
+	struct kl_style solid;
+
+	/* The window's look without its glass. */
+	solid = *style;
+	solid.glass = 0;
+	kl_panel(&solid, panel, 0);
+}
+
+/*
+ * Places the Find or the Replace panel in the middle of the card, narrower
+ * in a narrow window: near the top, or near the bottom when it would cover
+ * the caret, which is at the place found.  It stays where it is until it
+ * covers the caret and the other place would not, so that its buttons keep
+ * still under the pointer.
+ */
+static void
+main_panel_place(
+	const struct kl_rect *area,
+	int height,
+	struct kl_rect *panel)
+{
+	static int low;
+	struct te_rect pixels;
+	struct kl_rect caret;
+	int places[2];
+	int covers[2];
+	int index;
+
+	/* Its size, and the middle of the card. */
+	panel->width = MAIN_REPLACE_WIDTH;
+	if (panel->width > area->width - 32)
+		panel->width = area->width - 32;
+	panel->height = height;
+	panel->x = area->x + (area->width - panel->width) / 2;
+
+	/* The two places, and whether each would cover the caret's row. */
+	te_app_caret_rect(&main_app, &pixels);
+	main_units_rect(&pixels, &caret);
+	places[0] = area->y + MAIN_REPLACE_TOP;
+	places[1] = area->y + area->height - MAIN_REPLACE_BOTTOM - height;
+	for (index = 0; index < 2; index++) {
+		covers[index] = 0;
+		if (caret.y < places[index] + height && caret.y + caret.height > places[index])
+			covers[index] = 1;
+	}
+
+	/* A card with no room for a lower place keeps the panel at its top. */
+	if (places[1] <= places[0]) {
+		low = 0;
+	} else if (covers[low] != 0 && covers[1 - low] == 0) {
+		low = 1 - low;
+	}
+
+	/* The place kept. */
+	panel->y = places[low];
+}
+
 /*
  * Draws Edit > Replace's panel over the card and carries out what was done
- * with it (ws128-p003): the text to find and its replacement, Replace (or
- * Enter in the replacement) replaces the place found and selects the next,
- * Replace All replaces every place as one undo step, Enter in the text to
- * find finds the next place, and Done or Esc closes the panel.
+ * with it: the text to find and its replacement, Replace (or Enter in the
+ * replacement) replaces the place found and selects the next, Replace All
+ * replaces every place as one undo step, Enter in the text to find finds the
+ * next place, and Done or Esc closes the panel.
  */
 static void
 main_replace_panel(
@@ -1169,10 +1257,10 @@ main_replace_panel(
 	int replace_one;
 	int replace_all;
 	int done;
-	int width;
 	int top;
 	int taken;
 	char room[TYPED_LOG_ROOM];
+	const char *word;
 	const char *said;
 
 	/* Opened just now: the text to find is the selection (a short one on one line) or the last, the replacement the last. */
@@ -1194,38 +1282,35 @@ main_replace_panel(
 		te_log("REPLACE open find=%s", said);
 	}
 
-	/* The panel near the card's top, in its middle, narrower in a narrow window. */
-	width = MAIN_REPLACE_WIDTH;
-	if (width > area->width - 32)
-		width = area->width - 32;
-	panel.x = area->x + (area->width - width) / 2;
-	panel.y = area->y + MAIN_REPLACE_TOP;
-	panel.width = width;
-	panel.height = MAIN_REPLACE_HEIGHT;
+	/* The panel, where it does not cover the place found. */
+	main_panel_place(area, MAIN_REPLACE_HEIGHT, &panel);
 
 	/* The frame of input of its own: the panel, the two fields and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
-	kl_panel(style, &panel, 0);
-	top = kl_card(style, &panel, "Replace", "The next place found is selected; Replace All can be undone at once.");
+	main_float_panel(style, &panel);
+	top = kl_card(style, &panel, kl_tr("Replace"), kl_tr("Undo takes back a whole Replace All."));
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
 	rect.height = MAIN_REPLACE_ROW;
 	rect.y = top;
-	find_flags = kl_field(main_panel_input, style, MAIN_REPLACE_FIND, &rect, &main_find_field, "Find");
+	find_flags = kl_field(main_panel_input, style, MAIN_REPLACE_FIND, &rect, &main_find_field, kl_tr("Find"));
 	rect.y = top + MAIN_REPLACE_ROW + MAIN_REPLACE_GAP;
-	with_flags = kl_field(main_panel_input, style, MAIN_REPLACE_WITH, &rect, &main_with_field, "Replace with");
+	with_flags = kl_field(main_panel_input, style, MAIN_REPLACE_WITH, &rect, &main_with_field, kl_tr("Replace with"));
 
 	/* The buttons at the bottom right: Replace (the default), Replace All, Done. */
 	rect.y = top + 2 * (MAIN_REPLACE_ROW + MAIN_REPLACE_GAP) + 4;
-	rect.width = kl_button_width(style, "Replace");
+	word = kl_tr("Replace");
+	rect.width = kl_button_width(style, word);
 	rect.x = panel.x + panel.width - 20 - rect.width;
-	replace_one = kl_button(main_panel_input, style, MAIN_REPLACE_ONE, &rect, "Replace", KL_BUTTON_PRIMARY);
-	rect.width = kl_button_width(style, "Replace All");
+	replace_one = kl_button(main_panel_input, style, MAIN_REPLACE_ONE, &rect, word, KL_BUTTON_PRIMARY);
+	word = kl_tr("Replace All");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	replace_all = kl_button(main_panel_input, style, MAIN_REPLACE_ALL, &rect, "Replace All", 0U);
-	rect.width = kl_button_width(style, "Done");
+	replace_all = kl_button(main_panel_input, style, MAIN_REPLACE_ALL, &rect, word, 0U);
+	word = kl_tr("Done");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	done = kl_button(main_panel_input, style, MAIN_REPLACE_DONE, &rect, "Done", 0U);
+	done = kl_button(main_panel_input, style, MAIN_REPLACE_DONE, &rect, word, 0U);
 	main_moving = kl_ui_end(main_panel_input, now_us);
 
 	/* A key no widget took: Esc closes the panel, anything else is nothing. */
@@ -1265,11 +1350,10 @@ main_replace_panel(
 }
 
 /*
- * Draws Edit > Find's panel over the card and carries out what was done
- * with it (BUG-248, in place of the titlebar's find field): the text to
- * find is found as it is typed, Next (or Enter) and Previous go on to the
- * next and the one before, and Done or Esc closes the panel with the place
- * found selected.
+ * Draws Edit > Find's panel over the card and carries out what was done with
+ * it (in place of the titlebar's find field): the text to find is found as it
+ * is typed, Next (or Enter) and Previous go on to the next and the one
+ * before, and Done or Esc closes the panel with the place found selected.
  */
 static void
 main_find_panel(
@@ -1285,10 +1369,10 @@ main_find_panel(
 	int next;
 	int previous;
 	int done;
-	int width;
 	int top;
 	int taken;
 	char room[TYPED_LOG_ROOM];
+	const char *word;
 	const char *said;
 
 	/* Opened just now: the text to find is the selection (a short one on one line) or the last, with the keyboard. */
@@ -1303,36 +1387,33 @@ main_find_panel(
 		te_log("FIND open find=%s", said);
 	}
 
-	/* The panel near the card's top, in its middle, narrower in a narrow window. */
-	width = MAIN_REPLACE_WIDTH;
-	if (width > area->width - 32)
-		width = area->width - 32;
-	panel.x = area->x + (area->width - width) / 2;
-	panel.y = area->y + MAIN_REPLACE_TOP;
-	panel.width = width;
-	panel.height = MAIN_FIND_HEIGHT;
+	/* The panel, where it does not cover the place found. */
+	main_panel_place(area, MAIN_FIND_HEIGHT, &panel);
 
 	/* The frame of input of its own: the panel, the field and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
-	kl_panel(style, &panel, 0);
-	top = kl_card(style, &panel, "Find", "The place found is selected as you type; Next and Previous go on.");
+	main_float_panel(style, &panel);
+	top = kl_card(style, &panel, kl_tr("Find"), kl_tr("The place found is selected as you type."));
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
 	rect.height = MAIN_REPLACE_ROW;
 	rect.y = top;
-	find_flags = kl_field(main_panel_input, style, MAIN_FIND_TEXT, &rect, &main_find_field, "Find");
+	find_flags = kl_field(main_panel_input, style, MAIN_FIND_TEXT, &rect, &main_find_field, kl_tr("Find"));
 
 	/* The buttons at the bottom right: Next (the default), Previous, Done. */
 	rect.y = top + MAIN_REPLACE_ROW + MAIN_REPLACE_GAP + 4;
-	rect.width = kl_button_width(style, "Next");
+	word = kl_tr("Next");
+	rect.width = kl_button_width(style, word);
 	rect.x = panel.x + panel.width - 20 - rect.width;
-	next = kl_button(main_panel_input, style, MAIN_FIND_NEXT, &rect, "Next", KL_BUTTON_PRIMARY);
-	rect.width = kl_button_width(style, "Previous");
+	next = kl_button(main_panel_input, style, MAIN_FIND_NEXT, &rect, word, KL_BUTTON_PRIMARY);
+	word = kl_tr("Previous");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	previous = kl_button(main_panel_input, style, MAIN_FIND_PREVIOUS, &rect, "Previous", 0U);
-	rect.width = kl_button_width(style, "Done");
+	previous = kl_button(main_panel_input, style, MAIN_FIND_PREVIOUS, &rect, word, 0U);
+	word = kl_tr("Done");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	done = kl_button(main_panel_input, style, MAIN_FIND_DONE, &rect, "Done", 0U);
+	done = kl_button(main_panel_input, style, MAIN_FIND_DONE, &rect, word, 0U);
 	main_moving = kl_ui_end(main_panel_input, now_us);
 
 	/* A key no widget took: Esc closes the panel, anything else is nothing. */
@@ -1425,9 +1506,9 @@ main_host(
 
 /*
  * Starts a drag of the selection's text out of the window, from the press
- * that started it (ws189-p003); while it goes on the window takes no drop,
- * so that the window's own drag over it shows nothing.  Returns 0 when the
- * drag started, or an errno value.
+ * that started it; while it goes on the window takes no drop, so that the
+ * window's own drag over it shows nothing.  Returns 0 when the drag started,
+ * or an errno value.
  */
 static int
 main_drag_text(
@@ -1460,10 +1541,11 @@ main_drag_text(
 }
 
 /*
- * Takes drag and drop's inputs (ws189-p003): a drag of text over the
- * window shows where it would go and is answered for that place, a drop
- * inserts it there, and the end of the window's own drag lets the window
- * take drops again.
+ * Takes drag and drop's inputs: a drag of text over the window shows where
+ * it would go and is answered for that place, and a drop inserts it there;
+ * a drag of files is taken anywhere in the window and a drop opens the
+ * first one; the end of the window's own drag lets the window take drops
+ * again.
  */
 static void
 main_drop_event(
@@ -1477,12 +1559,33 @@ main_drop_event(
 	char length_room[TYPED_LOG_ROOM];
 	const char *said_length;
 
+	/* What the drag carries (files, as a list of URIs, or text) is told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER) {
+		main_drop_files = 0;
+		if ((event->code & KL_DROP_URIS) != 0U)
+			main_drop_files = 1;
+	}
+
 	/* Each of the drag and drop inputs. */
 	switch (event->kind) {
 	case KL_WINDOW_DROP_ENTER:
 	case KL_WINDOW_DROP_MOTION:
-		/* Over the text it is taken as a copy; elsewhere not. */
-		taken = te_app_drop_over(&main_app, (int)event->x, (int)event->y);
+		/*
+		 * Files are taken anywhere in the window, without a caret,
+		 * unless a dialog or the chooser is up or the drag is the
+		 * window's own.  Text is taken as a copy over the text, not
+		 * elsewhere.
+		 */
+		if (main_drop_files) {
+			te_app_drop_leave(&main_app);
+			taken = 0;
+			if (main_app.dialog == TE_DIALOG_NONE && !main_app.choosing && !main_app.dragging_out)
+				taken = 1;
+		} else {
+			taken = te_app_drop_over(&main_app, (int)event->x, (int)event->y);
+		}
+
+		/* The answer. */
 		if (taken) {
 			kl_window_answer_drop(main_window.kui, KL_DND_COPY, KL_DND_COPY);
 		} else {
@@ -1495,8 +1598,14 @@ main_drop_event(
 		te_app_drop_leave(&main_app);
 		break;
 	case KL_WINDOW_DROP:
-		/* The text, inserted where the caret was; the drop finished as a copy, or given up. */
+		/* What was dropped, read: a list of files, or text. */
 		error = kl_window_receive_drop(main_window.kui, &text, &length, &type);
+		if (error == 0 && type == KL_DROP_URIS) {
+			main_drop_uris(event, text, length);
+			break;
+		}
+
+		/* The text, inserted where the caret was; the drop finished as a copy, or given up. */
 		if (error != 0 || type != KL_DROP_TEXT || !main_app.drop_over) {
 			te_log("DND drop refused errno=%d type=%u", error, type);
 			free(text);
@@ -1515,12 +1624,76 @@ main_drop_event(
 	case KL_WINDOW_DRAG_DONE:
 		/* The window's own drag ended: it takes drops again. */
 		te_app_drag_done(&main_app);
-		(void)kl_window_accept_drops(main_window.kui, KL_DROP_TEXT);
+		(void)kl_window_accept_drops(main_window.kui, MAIN_DROPS);
 		te_log("DND drag done dropped=%u", event->code);
 		break;
 	default:
 		break;
 	}
+}
+
+/*
+ * Takes a dropped list of URIs, which it frees: the first file of this
+ * machine in it is opened; a list that names none (a link) is inserted as
+ * the text it is, where the pointer is over the text.  Nothing is taken
+ * under a dialog or the chooser.
+ */
+static void
+main_drop_uris(
+	const struct kl_window_event *event,
+	char *list,
+	size_t length)
+{
+	char path[TE_PATH_MAX];
+	unsigned files;
+	int taken;
+	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
+
+	/* A dialog that came up during the drag keeps what it asks about. */
+	if (main_app.dialog != TE_DIALOG_NONE || main_app.choosing || main_app.dragging_out) {
+		te_log("DND drop refused errno=%d type=%u", EBUSY, KL_DROP_URIS);
+		free(list);
+		kl_window_finish_drop(main_window.kui, 0U);
+		return;
+	}
+
+	/* The first file of this machine the list names. */
+	error = dp_first_path(list, length, path, sizeof(path), &files);
+	te_log("DROP files=%u error=%d", files, error);
+
+	/* A file: the source is let go before it is read. */
+	if (error == 0) {
+		free(list);
+		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+		te_app_drop_file(&main_app, path);
+		return;
+	}
+
+	/* A list that names a file which cannot be given is given up. */
+	if (error != ENOENT) {
+		free(list);
+		kl_window_finish_drop(main_window.kui, 0U);
+		return;
+	}
+
+	/* A link: its text without the last line's end, inserted where the pointer is over the text. */
+	while (length > 0U && (list[length - 1U] == '\n' || list[length - 1U] == '\r'))
+		length--;
+	taken = te_app_drop_over(&main_app, (int)event->x, (int)event->y);
+	if (!taken) {
+		free(list);
+		kl_window_finish_drop(main_window.kui, 0U);
+		return;
+	}
+
+	/* Inserted, and finished as a copy. */
+	te_app_drop_text(&main_app, list, length);
+	free(list);
+	kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+	said_length = typed_log_bytes(length_room, length);
+	te_log("DND drop%s", said_length);
 }
 
 /* Copies text to the clipboard. */
@@ -1631,6 +1804,8 @@ main_choose(
 		main_chosen
 	};
 	struct te_window *window;
+	struct kl_file_filter filters[sizeof(main_filters) / sizeof(main_filters[0])];
+	size_t index;
 
 	/* A chooser left open goes first (one at a time). */
 	window = data;
@@ -1648,8 +1823,11 @@ main_choose(
 	/* The editor's mark on the chooser, its folder, its filters and the interface's font. */
 	options.application = MAIN_APPLICATION;
 	options.folder = folder;
-	options.filters = main_filters;
-	options.filter_count = sizeof(main_filters) / sizeof(main_filters[0]);
+	memcpy(filters, main_filters, sizeof(filters));
+	for (index = 0; index < sizeof(filters) / sizeof(filters[0]); index++)
+		filters[index].label = kl_tr(filters[index].label);
+	options.filters = filters;
+	options.filter_count = sizeof(filters) / sizeof(filters[0]);
 	options.filter = 0;
 	options.font = main_ui_font;
 
@@ -1711,7 +1889,7 @@ main_window_event(
 	main_window.pointer_y = (int)event->y;
 	main_window.modifiers = event->modifiers;
 
-	/* Drag and drop with other windows, also under a dialog (which answers it as not taken, ws189-p003). */
+	/* Drag and drop with other windows, also under a dialog (which answers it as not taken). */
 	if (event->kind == KL_WINDOW_DROP_ENTER ||
 	    event->kind == KL_WINDOW_DROP_MOTION ||
 	    event->kind == KL_WINDOW_DROP_LEAVE ||
@@ -1757,7 +1935,7 @@ main_window_event(
 		input->axis_us = event->time_us;
 		break;
 	case KL_WINDOW_AXIS_STOP:
-		/* A touch pad's fingers lifted (ws090-p019), at the compositor's time. */
+		/* A touch pad's fingers lifted, at the compositor's time. */
 		input = te_window_push(&main_window, TE_EVENT_AXIS_STOP);
 		if (input == NULL)
 			break;
@@ -1924,7 +2102,7 @@ main_dialog_event(
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:
 	case KL_WINDOW_TEXT_DELETE:
-		/* An input method's text, for the dialog's field with the keyboard (ws090-p022). */
+		/* An input method's text, for the dialog's field with the keyboard. */
 		(void)kl_ui_window_input(main_panel_input, event);
 		break;
 	case KL_WINDOW_AXIS:
@@ -1961,7 +2139,7 @@ main_fingers(
 		return;
 	}
 
-	/* A dialog records its own frame of the input (main_overlay); the bar is not drawn under it (ws190-p003). */
+	/* A dialog records its own frame of the input (main_overlay); the bar is not drawn under it. */
 	if (main_app.dialog != TE_DIALOG_NONE) {
 		main_app.bar.count = 0;
 		main_bar_log();
@@ -2007,6 +2185,36 @@ main_fingers(
 	(void)te_app_sync_scroll(&main_app, now_us);
 }
 
+/* Reads the words of a language (a failure leaves them in English). */
+static void
+main_words_open(
+	const char *language)
+{
+	int error;
+
+	/* The editor's catalog and the shared one. */
+	error = kl_tr_open("textedit", language);
+	if (error != 0)
+		te_log("LANGUAGE error=%d", error);
+}
+
+/* The desktop's language changed: the words, the title, the menus and the frame follow. */
+static void
+main_language(
+	const char *language)
+{
+	/* The words. */
+	main_words_open(language);
+
+	/* The title is sent again whatever it was. */
+	main_title[0] = '\0';
+	main_title_refresh();
+
+	/* The menus, and a new frame. */
+	te_menu_language(&main_menu);
+	main_app.dirty = 1;
+}
+
 /* Takes the desktop's new appearance: the editor is drawn again in its colours. */
 static void
 main_appearance_changed(void)
@@ -2020,8 +2228,8 @@ main_appearance_changed(void)
 }
 
 /*
- * Carries out an item of the menus: Select All (the compositor takes Ctrl+A for
- * the menu) selects the focused field of the Find or Replace panel; any
+ * Carries out an item of the menus: Select All (the compositor takes Ctrl+A
+ * for the menu) selects the focused field of the Find or Replace panel; any
  * other action is the editor's.
  */
 static void
@@ -2045,10 +2253,9 @@ main_action(
 }
 
 /*
- * Lays the bar of editing buttons out over the fingers' selection and
- * records its buttons in the fingers' input's frame (ws190-p003, plan/ws190/
- * phase001/phase.md section 3): Cut, Copy, Paste and Select All as they
- * apply, above the selection within the window less the on-screen
+ * Lays the bar of editing buttons out over the fingers' selection and records
+ * its buttons in the fingers' input's frame: Cut, Copy, Paste and Select All
+ * as they apply, above the selection within the window less the on-screen
  * keyboard.  Reports the button pressed since the last frame, 0 for none.
  */
 static unsigned
@@ -2144,9 +2351,9 @@ main_bar(void)
 }
 
 /*
- * Carries out a button of the bar (ws190-p003): Copy keeps the selection
- * and hides the bar; Cut and Paste leave a caret, the fingers' handles and
- * bar gone; Select All selects the whole text as the fingers' selection.
+ * Carries out a button of the bar: Copy keeps the selection and hides the
+ * bar; Cut and Paste leave a caret, the fingers' handles and bar gone; Select
+ * All selects the whole text as the fingers' selection.
  */
 static void
 main_bar_press(

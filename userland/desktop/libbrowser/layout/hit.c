@@ -70,6 +70,9 @@
 #define LIST_BLOCK	3
 #define LIST_KINDS	4
 
+/* The farthest a point is put back from a transform's origin (layout units; half of what one counts). */
+#define HIT_REACH_MAX	1073741824.0f
+
 /*
  * The topmost box under a point found so far in each painting phase of a
  * flow: in-flow blocks paint first, floats over them, and inline blocks and
@@ -436,7 +439,7 @@ cover_walk(
 	int within;
 
 	/* What is not painted, or too deep to be laid out. */
-	if (cover->covered || depth > LAYOUT_DEPTH_MAX || box->anchor_hidden || box->style->opacity <= 0.0f)
+	if (cover->covered || depth > LAYOUT_DEPTH_MAX || layout_box_unseen(box) || box->style->opacity <= 0.0f)
 		return;
 
 	/* The box itself and what is inside it paint over nothing of it. */
@@ -641,7 +644,7 @@ cover_hidden(
 	const struct layout_box *around;
 
 	for (around = box; around != NULL; around = around->parent) {
-		if (around->anchor_hidden || around->style->opacity <= 0.0f)
+		if (layout_box_unseen(around) || around->style->opacity <= 0.0f)
 			return 1;
 	}
 	return 0;
@@ -681,7 +684,7 @@ cover_map(
 	layout_unit bounds[4];
 	int index;
 
-	for (around = box; around != NULL; around = around->parent) {
+	for (around = box; around != NULL; around = layout_map_above(around)) {
 		if (!layout_paint_map(around, &map))
 			continue;
 		for (index = 0; index < 4; index++)
@@ -778,7 +781,7 @@ list_ordered(
 		status = list_unit(tree, tree->root, x, y, 0, 1, boxes);
 	for (index = flow_index; status == 0 && index > 0; index--)
 		status = list_turn(tree, &order[index - 1U], x, y, boxes, &hint);
-	if (status == 0 && !tree->root->anchor_hidden && hit_target(tree, tree->root) && hit_inside(tree->root, x, y))
+	if (status == 0 && !layout_box_unseen(tree->root) && hit_target(tree, tree->root) && hit_inside(tree->root, x, y))
 		status = wb_vector_push(boxes, &tree->root);
 	return status;
 }
@@ -817,7 +820,7 @@ list_turn(
 		return list_unit(tree, box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
 
 	/* The background turn: the box itself, when its border box holds the point where its scale puts it. */
-	if (box->anchor_hidden || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) || hit_clip_path_out(tree, box, x, y))
+	if (layout_box_unseen(box) || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) || hit_clip_path_out(tree, box, x, y))
 		return 0;
 	return wb_vector_push(boxes, &box);
 }
@@ -895,7 +898,7 @@ list_walk(
 	int far;
 
 	/* What hit_flow_block leaves out. */
-	if (box->anchor_hidden || depth > LAYOUT_DEPTH_MAX)
+	if (layout_box_unseen(box) || depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
@@ -1690,7 +1693,7 @@ hit_replaced_turn(
 
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
-	if (block == NULL || box->anchor_hidden)
+	if (block == NULL || layout_box_unseen(box))
 		return NULL;
 	return hit_lines(tree, block, x, y, NULL, NULL, box, 0, block->line_count);
 }
@@ -1727,7 +1730,7 @@ hit_inline_turn(
 
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
-	if (block == NULL || box->anchor_hidden)
+	if (block == NULL || layout_box_unseen(box))
 		return NULL;
 	found = hit_inline_floats(tree, block, box, x, y, 1);
 	if (found == NULL) {
@@ -1770,7 +1773,7 @@ hit_list_inline_turn(
 
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
-	if (block == NULL || box->anchor_hidden)
+	if (block == NULL || layout_box_unseen(box))
 		return 0;
 	status = 0;
 	text = NULL;
@@ -1848,7 +1851,7 @@ hit_flow_block(
 	int far;
 
 	/* A box position-visibility hides cannot be hit. */
-	if (box->anchor_hidden)
+	if (layout_box_unseen(box))
 		return;
 
 	/* Stops at the depth the layout stops at, and at boxes that are not blocks. */
@@ -2205,7 +2208,7 @@ hit_any_flow(
 		return NULL;
 
 	/* A box position-visibility hides cannot be hit. */
-	if (box->anchor_hidden)
+	if (layout_box_unseen(box))
 		return NULL;
 
 	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing, nor outside its clip-path). */
@@ -2422,7 +2425,7 @@ hit_turn(
 	}
 
 	/* The background: the box itself when its border box holds the point and a block is wanted. */
-	if (what != HIT_ANY || box->anchor_hidden || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) ||
+	if (what != HIT_ANY || layout_box_unseen(box) || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) ||
 	    hit_clip_path_out(tree, box, x, y))
 		return NULL;
 	return box;
@@ -2792,7 +2795,7 @@ hit_target(
 	const struct layout_box *around;
 
 	/* What the box's own style refuses. */
-	if (box->style->pointer_events != 0 || box->style->visibility != 0 || box->style->inert != 0)
+	if (box->style->pointer_events == CSS_POINTER_NONE || box->style->visibility != 0 || box->style->inert != 0)
 		return 0;
 
 	/* Nothing blocks the document. */
@@ -2884,10 +2887,29 @@ hit_unscale(
 	float determinant;
 	float dx;
 	float dy;
+	float back_x;
+	float back_y;
+	float at_x;
+	float at_y;
+	int found;
 
 	/* A box that the painting does not map. */
 	if (!layout_paint_map(box, &map))
 		return 1;
+
+	/* One seen in perspective: the point is mapped back through the division. */
+	if (map.e != 0.0f || map.f != 0.0f || map.g != 0.0f || map.h != 0.0f) {
+		found = layout_map_back(&map, (float)*x, (float)*y, &at_x, &at_y);
+		if (!found)
+			return 0;
+
+		/* A box pressed almost flat: the point is farther out than a box reaches (or than a layout unit counts). */
+		if (!(fabsf(at_x - (float)map.origin_x) < HIT_REACH_MAX) || !(fabsf(at_y - (float)map.origin_y) < HIT_REACH_MAX))
+			return 0;
+		*x = (layout_unit)at_x;
+		*y = (layout_unit)at_y;
+		return 1;
+	}
 
 	/* One mapped to nothing covers no point. */
 	determinant = map.a * map.d - map.b * map.c;
@@ -2895,8 +2917,14 @@ hit_unscale(
 		return 0;
 	dx = (float)(*x - map.origin_x);
 	dy = (float)(*y - map.origin_y);
-	*x = map.origin_x + (layout_unit)((map.d * dx - map.c * dy) / determinant);
-	*y = map.origin_y + (layout_unit)((map.a * dy - map.b * dx) / determinant);
+	back_x = (map.d * dx - map.c * dy) / determinant;
+	back_y = (map.a * dy - map.b * dx) / determinant;
+
+	/* A box pressed almost flat: the point is farther out than a box reaches (or than a layout unit counts). */
+	if (!(fabsf(back_x) < HIT_REACH_MAX) || !(fabsf(back_y) < HIT_REACH_MAX))
+		return 0;
+	*x = map.origin_x + (layout_unit)back_x;
+	*y = map.origin_y + (layout_unit)back_y;
 	return 1;
 }
 
@@ -2915,8 +2943,8 @@ hit_into(
 {
 	const struct layout_box *above;
 
-	/* At top, at the root, or in the top layer, the point is where it is. */
-	above = layout_above(box);
+	/* At top, at the root, or in the top layer, the point is where it is (a plane of a 3D context has its chain's whole map). */
+	above = layout_map_above(box);
 	if (box == top || above == NULL)
 		return 1;
 

@@ -6,7 +6,7 @@
  */
 
 /*
- * The writing requests of installer-helper's session (session.h).  The disk
+ * The writing request of installer-helper's session (session.h).  The disk
  * is checked again before each write against what the screen showed: its
  * registration, name, size and the digest of its partition table, and
  * each partition by its disk, first sector, size and PARTUUID.  The
@@ -22,6 +22,7 @@
 
 #include "session.h"
 
+#include "layout.h"
 #include "payload.h"
 #include "pkgcache.h"
 #include "probe.h"
@@ -29,13 +30,12 @@
 #include "target.h"
 #include "unpack.h"
 
+#include "userland/base/common/sha256.h"
 #include "userland/base/diskpart/table.h"
 #include "include/kern/os-name.h"
 
 #include <uapi/gpt-type.h>
 #include <uapi/mountinfo.h>
-#include <uapi/sysctl.h>
-#include <uapi/system.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -50,8 +50,6 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
-#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
@@ -61,8 +59,6 @@
 #define SESSION_DISKPART	"/sbin/diskpart"
 #define SESSION_MKFS		"/sbin/mkfs"
 #define SESSION_MKSWAP		"/sbin/mkswap"
-#define SESSION_SWAPON		"/sbin/swapon"
-#define SESSION_SWAPOFF		"/sbin/swapoff"
 #define SESSION_EFIBOOT		"/sbin/efiboot"
 #define SESSION_SYSINST		"/sbin/sysinst"
 
@@ -73,11 +69,7 @@
 /* The installed system's record of its units, from its root. */
 #define SESSION_RECORDS		"var/db/installer"
 
-/* The swap file of a system without a swap partition, from its root and as the live system sees it. */
-#define SESSION_SWAPFILE	"swapfile"
-#define SESSION_SWAPFILE_PATH	SESSION_TARGET "/" SESSION_SWAPFILE
-
-/* The loader's place on an ESP that has another system's loader at the firmware's default. */
+/* The loader's place, the firmware's default, and the place where another zedBSD keeps its own. */
 #define SESSION_LOADER_DEFAULT	"EFI/BOOT"
 #define SESSION_LOADER_OWN	"EFI/ZEDBSD"
 
@@ -86,17 +78,12 @@
 #define SESSION_CFG_NEW		"zedbsd.new"
 #define SESSION_NEW_SUFFIX	".new"
 
-/* The names of the partitions an installation makes. */
-#define SESSION_ESP_NAME	"EFI System"
-#define SESSION_ROOT_NAME	"zedBSD installed root"
-#define SESSION_SWAP_NAME	"zedBSD installed swap"
-
 /* The bytes cleared at both ends of a partition before it is formatted. */
 #define SESSION_CLEAR_BYTES	(1024U * 1024U)
 
-/* The largest swap file mkswap makes, and the room an ESP keeps besides what is put on it. */
-#define SESSION_SWAPFILE_MAX	((2ULL << 30) - 4096ULL)
-#define SESSION_ESP_SPARE	(16ULL * 1024ULL * 1024ULL)
+/* The bytes at each end of a disk that hold its tables, compared around diskpart, and those read at once. */
+#define SESSION_ENDS_BYTES	(1024ULL * 1024ULL)
+#define SESSION_ENDS_PIECE	(64U * 1024U)
 
 /* The room the root keeps besides what is installed on it. */
 #define SESSION_ROOT_SPARE	(1ULL << 30)
@@ -120,11 +107,14 @@
 /* The longest text of a failure the step describes itself. */
 #define SESSION_FAIL_TEXT	192U
 
+/* The failure said when diskpart changed the table and then failed. */
+#define SESSION_PARTLY_TEXT	"the partition table may have been partly written"
+
+/* The failure said when the disk or a partition of it is open somewhere else. */
+#define SESSION_BUSY_TEXT	"another program is using the disk"
+
 /* The environment sysinst runs with: only a search path. */
 #define SESSION_SYSINST_PATH	"PATH=/usr/sbin:/usr/bin:/sbin:/bin"
-
-/* The seconds a trial swapon or swapoff of the new swap file may take. */
-#define SESSION_SWAP_SECONDS	30U
 
 /* The time efiboot may take to write the boot entry; the firmware writes its flash meanwhile. */
 #define SESSION_EFIBOOT_SECONDS	60U
@@ -143,7 +133,7 @@
 #define SESSION_STEPS		11U
 
 /* The most arguments a program is run with, and the longest output read from one. */
-#define SESSION_ARGUMENTS_MAX	32U
+#define SESSION_ARGUMENTS_MAX	128U
 #define SESSION_CAPTURE_MAX	512U
 
 /* The longest path the session makes of a device or a file. */
@@ -166,10 +156,7 @@ struct session_installation {
 	struct plan_tuple root;
 	struct plan_tuple swap;
 	unsigned esp_slot;
-	unsigned root_slot;
-	unsigned swap_slot;
-	int has_swap_partition;
-	int new_esp;
+	struct layout_free free_layout;
 	char disk_uuid[PLAN_GUID_TEXT + 1U];
 	unsigned order[INDEX_UNITS_MAX];
 	unsigned order_count;
@@ -178,13 +165,11 @@ struct session_installation {
 	uint64_t done_bytes;
 	uint64_t reported_bytes;
 	unsigned entries_since_look;
-	uint64_t swapfile_bytes;
-	int swapfile_made;
 	int root_mounted;
 	int root_fd;
 	int esp_mounted;
+	int unwritten;
 	FILE *files;
-	int loader_own;
 	char loader_place[SESSION_PATH_MAX];
 	char packages[RELEASE_PACKAGES_MAX];
 	char output_line[SESSION_FAIL_TEXT];
@@ -203,28 +188,26 @@ static int session_disk_load(const struct plan_disk *disk, struct session_disk *
 static void session_disk_free(struct session_disk *found);
 static int session_unmount_disk(uint32_t registration);
 static const struct dp_part *session_find_entry(const struct dp_table *table, const struct plan_tuple *tuple);
-static int session_free_slot(const struct dp_table *table, unsigned after, unsigned *slot);
-static int session_overlaps(const struct dp_table *table, uint64_t start, uint64_t sectors);
-static int session_has_esp(const struct dp_table *table);
 static int session_partition_ready(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_kernel_matches(const struct probe_scan *scan, const struct probe_device *disk, const struct dp_table *table);
 static int session_clear_ends(const struct kern_block_info *info);
+static int session_clear_partition(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_format(const struct plan_tuple *tuple, const char *program, const char *kind);
-static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int *reload_failed);
-static int session_edit_delete(struct admin_session *session, const struct plan_request *request, struct session_disk *found);
-static int session_edit_create(struct admin_session *session, const struct plan_request *request, struct session_disk *found);
-static int session_memory_bytes(uint64_t *bytes);
+static int session_disk_busy(const struct plan_disk *disk);
+static int session_disk_ends(const struct plan_disk *disk, uint8_t digest[32]);
+static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int *reload_failed, int *partly, int *unwritten);
 static int session_root_capacity(uint32_t sector_bytes, uint64_t bytes, uint64_t *inodes);
 static int session_open_directory(int base, const char *path, int create, int *fd);
 static int session_write_new(int directory, const char *leaf, const uint8_t *data, size_t length, mode_t mode);
 static int session_copy_boot(const struct payload *payload, const struct index_boot *boot, int directory, const char *leaf);
-static int session_esp_look(struct session_installation *installation, const struct kern_block_info *info);
+static void session_install_note_busy(struct session_installation *installation, int error);
 static int session_install_check(struct session_installation *installation);
 static int session_install_whole_layout(struct session_installation *installation);
-static int session_install_chosen_layout(struct session_installation *installation, const struct session_disk *found);
+static int session_install_free_layout(struct session_installation *installation, struct session_disk *found);
 static int session_install_size(struct session_installation *installation);
 static int session_install_claim(struct session_installation *installation);
 static int session_install_table(struct session_installation *installation);
+static int session_install_free_table(struct session_installation *installation);
 static int session_install_format(struct session_installation *installation);
 static int session_install_mount(struct session_installation *installation);
 static int session_install_unpack(struct session_installation *installation);
@@ -237,91 +220,12 @@ static void session_packages_line(struct session_installation *installation, con
 static int session_install_records(struct session_installation *installation);
 static int session_install_boot_files(struct session_installation *installation);
 static int session_install_settings(struct session_installation *installation);
-static int session_install_swapfile(struct session_installation *installation);
 static int session_unmount(const char *path);
 static int session_install_release_root(struct session_installation *installation);
 static int session_install_esp(struct session_installation *installation);
 static int session_install_release_esp(struct session_installation *installation);
 static void session_install_boot_entry(struct session_installation *installation);
 static void session_install_cleanup(struct session_installation *installation);
-
-/*
- * Carries out one change of a partition table: a delete, a
- * create, or a create with an ESP before it.  Reports DONE with the new
- * table's digest and the partitions made, or FAIL.  Returns 0 or the
- * errno value of the failure.
- */
-int
-session_edit(
-	struct admin_session *session,
-	const struct plan_request *request)
-{
-	struct session_disk found;
-	int error;
-
-	/* The request as it was read, and the disk the session is bound to. */
-	error = plan_edit_check(request);
-	if (error != 0) {
-		session_fail(session, "edit", error, "the change does not hold together");
-		return error;
-	}
-
-	/* Binds the session to the request's disk, refusing another one. */
-	error = session_bind(session, &request->disk);
-	if (error != 0) {
-		session_fail(session, "edit", error, "another disk than the session's");
-		return error;
-	}
-
-	/* The disk as it is now, as the screen showed it. */
-	error = session_disk_load(&request->disk, &found);
-	if (error != 0) {
-		session_disk_free(&found);
-		session_fail(session, "edit", error, "the disk changed");
-		return error;
-	}
-
-	/* The change. */
-	if (request->verb == PLAN_EDIT_DELETE)
-		error = session_edit_delete(session, request, &found);
-	else
-		error = session_edit_create(session, request, &found);
-	session_disk_free(&found);
-	if (error != 0)
-		return error;
-
-	/* The table as it is now. */
-	error = session_disk_load(&request->disk, &found);
-	if (error == ESTALE) {
-		/* Changed, as it was to be: the new digest is the one to quote. */
-		error = 0;
-	}
-
-	/* Reports a table that cannot be read after the change. */
-	if (error != 0) {
-		session_fail(session, "edit", error, "the table cannot be read again");
-		return error;
-	}
-
-	/* Reports the digest of the new table, which the installer quotes next. */
-	session_say(
-		session,
-		"STATE table %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
-		"%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
-		found.digest[0], found.digest[1], found.digest[2], found.digest[3],
-		found.digest[4], found.digest[5], found.digest[6], found.digest[7],
-		found.digest[8], found.digest[9], found.digest[10], found.digest[11],
-		found.digest[12], found.digest[13], found.digest[14], found.digest[15],
-		found.digest[16], found.digest[17], found.digest[18], found.digest[19],
-		found.digest[20], found.digest[21], found.digest[22], found.digest[23],
-		found.digest[24], found.digest[25], found.digest[26], found.digest[27],
-		found.digest[28], found.digest[29], found.digest[30], found.digest[31]);
-	session_disk_free(&found);
-	session_say(session, "DONE\n");
-
-	/* Succeeded: the table has the change. */
-	return 0;
-}
 
 /*
  * Carries out an installation in its steps, each reported as
@@ -350,6 +254,9 @@ session_install(
 	installation->request = request;
 	installation->root_fd = -1;
 
+	/* Nothing is written until diskpart is run; the steps after it follow a written table. */
+	installation->unwritten = 1;
+
 	/* Each step in its order; the first failure ends the walk. */
 	step = "check";
 	session_step(session, 1, step);
@@ -358,6 +265,7 @@ session_install(
 		step = "claim";
 		session_step(session, 2, step);
 		error = session_install_claim(installation);
+		session_install_note_busy(installation, error);
 	}
 
 	/* Runs the claim step once the check has passed. */
@@ -372,6 +280,7 @@ session_install(
 		step = "format";
 		session_step(session, 4, step);
 		error = session_install_format(installation);
+		session_install_note_busy(installation, error);
 	}
 
 	/* Runs the format step once the table is written. */
@@ -426,6 +335,8 @@ session_install(
 	/* A failure: nothing is left mounted, and the installer is told where it stopped. */
 	if (error != 0) {
 		session_install_cleanup(installation);
+		if (installation->unwritten)
+			session_say(session, "STATE disk unchanged\n");
 		if (installation->fail_text[0] != '\0')
 			session_fail(session, step, error, installation->fail_text);
 		else
@@ -439,12 +350,7 @@ session_install(
 
 	/* The loader's place, for the last page, and the end. */
 	session_say(session, "STATE loader %s\n", installation->loader_place);
-	if (installation->has_swap_partition)
-		session_say(session, "STATE swap partition\n");
-	else if (installation->swapfile_made)
-		session_say(session, "STATE swap file\n");
-	else
-		session_say(session, "STATE swap none\n");
+	session_say(session, "STATE swap partition\n");
 	session_say(session, "DONE\n");
 	free(installation);
 
@@ -976,79 +882,6 @@ session_find_entry(
 	return NULL;
 }
 
-/* Finds the lowest slot of a table no entry has, above a slot (0 for any). */
-static int
-session_free_slot(
-	const struct dp_table *table,
-	unsigned after,
-	unsigned *slot)
-{
-	unsigned candidate;
-	unsigned i;
-	int taken;
-
-	/* Each slot from the lowest. */
-	for (candidate = after + 1U; candidate <= table->slots; candidate++) {
-		taken = 0;
-		for (i = 0; i < table->count; i++) {
-			if (table->parts[i].slot == candidate)
-				taken = 1;
-		}
-
-		/* Takes the first slot no entry has. */
-		if (!taken) {
-			*slot = candidate;
-			return 0;
-		}
-	}
-
-	/* Every slot has an entry. */
-	return ENOSPC;
-}
-
-/* Reports whether a range of sectors meets an entry of a table. */
-static int
-session_overlaps(
-	const struct dp_table *table,
-	uint64_t start,
-	uint64_t sectors)
-{
-	const struct dp_part *part;
-	unsigned i;
-
-	/* Each entry. */
-	for (i = 0; i < table->count; i++) {
-		part = &table->parts[i];
-		if (start + sectors <= part->start)
-			continue;
-		if (part->start + part->count <= start)
-			continue;
-		return 1;
-	}
-
-	/* The range is free. */
-	return 0;
-}
-
-/* Reports whether a table has an ESP. */
-static int
-session_has_esp(
-	const struct dp_table *table)
-{
-	unsigned i;
-	int differs;
-
-	/* Each entry, by its type. */
-	for (i = 0; i < table->count; i++) {
-		differs = strcasecmp(table->parts[i].type, KERN_GPT_TYPE_EFI_SYSTEM);
-		if (differs == 0)
-			return 1;
-	}
-
-	/* None is an ESP. */
-	return 0;
-}
-
 /*
  * Checks a partition right before it is cleared or formatted:
  * nothing of its disk mounted, the disk not the running system's, the
@@ -1197,18 +1030,24 @@ session_kernel_matches(
 
 /*
  * Clears the first and the last MiB of a partition, so that nothing of an
- * earlier filesystem (a FAT with a zedbsd.cfg) is found on it.
+ * earlier filesystem (a FAT with a zedbsd.cfg) is found on it.  The device
+ * opened has to be the partition looked at, and it is reserved before a byte
+ * is written; a partition that is not (ESTALE) or cannot be reserved (EBUSY
+ * while another program has it) is not written.
  */
 static int
 session_clear_ends(
 	const struct kern_block_info *info)
 {
+	struct kern_block_info opened;
 	char path[SESSION_PATH_MAX];
 	uint64_t bytes;
 	uint64_t piece;
 	uint8_t *zero;
 	ssize_t count;
+	int requested;
 	int synced;
+	int same;
 	int fd;
 	int error;
 
@@ -1230,13 +1069,37 @@ session_clear_ends(
 		return error;
 	}
 
-	/* Its first MiB, its last, then to the device. */
+	/* What the descriptor is on, which the name may no longer say. */
 	error = 0;
-	count = pwrite(fd, zero, (size_t)piece, 0);
-	if (count < 0)
+	memset(&opened, 0, sizeof(opened));
+	opened.version = KERN_BLOCK_VERSION;
+	opened.struct_size = sizeof(opened);
+	requested = ioctl(fd, BLKGETINFO, &opened);
+	if (requested != 0) {
 		error = errno;
-	else if (count != (ssize_t)piece)
-		error = EIO;
+	} else {
+		same = layout_same_partition(info, &opened);
+		if (!same)
+			error = ESTALE;
+	}
+
+	/* Reserved: until the close no one else opens or mounts it, or reads the disk's table again. */
+	if (error == 0) {
+		requested = ioctl(fd, BLKRESERVE, &opened);
+		if (requested != 0)
+			error = errno;
+	}
+
+	/* Its first MiB. */
+	if (error == 0) {
+		count = pwrite(fd, zero, (size_t)piece, 0);
+		if (count < 0)
+			error = errno;
+		else if (count != (ssize_t)piece)
+			error = EIO;
+	}
+
+	/* Its last MiB. */
 	if (error == 0) {
 		count = pwrite(fd, zero, (size_t)piece, (off_t)(bytes - piece));
 		if (count < 0)
@@ -1263,6 +1126,39 @@ session_clear_ends(
 }
 
 /*
+ * Clears the ends of a planned partition, checked first.  It is tried again
+ * while another program has it for a moment (volumed looks at a disk again
+ * after each reload).  Returns 0 with the kernel's description of it.
+ */
+static int
+session_clear_partition(
+	const struct plan_tuple *tuple,
+	struct kern_block_info *info)
+{
+	struct timespec pause;
+	unsigned tries;
+	int error;
+
+	/* The partition checked, then cleared, a few times when it is busy. */
+	pause.tv_sec = 1;
+	pause.tv_nsec = 0;
+	for (tries = 0;; tries++) {
+		error = session_partition_ready(tuple, info);
+		if (error != 0)
+			return error;
+		error = session_clear_ends(info);
+		if (error == 0)
+			break;
+		if (error != EBUSY || tries + 1U >= SESSION_TRIES)
+			return error;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Succeeded: both ends of the planned partition are zero. */
+	return 0;
+}
+
+/*
  * Clears a partition's ends and formats it: mkfs (kind "fat32" or "ufs")
  * or mkswap (kind NULL), given the phrase that names the partition the
  * kernel describes now.  Returns 0, ESTALE for another partition than the
@@ -1285,13 +1181,8 @@ session_format(
 	int status;
 	int error;
 
-	/* The partition, the planned one. */
-	error = session_partition_ready(tuple, &info);
-	if (error != 0)
-		return error;
-
-	/* Its ends cleared. */
-	error = session_clear_ends(&info);
+	/* The partition, the planned one, its ends cleared. */
+	error = session_clear_partition(tuple, &info);
 	if (error != 0)
 		return error;
 
@@ -1340,18 +1231,127 @@ session_format(
 }
 
 /*
+ * Asks whether another program has the disk or a partition of it open: the
+ * kernel then refuses to reserve the disk.  Nothing is written, and the
+ * reservation ends with the close.  Reports 1 only for that refusal.
+ */
+static int
+session_disk_busy(
+	const struct plan_disk *disk)
+{
+	struct kern_block_info opened;
+	char path[SESSION_PATH_MAX];
+	int requested;
+	int busy;
+	int fd;
+
+	/* The disk, opened as diskpart opens it. */
+	busy = 0;
+	snprintf(path, sizeof(path), "/dev/%s", disk->name);
+	fd = open(path, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		if (errno == EBUSY)
+			busy = 1;
+		return busy;
+	}
+
+	/* Reserved for a moment, if it is the request's disk. */
+	memset(&opened, 0, sizeof(opened));
+	opened.version = KERN_BLOCK_VERSION;
+	opened.struct_size = sizeof(opened);
+	requested = ioctl(fd, BLKGETINFO, &opened);
+	if (requested == 0 && opened.device == disk->registration) {
+		requested = ioctl(fd, BLKRESERVE, &opened);
+		if (requested != 0 && errno == EBUSY)
+			busy = 1;
+	}
+
+	/* Released, and what the kernel answered. */
+	close(fd);
+	return busy;
+}
+
+/*
+ * Digests the first and the last MiB of a disk, where the MBR and both
+ * copies of a GPT are kept.  The disk is only read.  Returns 0 or an errno
+ * value.
+ */
+static int
+session_disk_ends(
+	const struct plan_disk *disk,
+	uint8_t digest[32])
+{
+	struct command_sha256_context context;
+	char path[SESSION_PATH_MAX];
+	uint8_t *piece;
+	uint64_t first;
+	uint64_t done;
+	ssize_t count;
+	unsigned end;
+	int fd;
+	int error;
+
+	/* A disk smaller than an end has no ends to compare. */
+	if (disk->sectors * disk->sector_bytes < SESSION_ENDS_BYTES)
+		return EINVAL;
+	piece = malloc(SESSION_ENDS_PIECE);
+	if (piece == NULL)
+		return ENOMEM;
+	snprintf(path, sizeof(path), "/dev/%s", disk->name);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		error = errno;
+		free(piece);
+		return error;
+	}
+
+	/* The first MiB, then the last. */
+	error = 0;
+	command_sha256_init(&context);
+	for (end = 0; end < 2U && error == 0; end++) {
+		first = 0;
+		if (end == 1U)
+			first = disk->sectors * disk->sector_bytes - SESSION_ENDS_BYTES;
+		for (done = 0; done < SESSION_ENDS_BYTES && error == 0; done += SESSION_ENDS_PIECE) {
+			count = pread(fd, piece, SESSION_ENDS_PIECE, (off_t)(first + done));
+			if (count < 0)
+				error = errno;
+			else if (count != (ssize_t)SESSION_ENDS_PIECE)
+				error = EIO;
+			else
+				(void)command_sha256_update(&context, piece, SESSION_ENDS_PIECE);
+		}
+	}
+
+	/* The digest of what was read. */
+	if (error == 0)
+		command_sha256_final(&context, digest);
+	close(fd);
+	free(piece);
+	return error;
+}
+
+/*
  * Runs diskpart on a disk: "init" or "batch" and their operations, given
  * the phrase made from the disk as the kernel describes it now (ERASE for
  * init, WRITE for a batch).  Returns 0 with reload_failed set when the
- * table was written but the kernel could not use it (exit 3), EIO when
- * diskpart failed, or another errno value.
+ * table was written but the kernel could not use it (exit 3), EBUSY when
+ * diskpart wrote nothing and another program has the disk, EIO when
+ * diskpart failed otherwise, or another errno value.  The disk and its table
+ * have to be the ones the request quotes at every try (ESTALE before
+ * diskpart has run).  partly is set, with EIO, when the table changed after
+ * diskpart had been run and it did not succeed.  unwritten is set only when
+ * nothing was written to the disk: diskpart was never run, or every try was
+ * refused for a busy disk and the disk's ends read as before the first.
  */
 static int
 session_diskpart(
 	const struct plan_disk *disk,
 	char *const operation[],
 	unsigned count,
-	int *reload_failed)
+	int *reload_failed,
+	int *partly,
+	int *unwritten)
 {
 	struct session_disk found;
 	char *argument[SESSION_ARGUMENTS_MAX];
@@ -1359,16 +1359,24 @@ session_diskpart(
 	char answer[KERN_BLOCK_NAME_MAX + 32U];
 	struct timespec pause;
 	uint8_t before[32];
+	uint8_t ends_before[32];
+	uint8_t ends_after[32];
 	const char *word;
 	unsigned tries;
 	unsigned i;
 	int initialize;
+	int changed;
 	int differs;
 	int status;
+	int busy;
+	int ends_error;
 	int error;
 
 	/* The command line: diskpart, the verb, the disk, the operations. */
 	*reload_failed = 0;
+	*partly = 0;
+	*unwritten = 1;
+	ends_error = EIO;
 	pause.tv_sec = 1;
 	pause.tv_nsec = 0;
 	if (count < 1U || count + 3U > SESSION_ARGUMENTS_MAX)
@@ -1396,14 +1404,27 @@ session_diskpart(
 		if (error != 0)
 			return error;
 		error = session_disk_load(disk, &found);
-		if (error == ESTALE) {
-			/* A disk whose table the request does not quote again: it is the one by its name and size. */
-			error = 0;
+
+		/*
+		 * A table that changed after a run which failed may hold a part of
+		 * that run's write.
+		 */
+		changed = 0;
+		if (error == ESTALE && tries > 0U) {
+			differs = memcmp(before, found.digest, sizeof(before));
+			if (differs != 0)
+				changed = 1;
 		}
 
-		/* Reports a disk that could not be looked at again. */
+		/* Reports it, or a disk that could not be looked at again. */
 		if (error != 0) {
 			session_disk_free(&found);
+			if (changed) {
+				*partly = 1;
+				return EIO;
+			}
+
+			/* Nothing was written. */
 			return error;
 		}
 
@@ -1412,13 +1433,13 @@ session_diskpart(
 		if (initialize)
 			word = "ERASE";
 		snprintf(answer, sizeof(answer), "%s %s:%u\n", word, found.device->info.name, found.device->info.device);
-		differs = strcmp(found.device->info.name, disk->name);
-		if (found.device->info.sector_size != disk->sector_bytes || found.device->info.sector_count != disk->sectors)
-			differs = 1;
 		memcpy(before, found.digest, sizeof(before));
 		session_disk_free(&found);
-		if (differs != 0)
-			return ESTALE;
+
+		/* The disk's ends before the first run; from here on diskpart may write. */
+		if (tries == 0U)
+			ends_error = session_disk_ends(disk, ends_before);
+		*unwritten = 0;
 
 		/* diskpart, and how it ended. */
 		error = session_run(argument, answer, NULL, 0, 0, &status);
@@ -1434,270 +1455,41 @@ session_diskpart(
 			break;
 		syslog(LOG_NOTICE, "diskpart %s %s ended %d", operation[0], path, status);
 
-		/* A failure that wrote nothing, tried again a second later. */
+		/* The disk again: did the failed run leave the table as it was? */
 		error = session_disk_load(disk, &found);
-		if (error != 0 && error != ESTALE) {
-			session_disk_free(&found);
-			return error;
+		changed = 0;
+		differs = memcmp(before, found.digest, sizeof(before));
+		if (differs != 0)
+			changed = 1;
+		session_disk_free(&found);
+
+		/* A run that wrote nothing is tried again a second later. */
+		error = layout_diskpart_failed(error, changed, SESSION_TRIES - tries - 1U, partly);
+
+		/* The last run wrote nothing: a disk in use is not one that failed. */
+		if (error == EIO && !*partly) {
+			busy = session_disk_busy(disk);
+			if (busy) {
+				/* Refused for a busy disk, with the tables as before: nothing was written. */
+				error = session_disk_ends(disk, ends_after);
+				if (ends_error == 0 && error == 0) {
+					differs = memcmp(ends_before, ends_after, sizeof(ends_before));
+					if (differs == 0)
+						*unwritten = 1;
+				}
+
+				/* The disk is in use. */
+				return EBUSY;
+			}
 		}
 
-		/* Refuses to try again when the table changed or the tries are used up. */
-		differs = memcmp(before, found.digest, sizeof(before));
-		session_disk_free(&found);
-		if (differs != 0 || tries + 1U >= SESSION_TRIES)
-			return EIO;
+		/* Reports any other end of the tries. */
+		if (error != 0)
+			return error;
 		(void)nanosleep(&pause, NULL);
 	}
 
 	/* Succeeded: the table is written and the kernel uses it. */
-	return 0;
-}
-
-/* Deletes the partition a request names. */
-static int
-session_edit_delete(
-	struct admin_session *session,
-	const struct plan_request *request,
-	struct session_disk *found)
-{
-	const struct dp_part *part;
-	char slot[16];
-	char *operation[3];
-	int reload_failed;
-	int error;
-
-	/* The entry, in the table the screen showed. */
-	if (!found->loaded || found->table.format != DP_GPT) {
-		session_fail(session, "edit", EINVAL, "not a GPT disk");
-		return EINVAL;
-	}
-
-	/* Finds the entry the request names. */
-	part = session_find_entry(&found->table, &request->part);
-	if (part == NULL) {
-		session_fail(session, "edit", ESTALE, "the partition is not there");
-		return ESTALE;
-	}
-
-	/* The delete, one batch. */
-	snprintf(slot, sizeof(slot), "%u", part->slot);
-	operation[0] = "batch";
-	operation[1] = "delete";
-	operation[2] = slot;
-	error = session_diskpart(&request->disk, operation, 3, &reload_failed);
-	if (error != 0) {
-		session_fail(session, "edit", error, "the table was not changed");
-		return error;
-	}
-
-	/* Reports a table the kernel could not use until a restart. */
-	if (reload_failed) {
-		session_say(session, "STATE reload-failed\n");
-		session_fail(session, "edit", EBUSY, "the table was written; the kernel uses it after a restart");
-		return EBUSY;
-	}
-
-	/* Succeeded: the partition is gone. */
-	return 0;
-}
-
-/*
- * Creates a partition of the zedBSD "unassigned" type with no name and a
- * new PARTUUID, and before it, for a disk without one, an ESP, in one
- * write.  The new partitions' ends are cleared and the
- * ESP formatted; if that fails, both entries are deleted again in one
- * write.
- */
-static int
-session_edit_create(
-	struct admin_session *session,
-	const struct plan_request *request,
-	struct session_disk *found)
-{
-	struct plan_tuple esp;
-	struct plan_tuple part;
-	char esp_slot[16];
-	char esp_start[24];
-	char esp_count[24];
-	char part_slot[16];
-	char part_start[24];
-	char part_count[24];
-	char *operation[17];
-	struct kern_block_info info;
-	unsigned esp_number;
-	unsigned part_number;
-	unsigned entries;
-	unsigned count;
-	int with_esp;
-	int undone;
-	int has_esp;
-	int reload_failed;
-	int overlapping;
-	int error;
-
-	/* A GPT disk with room for the entries. */
-	with_esp = 0;
-	entries = 1;
-	if (request->verb == PLAN_EDIT_CREATE_WITH_ESP) {
-		with_esp = 1;
-		entries = 2;
-	}
-
-	/* Refuses a disk that does not have a GPT. */
-	if (!found->loaded || found->table.format != DP_GPT) {
-		session_fail(session, "edit", EINVAL, "not a GPT disk");
-		return EINVAL;
-	}
-
-	/* Refuses a table with no room for the new entries. */
-	if (found->table.count + entries > 16U) {
-		session_fail(session, "edit", ENOSPC, "the table has no room for another entry");
-		return ENOSPC;
-	}
-
-	/* An ESP made exactly when the disk has none. */
-	has_esp = session_has_esp(&found->table);
-	if (with_esp && has_esp) {
-		session_fail(session, "edit", EEXIST, "the disk has an ESP");
-		return EEXIST;
-	}
-
-	/* Refuses a disk with no ESP when none is made with the partition. */
-	if (!with_esp && !has_esp) {
-		session_fail(session, "edit", EINVAL, "the disk has no ESP; one is made with the partition");
-		return EINVAL;
-	}
-
-	/* Free sectors for the new partitions. */
-	overlapping = session_overlaps(&found->table, request->part_new.start, request->part_new.sectors);
-	if (!overlapping && with_esp)
-		overlapping = session_overlaps(&found->table, request->esp_new.start, request->esp_new.sectors);
-	if (overlapping) {
-		session_fail(session, "edit", EINVAL, "the sectors are not free");
-		return EINVAL;
-	}
-
-	/* The slots and the PARTUUIDs. */
-	memset(&esp, 0, sizeof(esp));
-	memset(&part, 0, sizeof(part));
-	esp_number = 0;
-	error = 0;
-	if (with_esp)
-		error = session_free_slot(&found->table, 0, &esp_number);
-	if (error == 0)
-		error = session_free_slot(&found->table, esp_number, &part_number);
-	if (error == 0 && with_esp)
-		error = session_random_guid(esp.partuuid);
-	if (error == 0)
-		error = session_random_guid(part.partuuid);
-	if (error != 0) {
-		session_fail(session, "edit", error, "no slot or GUID for the partition");
-		return error;
-	}
-
-	/* Names the new partitions' disk and ranges. */
-	esp.disk = request->disk.registration;
-	esp.start = request->esp_new.start;
-	esp.sectors = request->esp_new.sectors;
-	part.disk = request->disk.registration;
-	part.start = request->part_new.start;
-	part.sectors = request->part_new.sectors;
-
-	/* The batch: the ESP's addition first, then the partition's. */
-	count = 0;
-	operation[count++] = "batch";
-	if (with_esp) {
-		snprintf(esp_slot, sizeof(esp_slot), "%u", esp_number);
-		snprintf(esp_start, sizeof(esp_start), "%llu", (unsigned long long)esp.start);
-		snprintf(esp_count, sizeof(esp_count), "%llu", (unsigned long long)esp.sectors);
-		operation[count++] = "add";
-		operation[count++] = esp_slot;
-		operation[count++] = esp_start;
-		operation[count++] = esp_count;
-		operation[count++] = KERN_GPT_TYPE_EFI_SYSTEM;
-		operation[count++] = esp.partuuid;
-		operation[count++] = SESSION_ESP_NAME;
-	}
-
-	/* Adds the partition itself, after the ESP when there is one. */
-	snprintf(part_slot, sizeof(part_slot), "%u", part_number);
-	snprintf(part_start, sizeof(part_start), "%llu", (unsigned long long)part.start);
-	snprintf(part_count, sizeof(part_count), "%llu", (unsigned long long)part.sectors);
-	operation[count++] = "add";
-	operation[count++] = part_slot;
-	operation[count++] = part_start;
-	operation[count++] = part_count;
-	operation[count++] = KERN_GPT_TYPE_ZEDBSD_UNASSIGNED;
-	operation[count++] = part.partuuid;
-	operation[count++] = "";
-	error = session_diskpart(&request->disk, operation, count, &reload_failed);
-	if (error != 0) {
-		session_fail(session, "edit", error, "the table was not changed");
-		return error;
-	}
-
-	/* Reports a table the kernel could not use until a restart. */
-	if (reload_failed) {
-		session_say(session, "STATE reload-failed\n");
-		session_fail(session, "edit", EBUSY, "the table was written; the kernel uses it after a restart");
-		return EBUSY;
-	}
-
-	/* The new partitions cleared at both ends, the ESP formatted. */
-	error = 0;
-	if (with_esp)
-		error = session_format(&esp, SESSION_MKFS, "fat32");
-	if (error == 0)
-		error = session_partition_ready(&part, &info);
-	if (error == 0)
-		error = session_clear_ends(&info);
-	if (error != 0) {
-		/* Undone: both entries deleted in one write, as no use was made of them. */
-		count = 0;
-		operation[count++] = "batch";
-		if (with_esp) {
-			operation[count++] = "delete";
-			operation[count++] = esp_slot;
-		}
-
-		/* Deletes the partition itself, after the ESP's entry. */
-		operation[count++] = "delete";
-		operation[count++] = part_slot;
-		undone = session_diskpart(&request->disk, operation, count, &reload_failed);
-		if (undone != 0 || reload_failed)
-			session_say(session, "STATE created-not-deleted\n");
-		session_fail(session, "edit", error, "the new partitions could not be prepared");
-		return error;
-	}
-
-	/* What was made, for the screen. */
-	if (with_esp)
-		session_say(session, "STATE created esp %llu %llu %s\n", (unsigned long long)esp.start, (unsigned long long)esp.sectors, esp.partuuid);
-	session_say(session, "STATE created part %llu %llu %s\n", (unsigned long long)part.start, (unsigned long long)part.sectors, part.partuuid);
-
-	/* Succeeded: the partitions are made. */
-	return 0;
-}
-
-/* Reads the memory the system manages, for the swap file's size. */
-static int
-session_memory_bytes(
-	uint64_t *bytes)
-{
-	static const int name[2] = { CTL_HW, HW_MEMORY_STATS };
-	struct memory_stats stats;
-	size_t length;
-	int error;
-
-	/* The kernel's counts. */
-	memset(&stats, 0, sizeof(stats));
-	length = sizeof(stats);
-	error = sysctl(name, 2, &stats, &length, NULL, 0);
-	if (error != 0)
-		return errno;
-
-	/* Succeeded: the managed memory. */
-	*bytes = stats.physical_managed_bytes;
 	return 0;
 }
 
@@ -1964,78 +1756,18 @@ session_copy_boot(
 	return 0;
 }
 
-/*
- * Looks into an existing ESP before anything is written: a
- * FAT the kernel mounts, without zedbsd.cfg or the zedBSD loader of
- * another system, with room for the loader and 16 MiB.  Notes whether
- * the firmware's default loader is another system's (then the loader goes
- * to EFI/ZEDBSD).  Returns 0, EEXIST for another zedBSD's ESP, ENOSPC, or
- * another errno value.
- */
-static int
-session_esp_look(
+/* Gives a step refused with EBUSY the words that say another program has the disk. */
+static void
+session_install_note_busy(
 	struct session_installation *installation,
-	const struct kern_block_info *info)
+	int error)
 {
-	const struct installer_index *index;
-	struct mount_args arguments;
-	struct statvfs room;
-	struct stat status;
-	uint64_t needed;
-	unsigned i;
-	int other;
-	int found;
-	int differs;
-	int error;
+	/* Another failure keeps its own words. */
+	if (error != EBUSY)
+		return;
 
-	/* The room the loader needs. */
-	index = installation->session->index;
-	needed = SESSION_ESP_SPARE;
-	for (i = 0; i < index->boot_count; i++) {
-		differs = strncmp(index->boot[i].place, "esp:", 4U);
-		if (differs == 0)
-			needed += index->boot[i].bytes;
-	}
-
-	/* The FAT, read-only for a moment. */
-	memset(&arguments, 0, sizeof(arguments));
-	arguments.size = sizeof(arguments);
-	arguments.version = KERN_MOUNT_ARGS_VERSION;
-	snprintf(arguments.fspec, sizeof(arguments.fspec), "%s", info->name);
-	error = mount("fat", PROBE_MOUNT_POINT, (int)(MNT_RDONLY | MNT_NOSUID | MNT_NOEXEC), &arguments);
-	if (error != 0)
-		return errno;
-
-	/* Its files: another zedBSD's configuration and loader, another system's default loader. */
-	other = 0;
-	found = lstat(PROBE_MOUNT_POINT "/" SESSION_CFG, &status);
-	if (found == 0)
-		other = 1;
-	found = lstat(PROBE_MOUNT_POINT "/" SESSION_LOADER_OWN "/BOOTX64.EFI", &status);
-	if (found == 0)
-		other = 1;
-	found = lstat(PROBE_MOUNT_POINT "/" SESSION_LOADER_DEFAULT "/BOOTX64.EFI", &status);
-	if (found == 0)
-		installation->loader_own = 1;
-
-	/* Its room, then the unmount. */
-	error = statvfs(PROBE_MOUNT_POINT, &room);
-	if (error != 0)
-		error = errno;
-	found = unmount(PROBE_MOUNT_POINT, 0);
-	if (found != 0 && error == 0)
-		error = errno;
-	if (error != 0)
-		return error;
-
-	/* Another zedBSD's, or too small. */
-	if (other)
-		return EEXIST;
-	if ((uint64_t)room.f_bavail * (uint64_t)room.f_frsize < needed)
-		return ENOSPC;
-
-	/* Succeeded: the ESP takes the loader. */
-	return 0;
+	/* What the installer shows. */
+	(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_BUSY_TEXT);
 }
 
 /*
@@ -2111,11 +1843,11 @@ session_install_check(
 		return error;
 	}
 
-	/* The partitions: laid out anew, or the chosen ones found in the table. */
+	/* The partitions: the whole disk laid out anew, or new ones in the free range. */
 	if (request->install.layout == PLAN_WHOLE)
 		error = session_install_whole_layout(installation);
 	else
-		error = session_install_chosen_layout(installation, &found);
+		error = session_install_free_layout(installation, &found);
 	session_disk_free(&found);
 	if (error != 0)
 		return error;
@@ -2136,7 +1868,7 @@ session_install_check(
 
 /*
  * Lays out a whole disk: the ESP at the first MiB, the swap
- * partition after it when the plan has one, and the root to the last MiB,
+ * partition after it, and the root to the last MiB,
  * each with a new PARTUUID, and a new GUID for the disk.
  */
 static int
@@ -2156,21 +1888,15 @@ session_install_whole_layout(
 	end = ((disk->sectors * disk->sector_bytes - PLAN_ALIGN_BYTES) / PLAN_ALIGN_BYTES) * grid;
 
 	/* The ESP. */
-	installation->new_esp = 1;
 	installation->esp.disk = disk->registration;
 	installation->esp.start = grid;
 	installation->esp.sectors = plan->whole_esp_bytes / disk->sector_bytes;
 	installation->esp_slot = 1;
 
-	/* The swap partition, when the plan has one. */
+	/* The swap partition. */
 	installation->swap.disk = disk->registration;
 	installation->swap.start = installation->esp.start + installation->esp.sectors;
 	installation->swap.sectors = plan->whole_swap_bytes / disk->sector_bytes;
-	installation->has_swap_partition = 0;
-	if (plan->whole_swap_bytes != 0U) {
-		installation->has_swap_partition = 1;
-		installation->swap_slot = 2;
-	}
 
 	/* The root, the rest. */
 	installation->root.disk = disk->registration;
@@ -2178,9 +1904,6 @@ session_install_whole_layout(
 	if (end <= installation->root.start)
 		return ENOSPC;
 	installation->root.sectors = end - installation->root.start;
-	installation->root_slot = 2U;
-	if (installation->has_swap_partition)
-		installation->root_slot = 3U;
 
 	/* The new GUIDs. */
 	error = session_random_guid(installation->disk_uuid);
@@ -2188,7 +1911,7 @@ session_install_whole_layout(
 		error = session_random_guid(installation->esp.partuuid);
 	if (error == 0)
 		error = session_random_guid(installation->root.partuuid);
-	if (error == 0 && installation->has_swap_partition)
+	if (error == 0)
 		error = session_random_guid(installation->swap.partuuid);
 	if (error != 0)
 		return error;
@@ -2198,101 +1921,76 @@ session_install_whole_layout(
 }
 
 /*
- * Finds the chosen partitions in the table: the ESP an ESP, the
- * root and the swap partition other entries; the root and the swap
- * partition take new PARTUUIDs.
+ * Plans the three partitions of a free range on the table the final page
+ * showed, each with a new PARTUUID: what stays, what is deleted and where
+ * the new ones go are checked before anything is written (layout.c).  The
+ * table in memory is changed by the rehearsal and is dropped afterwards.
  */
 static int
-session_install_chosen_layout(
+session_install_free_layout(
 	struct session_installation *installation,
-	const struct session_disk *found)
+	struct session_disk *found)
 {
-	const struct install_plan *plan;
-	const struct dp_part *esp;
-	const struct dp_part *root;
-	const struct dp_part *swap;
-	int differs;
+	struct layout_free *layout;
+	int marked;
 	int error;
 
-	/* A GPT disk. */
-	plan = &installation->request->install;
-	if (!found->loaded || found->table.format != DP_GPT)
-		return EINVAL;
+	/*
+	 * A disk without a table that can be read has no free range to use; one
+	 * that has a table which cannot be read is said to be so.
+	 */
+	if (!found->loaded) {
+		marked = probe_table_marked(found->device);
+		if (marked)
+			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "the partition table is damaged");
+		return EOPNOTSUPP;
+	}
 
-	/* The ESP, an ESP of the table. */
-	esp = session_find_entry(&found->table, &plan->esp);
-	if (esp == NULL)
-		return ESTALE;
-	differs = strcasecmp(esp->type, KERN_GPT_TYPE_EFI_SYSTEM);
-	if (differs != 0)
-		return EINVAL;
-	installation->esp = plan->esp;
-	installation->esp_slot = esp->slot;
-
-	/* The root, another entry. */
-	root = session_find_entry(&found->table, &plan->root);
-	if (root == NULL)
-		return ESTALE;
-	differs = strcasecmp(root->type, KERN_GPT_TYPE_EFI_SYSTEM);
-	if (differs == 0)
-		return EINVAL;
-	installation->root = plan->root;
-	installation->root_slot = root->slot;
-	error = session_random_guid(installation->root.partuuid);
+	/* The new GUIDs of the three partitions. */
+	layout = &installation->free_layout;
+	error = session_random_guid(layout->esp.partuuid);
+	if (error == 0)
+		error = session_random_guid(layout->swap.partuuid);
+	if (error == 0)
+		error = session_random_guid(layout->root.partuuid);
 	if (error != 0)
 		return error;
 
-	/* The swap partition, when the plan has one. */
-	installation->has_swap_partition = plan->has_swap_partition;
-	if (!plan->has_swap_partition)
-		return 0;
-	swap = session_find_entry(&found->table, &plan->swap);
-	if (swap == NULL)
-		return ESTALE;
-	differs = strcasecmp(swap->type, KERN_GPT_TYPE_EFI_SYSTEM);
-	if (differs == 0 || swap->slot == root->slot)
-		return EINVAL;
-	installation->swap = plan->swap;
-	installation->swap_slot = swap->slot;
-	error = session_random_guid(installation->swap.partuuid);
+	/* The partitions and the slots, rehearsed on the table. */
+	error = layout_free_make(&found->table, &installation->request->disk, &installation->request->install, layout);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the chosen partitions are the table's. */
+	/* What the steps after this one format and mount. */
+	installation->esp = layout->esp;
+	installation->swap = layout->swap;
+	installation->root = layout->root;
+	installation->esp_slot = layout->esp_slot;
+
+	/* Succeeded: the layout is planned. */
 	return 0;
 }
 
 /*
- * Checks the root's size: what is installed and a tenth more,
- * the swap file, 1 GiB, and the allowance of the default packages; the inodes for the entries and a fifth more.
+ * Checks the root's size: what is installed and a tenth more, 1 GiB, and
+ * the allowance of the default packages; the inodes for the entries and a
+ * fifth more.
  */
 static int
 session_install_size(
 	struct session_installation *installation)
 {
 	const struct plan_disk *disk;
-	uint64_t memory;
 	uint64_t root_bytes;
 	uint64_t needed;
 	uint64_t inodes;
 	int error;
 
-	/* The swap file, when there is no swap partition: the memory, at most 2 GiB less a page. */
-	disk = &installation->request->disk;
-	installation->swapfile_bytes = 0;
-	if (!installation->has_swap_partition) {
-		error = session_memory_bytes(&memory);
-		if (error != 0)
-			return error;
-		if (memory > SESSION_SWAPFILE_MAX)
-			memory = SESSION_SWAPFILE_MAX;
-		installation->swapfile_bytes = memory & ~(uint64_t)4095U;
-	}
-
 	/* The bytes. */
+	disk = &installation->request->disk;
 	root_bytes = installation->root.sectors * disk->sector_bytes;
 	needed = installation->total_bytes + installation->total_bytes / 10U;
-	needed += installation->swapfile_bytes + SESSION_ROOT_SPARE;
+	needed += SESSION_ROOT_SPARE;
 	if (installation->packages[0] != '\0')
 		needed += SESSION_PACKAGES_BYTES;
 	if (root_bytes < needed) {
@@ -2314,14 +2012,12 @@ session_install_size(
 }
 
 /*
- * Step 2: nothing of the disk mounted, and an existing ESP looked into
- * while nothing is written yet.
+ * Step 2: nothing of the disk mounted.
  */
 static int
 session_install_claim(
 	struct session_installation *installation)
 {
-	struct kern_block_info info;
 	int canceled;
 	int error;
 
@@ -2329,16 +2025,6 @@ session_install_claim(
 	error = session_unmount_disk((uint32_t)installation->request->disk.registration);
 	if (error != 0)
 		return error;
-
-	/* An existing ESP, one the loader may go on. */
-	if (!installation->new_esp) {
-		error = session_partition_ready(&installation->esp, &info);
-		if (error != 0)
-			return error;
-		error = session_esp_look(installation, &info);
-		if (error != 0)
-			return error;
-	}
 
 	/* Cancelled before anything was written. */
 	canceled = session_look_for_cancel(installation->session);
@@ -2350,82 +2036,67 @@ session_install_claim(
 }
 
 /*
- * Step 3: the table: a new GPT for the whole disk, or the
- * chosen root and swap partition marked with their types, names and new
- * PARTUUIDs and no attributes, in one write.
+ * Step 3: the table, in one write: a new GPT for the whole disk, or, for
+ * a free range, the ESP, the swap partition and the root added and the
+ * partitions the request names deleted.
  */
 static int
 session_install_table(
 	struct session_installation *installation)
 {
-	struct plan_tuple *part[3];
-	const char *type[3];
-	const char *name[3];
-	char start[3][24];
-	char count[3][24];
-	char slot[3][16];
+	struct plan_tuple *part[LAYOUT_NEW];
+	const char *type[LAYOUT_NEW];
+	const char *name[LAYOUT_NEW];
+	char start[LAYOUT_NEW][24];
+	char count[LAYOUT_NEW][24];
 	char *operation[SESSION_ARGUMENTS_MAX];
-	unsigned parts;
 	unsigned words;
 	unsigned i;
 	int reload_failed;
+	int partly;
 	int canceled;
 	int error;
 
-	/* The partitions the table step writes, in their slots' order. */
-	parts = 0;
-	if (installation->new_esp) {
-		part[parts] = &installation->esp;
-		type[parts] = KERN_GPT_TYPE_EFI_SYSTEM;
-		name[parts] = SESSION_ESP_NAME;
-		snprintf(slot[parts], sizeof(slot[parts]), "%u", installation->esp_slot);
-		parts++;
+	/* A free range writes its own batch and checks the table afterwards. */
+	if (installation->request->install.layout == PLAN_FREE) {
+		error = session_install_free_table(installation);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the planned table is written. */
+		return 0;
 	}
 
-	/* Adds the swap partition when the installation makes one. */
-	if (installation->has_swap_partition) {
-		part[parts] = &installation->swap;
-		type[parts] = KERN_GPT_TYPE_ZEDBSD_SWAP;
-		name[parts] = SESSION_SWAP_NAME;
-		snprintf(slot[parts], sizeof(slot[parts]), "%u", installation->swap_slot);
-		parts++;
-	}
+	/* The partitions of a whole disk, in their slots' order. */
+	part[0] = &installation->esp;
+	type[0] = KERN_GPT_TYPE_EFI_SYSTEM;
+	name[0] = SESSION_ESP_NAME;
+	part[1] = &installation->swap;
+	type[1] = KERN_GPT_TYPE_ZEDBSD_SWAP;
+	name[1] = SESSION_SWAP_NAME;
+	part[2] = &installation->root;
+	type[2] = KERN_GPT_TYPE_ZEDBSD_UFS;
+	name[2] = SESSION_ROOT_NAME;
 
-	/* Adds the root, the last partition of the batch. */
-	part[parts] = &installation->root;
-	type[parts] = KERN_GPT_TYPE_ZEDBSD_UFS;
-	name[parts] = SESSION_ROOT_NAME;
-	snprintf(slot[parts], sizeof(slot[parts]), "%u", installation->root_slot);
-	parts++;
-
-	/* The command: init with the disk's GUID and every partition, or a batch of sets. */
+	/* The command: init with the disk's GUID and every partition. */
 	words = 0;
-	if (installation->request->install.layout == PLAN_WHOLE) {
-		operation[words++] = "init";
-		operation[words++] = installation->disk_uuid;
-		for (i = 0; i < parts; i++) {
-			snprintf(start[i], sizeof(start[i]), "%llu", (unsigned long long)part[i]->start);
-			snprintf(count[i], sizeof(count[i]), "%llu", (unsigned long long)part[i]->sectors);
-			operation[words++] = start[i];
-			operation[words++] = count[i];
-			operation[words++] = (char *)type[i];
-			operation[words++] = part[i]->partuuid;
-			operation[words++] = (char *)name[i];
-		}
-	} else {
-		operation[words++] = "batch";
-		for (i = 0; i < parts; i++) {
-			operation[words++] = "set";
-			operation[words++] = slot[i];
-			operation[words++] = (char *)type[i];
-			operation[words++] = part[i]->partuuid;
-			operation[words++] = (char *)name[i];
-			operation[words++] = "0";
-		}
+	operation[words++] = "init";
+	operation[words++] = installation->disk_uuid;
+	for (i = 0; i < LAYOUT_NEW; i++) {
+		snprintf(start[i], sizeof(start[i]), "%llu", (unsigned long long)part[i]->start);
+		snprintf(count[i], sizeof(count[i]), "%llu", (unsigned long long)part[i]->sectors);
+		operation[words++] = start[i];
+		operation[words++] = count[i];
+		operation[words++] = (char *)type[i];
+		operation[words++] = part[i]->partuuid;
+		operation[words++] = (char *)name[i];
 	}
 
 	/* The write. */
-	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed);
+	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly, &installation->unwritten);
+	session_install_note_busy(installation, error);
+	if (partly)
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
 	if (error != 0)
 		return error;
 	if (reload_failed) {
@@ -2446,6 +2117,121 @@ session_install_table(
 }
 
 /*
+ * Writes the table of a free range in one batch -- each partition to delete
+ * deleted only as the request names it, then the ESP, the swap partition and
+ * the root added; then the
+ * table is read again and has to be the planned one before anything is
+ * formatted.
+ */
+static int
+session_install_free_table(
+	struct session_installation *installation)
+{
+	struct install_plan *plan;
+	struct layout_free *layout;
+	struct session_disk found;
+	const struct plan_tuple *part[LAYOUT_NEW];
+	const char *type[LAYOUT_NEW];
+	const char *name[LAYOUT_NEW];
+	unsigned slot[LAYOUT_NEW];
+	char delete_text[PLAN_DELETES_MAX][3][24];
+	char add_text[LAYOUT_NEW][3][24];
+	char *operation[SESSION_ARGUMENTS_MAX];
+	unsigned words;
+	unsigned i;
+	int reload_failed;
+	int partly;
+	int planned;
+	int canceled;
+	int error;
+
+	/* What the check step planned. */
+	plan = &installation->request->install;
+	layout = &installation->free_layout;
+
+	/* The batch, the deletes first. */
+	words = 0;
+	operation[words++] = "batch";
+	for (i = 0; i < plan->delete_count; i++) {
+		snprintf(delete_text[i][0], sizeof(delete_text[i][0]), "%u", layout->delete_slot[i]);
+		snprintf(delete_text[i][1], sizeof(delete_text[i][1]), "%llu", (unsigned long long)plan->deleted[i].start);
+		snprintf(delete_text[i][2], sizeof(delete_text[i][2]), "%llu", (unsigned long long)plan->deleted[i].sectors);
+		operation[words++] = "delete-exact";
+		operation[words++] = delete_text[i][0];
+		operation[words++] = delete_text[i][1];
+		operation[words++] = delete_text[i][2];
+		operation[words++] = plan->deleted[i].partuuid;
+	}
+
+	/* The three partitions to add. */
+	part[0] = &layout->esp;
+	type[0] = KERN_GPT_TYPE_EFI_SYSTEM;
+	name[0] = SESSION_ESP_NAME;
+	slot[0] = layout->esp_slot;
+	part[1] = &layout->swap;
+	type[1] = KERN_GPT_TYPE_ZEDBSD_SWAP;
+	name[1] = SESSION_SWAP_NAME;
+	slot[1] = layout->swap_slot;
+	part[2] = &layout->root;
+	type[2] = KERN_GPT_TYPE_ZEDBSD_UFS;
+	name[2] = SESSION_ROOT_NAME;
+	slot[2] = layout->root_slot;
+
+	/* Each as an add. */
+	for (i = 0; i < LAYOUT_NEW; i++) {
+		snprintf(add_text[i][0], sizeof(add_text[i][0]), "%u", slot[i]);
+		snprintf(add_text[i][1], sizeof(add_text[i][1]), "%llu", (unsigned long long)part[i]->start);
+		snprintf(add_text[i][2], sizeof(add_text[i][2]), "%llu", (unsigned long long)part[i]->sectors);
+		operation[words++] = "add";
+		operation[words++] = add_text[i][0];
+		operation[words++] = add_text[i][1];
+		operation[words++] = add_text[i][2];
+		operation[words++] = (char *)type[i];
+		operation[words++] = (char *)part[i]->partuuid;
+		operation[words++] = (char *)name[i];
+	}
+
+	/* The write. */
+	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly, &installation->unwritten);
+	session_install_note_busy(installation, error);
+	if (partly)
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
+	if (error != 0)
+		return error;
+
+	/* Reports a table the kernel could not use until a restart. */
+	if (reload_failed) {
+		session_say(installation->session, "STATE table written, reload-failed\n");
+		return EBUSY;
+	}
+
+	/* The table read again, whose digest the write changed. */
+	error = session_disk_load(&installation->request->disk, &found);
+	planned = EIO;
+	if (found.loaded)
+		planned = layout_free_check(&found.table, layout);
+	session_disk_free(&found);
+
+	/* Refuses to format anything on a table other than the planned one. */
+	if (planned != 0) {
+		syslog(LOG_NOTICE, "the written table is not the planned one (reading %d, check %d)", error, planned);
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "the partition table is not the planned one");
+		return EIO;
+	}
+
+	/* Tells the installer the table is written. */
+	session_say(installation->session, "STATE table written\n");
+
+	/* Cancelled: taken at the end of the step. */
+	canceled = session_look_for_cancel(installation->session);
+	if (canceled)
+		return ECANCELED;
+
+	/* Succeeded: the kernel uses the planned table. */
+	return 0;
+}
+
+/*
  * Step 4: the filesystems: a new ESP as FAT32, the swap
  * partition's header, and the root as native UFS, each partition checked
  * and its ends cleared first.
@@ -2458,18 +2244,14 @@ session_install_format(
 	int error;
 
 	/* The new ESP. */
-	if (installation->new_esp) {
-		error = session_format(&installation->esp, SESSION_MKFS, "fat32");
-		if (error != 0)
-			return error;
-	}
+	error = session_format(&installation->esp, SESSION_MKFS, "fat32");
+	if (error != 0)
+		return error;
 
 	/* The swap partition. */
-	if (installation->has_swap_partition) {
-		error = session_format(&installation->swap, SESSION_MKSWAP, NULL);
-		if (error != 0)
-			return error;
-	}
+	error = session_format(&installation->swap, SESSION_MKSWAP, NULL);
+	if (error != 0)
+		return error;
 
 	/* The root. */
 	error = session_format(&installation->root, SESSION_MKFS, "ufs");
@@ -2526,7 +2308,7 @@ session_install_mount(
 }
 
 /*
- * Step 6: the units unpacked in their order, the kernel and the logo put
+ * Step 6: the units unpacked in their order, the kernel put
  * on the root, and the record of what was installed.
  */
 static int
@@ -2737,7 +2519,7 @@ session_install_records(
 	return 0;
 }
 
-/* Puts the boot files of the root (the kernel and the logo) at their places. */
+/* Puts the boot files of the root (the kernel) at their places. */
 static int
 session_install_boot_files(
 	struct session_installation *installation)
@@ -2781,7 +2563,7 @@ session_install_boot_files(
 			return error;
 	}
 
-	/* Succeeded: the kernel and the logo are on the root. */
+	/* Succeeded: the boot files are on the root. */
 	return 0;
 }
 
@@ -3088,9 +2870,9 @@ session_packages_line(
 }
 
 /*
- * Step 8: the installed system's settings: its user and both
- * passwords, the automatic login, the hostname, sshd kept from root
- * logins, and the swap file when there is no swap partition.
+ * Step 8: the installed system's settings: its user with the password and
+ * the PIN, root's password locked, the automatic login, the hostname and
+ * sshd kept from root logins.
  */
 static int
 session_install_settings(
@@ -3115,132 +2897,12 @@ session_install_settings(
 	if (error != 0)
 		syslog(LOG_WARNING, "the default packages are not recorded: %s", strerror(error));
 
-	/* The swap file. */
-	if (!installation->has_swap_partition) {
-		error = session_install_swapfile(installation);
-		if (error != 0)
-			return error;
-	}
-
 	/* Cancelled: taken at the end of the step. */
 	canceled = session_look_for_cancel(installation->session);
 	if (canceled)
 		return ECANCELED;
 
 	/* Succeeded: the system is set up. */
-	return 0;
-}
-
-/*
- * Makes the swap file: zeros written whole (no hole), mkswap,
- * then a trial swapon and swapoff, each limited in time, for the kernel
- * takes a file of at most so many extents.  A file the kernel refuses is
- * removed and the system has no swap; one the live system will not give
- * back stops the installation.
- */
-static int
-session_install_swapfile(
-	struct session_installation *installation)
-{
-	char *argument[3];
-	uint8_t *zero;
-	uint64_t written;
-	size_t piece;
-	ssize_t count;
-	int status;
-	int ended;
-	int fd;
-	int error;
-
-	/* The zeros. */
-	zero = calloc(1, SESSION_CLEAR_BYTES);
-	if (zero == NULL)
-		return ENOMEM;
-
-	/* The file, new, root's alone, written whole. */
-	fd = openat(installation->root_fd, SESSION_SWAPFILE, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-	if (fd < 0) {
-		error = errno;
-		free(zero);
-		return error;
-	}
-
-	/* Writes the swap file out as zeros. */
-	error = 0;
-	written = 0;
-	while (written < installation->swapfile_bytes) {
-		piece = SESSION_CLEAR_BYTES;
-		if (installation->swapfile_bytes - written < piece)
-			piece = (size_t)(installation->swapfile_bytes - written);
-		count = write(fd, zero, piece);
-		if (count < 0 && errno == EINTR)
-			continue;
-		if (count < 0) {
-			error = errno;
-			break;
-		}
-
-		/* Refuses a write that wrote nothing. */
-		if (count == 0) {
-			error = EIO;
-			break;
-		}
-
-		/* Counts the bytes written so far. */
-		written += (uint64_t)count;
-	}
-
-	/* Writes the swap file out to the device. */
-	if (error == 0) {
-		ended = fsync(fd);
-		if (ended != 0)
-			error = errno;
-	}
-
-	/* Closes the swap file, and reports a failed write. */
-	ended = close(fd);
-	if (ended != 0 && error == 0)
-		error = errno;
-	free(zero);
-	if (error != 0)
-		return error;
-
-	/* Its header. */
-	argument[0] = SESSION_MKSWAP;
-	argument[1] = SESSION_SWAPFILE_PATH;
-	argument[2] = NULL;
-	error = session_run(argument, NULL, NULL, 0, 0, &status);
-	if (error != 0)
-		return error;
-	if (status != 0)
-		return EIO;
-
-	/* The trial: a file the kernel does not take is no swap file. */
-	argument[0] = SESSION_SWAPON;
-	error = session_run(argument, NULL, NULL, 0, SESSION_SWAP_SECONDS, &status);
-	if (error == ETIMEDOUT)
-		return ETIMEDOUT;
-	if (error != 0 || status != 0) {
-		syslog(LOG_NOTICE, "the swap file is refused (%d, %d): none", error, status);
-		(void)unlinkat(installation->root_fd, SESSION_SWAPFILE, 0);
-		return 0;
-	}
-
-	/* Stops using the swap file after the trial. */
-	argument[0] = SESSION_SWAPOFF;
-	error = session_run(argument, NULL, NULL, 0, SESSION_SWAP_SECONDS, &status);
-	if (error != 0 || status != 0) {
-		session_say(installation->session, "STATE swapfile-in-use\n");
-		return EBUSY;
-	}
-
-	/* The line of /etc/fstab. */
-	error = target_fstab_set(installation->root_fd);
-	if (error != 0)
-		return error;
-	installation->swapfile_made = 1;
-
-	/* Succeeded: the swap file is there. */
 	return 0;
 }
 
@@ -3314,10 +2976,9 @@ session_install_release_root(
 }
 
 /*
- * Step 10: the ESP published: the loader at the firmware's
- * default place unless another system's loader is there (then
- * EFI/ZEDBSD), and zedbsd.cfg last, written under another name and
- * renamed.
+ * Step 10: the ESP published: the loader at the firmware's default place
+ * of the ESP this installation formatted, and zedbsd.cfg last, written
+ * under another name and renamed.
  */
 static int
 session_install_esp(
@@ -3331,7 +2992,6 @@ session_install_esp(
 	struct stat status;
 	char text[PLAN_CFG_MAX];
 	const char *leaf;
-	const char *place;
 	size_t length;
 	unsigned i;
 	int found;
@@ -3386,17 +3046,11 @@ session_install_esp(
 		return error;
 	}
 
-	/* The loader's place: the firmware's default, unless another system's loader is there. */
-	found = fstatat(esp, SESSION_LOADER_DEFAULT "/BOOTX64.EFI", &status, AT_SYMLINK_NOFOLLOW);
-	if (found == 0)
-		installation->loader_own = 1;
-	place = SESSION_LOADER_DEFAULT;
-	if (installation->loader_own)
-		place = SESSION_LOADER_OWN;
-	snprintf(installation->loader_place, sizeof(installation->loader_place), "%s/%s", place, leaf);
+	/* The loader's place: the firmware's default. */
+	snprintf(installation->loader_place, sizeof(installation->loader_place), "%s/%s", SESSION_LOADER_DEFAULT, leaf);
 
 	/* The loader. */
-	error = session_open_directory(esp, place, 1, &directory);
+	error = session_open_directory(esp, SESSION_LOADER_DEFAULT, 1, &directory);
 	if (error == 0) {
 		error = session_copy_boot(installation->session->payload, loader, directory, leaf);
 		close(directory);
@@ -3411,9 +3065,7 @@ session_install_esp(
 	/* The configuration, last. */
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.root_partuuid = installation->root.partuuid;
-	cfg.swap_partuuid = NULL;
-	if (installation->has_swap_partition)
-		cfg.swap_partuuid = installation->swap.partuuid;
+	cfg.swap_partuuid = installation->swap.partuuid;
 	/* zedBSD is a client system: it always starts at the desktop's login. */
 	cfg.graphical = 1;
 	error = plan_cfg_text(&cfg, text, sizeof(text), &length);

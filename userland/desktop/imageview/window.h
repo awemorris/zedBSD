@@ -7,11 +7,11 @@
 
 /*
  * The parts of Image Viewer that speak Wayland, Vulkan and the compositor's
- * extensions: the window (libkeiland's kl_window since ws090-p008: the
- * toplevel and the seat's input; its surface is left to the presenter),
- * the presenter of the image and the drawn canvas (present.c), the menus
- * (menu.c), the titlebar's controls (titlebar.c) and the window's glass
- * (glass.c).  The host tests build the rest of the program without them.
+ * extensions: the window (libkeiland's kl_window: the toplevel and the seat's
+ * input; its surface is left to the presenter), the presenter of the image
+ * and the drawn canvas (present.c), the menus (menu.c), the titlebar's
+ * controls (titlebar.c) and the window's glass (glass.c).  The host tests
+ * build the rest of the program without them.
  */
 
 #ifndef IMAGEVIEW_WINDOW_H
@@ -144,9 +144,8 @@ struct iv_present {
 
 /*
  * What the menus and the titlebar show of the viewer: whether an image is
- * shown (and can be), its place and the folder's count, whether it is
- * fitted, animated (and playing) and fullscreen, and whether a slideshow
- * runs (ws128-p005).
+ * shown (and can be), its place and the folder's count, whether it is fitted,
+ * animated (and playing) and fullscreen, and whether a slideshow runs.
  */
 struct iv_state {
 	int has_image;
@@ -158,11 +157,15 @@ struct iv_state {
 	int playing;
 	int fullscreen;
 	int slideshow;
+	/* The image shown is one that can be a wallpaper (a PNG or a JPEG that was decoded). */
+	int wallpaper;
+	/* An image moved to the trash can be put back. */
+	int can_undo;
 };
 
 /*
- * The window's glass in the compositor (glass.c, WS131 p017): the window, and
- * whether it is glass (libkeiland sends the panels only when they change).
+ * The window's glass in the compositor (glass.c): the window, and whether it
+ * is glass (libkeiland sends the panels only when they change).
  */
 struct iv_glass {
 	struct iv_window *window;
@@ -178,11 +181,10 @@ struct iv_glass {
 #define IV_ACTION_PLACE_INFO	98U
 
 /*
- * The window's menus as given to libkeiland (menu.c, WS131 p017): the
- * window, whether the menu was given (not without the compositor's System
- * Menu), the state the actions last showed and whether it was sent, and
- * the names of Open With's applications for the image shown (ws128-p005;
- * opener_count -1 before the first).
+ * The window's menus as given to libkeiland (menu.c): the window, whether the
+ * menu was given (not without the compositor's System Menu), the state the
+ * actions last showed and whether it was sent, and the names of Open With's
+ * applications for the image shown (opener_count -1 before the first).
  */
 struct iv_menu {
 	struct iv_window *window;
@@ -194,9 +196,9 @@ struct iv_menu {
 };
 
 /*
- * The window's titlebar in the compositor (titlebar.c, WS131 p017): the window,
- * and whether its controls are shown (not without the compositor's
- * titlebar).  The controls' state is their actions' (menu.c).
+ * The window's titlebar in the compositor (titlebar.c): the window, and
+ * whether its controls are shown (not without the compositor's titlebar).
+ * The controls' state is their actions' (menu.c).
  */
 struct iv_titlebar {
 	struct iv_window *window;
@@ -209,6 +211,7 @@ void iv_menu_refresh(struct iv_menu *menu, const struct iv_state *state);
 void iv_menu_close(struct iv_menu *menu);
 void iv_menu_context(struct iv_menu *menu, const struct iv_state *state, int x, int y);
 void iv_menu_openers(struct iv_menu *menu, char names[][IV_OPENER_NAME], int count);
+void iv_menu_language(struct iv_menu *menu);
 
 /* The titlebar's controls (titlebar.c). */
 int iv_titlebar_open(struct iv_titlebar *titlebar, struct iv_window *window, const struct iv_state *state);

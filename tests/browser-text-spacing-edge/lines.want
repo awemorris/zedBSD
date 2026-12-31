@@ -1,0 +1,86 @@
+TT begin
+TT normal width:60px | 「あい」「う「あ」。」か、あ。 | 20 20 / 20 20 / 20 20 / 20 20 10 10 20 / 20 20 / 20 20
+TT normal width:50px | 「あい」「う「あ」。」か、あ。 | 20 20 / 20 20 / 20 20 / 20 20 10 10 20 / 20 20 / 20 20
+TT normal width:70px | あいあ」あいあ、あいあ。あ | 20 20 20 10 / 20 20 / 20 20 20 / 20 20 20 / 20
+TT normal width:80px | あいあ「あいあ | 20 20 20 / 20 20 20 20
+TT normal width:75px | あいあ」あいあ、 | 20 20 20 10 / 20 20 / 20 20
+TT normal width:79px | 「あ、い」 | 20 20 20 / 20 20
+TT normal text-indent:20px;width:200px | 「い | 20 20
+TT normal - | 「<br>「い | 20 / 20 20
+TT normal - | <span>「</span> | 20
+TT normal width:90px;text-align:end | い「い」 | 20 20 20 20
+TT normal - | <span style="padding-left:3px">「い | 20 20
+TT normal width:min-content | 「い」 | 20 20 20
+TT normal display:inline-block | 」「い」「 | 20 10 20 20 10
+TT normal width:70px | あいあ<b>」</b>い | 20 20 20 10 / 20
+TT normal width:70px | あいあ」<img width=1 height=1>い | 20 20 20 10 / 20
+TT normal width:70px | あいあ」 い | 20 20 / 20 20 6 20
+TT normal width:70px;white-space:pre | あいあ」\nい | 20 20 20 20 0 / 20
+TT normal width:70px;white-space:nowrap | あいあ」い | 20 20 20 20 20
+TT normal width:95px;text-align:center | 「い」「い」「い」「い」 | 20 20 20 / 20 20 20 / 20 20 20 / 20 20 20
+TT normal width:100px | <span style="float:left;width:30px;height:20px"></span>あいあ」い | 20 20 20 10 / 20
+TT space-all width:60px | 「あい」「う「あ」。」か、あ。 | 20 20 / 20 20 / 20 20 / 20 20 20 20 20 / 20 20 / 20 20
+TT space-all width:50px | 「あい」「う「あ」。」か、あ。 | 20 20 / 20 20 / 20 20 / 20 20 20 20 20 / 20 20 / 20 20
+TT space-all width:70px | あいあ」あいあ、あいあ。あ | 20 20 / 20 20 20 / 20 20 20 / 20 20 / 20 20 20
+TT space-all width:80px | あいあ「あいあ | 20 20 20 / 20 20 20 20
+TT space-all width:75px | あいあ」あいあ、 | 20 20 / 20 20 20 / 20 20 20
+TT space-all width:79px | 「あ、い」 | 20 20 20 / 20 20
+TT space-all text-indent:20px;width:200px | 「い | 20 20
+TT space-all - | 「<br>「い | 20 / 20 20
+TT space-all - | <span>「</span> | 20
+TT space-all width:90px;text-align:end | い「い」 | 20 20 20 20
+TT space-all - | <span style="padding-left:3px">「い | 20 20
+TT space-all width:min-content | 「い」 | 20 20 20
+TT space-all display:inline-block | 」「い」「 | 20 20 20 20 20
+TT space-all width:70px | あいあ<b>」</b>い | 20 20 / 20 20 20
+TT space-all width:70px | あいあ」<img width=1 height=1>い | 20 20 / 20 20 20
+TT space-all width:70px | あいあ」 い | 20 20 / 20 20 6 20
+TT space-all width:70px;white-space:pre | あいあ」\nい | 20 20 20 20 0 / 20
+TT space-all width:70px;white-space:nowrap | あいあ」い | 20 20 20 20 20
+TT space-all width:95px;text-align:center | 「い」「い」「い」「い」 | 20 20 20 / 20 20 20 / 20 20 20 / 20 20 20
+TT space-all width:100px | <span style="float:left;width:30px;height:20px"></span>あいあ」い | 20 20 / 20 20 20
+TT space-first width:60px | 「あい」「う「あ」。」か、あ。 | 20 20 / 20 20 / 10 20 / 10 20 10 10 10 / 20 20 / 20 20
+TT space-first width:50px | 「あい」「う「あ」。」か、あ。 | 20 20 / 20 20 / 10 20 / 10 20 10 10 20 / 20 20 / 20 20
+TT space-first width:70px | あいあ」あいあ、あいあ。あ | 20 20 20 10 / 20 20 / 20 20 20 / 20 20 20 / 20
+TT space-first width:80px | あいあ「あいあ | 20 20 20 / 10 20 20 20
+TT space-first width:75px | あいあ」あいあ、 | 20 20 20 10 / 20 20 / 20 20
+TT space-first width:79px | 「あ、い」 | 20 20 20 / 20 20
+TT space-first text-indent:20px;width:200px | 「い | 20 20
+TT space-first - | 「<br>「い | 20 / 20 20
+TT space-first - | <span>「</span> | 20
+TT space-first width:90px;text-align:end | い「い」 | 20 20 20 20
+TT space-first - | <span style="padding-left:3px">「い | 20 20
+TT space-first width:min-content | 「い」 | 20 20 20
+TT space-first display:inline-block | 」「い」「 | 20 10 20 20 10
+TT space-first width:70px | あいあ<b>」</b>い | 20 20 20 10 / 20
+TT space-first width:70px | あいあ」<img width=1 height=1>い | 20 20 20 10 / 20
+TT space-first width:70px | あいあ」 い | 20 20 / 20 20 6 20
+TT space-first width:70px;white-space:pre | あいあ」\nい | 20 20 20 20 0 / 20
+TT space-first width:70px;white-space:nowrap | あいあ」い | 20 20 20 20 20
+TT space-first width:95px;text-align:center | 「い」「い」「い」「い」 | 20 20 20 / 10 20 20 10 20 10 / 10 20 20
+TT space-first width:100px | <span style="float:left;width:30px;height:20px"></span>あいあ」い | 20 20 20 10 / 20
+TT trim-start width:60px | 「あい」「う「あ」。」か、あ。 | 10 20 20 10 / 10 20 / 10 20 10 10 10 / 20 20 / 20 20
+TT trim-start width:50px | 「あい」「う「あ」。」か、あ。 | 10 20 / 20 20 / 10 20 / 10 20 10 10 20 / 20 20 / 20 20
+TT trim-start width:70px | あいあ」あいあ、あいあ。あ | 20 20 20 10 / 20 20 / 20 20 20 / 20 20 20 / 20
+TT trim-start width:80px | あいあ「あいあ | 20 20 20 / 10 20 20 20
+TT trim-start width:75px | あいあ」あいあ、 | 20 20 20 10 / 20 20 / 20 20
+TT trim-start width:79px | 「あ、い」 | 10 20 20 / 20 20
+TT trim-start text-indent:20px;width:200px | 「い | 10 20
+TT trim-start - | 「<br>「い | 10 / 10 20
+TT trim-start - | <span>「</span> | 10
+TT trim-start width:90px;text-align:end | い「い」 | 20 20 20 20
+TT trim-start - | <span style="padding-left:3px">「い | 10 20
+TT trim-start width:min-content | 「い」 | 10 20 20
+TT trim-start display:inline-block | 」「い」「 | 20 10 20 20 10
+TT trim-start width:70px | あいあ<b>」</b>い | 20 20 20 10 / 20
+TT trim-start width:70px | あいあ」<img width=1 height=1>い | 20 20 20 10 / 20
+TT trim-start width:70px | あいあ」 い | 20 20 / 20 20 6 20
+TT trim-start width:70px;white-space:pre | あいあ」\nい | 20 20 20 20 0 / 20
+TT trim-start width:70px;white-space:nowrap | あいあ」い | 20 20 20 20 20
+TT trim-start width:95px;text-align:center | 「い」「い」「い」「い」 | 10 20 20 10 20 10 / 10 20 20 10 20 10
+TT trim-start width:100px | <span style="float:left;width:30px;height:20px"></span>あいあ」い | 20 20 20 10 / 20
+TT intrinsic normal 110x20 60x40 70x40 | 40x20 40x20 70x20 | 80x20 80x20 70x20
+TT intrinsic space-all 120x20 60x40 70x40 | 40x20 40x20 70x20 | 100x20 100x20 70x20
+TT intrinsic space-first 110x20 60x40 70x40 | 40x20 40x20 70x20 | 80x20 80x20 70x20
+TT intrinsic trim-start 100x20 50x40 70x40 | 40x20 40x20 70x20 | 70x20 70x20 70x20
+TT end

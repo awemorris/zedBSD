@@ -72,6 +72,20 @@ media_encoder_receive(
 }
 
 /*
+ * Changes no quantizer: there is no encoder.
+ */
+int
+media_encoder_set_quantizer(
+	struct media_encoder *encoder,
+	unsigned qp)
+{
+	/* Nothing is changed. */
+	(void)encoder;
+	(void)qp;
+	return ENOTSUP;
+}
+
+/*
  * Closes nothing: no encoder was made.
  */
 void

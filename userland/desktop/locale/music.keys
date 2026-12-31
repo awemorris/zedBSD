@@ -1,0 +1,33 @@
+# Music's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus (main.c's tables).
+msg	File
+msg	Quit Music
+msg	Playback
+msg	Play or Pause
+msg	Next
+msg	Previous
+msg	Shuffle
+msg	Repeat Off
+msg	Repeat All
+msg	Repeat One
+msg	Play
+msg	Show in Files
+msg	Show Album
+# The notices and why nothing plays.
+msg	No sound: the sound service is not running.
+msg	Playing needs libavcodec (the libavcodec package).
+msg	This file has no sound Music can play.
+msg	This file is not a song Music can play.
+msg	The file is gone.
+msg	The file could not be read.
+msg	Files could not be opened.
+msg	Drop songs, not a folder.
+msg	Only the first 256 files were added.
+msg	1 file could not be added.
+msg	There is no sound: the sound service is not running.
+msg	This song cannot be played.
+msg	This song's file is gone.
+msg	This song could not be decoded.
+msg	This song's file could not be read.
+msg	A cover could not be shown.
+# The window (view.c).

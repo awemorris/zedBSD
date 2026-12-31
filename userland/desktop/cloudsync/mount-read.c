@@ -6,14 +6,14 @@
  */
 
 /*
- * The reading side of the mount (mount.h).
+ * The reading side of the mount (mount.h), and the table of the kernel's
+ * contents.  The writing requests are answered by mount-write.c.
  *
  * LOOKUP, GETATTR and OPENDIR answer from the account's visible tree; OPEN
  * hands the kernel a local file (the write in edit/, the copy in cache/, or a
  * new file with holes) without waiting for the network.  Every content the
  * kernel has is in the mount's table from before the answer to OPEN until its
- * RELEASE.  The kernel changes nothing here: every writing request answers
- * EROFS.
+ * RELEASE.
  *
  * What is shown is always one version's bytes: a copy is used only when it is
  * of the version the tree shows, and bytes not sent yet are read from a
@@ -44,6 +44,7 @@
 #include "userland/desktop/cloudsync/engine.h"
 #include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
+#include "userland/desktop/cloudsync/numbers.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/store.h"
 #include "userland/desktop/cloudsync/tree.h"
@@ -73,22 +74,16 @@ struct mount_node {
 
 static int mount_lookup(void *context, struct userfs_call *call, uint64_t directory, const char *name);
 static int mount_getattr(void *context, struct userfs_call *call, uint64_t node);
-static int mount_setattr(void *context, struct userfs_call *call, uint64_t node, uint32_t flags, const struct userfs_attr *attr);
 static int mount_opendir(void *context, struct userfs_call *call, uint64_t node);
 static int mount_open(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint32_t flags);
 static int mount_fetch(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint64_t offset, uint64_t length);
 static void mount_fetched(void *context, int error);
-static int mount_modify(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
 static int mount_sync(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
-static int mount_create(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
-static int mount_mkdir(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
-static int mount_unlink(void *context, struct userfs_call *call, uint64_t directory, const char *name);
-static int mount_rmdir(void *context, struct userfs_call *call, uint64_t directory, const char *name);
-static int mount_rename(void *context, struct userfs_call *call, uint64_t from, const char *name, uint64_t to, const char *new_name, uint32_t flags);
 static void mount_release(void *context, uint64_t node, uint64_t content, uint32_t flags, const struct userfs_attr *attr);
 static void mount_content_forget(struct cl_mount *mount, struct cl_open *open_content);
 static int mount_complete(struct cl_mount *mount, struct cl_open *open_content);
 static void mount_content_moved_locked(struct cl_open *open_content, const char *from, const char *to);
+static void mount_keep_number(struct cl_mount *mount, const char *object, uint64_t node);
 static struct cl_open *mount_adopt(struct cl_mount *mount, uint64_t node);
 static void mount_content_give_up(struct cl_mount *mount, struct cl_open *open_content);
 static int mount_hook_open(void *context, const char *object);
@@ -97,14 +92,15 @@ static int mount_node_copy(const struct cl_seen *seen, struct mount_node *node);
 static void mount_node_clear(struct mount_node *node);
 static int mount_node_read(struct cl_mount *mount, uint64_t number, struct mount_node *node);
 static int mount_node_attr(struct cl_mount *mount, const struct mount_node *node, struct userfs_attr *attr);
+static int mount_written_attr(struct cl_mount *mount, const struct mount_node *node, struct userfs_attr *attr, int *written);
 static int mount_is_link(unsigned kind);
 static void mount_attr_base(struct userfs_attr *attr, uint64_t node, int folder, int read_only, int64_t modified);
 static uint64_t mount_blocks(uint64_t bytes);
 static uint64_t mount_present(const struct cl_ranges *ranges, uint64_t size);
 static struct cl_open *mount_find_node_locked(struct cl_mount *mount, uint64_t node);
 static int mount_wait_node(struct cl_mount *mount, uint64_t node);
-static int mount_prepare(struct cl_mount *mount, uint64_t number, struct cl_open **result);
-static int mount_open_node(struct cl_mount *mount, const struct mount_node *node, int last, struct cl_open **result, int *again);
+static int mount_prepare(struct cl_mount *mount, uint64_t number, int truncate, struct cl_open **result);
+static int mount_open_node(struct cl_mount *mount, const struct mount_node *node, int truncate, int last, struct cl_open **result, int *again);
 static int mount_open_link(struct cl_mount *mount, const struct mount_node *node, struct cl_open *open_content);
 static int mount_open_written(struct cl_mount *mount, const struct cl_write *write, int last, struct cl_open *open_content, int *again);
 static int mount_open_cached(struct cl_mount *mount, const struct mount_node *node, struct cl_open *open_content);
@@ -130,17 +126,17 @@ static int mount_same_bytes(struct cl_account *account, const char *object, size
 static const struct userfs_operations mount_operations = {
 	mount_lookup,
 	mount_getattr,
-	mount_setattr,
+	cl_mount_setattr,
 	mount_opendir,
 	mount_open,
 	mount_fetch,
-	mount_modify,
+	cl_mount_modify,
 	mount_sync,
-	mount_create,
-	mount_mkdir,
-	mount_unlink,
-	mount_rmdir,
-	mount_rename,
+	cl_mount_create,
+	cl_mount_mkdir,
+	cl_mount_unlink,
+	cl_mount_rmdir,
+	cl_mount_rename_call,
 	mount_release
 };
 
@@ -198,6 +194,16 @@ cl_mount_new(
 		return error;
 	}
 
+	/* The thread that settles writes; nothing is settled before one is queued. */
+	error = cl_mount_write_start(made);
+	if (error != 0) {
+		(void)pthread_cond_destroy(&made->left);
+		(void)pthread_mutex_destroy(&made->choosing);
+		(void)pthread_mutex_destroy(&made->lock);
+		free(made);
+		return error;
+	}
+
 	/* The account asks the mount which objects programs have open. */
 	account->hooks.open = mount_hook_open;
 	account->hooks.moved = mount_hook_moved;
@@ -220,6 +226,9 @@ cl_mount_free(
 	/* Nothing to free. */
 	if (mount == NULL)
 		return;
+
+	/* The settling thread uses the account and the table. */
+	cl_mount_write_stop(mount);
 
 	/* The account must not ask a freed mount. */
 	if (mount->account->hooks.context == mount) {
@@ -276,6 +285,19 @@ cl_mount_serving(
 	/* Both are used by the serving threads from now on. */
 	mount->session = session;
 	mount->fetch = fetch;
+}
+
+/* Has the folders' numbers noted in a table, before the first request is served. */
+void
+cl_mount_numbers(
+	struct cl_mount *mount,
+	struct cl_numbers *numbers)
+{
+	/* Refuses a missing mount. */
+	if (mount == NULL)
+		return;
+
+	mount->numbers = numbers;
 }
 
 /*
@@ -412,8 +434,10 @@ mount_lookup(
 	if (error != 0)
 		return cl_mount_errno(error);
 
-	/* Answers with the node's attributes. */
+	/* Answers with the node's attributes; a folder's number is noted before it is told. */
 	error = mount_node_attr(mount, &node, &attr);
+	if (error == 0 && node.kind == CL_FOLDER && node.node != USERFS_ROOT_NODE)
+		cl_numbers_note(mount->numbers, node.node, node.object);
 	mount_node_clear(&node);
 	if (error != 0)
 		return cl_mount_errno(error);
@@ -433,50 +457,10 @@ mount_getattr(
 	struct userfs_call *call,
 	uint64_t node_number)
 {
-	struct cl_mount *mount;
-	struct mount_node node;
 	struct userfs_attr attr;
-	struct cl_open *open_content;
-	struct stat info;
 	int error;
 
-	mount = (struct cl_mount *)context;
-	memset(&node, 0, sizeof(node));
-
-	/* The tree's node, when it still has this number. */
-	error = mount_node_read(mount, node_number, &node);
-	if (error == 0) {
-		error = mount_node_attr(mount, &node, &attr);
-		mount_node_clear(&node);
-		if (error != 0)
-			return cl_mount_errno(error);
-		(void)userfs_answer_attr(call, &attr);
-		return 0;
-	}
-	if (error != ENOENT)
-		return cl_mount_errno(error);
-
-	/* The number was given before: the content that is open answers. */
-	error = ESTALE;
-	(void)pthread_mutex_lock(&mount->lock);
-
-	open_content = mount_find_node_locked(mount, node_number);
-	if (open_content != NULL) {
-		mount_attr_base(&attr, node_number, 0, open_content->read_only != 0 || open_content->file == 0ULL, open_content->modified);
-		attr.size = open_content->size;
-		attr.blocks = mount_blocks(mount_present(&open_content->ranges, open_content->size));
-		error = 0;
-		if (open_content->written != 0 && fstat(open_content->descriptor, &info) == 0) {
-			attr.size = (uint64_t)info.st_size;
-			attr.blocks = mount_blocks(attr.size);
-			attr.mtime = (int64_t)info.st_mtime;
-			attr.atime = attr.mtime;
-			attr.ctime = attr.mtime;
-		}
-	}
-
-	(void)pthread_mutex_unlock(&mount->lock);
-
+	error = cl_mount_node_answer((struct cl_mount *)context, node_number, &attr);
 	if (error != 0)
 		return cl_mount_errno(error);
 	(void)userfs_answer_attr(call, &attr);
@@ -485,21 +469,61 @@ mount_getattr(
 	return 0;
 }
 
-/* Changing attributes is writing, which this mount does not do. */
-static int
-mount_setattr(
-	void *context,
-	struct userfs_call *call,
-	uint64_t node,
-	uint32_t flags,
-	const struct userfs_attr *attr)
+/*
+ * The attributes of a number: the tree's node, or, for a number given before,
+ * the content a program has open.
+ */
+int
+cl_mount_node_answer(
+	struct cl_mount *mount,
+	uint64_t node_number,
+	struct userfs_attr *attr)
 {
-	(void)context;
-	(void)call;
-	(void)node;
-	(void)flags;
-	(void)attr;
-	return EROFS;
+	struct mount_node node;
+	struct cl_open *open_content;
+	struct stat info;
+	int error;
+
+	memset(&node, 0, sizeof(node));
+
+	/* The tree's node, when it still has this number. */
+	error = mount_node_read(mount, node_number, &node);
+	if (error == 0) {
+		error = mount_node_attr(mount, &node, attr);
+		mount_node_clear(&node);
+		return error;
+	}
+	if (error != ENOENT)
+		return error;
+
+	/* The number was given before: the content that is open answers. */
+	error = ESTALE;
+	(void)pthread_mutex_lock(&mount->lock);
+
+	open_content = mount_find_node_locked(mount, node_number);
+	if (open_content != NULL) {
+		mount_attr_base(attr, node_number, 0, open_content->read_only != 0 || open_content->file == 0ULL, open_content->modified);
+		if (open_content->gone != 0)
+			attr->nlink = 0U;
+		attr->size = open_content->size;
+		attr->blocks = mount_blocks(mount_present(&open_content->ranges, open_content->size));
+		error = 0;
+		if ((open_content->written != 0 || open_content->gone != 0) && fstat(open_content->descriptor, &info) == 0) {
+			attr->size = (uint64_t)info.st_size;
+			attr->blocks = mount_blocks(attr->size);
+			attr->mtime = (int64_t)info.st_mtime;
+			attr->atime = attr->mtime;
+			attr->ctime = attr->mtime;
+		}
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the content's figures. */
+	return 0;
 }
 
 /* Answers OPENDIR with a list file of the folder's children, "." and ".." not among them. */
@@ -572,27 +596,34 @@ mount_open(
 	struct userfs_attr attr;
 	struct stat info;
 	uint32_t reply;
+	int truncate;
 	int adopted;
 	int error;
 
 	mount = (struct cl_mount *)context;
-
-	/* Opening to truncate is writing. */
-	if ((flags & USERFS_OPEN_TRUNCATE) != 0U)
-		return EROFS;
+	truncate = (flags & USERFS_OPEN_TRUNCATE) != 0U;
 
 	/* The RELEASE of the content before may still be on its way to another thread. */
 	error = mount_wait_node(mount, node_number);
 	if (error != 0)
 		return cl_mount_errno(error);
 
+	/* A file to be emptied is writable, and no earlier write of it is left. */
+	if (truncate != 0) {
+		error = cl_mount_truncate_ready(mount, node_number);
+		if (error != 0)
+			return cl_mount_errno(error);
+	}
+
 	/* A file fetched for the user is taken over; else one is chosen and held. */
 	(void)pthread_mutex_lock(&mount->choosing);
 
-	open_content = mount_adopt(mount, node_number);
+	open_content = NULL;
+	if (truncate == 0)
+		open_content = mount_adopt(mount, node_number);
 	adopted = open_content != NULL ? 1 : 0;
 	if (adopted == 0) {
-		error = mount_prepare(mount, node_number, &open_content);
+		error = mount_prepare(mount, node_number, truncate, &open_content);
 		if (error != 0) {
 			(void)pthread_mutex_unlock(&mount->choosing);
 			return cl_mount_errno(error);
@@ -693,21 +724,6 @@ mount_fetched(
 	(void)userfs_answer_done(call);
 }
 
-/* The bytes of a file do not change through this mount. */
-static int
-mount_modify(
-	void *context,
-	struct userfs_call *call,
-	uint64_t node,
-	uint64_t content)
-{
-	(void)context;
-	(void)call;
-	(void)node;
-	(void)content;
-	return EROFS;
-}
-
 /* Every commit of this side is durable before it returns. */
 static int
 mount_sync(
@@ -723,91 +739,6 @@ mount_sync(
 
 	/* Answered. */
 	return 0;
-}
-
-/* Making a file is writing. */
-static int
-mount_create(
-	void *context,
-	struct userfs_call *call,
-	uint64_t directory,
-	const char *name,
-	uint32_t mode)
-{
-	(void)context;
-	(void)call;
-	(void)directory;
-	(void)name;
-	(void)mode;
-	return EROFS;
-}
-
-/* Making a folder is writing. */
-static int
-mount_mkdir(
-	void *context,
-	struct userfs_call *call,
-	uint64_t directory,
-	const char *name,
-	uint32_t mode)
-{
-	(void)context;
-	(void)call;
-	(void)directory;
-	(void)name;
-	(void)mode;
-	return EROFS;
-}
-
-/* Removing a file is writing. */
-static int
-mount_unlink(
-	void *context,
-	struct userfs_call *call,
-	uint64_t directory,
-	const char *name)
-{
-	(void)context;
-	(void)call;
-	(void)directory;
-	(void)name;
-	return EROFS;
-}
-
-/* Removing a folder is writing. */
-static int
-mount_rmdir(
-	void *context,
-	struct userfs_call *call,
-	uint64_t directory,
-	const char *name)
-{
-	(void)context;
-	(void)call;
-	(void)directory;
-	(void)name;
-	return EROFS;
-}
-
-/* Renaming is writing. */
-static int
-mount_rename(
-	void *context,
-	struct userfs_call *call,
-	uint64_t from,
-	const char *name,
-	uint64_t to,
-	const char *new_name,
-	uint32_t flags)
-{
-	(void)context;
-	(void)call;
-	(void)from;
-	(void)name;
-	(void)to;
-	(void)new_name;
-	(void)flags;
-	return EROFS;
 }
 
 /*
@@ -828,13 +759,28 @@ mount_release(
 	struct cl_mount *mount;
 	struct cl_open *open_content;
 	struct cl_fetch_want *wants;
+	uint64_t file;
 	unsigned users;
+	int written;
 	int job;
 
 	(void)node;
-	(void)flags;
-	(void)attr;
 	mount = (struct cl_mount *)context;
+
+	/* The time of the last change goes into the write's record first. */
+	if ((flags & USERFS_RELEASE_MODIFIED) != 0U) {
+		written = 0;
+		file = 0ULL;
+		(void)pthread_mutex_lock(&mount->lock);
+		open_content = cl_mount_find_locked(mount, content);
+		if (open_content != NULL && open_content->written != 0 && open_content->gone == 0) {
+			written = 1;
+			file = open_content->file;
+		}
+		(void)pthread_mutex_unlock(&mount->lock);
+		if (written != 0 && attr != NULL)
+			cl_mount_write_closed(mount, file, attr->mtime);
+	}
 
 	/* Takes the content's wants from it and lets it leave the table. */
 	(void)pthread_mutex_lock(&mount->lock);
@@ -843,6 +789,9 @@ mount_release(
 	users = 0U;
 	wants = NULL;
 	job = 0;
+	/* An emptied file the program had is its write, whatever it holds. */
+	if (open_content != NULL && (flags & USERFS_RELEASE_UNUSED) == 0U)
+		open_content->unused = 0;
 	if (open_content != NULL) {
 		wants = cl_fetch_release_locked(mount->fetch, open_content, &job);
 		if (job != 0) {
@@ -913,8 +862,11 @@ cl_mount_content_finish(
 	struct cl_mount *mount,
 	struct cl_open *open_content)
 {
+	uint64_t file;
 	int advanced;
 	int completed;
+	int written;
+	int unused;
 
 	/* The kernel writes it no more, so the rest of the payload goes in. */
 	completed = 0;
@@ -937,10 +889,17 @@ cl_mount_content_finish(
 	(void)pthread_mutex_lock(&mount->lock);
 
 	mount_content_remove_locked(mount, open_content);
+	written = open_content->written != 0 && open_content->gone == 0;
+	file = open_content->file;
+	unused = open_content->unused;
 
 	(void)pthread_mutex_unlock(&mount->lock);
 
 	mount_content_drop(mount, open_content);
+
+	/* A closed write is settled. */
+	if (written != 0)
+		cl_mount_settle_queue(mount, file, unused, 0);
 }
 
 /* Gives up the store's copy of a content, which its own hold would keep. */
@@ -1068,18 +1027,60 @@ mount_hook_moved(
 {
 	struct cl_mount *mount;
 	struct cl_open *open_content;
+	uint64_t held;
+	int compared;
 
 	mount = (struct cl_mount *)context;
 
 	/* Renames the object of every content that had the old id. */
+	held = 0U;
 	(void)pthread_mutex_lock(&mount->lock);
 
-	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next)
+	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next) {
+		compared = strcmp(open_content->object, from);
+		if (compared == 0 && open_content->gone == 0)
+			held = open_content->node;
 		mount_content_moved_locked(open_content, from, to);
+	}
 	for (open_content = mount->jobs; open_content != NULL; open_content = open_content->next)
 		mount_content_moved_locked(open_content, from, to);
 
 	(void)pthread_mutex_unlock(&mount->lock);
+
+	/* A program that has it open keeps its number. */
+	if (held != 0U)
+		mount_keep_number(mount, to, held);
+}
+
+/*
+ * A thing listed under its real id before it was known to be ours has a
+ * number of its own.  The number a content is on stays the thing's, so that
+ * no second content is opened on the same file.  Called with the account
+ * locked.
+ */
+static void
+mount_keep_number(
+	struct cl_mount *mount,
+	const char *object,
+	uint64_t node)
+{
+	struct cl_seen seen;
+	struct cl_open *other;
+	int error;
+
+	error = cl_tree_get(mount->account->tree, object, &seen);
+	if (error != 0 || seen.node == node)
+		return;
+
+	/* A content on the number shown now keeps that one. */
+	(void)pthread_mutex_lock(&mount->lock);
+	other = cl_mount_content_of_node_locked(mount, seen.node);
+	(void)pthread_mutex_unlock(&mount->lock);
+	if (other != NULL)
+		return;
+
+	/* The number stays as it is when the tree cannot take it. */
+	(void)cl_tree_take(mount->account->tree, object, node);
 }
 
 /* Gives a content of from the name to. */
@@ -1197,7 +1198,6 @@ mount_node_attr(
 	struct userfs_attr *attr)
 {
 	struct cl_open *open_content;
-	struct cl_write write;
 	struct cl_copy copy;
 	struct stat info;
 	char *text;
@@ -1206,6 +1206,7 @@ mount_node_attr(
 	int link;
 	int current;
 	int answered;
+	int written;
 	int error;
 
 	link = mount_is_link(node->kind);
@@ -1228,7 +1229,11 @@ mount_node_attr(
 		return 0;
 	}
 
-	attr->size = node->size;
+	/* A write not settled yet says what the file is, open or not. */
+	written = 0;
+	error = mount_written_attr(mount, node, attr, &written);
+	if (error != 0)
+		return error;
 
 	/* A content that is open knows which bytes are here. */
 	answered = 0;
@@ -1237,7 +1242,8 @@ mount_node_attr(
 	open_content = mount_find_node_locked(mount, node->node);
 	if (open_content != NULL) {
 		answered = 1;
-		attr->blocks = mount_blocks(mount_present(&open_content->ranges, open_content->size));
+		if (written == 0)
+			attr->blocks = mount_blocks(mount_present(&open_content->ranges, open_content->size));
 		if (open_content->written != 0 && fstat(open_content->descriptor, &info) == 0) {
 			attr->size = (uint64_t)info.st_size;
 			attr->blocks = mount_blocks(attr->size);
@@ -1249,18 +1255,8 @@ mount_node_attr(
 
 	(void)pthread_mutex_unlock(&mount->lock);
 
-	if (answered != 0)
+	if (answered != 0 || written != 0)
 		return 0;
-
-	/* A write that is not settled is here whole. */
-	error = cl_store_write_of(mount->account->store, node->object, &write);
-	if (error == 0) {
-		cl_write_clear(&write);
-		attr->blocks = mount_blocks(attr->size);
-		return 0;
-	}
-	if (error != ENOENT)
-		return error;
 
 	/* Otherwise the parts of a copy of this version, if there is one. */
 	error = cl_store_copy(mount->account->store, node->object, &copy);
@@ -1277,6 +1273,73 @@ mount_node_attr(
 
 	/* Succeeded: the attributes are complete. */
 	return 0;
+}
+
+/*
+ * The size and times of a node: the tree's, or, while a write of it waits to
+ * be settled, the figures of its file in edit/, the one an OPEN hands out.
+ * Both are read under one lock of the account, so that the moment a write is
+ * settled never shows the old size.
+ */
+static int
+mount_written_attr(
+	struct cl_mount *mount,
+	const struct mount_node *node,
+	struct userfs_attr *attr,
+	int *written)
+{
+	struct cl_account *account;
+	struct cl_write write;
+	struct cl_seen seen;
+	struct stat info;
+	const char *object;
+	int descriptor;
+	int shared;
+	int unused;
+	int error;
+
+	account = mount->account;
+	cl_account_lock(account);
+
+	/* The tree as it is now. */
+	object = node->object;
+	attr->size = node->size;
+	error = cl_tree_node(account->tree, node->node, &seen);
+	if (error == 0) {
+		object = seen.object;
+		attr->size = seen.size;
+		attr->mtime = seen.modified;
+		attr->atime = seen.modified;
+		attr->ctime = seen.modified;
+	}
+
+	/* A write of it, unless it only empties a file no program used. */
+	error = cl_store_write_of(account->store, object, &write);
+	unused = 0;
+	if (error == 0)
+		unused = cl_mount_settle_unused(mount, write.file);
+	if (error == 0 && unused == 0) {
+		descriptor = -1;
+		shared = 0;
+		error = cl_store_open_write(account->store, write.file, &descriptor, &shared);
+		if (error == 0 && fstat(descriptor, &info) != 0)
+			error = errno;
+		if (error == 0) {
+			attr->size = (uint64_t)info.st_size;
+			attr->blocks = mount_blocks(attr->size);
+			attr->mtime = write.modified >= 0 ? write.modified : (int64_t)info.st_mtime;
+			attr->atime = attr->mtime;
+			attr->ctime = attr->mtime;
+			*written = 1;
+		}
+		if (descriptor >= 0)
+			(void)close(descriptor);
+	}
+	cl_write_clear(&write);
+	cl_account_unlock(account);
+	if (error == ENOENT)
+		error = 0;
+	return error;
 }
 
 /* Reports 1 for a document or a shortcut, of which only the URL can be had. */
@@ -1421,6 +1484,7 @@ static int
 mount_prepare(
 	struct cl_mount *mount,
 	uint64_t number,
+	int truncate,
 	struct cl_open **result)
 {
 	struct mount_node node;
@@ -1430,9 +1494,9 @@ mount_prepare(
 
 	*result = NULL;
 
-	/* Once, and once more when a write was settled meanwhile. */
+	/* Again when a write was settled, or its settle cancelled, meanwhile. */
 	error = EIO;
-	for (attempt = 0; attempt < 2; attempt++) {
+	for (attempt = 0; attempt < 4; attempt++) {
 		memset(&node, 0, sizeof(node));
 		error = mount_node_read(mount, number, &node);
 		if (error == ENOENT)
@@ -1440,7 +1504,7 @@ mount_prepare(
 		if (error != 0)
 			return error;
 		again = 0;
-		error = mount_open_node(mount, &node, attempt == 1, result, &again);
+		error = mount_open_node(mount, &node, truncate, attempt == 3, result, &again);
 		mount_node_clear(&node);
 		if (error != 0 || again == 0)
 			break;
@@ -1455,13 +1519,15 @@ mount_prepare(
 }
 
 /*
- * Chooses the file of one tree entry: the URL file of a document, the file of
- * an unsettled write, a copy of this version, or a new file with holes.
+ * Chooses the file of one tree entry: the URL file of a document, an empty
+ * file for an OPEN that truncates, the file of an unsettled write, a copy of
+ * this version, or a new file with holes.
  */
 static int
 mount_open_node(
 	struct cl_mount *mount,
 	const struct mount_node *node,
+	int truncate,
 	int last,
 	struct cl_open **result,
 	int *again)
@@ -1499,10 +1565,14 @@ mount_open_node(
 	link = mount_is_link(node->kind);
 	if (link != 0) {
 		error = mount_open_link(mount, node, open_content);
+	} else if (truncate != 0) {
+		error = cl_mount_truncate(mount, open_content);
 	} else {
 		error = cl_store_write_of(mount->account->store, node->object, &write);
 		if (error == 0) {
-			error = mount_open_written(mount, &write, last, open_content, again);
+			error = cl_mount_settle_open(mount, write.file, again);
+			if (error == 0 && *again == 0)
+				error = mount_open_written(mount, &write, last, open_content, again);
 			cl_write_clear(&write);
 		} else if (error == ENOENT) {
 			error = mount_open_cached(mount, node, open_content);
@@ -1595,7 +1665,6 @@ mount_open_written(
 	struct cl_open *open_content,
 	int *again)
 {
-	struct cl_store_result settled;
 	struct stat info;
 	int descriptor;
 	int shared;
@@ -1613,8 +1682,7 @@ mount_open_written(
 		(void)close(descriptor);
 		if (last != 0)
 			return EIO;
-		memset(&settled, 0, sizeof(settled));
-		error = cl_store_finish(mount->account->store, write->file, 0, NULL, &settled);
+		error = cl_mount_settle_held(mount, write->file);
 		if (error != 0)
 			return EIO;
 		*again = 1;
@@ -1947,7 +2015,7 @@ cl_mount_content_prepare(
 	struct cl_open **result)
 {
 	*result = NULL;
-	return mount_prepare(mount, node, result);
+	return mount_prepare(mount, node, 0, result);
 }
 
 /*
@@ -1995,11 +2063,17 @@ mount_content_give_up(
 	struct cl_mount *mount,
 	struct cl_open *open_content)
 {
+	uint64_t file;
 	int waiting;
+	int written;
+	int unused;
 
 	(void)pthread_mutex_lock(&mount->lock);
 
 	mount_content_remove_locked(mount, open_content);
+	written = open_content->written != 0 && open_content->gone == 0;
+	file = open_content->file;
+	unused = open_content->unused;
 	waiting = cl_fetch_waiting_locked(open_content);
 	if (waiting != 0) {
 		open_content->content = 0ULL;
@@ -2010,8 +2084,34 @@ mount_content_give_up(
 
 	(void)pthread_mutex_unlock(&mount->lock);
 
-	if (waiting == 0)
-		mount_content_drop(mount, open_content);
+	if (waiting != 0)
+		return;
+	mount_content_drop(mount, open_content);
+	if (written != 0)
+		cl_mount_settle_queue(mount, file, unused, 0);
+}
+
+/*
+ * Stops the job of a node, whose bytes are about to be replaced, and finishes
+ * it; waiting callers of cl_fetch_whole are told it was cancelled.
+ */
+void
+cl_mount_job_stop(
+	struct cl_mount *mount,
+	uint64_t node)
+{
+	struct cl_open *job;
+
+	(void)pthread_mutex_lock(&mount->choosing);
+	job = mount_adopt(mount, node);
+	(void)pthread_mutex_unlock(&mount->choosing);
+	if (job == NULL)
+		return;
+
+	(void)pthread_mutex_lock(&mount->lock);
+	job->released = 1;
+	(void)pthread_mutex_unlock(&mount->lock);
+	cl_mount_content_finish(mount, job);
 }
 
 /* Takes the account lock for the store. */
@@ -2028,6 +2128,9 @@ static void
 mount_store_unlock(
 	void *context)
 {
+	/* A settle that ended here passes its file's number on first. */
+	cl_mount_standing_unlock((struct cl_account *)context);
+
 	/* Lets the other threads of the account go on. */
 	cl_account_unlock((struct cl_account *)context);
 }
@@ -2059,6 +2162,9 @@ mount_store_last(
 	*waiting = 0;
 	*there = 0;
 	account = (struct cl_account *)context;
+
+	/* A write that stands for a thing passes its number on at the unlock. */
+	cl_mount_standing_note(account, write);
 
 	/* Walks every waiting change of the object, the earliest first. */
 	differs = 0;

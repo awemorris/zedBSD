@@ -17,6 +17,8 @@ KEILAND_LINUX_LIBPDF_SOURCES := \
 	userland/desktop/libpdf/display.c \
 	userland/desktop/libpdf/content.c \
 	userland/desktop/libpdf/editor.c \
+	userland/desktop/libpdf/links.c \
+	userland/desktop/libpdf/outline-tree.c \
 	userland/desktop/libpdf/tounicode.c \
 	userland/desktop/libpdf/intake.c \
 	userland/desktop/libpdf/replace.c \
@@ -31,6 +33,11 @@ KEILAND_LINUX_LIBPDF_SOURCES := \
 	userland/desktop/libpdf/type1.c \
 	userland/desktop/libpdf/cff.c \
 	userland/desktop/libpdf/cffdata.c \
+	userland/desktop/libpdf/cjk.c \
 	userland/desktop/libpdf/crypt.c
 
 $(eval $(call KEILAND_LINUX_LIBRARY,libpdf,libpdf.so,$(KEILAND_LINUX_LIBPDF_SOURCES),libz.so libjpeg.so libtruetype.so libkeiland-compat.a,-lm))
+
+# The notice of the tables cjk-table.inc carries (the WHATWG Encoding Standard's indexes).
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libpdf/WHATWG-encoding,userland/base/licenses/browser/WHATWG-encoding))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libpdf/+LICENSE,userland/base/licenses/libpdf/+LICENSE))

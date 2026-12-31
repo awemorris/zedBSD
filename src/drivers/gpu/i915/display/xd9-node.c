@@ -285,7 +285,7 @@ drv_i915_xd9_node_start(
 
 	/* Succeeded: the external displays are offered. */
 	ports[count] = '\0';
-	kern_logf("i915: xd9-node: external displays on ports %s (connected 0x%x), panel on pipe %c, CD clock %u kHz, latencies %u/%u/%u/%u/%u/%u/%u/%u us\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-node: external displays on ports %s (connected 0x%x), panel on pipe %c, CD clock %u kHz, latencies %u/%u/%u/%u/%u/%u/%u/%u us\n",
 	    ports,
 	    node->outputs.connected,
 	    'A' + (int)panel.pipe,
@@ -738,7 +738,7 @@ drv_i915_xd9_node_claim(
 		return error;
 
 	/* Succeeded: the session holds the display. */
-	kern_logf("i915: xd9-node: lease %llu of port %c claimed\n", (unsigned long long)request->lease, 'A' + (int)output->ddi);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-node: lease %llu of port %c claimed\n", (unsigned long long)request->lease, 'A' + (int)output->ddi);
 	return 0;
 }
 
@@ -1655,11 +1655,13 @@ drv_i915_xd9_node_refresh(
 	unsigned index;
 	int connected;
 	int lit;
+	int error;
 
 	UNUSED_PARAMETER(device);
 
 	node = &i915_xd9_node_state;
-	if (!i915_xd9_node_index(request->display_id, &index))
+	error = i915_xd9_node_index(request->display_id, &index);
+	if (error != 0)
 		return ENOENT;
 
 	now = clock_ticks();
@@ -1718,7 +1720,8 @@ drv_i915_xd9_node_edid(
 	UNUSED_PARAMETER(device);
 
 	node = &i915_xd9_node_state;
-	if (!i915_xd9_node_index(request->display_id, &index))
+	error = i915_xd9_node_index(request->display_id, &index);
+	if (error != 0)
 		return ENOENT;
 
 	mutex_lock(&node->mutex);

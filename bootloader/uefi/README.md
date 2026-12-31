@@ -3,8 +3,11 @@
 `BOOTX64.EFI` is a freestanding fallback-path application.  It searches the
 FAT16/FAT32 filesystems on the physical disk from which firmware loaded it for
 root `/zedbsd.cfg`; the loaded filesystem is considered first and remaining
-handles retain firmware order.  No match is fatal.  Multiple matches produce
-a warning and use the first match.  Filesystems on other disks are ignored.
+handles retain firmware order.  Multiple matches produce a warning and use the
+first match.  Filesystems on other disks are ignored.  When there is no match
+(no `zedbsd.cfg`, and no confirmed trial or `zedbsd.bak` in its place), the
+filesystem the loader was loaded from is taken and the failure screen says
+that there is no `zedbsd.cfg`.
 
 The selected file uses the common bounded configuration grammar.  Its single
 `kernel=` value is a safe relative path on that same FAT; remaining lines form
@@ -12,6 +15,77 @@ the kernel-parameter record.  The loader synthesizes a missing `boot0=` from
 the selected FAT UUID and normalizes relative overlay/data/swap files.  It
 does not consume UEFI LoadOptions and has no fixed-kernel or embedded-parameter
 fallback.
+
+Before it reads the kernel, the loader shows its first screen: white, with the
+mark and lines on the machine (its maker and product from SMBIOS, the
+processor, the loader's version, the memory and the first Ethernet address,
+each only when it can be read), then what it starts (`Boot device: disk0:N
+File and args: /PATH PARAMETERS`, or the partition's `PARTUUID=` when the root
+cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
+It waits `menu.wait=` seconds (0 to 30, 1 without the line; the line is not
+passed to the kernel), then blacks the screen, draws the logo and reads the
+kernel.  Return opens the boot menu's command line and any other key the menu;
+a modifier, or a key with one, changes the boot (below) and opens nothing.  A
+key typed while the loader runs, before the screen is up, opens the menu
+without it, except Return, which is dropped as it may be left from the
+firmware's own menu.  With `menu.wait=0` there is no first screen, and the
+loader does not stop to wait for a key: it boots, and the menu opens only when
+a key was typed while the loader ran.  A notice, that `zedbsd.bak` is booted
+or that `zedonce.cfg` is rejected, is shown on the screen, which then waits at
+least 10 s even with `menu.wait=0`; settings saved that did not reach the login
+are told without a longer wait.  In the menu, Escape on the main screen opens
+the command line; the first screen is shown once a start.  When no key at all
+is typed there for 60 s, the settings that would have started are booted.
+Where the screen cannot be drawn (no GOP, a GOP smaller than 640x400 or without
+`Blt`, no `Stall`), nothing is shown and no key is waited for, but a notice with
+a time of its own holds the console's text for it.
+
+The command line is rows of text on the white screen, below what the first
+screen showed, at the prompt `ok`.  Its words are a small Forth; the loader's
+commands are `boot`, `printenv`, `setenv`, `unsetenv`, `set-default`,
+`set-defaults`, `before`, `save`, `dir`, `probe-scsi`, `probe-scsi-all`,
+`partitions`, `show-disks`, `devalias`, `show-devs`, `banner`, `menu`,
+`reset-all`, `power-off`, `words` and `help`.  `boot [DEVICE] [FILE]
+[NAME=VALUE ...]` starts with changes for that start only, a device being
+`diskK:N`, an image `disk0:E,NAME` or a device path of `show-devs`.  A long
+answer stops at each page (`More`), Escape stops a command that runs, and the
+line is edited with the Control letters as well as the arrow keys; `menu`, or
+Escape at the prompt, goes to the menu, and the output and the typed line are
+there when the command line is opened again.  A start asked for here that fails comes back to the prompt with the
+reason, its settings as before.  Nothing typed here is written to the disk.
+The command line's memory and the list of files are taken when a menu is
+first opened and kept; a usual start takes none, and without that memory there
+is no menu.
+
+The disks are the whole block devices the firmware knows, the loader's own
+first, with their partitions; the table is read when a command first needs
+it, and again by each list typed without a disk.  `dir diskK:N[,PATH]` lists a
+directory, of a FAT volume through the firmware and of a zedBSD UFS one through
+the loader's reader.  A zedBSD partition of another disk can be the root: it is
+named to the kernel by its PARTUUID, and the kernel is still read from the
+loader's disk.  To read all of this the loader uses the firmware's Block I/O,
+device paths, file system and disk information, and, for a disk's model, one
+ATA or SCSI identification through the disk information protocol or an NVMe
+Identify.  It writes no disk, resets no device and disconnects no driver;
+only `probe-scsi` and `probe-scsi-all` connect drivers to the devices again,
+as is done once when the menu first looks for the boot disk's partitions.
+
+A boot that cannot go on for want of usable settings or a kernel (no usable
+configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD
+partition) shows the failure screen: the boot menu with the reason at its top,
+from which another kernel or other settings can be started, or the machine
+restarted.  It waits for a choice, starts nothing by itself and writes
+nothing.  A start from it that fails shows it again.  Escape on it goes to the
+menu's main screen, and Escape there leaves the menu: without a usable
+configuration the failure screen comes back, and otherwise (a missing `video=`
+mode, kernel or zedBSD partition) the command line opens.  Where the screen
+cannot be drawn (no GOP, a GOP smaller than 640x400 or without `Blt`, no
+memory), the loader stops with the name of the failed step and its status.
+A start of the one-time configuration (below) is the exception, as it may be
+tried from afar: when it fails, the failure screen counts down 60 seconds and
+restarts the machine, which then starts with the usual settings.  Any key
+ends the countdown for good.  Where the loader would stop, it restarts the
+machine after 60 seconds as well.
 
 Two tokens of the parameter lines are also the loader's.
 `logo=PATH` names a binary PPM (P6, maximum value 255, at most 4096 pixels a
@@ -21,8 +95,22 @@ no progress text (a failure is still shown).
 `kmsg=quiet` makes the loader draw no progress blocks and enter the kernel
 through the transition's quiet entry, which draws none either, so the logo
 stays until the kernel takes the screen.  Both stay in the parameter record;
-the kernel ignores `logo=` and reads `kmsg=`.  The images put
-`mk/tools/make-boot-splash.py`'s logo on the ESP as `/logo.ppm`.
+the kernel reads `kmsg=`, and `logo=` only to know that a quiet boot has a
+logo to turn its ring of dots over.
+
+`logo=firmware` is a reserved word, not a file name.  The loader reads no
+file: the picture the firmware left on the screen (the maker's logo) is the
+logo.  It asks for no splash size, so the picture stays unless `video=` or the
+monitor's own size changes the GOP mode, which clears the screen.  Once the
+first screen or the boot menu was shown, or text was held on the screen, the
+screen under the boot is black instead.  The BIOS loader takes the word as a
+file name; with no such file it draws nothing.
+
+An image built with `CONFIG_BOOT_SPLASH=y` that starts by UEFI has
+`kmsg=quiet`, `logo=firmware` and `menu.wait=0`, so no first screen draws over
+the picture and the loader does not stop for a key (a key typed while it ran
+still opens the menu); other images name no
+logo, and a person adds `logo=` with a picture of their own.
 
 A one-time configuration changes the next boot only.  When the volume that
 holds `zedbsd.cfg` also holds `/zedonce.cfg` (a short 8.3 name, so every FAT
@@ -45,21 +133,27 @@ panic.wait=0
 ```
 
 A rejected file shows `zedonce.cfg rejected: invalid-character (line N)` on
-the console and the screen is held for 10 s (`BootServices->Stall`) before
+the console and on the first screen, which then waits at least 10 s before
 `zedbsd.cfg` is booted, so the reason can be read.  A rejected `zedbsd.cfg`
-stops the boot, as before, and shows `zedbsd.cfg rejected: REASON (line N)`.
+is not booted; when no confirmed `zedtry.cfg` and no `zedbsd.bak` can take its
+place, the failure screen shows `zedbsd.cfg cannot be used: REASON, line N.`
 The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
 the machine is left by switching it off and on.  The loader prints
 `loader: zedonce.cfg is booted this time`, or the reason it was not used,
-on its console.  From zedBSD, the volume with `zedbsd.cfg` is mounted at
-`/boot/boot0`: `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
+on its console.  When the boot menu is opened at such a start, "Start zedBSD"
+and the end of its 60 seconds start the one-time configuration, and the menu
+says so; what is chosen in the menu is made from `zedbsd.cfg`.  Once the
+one-time configuration has failed, "Start zedBSD" and the command line opened
+by leaving the menu start `zedbsd.cfg`.  From zedBSD, the volume with
+`zedbsd.cfg` is mounted at `/boot/boot0`:
+`cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
 
 Two keys change one boot without editing the file.  The loader reads
 the firmware's extended console input (`EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL`)
-when it starts, asking for exposed modifier keys, and again right after it
-parses the configuration: each time it drains the key queue and takes the
-modifier keys held at that moment from the key state the input reports with
-an empty queue.  It never waits for a key.  Ctrl held removes every
+when it starts, asking for exposed modifier keys, again right after it parses
+the configuration and while the first screen waits: each time it drains the key
+queue and takes the modifier keys held at that moment from the key state the
+input reports with an empty queue.  Ctrl held removes every
 `kmsg=` and `logo=` token from the record and appends `panic.action=halt`
 (unless the record has a `panic.action=`, which is kept, so that a panic leaves
 its report on the screen instead of resetting the machine) and `kmsg=console`,
@@ -78,9 +172,10 @@ that reports the held state or honours exposed modifiers.  See
 `docs/specs/kernel-boot-parameters.md`, section "Boot keys (amd64 UEFI)".
 
 The GOP mode is chosen once, after the boot keys, in this order.  A
-`video=WIDTHxHEIGHT` token names a mode that must exist (a missing one stops
-the boot).  Without it, a boot with Ctrl held wishes for 640x480.  Any other
-boot asks for the monitor's size: the loader reads the monitor's EDID from
+`video=WIDTHxHEIGHT` token names a mode that must exist.  When it does not,
+the current mode stays and the failure screen says so (a start chosen in the
+boot menu is refused, and the menu stays).  Without it, a boot with Ctrl held
+wishes for 640x480.  Any other boot asks for the monitor's size: the loader reads the monitor's EDID from
 `EFI_EDID_ACTIVE_PROTOCOL`, or `EFI_EDID_DISCOVERED_PROTOCOL` when there is no
 active one, on the GOP's handle (or the only EDID in the system, when the GOP
 is the console's and carries none), and takes the active size of its preferred
@@ -88,7 +183,7 @@ timing (the first detailed timing descriptor of an EDID 1.x base block with a
 valid checksum; an interlaced one is refused).  The mode of that size is set
 when the firmware has it; otherwise the largest mode by area that fits inside
 it, one of the monitor's aspect ratio winning a tie, so nothing is cut off.
-When there is no EDID or no mode fits, a boot with a logo wishes for
+When there is no EDID or no mode fits, a boot with a logo file wishes for
 1920x1080 (1080x1920 on a portrait screen), and otherwise the firmware's mode
 stays.  Only modes in a 32-bit RGB or BGR linear layout are taken.
 

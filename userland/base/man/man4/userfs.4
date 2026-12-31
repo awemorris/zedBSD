@@ -108,12 +108,25 @@ When a directory changes, make a new one.
 .IP \(bu 2
 Node numbers are never used again while the mount lives: a program that holds a
 removed file would see another file's bytes.
+A daemon that takes over the mount of one that died gives the numbers of that
+one to the same files, or to none: the kernel still knows them, and a number
+that comes back with another type fails with EIO.
 When a file that is in use changes elsewhere, give its name a new node number.
 .IP \(bu 2
 While a node that was answered to MODIFY is in use, answer its size and times
 from the
 .BR fstat (2)
 of its backing, until its RELEASE is handled.
+After that go on answering the times the RELEASE gave, the change time too,
+until the file changes again: the programs saw them, and storing the bytes is
+not a change of theirs.
+.IP \(bu 2
+Handling a RELEASE may take long, as when the bytes go to a remote place, and
+the requests after it are answered in the meantime.
+A SETATTR or RENAME taken after the RELEASE is newer than it: when the bytes
+are stored, the name, mode and times those gave stay, not the ones the RELEASE
+carried or the file had when the storing began.
+.IP \(bu 2
 Record that the node changes before answering MODIFY, durably when the file is
 based on a remote version.
 After a machine stopped in between, the backing may be half written: keep both

@@ -696,6 +696,13 @@ model_parse(
 				wb_arena_release(&arena);
 				return status;
 			}
+		} else if (type == 107) {
+			/* An @font-palette-values rule is kept only when its name is one <dashed-ident>. */
+			status = css_palette_text_valid(model->heap, units + start_offset, end_offset - start_offset, &valid);
+			if (status != 0) {
+				wb_arena_release(&arena);
+				return status;
+			}
 		} else if (type != 0) {
 			/* Recognized groups remain top-level sources even when their condition is false. */
 			valid = 1;

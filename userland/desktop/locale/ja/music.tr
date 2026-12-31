@@ -1,0 +1,42 @@
+# Music's texts in ja (domain music).
+# The menus (main.c's tables).
+msg	File	ファイル
+msg	Quit Music	ミュージックを終了
+msg	Playback	再生
+msg	Play or Pause	再生／一時停止
+msg	Next	次へ
+msg	Previous	前へ
+msg	Shuffle	シャッフル
+msg	Repeat Off	リピートしない
+msg	Repeat All	すべてをリピート
+msg	Repeat One	1 曲をリピート
+msg	Play	再生
+msg	Show in Files	「ファイル」で表示
+msg	Show Album	アルバムを表示
+# The notices and why nothing plays.
+msg	No sound: the sound service is not running.	音が出ません: サウンドサービスが動いていません。
+msg	Playing needs libavcodec (the libavcodec package).	再生には libavcodec（libavcodec パッケージ）が必要です。
+msg	This file has no sound Music can play.	このファイルにはミュージックで再生できる音声がありません。
+msg	This file is not a song Music can play.	このファイルはミュージックで再生できる曲ではありません。
+msg	The file is gone.	ファイルがなくなっています。
+msg	The file could not be read.	ファイルを読み込めませんでした。
+msg	Files could not be opened.	「ファイル」を開けませんでした。
+msg	Drop songs, not a folder.	フォルダーではなく曲をドロップしてください。
+msg	Only the first 256 files were added.	最初の 256 個のファイルだけを追加しました。
+msg	1 file could not be added.	1 個のファイルを追加できませんでした。
+msg	{1} files could not be added.	{1} 個のファイルを追加できませんでした。
+msg	There is no sound: the sound service is not running.	サウンドがありません: サウンドサービスが動いていません。
+msg	This song cannot be played.	この曲は再生できません。
+msg	This song's file is gone.	この曲のファイルがなくなっています。
+msg	This song could not be decoded.	この曲をデコードできませんでした。
+msg	This song's file could not be read.	この曲のファイルを読み込めませんでした。
+msg	A cover could not be shown.	ジャケットを表示できませんでした。
+# The window (view.c).
+msg	Music	ミュージック
+msg	Search	検索
+msg	All Songs	すべての曲
+msg	Put songs in the Music folder to see them here.	Music フォルダーに曲を入れると、ここに表示されます。
+msg	No songs match.	一致する曲がありません。
+msg	Not Playing	再生していません
+plural	{1} song	{1} songs	{1} 曲
+plural	{1} song, {2} min	{1} songs, {2} min	{1} 曲、{2} 分

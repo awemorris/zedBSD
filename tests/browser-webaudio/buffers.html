@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: two hundred buffers of ten seconds of stereo, made, written and let go, with sources that played them and
+  oscillators that had a wave of their own.  Their samples are outside the collector's heap, so the process stays small
+  only when the heap is told of them.  A view of a channel is read after its buffer was let go.  Prints WEBAUDIO PASS /
+  WEBAUDIO FAIL, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+var RATE = 48000;
+var LENGTH = 10 * RATE;
+var kept = [];
+var ok = true;
+
+for (var i = 0; i < 200; i++) {
+  var context = new OfflineAudioContext(2, 128, RATE);
+  var buffer = i % 2 === 0 ? context.createBuffer(2, LENGTH, RATE)
+    : new AudioBuffer({numberOfChannels: 2, length: LENGTH, sampleRate: RATE});
+  var left = buffer.getChannelData(0);
+  left.fill(i);
+  buffer.getChannelData(1).fill(-i);
+  var source = context.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  source.start(1);
+  source.stop(2);
+  var oscillator = context.createOscillator();
+  oscillator.setPeriodicWave(context.createPeriodicWave([0, 1], [0, 0]));
+  oscillator.type = 'square';
+  oscillator.start();
+  if (i % 50 === 0) kept.push([left, i]);
+}
+
+kept.forEach(function (pair) {
+  if (pair[0].length !== LENGTH || pair[0][0] !== pair[1] || pair[0][LENGTH - 1] !== pair[1]) ok = false;
+});
+console.log(ok ? 'WEBAUDIO PASS kept views' : 'WEBAUDIO FAIL kept views');
+console.log('WEBAUDIO DONE');
+</script>
+</body></html>

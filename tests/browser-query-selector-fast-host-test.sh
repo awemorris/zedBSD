@@ -237,7 +237,7 @@ function checkInvalidSelectors(root) {
           root[methods[m]](bad[i]);
         } catch (e) {
           threw = true;
-          var want = "Failed to execute '" + methods[m] + "': '" + bad[i] + "' is not a valid selector.";
+          var want = "Failed to execute '" + methods[m] + "' on '" + (root.nodeType === 9 ? "Document" : root.nodeType === 11 ? "DocumentFragment" : "Element") + "': " + (bad[i] === "" ? "The provided selector is empty." : "'" + bad[i] + "' is not a valid selector.");
           if (e.name !== 'SyntaxError' || e.message !== want) {
             console.log('BADERR ' + methods[m] + ' ' + bad[i] + ' got=' + e.name + ':' + e.message);
             errs++;

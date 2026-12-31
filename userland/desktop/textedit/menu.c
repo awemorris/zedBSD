@@ -6,17 +6,17 @@
  */
 
 /*
- * The menus of Text Editor in the compositor's System Menu (plan/ws092/design.md
- * section 13): File, Edit, View and Help, and the context menu of the text
- * (Undo, Redo, Cut, Copy, Paste, Select All), given to libkeiland as tables
- * (WS131 p016: kl_window_set_menu, kl_window_popup_menu); the editor's
- * state is the actions' state (kl_window_set_action_state), which every
- * item of an action shows.  The compositor draws them as the menu bar in the
- * window's titlebar, its items underlined as every application's (BUG-248:
- * the window gives no titlebar controls, which would take the menu bar's
- * place), and chooses an item for its shortcut; the choice comes back as a
- * KL_WINDOW_ACTION input among the window's.  A compositor without the System Menu leaves
- * the editor without menus, and the keys work as they do with them.
+ * The menus of Text Editor in the compositor's System Menu: File, Edit, View
+ * and Help, and the context menu of the text (Undo, Redo, Cut, Copy, Paste,
+ * Select All), given to libkeiland as tables (kl_window_set_menu,
+ * kl_window_popup_menu); the editor's state is the actions' state
+ * (kl_window_set_action_state), which every item of an action shows.  The
+ * compositor draws them as the menu bar in the window's titlebar, its items
+ * underlined as every application's (the window gives no titlebar controls,
+ * which would take the menu bar's place), and chooses an item for its
+ * shortcut; the choice comes back as a KL_WINDOW_ACTION input among the
+ * window's.  A compositor without the System Menu leaves the editor without
+ * menus, and the keys work as they do with them.
  */
 
 #include "window.h"
@@ -78,9 +78,9 @@
 #define MENU_CONTEXT_ALL	67U
 
 /*
- * The items of File > Open Recent (ws128-p003): one a file from the first,
- * and the line that says there is none.  They are made anew whenever the
- * recent files change (te_menu_recent).
+ * The items of File > Open Recent: one a file from the first, and the line
+ * that says there is none.  They are made anew whenever the recent files
+ * change (te_menu_recent).
  */
 #define MENU_RECENT_FIRST	70U
 #define MENU_RECENT_NONE	80U
@@ -139,6 +139,7 @@ static const struct kl_menu_entry menu_context_items[] = {
 };
 
 static int menu_send(struct te_menu *menu);
+static void menu_translate(struct kl_menu_entry *entries, size_t count);
 static void menu_action_state(struct te_menu *menu, uint32_t action, int enabled, int checked);
 
 /*
@@ -208,9 +209,9 @@ te_menu_refresh(
 }
 
 /*
- * Shows the recent files in File > Open Recent (ws128-p003): an item for
- * each file, newest first, greyed when the file is no longer there;
- * without any, one greyed line says so.
+ * Shows the recent files in File > Open Recent: an item for each file, newest
+ * first, greyed when the file is no longer there; without any, one greyed
+ * line says so.
  */
 void
 te_menu_recent(
@@ -279,10 +280,15 @@ te_menu_popup(
 	int x,
 	int y)
 {
+	struct kl_menu_entry entries[sizeof(menu_context_items) / sizeof(menu_context_items[0])];
 	int error;
 
+	/* The items in the desktop's language. */
+	memcpy(entries, menu_context_items, sizeof(menu_context_items));
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+
 	/* The menu at the place; without the System Menu nothing opens. */
-	error = kl_window_popup_menu(menu->window->kui, menu_context_items, sizeof(menu_context_items) / sizeof(menu_context_items[0]), x, y);
+	error = kl_window_popup_menu(menu->window->kui, entries, sizeof(entries) / sizeof(entries[0]), x, y);
 	if (error != 0) {
 		te_log("MENU popup-failed errno=%d", error);
 		return;
@@ -290,6 +296,23 @@ te_menu_popup(
 
 	/* Succeeded: the menu is open. */
 	te_log("MENU popup x=%d y=%d", x, y);
+}
+
+/*
+ * Sends the menus again, in the desktop's language after it changed.
+ */
+void
+te_menu_language(
+	struct te_menu *menu)
+{
+	int error;
+
+	/* A window without the System Menu has none to send. */
+	if (!menu->shown_once)
+		return;
+	error = menu_send(menu);
+	if (error != 0)
+		te_log("MENU language-failed errno=%d", error);
 }
 
 /*
@@ -314,10 +337,14 @@ menu_send(
 	size_t count;
 	int error;
 
-	/* The table, and the recent files' items (their parent is Open Recent). */
+	/* The table in the desktop's language, and the recent files' items (their parent is Open Recent). */
 	count = sizeof(menu_items) / sizeof(menu_items[0]);
 	memcpy(entries, menu_items, sizeof(menu_items));
+	menu_translate(entries, count);
 	memcpy(entries + count, menu->recent, sizeof(menu->recent[0]) * menu->recent_count);
+	/* The line that says there is no recent file is a word; the files' names are not. */
+	if (menu->recent_count == 1U && entries[count].id == MENU_RECENT_NONE)
+		menu_translate(entries + count, 1U);
 	count += menu->recent_count;
 
 	/* libkeiland sends what changed. */
@@ -327,6 +354,21 @@ menu_send(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Puts each label of a menu's items in the desktop's language; a separator has none. */
+static void
+menu_translate(
+	struct kl_menu_entry *entries,
+	size_t count)
+{
+	size_t index;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		if (entries[index].label[0] != '\0')
+			entries[index].label = kl_tr(entries[index].label);
+	}
 }
 
 /* Sets an action's state: enabled or greyed, checked or not (a refusal is logged). */

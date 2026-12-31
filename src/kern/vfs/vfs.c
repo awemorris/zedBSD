@@ -1119,7 +1119,7 @@ vfs_mount_run(
  * the overlay data, or only a swap file -- is shown read-write at
  * /boot/bootN on every platform (user decision, 2026-09-27).  Slot 0, the
  * FAT the loader read zedbsd.cfg from, is shown even when no file names it,
- * so that the kernel, zedbsd.cfg and the logo can be updated through the
+ * so that the kernel and zedbsd.cfg can be updated through the
  * running system and a kernel log copied there for another machine to read
  * (the Raspberry Pi 4 since BUG-288, every platform since WS238).  Another
  * slot used only through a direct selector is not shown, and /boot itself

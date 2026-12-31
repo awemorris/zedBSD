@@ -39,15 +39,6 @@
 #include <syslog.h>
 #include <time.h>
 
-/* The version of the records written here. */
-#define STAGE_VERSION		1
-
-/* The key of a send's record. */
-#define SEND_PREFIX		"k/send/"
-
-/* Room of that key: the prefix and a uuid. */
-#define SEND_KEY_ROOM		(sizeof(SEND_PREFIX) + 36U)
-
 /* Room of the path of a message's file. */
 #define PAYLOAD_PATH_ROOM	4096U
 
@@ -68,17 +59,6 @@ extern void mail_send_test_stop(const char *tag);
 #define MAIL_STOP(tag)		((void)0)
 #endif
 
-/*
- * The words the stages are written with, indexed by MAIL_STAGE_*.
- * MAIL_STAGE_NONE is not written, so its place is empty.  Constant.
- */
-static const char *const stage_words[] = {
-	NULL,
-	"draft",
-	"send",
-	"sent"
-};
-
 static void send_steps(struct mail_sending *sending, const struct ol_change *change, struct mail_stage *stage, struct ol_outcome *outcome);
 static void send_last(struct mail_sending *sending, const struct ol_change *change, const char *payload, struct mail_stage *stage, struct ol_outcome *outcome);
 static void send_copy(struct mail_sending *sending, const struct ol_change *change, struct mail_stage *stage, struct ol_outcome *outcome);
@@ -86,11 +66,7 @@ static void send_trouble(const struct mail_sending *sending, struct ol_outcome *
 static void send_drop(struct mail_sending *sending, const struct ol_change *change, struct mail_stage *stage);
 static void send_keep(struct mail_sending *sending, const struct ol_change *change, const struct mail_stage *stage);
 static int stage_load(struct mail_sending *sending, const struct ol_change *change, struct mail_stage *stage, struct ol_outcome *outcome);
-static int stage_parse(struct mj_value *root, struct mail_stage *stage);
-static int stage_number(struct mj_value *root, const char *name, int64_t lowest, int64_t highest, int64_t *number);
 static int stage_record(const struct mail_stage *stage, char **text, size_t *length);
-static int stage_key(const char *uuid, char key[SEND_KEY_ROOM]);
-static int uuid_shaped(const char *text);
 static int payload_path(const struct mail_sending *sending, const struct ol_change *change, char path[PAYLOAD_PATH_ROOM]);
 static void outcome_reset(struct ol_outcome *outcome);
 static int64_t send_clock(const struct mail_sending *sending);
@@ -296,74 +272,6 @@ mail_deliver_of(
 }
 
 /*
- * Releases what a stage owns and leaves it empty.
- */
-void
-mail_stage_clear(
-	struct mail_stage *stage)
-{
-	/* Only the draft's id is owned. */
-	if (stage == NULL)
-		return;
-	free(stage->draft);
-	memset(stage, 0, sizeof(*stage));
-}
-
-/*
- * Reads the record of a send.  ENOENT when there is none; EINVAL or ENOTSUP
- * when it is there but cannot be read.  The stage is empty on failure.
- */
-int
-mail_stage_read(
-	struct ol_db *db,
-	const char *uuid,
-	struct mail_stage *stage)
-{
-	struct mj_value *root;
-	char key[SEND_KEY_ROOM];
-	void *value;
-	size_t length;
-	int error;
-
-	/* Leaves the stage empty until it is read. */
-	if (stage == NULL)
-		return EINVAL;
-	memset(stage, 0, sizeof(*stage));
-	if (db == NULL)
-		return EINVAL;
-	error = stage_key(uuid, key);
-	if (error != 0)
-		return error;
-
-	/* Takes the record. */
-	value = NULL;
-	length = 0U;
-	error = ol_db_get(db, key, &value, &length);
-	if (error != 0)
-		return error;
-
-	/* Parses it; one that cannot be parsed is damaged. */
-	root = NULL;
-	error = ol_json_parse(value, length, &root);
-	free(value);
-	if (error == EMSGSIZE)
-		error = EINVAL;
-	if (error != 0)
-		return error;
-
-	/* Reads its fields. */
-	error = stage_parse(root, stage);
-	mj_free(root);
-	if (error != 0) {
-		mail_stage_clear(stage);
-		return error;
-	}
-
-	/* Succeeded: the caller owns the draft's id. */
-	return 0;
-}
-
-/*
  * Commits the record of a send, and with it the mark of which change sent the
  * draft written in Mail.  maybe stays 1 once the table has it, also over a
  * record that cannot be read.
@@ -378,7 +286,7 @@ mail_stage_store(
 	struct mail_stage old;
 	struct ol_batch *batch;
 	const char *draft;
-	char key[SEND_KEY_ROOM];
+	char key[MAIL_STAGE_KEY_ROOM];
 	char *text;
 	size_t length;
 	int shaped;
@@ -387,7 +295,7 @@ mail_stage_store(
 	/* Refuses nothing to write. */
 	if (sending == NULL || change == NULL || stage == NULL)
 		return EINVAL;
-	error = stage_key(change->uuid, key);
+	error = mail_stage_key(change->uuid, key);
 	if (error != 0)
 		return error;
 
@@ -420,7 +328,7 @@ mail_stage_store(
 	draft = NULL;
 	if (change->patch != NULL && change->patch->type == MJ_OBJECT)
 		draft = ol_json_text(change->patch, "draft");
-	shaped = uuid_shaped(draft);
+	shaped = mail_stage_uuid_shaped(draft);
 	if (error == 0 && shaped != 0)
 		error = mb_sent_draft_put(batch, draft, change->uuid, send_clock(sending));
 
@@ -718,113 +626,6 @@ stage_load(
 	return 0;
 }
 
-/* Reads the fields of a send's record; EINVAL or ENOTSUP for what is not one. */
-static int
-stage_parse(
-	struct mj_value *root,
-	struct mail_stage *stage)
-{
-	struct mj_value *member;
-	int64_t number;
-	unsigned at;
-	int compare;
-	int error;
-
-	/* Checks the shape and the version. */
-	if (root->type != MJ_OBJECT)
-		return EINVAL;
-	number = 0;
-	error = stage_number(root, "v", 1, INT64_MAX, &number);
-	if (error != 0 || number == 0)
-		return EINVAL;
-	if (number > STAGE_VERSION)
-		return ENOTSUP;
-
-	/* The stage is one of the words, or not there. */
-	member = mj_get(root, "stage");
-	if (member != NULL) {
-		if (member->type != MJ_STRING)
-			return EINVAL;
-		for (at = MAIL_STAGE_DRAFT; at <= MAIL_STAGE_SENT; at++) {
-			compare = strcmp(member->text, stage_words[at]);
-			if (compare == 0)
-				stage->stage = at;
-		}
-		if (stage->stage == MAIL_STAGE_NONE)
-			return EINVAL;
-	}
-
-	/* The draft's id. */
-	member = mj_get(root, "draft");
-	if (member != NULL) {
-		if (member->type != MJ_STRING)
-			return EINVAL;
-		stage->draft = strdup(member->text);
-		if (stage->draft == NULL)
-			return ENOMEM;
-	}
-
-	/* The numbers, each 0 when absent. */
-	number = 0;
-	error = stage_number(root, "attached", 0, UINT32_MAX, &number);
-	if (error != 0)
-		return error;
-	stage->attached = (unsigned)number;
-	number = 0;
-	error = stage_number(root, "since", INT64_MIN, INT64_MAX, &number);
-	if (error != 0)
-		return error;
-	stage->since = number;
-	number = 0;
-	error = stage_number(root, "maybe", 0, 1, &number);
-	if (error != 0)
-		return error;
-	stage->maybe = (int)number;
-	number = 0;
-	error = stage_number(root, "told", 0, 1, &number);
-	if (error != 0)
-		return error;
-	stage->told = (int)number;
-	number = 0;
-	error = stage_number(root, "copies", 0, UINT32_MAX, &number);
-	if (error != 0)
-		return error;
-	stage->copies = (unsigned)number;
-
-	/* Succeeded: the stage is read. */
-	return 0;
-}
-
-/* Reads a number within its limits; *number is left as it was when absent. */
-static int
-stage_number(
-	struct mj_value *root,
-	const char *name,
-	int64_t lowest,
-	int64_t highest,
-	int64_t *number)
-{
-	struct mj_value *member;
-	int64_t told;
-	int error;
-
-	/* An absent member leaves the number. */
-	member = mj_get(root, name);
-	if (member == NULL)
-		return 0;
-
-	/* It must be a number within its limits. */
-	if (member->type != MJ_NUMBER)
-		return EINVAL;
-	error = ol_json_integer(root, name, &told);
-	if (error != 0 || told < lowest || told > highest)
-		return EINVAL;
-
-	/* Succeeded: the number. */
-	*number = told;
-	return 0;
-}
-
 /* Writes a send's record; what is 0 or absent is not written. */
 static int
 stage_record(
@@ -843,9 +644,9 @@ stage_record(
 		return ENOMEM;
 
 	/* Adds the fields in their order. */
-	error = ol_json_set_integer(root, "v", STAGE_VERSION);
+	error = ol_json_set_integer(root, "v", MAIL_STAGE_VERSION);
 	if (error == 0 && stage->stage != MAIL_STAGE_NONE)
-		error = ol_json_set_text(root, "stage", stage_words[stage->stage]);
+		error = ol_json_set_text(root, "stage", mail_stage_word(stage->stage));
 	if (error == 0 && stage->draft != NULL && stage->draft[0] != '\0')
 		error = ol_json_set_text(root, "draft", stage->draft);
 	if (error == 0 && stage->attached != 0U)
@@ -868,45 +669,6 @@ stage_record(
 
 	/* Succeeded: the caller owns the text. */
 	return 0;
-}
-
-/* Makes the key of a send's record. */
-static int
-stage_key(
-	const char *uuid,
-	char key[SEND_KEY_ROOM])
-{
-	int shaped;
-
-	shaped = uuid_shaped(uuid);
-	if (shaped == 0)
-		return EINVAL;
-	(void)snprintf(key, SEND_KEY_ROOM, SEND_PREFIX "%s", uuid);
-
-	/* Succeeded: the key. */
-	return 0;
-}
-
-/* Tells whether a text has the shape of a uuid. */
-static int
-uuid_shaped(
-	const char *text)
-{
-	size_t length;
-	size_t span;
-
-	/* 36 letters of a uuid and nothing else. */
-	if (text == NULL)
-		return 0;
-	length = strlen(text);
-	if (length != 36U)
-		return 0;
-	span = strspn(text, "0123456789abcdefABCDEF-");
-	if (span != length)
-		return 0;
-
-	/* Succeeded: shaped like one. */
-	return 1;
 }
 
 /* Gives the path of the message's file. */

@@ -6,13 +6,14 @@
  */
 
 /*
- * The decoding of a wallpaper (ws138-p001), shared by the compositor
+ * The decoding of a wallpaper, shared by the compositor
  * (userland/desktop/wayland/glass.c) and Settings' Wallpaper page
- * (userland/desktop/settings/look.c): a PNG (libpng; its transparent
- * parts over black) or a JPEG (libjpeg) into RGB pixels, three
- * bytes each, the rows packed (since ws138-p002 nothing else: a PPM is
- * refused like any other file).  The source is compiled into each program;
- * it keeps no state, so any thread may call it.
+ * (userland/desktop/settings/look.c): a PNG (libpng; its transparent parts
+ * over black) or a JPEG (libjpeg, turned upright as its EXIF says, a large
+ * one read at a fraction of its size) into RGB pixels, three bytes each, the
+ * rows packed (nothing else: a PPM is refused like any other file).  The
+ * source is compiled into each program; it keeps no state, so any thread may
+ * call it.
  */
 
 #ifndef KEILAND_WALLPAPER_H

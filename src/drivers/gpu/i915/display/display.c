@@ -32,6 +32,7 @@
 #include "hpd.h"
 #include "interrupts.h"
 #include "output.h"
+#include "output-modes.h"
 #include "display-power.h"
 #include "present.h"
 #include "resident.h"
@@ -99,9 +100,6 @@
  */
 #define I915_DISPLAY_OTHER_ID		0x100U
 
-/* The largest frame the node's display accepts (64 MiB). */
-#define I915_DISPLAY_MAX_FRAME_BYTES	(64ULL << 20)
-
 /*
  * The mask of a PCH id, the PCH ids an emulated ISA bridge carries,
  * the Alder Lake PCH a guest of an Alder Lake GPU assumes, and the
@@ -157,6 +155,10 @@ static int i915_display_other(struct i915_display *display, int resident, uint32
 static void i915_display_key(struct i915_device *device, unsigned kind, int port, char *name, unsigned size);
 static int i915_display_other_query(struct i915_device *device, unsigned connector, struct gpu_display_info *request);
 static int i915_display_other_mode(struct i915_display *display, struct gpu_display_mode *request);
+static void i915_display_other_listed(struct i915_display *display, unsigned connector, struct gpu_display_info *request);
+static int i915_display_listed_mode(const struct gpu_mode_list *list, struct gpu_display_mode *request);
+static int i915_display_resident_list(struct i915_display *display, struct gpu_mode_list **list);
+static void i915_display_describe_list(const struct gpu_mode_list *list, struct gpu_display_info *request);
 static int i915_display_power(void *device, void *session, const struct gpu_display_power *request);
 static int i915_display_refresh(void *device, void *session, struct gpu_display_refresh *request);
 static int i915_display_other_check(struct i915_display *display, uint32_t display_id, uint64_t generation, int *connected);
@@ -345,7 +347,7 @@ drv_i915_display_irq_prepare(
 	/* Finds the PCH: display version, Alder Lake-P, a display, running as a guest. */
 	kern_memset(pch, 0, sizeof(*pch));
 	drv_i915_detect_pch(display, pch, (int)device->gt.display_ver, 1, 1, 1);
-	kern_logf("i915: display: PCH type=%d id=0x%04x source=%d bridges=%u bridge_dev=0x%04x subsys=%04x:%04x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: PCH type=%d id=0x%04x source=%d bridges=%u bridge_dev=0x%04x subsys=%04x:%04x\n",
 	    pch->type,
 	    (unsigned)pch->id,
 	    pch->source,
@@ -379,7 +381,7 @@ drv_i915_display_irq_log(
 		return;
 
 	/* Logs the interrupt masks the install computed. */
-	kern_logf("i915: display: interrupt masks: pipe_masked=0x%x pipe_enables=0x%x port_masked=0x%x misc_masked=0x%x pipe_a_mask=0x%x master_enabled=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: interrupt masks: pipe_masked=0x%x pipe_enables=0x%x port_masked=0x%x misc_masked=0x%x pipe_a_mask=0x%x master_enabled=%d\n",
 	    display->irq.de_pipe_masked,
 	    display->irq.de_pipe_enables,
 	    display->irq.de_port_masked,
@@ -463,7 +465,7 @@ drv_i915_display_serve(
 
 	/* Counts the pipes the firmware left lit, arms the hotplug pins and enables IPC. */
 	i915_display_arm(display, device->gt.irq.irqs_enabled);
-	kern_logf("i915: display: serve: firmware pipes lit=%u ipc=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: serve: firmware pipes lit=%u ipc=%d\n",
 	    dprobe->active_crtcs,
 	    dprobe->ipc_enabled);
 
@@ -481,11 +483,16 @@ drv_i915_display_serve(
 	hotplug = "NOT started";
 	if (display->hpd_started)
 		hotplug = "started";
-	kern_logf("i915: hotplug path: %s\n", hotplug);
+	/* Names the hotplug path: a path that did not start is for everyone. */
+	if (!display->hpd_started) {
+		kern_logf("i915: hotplug path: %s\n", hotplug);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hotplug path: %s\n", hotplug);
+	}
 
 	/* A lit firmware display is left to the resident start's takeover. */
 	if (dprobe->active_crtcs != 0U && display->xd.firmware.take_over)
-		kern_logf("i915: the firmware display (%u lit pipe) is left to the resident start's takeover\n", dprobe->active_crtcs);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: the firmware display (%u lit pipe) is left to the resident start's takeover\n", dprobe->active_crtcs);
 
 	/* A lit firmware display without the takeover would be left unaccounted for: the start stops. */
 	if (dprobe->active_crtcs != 0U && !display->xd.firmware.take_over) {
@@ -496,7 +503,7 @@ drv_i915_display_serve(
 
 	/* Gives the start's power reference and the probe's runtime reference back. */
 	i915_display_publish(device);
-	kern_logf("i915: display: serving: wells_on %u -> %u dc_state=0x%x verify_mismatches=%u rpm usage=%d active=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: serving: wells_on %u -> %u dc_state=0x%x verify_mismatches=%u rpm usage=%d active=%d\n",
 	    dprobe->wells_on_before,
 	    dprobe->wells_on_after,
 	    (unsigned)dprobe->dc_state_after,
@@ -604,7 +611,7 @@ drv_i915_display_stop_serving(
 	if (display->dprobe.registered) {
 		i915_display_unpublish(device);
 		wells_on = drv_i915_display_power_wells_on(&display->power);
-		kern_logf("i915: stop: serving ended (rpm usage=%d, start reference taken again: wells_on=%u DC_STATE_EN=0x%08x)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: serving ended (rpm usage=%d, start reference taken again: wells_on=%u DC_STATE_EN=0x%08x)\n",
 		    drv_i915_rpm_usage(&device->gt.probe_pm),
 		    wells_on,
 		    drv_i915_read32(&device->gt.mmio, I915_DISPLAY_DC_STATE_EN));
@@ -840,11 +847,11 @@ drv_i915_display_stop(
 	/* The DMC and its workqueue. */
 	if (display->dmc_inited) {
 		drv_i915_dmc_fini(dmc, clock_ticks() + I915_DISPLAY_DMC_FINI_TICKS);
-		kern_logf("i915: dmc: stop (worker synced; load_seq_completed=%d, payload_writes=%u, dmc_ref_held=%d)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc: stop (worker synced; load_seq_completed=%d, payload_writes=%u, dmc_ref_held=%d)\n",
 		    dmc->load_seq_completed_flag,
 		    dmc->dmc.payload_writes,
 		    dmc->dmc_wakeref_held);
-		kern_logf("i915: dmc: ver=%u.%u ids MAIN/A/B/C/D present=%d%d%d%d%d payload=%u/%u/%u/%u/%u\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc: ver=%u.%u ids MAIN/A/B/C/D present=%d%d%d%d%d payload=%u/%u/%u/%u/%u\n",
 		    (unsigned)(dmc->dmc.version >> 16),
 		    (unsigned)(dmc->dmc.version & 0xffffU),
 		    dmc->dmc.dmc_info[0].present,
@@ -865,14 +872,14 @@ drv_i915_display_stop(
 	if (display->display_core_inited) {
 		display->power.start_held = 0;
 		display->display_core_inited = 0;
-		kern_logf("i915: stop: display core released (wells kept)\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: display core released (wells kept)\n");
 	}
 
 	/* The display's power. */
 	if (display->power_started) {
 		drv_i915_display_power_stop(&display->power);
 		display->power_started = 0;
-		kern_logf("i915: stop: display power released\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: display power released\n");
 	}
 
 	/* The VBT parser's lists and arena. */
@@ -882,7 +889,7 @@ drv_i915_display_stop(
 	if (display->vga_registered) {
 		drv_i915_vga_unregister(&display->vga_client);
 		display->vga_registered = 0;
-		kern_logf("i915: stop: VGA arbiter client unregistered\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: VGA arbiter client unregistered\n");
 	}
 
 	/* The interrupt device no longer calls the display half. */
@@ -1136,7 +1143,7 @@ drv_i915_detect_pch(
 
 	/* A GPU without a display talks to no south display; a guest without a bridge guesses. */
 	if (found_bridge && !has_display) {
-		kern_logf("i915: display: no display: the PCH's south display is not used\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: no display: the PCH's south display is not used\n");
 		p->type = I915_PCH_NOP;
 		p->id = 0U;
 	} else if (!found_bridge) {
@@ -1275,7 +1282,7 @@ i915_display_read_tables(
 
 	/* ASLS (PCI configuration 0xFC) holds the OpRegion base. */
 	asls = drv_i915_pci_read32(&gt->pci, I915_PCI_ASLS);
-	kern_logf("i915: opregion: ASLS=0x%08x\n", asls);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: opregion: ASLS=0x%08x\n", asls);
 
 	/* Reads the OpRegion and the VBT it keeps into the display's copies. */
 	error = drv_i915_xd_read_opregion(&display->xd,
@@ -1350,8 +1357,12 @@ i915_display_resume_front(
 	/* The GMBUS controller lets its pin go and silences its interrupts. */
 	drv_i915_xd_gmbus_reset(&display->xd.io);
 
-	/* Logs the VGA plane's state. */
-	kern_logf("i915: resume: vga %d, workarounds %s\n", vga_result, platform != NULL ? "applied" : "none");
+	/* Logs the VGA plane's state: a plane that could not be turned off is for everyone. */
+	if (vga_result == EIO) {
+		kern_logf("i915: resume: vga %d, workarounds %s\n", vga_result, platform != NULL ? "applied" : "none");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resume: vga %d, workarounds %s\n", vga_result, platform != NULL ? "applied" : "none");
+	}
 }
 
 /* Frees the hotplug's, the VBT parser's, the external DP ports' and the Type-C ports' state that exists, in reverse. */
@@ -1405,7 +1416,7 @@ i915_display_prepare_state(
 	 * VBT that cannot be read never stops the start.
 	 */
 	(void)drv_i915_bios_init_ex(display, &display->vbt_state, &gt->pci, display->opregion_vbt_present, I915_VBT_EXPLICIT, &gt->trace);
-	kern_logf("i915: display: VBT: source=%d found=%d version=%u child_devices=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: VBT: source=%d found=%d version=%u child_devices=%u\n",
 	    display->vbt_state.source,
 	    display->vbt_state.vbt_found,
 	    (unsigned)display->vbt_state.version,
@@ -1462,7 +1473,7 @@ i915_display_check_firmware(
 	/* Reads what the firmware left on the display and decides whether the driver may use it. */
 	asls = drv_i915_pci_read32(&gt->pci, I915_PCI_ASLS);
 	(void)drv_i915_xd_check_firmware(&display->xd, gt->gmadr_base, gt->gmadr_size, gt->ggtt_entries, driver_first, asls);
-	kern_logf("i915: firmware: PCI COMMAND firmware=0x%04x now=0x%04x (memory and bus master set by the start, restored on teardown); no display register, GGTT entry or D-state written yet\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: firmware: PCI COMMAND firmware=0x%04x now=0x%04x (memory and bus master set by the start, restored on teardown); no display register, GGTT entry or D-state written yet\n",
 	    (unsigned)gt->pci.saved_command,
 	    (unsigned)drv_i915_pci_read16(&gt->pci, I915_PCI_COMMAND_WORD));
 
@@ -1475,7 +1486,7 @@ i915_display_check_firmware(
 	/* The firmware's output, the only one the driver lights by itself (the GPU scanout rule). */
 	drv_i915_gop_output_read(display->xd.choice.platform, firmware, &display->gop);
 	drv_i915_gop_output_name(&display->gop, name, sizeof(name));
-	kern_logf("i915: firmware: the firmware's output: %s (lit pipes 0x%x)\n", name, display->gop.pipes);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: firmware: the firmware's output: %s (lit pipes 0x%x)\n", name, display->gop.pipes);
 
 	/* One on an interface this driver cannot light keeps the firmware's picture: nothing on the display is touched. */
 	if (firmware->use && display->gop.kind == I915_GOP_OTHER) {
@@ -1533,7 +1544,7 @@ i915_display_core_init(
 	}
 
 	/* Logs what the core started with. */
-	kern_logf("i915: display: core started: cdclk=%u vco=%u dbuf=0x%x start reference %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: core started: cdclk=%u vco=%u dbuf=0x%x start reference %s\n",
 	    display->cdclk.hw.cdclk,
 	    display->cdclk.hw.vco,
 	    power->dbuf_slices,
@@ -1568,7 +1579,7 @@ i915_display_dmc_init(
 	kern_memset(&display->dmc_dev, 0, sizeof(display->dmc_dev));
 	drv_i915_dmc_init(&display->dmc_dev, &display->dmc_wq, &gt->mmio, &display->power, &display->xd);
 	display->dmc_inited = 1;
-	kern_logf("i915: dmc: step=0x%02x load queued (path=%s, work_submitted=%d)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc: step=0x%02x load queued (path=%s, work_submitted=%d)\n",
 	    (unsigned)display->xd.choice.step,
 	    display->dmc_dev.fw_path != NULL ? display->dmc_dev.fw_path : "-",
 	    display->dmc_dev.work_submitted);
@@ -1596,7 +1607,7 @@ i915_display_bandwidth_start(
 
 	/* Keeps SAGV off; a refusal is in the record and in the log. */
 	(void)drv_i915_xd_bw_hold_sagv_off(&display->xd.io, platform, bw);
-	kern_logf("i915: display: bandwidth: restricted=%d qgv=0x%x psf=0x%x mask=0x%x answer=%d sagv=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: bandwidth: restricted=%d qgv=0x%x psf=0x%x mask=0x%x answer=%d sagv=%d\n",
 	    bw->restricted,
 	    bw->kept_qgv,
 	    bw->kept_psf,
@@ -1648,7 +1659,7 @@ i915_display_memory_and_clocks(
 
 	/* The CD clock the hardware runs at. */
 	drv_i915_cdclk_refresh(&display->cdclk);
-	kern_logf("i915: display: CD clock: cdclk=%u vco=%u ref=%u voltage=%u\n", display->cdclk.hw.cdclk, display->cdclk.hw.vco, display->cdclk.hw.ref, (unsigned)display->cdclk.hw.voltage_level);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: CD clock: cdclk=%u vco=%u ref=%u voltage=%u\n", display->cdclk.hw.cdclk, display->cdclk.hw.vco, display->cdclk.hw.ref, (unsigned)display->cdclk.hw.voltage_level);
 
 	/* The start's workarounds of the display's version. */
 	if (platform != NULL)
@@ -1659,21 +1670,40 @@ i915_display_memory_and_clocks(
 
 	/* The front is done; the stop takes the panel's device apart from here on. */
 	display->front_done = 1;
-	kern_logf("i915: wm: levels=%u latency=%u/%u/%u/%u/%u/%u/%u/%u valid=%d sagv_status=%d block_time=%uus (mailbox %d) | vga %d\n",
-	    memory->levels,
-	    memory->latency[0],
-	    memory->latency[1],
-	    memory->latency[2],
-	    memory->latency[3],
-	    memory->latency[4],
-	    memory->latency[5],
-	    memory->latency[6],
-	    memory->latency[7],
-	    memory->valid,
-	    display->xd.bandwidth.sagv,
-	    memory->sagv_block_us,
-	    memory->sagv_error,
-	    vga_result);
+	/* Logs the watermark inputs: latencies or a VGA plane that failed are for everyone. */
+	if (!memory->valid || memory->sagv_error != 0 || vga_result == EIO) {
+		kern_logf("i915: wm: levels=%u latency=%u/%u/%u/%u/%u/%u/%u/%u valid=%d sagv_status=%d block_time=%uus (mailbox %d) | vga %d\n",
+		    memory->levels,
+		    memory->latency[0],
+		    memory->latency[1],
+		    memory->latency[2],
+		    memory->latency[3],
+		    memory->latency[4],
+		    memory->latency[5],
+		    memory->latency[6],
+		    memory->latency[7],
+		    memory->valid,
+		    display->xd.bandwidth.sagv,
+		    memory->sagv_block_us,
+		    memory->sagv_error,
+		    vga_result);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: wm: levels=%u latency=%u/%u/%u/%u/%u/%u/%u/%u valid=%d sagv_status=%d block_time=%uus (mailbox %d) | vga %d\n",
+		    memory->levels,
+		    memory->latency[0],
+		    memory->latency[1],
+		    memory->latency[2],
+		    memory->latency[3],
+		    memory->latency[4],
+		    memory->latency[5],
+		    memory->latency[6],
+		    memory->latency[7],
+		    memory->valid,
+		    display->xd.bandwidth.sagv,
+		    memory->sagv_block_us,
+		    memory->sagv_error,
+		    vga_result);
+	}
 
 	/* Succeeded: the front is done. */
 	return 0;
@@ -1729,10 +1759,10 @@ i915_display_setup_outputs(
 	ports->n = kept;
 
 	/* Names every port. */
-	kern_logf("i915: display: outputs: vbt outputs=%u ports=%u skipped=%u\n", display->xd.vbt.nchildren, ports->n, ports->skipped);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: outputs: vbt outputs=%u ports=%u skipped=%u\n", display->xd.vbt.nchildren, ports->n, ports->skipped);
 	for (index = 0U; index < ports->n; index++) {
 		port = &ports->port[index];
-		kern_logf("i915: port[%u]: DDI %c tc=%u dp=%d hdmi=%d edp=%d aux=%u type=0x%x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: port[%u]: DDI %c tc=%u dp=%d hdmi=%d edp=%d aux=%u type=0x%x\n",
 		    index,
 		    (char)('A' + port->ddi),
 		    (unsigned)port->tc,
@@ -1774,19 +1804,30 @@ i915_display_sanitize(
 	 */
 	wells = 0U;
 	if (display->xd.firmware.lit_pipes != 0U)
-		kern_logf("i915: power wells: kept (lit pipes 0x%x: the firmware display is left to the takeover)\n", display->xd.firmware.lit_pipes);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: power wells: kept (lit pipes 0x%x: the firmware display is left to the takeover)\n", display->xd.firmware.lit_pipes);
 	else
 		wells = drv_i915_display_power_sanitize(&display->power);
 
-	/* Logs what the sanitize corrected. */
-	kern_logf("i915: sanitize: lit pipes 0x%x, dmc pipes 0x%x, fbc off %d, clocks gated 0x%x, PLLs off 0x%x%s, wells off %u\n",
-	    display->xd.firmware.lit_pipes,
-	    report.dmc_pipes,
-	    report.fbc_off,
-	    report.clocks_gated,
-	    report.plls_off,
-	    report.plls_kept ? " (kept: a lit port's PLL is unknown)" : "",
-	    wells);
+	/* Logs what the sanitize corrected: a PLL kept on because its port is unknown is for everyone. */
+	if (report.plls_kept) {
+		kern_logf("i915: sanitize: lit pipes 0x%x, dmc pipes 0x%x, fbc off %d, clocks gated 0x%x, PLLs off 0x%x%s, wells off %u\n",
+		    display->xd.firmware.lit_pipes,
+		    report.dmc_pipes,
+		    report.fbc_off,
+		    report.clocks_gated,
+		    report.plls_off,
+		    report.plls_kept ? " (kept: a lit port's PLL is unknown)" : "",
+		    wells);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: sanitize: lit pipes 0x%x, dmc pipes 0x%x, fbc off %d, clocks gated 0x%x, PLLs off 0x%x%s, wells off %u\n",
+		    display->xd.firmware.lit_pipes,
+		    report.dmc_pipes,
+		    report.fbc_off,
+		    report.clocks_gated,
+		    report.plls_off,
+		    report.plls_kept ? " (kept: a lit port's PLL is unknown)" : "",
+		    wells);
+	}
 }
 
 /*
@@ -1880,7 +1921,7 @@ i915_display_publish(
 		dprobe->wells_on_before = drv_i915_display_power_wells_on(&display->power);
 		dprobe->wells_on_after = dprobe->wells_on_before;
 		dprobe->dc_state_after = (int)display->xd.power.dc_state;
-		kern_logf("i915: display: the start's power reference is kept until the takeover\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: the start's power reference is kept until the takeover\n");
 	} else {
 		drv_i915_display_power_serve(&display->power, dprobe);
 	}
@@ -2029,6 +2070,7 @@ i915_display_query(
 	struct i915_hpd_output output;
 	struct i915_device *owner_device;
 	struct i915_display *display;
+	struct gpu_mode_list *list;
 	uint32_t width;
 	uint32_t height;
 	uint32_t refresh;
@@ -2097,7 +2139,7 @@ i915_display_query(
 		request->plane_count = 2U;
 	}
 
-	/* The panel's own mode is the current, preferred and largest one. */
+	/* The output's own mode is the current one, and without a list the preferred and largest one. */
 	request->current_width = width;
 	request->current_height = height;
 	request->preferred_width = width;
@@ -2105,6 +2147,13 @@ i915_display_query(
 	request->max_width = width;
 	request->max_height = height;
 	request->refresh_millihz = refresh;
+
+	/* An external display with a list of modes offers them all, and a present changes the mode. */
+	error = i915_display_resident_list(display, &list);
+	if (error == 0) {
+		i915_display_describe_list(list, request);
+		kern_free(list);
+	}
 
 	/* The physical size, when the output reports one. */
 	size_error = drv_i915_display_output_size_mm(display, &width_mm, &height_mm);
@@ -2141,10 +2190,11 @@ i915_display_query(
  * Enumerates or checks a mode of the node's display (the display mode
  * operation).
  *
- * One native mode, the panel's.  A smaller frame at the panel's refresh is
- * accepted and shown scaled into the panel's own timing: the display is
- * never re-timed.  XXX: another refresh rate is refused rather than
- * pretended.
+ * The resident output that is an external display with a list of modes
+ * answers from the list.  Any other has one native mode, the panel's: a
+ * smaller frame at its refresh is accepted and shown scaled into its own
+ * timing, so that it is never re-timed.  XXX: another refresh rate is
+ * refused rather than pretended.
  */
 static int
 i915_display_mode(
@@ -2153,6 +2203,7 @@ i915_display_mode(
 	struct gpu_display_mode *request)
 {
 	struct i915_device *owner_device;
+	struct gpu_mode_list *list;
 	uint32_t width;
 	uint32_t height;
 	uint32_t refresh;
@@ -2169,9 +2220,19 @@ i915_display_mode(
 	if (error != 0)
 		return error;
 
-	/* Another connector of the inventory: its preferred mode, which it is not lit with. */
+	/* Another connector of the inventory: its listed modes, or its one preferred mode. */
 	if (!resident) {
 		error = i915_display_other_mode(owner_device->display, request);
+		return error;
+	}
+
+	/* An external display's listed modes. */
+	error = i915_display_resident_list(owner_device->display, &list);
+	if (error == ENOMEM)
+		return error;
+	if (error == 0) {
+		error = i915_display_listed_mode(list, request);
+		kern_free(list);
 		return error;
 	}
 
@@ -2304,12 +2365,14 @@ i915_display_claim(
 	drv_i915_overlay_claim(owner_device->display);
 
 	/*
-	 * A moved output that failed failed only the lease that lit it:
-	 * this lease's first frame lights an output again.
+	 * A moved output or a new mode that failed failed only the lease that
+	 * lit it: this lease's first frame lights an output again, and no change
+	 * of mode of an earlier lease is undone for it.
 	 */
 	irq = spin_lock_irqsave(&owner_device->irq_lock);
 
 	owner_device->display->window.lease_failed = 0;
+	owner_device->display->retimed = 0;
 
 	spin_unlock_irqrestore(&owner_device->irq_lock, irq);
 
@@ -2322,7 +2385,7 @@ i915_display_claim(
 
 	mutex_unlock(&rd->mutex);
 
-	kern_logf("i915: resident display: lease %llu claimed\n", (unsigned long long)request->lease);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: lease %llu claimed\n", (unsigned long long)request->lease);
 
 	/* Succeeded: the session holds the display. */
 	return 0;
@@ -2430,9 +2493,11 @@ drv_i915_display_output_back(
 	int differ;
 	int locked;
 
-	/* The firmware's output already. */
+	/* The firmware's output already, in the firmware's mode. */
 	display = device->display;
 	differ = i915_display_outputs_differ(&display->output, &display->gop_output);
+	if (!differ)
+		differ = drv_i915_display_output_mode_moved(display);
 	if (!differ)
 		return;
 
@@ -2474,7 +2539,7 @@ drv_i915_display_output_back(
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* Succeeded: the firmware's output is the resident output again. */
-	kern_logf("i915: resident display: the firmware's output (%s) is the output again\n", drv_i915_display_output_name(display));
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the firmware's output (%s) is the output again\n", drv_i915_display_output_name(display));
 }
 
 /*
@@ -2511,6 +2576,41 @@ drv_i915_display_output_fail_back(
 
 	/* Succeeded: the firmware's output is the resident output again. */
 	kern_logf("i915: resident display: the moved output failed; the firmware's output (%s) is the output again, and the lease's presentations fail until the next claim\n", drv_i915_display_output_name(display));
+}
+
+/*
+ * Brings the output back in the mode before a present's change after the
+ * new mode did not come up, with a lease held or not.
+ *
+ * Runs on the worker after it left the display window.  The rest of the
+ * lease's presentations fail (lease_failed) instead of lighting the mode
+ * before for a session that asked for another one; the next claimed lease
+ * lights it.  The output is not lit here.
+ */
+void
+drv_i915_display_output_retime_back(
+	struct i915_device *device)
+{
+	struct i915_display *display;
+	unsigned long irq;
+
+	/* The display whose mode comes back. */
+	display = device->display;
+
+	/* The output before the change, under the lock the worker's readers share. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	display->output = display->retime_from;
+	display->retimed = 0;
+	display->window.lease_failed = 1;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* Succeeded: the mode before is the output's again. */
+	kern_logf("i915: resident display: the new mode did not come up; the %s display is in %ux%u again, and the lease's presentations fail until the next claim\n",
+	    drv_i915_display_output_name(display),
+	    (unsigned)display->output.mode.hdisplay,
+	    (unsigned)display->output.mode.vdisplay);
 }
 
 /*
@@ -2583,6 +2683,36 @@ drv_i915_display_output_moved(
 		return 1;
 
 	/* Succeeded: the firmware's output. */
+	return 0;
+}
+
+/*
+ * Reports whether an external resident output is in another mode than the
+ * firmware's output, by its timing (a present changed it).  The panel has
+ * one mode.
+ */
+int
+drv_i915_display_output_mode_moved(
+	const struct i915_display *display)
+{
+	const struct i915_display_mode *mode;
+	const struct i915_display_mode *firmware;
+
+	/* Only an external display has other modes. */
+	if (display->output.kind == I915_OUTPUT_KIND_PANEL || display->output.none)
+		return 0;
+
+	/* The clock, the sizes and the totals of the two. */
+	mode = &display->output.mode;
+	firmware = &display->gop_output.mode;
+	if (mode->clock_khz != firmware->clock_khz)
+		return 1;
+	if (mode->hdisplay != firmware->hdisplay || mode->vdisplay != firmware->vdisplay)
+		return 1;
+	if (mode->htotal != firmware->htotal || mode->vtotal != firmware->vtotal)
+		return 1;
+
+	/* Succeeded: the firmware's mode. */
 	return 0;
 }
 
@@ -2770,9 +2900,10 @@ i915_display_key(
 }
 
 /*
- * Describes another connector of the inventory: connected or not, its
- * preferred mode (from its EDID) as the current, preferred and largest
- * one, one plane, not active (this driver does not light it).
+ * Describes another connector of the inventory: connected or not, one plane,
+ * and its mode.  A connected external output with a list of modes offers
+ * them all (a present changes the mode); any other offers its preferred mode
+ * (from its EDID) as the current, preferred and largest one.
  */
 static int
 i915_display_other_query(
@@ -2826,6 +2957,10 @@ i915_display_other_query(
 	request->physical_width_mm = output.width_mm;
 	request->physical_height_mm = output.height_mm;
 
+	/* The listed modes of a connected external output, over the single mode above. */
+	if (output.connected)
+		i915_display_other_listed(device->display, connector, request);
+
 	/* Its key. */
 	i915_display_key(device, output.kind, output.port, request->name, sizeof(request->name));
 
@@ -2834,8 +2969,158 @@ i915_display_other_query(
 }
 
 /*
- * Enumerates or checks the mode of another connector: its preferred mode
- * only, of its current generation, while it is connected.
+ * Fills a connected connector's description from its listed modes: the
+ * default is preferred, the maxima are the widest and highest of the list,
+ * the current mode is the head's when it is the head, else the default, and
+ * a present changes the mode.  A connector without a list is left as it is.
+ */
+static void
+i915_display_other_listed(
+	struct i915_display *display,
+	unsigned connector,
+	struct gpu_display_info *request)
+{
+	struct gpu_mode_list *list;
+	const struct gpu_display_timing *first;
+	uint32_t width;
+	uint32_t height;
+	uint32_t refresh;
+	int error;
+
+	/* The list (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return;
+	error = drv_i915_output_modes(display, connector, list);
+	if (error != 0) {
+		kern_free(list);
+		return;
+	}
+
+	/* The default, the maxima and the flag of a change of mode. */
+	i915_display_describe_list(list, request);
+
+	/* The current mode: the head's, else the default. */
+	first = &list->modes[0];
+	error = drv_i915_head_mode(display, connector, &width, &height, &refresh);
+	if (error != 0) {
+		width = first->h_active;
+		height = first->v_active;
+		refresh = first->refresh_mhz;
+	}
+	request->current_width = width;
+	request->current_height = height;
+	request->refresh_millihz = refresh;
+
+	kern_free(list);
+}
+
+/*
+ * Fills the description of a list of modes: the default is preferred, the
+ * maxima are the widest and highest of the list, and a present changes the
+ * mode.
+ */
+static void
+i915_display_describe_list(
+	const struct gpu_mode_list *list,
+	struct gpu_display_info *request)
+{
+	uint32_t index;
+
+	/* The default. */
+	request->preferred_width = list->modes[0].h_active;
+	request->preferred_height = list->modes[0].v_active;
+
+	/* The widest and highest sizes. */
+	request->max_width = 0U;
+	request->max_height = 0U;
+	for (index = 0U; index < list->count; index++) {
+		if (list->modes[index].h_active > request->max_width)
+			request->max_width = list->modes[index].h_active;
+		if (list->modes[index].v_active > request->max_height)
+			request->max_height = list->modes[index].v_active;
+	}
+
+	/* A present changes the mode. */
+	request->flags |= GPU_DISPLAY_ATOMIC_MODE_PRESENT;
+}
+
+/*
+ * Gives the list of modes of the resident output, when it is an external
+ * display with one.  The caller frees the list.  0, ENOTSUP for the panel
+ * or an output without a connector, ENOMEM, or the list's error.
+ */
+static int
+i915_display_resident_list(
+	struct i915_display *display,
+	struct gpu_mode_list **list)
+{
+	const struct i915_display_output *output;
+	struct gpu_mode_list *modes;
+	int error;
+
+	/* Only an external display on a connector of the hotplug path has a list. */
+	output = &display->output;
+	if (output->none || !output->has_connector)
+		return ENOTSUP;
+	if (output->kind != I915_OUTPUT_KIND_HDMI && output->kind != I915_OUTPUT_KIND_DP_EXT)
+		return ENOTSUP;
+
+	/* The list (a few kilobytes, not on the stack). */
+	modes = kern_calloc(1U, sizeof(*modes));
+	if (modes == NULL)
+		return ENOMEM;
+	error = drv_i915_output_modes(display, output->connector, modes);
+	if (error != 0) {
+		kern_free(modes);
+		return error;
+	}
+
+	/* Succeeded: the caller has the list. */
+	*list = modes;
+	return 0;
+}
+
+/* Enumerates or checks a mode of a connector's list. */
+static int
+i915_display_listed_mode(
+	const struct gpu_mode_list *list,
+	struct gpu_display_mode *request)
+{
+	const struct gpu_display_timing *timing;
+	uint32_t index;
+	int error;
+
+	/* Enumeration: the listed modes, the default first. */
+	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
+		request->count = list->count;
+		if (request->index == GPU_DISPLAY_COUNT_ONLY)
+			return 0;
+		if (request->index >= list->count)
+			return EINVAL;
+
+		/* The mode of the index. */
+		timing = &list->modes[request->index];
+		request->width = timing->h_active;
+		request->height = timing->v_active;
+		request->refresh_millihz = timing->refresh_mhz;
+		return 0;
+	}
+
+	/* Validation: a listed size at a listed rate (0 takes the first of the size). */
+	error = gpu_modes_find(list, request->width, request->height, request->refresh_millihz, &index);
+	if (error != 0)
+		return EINVAL;
+	request->refresh_millihz = list->modes[index].refresh_mhz;
+
+	/* Succeeded: the mode is listed. */
+	return 0;
+}
+
+/*
+ * Enumerates or checks the mode of another connector, of its current
+ * generation, while it is connected: its listed modes, or its preferred
+ * mode only when it has no list.
  */
 static int
 i915_display_other_mode(
@@ -2843,15 +3128,34 @@ i915_display_other_mode(
 	struct gpu_display_mode *request)
 {
 	struct i915_hpd_output output;
+	struct gpu_mode_list *list;
+	unsigned connector;
 	int error;
 
-	/* The connector of the ID, of this generation, connected and with a mode (the panel's own while the node has it). */
-	error = drv_i915_display_output_connector(display, request->display_id - I915_DISPLAY_OTHER_ID, &output);
+	/* The connector of the ID, of this generation, connected (the panel's own while the node has it). */
+	connector = request->display_id - I915_DISPLAY_OTHER_ID;
+	error = drv_i915_display_output_connector(display, connector, &output);
 	if (error != 0)
 		return ENOENT;
 	if (request->generation != output.generation)
 		return ESTALE;
-	if (!output.connected || output.width == 0U)
+	if (!output.connected)
+		return ENOENT;
+
+	/* An external output with a list of modes (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	error = drv_i915_output_modes(display, connector, list);
+	if (error == 0) {
+		error = i915_display_listed_mode(list, request);
+		kern_free(list);
+		return error;
+	}
+	kern_free(list);
+
+	/* Without a list, the one mode its EDID gave. */
+	if (output.width == 0U)
 		return ENOENT;
 
 	/* Enumeration: the one preferred mode. */
@@ -3070,7 +3374,7 @@ i915_display_move(
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* Succeeded: the next frame lights the connector. */
-	kern_logf("i915: resident display: the output moves to connector %u (%s, Keiland's claim)\n", connector, drv_i915_display_output_name(display));
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the output moves to connector %u (%s, Keiland's claim)\n", connector, drv_i915_display_output_name(display));
 	return 0;
 }
 
@@ -3200,9 +3504,8 @@ i915_display_edid_bytes(
 
 /*
  * Logs what the shared mode code makes of the resident output's EDID on
- * its link: the timings the sink names, the ones the link carries (with
- * why the others are not), and that the output is shown in its current
- * mode only, since this driver does not re-time a lit output.
+ * its link: the timings the sink names and the ones the link carries (with
+ * why the others are not).
  */
 static void
 i915_display_edid_log(
@@ -3262,7 +3565,7 @@ i915_display_edid_log(
 		reason = gpu_modes_check(edid, &caps, NULL, NULL, &edid->timings[index]);
 		if (reason == GPU_MODES_FITS)
 			listed++;
-		kern_logf("i915: display modes: %s %ux%u@%u mHz %u kHz: %s (%u)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display modes: %s %ux%u@%u mHz %u kHz: %s (%u)\n",
 		    panel ? "eDP" : drv_i915_display_output_name(display),
 		    edid->timings[index].h_active,
 		    edid->timings[index].v_active,
@@ -3271,7 +3574,7 @@ i915_display_edid_log(
 		    reason == GPU_MODES_FITS ? "carried" : "not carried",
 		    reason);
 	}
-	kern_logf("i915: display modes: %s %s 0x%04x: %u timings, %u carried (lanes %u, %u kHz); shown in the current mode only (no re-time of a lit output)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display modes: %s %s 0x%04x: %u timings, %u carried (lanes %u, %u kHz)\n",
 	    panel ? "eDP" : drv_i915_display_output_name(display),
 	    edid->vendor,
 	    edid->product,
@@ -3283,6 +3586,12 @@ i915_display_edid_log(
 	kern_free(edid);
 }
 
+/*
+ * Changes the CD clock and the voltage level to what a screen's prepare
+ * found it needs, lower ones only when allow_lower is set.  The caller has
+ * every pipe dark.  A change the firmware refused leaves the record at what
+ * the hardware holds.  Returns 0 or an error.
+ */
 int
 drv_i915_display_cdclk_apply(
 	struct i915_display *display,
@@ -3292,6 +3601,7 @@ drv_i915_display_cdclk_apply(
 	struct i915_xd_cdclk state;
 	struct i915_xd_cdclk target;
 	struct i915_xd_cdclk_report report;
+	int error;
 
 	if (display == NULL || status == NULL || display->xd.choice.platform == NULL)
 		return EINVAL;
@@ -3319,15 +3629,23 @@ drv_i915_display_cdclk_apply(
 
 	kern_memset(&report, 0, sizeof(report));
 	drv_i915_xd_cdclk_set(&display->xd.io, display->xd.choice.platform, &state, &target, &report);
-	if (report.prepare_error != 0 || report.voltage_error != 0)
-		return report.prepare_error != 0 ? report.prepare_error : report.voltage_error;
+
+	/* The firmware refuses before the PLL moves or after it: the record follows the hardware either way. */
+	error = report.prepare_error;
+	if (error == 0)
+		error = report.voltage_error;
+	if (error != 0) {
+		drv_i915_cdclk_refresh(&display->cdclk);
+		kern_logf("i915: display: the CD clock could not be changed to %u kHz (%d)\n", target.cdclk_khz, error);
+		return error;
+	}
 
 	display->cdclk.hw.ref = state.ref_khz;
 	display->cdclk.hw.vco = state.vco_khz;
 	display->cdclk.hw.cdclk = state.cdclk_khz;
 	display->cdclk.hw.bypass = state.bypass_khz;
 	display->cdclk.hw.voltage_level = state.voltage;
-	kern_logf("i915: display: CD clock set to %u kHz (vco=%u voltage=%u)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: CD clock set to %u kHz (vco=%u voltage=%u)\n",
 	    display->cdclk.hw.cdclk, display->cdclk.hw.vco, (unsigned)display->cdclk.hw.voltage_level);
 	return 0;
 }

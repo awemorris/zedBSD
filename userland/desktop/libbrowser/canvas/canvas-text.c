@@ -925,7 +925,7 @@ canvas_text_place(
 
 		/* It and those drawn for the same characters (a sign after its consonant), before the spacing after them. */
 		for (;;) {
-			error = text_glyph(system, font, shaped.code_point, 0, &placed[used].glyph);
+			error = text_shaped_glyph(&walk, &shaped, &placed[used].glyph);
 			if (error != 0)
 				break;
 			placed[used].code_point = shaped.code_point;
@@ -1511,10 +1511,13 @@ canvas_text_pictures(
 {
 	const struct canvas_paint *paint;
 	struct text_font drawn;
+	struct text_font each;
 	struct text_glyph glyph;
 	struct img_bitmap picture;
 	struct vec_matrix saved;
 	float linear[4];
+	uint32_t ink;
+	uint32_t code_point;
 	double alpha;
 	double saved_alpha;
 	double drawn_size;
@@ -1588,6 +1591,11 @@ canvas_text_pictures(
 	drawn.pixels = pixels;
 	drawn.stroke = 0;
 
+	/* The colour the layers of a colour face take; a gradient or a pattern, which they are not filled with, gives black. */
+	ink = 0xff000000U;
+	if (paint->source == NULL)
+		ink |= paint->color & 0xffffffU;
+
 	/* A picture is smoothed whatever imageSmoothingEnabled says, as a text is. */
 	saved_alpha = surface->state.global_alpha;
 	saved_smoothing = surface->state.smoothing;
@@ -1597,7 +1605,17 @@ canvas_text_pictures(
 	/* Each picture, drawn as an image whose top left stands at its place from the pen. */
 	error = 0;
 	for (index = 0; index < count; index++) {
-		error = text_glyph(system, &drawn, TEXT_GLYPH_EMOJI + pictures[index].glyph.index, 1, &glyph);
+		/* The emoji face's picture by its number; another face's (one of colour layers) from that face. */
+		each = drawn;
+		code_point = TEXT_GLYPH_EMOJI + pictures[index].glyph.index;
+		if (pictures[index].glyph.face != TEXT_FACE_EMOJI) {
+			each.face = pictures[index].glyph.face;
+			each.composite = 0;
+			each.slant = pictures[index].glyph.slant;
+			each.ink = ink;
+			code_point = TEXT_GLYPH_NUMBERED + pictures[index].glyph.index;
+		}
+		error = text_glyph(system, &each, code_point, 1, &glyph);
 		if (error == ENOMEM)
 			break;
 		if (error != 0 || !glyph.colored)

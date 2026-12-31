@@ -190,6 +190,7 @@ static void test_music_bounds_and_fit(struct kl_text *text);
 static void test_music_shrink_restore(struct kl_text *text);
 static void test_music_guide_mode(struct kl_text *text);
 static void test_music_keyboard_and_keep(struct kl_text *text);
+static void test_music_context(struct kl_text *text);
 #elif defined(MEDIA_TEST_PHOTOS)
 static ph_time mock_time_make(int year, int month, int day, int hour);
 static void mock_photos_init(void);
@@ -201,6 +202,7 @@ static void test_photos_overlays_and_dnd(struct kl_text *text);
 static void test_photos_shrink_restore(struct kl_text *text);
 static void test_photos_guide_mode(struct kl_text *text);
 static void test_photos_keyboard_and_keep(struct kl_text *text);
+static void test_photos_empty(struct kl_text *text);
 #elif defined(MEDIA_TEST_PHONE)
 static void mock_phone_init(void);
 static size_t test_phone_first_visible(const struct ph_view *view, size_t item_count);
@@ -574,6 +576,38 @@ ph_album_add(
 }
 
 /*
+ * Stubs renaming an album, taking a photo out of one and deleting one for
+ * Photos' view; the panes' checks do none of them.
+ */
+int
+ph_album_rename(
+	size_t album,
+	const char *name)
+{
+	(void)album;
+	(void)name;
+	return ENOENT;
+}
+
+int
+ph_album_drop(
+	size_t album,
+	const char *id)
+{
+	(void)album;
+	(void)id;
+	return ENOENT;
+}
+
+int
+ph_album_delete(
+	size_t album)
+{
+	(void)album;
+	return ENOENT;
+}
+
+/*
  * Stubs image rotation; counts calls to verify decode/turn stays uncalled.
  */
 int
@@ -678,6 +712,61 @@ ph_contacts(
 	/* Reports all mock contacts. */
 	*count = MOCK_CONTACTS;
 	return mock_contacts;
+}
+
+/*
+ * Stubs the store's order: the mock conversations stay where they are.
+ */
+void
+ph_store_sort(
+	long *selected)
+{
+	(void)selected;
+}
+
+/*
+ * Stubs the number's key: the mock numbers are never compared by key.
+ */
+int
+ph_number_key(
+	const char *number,
+	char *key,
+	size_t size)
+{
+	(void)number;
+	(void)key;
+	(void)size;
+	return EINVAL;
+}
+
+/*
+ * Stubs finding or making a number's conversation: none is found or made.
+ */
+long
+ph_store_conversation(
+	const char *number,
+	const char *name,
+	int create)
+{
+	(void)number;
+	(void)name;
+	(void)create;
+	return -1;
+}
+
+/*
+ * Stubs finding an item by its serial: a press finds none.
+ */
+int
+ph_store_find_serial(
+	unsigned long serial,
+	long *contact,
+	size_t *item)
+{
+	(void)serial;
+	(void)contact;
+	(void)item;
+	return ENOENT;
 }
 
 /*
@@ -827,6 +916,7 @@ main(
 	test_music_shrink_restore(&text);
 	test_music_guide_mode(&text);
 	test_music_keyboard_and_keep(&text);
+	test_music_context(&text);
 #elif defined(MEDIA_TEST_PHOTOS)
 	label = "photos";
 	mock_photos_init();
@@ -837,6 +927,7 @@ main(
 	test_photos_shrink_restore(&text);
 	test_photos_guide_mode(&text);
 	test_photos_keyboard_and_keep(&text);
+	test_photos_empty(&text);
 	test_expect("photos: decode/turn never called", mock_turn_calls == 0U);
 #elif defined(MEDIA_TEST_PHONE)
 	label = "phone";
@@ -1494,6 +1585,79 @@ mock_music_init(
 	}
 }
 
+/* Verifies what a right press is on in Music's view, and what the context menu's actions ask. */
+static void
+test_music_context(
+	struct kl_text *text)
+{
+	struct test_driver drv;
+	struct mu_request request;
+	unsigned on;
+	int taken;
+
+	/* One opaque frame of 900x600: a column of 252, the songs' rows of 40 from 168, the bar from 520. */
+	test_driver_init(&drv, text, 900, 600, 0);
+	test_driver_draw_frame(&drv);
+
+	/* The second song's row: the song is chosen and nothing is asked. */
+	on = mu_view_context(&drv.view, 500.0, 227.0, drv.now_us);
+	test_expect("music context: song row", on == MU_CONTEXT_SONG);
+	test_expect("music context: song chosen", drv.view.chosen == 1);
+	test_expect("music context: song asks nothing", drv.view.request_count == 0U);
+
+	/* Its album shown: the song stays chosen. */
+	kl_field_set(&drv.view.search, "Track");
+	mu_view_action(&drv.view, MU_ACTION_SHOW_ALBUM, drv.now_us);
+	test_expect("music context: show album", drv.view.album == 0);
+	test_expect("music context: show album ends the search", drv.view.search.length == 0U);
+	test_expect("music context: show album keeps the song", drv.view.chosen == 1);
+
+	/* Play of the menu: the song chosen is asked for. */
+	mu_view_action(&drv.view, MU_ACTION_PLAY_CHOSEN, drv.now_us);
+	taken = mu_view_take_request(&drv.view, &request);
+	test_expect("music context: play chosen", taken == 1 && request.action == MU_ACTION_SONG && request.song == 1);
+	test_expect("music context: one request", drv.view.request_count == 0U);
+
+	/* The second album's row (All Songs first): it is shown, the search ends, no song is chosen. */
+	drv.dirty = 1;
+	test_driver_draw_frame(&drv);
+	kl_field_set(&drv.view.search, "Track");
+	on = mu_view_context(&drv.view, 100.0, 244.0, drv.now_us);
+	test_expect("music context: album row", on == MU_CONTEXT_ALBUM);
+	test_expect("music context: album shown", drv.view.album == 1);
+	test_expect("music context: album ends the search", drv.view.search.length == 0U);
+	test_expect("music context: album chooses no song", drv.view.chosen == -1);
+
+	/* Play with no song chosen: the album's first. */
+	mu_view_action(&drv.view, MU_ACTION_PLAY_CHOSEN, drv.now_us);
+	taken = mu_view_take_request(&drv.view, &request);
+	test_expect("music context: play album", taken == 1 && request.action == MU_ACTION_SONG && request.song == 10);
+
+	/* The bar, and the header, which has no menu. */
+	drv.dirty = 1;
+	test_driver_draw_frame(&drv);
+	on = mu_view_context(&drv.view, 450.0, 560.0, drv.now_us);
+	test_expect("music context: bar", on == MU_CONTEXT_BAR);
+	on = mu_view_context(&drv.view, 700.0, 60.0, drv.now_us);
+	test_expect("music context: header", on == MU_CONTEXT_NONE);
+
+	/* All Songs scrolled by 20: the part of the first row above the list takes no press, the rest does. */
+	drv.view.album = -1;
+	kl_scroll_move_to(&drv.view.songs_scroll, 0.0, 20.0, 0, drv.now_us);
+	drv.dirty = 1;
+	test_driver_draw_frame(&drv);
+	on = mu_view_context(&drv.view, 500.0, 158.0, drv.now_us);
+	test_expect("music context: row hidden above the list", on == MU_CONTEXT_NONE);
+	on = mu_view_context(&drv.view, 500.0, 178.0, drv.now_us);
+	test_expect("music context: row part seen", on == MU_CONTEXT_SONG && drv.view.chosen == 0);
+
+	/* The collection looked through again: the last frame's places are no more. */
+	mu_view_forget_pictures(&drv.view);
+	on = mu_view_context(&drv.view, 500.0, 178.0, drv.now_us);
+	test_expect("music context: forgotten", on == MU_CONTEXT_NONE);
+	test_driver_release(&drv);
+}
+
 /* Verifies untouched Music frames match the pre-change pixel SHA-256 hashes. */
 static void
 test_music_baseline(
@@ -1506,10 +1670,10 @@ test_music_baseline(
 		int glass;
 		const char *sha256;
 	} cases[] = {
-		{ "music baseline 1040 opaque", 1040, 680, 0, "137739d33517fd974b8d3fb5dc04f950d61eefc05775358dc9191ab0765ba674" },
-		{ "music baseline 1040 glass", 1040, 680, 1, "0f154401471cffe9e64f2010865fdd364d1b76c2643a88c76ecc60ae190be0bd" },
-		{ "music baseline 1400 opaque", 1400, 680, 0, "92a8e98d3fce59ab559cd8ab0a1e18de9fff5530f36f93685f3c3af109993e98" },
-		{ "music baseline 1400 glass", 1400, 680, 1, "f2b7337ee97302627852450dea2b05c9d1d9a22dc06714d857a9a9c891912db9" }
+		{ "music baseline 1040 opaque", 1040, 680, 0, "88d11cd5fec9849f7ad9dd0949cb23349d176a80537fba364f3755e6838ead6a" },
+		{ "music baseline 1040 glass", 1040, 680, 1, "8e13ddb9b50efcf5d353177810414f9f97218c18efc31747976d5903b3b80a3d" },
+		{ "music baseline 1400 opaque", 1400, 680, 0, "43fa1c6e2a4912951dd787d5100a2b929f9a7086500156d8cab3ac2e64c0f139" },
+		{ "music baseline 1400 glass", 1400, 680, 1, "ae2f026c304c4d6a660476afe7af58a247aa6beec0d96033c92206e3aeabeacf" }
 	};
 	struct test_driver drv;
 	char hash[65];
@@ -1522,6 +1686,8 @@ test_music_baseline(
 		test_driver_draw_frame(&drv);
 		test_sha256_pixels(drv.pixels, (size_t)cases[i].width * (size_t)cases[i].height, hash);
 		differs = strcmp(hash, cases[i].sha256);
+		if (differs != 0)
+			printf("%s: got %s expect %s\n", cases[i].name, hash, cases[i].sha256);
 		test_expect(cases[i].name, differs == 0);
 		test_driver_release(&drv);
 	}
@@ -1762,6 +1928,34 @@ mock_time_make(
 	return days * 86400 + (int64_t)hour * 3600;
 }
 
+/* Checks that an empty library's button asks for the Pictures folder, and that a library with photos has no such button. */
+static void
+test_photos_empty(
+	struct kl_text *text)
+{
+	struct test_driver drv;
+	size_t count;
+
+	/* The empty library, and a press on the button under the hint. */
+	count = mock_photo_count;
+	mock_photo_count = 0U;
+	test_driver_init(&drv, text, 1040, 700, 1);
+	test_driver_draw_frame(&drv);
+	test_driver_click(&drv, 340.0, 157.0);
+	test_driver_draw_frame(&drv);
+	test_expect("photos empty: the button asks for the Pictures folder", drv.view.import == PH_ACTION_IMPORT_PICTURES);
+	test_driver_release(&drv);
+
+	/* The photos back: the same place asks for nothing. */
+	mock_photo_count = count;
+	test_driver_init(&drv, text, 1040, 700, 1);
+	test_driver_draw_frame(&drv);
+	test_driver_click(&drv, 340.0, 157.0);
+	test_driver_draw_frame(&drv);
+	test_expect("photos empty: no button over photos", drv.view.import == 0U);
+	test_driver_release(&drv);
+}
+
 /* Populates 500 deterministic mock photos across 12 months and 4 mock albums. */
 static void
 mock_photos_init(
@@ -1889,8 +2083,8 @@ test_photos_baseline(
 		{ "photos baseline 1040 glass", 1040, 700, 1, 0, "33c9d3221aed55efbe798c26b325d772a56bc8c65ef82e5336d5490267f17905" },
 		{ "photos baseline 1400 opaque", 1400, 700, 0, 0, "6be08cace5a3be2352e552aa23bb4e82ed4b399f3e80ee34143e15c0e4227fa6" },
 		{ "photos baseline 1400 glass", 1400, 700, 1, 0, "1fa1139097fadf2f7b2f1255a0ab447158bbb6f918ec096aba081e8553e55f3a" },
-		{ "photos baseline album-card opaque", 1040, 700, 0, 1, "c013b7a7c78bc1adee6578c16aef2c4ab15908303f4ea3d0d707faa88b535542" },
-		{ "photos baseline album-card glass", 1040, 700, 1, 1, "84ad7be445627aeb2dd2f4f3e8be8b6db408daed5071085a6635cc7fd3a1b05c" }
+		{ "photos baseline album-card opaque", 1040, 700, 0, 1, "2e654638ed95b0d315a01945bb7b08514650ca4a833a74e13babffebd83ac8d0" },
+		{ "photos baseline album-card glass", 1040, 700, 1, 1, "3c9e5d89f7a11eb27cceb5f8724955f007aa80bf66c7693b68010fc36f24ac93" }
 	};
 	struct test_driver drv;
 	char hash[65];
@@ -1907,6 +2101,8 @@ test_photos_baseline(
 		test_driver_draw_frame(&drv);
 		test_sha256_pixels(drv.pixels, (size_t)cases[i].width * (size_t)cases[i].height, hash);
 		differs = strcmp(hash, cases[i].sha256);
+		if (differs != 0)
+			printf("%s: got %s expect %s\n", cases[i].name, hash, cases[i].sha256);
 		test_expect(cases[i].name, differs == 0);
 		test_driver_release(&drv);
 	}
@@ -2500,16 +2696,16 @@ test_phone_baseline(
 		int call_active;
 		const char *sha256;
 	} cases[] = {
-		{ "phone baseline 980 opaque", 980, 660, 0, 0, 0, "92ba1aa8a6f91d0975ba7075f42538c5f7f48ebb3dd4316d404facd1218f9b74" },
-		{ "phone baseline 980 glass", 980, 660, 1, 0, 0, "2401132c5904e0517bef70b3cde447fc2170c41c958bac72bb17489ed3b2eb7f" },
-		{ "phone baseline 1400 opaque", 1400, 660, 0, 0, 0, "79a3dece215b4e42221a9b154f02f16079f1dd16eff08f8b8234555edd317d34" },
-		{ "phone baseline 1400 glass", 1400, 660, 1, 0, 0, "077e9170156a9ec160c22d1d4bc79028d9b58e785447722845b9a94e6d850b4f" },
-		{ "phone baseline 679 contacts opaque", 679, 660, 0, 0, 0, "01ca81d2efbf4878cfdefcbed877763e7016ae06f8cafc55704f81c5656c6aa9" },
-		{ "phone baseline 679 contacts glass", 679, 660, 1, 0, 0, "029bc26230fdd4659ca50735ca6078febcfcbb54823b8a4723270ac2e4a9c7ef" },
-		{ "phone baseline 679 conv opaque", 679, 660, 0, 1, 0, "d870076685386202e29d53290a6170a56dae33fba83c814adbb886123433a051" },
-		{ "phone baseline 679 conv glass", 679, 660, 1, 1, 0, "c18a12618cfee76804fb3c50a56ef415c07a50a8f9a6f9ee37e500f8a0142380" },
-		{ "phone baseline call-card opaque", 980, 660, 0, 0, 1, "13d42bc1ceb3b98a319dceef7f056eca6234e8c60432d687942b1c780e1a9036" },
-		{ "phone baseline call-card glass", 980, 660, 1, 0, 1, "754e046f4357a545f09253c389777ef2eeb657c6317a125f3cf286ab8ed54490" }
+		{ "phone baseline 980 opaque", 980, 660, 0, 0, 0, "e79e4dd00b503da64cd6b96f2fe6d67dfcac70818cca7d5513ea05e9e3c457cb" },
+		{ "phone baseline 980 glass", 980, 660, 1, 0, 0, "453a18a4cdfed05d9fec890783432e759be454b638065c3a051f63467f42f36d" },
+		{ "phone baseline 1400 opaque", 1400, 660, 0, 0, 0, "ce2791900a20f575680df1755c4c6661b206d60f02c7cee74d00206b77234a24" },
+		{ "phone baseline 1400 glass", 1400, 660, 1, 0, 0, "cf3a305aeaf413e527962dd508252cb45f4e1e9afdb0852ab50394d27b76ddd2" },
+		{ "phone baseline 679 contacts opaque", 679, 660, 0, 0, 0, "bc044c648eb8f5af94e40c3bdb73a7812a721df357a4e67380b218add5af0a7f" },
+		{ "phone baseline 679 contacts glass", 679, 660, 1, 0, 0, "f18515ce84f70a70d5b5a92e64e614986a6469651c9956fa9b5d7f1253bf0169" },
+		{ "phone baseline 679 conv opaque", 679, 660, 0, 1, 0, "b6861dd309573ad1110e76782fbee3fa4bbc5fee7885698422639b1c27f8f1be" },
+		{ "phone baseline 679 conv glass", 679, 660, 1, 1, 0, "bf7845f0a59dce6dd5fdabfcb29ebc0c1e9dfc6d1ab2714795bbffc0da9d88d2" },
+		{ "phone baseline call-card opaque", 980, 660, 0, 0, 1, "37a0c923f182482574e9533b5b1bf18a9f7196eeb0f477a5df0f02e64534d70e" },
+		{ "phone baseline call-card glass", 980, 660, 1, 0, 1, "456433c84296a2781635086d513f9ac42c4a4729620c5dffbafce0a119186f73" }
 	};
 	struct test_driver drv;
 	char hash[65];
@@ -2531,6 +2727,8 @@ test_phone_baseline(
 		test_driver_draw_frame(&drv);
 		test_sha256_pixels(drv.pixels, (size_t)cases[i].width * (size_t)cases[i].height, hash);
 		differs = strcmp(hash, cases[i].sha256);
+		if (differs != 0)
+			printf("%s: got %s expect %s\n", cases[i].name, hash, cases[i].sha256);
 		test_expect(cases[i].name, differs == 0);
 		test_driver_release(&drv);
 	}

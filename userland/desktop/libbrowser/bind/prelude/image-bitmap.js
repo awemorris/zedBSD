@@ -23,7 +23,7 @@
     }
     // The options, their members read in the order of their names.
     function optionsOf(options) {
-      var o = { flip: false, width: 0, height: 0, quality: 1, asked: [] }, value;
+      var o = { flip: false, straight: false, width: 0, height: 0, quality: 1, asked: [] }, value;
       if (options === undefined || options === null) return o;
       if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(O + "The provided value is not of type 'ImageBitmapOptions'.");
       value = options.colorSpaceConversion;
@@ -31,7 +31,7 @@
       value = options.imageOrientation;
       if (value !== undefined) o.flip = word(value, ORIENTATIONS, 'ImageOrientation') === 'flipY';
       value = options.premultiplyAlpha;
-      if (value !== undefined) word(value, ALPHAS, 'PremultiplyAlpha');
+      if (value !== undefined) o.straight = word(value, ALPHAS, 'PremultiplyAlpha') === 'none';
       value = options.resizeHeight;
       if (value !== undefined) { o.height = size(value, 'resizeHeight'); o.asked.push(o.height); }
       value = options.resizeQuality;
@@ -52,7 +52,7 @@
     def(g, 'createImageBitmap', { createImageBitmap: function createImageBitmap(image) {
       var count = arguments.length, rect = [0, 0, 0, 0], cropped, source, options, bitmap, i;
       function make() {
-        return native.bitmapMake(source.source, source.bytes, source.width, source.height, cropped, rect[0], rect[1], rect[2], rect[3], options.width, options.height, options.quality, options.flip);
+        return native.bitmapMake(source.source, source.bytes, source.width, source.height, cropped, rect[0], rect[1], rect[2], rect[3], options.width, options.height, options.quality, options.flip, options.straight);
       }
       try {
         if (count < 1) throw new TypeError(O + '1 argument required, but only 0 present.');

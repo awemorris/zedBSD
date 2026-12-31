@@ -7,7 +7,7 @@
 
 /*
  * Host check for permanent deletion of trashed items and their .trashinfo
- * records (actions.c, task.c, trash.c, undo.c, mounts.c, clip.c unchanged).
+ * records, and for items of the trash thrown away once more (actions.c, task.c, trash.c, undo.c, mounts.c, clip.c unchanged).
  *
  * Every file is created inside a new directory under argv[1], which must be
  * an absolute path resolving below this tree's build/tmp.  HOME and
@@ -58,6 +58,7 @@ static void check_cancel_after_first_item(void);
 static void check_outside_trash(void);
 static void check_symlinks_external(void);
 static void check_trashinfo_unlink_fail(void);
+static void check_trashed_again(void);
 
 /* Window and log stubs. */
 void
@@ -80,12 +81,11 @@ fm_ui_message(
 void
 fm_ui_message_typed(
 	struct fm_app *window,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	(void)window;
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, typed, (const char *)NULL);
 }
 
 void
@@ -244,6 +244,7 @@ main(
 	check_outside_trash();
 	check_symlinks_external();
 	check_trashinfo_unlink_fail();
+	check_trashed_again();
 
 	/* Releases the last case's window. */
 	if (app != NULL) {
@@ -857,4 +858,50 @@ check_trashinfo_unlink_fail(void)
 
 	expect(!exists(info), "trashinfo-fail: second delete cleaned up leftover .trashinfo");
 	expect(message[0] == '\0', "trashinfo-fail: second delete succeeded without error");
+}
+
+/* An item of the trash thrown away once more stays, with the record of where it was; one beside it still goes. */
+static void
+check_trashed_again(void)
+{
+	char trashed[PATH_SIZE];
+	char info[PATH_SIZE];
+	char inner[PATH_SIZE + 32];
+	char again[PATH_SIZE + 32];
+	char beside[PATH_SIZE];
+	char *paths[3];
+	int error;
+
+	/* A folder in the trash, and a file that is not. */
+	begin("trashed-again");
+	mkdir(at("work/folder"), 0755);
+	put("work/folder/f", "inside");
+	put("work/other", "other");
+	trash_one("work/folder", trashed, sizeof(trashed), info, sizeof(info));
+	snprintf(inner, sizeof(inner), "%s/f", trashed);
+	snprintf(again, sizeof(again), "%s.2", trashed);
+
+	/* The trashed folder alone, as a drop from another window gives it. */
+	paths[0] = trashed;
+	error = fm_action_trash_fallback(app, paths, 1U);
+	expect(error == 0, "again: the task starts");
+	finish();
+	expect(exists(trashed) && exists(info) && !exists(again), "again: the item and its record stay");
+	expect(strcmp(message, "Already in the Trash") == 0, "again: it is told");
+	expect(app->undo.undo_count == 0, "again: there is nothing to undo");
+
+	/* With an item inside it, and with the file that goes. */
+	snprintf(beside, sizeof(beside), "%s", at("work/other"));
+	paths[1] = inner;
+	paths[2] = beside;
+	error = fm_action_trash_fallback(app, paths, 3U);
+	expect(error == 0, "again: the mixed task starts");
+	finish();
+	expect(exists(trashed) && exists(info) && exists(inner), "again: what was in the trash stays");
+	expect(!exists(beside), "again: the other file goes");
+	expect(app->undo.undo_count == 1, "again: only that is to undo");
+
+	/* The folder still goes back where it was. */
+	restore_one(trashed);
+	expect(holds_path(at("work/folder/f"), "inside"), "again: put back in its first place");
 }

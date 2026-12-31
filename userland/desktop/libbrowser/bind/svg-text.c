@@ -64,6 +64,8 @@ static const struct bind_attribute svg_element_attributes[] = {
 /* The geometry of SVG's graphics elements: where they are and which viewports they are in (svg-geometry.c). */
 static const struct bind_attribute svg_graphics_attributes[] = {
     {"transform", bind_svg_graphics_transform_get, NULL},
+    {"requiredExtensions", bind_svg_graphics_extensions_get, NULL},
+    {"systemLanguage", bind_svg_graphics_language_get, NULL},
     {"nearestViewportElement", bind_svg_nearest_viewport_get, NULL},
     {"farthestViewportElement", bind_svg_farthest_viewport_get, NULL},
     {NULL, NULL, NULL}};
@@ -471,7 +473,7 @@ svg_text_read(
 	window = element->node.document->view;
 	if (window == NULL || window->detached || window->host.node_svg_text == NULL)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&window->document->node, &element->node);
+	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 

@@ -107,6 +107,28 @@ struct position_entry {
 	int depth;
 };
 
+/*
+ * One plane of a 3D rendering context being listed (the context's root and
+ * each box in it that has a map of its own): how far it is toward the viewer,
+ * its z-index, and its turns in the context's list.
+ */
+struct position_plane {
+	float depth;
+	int z;
+	size_t first;
+	size_t end;
+};
+
+/* A 3D rendering context being listed: its root, its planes in tree order and their turns. */
+struct position_space {
+	const struct layout_box *root;
+	struct wb_vector planes;
+	struct wb_vector turns;
+};
+
+/* How near two planes are taken to be at the same depth (CSS pixels). */
+#define POSITION_SAME_DEPTH	0.01f
+
 /* What a measurement of a box's content changes on the box, kept to be put back (position_widths_save). */
 struct position_widths {
 	struct css_length width;
@@ -115,6 +137,8 @@ struct position_widths {
 	float ratio;
 	int hidden;
 	layout_unit aside;
+	int min_hidden;
+	layout_unit min_aside;
 };
 
 /* The margins, paddings and borders a box was laid out with, kept while a measurement resolves them otherwise (position_edges_save). */
@@ -198,7 +222,12 @@ static layout_unit position_outer_height(const struct layout_box *box);
 static int position_top_emit(struct wb_vector *tops, struct wb_vector *boxes);
 static int position_top_place(const struct layout_box *box);
 static int position_collect(const struct layout_box *box, struct wb_vector *entries, struct wb_vector *tops, int depth);
-static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, struct wb_vector *tops, size_t *flow_index);
+static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, struct wb_vector *tops, size_t *flow_index,
+    struct position_space *space);
+static int position_starts_space(const struct layout_box *box);
+static int position_space_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, struct wb_vector *tops);
+static int position_plane_emit(struct position_space *space, const struct layout_box *box, int z, int depth, struct wb_vector *tops);
+static void position_planes_sort(struct wb_vector *planes);
 static int position_level(const struct layout_box *box, int *context);
 static int position_splits(const struct layout_box *box);
 static layout_unit position_measured_width(const struct layout_box *box, int narrow, const struct position_floats *before, int depth);
@@ -245,6 +274,8 @@ static int position_min_content_fits(const struct layout_box *box, const struct 
 static int position_min_content_same_heights(const struct layout_tree *tree, const struct layout_box *box, const struct layout_kept_narrow *entry, const struct css_length *sizes, int read);
 static int position_min_content_kept(const struct layout_tree *tree, struct layout_box *box);
 static void position_keep_min_content(struct layout_box *box, const struct layout_kept_narrow *held, int place);
+static int position_composed_wanted(const struct layout_tree *tree, const struct layout_box *box);
+static int position_composed_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 static uint64_t position_max_content_key(const struct layout_tree *tree, const struct layout_box *box, uint64_t *rest);
 static int position_max_content_kept(const struct layout_tree *tree, struct layout_box *box, uint64_t key, uint64_t rest);
 static void position_keep_max_content(struct layout_box *box, const struct layout_kept_width *held, int place);
@@ -354,7 +385,7 @@ layout_stacking_order(
 
 	/* Lists the root's own stacking context, then the top layer, wherever its boxes are in the tree. */
 	wb_vector_init(&tops, sizeof(struct position_top));
-	error = position_emit(tree->root, 0, boxes, &tops, flow_index);
+	error = position_emit(tree->root, 0, boxes, &tops, flow_index, NULL);
 	if (error == 0 && tops.count != 0)
 		error = position_top_emit(&tops, boxes);
 	wb_vector_release(&tops);
@@ -418,7 +449,7 @@ position_top_emit(
 	for (index = 0; error == 0 && index < tops->count; index++) {
 		moved = *(struct position_top *)wb_vector_at(tops, index);
 		moved.first = turns.count;
-		error = position_emit(moved.box, moved.depth, &turns, tops, NULL);
+		error = position_emit(moved.box, moved.depth, &turns, tops, NULL, NULL);
 		moved.end = turns.count;
 
 		/* A stable insertion among those listed before it. */
@@ -527,7 +558,9 @@ layout_stacking_kept(
  * that makes a context of its own is followed by what that context holds.
  * flow_index is set only for the root's context; any other context root
  * is listed here, split around its negative layers when it has some.
- * The boxes of the top layer are not listed, but added to tops.
+ * The boxes of the top layer are not listed, but added to tops.  space is the
+ * 3D rendering context the root is in (NULL: none): the planes of it are
+ * listed apart, in it, to be put in order of depth.
  */
 static int
 position_emit(
@@ -535,16 +568,29 @@ position_emit(
 	int depth,
 	struct wb_vector *boxes,
 	struct wb_vector *tops,
-	size_t *flow_index)
+	size_t *flow_index,
+	struct position_space *space)
 {
 	struct wb_vector entries;
 	struct position_entry *entry;
 	struct position_entry moved;
 	struct layout_stack_entry turn;
+	const struct layout_box *chain_root;
 	size_t index;
 	size_t place;
 	int split;
+	int starts;
+	int in_3d;
 	int error;
+
+	/* A 3D rendering context that starts here lists its planes in order of depth. */
+	starts = 0;
+	if (flow_index == NULL && (space == NULL || space->root != root))
+		starts = position_starts_space(root);
+	if (starts) {
+		error = position_space_emit(root, depth, boxes, tops);
+		return error;
+	}
 
 	/* The positioned boxes of the context in tree order. */
 	wb_vector_init(&entries, sizeof(struct position_entry));
@@ -596,8 +642,17 @@ position_emit(
 				return error;
 			}
 		}
-		if (entry->context) {
-			error = position_emit(entry->box, entry->depth, boxes, tops, NULL);
+		/* A plane of the 3D rendering context is listed apart, in the context's order of depth. */
+		in_3d = 0;
+		chain_root = NULL;
+		if (space != NULL)
+			in_3d = layout_box_in_3d(entry->box);
+		if (in_3d)
+			chain_root = layout_map_root(entry->box);
+		if (in_3d && chain_root == space->root) {
+			error = position_plane_emit(space, entry->box, entry->z, entry->depth, tops);
+		} else if (entry->context) {
+			error = position_emit(entry->box, entry->depth, boxes, tops, NULL, space);
 		} else {
 			turn.box = entry->box;
 			turn.part = LAYOUT_STACK_WHOLE;
@@ -627,6 +682,147 @@ position_emit(
 	/* Succeeded: the order is listed. */
 	wb_vector_release(&entries);
 	return 0;
+}
+
+/* Tells whether a box starts a 3D rendering context: an element that keeps the depth of its children, in none itself. */
+static int
+position_starts_space(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	int preserves;
+
+	/* A block or a replaced box of an element under the root element. */
+	if ((box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED) || box->parent == NULL || !box->node_element)
+		return 0;
+	preserves = css_style_preserves_3d(box->style);
+	if (!preserves)
+		return 0;
+
+	/* Whether an element above keeps its depth, and so lists it. */
+	root = layout_map_root(box);
+	if (root != box)
+		return 0;
+
+	/* Succeeded: the context starts here. */
+	return 1;
+}
+
+/*
+ * Lists a 3D rendering context: the planes of it (the root's own, and each box
+ * in it that has a map) from the farthest to the nearest, those at one depth by
+ * z-index and then in tree order.
+ */
+static int
+position_space_emit(
+	const struct layout_box *root,
+	int depth,
+	struct wb_vector *boxes,
+	struct wb_vector *tops)
+{
+	struct position_space space;
+	struct position_plane *plane;
+	size_t index;
+	size_t turn;
+	int error;
+
+	/* The root's own plane, then those in it. */
+	space.root = root;
+	wb_vector_init(&space.planes, sizeof(struct position_plane));
+	wb_vector_init(&space.turns, sizeof(struct layout_stack_entry));
+	error = position_plane_emit(&space, root, 0, depth, tops);
+
+	/* The planes in order of depth. */
+	if (error == 0)
+		position_planes_sort(&space.planes);
+	for (index = 0; error == 0 && index < space.planes.count; index++) {
+		plane = wb_vector_at(&space.planes, index);
+		for (turn = plane->first; error == 0 && turn < plane->end; turn++)
+			error = wb_vector_push(boxes, wb_vector_at(&space.turns, turn));
+	}
+	wb_vector_release(&space.turns);
+	wb_vector_release(&space.planes);
+
+	/* Reports why the context could not be listed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the context is listed. */
+	return 0;
+}
+
+/* Lists one plane of a 3D rendering context (a box of it with what it holds, but the planes inside it, listed after it). */
+static int
+position_plane_emit(
+	struct position_space *space,
+	const struct layout_box *box,
+	int z,
+	int depth,
+	struct wb_vector *tops)
+{
+	struct position_plane plane;
+	struct position_plane *held;
+	struct wb_vector turns;
+	size_t at;
+	size_t index;
+	int error;
+
+	/* Its place among the planes is taken before those inside it take theirs. */
+	memset(&plane, 0, sizeof(plane));
+	plane.depth = layout_map_depth(box);
+	plane.z = z;
+	at = space->planes.count;
+	error = wb_vector_push(&space->planes, &plane);
+	if (error != 0)
+		return error;
+
+	/* Its turns, then put after those of the planes inside it. */
+	wb_vector_init(&turns, sizeof(struct layout_stack_entry));
+	error = position_emit(box, depth, &turns, tops, NULL, space);
+	held = wb_vector_at(&space->planes, at);
+	held->first = space->turns.count;
+	for (index = 0; error == 0 && index < turns.count; index++)
+		error = wb_vector_push(&space->turns, wb_vector_at(&turns, index));
+	held = wb_vector_at(&space->planes, at);
+	held->end = space->turns.count;
+	wb_vector_release(&turns);
+
+	/* Reports why the plane could not be listed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the plane is listed. */
+	return 0;
+}
+
+/* Sorts planes from the farthest to the nearest, stably, those at one depth by z-index. */
+static void
+position_planes_sort(
+	struct wb_vector *planes)
+{
+	struct position_plane *entry;
+	struct position_plane moved;
+	size_t index;
+	size_t place;
+	float nearer;
+
+	/* A stable insertion sort. */
+	for (index = 1; index < planes->count; index++) {
+		entry = wb_vector_at(planes, index);
+		moved = *entry;
+		for (place = index; place > 0; place--) {
+			entry = wb_vector_at(planes, place - 1U);
+			nearer = entry->depth - moved.depth;
+			if (nearer < -POSITION_SAME_DEPTH)
+				break;
+			if (nearer <= POSITION_SAME_DEPTH && entry->z <= moved.z)
+				break;
+			*(struct position_plane *)wb_vector_at(planes, place) = *entry;
+		}
+
+		/* The plane goes into the gap. */
+		*(struct position_plane *)wb_vector_at(planes, place) = moved;
+	}
 }
 
 /*
@@ -735,6 +931,12 @@ layout_shrink_to_fit(
 		own->max_width.unit = CSS_UNIT_NONE;
 		box->max_width_hidden = 1;
 		box->max_width_aside = layout_from_px(maximum.value);
+
+		/* A border box's limit holds the frame, which is resolved against the containing width. */
+		if (own->box_sizing == CSS_BOX_SIZING_BORDER) {
+			layout_box_model(box, room);
+			box->max_width_aside -= position_frame(box);
+		}
 	}
 	error = layout_max_content(tree, box, &content);
 	box->max_width_hidden = 0;
@@ -800,6 +1002,9 @@ position_orthogonal_width(
 	layout_unit *width)
 {
 	struct layout_context context;
+	struct css_style *own;
+	struct css_length saved_width;
+	struct css_length saved_max;
 	struct wb_vector floats;
 	struct layout_kept_width held;
 	uint64_t key;
@@ -857,12 +1062,28 @@ position_orthogonal_width(
 		return 0;
 	}
 
+	/* Percentages of the width being measured count as none. */
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	saved_width = own->width;
+	saved_max = own->max_width;
+	if (css_length_relative(&saved_width))
+		own->width.unit = CSS_UNIT_AUTO;
+	if (css_length_relative(&saved_max))
+		own->max_width.unit = CSS_UNIT_NONE;
+
 	/* The item laid out in a context of its own. */
 	tree->measuring++;
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, box, 0);
 	layout_context_end(tree, &context);
 	tree->measuring--;
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	own->width = saved_width;
+	own->max_width = saved_max;
 	tree->containing_height = saved_height;
 	tree->containing_height_definite = saved_definite;
 	if (error != 0)
@@ -1136,7 +1357,7 @@ position_measure_bare(
 	return 0;
 }
 
-/* Keeps what a measurement of a box's content changes for its time: the box's width, its limits and its ratio, and the mark of a maximum set aside. */
+/* Keeps what a measurement of a box's content changes for its time: the box's width, its limits and its ratio, and the marks of limits set aside. */
 static void
 position_widths_save(
 	const struct layout_box *box,
@@ -1148,6 +1369,8 @@ position_widths_save(
 	saved->ratio = box->style->aspect_ratio;
 	saved->hidden = box->max_width_hidden;
 	saved->aside = box->max_width_aside;
+	saved->min_hidden = box->min_width_hidden;
+	saved->min_aside = box->min_width_aside;
 }
 
 /* Puts back what position_widths_save kept (own is the box's own copy of its style). */
@@ -1163,6 +1386,8 @@ position_widths_restore(
 	own->aspect_ratio = saved->ratio;
 	box->max_width_hidden = saved->hidden;
 	box->max_width_aside = saved->aside;
+	box->min_width_hidden = saved->min_hidden;
+	box->min_width_aside = saved->min_aside;
 }
 
 /*
@@ -1185,6 +1410,7 @@ layout_content_widths(
 	struct css_style *own;
 	layout_unit frame;
 	layout_unit upright;
+	layout_unit inside;
 	int carried;
 	int error;
 
@@ -1204,22 +1430,29 @@ layout_content_widths(
 	upright = position_upright_frame(box, 0);
 	position_widths_save(box, &saved);
 
-	/* The width, the ratio and the limits set aside: a maximum in pixels is marked, so that the measurement is kept apart from others. */
+	/*
+	 * The width, the ratio and the limits set aside: a limit in pixels is marked, so that a grid's repeats still count
+	 * with it and the measurement is kept apart from others.  A border box's limit holds the frame, so what the content
+	 * has of it is the limit less the frame.
+	 */
 	own->width.unit = CSS_UNIT_AUTO;
 	own->aspect_ratio = 0.0f;
+	inside = own->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
+	if (own->min_width.unit == CSS_UNIT_PX) {
+		box->min_width_hidden = 1;
+		box->min_width_aside = layout_from_px(own->min_width.value) - inside;
+	}
 	if (own->min_width.unit == CSS_UNIT_PX || layout_length_keyword(&own->min_width))
 		own->min_width.unit = CSS_UNIT_AUTO;
 	if (own->max_width.unit == CSS_UNIT_PX) {
 		box->max_width_hidden = 1;
-		box->max_width_aside = layout_from_px(own->max_width.value);
+		box->max_width_aside = layout_from_px(own->max_width.value) - inside;
 	}
 	if (own->max_width.unit == CSS_UNIT_PX || layout_length_keyword(&own->max_width))
 		own->max_width.unit = CSS_UNIT_NONE;
 
-	/* The content without a limit, then as narrow as it goes. */
+	/* The content without a limit, then as narrow as it goes, both with the limits marked. */
 	error = layout_max_content(tree, box, most);
-	box->max_width_hidden = saved.hidden;
-	box->max_width_aside = saved.aside;
 	if (error == 0 && least != NULL)
 		error = layout_min_content(tree, box, least);
 	position_widths_restore(box, own, &saved);
@@ -1449,6 +1682,8 @@ layout_max_content_unlimited(
 	own->max_width.unit = CSS_UNIT_NONE;
 	box->max_width_hidden = 1;
 	box->max_width_aside = layout_from_px(maximum.value);
+	if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+		box->max_width_aside -= position_frame(box);
 	error = layout_max_content(tree, box, width);
 	box->max_width_hidden = hidden;
 	box->max_width_aside = aside;
@@ -1578,10 +1813,6 @@ position_row_width(
 		position_edges_restore(item, &edges);
 		if (error != 0)
 			break;
-
-		/* An item laid out for its measurement is no longer as the container's layout left it. */
-		if (!item->reuse_recorded)
-			box->reuse_recorded = 0;
 		sum += least;
 		items++;
 	}
@@ -1873,6 +2104,17 @@ layout_narrowest(
 	held.ratio = box->style->aspect_ratio;
 	position_min_content_under(tree, box, &held);
 
+	/* A box of blocks alone is as narrow as the widest of them, each of which may have its width kept. */
+	if (position_composed_wanted(tree, box)) {
+		error = position_composed_width(tree, box, &held.width);
+		if (error != 0)
+			return error;
+		held.known = 1;
+		position_keep_min_content(box, &held, LAYOUT_KEPT_NARROW - 1);
+		*width = held.width;
+		return 0;
+	}
+
 	/* Lay it out in zero room to take every allowed line break. */
 	own = layout_style_w(tree, box);
 	if (own == NULL)
@@ -1901,6 +2143,101 @@ layout_narrowest(
 
 	/* Succeeded: the width is measured. */
 	*width = held.width;
+	return 0;
+}
+
+/*
+ * Tells whether the min-content width of a box is that of the widest of its
+ * children, measured apart: a horizontal block of an automatic height that
+ * holds nothing in the flow but blocks of an automatic width, no floats, with
+ * no negative margins.
+ */
+static int
+position_composed_wanted(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	const struct layout_box *child;
+	int side;
+
+	/* A block of blocks, of no size, columns or containment that its content's width goes by (a quirks document passes heights on through one). */
+	style = box->style;
+	if (box->kind != LAYOUT_BLOCK || box->replaced || box->children_inline || box->first_child == NULL ||
+	    (style->display != CSS_DISPLAY_BLOCK && style->display != CSS_DISPLAY_LIST_ITEM) ||
+	    tree->logical_mode != CSS_WRITING_HORIZONTAL_TB || box->physical_style != NULL || box->turned ||
+	    style->height.unit != CSS_UNIT_AUTO || style->aspect_ratio > 0.0f || layout_containment(box) != 0U || layout_multicol_wanted(box) ||
+	    (tree->document != NULL && tree->document->quirks == DOM_QUIRKS))
+		return 0;
+
+	/* Each child in the flow: one whose width goes by anything but its own content is laid out in the box. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		style = child->style;
+		if ((child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK) || child->replaced || child->floating != CSS_FLOAT_NONE ||
+		    child->physical_style != NULL || style->writing_mode != CSS_WRITING_HORIZONTAL_TB || style->display == CSS_DISPLAY_TABLE ||
+		    style->width.unit != CSS_UNIT_AUTO || style->aspect_ratio > 0.0f ||
+		    layout_length_keyword(&style->min_width) || layout_length_keyword(&style->max_width))
+			return 0;
+		for (side = CSS_TOP; side <= CSS_LEFT; side++) {
+			if (style->margin[side].value < 0 || style->margin[side].offset < 0)
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* Measures a block's min-content width from the kept or measured widths of its children (position_composed_wanted). */
+static int
+position_composed_width(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *width)
+{
+	struct layout_box *child;
+	struct position_edges edges;
+	layout_unit height;
+	layout_unit widest;
+	layout_unit inner;
+	int definite;
+	int error;
+
+	/* The children are in a block of an automatic height. */
+	height = tree->containing_height;
+	definite = tree->containing_height_definite;
+	tree->containing_height = 0;
+	tree->containing_height_definite = 0;
+	widest = 0;
+	error = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+
+		/* Its content, held within its limits, with its frame and its margins. */
+		position_edges_save(child, &edges);
+		error = layout_narrowest(tree, child, &inner);
+		if (error != 0)
+			break;
+		layout_box_model(child, 0);
+		inner = position_limited_width(child, inner);
+		inner = position_sum(inner, position_fixed_frame(child));
+		inner = position_sum(inner, position_side_margin(box, child, CSS_LEFT));
+		inner = position_sum(inner, position_side_margin(box, child, CSS_RIGHT));
+
+		/* The box may keep the layout it has: the child's edges are those of that layout, not of a room of nothing. */
+		position_edges_restore(child, &edges);
+		if (inner > widest)
+			widest = inner;
+	}
+	tree->containing_height = height;
+	tree->containing_height_definite = definite;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the box's own frame, with its percentages of no room. */
+	layout_box_model(box, 0);
+	*width = widest;
 	return 0;
 }
 
@@ -1934,6 +2271,18 @@ position_min_content_sizes(
 	sizes[2] = box->style->height;
 	sizes[3] = box->style->min_height;
 	sizes[4] = box->style->max_height;
+
+	/* A limit set aside still bounds the repeated tracks of a grid: it stands in a unit no width takes. */
+	if (box->min_width_hidden) {
+		sizes[0].unit = CSS_UNIT_NORMAL;
+		sizes[0].value = (float)box->min_width_aside;
+		sizes[0].offset = 0;
+	}
+	if (box->max_width_hidden) {
+		sizes[1].unit = CSS_UNIT_NORMAL;
+		sizes[1].value = (float)box->max_width_aside;
+		sizes[1].offset = 0;
+	}
 }
 
 /*
@@ -2092,6 +2441,10 @@ position_height_read(
 	const struct css_style *style;
 	int split;
 
+	/* In quirks mode, a box of an auto height passes it on. */
+	if (tree->document != NULL && tree->document->quirks == DOM_QUIRKS)
+		return 1;
+
 	/* A percentage of it. */
 	style = box->style;
 	if (css_length_relative(&style->height) || css_length_relative(&style->min_height) || css_length_relative(&style->max_height))
@@ -2127,9 +2480,9 @@ position_height_unread(
 	if (box->replaced || box->style->aspect_ratio > 0.0f)
 		return 0;
 
-	/* A block that splits an inline passes its containing block's height on. */
+	/* A block that splits an inline passes its containing block's height on, as every block of an auto height does in quirks mode. */
 	split = layout_inline_split(box);
-	if (split)
+	if (split || (tree->document != NULL && tree->document->quirks == DOM_QUIRKS))
 		return 0;
 
 	/* What the height reaches. */
@@ -2240,7 +2593,7 @@ position_heights_relative(
  * Hashes what a box's max-content width depends on besides its content:
  * its sizes, its box-sizing and its aspect-ratio, its containing block's
  * height when its layout reads that, and what a caller sets on the box for
- * the measurement alone (the max-width set aside, and the room of an item of
+ * the measurement alone (the limits set aside, and the room of an item of
  * another orientation).  rest is the hash without the heights.
  */
 static uint64_t
@@ -2270,10 +2623,13 @@ position_max_content_key(
 	memcpy(&bits, &ratio, sizeof(bits));
 	key = layout_trace_fold(key, bits);
 
-	/* A maximum width set aside still bounds the repeated tracks of a grid. */
+	/* A width limit set aside still bounds the repeated tracks of a grid. */
 	key = layout_trace_fold(key, (uint64_t)box->max_width_hidden);
 	if (box->max_width_hidden)
 		key = layout_trace_fold(key, (uint64_t)(int64_t)box->max_width_aside);
+	key = layout_trace_fold(key, (uint64_t)box->min_width_hidden);
+	if (box->min_width_hidden)
+		key = layout_trace_fold(key, (uint64_t)(int64_t)box->min_width_aside);
 
 	/* An item laid out along its row has the row's room. */
 	key = layout_trace_fold(key, (uint64_t)box->grid_orthogonal);
@@ -2389,6 +2745,8 @@ position_measured_width(
 	int floats_only;
 	int own_context;
 	int columns;
+	int given;
+	int wanted;
 	int verifying;
 	const struct img_bitmap *picture;
 
@@ -2408,8 +2766,9 @@ position_measured_width(
 	/* Size containment (or inline-size containment) gives the box the intrinsic width contain-intrinsic-width says, not its content's. */
 	columns = layout_multicol_wanted(box);
 	if (!box->replaced && (layout_containment(box) & 17U) != 0) {
-		width = layout_contained_size(box, 0);
-		if (columns)
+		width = 0;
+		given = layout_contained_given(box, 0, &width);
+		if (columns && !given)
 			width = position_multicol_width(box, narrow, width, 0);
 		return width;
 	}
@@ -2443,6 +2802,15 @@ position_measured_width(
 	if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)
 		return box->grid_content;
 	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE)
+		return box->grid_content;
+
+	/* A formula is as wide as the content math.c placed. */
+	wanted = layout_math_wanted(box);
+	if (wanted)
+		return box->grid_content;
+
+	/* An operator drawn with a glyph of its size is as wide as the glyph. */
+	if (box->style->math && box->math_glyph != NULL)
 		return box->grid_content;
 
 	/* A physical horizontal flex main axis is as wide as its items before they flexed. */
@@ -3479,8 +3847,8 @@ position_walk(
 		if (error != 0)
 			return error;
 
-		/* Its descendants (not those of a box that was taken from the previous tree, plain all the way down). */
-		if (layout_reuse_frozen(tree, child)) {
+		/* Its descendants (not those of a box that was taken from the previous tree, plain all the way down, unless a box above it contains some of them). */
+		if (layout_reuse_frozen(tree, child) && !child->reuse_escape) {
 			if (child->reuse_oof)
 				position_frozen_extent(tree, child, 0);
 			continue;
@@ -3937,6 +4305,8 @@ position_fits(
 	const struct layout_box *box,
 	const struct position_block *containing)
 {
+	layout_unit x;
+	layout_unit y;
 	layout_unit left;
 	layout_unit top;
 	layout_unit right;
@@ -3949,11 +4319,13 @@ position_fits(
 	if (box->area_overflow)
 		return 0;
 
-	/* The margin box against the block. */
-	left = box->x - box->margin[CSS_LEFT];
-	top = box->y - box->margin[CSS_TOP];
-	right = box->x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
-	bottom = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
+	/* The margin box against the block, where the layout placed it: a transform (of an entry animation, say) does not count. */
+	x = box->x - box->transform_dx;
+	y = box->y - box->transform_dy;
+	left = x - box->margin[CSS_LEFT];
+	top = y - box->margin[CSS_TOP];
+	right = x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
+	bottom = y + position_outer_height(box) + box->margin[CSS_BOTTOM];
 	return left >= box->imcb[0] && top >= box->imcb[2] && right <= box->imcb[1] && bottom <= box->imcb[3];
 }
 

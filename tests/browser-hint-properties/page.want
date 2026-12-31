@@ -1,0 +1,87 @@
+TT resize | none | true | resize: none; | none | none
+TT resize | BOTH | true | resize: both; | both | none
+TT resize | horizontal | true | resize: horizontal; | horizontal | none
+TT resize | vertical | true | resize: vertical; | vertical | none
+TT resize | block | true | resize: block; | block | none
+TT resize | inline | true | resize: inline; | inline | none
+TT resize | auto | true | resize: auto; | both | none
+TT resize | both both | false |  | none | none
+TT resize | inherit | true | resize: inherit; | none | none
+TT resize | initial | true | resize: initial; | none | none
+TT resize | unset | true | resize: unset; | none | none
+TT text-rendering | auto | true | text-rendering: auto; | auto | auto
+TT text-rendering | optimizeSpeed | true | text-rendering: optimizespeed; | optimizespeed | optimizespeed
+TT text-rendering | optimizelegibility | true | text-rendering: optimizelegibility; | optimizelegibility | optimizelegibility
+TT text-rendering | geometricPrecision | true | text-rendering: geometricprecision; | geometricprecision | geometricprecision
+TT text-rendering | x | false |  | auto | auto
+TT text-rendering | inherit | true | text-rendering: inherit; | auto | auto
+TT text-rendering | initial | true | text-rendering: initial; | auto | auto
+TT text-rendering | unset | true | text-rendering: unset; | auto | auto
+TT print-color-adjust | economy | true | print-color-adjust: economy; | economy | economy
+TT print-color-adjust | exact | true | print-color-adjust: exact; | exact | exact
+TT print-color-adjust | x | false |  | economy | economy
+TT print-color-adjust | inherit | true | print-color-adjust: inherit; | economy | economy
+TT print-color-adjust | initial | true | print-color-adjust: initial; | economy | economy
+TT print-color-adjust | unset | true | print-color-adjust: unset; | economy | economy
+TT -webkit-print-color-adjust | exact | true | print-color-adjust: exact; | exact | exact
+TT -webkit-print-color-adjust | inherit | true | print-color-adjust: inherit; | economy | economy
+TT -webkit-print-color-adjust | initial | true | print-color-adjust: initial; | economy | economy
+TT -webkit-print-color-adjust | unset | true | print-color-adjust: unset; | economy | economy
+TT color-adjust | exact | false |  |  | 
+TT color-adjust | inherit | false |  |  | 
+TT color-adjust | initial | false |  |  | 
+TT color-adjust | unset | false |  |  | 
+TT -webkit-font-smoothing | auto | true | -webkit-font-smoothing: auto; | auto | auto
+TT -webkit-font-smoothing | none | true | -webkit-font-smoothing: none; | none | none
+TT -webkit-font-smoothing | antialiased | true | -webkit-font-smoothing: antialiased; | antialiased | antialiased
+TT -webkit-font-smoothing | subpixel-antialiased | true | -webkit-font-smoothing: subpixel-antialiased; | subpixel-antialiased | subpixel-antialiased
+TT -webkit-font-smoothing | x | false |  | auto | auto
+TT -webkit-font-smoothing | inherit | true | -webkit-font-smoothing: inherit; | auto | auto
+TT -webkit-font-smoothing | initial | true | -webkit-font-smoothing: initial; | auto | auto
+TT -webkit-font-smoothing | unset | true | -webkit-font-smoothing: unset; | auto | auto
+TT -moz-osx-font-smoothing | grayscale | false |  |  | 
+TT -moz-osx-font-smoothing | inherit | false |  |  | 
+TT -moz-osx-font-smoothing | initial | false |  |  | 
+TT -moz-osx-font-smoothing | unset | false |  |  | 
+TT forced-color-adjust | auto | true | forced-color-adjust: auto; | auto | auto
+TT forced-color-adjust | none | true | forced-color-adjust: none; | none | none
+TT forced-color-adjust | preserve-parent-color | true | forced-color-adjust: preserve-parent-color; | preserve-parent-color | preserve-parent-color
+TT forced-color-adjust | x | false |  | auto | auto
+TT forced-color-adjust | inherit | true | forced-color-adjust: inherit; | auto | auto
+TT forced-color-adjust | initial | true | forced-color-adjust: initial; | auto | auto
+TT forced-color-adjust | unset | true | forced-color-adjust: unset; | auto | auto
+TT empty-cells | show | true | empty-cells: show; | show | show
+TT empty-cells | hide | true | empty-cells: hide; | hide | hide
+TT empty-cells | x | false |  | show | show
+TT empty-cells | inherit | true | empty-cells: inherit; | show | show
+TT empty-cells | initial | true | empty-cells: initial; | show | show
+TT empty-cells | unset | true | empty-cells: unset; | show | show
+TT text-size-adjust | auto | true | text-size-adjust: auto; | auto | auto
+TT text-size-adjust | none | true | text-size-adjust: none; | 100% | 100%
+TT text-size-adjust | 100% | true | text-size-adjust: 100%; | 100% | 100%
+TT text-size-adjust | 0% | true | text-size-adjust: 0%; | 0% | 0%
+TT text-size-adjust | 12.5% | true | text-size-adjust: 12.5%; | 12.5% | 12.5%
+TT text-size-adjust | -5% | false |  | auto | auto
+TT text-size-adjust | 80 | false |  | auto | auto
+TT text-size-adjust | calc(50% + 50%) | true | text-size-adjust: calc(100%); | 100% | 100%
+TT text-size-adjust | inherit | true | text-size-adjust: inherit; | auto | auto
+TT text-size-adjust | initial | true | text-size-adjust: initial; | auto | auto
+TT text-size-adjust | unset | true | text-size-adjust: unset; | auto | auto
+TT -webkit-text-size-adjust | 100% | true | text-size-adjust: 100%; | 100% | 100%
+TT -webkit-text-size-adjust | inherit | true | text-size-adjust: inherit; | auto | auto
+TT -webkit-text-size-adjust | initial | true | text-size-adjust: initial; | auto | auto
+TT -webkit-text-size-adjust | unset | true | text-size-adjust: unset; | auto | auto
+TT font-optical-sizing | auto | true | font-optical-sizing: auto; | auto | auto
+TT font-optical-sizing | none | true | font-optical-sizing: none; | none | none
+TT font-optical-sizing | x | false |  | auto | auto
+TT font-optical-sizing | inherit | true | font-optical-sizing: inherit; | auto | auto
+TT font-optical-sizing | initial | true | font-optical-sizing: initial; | auto | auto
+TT font-optical-sizing | unset | true | font-optical-sizing: unset; | auto | auto
+TT mask-type | luminance | true | mask-type: luminance; | luminance | luminance
+TT mask-type | alpha | true | mask-type: alpha; | alpha | luminance
+TT mask-type | x | false |  | luminance | luminance
+TT mask-type | inherit | true | mask-type: inherit; | luminance | luminance
+TT mask-type | initial | true | mask-type: initial; | luminance | luminance
+TT mask-type | unset | true | mask-type: unset; | luminance | luminance
+TT ua | both | none | auto
+TT names | resize: both; text-rendering: optimizespeed; |  | true | true | true | true

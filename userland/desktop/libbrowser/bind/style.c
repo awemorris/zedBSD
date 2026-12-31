@@ -87,6 +87,7 @@ enum style_family {
 	STYLE_FAMILY_INSET,
 	STYLE_FAMILY_OUTLINE,
 	STYLE_FAMILY_OVERFLOW,
+	STYLE_FAMILY_OVERSCROLL,
 	STYLE_FAMILY_GAP,
 	STYLE_FAMILY_FLEX,
 	STYLE_FAMILY_DECORATION,
@@ -234,6 +235,7 @@ static int style_length(struct vm_realm *realm, vm_value this_value, const vm_va
 static int style_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_get_property_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_get_property_priority(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int style_word_important(const struct vm_string *priority);
 static int style_set_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_remove_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -325,6 +327,7 @@ static int style_canonical_grid_placement(struct vm_realm *realm, const struct v
 static int style_canonical_flex(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_wide_keyword(const struct vm_string *value);
 static int style_canonical_overflow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_gutter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_comments(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_space(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_substitutes(const struct wb_units *source);
@@ -713,6 +716,44 @@ bind_style_set(
 	if (status != 0)
 		return status;
 	return 0;
+}
+
+/*
+ * Writes one property of an element's inline style, as its
+ * style.setProperty(name, value) does, with no script run.  The window is
+ * the one of the element's document, whose realm holds the strings.
+ */
+int
+bind_element_style_put(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *name,
+	const char *value)
+{
+	struct vm_heap *heap;
+	struct vm_string *made;
+	vm_value held_name;
+	vm_value held_value;
+	size_t mark;
+	int status;
+
+	/* The name and the value as strings, both kept while the other is made. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &held_name);
+	vm_pin_local(heap, &held_value);
+	made = vm_string_from_latin1(heap, (const unsigned char *)name, strlen(name));
+	if (made == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	vm_keep(&held_name, made);
+	made = vm_string_from_latin1(heap, (const unsigned char *)value, strlen(value));
+	if (made == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	vm_keep(&held_value, made);
+
+	/* Sets the declaration (the strings may have moved since they were made). */
+	status = style_set(window->realm, element, (struct vm_string *)(void *)vm_value_as_cell(held_name), (struct vm_string *)(void *)vm_value_as_cell(held_value), 0);
+	return vm_pin_return(heap, mark, status);
 }
 
 /* Answers CSS.supports for a property and a value, or for a condition as @supports takes it. */
@@ -3461,19 +3502,25 @@ style_canonical_factor(
 	struct wb_units canonical;
 	uint32_t index;
 	int zeros;
+	int called;
 	int handled;
 	int status;
 
 	/*
 	 * A custom property, and a value whose numbers are already so written, keep their representation; a zero
-	 * may be a length that is written with its unit.
+	 * may be a length that is written with its unit, as may one in a function.
 	 */
 	*out = value;
 	zeros = 0;
 	for (index = 0; index < value->length && !zeros; index++)
 		zeros = vm_string_at(value, index) == '0';
+	called = 0;
+	for (index = 0; index < value->length && zeros && !called; index++)
+		called = vm_string_at(value, index) == '(';
+	if (called && style_name_starts(name, "--"))
+		called = 0;
 	zeros = zeros && style_zero_length_name(name, NULL);
-	if (!zeros && !style_number_maybe(name, value))
+	if (!zeros && !called && !style_number_maybe(name, value))
 		return 0;
 	wb_units_init(&source);
 	wb_units_init(&canonical);
@@ -3620,6 +3667,7 @@ style_canonical_value(
 {
 	static int (*const steps[])(struct vm_realm *, const struct vm_string *, struct vm_string *, struct vm_string **) = {
 		style_canonical_overflow,
+		style_canonical_gutter,
 		style_canonical_display,
 		style_canonical_decoration_line,
 		style_canonical_scroll_snap,
@@ -4173,6 +4221,51 @@ style_canonical_flex(
 	return status;
 }
 
+/* Writes scrollbar-gutter's two words in their order, stable then both-edges. */
+static int
+style_canonical_gutter(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const char ordered[] = "stable both-edges";
+	uint16_t units[sizeof(ordered) - 1U];
+	struct wb_units source;
+	size_t index;
+	int reversed;
+	int status;
+
+	/* Only scrollbar-gutter. */
+	*out = value;
+	if (!vm_string_equal_ascii(name, "scrollbar-gutter"))
+		return 0;
+
+	/* Its two words in either order (any other value stays as written). */
+	wb_units_init(&source);
+	status = vm_string_append_units(value, &source);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+	reversed = style_units_is(source.data, source.length, "both-edges stable");
+	if (!reversed)
+		reversed = style_units_is(source.data, source.length, ordered);
+	wb_units_release(&source);
+	if (!reversed)
+		return 0;
+
+	/* The ordered spelling. */
+	for (index = 0; index < sizeof(ordered) - 1U; index++)
+		units[index] = (unsigned char)ordered[index];
+	*out = vm_string_fixed_units(realm->heap, units, sizeof(ordered) - 1U);
+	if (*out == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the words are in order. */
+	return 0;
+}
+
 /* Puts overflow in its canonical form: one keyword when the two are the same. */
 static int
 style_canonical_overflow(
@@ -4476,9 +4569,9 @@ style_canonical_display(
 	struct vm_string *value,
 	struct vm_string **out)
 {
-	static const char *const inners[] = { "flow", "flow-root", "table", "flex", "grid", "ruby" };
-	static const char *const blocks[] = { "block", "flow-root", "table", "flex", "grid", "block ruby" };
-	static const char *const inlines[] = { "inline", "inline-block", "inline-table", "inline-flex", "inline-grid", "ruby" };
+	static const char *const inners[] = { "flow", "flow-root", "table", "flex", "grid", "ruby", "math" };
+	static const char *const blocks[] = { "block", "flow-root", "table", "flex", "grid", "block ruby", "block math" };
+	static const char *const inlines[] = { "inline", "inline-block", "inline-table", "inline-flex", "inline-grid", "ruby", "math" };
 	char words[3][16];
 	const char *canonical;
 	uint16_t unit;
@@ -4553,8 +4646,8 @@ style_canonical_display(
 		else
 			canonical = blocks[inner];
 
-		/* An inline outer type, or ruby alone (whose outer type is inline), takes the inline name. */
-		if (!list && (outer == 1 || (outer < 0 && inner == 5)))
+		/* An inline outer type, or ruby or math alone (whose outer type is inline), takes the inline name. */
+		if (!list && (outer == 1 || (outer < 0 && inner >= 5)))
 			canonical = inlines[inner];
 	}
 
@@ -4983,6 +5076,7 @@ static const struct style_expansion style_expansions[] = {
 	{ "border-inline-color", 19, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-inline-start-color"), STYLE_LONGHAND("border-inline-end-color") } },
 	{ "border-block-color", 18, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-block-start-color"), STYLE_LONGHAND("border-block-end-color") } },
 	{ "overflow", 8, STYLE_KIND_TWO, STYLE_FAMILY_OVERFLOW, 2, { STYLE_LONGHAND("overflow-x"), STYLE_LONGHAND("overflow-y") } },
+	{ "overscroll-behavior", 19, STYLE_KIND_TWO, STYLE_FAMILY_OVERSCROLL, 2, { STYLE_LONGHAND("overscroll-behavior-x"), STYLE_LONGHAND("overscroll-behavior-y") } },
 	{ "gap", 3, STYLE_KIND_TWO, STYLE_FAMILY_GAP, 2, { STYLE_LONGHAND("row-gap"), STYLE_LONGHAND("column-gap") } },
 	{ "grid", 4, STYLE_KIND_GRID, STYLE_FAMILY_GRID, 6, {
 	    STYLE_LONGHAND("grid-template-rows"), STYLE_LONGHAND("grid-template-columns"), STYLE_LONGHAND("grid-template-areas"),
@@ -5195,6 +5289,8 @@ style_name_family(
 			return STYLE_FAMILY_OFFSET;
 		if (STYLE_BYTES_START(bytes, length, "outline-"))
 			return STYLE_FAMILY_OUTLINE;
+		if (STYLE_BYTES_START(bytes, length, "overscroll-behavior-"))
+			return STYLE_FAMILY_OVERSCROLL;
 		return STYLE_BYTES_START(bytes, length, "overflow-") ? STYLE_FAMILY_OVERFLOW : STYLE_FAMILY_NONE;
 	case 'p':
 		if (STYLE_BYTES_START(bytes, length, "padding-"))
@@ -9795,7 +9891,7 @@ style_item(
 {
 	struct dom_element *element;
 	struct style_list list;
-	const char *name;
+	struct vm_string *name;
 	uint32_t index;
 	int computed;
 	int status;
@@ -9806,13 +9902,13 @@ style_item(
 		status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
 		if (status != 0)
 			return status;
-		name = NULL;
-		if (index < bind_computed_length(element))
-			name = bind_computed_name(index);
+		status = bind_computed_name(element, index, &name);
+		if (status != 0)
+			return status;
 		if (name == NULL)
-			name = "";
-		status = bind_string(realm, name, result);
-		return status;
+			return bind_string(realm, "", result);
+		*result = vm_value_cell(name);
+		return 0;
 	}
 
 	/* The element's declarations and the place. */
@@ -10025,9 +10121,29 @@ style_get_property_priority(
 	return 0;
 }
 
+/* Tells whether a priority is the word important, ASCII letters in any case. */
+static int
+style_word_important(
+	const struct vm_string *priority)
+{
+	static const char word[] = "important";
+	uint32_t index;
+
+	/* The word's letters and no more. */
+	if (priority->length != sizeof(word) - 1U)
+		return 0;
+	for (index = 0; index < priority->length; index++) {
+		if ((vm_string_at(priority, index) | 0x20U) != (uint16_t)word[index])
+			return 0;
+	}
+
+	/* Succeeded: it is the word. */
+	return 1;
+}
+
 /*
  * Sets a property to a value with an optional "important" priority; an
- * empty value removes it (setProperty).
+ * empty value, or null, removes it (setProperty).
  */
 static int
 style_set_property(
@@ -10045,6 +10161,7 @@ style_set_property(
 	struct wb_units units;
 	vm_value old_value;
 	unsigned registered;
+	char message[128];
 	int important;
 	int status;
 
@@ -10056,6 +10173,10 @@ style_set_property(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
+	if (count < 2U) {
+		snprintf(message, sizeof(message), "Failed to execute 'setProperty' on 'CSSStyleDeclaration': 2 arguments required, but only %u present.", count);
+		return vm_throw_type_error(realm, message);
+	}
 	roots[0] = NULL;
 	roots[1] = NULL;
 	roots[2] = NULL;
@@ -10076,20 +10197,23 @@ style_set_property(
 	if (status != 0)
 		goto cleanup;
 	roots[0] = &name->cell;
-	status = bind_to_string(realm, js_argument(args, count, 1), &value);
-	if (status != 0)
-		goto cleanup;
-	roots[1] = &value->cell;
+	value = NULL;
+	if (js_argument(args, count, 1) != VM_VALUE_NULL) {
+		status = bind_to_string(realm, js_argument(args, count, 1), &value);
+		if (status != 0)
+			goto cleanup;
+		roots[1] = &value->cell;
+	}
 	priority = NULL;
-	if (count > 2U && args[2] != VM_VALUE_UNDEFINED) {
+	if (count > 2U && args[2] != VM_VALUE_UNDEFINED && args[2] != VM_VALUE_NULL) {
 		status = bind_to_string(realm, args[2], &priority);
 		if (status != 0)
 			goto cleanup;
 		roots[2] = &priority->cell;
 	}
 
-	/* An empty value removes the property. */
-	if (value->length == 0) {
+	/* An empty value, or null, removes the property. */
+	if (value == NULL || value->length == 0) {
 		status = style_remove(realm, element, name, &old_value);
 		goto cleanup;
 	}
@@ -10098,10 +10222,10 @@ style_set_property(
 	if (!style_name_settable(name))
 		goto cleanup;
 
-	/* The priority must be "important" or nothing. */
+	/* The priority must be "important", in any case, or nothing. */
 	important = 0;
 	if (priority != NULL && priority->length != 0) {
-		important = vm_string_equal_ascii(priority, "important");
+		important = style_word_important(priority);
 		if (!important)
 			goto cleanup;
 	}

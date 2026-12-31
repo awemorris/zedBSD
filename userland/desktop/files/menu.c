@@ -98,6 +98,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ACTION_ID(FM_ACTION_OPEN), MENU_FILE, KL_MENU_ITEM_NORMAL, "Open", FM_ACTION_OPEN, KL_MENU_ROLE_OPEN, MENU_CTRL, 'o' },
 	{ MENU_OPEN_WITH, MENU_FILE, KL_MENU_ITEM_SUBMENU, "Open With", MENU_ACTION_OPEN_WITH, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ALWAYS_WITH, MENU_FILE, KL_MENU_ITEM_SUBMENU, "Always Open With", MENU_ACTION_ALWAYS_WITH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ACTION_ID(FM_ACTION_EXTRACT), MENU_FILE, KL_MENU_ITEM_NORMAL, "Extract", FM_ACTION_EXTRACT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_LINE, MENU_FILE, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ACTION_ID(FM_ACTION_GET_INFO), MENU_FILE, KL_MENU_ITEM_NORMAL, "Get Info", FM_ACTION_GET_INFO, KL_MENU_ROLE_NONE, MENU_CTRL, 'i' },
 	{ MENU_ACTION_ID(FM_ACTION_TRASH), MENU_FILE, KL_MENU_ITEM_NORMAL, "Move to Trash", FM_ACTION_TRASH, KL_MENU_ROLE_DELETE, 0U, 0U },
@@ -274,7 +275,7 @@ fm_menu_context(
 		entries[index].id = row->id;
 		entries[index].parent = row->parent;
 		entries[index].type = types[row->kind];
-		entries[index].label = row->label;
+		entries[index].label = kl_tr(row->label);
 		action = 0U;
 		if (row->action != 0U) {
 			action = FM_CONTEXT_ACTION + row->action;
@@ -357,6 +358,18 @@ fm_menu_refresh(
 
 	/* The state. */
 	menu_state(menu, state);
+}
+
+/*
+ * Has the menus sent again, their names in the display language read now,
+ * at the next refresh, whether or not the state changed.
+ */
+void
+fm_menu_language(
+	struct fm_menu *menu)
+{
+	/* What was sent is in the old words. */
+	menu->sent = 0;
 }
 
 /*
@@ -444,6 +457,10 @@ menu_build(
 		entry->action = FM_ACTION_COLUMN_FIRST + menu_columns[index];
 	}
 
+	/* Every name in the display language (an app's own name has no translation and stays). */
+	for (index = 0; index < count; index++)
+		entries[index].label = kl_tr(entries[index].label);
+
 	/* Succeeded: the table. */
 	return count;
 }
@@ -498,6 +515,7 @@ menu_state(
 	menu_action_state(menu, FM_ACTION_NEW_FOLDER, state->folder, 0);
 	menu_action_state(menu, FM_ACTION_OPEN, selected, 0);
 	menu_action_state(menu, MENU_ACTION_OPEN_WITH, openers, 0);
+	menu_action_state(menu, FM_ACTION_EXTRACT, state->extractable, 0);
 	menu_action_state(menu, FM_ACTION_TRASH, editable, 0);
 	menu_action_state(menu, FM_ACTION_UNDO, undo, 0);
 	menu_action_state(menu, FM_ACTION_REDO, redo, 0);

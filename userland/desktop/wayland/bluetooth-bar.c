@@ -30,6 +30,7 @@
 
 #include "kwl.h"
 #include "glass.h"
+#include "text-wrap.h"
 
 #include "userland/desktop/paths.h"
 
@@ -52,7 +53,10 @@
 
 /* The most paired devices listed, and the menu's most rows (the switch, the state, the devices, a note, the settings, a failure, separators). */
 #define BAR_DEVICES_MAX		8U
-#define BAR_ROWS_MAX		(BAR_DEVICES_MAX + 10U)
+#define BAR_ROWS_MAX		(BAR_DEVICES_MAX + 12U)
+
+/* The lines a failure takes at most. */
+#define BAR_FAILURE_LINES	3
 
 /* How long the switch keeps the position asked, for the state to agree. */
 #define BAR_SWITCH_HOLD_MS	4000U
@@ -111,6 +115,7 @@ static void bar_open(struct kwl_server *server);
 static void bar_close(struct kwl_server *server, const char *via);
 static void bar_settings_started(struct kwl_server *server, pid_t pid, int error, void *context);
 static void bar_layout(struct kwl_server *server);
+static void bar_add_failure(struct kwl_server *server);
 static void bar_add_row(enum bar_row_kind kind, const char *text, int32_t height, unsigned device);
 static void bar_act(struct kwl_server *server, const struct bar_row *row);
 static const struct bar_row *bar_row_at(int32_t x, int32_t y);
@@ -619,8 +624,7 @@ bar_layout(
 	/* The settings, and a failure. */
 	bar_add_row(BAR_ROW_SEPARATOR, "", BAR_SEPARATOR, 0U);
 	bar_add_row(BAR_ROW_SETTINGS, kl_tr("Bluetooth Settings..."), BAR_ROW_HEIGHT, 0U);
-	if (bar_view.failure[0] != '\0')
-		bar_add_row(BAR_ROW_NOTE, bar_view.failure, BAR_NOTE_HEIGHT, 0U);
+	bar_add_failure(server);
 	bar_view.menu_height += BAR_MENU_PADDING;
 
 	/* Under the icon, inside its output. */
@@ -641,6 +645,29 @@ bar_layout(
 
 	/* A new layout is logged for the tests that click the rows. */
 	bar_log_layout();
+}
+
+/* Adds a failure as notes: as many lines as it takes, the last cut where it is drawn. */
+static void
+bar_add_failure(
+	struct kwl_server *server)
+{
+	char line[sizeof(bar_view.failure)];
+	size_t start[BAR_FAILURE_LINES];
+	size_t length[BAR_FAILURE_LINES];
+	unsigned lines;
+	unsigned index;
+
+	/* Nothing failed. */
+	if (bar_view.failure[0] == '\0')
+		return;
+
+	/* A note for each line. */
+	lines = kwl_text_wrap(server, SIZE_BAR, bar_view.failure, BAR_MENU_WIDTH - 28, BAR_FAILURE_LINES, start, length);
+	for (index = 0; index < lines; index++) {
+		(void)snprintf(line, sizeof(line), "%.*s", (int)length[index], bar_view.failure + start[index]);
+		bar_add_row(BAR_ROW_NOTE, line, BAR_NOTE_HEIGHT, 0U);
+	}
 }
 
 /* Adds a row under the last. */
@@ -831,9 +858,9 @@ bar_state_text(
 	case KL_BACKEND_BT_STARTING:
 		return kl_tr("Starting...");
 	case KL_BACKEND_BT_FIRMWARE:
-		return kl_tr("The adapter's firmware is missing");
+		return kl_tr("Adapter firmware is missing");
 	case KL_BACKEND_BT_UNSUPPORTED:
-		return kl_tr("This adapter is not supported");
+		return kl_tr("Adapter not supported");
 	default:
 		return kl_tr("Bluetooth is not available");
 	}

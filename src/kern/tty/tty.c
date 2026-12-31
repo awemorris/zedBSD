@@ -136,6 +136,13 @@ _Static_assert(TTY_PORT_INPUT_COST_MAX == TTY_INPUT_BYTES_MAX,
 #define PTY_MAX TTY_PTY_MAX
 #define PTY_OUTPUT_MAX 4096U
 
+/*
+ * The most bytes queued for a pseudo terminal's master at once.  It is a
+ * multiple of the three bytes that rub out a column, so that the wiping of
+ * a line longer than a run is cut between columns.
+ */
+#define TTY_PTY_RUN_MAX 240U
+
 struct tty {
 	struct spinlock lock;
 	struct wait_queue read_waitq;
@@ -1456,8 +1463,12 @@ tty_output_console(
  * Queues a run of bytes for the master of a pseudo terminal under the
  * slave's output flags.
  *
- * What one byte becomes is queued as a unit, so that a newline and its
- * carriage return are not split by a full queue.
+ * The bytes are gathered and queued a run at a time, so that the master
+ * reads a short output (the backspace, blank and backspace that rub out a
+ * character) whole.  A write's run is no longer than the room there is, so
+ * a full queue cuts a write only between the bytes it was given, never a
+ * carriage return from its newline.  An echo waits until its whole run has
+ * room, as a part of it would show a half-made erasure.
  */
 static ssize_t
 tty_output_pty(
@@ -1469,58 +1480,69 @@ tty_output_pty(
 	int echo)
 {
 	struct tty_output_step step;
+	uint8_t run[TTY_PTY_RUN_MAX];
+	size_t run_used;
+	size_t limit;
+	size_t taken;
 	size_t done;
 	unsigned oflag;
 	unsigned column;
+	unsigned next_column;
+	unsigned delay;
 	int nonblocking;
 	int error;
 	ssize_t written;
 
-	/* Queues the bytes each byte is sent as, one byte at a time. */
+	/* Queues what the bytes are sent as, one run at a time. */
 	done = 0;
 	while (done < size) {
 		nonblocking = tty_output_nonblocking(file);
 
-		/* Reads the flags and the column the byte is processed against. */
+		/* A write's run is what the queue seems to have room for; the queue looks again under its lock. */
+		limit = PTY_OUTPUT_MAX - __atomic_load_n(&pair->output_used, __ATOMIC_RELAXED);
+		if (echo || limit > sizeof(run))
+			limit = sizeof(run);
+
+		/* Gathers the run against the flags and the column it starts with; its first byte is taken even without room. */
 		tty_output_snapshot(tty, &oflag, &column);
-		tty_output_process(oflag, &column, bytes[done], &step);
+		run_used = 0;
+		delay = 0;
+		for (taken = 0; done + taken < size && delay == 0; taken++) {
+			next_column = column;
+			tty_output_process(oflag, &next_column, bytes[done + taken], &step);
+			if (taken != 0 && run_used + step.length > limit)
+				break;
 
-		/* A byte that is dropped (a carriage return at column 0 under ONOCR) queues nothing. */
-		if (step.length != 0) {
-			written = pty_output_bytes(pair, step.bytes, step.length, nonblocking);
+			/* The byte joins the run, and the column moves with it. */
+			kern_memcpy(run + run_used, step.bytes, step.length);
+			run_used += step.length;
+			column = next_column;
 
-			/* Nothing was queued: reports what was written before, or why not. */
-			if (written <= 0) {
+			/* A delay ends the run, but an echo and a file that must not sleep do not wait it out. */
+			if (!echo && !nonblocking)
+				delay = step.delay_milliseconds;
+		}
+
+		/* Queues the run; a byte that is dropped (a carriage return at column 0 under ONOCR) leaves none to queue. */
+		if (run_used != 0) {
+			written = pty_output_bytes(pair, run, run_used, nonblocking);
+
+			/* Nothing of the run was queued: reports what was written before, or why not. */
+			if (written < 0) {
 				if (done != 0)
 					return (ssize_t)done;
-				if (written < 0)
-					return written;
-				return -EAGAIN;
-			}
-
-			/* Part of the byte's bytes were queued before the end of the wait; the byte counts as written. */
-			if (written != (ssize_t)step.length) {
-				tty_output_set_column(tty, oflag, column);
-				done++;
-				return (ssize_t)done;
+				return written;
 			}
 		}
 
-		/* The byte is on its way, so the column moves with it. */
+		/* The run is on its way, so the column moves with it. */
 		tty_output_set_column(tty, oflag, column);
-		done++;
-
-		/* An echo and a file that must not sleep do not wait out a delay. */
-		if (echo || step.delay_milliseconds == 0)
-			continue;
-
-		/* A file that must not sleep does not wait either; its flags may have changed. */
-		nonblocking = tty_output_nonblocking(file);
-		if (nonblocking)
+		done += taken;
+		if (delay == 0)
 			continue;
 
 		/* Waits out the delay; a signal ends the write with what was sent. */
-		error = tty_output_sleep(tty, step.delay_milliseconds);
+		error = tty_output_sleep(tty, delay);
 		if (error != 0)
 			return (ssize_t)done;
 	}
@@ -6400,7 +6422,13 @@ pty_handle_valid_locked(
 	return 1;
 }
 
-/* Queues slave output for the master, waiting for room unless nonblocking. */
+/*
+ * Queues slave output for the master, waiting for room unless nonblocking.
+ *
+ * The bytes, which are never more than the ring holds, go in whole or not
+ * at all, so that the master cannot read a part of them.  Reports the
+ * length, or a negative error when nothing was queued.
+ */
 static ssize_t
 pty_output_bytes(
 	struct pty_pair *pair,
@@ -6413,43 +6441,18 @@ pty_output_bytes(
 	uint64_t sequence;
 	int error;
 
-	done = 0;
 	irq = spin_lock_irqsave(&pair->lock);
 
-	/* Fills the ring, sleeping for room while the master is open. */
-	while (done < length) {
-		if (nonblocking && done == 0 &&
-		    PTY_OUTPUT_MAX - pair->output_used < length) {
-			spin_unlock_irqrestore(&pair->lock, irq);
-			return -EAGAIN;
-		}
-		while (done < length && pair->output_used < PTY_OUTPUT_MAX) {
-			pair->output[pair->output_head] = bytes[done];
-			done++;
-			pair->output_head = (pair->output_head + 1U) % PTY_OUTPUT_MAX;
-			pair->output_used++;
-		}
-
-		if (done != 0) {
-			waitq_wake_all(&pair->output_waitq);
-			poll_notify();
-			file_async_notify(pair);
-		}
-
-		if (done == length)
-			break;
-		if (!pair->active || !pair->master_open) {
-			spin_unlock_irqrestore(&pair->lock, irq);
-			if (done != 0)
-				return (ssize_t)done;
-			return -EIO;
-		}
-
+	/* Sleeps for room while the master is open. */
+	while (PTY_OUTPUT_MAX - pair->output_used < length) {
 		if (nonblocking) {
 			spin_unlock_irqrestore(&pair->lock, irq);
-			if (done != 0)
-				return (ssize_t)done;
 			return -EAGAIN;
+		}
+
+		if (!pair->active || !pair->master_open) {
+			spin_unlock_irqrestore(&pair->lock, irq);
+			return -EIO;
 		}
 
 		/*
@@ -6462,16 +6465,26 @@ pty_output_bytes(
 		    sequence, 0, WAITQ_INTERRUPTIBLE);
 		if (error != 0 && error != EAGAIN) {
 			spin_unlock_irqrestore(&pair->lock, irq);
-			if (done != 0)
-				return (ssize_t)done;
 			return -error;
 		}
 	}
 
+	/* Puts the bytes in the ring. */
+	for (done = 0; done < length; done++) {
+		pair->output[pair->output_head] = bytes[done];
+		pair->output_head = (pair->output_head + 1U) % PTY_OUTPUT_MAX;
+		pair->output_used++;
+	}
+
+	/* Tells the master once, when all of them are there. */
+	waitq_wake_all(&pair->output_waitq);
+	poll_notify();
+	file_async_notify(pair);
+
 	spin_unlock_irqrestore(&pair->lock, irq);
 
 	/* Reports the bytes queued. */
-	return (ssize_t)done;
+	return (ssize_t)length;
 }
 
 /* Finds the pseudo terminal pair a slave belongs to, or NULL for a console. */
@@ -7900,6 +7913,7 @@ pty_master_ioctl(
 	int32_t locked;
 	unsigned readable_bytes;
 	int readable_count;
+	pid_t foreground;
 
 	handle = file->f_data;
 	error = 0;
@@ -7927,6 +7941,23 @@ pty_master_ioctl(
 			return error;
 		readable_count = (int)readable_bytes;
 		error = copyout(&readable_count, argument, sizeof(readable_count));
+		return error;
+	case TIOCGPGRP:
+		/*
+		 * Reports the slave's foreground group to the master, which can
+		 * read and write the whole terminal already.  The pair's lock and
+		 * the slave's are taken one after the other, never together.
+		 */
+		irq = spin_lock_irqsave(&pair->lock);
+		if (!pty_handle_valid_locked(handle))
+			error = EIO;
+		spin_unlock_irqrestore(&pair->lock, irq);
+		if (error != 0)
+			return error;
+		irq = spin_lock_irqsave(&pair->slave.lock);
+		foreground = pair->slave.foreground_pgrp;
+		spin_unlock_irqrestore(&pair->slave.lock, irq);
+		error = copyout(&foreground, argument, sizeof(foreground));
 		return error;
 	case TIOCSPTLCK:
 		/* Locks or unlocks the slave against opening. */

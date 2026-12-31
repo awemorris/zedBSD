@@ -1,0 +1,103 @@
+.TH REMOTEFILES 1
+.SH NAME
+remotefiles \- servers as folders
+.SH SYNOPSIS
+\fBremotefiles\fR
+.br
+\fBremotefiles add\fR \fIURL\fR [\fB\-\-name\fR \fINAME\fR] [\fB\-\-key\fR \fIFILE\fR] [\fB\-\-no\-login\fR] [\fB\-\-no\-remember\fR] [\fB\-\-no\-connect\fR] [\fB\-\-password\-fd\fR \fIN\fR]
+.br
+\fBremotefiles list\fR
+.br
+\fBremotefiles connect\fR \fINAME\fR [\fB\-\-password\-fd\fR \fIN\fR]
+.br
+\fBremotefiles disconnect\fR \fINAME\fR [\fB\-\-force\fR]
+.br
+\fBremotefiles remove\fR \fINAME\fR [\fB\-\-force\fR] [\fB\-\-discard\fR]
+.SH DESCRIPTION
+\fBremotefiles\fR registers servers and shows a folder of each as \fI~/Servers/NAME\fR, which every program uses as it uses any folder. The connecting and showing is done by \fBremotefilesd\fR(8), which the compositor starts for the user while a server is registered, so a server is reached only in a desktop session.
+.PP
+The folders are read\-only for now: the files can be read, but not changed yet. Making, changing, renaming or removing anything in them fails with \fBRead\-only file system\fR, and nothing is changed on the server.
+.PP
+Without arguments \fBremotefiles\fR opens the window of Remote Files, \fIRemote Files\fR on App Home (see \fBTHE WINDOW\fR); without a desktop to show it on, it says how the command is called. With arguments it is a command of the terminal (see \fBCOMMANDS\fR).
+.PP
+\fIURL\fR is \fBsftp://\fR[\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR][\fB/\fR\fIpath\fR] or \fBsmb://\fR[\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR][\fB/\fR\fIshare\fR[\fB/\fR\fIfolder\fR]], with an IPv6 address in brackets. The path of SFTP is absolute on the server; without one the folder is the one the sign\-in starts in. A URL with a password in it is refused.
+.PP
+The \fB~/.ssh/config\fR of the user, then \fB/etc/ssh/ssh_config\fR, and the known_hosts files are used as \fBssh\fR(1) uses them, except that a host behind a \fBProxyCommand\fR cannot be reached. Only \fBssh\-ed25519\fR keys, of the server and of the user, are used. A server not met before is asked about; a key other than the one remembered is refused.
+.PP
+Questions (a password, the passphrase of a key file, a new server's key) are asked on the terminal (\fI/dev/tty\fR), a password or a passphrase without showing it. A password is never taken from an argument or from the environment. Without a terminal and without \fB\-\-password\-fd\fR, a command that meets a question says to run it in a terminal. Answering \fBno\fR, or ending the input at a question, cancels it.
+.PP
+A password or a passphrase that is kept is kept by the account's secret store, never in the list of servers.
+.SH THE WINDOW
+The window lists the servers with the state of each and shows the chosen one beside the list; in a narrow window the list and the server take turns, and Escape or the button at the top goes back to the list. The width of the list is changed by dragging the gap between the two, and is kept.
+.PP
+\fBAdd Server\fR opens a form for the server, its user and, for SMB, its shared folder; an address such as \fBsftp://\fIuser\fB@\fIhost\fB/\fIfolder\fR pasted into \fBServer\fR fills the fields. \fBConnect\fR tries the server first, then saves and connects it; an SMB form without a shared folder shows the server's shared folders to choose from. \fBSave\fR keeps the server without connecting it.
+.PP
+The questions of a server (a password, a key's passphrase, a new server's key) are asked on a card in the window. \fBOpen in Files\fR opens the folder of a connected server. \fBEdit\fR is offered once the server is disconnected; \fBRemove\fR takes it out of the list and leaves the files on the server as they are.
+.PP
+A question that nobody is there to answer, and a failure, are told by a notification in the language of the screen; clicking it opens the window.
+.SH COMMANDS
+.TP
+\fBadd\fR \fIURL\fR
+Saves the server and connects it, printing \fBConnected:\fR and the folder.
+.IP
+For an SMB URL without a share, \fBadd\fR first signs in and lists the server's shared folders with what the server says of them, and the one whose number is typed is saved and connected. A password typed for the list is used for that connection too. Without a terminal the list is written to standard output, one folder a line with its name and note separated by a tab, nothing is saved and the status is 1; \fBadd\fR it then with the share in the URL. With \fB\-\-no\-connect\fR the URL has to name the share.
+.TP
+\fBlist\fR
+Writes one line for each server: its name, phase (such as \fBoff\fR, \fBconnecting\fR, \fBconnected\fR, \fBoffline\fR, \fBquestion\fR or \fBfailed\fR), URL and folder, separated by tabs.
+.TP
+\fBconnect\fR \fINAME\fR
+Connects the server and waits until it is connected or cannot be. For a server connected already it prints the folder.
+.TP
+\fBdisconnect\fR \fINAME\fR
+Ends the connection. While programs have files open in the folder it fails and says how many.
+.TP
+\fBremove\fR \fINAME\fR
+Disconnects the server if needed and takes it out of the list. Its kept password is erased unless another server uses it.
+.PP
+A name is matched without regard to capitals.
+.SH OPTIONS
+.TP
+\fB\-\-name\fR \fINAME\fR
+The name of the folder. Without it the host's name is used, followed by a number when it is taken.
+.TP
+\fB\-\-key\fR \fIFILE\fR
+The private key to sign in with, used alone instead of those of the SSH configuration.
+.TP
+\fB\-\-no\-login\fR
+Do not connect this server at login.
+.TP
+\fB\-\-no\-remember\fR
+Do not keep the password or passphrase.
+.TP
+\fB\-\-no\-connect\fR
+Save the server without connecting it.
+.TP
+\fB\-\-password\-fd\fR \fIN\fR
+Read the first password from the first line of file descriptor \fIN\fR.
+.TP
+\fB\-\-force\fR
+Disconnect even while files are open.
+.TP
+\fB\-\-discard\fR
+Remove the server even when changes made in its folder were not sent. While the folders are read\-only there are none.
+.SH EXIT STATUS
+.TP
+0
+Done.
+.TP
+1
+It could not be done.
+.TP
+2
+The command was called wrongly, or the URL was not one of a server.
+.SH FILES
+.TP
+\fB~/.config/keiland/remote\-servers.json\fR
+The list of servers, without passwords.
+.TP
+\fB~/Servers\fR
+The folders of the connected servers.
+.SH SEE ALSO
+.BR remotefilesd (8),
+.BR ssh (1),
+.BR sftp (1)

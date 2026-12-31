@@ -25,6 +25,7 @@
 #include "kwl.h"
 #include "plain-bar-layout.h"
 #include "popup.h"
+#include "record-window.h"
 #include "toplevel.h"
 #include "extras.h"
 #include <poll.h>
@@ -675,6 +676,7 @@ adopt_commit(
 	previous = surface->current;
 	surface->current = surface->queued;
 	surface->queued = NULL;
+	surface->adoptions++;
 	kwl_overlay_replaced(server, surface, previous);
 	kwl_damage_commit(server, surface, previous);
 	surface->ready = 0;
@@ -703,6 +705,9 @@ adopt_commit(
 		surface->awaited = 0;
 		server->awaiting--;
 	}
+
+	/* The commit that answers the telling, for KWL PERF pace (awaited or not). */
+	kwl_compose_answered(server, surface);
 
 	/* A commit of anything but a cursor: its time, which Home's picture drawn in the quiet waits on (layer-cache.c). */
 	if (!surface->cursor_role)
@@ -736,6 +741,8 @@ adopt_commit(
 		kwl_glass_mapped(server, surface);
 		server->home_picture_stale = 1U;
 	} else if (surface->current == NULL && surface->mapped) {
+		/* A recording of the window ends as it unmaps (record-window.c). */
+		kwl_record_window_gone(server, surface);
 		surface->mapped = 0;
 		server->home_picture_stale = 1U;
 		kwl_callbacks_done(&surface->committed_callbacks);

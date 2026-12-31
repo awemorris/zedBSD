@@ -48,6 +48,15 @@ drv_typec_os_log(
 	...) __attribute__((format(printf, 1, 2)));
 
 /*
+ * Writes a diagnostic line of the driver's log (the class ucsi): kept in
+ * dmesg, on the console only when kmsg.debug= names ucsi.
+ */
+void
+drv_typec_os_log_debug(
+	const char *format,
+	...) __attribute__((format(printf, 1, 2)));
+
+/*
  * Maps a range of physical memory that belongs to a device (the UCSI
  * mailbox) uncached for reading and writing; refuses a range of RAM.
  */

@@ -924,8 +924,8 @@ input_mode(
 }
 
 /* The color state's value sanitization: a CSS color as #rrggbb in lower case (alpha dropped), anything else #000000. */
-static int
-input_sanitize_color(
+int
+bind_color_sanitize(
 	struct wb_units *units)
 {
 	static const char digits[] = "0123456789abcdef";
@@ -958,7 +958,7 @@ input_sanitize(
 	struct wb_units *units)
 {
 	if (strcmp(type, "color") == 0)
-		return input_sanitize_color(units);
+		return bind_color_sanitize(units);
 	return dom_input_sanitize(element, units);
 }
 
@@ -1528,21 +1528,19 @@ text_kind(
 	const struct dom_element *element,
 	int textarea)
 {
-	static const char *const all[] = { "text", "search", "url", "tel", "password" };
-	const char *type;
-	size_t index;
+	int type;
+	int selects;
 
 	/* A textarea has all of it. */
 	if (textarea)
 		return TEXT_ALL;
 
 	/* The text types have all of it; email and number only select(). */
-	type = input_type(element);
-	for (index = 0; index < sizeof(all) / sizeof(all[0]); index++) {
-		if (strcmp(type, all[index]) == 0)
-			return TEXT_ALL;
-	}
-	if (strcmp(type, "email") == 0 || strcmp(type, "number") == 0)
+	type = dom_input_type(element);
+	selects = dom_input_type_selects(type);
+	if (selects)
+		return TEXT_ALL;
+	if (type == DOM_INPUT_EMAIL || type == DOM_INPUT_NUMBER)
 		return TEXT_SELECT;
 
 	/* The others have none. */
@@ -1874,7 +1872,8 @@ text_set_range_text(
 	if (status != 0)
 		goto done;
 	memmove(value.data + start + replacement.length, value.data + end, (value.length - end) * sizeof(uint16_t));
-	memcpy(value.data + start, replacement.data, replacement.length * sizeof(uint16_t));
+	if (replacement.length != 0)
+		memcpy(value.data + start, replacement.data, replacement.length * sizeof(uint16_t));
 	value.length = value.length - old_length + replacement.length;
 	new_end = start + replacement.length;
 
@@ -1938,10 +1937,10 @@ text_select(
 	size_t length;
 	int status;
 
-	/* The focus, which the page keeps (a frame's window has none to move). */
+	/* The focus, which the page keeps (a frame's window has none to move), without scrolling to the control. */
 	window = bind_window_of(realm);
 	if (window->host.focus != NULL && element->node.document == window->document) {
-		status = window->host.focus(window->host.context, element, BIND_FOCUS_SCRIPT);
+		status = window->host.focus(window->host.context, element, BIND_FOCUS_SCRIPT | BIND_FOCUS_KEEP_SCROLL);
 		if (status != 0)
 			return status;
 	}

@@ -7,8 +7,12 @@
 #   html/entities-table.c        the WHATWG HTML Standard's named character references (CC BY 4.0)
 #   base/encoding-table.c        the WHATWG Encoding Standard's labels and indexes (CC BY 4.0)
 #   base/unicode-case-table.c    the Unicode Character Database 16.0.0's case mappings (Unicode License V3)
+#   base/unicode-normalize-table.c  the Unicode Character Database 17.0.0's decompositions, compositions and combining classes (Unicode License V3)
+#   base/collate-table.c         the Unicode Collation Algorithm 17.0.0's DUCET (Unicode License V3)
 #   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
 #   text/grapheme-table.c        the Unicode Character Database 17.0.0's grapheme cluster breaks (Unicode License V3)
+#   text/segment-table.c         the Unicode Character Database 17.0.0's word and sentence breaks and scripts (Unicode License V3; LineBreak.txt is read from /usr/share/unicode)
+#   page/find-fold-table.c       the Unicode Character Database 16.0.0's decompositions and small letters, as find in a page takes letters alike (Unicode License V3)
 #   text/arabic-table.c          the Unicode Character Database 16.0.0's forms of Arabic letters (Unicode License V3)
 #   text/orientation-table.c     the Unicode Character Database's Vertical_Orientation (Unicode License V3; read from /usr/share/unicode, not fetched)
 #   text/linebreak-table.c       the Unicode Character Database's Line_Break and East_Asian_Width (Unicode License V3; read from /usr/share/unicode, not fetched)
@@ -61,6 +65,9 @@ fetch https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt \
 fetch https://www.unicode.org/Public/16.0.0/ucd/SpecialCasing.txt \
 	8d5de354eef79f2395a54c9c7dcebbaf3d30fc962d0f85611ea97aa973a0c451 SpecialCasing-16.0.0.txt
 
+fetch https://www.unicode.org/Public/17.0.0/uca/allkeys.txt \
+	2503d09367c2639a4fb8fd55e81aaacb0d9fb4ea26600333329bd12456b99ecd allkeys-17.0.0.txt
+
 ucd=https://www.unicode.org/Public/17.0.0/ucd
 fetch $ucd/UnicodeData.txt \
 	2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c UnicodeData-17.0.0.txt
@@ -74,6 +81,10 @@ fetch $ucd/extracted/DerivedBinaryProperties.txt \
 	13dd09d35a9377e33eb388a01e6581d4bfec6b2685316078c341982fa444071a DerivedBinaryProperties-17.0.0.txt
 fetch $ucd/auxiliary/GraphemeBreakProperty.txt \
 	d6b51d1d2ae5c33b451b7ed994b48f1f4dc62b2272a5831e7fd418514a6bae89 GraphemeBreakProperty-17.0.0.txt
+fetch $ucd/auxiliary/WordBreakProperty.txt \
+	72274cac1e6b919507db35655c3e175aa27274668a1ece95c28d2069f2ad9852 WordBreakProperty-17.0.0.txt
+fetch $ucd/auxiliary/SentenceBreakProperty.txt \
+	871c0c985ad95125e25b302414065a10839d068970bceb383ecec138f22a0a18 SentenceBreakProperty-17.0.0.txt
 fetch $ucd/emoji/emoji-data.txt \
 	2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b emoji-data-17.0.0.txt
 fetch $ucd/Scripts.txt \
@@ -98,6 +109,10 @@ fetch $psl/LICENSE \
 "$python" "$src/tools/gen-encodings.py" "$lists/encodings.json" "$lists/indexes.json" "$src/base/encoding-table.c"
 "$python" "$src/tools/gen-unicode-case.py" "$lists/UnicodeData-16.0.0.txt" "$lists/SpecialCasing-16.0.0.txt" \
 	"$src/base/unicode-case-table.c"
+"$python" "$src/tools/gen-unicode-normalize.py" "$lists/UnicodeData-17.0.0.txt" "$lists/DerivedNormalizationProps-17.0.0.txt" \
+	"$src/base/unicode-normalize-table.c"
+"$python" "$src/tools/gen-unicode-collation.py" "$lists/allkeys-17.0.0.txt" "$lists/UnicodeData-17.0.0.txt" \
+	"$src/base/collate-table.c"
 "$python" "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$lists/PropList-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$lists/DerivedNormalizationProps-17.0.0.txt" \
 	"$lists/DerivedBinaryProperties-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" "$lists/Scripts-17.0.0.txt" \
@@ -105,9 +120,12 @@ fetch $psl/LICENSE \
 	"$lists/emoji-sequences-17.0.0.txt" "$lists/emoji-zwj-sequences-17.0.0.txt" \
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
 "$python" "$src/tools/gen-unicode-arabic.py" "$lists/UnicodeData-16.0.0.txt" "$src/text/arabic-table.c"
+"$python" "$src/tools/gen-find-fold.py" "$lists/UnicodeData-16.0.0.txt" "$src/page/find-fold-table.c"
 "$python" "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$src/text/grapheme-table.c"
+"$python" "$src/tools/gen-unicode-segment.py" "$lists/WordBreakProperty-17.0.0.txt" "$lists/SentenceBreakProperty-17.0.0.txt" \
+	"$lists/Scripts-17.0.0.txt" "$linebreak" "$src/text/segment-table.c"
 "$python" "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
 "$python" "$src/tools/gen-unicode-linebreak.py" "$linebreak" "$eaw" "$src/text/linebreak-table.c"
 "$python" "$src/../website/gen-psl.py" "$lists/public_suffix_list.dat" "$src/../website/psl-table.c"
-echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c, $src/text/linebreak-table.c and $src/../website/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/base/unicode-normalize-table.c, $src/base/collate-table.c, $src/js/unicode-props-table.c, $src/page/find-fold-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/segment-table.c, $src/text/orientation-table.c, $src/text/linebreak-table.c and $src/../website/psl-table.c"

@@ -290,7 +290,9 @@ void view_remotes_presented(struct view_remotes *remotes);
 
 /*
  * The actions of the keys that are the view's own, not a page's (the history,
- * reloading and stopping): which one a key asks for with the modifiers held
+ * reloading and stopping, the page larger, smaller or at its own size, and the
+ * program's history and bookmarks):
+ * which one a key asks for with the modifiers held
  * (BROWSER_MOD_), and doing it, on the page's own thread (view.c).
  */
 #define VIEW_HISTORY_NONE 0
@@ -298,6 +300,16 @@ void view_remotes_presented(struct view_remotes *remotes);
 #define VIEW_HISTORY_FORWARD 2
 #define VIEW_HISTORY_RELOAD 3
 #define VIEW_HISTORY_STOP 4
+#define VIEW_ZOOM_IN 5
+#define VIEW_ZOOM_OUT 6
+#define VIEW_ZOOM_NONE 7
+#define VIEW_FIND_OPEN 8
+#define VIEW_FIND_NEXT 9
+#define VIEW_FIND_PREVIOUS 10
+#define VIEW_LIBRARY_HISTORY 11
+#define VIEW_LIBRARY_ADD 12
+#define VIEW_LIBRARY_BOOKMARKS 13
+#define VIEW_LIBRARY_BAR 14
 int view_history_of_key(const char *key, uint32_t modifiers);
 void view_history_do(struct browser_view *view, int action);
 
@@ -313,6 +325,8 @@ void view_focus_left(struct browser_view *view, const struct page *page, int bac
  * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
  */
 void view_scroll_around(struct browser_view *view, struct dom_element *element, int step, double delta_x, double delta_y);
+/* The user's press or key went to a frame of another agent: the page shown is touched with it (the page's own thread). */
+void view_history_touch(struct browser_view *view);
 
 /* What a frame of another agent answered for the program's scroll gesture, on the page's own thread (view.c): whether something in it moves. */
 void view_scroll_answered(struct browser_view *view, uint32_t gesture, int moves);

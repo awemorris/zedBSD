@@ -2280,15 +2280,18 @@ engine_sound_align(
 	return 0;
 }
 
-/* Notes how long a sound frame is (1024 samples at the track's rate), or 0 when the rate is not known. */
+/*
+ * Notes how long a sound frame is: 1024 samples at the track's rate for AAC, or 0 (no gap is judged) for another
+ * codec, whose frames have other lengths, or when the rate is not known.
+ */
 static void
 engine_sound_frame_us(
 	struct media_engine *engine,
 	const struct media_track *track)
 {
-	/* The length of 1024 samples. */
+	/* The length of AAC's 1024 samples. */
 	engine->sound_frame_us = 0;
-	if (track->sample_rate != 0U)
+	if (track->codec == MEDIA_CODEC_AAC && track->sample_rate != 0U)
 		engine->sound_frame_us = (1024000000LL + (int64_t)track->sample_rate / 2) / (int64_t)track->sample_rate;
 	engine->sound_pts_valid = 0;
 }

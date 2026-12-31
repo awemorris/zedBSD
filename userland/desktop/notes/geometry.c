@@ -26,11 +26,11 @@
  * Each pixel inside is drawn once, so a translucent highlighter does not
  * darken where it crosses itself.
  *
- * ws216-p004: a stroke is drawn as its shapes (shape.c), each such a
- * polygon: a fill's contours each add their fan to the one winding, a
- * pencil's ranges leave out the fringe where they meet (their seams), and
- * a shape's paint and blend choose pipelines that draw it through the
- * paper's grain or multiply it into the page.
+ * A stroke is drawn as its shapes (shape.c), each such a polygon: a fill's
+ * contours each add their fan to the one winding, a pencil's ranges leave out
+ * the fringe where they meet (their seams), and a shape's paint and blend
+ * choose pipelines that draw it through the paper's grain or multiply it into
+ * the page.
  */
 
 #include "app.h"
@@ -46,7 +46,7 @@
 /* The half width of the anti-aliasing fringe, in pixels. */
 #define GEOMETRY_FRINGE		1.0f
 
-/* The most texels of the grain a pixel may cover before a coarser size is drawn (ws216-p004). */
+/* The most texels of the grain a pixel may cover before a coarser size is drawn. */
 #define GEOMETRY_GRAIN_TEXELS	1.5
 
 /*
@@ -230,8 +230,8 @@ notes_frame_polygon(
 }
 
 /*
- * Adds one shape of a stroke (ws216-p004), in the stroke's colour
- * (0xRRGGBBAA), placed by a view.
+ * Adds one shape of a stroke, in the stroke's colour (0xRRGGBBAA), placed by
+ * a view.
  *
  * Its opacity is the colour's times the shape's.  Every contour counts
  * into the one winding, the edges where a pencil's range meets its
@@ -289,8 +289,8 @@ notes_frame_shape(
 }
 
 /*
- * Adds a stroke: each of its shapes in order (ws216-p004), placed by a
- * view.  The stroke's shapes must be made (notes_stroke_outline()).
+ * Adds a stroke: each of its shapes in order, placed by a view.  The stroke's
+ * shapes must be made (notes_stroke_outline()).
  */
 void
 notes_frame_stroke(
@@ -306,11 +306,10 @@ notes_frame_stroke(
 }
 
 /*
- * Chooses the size of the grain to draw at a scale in pixels a point
- * (ws216-p004): the finest whose texels a pixel are at most
- * GEOMETRY_GRAIN_TEXELS, so that a smaller page does not alias the grain;
- * the coarsest when none is.  Returns 0 (the full tile) to
- * NOTES_GRAIN_LEVELS - 1.
+ * Chooses the size of the grain to draw at a scale in pixels a point: the
+ * finest whose texels a pixel are at most GEOMETRY_GRAIN_TEXELS, so that a
+ * smaller page does not alias the grain; the coarsest when none is.  Returns
+ * 0 (the full tile) to NOTES_GRAIN_LEVELS - 1.
  */
 unsigned
 notes_frame_grain_level(

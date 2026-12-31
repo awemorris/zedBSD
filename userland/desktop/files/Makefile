@@ -9,7 +9,7 @@ include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 # The file manager of the desktop: a Wayland window drawn on the CPU
 # and shown with Vulkan; text from libtruetype.  The overlay scroll
 # bar is libkeiland's scroll-bar.c, built into the program (it needs
-# no canvas; ws127-p002).
+# no canvas).
 
 KEILAND_FILES_SOURCES := \
 	userland/desktop/files/main.c \
@@ -24,12 +24,17 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/ui-tabs.c \
 	userland/desktop/files/ui-grid.c \
 	userland/desktop/files/dir.c \
+	userland/desktop/files/counts.c \
+	userland/desktop/files/work.c \
+	userland/desktop/files/read.c \
 	userland/desktop/files/mime.c \
 	userland/desktop/files/places.c \
 	userland/desktop/files/cloud.c \
+	userland/desktop/files/servers.c \
 	userland/desktop/files/devices.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/files/ui-input.c \
+	userland/desktop/files/suggest.c \
 	userland/desktop/files/ui-list.c \
 	userland/desktop/files/ui-scrollbar.c \
 	userland/desktop/libkeiland/ui/scroll-bar.c \
@@ -38,10 +43,12 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/ui-widgets.c \
 	userland/desktop/files/select.c \
 	userland/desktop/files/task.c \
+	userland/desktop/files/task-run.c \
 	userland/desktop/files/trash.c \
 	userland/desktop/files/undo.c \
 	userland/desktop/files/clip.c \
 	userland/desktop/files/actions.c \
+	userland/desktop/files/extract.c \
 	userland/desktop/files/ui-overlay.c \
 	userland/desktop/files/search.c \
 	userland/desktop/files/ui-search.c \
@@ -51,6 +58,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/peek.c \
 	userland/desktop/files/ui-preview.c \
 	userland/desktop/files/apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/files/info.c \
 	userland/desktop/files/ui-info.c \
 	userland/desktop/files/ui-menu.c \

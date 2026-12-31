@@ -268,6 +268,31 @@ bind_session_drop_pending(
 }
 
 /*
+ * The frame of another agent an element shows ends while the element stays
+ * (its page is put away for the history): that is no navigation, so the
+ * document that goes may hand nothing over any more, and a navigation it
+ * left for is not carried out.  The document that loads there next is the
+ * frame's first one again, which adds no step to the page's history.
+ */
+void
+bind_session_abandon(
+	struct dom_element *element)
+{
+	struct bind_session *session;
+
+	/* A frame without a history has nothing to give up. */
+	session = element->frame_session;
+	if (session == NULL)
+		return;
+
+	/* The document, on its own thread, may still be hearing pagehide: from here on it is no longer the history's. */
+	wb_mutex_lock(&session->lock);
+	session->live_doc = 0;
+	session_drop_pending(session);
+	wb_mutex_unlock(&session->lock);
+}
+
+/*
  * A navigation of the frame that another window asked for (replace: its location's replace()), or a load from the
  * element's source (0): the frame's document that leaves without handing its history over leaves for that kind.
  */
@@ -1069,6 +1094,8 @@ session_commit(
 	memset(from, 0, sizeof(*from));
 	if (session->pending == SESSION_NONE || session->count == 0 ||
 	    (session->pending == SESSION_TRAVERSE && !session_find(session, session->target, &at))) {
+		/* The first document takes the place of the frame's initial about:blank. */
+		*type = SESSION_REPLACE;
 		for (index = 0; index < session->count; index++)
 			session_entry_release(&session->entries[index]);
 		session->count = 0;
@@ -1846,6 +1873,8 @@ session_navigate(
 		if (status == 0)
 			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
 			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, policies, NULL);
+		if (status == 0 && window->navigator_activation)
+			window->top_navigation_scripted = 0;
 		wb_buffer_release(&referrer);
 		started = status == 0;
 	}

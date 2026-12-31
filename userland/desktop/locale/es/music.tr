@@ -1,0 +1,42 @@
+# Music's texts in es (domain music).
+# The menus (main.c's tables).
+msg	File	Archivo
+msg	Quit Music	Salir de Música
+msg	Playback	Reproducción
+msg	Play or Pause	Reproducir o pausar
+msg	Next	Siguiente
+msg	Previous	Anterior
+msg	Shuffle	Aleatorio
+msg	Repeat Off	No repetir
+msg	Repeat All	Repetir todo
+msg	Repeat One	Repetir una
+msg	Play	Reproducir
+msg	Show in Files	Mostrar en Archivos
+msg	Show Album	Mostrar álbum
+# The notices and why nothing plays.
+msg	No sound: the sound service is not running.	Sin sonido: el servicio de sonido no está en marcha.
+msg	Playing needs libavcodec (the libavcodec package).	Para reproducir se necesita libavcodec (el paquete libavcodec).
+msg	This file has no sound Music can play.	Este archivo no tiene sonido que Música pueda reproducir.
+msg	This file is not a song Music can play.	Este archivo no es una canción que Música pueda reproducir.
+msg	The file is gone.	El archivo ya no está.
+msg	The file could not be read.	No se pudo leer el archivo.
+msg	Files could not be opened.	No se pudo abrir Archivos.
+msg	Drop songs, not a folder.	Suelte canciones, no una carpeta.
+msg	Only the first 256 files were added.	Solo se añadieron los primeros 256 archivos.
+msg	1 file could not be added.	No se pudo añadir 1 archivo.
+msg	{1} files could not be added.	No se pudieron añadir {1} archivos.
+msg	There is no sound: the sound service is not running.	No hay sonido: el servicio de sonido no está en marcha.
+msg	This song cannot be played.	Esta canción no se puede reproducir.
+msg	This song's file is gone.	El archivo de esta canción ya no está.
+msg	This song could not be decoded.	No se pudo decodificar esta canción.
+msg	This song's file could not be read.	No se pudo leer el archivo de esta canción.
+msg	A cover could not be shown.	No se pudo mostrar una carátula.
+# The window (view.c).
+msg	Music	Música
+msg	Search	Buscar
+msg	All Songs	Todas las canciones
+msg	Put songs in the Music folder to see them here.	Ponga canciones en la carpeta Music para verlas aquí.
+msg	No songs match.	Ninguna canción coincide.
+msg	Not Playing	Sin reproducción
+plural	{1} song	{1} songs	{1} canción	{1} canciones
+plural	{1} song, {2} min	{1} songs, {2} min	{1} canción, {2} min	{1} canciones, {2} min

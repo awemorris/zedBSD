@@ -49,6 +49,7 @@ enum selecting_press {
 };
 
 static int selecting_press_on(struct page *page, struct dom_node *hit, enum selecting_press *what);
+static void selecting_keep(struct page *page, struct dom_node *hit, const struct page_pointer *pointer);
 static int selecting_none(struct page *page, struct dom_node *hit, int *none);
 static int selecting_begin(struct page *page, int how);
 static int selecting_extend(struct page *page, int x, int y);
@@ -82,6 +83,7 @@ page_selecting_press(
 	int offset_x;
 	int offset_y;
 	int found;
+	int taken;
 	int error;
 	int how;
 
@@ -103,6 +105,17 @@ page_selecting_press(
 	if (hit == NULL)
 		return 0;
 
+	/* A press on a PDF viewer's pages selects in the PDF's own text, which the viewer holds. */
+	error = page_pdf_select_press(page, hit, pointer, &taken);
+	if (error != 0)
+		return error;
+	if (taken) {
+		selecting_keep(page, hit, pointer);
+		page->selecting.pdf = 1;
+		page->selecting.pending = 1;
+		return 0;
+	}
+
 	/* What it may do with the selection. */
 	error = selecting_press_on(page, hit, &what);
 	if (error != 0)
@@ -121,16 +134,7 @@ page_selecting_press(
 		return 0;
 
 	/* The press is kept for the drag and the release. */
-	page->selecting.node = hit;
-	page->selecting.press_client_x = pointer->client_x;
-	page->selecting.press_client_y = pointer->client_y;
-	page->selecting.press_x = pointer->x;
-	page->selecting.press_y = pointer->y;
-	page->selecting.last_x = pointer->x;
-	page->selecting.last_y = pointer->y;
-	page->selecting.client_x = pointer->client_x;
-	page->selecting.client_y = pointer->client_y;
-	page->selecting.shift_x = pointer->x - pointer->client_x;
+	selecting_keep(page, hit, pointer);
 
 	/* The mouse's shift extends, its second press takes the word and its third the paragraph. */
 	how = BIND_SELECT_START;
@@ -245,6 +249,15 @@ page_selecting_drag(
 		return 0;
 	}
 
+	/* A press on a PDF's pages selects once the pointer has moved from it. */
+	if (page->selecting.pdf && page->selecting.pending) {
+		moved_x = abs(pointer->client_x - page->selecting.press_client_x);
+		moved_y = abs(pointer->client_y - page->selecting.press_client_y);
+		if (moved_x <= PAGE_DRAG_SLOP && moved_y <= PAGE_DRAG_SLOP)
+			return 0;
+		page->selecting.pending = 0;
+	}
+
 	/* A press inside the selection drags its text out, or begins a new selection, once the pointer moves from it. */
 	if (page->selecting.pending) {
 		moved_x = abs(pointer->client_x - page->selecting.press_client_x);
@@ -318,6 +331,12 @@ page_selecting_release(
 		return 0;
 	shown = selecting_shown(page);
 	if (!shown) {
+		page_selecting_forget(page);
+		return 0;
+	}
+
+	/* A press on a PDF's pages that never moved is over: the viewer emptied its selection at the press. */
+	if (page->selecting.pdf && page->selecting.pending) {
 		page_selecting_forget(page);
 		return 0;
 	}
@@ -630,6 +649,26 @@ selecting_press_on(
 	return 0;
 }
 
+/* Keeps a press that may select, for its drag and its release. */
+static void
+selecting_keep(
+	struct page *page,
+	struct dom_node *hit,
+	const struct page_pointer *pointer)
+{
+	/* The node pressed, and the press's place in the view and in the document. */
+	page->selecting.node = hit;
+	page->selecting.press_client_x = pointer->client_x;
+	page->selecting.press_client_y = pointer->client_y;
+	page->selecting.press_x = pointer->x;
+	page->selecting.press_y = pointer->y;
+	page->selecting.last_x = pointer->x;
+	page->selecting.last_y = pointer->y;
+	page->selecting.client_x = pointer->client_x;
+	page->selecting.client_y = pointer->client_y;
+	page->selecting.shift_x = pointer->x - pointer->client_x;
+}
+
 /* Tells whether a press on a node is on text kept from being selected: the computed user-select is none, and it is not edited. */
 static int
 selecting_none(
@@ -721,6 +760,12 @@ selecting_extend(
 {
 	int answer;
 	int error;
+
+	/* A PDF's text is selected by its viewer. */
+	if (page->selecting.pdf) {
+		page_pdf_select_to(page, x, y);
+		return 0;
+	}
 
 	/* From where it began to here. */
 	error = selecting_at(page, x, y, BIND_SELECT_EXTEND, &answer);

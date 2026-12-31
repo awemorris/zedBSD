@@ -245,6 +245,8 @@ vm_jit_config_parse(
 	jit_parse_choice(value, JIT_ASSUMES, &config->opt_assume);
 	value = lookup("BROWSER_JIT_IR_ONLY", context);
 	jit_parse_choice(value, JIT_IR_MODES, &config->ir_only);
+	value = lookup("BROWSER_JIT_WASM", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->wasm);
 	value = lookup("BROWSER_JIT_DUMP", context);
 	jit_parse_dump(value, config->dump);
 	value = lookup("BROWSER_JIT_MEASURE", context);
@@ -550,6 +552,34 @@ vm_jit_hot(
 }
 
 /*
+ * Decides what a unit of WebAssembly's whose budget ran out does, with the
+ * run in a frame of it: the same as vm_jit_hot, which compiles it with the
+ * frame's instance at hand.  Returns what vm_jit_hot returns.
+ */
+int
+vm_jit_raw_hot(
+	struct interpreter *run,
+	unsigned why,
+	uint32_t pc)
+{
+	struct vm_jit_heap *jit;
+	struct vm_function *function;
+	int result;
+
+	/* The instance of the running frame's function, for the compile alone. */
+	jit = &run->realm->heap->jit;
+	function = vm_function_of(run->realm->stack[run->base + FRAME_FUNCTION]);
+	jit->raw_instance = (const struct vm_raw_instance *)(const void *)vm_value_as_cell(function->data);
+
+	/* What a unit whose budget ran out does. */
+	result = vm_jit_hot(run->realm, run->code, why, pc);
+	jit->raw_instance = NULL;
+
+	/* Succeeded: the answer to the loop. */
+	return result;
+}
+
+/*
  * Counts the instructions a code unit ran between two places the
  * measurement divides its run at: to the unit, and to the heap's counts of
  * all instructions, of Wasm's, of those after each point the unit reached,
@@ -610,6 +640,10 @@ vm_jit_flush_stats(
 {
 	struct vm_jit_counts *counts;
 	unsigned index;
+
+	/* A script entered from another's native leaves the counts to the outermost one's end: a native may enter one many times. */
+	if (heap->script_depth != 0U)
+		return;
 
 	/* Nothing was added since the last time (machine code counts its links without marking dirty). */
 	counts = &heap->jit.counts;
@@ -1050,6 +1084,14 @@ jit_heap_configure(
 	jit->mode = VM_JIT_MODE_OFF;
 	if (supported && config->measure == 0U)
 		jit->mode = config->mode;
+
+	/* WebAssembly's units count and are compiled only when asked for, and with a compiler in effect. */
+	jit->wasm = 0;
+	if (jit->mode != VM_JIT_MODE_OFF &&
+	    config->wasm != 0U &&
+	    config->ir_only == 0U)
+		jit->wasm = 1;
+	jit->raw_instance = NULL;
 
 	/* What an entry takes from a budget: the loop heads of one call. */
 	weight = config->loop_weight;

@@ -8,7 +8,7 @@
 /* Native libmedia acceptance observes linear CPU pictures, never a vendor-specific GPU allocation or optional application codec. */
 #include "userland/desktop/libmedia/media.h"
 #include "userland/desktop/libmedia/media-private.h"
-#include "userland/desktop/libmedia/picture.h"
+#include "userland/desktop/libmedia/video/picture.h"
 #include "userland/base/common/sha256.h"
 
 #include <errno.h>

@@ -15,6 +15,7 @@
  * show why, and a change put into the daemon's directory stays blocked.
  */
 
+#include "userland/desktop/calendar/core/item.h"
 #include "userland/desktop/calendar/core/record.h"
 #include "userland/desktop/calendarsync/calendarsync.h"
 #include "userland/desktop/calendarsync/graph-event.h"
@@ -46,8 +47,12 @@
 /* The accounts of the fake account daemon. */
 #define LINE_A		ID_A "\t1\t2\t0\tuser@example.com\tUser\ttoken-a\t3600\n"
 #define LINE_B		ID_B "\t2\t2\t0\tsecond@example.com\tSecond\ttoken-b\t3600\n"
-#define LINE_C		ID_C "\t3\t2\t0\tthird@example.com\tThird\ttoken-c\t3600\n"
+#define LINE_C		ID_C "\t4\t2\t0\tthird@example.com\tThird\ttoken-c\t3600\n"
 #define LINE_B_OUT	ID_B "\t2\t2\t2\tsecond@example.com\tSecond\ttoken-b\t3600\n"
+#define ID_D		"44444444444444444444444444444444"
+#define LINE_D		ID_D "\t3\t2\t0\tfourth@example.com\tFourth\ttoken-d\t3600\n"
+#define ID_E		"55555555555555555555555555555555"
+#define LINE_E		ID_E "\t4\t2\t0\tfifth@example.com\tFifth\tapple-pass\t3600\n"
 
 /* Two calendars: the main one, listed second, and one only looked at. */
 #define TWO_CALENDARS \
@@ -62,6 +67,12 @@ static const char *accountd_path;
 static const char *work_path;
 static unsigned server_port;
 static unsigned control_port;
+static unsigned google_port;
+static unsigned google_control;
+static char google_base[128];
+static unsigned caldav_port;
+static unsigned caldav_control;
+static char caldav_base[128];
 static const char *ca_path;
 
 static void do_check(int cond, int line, const char *text);
@@ -94,14 +105,20 @@ static void test_daemon_list(void);
 static void test_daemon_pages(void);
 static void test_daemon_accounts(void);
 static void test_daemon_change(void);
+static int google_post(const char *path, const char *body);
+static int caldav_post(const char *path, const char *body);
+static size_t google_items(const char *path, const char *calendar_id);
+static int google_title_wait(const char *path, const char *calendar_id, const char *id, const char *title);
+static void test_daemon_google(void);
+static void test_daemon_caldav(void);
 
 int
 main(
 	int argc,
 	char **argv)
 {
-	if (argc != 7) {
-		fprintf(stderr, "usage: %s DAEMON ACCT_FAKE WORK PORT CTRL CA\n", argv[0]);
+	if (argc != 11) {
+		fprintf(stderr, "usage: %s DAEMON ACCT_FAKE WORK PORT CTRL CA GOOGLE_PORT GOOGLE_CTRL CALDAV_PORT CALDAV_CTRL\n", argv[0]);
 		return 2;
 	}
 	daemon_path = argv[1];
@@ -110,6 +127,10 @@ main(
 	server_port = (unsigned)atoi(argv[4]);
 	control_port = (unsigned)atoi(argv[5]);
 	ca_path = argv[6];
+	google_port = (unsigned)atoi(argv[7]);
+	google_control = (unsigned)atoi(argv[8]);
+	caldav_port = (unsigned)atoi(argv[9]);
+	caldav_control = (unsigned)atoi(argv[10]);
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -120,6 +141,8 @@ main(
 	test_daemon_pages();
 	test_daemon_accounts();
 	test_daemon_change();
+	test_daemon_google();
+	test_daemon_caldav();
 
 	if (failures != 0) {
 		printf("calendarsync-daemon-test: FAIL (%d)\n", failures);
@@ -706,6 +729,14 @@ start_daemon(
 		(void)setenv("CALENDARSYNC_BASE", base, 1);
 		(void)setenv("CALENDARSYNC_HOST", host, 1);
 		(void)setenv("CALENDARSYNC_CA", ca_path, 1);
+		if (google_base[0] != '\0')
+			(void)setenv("CALENDARSYNC_GOOGLE_BASE", google_base, 1);
+		else
+			(void)unsetenv("CALENDARSYNC_GOOGLE_BASE");
+		if (caldav_base[0] != '\0')
+			(void)setenv("CALENDARSYNC_CALDAV_BASE", caldav_base, 1);
+		else
+			(void)unsetenv("CALENDARSYNC_CALDAV_BASE");
 		(void)unsetenv("WAYLAND_DISPLAY");
 		execl(daemon_path, daemon_path, (char *)NULL);
 		_exit(127);
@@ -851,7 +882,7 @@ test_daemon_list(void)
 		CHECK(strcmp(calendars[0].name, "Calendar") == 0);
 		CHECK(calendars[0].first == 1 && calendars[0].order == 0);
 		CHECK(calendars[0].has_color == 1 && calendars[0].color == 0x112233U);
-		CHECK(calendars[0].can_write == 0);
+		CHECK(calendars[0].can_write == 1);
 		CHECK(strcmp(calendars[1].name, "Holidays") == 0);
 		CHECK(calendars[1].first == 0 && calendars[1].order == 1);
 		CHECK(calendars[1].color == 0x4CAF6AU && calendars[1].can_write == 0);
@@ -1057,4 +1088,219 @@ test_daemon_change(void)
 	CHECK(clock_ms() - start <= 3000);
 	ol_watch_close(watch);
 	(void)stop_process(accountd);
+}
+
+/* Sends one request to the control port of the fake Google Calendar. */
+static int
+google_post(
+	const char *path,
+	const char *body)
+{
+	unsigned port;
+	int result;
+
+	port = control_port;
+	control_port = google_control;
+	result = ctrl_post(path, body);
+	control_port = port;
+	return result;
+}
+
+/* How many items a calendar's stream holds in a table. */
+static size_t
+google_items(
+	const char *path,
+	const char *calendar_id)
+{
+	char stream[CE_STREAM_ROOM];
+	char prefix[OL_DB_KEY_MAX + 1U];
+	struct ol_db *db;
+	size_t count;
+
+	(void)ce_stream_of(calendar_id, stream);
+	(void)snprintf(prefix, sizeof(prefix), "i/%s/", stream);
+	db = table_open(path, 0U);
+	count = ol_db_count(db, prefix);
+	ol_db_close(db);
+	return count;
+}
+
+/* Waits until an event of a calendar has a title in the table. */
+static int
+google_title_wait(
+	const char *path,
+	const char *calendar_id,
+	const char *id,
+	const char *title)
+{
+	char stream[CE_STREAM_ROOM];
+	char key[OL_DB_KEY_MAX + 1U];
+	struct ce_item *item;
+	struct ol_db *db;
+	void *value;
+	size_t length;
+	int64_t start;
+	int gone;
+	int found;
+
+	(void)ce_stream_of(calendar_id, stream);
+	CHECK(ol_key(key, sizeof(key), stream, id) == 0);
+	start = clock_ms();
+	found = 0;
+	while (found == 0 && clock_ms() - start < 10000) {
+		db = table_open(path, 0U);
+		value = NULL;
+		gone = 0;
+		if (ol_item_get(db, key, &value, &length, &gone) == 0) {
+			item = NULL;
+			if (ce_item_read(value, length, &item) == 0 && item->event->title != NULL &&
+			    strcmp(item->event->title, title) == 0)
+				found = 1;
+			ce_item_free(item);
+			free(value);
+		}
+		ol_db_close(db);
+		if (found == 0)
+			sleep_ms(50);
+	}
+	return found;
+}
+
+/* A Google account's calendars and events reach the table, and a change at the service follows. */
+static void
+test_daemon_google(void)
+{
+	char home[256];
+	char path[512];
+	struct ol_db *db;
+	struct ce_calendar *calendars;
+	struct ol_watch *watch;
+	size_t count;
+	size_t at;
+	pid_t accountd;
+	pid_t daemon;
+
+	printf("== test_daemon_google\n");
+	(void)snprintf(home, sizeof(home), "%s/7", work_path);
+	make_directory(home);
+	CHECK(google_post("/change",
+			  "{\"op\":\"load\",\"data\":{\"calendars\":["
+			  "{\"id\":\"mine\",\"summary\":\"Mine\",\"primary\":true,\"accessRole\":\"owner\",\"selected\":true},"
+			  "{\"id\":\"ro#1\",\"summary\":\"Read\",\"accessRole\":\"reader\",\"selected\":true}],"
+			  "\"events\":{\"mine\":[{\"id\":\"g1\",\"status\":\"confirmed\",\"summary\":\"One\","
+			  "\"start\":{\"date\":\"2027-02-01\"},\"end\":{\"date\":\"2027-02-02\"}}],"
+			  "\"ro#1\":[{\"id\":\"g2\",\"status\":\"confirmed\",\"summary\":\"Two\","
+			  "\"start\":{\"date\":\"2027-02-03\"},\"end\":{\"date\":\"2027-02-04\"}}]}}}") == 0);
+	CHECK(google_post("/tokens", "{\"require_auth\":true,\"reject\":[]}") == 0);
+	(void)snprintf(google_base, sizeof(google_base), "https://127.0.0.1:%u/calendar/v3", google_port);
+	accountd = start_accountd(home, LINE_D);
+	daemon = start_daemon(home);
+	watch = watch_open(home);
+	CHECK(wait_account(watch, ID_D, "idle", "", 20000));
+	table_path(home, ID_D, path, sizeof(path));
+	CHECK(google_title_wait(path, "mine", "g1", "One"));
+	CHECK(google_title_wait(path, "ro#1", "g2", "Two"));
+	CHECK(google_items(path, "mine") == 1U);
+	db = table_open(path, 0U);
+	calendars = NULL;
+	count = 0U;
+	CHECK(cs_calendars_read(db, &calendars, &count) == 0);
+	CHECK(count == 2U);
+	for (at = 0; at < count; at++)
+		CHECK(calendars[at].can_write == 0);
+	cs_calendars_free(calendars, count);
+	ol_db_close(db);
+
+	/* A change at the service comes with the next round. */
+	CHECK(google_post("/change",
+			  "{\"op\":\"event_put\",\"calendar\":\"mine\",\"event\":{\"id\":\"g3\",\"status\":\"confirmed\","
+			  "\"summary\":\"Three\",\"start\":{\"date\":\"2027-02-05\"},\"end\":{\"date\":\"2027-02-06\"}}}") == 0);
+	CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{}", NULL) == 0);
+	CHECK(google_title_wait(path, "mine", "g3", "Three"));
+	ol_watch_close(watch);
+	CHECK(stop_process(daemon) == 76);
+	(void)stop_process(accountd);
+	google_base[0] = '\0';
+}
+
+/* Sends one request to the control port of the fake CalDAV service. */
+static int
+caldav_post(
+	const char *path,
+	const char *body)
+{
+	unsigned port;
+	int result;
+
+	port = control_port;
+	control_port = caldav_control;
+	result = ctrl_post(path, body);
+	control_port = port;
+	return result;
+}
+
+/*
+ * An Apple account's calendars and events reach the table, a change at the
+ * service comes with the next round, and nothing of them can be written.
+ */
+static void
+test_daemon_caldav(void)
+{
+	static const char first[] =
+		"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nBEGIN:VEVENT\\r\\nUID:a@fake\\r\\n"
+		"DTSTART:20270201T090000Z\\r\\nDTEND:20270201T100000Z\\r\\nSUMMARY:Orchard walk\\r\\n"
+		"END:VEVENT\\r\\nEND:VCALENDAR\\r\\n";
+	static const char second[] =
+		"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nBEGIN:VEVENT\\r\\nUID:b@fake\\r\\n"
+		"DTSTART:20270203T090000Z\\r\\nDTEND:20270203T100000Z\\r\\nSUMMARY:Orchard work\\r\\n"
+		"END:VEVENT\\r\\nEND:VCALENDAR\\r\\n";
+	char home[256];
+	char path[512];
+	char body[2048];
+	struct ol_db *db;
+	struct ce_calendar *calendars;
+	struct ol_watch *watch;
+	size_t count;
+	size_t at;
+	pid_t accountd;
+	pid_t daemon;
+
+	printf("== test_daemon_caldav\n");
+	(void)snprintf(home, sizeof(home), "%s/8", work_path);
+	make_directory(home);
+	(void)snprintf(body, sizeof(body),
+		       "{\"op\":\"load\",\"data\":{\"user\":\"fifth@example.com\",\"password\":\"apple-pass\",\"calendars\":["
+		       "{\"path\":\"work\",\"name\":\"Orchard\",\"components\":[\"VEVENT\"],"
+		       "\"privileges\":[\"read\",\"write\"],\"ctag\":\"one\"}],"
+		       "\"objects\":{\"work\":{\"a.ics\":\"%s\"}}}}", first);
+	CHECK(caldav_post("/change", body) == 0);
+	CHECK(caldav_post("/tokens", "{\"require_auth\":true,\"reject\":[]}") == 0);
+	(void)snprintf(caldav_base, sizeof(caldav_base), "https://127.0.0.1:%u/", caldav_port);
+	accountd = start_accountd(home, LINE_E);
+	daemon = start_daemon(home);
+	watch = watch_open(home);
+	CHECK(wait_account(watch, ID_E, "idle", "", 20000));
+	table_path(home, ID_E, path, sizeof(path));
+	CHECK(google_title_wait(path, "/123/calendars/work/", "a.ics", "Orchard walk"));
+	db = table_open(path, 0U);
+	calendars = NULL;
+	count = 0U;
+	CHECK(cs_calendars_read(db, &calendars, &count) == 0);
+	CHECK(count == 1U);
+	for (at = 0; at < count; at++)
+		CHECK(calendars[at].can_write == 0);
+	cs_calendars_free(calendars, count);
+	ol_db_close(db);
+
+	/* A change at the service comes with the next round. */
+	(void)snprintf(body, sizeof(body),
+		       "{\"op\":\"object_put\",\"calendar\":\"work\",\"name\":\"b.ics\",\"text\":\"%s\"}", second);
+	CHECK(caldav_post("/change", body) == 0);
+	CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{}", NULL) == 0);
+	CHECK(google_title_wait(path, "/123/calendars/work/", "b.ics", "Orchard work"));
+	CHECK(google_items(path, "/123/calendars/work/") == 2U);
+	ol_watch_close(watch);
+	CHECK(stop_process(daemon) == 76);
+	(void)stop_process(accountd);
+	caldav_base[0] = '\0';
 }

@@ -30,6 +30,7 @@
  */
 
 #include "userland/base/sed/sed.h"
+#include "userland/base/common/multibyte.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1269,7 +1270,7 @@ check_references(
 	}
 }
 
-/* Parses y/source/target/: the map of each byte. */
+/* Parses y/source/target/: the map of each byte, or the characters that pair up. */
 static void
 parse_translation(
 	struct parser *parser,
@@ -1277,8 +1278,13 @@ parse_translation(
 {
 	struct text_buffer source;
 	struct text_buffer target;
+	size_t source_next;
+	size_t source_at;
+	size_t target_next;
+	size_t target_at;
 	size_t index;
 	char delimiter;
+	int single;
 
 	/* The delimiter and the two strings. */
 	delimiter = peek(parser);
@@ -1289,9 +1295,35 @@ parse_translation(
 	memset(&target, 0, sizeof(target));
 	read_delimited(parser, delimiter, KIND_TRANSLATION, &source);
 	read_delimited(parser, delimiter, KIND_TRANSLATION, &target);
-	if (source.length != target.length) {
+
+	/* The characters of the two pair up; a character may have several bytes. */
+	single = 1;
+	source_at = 0;
+	target_at = 0;
+	while (source_at < source.length && target_at < target.length) {
+		source_next = multibyte_next(source.data, source.length, source_at, NULL);
+		target_next = multibyte_next(target.data, target.length, target_at, NULL);
+		if (source_next - source_at != 1U || target_next - target_at != 1U)
+			single = 0;
+		source_at = source_next;
+		target_at = target_next;
+	}
+
+	/* A character without its pair. */
+	if (source_at != source.length || target_at != target.length) {
 		compile_error(parser, "strings for `y' command are different "
 			      "lengths");
+	}
+
+	/* Characters of several bytes are looked for in the strings themselves. */
+	if (!single) {
+		command->map_source = sed_strndup(source.data, source.length);
+		command->map_target = sed_strndup(target.data, target.length);
+		command->map_source_length = source.length;
+		command->map_target_length = target.length;
+		free(source.data);
+		free(target.data);
+		return;
 	}
 
 	/* Every byte maps to itself, except those of the source. */

@@ -19,6 +19,8 @@ static int html_fieldset_type_get(struct vm_realm *realm, vm_value receiver, con
 static int html_element_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **out);
 static int html_cell_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int html_title_text_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int marquee_start(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int marquee_stop(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int html_title_text_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* The members of HTMLTableCellElement and HTMLTitleElement.  Constant for the program's life. */
@@ -132,8 +134,14 @@ const struct bind_interface bind_html_li_element_interface = {
 	"HTMLLIElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_operation marquee_operations[] = {
+	{ "start", 0, marquee_start },
+	{ "stop", 0, marquee_stop },
+	{ NULL, 0, NULL }
+};
+
 const struct bind_interface bind_html_marquee_element_interface = {
-	"HTMLMarqueeElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLMarqueeElement", BIND_HTML_ELEMENT, 0, NULL, NULL, marquee_operations, NULL
 };
 
 const struct bind_interface bind_html_menu_element_interface = {
@@ -429,6 +437,74 @@ html_fieldset_type_get(
 
 	/* Succeeded: the type. */
 	*result = vm_value_cell(type);
+	return 0;
+}
+
+/* start(): a marquee that was stopped goes on from where it is. */
+static int
+marquee_start(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The marquee. */
+	*result = VM_VALUE_UNDEFINED;
+	status = html_element_this(realm, receiver, DOM_TAG_MARQUEE, &element);
+	if (status != 0)
+		return status;
+	if (element->marquee_state != DOM_MARQUEE_STOPPED)
+		return 0;
+
+	/* Its time began as long ago as it had run. */
+	window = bind_window_of(realm);
+	element->marquee_state = DOM_MARQUEE_RUNNING;
+	element->marquee_time = window->now - element->marquee_time;
+	bind_scroll_motion_begin(&element->node);
+
+	/* Succeeded: it moves with the next frame. */
+	return 0;
+}
+
+/* stop(): a marquee stays where it is until start(). */
+static int
+marquee_stop(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The marquee. */
+	*result = VM_VALUE_UNDEFINED;
+	status = html_element_this(realm, receiver, DOM_TAG_MARQUEE, &element);
+	if (status != 0)
+		return status;
+	if (element->marquee_state == DOM_MARQUEE_STOPPED)
+		return 0;
+
+	/* How long it has run (nothing when no frame has moved it yet). */
+	window = bind_window_of(realm);
+	if (element->marquee_state == DOM_MARQUEE_RUNNING)
+		element->marquee_time = window->now - element->marquee_time;
+	element->marquee_state = DOM_MARQUEE_STOPPED;
+
+	/* Succeeded: it stays. */
 	return 0;
 }
 

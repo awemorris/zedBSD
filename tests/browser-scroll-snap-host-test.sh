@@ -202,15 +202,10 @@ function taken() {
 	setTimeout(function () { plain.scrollTo(0, 0); }, 100);
 }
 function refused() {
-	[function () { plain.scrollTo({top: 0, behavior: 'fast'}); },
-	    function () { target.scrollIntoView({behavior: 'slow'}); },
-	    function () { plain.scrollBy({top: 0, behavior: 'instant'}); }].forEach(function (call, i) {
-		try {
-			call();
-			console.log('MO refused ' + i + ' no');
-		} catch (e) {
-			console.log('MO refused ' + i + ' ' + e.constructor.name);
-		}
+	[function () { return plain.scrollTo({top: 0, behavior: 'fast'}); },
+	    function () { return target.scrollIntoView({behavior: 'slow'}); },
+	    function () { return plain.scrollBy({top: 0, behavior: 'instant'}); }].forEach(function (call, i) {
+		call().then(function () { console.log('MO refused ' + i + ' no'); }, function (e) { console.log('MO refused ' + i + ' ' + e.constructor.name); });
 	});
 	nested();
 }
@@ -596,9 +591,9 @@ run fling-events "feed.html?events" --fling=200,300,1000,60 --key=q
 expect fling-events "EV scrolls true scrollend 1 last e between true" "AT 576"
 
 # Where a proximity container has no position near the end of the glide, it goes where the glide would: from 60
-# at 1000 px/s, 0.45 (1000 - 135 ln(1 + 1000/135)) = 320.7 further.
+# at 1000 px/s, 0.4995 (1000 - 10) = 494.5 further.
 run fling-glide glide.html --fling=100,100,1000,60 --key=q
-expect fling-glide "AT 381"
+expect fling-glide "AT 555"
 
 # The same from a view whose input runs on the page's own threads.
 run threads-wheel feed.html --threads --wheel=200,300,100,100,100 --key=q

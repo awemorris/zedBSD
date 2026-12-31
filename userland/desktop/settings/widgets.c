@@ -56,13 +56,16 @@
 /* The room at each end of libkeiland's slider's track (its knob's radius, widgets.c of libkeiland). */
 #define WIDGETS_SLIDER_KNOB	9
 
+/* How many steps the keyboard's arrows move a slider through when its page tells none. */
+#define WIDGETS_SLIDER_STEPS	20
+
 /* The A key (Ctrl+A selects a field's whole text). */
 #define WIDGETS_KEY_A		30U
 
 /*
- * The widgets' input every text field lives in (se_fields_open,
- * ws090-p007), the text the fields are drawn with, and a canvas of one
- * pixel a field's keys are carried out on at once (se_field_key).
+ * The widgets' input every text field lives in (se_fields_open), the text the
+ * fields are drawn with, and a canvas of one pixel a field's keys are carried
+ * out on at once (se_field_key).
  */
 static struct kl_ui *widgets_ui;
 static struct kl_text *widgets_text;
@@ -75,7 +78,7 @@ static void widgets_style(struct se_app *app, struct kl_canvas *canvas, struct k
 
 /*
  * Draws a page's header: its name large and its summary under it
- * (libkeiland's kl_header, ws090-p023).  Returns the edge below the header.
+ * (libkeiland's kl_header).  Returns the edge below the header.
  */
 int
 se_page_header(
@@ -107,9 +110,9 @@ se_page_header(
 }
 
 /*
- * Draws a card's ground and its title (and subtitle, when one is given)
- * in a rectangle (libkeiland's kl_card, ws090-p023).  Returns the edge
- * where the card's content starts.
+ * Draws a card's ground and its title (and subtitle, when one is given) in a
+ * rectangle (libkeiland's kl_card).  Returns the edge where the card's
+ * content starts.
  */
 int
 se_card_begin(
@@ -159,10 +162,9 @@ se_card_height(
 }
 
 /*
- * Draws one row of a card: a label and its value beside it, with a thin
- * line under the row unless it is the card's last (libkeiland's kl_row,
- * ws090-p023).  x and width are the card's.  Returns the edge below the
- * row.
+ * Draws one row of a card: a label and its value beside it, with a thin line
+ * under the row unless it is the card's last (libkeiland's kl_row).  x and
+ * width are the card's.  Returns the edge below the row.
  */
 int
 se_row_value(
@@ -248,10 +250,10 @@ se_mark_draw(
 }
 
 /*
- * Draws a switch with its top left at (x, y) (libkeiland's kl_switch,
- * ws090-p023): the accent with the knob on the right when on, faded when
- * it does nothing.  An enabled switch is a page's control (index), which
- * the page flips when it is clicked.
+ * Draws a switch with its top left at (x, y) (libkeiland's kl_switch): the
+ * accent with the knob on the right when on, faded when it does nothing.  An
+ * enabled switch is a page's control (index), which the page flips when it is
+ * clicked.
  */
 void
 se_toggle_draw(
@@ -287,11 +289,10 @@ se_toggle_draw(
 }
 
 /*
- * Draws a slider from (x, y), width long (libkeiland's kl_slider_flags,
- * ws090-p023): a track filled in the accent up to a fraction (0..1) and a
- * knob there, faded when it does nothing.  An enabled slider is a page's
- * control (index) whose rectangle is given back for a drag
- * (se_slider_fraction); the page moves it.
+ * Draws a slider from (x, y), width long (libkeiland's kl_slider_flags): a
+ * track filled in the accent up to a fraction (0..1) and a knob there, faded
+ * when it does nothing.  An enabled slider is a page's control (index) whose
+ * rectangle is given back for a drag (se_slider_fraction); the page moves it.
  */
 void
 se_slider_draw(
@@ -309,6 +310,7 @@ se_slider_draw(
 	struct kl_rect track;
 	unsigned flags;
 	double shown;
+	int before;
 
 	/* Within the track. */
 	if (fraction < 0.0f)
@@ -333,8 +335,42 @@ se_slider_draw(
 	rect->y = y;
 	rect->width = width + 24;
 	rect->height = WIDGETS_SLIDER_HEIGHT;
-	if (enabled != 0)
-		se_ui_hit(app, rect, SE_HIT_CONTROL, index);
+	if (enabled == 0)
+		return;
+	before = app->hit_count;
+	se_ui_hit(app, rect, SE_HIT_CONTROL, index);
+
+	/* The keyboard's steps and the knob's place, when the control was recorded. */
+	if (app->hit_count > before) {
+		app->hits[before].slider = WIDGETS_SLIDER_STEPS;
+		app->hits[before].knob = x + (int)(fraction * (float)width + 0.5f);
+		app->hits[before].drags = 1;
+	}
+}
+
+/*
+ * Tells how many steps the slider drawn last has, for the keyboard's arrows
+ * (20 when it is not told).  It is called only for a slider that works, right
+ * after it is drawn.
+ */
+void
+se_slider_steps(
+	struct se_app *app,
+	int steps)
+{
+	struct se_hit *hit;
+
+	/* Only a slider recorded last. */
+	if (app->hit_count == 0)
+		return;
+	hit = &app->hits[app->hit_count - 1];
+	if (hit->slider == 0)
+		return;
+
+	/* At least one step. */
+	if (steps < 1)
+		steps = 1;
+	hit->slider = steps;
 }
 
 /*
@@ -381,10 +417,10 @@ se_button_width(
 }
 
 /*
- * Draws a button with its top left at (x, y) (libkeiland's kl_button,
- * ws090-p023): the accent when primary, darker under the pointer, faded
- * when it does nothing.  An enabled button is a page's control (index),
- * which the page carries out when it is clicked.  Returns its width.
+ * Draws a button with its top left at (x, y) (libkeiland's kl_button): the
+ * accent when primary, darker under the pointer, faded when it does nothing.
+ * An enabled button is a page's control (index), which the page carries out
+ * when it is clicked.  Returns its width.
  */
 int
 se_button_draw(
@@ -582,9 +618,8 @@ se_bytes_text(
 }
 
 /*
- * Opens the widgets' input the text fields live in (ws090-p007): every
- * field of every page is libkeiland's kl_field under this one kl_ui.
- * Returns 0, or ENOMEM.
+ * Opens the widgets' input the text fields live in: every field of every page
+ * is libkeiland's kl_field under this one kl_ui.  Returns 0, or ENOMEM.
  */
 int
 se_fields_open(
@@ -802,10 +837,10 @@ se_field_key(
 	 * The field has the keyboard, and the key is carried out at once in a
 	 * frame of the field alone on one pixel, so that the page reads the
 	 * new text before its next key (Enter right after the typing).  The
-	 * one pixel would scroll the text out of the field (kl_field keeps the
-	 * caret inside its width), so the scroll is kept as it was; the page's
-	 * next frame scrolls it at the field's own width (ws090-p025, the User
-	 * name that showed only its last letter).
+	 * one pixel would scroll the text out of the field (kl_field keeps
+	 * the caret inside its width), so the scroll is kept as it was; the
+	 * page's next frame scrolls it at the field's own width (a User name
+	 * would show only its last letter otherwise).
 	 */
 	scroll = field->scroll;
 	id = widgets_field_id(field);

@@ -6,17 +6,19 @@
  */
 
 /*
- * The callers' side of keiland-preview (WS168 p004,
- * plan/ws168/preview-sandbox-design.md section 5): compiled into the programs that
- * show previews (Files, Settings).  A preview is asked of a child that
- * gets the input file as fd 0 and the output file as fd 1 and nothing else
- * (zedbsd/spawn.c: sandbox_spawn; linux/spawn.c: a new process that
- * confines itself with seccomp).  On FreeBSD, until the program confines
- * itself with Capsicum, the preview is made in the caller's own process
+ * The callers' side of keiland-preview: compiled into the programs that show
+ * previews (Files, Settings).  A preview is asked of a child that gets the
+ * input file as fd 0 and the output file as fd 1 and nothing else
+ * (zedbsd/spawn.c: sandbox_spawn; linux/spawn.c: a new process that confines
+ * itself with seccomp).  On FreeBSD, until the program confines itself with
+ * Capsicum, the preview is made in the caller's own process
  * (freebsd/spawn.c), as it was before.
  *
  * preview_start starts one and preview_poll follows it without waiting
- * (one too slow is ended); preview_picture makes one, waits for it and
+ * (one too slow is ended); preview_start_open starts one of an input the
+ * caller opened already, with the time preview_limit_ms gives it, so that
+ * a window can open and look at a slow file on another thread;
+ * preview_picture makes one, waits for it and
  * reads the picture back; preview_picture_begin and preview_picture_follow
  * do the same without waiting, for a window that must keep answering.
  * What a child writes is not trusted: the reader takes only a binary PPM of
@@ -79,10 +81,10 @@ struct preview_picture {
 };
 
 /*
- * What a media file is (preview_info_read, ws157-p013): its kind
- * (KL_MEDIA_* of picture/media-kind.h), a picture's size (0 when it is
- * not known), and whether its date is known and the date (seconds of the
- * camera's calendar, as photos.h's ph_time has them).
+ * What a media file is (preview_info_read): its kind (KL_MEDIA_* of
+ * picture/media-kind.h), a picture's size (0 when it is not known), and
+ * whether its date is known and the date (seconds of the camera's calendar,
+ * as photos.h's ph_time has them).
  */
 struct preview_info {
 	int kind;
@@ -95,6 +97,10 @@ struct preview_info {
 
 /* The callers' side (client.c). */
 int preview_start(const char *input, const char *output, const struct preview_request *request, struct preview_job *job);
+/* As preview_start, of an input already open for reading; the descriptor is taken over whatever happens.  Reads the input's first bytes: limit_ms 0 asks for that, another value is used as it is. */
+int preview_start_open(int input, const char *output, const struct preview_request *request, uint64_t limit_ms, struct preview_job *job);
+/* How long a preview of an input may take, in milliseconds (read from its first bytes). */
+uint64_t preview_limit_ms(int input);
 int preview_poll(struct preview_job *job);
 int preview_wait(struct preview_job *job);
 int preview_picture(const char *input, const struct preview_request *request, struct preview_picture *picture);

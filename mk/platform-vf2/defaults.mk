@@ -195,6 +195,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	objcopy \
 	od \
 	passkey-fido2 \
+	passkey-tpm \
 	passkey \
 	passwd \
 	paste \
@@ -264,6 +265,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	unget \
 	uniq \
 	unlink \
+	unzip \
 	useradd \
 	userdel \
 	usermod \
@@ -284,8 +286,10 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	accountd \
 	browser \
+	calculator \
 	calendar \
 	calendarsync \
+	cloudsync \
 	dispsink \
 	files \
 	imageview \
@@ -324,6 +328,9 @@ CONFIG_USERLAND_PROGRAMS          += \
 	preview \
 	printd \
 	rdp \
+	recorder \
+	remotefiles \
+	remotefilesd \
 	sessiond \
 	settings \
 	terminal \

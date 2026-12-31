@@ -6,11 +6,11 @@
  */
 
 /*
- * The System Monitor's input (design.md sections 3.9 and 3.10): the
- * fingers, the pointer and the keys.
+ * The System Monitor's input: the fingers, the pointer and the keys.
  *
  *   tap / click             a plate comes forward as a card; outside the
- *                           card, it goes back (unless pinned)
+ *                           card, it goes back (unless pinned); on the CPU
+ *                           card's End buttons, the process's ending
  *   long press / right click   pins the card (it stays), or unpins it
  *   swipe (one finger)      across a plate: the time range, longer to the
  *                           left, shorter to the right
@@ -48,9 +48,12 @@
 /* How long a card takes to come out or go back, in milliseconds. */
 #define CARD_MS			360.0f
 
-/* The card's size when it is out, as shares of the window's width and height (design.md section 3.9). */
+/* The card's size when it is out, as shares of the window's width and height. */
 #define CARD_WIDTH		0.72f
 #define CARD_HEIGHT		0.64f
+
+/* The share of a small window, across and down, a card takes. */
+#define CARD_COMPACT		0.92f
 
 /* A swipe: this fast (px/s) or this far (px), and at least twice as much sideways as up or down. */
 #define SWIPE_SPEED		400.0f
@@ -92,6 +95,7 @@ static void card_pin(struct sm_app *app);
 static int card_out(const struct sm_app *app);
 static void act_tap(struct sm_app *app, float x, float y, const char *how);
 static void act_long_press(struct sm_app *app, float x, float y);
+static void act_process_button(struct sm_app *app, float x, float y);
 static void act_swipe(struct sm_app *app, float dx);
 static void view_detail(struct sm_app *app, int plate, const char *how);
 static void view_overview(struct sm_app *app, const char *how);
@@ -281,7 +285,7 @@ sm_plate_name(
 /*
  * Gives the card's box at a stage of its coming out (eased, 0 to 1): from
  * its plate's place to the middle of the window, 72% of its width and 64%
- * of its height (design.md section 3.9).  No card gives an empty box.
+ * of its height, most of a small window.  No card gives an empty box.
  */
 void
 sm_card_box(
@@ -300,6 +304,10 @@ sm_card_box(
 	/* The card's place when it is out. */
 	target.width = app->layout.width * CARD_WIDTH;
 	target.height = app->layout.height * CARD_HEIGHT;
+	if (app->layout.compact) {
+		target.width = app->layout.width * CARD_COMPACT;
+		target.height = app->layout.height * CARD_COMPACT;
+	}
 	target.x = (app->layout.width - target.width) * 0.5f;
 	target.y = (app->layout.height - target.height) * 0.5f;
 
@@ -402,13 +410,15 @@ act_tap(
 	int inside;
 	int plate;
 
-	/* With a card out: a tap on it keeps it, one outside sends it back unless pinned. */
+	/* With a card out: a tap on it keeps it (on a button, its action), one outside sends it back unless pinned. */
 	out = card_out(app);
 	if (out) {
 		sm_card_box(app, 1.0f, &box);
 		inside = in_box(&box, x, y);
-		if (inside)
+		if (inside) {
+			act_process_button(app, x, y);
 			return;
+		}
 		if (app->focus.pinned)
 			return;
 		card_close(app, how);
@@ -419,6 +429,40 @@ act_tap(
 	plate = hit_plate(app, x, y);
 	if (plate >= 0)
 		card_open(app, plate, how);
+}
+
+/* A tap on one of the CPU card's buttons, once the card is all the way out: main.c carries it out. */
+static void
+act_process_button(
+	struct sm_app *app,
+	float x,
+	float y)
+{
+	const struct sm_process_button *button;
+	struct sm_box box;
+	unsigned index;
+	int inside;
+
+	/* Only the CPU's card has buttons, and only where they are drawn at rest. */
+	if (app->focus.plate != SM_PLATE_CPU || app->focus.progress < 1.0f)
+		return;
+
+	/* The button under the point, if any. */
+	for (index = 0U; index < app->processes.button_count; index++) {
+		button = &app->processes.buttons[index];
+		box.x = button->x;
+		box.y = button->y;
+		box.width = button->width;
+		box.height = button->height;
+		inside = in_box(&box, x, y);
+		if (inside) {
+			app->processes.pressed = 1;
+			app->processes.pressed_pid = button->pid;
+			app->processes.pressed_started = button->started;
+			app->dirty = 1;
+			return;
+		}
+	}
 }
 
 /* A long press: pins the card that is out, or brings the plate there forward pinned. */
@@ -619,8 +663,8 @@ finger_down(
 		return;
 
 	/*
-	 * The first finger of a contact starts its records again: the places of
-	 * the last contact's fingers would otherwise count as movement.
+	 * The first finger of a contact starts its records again: the places
+	 * of the last contact's fingers would otherwise count as movement.
 	 */
 	if (touch->fingers == 0U) {
 		memset(touch->down_x, 0, sizeof(touch->down_x));
@@ -662,9 +706,9 @@ finger_down(
 }
 
 /*
- * A finger lifts: its slot free, a lone finger's movement kept for the
- * swipe, and the last of two still fingers that touched together and
- * lifted soon is a two-finger tap (design.md section 3.10).
+ * A finger lifts: its slot free, a lone finger's movement kept for the swipe,
+ * and the last of two still fingers that touched together and lifted soon is
+ * a two-finger tap.
  */
 static void
 finger_up(
@@ -822,7 +866,7 @@ button_event(
 {
 	struct sm_touch *touch;
 
-	/* The right button pins (design.md section 3.10: the pointer's long press). */
+	/* The right button pins (the pointer's long press). */
 	touch = &app->touch;
 	if (event->code == KL_BUTTON_RIGHT) {
 		if (event->pressed)
@@ -923,6 +967,7 @@ key_tab(
 	struct sm_app *app,
 	int backwards)
 {
+	const struct sm_box *box;
 	unsigned count;
 	unsigned index;
 
@@ -933,16 +978,19 @@ key_tab(
 			break;
 	}
 
-	/* The next, from none the first; or the one before, from none the last. */
-	if (!backwards) {
-		index++;
-		if (index >= count)
-			index = 0;
-	} else {
-		if (index == 0U || index >= count)
-			index = count;
-		index--;
-	}
+	/* The next, from none the first; or the one before, from none the last; past the plates a small window does not show. */
+	do {
+		if (!backwards) {
+			index++;
+			if (index >= count)
+				index = 0;
+		} else {
+			if (index == 0U || index >= count)
+				index = count;
+			index--;
+		}
+		box = &app->layout.plates[keyboard_order[index]];
+	} while (box->width <= 0.0f);
 
 	/* The plate drawn with the keyboard's edge; the tests read the line. */
 	app->focus.keyboard = (int)keyboard_order[index];
@@ -1005,9 +1053,9 @@ gesture_events(
 }
 
 /*
- * A drag ends: a turn of the core ends, or a lone finger's drag that began
- * on a plate is a swipe when it went fast or far and mostly sideways
- * (design.md section 3.10; a pinch's drag is never a swipe).
+ * A drag ends: a turn of the core ends, or a lone finger's drag that began on
+ * a plate is a swipe when it went fast or far and mostly sideways (a pinch's
+ * drag is never a swipe).
  */
 static void
 drag_end(

@@ -8,24 +8,28 @@
 /*
  * The boot splash's spinner.
  *
- * On a quiet boot (kmsg=quiet) the loaders draw the boot splash in the
- * middle of the screen over black bars (mk/tools/make-boot-splash.py:
- * the picture 1920x1080, "fit=contain", without its spinner; ws035-p112).  The spinner is drawn here instead, eight blue dots
- * in a ring whose brightness turns one step every SPLASH_STEP_MS of the HAL's
- * monotonic counter (BUG-193: stepping once per log line turned it fast while
- * the boot wrote many lines and slowly later).  It is drawn when the boot
- * writes a line of its log that nobody sees -- the HAL's early console
- * (cons.c) until the kernel's console is up, then the kernel's quiet text
- * console (text.c) -- and only when the time has moved it on, so it stands
- * still while the boot writes nothing.  Before the counter can be read (early
- * in the HAL, or on a HAL without one) each line turns it one step, as before.
+ * When the boot parameters name a logo (logo=PATH), the loaders draw it: a
+ * boot splash (a 1920x1080 picture with "fit=contain", without its
+ * spinner) goes in the middle of the screen over black bars.  The spinner
+ * is drawn here instead, only on a quiet boot (kmsg=quiet) with such a
+ * logo: the HAL starts it, and a quiet boot without logo= has a black
+ * screen and no spinner, every call but the start then doing nothing.  It
+ * is eight blue dots in a ring whose brightness turns one step every
+ * SPLASH_STEP_MS of the HAL's monotonic counter, because a step per log
+ * line would turn it fast while the boot writes many lines and slowly
+ * later.  It is drawn when the boot writes a line of its log that nobody
+ * sees -- the HAL's early console (cons.c) until the kernel's console is
+ * up, then the kernel's quiet text console (text.c) -- and only when the
+ * time has moved it on, so it stands still while the boot writes nothing.
+ * Before the counter can be read (early in the HAL, or on a HAL without
+ * one) each line turns it one step, as before.
  *
- * Where the spinner is comes from the splash's layout, which the build
- * script and this file share: the picture is at its own size, or shrunk
- * to fit the screen, with its middle on the middle; in the picture's coordinates the spinner's centre
- * is at the middle of the width and SPLASH_CENTRE_Y below the middle of the
- * height, the ring's radius SPLASH_RING and a dot's radius SPLASH_DOT, all
- * in ten-thousandths of the picture's height.
+ * Where the spinner is comes from the splash's layout, which the picture
+ * and this file share: the picture is at its own size, or shrunk to fit
+ * the screen, with its middle on the middle; in the picture's coordinates
+ * the spinner's centre is at the middle of the width and SPLASH_CENTRE_Y
+ * below the middle of the height, the ring's radius SPLASH_RING and a
+ * dot's radius SPLASH_DOT, all in ten-thousandths of the picture's height.
  *
  * The picture under the spinner is kept when the spinner starts, and each
  * frame is drawn over it, so the dots are drawn over the splash and never
@@ -40,12 +44,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* The splash's layout, in ten-thousandths of the picture's height (see make-boot-splash.py). */
+/* The splash's layout, in ten-thousandths of the picture's height. */
 #define SPLASH_CENTRE_Y		2720
 #define SPLASH_RING		308
 #define SPLASH_DOT		64
 
-/* The picture's size (make-boot-splash.py); the loaders never enlarge it. */
+/* The splash picture's size; the loaders never enlarge it. */
 #define SPLASH_PICTURE_WIDTH	1920U
 #define SPLASH_PICTURE_HEIGHT	1080U
 

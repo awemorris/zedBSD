@@ -1441,7 +1441,9 @@ drv_gpu_spirv_fence(
  * its fences only, as is a memory barrier.  A workgroup barrier every
  * thread of the group might not reach the same number of times is refused:
  * one after a return (a thread whose channels all returned leaves the
- * loops early) and one in a loop that not every invocation enters.
+ * loops early).  One in a loop that not every channel enters is lowered and
+ * marked, and drv_gpu_spirv_check_barriers() refuses it unless every loop
+ * around it runs the same number of passes in every invocation.
  */
 static int
 drv_gpu_spirv_lower_barrier(
@@ -1456,6 +1458,7 @@ drv_gpu_spirv_lower_barrier(
 	uint32_t fences;
 	uint32_t level;
 	int narrow;
+	int nested;
 	int error;
 
 	/*
@@ -1555,19 +1558,13 @@ drv_gpu_spirv_lower_barrier(
 	}
 
 	/*
-	 * Refuses a barrier in a loop some invocation does not enter, which
-	 * threads reach unequally often.
+	 * A barrier in a loop some channel does not enter may be reached
+	 * unequally often; the whole shader is checked once it is lowered.
 	 */
+	nested = 0;
 	for (level = 0U; level < parser->loop_depth; level++) {
-		if (parser->loops[level].entry_predicate != PREDICATE_ALWAYS) {
-			error =
-			    drv_gpu_spirv_refuse(parser,
-						 opcode,
-						 offset,
-						 "workgroup barrier in a loop "
-						 "not every invocation enters");
-			return error;
-		}
+		if (parser->loops[level].entry_predicate != PREDICATE_ALWAYS)
+			nested = 1;
 	}
 
 	/*
@@ -1577,6 +1574,12 @@ drv_gpu_spirv_lower_barrier(
 	if (inst != NULL) {
 		inst->immediate = fences & (DRV_GPU_IR_FENCE_GLOBAL |
 					    DRV_GPU_IR_FENCE_SHARED);
+	}
+
+	/* The word offset marks the barrier for the check of the loops around it. */
+	if (inst != NULL && nested != 0) {
+		inst->location = offset;
+		parser->nested_barrier = 1;
 	}
 
 	/* The kernel's dispatch must give the group a barrier. */
@@ -1912,12 +1915,6 @@ drv_gpu_spirv_chain_shared(
 		record->dynamic_index = scalars[0];
 		record->dynamic_stride = stride;
 	}
-
-	/*
-	 * Shared memory has no run-time array, so no length goes with the
-	 * index.
-	 */
-	record->dynamic_length = 0U;
 
 	/* A value the parser could not make fails the step. */
 	if (parser->error != 0)

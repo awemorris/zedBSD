@@ -94,6 +94,7 @@ int kwl_network_secret(void) { return test_passphrase; }
 int kwl_system_dialog_holds(struct kwl_server *server) { return (test_dialog || test_draining) && !server->locked; }
 int kwl_key_view_draining(struct kwl_server *server) { (void)server; return test_draining; }
 int kwl_key_ask_showing(void) { return 0; }
+int kwl_record_panel_covers(void) { return 0; }
 int kwl_key_ask_holds(struct kwl_server *server) { return test_draining && !server->locked; }
 int kwl_key_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)key; (void)state; return test_draining && !server->locked; }
 int kwl_key_ask_button(struct kwl_server *server, uint32_t button, uint32_t state) { (void)button; (void)state; return test_draining && !server->locked; }
@@ -105,6 +106,7 @@ int kwl_admin_ask_showing(void) { return test_dialog; }
 int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 1; }
 int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 void kwl_titlebar_key_released(uint32_t key) { (void)key; }
+void kwl_menu_key_released(uint32_t key) { (void)key; }
 void kwl_data_drag_cancel(struct kwl_server *server) { (void)server; }
 int kwl_keyboard_key_typed(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kwl_super_tap_key(struct kwl_super_tap *tap, uint32_t key, uint32_t state, uint32_t others, uint64_t now_ms) { (void)tap; (void)key; (void)state; (void)others; (void)now_ms; return 0; }
@@ -122,6 +124,7 @@ int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; return test_keys_top != 0 &
 int kwl_text_input_enabled(struct kwl_server *server) { (void)server; return test_enabled; }
 int kwl_keyboard_showing(void) { return test_keys_top != 0; }
 int kwl_emit(struct kwl_client *client, uint32_t object, uint32_t opcode, const void *payload, size_t size) { (void)client; (void)object; (void)opcode; (void)payload; (void)size; return 0; }
+unsigned kwl_glass_covers(struct kwl_server *server) { (void)server; return 0U; }
 int kwl_keyboard_touch_down(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
 int kwl_keyboard_touch_motion(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
 int kwl_keyboard_touch_up(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }

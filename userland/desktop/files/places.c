@@ -11,9 +11,10 @@
  * Favorites are Today (the dashboard), the home folder and the user's
  * favorite folders (by default the usual ones under the home folder);
  * Devices are the removable devices the desktop tells, mounted
- * or not; Locations are the recent files, the trash and the computer's
- * root.  A favorite whose folder does not exist is kept (pale), so the
- * sidebar keeps its shape on a new account.
+ * or not; Cloud are the mounted cloud storage folders; Servers are the
+ * registrations of Remote Files, mounted or not; Locations are the
+ * recent files, the trash and the computer's root.  A favorite whose folder does not exist is kept (pale), so the
+ * sidebar keeps its shape on a new account; one a server holds is not asked about and is shown as there.
  */
 
 #include "files.h"
@@ -64,6 +65,8 @@ static void places_add_folder(struct fm_places *places, const char *path, const 
 static void places_devices(struct fm_places *places);
 static void places_clouds(struct fm_places *places);
 static int places_cloud_path(const struct fm_places *places, const char *path);
+static void places_servers(struct fm_places *places);
+static int places_server_path(const struct fm_places *places, const char *path);
 static void places_mounts(struct fm_places *places);
 static int places_device_path(const struct fm_places *places, const char *path);
 static int places_file(char *path, size_t size);
@@ -71,34 +74,29 @@ static int places_write(struct fm_places *places, int moved, int to, int removed
 
 /*
  * Fills the sidebar: Favorites (Today, the home folder, and the user's
- * folders or the usual ones) and Locations (recent files, the trash, the
- * computer and mounted volumes).
+ * folders or the usual ones), Devices, Cloud (the mounted cloud storage
+ * folders), Servers (of Remote Files) and Locations (recent files, the trash,
+ * the computer and mounted volumes).
  */
 void
 fm_places_init(
 	struct fm_places *places,
 	const char *home)
 {
-	struct fm_device devices[FM_DEVICES_MAX];
-	struct fm_cloud_place clouds[FM_CLOUD_PLACES];
 	struct fm_place *place;
-	int device_count;
-	int cloud_count;
 
-	/* The sidebar starts empty, keeping devices and cloud mounts, which only external updates change. */
-	device_count = places->device_count;
-	if (device_count < 0 || device_count > FM_DEVICES_MAX)
-		device_count = 0;
-	cloud_count = places->cloud_count;
-	if (cloud_count < 0 || cloud_count > FM_CLOUD_PLACES)
-		cloud_count = 0;
-	memcpy(devices, places->devices, (size_t)device_count * sizeof(devices[0]));
-	memcpy(clouds, places->clouds, (size_t)cloud_count * sizeof(clouds[0]));
-	memset(places, 0, sizeof(*places));
-	memcpy(places->devices, devices, (size_t)device_count * sizeof(devices[0]));
-	places->device_count = device_count;
-	memcpy(places->clouds, clouds, (size_t)cloud_count * sizeof(clouds[0]));
-	places->cloud_count = cloud_count;
+	/*
+	 * The rows start empty; the devices, cloud mounts and servers, which only
+	 * external updates change, stay (a count out of range reads as none).
+	 */
+	if (places->device_count < 0 || places->device_count > FM_DEVICES_MAX)
+		places->device_count = 0;
+	if (places->cloud_count < 0 || places->cloud_count > FM_CLOUD_PLACES)
+		places->cloud_count = 0;
+	if (places->server_count < 0 || places->server_count > FM_SERVER_PLACES)
+		places->server_count = 0;
+	memset(places->items, 0, sizeof(places->items));
+	places->count = 0;
 
 	/*
 	 * Favorites: Today (the dashboard) at the top and the home folder under
@@ -116,8 +114,13 @@ fm_places_init(
 	/* Devices: the removable devices. */
 	places_devices(places);
 
-	/* Locations: cloud mounts first, then recent files, trash, computer root and volumes. */
+	/* Cloud: the mounted cloud storage folders. */
 	places_clouds(places);
+
+	/* Servers: the registrations of Remote Files. */
+	places_servers(places);
+
+	/* Locations: recent files, trash, computer root and volumes. */
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_RECENTS, "Recents", FM_LOCATION_RECENTS, "");
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_TRASH, "Trash", FM_LOCATION_TRASH, "");
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_COMPUTER, "Computer", FM_LOCATION_FOLDER, "/");
@@ -125,7 +128,7 @@ fm_places_init(
 }
 
 /*
- * Stores the cloud storage mounts to show at the head of Locations.
+ * Stores the cloud storage mounts to show in the Cloud section.
  */
 void
 fm_places_set_cloud(
@@ -139,6 +142,54 @@ fm_places_set_cloud(
 	if (count > 0U && clouds != NULL)
 		memcpy(places->clouds, clouds, count * sizeof(places->clouds[0]));
 	places->cloud_count = (int)count;
+}
+
+/*
+ * Stores the servers of Remote Files to show in the Servers section.
+ */
+void
+fm_places_set_servers(
+	struct fm_places *places,
+	const struct fm_server_place *servers,
+	size_t count)
+{
+	/* Bounds the list to the sidebar's server capacity. */
+	if (count > FM_SERVER_PLACES)
+		count = FM_SERVER_PLACES;
+	if (count > 0U && servers != NULL)
+		memcpy(places->servers, servers, count * sizeof(places->servers[0]));
+	places->server_count = (int)count;
+}
+
+/*
+ * Gives the name the sidebar shows for one of the usual folders of the
+ * home folder (to be translated), or NULL for any other folder, which is
+ * named by its path.
+ */
+const char *
+fm_places_usual(
+	const char *path,
+	const char *home)
+{
+	size_t length;
+	size_t index;
+	int match;
+
+	/* Only what is right under the home folder. */
+	length = strlen(home);
+	match = strncmp(path, home, length);
+	if (match != 0 || path[length] != '/')
+		return NULL;
+
+	/* One of the usual names. */
+	for (index = 0; index < sizeof(places_folders) / sizeof(places_folders[0]); index++) {
+		match = strcmp(path + length + 1U, places_folders[index].name);
+		if (match == 0)
+			return places_folders[index].label;
+	}
+
+	/* A folder of the user's own. */
+	return NULL;
 }
 
 /*
@@ -409,7 +460,7 @@ places_favorites(
 	return;
 }
 
-/* Adds a favorite folder: the usual ones keep their icons, others get a folder's; a missing one is pale. */
+/* Adds a favorite folder: the usual ones keep their icons, others get a folder's; a missing one of this computer is pale. */
 static void
 places_add_folder(
 	struct fm_places *places,
@@ -423,6 +474,7 @@ places_add_folder(
 	char usual[FM_PATH_MAX];
 	unsigned icon;
 	size_t index;
+	int served;
 	int error;
 	int match;
 
@@ -446,6 +498,11 @@ places_add_folder(
 	if (place == NULL)
 		return;
 
+	/* A folder a server holds is not asked about, so that a slow one does not hold the window: it is shown as there. */
+	served = fm_mounts_served(path);
+	if (served != 0)
+		return;
+
 	/* A missing folder is shown pale. */
 	error = stat(path, &status);
 	if (error != 0)
@@ -455,7 +512,7 @@ places_add_folder(
 	return;
 }
 
-/* Adds the cloud storage folders at the head of Locations, named by their folder basename. */
+/* Adds the cloud storage folders to the Cloud section, named by their folder basename. */
 static void
 places_clouds(
 	struct fm_places *places)
@@ -471,9 +528,12 @@ places_clouds(
 		if (fm_path_copy(location.path, sizeof(location.path), places->clouds[index].path) != 0)
 			continue;
 		label = fm_location_name(&location, "");
-		place = places_add(places, FM_SECTION_LOCATIONS, KL_ICON_FOLDER_LINE, label, FM_LOCATION_FOLDER, places->clouds[index].path);
-		if (place != NULL)
+		place = places_add(places, FM_SECTION_CLOUD, KL_ICON_FOLDER_LINE, label, FM_LOCATION_FOLDER, places->clouds[index].path);
+		if (place != NULL) {
 			place->cloud = 1;
+			place->mark = places->clouds[index].mark;
+			place->quiet = places->clouds[index].quiet;
+		}
 	}
 }
 
@@ -494,6 +554,57 @@ places_cloud_path(
 	}
 
 	/* Not a listed cloud mount. */
+	return 0;
+}
+
+/*
+ * Adds the servers to the Servers section, in the daemon's order and under
+ * their names; one not mounted is shown as missing, so that nothing is moved
+ * into the empty folder of this computer where it will be.
+ */
+static void
+places_servers(
+	struct fm_places *places)
+{
+	const struct fm_server_place *server;
+	struct fm_place *place;
+	int index;
+
+	/* Each registration keeps its row whether or not it is mounted. */
+	for (index = 0; index < places->server_count; index++) {
+		server = &places->servers[index];
+		place = places_add(places, FM_SECTION_SERVERS, KL_ICON_VOLUME, server->name, FM_LOCATION_FOLDER, server->path);
+		if (place == NULL)
+			continue;
+
+		/* The row's server, how its connection is, and whether it is there. */
+		place->server = index + 1;
+		place->mark = server->mark;
+		place->quiet = server->quiet;
+		if (server->mounted == 0)
+			place->missing = 1;
+	}
+}
+
+/* Tells whether a path is where a server is mounted (it is shown under Servers). */
+static int
+places_server_path(
+	const struct fm_places *places,
+	const char *path)
+{
+	int index;
+	int match;
+
+	/* Each mounted server; one not mounted holds nothing yet. */
+	for (index = 0; index < places->server_count; index++) {
+		if (places->servers[index].mounted == 0)
+			continue;
+		match = strcmp(places->servers[index].path, path);
+		if (match == 0)
+			return 1;
+	}
+
+	/* No server's. */
 	return 0;
 }
 
@@ -589,8 +700,13 @@ places_mounts(
 		if (match != 0)
 			hidden = 1;
 
-		/* A cloud storage mount is already shown at the head of Locations. */
+		/* A cloud storage mount is already shown in the Cloud section. */
 		match = places_cloud_path(places, mount.path);
+		if (match != 0)
+			hidden = 1;
+
+		/* A server's mount is shown under Servers. */
+		match = places_server_path(places, mount.path);
 		if (match != 0)
 			hidden = 1;
 

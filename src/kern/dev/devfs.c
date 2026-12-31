@@ -119,6 +119,7 @@ static DEVFS_HIGH int smartcard_name(const char *name);
 static DEVFS_HIGH int bluetooth_name(const char *name);
 static DEVFS_HIGH int serial_port_name(const char *name);
 static DEVFS_HIGH int camera_name(const char *name);
+static DEVFS_HIGH int security_name(const char *name);
 static DEVFS_HIGH int gpu_name(const char *name);
 static DEVFS_HIGH int backlight_name(const char *name);
 static DEVFS_HIGH ino_t cdev_directory(const char *name);
@@ -524,6 +525,26 @@ camera_name(
 	return 1;
 }
 
+/* Identifies the security chips' nodes, /dev/security<n>. */
+static DEVFS_HIGH int
+security_name(
+	const char *name)
+{
+	int comparison;
+
+	/* Security chip nodes are named security<n>. */
+	comparison = kern_strncmp(name, "security", 8);
+	if (comparison != 0)
+		return 0;
+
+	/* The number follows at once. */
+	if (name[8] < '0' || name[8] > '9')
+		return 0;
+
+	/* Succeeded: the name is a security chip's. */
+	return 1;
+}
+
 /* Identifies the GPU framework's nodes, /dev/gpu<n>. */
 static DEVFS_HIGH int
 gpu_name(
@@ -608,6 +629,7 @@ devfs_cdev_inode(
 	int bluetooth;
 	int bridge;
 	int camera;
+	int security;
 	int serial;
 	int gpu;
 	int thermal;
@@ -632,7 +654,8 @@ devfs_cdev_inode(
 	 * makes its HID devices on (the input bridge).
 	 * The Zynq's programmable logic is root's: whoever opens it rewrites
 	 * the hardware.  A camera is root's until sessiond gives it
-	 * to the seat's user: whoever opens it sees the room.  The ACPI
+	 * to the seat's user: whoever opens it sees the room.  A security
+	 * chip's node is root's: whoever holds it speaks to the chip.  The ACPI
 	 * namespace node is root's: a write evaluates any AML method, and
 	 * methods write the embedded controller and raise SMIs.  A test
 	 * kernel's thermal injection node is root's: a made-up sensor can
@@ -650,6 +673,7 @@ devfs_cdev_inode(
 	bluetooth = bluetooth_name(device->name);
 	bridge = bridge_name(device->name);
 	camera = camera_name(device->name);
+	security = security_name(device->name);
 	serial = serial_port_name(device->name);
 	gpu = gpu_name(device->name);
 
@@ -665,7 +689,7 @@ devfs_cdev_inode(
 		mode = 0640U;
 	else if (backlight)
 		mode = 0644U;
-	else if (raw || smartcard || bluetooth || bridge || camera)
+	else if (raw || smartcard || bluetooth || bridge || camera || security)
 		mode = 0600U;
 	else if (kern_strcmp(device->name, "input-inject") == 0)
 		mode = 0600U;
@@ -1235,6 +1259,8 @@ devfs_getattr(
 	struct inode *inode,
 	struct stat *status)
 {
+	const struct inode *dated;
+
 	/* A character device node shows a change made through another node. */
 	if (inode->i_fop == &cdev_file_ops)
 		devfs_cdev_attributes_apply(inode);
@@ -1248,6 +1274,17 @@ devfs_getattr(
 	status->st_uid = inode->i_uid;
 	status->st_gid = inode->i_gid;
 	status->st_blksize = 512;
+
+	/* The nodes are made up as they are looked up, so they all carry the time of the mount, which its root keeps. */
+	dated = inode;
+	if (inode->i_mount != NULL && inode->i_mount->m_root != NULL)
+		dated = inode->i_mount->m_root;
+	status->st_atim.tv_sec = dated->i_atime.tv_sec;
+	status->st_atim.tv_nsec = dated->i_atime.tv_nsec;
+	status->st_mtim.tv_sec = dated->i_mtime.tv_sec;
+	status->st_mtim.tv_nsec = dated->i_mtime.tv_nsec;
+	status->st_ctim.tv_sec = dated->i_ctime.tv_sec;
+	status->st_ctim.tv_nsec = dated->i_ctime.tv_nsec;
 
 	/* Reports the described inode. */
 	return 0;
@@ -2504,6 +2541,7 @@ devfs_mount_impl(
 	root->i_linkcount = 1;
 	root->i_mode = S_IFDIR | 0555U;
 	root->i_flags = INODE_NOCACHE_CHILDREN;
+	inode_touch(root, INODE_ATTR_ATIME | INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 
 	error = devfs_fixed_inode(root, DEVFS_SHM_INO, &shm);
 	if (error != 0)

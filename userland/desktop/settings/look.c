@@ -6,19 +6,21 @@
  */
 
 /*
- * The desktop's look as Settings keeps it (ws089-p004): the desktop's
- * settings (libkeiland's kl_settings_*, which the compositor holds and puts into
- * effect at once; WS135), the pictures the Wallpaper page offers with their
- * small copies, and the file systems the Storage page shows (read by the
- * desktop, ws188-p002: machine.c asks for them).
+ * The desktop's look as Settings keeps it: the desktop's settings
+ * (libkeiland's kl_settings_*, which the compositor holds and puts into
+ * effect at once), the pictures the Wallpaper page offers with their small
+ * copies, and the file systems the Storage page shows (read by the desktop;
+ * machine.c asks for them).
  *
  * Settings sets a key when the user has chosen: a picture clicked, a
  * slider let go.  A change made elsewhere (the system bar, another
  * Settings) comes as a change the watch hears; nothing reads a file.
  *
- * The pictures' small copies are read by a thread of their own (BUG-152):
- * the Wallpaper page is shown at once with a stand-in in each tile, and
- * each tile fills as its copy is ready.
+ * The pictures' small copies are read by a thread of their own: the Wallpaper
+ * page is shown at once with a stand-in in each tile, and each tile fills as
+ * its copy is ready.  A picture of the user's own chosen on the page is kept
+ * in the user's wallpaper folder (wallpaper-own.c), and the folder's pictures
+ * are listed with the others.
  */
 
 #include "settings.h"
@@ -29,6 +31,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +56,7 @@
 #define LOOK_MOUSE_ACCEL	3
 #define LOOK_PAD_SPEED		100
 #define LOOK_PAD_ACCEL		2
+#define LOOK_PAD_SCROLL		100
 #define LOOK_RATE_MIN		5
 #define LOOK_RATE_MAX		60
 #define LOOK_RATE_DEFAULT	25
@@ -71,8 +75,21 @@
 #define LOOK_THUMB_WIDTH	240
 #define LOOK_THUMB_HEIGHT	150
 
+/* The bytes of two pictures compared at a time. */
+#define LOOK_COMPARE_BYTES	4096U
+
 /* A file name the page lists at most (with its ending). */
 #define LOOK_NAME_MAX		64U
+
+/* How many of the pictures shipped, and of the user's own, the page lists (the default comes on top). */
+#define LOOK_SHIPPED_MAX	15U
+#define LOOK_OWN_MAX		8U
+
+/* A name of the user's own picture, with its ending: a kept one is at most 67 bytes, one put there by hand may be longer. */
+#define LOOK_OWN_NAME_MAX	256U
+
+/* The application the file chooser's window is shown as. */
+#define LOOK_APPLICATION	"settings"
 
 /*
  * A picture file found in the folder: its name, the length of the name
@@ -86,8 +103,17 @@ struct look_found {
 };
 
 /*
+ * A picture of the user's own found in the wallpaper folder: its name and
+ * when it was written (the newest are listed first).
+ */
+struct look_own {
+	char name[LOOK_OWN_NAME_MAX];
+	time_t written;
+};
+
+/*
  * The endings of the pictures the page lists, in the order kept when two
- * files differ only in it (ws138: PNG and JPEG).
+ * files differ only in it (PNG and JPEG).
  */
 static const char *const look_endings[] = { ".png", ".jpg", ".jpeg" };
 
@@ -95,6 +121,8 @@ static void look_read(struct se_app *app);
 static void look_changed(void *data, const char *key, const char *value, unsigned flags);
 static void look_language(void *data, const char *language);
 static int look_write(struct se_app *app, const char *key, const char *value);
+static void look_failed_message(struct se_look *look, int error);
+static int look_same_file(const char *left, const char *right);
 static void look_add_picture(struct se_app *app, const char *path, const char *name);
 static void look_load_start(struct se_app *app);
 static void look_load_run(void *argument);
@@ -104,6 +132,14 @@ static void look_shown_name(char *shown, size_t size, const char *file, size_t s
 static unsigned look_found_add(struct look_found *found, unsigned count, const char *name);
 static int look_thumbnail(const char *path, struct kl_image *image);
 static int look_compare_names(const void *left, const void *right);
+static void look_list(struct se_app *app);
+static void look_list_own(struct se_app *app);
+static void look_list_shipped(struct se_app *app);
+static unsigned look_own_found(struct look_own *own, unsigned count, unsigned most, const char *name, time_t written);
+static void look_add_own(struct se_app *app, const char *folder, const char *name);
+static void look_rescan(struct se_app *app);
+static void look_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
+static int look_take_picture(struct se_app *app, const char *from);
 
 /*
  * Opens the desktop's settings on the window's display and reads what the
@@ -130,6 +166,7 @@ se_look_open(
 	look->touchpad_speed = LOOK_PAD_SPEED;
 	look->touchpad_acceleration = LOOK_PAD_ACCEL;
 	look->touchpad_natural = 1;
+	look->touchpad_scroll_speed = LOOK_PAD_SCROLL;
 	look->repeat_rate = LOOK_RATE_DEFAULT;
 	look->ime_method = 0;
 	look->repeat_delay = LOOK_DELAY_DEFAULT;
@@ -158,7 +195,7 @@ se_look_open(
 	/* Watches the changes made elsewhere from now on. */
 	(void)kl_settings_watch(look->settings, "", look_changed, app, NULL);
 
-	/* Settings' own words follow the display language while it runs (ws158-p004). */
+	/* Settings' own words follow the display language while it runs. */
 	error = kl_tr_follow(look->settings, "settings", look_language, app);
 	if (error != 0)
 		se_log("LOOK language errno=%d", error);
@@ -209,7 +246,7 @@ se_look_poll(
 			continue;
 
 		/* Shows the refusal on the page. */
-		(void)snprintf(look->message, sizeof(look->message), "The setting could not be changed (error %d).", error);
+		look_failed_message(look, error);
 		look->message_bad = 1;
 		app->dirty = 1;
 	}
@@ -241,6 +278,11 @@ se_look_close(
 {
 	struct se_look *look;
 	unsigned index;
+
+	/* A file chooser still open goes before the window it belongs to. */
+	if (app->look.chooser != NULL)
+		kl_file_chooser_destroy(app->look.chooser);
+	app->look.chooser = NULL;
 
 	/* A thread still reading pictures is stopped and joined first. */
 	look_load_stop(app);
@@ -277,8 +319,8 @@ se_look_set_opacity(
 	app->look.opacity = percent;
 
 	/*
-	 * The key, always set (WS135): the desktop's default opacity is the
-	 * session's command line's, which need not be 100.
+	 * The key, always set: the desktop's default opacity is the session's
+	 * command line's, which need not be 100.
 	 */
 	(void)snprintf(value, sizeof(value), "%d", percent);
 	error = look_write(app, "window.opacity", value);
@@ -346,7 +388,8 @@ se_look_set_wallpaper(
 
 /*
  * Finds the pictures the Wallpaper page offers (once, when the page is
- * first shown): the default first, then the folder's, by name.  Their
+ * first shown): the default first, then the user's own, newest first, then
+ * the folder's, by name, without the one the default is a copy of.  Their
  * small copies are read by a thread of their own and fill the tiles as
  * they are ready.
  */
@@ -354,64 +397,132 @@ void
 se_look_scan(
 	struct se_app *app)
 {
-	struct look_found found[SE_WALLPAPERS];
-	struct se_look *look;
-	struct dirent *entry;
-	char path[SE_PATH];
-	char name[LOOK_NAME_MAX];
-	DIR *folder;
-	unsigned count;
-	unsigned index;
-
 	/* Once. */
-	look = &app->look;
-	if (look->scanned != 0)
+	if (app->look.scanned != 0)
 		return;
-	look->scanned = 1;
+	app->look.scanned = 1;
 
-	/* The default picture, when the image has one (tile 0; else tile 0 is the drawn landscape). */
-	look_add_picture(app, LOOK_DEFAULT_PICTURE, "Dawn");
-	look->has_default = 1;
-
-	/*
-	 * The folder's pictures (PNG and JPEG files), at most as many as
-	 * fit after the default; of two files with the same name but the
-	 * ending, one is listed.
-	 */
-	count = 0;
-	folder = opendir(LOOK_PICTURES);
-	while (folder != NULL) {
-		entry = readdir(folder);
-		if (entry == NULL)
-			break;
-
-		/* A picture's name is kept (or replaces a file of the same name) while the list has room. */
-		count = look_found_add(found, count, entry->d_name);
-	}
-
-	/* The folder is not needed any more. */
-	if (folder != NULL)
-		(void)closedir(folder);
-
-	/* By file name, each with its small copy and the name its tile shows. */
-	qsort(found, count, sizeof(found[0]), look_compare_names);
-	for (index = 0; index < count; index++) {
-		(void)snprintf(path, sizeof(path), "%s/%.63s", LOOK_PICTURES, found[index].name);
-		look_shown_name(name, sizeof(name), found[index].name, found[index].stem);
-		look_add_picture(app, path, name);
-	}
+	/* The list of the pictures. */
+	look_list(app);
 
 	/* The log line the tests read. */
-	se_log("LOOK pictures count=%u", look->wallpaper_count);
+	se_log("LOOK pictures count=%u", app->look.wallpaper_count);
 
 	/* The small copies, read while the page is already shown. */
 	look_load_start(app);
 }
 
 /*
- * Keeps the file systems Home's and Storage's tiles show fresh: the
- * desktop reads them (ws188-p002, machine.c); a page that draws them asks
- * for a new reading every two seconds and shows the last one.
+ * Asks for a picture of the user's own, in libkeiland's file chooser over
+ * the window; the one chosen is kept and set (look_chosen).  While a chooser
+ * is open no other one opens.
+ */
+void
+se_look_choose_picture(
+	struct se_app *app)
+{
+	static const struct kl_file_chooser_listener listener = {
+		look_chosen
+	};
+	struct kl_file_chooser_options options;
+	struct kl_file_filter filters[1];
+	struct xdg_toplevel *toplevel;
+	struct wl_display *display;
+	struct se_look *look;
+	struct stat status;
+	const char *home;
+	char folder[PATH_MAX];
+	int written;
+	int found;
+
+	/* Without settings that can be changed a picture could not be set. */
+	look = &app->look;
+	if (look->settings == NULL || !look->writable) {
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("These settings cannot be changed on this desktop."));
+		look->message_bad = 1;
+		app->dirty = 1;
+		return;
+	}
+
+	/* One chooser at a time. */
+	if (look->chooser != NULL)
+		return;
+
+	/* It starts in the user's Pictures folder, when there is one. */
+	memset(&options, 0, sizeof(options));
+	home = getenv("HOME");
+	if (home != NULL && home[0] == '/') {
+		written = snprintf(folder, sizeof(folder), "%s/Pictures", home);
+		found = -1;
+		if (written > 0 && (size_t)written < sizeof(folder))
+			found = stat(folder, &status);
+		if (found == 0 && S_ISDIR(status.st_mode))
+			options.folder = folder;
+	}
+
+	/* Pictures of the two kinds a wallpaper may be. */
+	filters[0].label = kl_tr("Pictures");
+	filters[0].extensions = "png jpg jpeg";
+	options.mode = KL_FILE_CHOOSER_OPEN;
+	options.application = LOOK_APPLICATION;
+	options.filters = filters;
+	options.filter_count = sizeof(filters) / sizeof(filters[0]);
+
+	/* The chooser's window over Settings'. */
+	display = kl_app_display(app->kl_app);
+	toplevel = kl_window_toplevel(app->kl_window);
+	look->chooser = kl_file_chooser_open(display, toplevel, &options, &listener, app);
+	if (look->chooser == NULL) {
+		se_log("LOOK chooser errno=%d", errno);
+		look_failed_message(look, errno);
+		look->message_bad = 1;
+		app->dirty = 1;
+	}
+}
+
+/*
+ * Keeps a picture named by another program (Image Viewer, Files) and sets it
+ * as the wallpaper, saying how it went on the page; NULL says its name was
+ * too long to be handed over.
+ */
+void
+se_look_set_picture(
+	struct se_app *app,
+	const char *path)
+{
+	struct se_look *look;
+	int error;
+
+	/* Told on the page whatever happens. */
+	look = &app->look;
+	app->dirty = 1;
+
+	/* Without settings that can be changed a picture could not be set. */
+	if (look->settings == NULL || !look->writable) {
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("These settings cannot be changed on this desktop."));
+		look->message_bad = 1;
+		return;
+	}
+
+	/* A path that did not fit the line handed over. */
+	if (path == NULL) {
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("The picture's name is too long."));
+		look->message_bad = 1;
+		return;
+	}
+
+	/* Kept and set; a failure has been told already. */
+	error = look_take_picture(app, path);
+	if (error != 0)
+		return;
+	(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("Wallpaper changed"));
+	look->message_bad = 0;
+}
+
+/*
+ * Keeps the file systems Home's and Storage's tiles show fresh: the desktop
+ * reads them (machine.c); a page that draws them asks for a new reading every
+ * two seconds and shows the last one.
  */
 void
 se_look_volumes(
@@ -440,7 +551,7 @@ se_look_wallpaper_name(
 
 	/* No key: the default. */
 	if (app->look.wallpaper[0] == '\0') {
-		(void)snprintf(name, size, "%s", "Dawn (default)");
+		(void)kl_tr_format(name, size, kl_tr("{1} (default)"), kl_tr("Tokyo Morning"), (const char *)NULL);
 		return;
 	}
 
@@ -486,38 +597,39 @@ look_read(
 	look = &app->look;
 	look->opacity = kl_settings_get_int(look->settings, "window.opacity", LOOK_OPACITY_MAX);
 
-	/* A mouse, the touch pads (ws089-p024) and the keyboards. */
+	/* A mouse, the touch pads and the keyboards. */
 	look->mouse_speed = kl_settings_get_int(look->settings, "mouse.speed", LOOK_MOUSE_SPEED);
 	look->mouse_acceleration = kl_settings_get_int(look->settings, "mouse.acceleration", LOOK_MOUSE_ACCEL);
 	look->mouse_natural = kl_settings_get_int(look->settings, "mouse.natural", 0);
 	look->touchpad_speed = kl_settings_get_int(look->settings, "touchpad.speed", LOOK_PAD_SPEED);
 	look->touchpad_acceleration = kl_settings_get_int(look->settings, "touchpad.acceleration", LOOK_PAD_ACCEL);
 	look->touchpad_natural = kl_settings_get_int(look->settings, "touchpad.natural", 1);
+	look->touchpad_scroll_speed = kl_settings_get_int(look->settings, "touchpad.scroll-speed", LOOK_PAD_SCROLL);
 	look->repeat_rate = kl_settings_get_int(look->settings, "keyboard.repeat.rate", LOOK_RATE_DEFAULT);
 	look->repeat_delay = kl_settings_get_int(look->settings, "keyboard.repeat.delay", LOOK_DELAY_DEFAULT);
 	look->swap_ctrl_caps = kl_settings_get_int(look->settings, "keyboard.swap.ctrl_caps", 0);
 	look->swap_alt_super = kl_settings_get_int(look->settings, "keyboard.swap.alt_super", 0);
 	look->keyboard_layout = kl_settings_get_int(look->settings, "keyboard.layout", 0);
 
-	/* The input method chosen on the Languages page (WS154; Japanese unless chosen otherwise). */
+	/* The input method chosen on the Languages page (Japanese unless chosen otherwise). */
 	look->ime_method = kl_settings_get_int(look->settings, "ime.method", 0);
 
-	/* The display language chosen there (ws158-p004; English unless chosen otherwise). */
+	/* The display language chosen there (English unless chosen otherwise). */
 	look->ui_language = kl_settings_get_int(look->settings, "ui.language", 0);
 
-	/* The appearance, light unless dark is chosen (ws089-p017). */
+	/* The appearance, light unless dark is chosen. */
 	look->dark = kl_settings_get_int(look->settings, "appearance.dark", 0);
 
-	/* The accent colour, blue unless another is chosen (ws179-p001). */
+	/* The accent colour, blue unless another is chosen. */
 	look->accent = kl_settings_get_int(look->settings, "appearance.accent", 0);
 
-	/* The windows' glass panels, frosted unless chosen solid (BUG-214). */
+	/* The windows' glass panels, frosted unless chosen solid. */
 	look->frosted = kl_settings_get_int(look->settings, "window.frosted", 1);
 
 	/* The look chosen for the next sign-in, glass unless solid is chosen. */
 	look->solid = kl_settings_get_int(look->settings, "desktop.look", 0);
 
-	/* The minutes without input before a sleep (ws052-p013; 30 on the adapter, 15 on battery). */
+	/* The minutes without input before a sleep (30 on the adapter, 15 on battery). */
 	look->sleep_ac = kl_settings_get_int(look->settings, "power.sleep.ac", LOOK_SLEEP_AC);
 	look->sleep_battery = kl_settings_get_int(look->settings, "power.sleep.battery", LOOK_SLEEP_BATTERY);
 
@@ -562,7 +674,7 @@ look_changed(
 	se_log("LOOK changed key=%s opacity=%d wallpaper=%s", key, app->look.opacity, app->look.wallpaper);
 }
 
-/* Draws the window again in the display language its catalogs were read in (kl_tr_follow, ws158-p004). */
+/* Draws the window again in the display language its catalogs were read in (kl_tr_follow). */
 static void
 look_language(
 	void *data,
@@ -570,16 +682,17 @@ look_language(
 {
 	struct se_app *app;
 
-	/* Every word is drawn again; the log line the tests read. */
+	/* Every word is drawn again, and the window's title told; the log line the tests read. */
 	app = data;
 	app->dirty = 1;
+	if (app->kl_window != NULL)
+		kl_window_set_title(app->kl_window, kl_tr("Settings"));
 	se_log("LOOK language=%s", language);
 }
 
 /*
- * Sets a key of the desktop's settings (ws164-p002: the Welcome's
- * welcome.done); a failure is shown on the page.  Returns 0 or an errno
- * value.
+ * Sets a key of the desktop's settings (the Welcome's welcome.done); a
+ * failure is shown on the page.  Returns 0 or an errno value.
  */
 int
 se_look_set(
@@ -604,7 +717,7 @@ look_write(
 	/* Without Keiland's extension nothing can be changed. */
 	look = &app->look;
 	if (look->settings == NULL || !look->writable) {
-		(void)snprintf(look->message, sizeof(look->message), "%s", "These settings cannot be changed on this desktop.");
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("These settings cannot be changed on this desktop."));
 		look->message_bad = 1;
 		return ENOTSUP;
 	}
@@ -620,7 +733,7 @@ look_write(
 	look->message[0] = '\0';
 	look->message_bad = 0;
 	if (error != 0) {
-		(void)snprintf(look->message, sizeof(look->message), "The setting could not be changed (error %d).", error);
+		look_failed_message(look, error);
 		look->message_bad = 1;
 		return error;
 	}
@@ -630,6 +743,408 @@ look_write(
 
 	/* Succeeded: the compositor puts it into effect, and the watch hears it back. */
 	return 0;
+}
+
+/* Says on the page that a setting could not be changed, with its errno value. */
+static void
+look_failed_message(
+	struct se_look *look,
+	int error)
+{
+	char number[16];
+
+	/* The sentence of the language, the number in its place. */
+	(void)snprintf(number, sizeof(number), "%d", error);
+	(void)kl_tr_format(look->message, sizeof(look->message), kl_tr("The setting could not be changed (error {1})."), number, (const char *)NULL);
+}
+
+/* Lists the pictures the page offers: the default, the user's own, the folder's. */
+static void
+look_list(
+	struct se_app *app)
+{
+	struct se_look *look;
+
+	/* The default picture, when the image has one (tile 0; else tile 0 is the drawn landscape). */
+	look = &app->look;
+	look_add_picture(app, LOOK_DEFAULT_PICTURE, "Tokyo Morning");
+	look->has_default = 1;
+
+	/* The user's own, then the ones shipped. */
+	look_list_own(app);
+	look_list_shipped(app);
+}
+
+/*
+ * Lists the pictures of the user's wallpaper folder, the newest first, at
+ * most LOOK_OWN_MAX.  The picture set is always listed: one of the folder
+ * that did not make it takes the last place, and one from elsewhere comes
+ * before them.
+ */
+static void
+look_list_own(
+	struct se_app *app)
+{
+	struct look_own own[LOOK_OWN_MAX];
+	struct se_look *look;
+	struct dirent *entry;
+	struct stat status;
+	DIR *directory;
+	char folder[PATH_MAX];
+	char path[PATH_MAX];
+	const char *current;
+	const char *name;
+	size_t length;
+	unsigned count;
+	unsigned most;
+	unsigned index;
+	int differs;
+	int inside;
+	int outside;
+	int listed;
+	int found;
+	int error;
+
+	/* Where they are. */
+	look = &app->look;
+	error = se_wallpaper_own_folder(folder, sizeof(folder));
+	if (error != 0)
+		folder[0] = '\0';
+
+	/* The picture set: one of the folder, or one from elsewhere that is no other of the page's. */
+	current = look->wallpaper;
+	length = strlen(folder);
+	inside = 0;
+	name = NULL;
+	if (length != 0U) {
+		differs = strncmp(current, folder, length);
+		if (differs == 0 && current[length] == '/' && strchr(current + length + 1U, '/') == NULL) {
+			inside = 1;
+			name = current + length + 1U;
+		}
+	}
+	outside = 0;
+	if (current[0] != '\0' && inside == 0) {
+		differs = strncmp(current, LOOK_PICTURES "/", strlen(LOOK_PICTURES "/"));
+		if (differs != 0) {
+			found = strcmp(current, LOOK_DEFAULT_PICTURE);
+			if (found != 0)
+				outside = 1;
+		}
+	}
+
+	/* One from elsewhere comes first, and takes one of the user's places. */
+	most = LOOK_OWN_MAX;
+	if (outside != 0) {
+		found = stat(current, &status);
+		if (found == 0 && S_ISREG(status.st_mode)) {
+			look_add_own(app, NULL, current);
+			most--;
+		}
+	}
+
+	/* The folder's pictures, the newest kept. */
+	count = 0U;
+	directory = NULL;
+	if (length != 0U)
+		directory = opendir(folder);
+	while (directory != NULL) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (entry->d_name[0] == '.' || strlen(entry->d_name) >= LOOK_OWN_NAME_MAX)
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+		found = stat(path, &status);
+		if (found != 0 || !S_ISREG(status.st_mode))
+			continue;
+		count = look_own_found(own, count, most, entry->d_name, status.st_mtime);
+	}
+	if (directory != NULL)
+		(void)closedir(directory);
+
+	/* The picture set, when it is of the folder and was not kept, takes the last place. */
+	if (inside != 0 && name != NULL && strlen(name) < LOOK_OWN_NAME_MAX) {
+		listed = 0;
+		for (index = 0; index < count; index++) {
+			differs = strcmp(own[index].name, name);
+			if (differs == 0)
+				listed = 1;
+		}
+		found = stat(current, &status);
+		if (listed == 0 && found == 0 && S_ISREG(status.st_mode)) {
+			if (count == most)
+				count--;
+			(void)snprintf(own[count].name, sizeof(own[count].name), "%s", name);
+			own[count].written = status.st_mtime;
+			count++;
+		}
+	}
+
+	/* Each in turn. */
+	for (index = 0; index < count; index++)
+		look_add_own(app, folder, own[index].name);
+}
+
+/*
+ * Keeps a file of the user's folder among the newest when it is a picture by
+ * its ending: the list is in the order shown, newest first and by name for
+ * the same time, of at most most.  Returns how many it holds now.
+ */
+static unsigned
+look_own_found(
+	struct look_own *own,
+	unsigned count,
+	unsigned most,
+	const char *name,
+	time_t written)
+{
+	size_t length;
+	size_t ending;
+	unsigned place;
+	unsigned index;
+	unsigned kept;
+	int picture;
+	int differs;
+
+	/* A picture's ending, after a name. */
+	length = strlen(name);
+	picture = 0;
+	for (index = 0; index < sizeof(look_endings) / sizeof(look_endings[0]); index++) {
+		ending = strlen(look_endings[index]);
+		if (length <= ending)
+			continue;
+		differs = strcmp(name + length - ending, look_endings[index]);
+		if (differs == 0)
+			picture = 1;
+	}
+	if (picture == 0)
+		return count;
+
+	/* Its place: after the newer ones, and after the same time's earlier names. */
+	for (place = 0U; place < count; place++) {
+		if (written > own[place].written)
+			break;
+		if (written < own[place].written)
+			continue;
+		differs = strcmp(name, own[place].name);
+		if (differs < 0)
+			break;
+	}
+	if (place >= most)
+		return count;
+
+	/* The later ones move down, the last one falling off a full list. */
+	kept = count;
+	if (kept == most)
+		kept--;
+	memmove(&own[place + 1U], &own[place], (size_t)(kept - place) * sizeof(own[0]));
+	(void)snprintf(own[place].name, sizeof(own[place].name), "%s", name);
+	own[place].written = written;
+
+	/* Succeeded: the list as long as it may be. */
+	return kept + 1U;
+}
+
+/* Lists one picture of the user's: the file name in folder, or the whole path name when folder is NULL. */
+static void
+look_add_own(
+	struct se_app *app,
+	const char *folder,
+	const char *name)
+{
+	char path[PATH_MAX];
+	char shown[LOOK_NAME_MAX];
+	const char *file;
+	const char *slash;
+	const char *ending;
+	size_t stem;
+	int written;
+
+	/* The path, which a tile's room must hold. */
+	if (folder != NULL)
+		written = snprintf(path, sizeof(path), "%s/%s", folder, name);
+	else
+		written = snprintf(path, sizeof(path), "%s", name);
+	if (written < 0 || written >= (int)SE_PATH)
+		return;
+
+	/* Shown by the file's name without its ending. */
+	file = path;
+	slash = strrchr(path, '/');
+	if (slash != NULL)
+		file = slash + 1;
+	stem = strlen(file);
+	ending = strrchr(file, '.');
+	if (ending != NULL && ending != file)
+		stem = (size_t)(ending - file);
+	look_shown_name(shown, sizeof(shown), file, stem);
+	look_add_picture(app, path, shown);
+}
+
+/*
+ * Lists the folder's pictures (PNG and JPEG files), at most
+ * LOOK_SHIPPED_MAX; of two files with the same name but the ending, one is
+ * listed.
+ */
+static void
+look_list_shipped(
+	struct se_app *app)
+{
+	struct look_found found[LOOK_SHIPPED_MAX];
+	struct se_look *look;
+	struct dirent *entry;
+	char path[SE_PATH];
+	char name[LOOK_NAME_MAX];
+	DIR *folder;
+	unsigned count;
+	unsigned index;
+	int differs;
+	int same;
+
+	/* The names in the folder that are pictures. */
+	look = &app->look;
+	count = 0;
+	folder = opendir(LOOK_PICTURES);
+	while (folder != NULL) {
+		entry = readdir(folder);
+		if (entry == NULL)
+			break;
+
+		/* A picture's name is kept (or replaces a file of the same name) while the list has room. */
+		count = look_found_add(found, count, entry->d_name);
+	}
+
+	/* The folder is not needed any more. */
+	if (folder != NULL)
+		(void)closedir(folder);
+
+	/* By file name, each with its small copy and the name its tile shows. */
+	qsort(found, count, sizeof(found[0]), look_compare_names);
+	for (index = 0; index < count; index++) {
+		(void)snprintf(path, sizeof(path), "%s/%.63s", LOOK_PICTURES, found[index].name);
+
+		/* The default is a copy of one of them: that one is not listed again, unless it is the picture chosen. */
+		differs = strcmp(path, look->wallpaper);
+		same = 0;
+		if (differs != 0)
+			same = look_same_file(path, LOOK_DEFAULT_PICTURE);
+		if (same)
+			continue;
+
+		/* The picture, by the name its tile shows. */
+		look_shown_name(name, sizeof(name), found[index].name, found[index].stem);
+		look_add_picture(app, path, name);
+	}
+}
+
+/*
+ * Lists the pictures again (one was added): the thread reading small copies
+ * is joined first, so that no copy lands in another tile, and the page finds
+ * them when it is drawn next.
+ */
+static void
+look_rescan(
+	struct se_app *app)
+{
+	struct se_look *look;
+	unsigned index;
+
+	/* The thread first. */
+	look_load_stop(app);
+
+	/* The small copies of the tiles. */
+	look = &app->look;
+	for (index = 0; index < look->wallpaper_count; index++)
+		kl_image_release(&look->wallpapers[index].thumbnail);
+	look->wallpaper_count = 0;
+	look->scanned = 0;
+	app->dirty = 1;
+}
+
+/* The chooser answered: the picture chosen (none when cancelled) is kept and set, and the chooser goes. */
+static void
+look_chosen(
+	void *data,
+	struct kl_file_chooser *chooser,
+	unsigned result,
+	const char *path,
+	size_t filter)
+{
+	struct se_app *app;
+	char chosen[PATH_MAX];
+
+	UNUSED_PARAMETER(filter);
+
+	/* The path, copied before the chooser it belongs to goes. */
+	app = data;
+	chosen[0] = '\0';
+	if (result == KL_FILE_CHOOSER_CHOSEN && path != NULL)
+		(void)snprintf(chosen, sizeof(chosen), "%s", path);
+	kl_file_chooser_destroy(chooser);
+	if (chooser == app->look.chooser)
+		app->look.chooser = NULL;
+	app->dirty = 1;
+
+	/* Cancelled: nothing changes. */
+	if (chosen[0] == '\0')
+		return;
+	look_take_picture(app, chosen);
+}
+
+/*
+ * Keeps a picture chosen and sets it as the wallpaper.  One that cannot be
+ * read as a picture, or cannot be kept, is told on the page and nothing
+ * changes.  Returns 0 or an errno value.
+ */
+static int
+look_take_picture(
+	struct se_app *app,
+	const char *from)
+{
+	struct se_look *look;
+	struct kl_image image;
+	char kept[SE_PATH];
+	const char *name;
+	int error;
+
+	/* A damaged picture is told before anything is copied (a preview that cannot run proves nothing). */
+	look = &app->look;
+	error = look_thumbnail(from, &image);
+	if (error == 0)
+		kl_image_release(&image);
+	if (error != EINVAL && error != EFBIG)
+		error = se_wallpaper_own_keep(from, kept, sizeof(kept));
+	else
+		error = EINVAL;
+
+	/* The log line the tests read. */
+	name = "";
+	if (error == 0)
+		name = strrchr(kept, '/') + 1;
+	se_log("LOOK own kept=%s error=%d", name, error);
+
+	/* A refusal is shown. */
+	if (error != 0) {
+		if (error == EINVAL)
+			(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("This picture cannot be used as a wallpaper."));
+		else
+			(void)kl_tr_format(look->message, sizeof(look->message), kl_tr("The picture could not be saved: {1}"), strerror(error), (const char *)NULL);
+		look->message_bad = 1;
+		return error;
+	}
+
+	/* Set, and shown chosen. */
+	error = look_write(app, "wallpaper", kept);
+	if (error == 0)
+		(void)snprintf(look->wallpaper, sizeof(look->wallpaper), "%s", kept);
+	se_log("LOOK set key=wallpaper value=%s error=%d", look->wallpaper, error);
+
+	/* The page lists the new picture. */
+	look_rescan(app);
+
+	/* Succeeded: set, or told on the page why not. */
+	return error;
 }
 
 /* Adds a picture to the page's list, its small copy still to be read (the tile shows a stand-in until then). */
@@ -654,6 +1169,58 @@ look_add_picture(
 	/* The loader fills its small copy later; until then the tile waits for it. */
 	wallpaper->pending = 1;
 	app->look.wallpaper_count++;
+}
+
+/* Tells whether two files hold the same bytes (1); one that cannot be read is not the same as any (0). */
+static int
+look_same_file(
+	const char *left,
+	const char *right)
+{
+	unsigned char one[LOOK_COMPARE_BYTES];
+	unsigned char other[LOOK_COMPARE_BYTES];
+	struct stat left_status;
+	struct stat right_status;
+	FILE *left_file;
+	FILE *right_file;
+	size_t left_count;
+	size_t right_count;
+	int status;
+	int same;
+
+	/* Files of different sizes are not read. */
+	status = stat(left, &left_status);
+	if (status == 0)
+		status = stat(right, &right_status);
+	if (status != 0 || left_status.st_size != right_status.st_size)
+		return 0;
+
+	/* Both, side by side. */
+	left_file = fopen(left, "rbe");
+	right_file = fopen(right, "rbe");
+	same = 0;
+	if (left_file != NULL && right_file != NULL)
+		same = 1;
+	while (same) {
+		/* A part of each, the same as long as both go on. */
+		left_count = fread(one, 1U, sizeof(one), left_file);
+		right_count = fread(other, 1U, sizeof(other), right_file);
+		if (left_count != right_count || memcmp(one, other, left_count) != 0)
+			same = 0;
+		if (left_count < sizeof(one))
+			break;
+	}
+
+	/* A file whose reading failed proves nothing. */
+	if (same && (ferror(left_file) || ferror(right_file)))
+		same = 0;
+	if (left_file != NULL)
+		(void)fclose(left_file);
+	if (right_file != NULL)
+		(void)fclose(right_file);
+
+	/* Whether every byte was the same. */
+	return same;
 }
 
 /*
@@ -892,7 +1459,7 @@ look_shown_name(
 /*
  * Keeps a file name the folder holds when it is a picture's (one of
  * look_endings, a name before it, short enough): added while the list has
- * room for it after the default, or in place of a file with the same name
+ * room for it, or in place of a file with the same name
  * and a later ending.  Returns how many names the list holds now.
  */
 static unsigned
@@ -947,8 +1514,8 @@ look_found_add(
 		return count;
 	}
 
-	/* A new picture, while the list has room after the default. */
-	if (count >= SE_WALLPAPERS - 1U)
+	/* A new picture, while the list has room. */
+	if (count >= LOOK_SHIPPED_MAX)
 		return count;
 	(void)snprintf(found[count].name, sizeof(found[count].name), "%s", name);
 	found[count].stem = stem;
@@ -960,10 +1527,9 @@ look_found_add(
 
 /*
  * Makes the small copy of a picture (LOOK_THUMB_WIDTH by LOOK_THUMB_HEIGHT,
- * the middle of the picture in the tile's proportions): keiland-preview
- * makes it in a sandbox (ws168-p004; on FreeBSD, until Capsicum, in this
- * process), and Settings reads back only the PPM it wrote.  Returns 0 or
- * an errno value.
+ * the middle of the picture in the tile's proportions): keiland-preview makes
+ * it in a sandbox (on FreeBSD, until Capsicum, in this process), and Settings
+ * reads back only the PPM it wrote.  Returns 0 or an errno value.
  */
 static int
 look_thumbnail(

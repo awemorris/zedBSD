@@ -96,6 +96,7 @@ const struct bind_attribute bind_svg_image_attributes[] = {
 	{ "y", svg_image_y_get, NULL },
 	{ "width", svg_image_width_get, NULL },
 	{ "height", svg_image_height_get, NULL },
+	{ "preserveAspectRatio", bind_svg_image_aspect_get, NULL },
 	{ NULL, NULL, NULL }
 };
 

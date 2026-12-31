@@ -61,6 +61,7 @@
  */
 
 #include "kwl.h"
+#include "confirm-ask.h"
 #include "glass.h"
 #include "data.h"
 #include "extras.h"
@@ -119,6 +120,9 @@
 /* The most lines the message wraps into, and the distance between two. */
 #define ADMIN_LINES		4U
 #define ADMIN_LINE_STEP		22
+
+/* The room for the asking window's title in the dialog's text, cut to fit. */
+#define ADMIN_WHO		64U
 
 /* The key codes whose presses the dialog keeps until their releases (the evdev codes up to KEY_MAX). */
 #define ADMIN_KEYS		768U
@@ -209,7 +213,7 @@ struct admin_view {
 	unsigned refit;
 	uint64_t settled_ms;
 
-	char who[KWL_TITLE_MAX];
+	char who[ADMIN_WHO];
 	int32_t wrap_width;
 	unsigned line_count;
 	size_t line_start[ADMIN_LINES];
@@ -413,6 +417,10 @@ kwl_admin_request(
 	if (!showing)
 		showing = kwl_key_ask_showing();
 
+	/* So does the one that confirms the person (confirm-ask.c). */
+	if (!showing)
+		showing = kwl_confirm_ask_showing();
+
 	/* One dialog at a time. */
 	if (showing) {
 		admin_refuse_object(object, number, KL_SYSTEM_ADMIN_BUSY, "busy-dialog");
@@ -499,12 +507,14 @@ kwl_admin_tick(
 		if (admin_state.view.refit && !server->screen_off)
 			server->dirty = 1;
 
-		/* The darkening opens frame by frame, from before the first frame to the end of the opening. */
-		if (admin_state.view.first_ms == 0U || now < admin_state.view.opened_ms + ADMIN_OPEN_MS)
+		/* The darkening opens frame by frame, from before the first frame to the end of the opening (nothing is drawn while the screen is off). */
+		if (!server->screen_off &&
+		    (admin_state.view.first_ms == 0U || now < admin_state.view.opened_ms + ADMIN_OPEN_MS))
 			server->dirty = 1;
 
 		/* The frame that shows the dialog armed is drawn when it is. */
-		if (!admin_state.view.armed_drawn &&
+		if (!server->screen_off &&
+		    !admin_state.view.armed_drawn &&
 		    admin_state.view.first_ms != 0U &&
 		    now >= admin_arm_ms())
 			server->dirty = 1;
@@ -909,7 +919,7 @@ kwl_admin_ask_draw(
 	const char *name;
 	struct glass_shape shape;
 	char line[KL_BACKEND_ADMIN_TEXT];
-	char asked[KWL_TITLE_MAX + 64U];
+	char asked[ADMIN_WHO + 64U];
 	int32_t card[4];
 	int32_t rect[4];
 	int32_t middle;
@@ -1378,6 +1388,10 @@ admin_show(
 	if (!showing)
 		showing = kwl_key_ask_showing();
 
+	/* So does the one that confirms the person (confirm-ask.c). */
+	if (!showing)
+		showing = kwl_confirm_ask_showing();
+
 	/* Another dialog showing ends the question. */
 	if (showing) {
 		admin_cancel(server, "busy");
@@ -1685,8 +1699,9 @@ admin_wake(
 	if (current->stage == ADMIN_FRONT || current->stage == ADMIN_SHOWN)
 		due = current->due_ms;
 
-	/* A dialog drawn but not yet armed wakes the loop to draw it armed. */
+	/* A dialog drawn but not yet armed wakes the loop to draw it armed, when the screen shows it. */
 	if (current->stage == ADMIN_SHOWN &&
+	    !server->screen_off &&
 	    admin_state.view.first_ms != 0U &&
 	    !admin_state.view.armed_drawn) {
 		arm = admin_arm_ms();

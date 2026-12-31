@@ -15,6 +15,18 @@
 #include <string.h>
 #include <stdio.h>
 
+static int load_protective(struct dp_table *t, unsigned *protective, unsigned *hybrid, int *sector_read);
+static int copies_same(const struct dp_copy *primary, const struct dp_copy *backup);
+static int write_copy(struct dp_table *t, const struct dp_copy *c, const uint8_t *header, const uint8_t *entries);
+static int unchanged(struct dp_table *t, uint64_t lba, const uint8_t *expected, size_t size);
+static int inspect_copy(struct dp_repair *repair, unsigned index, const struct dp_io *io, const uint8_t *mbr);
+static void judge_repair(struct dp_repair *repair, const struct dp_table *protective_record, int mbr_error, unsigned protective, unsigned hybrid);
+static void refuse_repair(struct dp_repair *repair, int refusal, const char *reason);
+static int foreign_copy(const struct dp_repair *repair, unsigned index);
+static int layout_refused(const struct dp_repair *repair, unsigned index);
+static int entries_misplaced(const struct dp_repair *repair, unsigned index);
+static int ranges_meet(uint64_t first, uint64_t length, uint64_t other, uint64_t other_length);
+
 static uint32_t get32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t get64(const uint8_t *p)
@@ -141,7 +153,8 @@ static int load_copy(const struct dp_io *io, uint64_t lba, struct dp_copy *c)
 	uint32_t crc;
 	uint64_t blocks, reserved;
 	int error;
-	c->header = malloc(io->sector_size);
+	/* Zeroed, so that a header that was not read holds nothing. */
+	c->header = calloc(1, io->sector_size);
 	if (!c->header) return ENOMEM;
 	error = read_lba(io, lba, c->header, io->sector_size);
 	if (error) return error;
@@ -356,27 +369,18 @@ int dp_load(struct dp_table *t, const struct dp_io *io)
 {
 	uint8_t probe[4096];
 	unsigned protective = 0, hybrid = 0;
-	int error, a, b;
+	int error, a, b, sector_read, same;
 	uint64_t backup;
 	const uint8_t *raw;
 	size_t bytes;
 	memset(t, 0, sizeof(*t));
 	if (!io || !io->read || (io->sector_size != 512 && io->sector_size != 4096) ||
 	    io->sectors < 3 || io->sectors > INT64_MAX / io->sector_size) return EINVAL;
-	t->io = *io; t->mbr = malloc(io->sector_size);
-	if (!t->mbr) return ENOMEM;
-	error = read_lba(io, 0, t->mbr, io->sector_size);
+	t->io = *io;
+
+	/* Reads the MBR and counts its protective and other records. */
+	error = load_protective(t, &protective, &hybrid, &sector_read);
 	if (error) goto fail;
-	if (t->mbr[510] != 0x55 || t->mbr[511] != 0xaa) { error = EINVAL; goto fail; }
-	for (unsigned i = 0; i < 4; i++) {
-		const uint8_t *p = t->mbr + 446 + i * 16;
-		if (p[4] == 0xee) {
-			protective++;
-			if (p[0] || get32(p + 8) != 1 || !get32(p + 12)) { error = EINVAL; goto fail; }
-			if (get32(p + 12) != (io->sectors - 1 > UINT32_MAX ?
-			    UINT32_MAX : (uint32_t)(io->sectors - 1))) t->restrictions |= DP_UNSUPPORTED;
-		} else if (!zero(p, 16)) hybrid++;
-	}
 	if (!protective) {
 		error = read_lba(io, 1, probe, io->sector_size);
 		if (error) goto fail;
@@ -393,13 +397,12 @@ int dp_load(struct dp_table *t, const struct dp_io *io)
 		b = load_copy(io, backup, &t->copy[1]);
 		if (a && b) { error = a; goto fail; }
 		if (a || b) { t->restrictions |= DP_DEGRADED; t->selected = a ? 1 : 0; }
-		else if (t->copy[1].alternate != 1 ||
-		    t->copy[0].header_size != t->copy[1].header_size ||
-		    t->copy[0].first != t->copy[1].first || t->copy[0].last != t->copy[1].last ||
-		    t->copy[0].slots != t->copy[1].slots || t->copy[0].entry_size != t->copy[1].entry_size ||
-		    memcmp(t->copy[0].header + 56, t->copy[1].header + 56, 16) ||
-		    memcmp(t->copy[0].entries, t->copy[1].entries, t->copy[0].bytes)) {
-			error = EINVAL; goto fail;
+		else {
+			/* Refuses two good copies that say different things. */
+			same = copies_same(&t->copy[0], &t->copy[1]);
+			if (!same) {
+				error = EINVAL; goto fail;
+			}
 		}
 		struct dp_copy *c = &t->copy[t->selected];
 		if (backup != io->sectors - 1 || c->entry_size != 128 || c->header_size != 92)
@@ -575,11 +578,9 @@ int dp_write(struct dp_table *t, int *started)
 		memcpy(header, c->header, t->io.sector_size);
 		put32(header + 88, dp_crc32(t->edited, c->bytes));
 		put32(header + 16, 0); put32(header + 16, dp_crc32(header, c->header_size));
-		error = t->io.write(t->io.context, c->table_lba * t->io.sector_size, t->edited, c->bytes);
-		if (!error) error = t->io.write(t->io.context, c->lba * t->io.sector_size, header, t->io.sector_size);
-		if (!error) error = t->io.flush(t->io.context);
-		if (!error) error = unchanged(t, c->lba, header, t->io.sector_size);
-		if (!error) error = unchanged(t, c->table_lba, t->edited, c->bytes);
+
+		/* Writes the copy's entries and header, then reads them back. */
+		error = write_copy(t, c, header, t->edited);
 		if (error) return error;
 	}
 	/* Publish the protective MBR only after both new GPT copies verify.
@@ -595,5 +596,740 @@ int dp_write(struct dp_table *t, int *started)
 		if (error != 0)
 			return error;
 	}
+	return 0;
+}
+
+/*
+ * Looks at both copies of a disk's GPT, each on its own, and says what may be
+ * done about them.
+ *
+ * Nothing is written.  The copies are read at sector 1 and at the last
+ * sector, never where a header says, so a damaged one cannot send the reader
+ * elsewhere.
+ */
+int
+dp_inspect(
+	struct dp_repair *repair,
+	const struct dp_io *io)
+{
+	struct dp_table protective_record;
+	unsigned protective;
+	unsigned hybrid;
+	unsigned index;
+	int sector_read;
+	int mbr_error;
+	int error;
+
+	/* Starts with an empty result. */
+	if (repair == NULL)
+		return EINVAL;
+	memset(repair, 0, sizeof(*repair));
+
+	/* Refuses a disk whose geometry cannot be worked with. */
+	if (io == NULL || io->read == NULL)
+		return EINVAL;
+	if (io->sector_size != 512 && io->sector_size != 4096)
+		return EINVAL;
+	if (io->sectors < 3 || io->sectors > INT64_MAX / io->sector_size)
+		return EINVAL;
+
+	/* Reads the MBR; without it there is nothing to look at. */
+	memset(&protective_record, 0, sizeof(protective_record));
+	protective_record.io = *io;
+	mbr_error = load_protective(&protective_record, &protective, &hybrid, &sector_read);
+	if (!sector_read) {
+		dp_free(&protective_record);
+		return mbr_error;
+	}
+
+	/* Looks at the primary, then at the backup. */
+	for (index = 0; index < 2; index++) {
+		error = inspect_copy(repair, index, io, protective_record.mbr);
+		if (error != 0) {
+			dp_free(&protective_record);
+			dp_repair_free(repair);
+			return error;
+		}
+	}
+
+	/* Judges what may be done. */
+	judge_repair(repair, &protective_record, mbr_error, protective, hybrid);
+	dp_free(&protective_record);
+
+	/* Succeeded: the copies were looked at. */
+	return 0;
+}
+
+/*
+ * Writes the copy that is not source from the valid copy source.
+ *
+ * The other copy and the MBR are never written.  Before anything is written,
+ * the MBR and the source copy are compared with what was read; after it, the
+ * source copy is compared once more.
+ */
+int
+dp_repair_write(
+	struct dp_repair *repair,
+	unsigned source,
+	int *started)
+{
+	uint8_t header[4096];
+	struct dp_table *view;
+	const struct dp_copy *from;
+	struct dp_copy to;
+	uint64_t sectors;
+	uint64_t blocks;
+	uint64_t alternate;
+	uint64_t data;
+	uint32_t sector_size;
+	int meets;
+	int error;
+
+	/* Nothing is written yet. */
+	if (started == NULL)
+		return EINVAL;
+	*started = 0;
+
+	/* Refuses anything but a repair that dp_inspect allowed, from a valid copy. */
+	if (repair == NULL || source > 1)
+		return EINVAL;
+	if (repair->verdict != DP_REPAIR_ONE && repair->verdict != DP_REPAIR_DIFFERENT)
+		return EINVAL;
+	if (repair->state[source] != DP_COPY_VALID)
+		return EINVAL;
+	view = &repair->view[source];
+	if (view->io.write == NULL || view->io.flush == NULL)
+		return EINVAL;
+
+	/* The geometry and the source copy. */
+	from = &view->copy[source];
+	sectors = view->io.sectors;
+	sector_size = view->io.sector_size;
+	blocks = from->bytes / sector_size;
+	if (sectors <= blocks + 1)
+		return EINVAL;
+
+	/* Places the other copy where the disk's size says it belongs. */
+	memset(&to, 0, sizeof(to));
+	to.bytes = from->bytes;
+	if (source == 0) {
+		/* The backup: its header in the last sector, its entries just below. */
+		to.lba = sectors - 1;
+		to.table_lba = sectors - 1 - blocks;
+		alternate = 1;
+	} else {
+		/* The primary: its header in sector 1, its entries from sector 2. */
+		to.lba = 1;
+		to.table_lba = 2;
+		alternate = sectors - 1;
+	}
+
+	/* Makes its header from the 92 bytes of the source's, and nothing else. */
+	memset(header, 0, sizeof(header));
+	memcpy(header, from->header, 92);
+	put64(header + 24, to.lba);
+	put64(header + 32, alternate);
+	put64(header + 72, to.table_lba);
+	put32(header + 16, 0);
+	put32(header + 16, dp_crc32(header, 92));
+
+	/* Refuses a destination outside the disk or on the MBR. */
+	if (to.lba == 0 || to.lba >= sectors)
+		return EINVAL;
+	if (to.table_lba == 0 || to.table_lba >= sectors || blocks > sectors - to.table_lba)
+		return EINVAL;
+
+	/* Refuses one that would touch the source's header. */
+	meets = ranges_meet(to.table_lba, blocks, from->lba, 1);
+	if (meets || to.lba == from->lba)
+		return EINVAL;
+
+	/* Refuses one that would touch the source's entries. */
+	meets = ranges_meet(to.table_lba, blocks, from->table_lba, blocks);
+	if (meets)
+		return EINVAL;
+	meets = ranges_meet(to.lba, 1, from->table_lba, blocks);
+	if (meets)
+		return EINVAL;
+
+	/* Refuses one that would touch the partitions' data. */
+	data = from->last - from->first + 1;
+	meets = ranges_meet(to.table_lba, blocks, from->first, data);
+	if (meets)
+		return EINVAL;
+	meets = ranges_meet(to.lba, 1, from->first, data);
+	if (meets)
+		return EINVAL;
+
+	/* The MBR must still be what was read. */
+	error = unchanged(view, 0, view->mbr, sector_size);
+	if (error != 0)
+		return error;
+
+	/* So must the source's header. */
+	error = unchanged(view, from->lba, from->header, sector_size);
+	if (error != 0)
+		return error;
+
+	/* So must its entries. */
+	error = unchanged(view, from->table_lba, from->entries, from->bytes);
+	if (error != 0)
+		return error;
+
+	/* Writes the other copy, its entries and then its header. */
+	*started = 1;
+	error = write_copy(view, &to, header, from->entries);
+	if (error != 0)
+		return error;
+
+	/* Checks that the source copy was left as it was. */
+	error = unchanged(view, from->lba, from->header, sector_size);
+	if (error != 0)
+		return error;
+	error = unchanged(view, from->table_lba, from->entries, from->bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the other copy is on the medium and the source is intact. */
+	return 0;
+}
+
+/* Frees what dp_inspect kept. */
+void
+dp_repair_free(
+	struct dp_repair *repair)
+{
+	/* The two views hold all the memory. */
+	dp_free(&repair->view[0]);
+	dp_free(&repair->view[1]);
+	memset(repair, 0, sizeof(*repair));
+}
+
+/*
+ * Reads the MBR into t->mbr and counts its protective records (type 0xee)
+ * and its other ones.  A protective record that does not say the disk's size
+ * marks the table as one the editor may not change.  Returns 0, or why the
+ * sector cannot be used; sector_read says whether it was read at all.
+ */
+static int
+load_protective(
+	struct dp_table *t,
+	unsigned *protective,
+	unsigned *hybrid,
+	int *sector_read)
+{
+	const uint8_t *p;
+	unsigned i;
+	int error;
+	int empty;
+	uint32_t length;
+
+	/* Nothing is read or counted yet. */
+	*protective = 0;
+	*hybrid = 0;
+	*sector_read = 0;
+
+	/* Allocates the sector. */
+	t->mbr = malloc(t->io.sector_size);
+	if (t->mbr == NULL)
+		return ENOMEM;
+
+	/* Reads it. */
+	error = read_lba(&t->io, 0, t->mbr, t->io.sector_size);
+	if (error != 0)
+		return error;
+	*sector_read = 1;
+
+	/* Refuses a sector without the MBR's signature. */
+	if (t->mbr[510] != 0x55 || t->mbr[511] != 0xaa)
+		return EINVAL;
+
+	/* Counts the four records. */
+	for (i = 0; i < 4; i++) {
+		p = t->mbr + 446 + i * 16;
+
+		/* Counts a record that is not protective, unless it is empty. */
+		if (p[4] != 0xee) {
+			empty = zero(p, 16);
+			if (!empty)
+				(*hybrid)++;
+			continue;
+		}
+
+		/* Refuses a protective record of the wrong form. */
+		(*protective)++;
+		length = get32(p + 12);
+		if (p[0] != 0 || get32(p + 8) != 1 || length == 0)
+			return EINVAL;
+
+		/*
+		 * Some tools write the largest size whatever the disk's is, and
+		 * it is accepted; an edit of a GPT never rewrites this record.
+		 */
+		if (length != UINT32_MAX && length != t->io.sectors - 1)
+			t->restrictions |= DP_UNSUPPORTED;
+	}
+
+	/* Succeeded: the records are counted. */
+	return 0;
+}
+
+/* Says whether two copies that each are valid describe the same table. */
+static int
+copies_same(
+	const struct dp_copy *primary,
+	const struct dp_copy *backup)
+{
+	int differs;
+
+	/* The backup must name the primary as its other copy. */
+	if (backup->alternate != 1)
+		return 0;
+
+	/* The headers' fields. */
+	if (primary->header_size != backup->header_size)
+		return 0;
+	if (primary->first != backup->first)
+		return 0;
+	if (primary->last != backup->last)
+		return 0;
+	if (primary->slots != backup->slots)
+		return 0;
+	if (primary->entry_size != backup->entry_size)
+		return 0;
+
+	/* The disk's GUID. */
+	differs = memcmp(primary->header + 56, backup->header + 56, 16);
+	if (differs != 0)
+		return 0;
+
+	/* The entry arrays. */
+	differs = memcmp(primary->entries, backup->entries, primary->bytes);
+	if (differs != 0)
+		return 0;
+
+	/* The copies agree. */
+	return 1;
+}
+
+/*
+ * Writes one GPT copy, its entries first and then its header, flushes, and
+ * reads both back.  Every write of a copy goes through here.
+ */
+static int
+write_copy(
+	struct dp_table *t,
+	const struct dp_copy *c,
+	const uint8_t *header,
+	const uint8_t *entries)
+{
+	int error;
+
+	/* The entries, which the header's checksum covers. */
+	error = t->io.write(t->io.context, c->table_lba * t->io.sector_size, entries, c->bytes);
+	if (error != 0)
+		return error;
+
+	/* The header, which makes the entries the copy's. */
+	error = t->io.write(t->io.context, c->lba * t->io.sector_size, header, t->io.sector_size);
+	if (error != 0)
+		return error;
+
+	/* Forces both to the medium. */
+	error = t->io.flush(t->io.context);
+	if (error != 0)
+		return error;
+
+	/* Reads the header back. */
+	error = unchanged(t, c->lba, header, t->io.sector_size);
+	if (error != 0)
+		return error;
+
+	/* Reads the entries back. */
+	error = unchanged(t, c->table_lba, entries, c->bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the copy is on the medium as written. */
+	return 0;
+}
+
+/*
+ * Looks at the copy of one index, 0 the primary and 1 the backup, into its
+ * view, and records its state.  Returns ENOMEM, or 0 once the copy is judged.
+ */
+static int
+inspect_copy(
+	struct dp_repair *repair,
+	unsigned index,
+	const struct dp_io *io,
+	const uint8_t *mbr)
+{
+	struct dp_table *view;
+	struct dp_copy *copy;
+	uint64_t lba;
+	int error;
+
+	/* The view holds only this copy of the table. */
+	view = &repair->view[index];
+	view->io = *io;
+	view->format = DP_GPT;
+	view->selected = index;
+
+	/* It keeps its own copy of the MBR, for the check before a write. */
+	view->mbr = malloc(io->sector_size);
+	if (view->mbr == NULL)
+		return ENOMEM;
+	memcpy(view->mbr, mbr, io->sector_size);
+
+	/* Reads the copy where it belongs. */
+	copy = &view->copy[index];
+	lba = 1;
+	if (index == 1)
+		lba = io->sectors - 1;
+	error = load_copy(io, lba, copy);
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* A copy whose header or checksum does not hold. */
+	if (error == EINVAL) {
+		repair->state[index] = DP_COPY_HEADER_BAD;
+		if (copy->entries != NULL)
+			repair->state[index] = DP_COPY_ENTRIES_BAD;
+		return 0;
+	}
+
+	/* A copy that cannot be read, or whose array is larger than the reader takes. */
+	if (error != 0) {
+		repair->state[index] = DP_COPY_UNREADABLE;
+		repair->read_error[index] = error;
+		return 0;
+	}
+
+	/* Allocates the entry array the view shows. */
+	view->slots = copy->slots;
+	view->edited = malloc(copy->bytes);
+	if (view->edited == NULL)
+		return ENOMEM;
+
+	/* Allocates the partitions it names. */
+	view->parts = calloc(view->slots, sizeof(*view->parts));
+	if (view->parts == NULL)
+		return ENOMEM;
+
+	/* Reads the entries, which must also follow the rules. */
+	memcpy(view->edited, copy->entries, copy->bytes);
+	error = parse_parts(view, view->edited);
+	if (error != 0) {
+		repair->state[index] = DP_COPY_RECORDS_BAD;
+		view->count = 0;
+		return 0;
+	}
+
+	/* Succeeded: the copy is valid. */
+	repair->state[index] = DP_COPY_VALID;
+	return 0;
+}
+
+/*
+ * Sets the verdict from the MBR and the two copies.  The refusals are tried
+ * in order, and the first that applies is the one reported.
+ */
+static void
+judge_repair(
+	struct dp_repair *repair,
+	const struct dp_table *protective_record,
+	int mbr_error,
+	unsigned protective,
+	unsigned hybrid)
+{
+	unsigned rows;
+	unsigned index;
+	unsigned valid;
+	int refused;
+	int same;
+
+	/* Counts the protective records, whatever the sector's signature says. */
+	rows = 0;
+	for (index = 0; index < 4; index++) {
+		if (protective_record->mbr[446 + index * 16 + 4] == 0xee)
+			rows++;
+	}
+
+	/* A disk without a protective record has no GPT. */
+	if (rows == 0) {
+		refuse_repair(repair, EOPNOTSUPP, "This is not a GPT disk.");
+		return;
+	}
+
+	/* A protective MBR without its signature, malformed or doubled is left alone. */
+	if (mbr_error != 0 || protective != 1) {
+		refuse_repair(repair, EINVAL, "The protective MBR is damaged; this tool does not repair it.");
+		return;
+	}
+
+	/* So is a hybrid one, or one that does not say the disk's size. */
+	if (hybrid != 0 || (protective_record->restrictions & DP_UNSUPPORTED) != 0) {
+		refuse_repair(repair, EOPNOTSUPP, "The protective MBR is a hybrid one or does not match the disk's size.");
+		return;
+	}
+
+	/* A copy made for a disk of another size says so. */
+	for (index = 0; index < 2; index++) {
+		refused = foreign_copy(repair, index);
+		if (refused) {
+			refuse_repair(repair, EOPNOTSUPP, "The partition table belongs to a disk of another size.");
+			return;
+		}
+	}
+
+	/* A layout the writer cannot copy is refused. */
+	for (index = 0; index < 2; index++) {
+		refused = layout_refused(repair, index);
+		if (refused) {
+			refuse_repair(repair, EOPNOTSUPP, "The layout of a copy is not one this tool rewrites.");
+			return;
+		}
+	}
+
+	/* So is an entry array that is not where it belongs: boot code may sit there. */
+	for (index = 0; index < 2; index++) {
+		refused = entries_misplaced(repair, index);
+		if (refused) {
+			refuse_repair(repair, EOPNOTSUPP,
+			    "A partition entry array is not in its usual place; this tool does not write over what may be there.");
+			return;
+		}
+	}
+
+	/* A copy that could not be read might be the good one. */
+	for (index = 0; index < 2; index++) {
+		if (repair->state[index] == DP_COPY_UNREADABLE) {
+			refuse_repair(repair, EIO, "A copy of the partition table cannot be read.");
+			return;
+		}
+	}
+
+	/* Counts the valid copies, which are the only ones to copy from. */
+	valid = 0;
+	for (index = 0; index < 2; index++) {
+		if (repair->state[index] == DP_COPY_VALID)
+			valid++;
+	}
+
+	/* Refuses a disk with none. */
+	if (valid == 0) {
+		refuse_repair(repair, EINVAL, "Neither copy of the partition table is valid, so there is nothing to copy from.");
+		return;
+	}
+
+	/* One valid copy repairs the other. */
+	if (valid == 1) {
+		repair->verdict = DP_REPAIR_ONE;
+		return;
+	}
+
+	/* Two valid copies either agree or differ. */
+	same = copies_same(&repair->view[0].copy[0], &repair->view[1].copy[1]);
+	repair->verdict = DP_REPAIR_DIFFERENT;
+	if (same)
+		repair->verdict = DP_REPAIR_SAME;
+}
+
+/* Records a refusal. */
+static void
+refuse_repair(
+	struct dp_repair *repair,
+	int refusal,
+	const char *reason)
+{
+	/* The verdict, the errno value and the sentence. */
+	repair->verdict = DP_REPAIR_REFUSED;
+	repair->refusal = refusal;
+	repair->reason = reason;
+}
+
+/*
+ * Says whether a copy's header was made for a disk of another size: a valid
+ * one that does not name the other copy's place on this disk, or one whose
+ * signature and checksum hold but which names sectors past this disk's end.
+ */
+static int
+foreign_copy(
+	const struct dp_repair *repair,
+	unsigned index)
+{
+	const struct dp_table *view;
+	const struct dp_copy *copy;
+	const uint8_t *header;
+	uint8_t checked[4096];
+	uint32_t size;
+	uint32_t crc;
+	int differs;
+
+	/* The copy and the disk it was read from. */
+	view = &repair->view[index];
+	copy = &view->copy[index];
+
+	/* A valid primary names the last sector as the backup's place. */
+	if (repair->state[index] == DP_COPY_VALID) {
+		if (index == 0 && copy->alternate != view->io.sectors - 1)
+			return 1;
+		return 0;
+	}
+
+	/* Only a header that was read and rejected can name sectors past the end. */
+	if (repair->state[index] != DP_COPY_HEADER_BAD)
+		return 0;
+	header = copy->header;
+
+	/* It must be a GPT header: signature and a size that fits. */
+	differs = memcmp(header, "EFI PART", 8);
+	if (differs != 0)
+		return 0;
+	size = get32(header + 12);
+	if (size < 92 || size > view->io.sector_size)
+		return 0;
+
+	/* Its checksum must hold. */
+	memcpy(checked, header, size);
+	put32(checked + 16, 0);
+	crc = dp_crc32(checked, size);
+	if (crc != get32(header + 16))
+		return 0;
+
+	/* The other copy or the usable area lies past the disk's end. */
+	if (get64(header + 32) >= view->io.sectors)
+		return 1;
+	if (get64(header + 48) >= view->io.sectors)
+		return 1;
+
+	/* The header is damaged in some other way. */
+	return 0;
+}
+
+/*
+ * Says whether a valid copy has a layout the writer does not copy, or a
+ * copy's array is larger than the reader takes.
+ */
+static int
+layout_refused(
+	const struct dp_repair *repair,
+	unsigned index)
+{
+	const struct dp_table *view;
+	const struct dp_copy *copy;
+	uint64_t blocks;
+	uint64_t sectors;
+
+	/* The reader does not take an array this large. */
+	if (repair->state[index] == DP_COPY_UNREADABLE && repair->read_error[index] == EOPNOTSUPP)
+		return 1;
+
+	/* Only a copy that could be copied has a layout to check. */
+	if (repair->state[index] != DP_COPY_VALID)
+		return 0;
+	view = &repair->view[index];
+	copy = &view->copy[index];
+
+	/* The header and entries the writer knows, and an array of whole sectors. */
+	if (copy->header_size != 92)
+		return 1;
+	if (copy->entry_size != 128)
+		return 1;
+	if (copy->bytes % view->io.sector_size != 0)
+		return 1;
+
+	/* The other copy's array must fit in its place without reaching the data. */
+	blocks = copy->bytes / view->io.sector_size;
+	sectors = view->io.sectors;
+	if (index == 0) {
+		if (blocks >= sectors - 1 || copy->last >= sectors - 1 - blocks)
+			return 1;
+	} else {
+		if (2 + blocks > copy->first)
+			return 1;
+	}
+
+	/* The layout can be copied. */
+	return 0;
+}
+
+/*
+ * Says whether a copy's entry array is elsewhere than in its usual place:
+ * sectors 2 on for the primary, just below the last sector for the backup.
+ */
+static int
+entries_misplaced(
+	const struct dp_repair *repair,
+	unsigned index)
+{
+	const struct dp_table *view;
+	const struct dp_table *other;
+	const struct dp_copy *copy;
+	uint64_t table_lba;
+	uint64_t blocks;
+	uint64_t fixed;
+	uint32_t sector_size;
+	size_t bytes;
+	int differs;
+
+	/* The copy and the other one, whose size a damaged header borrows. */
+	view = &repair->view[index];
+	copy = &view->copy[index];
+	other = &repair->view[1 - index];
+	sector_size = view->io.sector_size;
+
+	/* A header that holds says where its array is and how large it is. */
+	if (repair->state[index] == DP_COPY_UNREADABLE)
+		return 0;
+	table_lba = copy->table_lba;
+	bytes = copy->bytes;
+
+	/* A damaged header is believed only for where it points, never for a size. */
+	if (repair->state[index] == DP_COPY_HEADER_BAD) {
+		differs = memcmp(copy->header, "EFI PART", 8);
+		if (differs != 0)
+			return 0;
+		table_lba = get64(copy->header + 72);
+		bytes = 0;
+		if (repair->state[1 - index] == DP_COPY_VALID)
+			bytes = other->copy[1 - index].bytes;
+	}
+
+	/* The primary's array starts right after its header. */
+	if (index == 0) {
+		if (table_lba != 2)
+			return 1;
+		return 0;
+	}
+
+	/* Without a size, the backup's place is not known; no copy is valid then. */
+	if (bytes == 0)
+		return 0;
+
+	/* The backup's array ends right below its header. */
+	blocks = (bytes + sector_size - 1) / sector_size;
+	fixed = view->io.sectors - 1 - blocks;
+	if (table_lba != fixed)
+		return 1;
+
+	/* It is where it belongs. */
+	return 0;
+}
+
+/* Says whether two runs of sectors share a sector. */
+static int
+ranges_meet(
+	uint64_t first,
+	uint64_t length,
+	uint64_t other,
+	uint64_t other_length)
+{
+	/* Neither ends before the other begins. */
+	if (first < other + other_length && other < first + length)
+		return 1;
+
+	/* They are apart. */
 	return 0;
 }

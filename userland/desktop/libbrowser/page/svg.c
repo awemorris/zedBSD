@@ -48,7 +48,7 @@
  * its spaces, with each newline and tab as one space (a <g>'s xml:space does
  * not reach it); the text of a CDATA section is drawn as any other.
  * Positions per character, rotate,
- * textLength, text on a path, the page's web fonts, kerning and shaping are
+ * textLength, text on a path, the page's web fonts and shaping are
  * not done.  A hit test takes a character's cell (its advance by the font's
  * height), not its ink.
  *
@@ -262,6 +262,8 @@ struct svg_style {
 	enum svg_baseline align;
 	/* visibility is hidden (or collapse): its own paints are not drawn, though its children's may be. */
 	int invisible;
+	/* pointer-events (css_pointer): which of its own paints a hit test finds. */
+	int pointer;
 	/* The id of the paint server (a gradient) the fill and the stroke name with a url(); empty for a plain paint. */
 	char fill_ref[SVG_REF_MAX];
 	char stroke_ref[SVG_REF_MAX];
@@ -422,6 +424,16 @@ struct svg_source {
 	float height;
 };
 
+/* The most pictures of data: URLs a picture of its own document keeps while it is drawn (more are not drawn). */
+#define SVG_EMBEDDED_MAX 64
+
+/* The pictures the <image>s of a picture of its own document hold in data: URLs, decoded as the drawing meets them. */
+struct svg_embedded {
+	const struct dom_element *elements[SVG_EMBEDDED_MAX];
+	struct img_bitmap bitmaps[SVG_EMBEDDED_MAX];
+	int count;
+};
+
 /* What one picture's drawing has done so far: the <use> and clip paths being drawn, and its totals. */
 struct svg_run {
 	const struct dom_element *uses[SVG_USE_DEPTH];
@@ -496,6 +508,8 @@ struct svg_run {
 	int covering;
 	/* The page whose SVG documents a use may name by URL (NULL: a use names an element of its own document only). */
 	struct page *page;
+	/* The pictures the document holds itself, when it is drawn as an image and has no page to fetch with (NULL otherwise). */
+	struct svg_embedded *embedded;
 	/*
 	 * A hit test instead of a drawing (hit_mode): the point, in the bitmap's
 	 * pixels; whether the shape being filled covers it; and the element drawn
@@ -761,6 +775,8 @@ static void svg_matrix_give(const struct svg_matrix *matrix, float values[6]);
 static void svg_empty_box(const struct dom_element *element, const struct svg_style *style, float box[4]);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static const struct img_bitmap *svg_embedded_picture(struct svg_embedded *embedded, const struct dom_element *element);
+static void svg_embedded_free(struct svg_embedded *embedded);
 static int svg_image_rect(const struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], const struct img_bitmap **bitmap_out, float natural_out[4]);
 static int svg_draw_image(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_image_reduce(const struct img_bitmap *bitmap, float wide, float tall, struct img_bitmap *reduced);
@@ -818,6 +834,7 @@ static int svg_hex_digit(char byte);
 static const struct dom_element *svg_find_fragment(const struct dom_node *node, const char *fragment);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
+static uint64_t svg_hash_shape(uint64_t hash, const struct css_shape *shape);
 static int svg_is_paint_def(const struct dom_element *element);
 static int svg_has_paint_defs(const struct dom_node *first, int depth);
 static int svg_digest_defs_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
@@ -890,6 +907,7 @@ static int svg_draw_viewport(struct svg_canvas *canvas, const struct dom_element
 static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity, int blend);
 static void svg_blend_pixel(float *pixel, const float *source, float cover, int blend);
 static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *model);
+static int svg_cpu_ready(struct svg_canvas *canvas);
 static void svg_cpu_drop(struct svg_canvas *layer);
 static int svg_cpu_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static void svg_cpu_row(void *context, int row, int left, int right, const float *coverage);
@@ -924,6 +942,7 @@ static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_text_color_glyph(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, float size, uint32_t code_point);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_text_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], int *has);
+static void svg_pointer_paints(struct svg_style *style);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_has_markers(const struct dom_element *element, const struct svg_style *style);
 static int svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -1475,6 +1494,7 @@ svg_style_start(
 	style->baseline = SVG_BASELINE_AUTO;
 	style->align = SVG_BASELINE_AUTO;
 	style->invisible = 0;
+	style->pointer = CSS_POINTER_AUTO;
 	style->fill_ref[0] = '\0';
 	style->stroke_ref[0] = '\0';
 	style->marker_start[0] = '\0';
@@ -1625,6 +1645,10 @@ svg_render(
 
 	svg_style_start(svg, paint, stretch, &run, &style);
 
+	/* An image has no page to fetch pictures with, but may hold some itself (without room, they are not drawn). */
+	if (stretch && hit == NULL && run.page == NULL)
+		run.embedded = calloc(1, sizeof(*run.embedded));
+
 	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end (a hit test's is not faded). */
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
@@ -1703,6 +1727,8 @@ svg_render(
 	}
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_embedded_free(run.embedded);
+	run.embedded = NULL;
 	svg_tiles_free(&run);
 	while (run.spare_count > 0) {
 		run.spare_count--;
@@ -2467,6 +2493,8 @@ svg_image_rect(
 	bitmap = NULL;
 	if (run != NULL && run->page != NULL)
 		bitmap = page_svg_image(run->page, element);
+	else if (run != NULL && run->embedded != NULL)
+		bitmap = svg_embedded_picture(run->embedded, element);
 	natural[0] = 0.0f;
 	natural[1] = 0.0f;
 	natural[2] = 0.0f;
@@ -2502,7 +2530,8 @@ svg_image_rect(
  * Draws an <image>: the picture its href names, as the page fetched it, in
  * the rectangle of x, y, width and height (auto: the picture's size, or its
  * ratio with the other side), placed there by preserveAspectRatio.  A picture
- * of an <img> draws none: it has no page to fetch with.
+ * of an <img> has no page to fetch with: it draws the ones it holds itself, in
+ * data: URLs.
  */
 static int
 svg_draw_image(
@@ -2532,7 +2561,7 @@ svg_draw_image(
 
 	/* Hidden, part of a clip path's geometry or of a picture that fetches nothing: not drawn. */
 	if (style->invisible ||
-	    canvas->run->page == NULL ||
+	    (canvas->run->page == NULL && canvas->run->embedded == NULL) ||
 	    canvas->run->clip_count > canvas->run->mask_count)
 		return 0;
 
@@ -2548,7 +2577,7 @@ svg_draw_image(
 		covered = 0;
 		if (error == 0)
 			covered = svg_shape_covers(&shape, canvas->run->hit_x, canvas->run->hit_y, SVG_NONZERO);
-		if (covered)
+		if (covered && style->pointer != CSS_POINTER_NONE)
 			canvas->run->hit = canvas->run->use_count > 0 ? canvas->run->uses[0] : element;
 		free(shape.points);
 		return error;
@@ -2595,6 +2624,80 @@ svg_draw_image(
 	free(shape.points);
 	free(reduced.pixels);
 	return error;
+}
+
+/*
+ * Gives the picture an <image> of an svg drawn as an image names by a data:
+ * URL, decoded the first time it is asked for (a raster format; an SVG
+ * document inside another is not drawn); NULL for any other location and for
+ * one that does not decode.
+ */
+static const struct img_bitmap *
+svg_embedded_picture(
+	struct svg_embedded *embedded,
+	const struct dom_element *element)
+{
+	struct img_bitmap *bitmap;
+	struct net_data data;
+	struct net_url url;
+	struct wb_buffer buffer;
+	const char *text;
+	int index;
+	int error;
+
+	/* One met before, whether or not it decoded. */
+	for (index = 0; index < embedded->count; index++) {
+		if (embedded->elements[index] == element)
+			return embedded->bitmaps[index].pixels != NULL ? &embedded->bitmaps[index] : NULL;
+	}
+	if (embedded->count == SVG_EMBEDDED_MAX)
+		return NULL;
+
+	/* A place of its own, empty unless it decodes. */
+	bitmap = &embedded->bitmaps[embedded->count];
+	embedded->elements[embedded->count] = element;
+	embedded->count++;
+
+	/* Only a data: URL is read. */
+	wb_buffer_init(&buffer);
+	text = svg_href(element, &buffer);
+	if (text == NULL || strncmp(text, "data:", 5U) != 0) {
+		wb_buffer_release(&buffer);
+		return NULL;
+	}
+	error = net_url_parse(text, strlen(text), NULL, &url);
+	wb_buffer_release(&buffer);
+	if (error != 0)
+		return NULL;
+	error = net_data_parse(&url, &data);
+	net_url_release(&url);
+	if (error != 0)
+		return NULL;
+
+	/* Its pixels. */
+	error = img_decode(data.body.data, data.body.length, bitmap);
+	net_data_release(&data);
+	if (error != 0) {
+		memset(bitmap, 0, sizeof(*bitmap));
+		return NULL;
+	}
+
+	/* Succeeded: the picture's bitmap. */
+	return bitmap->pixels != NULL ? bitmap : NULL;
+}
+
+/* Frees the pictures the document held (NULL: none). */
+static void
+svg_embedded_free(
+	struct svg_embedded *embedded)
+{
+	int index;
+
+	if (embedded == NULL)
+		return;
+	for (index = 0; index < embedded->count; index++)
+		img_bitmap_release(&embedded->bitmaps[index]);
+	free(embedded);
 }
 
 /*
@@ -2685,7 +2788,8 @@ svg_draw_element(
 	int error;
 
 	/* A shape with neither a fill, a stroke nor markers draws nothing. */
-	if (style->fill_none && style->stroke_none && !svg_has_markers(element, style))
+	if (style->fill_none && style->stroke_none && !svg_has_markers(element, style) &&
+	    (!canvas->run->hit_mode || style->pointer <= CSS_POINTER_VISIBLE_PAINTED))
 		return 0;
 	memset(&shape, 0, sizeof(shape));
 
@@ -2704,6 +2808,47 @@ svg_draw_element(
 	error = svg_paint_shape(canvas, element, &shape, matrix, style);
 	free(shape.points);
 	return error;
+}
+
+/*
+ * Makes the paints of a style the ones its pointer-events lets a hit test
+ * find: a fill or a stroke it names counts even when none is painted, and
+ * one it leaves out does not.
+ */
+static void
+svg_pointer_paints(
+	struct svg_style *style)
+{
+	int filled;
+	int stroked;
+
+	/* What is painted counts for the other values. */
+	switch (style->pointer) {
+	case CSS_POINTER_VISIBLE_FILL:
+	case CSS_POINTER_FILL:
+		filled = 1;
+		stroked = 0;
+		break;
+	case CSS_POINTER_VISIBLE_STROKE:
+	case CSS_POINTER_STROKE:
+		filled = 0;
+		stroked = 1;
+		break;
+	case CSS_POINTER_VISIBLE:
+	case CSS_POINTER_ALL:
+	case CSS_POINTER_BOUNDING_BOX:
+		filled = 1;
+		stroked = 1;
+		break;
+	default:
+		return;
+	}
+
+	/* A plain paint stands for each one, whatever paints it. */
+	style->fill_ref[0] = '\0';
+	style->stroke_ref[0] = '\0';
+	style->fill_none = !filled;
+	style->stroke_none = !stroked;
 }
 
 /* Fills and then strokes a shape's outline with an element's paints; a hit test notes the element when the outline covers its point. */
@@ -2726,6 +2871,7 @@ svg_paint_shape(
 	float bbox[4];
 	float scale;
 	float reach;
+	int touched;
 	int error;
 	struct svg_style hit_style;
 	struct svg_gradient gradient;
@@ -2736,12 +2882,19 @@ svg_paint_shape(
 	if (style->invisible)
 		return 0;
 
+	/* What opts out of the pointer is not hit either (it still gives a clip path its shape, and has a place). */
+	touched = canvas->run->hit_mode && canvas->run->find == NULL && canvas->run->clip_count <= canvas->run->mask_count;
+	if (touched && style->pointer == CSS_POINTER_NONE)
+		return 0;
+
 	/* A hit test finds a paint that is not none however faint it is drawn: the opacities do not count. */
 	if (canvas->run->hit_mode) {
 		hit_style = *style;
 		hit_style.fill_opacity = 1.0f;
 		hit_style.stroke_opacity = 1.0f;
 		hit_style.opacity = 1.0f;
+		if (touched)
+			svg_pointer_paints(&hit_style);
 		style = &hit_style;
 	}
 	error = 0;
@@ -3320,6 +3473,7 @@ svg_text_color_glyph(
 	struct img_bitmap picture;
 	struct img_bitmap reduced;
 	struct text_glyph glyph;
+	struct text_font inked;
 	struct text_system *system;
 	const uint32_t *words;
 	uint32_t word;
@@ -3327,6 +3481,7 @@ svg_text_color_glyph(
 	uint32_t alpha_byte;
 	uint32_t channel;
 	uint32_t paint_color;
+	uint32_t ink;
 	unsigned shift;
 	size_t count;
 	size_t index;
@@ -3346,13 +3501,15 @@ svg_text_color_glyph(
 	if (style->invisible)
 		return 0;
 
-	/* Resolves the effective alpha from fill, or from stroke when fill is none. */
+	/* Resolves the effective alpha from fill, or from stroke when fill is none (a reference leaves the layers black). */
+	ink = 0xff000000U;
 	if (!style->fill_none) {
 		if (style->fill_ref[0] != '\0') {
 			color_alpha = 1.0f;
 		} else {
 			paint_color = style->fill_current ? style->color : style->fill;
 			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+			ink |= paint_color & 0xffffffU;
 		}
 		alpha = style->opacity * style->fill_opacity * color_alpha;
 	} else if (!style->stroke_none) {
@@ -3361,6 +3518,7 @@ svg_text_color_glyph(
 		} else {
 			paint_color = style->stroke_current ? style->color : style->stroke;
 			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+			ink |= paint_color & 0xffffffU;
 		}
 		alpha = style->opacity * style->stroke_opacity * color_alpha;
 	} else {
@@ -3384,7 +3542,9 @@ svg_text_color_glyph(
 
 	/* Fetches the color bitmap from the text cache (stays live until font_cache_clear). */
 	system = text->run->text;
-	error = text_glyph(system, font, code_point, 1, &glyph);
+	inked = *font;
+	inked.ink = ink;
+	error = text_glyph(system, &inked, code_point, 1, &glyph);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : 0;
 	if (!glyph.colored || glyph.bitmap == NULL || glyph.width <= 0 || glyph.height <= 0)
@@ -3473,21 +3633,20 @@ svg_text_glyph(
 	const struct text_font *font,
 	const struct text_metrics *vertical,
 	float size,
-	uint32_t code_point,
-	size_t units)
+	struct text_shape_walk *walk,
+	const struct text_shaped *shaped)
 {
-	struct text_system *system;
 	struct text_glyph glyph;
 	struct svg_matrix around;
 	struct svg_matrix turned;
 	const struct svg_matrix *turn;
 	float advance;
 	float scale;
+	float pen;
 	int error;
 
-	/* The advance, at the font's size scaled to the text's. */
-	system = text->run->text;
-	error = text_glyph(system, font, code_point, 0, &glyph);
+	/* The advance, at the font's size scaled to the text's, with the kerning of the character after it. */
+	error = text_shaped_glyph(walk, shaped, &glyph);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : 0;
 	advance = (float)glyph.advance_units / 64.0f * size / font->size;
@@ -3499,7 +3658,7 @@ svg_text_glyph(
 	/* A box that records its characters keeps this one where the pen is. */
 	if (text->chars != NULL) {
 		scale = size / font->size;
-		error = svg_text_record(text, units, advance, (float)vertical->ascent * scale, (float)vertical->descent * scale);
+		error = svg_text_record(text, shaped->units, advance, (float)vertical->ascent * scale, (float)vertical->descent * scale);
 		if (error != 0)
 			return error;
 	}
@@ -3514,9 +3673,11 @@ svg_text_glyph(
 			text->matrix = &turned;
 		}
 	}
-	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, code_point, &glyph, advance, turn);
+	pen = text->x;
+	text->x += (float)glyph.place_units / 64.0f * size / font->size;
+	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, shaped->code_point, &glyph, advance, turn);
 	text->matrix = text->base;
-	text->x += advance;
+	text->x = pen + advance;
 	return error;
 }
 
@@ -3814,7 +3975,9 @@ svg_text_font(
 {
 	const void *families[CSS_FAMILIES_MAX];
 	const struct css_style *computed;
+	struct text_variation variation;
 	uint64_t serial;
+	float optical;
 	float size;
 	int language;
 	int count;
@@ -3838,6 +4001,7 @@ svg_text_font(
 	if (computed == NULL)
 		return;
 	font->slant = computed->font_italic;
+	layout_font_features(computed, font);
 	count = text_family_count(run->text);
 	if (count == 0)
 		return;
@@ -3848,7 +4012,11 @@ svg_text_font(
 		if (((computed->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, style->font_weight, computed->font_italic, font, &serial);
+	optical = 0.0f;
+	if ((computed->font_non_shorthand & CSS_FONT_OPTICAL_NONE) == 0)
+		optical = layout_optical_size(computed->font_size);
+	layout_font_variation(computed->font_stretch, optical, computed->font_variation_settings, &variation);
+	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, computed->font_palettes, style->font_weight, computed->font_italic, &variation, font, &serial);
 }
 
 /*
@@ -3962,7 +4130,7 @@ svg_text_chars(
 		if (shaped.units > 0U)
 			error = svg_text_step(text, style);
 		if (error == 0)
-			error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point, shaped.units);
+			error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, &walk, &shaped);
 
 		/* The characters it covers, a surrogate pair as one. */
 		for (at = shaped.offset; at < shaped.offset + shaped.units; at++) {
@@ -4161,7 +4329,7 @@ svg_text_layout(
  * alignment-baseline; spaces are kept when xml:space of the <text> or of a
  * <tspan> is "preserve" (a <g>'s is not inherited) or CSS white-space keeps
  * them, and folded otherwise; CDATA sections are text.  Text on a path,
- * kerning and shaping are not done.
+ * shaping is not done past what text_shape_next gives.
  */
 static int
 svg_draw_text(
@@ -8575,7 +8743,14 @@ svg_cpu_fill(
 	const struct svg_source *source)
 {
 	struct svg_row_context context;
+	int error;
 
+	/* The first shape on a layer makes its pixels. */
+	error = svg_cpu_ready(canvas);
+	if (error != 0)
+		return error;
+
+	/* The rows the shape touches. */
 	context.canvas = canvas;
 	context.color = color;
 	context.alpha = alpha;
@@ -9222,6 +9397,7 @@ svg_css_apply(
 		style->font_weight = computed->font_weight;
 	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
 	style->invisible = computed->visibility != 0;
+	style->pointer = computed->pointer_events;
 	/* The lengths of its shape: svg_geometry holds the first seven in order, and the width and height follow them. */
 	memcpy(style->geometry, computed->svg_geometry, sizeof(computed->svg_geometry));
 	style->geometry[SVG_GEOMETRY_WIDTH] = computed->width;
@@ -9246,6 +9422,7 @@ svg_hash_paint(
 	uint64_t hash,
 	const struct css_style *computed)
 {
+	uint32_t optical_none;
 	int none;
 	int contents;
 	int index;
@@ -9263,11 +9440,7 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->marker_mid_url, sizeof(computed->marker_mid_url));
 	hash = svg_hash_bytes(hash, &computed->marker_end_url, sizeof(computed->marker_end_url));
 	hash = svg_hash_bytes(hash, &computed->clip_url, sizeof(computed->clip_url));
-	hash = svg_hash_bytes(hash, &computed->clip_shape, sizeof(computed->clip_shape));
-	if (computed->clip_shape != NULL) {
-		hash = svg_hash_bytes(hash, &computed->clip_shape->kind, sizeof(computed->clip_shape->kind));
-		hash = svg_hash_bytes(hash, &computed->clip_shape->box, sizeof(computed->clip_shape->box));
-	}
+	hash = svg_hash_shape(hash, computed->clip_shape);
 	hash = svg_hash_bytes(hash, &computed->mask_image, sizeof(computed->mask_image));
 	hash = svg_hash_bytes(hash, &computed->fill_opacity, sizeof(computed->fill_opacity));
 	hash = svg_hash_bytes(hash, &computed->stroke_opacity, sizeof(computed->stroke_opacity));
@@ -9293,8 +9466,15 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
 	hash = svg_hash_bytes(hash, &computed->font_italic, sizeof(computed->font_italic));
+	hash = svg_hash_bytes(hash, &computed->font_adjust_metric, sizeof(computed->font_adjust_metric));
+	hash = svg_hash_bytes(hash, &computed->font_adjust, sizeof(computed->font_adjust));
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
+	hash = svg_hash_bytes(hash, computed->font_palettes, sizeof(computed->font_palettes));
+	hash = svg_hash_bytes(hash, &computed->font_stretch, sizeof(computed->font_stretch));
+	optical_none = computed->font_non_shorthand & CSS_FONT_OPTICAL_NONE;
+	hash = svg_hash_bytes(hash, &optical_none, sizeof(optical_none));
+	hash = svg_hash_string(hash, computed->font_variation_settings);
 	for (index = 0; index < computed->family_count; index++)
 		hash = svg_hash_string(hash, computed->families[index]);
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));
@@ -9787,6 +9967,33 @@ svg_hash_bytes(
 		hash ^= (uint64_t)bytes[index];
 		hash *= 1099511628211ULL;
 	}
+	return hash;
+}
+
+/*
+ * Hashes a basic shape by what it says (a transition's shapes are shared values a sweep frees, so that another may later be
+ * where one was): its fields but where its parts are, and the parts.
+ */
+static uint64_t
+svg_hash_shape(
+	uint64_t hash,
+	const struct css_shape *shape)
+{
+	struct css_shape fields;
+
+	if (shape == NULL)
+		return svg_hash_bytes(hash, &shape, sizeof(shape));
+	memcpy(&fields, shape, sizeof(fields));
+	fields.points = NULL;
+	fields.commands = NULL;
+	fields.path_data = NULL;
+	hash = svg_hash_bytes(hash, &fields, sizeof(fields));
+	if (shape->point_count != 0U)
+		hash = svg_hash_bytes(hash, shape->points, (size_t)shape->point_count * sizeof(*shape->points));
+	if (shape->command_count != 0U)
+		hash = svg_hash_bytes(hash, shape->commands, (size_t)shape->command_count * sizeof(*shape->commands));
+	if (shape->path_data != NULL)
+		hash = svg_hash_bytes(hash, shape->path_data, strlen(shape->path_data));
 	return hash;
 }
 
@@ -11673,6 +11880,15 @@ svg_filter_layer(
 	if (image.pixels == NULL && filled)
 		return 0;
 
+	/* A filter may paint where nothing was drawn. */
+	if (image.pixels != NULL) {
+		error = svg_cpu_ready(layer);
+		if (error != 0) {
+			svg_filter_image_free(&image);
+			return error;
+		}
+	}
+
 	/* What was drawn goes, and the filtered picture takes its place. */
 	for (row = layer->top; row < layer->bottom && layer->left < layer->right; row++)
 		memset(&layer->pixels[((size_t)row * (size_t)layer->width + (size_t)layer->left) * 4U], 0,
@@ -12861,12 +13077,16 @@ page_svg_clip_cover(
 	return error;
 }
 
-/* The CPU sink's apart: allocates a transparent canvas of the size of another. */
+/*
+ * The CPU sink's apart: a transparent canvas of the size of another.  Its pixels are made when it is first drawn on
+ * (svg_cpu_ready): a layer that only holds other layers has none while they are drawn.
+ */
 static int
 svg_cpu_apart(
 	struct svg_canvas *canvas,
 	const struct svg_canvas *model)
 {
+	/* The model's size and where it draws, with nothing drawn. */
 	canvas->width = model->width;
 	canvas->height = model->height;
 	canvas->run = model->run;
@@ -12877,19 +13097,42 @@ svg_cpu_apart(
 	canvas->bottom = 0;
 	canvas->left = model->width;
 	canvas->right = 0;
+	canvas->pixels = NULL;
+	canvas->coverage = NULL;
+
+	/* Succeeded: the canvas is empty. */
+	return 0;
+}
+
+/* Makes the transparent pixels and the coverage row of a canvas that has none, from a layer let go when there is one. */
+static int
+svg_cpu_ready(
+	struct svg_canvas *canvas)
+{
+	/* The canvas was drawn on before. */
+	if (canvas->pixels != NULL)
+		return 0;
+
+	/* The pixels of a layer let go, which are all of the picture's size and cleared. */
 	if (canvas->run->spare_count > 0) {
 		canvas->run->spare_count--;
 		canvas->pixels = canvas->run->spare_pixels[canvas->run->spare_count];
 		canvas->coverage = canvas->run->spare_coverage[canvas->run->spare_count];
 		return 0;
 	}
-	canvas->pixels = calloc((size_t)model->width * (size_t)model->height * 4U, sizeof(float));
-	canvas->coverage = calloc((size_t)model->width + 2U, sizeof(float));
+
+	/* Or new ones. */
+	canvas->pixels = calloc((size_t)canvas->width * (size_t)canvas->height * 4U, sizeof(float));
+	canvas->coverage = calloc((size_t)canvas->width + 2U, sizeof(float));
 	if (canvas->pixels == NULL || canvas->coverage == NULL) {
 		free(canvas->pixels);
 		free(canvas->coverage);
+		canvas->pixels = NULL;
+		canvas->coverage = NULL;
 		return ENOMEM;
 	}
+
+	/* Succeeded: the canvas can be drawn on. */
 	return 0;
 }
 
@@ -13580,6 +13823,10 @@ page_svg_cover(
 	error = svg_cpu_apart(&shapes, &whole);
 	if (error == 0)
 		apart = 1;
+
+	/* Its pixels are read for the bitmap even when no shape is drawn. */
+	if (error == 0)
+		error = svg_cpu_ready(&shapes);
 	if (error == 0) {
 		run.front = 1;
 		error = svg_walk(&shapes, &svg->node, &matrix, &style, 0);
@@ -15320,6 +15567,7 @@ svg_cpu_join(
 	int bottom;
 	int row;
 	int column;
+	int error;
 
 	/* The rows and columns both have. */
 	left = layer->left;
@@ -15338,6 +15586,11 @@ svg_cpu_join(
 	}
 	if (top >= bottom || left >= right)
 		return 0;
+
+	/* The canvas may be a layer nothing was drawn on yet. */
+	error = svg_cpu_ready(canvas);
+	if (error != 0)
+		return error;
 	if (top < canvas->top)
 		canvas->top = top;
 	if (bottom > canvas->bottom)

@@ -1366,6 +1366,15 @@ expr_tail(
 			}
 			next->first = node;
 			next->second = expr_arguments(parser);
+
+			/* A direct eval's code may use super's properties where the call may. */
+			if (parser->context.super_property)
+				next->flags |= JS_FLAG_EVAL_SUPER;
+
+			/* And call super() where the call may. */
+			if (parser->context.super_call)
+				next->flags |= JS_FLAG_EVAL_SUPER_CALL;
+
 			node = next;
 			continue;
 		}

@@ -25,6 +25,14 @@
 
 #define CLOCK_MONOTONIC 1
 #define CLOCK_REALTIME  2
+#define CLOCK_PROCESS_CPUTIME_ID 3
+#define CLOCK_THREAD_CPUTIME_ID  4
+
+/*
+ * The processor-time clock of the thread with the given number, for a
+ * thread of the calling process.  Thread numbers stay below the bit.
+ */
+#define KERN_CLOCK_THREAD_CPUTIME 0x40000000
 #define TIMER_ABSTIME   1
 #define UTIME_NOW  1073741823L
 #define UTIME_OMIT 1073741822L

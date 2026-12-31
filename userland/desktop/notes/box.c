@@ -6,9 +6,8 @@
  */
 
 /*
- * The text box of Notes (ws175-p008 with ws079-p017): the box the words of
- * a line of the PDF are changed in, or the words put on a page are typed
- * in, over the page.
+ * The text box of Notes: the box the words of a line of the PDF are changed
+ * in, or the words put on a page are typed in, over the page.
  *
  * It is libkeiland's widget (kl_field for a line's words, kl_text_area for
  * the words put on a page, several lines), drawn by kl_ui on a canvas over
@@ -39,7 +38,7 @@
 #define BOX_FONT		KEILAND_DATADIR "/fonts/keiland.ttf"
 #define BOX_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
-/* The fonts tried in turn when the desktop's is missing (ws177-p012): the monospaced, then the fallbacks. */
+/* The fonts tried in turn when the desktop's is missing: the monospaced, then the fallbacks. */
 #define BOX_SECOND_FONT		KEILAND_DATADIR "/fonts/keiland-mono.ttf"
 #define BOX_THIRD_FONT		KEILAND_DATADIR "/fonts/keiland-fallback-mono.ttf"
 
@@ -76,9 +75,8 @@ notes_box_open(
 
 	/*
 	 * The widgets' state, made once.  The box is composed by its own
-	 * rectangle only, where the fingers' selection's bar and handles would
-	 * not show: a double tap keeps selecting the whole text (ws190-p002,
-	 * Future Work F-088).
+	 * rectangle only, where the fingers' selection's bar and handles
+	 * would not show: a double tap keeps selecting the whole text.
 	 */
 	if (box->ui == NULL) {
 		box->ui = kl_ui_create();
@@ -89,8 +87,8 @@ notes_box_open(
 
 	/*
 	 * The font, opened once: the desktop's, else the next font the system
-	 * has (ws177-p012: a missing keiland.ttf does not keep the box shut);
-	 * without any the failure is told again each time.
+	 * has (a missing keiland.ttf does not keep the box shut); without any
+	 * the failure is told again each time.
 	 */
 	if (!box->font_ready) {
 		error = box_font(box);
@@ -186,9 +184,9 @@ notes_box_draw(
 			 BOX_SHADOW_SOFT, BOX_SHADOW_COLOR);
 	kl_ui_begin(box->ui, now_us);
 	if (box->shape == NOTES_BOX_AREA)
-		reported = kl_text_area(box->ui, &style, BOX_WIDGET, &box->rect, &box->area, "Type here");
+		reported = kl_text_area(box->ui, &style, BOX_WIDGET, &box->rect, &box->area, kl_tr("Type here"));
 	else
-		reported = kl_field(box->ui, &style, BOX_WIDGET, &box->rect, &box->field, "Type the line");
+		reported = kl_field(box->ui, &style, BOX_WIDGET, &box->rect, &box->field, kl_tr("Type the line"));
 	box->again = kl_ui_end(box->ui, now_us);
 	box->reported |= reported;
 
@@ -243,8 +241,8 @@ notes_box_initial(
 }
 
 /*
- * Gives the box's widget a key as if it was pressed and released (the
- * menu's Undo and Redo, ws177-p013: its history takes the change back).
+ * Gives the box's widget a key as if it was pressed and released (the menu's
+ * Undo and Redo: its history takes the change back).
  */
 void
 notes_box_key(

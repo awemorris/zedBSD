@@ -73,7 +73,7 @@ struct ol_daemon_kind {
 	int (*begin)(struct ol_worker *worker);				/* the thread's start: 0, or errno (phase broken) */
 	void (*round)(struct ol_worker *worker, unsigned why, struct ol_outcome *outcome);
 	void (*end)(struct ol_worker *worker);
-	int (*command)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* on the account's thread */
+	int (*command)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* on a thread of the account's own for these, one at a time in their order; begin, round, hold and end may run meanwhile, so the kind keeps what it uses from going, but nothing runs after the last end */
 	int64_t front_ms, back_ms, battery_ms;
 	const char *background;			/* a settings key: 1 keeps the daemon although no account needs it; NULL: none */
 	const char *program;			/* started when a notification is pressed and notified is NULL */
@@ -104,8 +104,10 @@ void ol_worker_notify(struct ol_worker *worker, const struct kl_notification *no
 int ol_worker_damaged(const struct ol_worker *worker);	/* 1: the table was found damaged when this worker opened it (also a table lost); the same until end */
 int ol_worker_paused(const struct ol_worker *worker);
 void ol_worker_wake(struct ol_worker *worker, const char *stream);	/* from any thread: a round of this stream (NULL: all) at once */
+void ol_worker_reason(struct ol_worker *worker, const char *word);	/* why the begin or round about to fail does: a word of words.h; the worker's thread */
 void ol_worker_on_main(struct ol_worker *worker, void (*run)(struct kl_system *system, void *context), void *context);
 void ol_daemon_accounts_changed(struct ol_daemon *daemon);		/* extra has changed; it is read every 60 s too */
 int ol_daemon_notify(struct ol_daemon *daemon, const struct kl_notification *notification, uint32_t *request);	/* tick's; main thread */
+void ol_daemon_tick_soon(void);		/* from any thread: the running daemon's tick is called at once */
 
 #endif

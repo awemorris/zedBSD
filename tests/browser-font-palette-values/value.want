@@ -1,0 +1,37 @@
+TT set normal "normal" normal true
+TT set light "light" light true
+TT set dark "dark" dark true
+TT set --pitchfork "--pitchfork" --pitchfork true
+TT set -- "--" -- true
+TT set --A "--A" --A true
+TT set LIGHT "light" light true
+TT set --{ "" normal false
+TT set --\{ "--\\{" --\{ true
+TT set --1a "--1a" --1a true
+TT set none "" normal false
+TT set auto "" normal false
+TT set default "" normal false
+TT set foo "" normal false
+TT set "--a" "" normal false
+TT set light dark "" normal false
+TT set --a --b "" normal false
+TT set 1 "" normal false
+TT set  "" normal false
+TT set inherit "inherit" normal true
+TT set initial "initial" normal true
+TT set unset "unset" normal true
+TT set revert "revert" normal true
+TT set var(--x) "var(--x)" normal true
+TT inherit dark normal --P
+TT font after dark|dark
+TT font before dark|12px serif|dark|12px 
+TT font normal 12px serif
+TT important dark|dark
+TT font inherit dark|dark
+TT var light
+TT var bad normal
+TT caption dark
+TT listed true
+TT in true true
+TT transition dark
+TT all normal

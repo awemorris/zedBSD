@@ -90,11 +90,11 @@ texture_pool_open(
 	/* The sets: one for each texture the table may hold, freed one by one when a texture goes. */
 	memset(&pool_size, 0, sizeof(pool_size));
 	pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	pool_size.descriptorCount = PAINT_GPU_TEXTURES_MAX;
+	pool_size.descriptorCount = PAINT_GPU_TEXTURES_MAX + PAINT_GPU_SHARED_MAX;
 	memset(&pool, 0, sizeof(pool));
 	pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 	pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-	pool.maxSets = PAINT_GPU_TEXTURES_MAX;
+	pool.maxSets = PAINT_GPU_TEXTURES_MAX + PAINT_GPU_SHARED_MAX;
 	pool.poolSizeCount = 1U;
 	pool.pPoolSizes = &pool_size;
 	gpu->operation = "vkCreateDescriptorPool";
@@ -508,7 +508,7 @@ texture_prefetch(
 	gone_bytes = 0;
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (texture->live && texture->canvas == NULL && texture->used < gpu->frame) {
+		if (texture->live && texture->canvas == NULL && texture->shared == 0U && texture->used < gpu->frame) {
 			gone_count++;
 			gone_bytes += texture->memory_bytes;
 		}
@@ -1070,7 +1070,7 @@ texture_destroy(
 		vkFreeMemory(gpu->device, texture->memory, NULL);
 		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)texture->memory_bytes);
 	}
-	if (texture->live && !canvas) {
+	if (texture->live && !canvas && texture->shared == 0U) {
 		textures->count--;
 		textures->bytes -= texture->memory_bytes;
 	}
@@ -1098,8 +1098,8 @@ texture_slot(
 		}
 	}
 
-	/* The table's limit: the textures of images, and the canvases' pictures. */
-	if (textures->table.count >= PAINT_GPU_TEXTURES_MAX + PAINT_GPU_CANVASES_MAX)
+	/* The table's limit: the textures of images, the canvases' pictures and the shared images. */
+	if (textures->table.count >= PAINT_GPU_TEXTURES_MAX + PAINT_GPU_CANVASES_MAX + PAINT_GPU_SHARED_MAX)
 		return 0;
 
 	/* A new place at the end. */
@@ -1124,7 +1124,7 @@ texture_oldest(
 	found = 0;
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (!texture->live || texture->canvas != NULL || texture->used >= before)
+		if (!texture->live || texture->canvas != NULL || texture->shared != 0U || texture->used >= before)
 			continue;
 		if (found && texture->used >= ((const struct paint_gpu_texture *)wb_vector_at(&textures->table, *index))->used)
 			continue;
@@ -1204,7 +1204,7 @@ texture_find(
 	best = 0U;
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (!texture->live || texture->canvas != NULL || texture->serial != serial)
+		if (!texture->live || texture->canvas != NULL || texture->shared != 0U || texture->serial != serial)
 			continue;
 		same = memcmp(texture->region, region, sizeof(texture->region));
 		if (same != 0)
@@ -1245,7 +1245,7 @@ texture_room(
 	count = 0;
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (!texture->live || texture->canvas != NULL || texture->used < frame)
+		if (!texture->live || texture->canvas != NULL || texture->shared != 0U || texture->used < frame)
 			continue;
 		bytes += texture->memory_bytes;
 		count++;
@@ -1313,7 +1313,7 @@ texture_make(
 	patch = 0;
 	for (at = 0; image->lineage != 0U && at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (!texture->live || texture->lineage != image->lineage || texture->used >= gpu->frame)
+		if (!texture->live || texture->shared != 0U || texture->lineage != image->lineage || texture->used >= gpu->frame)
 			continue;
 		same = memcmp(texture->region, region, sizeof(texture->region));
 		if (texture->canvas == NULL && texture->serial == image->serial && same != 0)

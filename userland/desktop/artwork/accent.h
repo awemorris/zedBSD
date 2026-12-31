@@ -6,12 +6,11 @@
  */
 
 /*
- * The accent colours the user chooses from (ws179-p001, plan/ws179/design.md
- * section 9.1), for the programs that draw with them: libkeiland's theme
- * (and through it every application) and the compositor's own interface.
- * The one table lives here, in a header both include, so that the
- * compositor does not call into libkeiland for it (the boundary of
- * plan/guardrail.md D4).
+ * The accent colours the user chooses from, for the programs that draw with
+ * them: libkeiland's theme (and through it every application) and the
+ * compositor's own interface.  The one table lives here, in a header both
+ * include, so that the compositor does not call into libkeiland for it (the
+ * boundary).
  *
  * Each colour has a value in the light appearance and one in the dark: the
  * accent itself, the ink of text and marks drawn on it, the accent as the

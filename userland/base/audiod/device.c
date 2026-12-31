@@ -621,9 +621,11 @@ device_busy(
 	if (device->feedback_next < device->feedback_length)
 		return 1;
 
-	/* Each stream of each client, playing and recording. */
+	/* Each stream of each client, playing and recording; a monitor takes what is played and asks nothing of the device. */
 	for (client = audiod_clients; client != NULL; client = client->next) {
 		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->direction == AUDIOD_MONITOR)
+				continue;
 			if (stream->running && !stream->broken && !stream->held)
 				return 1;
 		}
@@ -1059,9 +1061,13 @@ allocate_buffers(
 	/* The playback's period, in the device's format and as the stereo mix. */
 	free(device->scratch);
 	free(device->mix);
+	free(device->monitor);
 	device->scratch = malloc(device->fragment_bytes);
 	device->mix = malloc((size_t)device->period_frames * 2U * sizeof(*device->mix));
-	if (device->scratch == NULL || device->mix == NULL)
+	device->monitor = malloc((size_t)device->period_frames * 2U * sizeof(*device->monitor));
+	if (device->scratch == NULL ||
+	    device->mix == NULL ||
+	    device->monitor == NULL)
 		return -1;
 	memset(device->scratch, 0, device->fragment_bytes);
 

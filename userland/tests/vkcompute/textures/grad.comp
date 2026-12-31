@@ -1,0 +1,17 @@
+#version 450
+// textureGrad with gradients of two texels of level 0 a pixel, so that level 1 is read.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Out { uint o[]; };
+layout(set = 0, binding = 1) uniform sampler2D tex;
+uint pack(vec4 v)
+{
+	uvec4 u = uvec4(v * 255.0 + 0.5);
+	return u.r | (u.g << 8) | (u.b << 16) | (u.a << 24);
+}
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	vec2 uv = (vec2(float(i % 8u), float(i / 8u)) + 0.5) / 8.0;
+	o[i] = pack(textureGrad(tex, uv, vec2(2.0 / 16.0, 0.0), vec2(0.0, 2.0 / 16.0)));
+}

@@ -68,8 +68,7 @@ Esc).
 | Sound | サウンド | the page and the service |
 | Mute, Muted | 消音 | |
 | Storage | ストレージ | |
-| Online Accounts (the heading of the Cloud page) | 外部アカウント | |
-| Cloud (the page of Settings) | クラウド | named 「設定」の「クラウド」 in a sentence |
+| Online Accounts (the page of Settings) | 外部アカウント | named 「設定」の「外部アカウント」 in a sentence |
 | Battery | バッテリー | |
 | User, account | ユーザー, アカウント | |
 | Administrator | 管理者 | |
@@ -101,7 +100,7 @@ Esc).
 | Calendar (the application) | カレンダー | |
 | Event (of the calendar) | 予定 | not イベント |
 | Repeat | 繰り返し | |
-| Alert (of an event) | 知らせ | 「1 件の知らせ」 |
+| Alert (of an event) | 通知 | 「1 件の通知」; the word Settings uses |
 | All day, all-day event | 終日 | |
 | Invitation, to invite | 招待 | |
 | Attendance, attendee | 出席, 出席者 | |

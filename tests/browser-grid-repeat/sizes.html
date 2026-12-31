@@ -1,0 +1,23 @@
+<!DOCTYPE html><body style="margin:0"><script src="lib.js"></script><script>
+// The repeats of a grid whose width is a keyword, with a limit: what the limit leaves is filled.
+const C = 'grid-template-columns:repeat(auto-fill,100px);grid-template-rows:repeat(auto-fill,50px);';
+const I = ['grid-column:-2;grid-row:-2;width:100px;height:50px'];
+for (const w of ['min-content', 'max-content', 'fit-content']) {
+  make(w + ' max', C + `width:${w};height:${w};max-width:300px;max-height:200px`, I);
+  make(w + ' max frame', C + `width:${w};height:${w};max-width:300px;max-height:200px;border:10px solid`, I);
+  make(w + ' max border-box', C + `width:${w};height:${w};max-width:300px;max-height:200px;border:10px solid;box-sizing:border-box`, I);
+  make(w + ' max padding %', C + `width:${w};height:${w};max-width:300px;max-height:200px;padding:6%;box-sizing:border-box`, I);
+  make(w + ' min', C + `width:${w};height:${w};min-width:250px;min-height:180px`, I);
+  make(w + ' min border-box', C + `width:${w};height:${w};min-width:300px;min-height:200px;border:10px solid;box-sizing:border-box`, I);
+  make(w + ' min over max', C + `width:${w};height:${w};min-width:350px;max-width:200px;min-height:80px;max-height:120px`, I);
+  make(w + ' alone', C + `width:${w};height:${w}`, I);
+}
+make('auto max', C + 'max-width:300px;max-height:200px', I);
+make('float max', C + 'float:left;max-width:300px;max-height:200px', I);
+make('inline max', C + 'display:inline-grid;max-width:300px;max-height:200px', I);
+// The same content asked for under one limit and then under another.
+const g = make('again 300', C + 'width:min-content;max-width:300px', I);
+g.style.maxWidth = '200px'; grid('again 200', g);
+g.style.maxWidth = 'none'; grid('again none', g);
+g.style.maxWidth = '400px'; grid('again 400', g);
+</script>

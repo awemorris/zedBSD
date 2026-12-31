@@ -76,12 +76,10 @@ jobs:
           : > "$work/owners"
           printf '%s\t%s\t%s\t%s\t%s\n' base - required 'Base System' base firmware - on Firmware firmware \
             other - off 'Other packages' - > "$work/items"
-          python3 mk/tools/make-boot-splash.py userland/desktop/artwork/zedbsd-boot-splash.png "$work/logo.ppm"
           python3 mk/tools/installer-units.py --manifest "$work/manifest" --owners "$work/owners" \
             --tree "$build/rootfs" --items "$work/items" --version "$version" --mtime "$mtime" \
             --boot "BOOTX64.EFI=esp:/EFI/BOOT/BOOTX64.EFI=$build/uefi/BOOTX64.EFI" \
             --boot "vmunix=/boot/vmunix=$build/vmunix" \
-            --boot "logo.ppm=/boot/logo.ppm=$work/logo.ppm" \
             --output "$work/payload"
           tar --format=ustar --owner=0 --group=0 --numeric-owner --mode=go-w --mtime="@$mtime" --sort=name \
             -cf system/zedbsd-system-x86_64.tar -C "$work/payload" index boot units

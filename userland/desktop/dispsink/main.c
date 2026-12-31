@@ -30,8 +30,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DISPSINK_DEFAULT_W	1920U
-#define DISPSINK_DEFAULT_H	1080U
+/* The window's size without one asked for: it fits every screen, and a double click fills the screen. */
+#define DISPSINK_DEFAULT_W	960U
+#define DISPSINK_DEFAULT_H	540U
 #define DISPSINK_POST_OFFER	0x6473706fU
 #define DISPSINK_ADV_POLL_MS	1000
 #define DISPSINK_ADV_RX_BURST	64U
@@ -39,6 +40,8 @@
 #define DISPSINK_DBLCLICK_MS	400ULL
 #define DISPSINK_DBLCLICK_PX	8.0
 #define DISPSINK_DBLTAP_PX	24.0
+/* How far a touch pad's fingers scroll for one notch of the other side's wheel (logical pixels; the window does not follow the compositor's scale). */
+#define DISPSINK_NOTCH_PIXELS	60.0
 
 #define DISPSINK_BG		KL_RGB(0x181c20U)
 #define DISPSINK_CARD_BG	KL_RGB(0x222830U)
@@ -83,6 +86,7 @@ static void send_adv_packet(struct dispsink_adv_state *st);
 static void adv_thread_main(void *arg);
 static int adv_start(struct dispsink_adv_state *st);
 static void adv_stop(struct dispsink_adv_state *st);
+static void send_wheel(struct rdp_app_session *session, int down, uint16_t px, uint16_t py);
 
 /* Writes a diagnostic line to stderr when DISPSINK_LOG is set. */
 static void
@@ -430,7 +434,6 @@ draw_waiting_screen(
 	float cy;
 	char line1[160];
 	char line2[160];
-	char line3[160];
 
 	if (canvas == NULL || w == 0U || h == 0U)
 		return;
@@ -461,9 +464,10 @@ draw_waiting_screen(
 		(void)kl_text_draw_fit(text, &c, tx, ty + 38, line1, 15U, 0, max_w, DISPSINK_MUTED);
 		snprintf(line2, sizeof(line2), "Verification code: %s", st->fingerprint);
 		(void)kl_text_draw_fit(text, &c, tx, ty + 74, line2, 18U, 1, max_w, DISPSINK_ACCENT);
-		snprintf(line3, sizeof(line3), "Waiting for DisplaySync TV on UDP %u...",
-			 (unsigned)NETDISP_DISCOVERY_PORT);
-		(void)kl_text_draw_fit(text, &c, tx, ty + 114, line3, 14U, 0, max_w, DISPSINK_MUTED);
+
+		/* What to do next, on the other computer; and the way in and out of the full screen, which nothing shows. */
+		(void)kl_text_draw_fit(text, &c, tx, ty + 110, "On the other computer, choose this device in Settings, Display.", 14U, 0, max_w, DISPSINK_MUTED);
+		(void)kl_text_draw_fit(text, &c, tx, ty + 134, "Double-click for the full screen, and again to leave it.", 14U, 0, max_w, DISPSINK_MUTED);
 	}
 	kl_canvas_release(&c);
 	(void)kl_window_present(win, canvas, (size_t)w);
@@ -581,7 +585,8 @@ handle_rdp_window_event(
 	struct rdp_app_session *session,
 	const struct kl_window_event *ev,
 	uint32_t win_w,
-	uint32_t win_h)
+	uint32_t win_h,
+	double *scroll_way)
 {
 	uint16_t scan;
 	uint16_t flags;
@@ -638,16 +643,47 @@ handle_rdp_window_event(
 				btn_flag |= RDP_PTR_FLAG_DOWN;
 			rdp_app_session_send_mouse(session, btn_flag, px, py);
 		}
-	} else if (ev->kind == KL_WINDOW_AXIS) {
-		flags = RDP_PTR_FLAG_WHEEL;
-		if (ev->dy > 0.0) {
-			flags |= (uint16_t)(120U & 0x01FFU);
-		} else {
-			flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE |
-					    ((-120) & 0x00FFU));
+	} else if (ev->kind == KL_WINDOW_AXIS_STOP) {
+		/* Fingers lifted from the touch pad leave no way behind. */
+		*scroll_way = 0.0;
+	} else if (ev->kind == KL_WINDOW_AXIS && ev->dy != 0.0) {
+		/* A wheel's turn is one notch. */
+		if (ev->axis_source != KL_AXIS_SOURCE_FINGER) {
+			send_wheel(session, ev->dy > 0.0, px, py);
+			return;
 		}
-		rdp_app_session_send_mouse(session, flags, px, py);
+
+		/* A touch pad's fingers turn a notch for each length they go; a turn the other way starts again. */
+		if ((*scroll_way > 0.0 && ev->dy < 0.0) || (*scroll_way < 0.0 && ev->dy > 0.0))
+			*scroll_way = 0.0;
+		*scroll_way += ev->dy;
+		while (*scroll_way >= DISPSINK_NOTCH_PIXELS) {
+			*scroll_way -= DISPSINK_NOTCH_PIXELS;
+			send_wheel(session, 1, px, py);
+		}
+		while (*scroll_way <= -DISPSINK_NOTCH_PIXELS) {
+			*scroll_way += DISPSINK_NOTCH_PIXELS;
+			send_wheel(session, 0, px, py);
+		}
 	}
+}
+
+/* One notch of the other side's wheel at a place, down or up. */
+static void
+send_wheel(
+	struct rdp_app_session *session,
+	int down,
+	uint16_t px,
+	uint16_t py)
+{
+	uint16_t flags;
+
+	flags = RDP_PTR_FLAG_WHEEL;
+	if (down)
+		flags |= (uint16_t)(120U & 0x01FFU);
+	else
+		flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE | ((-120) & 0x00FFU));
+	rdp_app_session_send_mouse(session, flags, px, py);
 }
 
 static int
@@ -722,6 +758,7 @@ main(
 	uint64_t last_tap_ms = 0ULL;
 	double last_tap_x = 0.0;
 	double last_tap_y = 0.0;
+	double scroll_way = 0.0;
 	int rc;
 
 	memset(&adv, 0, sizeof(adv));
@@ -849,6 +886,16 @@ main(
 					}
 					continue;
 				}
+
+				/* Esc leaves the full screen while nothing is shown (it is the other computer's afterwards). */
+				if (ev.input.kind == KL_WINDOW_KEY &&
+				    ev.input.code == KL_KEY_ESC &&
+				    ev.input.pressed != 0 &&
+				    session == NULL &&
+				    kl_window_fullscreen(win))
+					kl_window_set_fullscreen(win, 0);
+
+				/* A double click turns the full screen over. */
 				if (ev.input.kind == KL_WINDOW_BUTTON &&
 				    ev.input.code == KL_BUTTON_LEFT &&
 				    ev.input.pressed != 0) {
@@ -887,7 +934,7 @@ main(
 						}
 						last_motion_ms = dispsink_now_ms();
 					}
-					handle_rdp_window_event(session, &ev.input, win_w, win_h);
+					handle_rdp_window_event(session, &ev.input, win_w, win_h, &scroll_way);
 				}
 			} else if (ev.kind == KL_APP_POST &&
 				   ev.code == DISPSINK_POST_OFFER) {

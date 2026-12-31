@@ -6,7 +6,7 @@
  */
 
 /*
- * What the container readers (mp4.c, mkv.c, ts.c, ogg.c, avi.c) share with mediafile.c: the
+ * What the container readers (mp4.c, mkv.c, ts.c, ogg.c, avi.c, wav.c, mp3.c, flac.c) share with mediafile.c: the
  * open file, its tracks, the packet buffer, the reader of each format,
  * and the helpers that read the file and its big-endian numbers.
  */
@@ -47,6 +47,7 @@ struct mf_format {
 
 /*
  * An open file: the file read (NULL for a source) or its source, its size,
+ * where the stream begins (after the ID3v2 tags at its start; 0 without them),
  * its format and that format's state, the tracks found, the length of the
  * presentation, and the buffer the last packet was read into.
  */
@@ -54,6 +55,7 @@ struct media_file {
 	struct media_os_file *file;
 	struct media_source source;
 	uint64_t size;
+	uint64_t begin;
 	const struct mf_format *format;
 	void *state;
 	struct media_track tracks[MF_TRACK_MAX];
@@ -69,11 +71,21 @@ extern const struct mf_format mf_ts_format;
 extern const struct mf_format mf_ogg_format;
 extern const struct mf_format mf_avi_format;
 extern const struct mf_format mf_wav_format;
+extern const struct mf_format mf_mp3_format;
+extern const struct mf_format mf_flac_format;
 
 int mf_ts_detect(const unsigned char *head, size_t length);
 int mf_ogg_detect(const unsigned char *head, size_t length);
 int mf_avi_detect(const unsigned char *head, size_t length);
 int mf_wav_detect(const unsigned char *head, size_t length);
+int mf_mp3_detect(const unsigned char *head, size_t length);
+int mf_flac_detect(const unsigned char *head, size_t length);
+
+/*
+ * Tells an Opus packet's samples at 48 kHz from its first bytes, or 0 for a
+ * packet that says none or more than 120 milliseconds.
+ */
+int64_t mf_opus_samples(const unsigned char *data, size_t size);
 
 int mf_read_at(struct media_file *file, uint64_t offset, void *data, size_t size);
 int mf_packet_room(struct media_file *file, size_t size);

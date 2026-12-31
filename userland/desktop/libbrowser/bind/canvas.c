@@ -79,7 +79,10 @@
 
 #include "base/os-time.h"
 #include "bind/canvas-offscreen.h"
+#include "bind/canvas-placeholder.h"
+#include "bind/canvas-renderer.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "canvas/canvas.h"
 #include "css/css.h"
 #include "js/builtin.h"
@@ -166,12 +169,20 @@ struct canvas_native {
 	int (*function)(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 };
 
+/* The kinds of context getContext makes. */
+enum canvas_context_kind {
+	CANVAS_KIND_2D,
+	CANVAS_KIND_BITMAP,
+	CANVAS_KIND_WEBGL
+};
+
 /* Which of the state's words an attribute reads and sets. */
 enum canvas_word_kind {
 	CANVAS_WORD_ALIGN,
 	CANVAS_WORD_BASELINE,
 	CANVAS_WORD_DIRECTION,
-	CANVAS_WORD_RENDERING
+	CANVAS_WORD_RENDERING,
+	CANVAS_WORD_KERNING
 };
 
 /* The operations of the canvasOp native: the prelude uses the same numbers. */
@@ -283,6 +294,8 @@ static int canvas_native_is_path(struct vm_realm *realm, vm_value this_value, co
 static int canvas_native_path_op(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_path_add(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_path_use(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct canvas_context *canvas_context_2d(struct vm_object *object);
+static vm_value canvas_context_again(struct vm_object *context, enum canvas_context_kind kind);
 static void canvas_context_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_trace_paint(struct vm_visitor *visitor, const struct canvas_paint *paint);
@@ -305,6 +318,10 @@ static int canvas_create_pattern(struct vm_realm *realm, vm_value this_value, co
 static int canvas_gradient_add_color_stop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_pattern_matrix(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_get_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_transfer_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_held(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_hold_picture(const struct img_bitmap *picture, struct img_bitmap *made);
+static int canvas_compose(const struct img_bitmap *picture, int width, int height, struct img_bitmap *made);
 static int canvas_context_canvas_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_fill_style_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_fill_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -343,6 +360,8 @@ static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, con
 static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_text_rendering_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_text_rendering_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_kerning_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_kerning_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_word_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -359,6 +378,8 @@ static int canvas_context_make(struct vm_realm *realm, struct dom_element *eleme
 static int canvas_encode_quality(struct vm_realm *realm, vm_value value, int *quality);
 static int canvas_encode_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, double kind, int quality, vm_value *result);
 static int canvas_encode_picture(struct vm_realm *realm, struct canvas_context *context, int width, int height, double kind, int quality, vm_value *result);
+static int canvas_encode_stretched(struct vm_realm *realm, const struct img_bitmap *picture, int origin_clean, int width, int height, double kind, int quality, const char *refusal, vm_value *result);
+static int canvas_encode_pixels(struct vm_realm *realm, const uint32_t *pixels, int width, int height, double kind, int quality, vm_value *result);
 static int canvas_offscreen_side(uint64_t size);
 static int canvas_context_style(struct vm_realm *realm, const struct canvas_context *context, struct css_style *style);
 static int canvas_computed_style(struct vm_realm *realm, struct dom_element *element, struct css_style *style);
@@ -438,6 +459,14 @@ static const struct vec_matrix canvas_path_identity = { 1.0f, 0.0f, 0.0f, 1.0f, 
  */
 static const struct canvas_native canvas_natives[] = {
 	{ "canvasReset", 1, canvas_native_reset },
+	{ "canvasHeld", 1, canvas_native_held },
+	{ "canvasPlaced", 1, bind_canvas_placed },
+	{ "canvasElement", 1, bind_canvas_element },
+	{ "canvasAway", 1, bind_canvas_away },
+	{ "canvasPicture", 1, bind_canvas_away_picture },
+	{ "canvasPut", 5, bind_canvas_put },
+	{ "canvasNote", 1, bind_canvas_note },
+	{ "setCanvasHook", 1, bind_canvas_set_hook },
 	{ "canvasRead", 6, canvas_native_read },
 	{ "canvasWrite", 10, canvas_native_write },
 	{ "canvasAttributes", 1, canvas_native_attributes },
@@ -458,6 +487,7 @@ static const struct canvas_native canvas_natives[] = {
  */
 static const struct bind_operation canvas_element_operations[] = {
 	{ "getContext", 1, canvas_get_context },
+	{ "transferControlToOffscreen", 0, canvas_transfer_control },
 	{ NULL, 0, NULL }
 };
 
@@ -479,6 +509,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "textBaseline", canvas_text_baseline_get, canvas_text_baseline_set },
 	{ "direction", canvas_direction_get, canvas_direction_set },
 	{ "textRendering", canvas_text_rendering_get, canvas_text_rendering_set },
+	{ "fontKerning", canvas_font_kerning_get, canvas_font_kerning_set },
 	{ "letterSpacing", canvas_letter_spacing_get, canvas_letter_spacing_set },
 	{ "wordSpacing", canvas_word_spacing_get, canvas_word_spacing_set },
 	{ NULL, NULL, NULL }
@@ -682,13 +713,44 @@ bind_canvas_bitmap(
 	const struct dom_element *element)
 {
 	const struct canvas_context *context;
+	struct canvas_renderer *renderer;
+	struct canvas_placeholder *placeholder;
+	struct bind_webgl *webgl;
 	int width;
 	int height;
 
 	/* A canvas without a context has nothing drawn. */
 	if (element->canvas_context == NULL)
 		return NULL;
-	context = (const struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
+
+	/* A bitmaprenderer's picture is stretched over the size the attributes give. */
+	renderer = bind_canvas_renderer_of(element->canvas_context);
+	if (renderer != NULL) {
+		width = canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH);
+		height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
+		if (width == 0 || height == 0)
+			return NULL;
+		return bind_canvas_renderer_shown(renderer, width, height);
+	}
+
+	/* So is the picture that came last to a placeholder. */
+	placeholder = bind_canvas_placeholder_of(element->canvas_context);
+	if (placeholder != NULL) {
+		bind_canvas_size(element, &width, &height);
+		if (width == 0 || height == 0)
+			return NULL;
+		return bind_canvas_placeholder_shown(placeholder, width, height);
+	}
+
+	/* And the shared image a WebGL context gave. */
+	webgl = bind_webgl_of(element->canvas_context);
+	if (webgl != NULL) {
+		bind_canvas_size(element, &width, &height);
+		if (width == 0 || height == 0)
+			return NULL;
+		return bind_webgl_shown_picture(webgl, width, height);
+	}
+	context = canvas_context_2d(element->canvas_context);
 
 	/* A context nobody drew on has no picture. */
 	if (!img_bitmap_drawn(&context->surface.bitmap))
@@ -702,6 +764,80 @@ bind_canvas_bitmap(
 
 	/* Succeeded: the picture. */
 	return &context->surface.bitmap;
+}
+
+/* The width and height a canvas element's attributes give. */
+void
+bind_canvas_size(
+	const struct dom_element *element,
+	int *width,
+	int *height)
+{
+	/* Each attribute, or its default. */
+	*width = canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH);
+	*height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
+}
+
+/*
+ * Takes the picture an OffscreenCanvas with a context shows, held once more
+ * (no pixels for a transparent one), with the size its canvas takes: the
+ * canvas's own for a 2D context, the picture's for a bitmaprenderer's.
+ * *origin_clean says whether it may be read.  Returns 0, or ENOMEM.
+ */
+int
+bind_canvas_offscreen_snapshot(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	struct img_bitmap *made,
+	int *width,
+	int *height,
+	int *origin_clean)
+{
+	struct canvas_renderer *renderer;
+	struct canvas_context *context;
+	const struct img_bitmap *picture;
+	size_t pictures;
+	int drawn;
+	int status;
+
+	/* Transparent, of the canvas's size, until a picture says otherwise. */
+	memset(made, 0, sizeof(*made));
+	*origin_clean = 1;
+	*width = canvas_offscreen_side(offscreen->width);
+	*height = canvas_offscreen_side(offscreen->height);
+
+	/* A bitmaprenderer's picture gives its own size. */
+	renderer = bind_canvas_renderer_of(offscreen->context);
+	if (renderer != NULL) {
+		picture = bind_canvas_renderer_picture(renderer, origin_clean);
+		if (picture == NULL)
+			return 0;
+		*width = picture->width;
+		*height = picture->height;
+		status = canvas_hold_picture(picture, made);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* A record is drawn into pixels, which are held. */
+	context = canvas_context_2d(offscreen->context);
+	status = canvas_settle(&context->surface);
+	pictures = canvas_surface_bytes(&context->surface);
+	bind_external_tell(realm->heap, &context->told, pictures);
+	if (status != 0)
+		return status;
+	*origin_clean = context->surface.origin_clean;
+	picture = &context->surface.bitmap;
+	drawn = img_bitmap_drawn(picture);
+	if (!drawn || picture->width != *width || picture->height != *height)
+		return 0;
+	status = canvas_hold_picture(picture, made);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the picture. */
+	return 0;
 }
 
 /*
@@ -743,8 +879,13 @@ bind_canvas_offscreen_resized(
 	if (offscreen->context == NULL)
 		return;
 
+	/* A placeholder takes the new size at the next rendering update. */
+	bind_canvas_placeholder_note(realm, offscreen);
+
 	/* The picture at the new size; no page shows it. */
-	context = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
+	context = canvas_context_2d(offscreen->context);
+	if (context == NULL)
+		return;
 	canvas_sync_size(context, 1, &note);
 	canvas_notify(realm, context, note);
 }
@@ -768,7 +909,9 @@ bind_canvas_offscreen_take(
 	int status;
 
 	/* Read before the taking, which leaves a clean surface. */
-	context = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
+	context = canvas_context_2d(offscreen->context);
+	if (context == NULL)
+		return EINVAL;
 	clean = context->surface.origin_clean;
 	status = canvas_surface_take(&context->surface, taken);
 
@@ -785,7 +928,8 @@ bind_canvas_offscreen_take(
 
 /*
  * Tells whether a value is a picture source that drawImage takes: an <img>,
- * <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap.
+ * <video> or <canvas> element, an <image> of an svg, an OffscreenCanvas or
+ * an ImageBitmap.
  */
 int
 bind_canvas_is_picture(
@@ -1367,6 +1511,52 @@ canvas_native_path_use(
 	return 0;
 }
 
+/* Gives getContext on a canvas with a context: the same object to its own kind, null to the others. */
+static vm_value
+canvas_context_again(
+	struct vm_object *context,
+	enum canvas_context_kind kind)
+{
+	enum canvas_context_kind held;
+	struct canvas_renderer *renderer;
+	struct bind_webgl *webgl;
+
+	/* The kind the context is. */
+	held = CANVAS_KIND_2D;
+	renderer = bind_canvas_renderer_of(context);
+	if (renderer != NULL)
+		held = CANVAS_KIND_BITMAP;
+	webgl = bind_webgl_of(context);
+	if (webgl != NULL)
+		held = CANVAS_KIND_WEBGL;
+	if (held != kind)
+		return VM_VALUE_NULL;
+
+	/* Succeeded: the context itself. */
+	return vm_value_cell(context);
+}
+
+/* The 2D context a canvas's context object is; NULL for another kind of context's. */
+static struct canvas_context *
+canvas_context_2d(
+	struct vm_object *object)
+{
+	struct vm_cell *cell;
+
+	/* The cell behind the object, which says its kind by its type. */
+	cell = vm_value_as_cell(vm_object_now(object)->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &canvas_context_class.cell)
+		return NULL;
+#else
+	if (cell->type != &canvas_context_type)
+		return NULL;
+#endif
+
+	/* Succeeded: the 2D context. */
+	return (struct canvas_context *)cell;
+}
+
 /* Marks the canvas a context belongs to. */
 static void
 canvas_context_trace(
@@ -1499,9 +1689,10 @@ canvas_context_finalize(
 #endif
 
 /*
- * Gives a canvas's context (getContext): the 2D context, made the first
- * time and the same object after, or null for a kind of context this
- * engine does not have.
+ * Gives a canvas's context (getContext): the 2D context or the
+ * bitmaprenderer, made the first time and the same object after, or null for
+ * the other kind once there is one, and for a kind of context this engine
+ * does not have.
  */
 static int
 canvas_get_context(
@@ -1515,11 +1706,15 @@ canvas_get_context(
 	struct dom_element *element;
 	struct vm_object *object;
 	struct vm_string *kind;
+	struct canvas_placeholder *placeholder;
 	vm_value option;
 	int present;
 	int alpha;
 	int frequently;
+	enum canvas_context_kind wanted;
 	int is_2d;
+	int renderer;
+	int webgl;
 	int status;
 
 	/* The canvas, and the kind of context asked for. */
@@ -1543,15 +1738,43 @@ canvas_get_context(
 	if (status != 0)
 		return status;
 
-	/* Only the 2D context exists; any other kind is not available. */
+	/* A canvas whose drawing went to an OffscreenCanvas gives no context. */
+	placeholder = NULL;
+	if (element->canvas_context != NULL)
+		placeholder = bind_canvas_placeholder_of(element->canvas_context);
+	if (placeholder != NULL) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get a context from a canvas that has transferred its control to an OffscreenCanvas.");
+		return status;
+	}
+
+	/* Only the 2D context, the bitmaprenderer and a shown WebGL exist; any other kind is not available. */
 	*result = VM_VALUE_NULL;
 	is_2d = vm_string_equal_ascii(kind, "2d");
-	if (!is_2d)
+	renderer = vm_string_equal_ascii(kind, "bitmaprenderer");
+	webgl = bind_webgl_kind(kind);
+	if (!is_2d && !renderer && !webgl)
 		return 0;
+	wanted = CANVAS_KIND_2D;
+	if (renderer)
+		wanted = CANVAS_KIND_BITMAP;
+	if (webgl)
+		wanted = CANVAS_KIND_WEBGL;
 
-	/* A canvas that has its context gives it again. */
+	/* A canvas that has a context gives it again, to its own kind. */
 	if (element->canvas_context != NULL) {
-		*result = vm_value_cell(element->canvas_context);
+		*result = canvas_context_again(element->canvas_context, wanted);
+		return 0;
+	}
+
+	/* A WebGL context reads its own attributes, and is null when it cannot be made. */
+	if (webgl) {
+		status = bind_webgl_make(realm, element, js_argument(args, count, 1), &object);
+		if (status != 0)
+			return status;
+		if (object != NULL)
+			*result = vm_value_cell(object);
+		else if (element->canvas_context != NULL)
+			*result = canvas_context_again(element->canvas_context, wanted);
 		return 0;
 	}
 
@@ -1566,25 +1789,109 @@ canvas_get_context(
 		return status;
 	if (present)
 		alpha = vm_to_boolean(option);
-	status = bind_get_option(realm, js_argument(args, count, 1), "willReadFrequently", &present, &option);
-	if (status != 0)
-		return status;
-	if (present)
-		frequently = vm_to_boolean(option);
+	if (!renderer) {
+		status = bind_get_option(realm, js_argument(args, count, 1), "willReadFrequently", &present, &option);
+		if (status != 0)
+			return status;
+		if (present)
+			frequently = vm_to_boolean(option);
+	}
 
 	/* Reading the options ran script, which may have made the context. */
 	if (element->canvas_context != NULL) {
-		*result = vm_value_cell(element->canvas_context);
+		*result = canvas_context_again(element->canvas_context, wanted);
 		return 0;
 	}
 
-	/* The context, at the canvas's size. */
-	status = canvas_context_make(realm, element, NULL, alpha, frequently, &object);
+	/* The context; a 2D one at the canvas's size. */
+	if (renderer)
+		status = bind_canvas_renderer_make(realm, element, NULL, alpha, &object);
+	else
+		status = canvas_context_make(realm, element, NULL, alpha, frequently, &object);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the context. */
 	*result = vm_value_cell(object);
+	return 0;
+}
+
+/*
+ * transferControlToOffscreen(): the canvas, which has no context, becomes the
+ * placeholder of a new OffscreenCanvas of its size, which it shows the
+ * pictures of from then on.
+ */
+static int
+canvas_transfer_control(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int width;
+	int height;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The canvas. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_this_node(realm, this_value, &node);
+	if (status != 0)
+		return status;
+	element = (struct dom_element *)node;
+	if (node->type != DOM_ELEMENT || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_CANVAS) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* One that draws already, or was transferred, cannot be. */
+	if (element->canvas_context != NULL) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement': Cannot transfer control from a canvas that has a rendering context or was transferred before.");
+		return status;
+	}
+
+	/* Succeeded: the OffscreenCanvas it shows from now on. */
+	bind_canvas_size(element, &width, &height);
+	status = bind_canvas_placeholder_make(realm, element, width, height, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* canvasHeld(canvas): whether the canvas's drawing went to an OffscreenCanvas, so its size cannot be set. */
+static int
+canvas_native_held(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_placeholder *placeholder;
+	struct dom_element *element;
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a canvas element with a placeholder. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	if (element->canvas_context == NULL)
+		return 0;
+	placeholder = bind_canvas_placeholder_of(element->canvas_context);
+	if (placeholder != NULL)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer. */
 	return 0;
 }
 
@@ -2460,6 +2767,9 @@ canvas_native_reset(
 	struct dom_node *node;
 	struct dom_element *element;
 	struct canvas_context *context;
+	struct canvas_renderer *renderer;
+	struct bind_webgl *webgl;
+	struct bind_window *window;
 	int note;
 
 	UNUSED_PARAMETER(this_value);
@@ -2472,7 +2782,25 @@ canvas_native_reset(
 	element = (struct dom_element *)node;
 	if (element->canvas_context == NULL)
 		return 0;
-	context = (struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
+
+	/* A bitmaprenderer keeps its picture; its box is laid out again at the new size. */
+	renderer = bind_canvas_renderer_of(element->canvas_context);
+	if (renderer != NULL) {
+		window = bind_window_of(realm);
+		if (window->host.canvas_changed != NULL)
+			window->host.canvas_changed(window->host.context, element, 1);
+		return 0;
+	}
+
+	/* A WebGL context starts again at the new size. */
+	webgl = bind_webgl_of(element->canvas_context);
+	if (webgl != NULL) {
+		bind_webgl_reset(realm, webgl);
+		return 0;
+	}
+	context = canvas_context_2d(element->canvas_context);
+	if (context == NULL)
+		return 0;
 
 	/* Starts again at the size the attributes give. */
 	canvas_sync_size(context, 1, &note);
@@ -2884,7 +3212,9 @@ canvas_notify(
 	bytes = canvas_surface_bytes(&context->surface);
 	bind_external_tell(realm->heap, &context->told, bytes);
 
-	/* Nothing changed, or nobody to tell. */
+	/* Nothing changed, or nobody to tell; an OffscreenCanvas's placeholder is told at the next rendering update. */
+	if (note != CANVAS_NOTE_NONE && context->offscreen != NULL)
+		bind_canvas_placeholder_note(realm, context->offscreen);
 	if (note == CANVAS_NOTE_NONE || context->element == NULL)
 		return;
 	window = bind_window_of(realm);
@@ -2924,6 +3254,7 @@ canvas_integer_argument(
 static const char *const canvas_align_names[] = { "start", "end", "left", "right", "center", NULL };
 static const char *const canvas_baseline_names[] = { "alphabetic", "top", "hanging", "middle", "ideographic", "bottom", NULL };
 static const char *const canvas_direction_names[] = { "ltr", "rtl", "inherit", NULL };
+static const char *const canvas_kerning_names[] = { "auto", "normal", "none", NULL };
 static const char *const canvas_rendering_names[] = { "auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision", NULL };
 
 /* Reports the font as the text it was set from, normalized (font). */
@@ -3151,6 +3482,34 @@ canvas_text_rendering_set(
 	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_RENDERING);
 }
 
+/* Reports the kerning of the text (fontKerning). */
+static int
+canvas_font_kerning_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_KERNING, result);
+}
+
+/* Sets the kerning of the text; a word that is not one changes nothing (fontKerning). */
+static int
+canvas_font_kerning_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_KERNING);
+}
+
 /* Reports the space after each letter (letterSpacing). */
 static int
 canvas_letter_spacing_get(
@@ -3316,6 +3675,9 @@ canvas_word_get(
 	} else if (kind == CANVAS_WORD_RENDERING) {
 		names = canvas_rendering_names;
 		value = context->surface.state.text_rendering;
+	} else if (kind == CANVAS_WORD_KERNING) {
+		names = canvas_kerning_names;
+		value = context->surface.state.font_kerning;
 	}
 
 	/* Its name. */
@@ -3359,6 +3721,8 @@ canvas_word_set(
 		names = canvas_direction_names;
 	else if (kind == CANVAS_WORD_RENDERING)
 		names = canvas_rendering_names;
+	else if (kind == CANVAS_WORD_KERNING)
+		names = canvas_kerning_names;
 	for (index = 0; names[index] != NULL; index++) {
 		if (vm_string_equal_ascii(string, names[index]))
 			break;
@@ -3375,6 +3739,8 @@ canvas_word_set(
 		context->surface.state.baseline = index;
 	else if (kind == CANVAS_WORD_DIRECTION)
 		context->surface.state.direction = index;
+	else if (kind == CANVAS_WORD_KERNING)
+		context->surface.state.font_kerning = index;
 	else
 		context->surface.state.text_rendering = index;
 	return 0;
@@ -3430,7 +3796,7 @@ canvas_draw_image_method(
 	/* The image: an element of a kind that has a picture, or an OffscreenCanvas. */
 	known = canvas_picture_source_of(args[0], &source);
 	if (!known) {
-		status = vm_throw_type_error(realm, "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		status = vm_throw_type_error(realm, "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
 		return status;
 	}
 
@@ -3515,9 +3881,102 @@ canvas_draw_image_method(
 }
 
 /*
+ * Finds the picture WebGL uploads from an element or an OffscreenCanvas, as
+ * bind_canvas_picture does, but one that is not there (an image not loaded or
+ * broken or with a side of zero, a video with no frame or one only a layer
+ * shows, a canvas without area or transferred) gives *ready 0 and throws
+ * nothing.  *bitmap NULL with *ready nonzero is a canvas with nothing drawn on
+ * it, which is transparent at its size.  *flags says whether the picture is of
+ * another origin, also for one that is not ready.  A failure to make a
+ * canvas's pixels is reported.
+ */
+int
+bind_canvas_upload_picture(
+	struct vm_realm *realm,
+	vm_value value,
+	const struct img_bitmap **bitmap,
+	unsigned *flags,
+	int *width,
+	int *height,
+	int *ready)
+{
+	struct canvas_picture_source source;
+	const struct img_bitmap *picture;
+	struct bind_window *window;
+	struct dom_element *element;
+	int known;
+	int skip;
+	int media;
+	int status;
+
+	/* Nothing yet. */
+	*bitmap = NULL;
+	*flags = 0;
+	*width = 0;
+	*height = 0;
+	*ready = 0;
+
+	/* The source; an ImageBitmap is its own picture and is not looked for here. */
+	known = canvas_picture_source_of(value, &source);
+	if (!known || source.image != NULL)
+		return 0;
+	element = source.element;
+
+	/* A canvas with no area, or one that was transferred, has no picture and is not drawn. */
+	if (source.offscreen != NULL) {
+		if (source.offscreen->detached || source.offscreen->width == 0U || source.offscreen->height == 0U)
+			return 0;
+		*width = canvas_offscreen_side(source.offscreen->width);
+		*height = canvas_offscreen_side(source.offscreen->height);
+	} else if (element->tag == DOM_TAG_CANVAS) {
+		*width = canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH);
+		*height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
+		if (*width == 0 || *height == 0)
+			return 0;
+	}
+
+	/* An image's or a video's picture is the host's, at its own size; one that is not there is told apart from a broken one. */
+	media = source.offscreen == NULL && element->tag != DOM_TAG_CANVAS;
+	if (media) {
+		window = bind_window_of(realm);
+		if (window->host.element_bitmap == NULL)
+			return 0;
+		picture = window->host.element_bitmap(window->host.context, element, flags);
+		if ((*flags & BIND_PICTURE_BROKEN) != 0U || picture == NULL)
+			return 0;
+		if (picture->pixels == NULL || picture->width <= 0 || picture->height <= 0)
+			return 0;
+		if (picture->has_natural && (picture->natural_width == 0 || picture->natural_height == 0))
+			return 0;
+		*bitmap = picture;
+		*width = picture->width;
+		*height = picture->height;
+		*ready = 1;
+		return 0;
+	}
+
+	/* A canvas's picture, as drawImage finds it; a renderer's or a placeholder's picture has a size of its own. */
+	status = canvas_draw_source(realm, &source, "'texImage2D' on 'WebGLRenderingContext'", bitmap, flags, &skip);
+	if (status != 0)
+		return status;
+	if (skip)
+		*bitmap = NULL;
+	if (*bitmap != NULL) {
+		if ((*bitmap)->pixels == NULL)
+			return 0;
+		*width = (*bitmap)->width;
+		*height = (*bitmap)->height;
+	}
+
+	/* Succeeded: the picture is ready. */
+	*ready = 1;
+	return 0;
+}
+
+/*
  * Finds the picture source a script value stands for: an <img>, <video> or
- * <canvas> element, an OffscreenCanvas or an ImageBitmap.  Returns nonzero
- * when it is one.
+ * <canvas> element, an <image> of an svg, an OffscreenCanvas or an
+ * ImageBitmap.  Returns nonzero when it is one.
  */
 static int
 canvas_picture_source_of(
@@ -3537,11 +3996,15 @@ canvas_picture_source_of(
 	if (source->image != NULL)
 		return 1;
 
-	/* An element of one of the three kinds. */
+	/* An <image> of an svg, or an HTML element of one of the three kinds. */
 	node = bind_node_of(value);
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 	element = (struct dom_element *)node;
+	if (dom_element_is(node, DOM_NS_SVG, DOM_TAG_IMAGE)) {
+		source->element = element;
+		return 1;
+	}
 	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_IMG && element->tag != DOM_TAG_CANVAS && element->tag != DOM_TAG_VIDEO))
 		return 0;
 
@@ -3608,10 +4071,14 @@ canvas_draw_source(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct canvas_context *from;
+	struct canvas_renderer *renderer;
+	struct canvas_placeholder *placeholder;
+	struct bind_webgl *webgl;
 	char message[200];
 	size_t pictures;
 	int width;
 	int height;
+	int clean;
 	int status;
 
 	/* Nothing yet. */
@@ -3642,9 +4109,9 @@ canvas_draw_source(
 		return 0;
 	}
 
-	/* An <img>, or a <video>: the host's decoded picture, or the frame the video holds (none while it has not one). */
+	/* An <img>, an <image> or a <video>: the host's decoded picture, or the frame the video holds (none while it has not one). */
 	element = source->element;
-	if (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO) {
+	if (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_IMAGE || element->tag == DOM_TAG_VIDEO) {
 		if (window->host.element_bitmap == NULL)
 			return 0;
 		*bitmap = window->host.element_bitmap(window->host.context, element, flags);
@@ -3674,7 +4141,37 @@ canvas_draw_source(
 	}
 	if (element->canvas_context == NULL)
 		return 0;
-	from = (struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
+
+	/* A bitmaprenderer's picture is drawn at its own size. */
+	renderer = bind_canvas_renderer_of(element->canvas_context);
+	if (renderer != NULL) {
+		*bitmap = bind_canvas_renderer_picture(renderer, &clean);
+		if (!clean)
+			*flags |= BIND_PICTURE_TAINTED;
+		if (*bitmap != NULL)
+			*skip = 0;
+		return 0;
+	}
+	/* So is a placeholder's last picture. */
+	placeholder = bind_canvas_placeholder_of(element->canvas_context);
+	if (placeholder != NULL) {
+		*bitmap = bind_canvas_placeholder_picture(placeholder, &clean);
+		if (!clean)
+			*flags |= BIND_PICTURE_TAINTED;
+		if (*bitmap != NULL)
+			*skip = 0;
+		return 0;
+	}
+
+	/* A WebGL context's is its drawing buffer, read back; it holds nothing of another origin. */
+	webgl = bind_webgl_of(element->canvas_context);
+	if (webgl != NULL) {
+		*bitmap = bind_webgl_picture(realm, webgl);
+		if (*bitmap != NULL)
+			*skip = 0;
+		return 0;
+	}
+	from = canvas_context_2d(element->canvas_context);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
@@ -3706,10 +4203,12 @@ canvas_draw_offscreen(
 	int *skip)
 {
 	struct canvas_context *from;
+	struct canvas_renderer *renderer;
 	const struct img_bitmap *picture;
 	char message[200];
 	size_t pictures;
 	int drawn;
+	int clean;
 	int status;
 
 	/* A canvas with no area, or one that was transferred, is no source. */
@@ -3720,7 +4219,18 @@ canvas_draw_offscreen(
 	}
 	if (offscreen->context == NULL)
 		return 0;
-	from = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
+
+	/* A bitmaprenderer's picture is drawn at its own size. */
+	renderer = bind_canvas_renderer_of(offscreen->context);
+	if (renderer != NULL) {
+		*bitmap = bind_canvas_renderer_picture(renderer, &clean);
+		if (!clean)
+			*flags |= BIND_PICTURE_TAINTED;
+		if (*bitmap != NULL)
+			*skip = 0;
+		return 0;
+	}
+	from = canvas_context_2d(offscreen->context);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
@@ -3960,7 +4470,7 @@ canvas_create_pattern(
 	}
 	known = canvas_picture_source_of(args[0], &source);
 	if (!known) {
-		status = vm_throw_type_error(realm, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		status = vm_throw_type_error(realm, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
 		return status;
 	}
 
@@ -4201,6 +4711,8 @@ canvas_text_font(
 
 	/* The default face of the generic family. */
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
+	font->no_kern = state->font_kerning == CANVAS_FONT_KERNING_NONE;
+	font->trims = 1;
 
 	/* The web fonts of the named families draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (system->family_count == 0)
@@ -4215,7 +4727,7 @@ canvas_text_font(
 			families[count] = NULL;
 		count++;
 	}
-	(void)text_select_families(system, scope, families, count, state->font.weight, state->font.italic, font, NULL);
+	(void)text_select_families(system, scope, families, count, NULL, state->font.weight, state->font.italic, NULL, font, NULL);
 	return 0;
 }
 
@@ -4471,7 +4983,12 @@ canvas_native_encode(
 	struct dom_node *node;
 	struct dom_element *element;
 	struct canvas_context *context;
+	struct canvas_renderer *renderer;
+	struct canvas_placeholder *placeholder;
+	struct bind_webgl *webgl;
+	const struct img_bitmap *picture;
 	double kind;
+	int origin_clean;
 	int width;
 	int height;
 	int quality;
@@ -4515,8 +5032,16 @@ canvas_native_encode(
 
 	/* A canvas whose attributes changed starts again first. */
 	context = NULL;
+	renderer = NULL;
+	placeholder = NULL;
+	webgl = NULL;
 	if (element->canvas_context != NULL) {
-		context = (struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
+		context = canvas_context_2d(element->canvas_context);
+		renderer = bind_canvas_renderer_of(element->canvas_context);
+		placeholder = bind_canvas_placeholder_of(element->canvas_context);
+		webgl = bind_webgl_of(element->canvas_context);
+	}
+	if (context != NULL) {
 		canvas_sync_size(context, 0, &note);
 		canvas_notify(realm, context, note);
 	}
@@ -4533,8 +5058,19 @@ canvas_native_encode(
 	if (width <= 0 || height <= 0 || width > CANVAS_SIDE_MAX || height > CANVAS_SIDE_MAX || (size_t)width * (size_t)height > IMG_PIXELS_MAX)
 		return 0;
 
-	/* The picture. */
-	status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
+	/* The picture: a 2D context's, a WebGL context's drawing buffer, or one given to the canvas, stretched over nothing. */
+	picture = NULL;
+	origin_clean = 1;
+	if (renderer != NULL)
+		picture = bind_canvas_renderer_picture(renderer, &origin_clean);
+	if (placeholder != NULL)
+		picture = bind_canvas_placeholder_picture(placeholder, &origin_clean);
+	if (webgl != NULL)
+		picture = bind_webgl_picture(realm, webgl);
+	if (renderer != NULL || placeholder != NULL || webgl != NULL)
+		status = canvas_encode_stretched(realm, picture, origin_clean, width, height, kind, quality, "Failed to execute 'toDataURL' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.", result);
+	else
+		status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
 	if (status != 0)
 		return status;
 	return 0;
@@ -4588,6 +5124,9 @@ canvas_encode_offscreen(
 	vm_value *result)
 {
 	struct canvas_context *context;
+	struct canvas_renderer *renderer;
+	const struct img_bitmap *picture;
+	int origin_clean;
 	int width;
 	int height;
 	int status;
@@ -4600,8 +5139,11 @@ canvas_encode_offscreen(
 
 	/* Another origin's picture may not leave the page. */
 	context = NULL;
-	if (offscreen->context != NULL)
-		context = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
+	renderer = NULL;
+	if (offscreen->context != NULL) {
+		context = canvas_context_2d(offscreen->context);
+		renderer = bind_canvas_renderer_of(offscreen->context);
+	}
 	if (context != NULL && !context->surface.origin_clean) {
 		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.");
 		return status;
@@ -4620,7 +5162,12 @@ canvas_encode_offscreen(
 	}
 
 	/* The picture. */
-	status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
+	if (renderer != NULL) {
+		picture = bind_canvas_renderer_picture(renderer, &origin_clean);
+		status = canvas_encode_stretched(realm, picture, origin_clean, width, height, kind, quality, "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.", result);
+	} else {
+		status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
+	}
 	if (status != 0)
 		return status;
 	return 0;
@@ -4642,9 +5189,6 @@ canvas_encode_picture(
 	int quality,
 	vm_value *result)
 {
-	struct wb_buffer picture;
-	struct wb_buffer text;
-	const char *prefix;
 	const uint32_t *pixels;
 	size_t bytes;
 	int status;
@@ -4660,6 +5204,137 @@ canvas_encode_picture(
 	}
 	if (context != NULL && context->surface.bitmap.pixels != NULL && context->surface.bitmap.width == width && context->surface.bitmap.height == height)
 		pixels = context->surface.bitmap.pixels;
+
+	/* The file of them. */
+	status = canvas_encode_pixels(realm, pixels, width, height, kind, quality, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/*
+ * Encodes a canvas of width by height that was given a picture (a
+ * bitmaprenderer's, a placeholder's or a WebGL context's, NULL for none): the picture on a
+ * transparent one of that size.  A picture of another origin throws a
+ * SecurityError with the message given.
+ */
+static int
+canvas_encode_stretched(
+	struct vm_realm *realm,
+	const struct img_bitmap *picture,
+	int origin_clean,
+	int width,
+	int height,
+	double kind,
+	int quality,
+	const char *refusal,
+	vm_value *result)
+{
+	struct img_bitmap composed;
+	int status;
+
+	/* Another origin's picture may not leave the page. */
+	if (!origin_clean) {
+		status = bind_throw_dom(realm, "SecurityError", refusal);
+		return status;
+	}
+
+	/* The canvas's picture, and the file of it. */
+	status = canvas_compose(picture, width, height, &composed);
+	if (status != 0)
+		return status;
+	status = canvas_encode_pixels(realm, composed.pixels, width, height, kind, quality, result);
+	img_bitmap_release(&composed);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the file. */
+	return 0;
+}
+
+/*
+ * Draws a picture on a transparent one of width by height, its top left corner
+ * kept; *made holds no pixels when there is no picture.  Returns 0, or ENOMEM.
+ */
+static int
+canvas_compose(
+	const struct img_bitmap *picture,
+	int width,
+	int height,
+	struct img_bitmap *made)
+{
+	int columns;
+	int row;
+	int error;
+
+	/* Nothing to draw. */
+	memset(made, 0, sizeof(*made));
+	if (picture == NULL)
+		return 0;
+
+	/* The transparent picture of the canvas's size. */
+	error = img_bitmap_create(made, width, height);
+	if (error != 0)
+		return ENOMEM;
+
+	/* The rows and columns both have. */
+	columns = picture->width;
+	if (columns > width)
+		columns = width;
+	for (row = 0; row < picture->height && row < height; row++)
+		memcpy(made->pixels + (size_t)row * (size_t)width, picture->pixels + (size_t)row * (size_t)picture->width, (size_t)columns * sizeof(*made->pixels));
+
+	/* Succeeded: the canvas's picture. */
+	return 0;
+}
+
+/* Holds a picture's pixels once more, copying those that cannot be held.  Returns 0, or ENOMEM. */
+static int
+canvas_hold_picture(
+	const struct img_bitmap *picture,
+	struct img_bitmap *made)
+{
+	size_t count;
+	int error;
+
+	/* One hold more on held pixels, whose serial keeps a GPU's picture of them. */
+	if (picture->hold != NULL) {
+		*made = *picture;
+		made->hold = img_hold_retain(picture);
+		return 0;
+	}
+
+	/* Else a copy. */
+	error = img_bitmap_create(made, picture->width, picture->height);
+	if (error != 0)
+		return ENOMEM;
+	count = (size_t)picture->width * (size_t)picture->height;
+	memcpy(made->pixels, picture->pixels, count * sizeof(*made->pixels));
+
+	/* Succeeded: a picture of its own. */
+	return 0;
+}
+
+/*
+ * Encodes pixels of width by height (NULL for a transparent picture) as a PNG
+ * (quality -1) or a JPEG (0 to 100): a data: URL for kind 0, an ArrayBuffer
+ * for kind 1.
+ */
+static int
+canvas_encode_pixels(
+	struct vm_realm *realm,
+	const uint32_t *pixels,
+	int width,
+	int height,
+	double kind,
+	int quality,
+	vm_value *result)
+{
+	struct wb_buffer picture;
+	struct wb_buffer text;
+	const char *prefix;
+	int status;
+
 	/* The file in the format asked for. */
 	wb_buffer_init(&picture);
 	if (quality < 0) {

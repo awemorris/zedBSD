@@ -51,12 +51,15 @@ fi
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. -Iapps/keiland/include -Iuserland/desktop/files \
-    -Wl,--wrap=fsync -Wl,--wrap=fdatasync \
+    -pthread -Wl,--wrap=fsync -Wl,--wrap=fdatasync -Wl,--wrap=unlink \
+    -Wl,--wrap=stat -Wl,--wrap=lstat -Wl,--wrap=fstat \
     tests/files-cross-fs-safety-host-test.c \
     tests/files-run-folder.c \
     userland/desktop/files/task.c \
     userland/desktop/files/trash.c \
     userland/desktop/files/mounts.c \
-    userland/desktop/files/clip.c -o "$out/test" ||
+    userland/desktop/files/clip.c \
+    userland/desktop/files/task-run.c \
+    userland/desktop/files/work.c -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 timeout 60 "$out/test" "$out" "$second"

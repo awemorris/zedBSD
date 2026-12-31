@@ -24,12 +24,15 @@
  *
  * The HDMI mode is the one display.mode=WxH[@R] names -- looked up in the
  * sink's EDID, then in the CEA modes every HDMI sink takes, then computed
- * with the CVT reduced-blanking formula -- or, without it, the preferred
+ * with the CVT reduced-blanking formula -- or, without it, the default of
+ * the connector's listed modes (output-modes.c), else the preferred
  * detailed timing of the EDID, or CEA format 4 (1280x720) when no EDID was
- * read.  The choice is made once and does not follow a later hotplug.
+ * read.  The choice is made once and does not follow a later hotplug; a
+ * present on the second output changes its mode afterwards.
  */
 
 #include "output.h"
+#include "output-modes.h"
 #include "dp-ext-kern.h"
 #include "hpd.h"
 #include "edp-device.h"
@@ -39,6 +42,7 @@
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 
 #include <uapi/errno.h>
 
@@ -67,9 +71,6 @@
 
 /* The connector status of a sink that is not there (enum connector_status). */
 #define I915_OUTPUT_DISCONNECTED	2
-
-/* The reference clock the port PLLs are planned from when the CDCLK state has none (kHz, non-SSC). */
-#define I915_OUTPUT_REF_KHZ		38400
 
 /*
  * With display=hdmi the sink is asked again for this long before the panel
@@ -184,12 +185,12 @@ static const struct i915_display_mode i915_output_cea_modes[] = {
 static int i915_output_hdmi(struct i915_display *display, const char **reason);
 static int i915_output_hdmi_mode(struct i915_display *display, unsigned connector, struct i915_display_output *output, const char **reason);
 static void i915_output_panel_connector(struct i915_display *display, struct i915_display_output *output);
+static void i915_output_listed_default(struct i915_display *display, unsigned connector, struct i915_display_mode *mode, const char **source);
 static int i915_output_dp_ext(struct i915_display *display, unsigned connector, int port, struct i915_display_output *output, const char **reason);
 static void i915_output_hdmi_wait(struct i915_display *display, const char *name);
 static void i915_output_dp_tc_wait(struct i915_display *display, const char *name);
 static void i915_output_choose(struct i915_display *display);
 static void i915_output_inventory(struct i915_display *display);
-static int i915_output_wanted_mode(uint32_t *width, uint32_t *height, uint32_t *refresh_hz);
 static uint32_t i915_output_refresh_hz(const struct i915_display_mode *mode);
 static int i915_output_mode_matches(const struct i915_display_mode *mode, uint32_t width, uint32_t height, uint32_t refresh_hz);
 static int i915_output_edid_find(const uint8_t *edid, unsigned edid_size, uint32_t width, uint32_t height, uint32_t refresh_hz, int max_clock_khz, struct i915_display_mode *mode);
@@ -1108,6 +1109,38 @@ drv_i915_output_link_dp(
 }
 
 /*
+ * Reads display.mode=: 0 with the wanted size and rate, all 0 when it is
+ * not given, or EINVAL.
+ */
+int
+drv_i915_output_wanted_mode(
+	uint32_t *width,
+	uint32_t *height,
+	uint32_t *refresh_hz)
+{
+	const struct kern_boot_parameters *parameters;
+	const char *text;
+	int error;
+
+	/* Nothing is wanted without the parameter. */
+	*width = 0U;
+	*height = 0U;
+	*refresh_hz = 0U;
+	parameters = kern_boot_parameters_current();
+	text = kern_boot_parameters_value(parameters, KERN_BOOT_PARAMETER_DISPLAY_MODE);
+	if (text == NULL)
+		return 0;
+
+	/* The boot parser accepted the text already; it is read again here. */
+	error = kern_boot_display_mode_parse(text, kern_strlen(text), width, height, refresh_hz);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the wanted mode is read. */
+	return 0;
+}
+
+/*
  * Makes the HDMI display the output when its sink is connected and its
  * mode can be driven; reason says what refused it.
  */
@@ -1201,7 +1234,7 @@ i915_output_hdmi_mode(
 		edid_size = 0U;
 
 	/* The mode display.mode= asks for, if any. */
-	error = i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
+	error = drv_i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
 	if (error != 0) {
 		*reason = "display.mode is unreadable";
 		return error;
@@ -1213,6 +1246,10 @@ i915_output_hdmi_mode(
 		*reason = "no timing serves display.mode";
 		return error;
 	}
+
+	/* Without display.mode=, the default of the connector's listed modes. */
+	if (want_width == 0U)
+		i915_output_listed_default(display, connector, &mode, &output->mode_source);
 
 	/* Refuses a clock above the sink's TMDS limit (340 MHz without SCDC, up to 600 MHz with SCDC). */
 	{
@@ -1279,7 +1316,7 @@ i915_output_hdmi_wait(
 
 	/* How long it waited, when it did. */
 	if (waited_ms != 0U)
-		kern_logf("i915: display output: waited %u ms for the HDMI sink (rc=%d)\n", waited_ms, error);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display output: waited %u ms for the HDMI sink (rc=%d)\n", waited_ms, error);
 
 	/* Not drivable: no output. */
 	if (error != 0) {
@@ -1343,7 +1380,7 @@ i915_output_dp_tc_wait(
 
 	/* How long it waited, when it did. */
 	if (waited_ms != 0U)
-		kern_logf("i915: display output: waited %u ms for the DisplayPort sink (rc=%d)\n", waited_ms, error);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display output: waited %u ms for the DisplayPort sink (rc=%d)\n", waited_ms, error);
 
 	/* Not drivable: no output, and the firmware's picture stays. */
 	if (error != 0) {
@@ -1390,47 +1427,18 @@ i915_output_inventory(
 			continue;
 		if (output.kind == I915_HPD_OUTPUT_HDMI && !(display->output.kind == I915_OUTPUT_KIND_HDMI && (int)index == summary.hdmi_connector)) {
 			status = drv_i915_hpd_probe_connector(display, index);
-			kern_logf("i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
 		}
 
 		/* A DP connector is detected now: a Type-C one probes its sink and releases the port. */
 		if (output.kind == I915_HPD_OUTPUT_DP) {
 			status = drv_i915_hpd_probe_connector(display, index);
-			kern_logf("i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
 		}
 
 		/* Its state, the baseline of the first snapshot. */
 		drv_i915_hpd_output_take(display, index);
 	}
-}
-
-/* Reads display.mode=: 0 with the wanted size and rate, all 0 when it is not given, or EINVAL. */
-static int
-i915_output_wanted_mode(
-	uint32_t *width,
-	uint32_t *height,
-	uint32_t *refresh_hz)
-{
-	const struct kern_boot_parameters *parameters;
-	const char *text;
-	int error;
-
-	/* Nothing is wanted without the parameter. */
-	*width = 0U;
-	*height = 0U;
-	*refresh_hz = 0U;
-	parameters = kern_boot_parameters_current();
-	text = kern_boot_parameters_value(parameters, KERN_BOOT_PARAMETER_DISPLAY_MODE);
-	if (text == NULL)
-		return 0;
-
-	/* The boot parser accepted the text already; it is read again here. */
-	error = kern_boot_display_mode_parse(text, kern_strlen(text), width, height, refresh_hz);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the wanted mode is read. */
-	return 0;
 }
 
 /* Reports a mode's refresh rate, rounded to whole hertz. */
@@ -1677,7 +1685,7 @@ i915_output_dp_ext(
 	}
 
 	/* The mode display.mode= asks for, if any. */
-	error = i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
+	error = drv_i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
 	if (error != 0) {
 		*reason = "display.mode is unreadable";
 		return error;
@@ -1689,6 +1697,10 @@ i915_output_dp_ext(
 		*reason = "no timing serves display.mode";
 		return error;
 	}
+
+	/* Without display.mode=, the default of the connector's listed modes. */
+	if (want_width == 0U)
+		i915_output_listed_default(display, connector, &mode, &output->mode_source);
 
 	/* The port's link limits (lowered by a failed link training until the next long hot plug pulse). */
 	error = drv_i915_dp_ext_link_limits(display, port, &max_rate, &max_lanes);
@@ -1711,7 +1723,7 @@ i915_output_dp_ext(
 	}
 
 	/* Logs the choice. */
-	kern_logf("i915: resident display: DP on TC%d (DDI %c): %ux%u %d kHz (%s), link %u kHz x%u at %u bpp (limits %d kHz x%d)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: DP on TC%d (DDI %c): %ux%u %d kHz (%s), link %u kHz x%u at %u bpp (limits %d kHz x%d)\n",
 		  tc_port + 1,
 		  (char)('A' + port),
 		  mode.hdisplay,
@@ -1732,6 +1744,35 @@ i915_output_dp_ext(
 	output->port = port;
 	output->pipe = I915_OUTPUT_OTHER_PIPE;
 	return 0;
+}
+
+/*
+ * Takes the default of the connector's listed modes over the picked mode,
+ * whose size and depth it keeps; a connector without a list keeps the pick.
+ */
+static void
+i915_output_listed_default(
+	struct i915_display *display,
+	unsigned connector,
+	struct i915_display_mode *mode,
+	const char **source)
+{
+	struct gpu_mode_list *list;
+	int error;
+
+	/* The list (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return;
+
+	/* The default of a connector that has one. */
+	error = drv_i915_output_modes(display, connector, list);
+	if (error == 0) {
+		drv_i915_output_mode_from_timing(&list->modes[0], mode);
+		*source = "EDID";
+	}
+
+	kern_free(list);
 }
 
 /* Names the panel's connector in output when the hotplug path has one (the first eDP connector). */

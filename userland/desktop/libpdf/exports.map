@@ -84,6 +84,11 @@
 		pdf_page_editor_insert_text;
 		pdf_page_text_open;
 		pdf_page_text_close;
+		pdf_page_links_open;
+		pdf_page_links_close;
+		pdf_document_outline_open;
+		pdf_document_outline_close;
+		pdf_document_page_mode;
 	local:
 		*;
 };

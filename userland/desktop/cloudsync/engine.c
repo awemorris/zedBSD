@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -123,10 +124,13 @@ static int engine_remove_replaced(struct cl_account *account, const char *object
 static int engine_remove_target(struct cl_account *account, const struct cl_edit *from);
 static void engine_uuid(const char *uuid, uint64_t touched, char out[37]);
 static size_t engine_utf8_prefix_len(const char *text, size_t max_bytes);
+static size_t engine_conflict_tail(const struct cl_account *account, const char *stem, size_t length);
 static int engine_tree_has_name_locked(const struct cl_account *account, const char *parent, const char *name);
 static int engine_choose_conflict_name(struct cl_account *account, struct cl_line *line, const char *logical_parent, const char *eff_parent, int parent_is_real, const char *orig_name, int folder, char out[256], struct ol_outcome *outcome);
 static int engine_update_change_patch(struct ol_change *change, const struct cl_edit *ed);
 static int engine_link_payload(struct cl_account *account, const char *src_name, const char *dst_name, uint64_t expected_size, int *linked_out);
+static int engine_new_uuid(char uuid[37]);
+static void engine_forget_binned(struct cl_account *account, const char *id);
 static int engine_next_follower(struct cl_account *account, const char *object, uint64_t *after, struct ol_change *follower);
 static void engine_follower_uuid(const struct ol_change *follower, const char *copy, char out[37]);
 static int engine_fork_spoiled(struct cl_account *account, const struct ol_change *change, const char *object, const char *version, const char *copy, int *spoiled, int *left);
@@ -254,6 +258,47 @@ cl_engine_add(
 		*seq = added_seq;
 
 	/* Succeeded: change is durable and reflected in order and tree. */
+	return 0;
+}
+
+/*
+ * A further name for a payload the store gave: payload/<uuid>, of a new uuid,
+ * is the same file as payload/<payload>, and the directory is on the disk.
+ * A change that sends the same bytes again takes it, and removing either name
+ * leaves the other.
+ */
+int
+cl_engine_link(
+	struct cl_account *account,
+	const char *payload,
+	uint64_t size,
+	char uuid[37])
+{
+	char path[4096];
+	int linked;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (account == NULL || payload == NULL || uuid == NULL)
+		return EINVAL;
+	uuid[0] = '\0';
+
+	/* A name nobody else has. */
+	error = engine_new_uuid(uuid);
+	if (error != 0)
+		return error;
+
+	/* The second name; one that did not reach the disk goes again. */
+	linked = 0;
+	error = engine_link_payload(account, payload, uuid, size, &linked);
+	if (error != 0 && linked != 0) {
+		(void)snprintf(path, sizeof(path), "%s/payload/%s", account->directory, uuid);
+		(void)unlink(path);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both names are the file's. */
 	return 0;
 }
 
@@ -505,6 +550,37 @@ cl_engine_sender_loop(
 }
 
 /*
+ * The bytes of a change's upload that the service has, as the sender last
+ * told; 0 for a change that sends none or has not begun.  The account is
+ * locked, which keeps the engine's state.
+ */
+uint64_t
+cl_engine_confirmed(
+	const struct cl_account *account,
+	uint64_t seq)
+{
+	struct engine_state *st;
+	uint64_t confirmed;
+	size_t i;
+
+	if (account == NULL || account->engine_state == NULL)
+		return 0U;
+	st = (struct engine_state *)account->engine_state;
+
+	/* The stall record of the change keeps where its upload stands. */
+	confirmed = 0U;
+	(void)pthread_mutex_lock(&st->lock);
+	for (i = 0U; i < st->stall_count; i++) {
+		if (st->stalls[i].seq == seq)
+			confirmed = st->stalls[i].stall.now_at;
+	}
+	(void)pthread_mutex_unlock(&st->lock);
+
+	/* Succeeded: what the service has of it. */
+	return confirmed;
+}
+
+/*
  * Formats a sibling conflict filename replacing any trailing existing conflict
  * qualifier and appending index (2..99) when index > 1.
  */
@@ -516,16 +592,13 @@ cl_engine_conflict_name(
 	unsigned index,
 	char out[256])
 {
-	static const char marker[] = " (\xe7\xab\xb6\xe5\x90\x88 ";
 	const char *raw;
 	size_t raw_len;
 	size_t stem_len;
 	size_t ext_off;
 	size_t ext_len;
 	size_t i;
-	size_t marker_len;
 	size_t found_pos;
-	int has_marker;
 	char stripped[CL_NAME_MAX + 1U];
 	char host[256];
 	char *dot;
@@ -535,6 +608,7 @@ cl_engine_conflict_name(
 	time_t wall_time;
 	struct tm tm_val;
 	char stamp[64];
+	char word[64];
 	char tag[512];
 	char cand[256];
 	unsigned rules;
@@ -565,32 +639,8 @@ cl_engine_conflict_name(
 	}
 
 	/* Strips any trailing " (conflict ...)" qualifier instead of nesting it. */
-	marker_len = sizeof(marker) - 1U;
-	has_marker = 0;
-	found_pos = 0U;
-	if (stem_len > marker_len && raw[stem_len - 1U] == ')') {
-		for (i = stem_len - marker_len; i > 0U; i--) {
-			if (memcmp(raw + i, marker, marker_len) == 0) {
-				size_t scan;
-				int inner_close;
-
-				inner_close = 0;
-				for (scan = i + marker_len; scan + 1U < stem_len; scan++) {
-					if (raw[scan] == ')') {
-						inner_close = 1;
-						break;
-					}
-				}
-				if (inner_close == 0) {
-					found_pos = i;
-					has_marker = 1;
-				}
-				break;
-			}
-		}
-	}
-
-	if (has_marker != 0 && found_pos + ext_len < sizeof(stripped)) {
+	found_pos = engine_conflict_tail(account, raw, stem_len);
+	if (found_pos != 0U && found_pos + ext_len < sizeof(stripped)) {
 		memcpy(stripped, raw, found_pos);
 		if (ext_len > 0U)
 			memcpy(stripped + found_pos, raw + ext_off, ext_len);
@@ -631,22 +681,65 @@ cl_engine_conflict_name(
 		       tm_val.tm_min);
 
 	/* Builds the sibling name and normalizes it for the service rules. */
+	cl_account_word(account, CL_WORD_CONFLICT, word, sizeof(word));
 	if (index <= 1U) {
 		(void)snprintf(tag,
 			       sizeof(tag),
-			       "\xe7\xab\xb6\xe5\x90\x88 %s %s",
+			       "%s %s %s",
+			       word,
 			       clean_host,
 			       stamp);
 	} else {
 		(void)snprintf(tag,
 			       sizeof(tag),
-			       "\xe7\xab\xb6\xe5\x90\x88 %s %s %u",
+			       "%s %s %s %u",
+			       word,
 			       clean_host,
 			       stamp,
 			       index);
 	}
 	cl_name_beside(stripped, folder, tag, cand);
 	cl_name_suggest(rules, cand, out);
+}
+
+/*
+ * Where the " (conflict ...)" qualifier that ends a name's stem begins, or 0
+ * when the stem has none: only the last parentheses, and only when their
+ * first word is the conflict's in some language.
+ */
+static size_t
+engine_conflict_tail(
+	const struct cl_account *account,
+	const char *stem,
+	size_t length)
+{
+	size_t at;
+	size_t end;
+
+	if (length < 4U || stem[length - 1U] != ')')
+		return 0U;
+
+	/* The last " (" before the closing one, with no other ")" between. */
+	for (at = length - 2U; at > 0U; at--) {
+		if (stem[at] == ')')
+			return 0U;
+		if (stem[at] == ' ' && stem[at + 1U] == '(')
+			break;
+	}
+	if (at == 0U)
+		return 0U;
+
+	/* Its first word, which a space follows. */
+	end = at + 2U;
+	while (end < length - 1U && stem[end] != ' ')
+		end++;
+	if (end == length - 1U)
+		return 0U;
+	if (cl_account_is_conflict_word(account, stem + at + 2U, end - at - 2U) == 0)
+		return 0U;
+
+	/* Succeeded: the qualifier starts here. */
+	return at;
 }
 
 /* Initializes the thread-local cl_line key once. */
@@ -1713,6 +1806,7 @@ engine_do_move_step(
 					return;
 				}
 				*binned_x = 1;
+				engine_forget_binned(account, x_id);
 			} else if (x_out.kind != OL_MISSING) {
 				engine_copy_outcome(outcome, &x_out);
 				return;
@@ -2981,6 +3075,80 @@ engine_link_payload(
 		error = errno;
 	(void)close(dfd);
 	return error;
+}
+
+/* A random uuid, as the ones the store names payloads with. */
+static int
+engine_new_uuid(
+	char uuid[37])
+{
+	unsigned char rnd[16];
+	size_t done;
+	ssize_t got;
+
+	/* Sixteen bytes from the system. */
+	done = 0U;
+	while (done < sizeof(rnd)) {
+		got = getrandom(rnd + done, sizeof(rnd) - done, 0U);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		done += (size_t)got;
+	}
+
+	/* The version and variant of a random uuid. */
+	rnd[6] = (unsigned char)((rnd[6] & 0x0fU) | 0x40U);
+	rnd[8] = (unsigned char)((rnd[8] & 0x3fU) | 0x80U);
+	(void)snprintf(uuid, 37U,
+		       "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		       rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5], rnd[6], rnd[7],
+		       rnd[8], rnd[9], rnd[10], rnd[11], rnd[12], rnd[13], rnd[14], rnd[15]);
+
+	/* Succeeded: uuid holds the name. */
+	return 0;
+}
+
+/*
+ * A thing this device put in the service's bin because it was replaced leaves
+ * the list of the service's things at once, so it does not show again if the
+ * next round of changes does not come.  One whose own changes still wait is
+ * left for that round.
+ */
+static void
+engine_forget_binned(
+	struct cl_account *account,
+	const char *id)
+{
+	const struct cl_change *waiting;
+	char key[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	size_t at;
+	int error;
+
+	/* Its row in the list. */
+	error = ol_key(key, sizeof(key), "drive", id);
+	if (error != 0)
+		return;
+
+	cl_account_lock(account);
+
+	/* Removed while no change of it waits; a failure leaves it to the round. */
+	at = 0U;
+	error = cl_order_of(account->order, id, &at, &waiting);
+	if (error == ENOENT) {
+		batch = NULL;
+		error = ol_batch_new(&batch);
+		if (error == 0) {
+			error = ol_batch_delete(batch, key);
+			if (error == 0)
+				(void)ol_db_commit(account->db, batch);
+			ol_batch_free(batch);
+		}
+	}
+
+	cl_account_unlock(account);
 }
 
 /* Gives the next waiting change after *after that is on object, as object is known now. */

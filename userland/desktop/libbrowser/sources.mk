@@ -13,9 +13,11 @@ LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
 	$(LIBBROWSER_DIR)/base/os-time-posix.c \
 	$(LIBBROWSER_DIR)/base/os-affinity.c
-# Its network (sockets, the waits and the wakers) and its child processes, which only the engine uses.
+# Its network (sockets, the waits and the wakers), its child processes and the descriptors of its shared images,
+# which only the engine uses.
 LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c \
-	$(LIBBROWSER_DIR)/base/os-child-posix.c
+	$(LIBBROWSER_DIR)/base/os-child-posix.c \
+	$(LIBBROWSER_DIR)/gpu/share-fd-posix.c
 LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/os-error.c \
 	$(LIBBROWSER_DIR)/base/thread.c \
@@ -34,6 +36,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/file.c \
 	$(LIBBROWSER_DIR)/base/unicode.c \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
+	$(LIBBROWSER_DIR)/base/unicode-normalize.c \
+	$(LIBBROWSER_DIR)/base/unicode-normalize-table.c \
+	$(LIBBROWSER_DIR)/base/collate.c \
+	$(LIBBROWSER_DIR)/base/collate-table.c \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \
@@ -69,6 +75,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/generator.c \
 	$(LIBBROWSER_DIR)/vm/async_iter.c \
 	$(LIBBROWSER_DIR)/vm/interpreter.c \
+	$(LIBBROWSER_DIR)/vm/raw.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
@@ -80,6 +87,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-memory.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \
@@ -133,20 +142,126 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_symbol.c \
 	$(LIBBROWSER_DIR)/js/builtin_bigint.c \
 	$(LIBBROWSER_DIR)/js/builtin_typed.c \
+	$(LIBBROWSER_DIR)/js/builtin_base64.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator_helpers.c \
 	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
 	$(LIBBROWSER_DIR)/js/builtin_collection.c \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
-	$(LIBBROWSER_DIR)/js/tool.c
+	$(LIBBROWSER_DIR)/js/tool.c \
+	$(LIBBROWSER_DIR)/wasm/module.c \
+	$(LIBBROWSER_DIR)/wasm/reader.c \
+	$(LIBBROWSER_DIR)/wasm/instruction.c \
+	$(LIBBROWSER_DIR)/wasm/validate.c \
+	$(LIBBROWSER_DIR)/wasm/compile.c \
+	$(LIBBROWSER_DIR)/wasm/types.c \
+	$(LIBBROWSER_DIR)/wgsl/lexer.c \
+	$(LIBBROWSER_DIR)/wgsl/number.c \
+	$(LIBBROWSER_DIR)/wgsl/template.c \
+	$(LIBBROWSER_DIR)/wgsl/tree.c \
+	$(LIBBROWSER_DIR)/wgsl/parse.c \
+	$(LIBBROWSER_DIR)/wgsl/parse-expression.c \
+	$(LIBBROWSER_DIR)/wgsl/parse-statement.c \
+	$(LIBBROWSER_DIR)/wgsl/predeclared.c \
+	$(LIBBROWSER_DIR)/wgsl/symbols.c \
+	$(LIBBROWSER_DIR)/wgsl/names.c \
+	$(LIBBROWSER_DIR)/wgsl/type.c \
+	$(LIBBROWSER_DIR)/wgsl/layout.c \
+	$(LIBBROWSER_DIR)/wgsl/declare.c \
+	$(LIBBROWSER_DIR)/wgsl/type-name.c \
+	$(LIBBROWSER_DIR)/wgsl/constant.c \
+	$(LIBBROWSER_DIR)/wgsl/expression.c \
+	$(LIBBROWSER_DIR)/wgsl/operator.c \
+	$(LIBBROWSER_DIR)/wgsl/call.c \
+	$(LIBBROWSER_DIR)/wgsl/construct.c \
+	$(LIBBROWSER_DIR)/wgsl/access.c \
+	$(LIBBROWSER_DIR)/wgsl/statement.c \
+	$(LIBBROWSER_DIR)/wgsl/value.c \
+	$(LIBBROWSER_DIR)/wgsl/scalar.c \
+	$(LIBBROWSER_DIR)/wgsl/half.c \
+	$(LIBBROWSER_DIR)/wgsl/evaluate.c \
+	$(LIBBROWSER_DIR)/wgsl/evaluate-math.c \
+	$(LIBBROWSER_DIR)/wgsl/evaluate-pack.c \
+	$(LIBBROWSER_DIR)/wgsl/builtin.c \
+	$(LIBBROWSER_DIR)/wgsl/builtin-texture.c \
+	$(LIBBROWSER_DIR)/wgsl/validate.c \
+	$(LIBBROWSER_DIR)/wgsl/flow.c \
+	$(LIBBROWSER_DIR)/wgsl/attribute.c \
+	$(LIBBROWSER_DIR)/wgsl/attribute-io.c \
+	$(LIBBROWSER_DIR)/wgsl/uses.c \
+	$(LIBBROWSER_DIR)/wgsl/shader-stage.c \
+	$(LIBBROWSER_DIR)/wgsl/entry.c \
+	$(LIBBROWSER_DIR)/wgsl/memory.c \
+	$(LIBBROWSER_DIR)/wgsl/handles.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform-expression.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform-statement.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform-join.c \
+	$(LIBBROWSER_DIR)/wgsl/emit.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-type.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-stage.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-expression.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-operator.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-convert.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-effect.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-statement.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-path.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
+	userland/desktop/libglesv2/glsl/module.c \
+	userland/desktop/libglesv2/glsl/arena.c
+
+# The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
+ifneq ($(LIBBROWSER_HEAP),old)
+LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
+	$(LIBBROWSER_DIR)/wasm/table.c \
+	$(LIBBROWSER_DIR)/wasm/instance.c \
+	$(LIBBROWSER_DIR)/wasm/host.c \
+	$(LIBBROWSER_DIR)/wasm/errors.c \
+	$(LIBBROWSER_DIR)/wasm/api.c \
+	$(LIBBROWSER_DIR)/wasm/api-module.c \
+	$(LIBBROWSER_DIR)/wasm/api-function.c \
+	$(LIBBROWSER_DIR)/wasm/api-instance.c \
+	$(LIBBROWSER_DIR)/wasm/api-memory.c \
+	$(LIBBROWSER_DIR)/wasm/api-table.c \
+	$(LIBBROWSER_DIR)/wasm/api-global.c \
+	$(LIBBROWSER_DIR)/wasm/api-async.c
+endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/webaudio/analyser.c \
+	$(LIBBROWSER_DIR)/webaudio/biquad.c \
+	$(LIBBROWSER_DIR)/webaudio/bus.c \
+	$(LIBBROWSER_DIR)/webaudio/channel.c \
+	$(LIBBROWSER_DIR)/webaudio/compressor.c \
+	$(LIBBROWSER_DIR)/webaudio/context.c \
+	$(LIBBROWSER_DIR)/webaudio/convolve.c \
+	$(LIBBROWSER_DIR)/webaudio/convolver.c \
+	$(LIBBROWSER_DIR)/webaudio/decode.c \
+	$(LIBBROWSER_DIR)/webaudio/delay.c \
+	$(LIBBROWSER_DIR)/webaudio/fourier.c \
+	$(LIBBROWSER_DIR)/webaudio/graph.c \
+	$(LIBBROWSER_DIR)/webaudio/iir.c \
+	$(LIBBROWSER_DIR)/webaudio/live.c \
+	$(LIBBROWSER_DIR)/webaudio/offline.c \
+	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
+	$(LIBBROWSER_DIR)/webaudio/panner.c \
+	$(LIBBROWSER_DIR)/webaudio/param.c \
+	$(LIBBROWSER_DIR)/webaudio/resample.c \
+	$(LIBBROWSER_DIR)/webaudio/script.c \
+	$(LIBBROWSER_DIR)/webaudio/shaper.c \
+	$(LIBBROWSER_DIR)/webaudio/source.c \
+	$(LIBBROWSER_DIR)/webaudio/tap.c \
+	$(LIBBROWSER_DIR)/webgpu/format.c \
+	$(LIBBROWSER_DIR)/webgpu/limits.c \
+	$(LIBBROWSER_DIR)/webgpu/texture.c \
+	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-text.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-tiles.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-view.c \
 	userland/desktop/pdfhelper/protocol.c \
@@ -196,8 +311,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
+	$(LIBBROWSER_DIR)/css/shape-mix.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
+	$(LIBBROWSER_DIR)/css/timing.c \
 	$(LIBBROWSER_DIR)/css/turn-pace.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/condition.c \
@@ -228,11 +345,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/style-trees.c \
 	$(LIBBROWSER_DIR)/bind/cssom.c \
 	$(LIBBROWSER_DIR)/bind/environment.c \
+	$(LIBBROWSER_DIR)/bind/interaction.c \
 	$(LIBBROWSER_DIR)/bind/mutation.c \
 	$(LIBBROWSER_DIR)/bind/prelude.c \
 	$(LIBBROWSER_DIR)/bind/port.c \
 	$(LIBBROWSER_DIR)/bind/locks.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
+	$(LIBBROWSER_DIR)/bind/web-audio.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
@@ -256,6 +375,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
 	$(LIBBROWSER_DIR)/bind/trusted-types.c \
+	$(LIBBROWSER_DIR)/bind/url-pattern.c \
 	$(LIBBROWSER_DIR)/bind/html-elements.c \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
@@ -281,6 +401,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/iterator.c \
 	$(LIBBROWSER_DIR)/bind/collection.c \
 	$(LIBBROWSER_DIR)/bind/canvas.c \
+	$(LIBBROWSER_DIR)/bind/canvas-renderer.c \
+	$(LIBBROWSER_DIR)/bind/canvas-placeholder.c \
 	$(LIBBROWSER_DIR)/bind/table.c \
 	$(LIBBROWSER_DIR)/bind/table-row.c \
 	$(LIBBROWSER_DIR)/bind/select.c \
@@ -318,12 +440,16 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/files.c \
 	$(LIBBROWSER_DIR)/storage/queue.c \
 	$(LIBBROWSER_DIR)/storage/instance.c \
+	$(LIBBROWSER_DIR)/storage/download-name.c \
+	$(LIBBROWSER_DIR)/storage/download.c \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
+	$(LIBBROWSER_DIR)/page/grip.c \
 	$(LIBBROWSER_DIR)/page/file.c \
+	$(LIBBROWSER_DIR)/page/download.c \
 	$(LIBBROWSER_DIR)/page/resource.c \
 	$(LIBBROWSER_DIR)/page/frame-load.c \
 	$(LIBBROWSER_DIR)/page/frame-policy.c \
@@ -349,6 +475,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
+	$(LIBBROWSER_DIR)/page/marquee.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/calendar.c \
 	$(LIBBROWSER_DIR)/page/datetime.c \
@@ -357,6 +484,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/suggest.c \
 	$(LIBBROWSER_DIR)/page/editing.c \
 	$(LIBBROWSER_DIR)/page/highlight.c \
+	$(LIBBROWSER_DIR)/page/find-text.c \
+	$(LIBBROWSER_DIR)/page/find-fold-table.c \
+	$(LIBBROWSER_DIR)/page/find.c \
 	$(LIBBROWSER_DIR)/page/history-edit.c \
 	$(LIBBROWSER_DIR)/page/drag.c \
 	$(LIBBROWSER_DIR)/page/selecting.c \
@@ -400,15 +530,21 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/gif.c \
 	$(LIBBROWSER_DIR)/image/webp.c \
 	$(LIBBROWSER_DIR)/text/font.c \
+	$(LIBBROWSER_DIR)/text/local.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/linebreak-table.c \
+	$(LIBBROWSER_DIR)/text/kern.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
+	$(LIBBROWSER_DIR)/text/layers.c \
+	$(LIBBROWSER_DIR)/text/palette.c \
 	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/shape.c \
 	$(LIBBROWSER_DIR)/text/arabic.c \
 	$(LIBBROWSER_DIR)/text/arabic-table.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
+	$(LIBBROWSER_DIR)/text/segment.c \
+	$(LIBBROWSER_DIR)/text/segment-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
 	$(LIBBROWSER_DIR)/text/orientation-table.c \
 	$(LIBBROWSER_DIR)/text/woff.c \
@@ -426,6 +562,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/grid-names.c \
 	$(LIBBROWSER_DIR)/layout/grid-track.c \
 	$(LIBBROWSER_DIR)/layout/logical.c \
+	$(LIBBROWSER_DIR)/layout/math.c \
+	$(LIBBROWSER_DIR)/layout/math-operator.c \
+	$(LIBBROWSER_DIR)/layout/math-scripts.c \
 	$(LIBBROWSER_DIR)/layout/anchor.c \
 	$(LIBBROWSER_DIR)/layout/table.c \
 	$(LIBBROWSER_DIR)/layout/inline.c \
@@ -435,6 +574,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/motion.c \
 	$(LIBBROWSER_DIR)/layout/position.c \
 	$(LIBBROWSER_DIR)/layout/scroll.c \
+	$(LIBBROWSER_DIR)/layout/scroll-anchor.c \
 	$(LIBBROWSER_DIR)/layout/snap.c \
 	$(LIBBROWSER_DIR)/layout/sticky.c \
 	$(LIBBROWSER_DIR)/layout/pin.c \
@@ -468,9 +608,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-clip.c \
 	$(LIBBROWSER_DIR)/svg/svg-draw.c \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
+	$(LIBBROWSER_DIR)/gpu/share.c \
+	$(LIBBROWSER_DIR)/gpu/share-process.c \
+	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
 	$(LIBBROWSER_DIR)/paint/compare.c \
+	$(LIBBROWSER_DIR)/paint/mapping.c \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \
@@ -484,3 +628,37 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/vulkan.c
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
+
+# WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.
+LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
+	$(LIBBROWSER_DIR)/webgl/context.c \
+	$(LIBBROWSER_DIR)/webgl/buffer.c \
+	$(LIBBROWSER_DIR)/webgl/attribute.c \
+	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
+	$(LIBBROWSER_DIR)/webgl/state.c \
+	$(LIBBROWSER_DIR)/webgl/error.c \
+	$(LIBBROWSER_DIR)/webgl/object.c \
+	$(LIBBROWSER_DIR)/webgl/query.c \
+	$(LIBBROWSER_DIR)/webgl/present.c \
+	$(LIBBROWSER_DIR)/webgl/program.c \
+	$(LIBBROWSER_DIR)/webgl/uniform.c \
+	$(LIBBROWSER_DIR)/webgl/draw.c \
+	$(LIBBROWSER_DIR)/webgl/texture.c \
+	$(LIBBROWSER_DIR)/webgl/texture-pixels.c \
+	$(LIBBROWSER_DIR)/webgl/framebuffer.c \
+	$(LIBBROWSER_DIR)/webgl/renderbuffer.c \
+	$(LIBBROWSER_DIR)/webgl/read.c \
+	$(LIBBROWSER_DIR)/webgl/samplers.c \
+	$(LIBBROWSER_DIR)/bind/webgl.c \
+	$(LIBBROWSER_DIR)/bind/webgl-call.c \
+	$(LIBBROWSER_DIR)/bind/webgl-object.c \
+	$(LIBBROWSER_DIR)/bind/webgl-state.c \
+	$(LIBBROWSER_DIR)/bind/webgl-buffer.c \
+	$(LIBBROWSER_DIR)/bind/webgl-texture.c \
+	$(LIBBROWSER_DIR)/bind/webgl-picture.c \
+	$(LIBBROWSER_DIR)/bind/webgl-framebuffer.c \
+	$(LIBBROWSER_DIR)/bind/webgl-program.c \
+	$(LIBBROWSER_DIR)/bind/webgl-uniform.c
+
+# The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
+LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c

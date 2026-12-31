@@ -22,7 +22,7 @@
  * NV12 is told as nothing.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland tests/wayland-overlay-caps-host-test.c -o <out> && <out>
+ *    -Iuserland/desktop/wayland tests/wayland-overlay-caps-host-test.c -o <out> -lm && <out>
  */
 
 #include "userland/desktop/wayland/overlay.c"
@@ -835,6 +835,28 @@ int
 kwl_screenshot_waiting(
 	void)
 {
+	/* Not shown. */
+	return 0;
+}
+
+/* Nothing is being recorded. */
+int
+kwl_record_wants_frames(
+	void)
+{
+	/* No frame is wanted. */
+	return 0;
+}
+
+/* The recording's panel is not open. */
+int
+kwl_record_panel_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
 	/* Not shown. */
 	return 0;
 }

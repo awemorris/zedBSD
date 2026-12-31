@@ -258,8 +258,9 @@ struct i915_xd_dp_probe_env {
 	int (*ddc_probe)(void *ctx);
 	int (*edid_read)(void *ctx, uint8_t *buffer, unsigned max_blocks, unsigned *extensions);
 
-	/* A line of the driver's log. */
+	/* A line of the driver's log; warn (when not NULL) takes the ones that tell of a failure or a fault. */
 	void (*log)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+	void (*warn)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
 };
 
 /*

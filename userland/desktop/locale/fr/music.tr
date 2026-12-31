@@ -1,0 +1,42 @@
+# Music's texts in fr (domain music).
+# The menus (main.c's tables).
+msg	File	Fichier
+msg	Quit Music	Quitter Musique
+msg	Playback	Lecture
+msg	Play or Pause	Lire ou mettre en pause
+msg	Next	Suivant
+msg	Previous	Précédent
+msg	Shuffle	Aléatoire
+msg	Repeat Off	Ne pas répéter
+msg	Repeat All	Tout répéter
+msg	Repeat One	Répéter le morceau
+msg	Play	Lire
+msg	Show in Files	Afficher dans Fichiers
+msg	Show Album	Afficher l’album
+# The notices and why nothing plays.
+msg	No sound: the sound service is not running.	Pas de son : le service audio n’est pas lancé.
+msg	Playing needs libavcodec (the libavcodec package).	La lecture nécessite libavcodec (le paquet libavcodec).
+msg	This file has no sound Music can play.	Ce fichier ne contient aucun son que Musique puisse lire.
+msg	This file is not a song Music can play.	Ce fichier n’est pas un morceau que Musique puisse lire.
+msg	The file is gone.	Le fichier n’existe plus.
+msg	The file could not be read.	Impossible de lire le fichier.
+msg	Files could not be opened.	Impossible d’ouvrir Fichiers.
+msg	Drop songs, not a folder.	Déposez des morceaux, pas un dossier.
+msg	Only the first 256 files were added.	Seuls les 256 premiers fichiers ont été ajoutés.
+msg	1 file could not be added.	Impossible d’ajouter 1 fichier.
+msg	{1} files could not be added.	Impossible d’ajouter {1} fichiers.
+msg	There is no sound: the sound service is not running.	Aucun son : le service audio n’est pas lancé.
+msg	This song cannot be played.	Impossible de lire ce morceau.
+msg	This song's file is gone.	Le fichier de ce morceau n’existe plus.
+msg	This song could not be decoded.	Impossible de décoder ce morceau.
+msg	This song's file could not be read.	Impossible de lire le fichier de ce morceau.
+msg	A cover could not be shown.	Impossible d’afficher une pochette.
+# The window (view.c).
+msg	Music	Musique
+msg	Search	Rechercher
+msg	All Songs	Tous les morceaux
+msg	Put songs in the Music folder to see them here.	Placez des morceaux dans le dossier Music pour les voir ici.
+msg	No songs match.	Aucun morceau ne correspond.
+msg	Not Playing	Aucune lecture
+plural	{1} song	{1} songs	{1} morceau	{1} morceaux
+plural	{1} song, {2} min	{1} songs, {2} min	{1} morceau, {2} min	{1} morceaux, {2} min

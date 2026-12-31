@@ -72,6 +72,7 @@ enum csp_directive {
 #define CSP_HAS_NONCE		0x20U
 #define CSP_HAS_HASH		0x40U
 #define CSP_FOR_SCRIPT		0x80U
+#define CSP_WASM_UNSAFE_EVAL	0x100U
 
 /* The longest chain of directives that answer one kind of action (the first one the policy has decides). */
 #define CSP_CHAIN_MAX		4
@@ -184,7 +185,8 @@ static const struct csp_kind csp_kinds[] = {
 	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } },
 	{ "trusted-types", { CSP_TRUSTED_TYPES, -1, -1, -1 } },
 	{ "require-trusted-types-for", { CSP_REQUIRE_TRUSTED, -1, -1, -1 } },
-	{ "worker-src", { CSP_WORKER, CSP_CHILD, CSP_SCRIPT, CSP_DEFAULT } }
+	{ "worker-src", { CSP_WORKER, CSP_CHILD, CSP_SCRIPT, CSP_DEFAULT } },
+	{ "script-src", { CSP_SCRIPT, CSP_DEFAULT, -1, -1 } }
 };
 
 static int csp_lower(int c);
@@ -234,6 +236,8 @@ static int csp_name_listed(const struct bind_csp_request *request, const char *t
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_report_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_report_url(const struct net_url *url, int query, struct wb_buffer *out);
+static int csp_report_text(const char *text, size_t length, int query, struct wb_buffer *out);
 static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
@@ -1973,6 +1977,63 @@ bind_csp_compile_strings(
 	return error;
 }
 
+/*
+ * Checks that bytes may be compiled as a WebAssembly module.
+ *
+ * A policy that allows neither 'wasm-unsafe-eval' nor 'unsafe-eval' makes the compile throw a CompileError, whose
+ * message who heads.  Returns 0 to let the bytes through, VM_THROWN when the error was thrown, or ENOMEM.
+ */
+int
+bind_csp_compile_wasm(
+	struct vm_realm *realm,
+	const char *who)
+{
+	struct bind_window *window;
+	struct bind_csp_request request;
+	struct wb_buffer directive;
+	struct wb_buffer message;
+	int allowed;
+	int error;
+
+	/* A realm with no window, or a window under no policy, compiles any bytes. */
+	window = realm->host;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* Asks the policies. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_WASM;
+	wb_buffer_init(&directive);
+	allowed = 1;
+	error = bind_csp_check(window, &request, &allowed, &directive);
+	if (error != 0) {
+		wb_buffer_release(&directive);
+		return error;
+	}
+	if (allowed) {
+		wb_buffer_release(&directive);
+		return 0;
+	}
+
+	/* The script gets the error that says which directive refused. */
+	wb_buffer_init(&message);
+	error = wb_buffer_printf(&message, "%s: Compiling or instantiating WebAssembly module violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"", who);
+	if (error == 0)
+		error = wb_buffer_append(&message, directive.data, directive.length);
+	if (error == 0)
+		error = wb_buffer_append_string(&message, "\".");
+	wb_buffer_release(&directive);
+	if (error != 0) {
+		wb_buffer_release(&message);
+		return error;
+	}
+	error = vm_throw_error(realm, VM_ERROR_WASM_COMPILE, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+
+	/* Succeeded in refusing: the error is thrown. */
+	return error;
+}
+
 /* Prepares the state of a check of one request against a window's policies. */
 static void
 csp_check_open(
@@ -2487,6 +2548,8 @@ csp_scan_flags(
 			flags |= CSP_UNSAFE_INLINE;
 		else if (csp_equal(inner, inner_length, "unsafe-eval"))
 			flags |= CSP_UNSAFE_EVAL;
+		else if (csp_equal(inner, inner_length, "wasm-unsafe-eval"))
+			flags |= CSP_WASM_UNSAFE_EVAL;
 		else if (csp_equal(inner, inner_length, "unsafe-hashes"))
 			flags |= CSP_UNSAFE_HASHES;
 		else if (csp_equal(inner, inner_length, "strict-dynamic"))
@@ -3358,6 +3421,13 @@ csp_policy_decide(
 		return 0;
 	}
 
+	/* A module compiled from bytes needs 'wasm-unsafe-eval', or 'unsafe-eval', which covers it. */
+	if (check->request->kind == BIND_CSP_WASM) {
+		if ((flags & (CSP_UNSAFE_EVAL | CSP_WASM_UNSAFE_EVAL)) != 0U)
+			*allowed = 1;
+		return 0;
+	}
+
 	/* An inline attribute (an event handler, a style attribute) or a javascript: URL: a hash only with 'unsafe-hashes', else 'unsafe-inline' when nothing overrides it. */
 	if (check->request->kind == BIND_CSP_SCRIPT_ATTR || check->request->kind == BIND_CSP_STYLE_ATTR ||
 	    check->request->kind == BIND_CSP_JAVASCRIPT_URL) {
@@ -3634,9 +3704,12 @@ csp_message(
 		return error;
 	}
 
-	/* A string made into code. */
-	if (action == BIND_CSP_EVAL) {
-		error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
+	/* A string made into code, or a module compiled from bytes: each has its own first sentence, and the same rest. */
+	if (action == BIND_CSP_EVAL || action == BIND_CSP_WASM) {
+		if (action == BIND_CSP_WASM)
+			error = wb_buffer_printf(message, "Compiling or instantiating a WebAssembly module violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
+		else
+			error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
 		if (error != 0)
 			return error;
 		if (position > 0) {
@@ -3778,6 +3851,12 @@ csp_blocked_uri(
 		return error;
 	}
 
+	/* A module compiled from bytes. */
+	if (check->request->kind == BIND_CSP_WASM) {
+		error = wb_buffer_append_string(out, "wasm-eval");
+		return error;
+	}
+
 	/* A Trusted Types policy. */
 	if (check->request->kind == BIND_CSP_TRUSTED_POLICY) {
 		error = wb_buffer_append_string(out, "trusted-types-policy");
@@ -3823,10 +3902,6 @@ csp_report_uri(
 {
 	struct csp_check asked;
 	struct bind_csp_request request;
-	struct net_url shown;
-	char empty[1];
-	int differs;
-	int web;
 	int error;
 
 	/* A redirected action's is the URL it asked for. */
@@ -3847,25 +3922,81 @@ csp_report_uri(
 	if (!check->url_valid)
 		return 0;
 
+	/* The URL as a report shows one. */
+	error = csp_report_url(&check->url, 1, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/*
+ * Writes a URL as a violation shows one (CSP 3 5.4): a web or WebSocket URL
+ * without its credentials and fragment, and with query 0 without its query
+ * too; only the scheme of any other.
+ */
+static int
+csp_report_url(
+	const struct net_url *url,
+	int query,
+	struct wb_buffer *out)
+{
+	struct net_url shown;
+	char empty[1];
+	int differs;
+	int web;
+	int error;
+
 	/* One of no network scheme says its scheme only. */
-	web = net_http_is_web(check->url.scheme);
+	web = net_http_is_web(url->scheme);
 	if (!web) {
-		differs = strcmp(check->url.scheme, "ws");
+		differs = strcmp(url->scheme, "ws");
 		if (differs != 0)
-			differs = strcmp(check->url.scheme, "wss");
+			differs = strcmp(url->scheme, "wss");
 		web = differs == 0;
 	}
 	if (!web) {
-		error = wb_buffer_append_string(out, check->url.scheme);
+		error = wb_buffer_append_string(out, url->scheme);
 		return error;
 	}
 
 	/* A web or WebSocket URL, its credentials and fragment left out. */
 	empty[0] = '\0';
-	shown = check->url;
+	shown = *url;
 	shown.username = empty;
 	shown.password = empty;
+	if (!query)
+		shown.query = NULL;
 	error = net_url_serialize(&shown, 1, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/* Writes a URL given as text as csp_report_url does; one that cannot be read shows nothing. */
+static int
+csp_report_text(
+	const char *text,
+	size_t length,
+	int query,
+	struct wb_buffer *out)
+{
+	struct net_url parsed;
+	int error;
+
+	/* Reads the URL. */
+	error = net_url_parse(text, length, NULL, &parsed);
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Writes it as a report shows one. */
+	error = csp_report_url(&parsed, query, out);
+	net_url_release(&parsed);
 	if (error != 0)
 		return error;
 
@@ -3965,10 +4096,14 @@ csp_event_queue(
 	struct bind_window *window;
 	struct csp_event_values event;
 	struct wb_buffer text;
+	struct wb_buffer shown;
 	struct bind_timer task;
 	const struct vm_script_source *source;
 	size_t sample_length;
+	double numbers[3];
 	size_t position;
+	uint32_t line;
+	uint32_t column;
 	int sampled;
 	vm_value target;
 	vm_value fields;
@@ -3999,11 +4134,14 @@ csp_event_queue(
 		return vm_pin_return(window->realm->heap, mark, error);
 	traced = 1;
 	wb_buffer_init(&text);
+	wb_buffer_init(&shown);
 
-	/* The document's URL. */
+	/* The document's URL, as a report shows one. */
 	error = bind_document_url(window->document, 0, &text);
 	if (error == 0)
-		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
+		error = csp_report_text(wb_buffer_string(&text), text.length, 1, &shown);
+	if (error == 0)
+		error = csp_event_string(window, &event, wb_buffer_string(&shown), shown.length);
 
 	/* The referrer is empty. */
 	if (error == 0)
@@ -4027,15 +4165,24 @@ csp_event_queue(
 	if (error == 0)
 		error = csp_event_string(window, &event, policy->source, strlen(policy->source));
 
-	/* The script that did it, when one was running. */
+	/* The script that did it, and where it stands, when one was running. */
+	line = 0;
+	column = 0;
 	if (error == 0) {
 		wb_buffer_clear(&text);
 		source = vm_script_source_of(vm_running_source(window->realm));
 		if (source != NULL && source->url != NULL)
 			error = vm_string_to_utf8(source->url, &text);
+		if (text.length != 0)
+			vm_incumbent_frame_position(window->realm->heap, &line, &column);
 	}
+
+	/* The script's URL as a report shows one, without its query, as other browsers leave it out. */
+	wb_buffer_clear(&shown);
+	if (error == 0 && text.length != 0)
+		error = csp_report_text(wb_buffer_string(&text), text.length, 0, &shown);
 	if (error == 0)
-		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
+		error = csp_event_string(window, &event, wb_buffer_string(&shown), shown.length);
 
 	/* The start of the source, when the directive asks for a sample; a policy's name and a sink's string are told always. */
 	if (error == 0) {
@@ -4067,9 +4214,12 @@ csp_event_queue(
 			error = csp_event_string(window, &event, "enforce", 7U);
 	}
 
-	/* The status code of the document's response; the line and the column are not known. */
+	/* The status code of the document's response, and the script's line and column (0 when no script did it). */
+	numbers[0] = (double)window->response_status;
+	numbers[1] = (double)line;
+	numbers[2] = (double)column;
 	for (position = 0; position < 3U && error == 0; position++) {
-		event.values[event.filled] = vm_value_number(position == 0 ? (double)window->response_status : 0.0);
+		event.values[event.filled] = vm_value_number(numbers[position]);
 		event.filled++;
 	}
 
@@ -4111,6 +4261,7 @@ csp_event_queue(
 	if (traced)
 		vm_heap_remove_tracer(window->realm->heap, csp_event_trace, &event);
 	wb_buffer_release(&text);
+	wb_buffer_release(&shown);
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 

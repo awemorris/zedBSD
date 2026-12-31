@@ -6,21 +6,21 @@
  */
 
 /*
- * The MP4 and MOV reader (ISO base media file format, WS122 p003).  The
- * movie box (moov) is read whole; each track's sample table (stsd, stts,
- * ctts, stsc, stsz or stz2, stco or co64, stss) becomes one list of its
- * samples with their offsets, sizes, times and sync flags, and packets are
- * handed out in the order of their offsets in the file, but for a track
- * that this order would leave behind the others (mp4_read).  An edit list's
- * first edit shifts the presentation times (the delay B-frames bring, or
- * an empty edit at the start).
+ * The MP4 and MOV reader (ISO base media file format).  The movie box (moov)
+ * is read whole; each track's sample table (stsd, stts, ctts, stsc, stsz or
+ * stz2, stco or co64, stss) becomes one list of its samples with their
+ * offsets, sizes, times and sync flags, and packets are handed out in the
+ * order of their offsets in the file, but for a track that this order would
+ * leave behind the others (mp4_read).  An edit list's first edit shifts the
+ * presentation times (the delay B-frames bring, or an empty edit at the
+ * start).
  *
- * A fragmented file (ws177-p027: a movie box with mvex, then movie
- * fragments, moof) is read whole when it is opened: each fragment's track
- * runs (traf: tfhd, tfdt, trun) are added to the samples of the track
- * whose tkhd has the same track_ID, with the defaults of its trex.  A
- * sample the index places outside the file (a file cut short, a damaged
- * table) is left out and counted (media_file_track.dropped_count).
+ * A fragmented file (a movie box with mvex, then movie fragments, moof) is
+ * read whole when it is opened: each fragment's track runs (traf: tfhd, tfdt,
+ * trun) are added to the samples of the track whose tkhd has the same
+ * track_ID, with the defaults of its trex.  A sample the index places outside
+ * the file (a file cut short, a damaged table) is left out and counted
+ * (media_file_track.dropped_count).
  */
 
 #include "mediafile-private.h"

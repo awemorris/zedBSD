@@ -16,6 +16,7 @@
 
 #include "glass.h"
 #include "ime.h"
+#include "record.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -110,6 +111,19 @@ kwl_arrange_menu_open_output(void)
 }
 
 void
+kwl_notify_log_show(struct kwl_server *server)
+{
+	(void)server;
+	stub_notify_log_open = 1;
+}
+
+size_t
+kwl_notify_log_length(void)
+{
+	return 0U;
+}
+
+void
 kwl_notify_log_dismiss(struct kwl_server *server, const char *via)
 {
 	(void)server;
@@ -192,6 +206,14 @@ kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot)
 	stub_bluetooth_output = slot;
 }
 
+unsigned
+kwl_recording_bar_state(
+	void)
+{
+	/* Nothing is recorded. */
+	return 0U;
+}
+
 int
 kwl_bluetooth_bar_width(void)
 {
@@ -245,6 +267,40 @@ kwl_cloud_open_output(void)
 
 void
 kwl_cloud_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
+}
+
+/* Nothing is recorded, and the panel's row starts nothing. */
+unsigned
+kwl_record_phase(void)
+{
+	return KWL_RECORD_IDLE;
+}
+
+void
+kwl_record_toggle(struct kwl_server *server, const char *why)
+{
+	(void)server;
+	(void)why;
+}
+
+/* The screen recording's panel is never open here. */
+int
+kwl_record_panel_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_record_panel_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
+}
+
+void
+kwl_record_panel_dismiss(struct kwl_server *server, const char *via)
 {
 	(void)server;
 	(void)via;
@@ -549,6 +605,19 @@ const char *
 kl_tr(const char *msgid)
 {
 	return msgid;
+}
+
+const char *
+kl_trn(const char *singular, const char *plural, unsigned long count)
+{
+	return count == 1UL ? singular : plural;
+}
+
+int
+kl_tr_format(char *out, size_t size, const char *pattern, ...)
+{
+	/* The words themselves are not looked at here. */
+	return snprintf(out, size, "%s", pattern);
 }
 
 int

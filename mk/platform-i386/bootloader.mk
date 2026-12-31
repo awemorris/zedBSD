@@ -111,12 +111,32 @@ $(BUILD)/uefi/transition.o: $(UEFI_LOADER)/transition.S
 # BIOS bootloaders
 #
 
+BIOS_OBJECTS := \
+	$(BUILD)/bootloader/stage1.o \
+	$(BUILD)/bootloader/stage1-native.o \
+	$(BUILD)/bootloader/stage2-chain.o \
+	$(BUILD)/bootloader/partition-pbr.o \
+	$(BUILD)/bootloader/bootzbsd.o \
+	$(BUILD)/bootloader/bios-zedbsd-config.i386.o \
+	$(BUILD)/bootloader/bios-fat-directory.i386.o \
+	$(BUILD)/bootloader/bios-logo.i386.o \
+	$(BUILD)/bootloader/common-logo-path.i386.o \
+	$(BUILD)/bootloader/bios-memory-map.i386.o \
+	$(BUILD)/bootloader/common-memory-map.i386.o
+
+# The objects follow the compile commands, which are written in this file, and
+# the headers they include, which the compiler lists beside each object.
+$(BIOS_OBJECTS): mk/platform-i386/bootloader.mk
+$(BIOS_OBJECTS): CC += -MMD -MP
+
+-include $(BIOS_OBJECTS:.o=.d)
+
 # Stage1: MBR
 $(BUILD)/bootloader/stage1.bin: $(BUILD)/bootloader/stage1.elf
 	$(OBJCOPY) -O binary -j .text $< $@
 	@test $$(stat -c%s $@) -eq 512
 
-$(BUILD)/bootloader/stage1.elf: $(BUILD)/bootloader/stage1.o
+$(BUILD)/bootloader/stage1.elf: $(BUILD)/bootloader/stage1.o $(BIOS_LOADER)/stage1.ld
 	$(LD) -m elf_i386 -T $(BIOS_LOADER)/stage1.ld $< -o $@
 
 $(BUILD)/bootloader/stage1.o: $(BIOS_LOADER)/stage1.S
@@ -127,7 +147,7 @@ $(BUILD)/bootloader/stage1-native.bin: $(BUILD)/bootloader/stage1-native.elf
 	$(OBJCOPY) -O binary -j .text $< $@
 	@test $$(stat -c%s $@) -eq 512
 
-$(BUILD)/bootloader/stage1-native.elf: $(BUILD)/bootloader/stage1-native.o
+$(BUILD)/bootloader/stage1-native.elf: $(BUILD)/bootloader/stage1-native.o $(BIOS_LOADER)/stage1.ld
 	$(LD) -m elf_i386 -T $(BIOS_LOADER)/stage1.ld $< -o $@
 
 $(BUILD)/bootloader/stage1-native.o: $(BIOS_LOADER)/stage1.S
@@ -141,7 +161,7 @@ $(BUILD)/bootloader/stage2-chain.bin: $(BUILD)/bootloader/stage2-chain.raw
 $(BUILD)/bootloader/stage2-chain.raw: $(BUILD)/bootloader/stage2-chain.elf
 	$(OBJCOPY) -O binary -j .text $< $@
 
-$(BUILD)/bootloader/stage2-chain.elf: $(BUILD)/bootloader/stage2-chain.o
+$(BUILD)/bootloader/stage2-chain.elf: $(BUILD)/bootloader/stage2-chain.o $(BIOS_LOADER)/stage2.ld
 	$(LD) -m elf_i386 -T $(BIOS_LOADER)/stage2.ld $< -o $@
 
 $(BUILD)/bootloader/stage2-chain.o: $(BIOS_LOADER)/stage2-chain.S
@@ -177,7 +197,8 @@ $(BUILD)/bootloader/bootzbsd.elf: $(BUILD)/bootloader/bootzbsd.o \
 				  $(BUILD)/bootloader/common-logo-path.i386.o \
 				  $(BUILD)/bootloader/bios-fat-directory.i386.o \
 				  $(BUILD)/bootloader/bios-memory-map.i386.o \
-				  $(BUILD)/bootloader/common-memory-map.i386.o
+				  $(BUILD)/bootloader/common-memory-map.i386.o \
+				  $(BIOS_LOADER)/bootzbsd.ld
 	$(LD) -m elf_i386 -T $(BIOS_LOADER)/bootzbsd.ld $(filter %.o,$^) -o $@
 
 $(BUILD)/bootloader/bootzbsd.o: $(BIOS_LOADER)/bootzbsd.S \
@@ -193,7 +214,8 @@ $(BUILD)/bootloader/bootzbsd.o: $(BIOS_LOADER)/bootzbsd.S \
 				bootloader/include/boot-parameter-handoff.h \
 				bootloader/include/boot-parameter-record.inc \
 				bootloader/uefi/zedbsd-config.h \
-				include/kern/boot.h
+				include/kern/boot.h \
+				include/kern/boot-parameters.def
 	@mkdir -p $(dir $@)
 	$(CC) -m32 -I. -x assembler-with-cpp -c $< -o $@
 

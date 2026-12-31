@@ -46,7 +46,6 @@ static int dir_compare(const void *first, const void *second);
 static int dir_compare_names(const char *first, const char *second);
 static char *dir_join(const char *folder, const char *name);
 static int dir_is_dot(const char *name);
-static int dir_read_into(struct fm_listing *listing, const char *path, int hidden);
 static void dir_trash_details(struct fm_listing *listing, size_t first, const char *trash);
 
 /*
@@ -62,15 +61,100 @@ fm_dir_read(
 	const char *path,
 	int hidden)
 {
+	size_t index;
 	int error;
 
 	/* The listing starts empty. */
 	fm_dir_free(listing);
 
-	/* The folder's items are added to it. */
-	error = dir_read_into(listing, path, hidden);
+	/* The folder's items are added to it, then each is asked what it is (those listed before a failure too). */
+	error = fm_dir_read_names(listing, path, hidden);
+	for (index = 0; index < listing->count; index++)
+		(void)fm_dir_status(&listing->entries[index]);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the listing holds the folder's items. */
+	return 0;
+}
+
+/*
+ * Adds the names and kinds of a folder's items to a listing (what it has
+ * stays), without asking what their sizes and times are; fm_dir_status
+ * asks that of each.
+ *
+ * An item whose kind the folder does not tell is a file until its status
+ * is asked.  Returns 0, or the errno value of a folder that cannot be read
+ * (also kept in the listing).
+ */
+int
+fm_dir_read_names(
+	struct fm_listing *listing,
+	const char *path,
+	int hidden)
+{
+	struct dirent *item;
+	struct stat status;
+	struct fm_entry *entry;
+	DIR *folder;
+	int error;
+	int dot;
+
+	/* The folder's own modification time, which tells later whether it changed. */
+	error = stat(path, &status);
+	if (error == 0)
+		listing->modified = status.st_mtime;
+
+	/* The folder. */
+	folder = opendir(path);
+	if (folder == NULL) {
+		listing->error = errno;
+		return listing->error;
+	}
+
+	/* Each item but . and .., and the hidden ones unless they are asked for. */
+	for (;;) {
+		errno = 0;
+		item = readdir(folder);
+		if (item == NULL) {
+			/* The end, or a folder that stopped answering part way. */
+			if (errno != 0)
+				listing->error = errno;
+			break;
+		}
+
+		/* The folder itself and its parent are not items. */
+		dot = dir_is_dot(item->d_name);
+		if (dot != 0)
+			continue;
+
+		/* A hidden item, unless hidden ones are shown. */
+		if (item->d_name[0] == '.' && hidden == 0)
+			continue;
+
+		/* The item, by its name. */
+		entry = fm_dir_add_name(listing, path, item->d_name);
+		if (entry == NULL) {
+			listing->error = ENOMEM;
+			break;
+		}
+
+		/* What the folder tells of its kind, and so its type. */
+		if (item->d_type == DT_DIR) {
+			entry->mode = S_IFDIR;
+			entry->folder = 1;
+		} else if (item->d_type == DT_LNK) {
+			entry->link = 1;
+		}
+		entry->mime = fm_mime_guess(entry->name, entry->mode);
+	}
+
+	/* The folder is closed whatever happened. */
+	closedir(folder);
+
+	/* Reports the error the listing ended with, if any. */
+	if (listing->error != 0)
+		return listing->error;
 
 	/* Succeeded: the listing holds the folder's items. */
 	return 0;
@@ -93,6 +177,7 @@ fm_dir_read_trash(
 	size_t trash_count;
 	size_t first;
 	size_t index;
+	size_t item;
 	int error;
 
 	/* The listing starts empty. */
@@ -110,7 +195,9 @@ fm_dir_read_trash(
 		first = listing->count;
 		if (fm_path_join(files, sizeof(files), trashes[index], "files") != 0)
 			continue;
-		(void)dir_read_into(listing, files, 1);
+		(void)fm_dir_read_names(listing, files, 1);
+		for (item = first; item < listing->count; item++)
+			(void)fm_dir_status(&listing->entries[item]);
 		dir_trash_details(listing, first, trashes[index]);
 	}
 
@@ -175,13 +262,34 @@ fm_dir_add(
 	const char *folder,
 	const char *name)
 {
+	struct fm_entry *entry;
+
+	/* The item by its name. */
+	entry = fm_dir_add_name(listing, folder, name);
+	if (entry == NULL)
+		return NULL;
+
+	/* What the item is; one whose status cannot be read stays a file of no size. */
+	(void)fm_dir_status(entry);
+
+	/* Succeeded: the entry is part of the listing. */
+	return entry;
+}
+
+/*
+ * Adds an item to a listing with its name, its path, the type its name alone
+ * tells and nothing else learned of it, and returns it; NULL when memory
+ * runs out.  Asks no file system.
+ */
+struct fm_entry *
+fm_dir_add_name(
+	struct fm_listing *listing,
+	const char *folder,
+	const char *name)
+{
 	struct fm_entry *grown;
 	struct fm_entry *entry;
-	struct stat status;
-	struct stat target;
 	size_t capacity;
-	int error;
-	int link;
 
 	/* Room for one more entry. */
 	if (listing->count == listing->capacity) {
@@ -196,7 +304,7 @@ fm_dir_add(
 	/* The new entry, empty, with its name. */
 	entry = &listing->entries[listing->count];
 	memset(entry, 0, sizeof(*entry));
-	entry->child_count = -1;
+	entry->child_count = FM_COUNT_UNKNOWN;
 	entry->name = strdup(name);
 	if (entry->name == NULL)
 		return NULL;
@@ -208,24 +316,55 @@ fm_dir_add(
 		return NULL;
 	}
 
+	/* The type its name alone tells. */
+	entry->mime = fm_mime_guess(entry->name, entry->mode);
+
+	/* Succeeded: the entry is part of the listing. */
+	listing->count++;
+	return entry;
+}
+
+/*
+ * Fills an entry with what lstat (and stat for a link) says of its path.
+ * Returns 0, or the errno value of an item whose status cannot be read (the
+ * entry then keeps what it had, but for its kind).  Either way the entry's
+ * figures were asked for.
+ */
+int
+fm_dir_status(
+	struct fm_entry *entry)
+{
+	struct stat status;
+	struct stat target;
+	int error;
+	int link;
+
+	/* Asked for, whatever the answer: an item that cannot be read is not waited for. */
+	entry->known = 1;
+
+	/* The type its name alone tells, for an item that cannot be read. */
+	if (entry->mime == NULL)
+		entry->mime = fm_mime_guess(entry->name, entry->mode);
+
 	/* What the item itself is (a link is not followed). */
 	error = lstat(entry->path, &status);
-	if (error == 0) {
-		entry->size = (uint64_t)status.st_size;
-		entry->blocks = (uint64_t)status.st_blocks;
-		entry->mode = status.st_mode;
-		entry->uid = status.st_uid;
-		entry->gid = status.st_gid;
-		entry->modified = status.st_mtime;
-		entry->changed = status.st_ctime;
-		entry->accessed = status.st_atime;
-		entry->folder = S_ISDIR(status.st_mode);
-	}
+	if (error != 0)
+		return errno;
+
+	/* The item's own figures. */
+	entry->size = (uint64_t)status.st_size;
+	entry->blocks = (uint64_t)status.st_blocks;
+	entry->mode = status.st_mode;
+	entry->uid = status.st_uid;
+	entry->gid = status.st_gid;
+	entry->modified = status.st_mtime;
+	entry->changed = status.st_ctime;
+	entry->accessed = status.st_atime;
+	entry->folder = S_ISDIR(status.st_mode);
 
 	/* A link shows as what it leads to, marked as a link. */
-	link = 0;
-	if (error == 0)
-		link = S_ISLNK(status.st_mode);
+	link = S_ISLNK(status.st_mode);
+	entry->link = 0;
 	if (link != 0) {
 		entry->link = 1;
 		error = stat(entry->path, &target);
@@ -237,11 +376,83 @@ fm_dir_add(
 	}
 
 	/* The item's type from its name and mode. */
-	entry->mime = fm_mime_guess(name, entry->mode);
+	entry->mime = fm_mime_guess(entry->name, entry->mode);
 
-	/* Succeeded: the entry is part of the listing. */
-	listing->count++;
-	return entry;
+	/* Succeeded: the entry says what the item is now. */
+	return 0;
+}
+
+/*
+ * Tells whether an errno value means that a server did not answer, as of a
+ * file system served by another machine that is gone or silent.
+ */
+int
+fm_dir_unanswered(
+	int error)
+{
+	/* The network's errors, and a mount that lost its server. */
+	switch (error) {
+	case EIO:
+	case ETIMEDOUT:
+	case ENOTCONN:
+	case ECONNRESET:
+	case ECONNABORTED:
+	case ECONNREFUSED:
+	case EHOSTUNREACH:
+	case EHOSTDOWN:
+	case ENETUNREACH:
+	case ENETDOWN:
+	case ESTALE:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Reads again what lstat says of some of a listing's items, from an index
+ * on, and returns how many differ from before.
+ *
+ * Writing into a file does not move its folder's modification time, so this
+ * is what tells that a file grew.  The items keep their places in the
+ * listing: a row does not move under the pointer because a file grew.
+ */
+size_t
+fm_dir_refresh(
+	struct fm_listing *listing,
+	size_t first,
+	size_t count)
+{
+	struct fm_entry *entry;
+	struct stat status;
+	size_t changed;
+	size_t index;
+	int error;
+
+	/* Each item asked for, up to the listing's end. */
+	changed = 0;
+	for (index = first; index < listing->count && index - first < count; index++) {
+		/* An item that went is left for the reading of the folder, whose time has moved. */
+		entry = &listing->entries[index];
+		error = lstat(entry->path, &status);
+		if (error != 0)
+			continue;
+
+		/* The same item, not written since (two writes in one second differ by their size alone). */
+		if (entry->changed == status.st_ctime &&
+		    entry->blocks == (uint64_t)status.st_blocks &&
+		    (entry->link != 0 || entry->size == (uint64_t)status.st_size))
+			continue;
+
+		/* What it is now; a folder's items are counted again when it is drawn. */
+		entry->child_count = FM_COUNT_UNKNOWN;
+		error = fm_dir_status(entry);
+		if (error == 0)
+			changed++;
+	}
+
+	/* Reports how many are to be drawn again. */
+	return changed;
 }
 
 /*
@@ -299,25 +510,27 @@ fm_dir_size_text(
 	size_t length)
 {
 	static const char *const units[] = { "KB", "MB", "GB", "TB" };
+	char number[24];
 	uint64_t scale;
 	uint64_t tenths;
 	int unit;
 
 	/* No bytes at all. */
 	if (size == 0U) {
-		snprintf(text, length, "Zero bytes");
+		snprintf(text, length, "%s", kl_tr("Zero bytes"));
 		return;
 	}
 
 	/* A single byte is named alone. */
 	if (size == 1U) {
-		snprintf(text, length, "1 byte");
+		snprintf(text, length, "%s", kl_tr("1 byte"));
 		return;
 	}
 
 	/* Less than a kilobyte is counted in bytes. */
 	if (size < DIR_KILO) {
-		snprintf(text, length, "%llu bytes", (unsigned long long)size);
+		snprintf(number, sizeof(number), "%llu", (unsigned long long)size);
+		(void)kl_tr_format(text, length, kl_tr("{1} bytes"), number, (const char *)NULL);
 		return;
 	}
 
@@ -573,71 +786,6 @@ dir_is_dot(
 		return 1;
 
 	/* Any other name. */
-	return 0;
-}
-
-/*
- * Adds a folder's items to a listing (what it has stays), as fm_dir_read
- * does; returns 0, or the errno value of a folder that cannot be read
- * (also kept in the listing).
- */
-static int
-dir_read_into(
-	struct fm_listing *listing,
-	const char *path,
-	int hidden)
-{
-	struct dirent *item;
-	struct stat status;
-	struct fm_entry *entry;
-	DIR *folder;
-	int error;
-	int dot;
-
-	/* The folder's own modification time, which tells later whether it changed. */
-	error = stat(path, &status);
-	if (error == 0)
-		listing->modified = status.st_mtime;
-
-	/* The folder. */
-	folder = opendir(path);
-	if (folder == NULL) {
-		listing->error = errno;
-		return listing->error;
-	}
-
-	/* Each item but . and .., and the hidden ones unless they are asked for. */
-	for (;;) {
-		errno = 0;
-		item = readdir(folder);
-		if (item == NULL)
-			break;
-
-		/* The folder itself and its parent are not items. */
-		dot = dir_is_dot(item->d_name);
-		if (dot != 0)
-			continue;
-
-		/* A hidden item, unless hidden ones are shown. */
-		if (item->d_name[0] == '.' && hidden == 0)
-			continue;
-
-		/* The item, with what its status says. */
-		entry = fm_dir_add(listing, path, item->d_name);
-		if (entry == NULL) {
-			listing->error = ENOMEM;
-			break;
-		}
-	}
-
-	/* The folder is closed whatever happened. */
-	closedir(folder);
-
-	/* Reports the error the listing ended with, if any. */
-	if (listing->error != 0)
-		return listing->error;
-
-	/* Succeeded: the listing holds the folder's items. */
 	return 0;
 }
 

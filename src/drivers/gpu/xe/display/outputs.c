@@ -89,6 +89,9 @@
 /* How many polls a live port whose sink did not answer is probed again. */
 #define XE_OUTPUTS_RETRIES		4U
 
+/* How many lightings in a row fail before the output is limited until its generation moves. */
+#define XE_OUTPUTS_LIGHT_FAILURES	2U
+
 /* How many links training is tried on before the lighting fails. */
 #define XE_OUTPUTS_LINK_TRIES		4U
 
@@ -220,6 +223,12 @@ drv_xe_outputs_init(
 	if (de == NULL)
 		return ENOTSUP;
 
+	/* The outputs light pipe B, which a panel on another pipe than A may hold. */
+	if (device->memory.planes[0].pipe != 0U) {
+		kern_logf("xe: outputs: the panel is on pipe %c; no external outputs\n", 'A' + (int)device->memory.planes[0].pipe);
+		return ENOTSUP;
+	}
+
 	/* Allocates the outputs. */
 	outputs = kern_calloc(1U, sizeof(*outputs));
 	if (outputs == NULL)
@@ -298,12 +307,13 @@ drv_xe_outputs_init(
 	thread->detached = 1U;
 	thread_start(thread);
 
-	kern_logf("xe: outputs: %u external port(s), displays %u to %u; lit only for a lease holder's frames; CD clock %u kHz (modes to %u kHz)\n",
-	    outputs->ports.count,
-	    XE_OUTPUTS_FIRST_ID,
-	    XE_OUTPUTS_FIRST_ID + outputs->ports.count - 1U,
-	    cdclk_khz,
-	    2U * cdclk_khz);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: outputs: %u external port(s), displays %u to %u; lit only for a lease holder's frames; CD clock %u kHz (modes to %u kHz)\n",
+			outputs->ports.count,
+			XE_OUTPUTS_FIRST_ID,
+			XE_OUTPUTS_FIRST_ID + outputs->ports.count - 1U,
+			cdclk_khz,
+			2U * cdclk_khz);
 
 	/* Succeeded: the outputs are listed and watched. */
 	return 0;
@@ -621,13 +631,15 @@ xe_outputs_poll_step(
 		output->connected = 1U;
 		output->retries = 0U;
 		output->generation++;
+		output->failures = 0U;
 		output->limited = 0U;
 		moved = 1;
-		kern_logf("xe: outputs: display %u: %s sink with %u mode(s) after a retry, generation %llu\n",
-		    output->display_id,
-		    xe_outputs_signal_name(output->connector.signal),
-		    (unsigned)output->connector.modes.count,
-		    (unsigned long long)output->generation);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: outputs: display %u: %s sink with %u mode(s) after a retry, generation %llu\n",
+				output->display_id,
+				xe_outputs_signal_name(output->connector.signal),
+				(unsigned)output->connector.modes.count,
+				(unsigned long long)output->generation);
 	}
 
 	/* One new sequence for the poll's changes. */
@@ -938,9 +950,10 @@ drv_xe_outputs_claim(
 
 	mutex_unlock(&outputs->lock);
 
-	kern_logf("xe: outputs: display %u: lease %llu claimed; dark until its first frame\n",
-	    output->display_id,
-	    (unsigned long long)lease);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: outputs: display %u: lease %llu claimed; dark until its first frame\n",
+			output->display_id,
+			(unsigned long long)lease);
 
 	/* Succeeded: the session holds the output. */
 	return 0;
@@ -1039,7 +1052,7 @@ drv_xe_outputs_present(
 		return ENXIO;
 	}
 
-	/* An output whose lighting failed is not lit again until its generation moves. */
+	/* An output whose lightings failed is not lit again until its generation moves. */
 	if (output->limited) {
 		mutex_unlock(&outputs->lock);
 		return EIO;
@@ -1073,21 +1086,30 @@ drv_xe_outputs_present(
 		mutex_unlock(&outputs->lock);
 		return EBUSY;
 	} else if (outputs->lit != output) {
-		/* The first frame lights the output on a black buffer; a failure limits it. */
+		/*
+		 * The first frame lights the output on a black buffer.  One
+		 * failure may be the mode's: a client that tried another mode
+		 * leases the output again and presents the mode it had.  The
+		 * second failure in a row limits the output.
+		 */
 		error = xe_outputs_light(outputs, output, index);
 		if (error != 0) {
-			output->limited = 1U;
+			output->failures++;
+			if (output->failures >= XE_OUTPUTS_LIGHT_FAILURES)
+				output->limited = 1U;
 			mutex_unlock(&outputs->lock);
 			return EIO;
 		}
+		output->failures = 0U;
 	} else if (index != outputs->mode_index) {
 		/* Another mode: dark, then lit in the new mode, or back in the old one. */
 		old_index = outputs->mode_index;
-		kern_logf("xe: outputs: display %u: the mode changes to %ux%u@%u mHz\n",
-		    output->display_id,
-		    request->width,
-		    request->height,
-		    request->refresh_millihz);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: outputs: display %u: the mode changes to %ux%u@%u mHz\n",
+				output->display_id,
+				request->width,
+				request->height,
+				request->refresh_millihz);
 		xe_outputs_off(outputs);
 		error = xe_outputs_light(outputs, output, index);
 		if (error != 0) {
@@ -1618,7 +1640,7 @@ xe_outputs_runtime_poll(
 	/* Looks at the ports; the device is awake until the look is over. */
 	changed = 0;
 	(void)drv_xe_outputs_poll_once(outputs, &changed);
-	kern_logf("xe: outputs: periodic look at the ports while the device sleeps: %s\n", (changed != 0) ? "a change" : "no change");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: outputs: periodic look at the ports while the device sleeps: %s\n", (changed != 0) ? "a change" : "no change");
 
 	/* The device may sleep again after its delay. */
 	drv_xe_rpm_put(&device->rpm);
@@ -1661,12 +1683,24 @@ xe_outputs_change(
 		} else if (error != ENOTSUP && error != ENOENT) {
 			output->retries = XE_OUTPUTS_RETRIES;
 		}
-		kern_logf("xe: outputs: display %u: live 0x%x, %s sink (%d), %u mode(s)\n",
-		    output->display_id,
-		    live,
-		    xe_outputs_signal_name(output->connector.signal),
-		    error,
-		    (unsigned)output->connector.modes.count);
+
+		/* A probe that failed is for everyone; an answered one only for a reader of the diagnostics. */
+		if (error != 0) {
+			kern_logf("xe: outputs: display %u: live 0x%x, %s sink (%d), %u mode(s)\n",
+			    output->display_id,
+			    live,
+			    xe_outputs_signal_name(output->connector.signal),
+			    error,
+			    (unsigned)output->connector.modes.count);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_XE,
+					"xe: outputs: display %u: live 0x%x, %s sink (%d), %u mode(s)\n",
+					output->display_id,
+					live,
+					xe_outputs_signal_name(output->connector.signal),
+					error,
+					(unsigned)output->connector.modes.count);
+		}
 	}
 
 	/* No sink before or after: the topology stays. */
@@ -1675,11 +1709,13 @@ xe_outputs_change(
 
 	/* A new topology of the output: its generation moves and its limit is lifted. */
 	output->generation++;
+	output->failures = 0U;
 	output->limited = 0U;
-	kern_logf("xe: outputs: display %u: %s, generation %llu\n",
-	    output->display_id,
-	    (output->connected != 0U) ? "connected" : "disconnected",
-	    (unsigned long long)output->generation);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: outputs: display %u: %s, generation %llu\n",
+			output->display_id,
+			(output->connected != 0U) ? "connected" : "disconnected",
+			(unsigned long long)output->generation);
 
 	/* Succeeded: the generation moved. */
 	return 1;
@@ -1929,14 +1965,15 @@ xe_outputs_light(
 	/* Pipe B's frame counter as it starts counting the output's refresh boundaries. */
 	outputs->frame_last = drv_xe_pipe_frame(outputs->de);
 
-	kern_logf("xe: outputs: display %u lit on pipe B: %ux%u@%u mHz, %s, port clock %u kHz, %u lane(s)\n",
-	    output->display_id,
-	    outputs->timing.h_active,
-	    outputs->timing.v_active,
-	    outputs->timing.refresh_mhz,
-	    xe_outputs_signal_name(connector->signal),
-	    (unsigned)outputs->pll.clock_khz,
-	    lanes);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: outputs: display %u lit on pipe B: %ux%u@%u mHz, %s, port clock %u kHz, %u lane(s)\n",
+			output->display_id,
+			outputs->timing.h_active,
+			outputs->timing.v_active,
+			outputs->timing.refresh_mhz,
+			xe_outputs_signal_name(connector->signal),
+			(unsigned)outputs->pll.clock_khz,
+			lanes);
 
 	/* Succeeded: the output shows the frame. */
 	return 0;
@@ -2317,9 +2354,9 @@ xe_outputs_way(
 
 	/* Says the new way. */
 	if (way == 1U) {
-		kern_logf("xe: outputs: display %u: frames are scanned out where they lie\n", output->display_id);
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: outputs: display %u: frames are scanned out where they lie\n", output->display_id);
 	} else {
-		kern_logf("xe: outputs: display %u: frames are copied (%s)\n", output->display_id, why);
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: outputs: display %u: frames are copied (%s)\n", output->display_id, why);
 	}
 }
 
@@ -2423,7 +2460,7 @@ xe_outputs_off(
 	if ((steps & XE_LIT_FRAMES) != 0U)
 		xe_outputs_frames_free(outputs);
 
-	kern_logf("xe: outputs: display %u is dark\n", output->display_id);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: outputs: display %u is dark\n", output->display_id);
 
 	/* No output is lit; the overlay reads this without the mutex. */
 	__atomic_store_n(&outputs->lit, NULL, __ATOMIC_RELEASE);
@@ -2662,10 +2699,11 @@ xe_outputs_end_lease(
 	if (outputs->lit == output)
 		xe_outputs_off(outputs);
 
-	kern_logf("xe: outputs: display %u: lease %llu released after %llu frame(s)\n",
-	    output->display_id,
-	    (unsigned long long)output->lease,
-	    (unsigned long long)(output->sequence - output->lease_start));
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: outputs: display %u: lease %llu released after %llu frame(s)\n",
+			output->display_id,
+			(unsigned long long)output->lease,
+			(unsigned long long)(output->sequence - output->lease_start));
 
 	/* The output is free. */
 	irq = spin_lock_irqsave(&outputs->lease_lock);

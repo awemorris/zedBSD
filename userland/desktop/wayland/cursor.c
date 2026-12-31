@@ -21,6 +21,7 @@
 #include "compose.h"
 #include "extras.h"
 #include "popup.h"
+#include "record.h"
 #include "toplevel.h"
 
 #include <errno.h>
@@ -449,6 +450,12 @@ kwl_cursor_client_shown(
 {
 	struct kwl_object *window;
 	unsigned shown;
+	int covers;
+
+	/* Over the cover of a recording's area only the compositor's own cursor shows (record-panel.c). */
+	covers = kwl_record_panel_covers();
+	if (covers)
+		return 0;
 
 	/* The compositor's own cursor, or the plain look (one window at its place): as it is. */
 	if (server->cursor_client == NULL || !server->glass)
@@ -613,11 +620,19 @@ shape_image(
 	return IMAGE_NONE;
 }
 
-/* Tells which resize shape a frame's edges show: a side's two-way arrow, a corner's diagonal one. */
+/* Tells which shape the compositor's own cursor shows: a frame's edges (a side's two-way arrow, a corner's diagonal one), moving or drawing. */
 static uint32_t
 frame_shape(
 	uint32_t edges)
 {
+	/* The recording's area: moved, or a new one drawn. */
+	if (edges == KWL_CURSOR_OWN_MOVE)
+		return SHAPE_MOVE;
+
+	/* A new area drawn. */
+	if (edges == KWL_CURSOR_OWN_CROSS)
+		return SHAPE_CROSSHAIR;
+
 	/* The corners, by the diagonal they drag along. */
 	if (edges == (KWL_EDGE_TOP | KWL_EDGE_LEFT))
 		return SHAPE_NW_RESIZE;

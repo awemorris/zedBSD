@@ -6,11 +6,11 @@
  */
 
 /*
- * The Ethernet page's editor of a wired interface's IPv4 configuration
- * (ws089-p022), without its drawing (page-wired.c): opened on an
- * interface with what it has now, checked before it is sent, sent through
- * the desktop's network (network.c, kl_system_network_configure_wired),
- * and closed by a good answer.
+ * The Ethernet page's editor of a wired interface's IPv4 configuration,
+ * without its drawing (page-wired.c): opened on an interface with what it has
+ * now, checked before it is sent, sent through the desktop's network
+ * (network.c, kl_system_network_configure_wired), and closed by a good
+ * answer.
  *
  * The checks here say early what is wrong with a field; the network daemon
  * checks every value again and is the one that decides.
@@ -21,9 +21,6 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-
-/* The words of the fields, for the messages. */
-static const char *const wired_names[SE_WIRED_FIELDS] = { "address", "subnet mask", "router", "first DNS server", "second DNS server" };
 
 static int wired_parse(const char *text, uint32_t *address);
 static int wired_prefix(uint32_t mask);
@@ -98,6 +95,7 @@ se_wired_check(
 	uint32_t mask;
 	uint32_t router;
 	uint32_t server;
+	const char *line;
 	int prefix;
 	int error;
 	int index;
@@ -111,7 +109,7 @@ se_wired_check(
 		error = wired_parse(wired->fields[SE_WIRED_ADDRESS].text, &address);
 		usable = wired_unicast(address);
 		if (error != 0 || !usable) {
-			(void)snprintf(message, size, "Type an IPv4 address such as 192.168.1.20.");
+			(void)snprintf(message, size, "%s", kl_tr("Type an IPv4 address such as 192.168.1.20."));
 			return SE_WIRED_ADDRESS + 1;
 		}
 
@@ -119,13 +117,13 @@ se_wired_check(
 		error = wired_parse(wired->fields[SE_WIRED_NETMASK].text, &mask);
 		prefix = wired_prefix(mask);
 		if (error != 0 || prefix < 1 || prefix > 30) {
-			(void)snprintf(message, size, "Type a subnet mask such as 255.255.255.0.");
+			(void)snprintf(message, size, "%s", kl_tr("Type a subnet mask such as 255.255.255.0."));
 			return SE_WIRED_NETMASK + 1;
 		}
 
 		/* Not the subnet's own address nor its broadcast. */
 		if ((address & ~mask) == 0U || (address & ~mask) == ~mask) {
-			(void)snprintf(message, size, "The address is the subnet's own or its broadcast; choose another.");
+			(void)snprintf(message, size, "%s", kl_tr("The address is the subnet's own or its broadcast; choose another."));
 			return SE_WIRED_ADDRESS + 1;
 		}
 
@@ -135,7 +133,7 @@ se_wired_check(
 			usable = wired_unicast(router);
 			if (error != 0 || !usable || (router & mask) != (address & mask) || router == address ||
 			    (router & ~mask) == 0U || (router & ~mask) == ~mask) {
-				(void)snprintf(message, size, "The router must be another address of the same subnet.");
+				(void)snprintf(message, size, "%s", kl_tr("The router must be another address of the same subnet."));
 				return SE_WIRED_ROUTER + 1;
 			}
 		}
@@ -148,14 +146,19 @@ se_wired_check(
 		error = wired_parse(wired->fields[index].text, &server);
 		usable = wired_unicast(server);
 		if (error != 0 || !usable) {
-			(void)snprintf(message, size, "The %s is not an IPv4 address that can be reached.", wired_names[index]);
+			line = kl_tr("The first DNS server is not an IPv4 address that can be reached.");
+			if (index == SE_WIRED_DNS2)
+				line = kl_tr("The second DNS server is not an IPv4 address that can be reached.");
+
+			/* The field's sentence, and the field. */
+			(void)snprintf(message, size, "%s", line);
 			return index + 1;
 		}
 	}
 
 	/* The second only with the first. */
 	if (wired->fields[SE_WIRED_DNS2].length != 0U && wired->fields[SE_WIRED_DNS1].length == 0U) {
-		(void)snprintf(message, size, "Type the first DNS server before the second.");
+		(void)snprintf(message, size, "%s", kl_tr("Type the first DNS server before the second."));
 		return SE_WIRED_DNS1 + 1;
 	}
 
@@ -213,7 +216,7 @@ se_wired_apply(
 
 	/* The editor waits for the answer, and says so. */
 	wired->asked = 1;
-	(void)snprintf(wired->message, sizeof(wired->message), "Applying the settings of %s...", wired->interface);
+	(void)kl_tr_format(wired->message, sizeof(wired->message), kl_tr("Applying the settings of {1}..."), wired->interface, (const char *)NULL);
 	wired->message_bad = 0;
 	app->dirty = 1;
 }
@@ -241,7 +244,7 @@ se_wired_outcome(
 	/* A good answer closes the editor and says it is done. */
 	if (error == 0) {
 		memset(wired, 0, sizeof(*wired));
-		(void)snprintf(wired->message, sizeof(wired->message), "The settings of %s are applied and kept.", name);
+		(void)kl_tr_format(wired->message, sizeof(wired->message), kl_tr("The settings of {1} are applied and kept."), name, (const char *)NULL);
 		return;
 	}
 

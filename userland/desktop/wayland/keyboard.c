@@ -134,6 +134,7 @@
 #include "key-ask.h"
 #include "keyboard.h"
 #include "menu.h"
+#include "record.h"
 #include "titlebar.h"
 #include "userland/desktop/portable.h"
 #include "userland/desktop/typed-log.h"
@@ -1535,6 +1536,11 @@ keyboard_contact_begin(
 	if (open)
 		return 0;
 	open = kwl_status_panel_is_open();
+	if (open)
+		return 0;
+
+	/* The recording's panel takes its own. */
+	open = kwl_record_panel_is_open();
 	if (open)
 		return 0;
 

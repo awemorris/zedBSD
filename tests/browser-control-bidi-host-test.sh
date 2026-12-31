@@ -148,15 +148,22 @@ for name, text in (("arabic", ARABIC), ("hebrew", HEBREW)):
     for kind in ("submit", "button"):
         control = picture(kind + "-" + name, "rtl", field(text, kind=kind))
         same(control, written, "a %s's %s label is drawn as the line of a centered <div>" % (kind, name))
-    written = picture("select-" + name + "-div", "rtl", line(text, "text-align:left"))
+    written = picture("select-" + name + "-div", "rtl", line(text))
     control = picture("select-" + name, "rtl",
                       '<select class="c" style="appearance:none"><option>%s</option></select>' % references(text))
     same(control, written, "a select's %s option is drawn as the line of a <div>" % name)
-    written = picture("list-" + name + "-div", "rtl", line(text, "text-align:left;width:458px;padding-left:2px"))
+    written = picture("list-" + name + "-div", "rtl", line(text, "width:458px;padding-right:2px"))
     # The row has room above its letters for their marks: a list box cuts at its content box.
-    control = picture("list-" + name, "rtl", '<select class="c" size="2" style="appearance:none">'
+    control = picture("list-" + name, "rtl", '<select class="c" size="2" style="appearance:none;scrollbar-width:none">'
                       '<option style="padding-top:10px">%s</option></select>' % references(text))
     same(control, written, "a list box's %s row is drawn as the line of a <div>" % name)
+    # A row takes the select's text-align, and its own direction and text-align.
+    for align in ("left", "center"):
+        written = picture("list-" + align + "-" + name + "-div", "rtl", line(text, "text-align:%s;width:456px;padding:0 2px" % align))
+        control = picture("list-" + align + "-" + name, "ltr" if align == "left" else "rtl",
+                          '<select class="c" size="2" style="appearance:none;scrollbar-width:none;margin-left:%dpx;text-align:%s">'
+                          '<option dir="rtl" style="padding-top:10px">%s</option></select>' % (20 if align == "left" else 0, align, references(text)))
+        same(control, written, "a list box's %s row with text-align '%s' is drawn as the line of a <div>" % (name, align))
 
 # 4. A right-to-left field places its value by the direction and text-align.
 for align in ("", "left", "right", "center", "end", "start"):

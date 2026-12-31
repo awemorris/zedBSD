@@ -16,9 +16,7 @@ msg	Bluetooth	蓝牙
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	配对并连接无线设备。
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	安全连接到其他网络。
 # userland/desktop/locale/settings.keys:13
 msg	Network	网络
 # userland/desktop/locale/settings.keys:14
@@ -81,8 +79,6 @@ msg	The time zone of this computer.	此计算机的时区。
 msg	Users	用户
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	此计算机上的账户。
-# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
-msg	Cloud	云
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	用于邮件、日历和文件的账户。
 # userland/desktop/locale/settings.keys:46
@@ -136,7 +132,7 @@ msg	The time for everyone on this computer.	此计算机上所有人使用的时
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	添加账户
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	在此使用您的邮件、日历和文件。您也可以稍后在“设置”的“云”中添加账户。
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	在此使用您的邮件、日历和文件。您也可以稍后在“设置”的“在线账户”中添加账户。
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	常用快捷键
 # userland/desktop/locale/settings.keys:76
@@ -205,6 +201,8 @@ msg	Chinese (Pinyin)	中文（拼音）
 msg	Simple Pinyin input method: type pinyin and choose a character.	简易拼音输入法：输入拼音并选择汉字。
 # userland/desktop/locale/settings.keys:113
 msg	Pointer speed	指针速度
+# userland/desktop/locale/settings.keys:115
+msg	Scroll speed	滚动速度
 # userland/desktop/locale/settings.keys:114
 msg	Slow	慢
 # userland/desktop/locale/settings.keys:115
@@ -254,7 +252,7 @@ msg	Name	名称
 # userland/desktop/locale/settings.keys:142
 msg	Audio	音频
 # userland/desktop/locale/settings.keys:143
-msg	Computer	电脑
+msg	Computer	计算机
 # userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1187
 msg	IPv4 address	IPv4 地址
 # userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1188
@@ -337,6 +335,14 @@ msg	Update the system to continue. Nothing was erased.	更新系统后即可继�
 msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
 # userland/desktop/locale/settings.keys:187
 msg	Check Settings.	请在“设置”中检查。
+# userland/desktop/libonline/words.c
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud 是链接或文件，不是文件夹，因此无法显示云端文件。
+# userland/desktop/libonline/words.c
+msg	Rename it or move it to another folder.	请重命名，或将其移到其他文件夹。
+# userland/desktop/libonline/words.c
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	无法创建或更改文件夹 ~/Cloud，因此无法显示云端文件。
+# userland/desktop/libonline/words.c
+msg	Check the permissions of the home folder and of ~/Cloud.	请检查主文件夹和 ~/Cloud 的权限。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	文件过多，仅显示其中一部分。
 # userland/desktop/locale/settings.keys:190
@@ -664,7 +670,7 @@ plural	{1} change could not be saved. Open {2} to check it.	{1} changes could no
 # userland/desktop/settings/cloud-sync.c:296
 msg	The record on this computer was damaged, so it is being fetched again.	本地记录已损坏，正在重新获取
 # userland/desktop/settings/cloud-sync.c:308
-msg	It cannot be saved on this computer. Check the free space.	无法保存到此电脑。请检查可用空间。
+msg	It cannot be saved on this computer. Check the free space.	无法保存到此计算机。请检查可用空间。
 # userland/desktop/settings/cloud-sync.c:329
 msg	Offline	离线
 # userland/desktop/settings/cloud-sync.c:334
@@ -712,7 +718,7 @@ msg	Network settings are not available on this desktop.	此桌面环境中无法
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	请等待网络响应后重试。
 # userland/desktop/settings/page-about.c:97
-msg	Computer name	电脑名称
+msg	Computer name	计算机名称
 # userland/desktop/settings/page-about.c:98
 msg	Processor	处理器
 # userland/desktop/settings/page-about.c:102
@@ -722,7 +728,7 @@ msg	Graphics	图形
 # userland/desktop/settings/page-about.c:108
 msg	Memory	内存
 # userland/desktop/settings/page-about.c:109
-msg	This computer	这台电脑
+msg	This computer	这台计算机
 # userland/desktop/settings/page-about.c:122
 msg	Operating system	操作系统
 # userland/desktop/settings/page-about.c:123
@@ -742,7 +748,7 @@ msg	This desktop has no Bluetooth.	此桌面没有蓝牙。
 # userland/desktop/settings/page-bluetooth.c:386
 msg	It did not work.	操作失败。
 # userland/desktop/settings/page-bluetooth.c:405
-msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	手机未接受配对。请在手机的蓝牙设备中移除此电脑，然后再次点击“用作手机”。
+msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	手机未接受配对。请在手机的蓝牙设备中移除此计算机，然后再次点击“用作手机”。
 # userland/desktop/settings/page-bluetooth.c:459
 msg	Another program answers the pairing questions.	另一个程序正在响应配对请求。
 # userland/desktop/settings/page-bluetooth.c:461, userland/desktop/settings/page-bluetooth.c:528
@@ -754,7 +760,7 @@ msg	Devices nearby that can be paired.	附近可配对的设备。
 # userland/desktop/settings/page-bluetooth.c:530
 msg	My Devices	我的设备
 # userland/desktop/settings/page-bluetooth.c:531
-msg	The devices paired with this computer.	已与此电脑配对的设备。
+msg	The devices paired with this computer.	已与此计算机配对的设备。
 # userland/desktop/settings/page-bluetooth.c:532
 msg	No device is paired.	没有已配对的设备。
 # userland/desktop/settings/page-bluetooth.c:567
@@ -782,7 +788,7 @@ msg	Also use calls	同时使用通话
 # userland/desktop/settings/page-bluetooth.c:737
 msg	Bluetooth could not be asked.	无法请求蓝牙服务。
 # userland/desktop/settings/page-bluetooth.c:747, userland/desktop/settings/page-bluetooth.c:768
-msg	Bluetooth is not available on this computer.	此电脑不支持蓝牙。
+msg	Bluetooth is not available on this computer.	此计算机不支持蓝牙。
 # userland/desktop/settings/page-bluetooth.c:752
 msg	No Bluetooth adapter was found.	未找到蓝牙适配器。
 # userland/desktop/settings/page-bluetooth.c:754
@@ -1072,7 +1078,7 @@ msg	Refresh rate	刷新率
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	此显示器只有一个分辨率，无法更改。
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	可在显示桌面的显示器上更改分辨率。
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	此显示器目前没有显示自己的桌面，因此无法更改其分辨率。
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	仅当此显示器为唯一显示时才能更改分辨率。
 # userland/desktop/settings/page-display.c:2230
@@ -1177,6 +1183,29 @@ msg	Volume	音量
 msg	Output volume	输出音量
 # userland/desktop/settings/page-input.c:297
 msg	Muted	已静音
+msg	{1} (default)	{1}（默认）
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	选择图片…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	此图片无法用作墙纸。
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	无法保存图片: {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	已更换墙纸
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	图片名称过长。
+# userland/desktop/settings/look.c
+msg	Pictures	图片
+msg	Opaque windows	不透明窗口
+msg	{1} available	可用 {1}
+msg	No sound service	没有声音服务
+msg	Sound service running	声音服务正在运行
+msg	Speed	速度
+msg	Repeat {1} a second after {2} ms	{2} 毫秒后每秒重复 {1} 次
+msg	Unavailable	不可用
+msg	No Wi-Fi radio	没有 Wi-Fi 设备
+msg	Searching	正在搜索
+msg	On, not connected	已开启，未连接
 # userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
 msg	Quiet	小
 # userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
@@ -1282,7 +1311,7 @@ msg	Keys are kept in your account and used again when a network is in reach.	密
 # userland/desktop/settings/page-network.c:230
 msg	No wired interface	无有线接口
 # userland/desktop/settings/page-network.c:230
-msg	This computer has no Ethernet port, or its driver is not there.	此电脑没有以太网端口或缺少驱动程序。
+msg	This computer has no Ethernet port, or its driver is not there.	此计算机没有以太网端口或缺少驱动程序。
 # userland/desktop/settings/page-network.c:406
 msg	Connection Status	连接状态
 # userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412, userland/desktop/settings/page-network.c:414
@@ -1316,7 +1345,7 @@ msg	Connect to available wireless networks.	连接到可用的无线网络。
 # userland/desktop/settings/page-network.c:587
 msg	Searching...	正在搜索...
 # userland/desktop/settings/page-network.c:596, userland/desktop/settings/page-network.c:1400
-msg	This computer has no Wi-Fi radio.	此电脑没有 Wi-Fi 无线网卡。
+msg	This computer has no Wi-Fi radio.	此计算机没有 Wi-Fi 无线网卡。
 # userland/desktop/settings/page-network.c:599, userland/desktop/settings/page-network.c:1402
 msg	Wi-Fi is off.	Wi-Fi 已关闭。
 # userland/desktop/settings/page-network.c:603
@@ -1489,6 +1518,7 @@ msg	Remote Desktop	远程桌面
 msg	Other computers may connect to this desktop with RDP.	其他计算机可通过 RDP 连接到此桌面。
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	远程桌面 (RDP)
+msg	Connect to this computer over RDP.	通过 RDP 连接到此计算机。
 # userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	开启后也会随计算机启动。
 # userland/desktop/settings/page-remote-desktop.c:85
@@ -1542,13 +1572,13 @@ msg	Could not register user for Remote Desktop.	无法为远程桌面注册用�
 # userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	远程登录
 # userland/desktop/settings/page-sharing.c:72
-msg	Other computers may log in here with SSH.	其他电脑可通过 SSH 登录到此电脑。
+msg	Other computers may log in here with SSH.	其他计算机可通过 SSH 登录到此计算机。
 # userland/desktop/settings/page-sharing.c:76
 msg	Remote Login (SSH)	远程登录 (SSH)
 # userland/desktop/settings/page-sharing.c:79
 msg	Remote Login is set by this desktop's own tools.	远程登录由此桌面的自有工具管理。
 # userland/desktop/settings/page-sharing.c:81
-msg	The SSH server is not installed on this computer.	此电脑未安装 SSH 服务器。
+msg	The SSH server is not installed on this computer.	此计算机未安装 SSH 服务器。
 # userland/desktop/settings/page-sharing.c:104, userland/desktop/settings/page-sharing.c:106
 msg	Host key	主机密钥
 # userland/desktop/settings/page-sharing.c:106
@@ -1558,9 +1588,9 @@ msg	Log in with	登录方式
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	云存储
 # userland/desktop/settings/page-sharing.c:122
-msg	Online accounts are under Cloud.	在线账户位于“云”页面。
+msg	The cloud accounts are under Online Accounts.	云账户位于“在线账户”页面。
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Cloud	打开“云”
+msg	Open Online Accounts	打开“在线账户”
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	此桌面无法更改远程登录。
 # userland/desktop/settings/page-sharing.c:234
@@ -1690,9 +1720,9 @@ msg	PIN and security keys	PIN 和安全密钥
 # userland/desktop/settings/page-users.c:188
 msg	Sign in and unlock with a PIN or a FIDO2 security key.	使用 PIN 或 FIDO2 安全密钥登录和解锁。
 # userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	它们在“安全密钥”页面中设置。
+msg	They are set on the Sign-in page.	它们在“登录”页面中设置。
 # userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	安全密钥
+msg	Sign-in	登录
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	此计算机上的用户
 # userland/desktop/settings/page-users.c:361
@@ -1728,8 +1758,6 @@ msg	Sign-in Methods	登录方式
 # userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	登录和锁屏界面接受的方式。控制台、su、sudo 和 SSH 始终使用密码。
 # userland/desktop/settings/page-users-pin.c:90
-msg	Software Security Key	软件安全密钥
-# userland/desktop/settings/page-users-pin.c:90
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	用于在此计算机屏幕上登录和解锁的 4 到 6 位数字 PIN。
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	此桌面无法在此设置 PIN。
@@ -1761,8 +1789,27 @@ msg	Static address	静态地址
 msg	Not known	未知
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	没有与“{1}”匹配的结果。
+plural	{1} result for "{2}".	{1} results for "{2}".	“{2}”的搜索结果：{1} 项
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Wi-Fi 无线功能
+msg	Networks around	附近的网络
+msg	Network key	网络密码
+msg	Netmask	子网掩码
+msg	MAC address	MAC 地址
+msg	Bytes received and sent	收发的字节数
+msg	Connection status	连接状态
+msg	DNS servers	DNS 服务器
+msg	Network activity	网络活动
+msg	Solid look	纯色外观
+msg	Desktop picture	桌面图片
+msg	Disk usage	磁盘使用情况
+msg	Touchpad speed	触控板速度
+msg	Touchpad acceleration	触控板加速度
+msg	Touchpad scrolling	触控板滚动
+msg	Key repeat rate	按键重复速率
+msg	System version	系统版本
+msg	Uptime	运行时间
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	将在后续版本中提供
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	没有可分析的主文件夹。
 # userland/desktop/settings/storage.c:61
@@ -1788,9 +1835,9 @@ msg	Welcome to {1}, {2}	欢迎使用 {1}，{2}
 # userland/desktop/settings/welcome.c:628
 msg	Let's set up a few things. You can change each of them later in Settings.	让我们先进行一些基本设置。您稍后可在“设置”中更改它们。
 # userland/desktop/settings/welcome.c:664
-msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此电脑的磁盘上，或稍后从应用主屏幕安装。
+msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此计算机的磁盘上，或稍后从应用主屏幕安装。
 # userland/desktop/settings/welcome.c:669
-msg	Install to this PC	安装到此电脑
+msg	Install to this PC	安装到此计算机
 # userland/desktop/settings/welcome.c:698
 msg	There is no scale to choose now. Press Next to go on.	当前没有可选的缩放比例。请按“下一步”继续。
 # userland/desktop/settings/welcome.c:728
@@ -1801,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	请重试密
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	未发现 Wi-Fi 或有线连接。请按“下一步”继续；稍后可在“设置 > 以太网”或“Wi-Fi”中连接。
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	无法将欢迎界面标记为已完成；下次登录时将再次显示。请再次按以继续。
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	请输入 IPv4 地址，例如 192.168.1.20。
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	请输入子网掩码，例如 255.255.255.0。
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	该地址是子网本身或其广播地址，请选择其他地址。
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	路由器必须是同一子网中的另一个地址。
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	DNS 服务器 1 不是可访问的 IPv4 地址。
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	DNS 服务器 2 不是可访问的 IPv4 地址。
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	请先输入 DNS 服务器 1。
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	正在应用 {1} 的设置...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	{1} 的设置已应用并保存。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	仅 network 组成员可更改有线设置。
 # userland/desktop/settings/wired.c:255
@@ -1811,3 +1876,241 @@ msg	This desktop cannot change the wired settings.	此桌面无法更改有线�
 msg	Another network change is under way. Try again in a moment.	另一项网络更改正在进行中。请稍后重试。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	无法应用设置。
+msg	{1} d {2} h {3} min	{1} 天 {2} 小时 {3} 分钟
+msg	{1} h {2} min	{1} 小时 {2} 分钟
+msg	{1} min	{1} 分钟
+msg	{1} GB ({2} GB free)	{1} GB（可用 {2} GB）
+msg	How you sign in to this computer and unlock it.	登录和解锁这台计算机的方式。
+msg	The device is paired.	设备已配对。
+msg	The phone is paired.	手机已配对。
+msg	The device is removed.	设备已移除。
+msg	The device is connected.	设备已连接。
+msg	The device is disconnected.	设备已断开。
+msg	Bluetooth is busy. Try again in a moment.	蓝牙正忙。请稍后再试。
+msg	The device did not answer.	设备没有响应。
+msg	The pairing was refused.	配对被拒绝。
+msg	Bluetooth is off or not available.	蓝牙已关闭或不可用。
+msg	This account may not change Bluetooth.	此帐户不能更改蓝牙。
+msg	The device did not take the pairing. Try again, and confirm on both.	设备未接受配对。请重试，并在两边都确认。
+msg	The device did not answer in time.	设备未及时响应。
+msg	That device is not known.	未知的设备。
+msg	The device refused the connection.	设备拒绝了连接。
+msg	This computer cannot connect to this kind of device.	此计算机无法连接这类设备。
+msg	The device did not answer. Check that it is on and nearby.	设备没有响应。请确认设备已开启且在附近。
+msg	The device could not be connected.	无法连接设备。
+# The Default Apps page (page-apps.c, pages.c).
+msg	Default Apps	默认应用
+msg	Choose which app opens each kind of file.	选择打开各类文件的应用。
+ctx	file kind	Documents (PDF)	文稿（PDF）
+ctx	file kind	Pictures	照片
+ctx	file kind	Videos	视频
+ctx	file kind	Music	音乐
+ctx	file kind	Web Pages	网页
+ctx	file kind	Text	文本
+msg	PDF Viewer	PDF 查看器
+msg	Image Viewer	图像查看器
+msg	Video Player	视频播放器
+msg	Music	音乐
+msg	Text Editor	文本编辑器
+msg	Quick Look	快速查看
+msg	Terminal (less)	终端 (less)
+msg	Terminal (ed)	终端 (ed)
+msg	Open files with	打开文件使用的应用
+msg	Use the System's Defaults	恢复系统默认设置
+msg	The change could not be saved.	无法存储更改。
+msg	No app on this computer opens these	此计算机上没有可打开这些文件的应用
+msg	Some kinds open with another app	部分类型使用其他应用打开
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	新密码
+msg	Your password	您的密码
+msg	Lower-case letters and digits	小写字母和数字
+msg	The name shown	显示的名称
+msg	At least 8 characters	至少 8 个字符
+msg	To confirm the change	用于确认更改
+msg	Only an administrator can change the users.	只有管理员可以更改用户。
+msg	That user no longer exists.	该用户已不存在。
+msg	That user name is already taken.	该用户名已被使用。
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	用户名须以字母开头，由小写字母、数字、- 和 _ 组成；全名中不能含 :。
+msg	The new password is not accepted: use at least 8 characters.	新密码不被接受：请至少使用 8 个字符。
+msg	The computer must keep at least one administrator.	此计算机必须至少保留一位管理员。
+msg	You cannot do that to your own account here.	无法在此对自己的账户执行此操作。
+msg	System accounts cannot be changed here.	无法在此更改系统账户。
+msg	That user is logged in or has programs running. Log them out first.	该用户已登录或有程序在运行。请先将其注销。
+msg	A home folder of that name is already there. It must be moved away first.	已存在同名的主目录。必须先将其移走。
+msg	The request was not understood.	无法理解该请求。
+msg	This desktop cannot change the users.	此桌面无法更改用户。
+msg	The names or the password are too long.	名称或密码过长。
+msg	The change could not be asked ({1}).	无法请求更改（{1}）。
+msg	Administrator (can change the computer and its users)	管理员（可以更改计算机及其用户）
+msg	Also delete the home folder and its files	同时删除主目录及其中的文件
+msg	Add User...	添加用户...
+msg	Reset Password...	重置密码...
+msg	Remove...	移除...
+msg	Make Administrator	设为管理员
+msg	Remove Administrator	取消管理员
+msg	Allow Wi-Fi Control	允许控制 Wi-Fi
+msg	Stop Wi-Fi Control	取消 Wi-Fi 控制
+msg	Add a user	添加用户
+msg	Set a new password for the chosen user	为所选用户设置新密码
+msg	Remove the chosen user	移除所选用户
+msg	Change whether the chosen user is an administrator	更改所选用户是否为管理员
+msg	Change whether the chosen user may control Wi-Fi	更改所选用户能否控制 Wi-Fi
+msg	Add User	添加用户
+msg	Set Password	设置密码
+msg	Remove User	移除用户
+msg	Administrator	管理员
+msg	Standard	标准
+msg	You	您
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	第 {1} 步，共 {2} 步
+msg	PIN	PIN 码
+msg	Security Key	安全密钥
+msg	Not set up: set a PIN on the Sign-in page.	未设置：请在“登录”页面设置 PIN。
+msg	No key registered: add one on the Sign-in page.	未注册密钥：请在“登录”页面添加。
+msg	The password or a security key must stay on.	密码或安全密钥必须保持开启。
+msg	Your password is changed. Use the new one from now on.	密码已更改。从现在起请使用新密码。
+msg	Sign-in methods	登录方式
+msg	Changed. The console, su, sudo and SSH still take your password.	已更改。控制台、su、sudo 和 SSH 仍使用您的密码。
+msg	Change your password	更改密码
+msg	Type the password you use now.	请输入您现在使用的密码。
+msg	Current password	当前密码
+msg	Your password now	现在的密码
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	请设置至少 {1} 个字符且与当前不同的新密码，并输入两次。
+msg	New password again	再次输入新密码
+msg	The same again	再次输入相同内容
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	登录界面和锁定界面将不再接受您的密码，只接受安全密钥（及之后的 PIN）。如果丢失密钥，请在控制台用密码登录，然后在此重新开启密码。
+msg	Continue	继续
+msg	The login and locked screens will take your {1}. Type your password to change it.	登录界面和锁定界面将接受{1}。请输入密码以进行更改。
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	登录界面和锁定界面将不再接受{1}。请输入密码以进行更改。
+msg	For your security, type your password again.	为安全起见，请重新输入密码。
+msg	The new password and its repeat differ.	两次输入的新密码不一致。
+msg	Use at least 8 characters.	请至少使用 8 个字符。
+msg	Choose a password other than the one you use now.	请使用与当前不同的密码。
+msg	The desktop could not ask for the change.	桌面无法请求更改。
+msg	Changing the password...	正在更改密码...
+msg	Changing how you sign in...	正在更改登录方式...
+msg	The current password is wrong.	当前密码错误。
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	新密码不被接受：请至少使用 8 个字符且与旧密码不同。请重新输入密码。
+msg	Another change of the password is under way. Try again in a moment.	另一个密码更改正在进行。请稍后再试。
+msg	The password could not be changed.	无法更改密码。
+msg	The password is wrong.	密码错误。
+msg	Too many wrong attempts. Wait, then try again.	错误次数过多。请稍后再试。
+msg	That needs a security key registered on this computer.	此操作需要在本机注册的安全密钥。
+msg	Another check is under way, or the screen was locked. Try again in a moment.	另一项验证正在进行，或屏幕已锁定。请稍后再试。
+msg	The sign-in methods could not be changed.	无法更改登录方式。
+msg	Looking for your PIN...	正在查找您的 PIN...
+msg	No PIN is set. The login and locked screens take your password.	未设置 PIN。登录界面和锁定界面使用您的密码。
+msg	A PIN is set. The login and locked screens ask for it first.	已设置 PIN。登录界面和锁定界面会先要求输入它。
+msg	Set Up PIN	设置 PIN
+msg	Your account is locked: it cannot have a PIN.	您的账户已锁定，无法设置 PIN。
+msg	The PIN is not accepted: use four to six digits.	PIN 不被接受：请使用 4 到 6 位数字。
+msg	This desktop cannot set a PIN.	此桌面无法设置 PIN。
+msg	Another check is under way. Try again in a moment.	另一项验证正在进行。请稍后再试。
+msg	The PIN could not be changed.	无法更改 PIN。
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	用于在此计算机屏幕上登录和解锁的数字。两者中只使用一个。
+msg	Kept by this computer's security chip.	由此计算机的安全芯片保管。
+msg	Kept in a file on this computer.	保存在此计算机的文件中。
+msg	In use.	正在使用。
+msg	Not used, since you have a Secure PIN.	您已使用 Secure PIN，因此不使用它。
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	安全芯片与之前的不同。重新设置将替换旧的 Secure PIN。
+msg	Set Up	设置
+msg	Use This	使用此项
+msg	Change Secure PIN	更改 Secure PIN
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	安全芯片没有响应。未做任何更改。
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	另一个系统锁定了安全芯片，因此无法使用 Secure PIN。
+msg	This security chip cannot hold a Secure PIN.	此安全芯片无法保存 Secure PIN。
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	由于错误次数过多，安全芯片暂时不接受新的 PIN。请保持计算机开机，稍后再试。
+msg	Set PIN	设置 PIN
+msg	New PIN	新 PIN
+msg	Four to six digits	4 到 6 位数字
+msg	New PIN again	再次输入新 PIN
+msg	Checking the password...	正在验证密码...
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Enter your account password.	请输入账户密码。
+plural	{1} folder could not be read and is not counted.	{1} folders could not be read and are not counted.	有 {1} 个文件夹无法读取，未计入。
+msg	The recent list could not be changed ({1}).	无法更改最近使用列表（{1}）。
+msg	The recent list was cleared and is not kept.	最近使用列表已清除，且不再保存。
+msg	The setting could not be changed (error {1}).	无法更改设置（错误 {1}）。
+msg	Tokyo Morning	东京早晨
+msg	Verification Code: {1}	验证码：{1}
+msg	Resolution: {1}	分辨率：{1}
+msg	{1} ({2}) — Connected	{1}（{2}）— 已连接
+msg	{1} ({2}) — Connecting...	{1}（{2}）— 正在连接...
+msg	Network Display {1} ({2} — {3})	网络显示器 {1}（{2} — {3}）
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	密钥的 PIN 错误。
+msg	No security key was found. Plug it in, or hold it to the reader.	未找到安全密钥。请插入或将其靠近读卡器。
+msg	More than one key is there. Leave only the one key.	检测到多个密钥。请只保留一个。
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	密钥的 PIN 已锁定：错误次数过多。请重置密钥后再使用。
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	PIN 错误次数过多。请拔出密钥后重新插入，再试一次。
+msg	The key has no PIN yet. Set one first.	密钥还没有 PIN。请先设置。
+msg	The key already has a PIN.	密钥已经设置了 PIN。
+msg	The key does not take that PIN.	密钥不接受该 PIN。
+msg	The key came back too late for its reset. Try again, and touch it at once.	密钥重新插入太晚，无法重置。请重试并立即触摸它。
+msg	The key was not touched in time.	未在规定时间内触摸密钥。
+msg	Cancelled.	已取消。
+msg	Your account is locked: it cannot have a security key.	您的账户已锁定，无法使用安全密钥。
+msg	That key is no longer registered.	该密钥已不再注册。
+msg	The security key did not answer.	安全密钥没有响应。
+msg	The security key could not be changed.	无法更改安全密钥。
+msg	Touch your security key, or hold it to the reader.	请触摸安全密钥，或将其靠近读卡器。
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	请拔出密钥后重新插入（或从读卡器上移开后再次靠近）。
+msg	PIN and touch	PIN 和触摸
+msg	Touch only (no PIN)	仅触摸（无 PIN）
+msg	No PIN, and no touch to unlock	无 PIN，解锁无需触摸
+msg	No security key is registered.	未注册安全密钥。
+msg	One security key is registered.	已注册 1 个安全密钥。
+plural	{1} security key is registered.	{1} security keys are registered.	已注册 {1} 个安全密钥。
+msg	Plug the key in again	请重新插入密钥
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	密钥只能在刚插入后重置，因此会在重新插入后立即发出请求。
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	要移除“{1}”吗？它将无法再在此计算机上登录或解锁。请输入密码以移除。
+msg	Remove the security key	移除安全密钥
+msg	Reset the security key	重置安全密钥
+msg	Type your password. Then you will plug the key in again and touch it.	请输入密码。然后重新插入密钥并触摸它。
+msg	Type your password to change how your key signs you in.	请输入密码以更改密钥的登录方式。
+msg	Add a security key	添加安全密钥
+msg	Type your password to add a security key to your account.	请输入密码以向账户添加安全密钥。
+msg	Your security key	您的安全密钥
+msg	Name the key	为密钥命名
+msg	Give the key a name you will know it by in this list.	给密钥起一个便于在列表中识别的名称。
+msg	YubiKey, for example	例如 YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	密钥还没有 PIN。请设置 {1} 到 {2} 个字符的 PIN；每次用它登录时密钥都会要求输入。
+msg	Set the key's PIN	设置密钥的 PIN
+msg	The key's new PIN	密钥的新 PIN
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	请先输入密钥当前的 PIN，再输入 {1} 到 {2} 个字符的新 PIN。
+msg	Change the key's PIN	更改密钥的 PIN
+msg	Key PIN	密钥 PIN
+msg	The key's PIN now	密钥当前的 PIN
+msg	Type the key's own PIN.	请输入密钥自身的 PIN。
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	请插入密钥或将其靠近读卡器，然后输入密钥自身的 PIN。新密钥需要先设置 PIN：请在终端中运行 fidoctl set-pin。
+msg	Type the key's own PIN. {1} tries are left before the key locks.	请输入密钥自身的 PIN。密钥锁定前还可尝试 {1} 次。
+msg	The key's PIN	密钥的 PIN
+msg	The key's own PIN	密钥自身的 PIN
+msg	Forgot the PIN? Reset the key	忘记 PIN？重置密钥
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	任何拿到您安全密钥的人都可以只需触摸、无需 PIN 就登录此计算机。
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	任何拿到您安全密钥的人都可以只需触摸、无需 PIN 就登录此计算机。只要密钥保持插入（或放在读卡器上），此计算机前的任何人都可以滑动解锁。
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	重置会清除密钥中的所有内容：它的 PIN 以及它保存的所有登录信息，包括此计算机以及其他所有计算机和网站上的。此计算机上用它进行的登录注册也会被移除。
+msg	Check Again	重新检查
+msg	The desktop cannot tell what key is there.	桌面无法识别当前的密钥。
+msg	Looking for your security key...	正在查找您的安全密钥...
+msg	The desktop could not tell what key is there. Try again.	桌面无法识别当前的密钥。请重试。
+msg	Plug in your security key, or hold it to the reader.	请插入安全密钥，或将其靠近读卡器。
+msg	Setting the key's PIN...	正在设置密钥的 PIN...
+msg	Changing the key's PIN...	正在更改密钥的 PIN...
+msg	Checking the password and the key...	正在验证密码和密钥...
+msg	Touch the key	请触摸密钥
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	当密钥要求时（指示灯闪烁），请触摸它。靠近读卡器的密钥，放在那里即视为已触摸。
+msg	Security key	安全密钥
+msg	The key's PIN is set. The key asks it whenever it signs you in.	密钥的 PIN 已设置。每次用它登录时密钥都会要求输入。
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	密钥已重置。此计算机上的 {1} 条登录注册也随之移除。要用它登录，请重新添加。
+msg	Security key reset	安全密钥已重置
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	已更改。登录界面始终要求触摸；锁定界面按您的选择处理。
+msg	The security key is removed.	安全密钥已移除。
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	已添加安全密钥：{1}（{2}）。从现在起登录界面和锁定界面可使用它。
+msg	The security key is added ({1}). The login and locked screens take it from now on.	已添加安全密钥（{1}）。从现在起登录界面和锁定界面可使用它。
+msg	The security key is added. The login and locked screens take it from now on.	已添加安全密钥。从现在起登录界面和锁定界面可使用它。
+msg	The key's name or PIN is not accepted.	密钥的名称或 PIN 不被接受。
+msg	This desktop cannot use security keys.	此桌面无法使用安全密钥。
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	密钥可能已重置，也可能没有。如果无法再用它登录，请重新添加。

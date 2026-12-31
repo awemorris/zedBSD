@@ -1,0 +1,42 @@
+# Music's texts in de (domain music).
+# The menus (main.c's tables).
+msg	File	Datei
+msg	Quit Music	Musik beenden
+msg	Playback	Wiedergabe
+msg	Play or Pause	Wiedergabe/Pause
+msg	Next	Weiter
+msg	Previous	Zurück
+msg	Shuffle	Zufallswiedergabe
+msg	Repeat Off	Nicht wiederholen
+msg	Repeat All	Alle wiederholen
+msg	Repeat One	Titel wiederholen
+msg	Play	Wiedergeben
+msg	Show in Files	In Dateien zeigen
+msg	Show Album	Album anzeigen
+# The notices and why nothing plays.
+msg	No sound: the sound service is not running.	Kein Ton: Der Tondienst läuft nicht.
+msg	Playing needs libavcodec (the libavcodec package).	Zum Abspielen wird libavcodec benötigt (das Paket libavcodec).
+msg	This file has no sound Music can play.	Diese Datei enthält keinen Ton, den Musik abspielen kann.
+msg	This file is not a song Music can play.	Diese Datei ist kein Titel, den Musik abspielen kann.
+msg	The file is gone.	Die Datei ist nicht mehr vorhanden.
+msg	The file could not be read.	Die Datei konnte nicht gelesen werden.
+msg	Files could not be opened.	Dateien konnte nicht geöffnet werden.
+msg	Drop songs, not a folder.	Legen Sie Titel ab, keinen Ordner.
+msg	Only the first 256 files were added.	Nur die ersten 256 Dateien wurden hinzugefügt.
+msg	1 file could not be added.	1 Datei konnte nicht hinzugefügt werden.
+msg	{1} files could not be added.	{1} Dateien konnten nicht hinzugefügt werden.
+msg	There is no sound: the sound service is not running.	Es gibt keinen Ton: Der Tondienst läuft nicht.
+msg	This song cannot be played.	Dieser Titel kann nicht abgespielt werden.
+msg	This song's file is gone.	Die Datei dieses Titels ist nicht mehr vorhanden.
+msg	This song could not be decoded.	Dieser Titel konnte nicht dekodiert werden.
+msg	This song's file could not be read.	Die Datei dieses Titels konnte nicht gelesen werden.
+msg	A cover could not be shown.	Ein Cover konnte nicht angezeigt werden.
+# The window (view.c).
+msg	Music	Musik
+msg	Search	Suchen
+msg	All Songs	Alle Titel
+msg	Put songs in the Music folder to see them here.	Legen Sie Titel in den Ordner Music, um sie hier zu sehen.
+msg	No songs match.	Keine passenden Titel.
+msg	Not Playing	Keine Wiedergabe
+plural	{1} song	{1} songs	{1} Titel	{1} Titel
+plural	{1} song, {2} min	{1} songs, {2} min	{1} Titel, {2} Min.	{1} Titel, {2} Min.

@@ -420,8 +420,16 @@
 #define GLES_IMAGE_UNITS	8U
 #define GLES_IMAGE_FIRST_BINDING 64U
 
-/* The longest name of an attribute or a uniform, with its terminator. */
-#define GLES_NAME		64U
+/*
+ * The longest name of an attribute or a uniform, with its terminator: 256
+ * characters (the longest a web page's WebGL 1.0 shader may give) and the
+ * NUL, with room to spare for the "[0]" an array's name is reported with,
+ * rounded up to a multiple of 8.
+ */
+#define GLES_NAME		264U
+
+/* The most names glBindAttribLocation records for one program. */
+#define GLES_BOUND_NAMES	1024U
 
 /* The size of one piece of the per-frame stream memory. */
 #define GLES_STREAM_CHUNK	(4U * 1024U * 1024U)
@@ -626,6 +634,24 @@ struct gles_sampler_object {
 };
 
 /*
+ * A memory object (GL_EXT_memory_object): the device memory another device
+ * of the same driver exported, once imported.  fd is the descriptor given
+ * (-1 once the device took it) and bytes its size; memory is allocated
+ * when a texture's image first needs it, with the type chosen then.
+ * textures counts the textures whose image is bound to it: the memory
+ * outlives its name (deleted) until the last one is gone.
+ */
+struct gles_memory {
+	GLuint name;
+	int fd;
+	uint64_t bytes;
+	VkDeviceMemory memory;
+	uint32_t type;
+	unsigned textures;
+	int deleted;
+};
+
+/*
  * A 2D texture, a cube map, a 3D texture or a 2D array texture: its levels
  * on the CPU, its sampling state, and the device image made from the
  * levels (a cube map's has six layers, a 2D array's a layer per layer, a
@@ -728,6 +754,20 @@ struct gles_texture {
 	 */
 	GLenum stencil_mode;
 	VkImageView stencil_view;
+
+	/*
+	 * A texture of a memory object's image (glTexStorageMem2DEXT; NULL for
+	 * any other).  Its texels are on the device only.  The image is taken
+	 * from outside before a recording first uses it and handed back before
+	 * the recording is submitted: acquired whether it was taken since the
+	 * import (then it is taken with its contents), held whether this
+	 * recording has not handed it back yet, and next_acquired the next one
+	 * held.
+	 */
+	struct gles_memory *imported;
+	int acquired;
+	int held;
+	struct gles_texture *next_acquired;
 };
 
 /*
@@ -756,6 +796,13 @@ struct gles_attach_view {
 /* How many colour attachments a framebuffer object has, and draw buffers a fragment shader writes. */
 #define GLES_COLOR_ATTACHMENTS	4U
 #define GLES_DRAW_BUFFERS	4U
+
+/* The kinds of program a masked clear draws with: float, signed and unsigned integer colours, and the stencil. */
+#define GLES_CLEAR_FLOAT	0U
+#define GLES_CLEAR_INT		1U
+#define GLES_CLEAR_UINT		2U
+#define GLES_CLEAR_STENCIL	3U
+#define GLES_CLEAR_KINDS	4U
 
 /*
  * A renderbuffer: an image a framebuffer object draws into and nothing
@@ -936,6 +983,9 @@ struct gles_target {
 struct gles_read {
 	struct zegl_surface *surface;
 	VkImage image;
+
+	/* The texture the image is of, NULL for a surface's or a renderbuffer's. */
+	struct gles_texture *texture;
 	uint32_t layer;
 	uint32_t slice;
 	uint32_t level;
@@ -977,6 +1027,14 @@ struct gles_shader {
 };
 
 /*
+ * One attribute location glBindAttribLocation gave, for the next link.
+ */
+struct gles_bound {
+	char name[GLES_NAME];
+	GLuint location;
+};
+
+/*
  * One active attribute of a linked program.
  */
 struct gles_attribute {
@@ -994,10 +1052,11 @@ struct gles_attribute {
  * the application writes it into a buffer).
  */
 struct gles_uniform {
-	/* The GL name (arrays without "[0]"), its GL type and how many elements it has. */
+	/* The GL name (arrays without "[0]"), its GL type, how many elements it has, and whether it is an array (also one of one element). */
 	char name[GLES_NAME];
 	GLenum type;
 	GLint size;
+	int array;
 
 	/* 0 float, 1 int, 2 unsigned, 3 bool, 4 double (8 bytes a component); the components of a column, and the columns (1 unless a matrix). */
 	unsigned base;
@@ -1191,10 +1250,10 @@ struct gles_program {
 	struct gles_shader *tess_control;
 	struct gles_shader *tess_evaluation;
 
-	/* The locations glBindAttribLocation gave, by name, for the next link. */
-	char bound_names[GLES_ATTRIBS][GLES_NAME];
-	GLuint bound_locations[GLES_ATTRIBS];
+	/* The locations glBindAttribLocation gave, by name, for the next link: an allocated list that grows. */
+	struct gles_bound *bound;
 	unsigned bound_count;
+	unsigned bound_capacity;
 
 	/* Whether the last link succeeded, and its log. */
 	int linked;
@@ -1655,6 +1714,9 @@ struct gles_raster {
 	/* The samples a fragment may cover (desktop GL's GL_SAMPLE_MASK: its value; every sample otherwise). */
 	uint32_t sample_mask;
 
+	/* GL_SAMPLE_ALPHA_TO_COVERAGE: the fragment's alpha thins the samples it covers. */
+	uint32_t alpha_to_coverage;
+
 	/* A patch list's vertices a patch (desktop GL 4.0's tessellation; 0 for another topology). */
 	uint32_t patch_vertices;
 
@@ -2038,6 +2100,17 @@ struct gles_state {
 	struct gles_pool *pools;
 	struct gles_garbage *garbage;
 
+	/*
+	 * The memory objects (GL_EXT_memory_object); the textures of theirs
+	 * whose images the recording of acquired_surface's frame holds, and
+	 * the frame that last wrote one of them (glFlush submits it while that
+	 * frame is the one being recorded).
+	 */
+	struct gles_names memories;
+	struct gles_texture *acquired_textures;
+	struct zegl_surface *acquired_surface;
+	uint64_t external_written;
+
 	/* The buffer objects' device copies kept for reuse (ws101-p017, gles_spare). */
 	struct gles_spare spares[GLES_SPARES];
 	unsigned spare_count;
@@ -2098,6 +2171,14 @@ struct gles_state {
 
 	/* What a blit resolves a multisampled depth and stencil buffer with (framebuffer.c), made at the first such blit. */
 	struct gles_depth_resolve *depth_resolve;
+
+	/*
+	 * The library's own programs a clear draws with when a mask keeps
+	 * some channels or stencil bits (draw.c), by GLES_CLEAR_* and colour
+	 * attachment (GLES_CLEAR_STENCIL uses the first), each made at its
+	 * first use and freed with the context.
+	 */
+	struct gles_program *clear_programs[GLES_CLEAR_KINDS][GLES_COLOR_ATTACHMENTS];
 };
 
 /*
@@ -2185,6 +2266,13 @@ void gles_texture_free(struct gles_state *state, struct gles_texture *texture);
 void gles_texture_define(struct gles_texture *texture, unsigned face, GLint level, int width, int height, unsigned char *pixels, const struct gles_format *format);
 void gles_texture_define_volume(struct gles_texture *texture, GLint level, int width, int height, int depth, unsigned char *pixels, const struct gles_format *format);
 void gles_samplers_release(struct gles_state *state);
+int gles_texture_adopt(struct gles_state *state, struct gles_texture *texture, VkImage image, const struct gles_format *format, int width, int height, VkImageUsageFlags usage);
+
+/* memory.c: memory objects and the textures of their images (GL_EXT_memory_object). */
+int gles_memory_acquire(struct zegl_context *context, struct gles_texture *texture);
+void gles_memory_release(struct gles_state *state);
+void gles_memory_forget(struct gles_state *state, struct gles_texture *texture);
+void gles_memory_objects_release(struct gles_state *state);
 
 /* format.c: texture formats and texel conversions. */
 const struct gles_format *gles_format_find(struct gles_state *state, GLenum internal, GLenum type);
@@ -2278,6 +2366,7 @@ int gles_query_timestamp(struct zegl_context *context, struct gles_state *state,
 
 /* program.c: shaders and programs. */
 void gles_program_release(struct gles_state *state, struct gles_program *program);
+struct gles_program *gles_program_internal(struct gles_state *state, const char *vertex_source, const char *fragment_source);
 struct gles_program *gles_program_named(struct zegl_context *context, GLuint name);
 struct gles_program *gles_program_current(struct zegl_context *context, struct gles_state *state);
 struct gles_program *gles_pipeline_program(struct zegl_context *context, struct gles_state *state, struct gles_pipeline_object *pipeline);
@@ -2301,6 +2390,7 @@ GLsizei gles_vertex_binding_stride(const struct gles_state *state, GLuint bindin
 int gles_read_rgba(struct zegl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, unsigned char *rows);
 int gles_read_pixels(struct zegl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, int clamped, unsigned char *rows);
 uint32_t *gles_expand(GLenum mode, const uint32_t *indices, uint32_t first, GLsizei count, int rotate, uint32_t *expanded);
+void gles_draw_opaque(struct zegl_context *context, struct gles_state *state, const GLint *box);
 int gles_draw_blocks(struct zegl_context *context, struct gles_state *state, VkDescriptorBufferInfo *blocks);
 VkDescriptorSet gles_descriptor_set(struct gles_state *state, VkDescriptorSetLayout layout);
 VkDescriptorSet gles_draw_descriptors(struct gles_state *state, const struct gles_target *target, const VkDescriptorBufferInfo *blocks, const VkDescriptorBufferInfo *capture, const VkDescriptorBufferInfo *storages, const VkDescriptorImageInfo *images, uint32_t *offset);
@@ -2335,10 +2425,10 @@ struct gles_spirv {
 	/* The stage: 0 vertex, 4 fragment, 5 compute (SPIR-V's execution models). */
 	uint32_t model;
 
-	/* The inputs and outputs by location (built-ins left out). */
-	struct gles_spirv_variable inputs[GLES_ATTRIBS * 2U];
+	/* The inputs and outputs by location (built-ins left out), GLES_ATTRIBS * 2 of each allocated. */
+	struct gles_spirv_variable *inputs;
 	unsigned input_count;
-	struct gles_spirv_variable outputs[GLES_ATTRIBS * 2U];
+	struct gles_spirv_variable *outputs;
 	unsigned output_count;
 
 	/* The default uniform block's leaves and samplers, its binding and size (0 when none). */
@@ -2352,11 +2442,11 @@ struct gles_spirv {
 	/*
 	 * The bindings of the uniform blocks other than the default one
 	 * (GLSL's named blocks), their descriptors (an array of blocks' length,
-	 * else 1), and their blocks' type names.
+	 * else 1), and their blocks' type names (GLES_NAMED_BLOCKS allocated).
 	 */
 	uint32_t named_bindings[GLES_NAMED_BLOCKS];
 	uint32_t named_counts[GLES_NAMED_BLOCKS];
-	char named_names[GLES_NAMED_BLOCKS][GLES_NAME];
+	char (*named_names)[GLES_NAME];
 	unsigned named_count;
 };
 

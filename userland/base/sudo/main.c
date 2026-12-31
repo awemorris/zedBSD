@@ -16,9 +16,12 @@
  *   sudo -v                                authenticate, and remember it
  *   sudo -k | -K                           forget this place's, or all
  *
- * With --passkey a password that is needed is replaced by a security key of
- * the caller's account (passkey.c); whatever keeps the key from being used,
- * the password is asked.
+ * With --passkey a password that is needed is replaced by the caller's
+ * account's PIN or a security key of the account, the PIN first (passkey.c);
+ * whatever keeps them from being used, the password is asked.  An account
+ * without a password (*passkey in its shadow line) is asked for the PIN or the
+ * key the same way, --passkey or not, and never for a password: when neither
+ * signs it in, nothing runs.  Its -S gives the PIN on standard input.
  *
  * The rules: without /etc/sudoers, root and the members of the group wheel
  * (their primary group, or named in it) may run any command as any user, and
@@ -1043,18 +1046,22 @@ broken_text(
 /*
  * Makes sure the caller is who the user ID says: the account, then whether the
  * rule asks for a password, then what is remembered for this place, then with
- * --passkey the security key, then the password.  Returns 0, or -1 said.
+ * --passkey the PIN and the security key, then the password.  An account
+ * without a password is asked for the PIN and the security key alone.  Returns
+ * 0, or -1 said.
  */
 static int
 identity_check(
 	struct sudo_run *run)
 {
 	struct sudo_record failure;
+	struct passkey_who who;
 	struct remember_key key;
 	struct sudo_names names;
 	char host[SUDO_HOST_MAX];
 	char prompt[SUDO_PROMPT_MAX];
 	const char *format;
+	int passwordless;
 	int unneeded;
 	int remembering;
 	int valid;
@@ -1078,8 +1085,13 @@ identity_check(
 	if (unneeded)
 		return 0;
 
+	/* An account without a password signs in with a PIN or a security key alone. */
+	passwordless = 0;
+	if (run->state == ACCOUNT_STATE_PASSKEY)
+		passwordless = 1;
+
 	/* A locked account, or one without a line, gives no password. */
-	if (run->state != ACCOUNT_STATE_GOOD) {
+	if (run->state != ACCOUNT_STATE_GOOD && !passwordless) {
 		refused = account_refused(run);
 		return refused;
 	}
@@ -1107,16 +1119,34 @@ identity_check(
 	/* -n asks nothing. */
 	if (run->options.noninteractive) {
 		refuse(run, "password required");
-		fprintf(stderr, "sudo: a password is required\n");
+		if (passwordless)
+			fprintf(stderr, "sudo: a PIN or a security key is required\n");
+		else
+			fprintf(stderr, "sudo: a password is required\n");
 		return -1;
 	}
 
-	/* With --passkey the security key first; whatever keeps it from being used, the password is next. */
-	if (run->options.passkey) {
+	/*
+	 * With --passkey the PIN and the security key first; whatever keeps them
+	 * from being used, the password is next.  Without a password they are
+	 * asked whether --passkey was given or not.
+	 */
+	if (run->options.passkey || passwordless) {
+		who.name = run->caller_entry.pw_name;
+		who.uid = run->caller.uid;
+		who.password = 1;
+		if (passwordless)
+			who.password = 0;
+		who.from_stdin = run->options.from_stdin;
 		refusal_record(run, &failure);
-		signed_in = passkey_authenticate(run->caller_entry.pw_name, run->caller.uid, &failure);
-		if (signed_in == PASSKEY_SIGNED) {
+		signed_in = passkey_authenticate(&who, &failure);
+		if (signed_in == PASSKEY_SIGNED || signed_in == PASSKEY_SIGNED_PIN) {
+			/* The log says which one knew the caller. */
 			run->record.method = "security-key";
+			if (signed_in == PASSKEY_SIGNED_PIN)
+				run->record.method = "pin";
+
+			/* It is remembered as a password is. */
 			if (remembering)
 				remember_store(&key, 1);
 			return 0;
@@ -1127,6 +1157,13 @@ identity_check(
 			fprintf(stderr, "sudo: authentication failed\n");
 			return -1;
 		}
+	}
+
+	/* Without a password there is no next way: nothing runs, and no password is asked. */
+	if (passwordless) {
+		refuse(run, "not authenticated");
+		fprintf(stderr, "sudo: authentication failed\n");
+		return -1;
 	}
 
 	/* The prompt, with -p's sequences replaced. */

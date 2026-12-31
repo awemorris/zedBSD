@@ -34,6 +34,9 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+/* Where the installed system has sudo, as the index's setid records name it; without it root takes the user's password. */
+#define INST_SUDO		"/usr/bin/sudo"
+
 /* The helper, the index and the licences of the system it downloaded, and klsudo. */
 #define INST_HELPER		KEILAND_LIBEXECDIR "/installer-helper"
 #ifndef INST_INDEX
@@ -74,25 +77,26 @@
 #define INST_REQUEST_MAX	12288U
 #define INST_MESSAGE_MAX	256U
 
-/* The changes S4 wrote, and the states the helper reported, that S10 lists. */
-#define INST_WRITES_MAX		16U
+/* The most entries a table an installation takes may hold, and the partitions it makes in a free space. */
+#define INST_ENTRIES_MAX	16U
+#define INST_NEW_PARTS		3U
+
+/* The most partitions marked for deletion: a table has no more. */
+#define INST_REMOVED_MAX	16U
+
+/* The most free ranges of a disk: one more than its partitions. */
+#define INST_ROOMS_MAX		(INST_PARTS_MAX + 1U)
+
+/* The changes written (the deletions and what was made), and the states the helper reported, that S10 lists. */
+#define INST_WRITES_MAX		20U
 #define INST_STATES_MAX		8U
 
-/* The alignment of the partitions the installer makes, a new ESP, and the smallest swap partition. */
+/* The alignment of the partitions the installer makes, and a new ESP. */
 #define INST_MIB		(1024ULL * 1024ULL)
 #define INST_GIB		(1024ULL * INST_MIB)
 #define INST_ESP_BYTES		(512ULL * INST_MIB)
-#define INST_SWAP_MIN_BYTES	(64ULL * INST_MIB)
 
-/* The room an existing ESP needs besides the loader and its configuration. */
-#define INST_ESP_SPARE		(16ULL * INST_MIB)
-
-/*
- * The largest swap file and the spare room a root keeps.  mkswap's file
- * mode refuses a file over INT32_MAX bytes on every ABI, so a swap file
- * stays under 2 GiB even though the whole disk's swap partition is 16 GiB.
- */
-#define INST_SWAPFILE_MAX	((2ULL << 30) - 4096ULL)
+/* The spare room a root keeps. */
 #define INST_ROOT_SPARE		INST_GIB
 
 /*
@@ -105,17 +109,17 @@
 #define INST_PACKAGES_MAX	256U
 #define INST_PACKAGES_BYTES	(512ULL * INST_MIB)
 
-/* The screens, in the order of the wizard (S1a between S1 and S2, S7a between S7 and S8). */
+/* The screens, in the order of the wizard (S1a between S1 and S2, S7a, S7b and S7c between S7 and S8). */
 enum inst_screen {
 	INST_S1 = 0,
 	INST_S1A,
 	INST_S2,
 	INST_S3,
 	INST_S4,
-	INST_S5,
-	INST_S6,
 	INST_S7,
 	INST_S7A,
+	INST_S7B,	/* the PIN */
+	INST_S7C,	/* the password */
 	INST_S8,
 	INST_S9,
 	INST_S10,
@@ -127,15 +131,19 @@ enum inst_screen {
 enum inst_dialog {
 	INST_DIALOG_NONE = 0,
 	INST_DIALOG_CANCEL,
-	INST_DIALOG_EDIT_NOTICE,
 	INST_DIALOG_DELETE,
-	INST_DIALOG_ERASE_ROOT,
-	INST_DIALOG_ERASE_SWAP,
-	INST_DIALOG_NO_SWAP,
 	INST_DIALOG_DROP_DESKTOP,
 	INST_DIALOG_DROP_FIRMWARE,
 	INST_DIALOG_START,
 	INST_DIALOG_STOP
+};
+
+/* What the PIN's page says under its field. */
+enum inst_pin_note {
+	INST_PIN_QUIET = 0,
+	INST_PIN_AGAIN,
+	INST_PIN_SHAPE,
+	INST_PIN_DIFFER
 };
 
 /* What the helper says of a file a FAT may hold: no, yes, or unknown (taken as yes). */
@@ -149,7 +157,6 @@ enum inst_answer {
 enum inst_job {
 	INST_JOB_NONE = 0,
 	INST_JOB_PROBE,
-	INST_JOB_EDIT,
 	INST_JOB_INSTALL,
 	INST_JOB_CANCEL,
 	INST_JOB_RELEASES,
@@ -265,6 +272,7 @@ struct inst_license {
 /*
  * The index of what can be installed (/opt/installer/index), read once at
  * the start, and the units the items chosen install with what they need.
+ * sudo_unit names the unit sudo is in, and is empty when none has it.
  */
 struct inst_catalog {
 	int read;
@@ -275,7 +283,7 @@ struct inst_catalog {
 	unsigned item_count;
 	struct inst_license license[INST_LICENSES_MAX];
 	unsigned license_count;
-	uint64_t loader_bytes;
+	char sudo_unit[INST_NAME_MAX];
 	int closure[INST_UNITS_MAX];
 	uint64_t chosen_bytes;
 	uint64_t chosen_entries;
@@ -291,6 +299,12 @@ struct inst_tuple {
 	uint64_t start;
 	uint64_t sectors;
 	char partuuid[INST_GUID_MAX];
+};
+
+/* A free range of a disk, on the 1 MiB grid. */
+struct inst_room {
+	uint64_t start;
+	uint64_t sectors;
 };
 
 /*
@@ -366,7 +380,6 @@ struct inst_app {
 	/* The screen shown, the dialog over it, and the scroll of its content. */
 	enum inst_screen screen;
 	enum inst_dialog dialog;
-	long dialog_part;
 	struct kl_scroll scroll;
 	struct kl_rect content;
 	int content_height;
@@ -401,31 +414,21 @@ struct inst_app {
 	/* S2: the disk chosen (its registration number, 0 for none). */
 	uint32_t disk;
 
-	/* S3: the whole disk (1), partitions chosen (0), or nothing yet (-1). */
+	/* S3: the whole disk (1), a free space (0), or nothing yet (-1). */
 	int whole;
 
 	/*
-	 * S4: the notice shown, the partition selected, the size asked and the
-	 * disk whose largest room it was filled with (0 before any: the field is
-	 * filled once a disk, so a field the person emptied stays empty), what
-	 * the last write said, a reload that failed.
+	 * S4, the free space: the partition selected, the partitions marked for
+	 * deletion (nothing is written before S8), the first sector of the free
+	 * range chosen and whether one is, and the size asked of it, as text.
 	 */
-	int edit_notice_shown;
 	struct inst_tuple selected;
 	int has_selected;
-	struct kl_field create_size;
-	uint32_t create_size_disk;
-	char edit_message[INST_MESSAGE_MAX];
-	int edit_failed;
-	int reload_failed;
-
-	/* S5 and S6: the root and swap partitions, swap none (S6's explicit choice), the erasures agreed. */
-	struct inst_tuple root;
-	int has_root;
-	struct inst_tuple swap;
-	int has_swap;
-	int swap_none;
-	struct inst_tuple pending;
+	struct inst_tuple removed[INST_REMOVED_MAX];
+	unsigned removed_count;
+	uint64_t room_start;
+	int has_room;
+	struct kl_field room_size;
 
 	/* S7: the firmware's licences agreed, the other packages shown, and the licence viewer. */
 	int license_agreed;
@@ -448,17 +451,22 @@ struct inst_app {
 	char packages[INST_PACKAGES_MAX];
 	int packages_chosen;
 
-	/* S7a: the user, the passwords, the automatic login and the hostname. */
+	/* S7a: the user, the automatic login and the hostname; S7c: the password; S7b: the PIN, typed twice. */
 	struct kl_field user;
 	struct kl_field fullname;
 	struct kl_field password;
 	struct kl_field password_again;
-	struct kl_field root_password;
-	struct kl_field root_password_again;
+	struct kl_field pin;
+	struct kl_field pin_again;
 	struct kl_field hostname;
 	int autologin;
 
-	/* S8: the erasure of the whole disk agreed. */
+	/* S7b: the second typing of the PIN, what the page says, and the field to be given the keyboard. */
+	int pin_second;
+	enum inst_pin_note pin_note;
+	int pin_focus;
+
+	/* S8: the erasure of the whole disk, or of the partitions deleted, agreed. */
 	int erase_agreed;
 
 	/* S9: the step, the bytes unpacked, the unit, when it started, and the cancellation asked. */
@@ -474,12 +482,14 @@ struct inst_app {
 
 	/*
 	 * S10 and S11: what was written, the failure, the helper's states, the
-	 * loader's place, the firmware's boot entry ("none" when none was made)
-	 * and the swap.
+	 * loader's place and the firmware's boot entry ("none" when none was
+	 * made).
 	 */
 	char writes[INST_WRITES_MAX][INST_MESSAGE_MAX];
 	unsigned write_count;
 	int canceled;
+	int disk_unchanged;
+	int may_have_written;
 	char fail_step[32];
 	int fail_errno;
 	char fail_text[INST_MESSAGE_MAX];
@@ -487,7 +497,6 @@ struct inst_app {
 	unsigned state_count;
 	char loader_path[INST_PATH_MAX];
 	char boot_entry[8];
-	char swap_kind[16];
 	char installed_user[INST_NAME_MAX];
 	char power_message[INST_MESSAGE_MAX];
 
@@ -536,18 +545,22 @@ const struct inst_part *inst_part_find(const struct inst_probe *probe, const str
 void inst_tuple_of(const struct inst_part *part, struct inst_tuple *tuple);
 int inst_tuple_same(const struct inst_tuple *left, const struct inst_tuple *right);
 const char *inst_disk_refusal(const struct inst_app *app, const struct inst_disk *disk);
-const char *inst_chosen_refusal(const struct inst_app *app, const struct inst_disk *disk);
-const struct inst_part *inst_disk_esp(const struct inst_app *app, const struct inst_disk *disk);
+const char *inst_whole_refusal(const struct inst_app *app, const struct inst_disk *disk);
+const char *inst_free_refusal(const struct inst_app *app, const struct inst_disk *disk);
+int inst_disk_damaged(const struct inst_disk *disk);
+int inst_part_removed(const struct inst_app *app, const struct inst_part *part);
+unsigned inst_rooms(const struct inst_app *app, const struct inst_disk *disk, struct inst_room *room, unsigned most);
+int inst_room_chosen(const struct inst_app *app, const struct inst_disk *disk, struct inst_room *room);
+uint64_t inst_free_least_bytes(const struct inst_app *app);
 int inst_part_esp(const struct inst_part *part);
-int inst_part_unassigned(const struct inst_part *part);
+unsigned inst_removed_on(const struct inst_app *app, const struct inst_disk *disk);
+int inst_other_install(const struct inst_app *app, const struct inst_disk *disk);
+void inst_part_line(const struct inst_disk *disk, const struct inst_part *part, char *text, size_t size);
 const char *inst_type_name(const char *type);
 void inst_bytes_text(uint64_t bytes, char *text, size_t size);
 uint64_t inst_part_bytes(const struct inst_disk *disk, const struct inst_part *part);
 uint64_t inst_disk_bytes(const struct inst_disk *disk);
-int inst_largest_gap(const struct inst_disk *disk, const struct inst_probe *probe, uint64_t *start, uint64_t *sectors);
-int inst_place(const struct inst_disk *disk, const struct inst_probe *probe, uint64_t bytes, int with_esp, uint64_t *esp_start, uint64_t *start, uint64_t *sectors);
 uint64_t inst_whole_swap_bytes(const struct inst_app *app, const struct inst_disk *disk);
-uint64_t inst_swapfile_bytes(const struct inst_app *app);
 uint64_t inst_root_needed(const struct inst_app *app, int base_only);
 int inst_size_parse(const char *text, uint64_t *bytes);
 
@@ -561,10 +574,12 @@ void inst_back(struct inst_app *app);
 void inst_show(struct inst_app *app, enum inst_screen screen);
 void inst_cancel_asked(struct inst_app *app);
 void inst_dialog_answer(struct inst_app *app, int answer);
-void inst_edit_delete(struct inst_app *app);
-void inst_edit_create(struct inst_app *app);
-void inst_choose_root(struct inst_app *app, const struct inst_part *part);
-void inst_choose_swap(struct inst_app *app, const struct inst_part *part);
+int inst_free_size(struct inst_app *app, uint64_t *bytes, const char **reason);	/* 1 with the size, or 0 with why not */
+void inst_room_choose(struct inst_app *app, const struct inst_room *room);
+void inst_room_use(struct inst_app *app, int half);
+void inst_part_mark(struct inst_app *app, int removed);	/* marks or unmarks the partition selected */
+void inst_disk_choose(struct inst_app *app, uint32_t registration);
+void inst_way_choose(struct inst_app *app, int whole);	/* S3: 1 the whole disk, 0 a free space */
 void inst_item_toggle(struct inst_app *app, unsigned item);
 void inst_start_over(struct inst_app *app);
 void inst_probe_again(struct inst_app *app);
@@ -573,6 +588,7 @@ void inst_release_choose(struct inst_app *app, unsigned release);
 void inst_reboot(struct inst_app *app);
 const char *inst_screen_word(enum inst_screen screen);
 int inst_user_refusal(const struct inst_app *app, const char **reason);
+void inst_pin_submit(struct inst_app *app);	/* ends a typing of S7b: the second one, or the page after */
 
 /* screens.c */
 void inst_draw(struct inst_app *app, uint64_t now_us);
