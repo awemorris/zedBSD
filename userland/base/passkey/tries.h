@@ -35,6 +35,9 @@ int passkey_tries_begin(uid_t uid, int *descriptor);
 /* Ends a try: a good one starts the count again. */
 void passkey_tries_end(int descriptor, int good);
 
+/* Ends a try that nobody judged: the count goes back to what it was before the try. */
+void passkey_tries_undo(int descriptor);
+
 /* Starts an account's count again, after its password or a key proved it. */
 void passkey_tries_clear(uid_t uid);
 
