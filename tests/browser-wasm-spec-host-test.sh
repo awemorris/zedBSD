@@ -49,8 +49,9 @@ includes="-I. -Iapps/keiland/include -I$build/include -I$directory"
 timeout 900 "$out/run" "$out/commands.txt" >"$out/results.txt" || { echo "$name: FAIL (run, see $out/results.txt)"; exit 1; }
 
 # The modules this engine refuses, by file and line: those of the forms of
-# WebAssembly 3.0 (typed references, the types of garbage collection, tail
-# calls, more than one memory, an initializer of a table), and one table
+# WebAssembly 3.0 (typed references, the types of garbage collection, recursive
+# type groups, tail calls, more than one memory, an initializer of a table),
+# and one table
 # of 4294967295 entries, past the 10000000 the reader takes.
 cat >"$out/refused-expected.txt" <<'REFUSED'
 br_on_non_null.wast.js:28
@@ -81,6 +82,11 @@ elem.wast.js:364
 elem.wast.js:370
 elem.wast.js:376
 elem.wast.js:382
+exceptions/tag.wast.js:25
+exceptions/tag.wast.js:34
+exceptions/tag.wast.js:40
+exceptions/try_table.wast.js:13
+exceptions/try_table.wast.js:184
 instance.wast.js:22
 instance.wast.js:40
 instance.wast.js:69
@@ -119,12 +125,8 @@ ref_as_non_null.wast.js:25
 ref_as_non_null.wast.js:4
 ref_is_null.wast.js:4
 ref_is_null.wast.js:64
-ref_null.wast.js:16
 ref_null.wast.js:25
 ref_null.wast.js:4
-ref_null.wast.js:67
-ref_null.wast.js:70
-ref_null.wast.js:73
 ref_null.wast.js:76
 ref_null.wast.js:79
 ref_null.wast.js:82

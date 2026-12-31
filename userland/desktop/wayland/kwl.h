@@ -518,7 +518,9 @@ struct kwl_input_device {
 	unsigned attached;
 	unsigned closing;
 	unsigned pointer;
+	/* The device sends keys; letters says that it types with them (A and Z), as volume buttons alone do not. */
 	unsigned keyboard;
+	unsigned letters;
 	unsigned absolute;
 	/*
 	 * The device points at the display it is on (WS217): a touch screen, an
@@ -1802,7 +1804,16 @@ struct kwl_server {
 	unsigned io_file_started;
 	uint64_t input_events;
 	uint64_t seat_events;
+	/*
+	 * What the person has to point, type and touch with, in wl_seat's
+	 * capability bits (input.c).  The keyboard's bit here says that one
+	 * types letters, which the screens' keypads ask; seat_capabilities is
+	 * what the clients are told, whose keyboard's bit any device that sends
+	 * keys sets, volume buttons alone too, and a touch screen, for the keys
+	 * of the on-screen keyboard.
+	 */
 	unsigned capabilities;
+	unsigned seat_capabilities;
 	struct kwl_object *focus;
 	int32_t pointer_x;
 	int32_t pointer_y;
@@ -3904,7 +3915,7 @@ void kwl_io_file_finish(struct kwl_server *server);
 void kwl_io_input_close(struct kwl_server *server, int descriptor);
 int kwl_input_probe(struct kwl_server *server, int descriptor, const char *path, const struct kl_backend_input_caps *capabilities);
 int kwl_input_alt_held(const struct kwl_server *server);
-int kwl_input_attach(struct kwl_server *server, int descriptor, const char *path, unsigned pointer, unsigned keyboard, unsigned direct, const struct input_absinfo *x, const struct input_absinfo *y);
+int kwl_input_attach(struct kwl_server *server, int descriptor, const char *path, unsigned pointer, unsigned keyboard, unsigned letters, unsigned direct, const struct input_absinfo *x, const struct input_absinfo *y);
 int kwl_wake_open(struct kwl_server *server);
 void kwl_wake_close(struct kwl_server *server);
 int kwl_threads_prepare(struct kwl_server *server);

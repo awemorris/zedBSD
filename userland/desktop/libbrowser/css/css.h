@@ -2298,7 +2298,7 @@ struct css_timeline_text {
 	size_t length;
 };
 
-/* Whether the scroll timeline properties are known (BROWSER_SCROLL_TIMELINE=on, read once). */
+/* Whether the scroll timeline properties are known (they are unless BROWSER_SCROLL_TIMELINE=off, read once). */
 int css_timelines_enabled(void);
 /*
  * The part of a timeline that a range name covers, as the scroll from the start of the writing direction (CSS pixels;

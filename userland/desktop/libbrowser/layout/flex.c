@@ -117,6 +117,7 @@ static int flex_auto_minimum(struct layout_tree *tree, struct layout_box *box, s
 static int flex_content_height(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *height);
 static int flex_column_shrinks(const struct layout_box *box, const struct layout_box *child);
 static int flex_min_content(struct layout_tree *tree, struct layout_box *container, struct layout_box *box, layout_unit *width);
+static layout_unit flex_picture_keyword(struct layout_box *child, int row);
 static int flex_picture_main(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, int row, layout_unit *size);
 static int flex_keyword_widths(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, layout_unit *most, layout_unit *least);
 static layout_unit flex_fit_width(const struct flex_item *item, layout_unit available, layout_unit most, layout_unit least);
@@ -2566,8 +2567,12 @@ layout_item_holds(
 	/* Only a limit of the content's height, along the lines' stacking. */
 	style = item->style;
 	keyword = layout_length_keyword(limit);
-	if (!keyword || item->replaced || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (!keyword || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
+
+	/* A picture's is the height its ratio gave it from its width. */
+	if (item->replaced)
+		return 1;
 
 	/* A grid. */
 	if (style->display == CSS_DISPLAY_GRID || style->display == CSS_DISPLAY_INLINE_GRID)
@@ -3685,8 +3690,16 @@ flex_keyword_widths(
 	layout_unit cross;
 	int error;
 
-	/* A picture's are its natural width. */
+	/* A picture's are the width its ratio gives from the height it stretches to, or its natural width. */
 	if (child->replaced) {
+		error = flex_picture_main(tree, container, child, 1, most);
+		if (error == 0 && *most >= 0) {
+			if (least != NULL)
+				*least = *most;
+			return 0;
+		}
+		if (error != 0)
+			return error;
 		error = layout_max_content_unlimited(tree, child, most);
 		if (error == 0 && least != NULL)
 			error = flex_min_content(tree, container, child, least);
@@ -3886,8 +3899,14 @@ flex_ratio_cross_length(
 		return 0;
 	}
 
-	/* Any other length, any of a picture, and any of an item of another writing mode, whose width is not its content's inline size. */
+	/* A picture's content is as large as its own size makes it. */
 	keyword = layout_length_keyword(length);
+	if (child->replaced && keyword) {
+		*size = flex_picture_keyword(child, row);
+		return 0;
+	}
+
+	/* Any other length, and any of an item of another writing mode, whose width is not its content's inline size. */
 	if (row || child->replaced || child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || !keyword) {
 		*size = flex_ratio_definite_length(length, basis);
 		return 0;
@@ -3935,6 +3954,39 @@ flex_ratio_cross_length(
 
 	/* Succeeded: the length is definite. */
 	return 0;
+}
+
+/*
+ * Finds the size across that holds a picture with a limit (or a length) of its content there, in the box that box-sizing
+ * names: the one it has by itself.  -1 for a picture without a size of its own, which takes the room it is given.
+ */
+static layout_unit
+flex_picture_keyword(
+	struct layout_box *child,
+	int row)
+{
+	layout_unit width;
+	layout_unit height;
+	layout_unit size;
+
+	/* A picture with only a ratio. */
+	if (layout_replaced_fills(child))
+		return -1;
+
+	/* The size it has where no percentage is of anything; the box is left as it was. */
+	width = child->width;
+	height = child->height;
+	layout_replaced_size(child, LAYOUT_MEASURE_ROOM, LAYOUT_MEASURE_ROOM, 0, 0);
+	size = row ? child->height : child->width;
+	child->width = width;
+	child->height = height;
+
+	/* The border box has the frame in it. */
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER && row)
+		size += child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+	else if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		size += child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+	return size;
 }
 
 /* Resolves only lengths whose percentage basis is definite. */
@@ -5818,6 +5870,7 @@ flex_place_line(
 	layout_unit cross_outer;
 	layout_unit offset;
 	layout_unit frame;
+	layout_unit own_width;
 	layout_unit sizing;
 	layout_unit limit;
 	layout_unit reverse_extent;
@@ -6024,6 +6077,7 @@ flex_place_line(
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
 			/* A replaced item of a column stretches across too, whatever its ratio, within its pixel limits. */
 			frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+			own_width = child->width;
 			child->width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
 			sizing = child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
 			if (child->style->max_width.unit == CSS_UNIT_PX ||
@@ -6040,6 +6094,11 @@ flex_place_line(
 			}
 			if (child->width < 0)
 				child->width = 0;
+
+			/* A limit that is the width of its content leaves it the one it was laid out with. */
+			if ((child->width > own_width && layout_length_keyword(&child->style->max_width)) ||
+			    (child->width < own_width && layout_length_keyword(&child->style->min_width)))
+				child->width = own_width;
 			cross_outer = flex_cross_outer(child, row);
 		}
 

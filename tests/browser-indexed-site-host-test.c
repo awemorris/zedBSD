@@ -1541,6 +1541,7 @@ test_two_keys_catalogues(void)
 	struct wb_idb_catalogue written;
 	char c0[WB_IDB_NAME_MAX];
 	char c1[WB_IDB_NAME_MAX];
+	char leaf[WB_IDB_NAME_MAX];
 	char list[256];
 	static const uint16_t z[] = { 'z' };
 	int newer;
@@ -1563,6 +1564,10 @@ test_two_keys_catalogues(void)
 		second.day = first.day;
 		CHECK(wb_idb_catalogue_add(&second, 1, z, 1, 7) == 0);
 		put_catalogue(&bench, c1, &second);
+
+		/* z has a record, so that what sets it aside keeps it in the list. */
+		snprintf(leaf, sizeof(leaf), "d-%016llx-%016llx-1-1", (unsigned long long)site_hash(&bench, SITE_A), (unsigned long long)second.k);
+		CHECK(wb_crash_store_put(bench.disk, BROWSER_STORAGE_INDEXED, leaf, "z", 1) == 0);
 		records = count_records(&bench, "d-") + count_records(&bench, "b-") + count_records(&bench, "e-");
 		bench_restart(&bench, 0);
 		site = open_site(&bench, SITE_A);

@@ -331,6 +331,7 @@ MIKUSCAPE_LICENSES = \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
+	RFC8878-BSD-2-Clause.txt=userland/base/libzstd/RFC8878-BSD-2-Clause \
 	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE)
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
@@ -353,8 +354,9 @@ include userland/desktop/libgif/sources.mk
 include userland/desktop/libwebp/sources.mk
 include userland/desktop/libwoff/sources.mk
 include userland/desktop/libbrotli/sources.mk
+include userland/base/libzstd/sources.mk
 include userland/base/libz/sources.mk
-WIN32_COMPAT_LIBRARIES := truetype png jpeg gif webp woff brotli z
+WIN32_COMPAT_LIBRARIES := truetype png jpeg gif webp woff brotli zstd z
 WIN32_SOURCES_truetype := $(LIBTRUETYPE_SOURCES)
 WIN32_SOURCES_png := $(LIBPNG_SOURCES)
 WIN32_SOURCES_jpeg := $(LIBJPEG_SOURCES)
@@ -362,6 +364,7 @@ WIN32_SOURCES_gif := $(LIBGIF_SOURCES)
 WIN32_SOURCES_webp := $(LIBWEBP_SOURCES)
 WIN32_SOURCES_woff := $(LIBWOFF_SOURCES)
 WIN32_SOURCES_brotli := $(LIBBROTLI_SOURCES)
+WIN32_SOURCES_zstd := $(LIBZSTD_SOURCES)
 WIN32_SOURCES_z := $(LIBZ_SOURCES)
 WIN32_COMPAT_SOURCES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(WIN32_SOURCES_$(library)))
 WIN32_COMPAT_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(WIN32_COMPAT_SOURCES))
@@ -382,7 +385,7 @@ MIKUSCAPE_WIN32_TESTS := $(MIKUSCAPE_WIN32_BUILD)/tests
 TEST_PROGRAM_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(TEST_PROGRAM_SOURCES))
 
 # The compat headers (<zlib/zlib.h> and the others), copied from zedBSD's C library side.
-WIN32_COMPAT_HEADERS := $(wildcard $(addprefix include/libc/,crypto/*.h ssl/*.h png/*.h zlib/*.h webp/*.h brotli/*.h woff/*.h)) \
+WIN32_COMPAT_HEADERS := $(wildcard $(addprefix include/libc/,crypto/*.h ssl/*.h png/*.h zlib/*.h webp/*.h brotli/*.h zstd/*.h woff/*.h)) \
 	include/libc/jpeglib.h include/libc/gif_lib.h
 WIN32_COMPAT_HEADER_COPIES := $(patsubst include/libc/%,$(MIKUSCAPE_WIN32_OBJ)/include/%,$(WIN32_COMPAT_HEADERS))
 

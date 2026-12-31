@@ -4,9 +4,15 @@ getty \- set up a terminal line and run login
 .SH SYNOPSIS
 \fBgetty\fR \fIdevice\fR
 .SH DESCRIPTION
-Open \fB/dev/\fR\fIdevice\fR (a name without a slash), make it the controlling terminal of the process, set its modes for a login (8 bits, the speed the terminal has now, echo, canonical input, the interrupt character Ctrl\-C, quit Ctrl\-\e, erase Delete, kill Ctrl\-U, end of file Ctrl\-D), record the login process in the user accounting database, and run \fB/bin/login\fR.
+Open \fB/dev/\fR\fIdevice\fR (a name without a slash), make it the controlling terminal of the process, set its modes for a login (8 bits, the speed the terminal has now, echo with control characters shown as \fB\(ha\fR\fIX\fR, canonical input, the interrupt character Ctrl\-C, quit Ctrl\-\e, erase Delete, kill Ctrl\-U, end of file Ctrl\-D), record the login process in the user accounting database, and run \fB/bin/login\fR.
+.PP
+When \fIdevice\fR is \fBconsole\fR, \fBgetty\fR first reads the settings \fBswap_ctrl_caps\fR and \fBswap_alt_super\fR of the service \fBgetty_console\fR from \fB/etc/rc.conf\fR (\fBrc.conf\fR(5)) and gives them to the console (\fBconsole\fR(4)). A setting that is absent is off. If the file cannot be read, the console keeps the swaps it has. With \fBswap_alt_super\fR on, the virtual terminals are changed with Super and F1 to F4, and Alt and F1 no longer work.
 .PP
 Before the prompt \fBgetty\fR shows the line the kernel names the system with when it starts, the value of \fBkern.banner\fR (\fBsysctl\fR(7)). The line is shown for the first login after the start of the system and after a session has ended, but not again when the login before failed.
+.SH FILES
+.TP
+.B /etc/rc.conf
+The settings of the service \fBgetty_console\fR.
 .SH EXIT STATUS
 .TP
 1
@@ -16,5 +22,7 @@ The device could not be opened or acquired, or \fB/bin/login\fR could not be run
 The usage was wrong.
 .SH SEE ALSO
 .BR login (1),
+.BR console (4),
+.BR rc.conf (5),
 .BR sysctl (7),
 .BR init (8)

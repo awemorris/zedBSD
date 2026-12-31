@@ -69,11 +69,14 @@ int wasm_api_limits(struct vm_realm *realm, const char *who, const vm_value *des
 int wasm_api_install_table(struct vm_realm *realm, const vm_value *space);
 
 /*
- * A value of a script's as a reference of a type (funcref or externref): *reference is the function of WebAssembly's inside,
- * a null, or the value.  A value a funcref does not take throws a TypeError of who, before and after around the reason
- * (api-table.c).  It runs no script.
+ * A value of a script's as a reference of a type (funcref, externref or exnref): *reference is the function of WebAssembly's
+ * inside, a null, or the value.  A value a funcref does not take, and any value for an exnref, throws a TypeError of who,
+ * before and after around the reason (api-table.c).  It runs no script.
  */
 int wasm_api_reference(struct vm_realm *realm, const char *who, const char *before, const char *after, uint8_t type, vm_value value, vm_value *reference);
+
+/* Why a script's value is no exception's reference, which none is (api.c). */
+const char *wasm_api_exception_refusal(vm_value value);
 
 /* Puts Global on the namespace object, a slot the collector knows: 0, or an errno value (api-global.c). */
 int wasm_api_install_global(struct vm_realm *realm, const vm_value *space);

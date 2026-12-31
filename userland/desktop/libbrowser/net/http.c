@@ -22,6 +22,7 @@
  * loader's.  The exchanges can be recorded and replayed (record.h).
  */
 
+#include "net/coding.h"
 #include "net/net.h"
 #include "net/record.h"
 #include "base/browser-agent.h"
@@ -156,6 +157,8 @@ struct http_headers {
 #define HTTP_ENCODING_NONE	0
 #define HTTP_ENCODING_GZIP	1
 #define HTTP_ENCODING_DEFLATE	2
+#define HTTP_ENCODING_BR	3
+#define HTTP_ENCODING_ZSTD	4
 
 /*
  * A request's connection: the socket, and its TLS for https (NULL for
@@ -170,6 +173,7 @@ static int http_origin_line(const struct net_send *send, const struct net_url *u
 static int http_follow(struct net_cookie_jar *jar, const char *url_text, const struct net_send *send, int (*check)(const char *rules, const struct net_url *next), const char *rules, struct net_response *response);
 static int http_request(struct net_cookie_jar *jar, const struct net_url *url, const struct net_send *send, struct net_response *response, struct wb_buffer *location);
 static int http_decode_body(int encoding, struct net_response *response);
+static int http_decode_stream(int encoding, struct net_response *response);
 static int http_connect(const struct net_url *url, wb_os_socket *socket);
 static int http_connect_one(const struct wb_os_addresses *found, size_t index, int more, uint64_t deadline, wb_os_socket *socket);
 static int http_send_all(const struct http_connection *connection, const unsigned char *bytes, size_t length);
@@ -408,13 +412,21 @@ http_append_script_headers(
  */
 static const char *
 http_accept_encoding(
+	const struct net_url *url,
 	const struct net_send *send,
 	const char *extra)
 {
+	int trusted;
+
 	if (http_has_header(extra, "accept-encoding"))
 		return NULL;
 	if (http_has_header(extra, "range") || http_has_header(send != NULL ? send->headers : NULL, "range"))
 		return "Accept-Encoding: identity\r\n";
+
+	/* Over plain HTTP only the codings every proxy on the way knows are offered: some change or break a body of a coding they do not know. */
+	trusted = http_trustworthy_url(url);
+	if (trusted)
+		return "Accept-Encoding: gzip, deflate, br, zstd\r\n";
 	return "Accept-Encoding: gzip, deflate\r\n";
 }
 
@@ -915,7 +927,7 @@ net_http_request_text_send(
 		error = http_fetch_lines(url, kind, send, request);
 
 	/* The content codings: one line, unless the extra lines give their own. */
-	coding = http_accept_encoding(send, extra);
+	coding = http_accept_encoding(url, send, extra);
 	if (error == 0 && coding != NULL)
 		error = wb_buffer_append_string(request, coding);
 	if (error == 0 && !keep_alive)
@@ -2786,7 +2798,7 @@ net_http_parse_response(
 		error = wb_buffer_append(&response->body, body, body_length);
 	}
 
-	/* A body in a content coding is decoded (gzip, or zlib's deflate). */
+	/* A body in a content coding is decoded (gzip, zlib's deflate, brotli or zstd). */
 	if (error == 0 && headers.encoding != HTTP_ENCODING_NONE)
 		error = http_decode_body(headers.encoding, response);
 
@@ -2863,6 +2875,10 @@ net_http_parse_head(
 		head->coding = NET_HTTP_CODING_GZIP;
 	if (read.encoding == HTTP_ENCODING_DEFLATE)
 		head->coding = NET_HTTP_CODING_DEFLATE;
+	if (read.encoding == HTTP_ENCODING_BR)
+		head->coding = NET_HTTP_CODING_BR;
+	if (read.encoding == HTTP_ENCODING_ZSTD)
+		head->coding = NET_HTTP_CODING_ZSTD;
 	head->has_length = 0;
 	if (read.has_length && !read.transfer)
 		head->has_length = 1;
@@ -3360,6 +3376,10 @@ http_header(
 		headers->encoding = HTTP_ENCODING_GZIP;
 	if (found && value_length == 7U && http_case_differs(value, "deflate", 7) == 0)
 		headers->encoding = HTTP_ENCODING_DEFLATE;
+	if (found && value_length == 2U && http_case_differs(value, "br", 2) == 0)
+		headers->encoding = HTTP_ENCODING_BR;
+	if (found && value_length == 4U && http_case_differs(value, "zstd", 4) == 0)
+		headers->encoding = HTTP_ENCODING_ZSTD;
 
 	/* Where a redirect goes. */
 	found = http_header_value(line, length, "location", &value, &value_length);
@@ -3560,13 +3580,23 @@ http_decode_body(
 	size_t position;
 	size_t inflated;
 	unsigned flags;
+	int streamed;
 	int error;
 
-	/* A gzip member: the ten byte header, the optional fields, then raw deflate and an eight byte trailer. */
+	/* An empty body has nothing to decode. */
 	bytes = response->body.data;
 	length = response->body.length;
 	if (length == 0)
 		return 0;
+
+	/* A coding with a decoder of its own. */
+	streamed = net_decoder_knows(encoding);
+	if (streamed) {
+		error = http_decode_stream(encoding, response);
+		return error;
+	}
+
+	/* A gzip member: the ten byte header, the optional fields, then raw deflate and an eight byte trailer. */
 	wb_buffer_init(&decoded);
 	error = 0;
 	if (encoding == HTTP_ENCODING_GZIP) {
@@ -3621,6 +3651,42 @@ http_decode_body(
 		wb_buffer_release(&decoded);
 		return error;
 	}
+	wb_buffer_release(&response->body);
+	response->body = decoded;
+	return 0;
+}
+
+/*
+ * Decodes a response's body in place from a content coding whose decoder
+ * takes it as a stream (the HTTP_ENCODING_* values are the NET_HTTP_CODING_*
+ * ones).  A body cut short keeps what came of it, as a gzip one does; a
+ * damaged one fails the response, and is not passed on as it came.  Returns
+ * 0, ENOMEM, EILSEQ or EFBIG.
+ */
+static int
+http_decode_stream(
+	int encoding,
+	struct net_response *response)
+{
+	struct net_decoder *decoder;
+	struct wb_buffer decoded;
+	int error;
+
+	/* The decoder of this body. */
+	decoder = net_decoder_new(encoding);
+	if (decoder == NULL)
+		return ENOMEM;
+
+	/* All of it at once, within the most a response may be. */
+	wb_buffer_init(&decoded);
+	error = net_decoder_feed(decoder, response->body.data, response->body.length, NET_HTTP_MAX_RESPONSE, &decoded);
+	net_decoder_free(decoder);
+	if (error != 0) {
+		wb_buffer_release(&decoded);
+		return error;
+	}
+
+	/* Succeeded: the decoded bytes are the body. */
 	wb_buffer_release(&response->body);
 	response->body = decoded;
 	return 0;

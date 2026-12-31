@@ -44,7 +44,8 @@ SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["OfflineAudioCompletionEvent", "Aud
                                            "GPUPipelineError", "GPUUncapturedErrorEvent", "GPUShaderStage",
                                            "GPUShaderModule", "GPUCompilationInfo", "GPUCompilationMessage",
                                            "GPUBindGroupLayout", "GPUPipelineLayout", "GPUBindGroup",
-                                           "GPUComputePipeline"]}
+                                           "GPUComputePipeline", "GPUCommandEncoder", "GPUComputePassEncoder",
+                                           "GPUCommandBuffer"]}
 
 
 def rows(path):

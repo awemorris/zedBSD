@@ -9,6 +9,10 @@
 {
 	global:
 		BrotliDecoderDecompress;
+		BrotliDecoderCreateInstance;
+		BrotliDecoderDecompressStream;
+		BrotliDecoderDestroyInstance;
+		BrotliDecoderIsFinished;
 		BrotliDecoderVersion;
 	local:
 		*;

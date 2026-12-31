@@ -471,6 +471,11 @@ takes the entry out in the collection that finds the target dead.
   puts the registry among those of the heap that wait for their calls
   (`vm_finalization_wait`), which are roots. The calls run in the realm of the
   cleanup function.
+- `unregister` finds the records of a token by its hash (`js_collection_hash`,
+  by what the object keeps through its moves). The collector knows nothing of
+  the chains: a record whose token it emptied is taken out by the next
+  `unregister` that comes by, or when the records are moved together. The room
+  for the records becomes smaller once most of them are gone.
 - The round makes the calls (`js_finalization_run_covered`) as a task of its
   own, ahead of the timers and for a bounded time; what is left is due in the
   next round. A loop that collects while it is idle works out its wait again

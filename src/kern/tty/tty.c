@@ -4628,7 +4628,9 @@ tty_echo(
 	/* Draws an echo that no thread would draw, and leaves the rest to the thread. */
 	if (vt == active_vt) {
 		if (echo && console_unshown == 0) {
+			/* Drawing rubs the cursor out, and no write follows an echo to show it again. */
 			tty_render(vt, bytes, length);
+			kern_text_update_cursor();
 		} else {
 			console_unshown += length;
 		}

@@ -6,3 +6,5 @@ requires=networkd
 restart=no
 required=NO
 late=yes
+options=wait
+option-wait=switch off Wait at boot until the machine has an address it can be reached at

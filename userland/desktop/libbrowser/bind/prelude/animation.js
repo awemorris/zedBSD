@@ -1318,7 +1318,7 @@
       }
       // Writes what the effect shows now into the target's style, so that it stays when the animation is gone.
       commitStyles() {
-        var target, computed, keys, values = [], style, before, i;
+        var target, computed, keys, values = [], style, before, name, plain, i;
         if (this._cssKind >= 0) return;
         if (this._pseudo || effectPseudo(this) !== null) throw new DOMException('A pseudo-element has no style to set', 'NoModificationAllowedError');
         target = targetOf(this);
@@ -1329,7 +1329,13 @@
         // Every value is read before the first is written: a written one would change what the others read.
         computed = REFLECT_APPLY(GET_COMPUTED_STYLE, g, [target]);
         keys = OBJECT_KEYS(animatedNames(this));
-        for (i = 0; i < keys.length; i++) values[i] = computed.getPropertyValue(propertyName(keys[i]));
+        for (i = 0; i < keys.length; i++) {
+          name = propertyName(keys[i]);
+          // The value before the layout: an auto height written as the pixels it has now would cut what the box holds later.  A grid's
+          // tracks are the ones the layout gave them.
+          plain = TYPE_OF[name] === 'tracks' ? undefined : native.computedGet(target, name);
+          values[i] = plain === undefined ? computed.getPropertyValue(name) : plain;
+        }
         before = ATTRIBUTE_GET(target, 'style');
         for (i = 0; i < keys.length; i++) STYLE_SET(style, propertyName(keys[i]), values[i]);
         // The attribute is written even when the values are the ones it had: its observers hear of it.

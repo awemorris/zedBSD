@@ -147,6 +147,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	kill \
 	less \
 	libz \
+	libzstd \
 	link \
 	ln \
 	locale \

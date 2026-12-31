@@ -116,12 +116,14 @@ wasm_api_install_table(
 }
 
 /*
- * Reads a value of a script's as a reference of a type, funcref or externref.
+ * Reads a value of a script's as a reference of a type, funcref, externref or
+ * exnref.
  *
  * *reference, which the caller keeps in a slot, is the function of
  * WebAssembly's inside for a function a script saw of one, a null, or the
- * value itself.  A value a funcref does not take throws a TypeError of who,
- * with before and after around the reason.  No script runs.
+ * value itself.  A value a funcref does not take, and any value for an
+ * exnref, throws a TypeError of who, with before and after around the reason.
+ * No script runs.
  *
  * Returns 0, VM_THROWN, or an errno value.
  */
@@ -136,8 +138,17 @@ wasm_api_reference(
 	vm_value *reference)
 {
 	char text[API_TABLE_TEXT_ROOM];
+	const char *refusal;
 	vm_value inside;
 	int status;
+
+	/* An exception's reference takes no value a script gives, not even null. */
+	if (type == WASM_TYPE_EXNREF) {
+		refusal = wasm_api_exception_refusal(value);
+		snprintf(text, sizeof(text), "%s%s%s", before, refusal, after);
+		status = wasm_api_throw(realm, VM_ERROR_TYPE, who, text);
+		return status;
+	}
 
 	/* Any value is an externref, and a null is a funcref too. */
 	if (type != WASM_TYPE_FUNCREF || value == VM_VALUE_NULL) {
@@ -322,6 +333,12 @@ table_get(
 	table = wasm_table_of_object(this_value);
 	if (index >= table->raw.count) {
 		status = table_past_end(realm, table_get_who, table, index);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* An exception's reference is no value of a script's. */
+	if (table->type == WASM_TYPE_EXNREF) {
+		status = wasm_api_throw(realm, VM_ERROR_TYPE, table_get_who, "invalid type exnref");
 		return vm_pin_return(realm->heap, mark, status);
 	}
 
@@ -588,13 +605,13 @@ table_address_refused(
 	return status;
 }
 
-/* Reports the item a table of a type has where no value is given: a null function, or undefined. */
+/* Reports the item a table of a type has where no value is given: undefined for externref, else a null reference. */
 static vm_value
 table_default(
 	uint8_t type)
 {
-	/* A function's reference is null. */
-	if (type == WASM_TYPE_FUNCREF)
+	/* A function's or an exception's reference is null. */
+	if (type != WASM_TYPE_EXTERNREF)
 		return VM_VALUE_NULL;
 
 	/* Any value's is undefined. */
@@ -672,6 +689,8 @@ table_past_end(
 	kind = "externref";
 	if (table->type == WASM_TYPE_FUNCREF)
 		kind = "funcref";
+	if (table->type == WASM_TYPE_EXNREF)
+		kind = "exnref";
 
 	/* The index, and the size it is past. */
 	snprintf(text, sizeof(text), "invalid address %u in %s table of size %u", (unsigned)index, kind, (unsigned)table->raw.count);
