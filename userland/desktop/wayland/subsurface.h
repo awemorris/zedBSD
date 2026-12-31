@@ -23,6 +23,7 @@ void kwl_subsurface_object_gone(struct kwl_object *object);
 void kwl_subsurface_draw(struct kwl_server *server, struct kwl_list *command, struct kwl_object *parent, float x, float y, float scale_x, float scale_y, unsigned above);
 unsigned kwl_subsurface_collect(struct kwl_server *server, struct kwl_object **surfaces, unsigned capacity);
 struct kwl_object *kwl_subsurface_at(struct kwl_object *root, int32_t x, int32_t y);
+uint64_t kwl_subsurface_mark(uint64_t mark, const struct kwl_object *surface, int32_t x, int32_t y);
 
 /* What subsurface.c needs from protocol.c: a commit of a surface without a shell role, applied now. */
 int kwl_surface_queue(struct kwl_object *surface);

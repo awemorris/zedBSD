@@ -9,7 +9,8 @@
  * Cloud storage integration for Files: tracks mounted cloud folders and
  * their accounts' state, per-folder sync marks (moving and failed), and
  * away state from lstat blocks via libonline's ol_watch client, and draws
- * the sidebar cloud icon and item state badges.
+ * the sidebar cloud icon and item state badges.  Its begin, tick and end also
+ * drive the servers of Remote Files (servers.c), with or without a cloud.
  */
 
 #include "files.h"
@@ -181,6 +182,9 @@ fm_cloud_begin(
 	/* Releases any prior watcher before creating a fresh one. */
 	fm_cloud_end(app);
 
+	/* The servers of Remote Files are watched with or without the cloud. */
+	fm_servers_begin(app);
+
 	/* Allocates the per-window cloud state. */
 	cloud = calloc(1, sizeof(*cloud));
 	if (cloud == NULL)
@@ -332,8 +336,15 @@ fm_cloud_tick(
 	int slot;
 	int in_cloud;
 
+	/* Nothing to poll without the window. */
+	if (app == NULL)
+		return;
+
+	/* The servers have their own watch. */
+	fm_servers_tick(app);
+
 	/* Nothing to poll when no watcher was opened. */
-	if (app == NULL || app->cloud == NULL || app->cloud->watch == NULL)
+	if (app->cloud == NULL || app->cloud->watch == NULL)
 		return;
 	cloud = app->cloud;
 	now_ms = cloud_now_ms();
@@ -478,8 +489,15 @@ fm_cloud_end(
 {
 	struct fm_cloud *cloud;
 
-	/* Nothing to release when cloud state was never initialized. */
-	if (app == NULL || app->cloud == NULL)
+	/* Nothing to release without the window. */
+	if (app == NULL)
+		return;
+
+	/* The servers' watch ends with it. */
+	fm_servers_end(app);
+
+	/* Nothing more to release when cloud state was never initialized. */
+	if (app->cloud == NULL)
 		return;
 	cloud = app->cloud;
 

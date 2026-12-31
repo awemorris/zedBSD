@@ -891,6 +891,14 @@ def test_lenient_faults(checks, root):
     run.client.close_handle(run.tree, handle["id"])
     run.end()
 
+    run = Run(checks, root, "short-write", server={"faults": ["short-write"]})
+    handle = run.opened("new", ACCESS_WRITE, 2)
+    run.check("half taken", run.client.write(run.tree, handle["id"], 0, b"abcdefgh") == 4)
+    run.check("the first half written", run.content("new") == b"abcd")
+    run.check("the next write is whole", run.client.write(run.tree, handle["id"], 4, b"efgh") == 4)
+    run.client.close_handle(run.tree, handle["id"])
+    run.end()
+
     run = Run(checks, root, "lost-name", server={"faults": ["lost-name:2"]})
     run.make("file", b"abc")
     for attempt_number, status in enumerate(("SUCCESS", "OBJECT_NAME_NOT_FOUND", "SUCCESS"), 1):
@@ -911,4 +919,4 @@ def test_files(checks, root):
         guarded(checks, group.__name__, group, checks, root)
     return {"short-read", "split-compound", "bad-entry", "long-read", "long-write", "stall", "chain-error",
             "rpc-nak", "rpc-fault", "rpc-status", "rpc-length", "rpc-cut",
-            "close-refused", "partial-write", "lost-name"}
+            "close-refused", "partial-write", "short-write", "lost-name"}

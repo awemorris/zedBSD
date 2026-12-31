@@ -31,6 +31,8 @@ msg	Devices	デバイス
 # userland/desktop/locale/files.keys:18
 msg	Cloud	クラウド
 # userland/desktop/locale/files.keys:19
+msg	Servers	サーバー
+# userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	まだ手元にありません
 # userland/desktop/locale/files.keys:20
 msg	Syncing	同期中
