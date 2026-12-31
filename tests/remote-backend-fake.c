@@ -1129,6 +1129,7 @@ fake_write(
 	struct fake_server *fake;
 	struct fake_entry *entry;
 	size_t head;
+	int grown;
 	int after;
 	int error;
 
@@ -1151,7 +1152,8 @@ fake_write(
 		/* With partial, the head of it that fits is written and the rest is refused. */
 		if (error == ENOSPC && fake->store->plan.partial != 0 && offset < entry->size + fake->store->plan.room) {
 			head = (size_t)(entry->size + fake->store->plan.room - offset);
-			if (fake_resize_entry(fake->store, entry, offset + head) == 0) {
+			grown = fake_resize_entry(fake->store, entry, offset + head);
+			if (grown == 0) {
 				memcpy(entry->bytes + offset, bytes, head);
 				fake_changed(fake->store, entry);
 			}

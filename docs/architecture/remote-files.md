@@ -56,7 +56,15 @@ The rules of the port:
   files by their paths.
 - Questions to the user (a password, a new host key) are asked only during
   `open`, through `struct rf_asker`.
-- `close_file` lets go of the file whatever it answers.
+- `close_file` lets go of the file whatever it answers.  It tells what the
+  file is after the last write; when a file opened to write was closed and the
+  server did not say what it is now, the kind is `RF_KIND_NONE` rather than
+  what the open told.
+- `look_file` asks what the open file is now, not what its name leads to: it
+  answers also when the name was taken by another file or removed.
+- `set_file` sets the mode and the times of the open file (`RF_SET_*`).  The
+  caller writes nothing through the file afterwards, and closes it.  Setting
+  nothing asks the server nothing.
 - `close` lets go of the connection and of every file still open on it: the
   framework does not close a file of a connection that ended, and uses none
   after `close`.
@@ -84,12 +92,14 @@ The rules of the port:
 
 `tests/remote-backend-check.c` checks the promises of the port against any
 backend: lists, what missing and taken names answer, reads at and past the end,
-writes and holes, renames, long and Japanese names, calls from many threads,
-giving a call up, deadlines, a cut connection and a stopped one.  It knows only
-`backend.h`, so every protocol passes the same source.  A fake backend that
-keeps its server in memory (`tests/remote-backend-fake.c`) runs it on the host
-and can cut a connection before or after a change, delay or fail any operation,
-and change files as another client would.
+writes and holes, what an open file is after its name was taken or removed,
+setting its attributes before the close, renames, long and Japanese names, calls
+from many threads, giving a call up, deadlines, a cut connection and a stopped
+one.  It knows only `backend.h`, so every protocol passes the same source.  A
+fake backend that keeps its server in memory (`tests/remote-backend-fake.c`)
+runs it on the host and can cut a connection before or after a change, delay or
+fail any operation, hide what a server would not tell, write only what fits, and
+change files as another client would.
 
 ## The network thread
 
@@ -244,9 +254,9 @@ a link is `ELOOP`.  For a change, a `FAILURE` is looked into:
 | `REMOVE` (any answer but `NO_SUCH_FILE`) | it is a folder | `EISDIR` |
 | `RMDIR` (also `NO_SUCH_FILE`) | it is not a folder, or a folder with a name in it | `ENOTDIR`, `ENOTEMPTY` |
 
-Where `OPEN` to write, `WRITE`, `MKDIR`, `FSETSTAT` or `RENAME` still says
-only that it failed, the space of the top tells a read-only file system
-(`EROFS`) or one with no block or no file left (`ENOSPC`); without the
+Where `OPEN` to write, `WRITE`, `MKDIR`, the `FSETSTAT` of a resize or
+`RENAME` still says only that it failed, the space of the top tells a
+read-only file system (`EROFS`) or one with no block or no file left (`ENOSPC`); without the
 extension it stays `EIO`.  A server that tells no permissions says nothing of the
 kind: the top is a folder, any other name is neither.  A name of a list that
 is empty, `.`, `..` or has a `/` is left out.
@@ -276,9 +286,12 @@ is empty, `.`, `..` or has a `/` is left out.
   reads, and ends at its first failure.  It is unsure when a `WRITE` was sent
   and not answered.
 - Flushing is `fsync@openssh.com`; without it flush does nothing.
+- An open file is asked with `FSTAT` and its attributes are set with
+  `FSETSTAT`, both on its handle.  A written file whose close brought no
+  attributes is told as of no kind.
 - Version 3 sends the two times as one pair in whole seconds: a change of one
-  asks the server for the other first.  A time before 1970 or past 32 bits is
-  `EINVAL`.
+  asks the server for the other first (`STAT` of the name, `FSTAT` of an open
+  file).  A time before 1970 or past 32 bits is `EINVAL`.
 - Replacing a name is `posix-rename@openssh.com`; without it a rename that must
   replace is `EOPNOTSUPP`.
 - A rename that must not replace looks at the target first (`LSTAT`): a name

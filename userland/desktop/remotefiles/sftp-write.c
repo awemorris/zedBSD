@@ -8,7 +8,8 @@
 /*
  * The functions of the SFTP backend that change the server (sftp.h): opening
  * to write, writing, resizing, flushing, setting attributes, making and
- * removing folders and files, and renaming.
+ * removing folders and files, and renaming.  Looking at an open file is here
+ * with the setting of its attributes.
  *
  * A write keeps up to 32 WRITEs under way, as a read does with READs.  A
  * change that was sent and got no answer sets call->unsure, since the server
@@ -78,7 +79,7 @@ static int write_queue(struct writing *writing, size_t length, struct write_ask 
 static int write_reply(struct rf_sftp_ask *base, const struct sftp_client_reply *reply);
 static int write_full(struct rf_sftp_place *place, struct rf_call *call, int error);
 static int write_exists(struct rf_sftp_place *place, struct rf_call *call, const char *path, enum rf_kind *kind);
-static int write_times(struct rf_sftp_place *place, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info, struct ssh_sftp_attrs *attrs);
+static int write_times(struct rf_sftp_place *place, struct rf_call *call, const char *path, struct rf_file *file, unsigned which, const struct rf_info *info, struct ssh_sftp_attrs *attrs);
 static int write_time(const struct timespec *time, uint32_t *seconds);
 static int write_first_name(void *context, const char *name, const struct rf_info *info);
 
@@ -438,7 +439,7 @@ rf_sftp_set(
 
 	/* The times go out as one pair. */
 	if ((which & (RF_SET_MODIFIED | RF_SET_ACCESSED)) != 0) {
-		error = write_times(server, call, path, which, info, &attrs);
+		error = write_times(server, call, path, NULL, which, info, &attrs);
 		if (error != 0)
 			return error;
 	}
@@ -471,12 +472,25 @@ rf_sftp_look_file(
 	struct rf_file *file,
 	struct rf_info *info)
 {
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)info;
+	struct rf_sftp_request request;
+	struct rf_sftp_told told;
+	int error;
 
-	return EOPNOTSUPP;
+	/* Asks the handle, which stands for the file whatever its name leads to. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SFTP_FSTAT;
+	request.file = file;
+	error = rf_sftp_request(server, call, &request, &told);
+	if (error != 0)
+		return error;
+
+	/* A server that tells no permissions leaves the kind the open found. */
+	rf_sftp_info(&told.attrs, info);
+	if (info->kind == RF_KIND_NONE)
+		info->kind = file->info.kind;
+
+	/* Succeeded: what the open file is now. */
+	return 0;
 }
 
 /*
@@ -490,13 +504,41 @@ rf_sftp_set_file(
 	unsigned which,
 	const struct rf_info *info)
 {
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)which;
-	(void)info;
+	struct rf_sftp_request request;
+	struct rf_sftp_told told;
+	struct ssh_sftp_attrs attrs;
+	int error;
 
-	return EOPNOTSUPP;
+	/* Gathers what is to be changed. */
+	memset(&attrs, 0, sizeof(attrs));
+	if ((which & RF_SET_MODE) != 0) {
+		attrs.flags |= SSH_FILEXFER_ATTR_PERMISSIONS;
+		attrs.permissions = info->mode & 07777U;
+	}
+
+	/* The times go out as one pair. */
+	if ((which & (RF_SET_MODIFIED | RF_SET_ACCESSED)) != 0) {
+		error = write_times(server, call, NULL, file, which, info, &attrs);
+		if (error != 0)
+			return error;
+	}
+
+	/* Nothing to change asks the server nothing. */
+	if (attrs.flags == 0)
+		return 0;
+
+	/* Sends it all at once to the handle. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SFTP_FSETSTAT;
+	request.file = file;
+	request.attrs = &attrs;
+	request.change = 1;
+	error = rf_sftp_request(server, call, &request, &told);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the open file has the attributes. */
+	return 0;
 }
 
 /*
@@ -932,13 +974,15 @@ write_exists(
 
 /*
  * Puts the two times of a change into attrs, taking the one not given from
- * the server, as version 3 sends them only as a pair.
+ * the server, as version 3 sends them only as a pair: from the open file when
+ * file is given, else from the name at path.
  */
 static int
 write_times(
 	struct rf_sftp_place *place,
 	struct rf_call *call,
 	const char *path,
+	struct rf_file *file,
 	unsigned which,
 	const struct rf_info *info,
 	struct ssh_sftp_attrs *attrs)
@@ -970,6 +1014,12 @@ write_times(
 		memset(&request, 0, sizeof(request));
 		request.kind = RF_SFTP_STAT;
 		request.path = path;
+		if (file != NULL) {
+			request.kind = RF_SFTP_FSTAT;
+			request.file = file;
+		}
+
+		/* Asks for the times the file has. */
 		error = rf_sftp_request(place, call, &request, &told);
 		if (error != 0)
 			return error;
