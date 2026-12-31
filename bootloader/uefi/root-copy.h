@@ -21,8 +21,9 @@
 
 /*
  * Finds the one partition whose /boot/zedbsd.cfg names that partition as the
- * root.  Returns 1 with the bytes in copy, 0 when there is none or more than
- * one, or when not every partition of the disk could be read.
+ * root.  A partition that cannot be mounted, or whose copy cannot be read, is
+ * not counted.  Returns 1 with the bytes in copy, 0 when there is none or more
+ * than one, or when the table of the disk's partitions is not whole.
  */
 int zbl_uefi_root_copy_find(const struct zbl_uefi_partitions *partitions, const char *uuid, struct zbl_ufs_work *work, struct zbl_config_workspace *workspace, struct zbl_config *copy);
 

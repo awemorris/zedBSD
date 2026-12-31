@@ -41,8 +41,9 @@ static int root_copy_names(const struct zbl_config *config, const char *partuuid
  * uuid is the boot volume's XXXX-XXXX serial, which the parsers take.  work
  * is page aligned storage for a mount and workspace is room for the check;
  * both are free again after the call.  Returns 1 with the bytes in copy, 0
- * when there is none or more than one.  A table that is not whole gives 0,
- * since a second copy could be on a partition that was not read.
+ * when there is none or more than one.  A partition that does not mount, or
+ * whose copy cannot be read, is passed over.  A table that is not whole gives
+ * 0, since a second copy could be on a partition that is not in it.
  */
 int
 zbl_uefi_root_copy_find(
