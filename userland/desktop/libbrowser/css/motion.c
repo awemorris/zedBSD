@@ -677,6 +677,9 @@ struct motion_clock {
 	double active_share;
 	int told_phase;
 	double told_iteration;
+	/* animation-range's two edges: the style's, or the ones a script wrote (a bit of range_given each), which the style no longer changes. */
+	struct css_range_edge range[2];
+	unsigned char range_given;
 	int direction;
 	int backwards;
 	int shown_phase;
@@ -913,6 +916,7 @@ static int motion_clock_show(const struct motion_clock *clock, double time, doub
 static void motion_timeline_timing(const struct motion_clock *clock, int written, double iterations, double *delay, double *duration);
 static void motion_timeline_share(struct motion_clock *clock, int written, double iterations, double delay, double duration);
 static int motion_timeline_phase(const struct motion_clock *clock, double *iteration);
+static void motion_timeline_retime(struct motion_clock *clock);
 static void motion_timelines_count(struct css_motions *motions, int change);
 static void motion_clock_release(struct css_motions *motions, struct motion_clock *clock);
 static void motion_timelines_drop_tree(struct css_motions *motions, const struct dom_node *node);
@@ -5359,6 +5363,20 @@ motion_timeline_phase(
 	return phase;
 }
 
+/* Times a clock anew from the shares on the range its timeline has now. */
+static void
+motion_timeline_retime(
+	struct motion_clock *clock)
+{
+	double length;
+
+	if (!clock->has_progress)
+		return;
+	length = fmax(0.0, clock->timeline->range_end - clock->timeline->range_start);
+	clock->delay = clock->delay_share * length;
+	clock->duration = clock->iterations > 0.0 ? clock->active_share * length / clock->iterations : 0.0;
+}
+
 /* Counts the clocks on scroll timelines and tells whoever watches. */
 static void
 motion_timelines_count(
@@ -5501,9 +5519,14 @@ motion_fill_clock_listed(
 	item->iterations = clock->iterations;
 	item->written = clock->written;
 	item->resolved = motion_clock_resolved(clock);
+	item->range[0] = clock->range[0];
+	item->range[1] = clock->range[1];
+	item->range_zoom = 1.0;
 	state = clock->timeline;
 	if (state == NULL)
 		return;
+	if (state->zoom > 0.0)
+		item->range_zoom = state->zoom;
 
 	/* On a progress timeline the times are percent, and its end is the end time, delay included. */
 	end_time = motion_clock_end_time(clock);
@@ -9614,6 +9637,14 @@ css_motions_animation_timeline(
 	clock = motion_clock_at(record, index);
 	if (clock == NULL || clock->name == NULL)
 		return;
+
+	/* The clock keeps the range the style asks for, but for the edges a script wrote. */
+	if ((clock->range_given & 1U) == 0U)
+		motion_range_keep(&clock->range[0], start);
+	if ((clock->range_given & 2U) == 0U)
+		motion_range_keep(&clock->range[1], end);
+	start = &clock->range[0];
+	end = &clock->range[1];
 	state = clock->timeline;
 	if (use == NULL || use->kind == CSS_TIMELINE_AUTO) {
 		if (state == NULL)
@@ -9662,6 +9693,59 @@ css_motions_animation_timeline(
 	state->named = use->kind == CSS_TIMELINE_SCROLL ? 1 : (use->kind == CSS_TIMELINE_VIEW ? 2 : 0);
 	state->axis = use->axis;
 	motion_bump_revision(motions);
+}
+
+/*
+ * Writes an edge (end nonzero: animation-range-end's) of the range of the CSS
+ * animation of a serial, which the style no longer changes.  A sample taken
+ * gives the new range and timing at once, so that a script reads them; the
+ * next one measures again.  Gives ENOENT when no animation has the serial.
+ */
+int
+css_motions_animation_range(
+	struct css_motions *motions,
+	uint32_t serial,
+	int end,
+	const struct css_range_edge *edge)
+{
+	struct css_timeline_state *state;
+	struct motion_record *record;
+	struct motion_clock *clock;
+	size_t index;
+	int kind;
+
+	for (index = 0; serial != 0U && index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		for (kind = 0; kind < record->anim_count; kind++) {
+			clock = &record->anim[kind];
+			if (clock->name == NULL || clock->serial != serial)
+				continue;
+			motion_range_keep(&clock->range[end != 0], edge);
+			clock->range_given |= (unsigned char)(end != 0 ? 2U : 1U);
+			state = clock->timeline;
+			if (state != NULL) {
+				state->start = clock->range[0];
+				state->end = clock->range[1];
+				if (state->sampled) {
+					state->range_start = css_timeline_edge(state, &state->start, 0);
+					state->range_end = css_timeline_edge(state, &state->end, 1);
+					motion_timeline_retime(clock);
+				}
+				state->laid_serial = 0;
+			}
+			motion_bump_revision(motions);
+			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+			dom_changes_mark_layout(&record->element->node);
+
+			/* Succeeded: the edge is written. */
+			return 0;
+		}
+	}
+
+	/* No animation has the serial. */
+	return ENOENT;
 }
 
 /* Tells whether a kept edge of animation-range is the one a style asks for (NULL: normal). */

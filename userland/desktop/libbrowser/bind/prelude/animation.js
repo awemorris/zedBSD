@@ -1267,6 +1267,55 @@
       }
       return anim._cssTimeline;
     }
+    // animation-range as a script reads and writes it (https://drafts.csswg.org/scroll-animations-1/#named-range-get-animations):
+    // 'normal' or {rangeName, offset}; a write is a string, a CSSNumericValue or such an object, which the style then no longer changes.
+    function cssRangeDefine(proto) {
+      // The range names by css's numbers (1: an offset alone).
+      var NAMES = ['normal', null, 'cover', 'contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing', 'scroll'];
+      function brand(anim) {
+        if (anim === null || anim === undefined || anim._cssKind !== 0) throw new SAFE_TYPE_ERROR('not a CSSAnimation');
+        return anim;
+      }
+      function read(anim, end) {
+        var r, offset;
+        cssAnimToldRun();
+        cssAnimSyncIfNeeded(anim);
+        r = anim._serial !== 0 ? native.cssAnimationRange(anim._cssTarget, anim._serial, end) : 'normal';
+        if (r === 'normal') return r;
+        // (CSSMathSum is made after the prelude runs: a calculation takes the global of this name.)
+        if (r[2] === 'calc') offset = new g.CSSMathSum(native.timelineUnit('percent', r[1]), native.timelineUnit('px', r[3]));
+        else offset = native.timelineUnit(r[2], r[1]);
+        return { rangeName: NAMES[r[0]], offset: offset };
+      }
+      // The text the value stands for (a CSSNumericValue gives its own), or null for an object with an offset that is not one.
+      function text(value) {
+        var name, offset, out;
+        if (value === null || typeof value !== 'object') return '' + value;
+        name = value.rangeName;
+        offset = value.offset;
+        if (name === undefined && offset === undefined) return '' + value;
+        out = name === undefined || name === null ? '' : '' + name;
+        if (offset !== undefined && offset !== null) {
+          if (typeof offset !== 'object') return null;
+          out += (out === '' ? '' : ' ') + offset;
+        }
+        return out === '' ? 'normal' : out;
+      }
+      function write(anim, end, value) {
+        var asked = text(value);
+        if (asked === null) throw new SAFE_TYPE_ERROR('not a range offset');
+        cssAnimToldRun();
+        cssAnimSyncIfNeeded(anim);
+        if (anim._serial === 0) return;
+        if (native.cssAnimationRange(anim._cssTarget, anim._serial, end, asked) === false) throw new SAFE_TYPE_ERROR('not a range offset');
+        anim._cssSyncRev = 0;
+        cssAnimSyncIfNeeded(anim);
+      }
+      OBJECT_DEFINE_PROPERTY(proto, 'rangeStart', { __proto__: null, enumerable: true, configurable: true,
+        get: function () { return read(brand(this), false); }, set: function (value) { write(brand(this), false, value); } });
+      OBJECT_DEFINE_PROPERTY(proto, 'rangeEnd', { __proto__: null, enumerable: true, configurable: true,
+        get: function () { return read(brand(this), true); }, set: function (value) { write(brand(this), true, value); } });
+    }
     function cssAnimInit(self, kind) {
       hidden(self, '_serial', 0);
       hidden(self, '_cssTarget', null);
@@ -1665,6 +1714,7 @@
     }
     tag(CSSAnimation, 'CSSAnimation');
     def(g, 'CSSAnimation', CSSAnimation);
+    if (typeof native.timelinesEnabled === 'function' && native.timelinesEnabled()) cssRangeDefine(CSSAnimation.prototype);
     class CSSTransition extends Animation {
       constructor(key = undefined) {
         if (key !== ANIM) throw new SAFE_TYPE_ERROR('Illegal constructor');

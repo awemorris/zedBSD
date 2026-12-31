@@ -3240,6 +3240,7 @@ int page_animation_elapsed(void *context, struct dom_element *element, int index
 int page_css_animations(void *context, const struct dom_node *root, struct wb_vector *out);
 int page_css_animation_sync(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
 int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
+int page_css_animation_range(void *context, struct dom_element *element, uint32_t serial, int end, const uint16_t *units, size_t length);
 int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);

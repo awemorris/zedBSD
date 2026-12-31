@@ -31,6 +31,7 @@
 #include "bind/internal.h"
 #include "base/stats.h"
 
+#include <errno.h>
 #include <math.h>
 #include <string.h>
 
@@ -445,6 +446,80 @@ page_timelines_tell(
 	vm_pin_leave(window->realm->heap, mark);
 	wb_vector_release(&elements);
 	wb_vector_release(&changes);
+}
+
+/*
+ * Writes an edge of the animation-range of an element's CSS animation from a
+ * script's text, computed with the element's style (bind_host.css_animation_range).
+ * Gives ENOENT for an element with no window or box (it has no animation).
+ */
+int
+page_css_animation_range(
+	void *context,
+	struct dom_element *element,
+	uint32_t serial,
+	int end,
+	const uint16_t *units,
+	size_t length)
+{
+	struct page_timeline_view view;
+	struct page_snap_view lent;
+	struct page_timeline_place place;
+	struct css_range_edge edge;
+	struct css_motions *motions;
+	struct bind_window *window;
+	struct css_engine *engine;
+	struct page *page;
+	int borrowed;
+	int width;
+	int height;
+	int error;
+	int found;
+
+	/* The window of the element's document, and the layout of it. */
+	page = context;
+	window = element->node.document->view;
+	if (window == NULL)
+		return ENOENT;
+	memset(&view, 0, sizeof(view));
+	view.page = page;
+	view.window = window;
+	view.table = &page->timelines;
+	borrowed = page_timelines_lend(page, window->document, &view, &lent);
+	if (!borrowed)
+		return ENOENT;
+
+	/* The edge, with the element's box's style. */
+	error = ENOENT;
+	found = page_timeline_place(&view, element, &place);
+	engine = page->css;
+	if (window->frame != NULL && bind_window_child_styles(window, &engine, &width, &height) != 0)
+		engine = NULL;
+	if (found && place.box->style != NULL && engine != NULL)
+		error = css_engine_timeline_edge(engine, units, length, place.box->style, end, &edge);
+	page_snap_return(page, &lent);
+	if (error != 0)
+		return error;
+
+	/* The clock of the window's table. */
+	motions = page->motions;
+	if (window->frame != NULL)
+		motions = window->motions_state != NULL ? window->motions_state->motions : NULL;
+	if (motions == NULL)
+		return ENOENT;
+	error = css_motions_animation_range(motions, serial, end, &edge);
+	if (error != 0)
+		return error;
+	if (window->frame != NULL) {
+		window->motions_state->control_clean = 0;
+		window->motions_state->wake = 1;
+	} else {
+		page->motions_control_clean = 0;
+	}
+	(void)bind_rendering_request(window);
+
+	/* Succeeded: the edge is written. */
+	return 0;
 }
 
 /* Computes a script's view timeline's insets with the style of its subject's box; returns 0 without a box or a cascade. */
