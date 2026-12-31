@@ -21,8 +21,8 @@
 
 /*
  * The longest text (UTF-8 bytes) rdp_client_clip_send and
- * rdp_server_clip_send take.  A text whose UTF-16 form, with CR LF line ends, does not fit one 8 MiB message is refused
- * too.
+ * rdp_server_clip_send take.  A text whose UTF-16 form, with CR LF line ends,
+ * does not fit one 8 MiB message is refused too.
  */
 #define RDP_CLIP_TEXT_MAX		(4U * 1024U * 1024U)
 
