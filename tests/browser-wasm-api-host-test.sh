@@ -155,7 +155,7 @@ page() {
 BROWSER_WASM=0 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 4 $?
 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 75 $?
+page shown 77 $?
 
 # Judges a run of a page of later.js or later-end.js: its log, the prefix of its lines, the status of the run and the
 # number of checks that must pass.
