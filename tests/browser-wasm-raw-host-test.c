@@ -25,6 +25,7 @@
 #include "vm/bytecode.h"
 #include "vm/raw.h"
 #include "vm/internal.h"
+#include "vm/jit/jit.h"
 #include "js/js.h"
 #include "js/builtin.h"
 #include "base/base.h"
@@ -4335,11 +4336,12 @@ test_float_unary(
 	function = test_make_in(&test_instance_slot, 2, 2, TEST_NUMBERS(1, 1), 0);
 	reference = test_make_in(&test_instance_slot, 2, 2, TEST_NUMBERS(1, 1), 0);
 
-	/* The unit compiled by enough calls with an operand that does not trap. */
+	/* The unit compiled by enough calls with an operand that does not trap, and its code let run at once. */
 	args[0] = high;
 	for (warm = 0; warm < 120U; warm++)
 		(void)test_run(*function, args, 1, results, 1);
 	tier = test_compiled_tier(function);
+	(void)vm_jit_seal(test_heap, 1);
 
 	/* Every edge. */
 	wrong = 0;
