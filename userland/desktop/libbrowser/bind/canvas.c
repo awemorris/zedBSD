@@ -102,6 +102,13 @@
 #define CANVAS_DEFAULT_WIDTH 300
 #define CANVAS_DEFAULT_HEIGHT 150
 
+/*
+ * The longest side, and the most pixels (4096 by 4096), of a vector picture
+ * drawn again for an upload; drawing it takes sixteen bytes a pixel.
+ */
+#define CANVAS_UPLOAD_SIDE_MAX 16384
+#define CANVAS_UPLOAD_PIXELS_MAX (4096U * 4096U)
+
 /* After a collection for pixels that still did not get them, how many times as long as it took passes before the next, and the least that passes (1 ms). */
 #define BIND_RECLAIM_REST_TIMES 10U
 #define BIND_RECLAIM_REST_LEAST_NS 1000000U
@@ -392,6 +399,7 @@ static int canvas_style_set(struct vm_realm *realm, vm_value this_value, const v
 static int canvas_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_rect_kind kind, const char *name);
 static int canvas_current_color(struct vm_realm *realm, const struct canvas_context *context, uint32_t *color);
 static int canvas_dimension(const struct dom_element *element, const char *name, int fallback);
+static int canvas_upload_vector(struct bind_window *window, struct dom_element *element, const struct img_bitmap *picture, struct img_bitmap *drawn, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *ready);
 static void canvas_sync_size(struct canvas_context *context, int force, int *note);
 static void canvas_notify(struct vm_realm *realm, struct canvas_context *context, int note);
 static int canvas_integer_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, int64_t *value);
@@ -3094,6 +3102,108 @@ canvas_computed_style(
 }
 
 /*
+ * Gives the upload of an <img>'s vector picture: at the size the element's
+ * width and height attributes ask, else at the picture's own, drawn again in
+ * *drawn when that is not the size it was drawn at.  A picture with no size
+ * that the element gives none, an empty one, one too large and one that
+ * cannot be drawn leave *ready 0.  0, or an errno value.
+ */
+static int
+canvas_upload_vector(
+	struct bind_window *window,
+	struct dom_element *element,
+	const struct img_bitmap *picture,
+	struct img_bitmap *drawn,
+	const struct img_bitmap **bitmap,
+	unsigned *flags,
+	int *width,
+	int *height,
+	int *ready)
+{
+	uint64_t pixels;
+	int attribute_width;
+	int attribute_height;
+	int target_width;
+	int target_height;
+	int sizeless;
+	int same;
+	int error;
+
+	/* What the attributes ask, -1 for one that is absent or gives no number. */
+	attribute_width = canvas_dimension(element, "width", -1);
+	attribute_height = canvas_dimension(element, "height", -1);
+
+	/* A picture with only a ratio, or not even that, has a size only when the element gives it one. */
+	sizeless = 0;
+	if (picture->view_ratio > 0.0f ||
+	    picture->no_ratio ||
+	    picture->missing_sides != 0)
+		sizeless = 1;
+	if (sizeless && attribute_width < 0 && attribute_height < 0)
+		return 0;
+
+	/* The picture's own size; what it lacks is the default object size, a canvas's default too. */
+	target_width = picture->width;
+	target_height = picture->height;
+	if (picture->has_natural) {
+		target_width = picture->natural_width;
+		target_height = picture->natural_height;
+	} else if (sizeless) {
+		target_width = CANVAS_DEFAULT_WIDTH;
+		target_height = CANVAS_DEFAULT_HEIGHT;
+	}
+
+	/* An attribute comes before the picture's own side. */
+	if (attribute_width >= 0)
+		target_width = attribute_width;
+	if (attribute_height >= 0)
+		target_height = attribute_height;
+
+	/* An empty picture is not uploaded. */
+	if (target_width == 0 || target_height == 0)
+		return 0;
+
+	/* Nor one of more pixels than are drawn: it is refused rather than made smaller. */
+	pixels = (uint64_t)target_width * (uint64_t)target_height;
+	if (pixels > CANVAS_UPLOAD_PIXELS_MAX) {
+		*flags |= BIND_PICTURE_TOO_LARGE;
+		return 0;
+	}
+
+	/* Nor one longer than any texture. */
+	if (target_width > CANVAS_UPLOAD_SIDE_MAX || target_height > CANVAS_UPLOAD_SIDE_MAX)
+		return 0;
+
+	/* The picture itself serves at the size it was drawn at, and for a host that draws none again. */
+	same = 0;
+	if (target_width == picture->width && target_height == picture->height)
+		same = 1;
+	if (same || window->host.element_vector_draw == NULL) {
+		*bitmap = picture;
+		*width = picture->width;
+		*height = picture->height;
+		*ready = 1;
+		return 0;
+	}
+
+	/* Draws the vector again at the size; without memory it is too large, else it is not there. */
+	error = window->host.element_vector_draw(window->host.context, element, target_width, target_height, drawn);
+	if (error == ENOMEM) {
+		*flags |= BIND_PICTURE_TOO_LARGE;
+		return 0;
+	}
+	if (error != 0)
+		return 0;
+	*bitmap = drawn;
+	*width = drawn->width;
+	*height = drawn->height;
+	*ready = 1;
+
+	/* Succeeded: the picture at the size. */
+	return 0;
+}
+
+/*
  * Reads a canvas's width or height attribute as the HTML rules for a
  * non-negative integer do: white space, an optional sign, digits; the
  * fallback for an absent, unparsable, negative or too large value.
@@ -3895,6 +4005,7 @@ int
 bind_canvas_upload_picture(
 	struct vm_realm *realm,
 	vm_value value,
+	struct img_bitmap *drawn,
 	const struct img_bitmap **bitmap,
 	unsigned *flags,
 	int *width,
@@ -3908,6 +4019,7 @@ bind_canvas_upload_picture(
 	int known;
 	int skip;
 	int media;
+	int image;
 	int status;
 
 	/* Nothing yet. */
@@ -3949,6 +4061,13 @@ bind_canvas_upload_picture(
 			return 0;
 		if (picture->has_natural && (picture->natural_width == 0 || picture->natural_height == 0))
 			return 0;
+
+		/* An <img>'s vector picture is uploaded at the size its attributes and its own size give. */
+		image = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+		if (image && picture->vector) {
+			status = canvas_upload_vector(window, element, picture, drawn, bitmap, flags, width, height, ready);
+			return status;
+		}
 		*bitmap = picture;
 		*width = picture->width;
 		*height = picture->height;

@@ -458,6 +458,26 @@ webgl_refuse_picture(
 }
 
 /*
+ * Records OUT_OF_MEMORY for a source whose picture is larger than one is made
+ * at, or than there is memory for: an SVG image asked for at a huge size.
+ */
+void
+webgl_refuse_picture_size(
+	struct webgl_context *context,
+	const char *function)
+{
+	int lost;
+
+	/* A lost context does nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* No picture of that size can be made. */
+	webgl_error(context, function, GL_OUT_OF_MEMORY, "the source is too large");
+}
+
+/*
  * Tells whether a target names one image of a texture: the 2D target or one
  * face of a cube map.
  */

@@ -374,6 +374,9 @@ void webgl_tex_sub_image_picture(struct webgl_context *context, GLenum target, G
 /* Records INVALID_VALUE for a source that has no picture now: function is the WebGL name the page called. */
 void webgl_refuse_picture(struct webgl_context *context, const char *function);
 
+/* Records OUT_OF_MEMORY for a source's picture too large to be made. */
+void webgl_refuse_picture_size(struct webgl_context *context, const char *function);
+
 /* compressedTexImage2D and compressedTexSubImage2D: no compressed format is offered, so every one is refused. */
 void webgl_compressed_refuse(struct webgl_context *context, const char *function, GLenum target);
 

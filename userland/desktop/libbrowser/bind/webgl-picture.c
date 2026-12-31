@@ -83,6 +83,7 @@ bind_webgl_picture_upload(
 {
 	struct bind_image_bitmap *image;
 	const struct img_bitmap *bitmap;
+	struct img_bitmap drawn;
 	struct webgl_picture picture;
 	uint32_t *copy;
 	unsigned flags;
@@ -148,22 +149,35 @@ bind_webgl_picture_upload(
 	}
 
 	/* An element's or an OffscreenCanvas's picture; its origin is judged before whether it is there. */
-	status = bind_canvas_upload_picture(call->realm, value, &bitmap, &flags, &width, &height, &ready);
-	if (status != 0)
+	memset(&drawn, 0, sizeof(drawn));
+	status = bind_canvas_upload_picture(call->realm, value, &drawn, &bitmap, &flags, &width, &height, &ready);
+	if (status != 0) {
+		img_bitmap_release(&drawn);
 		return status;
+	}
 	if ((flags & BIND_PICTURE_TAINTED) != 0U) {
+		img_bitmap_release(&drawn);
 		status = bind_throw_dom(call->realm, "SecurityError", "The image source is of another origin.");
 		return status;
 	}
+	if ((flags & BIND_PICTURE_TOO_LARGE) != 0U) {
+		img_bitmap_release(&drawn);
+		webgl_refuse_picture_size(call->context, call->name);
+		return 0;
+	}
 	if (!ready) {
+		img_bitmap_release(&drawn);
 		webgl_refuse_picture(call->context, call->name);
 		return 0;
 	}
+
+	/* Gives the layer the pixels, then lets go of a picture drawn for this upload. */
 	if (bitmap != NULL)
 		picture.pixels = bitmap->pixels;
 	picture.width = width;
 	picture.height = height;
 	webgl_picture_give(call, &picture, sub);
+	img_bitmap_release(&drawn);
 
 	/* Succeeded: the picture was given to the layer. */
 	return 0;
