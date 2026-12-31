@@ -25,6 +25,7 @@
 #include "vm/bytecode.h"
 #include "vm/raw.h"
 #include "vm/raw-vector.h"
+#include "vm/raw-float.h"
 #include "vm/internal.h"
 #include "vm/jit/jit.h"
 #include "js/js.h"
@@ -62,6 +63,9 @@
 /* The values at the ends of a lane, and the random pairs each integer operation runs. */
 #define TEST_EDGES		8U
 #define TEST_RANDOM_INTEGERS	10000U
+
+/* The random pairs each floating-point operation runs. */
+#define TEST_RANDOM_FLOATS	100000U
 
 /* The places the operands and the result of one instruction are put in. */
 #define TEST_PLACES		10U
@@ -220,6 +224,83 @@ static const struct test_integer_op test_integers[] = {
 	TEST_INTEGER(I16X8_Q15MULR_SAT_S, Q15, 2U, 1, 0U)
 };
 
+/* A floating-point operation, or a conversion, and the bytes of the lanes it takes. */
+struct test_float_op {
+	uint32_t op;
+	uint32_t width;
+};
+
+#define TEST_FLOAT(name, width)	{ VM_RAW_##name, width },
+
+/* The operations of a shape of floating-point lanes of width bytes. */
+#define TEST_FLOAT_SHAPE(shape, width) \
+	TEST_FLOAT(shape##_ADD, width) \
+	TEST_FLOAT(shape##_SUB, width) \
+	TEST_FLOAT(shape##_MUL, width) \
+	TEST_FLOAT(shape##_DIV, width) \
+	TEST_FLOAT(shape##_MIN, width) \
+	TEST_FLOAT(shape##_MAX, width) \
+	TEST_FLOAT(shape##_PMIN, width) \
+	TEST_FLOAT(shape##_PMAX, width) \
+	TEST_FLOAT(shape##_ABS, width) \
+	TEST_FLOAT(shape##_NEG, width) \
+	TEST_FLOAT(shape##_SQRT, width) \
+	TEST_FLOAT(shape##_CEIL, width) \
+	TEST_FLOAT(shape##_FLOOR, width) \
+	TEST_FLOAT(shape##_TRUNC, width) \
+	TEST_FLOAT(shape##_NEAREST, width) \
+	TEST_FLOAT(shape##_EQ, width) \
+	TEST_FLOAT(shape##_NE, width) \
+	TEST_FLOAT(shape##_LT, width) \
+	TEST_FLOAT(shape##_GT, width) \
+	TEST_FLOAT(shape##_LE, width) \
+	TEST_FLOAT(shape##_GE, width)
+
+/* Every floating-point operation and conversion on lanes. */
+static const struct test_float_op test_floats[] = {
+	TEST_FLOAT_SHAPE(F32X4, 4U)
+	TEST_FLOAT_SHAPE(F64X2, 8U)
+	TEST_FLOAT(I32X4_TRUNC_SAT_F32X4_S, 4U)
+	TEST_FLOAT(I32X4_TRUNC_SAT_F32X4_U, 4U)
+	TEST_FLOAT(I32X4_TRUNC_SAT_F64X2_S_ZERO, 8U)
+	TEST_FLOAT(I32X4_TRUNC_SAT_F64X2_U_ZERO, 8U)
+	TEST_FLOAT(F32X4_CONVERT_I32X4_S, 4U)
+	TEST_FLOAT(F32X4_CONVERT_I32X4_U, 4U)
+	TEST_FLOAT(F64X2_CONVERT_LOW_I32X4_S, 4U)
+	TEST_FLOAT(F64X2_CONVERT_LOW_I32X4_U, 4U)
+	TEST_FLOAT(F32X4_DEMOTE_F64X2_ZERO, 8U)
+	TEST_FLOAT(F64X2_PROMOTE_LOW_F32X4, 4U)
+};
+
+/*
+ * The f32 values every pair of which each operation runs: zeros, small numbers,
+ * the smallest and the largest, infinities, NaNs, the ends of the fractions and
+ * of the integers, and bits that are large integers.
+ */
+static const uint32_t test_f32_values[] = {
+	0x00000000U, 0x80000000U, 0x3f800000U, 0xbf800000U, 0x3f000000U, 0xbf000000U,
+	0x3fc00000U, 0xbfc00000U, 0x40200000U, 0xc0200000U, 0x00000001U, 0x80000001U,
+	0x7f7fffffU, 0xff7fffffU, 0x7f800000U, 0xff800000U, 0x7fc00000U, 0xffc00000U,
+	0x7fc12345U, 0x7fa00001U, 0xff800001U, 0x4affffffU, 0x4b000000U, 0x4b000001U,
+	0xcaffffffU, 0xcb000001U, 0x4effffffU, 0x4f000000U, 0xcf000000U, 0xcf000001U,
+	0x4f7fffffU, 0x4f800000U, 0xbf7fffffU, 0x01000001U, 0x01000003U, 0x7fffffc0U,
+	0xffffff7fU, 0xffffffffU, 0x7fffffffU
+};
+
+/* The f64 values, chosen in the same way, and those a demotion rounds at. */
+static const uint64_t test_f64_values[] = {
+	0x0000000000000000ULL, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0xbff0000000000000ULL,
+	0x3fe0000000000000ULL, 0xbfe0000000000000ULL, 0x3ff8000000000000ULL, 0xbff8000000000000ULL,
+	0x4004000000000000ULL, 0xc004000000000000ULL, 0x0000000000000001ULL, 0x8000000000000001ULL,
+	0x7fefffffffffffffULL, 0xffefffffffffffffULL, 0x7ff0000000000000ULL, 0xfff0000000000000ULL,
+	0x7ff8000000000000ULL, 0xfff8000000000000ULL, 0x7ff8000000012345ULL, 0x7ff4000000000001ULL,
+	0xfff0000000000001ULL, 0x432fffffffffffffULL, 0x4330000000000000ULL, 0x4330000000000001ULL,
+	0xc32fffffffffffffULL, 0xc330000000000001ULL, 0x41dfffffffc00000ULL, 0x41e0000000000000ULL,
+	0xc1e0000000000000ULL, 0xc1e0000000100000ULL, 0xc1e0000000200000ULL, 0x41efffffffe00000ULL,
+	0x41f0000000000000ULL, 0xbfefffffffffffffULL, 0x3ff0000010000000ULL, 0x3ff0000030000000ULL,
+	0x47effffff0000000ULL, 0x3690000000000000ULL, 0x36a0000000000000ULL
+};
+
 /* One row of the table of the vector instructions. */
 struct test_row_of_table {
 	uint32_t code;
@@ -325,6 +406,13 @@ static void test_edge_lane(uint8_t *bytes, uint32_t lane, uint32_t width, uint32
 static void test_random_lanes(uint8_t *bytes, uint32_t width);
 static void test_integer_lanes(void);
 static void test_integer_examples(void);
+static void test_float_model(uint32_t op, const uint8_t *first, const uint8_t *second, uint8_t *result);
+static void test_float_one(uint32_t op, const uint8_t *first, const uint8_t *second);
+static uint64_t test_special(uint32_t width, uint32_t which);
+static void test_random_floats(uint8_t *bytes, uint32_t width);
+static void test_float_lanes(void);
+static void test_four(uint8_t *bytes, uint32_t first, uint32_t second, uint32_t third, uint32_t fourth);
+static void test_float_examples(void);
 static void test_refused(const char *name, uint32_t registers, uint32_t numbers);
 static void test_calls(void);
 static void test_compiled(void);
@@ -380,6 +468,8 @@ main(
 	test_bits();
 	test_integer_lanes();
 	test_integer_examples();
+	test_float_lanes();
+	test_float_examples();
 	test_edges();
 	test_refusals();
 	test_calls();
@@ -1646,6 +1736,366 @@ test_integer_examples(
 	test_row("examples", "narrow, dot, q15mulr and extmul by hand");
 }
 
+/* A result lane of f32 lanes from expression of the operands' lanes a and b, or of f64 ones. */
+#define TEST_F32_LANES(expression) \
+	for (lane = 0; lane < 4U; lane++) { \
+		a32 = (uint32_t)test_lane(first, lane, 4U, 0); \
+		b32 = (uint32_t)test_lane(second, lane, 4U, 0); \
+		x = raw_f32_value(a32); \
+		y = raw_f32_value(b32); \
+		test_put_lane(result, lane, 4U, (expression)); \
+	} \
+	break
+
+#define TEST_F64_LANES(expression) \
+	for (lane = 0; lane < 2U; lane++) { \
+		a64 = (uint64_t)test_lane(first, lane, 8U, 0); \
+		b64 = (uint64_t)test_lane(second, lane, 8U, 0); \
+		v = raw_f64_value(a64); \
+		w = raw_f64_value(b64); \
+		test_put_lane(result, lane, 8U, (expression)); \
+	} \
+	break
+
+/* What a floating-point operation gives, a lane at a time by the scalar operations. */
+static void
+test_float_model(
+	uint32_t op,
+	const uint8_t *first,
+	const uint8_t *second,
+	uint8_t *result)
+{
+	uint64_t a64;
+	uint64_t b64;
+	uint32_t a32;
+	uint32_t b32;
+	uint32_t integer;
+	uint32_t lane;
+	double v;
+	double w;
+	float x;
+	float y;
+
+	/* The lanes not written are zero. */
+	memset(result, 0, 16U);
+	switch (op) {
+	case VM_RAW_F32X4_ADD:
+		TEST_F32_LANES(raw_f32_add(a32, b32));
+	case VM_RAW_F32X4_SUB:
+		TEST_F32_LANES(raw_f32_sub(a32, b32));
+	case VM_RAW_F32X4_MUL:
+		TEST_F32_LANES(raw_f32_mul(a32, b32));
+	case VM_RAW_F32X4_DIV:
+		TEST_F32_LANES(raw_f32_div(a32, b32));
+	case VM_RAW_F32X4_MIN:
+		TEST_F32_LANES(raw_f32_min(a32, b32));
+	case VM_RAW_F32X4_MAX:
+		TEST_F32_LANES(raw_f32_max(a32, b32));
+	case VM_RAW_F32X4_PMIN:
+		TEST_F32_LANES(y < x ? b32 : a32);
+	case VM_RAW_F32X4_PMAX:
+		TEST_F32_LANES(x < y ? b32 : a32);
+	case VM_RAW_F32X4_ABS:
+		TEST_F32_LANES(raw_f32_abs(a32));
+	case VM_RAW_F32X4_NEG:
+		TEST_F32_LANES(raw_f32_neg(a32));
+	case VM_RAW_F32X4_SQRT:
+		TEST_F32_LANES(raw_f32_sqrt(a32));
+	case VM_RAW_F32X4_CEIL:
+		TEST_F32_LANES(raw_f32_ceil(a32));
+	case VM_RAW_F32X4_FLOOR:
+		TEST_F32_LANES(raw_f32_floor(a32));
+	case VM_RAW_F32X4_TRUNC:
+		TEST_F32_LANES(raw_f32_trunc(a32));
+	case VM_RAW_F32X4_NEAREST:
+		TEST_F32_LANES(raw_f32_nearest(a32));
+	case VM_RAW_F32X4_EQ:
+		TEST_F32_LANES(-(__int128)raw_f32_eq(a32, b32));
+	case VM_RAW_F32X4_NE:
+		TEST_F32_LANES(-(__int128)raw_f32_ne(a32, b32));
+	case VM_RAW_F32X4_LT:
+		TEST_F32_LANES(-(__int128)raw_f32_lt(a32, b32));
+	case VM_RAW_F32X4_GT:
+		TEST_F32_LANES(-(__int128)raw_f32_gt(a32, b32));
+	case VM_RAW_F32X4_LE:
+		TEST_F32_LANES(-(__int128)raw_f32_le(a32, b32));
+	case VM_RAW_F32X4_GE:
+		TEST_F32_LANES(-(__int128)raw_f32_ge(a32, b32));
+	case VM_RAW_F64X2_ADD:
+		TEST_F64_LANES(raw_f64_add(a64, b64));
+	case VM_RAW_F64X2_SUB:
+		TEST_F64_LANES(raw_f64_sub(a64, b64));
+	case VM_RAW_F64X2_MUL:
+		TEST_F64_LANES(raw_f64_mul(a64, b64));
+	case VM_RAW_F64X2_DIV:
+		TEST_F64_LANES(raw_f64_div(a64, b64));
+	case VM_RAW_F64X2_MIN:
+		TEST_F64_LANES(raw_f64_min(a64, b64));
+	case VM_RAW_F64X2_MAX:
+		TEST_F64_LANES(raw_f64_max(a64, b64));
+	case VM_RAW_F64X2_PMIN:
+		TEST_F64_LANES(w < v ? b64 : a64);
+	case VM_RAW_F64X2_PMAX:
+		TEST_F64_LANES(v < w ? b64 : a64);
+	case VM_RAW_F64X2_ABS:
+		TEST_F64_LANES(raw_f64_abs(a64));
+	case VM_RAW_F64X2_NEG:
+		TEST_F64_LANES(raw_f64_neg(a64));
+	case VM_RAW_F64X2_SQRT:
+		TEST_F64_LANES(raw_f64_sqrt(a64));
+	case VM_RAW_F64X2_CEIL:
+		TEST_F64_LANES(raw_f64_ceil(a64));
+	case VM_RAW_F64X2_FLOOR:
+		TEST_F64_LANES(raw_f64_floor(a64));
+	case VM_RAW_F64X2_TRUNC:
+		TEST_F64_LANES(raw_f64_trunc(a64));
+	case VM_RAW_F64X2_NEAREST:
+		TEST_F64_LANES(raw_f64_nearest(a64));
+	case VM_RAW_F64X2_EQ:
+		TEST_F64_LANES(-(__int128)raw_f64_eq(a64, b64));
+	case VM_RAW_F64X2_NE:
+		TEST_F64_LANES(-(__int128)raw_f64_ne(a64, b64));
+	case VM_RAW_F64X2_LT:
+		TEST_F64_LANES(-(__int128)raw_f64_lt(a64, b64));
+	case VM_RAW_F64X2_GT:
+		TEST_F64_LANES(-(__int128)raw_f64_gt(a64, b64));
+	case VM_RAW_F64X2_LE:
+		TEST_F64_LANES(-(__int128)raw_f64_le(a64, b64));
+	case VM_RAW_F64X2_GE:
+		TEST_F64_LANES(-(__int128)raw_f64_ge(a64, b64));
+	case VM_RAW_I32X4_TRUNC_SAT_F32X4_S:
+	case VM_RAW_I32X4_TRUNC_SAT_F32X4_U:
+		for (lane = 0; lane < 4U; lane++) {
+			a32 = (uint32_t)test_lane(first, lane, 4U, 0);
+			(void)raw_f32_to_i32(a32, op == VM_RAW_I32X4_TRUNC_SAT_F32X4_S, 1, &integer);
+			test_put_lane(result, lane, 4U, integer);
+		}
+		break;
+	case VM_RAW_I32X4_TRUNC_SAT_F64X2_S_ZERO:
+	case VM_RAW_I32X4_TRUNC_SAT_F64X2_U_ZERO:
+		for (lane = 0; lane < 2U; lane++) {
+			a64 = (uint64_t)test_lane(first, lane, 8U, 0);
+			(void)raw_f64_to_i32(a64, op == VM_RAW_I32X4_TRUNC_SAT_F64X2_S_ZERO, 1, &integer);
+			test_put_lane(result, lane, 4U, integer);
+		}
+		break;
+	case VM_RAW_F32X4_CONVERT_I32X4_S:
+		TEST_F32_LANES(raw_i32_to_f32(a32, 1));
+	case VM_RAW_F32X4_CONVERT_I32X4_U:
+		TEST_F32_LANES(raw_i32_to_f32(a32, 0));
+	case VM_RAW_F64X2_CONVERT_LOW_I32X4_S:
+	case VM_RAW_F64X2_CONVERT_LOW_I32X4_U:
+		for (lane = 0; lane < 2U; lane++) {
+			a32 = (uint32_t)test_lane(first, lane, 4U, 0);
+			test_put_lane(result, lane, 8U, raw_i32_to_f64(a32, op == VM_RAW_F64X2_CONVERT_LOW_I32X4_S));
+		}
+		break;
+	case VM_RAW_F32X4_DEMOTE_F64X2_ZERO:
+		for (lane = 0; lane < 2U; lane++) {
+			a64 = (uint64_t)test_lane(first, lane, 8U, 0);
+			test_put_lane(result, lane, 4U, raw_f64_demote(a64));
+		}
+		break;
+	case VM_RAW_F64X2_PROMOTE_LOW_F32X4:
+		for (lane = 0; lane < 2U; lane++) {
+			a32 = (uint32_t)test_lane(first, lane, 4U, 0);
+			test_put_lane(result, lane, 8U, raw_f32_promote(a32));
+		}
+		break;
+	default:
+		test_check(0, vm_raw_ops[op].name, "has a model");
+		break;
+	}
+}
+
+/* One instruction on one pair of operands against the model. */
+static void
+test_float_one(
+	uint32_t op,
+	const uint8_t *first,
+	const uint8_t *second)
+{
+	struct test_input input;
+	uint8_t result[16];
+	uint8_t expected[16];
+	uint64_t number;
+	int same;
+
+	/* What the loop gives, and what the model says, to the bit. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = first;
+	input.vectors[1] = second;
+	test_run_lanes(op, &input, result, &number);
+	test_float_model(op, first, second, expected);
+	same = memcmp(result, expected, 16U);
+	test_check(same == 0, vm_raw_ops[op].name, "gives the model's bits");
+}
+
+/* A value of the list of its width, the number taken round the list. */
+static uint64_t
+test_special(
+	uint32_t width,
+	uint32_t which)
+{
+	if (width == 4U)
+		return test_f32_values[which % (sizeof(test_f32_values) / sizeof(test_f32_values[0]))];
+	return test_f64_values[which % (sizeof(test_f64_values) / sizeof(test_f64_values[0]))];
+}
+
+/* Sixteen bytes of random lanes: any bits, the values of the list, and small numbers with fractions of quarters. */
+static void
+test_random_floats(
+	uint8_t *bytes,
+	uint32_t width)
+{
+	uint64_t bits;
+	uint64_t kind;
+	double small;
+	uint32_t lane;
+
+	/* A lane at a time. */
+	for (lane = 0; lane < 16U / width; lane++) {
+		bits = test_random();
+		kind = test_random() % 4U;
+		if (kind == 0U)
+			bits = test_special(width, (uint32_t)test_random());
+		if (kind == 1U) {
+			small = ((double)(test_random() % 4001U) - 2000.0) / 4.0;
+			bits = raw_f64_bits(small);
+			if (width == 4U)
+				bits = raw_f32_bits((float)small);
+		}
+		test_put_lane(bytes, lane, width, (__int128)bits);
+	}
+}
+
+/* Every floating-point operation: each pair of the listed values, random pairs, and every place in the frame. */
+static void
+test_float_lanes(
+	void)
+{
+	struct test_input input;
+	uint8_t first[16];
+	uint8_t second[16];
+	uint8_t expected[16];
+	uint32_t index;
+	uint32_t width;
+	uint32_t count;
+	uint32_t lanes;
+	uint32_t lane;
+	uint32_t op;
+	uint32_t a;
+	uint32_t b;
+	uint32_t at;
+
+	/* Each operation. */
+	for (index = 0; index < sizeof(test_floats) / sizeof(test_floats[0]); index++) {
+		op = test_floats[index].op;
+		width = test_floats[index].width;
+		lanes = 16U / width;
+		count = (uint32_t)(sizeof(test_f64_values) / sizeof(test_f64_values[0]));
+		if (width == 4U)
+			count = (uint32_t)(sizeof(test_f32_values) / sizeof(test_f32_values[0]));
+
+		/* Every pair: all lanes the pair, then each lane a pair further on. */
+		for (a = 0; a < count; a++) {
+			for (b = 0; b < count; b++) {
+				for (lane = 0; lane < lanes; lane++) {
+					test_put_lane(first, lane, width, (__int128)test_special(width, a));
+					test_put_lane(second, lane, width, (__int128)test_special(width, b));
+				}
+				test_float_one(op, first, second);
+				for (lane = 0; lane < lanes; lane++) {
+					test_put_lane(first, lane, width, (__int128)test_special(width, a + lane));
+					test_put_lane(second, lane, width, (__int128)test_special(width, b + 3U * lane));
+				}
+				test_float_one(op, first, second);
+			}
+		}
+
+		/* Random pairs, one lane in eight of the second the first's. */
+		for (at = 0; at < TEST_RANDOM_FLOATS; at++) {
+			test_random_floats(first, width);
+			test_random_floats(second, width);
+			for (lane = 0; lane < lanes; lane++) {
+				if (test_random() % 8U == 0U)
+					memcpy(second + lane * width, first + lane * width, width);
+			}
+			test_float_one(op, first, second);
+		}
+
+		/* Through a unit's check and a call, with the result over each operand. */
+		for (lane = 0; lane < lanes; lane++) {
+			test_put_lane(first, lane, width, (__int128)test_special(width, 2U + lane));
+			test_put_lane(second, lane, width, (__int128)test_special(width, 9U + lane));
+		}
+		memset(&input, 0, sizeof(input));
+		input.vectors[0] = first;
+		input.vectors[1] = second;
+		test_float_model(op, first, second, expected);
+		test_result(vm_raw_ops[op].name, op, &input, expected, NULL, 0U, 0U);
+	}
+
+	test_row("floats", "every floating-point operation and conversion against the model");
+}
+
+/* Sixteen bytes of four 32-bit lanes. */
+static void
+test_four(
+	uint8_t *bytes,
+	uint32_t first,
+	uint32_t second,
+	uint32_t third,
+	uint32_t fourth)
+{
+	test_put_lane(bytes, 0U, 4U, first);
+	test_put_lane(bytes, 1U, 4U, second);
+	test_put_lane(bytes, 2U, 4U, third);
+	test_put_lane(bytes, 3U, 4U, fourth);
+}
+
+/* The zeros, the NaNs and the rounding, with bits written by hand. */
+static void
+test_float_examples(
+	void)
+{
+	uint8_t first[16];
+	uint8_t second[16];
+	uint8_t expected[16];
+
+	/* +0 -0 1.0 NaN against -0 +0 2.0 1.0. */
+	test_four(first, 0x00000000U, 0x80000000U, 0x3f800000U, 0x7fc12345U);
+	test_four(second, 0x80000000U, 0x00000000U, 0x40000000U, 0x3f800000U);
+	test_four(expected, 0x80000000U, 0x80000000U, 0x3f800000U, 0x7fc00000U);
+	test_vector_case("min by hand", VM_RAW_F32X4_MIN, first, second, NULL, expected);
+	test_four(expected, 0x00000000U, 0x00000000U, 0x40000000U, 0x7fc00000U);
+	test_vector_case("max by hand", VM_RAW_F32X4_MAX, first, second, NULL, expected);
+	test_four(expected, 0x00000000U, 0x80000000U, 0x3f800000U, 0x7fc12345U);
+	test_vector_case("pmin by hand", VM_RAW_F32X4_PMIN, first, second, NULL, expected);
+	test_four(expected, 0x00000000U, 0x80000000U, 0x40000000U, 0x7fc12345U);
+	test_vector_case("pmax by hand", VM_RAW_F32X4_PMAX, first, second, NULL, expected);
+
+	/* 2.5 -0.5 1.5 -2.5 go to the even neighbours. */
+	test_four(first, 0x40200000U, 0xbf000000U, 0x3fc00000U, 0xc0200000U);
+	test_four(expected, 0x40000000U, 0x80000000U, 0x40000000U, 0xc0000000U);
+	test_vector_case("nearest by hand", VM_RAW_F32X4_NEAREST, first, first, NULL, expected);
+
+	/* A NaN, -infinity, 2 to the 31 and -1.5 into i32s. */
+	test_four(first, 0x7fc00000U, 0xff800000U, 0x4f000000U, 0xbfc00000U);
+	test_four(expected, 0x00000000U, 0x80000000U, 0x7fffffffU, 0xffffffffU);
+	test_vector_case("trunc_sat_s by hand", VM_RAW_I32X4_TRUNC_SAT_F32X4_S, first, first, NULL, expected);
+	test_four(expected, 0x00000000U, 0x00000000U, 0x80000000U, 0x00000000U);
+	test_vector_case("trunc_sat_u by hand", VM_RAW_I32X4_TRUNC_SAT_F32X4_U, first, first, NULL, expected);
+
+	/* +infinity, 1.0, a signaling NaN and -0 added to -infinity, 2.0, 1.0 and +0. */
+	test_four(first, 0x7f800000U, 0x3f800000U, 0x7fa00001U, 0x80000000U);
+	test_four(second, 0xff800000U, 0x40000000U, 0x3f800000U, 0x00000000U);
+	test_four(expected, 0x7fc00000U, 0x40400000U, 0x7fc00000U, 0x00000000U);
+	test_vector_case("add by hand", VM_RAW_F32X4_ADD, first, second, NULL, expected);
+
+	test_row("float examples", "the zeros, the NaNs, the rounding and the saturation by hand");
+}
+
 /* What a memory instruction does with the bytes at an address, a byte at a time: the result of a load, or what a store writes. */
 static void
 test_reference(
@@ -1905,7 +2355,7 @@ test_table_rows(
 			wanted = 4;
 		test_check(immediates == wanted, row->name, "the immediates of its kind");
 	}
-	test_check(sizeof(test_table) / sizeof(test_table[0]) == 184U, "table", "has the 184 rows of the vector instructions");
+	test_check(sizeof(test_table) / sizeof(test_table[0]) == 236U, "table", "has the 236 rows of the vector instructions");
 
 	test_row("table", "codes, operands, words and immediates");
 }

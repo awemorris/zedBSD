@@ -24,6 +24,7 @@
 #include "vm/raw-vector.h"
 #include "vm/raw.h"
 #include "vm/raw-bytes.h"
+#include "vm/raw-float.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -257,12 +258,32 @@ union vector_lanes {
 			z.to[index] = (wide)((int32_t)(number)x.from[2U * index] + (int32_t)(number)x.from[2U * index + 1U]); \
 		VECTOR_WRITE((uint32_t)sizeof(z.to[0]))
 
+/*
+ * One floating-point operation on the lanes of two vectors, then, in a loop of
+ * its own, the canonical NaN in the lanes that came out as a NaN: a test in the
+ * first loop would keep the compiler from making vector instructions of it.
+ */
+#define VECTOR_ARITHMETIC(operation, numbers, member, count, mask, mask_type, canonical, sign) \
+	case operation: \
+		VECTOR_READ_TWO((uint32_t)sizeof(x.member[0])); \
+		for (index = 0U; index < (count); index++) \
+			z.numbers[index] = x.numbers[index] sign y.numbers[index]; \
+		for (index = 0U; index < (count); index++) { \
+			mask = 0U - (mask_type)(z.numbers[index] != z.numbers[index]); \
+			z.member[index] = (z.member[index] & ~mask) | ((canonical) & mask); \
+		} \
+		VECTOR_WRITE((uint32_t)sizeof(z.member[0]))
+
 static __inline uint32_t vector_clamp(int32_t value, int32_t low, int32_t high);
 static __inline uint32_t vector_choose(uint32_t mask, uint32_t chosen, uint32_t other);
 static __inline uint64_t vector_choose_64(uint64_t mask, uint64_t chosen, uint64_t other);
 static __inline uint32_t vector_ones(uint32_t byte);
 static __inline uint8_t vector_add_saturated_8(uint8_t first, uint8_t second);
 static __inline uint16_t vector_add_saturated_16(uint16_t first, uint16_t second);
+static __inline uint32_t vector_f32_min(uint32_t first_bits, uint32_t second_bits, float first, float second);
+static __inline uint32_t vector_f32_max(uint32_t first_bits, uint32_t second_bits, float first, float second);
+static __inline uint64_t vector_f64_min(uint64_t first_bits, uint64_t second_bits, double first, double second);
+static __inline uint64_t vector_f64_max(uint64_t first_bits, uint64_t second_bits, double first, double second);
 static __inline void vector_get(uint64_t *halves, const uint64_t *registers, uint32_t number);
 static __inline void vector_put(uint64_t *registers, uint32_t number, const uint64_t *halves);
 static __inline uint64_t vector_lane(const uint64_t *halves, uint32_t lane, uint32_t bits);
@@ -306,8 +327,11 @@ vm_raw_vector_run(
 	union vector_lanes x;
 	union vector_lanes y;
 	union vector_lanes z;
+	uint64_t mask64;
+	uint32_t mask32;
 	uint32_t shift;
 	uint32_t truth;
+	int is_signed;
 	unsigned char *place;
 	uint64_t address;
 	uint64_t value;
@@ -641,6 +665,100 @@ vm_raw_vector_run(
 			VECTOR_WRITE(4U);
 		VECTOR_BINARY(VM_RAW_I16X8_Q15MULR_SAT_S, h, 8U,
 		    vector_clamp(((int32_t)(int16_t)x.h[index] * (int16_t)y.h[index] + 0x4000) >> 15, -32768, 32767));
+		/* The floating-point operations: each rounds once, and a NaN is the canonical one. */
+		VECTOR_ARITHMETIC(VM_RAW_F32X4_ADD, f, w, 4U, mask32, uint32_t, RAW_F32_CANONICAL, +);
+		VECTOR_ARITHMETIC(VM_RAW_F32X4_SUB, f, w, 4U, mask32, uint32_t, RAW_F32_CANONICAL, -);
+		VECTOR_ARITHMETIC(VM_RAW_F32X4_MUL, f, w, 4U, mask32, uint32_t, RAW_F32_CANONICAL, *);
+		VECTOR_ARITHMETIC(VM_RAW_F32X4_DIV, f, w, 4U, mask32, uint32_t, RAW_F32_CANONICAL, /);
+		VECTOR_ARITHMETIC(VM_RAW_F64X2_ADD, g, d, 2U, mask64, uint64_t, RAW_F64_CANONICAL, +);
+		VECTOR_ARITHMETIC(VM_RAW_F64X2_SUB, g, d, 2U, mask64, uint64_t, RAW_F64_CANONICAL, -);
+		VECTOR_ARITHMETIC(VM_RAW_F64X2_MUL, g, d, 2U, mask64, uint64_t, RAW_F64_CANONICAL, *);
+		VECTOR_ARITHMETIC(VM_RAW_F64X2_DIV, g, d, 2U, mask64, uint64_t, RAW_F64_CANONICAL, /);
+		/* min and max: a NaN is the canonical one, and -0 is below +0. */
+		VECTOR_BINARY(VM_RAW_F32X4_MIN, w, 4U, vector_f32_min(x.w[index], y.w[index], x.f[index], y.f[index]));
+		VECTOR_BINARY(VM_RAW_F32X4_MAX, w, 4U, vector_f32_max(x.w[index], y.w[index], x.f[index], y.f[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_MIN, d, 2U, vector_f64_min(x.d[index], y.d[index], x.g[index], y.g[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_MAX, d, 2U, vector_f64_max(x.d[index], y.d[index], x.g[index], y.g[index]));
+		/* pmin is y < x ? y : x, and pmax is x < y ? y : x, the bits of the one taken as they are. */
+		VECTOR_BINARY(VM_RAW_F32X4_PMIN, w, 4U,
+		    vector_choose(0U - (uint32_t)(y.f[index] < x.f[index]), y.w[index], x.w[index]));
+		VECTOR_BINARY(VM_RAW_F32X4_PMAX, w, 4U,
+		    vector_choose(0U - (uint32_t)(x.f[index] < y.f[index]), y.w[index], x.w[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_PMIN, d, 2U,
+		    vector_choose_64(0ULL - (uint64_t)(y.g[index] < x.g[index]), y.d[index], x.d[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_PMAX, d, 2U,
+		    vector_choose_64(0ULL - (uint64_t)(x.g[index] < y.g[index]), y.d[index], x.d[index]));
+		/* abs and neg touch the sign's bit only. */
+		VECTOR_UNARY(VM_RAW_F32X4_ABS, w, 4U, x.w[index] & ~RAW_F32_SIGN);
+		VECTOR_UNARY(VM_RAW_F64X2_ABS, d, 2U, x.d[index] & ~RAW_F64_SIGN);
+		VECTOR_UNARY(VM_RAW_F32X4_NEG, w, 4U, x.w[index] ^ RAW_F32_SIGN);
+		VECTOR_UNARY(VM_RAW_F64X2_NEG, d, 2U, x.d[index] ^ RAW_F64_SIGN);
+		/* The square root and the roundings, as the scalar operations. */
+		VECTOR_UNARY(VM_RAW_F32X4_SQRT, w, 4U, raw_f32_sqrt(x.w[index]));
+		VECTOR_UNARY(VM_RAW_F32X4_CEIL, w, 4U, raw_f32_ceil(x.w[index]));
+		VECTOR_UNARY(VM_RAW_F32X4_FLOOR, w, 4U, raw_f32_floor(x.w[index]));
+		VECTOR_UNARY(VM_RAW_F32X4_TRUNC, w, 4U, raw_f32_trunc(x.w[index]));
+		VECTOR_UNARY(VM_RAW_F32X4_NEAREST, w, 4U, raw_f32_nearest(x.w[index]));
+		VECTOR_UNARY(VM_RAW_F64X2_SQRT, d, 2U, raw_f64_sqrt(x.d[index]));
+		VECTOR_UNARY(VM_RAW_F64X2_CEIL, d, 2U, raw_f64_ceil(x.d[index]));
+		VECTOR_UNARY(VM_RAW_F64X2_FLOOR, d, 2U, raw_f64_floor(x.d[index]));
+		VECTOR_UNARY(VM_RAW_F64X2_TRUNC, d, 2U, raw_f64_trunc(x.d[index]));
+		VECTOR_UNARY(VM_RAW_F64X2_NEAREST, d, 2U, raw_f64_nearest(x.d[index]));
+		/* The comparisons; with a NaN only ne holds. */
+		VECTOR_BINARY(VM_RAW_F32X4_EQ, w, 4U, 0U - (uint32_t)(x.f[index] == y.f[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_EQ, d, 2U, 0ULL - (uint64_t)(x.g[index] == y.g[index]));
+		VECTOR_BINARY(VM_RAW_F32X4_NE, w, 4U, 0U - (uint32_t)(x.f[index] != y.f[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_NE, d, 2U, 0ULL - (uint64_t)(x.g[index] != y.g[index]));
+		VECTOR_BINARY(VM_RAW_F32X4_LT, w, 4U, 0U - (uint32_t)(x.f[index] < y.f[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_LT, d, 2U, 0ULL - (uint64_t)(x.g[index] < y.g[index]));
+		VECTOR_BINARY(VM_RAW_F32X4_GT, w, 4U, 0U - (uint32_t)(x.f[index] > y.f[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_GT, d, 2U, 0ULL - (uint64_t)(x.g[index] > y.g[index]));
+		VECTOR_BINARY(VM_RAW_F32X4_LE, w, 4U, 0U - (uint32_t)(x.f[index] <= y.f[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_LE, d, 2U, 0ULL - (uint64_t)(x.g[index] <= y.g[index]));
+		VECTOR_BINARY(VM_RAW_F32X4_GE, w, 4U, 0U - (uint32_t)(x.f[index] >= y.f[index]));
+		VECTOR_BINARY(VM_RAW_F64X2_GE, d, 2U, 0ULL - (uint64_t)(x.g[index] >= y.g[index]));
+		case VM_RAW_I32X4_TRUNC_SAT_F32X4_S:
+		case VM_RAW_I32X4_TRUNC_SAT_F32X4_U:
+			/* Toward zero; a NaN gives 0 and a number outside the range its end, so none fails. */
+			VECTOR_READ_ONE(4U);
+			is_signed = (word & 0xFFFFU) == VM_RAW_I32X4_TRUNC_SAT_F32X4_S;
+			for (index = 0U; index < 4U; index++)
+				(void)raw_f32_to_i32(x.w[index], is_signed, 1, &z.w[index]);
+			VECTOR_WRITE(4U);
+		case VM_RAW_I32X4_TRUNC_SAT_F64X2_S_ZERO:
+		case VM_RAW_I32X4_TRUNC_SAT_F64X2_U_ZERO:
+			/* The two lanes of the operand as the f32 form does, the high two lanes zero. */
+			VECTOR_READ_ONE(8U);
+			is_signed = (word & 0xFFFFU) == VM_RAW_I32X4_TRUNC_SAT_F64X2_S_ZERO;
+			for (index = 0U; index < 2U; index++) {
+				(void)raw_f64_to_i32(x.d[index], is_signed, 1, &z.w[index]);
+				z.w[index + 2U] = 0U;
+			}
+			VECTOR_WRITE(4U);
+		VECTOR_UNARY(VM_RAW_F32X4_CONVERT_I32X4_S, w, 4U, raw_i32_to_f32(x.w[index], 1));
+		VECTOR_UNARY(VM_RAW_F32X4_CONVERT_I32X4_U, w, 4U, raw_i32_to_f32(x.w[index], 0));
+		case VM_RAW_F64X2_CONVERT_LOW_I32X4_S:
+		case VM_RAW_F64X2_CONVERT_LOW_I32X4_U:
+			/* The low two lanes, exactly. */
+			VECTOR_READ_ONE(4U);
+			is_signed = (word & 0xFFFFU) == VM_RAW_F64X2_CONVERT_LOW_I32X4_S;
+			for (index = 0U; index < 2U; index++)
+				z.d[index] = raw_i32_to_f64(x.w[index], is_signed);
+			VECTOR_WRITE(8U);
+		case VM_RAW_F32X4_DEMOTE_F64X2_ZERO:
+			/* The two lanes rounded, the high two lanes zero. */
+			VECTOR_READ_ONE(8U);
+			for (index = 0U; index < 2U; index++) {
+				z.w[index] = raw_f64_demote(x.d[index]);
+				z.w[index + 2U] = 0U;
+			}
+			VECTOR_WRITE(4U);
+		case VM_RAW_F64X2_PROMOTE_LOW_F32X4:
+			/* The low two lanes, exactly. */
+			VECTOR_READ_ONE(4U);
+			for (index = 0U; index < 2U; index++)
+				z.d[index] = raw_f32_promote(x.w[index]);
+			VECTOR_WRITE(8U);
 		default:
 			/* Succeeded: the instruction at pc is no vector instruction. */
 			return pc;
@@ -737,6 +855,102 @@ vector_add_saturated_16(
 
 	/* Succeeded: the sum, or all ones. */
 	return (uint16_t)(sum | (0U - (uint32_t)(sum < first)));
+}
+
+/* The smaller of two floats by their bits, without a branch: a NaN is the canonical one, -0 is below +0. */
+static __inline uint32_t
+vector_f32_min(
+	uint32_t first_bits,
+	uint32_t second_bits,
+	float first,
+	float second)
+{
+	uint32_t less;
+	uint32_t equal;
+	uint32_t nan;
+	uint32_t smaller;
+
+	/* All ones where each holds; equal numbers have equal bits but for the zeros, where the sign stays. */
+	less = 0U - (uint32_t)(first < second);
+	equal = 0U - (uint32_t)(first == second);
+	nan = 0U - (uint32_t)((first != first) | (second != second));
+	smaller = vector_choose(less, first_bits, second_bits);
+	smaller |= first_bits & equal & RAW_F32_SIGN;
+
+	/* Succeeded: the smaller, or the canonical NaN. */
+	return vector_choose(nan, RAW_F32_CANONICAL, smaller);
+}
+
+/* The larger of two floats by their bits, without a branch: a NaN is the canonical one, +0 is above -0. */
+static __inline uint32_t
+vector_f32_max(
+	uint32_t first_bits,
+	uint32_t second_bits,
+	float first,
+	float second)
+{
+	uint32_t greater;
+	uint32_t equal;
+	uint32_t nan;
+	uint32_t larger;
+
+	/* Of equal zeros the sign stays only when both have it. */
+	greater = 0U - (uint32_t)(first > second);
+	equal = 0U - (uint32_t)(first == second);
+	nan = 0U - (uint32_t)((first != first) | (second != second));
+	larger = vector_choose(greater, first_bits, second_bits);
+	larger &= ~(equal & RAW_F32_SIGN & ~first_bits);
+
+	/* Succeeded: the larger, or the canonical NaN. */
+	return vector_choose(nan, RAW_F32_CANONICAL, larger);
+}
+
+/* The smaller of two doubles by their bits, without a branch: a NaN is the canonical one, -0 is below +0. */
+static __inline uint64_t
+vector_f64_min(
+	uint64_t first_bits,
+	uint64_t second_bits,
+	double first,
+	double second)
+{
+	uint64_t less;
+	uint64_t equal;
+	uint64_t nan;
+	uint64_t smaller;
+
+	/* All ones where each holds; equal numbers have equal bits but for the zeros, where the sign stays. */
+	less = 0ULL - (uint64_t)(first < second);
+	equal = 0ULL - (uint64_t)(first == second);
+	nan = 0ULL - (uint64_t)((first != first) | (second != second));
+	smaller = vector_choose_64(less, first_bits, second_bits);
+	smaller |= first_bits & equal & RAW_F64_SIGN;
+
+	/* Succeeded: the smaller, or the canonical NaN. */
+	return vector_choose_64(nan, RAW_F64_CANONICAL, smaller);
+}
+
+/* The larger of two doubles by their bits, without a branch: a NaN is the canonical one, +0 is above -0. */
+static __inline uint64_t
+vector_f64_max(
+	uint64_t first_bits,
+	uint64_t second_bits,
+	double first,
+	double second)
+{
+	uint64_t greater;
+	uint64_t equal;
+	uint64_t nan;
+	uint64_t larger;
+
+	/* Of equal zeros the sign stays only when both have it. */
+	greater = 0ULL - (uint64_t)(first > second);
+	equal = 0ULL - (uint64_t)(first == second);
+	nan = 0ULL - (uint64_t)((first != first) | (second != second));
+	larger = vector_choose_64(greater, first_bits, second_bits);
+	larger &= ~(equal & RAW_F64_SIGN & ~first_bits);
+
+	/* Succeeded: the larger, or the canonical NaN. */
+	return vector_choose_64(nan, RAW_F64_CANONICAL, larger);
 }
 
 /* Reads a vector's two registers, the low half first. */
