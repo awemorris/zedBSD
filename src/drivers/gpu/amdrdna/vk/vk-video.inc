@@ -6,8 +6,8 @@
  */
 
 /*
- * The executor's Vulkan Video: H.264 and H.265 decode on the GPU's video
- * engine (VCN 2.0), in the universal queue family (included by
+ * The executor's Vulkan Video: H.264, H.265 and VP9 decode on the GPU's
+ * video engine (VCN 2.0), in the universal queue family (included by
  * vk-resource.c).
  *
  * libvulkan carries Vulkan Video as the protocol's video commands
@@ -32,6 +32,12 @@
  * runs it in the session's address space, so it reaches only the
  * session's memory, and the run is waited for at most VIDEO_RUN_MS.  The
  * open result status query gets the decode's status.
+ *
+ * A VP9 session has no parameter sets and keeps more: the firmware knows
+ * the pictures of its hidden DPB by numbers, which the executor gives
+ * them and follows from the picture's reference names, and its decoder
+ * context is in VRAM the CPU reaches, where the default probabilities are
+ * written before each creation of the firmware's session.
  */
 
 #include "drivers/gpu/amdrdna/amdrdna-vcn.h"
@@ -42,6 +48,7 @@
 /* A session's codec: the codec operation of its profile (VkVideoCodecOperationFlagBitsKHR). */
 #define VIDEO_OP_DECODE_H264			0x1U
 #define VIDEO_OP_DECODE_H265			0x2U
+#define VIDEO_OP_DECODE_VP9			0x8U
 
 /* The structure types the video commands carry (VkStructureType). */
 #define VIDEO_TYPE_PROFILE			1000023000U
@@ -74,6 +81,9 @@
 #define VIDEO_TYPE_H265_PROFILE			1000187003U
 #define VIDEO_TYPE_H265_PICTURE			1000187004U
 #define VIDEO_TYPE_H265_DPB_SLOT		1000187005U
+#define VIDEO_TYPE_VP9_CAPABILITIES		1000514001U
+#define VIDEO_TYPE_VP9_PICTURE			1000514002U
+#define VIDEO_TYPE_VP9_PROFILE			1000514003U
 
 /* The chroma subsampling and bit depth bits, the layout, and the capability and control flags. */
 #define VIDEO_CHROMA_420			0x2U
@@ -90,6 +100,9 @@
 
 /* The H.265 profile the engine decodes (general_profile_idc): Main. */
 #define VIDEO_PROFILE_H265_MAIN			1U
+
+/* The VP9 profile the engine decodes (STD_VIDEO_VP9_PROFILE_0). */
+#define VIDEO_PROFILE_VP9_0			0U
 
 /* The video results a refused profile or session reports (VkResult). */
 #define VIDEO_ERROR_IMAGE_USAGE			(-1000023000)
@@ -136,11 +149,26 @@
 #define VIDEO_H265_MAX_HEIGHT			2176U
 #define VIDEO_H265_LEVEL_5_1			8U
 
-/* The H.264 and H.265 decode headers a session names, and their versions (1.0.0). */
+/*
+ * What a VP9 session takes: profile 0 pictures of up to 4096 by 2304
+ * samples (level 5.1), 16 slots, the three references a picture names and
+ * the eight reference names VP9 keeps.
+ *
+ * Values referenced: include/libc/vulkan/vk_video/vulkan_video_codec_vp9std.h
+ * (STD_VIDEO_VP9_LEVEL_5_1, the eight reference frames and the three
+ * references a frame uses).
+ */
+#define VIDEO_VP9_LEVEL_5_1			9U
+#define VIDEO_VP9_REFERENCES			3U
+#define VIDEO_VP9_NAMES				8U
+
+/* The H.264, H.265 and VP9 decode headers a session names, and their versions (1.0.0). */
 #define VIDEO_STD_NAME				"VK_STD_vulkan_video_codec_h264_decode"
 #define VIDEO_STD_VERSION			((1U << 22) | (0U << 12) | 0U)
 #define VIDEO_H265_STD_NAME			"VK_STD_vulkan_video_codec_h265_decode"
 #define VIDEO_H265_STD_VERSION			((1U << 22) | (0U << 12) | 0U)
+#define VIDEO_VP9_STD_NAME			"VK_STD_vulkan_video_codec_vp9_decode"
+#define VIDEO_VP9_STD_VERSION			((1U << 22) | (0U << 12) | 0U)
 
 /* The parameter set id ranges of H.264, and the deepest chain libvulkan writes. */
 #define VIDEO_SPS_IDS				32U
@@ -229,6 +257,22 @@ struct video_parameters {
 };
 
 /*
+ * What a VP9 session remembers from picture to picture: which of the
+ * application's slots hold a picture, its size and the number of the
+ * firmware's DPB it was decoded into, and the number each of the eight
+ * VP9 reference names stands for (AMDRDNA_VCN_VP9_NO_PICTURE for none);
+ * and the decoder context in VRAM the CPU reaches, for the default
+ * probabilities at its start.
+ */
+struct video_vp9 {
+	struct drv_gpu_vp9_slot slots[DRV_GPU_VP9_SLOTS];
+	uint8_t numbers[DRV_GPU_VP9_SLOTS];
+	uint8_t names[VIDEO_VP9_NAMES];
+	void *context_token;
+	uint8_t *context_cpu;
+};
+
+/*
  * One VkVideoSessionKHR.
  *
  * It keeps its codec (the profile's codec operation), the limits it was
@@ -240,7 +284,8 @@ struct video_parameters {
  * application bound (the memory held), which slots hold a picture, the
  * last H.264 reference picture the engine decoded since the firmware's
  * session was made (its frame_num, its tag and its first order count, for
- * finding a gap in frame_num), the number of the next picture, and the
+ * finding a gap in frame_num), a VP9 session's slots, numbers and context,
+ * the number of the next picture, and the
  * counts of its pictures and of the time they took, and of the pictures whose feedback carried a status other than
  * 0 (with the last such status).  lost says a run of the engine did not end or faulted:
  * the firmware's state of the stream is gone until a reset.  Changed
@@ -276,6 +321,7 @@ struct video_session {
 	uint32_t h264_previous_frame_num;
 	uint32_t h264_previous_tag;
 	int32_t h264_previous_poc;
+	struct video_vp9 vp9;
 	uint32_t serial;
 	uint64_t pictures;
 	uint64_t errors;
@@ -337,6 +383,8 @@ struct video_record {
 	struct amdrdna_vcn_h264_picture picture;
 	bool has_h265_picture;
 	struct amdrdna_vcn_h265_picture h265_picture;
+	bool has_vp9_picture;
+	struct drv_gpu_vp9_picture vp9_picture;
 	uint32_t slice_count;
 	uint32_t first_slice;
 	uint32_t query;
@@ -345,8 +393,8 @@ struct video_record {
 };
 
 /*
- * What the chained records of one structure carried (of H.264 or of
- * H.265).  It lives on the stack of one command's decoding; the add
+ * What the chained records of one structure carried (of H.264, of H.265
+ * or of VP9).  It lives on the stack of one command's decoding; the add
  * record's sets are the parameters object's to take, or freed with the
  * chain.
  */
@@ -356,6 +404,7 @@ struct video_chain {
 
 	bool has_h264_profile;
 	bool has_h265_profile;
+	bool has_vp9_profile;
 	uint32_t profile_idc;
 	uint32_t picture_layout;
 	bool has_profile_list;
@@ -378,6 +427,8 @@ struct video_chain {
 	struct amdrdna_vcn_h264_picture picture;
 	bool has_h265_picture;
 	struct amdrdna_vcn_h265_picture h265_picture;
+	bool has_vp9_picture;
+	struct drv_gpu_vp9_picture vp9_picture;
 	uint32_t slice_count;
 	uint32_t first_slice;
 	bool slices_disordered;
@@ -433,6 +484,8 @@ static int video_run_decode(struct amdrdna_vk_session *session, const struct vid
 static const char *video_check(const struct video_record *video, const struct video_session *state, const struct video_parameters *parameters, struct amdrdna_vcn_h264_decode *h264);
 static const char *video_check_output(const struct video_record *video, const struct video_session *state, uint32_t width, uint32_t height);
 static const char *video_check_bitstream(const struct video_record *video);
+static const char *video_check_range(const struct video_record *video);
+static int video_run_engine(struct video_session *state, unsigned count, uint32_t serial);
 static int video_create(struct video_session *state);
 static uint32_t video_h264_gap(const struct video_session *state, const struct amdrdna_vcn_h264_decode *h264, uint32_t *first, int32_t *poc);
 static int video_h264_fill_gap(struct video_session *state, const struct amdrdna_vcn_h264_decode *h264, const struct amdrdna_vcn_frame *base, const struct amdrdna_vcn_buffers *buffers, uint32_t frames, uint32_t first, int32_t poc);
@@ -443,6 +496,9 @@ static uint32_t video_mbs(uint32_t pixels);
 
 /* The H.265 side: its readers, its sets and its checks, which use the structures above. */
 #include "drivers/gpu/amdrdna/vk/vk-video-h265.inc"
+
+/* The VP9 side: what a VP9 session remembers and its checks, which use the structures above. */
+#include "drivers/gpu/amdrdna/vk/vk-video-vp9.inc"
 
 /*
  * Routes the video commands that run at once (the queries, the sessions
@@ -765,6 +821,13 @@ video_reply_capabilities(
 		references = AMDRDNA_VCN_H265_REFERENCES;
 		kern_memcpy(name, VIDEO_H265_STD_NAME, sizeof(VIDEO_H265_STD_NAME));
 		version = VIDEO_H265_STD_VERSION;
+	} else if (operation == VIDEO_OP_DECODE_VP9) {
+		/* VP9: level 5.1's largest picture, its DPB of 16 and three references. */
+		height = VIDEO_MAX_HEIGHT;
+		slots = DRV_GPU_VP9_SLOTS;
+		references = VIDEO_VP9_REFERENCES;
+		kern_memcpy(name, VIDEO_VP9_STD_NAME, sizeof(VIDEO_VP9_STD_NAME));
+		version = VIDEO_VP9_STD_VERSION;
 	} else {
 		/* H.264: the hidden DPB's 17 pictures. */
 		height = VIDEO_MAX_HEIGHT;
@@ -810,6 +873,10 @@ video_reply_capabilities(
 	case VIDEO_TYPE_H265_CAPABILITIES:
 		/* Level 5.1. */
 		drv_i915_wire_reply_u32(reply, VIDEO_H265_LEVEL_5_1);
+		break;
+	case VIDEO_TYPE_VP9_CAPABILITIES:
+		/* Level 5.1. */
+		drv_i915_wire_reply_u32(reply, VIDEO_VP9_LEVEL_5_1);
 		break;
 	default:
 		/* A record the executor does not know cannot be answered. */
@@ -1015,6 +1082,13 @@ video_session_create(
 		max_references = AMDRDNA_VCN_H265_REFERENCES;
 		different = kern_strcmp(name, VIDEO_H265_STD_NAME);
 		std_version = VIDEO_H265_STD_VERSION;
+	} else if (operation == VIDEO_OP_DECODE_VP9) {
+		/* VP9. */
+		max_height = VIDEO_MAX_HEIGHT;
+		max_slots = DRV_GPU_VP9_SLOTS;
+		max_references = VIDEO_VP9_REFERENCES;
+		different = kern_strcmp(name, VIDEO_VP9_STD_NAME);
+		std_version = VIDEO_VP9_STD_VERSION;
 	} else {
 		/* H.264. */
 		max_height = VIDEO_MAX_HEIGHT;
@@ -1067,6 +1141,10 @@ video_session_create(
 	state->slots = slots;
 	state->references = references;
 
+	/* A VP9 session starts with no picture and no reference name. */
+	if (operation == VIDEO_OP_DECODE_VP9)
+		video_vp9_forget(state);
+
 	/* The engine's memory for it, counted against the device's limits. */
 	result = video_session_memory(state);
 	if (result != 0) {
@@ -1085,9 +1163,9 @@ video_session_create(
 /*
  * Takes a new session's memory of the engine: the hidden DPB and the
  * decoder context for its codec, its largest picture and its slots (in
- * VRAM only
- * the GPU reaches, zeroed), counted against the session's and the
- * device's limits, and its run of system memory.  Returns 0, or the
+ * VRAM only the GPU reaches, zeroed; a VP9 context in VRAM the CPU
+ * reaches too), counted against the session's and the device's limits,
+ * and its run of system memory.  Returns 0, or the
  * VkResult that refuses the session (what was taken stays in the state
  * for its destruction).
  */
@@ -1103,6 +1181,10 @@ video_session_memory(
 		/* H.265. */
 		state->dpb_bytes = amdrdna_vcn_h265_dpb_bytes(state->width, state->height, state->slots);
 		state->context_bytes = amdrdna_vcn_h265_context_bytes(state->width, state->height, state->slots);
+	} else if (state->operation == VIDEO_OP_DECODE_VP9) {
+		/* VP9: nine pictures of the session's largest and a context of one size. */
+		state->dpb_bytes = amdrdna_vcn_vp9_dpb_bytes(state->width, state->height);
+		state->context_bytes = amdrdna_vcn_vp9_context_bytes();
 	} else {
 		/* H.264. */
 		state->dpb_bytes = amdrdna_vcn_h264_dpb_bytes(state->width, state->height, state->slots);
@@ -1122,8 +1204,12 @@ video_session_memory(
 
 	/* The DPB, then the context, in VRAM; then the run in system memory. */
 	error = amdrdna_vk_memory_create(state->owner, state->dpb_bytes, &state->dpb_va, &state->dpb_backing);
-	if (error == 0)
+	if (error == 0 && state->operation == VIDEO_OP_DECODE_VP9) {
+		/* The CPU writes the default probabilities into a VP9 context. */
+		error = amdrdna_vk_gpu_alloc(state->owner, state->context_bytes, &state->vp9.context_token, &state->vp9.context_cpu, &state->context_va);
+	} else if (error == 0) {
 		error = amdrdna_vk_memory_create(state->owner, state->context_bytes, &state->context_va, &state->context_backing);
+	}
 	if (error == 0)
 		error = amdrdna_vk_gpu_alloc_system(state->owner, VIDEO_RUN_BYTES, &state->run_token, &state->run_cpu, &state->run_va);
 	if (error != 0) {
@@ -1285,8 +1371,9 @@ video_bind(
  * vkCreateVideoSessionParametersKHR: [device][present]{create info: chain
  * (the H.264 or H.265 create and add), flags, template, session}
  * [allocator][present][identity] -> [result][present][identity].  The
- * create record must be of the session's codec; a sequence set larger
- * than the session's largest picture refuses the object.
+ * create record must be of the session's codec (a VP9 session takes no
+ * parameters object); a sequence set larger than the session's largest
+ * picture refuses the object.
  */
 static int
 video_parameters_create(
@@ -1307,6 +1394,7 @@ video_parameters_create(
 	uint32_t type;
 	bool fits;
 	bool h265;
+	bool vp9;
 	bool created;
 	int error;
 
@@ -1329,14 +1417,18 @@ video_parameters_create(
 
 	/* The session's codec decides which create record must be given. */
 	h265 = false;
+	vp9 = false;
 	owner = amdrdna_vk_object_find(session, I915_VK_OBJ_VIDEO_SESSION, session_identity);
 	if (owner != NULL) {
 		state = owner->payload;
 		h265 = state->operation == VIDEO_OP_DECODE_H265;
+		vp9 = state->operation == VIDEO_OP_DECODE_VP9;
 	}
 	created = chain.has_h264_create;
 	if (h265)
 		created = chain.has_h265_create;
+	if (vp9)
+		created = false;
 
 	/* The session must exist and its codec's create record be given; a template must be of the same session. */
 	error = 0;
@@ -1559,6 +1651,8 @@ video_session_destroy(
 		amdrdna_vk_memory_detach(state->owner, state->dpb_backing, state->dpb_va, state->dpb_bytes);
 	if (state->context_backing != NULL)
 		amdrdna_vk_memory_detach(state->owner, state->context_backing, state->context_va, state->context_bytes);
+	if (state->vp9.context_token != NULL)
+		amdrdna_vk_gpu_free(state->owner, state->vp9.context_token);
 	if (state->run_token != NULL)
 		amdrdna_vk_gpu_free(state->owner, state->run_token);
 
@@ -1646,6 +1740,7 @@ video_read_fields(
 	uint32_t value;
 	uint32_t operation;
 	int32_t result;
+	int error;
 
 	/* Reads each chained type the library writes; any other fails the stream. */
 	switch (type) {
@@ -1658,6 +1753,11 @@ video_read_fields(
 	case VIDEO_TYPE_H265_PROFILE:
 		/* The H.265 profile. */
 		chain->has_h265_profile = true;
+		chain->profile_idc = drv_i915_wire_read_u32(reader);
+		break;
+	case VIDEO_TYPE_VP9_PROFILE:
+		/* The VP9 profile (StdVideoVP9Profile). */
+		chain->has_vp9_profile = true;
 		chain->profile_idc = drv_i915_wire_read_u32(reader);
 		break;
 	case VIDEO_TYPE_DECODE_USAGE:
@@ -1763,6 +1863,16 @@ video_read_fields(
 		/* The slice segments' offsets. */
 		video_read_offsets(reader, chain);
 		break;
+	case VIDEO_TYPE_VP9_PICTURE:
+		/* The picture, which the reader the drivers share decodes. */
+		error = drv_gpu_vp9_picture_read(reader, &chain->vp9_picture);
+		if (error != 0) {
+			reader->error = 1;
+		} else {
+			chain->has_vp9_picture = true;
+		}
+
+		break;
 	default:
 		/* A structure the library does not write here. */
 		reader->error = 1;
@@ -1819,8 +1929,10 @@ video_profile_result(
 	uint32_t chroma_depth,
 	const struct video_chain *chain)
 {
-	/* H.264 or H.265 decode is the operation. */
-	if (operation != VIDEO_OP_DECODE_H264 && operation != VIDEO_OP_DECODE_H265)
+	/* H.264, H.265 or VP9 decode is the operation. */
+	if (operation != VIDEO_OP_DECODE_H264 &&
+	    operation != VIDEO_OP_DECODE_H265 &&
+	    operation != VIDEO_OP_DECODE_VP9)
 		return VIDEO_ERROR_OPERATION;
 
 	/* 8-bit 4:2:0 is the one format. */
@@ -1834,6 +1946,15 @@ video_profile_result(
 		if (!chain->has_h265_profile)
 			return VIDEO_ERROR_CODEC;
 		if (chain->profile_idc != VIDEO_PROFILE_H265_MAIN)
+			return VIDEO_ERROR_CODEC;
+		return 0;
+	}
+
+	/* VP9: the VP9 record must be there, of profile 0. */
+	if (operation == VIDEO_OP_DECODE_VP9) {
+		if (!chain->has_vp9_profile)
+			return VIDEO_ERROR_CODEC;
+		if (chain->profile_idc != VIDEO_PROFILE_VP9_0)
 			return VIDEO_ERROR_CODEC;
 		return 0;
 	}
@@ -2371,6 +2492,8 @@ video_record_coding(
 		video->picture = chain.picture;
 		video->has_h265_picture = chain.has_h265_picture;
 		video->h265_picture = chain.h265_picture;
+		video->has_vp9_picture = chain.has_vp9_picture;
+		video->vp9_picture = chain.vp9_picture;
 		video->slice_count = chain.slice_count;
 		video->first_slice = chain.first_slice;
 		if (chain.slices_disordered)
@@ -2561,6 +2684,8 @@ video_run_control(
 		state->slot_valid[slot] = false;
 	state->h264_previous = false;
 	state->serial = 0U;
+	if (state->operation == VIDEO_OP_DECODE_VP9)
+		video_vp9_forget(state);
 
 	/* The firmware's session made anew; a failure is told by the next decode. */
 	error = video_create(state);
@@ -2590,7 +2715,6 @@ video_run_decode(
 	struct amdrdna_vcn_h265_decode h265;
 	struct amdrdna_vcn_frame frame;
 	struct amdrdna_vcn_buffers buffers;
-	uint64_t elapsed_us;
 	uint64_t target;
 	uint64_t bitstream;
 	uint8_t *cpu;
@@ -2598,7 +2722,6 @@ video_run_decode(
 	uint32_t gap_frames;
 	uint32_t gap_first;
 	int32_t gap_poc;
-	uint32_t feedback;
 	uint32_t width;
 	uint32_t height;
 	unsigned count;
@@ -2615,6 +2738,12 @@ video_run_decode(
 	state->pictures++;
 	state->wait_us += wait_us;
 	*status = VIDEO_STATUS_ERROR;
+
+	/* VP9 keeps its slots and numbers its own way, and empties the setup slot only once a picture is taken. */
+	if (state->operation == VIDEO_OP_DECODE_VP9) {
+		error = video_vp9_run_decode(video, state, status);
+		return error;
+	}
 
 	/* The setup slot's picture goes now: it is the picture's once it is decoded. */
 	if (video->has_setup && video->setup.index >= 0 && video->setup.index < (int32_t)AMDRDNA_VCN_H264_SLOTS)
@@ -2728,31 +2857,8 @@ video_run_decode(
 	count = amdrdna_vcn_decode_run((uint32_t *)(void *)(state->run_cpu + VIDEO_RUN_DECODE_AT), &buffers);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
-	/* The engine runs it in the session's address space, waited for at most VIDEO_RUN_MS. */
-	error = amdrdna_vk_vcn_run(state->owner, state->run_va + VIDEO_RUN_DECODE_AT, count, VIDEO_RUN_MS, &elapsed_us);
-	state->run_us += elapsed_us;
-	if (elapsed_us > state->run_us_max)
-		state->run_us_max = elapsed_us;
-
-	/* The first pictures' feedback, for the log, and the pictures whose feedback carries a status, counted. */
-	feedback = amdrdna_vcn_feedback_status(state->run_cpu + VIDEO_RUN_FEEDBACK_AT);
-	if (video_trace_lines < VIDEO_TRACE_PICTURES) {
-		video_trace_lines++;
-		kern_logf("amdrdna: vk: video: picture %u of session %u: %d in %llu us, feedback status 0x%x\n",
-		    (unsigned)frame.serial,
-		    (unsigned)state->handle,
-		    error,
-		    (unsigned long long)elapsed_us,
-		    (unsigned)feedback);
-	}
-	if (error == 0 && feedback != 0U) {
-		state->feedback_marked++;
-		state->feedback_last = feedback;
-	}
-
-	/* A run that did not end or faulted loses the stream's state until a reset. */
-	if (error == ETIMEDOUT || error == EFAULT)
-		state->lost = true;
+	/* The engine runs it; a run that does not end or faults loses the stream. */
+	error = video_run_engine(state, count, frame.serial);
 	if (error != 0) {
 		state->errors++;
 		video_skip("the engine did not decode the picture");
@@ -2767,6 +2873,57 @@ video_run_decode(
 
 	/* Succeeded: the picture is in its image. */
 	*status = VIDEO_STATUS_COMPLETE;
+	return 0;
+}
+
+/*
+ * Has the engine run the decode's indirect buffer (count words, at the
+ * run's start) in the session's address space, waited for at most
+ * VIDEO_RUN_MS; counts its time and the status in its feedback, logs the
+ * first pictures, and marks the session lost when the run does not end or
+ * faults.  serial numbers the picture in the log.  Returns the run's error.
+ */
+static int
+video_run_engine(
+	struct video_session *state,
+	unsigned count,
+	uint32_t serial)
+{
+	uint64_t elapsed_us;
+	uint32_t feedback;
+	int error;
+
+	/* The engine runs it in the session's address space. */
+	error = amdrdna_vk_vcn_run(state->owner, state->run_va + VIDEO_RUN_DECODE_AT, count, VIDEO_RUN_MS, &elapsed_us);
+	state->run_us += elapsed_us;
+	if (elapsed_us > state->run_us_max)
+		state->run_us_max = elapsed_us;
+
+	/* The first pictures' feedback, for the log, and the pictures whose feedback carries a status, counted. */
+	feedback = amdrdna_vcn_feedback_status(state->run_cpu + VIDEO_RUN_FEEDBACK_AT);
+	if (video_trace_lines < VIDEO_TRACE_PICTURES) {
+		video_trace_lines++;
+		kern_logf("amdrdna: vk: video: picture %u of session %u: %d in %llu us, feedback status 0x%x\n",
+		    (unsigned)serial,
+		    (unsigned)state->handle,
+		    error,
+		    (unsigned long long)elapsed_us,
+		    (unsigned)feedback);
+	}
+	if (error == 0 && feedback != 0U) {
+		state->feedback_marked++;
+		state->feedback_last = feedback;
+	}
+
+	/* A run that did not end or faulted loses the stream's state until a reset. */
+	if (error == ETIMEDOUT || error == EFAULT)
+		state->lost = true;
+
+	/* Reports why the run failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the engine ran the buffer. */
 	return 0;
 }
 
@@ -3146,12 +3303,36 @@ video_check_output(
 }
 
 /*
- * Checks a decode's bitstream: a bound buffer, a range inside it from an
- * offset on its boundary, at least one slice, the first one inside the
- * range.  Returns NULL when it can be read, else why not.
+ * Checks a decode's bitstream: its buffer and range (video_check_range),
+ * at least one slice, the first one inside the range.  Returns NULL when
+ * it can be read, else why not.
  */
 static const char *
 video_check_bitstream(
+	const struct video_record *video)
+{
+	const char *reason;
+
+	/* The buffer and the range in it. */
+	reason = video_check_range(video);
+	if (reason != NULL)
+		return reason;
+
+	/* At least one slice, the first inside the range. */
+	if (video->slice_count == 0U || video->first_slice >= video->range)
+		return "no slice inside the bitstream's range";
+
+	/* Succeeded: the bitstream can be read. */
+	return NULL;
+}
+
+/*
+ * Checks the buffer and the range of a decode's bitstream: a bound
+ * buffer, and a range inside it from an offset on its boundary.  Returns
+ * NULL when the range can be read, else why not.
+ */
+static const char *
+video_check_range(
 	const struct video_record *video)
 {
 	const struct amdrdna_vk_buffer *buffer;
@@ -3173,11 +3354,7 @@ video_check_bitstream(
 	if ((video->offset & (VIDEO_BITSTREAM_ALIGN - 1U)) != 0U)
 		return "a bitstream off its boundary";
 
-	/* At least one slice, the first inside the range. */
-	if (video->slice_count == 0U || video->first_slice >= video->range)
-		return "no slice inside the bitstream's range";
-
-	/* Succeeded: the bitstream can be read. */
+	/* Succeeded: the range can be read. */
 	return NULL;
 }
 
@@ -3207,6 +3384,12 @@ video_create(
 	stream = AMDRDNA_VCN_STREAM_H264;
 	if (state->operation == VIDEO_OP_DECODE_H265)
 		stream = AMDRDNA_VCN_STREAM_H265;
+	if (state->operation == VIDEO_OP_DECODE_VP9)
+		stream = AMDRDNA_VCN_STREAM_VP9;
+
+	/* A VP9 context starts with the default probabilities, written before the engine takes the stream. */
+	if (state->operation == VIDEO_OP_DECODE_VP9)
+		amdrdna_vcn_vp9_default_probabilities(state->vp9.context_cpu);
 
 	/* The creation message and the indirect buffer that hands it over. */
 	generation = amdrdna_vk_vcn_generation(state->owner);
