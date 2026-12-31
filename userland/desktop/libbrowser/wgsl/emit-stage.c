@@ -145,7 +145,7 @@ wgsl_emit_outputs(
 		stage_output_variable(emitter, value, index);
 		id = result;
 		if (value->member != WGSL_NO_MEMBER) {
-			type_id = stage_type(emitter, value);
+			type_id = wgsl_emit_type(emitter, value->type, WGSL_FORM_VALUE);
 			operands[0] = result;
 			operands[1] = value->member;
 			id = wgsl_emit_op(emitter, SPV_OP_COMPOSITE_EXTRACT, type_id, operands, 2U);
