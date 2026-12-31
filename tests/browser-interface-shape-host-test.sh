@@ -143,6 +143,19 @@ check('another window opens an XMLHttpRequest, and a subclass does', request.rea
 	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
 	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
 });
+var blob = new other.Blob(['abc'], { type: 'Text/Plain' }), file = new File([blob, 'de'], 'n', { lastModified: 7 });
+check('another window reads a Blob, and a Blob of it is a part', getter(Blob, 'size').call(blob) === 3 && getter(Blob, 'type').call(blob) === 'text/plain' &&
+	Blob.prototype.slice.call(blob, 1).size === 2 && file.size === 5 && file.name === 'n' && file.lastModified === 7 &&
+	getter(other.File, 'name').call(file) === 'n' && structuredClone(file).name === 'n' && structuredClone(file).size === 5);
+[['Blob', function () { getter(Blob, 'size').call(Object.create(Blob.prototype)); }],
+ ['Blob slice', function () { Blob.prototype.slice.call({}); }],
+ ['File of a Blob', function () { getter(File, 'name').call(new Blob([])); }],
+ ['createObjectURL of a Blob', function () { URL.createObjectURL(Object.create(Blob.prototype)); }]].forEach(function (entry) {
+	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
+	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
+});
+Blob.prototype.text.call({}).then(function () { check('no Blob text', false); }, function (error) { check('no Blob text: ' + error.name, error.name === 'TypeError'); });
+check('a URL of another window\'s Blob', /^blob:/.test(URL.createObjectURL(blob)));
 var task = new TaskController();
 task.abort('done');
 check('a TaskController aborts its signal', task.signal.aborted && task.signal.reason === 'done' && task.signal instanceof TaskSignal);
@@ -275,7 +288,6 @@ check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('ma
 	var known = {
 		Request: '_url _blob _method _headers _body _used _stream _owned _cloned _abort _credentials _mode _cache _integrity _redirect _referrer _referrerPolicy _signal _keepalive',
 		Response: '_body _used _stream _owned _cloned _abort _live _status _statusText _headers _url _redirected _type',
-		Blob: '_bytes _type', File: '_bytes _type _name _modified _path',
 		AnimationEvent: '_name _elapsed _pseudo', TransitionEvent: '_property _elapsed _pseudo', FormDataEvent: '_formData',
 		Animation: animation, ElementAnimate: animation, KeyframeEffect: '_target _keyframes _named _timing _composite _pseudo _anim',
 		DocumentTimeline: '_origin', Timeline: '_origin',

@@ -35,7 +35,6 @@
   // A platform object's state is one record in a slot of its interface that no script sees (head.js's PRIVATE_SLOT).
   var PRIVATE_SLOT = native.shared.slot;
   var pairIterators = native.shared.pairIterators, pairsForEach = native.shared.pairsForEach;
-  var REGISTRY = native.shared.registry;
   var CLONE_HELPERS = native.shared.clone;
   var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;
   var NET_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
@@ -411,12 +410,40 @@
   // ---- Blob and File
   // A Blob holds bytes, which nothing writes to after it is made.
   function copyBytes(view) { var out = new Uint8Array(view.length); out.set(view); return out; }
-  // createImageBitmap (image-bitmap.js) reads a Blob's bytes through this: null for a value that is no Blob.
-  native.shared.blobBytes = function (p) { return p instanceof Blob ? p._bytes : null; };
+  // The state of a Blob or a File is one record that no script sees, which is also its brand: { bytes, type, isFile, name,
+  // modified, path } (name, modified and path are a File's; path is that in the folder it was chosen with, "" for none).  It
+  // is what a copy of one is made from, and a Blob of this window or of a frame's has it.
+  var BLOB_SLOT = PRIVATE_SLOT('Blob');
+  function blobOf(self) {
+    var record = BLOB_SLOT.get(self);
+    if (record === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return record;
+  }
+  function isFileValue(v) {
+    var record = BLOB_SLOT.get(v);
+    return record !== undefined && record.isFile;
+  }
+  function fileOf(self) {
+    if (!isFileValue(self)) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return BLOB_SLOT.get(self);
+  }
+  // What text, arrayBuffer and bytes of a Blob answer: read of its bytes, or a rejection for a value that is no Blob.
+  function blobRead(self, read) {
+    var record = BLOB_SLOT.get(self);
+    if (record === undefined) return PROMISE_REJECT(new SAFE_TYPE_ERROR('Illegal invocation'));
+    return PROMISE_RESOLVE(read(record.bytes));
+  }
+  // The record of a Blob or a File, null for another value: createImageBitmap (image-bitmap.js), the clipboard and
+  // URL.createObjectURL read a Blob through this.
+  native.shared.blobRecord = function (v) {
+    var record = BLOB_SLOT.get(v);
+    return record === undefined ? null : record;
+  };
   // UTF-8 bytes as text, a byte order mark at the start dropped: what a write of a text form reads a Blob with.
   native.shared.decodeUtf8 = function (bytes) { return native.decode(bytes); };
   function partBytes(p) {
-    if (p instanceof Blob) return p._bytes;
+    var record = BLOB_SLOT.get(p);
+    if (record !== undefined) return record.bytes;
     if (p instanceof ArrayBuffer) return new Uint8Array(p);
     if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
     return utf8Encode(p);
@@ -437,19 +464,17 @@
       bytes = new NET_UINT8_ARRAY(total);
       list.forEach(function (b) { bytes.set(b, at); at += b.length; });
       type = blobType(options && options.type);
-      hidden(this, '_bytes', bytes);
-      hidden(this, '_type', type);
+      BLOB_SLOT.put(this, { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0, path: '' });
       BRAND_PLATFORM(this, 'Blob');
-      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0, path: '' } });
     }
-    get size() { return this._bytes.length; }
-    get type() { return this._type; }
-    text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }
-    arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }
-    bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }
+    get size() { return blobOf(this).bytes.length; }
+    get type() { return blobOf(this).type; }
+    text() { return blobRead(this, utf8Decode); }
+    arrayBuffer() { return blobRead(this, function (bytes) { return copyBytes(bytes).buffer; }); }
+    bytes() { return blobRead(this, copyBytes); }
     // The bytes as a byte stream: one chunk (a copy) when it is first read, then the end; an empty Blob only ends.
     stream() {
-      var src = this._bytes;
+      var src = blobOf(this).bytes;
       return new ReadableStreamClass({
         type: 'bytes',
         pull: function (c) {
@@ -460,31 +485,28 @@
       });
     }
     slice(start = undefined, end, type) {
-      var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
+      var bytes = blobOf(this).bytes, n = bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
       if (s < 0) s = Math.max(n + s, 0);
       if (e < 0) e = Math.max(n + e, 0);
       s = Math.min(s, n); e = Math.min(e, n);
-      return new Blob([this._bytes.subarray(s, Math.max(s, e))], { type: type });
+      return new Blob([bytes.subarray(s, Math.max(s, e))], { type: type });
     }
   }
   class File extends Blob {
     constructor(parts, name, options = undefined) {
-      var nameStr, modifiedVal, rec;
+      var nameStr, modifiedVal, record;
       super(parts, options);
       nameStr = SAFE_STRING(name);
       modifiedVal = options && options.lastModified !== undefined ? options.lastModified : NET_DATE_NOW();
-      hidden(this, '_name', nameStr);
-      hidden(this, '_modified', modifiedVal);
-      hidden(this, '_path', '');
+      record = blobOf(this);
+      record.isFile = true; record.name = nameStr; record.modified = modifiedVal;
       BRAND_PLATFORM(this, 'File');
-      rec = WEAK_MAP_GET(REGISTRY, this);
-      if (rec && rec.blob) { rec.blob.isFile = true; rec.blob.name = nameStr; rec.blob.modified = modifiedVal; }
     }
-    get name() { return this._name; }
-    get lastModified() { return this._modified; }
-    get lastModifiedDate() { return new NET_DATE(this._modified); }
+    get name() { return fileOf(this).name; }
+    get lastModified() { return fileOf(this).modified; }
+    get lastModifiedDate() { return new NET_DATE(fileOf(this).modified); }
     // The path of a File in the folder it was chosen with, the folder's name first; "" for another.
-    get webkitRelativePath() { return this._path; }
+    get webkitRelativePath() { return fileOf(this).path; }
   }
   tag(File, 'File');
   tag(Blob, 'Blob');
@@ -497,34 +519,24 @@
     return new NET_UINT8_ARRAY(NET_AB_SLICE(NET_TA_BUFFER(view), off, off + NET_TA_BYTE_LENGTH(view)));
   }
   function filled(blob, part, type) {
-    var rec;
-    blob._bytes = copyBytes(partBytes(part));
-    blob._type = blobType(type);
-    rec = WEAK_MAP_GET(REGISTRY, blob);
-    if (rec && rec.blob) { rec.blob.bytes = blob._bytes; rec.blob.type = blob._type; }
+    var record = blobOf(blob);
+    record.bytes = copyBytes(partBytes(part));
+    record.type = blobType(type);
     return blob;
   }
   native.shared.makeBlob = function (part, type) { return filled(new Blob(), part, type); };
   native.shared.makeFile = function (part, name, type) { return filled(new File(undefined, name), part, type); };
-  CLONE_HELPERS.readBlob = function (x) {
-    var rec = WEAK_MAP_GET(REGISTRY, x);
-    return rec && rec.blob ? rec.blob : null;
-  };
+  CLONE_HELPERS.readBlob = native.shared.blobRecord;
   CLONE_HELPERS.makeBlob = function (bytes, type) {
-    var b = new Blob(), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, b);
-    b._bytes = copy; b._type = t;
-    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    var b = new Blob(), record = blobOf(b);
+    record.bytes = cloneBytes(bytes); record.type = blobType(type);
     return b;
   };
   CLONE_HELPERS.makeFile = function (bytes, name, type, modified, path) {
-    var f = new File(undefined, name, { __proto__: null, lastModified: modified }), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, f);
-    f._bytes = copy; f._type = t;
-    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    var f = new File(undefined, name, { __proto__: null, lastModified: modified }), record = blobOf(f);
+    record.bytes = cloneBytes(bytes); record.type = blobType(type);
     // Only a file of a chosen folder has a path.
-    if (path !== undefined) {
-      f._path = path;
-      if (rec && rec.blob) rec.blob.path = path;
-    }
+    if (path !== undefined) record.path = path;
     return f;
   };
 
@@ -606,11 +618,7 @@
   // The File of a file control with no file chosen: empty, without a name, of type application/octet-stream.
   function emptyFile() {
     var f = OBJECT_CREATE(File.prototype);
-    hidden(f, '_bytes', new SAFE_UINT8_ARRAY(0));
-    hidden(f, '_type', 'application/octet-stream');
-    hidden(f, '_name', '');
-    hidden(f, '_modified', DATE_NOW());
-    hidden(f, '_path', '');
+    BLOB_SLOT.put(f, { __proto__: null, bytes: new SAFE_UINT8_ARRAY(0), type: 'application/octet-stream', isFile: true, name: '', modified: DATE_NOW(), path: '' });
     return f;
   }
   // The state of a FormData is { list }, its entries, which is also its brand (the page cannot give another object one).
@@ -632,13 +640,13 @@
       e = entries[i];
       if (e === null || typeof e !== 'object') continue;
       v = e[1];
-      add(out, SAFE_STRING(e[0]), v instanceof Blob ? v : SAFE_STRING(v));
+      add(out, SAFE_STRING(e[0]), BLOB_SLOT.get(v) !== undefined ? v : SAFE_STRING(v));
     }
     return out;
   }
   // What ElementInternals.setFormValue keeps of a File (itself) or a FormData (a copy of its entries); undefined for another value.
   native.shared.formValue = function (v) {
-    if (v instanceof File) return v;
+    if (isFileValue(v)) return v;
     if (isFormData(v)) return { __proto__: null, entries: copyEntries(formOf(v).list) };
     return undefined;
   };
@@ -664,7 +672,7 @@
       if (custom !== undefined) {
         if (custom === null || native.controlDisabled(el)) continue;
         name = GET_ATTRIBUTE(el, 'name');
-        if (typeof custom === 'object' && !(custom instanceof File)) {
+        if (typeof custom === 'object' && !isFileValue(custom)) {
           for (j = 0; j < custom.entries.length; j++) add(list, custom.entries[j][0], custom.entries[j][1]);
         } else if (name !== null && name !== '') {
           add(list, name, custom);
@@ -731,8 +739,9 @@
   var formIterator = pairIterators('FormData', formPairs);
   // One entry of a FormData: a Blob is made a File, anything else a string.
   function formEntry(name, value, filename) {
-    if (value instanceof Blob) {
-      if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });
+    var blob = BLOB_SLOT.get(value);
+    if (blob !== undefined) {
+      if (!blob.isFile || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: blob.type });
       return [usv(name), value];
     }
     return [usv(name), usv(value)];
@@ -799,8 +808,8 @@
   function quoted(s) { return s.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22'); }
   // The file name a file is sent under: its path in the folder it was chosen with, or else its name.
   function sentName(file) {
-    var rec = WEAK_MAP_GET(REGISTRY, file);
-    return rec && rec.blob && rec.blob.path ? rec.blob.path : file.name;
+    var record = BLOB_SLOT.get(file);
+    return record !== undefined && record.path ? record.path : file.name;
   }
   function multipart(entries, boundary, encode) {
     var parts = [];
@@ -811,7 +820,7 @@
       } else {
         parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"; filename="' + quoted(sentName(e[1])) + '"\r\n' +
           'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n'));
-        parts.push(e[1]._bytes);
+        parts.push(blobOf(e[1]).bytes);
         parts.push(utf8Encode('\r\n'));
       }
     });
@@ -826,7 +835,7 @@
 
   // ---- The body of a Request or a Response: its source (null, a string or a Uint8Array), and its Content-Type when none was given
   function extractBody(body) {
-    var boundary;
+    var boundary, blob;
     if (body === undefined || body === null) return { src: null, type: null };
     if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };
     if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
@@ -834,7 +843,8 @@
       boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
       return { src: multipart(formOf(body).list, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };
     }
-    if (body instanceof Blob) return { src: body._bytes, type: body.type || null };
+    blob = BLOB_SLOT.get(body);
+    if (blob !== undefined) return { src: blob.bytes, type: blob.type || null };
     if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };
     return { src: String(body), type: 'text/plain;charset=UTF-8' };
   }
@@ -1962,12 +1972,12 @@
       }
     } }.close);
     def(proto, 'send', { send(data) {
-      var s = stateOf(this), bytes, size;
+      var s = stateOf(this), blob, size;
       if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
       if (s.state === CONNECTING) throw new SAFE_DOM_EXCEPTION("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
       // A Blob's bytes, or an ArrayBuffer or view as it is, go as a binary message; anything else is text.
-      bytes = native.shared.blobBytes(data);
-      if (bytes !== null) data = bytes;
+      blob = BLOB_SLOT.get(data);
+      if (blob !== undefined) data = blob.bytes;
       size = native.socketSize(data);
       if (size < 0) {
         data = SAFE_STRING(data);
@@ -2045,20 +2055,20 @@
   }
   // Starts a read of blob as kind says; the later task tells of it.
   function readerStart(self, blob, kind, label) {
-    var reader = readerOf(self), run;
-    if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
+    var reader = readerOf(self), held = BLOB_SLOT.get(blob), run;
+    if (held === undefined) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
     if (reader.state === 1) throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
     reader.state = 1; reader.result = null; reader.error = null;
     run = ++reader.run;
     SET_TIMEOUT(function () {
-      var bytes = blob._bytes, n = bytes.length, result;
+      var bytes = held.bytes, n = bytes.length, result;
       if (reader.run !== run) return;
       fire(reader.self, 'loadstart', 0);
       if (reader.run !== run) return;
       switch (kind) {
         case 'buffer': result = copyBytes(bytes).buffer; break;
         case 'binary': result = latin1(bytes); break;
-        case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;
+        case 'url': result = 'data:' + (held.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;
         default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;
       }
       fire(reader.self, 'progress', n);

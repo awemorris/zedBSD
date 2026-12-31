@@ -42,10 +42,10 @@
     }
     // What the source is: an ImageData's pixels, a Blob's bytes, or a picture of the page (a TypeError otherwise).
     function sourceOf(image) {
-      var data = native.shared.imageDataOf(image), bytes;
+      var data = native.shared.imageDataOf(image), blob;
       if (data !== undefined) return { source: null, bytes: data.data, width: data.width, height: data.height };
-      bytes = native.shared.blobBytes(image);
-      if (bytes !== null) return { source: null, bytes: bytes, width: 0, height: 0, blob: true };
+      blob = native.shared.blobRecord(image);
+      if (blob !== null) return { source: null, bytes: blob.bytes, width: 0, height: 0, blob: true };
       if (!native.bitmapIsSource(image)) throw new TypeError(O + "The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or ImageData or OffscreenCanvas)'.");
       return { source: image, bytes: undefined, width: 0, height: 0 };
     }
