@@ -641,6 +641,7 @@ static int i915_video_parameters_update(struct i915_render_session *session, str
 static int i915_video_parameters_destroy(struct i915_render_session *session, struct i915_wire_reader *reader);
 static void i915_video_read_chain(struct i915_wire_reader *reader, struct i915_video_chain *chain, uint32_t depth);
 static void i915_video_read_fields(struct i915_wire_reader *reader, uint32_t type, struct i915_video_chain *chain, uint32_t depth);
+static void i915_video_skip_array(struct i915_wire_reader *reader, uint64_t count, size_t bytes_each);
 static int32_t i915_video_read_profile(struct i915_wire_reader *reader, uint32_t *profile_idc, uint32_t *codec);
 static void i915_video_read_resource(struct i915_wire_reader *reader, struct i915_video_resource *resource);
 static void i915_video_read_slot(struct i915_wire_reader *reader, struct i915_video_slot_info *slot);
@@ -2307,16 +2308,16 @@ i915_video_read_fields(
 				(void)drv_i915_wire_read_u32(reader);
 				(void)drv_i915_wire_read_u32(reader);
 				(void)drv_i915_wire_read_u32(reader);
-				reader->offset += 64U;
+				i915_video_skip_array(reader, 1U, 64U);
 				(void)drv_i915_wire_read_u32(reader);
 				m0 = drv_i915_wire_read_u64(reader);
-				reader->offset += (size_t)m0 * 12U;
+				i915_video_skip_array(reader, m0, 12U);
 				(void)drv_i915_wire_read_u32(reader);
 				m1 = drv_i915_wire_read_u64(reader);
-				reader->offset += (size_t)m1 * 12U;
+				i915_video_skip_array(reader, m1, 12U);
 				(void)drv_i915_wire_read_u32(reader);
 				mk = drv_i915_wire_read_u64(reader);
-				reader->offset += (size_t)mk * 20U;
+				i915_video_skip_array(reader, mk, 20U);
 			}
 		}
 		(void)drv_i915_wire_read_u32(reader);
@@ -2326,6 +2327,27 @@ i915_video_read_fields(
 		reader->error = 1;
 		break;
 	}
+}
+
+/* Skips an array of the wire; one longer than the bytes left is malformed. */
+static void
+i915_video_skip_array(
+	struct i915_wire_reader *reader,
+	uint64_t count,
+	size_t bytes_each)
+{
+	/* A reader that has failed keeps its cursor. */
+	if (reader->error != 0)
+		return;
+
+	/* The whole array must lie inside the command. */
+	if (count > (uint64_t)((reader->size - reader->offset) / bytes_each)) {
+		reader->error = 1;
+		return;
+	}
+
+	/* Moves the cursor past the array. */
+	reader->offset += (size_t)count * bytes_each;
 }
 
 /*
