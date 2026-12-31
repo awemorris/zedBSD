@@ -77,6 +77,9 @@
 /* The shortages of memory in a row past which a unit's wait for the next compile no longer doubles. */
 #define JIT_BL_SHORTAGE_MAX		10U
 
+/* The times a task's limit may put a unit of WebAssembly's off before it is compiled all the same. */
+#define JIT_BL_RAW_WAITS		3U
+
 /* The bits of the double 1.0. */
 #define JIT_BL_ONE_BITS			0x3FF0000000000000ULL
 
@@ -153,6 +156,8 @@ static void jit_bl_natural_island(struct vm_jit_bl *bl);
 static vm_masm_label jit_bl_cold(struct vm_jit_bl *bl, uint32_t pc, uint32_t kind);
 static int jit_bl_compile_timed(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
 static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry);
+static int jit_bl_raw_waits(struct vm_heap *heap, struct vm_jit_code *state);
+static void jit_bl_raw_placed(struct vm_heap *heap, const struct vm_code *code, size_t size);
 static void jit_bl_unplaced(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry, int error);
 static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
@@ -2042,6 +2047,7 @@ jit_bl_install(
 	size_t size;
 	uint32_t number;
 	int may;
+	int waits;
 	int error;
 
 	/* The region takes no code now: later, or never when the compilers are off. */
@@ -2058,6 +2064,16 @@ jit_bl_install(
 	error = vm_jit_prepare(heap);
 	if (error != 0) {
 		jit_bl_unplaced(heap, code, state, retry, error);
+		return 0;
+	}
+
+	/* A unit of WebAssembly's may be made to wait, for what one task compiles and for the share of the region. */
+	waits = 0;
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		waits = jit_bl_raw_waits(heap, state);
+	if (waits) {
+		code->jit_budget = retry;
+		jit->counts.bl_retry++;
 		return 0;
 	}
 
@@ -2120,11 +2136,83 @@ jit_bl_install(
 
 	/* One more unit with machine code. */
 	jit->counts.baseline++;
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		jit_bl_raw_placed(heap, code, size);
 	jit->counts.bl_words += code->word_count;
 	jit->counts.bl_bytes += size;
 	jit->counts.call_near += calls.site_count;
 	jit->counts.call_far += baseline->far_calls;
 	return 1;
+}
+
+/*
+ * Says whether a unit of WebAssembly's is not to be compiled now: 1 when the
+ * code of such units already takes their share of the region, or when the
+ * words the running task compiled of them are past its limit and the unit
+ * has not waited so often that it is compiled all the same.  The region is
+ * reserved when this is asked.
+ *
+ * The limit counts words and reads no clock, so that the same calls wait at
+ * the same places.
+ */
+static int
+jit_bl_raw_waits(
+	struct vm_heap *heap,
+	struct vm_jit_code *state)
+{
+	struct vm_jit_heap *jit;
+	size_t share;
+	uint32_t task;
+
+	/* The bytes counted are of the region's generation: a flush starts them over. */
+	jit = &heap->jit;
+	if (jit->raw_generation != jit->region.generation) {
+		jit->raw_bytes = 0;
+		jit->raw_generation = jit->region.generation;
+	}
+
+	/* WebAssembly's code has its share of the region; the rest stays for JavaScript's. */
+	share = jit->region.reserved / 100U * (size_t)jit->config.wasm_share;
+	if (jit->raw_bytes >= share)
+		return 1;
+
+	/* No limit on the words: when every unit is to be compiled, when asked for none, and outside a task. */
+	if (jit->config.eager != 0U || jit->config.wasm_task_words == 0U)
+		return 0;
+	task = vm_heap_task_current(heap);
+	if (task == 0U)
+		return 0;
+
+	/* A new task counts from nothing. */
+	if (task != jit->raw_task) {
+		jit->raw_task = task;
+		jit->raw_task_words = 0;
+	}
+
+	/* Only what the task compiled before counts, so a large unit that comes first is compiled. */
+	if (jit->raw_task_words < jit->config.wasm_task_words)
+		return 0;
+
+	/* A unit put off often enough is compiled, so that a task that runs long does not stay slow. */
+	if (state->raw_waits >= JIT_BL_RAW_WAITS)
+		return 0;
+	state->raw_waits++;
+
+	/* The unit waits. */
+	return 1;
+}
+
+/* Counts the machine code placed for a unit of WebAssembly's, and ends its waiting. */
+static void
+jit_bl_raw_placed(
+	struct vm_heap *heap,
+	const struct vm_code *code,
+	size_t size)
+{
+	/* The generation was made the region's when the unit was asked about. */
+	heap->jit.raw_bytes += size;
+	heap->jit.raw_task_words += code->word_count;
+	code->jit->raw_waits = 0;
 }
 
 /* Says when a unit whose code got no place in the region is compiled again, by the error that said so. */

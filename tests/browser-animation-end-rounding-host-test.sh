@@ -36,6 +36,8 @@ objs=$(find "$root/$build/obj/userland/desktop/libbrowser" \
 	"$root/$build/obj/userland/desktop/mediafile" \
 	"$root/$build/obj/userland/desktop/picture" \
 	"$root/$build/obj/userland/desktop/website" \
+	"$root/$build/obj/userland/desktop/libglesv2/glsl/module.o" \
+	"$root/$build/obj/userland/desktop/libglesv2/glsl/arena.o" \
 	"$root/$build/obj/userland/base" \
 	"$root/$build/obj/userland/desktop/pdfhelper/protocol.o" \
 	-name '*.o' ! -path '*/webgl/*' ! -path '*/bind/webgl*.o' 2>/dev/null | sort -u)

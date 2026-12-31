@@ -13,8 +13,8 @@
  * Every export f0..f7 is called with six sets of arguments from the edges of
  * the widths, with "reset" before each call.  The lines of one run of the
  * engine are compared with those of another with the machine code on.  The
- * last line of the standard error has how many units were given machine code
- * and how often it was entered.
+ * last line of the standard error has how many units were given machine code,
+ * how often it was entered and how often the code memory was flushed.
  *   wasm-jit-run MODULES
  */
 
@@ -103,6 +103,7 @@ main(
 	int status;
 	int64_t units;
 	int64_t enters;
+	int64_t flushes;
 
 	/* The file of the modules. */
 	if (argc != 2)
@@ -168,10 +169,11 @@ main(
 	vm_realm_destroy(run_realm);
 	vm_heap_destroy(run_heap);
 
-	/* How many units were given machine code and how often it was entered, which the heap's end counted. */
+	/* How many units were given machine code, how often it was entered and how often flushed, which the heap's end counted. */
 	units = wb_stats_get(WB_STAT_JS_JIT_BASELINE_COUNT);
 	enters = wb_stats_get(WB_STAT_JS_JIT_ENTER_COUNT);
-	fprintf(stderr, "units %lld enters %lld\n", (long long)units, (long long)enters);
+	flushes = wb_stats_get(WB_STAT_JS_JIT_FLUSH_COUNT);
+	fprintf(stderr, "units %lld enters %lld flushes %lld\n", (long long)units, (long long)enters, (long long)flushes);
 
 	/* Succeeded: every module ran. */
 	return 0;

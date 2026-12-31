@@ -114,10 +114,16 @@ rdp_sec_encode_info_pkt(
 	if (error != RDP_OK)
 		goto fail;
 
-	/* Sets INFO_AUTOLOGON when a non-empty password is supplied. */
+	/* Builds the flags of the logon. */
 	flags = INFO_MOUSE | INFO_UNICODE | INFO_LOGONNOTIFY |
 		INFO_ENABLEWINDOWSKEY | INFO_DISABLECTRLALTDEL |
-		INFO_MOUSE_HAS_WHEEL | INFO_NOAUDIOPLAYBACK;
+		INFO_MOUSE_HAS_WHEEL;
+
+	/* A client that does not ask for sound tells the server to play none here. */
+	if ((cfg->channels & RDP_CHANNEL_AUDIO) == 0U)
+		flags |= INFO_NOAUDIOPLAYBACK;
+
+	/* Sets INFO_AUTOLOGON when a non-empty password is supplied. */
 	if (cb_pass > 0U)
 		flags |= INFO_AUTOLOGON;
 

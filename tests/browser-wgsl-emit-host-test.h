@@ -81,6 +81,7 @@ void emit_core_cases(void);
 void emit_memory_cases(void);
 void emit_operator_cases(void);
 void emit_number_cases(void);
+void emit_pack_cases(void);
 void emit_call_cases(void);
 
 #endif

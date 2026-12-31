@@ -15,8 +15,11 @@
  * under the name the directory holds; only a file that is not there is made,
  * under its lower case name.
  *
- * A write goes into the file itself, never through a rename, is made durable
- * and is read back before it counts.
+ * A write is made durable and is read back before it counts.  It goes into the
+ * file itself, except the one of zedbsd.bak: that file is written under a
+ * second name first and takes its own by a rename, so that a write that does
+ * not finish leaves the backup of before.  zedbsd.cfg and zedtry.ok need no
+ * such care, since the mark and the trial say when they are whole.
  */
 
 #include "confirm.h"
@@ -36,6 +39,9 @@
 
 /* Room for the name of one of the volume's files as the directory holds it. */
 #define CONFIRM_NAME_SIZE 32U
+
+/* The name the backup is written under before it takes its own; the loader reads no such file. */
+#define CONFIRM_BACKUP_NEW "zedbak.tmp"
 
 /* The serial the parsers want the form of; which one does not matter here. */
 #define CONFIRM_VOLUME_UUID "0000-0000"
@@ -57,6 +63,7 @@ static enum zbl_boot_file_state file_read(int directory, const char *wanted, siz
 static enum zbl_boot_file_state config_read(int directory, const char *wanted, struct zbl_config *config, int *directory_error);
 static enum zbl_boot_file_state mark_read(int directory, uint64_t *hash, int *directory_error);
 static int file_write(int directory, const char *wanted, const void *bytes, size_t size);
+static int file_replace(int directory, const char *wanted, const char *second, const void *bytes, size_t size);
 static int bytes_write(int descriptor, const void *bytes, size_t size);
 static int file_remove(int directory, const char *wanted);
 static int directory_sync(int directory);
@@ -151,7 +158,7 @@ confirm_step(
 	/* Does the one change the step stands for. */
 	switch (step) {
 	case ZBL_BOOT_CONFIRM_COPY_BACKUP:
-		error = file_write(volume->directory, ZBL_BOOT_NAME_BACKUP, state->zedbsd.text, state->zedbsd.size);
+		error = file_replace(volume->directory, ZBL_BOOT_NAME_BACKUP, CONFIRM_BACKUP_NEW, state->zedbsd.text, state->zedbsd.size);
 		break;
 	case ZBL_BOOT_CONFIRM_WRITE_MARK:
 		zbl_boot_mark_text(state->trial_hash, mark);
@@ -766,6 +773,60 @@ file_write(
 		return error;
 
 	/* Succeeded: the volume holds the bytes. */
+	return 0;
+}
+
+/*
+ * Replaces a file so that a failure or a power cut leaves the old one whole:
+ * the bytes are written under a second name, which then takes the file's name
+ * in one change of its directory entry.  The bytes must not be in read_buffer.
+ */
+static int
+file_replace(
+	int directory,
+	const char *wanted,
+	const char *second,
+	const void *bytes,
+	size_t size)
+{
+	char name[CONFIRM_NAME_SIZE];
+	char second_name[CONFIRM_NAME_SIZE];
+	int status;
+	int error;
+
+	/* Writes and reads back the second file, over one an earlier run may have left. */
+	error = file_write(directory, second, bytes, size);
+	if (error != 0) {
+		(void)file_remove(directory, second);
+		return error;
+	}
+
+	/* Takes both names as the directory holds them; the file may not be there yet. */
+	error = name_find(directory, second, second_name, sizeof(second_name));
+	if (error == 0) {
+		error = name_find(directory, wanted, name, sizeof(name));
+		if (error == ENOENT)
+			error = 0;
+	}
+	if (error != 0) {
+		(void)file_remove(directory, second);
+		return error;
+	}
+
+	/* Gives the second file the name of the file. */
+	status = renameat(directory, second_name, directory, name);
+	if (status != 0) {
+		error = errno;
+		(void)file_remove(directory, second);
+		return error;
+	}
+
+	/* Makes the new name durable. */
+	error = directory_sync(directory);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file holds the bytes. */
 	return 0;
 }
 

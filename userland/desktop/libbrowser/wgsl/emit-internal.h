@@ -207,6 +207,9 @@ uint32_t wgsl_emit_compound(struct wgsl_emitter *emitter, uint32_t node, uint32_
 /* The calls of the built-in functions (emit-builtin.c). */
 uint32_t wgsl_emit_builtin(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
 
+/* The calls of the built-in functions of bits, packed words, values in two parts and derivatives (emit-pack.c). */
+uint32_t wgsl_emit_bits(struct wgsl_emitter *emitter, uint32_t node, uint32_t name, const uint32_t *arguments);
+
 /* The conversions and the constructors of scalars and vectors (emit-convert.c). */
 uint32_t wgsl_emit_filled(struct wgsl_emitter *emitter, uint32_t component, uint32_t count, uint32_t bits);
 uint32_t wgsl_emit_convert(struct wgsl_emitter *emitter, uint32_t value, uint32_t from, uint32_t to);

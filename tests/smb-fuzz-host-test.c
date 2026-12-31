@@ -86,6 +86,7 @@ enum step {
 	STEP_READ,
 	STEP_READ_END,
 	STEP_SET,
+	STEP_LOOK_HANDLE,
 	STEP_CLOSE,
 	STEP_LOOK,
 	STEP_SET_PATH,
@@ -166,7 +167,7 @@ static const char *const kind_names[KIND_COUNT] = {
 /* The reply type of each step. */
 static const enum smb_reply_type step_types[STEP_COUNT] = {
 	SMB_REPLY_READY, SMB_REPLY_TREE, SMB_REPLY_CREATE, SMB_REPLY_WRITE, SMB_REPLY_FLUSH, SMB_REPLY_READ,
-	SMB_REPLY_READ, SMB_REPLY_SET, SMB_REPLY_CLOSE, SMB_REPLY_LOOK, SMB_REPLY_SET, SMB_REPLY_CREATE,
+	SMB_REPLY_READ, SMB_REPLY_SET, SMB_REPLY_LOOK, SMB_REPLY_CLOSE, SMB_REPLY_LOOK, SMB_REPLY_SET, SMB_REPLY_CREATE,
 	SMB_REPLY_CLOSE, SMB_REPLY_LIST, SMB_REPLY_LIST, SMB_REPLY_CLOSE, SMB_REPLY_RENAME, SMB_REPLY_REMOVE,
 	SMB_REPLY_REMOVE, SMB_REPLY_SPACE, SMB_REPLY_ECHO, SMB_REPLY_TREE, SMB_REPLY_CREATE, SMB_REPLY_TRANSACT,
 	SMB_REPLY_TRANSACT, SMB_REPLY_CLOSE, SMB_REPLY_TREE_END, SMB_REPLY_TREE_END, SMB_REPLY_LOGOFF
@@ -526,6 +527,9 @@ step_issue(
 		break;
 	case STEP_SET:
 		error = smb_client_set(client, &talk->file, &change, id);
+		break;
+	case STEP_LOOK_HANDLE:
+		error = smb_client_look_handle(client, &talk->file, id);
 		break;
 	case STEP_CLOSE:
 		error = smb_client_close_handle(client, &talk->file, id);
@@ -935,6 +939,7 @@ poke(
 	error |= smb_client_write(client, &talk->file, 0U, bytes, &size, &id);
 	error |= smb_client_flush(client, &talk->file, &id);
 	error |= smb_client_set(client, &talk->file, &change, &id);
+	error |= smb_client_look_handle(client, &talk->file, &id);
 	error |= smb_client_transact(client, &talk->pipe, bytes, sizeof(bytes), 64U, &id);
 	error |= smb_client_list(client, talk->tree, "", &id);
 	error |= smb_client_list_next(client, &talk->list, &id);

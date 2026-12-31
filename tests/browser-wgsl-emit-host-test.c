@@ -52,6 +52,7 @@ static void (*const host_cases[])(void) = {
 	emit_memory_cases,
 	emit_operator_cases,
 	emit_number_cases,
+	emit_pack_cases,
 	emit_call_cases
 };
 

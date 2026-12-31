@@ -613,6 +613,10 @@ gles_upload_begin(
 	VkCommandBufferBeginInfo begin;
 	VkResult result;
 
+	/* A lost device takes nothing more. */
+	if (state->display->lost)
+		return -1;
+
 	/* The pool, the command buffer and the fence, made at the first upload. */
 	if (state->upload_pool == VK_NULL_HANDLE) {
 		memset(&pool, 0, sizeof(pool));
@@ -683,8 +687,12 @@ gles_upload_end(
 
 	/* Done before anything reads what it wrote. */
 	result = vkWaitForFences(state->device, 1U, &state->upload_fence, VK_TRUE, GLES_UPLOAD_TIMEOUT);
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		/* The device is lost, and is idle before the caller frees what the upload reads. */
+		state->display->lost = 1;
+		(void)vkDeviceWaitIdle(state->device);
 		return -1;
+	}
 
 	/* Succeeded: the upload is on the device. */
 	return 0;
