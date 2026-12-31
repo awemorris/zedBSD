@@ -2091,6 +2091,7 @@ static void cascade_animation_flush(struct css_engine *engine, struct css_style 
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
+static int cascade_animation_table_channel(int group);
 static void cascade_offset_path_add(struct css_engine *engine, const struct css_offset_path *under, struct css_style *value);
 static int cascade_offset_path_mix(struct css_intern *intern, struct css_calc_holder *holder, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
 static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
@@ -31715,6 +31716,9 @@ static const struct {
 	{ CSS_PROP_COLUMN_COUNT, "column-count" },
 	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
 	{ CSS_PROP_CLIP, "clip" },
+	{ CSS_PROP_BORDER_IMAGE_SLICE, "border-image-slice" },
+	{ CSS_PROP_BORDER_IMAGE_WIDTH, "border-image-width" },
+	{ CSS_PROP_BORDER_IMAGE_OUTSET, "border-image-outset" },
 	{ CSS_PROP_COLUMN_WIDTH, "column-width" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_X, "border-top-left-radius" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_Y, "border-top-left-radius" },
@@ -32129,6 +32133,27 @@ cascade_animation_group(
 	default:
 		return property;
 	}
+}
+
+/* The motions' channel of a group of keyframe properties the motions' table mixes: rotate and a border image's longhands. */
+static int
+cascade_animation_table_channel(
+	int group)
+{
+	const char *name;
+	int channel;
+
+	name = "rotate";
+	if (group == CSS_PROP_BORDER_IMAGE_SLICE)
+		name = "border-image-slice";
+	if (group == CSS_PROP_BORDER_IMAGE_WIDTH)
+		name = "border-image-width";
+	if (group == CSS_PROP_BORDER_IMAGE_OUTSET)
+		name = "border-image-outset";
+
+	/* The table knows it by that name. */
+	channel = css_motion_channel(name);
+	return channel;
 }
 
 /* Applies one keyframe declaration, resolving revert to the user-agent origin and revert-layer to the underlying style. */
@@ -32647,8 +32672,14 @@ cascade_animation_compose(
 		    cascade_color_resolved(value->outline_color, value));
 		return;
 	case CSS_PROP_ROTATE_X:
-		/* The motions' table composes it: angles about one axis add, rotations about two multiply. */
-		channel = css_motion_channel("rotate");
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+		/*
+		 * The motions' table composes them: rotate's angles about one axis add and rotations about two multiply, a border
+		 * image's sides add.
+		 */
+		channel = cascade_animation_table_channel(group);
 		(void)cascade_motion_style_compose(engine, channel, 0, under, value);
 		return;
 	case CSS_PROP_CLIP_PATH:
@@ -33301,8 +33332,11 @@ cascade_animation_mix(
 		memcpy(style->clip_edges, edges, sizeof(style->clip_edges));
 		return 1;
 	case CSS_PROP_ROTATE_X:
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
 		/* The motions' table mixes it (the caller holds the engine's lock). */
-		channel = css_motion_channel("rotate");
+		channel = cascade_animation_table_channel(group);
 		smooth = css_motion_style_mixable(channel, from, to);
 		if (!smooth)
 			return 0;

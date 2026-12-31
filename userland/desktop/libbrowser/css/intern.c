@@ -42,7 +42,8 @@ enum intern_kind {
 	INTERN_OFFSET_DATA,
 	INTERN_SHAPE,
 	INTERN_SHAPE_POINTS,
-	INTERN_SHAPE_COMMANDS
+	INTERN_SHAPE_COMMANDS,
+	INTERN_BORDER_IMAGE
 };
 
 /* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
@@ -57,6 +58,7 @@ union intern_item {
 	struct css_shape shape;
 	struct css_length point[2];
 	struct css_shape_command command;
+	struct css_border_image border_image;
 };
 
 /*
@@ -421,6 +423,30 @@ css_intern_shape(
 }
 
 /*
+ * Finds or adds a border image.  Its image, gradient and image-set pointers
+ * are the caller's and are kept as they are (they live as long as the engine).
+ */
+int
+css_intern_border_image(
+	struct css_intern *table,
+	const struct css_border_image *image,
+	const struct css_border_image **kept)
+{
+	const void *found;
+	int error;
+
+	/* One value of the whole struct. */
+	*kept = NULL;
+	error = intern_add(table, INTERN_BORDER_IMAGE, image, 1, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the border image is in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
  * Marks the values a style points at as held.
  */
 void
@@ -442,6 +468,9 @@ css_intern_mark_style(
 
 	/* The background's lists an animation mixed (the others are the engine's arena's, which no sweep frees). */
 	intern_mark(table, INTERN_BACKGROUNDS, style->background_more, style->background_more != NULL ? 1 : 0);
+
+	/* The border image a transition or an animation mixed (the others are the engine's arena's). */
+	intern_mark(table, INTERN_BORDER_IMAGE, style->border_image, style->border_image != NULL ? 1 : 0);
 
 	/* The shapes of clip-path and shape-outside a transition mixed (the others are the engine's arena's). */
 	intern_mark_shape(table, style->clip_shape);
@@ -582,6 +611,8 @@ intern_item_bytes(
 		return sizeof(struct css_length[2]);
 	case INTERN_SHAPE_COMMANDS:
 		return sizeof(struct css_shape_command);
+	case INTERN_BORDER_IMAGE:
+		return sizeof(struct css_border_image);
 	default:
 		return sizeof(struct css_track);
 	}

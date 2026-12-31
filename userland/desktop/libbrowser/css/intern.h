@@ -73,6 +73,9 @@ int css_intern_offset_data(struct css_intern *table, const char *data, size_t le
  */
 int css_intern_shape(struct css_intern *table, const struct css_shape *shape, const struct css_shape **kept);
 
+/* Finds or adds a whole border image (its image, gradient and image-set stay the caller's pointers). */
+int css_intern_border_image(struct css_intern *table, const struct css_border_image *image, const struct css_border_image **kept);
+
 /* The sweep: every value starts unmarked, the owners mark theirs, and the unmarked are freed (returns how many). */
 void css_intern_mark_begin(struct css_intern *table);
 void css_intern_mark_style(struct css_intern *table, const struct css_style *style);

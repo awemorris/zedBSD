@@ -180,6 +180,7 @@ enum motion_field_kind {
 	MOTION_FIELD_KIND_LENGTH,
 	MOTION_FIELD_ROTATE,
 	MOTION_FIELD_SHAPE,
+	MOTION_FIELD_BORDER_IMAGE,
 	MOTION_FIELD_DISPLAY
 };
 
@@ -204,6 +205,13 @@ enum motion_svg_which {
 	MOTION_SVG_STOP,
 	MOTION_SVG_FLOOD,
 	MOTION_SVG_LIGHTING
+};
+
+/* Which of the border image's longhands a field of MOTION_FIELD_BORDER_IMAGE is (its side). */
+enum motion_image_which {
+	MOTION_IMAGE_SLICE,
+	MOTION_IMAGE_WIDTH,
+	MOTION_IMAGE_OUTSET
 };
 
 /* Which color a field of MOTION_FIELD_STYLE_COLOR is (its side). */
@@ -325,6 +333,9 @@ static const struct motion_field motion_fields[] = {
 	{ "aspect-ratio", "", MOTION_FIELD_ASPECT, 0 },
 	{ "text-decoration-thickness", "text-decoration", MOTION_FIELD_KIND_LENGTH, MOTION_KIND_THICKNESS },
 	{ "vertical-align", "", MOTION_FIELD_KIND_LENGTH, MOTION_KIND_VERTICAL_ALIGN },
+	{ "border-image-slice", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_SLICE },
+	{ "border-image-width", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_WIDTH },
+	{ "border-image-outset", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_OUTSET },
 	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
@@ -407,8 +418,8 @@ motion_field_resolved(
 }
 
 /*
- * How many lengths of a value's edges a channel of a field keeps (the four sides of clip's rectangle, the two radii of a corner;
- * 0 for the others).
+ * How many lengths of a value's edges a channel of a field keeps (the four sides of clip's rectangle and of a border image's
+ * longhand, the two radii of a corner; 0 for the others).
  */
 static int
 motion_field_edges(
@@ -416,6 +427,7 @@ motion_field_edges(
 {
 	switch (motion_field_kind(channel)) {
 	case MOTION_FIELD_CLIP:
+	case MOTION_FIELD_BORDER_IMAGE:
 		return 4;
 	case MOTION_FIELD_RADIUS:
 	case MOTION_FIELD_LAYER_SIZE:
@@ -782,6 +794,12 @@ static void motion_mix_tracks(const struct motion_value *a, const struct motion_
 static void motion_mix_minmax(const struct css_track *a, const struct css_track *b, float t, struct css_calc_holder *holder, struct css_track *out);
 static void motion_mix_breadth(const struct css_track *a, const struct css_track *b, float t, struct css_calc_holder *holder, struct css_track *out);
 static int motion_written_tracks(struct css_intern *intern, const struct motion_value *value, const char **declared);
+static float motion_lerp(float a, float b, float t);
+static struct css_length motion_mix_length_kept(const struct css_length *a, const struct css_length *b, float t, int nonnegative, struct css_calc_holder *holder);
+static struct css_length *motion_image_sides(struct css_border_image *image, int which);
+static int motion_image_alike(const struct motion_value *a, const struct motion_value *b, int which);
+static void motion_image_mix(const struct motion_value *a, const struct motion_value *b, float t, int which, struct css_calc_holder *holder, struct motion_value *out);
+static int motion_image_put(struct css_intern *intern, struct css_style *style, int which, const struct motion_value *value);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
@@ -1320,6 +1338,7 @@ motion_get(
 	struct motion_value *value)
 {
 	const struct motion_field *field;
+	struct css_border_image image;
 	int kind;
 	int bit;
 
@@ -1471,6 +1490,13 @@ motion_get(
 				/* auto (0) does not move (a keyword). */
 				value->number = (float)style->multicol_count;
 				value->keyword = style->multicol_count == 0;
+				break;
+			case MOTION_FIELD_BORDER_IMAGE:
+				/* The four sides of one longhand, and the slice's fill. */
+				css_border_image_get(style, &image);
+				memcpy(value->edges, motion_image_sides(&image, field->side), sizeof(value->edges));
+				if (field->side == MOTION_IMAGE_SLICE)
+					value->whole = (double)image.fill;
 				break;
 			case MOTION_FIELD_CLIP:
 				/* auto (not a rectangle) changes at once. */
@@ -2066,6 +2092,11 @@ motion_put(
 			case MOTION_FIELD_COLUMN_COUNT:
 				style->multicol_count = value->keyword ? 0 : (int)value->number;
 				break;
+			case MOTION_FIELD_BORDER_IMAGE:
+				error = motion_image_put(intern, style, field->side, value);
+				if (error != 0)
+					return error;
+				break;
 			case MOTION_FIELD_CLIP:
 				style->clip_rect = !value->keyword;
 				if (!value->keyword)
@@ -2336,6 +2367,8 @@ motion_equal(
 				return 0;
 			if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN && a->number != b->number)
 				return 0;
+			if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE && a->whole != b->whole)
+				return 0;
 			for (index = 0; !a->keyword && index < motion_field_edges(channel); index++) {
 				if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
 				    a->edges[index].offset != b->edges[index].offset)
@@ -2398,6 +2431,152 @@ motion_mixable_length(
 {
 	return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT || length->unit == CSS_UNIT_CALC ||
 	    length->unit == CSS_UNIT_CALC_MIX;
+}
+
+/* The four sides of one of a border image's longhands (top, right, bottom, left). */
+static struct css_length *
+motion_image_sides(
+	struct css_border_image *image,
+	int which)
+{
+	if (which == MOTION_IMAGE_SLICE)
+		return image->slice;
+	if (which == MOTION_IMAGE_WIDTH)
+		return image->width;
+	return image->outset;
+}
+
+/*
+ * Whether two values of a border image's longhand move: every side pairs (a number with a number, and for the width a length or a
+ * percentage with one of them, for the others alike units), and the slices' fill is the same.  auto pairs with nothing.
+ */
+static int
+motion_image_alike(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	int which)
+{
+	const struct css_length *left;
+	const struct css_length *right;
+	int left_mixable;
+	int right_mixable;
+	int index;
+
+	/* fill is part of the slice (0 for the other two). */
+	if (a->whole != b->whole)
+		return 0;
+
+	/* Side by side: one side that does not pair keeps all four from moving. */
+	for (index = 0; index < 4; index++) {
+		left = &a->edges[index];
+		right = &b->edges[index];
+		if (left->unit == CSS_UNIT_NUMBER || right->unit == CSS_UNIT_NUMBER) {
+			if (left->unit != right->unit)
+				return 0;
+			continue;
+		}
+		if (which != MOTION_IMAGE_WIDTH) {
+			if (left->unit != right->unit || (left->unit != CSS_UNIT_PX && left->unit != CSS_UNIT_PERCENT))
+				return 0;
+			continue;
+		}
+		left_mixable = motion_mixable_length(left);
+		right_mixable = motion_mixable_length(right);
+		if (!left_mixable || !right_mixable)
+			return 0;
+	}
+
+	/* Succeeded: the values move. */
+	return 1;
+}
+
+/*
+ * Mixes two values of a border image's longhand side by side, held at 0 (a timing function may overshoot); values that do not move
+ * switch whole at the half.
+ */
+static void
+motion_image_mix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	int which,
+	struct css_calc_holder *holder,
+	struct motion_value *out)
+{
+	const struct motion_value *nearer;
+	struct css_length *side;
+	int alike;
+	int index;
+
+	nearer = t < 0.5f ? a : b;
+	out->whole = nearer->whole;
+	alike = motion_image_alike(a, b, which);
+	if (!alike) {
+		memcpy(out->edges, nearer->edges, sizeof(out->edges));
+		return;
+	}
+
+	/* Numbers mix as numbers, the rest as lengths. */
+	for (index = 0; index < 4; index++) {
+		side = &out->edges[index];
+		if (a->edges[index].unit == CSS_UNIT_NUMBER) {
+			side->unit = CSS_UNIT_NUMBER;
+			side->value = motion_lerp(a->edges[index].value, b->edges[index].value, t);
+			side->offset = 0.0f;
+		} else {
+			*side = motion_mix_length_kept(&a->edges[index], &b->edges[index], t, 1, holder);
+		}
+
+		/* A percentage with pixels added to it and a kept calculation are left to the layout. */
+		if (side->value < 0.0f &&
+		    (side->unit == CSS_UNIT_NUMBER || side->unit == CSS_UNIT_PX ||
+		     (side->unit == CSS_UNIT_PERCENT && side->offset == 0.0f)))
+			side->value = 0.0f;
+	}
+}
+
+/*
+ * Writes a value of a border image's longhand into a style: the style's border image with that longhand replaced, none when it is
+ * the initial one, otherwise the shared table's copy.  Without the table nothing is written.
+ */
+static int
+motion_image_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	int which,
+	const struct motion_value *value)
+{
+	/* A style with no border image, which reads as the initial one. */
+	static const struct css_style blank;
+	struct css_border_image image;
+	struct css_border_image initial;
+	const struct css_border_image *kept;
+	int differs;
+	int error;
+
+	if (intern == NULL)
+		return 0;
+
+	/* The other longhands stay as the style has them. */
+	css_border_image_get(style, &image);
+	memcpy(motion_image_sides(&image, which), value->edges, sizeof(value->edges));
+	if (which == MOTION_IMAGE_SLICE)
+		image.fill = (int)value->whole;
+
+	/* The initial border image takes no memory, as the cascade keeps it. */
+	css_border_image_get(&blank, &initial);
+	differs = memcmp(&image, &initial, sizeof(image));
+	if (differs == 0) {
+		style->border_image = NULL;
+		return 0;
+	}
+	error = css_intern_border_image(intern, &image, &kept);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style points at the shared copy. */
+	style->border_image = kept;
+	return 0;
 }
 
 /* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
@@ -2504,6 +2683,11 @@ motion_interpolable(
 		/* visibility moves only between visible and another value. */
 		if (motion_field_kind(channel) == MOTION_FIELD_VISIBILITY)
 			return a->whole == MOTION_VISIBLE || b->whole == MOTION_VISIBLE;
+		/* A border image's longhand moves only when its four sides all pair. */
+		if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE) {
+			alike = motion_image_alike(a, b, motion_fields[channel - MOTION_FIELD_FIRST].side);
+			return alike;
+		}
 		/* Two rectangles of clip move only when their auto edges are the same ones. */
 		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_CLIP && index < 4; index++) {
 			if ((a->edges[index].unit == CSS_UNIT_AUTO) != (b->edges[index].unit == CSS_UNIT_AUTO))
@@ -3280,6 +3464,10 @@ motion_mix(
 				out->items = out->item_count > 0 ? buffer->shadows : NULL;
 				out->item_size = sizeof(struct css_shadow);
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE) {
+			motion_image_mix(a, b, t, motion_fields[channel - MOTION_FIELD_FIRST].side, holder, out);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
@@ -7951,6 +8139,7 @@ css_motion_style_compose(
 	struct motion_value out;
 	int kind;
 	int index;
+	int alike;
 
 	motion_get(under, channel, &below);
 	motion_get(value, channel, &above);
@@ -7985,6 +8174,19 @@ css_motion_style_compose(
 		break;
 	default:
 		kind = motion_field_kind(channel);
+		if (kind == MOTION_FIELD_BORDER_IMAGE) {
+			/* Side by side; where the sides do not all pair, the upper value stands alone. */
+			alike = motion_image_alike(&below, &above, motion_fields[channel - MOTION_FIELD_FIRST].side);
+			if (!alike)
+				return 0;
+			for (index = 0; index < 4; index++) {
+				if (above.edges[index].unit == CSS_UNIT_NUMBER)
+					out.edges[index].value = below.edges[index].value + above.edges[index].value;
+				else
+					out.edges[index] = css_motion_length_add(&below.edges[index], &above.edges[index], holder);
+			}
+			break;
+		}
 		if (kind != MOTION_FIELD_ROTATE)
 			return 0;
 
