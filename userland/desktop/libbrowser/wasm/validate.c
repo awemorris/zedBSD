@@ -88,7 +88,8 @@ static const uint8_t validate_single_types[] = {
 	WASM_TYPE_F32,
 	WASM_TYPE_F64,
 	WASM_TYPE_FUNCREF,
-	WASM_TYPE_EXTERNREF
+	WASM_TYPE_EXTERNREF,
+	WASM_TYPE_EXNREF
 };
 
 static const char *validate_type_name(uint8_t type);
@@ -320,6 +321,8 @@ validate_type_name(
 		return "funcref";
 	case WASM_TYPE_EXTERNREF:
 		return "externref";
+	case WASM_TYPE_EXNREF:
+		return "exnref";
 	default:
 		break;
 	}

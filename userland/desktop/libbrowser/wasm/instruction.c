@@ -291,6 +291,7 @@ instruction_block(
 		case WASM_TYPE_F64:
 		case WASM_TYPE_FUNCREF:
 		case WASM_TYPE_EXTERNREF:
+		case WASM_TYPE_EXNREF:
 			reader->at++;
 			*block = byte;
 			return 0;

@@ -259,6 +259,7 @@ wasm_read_type(
 	case WASM_TYPE_F64:
 	case WASM_TYPE_FUNCREF:
 	case WASM_TYPE_EXTERNREF:
+	case WASM_TYPE_EXNREF:
 		break;
 	default:
 		status = wasm_reader_fail(reader, start, "unknown value type 0x%02x", (unsigned)byte);

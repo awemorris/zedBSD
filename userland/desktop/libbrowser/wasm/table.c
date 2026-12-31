@@ -322,6 +322,7 @@ wasm_variable_new(
 	case WASM_TYPE_F64:
 	case WASM_TYPE_FUNCREF:
 	case WASM_TYPE_EXTERNREF:
+	case WASM_TYPE_EXNREF:
 		break;
 	default:
 		return EINVAL;

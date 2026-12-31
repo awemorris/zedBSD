@@ -184,7 +184,8 @@ static const uint8_t compile_single_types[] = {
 	WASM_TYPE_F32,
 	WASM_TYPE_F64,
 	WASM_TYPE_FUNCREF,
-	WASM_TYPE_EXTERNREF
+	WASM_TYPE_EXTERNREF,
+	WASM_TYPE_EXNREF
 };
 
 static struct compile_types compile_types_of(const uint8_t *types, uint32_t count);
