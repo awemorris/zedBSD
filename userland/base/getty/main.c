@@ -89,8 +89,14 @@ main(
 		attributes.c_iflag = BRKINT | ICRNL | IXON;
 		attributes.c_oflag = OPOST | ONLCR;
 		attributes.c_cflag = CREAD | CS8 | CLOCAL;
+
+		/*
+		 * A control character is shown as ^X, as on every other
+		 * terminal of the system.  Echoed as it is, it would move
+		 * the cursor, and erasing it would wipe the wrong place.
+		 */
 		attributes.c_lflag =
-		    ECHO | ECHOE | ECHOK | ICANON | IEXTEN | ISIG;
+		    ECHO | ECHOE | ECHOK | ECHOCTL | ICANON | IEXTEN | ISIG;
 		attributes.c_cc[VINTR] = 3;
 		attributes.c_cc[VQUIT] = 28;
 		attributes.c_cc[VERASE] = 127;
