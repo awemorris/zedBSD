@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-gsp.h"
+#include "drivers/gpu/nvrtx/nvrtx-nvdec.h"
 #include "drivers/gpu/nvrtx/nvrtx-nvdec-vp9.h"
 
 /* Count of checks run and failed. */
@@ -47,6 +48,7 @@ static void check_state(void);
 static void check_probabilities(void);
 static void check_tiles(void);
 static void check_counts(void);
+static void check_push(void);
 
 int
 main(void)
@@ -58,6 +60,7 @@ main(void)
 	check_probabilities();
 	check_tiles();
 	check_counts();
+	check_push();
 
 	/* Reports the total. */
 	if (g_failures != 0) {
@@ -547,4 +550,61 @@ check_counts(void)
 	check_value("decisions short", 0U, g_counts.more_coefficients[2][0][0][0][5][1], 0U);
 	check_value("decisions short ended", 0U, g_counts.more_coefficients[2][0][0][0][5][0],
 	    (uint32_t)((1744U + 2U * 2304U + 5U * 16U + 12U) / 4U * 3U + 1U));
+}
+
+/* The push buffer of one picture, every address different. */
+static void
+check_push(void)
+{
+	static const uint32_t words[40] = {
+		0x20018080U, 0x00000009U,		/* the application */
+		0x20018100U, 0x00000059U,		/* the control word */
+		0x20018103U, 0x00000007U,		/* the picture index */
+		0x20018101U, 0x12345678U,		/* the picture structure */
+		0x20018102U, 0x00000022U,		/* the bitstream */
+		0x20018109U, 0x00000033U,		/* the status */
+		0x20018170U, 0x00000044U,		/* the probabilities */
+		0x20018171U, 0x00000055U,		/* the counts */
+		0x20018172U, 0x00000066U,		/* the map read */
+		0x20018173U, 0x00000077U,		/* the map written */
+		0x20018174U, 0x00000088U,		/* the tiles */
+		0x20018175U, 0x00000099U,		/* the motion written */
+		0x20018176U, 0x000000aaU,		/* the motion read */
+		0x20018177U, 0x000000bbU,		/* the filter buffer */
+		0x2004810cU, 0x00000100U, 0x00000101U, 0x00000102U, 0x00000103U,
+		0x2004811dU, 0x00000200U, 0x00000201U, 0x00000202U, 0x00000203U,
+		0x200180c0U, 0x00000000U,		/* the start */
+	};
+	struct nvrtx_nvdec_frame frame;
+	struct nvrtx_nvdec_vp9_frame vp9;
+	uint8_t push[NVRTX_NVDEC_DECODE_PUSH_BYTES];
+	uint32_t index;
+	size_t length;
+
+	memset(&frame, 0, sizeof(frame));
+	frame.pic = 0x1234567800ULL;
+	frame.bitstream = 0x2200ULL;
+	frame.status = 0x3300ULL;
+	frame.serial = 7U;
+	for (index = 0U; index < NVRTX_NVDEC_VP9_SURFACES; index++) {
+		frame.luma[index] = 0x10000ULL + index * 0x100ULL;
+		frame.chroma[index] = 0x20000ULL + index * 0x100ULL;
+	}
+
+	vp9.probabilities = 0x4400ULL;
+	vp9.counts = 0x5500ULL;
+	vp9.map_read = 0x6600ULL;
+	vp9.map_write = 0x7700ULL;
+	vp9.tiles = 0x8800ULL;
+	vp9.motion_write = 0x9900ULL;
+	vp9.motion_read = 0xaa00ULL;
+	vp9.filter = 0xbb00ULL;
+
+	memset(push, 0xaa, sizeof(push));
+	length = nvrtx_nvdec_push_vp9(push, &frame, &vp9);
+	check_value("push length", 0U, (uint32_t)length, 160U);
+	for (index = 0U; index < 40U; index++)
+		check_value("push word", index, nvrtx_get32(push, index * 4U), words[index]);
+	for (index = 160U; index < sizeof(push); index++)
+		check_value("push past the end", index, push[index], 0xaaU);
 }
