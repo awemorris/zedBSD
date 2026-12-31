@@ -2680,6 +2680,7 @@ behaves like the desktop. sessiond starts it like this:
    | `AUTH name style`, then the secret on the next line (for `recovery`, the code) | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
+   | `LOCKED` | none. Said once, after `OK` only, when the person asks for a lock while the session is starting (Super+L, the lid, a sleep): sessiond has the session start locked |
    | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
 
    For `POWER poweroff` and `POWER reboot` sessiond starts no program: it asks
@@ -2759,7 +2760,9 @@ After `OK`, sessiond starts the user's session as that user: another
 compositor with a control socket pair as descriptor 3. The greeter keeps the
 screen ("Starting session") until the new compositor says `READY`; then
 sessiond has the greeter give the display back and end. The text console is
-never shown in between.
+never shown in between. sessiond goes on opening the input devices the two
+compositors ask for while it waits for these, and does not wait for the
+greeter's process to end.
 
 The session compositor uses its control socket for its requests. Those about
 signing in, and two others:
@@ -2780,6 +2783,7 @@ signing in, and two others:
 | `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
 | `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
 | `LOGOUT` | End the session and hand the display to a new greeter. |
+| `LOCK` (sent by sessiond, before `GO`) | The session is to lock at once: the person asked for it on the login screen, or the session that crashed was locked. |
 | `SERVICE name on\|off\|status` | A system service the Sharing page controls (sshd only; root or wheel). |
 
 The socket pairs are created by sessiond when it starts each process. No

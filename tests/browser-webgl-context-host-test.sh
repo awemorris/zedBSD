@@ -5,7 +5,8 @@
 # where getContext gives null without a wait; and with a GPU (--gpu-first), where the context works.
 # tests/browser-webgl/paint.html is drawn on the GPU, without and with the view's own threads, and its pixels are read.
 # tests/browser-webgl/leave.html checks a context whose frame went and many contexts let go, and
-# tests/browser-webgl/turns.html one that a frame's thread and the page's take turns with.  The runs with a GPU are
+# tests/browser-webgl/turns.html one that a frame's thread and the page's take turns with.  tests/browser-webgl/frames.html
+# has more frames with contexts than a process has sessions.  The other runs with a GPU are
 # repeated as the collector moves every young cell.  A page prints WEBGL PASS name or WEBGL FAIL name why on the
 # console and WEBGL DONE when it ran to the end.  The Khronos validation layer is turned on when the host has it, and a
 # validation message fails the test.  The files in WORK_DIR are written over, and none is removed.
@@ -66,7 +67,7 @@ render() {
 	run=$1
 	page=$2
 	shift 2
-	(cd "$work" && timeout 600 "$browser" "$@" --settle-ms=500 --output="$run.ppm" --width=200 --height=120 \
+	(cd "$work" && timeout 600 "$browser" "$@" --settle-ms="${settle:-500}" --output="$run.ppm" --width=200 --height=120 \
 		"$root/tests/browser-webgl/$page.html" >"$run.out" 2>"$run.log")
 }
 
@@ -135,6 +136,21 @@ for threads in one own; do
 		fi
 	)
 	judge turns-$threads $? turns
+done
+
+# Ten frames of one origin with a context each, and the contexts they made let go before and after the frames went.
+for threads in one own; do
+	(
+		BROWSER_WEBGL=1
+		settle=20000
+		export BROWSER_WEBGL
+		if [ "$threads" = own ]; then
+			render frames-$threads frames --render --async --gpu-first --threads
+		else
+			render frames-$threads frames --render --async --gpu-first
+		fi
+	)
+	judge frames-$threads $? frames
 done
 
 # Reads the pixels of paint.html's picture at the middle of each canvas.

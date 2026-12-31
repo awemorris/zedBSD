@@ -25,7 +25,7 @@
 #include <pthread.h>
 
 /*
- * One origin's drawing on one thread.  It lives while it is held (opens not
+ * One origin's drawing for one agent.  It lives while it is held (opens not
  * yet closed) or a context of it does.  A lost session stays for its
  * contexts; once nothing holds it, a new open makes another.
  */
@@ -35,10 +35,10 @@ struct webgl_session {
 	EGLConfig config;
 	EGLSurface surface;
 
-	/* The maker of the images, the origin's own copy and the one thread that draws. */
+	/* The maker of the images, the origin's own copy and the agent whose threads draw, one at a time (only compared, never read). */
 	struct gpu_share *share;
 	char *origin;
-	pthread_t thread;
+	const void *agent;
 
 	/* Its place in the table, the opens not yet closed and the contexts alive. */
 	unsigned slot;

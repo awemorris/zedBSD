@@ -178,6 +178,7 @@ enum computed_property {
 	COMPUTED_TEXT_EMPHASIS_POSITION,
 	COMPUTED_WRITING_MODE,
 	COMPUTED_TEXT_ORIENTATION,
+	COMPUTED_TEXT_COMBINE_UPRIGHT,
 	COMPUTED_UNICODE_BIDI,
 	COMPUTED_GRID_TEMPLATE_ROWS,
 	COMPUTED_GRID_AUTO_FLOW,
@@ -832,6 +833,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
+	{ "text-combine-upright", COMPUTED_TEXT_COMBINE_UPRIGHT },
 	{ "unicode-bidi", COMPUTED_UNICODE_BIDI },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "white-space-collapse", COMPUTED_WHITE_SPACE_COLLAPSE },
@@ -1143,6 +1145,9 @@ static const char *const computed_font_kernings[] = { "auto", "normal", "none" }
 
 /* The text orientation names, by enum css_text_orientation. */
 static const char *const computed_text_orientations[] = { "mixed", "upright", "sideways" };
+
+/* The text combine names, by enum css_text_combine. */
+static const char *const computed_text_combines[] = { "none", "all" };
 
 /* The canonical cursor names, indexed by enum css_cursor for computed serialization. */
 static const char *const computed_cursors[] = {
@@ -6418,6 +6423,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_ORIENTATION:
 		error = computed_name(computed_text_orientations, 3, style->text_orientation, out);
+		break;
+	case COMPUTED_TEXT_COMBINE_UPRIGHT:
+		error = computed_name(computed_text_combines, 2, style->text_combine, out);
 		break;
 	case COMPUTED_UNICODE_BIDI:
 		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);

@@ -163,24 +163,32 @@ rdp_clip_feed(
 		/* Only a server sends it, so the server's side does not take it. */
 		if (bad == 0 && clip->server == 0)
 			error = take_monitor_ready(clip);
+
 		break;
 	case CLIP_MSG_CAPS:
+		/* Reads what the other side can do. */
 		if (bad == 0)
 			take_caps(clip, body, body_len);
+
 		break;
 	case CLIP_MSG_FORMAT_LIST:
+		/* A list is answered even when it is wrong. */
 		error = take_format_list(clip, body, body_len, bad);
 		break;
 	case CLIP_MSG_FORMAT_LIST_RESPONSE:
 		/* A refused list leaves the other side with nothing of ours. */
 		if (bad == 0 && (flags & CLIP_RESPONSE_FAIL) != 0U)
 			clip->local_text = 0;
+
 		break;
 	case CLIP_MSG_DATA_REQUEST:
+		/* Takes a request for the text held. */
 		if (bad == 0)
 			error = take_data_request(clip, body, body_len);
+
 		break;
 	case CLIP_MSG_DATA_RESPONSE:
+		/* Takes the answer to our request, even a wrong one. */
 		error = take_data_response(clip, (uint16_t)flags, body, body_len, bad);
 		break;
 	default:
@@ -209,6 +217,8 @@ rdp_clip_offer(
 	clip->local_text = 0;
 	if (has_text != 0)
 		clip->local_text = 1;
+
+	/* Says nothing before the channel is ready. */
 	if (clip->ready == 0)
 		return RDP_OK;
 
@@ -285,6 +295,8 @@ rdp_clip_send(
 			error = send_message(clip, CLIP_MSG_DATA_RESPONSE, CLIP_RESPONSE_FAIL, NULL, 0U);
 		}
 	}
+
+	/* Erases the response: the text may be a password. */
 	rdp_buf_wipe(&response);
 
 	/* Reports a send that failed. */
@@ -322,6 +334,8 @@ send_message(
 	/* Hands the message to the channel. */
 	if (error == RDP_OK)
 		error = clip->ops->send(clip->ctx, msg.data, msg.len);
+
+	/* Frees the message and reports a send that failed. */
 	rdp_buf_free(&msg);
 	if (error != RDP_OK)
 		return error;
@@ -371,6 +385,8 @@ send_format_list(
 		if (clip->long_names != 0)
 			len = 6U;
 	}
+
+	/* Sends the list. */
 	error = send_message(clip, CLIP_MSG_FORMAT_LIST, 0U, entry, len);
 	if (error != RDP_OK)
 		return error;
@@ -429,6 +445,8 @@ take_monitor_ready(
 	error = send_format_list(clip);
 	if (error != RDP_OK)
 		return error;
+
+	/* Tells the owner that the clipboard is ready. */
 	clip->ops->ready(clip->ctx);
 
 	/* Succeeded: the clipboard is in use. */
@@ -461,17 +479,23 @@ take_caps(
 	for (i = 0U; i < sets; i++) {
 		if (len - at < 4U)
 			break;
+
+		/* Reads the set's type and length. */
 		type = get_u16(body + at);
 		set_len = get_u16(body + at + 2U);
 
 		/* A set shorter than its own header, or longer than what is left, ends the walk. */
 		if (set_len < 4U || set_len > len - at)
 			break;
+
+		/* Looks for the long-name flag in the general set. */
 		if (type == CLIP_CAPSTYPE_GENERAL && set_len >= CLIP_CAPS_GENERAL_SIZE) {
 			flags = get_u32(body + at + 8U);
 			if ((flags & CLIP_USE_LONG_NAMES) != 0U)
 				clip->long_names = 1;
 		}
+
+		/* Goes on to the next set. */
 		at += set_len;
 	}
 }
@@ -494,6 +518,8 @@ take_format_list(
 	readable = 0;
 	if (bad == 0)
 		readable = read_format_list(clip, body, len, &has_text);
+
+	/* Refuses a list that could not be read. */
 	response = CLIP_RESPONSE_OK;
 	if (readable == 0) {
 		response = CLIP_RESPONSE_FAIL;
@@ -513,8 +539,12 @@ take_format_list(
 			if (error != RDP_OK)
 				return error;
 		}
+
+		/* Tells the owner that the clipboard is ready. */
 		clip->ops->ready(clip->ctx);
 	}
+
+	/* Tells the owner whether the other side holds text. */
 	clip->ops->offer(clip->ctx, has_text);
 
 	/* Succeeded: the offer is taken. */
@@ -540,11 +570,15 @@ read_format_list(
 	if (clip->long_names == 0) {
 		if (len % CLIP_SHORT_ENTRY_SIZE != 0U)
 			return 0;
+
+		/* Looks for the Unicode text format among the entries. */
 		for (at = 0U; at < len; at += CLIP_SHORT_ENTRY_SIZE) {
 			format = get_u32(body + at);
 			if (format == CLIP_FORMAT_UNICODETEXT)
 				*has_text = 1;
 		}
+
+		/* Succeeded: the entries are whole. */
 		return 1;
 	}
 
@@ -553,11 +587,15 @@ read_format_list(
 	while (at < len) {
 		if (len - at < 4U)
 			return 0;
+
+		/* Reads the format ID, then skips its name. */
 		format = get_u32(body + at);
 		at += 4U;
 		do {
 			if (len - at < 2U)
 				return 0;
+
+			/* Takes one code unit of the name. */
 			unit = get_u16(body + at);
 			at += 2U;
 		} while (unit != 0U);
@@ -582,12 +620,16 @@ take_data_request(
 	/* A request without a format says nothing. */
 	if (len < 4U)
 		return RDP_OK;
+
+	/* Reads the format asked for. */
 	format = get_u32(body);
 
 	/* Only the text held is given, and only a few requests may wait for it. */
 	if (format == CLIP_FORMAT_UNICODETEXT && clip->local_text != 0 && clip->wanted < CLIP_WANTED_MAX) {
 		clip->wanted++;
 		clip->ops->request(clip->ctx);
+
+		/* Succeeded: the owner answers the request. */
 		return RDP_OK;
 	}
 
@@ -622,6 +664,8 @@ take_data_response(
 		error = send_data_request(clip);
 		if (error != RDP_OK)
 			return error;
+
+		/* Succeeded: the request went out again. */
 		return RDP_OK;
 	}
 
@@ -664,6 +708,8 @@ deliver_text(
 	error = RDP_ERR_NOMEM;
 	if (size <= CLIP_DATA_MAX)
 		error = rdp_buf_reserve(&text, size + 1U);
+
+	/* Reports no text when none can be held. */
 	if (error != RDP_OK) {
 		clip->ops->text(clip->ctx, NULL, 0U);
 		return;
@@ -703,6 +749,8 @@ build_text_response(
 	error = rdp_buf_reserve(out, CLIP_HEADER_SIZE + size + 2U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the header, the converted text and its terminator. */
 	data = out->data;
 	put_u16(data, CLIP_MSG_DATA_RESPONSE);
 	put_u16(data + 2U, CLIP_RESPONSE_OK);
@@ -734,6 +782,7 @@ text_to_utf8(
 	size_t count;
 	uint8_t encoded[4];
 
+	/* Counts the whole code units. */
 	units = len / 2U;
 	used = 0U;
 
@@ -752,6 +801,8 @@ text_to_utf8(
 		if (code == '\r') {
 			if (next == '\n')
 				continue;
+
+			/* A lone CR becomes the line end itself. */
 			code = '\n';
 		}
 
@@ -783,8 +834,12 @@ text_to_utf8(
 			encoded[3] = (uint8_t)(0x80U | (code & 0x3FU));
 			count = 4U;
 		}
+
+		/* Writes the bytes, unless only measuring. */
 		if (out != NULL)
 			memcpy(out + used, encoded, count);
+
+		/* Counts the bytes. */
 		used += count;
 	}
 
@@ -811,6 +866,7 @@ text_to_utf16(
 	size_t i;
 	int after_cr;
 
+	/* Starts at the first byte, with no CR before it. */
 	at = 0U;
 	used = 0U;
 	after_cr = 0;
@@ -831,6 +887,8 @@ text_to_utf16(
 			units[1] = 0xDC00U | ((code - 0x10000U) & 0x3FFU);
 			count = 2U;
 		}
+
+		/* Remembers a CR, so that the LF after it is not given another. */
 		after_cr = 0;
 		if (code == '\r')
 			after_cr = 1;
@@ -839,6 +897,8 @@ text_to_utf16(
 		for (i = 0U; i < count; i++) {
 			if (out != NULL)
 				put_u16(out + used, units[i]);
+
+			/* Counts the unit's two bytes. */
 			used += 2U;
 		}
 	}
@@ -889,6 +949,8 @@ decode_utf8(
 			*code = CLIP_REPLACEMENT;
 			return at;
 		}
+
+		/* Takes the six bits of the continuation byte. */
 		value = (value << 6) | (text[at] & 0x3FU);
 	}
 
@@ -897,6 +959,8 @@ decode_utf8(
 		*code = CLIP_REPLACEMENT;
 		return 1U;
 	}
+
+	/* Gives the character. */
 	*code = value;
 
 	/* Succeeded: one character. */
@@ -908,6 +972,7 @@ static uint32_t
 get_u16(
 	const uint8_t *data)
 {
+	/* The two bytes as one number. */
 	return (uint32_t)data[0] | ((uint32_t)data[1] << 8);
 }
 
@@ -916,6 +981,7 @@ static uint32_t
 get_u32(
 	const uint8_t *data)
 {
+	/* The four bytes as one number. */
 	return (uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
@@ -925,6 +991,7 @@ put_u16(
 	uint8_t *out,
 	uint32_t value)
 {
+	/* The low byte first. */
 	out[0] = (uint8_t)value;
 	out[1] = (uint8_t)(value >> 8);
 }
@@ -935,6 +1002,7 @@ put_u32(
 	uint8_t *out,
 	uint32_t value)
 {
+	/* The low byte first. */
 	out[0] = (uint8_t)value;
 	out[1] = (uint8_t)(value >> 8);
 	out[2] = (uint8_t)(value >> 16);
