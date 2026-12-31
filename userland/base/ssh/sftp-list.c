@@ -109,10 +109,20 @@ sftp_list_command(
 	failed = sftp_command_flags("ls", words, &index, LIST_FLAGS, seen, sizeof(seen));
 	if (failed != 0)
 		return SFTP_FAILED;
+
+	/* -a shows the hidden names; -l and -n give the long form. */
 	found = strchr(seen, 'a');
-	all = found != NULL;
+	all = 0;
+	if (found != NULL)
+		all = 1;
+
+	/* The long form. */
 	found = strchr(seen, 'l');
-	longs = found != NULL;
+	longs = 0;
+	if (found != NULL)
+		longs = 1;
+
+	/* -n is a long form too. */
 	found = strchr(seen, 'n');
 	if (found != NULL)
 		longs = 1;
@@ -125,6 +135,8 @@ sftp_list_command(
 			list_sort(&items, seen);
 			list_print(&items, seen);
 		}
+
+		/* The listing is done with. */
 		list_free(&items);
 		return result;
 	}
@@ -133,10 +145,14 @@ sftp_list_command(
 	error = sftp_path_pattern(session, words->pattern[index], pattern, sizeof(pattern));
 	if (error == 0)
 		error = sftp_path_absolute(session, words->literal[index], literal, sizeof(literal));
+
+	/* A path too long ends the command. */
 	if (error != 0) {
 		fprintf(stderr, "%s\n", strerror(error));
 		return SFTP_FAILED;
 	}
+
+	/* The names the pattern matches. */
 	memset(&matches, 0, sizeof(matches));
 	error = xfer_remote_glob(session->link, pattern, &matches);
 	if (error == ENOENT) {
@@ -147,9 +163,12 @@ sftp_list_command(
 		fprintf(stderr, "\" not found\n");
 		return SFTP_FAILED;
 	}
+
+	/* Another failure of the server. */
 	if (error != 0) {
 		xfer_list_free(&matches);
-		return sftp_remote_failure(session, error, "Can't ls", literal);
+		result = sftp_remote_failure(session, error, "Can't ls", literal);
+		return result;
 	}
 
 	/* One directory is listed; anything else is shown itself. */
@@ -159,12 +178,16 @@ sftp_list_command(
 		if (error == 0)
 			directory = list_is_directory(&attrs);
 	}
+
+	/* The lines of the directory, or of what matched. */
 	if (directory) {
 		prefix = list_from_here(session, matches.entries[0].name);
 		result = list_directory(session, matches.entries[0].name, prefix, all, &items);
 	} else {
 		result = list_matches(session, &matches, longs, &items);
 	}
+
+	/* A listing that was taken is shown. */
 	if (result == SFTP_DONE) {
 		list_sort(&items, seen);
 		list_print(&items, seen);
@@ -176,9 +199,17 @@ sftp_list_command(
 		if (result == SFTP_DONE)
 			result = SFTP_FAILED;
 	}
+
+	/* Releases both. */
 	list_free(&items);
 	xfer_list_free(&matches);
-	return result;
+
+	/* The listing or a name failed. */
+	if (result != SFTP_DONE)
+		return result;
+
+	/* Succeeded: listed. */
+	return SFTP_DONE;
 }
 
 /* Takes the entries of a directory, each shown after prefix. */
@@ -195,6 +226,7 @@ list_directory(
 	char shown[2U * XFER_PATH_MAX + 2U];
 	size_t index;
 	size_t length;
+	int result;
 	int error;
 
 	/* Asks the server. */
@@ -202,13 +234,16 @@ list_directory(
 	error = xfer_remote_list(session->link, directory, &entries);
 	if (error != 0) {
 		xfer_list_free(&entries);
-		return sftp_remote_failure(session, error, "Can't ls", directory);
+		result = sftp_remote_failure(session, error, "Can't ls", directory);
+		return result;
 	}
 
 	/* The prefix, with a "/" after it unless it is empty or ends in one. */
 	length = strlen(prefix);
 	if (length > XFER_PATH_MAX)
 		length = XFER_PATH_MAX;
+
+	/* Every line starts with the prefix. */
 	memcpy(shown, prefix, length);
 	if (length > 0 && shown[length - 1U] != '/')
 		shown[length++] = '/';
@@ -216,10 +251,16 @@ list_directory(
 	/* Every entry, the hidden ones only with -a. */
 	for (index = 0; index < entries.count; index++) {
 		entry = &entries.entries[index];
-		if (!all && entry->name_size > 0 && entry->name[0] == '.')
+		if (!all &&
+		    entry->name_size > 0 &&
+		    entry->name[0] == '.')
 			continue;
+
+		/* A name too long for the room is left out. */
 		if (entry->name_size > XFER_PATH_MAX)
 			continue;
+
+		/* The line is the prefix and the name. */
 		memcpy(shown + length, entry->name, entry->name_size);
 		error = list_add(items, shown, length + entry->name_size, entry->name_size, entry->long_name, entry->long_size, &entry->attrs);
 		if (error != 0) {
@@ -265,11 +306,15 @@ list_matches(
 		length = strlen(shown);
 		if (length > XFER_PATH_MAX)
 			continue;
+
+		/* A directory shown among several names gets a "/". */
 		memcpy(marked, shown, length);
 		attrs = matches->entries[index].attrs;
 		directory = list_is_directory(&attrs);
 		if (directory && matches->count > 1U)
 			marked[length++] = '/';
+
+		/* The line is kept with its own name at its end. */
 		xfer_last_name(shown, &name, &name_size);
 		error = list_add(items, marked, length, name_size, NULL, 0, &attrs);
 		if (error != 0) {
@@ -281,13 +326,23 @@ list_matches(
 		/* The long line comes from the listing of the file's directory. */
 		if (!longs)
 			continue;
+
+		/* The line just added. */
 		item = &items->items[items->count - 1U];
 		result = list_long_name(session, matches->entries[index].name, &parent, parent_path, item);
 		if (result != SFTP_DONE)
 			break;
 	}
+
+	/* The last directory listed is no longer needed. */
 	xfer_list_free(&parent);
-	return result;
+
+	/* A long line or the memory failed. */
+	if (result != SFTP_DONE)
+		return result;
+
+	/* Succeeded: the lines are taken. */
+	return SFTP_DONE;
 }
 
 /* Gives item the server's long line of path, keeping the last directory listed in parent. */
@@ -306,6 +361,7 @@ list_long_name(
 	size_t name_size;
 	size_t length;
 	size_t index;
+	int result;
 	int same;
 	int error;
 
@@ -313,9 +369,13 @@ list_long_name(
 	slash = strrchr(path, '/');
 	if (slash == NULL)
 		return SFTP_DONE;
+
+	/* A path right under "/" keeps that "/" as its directory. */
 	length = (size_t)(slash - path);
 	if (length == 0)
 		length = 1U;
+
+	/* Splits the two. */
 	memcpy(directory, path, length);
 	directory[length] = '\0';
 	name = slash + 1;
@@ -327,18 +387,30 @@ list_long_name(
 		xfer_list_free(parent);
 		memcpy(parent_path, directory, length + 1U);
 		error = xfer_remote_list(session->link, directory, parent);
-		if (error == EPIPE)
-			return sftp_remote_failure(session, error, "Can't ls", directory);
+		if (error == EPIPE) {
+			result = sftp_remote_failure(session, error, "Can't ls", directory);
+			return result;
+		}
 	}
 
 	/* Takes the line of the same name, when the listing has one. */
 	for (index = 0; index < parent->count; index++) {
 		entry = &parent->entries[index];
-		if (entry->name_size != name_size || memcmp(entry->name, name, name_size) != 0)
+		if (entry->name_size != name_size)
 			continue;
+
+		/* Of the same bytes. */
+		same = memcmp(entry->name, name, name_size);
+		if (same != 0)
+			continue;
+
+
+		/* A line the memory cannot hold is left to the attributes. */
 		item->long_name = malloc(entry->long_size + 1U);
 		if (item->long_name == NULL)
 			return SFTP_DONE;
+
+		/* Copies it without a NUL; its size travels with it. */
 		memcpy(item->long_name, entry->long_name, entry->long_size);
 		item->long_size = entry->long_size;
 		break;
@@ -369,6 +441,8 @@ list_add(
 		grown = realloc(items->items, capacity * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
+
+		/* The larger array is the listing's now. */
 		items->items = grown;
 		items->capacity = capacity;
 	}
@@ -379,6 +453,8 @@ list_add(
 	item->shown = malloc(shown_size + 1U);
 	if (item->shown == NULL)
 		return ENOMEM;
+
+	/* Keeps what is shown, ended. */
 	memcpy(item->shown, shown, shown_size);
 	item->shown[shown_size] = '\0';
 	item->shown_size = shown_size;
@@ -389,9 +465,13 @@ list_add(
 			free(item->shown);
 			return ENOMEM;
 		}
+
+		/* The server's line too. */
 		memcpy(item->long_name, long_name, long_size);
 		item->long_size = long_size;
 	}
+
+	/* The attributes and the count. */
 	item->attrs = *attrs;
 	items->count++;
 
@@ -411,6 +491,8 @@ list_free(
 		free(items->items[index].shown);
 		free(items->items[index].long_name);
 	}
+
+	/* Then the array. */
 	free(items->items);
 	memset(items, 0, sizeof(*items));
 }
@@ -426,13 +508,19 @@ list_from_here(
 
 	/* "/" is the start of every path. */
 	length = strlen(session->pwd);
-	if (length == 1U && path[0] == '/' && path[1] != '\0')
+	if (length == 1U &&
+	    path[0] == '/' &&
+	    path[1] != '\0')
 		return path + 1;
 
 	/* Takes off the current directory and its "/". */
 	same = strncmp(path, session->pwd, length);
-	if (same == 0 && path[length] == '/' && path[length + 1U] != '\0')
+	if (same == 0 &&
+	    path[length] == '/' &&
+	    path[length + 1U] != '\0')
 		return path + length + 1U;
+
+	/* The current directory itself is shown as nothing. */
 	if (same == 0 && path[length] == '\0')
 		return "";
 
@@ -448,7 +536,13 @@ list_is_directory(
 	/* The type travels in the permissions. */
 	if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) == 0)
 		return 0;
-	return S_ISDIR((mode_t)attrs->permissions);
+
+	/* A directory. */
+	if (S_ISDIR((mode_t)attrs->permissions))
+		return 1;
+
+	/* Succeeded: anything else. */
+	return 0;
 }
 
 /* Sorts by name, or with -S by size or with -t by time; -r turns the order round; -f leaves it. */
@@ -466,19 +560,27 @@ list_sort(
 	found = strchr(seen, 'f');
 	if (found != NULL || items->count == 0)
 		return;
+
+	/* By name, unless -t or -S say otherwise; -S wins over -t. */
 	compare = list_by_name;
 	found = strchr(seen, 't');
 	if (found != NULL)
 		compare = list_by_time;
+
+	/* By size. */
 	found = strchr(seen, 'S');
 	if (found != NULL)
 		compare = list_by_size;
+
+	/* Orders the lines. */
 	qsort(items->items, items->count, sizeof(items->items[0]), compare);
 
 	/* -r. */
 	found = strchr(seen, 'r');
 	if (found == NULL)
 		return;
+
+	/* Swaps the ends toward the middle. */
 	for (index = 0; index < items->count / 2U; index++) {
 		swapped = items->items[index];
 		items->items[index] = items->items[items->count - 1U - index];
@@ -494,11 +596,15 @@ list_by_name(
 {
 	const struct list_item *one;
 	const struct list_item *other;
+	int order;
 
 	/* The strings are compared as they are. */
 	one = first;
 	other = second;
-	return strcmp(one->shown, other->shown);
+	order = strcmp(one->shown, other->shown);
+
+	/* Succeeded: their order. */
+	return order;
 }
 
 /* Orders two lines by size, the larger first. */
@@ -516,9 +622,15 @@ list_by_size(
 	other = second;
 	if (one->attrs.size > other->attrs.size)
 		return -1;
+
+	/* The smaller file comes after. */
 	if (one->attrs.size < other->attrs.size)
 		return 1;
+
+	/* Equal ones are ordered by name. */
 	result = list_by_name(first, second);
+
+	/* Succeeded: their order. */
 	return result;
 }
 
@@ -537,9 +649,15 @@ list_by_time(
 	other = second;
 	if (one->attrs.mtime > other->attrs.mtime)
 		return -1;
+
+	/* The older file comes after. */
 	if (one->attrs.mtime < other->attrs.mtime)
 		return 1;
+
+	/* Equal ones are ordered by name. */
 	result = list_by_name(first, second);
+
+	/* Succeeded: their order. */
 	return result;
 }
 
@@ -562,25 +680,39 @@ list_print(
 
 	/* The long form. */
 	found = strchr(seen, 'l');
-	longs = found != NULL;
+	longs = 0;
+	if (found != NULL)
+		longs = 1;
+
+	/* -n is a long form too. */
 	found = strchr(seen, 'n');
 	if (found != NULL)
 		longs = 1;
+
+	/* Printed so, there are no columns to work out. */
 	if (longs) {
 		for (index = 0; index < items->count; index++)
 			list_print_long(&items->items[index], seen);
+
+		/* All printed. */
 		return;
 	}
 
 	/* The widest name decides the columns. */
 	found = strchr(seen, '1');
-	one = found != NULL;
+	one = 0;
+	if (found != NULL)
+		one = 1;
+
+	/* The widest of what is shown. */
 	widest = 0;
 	for (index = 0; index < items->count; index++) {
 		width = xfer_name_width((const uint8_t *)items->items[index].shown, items->items[index].shown_size);
 		if (width > widest)
 			widest = width;
 	}
+
+	/* As many columns as the terminal holds, and at least one. */
 	columns = list_width() / (widest + LIST_GAP);
 	if (columns == 0 || one)
 		columns = 1;
@@ -596,6 +728,8 @@ list_print(
 			column = 0;
 			continue;
 		}
+
+		/* Fills to the next column. */
 		taken = xfer_name_width((const uint8_t *)item->shown, item->shown_size);
 		for (; taken < widest + LIST_GAP; taken++)
 			fputc(' ', stdout);
@@ -620,14 +754,27 @@ list_print_long(
 
 	/* The server's line ends with the name; what is shown takes its place. */
 	found = strchr(seen, 'n');
-	numeric = found != NULL;
+	numeric = 0;
+	if (found != NULL)
+		numeric = 1;
+
+	/* And -h sizes in units. */
 	found = strchr(seen, 'h');
-	human = found != NULL;
-	if (!numeric && !human && item->long_name != NULL && item->long_size >= item->name_size) {
+	human = 0;
+	if (found != NULL)
+		human = 1;
+
+	/* Neither asked for: the server's own line. */
+	if (!numeric &&
+	    !human &&
+	    item->long_name != NULL &&
+	    item->long_size >= item->name_size) {
 		prefix = item->long_size - item->name_size;
 		end = item->shown_size;
 		if (end > item->name_size && item->shown[end - 1U] == '/')
 			end--;
+
+		/* The server's line is split only when it ends with the name. */
 		same = memcmp(item->long_name + prefix, item->shown + end - item->name_size, item->name_size);
 		if (same == 0) {
 			xfer_print_name(stdout, (const uint8_t *)item->long_name, prefix);
@@ -635,6 +782,8 @@ list_print_long(
 		} else {
 			xfer_print_name(stdout, (const uint8_t *)item->long_name, item->long_size);
 		}
+
+		/* Ends the line. */
 		fputc('\n', stdout);
 		return;
 	}
@@ -662,6 +811,8 @@ list_mode(
 	memcpy(mode, "??????????", 11U);
 	if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) == 0)
 		return;
+
+	/* What the server said of the file. */
 	permissions = (mode_t)attrs->permissions;
 
 	/* The type. */
@@ -685,16 +836,22 @@ list_mode(
 		if ((permissions & (0400U >> bit)) != 0)
 			mode[1U + bit] = letters[bit];
 	}
+
+	/* The set-user-ID bit shows over the owner's execute. */
 	if ((permissions & S_ISUID) != 0) {
 		mode[3] = 'S';
 		if ((permissions & S_IXUSR) != 0)
 			mode[3] = 's';
 	}
+
+	/* The set-group-ID bit over the group's. */
 	if ((permissions & S_ISGID) != 0) {
 		mode[6] = 'S';
 		if ((permissions & S_IXGRP) != 0)
 			mode[6] = 's';
 	}
+
+	/* The sticky bit over the others'. */
 	if ((permissions & S_ISVTX) != 0) {
 		mode[9] = 'T';
 		if ((permissions & S_IXOTH) != 0)
@@ -723,9 +880,13 @@ list_time(
 		(void)snprintf(out, capacity, "?");
 		return;
 	}
+
+	/* A recent time shows the hour, another the year. */
 	format = "%b %d %H:%M";
 	if (when > now || now - when > (time_t)LIST_RECENT)
 		format = "%b %d  %Y";
+
+	/* The date, or "?" when it does not fit. */
 	length = strftime(out, capacity, format, parts);
 	if (length == 0) {
 		(void)snprintf(out, capacity, "?");
@@ -759,6 +920,8 @@ list_size(
 			(void)snprintf(out, capacity, "%sB", digits);
 		else
 			(void)snprintf(out, capacity, "%s", digits);
+
+		/* Small enough for one unit: the bytes themselves. */
 		return;
 	}
 
@@ -766,6 +929,8 @@ list_size(
 	scaled = size;
 	for (unit = 1U; unit < 6U && scaled / 1024U >= 1024U; unit++)
 		scaled /= 1024U;
+
+	/* The whole part of the largest unit and its tenth, rounded. */
 	number = scaled / 1024U;
 	fraction = (unsigned)((10U * (scaled % 1024U) + 512U) / 1024U);
 	if (fraction == 10U) {
@@ -777,10 +942,14 @@ list_size(
 	if (number >= 100U) {
 		if (fraction >= 5U)
 			number++;
+
+		/* The whole number alone. */
 		list_decimal(number, digits);
 		(void)snprintf(out, capacity, "%s%c", digits, units[unit]);
 		return;
 	}
+
+	/* With one decimal. */
 	list_decimal(number, digits);
 	(void)snprintf(out, capacity, "%s.%u%c", digits, fraction, units[unit]);
 }
@@ -803,6 +972,8 @@ list_decimal(
 	} while (value != 0);
 	for (index = 0; index < count; index++)
 		digits[index] = reversed[count - 1U - index];
+
+	/* Ends the string. */
 	digits[count] = '\0';
 }
 

@@ -72,6 +72,8 @@ xfer_list_add(
 	/* Refuses one more entry than the limit, or names past their limit. */
 	if (list->count >= XFER_LIST_ENTRIES_MAX)
 		return E2BIG;
+
+	/* Then the room the names have left. */
 	room = XFER_LIST_BYTES_MAX - list->name_bytes;
 	if (name_size > room || long_size > room - name_size)
 		return E2BIG;
@@ -82,6 +84,8 @@ xfer_list_add(
 		grown = realloc(list->entries, capacity * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
+
+		/* Takes the grown array. */
 		list->entries = grown;
 		list->capacity = capacity;
 	}
@@ -92,6 +96,8 @@ xfer_list_add(
 	entry->name = malloc(name_size + 1U);
 	if (entry->name == NULL)
 		return ENOMEM;
+
+	/* And the long name. */
 	entry->long_name = malloc(long_size + 1U);
 	if (entry->long_name == NULL) {
 		free(entry->name);
@@ -102,10 +108,14 @@ xfer_list_add(
 	/* Fills the entry. */
 	if (name_size > 0)
 		memcpy(entry->name, name, name_size);
+
+	/* Ends the name. */
 	entry->name[name_size] = '\0';
 	entry->name_size = name_size;
 	if (long_size > 0)
 		memcpy(entry->long_name, long_name, long_size);
+
+	/* Ends the long name. */
 	entry->long_name[long_size] = '\0';
 	entry->long_size = long_size;
 	entry->attrs = *attrs;
@@ -126,17 +136,23 @@ xfer_remote_stat(
 	int follow,
 	struct ssh_sftp_attrs *attrs)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
+	size_t length;
 	int queued;
 	int error;
 
 	/* Asks with STAT or LSTAT. */
 	memset(attrs, 0, sizeof(*attrs));
+	client = xfer_link_client(link);
+	length = strlen(path);
 	if (follow)
-		queued = sftp_client_stat(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+		queued = sftp_client_stat(client, (const uint8_t *)path, length, &id);
 	else
-		queued = sftp_client_lstat(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+		queued = sftp_client_lstat(client, (const uint8_t *)path, length, &id);
+
+	/* Waits for the server's attributes. */
 	error = remote_answer(link, queued, id, SSH_FXP_ATTRS, &reply);
 	if (error != 0)
 		return error;
@@ -155,9 +171,11 @@ xfer_remote_mkdir(
 	const char *path,
 	uint32_t mode)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	struct ssh_sftp_attrs attrs;
 	uint32_t id;
+	size_t length;
 	int queued;
 	int error;
 
@@ -165,7 +183,9 @@ xfer_remote_mkdir(
 	memset(&attrs, 0, sizeof(attrs));
 	attrs.flags = SSH_FILEXFER_ATTR_PERMISSIONS;
 	attrs.permissions = mode;
-	queued = sftp_client_mkdir(xfer_link_client(link), (const uint8_t *)path, strlen(path), &attrs, &id);
+	client = xfer_link_client(link);
+	length = strlen(path);
+	queued = sftp_client_mkdir(client, (const uint8_t *)path, length, &attrs, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -183,13 +203,17 @@ xfer_remote_setstat(
 	const char *path,
 	const struct ssh_sftp_attrs *attrs)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
+	size_t length;
 	int queued;
 	int error;
 
 	/* Sends SETSTAT. */
-	queued = sftp_client_setstat(xfer_link_client(link), (const uint8_t *)path, strlen(path), attrs, &id);
+	client = xfer_link_client(link);
+	length = strlen(path);
+	queued = sftp_client_setstat(client, (const uint8_t *)path, length, attrs, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -208,6 +232,7 @@ xfer_remote_realpath(
 	char *resolved,
 	size_t capacity)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	struct ssh_sftp_attrs attrs;
 	const uint8_t *name;
@@ -215,19 +240,24 @@ xfer_remote_realpath(
 	size_t name_size;
 	size_t long_size;
 	uint32_t id;
+	size_t length;
 	int queued;
 	int error;
 
 	/* Asks with REALPATH. */
-	queued = sftp_client_realpath(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+	client = xfer_link_client(link);
+	length = strlen(path);
+	queued = sftp_client_realpath(client, (const uint8_t *)path, length, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_NAME, &reply);
 	if (error != 0)
 		return error;
 
 	/* Takes the one name of the answer. */
-	error = sftp_client_name_next(xfer_link_client(link), &name, &name_size, &long_name, &long_size, &attrs);
+	error = sftp_client_name_next(client, &name, &name_size, &long_name, &long_size, &attrs);
 	if (error != 0 || name_size >= capacity)
 		return EPROTO;
+
+	/* Copies the name out. */
 	memcpy(resolved, name, name_size);
 	resolved[name_size] = '\0';
 
@@ -247,14 +277,18 @@ xfer_remote_open(
 	uint8_t *handle,
 	size_t *handle_size)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
+	size_t length;
 	int queued;
 	int error;
 
 	/* Sends OPEN. */
 	*handle_size = 0;
-	queued = sftp_client_open_file(xfer_link_client(link), (const uint8_t *)path, strlen(path), pflags, attrs, &id);
+	client = xfer_link_client(link);
+	length = strlen(path);
+	queued = sftp_client_open_file(client, (const uint8_t *)path, length, pflags, attrs, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_HANDLE, &reply);
 	if (error != 0)
 		return error;
@@ -277,6 +311,7 @@ xfer_remote_fstat(
 	size_t handle_size,
 	struct ssh_sftp_attrs *attrs)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
 	int queued;
@@ -284,7 +319,8 @@ xfer_remote_fstat(
 
 	/* Sends FSTAT. */
 	memset(attrs, 0, sizeof(*attrs));
-	queued = sftp_client_fstat(xfer_link_client(link), handle, handle_size, &id);
+	client = xfer_link_client(link);
+	queued = sftp_client_fstat(client, handle, handle_size, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_ATTRS, &reply);
 	if (error != 0)
 		return error;
@@ -304,13 +340,15 @@ xfer_remote_fsetstat(
 	size_t handle_size,
 	const struct ssh_sftp_attrs *attrs)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
 	int queued;
 	int error;
 
 	/* Sends FSETSTAT. */
-	queued = sftp_client_fsetstat(xfer_link_client(link), handle, handle_size, attrs, &id);
+	client = xfer_link_client(link);
+	queued = sftp_client_fsetstat(client, handle, handle_size, attrs, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -328,13 +366,15 @@ xfer_remote_close(
 	const uint8_t *handle,
 	size_t handle_size)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
 	int queued;
 	int error;
 
 	/* Sends CLOSE. */
-	queued = sftp_client_close_handle(xfer_link_client(link), handle, handle_size, &id);
+	client = xfer_link_client(link);
+	queued = sftp_client_close_handle(client, handle, handle_size, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -351,13 +391,17 @@ xfer_remote_remove(
 	struct xfer_link *link,
 	const char *path)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
+	size_t length;
 	int queued;
 	int error;
 
 	/* Sends REMOVE. */
-	queued = sftp_client_remove(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+	client = xfer_link_client(link);
+	length = strlen(path);
+	queued = sftp_client_remove(client, (const uint8_t *)path, length, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -374,13 +418,17 @@ xfer_remote_rmdir(
 	struct xfer_link *link,
 	const char *path)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
+	size_t length;
 	int queued;
 	int error;
 
 	/* Sends RMDIR. */
-	queued = sftp_client_rmdir(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+	client = xfer_link_client(link);
+	length = strlen(path);
+	queued = sftp_client_rmdir(client, (const uint8_t *)path, length, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -398,6 +446,7 @@ xfer_remote_rename(
 	const char *old_path,
 	const char *new_path)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
 	size_t old_size;
@@ -408,7 +457,8 @@ xfer_remote_rename(
 	/* Sends RENAME. */
 	old_size = strlen(old_path);
 	new_size = strlen(new_path);
-	queued = sftp_client_rename(xfer_link_client(link), (const uint8_t *)old_path, old_size, (const uint8_t *)new_path, new_size, &id);
+	client = xfer_link_client(link);
+	queued = sftp_client_rename(client, (const uint8_t *)old_path, old_size, (const uint8_t *)new_path, new_size, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -426,6 +476,7 @@ xfer_remote_symlink(
 	const char *target,
 	const char *link_path)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint32_t id;
 	size_t target_size;
@@ -436,7 +487,8 @@ xfer_remote_symlink(
 	/* Sends SYMLINK; the client puts the two in the order servers read. */
 	target_size = strlen(target);
 	link_size = strlen(link_path);
-	queued = sftp_client_symlink(xfer_link_client(link), (const uint8_t *)target, target_size, (const uint8_t *)link_path, link_size, &id);
+	client = xfer_link_client(link);
+	queued = sftp_client_symlink(client, (const uint8_t *)target, target_size, (const uint8_t *)link_path, link_size, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
 	if (error != 0)
 		return error;
@@ -454,9 +506,11 @@ xfer_remote_list(
 	const char *path,
 	struct xfer_list *list)
 {
+	struct sftp_client *client;
 	struct sftp_client_reply reply;
 	uint8_t handle[XFER_HANDLE_MAX];
 	size_t handle_size;
+	size_t length;
 	uint32_t id;
 	unsigned stops;
 	unsigned now;
@@ -466,16 +520,20 @@ xfer_remote_list(
 
 	/* Opens the directory. */
 	stops = xfer_link_stop_requests();
-	queued = sftp_client_opendir(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+	client = xfer_link_client(link);
+	length = strlen(path);
+	queued = sftp_client_opendir(client, (const uint8_t *)path, length, &id);
 	error = remote_answer(link, queued, id, SSH_FXP_HANDLE, &reply);
 	if (error != 0)
 		return error;
+
+	/* Keeps the handle, which the client has bounded. */
 	handle_size = reply.handle_size;
 	memcpy(handle, reply.handle, handle_size);
 
 	/* Reads until the end, an empty answer or a failure. */
 	for (;;) {
-		queued = sftp_client_readdir(xfer_link_client(link), handle, handle_size, &id);
+		queued = sftp_client_readdir(client, handle, handle_size, &id);
 		error = remote_answer(link, queued, id, SSH_FXP_NAME, &reply);
 		if (error == ENODATA) {
 			error = 0;
@@ -485,6 +543,8 @@ xfer_remote_list(
 		/* A failure or an answer with no names ends the listing. */
 		if (error != 0 || reply.count == 0)
 			break;
+
+		/* Keeps the entries of this answer. */
 		error = remote_take_entries(link, list);
 		if (error != 0)
 			break;
@@ -529,7 +589,11 @@ xfer_remote_match(
 
 	/* The name itself wins (scp). */
 	error = remote_match(link, pattern, list, 0);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the paths are in the list. */
+	return 0;
 }
 
 /*
@@ -545,7 +609,11 @@ xfer_remote_glob(
 
 	/* A wildcard is matched even when a name is written the same (sftp). */
 	error = remote_match(link, pattern, list, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the paths are in the list. */
+	return 0;
 }
 
 /*
@@ -586,12 +654,21 @@ remote_match(
 		quoted = 1;
 
 	/* A name that is there as written is taken as it is; a plain path reports its own failure. */
-	if (!as_glob || (!wildcard && !quoted)) {
+	if (!as_glob ||
+	    (!wildcard && !quoted)) {
 		error = xfer_remote_stat(link, pattern, 0, &attrs);
-		if (error == 0)
-			return xfer_list_add(list, (const uint8_t *)pattern, length, NULL, 0, &attrs);
+
+		/* The name as written is the one match. */
+		if (error == 0) {
+			error = xfer_list_add(list, (const uint8_t *)pattern, length, NULL, 0, &attrs);
+			return error;
+		}
+
+		/* A connection that ended or a signal ends the search. */
 		if (error == EPIPE || error == EINTR)
 			return error;
+
+		/* A plain path reports why it was not found. */
 		if (!wildcard && !quoted)
 			return error;
 	}
@@ -616,11 +693,15 @@ remote_match(
 		slash = strchr(start, '/');
 		if (slash == NULL)
 			slash = start + strlen(start);
+
+		/* Copies the component into a string of its own. */
 		memcpy(component, start, (size_t)(slash - start));
 		component[slash - start] = '\0';
 		rest = slash;
 		while (*rest == '/')
 			rest++;
+
+		/* Notes whether it is the last one. */
 		last = 0;
 		if (*rest == '\0')
 			last = 1;
@@ -630,17 +711,23 @@ remote_match(
 		error = remote_match_component(link, &bases, component, last, &matches);
 		if (bases.refused)
 			matches.refused = 1;
+
+		/* The matches take the place of the bases. */
 		xfer_list_free(&bases);
 		bases = matches;
 		start = rest;
 	}
 
 	/* A pattern ending in "/" names directories only. */
-	if (error == 0 && length > 0 && pattern[length - 1U] == '/') {
+	if (error == 0 &&
+	    length > 0 &&
+	    pattern[length - 1U] == '/') {
 		memset(&matches, 0, sizeof(matches));
 		error = remote_match_component(link, &bases, "", 1, &matches);
 		if (bases.refused)
 			matches.refused = 1;
+
+		/* The matches take the place of the bases. */
 		xfer_list_free(&bases);
 		bases = matches;
 	}
@@ -648,6 +735,8 @@ remote_match(
 	/* No match is the same as a name that is not there. */
 	if (error == 0 && bases.count == 0)
 		error = ENOENT;
+
+	/* The failure, and whether a name was refused, go to the caller. */
 	if (error != 0) {
 		list->refused = bases.refused;
 		xfer_list_free(&bases);
@@ -673,6 +762,8 @@ xfer_remote_status(
 	/* Only a status says how a request went. */
 	if (reply->error != 0 || reply->type != SSH_FXP_STATUS)
 		return EPROTO;
+
+	/* Keeps the words for a message. */
 	xfer_link_keep_status(link, reply->code, reply->message, reply->message_size);
 
 	/* Maps the codes of the protocol. */
@@ -712,7 +803,11 @@ xfer_remote_detail(
 	*size = 0;
 	if (link == NULL || error != EIO)
 		return NULL;
+
+	/* The words of the status kept. */
 	text = xfer_link_status_text(link, size);
+
+	/* Succeeded: the server's words, and their size. */
 	return text;
 }
 
@@ -734,12 +829,15 @@ remote_wait(
 			signals++;
 			if (signals >= REMOTE_GIVE_UP)
 				return EINTR;
+
 			continue;
 		}
 
 		/* A connection that ended has no answer. */
 		if (error != 0)
 			return error;
+
+		/* A reply to another request is passed over. */
 		if (reply->id == id)
 			return 0;
 	}
@@ -764,9 +862,13 @@ remote_answer(
 	xfer_link_keep_status(link, 0, NULL, 0);
 	if (queued != 0)
 		return queued;
+
+	/* Waits for the reply. */
 	error = remote_wait(link, id, reply);
 	if (error != 0)
 		return error;
+
+	/* The client found the reply wanting. */
 	if (reply->error != 0)
 		return reply->error;
 
@@ -775,6 +877,8 @@ remote_answer(
 		error = xfer_remote_status(link, reply);
 		if (error == 0 && type != SSH_FXP_STATUS)
 			return EPROTO;
+
+		/* What the status says, success included. */
 		return error;
 	}
 
@@ -792,6 +896,7 @@ remote_take_entries(
 	struct xfer_link *link,
 	struct xfer_list *list)
 {
+	struct sftp_client *client;
 	struct ssh_sftp_attrs attrs;
 	const uint8_t *name;
 	const uint8_t *long_name;
@@ -800,14 +905,20 @@ remote_take_entries(
 	int error;
 
 	/* Appends one entry after another until the reply is used up. */
+	client = xfer_link_client(link);
 	for (;;) {
-		error = sftp_client_name_next(xfer_link_client(link), &name, &name_size, &long_name, &long_size, &attrs);
+		error = sftp_client_name_next(client, &name, &name_size, &long_name, &long_size, &attrs);
 		if (error != 0)
-			return 0;
+			break;
+
+		/* Keeps the entry. */
 		error = xfer_list_add(list, name, name_size, long_name, long_size, &attrs);
 		if (error != 0)
 			return error;
 	}
+
+	/* Succeeded: every entry of the reply is in the list. */
+	return 0;
 }
 
 /* Matches one component below every base. */
@@ -832,10 +943,14 @@ remote_match_component(
 		now = xfer_link_stop_requests();
 		if (now != stops)
 			return EINTR;
+
+		/* Matches below one base. */
 		if (wildcard)
 			error = remote_match_directory(link, bases->entries[index].name, component, matches);
 		else
 			error = remote_match_literal(link, bases->entries[index].name, component, last, matches);
+
+		/* A failure ends the component. */
 		if (error != 0)
 			return error;
 	}
@@ -865,8 +980,13 @@ remote_match_directory(
 	opened = directory;
 	if (opened[0] == '\0')
 		opened = ".";
+
+	/* Lists it. */
 	error = xfer_remote_list(link, opened, &listing);
-	if (error == EPIPE || error == EINTR || error == E2BIG || error == ENOMEM) {
+	if (error == EPIPE ||
+	    error == EINTR ||
+	    error == E2BIG ||
+	    error == ENOMEM) {
 		xfer_list_free(&listing);
 		return error;
 	}
@@ -878,11 +998,17 @@ remote_match_directory(
 		usable = xfer_entry_name_check((const uint8_t *)entry->name, entry->name_size);
 		if (usable == EPROTO)
 			matches->refused = 1;
+
+		/* A name that cannot be used is passed over. */
 		if (usable != 0)
 			continue;
+
+		/* And one the component does not match. */
 		differs = fnmatch(component, entry->name, FNM_PERIOD);
 		if (differs != 0)
 			continue;
+
+		/* Adds the name under the directory. */
 		error = remote_add_path(matches, directory, entry->name, entry->name_size, &entry->attrs);
 	}
 
@@ -923,6 +1049,8 @@ remote_match_literal(
 		error = xfer_remote_stat(link, path, 0, &attrs);
 		if (error == EPIPE || error == EINTR)
 			return error;
+
+		/* A name that is not there is not a candidate. */
 		if (error != 0)
 			return 0;
 	}
@@ -954,6 +1082,8 @@ remote_add_path(
 	error = xfer_path_join(directory, name, name_size, path, sizeof(path));
 	if (error != 0)
 		return 0;
+
+	/* Adds the path. */
 	length = strlen(path);
 	error = xfer_list_add(list, (const uint8_t *)path, length, NULL, 0, attrs);
 	if (error != 0)
@@ -976,8 +1106,12 @@ remote_is_wildcard(
 		}
 
 		/* One of the three characters of a wildcard. */
-		if (*component == '*' || *component == '?' || *component == '[')
+		if (*component == '*' ||
+		    *component == '?' ||
+		    *component == '[')
 			return 1;
+
+		/* Passes over a plain character. */
 		component++;
 	}
 
@@ -998,6 +1132,8 @@ remote_unescape(
 	while (*component != '\0') {
 		if (*component == '\\' && component[1] != '\0')
 			component++;
+
+		/* Copies the character. */
 		literal[made] = *component;
 		made++;
 		component++;
@@ -1021,5 +1157,7 @@ remote_compare(
 	left = first;
 	right = second;
 	order = strcmp(left->name, right->name);
+
+	/* Succeeded: their order. */
 	return order;
 }

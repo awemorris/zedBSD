@@ -1434,7 +1434,8 @@ layout_multicol_cut(
 	result.float_count = flow.floats.count;
 	result.pieces = pieces.count > 0 ? wb_vector_at(&pieces, 0) : NULL;
 	multicol_apply(tree, box, &result, 0, 0, 0, 1, 0);
-	if (definite < 0)
+	/* The columns' height, which a box of a height of its own that aligns its content needs too. */
+	if (definite < 0 || layout_content_valign(box) >= 0)
 		box->height = cursor;
 
 done:

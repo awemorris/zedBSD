@@ -899,7 +899,7 @@ check_rest(
 	/* A source started is written from the next quantum, with nothing lost. */
 	count = fixture.output.count;
 	node = oscillator(fixture.context, 440.0, 0.0);
-	webaudio_live_stir(fixture.live);
+	webaudio_live_run(fixture.live, 1);
 	fixture_run(&fixture, 300, 1);
 	first = first_sound(&fixture.output, count);
 	ok = matches_sine(&fixture.output, first, 4800, 440.0, 100.0);
@@ -1280,7 +1280,7 @@ check_many(
 		}
 		webaudio_live_run(live, 1);
 		if (n % 3U == 0)
-			webaudio_live_stir(live);
+			webaudio_live_run(live, 1);
 		if (n % 7U == 0)
 			sleep_ms(1);
 		if (n % 5U == 0)

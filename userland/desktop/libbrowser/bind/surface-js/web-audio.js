@@ -437,6 +437,7 @@
       closing: false,
       failed: false,
       running: false,
+      stirring: false,
       waiting: [],
       turn: undefined,
       time: 0,
@@ -560,8 +561,6 @@
     if (context.closing || context.failed || !context.wanted || !context.attached() || !context.activated()) return;
     if (context.running && context.waiting.length === 0) return;
     if (!context.running) {
-      // The turn's currentTime is read before the thread may compute past it.
-      timeNow(context);
       if (host.liveOpen(context.handle) !== 0) {
         context.failed = true;
         waiting = context.waiting;
@@ -569,17 +568,33 @@
         rejectResumes(waiting, "Failed to execute 'resume' on 'AudioContext': The audio cannot be started.");
         return;
       }
-      host.liveRun(context.handle, 1);
       context.running = true;
     }
     waiting = context.waiting;
     context.waiting = [];
     context.support.post(function () { started(context, waiting); });
+    computeLater(context);
+  }
+
+  // Has the thread compute what was scheduled, once this task is over.  A context that begins to sound is computed
+  // far ahead at once; done earlier, what the task goes on to schedule from its currentTime would be in the past.
+  function computeLater(context) {
+    if (context.stirring) return;
+    context.stirring = true;
+    context.support.post(function () {
+      context.stirring = false;
+      if (context.running && !context.closing) host.liveRun(context.handle, 1);
+    });
+  }
+
+  // Calls back after the reactions of the promises just resolved.
+  function afterReactions(context, callback) {
+    context.support.then(new context.support.Promise(function (done) { done(); }), callback);
   }
 
   // statechange, after the reactions of the promises just resolved.
   function tellLater(context) {
-    context.support.then(new context.support.Promise(function (done) { done(); }), function () { tell(context, 'statechange'); });
+    afterReactions(context, function () { tell(context, 'statechange'); });
   }
 
   // context.resume() of an AudioContext: the promise waits until it runs.
@@ -1066,7 +1081,7 @@
     tell(context, 'statechange');
   }
 
-  // The end of a context's computing: closed, then the promise kept with the buffer and complete fired with it.
+  // The end of a context's computing: closed, the promise kept with the buffer, then statechange and complete.
   function deliverEnd(context) {
     var object = create(host.prototype('AudioBuffer'));
     var resolve = context.resolve;
@@ -1075,9 +1090,11 @@
     context.rendered = null;
     context.resolve = null;
     context.state = 'closed';
-    tell(context, 'statechange');
     resolve(object);
-    support.fireAt(context.object, host.completionEvent({ __proto__: null, renderedBuffer: object }), 'complete');
+    afterReactions(context, function () {
+      tell(context, 'statechange');
+      support.fireAt(context.object, host.completionEvent({ __proto__: null, renderedBuffer: object }), 'complete');
+    });
   }
 
   // A task of the engine's news of a context: the sources' ends first, then the blocks of the script processors, then
@@ -1140,7 +1157,7 @@
     context = node.context;
     context.sounding[node.tag] = node;
     if (context.offline) return;
-    host.liveStir(context.handle);
+    computeLater(context);
     hold(context);
   }
 
@@ -1284,10 +1301,10 @@
     if (!node.context.offline) sourceStarted(node.context);
   }
 
-  // A source of an AudioContext was started: it runs the context if it may, and is looked at at once.
+  // A source of an AudioContext was started: it runs the context if it may, and is computed after this task.
   function sourceStarted(context) {
     consider(context);
-    host.liveStir(context.handle);
+    computeLater(context);
     hold(context);
   }
 
@@ -2113,7 +2130,10 @@
     AudioParam: {
       get_value: function (receiver) {
         var param = need(receiver, 'param');
-        return host.paramRead(param.node.handle, param.index);
+        var value = host.paramRead(param.node.handle, param.index);
+        if (param.least !== undefined && value < param.least) return param.least;
+        if (param.most !== undefined && value > param.most) return param.most;
+        return value;
       },
       set_value: function (receiver, value) {
         var told = "Failed to set the 'value' property on 'AudioParam': ";

@@ -804,6 +804,7 @@ check_same_time(
 	struct webaudio_graph *graph;
 	struct webaudio_param *param;
 	float out[FRAMES_MAX];
+	uint32_t index;
 
 	graph = graph_new(48000.0);
 	param = tap_new(graph, &tap_kind);
@@ -830,6 +831,18 @@ check_same_time(
 	(void)webaudio_param_linear(param, 3.0f, block);
 	render(graph, out, 2);
 	check(flat(out, 128, 256, 3.0), "9: a ramp at a set's time wins");
+	webaudio_graph_destroy(graph);
+
+	/* Ramps to one time: the first leads up to it, the last holds from it, and those between are not kept. */
+	graph = graph_new(48000.0);
+	param = tap_new(graph, &tap_kind);
+	(void)webaudio_param_set(param, 1.0f, 0.0);
+	(void)webaudio_param_linear(param, 2.0f, block);
+	for (index = 0; index < 100; index++)
+		(void)webaudio_param_linear(param, 7.0f + (float)index, block);
+	check(param->event_count == 3, "9: ramps to one time keep the first and the last");
+	render(graph, out, 2);
+	check(fabs(out[64] - 1.5) < EXACT && flat(out, 128, 256, 106.0), "9: the first is seen up to it and the last from it");
 	webaudio_graph_destroy(graph);
 }
 
@@ -930,6 +943,16 @@ check_hold(
 	render(graph, out, 4);
 	ok = error == 0 && flat(out, 0, 128, 0.5) && fabs(out[192] - 1.0) < EXACT && flat(out, 256, 320, 2.0) && flat(out, 320, 512, 1.0);
 	check(ok, "11: hold in a curve");
+	webaudio_graph_destroy(graph);
+
+	/* At a curve's beginning: the curve goes, and what was before it holds. */
+	graph = graph_new(rate);
+	param = tap_new(graph, &tap_kind);
+	(void)webaudio_param_set(param, 0.5f, 0.0);
+	(void)webaudio_param_curve(param, points, 2, block, 2.0 * block);
+	(void)webaudio_param_hold(param, block);
+	render(graph, out, 4);
+	check(param->event_count == 1 && flat(out, 0, 512, 0.5), "11: hold at the beginning of a curve");
 	webaudio_graph_destroy(graph);
 
 	/* Over a plain set: later changes go. */

@@ -1832,9 +1832,11 @@ engine_feed_idle(
  * Opens a feed's engine: waits until the feed has a track of some kind,
  * then opens the decoder of the latest generation's track of each kind it
  * has (a kind that comes later is not added) and notes what is known of
- * the stream.  Returns 0, an errno value (ENOTSUP with engine->problem
- * when no decoder opened), or ECANCELED when the thread was told to end
- * meanwhile.
+ * the stream.  A video track whose decoder cannot be opened fails the
+ * engine even where the sound opens: the program is to see the failure and
+ * not a video that only sounds.  Returns 0, an errno value (ENOTSUP with
+ * engine->problem when no decoder opened or the video's did not), or
+ * ECANCELED when the thread was told to end meanwhile.
  */
 static int
 engine_feed_open(
@@ -1848,6 +1850,7 @@ engine_feed_open(
 	uint32_t shown_height;
 	int video_status;
 	int sound_status;
+	int has_picture_track;
 	int stopped;
 	int status;
 
@@ -1875,6 +1878,11 @@ engine_feed_open(
 			return ECANCELED;
 	}
 
+	/* Whether the feed has pictures to open, before the open changes the answer. */
+	has_picture_track = 0;
+	if (video_status == 0)
+		has_picture_track = 1;
+
 	/* The decoders of the kinds the feed has. */
 	if (video_status == 0)
 		video_status = engine_open_track(engine, &video_track, &engine->video);
@@ -1882,8 +1890,8 @@ engine_feed_open(
 		sound_status = engine_open_track(engine, &sound_track, &engine->sound);
 	sound_name = media_decoder_name(engine->sound);
 
-	/* Neither: why. */
-	if (engine->video == NULL && engine->sound == NULL) {
+	/* Neither, or pictures there are no decoder for: why.  A decoder of the sound that did open is closed with the engine. */
+	if ((engine->video == NULL && engine->sound == NULL) || (engine->video == NULL && has_picture_track)) {
 		engine->problem = video_status;
 		if (video_status == ENOENT)
 			engine->problem = sound_status;

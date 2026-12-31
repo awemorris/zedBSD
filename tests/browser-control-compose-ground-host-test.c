@@ -9,10 +9,10 @@
  * Host test for how text an input method composes is drawn: a ground and an
  * ink that suit the color of the field's text, one pair for the reading and
  * one for the part being converted, in an input, a textarea and an editing
- * host, the underline where no ground can be drawn, and no ground and no
- * underline for text composed bare (an end of -2).  The colors expected
- * are those of the composed-text table, and the widths those of a 16px
- * monospaced font (9.6px a character).
+ * host (along a vertical line too), the underline where no ground can be
+ * drawn, and no ground and no underline for text composed bare (an end of
+ * -2).  The colors expected are those of the composed-text table, and the
+ * widths those of a 16px monospaced font (9.6px a character).
  *
  *   browser-control-compose-ground-host-test BUILD_DIR
  */
@@ -98,6 +98,7 @@ static void truth(const char *label, int holds);
 static void read_list(void);
 static void read_line(char *line);
 static size_t count_rects(const char *color, float x, float width);
+static int lies_along(const char *color, float y, float height);
 static const struct item *find_rect(const char *color, size_t nth);
 static size_t count_compose(void);
 static size_t count_carets(const char *color);
@@ -112,6 +113,7 @@ static void test_editing(void);
 static void test_right_to_left(void);
 static void test_two_texts(void);
 static void test_fallback(void);
+static void test_vertical(void);
 static void test_frames(void);
 static void test_bare(void);
 
@@ -215,6 +217,7 @@ run_suites(
 	test_right_to_left();
 	test_two_texts();
 	test_fallback();
+	test_vertical();
 	test_frames();
 	test_bare();
 	browser_view_destroy(view);
@@ -640,13 +643,49 @@ test_fallback(void)
 	ime("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 	read_list();
 	truth("fallback-thirty", count_rects(LIGHT_GROUND, 0.0f, 9.6f) == 30);
+}
 
-	/* A vertical host is drawn as before. */
+/* Tests a vertical editing host: the grounds lie along its line, down it or up it. */
+static void
+test_vertical(void)
+{
+	/* The reading, after the two characters before it. */
 	load("<div class=h contenteditable style='" BARE ";writing-mode:vertical-rl;height:200px'>ab</div>", CARET_END);
 	named("F2");
 	ime("knj");
 	read_list();
-	truth("fallback-vertical", count_compose() == 0);
+	truth("vertical-reading", lies_along(LIGHT_GROUND, 19.2f, 28.8f));
+	truth("vertical-reading-ink", inked_in(LIGHT_GROUND, LIGHT_INK));
+	truth("vertical-reading-no-underline", count_rects(PAGE_INK, -1.0f, -1.0f) == 0);
+	truth("vertical-reading-pixels", count_pixels(0xffb6d2f5U) > 200);
+
+	/* The part being converted stands on the focus ground over the whole. */
+	ime_at("knj", 0, 2);
+	read_list();
+	truth("vertical-focus-whole", lies_along(LIGHT_GROUND, 19.2f, 28.8f));
+	truth("vertical-focus-ground", lies_along(LIGHT_FOCUS_GROUND, 19.2f, 19.2f));
+	truth("vertical-focus-ink", inked_in(LIGHT_FOCUS_GROUND, LIGHT_FOCUS_INK));
+
+	/* Committed, nothing is on a ground. */
+	commit("knj");
+	read_list();
+	truth("vertical-committed", count_compose() == 0);
+
+	/* A line that runs up starts at the bottom. */
+	load("<div class=h contenteditable style='" BARE ";writing-mode:sideways-lr;height:200px'>ab</div>", CARET_END);
+	named("F2");
+	ime_at("knj", 0, 2);
+	read_list();
+	truth("vertical-up-whole", lies_along(LIGHT_GROUND, 152.0f, 28.8f));
+	truth("vertical-up-ground", lies_along(LIGHT_FOCUS_GROUND, 161.6f, 19.2f));
+
+	/* Composed over two lines, each has its ground. */
+	load("<div class=h contenteditable style='" BARE ";writing-mode:vertical-rl;height:40px;word-break:break-all'>ab</div>", CARET_END);
+	named("F2");
+	ime("knj");
+	read_list();
+	truth("vertical-lines-first", lies_along(LIGHT_GROUND, 19.2f, 19.2f));
+	truth("vertical-lines-second", lies_along(LIGHT_GROUND, 0.0f, 9.6f));
 }
 
 /* Tests a field and an editing host inside an iframe of the page. */
@@ -934,6 +973,32 @@ count_rects(
 
 	/* Succeeded: how many there are. */
 	return found;
+}
+
+/* Whether the first rectangle of a color as tall as height starts at y, both to half a pixel, and is as wide as glyphs are high. */
+static int
+lies_along(
+	const char *color,
+	float y,
+	float height)
+{
+	size_t index;
+
+	/* The rectangles of the color. */
+	for (index = 0; index < item_count; index++) {
+		if (items[index].kind != ITEM_RECT || strcmp(items[index].color, color) != 0)
+			continue;
+		if (items[index].height < height - 0.5f || items[index].height > height + 0.5f)
+			continue;
+
+		/* Where it is, and how wide. */
+		if (items[index].y < y - 0.5f || items[index].y > y + 0.5f)
+			return 0;
+		return items[index].width > 10.0f;
+	}
+
+	/* None of that height. */
+	return 0;
 }
 
 /* Finds the nth rectangle of a color, or NULL. */

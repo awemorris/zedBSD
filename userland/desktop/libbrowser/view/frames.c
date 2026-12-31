@@ -137,6 +137,7 @@ static uint64_t frames_deadline(struct view_frames *frames, struct view_frame *f
 static void frames_reap(struct view_frames *frames);
 static void frames_remove(struct wb_vector *list, struct view_frame *frame);
 static void frames_free(struct view_frame *frame);
+static struct paint_scene *frames_remote_scene(void *context, uint64_t frame, layout_unit *scroll_x, layout_unit *scroll_y);
 
 /* The calls the pages of a view give their iframes threads through. */
 static const struct page_frame_calls frames_calls = {
@@ -150,7 +151,8 @@ static const struct page_frame_calls frames_calls = {
 	view_remotes_before_unload,
 	view_remotes_seen,
 	view_remotes_layers,
-	view_remotes_fragment
+	view_remotes_fragment,
+	frames_remote_scene
 };
 
 /* Makes the frames of a view (none yet). */
@@ -1126,4 +1128,18 @@ frames_free(
 	wb_cond_destroy(&frame->changed);
 	wb_mutex_destroy(&frame->lock);
 	free(frame);
+}
+
+/* The latest scene of a frame of another agent by its number, held, and its scroll (NULL: none). */
+static struct paint_scene *
+frames_remote_scene(
+	void *context,
+	uint64_t frame,
+	layout_unit *scroll_x,
+	layout_unit *scroll_y)
+{
+	struct view_frames *frames;
+
+	frames = context;
+	return view_remotes_scene(frames->remotes, frame, scroll_x, scroll_y);
 }

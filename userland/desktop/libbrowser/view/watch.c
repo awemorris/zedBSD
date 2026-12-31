@@ -648,7 +648,7 @@ watch_item(
 	/* A canvas, whose picture the page draws again, and a frame of another agent, which commits apart. */
 	if (item->live)
 		return;
-	if (item->kind == PAINT_FRAME) {
+	if (item->kind == PAINT_FRAME && (item->frame & PAINT_FRAME_HELD) == 0U) {
 		count->frames++;
 		return;
 	}
