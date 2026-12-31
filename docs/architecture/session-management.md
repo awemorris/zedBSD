@@ -175,7 +175,7 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      take the display. The greeter shows at once, but its requests for the input
      devices are held, unread on its seat socket, until the session before has
      ended.
-   - A session that has not ended 10 seconds after that is killed; one that
+   - A session that has not ended 20 seconds after that is killed; one that
      still cannot be collected 3 seconds later is left behind.
    - What the session left is then ended: the process group, and every process of
      the user (not for root), asked with `SIGTERM`, killed with `SIGKILL` after

@@ -26,8 +26,13 @@
 /* How often a process left is looked for, in milliseconds. */
 #define SESSIOND_SWEEP_STEP_MS		50LL
 
-/* How long a session told to end may take before it is killed, and how long the kill may take, in milliseconds. */
-#define SESSIOND_LEAVE_LIMIT_MS		10000LL
+/*
+ * How long a session told to end may take before it is killed, and how long
+ * the kill may take, in milliseconds.  The first leaves room for an ordinary
+ * end that is slow (a compositor giving a GPU back): only one that hangs is
+ * killed.
+ */
+#define SESSIOND_LEAVE_LIMIT_MS		20000LL
 #define SESSIOND_LEAVE_KILL_MS		3000LL
 
 /* What the wait for a session told to end does next. */

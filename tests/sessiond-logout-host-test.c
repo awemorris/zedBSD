@@ -75,7 +75,7 @@
 #define TEST_LIST_FAILS		3
 
 /* How long one scenario may run before its processes are ended, in milliseconds. */
-#define TEST_SCENARIO_MS	18000LL
+#define TEST_SCENARIO_MS	30000LL
 
 /* What the processes of a scenario share (the sweep runs in a child). */
 struct test_shared {
@@ -1034,7 +1034,7 @@ test_scenario(
 	    "[ \"$line\" = QUIT ] || exit 6\n";
 	static const char wait_bounded[] =
 	    "i=0\n"
-	    "while [ $i -lt 250 ]; do sleep 0.1; i=$((i+1)); done\n";
+	    "while [ $i -lt 350 ]; do sleep 0.1; i=$((i+1)); done\n";
 	static struct sessiond daemon;
 	static struct sessiond_account account;
 	struct passwd *entry;
@@ -1204,7 +1204,7 @@ test_scenario(
 	}
 	error = strcmp(name, "stubborn");
 	if (error == 0)
-		test_check(total >= 10000 && total <= 14000, name, "over in 10 to 14 s");
+		test_check(total >= 20000 && total <= 24000, name, "over in 20 to 24 s");
 	error = strcmp(name, "child");
 	if (error == 0)
 		test_check(total <= 5000, name, "over within 5 s");

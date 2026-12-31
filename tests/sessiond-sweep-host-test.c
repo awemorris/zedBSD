@@ -236,11 +236,11 @@ main(void)
 	leave_at(&leave, 5000000LL, SESSIOND_LEAVE_WAIT, "not told: waits");
 	sessiond_leave_ask(&leave, 100000LL);
 	sessiond_leave_ask(&leave, 104000LL);
-	leave_at(&leave, 100000LL + 9999LL, SESSIOND_LEAVE_WAIT, "9999 ms: waits");
-	leave_at(&leave, 100000LL + 10000LL, SESSIOND_LEAVE_KILL, "10000 ms: kill");
-	leave_at(&leave, 100000LL + 10001LL, SESSIOND_LEAVE_WAIT, "kill only once");
-	leave_at(&leave, 110000LL + 2999LL, SESSIOND_LEAVE_WAIT, "2999 ms after the kill: waits");
-	leave_at(&leave, 110000LL + 3000LL, SESSIOND_LEAVE_GIVE_UP, "3000 ms after the kill: gives up");
+	leave_at(&leave, 100000LL + 19999LL, SESSIOND_LEAVE_WAIT, "19999 ms: waits");
+	leave_at(&leave, 100000LL + 20000LL, SESSIOND_LEAVE_KILL, "20000 ms: kill");
+	leave_at(&leave, 100000LL + 20001LL, SESSIOND_LEAVE_WAIT, "kill only once");
+	leave_at(&leave, 120000LL + 2999LL, SESSIOND_LEAVE_WAIT, "2999 ms after the kill: waits");
+	leave_at(&leave, 120000LL + 3000LL, SESSIOND_LEAVE_GIVE_UP, "3000 ms after the kill: gives up");
 
 	if (failures != 0U) {
 		printf("sessiond-sweep: %u failure(s)\n", failures);
