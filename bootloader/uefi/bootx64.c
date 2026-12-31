@@ -48,6 +48,8 @@
 #include "screen.h"
 #include "partitions.h"
 #include "menu-run.h"
+#include "disks.h"
+#include "disk-directory.h"
 #include "boot-entries.h"
 #include "bootloader/common/boot-menu-ok.h"
 #include "bootloader/common/start-screen.h"
@@ -406,6 +408,12 @@ struct menu_storage {
 	struct zbl_start_screen start;
 	struct zbl_start_screen banner;
 	struct zbl_ok_view drawn[ZBL_OK_ROWS_MAX];
+
+	/* The disks of the command line, and the directory it lists with the name read last. */
+	struct zbl_uefi_disks disks;
+	struct zbl_uefi_directory directory;
+	struct zbl_uefi_directory_item item;
+	int directory_open;
 };
 
 /* The pages the menu's storage takes. */
@@ -484,6 +492,10 @@ static const char *text_after(const char *text, const char *prefix);
 static enum zbl_menu_action run_menu(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, const char *reason, const struct zbl_config *tried, int command_line);
 static void machine_fill(struct loader_context *context, const struct discovered_volume *discovered, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
 static int read_menu_list(void *context);
+static void read_menu_disks(void *context, int probe);
+static void read_menu_directory(void *context, unsigned partition, struct zbl_ok_text path, struct zbl_menu_directory_item *item);
+static void close_menu_directory(void *context);
+static enum zbl_menu_directory_end menu_directory_end(enum zbl_uefi_directory_result result);
 static int start_chosen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
 static void tell_booted(struct loader_context *context, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration);
 static void connect_controllers(struct loader_context *context);
@@ -2089,6 +2101,7 @@ run_menu(
 	EFI_STATUS status;
 	int chosen;
 	int console;
+	int kept;
 	int usable;
 
 	/* A screen that cannot show the menu, or a firmware that cannot wait, has none. */
@@ -2097,6 +2110,7 @@ run_menu(
 		return ZBL_MENU_NONE;
 
 	/* Text printed while the menu is up would draw over it. */
+	kept = context->quiet_console;
 	context->quiet_console = 1;
 
 	/* The menu's storage is taken with the first menu and kept; without it there is no menu. */
@@ -2104,7 +2118,10 @@ run_menu(
 		address = 0U;
 		status = context->boot->AllocatePages(AllocateAnyPages, EfiLoaderData, MENU_STORAGE_PAGES, &address);
 		if (EFI_ERROR(status)) {
+			/* The reason is shown at once, with the text held before it. */
+			console_flush(context);
 			console_ascii(context, "loader: no memory for the menu\n");
+			context->quiet_console = kept;
 			return ZBL_MENU_NONE;
 		}
 		menu_storage = (struct menu_storage *)(uintptr_t)address;
@@ -2144,6 +2161,9 @@ run_menu(
 	run.wait = &wait;
 	run.menu = &boot_menu;
 	run.read_list = read_menu_list;
+	run.read_disks = read_menu_disks;
+	run.read_directory = read_menu_directory;
+	run.close_directory = close_menu_directory;
 	run.context = &reading;
 	run.drawn = menu_storage->drawn;
 
@@ -2181,9 +2201,12 @@ run_menu(
 		action = ZBL_MENU_DRAW;
 	}
 
-	/* A firmware that gave no picture has no menu; the reason is told. */
-	if (action == ZBL_MENU_NONE)
+	/* A firmware that gave no picture has no menu; the reason is shown at once. */
+	if (action == ZBL_MENU_NONE) {
+		console_flush(context);
 		console_ascii(context, "loader: no memory for the menu\n");
+		context->quiet_console = kept;
+	}
 
 	/* The keys and modifiers typed in the menu are not boot keys. */
 	(void)read_typed_keys(context);
@@ -2251,6 +2274,7 @@ machine_fill(
 	boot_machine.before = before;
 	boot_machine.usual = boot_settings.files.zedbsd;
 	boot_machine.list = &menu_storage->list;
+	boot_machine.devices = &menu_storage->disks.devices;
 	boot_machine.partitions = boot_partitions.table;
 	boot_machine.partition_count = boot_partitions.count;
 	boot_machine.year = 0U;
@@ -2333,6 +2357,103 @@ read_menu_list(
 
 	/* Reports whether it is whole. */
 	return complete;
+}
+
+/*
+ * Reads the menu's table of disks again, first connecting a driver to every
+ * device when probe says so; nothing is sent to a disk to do it.
+ */
+static void
+read_menu_disks(
+	void *context,
+	int probe)
+{
+	struct menu_reading *reading;
+
+	/* A device without a driver, as a disk just put in, is found only then. */
+	reading = context;
+	if (probe)
+		connect_controllers(reading->context);
+
+	zbl_uefi_disks_find(reading->context->boot, &reading->discovered->path, &menu_storage->disks);
+}
+
+/*
+ * Gives the next name of a directory of a partition of the menu's table,
+ * opening it when none is open.
+ */
+static void
+read_menu_directory(
+	void *context,
+	unsigned partition,
+	struct zbl_ok_text path,
+	struct zbl_menu_directory_item *item)
+{
+	struct menu_reading *reading;
+	enum zbl_uefi_directory_result result;
+
+	/* The UFS reader's storage is the root's too, so the root is closed first. */
+	reading = context;
+	if (!menu_storage->directory_open) {
+		close_root_volume();
+		(void)zbl_uefi_directory_open(reading->context->boot, menu_storage->disks.partition_handles[partition], path, &root_work, &menu_storage->list.cache, &menu_storage->directory);
+		menu_storage->directory_open = 1;
+	}
+
+	/* A directory that did not open gives why it did not. */
+	result = zbl_uefi_directory_next(&menu_storage->directory, &menu_storage->item);
+	item->ended = menu_directory_end(result);
+	item->name = menu_storage->item.name;
+	item->size = menu_storage->item.size;
+	item->modified = menu_storage->item.modified;
+	item->is_directory = menu_storage->item.is_directory;
+}
+
+/* Closes the menu's directory, if one is open. */
+static void
+close_menu_directory(
+	void *context)
+{
+	/* The directory is kept in the menu's storage, not in the context. */
+	(void)context;
+	if (menu_storage == 0 || !menu_storage->directory_open)
+		return;
+
+	zbl_uefi_directory_close(&menu_storage->directory);
+	menu_storage->directory_open = 0;
+}
+
+/* Says what a reading of a directory came to as the menu words it. */
+static enum zbl_menu_directory_end
+menu_directory_end(
+	enum zbl_uefi_directory_result result)
+{
+	enum zbl_menu_directory_end end;
+
+	/* Each result of the reading has its word; any other is a failed read. */
+	switch (result) {
+	case ZBL_UEFI_DIRECTORY_OK:
+		end = ZBL_MENU_DIRECTORY_MORE;
+		break;
+	case ZBL_UEFI_DIRECTORY_END:
+		end = ZBL_MENU_DIRECTORY_ALL;
+		break;
+	case ZBL_UEFI_DIRECTORY_NOT_FOUND:
+		end = ZBL_MENU_DIRECTORY_NOT_FOUND;
+		break;
+	case ZBL_UEFI_DIRECTORY_NOT_DIRECTORY:
+		end = ZBL_MENU_DIRECTORY_NOT_DIRECTORY;
+		break;
+	case ZBL_UEFI_DIRECTORY_NO_FILE_SYSTEM:
+		end = ZBL_MENU_DIRECTORY_NO_FILE_SYSTEM;
+		break;
+	default:
+		end = ZBL_MENU_DIRECTORY_IO;
+		break;
+	}
+
+	/* Reports the end. */
+	return end;
 }
 
 /*

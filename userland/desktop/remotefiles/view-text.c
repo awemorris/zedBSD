@@ -6,12 +6,17 @@
  */
 
 /*
- * The text of view-text.h, broken where libkeiland says a line may break.
+ * The text of view-text.h, broken where libkeiland says a line may break, and
+ * the words of a size, to a tenth of a unit of a thousand as Files writes it.
  */
 
 #include "userland/desktop/remotefiles/view-text.h"
 
+#include <stdio.h>
 #include <string.h>
+
+/* The bytes of one unit to the next. */
+#define TEXT_KILO	1000U
 
 /*
  * Sets a text within width from (x, y), over as many lines as it needs, and
@@ -57,4 +62,32 @@ rf_text_wrapped(
 
 	/* Succeeded: where the next part starts. */
 	return y;
+}
+
+/*
+ * Writes a size in bytes in the largest unit it reaches, to a tenth; below a
+ * kilobyte it is a part of one.  The units are not translated.
+ */
+void
+rf_text_size(
+	uint64_t size,
+	char *text,
+	size_t room)
+{
+	static const char *const units[] = { "KB", "MB", "GB", "TB" };
+	uint64_t scale;
+	uint64_t tenths;
+	unsigned unit;
+
+	/* The largest unit the size reaches. */
+	unit = 0U;
+	scale = TEXT_KILO;
+	while (unit < 3U && size >= scale * TEXT_KILO) {
+		scale *= TEXT_KILO;
+		unit++;
+	}
+
+	/* The size in that unit, rounded to a tenth. */
+	tenths = (size / scale) * 10U + ((size % scale) * 10U + scale / 2U) / scale;
+	(void)snprintf(text, room, "%llu.%llu %s", (unsigned long long)(tenths / 10U), (unsigned long long)(tenths % 10U), units[unit]);
 }
