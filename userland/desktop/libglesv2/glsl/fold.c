@@ -1057,9 +1057,20 @@ fold_geometric(
 		break;
 	}
 
-	/* Only those built-ins fold; the doubles' in double. */
+	/* Only those built-ins fold. */
 	if (operation == FOLD_GEOMETRIC_NONE)
 		return NULL;
+
+	/* Reflection, refraction and facing forward, of floats or doubles, are built on a dot product. */
+	if (operation == FOLD_GEOMETRIC_REFLECT ||
+	    operation == FOLD_GEOMETRIC_REFRACT ||
+	    operation == FOLD_GEOMETRIC_FACEFORWARD) {
+		value = glsl_constant_new(&shader->arena, node->type);
+		fold_reflection(value, operation, arguments);
+		return value;
+	}
+
+	/* The doubles' others fold in double. */
 	if (arguments[0]->type->base == GLSL_BASE_DOUBLE) {
 		value = fold_geometric_double(shader, node, operation, arguments);
 		return value;
@@ -1071,14 +1082,6 @@ fold_geometric(
 		value->values[0].f = arguments[0]->values[1].f * arguments[1]->values[2].f - arguments[0]->values[2].f * arguments[1]->values[1].f;
 		value->values[1].f = arguments[0]->values[2].f * arguments[1]->values[0].f - arguments[0]->values[0].f * arguments[1]->values[2].f;
 		value->values[2].f = arguments[0]->values[0].f * arguments[1]->values[1].f - arguments[0]->values[1].f * arguments[1]->values[0].f;
-		return value;
-	}
-
-	/* Reflection, refraction and facing forward are built on a dot product. */
-	if (operation == FOLD_GEOMETRIC_REFLECT ||
-	    operation == FOLD_GEOMETRIC_REFRACT ||
-	    operation == FOLD_GEOMETRIC_FACEFORWARD) {
-		fold_reflection(value, operation, arguments);
 		return value;
 	}
 
@@ -1168,16 +1171,18 @@ fold_reflection(
 
 	/* Each component of the result. */
 	for (index = 0U; index < value->count && index < 4U; index++) {
-		component.d = first[index] - 2.0 * dot * second[index];
-		if (operation == FOLD_GEOMETRIC_REFRACT)
-			component.d = eta * first[index] - (eta * dot + sqrt(k)) * second[index];
-
-		/* faceforward keeps N when it faces against Nref's side, else turns it. */
 		if (operation == FOLD_GEOMETRIC_FACEFORWARD) {
+			/* N when Nref faces against I, else N turned around. */
 			component.d = -first[index];
 			if (dot < 0.0)
 				component.d = first[index];
+		} else if (operation == FOLD_GEOMETRIC_REFRACT) {
+			component.d = eta * first[index] - (eta * dot + sqrt(k)) * second[index];
+		} else {
+			component.d = first[index] - 2.0 * dot * second[index];
 		}
+
+		/* The component in the value's base. */
 		value->values[index] = fold_convert_scalar(component, GLSL_BASE_DOUBLE, base);
 	}
 }
@@ -1507,7 +1512,7 @@ fold_float(
 	return 0.0f;
 }
 
-/* Folds length, distance, dot, cross, normalize, reflect, refract and faceforward of doubles. */
+/* Folds length, distance, dot, cross and normalize of doubles. */
 static struct glsl_constant *
 fold_geometric_double(
 	struct glsl_shader *shader,
@@ -1530,14 +1535,6 @@ fold_geometric_double(
 		value->values[0].d = x[1].d * y[2].d - x[2].d * y[1].d;
 		value->values[1].d = x[2].d * y[0].d - x[0].d * y[2].d;
 		value->values[2].d = x[0].d * y[1].d - x[1].d * y[0].d;
-		return value;
-	}
-
-	/* Reflection, refraction and facing forward are built on a dot product. */
-	if (operation == FOLD_GEOMETRIC_REFLECT ||
-	    operation == FOLD_GEOMETRIC_REFRACT ||
-	    operation == FOLD_GEOMETRIC_FACEFORWARD) {
-		fold_reflection(value, operation, arguments);
 		return value;
 	}
 

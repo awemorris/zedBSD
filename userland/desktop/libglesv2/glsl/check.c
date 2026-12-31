@@ -5867,12 +5867,15 @@ check_global_initializer(
 		/* Each child and the rest of its list (a call's arguments). */
 		for (index = from; index < 4U; index++) {
 			for (child = node->child[index]; child != NULL; child = child->next) {
+				/* A larger stack when it is full. */
 				if (depth == capacity) {
 					grown = glsl_alloc(&shader->arena, (size_t)capacity * 2U * sizeof(*grown));
 					memcpy(grown, stack, depth * sizeof(*grown));
 					stack = grown;
 					capacity *= 2U;
 				}
+
+				/* The child on top. */
 				stack[depth] = child;
 				depth++;
 			}
