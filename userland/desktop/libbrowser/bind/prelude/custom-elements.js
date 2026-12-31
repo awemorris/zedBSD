@@ -650,10 +650,14 @@
       return operations === null || !operations.scoped ? element : operations.make(element, method);
     }
     def(g.Document.prototype, 'createElement', function createElement(localName) {
-      var options = arguments.length >= 2 ? arguments[1] : undefined, element;
-      if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))
-        return createWithOptions(this, createElementOriginal, arguments, options, 'createElement');
-      if (arguments.length >= 2) registryOption(options, 'createElement', 'Document', 'ElementCreationOptions');
+      var element, options;
+      // A call without an options argument, which most are, has nothing of it to look at.
+      if (arguments.length >= 2) {
+        options = arguments[1];
+        if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))
+          return createWithOptions(this, createElementOriginal, arguments, options, 'createElement');
+        registryOption(options, 'createElement', 'Document', 'ElementCreationOptions');
+      }
       element = REFLECT_APPLY(createElementOriginal, this, arguments);
       if (this === document) {
         if (element && globalState.byName[localNameGet(element)] !== undefined && namespaceGet(element) === NS && !element._ce) return make(globalState, element, 'createElement', document);
@@ -661,10 +665,14 @@
       return element;
     });
     def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {
-      var options = arguments.length >= 3 ? arguments[2] : undefined, element;
-      if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))
-        return createWithOptions(this, createElementNSOriginal, arguments, options, 'createElementNS');
-      if (arguments.length >= 3) registryOption(options, 'createElementNS', 'Document', 'ElementCreationOptions');
+      var element, options;
+      // A call without an options argument, which most are, has nothing of it to look at.
+      if (arguments.length >= 3) {
+        options = arguments[2];
+        if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))
+          return createWithOptions(this, createElementNSOriginal, arguments, options, 'createElementNS');
+        registryOption(options, 'createElementNS', 'Document', 'ElementCreationOptions');
+      }
       element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
       if (this === document) {
         if (element && ns === NS && globalState.byName[localNameGet(element)] !== undefined && !element._ce) return make(globalState, element, 'createElementNS', document);
