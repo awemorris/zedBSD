@@ -1432,9 +1432,9 @@ test_kinds(
 	test_return(0);
 	test_refused("row 9 wide high half", 4, 2, TEST_NUMBERS(0, 0), 0);
 	test_begin();
-	test_call_wide(0, 0, VM_RAW_WORD(1001, 0), 2, 0);
+	test_call_wide(0, 0, VM_RAW_WORD(2001, 0), 2, 0);
 	test_return(0);
-	test_refused("row 9 wide count", 2000, 2, TEST_NUMBERS(0, 0), 0);
+	test_refused("row 9 wide count", 3000, 2, TEST_NUMBERS(0, 0), 0);
 
 	/* CALL_HOST takes the unit's own shape: a zero register, and registers of both kinds for the larger of the two counts. */
 	test_begin();
@@ -4646,7 +4646,8 @@ test_every_operation(
 				test_emit(1U);
 			} else if (*token == 'H') {
 				test_emit(TEST_REFERENCE_GLOBAL);
-			} else if (*token == 'X') {
+			} else if (*token == 'X' || *token == 'I' || *token == 'G') {
+				/* The first tag or global, or an immediate of zero (an offset, a lane). */
 				test_emit(0);
 			} else {
 				half = 0;
