@@ -65,7 +65,7 @@ static const char *const material_source =
 
 /* The same struct read by both stages. */
 static const char *const both_vertex_source =
-	"struct Material { sampler2D map; vec3 color; };\n"
+	"struct Material { sampler2D map; mediump vec3 color; };\n"
 	"uniform Material m;\n"
 	"attribute vec2 position;\n"
 	"varying vec4 seen;\n"
