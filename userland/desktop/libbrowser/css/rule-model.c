@@ -737,8 +737,8 @@ model_parse(
 		} else if (type == 102) {
 			/* A scope rule's prelude must be its optional root and limit selector lists. */
 			valid = model_scope_valid(model->heap, tokens, count, index, units, length);
-		} else if (type == 103) {
-			/* A @starting-style rule takes no prelude before its block. */
+		} else if (type == 103 || type == 106) {
+			/* A @starting-style or @view-transition rule takes no prelude before its block. */
 			valid = model_starting_style_valid(tokens, count, index);
 		} else if (type == 3) {
 			/* An @import names its sheet first. */

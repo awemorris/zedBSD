@@ -14,6 +14,8 @@
   var constructedHolders = new SAFE_WEAK_MAP();
   // Parsed @property descriptors for CSSPropertyRule instances (rule to [name, syntax, inherits, initialValue] or null).
   var propertyRuleData = new SAFE_WEAK_MAP();
+  // The descriptors of CSSViewTransitionRule instances (rule to [navigation, frozen types, types given]).
+  var viewTransitionData = new SAFE_WEAK_MAP();
 
   // ---- CSSOM rule objects.  The engine keeps each top-level rule of a sheet as source text (native.ruleInfo, native.ruleReplace);
   // the objects here are parsed from that text, and any change to one is written back as the rule's canonical text.
@@ -1062,12 +1064,13 @@
       }
       return out + '"';
     }
-    // Whether a rule inside another one is no rule: a group without a block, an @container whose condition is not valid, an @starting-style with a prelude, or an invalid @property.
+    // Whether a rule inside another one is no rule: a group without a block, an @container whose condition is not valid, an @starting-style or @view-transition with a prelude, or an invalid @property.
     function droppedRule(rule) {
       return rule._bare === true ||
         (rule._kind === 'container' && native.containerQueries(rule._prelude) === null) ||
         (rule._kind === 'starting-style' && trim(withoutComments(rule._prelude)) !== '') ||
-        (rule._kind === 'property' && rule._prop === null);
+        (rule._kind === 'property' && rule._prop === null) ||
+        (rule._kind === 'view-transition' && trim(withoutComments(rule._prelude)) !== '');
     }
     class CSSContainerRule extends CSSConditionRule {
       get conditionText() {
@@ -1292,8 +1295,33 @@
       set style(v) { ruleOfKind(this, 'keyframe'); this.style.cssText = SAFE_STRING(v); }
     }
     tag(CSSKeyframeRule, 'CSSKeyframeRule');
-    class CSSViewTransitionRule extends CSSRule { }
+    // The descriptors of a genuine CSSViewTransitionRule.
+    function viewTransitionDataOf(rule) {
+      var data = rule && typeof rule === 'object' ? WEAK_MAP_GET(viewTransitionData, rule) : undefined;
+      if (data === undefined) throw new TypeError('Illegal invocation');
+      return data;
+    }
+    class CSSViewTransitionRule extends CSSRule {
+      get navigation() { return viewTransitionDataOf(this)[0]; }
+      get types() { return viewTransitionDataOf(this)[1]; }
+    }
     tag(CSSViewTransitionRule, 'CSSViewTransitionRule');
+    // Reads the descriptors of an @view-transition rule's body with the engine's grammar.
+    function readViewTransition(r) {
+      var data = r.body === null || typeof native.viewTransitionRule !== 'function' ? null : native.viewTransitionRule(r.prelude, r.body);
+      var types = data !== null && data[1] !== null ? data[1] : [];
+      return [data === null ? '' : data[0], OBJECT_FREEZE(types), data !== null && data[1] !== null];
+    }
+    // The text of an @view-transition rule: the descriptors it gives.
+    function viewTransitionText(data) {
+      var text = '@view-transition { ', types = data[1], list = [], i;
+      if (data[0] !== '') text += 'navigation: ' + data[0] + '; ';
+      if (data[2]) {
+        for (i = 0; i < types.length; i++) ARR_PUSH(list, serializeCssIdent(types[i]));
+        text += 'types: ' + (types.length === 0 ? 'none' : list.join(' ')) + '; ';
+      }
+      return text + '}';
+    }
 
     // CSSPositionTryRule's declarations: only the properties a position fallback can change.
     var TRY_PROPS = ['margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'margin-block', 'margin-block-start', 'margin-block-end',
@@ -2087,7 +2115,7 @@
           if (child !== null) ARR_PUSH(rule._children, child);
         }
         syncIndexes(rule);
-      } else if (C === CSSNamespaceRule || C === CSSImportRule || C === CSSLayerStatementRule || C === CSSViewTransitionRule || C === CSSRule) {
+      } else if (C === CSSNamespaceRule || C === CSSImportRule || C === CSSLayerStatementRule || C === CSSRule) {
         // Kept as written.
       } else if (C === CSSFontFaceRule) {
         hidden(rule, '_rawList', r.body === null ? [] : fontFaceDecls(r.body));
@@ -2095,6 +2123,8 @@
         var propData = r.body === null || typeof native.propertyRule !== 'function' ? null : native.propertyRule(r.prelude, r.body);
         hidden(rule, '_prop', propData);
         WEAK_MAP_SET(propertyRuleData, rule, propData);
+      } else if (C === CSSViewTransitionRule) {
+        WEAK_MAP_SET(viewTransitionData, rule, readViewTransition(r));
       } else {
         hidden(rule, '_rawList', r.body === null ? [] : rawDecls(r.body));
       }
@@ -2161,6 +2191,7 @@
             return '@property ' + serializeCssIdent(rule._prop[0]) + ' { syntax: ' + serializeCssString(rule._prop[1]) + '; inherits: ' + (rule._prop[2] ? 'true' : 'false') + ';' + (rule._prop[3] !== null ? ' initial-value: ' + rule._prop[3] + ';' : '') + ' }';
           }
           return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { }';
+        case 'view-transition': return viewTransitionText(viewTransitionDataOf(rule));
         case 'font-palette-values': case 'font-feature-values': return fontRuleText(rule);
         case 'font-face': case 'counter-style':
           return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (rule._rawList.length ? rawText(rule._rawList) + ' ' : '') + '}';

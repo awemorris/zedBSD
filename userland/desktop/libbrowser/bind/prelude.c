@@ -372,6 +372,7 @@ static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_v
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_view_transition_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
@@ -12661,6 +12662,115 @@ cleanup:
 }
 
 /*
+ * viewTransitionRule(prelude, body): parses an @view-transition rule into [navigation, types]; navigation is "auto",
+ * "none" or "" when the rule gives none, types an array of the given types (null when the rule gives no types).  Returns
+ * null when the rule is invalid.
+ */
+static int
+prelude_view_transition_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units prelude;
+	struct wb_units body;
+	struct wb_vector types;
+	struct vm_string *string;
+	const char *word;
+	vm_value array;
+	vm_value list;
+	vm_value item;
+	size_t mark;
+	size_t index;
+	int navigation;
+	int has_types;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	wb_units_init(&prelude);
+	wb_units_init(&body);
+	wb_vector_init(&types, sizeof(struct vm_string *));
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &prelude);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &body);
+
+	/* The engine's grammar reads the two texts; the types it gives are atoms. */
+	navigation = CSS_VIEW_TRANSITION_UNSET;
+	has_types = 0;
+	valid = 0;
+	if (status == 0)
+		status = css_view_transition_rule_parse(realm->heap, prelude.data, prelude.length, body.data, body.length,
+		    &navigation, &types, &has_types, &valid);
+	wb_units_release(&prelude);
+	wb_units_release(&body);
+	if (status != 0 || !valid) {
+		wb_vector_release(&types);
+		return status;
+	}
+
+	/* The two arrays, pinned while the strings go in. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &item);
+	list = VM_VALUE_NULL;
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+
+	/* The navigation word goes first. */
+	word = "";
+	if (navigation == CSS_VIEW_TRANSITION_AUTO)
+		word = "auto";
+	else if (navigation == CSS_VIEW_TRANSITION_NONE)
+		word = "none";
+	string = vm_string_from_utf8(realm->heap, word, strlen(word));
+	if (string == NULL) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	item = vm_value_cell(&string->cell);
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), item, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto unpinned;
+
+	/* The types, when the rule gives them. */
+	if (has_types) {
+		list = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+		if (list == VM_VALUE_EMPTY) {
+			status = ENOMEM;
+			goto unpinned;
+		}
+	}
+	for (index = 0; index < types.count; index++) {
+		item = vm_value_cell(&(*(struct vm_string **)wb_vector_at(&types, index))->cell);
+		status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), item, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto unpinned;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(1), list, VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+unpinned:
+	status = vm_pin_return(realm->heap, mark, status);
+	wb_vector_release(&types);
+
+	/* Succeeded, or the error of the reading. */
+	return status;
+}
+
+/*
  * paletteRule(prelude, body): parses an @font-palette-values rule into [name, families' text, base-palette's text,
  * [entry, color's text, ...]], or returns null when the rule is invalid.
  */
@@ -17122,6 +17232,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "propertyRule", 2, prelude_property_rule, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "propertyRule", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "viewTransitionRule", 2, prelude_view_transition_rule, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionRule", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "paletteRule", 2, prelude_palette_rule, NULL, &function);
 	if (status == 0)
