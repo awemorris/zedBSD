@@ -444,7 +444,7 @@ fm_drop_perform(
 	(void)fm_action_transfer(app, operation, paths, count, app->drop_folder);
 }
 
-/* Throws dropped paths away: each run of cloud items to the service's trash, and each of the others to this computer's. */
+/* Throws dropped paths away: each run of cloud items to the service's trash, and each of the others as the Delete key would. */
 static void
 drop_trash(
 	struct fm_app *app,
@@ -470,7 +470,7 @@ drop_trash(
 		if (cloud)
 			(void)app->cloud_trash(app, &paths[first], end - first);
 		else
-			(void)fm_action_trash_fallback(app, &paths[first], end - first);
+			fm_action_trash_paths(app, &paths[first], end - first);
 	}
 }
 
