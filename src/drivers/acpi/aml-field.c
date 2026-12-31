@@ -453,14 +453,14 @@ drv_acpi_region_prepare(
 	/* Evaluates the offset. */
 	error = drv_acpi_eval_integer(&arguments, &region->value.region.offset);
 	if (error != 0) {
-		drv_acpi_os_log("ACPI: region arguments could not be evaluated (error %d)\n", error);
+		drv_acpi_os_log_debug("ACPI: region arguments could not be evaluated (error %d)\n", error);
 		return error;
 	}
 
 	/* Evaluates the length. */
 	error = drv_acpi_eval_integer(&arguments, &region->value.region.length);
 	if (error != 0) {
-		drv_acpi_os_log("ACPI: region arguments could not be evaluated (error %d)\n", error);
+		drv_acpi_os_log_debug("ACPI: region arguments could not be evaluated (error %d)\n", error);
 		return error;
 	}
 
@@ -558,7 +558,7 @@ field_lock_release(
 	/* Lets the lock go; a release that fails is logged, as the access itself is done. */
 	error = drv_acpi_global_lock(eval, false);
 	if (error != 0)
-		drv_acpi_os_log("ACPI: a field's global lock release failed (error %d)\n", error);
+		drv_acpi_os_log_debug("ACPI: a field's global lock release failed (error %d)\n", error);
 }
 
 /* Writes the access units that cover a field, filling their other bits by the update rule. */
@@ -759,7 +759,7 @@ region_access(
 
 	/* Refuses an access outside the region. */
 	if (offset > place->length || bytes > place->length - offset) {
-		drv_acpi_os_log(
+		drv_acpi_os_log_debug(
 			"ACPI: field access at 0x%llx past the region's 0x%llx bytes\n",
 			(unsigned long long)offset,
 			(unsigned long long)place->length);
@@ -778,14 +778,14 @@ region_access(
 
 	/* Refuses a space ACPI does not define. */
 	if (place->space >= DRV_ACPI_SPACE_COUNT) {
-		drv_acpi_os_log("ACPI: region of unknown space 0x%x\n", (unsigned)place->space);
+		drv_acpi_os_log_debug("ACPI: region of unknown space 0x%x\n", (unsigned)place->space);
 		return ENODEV;
 	}
 
 	/* Refuses a space that has no handler. */
 	handler = &region_handlers[place->space];
 	if (handler->handler == NULL) {
-		drv_acpi_os_log("ACPI: no handler for address space %u\n", (unsigned)place->space);
+		drv_acpi_os_log_debug("ACPI: no handler for address space %u\n", (unsigned)place->space);
 		return ENODEV;
 	}
 
@@ -1240,7 +1240,7 @@ field_span(
 
 	/* Refuses the buffer access that serial bus spaces need. */
 	if ((unit->flags & DRV_ACPI_FIELD_ACCESS_MASK) == DRV_ACPI_FIELD_ACCESS_BUFFER) {
-		drv_acpi_os_log("ACPI: buffer access fields are not supported\n");
+		drv_acpi_os_log_debug("ACPI: buffer access fields are not supported\n");
 		return ENOTSUP;
 	}
 
@@ -1611,7 +1611,7 @@ run_reg(
 	result = NULL;
 	error = drv_acpi_evaluate(method, NULL, arguments, 2, &result);
 	if (error != 0)
-		drv_acpi_os_log("ACPI: _REG for space %u failed (error %d)\n", space, error);
+		drv_acpi_os_log_debug("ACPI: _REG for space %u failed (error %d)\n", space, error);
 
 	/* The result and the arguments are no longer needed. */
 	drv_acpi_object_release(result);

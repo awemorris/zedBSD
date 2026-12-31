@@ -2017,8 +2017,8 @@ test_toggles(void)
 static void
 test_turning(void)
 {
-	static const char *const names[12] = { "i915", "xe", "nvrtx", "amdrdna", "ghci", "venus", "storage", "usb", "net",
-		"input", "gpu", "all" };
+	static const char *const names[13] = { "i915", "xe", "nvrtx", "amdrdna", "ghci", "venus", "storage", "usb", "net",
+		"input", "acpi", "gpu", "all" };
 	static const char odd[] = PARTITION_CFG "kmsg.debug=i915,boot\n";
 	char wanted[512];
 	char detail[64];
@@ -2026,7 +2026,7 @@ test_turning(void)
 
 	open_options(PARTITION_CFG);
 	move_to("Detailed messages from");
-	for (index = 0; index < 12; index++) {
+	for (index = 0; index < 13; index++) {
 		expect(press(ZBL_MENU_KEY_RIGHT) == ZBL_MENU_DRAW, "right");
 		snprintf(detail, sizeof(detail), "kmsg.debug=%s", names[index]);
 		expect_text("right shows", row_detail_of("Detailed messages from"), detail);
@@ -2038,7 +2038,7 @@ test_turning(void)
 	expect_text("right to none", row_detail_of("Detailed messages from"), "kmsg.debug=none");
 	expect(!row_checked("Detailed messages from"), "none is not ticked");
 	expect_made("right round", PARTITION_CFG);
-	for (index = 12; index > 0; index--) {
+	for (index = 13; index > 0; index--) {
 		press(ZBL_MENU_KEY_LEFT);
 		snprintf(detail, sizeof(detail), "kmsg.debug=%s", names[index - 1]);
 		expect_text("left shows", row_detail_of("Detailed messages from"), detail);

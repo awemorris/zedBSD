@@ -170,12 +170,12 @@ main(
 	audiod_route_init();
 	if (listen_socket() != 0)
 		return 1;
-	fprintf(stderr, "audiod: %s, %u Hz, %u frames a period, %s\n",
-	    audiod_device.dsp >= 0 ? "/dev/dsp0" : "no device",
-	    audiod_device.rate, audiod_device.period_frames,
-	    audiod_device.map != NULL ? "mmap" : "write");
 
-	/* The system log keeps it too, with the format, which tells how often the device wakes audiod. */
+	/*
+	 * The system log says what the device is, with the format, which tells
+	 * how often the device wakes audiod.  The console does not: the device
+	 * may take longer to open than the login prompt to come.
+	 */
 	openlog("audiod", LOG_PID, LOG_DAEMON);
 	syslog(LOG_INFO, "%s, format 0x%x, %u channels, %u Hz, %u frames a period, %s",
 	    audiod_device.dsp >= 0 ? "/dev/dsp0" : "no device",

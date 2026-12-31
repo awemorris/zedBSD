@@ -15,7 +15,9 @@
  * a buffer on the caller's stack.
  *
  * Whether VP9 is taken is one value of the process, which the page's side
- * sets once it has asked the hardware; this file does not ask it.
+ * sets once it has asked the hardware; this file does not ask it.  The
+ * picture the hardware decodes of H.264 is kept beside it for decodingInfo;
+ * no type's answer reads it.
  */
 
 #include "base/base.h"
@@ -53,8 +55,8 @@
 /* The highest H.264 level (level_idc) decoded: 5.1. */
 #define AVC_LEVEL_MAX		0x33U
 
-/* The largest width or height of a VP9 picture that is kept: each takes 16 bits of the value. */
-#define VP9_SIZE_MAX		0xffffU
+/* The largest width or height of a hardware picture that is kept: each takes 16 bits of the value. */
+#define HARDWARE_SIZE_MAX	0xffffU
 
 /* The fields a vp09 codecs item may have after "vp09": the profile, level and bit depth are required, five more are optional. */
 #define VP9_FIELDS_MIN		3U
@@ -95,6 +97,9 @@ static const char media_token_symbols[] = "!#$%&'*+-.^_`|~";
 /* The largest VP9 picture the hardware decodes, the width in the high 16 bits and the height in the low ones; 0 while VP9 is not taken. */
 static uint32_t media_vp9_size;
 
+/* The largest H.264 picture the hardware decodes, packed as media_vp9_size is; 0 where there is no such hardware or none has been asked. */
+static uint32_t media_h264_hardware_size;
+
 static int media_is_token_char(unsigned char byte);
 static int media_is_ows(unsigned char byte);
 static int media_hex_value(unsigned char byte);
@@ -109,6 +114,8 @@ static unsigned media_classify_item(const char *item, size_t length, unsigned *k
 static unsigned media_judge(unsigned container, const struct media_codecs *codecs, int vp9, unsigned *kinds, int *opus);
 static int media_is_vp9(const char *item, size_t length);
 static int media_is_opus(const char *item, size_t length, unsigned container);
+static void media_size_store(uint32_t *value, uint32_t width, uint32_t height);
+static int media_size_load(const uint32_t *value, uint32_t *width, uint32_t *height);
 
 /*
  * Answers a type for a use.
@@ -199,19 +206,8 @@ wb_media_type_vp9_set(
 	uint32_t width,
 	uint32_t height)
 {
-	uint32_t size;
-
-	/* Each side within its 16 bits. */
-	if (width > VP9_SIZE_MAX)
-		width = VP9_SIZE_MAX;
-	if (height > VP9_SIZE_MAX)
-		height = VP9_SIZE_MAX;
-
-	/* One value of both sides, or 0 when either is 0. */
-	size = 0U;
-	if (width != 0U && height != 0U)
-		size = (width << 16) | height;
-	portable_atomic_store(&media_vp9_size, size, PORTABLE_RELEASE);
+	/* The value the types' answers read. */
+	media_size_store(&media_vp9_size, width, height);
 }
 
 /*
@@ -222,18 +218,87 @@ wb_media_type_vp9(
 	uint32_t *width,
 	uint32_t *height)
 {
+	int taken;
+
+	/* The value the hardware's answer set. */
+	taken = media_size_load(&media_vp9_size, width, height);
+
+	/* Succeeded: whether VP9 is taken. */
+	return taken;
+}
+
+/*
+ * Keeps the largest H.264 picture the hardware decodes; a zero side says
+ * there is no such hardware.
+ */
+void
+wb_media_type_h264_hardware_set(
+	uint32_t width,
+	uint32_t height)
+{
+	/* The value decodingInfo reads. */
+	media_size_store(&media_h264_hardware_size, width, height);
+}
+
+/*
+ * Reports the largest H.264 picture the hardware decodes, and whether there
+ * is such hardware.
+ */
+int
+wb_media_type_h264_hardware(
+	uint32_t *width,
+	uint32_t *height)
+{
+	int present;
+
+	/* The value the hardware's answer set. */
+	present = media_size_load(&media_h264_hardware_size, width, height);
+
+	/* Succeeded: whether the hardware decodes H.264. */
+	return present;
+}
+
+/* Publishes a picture's two sides as one value, or 0 when either is 0, for any thread. */
+static void
+media_size_store(
+	uint32_t *value,
+	uint32_t width,
+	uint32_t height)
+{
+	uint32_t size;
+
+	/* Each side within its 16 bits. */
+	if (width > HARDWARE_SIZE_MAX)
+		width = HARDWARE_SIZE_MAX;
+	if (height > HARDWARE_SIZE_MAX)
+		height = HARDWARE_SIZE_MAX;
+
+	/* One value of both sides. */
+	size = 0U;
+	if (width != 0U && height != 0U)
+		size = (width << 16) | height;
+	portable_atomic_store(value, size, PORTABLE_RELEASE);
+}
+
+/* Reads the two sides media_size_store published: 1, or 0 with both 0. */
+static int
+media_size_load(
+	const uint32_t *value,
+	uint32_t *width,
+	uint32_t *height)
+{
 	uint32_t size;
 
 	/* Both sides from one read, so that they are of one answer. */
-	size = portable_atomic_load(&media_vp9_size, PORTABLE_ACQUIRE);
+	size = portable_atomic_load(value, PORTABLE_ACQUIRE);
 	*width = size >> 16;
-	*height = size & VP9_SIZE_MAX;
+	*height = size & HARDWARE_SIZE_MAX;
 
-	/* Not taken. */
+	/* No picture. */
 	if (size == 0U)
 		return 0;
 
-	/* Taken. */
+	/* Succeeded: a picture. */
 	return 1;
 }
 

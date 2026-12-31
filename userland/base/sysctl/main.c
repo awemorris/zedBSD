@@ -132,6 +132,10 @@ show_all(
 	    "net.tcp.syncookies",
 	    "net.tcp.fastopen",
 	    "kern.abiversion",
+	    "kern.ostype",
+	    "kern.osrelease",
+	    "kern.osversion",
+	    "kern.banner",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
@@ -212,15 +216,19 @@ show_name(
 	}
 
 	/*
-	 * Boot selectors and the congestion control's name are strings; the
+	 * The system's names, boot selectors and the congestion control's name are strings; the
 	 * match count retains numeric rendering.
 	 */
 	if (strcmp(name, "kern.boot.firmware_partition") == 0 ||
 	    strcmp(name, "kern.boot.config_partition") == 0 ||
 	    strcmp(name, "kern.boot.login") == 0 ||
+	    strcmp(name, "kern.ostype") == 0 ||
+	    strcmp(name, "kern.osrelease") == 0 ||
+	    strcmp(name, "kern.osversion") == 0 ||
+	    strcmp(name, "kern.banner") == 0 ||
 	    strcmp(name, "kern.boot.kmsg") == 0 ||
 	    strcmp(name, "net.tcp.congestion") == 0) {
-		char selector[64];
+		char selector[192];
 		size_t size = sizeof(selector);
 
 		if (sysctlbyname(name, selector, &size, NULL, 0) != 0)

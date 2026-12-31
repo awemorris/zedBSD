@@ -157,8 +157,8 @@ serial_put(
  *
  * A carriage return is what a terminal sends for the return key, and the
  * line discipline expects a newline; the two are the same key at opposite
- * ends of a cable, so one becomes the other here.  A delete is what most
- * terminals send for backspace, and the discipline erases on a backspace.
+ * ends of a cable, so one becomes the other here.  A delete, which most
+ * terminals send for backspace, is the discipline's erase character.
  */
 static void
 serial_receive(
@@ -189,11 +189,9 @@ serial_receive(
 		if (!serial_input_ready)
 			continue;
 
-		/* Maps what a terminal sends to what the discipline reads. */
+		/* Maps the terminal's return to the newline the discipline reads. */
 		if (byte == (uint8_t)'\r')
 			byte = (uint8_t)'\n';
-		else if (byte == 0x7fU)
-			byte = 8U;
 		tty_console_input_byte(byte);
 	}
 }

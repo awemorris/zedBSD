@@ -722,6 +722,12 @@ struct vm_heap {
 	 */
 	vm_value task_state;
 
+	/*
+	 * The embedder's table of the agent's private names (VM_VALUE_UNDEFINED until it puts one): an object from a
+	 * name to the symbol that keys it in an object, the same for every realm of the heap.  A root of the heap's.
+	 */
+	vm_value private_names;
+
 	/* How many runs of script (any realm's) are on the heap's thread's stack: HTML's JavaScript execution context stack is empty at 0. */
 	unsigned script_depth;
 

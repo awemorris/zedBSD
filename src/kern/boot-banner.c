@@ -59,6 +59,35 @@ kern_boot_banner(
 }
 
 /*
+ * Copies the banner's line of the system's name and release, without its line
+ * break, as far as the buffer goes.  Returns its length without the NUL.
+ */
+size_t
+kern_boot_banner_line(
+	char *line,
+	size_t size)
+{
+	const char *text;
+	size_t length;
+
+	/* A buffer that cannot hold even the NUL takes nothing. */
+	if (size == 0U)
+		return 0U;
+
+	/* The line follows the empty one the banner starts with. */
+	text = kern_boot_banner() + 1;
+	for (length = 0U; length + 1U < size; length++) {
+		if (text[length] == '\n' || text[length] == '\0')
+			break;
+		line[length] = text[length];
+	}
+	line[length] = '\0';
+
+	/* The bytes copied. */
+	return length;
+}
+
+/*
  * Reports the text for the hardware layer that is about to draw it.
  */
 const char *

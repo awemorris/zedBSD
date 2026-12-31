@@ -8,7 +8,8 @@
 /*
  * A Vulkan Video runtime for host tests (browser-vp9-fake-runtime.c): only
  * VP9 contexts are made, they paint each picture a plain grey, and the test
- * chooses where they fail.  No Vulkan library is used.
+ * chooses where they fail and what hardware there is.  No Vulkan library is
+ * used.
  */
 
 #ifndef TESTS_BROWSER_VP9_FAKE_RUNTIME_H
@@ -22,7 +23,7 @@ struct vp9_fake {
 	unsigned closes;		/* and closed */
 	unsigned submits;		/* the decodes submitted */
 	unsigned failures_at[2];	/* the submits (from 1) whose finish reports the device stopped */
-	int limits_problem;		/* what media_vkvideo_vp9_limits reports (0: a device of 4096x2304) */
+	int limits_problem;		/* what media_vkvideo_limits reports for VP9 (0: as FAKE_HARDWARE says, up to 4096x2304) */
 };
 
 extern struct vp9_fake vp9_fake;

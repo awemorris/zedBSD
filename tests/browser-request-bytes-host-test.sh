@@ -134,6 +134,12 @@ def rewritten(name, pair):
             "return P.apply(this,arguments)};" % (name, pair))
 
 
+# A page that keeps the pair a Headers object stores (its push() sees it go in) and writes into the stored pair afterwards.
+def kept(name, pair):
+    return ("var K,P=Array.prototype.push;Array.prototype.push=function(p){if(p&&p[0]==='%s')K=p;return P.apply(this,arguments)};" % name,
+            "var n=%s;K[0]=n[0];K[1]=n[1];" % pair)
+
+
 # The page tells the server the name of what was thrown: the one request a refused header may leave.
 TOLD = "function R(e){fetch('/err/'+e.name)}"
 REFUSED = [("A", b"GET /err/TypeError HTTP/1.1\r\n", b"")]
@@ -141,15 +147,16 @@ for text, name, pair in (("value", "x-a", r"['x-a','1\r\nX-Added: 1']"), ("name"
     given = "{'%s':'1'}" % name
     ROWS.append(("header " + text + " of two lines, fetch",
                  TOLD + rewritten(name, pair) + "fetch('/x',{headers:%s}).catch(R)" % given, REFUSED))
+    keep, write = kept(name, pair)
     ROWS.append(("header " + text + " written into a Request that is copied, fetch",
-                 "var r=new Request('/x');r.headers._list.push(%s);fetch(r)" % pair, [("A", b"GET /x HTTP/1.1\r\n", b"")]))
+                 keep + "var r=new Request('/x',{headers:%s});" % given + write + "fetch(r)", [("A", b"GET /x HTTP/1.1\r\n", b"")]))
     for wait in ("true", "false"):
         ROWS.append(("header " + text + " of two lines, async " + wait,
                      TOLD + rewritten(name, pair) + "var q=new XMLHttpRequest;q.open('GET','/x',%s);q.setRequestHeader('%s','1');"
                      "try{q.send()}catch(e){R(e)}" % (wait, name), REFUSED))
         ROWS.append(("header " + text + " of two lines written into the list, async " + wait,
-                     TOLD + "var q=new XMLHttpRequest;q.open('GET','/x',%s);q._headers._list.push(%s);"
-                     "try{q.send()}catch(e){R(e)}" % (wait, pair), REFUSED))
+                     TOLD + keep + "var q=new XMLHttpRequest;q.open('GET','/x',%s);q.setRequestHeader('%s','1');" % (wait, name) +
+                     write + "try{q.send()}catch(e){R(e)}", REFUSED))
 for place in ("'/x'", "OTHER+'/x'"):
     ROWS.append(("beacon type of two lines to " + place,
                  TOLD + rewritten("content-type", r"['content-type','text/plain\r\nX-Added: 1']") +
