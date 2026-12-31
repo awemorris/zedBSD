@@ -3,6 +3,8 @@
  * Copyright (C) 2026 Awe Morris
  *
  * SPDX-License-Identifier: Zlib
+  * The record of the text screen the kernel is handed is read as the loader
+ * leaves boot services, and checked with the HAL's own validation.
  */
 
 /*
@@ -45,6 +47,8 @@
 #include "bootloader/common/boot-menu-draw.h"
 #include "bootloader/common/gallant-font.h"
 #undef efi_main
+#include "drivers/generic/text-draw.h"
+#include "src/hal/x86_64/bsp-pcat/handoff-validation.h"
 
 /* The transition code the loader copies: two words that are never run. */
 __asm__(".pushsection .data\n"
@@ -520,6 +524,36 @@ fake_get_memory_map(UINTN *map_size, EFI_MEMORY_DESCRIPTOR *map, UINTN *map_key,
 	return EFI_SUCCESS;
 }
 
+/* The text screen's record and the screen as the kernel is given them. */
+static struct zbl6_text_screen kernel_record;
+static int kernel_record_taken;
+static uint32_t kernel_screen[SCREEN_PIXELS];
+
+/* Reports whether the HAL's early console takes the record on the handoff's framebuffer. */
+static int
+record_taken(
+	const struct zbl6_handoff_v3 *common)
+{
+	struct zbl6_framebuffer framebuffer;
+	struct drv_text_layout layout;
+	struct zbl6_text_grid grid;
+
+	framebuffer.physical_base = common->framebuffer_base;
+	framebuffer.size = common->framebuffer_size;
+	framebuffer.width = common->framebuffer_width;
+	framebuffer.height = common->framebuffer_height;
+	framebuffer.stride = common->framebuffer_stride;
+	framebuffer.format = common->framebuffer_format;
+	if (!drv_text_layout_make(&layout, framebuffer.width, framebuffer.height) || !layout.gallant)
+		return 0;
+	grid.scale = layout.scale;
+	grid.columns = layout.columns;
+	grid.rows = layout.rows;
+	grid.left = layout.left;
+	grid.top = layout.top;
+	return zbl6_text_screen_valid(&kernel_record, &framebuffer, &grid);
+}
+
 /* Leaving boot services ends the run, after what the kernel would get is read. */
 static EFI_STATUS EFIAPI
 fake_exit_boot_services(EFI_HANDLE image, UINTN map_key)
@@ -538,6 +572,9 @@ fake_exit_boot_services(EFI_HANDLE image, UINTN map_key)
 	boot_parameters[length] = '\0';
 	words = (const void *)(uintptr_t)AMD64_KERNEL_LINK_PHYS_START;
 	boot_seed = words[1] >> 24;
+	memcpy(&kernel_record, (const void *)(uintptr_t)(LOW_BASE + ZBL6_TEXT_SCREEN_OFFSET), sizeof(kernel_record));
+	kernel_record_taken = record_taken(&handoff->prefix.common.common);
+	memcpy(kernel_screen, screen, sizeof(screen));
 	pictures_at_exit = pictures_held();
 	siglongjmp(stopped, RUN_BOOTED);
 }
@@ -4813,6 +4850,89 @@ test_root_copy(void)
 	check(copy_searches == 1U, "the disk was searched once");
 }
 
+/* The settings of a boot that shows the kernel's messages on a screen of 80 columns. */
+#define RECORD_TEXT	"kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1024x768\n"
+
+/* Reports whether a row of the record starts with the text. */
+static int
+record_row_starts(unsigned row, const char *text)
+{
+	return memcmp(kernel_record.text[row], text, strlen(text)) == 0;
+}
+
+/* Reports whether the kernel was given no record. */
+static int
+record_absent(void)
+{
+	static const struct zbl6_text_screen none;
+
+	return memcmp(&kernel_record, &none, sizeof(none)) == 0;
+}
+
+/* Reports whether the screen given to the kernel was black. */
+static int
+kernel_screen_black(void)
+{
+	size_t index;
+
+	for (index = 0; index < (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution; index++) {
+		if (kernel_screen[index] != 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* The loader's text screen reaches the kernel through the whole of efi_main(). */
+static void
+test_kernel_record(void)
+{
+	case_name = "record, first screen";
+	world_reset();
+	set_text("zedbsd.cfg", RECORD_TEXT);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(kernel_record_taken, "the HAL takes the record");
+	check(!kernel_screen_black(), "the text stays on the screen");
+	check(kernel_record.rows == 34U && kernel_record.width == 1024U, "the screen of the mode");
+	check(record_row_starts(ROW_BOOT, "Boot device: disk0:1  File and args: /vmunix video=1024x768"), "what is started");
+	check(record_row_starts(10U, ".....") && kernel_record.cursor_row == 11U && kernel_record.cursor_column == 0U, "the cursor under the dots");
+
+	case_name = "record, command line";
+	world_reset();
+	set_text("zedbsd.cfg", RECORD_TEXT);
+	open_command_line(10);
+	(void)type_line(20, "boot");
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(kernel_record_taken, "the HAL takes the record");
+	check(record_row_starts(ROW_PROMPT, "ok boot"), "the typed boot");
+	check(row_at(kernel_screen, ROW_PROMPT, "ok boot", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "it stays on the screen");
+
+	case_name = "no record from the menu's picture";
+	world_reset();
+	set_text("zedbsd.cfg", RECORD_TEXT);
+	open_menu(10);
+	KEY_DOWN(20);
+	KEY_UP(30);
+	KEY_ENTER(40);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(record_absent() && kernel_screen_black(), "the screen is black");
+
+	case_name = "no record on a quiet boot";
+	world_reset();
+	set_text("zedbsd.cfg", RECORD_TEXT "kmsg=quiet\n");
+	run(5000);
+	check_booted(1, "kmsg=quiet");
+	check(record_absent() && kernel_screen_black(), "the screen is black");
+
+	case_name = "no record on 800x600";
+	world_reset();
+	run(5000);
+	check_booted(1, "video=800x600");
+	check(record_absent() && kernel_screen_black(), "the screen is black");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4876,6 +4996,7 @@ main(int argc, char **argv)
 	test_save();
 	test_save_faults();
 	test_root_copy();
+	test_kernel_record();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {
