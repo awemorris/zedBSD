@@ -239,7 +239,7 @@ wb_idb_client_open(
 	/* A closing engine takes no more clients. */
 	if (closing != 0) {
 		engine_client_free(made);
-		return ESHUTDOWN;
+		return ECANCELED;
 	}
 
 	/* Succeeded: the caller owns the client until it leaves. */
@@ -285,7 +285,7 @@ wb_idb_client_send(
 		error = ENOBUFS;
 	} else if (engine->closing != 0) {
 		/* The engine takes no more. */
-		error = ESHUTDOWN;
+		error = ECANCELED;
 	} else if (engine->thread.handle == NULL) {
 		/* The first request starts the thread. */
 		error = engine_start(engine);

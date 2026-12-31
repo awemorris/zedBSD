@@ -729,9 +729,9 @@ test_close(void)
 		error = engine_window_send(&idle, WB_IDB_REQUEST_CLOSE, i + 2U);
 		usleep(100);
 	}
-	CHECK(error == ESHUTDOWN);
+	CHECK(error == ECANCELED);
 	client = NULL;
-	CHECK(wb_idb_client_open(rig.engine, (const unsigned char *)"x", 1, 0, never_ring, NULL, &client) == ESHUTDOWN);
+	CHECK(wb_idb_client_open(rig.engine, (const unsigned char *)"x", 1, 0, never_ring, NULL, &client) == ECANCELED);
 	CHECK(client == NULL);
 	engine_rig_gate(&rig, 0);
 	CHECK(pthread_join(closer, NULL) == 0);

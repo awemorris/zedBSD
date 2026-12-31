@@ -91,7 +91,7 @@ void wb_idb_engine_close(struct wb_idb_engine *engine);
  *         memory client of the key leaves.
  * ring:   tells that answers wait; returns 0, or another number when it could
  *         not tell (it is tried again).  Not NULL.
- * Returns 0, EINVAL, ENOMEM or ESHUTDOWN (the engine is closing); on failure
+ * Returns 0, EINVAL, ENOMEM or ECANCELED (the engine is closing); on failure
  * *client is NULL.
  */
 int wb_idb_client_open(struct wb_idb_engine *engine, const unsigned char *key, size_t length, int memory, int (*ring)(void *context), void *context, struct wb_idb_client **client);
@@ -100,7 +100,7 @@ int wb_idb_client_open(struct wb_idb_engine *engine, const unsigned char *key, s
  * Sends a request (made by wb_idb_request_new).  Returns 0 when the engine
  * took it, and owns it from then on; otherwise it stays the caller's: EINVAL
  * (a missing argument), ENOBUFS (the requests of this client waiting are too
- * many bytes), ESHUTDOWN (the engine is closing), ENOMEM, or EAGAIN (the
+ * many bytes), ECANCELED (the engine is closing), ENOMEM, or EAGAIN (the
  * engine's thread could not be started; a later send tries again).
  */
 int wb_idb_client_send(struct wb_idb_client *client, struct wb_idb_request *request);
