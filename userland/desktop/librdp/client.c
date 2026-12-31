@@ -11,6 +11,7 @@
 
 #include "rdp-internal.h"
 #include "cliprdr.h"
+#include "rdpsnd.h"
 
 #include "codec-clear.h"
 #include "codec-planar.h"
@@ -62,6 +63,10 @@ struct rdp_client {
 	uint16_t clip_channel;		/* The clipboard's channel; 0 without one. */
 	struct rdp_vc_reasm clip_reasm;
 	struct rdp_clip clip;
+	int has_snd_dynvc;	/* The server opened the sound output channel. */
+	uint32_t snd_dynvc_id;
+	struct rdp_dynvc_stream snd_stream;
+	struct rdp_snd snd;
 	uint32_t share_id;
 	uint32_t gfx_dynvc_id;
 	uint32_t disp_dynvc_id;
@@ -113,6 +118,11 @@ static void clip_ready(void *ctx);
 static void clip_offer(void *ctx, int has_text);
 static void clip_text(void *ctx, const char *text, size_t len);
 static void clip_request(void *ctx);
+static int handle_snd_data(struct rdp_client *c, const struct rdp_dynvc_msg *msg);
+static int snd_send(void *ctx, const uint8_t *msg, size_t len);
+static void snd_format(void *ctx, uint32_t rate, uint32_t channels);
+static void snd_data(void *ctx, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+static void snd_close(void *ctx);
 static int send_dynvc_msg(struct rdp_client *c, uint32_t chan_id, const struct rdp_buf *payload);
 static int copy_str(char *dst, size_t dst_sz, const char *src);
 static int handle_x224_cc(struct rdp_client *c, const uint8_t *tpdu, size_t len, size_t consumed);
@@ -153,6 +163,17 @@ static const struct rdp_clip_ops client_clip_ops = {
 };
 
 /*
+ * What the sound of a client asks of it: the channel and the caller's
+ * callbacks.  Constant, shared by every client.
+ */
+static const struct rdp_snd_ops client_snd_ops = {
+	snd_send,
+	snd_format,
+	snd_data,
+	snd_close
+};
+
+/*
  * Allocates and initializes a new RDP client state machine.
  */
 struct rdp_client *
@@ -178,6 +199,8 @@ rdp_client_create(
 	rdp_buf_init(&c->clip_reasm.buf);
 	c->clip_reasm.limit = RDP_CLIP_MESSAGE_MAX;
 	rdp_clip_init(&c->clip, &client_clip_ops, c);
+	rdp_buf_init(&c->snd_stream.buf);
+	rdp_snd_init(&c->snd, &client_snd_ops, c);
 	rdp_buf_init(&c->gfx_stream.buf);
 	rdp_buf_init(&c->disp_stream.buf);
 	rdp_buf_init(&c->frame_copy);
@@ -199,6 +222,10 @@ rdp_client_destroy(
 
 	/* Drops the graphics state first: its surfaces release their decoders. */
 	graphics_close(client);
+
+	/* Ends the sound while the client is whole, so on_audio_close may come. */
+	rdp_snd_close(&client->snd);
+	rdp_dynvc_stream_reset(&client->snd_stream);
 	rdp_nla_client_free(client->nla);
 	client->nla = NULL;
 	if (client->server_pubkey != NULL) {
@@ -258,7 +285,7 @@ rdp_client_connect(
 	client->cfg.security = cfg->security;
 	client->cfg.server_name = client->server_name_buf;
 	client->cfg.keyboard_layout = cfg->keyboard_layout;
-	client->cfg.channels = cfg->channels & RDP_CHANNEL_CLIPBOARD;
+	client->cfg.channels = cfg->channels & (RDP_CHANNEL_CLIPBOARD | RDP_CHANNEL_AUDIO);
 
 	/* Selects the requestedProtocols mask from the configured security policy. */
 	requested = RDP_NEG_PROTO_SSL;
@@ -1016,6 +1043,32 @@ rdp_client_clip_send(
 	return RDP_OK;
 }
 
+/*
+ * Tells the server a block of on_audio_data was played.
+ */
+int
+rdp_client_audio_confirm(
+	struct rdp_client *client,
+	uint16_t stamp,
+	uint8_t block)
+{
+	int error;
+
+	/* Refuses a missing client; without a sound channel there is no one to tell. */
+	if (client == NULL)
+		return RDP_ERR_INVAL;
+	if (client->state == RDP_CLI_DISCONNECTED || client->has_snd_dynvc == 0)
+		return RDP_OK;
+
+	/* Sends the confirmation of the block. */
+	error = rdp_snd_confirm(&client->snd, stamp, block);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the server is told. */
+	return RDP_OK;
+}
+
 /* Sends the remembered size when the session and Display Control allow it. */
 static int
 send_pending_resize(
@@ -1470,6 +1523,115 @@ clip_request(
 	/* Without the callback no answer would ever come; a transport that failed fails its next send too. */
 	error = rdp_clip_send(&c->clip, NULL, 0U);
 	UNUSED_PARAMETER(error);
+}
+
+/*
+ * Takes a piece of the sound channel.  A broken message only loses itself:
+ * the sound never ends the connection.
+ */
+static int
+handle_snd_data(
+	struct rdp_client *c,
+	const struct rdp_dynvc_msg *msg)
+{
+	const uint8_t *data;
+	size_t len;
+	int error;
+
+	/* Gathers the message; one too long to keep is dropped. */
+	data = NULL;
+	len = 0U;
+	error = rdp_dynvc_stream_feed(&c->snd_stream, msg, &data, &len);
+	if (error != RDP_OK) {
+		rdp_dynvc_stream_reset(&c->snd_stream);
+		return RDP_OK;
+	}
+
+	/* Waits for the rest of a message. */
+	if (data == NULL)
+		return RDP_OK;
+
+	/* Takes the whole message. */
+	error = rdp_snd_feed(&c->snd, data, len);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the message is taken. */
+	return RDP_OK;
+}
+
+/* Sends a message of the sound on its dynamic channel. */
+static int
+snd_send(
+	void *ctx,
+	const uint8_t *msg,
+	size_t len)
+{
+	struct rdp_client *c;
+	struct rdp_buf dyn;
+	int error;
+
+	/* Wraps the message for the channel and sends it in chunks. */
+	c = (struct rdp_client *)ctx;
+	rdp_buf_init(&dyn);
+	error = rdp_dynvc_encode_data(&dyn, c->snd_dynvc_id, msg, len);
+	if (error == RDP_OK)
+		error = rdp_vc_send_chunked(send_dynvc_chunk_cb, c, dyn.data, dyn.len);
+	rdp_buf_free(&dyn);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the message is out. */
+	return RDP_OK;
+}
+
+/* Tells the caller the format of the sound that starts. */
+static void
+snd_format(
+	void *ctx,
+	uint32_t rate,
+	uint32_t channels)
+{
+	struct rdp_client *c;
+
+	c = (struct rdp_client *)ctx;
+	if (c->cb.on_audio_format != NULL)
+		c->cb.on_audio_format(c->user, rate, channels);
+}
+
+/* Hands the caller a block of PCM. */
+static void
+snd_data(
+	void *ctx,
+	const uint8_t *pcm,
+	size_t len,
+	uint16_t stamp,
+	uint8_t block)
+{
+	struct rdp_client *c;
+	int error;
+
+	c = (struct rdp_client *)ctx;
+	if (c->cb.on_audio_data != NULL) {
+		c->cb.on_audio_data(c->user, pcm, len, stamp, block);
+		return;
+	}
+
+	/* Without the callback no one would confirm; a transport that failed fails its next send too. */
+	error = rdp_snd_confirm(&c->snd, stamp, block);
+	UNUSED_PARAMETER(error);
+}
+
+/* Tells the caller the sound is over. */
+static void
+snd_close(
+	void *ctx)
+{
+	struct rdp_client *c;
+
+	c = (struct rdp_client *)ctx;
+	if (c->cb.on_audio_close != NULL)
+		c->cb.on_audio_close(c->user);
 }
 
 /* Wraps payload in DYNVC_DATA and sends it chunked over drdynvc. */
@@ -2047,6 +2209,10 @@ handle_dynvc_pdu(
 				return error;
 			if (sdata != NULL)
 				return handle_disp_pdu(c, sdata, slen);
+		} else if (c->has_snd_dynvc != 0 && msg.channel_id == c->snd_dynvc_id) {
+			error = handle_snd_data(c, &msg);
+			if (error != RDP_OK)
+				return error;
 		}
 	}
 	return RDP_OK;
@@ -2054,8 +2220,9 @@ handle_dynvc_pdu(
 
 /*
  * Answers a server's request to open a channel: the graphics and Display
- * Control channels are taken, and a second request for one of them replaces
- * its identifier; every other name is turned down.
+ * Control channels are taken, and the sound output one by a client that asked
+ * for sound; a second request for one of them replaces its identifier; every
+ * other name is turned down.
  */
 static int
 handle_dynvc_create(
@@ -2067,6 +2234,7 @@ handle_dynvc_create(
 	uint32_t status;
 	int is_gfx;
 	int is_disp;
+	int is_snd;
 	int differs;
 	int error;
 
@@ -2074,6 +2242,10 @@ handle_dynvc_create(
 	is_gfx = differs == 0;
 	differs = strcmp(msg->channel_name, RDP_DYNVC_NAME_DISP);
 	is_disp = differs == 0;
+	differs = strcmp(msg->channel_name, RDP_DYNVC_NAME_AUDIO);
+	is_snd = 0;
+	if (differs == 0 && (c->cfg.channels & RDP_CHANNEL_AUDIO) != 0U)
+		is_snd = 1;
 	status = 0U;
 	if (is_gfx) {
 		rdp_dynvc_stream_reset(&c->gfx_stream);
@@ -2088,6 +2260,12 @@ handle_dynvc_create(
 		c->disp_caps = 0;
 		c->sent_w = 0U;
 		c->sent_h = 0U;
+	} else if (is_snd) {
+		/* A second channel starts over: the sound of the first ends. */
+		rdp_snd_close(&c->snd);
+		rdp_dynvc_stream_reset(&c->snd_stream);
+		c->snd_dynvc_id = msg->channel_id;
+		c->has_snd_dynvc = 1;
 	} else {
 		status = RDP_DYNVC_CREATE_REFUSED;
 	}
@@ -2149,6 +2327,10 @@ handle_dynvc_close(
 		c->has_disp_dynvc = 0;
 		c->disp_caps = 0;
 		rdp_dynvc_stream_reset(&c->disp_stream);
+	} else if (c->has_snd_dynvc != 0 && channel_id == c->snd_dynvc_id) {
+		c->has_snd_dynvc = 0;
+		rdp_dynvc_stream_reset(&c->snd_stream);
+		rdp_snd_close(&c->snd);
 	} else {
 		return RDP_OK;
 	}
