@@ -3722,8 +3722,15 @@ kwl_compose_arrow(
 	struct kwl_server *server,
 	struct kwl_list *command)
 {
-	/* Where the cursor would be drawn: not before the pointer moved, nor over a bridge that lays its own. */
-	if (server->pointer_unmoved || kwl_bridge_cursor_takes(server))
+	int takes;
+
+	/* Where the cursor would be drawn: not before the pointer moved. */
+	if (server->pointer_unmoved)
+		return;
+
+	/* Nor over a bridge that lays its own. */
+	takes = kwl_bridge_cursor_takes(server);
+	if (takes)
 		return;
 
 	/* The arrow, its tip at the pointer. */

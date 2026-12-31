@@ -25,8 +25,14 @@
 /* The reason PowerVR's compiler refusing a module is given as (it gives none itself). */
 #define EMIT_POWERVR_REFUSED	"the PowerVR compiler refused the module"
 
+/* The drivers of the shared parser, all of them, as an allowance names them. */
+#define EMIT_DRIVER_COMMON	"common"
+
 /* Lets the next module read be refused with this reason (up to four may be given). */
 void emit_front_allow(const char *reason);
+
+/* As emit_front_allow, only for the driver of this name ("PowerVR", EMIT_DRIVER_COMMON, ...). */
+void emit_front_allow_driver(const char *driver, const char *reason);
 
 /*
  * Reads a module as each driver does: 0 when all take it (or refuse it only

@@ -70,14 +70,19 @@ record_video_open(
 	status = video_try(video, start, 1);
 	if (status != 0 && (start->flags & RECORD_ALLOW_SOFTWARE) != 0U)
 		status = video_try(video, start, 0);
-	if (status != 0)
-		return video_answer(status);
+
+	/* Neither kind of encoder could be opened. */
+	if (status != 0) {
+		error = video_answer(status);
+		return error;
+	}
 
 	/* The codec data the file's header carries. */
 	status = media_encoder_codec_data(video->encoder, MEDIA_CODEC_DATA_AVCC, video->avcc, sizeof(video->avcc), &video->avcc_size);
 	if (status != 0) {
 		record_video_close(video);
-		return video_answer(status);
+		error = video_answer(status);
+		return error;
 	}
 
 	/* The slots the compositor writes into. */
@@ -86,6 +91,8 @@ record_video_open(
 	} else {
 		error = video_shared_slots(video);
 	}
+
+	/* Slots that could not be made close the encoder again. */
 	if (error != 0) {
 		record_video_close(video);
 		return error;
@@ -134,8 +141,12 @@ record_video_encode(
 		picture.stride[1] = (size_t)video->slots[index].message.pitch[1];
 		status = media_encoder_send(video->encoder, &picture, time_us, flags);
 	}
+
+	/* A picture the encoder did not take is a failure of the recording. */
 	if (status != 0)
 		return EIO;
+
+	/* The time of the last picture sent, which the next one must pass. */
 	video->sent = 1;
 	video->sent_us = time_us;
 
@@ -155,6 +166,8 @@ record_video_encode(
 		if (status != 0)
 			return EIO;
 	}
+
+	/* A picture the device never finished has no packet. */
 	if (received != 0)
 		return EAGAIN;
 
@@ -163,6 +176,8 @@ record_video_encode(
 		video->keyed = 1;
 		video->key_us = time_us;
 	}
+
+	/* The bytes of the picture count toward the quantizer's next move. */
 	record_rate_add(&video->rate, packet->size);
 
 	/* Succeeded: *packet holds the picture. */
@@ -188,6 +203,8 @@ record_video_step(
 	quantizer = record_rate_step(&video->rate, now_us);
 	if (quantizer == video->quantizer)
 		return;
+
+	/* Asks the encoder for the new quantizer. */
 	status = media_encoder_set_quantizer(video->encoder, quantizer);
 	if (status == 0)
 		video->quantizer = quantizer;
@@ -206,10 +223,16 @@ record_video_close(
 	for (index = 0U; index < video->count; index++) {
 		if (video->hardware)
 			continue;
+
+		/* Lets the slot's map go. */
 		if (video->slots[index].map != NULL)
 			(void)munmap(video->slots[index].map, (size_t)video->slots[index].message.bytes);
+
+		/* Closes the slot's object. */
 		(void)close(video->slots[index].descriptor);
 	}
+
+	/* No slot is left. */
 	video->count = 0U;
 
 	/* The encoder waits for its picture and lets the device go. */
@@ -235,10 +258,14 @@ video_try(
 	longer = video->size.width;
 	if (video->size.height > longer)
 		longer = video->size.height;
+
+	/* Tries again at the smaller size. */
 	if (status == MEDIA_PROBLEM_CONFIG && longer > VIDEO_LONGEST) {
 		record_fit(start->width, start->height, VIDEO_LONGEST, &video->size);
 		status = video_create(video, start, hardware);
 	}
+
+	/* An encoder neither size opens is not to be had. */
 	if (status != 0)
 		return status;
 
@@ -293,6 +320,7 @@ video_configure(
 	const struct record_start *start,
 	struct media_encoder_config *config)
 {
+	/* Starts from a configuration with nothing chosen. */
 	memset(config, 0, sizeof(*config));
 	config->codec = MEDIA_CODEC_H264;
 	config->width = video->size.width;
@@ -333,11 +361,16 @@ video_hardware_slots(
 	unsigned index;
 	unsigned taken;
 	int status;
+	int error;
 
 	/* The images the encoder made when it opened. */
 	status = media_encoder_slots(video->encoder, slots, RECORD_SLOTS_MAX, &count);
-	if (status != 0)
-		return video_answer(status);
+	if (status != 0) {
+		error = video_answer(status);
+		return error;
+	}
+
+	/* The encoder must give slots the messages can name. */
 	if (count == 0U || count > RECORD_SLOTS_MAX)
 		return ENODEV;
 
@@ -354,13 +387,17 @@ video_hardware_slots(
 		slot->message.pitch[1] = slots[index].plane_pitch[1];
 		slot->descriptor = slots[index].fd;
 	}
+
+	/* The slots are known from now on. */
 	video->count = count;
 
 	/* Every image is acquired for the compositor, which writes them first. */
 	for (index = 0U; index < count; index++) {
 		status = media_encoder_acquire(video->encoder, &taken);
-		if (status != 0)
-			return video_answer(status);
+		if (status != 0) {
+			error = video_answer(status);
+			return error;
+		}
 	}
 
 	/* Succeeded: all the images wait for the compositor. */
@@ -388,6 +425,8 @@ video_shared_slots(
 		error = video_shared_slot(slot, index, bytes);
 		if (error != 0)
 			return error;
+
+		/* What SLOT says of the slot the recorder made. */
 		slot->message.index = index;
 		slot->message.kind = RECORD_SLOT_SHARED;
 		slot->message.bytes = bytes;
@@ -426,6 +465,8 @@ video_shared_slot(
 		(void)close(descriptor);
 		return error;
 	}
+
+	/* Takes the memory by writing it. */
 	error = video_zero(descriptor, bytes);
 	if (error != 0) {
 		(void)close(descriptor);
@@ -464,8 +505,12 @@ video_shared_object(
 		if (descriptor >= 0 || errno != EEXIST)
 			break;
 	}
+
+	/* No name could be taken. */
 	if (descriptor < 0)
 		return errno;
+
+	/* The name goes at once, and the descriptor is not handed on by an exec. */
 	(void)shm_unlink(name);
 	(void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
 
@@ -491,13 +536,21 @@ video_zero(
 		piece = bytes - done;
 		if (piece > sizeof(zeros))
 			piece = sizeof(zeros);
+
+		/* Writes the next piece; an interrupted write is tried again. */
 		written = write(descriptor, zeros, piece);
 		if (written < 0 && errno == EINTR)
 			continue;
+
+		/* A full memory or disk ends the making of the slot. */
 		if (written < 0)
 			return errno;
+
+		/* A write that takes nothing would never end. */
 		if (written == 0)
 			return ENOSPC;
+
+		/* The bytes written so far. */
 		done += (size_t)written;
 	}
 

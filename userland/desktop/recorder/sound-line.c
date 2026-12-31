@@ -55,6 +55,8 @@ sound_line_put(
 		line->started = 1;
 		line->next = index;
 	}
+
+	/* Finds where the run goes. */
 	at = line_correct(line, index);
 
 	/* Its samples, and where the next run goes. */
@@ -83,6 +85,8 @@ sound_line_take(
 	for (at = index; at < until; at++) {
 		if (at < line->taken || at >= line->taken + (int64_t)SOUND_LINE_FRAMES)
 			continue;
+
+		/* Adds the sample's two channels. */
 		slot = line_slot(at);
 		mix[(at - index) * 2] += line->frames[slot * 2U];
 		mix[(at - index) * 2 + 1] += line->frames[slot * 2U + 1U];
@@ -92,8 +96,12 @@ sound_line_take(
 	upto = line->end - index;
 	if (upto < 0)
 		upto = 0;
+
+	/* Never more than was asked for. */
 	if (upto > (int64_t)count)
 		upto = (int64_t)count;
+
+	/* What the caller learns it got. */
 	reached = (uint32_t)upto;
 
 	/* Lets everything before the end of the run go: a whole ring is emptied at once, else slot by slot. */
@@ -106,8 +114,12 @@ sound_line_take(
 			line->frames[slot * 2U + 1U] = 0;
 		}
 	}
+
+	/* What was asked for is let go, whether it was there or not. */
 	if (until > line->taken)
 		line->taken = until;
+
+	/* The placed end never falls behind what is held. */
 	if (line->end < line->taken)
 		line->end = line->taken;
 
@@ -149,14 +161,20 @@ line_correct(
 	sum = 0;
 	for (each = 0U; each < line->drift_count; each++)
 		sum += line->drifts[each];
+
+	/* Their average, which one late run does not move far. */
 	average = sum / (int64_t)line->drift_count;
 
 	/* Strayed on the average, or far at once. */
 	far_off = 0;
 	if (average > SOUND_LINE_DRIFT || average < -SOUND_LINE_DRIFT)
 		far_off = 1;
+
+	/* One large drift does not wait for the average. */
 	if (drift > SOUND_LINE_JUMP || drift < -SOUND_LINE_JUMP)
 		far_off = 1;
+
+	/* Near enough: the run goes on where the last one ended. */
 	if (!far_off)
 		return line->next;
 
@@ -190,6 +208,8 @@ line_fade_out(
 	for (at = from; at < to; at++) {
 		if (at < line->taken || at >= line->taken + (int64_t)SOUND_LINE_FRAMES)
 			continue;
+
+		/* Scales the sample by how far it is from the seam. */
 		slot = line_slot(at);
 		left = to - at - 1;
 		line->frames[slot * 2U] = (int16_t)((int64_t)line->frames[slot * 2U] * left / SOUND_LINE_FADE);
@@ -217,8 +237,12 @@ line_write(
 	first = index;
 	if (first < line->end)
 		first = line->end;
+
+	/* Nothing before what is held can be written. */
 	if (first < line->taken)
 		first = line->taken;
+
+	/* The run's end, cut to what the ring holds. */
 	last = index + (int64_t)count;
 	if (last > line->taken + (int64_t)SOUND_LINE_FRAMES)
 		last = line->taken + (int64_t)SOUND_LINE_FRAMES;
@@ -229,10 +253,14 @@ line_write(
 		left = frames[(at - index) * 2];
 		right = frames[(at - index) * 2 + 1];
 		step = at - line->fade_from;
-		if (line->fade_from >= 0 && step >= 0 && step < SOUND_LINE_FADE) {
+		if (line->fade_from >= 0 &&
+		    step >= 0 &&
+		    step < SOUND_LINE_FADE) {
 			left = (int32_t)((int64_t)left * step / SOUND_LINE_FADE);
 			right = (int32_t)((int64_t)right * step / SOUND_LINE_FADE);
 		}
+
+		/* The ring's slot takes the sample. */
 		line->frames[slot * 2U] = (int16_t)left;
 		line->frames[slot * 2U + 1U] = (int16_t)right;
 	}

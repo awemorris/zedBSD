@@ -382,6 +382,8 @@ kwl_settings_put(
 	} else {
 		error = kwl_settings_store_choose(server->settings, name, value);
 	}
+
+	/* A choice the store does not take changes nothing. */
 	if (error != 0)
 		return error;
 

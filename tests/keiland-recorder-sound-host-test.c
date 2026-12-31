@@ -191,18 +191,22 @@ main(
 {
 	if (argc != 4)
 		return 2;
+
+	/* The paths the script hands over. */
 	audiod_path = argv[1];
 	recorder_path = argv[2];
 	work = argv[3];
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 
+	/* The parts, from the sources alone to the whole recorder. */
 	test_sources();
 	test_sync();
 	test_restart();
 	test_kinds();
 	test_refused();
 
+	/* audiod is stopped before the result is told. */
 	audiod_stop();
 	printf("keiland-recorder-sound-host-test: %s (%u checks, %u failed)\n", failures == 0 ? "PASS" : "FAIL", checks, failures);
 	return failures == 0 ? 0 : 1;
@@ -218,6 +222,8 @@ check(
 	checks++;
 	if (passed)
 		return;
+
+	/* A failed check is counted and told. */
 	failures++;
 	printf("FAIL line %d: %s\n", line, name);
 }
@@ -229,6 +235,7 @@ now_ns(
 {
 	struct timespec now;
 
+	/* Seconds and nanoseconds as one count of nanoseconds. */
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
@@ -240,6 +247,7 @@ sleep_ms(
 {
 	struct timespec wait;
 
+	/* Whole seconds and the rest. */
 	wait.tv_sec = milliseconds / 1000;
 	wait.tv_nsec = (long)(milliseconds % 1000) * 1000000;
 	nanosleep(&wait, NULL);
@@ -257,7 +265,9 @@ audiod_start(
 	int64_t until;
 	int status;
 	int descriptor;
+	int64_t now;
 
+	/* The test's own user, and another one. */
 	(void)snprintf(me, sizeof(me), "%u", (unsigned)getuid());
 	(void)snprintf(other, sizeof(other), "%u", (unsigned)getuid() + 12345U);
 	(void)snprintf(log, sizeof(log), "%s/audiod.log", work);
@@ -269,16 +279,28 @@ audiod_start(
 		descriptor = open(log, O_WRONLY | O_CREAT | O_APPEND, 0600);
 		if (descriptor >= 0)
 			(void)dup2(descriptor, 2);
+
+		/* audiod takes this place. */
 		execl(audiod_path, audiod_path, (char *)NULL);
 		_exit(127);
 	}
 
 	/* Listening once a connection is taken. */
 	until = now_ns() + (int64_t)WAIT_MS * 1000000;
-	do {
+	for (;;) {
+		/* One try every 20 ms. */
 		sleep_ms(20);
 		status = link_open(&link);
-	} while (status != 0 && now_ns() < until);
+		if (status == 0)
+			break;
+
+		/* Gives up once the time is up. */
+		now = now_ns();
+		if (now >= until)
+			break;
+	}
+
+	/* The connection only asked; it is closed again. */
 	CHECK(status == 0, "audiod listens");
 	if (status == 0)
 		link_close(&link);
@@ -291,8 +313,11 @@ audiod_stop(
 {
 	int waited;
 
+	/* Only an audiod that was started. */
 	if (audiod_pid <= 0)
 		return;
+
+	/* Killed, and waited for. */
 	(void)kill(audiod_pid, SIGKILL);
 	(void)waitpid(audiod_pid, &waited, 0);
 	audiod_pid = 0;
@@ -308,6 +333,7 @@ link_open(
 	struct audiod_welcome welcome;
 	int status;
 
+	/* No descriptor has come yet. */
 	memset(link, 0, sizeof(*link));
 	link->received = -1;
 	link->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -320,6 +346,8 @@ link_open(
 		link->fd = -1;
 		return -1;
 	}
+
+	/* HELLO opens the conversation. */
 	memset(&hello, 0, sizeof(hello));
 	hello.header.type = AUDIOD_HELLO;
 	hello.header.length = sizeof(hello);
@@ -338,6 +366,7 @@ link_send(
 {
 	struct audiod_header *header;
 
+	/* Each request has its own serial. */
 	header = message;
 	link->serial++;
 	header->serial = link->serial;
@@ -367,12 +396,15 @@ link_find(
 	ssize_t got;
 	int ready;
 
+	/* Reads until the message asked for is there. */
 	for (;;) {
 		offset = 0U;
 		while (link->used - offset >= sizeof(header)) {
 			memcpy(&header, link->input + offset, sizeof(header));
 			if (header.length < sizeof(header) || link->used - offset < header.length)
 				break;
+
+			/* The one asked for is handed back. */
 			if ((type == 0U || header.type == type) && (serial == 0U || header.serial == serial)) {
 				memset(message, 0, size);
 				memcpy(message, link->input + offset, header.length < size ? header.length : size);
@@ -380,13 +412,19 @@ link_find(
 				link->used -= header.length;
 				return 1;
 			}
+
+			/* Others are passed over. */
 			offset += header.length;
 		}
+
+		/* Waits for more bytes. */
 		wait.fd = link->fd;
 		wait.events = POLLIN;
 		ready = poll(&wait, 1, timeout_ms);
 		if (ready <= 0)
 			return 0;
+
+		/* Reads them with any descriptor that comes along. */
 		memset(&received, 0, sizeof(received));
 		vector.iov_base = link->input + link->used;
 		vector.iov_len = sizeof(link->input) - link->used;
@@ -397,6 +435,8 @@ link_find(
 		got = recvmsg(link->fd, &received, MSG_DONTWAIT);
 		if (got <= 0)
 			return -1;
+
+		/* A descriptor is kept for the caller. */
 		link->used += (size_t)got;
 		item = CMSG_FIRSTHDR(&received);
 		if (item != NULL && item->cmsg_type == SCM_RIGHTS)
@@ -411,6 +451,8 @@ link_close(
 {
 	if (link->fd >= 0)
 		(void)close(link->fd);
+
+	/* The socket is closed. */
 	link->fd = -1;
 }
 
@@ -430,11 +472,13 @@ speaker_open(
 	int status;
 	int got;
 
+	/* A new speaker has heard nothing. */
 	speaker.playing = 0;
 	speaker.base_ns = 0;
 	status = link_open(&speaker.sink);
 	CHECK(status == 0, "sink connects");
 
+	/* Adds a sink of the test's own to audiod. */
 	memset(&add, 0, sizeof(add));
 	add.header.type = AUDIOD_ENDPOINT_ADD;
 	add.header.length = sizeof(add);
@@ -459,16 +503,21 @@ speaker_open(
 	CHECK(got == 1 && speaker.sink.received >= 0, "sink added");
 	if (got != 1 || speaker.sink.received < 0)
 		return;
+
+	/* Maps the ring the sink is read from. */
 	memory = mmap(NULL, added.shm_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, speaker.sink.received, 0);
 	(void)close(speaker.sink.received);
 	speaker.sink.received = -1;
 	if (memory == MAP_FAILED)
 		return;
+
+	/* The ring's header and then its frames. */
 	speaker.sink_ring.shm = memory;
 	speaker.sink_ring.frames = (int16_t *)(void *)((uint8_t *)memory + AUDIOD_SHM_HEADER);
 	speaker.sink_ring.capacity = added.capacity_frames;
 	speaker.sink_ring.bytes = added.shm_bytes;
 
+	/* Sounds are routed to it. */
 	memset(&route, 0, sizeof(route));
 	route.header.type = AUDIOD_ROUTE_SET;
 	route.header.length = sizeof(route);
@@ -478,6 +527,7 @@ speaker_open(
 	got = link_find(&speaker.sink, 0U, speaker.sink.serial, &result, sizeof(result), 2000);
 	CHECK(got == 1 && result.header.type == AUDIOD_DONE, "sink routed");
 
+	/* A second connection plays the tones. */
 	status = link_open(&speaker.player);
 	CHECK(status == 0, "player connects");
 	memset(&create, 0, sizeof(create));
@@ -494,11 +544,15 @@ speaker_open(
 	CHECK(got == 1 && created.header.type == AUDIOD_STREAM_CREATED && speaker.player.received >= 0, "player's stream");
 	if (got != 1 || speaker.player.received < 0)
 		return;
+
+	/* Maps the ring the player writes to. */
 	memory = mmap(NULL, created.shm_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, speaker.player.received, 0);
 	(void)close(speaker.player.received);
 	speaker.player.received = -1;
 	if (memory == MAP_FAILED)
 		return;
+
+	/* The ring's header and then its frames. */
 	speaker.play_ring.shm = memory;
 	speaker.play_ring.frames = (int16_t *)(void *)((uint8_t *)memory + AUDIOD_SHM_HEADER);
 	speaker.play_ring.capacity = created.capacity_frames;
@@ -507,6 +561,7 @@ speaker_open(
 	speaker.quiet = TONE_QUIET;
 	speaker_play();
 
+	/* Starts the player's stream. */
 	memset(&start, 0, sizeof(start));
 	start.type = AUDIOD_STREAM_START;
 	start.length = sizeof(start);
@@ -526,8 +581,12 @@ speaker_close(
 	link_close(&speaker.player);
 	if (speaker.sink_ring.shm != NULL)
 		(void)munmap(speaker.sink_ring.shm, speaker.sink_ring.bytes);
+
+	/* The player's map too. */
 	if (speaker.play_ring.shm != NULL)
 		(void)munmap(speaker.play_ring.shm, speaker.play_ring.bytes);
+
+	/* Nothing of either ring is left. */
 	memset(&speaker.sink_ring, 0, sizeof(speaker.sink_ring));
 	memset(&speaker.play_ring, 0, sizeof(speaker.play_ring));
 	speaker.playing = 0;
@@ -541,8 +600,11 @@ speaker_pump(
 	uint8_t bytes[4096];
 	ssize_t got;
 
+	/* Only a speaker that plays. */
 	if (!speaker.playing)
 		return;
+
+	/* It takes what is due, then feeds the player. */
 	speaker_hear();
 	speaker_play();
 	do {
@@ -569,7 +631,9 @@ speaker_hear(
 	uint64_t at;
 	int64_t now;
 	int value;
+	int level;
 
+	/* What was written to the sink and what was taken. */
 	ring = &speaker.sink_ring;
 	written = audiod_position_load(&ring->shm->write_position, &ring->shm->write_sequence);
 	read = audiod_position_load(&ring->shm->read_position, &ring->shm->read_sequence);
@@ -577,9 +641,13 @@ speaker_hear(
 	if (speaker.base_ns == 0) {
 		if (written == read)
 			return;
+
+		/* The clock starts with the first frames. */
 		speaker.base_ns = now;
 		speaker.base_position = read;
 	}
+
+	/* The frames due by now. */
 	upto = speaker.base_position + (uint64_t)((now - speaker.base_ns) * 48 / 1000000);
 
 	/* A sink with nothing to play waits, its clock with it. */
@@ -587,18 +655,25 @@ speaker_hear(
 		speaker.base_ns += (int64_t)(upto - written) * 1000000 / 48;
 		upto = written;
 	}
+
+	/* Notes where each tone starts. */
 	for (at = read; at < upto; at++) {
 		value = ring->frames[(at % ring->capacity) * 2U];
-		if (abs(value) > SINK_THRESHOLD) {
+		level = abs(value);
+		if (level > SINK_THRESHOLD) {
 			if (speaker.quiet >= TONE_QUIET && speaker.count < TONES_MAX) {
 				speaker.heard[speaker.count] = speaker.base_ns + (int64_t)(at - speaker.base_position) * 1000000 / 48;
 				speaker.count++;
 			}
+
+			/* Sound ends the quiet. */
 			speaker.quiet = 0;
 		} else {
 			speaker.quiet++;
 		}
 	}
+
+	/* What was heard is taken from the ring. */
 	audiod_position_store(&ring->shm->read_position, &ring->shm->read_sequence, upto);
 }
 
@@ -612,6 +687,7 @@ speaker_play(
 	uint64_t at;
 	int16_t value;
 
+	/* What the mixer has taken of the player's stream. */
 	ring = &speaker.play_ring;
 	read = audiod_position_load(&ring->shm->read_position, &ring->shm->read_sequence);
 	while (speaker.play_position < read + 4096U) {
@@ -619,10 +695,14 @@ speaker_play(
 		value = 0;
 		if (at % 48000U < TONE_FRAMES)
 			value = (int16_t)(TONE_AMPLITUDE * sin(2.0 * TEST_PI * 1000.0 * (double)(at % 48000U) / 48000.0));
+
+		/* The same sample on both channels. */
 		ring->frames[(at % ring->capacity) * 2U] = value;
 		ring->frames[(at % ring->capacity) * 2U + 1U] = value;
 		speaker.play_position++;
 	}
+
+	/* Tells the mixer how far it was written. */
 	audiod_position_store(&ring->shm->write_position, &ring->shm->write_sequence, speaker.play_position);
 }
 
@@ -641,11 +721,14 @@ test_sources(
 	int steady;
 	int status;
 	int64_t until;
+	int64_t now;
 
+	/* The sources without audiod. */
 	printf("sources\n");
 	status = audio_source_open(AUDIOD_MONITOR, &monitor);
 	CHECK(status != 0 && monitor == NULL, "no audiod: not opened");
 
+	/* With audiod both open. */
 	audiod_start(1);
 	status = audio_source_open(AUDIOD_MONITOR, &monitor);
 	CHECK(status == 0, "monitor opened");
@@ -667,10 +750,20 @@ test_sources(
 	/* audiod goes: the reading says so. */
 	audiod_stop();
 	until = now_ns() + 2000000000LL;
-	do {
+	for (;;) {
+		/* Reads on until the reading fails. */
 		status = audio_source_read(monitor, samples, 1024U, &count, &time_ns);
 		sleep_ms(10);
-	} while (status == 0 && now_ns() < until);
+		if (status != 0)
+			break;
+
+		/* Gives up once the time is up. */
+		now = now_ns();
+		if (now >= until)
+			break;
+	}
+
+	/* It failed, and both are let go of. */
 	CHECK(status != 0, "monitor lost");
 	audio_source_close(monitor);
 	audio_source_close(capture);
@@ -699,21 +792,37 @@ source_listen(
 	int64_t time_ns;
 	int64_t until;
 	int status;
+	int64_t now;
+	long long apart;
 
+	/* Nothing read yet, and no hole. */
 	*frames = 0;
 	*steady = 1;
 	*last_end = 0;
 	until = now_ns() + (int64_t)(seconds * 1e9);
-	while (now_ns() < until) {
+	for (;;) {
+		/* Listens until the time is up. */
+		now = now_ns();
+		if (now >= until)
+			break;
+
+		/* What the source has now. */
 		status = audio_source_read(source, samples, 1024U, &count, &time_ns);
 		if (status != 0)
 			break;
+
+		/* Waits when nothing is there. */
 		if (count == 0U) {
 			sleep_ms(5);
 			continue;
 		}
-		if (*last_end != 0 && llabs(time_ns - *last_end) > 20000000)
+
+		/* More than 20 ms between two readings is a hole. */
+		apart = llabs(time_ns - *last_end);
+		if (*last_end != 0 && apart > 20000000)
 			*steady = 0;
+
+		/* Where this reading ends. */
 		*last_end = time_ns + (int64_t)count * 1000000000 / 48000;
 		*frames += count;
 	}
@@ -727,6 +836,7 @@ test_sync(
 	struct run run;
 	struct analysis analysis;
 
+	/* Twenty seconds with audiod up all along. */
 	printf("sync: 20 s\n");
 	audiod_start(1);
 	speaker.count = 0;
@@ -757,7 +867,10 @@ test_restart(
 	size_t first;
 	size_t last;
 	int loudest;
+	int64_t now;
+	int level;
 
+	/* audiod goes and comes back in the middle of a recording. */
 	printf("restart: audiod killed and started again\n");
 	audiod_start(1);
 	speaker.count = 0;
@@ -768,15 +881,24 @@ test_restart(
 	audiod_stop();
 	speaker_close();
 	until = now_ns() + 3000000000LL;
-	while (now_ns() < until) {
+	for (;;) {
+		/* Records on until the time is up. */
+		now = now_ns();
+		if (now >= until)
+			break;
+
+		/* A fifth of a second at a time. */
 		run_record(&run, 0.2);
 	}
+
+	/* audiod comes back. */
 	audiod_start(1);
 	restarted = now_ns();
 	speaker_open();
 	run_record(&run, 10.0);
 	run_stop(&run);
 
+	/* The file is kept and marked. */
 	CHECK(run.done.error == 0 && run.path[0] != '\0', "a file kept");
 	CHECK(run.done.flags == 3U, "both marked as partial");
 	analyse(&run, &analysis);
@@ -790,9 +912,13 @@ test_restart(
 	last = (size_t)((double)(restarted - 100000000 - run.first_ns) / 1e9 * 48000.0);
 	loudest = 0;
 	for (at = first; at < last && at < analysis.sound_count; at++) {
-		if (abs(analysis.sound[at]) > loudest)
-			loudest = abs(analysis.sound[at]);
+		/* The loudest sample of the gap. */
+		level = abs(analysis.sound[at]);
+		if (level > loudest)
+			loudest = level;
 	}
+
+	/* The gap was recorded, and quietly. */
 	CHECK(last > first && loudest < 300, "silent while audiod was gone");
 	free(analysis.sound);
 	speaker_close();
@@ -822,11 +948,15 @@ test_kinds(
 	size_t index;
 	size_t at;
 	int loudest;
+	int level;
 
+	/* Each choice of sounds, with and without audiod. */
 	for (index = 0U; index < sizeof(kinds) / sizeof(kinds[0]); index++) {
 		printf("kind: %s\n", kinds[index].name);
 		if (kinds[index].audiod)
 			audiod_start(1);
+
+		/* Five seconds of this kind. */
 		record(&run, kinds[index].name, kinds[index].flags, 5.0);
 		CHECK(run.done.error == 0 && run.path[0] != '\0', "a file kept");
 		CHECK(run.done.flags == kinds[index].done_flags, "what is missing");
@@ -836,11 +966,17 @@ test_kinds(
 			lengths_check(&analysis, kinds[index].name);
 			loudest = 0;
 			for (at = 0U; at < analysis.sound_count; at++) {
-				if (abs(analysis.sound[at]) > loudest)
-					loudest = abs(analysis.sound[at]);
+				/* The loudest sample of the track. */
+				level = abs(analysis.sound[at]);
+				if (level > loudest)
+					loudest = level;
 			}
+
+			/* Long enough, and quiet. */
 			CHECK(analysis.sound_count > 200000U && loudest < 300, "five seconds of silence");
 		}
+
+		/* The samples are done with. */
 		free(analysis.sound);
 		audiod_stop();
 	}
@@ -854,6 +990,7 @@ test_refused(
 	struct run run;
 	struct analysis analysis;
 
+	/* Another user's seat is refused the monitor. */
 	printf("refused: the monitor\n");
 	audiod_start(0);
 	record(&run, "refused", RECORD_SYSTEM_SOUND | RECORD_MICROPHONE, 3.0);
@@ -893,7 +1030,9 @@ run_open(
 	int pair[2];
 	int status;
 	int64_t until;
+	int64_t now;
 
+	/* The messages start from an empty reader. */
 	memset(run, 0, sizeof(*run));
 	record_reader_start(&run->reader);
 
@@ -912,9 +1051,12 @@ run_open(
 		execl(recorder_path, recorder_path, (char *)NULL);
 		_exit(127);
 	}
+
+	/* The other end is the recorder's now. */
 	(void)close(pair[1]);
 	run->socket = pair[0];
 
+	/* START for the test's picture size. */
 	memset(&start, 0, sizeof(start));
 	record_header_set(&start.header, RECORD_START, sizeof(start));
 	start.width = PICTURE_WIDTH;
@@ -925,10 +1067,18 @@ run_open(
 	sent = 0U;
 	(void)record_send(run->socket, &start, &sent, -1);
 	until = now_ns() + (int64_t)WAIT_MS * 1000000;
-	while (!run->readied && !run->finished && now_ns() < until) {
+	while (!run->readied && !run->finished) {
+		/* Gives up once the time is up. */
+		now = now_ns();
+		if (now >= until)
+			break;
+
+		/* The speaker plays on while the recorder gets ready. */
 		speaker_pump();
 		run_pump(run, 2);
 	}
+
+	/* The recorder said it is ready. */
 	CHECK(run->readied, "ready");
 }
 
@@ -942,16 +1092,21 @@ run_pump(
 	int ready;
 	int filled;
 
+	/* A closed socket only lets the time pass. */
 	if (run->socket < 0 || run->closed) {
 		sleep_ms(timeout_ms);
 		return;
 	}
+
+	/* Waits a little for bytes. */
 	polled.fd = run->socket;
 	polled.events = POLLIN;
 	polled.revents = 0;
 	ready = poll(&polled, 1, timeout_ms);
 	if (ready <= 0)
 		return;
+
+	/* What came is read and taken. */
 	filled = record_reader_fill(&run->reader, run->socket);
 	run_take(run);
 	if (filled < 0)
@@ -969,10 +1124,13 @@ run_take(
 	void *map;
 	unsigned index;
 
+	/* Takes every whole message there is. */
 	for (;;) {
 		taken = record_reader_next(&run->reader, 0, &message, &descriptor);
 		if (taken != 1)
 			break;
+
+		/* Each kind is noted in the run. */
 		switch (message.header.type) {
 		case RECORD_SLOT:
 			index = message.slot.index;
@@ -986,6 +1144,8 @@ run_take(
 			run->readied = 1;
 			for (index = 0U; index < run->ready.slots; index++)
 				run->free[index] = 1;
+
+			/* Every slot is the test's from here. */
 			break;
 		case RECORD_FREE:
 			run->free[message.free.index] = 1;
@@ -1015,22 +1175,39 @@ run_picture(
 	unsigned index;
 	size_t sent;
 	int64_t until;
+	int64_t now;
 
+	/* A slot must come free in time. */
 	until = now_ns() + (int64_t)WAIT_MS * 1000000;
 	for (;;) {
 		for (index = 0U; index < run->ready.slots; index++) {
 			if (run->free[index])
 				break;
 		}
+
+		/* One was found. */
 		if (index < run->ready.slots)
 			break;
-		if (!wait || run->finished || now_ns() > until)
+
+		/* A picture nobody waits for is dropped. */
+		if (!wait || run->finished)
 			return;
+
+		/* So is one whose slot does not come in time. */
+		now = now_ns();
+		if (now > until)
+			return;
+
+		/* The speaker plays on while a slot comes back. */
 		speaker_pump();
 		run_pump(run, 2);
 	}
+
+	/* A slot with no memory is left alone. */
 	if (run->map[index] == NULL)
 		return;
+
+	/* The coded size of the picture. */
 	coded_width = run->ready.coded_width;
 	coded_height = run->ready.coded_height;
 	memset(run->map[index] + run->slot[index].offset[0], luma, (size_t)coded_width * coded_height);
@@ -1044,6 +1221,8 @@ run_picture(
 	(void)record_send(run->socket, &picture, &sent, -1);
 	if (run->first_ns == 0)
 		run->first_ns = time_ns;
+
+	/* The file's times are counted from the first picture. */
 	run->last_ns = time_ns;
 }
 
@@ -1056,26 +1235,46 @@ run_record(
 	int64_t until;
 	int64_t next;
 	int64_t heard;
+	int64_t now;
 
 	/* A new speaker counts its tones again. */
 	if (run->shown > speaker.count)
 		run->shown = speaker.count;
+
+	/* From now for the time asked. */
 	until = now_ns() + (int64_t)(seconds * 1e9);
 	next = now_ns();
-	while (now_ns() < until && !run->finished) {
+	for (;;) {
+		/* Ends with the time or with the recorder. */
+		now = now_ns();
+		if (now >= until || run->finished)
+			break;
+
+		/* The speaker plays on. */
 		speaker_pump();
 		if (run->shown < speaker.count) {
 			heard = speaker.heard[run->shown];
 			run->shown++;
 			if (heard <= run->last_ns)
 				heard = run->last_ns + 1000000;
+
+			/* The white picture carries the time the tone was heard. */
 			run_picture(run, heard, LUMA_WHITE, 1);
 			next = heard + PICTURE_STEP_NS;
 		}
-		if (now_ns() >= next) {
-			run_picture(run, now_ns() > run->last_ns ? now_ns() : run->last_ns + 1000000, LUMA_DARK, 0);
+
+		/* A dark picture at its step, never at or before the last one. */
+		now = now_ns();
+		if (now >= next) {
+			if (now <= run->last_ns)
+				now = run->last_ns + 1000000;
+
+			/* Dropped rather than waited for. */
+			run_picture(run, now, LUMA_DARK, 0);
 			next += PICTURE_STEP_NS;
 		}
+
+		/* Takes what the recorder sends. */
 		run_pump(run, 2);
 	}
 }
@@ -1090,32 +1289,51 @@ run_stop(
 	int64_t until;
 	int waited;
 	pid_t child;
+	int64_t now;
 
+	/* STOP, after the last picture's time. */
 	memset(&stop, 0, sizeof(stop));
 	record_header_set(&stop.header, RECORD_STOP, sizeof(stop));
 	stop.time_ns = now_ns();
 	if (stop.time_ns <= run->last_ns)
 		stop.time_ns = run->last_ns + 1000000;
+
+	/* Sends it. */
 	sent = 0U;
 	(void)record_send(run->socket, &stop, &sent, -1);
 	until = now_ns() + (int64_t)WAIT_MS * 1000000;
-	while (!run->closed && now_ns() < until) {
+	while (!run->closed) {
+		/* Gives up once the time is up. */
+		now = now_ns();
+		if (now >= until)
+			break;
+
+		/* The speaker plays on while the file is finished. */
 		speaker_pump();
 		run_pump(run, 2);
 	}
+
+	/* DONE came; then the recorder's end. */
 	CHECK(run->finished, "DONE");
 	for (;;) {
 		child = waitpid(run->pid, &waited, WNOHANG);
 		if (child == run->pid)
 			break;
-		if (now_ns() > until) {
+
+		/* A recorder still running past the time is killed. */
+		now = now_ns();
+		if (now > until) {
 			(void)kill(run->pid, SIGKILL);
 			(void)waitpid(run->pid, &waited, 0);
 			CHECK(0, "the recorder ended");
 			break;
 		}
+
+		/* Looks again in 10 ms. */
 		sleep_ms(10);
 	}
+
+	/* It ended by itself and well. */
 	CHECK(WIFEXITED(waited) && WEXITSTATUS(waited) == 0, "exit 0");
 	(void)close(run->socket);
 }
@@ -1129,13 +1347,18 @@ analyse(
 	char command[2400];
 	int status;
 
+	/* No file, nothing to read. */
 	memset(analysis, 0, sizeof(*analysis));
 	if (run->path[0] == '\0')
 		return;
+
+	/* The tracks, the pictures and the sound. */
 	analyse_streams(run->path, analysis);
 	analyse_pictures(run->path, analysis);
 	if (analysis->audio == 1)
 		analyse_sound(run->path, analysis);
+
+	/* The whole file must decode without a word. */
 	(void)snprintf(command, sizeof(command), "test -z \"$(ffmpeg -v error -i '%s' -fps_mode passthrough -enc_time_base:v 1/90000 -f null - 2>&1)\"", run->path);
 	status = system(command);
 	CHECK(status == 0, "decodes without errors");
@@ -1152,22 +1375,42 @@ analyse_streams(
 	char type[32];
 	double duration;
 	FILE *pipe;
+	char *got;
+	int fields;
+	int video;
+	int audio;
 
+	/* Asks ffprobe for each track's kind and length. */
 	(void)snprintf(command, sizeof(command), "ffprobe -v error -show_entries stream=codec_type,duration -of csv=p=0 '%s'", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return;
-	while (fgets(line, sizeof(line), pipe) != NULL) {
-		if (sscanf(line, "%31[^,],%lf", type, &duration) != 2)
+
+	/* Reads them in order. */
+	for (;;) {
+		/* One track a line. */
+		got = fgets(line, sizeof(line), pipe);
+		if (got == NULL)
+			break;
+
+		/* A line without a duration is passed over. */
+		fields = sscanf(line, "%31[^,],%lf", type, &duration);
+		if (fields != 2)
 			continue;
-		if (strcmp(type, "video") == 0) {
+
+		/* Counted and timed by its kind. */
+		video = strcmp(type, "video");
+		audio = strcmp(type, "audio");
+		if (video == 0) {
 			analysis->video++;
 			analysis->video_duration = duration;
-		} else if (strcmp(type, "audio") == 0) {
+		} else if (audio == 0) {
 			analysis->audio++;
 			analysis->audio_duration = duration;
 		}
 	}
+
+	/* The list is read. */
 	(void)pclose(pipe);
 }
 
@@ -1184,34 +1427,48 @@ analyse_sound(
 	size_t at;
 	int quiet;
 	FILE *pipe;
+	int level;
 
+	/* Decodes the sound to mono samples. */
 	(void)snprintf(command, sizeof(command), "ffmpeg -v error -i '%s' -map 0:a -ac 1 -ar 48000 -f s16le -", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return;
+
+	/* Reads it all into one buffer. */
 	room = 0U;
 	for (;;) {
 		got = fread(buffer, sizeof(buffer[0]), 4096U, pipe);
 		if (got == 0U)
 			break;
+
+		/* The buffer grows as needed. */
 		if (analysis->sound_count + got > room) {
 			room = (analysis->sound_count + got) * 2U;
 			analysis->sound = realloc(analysis->sound, room * sizeof(buffer[0]));
 			if (analysis->sound == NULL)
 				exit(2);
 		}
+
+		/* Appends what came. */
 		memcpy(analysis->sound + analysis->sound_count, buffer, got * sizeof(buffer[0]));
 		analysis->sound_count += got;
 	}
+
+	/* The sound is read. */
 	(void)pclose(pipe);
 
+	/* A tone starts where sound follows enough quiet. */
 	quiet = TONE_QUIET;
 	for (at = 0U; at < analysis->sound_count; at++) {
-		if (abs(analysis->sound[at]) > TONE_THRESHOLD) {
+		level = abs(analysis->sound[at]);
+		if (level > TONE_THRESHOLD) {
 			if (quiet >= TONE_QUIET && analysis->tones < TONES_MAX) {
 				analysis->tone[analysis->tones] = (double)at / 48000.0;
 				analysis->tones++;
 			}
+
+			/* Sound ends the quiet. */
 			quiet = 0;
 		} else {
 			quiet++;
@@ -1236,36 +1493,64 @@ analyse_pictures(
 	int index;
 	int white;
 	int before;
+	char *got;
+	int fields;
+	size_t taken;
 
+	/* Asks ffprobe for each picture's time. */
 	(void)snprintf(command, sizeof(command), "ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 '%s'", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return;
+
+	/* Reads them in order. */
 	count = 0;
-	while (count < PICTURES_MAX && fgets(line, sizeof(line), pipe) != NULL) {
-		if (sscanf(line, "%lf", &times[count]) == 1)
+	while (count < PICTURES_MAX) {
+		/* One picture's time a line. */
+		got = fgets(line, sizeof(line), pipe);
+		if (got == NULL)
+			break;
+
+		/* Kept when it reads as a time. */
+		fields = sscanf(line, "%lf", &times[count]);
+		if (fields == 1)
 			count++;
 	}
+
+	/* The times are read. */
 	(void)pclose(pipe);
 
+	/* Decodes the pictures to grey. */
 	(void)snprintf(command, sizeof(command), "ffmpeg -v error -i '%s' -map 0:v -fps_mode passthrough -enc_time_base:v 1/90000 -f rawvideo -pix_fmt gray -", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return;
+
+	/* Notes each picture that turns white. */
 	before = 0;
 	for (index = 0; index < count; index++) {
-		if (fread(frame, 1U, sizeof(frame), pipe) != sizeof(frame))
+		/* One grey picture. */
+		taken = fread(frame, 1U, sizeof(frame), pipe);
+		if (taken != sizeof(frame))
 			break;
+
+		/* White when its mean is past the middle. */
 		sum = 0U;
 		for (each = 0U; each < sizeof(frame); each++)
 			sum += frame[each];
+
+		/* The mean against the middle. */
 		white = sum / sizeof(frame) > 128U;
 		if (white && !before && analysis->whites < TONES_MAX) {
 			analysis->white[analysis->whites] = times[index];
 			analysis->whites++;
 		}
+
+		/* Remembered for the next one. */
 		before = white;
 	}
+
+	/* As many as ffprobe listed. */
 	CHECK(index == count, "every picture decoded");
 	(void)pclose(pipe);
 }
@@ -1279,12 +1564,20 @@ nearest(
 {
 	double best;
 	int index;
+	double apart;
+	double kept;
 
+	/* A far value until one is met. */
 	best = 1e9;
 	for (index = 0; index < count; index++) {
-		if (fabs(values[index] - value) < fabs(best - value))
+		/* Kept when nearer than the best so far. */
+		apart = fabs(values[index] - value);
+		kept = fabs(best - value);
+		if (apart < kept)
 			best = values[index];
 	}
+
+	/* The nearest one. */
 	return best;
 }
 
@@ -1308,21 +1601,33 @@ pairs_check(
 	double worst;
 	int index;
 	int pairs;
+	double apart;
 
+	/* No pair yet. */
 	pairs = 0;
 	worst = 0.0;
 	for (index = 0; index < speaker.count; index++) {
 		if (speaker.heard[index] < from_ns || speaker.heard[index] > to_ns)
 			continue;
+
+		/* Its sound and its picture, from the start of the file. */
 		at = (double)(speaker.heard[index] - run->first_ns) / 1e9;
 		tone = nearest(analysis->tone, analysis->tones, at);
 		white = nearest(analysis->white, analysis->whites, at);
-		if (fabs(tone - white) > worst)
-			worst = fabs(tone - white);
-		if (fabs(tone - white) > 0.040)
+		/* The worst pair, and each one too far apart. */
+		apart = fabs(tone - white);
+		if (apart > worst)
+			worst = apart;
+
+		/* Too far apart is told. */
+		if (apart > 0.040)
 			printf("  pair at %.3f s: sound %.3f, picture %.3f\n", at, tone, white);
+
+		/* One more pair. */
 		pairs++;
 	}
+
+	/* The result of this span. */
 	printf("  %s: %d pairs of %d tones heard, %d in the sound, %d white pictures, at most %.1f ms apart\n",
 	       name, pairs, speaker.count, analysis->tones, analysis->whites, worst * 1000.0);
 	CHECK(pairs >= least, "enough pairs");

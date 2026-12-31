@@ -153,8 +153,12 @@ kwl_recording_bar_tick(
 	next = recording_next_time();
 	if (own_until != 0U && own_until < next)
 		next = own_until;
+
+	/* Or the time turns sooner. */
 	if (mark_next < next)
 		next = mark_next;
+
+	/* Wakes the pass then. */
 	kwl_timer_wake_at(server, &recording_view.timer, "recording-mark", next);
 }
 
@@ -171,6 +175,8 @@ kwl_recording_bar_width(
 	slots = 0;
 	if ((recording_view.shown & KWL_RECORDING_MICROPHONE) != 0U)
 		slots++;
+
+	/* And one for the sound's. */
 	if ((recording_view.shown & KWL_RECORDING_SOUND) != 0U)
 		slots++;
 
@@ -219,11 +225,15 @@ kwl_recording_bar_state(
 	return recording_view.shown;
 }
 
-/* Gives the width the screen recording's mark takes on a bar, 0 while it does not show. */
+/*
+ * Gives the width the screen recording's mark takes on a bar, 0 while it does
+ * not show.
+ */
 int
 kwl_record_mark_width(
 	void)
 {
+	/* Succeeded: the width, 0 while hidden. */
 	return recording_mark.width;
 }
 
@@ -252,6 +262,8 @@ kwl_record_mark_draw(
 	/* Nothing while it does not show. */
 	if (recording_mark.width == 0 || slot >= KWL_PLANE_SLOTS)
 		return;
+
+	/* Where it lies, for a press. */
 	kwl_plane_place(&recording_mark.places, slot, x, top);
 
 	/* Pale while the file is saved. */
@@ -294,6 +306,8 @@ kwl_record_mark_button(
 	if (state == 0U) {
 		if (!recording_mark.pressed || button != KWL_BUTTON_LEFT)
 			return 0;
+
+		/* Succeeded: the release is the mark's. */
 		recording_mark.pressed = 0;
 		return 1;
 	}
@@ -301,14 +315,22 @@ kwl_record_mark_button(
 	/* A left press, on a mark that shows on the bar there. */
 	if (button != KWL_BUTTON_LEFT || recording_mark.width == 0)
 		return 0;
+
+	/* Not under a dialog or a hidden bar. */
 	reachable = recording_mark_reachable(server);
 	if (!reachable)
 		return 0;
+
+	/* Only on an output it was drawn on. */
 	placed = kwl_plane_placed(&recording_mark.places, server->pointer_output, &x, &top);
 	if (!placed)
 		return 0;
+
+	/* Beside the mark. */
 	if (server->pointer_x < x - RECORD_MARK_REACH || server->pointer_x >= x + recording_mark.width + RECORD_MARK_REACH)
 		return 0;
+
+	/* Above or below the bar. */
 	if (server->pointer_y < top || server->pointer_y >= top + KWL_GLASS_BAR)
 		return 0;
 
@@ -318,6 +340,8 @@ kwl_record_mark_button(
 	phase = kwl_record_phase();
 	if (phase == KWL_RECORD_RUNNING)
 		kwl_record_toggle(server, "bar");
+
+	/* Succeeded: the press was the mark's. */
 	return 1;
 }
 
@@ -339,6 +363,7 @@ recording_mark_tick(
 	int width;
 	int saving;
 	int shows;
+	int differs;
 
 	/* What the recording says of itself now. */
 	milliseconds = 0U;
@@ -354,9 +379,14 @@ recording_mark_tick(
 		widest = "00:00";
 		if (seconds >= 3600U)
 			widest = "0:00:00";
+
+		/* The dot, the gap and the time, with the padding. */
 		time_width = glass_text_width(server, SIZE_BAR, widest);
 		width = RECORD_MARK_PAD + RECORD_MARK_DOT + RECORD_MARK_GAP + time_width + RECORD_MARK_PAD;
 	}
+
+	/* Whether it says another time than before. */
+	differs = strcmp(text, recording_mark.text);
 
 	/* A mark that came, went or changed its width moves the status; else only its own box changes. */
 	if (width != recording_mark.width) {
@@ -364,9 +394,13 @@ recording_mark_tick(
 		recording_mark.places.placed = 0U;
 		server->dirty = 1;
 		printf("KWL RECORDING screen width=%d\n", width);
-	} else if (width != 0 && (saving != recording_mark.saving || strcmp(text, recording_mark.text) != 0)) {
+	} else if (width != 0 &&
+	           (saving != recording_mark.saving ||
+	            differs != 0)) {
 		recording_mark_damage(server);
 	}
+
+	/* What it says now. */
 	recording_mark.time_width = time_width;
 	recording_mark.saving = saving;
 	memcpy(recording_mark.text, text, sizeof(recording_mark.text));
@@ -374,6 +408,8 @@ recording_mark_tick(
 	/* The next second of the file, while it grows. */
 	if (!shows || saving)
 		return UINT64_MAX;
+
+	/* Succeeded: the next second's turn. */
 	return now + 1000U - milliseconds % 1000U;
 }
 
@@ -387,6 +423,7 @@ recording_mark_damage(
 	int32_t top;
 	int placed;
 
+	/* Every output it may have been drawn on. */
 	for (slot = 0U; slot < KWL_PLANE_SLOTS; slot++) {
 		placed = kwl_plane_placed(&recording_mark.places, slot, &x, &top);
 		if (placed)
@@ -403,16 +440,22 @@ static int
 recording_mark_reachable(
 	struct kwl_server *server)
 {
+	struct kwl_object *cover;
 	int showing;
 
 	/* Only a desktop shown in windows. */
-	if (server->greeter || server->locked || server->screen_off || !server->windowed)
+	if (server->greeter ||
+	    server->locked ||
+	    server->screen_off ||
+	    !server->windowed)
 		return 0;
 
 	/* A dialog that takes every button. */
 	showing = kwl_power_dialog_showing(server);
 	if (showing)
 		return 0;
+
+	/* The pairing's window. */
 	showing = kwl_bluetooth_ask_showing();
 	if (showing)
 		return 0;
@@ -421,13 +464,22 @@ recording_mark_reachable(
 	if (!server->glass) {
 		if (server->pointer_output != KWL_PLANE_ANCHOR)
 			return 0;
+
+		/* The bar is there only where nothing keeps it away. */
 		showing = kwl_plain_bar_shown(server);
+
+		/* Succeeded: whether that bar is there. */
 		return showing;
 	}
 
 	/* A fullscreen window keeps the anchor's bar away; a head's bar stays. */
-	if (server->pointer_output == KWL_PLANE_ANCHOR && kwl_glass_bar_cover(server) != NULL)
-		return 0;
+	if (server->pointer_output == KWL_PLANE_ANCHOR) {
+		cover = kwl_glass_bar_cover(server);
+		if (cover != NULL)
+			return 0;
+	}
+
+	/* Succeeded: the bar takes it. */
 	return 1;
 }
 

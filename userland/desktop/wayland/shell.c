@@ -1941,7 +1941,9 @@ kwl_glass_raise(
 	window_raise(server, surface);
 }
 
-/* Closes Wiseview when it shows or is opening, with its usual fade. */
+/*
+ * Closes Wiseview when it shows or is opening, with its usual fade.
+ */
 void
 kwl_glass_close_wiseview(
 	struct kwl_server *server)
@@ -2156,6 +2158,8 @@ kwl_glass_title_at(
 	open = kwl_status_panel_is_open();
 	if (open)
 		return NULL;
+
+	/* The recording's panel. */
 	open = kwl_record_panel_is_open();
 	if (open)
 		return NULL;
@@ -2451,6 +2455,8 @@ glass_still(
 	open = (unsigned)kwl_status_panel_is_open();
 	if (open && !hover)
 		return 0;
+
+	/* The recording's panel or count. */
 	open = (unsigned)kwl_record_panel_showing();
 	if (open && !hover)
 		return 0;

@@ -115,7 +115,7 @@ static void device_barrier(VkCommandBuffer command, VkImage image, VkImageAspect
 static void device_destroy_run(struct device_run *run);
 static int device_dispatch(struct device_run *run, const uint32_t *words, size_t count, struct emit_resource *resources, uint32_t resource_count, const uint32_t groups[3]);
 static int device_render(struct device_run *run, struct emit_picture *picture);
-static int device_render_pass(struct device_run *run, uint32_t samples);
+static int device_render_pass(struct device_run *run, uint32_t samples, VkFormat format);
 static int device_graphics_pipeline(struct device_run *run, const struct emit_picture *picture);
 
 /*
@@ -1263,6 +1263,8 @@ device_render(
 	uint32_t samples;
 	uint32_t index;
 	uint32_t view_count;
+	uint32_t format;
+	size_t bytes;
 	VkResult result;
 	int complaints;
 	int status;
@@ -1273,6 +1275,14 @@ device_render(
 	samples = picture->samples;
 	if (samples == 0U)
 		samples = 1U;
+
+	/* RGBA8 when the picture names no format, and the bytes its pixels take. */
+	format = picture->format;
+	if (format == 0U)
+		format = VK_FORMAT_R8G8B8A8_UNORM;
+	bytes = (size_t)DEVICE_PICTURE * DEVICE_PICTURE * device_texel_bytes(format);
+	if (bytes == 0U || bytes > sizeof(picture->pixels))
+		return device_failed("unknown colour format", VK_ERROR_FORMAT_NOT_SUPPORTED);
 
 	/* The resources, the modules and the vertex buffers. */
 	status = device_resources(run, picture->resources, picture->resource_count, VK_SHADER_STAGE_ALL_GRAPHICS);
@@ -1291,24 +1301,24 @@ device_render(
 	}
 
 	/* The colour picture, the one it resolves to, and the buffer it is read into. */
-	status = device_image_create(&run->color, VK_FORMAT_R8G8B8A8_UNORM, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+	status = device_image_create(&run->color, format, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 	if (status != 0)
 		return -1;
 	view_count = 1U;
 	views[0] = run->color.view;
 	if (samples > 1U) {
-		status = device_image_create(&run->resolve, VK_FORMAT_R8G8B8A8_UNORM, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, 1U, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+		status = device_image_create(&run->resolve, format, DEVICE_PICTURE, DEVICE_PICTURE, 1U, 1U, 1U, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 		if (status != 0)
 			return -1;
 		views[1] = run->resolve.view;
 		view_count = 2U;
 	}
-	status = device_buffer_create(&run->readback, sizeof(picture->pixels), VK_BUFFER_USAGE_TRANSFER_DST_BIT, NULL);
+	status = device_buffer_create(&run->readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, NULL);
 	if (status != 0)
 		return -1;
 
 	/* The render pass, its framebuffer and the pipeline; a module the layer complains of is not run. */
-	status = device_render_pass(run, samples);
+	status = device_render_pass(run, samples, (VkFormat)format);
 	if (status != 0)
 		return -1;
 	memset(&framebuffer, 0, sizeof(framebuffer));
@@ -1369,7 +1379,7 @@ device_render(
 		return -1;
 
 	/* The pixels and the storage results. */
-	memcpy(picture->pixels, run->readback.mapped, sizeof(picture->pixels));
+	memcpy(picture->pixels, run->readback.mapped, bytes);
 	device_copy_back(run, picture->resources, picture->resource_count);
 
 	/* Succeeded: the picture is drawn. */
@@ -1380,7 +1390,8 @@ device_render(
 static int
 device_render_pass(
 	struct device_run *run,
-	uint32_t samples)
+	uint32_t samples,
+	VkFormat format)
 {
 	VkAttachmentDescription attachments[2];
 	VkAttachmentReference color;
@@ -1392,7 +1403,7 @@ device_render_pass(
 
 	/* The colour attachment, cleared and left ready to copy out. */
 	memset(attachments, 0, sizeof(attachments));
-	attachments[0].format = VK_FORMAT_R8G8B8A8_UNORM;
+	attachments[0].format = format;
 	attachments[0].samples = (VkSampleCountFlagBits)samples;
 	attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
