@@ -388,7 +388,6 @@ ntlm_users_scan(
 	char *extend;
 	int order;
 	int prefix;
-	int prehashed;
 	int hi;
 	int lo;
 	int ok;
@@ -439,21 +438,16 @@ ntlm_users_scan(
 				continue;
 		}
 
-		/* A pre-hashed entry is "ntlm:" and 32 characters. */
-		prehashed = 0;
+		/* What starts with "ntlm:" is a hash; one that is not 32 hex digits is unusable, not a password. */
 		prefix = strncmp(val, "ntlm:", 5U);
 		if (prefix == 0) {
+			ok = 0;
 			hex_length = strlen(val + 5U);
 			if (hex_length == 32U)
-				prehashed = 1;
-		}
-
-		/* Parses the pre-hashed entry; characters that are not hex make it unusable, not a password. */
-		if (prehashed) {
-			ok = 1;
+				ok = 1;
 
 			/* Decodes the 16 bytes, two digits each. */
-			for (i = 0U; i < 16U; i++) {
+			for (i = 0U; ok != 0 && i < 16U; i++) {
 				hi = hex_nibble(val[5U + i * 2U]);
 				lo = hex_nibble(val[5U + i * 2U + 1U]);
 				if (hi < 0 || lo < 0) {
@@ -1546,6 +1540,9 @@ cmd_add_user(
 	int valid;
 	int order;
 	int put;
+	int line_start;
+	int left_out;
+	int failed;
 	int elen;
 	int flushed;
 	int closed;
@@ -1568,6 +1565,12 @@ cmd_add_user(
 	plen = strlen(password);
 	while (plen > 0U && (password[plen - 1U] == '\n' || password[plen - 1U] == '\r'))
 		password[--plen] = '\0';
+
+	/* An empty line is no password, and the user's old entry stays. */
+	if (plen == 0U) {
+		fprintf(stderr, "rdpd: the password is empty\n");
+		return 1;
+	}
 
 	/* Hashes it and erases the password at once. */
 	rdp_ntlm_nt_hash(password, nt_hash);
@@ -1604,24 +1607,44 @@ cmd_add_user(
 		return 1;
 	}
 
-	/* Copies every other user's line from the old file. */
+	/* Opens the old file; only one that does not exist has no lines to keep. */
 	write_ok = 1;
 	ulen = strlen(username);
 	in_fp = fopen(RDPD_NTLM_USERS_PATH, "r");
+	if (in_fp == NULL && errno != ENOENT) {
+		fprintf(stderr, "rdpd: %s: %s\n", RDPD_NTLM_USERS_PATH, strerror(errno));
+		write_ok = 0;
+	}
+
+	/* Copies every other user's line from the old file. */
 	if (in_fp != NULL) {
+		line_start = 1;
+		left_out = 0;
 		for (;;) {
-			/* The end of the file ends the copy. */
+			/* Takes the next line, or the next piece of one that is longer than the buffer. */
 			got = fgets(line, sizeof(line), in_fp);
 			if (got == NULL)
 				break;
 
-			/* The user's old line is left out. */
+			/* A name stands only at the start of a line; the user's old line is left out. */
 			len = strlen(line);
-			if (len > ulen && line[ulen] == ':') {
-				order = strncmp(line, username, ulen);
-				if (order == 0)
-					continue;
+			if (line_start) {
+				left_out = 0;
+				if (len > ulen && line[ulen] == ':') {
+					order = strncmp(line, username, ulen);
+					if (order == 0)
+						left_out = 1;
+				}
 			}
+
+			/* The next piece starts a line only when this one ended its own. */
+			line_start = 0;
+			if (len > 0U && line[len - 1U] == '\n')
+				line_start = 1;
+
+			/* Every piece of the user's old line goes with it. */
+			if (left_out)
+				continue;
 
 			/* A line that cannot be written ends the copy. */
 			put = fputs(line, out_fp);
@@ -1629,6 +1652,20 @@ cmd_add_user(
 				write_ok = 0;
 				break;
 			}
+		}
+
+		/* A copy that a read error cut short must not take the place of the old file. */
+		failed = ferror(in_fp);
+		if (failed != 0) {
+			fprintf(stderr, "rdpd: %s: cannot be read to its end\n", RDPD_NTLM_USERS_PATH);
+			write_ok = 0;
+		}
+
+		/* Ends a last line that had no line ending, so that the new entry starts its own. */
+		if (!line_start && !left_out) {
+			put = fputc('\n', out_fp);
+			if (put == EOF)
+				write_ok = 0;
 		}
 
 		/* The lines may hold passwords. */

@@ -2192,6 +2192,7 @@ page_start_scripts(
 	host.document_stream_end = script_document_stream_end;
 	host.stop_parser = script_stop_parser;
 	host.stop_loads = script_stop_loads;
+	host.before_unload = page_frame_before_unload;
 	host.frame_script = page_frame_script;
 	host.frame_made = page_frame_made;
 	host.media = page_media_host;

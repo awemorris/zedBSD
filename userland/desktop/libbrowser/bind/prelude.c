@@ -162,6 +162,7 @@ static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const
 static int prelude_drop_refresh(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_refresh_dropped(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_stop_loading(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void prelude_stop_navigation(struct bind_window *window);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -278,6 +279,10 @@ static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_valu
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_hides_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_secure_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_removed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_caller_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_leaving_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ask_unload(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1116,6 +1121,21 @@ bind_take_navigation(
 	return location;
 }
 
+/* Tells whether a top-level window's script called window.stop() since this was last asked. */
+int
+bind_take_stop(
+	struct bind_window *window)
+{
+	int stopped;
+
+	/* Told once. */
+	if (window == NULL)
+		return 0;
+	stopped = window->top_stop;
+	window->top_stop = 0;
+	return stopped;
+}
+
 /* Tells whether a top-level window's script asked for a navigation or a new window that the program has not taken yet. */
 int
 bind_navigation_pending(
@@ -1127,7 +1147,7 @@ bind_navigation_pending(
 	if (window == NULL)
 		return 0;
 	planned = bind_submission_planned(window);
-	return window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0 || planned;
+	return window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0 || window->top_stop || planned;
 }
 
 /* Tells whether a form's submission is planned for a window: one whose task will still run. */
@@ -1928,7 +1948,7 @@ prelude_can_open_window(
 	return 0;
 }
 
-/* stopLoading(): aborts the loading of the window's document (the parse in progress). */
+/* stopLoading(): aborts the loading of the window's document (the parse in progress) and its navigation to another one. */
 static int
 prelude_stop_loading(
 	struct vm_realm *realm,
@@ -1949,8 +1969,38 @@ prelude_stop_loading(
 	*result = VM_VALUE_UNDEFINED;
 	if (window == NULL)
 		return 0;
+
+	/* A top-level window's navigation to another document goes too. */
+	if (window->frame == NULL && !window->detached)
+		prelude_stop_navigation(window);
 	status = bind_window_stop_loading(window);
 	return status;
+}
+
+/*
+ * Gives up a top-level window's navigation: the request not handed over yet
+ * and a form's submission planned are dropped here, and the program is told
+ * to give up the load it may have started (bind_take_stop).
+ */
+static void
+prelude_stop_navigation(
+	struct bind_window *window)
+{
+	struct bind_post *post;
+	char *location;
+	char *rules;
+	int replace;
+	int policy;
+
+	/* The request, if any, is taken and released. */
+	location = bind_take_navigation(window, &replace, &policy, &post, &rules);
+	free(location);
+	free(rules);
+	free(post);
+
+	/* A submission still waiting for its task does not run, and the program hears of the stop. */
+	window->planned_form = 0;
+	window->top_stop = 1;
 }
 
 /*
@@ -7587,6 +7637,99 @@ prelude_hides_url(
 	return 0;
 }
 
+/* frameRemoved(): whether this window's frame element is leaving its document (the page around it stays), before the window goes. */
+static int
+prelude_frame_removed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->removed && !window->detached);
+	return 0;
+}
+
+/* callerURL(): the URL of the page's script whose call led here, on any realm's stack, or undefined for none. */
+static int
+prelude_caller_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_script_source *script;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	script = vm_script_source_of(vm_calling_source(realm->heap));
+	if (script != NULL && script->url != NULL)
+		*result = vm_value_cell(script->url);
+	return 0;
+}
+
+/* leavingDocument(): whether this window's document is being left (its unload counter is not zero). */
+static int
+prelude_leaving_document(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->unloading || window->unload_depth != 0U);
+	return 0;
+}
+
+/*
+ * askUnload(on): a frame's documents hear beforeunload now, for the navigation its script is about to make (on true);
+ * or that navigation was not made after all, and the next one asks again (on false).  Nothing for a top-level window
+ * or a frame of another agent.
+ */
+static int
+prelude_ask_unload(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (!vm_to_boolean(js_argument(args, count, 0))) {
+		window->unload_asked = 0;
+		return 0;
+	}
+	if (window->frame == NULL || window->detached || window->host.before_unload == NULL)
+		return 0;
+	status = window->host.before_unload(window->host.context, window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the scan that starts the load asks no more. */
+	window->unload_asked = 1;
+	return 0;
+}
+
 /* secureContext(): whether this window's document is in a secure context. */
 static int
 prelude_secure_context(
@@ -8690,6 +8833,7 @@ bind_window_media_env(
 	const struct bind_window *window,
 	struct css_media_env *env)
 {
+	memset(env, 0, sizeof(*env));
 	env->width = (float)window->viewport_exact_width;
 	env->height = (float)window->viewport_exact_height;
 	env->viewport_width = env->width;
@@ -17028,6 +17172,22 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameRemoved", 0, prelude_frame_removed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "frameRemoved", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "callerURL", 0, prelude_caller_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "callerURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "leavingDocument", 0, prelude_leaving_document, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "leavingDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "askUnload", 1, prelude_ask_unload, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "askUnload", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hidesURL", 0, prelude_hides_url, NULL, &function);
 	if (status == 0)

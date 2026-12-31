@@ -3545,6 +3545,8 @@ struct css_media_env {
 	/* The viewport the viewport units are measured against: width and height themselves for @media. */
 	float viewport_width;
 	float viewport_height;
+	/* For a container condition, nonzero when the container has no size of its own: what its size features ask is unknown. */
+	int sizeless;
 	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
 	int vertical;
 	/*
@@ -3554,6 +3556,11 @@ struct css_media_env {
 	 */
 	float (*measure)(void *context, int measure, int root);
 	void *measure_context;
+	/*
+	 * Gives the width (vertical 0) or the height (1) in CSS pixels the container-relative units are measured against, as
+	 * for a container condition, with measure_context too; NULL: the viewport's.
+	 */
+	float (*query_size)(void *context, int vertical);
 	/* Answers what is inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
 	int (*style)(void *context, const struct css_token *tokens, size_t count);
 };

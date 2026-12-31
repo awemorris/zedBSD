@@ -2427,6 +2427,8 @@ void page_frames_stop(struct page *page, struct bind_window *window);
 int page_frame_script(void *context, struct dom_element *element, struct vm_string *old_value);
 /* Replaces a framed window's document with the HTML string a javascript: URL returned (frame-load.c). */
 int page_frame_made(void *context, struct bind_window *window, const uint16_t *units, size_t length);
+/* Fires beforeunload at the documents a frame's window leaves by a navigation its script makes (frame-load.c). */
+int page_frame_before_unload(void *context, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */

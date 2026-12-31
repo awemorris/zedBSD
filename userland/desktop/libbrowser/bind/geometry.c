@@ -2178,6 +2178,8 @@ geometry_measure(
 		/* The padding box's width, the viewport's for the root, and nothing for an inline box. */
 		if (root) {
 			value = window->viewport_width;
+		} else if (found && box.table) {
+			value = box.offset.width;
 		} else if (found && box.block) {
 			value = box.width - box.border_left - box.border_right;
 		}
@@ -2193,6 +2195,8 @@ geometry_measure(
 		/* The padding box's height, the viewport's for the root, and nothing for an inline box. */
 		if (root) {
 			value = window->viewport_height;
+		} else if (found && box.table) {
+			value = box.offset.height;
 		} else if (found && box.block) {
 			value = box.height - box.border_top - box.border_bottom;
 		}
@@ -2204,13 +2208,13 @@ geometry_measure(
 			value = box.scroll_height;
 		break;
 	case GEOMETRY_CLIENT_TOP:
-		/* The top border of a block. */
-		if (found && box.block)
+		/* The top border of a block, which a table's area holds. */
+		if (found && box.block && !box.table)
 			value = box.border_top;
 		break;
 	case GEOMETRY_CLIENT_LEFT:
-		/* The left border of a block. */
-		if (found && box.block)
+		/* The left border of a block, which a table's area holds. */
+		if (found && box.block && !box.table)
 			value = box.border_left;
 		break;
 	case GEOMETRY_SCROLL_TOP:

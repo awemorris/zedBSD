@@ -4991,6 +4991,7 @@ geometry_tree_box_layout(
 	/* Its borders, in the order top, right, bottom, left. */
 	box->block = block;
 	if (block) {
+		box->table = first->style->display == CSS_DISPLAY_TABLE || first->style->display == CSS_DISPLAY_INLINE_TABLE;
 		box->border_top = layout_to_px(first->border[0]);
 		box->border_right = layout_to_px(first->border[1]);
 		box->border_bottom = layout_to_px(first->border[2]);

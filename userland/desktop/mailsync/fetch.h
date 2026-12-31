@@ -35,6 +35,14 @@ int mail_fetch_search(struct mail_fetch *fetch, const char *text, int64_t *seria
 /* The round's outcome (enum ol_kind): after OL_DONE what waited goes on, and reading ahead may start. */
 void mail_fetch_round_done(struct mail_fetch *fetch, unsigned kind);
 
+/*
+ * Holds the account's thread off the records and files of its bodies, so that
+ * the caller may remove some of them; fetch NULL: there is no thread.  freed:
+ * the bytes of body files the caller removed.
+ */
+void mail_fetch_bodies_hold(struct mail_fetch *fetch);
+void mail_fetch_bodies_release(struct mail_fetch *fetch, uint64_t freed);
+
 /* The machine's power and network, for all accounts. */
 void mail_fetch_mains(int on);
 void mail_fetch_network(int connected);
