@@ -273,7 +273,7 @@ int rdp_client_request_resize(struct rdp_client *client, uint32_t width,
  */
 int rdp_client_clip_offer(struct rdp_client *client, int has_text);
 int rdp_client_clip_request(struct rdp_client *client);
-/* Answers on_clip_request with UTF-8 of len bytes; NULL says there is no text. */
+/* Answers on_clip_request with UTF-8 of len bytes; NULL, or too long a text, says there is none. */
 int rdp_client_clip_send(struct rdp_client *client, const char *text, size_t len);
 
 /* Server lifecycle and I/O entry points. */

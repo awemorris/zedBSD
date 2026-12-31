@@ -361,6 +361,7 @@ send_data_request(
 	uint8_t body[4];
 	int error;
 
+	/* Names the one format taken. */
 	put_u32(body, CLIP_FORMAT_UNICODETEXT);
 	error = send_message(clip, CLIP_MSG_DATA_REQUEST, 0U, body, sizeof(body));
 	if (error != RDP_OK)

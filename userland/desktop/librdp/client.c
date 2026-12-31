@@ -925,10 +925,13 @@ rdp_client_clip_offer(
 {
 	int error;
 
+	/* Refuses a missing client; a session that ended has no one to tell. */
 	if (client == NULL)
 		return RDP_ERR_INVAL;
 	if (client->state == RDP_CLI_DISCONNECTED)
 		return RDP_OK;
+
+	/* Records the offer and lists it once the clipboard is ready. */
 	error = rdp_clip_offer(&client->clip, has_text);
 	if (error != RDP_OK)
 		return error;
@@ -946,10 +949,13 @@ rdp_client_clip_request(
 {
 	int error;
 
+	/* Refuses a missing client; a session that ended has no one to ask. */
 	if (client == NULL)
 		return RDP_ERR_INVAL;
 	if (client->state == RDP_CLI_DISCONNECTED)
 		return RDP_OK;
+
+	/* Asks for the server's text. */
 	error = rdp_clip_request(&client->clip);
 	if (error != RDP_OK)
 		return error;
@@ -969,10 +975,13 @@ rdp_client_clip_send(
 {
 	int error;
 
+	/* Refuses a missing client; a session that ended has no one to answer. */
 	if (client == NULL)
 		return RDP_ERR_INVAL;
 	if (client->state == RDP_CLI_DISCONNECTED)
 		return RDP_OK;
+
+	/* Answers the requests that wait. */
 	error = rdp_clip_send(&client->clip, text, len);
 	if (error != RDP_OK)
 		return error;
@@ -1292,6 +1301,7 @@ join_after_clipboard(
 {
 	int error;
 
+	/* Joins drdynvc when the server gave it a channel, else logs on. */
 	if (c->has_drdynvc != 0 && c->drdynvc_channel != 0U) {
 		error = send_channel_join(c, c->drdynvc_channel, RDP_CLI_WAIT_JOIN_DYNVC);
 	} else {
@@ -1327,6 +1337,8 @@ handle_clip_data(
 		rdp_vc_reasm_reset(&c->clip_reasm);
 		return RDP_OK;
 	}
+
+	/* Waits for the rest of a message. */
 	if (msg == NULL)
 		return RDP_OK;
 
