@@ -80,6 +80,7 @@ struct link_state {
 
 static void link_error(struct link_state *state, const char *format, ...);
 static int link_same_type(const struct glsl_type *left, const struct glsl_type *right);
+static int link_same_precision(const struct glsl_type *left, const struct glsl_type *right);
 static void link_uniforms(struct link_state *state, struct glsl_shader *shader);
 static int link_samplers(struct link_state *state, const struct glsl_type *type, const char *name, unsigned precision);
 static void link_layout(struct link_state *state);
@@ -661,6 +662,40 @@ link_same_type(
 	return 1;
 }
 
+/* Reports whether two types of the same shape give every struct member the same precision, where both give one. */
+static int
+link_same_precision(
+	const struct glsl_type *left,
+	const struct glsl_type *right)
+{
+	unsigned index;
+	int same;
+
+	/* An array's element. */
+	if (left->kind == GLSL_KIND_ARRAY) {
+		left = left->element;
+		right = right->element;
+	}
+
+	/* Only a struct has members. */
+	if (left->kind != GLSL_KIND_STRUCT)
+		return 1;
+
+	/* Each member, and the members of its struct. */
+	for (index = 0U; index < left->field_count; index++) {
+		if (left->fields[index].precision != GLSL_PRECISION_NONE &&
+		    right->fields[index].precision != GLSL_PRECISION_NONE &&
+		    left->fields[index].precision != right->fields[index].precision)
+			return 0;
+		same = link_same_precision(left->fields[index].type, right->fields[index].type);
+		if (!same)
+			return 0;
+	}
+
+	/* Succeeded: the same. */
+	return 1;
+}
+
 /* Adds a stage's used uniforms to the program's (one of a name, which both stages must agree on). */
 static void
 link_uniforms(
@@ -673,6 +708,7 @@ link_uniforms(
 	unsigned leaves;
 	int differs;
 	int same;
+	int alike;
 	int status;
 
 	/* Each uniform the stage uses. */
@@ -697,6 +733,14 @@ link_uniforms(
 			    state->uniforms[index].precision != GLSL_PRECISION_NONE &&
 			    symbol->precision != state->uniforms[index].precision)
 				link_error(state, "uniform '%s' has different precisions in the two shaders", symbol->name);
+
+			/* A web page's 1.00 uniform struct has members of the same precisions too. */
+			if (same && shader->webgl != 0U && shader->version < GLSL_VERSION_ES300) {
+				alike = link_same_precision(state->uniforms[index].type, symbol->type);
+				if (!alike)
+					link_error(state, "uniform '%s' has members of different precisions in the two shaders", symbol->name);
+			}
+
 			symbol->uniform = index;
 			continue;
 		}

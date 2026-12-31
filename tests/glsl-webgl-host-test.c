@@ -352,6 +352,7 @@ static void test_constants(void);
 static void test_initializers(void);
 static void expect_active(const char *name, const struct glsl_program *program, const char *uniform, int active);
 static void test_invariance(void);
+static void test_member_precision(void);
 
 int
 main(
@@ -412,6 +413,7 @@ main(
 	test_constants();
 	test_initializers();
 	test_invariance();
+	test_member_precision();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4032,7 +4034,7 @@ test_struct_samplers(
 	};
 	static const struct struct_case others[] = {
 		{ "both stages", 1U,
-		  "struct Material { sampler2D map; vec3 color; };\nuniform Material m;\nattribute vec4 p;\nvarying vec4 v;\n"
+		  "struct Material { sampler2D map; mediump vec3 color; };\nuniform Material m;\nattribute vec4 p;\nvarying vec4 v;\n"
 		  "void main() { v = texture2DLod(m.map, p.xy, 0.0) * vec4(m.color, 1.0); gl_Position = p; }\n",
 		  "precision mediump float;\nstruct Material { sampler2D map; vec3 color; };\nuniform Material m;\nvarying vec4 v;\n"
 		  "void main() { gl_FragColor = texture2D(m.map, vec2(0.5)) * vec4(m.color, 1.0) + v; }\n",
@@ -5253,5 +5255,40 @@ test_invariance(
 	expect_program("invariance: gl_PointCoord of an invariant gl_PointSize", 1U, point, 1U, point_coord, NULL, 0U, NULL);
 	expect_program("invariance: gl_PointCoord of a plain gl_PointSize", 1U, vertex, 1U, point_coord, NULL, 0U, needs);
 	expect_program("invariance: a plain gl_PointCoord", 1U, point, 1U, point_coord_plain, NULL, 0U, NULL);
+}
+
+/*
+ * A uniform struct of a web page's 1.00 program has members of the same
+ * precisions in both stages, nested structs and arrays too; a member
+ * without a qualifier takes the default where its struct is declared.
+ */
+static void
+test_member_precision(
+	void)
+{
+	static const char *vertex = "struct s { float a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *vertex_medium = "struct s { mediump float a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *fragment = FRAGMENT_HEADER "struct s { float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *fragment_low = FRAGMENT_HEADER "struct s { lowp float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *fragment_high = FRAGMENT_HEADER "struct s { highp float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *whole = "struct s { int a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *whole_fragment = FRAGMENT_HEADER "struct s { int a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *nested = "struct i { highp vec2 v; };\nstruct s { i inner[2]; };\nuniform s u;\n"
+		"void main() { gl_Position = vec4(u.inner[1].v, 0.0, 1.0); }\n";
+	static const char *nested_fragment = FRAGMENT_HEADER "struct i { mediump vec2 v; };\nstruct s { i inner[2]; };\nuniform s u;\n"
+		"void main() { gl_FragColor = vec4(u.inner[1].v, 0.0, 1.0); }\n";
+	static const char *boolean = "struct s { bool b; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.b ? 1.0 : 0.0); }\n";
+	static const char *boolean_fragment = FRAGMENT_HEADER "struct s { bool b; };\nuniform s u;\n"
+		"void main() { gl_FragColor = vec4(u.b ? 1.0 : 0.0); }\n";
+	static const char *members = "has members of different precisions";
+
+	/* The default of each stage, or a qualifier. */
+	expect_program("member precision: highp and the fragment shader's mediump", 1U, vertex, 1U, fragment, NULL, 0U, members);
+	expect_program("member precision: both mediump", 1U, vertex_medium, 1U, fragment, NULL, 0U, NULL);
+	expect_program("member precision: mediump and lowp", 1U, vertex_medium, 1U, fragment_low, NULL, 0U, members);
+	expect_program("member precision: both highp", 1U, vertex, 1U, fragment_high, NULL, 0U, NULL);
+	expect_program("member precision: an int's default", 1U, whole, 1U, whole_fragment, NULL, 0U, members);
+	expect_program("member precision: a nested array of structs", 1U, nested, 1U, nested_fragment, NULL, 0U, members);
+	expect_program("member precision: a bool has none", 1U, boolean, 1U, boolean_fragment, NULL, 0U, NULL);
 }
 #endif

@@ -1931,6 +1931,14 @@ check_struct(
 			/* The field. */
 			type->fields[index].name = variable->name;
 			type->fields[index].type = field_type;
+
+			/* A web page's programs compare their uniform structs' members by precision too. */
+			if (shader->webgl != 0U) {
+				type->fields[index].precision = member->child[0]->precision;
+				if (type->fields[index].precision == GLSL_PRECISION_NONE)
+					type->fields[index].precision = check_default_precision(shader, field_type);
+			}
+
 			index++;
 
 			/* A struct of too many values is no type. */

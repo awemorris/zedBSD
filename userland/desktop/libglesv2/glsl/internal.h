@@ -469,6 +469,9 @@ struct glsl_field {
 	unsigned row_major;
 	unsigned interpolation;
 
+	/* In a web page's shader, the member's precision (GLSL_PRECISION_*): its qualifier's, or the default where the struct is declared. */
+	unsigned precision;
+
 	/* In a web page's shader, on a struct's first member: how deep the struct nests structs, itself counted. */
 	unsigned nesting;
 };
