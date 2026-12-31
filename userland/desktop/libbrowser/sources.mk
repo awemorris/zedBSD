@@ -149,6 +149,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
 	$(LIBBROWSER_DIR)/js/builtin_collection.c \
+	$(LIBBROWSER_DIR)/js/builtin_weakref.c \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
 	$(LIBBROWSER_DIR)/js/tool.c \
 	$(LIBBROWSER_DIR)/wasm/module.c \
