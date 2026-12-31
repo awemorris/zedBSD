@@ -9,7 +9,7 @@
  * WebGL's layer under the JavaScript bindings: sessions, contexts, their
  * drawing buffers and the shared images that carry what they drew to the
  * page.  It draws with zedBSD's EGL and OpenGL ES, in a session of its own
- * for each origin and thread, so that a shader that loses one device leaves
+ * for each origin and agent, so that a shader that loses one device leaves
  * the page's renderer alone.
  *
  * The calls on a session and on its contexts are made by one thread at a time.
@@ -37,7 +37,7 @@
 struct gpu_share;
 struct paint_shared_image;
 
-/* One origin's drawing on one thread: an EGL display with a Vulkan device of its own. */
+/* One origin's drawing for one agent: an EGL display with a Vulkan device of its own. */
 struct webgl_session;
 
 /* One canvas's context. */
@@ -54,11 +54,13 @@ struct webgl_attributes {
 };
 
 /*
- * Opens the session of an origin on the calling thread, or takes one more
- * hold of the one that is open.  Reports 0, ENOTSUP when EGL cannot give this
- * machine a device, EBUSY when WEBGL_SESSIONS are open, ENOMEM or EIO.
+ * Opens the session of an origin for an agent, or takes one more hold of the
+ * one that is open.  agent is only compared, never read; the calls of one
+ * agent's session are made by one thread at a time.  Reports 0, ENOTSUP when
+ * EGL cannot give this machine a device, EBUSY when WEBGL_SESSIONS are open,
+ * ENOMEM or EIO.
  */
-int webgl_session_open(struct gpu_share *share, const char *origin, struct webgl_session **session);
+int webgl_session_open(struct gpu_share *share, const void *agent, const char *origin, struct webgl_session **session);
 void webgl_session_close(struct webgl_session *session);
 
 /* Leaves the calling thread without a current context, so that another thread may call or end any of them. */
