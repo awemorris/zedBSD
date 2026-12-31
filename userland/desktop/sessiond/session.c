@@ -57,6 +57,11 @@
  *                    /usr/sbin/passkey checks the session user's
  *                    password, PIN or key as a login does (auth.c);
  *                    OK, or FAIL reason after a delay
+ *   CHANGE, CONFIRM, GIVE
+ *                    a change of the PIN that sessiond keeps and has the
+ *                    person confirm (confirm.c); the lines and their secrets
+ *                    are those of confirm-rules.h.  The lock screen, a sleep
+ *                    and the session's end end it
  *   STYLES, ENROLLED, ENROLL pin|fido2 label, REMOVE pin|fido2 id, CANCEL
  *                    the session user's ways to unlock, and their changes
  *                    (Settings > Users); the current password and the new
@@ -81,6 +86,7 @@
  */
 
 #include "auth.h"
+#include "confirm.h"
 #include "fallback-rules.h"
 #include "runtime-dir.h"
 #include "sweep-rules.h"
@@ -145,7 +151,8 @@ static void session_network_worker_signals(void);
 static void session_network_worker_descriptors(int first, int second);
 static int session_network_tell(const char *change, const char *uid);
 static int session_handoff(struct sessiond *daemon, int control);
-static int session_request(struct sessiond *daemon, struct sessiond_account *account, int control, struct sessiond_exchange *exchange);
+static int session_request(struct sessiond *daemon, struct sessiond_account *account, int control, struct sessiond_exchange *exchange,
+    struct sessiond_confirm *confirm);
 static void session_logout(struct sessiond *daemon, int control);
 static void session_record(int type, pid_t pid, const char *user);
 static void session_sweep(struct sessiond_account *account, pid_t leader);
@@ -169,7 +176,8 @@ sessiond_session_run(
 	struct sessiond_account *account)
 {
 	struct sessiond_exchange exchange;
-	struct pollfd entry[5 + SESSIOND_SEAT_SOCKETS];
+	struct sessiond_confirm confirm;
+	struct pollfd entry[6 + SESSIOND_SEAT_SOCKETS];
 	char directory[64];
 	pid_t child;
 	pid_t waited;
@@ -184,6 +192,7 @@ sessiond_session_run(
 	int leaving;
 	int hung;
 	nfds_t entries;
+	nfds_t confirm_slot;
 	nfds_t sleep_slot;
 	nfds_t seat_slot;
 	nfds_t sockets_first;
@@ -191,6 +200,7 @@ sessiond_session_run(
 	int timeout;
 	int stop;
 	int busy;
+	int changing;
 	int ready;
 	int plugged;
 	int status;
@@ -272,6 +282,9 @@ sessiond_session_run(
 	daemon->session_ready = session_handoff(daemon, control);
 	sessiond_exchange_init(&exchange, control, account, NULL);
 
+	/* The changes of the PIN the session asks for, none under way yet. */
+	sessiond_confirm_init(&confirm, control, account);
+
 	/* The admin actions of this session, nothing kept from one before. */
 	sessiond_admin_begin(control, account, daemon->session_locked);
 
@@ -320,6 +333,14 @@ sessiond_session_run(
 		if (entry[1].fd >= 0)
 			entries = 2;
 
+		/* The passkey of a change under way. */
+		confirm_slot = entries;
+		entry[confirm_slot].fd = sessiond_confirm_fd(&confirm);
+		entry[confirm_slot].events = POLLIN;
+		entry[confirm_slot].revents = 0;
+		if (entry[confirm_slot].fd >= 0)
+			entries++;
+
 		/* A sleep's answer, whoever asked it (sleep.c). */
 		sleep_slot = entries;
 		entry[sleep_slot].fd = sessiond_sleep_fd();
@@ -351,16 +372,18 @@ sessiond_session_run(
 		sockets = sessiond_seat_poll_fill(entry + sockets_first, SESSIOND_SEAT_SOCKETS);
 		entries += sockets;
 		busy = sessiond_exchange_busy(&exchange);
+		changing = sessiond_confirm_busy(&confirm);
 		timeout = 1000;
-		if (busy)
+		if (busy || changing)
 			timeout = SESSIOND_EXCHANGE_TICK_MS;
 		ready = poll(entry, entries, timeout);
 		if (ready > 0 && entry[0].revents != 0) {
-			leaving |= session_request(daemon, account, control, &exchange);
+			leaving |= session_request(daemon, account, control, &exchange, &confirm);
 
 			/* A session that closed its end says nothing more, and its attempt ends. */
 			if ((entry[0].revents & (POLLHUP | POLLERR)) != 0 && (entry[0].revents & POLLIN) == 0) {
 				sessiond_exchange_stop(&exchange);
+				sessiond_confirm_stop(&confirm);
 				sessiond_admin_end(control);
 				sessiond_sleep_forget(control);
 				(void)close(control);
@@ -384,6 +407,7 @@ sessiond_session_run(
 		/* An attempt under way moves on, and an admin request nobody answered runs out. */
 		if (control >= 0) {
 			sessiond_exchange_tick(&exchange);
+			sessiond_confirm_tick(&confirm);
 			sessiond_admin_tick();
 		}
 
@@ -395,8 +419,10 @@ sessiond_session_run(
 	/* The session has ended and shows nothing more (a Log Out's greeter may). */
 	sessiond_login_gone(daemon);
 
-	/* What is left of it goes, and the record says so. */
+	/* What is left of it goes, and the record says so.  The next person signs in anew. */
 	sessiond_exchange_stop(&exchange);
+	sessiond_confirm_stop(&confirm);
+	sessiond_recent_forget();
 	sessiond_admin_end(control);
 	sessiond_sleep_forget(control);
 	sessiond_extend_forget(control);
@@ -491,7 +517,8 @@ session_request(
 	struct sessiond *daemon,
 	struct sessiond_account *account,
 	int control,
-	struct sessiond_exchange *exchange)
+	struct sessiond_exchange *exchange,
+	struct sessiond_confirm *confirm)
 {
 	char line[SESSIOND_LINE_MAX];
 	struct sessiond_fds fds;
@@ -509,6 +536,16 @@ session_request(
 	/* The secret line after an ADMIN PASSWORD, erased unread. */
 	match = sessiond_admin_secret(control, line);
 	if (match) {
+		sessiond_fds_close(&fds);
+		return 0;
+	}
+
+	/* A change's line, or a secret's line after one, unless the line after a request of the exchange is one. */
+	match = 0;
+	if (exchange->lines_wanted == exchange->lines_have)
+		match = sessiond_confirm_take(confirm, line, daemon->session_locked);
+	if (match) {
+		memset(line, 0, sizeof(line));
 		sessiond_fds_close(&fds);
 		return 0;
 	}
@@ -545,9 +582,16 @@ session_request(
 		return 0;
 	}
 
-	/* Power Off or Restart. */
+	/* Power Off, Restart or sleep; a sleep ends a change and what was recent. */
 	match = strncmp(line, "POWER ", 6);
 	if (match == 0) {
+		match = strcmp(line + 6, "suspend");
+		if (match == 0) {
+			sessiond_confirm_cancel(confirm);
+			sessiond_recent_forget();
+		}
+
+		/* The machine's end or sleep, as power.c takes it. */
 		sessiond_power_session(account, control, line + 6);
 		return 0;
 	}
@@ -578,6 +622,8 @@ session_request(
 	if (match == 0) {
 		daemon->session_locked = 1;
 		sessiond_admin_lock(control, 1);
+		sessiond_confirm_cancel(confirm);
+		sessiond_recent_forget();
 		sessiond_log("SESSIOND SESSION locked user=%s", account->passwd.pw_name);
 		return 0;
 	}
