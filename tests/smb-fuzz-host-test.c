@@ -202,6 +202,9 @@ static unsigned long types_changed[SMB_REPLY_LOGOFF + 1];
 /* The longest CPU time of a run, in nanoseconds. */
 static long long longest;
 
+/* The CPU time each kind took in all, in nanoseconds. */
+static long long kind_spent[KIND_COUNT];
+
 /* The bytes of the replies are added up here, so that each is read. */
 static volatile unsigned long sink;
 
@@ -310,7 +313,7 @@ main(
 	/* The counts. */
 	total = 0U;
 	for (kind = 0U; kind < KIND_COUNT; kind++) {
-		printf("smb-fuzz: %-26s %lu runs\n", kind_names[kind], runs[kind]);
+		printf("smb-fuzz: %-26s %lu runs, %.1f s of CPU\n", kind_names[kind], runs[kind], (double)kind_spent[kind] / 1e9);
 		total += runs[kind];
 	}
 
@@ -1052,6 +1055,7 @@ run_once(
 	/* Within the time, and counted. */
 	if (spent > longest)
 		longest = spent;
+	kind_spent[kind] += spent;
 	check(spent <= CPU_LIMIT, "within the CPU limit");
 	runs[kind]++;
 	types_changed[step_types[step]]++;
@@ -1419,6 +1423,7 @@ part_vary(
 	size_t width;
 	size_t byte;
 	size_t number;
+	long long before;
 	unsigned bit;
 	unsigned count;
 
@@ -1428,6 +1433,7 @@ part_vary(
 
 	/* A run that hangs is named. */
 	alarm(STUCK_SECONDS);
+	before = cpu_now();
 
 	/* Cut at every length. */
 	for (length = 0U; length <= size; length++) {
@@ -1492,6 +1498,7 @@ part_vary(
 	}
 
 	free(copy);
+	kind_spent[kind] += cpu_now() - before;
 }
 
 /* The reader of the list of shares on the whole answer at once, then a byte at a time. */
