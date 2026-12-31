@@ -26343,9 +26343,12 @@ cascade_share_begin(
 	else
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)above | ((uint64_t)1 << 63));
 
-	/* The namespace, the name and the id. */
+	/* The namespace, the name and the id (a namespace the classes do not tell apart by its URI too, which @namespace selectors read). */
+	room = CASCADE_SHARE_UNITS;
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)element->ns);
+	if (ok && element->ns == DOM_NS_OTHER && element->namespace_uri != NULL)
+		ok = cascade_share_put_string(&share->key, element->namespace_uri, &room);
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)element->local_name);
 	if (ok && cascade_name_atoms(engine, element, &id, &type) != 0)
@@ -26384,7 +26387,6 @@ cascade_share_begin(
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)atoms[index]);
 
 	/* The whole value of class and of id, each in its own place and told apart from none, when a selector reads it so. */
-	room = CASCADE_SHARE_UNITS;
 	if (ok && engine->share_class_value)
 		ok = cascade_share_put_value(&share->key, classes, &room);
 	if (ok && engine->share_id_value)
@@ -26407,6 +26409,8 @@ cascade_share_begin(
 		}
 		named++;
 		ok = cascade_share_put(&share->key, (uint64_t)attribute->ns);
+		if (ok && attribute->ns == DOM_NS_OTHER && attribute->namespace_uri != NULL)
+			ok = cascade_share_put_string(&share->key, attribute->namespace_uri, &room);
 		if (ok)
 			ok = cascade_share_put_name(&share->key, attribute->name, &room);
 		if (ok)

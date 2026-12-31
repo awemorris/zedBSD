@@ -930,3 +930,25 @@ x
 = [x|href] SyntaxError
 = :is(svg|a,a) 2
 = true true false
+@@ namespace-attributes
+<style>@namespace x "http://www.w3.org/1999/xlink";@namespace e "";[x|href]{color:rgb(1,2,3)}[e|title]{color:rgb(4,5,6)}[href]{position:relative;top:1px}div:has([x|href="b"]){color:rgb(7,8,9)}</style>
+<div id=d><i id=a>x</i></div><i id=b title=t>x</i>
+<script>var X = 'http://www.w3.org/1999/xlink'; $('a').setAttributeNS(X, 'xlink:href', 'a'); t(css('a','color'), css('b','color'), css('a','top'), css('d','color'));
+$('a').setAttributeNS(X, 'xlink:href', 'b'); t(css('d','color'))</script>
+= rgb(1, 2, 3) rgb(4, 5, 6) auto rgb(0, 0, 0)
+= rgb(7, 8, 9)
+@@ namespace-default-exceptions
+<style>@namespace url(http://www.w3.org/2000/svg);@namespace h url(http://www.w3.org/1999/xhtml);h|div{&.k{color:rgb(9,9,9)} & .k{font-size:30px}} P|b{color:red}@media all{@namespace m url(http://www.w3.org/1999/xhtml);}m|b{color:red}</style>
+<div class=k id=a><i class=k id=b>x</i></div><b id=c>x</b><div id=h><b class=s id=s>x</b></div>
+<script>$('h').attachShadow({mode: 'open'}).innerHTML = '<style>@namespace url(http://www.w3.org/2000/svg);:host{top:2px;position:relative}::slotted(.s){color:rgb(3,3,3)}</style><slot></slot>';
+t(css('a','color'), css('b','fontSize'), css('c','color'), css('h','top'), css('s','color'))</script>
+= rgb(9, 9, 9) 16px rgb(0, 0, 0) 2px rgb(3, 3, 3)
+@@ namespace-foreign-uris
+<style>@namespace a url(urn:a);a|x{color:rgb(1,2,3)}y[a|k]{color:rgb(4,5,6)}</style><div id=d></div><div id=f></div>
+<script>var all = [], att = [];
+function make(u) { var e = document.createElementNS(u, 'x'); e.textContent = 'x'; $('d').appendChild(e); all.push(e) }
+function mark(u) { var e = document.createElement('y'); e.setAttributeNS(u, 'p:k', '1'); $('f').appendChild(e); att.push(e) }
+for (var i = 0; i < 600; i++) { make(i % 2 ? 'urn:b' : 'urn:a'); mark(i % 2 ? 'urn:b' : 'urn:a') }
+function tally(list) { var n = [0, 0]; list.forEach(function (e, i) { if (getComputedStyle(e).color !== 'rgb(0, 0, 0)') n[i % 2]++ }); return n.join(',') }
+t(tally(all), tally(att))</script>
+= 300,0 300,0
