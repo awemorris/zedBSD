@@ -261,6 +261,45 @@ webgl_context_begin(
 }
 
 /*
+ * Tells whether the drawing buffer was written since its picture was last
+ * shown or taken.
+ */
+int
+webgl_context_pending(
+	const struct webgl_context *context)
+{
+	/* Succeeded: whether a picture waits. */
+	return context->drawn;
+}
+
+/*
+ * The drawing buffer's picture was given away: every attachment is cleared
+ * before the next use, whatever the attributes say.
+ */
+void
+webgl_context_taken(
+	struct webgl_context *context)
+{
+	/* No picture waits, and the next use clears. */
+	context->drawn = 0;
+	context->clear_due = 1;
+}
+
+/*
+ * The drawing buffer's picture was shown: no picture waits, and one not
+ * preserved is cleared before the next use.
+ */
+void
+webgl_context_shown(
+	struct webgl_context *context)
+{
+	/* A preserved buffer keeps what it has. */
+	context->drawn = 0;
+	if (!context->attributes.preserve_drawing_buffer)
+		webgl_context_taken(context);
+}
+
+/*
  * Notes that the drawing buffer was written.
  */
 void

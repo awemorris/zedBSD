@@ -6,9 +6,10 @@
  */
 
 /*
- * The WebGL context of a canvas element (WebGLRenderingContext), over the
- * layer of webgl/webgl.h: getContext, the picture the page shows, the picture
- * a script takes of the canvas and the closing.
+ * The WebGL context of a canvas element or an OffscreenCanvas
+ * (WebGLRenderingContext), over the layer of webgl/webgl.h: getContext, the
+ * picture the page shows, the picture a script takes of the canvas and the
+ * closing.
  *
  * The context's object has a body that never moves, which keeps its canvas
  * and the picture the page shows of it.  What the layer gave (the context,
@@ -19,6 +20,10 @@
  * that goes closes its records at once.  A context that drew gives the page
  * its picture at the next rendering update, as a shared image the canvas
  * shows without its pixels passing through the processor.
+ *
+ * An OffscreenCanvas is not composited: its drawing buffer goes on as it is,
+ * and only one with a placeholder gives it away at a rendering update
+ * (canvas-placeholder.c).
  *
  * A script that takes the canvas as a picture (toDataURL, drawImage and the
  * like) is given the drawing buffer read back into pixels, which the body
@@ -31,6 +36,7 @@
 #include "base/os-error.h"
 #include "base/thread.h"
 #include "bind/canvas-offscreen.h"
+#include "bind/canvas-placeholder.h"
 #include "bind/surface.h"
 #include "gpu/share.h"
 #include "image/image.h"
@@ -72,11 +78,13 @@ static void webgl_environment_read(void *argument);
 static int webgl_asked_read(struct vm_realm *realm, vm_value options, struct webgl_asked *asked);
 static int webgl_flag_read(struct vm_realm *realm, vm_value options, const char *name, int *flag);
 static int webgl_power_read(struct vm_realm *realm, vm_value options, enum webgl_power *power);
+static int webgl_context_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
+static void webgl_owner_size(const struct dom_element *element, const struct canvas_offscreen *offscreen, int *width, int *height);
 static void webgl_origin_write(const struct bind_window *window, char *text, size_t capacity);
-static int webgl_record_make(struct bind_window *window, const struct dom_element *element, const struct webgl_asked *asked, struct webgl_record **made);
+static int webgl_record_make(struct bind_window *window, int width, int height, const struct webgl_asked *asked, struct webgl_record **made);
 static int webgl_context_open(struct bind_window *window, struct gpu_share *share, const struct webgl_asked *asked, uint32_t width, uint32_t height, struct webgl_context **context);
 static void webgl_refusal_say(struct bind_window *window, int error);
-static int webgl_object_make(struct vm_realm *realm, struct dom_element *element, const struct webgl_asked *asked, struct webgl_record *record, struct vm_object **made);
+static int webgl_object_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const struct webgl_asked *asked, struct webgl_record *record, struct vm_object **made);
 static void webgl_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 #if VM_HEAP_NEW
 static void webgl_finalize_native(struct vm_heap *heap, struct vm_native *native);
@@ -95,7 +103,7 @@ static void webgl_picture_drop(struct bind_webgl *webgl);
 static void webgl_readback_drop(struct bind_webgl *webgl);
 static void webgl_readback_convert(const unsigned char *rgba, uint32_t width, uint32_t height, int premultiplied, struct img_bitmap *picture);
 static uint32_t webgl_unmultiply(uint32_t colour, uint32_t alpha);
-static void webgl_changed(struct bind_window *window, struct dom_element *element, int resized);
+static void webgl_changed(struct bind_window *window, struct bind_webgl *webgl, int resized);
 static int webgl_present(struct webgl_record *record);
 
 #if VM_HEAP_NEW
@@ -201,44 +209,99 @@ bind_webgl_make(
 	vm_value options,
 	struct vm_object **made)
 {
-	struct bind_window *window;
-	struct webgl_record *record;
-	struct webgl_asked asked;
-	int error;
 	int status;
 
-	/* What the page asks; reading it may run script. */
-	*made = NULL;
-	status = webgl_asked_read(realm, options, &asked);
+	/* The context of an element. */
+	status = webgl_context_make(realm, element, NULL, options, made);
 	if (status != 0)
 		return status;
 
-	/* A script that ran meanwhile may have made the canvas's context, or taken the window. */
-	if (element->canvas_context != NULL)
-		return 0;
-	window = bind_window_of(realm);
-	if (window->detached)
-		return 0;
-
-	/* The contexts the collector let go are closed first, which frees their sessions. */
-	webgl_close_dead();
-
-	/* The layer's context and its record. */
-	error = webgl_record_make(window, element, &asked, &record);
-	if (error != 0) {
-		webgl_refusal_say(window, error);
-		return 0;
-	}
-
-	/* The object and its body, which the canvas keeps. */
-	status = webgl_object_make(realm, element, &asked, record, made);
-	if (status != 0) {
-		webgl_record_close(record);
-		return status;
-	}
-
-	/* Succeeded: the context. */
+	/* Succeeded: the context, or none. */
 	return 0;
+}
+
+/*
+ * Makes the context of an OffscreenCanvas that has none.
+ */
+int
+bind_webgl_offscreen_make(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	vm_value options,
+	struct vm_object **made)
+{
+	int status;
+
+	/* The context of an OffscreenCanvas. */
+	status = webgl_context_make(realm, NULL, offscreen, options, made);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the context, or none. */
+	return 0;
+}
+
+/*
+ * Takes the picture off an OffscreenCanvas's WebGL context.
+ */
+int
+bind_webgl_offscreen_taken(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	struct img_bitmap *taken)
+{
+	struct bind_webgl *webgl;
+	const struct img_bitmap *picture;
+	int width;
+	int height;
+	int error;
+
+	/* The canvas's context. */
+	memset(taken, 0, sizeof(*taken));
+	webgl = bind_webgl_of(offscreen->context);
+	if (webgl == NULL)
+		return EINVAL;
+
+	/* The drawing buffer read back moves to the caller; one that cannot be read is transparent. */
+	picture = bind_webgl_picture(realm, webgl);
+	if (picture != NULL) {
+		*taken = webgl->picture;
+		memset(&webgl->picture, 0, sizeof(webgl->picture));
+		bind_external_tell(webgl->heap, &webgl->told, 0U);
+	} else {
+		bind_canvas_offscreen_size(offscreen, &width, &height);
+		error = img_bitmap_create(taken, width, height);
+		if (error == ENOMEM)
+			return ENOMEM;
+		if (error != 0)
+			return EINVAL;
+	}
+
+	/* The drawing buffer goes back to its first values. */
+	if (webgl->record != NULL)
+		webgl_context_taken(webgl->record->context);
+
+	/* Succeeded: the picture is the caller's. */
+	return 0;
+}
+
+/*
+ * The picture of an OffscreenCanvas's WebGL context went to its placeholder.
+ */
+void
+bind_webgl_offscreen_delivered(
+	struct canvas_offscreen *offscreen)
+{
+	struct bind_webgl *webgl;
+
+	/* The canvas's context, still open. */
+	webgl = bind_webgl_of(offscreen->context);
+	if (webgl == NULL || webgl->record == NULL)
+		return;
+
+	/* The layer keeps a preserved buffer and clears another before its next use; the copy read back goes. */
+	webgl_context_shown(webgl->record->context);
+	webgl_readback_drop(webgl);
 }
 
 /*
@@ -295,7 +358,7 @@ bind_webgl_picture(
 	webgl_size_fit(webgl);
 
 	/* The picture at the canvas's size; one of no area, or too large for pixels, is none. */
-	bind_canvas_size(webgl->element, &canvas_width, &canvas_height);
+	webgl_owner_size(webgl->element, webgl->offscreen, &canvas_width, &canvas_height);
 	error = img_bitmap_create(&webgl->picture, canvas_width, canvas_height);
 	if (error != 0)
 		return NULL;
@@ -346,7 +409,7 @@ bind_webgl_reset(
 
 	/* The buffer of a context still open, when the size is another one. */
 	if (webgl->record != NULL) {
-		bind_canvas_size(webgl->element, &width, &height);
+		webgl_owner_size(webgl->element, webgl->offscreen, &width, &height);
 		if ((uint32_t)width == webgl->record->width && (uint32_t)height == webgl->record->height)
 			return;
 		webgl_size_apply(webgl, (uint32_t)width, (uint32_t)height);
@@ -355,7 +418,7 @@ bind_webgl_reset(
 	/* The picture goes, and the page lays the canvas out again. */
 	webgl_picture_drop(webgl);
 	window = bind_window_of(realm);
-	webgl_changed(window, webgl->element, 1);
+	webgl_changed(window, webgl, 1);
 }
 
 /*
@@ -486,14 +549,14 @@ webgl_size_fit(
 		return;
 
 	/* The same size as before. */
-	bind_canvas_size(webgl->element, &width, &height);
+	webgl_owner_size(webgl->element, webgl->offscreen, &width, &height);
 	if ((uint32_t)width == record->width && (uint32_t)height == record->height)
 		return;
 
 	/* A new buffer, and no picture of the old size. */
 	webgl_size_apply(webgl, (uint32_t)width, (uint32_t)height);
 	webgl_picture_drop(webgl);
-	webgl_changed(record->window, webgl->element, 1);
+	webgl_changed(record->window, webgl, 1);
 }
 
 /*
@@ -505,12 +568,21 @@ webgl_drawn_note(
 	struct bind_webgl *webgl)
 {
 	struct webgl_record *record;
+	int drawn;
 	int error;
 
 	/* Nothing of a closed context. */
 	record = webgl->record;
 	if (record == NULL)
 		return;
+
+	/* An OffscreenCanvas is not composited: its placeholder, when it has one, is given the picture. */
+	if (webgl->offscreen != NULL) {
+		drawn = webgl_context_pending(record->context);
+		if (drawn)
+			bind_canvas_placeholder_note(record->window->realm, webgl->offscreen);
+		return;
+	}
 
 	error = wb_static_mutex_lock(&webgl_lock);
 	if (error != 0)
@@ -548,6 +620,85 @@ webgl_said_flush(
 		bind_console(record->window, BIND_CONSOLE_WARN, line);
 	}
 	wb_buffer_clear(&record->said);
+}
+
+/*
+ * Makes the context of a canvas that has none: an element's, or an
+ * OffscreenCanvas's (exactly one of the two is given).  *made stays NULL when
+ * it cannot be made and when a script made a context while the attributes
+ * were read.  0, ENOMEM or VM_THROWN.
+ */
+static int
+webgl_context_make(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct canvas_offscreen *offscreen,
+	vm_value options,
+	struct vm_object **made)
+{
+	struct bind_window *window;
+	struct webgl_record *record;
+	struct webgl_asked asked;
+	int width;
+	int height;
+	int error;
+	int status;
+
+	/* What the page asks; reading it may run script. */
+	*made = NULL;
+	status = webgl_asked_read(realm, options, &asked);
+	if (status != 0)
+		return status;
+
+	/* A script that ran meanwhile may have made the canvas's context, transferred it, or taken the window. */
+	if (element != NULL && element->canvas_context != NULL)
+		return 0;
+	if (offscreen != NULL && offscreen->context != NULL)
+		return 0;
+	if (offscreen != NULL && offscreen->detached)
+		return 0;
+	window = bind_window_of(realm);
+	if (window->detached)
+		return 0;
+
+	/* The contexts the collector let go are closed first, which frees their sessions. */
+	webgl_close_dead();
+
+	/* The layer's context and its record, at the size the canvas has. */
+	webgl_owner_size(element, offscreen, &width, &height);
+	error = webgl_record_make(window, width, height, &asked, &record);
+	if (error != 0) {
+		webgl_refusal_say(window, error);
+		return 0;
+	}
+
+	/* The object and its body, which the canvas keeps. */
+	status = webgl_object_make(realm, element, offscreen, &asked, record, made);
+	if (status != 0) {
+		webgl_record_close(record);
+		return status;
+	}
+
+	/* Succeeded: the context. */
+	return 0;
+}
+
+/* The size of the canvas a context draws for: an element's attributes, or an OffscreenCanvas's sizes. */
+static void
+webgl_owner_size(
+	const struct dom_element *element,
+	const struct canvas_offscreen *offscreen,
+	int *width,
+	int *height)
+{
+	/* The element's, when there is one. */
+	if (element != NULL) {
+		bind_canvas_size(element, width, height);
+		return;
+	}
+
+	/* The OffscreenCanvas's. */
+	bind_canvas_offscreen_size(offscreen, width, height);
 }
 
 /* Reads once whether BROWSER_WEBGL asks for WebGL. */
@@ -699,15 +850,14 @@ webgl_origin_write(
 static int
 webgl_record_make(
 	struct bind_window *window,
-	const struct dom_element *element,
+	int width,
+	int height,
 	const struct webgl_asked *asked,
 	struct webgl_record **made)
 {
 	struct webgl_record *record;
 	struct webgl_context *context;
 	struct gpu_share *share;
-	int width;
-	int height;
 	int error;
 
 	/* The process's maker of shared images; it may wait a moment for the view's device. */
@@ -716,8 +866,7 @@ webgl_record_make(
 	if (error != 0)
 		return error;
 
-	/* The context, at the size the canvas has (the layer makes 0 into 1). */
-	bind_canvas_size(element, &width, &height);
+	/* The context, at the canvas's size (the layer makes 0 into 1). */
 	error = webgl_context_open(window, share, asked, (uint32_t)width, (uint32_t)height, &context);
 	if (error != 0)
 		return error;
@@ -807,6 +956,7 @@ static int
 webgl_object_make(
 	struct vm_realm *realm,
 	struct dom_element *element,
+	struct canvas_offscreen *offscreen,
 	const struct webgl_asked *asked,
 	struct webgl_record *record,
 	struct vm_object **made)
@@ -847,6 +997,7 @@ webgl_object_make(
 	if (webgl == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	webgl->element = element;
+	webgl->offscreen = offscreen;
 	webgl->record = NULL;
 	memset(&webgl->shown, 0, sizeof(webgl->shown));
 	webgl->has = 0;
@@ -877,8 +1028,14 @@ webgl_object_make(
 	wb_static_mutex_unlock(&webgl_lock);
 
 	/* The canvas keeps the object. */
-	element->canvas_context = vm_object_of(object);
-	dom_node_barrier(&element->node, vm_object_of(object));
+	if (element != NULL) {
+		element->canvas_context = vm_object_of(object);
+		dom_node_barrier(&element->node, vm_object_of(object));
+	} else {
+		offscreen->context = vm_object_of(object);
+		offscreen->mode = CANVAS_OFFSCREEN_WEBGL;
+		vm_heap_barrier(realm->heap, &offscreen->cell, vm_object_of(object));
+	}
 
 	/* Succeeded: the context. */
 	*made = vm_object_of(object);
@@ -893,9 +1050,12 @@ webgl_trace(
 {
 	struct bind_webgl *webgl;
 
-	/* The element's cell. */
+	/* The canvas's cell: the element's, or the OffscreenCanvas's. */
 	webgl = (struct bind_webgl *)cell;
-	vm_visit_fixed(visitor, &webgl->element->node.cell);
+	if (webgl->element != NULL)
+		vm_visit_fixed(visitor, &webgl->element->node.cell);
+	if (webgl->offscreen != NULL)
+		vm_visit_fixed(visitor, &webgl->offscreen->cell);
 }
 
 #if VM_HEAP_NEW
@@ -1212,14 +1372,20 @@ webgl_unmultiply(
 static void
 webgl_changed(
 	struct bind_window *window,
-	struct dom_element *element,
+	struct bind_webgl *webgl,
 	int resized)
 {
+	/* An OffscreenCanvas's picture goes to its placeholder at the next rendering update. */
+	if (webgl->offscreen != NULL) {
+		bind_canvas_placeholder_note(window->realm, webgl->offscreen);
+		return;
+	}
+
 	/* A host that shows nothing is told nothing. */
 	if (window->host.canvas_changed == NULL)
 		return;
 
-	window->host.canvas_changed(window->host.context, element, resized);
+	window->host.canvas_changed(window->host.context, webgl->element, resized);
 }
 
 /* Gives the page one context's picture.  0, or ENOMEM. */
@@ -1269,7 +1435,7 @@ webgl_present(
 	img_bitmap_release(&webgl->shown);
 	webgl->shown = picture;
 	webgl->has = 1;
-	webgl_changed(record->window, webgl->element, resized);
+	webgl_changed(record->window, webgl, resized);
 
 	/* Succeeded: the page shows it. */
 	return 0;

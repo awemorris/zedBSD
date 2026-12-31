@@ -208,10 +208,8 @@ webgl_context_present(
 	/* The recording went with the submit. */
 	context->spent = 0U;
 
-	/* The picture is taken; an unpreserved buffer is cleared before its next use. */
-	context->drawn = 0;
-	if (!context->attributes.preserve_drawing_buffer)
-		context->clear_due = 1;
+	/* The picture is shown; an unpreserved buffer is cleared before its next use. */
+	webgl_context_shown(context);
 
 	/* The image is the page's until it drops it. */
 	(void)pthread_mutex_lock(&context->lock);

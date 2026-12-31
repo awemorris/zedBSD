@@ -87,6 +87,17 @@ int webgl_context_resize(struct webgl_context *context, uint32_t width, uint32_t
  */
 int webgl_context_present(struct webgl_context *context, struct paint_shared_image **image);
 
+/*
+ * What happened to the drawing buffer's picture.  pending tells whether
+ * something was drawn since it was last shown or taken.  shown: it was given
+ * to the page, and a buffer that is not preserved is cleared before the next
+ * use.  taken: it was given away, and every attachment is cleared before the
+ * next use, whatever the attributes say.
+ */
+int webgl_context_pending(const struct webgl_context *context);
+void webgl_context_shown(struct webgl_context *context);
+void webgl_context_taken(struct webgl_context *context);
+
 /* Whether the context is lost. */
 int webgl_context_lost(const struct webgl_context *context);
 
