@@ -158,6 +158,8 @@ main(void)
 	int unlock;
 	int fresh_card;
 	int same;
+	int sudo_differs;
+	int optional;
 
 	/* Root alone, a clean environment, no core file. */
 	real = getuid();
@@ -195,7 +197,8 @@ main(void)
 		same = strcmp(request.fields[2], "login") == 0;
 
 		/* sudo's request takes no card left on a reader. */
-		if (strcmp(request.fields[2], "sudo") == 0)
+		sudo_differs = strcmp(request.fields[2], "sudo");
+		if (sudo_differs == 0)
 			fresh_card = 1;
 
 		/* Any other word is no request. */
@@ -242,9 +245,13 @@ main(void)
 			return main_fail("no-such-user");
 		}
 
+		/* auth-fido2 goes by the account's options. */
+		optional = 0;
+		if (request.operation == PASSKEY_OP_AUTH_FIDO2)
+			optional = 1;
+
 		/* The login, and nothing secret stays. */
-		status = main_auth(request.fields[1], account.pw_uid, request.fields[3], unlock, request.operation == PASSKEY_OP_AUTH_FIDO2,
-		    fresh_card);
+		status = main_auth(request.fields[1], account.pw_uid, request.fields[3], unlock, optional, fresh_card);
 		passkey_wipe(buffer, sizeof(buffer));
 		return status;
 	}

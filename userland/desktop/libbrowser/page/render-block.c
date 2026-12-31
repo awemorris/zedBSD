@@ -31,6 +31,7 @@
 enum {
 	RENDER_BLOCK_NONE,
 	RENDER_BLOCK_SCRIPT,
+	RENDER_BLOCK_PARSER,
 	RENDER_BLOCK_SHEET,
 	RENDER_BLOCK_EXPECT
 };
@@ -102,21 +103,26 @@ page_render_blocked(
 /*
  * Waits for a script of the document that is to run later (a module, a
  * deferred or async one, or one a script added), when it is marked
- * blocking=render.  The caller knows it will run or fail, either of which
- * ends the wait (page_render_block_done).
+ * blocking=render, and for one the page's parser waits for (implicit), which
+ * holds the rendering marked or not, as HTML says.  The caller knows it will
+ * run or fail, either of which ends the wait (page_render_block_done).
  */
 void
 page_render_block_script(
 	struct page *page,
-	struct dom_element *script)
+	struct dom_element *script,
+	int implicit)
 {
 	struct page_render_entry *entry;
 	int marked;
 	int inside;
 	int open;
+	int kind;
 
-	/* Only one marked, in the page's document, while it has no body yet. */
-	marked = render_block_marked(script);
+	/* Only one marked (or one the parser waits for), in the page's document, while it has no body yet. */
+	marked = implicit;
+	if (!marked)
+		marked = render_block_marked(script);
 	if (!marked)
 		return;
 	inside = render_block_in_document(page, script);
@@ -130,22 +136,28 @@ page_render_block_script(
 	entry = render_block_find(page, script, NULL);
 	if (entry != NULL)
 		return;
-	render_block_add(page, script, RENDER_BLOCK_SCRIPT, NULL, NULL);
+	kind = RENDER_BLOCK_SCRIPT;
+	if (implicit)
+		kind = RENDER_BLOCK_PARSER;
+	render_block_add(page, script, kind, NULL, NULL);
 }
 
 /*
  * Judges an element again: one put into the document, one whose attributes
  * changed, or one the parser closed.  A link or a style element is waited
- * for or not as it is now, and any element may be the one a rel=expect link
- * names.
+ * for or not as it is now, a script whose mark went is waited for no more,
+ * and any element may be the one a rel=expect link names.
  */
 void
 page_render_block_judge(
 	struct page *page,
 	struct dom_element *element)
 {
+	struct page_render_entry *entry;
+	size_t index;
 	int is_link;
 	int is_style;
+	int marked;
 
 	/* Only the page's own document's elements. */
 	if (element->node.document != page->document)
@@ -156,6 +168,14 @@ page_render_block_judge(
 	is_style = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_STYLE);
 	if (is_link || is_style)
 		render_block_update(page, element);
+
+	/* A listed script that lost its mark goes; one the parser waits for does not need it. */
+	entry = render_block_find(page, element, &index);
+	if (entry != NULL && entry->kind == RENDER_BLOCK_SCRIPT) {
+		marked = render_block_marked(element);
+		if (!marked)
+			render_block_remove(page, index);
+	}
 
 	/* The element the expect links wait for may be this one. */
 	if (page->render_block.expects != 0)

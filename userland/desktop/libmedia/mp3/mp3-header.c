@@ -59,7 +59,10 @@ mp3_header_read(
 	layer = (bytes[1] >> 1) & 3U;
 	bitrate_index = bytes[2] >> 4;
 	rate_index = (bytes[2] >> 2) & 3U;
-	if (version == 1U || layer == 0U || bitrate_index == 15U || rate_index == 3U)
+	if (version == 1U ||
+	    layer == 0U ||
+	    bitrate_index == 15U ||
+	    rate_index == 3U)
 		return EINVAL;
 
 	/* Only Layer III (coded 01) is read, and not its free format. */
@@ -78,6 +81,8 @@ mp3_header_read(
 		header->low_rate = 1;
 		header->row = 6U + rate_index;
 	}
+
+	/* The sampling rate of that row. */
 	header->rate = mp3_rates[header->row];
 
 	/* The bit rate, the samples of a frame and the size of its side information by the version. */
@@ -86,6 +91,8 @@ mp3_header_read(
 	header->channels = 2U;
 	if (mode == 3U)
 		header->channels = 1U;
+
+	/* The sizes and the bit rate differ between the low rates and MPEG-1. */
 	if (header->low_rate) {
 		kbits = mp3_bitrates_low[bitrate_index];
 		slot_factor = 72000U;
@@ -101,6 +108,8 @@ mp3_header_read(
 		if (header->channels == 1U)
 			header->side_size = 17U;
 	}
+
+	/* The bit rate in bits per second, and the frame's whole size with its padding slot. */
 	header->bitrate = kbits * 1000U;
 	header->size = (size_t)(slot_factor * kbits / header->rate + padding);
 
@@ -108,6 +117,8 @@ mp3_header_read(
 	extension = (bytes[3] >> 4) & 3U;
 	if (mode == 1U && (extension & 2U) != 0U)
 		header->mid_side = 1;
+
+	/* Intensity stereo for the upper bands. */
 	if (mode == 1U && (extension & 1U) != 0U)
 		header->intensity = 1;
 

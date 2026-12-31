@@ -118,6 +118,7 @@ enum library_act_kind {
 	LIBRARY_ACT_EXPORT		/* a file to choose and write the bookmarks to */
 };
 
+/* One frame's choice and what it needs; the view fills it and the window carries it out. */
 struct library_act {
 	enum library_act_kind kind;
 	const char *url;		/* the view's, until its next change */

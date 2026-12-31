@@ -836,6 +836,8 @@ resource_mp3(
 	/* The first frame's header. */
 	if (length < 4U)
 		return 0;
+
+	/* The frame must fit with a header after it. */
 	size = resource_mp3_frame(bytes);
 	if (size == 0U || size > length - 4U)
 		return 0;
@@ -844,7 +846,17 @@ resource_mp3(
 	second = resource_mp3_frame(bytes + size);
 	if (second == 0U)
 		return 0;
-	return bytes[size + 1U] == bytes[1] && (bytes[size + 2U] & 0x0cU) == (bytes[2] & 0x0cU);
+
+	/* The second frame must be of the same version, layer and rate. */
+	if (bytes[size + 1U] != bytes[1])
+		return 0;
+
+	/* The same sample rate. */
+	if ((bytes[size + 2U] & 0x0cU) != (bytes[2] & 0x0cU))
+		return 0;
+
+	/* Succeeded: two frames in a row. */
+	return 1;
 }
 
 /*
@@ -868,10 +880,16 @@ resource_mp3_frame(
 	/* The eleven sync bits, a version, Layer III, a bit rate and a sampling rate. */
 	if (bytes[0] != 0xffU || (bytes[1] & 0xe0U) != 0xe0U)
 		return 0U;
+
+	/* The version, the bit rate's index and the sampling rate's. */
 	version = (bytes[1] >> 3) & 3U;
 	index = bytes[2] >> 4;
 	rate_index = (bytes[2] >> 2) & 3U;
-	if (version == 1U || ((bytes[1] >> 1) & 3U) != 1U || index == 0U || index == 15U || rate_index == 3U)
+	if (version == 1U ||
+	    ((bytes[1] >> 1) & 3U) != 1U ||
+	    index == 0U ||
+	    index == 15U ||
+	    rate_index == 3U)
 		return 0U;
 
 	/* MPEG-1 has 1152 samples a frame; MPEG-2 halves the rate and MPEG-2.5 quarters it, with 576. */
@@ -879,9 +897,13 @@ resource_mp3_frame(
 	padding = (bytes[2] >> 1) & 1U;
 	if (version == 3U)
 		return (size_t)144000U * high[index] / rate + padding;
+
+	/* The low rates: half the rate, and a quarter for MPEG-2.5. */
 	rate /= 2U;
 	if (version == 0U)
 		rate /= 2U;
+
+	/* The frame's bytes, with its padding slot. */
 	return (size_t)72000U * low[index] / rate + padding;
 }
 

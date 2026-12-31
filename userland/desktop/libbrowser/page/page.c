@@ -482,7 +482,7 @@ static void page_file_choose(const char *mime, const unsigned char *bytes, size_
 static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_set_base(struct page *page, const char *location);
 static int page_give_text_arrival(struct page *page, const struct page_document_choice *choice);
-static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *waits);
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
 static int page_media_name(const char *url, struct wb_buffer *name);
@@ -1805,7 +1805,7 @@ page_load_html_typed(
 	int error;
 
 	/* The parse, then what follows it once the sheets came. */
-	error = page_parse_html(page, bytes, length, choice);
+	error = page_parse_html(page, bytes, length, choice, NULL);
 	if (error != 0)
 		return error;
 	error = page_finish_html(page, 0);
@@ -1816,15 +1816,22 @@ page_load_html_typed(
 	return 0;
 }
 
-/* Parses an HTML document's bytes into the page's document, running the scripts the parser reaches. */
+/*
+ * Parses an HTML document's bytes into the page's document, running the
+ * scripts the parser reaches.  When waits is given and the parser waits for a
+ * script, the parse is left under way with the bytes kept (*waits), for
+ * page_load_end once the script ran; else it is waited for here.
+ */
 static int
 page_parse_html(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const struct page_document_choice *choice)
+	const struct page_document_choice *choice,
+	int *waits)
 {
 	int pieces;
+	int blocked;
 	int error;
 
 	/* A picture, a sound or a video opened by itself is shown by a document the page makes around it. */
@@ -1835,8 +1842,24 @@ page_parse_html(
 		return error;
 	}
 
-	/* The parse in one piece: it starts, takes all the bytes and ends. */
+	/* The parse in one piece: it starts and takes all the bytes. */
 	error = page_parse_start(page, bytes, length, choice, &pieces);
+	if (error == 0)
+		error = page_parse_feed(page, bytes, length);
+
+	/* A parser that waits for a script goes on later, when the caller can: it keeps the bytes. */
+	blocked = 0;
+	if (error == 0 && waits != NULL)
+		blocked = page_parse_blocked(page);
+	if (blocked) {
+		error = wb_buffer_append(&page->parse_source, bytes, length);
+		if (error == 0) {
+			*waits = 1;
+			return 0;
+		}
+	}
+
+	/* Then it ends. */
 	if (error == 0)
 		error = page_parse_end(page, bytes, length);
 	if (error != 0)
@@ -2443,14 +2466,18 @@ page_parse_end(
 	int running;
 	int error;
 
-	/* The rest, then the end of the input. */
+	/* The rest, then the end of the input, each once the scripts the parser waits for ran. */
 	error = page_parse_feed(page, bytes, length);
+	if (error == 0)
+		error = page_scripts_wait_parser(page);
 	if (error == 0) {
 		running = page->parse_running;
 		page->parse_running = 1;
 		error = html_parser_finish(page->parser);
 		page->parse_running = running;
 	}
+	if (error == 0)
+		error = page_scripts_wait_parser(page);
 	if (error != 0)
 		return error;
 
@@ -2872,6 +2899,7 @@ page_load_begin(
 	int *finish)
 {
 	struct page_document_choice choice;
+	int waits;
 	int error;
 
 	/* The location. */
@@ -2895,14 +2923,17 @@ page_load_begin(
 	}
 
 	/* An HTML document is parsed, and the sheets it links so far start loading; the rest waits for them. */
-	error = page_parse_html(page, bytes, length, &choice);
+	waits = 0;
+	error = page_parse_html(page, bytes, length, &choice, &waits);
 	if (error == 0)
 		error = page_update_styles(page);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the rest is the caller's to finish. */
+	/* Succeeded: the rest is the caller's to finish (a parser that waits goes on first). */
 	*finish = 1;
+	if (waits)
+		*finish = PAGE_LOAD_PARSING;
 	return 0;
 }
 
@@ -10364,6 +10395,11 @@ page_paint_timing_record(
 	if (blocking)
 		return;
 
+	/* Nor while the rendering is held back: the first paint comes after the wait. */
+	blocking = page_render_blocked(page);
+	if (blocking)
+		return;
+
 	/* Checks the page's own display list once when still unrecorded and not already verified empty. */
 	if (main_needed && list != NULL) {
 		if (page->window->hidden || frame_hidden) {
@@ -14749,8 +14785,9 @@ page_set_base(
 }
 
 /*
- * Gives the window the fragment directive the document came with, and how the
- * load that makes it was started; before any script of it runs.
+ * Gives the window the fragment directive the document came with (none, most
+ * often), and how the load that makes it was started; before any script of it
+ * runs.
  */
 static int
 page_give_text_arrival(
@@ -14761,10 +14798,6 @@ page_give_text_arrival(
 	int html;
 	int plain;
 	int error;
-
-	/* A document whose URL had no directive has nothing to say. */
-	if (page->text_directive == NULL)
-		return 0;
 
 	/* How the load was started (view.c noted it). */
 	memset(&arrival, 0, sizeof(arrival));

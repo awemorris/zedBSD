@@ -89,7 +89,8 @@ static const char *const webgl_kind_names[] = {
 	"WebGLProgram",
 	"WebGLTexture",
 	"WebGLFramebuffer",
-	"WebGLRenderbuffer"
+	"WebGLRenderbuffer",
+	"WebGLVertexArrayObjectOES"
 };
 
 #if VM_HEAP_NEW
@@ -102,6 +103,7 @@ static void webgl_object_part(struct vm_heap *heap, struct bind_webgl_object *bo
 static struct bind_webgl_object *webgl_object_body(vm_value value);
 static int webgl_object_new(struct vm_realm *realm, struct webgl_object *object, vm_value *result);
 static int webgl_body_new(struct vm_realm *realm, const char *interface, enum webgl_body_kind holding, struct bind_webgl_object **made_body, vm_value *result);
+static int webgl_body_make(struct vm_realm *realm, vm_value prototype, enum webgl_body_kind holding, struct bind_webgl_object **made_body, vm_value *result);
 static int webgl_bools_make(struct vm_realm *realm, const struct webgl_value *value, vm_value *result);
 static vm_value webgl_truth(int flag);
 
@@ -163,6 +165,65 @@ bind_webgl_wrap(
 
 	/* Succeeded: the new object. */
 	return 0;
+}
+
+/*
+ * bind_webgl_wrap for a vertex array: WebGLVertexArrayObjectOES has no name
+ * on the window, so its prototype is made with the context's first and kept.
+ */
+int
+bind_webgl_wrap_vertex_array(
+	struct webgl_call *call,
+	struct webgl_object *array,
+	int taken,
+	vm_value *result)
+{
+	struct bind_webgl_object *body;
+	struct vm_realm *realm;
+	struct vm_object *prototype;
+	vm_value made;
+	size_t mark;
+	int status;
+
+	/* No object, and one that has a wrapper already, are as for the others. */
+	if (array == NULL || array->wrapper != NULL) {
+		status = bind_webgl_wrap(call->realm, array, taken, result);
+		return status;
+	}
+	*result = VM_VALUE_NULL;
+	if (!taken)
+		webgl_object_retain(array);
+
+	/* The prototype, an object of Object's named by the interface; kept in a slot while it is made. */
+	realm = call->realm;
+	mark = vm_pin_enter(realm->heap);
+	made = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &made);
+	status = 0;
+	if (call->webgl->vertex_array_prototype == VM_VALUE_UNDEFINED) {
+		made = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+		if (made == VM_VALUE_EMPTY)
+			status = ENOMEM;
+		if (status == 0) {
+			prototype = vm_object_of(made);
+			status = js_builtin_tag(realm, prototype, webgl_kind_names[WEBGL_VERTEX_ARRAY]);
+		}
+		if (status == 0)
+			vm_write(realm->heap, &call->webgl->cell, &call->webgl->vertex_array_prototype, made);
+	}
+
+	/* A new wrapper takes the hold. */
+	if (status == 0)
+		status = webgl_body_make(realm, call->webgl->vertex_array_prototype, WEBGL_BODY_OBJECT, &body, result);
+	if (status != 0) {
+		webgl_object_drop(array);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	body->object = array;
+	array->wrapper = body;
+
+	/* Succeeded: the new object. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -649,14 +710,9 @@ webgl_body_new(
 	struct bind_webgl_object **made_body,
 	vm_value *result)
 {
-	struct bind_webgl_object *body;
 	struct bind_window *window;
 	struct vm_object *prototype;
-	struct vm_object *carrier;
-	vm_value prototype_value;
-	vm_value made;
 	uint32_t number;
-	size_t mark;
 	int status;
 
 	/* The prototype of the interface. */
@@ -668,9 +724,33 @@ webgl_body_new(
 	if (status != 0)
 		return status;
 
+	/* The object of it. */
+	status = webgl_body_make(realm, vm_value_cell(prototype), holding, made_body, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script object and its body. */
+	return 0;
+}
+
+/* Makes a script object of a prototype with a new body that holds nothing yet. */
+static int
+webgl_body_make(
+	struct vm_realm *realm,
+	vm_value prototype,
+	enum webgl_body_kind holding,
+	struct bind_webgl_object **made_body,
+	vm_value *result)
+{
+	struct bind_webgl_object *body;
+	struct vm_object *carrier;
+	vm_value prototype_value;
+	vm_value made;
+	size_t mark;
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
-	prototype_value = vm_value_cell(prototype);
+	prototype_value = prototype;
 	vm_pin_argument(realm->heap, &prototype_value);
 	vm_pin_local(realm->heap, &made);
 	made = vm_value_cell(vm_object_create(realm->heap, vm_object_of(prototype_value)));

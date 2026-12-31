@@ -30,6 +30,9 @@ static struct kwl_server server;
 static struct kwl_compose compose;
 static struct kwl_import arrow;
 
+/* Whether the screen is recorded, played. */
+static int recording;
+
 /* Room for the arrow's pixels, which nothing reads here. */
 static unsigned char arrow_pixels[32U * 32U * 4U];
 
@@ -96,6 +99,14 @@ main(
 	compose.display_mode = KWL_DISPLAYS_EXTENDED;
 	taken = kwl_bridge_cursor_takes(&server);
 	check(taken == 1, "bridge, extended", "the bridge lays the cursor");
+
+	/* A recording's pictures are of the frames too. */
+	recording = 1;
+	taken = kwl_bridge_cursor_takes(&server);
+	check(taken == 0, "bridge, recorded", "the frames draw the cursor");
+	recording = 0;
+	taken = kwl_bridge_cursor_takes(&server);
+	check(taken == 1, "bridge, no longer recorded", "the bridge lays the cursor");
 
 	/* The result. */
 	printf("wayland-mirror-cursor-host-test: %u checks, %u failures\n", checks, failures);
@@ -176,12 +187,12 @@ kwl_compose_task_ready(
 	return 1;
 }
 
-/* Nothing is recorded. */
+/* Whether the screen is recorded. */
 int
 kwl_record_active(
 	void)
 {
-	return 0;
+	return recording;
 }
 
 /* The log says everything. */

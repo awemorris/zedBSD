@@ -191,6 +191,8 @@ struct html_parser {
 	unsigned write_depth;
 	/* Whether a script stopped the token loop until another one it waits for has run; input given meanwhile waits. */
 	int blocked;
+	/* Where what is written while it waits goes on from, or SIZE_MAX before anything was written in this wait. */
+	size_t wait_point;
 
 	/* Whether parsing stopped, and how many parse errors the tree builder saw. */
 	int stopped;

@@ -514,6 +514,8 @@ struct browser_view {
 	struct view_left pending_left;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* Whether such a navigation may still use a text directive (bind_navigation_text_token). */
+	int navigation_token;
 	/* Whether it is the program's own (a location typed, a bookmark), and how the load in flight was started, for its directive. */
 	int navigation_program;
 	struct page_text_arrival pending_text_arrival;
@@ -11231,6 +11233,24 @@ view_commit_document(
 		if (error != 0)
 			page_destroy(page);
 	}
+
+	/* A parser that waits for a script goes on as a document parsed as it came does, all of its bytes there. */
+	if (error == 0 && finish == PAGE_LOAD_PARSING) {
+		view_parse_discard(view);
+		view->parsing_url = strdup(url);
+		if (view->parsing_url == NULL) {
+			page_destroy(page);
+			error = ENOMEM;
+		} else {
+			view->parsing = page;
+			view->parsing_pieces = 0;
+			view->source_complete = 1;
+			view->pending_step = step;
+			view->pending_index = history_index;
+			view->pending_path = path;
+			return;
+		}
+	}
 	if (error == 0 && finish) {
 		view->finishing_url = strdup(url);
 		if (view->finishing_url == NULL) {
@@ -12182,6 +12202,7 @@ view_parse_due(
 {
 	size_t cut;
 	int complete;
+	int blocked;
 
 	/* None parses, or a feed is under way. */
 	if (view->parsing == NULL || view->parsing_feeding != NULL)
@@ -12190,6 +12211,11 @@ view_parse_due(
 	/* An aborted parse has nothing more to wait for: its end is due. */
 	if (view->parsing->parse_aborted)
 		return 1;
+
+	/* One that waits for a script goes on when the script ran. */
+	blocked = page_parse_blocked(view->parsing);
+	if (blocked)
+		return 0;
 
 	/* Text that came and was not fed, or all of it fed and everything came. */
 	cut = view_parse_cut(view, &complete);
@@ -12214,6 +12240,7 @@ view_parse_advance(
 	size_t cut;
 	int complete;
 	int waiting;
+	int blocked;
 	int error;
 
 	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
@@ -12248,6 +12275,11 @@ view_parse_advance(
 			error = page_load_end(page);
 			break;
 		}
+
+		/* A parser that waits for a script is fed no more, and not ended, until the script ran. */
+		blocked = page_parse_blocked(page);
+		if (blocked)
+			break;
 		cut = view_parse_cut(view, &complete);
 		if (cut > page->parse_fed) {
 			error = page_load_feed(page, view_parse_piece(view, cut));
@@ -13372,7 +13404,7 @@ view_url_plain(
 /*
  * Notes how a load is started, for the directive of the document it brings:
  * the URL may scroll that document only when the program or a user's
- * activation stands behind it.
+ * activation stands behind it, or one the starting document hands on.
  */
 static void
 view_note_text_arrival(
@@ -13389,7 +13421,7 @@ view_note_text_arrival(
 	}
 
 	/* A script without a user's activation has none; the program's own has all; a step gone to or a reload only marks. */
-	arrival->user = !view->navigation_scripted;
+	arrival->user = !view->navigation_scripted || view->navigation_token;
 	arrival->program = view->navigation_program;
 	arrival->history = (step != VIEW_STEP_NEW && step != VIEW_STEP_REPLACE) || view->navigation_reload;
 }
@@ -16283,6 +16315,7 @@ view_script_navigation_of(
 	int referrer_policy;
 	int foreign;
 	int scripted;
+	int token;
 	int reload;
 	int stopped;
 	int error;
@@ -16300,6 +16333,7 @@ view_script_navigation_of(
 	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
 	scripted = bind_navigation_scripted(page->window);
+	token = bind_navigation_text_token(page->window);
 	reload = bind_navigation_reload(page->window);
 	foreign = bind_navigation_referrer(page->window, &given);
 	started = NULL;
@@ -16314,12 +16348,14 @@ view_script_navigation_of(
 	/* A new step from the page shown is followed like a link, which the program hears of. */
 	if (!replace && page == view->page) {
 		view->navigation_scripted = scripted;
+		view->navigation_token = token;
 		view->navigation_rules = rules;
 		view->navigation_starter = view->page_serial;
 		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started, post);
 		view->navigation_starter = 0;
 		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
+		view->navigation_token = 0;
 		free(rules);
 		free(post);
 		free(location);
@@ -16395,6 +16431,7 @@ view_script_navigation_of(
 			if (page == view->page)
 				view_before_unload(view);
 			view->navigation_scripted = scripted;
+			view->navigation_token = token;
 			view->navigation_rules = rules;
 			view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
 			view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
@@ -16412,6 +16449,7 @@ view_script_navigation_of(
 			view->navigation_reload = 0;
 			view->navigation_rules = NULL;
 			view->navigation_scripted = 0;
+			view->navigation_token = 0;
 		}
 		wb_buffer_release(&referrer);
 	}

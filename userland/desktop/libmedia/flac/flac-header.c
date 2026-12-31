@@ -99,6 +99,8 @@ flac_stream_read(
 	packed = 0U;
 	for (index = 10U; index < 18U; index++)
 		packed = (packed << 8) | bytes[index];
+
+	/* The fields from the top of the eight bytes. */
 	stream->rate = (uint32_t)(packed >> 44);
 	stream->channels = (unsigned)((packed >> 41) & 7U) + 1U;
 	stream->bits = (unsigned)((packed >> 36) & 31U) + 1U;
@@ -108,7 +110,9 @@ flac_stream_read(
 	memcpy(stream->md5, bytes + 18, sizeof(stream->md5));
 
 	/* What no stream has. */
-	if (stream->block_max < FLAC_BLOCK_MIN || stream->rate == 0U || stream->bits < FLAC_BITS_MIN)
+	if (stream->block_max < FLAC_BLOCK_MIN ||
+	    stream->rate == 0U ||
+	    stream->bits < FLAC_BITS_MIN)
 		return EINVAL;
 
 	/* Succeeded: the stream's description. */
@@ -145,8 +149,12 @@ flac_header_read(
 	/* The sync pattern: fourteen ones, a zero, and the blocking strategy's bit. */
 	if (size < 2U)
 		return EAGAIN;
+
+	/* The fourteen ones and the zero of the sync. */
 	if (bytes[0] != 0xffU || (bytes[1] & 0xfeU) != 0xf8U)
 		return EINVAL;
+
+	/* The header's first five bytes must be there. */
 	if (size < 5U)
 		return EAGAIN;
 
@@ -155,15 +163,23 @@ flac_header_read(
 	rate_code = bytes[2] & 15U;
 	channel_code = bytes[3] >> 4;
 	depth_code = (bytes[3] >> 1) & 7U;
-	if (block_code == 0U || rate_code == 15U || channel_code > 10U || depth_code == 3U || (bytes[3] & 1U) != 0U)
+	if (block_code == 0U ||
+	    rate_code == 15U ||
+	    channel_code > 10U ||
+	    depth_code == 3U ||
+	    (bytes[3] & 1U) != 0U)
 		return EINVAL;
 
 	/* The number's length, told by the leading ones of its first byte as in UTF-8. */
 	length = 0U;
 	while (length < 8U && (bytes[4] & (0x80U >> length)) != 0U)
 		length++;
+
+	/* A first byte of one leading one is a continuation byte, and eight ones are none. */
 	if (length == 1U || length == 8U)
 		return EINVAL;
+
+	/* No leading one means a single byte. */
 	if (length == 0U)
 		length = 1U;
 
@@ -176,12 +192,20 @@ flac_header_read(
 	extra = 0U;
 	if (block_code == 6U)
 		extra += 1U;
+
+	/* A 16-bit block size. */
 	if (block_code == 7U)
 		extra += 2U;
+
+	/* An 8-bit rate in kHz. */
 	if (rate_code == 12U)
 		extra += 1U;
+
+	/* A 16-bit rate. */
 	if (rate_code == 13U || rate_code == 14U)
 		extra += 2U;
+
+	/* With the four fixed bytes and the CRC-8. */
 	total = 4U + length + extra + 1U;
 	if (size < total)
 		return EAGAIN;
@@ -194,9 +218,13 @@ flac_header_read(
 		for (index = 1U; index < length; index++) {
 			if ((bytes[4U + index] & 0xc0U) != 0x80U)
 				return EINVAL;
+
+			/* Six more bits of the number. */
 			number = (number << 6) | (bytes[4U + index] & 0x3fU);
 		}
 	}
+
+	/* The bytes after the number. */
 	at = 4U + length;
 
 	/* The block size, by its code or in one or two bytes after the number. */
@@ -220,6 +248,8 @@ flac_header_read(
 		rate = ((uint32_t)bytes[at] << 8) | bytes[at + 1U];
 		if (rate_code == 14U)
 			rate *= 10U;
+
+		/* Two bytes were read. */
 		at += 2U;
 	}
 
@@ -240,15 +270,22 @@ flac_header_read(
 		header->bits = stream->bits;
 
 	/* A frame must be of the stream: a change in the middle is not handled. */
-	if (rate != stream->rate || header->channels != stream->channels || header->bits != stream->bits || samples > stream->block_max)
+	if (rate != stream->rate ||
+	    header->channels != stream->channels ||
+	    header->bits != stream->bits ||
+	    samples > stream->block_max)
 		return EINVAL;
 
 	/* A frame number counts blocks of the one size a fixed stream has. */
 	if (!header->variable) {
 		if (stream->block_min != stream->block_max)
 			return EINVAL;
+
+		/* The frame number becomes a sample number. */
 		number *= stream->block_max;
 	}
+
+	/* The rest of the header. */
 	header->number = number;
 	header->samples = samples;
 	header->rate = rate;

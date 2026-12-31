@@ -1772,6 +1772,10 @@ test_extensions(
 		"precision mediump float;\n"
 		"void main() { gl_FragColor = vec4(0.0, 1.0, fwidth(gl_FragCoord.x) - 1.0, 1.0); }\n";
 	static const char *const places[] = { "position", NULL };
+	static const uint16_t shorts[3] = { 0U, 1U, 2U };
+	struct webgl_object *array;
+	struct webgl_object *positions;
+	struct webgl_object *elements;
 	struct webgl_object *shader;
 	struct webgl_value value;
 	struct page page;
@@ -1821,5 +1825,22 @@ test_extensions(
 	begin(&page);
 	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
 	check(drew_green(&page), "fwidth");
+
+	/* A vertex array draws from buffers deleted while it was not bound. */
+	webgl_extension_enable(page.context, WEBGL_EXT_VERTEX_ARRAY);
+	(void)program_tint(page.context);
+	array = keep(webgl_create_vertex_array(page.context));
+	webgl_bind_vertex_array(page.context, array);
+	positions = triangle_make(page.context);
+	elements = elements_make(page.context, shorts, sizeof(shorts));
+	webgl_bind_vertex_array(page.context, NULL);
+	webgl_disable_vertex_attrib_array(page.context, 0U);
+	webgl_delete_buffer(page.context, positions);
+	webgl_delete_buffer(page.context, elements);
+	webgl_bind_vertex_array(page.context, array);
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "a vertex array draws from deleted buffers");
+	webgl_bind_vertex_array(page.context, NULL);
 	page_close(&page);
 }

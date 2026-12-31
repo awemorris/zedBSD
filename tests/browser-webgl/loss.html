@@ -92,7 +92,7 @@ async function run() {
   group = 'names';
   check('list', function () {
     var names = gl.getSupportedExtensions().sort().join(',');
-    return names === 'ANGLE_instanced_arrays,EXT_blend_minmax,OES_element_index_uint,OES_standard_derivatives,WEBGL_lose_context' || names;
+    return names === 'ANGLE_instanced_arrays,EXT_blend_minmax,OES_element_index_uint,OES_standard_derivatives,OES_vertex_array_object,WEBGL_lose_context' || names;
   });
   check('new array', function () {
     var names = gl.getSupportedExtensions();
@@ -426,6 +426,72 @@ async function run() {
     var again = drawing.getExtension('ANGLE_instanced_arrays');
     again.vertexAttribDivisorANGLE(1, 3);
     return again !== instanced && drawing.getVertexAttrib(1, 0x88fe) === 3 && error(drawing) === drawing.NO_ERROR;
+  });
+
+  group = 'arrays';
+  var eighth = placed();
+  var back2 = restoring(eighth);
+  var shaped = eighth.getContext('webgl');
+  var dropper = shaped.getExtension('WEBGL_lose_context');
+  check('before', function () {
+    var value = shaped.getParameter(0x85b5);
+    var code = error(shaped);
+    return (value === null && code === shaped.INVALID_ENUM) || value + ' ' + code;
+  });
+  var arrays = shaped.getExtension('OES_vertex_array_object');
+  var made = arrays.createVertexArrayOES();
+  check('object', function () {
+    return (Object.prototype.toString.call(made) === '[object WebGLVertexArrayObjectOES]' && !('WebGLVertexArrayObjectOES' in window) &&
+      Object.prototype.toString.call(arrays) === '[object OESVertexArrayObject]' && arrays.VERTEX_ARRAY_BINDING_OES === 0x85b5) ||
+      Object.prototype.toString.call(made) + ' ' + Object.prototype.toString.call(arrays);
+  });
+  check('bound', function () {
+    var first = arrays.isVertexArrayOES(made);
+    arrays.bindVertexArrayOES(made);
+    return (first === false && arrays.isVertexArrayOES(made) === true && shaped.getParameter(arrays.VERTEX_ARRAY_BINDING_OES) === made &&
+      error(shaped) === shaped.NO_ERROR) || first + ' ' + error(shaped);
+  });
+  check('default', function () {
+    arrays.deleteVertexArrayOES(made);
+    var value = shaped.getParameter(arrays.VERTEX_ARRAY_BINDING_OES);
+    arrays.bindVertexArrayOES(made);
+    var code = error(shaped);
+    return (value === null && code === shaped.INVALID_OPERATION) || value + ' ' + code;
+  });
+  var spare = arrays.createVertexArrayOES();
+  dropper.loseContext();
+  check('quiet while lost', function () {
+    var given = arrays.createVertexArrayOES();
+    var is = arrays.isVertexArrayOES(given);
+    arrays.bindVertexArrayOES(spare);
+    arrays.deleteVertexArrayOES(spare);
+    var first = error(shaped);
+    var next = error(shaped);
+    return (given !== null && is === false && first === shaped.CONTEXT_LOST_WEBGL && next === shaped.NO_ERROR) || given + ' ' + is + ' ' + first + ' ' + next;
+  });
+  await later();
+  dropper.restoreContext();
+  await later();
+  await later();
+  check('restored', function () { return back2.restored.length === 1 && !shaped.isContextLost(); });
+  check('old object refused', function () {
+    var given = arrays.createVertexArrayOES();
+    var codes = [error(shaped)];
+    var is = arrays.isVertexArrayOES(given);
+    codes.push(error(shaped));
+    arrays.bindVertexArrayOES(null);
+    codes.push(error(shaped));
+    arrays.deleteVertexArrayOES(given);
+    codes.push(error(shaped));
+    return (given !== null && is === false && codes.every(function (code) { return code === shaped.INVALID_OPERATION; })) || is + ' ' + codes.join(' ');
+  });
+  check('asked again', function () {
+    var again = shaped.getExtension('OES_vertex_array_object');
+    var fresh = again.createVertexArrayOES();
+    again.bindVertexArrayOES(spare);
+    var old = error(shaped);
+    again.bindVertexArrayOES(fresh);
+    return (again !== arrays && old === shaped.INVALID_OPERATION && again.isVertexArrayOES(fresh) === true && error(shaped) === shaped.NO_ERROR) || old + ' ' + error(shaped);
   });
 
   group = 'constructor';

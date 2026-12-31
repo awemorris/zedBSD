@@ -129,11 +129,15 @@ sudo_environment_build(
 		return EPERM;
 
 	/* A login shell starts as at a login, whatever -E says. */
-	preserve = input->preserve && !input->login;
+	preserve = 0;
+	if (input->preserve && !input->login)
+		preserve = 1;
 
 	/* Room for the list's NULL. */
 	if (capacity == 0U)
 		return E2BIG;
+
+	/* The builder begins with nothing kept. */
 	builder.storage = storage;
 	builder.storage_size = storage_size;
 	builder.used = 0;
@@ -158,6 +162,8 @@ sudo_environment_build(
 		kept = environment_value(&builder, "HOME");
 		if (kept != NULL && !input->set_home)
 			values[0] = kept;
+
+		/* The shell the list has so far. */
 		kept = environment_value(&builder, "SHELL");
 		if (kept != NULL)
 			values[1] = kept;
@@ -332,6 +338,8 @@ environment_assignable(
 	policy = environment_policy_of(name, name_length, 0);
 	if (policy == ENVIRONMENT_NOT_KEPT)
 		return 0;
+
+	/* A value kept only when the policy takes it. */
 	good = environment_value_good(policy, value);
 	if (!good)
 		return 0;
@@ -523,7 +531,14 @@ environment_name_plain(
 	/* The letters and digits of ASCII only, whatever the locale says, and _. */
 	for (index = 0; index < name_length; index++) {
 		byte = name[index];
-		plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_';
+		plain = 0;
+		if ((byte >= 'a' && byte <= 'z') ||
+		    (byte >= 'A' && byte <= 'Z') ||
+		    (byte >= '0' && byte <= '9') ||
+		    byte == '_')
+			plain = 1;
+
+		/* Any other byte makes it no plain name. */
 		if (!plain)
 			return 0;
 	}
@@ -662,6 +677,8 @@ environment_refuse(
 	/* The name and its end. */
 	if (name_length >= builder->storage_size - builder->used)
 		return E2BIG;
+
+	/* The entry goes at the end of the storage. */
 	written = builder->storage + builder->used;
 	memcpy(written, name, name_length);
 	written[name_length] = '\0';

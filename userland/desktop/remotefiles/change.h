@@ -20,6 +20,10 @@
  * empty.
  * Changes left by an earlier run are not sent; they are only counted as
  * waiting.
+ *
+ * An fsync that answers 0 after its wait says that the bytes are on this disk
+ * and their sending goes on, not that the server has them; what stops it
+ * after that is told by troubled and listed by rf_changes_list.
  */
 
 #ifndef REMOTEFILES_CHANGE_H
@@ -32,6 +36,15 @@
 #include "userland/desktop/remotefiles/edit.h"
 #include "userland/desktop/remotefiles/server.h"
 
+/* A change the server does not have, for the user. */
+struct rf_change_state {
+	uint64_t node;
+	const char *path;
+	int error;			/* why it is not tried again until it is saved or synced once more (ESTALE: the server's file is another's); 0: it goes on */
+	int partial;			/* the server's file has a part of it: neither what it was nor what it is to be */
+	int doubtful;			/* this disk failed and may have lost a part of it: only saving it from the start again helps */
+};
+
 /* What the changes work with, and whom they tell.  The functions are called from a sender, without a lock. */
 struct rf_changes_options {
 	struct rf_server *server;
@@ -42,6 +55,12 @@ struct rf_changes_options {
 	 */
 	void (*stored)(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
 	void (*ended)(void *context, uint64_t node);	/* the change is gone; once for every begin that returned 0 */
+	/*
+	 * The change is stuck, or stuck otherwise than told before; all 0: no
+	 * more.  state and its path are good during the call only, which may call
+	 * rf_changes_list but nothing else of the changes.  May be NULL.
+	 */
+	void (*troubled)(void *context, const struct rf_change_state *state);
 	void *context;
 	unsigned senders;		/* threads; 2 */
 	int64_t patience_ms;		/* of one write; 20000 */
@@ -89,9 +108,19 @@ int rf_changes_modify(struct rf_changes *changes, struct rf_change *change);	/* 
 /* The caller uses it no more.  The times are those of the RELEASE; NULL unless RF_CHANGE_CHANGED.  Does not wait. */
 void rf_changes_leave(struct rf_changes *changes, struct rf_change *change, enum rf_change_end end, const struct timespec *modified, const struct timespec *changed);
 
-/* fsync: done is called once, with 0 or an errno, maybe before this returns.  Does not wait. */
+/*
+ * fsync: done is called once, with 0 or an errno, maybe before this returns.
+ * Does not wait.  0 after sync_ms may be of bytes still on their way (see the
+ * top of this file).
+ */
 void rf_changes_sync(struct rf_changes *changes, struct rf_change *change, void (*done)(void *context, int error), void *context);
 int rf_changes_shown(struct rf_changes *changes, uint64_t node, struct rf_info *info);	/* 1: the node has a change, and looks like this */
 void rf_changes_count(struct rf_changes *changes, unsigned *waiting, unsigned *blocked);
+/*
+ * Every change of this run that is not on the server, each once; each is
+ * called without a lock, and what it returns but 0 ends the list.  0, ENOMEM,
+ * or what each returned.
+ */
+int rf_changes_list(struct rf_changes *changes, int (*each)(void *context, const struct rf_change_state *state), void *context);
 
 #endif

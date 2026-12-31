@@ -962,7 +962,8 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/vk/exec-copy.c \
 	src/drivers/gpu/nvrtx/vk/vk-video.c \
 	src/drivers/gpu/nvrtx/vk/vk-video-h264.c \
-	src/drivers/gpu/nvrtx/vk/vk-video-h265.c
+	src/drivers/gpu/nvrtx/vk/vk-video-h265.c \
+	src/drivers/gpu/nvrtx/vk/vk-video-vp9.c
 KERN_MANPAGES += nvrtx
 KERN_REQ_FIRMWARE += nvidia-gsp-firmware
 endif

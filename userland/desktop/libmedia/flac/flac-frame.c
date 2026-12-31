@@ -13,6 +13,7 @@
  */
 
 #include "flac-frame.h"
+#include "userland/desktop/portable.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +73,7 @@ flac_frame_decode(
 	int64_t *scratch;
 	int64_t *first;
 	int64_t *second;
+	int64_t *values;
 	int32_t *out;
 	int64_t side;
 	int64_t mid;
@@ -91,8 +93,12 @@ flac_frame_decode(
 	error = flac_header_read(data, size, stream, header);
 	if (error != 0)
 		return error;
+
+	/* The footer's two bytes follow the header. */
 	if (size < header->size + 2U)
 		return EBADMSG;
+
+	/* The CRC-16 the footer holds must match. */
 	crc = flac_crc16(0U, data, size - 2U);
 	stored = ((unsigned)data[size - 2U] << 8) | data[size - 1U];
 	if (crc != stored)
@@ -103,6 +109,8 @@ flac_frame_decode(
 	scratch = malloc((size_t)count * 2U * sizeof(*scratch));
 	if (scratch == NULL)
 		return ENOMEM;
+
+	/* The first channel, then the second. */
 	first = scratch;
 	second = scratch + count;
 
@@ -115,6 +123,8 @@ flac_frame_decode(
 	stereo = 0;
 	if (header->assignment >= FLAC_LEFT_SIDE)
 		stereo = 1;
+
+	/* Each subframe is checked as it is read. */
 	error = 0;
 	for (channel = 0U; channel < header->channels; channel++) {
 		depth = header->bits;
@@ -122,7 +132,14 @@ flac_frame_decode(
 		    (header->assignment == FLAC_SIDE_RIGHT && channel == 0U) ||
 		    (header->assignment == FLAC_MID_SIDE && channel == 1U))
 			depth++;
-		error = flac_subframe(&reader, depth, count, stereo && channel == 1U ? second : first);
+
+		/* A coded pair keeps its second channel apart from the first. */
+		values = first;
+		if (stereo && channel == 1U)
+			values = second;
+
+		/* The channel's subframe. */
+		error = flac_subframe(&reader, depth, count, values);
 		if (error != 0)
 			break;
 
@@ -156,11 +173,19 @@ flac_frame_decode(
 				left = (mid + side) >> 1;
 				right = (mid - side) >> 1;
 			}
-			fits = flac_fits(left, header->bits) && flac_fits(right, header->bits);
+
+			/* Both sides must fit the sample size. */
+			fits = flac_fits(left, header->bits);
+			if (fits)
+				fits = flac_fits(right, header->bits);
+
+			/* A damaged pair gives no frame. */
 			if (!fits) {
 				error = EBADMSG;
 				break;
 			}
+
+			/* The two sides of the frame. */
 			samples[index] = (int32_t)left;
 			samples[count + index] = (int32_t)right;
 		}
@@ -168,7 +193,13 @@ flac_frame_decode(
 
 	/* Done with the room. */
 	free(scratch);
-	return error;
+
+	/* A damaged frame. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame's samples are made. */
+	return 0;
 }
 
 /* Decodes one channel's subframe of the depth into out. */
@@ -200,6 +231,8 @@ flac_subframe(
 		wasted = flac_unary(reader) + 1U;
 		if (wasted >= depth)
 			return EBADMSG;
+
+		/* The samples are coded in the bits left. */
 		depth -= (unsigned)wasted;
 	}
 
@@ -219,8 +252,12 @@ flac_subframe(
 	} else {
 		return EBADMSG;
 	}
+
+	/* A damaged subframe. */
 	if (error != 0)
 		return error;
+
+	/* The frame ran out of bits. */
 	if (reader->over)
 		return EBADMSG;
 
@@ -248,6 +285,8 @@ flac_warmup(
 	/* A predictor longer than the block predicts nothing. */
 	if (order > samples)
 		return EBADMSG;
+
+	/* The first samples are coded as they are. */
 	for (index = 0U; index < order; index++)
 		out[index] = flac_signed(reader, depth);
 
@@ -273,6 +312,8 @@ flac_fixed(
 	error = flac_warmup(reader, depth, order, samples, out);
 	if (error != 0)
 		return error;
+
+	/* The residuals are read into their places. */
 	error = flac_residual(reader, order, samples, out);
 	if (error != 0)
 		return error;
@@ -288,6 +329,8 @@ flac_fixed(
 			predicted = 3 * out[index - 1U] - 3 * out[index - 2U] + out[index - 3U];
 		else if (order == 4U)
 			predicted = 4 * out[index - 1U] - 6 * out[index - 2U] + 4 * out[index - 3U] - out[index - 4U];
+
+		/* The prediction added to the residual. */
 		out[index] += predicted;
 		fits = flac_fits(out[index], depth);
 		if (!fits)
@@ -320,12 +363,18 @@ flac_lpc(
 	error = flac_warmup(reader, depth, order, samples, out);
 	if (error != 0)
 		return error;
+
+	/* The precision is one more than its four bits; 16 is reserved. */
 	precision = flac_bits(reader, 4U) + 1U;
 	if (precision == 16U)
 		return EBADMSG;
+
+	/* A negative shift is not allowed. */
 	shift = flac_signed(reader, 5U);
 	if (shift < 0)
 		return EBADMSG;
+
+	/* The predictor's coefficients. */
 	for (index = 0U; index < order; index++)
 		coefficients[index] = flac_signed(reader, (unsigned)precision);
 
@@ -339,6 +388,8 @@ flac_lpc(
 		sum = 0;
 		for (step = 0U; step < order; step++)
 			sum += coefficients[step] * out[index - 1U - step];
+
+		/* The prediction added to the residual. */
 		out[index] += sum >> shift;
 		fits = flac_fits(out[index], depth);
 		if (!fits)
@@ -375,6 +426,8 @@ flac_residual(
 	method = flac_bits(reader, 2U);
 	if (method > 1U)
 		return EBADMSG;
+
+	/* The parameter's width, and the value that escapes. */
 	parameter_bits = 4U + (unsigned)method;
 	escape = (1U << parameter_bits) - 1U;
 
@@ -382,6 +435,8 @@ flac_residual(
 	partitions = flac_bits(reader, 4U);
 	if (samples % (1U << partitions) != 0U)
 		return EBADMSG;
+
+	/* The samples of one partition, which must cover the warm-up. */
 	each = samples >> partitions;
 	if (each < order)
 		return EBADMSG;
@@ -392,6 +447,8 @@ flac_residual(
 		count = each;
 		if (part == 0U)
 			count -= order;
+
+		/* The partition's parameter. */
 		parameter = flac_bits(reader, parameter_bits);
 		if (parameter == escape) {
 			raw = (unsigned)flac_bits(reader, 5U);
@@ -402,10 +459,14 @@ flac_residual(
 				quotient = flac_unary(reader);
 				if (quotient >= (1ULL << (32U - (unsigned)parameter)))
 					return EBADMSG;
+
+				/* The quotient and the remainder make the folded value. */
 				value = (quotient << parameter) | flac_bits(reader, (unsigned)parameter);
 				out[at++] = (int64_t)(value >> 1) ^ -(int64_t)(value & 1U);
 			}
 		}
+
+		/* The frame ran out of bits. */
 		if (reader->over)
 			return EBADMSG;
 	}
@@ -467,12 +528,16 @@ flac_bits(
 	/* The top of the cache; past the end, zeros. */
 	if (reader->count < count)
 		flac_refill(reader);
+
+	/* A read past the end gives zeros from here on. */
 	if (reader->count < count) {
 		reader->over = 1;
 		reader->cache = 0U;
 		reader->count = 0U;
 		return 0U;
 	}
+
+	/* Takes the bits from the top of the cache. */
 	value = reader->cache >> (64U - count);
 	reader->cache <<= count;
 	reader->count -= count;
@@ -497,6 +562,8 @@ flac_signed(
 	/* The top bit is the sign. */
 	value = flac_bits(reader, count);
 	sign = (uint64_t)1 << (count - 1U);
+
+	/* Sign-extends the value from its top bit. */
 	return (int64_t)(value ^ sign) - (int64_t)sign;
 }
 
@@ -513,16 +580,22 @@ flac_unary(
 	for (;;) {
 		if (reader->count == 0U)
 			flac_refill(reader);
+
+		/* An empty cache is refilled. */
 		if (reader->count == 0U) {
 			reader->over = 1;
 			return zeros;
 		}
+
+		/* A cache of zeros is counted and emptied. */
 		if (reader->cache == 0U) {
 			zeros += reader->count;
 			reader->count = 0U;
 			continue;
 		}
-		leading = (unsigned)__builtin_clzll(reader->cache);
+
+		/* Counts the zeros left and takes them and the one. */
+		leading = (unsigned)PORTABLE_CLZLL(reader->cache);
 		zeros += leading;
 		reader->cache = (reader->cache << leading) << 1;
 		reader->count -= leading + 1U;

@@ -1273,7 +1273,7 @@ i915_video_format_properties(
 
 /*
  * The codec operations of each queue family: [physical][count] ->
- * [present][count]{operations}.  Family 1 decodes H.264 and H.265.
+ * [present][count]{operations}.  Family 1 decodes H.264, H.265 and VP9 and encodes H.264.
  */
 static int
 i915_video_family_properties(
@@ -1292,13 +1292,13 @@ i915_video_family_properties(
 	if (reader->error != 0 || count != 2U)
 		return EINVAL;
 
-	/* Replies one word for each family: none for graphics, H.264 and H.265 decode for the video family. */
+	/* Replies one word for each family: none for graphics, the codec operations for the video family. */
 	drv_i915_wire_reply_u64(reply, 1U);
 	drv_i915_wire_reply_u32(reply, count);
 	for (index = 0U; index < count; index++) {
 		/* Only the video family decodes and encodes. */
 		if (index == 1U)
-			drv_i915_wire_reply_u32(reply, I915_VIDEO_OP_DECODE_H264 | I915_VIDEO_OP_DECODE_H265 | I915_VIDEO_OP_ENCODE_H264);
+			drv_i915_wire_reply_u32(reply, I915_VIDEO_OP_DECODE_H264 | I915_VIDEO_OP_DECODE_H265 | I915_VIDEO_OP_DECODE_VP9 | I915_VIDEO_OP_ENCODE_H264);
 		else
 			drv_i915_wire_reply_u32(reply, 0U);
 	}

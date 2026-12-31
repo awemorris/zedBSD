@@ -595,9 +595,13 @@ screen_dialog(
 		part = NULL;
 		if (app->has_selected)
 			part = inst_part_find(&app->probe, &app->selected);
+
+		/* Its line, when the disk still has it. */
 		line[0] = '\0';
 		if (part != NULL && disk != NULL)
 			inst_part_line(disk, part, line, sizeof(line));
+
+		/* The words of the dialog. */
 		title = kl_tr("Delete this partition?");
 		(void)kl_tr_format(body, sizeof(body), kl_tr("{1}. The partition and everything on it are erased when you install."), line, (const char *)NULL);
 
@@ -605,10 +609,14 @@ screen_dialog(
 		esp = 0;
 		if (part != NULL)
 			esp = inst_part_esp(part);
+
+		/* An EFI system partition gets one more sentence. */
 		if (esp) {
 			used = strlen(body);
 			(void)snprintf(body + used, sizeof(body) - used, " %s", kl_tr("Other systems on this disk may need it to start."));
 		}
+
+		/* The buttons' words. */
 		english = labels_delete;
 		break;
 	case INST_DIALOG_DROP_DESKTOP:
@@ -760,8 +768,12 @@ screen_choice_height(
 		done += kl_text_break(&app->text, detail + done, SCREEN_TEXT_SMALL, 0, width - 54);
 		while (detail[done] == ' ')
 			done++;
+
+		/* No more lines to add. */
 		if (detail[done] == '\0')
 			break;
+
+		/* This line's height. */
 		height += metrics.height + 4;
 	}
 
@@ -1204,6 +1216,7 @@ screen_handling(
 	unsigned i;
 	int clicked;
 	int damaged;
+	int selected;
 	int enabled;
 	int y;
 
@@ -1215,18 +1228,33 @@ screen_handling(
 
 	/* The whole disk, or why not. */
 	reason = inst_whole_refusal(app, disk);
-	enabled = reason == NULL;
+	enabled = 0;
+	if (reason == NULL)
+		enabled = 1;
+
+	/* What the row says. */
 	if (reason != NULL)
 		detail = kl_tr(reason);
 	else
 		detail = kl_tr("Every partition on the disk is erased; an EFI system partition, a swap partition and the system's partition are made.");
+
+	/* The row, as tall as its detail. */
 	rect.x = x;
 	rect.y = top;
 	rect.width = width;
 	rect.height = screen_choice_height(app, width, detail);
-	clicked = screen_choice(app, SCREEN_ID_HANDLING, 0U, &rect, app->whole == 1, enabled, kl_tr("Use the whole disk"), detail, "whole");
+
+	/* The row, filled when it is the way chosen. */
+	selected = 0;
+	if (app->whole == 1)
+		selected = 1;
+
+	/* Drawn, and taken when clicked. */
+	clicked = screen_choice(app, SCREEN_ID_HANDLING, 0U, &rect, selected, enabled, kl_tr("Use the whole disk"), detail, "whole");
 	if (clicked)
 		inst_way_choose(app, 1);
+
+	/* The rows below follow it. */
 	y = top + rect.height + 8;
 
 	/* A table that cannot be read lists nothing, and the disk may still hold much. */
@@ -1254,9 +1282,18 @@ screen_handling(
 		detail = kl_tr(reason);
 	else
 		detail = kl_tr("Keep the partitions there are. The system goes into a free space, in the size you choose.");
+
+	/* The second row, as tall as its detail. */
 	rect.y = y + 6;
 	rect.height = screen_choice_height(app, width, detail);
-	clicked = screen_choice(app, SCREEN_ID_HANDLING, 1U, &rect, app->whole == 0, enabled, kl_tr("Use free space on the disk"), detail, "free");
+
+	/* The row, filled when it is the way chosen. */
+	selected = 0;
+	if (app->whole == 0)
+		selected = 1;
+
+	/* Drawn, and taken when clicked. */
+	clicked = screen_choice(app, SCREEN_ID_HANDLING, 1U, &rect, selected, enabled, kl_tr("Use free space on the disk"), detail, "free");
 	if (clicked)
 		inst_way_choose(app, 0);
 
@@ -1345,6 +1382,8 @@ screen_free(
 			y = screen_free_room(app, disk, &room[next_room], next_room, least, x, y, width);
 			next_room++;
 		}
+
+		/* The partition's own row. */
 		y = screen_free_part(app, disk, part, i, x, y, width);
 	}
 
@@ -1353,12 +1392,16 @@ screen_free(
 		y = screen_free_room(app, disk, &room[next_room], next_room, least, x, y, width);
 		next_room++;
 	}
+
+	/* A gap before what follows. */
 	y += 4;
 
 	/* The partition selected: delete it, or keep one marked. */
 	part = NULL;
 	if (app->has_selected)
 		part = inst_part_find(&app->probe, &app->selected);
+
+	/* A partition selected gets its button. */
 	if (part != NULL) {
 		removed = inst_part_removed(app, part);
 		if (removed) {
@@ -1370,6 +1413,8 @@ screen_free(
 			if (pressed)
 				app->dialog = INST_DIALOG_DELETE;
 		}
+
+		/* Below the button. */
 		y += theme->control_height + 10;
 	}
 
@@ -1492,6 +1537,8 @@ screen_free_room(
 	selected = 0;
 	if (app->has_room && app->room_start == room->start)
 		selected = 1;
+
+	/* The row's name, by the free space's place. */
 	(void)snprintf(name, sizeof(name), "room-%u", index);
 	clicked = screen_choice(app, SCREEN_ID_ROOM, index, &rect, selected, enabled, title, detail, name);
 	if (clicked)
@@ -1544,9 +1591,13 @@ screen_free_size(
 	pressed = screen_button(app, SCREEN_ID_USE_ALL, rect.x + rect.width + 10, top, kl_tr("Use all"), 0U, "use-all", &button_width);
 	if (pressed)
 		inst_room_use(app, 0);
+
+	/* Half of the free space. */
 	pressed = screen_button(app, SCREEN_ID_USE_HALF, rect.x + rect.width + 20 + button_width, top, kl_tr("Use half"), 0U, "use-half", NULL);
 	if (pressed)
 		inst_room_use(app, 1);
+
+	/* What follows goes below the buttons. */
 	y = top + theme->control_height + 8;
 
 	/* What the size is made into, while it may be installed (Next says why when it may not). */
@@ -1659,11 +1710,17 @@ screen_items(
 		bytes = 0;
 		if (app->whole == 1 && disk_bytes > INST_ESP_BYTES + swap_bytes + 2U * INST_MIB)
 			bytes = disk_bytes - INST_ESP_BYTES - swap_bytes - 2U * INST_MIB;
+
+		/* A free space: the size asked, when it may be installed. */
 		sized = 0;
 		if (app->whole == 0)
 			sized = inst_free_size(app, &free_bytes, &reason);
+
+		/* What the two other partitions leave of it. */
 		if (sized)
 			bytes = free_bytes - INST_ESP_BYTES - swap_bytes;
+
+		/* The root's room, as text. */
 		inst_bytes_text(bytes, room, sizeof(room));
 	}
 
@@ -2613,6 +2670,8 @@ screen_confirm_free(
 				   kl_tr("In a free space of {1}: an EFI system partition of {2}, a swap partition of {3}, the system's partition of {4}"),
 				   room_size, esp_size, swap_size, root_size, (const char *)NULL);
 	}
+
+	/* The row, empty when there is nothing to say. */
 	screen_summary_row(app, x, top, width, kl_tr("Partitions"), line);
 
 	/* The partitions deleted, in the warning's colour and words. */
@@ -2621,6 +2680,8 @@ screen_confirm_free(
 		marked = inst_part_removed(app, part);
 		if (!marked)
 			continue;
+
+		/* Its line, as S4 showed it. */
 		inst_part_line(disk, part, text, sizeof(text));
 		(void)snprintf(line, sizeof(line), "%s %s", kl_tr("Deleted:"), text);
 		*top = screen_lines(app, x + 220, *top, width - 220, line, SCREEN_TEXT_SMALL, 0, theme->bad, 2) + 2;
@@ -2631,6 +2692,8 @@ screen_confirm_free(
 	kept = 0U;
 	if (disk->entries > removed)
 		kept = disk->entries - removed;
+
+	/* The count of those that stay. */
 	if (kept > 0U) {
 		(void)snprintf(number, sizeof(number), "%u", kept);
 		(void)kl_tr_format(words, sizeof(words), kl_trn("{1} partition stays as it is.", "{1} partitions stay as they are.", kept), number,
@@ -2660,6 +2723,8 @@ screen_agree(
 	changed = kl_switch(app->ui, &app->style, SCREEN_ID_ERASE, rect.x, rect.y, &app->erase_agreed, 0U);
 	if (changed)
 		app->dirty = 1;
+
+	/* The control's place, recorded for the log. */
 	inst_control(app, "erase-agree", &rect, 1);
 
 	/* The words beside it. */
@@ -2802,7 +2867,9 @@ screen_failed(
 
 	/* The changes written to the table, or none: none too when the helper said the installation wrote nothing. */
 	y = screen_lines(app, x, y + 4, width, kl_tr("What the disk holds now"), SCREEN_TEXT_TITLE, 1, theme->text, 1) + 4;
-	if (app->write_count == 0U && (app->fail_step[0] == '\0' || app->disk_unchanged))
+	if (app->write_count == 0U &&
+	    (app->fail_step[0] == '\0' ||
+	     app->disk_unchanged))
 		y = screen_lines(app, x + 12, y, width - 12, kl_tr("The disk was not changed."), SCREEN_TEXT, 0, theme->text_secondary, 2);
 
 	/* Each change written. */
@@ -2812,7 +2879,10 @@ screen_failed(
 	/* An installation that began: the table and the partitions may have changed. */
 	same_check = strcmp(app->fail_step, "check");
 	same_start = strcmp(app->fail_step, "start");
-	if (app->fail_step[0] != '\0' && same_check != 0 && same_start != 0 && !app->disk_unchanged) {
+	if (app->fail_step[0] != '\0' &&
+	    same_check != 0 &&
+	    same_start != 0 &&
+	    !app->disk_unchanged) {
 		y = screen_lines(app, x + 12, y + 2, width - 12,
 				 kl_tr("The installation began: the partition table and the partitions may have been changed and formatted. The installed system does not start, for its start was not written. A restart may be needed before the disk is used again."),
 				 SCREEN_TEXT, 0, theme->text_secondary, 5);
@@ -2971,6 +3041,7 @@ screen_titles(
 		*summary = kl_tr("The installed system does not start");
 		if (app->fail_step[0] == '\0' || app->disk_unchanged)
 			*summary = kl_tr("Nothing was installed");
+
 		break;
 	default:
 		*title = kl_tr("Done");

@@ -29,16 +29,16 @@
 
 /* Where each channel is heard from, by the number of channels (RFC 9639 9.1.3). */
 static const uint8_t flac_places[FLAC_CHANNELS_MAX][FLAC_CHANNELS_MAX] = {
-    {MEDIA_PLACE_CENTRE},
-    {MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT},
-    {MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE},
-    {MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT},
-    {MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT},
-    {MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT},
-    {MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW, MEDIA_PLACE_BACK_CENTRE, MEDIA_PLACE_SIDE_LEFT,
-     MEDIA_PLACE_SIDE_RIGHT},
-    {MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT,
-     MEDIA_PLACE_SIDE_LEFT, MEDIA_PLACE_SIDE_RIGHT}};
+	{MEDIA_PLACE_CENTRE},
+	{MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT},
+	{MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE},
+	{MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT},
+	{MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT},
+	{MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT},
+	{MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW, MEDIA_PLACE_BACK_CENTRE, MEDIA_PLACE_SIDE_LEFT,
+	 MEDIA_PLACE_SIDE_RIGHT},
+	{MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW, MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT,
+	 MEDIA_PLACE_SIDE_LEFT, MEDIA_PLACE_SIDE_RIGHT}};
 
 /*
  * The decoder: the stream, the gains of its channels into the two sides; the
@@ -80,29 +80,38 @@ static int flac_give(struct flac_decoder *decoder);
 
 /* The back end as decoder.c calls it; it has no pictures. */
 const struct media_decoder_ops media_flac_ops = {
-    "libmedia",
-    flac_load,
-    flac_reason,
-    flac_decoder_open,
-    flac_name,
-    flac_send,
-    flac_receive,
-    flac_picture,
-    flac_sound,
-    flac_flush,
-    flac_decoder_close,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    flac_trim,
-    flac_frame_us, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+	"libmedia",
+	flac_load,
+	flac_reason,
+	flac_decoder_open,
+	flac_name,
+	flac_send,
+	flac_receive,
+	flac_picture,
+	flac_sound,
+	flac_flush,
+	flac_decoder_close,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	flac_trim,
+	flac_frame_us,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL
+};
 
 /* Nothing is loaded. */
 static int
 flac_load(
 	void)
 {
+	/* Succeeded: there is nothing to load. */
 	return 0;
 }
 
@@ -111,6 +120,7 @@ static const char *
 flac_reason(
 	void)
 {
+	/* No reason: the back end is always there. */
 	return "";
 }
 
@@ -136,9 +146,13 @@ flac_decoder_open(
 	/* The stream's description. */
 	if (track->private_size != FLAC_STREAMINFO_SIZE)
 		return MEDIA_PROBLEM_FORMAT;
+
+	/* Reads the description. */
 	error = flac_stream_read(track->private_data, &stream);
 	if (error != 0)
 		return MEDIA_PROBLEM_FORMAT;
+
+	/* The converter takes rates up to its limit only. */
 	if (stream.rate > FLAC_RATE_MAX)
 		return MEDIA_PROBLEM_PROFILE;
 
@@ -146,12 +160,16 @@ flac_decoder_open(
 	decoder = calloc(1U, sizeof(*decoder));
 	if (decoder == NULL)
 		return ENOMEM;
+
+	/* Keeps the stream and makes room for the largest frame. */
 	decoder->stream = stream;
 	decoder->samples = malloc((size_t)stream.channels * stream.block_max * sizeof(*decoder->samples));
 	if (decoder->samples == NULL) {
 		free(decoder);
 		return ENOMEM;
 	}
+
+	/* The gains of the channels into the two sides. */
 	media_downmix_gains(flac_places[stream.channels - 1U], stream.channels, decoder->gains);
 
 	/* Its converter, which takes the stream's rate. */
@@ -173,6 +191,8 @@ flac_name(
 	const void *state)
 {
 	(void)state;
+
+	/* The name shown for the codec. */
 	return "flac";
 }
 
@@ -202,6 +222,8 @@ flac_send(
 	/* A packet after the end, or while one still waits. */
 	if (decoder->draining != 0)
 		return EINVAL;
+
+	/* A frame still waits, or its samples are not all taken. */
 	if (decoder->waiting != 0 || decoder->given < decoder->frames)
 		return EAGAIN;
 
@@ -210,11 +232,17 @@ flac_send(
 		bytes = realloc(decoder->bytes, packet->size);
 		if (bytes == NULL)
 			return ENOMEM;
+
+		/* The larger room is kept. */
 		decoder->bytes = bytes;
 		decoder->room = packet->size;
 	}
+
+	/* Copies the frame. */
 	if (packet->size != 0U)
 		memcpy(decoder->bytes, packet->data, packet->size);
+
+	/* The frame waits with its time. */
 	decoder->size = packet->size;
 	decoder->time_us = packet->pts_us;
 	decoder->waiting = 1;
@@ -261,10 +289,14 @@ flac_receive(
 		error = flac_give(decoder);
 		if (error == EAGAIN)
 			return 0;
+
+		/* Another failure stops the decoder until a flush. */
 		if (error != 0) {
 			decoder->failed = error;
 			return -error;
 		}
+
+		/* A block may be ready now. */
 		ready = media_pcm_receive(&decoder->sound, time_us);
 		if (ready != 0)
 			return ready;
@@ -288,6 +320,8 @@ flac_picture(
 	void *state)
 {
 	(void)state;
+
+	/* No picture: the codec is sound only. */
 	return NULL;
 }
 
@@ -307,6 +341,8 @@ flac_sound(
 	frames = media_pcm_read(&decoder->sound, samples, capacity, rate);
 	if (decoder->sound.error != 0)
 		decoder->failed = decoder->sound.error;
+
+	/* Reports how many frames were written. */
 	return frames;
 }
 
@@ -353,6 +389,8 @@ flac_trim(
 	/* The converter's. */
 	decoder = state;
 	media_pcm_trim(&decoder->sound, before_us);
+
+	/* Succeeded: the trim is set. */
 	return 0;
 }
 
@@ -362,6 +400,8 @@ flac_frame_us(
 	const void *state)
 {
 	(void)state;
+
+	/* A frame's decoding needs no time before it. */
 	return 0;
 }
 
@@ -384,6 +424,8 @@ flac_decode(
 	error = flac_frame_decode(&decoder->stream, decoder->bytes, decoder->size, &header, decoder->samples);
 	if (error == ENOMEM)
 		return ENOMEM;
+
+	/* A frame that decoded: its samples wait. */
 	if (error == 0) {
 		decoder->frames = header.samples;
 		return 0;
@@ -400,6 +442,8 @@ flac_decode(
 	/* Succeeded: that much silence (channel by channel, so all of the first ones are zero). */
 	memset(decoder->samples, 0, silent * decoder->stream.channels * sizeof(*decoder->samples));
 	decoder->frames = silent;
+
+	/* Succeeded: the silence waits. */
 	return 0;
 }
 
@@ -437,6 +481,8 @@ flac_give(
 			left += value * decoder->gains[channel][0];
 			right += value * decoder->gains[channel][1];
 		}
+
+		/* The frame's two sides. */
 		decoder->stereo[index * 2U] = left;
 		decoder->stereo[index * 2U + 1U] = right;
 	}
@@ -446,6 +492,8 @@ flac_give(
 	error = media_pcm_push(&decoder->sound, decoder->stereo, frames, time_us);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the converter has the block. */
 	decoder->given += frames;
 	return 0;
 }

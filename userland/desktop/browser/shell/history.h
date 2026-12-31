@@ -67,7 +67,8 @@ struct history_erase {
 
 /*
  * Gives the URL a visit is kept under: an http, https or file URL, without
- * the user's name and password of an http or https one.  The caller frees
+ * the user's name and password of an http or https one; an absolute path, as
+ * a local page is named, is written as its file: URL.  The caller frees
  * *kept.  Returns 0, ENOTSUP for a URL that is not kept, or ENOMEM.
  */
 int history_url_keep(const char *url, char **kept);

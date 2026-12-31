@@ -158,8 +158,9 @@ struct filesystem_type {
 	int (*prepare_unmount)(struct mount *);
 	/*
 	 * Optional revoked-media preflight, before any destructive cache discard.
-	 * Caller closes admission and joins I/O owners. Must not mutate state or
-	 * issue backend I/O; NULL means revoked teardown is unsupported.
+	 * Caller closes admission and joins I/O owners. Must not issue backend
+	 * I/O, nor mutate state when it refuses: a refused mount is live again.
+	 * The commit follows at once. NULL means revoked teardown is unsupported.
 	 */
 	int (*prepare_unmount_revoked)(struct mount *);
 	/* No-fail/no-I/O commit after all owners pass preflight, before file close. */

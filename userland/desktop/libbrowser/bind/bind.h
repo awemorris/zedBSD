@@ -95,6 +95,8 @@ struct css_animation;
 struct css_canvas_font;
 struct css_engine;
 struct css_motion_listed;
+struct bind_timeline_query;
+struct bind_timeline_measure;
 struct css_style;
 struct html_parser;
 struct js_prepared;
@@ -695,6 +697,37 @@ struct bind_remote_source {
 	struct dom_element *element;
 };
 
+/*
+ * A script's ScrollTimeline or ViewTimeline as the host measures it: the
+ * scroller of a ScrollTimeline (source) or the subject of a ViewTimeline
+ * (subject, source NULL), the axis (CSS_TIMELINE_BLOCK ...), a view
+ * timeline's two insets as text, and whether to lay the document out first.
+ */
+struct bind_timeline_query {
+	struct dom_element *source;
+	struct dom_element *subject;
+	int axis;
+	const uint16_t *inset[2];
+	size_t inset_length[2];
+	int layout;
+};
+
+/*
+ * What an active timeline measures: how far its scroller is along the axis,
+ * from the start of the writing direction, and the points it runs between (for
+ * a view timeline, where its subject enters and leaves and is contained; a
+ * scroll timeline runs from 0 to edge[3]), in CSS pixels, with the scroller
+ * (NULL: the document's), whether the axis is horizontal and its direction
+ * (-1: the offset grows below 0).
+ */
+struct bind_timeline_measure {
+	double scroll;
+	double edge[4];
+	struct dom_element *scroller;
+	int horizontal;
+	int direction;
+};
+
 /* What a frame's window or the page's asks of the other through bind_remote_calls's history: a step recorded, a history.go() (up to the top-level window), a traversal (down to the frame). */
 #define BIND_REMOTE_HISTORY_RECORD	0
 #define BIND_REMOTE_HISTORY_TRAVERSE	1
@@ -1242,6 +1275,13 @@ struct bind_host {
 	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
 	/*
+	 * The page's own parser, which waits for a script as a script-created one does: it is unblocked just before the
+	 * script runs and resumed after it (NULL: it never waits).  A frame's window has neither.
+	 */
+	void (*parser_unblock)(void *context);
+	int (*parser_resume)(void *context);
+
+	/*
 	 * Whether the document's rendering is held back (no animation frame runs while it is; NULL: never), and what is
 	 * told after an attribute that may change that was changed (NULL: nothing).  A frame's window has neither.
 	 */
@@ -1395,6 +1435,10 @@ struct bind_host {
 	int (*animation_tick)(void *context, int *rest);
 	/* Samples the scroll timelines of a window's animations, before its frame's callbacks (may be NULL). */
 	void (*timeline_tick)(void *context, struct bind_window *window);
+	/* Measures the timeline of a script's ScrollTimeline or ViewTimeline: 1 active, 0 inactive, -1 unknown without a layout (may be NULL). */
+	int (*script_timeline)(void *context, struct bind_window *window, const struct bind_timeline_query *query, struct bind_timeline_measure *measure);
+	/* The element a view timeline of subject scrolls in, or with subject NULL document.scrollingElement; NULL for none (may be NULL). */
+	struct dom_element *(*script_timeline_source)(void *context, struct bind_window *window, struct dom_element *subject);
 	/* Brings the animations to the window's time between frames, for an animation event a timer sends at it (may be NULL). */
 	void (*animation_catch_up)(void *context);
 	/*
@@ -1765,9 +1809,16 @@ struct bind_text_arrival {
 	int alone;			/* no other window can reach this one */
 	int scrollable_type;		/* text/html or text/plain */
 };
-/* Gives the window the directive its document was loaded with, before any script of it runs.  Returns 0 or ENOMEM. */
+/* What may be done with the text a directive names: nothing (it is not looked for), marks alone, or a scroll to it and marks. */
+#define BIND_TEXT_REFUSED	0
+#define BIND_TEXT_MARK		1
+#define BIND_TEXT_SCROLL	2
+/*
+ * Gives the window the directive its document was loaded with (NULL: none; the window still takes the user's activation
+ * the load had), before any script of it runs.  Returns 0 or ENOMEM.
+ */
 int bind_window_set_text_arrival(struct bind_window *window, const struct bind_text_arrival *arrival);
-/* Tells whether that directive may scroll the document to what it names. */
+/* Tells what may be done with that directive (a BIND_TEXT_*). */
 int bind_text_target_allowed(const struct bind_window *window, const struct bind_text_arrival *arrival);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
@@ -2063,6 +2114,11 @@ int bind_take_stop(struct bind_window *window);
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */
 int bind_navigation_scripted(const struct bind_window *window);
+/*
+ * Tells whether that navigation may use a text directive though no activation stands behind it: the document that
+ * started it handed on the activation its own load had, which it does once.
+ */
+int bind_navigation_text_token(const struct bind_window *window);
 /* Tells whether it is the window's document's reload by a script, not another navigation (1), else 0. */
 int bind_navigation_reload(const struct bind_window *window);
 /* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
@@ -2174,6 +2230,9 @@ int bind_window_history_land(struct bind_window *window, uint32_t entry);
 int bind_window_history_leave(struct bind_window *window);
 uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_window_history_manual(struct bind_window *window);
+/* Whether the document's response asked for it to load at its top (Document-Policy: force-load-at-top), and saying so. */
+int bind_window_loads_at_top(const struct bind_window *window);
+void bind_window_set_load_at_top(struct bind_window *window, int load_at_top);
 int bind_window_history_copy(struct bind_window *window, struct bind_history_copy **copy);
 int bind_window_history_copy_part(struct bind_window *window, int side, struct bind_history_copy **copy);
 uint32_t bind_history_copy_count(const struct bind_history_copy *copy);
