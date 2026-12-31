@@ -343,6 +343,10 @@ video_gpu_draw(
 	push[20] = video->luma[0];
 	push[21] = video->luma[1];
 	push[22] = kept->opacity;
+
+	/* Whether the picture's rows are read down the target's columns (the luma row's spare value). */
+	if (kept->swapped)
+		push[23] = 1.0f;
 	memcpy(&push[24], video->chroma, sizeof(video->chroma));
 
 	/* Draws the unit square's six corners, which the shader places. */
