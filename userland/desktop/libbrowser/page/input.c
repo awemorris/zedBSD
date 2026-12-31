@@ -195,6 +195,7 @@ static int input_double_click(struct page *page, struct dom_node *target, const 
 static void input_mouse_place(struct page *page, struct dom_node *target, const struct page_pointer *pointer, struct bind_mouse *mouse);
 static int input_in_document(const struct dom_node *node);
 static struct dom_node *input_anchor_of(struct dom_node *node);
+static int input_link_edited(struct dom_node *node);
 
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
@@ -2902,9 +2903,11 @@ page_link_click_apart(
 	if (error != 0)
 		return error;
 
-	/* The link around it, if there is one, which its window follows apart from the page. */
+	/* The link around it, if there is one the person does not edit, which its window follows apart from the page. */
 	wb_buffer_init(&href);
-	error = page_link_of(page, target, &href, &found);
+	found = 0;
+	if (!input_link_edited(target))
+		error = page_link_of(page, target, &href, &found);
 	wb_buffer_release(&href);
 	if (error == 0 && found)
 		error = bind_click_follow(page_input_window(page, target), (struct dom_element *)target, BIND_CLICK_USER | BIND_CLICK_APART);
@@ -2972,6 +2975,10 @@ input_click_carry(
 		anchor = target;
 	}
 
+	/* A link the person edits is not followed: the click places the caret in it. */
+	if (input_link_edited(anchor))
+		anchor = NULL;
+
 	/* The element and the node of its link, held while the activations run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
@@ -3013,6 +3020,20 @@ input_click_carry(
 
 	/* Succeeded: the click is carried out. */
 	return 0;
+}
+
+/* Tells whether the link around a node is in what the person edits (contenteditable, or a document in designMode). */
+static int
+input_link_edited(
+	struct dom_node *node)
+{
+	struct dom_node *link;
+
+	/* The link, when there is one. */
+	link = input_anchor_of(node);
+	if (link == NULL)
+		return 0;
+	return dom_element_edited((const struct dom_element *)link);
 }
 
 /*
