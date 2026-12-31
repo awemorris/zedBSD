@@ -181,11 +181,21 @@ for:
 
 The two `VERSION` parts must be the same (`rootfs.img` with `vmunix` also
 counts, and `data-recovery.img` is taken before `data.img`). Prepare them on
-the build host. The image build's root file system is
-`build/x86_64/x86_64-native-root-SIZEm.ufs`, where `SIZE` is `ROOT_MIB`; make
-it small enough for the boot volume, whose whole size on an installed system is
-512 MiB. The data image holds the overlay's journal, so make it with the tool,
-not with `mkfs` alone:
+the build host after an image build. The image build's root file system is
+`build/x86_64/x86_64-native-root-SIZEm.ufs`, where `SIZE` is `ROOT_MIB`, and
+its kernel is `build/x86_64/vmunix`; copy them under the names above. The three
+files must fit on the boot volume: build with a small `ROOT_MIB`. The boot
+volume is the EFI partition, 512 MiB, on an installed system, and the `BOOT`
+partition, 256 MiB (`BOOT_MIB`), on a built image, which is too small for a
+large root tree.
+
+```sh
+cp build/x86_64/x86_64-native-root-SIZEm.ufs rootfs-VERSION.img
+cp build/x86_64/vmunix vmunix-VERSION
+```
+
+The data image holds the overlay's journal, so make it with the tool, not with
+`mkfs` alone:
 
 ```sh
 python3 mk/tools/make-data-image.py --backend build/x86_64/zedimage-host \
@@ -201,6 +211,11 @@ sync
 
 Choose **Recovery** and the system image in the menu. The loader does not start
 it by itself when the installed system fails.
+
+The recovery shell is the first program and no init runs, so `reboot` and
+`shutdown` do not work there. To leave it, run `sync`, then switch the machine
+off and on. The next start is the usual one. What was written in the recovery
+system stays in the data image for the next recovery start.
 
 ## Starting another system
 
