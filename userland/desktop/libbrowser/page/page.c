@@ -7656,12 +7656,14 @@ page_transition_bases_collect(
 
 /*
  * Finds the keys the pass keeps of a style with the same values, or begins them in the place of the oldest ones; NULL when there is no
- * memory.  Styles are the same when their bytes are: what they point to does not change within a pass.
+ * memory.  Styles are the same when their bytes are: what they point to does not change within a pass.  The keys the caller uses
+ * besides (in_use, NULL for none) stay.
  */
 static struct page_transition_keyed *
 page_transition_keyed_find(
 	struct page_transition_pass *pass,
-	const struct css_style *style)
+	const struct css_style *style,
+	const struct page_transition_keyed *in_use)
 {
 	struct page_transition_keyed *keyed;
 	size_t index;
@@ -7678,7 +7680,9 @@ page_transition_keyed_find(
 			return &pass->keyed[index];
 	}
 
-	/* A new one, with no key yet. */
+	/* A new one, with no key yet; the place after the oldest when the caller uses that one. */
+	if (&pass->keyed[pass->keyed_next] == in_use)
+		pass->keyed_next = (pass->keyed_next + 1U) % PAGE_TRANSITION_KEYED;
 	keyed = &pass->keyed[pass->keyed_next];
 	pass->keyed_next = (pass->keyed_next + 1U) % PAGE_TRANSITION_KEYED;
 	memcpy(&keyed->style, style, sizeof(*style));
@@ -7766,7 +7770,7 @@ page_transition_report(
 	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
 	cascaded_keys = NULL;
-	given_keys = page_transition_keyed_find(pass, given);
+	given_keys = page_transition_keyed_find(pass, given, NULL);
 
 	/*
 	 * So are the frames of an @keyframes animation, which cover the value they give: the value without them (the base) is the one
@@ -7786,7 +7790,7 @@ page_transition_report(
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL) {
 			cascaded = css_motions_cascade_style(pass->scope->motions, element, given, &unmoved) ? &unmoved : given;
-			cascaded_keys = cascaded == given ? given_keys : page_transition_keyed_find(pass, cascaded);
+			cascaded_keys = cascaded == given ? given_keys : page_transition_keyed_find(pass, cascaded, given_keys);
 		}
 		style = entry->motion >= 0 ? cascaded : given;
 		if (!page_transition_key(entry->motion >= 0 ? cascaded_keys : given_keys, style, index, entry->property, &key, &style_smooth))

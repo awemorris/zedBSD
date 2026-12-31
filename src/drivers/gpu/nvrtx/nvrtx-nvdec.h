@@ -17,11 +17,12 @@
  *
  * The decoder is stateless.  Each picture is one push buffer that names the
  * picture's parameters (a structure in memory, filled by
- * nvrtx_nvdec_h264_pic() or nvrtx_nvdec_hevc_pic()), the bitstream (and
- * for H.264 its slice offsets), the session's work buffers, and the luma
- * and chroma planes of up to seventeen surfaces (sixteen for H.265): the
- * picture being decoded and the pictures it refers to.  The parts here
- * touch no hardware (a host test runs them).
+ * nvrtx_nvdec_h264_pic(), nvrtx_nvdec_hevc_pic() or nvrtx_nvdec_vp9_pic()),
+ * the bitstream (and for H.264 its slice offsets), the session's work
+ * buffers, and the luma and chroma planes of up to seventeen surfaces
+ * (sixteen for H.265, four for VP9): the picture being decoded and the
+ * pictures it refers to.  The parts here touch no hardware (a host test
+ * runs them).
  */
 
 #ifndef DRIVERS_GPU_NVRTX_NVDEC_H
@@ -262,6 +263,21 @@ struct nvrtx_nvdec_hevc_frame {
 	uint64_t filter;
 };
 
+/* The surfaces one VP9 picture names: last, golden, altref, then the picture itself. */
+#define NVRTX_NVDEC_VP9_SURFACES	4U
+
+/* The addresses one VP9 picture adds to a frame's, each on 256 bytes. */
+struct nvrtx_nvdec_vp9_frame {
+	uint64_t probabilities;
+	uint64_t counts;
+	uint64_t tiles;
+	uint64_t filter;
+	uint64_t map_read;
+	uint64_t map_write;
+	uint64_t motion_read;
+	uint64_t motion_write;
+};
+
 /*
  * One progressive 8-bit 4:2:0 H.265 picture as the decoder takes it: the
  * fields of its sequence and picture parameter sets (sizes as the
@@ -410,6 +426,7 @@ void nvrtx_nvdec_hevc_pic(uint8_t *pic, const struct nvrtx_nvdec_hevc_picture *p
 void nvrtx_nvdec_hevc_scaling(uint8_t *buffer, const struct nvrtx_nvdec_hevc_scaling *scaling);
 void nvrtx_nvdec_hevc_tiles(uint8_t *buffer, const struct nvrtx_nvdec_hevc_tiles *tiles, bool enabled);
 void nvrtx_nvdec_hevc_buffer_sizes(uint32_t width, uint32_t height, uint32_t surfaces, struct nvrtx_nvdec_hevc_buffers *buffers);
+size_t nvrtx_nvdec_push_vp9(uint8_t *push, const struct nvrtx_nvdec_frame *frame, const struct nvrtx_nvdec_vp9_frame *vp9);
 void nvrtx_nvdec_alloc_params(uint8_t *params);
 void nvrtx_nvdec_promote_params(uint8_t *params, uint32_t client, uint32_t chid, uint32_t channel, uint64_t va, uint64_t size);
 int nvrtx_nvdec_context_bytes(const uint8_t *reply, size_t length, uint32_t engine_descriptor, uint32_t *bytes);
