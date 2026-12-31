@@ -361,6 +361,10 @@ webgl_uniform_integers(
 		glUniform4iv(place, elements, values);
 		break;
 	}
+
+	/* A sampler's units are kept for the checks of the draws. */
+	if (uniform->units != NULL)
+		memcpy(uniform->units + location->element, values, (size_t)elements * sizeof(*values));
 }
 
 /*

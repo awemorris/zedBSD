@@ -144,6 +144,10 @@ struct webgl_texture {
 	uint64_t bytes;		/* of all the levels, as OpenGL ES keeps them */
 	unsigned attached;	/* the places of framebuffers it is in; a deleted one keeps its name while any is */
 	struct webgl_texture_level levels[WEBGL_FACES][WEBGL_LEVELS];	/* face 0 alone for a 2D one */
+
+	/* Whether every level of the mipmap chain is there, as a draw last found it; not known after a level changes. */
+	int chain_known;
+	int chain_whole;
 };
 
 /* The four places of a framebuffer. */
@@ -377,6 +381,10 @@ struct webgl_context {
 	/* Whether WebGL 1's extension of indices of 32 bits is on. */
 	int element_index_uint;
 
+	/* The units whose texture a draw has taken off OpenGL ES (samplers.c), a bit each; 0 between calls. */
+	uint32_t hidden_2d;
+	uint32_t hidden_cube;
+
 	/* About how many bytes the calls left in the recording since it was last submitted (webgl_context_spend). */
 	uint64_t spent;
 
@@ -406,6 +414,8 @@ struct webgl_context {
  * One active uniform of a linked program, as the last link left it: its name
  * without "[0]", whether it is an array, its type and length, and the place
  * OpenGL ES gave its first element (-1: a built-in one, which none sets).
+ * units holds the texture unit of each element of a sampler, as the uniform
+ * calls left it (0 after a link), and is NULL for others.
  */
 struct webgl_uniform {
 	char *name;
@@ -413,6 +423,7 @@ struct webgl_uniform {
 	GLenum type;
 	GLint size;
 	GLint location;
+	GLint *units;
 };
 
 /* One active attribute of a linked program. */
@@ -540,6 +551,14 @@ int webgl_texture_image_check(struct webgl_context *context, const char *functio
 const struct webgl_texture_level *webgl_texture_level_find(const struct webgl_texture *texture, GLenum target, GLint level);
 void webgl_texture_level_set(struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum format, GLenum type);
 int webgl_texture_power(const struct webgl_texture *texture);
+
+/*
+ * The samplers of a draw (samplers.c): begin checks the textures the program
+ * in use samples (0 with the error recorded when the draw may not be made)
+ * and takes off those that read black, which end puts back.
+ */
+int webgl_samplers_begin(struct webgl_context *context, const char *function);
+void webgl_samplers_end(struct webgl_context *context);
 
 /*
  * The framebuffers (framebuffer.c).  webgl_framebuffer_usable tells whether

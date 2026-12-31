@@ -8,10 +8,10 @@
 /*
  * The host test of reading back in WebGL's layer
  * (userland/desktop/libbrowser/webgl/): readPixels, copyTexImage2D,
- * copyTexSubImage2D and the whole drawing buffer for the browser, with
- * zedBSD's EGL and OpenGL ES over the host's Vulkan (lavapipe).  What each
- * byte and each answer should be is worked out here from the rules of
- * WebGL 1.  A Vulkan instance of its own stands for the page's renderer, to
+ * copyTexSubImage2D, the whole drawing buffer for the browser, and the
+ * checks of the textures a draw samples, with zedBSD's EGL and OpenGL ES
+ * over the host's Vulkan (lavapipe).  What each byte and each answer should
+ * be is worked out here from the rules of WebGL 1.  A Vulkan instance of its own stands for the page's renderer, to
  * make the maker of shared images.  Built and run by
  * webgl-read-host-test.sh.
  */
@@ -63,6 +63,9 @@ static const struct copied copies[] = {
 /* The checks that failed. */
 static unsigned failures;
 
+/* The WebGL version of the pages opened. */
+static unsigned page_version = 1U;
+
 /* The objects the case made, whose holds end with its page as a garbage-collected wrapper's would. */
 static struct webgl_object *made[512];
 static unsigned made_count;
@@ -81,6 +84,24 @@ static const char *const sample_fragment =
 	"varying vec2 place;\n"
 	"void main() { gl_FragColor = texture2D(picture, place); }\n";
 
+/* A 2D texture and a cube map, two 2D textures of an array, and a cube map alone. */
+static const char *const both_fragment =
+	"precision mediump float;\n"
+	"uniform sampler2D picture;\n"
+	"uniform samplerCube box;\n"
+	"varying vec2 place;\n"
+	"void main() { gl_FragColor = texture2D(picture, place) + textureCube(box, vec3(1.0, 0.0, 0.0)); }\n";
+static const char *const array_fragment =
+	"precision mediump float;\n"
+	"uniform sampler2D pictures[2];\n"
+	"varying vec2 place;\n"
+	"void main() { gl_FragColor = texture2D(pictures[0], place) + texture2D(pictures[1], place); }\n";
+static const char *const cube_fragment =
+	"precision mediump float;\n"
+	"uniform samplerCube box;\n"
+	"varying vec2 place;\n"
+	"void main() { gl_FragColor = textureCube(box, vec3(1.0, place - 0.5)); }\n";
+
 static void check(int passed, const char *name);
 static struct webgl_object *keep(struct webgl_object *object);
 static int page_open(struct gpu_share *share, struct page *page, int alpha, int antialias, int preserve);
@@ -93,7 +114,17 @@ static void clear_to(struct webgl_context *context, double red, double green, do
 static void grid_paint(struct webgl_context *context, int side, unsigned step_x, unsigned step_y, unsigned blue, unsigned alpha);
 static int near_to(const unsigned char *got, const unsigned *wanted);
 static void read_case(struct webgl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, GLint alignment, int alpha, const char *name);
+static void draw_read(struct webgl_context *context, struct webgl_object *target, unsigned char *texels);
 static void sample_read(struct webgl_context *context, struct webgl_object *program, struct webgl_object *target, struct webgl_object *texture, unsigned char *texels);
+static int all_are(const unsigned char *texels, unsigned red, unsigned green, unsigned blue, unsigned alpha);
+static void bind_at(struct webgl_context *context, GLenum unit, GLenum target, struct webgl_object *texture);
+static void set_units(struct webgl_context *context, struct webgl_object *program, const char *name, const GLint *units, size_t count);
+static void draw_expect(struct webgl_context *context, GLenum wanted, const char *name);
+static void test_feedback(struct gpu_share *share);
+static void test_units(struct gpu_share *share);
+static void test_power(struct gpu_share *share);
+static void test_power_cube(struct gpu_share *share);
+static void test_mipmaps(struct gpu_share *share);
 static void test_read_places(struct gpu_share *share);
 static void test_read_checks(struct gpu_share *share);
 static void test_read_framebuffers(struct gpu_share *share);
@@ -152,6 +183,14 @@ main(
 	test_copy_places(share);
 	test_copy_sub(share);
 	test_picture(share);
+	test_feedback(share);
+	test_units(share);
+	test_power(share);
+	test_power_cube(share);
+	test_mipmaps(share);
+	page_version = 2U;
+	test_mipmaps(share);
+	page_version = 1U;
 
 	/* The end. */
 	gpu_share_close(share);
@@ -196,7 +235,7 @@ keep(
 	return object;
 }
 
-/* A session and a context of WebGL 1 of SIDE by SIDE, begun.  0 or an errno value. */
+/* A session and a context of page_version of SIDE by SIDE, begun.  0 or an errno value. */
 static int
 page_open(
 	struct gpu_share *share,
@@ -222,7 +261,7 @@ page_open(
 		check(0, "a session");
 		return error;
 	}
-	error = webgl_context_create(page->session, 1U, &wanted, SIDE, SIDE, &page->context);
+	error = webgl_context_create(page->session, page_version, &wanted, SIDE, SIDE, &page->context);
 	if (error == 0)
 		error = webgl_context_begin(page->context);
 	if (error != 0) {
@@ -487,6 +526,26 @@ read_case(
 	webgl_pixel_storei(context, GL_PACK_ALIGNMENT, 4);
 }
 
+/* Draws over a target of TEXELS by TEXELS with what is in use and bound, and reads the target's texels. */
+static void
+draw_read(
+	struct webgl_context *context,
+	struct webgl_object *target,
+	unsigned char *texels)
+{
+	struct webgl_value value;
+
+	/* The framebuffer in use is put back after. */
+	webgl_get_parameter(context, GL_FRAMEBUFFER_BINDING, &value);
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, target);
+	webgl_viewport(context, 0, 0, TEXELS, TEXELS);
+	webgl_draw_arrays(context, GL_TRIANGLES, 0, 3);
+	memset(texels, 0, TEXELS * TEXELS * 4);
+	glReadPixels(0, 0, TEXELS, TEXELS, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, value.as.object);
+	webgl_viewport(context, 0, 0, SIDE, SIDE);
+}
+
 /* Draws a texture over a target of TEXELS by TEXELS with the sampling program, and reads the target's texels. */
 static void
 sample_read(
@@ -496,19 +555,80 @@ sample_read(
 	struct webgl_object *texture,
 	unsigned char *texels)
 {
-	struct webgl_value value;
-
-	/* The framebuffer in use is put back after. */
-	webgl_get_parameter(context, GL_FRAMEBUFFER_BINDING, &value);
-	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, target);
 	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
 	webgl_use_program(context, program);
-	webgl_viewport(context, 0, 0, TEXELS, TEXELS);
+	draw_read(context, target, texels);
+}
+
+/* Whether every texel read is a colour, within a step. */
+static int
+all_are(
+	const unsigned char *texels,
+	unsigned red,
+	unsigned green,
+	unsigned blue,
+	unsigned alpha)
+{
+	unsigned wanted[4];
+	unsigned index;
+	int near;
+
+	wanted[0] = red;
+	wanted[1] = green;
+	wanted[2] = blue;
+	wanted[3] = alpha;
+	for (index = 0U; index < TEXELS * TEXELS; index++) {
+		near = near_to(texels + index * 4U, wanted);
+		if (!near) {
+			printf("texel %u is %u %u %u %u\n", index, texels[index * 4U], texels[index * 4U + 1U], texels[index * 4U + 2U], texels[index * 4U + 3U]);
+			return 0;
+		}
+	}
+
+	/* Succeeded: all near. */
+	return 1;
+}
+
+/* Binds a texture at a unit, the first unit active again after. */
+static void
+bind_at(
+	struct webgl_context *context,
+	GLenum unit,
+	GLenum target,
+	struct webgl_object *texture)
+{
+	webgl_active_texture(context, unit);
+	webgl_bind_texture(context, target, texture);
+	webgl_active_texture(context, GL_TEXTURE0);
+}
+
+/* Sets the units of a sampler of the program in use. */
+static void
+set_units(
+	struct webgl_context *context,
+	struct webgl_object *program,
+	const char *name,
+	const GLint *units,
+	size_t count)
+{
+	struct webgl_uniform_location *location;
+
+	location = webgl_get_uniform_location(context, program, name);
+	check(location != NULL, "a sampler has a place");
+	webgl_uniform_integers(context, "uniform1iv", location, 1U, 0, units, count);
+	if (location != NULL)
+		webgl_uniform_location_free(location);
+}
+
+/* Draws with what is in use and bound, and checks the error. */
+static void
+draw_expect(
+	struct webgl_context *context,
+	GLenum wanted,
+	const char *name)
+{
 	webgl_draw_arrays(context, GL_TRIANGLES, 0, 3);
-	memset(texels, 0, TEXELS * TEXELS * 4);
-	glReadPixels(0, 0, TEXELS, TEXELS, GL_RGBA, GL_UNSIGNED_BYTE, texels);
-	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, value.as.object);
-	webgl_viewport(context, 0, 0, SIDE, SIDE);
+	expect(context, wanted, name);
 }
 
 /* readPixels of rectangles inside, partly outside and fully outside, at each alignment, with and without alpha and antialiasing. */
@@ -1082,4 +1202,349 @@ test_picture(
 		webgl_copy_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
 		page_close(&page);
 	}
+}
+
+/* A draw may not sample the texture it draws into; other units and unread textures may hold it. */
+static void
+test_feedback(
+	struct gpu_share *share)
+{
+	static const GLint second = 1;
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *program;
+	struct webgl_object *drawn;
+	struct webgl_object *other;
+	struct webgl_object *framebuffer;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	program = program_make(context, sample_vertex, sample_fragment);
+	other = texture_make(context, TEXELS, GL_RGBA, NULL, 0U);
+	drawn = texture_make(context, TEXELS, GL_RGBA, NULL, 0U);
+	framebuffer = framebuffer_of(context, drawn);
+
+	/* The texture drawn into is sampled. */
+	draw_expect(context, GL_INVALID_OPERATION, "a draw that samples what it draws into");
+
+	/* At a unit the program does not read, it is no loop. */
+	webgl_bind_texture(context, GL_TEXTURE_2D, other);
+	bind_at(context, GL_TEXTURE1, GL_TEXTURE_2D, drawn);
+	draw_expect(context, GL_NO_ERROR, "the texture drawn into at a unit not read");
+	set_units(context, program, "picture", &second, 1U);
+	draw_expect(context, GL_INVALID_OPERATION, "and at the unit the sampler is set to");
+
+	/* A link sets every sampler to unit 0 again. */
+	webgl_link_program(context, program);
+	draw_expect(context, GL_NO_ERROR, "after a link the sampler reads unit 0 again");
+
+	/* Without the framebuffer of it, sampling it is no loop. */
+	webgl_bind_texture(context, GL_TEXTURE_2D, drawn);
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	draw_expect(context, GL_NO_ERROR, "sampled into the drawing buffer");
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
+
+	/* A mipmap filter over a chain that is not whole reads black, no loop; over a whole chain it reads the texture. */
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+	draw_expect(context, GL_NO_ERROR, "with mipmaps missing it is not sampled");
+	webgl_generate_mipmap(context, GL_TEXTURE_2D);
+	draw_expect(context, GL_INVALID_OPERATION, "with its mipmaps it is");
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	draw_expect(context, GL_INVALID_OPERATION, "and without a mipmap filter");
+
+	/* Refused, it drew nothing and nothing was marked drawn. */
+	webgl_bind_texture(context, GL_TEXTURE_2D, other);
+	draw_expect(context, GL_NO_ERROR, "no error after them");
+	page_close(&page);
+}
+
+/* A unit read by a 2D and a cube map sampler refuses the draw; the elements of a sampler array are each checked. */
+static void
+test_units(
+	struct gpu_share *share)
+{
+	static const GLint one = 1;
+	static const GLint zero = 0;
+	static const GLint pair[2] = { 1, 2 };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *both;
+	struct webgl_object *array;
+	struct webgl_object *drawn;
+	struct webgl_object *other;
+	struct webgl_object *framebuffer;
+	unsigned char texels[TEXELS * TEXELS * 4];
+	int error;
+	int right;
+
+	error = page_open(share, &page, 1, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+
+	/* Both kinds at unit 0, as a link leaves them. */
+	both = program_make(context, sample_vertex, both_fragment);
+	draw_expect(context, GL_INVALID_OPERATION, "a 2D and a cube map sampler at one unit");
+	set_units(context, both, "box", &one, 1U);
+	draw_expect(context, GL_NO_ERROR, "at units of their own");
+
+	/* A unit with no texture reads (0, 0, 0, 1). */
+	other = texture_make(context, TEXELS, GL_RGBA, NULL, 0U);
+	framebuffer = framebuffer_of(context, other);
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	webgl_bind_texture(context, GL_TEXTURE_2D, NULL);
+	draw_read(context, framebuffer, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "units with no texture read black");
+	expect(context, GL_NO_ERROR, "no error from them");
+
+	/* The array's elements, each at its unit. */
+	array = program_make(context, sample_vertex, array_fragment);
+	set_units(context, array, "pictures", pair, 2U);
+	drawn = texture_make(context, TEXELS, GL_RGBA, NULL, 0U);
+	framebuffer = framebuffer_of(context, drawn);
+	bind_at(context, GL_TEXTURE2, GL_TEXTURE_2D, drawn);
+	webgl_bind_texture(context, GL_TEXTURE_2D, other);
+	draw_expect(context, GL_INVALID_OPERATION, "the second element reads the texture drawn into");
+	bind_at(context, GL_TEXTURE2, GL_TEXTURE_2D, other);
+	webgl_bind_texture(context, GL_TEXTURE_2D, drawn);
+	draw_expect(context, GL_NO_ERROR, "no element reads unit 0");
+	set_units(context, array, "pictures[1]", &zero, 1U);
+	draw_expect(context, GL_INVALID_OPERATION, "one element set to it alone");
+	page_close(&page);
+}
+
+/* A 2D texture of sides 3 samples black where WebGL 1 does not allow it, and the page's bindings stay after the draw. */
+static void
+test_power(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *target;
+	struct webgl_object *uneven;
+	struct webgl_object *kept;
+	struct webgl_bytes given;
+	unsigned char green[3 * 3 * 4];
+	unsigned char blue[3 * 3 * 4];
+	unsigned char texels[TEXELS * TEXELS * 4];
+	unsigned index;
+	int error;
+	int right;
+
+	error = page_open(share, &page, 1, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	(void)program_make(context, sample_vertex, sample_fragment);
+	target = framebuffer_of(context, texture_make(context, TEXELS, GL_RGBA, NULL, 0U));
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	for (index = 0U; index < 9U; index++) {
+		green[index * 4U] = 0U;
+		green[index * 4U + 1U] = 255U;
+		green[index * 4U + 2U] = 0U;
+		green[index * 4U + 3U] = 255U;
+		blue[index * 4U] = 0U;
+		blue[index * 4U + 1U] = 0U;
+		blue[index * 4U + 2U] = 255U;
+		blue[index * 4U + 3U] = 255U;
+	}
+	memset(&given, 0, sizeof(given));
+	given.data = blue;
+	given.count = sizeof(blue);
+	given.element = GL_UNSIGNED_BYTE;
+
+	/* As a texture is made: mipmaps and repeating. */
+	uneven = keep(webgl_create_texture(context));
+	webgl_bind_texture(context, GL_TEXTURE_2D, uneven);
+	given.data = green;
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 3, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "sides of 3 with the first sampling read black");
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "repeating reads black without mipmaps too");
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "and repeating in t alone");
+
+	/* A texture at another unit, that unit active, stays bound after the draw that reads black. */
+	kept = texture_make(context, TEXELS, GL_RGBA, NULL, 0U);
+	webgl_bind_texture(context, GL_TEXTURE_2D, uneven);
+	bind_at(context, GL_TEXTURE3, GL_TEXTURE_2D, kept);
+	webgl_active_texture(context, GL_TEXTURE3);
+	draw_read(context, target, texels);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	webgl_active_texture(context, GL_TEXTURE0);
+
+	/* The page's texture is bound again after the black draw: it takes what is uploaded and set, and then samples. */
+	given.data = blue;
+	webgl_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 3, 3, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 255U, 255U);
+	check(right, "clamped and linear it samples, with what was uploaded after the black draw");
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "a mipmap filter reads black");
+
+	page_close(&page);
+}
+
+/* The cube map of sides 3 the same way. */
+static void
+test_power_cube(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *target;
+	struct webgl_object *cube;
+	struct webgl_bytes given;
+	unsigned char green[3 * 3 * 4];
+	unsigned char blue[3 * 3 * 4];
+	unsigned char texels[TEXELS * TEXELS * 4];
+	unsigned index;
+	unsigned face;
+	int error;
+	int right;
+
+	error = page_open(share, &page, 1, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	(void)program_make(context, sample_vertex, cube_fragment);
+	target = framebuffer_of(context, texture_make(context, TEXELS, GL_RGBA, NULL, 0U));
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	for (index = 0U; index < 9U; index++) {
+		green[index * 4U] = 0U;
+		green[index * 4U + 1U] = 255U;
+		green[index * 4U + 2U] = 0U;
+		green[index * 4U + 3U] = 255U;
+		blue[index * 4U] = 0U;
+		blue[index * 4U + 1U] = 0U;
+		blue[index * 4U + 2U] = 255U;
+		blue[index * 4U + 3U] = 255U;
+	}
+	memset(&given, 0, sizeof(given));
+	given.data = green;
+	given.count = sizeof(green);
+	given.element = GL_UNSIGNED_BYTE;
+
+	cube = keep(webgl_create_texture(context));
+	webgl_bind_texture(context, GL_TEXTURE_CUBE_MAP, cube);
+	for (face = 0U; face < 6U; face++)
+		webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA, 3, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "a cube map of sides 3 with the first sampling reads black");
+
+	/* Bound again after the black draw, it takes what is uploaded and set. */
+	given.data = blue;
+	webgl_tex_sub_image_2d(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, 0, 0, 3, 3, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 255U, 255U);
+	check(right, "clamped and without mipmaps it samples");
+	expect(context, GL_NO_ERROR, "no error from the cube map");
+	page_close(&page);
+}
+
+/*
+ * A mipmap filter over a chain that is not whole reads (0, 0, 0, 1), and the
+ * chain is looked for again after each change of a level, of a 2D texture and
+ * of a cube map.
+ */
+static void
+test_mipmaps(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *target;
+	struct webgl_object *texture;
+	struct webgl_object *cube;
+	struct webgl_bytes given;
+	unsigned char green[4 * 4 * 4];
+	unsigned char texels[TEXELS * TEXELS * 4];
+	unsigned index;
+	unsigned face;
+	int error;
+	int right;
+
+	error = page_open(share, &page, 1, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	printf("mipmaps of WebGL %u\n", page_version);
+	(void)program_make(context, sample_vertex, sample_fragment);
+	target = framebuffer_of(context, texture_make(context, TEXELS, GL_RGBA, NULL, 0U));
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	for (index = 0U; index < 16U; index++) {
+		green[index * 4U] = 0U;
+		green[index * 4U + 1U] = 255U;
+		green[index * 4U + 2U] = 0U;
+		green[index * 4U + 3U] = 255U;
+	}
+	memset(&given, 0, sizeof(given));
+	given.data = green;
+	given.count = sizeof(green);
+	given.element = GL_UNSIGNED_BYTE;
+
+	/* A 2D texture of level 0 alone, then with its chain, then with level 1 of another size and of another format. */
+	texture = keep(webgl_create_texture(context));
+	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "mipmaps missing read black");
+	webgl_generate_mipmap(context, GL_TEXTURE_2D);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 255U, 0U, 255U);
+	check(right, "with its mipmaps it samples");
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 1, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "a level of a wrong size reads black");
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 1, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 255U, 0U, 255U);
+	check(right, "made again at its size it samples");
+	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 2, GL_RGB, 0, 0, 1, 1, 0);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "a level of another format copied over reads black");
+
+	/* A cube map: one face without its mipmaps, then all, then one face of another size. */
+	(void)program_make(context, sample_vertex, cube_fragment);
+	cube = keep(webgl_create_texture(context));
+	webgl_bind_texture(context, GL_TEXTURE_CUBE_MAP, cube);
+	for (face = 0U; face < 6U; face++)
+		webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	for (face = 0U; face < 5U; face++)
+		webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "a cube map with a face short of a level reads black");
+	webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 255U, 0U, 255U);
+	check(right, "with every face's chain it samples");
+	webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_NEGATIVE_Y, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, &given);
+	draw_read(context, target, texels);
+	right = all_are(texels, 0U, 0U, 0U, 255U);
+	check(right, "a face of another size reads black");
+	expect(context, GL_NO_ERROR, "no error from the mipmaps");
+	page_close(&page);
 }
