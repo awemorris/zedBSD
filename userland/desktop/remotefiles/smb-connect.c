@@ -427,6 +427,7 @@ connect_share(
 	}
 	server->tree = reply.tree;
 	server->has_tree = 1;
+	server->access = reply.maximal_access;
 
 	/* The folder that becomes the top. */
 	if (server->folder[0] == '\0')
