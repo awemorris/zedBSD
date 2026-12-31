@@ -20,8 +20,14 @@
  * command's deadline and the question whether to give it up are set by the
  * test.
  *
+ * A chip started through a firmware method runs a command only once the
+ * firmware was asked (a fake tpm_acpi_start()), and one that shows its control
+ * area alone has no locality and no CONTROL_REQUEST: any access to them is
+ * counted against the driver.
+ *
  * The expected values are the ones the PC Client Platform TPM Profile 1.06
- * gives (sections 6.4 and 6.5), not what the source does.
+ * gives (sections 6.4 and 6.5) and, for the firmware method, the TCG ACPI
+ * Specification 1.4 (section 4.1), not what the source does.
  *
  * Run by tests/tpm-crb-host-test.sh.
  */
@@ -118,6 +124,9 @@ struct model {
 	int fail_error;			/* ... with this */
 	uint8_t response[MODEL_MESSAGE_MAX];
 	size_t response_bytes;		/* bytes the chip puts into the response buffer */
+	int firmware_method;		/* the command runs only once the firmware was asked */
+	int alone;			/* no locality and no CONTROL_REQUEST, the control area only */
+	int firmware_fails;		/* the firmware says no and does nothing */
 
 	/* What the registers hold. */
 	enum model_state state;
@@ -144,6 +153,9 @@ struct model {
 	unsigned start_writes;
 	unsigned buffer_reads;
 	unsigned buffer_writes;
+	unsigned firmware_calls;
+	uint32_t firmware_saw_start;	/* START as the last call found it */
+	uint32_t firmware_saw_cancel;	/* CANCEL as the last call found it */
 	unsigned maps;
 	unsigned unmaps;
 	uint64_t mapped_address[MODEL_MAPS];
@@ -277,8 +289,12 @@ model_advance(void)
 			model_finish(0);
 	}
 
-	/* START reads 0 once the command has ended, some chips a little later. */
+	/*
+	 * START reads 0 once the command has ended, some chips a little later; a
+	 * command that waits for the firmware has not begun yet.
+	 */
 	if (chip_model.start != 0U && chip_model.state != MODEL_EXECUTION &&
+	    !(chip_model.firmware_method && chip_model.state == MODEL_RECEPTION) &&
 	    model_ticks - chip_model.completed_at >= chip_model.start_lingers)
 		chip_model.start = 0;
 }
@@ -346,9 +362,9 @@ kern_device_map(
 		return chip_model.fail_error;
 
 	if (address == chip_model.command_address) {
-		at = model_outer[0];
+		at = model_buffer(address, 0U);
 	} else if (address == chip_model.response_address) {
-		at = model_outer[1];
+		at = model_buffer(address, 1U);
 	} else {
 		model_violation("mapping of an address the chip does not name");
 		return EINVAL;
@@ -385,6 +401,43 @@ kern_device_unmap(
 	}
 	model_violation("unmapping of what was not mapped so");
 	return EINVAL;
+}
+
+/* Whether the control area answers: always where it stands alone, else to the locality's holder. */
+static int
+model_answers(void)
+{
+	return chip_model.alone || chip_model.assigned;
+}
+
+/* The fake firmware method: it looks at the control area and takes up what START or CANCEL ask. */
+int
+tpm_acpi_start(
+	struct tpm_chip *chip)
+{
+	(void)chip;
+	model_advance();
+	chip_model.firmware_calls++;
+	chip_model.firmware_saw_start = chip_model.start;
+	chip_model.firmware_saw_cancel = chip_model.cancel;
+	if (!chip_model.firmware_method)
+		model_violation("the firmware asked for a chip that has no method");
+	if (chip_model.firmware_fails)
+		return EIO;
+
+	if (chip_model.state == MODEL_RECEPTION && chip_model.start != 0U) {
+		chip_model.state = MODEL_EXECUTION;
+		chip_model.started_at = model_ticks;
+
+		/* A cancel left set ends the command at once. */
+		if (chip_model.cancel != 0U) {
+			model_finish(1);
+			chip_model.start = 0;
+		}
+	} else if (chip_model.state != MODEL_EXECUTION && chip_model.state != MODEL_COMPLETION) {
+		model_violation("the firmware asked while there is nothing to do");
+	}
+	return 0;
 }
 
 /* Stops a test that looks for ever without ever pausing. */
@@ -451,6 +504,10 @@ kern_mmio_read32(
 		model_violation("32 bit read outside the registers");
 		return 0xffffffffU;
 	}
+	if (chip_model.alone && offset <= REG_CTRL_REQ) {
+		model_violation("a register read that a control area alone does not have");
+		return 0xffffffffU;
+	}
 
 	/* What can be read without the locality. */
 	if (offset == REG_LOC_STATE) {
@@ -465,7 +522,7 @@ kern_mmio_read32(
 		return chip_model.vendor;
 
 	/* The control area answers the locality's holder only. */
-	if (!chip_model.assigned)
+	if (!model_answers())
 		return 0xffffffffU;
 
 	if (offset == REG_CTRL_REQ)
@@ -520,6 +577,11 @@ kern_mmio_write32(
 	}
 	chip_model.writes++;
 
+	if (chip_model.alone && offset <= REG_CTRL_REQ) {
+		model_violation("a register written that a control area alone does not have");
+		return;
+	}
+
 	if (offset == REG_INTF_ID) {
 		model_violation("the interface's selection is written");
 		return;
@@ -550,7 +612,7 @@ kern_mmio_write32(
 	}
 
 	/* The control area takes nothing without the locality. */
-	if (!chip_model.assigned)
+	if (!model_answers())
 		return;
 
 	if (offset == REG_CTRL_REQ) {
@@ -592,6 +654,12 @@ kern_mmio_write32(
 	}
 
 	if (offset == REG_START) {
+		/* The driver takes a command back that the firmware refused; a chip with a locality ignores that. */
+		if (value == 0U && chip_model.firmware_method && chip_model.firmware_fails) {
+			if (chip_model.alone)
+				chip_model.start = 0;
+			return;
+		}
 		if (value != 1U) {
 			model_violation("START written with another value");
 			return;
@@ -601,8 +669,12 @@ kern_mmio_write32(
 			model_violation("START without a command");
 			return;
 		}
-		chip_model.state = MODEL_EXECUTION;
 		chip_model.start = 1;
+
+		/* A chip with a firmware method waits for it. */
+		if (chip_model.firmware_method)
+			return;
+		chip_model.state = MODEL_EXECUTION;
 		chip_model.started_at = model_ticks;
 
 		/* A cancel left set ends the command at once. */
@@ -630,7 +702,7 @@ kern_mmio_read8(
 		model_violation("8 bit read outside the response buffer");
 		return 0xff;
 	}
-	if (chip_model.gone || !chip_model.assigned)
+	if (chip_model.gone || !model_answers())
 		return 0xff;
 	if (chip_model.state != MODEL_COMPLETION) {
 		model_violation("the response read while the chip has none");
@@ -656,8 +728,12 @@ kern_mmio_write8(
 		model_violation("8 bit write outside the command buffer");
 		return;
 	}
-	if (chip_model.gone || !chip_model.assigned)
+	if (chip_model.gone || !model_answers())
 		return;
+	if (chip_model.alone && offset == 0U && chip_model.start == 0U && chip_model.state != MODEL_EXECUTION) {
+		chip_model.state = MODEL_RECEPTION;
+		chip_model.command_bytes = 0;
+	}
 	if (chip_model.state == MODEL_READY) {
 		chip_model.state = MODEL_RECEPTION;
 		chip_model.command_bytes = 0;
@@ -848,7 +924,7 @@ run_command(
 	CHECK(memcmp(response, chip_model.response, response_bytes) == 0);
 	chip->interface->idle(chip);
 	CHECK(locality_free());
-	CHECK(chip_model.state == MODEL_IDLE);
+	CHECK(chip_model.alone || chip_model.state == MODEL_IDLE);
 	CHECK(chip_model.violations == 0U);
 	free(command);
 	free(response);
@@ -1577,6 +1653,210 @@ test_gone(void)
 	CHECK(chip_model.buffer_reads == 0U);
 }
 
+/* A model of a chip that is started through a firmware method: start method 8, or 2 with the control area alone. */
+static void
+model_reset_firmware(
+	struct tpm_chip *chip,
+	uint32_t start_method)
+{
+	model_reset(chip);
+	chip->start_method = start_method;
+	chip_model.firmware_method = 1;
+	if (start_method == TPM_START_ACPI) {
+		chip_model.alone = 1;
+		chip->registers = NULL;
+		place_buffers(OUTER_COMMAND, 4096U, OUTER_RESPONSE, 4096U);
+	}
+}
+
+/* Probes a model of either kind of chip with a firmware method. */
+static void
+probe_firmware(
+	struct tpm_chip *chip,
+	uint32_t start_method)
+{
+	int error;
+
+	error = tpm_crb_probe(chip, start_method == TPM_START_ACPI ? 0U : PAGE);
+	CHECK(error == 0);
+	if (error != 0) {
+		printf("%u checks, %u failed\nFAIL\n", test_checks, test_failures);
+		exit(1);
+	}
+	chip->deadline = UINT64_MAX;
+	chip->wait = TPM_WAIT_USER;
+	chip_model.ready_writes = 0;
+	chip_model.idle_writes = 0;
+	chip_model.cancel_writes = 0;
+	chip_model.cancel_clears = 0;
+	chip_model.start_writes = 0;
+	chip_model.writes = 0;
+}
+
+/* Commands run through the firmware method, which is asked once for each; start method 7 never asks it. */
+static void
+test_firmware_commands(void)
+{
+	static const uint32_t methods[2] = { TPM_START_ACPI, TPM_START_CRB_ACPI };
+	struct tpm_chip chip;
+	unsigned index;
+
+	model_reset(&chip);
+	probe_ok(&chip);
+	chip.start_method = TPM_START_CRB;
+	run_command(&chip, 100U, 40U, 3U);
+	CHECK(chip_model.firmware_calls == 0U);
+
+	for (index = 0U; index < 2U; index++) {
+		model_reset_firmware(&chip, methods[index]);
+		probe_firmware(&chip, methods[index]);
+		CHECK(chip_model.firmware_calls == 0U);
+		run_command(&chip, 10U, 12U, 3U);
+		CHECK(chip_model.firmware_calls == 1U);
+		CHECK(chip_model.firmware_saw_start == 1U);
+		CHECK(chip_model.firmware_saw_cancel == 0U);
+		run_command(&chip, chip.command_window_size, chip.response_window_size, 11U);
+		CHECK(chip_model.firmware_calls == 2U);
+		tpm_crb_release(&chip);
+		CHECK(nothing_mapped());
+		CHECK(chip_model.violations == 0U);
+	}
+}
+
+/* A chip with the control area alone: two buffers mapped, no locality, no CONTROL_REQUEST. */
+static void
+test_firmware_alone(void)
+{
+	struct tpm_chip chip;
+	uint64_t began;
+	int error;
+
+	/* The probe reads the buffers' places and maps both apart from the control area. */
+	model_reset_firmware(&chip, TPM_START_ACPI);
+	error = tpm_crb_probe(&chip, 0U);
+	CHECK(error == 0);
+	CHECK(strcmp(chip_model.log, "tpm: command buffer 0x7f000000+4096, response buffer 0x7f002000+4096\n") == 0);
+	CHECK(chip_model.maps == 2U);
+	CHECK(chip.command_window_size == 4096U);
+	CHECK(chip.response_window_size == 4096U);
+	CHECK(chip_model.ready_writes == 0U);
+	CHECK(chip_model.idle_writes == 0U);
+	CHECK(chip_model.violations == 0U);
+	tpm_crb_release(&chip);
+	CHECK(nothing_mapped());
+
+	/* Buffers in the same page as the control area are mapped like any other. */
+	model_reset_firmware(&chip, TPM_START_ACPI);
+	place_buffers(PAGE + 0x80U, 1024U, PAGE + 0x80U, 1024U);
+	probe_firmware(&chip, TPM_START_ACPI);
+	CHECK(chip_model.maps == 2U);
+	run_command(&chip, 1024U, 100U, 5U);
+	tpm_crb_release(&chip);
+	CHECK(nothing_mapped());
+
+	/* A control area that answers nothing: no chip, and nothing mapped. */
+	model_reset_firmware(&chip, TPM_START_ACPI);
+	chip_model.gone = 1;
+	error = tpm_crb_probe(&chip, 0U);
+	CHECK(error == ENODEV);
+	CHECK(chip_model.writes == 0U);
+	CHECK(chip_model.maps == 0U);
+	CHECK(chip.command_window == NULL);
+
+	/* A command still running is waited for, and nothing at all is written. */
+	model_reset_firmware(&chip, TPM_START_ACPI);
+	probe_firmware(&chip, TPM_START_ACPI);
+	chip_model.state = MODEL_EXECUTION;
+	chip_model.start = 1;
+	chip_model.exec_ticks = NEVER;
+	chip_model.writes = 0;
+	began = model_ticks;
+	error = chip.interface->request(&chip);
+	CHECK(error == ETIMEDOUT);
+	CHECK(model_ticks - began >= 200U && model_ticks - began <= 210U);
+	CHECK(chip_model.writes == 0U);
+	CHECK(chip_model.violations == 0U);
+
+	/* A broken chip says so. */
+	model_reset_firmware(&chip, TPM_START_ACPI);
+	probe_firmware(&chip, TPM_START_ACPI);
+	chip_model.status_fatal = 1;
+	error = chip.interface->request(&chip);
+	CHECK(error == ENXIO);
+	CHECK(chip_model.violations == 0U);
+}
+
+/* The firmware refuses the start: send says EIO, START is taken back, and the next command runs. */
+static void
+test_firmware_refuses(void)
+{
+	static const uint32_t methods[2] = { TPM_START_ACPI, TPM_START_CRB_ACPI };
+	struct tpm_chip chip;
+	uint8_t command[20];
+	unsigned index;
+	int error;
+
+	for (index = 0U; index < 2U; index++) {
+		model_reset_firmware(&chip, methods[index]);
+		probe_firmware(&chip, methods[index]);
+		chip_model.firmware_fails = 1;
+		fill_command(command, sizeof(command), sizeof(command));
+		error = chip.interface->request(&chip);
+		CHECK(error == 0);
+		error = chip.interface->send(&chip, command, sizeof(command));
+		CHECK(error == EIO);
+		CHECK(chip_model.firmware_calls == 1U);
+		CHECK(chip_model.start == (methods[index] == TPM_START_ACPI ? 0U : 1U));
+		chip.interface->idle(&chip);
+		CHECK(chip_model.cancel_writes == 0U);
+		if (methods[index] == TPM_START_CRB_ACPI) {
+			CHECK(chip_model.cancel_clears == 0U);
+			CHECK(locality_free());
+		}
+		CHECK(chip_model.violations == 0U);
+
+		/* The next command goes through. */
+		chip_model.firmware_fails = 0;
+		run_command(&chip, 30U, 40U, 7U);
+	}
+}
+
+/* cancel() sets CANCEL and then asks the firmware; the firmware's refusal is not reported. */
+static void
+test_firmware_cancel(void)
+{
+	static const uint32_t methods[2] = { TPM_START_ACPI, TPM_START_CRB_ACPI };
+	struct tpm_chip chip;
+	uint8_t command[20];
+	unsigned index;
+	unsigned refused;
+	int error;
+
+	for (index = 0U; index < 2U; index++) {
+		for (refused = 0U; refused < 2U; refused++) {
+			model_reset_firmware(&chip, methods[index]);
+			probe_firmware(&chip, methods[index]);
+			chip_model.exec_ticks = NEVER;
+			fill_command(command, sizeof(command), sizeof(command));
+			error = chip.interface->request(&chip);
+			CHECK(error == 0);
+			error = chip.interface->send(&chip, command, sizeof(command));
+			CHECK(error == 0);
+			chip_model.firmware_fails = (int)refused;
+			error = chip.interface->cancel(&chip);
+			CHECK(error == 0);
+			CHECK(chip_model.firmware_calls == 2U);
+			CHECK(chip_model.firmware_saw_cancel == 1U);
+			wait_done(&chip);
+			chip.interface->idle(&chip);
+			CHECK(chip_model.cancel == 0U);
+			CHECK(chip_model.violations == 0U);
+			tpm_crb_release(&chip);
+			CHECK(nothing_mapped());
+		}
+	}
+}
+
 int
 main(void)
 {
@@ -1595,6 +1875,10 @@ main(void)
 	test_deadlines();
 	test_cancel();
 	test_gone();
+	test_firmware_commands();
+	test_firmware_alone();
+	test_firmware_refuses();
+	test_firmware_cancel();
 
 	printf("%u checks, %u failed\n", test_checks, test_failures);
 	if (test_failures != 0U) {
