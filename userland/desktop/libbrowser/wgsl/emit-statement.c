@@ -10,8 +10,9 @@
  * block.
  *
  * So far: blocks, let (a value or a pointer), const and const_assert, the
- * discarding assignment, the assignment to memory and a return.  Nothing here forks, so a return ends the function and the
- * statements after it are never run.
+ * discarding assignment, the assignment to memory and a return.  Nothing here
+ * forks, so a return ends the function and the statements after it are never
+ * run.
  */
 
 #include "wgsl/emit-internal.h"
