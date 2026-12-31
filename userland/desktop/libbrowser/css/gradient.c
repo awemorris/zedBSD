@@ -117,6 +117,14 @@ static int gradient_point(const struct css_token *tokens, size_t count, struct c
 static float gradient_number(const struct css_token *token);
 static int gradient_points_stop(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_points_line(const struct css_gradient_length *from, const struct css_gradient_length *to, struct css_gradient *made);
+static void gradient_method_write(int space, int hue, int usual, char *text, size_t size);
+static int gradient_stops_legacy(const struct css_token *tokens, size_t count);
+static int gradient_values_dynamic(const struct css_token *tokens, size_t count);
+static size_t gradient_first_comma(const struct css_token *tokens, size_t count);
+static int gradient_tidy_function(const struct wb_units *source, const struct css_token *tokens, size_t count, int kind, size_t *copied, struct wb_units *out, int *rewritten);
+static int gradient_tidy_geometry(const struct wb_units *source, const struct css_token *tokens, size_t first, size_t last, int drop_ellipse, struct wb_units *out);
+static int gradient_ellipse_redundant(const struct css_token *tokens, size_t first, size_t last);
+static int gradient_append_ascii(struct wb_units *out, const char *text);
 
 /*
  * Tells whether a token is the function token of one of the gradient functions.
@@ -345,15 +353,82 @@ css_gradient_method_text(
 	char *text,
 	size_t size)
 {
-	if (size == 0)
-		return;
-	text[0] = '\0';
-	if (gradient->space == CSS_COLOR_SPACE_SRGB)
-		return;
-	if (gradient->hue == CSS_HUE_SHORTER || css_color_hue_index(gradient->space) < 0)
-		snprintf(text, size, "in %s", css_color_space_name(gradient->space));
-	else
-		snprintf(text, size, "in %s %s hue", css_color_space_name(gradient->space), css_hue_method_name(gradient->hue));
+	/* The default space is the one that is left out. */
+	gradient_method_write(gradient->space, gradient->hue, CSS_COLOR_SPACE_SRGB, text, size);
+}
+
+/*
+ * Writes the gradients of a declared value as they are serialized: the geometry, then the color interpolation method
+ * when it is not the default one its stops give it, and no "ellipse" when two sizes say it.  *handled is 0 when the value
+ * has nothing to rewrite, or a var() or the like, and stays as written.
+ */
+int
+css_gradient_tidy(
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	const struct gradient_name *name;
+	struct wb_units source;
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	size_t copied;
+	size_t length;
+	int dynamic;
+	int rewritten;
+	int error;
+
+	/* The value's text and its tokens. */
+	*handled = 0;
+	wb_units_init(&source);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &source);
+	if (error != 0)
+		goto done;
+	error = css_tokenize(&arena, source.data, source.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	while (count > 0 && (tokens[count - 1U].type == CSS_TOKEN_EOF || tokens[count - 1U].type == CSS_TOKEN_WHITESPACE))
+		count--;
+
+	/* A value that takes a variable is worked out later, so it is left as written. */
+	dynamic = gradient_values_dynamic(tokens, count);
+	if (dynamic)
+		goto done;
+
+	/* Each standard gradient function, wherever it stands (a cross-fade, an image-set, a layer of a list). */
+	copied = 0;
+	rewritten = 0;
+	for (index = 0; index < count; index++) {
+		/* Only a function token of one of the gradients, the -webkit- forms keeping their own grammar. */
+		if (tokens[index].type != CSS_TOKEN_FUNCTION)
+			continue;
+		name = gradient_name_of(&tokens[index]);
+		if (name == NULL || name->legacy != 0)
+			continue;
+
+		/* The function, through its closing parenthesis, rewritten when it needs to be. */
+		length = gradient_component(tokens + index, count - index);
+		error = gradient_tidy_function(&source, tokens + index, length, name->kind, &copied, out, &rewritten);
+		if (error != 0)
+			goto done;
+		index += length - 1U;
+	}
+
+	/* What follows the last change, when there was one. */
+	if (rewritten) {
+		error = wb_units_append(out, source.data + copied, source.length - copied);
+		if (error != 0)
+			goto done;
+		*handled = 1;
+	}
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&source);
+	return error;
 }
 
 /* Parses a gradient function, or a cross-fade of two, that stands inside so many cross-fades. */
@@ -2560,5 +2635,369 @@ gradient_points_line(
 	}
 
 	/* Succeeded: a line along one axis. */
+	return 0;
+}
+
+/* Writes "in" with a color space and a polar space's hue method, or nothing when the space is the usual one. */
+static void
+gradient_method_write(
+	int space,
+	int hue,
+	int usual,
+	char *text,
+	size_t size)
+{
+	/* Nothing to write into. */
+	if (size == 0)
+		return;
+	text[0] = '\0';
+
+	/* The usual space says nothing, and it never has a hue method of its own. */
+	if (space == usual)
+		return;
+
+	/* The shorter way round is the default and is not written. */
+	if (hue == CSS_HUE_SHORTER || css_color_hue_index(space) < 0)
+		snprintf(text, size, "in %s", css_color_space_name(space));
+	else
+		snprintf(text, size, "in %s %s hue", css_color_space_name(space), css_hue_method_name(hue));
+}
+
+/*
+ * Tells whether every color of a stop list is a legacy one (a name, a hex color, rgb(), hsl(), hwb()): one of a space of
+ * its own, a color-mix() or a relative color is not.
+ */
+static int
+gradient_stops_legacy(
+	const struct css_token *tokens,
+	size_t count)
+{
+	static const char *const spaces[] = { "color", "lab", "lch", "oklab", "oklch", "color-mix" };
+	size_t index;
+	size_t next;
+	size_t at;
+	int named;
+
+	/* Each function in the list. */
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type != CSS_TOKEN_FUNCTION)
+			continue;
+
+		/* A function of a color space. */
+		for (at = 0; at < sizeof(spaces) / sizeof(spaces[0]); at++) {
+			named = css_ident_equal(&tokens[index], spaces[at]);
+			if (named)
+				return 0;
+		}
+
+		/* A relative color, whose first argument is "from". */
+		next = index + 1U;
+		while (next < count && tokens[next].type == CSS_TOKEN_WHITESPACE)
+			next++;
+		if (next < count && tokens[next].type == CSS_TOKEN_IDENT) {
+			named = css_ident_equal(&tokens[next], "from");
+			if (named)
+				return 0;
+		}
+	}
+
+	/* Succeeded: all legacy. */
+	return 1;
+}
+
+/* Tells whether a value has a var(), env(), attr() or if(), whose result the text does not say. */
+static int
+gradient_values_dynamic(
+	const struct css_token *tokens,
+	size_t count)
+{
+	static const char *const names[] = { "var", "env", "attr", "if" };
+	size_t index;
+	size_t at;
+	int named;
+
+	/* Each function in the value. */
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type != CSS_TOKEN_FUNCTION)
+			continue;
+		for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
+			named = css_ident_equal(&tokens[index], names[at]);
+			if (named)
+				return 1;
+		}
+	}
+
+	/* None of them. */
+	return 0;
+}
+
+/* Finds the first comma outside any nested function or parenthesis; count when there is none. */
+static size_t
+gradient_first_comma(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	int depth;
+
+	/* Each token, counting the depth. */
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+			depth--;
+		if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0)
+			return index;
+	}
+
+	/* No comma. */
+	return count;
+}
+
+/*
+ * Rewrites the first argument of one gradient function (from its name through its closing parenthesis) when it has a
+ * method or an "ellipse" that two sizes make redundant: the text before it is appended and *copied moved past it.
+ */
+static int
+gradient_tidy_function(
+	const struct wb_units *source,
+	const struct css_token *tokens,
+	size_t count,
+	int kind,
+	size_t *copied,
+	struct wb_units *out,
+	int *rewritten)
+{
+	struct wb_units made;
+	char text[64];
+	size_t comma;
+	size_t first;
+	size_t last;
+	size_t index;
+	size_t after;
+	size_t from;
+	size_t to;
+	size_t next;
+	size_t length;
+	int space;
+	int hue;
+	int usual;
+	int named;
+	int method;
+	int redundant;
+	int legacy;
+	int depth;
+	int error;
+
+	/* The arguments stand between the function token and the closing parenthesis. */
+	if (count < 3U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return 0;
+	comma = gradient_first_comma(tokens + 1U, count - 2U) + 1U;
+	if (comma >= count - 1U)
+		return 0;
+
+	/* The first argument without the whitespace around it. */
+	first = 1U;
+	last = comma;
+	while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+		last--;
+	if (first == last)
+		return 0;
+
+	/* The method, "in" at the start or after the geometry, and the geometry that is left. */
+	method = 0;
+	space = CSS_COLOR_SPACE_SRGB;
+	hue = CSS_HUE_SHORTER;
+	from = first;
+	to = last;
+	depth = 0;
+	for (index = first; index < last; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && depth > 0)
+			depth--;
+		if (depth != 0 || tokens[index].type != CSS_TOKEN_IDENT)
+			continue;
+		named = css_ident_equal(&tokens[index], "in");
+		if (!named)
+			continue;
+		after = index;
+		error = css_color_method(tokens, last, &after, &space, &hue);
+		if (error != 0)
+			return 0;
+		method = 1;
+		if (index == first) {
+			from = after;
+			while (from < last && tokens[from].type == CSS_TOKEN_WHITESPACE)
+				from++;
+		} else {
+			to = index;
+			while (to > from && tokens[to - 1U].type == CSS_TOKEN_WHITESPACE)
+				to--;
+		}
+		break;
+	}
+
+	/* An "ellipse" of a radial gradient that two sizes already say. */
+	redundant = 0;
+	if (kind == CSS_GRADIENT_RADIAL)
+		redundant = gradient_ellipse_redundant(tokens, from, to);
+	if (!method && !redundant)
+		return 0;
+
+	/* The geometry, then the method when it is not the space the stops mix in by default. */
+	wb_units_init(&made);
+	error = gradient_tidy_geometry(source, tokens, from, to, redundant, &made);
+	if (error != 0)
+		goto done;
+	usual = CSS_COLOR_SPACE_SRGB;
+	legacy = gradient_stops_legacy(tokens + comma + 1U, count - comma - 2U);
+	if (!legacy)
+		usual = CSS_COLOR_SPACE_OKLAB;
+	text[0] = '\0';
+	if (method)
+		gradient_method_write(space, hue, usual, text, sizeof(text));
+	if (text[0] != '\0') {
+		length = made.length;
+		if (length != 0)
+			error = gradient_append_ascii(&made, " ");
+		if (error == 0)
+			error = gradient_append_ascii(&made, text);
+		if (error != 0)
+			goto done;
+	}
+
+	/* The text before the argument, the new argument, and past the old one (with its comma when nothing is left of it). */
+	error = wb_units_append(out, source->data + *copied, tokens[0].source_end - *copied);
+	if (error != 0)
+		goto done;
+	if (made.length != 0) {
+		error = wb_units_append(out, made.data, made.length);
+		if (error != 0)
+			goto done;
+		*copied = tokens[comma].source_start;
+	} else {
+		next = comma + 1U;
+		while (next < count - 1U && tokens[next].type == CSS_TOKEN_WHITESPACE)
+			next++;
+		*copied = tokens[next].source_start;
+	}
+	*rewritten = 1;
+
+done:
+	wb_units_release(&made);
+	return error;
+}
+
+/* Writes the words of a gradient's geometry, one space apart, leaving out "ellipse" when drop_ellipse is set. */
+static int
+gradient_tidy_geometry(
+	const struct wb_units *source,
+	const struct css_token *tokens,
+	size_t first,
+	size_t last,
+	int drop_ellipse,
+	struct wb_units *out)
+{
+	size_t index;
+	size_t length;
+	size_t start;
+	size_t end;
+	int named;
+	int error;
+
+	/* Each component, a function being one. */
+	for (index = first; index < last; index += length) {
+		length = 1U;
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		length = gradient_component(tokens + index, last - index);
+		if (drop_ellipse && tokens[index].type == CSS_TOKEN_IDENT) {
+			named = css_ident_equal(&tokens[index], "ellipse");
+			if (named)
+				continue;
+		}
+
+		/* A space between two words. */
+		if (out->length != 0) {
+			error = gradient_append_ascii(out, " ");
+			if (error != 0)
+				return error;
+		}
+
+		/* The component as it is written. */
+		start = tokens[index].source_start;
+		end = tokens[index + length - 1U].source_end;
+		error = wb_units_append(out, source->data + start, end - start);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the geometry. */
+	return 0;
+}
+
+/* Tells whether a radial gradient's geometry says "ellipse" beside two sizes, which make the word redundant. */
+static int
+gradient_ellipse_redundant(
+	const struct css_token *tokens,
+	size_t first,
+	size_t last)
+{
+	size_t index;
+	size_t length;
+	unsigned sizes;
+	int ellipse;
+	int named;
+
+	/* The words up to "at": the sizes are those that are not keywords. */
+	ellipse = 0;
+	sizes = 0;
+	for (index = first; index < last; index += length) {
+		length = 1U;
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		length = gradient_component(tokens + index, last - index);
+		if (tokens[index].type != CSS_TOKEN_IDENT) {
+			sizes++;
+			continue;
+		}
+		named = css_ident_equal(&tokens[index], "at");
+		if (named)
+			break;
+		named = css_ident_equal(&tokens[index], "ellipse");
+		if (named)
+			ellipse = 1;
+	}
+
+	/* Both are needed. */
+	if (ellipse && sizes == 2U)
+		return 1;
+
+	/* The word is needed. */
+	return 0;
+}
+
+/* Appends ASCII characters to UTF-16. */
+static int
+gradient_append_ascii(
+	struct wb_units *out,
+	const char *text)
+{
+	uint16_t unit;
+	int error;
+
+	/* Each character. */
+	for (; *text != '\0'; text++) {
+		unit = (unsigned char)*text;
+		error = wb_units_append(out, &unit, 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is appended. */
 	return 0;
 }

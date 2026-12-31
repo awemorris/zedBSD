@@ -307,6 +307,7 @@ static int style_valid(struct vm_realm *realm, const struct vm_string *name, con
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int quirks, int *valid);
 static int style_canonical_quirks(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_border_image(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_gradient(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3810,6 +3811,7 @@ style_canonical_value(
 		style_canonical_color_url,
 		style_canonical_case,
 		style_canonical_border_image,
+		style_canonical_gradient,
 		style_canonical_size,
 		style_canonical_whole,
 		style_canonical_list_style,
@@ -4303,6 +4305,67 @@ style_canonical_border_image(
 		return 0;
 	wb_units_init(&made);
 	status = css_border_image_tidy(name, value, &made, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_fixed_units(realm->heap, made.data, made.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&made);
+	return status;
+}
+
+/* Writes the gradients of an image property's value as they are serialized (css_gradient_tidy). */
+static int
+style_canonical_gradient(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const char *const images[] = {
+		"background-image", "background", "mask-image", "border-image-source", "list-style-image", "content"
+	};
+	static const char word[] = "gradient(";
+	struct wb_units made;
+	uint32_t at;
+	size_t index;
+	uint16_t unit;
+	int found;
+	int handled;
+	int named;
+	int status;
+
+	/* Only the properties that take an image. */
+	*out = value;
+	found = 0;
+	for (index = 0; index < sizeof(images) / sizeof(images[0]); index++) {
+		named = vm_string_equal_ascii(name, images[index]);
+		if (named)
+			found = 1;
+	}
+	if (!found || style_wide_keyword(value))
+		return 0;
+
+	/* Only a value with a gradient in it, in any letter case. */
+	found = 0;
+	index = 0;
+	for (at = 0; at < value->length && !found; at++) {
+		unit = vm_string_at(value, at);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (unsigned char)word[index])
+			index = 0;
+		if (unit == (unsigned char)word[index])
+			index++;
+		if (word[index] == '\0')
+			found = 1;
+	}
+	if (!found)
+		return 0;
+
+	/* The value as it is serialized. */
+	wb_units_init(&made);
+	status = css_gradient_tidy(value, &made, &handled);
 	if (status == 0 && handled) {
 		*out = vm_string_fixed_units(realm->heap, made.data, made.length);
 		if (*out == NULL)

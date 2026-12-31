@@ -3392,6 +3392,8 @@ struct css_whole {
 void css_whole_init(struct css_whole *whole);
 void css_whole_release(struct css_whole *whole);
 int css_border_image_tidy(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/* Writes the gradients of a declared value as they are serialized; *handled is 0 when the value stays as written. */
+int css_gradient_tidy(const struct vm_string *value, struct wb_units *out, int *handled);
 int css_whole_split(const struct vm_string *shorthand, const struct vm_string *value, int plain, struct css_whole *whole, int *found);
 int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
 int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
