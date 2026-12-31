@@ -15,6 +15,10 @@
  * other connections (Display Sink) receive one H.264 stream of the whole
  * desktop, scaled to the desktop's size.
  *
+ * With KEILAND_RDP_LOG set to 1 the thread writes lines about the
+ * connection's progress to stderr: stages and numbers only, never a name, an
+ * address, a certificate, a password or anything of the screen.
+ *
  * The server's certificate is judged after the TLS handshake and before the
  * user's name and password are sent.  The thread keeps the first cause that
  * ends it, sets ended and posts END.  Every wait watches the waker too, so
@@ -32,7 +36,9 @@
 #include <ssl/ssl.h>
 
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +73,14 @@
 #ifndef RDP_GRAPHICS_TIMEOUT_MS
 #define RDP_GRAPHICS_TIMEOUT_MS	20000
 #endif
+
+/* How often the numbers of the pictures are written when the lines are on; a test may shorten it. */
+#ifndef RDP_LOG_WINDOW_MS
+#define RDP_LOG_WINDOW_MS	10000
+#endif
+
+/* The longest diagnostic line, its prefix and newline included. */
+#define RDP_LOG_LINE		384U
 
 /* The surfaces that keep an H.264 decoder at once; the one used longest ago gives way. */
 #define RDP_SURFACE_DECODERS	4U
@@ -144,6 +158,12 @@ struct rdp_app_session {
 	size_t fb_cap;
 	uint32_t fb_w;
 	uint32_t fb_h;
+	uint32_t damage_left;		/* Under lock: the rectangle of fb changed since the window last took it, */
+	uint32_t damage_top;		/* its right and bottom edges outside it. */
+	uint32_t damage_right;
+	uint32_t damage_bottom;
+	int damage_any;			/* Under lock: the rectangle holds something. */
+	int damage_whole;		/* Under lock: all of fb is new to the window. */
 	uint32_t *scratch;
 	size_t scratch_cap;
 	int stop;
@@ -164,9 +184,19 @@ struct rdp_app_session {
 	int logon_sent;			/* The thread's: the logon's time limit runs. */
 	int reactivating;		/* The thread's: the reactivation's time limit runs. */
 	int graphics_waiting;		/* The thread's: the server has not agreed to the graphics. */
+	int log;			/* Set at start: the diagnostic lines are on. */
+	unsigned log_number;		/* The session's number among those with lines, from 1. */
+	int64_t log_due;		/* The thread's: when the next window of numbers ends. */
+	struct rdp_client_statistics log_shown;	/* The thread's: the numbers already written. */
 };
 
+/* The sessions started with diagnostic lines; only the UI thread starts sessions. */
+static unsigned sessions_logged;
+
 static void rdp_thread_entry(void *arg);
+static void session_log(const struct rdp_app_session *s, const char *format, ...);
+static void session_log_numbers(struct rdp_app_session *s);
+static void session_log_progress(struct rdp_app_session *s);
 static void session_run(struct rdp_app_session *s);
 static void session_receive(struct rdp_app_session *s);
 static void session_feed_failed(struct rdp_app_session *s, int feed_error);
@@ -186,6 +216,7 @@ static void decoder_take_pictures(struct media_decoder *decoder, struct media_fr
 static struct media_frame *decoder_last_picture(struct media_decoder *decoder, const uint8_t *data, size_t len);
 static int session_grow_scratch(struct rdp_app_session *s, size_t need);
 static int session_store_frame(struct rdp_app_session *s, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+static void session_store_damage(struct rdp_app_session *s, const uint32_t *pixels, size_t stride, uint32_t left, uint32_t top, uint32_t right, uint32_t bottom);
 static void session_on_avc_frame(void *user, uint32_t frame_id, uint16_t codec_id, const struct rdp_avc_stream *avc);
 static int session_on_gfx_avc(void *user, uint16_t surface_id, const uint8_t *data, size_t len, uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
 static void session_on_gfx_avc_release(void *user, uint16_t surface_id);
@@ -211,6 +242,7 @@ rdp_app_session_start(
 	struct rdp_app_session *s;
 	struct kl_thread_options opts;
 	const char *language;
+	const char *logging;
 	int differs;
 	int error;
 	if (app == NULL || window == NULL || target == NULL || out == NULL)
@@ -242,6 +274,17 @@ rdp_app_session_start(
 	language = kl_tr_language();
 	differs = strcmp(language, "ja");
 	s->keyboard_layout = differs == 0 ? 0x411U : 0U;
+
+	/* The diagnostic lines are on only when the variable is exactly "1". */
+	logging = getenv("KEILAND_RDP_LOG");
+	if (logging != NULL) {
+		differs = strcmp(logging, "1");
+		if (differs == 0) {
+			sessions_logged++;
+			s->log = 1;
+			s->log_number = sessions_logged;
+		}
+	}
 	memset(&opts, 0, sizeof(opts));
 	opts.run = rdp_thread_entry;
 	opts.argument = s;
@@ -465,6 +508,90 @@ rdp_app_session_copy_frame(
 }
 
 /*
+ * Copies what is new of the latest picture since the last take into pixels
+ * (width x height, the picture from the top left): all of the picture's place
+ * when whole is not 0 or the picture is new as a whole.
+ *
+ * Returns RDP_APP_FRAME_WHOLE or RDP_APP_FRAME_PART with *part the rectangle
+ * copied, or RDP_APP_FRAME_NONE, with *part unchanged, when nothing new is
+ * inside the window.  What was taken is not told again, so the caller keeps
+ * what it could not show.
+ */
+int
+rdp_app_session_take_frame(
+	struct rdp_app_session *session,
+	uint32_t *pixels,
+	uint32_t width,
+	uint32_t height,
+	int whole,
+	struct kl_rect *part)
+{
+	uint32_t left;
+	uint32_t top;
+	uint32_t right;
+	uint32_t bottom;
+	uint32_t y;
+	size_t need;
+	int valid;
+	int kind;
+
+	/* A session, a place for the pixels and one for the rectangle. */
+	if (session == NULL || pixels == NULL || part == NULL || width == 0U || height == 0U)
+		return RDP_APP_FRAME_NONE;
+
+	/* The frame is shared with the protocol thread. */
+	kind = RDP_APP_FRAME_NONE;
+	left = 0U;
+	top = 0U;
+	right = 0U;
+	bottom = 0U;
+	kl_mutex_lock(&session->lock);
+	valid = session_size_valid(session->fb_w, session->fb_h);
+	if (session->fb != NULL && valid != 0) {
+		need = (size_t)session->fb_w * (size_t)session->fb_h;
+		if (session->fb_cap >= need) {
+			/* The part of the picture that the window shows. */
+			right = session->fb_w < width ? session->fb_w : width;
+			bottom = session->fb_h < height ? session->fb_h : height;
+			if (whole != 0 || session->damage_whole != 0) {
+				kind = RDP_APP_FRAME_WHOLE;
+			} else if (session->damage_any != 0) {
+				/* What changed, cut to the window. */
+				left = session->damage_left;
+				top = session->damage_top;
+				if (session->damage_right < right)
+					right = session->damage_right;
+				if (session->damage_bottom < bottom)
+					bottom = session->damage_bottom;
+				if (left < right && top < bottom)
+					kind = RDP_APP_FRAME_PART;
+			}
+		}
+	}
+
+	/* The rows of the rectangle, at the same place in the window's pixels. */
+	if (kind != RDP_APP_FRAME_NONE) {
+		for (y = top; y < bottom; y++) {
+			memcpy(pixels + (size_t)y * width + left,
+			       session->fb + (size_t)y * session->fb_w + left,
+			       (size_t)(right - left) * sizeof(*pixels));
+		}
+		part->x = (int)left;
+		part->y = (int)top;
+		part->width = (int)(right - left);
+		part->height = (int)(bottom - top);
+	}
+
+	/* Taken: only what changes from now on is told by the next take. */
+	session->damage_any = 0;
+	session->damage_whole = 0;
+	kl_mutex_unlock(&session->lock);
+
+	/* Succeeded: what was copied, if anything. */
+	return kind;
+}
+
+/*
  * Reports the latest decoded framebuffer dimensions.  Returns 1 if a frame is ready.
  */
 int
@@ -495,15 +622,16 @@ rdp_thread_entry(
 	void *arg)
 {
 	struct rdp_app_session *s;
-	int stopping;
 
 	s = (struct rdp_app_session *)arg;
 	session_run(s);
 
-	/* A stop asked for is the cause when nothing else came first. */
-	stopping = session_stopped(s);
-	if (stopping != 0)
-		session_end(s, RDP_END_CANCELLED, 0U, NULL);
+	/*
+	 * Every path ends with a cause: a stop asked for when nothing else came
+	 * first, else a protocol failure that nothing above named.  It is kept
+	 * while the client can still count what it saw.
+	 */
+	session_end(s, RDP_END_PROTOCOL, 0U, NULL);
 
 	/* Leaves the protocol; the client erases its copy of the password. */
 	if (s->client != NULL) {
@@ -513,13 +641,139 @@ rdp_thread_entry(
 	}
 	OPENSSL_cleanse(s->target.password, sizeof(s->target.password));
 
-	/* Ended, with a cause on every path. */
+	/* Ended, with its cause kept. */
 	kl_mutex_lock(&s->lock);
-	if (s->end.reason == RDP_END_NONE)
-		s->end.reason = RDP_END_PROTOCOL;
 	s->ended = 1;
 	kl_mutex_unlock(&s->lock);
 	(void)kl_app_post(s->app, RDP_APP_POST_END, s);
+}
+
+/* Writes one diagnostic line with one call, when the lines are on. */
+static void
+session_log(
+	const struct rdp_app_session *s,
+	const char *format,
+	...)
+{
+	char line[RDP_LOG_LINE];
+	va_list arguments;
+	size_t length;
+
+	/* Nothing is formatted when the lines are off. */
+	if (s->log == 0)
+		return;
+
+	/* The prefix names the session only when the process has had more than one. */
+	if (s->log_number > 1U)
+		(void)snprintf(line, sizeof(line), "rdp[%u]: ", s->log_number);
+	else
+		(void)snprintf(line, sizeof(line), "rdp: ");
+
+	/* The line's own text, leaving room for the newline. */
+	length = strlen(line);
+	va_start(arguments, format);
+	(void)vsnprintf(line + length, sizeof(line) - length - 1U, format, arguments);
+	va_end(arguments);
+	length = strlen(line);
+	line[length] = '\n';
+	line[length + 1U] = '\0';
+
+	/* Succeeded: one call, so that lines of two threads do not mix. */
+	(void)fputs(line, stderr);
+}
+
+/* Writes the numbers that changed and that are told as soon as they are known. */
+static void
+session_log_numbers(
+	struct rdp_app_session *s)
+{
+	struct rdp_client_statistics statistics;
+
+	/* Reads them only for the lines. */
+	if (s->log == 0 || s->client == NULL)
+		return;
+	rdp_client_statistics(s->client, &statistics);
+
+	/* The sign-in's version. */
+	if (statistics.credssp_version != s->log_shown.credssp_version) {
+		session_log(s, "credssp server version %" PRIu32, statistics.credssp_version);
+		s->log_shown.credssp_version = statistics.credssp_version;
+	}
+
+	/* The graphics the server agreed to. */
+	if (statistics.caps_version != s->log_shown.caps_version) {
+		session_log(s, "graphics caps 0x%" PRIx32, statistics.caps_version);
+		s->log_shown.caps_version = statistics.caps_version;
+	}
+
+	/* The size of the output. */
+	if (statistics.output_width != s->log_shown.output_width ||
+	    statistics.output_height != s->log_shown.output_height) {
+		session_log(s, "output %" PRIu32 "x%" PRIu32, statistics.output_width, statistics.output_height);
+		s->log_shown.output_width = statistics.output_width;
+		s->log_shown.output_height = statistics.output_height;
+	}
+}
+
+/*
+ * Writes the new numbers, and once a window has passed, what came in it: the
+ * last surface made, the channel requests and the pictures by codec.
+ */
+static void
+session_log_progress(
+	struct rdp_app_session *s)
+{
+	struct rdp_client_statistics statistics;
+	const struct rdp_client_statistics *shown;
+	int64_t now;
+
+	/* The clock is read only for the lines. */
+	if (s->log == 0)
+		return;
+	session_log_numbers(s);
+	now = session_now();
+	if (now < s->log_due)
+		return;
+	s->log_due = now + RDP_LOG_WINDOW_MS;
+	rdp_client_statistics(s->client, &statistics);
+	shown = &s->log_shown;
+
+	/* Only the surface made last in the window is told. */
+	if (statistics.surfaces_created != shown->surfaces_created) {
+		session_log(s, "surface %" PRIu32 "x%" PRIu32, statistics.surface_width, statistics.surface_height);
+		s->log_shown.surfaces_created = statistics.surfaces_created;
+	}
+
+	/* The channel requests, as totals. */
+	if (statistics.channels_opened != shown->channels_opened ||
+	    statistics.channels_refused != shown->channels_refused) {
+		session_log(s, "channels opened %" PRIu32 " refused %" PRIu32,
+			    statistics.channels_opened, statistics.channels_refused);
+		s->log_shown.channels_opened = statistics.channels_opened;
+		s->log_shown.channels_refused = statistics.channels_refused;
+	}
+
+	/* A window without a frame has no line of pictures. */
+	if (statistics.frames == shown->frames)
+		return;
+	session_log(s, "frames %" PRIu64
+		    " h264 %" PRIu64 "/%" PRIu64 " clear %" PRIu64 "/%" PRIu64
+		    " rfx %" PRIu64 "/%" PRIu64 " planar %" PRIu64 "/%" PRIu64
+		    " raw %" PRIu64 "/%" PRIu64,
+		    statistics.frames - shown->frames,
+		    statistics.pictures[RDP_COUNT_AVC420] - shown->pictures[RDP_COUNT_AVC420],
+		    statistics.pixels[RDP_COUNT_AVC420] - shown->pixels[RDP_COUNT_AVC420],
+		    statistics.pictures[RDP_COUNT_CLEAR] - shown->pictures[RDP_COUNT_CLEAR],
+		    statistics.pixels[RDP_COUNT_CLEAR] - shown->pixels[RDP_COUNT_CLEAR],
+		    statistics.pictures[RDP_COUNT_RFX] - shown->pictures[RDP_COUNT_RFX],
+		    statistics.pixels[RDP_COUNT_RFX] - shown->pixels[RDP_COUNT_RFX],
+		    statistics.pictures[RDP_COUNT_PLANAR] - shown->pictures[RDP_COUNT_PLANAR],
+		    statistics.pixels[RDP_COUNT_PLANAR] - shown->pixels[RDP_COUNT_PLANAR],
+		    statistics.pictures[RDP_COUNT_RAW] - shown->pictures[RDP_COUNT_RAW],
+		    statistics.pixels[RDP_COUNT_RAW] - shown->pixels[RDP_COUNT_RAW]);
+	s->log_shown.frames = statistics.frames;
+	memcpy(s->log_shown.pictures, statistics.pictures, sizeof(statistics.pictures));
+	memcpy(s->log_shown.pixels, statistics.pixels, sizeof(statistics.pixels));
 }
 
 /* Connects, then runs the protocol until something ends the session. */
@@ -554,6 +808,10 @@ session_run(
 			return;
 		}
 	}
+
+	/* The first window of the numbers starts here. */
+	if (s->log != 0)
+		s->log_due = session_now() + RDP_LOG_WINDOW_MS;
 
 	/* The TCP connection, with its own reason when it fails. */
 	error = session_connect_tcp(s);
@@ -599,6 +857,7 @@ session_run(
 		cfg.server_name = NULL;
 	}
 	s->deadline = session_now() + RDP_TLS_TIMEOUT_MS;
+	session_log(s, "stage negotiate");
 	error = rdp_client_connect(s->client, &cfg);
 	OPENSSL_cleanse(s->target.password, sizeof(s->target.password));
 	if (error != RDP_OK) {
@@ -614,6 +873,7 @@ session_run(
 		session_drain_inputs(s);
 		if (s->disconnected != 0)
 			break;
+		session_log_progress(s);
 
 		/* A step that takes too long ends the session. */
 		timeout = RDP_POLL_MS;
@@ -711,6 +971,7 @@ session_receive(
 
 		session_watch_reactivation(s);
 		session_watch_graphics(s);
+		session_log_progress(s);
 
 		/* Records once credentials have been handed to the transport. */
 		sent = rdp_client_credentials_sent(s->client);
@@ -738,6 +999,7 @@ session_watch_reactivation(
 	if (ready != 0) {
 		if (s->reactivating != 0) {
 			s->reactivating = 0;
+			session_log(s, "stage active");
 			s->deadline = 0;
 			if (s->graphics_waiting != 0)
 				s->deadline = session_now() + RDP_GRAPHICS_TIMEOUT_MS;
@@ -746,6 +1008,7 @@ session_watch_reactivation(
 	}
 	if (s->reactivating == 0) {
 		s->reactivating = 1;
+		session_log(s, "stage reactivating");
 		s->deadline = session_now() + RDP_REACTIVATE_TIMEOUT_MS;
 	}
 }
@@ -763,6 +1026,7 @@ session_watch_graphics(
 	if (agreed == 0)
 		return;
 	s->graphics_waiting = 0;
+	session_log(s, "stage graphics");
 
 	/* A reactivation's time limit still runs when one is under way. */
 	if (s->reactivating == 0)
@@ -902,11 +1166,15 @@ session_end(
 	uint32_t error_info,
 	const char *fingerprint)
 {
+	struct rdp_client_statistics statistics;
 	int sent;
+	int first;
 
 	sent = s->client != NULL ? rdp_client_credentials_sent(s->client) : 0;
+	first = 0;
 	kl_mutex_lock(&s->lock);
 	if (s->end.reason == RDP_END_NONE) {
+		first = 1;
 		if (s->stop != 0) {
 			reason = RDP_END_CANCELLED;
 			error_info = 0U;
@@ -919,6 +1187,16 @@ session_end(
 			(void)snprintf(s->end.fingerprint, sizeof(s->end.fingerprint), "%s", fingerprint);
 	}
 	kl_mutex_unlock(&s->lock);
+
+	/* The last lines, only for the first cause; the fingerprint is not among them. */
+	if (first == 0 || s->log == 0)
+		return;
+	session_log_numbers(s);
+	rdp_client_statistics(s->client, &statistics);
+	session_log(s, "end %d info 0x%" PRIx32 " frames %" PRIu64, (int)reason, error_info, statistics.frames);
+
+	/* Nothing follows the end's line. */
+	s->log = 0;
 }
 
 /* Tells whether a stop was asked for. */
@@ -1017,6 +1295,7 @@ session_connect_tcp(
 	int error;
 
 	/* The name lookup cannot be interrupted; a stop is looked at after it. */
+	session_log(s, "stage resolve");
 	count = 0U;
 	error = kl_socket_resolve(s->target.host, s->target.port, KL_ADDRESS_ANY,
 				  KL_SOCKET_STREAM, addrs, 8U, &count);
@@ -1025,6 +1304,7 @@ session_connect_tcp(
 		return EHOSTUNREACH;
 	}
 
+	session_log(s, "stage connect");
 	reason = RDP_END_UNREACHABLE;
 	for (i = 0U; i < count; i++) {
 		stopping = session_stopped(s);
@@ -1162,6 +1442,10 @@ session_on_tls(
 
 	/* The connection's TLS state. */
 	s = (struct rdp_app_session *)user;
+	if (s->log != 0) {
+		session_log(s, "protocol 0x%" PRIx32, rdp_client_selected_protocol(s->client));
+		session_log(s, "stage tls");
+	}
 	s->ssl_ctx = rdp_tls_context_new();
 	if (s->ssl_ctx == NULL) {
 		session_end(s, RDP_END_MEMORY, 0U, NULL);
@@ -1241,6 +1525,7 @@ session_on_tls(
 	/* The protocol goes on over TLS; NLA and logon share this time limit. */
 	s->tls_active = 1;
 	s->deadline = session_now() + RDP_LOGON_TIMEOUT_MS;
+	session_log(s, "stage logon");
 	error = rdp_client_tls_established(s->client);
 	if (error != RDP_OK) {
 		session_feed_failed(s, error);
@@ -1270,6 +1555,7 @@ session_on_connected(
 	kl_mutex_lock(&s->lock);
 	s->connected = 1;
 	kl_mutex_unlock(&s->lock);
+	session_log(s, "stage connected");
 
 	/*
 	 * The desktop is here: no step's limit runs any more, except for the
@@ -1411,11 +1697,68 @@ session_store_frame(
 		       pixels + (size_t)y * stride,
 		       (size_t)width * sizeof(*s->fb));
 	}
+	s->damage_whole = 1;
 	kl_mutex_unlock(&s->lock);
 	(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
 
 	/* Succeeded: the window has the new frame. */
 	return 0;
+}
+
+/*
+ * Copies the changed rectangle of a picture of the frame's size into the
+ * frame that the window draws, adds it to what the window has not taken, and
+ * tells the window.
+ */
+static void
+session_store_damage(
+	struct rdp_app_session *s,
+	const uint32_t *pixels,
+	size_t stride,
+	uint32_t left,
+	uint32_t top,
+	uint32_t right,
+	uint32_t bottom)
+{
+	size_t length;
+	uint32_t y;
+
+	/* The rectangle never reaches outside the frame. */
+	if (right > s->fb_w)
+		right = s->fb_w;
+	if (bottom > s->fb_h)
+		bottom = s->fb_h;
+	if (left >= right || top >= bottom)
+		return;
+
+	/* Only the rectangle's rows change in the frame shared with the UI thread. */
+	length = (size_t)(right - left) * sizeof(*s->fb);
+	kl_mutex_lock(&s->lock);
+	for (y = top; y < bottom; y++) {
+		memcpy(s->fb + (size_t)y * s->fb_w + left,
+		       pixels + (size_t)y * stride + left,
+		       length);
+	}
+
+	/* What the window has not taken yet grows to hold this rectangle too. */
+	if (s->damage_any == 0) {
+		s->damage_left = left;
+		s->damage_top = top;
+		s->damage_right = right;
+		s->damage_bottom = bottom;
+		s->damage_any = 1;
+	} else {
+		if (left < s->damage_left)
+			s->damage_left = left;
+		if (top < s->damage_top)
+			s->damage_top = top;
+		if (right > s->damage_right)
+			s->damage_right = right;
+		if (bottom > s->damage_bottom)
+			s->damage_bottom = bottom;
+	}
+	kl_mutex_unlock(&s->lock);
+	(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
 }
 
 /* Decodes an incoming H.264 AVC frame via libmedia and notifies UI. */
@@ -1560,7 +1903,7 @@ session_on_gfx_avc_release(
 	}
 }
 
-/* Shows the whole screen at the end of a frame; the protocol acknowledges it. */
+/* Shows what changed of the screen at the end of a frame; the protocol acknowledges it. */
 static int
 session_on_gfx_frame(
 	void *user,
@@ -1571,18 +1914,35 @@ session_on_gfx_frame(
 	uint32_t height)
 {
 	struct rdp_app_session *s;
+	uint32_t left;
+	uint32_t top;
+	uint32_t right;
+	uint32_t bottom;
+	int changed;
 	int error;
 
-	/* An old picture is never kept on screen: without memory the session ends. */
+	/* The first picture, or one of another size, is taken whole (only this thread changes the frame). */
 	UNUSED_PARAMETER(frame_id);
 	s = (struct rdp_app_session *)user;
-	error = session_store_frame(s, pixels, stride, width, height);
-	if (error != 0) {
-		session_end(s, RDP_END_MEMORY, 0U, NULL);
-		return RDP_ERR_NOMEM;
+	if (s->fb == NULL || s->fb_w != width || s->fb_h != height) {
+		/* An old picture is never kept on screen: without memory the session ends. */
+		error = session_store_frame(s, pixels, stride, width, height);
+		if (error != 0) {
+			session_end(s, RDP_END_MEMORY, 0U, NULL);
+			return RDP_ERR_NOMEM;
+		}
+
+		/* Succeeded: the window has all of the new frame. */
+		return RDP_OK;
 	}
 
-	/* Succeeded: the window has the new frame. */
+	/* A frame that changed nothing leaves the window as it is. */
+	changed = rdp_client_frame_damage(s->client, &left, &top, &right, &bottom);
+	if (!changed)
+		return RDP_OK;
+
+	/* Succeeded: the window has what changed. */
+	session_store_damage(s, pixels, stride, left, top, right, bottom);
 	return RDP_OK;
 }
 

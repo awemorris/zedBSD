@@ -801,6 +801,8 @@ vkvideo_decode(
 			output->colour = MEDIA_COLOUR_709;
 		else if (vui->matrix_coefficients == 9U || vui->matrix_coefficients == 10U)
 			output->colour = MEDIA_COLOUR_2020;
+		else if (vui->matrix_coefficients == 5U || vui->matrix_coefficients == 6U)
+			output->colour = MEDIA_COLOUR_601;
 	}
 
 	/* Use the earlier field order as the progressive picture's presentation sort key. */

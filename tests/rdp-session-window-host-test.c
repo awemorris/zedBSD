@@ -8,8 +8,8 @@
 /*
  * Works one Remote Desktop connection window on the host: the window's own
  * source with the compositor's side, the cards and the session stood in for,
- * given keys as a user would give them, and what it sent to the server and
- * asked of the compositor read back.
+ * given keys as a user would give them, and what it sent to the server, drew
+ * and asked of the compositor read back.
  *
  *   rdp-session-window-host-test
  */
@@ -21,6 +21,9 @@
 
 #define SCREEN_WIDTH	1920U
 #define SCREEN_HEIGHT	1080U
+
+/* The colour the stand-in session draws the picture in. */
+#define PICTURE_COLOUR	0xff123456U
 
 #define KEY_A		30U
 #define KEY_ALT		56U
@@ -70,6 +73,21 @@ static struct {
 	int framed;			/* The server's picture has come. */
 	struct sent_key keys[64];
 	unsigned key_count;
+
+	/* The pictures: what the next take says is new, and what was shown. */
+	uint32_t present_mode;		/* The window's options.present. */
+	uint32_t picture_width;
+	uint32_t picture_height;
+	int next_kind;			/* RDP_APP_FRAME_* of the next take that is not asked for all. */
+	struct kl_rect next_part;
+	int taken_whole;		/* The last take's whole argument. */
+	unsigned takes;
+	int present_error;		/* What the next present returns, once. */
+	unsigned presents;		/* Picture presents (by parts). */
+	unsigned present_count;		/* The parts of the last one. */
+	struct kl_rect present_part;
+	unsigned cards;			/* Whole presents of a card. */
+	unsigned resizes_asked;		/* kl_window_present_resize calls. */
 } seen;
 
 static char window_storage;
@@ -140,7 +158,7 @@ struct kl_window *
 kl_app_window_create(struct kl_app *kl, const struct kl_window_options *options)
 {
 	(void)kl;
-	(void)options;
+	seen.present_mode = options->present;
 	return (struct kl_window *)&window_storage;
 }
 
@@ -155,6 +173,7 @@ int
 kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height)
 {
 	(void)window;
+	seen.resizes_asked++;
 	*width = seen.width;
 	*height = seen.height;
 	return 0;
@@ -166,7 +185,26 @@ kl_window_present(struct kl_window *window, const uint32_t *pixels, size_t strid
 	(void)window;
 	(void)pixels;
 	(void)stride;
+	seen.cards++;
 	return 0;
+}
+
+int
+kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, size_t stride, const struct kl_rect *parts, unsigned count)
+{
+	int error;
+
+	(void)window;
+	(void)pixels;
+	(void)stride;
+	seen.presents++;
+	seen.present_count = count;
+	memset(&seen.present_part, 0, sizeof(seen.present_part));
+	if (count != 0U)
+		seen.present_part = parts[0];
+	error = seen.present_error;
+	seen.present_error = 0;
+	return error;
 }
 
 void
@@ -331,13 +369,34 @@ rdp_app_session_request_resize(struct rdp_app_session *session, uint32_t width, 
 }
 
 int
-rdp_app_session_copy_frame(struct rdp_app_session *session, uint32_t *pixels, uint32_t width, uint32_t height)
+rdp_app_session_take_frame(struct rdp_app_session *session, uint32_t *pixels, uint32_t width, uint32_t height, int whole, struct kl_rect *part)
 {
+	int kind;
+	int x;
+	int y;
+
 	(void)session;
-	(void)pixels;
-	(void)width;
-	(void)height;
-	return 0;
+	seen.takes++;
+	seen.taken_whole = whole;
+	kind = seen.next_kind;
+	seen.next_kind = RDP_APP_FRAME_NONE;
+	if (whole)
+		kind = RDP_APP_FRAME_WHOLE;
+	if (kind == RDP_APP_FRAME_NONE)
+		return kind;
+	if (kind == RDP_APP_FRAME_WHOLE) {
+		part->x = 0;
+		part->y = 0;
+		part->width = (int)(seen.picture_width < width ? seen.picture_width : width);
+		part->height = (int)(seen.picture_height < height ? seen.picture_height : height);
+	} else {
+		*part = seen.next_part;
+	}
+	for (y = part->y; y < part->y + part->height; y++) {
+		for (x = part->x; x < part->x + part->width; x++)
+			pixels[(size_t)y * width + (size_t)x] = PICTURE_COLOUR;
+	}
+	return kind;
 }
 
 int
@@ -421,6 +480,8 @@ reset(void)
 	memset(&seen, 0, sizeof(seen));
 	seen.width = 1280U;
 	seen.height = 720U;
+	seen.picture_width = 640U;
+	seen.picture_height = 480U;
 }
 
 /* The server's first frame arrives. */
@@ -771,6 +832,149 @@ test_replaced(void)
 	window_free();
 }
 
+/* The server has a new picture, of which this rectangle changed. */
+static void
+change(int x, int y, int width, int height)
+{
+	seen.next_kind = RDP_APP_FRAME_PART;
+	seen.next_part.x = x;
+	seen.next_part.y = y;
+	seen.next_part.width = width;
+	seen.next_part.height = height;
+	rdp_session_window_post(&app, RDP_APP_POST_FRAME, &session_storage);
+}
+
+/* The pixel the window keeps at a place. */
+static uint32_t
+pixel(uint32_t x, uint32_t y)
+{
+	return current->pixels[(size_t)y * current->width + x];
+}
+
+/* The last present was of this one rectangle. */
+static void
+check_part(int x, int y, int width, int height, const char *what)
+{
+	check(seen.present_count == 1U && seen.present_part.x == x && seen.present_part.y == y &&
+	      seen.present_part.width == width && seen.present_part.height == height, what);
+}
+
+/* A window of the desktop's GPU shows what changed, and all of it when its pixels are new. */
+static void
+test_picture(void)
+{
+	reset();
+	window_open("secret");
+	check(seen.present_mode == KL_PRESENT_VULKAN, "the window asks for the GPU");
+	rdp_session_windows_draw(&app);
+	check(seen.cards == 1U && seen.presents == 0U, "the card is shown whole");
+
+	/* The first picture after the card: all of the window, the ground to the right and below. */
+	picture_come();
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 1U && seen.present_count == 0U, "all of the window after the card");
+	check(seen.taken_whole == 1, "all of the picture is taken");
+	check(pixel(0U, 0U) == PICTURE_COLOUR && pixel(639U, 479U) == PICTURE_COLOUR, "the picture");
+	check(pixel(640U, 0U) == SESSION_GROUND && pixel(1279U, 479U) == SESSION_GROUND, "the ground to the right");
+	check(pixel(0U, 480U) == SESSION_GROUND && pixel(1279U, 719U) == SESSION_GROUND, "the ground below");
+
+	/* A rectangle changes: that rectangle alone. */
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 2U && seen.taken_whole == 0, "a change is shown");
+	check_part(10, 20, 8, 16, "by its rectangle");
+
+	/* A post with nothing new in the window shows nothing. */
+	seen.next_kind = RDP_APP_FRAME_NONE;
+	rdp_session_window_post(&app, RDP_APP_POST_FRAME, &session_storage);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 2U, "nothing new is not shown");
+
+	/* A larger server screen: all of the window, the ground around it. */
+	seen.picture_width = 800U;
+	seen.picture_height = 600U;
+	seen.next_kind = RDP_APP_FRAME_WHOLE;
+	rdp_session_window_post(&app, RDP_APP_POST_FRAME, &session_storage);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 3U && seen.present_count == 0U, "all of a new size");
+	check(pixel(799U, 599U) == PICTURE_COLOUR && pixel(800U, 0U) == SESSION_GROUND &&
+	      pixel(0U, 600U) == SESSION_GROUND, "the ground around the new size");
+
+	/* The window's own new size: all of it. */
+	configure(0, 1000U, 700U);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 4U && seen.present_count == 0U && seen.taken_whole == 1, "all after a resize");
+
+	/* The theme: all of it. */
+	rdp_session_windows_mark(&app);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 5U && seen.present_count == 0U && seen.taken_whole == 1, "all after the theme");
+	window_free();
+}
+
+/* A frame that was not shown is not lost. */
+static void
+test_present_failures(void)
+{
+	unsigned resizes;
+
+	reset();
+	window_open("secret");
+	picture_come();
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 1U, "the first picture");
+
+	/* The compositor holds every buffer: kept, and not drawn again before its events. */
+	seen.present_error = EBUSY;
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 2U && current->dirty == 1, "busy, one try");
+
+	/* Another change before the next try: the rectangle around both. */
+	change(100, 200, 16, 8);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 3U, "tried again");
+	check_part(10, 20, 106, 188, "with both changes");
+
+	/* Nothing new after a busy present: the kept rectangle still goes. */
+	seen.present_error = EBUSY;
+	change(1, 2, 3, 4);
+	rdp_session_windows_draw(&app);
+	seen.next_kind = RDP_APP_FRAME_NONE;
+	current->dirty = 1;
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 5U, "tried again with nothing new");
+	check_part(1, 2, 3, 4, "with the kept rectangle");
+
+	/* A whole frame that was busy stays whole. */
+	seen.present_error = EBUSY;
+	seen.next_kind = RDP_APP_FRAME_WHOLE;
+	rdp_session_window_post(&app, RDP_APP_POST_FRAME, &session_storage);
+	rdp_session_windows_draw(&app);
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 7U && seen.present_count == 0U && seen.taken_whole == 1, "a busy whole frame stays whole");
+
+	/* A swapchain out of date: the size is taken again and all of it drawn. */
+	resizes = seen.resizes_asked;
+	seen.present_error = EAGAIN;
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 8U && seen.resizes_asked == resizes + 1U && current->dirty == 1, "out of date resizes");
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 9U && seen.present_count == 0U && seen.taken_whole == 1, "and draws all of it");
+
+	/* Another error draws all of it at the next post, without trying at once. */
+	seen.present_error = EIO;
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 10U && current->dirty == 0, "an error is not tried at once");
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 11U && seen.present_count == 0U, "all of it at the next post");
+	window_free();
+}
+
 int
 main(void)
 {
@@ -779,6 +983,8 @@ main(void)
 	test_fullscreen();
 	test_leave();
 	test_replaced();
+	test_picture();
+	test_present_failures();
 
 	if (failures != 0) {
 		printf("rdp-session-window: FAIL (%d)\n", failures);

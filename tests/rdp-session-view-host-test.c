@@ -542,6 +542,17 @@ kl_window_present(struct kl_window *window, const uint32_t *pixels_in, size_t st
 	return 0;
 }
 
+int
+kl_window_present_parts(struct kl_window *window, const uint32_t *pixels_in, size_t stride, const struct kl_rect *parts, unsigned count)
+{
+	(void)window;
+	(void)pixels_in;
+	(void)stride;
+	(void)parts;
+	(void)count;
+	return 0;
+}
+
 void
 kl_window_text_input(struct kl_window *window, int enabled)
 {
@@ -583,6 +594,49 @@ rdp_store_known_save(const char *folder, const char *host, uint16_t port, const 
 	(void)port;
 	(void)fingerprint;
 	return 0;
+}
+
+void
+kl_window_set_fullscreen(struct kl_window *window, int fullscreen)
+{
+	(void)window;
+	(void)fullscreen;
+}
+
+int
+kl_window_fullscreen(const struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+int
+kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count)
+{
+	(void)window;
+	(void)entries;
+	(void)count;
+	return 0;
+}
+
+int
+kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned state)
+{
+	(void)window;
+	(void)action;
+	(void)state;
+	return 0;
+}
+
+unsigned
+rdp_key_substitute(uint32_t evdev_code, int ctrl, int alt, int shift, struct rdp_key_step steps[RDP_KEY_STEPS_MAX])
+{
+	(void)evdev_code;
+	(void)ctrl;
+	(void)alt;
+	(void)shift;
+	(void)steps;
+	return 0U;
 }
 
 int
@@ -658,13 +712,15 @@ rdp_app_session_request_resize(struct rdp_app_session *session, uint32_t width, 
 }
 
 int
-rdp_app_session_copy_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height)
+rdp_app_session_take_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height, int whole, struct kl_rect *part)
 {
 	(void)session;
 	(void)dst;
 	(void)width;
 	(void)height;
-	return 0;
+	(void)whole;
+	(void)part;
+	return RDP_APP_FRAME_NONE;
 }
 
 int
