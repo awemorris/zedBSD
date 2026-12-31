@@ -39,6 +39,9 @@ cat > "$work/page.html" <<'HTML'
   #rooted { animation-timeline: scroll(root); }
   #idle { animation-timeline: scroll(); }
   #held { animation-timeline: scroll(); }
+  #self { animation-timeline: scroll(self); }
+  #still { margin-top: 50px; animation-timeline: view(); }
+  #empty { height: 0; animation-timeline: view(50px); }
   #change { animation-timeline: scroll(); }
   #timed { animation: k linear 100s; }
 </style>
@@ -48,6 +51,9 @@ cat > "$work/page.html" <<'HTML'
 <div class="scroller" id="s4"><div class="before"></div><div class="s" id="subject"><div class="box" id="follow"></div></div><div class="after"></div></div>
 <div class="scroller" id="s5"><div class="box" id="none"></div><div class="box" id="unknown"></div><div class="tall"></div></div>
 <div class="box" id="rooted"></div>
+<div class="box" id="self"></div>
+<div class="scroller" id="s9"><div class="box" id="still"></div></div>
+<div class="scroller" id="s10"><div class="box" id="empty"></div></div>
 <div class="scroller" id="s6"><div class="box" id="idle"></div><div id="grow"></div></div>
 <div class="scroller" id="s7"><div class="box" id="held"></div><div class="tall"></div></div>
 <div class="scroller" id="s8"><div class="box" id="change"></div><div class="tall"></div></div>
@@ -128,6 +134,14 @@ function anim(id) { return $(id).getAnimations()[0]; }
 	check('named view class', follow.timeline instanceof ViewTimeline, true);
 	check('named view subject', follow.timeline.subject === $('subject'), true);
 	percent('named view time', follow.currentTime, 50);
+
+	/* view() on a scroller with no overflow: the subject's way is 140px, from 50px before the top; a way of no length is inactive. */
+	percent('view() without overflow', anim('still').currentTime, 35.714);
+	check('view() of no length', anim('empty').currentTime, null);
+
+	/* scroll(self) of an element that does not scroll: inactive, the element its source. */
+	check('self source', anim('self').timeline.source === $('self'), true);
+	check('self time', anim('self').currentTime, null);
 
 	/* The root scroller. */
 	check('root source', anim('rooted').timeline.source === document.scrollingElement, true);

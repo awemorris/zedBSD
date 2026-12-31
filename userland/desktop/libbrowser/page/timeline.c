@@ -154,31 +154,46 @@ int
 page_timelines_settle(
 	struct page *page)
 {
+	int relayout;
+
+	/* Only a page with a clock on a scroll timeline. */
+	if (page->window == NULL)
+		return 0;
+	relayout = page_timelines_settle_clocks(page);
+
+	/* The timelines scripts hold are sampled on this layout too. */
+	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
+		relayout = 1;
+	return relayout;
+}
+
+/*
+ * Samples the clocks of the page's CSS animations on progress timelines after
+ * a layout, one a script forced too (a script's question of an animation is
+ * then answered from it).  Returns 1 when one more layout is wanted.
+ */
+int
+page_timelines_settle_clocks(
+	struct page *page)
+{
 	struct page_timeline_view view;
 	struct page_snap_view lent;
 	int relayout;
 	int borrowed;
 
-	/* Only a page with a clock on a scroll timeline. */
-	if (page->window == NULL)
+	if (page->motions == NULL || css_motions_timelines(page->motions) == 0U)
+		return 0;
+	memset(&view, 0, sizeof(view));
+	view.page = page;
+	view.window = page->window;
+	view.table = &page->timelines;
+	view.serial = page->layout_serial;
+	borrowed = page_timelines_lend(page, page->document, &view, &lent);
+	if (!borrowed)
 		return 0;
 	relayout = 0;
-	if (page->motions != NULL && css_motions_timelines(page->motions) != 0U) {
-		memset(&view, 0, sizeof(view));
-		view.page = page;
-		view.window = page->window;
-		view.table = &page->timelines;
-		view.serial = page->layout_serial;
-		borrowed = page_timelines_lend(page, page->document, &view, &lent);
-		if (!borrowed)
-			return 0;
-		css_motions_timelines_sample(page->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
-		page_snap_return(page, &lent);
-	}
-
-	/* The timelines scripts hold are sampled on this layout too. */
-	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
-		relayout = 1;
+	css_motions_timelines_sample(page->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
+	page_snap_return(page, &lent);
 	return relayout;
 }
 
@@ -667,13 +682,13 @@ page_timeline_find(
 	if (measured == NULL)
 		return;
 
-	/* A view timeline runs from where its subject enters what is seen to where it leaves, on a scroller that scrolls. */
+	/* A view timeline runs from where its subject enters what is seen to where it leaves, also on a scroller with no overflow. */
 	sign = state->range < 0.0 ? -1.0 : 1.0;
 	state->scroll_length = fabs(state->range);
 	found = page_timeline_edges(view, &subject, measured, insets, zoom, state);
 	length = state->edge[3] - state->edge[0];
 	state->origin = sign * state->edge[0];
-	state->range = found && state->scroll_length > 0.01 && length > 0.01 ? sign * length : 0.0;
+	state->range = found && length > 0.01 ? sign * length : 0.0;
 }
 
 /* Where an element stands: its first box, or for a shape drawn in an svg's picture its svg's.  Returns 0 without either. */

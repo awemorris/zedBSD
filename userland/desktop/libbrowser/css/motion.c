@@ -5417,7 +5417,8 @@ motion_fill_clock_listed(
 	item->timeline = state->number;
 	item->timeline_kind = state->named;
 	item->timeline_axis = state->axis;
-	item->source = state->source;
+	/* scroll(self)'s source is the element, whether or not it scrolls. */
+	item->source = state->use.kind == CSS_TIMELINE_SCROLL && state->use.scroller == CSS_TIMELINE_SELF ? record->element : state->source;
 	item->source_document = state->document;
 	item->subject = state->use.kind == CSS_TIMELINE_VIEW ? record->element : state->subject;
 	item->percent = state->sampled && state->active ? state->percent : NAN;
