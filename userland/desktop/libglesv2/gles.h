@@ -614,10 +614,16 @@ struct gles_query {
 
 /*
  * A fence sync (glFenceSync): the frame being recorded when it was made,
- * in the context's list of them.
+ * in the context's list of them.  One made on a surface of unwaited swaps
+ * also names that surface and the submission that carries what came
+ * before it, whose fence answers it.
  */
 struct gles_sync {
 	uint64_t frame;
+
+	/* The surface (only compared, never followed), NULL for any other; the number of its submission. */
+	const struct zegl_surface *surface;
+	uint64_t submit;
 	struct gles_sync *next;
 };
 
@@ -652,6 +658,19 @@ struct gles_memory {
 };
 
 /*
+ * A box of a level's texels (its end excluded), in x, y and z, the slices
+ * of a 3D texture or the layers of an array; empty while x0 >= x1.
+ */
+struct gles_dirty {
+	uint32_t x0;
+	uint32_t y0;
+	uint32_t z0;
+	uint32_t x1;
+	uint32_t y1;
+	uint32_t z1;
+};
+
+/*
  * A 2D texture, a cube map, a 3D texture or a 2D array texture: its levels
  * on the CPU, its sampling state, and the device image made from the
  * levels (a cube map's has six layers, a 2D array's a layer per layer, a
@@ -677,10 +696,29 @@ struct gles_texture {
 	int immutable;
 	GLint immutable_levels;
 
-	/* Nonzero when the levels changed since the image was made. */
+	/* Nonzero when the levels changed so that the image is to be made again. */
 	int dirty;
 
-	/* The device image, its memory and view, how many levels it has, the frame that last sampled it, and its format. */
+	/*
+	 * The texels changed since the image was written, a box a level (face
+	 * * GLES_LEVELS + level), which are copied into the image before its
+	 * next use; and the next texture with such boxes (state->updated).
+	 */
+	struct gles_dirty boxes[GLES_FACES * GLES_LEVELS];
+	int partial;
+	struct gles_texture *next_updated;
+
+	/*
+	 * The surface whose frame last recorded a use of the image (only
+	 * compared, never followed) and how many submissions it had made then;
+	 * and the frame of an earlier use on another surface, whose recording
+	 * may still be waiting to be submitted.
+	 */
+	const struct zegl_surface *use_surface;
+	uint64_t use_submit;
+	uint64_t spread;
+
+	/* The device image, its memory and view, how many levels it has, the frame that last used it, and its format. */
 	VkImage image;
 	VkDeviceMemory memory;
 	VkImageView view;
@@ -2090,10 +2128,16 @@ struct gles_state {
 	/* The window surface whose presented frame may still run (only compared, never followed: a closed surface waited for its frames). */
 	const struct zegl_surface *flight;
 
+	/* The frame in which a glFlush last left a submission running (a surface of unwaited swaps), 0 for none. */
+	uint64_t flushed_frame;
+
 	/* The upload command buffer, its pool and fence. */
 	VkCommandPool upload_pool;
 	VkCommandBuffer upload;
 	VkFence upload_fence;
+
+	/* The textures with changed boxes not yet copied into their images. */
+	struct gles_texture *updated;
 
 	/* The stream memory, the descriptor pools and the garbage of the frames not yet done. */
 	struct gles_chunk *chunks;
@@ -2236,6 +2280,7 @@ uint32_t gles_memory_type(struct gles_state *state, uint32_t bits, VkMemoryPrope
 int gles_device_buffer(struct gles_state *state, size_t size, VkBufferUsageFlags usage, VkBuffer *buffer, VkDeviceMemory *memory, void **mapped);
 void *gles_stream(struct gles_state *state, size_t size, size_t alignment, VkBuffer *buffer, VkDeviceSize *offset);
 void *gles_stream_read(struct gles_state *state, size_t size, size_t alignment, VkBuffer *buffer, VkDeviceSize *offset);
+void *gles_staging(struct gles_state *state, size_t size, size_t alignment, VkBuffer *buffer, VkDeviceSize *offset, VkDeviceMemory *memory);
 void gles_throw_away(struct gles_state *state, VkBuffer buffer, VkImage image, VkImageView view, VkDeviceMemory memory);
 void gles_garbage_keep(struct gles_state *state, const struct gles_garbage *objects);
 void gles_garbage_destroy(struct gles_state *state, const struct gles_garbage *objects);
@@ -2253,6 +2298,9 @@ int gles_upload_end(struct gles_state *state);
 
 /* texture.c: textures, samplers and sampler objects. */
 int gles_texture_sync(struct gles_state *state, struct gles_texture *texture);
+void gles_texture_used(struct gles_state *state, struct gles_texture *texture);
+void gles_texture_touch(struct gles_state *state, struct gles_texture *texture, uint32_t face, uint32_t level, const struct gles_dirty *box);
+void gles_textures_update(struct gles_state *state);
 int gles_texture_complete(struct gles_texture *texture, const struct gles_sampling *sampling);
 int gles_texture_reads_stencil(const struct gles_texture *texture);
 VkImageView gles_texture_stencil_view(struct gles_state *state, struct gles_texture *texture);
@@ -2353,6 +2401,7 @@ void gles_queries_draw(struct gles_state *state, const struct gles_target *targe
 void gles_queries_suspend(struct gles_state *state);
 void gles_queries_release(struct gles_state *state);
 int gles_frame_wait(struct zegl_context *context, struct gles_state *state, uint64_t frame);
+int gles_frame_cut(struct zegl_context *context, struct gles_state *state, int wait);
 void gles_query_primitives(struct gles_state *state, GLuint stream, GLuint primitives);
 void gles_query_generated(struct gles_state *state, GLuint stream, GLuint primitives);
 int gles_queries_generating(const struct gles_state *state);

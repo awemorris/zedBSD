@@ -43,7 +43,6 @@ struct wgsl_argument {
 
 static void call_argument(struct wgsl_emitter *emitter, uint32_t node, uint32_t parameter, struct wgsl_argument *argument);
 static void call_parameter(struct wgsl_emitter *emitter, uint32_t parameter, const struct wgsl_argument *argument);
-static uint32_t call_handle(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t call_kind(const struct wgsl_emitter *emitter, uint32_t parameter);
 static int call_returns_early(const struct wgsl_emitter *emitter, uint32_t function);
 
@@ -71,7 +70,7 @@ wgsl_emit_call(
 	expression = &nodes[node];
 	function = emitter->checked->names.targets[expression->a];
 	if ((function & WGSL_TARGET_PREDECLARED) != 0U || nodes[function].kind != WGSL_NODE_FUNCTION)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* What the arguments of this call give, kept for the call node: no call is evaluated within itself. */
 	arguments = emitter->arguments[node];
@@ -288,7 +287,7 @@ call_argument(
 	if (kind == WGSL_TYPE_POINTER)
 		wgsl_emit_path(emitter, node, &argument->path);
 	else if (kind >= WGSL_TYPE_SAMPLER)
-		argument->handle = call_handle(emitter, node);
+		argument->handle = wgsl_emit_handle(emitter, node);
 	else
 		argument->value = wgsl_emit_value(emitter, node);
 }
@@ -323,9 +322,12 @@ call_parameter(
 	*path = argument->path;
 }
 
-/* The module variable a texture or a sampler argument is: the variable named, or the parameter's. */
-static uint32_t
-call_handle(
+/*
+ * Gives the module variable a texture or a sampler argument is: the variable
+ * named, or what the parameter named was given.
+ */
+uint32_t
+wgsl_emit_handle(
 	struct wgsl_emitter *emitter,
 	uint32_t node)
 {
@@ -334,17 +336,17 @@ call_handle(
 
 	/* A handle is only ever a name. */
 	if (emitter->tree->nodes[node].kind != WGSL_NODE_NAME)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	target = emitter->checked->names.targets[node];
 	if ((target & WGSL_TARGET_PREDECLARED) != 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* A module variable is itself; a parameter is what its own caller gave. */
 	kind = emitter->tree->nodes[target].kind;
 	if (kind == WGSL_NODE_VAR)
 		return target;
 	if (kind != WGSL_NODE_PARAMETER || emitter->handles[target] == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the variable the caller's caller gave. */
 	return emitter->handles[target];

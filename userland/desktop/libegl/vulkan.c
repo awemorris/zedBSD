@@ -26,7 +26,13 @@
  * A pbuffer has one colour image and no Vulkan surface: its frame needs
  * no acquire and its swap no present.  Its image rests as a colour
  * attachment, and a frame's first pass loads what the frame before drew
- * unless it is a whole clear.
+ * unless it is a whole clear.  Its swap waits for its submission, but a
+ * pbuffer made with EGL_UNWAITED_SWAP_ZEDBSD leaves it to run, as a
+ * window's present does, and its fences are asked without waiting.
+ *
+ * A slot also has a prelude, a command buffer submitted just before the
+ * frame's: libGLESv2 records into it the texture uploads that what the
+ * frame records after them may read, without ending a render pass.
  */
 
 #include "zegl.h"
@@ -37,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* How long one frame may take on the GPU, in nanoseconds. */
 #define ZEGL_TIMEOUT		10000000000ULL
@@ -49,8 +56,14 @@ static EGLint vulkan_pbuffer_image(struct zegl_surface *surface);
 static void vulkan_pbuffer_layouts(struct zegl_surface *surface);
 static EGLint vulkan_frame_objects(struct zegl_surface *surface);
 static EGLint vulkan_pass(struct zegl_surface *surface, VkFormat format, VkAttachmentLoadOp load, VkRenderPass *pass);
-static EGLint vulkan_submit(struct zegl_surface *surface, int present);
+static EGLint vulkan_submit(struct zegl_surface *surface, int present, int wait);
+static EGLint vulkan_resume(struct zegl_surface *surface);
+static EGLint vulkan_swap_unwaited(struct zegl_surface *surface, struct zegl_context *context);
 static EGLint vulkan_wait(struct zegl_surface *surface);
+static void vulkan_poll(struct zegl_surface *surface);
+static void vulkan_overdue(struct zegl_surface *surface);
+static void vulkan_completed(struct zegl_surface *surface, uint64_t number);
+static uint64_t vulkan_now(void);
 static void vulkan_slot_use(struct zegl_surface *surface, unsigned slot);
 static uint32_t vulkan_memory_type(struct zegl_display *display, uint32_t bits, VkMemoryPropertyFlags flags);
 static VkResult vulkan_report(const char *what, VkResult result);
@@ -547,8 +560,8 @@ zegl_surface_close(
  * Presents a window surface's frame with a context's state, leaving it to
  * run while the next is recorded (the frame before it is waited for): a
  * frame nothing was drawn into is cleared to the context's clear
- * colour.  Returns EGL_SUCCESS, or EGL_BAD_SURFACE (or EGL_CONTEXT_LOST)
- * when the frame could not be shown.
+ * colour.  A pbuffer's frame is submitted only.  Returns EGL_SUCCESS, or
+ * EGL_BAD_SURFACE (or EGL_CONTEXT_LOST) when the frame could not be shown.
  */
 EGLint
 zegl_surface_present(
@@ -568,6 +581,12 @@ zegl_surface_present(
 	if (surface->display->lost)
 		return EGL_CONTEXT_LOST;
 
+	/* A pbuffer made to be unwaited leaves what it drew to run. */
+	if (surface->unwaited) {
+		error = vulkan_swap_unwaited(surface, context);
+		return error;
+	}
+
 	/*
 	 * A pbuffer shows nothing: what it drew is submitted and waited for
 	 * (an empty recording, after a readback submitted the rest, is
@@ -575,7 +594,7 @@ zegl_surface_present(
 	 */
 	if (surface->kind == EGL_PBUFFER_BIT) {
 		if (surface->frame_open && surface->recorded) {
-			error = vulkan_submit(surface, 0);
+			error = vulkan_submit(surface, 0, 1);
 			if (error != EGL_SUCCESS)
 				return error;
 		}
@@ -619,7 +638,7 @@ zegl_surface_present(
 	}
 
 	/* Submitted and presented; the frame before it is waited for. */
-	error = vulkan_submit(surface, 1);
+	error = vulkan_submit(surface, 1, 0);
 	if (error != EGL_SUCCESS)
 		return error;
 
@@ -703,6 +722,8 @@ zegl_frame_begin(
 	surface->passes = 0U;
 	surface->acquire_waited = 0;
 	surface->recorded = 0;
+	surface->prelude = 0;
+	surface->copies = 0;
 	if (surface->kind == EGL_PBUFFER_BIT) {
 		surface->acquire_waited = 1;
 		vulkan_pbuffer_layouts(surface);
@@ -783,27 +804,118 @@ EGLint
 zegl_frame_flush(
 	struct zegl_surface *surface)
 {
-	VkCommandBufferBeginInfo begin;
-	VkResult result;
 	EGLint error;
 
 	/* The recording so far, done. */
-	error = vulkan_submit(surface, 0);
+	error = vulkan_submit(surface, 0, 1);
 	if (error != EGL_SUCCESS)
 		return error;
 
 	/* The command buffer records the rest of the frame. */
-	(void)vulkan_report("vkResetCommandBuffer", vkResetCommandBuffer(surface->command, 0U));
-	memset(&begin, 0, sizeof(begin));
-	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	result = vulkan_report("vkBeginCommandBuffer (flush)", vkBeginCommandBuffer(surface->command, &begin));
-	if (result != VK_SUCCESS)
-		return EGL_CONTEXT_LOST;
+	error = vulkan_resume(surface);
+	if (error != EGL_SUCCESS)
+		return error;
 
 	/* Succeeded: the frame is open again. */
-	surface->frame_open = 1;
 	return EGL_SUCCESS;
+}
+
+/*
+ * Returns the command buffer that runs before everything the open frame
+ * records, begun at its first use in the slot; VK_NULL_HANDLE when there
+ * is no open frame or it cannot record.  The frame is submitted then even
+ * when nothing else is recorded in it.
+ */
+VkCommandBuffer
+zegl_frame_prelude(
+	struct zegl_surface *surface)
+{
+	VkCommandBufferBeginInfo begin;
+	VkCommandBuffer prelude;
+	VkResult result;
+
+	/* A frame that records, on a device that still works. */
+	if (!surface->frame_open || surface->display->lost)
+		return VK_NULL_HANDLE;
+
+	/* The slot's prelude, which the slot's last submission is done with. */
+	prelude = surface->preludes[surface->slot];
+	if (!surface->prelude) {
+		(void)vulkan_report("vkResetCommandBuffer", vkResetCommandBuffer(prelude, 0U));
+		memset(&begin, 0, sizeof(begin));
+		begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		result = vulkan_report("vkBeginCommandBuffer (prelude)", vkBeginCommandBuffer(prelude, &begin));
+		if (result != VK_SUCCESS)
+			return VK_NULL_HANDLE;
+		surface->prelude = 1;
+	}
+
+	/* Succeeded: it records, and the frame is to be submitted with it. */
+	surface->recorded = 1;
+	surface->copies = 1;
+	return prelude;
+}
+
+/*
+ * Submits what an unwaited surface's frame recorded so far without
+ * waiting for it, and keeps the frame open in the other slot, whose last
+ * submission is waited for: at most one earlier submission still runs.
+ * The caller closed its passes and records again what the command buffer
+ * kept.  Returns EGL_SUCCESS, or EGL_CONTEXT_LOST.
+ */
+EGLint
+zegl_frame_submit(
+	struct zegl_surface *surface)
+{
+	EGLint error;
+
+	/* The recording so far, left to run. */
+	error = vulkan_submit(surface, 0, 0);
+	if (error != EGL_SUCCESS)
+		return error;
+
+	/* The other slot's command buffer records the rest of the frame. */
+	error = vulkan_resume(surface);
+	if (error != EGL_SUCCESS)
+		return error;
+
+	/*
+	 * Succeeded: part of the frame is running, which the next swap is
+	 * told.  The change of slot waited for the submission before this one,
+	 * so every earlier frame of the surface is done.
+	 */
+	surface->flushed = 1;
+	return EGL_SUCCESS;
+}
+
+/*
+ * Tells, without waiting, whether a surface's submission of a number is
+ * done, asking the pending slots' fences.  Returns 1 when done, 0 when it
+ * is not yet (or was not made), and -1 when the device is lost.
+ */
+int
+zegl_submission_done(
+	struct zegl_surface *surface,
+	uint64_t number)
+{
+	/* A lost device finishes nothing more. */
+	if (surface->display->lost)
+		return -1;
+
+	/* Known done already. */
+	if (number <= surface->completed)
+		return 1;
+
+	/* The fences asked. */
+	vulkan_poll(surface);
+	if (surface->display->lost)
+		return -1;
+	if (number <= surface->completed)
+		return 1;
+
+	/* Still running, or not submitted yet. */
+	return 0;
 }
 
 /*
@@ -1196,13 +1308,16 @@ vulkan_frame_objects(
 	if (result != VK_SUCCESS)
 		return EGL_BAD_ALLOC;
 
-	/* A command buffer for each slot. */
+	/* A command buffer for each slot, and a prelude. */
 	memset(&command, 0, sizeof(command));
 	command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 	command.commandPool = surface->pool;
 	command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	command.commandBufferCount = ZEGL_SLOTS;
 	result = vkAllocateCommandBuffers(display->device, &command, surface->commands);
+	if (result != VK_SUCCESS)
+		return EGL_BAD_ALLOC;
+	result = vkAllocateCommandBuffers(display->device, &command, surface->preludes);
 	if (result != VK_SUCCESS)
 		return EGL_BAD_ALLOC;
 
@@ -1396,23 +1511,28 @@ vulkan_pass(
 
 /*
  * Ends and submits the frame's recording: the first submission of a frame
- * waits for the acquire.  A flush is waited for.  The present's also
- * signals the semaphore the present waits for, presents, and is left to
- * run: the frame moves to the other slot, whose last frame is waited for.
+ * waits for the acquire.  With wait it is waited for.  The present's also
+ * signals the semaphore the present waits for and presents.  Without wait
+ * the submission is left to run: the frame moves to the other slot, whose
+ * last submission is waited for.
  */
 static EGLint
 vulkan_submit(
 	struct zegl_surface *surface,
-	int present)
+	int present,
+	int wait)
 {
 	VkSubmitInfo submit;
 	VkPresentInfoKHR presenting;
 	VkPipelineStageFlags stage;
+	VkCommandBuffer buffers[2];
 	struct zegl_display *display;
 	VkResult presented;
 	unsigned slot;
+	uint32_t count;
 	VkResult result;
 	EGLint error;
+	int again;
 
 	/* The recording ends outside any pass; nothing is recorded after it yet. */
 	display = surface->display;
@@ -1420,8 +1540,26 @@ vulkan_submit(
 	result = vulkan_report("vkEndCommandBuffer", vkEndCommandBuffer(surface->command));
 	surface->frame_open = 0;
 	surface->recorded = 0;
-	if (result != VK_SUCCESS)
+
+	/* The prelude, when there is one, runs first. */
+	count = 0U;
+	if (surface->prelude) {
+		buffers[count] = surface->preludes[surface->slot];
+		count++;
+		if (result == VK_SUCCESS)
+			result = vulkan_report("vkEndCommandBuffer (prelude)", vkEndCommandBuffer(surface->preludes[surface->slot]));
+		surface->prelude = 0;
+	}
+
+	/* Then the frame's own recording. */
+	buffers[count] = surface->command;
+	count++;
+	surface->copies = 0;
+	if (result != VK_SUCCESS) {
+		/* The recorded work is gone, so nothing later may show an image as if it were done. */
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* Another surface's submission was lost meanwhile: this one is dropped. */
 	if (display->lost)
@@ -1429,8 +1567,13 @@ vulkan_submit(
 
 	/* The fence of this submission. */
 	result = vulkan_report("vkResetFences", vkResetFences(display->device, 1U, &surface->fence));
-	if (result != VK_SUCCESS)
+	again = zegl_submit_again(display, result);
+	if (again)
+		result = vulkan_report("vkResetFences (again)", vkResetFences(display->device, 1U, &surface->fence));
+	if (result != VK_SUCCESS) {
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* The submission; the frame's first waits for the acquire before anything touches the image. */
 	stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -1443,9 +1586,9 @@ vulkan_submit(
 		surface->acquire_waited = 1;
 	}
 
-	/* The command buffer, and the semaphore the present waits for when this is the present's submission. */
-	submit.commandBufferCount = 1U;
-	submit.pCommandBuffers = &surface->command;
+	/* The command buffers, and the semaphore the present waits for when this is the present's submission. */
+	submit.commandBufferCount = count;
+	submit.pCommandBuffers = buffers;
 	if (present) {
 		submit.signalSemaphoreCount = 1U;
 		submit.pSignalSemaphores = &surface->rendered;
@@ -1453,11 +1596,22 @@ vulkan_submit(
 
 	/* Submitted. */
 	result = vulkan_report("vkQueueSubmit", vkQueueSubmit(display->queue, 1U, &submit, surface->fence));
-	if (result != VK_SUCCESS)
+	again = zegl_submit_again(display, result);
+	if (again)
+		result = vulkan_report("vkQueueSubmit (again)", vkQueueSubmit(display->queue, 1U, &submit, surface->fence));
+	if (result != VK_SUCCESS) {
+		/* A submission the queue refused twice, or for another reason, is lost work: the device counts as lost. */
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
-	/* A flush is waited for; the fence signals after every earlier submission too, so nothing is in flight. */
-	if (!present) {
+	/* The submission's number and time, which a later question about it names. */
+	surface->submits++;
+	surface->numbers[surface->slot] = surface->submits;
+	surface->made[surface->slot] = vulkan_now();
+
+	/* One waited for: the fence signals after every earlier submission too, so nothing is in flight. */
+	if (wait) {
 		error = vulkan_wait(surface);
 		if (error != EGL_SUCCESS)
 			return error;
@@ -1467,16 +1621,19 @@ vulkan_submit(
 	}
 
 	/* Presented; a swapchain that no longer matches is made again at the next frame. */
-	memset(&presenting, 0, sizeof(presenting));
-	presenting.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-	presenting.waitSemaphoreCount = 1U;
-	presenting.pWaitSemaphores = &surface->rendered;
-	presenting.swapchainCount = 1U;
-	presenting.pSwapchains = &surface->swapchain;
-	presenting.pImageIndices = &surface->image;
-	presented = vkQueuePresentKHR(display->queue, &presenting);
-	if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR)
-		surface->stale = 1;
+	presented = VK_SUCCESS;
+	if (present) {
+		memset(&presenting, 0, sizeof(presenting));
+		presenting.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+		presenting.waitSemaphoreCount = 1U;
+		presenting.pWaitSemaphores = &surface->rendered;
+		presenting.swapchainCount = 1U;
+		presenting.pSwapchains = &surface->swapchain;
+		presenting.pImageIndices = &surface->image;
+		presented = vkQueuePresentKHR(display->queue, &presenting);
+		if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR)
+			surface->stale = 1;
+	}
 
 	/* The submitted frame runs on (shown or not); the next frame records in the other slot once the frame there is done. */
 	surface->pending[surface->slot] = 1;
@@ -1493,7 +1650,97 @@ vulkan_submit(
 	if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR && presented != VK_ERROR_OUT_OF_DATE_KHR)
 		return EGL_BAD_SURFACE;
 
-	/* Succeeded: the frames before the presented one are done. */
+	/* Succeeded: the submissions before this one are done. */
+	return EGL_SUCCESS;
+}
+
+/* Starts recording, in the slot the frame records in, the rest of a frame just submitted.  Returns EGL_SUCCESS, or EGL_CONTEXT_LOST. */
+static EGLint
+vulkan_resume(
+	struct zegl_surface *surface)
+{
+	VkCommandBufferBeginInfo begin;
+	VkResult result;
+
+	/* The command buffer records again. */
+	(void)vulkan_report("vkResetCommandBuffer", vkResetCommandBuffer(surface->command, 0U));
+	memset(&begin, 0, sizeof(begin));
+	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	result = vulkan_report("vkBeginCommandBuffer (flush)", vkBeginCommandBuffer(surface->command, &begin));
+	if (result != VK_SUCCESS) {
+		/* The rest of the frame has nowhere to be recorded. */
+		surface->display->lost = 1;
+		return EGL_CONTEXT_LOST;
+	}
+
+	/* Succeeded: the frame is open again. */
+	surface->frame_open = 1;
+	return EGL_SUCCESS;
+}
+
+/*
+ * Swaps an unwaited pbuffer: what it recorded is submitted and left to
+ * run, the submission before it having been waited for when the slot
+ * changed, and GLES's frames before this one are done.  With nothing
+ * recorded nothing is submitted, and GLES's frame moves on only as far as
+ * the submissions allow.  A surface may be shared by two contexts: a
+ * context's frame before the newest one was submitted before the newest
+ * submission, so the slot's wait covers it too.  Returns EGL_SUCCESS, or
+ * EGL_CONTEXT_LOST.
+ */
+static EGLint
+vulkan_swap_unwaited(
+	struct zegl_surface *surface,
+	struct zegl_context *context)
+{
+	EGLint error;
+	int settled;
+
+	/* A recording is submitted without waiting: this frame may still run, the ones before it are done. */
+	if (surface->frame_open && surface->recorded) {
+		error = vulkan_submit(surface, 0, 0);
+		if (error != EGL_SUCCESS)
+			return error;
+		surface->flushed = 0;
+		if (context->gles.frame_done != NULL)
+			context->gles.frame_done(context, 0);
+		surface->frames++;
+		return EGL_SUCCESS;
+	}
+
+	/* An empty recording is ended, not left recording. */
+	if (surface->frame_open) {
+		zegl_frame_leave_pass(surface);
+		(void)vulkan_report("vkEndCommandBuffer (empty)", vkEndCommandBuffer(surface->command));
+	}
+
+	/* Closed. */
+	surface->frame_open = 0;
+
+	/* Whether an earlier submission still runs; a lost device is reported now. */
+	settled = zegl_surface_settled(surface);
+	if (surface->display->lost)
+		return EGL_CONTEXT_LOST;
+
+	/*
+	 * All done: GLES's frame is done.  Part of it flushed and still running
+	 * (the flush's change of slot waited for the submission before it, so
+	 * the earlier frames are done): it is left running.  Otherwise the
+	 * frame goes on, or two empty swaps would free what a running
+	 * submission reads.
+	 */
+	if (context->gles.frame_done != NULL) {
+		if (settled) {
+			context->gles.frame_done(context, 1);
+		} else if (surface->flushed) {
+			context->gles.frame_done(context, 0);
+		}
+	}
+
+	/* Succeeded: nothing new runs. */
+	surface->flushed = 0;
+	surface->frames++;
 	return EGL_SUCCESS;
 }
 
@@ -1518,6 +1765,7 @@ vulkan_wait(
 	}
 
 	/* Succeeded: the slot's objects are free. */
+	vulkan_completed(surface, surface->numbers[surface->slot]);
 	return EGL_SUCCESS;
 }
 
@@ -1554,11 +1802,42 @@ zegl_retire(
 
 	/* The queue idle. */
 	result = vulkan_report("vkQueueWaitIdle", vkQueueWaitIdle(display->queue));
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		/* A queue that does not come to rest is a lost device. */
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* Succeeded: nothing runs. */
 	return EGL_SUCCESS;
+}
+
+/*
+ * Tells whether a refused vkResetFences or vkQueueSubmit is to be made once
+ * more: only when the memory ran short, which leaves what the call took as
+ * it was, and the queue then came to rest; a queue that does not is a lost
+ * device.  Returns 1 or 0.
+ */
+int
+zegl_submit_again(
+	struct zegl_display *display,
+	VkResult result)
+{
+	VkResult idle;
+
+	/* Only a shortage of memory, which changes nothing, is tried again. */
+	if (result != VK_ERROR_OUT_OF_HOST_MEMORY && result != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+		return 0;
+
+	/* What was submitted before runs to its end and gives its memory back. */
+	idle = vulkan_report("vkQueueWaitIdle (again)", vkQueueWaitIdle(display->queue));
+	if (idle != VK_SUCCESS) {
+		display->lost = 1;
+		return 0;
+	}
+
+	/* Succeeded: the call is made once more. */
+	return 1;
 }
 
 /*
@@ -1569,21 +1848,124 @@ int
 zegl_surface_settled(
 	struct zegl_surface *surface)
 {
-	VkResult status;
 	unsigned slot;
 
 	/* Each slot whose frame was not waited for, asked. */
+	vulkan_poll(surface);
 	for (slot = 0U; slot < ZEGL_SLOTS; slot++) {
-		if (!surface->pending[slot])
-			continue;
-		status = vkGetFenceStatus(surface->display->device, surface->fences[slot]);
-		if (status != VK_SUCCESS)
+		if (surface->pending[slot])
 			return 0;
-		surface->pending[slot] = 0;
 	}
 
 	/* Every frame is done. */
 	return 1;
+}
+
+/*
+ * Asks each pending slot's fence, without waiting.  For an unwaited
+ * surface a lost device, or a submission that outlasted ZEGL_TIMEOUT,
+ * marks the display lost, as a wait would.
+ */
+static void
+vulkan_poll(
+	struct zegl_surface *surface)
+{
+	struct zegl_display *display;
+	VkResult status;
+	unsigned slot;
+
+	/* Each slot whose submission was not waited for. */
+	display = surface->display;
+	for (slot = 0U; slot < ZEGL_SLOTS; slot++) {
+		if (!surface->pending[slot])
+			continue;
+		status = vkGetFenceStatus(display->device, surface->fences[slot]);
+
+		/* One seen done frees its slot, and says every earlier one is done. */
+		if (status == VK_SUCCESS) {
+			surface->pending[slot] = 0;
+			vulkan_completed(surface, surface->numbers[slot]);
+			continue;
+		}
+
+		/* A device reported lost is lost. */
+		if (surface->unwaited && status == VK_ERROR_DEVICE_LOST) {
+			(void)vulkan_report("vkGetFenceStatus", status);
+			display->lost = 1;
+			return;
+		}
+	}
+
+	/* A submission that never ends. */
+	if (surface->unwaited)
+		vulkan_overdue(surface);
+}
+
+/* Marks the display lost when the oldest pending submission outlasted ZEGL_TIMEOUT since it was made and since the one before it was seen done. */
+static void
+vulkan_overdue(
+	struct zegl_surface *surface)
+{
+	uint64_t oldest;
+	uint64_t since;
+	uint64_t now;
+	unsigned slot;
+
+	/* The oldest pending submission, and when it was made. */
+	oldest = 0U;
+	since = 0U;
+	for (slot = 0U; slot < ZEGL_SLOTS; slot++) {
+		if (!surface->pending[slot])
+			continue;
+		if (oldest != 0U && surface->numbers[slot] >= oldest)
+			continue;
+		oldest = surface->numbers[slot];
+		since = surface->made[slot];
+	}
+
+	/* Nothing pending. */
+	if (oldest == 0U)
+		return;
+
+	/* The device had no other submission to finish since the later of the two. */
+	if (surface->advanced > since)
+		since = surface->advanced;
+	now = vulkan_now();
+	if (now - since <= ZEGL_TIMEOUT)
+		return;
+
+	/* It will not end: the device is lost. */
+	(void)vulkan_report("submission", VK_TIMEOUT);
+	surface->display->lost = 1;
+}
+
+/* Records that a surface's submission of a number is done, and every one before it. */
+static void
+vulkan_completed(
+	struct zegl_surface *surface,
+	uint64_t number)
+{
+	/* Only forward. */
+	if (number <= surface->completed)
+		return;
+
+	/* Seen done now. */
+	surface->completed = number;
+	surface->advanced = vulkan_now();
+}
+
+/* Returns the monotonic clock in nanoseconds. */
+static uint64_t
+vulkan_now(
+	void)
+{
+	struct timespec time;
+
+	/* The clock no change of the date moves. */
+	(void)clock_gettime(CLOCK_MONOTONIC, &time);
+
+	/* Succeeded: nanoseconds. */
+	return (uint64_t)time.tv_sec * 1000000000U + (uint64_t)time.tv_nsec;
 }
 
 /* Returns the first memory type of a set that has the properties asked for (else the set's first). */

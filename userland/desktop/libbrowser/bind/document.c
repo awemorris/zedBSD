@@ -1657,6 +1657,7 @@ document_load_drop(
 		dom_embedder_source_take(element, source);
 		element->child_source = source;
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 	}
@@ -3669,20 +3670,55 @@ document_import_node(
 	vm_value *result)
 {
 	struct dom_document *document;
-	struct dom_node *node;
-	struct dom_node *clone;
-	struct vm_cell *clone_root;
+	struct clone_registry registry;
 	int deep;
 	int status;
 
-	/* The document and the node, which is neither a document nor a shadow root. */
+	/* The document and the node. */
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
 	status = document_require(realm, "importNode", 1U, count);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
+	deep = vm_to_boolean(js_argument(args, count, 1));
+
+	/* The nodes with the null custom element registry get the document's. */
+	registry.fallback = VM_VALUE_NULL;
+	if (document->registry != NULL)
+		registry.fallback = vm_value_cell(document->registry);
+	registry.given = 1;
+
+	/* Copies the node into the document. */
+	status = bind_document_import(realm, document, js_argument(args, count, 0), deep, &registry, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the copy is detached and belongs to this document. */
+	return 0;
+}
+
+/*
+ * Copies node, which is neither a document nor a shadow root, into document,
+ * with its descendants when deep, giving result the copy's object; registry
+ * is what its nodes with the null custom element registry get.
+ */
+int
+bind_document_import(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	vm_value node_value,
+	int deep,
+	const struct clone_registry *registry,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *clone;
+	struct vm_cell *clone_root;
+	int status;
+
+	/* The node, which is neither a document nor a shadow root. */
+	status = bind_argument_node(realm, node_value, &node);
 	if (status != 0)
 		return status;
 	if (node->type == DOM_DOCUMENT || dom_shadow_of(node) != NULL) {
@@ -3696,10 +3732,9 @@ document_import_node(
 		status = bind_throw_dom(realm, "NotSupportedError", "The node belongs to another window.");
 		return status;
 	}
-	deep = vm_to_boolean(js_argument(args, count, 1));
 
 	/* The copy is complete and rooted before it changes documents. */
-	status = bind_clone_node(realm, document, node, deep, &clone);
+	status = bind_clone_node(realm, document, node, deep, registry, &clone);
 	if (status != 0)
 		return status;
 	clone_root = &clone->cell;
@@ -3719,7 +3754,7 @@ document_import_node(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the copy is detached and belongs to this document. */
+	/* Succeeded: the copy is in result. */
 	return 0;
 }
 

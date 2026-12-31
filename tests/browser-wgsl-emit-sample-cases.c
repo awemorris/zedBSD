@@ -32,9 +32,8 @@
 #define SAMPLE_SOURCE		2048U
 #define SAMPLE_TEXT		512U
 
-/* The text the translation refuses a call without its binding with, and one not translated yet. */
+/* The text the translation refuses a call without its binding with. */
 #define SAMPLE_UNBOUND		"a resource of the shader has no binding"
-#define SAMPLE_LATER		"this part of the shading language is not translated yet"
 
 /* The text nvrtx's front end refuses a texture in a compute shader with. */
 #define SAMPLE_NVRTX_COMPUTE	"image or sampler access in a compute shader"
@@ -147,11 +146,6 @@ emit_sample_cases(void)
 	sample_clamp();
 	sample_handles();
 
-	/* What the loads and the queries of textures still say. */
-	emit_refused("sample-dimensions-later",
-		"@group(0) @binding(0) var t: texture_2d<f32>;\n"
-		"@fragment fn fs() -> @location(0) vec4f { return vec4f(f32(textureDimensions(t).x)); }\n",
-		ENOTSUP, SAMPLE_LATER);
 	emit_list_bindings(0);
 
 	/* A texture sampled with no binding for the pair is refused. */

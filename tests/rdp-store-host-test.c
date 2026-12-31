@@ -32,6 +32,7 @@
 #define FP_B	"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #define FP_C	"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
+/* The folder of the program under test, and the home of this run that holds it. */
 static char folder[RDP_STORE_PATH];
 static char home[768];
 
@@ -46,6 +47,9 @@ static void test_known(void);
 static void test_links(void);
 static void test_limits(void);
 
+/*
+ * Makes a home of this run's own and runs each group of tests.
+ */
 int
 main(
 	int argc,
@@ -60,15 +64,19 @@ main(
 	assert(length > 0 && (size_t)length < sizeof(home));
 	assert(mkdir(home, 0700) == 0);
 
+	/* The groups, in the order they build on each other. */
 	test_folder();
 	test_hosts();
 	test_known();
 	test_links();
 	test_limits();
 	printf("rdp-store-host-test: all tests passed\n");
+
+	/* Succeeded: every group passed. */
 	return 0;
 }
 
+/* Gives the path of a file in the test's folder. */
 static void
 path_of(
 	char *path,
@@ -77,10 +85,12 @@ path_of(
 {
 	int length;
 
+	/* The folder and the name must fit. */
 	length = snprintf(path, size, "%s/%s", folder, name);
 	assert(length > 0 && (size_t)length < size);
 }
 
+/* Writes a file of the folder with exactly these bytes. */
 static void
 put_file(
 	const char *name,
@@ -90,6 +100,7 @@ put_file(
 	char path[1200];
 	int fd;
 
+	/* A new or emptied file, for its owner only. */
 	path_of(path, sizeof(path), name);
 	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	assert(fd >= 0);
@@ -97,6 +108,7 @@ put_file(
 	assert(close(fd) == 0);
 }
 
+/* Reads a file of the folder as text; returns its length. */
 static size_t
 get_file(
 	const char *name,
@@ -107,6 +119,7 @@ get_file(
 	ssize_t got;
 	int fd;
 
+	/* The whole of it, ended by a NUL. */
 	path_of(path, sizeof(path), name);
 	fd = open(path, O_RDONLY);
 	assert(fd >= 0);
@@ -123,12 +136,16 @@ remove_file(
 	const char *name)
 {
 	char path[1200];
+	int failed;
 
+	/* A file or link is unlinked; a directory needs rmdir. */
 	path_of(path, sizeof(path), name);
-	if (unlink(path) != 0 && errno != ENOENT)
+	failed = unlink(path);
+	if (failed != 0 && errno != ENOENT)
 		assert(rmdir(path) == 0);
 }
 
+/* Returns the permission bits of a file of the folder. */
 static mode_t
 mode_of(
 	const char *name)
@@ -136,6 +153,7 @@ mode_of(
 	char path[1200];
 	struct stat status;
 
+	/* The file must be there. */
 	path_of(path, sizeof(path), name);
 	assert(stat(path, &status) == 0);
 	return status.st_mode & 07777;
@@ -148,6 +166,7 @@ test_folder(void)
 	char path[RDP_STORE_PATH];
 	struct stat status;
 
+	/* Without HOME there is no folder. */
 	unsetenv("HOME");
 	assert(rdp_store_folder(path, sizeof(path)) == ENOENT);
 	assert(path[0] == '\0');
@@ -172,10 +191,12 @@ test_hosts(void)
 	static struct rdp_host_list read_back;
 	static char text[65536];
 
+	/* No file yet: an empty list. */
 	memset(&read_back, 0x5a, sizeof(read_back));
 	assert(rdp_store_hosts_load(folder, &read_back) == 0);
 	assert(read_back.count == 0U && read_back.dropped == 0U);
 
+	/* Two connections, one with every field set. */
 	memset(&list, 0, sizeof(list));
 	list.count = 2U;
 	snprintf(list.entries[0].name, sizeof(list.entries[0].name), "office");
@@ -230,6 +251,7 @@ test_known(void)
 	static char text[65536];
 	char fingerprint[RDP_KNOWN_FINGERPRINT];
 
+	/* No file yet: no fingerprint, and saving makes one for its owner only. */
 	remove_file("rdp-known-hosts");
 	assert(rdp_store_known_load(folder, "a.example", 3389U, fingerprint, sizeof(fingerprint)) == 0);
 	assert(fingerprint[0] == '\0');
@@ -238,6 +260,7 @@ test_known(void)
 	assert(rdp_store_known_load(folder, "a.example", 3389U, fingerprint, sizeof(fingerprint)) == 0);
 	assert(strcmp(fingerprint, FP_A) == 0);
 
+	/* A replaced line leaves every other line as it was. */
 	put_file("rdp-known-hosts", first, sizeof(first) - 1U);
 	assert(rdp_store_known_save(folder, "a.example", 3389U, FP_C) == 0);
 	get_file("rdp-known-hosts", text, sizeof(text));
@@ -267,6 +290,7 @@ test_links(void)
 	int fd;
 	int length;
 
+	/* A file outside the folder, for the links to point at. */
 	length = snprintf(target, sizeof(target), "%s/outside", home);
 	assert(length > 0 && (size_t)length < sizeof(target));
 	fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -307,7 +331,9 @@ test_limits(void)
 	static const char line[] = "a.example:3389 sha256:" FP_A "\n";
 	char fingerprint[RDP_KNOWN_FINGERPRINT];
 	char path[1200];
+	uid_t user;
 
+	/* Files larger than the program reads are refused. */
 	memset(large, '#', sizeof(large));
 	put_file("rdp-known-hosts", large, RDP_KNOWN_FILE_MAX + 1U);
 	assert(rdp_store_known_load(folder, "a.example", 3389U, fingerprint, sizeof(fingerprint)) == EFBIG);
@@ -326,13 +352,18 @@ test_limits(void)
 	put_file("rdp-known-hosts", line, sizeof(line) - 1U);
 	path_of(path, sizeof(path), "rdp-known-hosts");
 	assert(chmod(path, 0) == 0);
-	if (geteuid() != 0) {
+
+	/* Root reads any file, so the check runs only for another user. */
+	user = geteuid();
+	if (user != 0) {
 		assert(rdp_store_known_load(folder, "a.example", 3389U, fingerprint, sizeof(fingerprint)) == EACCES);
 		assert(rdp_store_known_save(folder, "a.example", 3389U, FP_C) == EACCES);
 		printf("unreadable file: ok\n");
 	} else {
 		printf("unreadable file: skipped as root\n");
 	}
+
+	/* The mode goes back for the later steps. */
 	assert(chmod(path, 0600) == 0);
 
 	/* A write that cannot make its new file leaves the old one as it was. */

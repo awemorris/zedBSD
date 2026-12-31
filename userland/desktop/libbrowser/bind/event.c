@@ -403,6 +403,7 @@ static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bi
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_take_ui_init(struct vm_realm *realm, vm_value init, struct bind_event *event);
+static int event_stops_at_disabled(const struct bind_event *event);
 static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
@@ -1119,6 +1120,39 @@ event_dispatch_run(
 	/* Succeeded: whether it was canceled is reported. */
 	*canceled = event->canceled;
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Tells whether the window has a listener or a handler of an event type. */
+int
+bind_window_listens(
+	struct bind_window *window,
+	const char *type)
+{
+	struct bind_listeners *listeners;
+	const struct bind_listener *listener;
+	vm_value global;
+	size_t index;
+	int same;
+	int status;
+
+	/* The window's listeners, when it has any. */
+	global = vm_value_cell(window->realm->global);
+	status = bind_listeners_of(window, global, 0, &listeners);
+	if (status != 0 || listeners == NULL)
+		return 0;
+
+	/* A handler set to null is kept inactive and does not count. */
+	for (index = 0; index < listeners->count; index++) {
+		listener = &listeners->items[index];
+		if (listener->inactive)
+			continue;
+		same = vm_string_equal_ascii(listener->type, type);
+		if (same)
+			return 1;
+	}
+
+	/* Succeeded: nothing would hear the event. */
+	return 0;
 }
 
 /*
@@ -6011,12 +6045,26 @@ event_message_ports(
 	return 0;
 }
 
+/* Tells whether an event is one of the user's mouse that a disabled form control does not hear, nor what is around it. */
+static int
+event_stops_at_disabled(
+	const struct bind_event *event)
+{
+	/* Only a trusted mouse event of these types ends below a disabled control. */
+	if (!event->trusted || (event->interface != BIND_MOUSE_EVENT && event->interface != BIND_POINTER_EVENT))
+		return 0;
+	return vm_string_equal_ascii(event->type, "mousedown") ||
+	    vm_string_equal_ascii(event->type, "mouseup") ||
+	    vm_string_equal_ascii(event->type, "click") ||
+	    vm_string_equal_ascii(event->type, "dblclick");
+}
+
 /*
  * Builds an event's path: the target, its ancestors (the slot of a node assigned to one, the host of a
  * shadow root for an event that is composed), and the window above a document (not for load).  An event
  * whose relatedTarget is the same as the target seen from the target's tree has no path to run
  * (*empty is set); a path stops below the node that is the relatedTarget seen from where it crosses
- * out of a shadow tree.
+ * out of a shadow tree, and the user's press, release or click stops below a disabled form control.
  */
 static int
 event_build_path(
@@ -6034,6 +6082,7 @@ event_build_path(
 	struct dom_node *parent;
 	uint32_t length;
 	int is_load;
+	int stops;
 	vm_value path_value;
 	size_t mark;
 	int status;
@@ -6068,6 +6117,7 @@ event_build_path(
 		source = bind_node_of(event->submitter);
 
 	/* The ancestors, nearest first. */
+	stops = event_stops_at_disabled(event);
 	node = origin;
 	current = origin;
 	length = 1;
@@ -6080,6 +6130,13 @@ event_build_path(
 				break;
 			current = parent;
 		}
+
+		/* A disabled form control and what is around it do not hear the user's press, release or click (a fieldset does). */
+		if (stops &&
+		    parent->type == DOM_ELEMENT &&
+		    ((const struct dom_element *)parent)->tag != DOM_TAG_FIELDSET &&
+		    dom_element_disabled((const struct dom_element *)parent))
+			break;
 		status = bind_array_push_node(window, vm_object_of(path_value), parent);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);

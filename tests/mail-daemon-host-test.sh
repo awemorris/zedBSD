@@ -124,7 +124,7 @@ build_one secret "$KEILAND/online-account/secret.c"
 build_one protocol "$ROOT/userland/desktop/accountd/protocol.c"
 build_one sha2 "$ROOT/src/libc/openbsd-sha2.c"
 for unit in mailbox waiting send stage change graph graph-read graph-fetch graph-write graph-send graph-attach graph-json \
-	gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write main arrive; do
+	gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write main arrive tidy; do
 	build_one "$unit" "$MAIL/$unit.c"
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
@@ -159,7 +159,7 @@ SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
 	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send stage change graph graph-read \
 	graph-fetch graph-write graph-send graph-attach graph-json gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write \
-	mime jis code parts main arrive services stubs fetch draft local mail-keep compose; do
+	mime jis code parts main arrive tidy services stubs fetch draft local mail-keep compose; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done
 # shellcheck disable=SC2086

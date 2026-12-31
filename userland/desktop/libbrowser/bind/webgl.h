@@ -91,6 +91,12 @@ int bind_webgl_deliver(struct bind_window *window);
 /* Closes the contexts of a heap the collector let go; the caller runs the heap's scripts. */
 void bind_webgl_process(struct vm_heap *heap);
 
+/*
+ * A top-level page of the window's origin was loaded: a site refused a WebGL
+ * context after one loss of the device is given one again.
+ */
+void bind_webgl_page_loaded(struct bind_window *window);
+
 /* Closes the contexts of a window that is detached. */
 void bind_webgl_forget(struct bind_window *window);
 

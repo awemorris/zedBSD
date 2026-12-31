@@ -598,6 +598,7 @@ static int computed_paint(const struct css_style *style, int slot, const struct 
 static int computed_slot_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
 static int computed_slot_keyed_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
+static int computed_names(const struct vm_string *names, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
@@ -7010,9 +7011,13 @@ computed_write_keyword(
 		error = computed_write_scale(style, out);
 		break;
 	case COMPUTED_APPEARANCE:
-		/* auto (and the theme's other keywords, which draw as it) only matters for a control itself, not its pseudo-elements. */
-		error = computed_ascii(computed_pseudo == 0 && style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL &&
-		    computed_control(computed_owner) ? "auto" : "none", out);
+		/* auto (and the theme's other keywords, which draw as it) and menulist-button only matter for a control itself, not its pseudo-elements. */
+		if (computed_pseudo != 0 || style->appearance == CSS_APPEARANCE_NONE || computed_owner == NULL || !computed_control(computed_owner))
+			error = computed_ascii("none", out);
+		else if (style->appearance == CSS_APPEARANCE_MENULIST_BUTTON)
+			error = computed_ascii("menulist-button", out);
+		else
+			error = computed_ascii("auto", out);
 		break;
 	case COMPUTED_FIELD_SIZING:
 		error = computed_name(computed_field_sizings, 2, style->field_sizing, out);
@@ -7050,7 +7055,7 @@ computed_write_keyword(
 		if (style->container_name == NULL)
 			error = computed_ascii("none", out);
 		else
-			error = vm_string_append_units(style->container_name, out);
+			error = computed_names(style->container_name, out);
 		if (error == 0 && property == COMPUTED_CONTAINER && style->container_type != CSS_CONTAINER_NORMAL) {
 			error = computed_ascii(" / ", out);
 			if (error == 0)
@@ -8100,14 +8105,23 @@ computed_contain(
 	return 0;
 }
 
-/* Whether an element is one a theme draws when its appearance is auto: a form control, a meter or a progress bar. */
+/* Whether an element is one a theme draws when its appearance is auto: a form control (not a hidden or a file input), a meter or a progress bar. */
 static int
 computed_control(
 	const struct dom_element *element)
 {
+	int type;
+
+	/* An input is one but for the types whose look the user agent's sheet takes away. */
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-	return element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_SELECT ||
+	if (element->tag == DOM_TAG_INPUT) {
+		type = dom_input_type(element);
+		return type != DOM_INPUT_HIDDEN && type != DOM_INPUT_FILE;
+	}
+
+	/* The other controls the theme draws. */
+	return element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_SELECT ||
 	    element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_METER || element->tag == DOM_TAG_PROGRESS;
 }
 
@@ -9208,6 +9222,8 @@ computed_gradient_stop(
 	if (stop->hint == 0) {
 		if (stop->color == COMPUTED_CURRENT_COLOR)
 			error = computed_ascii("currentcolor", out);
+		else if (stop->spaced != NULL)
+			error = css_spaced_color_text(stop->spaced, out);
 		else
 			error = computed_color(stop->color, out);
 		if (error != 0)
@@ -10748,6 +10764,39 @@ computed_color(
 	snprintf(text, sizeof(text), "rgba(%u, %u, %u, %g)", (unsigned)((color >> 16) & 0xffU), (unsigned)((color >> 8) & 0xffU),
 	    (unsigned)(color & 0xffU), fraction);
 	return computed_ascii(text, out);
+}
+
+/* Writes names joined by spaces, each as an identifier is written (with its escapes). */
+static int
+computed_names(
+	const struct vm_string *names,
+	struct wb_units *out)
+{
+	struct wb_units word;
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* Each name up to its space, and the space. */
+	wb_units_init(&word);
+	error = 0;
+	for (index = 0; error == 0 && index < names->length; index++) {
+		unit = vm_string_at(names, index);
+		if (unit != ' ') {
+			error = wb_units_append(&word, &unit, 1);
+			continue;
+		}
+		error = css_serialize_ident_units(word.data, word.length, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		word.length = 0;
+	}
+
+	/* The last one. */
+	if (error == 0)
+		error = css_serialize_ident_units(word.data, word.length, out);
+	wb_units_release(&word);
+	return error;
 }
 
 /* Appends ASCII characters. */

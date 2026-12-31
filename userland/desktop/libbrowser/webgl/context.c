@@ -7,7 +7,7 @@
 
 /*
  * A canvas's context: the OpenGL ES context of its session, what it was
- * really given, the calls that ready it for drawing, and its end.
+ * really given, the calls that ready it for drawing, its loss and its end.
  */
 
 #include "webgl/internal.h"
@@ -24,6 +24,8 @@
 /* About the most bytes left in the recording before it is submitted. */
 #define CONTEXT_MOST_SPENT	(UINT64_C(256) << 20)
 
+static void context_release(struct webgl_context *context);
+static void context_egl_end(struct webgl_context *context);
 static int context_egl_make(struct webgl_context *context);
 static int context_check_sharing(const struct webgl_context *context);
 static int context_extension_listed(const char *extensions, const char *name);
@@ -117,39 +119,20 @@ webgl_context_destroy(
 	struct webgl_context *context)
 {
 	struct webgl_session *session;
-	int current;
-	int error;
 
 	/* No context. */
 	if (context == NULL)
 		return;
 	session = context->session;
 
-	/* What is recorded is submitted while every object it names lives (a lost device runs nothing). */
-	current = 0;
-	if (!session->lost && context->egl != EGL_NO_CONTEXT) {
-		error = webgl_session_current(context);
-		if (error == 0)
-			current = 1;
-	}
-	if (current)
-		(void)webgl_session_flush(session);
-
-	/* The images first, so that no drop of the page's reaches them after, then the objects. */
-	webgl_present_drop(context, current);
-	if (current) {
-		webgl_present_release(context);
-		webgl_drawbuffer_release(&context->drawbuffer);
-	}
+	/* The images and the drawing buffer go first. */
+	context_release(context);
 
 	/* The page's objects live on without the context. */
 	webgl_object_forget(context);
 
 	/* The OpenGL ES context, which frees what is left of it. */
-	if (context->egl != EGL_NO_CONTEXT) {
-		webgl_session_uncurrent(context);
-		(void)eglDestroyContext(session->display, context->egl);
-	}
+	context_egl_end(context);
 	webgl_present_finish(context);
 	free(context);
 
@@ -194,10 +177,12 @@ webgl_context_resize(
 	uint32_t height)
 {
 	struct webgl_drawbuffer made;
+	int lost;
 	int error;
 
 	/* A lost context makes no call of OpenGL ES. */
-	if (context->session->lost)
+	lost = webgl_context_lost(context);
+	if (lost)
 		return EIO;
 
 	/* Current on this thread. */
@@ -234,10 +219,12 @@ int
 webgl_context_begin(
 	struct webgl_context *context)
 {
+	int lost;
 	int error;
 
 	/* A lost context makes no call of OpenGL ES. */
-	if (context->session->lost)
+	lost = webgl_context_lost(context);
+	if (lost)
 		return EIO;
 
 	/* Current on this thread. */
@@ -337,13 +324,121 @@ int
 webgl_context_lost(
 	const struct webgl_context *context)
 {
-	int lost;
+	/* This context alone, or its session's device, which takes every context of the session. */
+	if (context->lost)
+		return 1;
+	if (context->session->lost)
+		return 1;
 
-	/* A session's loss is every one of its contexts'. */
-	lost = context->session->lost;
+	/* Succeeded: it draws. */
+	return 0;
+}
 
-	/* Succeeded: the answer. */
-	return lost;
+/*
+ * Tells whether the device of the context's session went.
+ */
+int
+webgl_context_device_lost(
+	const struct webgl_context *context)
+{
+	return context->session->lost;
+}
+
+/*
+ * Loses this context alone, as the page asked: what it drew is submitted and
+ * its drawing buffer, its images and its OpenGL ES context go, with every
+ * object's memory.  The page keeps the pictures it shows and its objects, which
+ * no call of a lost context reaches.  A lost context stays as it is.
+ */
+void
+webgl_context_lose(
+	struct webgl_context *context)
+{
+	/* Lost once already. */
+	if (context->lost)
+		return;
+
+	/* The same steps as at the context's end, its objects kept. */
+	context_release(context);
+	context_egl_end(context);
+
+	/* The names of the objects that went with the OpenGL ES context are not deleted later. */
+	context->dead_count = 0U;
+
+	/* Nothing waits to be shown or cleared. */
+	context->drawn = 0;
+	context->clear_due = 0;
+	context->spent = 0U;
+	context->lost = 1;
+}
+
+/*
+ * Makes the object a lost context's create call gives: of no GL name, and
+ * deleted, so that the context's later calls refuse it.  NULL without memory.
+ */
+struct webgl_object *
+webgl_context_lost_object(
+	struct webgl_context *context,
+	enum webgl_kind kind,
+	size_t bytes)
+{
+	struct webgl_object *object;
+
+	/* The page's object, of which OpenGL ES knows nothing. */
+	object = webgl_object_make(context, kind, bytes, 0U);
+	if (object == NULL)
+		return NULL;
+	object->deleted = 1;
+
+	/* Succeeded: the object. */
+	return object;
+}
+
+/*
+ * Lets go of the images the page was given and of the drawing buffer; a
+ * session that lives submits what is recorded first, while every object it
+ * names lives (a lost device runs nothing).
+ */
+static void
+context_release(
+	struct webgl_context *context)
+{
+	struct webgl_session *session;
+	int current;
+	int error;
+
+	/* Current when there is a device and an OpenGL ES context to call. */
+	session = context->session;
+	current = 0;
+	if (!session->lost && context->egl != EGL_NO_CONTEXT) {
+		error = webgl_session_current(context);
+		if (error == 0)
+			current = 1;
+	}
+	if (current)
+		(void)webgl_session_flush(session);
+
+	/* The images first, so that no drop of the page's reaches them after, then the objects. */
+	webgl_present_drop(context, current);
+	if (current) {
+		webgl_present_release(context);
+		webgl_drawbuffer_release(&context->drawbuffer);
+	}
+}
+
+/* Ends the OpenGL ES context, if there is one still. */
+static void
+context_egl_end(
+	struct webgl_context *context)
+{
+	/* A lost context may have none. */
+	if (context->egl == EGL_NO_CONTEXT)
+		return;
+
+	/* Released from the thread, then destroyed. */
+	webgl_session_uncurrent(context);
+	(void)eglDestroyContext(context->session->display, context->egl);
+	context->egl = EGL_NO_CONTEXT;
 }
 
 /* Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back to ES 2).  0, ENOTSUP, ENOMEM or EIO. */

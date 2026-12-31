@@ -475,6 +475,10 @@ modes_declarative_host(
 	host = tb_adjusted_current(p);
 	if (host == NULL || !dom_can_attach_shadow(host))
 		return NULL;
+
+	/* Nor may its definition disable shadow roots. */
+	if ((host->node.flags & DOM_NODE_CUSTOM_NO_SHADOW) != 0U)
+		return NULL;
 	return host;
 }
 

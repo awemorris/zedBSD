@@ -108,6 +108,14 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_VT_PAIR 6
 #define CSS_PSEUDO_ELEMENT_VT_OLD 7
 #define CSS_PSEUDO_ELEMENT_VT_NEW 8
+/*
+ * A view transition's pseudo-element of a name, as the motions know it: the kind (above) and the number of the name (0: ::view-transition),
+ * which is above the kind so that the animations of two names, and of two transitions, are apart.
+ */
+#define CSS_PSEUDO_NAMED(pseudo, serial)	((pseudo) | (int)((serial) << 8))
+#define CSS_PSEUDO_KIND(pseudo)		((pseudo) & 0xff)
+/* The largest number of a name (it and the kind are a part of an event's number, which is a 32-bit integer with 4 bits more). */
+#define CSS_PSEUDO_SERIAL_MAX		0x7ffffU
 /* The box around a details element's content (everything but its first summary). */
 #define CSS_PSEUDO_ELEMENT_DETAILS_CONTENT 9
 /* The first letter and the first formatted line of a block container. */
@@ -144,10 +152,10 @@ struct css_filter {
 #define CSS_HIGHLIGHT_SHADOW 0x08u
 #define CSS_HIGHLIGHT_STROKE 0x10u
 #define CSS_HIGHLIGHT_FILL 0x20u
-/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
+/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 #define CSS_VT_TRANSLATE_PENDING (-12345.5f)
 
 /*
@@ -365,6 +373,8 @@ union css_gradient_held {
 	} computed;
 };
 
+struct css_spaced_color;
+
 /*
  * One entry of a gradient's stop list: a color stop, or (hint is 1) a
  * transition hint that sits between the two stops around it and has no
@@ -377,6 +387,11 @@ struct css_gradient_stop {
 	int hint;
 	/* CSS_GRADIENT_AT_LENGTH only; position is then the computed length's value. */
 	union css_gradient_held held;
+	/*
+	 * A color written in a space of its own (color(), lab(), color-mix() and the like), which color rounds to 8 bits;
+	 * NULL for a legacy color.  The engine shares one of equal contents, so that equal gradients keep equal bytes.
+	 */
+	const struct css_spaced_color *spaced;
 };
 
 /*
@@ -446,17 +461,19 @@ struct css_gradient {
 	uint32_t current_stops;
 	struct css_gradient_stop stops[CSS_GRADIENT_STOPS];
 	/*
-	 * The color space the colors between the stops are mixed in (enum css_color_space; 0, sRGB, is the default) and, for
-	 * a polar one, how the hue goes round (enum css_hue_method; 0, shorter, is the default).
+	 * The color space written for the colors between the stops (enum css_color_space) and, for a polar one, how the hue
+	 * goes round (enum css_hue_method; 0, shorter, is the default); method is 1 when a space is written.  Without one,
+	 * the stops give the space (css_gradient_space).
 	 */
 	int space;
 	int hue;
+	int method;
 	/*
 	 * How many bitmap pixels one pixel of the lengths the cascade kept is, for a bitmap smaller than the area it covers
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
-	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
+	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag). */
 	unsigned legacy_flags;
 	/* A cross-fade only: the two gradients mixed, the second's share (0 to 1), and how many cross-fades deep it is (1 for one of plain gradients). */
 	const struct css_gradient *fade_from;
@@ -487,6 +504,8 @@ float css_gradient_length_at(const struct css_gradient *gradient, const struct c
  */
 int css_gradient_ramp(const struct css_gradient *gradient, struct wb_arena *arena, const uint32_t **ramp);
 
+/* The space a gradient's colors mix in: the written one, or the default its stops give it (sRGB for legacy colors, else Oklab). */
+int css_gradient_space(const struct css_gradient *gradient);
 /* Writes a gradient's color interpolation method ("in oklab", "in hsl longer hue"); empty when it is the default. */
 void css_gradient_method_text(const struct css_gradient *gradient, char *text, size_t size);
 
@@ -969,10 +988,11 @@ enum css_text_overflow {
 	CSS_TEXT_OVERFLOW_ELLIPSIS
 };
 
-/* The computed keywords of appearance: a control drawn by the theme, or none (drawn by its CSS alone). */
+/* The computed keywords of appearance: a control drawn by the theme, none (drawn by its CSS alone), or a menu's button (its frame is its CSS's, its arrow the theme's). */
 enum css_appearance {
 	CSS_APPEARANCE_AUTO,
-	CSS_APPEARANCE_NONE
+	CSS_APPEARANCE_NONE,
+	CSS_APPEARANCE_MENULIST_BUTTON
 };
 
 /* field-sizing: a control of its own size, or one as large as what it shows. */
@@ -1442,7 +1462,8 @@ enum css_transform_kind {
 /*
  * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
  * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
- * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
+ * the axis x, y, z and the angle; SKEW the angles x and y, and in number[2] the function it was written with (0 skew(),
+ * 1 skewX(), 2 skewY()); MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
  * (zero for none; otherwise at least one pixel).  MATRIX keeps in depth the entries of a matrix3d that a matrix of the plane does
  * not have (m13, m14, m23, m24, m31, m32, m33, m34, m43, m44), each less the identity's, so a matrix of the plane has them zero.
  * Unused fields stay zero, so equal functions are equal bytes.
@@ -2259,6 +2280,8 @@ struct css_text_target {
 	struct css_length text_underline_offset;
 	struct css_length tab_size;
 	float font_stretch;
+	int font_adjust_metric;
+	float font_adjust;
 	float border_spacing[2];
 	uint32_t caret_color;
 	uint32_t accent_color;
@@ -3316,10 +3339,21 @@ int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_unit
  * the space it was written in, when the style has it (*handled 1); otherwise nothing is written.
  */
 int css_computed_spaced_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out, int *handled);
+/* Writes a color in the space it was written in, as a computed value does ("lab(50 20 30)", "color(srgb 1 0 0)"). */
+int css_spaced_color_text(const struct css_spaced_color *color, struct wb_units *out);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
+
+/* Whether two written track lists have the same tracks and repeats, so that they mix track by track. */
+int css_grid_declared_alike(const char *a, const char *b);
+
+/*
+ * Writes a written track list again with the tracks of a mixed list (its repeats written out, count of them) in place of its own.
+ * EINVAL for a list it does not fit, ENOTSUP for a length it cannot write, ENOMEM.
+ */
+int css_grid_declared_mixed(const char *declared, const struct css_track *tracks, int count, struct wb_units *out);
 const struct css_line_names *css_name_line(const struct css_name_lines *names, int line);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
@@ -3347,13 +3381,31 @@ int css_offset_path_data_write(const char *data, int absolute, struct wb_units *
 int css_offset_path_data_compatible(const char *a, const char *b);
 int css_offset_path_data_same(const char *a, const char *b);
 int css_offset_path_data_mix(const char *a, const char *b, float share, char **out, size_t *out_length);
+/* Makes the commands of shape() a path() is, its numbers times scale; EINVAL for text that is not a path.  The commands are the caller's. */
+int css_offset_path_commands(const char *data, float scale, struct css_length *from, struct css_shape_command **commands, unsigned *count);
 
 /* Room a shape mixed by css_shape_mix borrows its points, commands and path() text from (zeroed before, freed after). */
 struct css_shape_room {
 	struct css_length (*points)[2];
 	struct css_shape_command *commands;
 	char *path_data;
+	/* The zoom a path()'s numbers are scaled by when it mixes with shape() (0 is 1); kept over css_shape_room_free. */
+	float zoom;
 };
+
+/* The mix and the sum of two lengths, a calculation among them kept as one (css/motion.c). */
+struct css_length css_motion_length_mix(const struct css_length *a, const struct css_length *b, float share, struct css_calc_holder *holder);
+struct css_length css_motion_length_add(const struct css_length *a, const struct css_length *b, struct css_calc_holder *holder);
+
+/* Two transform lists and two rotations between and on one another (css/transform-mix.c). */
+/* Mixes two transform lists at share into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_mix(const struct css_transform_op *a, int a_count, const struct css_transform_op *b, int b_count, float share, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Accumulates a transform list onto the one under it into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_accumulate(const struct css_transform_op *under, int under_count, const struct css_transform_op *value, int value_count, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Mixes two rotations (an axis and an angle in degrees) at share. */
+void css_rotation_mix(const float *a, const float *b, float share, float *out);
+/* Puts one rotation on another: the angles summed about one axis, the product of the two otherwise. */
+void css_rotation_add(const float *under, const float *value, float *out);
 
 /* Basic shapes between two others (css/shape-mix.c). */
 int css_shape_mixable(const struct css_shape *a, const struct css_shape *b, int add);
@@ -3392,6 +3444,8 @@ struct css_whole {
 void css_whole_init(struct css_whole *whole);
 void css_whole_release(struct css_whole *whole);
 int css_border_image_tidy(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/* Writes the gradients of a declared value as they are serialized; *handled is 0 when the value stays as written. */
+int css_gradient_tidy(const struct vm_string *value, struct wb_units *out, int *handled);
 int css_whole_split(const struct vm_string *shorthand, const struct vm_string *value, int plain, struct css_whole *whole, int *found);
 int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
 int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
@@ -3491,6 +3545,7 @@ int css_engine_media_holds(const struct css_engine *engine, const struct css_med
 #define CSS_MEDIA_EM_PIXELS 16.0f
 
 struct css_token;
+struct css_style_query;
 
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
@@ -3513,16 +3568,24 @@ struct css_media_env {
 	/* The viewport the viewport units are measured against: width and height themselves for @media. */
 	float viewport_width;
 	float viewport_height;
+	/* For a container condition, nonzero when the container has no size of its own: what its size features ask is unknown. */
+	int sizeless;
 	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
 	int vertical;
 	/*
 	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
-	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 * ask, as for a container condition; NULL or negative: the units are ratios of em and rem.  measure_context is handed to
+	 * it.
 	 */
 	float (*measure)(void *context, int measure, int root);
 	void *measure_context;
-	/* Answers what is inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
-	int (*style)(void *context, const struct css_token *tokens, size_t count);
+	/*
+	 * Gives the width (vertical 0) or the height (1) in CSS pixels the container-relative units are measured against, as
+	 * for a container condition, with measure_context too; NULL: the viewport's.
+	 */
+	float (*query_size)(void *context, int vertical);
+	/* Answers a query inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
+	int (*style)(void *context, const struct css_style_query *query);
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -3544,6 +3607,27 @@ int css_container_text_canonical(const uint16_t *units, size_t length, struct wb
  * Returns 0, or ENOMEM.
  */
 int css_palette_rule_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct css_palette_rule *rule, int *valid);
+
+/* The navigation descriptor of an @view-transition rule: not written, auto, or none. */
+enum css_view_transition_navigation {
+	CSS_VIEW_TRANSITION_UNSET,
+	CSS_VIEW_TRANSITION_AUTO,
+	CSS_VIEW_TRANSITION_NONE
+};
+/*
+ * Reads an @view-transition rule from its prelude and body text for the CSSOM: *navigation (enum
+ * css_view_transition_navigation), *has_types (nonzero when a types descriptor reads) and the atoms of its types, pushed
+ * to types (a vector of struct vm_string *).  *valid is 0 when the rule has a prelude; a bad descriptor is only dropped.
+ * https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule
+ * Returns 0, or ENOMEM.
+ */
+int css_view_transition_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, int *navigation, struct wb_vector *types, int *has_types, int *valid);
+/*
+ * Reads what the last @view-transition rule of the document that applies says: nonzero when a navigation makes a
+ * transition (navigation: auto), and its types, the first capacity of them into types (the engine's atoms) and their
+ * number into *count.  O(1) when no sheet has such a rule.
+ */
+int css_engine_navigation_transition(struct css_engine *engine, struct vm_string **types, size_t capacity, size_t *count);
 /*
  * Writes a family name of an @font-palette-values rule as CSSOM shows it: as it is when it reads back as one identifier
  * that names a family, else as a string.  Returns 0, or ENOMEM.
@@ -3589,6 +3673,8 @@ void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup looku
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
+/* Makes the key of a measure (CSS_FONT_MEASURE_ZERO, _X, _CAP or _IDEOGRAPH) of the initial font at its initial size, which the font units of media queries are measured by. */
+void css_media_font_key(int measure, struct css_zero_font *key);
 /* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
 float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
 /* One rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) in CSS pixels, measured by the root element's font (no zoom). */
@@ -3798,6 +3884,15 @@ int css_motions_apply(struct css_motions *motions, struct css_intern *intern, st
     int starting, int *started);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
+/* Forgets every record of the view transition's pseudo-elements of an element (its transition ended); their cancels are told as any other's. */
+void css_motions_forget_transition(struct css_motions *motions, const struct dom_element *element);
+/*
+ * Has a table leave the elements alone as animations of view transition pseudo-elements run: the page's update of the transition lays its
+ * tree out again at every frame, so their marks would only lay the whole page out again.
+ */
+void css_motions_transition_framed(struct css_motions *motions);
+/* The time the first animation of an element's pseudo-element has run, in seconds; 0 (seconds untouched) when it has no clock. */
+int css_motions_pseudo_elapsed(const struct css_motions *motions, const struct dom_element *element, int pseudo, float *seconds);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -3933,6 +4028,8 @@ void css_motions_keep_moved(struct css_motions *motions, const struct dom_elemen
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
+/* Whether the values two styles have of a channel mix smoothly (they switch at the half otherwise). */
+int css_motion_style_mixable(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
 /* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
 struct css_timing;
@@ -4217,7 +4314,14 @@ int css_engine_selection_seen(const struct css_engine *engine);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
-int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, float elapsed, const struct css_style *parent, struct css_style *style);
+/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
+int css_engine_pseudo_elapsed(const struct css_engine *engine, const struct dom_element *element, int pseudo, float *seconds);
+/*
+ * The style of a view transition's pseudo-element of an element (of a name and its classes, with the places it has among its siblings).
+ * serial is the name's number (0 for ::view-transition); its animations run by the motions' clocks, but with -1 (the tree is not shown,
+ * or the document is a frame's and the style is only asked for) no clock is made or read.
+ */
+int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, int serial, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
 
 /* The matrices of transforms (css/transform.c); width and height are the border box in pixels, for the percentages. */
@@ -4261,6 +4365,8 @@ void css_background_layer(const struct css_style *style, int index, struct css_b
 int css_mask_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's mask lists that belong to a layer (a list shorter than the layers repeats). */
 void css_mask_layer(const struct css_style *style, int index, struct css_mask_layer *layer);
+/* Gives the lists of a style's mask (of a style without lists, one entry of each, of its own fields). */
+void css_mask_lists(const struct css_style *style, struct css_mask_more *out);
 /* Whether some layer of a style's mask has an image or a gradient. */
 int css_style_masked(const struct css_style *style);
 /* How many animations a style has: the entries of its animation-name list (at least one), cut at CSS_ANIMATIONS. */
@@ -4375,6 +4481,7 @@ struct css_canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	int small_caps;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
 	size_t family_count;

@@ -293,12 +293,11 @@ struct page_cache_counts {
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
 	/*
-	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), the groups let through
-	 * with a larger rectangle and the items passed over at a fraction of a pixel (paint_scene_differs).
+	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let
+	 * through with a larger rectangle (paint_scene_differs).
 	 */
 	uint64_t scenes;
 	uint64_t scene_grown;
-	uint64_t scene_skipped;
 	/*
 	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
 	 * and the differences and kept styles of elements no longer in their document that those found.
@@ -589,6 +588,19 @@ struct page_link_event {
 	size_t policies;
 	int has_nonce;
 	char *nonce;
+};
+
+/* How long after a document began its render-blocking elements are waited for at most (render-block.c). */
+#define PAGE_RENDER_WAIT_MS 30000.0
+
+/* What the page's document holds its rendering for (render-block.c). */
+struct page_render_block {
+	/* The scripts, sheets and rel=expect links waited for (struct page_render_entry pointers; each roots its element). */
+	struct wb_vector elements;
+	/* How many of them are rel=expect links. */
+	unsigned expects;
+	/* The parse is over: no rel=expect link is waited for any more. */
+	int satisfied;
 };
 
 /* Maximum queued @import Content-Security-Policy violations before falling back to console-only logging. */
@@ -1197,6 +1209,18 @@ struct page_opener {
 	int redirected;
 	int hop_policy;
 	int blank;
+	/* A redirect on the way went to another origin (pageswap tells the page left nothing of where it goes). */
+	int cross_redirected;
+};
+
+/* How the load that makes a document was started, which says whether its fragment directive may scroll. */
+struct page_text_arrival {
+	char initiator[BIND_ORIGIN_TEXT_MAX];	/* the origin of the document that started it */
+	int has_initiator;
+	int user;				/* a user's activation, or the program, stands behind it */
+	int program;				/* the program's own (its address field, a bookmark) */
+	int history;				/* a traversal or a reload */
+	int alone;				/* no other window can reach this one */
 };
 
 /*
@@ -1346,6 +1370,9 @@ struct page {
 	struct bind_origin origin;
 	/* What the window registry is told of the document, fixed when its load starts (view.c). */
 	struct page_opener opener;
+	/* What followed ":~:" in the URL the document was loaded at (which base no longer has; NULL: none), and how that load was started. */
+	char *text_directive;
+	struct page_text_arrival text_arrival;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
 	char *base_url;
 	char *base_url_location;
@@ -1535,6 +1562,8 @@ struct page {
 	struct wb_vector sheets;
 	struct wb_vector link_events;
 	struct wb_vector sheet_violations;
+	/* The elements whose coming the document's rendering waits for. */
+	struct page_render_block render_block;
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;
@@ -1645,6 +1674,8 @@ struct page {
 	int showing;
 	/* The page's view is not seen (page_set_visible): its documents are hidden, its timers run less often and no frame is drawn. */
 	int background;
+	/* A view's top-level page, not a frame's or a worker's: its load lifts its site's first refusal of WebGL. */
+	int view_top;
 	/*
 	 * The page is put away for Back and Forward: what its scripts' requests bring is held, held_bytes of it, for when
 	 * it is shown again; held_over, when that grew too large, makes it one not to be shown again as it was left.
@@ -1887,7 +1918,7 @@ struct page {
 	uint32_t painted_focus;
 	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
 	uint64_t radio_entered;
-	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
+	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element, no stop of the order itself (NULL otherwise). */
 	const struct dom_element *tab_start;
 	/*
 	 * While Tab's order is gathered for a starting point (input.c): the node
@@ -2053,6 +2084,8 @@ struct page {
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
+	/* The shown tree cannot go on (a box it names was split into fragments), and the script side was told. */
+	int transition_broken;
 	/*
 	 * Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or
 	 * reused across the same generation relies on it.  What the clock moves of the shown tree (the elapsed time), and where
@@ -2063,13 +2096,14 @@ struct page {
 	uint32_t laid_out_transition;
 	/*
 	 * Advanced when only the time of the shown tree's animations, or a rectangle the tree follows, moved (only the boxes of
-	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at, the
-	 * page's time the tree was shown at, and whether a script holds that time (it set it).
+	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at,
+	 * and the page's time the tree was shown at.
 	 */
 	uint32_t transition_frame;
 	uint32_t laid_out_transition_frame;
 	double transition_shown;
-	int transition_held;
+	/* The count of the numbers given to the names of the view transitions of the page and its frames. */
+	uint32_t transition_serial;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
 	int vt_active;
 	const struct vm_string *vt_types[8];
@@ -2227,6 +2261,8 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
 /* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
 int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
+/* Gives one font unit of a media query of a script's by the initial font, the page laid out first (context is the page; geometry.c). */
+float page_media_font_unit(void *context, int measure);
 void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 /* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
@@ -2303,6 +2339,7 @@ struct page_image_marks;
 void page_frames_mark_images(struct page *page, struct page_image_marks *marks);
 void page_frames_prune(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
+int page_frames_parsed(struct page *page, struct dom_document *document);
 void page_frames_size(struct page *page);
 /* Tells each <object> and <embed> that shows an SVG document the size the document gives it now, and marks one whose size changed for a new layout. */
 void page_frame_shapes_sync(struct page *page);
@@ -2426,6 +2463,8 @@ void page_frames_stop(struct page *page, struct bind_window *window);
 int page_frame_script(void *context, struct dom_element *element, struct vm_string *old_value);
 /* Replaces a framed window's document with the HTML string a javascript: URL returned (frame-load.c). */
 int page_frame_made(void *context, struct bind_window *window, const uint16_t *units, size_t length);
+/* Fires beforeunload at the documents a frame's window leaves by a navigation its script makes (frame-load.c). */
+int page_frame_before_unload(void *context, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
@@ -2487,6 +2526,7 @@ void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page, struct bind_style_trees *trees);
 void page_sheets_sync(struct page *page, const char **why);
 int page_word_in(const struct vm_string *list, const char *word);
+int page_sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
 /* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
 int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);
 /* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
@@ -2505,6 +2545,18 @@ int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
 int page_sheets_blocking_for(struct page *page, struct net_loader_client *client);
 void page_sheets_release(struct page *page);
+
+/* Render-blocking elements (render-block.c). */
+void page_render_block_init(struct page *page);
+void page_render_block_release(struct page *page);
+int page_render_blocked(const struct page *page);
+void page_render_block_script(struct page *page, struct dom_element *script);
+void page_render_block_judge(struct page *page, struct dom_element *element);
+void page_render_block_closed(void *context, struct dom_element *element);
+void page_render_block_inserted(struct page *page, struct dom_node *root);
+void page_render_block_removed(struct page *page, const struct dom_node *root);
+void page_render_block_done(struct page *page, const struct dom_element *element);
+void page_render_block_parsed(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
@@ -2628,6 +2680,7 @@ int page_key_letter(const char *key, const char *code);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 /* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
 int page_input_disabled_around(const struct dom_node *node);
+int page_input_disabled_at(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, const struct page_pointer *pointer);
 int page_focus_pressed(struct page *page, const struct page_pointer *pointer);
@@ -2782,6 +2835,8 @@ struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
+/* Fires pageswap before the page is left for next (session history type 0 push, 1 replace, 2 reload, 3 traverse; shared: same origin). */
+int page_page_swap(struct page *page, struct page *next, int type, int shared);
 int page_set_visible(struct page *page, int visible);
 void page_start_hidden(struct page *page);
 int page_unload(struct page *page);
@@ -3123,8 +3178,7 @@ int page_frame_rect(struct page *page, struct dom_element *element, struct layou
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 void page_frame_removed(void *context, struct dom_element *element);
 void page_object_url_leaves(void *context, struct bind_window *window, const char *url);
-double page_frame_view_transition_duration(void *context, struct dom_element *element);
-double page_transition_longest(const struct layout_box *box, int depth);
+const struct layout_transition *page_frame_transition(struct page *page, const struct dom_document *document);
 int page_frame_capture(void *context, struct dom_element *element);
 int page_document_shown(const struct page *page, const struct dom_document *document);
 uint64_t page_frames_generation(struct page *page);
@@ -3140,10 +3194,10 @@ int page_position_at(void *context, struct dom_node *root, double x, double y, s
 int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
-double page_view_transition_duration(void *context);
 int page_view_transition_tick(struct page *page);
 int page_view_transition_follow(struct page *page);
-void page_view_transition_time(void *context, double milliseconds);
+void page_view_transition_forget(struct css_motions *motions, const struct dom_document *document);
+int page_view_transition_pseudo_name(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);
@@ -3155,8 +3209,6 @@ int page_css_animation_control(void *context, struct dom_document *document, uin
 int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
-void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
-int page_view_transition_names(void *context, struct wb_units *units);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
 void page_view_transition_active(void *context, int active, struct vm_string **types, size_t count);
 void page_document_size(void *context, double *width, double *height);
@@ -3434,6 +3486,9 @@ int page_svg_clip_shape(void *context, const struct dom_element *element, const 
 /* Draws what of an area of a box the clipPath a url() names shows (layout_tree.clip_cover). */
 int page_svg_clip_cover(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
     const float area[4], int pixel_width, int pixel_height, uint32_t *pixels);
+/* The outline of the clipPath a url() names when it shows one path, polygon or polyline (layout_tree.clip_outline). */
+int page_svg_clip_outline(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    struct vec_lines *lines, int *evenodd, int *found);
 /* The program of a box's filter: url() (layout_filter_lookup; context is the struct page; page/svg-filter-read.c). */
 int page_svg_filter_lookup(void *context, const struct dom_element *element, const struct vm_string *url, const float box[4], const float view[2], float zoom, float scale_x, float scale_y, struct svg_filter_program **program);
 

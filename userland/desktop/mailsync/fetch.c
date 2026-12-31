@@ -15,7 +15,8 @@
  * says how far it is; the thread alone writes both.  A body is written to a
  * .new file and renamed, then recorded, so that stopping at any point leaves
  * nothing that claims what is not there.  When the files pass their cap, the
- * ones opened longest ago go, their records first.
+ * ones opened longest ago go, their records first.  The daily removal of old
+ * bodies (tidy.c) holds this thread off each one it looks at.
  *
  * Asks come from the daemon's main thread and are only queued.  The newest
  * one is served first.
@@ -113,6 +114,8 @@ struct mail_fetch {
 	pthread_t thread;
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
+	pthread_mutex_t bodies;		/* held while a body's record and file are looked at and changed */
+	uint64_t freed;			/* under bodies: what others removed from body/ */
 	struct ol_db *db;
 	struct ol_session *session;
 	struct ol_http *http;
@@ -178,6 +181,7 @@ static void fetch_ahead_add(struct mail_fetch *fetch, const char *key, int64_t d
 static void fetch_trim(struct mail_fetch *fetch, const char *keep);
 static int fetch_old_compare(const void *left, const void *right);
 static uint64_t fetch_file_size(const char *path);
+static void fetch_freed_apply(struct mail_fetch *fetch);
 
 /*
  * Starts an account's thread of asks.  The account without a session asks
@@ -243,6 +247,7 @@ mail_fetch_open(
 	mb_found_clear(&found);
 
 	(void)pthread_mutex_init(&made->lock, NULL);
+	(void)pthread_mutex_init(&made->bodies, NULL);
 	fetch_cond_init(&made->cond);
 
 	/* It hears of power and network from now on. */
@@ -307,6 +312,7 @@ mail_fetch_close(
 
 	ol_http_close(fetch->http);
 	(void)pthread_cond_destroy(&fetch->cond);
+	(void)pthread_mutex_destroy(&fetch->bodies);
 	(void)pthread_mutex_destroy(&fetch->lock);
 	free(fetch->ahead);
 	free(fetch->directory);
@@ -469,6 +475,35 @@ mail_fetch_network(
 	}
 
 	(void)pthread_mutex_unlock(&fetch_all_lock);
+}
+
+/*
+ * Holds the thread off the records and files of bodies until
+ * mail_fetch_bodies_release; it may go on downloading meanwhile.
+ */
+void
+mail_fetch_bodies_hold(
+	struct mail_fetch *fetch)
+{
+	/* An account without a thread has nothing to hold off. */
+	if (fetch == NULL)
+		return;
+	(void)pthread_mutex_lock(&fetch->bodies);
+}
+
+/*
+ * Lets the thread at its bodies again, and tells it how many bytes of body
+ * files were removed meanwhile.
+ */
+void
+mail_fetch_bodies_release(
+	struct mail_fetch *fetch,
+	uint64_t freed)
+{
+	if (fetch == NULL)
+		return;
+	fetch->freed += freed;
+	(void)pthread_mutex_unlock(&fetch->bodies);
 }
 
 /* A condition variable whose times are those of the monotonic clock. */
@@ -745,6 +780,9 @@ fetch_body(
 	error = mb_body_path(fetch->directory, now_key, MB_BODY_WHOLE, path, sizeof(path));
 	if (error != 0)
 		return FETCH_SETTLED;
+
+	/* What is there and its record are looked at and written in one. */
+	mail_fetch_bodies_hold(fetch);
 	error = mb_body_state_read(fetch->db, now_key, &state, word, &opened);
 	if (error != 0)
 		state = MB_BODY_NOT_ASKED;
@@ -758,6 +796,7 @@ fetch_body(
 			fetch_record(fetch, key, now_key, MB_BODY_THERE, "", now);
 		else
 			fetch_record(fetch, key, now_key, MB_BODY_THERE, NULL, opened);
+		mail_fetch_bodies_release(fetch, 0U);
 		return FETCH_SETTLED;
 	}
 
@@ -767,6 +806,7 @@ fetch_body(
 	else if (state != MB_BODY_ASKED)
 		opened = 0;
 	fetch_record(fetch, key, now_key, MB_BODY_ASKED, "", opened);
+	mail_fetch_bodies_release(fetch, 0U);
 	FETCH_HOOK("asked");
 
 	(void)pthread_mutex_lock(&fetch->lock);
@@ -794,16 +834,20 @@ fetch_body(
 	if (outcome.kind == OL_DONE) {
 		ol_outcome_clear(&outcome);
 		FETCH_HOOK("written");
+		mail_fetch_bodies_hold(fetch);
 		before = fetch_file_size(path);
 		size = fetch_file_size(temporary);
 		status = rename(temporary, path);
 		if (status != 0) {
 			(void)unlink(temporary);
 			fetch_record(fetch, key, now_key, MB_BODY_FAILED, "disk", opened);
+			mail_fetch_bodies_release(fetch, 0U);
 			return FETCH_SETTLED;
 		}
 		FETCH_HOOK("renamed");
 		fetch_record(fetch, key, now_key, MB_BODY_THERE, "", opened);
+		mail_fetch_bodies_release(fetch, 0U);
+		fetch_freed_apply(fetch);
 		fetch->body_bytes = fetch->body_bytes - before + size;
 		if (fetch->body_bytes > MAIL_FETCH_BODY_CAP)
 			fetch_trim(fetch, now_key);
@@ -1333,6 +1377,7 @@ fetch_serve_ahead(
 		fetch_ahead_make(fetch);
 
 	/* Nothing left, or the bodies take their most already. */
+	fetch_freed_apply(fetch);
 	if (fetch->ahead_at >= fetch->ahead_count || fetch->body_bytes >= MAIL_FETCH_BODY_LOW) {
 		(void)pthread_mutex_lock(&fetch->lock);
 		if (fetch->ahead_stale == 0)
@@ -1596,4 +1641,23 @@ fetch_file_size(
 		return 0U;
 
 	return (uint64_t)information.st_size;
+}
+
+/* Takes what others removed from body/ off the bytes its files take. */
+static void
+fetch_freed_apply(
+	struct mail_fetch *fetch)
+{
+	uint64_t freed;
+
+	mail_fetch_bodies_hold(fetch);
+	freed = fetch->freed;
+	fetch->freed = 0U;
+	mail_fetch_bodies_release(fetch, 0U);
+
+	if (freed >= fetch->body_bytes) {
+		fetch->body_bytes = 0U;
+		return;
+	}
+	fetch->body_bytes -= freed;
 }

@@ -167,6 +167,7 @@ enum motion_field_kind {
 	MOTION_FIELD_LAYER_POS,
 	MOTION_FIELD_LAYER_SIZE,
 	MOTION_FIELD_MASK_REPEAT,
+	MOTION_FIELD_MASK_IMAGE,
 	MOTION_FIELD_ORIGIN,
 	MOTION_FIELD_OFFSET_ROTATE,
 	MOTION_FIELD_OFFSET_PATH,
@@ -180,6 +181,9 @@ enum motion_field_kind {
 	MOTION_FIELD_KIND_LENGTH,
 	MOTION_FIELD_ROTATE,
 	MOTION_FIELD_SHAPE,
+	MOTION_FIELD_BORDER_IMAGE,
+	MOTION_FIELD_FONT_ADJUST,
+	MOTION_FIELD_CONTAIN_SIZE,
 	MOTION_FIELD_DISPLAY
 };
 
@@ -204,6 +208,16 @@ enum motion_svg_which {
 	MOTION_SVG_STOP,
 	MOTION_SVG_FLOOD,
 	MOTION_SVG_LIGHTING
+};
+
+/* The keyword of a clip-path value that is a url(); above the kinds of offset-path, which motion_keep tells by the keyword. */
+#define MOTION_SHAPE_URL	16
+
+/* Which of the border image's longhands a field of MOTION_FIELD_BORDER_IMAGE is (its side). */
+enum motion_image_which {
+	MOTION_IMAGE_SLICE,
+	MOTION_IMAGE_WIDTH,
+	MOTION_IMAGE_OUTSET
 };
 
 /* Which color a field of MOTION_FIELD_STYLE_COLOR is (its side). */
@@ -281,6 +295,7 @@ static const struct motion_field motion_fields[] = {
 	{ "-webkit-mask-position-y", "mask mask-position -webkit-mask -webkit-mask-position mask-position-y", MOTION_FIELD_LAYER_POS, 1 },
 	{ "mask-size", "mask -webkit-mask -webkit-mask-size", MOTION_FIELD_LAYER_SIZE, 0 },
 	{ "mask-repeat", "mask -webkit-mask -webkit-mask-repeat", MOTION_FIELD_MASK_REPEAT, 0 },
+	{ "mask-image", "mask -webkit-mask -webkit-mask-image", MOTION_FIELD_MASK_IMAGE, 0 },
 	{ "background-position-x", "background background-position", MOTION_FIELD_LAYER_POS, 2 },
 	{ "background-position-y", "background background-position", MOTION_FIELD_LAYER_POS, 3 },
 	{ "background-size", "background", MOTION_FIELD_LAYER_SIZE, 1 },
@@ -325,6 +340,12 @@ static const struct motion_field motion_fields[] = {
 	{ "aspect-ratio", "", MOTION_FIELD_ASPECT, 0 },
 	{ "text-decoration-thickness", "text-decoration", MOTION_FIELD_KIND_LENGTH, MOTION_KIND_THICKNESS },
 	{ "vertical-align", "", MOTION_FIELD_KIND_LENGTH, MOTION_KIND_VERTICAL_ALIGN },
+	{ "border-image-slice", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_SLICE },
+	{ "border-image-width", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_WIDTH },
+	{ "border-image-outset", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_OUTSET },
+	{ "font-size-adjust", "font", MOTION_FIELD_FONT_ADJUST, 0 },
+	{ "contain-intrinsic-width", "contain-intrinsic-size", MOTION_FIELD_CONTAIN_SIZE, 0 },
+	{ "contain-intrinsic-height", "contain-intrinsic-size", MOTION_FIELD_CONTAIN_SIZE, 1 },
 	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
@@ -407,8 +428,8 @@ motion_field_resolved(
 }
 
 /*
- * How many lengths of a value's edges a channel of a field keeps (the four sides of clip's rectangle, the two radii of a corner;
- * 0 for the others).
+ * How many lengths of a value's edges a channel of a field keeps (the four sides of clip's rectangle and of a border image's
+ * longhand, the two radii of a corner; 0 for the others).
  */
 static int
 motion_field_edges(
@@ -416,6 +437,7 @@ motion_field_edges(
 {
 	switch (motion_field_kind(channel)) {
 	case MOTION_FIELD_CLIP:
+	case MOTION_FIELD_BORDER_IMAGE:
 		return 4;
 	case MOTION_FIELD_RADIUS:
 	case MOTION_FIELD_LAYER_SIZE:
@@ -478,9 +500,6 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 /* The slots of an empty table. */
 #define MOTION_SLOTS 64U
 
-/* Pi, as the angles' degrees need it. */
-#define MOTION_PI 3.14159265358979323846
-
 /*
  * How far a number scaled to another zoom may differ from the cascade's by its float's error, and be the same: device pixels, or
  * a part of a large number (a few roundings of a float, with room).
@@ -526,6 +545,13 @@ struct motion_value {
 	const struct css_track *tracks;
 	int track_count;
 	/*
+	 * A grid axis's line names, automatic repeat and written list.  An owned value's names and written list are its own
+	 * copies: the engine whose arena holds the style's can go before the value does.
+	 */
+	const struct css_name_lines *track_names;
+	struct css_track_repeat track_repeat;
+	const char *track_declared;
+	/*
 	 * The items of a list of shadows or filter functions (item_size each, struct css_shadow or struct css_filter), and which of
 	 * them were currentcolor before the style put the color in (a bit each; the text shadows keep CSS_CURRENT_COLOR themselves).
 	 */
@@ -538,7 +564,7 @@ struct motion_value {
 	struct css_offset_path offset_path;
 	/*
 	 * The basic shape of clip-path or shape-outside (an owned value's is one block with its points, commands and path() text),
-	 * and the url() of a clip-path (keyword 0 a shape, 1 none, -1 a url()).
+	 * and the url() of a clip-path (keyword 0 a shape, 1 none, MOTION_SHAPE_URL a url()).
 	 */
 	const struct css_shape *shape;
 	const struct vm_string *url;
@@ -556,6 +582,7 @@ struct motion_buffer {
 	char *path_data;
 	struct css_shape shape;
 	struct css_shape_room room;
+	struct css_length positions[CSS_BACKGROUND_LAYERS];
 };
 
 /*
@@ -745,6 +772,8 @@ struct css_motions {
 	uint32_t cancels;
 	/* How many records are of pseudo-elements. */
 	size_t pseudo_count;
+	/* The page lays a view transition's tree out at every frame of its own: its pseudo-elements' animations mark no element. */
+	int transition_framed;
 	/* The names of the lists read lately, each in the slot of its hash (another name of the same slot takes it over). */
 	struct motion_named named[MOTION_NAMED];
 	/* The chunks of the table of kept calculations the values the table keeps may hold (they outlive the engines). */
@@ -778,10 +807,31 @@ static unsigned motion_shape_lengths(const struct css_shape *shape);
 static struct css_length *motion_shape_length(const struct css_shape *shape, unsigned index);
 static struct css_shape *motion_shape_copy(const struct css_shape *from);
 static void motion_mix_tracks(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
+static void motion_mix_minmax(const struct css_track *a, const struct css_track *b, float t, struct css_calc_holder *holder, struct css_track *out);
+static void motion_mix_breadth(const struct css_track *a, const struct css_track *b, float t, struct css_calc_holder *holder, struct css_track *out);
+static int motion_written_tracks(struct css_intern *intern, const struct motion_value *value, const char **declared);
+static float motion_lerp(float a, float b, float t);
+static struct css_length motion_mix_length_kept(const struct css_length *a, const struct css_length *b, float t, int nonnegative, struct css_calc_holder *holder);
+static struct css_length *motion_image_sides(struct css_border_image *image, int which);
+static int motion_image_alike(const struct motion_value *a, const struct motion_value *b, int which);
+static void motion_image_mix(const struct motion_value *a, const struct motion_value *b, float t, int which, struct css_calc_holder *holder, struct motion_value *out);
+static int motion_image_put(struct css_intern *intern, struct css_style *style, int which, const struct motion_value *value);
+static int motion_contain_alike(const struct motion_value *a, const struct motion_value *b);
+static void motion_contain_mix(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out);
+static int motion_mask_axis(int channel);
+static int motion_positions_count(const struct motion_value *a, const struct motion_value *b);
+static int motion_positions_same(const struct motion_value *a, const struct motion_value *b);
+static int motion_positions_alike(const struct motion_value *a, const struct motion_value *b);
+static void motion_positions_mix(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
+static int motion_positions_put(struct css_intern *intern, struct css_style *style, int axis, const struct motion_value *value);
+static int motion_mask_store(struct css_intern *intern, struct css_style *style, const struct css_mask_more *more);
+static void motion_images_get(const struct css_style *style, struct motion_value *value);
+static int motion_images_put(struct css_intern *intern, struct css_style *style, const struct motion_value *value);
+static int motion_names_same(const struct css_name_lines *a, const struct css_name_lines *b);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
+static void motion_mix_offset_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
-static int motion_turn_axis(const struct motion_value *value, double axis[3], double *angle);
 static void motion_mix_rotate(const struct motion_value *a, const struct motion_value *b, float t, struct motion_value *out);
 static void motion_style_color(int which, uint32_t color, int set, struct motion_value *value);
 static void motion_style_color_get(const struct css_style *style, int which, struct motion_value *value);
@@ -789,6 +839,7 @@ static void motion_style_color_put(struct css_style *style, int which, const str
 static uint32_t motion_serial_next(void);
 static void motion_bump_revision(struct css_motions *motions);
 static void motion_count_cancels(struct css_motions *motions, const struct motion_record *record);
+static int motion_pseudo_transition(int pseudo);
 static int motion_channels_take(struct css_calc_holder *holder, struct motion_record *record, const struct css_style *before, const struct css_style *style, const struct motion_item *items, int ticked);
 static double motion_clock_span(const struct motion_clock *clock);
 static double motion_clock_end_time(const struct motion_clock *clock);
@@ -882,6 +933,8 @@ motion_value_clear(
 {
 	free((void *)value->ops);
 	free((void *)value->tracks);
+	free((void *)value->track_names);
+	free((void *)value->track_declared);
 	free((void *)value->items);
 	free((void *)value->shape);
 	memset(value, 0, sizeof(*value));
@@ -919,6 +972,9 @@ motion_value_hold(
 		motion_length_hold(&value->ops[index].length[0], holder);
 		motion_length_hold(&value->ops[index].length[1], holder);
 	}
+	/* The only lists of lengths are a mask's positions. */
+	for (index = 0; value->item_size == sizeof(struct css_length) && index < value->item_count; index++)
+		motion_length_hold(&((const struct css_length *)value->items)[index], holder);
 	for (index = 0; index < value->track_count; index++) {
 		motion_length_hold(&value->tracks[index].size, holder);
 		motion_length_hold(&value->tracks[index].minimum, holder);
@@ -942,6 +998,9 @@ motion_keep(
 	struct css_track *tracks;
 	struct css_shape *shape;
 	void *items;
+	char *declared;
+	struct css_name_lines *names;
+	size_t bytes;
 
 	/* The kept calculations the value holds live while the table keeps it (css_motions_rehold holds them again). */
 	motion_value_hold(from, holder);
@@ -982,16 +1041,47 @@ motion_keep(
 			return ENOMEM;
 		}
 	}
+	declared = NULL;
+	if (from->track_declared != NULL) {
+		declared = strdup(from->track_declared);
+		if (declared == NULL) {
+			free(copy);
+			free(tracks);
+			free(items);
+			free(shape);
+			return ENOMEM;
+		}
+	}
+	names = NULL;
+	if (from->track_names != NULL) {
+		bytes = sizeof(*names) + (size_t)from->track_names->count * sizeof(names->lines[0]);
+		names = malloc(bytes);
+		if (names == NULL) {
+			free(copy);
+			free(tracks);
+			free(items);
+			free(shape);
+			free(declared);
+			return ENOMEM;
+		}
+		memcpy(names, from->track_names, bytes);
+	}
 	free((void *)to->ops);
 	free((void *)to->tracks);
+	free((void *)to->track_names);
+	free((void *)to->track_declared);
 	free((void *)to->items);
 	free((void *)to->shape);
 	*to = *from;
+	to->track_names = names;
+	to->track_declared = declared;
 	to->ops = copy;
 	to->tracks = tracks;
 	to->items = items;
 	to->shape = shape;
 	to->offset_path_ptr = NULL;
+	if (to->offset_path.kind == CSS_OFFSET_SHAPE)
+		to->offset_path.shape = to->shape;
 	if (to->keyword == CSS_OFFSET_PATH_DATA && to->item_size == 1U) {
 		memset(&to->offset_path, 0, sizeof(to->offset_path));
 		to->offset_path.kind = CSS_OFFSET_PATH_DATA;
@@ -1302,6 +1392,7 @@ motion_get(
 	struct motion_value *value)
 {
 	const struct motion_field *field;
+	struct css_border_image image;
 	int kind;
 	int bit;
 
@@ -1347,11 +1438,17 @@ motion_get(
 		/* A list with an automatic repeat or a subgrid's changes at once (keyword). */
 		value->tracks = style->columns;
 		value->track_count = style->column_count;
+		value->track_names = style->column_names;
+		value->track_repeat = style->column_repeat;
+		value->track_declared = style->column_declared;
 		value->keyword = style->column_repeat.length > 0 || style->column_subgrid != NULL;
 		break;
 	case MOTION_GRID_ROWS:
 		value->tracks = style->rows;
 		value->track_count = style->row_count;
+		value->track_names = style->row_names;
+		value->track_repeat = style->row_repeat;
+		value->track_declared = style->row_declared;
 		value->keyword = style->row_repeat.length > 0 || style->row_subgrid != NULL;
 		break;
 	default:
@@ -1448,6 +1545,23 @@ motion_get(
 				value->number = (float)style->multicol_count;
 				value->keyword = style->multicol_count == 0;
 				break;
+			case MOTION_FIELD_BORDER_IMAGE:
+				/* The four sides of one longhand, and the slice's fill. */
+				css_border_image_get(style, &image);
+				memcpy(value->edges, motion_image_sides(&image, field->side), sizeof(value->edges));
+				if (field->side == MOTION_IMAGE_SLICE)
+					value->whole = (double)image.fill;
+				break;
+			case MOTION_FIELD_FONT_ADJUST:
+				/* What it measures (none: 0) and the ratio. */
+				value->keyword = style->font_adjust_metric;
+				value->number = style->font_adjust;
+				break;
+			case MOTION_FIELD_CONTAIN_SIZE:
+				/* The width or the height, and whether auto goes before it. */
+				value->length = style->contain_intrinsic[field->side];
+				value->keyword = style->contain_intrinsic_auto[field->side];
+				break;
 			case MOTION_FIELD_CLIP:
 				/* auto (not a rectangle) changes at once. */
 				value->keyword = !style->clip_rect;
@@ -1465,12 +1579,19 @@ motion_get(
 				value->edges[1] = style->radius[field->side][1];
 				break;
 			case MOTION_FIELD_LAYER_POS:
-				/* Multi-layer masks and backgrounds keep their lists in *_more and do not transition here. */
+				/*
+				 * A mask's axis is every layer's position (its list may be longer than the images'); a background of several
+				 * layers keeps its lists in background_more and does not transition here.
+				 */
 				if (field->side < 2) {
-					if (style->mask_more != NULL)
-						value->keyword = 1;
-					else
-						value->length = style->mask_position[field->side];
+					if (style->mask_more != NULL) {
+						value->items = style->mask_more->position[field->side];
+						value->item_count = style->mask_more->count[CSS_MASK_LIST_POSITION_X + field->side];
+					} else {
+						value->items = &style->mask_position[field->side];
+						value->item_count = 1;
+					}
+					value->item_size = sizeof(struct css_length);
 				} else {
 					if (style->background_more != NULL)
 						value->keyword = 1;
@@ -1507,6 +1628,9 @@ motion_get(
 					value->keyword = 1;
 				}
 				break;
+			case MOTION_FIELD_MASK_IMAGE:
+				motion_images_get(style, value);
+				break;
 			case MOTION_FIELD_ORIGIN:
 				/* Two-axis position/origin, plus the z offset for transform-origin or keyword for offset-anchor/position. */
 				if (field->side == 0) {
@@ -1536,10 +1660,14 @@ motion_get(
 				}
 				break;
 			case MOTION_FIELD_SHAPE:
-				/* clip-path (side 0), whose url() is not a shape, or shape-outside (side 1). */
+				/* clip-path (side 0), which may be a url() in place of a shape, or shape-outside (side 1). */
 				value->shape = field->side == 0 ? style->clip_shape : style->shape_outside;
 				value->url = field->side == 0 ? style->clip_url : NULL;
-				value->keyword = value->url != NULL ? -1 : (value->shape == NULL ? 1 : 0);
+				value->keyword = value->shape == NULL ? 1 : 0;
+				if (value->url != NULL) {
+					value->shape = NULL;
+					value->keyword = MOTION_SHAPE_URL;
+				}
 				break;
 			case MOTION_FIELD_ROTATE:
 				if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
@@ -1586,6 +1714,19 @@ motion_get(
 						value->offset_path.at[0] = style->offset_path->at[0];
 						value->offset_path.at[1] = style->offset_path->at[1];
 					}
+				} else if (style->offset_path->kind == CSS_OFFSET_SHAPE || style->offset_path->kind == CSS_OFFSET_BOX ||
+				    style->offset_path->kind == CSS_OFFSET_URL) {
+					/* A basic shape, a box alone or a url(), with the whole descriptor. */
+					value->keyword = style->offset_path->kind;
+					value->set = style->offset_path->box;
+					value->shape = style->offset_path->shape;
+					value->url = style->offset_path->url;
+					value->offset_path_ptr = style->offset_path;
+					memset(&value->offset_path, 0, sizeof(value->offset_path));
+					value->offset_path.kind = style->offset_path->kind;
+					value->offset_path.box = style->offset_path->box;
+					value->offset_path.shape = style->offset_path->shape;
+					value->offset_path.url = style->offset_path->url;
 				} else {
 					value->keyword = -1;
 				}
@@ -1710,6 +1851,10 @@ motion_target(
 	case MOTION_FIELD_FONT_WEIGHT:
 		value->number = style->text_target.font_weight;
 		break;
+	case MOTION_FIELD_FONT_ADJUST:
+		value->keyword = style->text_target.font_adjust_metric;
+		value->number = style->text_target.font_adjust;
+		break;
 	case MOTION_FIELD_PAINT:
 		if (value->keyword == 2)
 			break;
@@ -1764,11 +1909,12 @@ motion_put_offset_path(
 	const struct motion_value *value)
 {
 	const struct css_offset_path *kept;
+	const struct css_shape *kept_shape;
 	const char *kept_data;
 	struct css_offset_path path;
 	int error;
 
-	/* Only none, a path() and a ray() are the motions' to write. */
+	/* A value the motions do not hold is the cascade's. */
 	if (value->keyword < 0)
 		return 0;
 	if (value->keyword == 0) {
@@ -1805,7 +1951,15 @@ motion_put_offset_path(
 			path.at[0] = value->edges[0];
 			path.at[1] = value->edges[1];
 		}
-	} else {
+	} else if (value->keyword == CSS_OFFSET_SHAPE) {
+		/* The shape is kept first, as the descriptor points at it. */
+		error = css_intern_shape(intern, value->shape, &kept_shape);
+		if (error != 0)
+			return error;
+		path.shape = kept_shape;
+	} else if (value->keyword == CSS_OFFSET_URL) {
+		path.url = value->offset_path.url;
+	} else if (value->keyword != CSS_OFFSET_BOX) {
 		return 0;
 	}
 
@@ -1835,7 +1989,9 @@ motion_put(
 	const struct css_shadow *shadows;
 	const struct css_filter *filters;
 	const struct css_shape *kept_shape;
+	const struct css_name_lines *names;
 	const struct motion_field *field;
+	const char *declared;
 	struct css_shadow copy[CSS_SHADOWS];
 	int error;
 	int side;
@@ -1887,12 +2043,26 @@ motion_put(
 		error = intern != NULL ? css_intern_tracks(intern, value->tracks, value->track_count, &tracks) : 0;
 		if (error != 0)
 			return error;
+		declared = value->track_declared;
+		error = motion_written_tracks(intern, value, &declared);
+		if (error != 0)
+			return error;
+		names = value->track_names;
+		error = intern != NULL && names != NULL ? css_intern_name_lines(intern, value->track_names, &names) : 0;
+		if (error != 0)
+			return error;
 		if (channel == MOTION_GRID_COLUMNS) {
 			style->columns = tracks;
 			style->column_count = value->track_count;
+			style->column_names = names;
+			style->column_repeat = value->track_repeat;
+			style->column_declared = declared;
 		} else {
 			style->rows = tracks;
 			style->row_count = value->track_count;
+			style->row_names = names;
+			style->row_repeat = value->track_repeat;
+			style->row_declared = declared;
 		}
 		break;
 	default:
@@ -2031,6 +2201,19 @@ motion_put(
 			case MOTION_FIELD_COLUMN_COUNT:
 				style->multicol_count = value->keyword ? 0 : (int)value->number;
 				break;
+			case MOTION_FIELD_BORDER_IMAGE:
+				error = motion_image_put(intern, style, field->side, value);
+				if (error != 0)
+					return error;
+				break;
+			case MOTION_FIELD_FONT_ADJUST:
+				style->font_adjust_metric = value->keyword;
+				style->font_adjust = value->number;
+				break;
+			case MOTION_FIELD_CONTAIN_SIZE:
+				style->contain_intrinsic[field->side] = value->length;
+				style->contain_intrinsic_auto[field->side] = (uint8_t)value->keyword;
+				break;
 			case MOTION_FIELD_CLIP:
 				style->clip_rect = !value->keyword;
 				if (!value->keyword)
@@ -2044,12 +2227,15 @@ motion_put(
 				style->radius[field->side][1] = value->edges[1];
 				break;
 			case MOTION_FIELD_LAYER_POS:
+				if (field->side < 2) {
+					error = motion_positions_put(intern, style, field->side, value);
+					if (error != 0)
+						return error;
+					break;
+				}
 				if (value->keyword != 0)
 					break;
-				if (field->side < 2)
-					style->mask_position[field->side] = value->length;
-				else
-					style->background_position[field->side - 2] = value->length;
+				style->background_position[field->side - 2] = value->length;
 				break;
 			case MOTION_FIELD_LAYER_SIZE:
 				if (value->keyword < 0)
@@ -2072,6 +2258,11 @@ motion_put(
 				style->mask_repeat = (CSS_REPEAT_AXES_X(side) != CSS_REPEAT_AXIS_NO_REPEAT) ?
 				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
 				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
+				break;
+			case MOTION_FIELD_MASK_IMAGE:
+				error = motion_images_put(intern, style, value);
+				if (error != 0)
+					return error;
 				break;
 			case MOTION_FIELD_ORIGIN:
 				if (field->side == 0) {
@@ -2105,9 +2296,6 @@ motion_put(
 				}
 				break;
 			case MOTION_FIELD_SHAPE:
-				/* A url() is the cascade's. */
-				if (value->keyword < 0)
-					break;
 				kept_shape = value->keyword == 0 ? value->shape : NULL;
 				if (kept_shape != NULL && intern != NULL) {
 					error = css_intern_shape(intern, value->shape, &kept_shape);
@@ -2116,7 +2304,7 @@ motion_put(
 				}
 				if (field->side == 0) {
 					style->clip_shape = kept_shape;
-					style->clip_url = NULL;
+					style->clip_url = value->keyword == MOTION_SHAPE_URL ? (struct vm_string *)value->url : NULL;
 				} else {
 					style->shape_outside = kept_shape;
 				}
@@ -2249,6 +2437,34 @@ motion_filters_same(
 	return 1;
 }
 
+/* Whether two templates give their lines the same names (the names are atoms, one for each text). */
+static int
+motion_names_same(
+	const struct css_name_lines *a,
+	const struct css_name_lines *b)
+{
+	int line;
+	int name;
+
+	if (a == NULL || b == NULL)
+		return a == b;
+	if (a->count != b->count)
+		return 0;
+
+	/* Line by line, name by name. */
+	for (line = 0; line < a->count; line++) {
+		if (a->lines[line].count != b->lines[line].count)
+			return 0;
+		for (name = 0; name < a->lines[line].count; name++) {
+			if (a->lines[line].names[name] != b->lines[line].names[name])
+				return 0;
+		}
+	}
+
+	/* Succeeded: the names are the same. */
+	return 1;
+}
+
 /* Whether two values of a property are the same. */
 static int
 motion_equal(
@@ -2258,6 +2474,8 @@ motion_equal(
 {
 	int same;
 	int index;
+	int written;
+	int named;
 
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
@@ -2277,7 +2495,14 @@ motion_equal(
 		return a->whole == b->whole;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
-		return a->keyword == b->keyword && a->track_count == b->track_count &&
+		/* The line names and the written list are part of the value too. */
+		if (a->track_declared == NULL || b->track_declared == NULL)
+			written = a->track_declared == b->track_declared;
+		else
+			written = strcmp(a->track_declared, b->track_declared) == 0;
+		named = motion_names_same(a->track_names, b->track_names);
+		return written && named && a->keyword == b->keyword && a->track_count == b->track_count &&
+		    memcmp(&a->track_repeat, &b->track_repeat, sizeof(a->track_repeat)) == 0 &&
 		    (a->track_count == 0 || memcmp(a->tracks, b->tracks, (size_t)a->track_count * sizeof(*a->tracks)) == 0);
 	default:
 		if (motion_field_color(channel))
@@ -2289,10 +2514,18 @@ motion_equal(
 				return motion_filters_same(a->items, b->items, a->item_count, a->item_current);
 			return motion_shadows_same(a->items, b->items, a->item_count, a->item_current);
 		}
+		if (motion_field_kind(channel) == MOTION_FIELD_MASK_IMAGE) {
+			/* The URLs are atoms: the same address is the same pointer. */
+			if (a->keyword != b->keyword || a->item_count != b->item_count)
+				return 0;
+			return a->item_count == 0 || memcmp(a->items, b->items, (size_t)a->item_count * a->item_size) == 0;
+		}
 		if (motion_field_edges(channel) > 0) {
 			if (a->keyword != b->keyword)
 				return 0;
 			if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN && a->number != b->number)
+				return 0;
+			if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE && a->whole != b->whole)
 				return 0;
 			for (index = 0; !a->keyword && index < motion_field_edges(channel); index++) {
 				if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
@@ -2315,6 +2548,14 @@ motion_equal(
 				same = css_offset_path_data_same(a->items, b->items);
 				return same;
 			}
+			if (a->keyword == CSS_OFFSET_SHAPE) {
+				same = css_shape_same(a->shape, b->shape);
+				return same;
+			}
+			if (a->keyword == CSS_OFFSET_BOX)
+				return 1;
+			if (a->keyword == CSS_OFFSET_URL)
+				return a->url == b->url;
 			if (a->number != b->number || a->own != b->own || a->current != b->current || a->whole != b->whole)
 				return 0;
 			if (a->whole != 0.0) {
@@ -2329,13 +2570,21 @@ motion_equal(
 		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
 			if (a->keyword != b->keyword)
 				return 0;
-			if (a->keyword < 0)
+			/* The URLs are atoms: the same address is the same pointer. */
+			if (a->keyword == MOTION_SHAPE_URL)
 				return a->url == b->url;
 			same = css_shape_same(a->shape, b->shape);
 			return same;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
 			return a->own == b->own && (a->own == 0 || memcmp(a->turn, b->turn, sizeof(a->turn)) == 0);
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE)
+			return a->keyword == b->keyword && a->length.unit == b->length.unit && a->length.value == b->length.value &&
+			    a->length.offset == b->length.offset;
+		if (motion_mask_axis(channel)) {
+			same = motion_positions_same(a, b);
+			return same;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
 			if (a->keyword != b->keyword)
 				return 0;
@@ -2356,6 +2605,488 @@ motion_mixable_length(
 {
 	return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT || length->unit == CSS_UNIT_CALC ||
 	    length->unit == CSS_UNIT_CALC_MIX;
+}
+
+/* The four sides of one of a border image's longhands (top, right, bottom, left). */
+static struct css_length *
+motion_image_sides(
+	struct css_border_image *image,
+	int which)
+{
+	if (which == MOTION_IMAGE_SLICE)
+		return image->slice;
+	if (which == MOTION_IMAGE_WIDTH)
+		return image->width;
+	return image->outset;
+}
+
+/*
+ * Whether two values of a border image's longhand move: every side pairs (a number with a number, auto with auto, and for the width
+ * a length or a percentage with one of them, for the others alike units), and the slices' fill is the same.
+ */
+static int
+motion_image_alike(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	int which)
+{
+	const struct css_length *left;
+	const struct css_length *right;
+	int left_mixable;
+	int right_mixable;
+	int index;
+
+	/* fill is part of the slice (0 for the other two). */
+	if (a->whole != b->whole)
+		return 0;
+
+	/* Side by side: one side that does not pair keeps all four from moving. */
+	for (index = 0; index < 4; index++) {
+		left = &a->edges[index];
+		right = &b->edges[index];
+		if (left->unit == CSS_UNIT_NUMBER || right->unit == CSS_UNIT_NUMBER ||
+		    left->unit == CSS_UNIT_AUTO || right->unit == CSS_UNIT_AUTO) {
+			if (left->unit != right->unit)
+				return 0;
+			continue;
+		}
+		if (which != MOTION_IMAGE_WIDTH) {
+			if (left->unit != right->unit || (left->unit != CSS_UNIT_PX && left->unit != CSS_UNIT_PERCENT))
+				return 0;
+			continue;
+		}
+		left_mixable = motion_mixable_length(left);
+		right_mixable = motion_mixable_length(right);
+		if (!left_mixable || !right_mixable)
+			return 0;
+	}
+
+	/* Succeeded: the values move. */
+	return 1;
+}
+
+/*
+ * Mixes two values of a border image's longhand side by side, held at 0 (a timing function may overshoot); values that do not move
+ * switch whole at the half.
+ */
+static void
+motion_image_mix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	int which,
+	struct css_calc_holder *holder,
+	struct motion_value *out)
+{
+	const struct motion_value *nearer;
+	struct css_length *side;
+	int alike;
+	int index;
+
+	nearer = t < 0.5f ? a : b;
+	out->whole = nearer->whole;
+	alike = motion_image_alike(a, b, which);
+	if (!alike) {
+		memcpy(out->edges, nearer->edges, sizeof(out->edges));
+		return;
+	}
+
+	/* Numbers mix as numbers, the rest as lengths; auto on both ends stays. */
+	for (index = 0; index < 4; index++) {
+		side = &out->edges[index];
+		if (a->edges[index].unit == CSS_UNIT_AUTO) {
+			*side = a->edges[index];
+		} else if (a->edges[index].unit == CSS_UNIT_NUMBER) {
+			side->unit = CSS_UNIT_NUMBER;
+			side->value = motion_lerp(a->edges[index].value, b->edges[index].value, t);
+			side->offset = 0.0f;
+		} else {
+			*side = motion_mix_length_kept(&a->edges[index], &b->edges[index], t, 1, holder);
+		}
+
+		/* A percentage with pixels added to it and a kept calculation are left to the layout. */
+		if (side->value < 0.0f &&
+		    (side->unit == CSS_UNIT_NUMBER || side->unit == CSS_UNIT_PX ||
+		     (side->unit == CSS_UNIT_PERCENT && side->offset == 0.0f)))
+			side->value = 0.0f;
+	}
+}
+
+/*
+ * Writes a value of a border image's longhand into a style: the style's border image with that longhand replaced, none when it is
+ * the initial one, otherwise the shared table's copy.  Without the table nothing is written.
+ */
+static int
+motion_image_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	int which,
+	const struct motion_value *value)
+{
+	/* A style with no border image, which reads as the initial one. */
+	static const struct css_style blank;
+	struct css_border_image image;
+	struct css_border_image initial;
+	const struct css_border_image *kept;
+	int differs;
+	int error;
+
+	if (intern == NULL)
+		return 0;
+
+	/* The other longhands stay as the style has them. */
+	css_border_image_get(style, &image);
+	memcpy(motion_image_sides(&image, which), value->edges, sizeof(value->edges));
+	if (which == MOTION_IMAGE_SLICE)
+		image.fill = (int)value->whole;
+
+	/* The initial border image takes no memory, as the cascade keeps it. */
+	css_border_image_get(&blank, &initial);
+	differs = memcmp(&image, &initial, sizeof(image));
+	if (differs == 0) {
+		style->border_image = NULL;
+		return 0;
+	}
+	error = css_intern_border_image(intern, &image, &kept);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style points at the shared copy. */
+	style->border_image = kept;
+	return 0;
+}
+
+/* Whether two values of contain-intrinsic-width or -height move: two lengths with the same auto (none does not move). */
+static int
+motion_contain_alike(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	int left_mixable;
+	int right_mixable;
+
+	if (a->keyword != b->keyword)
+		return 0;
+	left_mixable = motion_mixable_length(&a->length);
+	right_mixable = motion_mixable_length(&b->length);
+
+	/* Both lengths. */
+	return left_mixable && right_mixable;
+}
+
+/* Mixes two values of contain-intrinsic-width or -height, held at 0; values that do not move switch at the half. */
+static void
+motion_contain_mix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out)
+{
+	const struct motion_value *nearer;
+	int alike;
+
+	nearer = t < 0.5f ? a : b;
+	out->keyword = nearer->keyword;
+	out->length = nearer->length;
+	alike = motion_contain_alike(a, b);
+	if (!alike)
+		return;
+
+	/* A percentage with pixels added to it and a kept calculation are left to the layout. */
+	out->length = motion_mix_length_kept(&a->length, &b->length, t, 1, holder);
+	if (out->length.value < 0.0f &&
+	    (out->length.unit == CSS_UNIT_PX || (out->length.unit == CSS_UNIT_PERCENT && out->length.offset == 0.0f)))
+		out->length.value = 0.0f;
+}
+
+/* Whether a channel is one of the two axes of a mask's position, whose value is the list of every layer's. */
+static int
+motion_mask_axis(
+	int channel)
+{
+	if (motion_field_kind(channel) != MOTION_FIELD_LAYER_POS)
+		return 0;
+
+	/* The other two are the background's. */
+	return motion_fields[channel - MOTION_FIELD_FIRST].side < 2;
+}
+
+/* The least common multiple of two position lists' lengths, or 0 when it is more layers than a mask keeps. */
+static int
+motion_positions_count(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	int count;
+
+	if (a->item_count <= 0 || b->item_count <= 0)
+		return 0;
+	for (count = a->item_count; count <= CSS_BACKGROUND_LAYERS; count += a->item_count) {
+		if (count % b->item_count == 0)
+			return count;
+	}
+
+	/* Too many. */
+	return 0;
+}
+
+/* Whether two lists of a mask's positions are the same. */
+static int
+motion_positions_same(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	const struct css_length *left;
+	const struct css_length *right;
+	int index;
+
+	if (a->item_count != b->item_count)
+		return 0;
+	left = a->items;
+	right = b->items;
+
+	/* Layer by layer. */
+	for (index = 0; index < a->item_count; index++) {
+		if (left[index].unit != right[index].unit || left[index].value != right[index].value || left[index].offset != right[index].offset)
+			return 0;
+	}
+
+	/* Succeeded: the lists are the same. */
+	return 1;
+}
+
+/* Whether two lists of a mask's positions move: their common length fits and every position is a length. */
+static int
+motion_positions_alike(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	const struct css_length *left;
+	const struct css_length *right;
+	int mixable;
+	int count;
+	int index;
+
+	count = motion_positions_count(a, b);
+	if (count == 0)
+		return 0;
+	left = a->items;
+	right = b->items;
+
+	/* Every pair of the repeated lists. */
+	for (index = 0; index < count; index++) {
+		mixable = motion_mixable_length(&left[index % a->item_count]);
+		if (!mixable)
+			return 0;
+		mixable = motion_mixable_length(&right[index % b->item_count]);
+		if (!mixable)
+			return 0;
+	}
+
+	/* Succeeded: the lists move. */
+	return 1;
+}
+
+/* Mixes two lists of a mask's positions into the buffer; lists that do not move switch whole at the half. */
+static void
+motion_positions_mix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out,
+	struct motion_buffer *buffer)
+{
+	const struct motion_value *nearer;
+	const struct css_length *left;
+	const struct css_length *right;
+	int alike;
+	int count;
+	int index;
+
+	nearer = t < 0.5f ? a : b;
+	out->items = nearer->items;
+	out->item_count = nearer->item_count;
+	out->item_size = sizeof(struct css_length);
+	alike = motion_positions_alike(a, b);
+	if (!alike)
+		return;
+
+	/* The lists repeated to their common length, pair by pair. */
+	left = a->items;
+	right = b->items;
+	count = motion_positions_count(a, b);
+	for (index = 0; index < count; index++)
+		buffer->positions[index] = css_motion_length_mix(&left[index % a->item_count], &right[index % b->item_count], t, holder);
+	out->items = buffer->positions;
+	out->item_count = count;
+}
+
+/*
+ * Writes a mask's position axis into a style: the style's own field for one layer of a mask without lists, otherwise the style's
+ * lists with the axis replaced, which the shared table keeps.  Without the table the lists are left.
+ */
+static int
+motion_positions_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	int axis,
+	const struct motion_value *value)
+{
+	const struct css_length *positions;
+	struct css_mask_more more;
+	int index;
+	int error;
+
+	positions = value->items;
+	if (value->item_count <= 0)
+		return 0;
+	if (style->mask_more == NULL && value->item_count == 1) {
+		style->mask_position[axis] = positions[0];
+		return 0;
+	}
+	if (intern == NULL)
+		return 0;
+
+	/* The slots past the list are zero, as the cascade's mix leaves them. */
+	css_mask_lists(style, &more);
+	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++) {
+		memset(&more.position[axis][index], 0, sizeof(more.position[axis][index]));
+		if (index < value->item_count)
+			more.position[axis][index] = positions[index];
+	}
+	more.count[CSS_MASK_LIST_POSITION_X + axis] = value->item_count;
+	error = motion_mask_store(intern, style, &more);
+
+	/* What the store reported. */
+	return error;
+}
+
+/* Stores a mask's lists into a style: the first layer in its own fields, and the lists when the fields do not hold them all. */
+static int
+motion_mask_store(
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct css_mask_more *more)
+{
+	const struct css_mask_more *kept;
+	int plain;
+	int list;
+	int error;
+
+	/* Whether the style's own fields hold all of it, as the cascade decides. */
+	plain = more->origin[0] == 0 && more->clip[0] == 0 && more->composite[0] == 0 && more->mode[0] == 0;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if (more->count[list] > 1)
+			plain = 0;
+	}
+	kept = NULL;
+	if (!plain) {
+		error = css_intern_mask_layers(intern, more, &kept);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the style holds the lists. */
+	style->mask_more = kept;
+	style->mask_image = more->image[0];
+	style->mask_density = more->density[0];
+	style->mask_gradient = more->gradient[0];
+	style->mask_image_set = more->image_set[0];
+	style->mask_repeat = more->repeat[0];
+	style->mask_repeat_axes = more->repeat_axes[0];
+	style->mask_position[0] = more->position[0][0];
+	style->mask_position[1] = more->position[1][0];
+	style->mask_size_keyword = more->size_keyword[0];
+	style->mask_size[0] = more->size[0][0];
+	style->mask_size[1] = more->size[1][0];
+	return 0;
+}
+
+/*
+ * Takes the images of every layer of a style's mask as a value: their URLs (atoms, which live as long as the heap) or
+ * none.  A gradient or an image-set() is the engine's and does not outlive it, so a list with one is not held (keyword
+ * -1) and changes at once.
+ */
+static void
+motion_images_get(
+	const struct css_style *style,
+	struct motion_value *value)
+{
+	const struct css_mask_more *more;
+	int index;
+
+	/* A style without lists has one layer, in its own fields. */
+	value->keyword = -1;
+	more = style->mask_more;
+	if (more == NULL) {
+		if (style->mask_gradient != NULL || style->mask_image_set != NULL || style->mask_density != 1.0f)
+			return;
+		value->items = &style->mask_image;
+		value->item_count = 1;
+	} else {
+		for (index = 0; index < more->count[CSS_MASK_LIST_IMAGE]; index++) {
+			if (more->gradient[index] != NULL || more->image_set[index] != NULL || more->density[index] != 1.0f)
+				return;
+		}
+		value->items = more->image;
+		value->item_count = more->count[CSS_MASK_LIST_IMAGE];
+	}
+
+	/* Succeeded: every layer's image is held. */
+	value->item_size = sizeof(style->mask_image);
+	value->keyword = 1;
+}
+
+/*
+ * Writes the images of the layers of a value into a style's mask, leaving its other lists.  Returns 0, or ENOMEM,
+ * leaving the style as it was.
+ */
+static int
+motion_images_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct motion_value *value)
+{
+	struct vm_string *const *images;
+	struct css_mask_more more;
+	int index;
+	int error;
+
+	/* A list that was not held is the cascade's. */
+	if (value->keyword < 0 || value->item_count <= 0)
+		return 0;
+
+	/* One layer of a style without lists is its own field. */
+	images = value->items;
+	if (style->mask_more == NULL && value->item_count == 1) {
+		style->mask_image = images[0];
+		style->mask_gradient = NULL;
+		style->mask_image_set = NULL;
+		style->mask_density = 1.0f;
+		return 0;
+	}
+	if (intern == NULL)
+		return 0;
+
+	/* The image list is replaced; the slots past it are zero, as the cascade's lists are. */
+	css_mask_lists(style, &more);
+	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++) {
+		more.image[index] = NULL;
+		more.density[index] = 0.0f;
+		more.gradient[index] = NULL;
+		more.image_set[index] = NULL;
+		if (index < value->item_count) {
+			more.image[index] = images[index];
+			more.density[index] = 1.0f;
+		}
+	}
+	more.count[CSS_MASK_LIST_IMAGE] = value->item_count;
+	error = motion_mask_store(intern, style, &more);
+
+	/* What the store reported. */
+	return error;
 }
 
 /* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
@@ -2386,7 +3117,7 @@ motion_track_blends(
 /*
  * Whether a channel's value can move from one value to the other (a length only between pixels, percentages and kept calculations, or between two
  * numbers where the property has them (line-height), z-index only between two numbers, a grid's tracks only between lists of the
- * same length whose tracks blend).
+ * same length written with the same repeats).
  */
 static int
 motion_interpolable(
@@ -2397,6 +3128,7 @@ motion_interpolable(
 	int shared;
 	int kind;
 	int index;
+	int alike;
 
 	if (motion_field_list(channel)) {
 		/* Shadows blend when the ones the lists share are both inset or both not; filter functions when those are of a kind and none is a url. */
@@ -2428,6 +3160,10 @@ motion_interpolable(
 				return 0;
 			if (a->keyword == CSS_OFFSET_PATH_DATA)
 				return css_offset_path_data_compatible(a->items, b->items);
+			if (a->keyword == CSS_OFFSET_SHAPE) {
+				shared = css_shape_mixable(a->shape, b->shape, 0);
+				return shared;
+			}
 			if (a->keyword == CSS_OFFSET_RAY) {
 				if (a->own != b->own || a->current != b->current)
 					return 0;
@@ -2444,6 +3180,14 @@ motion_interpolable(
 		/* Any two rotations move (none is no turn about the other's axis). */
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
 			return 1;
+		/* font-size-adjust moves between two ratios of one measure; none does not. */
+		if (motion_field_kind(channel) == MOTION_FIELD_FONT_ADJUST)
+			return a->keyword == b->keyword && a->keyword != CSS_FONT_ADJUST_NONE;
+		/* contain-intrinsic-size moves between two lengths with the same auto. */
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			alike = motion_contain_alike(a, b);
+			return alike;
+		}
 		if (a->keyword || b->keyword)
 			return 0;
 		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
@@ -2461,6 +3205,11 @@ motion_interpolable(
 		/* visibility moves only between visible and another value. */
 		if (motion_field_kind(channel) == MOTION_FIELD_VISIBILITY)
 			return a->whole == MOTION_VISIBLE || b->whole == MOTION_VISIBLE;
+		/* A border image's longhand moves only when its four sides all pair. */
+		if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE) {
+			alike = motion_image_alike(a, b, motion_fields[channel - MOTION_FIELD_FIRST].side);
+			return alike;
+		}
 		/* Two rectangles of clip move only when their auto edges are the same ones. */
 		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_CLIP && index < 4; index++) {
 			if ((a->edges[index].unit == CSS_UNIT_AUTO) != (b->edges[index].unit == CSS_UNIT_AUTO))
@@ -2471,7 +3220,12 @@ motion_interpolable(
 			if (!motion_track_length(&a->edges[index]) || !motion_track_length(&b->edges[index]))
 				return 0;
 		}
-		/* A single-layer mask or background position axis moves between mixable lengths. */
+		/* A mask's position axis moves between lists of mixable lengths, repeated to their common length. */
+		if (motion_mask_axis(channel)) {
+			alike = motion_positions_alike(a, b);
+			return alike;
+		}
+		/* A single-layer background position axis moves between mixable lengths. */
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS)
 			return motion_mixable_length(&a->length) && motion_mixable_length(&b->length);
 		/* Single-layer mask-size and background-size mix only when both are lengths and matching axes are auto or mixable. */
@@ -2489,15 +3243,13 @@ motion_interpolable(
 		return 1;
 	}
 	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS) {
-		/* Lists of the same length whose tracks each blend (or are the same). */
+		/* Lists of the same length with the same repeats as written (motion_mix_tracks moves each track that blends). */
 		if (a->keyword || b->keyword || a->track_count != b->track_count || a->track_count == 0)
 			return 0;
-		for (index = 0; index < a->track_count; index++) {
-			if (!motion_track_blends(&a->tracks[index], &b->tracks[index]) &&
-			    memcmp(&a->tracks[index], &b->tracks[index], sizeof(a->tracks[index])) != 0)
-				return 0;
-		}
-		return 1;
+		if (a->track_declared == NULL || b->track_declared == NULL)
+			return a->track_declared == b->track_declared;
+		alike = css_grid_declared_alike(a->track_declared, b->track_declared);
+		return alike;
 	}
 	if (channel < MOTION_LENGTH_FIRST)
 		return 1;
@@ -2568,9 +3320,11 @@ motion_mix_length_kept(
 	return out;
 }
 
-/* Mixes two lengths, a calculation among them as one that may be negative. */
-static struct css_length
-motion_mix_length(
+/*
+ * Mixes two lengths, a calculation among them as one that may be negative.
+ */
+struct css_length
+css_motion_length_mix(
 	const struct css_length *a,
 	const struct css_length *b,
 	float t,
@@ -2614,285 +3368,6 @@ motion_mix_color(
 	return out;
 }
 
-/* Sets a function to the one of the same kind that does nothing (a translation in the units the other has). */
-static void
-motion_identity_op(
-	const struct css_transform_op *like,
-	struct css_transform_op *out)
-{
-	memset(out, 0, sizeof(*out));
-	out->kind = like->kind;
-	switch (like->kind) {
-	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0].unit = like->length[0].unit;
-		out->length[1].unit = like->length[1].unit;
-		break;
-	case CSS_TRANSFORM_SCALE:
-		out->number[0] = 1.0f;
-		out->number[1] = 1.0f;
-		out->number[2] = 1.0f;
-		break;
-	case CSS_TRANSFORM_ROTATE3D:
-		out->number[0] = like->number[0];
-		out->number[1] = like->number[1];
-		out->number[2] = like->number[2];
-		break;
-	default:
-		break;
-	}
-}
-
-/* Whether two functions can be mixed by their numbers (the same kind; not a matrix, which is decomposed; a rotation about the same axis). */
-static int
-motion_op_match(
-	const struct css_transform_op *a,
-	const struct css_transform_op *b)
-{
-	if (a->kind != b->kind || a->kind == CSS_TRANSFORM_MATRIX)
-		return 0;
-	if (a->kind == CSS_TRANSFORM_ROTATE3D)
-		return a->number[0] == b->number[0] && a->number[1] == b->number[1] && a->number[2] == b->number[2];
-	return 1;
-}
-
-/* Mixes two functions of the same kind. */
-static void
-motion_mix_op(
-	const struct css_transform_op *a,
-	const struct css_transform_op *b,
-	float t,
-	struct css_calc_holder *holder,
-	struct css_transform_op *out)
-{
-	memset(out, 0, sizeof(*out));
-	out->kind = a->kind;
-	switch (a->kind) {
-	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0] = motion_mix_length(&a->length[0], &b->length[0], t, holder);
-		out->length[1] = motion_mix_length(&a->length[1], &b->length[1], t, holder);
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		break;
-	case CSS_TRANSFORM_SCALE:
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		out->number[1] = motion_lerp(a->number[1], b->number[1], t);
-		out->number[2] = motion_lerp(a->number[2], b->number[2], t);
-		break;
-	case CSS_TRANSFORM_ROTATE3D:
-		out->number[0] = a->number[0];
-		out->number[1] = a->number[1];
-		out->number[2] = a->number[2];
-		out->number[3] = motion_lerp(a->number[3], b->number[3], t);
-		break;
-	case CSS_TRANSFORM_SKEW:
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		out->number[1] = motion_lerp(a->number[1], b->number[1], t);
-		break;
-	default:
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		break;
-	}
-}
-
-/* The parts of a plane matrix: the translation, the scales, the skew (a shear along x) and the angle in degrees. */
-struct motion_parts {
-	double translate[2];
-	double scale[2];
-	double skew;
-	double angle;
-};
-
-/* Takes a matrix apart; 0 when it has no inverse (it has no parts to move between). */
-static int
-motion_decompose(
-	const struct css_matrix *matrix,
-	struct motion_parts *parts)
-{
-	double a;
-	double b;
-	double c;
-	double d;
-	double ux;
-	double uy;
-	double vx;
-	double vy;
-	double scale_x;
-	double scale_y;
-	double skew;
-
-	a = matrix->a;
-	b = matrix->b;
-	c = matrix->c;
-	d = matrix->d;
-	if (fabs(a * d - b * c) < 1e-9)
-		return 0;
-
-	/* The first column gives the angle and the x scale; what the second has apart from it is the skew, and the rest the y scale. */
-	scale_x = sqrt(a * a + b * b);
-	ux = a / scale_x;
-	uy = b / scale_x;
-	skew = ux * c + uy * d;
-	vx = c - skew * ux;
-	vy = d - skew * uy;
-	scale_y = sqrt(vx * vx + vy * vy);
-	skew /= scale_y;
-
-	/* A flip turns the first column around and negates its scale. */
-	if (ux * vy - uy * vx < 0.0) {
-		scale_x = -scale_x;
-		ux = -ux;
-		uy = -uy;
-		skew = -skew;
-	}
-	parts->translate[0] = matrix->e;
-	parts->translate[1] = matrix->f;
-	parts->scale[0] = scale_x;
-	parts->scale[1] = scale_y;
-	parts->skew = skew;
-	parts->angle = atan2(uy, ux) * 180.0 / MOTION_PI;
-	return 1;
-}
-
-/* Whether a function list translates by a percentage or a kept calculation (which a matrix cannot keep: it is not known before the layout). */
-static int
-motion_has_percent(
-	const struct css_transform_op *ops,
-	int count)
-{
-	int index;
-
-	for (index = 0; index < count; index++) {
-		if (ops[index].kind != CSS_TRANSFORM_TRANSLATE)
-			continue;
-
-		/* The number of a kept calculation's entry is never zero. */
-		if ((css_length_relative(&ops[index].length[0]) && ops[index].length[0].value != 0.0f) ||
-		    (css_length_relative(&ops[index].length[1]) && ops[index].length[1].value != 0.0f))
-			return 1;
-	}
-	return 0;
-}
-
-/* Makes the functions the first of two lists is (taken at the start) or the second (at the end): one list, switched at the half. */
-static int
-motion_mix_discrete(
-	const struct motion_value *a,
-	const struct motion_value *b,
-	float t,
-	struct css_transform_op *out)
-{
-	const struct motion_value *chosen;
-
-	chosen = t < 0.5f ? a : b;
-	if (chosen->count > 0)
-		memcpy(out, chosen->ops, (size_t)chosen->count * sizeof(*out));
-	return chosen->count;
-}
-
-/*
- * Mixes two lists that are not the same functions in the same order as one matrix: the matrix of each is taken apart, the parts
- * are mixed (the angle by the shorter way) and put together again.  A list that translates by a percentage, or a matrix with no
- * inverse, is switched at the half instead.  Returns the number of functions it wrote to out.
- */
-static int
-motion_mix_matrix(
-	const struct motion_value *a,
-	const struct motion_value *b,
-	float t,
-	struct css_transform_op *out)
-{
-	struct css_matrix matrix_a;
-	struct css_matrix matrix_b;
-	struct motion_parts parts_a;
-	struct motion_parts parts_b;
-	double angle_a;
-	double angle_b;
-	double angle;
-	double sine;
-	double cosine;
-	double scale_x;
-	double scale_y;
-	double skew;
-
-	if (motion_has_percent(a->ops, a->count) || motion_has_percent(b->ops, b->count))
-		return motion_mix_discrete(a, b, t, out);
-	css_transform_list_matrix(a->ops, a->count, 0.0f, 0.0f, &matrix_a);
-	css_transform_list_matrix(b->ops, b->count, 0.0f, 0.0f, &matrix_b);
-	if (!motion_decompose(&matrix_a, &parts_a) || !motion_decompose(&matrix_b, &parts_b))
-		return motion_mix_discrete(a, b, t, out);
-
-	/* The shorter way round. */
-	angle_a = parts_a.angle;
-	angle_b = parts_b.angle;
-	if (fabs(angle_a - angle_b) > 180.0) {
-		if (angle_a > angle_b)
-			angle_a -= 360.0;
-		else
-			angle_a += 360.0;
-	}
-	angle = (angle_a + (angle_b - angle_a) * (double)t) * MOTION_PI / 180.0;
-	scale_x = parts_a.scale[0] + (parts_b.scale[0] - parts_a.scale[0]) * (double)t;
-	scale_y = parts_a.scale[1] + (parts_b.scale[1] - parts_a.scale[1]) * (double)t;
-	skew = parts_a.skew + (parts_b.skew - parts_a.skew) * (double)t;
-	sine = sin(angle);
-	cosine = cos(angle);
-
-	/* Rotation, then the shear along x, then the scales: the first column is the rotated x axis, the second the shear's. */
-	memset(out, 0, sizeof(*out));
-	out->kind = CSS_TRANSFORM_MATRIX;
-	out->number[0] = (float)(cosine * scale_x);
-	out->number[1] = (float)(sine * scale_x);
-	out->number[2] = (float)((cosine * skew - sine) * scale_y);
-	out->number[3] = (float)((sine * skew + cosine) * scale_y);
-	out->number[4] = (float)(parts_a.translate[0] + (parts_b.translate[0] - parts_a.translate[0]) * (double)t);
-	out->number[5] = (float)(parts_a.translate[1] + (parts_b.translate[1] - parts_a.translate[1]) * (double)t);
-	return 1;
-}
-
-/*
- * Mixes the functions of two transforms into out (CSS_TRANSFORMS of room): function by function when the lists are the same
- * kinds in the same order (none is a list of functions that do nothing, of the kinds of the other), as one matrix otherwise.
- * Returns how many functions it wrote.
- */
-static int
-motion_mix_ops(
-	const struct motion_value *a,
-	const struct motion_value *b,
-	float t,
-	struct css_calc_holder *holder,
-	struct css_transform_op *out)
-{
-	struct css_transform_op identity[CSS_TRANSFORMS];
-	const struct css_transform_op *left;
-	const struct css_transform_op *right;
-	int count;
-	int index;
-
-	if (a->count == 0 && b->count == 0)
-		return 0;
-	left = a->ops;
-	right = b->ops;
-	count = a->count;
-	if (a->count == 0) {
-		for (index = 0; index < b->count; index++)
-			motion_identity_op(&b->ops[index], &identity[index]);
-		left = identity;
-		count = b->count;
-	} else if (b->count == 0) {
-		for (index = 0; index < a->count; index++)
-			motion_identity_op(&a->ops[index], &identity[index]);
-		right = identity;
-	} else if (a->count != b->count) {
-		return motion_mix_matrix(a, b, t, out);
-	}
-	for (index = 0; index < count; index++) {
-		if (!motion_op_match(&left[index], &right[index]))
-			return motion_mix_matrix(a, b, t, out);
-	}
-	for (index = 0; index < count; index++)
-		motion_mix_op(&left[index], &right[index], t, holder, &out[index]);
-	return count;
-}
-
 /* Mixes a length of a track: one of pixels is never negative, past the ends of a timing function too. */
 static struct css_length
 motion_mix_track_length(
@@ -2910,9 +3385,10 @@ motion_mix_track_length(
 }
 
 /*
- * Mixes two lists of a grid's tracks into out: the tracks that blend move (motion_track_blends), the others change at the halfway
- * point.  The mixed tracks are in the buffer's own run.  Lists of different lengths, and no memory for the run, give the second list
- * as it is (b is the cascade's value, whose line names and repeat the style keeps).
+ * Mixes two lists of a grid's tracks into out.  The line names, the written list and its repeats are those of the nearer end.
+ * Each track that blends moves (motion_track_blends), and each bound of two minmax() on its own; the others change at the halfway
+ * point.  The mixed tracks are in the buffer's own run.  Lists of different lengths or repeats, and no memory for the run, give
+ * the nearer end as it is.
  */
 static void
 motion_mix_tracks(
@@ -2923,15 +3399,25 @@ motion_mix_tracks(
 	struct motion_value *out,
 	struct motion_buffer *buffer)
 {
+	const struct motion_value *side;
 	const struct css_track *from;
 	const struct css_track *to;
 	struct css_track *tracks;
+	int alike;
 	int index;
+	int blends;
 
-	/* The second list as it is, unless the two can be mixed. */
-	out->tracks = b->tracks;
-	out->track_count = b->track_count;
-	if (a->track_count != b->track_count || b->track_count <= 0)
+	/* The nearer end as it is, unless the two can be mixed. */
+	side = t < 0.5f ? a : b;
+	out->tracks = side->tracks;
+	out->track_count = side->track_count;
+	out->track_names = side->track_names;
+	out->track_repeat = side->track_repeat;
+	out->track_declared = side->track_declared;
+	alike = a->track_count == b->track_count && b->track_count > 0 && !a->keyword && !b->keyword;
+	if (alike && a->track_declared != NULL && b->track_declared != NULL)
+		alike = css_grid_declared_alike(a->track_declared, b->track_declared);
+	if (!alike)
 		return;
 
 	/* A run for the mixed tracks. */
@@ -2944,22 +3430,106 @@ motion_mix_tracks(
 		from = &a->tracks[index];
 		to = &b->tracks[index];
 		tracks[index] = t < 0.5f ? *from : *to;
-		if (!motion_track_blends(from, to))
+
+		/* Two minmax() mix their minimum and their maximum each. */
+		if (from->minimum_rule != CSS_TRACK_MINIMUM_NONE && to->minimum_rule != CSS_TRACK_MINIMUM_NONE) {
+			motion_mix_minmax(from, to, t, holder, &tracks[index]);
 			continue;
-		if (from->kind == CSS_TRACK_FR)
-			tracks[index].fr = fmaxf(0.0f, motion_lerp(from->fr, to->fr, t));
-		if (from->kind == CSS_TRACK_LENGTH || from->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
-			tracks[index].size = motion_mix_track_length(&from->size, &to->size, t, holder);
-			tracks[index].computed_maximum = motion_mix_track_length(&from->computed_maximum, &to->computed_maximum, t, holder);
 		}
-		if (from->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
-			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t, holder);
+		blends = motion_track_blends(from, to);
+		if (blends)
+			motion_mix_breadth(from, to, t, holder, &tracks[index]);
 	}
 
 	/* The buffer's earlier run is freed only now, since a or b may have been in it. */
 	free(buffer->tracks);
 	buffer->tracks = tracks;
 	out->tracks = tracks;
+}
+
+/*
+ * Mixes two minmax() tracks into out, which is the nearer one: the minimum moves between two lengths, the maximum between two of
+ * one kind, and the used size keeps at least a length minimum.
+ */
+static void
+motion_mix_minmax(
+	const struct css_track *a,
+	const struct css_track *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct css_track *out)
+{
+	/* The minimum: two lengths of pixels or a percentage. */
+	if (a->minimum_rule == CSS_TRACK_MINIMUM_LENGTH && b->minimum_rule == CSS_TRACK_MINIMUM_LENGTH &&
+	    motion_track_length(&a->minimum) && motion_track_length(&b->minimum))
+		out->minimum = motion_mix_track_length(&a->minimum, &b->minimum, t, holder);
+
+	/* The maximum: shares, or lengths, or fit-content() limits. */
+	if (a->kind == b->kind && a->maximum_rule == b->maximum_rule &&
+	    ((a->kind != CSS_TRACK_LENGTH && a->maximum_rule != CSS_TRACK_MAXIMUM_FIT_CONTENT) ||
+	     (motion_track_length(&a->size) && motion_track_length(&b->size))))
+		motion_mix_breadth(a, b, t, holder, out);
+
+	/* A used size below the minimum of pixels is the minimum, as the cascade has it. */
+	if (out->kind == CSS_TRACK_LENGTH && out->minimum_rule == CSS_TRACK_MINIMUM_LENGTH &&
+	    out->size.unit == CSS_UNIT_PX && out->minimum.unit == CSS_UNIT_PX && out->size.value < out->minimum.value)
+		out->size = out->minimum;
+}
+
+/* Mixes the breadths of two tracks of one kind that blend into out: an fr share, or a length or fit-content() limit. */
+static void
+motion_mix_breadth(
+	const struct css_track *a,
+	const struct css_track *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct css_track *out)
+{
+	/* A share is never negative. */
+	if (a->kind == CSS_TRACK_FR)
+		out->fr = fmaxf(0.0f, motion_lerp(a->fr, b->fr, t));
+
+	/* A length moves as written; the used size is it (motion_mix_minmax holds a minimum). */
+	if (a->kind == CSS_TRACK_LENGTH || a->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
+		out->computed_maximum = motion_mix_track_length(&a->computed_maximum, &b->computed_maximum, t, holder);
+		out->size = out->computed_maximum;
+	}
+}
+
+/*
+ * The written list of a grid axis's value with its tracks in place of the written ones, kept in the shared strings.  A value with
+ * no written list, and no table (an endpoint's style), leave *declared as it is; so does a list the tracks cannot be written in.
+ */
+static int
+motion_written_tracks(
+	struct css_intern *intern,
+	const struct motion_value *value,
+	const char **declared)
+{
+	struct wb_units units;
+	struct wb_buffer text;
+	const char *kept;
+	int error;
+
+	/* Only a written list is written again. */
+	if (value->track_declared == NULL || intern == NULL)
+		return 0;
+
+	/* The list with the value's tracks. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	error = css_grid_declared_mixed(value->track_declared, value->tracks, value->track_count, &units);
+	if (error == 0)
+		error = wb_units_to_utf8(units.data, units.length, &text);
+	if (error == 0)
+		error = css_intern_offset_data(intern, wb_buffer_string(&text), text.length, &kept);
+	if (error == 0)
+		*declared = kept;
+	wb_units_release(&units);
+	wb_buffer_release(&text);
+	if (error == EINVAL || error == ENOTSUP)
+		return 0;
+	return error;
 }
 
 /* A color that may be currentcolor of the text shadows, as the element's color. */
@@ -3156,6 +3726,10 @@ motion_mix_offset_path(
 		out->item_size = 1U;
 		return;
 	}
+	if (a->keyword == CSS_OFFSET_SHAPE) {
+		motion_mix_offset_shape(a, b, t, holder, out, buffer);
+		return;
+	}
 	if (a->keyword != CSS_OFFSET_RAY)
 		return;
 
@@ -3185,8 +3759,38 @@ motion_mix_offset_path(
 		at_b = &center;
 		if (b->whole != 0.0)
 			at_b = &b->edges[index];
-		out->edges[index] = motion_mix_length(at_a, at_b, t, holder);
+		out->edges[index] = css_motion_length_mix(at_a, at_b, t, holder);
 	}
+}
+
+/* Mixes two offset-paths of basic shapes at t into the buffer, as their shapes mix. */
+static void
+motion_mix_offset_shape(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out,
+	struct motion_buffer *buffer)
+{
+	const struct css_shape *end;
+
+	motion_mix_shape(a, b, t, holder, out, buffer);
+
+	/* At an end of the time "at" is written only as that end wrote it, as an animation writes it. */
+	if (out->shape == &buffer->shape && (t == 0.0f || t == 1.0f)) {
+		end = t == 0.0f ? a->shape : b->shape;
+		buffer->shape.at_given = end->at_given;
+	}
+
+	/* Succeeded: the value is a shape in the box both have. */
+	out->keyword = CSS_OFFSET_SHAPE;
+	out->set = a->set;
+	out->offset_path_ptr = NULL;
+	memset(&out->offset_path, 0, sizeof(out->offset_path));
+	out->offset_path.kind = CSS_OFFSET_SHAPE;
+	out->offset_path.box = a->set;
+	out->offset_path.shape = out->shape;
 }
 
 /* How many lengths motion_shape_length gives of a shape. */
@@ -3329,37 +3933,8 @@ motion_scale_shape(
 }
 
 /*
- * Reads the unit axis and the angle (in degrees) of a rotate value: 0 for none, a zero angle or an axis of no length, which
- * are no turn, and leave the axis and the angle zero.
- */
-static int
-motion_turn_axis(
-	const struct motion_value *value,
-	double axis[3],
-	double *angle)
-{
-	double length;
-	int index;
-
-	axis[0] = 0.0;
-	axis[1] = 0.0;
-	axis[2] = 0.0;
-	*angle = 0.0;
-	if (value->own == 0 || value->turn[3] == 0.0f)
-		return 0;
-	length = sqrt((double)value->turn[0] * value->turn[0] + (double)value->turn[1] * value->turn[1] + (double)value->turn[2] * value->turn[2]);
-	if (!(length > 0.0))
-		return 0;
-	for (index = 0; index < 3; index++)
-		axis[index] = (double)value->turn[index] / length;
-	*angle = (double)value->turn[3];
-	return 1;
-}
-
-/*
- * Mixes two values of the rotate property at t.  none (or no turn) is no turn about the other's axis; values of one axis mix
- * their angles, so that turns are kept; others mix as quaternions along the shorter way round.  The ends are the values as they
- * are.
+ * Mixes two values of the rotate property at t.  none is no turn about the other's axis; the rotations mix as two rotate3d()
+ * do, at the ends too (the axis of the result has length one), and two nones stay none.
  */
 static void
 motion_mix_rotate(
@@ -3368,88 +3943,13 @@ motion_mix_rotate(
 	float t,
 	struct motion_value *out)
 {
-	double axis_a[3];
-	double axis_b[3];
-	double from[4];
-	double to[4];
-	double mixed[4];
-	double angle_a;
-	double angle_b;
-	double dot;
-	double theta;
-	double length;
-	double half;
-	double share_a;
-	double share_b;
-	int turns_a;
-	int turns_b;
-	int index;
-
-	/* The ends are the values as they are. */
-	if (t == 0.0f || t == 1.0f) {
-		out->own = t == 0.0f ? a->own : b->own;
-		memcpy(out->turn, t == 0.0f ? a->turn : b->turn, sizeof(out->turn));
+	/* Neither is a rotation. */
+	if (a->own == 0 && b->own == 0)
 		return;
-	}
-	turns_a = motion_turn_axis(a, axis_a, &angle_a);
-	turns_b = motion_turn_axis(b, axis_b, &angle_b);
+
+	/* A none reads as zeros, a turn of no angle. */
 	out->own = CSS_OWN_ROTATE;
-	if (!turns_a)
-		memcpy(axis_a, axis_b, sizeof(axis_a));
-	if (!turns_b)
-		memcpy(axis_b, axis_a, sizeof(axis_b));
-	if (!turns_a && !turns_b) {
-		out->turn[2] = 1.0f;
-		return;
-	}
-
-	/* One axis: the angles mix, and the axis is kept as written. */
-	dot = axis_a[0] * axis_b[0] + axis_a[1] * axis_b[1] + axis_a[2] * axis_b[2];
-	if (dot > 1.0 - 1e-9) {
-		memcpy(out->turn, turns_b ? b->turn : a->turn, sizeof(out->turn));
-		out->turn[3] = (float)(angle_a + (angle_b - angle_a) * (double)t);
-		return;
-	}
-
-	/* Two axes: the quaternions of both, along the shorter way round. */
-	half = angle_a * MOTION_PI / 360.0;
-	for (index = 0; index < 3; index++)
-		from[index] = axis_a[index] * sin(half);
-	from[3] = cos(half);
-	half = angle_b * MOTION_PI / 360.0;
-	for (index = 0; index < 3; index++)
-		to[index] = axis_b[index] * sin(half);
-	to[3] = cos(half);
-	dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3];
-	if (dot < 0.0) {
-		dot = -dot;
-		for (index = 0; index < 4; index++)
-			to[index] = -to[index];
-	}
-	share_a = 1.0 - (double)t;
-	share_b = (double)t;
-	if (dot < 0.9995) {
-		theta = acos(dot);
-		share_a = sin((1.0 - (double)t) * theta) / sin(theta);
-		share_b = sin((double)t * theta) / sin(theta);
-	}
-	for (index = 0; index < 4; index++)
-		mixed[index] = share_a * from[index] + share_b * to[index];
-	length = sqrt(mixed[0] * mixed[0] + mixed[1] * mixed[1] + mixed[2] * mixed[2] + mixed[3] * mixed[3]);
-	if (mixed[3] < 0.0)
-		length = -length;
-	for (index = 0; index < 4; index++)
-		mixed[index] /= length;
-
-	/* Back to an axis and an angle. */
-	half = sqrt(mixed[0] * mixed[0] + mixed[1] * mixed[1] + mixed[2] * mixed[2]);
-	if (half < 1e-9) {
-		out->turn[2] = 1.0f;
-		return;
-	}
-	for (index = 0; index < 3; index++)
-		out->turn[index] = (float)(mixed[index] / half);
-	out->turn[3] = (float)(2.0 * atan2(half, mixed[3]) * 180.0 / MOTION_PI);
+	css_rotation_mix(a->turn, b->turn, t, out->turn);
 }
 
 /*
@@ -3477,14 +3977,14 @@ motion_mix(
 	out->translate[1].unit = CSS_UNIT_PX;
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
-		out->count = motion_mix_ops(a, b, t, holder, buffer->ops);
+		out->count = css_transform_list_mix(a->ops, a->count, b->ops, b->count, t, holder, buffer->ops);
 		out->ops = out->count > 0 ? buffer->ops : NULL;
 		out->set = a->set || b->set;
 		break;
 	case CSS_MOTION_TRANSLATE:
 		out->own = a->own | b->own;
-		out->translate[0] = motion_mix_length(&a->translate[0], &b->translate[0], t, holder);
-		out->translate[1] = motion_mix_length(&a->translate[1], &b->translate[1], t, holder);
+		out->translate[0] = css_motion_length_mix(&a->translate[0], &b->translate[0], t, holder);
+		out->translate[1] = css_motion_length_mix(&a->translate[1], &b->translate[1], t, holder);
 		out->translate_z = motion_lerp(a->translate_z, b->translate_z, t);
 		break;
 	case CSS_MOTION_SCALE:
@@ -3527,6 +4027,22 @@ motion_mix(
 			}
 			break;
 		}
+		if (motion_field_kind(channel) == MOTION_FIELD_FONT_ADJUST) {
+			/* Ratios of one measure mix, held at 0; others switch at the half. */
+			out->keyword = t < 0.5f ? a->keyword : b->keyword;
+			out->number = t < 0.5f ? a->number : b->number;
+			if (a->keyword == b->keyword && a->keyword != CSS_FONT_ADJUST_NONE)
+				out->number = fmaxf(0.0f, motion_lerp(a->number, b->number, t));
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			motion_contain_mix(a, b, t, holder, out);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE) {
+			motion_image_mix(a, b, t, motion_fields[channel - MOTION_FIELD_FIRST].side, holder, out);
+			break;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
 			/* Edge by edge; an auto edge stays auto (only rectangles with the same auto edges move). */
 			out->keyword = t < 0.5f ? a->keyword : b->keyword;
@@ -3534,22 +4050,26 @@ motion_mix(
 				if (a->edges[index].unit == CSS_UNIT_AUTO || b->edges[index].unit == CSS_UNIT_AUTO)
 					out->edges[index] = t < 0.5f ? a->edges[index] : b->edges[index];
 				else
-					out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+					out->edges[index] = css_motion_length_mix(&a->edges[index], &b->edges[index], t, holder);
 			}
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_RADIUS) {
 			/* Each radius as a length; one of pixels or of a percentage alone is held at 0 (a timing function may overshoot). */
 			for (index = 0; index < 2; index++) {
-				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+				out->edges[index] = css_motion_length_mix(&a->edges[index], &b->edges[index], t, holder);
 				if (out->edges[index].value < 0.0f &&
 				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
 					out->edges[index].value = 0.0f;
 			}
 			break;
 		}
+		if (motion_mask_axis(channel)) {
+			motion_positions_mix(a, b, t, holder, out, buffer);
+			break;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
-			out->length = motion_mix_length(&a->length, &b->length, t, holder);
+			out->length = css_motion_length_mix(&a->length, &b->length, t, holder);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_SIZE) {
@@ -3570,7 +4090,7 @@ motion_mix(
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN) {
 			for (index = 0; index < 2; index++)
-				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+				out->edges[index] = css_motion_length_mix(&a->edges[index], &b->edges[index], t, holder);
 			out->number = motion_lerp(a->number, b->number, t);
 			break;
 		}
@@ -3602,7 +4122,7 @@ motion_mix(
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
-			out->length = motion_mix_length(&a->length, &b->length, t, holder);
+			out->length = css_motion_length_mix(&a->length, &b->length, t, holder);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -4415,6 +4935,7 @@ motion_channel_apply(
 	buffer.path_data = NULL;
 	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
+	buffer.room.zoom = style->zoom_eff;
 	motion_get(style, kind, &base);
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
@@ -4507,10 +5028,9 @@ motion_channel_apply(
 		smooth = motion_interpolable(kind, &from, &base);
 		if (eligible && !ticked && item->duration >= 0.0 && item->duration + item->delay > 0.0 && channel->moved &&
 		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
-		     motion_field_kind(kind) != MOTION_FIELD_LAYER_POS &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_LAYER_POS && !motion_mask_axis(kind)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)) &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_SHAPE && (from.keyword < 0 || base.keyword < 0)))) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_IMAGE && (from.keyword < 0 || base.keyword < 0)))) &&
 		    (active_run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL) {
@@ -4773,6 +5293,8 @@ motion_scale(
 	const struct motion_value *near,
 	struct css_calc_holder *holder)
 {
+	struct css_length *positions;
+	const struct css_length *near_positions;
 	const struct css_transform_op *other;
 	const struct css_track *near_track;
 	struct css_transform_op *ops;
@@ -4871,7 +5393,9 @@ motion_scale(
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
-			/* Scales ray() at px on zoom change; path() data is scaled by layout, not here. */
+			/* Scales ray() at px and a shape on zoom change; path() data is scaled by layout, not here. */
+			if (value->keyword == CSS_OFFSET_SHAPE)
+				motion_scale_shape(value, ratio, near, holder);
 			if (value->keyword == CSS_OFFSET_RAY && value->whole != 0.0) {
 				for (index = 0; index < 2; index++) {
 					motion_scale_length(&value->edges[index], ratio,
@@ -4880,6 +5404,17 @@ motion_scale(
 					value->offset_path.at[index] = value->edges[index];
 				}
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			motion_scale_length(&value->length, ratio, near != NULL ? &near->length : NULL, holder);
+			break;
+		}
+		if (motion_mask_axis(channel)) {
+			positions = (struct css_length *)value->items;
+			near_positions = near != NULL && near->item_count == value->item_count ? near->items : NULL;
+			for (index = 0; index < value->item_count; index++)
+				motion_scale_length(&positions[index], ratio, near_positions != NULL ? &near_positions[index] : NULL, holder);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
@@ -5639,6 +6174,9 @@ css_motions_mark(
 			else
 				running++;
 		}
+		/* A view transition's pseudo-element is shown by the page's next frame of its tree, which its animations need not ask for. */
+		if (touched && motions->transition_framed && motion_pseudo_transition(record->pseudo))
+			touched = 0;
 		if (touched)
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 
@@ -5847,6 +6385,84 @@ css_motions_forget_pseudo(
 		motion_remove_slot(motions, slot);
 		motion_bump_revision(motions);
 	}
+}
+
+/*
+ * Forgets every record of the view transition's pseudo-elements of an element, as its transition ends.
+ */
+void
+css_motions_forget_transition(
+	struct css_motions *motions,
+	const struct dom_element *element)
+{
+	struct motion_record **found;
+	struct motion_record *record;
+	size_t index;
+	size_t count;
+	size_t slot;
+
+	if (motions == NULL || motions->pseudo_count == 0U)
+		return;
+
+	/* The records first, as removing one moves others in the table. */
+	found = malloc(motions->count * sizeof(*found));
+	if (found == NULL)
+		return;
+	count = 0;
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record != NULL && record->element == element && motion_pseudo_transition(record->pseudo))
+			found[count++] = record;
+	}
+
+	/* Each goes, its live runs counted as cancelled. */
+	for (index = 0; index < count; index++) {
+		slot = motion_find_slot(motions, found[index]->element, found[index]->pseudo);
+		motion_count_cancels(motions, motions->slots[slot]);
+		motion_remove_slot(motions, slot);
+	}
+	if (count > 0U)
+		motion_bump_revision(motions);
+	free(found);
+}
+
+/* Has the animations of view transition pseudo-elements mark no element (the page's frames lay the tree out). */
+void
+css_motions_transition_framed(
+	struct css_motions *motions)
+{
+	motions->transition_framed = 1;
+}
+
+/*
+ * Gives the time the first animation of an element's pseudo-element has run by its clock, in seconds; 0 when it has none.
+ */
+int
+css_motions_pseudo_elapsed(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo,
+	float *seconds)
+{
+	const struct motion_record *record;
+	const struct motion_clock *clock;
+	int index;
+
+	if (motions == NULL)
+		return 0;
+	record = motion_find_pseudo(motions, element, pseudo);
+	if (record == NULL)
+		return 0;
+
+	/* The first name of its animation-name that has a clock. */
+	for (index = 0; index < record->anim_count; index++) {
+		clock = &record->anim[index];
+		if (clock->name == NULL || clock->cancelled)
+			continue;
+		*seconds = (float)motion_clock_elapsed(clock, motion_now(motions));
+		return 1;
+	}
+	return 0;
 }
 
 /* A layout begins: the records made from now on are of its epoch. */
@@ -7028,7 +7644,20 @@ motion_pseudo_rank(
 		return 2;
 	if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP)
 		return 3;
-	return 4 + pseudo;
+
+	/* The view transition's tree after those: ::view-transition, then the names in the order of their numbers, each's group, pair, old and new. */
+	return 4 + (pseudo >> 8) * 8 + CSS_PSEUDO_KIND(pseudo);
+}
+
+/* Whether a number of a record stands for a pseudo-element of the view transition's tree. */
+static int
+motion_pseudo_transition(
+	int pseudo)
+{
+	int kind;
+
+	kind = CSS_PSEUDO_KIND(pseudo);
+	return kind >= CSS_PSEUDO_ELEMENT_VT_ROOT && kind <= CSS_PSEUDO_ELEMENT_VT_NEW;
 }
 
 /* Compares two listed animations in composite order: transitions first, then CSS animations in tree order. */
@@ -7123,8 +7752,6 @@ css_motions_list(
 	for (index = 0; index < motions->capacity; index++) {
 		record = motions->slots[index];
 		if (record == NULL || record->element == NULL)
-			continue;
-		if (record->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && record->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
 			continue;
 		if (!motion_in_tree(root, &record->element->node))
 			continue;
@@ -7678,15 +8305,6 @@ css_motions_transition_endpoints(
 			if (to->zoom_eff <= 0.0f)
 				to->zoom_eff = record->zoom > 0.0f ? record->zoom : 1.0f;
 
-			/* Drops inherited grid line names so destination names do not leak into the starting track list. */
-			if (kind == MOTION_GRID_COLUMNS) {
-				from->column_names = NULL;
-				to->column_names = NULL;
-			} else if (kind == MOTION_GRID_ROWS) {
-				from->row_names = NULL;
-				to->row_names = NULL;
-			}
-
 			/* Writes the starting endpoint value into from. */
 			error = motion_put(NULL, from, kind, &run->from);
 			if (error != 0)
@@ -8121,6 +8739,7 @@ css_motion_style_mix(
 	buffer.path_data = NULL;
 	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
+	buffer.room.zoom = a->zoom_eff;
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);
@@ -8131,9 +8750,12 @@ css_motion_style_mix(
 	return error;
 }
 
-/* The sum of two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in offset, a calculation among them gives a calculation. */
-static struct css_length
-motion_add_length(
+/*
+ * Adds two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in
+ * offset, a calculation among them gives a calculation.
+ */
+struct css_length
+css_motion_length_add(
 	const struct css_length *a,
 	const struct css_length *b,
 	struct css_calc_holder *holder)
@@ -8162,38 +8784,23 @@ motion_add_length(
 	return out;
 }
 
-/* Accumulates two functions of the same kind (motion_op_match): their numbers summed, a scale's as a + b - 1. */
-static void
-motion_accumulate_op(
-	const struct css_transform_op *a,
-	const struct css_transform_op *b,
-	struct css_calc_holder *holder,
-	struct css_transform_op *out)
+/* Whether the values two styles have of a channel mix smoothly (they switch at the half otherwise). */
+int
+css_motion_style_mixable(
+	int channel,
+	const struct css_style *a,
+	const struct css_style *b)
 {
-	int index;
+	struct motion_value left;
+	struct motion_value right;
+	int smooth;
 
-	*out = *a;
-	switch (a->kind) {
-	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0] = motion_add_length(&a->length[0], &b->length[0], holder);
-		out->length[1] = motion_add_length(&a->length[1], &b->length[1], holder);
-		out->number[0] = a->number[0] + b->number[0];
-		break;
-	case CSS_TRANSFORM_SCALE:
-		for (index = 0; index < 3; index++)
-			out->number[index] = a->number[index] + b->number[index] - 1.0f;
-		break;
-	case CSS_TRANSFORM_ROTATE3D:
-		out->number[3] = a->number[3] + b->number[3];
-		break;
-	case CSS_TRANSFORM_SKEW:
-		out->number[0] = a->number[0] + b->number[0];
-		out->number[1] = a->number[1] + b->number[1];
-		break;
-	default:
-		out->number[0] = a->number[0] + b->number[0];
-		break;
-	}
+	motion_get(a, channel, &left);
+	motion_get(b, channel, &right);
+	smooth = motion_interpolable(channel, &left, &right);
+
+	/* What the table says of the two. */
+	return smooth;
 }
 
 /*
@@ -8215,21 +8822,18 @@ css_motion_style_compose(
 	struct motion_value below;
 	struct motion_value above;
 	struct motion_value out;
-	int matching;
+	int kind;
 	int index;
+	int alike;
 
 	motion_get(under, channel, &below);
 	motion_get(value, channel, &above);
 	out = above;
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
-		matching = accumulate && below.count == above.count;
-		for (index = 0; matching && index < below.count; index++)
-			matching = motion_op_match(&below.ops[index], &above.ops[index]);
-		if (matching) {
-			for (index = 0; index < below.count; index++)
-				motion_accumulate_op(&below.ops[index], &above.ops[index], holder, &buffer[index]);
-			out.count = below.count;
+		if (accumulate) {
+			/* The functions pair as for a mix, and each pair adds what the two do. */
+			out.count = css_transform_list_accumulate(below.ops, below.count, above.ops, above.count, holder, buffer);
 		} else {
 			if (below.count + above.count > CSS_TRANSFORMS)
 				return 0;
@@ -8244,8 +8848,8 @@ css_motion_style_compose(
 		break;
 	case CSS_MOTION_TRANSLATE:
 		out.own = below.own | above.own;
-		out.translate[0] = motion_add_length(&below.translate[0], &above.translate[0], holder);
-		out.translate[1] = motion_add_length(&below.translate[1], &above.translate[1], holder);
+		out.translate[0] = css_motion_length_add(&below.translate[0], &above.translate[0], holder);
+		out.translate[1] = css_motion_length_add(&below.translate[1], &above.translate[1], holder);
 		out.translate_z = below.translate_z + above.translate_z;
 		break;
 	case CSS_MOTION_SCALE:
@@ -8254,7 +8858,36 @@ css_motion_style_compose(
 			out.scale[index] = accumulate ? below.scale[index] + above.scale[index] - 1.0f : below.scale[index] * above.scale[index];
 		break;
 	default:
-		return 0;
+		kind = motion_field_kind(channel);
+		if (kind == MOTION_FIELD_BORDER_IMAGE) {
+			/* Side by side; where the sides do not all pair, the upper value stands alone. */
+			alike = motion_image_alike(&below, &above, motion_fields[channel - MOTION_FIELD_FIRST].side);
+			if (!alike)
+				return 0;
+			for (index = 0; index < 4; index++) {
+				if (above.edges[index].unit == CSS_UNIT_NUMBER)
+					out.edges[index].value = below.edges[index].value + above.edges[index].value;
+				else if (above.edges[index].unit != CSS_UNIT_AUTO)
+					out.edges[index] = css_motion_length_add(&below.edges[index], &above.edges[index], holder);
+			}
+			break;
+		}
+		if (kind == MOTION_FIELD_FONT_ADJUST) {
+			/* Ratios of one measure add; otherwise the upper value stands alone. */
+			if (below.keyword != above.keyword || above.keyword == CSS_FONT_ADJUST_NONE)
+				return 0;
+			out.number = below.number + above.number;
+			break;
+		}
+		if (kind != MOTION_FIELD_ROTATE)
+			return 0;
+
+		/* The rotate property adds and accumulates alike; two nones stay none (none reads as zeros, a turn of no angle). */
+		if (below.own == 0 && above.own == 0)
+			return 0;
+		out.own = CSS_OWN_ROTATE;
+		css_rotation_add(below.turn, above.turn, out.turn);
+		break;
 	}
 	return motion_put(intern, value, channel, &out);
 }

@@ -1374,12 +1374,14 @@ shape_clip_edges(
 }
 
 /*
- * Finds the outline a box's clip-path clips its painting to when it is polygon(), path() or shape(), which is more
- * than the rectangle layout_clip_path_shape gives: polylines in pixels from its border box's top left and their
- * fill rule (found is 0 and no lines for any other clip-path).  Returns 0 or ENOMEM; the caller releases lines.
+ * Finds the outline a box's clip-path clips its painting to when it is polygon(), path() or shape(), or a url() whose
+ * <clipPath> shows one path, polygon or polyline (the tree gives that one), which is more than the rectangle
+ * layout_clip_path_shape gives: polylines in pixels from its border box's top left and their fill rule (found is 0
+ * and no lines for any other clip-path).  Returns 0 or ENOMEM; the caller releases lines.
  */
 int
 layout_clip_path_outline(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	struct vec_lines *lines,
 	int *evenodd,
@@ -1387,6 +1389,7 @@ layout_clip_path_outline(
 {
 	const struct css_style *style;
 	const struct css_shape *spec;
+	const struct layout_box *owner;
 	float width;
 	float height;
 	float left;
@@ -1395,17 +1398,29 @@ layout_clip_path_outline(
 	float bottom;
 	int error;
 
-	/* A url() is the clipPath's to draw; only these shapes have an outline here. */
 	style = box->style;
 	spec = style->clip_shape;
 	*found = 0;
 	*evenodd = 0;
-	if (style->clip_url != NULL || spec == NULL || (spec->kind != CSS_SHAPE_POLYGON && spec->kind != CSS_SHAPE_PATH))
+	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
+	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+
+	/* url(): the tree's, found in the document of the box's element, or of the nearest ancestor's for a generated box. */
+	if (style->clip_url != NULL) {
+		owner = box;
+		while (owner != NULL && owner->node == NULL)
+			owner = owner->parent;
+		if (tree == NULL || tree->clip_outline == NULL || owner == NULL || owner->node->type != DOM_ELEMENT)
+			return 0;
+		return tree->clip_outline(tree->image_context, (const struct dom_element *)owner->node, style->clip_url, width, height, style->zoom_eff,
+		    lines, evenodd, found);
+	}
+
+	/* Only these shapes have an outline. */
+	if (spec == NULL || (spec->kind != CSS_SHAPE_POLYGON && spec->kind != CSS_SHAPE_PATH))
 		return 0;
 
 	/* The outline in the reference box. */
-	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
-	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
 	shape_clip_reference(box, spec, width, height, &left, &top, &right, &bottom);
 	error = shape_clip_lines(spec, left, top, fmaxf(right - left, 0.0f), fmaxf(bottom - top, 0.0f), style->zoom_eff, lines);
 	if (error == ENOMEM)
@@ -1645,8 +1660,9 @@ layout_inline_border_union(
  * Finds the rectangle an inline box's clip-path clips its painting to, in the
  * page's pixels: the shape is worked out over the box's border box where
  * it stands on all the block's lines (the union of its spans), as the box
- * would be if it were laid out whole.  0 when the box is not clipped, or
- * stands in a vertical writing mode.
+ * would be if it were laid out whole.  block is the one whose lines hold the
+ * box (NULL: it is looked for).  0 when the box is not clipped, or stands in a
+ * vertical writing mode.
  */
 int
 layout_inline_clip_shape(
@@ -1660,7 +1676,11 @@ layout_inline_clip_shape(
 	memset(out, 0, sizeof(*out));
 	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
 		return 0;
-	if (!layout_inline_border_union(block, box, &placed))
+	if (block == NULL) {
+		for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+			;
+	}
+	if (block == NULL || !layout_inline_border_union(block, box, &placed))
 		return 0;
 	if (!layout_clip_path_shape(tree, &placed, out))
 		return 0;

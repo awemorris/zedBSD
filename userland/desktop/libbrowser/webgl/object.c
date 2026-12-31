@@ -242,11 +242,12 @@ webgl_object_forget(
 
 	object_drop_bindings(context);
 
-	/* Every object that is left lives on without a context. */
+	/* Every object that is left lives on without a context, deleted: a delete of it does nothing. */
 	while (context->objects != NULL) {
 		object = context->objects;
 		object_unlink(object);
 		object->context = NULL;
+		object->deleted = 1;
 	}
 
 	free(context->dead);

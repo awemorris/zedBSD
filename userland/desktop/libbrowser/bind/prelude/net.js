@@ -574,8 +574,11 @@
     var p = PARENT_ELEMENT(o);
     return HAS_ATTRIBUTE(o, 'disabled') || (p !== null && isHTML(p, 'optgroup') && HAS_ATTRIBUTE(p, 'disabled'));
   }
-  // An entry, added at the end of a list without the methods of Array.prototype.
-  function add(list, name, value) { list[list.length] = [name, value]; }
+  // A USVString: the value's string, its lone surrogates made U+FFFD.
+  var WELL_FORMED = UNCURRY(String.prototype.toWellFormed);
+  function usv(x) { return WELL_FORMED(`${x}`); }
+  // An entry, added at the end of a list without the methods of Array.prototype: its name and a text value are USVStrings.
+  function add(list, name, value) { list[list.length] = [usv(name), typeof value === 'string' ? usv(value) : value]; }
   // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).
   var imagePlaces = new WeakMap();
   native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };
@@ -730,15 +733,15 @@
     }
     _make(name, value, filename) {
       if (value instanceof Blob) {
-        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : String(filename), { type: value.type });
-        return [String(name), value];
+        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });
+        return [usv(name), value];
       }
-      return [String(name), String(value)];
+      return [usv(name), usv(value)];
     }
     append(name, value, filename = undefined) { this._entries.push(this._make(name, value, filename)); }
-    delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
-    get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
-    getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
+    delete(name) { name = usv(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
+    get(name) { var i; name = usv(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
+    getAll(name) { name = usv(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value, filename = undefined) {
       var made = this._make(name, value, filename), i, out = [], done = false;
@@ -998,7 +1001,7 @@
     get ok() { return this._status >= 200 && this._status < 300; }
     get statusText() { return this._statusText; }
     get headers() { return this._headers; }
-    get url() { return this._url; }
+    get url() { return shownURL(this._url); }
     get redirected() { return this._redirected; }
     get type() { return this._type; }
     clone() {
@@ -1274,6 +1277,11 @@
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
+  }
+  // A response's URL as a script sees it: without its fragment.
+  function shownURL(url) {
+    var at = STRING_INDEX_OF(url, '#');
+    return at < 0 ? url : STRING_SLICE(url, 0, at);
   }
   function networkError() { return new TypeError('Failed to fetch'); }
   // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL
@@ -2109,7 +2117,7 @@
     get readyState() { return this._state; }
     get status() { return this._status; }
     get statusText() { return this._statusText; }
-    get responseURL() { return this._responseUrl; }
+    get responseURL() { return shownURL(this._responseUrl); }
     get upload() { return this._upload; }
     get withCredentials() { return this._withCredentials; }
     set withCredentials(v) { this._withCredentials = !!v; }

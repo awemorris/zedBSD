@@ -18,9 +18,11 @@
  * the cards and the cameras (its security key login is passkey's, which opens
  * them as root).
  *
- * The input devices (/dev/input/event*) stay root's and wheel's, 0640:
- * sessiond opens them for the compositor that holds the seat (below), so
- * their owner is never changed.
+ * The input devices (/dev/input/event*) are root's alone, 0600, while
+ * sessiond has the seat: it opens them for the compositor that holds it
+ * (below), so their owner is never changed.  devfs makes them so from the
+ * start on a machine that boots into the graphical login.  When the console
+ * gets the screen back they are wheel's to read again, 0640.
  *
  * devfs keeps an owner and a mode given to a name, also for a node made
  * again under that name (a key plugged in again).  A node that appears for
@@ -51,8 +53,21 @@
  * FAIL errno.  Only the compositor that holds the seat now (the greeter
  * while it runs, then the session, then the greeter a Log Out starts) has
  * its requests granted; the others hear FAIL EPERM.  A descriptor given
- * before stays with the compositor until it closes it or ends (the same
- * as a node opened before its owner changed).
+ * before stays with the compositor until it closes it or ends, or until the
+ * device is taken back for a new holder: the descriptor the login screen,
+ * or a session that no login screen precedes, is given is made the
+ * device's only open (EVIOCREVOKEOTHERS) before it is answered, so what
+ * other processes opened of that device before reads nothing more.  A
+ * session that starts from the login screen is not: the two read side by
+ * side for a moment while the display is handed over.
+ *
+ * At a Log Out the requests wait, unread on their sockets, until the
+ * session before has ended and what it left is gone (session.c); they are
+ * answered then, not refused.
+ *
+ * The console gets the input nodes back (0640) only when sessiond has seen
+ * the processes of the sessions before gone; when one of them could not be
+ * confirmed gone, the nodes stay root's until sessiond runs again.
  */
 
 #include "sessiond.h"
@@ -93,6 +108,10 @@
 #define SEAT_BACKLIGHT_MODE	0644
 #define SEAT_KEY_MODE		0600
 #define SEAT_CAMERA_MODE	0600
+
+/* The modes of the input devices: root's alone while sessiond has the seat, wheel's to read when the console has it. */
+#define SEAT_EVENT_MODE		0600
+#define SEAT_EVENT_CONSOLE_MODE	0640
 
 /* The wheel group, which owns the devices when no one has the seat. */
 #define SEAT_WHEEL_GID		0
@@ -161,6 +180,20 @@ static struct rdp_control_slot seat_rdp_controls[SEAT_RDP_CONTROLS_MAX];
  */
 static int seat_holder = -1;
 
+/* Set when the holder is given each device as its only open (sessiond_seat_hold). */
+static int seat_alone;
+
+/*
+ * Set from a Log Out until the session before is gone: the compositors'
+ * seat sockets are then not read, so a request stays on its socket until
+ * the wait ends.  The sockets of Remote Desktop seats are read all along.
+ * sessiond_seat_wait sets and clears it.
+ */
+static int seat_waiting;
+
+/* Set once a session's processes could not be confirmed gone: the input nodes are not given back to the console. */
+static int seat_closed;
+
 static void seat_set(const char *path, uid_t uid, gid_t gid, mode_t mode);
 static void seat_input(const char *prefix, uid_t uid, gid_t gid, mode_t mode);
 static void seat_cameras(uid_t uid, gid_t gid);
@@ -168,6 +201,7 @@ static void seat_events_fail(const char *what, int error);
 static void seat_socket_read(struct seat_socket *socket);
 static void seat_socket_close(struct seat_socket *socket);
 static void seat_request(struct seat_socket *socket, const char *line);
+static int seat_revoke_others(const char *name, int descriptor);
 static int seat_node_open(const char *name, int *descriptor);
 static void seat_answer(int socket, int error, int descriptor);
 static void seat_rdp_listen_open(void);
@@ -181,7 +215,7 @@ static int seat_is_rdp_virtual_device(int descriptor);
  * Gives the displays and the backlights to a user, for that user only, and
  * the security keys, the smart card slots and the cameras too when keys is
  * set (a session's user; not the login screen's account, for whom they go
- * back to root).
+ * back to root).  The input devices are root's alone either way.
  */
 void
 sessiond_seat_give(
@@ -191,6 +225,9 @@ sessiond_seat_give(
 {
 	char path[32];
 	unsigned index;
+
+	/* Every input device, root's alone while sessiond has the seat. */
+	seat_input("event", 0, SEAT_WHEEL_GID, SEAT_EVENT_MODE);
 
 	/* Every display (keep video group access so headless RDP sessions can open it). */
 	for (index = 0U; index < SEAT_GPU_COUNT; index++) {
@@ -227,7 +264,20 @@ sessiond_seat_give(
 }
 
 /*
- * Gives the seat's devices back to root with devfs's modes.
+ * Keeps the input nodes root's from here on: processes of a session before
+ * could not be confirmed gone, and sessiond_seat_restore does not give the
+ * nodes back to the console.
+ */
+void
+sessiond_seat_keep_closed(
+	void)
+{
+	seat_closed = 1;
+}
+
+/*
+ * Gives the seat's devices back to root with devfs's modes, for the console
+ * to take the screen back; the input devices are wheel's to read again.
  */
 void
 sessiond_seat_restore(
@@ -241,6 +291,12 @@ sessiond_seat_restore(
 		snprintf(path, sizeof(path), "/dev/gpu%u", index);
 		seat_set(path, 0, GPU_NODE_GROUP, SEAT_GPU_MODE);
 	}
+
+	/* Every input device, wheel's to read again, unless processes of a session before are left. */
+	if (seat_closed)
+		sessiond_log("SESSIOND SEAT input stays root's: processes of a session are left");
+	else
+		seat_input("event", 0, SEAT_WHEEL_GID, SEAT_EVENT_CONSOLE_MODE);
 
 	/* Every security key's raw node, root's alone. */
 	seat_input("hidraw", 0, SEAT_WHEEL_GID, SEAT_KEY_MODE);
@@ -260,6 +316,7 @@ sessiond_seat_restore(
 
 	/* No compositor has the input devices opened for it any more. */
 	seat_holder = -1;
+	seat_alone = 0;
 }
 
 /*
@@ -423,15 +480,35 @@ sessiond_seat_socket(
 /*
  * Gives the seat's input devices to the compositor on a seat socket
  * (sessiond's end): its OPEN requests are granted from now on, and the
- * other compositors' refused.
+ * other compositors' refused.  With alone set, each device it is given is
+ * made its only open: the other opens of the device are revoked.
  */
 void
 sessiond_seat_hold(
-	int own)
+	int own,
+	int alone)
 {
 	/* The holder. */
 	seat_holder = own;
-	sessiond_log("SESSIOND SEAT holder socket=%d", own);
+	seat_alone = alone;
+	sessiond_log("SESSIOND SEAT holder socket=%d alone=%d", own, alone);
+}
+
+/*
+ * Holds back the answers to the compositors' requests (waiting set), or
+ * gives them again: while held back, their seat sockets are not read.
+ */
+void
+sessiond_seat_wait(
+	int waiting)
+{
+	/* Only a change is kept and written down. */
+	if (seat_waiting == waiting)
+		return;
+
+	/* The new state, with the time for the log. */
+	seat_waiting = waiting;
+	sessiond_log("SESSIOND SEAT waiting=%d at_ms=%lld", waiting, sessiond_milliseconds());
 }
 
 /*
@@ -456,6 +533,8 @@ sessiond_seat_poll_fill(
 	}
 	for (index = 0U; index < SESSIOND_SEAT_SOCKETS && count < room; index++) {
 		if (!seat_sockets[index].live)
+			continue;
+		if (seat_waiting && !seat_sockets[index].rdp_only)
 			continue;
 		entries[count].fd = seat_sockets[index].descriptor;
 		entries[count].events = POLLIN;
@@ -700,8 +779,10 @@ seat_socket_close(
 	struct seat_socket *socket)
 {
 	/* The holder that ended holds nothing; the slot is free again. */
-	if (seat_holder == socket->descriptor)
+	if (seat_holder == socket->descriptor) {
 		seat_holder = -1;
+		seat_alone = 0;
+	}
 	(void)close(socket->descriptor);
 	if (socket->rdp_only && socket->rdp_owner_fd >= 0)
 		(void)close(socket->rdp_owner_fd);
@@ -763,6 +844,14 @@ seat_request(
 		descriptor = -1;
 		error = EPERM;
 		sessiond_log("SESSIOND SEAT open node=%.16s error=%d rdp_virtual=1", name, error);
+	} else if (error == 0 && !socket->rdp_only && seat_alone) {
+		/* The device becomes this holder's alone before it is given. */
+		error = seat_revoke_others(name, descriptor);
+		if (error != 0) {
+			(void)close(descriptor);
+			descriptor = -1;
+		}
+		sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=1", name, error);
 	} else {
 		sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=1", name, error);
 	}
@@ -771,6 +860,34 @@ seat_request(
 	seat_answer(socket->descriptor, error, descriptor);
 	if (descriptor >= 0)
 		(void)close(descriptor);
+}
+
+/*
+ * Makes the descriptor its device's only open (EVIOCREVOKEOTHERS).
+ *
+ * Reports 0 when the descriptor may be given, and ENODEV when the device
+ * went meanwhile.  Another failure is logged and reports 0: the holder is
+ * still given its device rather than left without input.
+ */
+static int
+seat_revoke_others(
+	const char *name,
+	int descriptor)
+{
+	int value;
+	int result;
+
+	/* Every other open of the device ends. */
+	value = 0;
+	result = ioctl(descriptor, EVIOCREVOKEOTHERS, &value);
+	if (result == 0)
+		return 0;
+	if (errno == ENODEV)
+		return ENODEV;
+	sessiond_log("SESSIOND SEAT revoke node=%.16s errno=%d", name, errno);
+
+	/* Succeeded: given as it is. */
+	return 0;
 }
 
 /*

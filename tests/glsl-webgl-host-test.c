@@ -14,7 +14,10 @@
  *
  * Built with WEBGL_TEST_FRONT_END defined, this file is instead the GPU
  * drivers' SPIR-V parser (src/drivers/gpu/compiler/spirv.c), linked into the
- * test so that the modules made are read as a driver reads them.
+ * test so that the modules made are read as a driver reads them.  Built with
+ * WEBGL_TEST_RUN defined, it is instead the program that draws with shaders
+ * of long loops through zedBSD's libGLESv2 on the host's Vulkan (lavapipe)
+ * and reads back how many rounds they ran.
  *
  * usage: glsl-webgl-host-test [DIR]   One line per check, PASS or FAIL; the
  * modules of the subscript and size checks are written into DIR for spirv-val.
@@ -98,6 +101,275 @@ webgl_front_end(
 	return diagnostic.reason;
 }
 
+#elif defined(WEBGL_TEST_RUN)
+
+#define EGL_EGLEXT_PROTOTYPES	1
+#define GL_GLEXT_PROTOTYPES	1
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
+
+#include <stdio.h>
+#include <string.h>
+
+/* The heads of a fragment shader of 1.00 and of 3.00 es. */
+#define RUN_HEAD_1	"precision highp float;\nprecision highp int;\n"
+#define RUN_HEAD_3	"#version 300 es\nprecision highp float;\nprecision highp int;\nout vec4 colour;\n"
+
+/* The end of a fragment shader's main: the int "n" in the red, green and blue bytes of "to". */
+#define RUN_PUT(to) \
+	"int hi = n / 65536; int mid = (n - hi * 65536) / 256; int lo = n - hi * 65536 - mid * 256;\n" \
+	to " = vec4(float(lo), float(mid), float(hi), 255.0) / 255.0; }\n"
+
+/* The vertex shaders of a triangle over the target. */
+#define RUN_VERTEX_1	"attribute vec2 position;\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); }\n"
+#define RUN_VERTEX_3	"#version 300 es\nin vec2 position;\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); }\n"
+
+/* One program to draw, and the number its pixel must hold. */
+struct run_case {
+	const char *name;
+	GLuint webgl;
+	const char *vertex;
+	const char *fragment;
+	int expected;
+};
+
+/* The cases that did not hold. */
+static int run_failures;
+
+/* glCompileWebShaderZEDBSD, as eglGetProcAddress gives it. */
+static PFNGLCOMPILEWEBSHADERZEDBSDPROC run_compile_web;
+
+/* The display, its context and pbuffer, and the 1x1 target, from run_open to run_close. */
+static EGLDisplay run_display;
+static EGLContext run_context;
+static EGLSurface run_surface;
+static GLuint run_texture;
+static GLuint run_framebuffer;
+
+static int run_open(void);
+static void run_close(void);
+static GLuint run_shader(GLenum type, const char *source, GLuint webgl);
+static void run_draw(const struct run_case *form);
+
+/* Draws each case and reports the number it made. */
+int
+main(void)
+{
+	/*
+	 * The expected numbers follow from the guard: each test of a loop's
+	 * condition counts one, a body runs while the count is at most a
+	 * million, and every loop of an invocation shares the count.
+	 */
+	static const struct run_case cases[] = {
+		{ "run: a counted loop", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "void main() { int n = 0; for (int i = 0; i < 100; i++) n++;\n" RUN_PUT("colour"), 100 },
+		{ "run: while (true)", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "void main() { int n = 0; while (true) { n++; }\n" RUN_PUT("colour"), 1000000 },
+		{ "run: do while (true)", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "void main() { int n = 0; do { n++; } while (true);\n" RUN_PUT("colour"), 1000000 },
+		{ "run: continue", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "void main() { int i = 0; int n = 0; while (true) { i++; if ((i & 1) == 0) continue; n++; }\n"
+		  RUN_PUT("colour"), 500000 },
+		/* The condition's increment runs on the test that leaves too. */
+		{ "run: the condition runs before its round is counted", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "void main() { int n = 0; while (n++ < 2000000) { }\n" RUN_PUT("colour"), 1000001 },
+		/* The outer loop counts the first; the inner one the other 999999. */
+		{ "run: nested loops share the count", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "void main() { int n = 0; for (;;) { for (;;) n++; }\n" RUN_PUT("colour"), 999999 },
+		{ "run: a loop after the limit runs no round", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "void main() { int n = 0; for (int i = 0; i < 2000000; i++) n++;\n"
+		  "for (int j = 0; j < 10; j++) n += 1000; n += 7;\n" RUN_PUT("colour"), 1000007 },
+		{ "run: a function with an early return", 2U, RUN_VERTEX_3,
+		  RUN_HEAD_3 "int m = 0;\nint f() { for (;;) { m++; if (m > 5000000) return 100; } return 3; }\n"
+		  "void main() { int r = f(); int n = m + r;\n" RUN_PUT("colour"), 1000003 },
+		/* An outer round counts 2002: itself and 2001 tests of the inner loop; 499 whole ones, then 1001 inner rounds. */
+		{ "run: 1.00 nested past the limit", 1U, RUN_VERTEX_1,
+		  RUN_HEAD_1 "void main() { int n = 0; for (int i = 0; i < 2000; i++) for (int j = 0; j < 2000; j++) n++;\n"
+		  RUN_PUT("gl_FragColor"), 999001 },
+		{ "run: a vertex shader", 2U,
+		  "#version 300 es\nin vec2 position;\nflat out int v;\n"
+		  "void main() { int n = 0; while (true) n++; v = n; gl_Position = vec4(position, 0.0, 1.0); }\n",
+		  RUN_HEAD_3 "flat in int v;\nvoid main() { int n = v;\n" RUN_PUT("colour"), 1000000 },
+	};
+	unsigned index;
+	int status;
+
+	/* A context of OpenGL ES 3 over a 1x1 target. */
+	status = run_open();
+	if (status != 0) {
+		printf("run: no context: FAIL\n");
+		return 1;
+	}
+
+	/* Each case. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++)
+		run_draw(&cases[index]);
+
+	/* The device released, so that the validation layer and the sanitizer see what was left. */
+	run_close();
+
+	/* A case that did not hold fails the run. */
+	if (run_failures != 0)
+		return 1;
+
+	/* Succeeded: every case held. */
+	return 0;
+}
+
+/* Opens a surfaceless display, a context of OpenGL ES 3 and a 1x1 framebuffer object.  Returns 0 or -1. */
+static int
+run_open(void)
+{
+	static const EGLint pbuffer_attributes[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+	static const EGLint config_attributes[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
+	static const EGLint context_attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+	EGLConfig config;
+	EGLBoolean ok;
+	EGLint count;
+	GLenum complete;
+
+	/* The display and a config. */
+	run_display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+	if (run_display == EGL_NO_DISPLAY)
+		return -1;
+	ok = eglInitialize(run_display, NULL, NULL);
+	if (ok != EGL_TRUE)
+		return -1;
+	count = 0;
+	ok = eglChooseConfig(run_display, config_attributes, &config, 1, &count);
+	if (ok != EGL_TRUE || count != 1)
+		return -1;
+
+	/* The context, current. */
+	run_surface = eglCreatePbufferSurface(run_display, config, pbuffer_attributes);
+	run_context = eglCreateContext(run_display, config, EGL_NO_CONTEXT, context_attributes);
+	ok = eglMakeCurrent(run_display, run_surface, run_surface, run_context);
+	if (ok != EGL_TRUE)
+		return -1;
+
+	/* The 1x1 target. */
+	glGenTextures(1, &run_texture);
+	glBindTexture(GL_TEXTURE_2D, run_texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glGenFramebuffers(1, &run_framebuffer);
+	glBindFramebuffer(GL_FRAMEBUFFER, run_framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, run_texture, 0);
+	complete = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	if (complete != GL_FRAMEBUFFER_COMPLETE)
+		return -1;
+	glViewport(0, 0, 1, 1);
+
+	/* The compile of a web page's shaders. */
+	run_compile_web = (PFNGLCOMPILEWEBSHADERZEDBSDPROC)eglGetProcAddress("glCompileWebShaderZEDBSD");
+	if (run_compile_web == NULL)
+		return -1;
+
+	/* Succeeded: ready to draw. */
+	return 0;
+}
+
+/* Releases the target, the context and the display. */
+static void
+run_close(void)
+{
+	/* The objects, then the context and the display. */
+	glDeleteFramebuffers(1, &run_framebuffer);
+	glDeleteTextures(1, &run_texture);
+	(void)eglMakeCurrent(run_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	(void)eglDestroyContext(run_display, run_context);
+	(void)eglDestroySurface(run_display, run_surface);
+	(void)eglTerminate(run_display);
+}
+
+/* Compiles a web page's shader; returns it, or 0 after printing its log. */
+static GLuint
+run_shader(
+	GLenum type,
+	const char *source,
+	GLuint webgl)
+{
+	char log[1024];
+	GLuint shader;
+	GLint status;
+
+	/* Compiled as a page's. */
+	shader = glCreateShader(type);
+	glShaderSource(shader, 1, &source, NULL);
+	run_compile_web(shader, webgl, 0U);
+	status = GL_FALSE;
+	glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+	if (status == GL_TRUE)
+		return shader;
+
+	/* Why it was refused. */
+	log[0] = '\0';
+	glGetShaderInfoLog(shader, (GLsizei)sizeof(log), NULL, log);
+	printf("  log: %s", log);
+	glDeleteShader(shader);
+	return 0U;
+}
+
+/* Draws one case's program and reads the number its pixel holds. */
+static void
+run_draw(
+	const struct run_case *form)
+{
+	static const GLfloat corners[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+	unsigned char pixel[4];
+	GLuint vertex;
+	GLuint fragment;
+	GLuint program;
+	GLint status;
+	GLint location;
+	GLenum error;
+	int made;
+
+	/* The program. */
+	vertex = run_shader(GL_VERTEX_SHADER, form->vertex, form->webgl);
+	fragment = run_shader(GL_FRAGMENT_SHADER, form->fragment, form->webgl);
+	program = glCreateProgram();
+	glAttachShader(program, vertex);
+	glAttachShader(program, fragment);
+	glLinkProgram(program);
+	glDeleteShader(vertex);
+	glDeleteShader(fragment);
+	status = GL_FALSE;
+	glGetProgramiv(program, GL_LINK_STATUS, &status);
+	if (status != GL_TRUE) {
+		printf("%s: does not link: FAIL\n", form->name);
+		run_failures++;
+		glDeleteProgram(program);
+		return;
+	}
+
+	/* The draw over the one pixel. */
+	glUseProgram(program);
+	location = glGetAttribLocation(program, "position");
+	glVertexAttribPointer((GLuint)location, 2, GL_FLOAT, GL_FALSE, 0, corners);
+	glEnableVertexAttribArray((GLuint)location);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	memset(pixel, 0, sizeof(pixel));
+	glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	error = glGetError();
+	glDeleteProgram(program);
+	made = (int)pixel[0] + (int)pixel[1] * 256 + (int)pixel[2] * 65536;
+
+	/* A wrong number, or nothing drawn. */
+	if (error != GL_NO_ERROR || pixel[3] != 255U || made != form->expected) {
+		printf("%s: %d (expected %d), error 0x%x: FAIL\n", form->name, made, form->expected, error);
+		run_failures++;
+		return;
+	}
+
+	/* The case held. */
+	printf("%s: %d: PASS\n", form->name, made);
+}
+
 #else
 
 #include "userland/desktop/libglesv2/glsl/glsl.h"
@@ -139,6 +411,7 @@ webgl_front_end(
 #define OP_ENTRY_POINT			15U
 #define OP_CONSTANT			43U
 #define OP_LOOP_MERGE			246U
+#define OP_U_LESS_THAN_EQUAL		178U
 #define OP_ACCESS_CHAIN			65U
 #define OP_VECTOR_EXTRACT_DYNAMIC	77U
 #define OP_I_ADD			128U
@@ -287,6 +560,8 @@ static void test_mod(void);
 static void test_units(void);
 static void expect_limit(const char *name, unsigned stage, const char *source, const char *message);
 static void test_loops(void);
+static void expect_rounds(const char *name, unsigned webgl, const char *fragment, unsigned guards);
+static void test_rounds(void);
 static void test_indices(void);
 static void test_long_chains(void);
 static void expect_program(const char *name, unsigned vertex_webgl, const char *vertex, unsigned fragment_webgl, const char *fragment, const struct glsl_binding *bindings, unsigned binding_count, const char *message);
@@ -351,6 +626,9 @@ static void expect_value(const char *name, const char *condition, const char *me
 static void test_constants(void);
 static void test_initializers(void);
 static void expect_active(const char *name, const struct glsl_program *program, const char *uniform, int active);
+static void test_invariance(void);
+static void test_member_precision(void);
+static void test_packing(void);
 
 int
 main(
@@ -377,6 +655,7 @@ main(
 	test_mod();
 	test_units();
 	test_loops();
+	test_rounds();
 	test_indices();
 	test_long_chains();
 	test_program_rules();
@@ -410,6 +689,9 @@ main(
 	test_rules_qualifiers();
 	test_constants();
 	test_initializers();
+	test_invariance();
+	test_member_precision();
+	test_packing();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -1832,6 +2114,151 @@ expect_limit(
 	report(label, shader != NULL, log);
 	glsl_shader_free(shader);
 	free(log);
+}
+
+/*
+ * Links a fragment shader (of 1.00 when webgl is 1, of 3.00 es when 2, not
+ * a web page's when 0, then 3.00 es) and checks how many of its loops
+ * count their rounds: each counting loop compares the count with the limit
+ * once.  The module is read by the drivers' parser and kept for spirv-val.
+ */
+static void
+expect_rounds(
+	const char *name,
+	unsigned webgl,
+	const char *fragment,
+	unsigned guards)
+{
+	static const char *vertex1 = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *vertex3 = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	const uint32_t *words;
+	const char *refused;
+	char label[128];
+	unsigned found;
+	size_t count;
+	int linked;
+
+	/* The program, of the version of its fragment shader. */
+	memset(&check, 0, sizeof(check));
+	check.name = name;
+	check.webgl = webgl;
+	check.vertex = vertex1;
+	if (webgl != 1U)
+		check.vertex = vertex3;
+	check.fragment = fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+
+	/* The comparisons the guard of a loop makes. */
+	words = program.code[GLSL_STAGE_FRAGMENT];
+	count = program.words[GLSL_STAGE_FRAGMENT];
+	found = instructions(words, count, OP_U_LESS_THAN_EQUAL);
+	snprintf(label, sizeof(label), "rounds: %s (%u counting loops, expected %u)", name, found, guards);
+	report(label, found == guards, NULL);
+
+	/* As a driver reads it, and for spirv-val. */
+	refused = webgl_front_end(words, count, 1, 0);
+	if (refused != NULL) {
+		snprintf(label, sizeof(label), "front end: %s", name);
+		report(label, 0, refused);
+	}
+	write_module(name, GLSL_STAGE_FRAGMENT, words, count);
+	glsl_program_free(&program);
+}
+
+/*
+ * A web page's shader counts the rounds of its loops only when they may
+ * run past a million: every loop's rounds times those around it, the calls'
+ * with them.  The expected counting loops follow from that sum.
+ */
+static void
+test_rounds(
+	void)
+{
+	static const char *head1 = FRAGMENT_HEADER "uniform float u;\nfloat s = 0.0;\n"
+		"void f() { for (int i = 0; i < 600000; i++) s += u; }\n";
+	static const char *head3 = "#version 300 es\nprecision mediump float;\nuniform float u;\nuniform int n;\n"
+		"float s = 0.0;\nout vec4 colour;\n"
+		"void f() { for (int i = 0; i < 600; i++) s += u; }\n"
+		"void g(inout int x) { x += 0; }\n";
+	static const struct {
+		const char *name;
+		unsigned webgl;
+		const char *body;
+		unsigned guards;
+	} cases[] = {
+		{ "1.00, 100 by 100", 1U, "for (int i = 0; i < 100; i++) for (int j = 0; j < 100; j++) s += u;", 0U },
+		{ "1.00, 2000 by 2000", 1U, "for (int i = 0; i < 2000; i++) for (int j = 0; j < 2000; j++) s += u;", 2U },
+		{ "1.00, the limit itself", 1U, "for (int i = 0; i < 1000000; i++) s += u;", 0U },
+		{ "1.00, one past the limit", 1U, "for (int i = 0; i < 1000001; i++) s += u;", 1U },
+		{ "1.00, or-equal under", 1U, "for (int i = 0; i <= 999999; i++) s += u;", 0U },
+		{ "1.00, or-equal past", 1U, "for (int i = 0; i <= 1000000; i++) s += u;", 1U },
+		{ "1.00, falling under", 1U, "for (int i = 1000000; i > 0; i--) s += u;", 0U },
+		{ "1.00, falling past", 1U, "for (int i = 1000000; i >= 0; i--) s += u;", 1U },
+		{ "1.00, not equal under", 1U, "for (int i = 0; i != 2000000; i += 2) s += u;", 0U },
+		{ "1.00, not equal that never lands", 1U, "for (int i = 0; i != 3; i += 2) s += u;", 1U },
+		{ "1.00, a step away from the bound", 1U, "for (int i = 0; i < 4; i--) s += u;", 1U },
+		{ "1.00, an int past its range", 1U, "for (int i = 2147483640; i < 2147483647; i += 10) s += u;", 1U },
+		{ "1.00, a float loop", 1U, "for (float x = 0.0; x < 1000.0; x += 1.0) s += u;", 0U },
+		{ "1.00, a float step rounded away", 1U, "for (float x = 16777216.0; x < 16777220.0; x += 1.0) s += u;", 1U },
+		{ "1.00, two loops in a row under", 1U, "for (int i = 0; i < 500000; i++) s += u; for (int i = 0; i < 500000; i++) s += u;", 0U },
+		{ "1.00, two loops in a row past", 1U, "for (int i = 0; i < 500000; i++) s += u; for (int i = 0; i < 500001; i++) s += u;", 2U },
+		{ "1.00, both branches", 1U, "if (u > 0.0) { for (int i = 0; i < 600000; i++) s += u; } else { for (int i = 0; i < 600000; i++) s -= u; }", 2U },
+		{ "1.00, a function once", 1U, "f();", 0U },
+		{ "1.00, a function twice", 1U, "f(); f();", 2U },
+		{ "3.00, a counted loop", 2U, "for (int i = 0; i < 100; i++) s += u;", 0U },
+		{ "3.00, while (true)", 2U, "while (true) { s += u; if (s > 1.0) break; }", 1U },
+		{ "3.00, do", 2U, "do { s += u; } while (s < 1.0);", 1U },
+		{ "3.00, a body that writes the index", 2U, "for (int i = 0; i < 4; i++) { i += 0; }", 1U },
+		{ "3.00, an inout argument writes the index", 2U, "for (int i = 0; i < 4; i++) g(i);", 1U },
+		{ "3.00, a bound not constant", 2U, "for (int i = 0; i < n; i++) s += u;", 1U },
+		{ "3.00, a while in a loop that runs no round", 2U, "for (int i = 0; i < 0; i++) { while (true) { } }", 0U },
+		{ "3.00, a function's loop in a loop", 2U, "for (int i = 0; i < 2000; i++) f();", 2U },
+		{ "3.00, a function's loop in a short loop", 2U, "for (int i = 0; i < 1000; i++) f();", 0U },
+		{ "not a web page, while (true)", 0U, "while (true) { s += u; if (s > 1.0) break; }", 0U },
+	};
+	struct source source;
+	unsigned index;
+
+	/* Room for a case's source. */
+	memset(&source, 0, sizeof(source));
+	source.text = malloc(SOURCE_ROOM);
+	if (source.text == NULL) {
+		report("rounds: room", 0, NULL);
+		return;
+	}
+
+	/* Each case's main. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.length = 0U;
+		source.text[0] = '\0';
+		if (cases[index].webgl == 1U) {
+			append(&source, head1);
+			append(&source, "void main() { ");
+			append(&source, cases[index].body);
+			append(&source, " gl_FragColor = vec4(s); }\n");
+		} else {
+			append(&source, head3);
+			append(&source, "void main() { ");
+			append(&source, cases[index].body);
+			append(&source, " colour = vec4(s); }\n");
+		}
+		expect_rounds(cases[index].name, cases[index].webgl, source.text, cases[index].guards);
+	}
+
+	/* A long sum inside a loop is counted without a deep stack of calls. */
+	source.length = 0U;
+	source.text[0] = '\0';
+	append(&source, head3);
+	append(&source, "void main() { while (s < 1.0) { s += u");
+	append_times(&source, " + u", 4000U);
+	append(&source, "; } colour = vec4(s); }\n");
+	expect_link("rounds: a long sum in a loop, on a small thread", 2U,
+		    "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n", source.text, SMALL_STACK);
+	free(source.text);
 }
 
 /* Appendix A's loops: what a for loop's head may be, and what may not write its index. */
@@ -4030,7 +4457,7 @@ test_struct_samplers(
 	};
 	static const struct struct_case others[] = {
 		{ "both stages", 1U,
-		  "struct Material { sampler2D map; vec3 color; };\nuniform Material m;\nattribute vec4 p;\nvarying vec4 v;\n"
+		  "struct Material { sampler2D map; mediump vec3 color; };\nuniform Material m;\nattribute vec4 p;\nvarying vec4 v;\n"
 		  "void main() { v = texture2DLod(m.map, p.xy, 0.0) * vec4(m.color, 1.0); gl_Position = p; }\n",
 		  "precision mediump float;\nstruct Material { sampler2D map; vec3 color; };\nuniform Material m;\nvarying vec4 v;\n"
 		  "void main() { gl_FragColor = texture2D(m.map, vec2(0.5)) * vec4(m.color, 1.0) + v; }\n",
@@ -5181,4 +5608,229 @@ test_initializers(
 	glsl_program_free(&program);
 }
 
+
+/*
+ * GLSL ES 1.00's invariance between the two stages of a web page's program:
+ * a varying both declare is invariant in both or in neither, the built-ins a
+ * fragment shader reads follow gl_Position and gl_PointSize, and "#pragma
+ * STDGL invariant(all)" makes every output of the vertex shader invariant.
+ */
+static void
+test_invariance(
+	void)
+{
+	static const char *vertex = "varying vec4 v;\nvoid main() { gl_PointSize = 1.0; gl_Position = v; }\n";
+	static const char *declared = "invariant varying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *separate = "varying vec4 v;\ninvariant v;\nvoid main() { gl_Position = v; }\n";
+	static const char *everything = "#pragma STDGL invariant(all)\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *after = "varying vec4 v;\nvoid main() { gl_Position = v; }\n#pragma STDGL invariant ( all )\n";
+	static const char *skipped = "#if 0\n#pragma STDGL invariant(all)\n#endif\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *position = "invariant gl_Position;\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static const char *point = "invariant gl_PointSize;\nvoid main() { gl_PointSize = 1.0; gl_Position = vec4(0.0); }\n";
+	static const char *read = FRAGMENT_HEADER "varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_invariant = FRAGMENT_HEADER "invariant varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_separate = FRAGMENT_HEADER "varying vec4 v;\ninvariant v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_global = "#pragma STDGL invariant(all)\n" FRAGMENT_HEADER
+		"varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *unused = FRAGMENT_HEADER "invariant varying vec4 v;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *coord = "invariant gl_FragCoord;\nvoid main() { gl_FragColor = gl_FragCoord; }\n";
+	static const char *coord_plain = "void main() { gl_FragColor = gl_FragCoord; }\n";
+	static const char *point_coord = "precision mediump float;\ninvariant gl_PointCoord;\n"
+		"void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }\n";
+	static const char *point_coord_plain = "precision mediump float;\nvoid main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }\n";
+	static const char *only = "invariant gl_FrontFacing;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *attribute = "attribute vec4 a;\ninvariant a;\nvoid main() { gl_Position = a; }\n";
+	static const char *varying = "is invariant in one shader only";
+	static const char *needs = "is not invariant";
+	static const char *refused = "is not an output and cannot be invariant";
+
+	/* The fragment shader may call what it reads invariant; gl_FrontFacing and an attribute may not be. */
+	expect_rule("invariance: a fragment varying", 1U, GLSL_STAGE_FRAGMENT, read_separate, NULL);
+	expect_rule("invariance: gl_FragCoord", 1U, GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "invariant gl_FragCoord;\nvoid main() {}\n", NULL);
+	expect_rule("invariance: gl_FrontFacing", 1U, GLSL_STAGE_FRAGMENT, only, refused);
+	expect_rule("invariance: an attribute", 1U, GLSL_STAGE_VERTEX, attribute, refused);
+	expect_rule("invariance: desktop keeps the old rule", 0U, GLSL_STAGE_FRAGMENT,
+		    "#version 120\nvarying vec4 v;\ninvariant v;\nvoid main() { gl_FragColor = v; }\n", refused);
+	expect_rule("invariance: an undeclared name", 1U, GLSL_STAGE_VERTEX,
+		    "invariant v;\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n", "'v' is not declared");
+
+	/* A varying of both is invariant in both or in neither. */
+	expect_program("invariance: both, declared", 1U, declared, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: both, separate", 1U, separate, 1U, read_separate, NULL, 0U, NULL);
+	expect_program("invariance: neither", 1U, vertex, 1U, read, NULL, 0U, NULL);
+	expect_program("invariance: fragment only", 1U, vertex, 1U, read_invariant, NULL, 0U, varying);
+	expect_program("invariance: vertex only", 1U, declared, 1U, read, NULL, 0U, varying);
+	expect_program("invariance: an unused fragment varying", 1U, vertex, 1U, unused, NULL, 0U, varying);
+
+	/* The pragma counts in a vertex shader, wherever it is, and not in a fragment shader or a skipped group. */
+	expect_program("invariance: the pragma and a plain fragment shader", 1U, everything, 1U, read, NULL, 0U, varying);
+	expect_program("invariance: the pragma and an invariant fragment shader", 1U, everything, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: the pragma after the declarations", 1U, after, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: the pragma in a skipped group", 1U, skipped, 1U, read_invariant, NULL, 0U, varying);
+	expect_program("invariance: the fragment shader's pragma does nothing", 1U, vertex, 1U, read_global, NULL, 0U, NULL);
+	expect_program("invariance: the pragma and the fragment shader's", 1U, declared, 1U, read_global, NULL, 0U, varying);
+	expect_program("invariance: the pragma makes gl_Position invariant", 1U, everything, 1U, coord, NULL, 0U, NULL);
+
+	/* The built-ins a fragment shader reads. */
+	expect_program("invariance: gl_FragCoord of an invariant gl_Position", 1U, position, 1U, coord, NULL, 0U, NULL);
+	expect_program("invariance: gl_FragCoord of a plain gl_Position", 1U, vertex, 1U, coord, NULL, 0U, needs);
+	expect_program("invariance: a plain gl_FragCoord", 1U, position, 1U, coord_plain, NULL, 0U, NULL);
+	expect_program("invariance: gl_PointCoord of an invariant gl_PointSize", 1U, point, 1U, point_coord, NULL, 0U, NULL);
+	expect_program("invariance: gl_PointCoord of a plain gl_PointSize", 1U, vertex, 1U, point_coord, NULL, 0U, needs);
+	expect_program("invariance: a plain gl_PointCoord", 1U, point, 1U, point_coord_plain, NULL, 0U, NULL);
+}
+
+/*
+ * A uniform struct of a web page's 1.00 program has members of the same
+ * precisions in both stages, nested structs and arrays too; a member
+ * without a qualifier takes the default where its struct is declared.
+ */
+static void
+test_member_precision(
+	void)
+{
+	static const char *vertex = "struct s { float a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *vertex_medium = "struct s { mediump float a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *fragment = FRAGMENT_HEADER "struct s { float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *fragment_low = FRAGMENT_HEADER "struct s { lowp float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *fragment_high = FRAGMENT_HEADER "struct s { highp float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *whole = "struct s { int a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *whole_fragment = FRAGMENT_HEADER "struct s { int a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *nested = "struct i { highp vec2 v; };\nstruct s { i inner[2]; };\nuniform s u;\n"
+		"void main() { gl_Position = vec4(u.inner[1].v, 0.0, 1.0); }\n";
+	static const char *nested_fragment = FRAGMENT_HEADER "struct i { mediump vec2 v; };\nstruct s { i inner[2]; };\nuniform s u;\n"
+		"void main() { gl_FragColor = vec4(u.inner[1].v, 0.0, 1.0); }\n";
+	static const char *boolean = "struct s { bool b; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.b ? 1.0 : 0.0); }\n";
+	static const char *boolean_fragment = FRAGMENT_HEADER "struct s { bool b; };\nuniform s u;\n"
+		"void main() { gl_FragColor = vec4(u.b ? 1.0 : 0.0); }\n";
+	static const char *members = "has members of different precisions";
+
+	/* The default of each stage, or a qualifier. */
+	expect_program("member precision: highp and the fragment shader's mediump", 1U, vertex, 1U, fragment, NULL, 0U, members);
+	expect_program("member precision: both mediump", 1U, vertex_medium, 1U, fragment, NULL, 0U, NULL);
+	expect_program("member precision: mediump and lowp", 1U, vertex_medium, 1U, fragment_low, NULL, 0U, members);
+	expect_program("member precision: both highp", 1U, vertex, 1U, fragment_high, NULL, 0U, NULL);
+	expect_program("member precision: an int's default", 1U, whole, 1U, whole_fragment, NULL, 0U, members);
+	expect_program("member precision: a nested array of structs", 1U, nested, 1U, nested_fragment, NULL, 0U, members);
+	expect_program("member precision: a bool has none", 1U, boolean, 1U, boolean_fragment, NULL, 0U, NULL);
+}
+
+/*
+ * A web page's 1.00 program fits its uniforms, stage by stage, and its
+ * varyings into the vectors libGLESv2 reports, packed as GLSL ES 1.00
+ * packs them; an array counts whole however much of it is read.
+ */
+static void
+test_packing(
+	void)
+{
+	static const char *vertex_no = "the vertex shader's uniforms do not fit in 256 vectors";
+	static const char *fragment_no = "the fragment shader's uniforms do not fit in 256 vectors";
+	static const char *varyings_no = "the varyings do not fit in 15 vectors";
+	static const struct {
+		const char *name;
+		const char *vertex;
+		const char *fragment;
+		unsigned refusal;
+	} cases[] = {
+		{ "uniforms: 256 vec4s",
+		  "uniform vec4 a[256];\n" "void main() { gl_Position = a[0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 257 vec4s",
+		  "uniform vec4 a[257];\n" "void main() { gl_Position = a[0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: 257 vec4s of a fragment shader",
+		  "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "uniform vec4 a[257];\n" "void main() { gl_FragColor = a[0]; }\n",
+		  2U },
+		{ "uniforms: an unused array",
+		  "uniform vec4 a[300];\n" "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 64 mat4s",
+		  "uniform mat4 a[64];\n" "void main() { gl_Position = a[0][0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 65 mat4s",
+		  "uniform mat4 a[65];\n" "void main() { gl_Position = a[0][0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a float beside 256 vec3s",
+		  "uniform vec3 a[256];\nuniform float b;\n" "void main() { gl_Position = vec4(a[0], b); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a vec2 beside 256 vec3s",
+		  "uniform vec3 a[256];\nuniform vec2 b;\n" "void main() { gl_Position = vec4(a[0], b.x); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: two vec2s share the last row",
+		  "uniform vec4 a[255];\nuniform vec2 b;\nuniform vec2 c;\n" "void main() { gl_Position = a[0] + vec4(b, c); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a float past a full table",
+		  "uniform vec4 a[255];\nuniform vec2 b;\nuniform vec2 c;\nuniform float d;\n" "void main() { gl_Position = a[0] + vec4(b, c) * d; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a struct array's members",
+		  "struct s { vec4 a; float b; };\nuniform s c[200];\n" "void main() { gl_Position = c[0].a * c[0].b; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a struct array's members past the table",
+		  "struct s { vec4 a; float b; };\nuniform s c[210];\n" "void main() { gl_Position = c[0].a * c[0].b; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a sampler takes a component",
+		  "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "uniform vec4 a[256];\nuniform sampler2D s;\n" "void main() { gl_FragColor = a[0] * texture2D(s, vec2(0.5)); }\n",
+		  2U },
+		{ "varyings: 15 vec4s",
+		  "varying vec4 v[15];\n" "void main() { gl_Position = vec4(0.0); v[0] = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec4 v[15];\n" "void main() { gl_FragColor = v[0]; }\n",
+		  0U },
+		{ "varyings: a float past 15 vec4s",
+		  "varying vec4 v[15];\nvarying float w;\n" "void main() { gl_Position = vec4(0.0); v[0] = vec4(0.0); w = 0.0; }\n",
+		  FRAGMENT_HEADER "varying vec4 v[15];\nvarying float w;\n" "void main() { gl_FragColor = v[0] * w; }\n",
+		  3U },
+		{ "varyings: 7 mat2s",
+		  "varying mat2 m[7];\n" "void main() { gl_Position = vec4(0.0); m[0] = mat2(0.0); }\n",
+		  FRAGMENT_HEADER "varying mat2 m[7];\n" "void main() { gl_FragColor = vec4(m[0][0], m[0][1]); }\n",
+		  0U },
+		{ "varyings: 8 mat2s",
+		  "varying mat2 m[8];\n" "void main() { gl_Position = vec4(0.0); m[0] = mat2(0.0); }\n",
+		  FRAGMENT_HEADER "varying mat2 m[8];\n" "void main() { gl_FragColor = vec4(m[0][0], m[0][1]); }\n",
+		  3U },
+		{ "varyings: a float array beside 8 vec3s",
+		  "varying vec3 a[8];\nvarying float b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec3(0.0); b[0] = 0.0; }\n",
+		  FRAGMENT_HEADER "varying vec3 a[8];\nvarying float b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0]); }\n",
+		  0U },
+		{ "varyings: a vec2 array beside 8 vec3s",
+		  "varying vec3 a[8];\nvarying vec2 b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec3(0.0); b[0] = vec2(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec3 a[8];\nvarying vec2 b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0].x); }\n",
+		  3U },
+		{ "varyings: two vec2 arrays side by side",
+		  "varying vec2 a[8];\nvarying vec2 b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec2(0.0); b[0] = vec2(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec2 a[8];\nvarying vec2 b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0]); }\n",
+		  0U },
+	};
+	const char *messages[4];
+	unsigned index;
+
+	/* The message each refusal gives, by its number. */
+	messages[0] = NULL;
+	messages[1] = vertex_no;
+	messages[2] = fragment_no;
+	messages[3] = varyings_no;
+
+	/* Each program in a web page's 1.00 link. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		expect_program(cases[index].name, 1U, cases[index].vertex, 1U, cases[index].fragment, NULL, 0U,
+			       messages[cases[index].refusal]);
+	}
+
+	/* A desktop link keeps to its locations only. */
+	expect_program("packing: a desktop program", 0U, "uniform vec4 a[300];\nvoid main() { gl_Position = a[0]; }\n",
+		       0U, "void main() { gl_FragColor = vec4(0.0); }\n", NULL, 0U, NULL);
+}
 #endif

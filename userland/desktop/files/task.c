@@ -137,6 +137,7 @@ static void task_copy_xattrs(int in, int out);
 static void task_copy_close(struct fm_task *task, int keep);
 static void task_fail(struct fm_task *task, size_t owner, int error, const char *path);
 static void task_fail_cleanup(struct fm_task *task, size_t owner, int error, const char *path);
+static void task_note_mount(struct fm_task *task);
 static char *task_join(const char *folder, const char *name);
 static const char *task_base(const char *path);
 static int task_nameless(const char *path);
@@ -1617,8 +1618,13 @@ task_plan_source(
 	case FM_TASK_DELETE:
 		/* A mount is not emptied: what is in it is another file system's. */
 		error = task_parent_device(source, &device);
-		if (error == 0 && device != status.st_dev)
-			error = EBUSY;
+		if (error == 0 && device != status.st_dev) {
+			task_fail(task, owner, EBUSY, source);
+			task_note_mount(task);
+			return -1;
+		}
+
+		/* The folder it is in could not be looked at. */
 		if (error != 0)
 			break;
 
@@ -2085,6 +2091,7 @@ task_plan_walk(
 	char *source;
 	char *target;
 	size_t owner;
+	int mount;
 	int error;
 	int dot;
 
@@ -2176,15 +2183,18 @@ task_plan_walk(
 	}
 
 	/* What the entry is, and its steps (a folder's contents are walked next, which may move the walks); a removal leaves a mount alone. */
+	mount = 0;
 	error = lstat(source, &status);
-	if (error != 0)
+	if (error != 0) {
 		error = errno;
-	else if (walk->post_order != 0 && status.st_dev != walk->device)
+	} else if (walk->post_order != 0 && status.st_dev != walk->device) {
 		error = EBUSY;
-	else if (walk->post_order != 0)
+		mount = 1;
+	} else if (walk->post_order != 0) {
 		error = task_plan_delete(task, source, target, &status, walk->guarded);
-	else
+	} else {
 		error = task_plan_copy(task, source, target, &status);
+	}
 
 	/* A failed entry is recorded: it stays, and so do the folders above it. */
 	if (error != 0) {
@@ -2193,6 +2203,8 @@ task_plan_walk(
 			task_fail_cleanup(task, owner, error, source);
 		else
 			task_fail(task, owner, error, source);
+		if (mount != 0)
+			task_note_mount(task);
 	}
 
 	/* The paths are not needed any more. */
@@ -2404,8 +2416,10 @@ task_plan_removals(
 	}
 
 	/* The mount is told, as an item that did not go. */
-	if (kept != NULL)
+	if (kept != NULL) {
 		task_fail(task, task->owner, EBUSY, kept);
+		task_note_mount(task);
+	}
 
 	/* Succeeded: the removals are planned. */
 	return 0;
@@ -3622,6 +3636,17 @@ task_fail_cleanup(
 	}
 	memcpy(task->error_path, path, length);
 	task->error_path[length] = '\0';
+}
+
+/* Marks the failure just recorded as a mount left where it is. */
+static void
+task_note_mount(
+	struct fm_task *task)
+{
+	/* The first failure is the one told. */
+	if (task->error_count == 1U)
+		task->error_mount = 1;
+	task->mount_count++;
 }
 
 /* Joins a folder and a name into an allocated path. */

@@ -17,7 +17,10 @@
  * the draws (draw.c) translate into Vulkan; see gles.h.
  */
 
+#define GL_GLEXT_PROTOTYPES	1
+
 #include "gles.h"
+#include "glsl/glsl.h"
 
 #include "include/kern/os-name.h"
 
@@ -93,6 +96,8 @@ static int gles_report_first(const char *what);
 static void gles_timing_read(void);
 static void gles_frame_done(struct zegl_context *context, int finished);
 static void gles_frame_closing(struct zegl_context *context);
+static void gles_surface_leaving(struct zegl_context *context, int changes_surface);
+static void gles_surface_hand_on(struct zegl_context *context, struct gles_state *state, int wait);
 static void gles_release(struct zegl_context *context);
 static int gles_capability(struct gles_state *state, GLenum cap, int **flag);
 static unsigned gles_integers(struct zegl_context *context, struct gles_state *state, GLenum pname, GLint *values);
@@ -262,6 +267,7 @@ gles_state(
 	context->gles.frame_done = gles_frame_done;
 	context->gles.release = gles_release;
 	context->gles.frame_closing = gles_frame_closing;
+	context->gles.surface_leaving = gles_surface_leaving;
 	return state;
 }
 
@@ -1890,9 +1896,35 @@ glGetError(void)
 }
 
 /*
+ * Tells whether the context was lost: GL_UNKNOWN_CONTEXT_RESET_EXT once
+ * its display's device was (a submission failed or never ended),
+ * GL_NO_ERROR otherwise (GL_EXT_robustness's call; the extension is not
+ * named, for the rest of it is not there).
+ */
+GL_APICALL GLenum GL_APIENTRY
+glGetGraphicsResetStatusEXT(void)
+{
+	struct zegl_context *context;
+
+	/* Without a context nothing was lost. */
+	context = zegl_current_context();
+	if (context == NULL)
+		return GL_NO_ERROR;
+
+	/* A lost device resets the context. */
+	if (context->display->lost)
+		return GL_UNKNOWN_CONTEXT_RESET_EXT;
+
+	/* Succeeded: the context works. */
+	return GL_NO_ERROR;
+}
+
+/*
  * Sends the recorded commands on: eglSwapBuffers sends each frame, so
  * there is nothing to send unless they draw into a memory object's image,
- * which another device reads once they are done (as glFinish).
+ * which another device reads once they are done (as glFinish).  A surface
+ * of unwaited swaps (EGL_UNWAITED_SWAP_ZEDBSD) submits what is recorded
+ * without waiting, a memory object's image too.
  */
 GL_APICALL void GL_APIENTRY
 glFlush(void)
@@ -1907,8 +1939,15 @@ glFlush(void)
 		return;
 	state = context->gles.state;
 
-	/* The recording that writes another device's image is submitted and waited for. */
+	/* A surface of unwaited swaps submits what is recorded and goes on. */
 	surface = context->draw;
+	if (surface != NULL && surface->unwaited) {
+		if (surface->frame_open && surface->recorded)
+			(void)gles_frame_cut(context, state, 0);
+		return;
+	}
+
+	/* The recording that writes another device's image is submitted and waited for. */
 	if (state->external_written == state->frame && surface != NULL && surface->frame_open)
 		(void)gles_frame_wait(context, state, state->frame);
 }
@@ -1972,6 +2011,98 @@ gles_frame_done(
 	gles_frame_finished(state, finished);
 	if (!finished)
 		state->flight = context->draw;
+}
+
+/*
+ * Hands on what the draw surface's frame holds when eglMakeCurrent leaves
+ * the context or the surface: the changes of textures are copied into their
+ * images in this frame, and a surface left is submitted when it is an
+ * unwaited one with anything recorded (which runs ahead of the next one's
+ * without a wait), or when it holds copies not submitted (waited for), so
+ * that what another surface records later runs after them.
+ */
+static void
+gles_surface_leaving(
+	struct zegl_context *context,
+	int changes_surface)
+{
+	struct gles_state *state;
+	struct zegl_surface *surface;
+
+	/* A state and a surface on a device that works. */
+	state = context->gles.state;
+	surface = context->draw;
+	if (state == NULL || surface == NULL || surface->display->lost)
+		return;
+
+	/* The changes not copied yet go into the open frame; without one they are copied at their next use. */
+	if (surface->frame_open && state->updated != NULL)
+		gles_textures_update(state);
+
+	/* Only a surface left, with a frame open. */
+	if (!changes_surface || !surface->frame_open)
+		return;
+
+	/* An unwaited surface's recording is left to run. */
+	if (surface->unwaited) {
+		if (surface->recorded)
+			gles_surface_hand_on(context, state, 0);
+		return;
+	}
+
+	/* Another one's only when it holds copies, which what comes later must run after. */
+	if (surface->copies)
+		gles_surface_hand_on(context, state, 1);
+}
+
+/*
+ * Submits what the frame of a surface being left recorded, waiting for it
+ * or not, without counting GLES's frame done: another surface of the
+ * context may hold a recording not submitted yet, which reads what a frame
+ * done would free or reuse.
+ */
+static void
+gles_surface_hand_on(
+	struct zegl_context *context,
+	struct gles_state *state,
+	int wait)
+{
+	struct zegl_surface *surface;
+	EGLint error;
+
+	/* flight names one surface: a submission left running on another is waited for before this one is left running. */
+	surface = context->draw;
+	error = EGL_SUCCESS;
+	if (!wait && state->flight != NULL && state->flight != surface)
+		error = zegl_retire(state->display);
+	if (error != EGL_SUCCESS) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return;
+	}
+
+	/* The passes end, and the memory objects' images the recording took go back outside with it. */
+	gles_queries_suspend(state);
+	gles_target_close(state);
+	zegl_frame_leave_pass(surface);
+	gles_memory_release(state);
+
+	/* What was recorded is submitted, waited for or not. */
+	surface->recorded = 1;
+	if (wait) {
+		error = zegl_frame_flush(surface);
+	} else {
+		error = zegl_frame_submit(surface);
+	}
+	if (error != EGL_SUCCESS) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return;
+	}
+
+	/* One left running is the one in flight. */
+	if (!wait) {
+		state->flight = surface;
+		state->flushed_frame = state->frame;
+	}
 }
 
 /* Ends a framebuffer object's render pass left open in the frame, before libEGL submits the frame or the context stops being current. */
@@ -2319,10 +2450,10 @@ gles_integers(
 		return 1U;
 	case GL_MAX_VERTEX_UNIFORM_VECTORS:
 	case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
-		values[0] = 256;
+		values[0] = (GLint)GLSL_MAX_UNIFORM_VECTORS;
 		return 1U;
 	case GL_MAX_VARYING_VECTORS:
-		values[0] = 15;
+		values[0] = (GLint)GLSL_MAX_VARYING_VECTORS;
 		return 1U;
 	case GL_ARRAY_BUFFER_BINDING:
 		values[0] = 0;

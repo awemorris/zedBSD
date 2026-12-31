@@ -644,6 +644,8 @@ struct layout_box {
 	unsigned char made_summary;
 	/* Whether a text box is the letter split off for a ::first-letter, whose style is the pseudo-element's and not its text's element's. */
 	unsigned char first_letter;
+	/* Whether an inline box holds the text between two bidirectional formatting characters (box.c). */
+	unsigned char bidi_control;
 	/* Whether a table's own width is that of its content, which keeps the automatic layout however wide its container's layout makes it. */
 	unsigned char table_auto;
 	struct dom_node *node;
@@ -1043,6 +1045,8 @@ struct layout_box {
 
 	/* A box of the view transition tree (transition.c): in the tree; the old or new image of a name. */
 	int vt_tree;
+	/* Which pseudo-element of the tree it is, with its name's number (CSS_PSEUDO_NAMED; 0 outside the tree). */
+	int vt_pseudo;
 	const struct layout_transition_name *vt_old;
 	const struct layout_transition_name *vt_new;
 
@@ -1303,7 +1307,9 @@ struct paint_snapshot;
 struct layout_transition_name {
 	struct vm_string *name;
 	struct vm_string *classes;
+	/* Whether the old state's box and the new one's are the root's (another element may take the root's name between them). */
 	int is_root;
+	int new_is_root;
 	int has_old;
 	int has_new;
 	struct layout_rect old_rect;
@@ -1311,9 +1317,8 @@ struct layout_transition_name {
 	struct paint_snapshot *old_image;
 	/* Declarations a script's animation of a pseudo-element gives now, by the group, pair, old and new pseudo-elements. */
 	char animated[4][192];
-	/* The seconds a script gave one pseudo-element's animations (the group, pair, old and new ones); the others are at the transition's time. */
-	float elapsed[4];
-	unsigned char elapsed_set[4];
+	/* The number its pseudo-elements' animations are kept by (CSS_PSEUDO_NAMED), given as the tree is made. */
+	uint32_t serial;
 };
 
 /*
@@ -1325,10 +1330,14 @@ struct layout_transition {
 	size_t count;
 	size_t capacity;
 	int show;
+	/* Whether the document is a frame's (its canvas is transparent where it has no background). */
+	int framed;
 	/* The heap the generated names (match-element's) are atoms of. */
 	struct vm_heap *heap;
-	/* The seconds the animations of the pseudo-elements have run (they start when the tree is shown). */
+	/* The seconds since the tree was shown, by which the pseudo-elements that have no clock of an animation move. */
 	float elapsed;
+	/* The count of the names' numbers, which goes on from one transition to the next (the page's; NULL: none are given). */
+	uint32_t *serials;
 };
 
 /*
@@ -1463,6 +1472,16 @@ typedef int (*layout_clip_cover)(void *context, const struct dom_element *elemen
     const float area[4], int pixel_width, int pixel_height, uint32_t *pixels);
 
 /*
+ * Gives the outline of the <clipPath> a clip-path url() of an element names, when it shows one path, polygon or polyline
+ * and nothing else: polylines in layout pixels from the box's border box's top left, and their fill rule.  width and
+ * height are the border box's.  *found is 0, with no lines, for any other clipPath (layout_clip_cover draws those).
+ * Returns 0 or ENOMEM; the caller releases lines.
+ */
+struct vec_lines;
+typedef int (*layout_clip_outline)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    struct vec_lines *lines, int *evenodd, int *found);
+
+/*
  * Makes the program of the <filter> a filter url() of an element names, for a box: its filter region's units are of
  * box (x, y, width, height, from its border box's top left) and a userSpaceOnUse percentage is of view (width,
  * height: its border box), both in layout pixels before the painting's scales, under a zoom.  The program's lengths
@@ -1586,6 +1605,7 @@ struct layout_tree {
 	/* Gives the shape a clip-path url() names, for the painting. */
 	layout_clip_lookup clip_lookup;
 	layout_clip_cover clip_cover;
+	layout_clip_outline clip_outline;
 	/* Makes the program of a filter url(), for the painting. */
 	layout_filter_lookup filter_lookup;
 	/* Gives what is drawn over the picture of a replaced element (a video's controls), for the painting. */
@@ -1744,6 +1764,8 @@ struct layout_tree {
 	int vertical_seen;
 	/* Whether a text box whose style has a text-transform was made in this build (box_new). */
 	int transform_seen;
+	/* Whether a text of a document with a bidirectional formatting character was put in a box in this build. */
+	int bidi_controls_seen;
 	/*
 	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
 	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record: the pass number is unique to the tree), how many
@@ -2341,11 +2363,14 @@ int layout_style_clone(struct layout_tree *tree, struct layout_box *clone, const
 struct layout_transition_name *layout_transition_find(const struct layout_transition *transition, const struct vm_string *name);
 int layout_transition_measure(const struct layout_tree *tree, struct layout_transition *transition, int old_state);
 const struct layout_box *layout_transition_box(const struct layout_transition *transition, const struct layout_box *box, const struct vm_string *name, int depth);
+int layout_transition_named(const struct layout_box *box);
+int layout_transition_covers(const struct layout_transition *transition);
 struct vm_string *layout_transition_name_of(const struct layout_transition *transition, const struct layout_box *box);
 void layout_transition_release(struct layout_transition *transition);
 float layout_transition_progress(const struct css_style *style, float elapsed);
-float layout_transition_elapsed(const struct layout_transition *transition, const struct layout_transition_name *name, int kind);
+float layout_transition_elapsed(const struct layout_transition *transition, const struct css_style *style);
 int layout_transition_box_rect(const struct layout_box *box, struct layout_rect *rect);
+int layout_transition_view_rect(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rect);
 int layout_transition_group_rect(const struct layout_transition_name *name, const struct css_style *style, float elapsed, struct layout_rect *rect);
 
 /*
@@ -2477,7 +2502,8 @@ int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
-int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit painted_scroll, layout_unit scroll_y);
+layout_unit layout_whole_scroll(layout_unit scroll_y);
+int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit scroll_y);
 int layout_sticky_scaled(const struct layout_tree *tree);
 void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit end, layout_unit viewport_height,
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
@@ -2530,11 +2556,15 @@ int layout_floats_return(struct layout_tree *tree, const struct layout_box *box)
 struct layout_shape;
 int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, layout_unit container_width, struct layout_shape **shape);
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
+/* clip: rect() (hit.c): the rectangle of the page it cuts a positioned box's painting to; 0 when it does not. */
+int layout_clip_rect(const struct layout_box *box, struct layout_rect *out);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
-/* The outline a box's clip-path clips to when it is polygon(), path() or shape() (found 0 for any other). */
-struct vec_lines;
-int layout_clip_path_outline(const struct layout_box *box, struct vec_lines *lines, int *evenodd, int *found);
+/*
+ * The outline a box's clip-path clips to when it is polygon(), path() or shape(), or a url() whose <clipPath> shows one
+ * path, polygon or polyline (found 0 for any other).
+ */
+int layout_clip_path_outline(const struct layout_tree *tree, const struct layout_box *box, struct vec_lines *lines, int *evenodd, int *found);
 /*
  * The path a shape() makes in a reference box (its top left and size in pixels), built into an initialized path; 0, or the
  * error the path met.

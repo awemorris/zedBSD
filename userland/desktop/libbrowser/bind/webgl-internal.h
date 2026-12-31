@@ -23,6 +23,9 @@
 /* The most arguments an operation takes. */
 #define WEBGL_ARGUMENTS		9U
 
+/* The longest origin a session is kept for. */
+#define WEBGL_ORIGIN_TEXT	(BIND_ORIGIN_TEXT_MAX + 32)
+
 /* What a member does to the drawing buffer (struct webgl_method's draws); 0 is neither. */
 #define WEBGL_DRAWS		1	/* writes it: it is sized first and shown after */
 #define WEBGL_READS		2	/* reads it: it is sized first */
@@ -63,6 +66,13 @@ struct webgl_record {
 	uint32_t height;
 	uint64_t lineage;		/* of the pictures the page is given */
 	struct wb_buffer said;		/* the refused calls to be written on the console */
+	int loss_due;			/* webglcontextlost is to be fired by the task of its window */
+	int loss_told;			/* the loss was taken for that task, which tells it once */
+	struct webgl_attributes asked;	/* what getContext asked of the drawing, for a context made again */
+	int by_page;			/* loseContext lost the context, so the page may ask for it back */
+	int telling;			/* webglcontextlost is being delivered */
+	int restorable;			/* the page canceled webglcontextlost of a loss it made */
+	int restore_due;		/* restoreContext asked: the window's task makes the context again */
 };
 
 /* The state of a WebGL context: a body that never moves, which keeps its canvas. */
@@ -83,6 +93,10 @@ struct bind_webgl {
 	int fail_if_major_performance_caveat;
 	enum webgl_power power_preference;
 	int xr_compatible;
+	vm_value extensions[WEBGL_EXTENSIONS];	/* each extension's object, undefined until the page asks for it */
+	vm_value loss_task;		/* the function of the task that restores and tells of losses, made with the context */
+	int lost_operation;		/* a loseContext or restoreContext refused: the next getError tells it */
+	uint32_t generation;		/* one more at each restore: an extension's object of before it does nothing */
 };
 
 /*
@@ -237,6 +251,62 @@ void bind_webgl_weigh(struct vm_heap *heap, struct webgl_object *object, size_t 
 
 /* The answer of a query as the page's value. */
 int bind_webgl_value(struct vm_realm *realm, const struct webgl_value *value, vm_value *result);
+
+/*
+ * Runs one method on a context for the arguments a script gave: converts
+ * them as its signature says and runs it.  Used by the context's operations
+ * and by its extensions' (webgl-call.c).
+ */
+int bind_webgl_method_run(struct vm_realm *realm, struct bind_webgl *webgl, const struct webgl_method *method, const vm_value *args, unsigned count, vm_value *result);
+
+/* The body of an extension's object: which one it is, and its context's body (webgl-extension.c). */
+struct bind_webgl_extension;
+
+/* getExtension(name): the context's one object of the extension named, or null. */
+int bind_webgl_extension_get(struct webgl_call *call, vm_value *result);
+
+/* getSupportedExtensions(): a new array of the extensions' names, or null once lost. */
+int bind_webgl_extension_names(struct webgl_call *call, vm_value *result);
+
+/* Makes the function of the context's task of losses and restores, kept in loss_task (webgl-loss.c). */
+int bind_webgl_loss_task_make(struct vm_realm *realm, struct bind_webgl *webgl);
+
+/* Starts the task of every record of the window's heap whose context went and that was not told of. */
+void bind_webgl_loss_look(struct bind_window *window);
+
+/* Looks for losses when the context's is one not told of yet. */
+void bind_webgl_loss_notice(struct bind_webgl *webgl);
+
+/* Why the window's page or its site is given no context now, NULL when it may have one (webgl-loss.c). */
+const char *bind_webgl_refused(const struct bind_window *window);
+
+/* Notes that a context of the window's was lost with its device (webgl-loss.c). */
+void bind_webgl_loss_count(struct bind_window *window);
+
+/* Fires webglcontextcreationerror with the reason on the canvas; 0, ENOMEM or VM_THROWN (webgl-loss.c). */
+int bind_webgl_creation_error(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const char *reason);
+
+/* Writes the origin a window's session is kept for: its tuple, or "null#<id>" for another (webgl.c). */
+void webgl_origin_write(const struct bind_window *window, char *text, size_t capacity);
+
+/*
+ * The next record of a heap whose context went and whose loss no task was
+ * given, marked due and told; *queued says that its window has a task queued
+ * already.  NULL when there is none (webgl.c).
+ */
+struct webgl_record *webgl_record_lost_take(const struct vm_heap *heap, int *queued);
+
+/* The next context of a window whose loss is due, no longer due; NULL when there is none (webgl.c). */
+struct bind_webgl *webgl_record_due_take(const struct bind_window *window);
+
+/* restoreContext: asks for the lost context back; 0, or EINVAL when it is INVALID_OPERATION (webgl-loss.c). */
+int bind_webgl_restore_ask(struct bind_webgl *webgl);
+
+/* The next record of a window whose restore is due, no longer due; NULL when there is none (webgl.c). */
+struct webgl_record *webgl_record_restore_take(const struct bind_window *window);
+
+/* Makes the record's context anew, its state and drawing buffer at their start; 0 or why not (webgl.c). */
+int webgl_record_restore(struct webgl_record *record, char *line, size_t capacity);
 
 /* Makes the drawing buffer the canvas's size, when its attributes changed it since (webgl.c). */
 void webgl_size_fit(struct bind_webgl *webgl);

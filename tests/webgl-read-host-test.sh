@@ -50,6 +50,7 @@ fi
 ${CC:-cc} -std=gnu17 -D_GNU_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -Wno-maybe-uninitialized $flags \
 	-ffunction-sections -fdata-sections -I. -Iapps/keiland/include -I$engine -I"$lib/include" \
 	tests/$name.c $engine/webgl/*.c $engine/gpu/share.c $engine/gpu/share-fd-posix.c \
+	$engine/gpu/session.c $engine/base/thread.c $engine/base/once.c userland/tests/browser-threads/threads-posix.c \
 	$engine/paint/shared-image.c $engine/image/decode.c -Wl,--gc-sections \
 	-L"$lib/lib" -Wl,-rpath,"$lib/lib" -Wl,-rpath-link,"$lib/lib" \
 	-l:libzed-gles.so -l:libzed-egl.so -l:libvulkan.so.1 -lpthread -lm -ldl -o "$out/test" > "$out/test-build.log" 2>&1 ||

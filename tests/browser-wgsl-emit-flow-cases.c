@@ -845,12 +845,12 @@ flow_waiting(void)
 	static const uint32_t input[1] = { 0U };
 	static const uint32_t expected[3] = { 600000U, 600000U, 1500000U };
 
-	/* Every loop counts for itself: four loops, four counts set on entry. */
+	/* Every loop counts for itself: three loops, three counts set on entry; the loop of 3 turns is known and counts none. */
 	flow_marking = 1;
 	flow_begin();
 	flow_append("%s", source);
 	emit_run("flow-waiting", flow_text, input, 1U, expected, 3U);
-	flow_waiting_words(flow_text, 4U);
+	flow_waiting_words(flow_text, 3U);
 	flow_marking = 0;
 	flow_waiting_words(flow_text, 0U);
 }

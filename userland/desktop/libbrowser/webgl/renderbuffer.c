@@ -20,8 +20,8 @@ static uint64_t renderbuffer_texel_bytes(GLenum format);
 static int renderbuffer_clear(GLuint name, GLenum format);
 
 /*
- * Makes a renderbuffer for the page, with one hold.  NULL when the context is
- * lost or there is no memory.
+ * Makes a renderbuffer for the page, with one hold; a lost context's has no GL
+ * name.  NULL when there is no memory.
  */
 struct webgl_object *
 webgl_create_renderbuffer(
@@ -32,10 +32,12 @@ webgl_create_renderbuffer(
 	int lost;
 	int begun;
 
-	/* A lost context makes nothing. */
+	/* A lost context gives an object OpenGL ES knows nothing of. */
 	lost = webgl_context_lost(context);
-	if (lost)
-		return NULL;
+	if (lost) {
+		object = webgl_context_lost_object(context, WEBGL_RENDERBUFFER, sizeof(struct webgl_renderbuffer));
+		return object;
+	}
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return NULL;

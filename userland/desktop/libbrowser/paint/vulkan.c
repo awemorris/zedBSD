@@ -332,7 +332,7 @@ static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list
 static VkResult gpu_stage_frame(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video, const int64_t *counts, int replay, int *status);
 static void gpu_stage_counts_restore(const int64_t *counts);
 static size_t gpu_canvas_items(const struct paint_list *list);
-static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
+static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int on_page, int *skipped);
 static int gpu_stage_inside(struct gpu_stager *stager, size_t start, size_t end, int *skipped);
 static int gpu_stage_picture(struct paint_gpu *gpu, struct gpu_level *level, const struct img_bitmap *image, int x, int y, layout_unit group_scroll, VkExtent2D extent, const struct paint_clip *clip);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
@@ -4171,7 +4171,7 @@ gpu_stage(
 			if (stager.depth > 0)
 				status = gpu_stage_inside(&stager, index, whole, &skipped);
 			else
-				status = gpu_stage_group(gpu, level, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, &skipped);
+				status = gpu_stage_group(gpu, level, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, 1, &skipped);
 			if (status != 0)
 				goto failed;
 
@@ -4208,7 +4208,7 @@ gpu_stage(
 				goto failed;
 			if (outcome != GPU_LAYER_APART)
 				continue;
-			status = gpu_stage_group(gpu, level, list, text, scroll, index, index, extent, paint_clips_top(&level->clips), video, &skipped);
+			status = gpu_stage_group(gpu, level, list, text, scroll, index, index, extent, paint_clips_top(&level->clips), video, 1, &skipped);
 			if (status != 0)
 				goto failed;
 			continue;
@@ -4598,6 +4598,10 @@ gpu_group_key(
 		if (item->kind == PAINT_VIDEO)
 			return 0;
 
+		/* A backdrop filter reads what is under the group, which the key does not hold. */
+		if (item->kind == PAINT_BACKDROP)
+			return 0;
+
 		/* An item of another scroll would move apart from the group as the page scrolls. */
 		item_scroll = paint_item_scroll(scroll, item);
 		if (item_scroll != group_scroll)
@@ -4795,9 +4799,10 @@ gpu_group_find(
  * Stages a group drawn apart by the CPU renderer (one of the page that holds a backdrop filter, which works on the
  * pixels drawn before it; a masked group; one whose picture cannot be had) and puts it, on the page or in a
  * picture, as an image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the
- * page up to it drawn again by the CPU renderer inside its rectangle, filtered, as an opaque image.  The same pixels
- * as an earlier frame's get the same serial, so the atlas keeps them, and a group whose key is that of a picture the
- * GPU still holds is not drawn again.
+ * page up to it drawn again by the CPU renderer inside its rectangle, filtered, as an opaque image.  So is a group of
+ * the page (on_page) that only masks a backdrop filter: the page up to and with it.  The same pixels as an earlier
+ * frame's get the same serial, so the atlas keeps them, and a group whose key is that of a picture the GPU still holds
+ * is not drawn again.
  */
 static int
 gpu_stage_group(
@@ -4811,6 +4816,7 @@ gpu_stage_group(
 	VkExtent2D extent,
 	const struct paint_clip *clip,
 	const struct paint_video_state *video,
+	int on_page,
 	int *skipped)
 {
 	const struct paint_item *group;
@@ -4827,6 +4833,7 @@ gpu_stage_group(
 	uint64_t hash;
 	int64_t started;
 	size_t index;
+	int masks_backdrop;
 	int held;
 	int status;
 
@@ -4843,8 +4850,13 @@ gpu_stage_group(
 	*skipped = 0;
 	group = wb_vector_at(&list->items, start);
 
+	/* A group inside a picture has no page under it: only one of the page draws the page again under its backdrop. */
+	masks_backdrop = 0;
+	if (on_page)
+		masks_backdrop = paint_group_masks_backdrop(list, start, end);
+
 	/* The url() programs it runs are decided in the frame's budget, first those of the page below one that paints the page again under it. */
-	if ((group->kind == PAINT_BACKDROP || group->blend != 0) && list->budget != NULL && start > list->budget->counted) {
+	if ((group->kind == PAINT_BACKDROP || group->blend != 0 || masks_backdrop) && list->budget != NULL && start > list->budget->counted) {
 		paint_budget_decide(list, list->budget->counted, start);
 		list->budget->counted = start;
 	}
@@ -4872,6 +4884,8 @@ gpu_stage_group(
 	/* Otherwise the CPU draws it. */
 	if (group->kind == PAINT_BACKDROP)
 		status = paint_software_backdrop(list, text, start, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	else if (masks_backdrop)
+		status = paint_software_page(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	else if (group->blend != 0)
 		status = paint_software_blended(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	else
@@ -4997,7 +5011,7 @@ gpu_stage_inside(
 
 	/* Drawn by the CPU, cut by the clips open in the picture. */
 	if (error == 0)
-		error = gpu_stage_group(stager->gpu, level, &shifted, stager->text, &still, 0, end - start, level->extent, paint_clips_top(&level->clips), level->video, skipped);
+		error = gpu_stage_group(stager->gpu, level, &shifted, stager->text, &still, 0, end - start, level->extent, paint_clips_top(&level->clips), level->video, 0, skipped);
 	wb_vector_release(&shifted.items);
 	if (error != 0)
 		return error;
@@ -5509,6 +5523,8 @@ gpu_stage_text(
 	uint32_t atlas_y;
 	int turned;
 	int baseline;
+	int pixel;
+	int64_t pen;
 	int origin_x;
 	int origin_y;
 	int left;
@@ -5537,7 +5553,12 @@ gpu_stage_text(
 	if (item->image != NULL && !gpu_stage_fill(gpu, item, scroll_y, &instance))
 		return 0;
 	for (index = 0; index < item->glyph_count; index++) {
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
+		/* A horizontal run's glyph is placed by its pen (on quarters of a pixel when the text system asks). */
+		pen = (int64_t)item->x + (int64_t)item->glyphs[index].x;
+		if (!item->vertical)
+			error = text_glyph_at(text, &item->font, item->glyphs[index].code_point, pen, 0, &glyph, &pixel);
+		else
+			error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0) {
 			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
 			if (error != 0)
@@ -5573,7 +5594,7 @@ gpu_stage_text(
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x) + 0.5f) +
 			    glyph.left;
 		} else {
-			origin_x = (int)floorf(layout_to_px(item->x + item->glyphs[index].x) + 0.5f) + glyph.left;
+			origin_x = pixel + glyph.left;
 			origin_y = baseline - glyph.top;
 		}
 
@@ -5596,7 +5617,10 @@ gpu_stage_text(
 		/* Its bitmap, only for a glyph inside the clip, drawn the first time it is wanted (one drawn before came with it above). */
 		if (glyph.bitmap == NULL) {
 			started = wb_stats_now_us();
-			error = text_glyph(text, &item->font, code_point, 1, &glyph);
+			if (!item->vertical)
+				error = text_glyph_at(text, &item->font, code_point, pen, 1, &glyph, &pixel);
+			else
+				error = text_glyph(text, &item->font, code_point, 1, &glyph);
 			wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
 			if (error != 0) {
 				error = paint_glyph_failed(item, code_point, error);

@@ -195,6 +195,7 @@ static void pp_undef(struct pp_state *state, const struct glsl_token *line, unsi
 static void pp_if(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive, unsigned directive_line);
 static void pp_else(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive, unsigned directive_line);
 static void pp_extension(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
+static void pp_pragma(struct pp_state *state, const struct glsl_token *line, unsigned count);
 static void pp_unsupported_extension(struct pp_state *state, const struct glsl_token *name, int required, int enabled, unsigned directive_line);
 static void pp_line(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static void pp_error_directive(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
@@ -506,7 +507,7 @@ pp_directive(
 	if (!keeping)
 		return;
 
-	/* The directives of a kept group (pragmas change nothing this compiler does). */
+	/* The directives of a kept group. */
 	switch (directive) {
 	case PP_DIRECTIVE_DEFINE:
 		pp_define(state, line + 1, count - 1U, directive_line);
@@ -518,6 +519,7 @@ pp_directive(
 		pp_extension(state, line + 1, count - 1U, directive_line);
 		break;
 	case PP_DIRECTIVE_PRAGMA:
+		pp_pragma(state, line + 1, count - 1U);
 		break;
 	case PP_DIRECTIVE_LINE:
 		pp_line(state, line + 1, count - 1U, directive_line);
@@ -1187,6 +1189,30 @@ pp_line(
 
 	/* What __FILE__ becomes. */
 	state->source_string = source_string;
+}
+
+/* Carries out #pragma: a web page's "STDGL invariant(all)" is noted, any other changes nothing this compiler does. */
+static void
+pp_pragma(
+	struct pp_state *state,
+	const struct glsl_token *line,
+	unsigned count)
+{
+	static const char *const words[] = { "STDGL", "invariant", "(", "all", ")" };
+	unsigned index;
+	int same;
+
+	/* Only a web page's pragma of these five tokens has a meaning. */
+	if (state->shader->webgl == 0U || count != sizeof(words) / sizeof(words[0]))
+		return;
+	for (index = 0U; index < count; index++) {
+		same = glsl_token_is(&line[index], words[index]);
+		if (!same)
+			return;
+	}
+
+	/* The checker marks the outputs once every declaration is in. */
+	state->shader->invariant_all = 1U;
 }
 
 /* Carries out #error: its text becomes an error. */

@@ -91,6 +91,16 @@ MIKUSCAPE_WIN32_LAYER_SOURCES := \
 	userland/desktop/libbrowser/storage/indexed-key.c \
 	userland/desktop/libbrowser/storage/indexed-value.c \
 	userland/desktop/libbrowser/storage/indexed-disk.c \
+	userland/desktop/libbrowser/storage/indexed-io.c \
+	userland/desktop/libbrowser/storage/indexed-tree.c \
+	userland/desktop/libbrowser/storage/indexed-database.c \
+	userland/desktop/libbrowser/storage/indexed-catalogue.c \
+	userland/desktop/libbrowser/storage/indexed-manifest.c \
+	userland/desktop/libbrowser/storage/indexed-log.c \
+	userland/desktop/libbrowser/storage/indexed-table.c \
+	userland/desktop/libbrowser/storage/indexed-name.c \
+	userland/desktop/libbrowser/storage/indexed-back.c \
+	userland/desktop/libbrowser/storage/indexed-bytes.c \
 	userland/desktop/libmedia/media-os-win32.c \
 	userland/desktop/libkeiland/platform/platform-win32.c \
 	userland/desktop/libkeiland/platform/thread-win32.c \

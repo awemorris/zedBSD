@@ -381,6 +381,9 @@ struct webgl_context {
 	/* Whether WebGL 1's extension of indices of 32 bits is on. */
 	int element_index_uint;
 
+	/* Whether WebGL 1's extension of the minimum and maximum blend equations is on. */
+	int blend_minmax;
+
 	/* The units whose texture a draw has taken off OpenGL ES (samplers.c), a bit each; 0 between calls. */
 	uint32_t hidden_2d;
 	uint32_t hidden_cube;
@@ -392,6 +395,9 @@ struct webgl_context {
 	unsigned errors;
 	unsigned reports;
 	int lost_told;
+
+	/* Whether this context alone was lost, by the page's request: its OpenGL ES context is gone. */
+	int lost;
 
 	/* Whom a refused call is told to, if anyone. */
 	webgl_report *report;
@@ -480,8 +486,13 @@ const struct webgl_inputs *webgl_program_inputs(struct webgl_context *context);
 int webgl_name_check(struct webgl_context *context, const char *name, const char *function);
 int webgl_name_reserved(const char *name);
 
-/* The session of a context (session.c): made current, released, its recording submitted, and the session freed when nothing holds it. */
+/*
+ * The session of a context (session.c): made current, released, its recording
+ * submitted, marked lost (with every context of it), and freed when nothing
+ * holds it.
+ */
 int webgl_session_current(struct webgl_context *context);
+void webgl_session_lose(struct webgl_session *session);
 void webgl_session_uncurrent(struct webgl_context *context);
 int webgl_session_flush(struct webgl_session *session);
 void webgl_session_collect(struct webgl_session *session);
@@ -528,6 +539,9 @@ void webgl_error(struct webgl_context *context, const char *function, GLenum err
 void webgl_error_gather(struct webgl_context *context);
 
 /* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
+/* extension.c: what the page's extensions let the context do. */
+int webgl_derivative_hint_exists(const struct webgl_context *context);
+
 struct webgl_object *webgl_object_make(struct webgl_context *context, enum webgl_kind kind, size_t bytes, GLuint name);
 
 /* Whether a call may use the object: of the kind, this context's and not deleted.  Else reports INVALID_OPERATION. */
@@ -612,7 +626,7 @@ void webgl_context_drawn(struct webgl_context *context);
 /* Notes about how many bytes a call leaves in the recording; past the most it may hold, the recording is submitted and waited for (context.c). */
 void webgl_context_spend(struct webgl_context *context, uint64_t bytes);
 
-/* Marks the session of the context, and so all its contexts, lost. */
-void webgl_context_lose(struct webgl_context *context);
+/* The object a lost context's create call gives (context.c): of no GL name and already deleted, so that no later call takes it. */
+struct webgl_object *webgl_context_lost_object(struct webgl_context *context, enum webgl_kind kind, size_t bytes);
 
 #endif

@@ -796,14 +796,15 @@ vm_running_frame(
 
 /*
  * Finds the innermost frame of a page's script on the stack of any realm of the heap: the first one, from the innermost
- * run out, whose code is not the browser's own (VM_CODE_BROWSER).  For the incumbent realm (for_realm), a frame of code
- * that is no script's (VM_SOURCE_NO_SCRIPT) is gone past as well; for the source, it is the one found.  Returns its
- * function and the realm of its run, or NULL when no such frame is on the stack since the callback that is running began.
+ * run out to floor (NULL: every run), whose code is not the browser's own (VM_CODE_BROWSER).  For the incumbent realm
+ * (for_realm), a frame of code that is no script's (VM_SOURCE_NO_SCRIPT) is gone past as well; for the source, it is
+ * the one found.  Returns its function and the realm of its run, or NULL when no such frame is on the stack above floor.
  * When position is not NULL, it gets the instruction that frame stands at (the call that waits, for an outer frame).
  */
 static struct vm_function *
 interpreter_incumbent_frame(
 	const struct vm_heap *heap,
+	const struct interpreter *floor,
 	int for_realm,
 	struct vm_realm **frame_realm,
 	uint32_t *position)
@@ -816,7 +817,7 @@ interpreter_incumbent_frame(
 	uint32_t pc;
 
 	/* The runs from the innermost out, each from its running frame to its entry frame. */
-	for (run = heap->running; run != NULL && run != heap->incumbent_floor; run = run->heap_outer) {
+	for (run = heap->running; run != NULL && run != floor; run = run->heap_outer) {
 		base = run->base;
 		pc = run->pc;
 		for (;;) {
@@ -857,7 +858,7 @@ vm_incumbent_realm(
 	struct vm_realm *frame_realm;
 
 	/* The page's frame, if any. */
-	function = interpreter_incumbent_frame(heap, 1, &frame_realm, NULL);
+	function = interpreter_incumbent_frame(heap, heap->incumbent_floor, 1, &frame_realm, NULL);
 	if (function != NULL)
 		return function->realm != NULL ? function->realm : frame_realm;
 
@@ -878,11 +879,32 @@ vm_incumbent_source(
 	struct vm_realm *frame_realm;
 
 	/* The page's frame, if any. */
-	function = interpreter_incumbent_frame(heap, 0, &frame_realm, NULL);
+	function = interpreter_incumbent_frame(heap, heap->incumbent_floor, 0, &frame_realm, NULL);
 	if (function != NULL)
 		return function->source;
 
 	/* No page's script runs since the callback began. */
+	return VM_VALUE_UNDEFINED;
+}
+
+/*
+ * Tells the source metadata of the innermost frame of a page's script on the whole stack of the heap, past the
+ * callback that is running as well: the script whose call led here (which removed a frame, say, and so runs the
+ * listeners of another window).  Undefined when no page's script is on the stack.
+ */
+vm_value
+vm_calling_source(
+	const struct vm_heap *heap)
+{
+	struct vm_function *function;
+	struct vm_realm *frame_realm;
+
+	/* The innermost page's frame, whatever callback it called into. */
+	function = interpreter_incumbent_frame(heap, NULL, 0, &frame_realm, NULL);
+	if (function != NULL)
+		return function->source;
+
+	/* No page's script is on the stack. */
 	return VM_VALUE_UNDEFINED;
 }
 
@@ -906,7 +928,7 @@ vm_incumbent_frame_position(
 	*line = 0;
 	*column = 0;
 	pc = 0;
-	function = interpreter_incumbent_frame(heap, 1, &frame_realm, &pc);
+	function = interpreter_incumbent_frame(heap, heap->incumbent_floor, 1, &frame_realm, &pc);
 	if (function == NULL)
 		return NULL;
 

@@ -100,9 +100,15 @@ webgl_create_shader(
 	struct webgl_object *object;
 	struct webgl_shader *shader;
 	GLuint name;
+	int lost;
 	int begun;
 
-	/* A lost context makes nothing. */
+	/* A lost context gives an object OpenGL ES knows nothing of, whatever the type. */
+	lost = webgl_context_lost(context);
+	if (lost) {
+		object = webgl_context_lost_object(context, WEBGL_SHADER, sizeof(*shader));
+		return object;
+	}
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return NULL;
@@ -151,9 +157,13 @@ webgl_delete_shader(
 	if (begun != 0)
 		return;
 
-	/* One of this context's shaders; a second delete does nothing. */
+	/* A second delete does nothing, nor one of a shader of a context that went. */
+	if (object->deleted)
+		return;
+
+	/* One of this context's shaders. */
 	mine = program_object_of(context, object, WEBGL_SHADER, "deleteShader");
-	if (!mine || object->deleted)
+	if (!mine)
 		return;
 
 	/* OpenGL ES keeps the name while a program has it. */
@@ -414,9 +424,15 @@ webgl_create_program(
 {
 	struct webgl_object *object;
 	GLuint name;
+	int lost;
 	int begun;
 
-	/* A lost context makes nothing. */
+	/* A lost context gives an object OpenGL ES knows nothing of. */
+	lost = webgl_context_lost(context);
+	if (lost) {
+		object = webgl_context_lost_object(context, WEBGL_PROGRAM, sizeof(struct webgl_program));
+		return object;
+	}
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return NULL;
@@ -457,9 +473,13 @@ webgl_delete_program(
 	if (begun != 0)
 		return;
 
-	/* One of this context's programs; a second delete does nothing. */
+	/* A second delete does nothing, nor one of a program of a context that went. */
+	if (object->deleted)
+		return;
+
+	/* One of this context's programs. */
 	mine = program_object_of(context, object, WEBGL_PROGRAM, "deleteProgram");
-	if (!mine || object->deleted)
+	if (!mine)
 		return;
 
 	/* In use: it goes when it is left. */

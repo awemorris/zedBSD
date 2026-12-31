@@ -690,8 +690,8 @@ pointer_mouse_event(
 	size_t mark;
 	int error;
 
-	/* A press or a release in a disabled form control is not dispatched; what the press does (the focus) still happens. */
-	if ((strcmp(type, "mousedown") == 0 || strcmp(type, "mouseup") == 0) && page_input_disabled_around(target)) {
+	/* A press or a release at a disabled form control is not dispatched; what the press does (the focus) still happens. */
+	if ((strcmp(type, "mousedown") == 0 || strcmp(type, "mouseup") == 0) && page_input_disabled_at(target)) {
 		*canceled = 0;
 		return 0;
 	}

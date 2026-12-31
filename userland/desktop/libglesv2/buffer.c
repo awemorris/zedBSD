@@ -35,6 +35,9 @@
 /* How long an upload may take, in nanoseconds. */
 #define GLES_UPLOAD_TIMEOUT	10000000000ULL
 
+/* The largest copy into an image staged in the frame's stream; a larger one has a buffer of its own. */
+#define GLES_STAGING_STREAM	(4U * 1024U * 1024U)
+
 static struct gles_buffer **buffer_slot(struct gles_state *state, GLenum target);
 static void timed_delete_buffers(GLsizei n, const GLuint *buffers);
 static int buffer_device_copy(struct gles_state *state, size_t size, VkBuffer *device_buffer, VkDeviceMemory *memory, void **mapped);
@@ -250,6 +253,42 @@ buffer_stream(
 	*buffer = chunk->buffer;
 	*offset = start;
 	return chunk->mapped + start;
+}
+
+/*
+ * Hands out memory that a copy into an image recorded in the frame reads:
+ * the frame's stream for up to GLES_STAGING_STREAM bytes, else a buffer of
+ * its own, whose memory (in *memory, VK_NULL_HANDLE for the stream's) the
+ * caller puts aside once the copy is recorded.  Returns as gles_stream()
+ * does.
+ */
+void *
+gles_staging(
+	struct gles_state *state,
+	size_t size,
+	size_t alignment,
+	VkBuffer *buffer,
+	VkDeviceSize *offset,
+	VkDeviceMemory *memory)
+{
+	void *mapped;
+	int status;
+
+	/* A small copy's bytes in the stream. */
+	*memory = VK_NULL_HANDLE;
+	if (size <= GLES_STAGING_STREAM) {
+		mapped = gles_stream(state, size, alignment, buffer, offset);
+		return mapped;
+	}
+
+	/* A large one's in a buffer of its own. */
+	status = gles_device_buffer(state, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, buffer, memory, &mapped);
+	if (status != 0)
+		return NULL;
+
+	/* Succeeded: the buffer from its start. */
+	*offset = 0U;
+	return mapped;
 }
 
 /*
@@ -667,23 +706,36 @@ gles_upload_end(
 {
 	VkSubmitInfo submit;
 	VkResult result;
+	int again;
 
-	/* The recording ends. */
+	/* The recording ends; a copy that cannot be submitted is lost work, and the device counts as lost. */
 	result = vkEndCommandBuffer(state->upload);
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		state->display->lost = 1;
 		return -1;
+	}
 
 	/* Submitted on the display's queue. */
 	result = vkResetFences(state->device, 1U, &state->upload_fence);
-	if (result != VK_SUCCESS)
+	again = zegl_submit_again(state->display, result);
+	if (again)
+		result = vkResetFences(state->device, 1U, &state->upload_fence);
+	if (result != VK_SUCCESS) {
+		state->display->lost = 1;
 		return -1;
+	}
 	memset(&submit, 0, sizeof(submit));
 	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submit.commandBufferCount = 1U;
 	submit.pCommandBuffers = &state->upload;
 	result = vkQueueSubmit(state->display->queue, 1U, &submit, state->upload_fence);
-	if (result != VK_SUCCESS)
+	again = zegl_submit_again(state->display, result);
+	if (again)
+		result = vkQueueSubmit(state->display->queue, 1U, &submit, state->upload_fence);
+	if (result != VK_SUCCESS) {
+		state->display->lost = 1;
 		return -1;
+	}
 
 	/* Done before anything reads what it wrote. */
 	result = vkWaitForFences(state->device, 1U, &state->upload_fence, VK_TRUE, GLES_UPLOAD_TIMEOUT);

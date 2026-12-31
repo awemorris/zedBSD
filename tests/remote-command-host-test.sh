@@ -5,7 +5,10 @@
 # questions and a fake kernel (tests/cloud-kernel-fake.c).  Once with the
 # address and undefined behaviour sanitizers and once with the thread
 # sanitizer.  The command's waits are the real ones; those of the parent and
-# its children are a tenth.
+# its children are a tenth.  Before it, tests/remote-command-client-test.c:
+# when the client reads the list again, at times the test says.  One item runs
+# against a parent that tells its status only once (control.c built with a
+# pause of an hour).
 #
 #   sh tests/remote-command-host-test.sh [OUTDIR]
 #
@@ -53,9 +56,23 @@ build() {
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $sanitizer $INCLUDES -I"$OUT/shim" -DRF_TIME_DIV=10LL -Wl,--wrap=rf_mount_busy \
 		$DAEMON $FAKES $JSON "$OUT/control-$name.o" -o "$OUT/remotefilesd-$name"
+	# A parent that holds every status after the first back for an hour.
+	# shellcheck disable=SC2086
+	"$CC" $FLAGS $sanitizer -I"$OUT/still" $INCLUDES -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" -c "$ONLINE/control.c" -o "$OUT/control-still-$name.o"
+	# shellcheck disable=SC2086
+	"$CC" $FLAGS $sanitizer $INCLUDES -I"$OUT/shim" -DRF_TIME_DIV=10LL -Wl,--wrap=rf_mount_busy \
+		$DAEMON $FAKES $JSON "$OUT/control-still-$name.o" -o "$OUT/remotefilesd-still-$name"
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $sanitizer $INCLUDES -D_GNU_SOURCE "$ROOT/tests/remote-command-host-test.c" "$DIR/words.c" $JSON -o "$OUT/driver-$name" -lutil
+	# The client alone, with a watch and a time of the test's.
+	# shellcheck disable=SC2086
+	"$CC" $FLAGS $sanitizer $INCLUDES -D_GNU_SOURCE "$ROOT/tests/remote-command-client-test.c" "$DIR/client.c" \
+		"$DIR/words.c" "$DIR/servers.c" "$DIR/names.c" "$DIR/target.c" $JSON -o "$OUT/client-$name"
 }
+
+mkdir -p "$OUT/still/userland/desktop/libonline"
+sed 's/^\(#define OL_CONTROL_WATCH_COALESCE_MS\).*/\1 3600000LL/' "$ONLINE/control.h" >"$OUT/still/userland/desktop/libonline/control.h"
+grep -q '3600000LL' "$OUT/still/userland/desktop/libonline/control.h"
 
 build asan "-fsanitize=address,undefined -fno-sanitize-recover=all"
 build tsan "-fsanitize=thread"
@@ -65,7 +82,11 @@ failed=0
 for kind in asan tsan; do
 	# The control socket's path has to be short.
 	RUN=$(mktemp -d "$ROOT/build/tmp/m.XXX")
-	if ! TSAN_OPTIONS=halt_on_error=1 timeout 300 "$OUT/driver-$kind" "$RUN" "$OUT/remotefiles-$kind" "$OUT/remotefilesd-$kind"; then
+	if ! TSAN_OPTIONS=halt_on_error=1 timeout 60 "$OUT/client-$kind" "$RUN"; then
+		failed=$((failed + 1))
+	fi
+	RUN=$(mktemp -d "$ROOT/build/tmp/m.XXX")
+	if ! TSAN_OPTIONS=halt_on_error=1 timeout 300 "$OUT/driver-$kind" "$RUN" "$OUT/remotefiles-$kind" "$OUT/remotefilesd-$kind" "$OUT/remotefilesd-still-$kind"; then
 		failed=$((failed + 1))
 	fi
 done

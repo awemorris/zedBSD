@@ -149,6 +149,7 @@ enum values_shorthand {
 	SHORT_MASK,
 	SHORT_WEBKIT_MASK,
 	SHORT_MASK_POSITION,
+	SHORT_WEBKIT_MASK_POSITION,
 	SHORT_MASK_SIZE,
 	SHORT_WEBKIT_MASK_CLIP,
 	SHORT_WEBKIT_MASK_ORIGIN,
@@ -644,7 +645,7 @@ static const struct values_name values_names[] = {
 	{ "mask-repeat", CSS_PROP_MASK_REPEAT },
 	{ "-webkit-mask-repeat", CSS_PROP_MASK_REPEAT },
 	{ "mask-position", SHORT_MASK_POSITION },
-	{ "-webkit-mask-position", SHORT_MASK_POSITION },
+	{ "-webkit-mask-position", SHORT_WEBKIT_MASK_POSITION },
 	{ "mask-size", SHORT_MASK_SIZE },
 	{ "-webkit-mask-size", SHORT_MASK_SIZE },
 	{ "mask", SHORT_MASK },
@@ -1591,11 +1592,11 @@ static const struct values_keyword values_field_sizing[] = {
 	{ NULL, 0 }
 };
 
-/* The keywords of appearance: none, or a theme's drawing (every other keyword draws a control as auto does). */
+/* The keywords of appearance: none, or a theme's drawing (every other keyword but menulist-button draws a control as auto does). */
 static const struct values_keyword values_appearance[] = {
 	{ "none", CSS_APPEARANCE_NONE },
 	{ "auto", CSS_APPEARANCE_AUTO },
-	{ "menulist-button", CSS_APPEARANCE_AUTO },
+	{ "menulist-button", CSS_APPEARANCE_MENULIST_BUTTON },
 	{ "textfield", CSS_APPEARANCE_AUTO },
 	{ "searchfield", CSS_APPEARANCE_AUTO },
 	{ "textarea", CSS_APPEARANCE_AUTO },
@@ -2376,6 +2377,9 @@ static int values_declared_text(struct css_parse *parse, const struct css_token 
 static int values_token_utf8(const struct css_token *token, struct wb_buffer *out);
 static int values_subgrid(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
 #define VALUES_POSITION_PARTS 4
+
+/* What values_background_pair_entry reads for mask-position: a position as background-position's, but never of three parts. */
+#define VALUES_PAIR_MASK_POSITION 3
 /* A walk over a value's tokens for the lengths and percentages an element measures. */
 struct values_math_walk {
 	/* The next token, and the end of the math function being walked (0 outside one). */
@@ -3042,8 +3046,11 @@ css_parse_property(
 	case SHORT_WEBKIT_MASK:
 		return values_mask(parse, tokens, count, 1, out, out_count);
 	case SHORT_MASK_POSITION:
+		return values_mask_pair(parse, tokens, count, VALUES_PAIR_MASK_POSITION, out, out_count);
+	case SHORT_WEBKIT_MASK_POSITION:
+		return values_mask_pair(parse, tokens, count, 0, out, out_count);
 	case SHORT_MASK_SIZE:
-		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
+		return values_mask_pair(parse, tokens, count, 1, out, out_count);
 	case SHORT_WEBKIT_MASK_CLIP:
 		return values_mask_word_list(parse, CSS_PROP_MASK_CLIP, values_mask_webkit_clips, tokens, count, out, out_count);
 	case SHORT_WEBKIT_MASK_ORIGIN:
@@ -3807,6 +3814,33 @@ values_color_into(
 
 	/* Succeeded: the value has them. */
 	value->spaced = spaced;
+	return 0;
+}
+
+/*
+ * Parses a color as css_parse_color() does, and gives the space of its own it was written in (NULL: a legacy color, or
+ * no room), in the parse's arena.
+ */
+int
+css_parse_color_spaced(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color,
+	const struct css_spaced_color **spaced)
+{
+	struct css_value value;
+	int error;
+
+	/* Reads it as a property's color is read. */
+	memset(&value, 0, sizeof(value));
+	error = values_color_into(parse, tokens, count, &value);
+	if (error != 0)
+		return error;
+	*color = value.color;
+	*spaced = value.spaced;
+
+	/* Succeeded: the color and its space. */
 	return 0;
 }
 
@@ -9007,11 +9041,7 @@ css_computed_spaced_color(
 	struct wb_units *out,
 	int *handled)
 {
-	static const char *const functions[4] = { "lab(", "lch(", "oklab(", "oklch(" };
-	static const int spaces[4] = { CSS_COLOR_SPACE_LAB, CSS_COLOR_SPACE_LCH, CSS_COLOR_SPACE_OKLAB, CSS_COLOR_SPACE_OKLCH };
 	const struct css_spaced_color *node;
-	const char *function;
-	size_t index;
 	int error;
 
 	/* The node of the property (or of color for currentcolor), of the color the style has. */
@@ -9025,6 +9055,31 @@ css_computed_spaced_color(
 		node = node->next;
 	if (node == NULL || node->packed != color || node->space < 0)
 		return 0;
+
+	/* The color in its space. */
+	error = css_spaced_color_text(node, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the color is written. */
+	*handled = 1;
+	return 0;
+}
+
+/*
+ * Writes a color in the space it was written in, as a computed value does: the space's own function or color() naming
+ * it, none for a missing component, and the alpha after a slash unless it is one.
+ */
+int
+css_spaced_color_text(
+	const struct css_spaced_color *node,
+	struct wb_units *out)
+{
+	static const char *const functions[4] = { "lab(", "lch(", "oklab(", "oklch(" };
+	static const int spaces[4] = { CSS_COLOR_SPACE_LAB, CSS_COLOR_SPACE_LCH, CSS_COLOR_SPACE_OKLAB, CSS_COLOR_SPACE_OKLCH };
+	const char *function;
+	size_t index;
+	int error;
 
 	/* The function: the space's own, or color() naming it. */
 	function = NULL;
@@ -9068,7 +9123,6 @@ css_computed_spaced_color(
 		return error;
 
 	/* Succeeded: the color is written. */
-	*handled = 1;
 	return 0;
 }
 
@@ -12853,11 +12907,12 @@ values_single(
 			return 0;
 		}
 
-		/* Or a length. */
-		/* Parse the selected component with its established native grammar. */
+		/* Or a length, which is no percentage. */
 		error = values_length(&tokens[0], 0, value);
 		if (error != 0)
 			return error;
+		if (value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
@@ -14939,6 +14994,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, value);
 		return;
 	case SHORT_MASK_POSITION:
+	case SHORT_WEBKIT_MASK_POSITION:
 		values_add(out, made, CSS_PROP_MASK_POSITION_X, value);
 		values_add(out, made, CSS_PROP_MASK_POSITION_Y, value);
 		return;
@@ -17788,9 +17844,10 @@ values_size_parts(
 }
 
 /*
- * Reads one entry of background-position (size is false: one to four
- * parts) or of background-size (size is true: at most two tokens), the
- * values of the two axes (the width and the height).
+ * Reads one entry of background-position (size is 0: one to four parts),
+ * of mask-position (VALUES_PAIR_MASK_POSITION: the same but three) or of
+ * background-size (1, or 2 for the old -webkit- one: at most two tokens),
+ * the values of the two axes (the width and the height).
  */
 static int
 values_background_pair_entry(
@@ -17806,13 +17863,13 @@ values_background_pair_entry(
 	int error;
 
 	/* A position has its own parts. */
-	if (!size) {
+	if (size == 0 || size == VALUES_PAIR_MASK_POSITION) {
 		error = values_position_split(tokens, count, places, &found);
 		if (error != 0)
 			return error;
 		if (found == 0)
 			return EINVAL;
-		return values_position_parts(parse, places, found, 1, first, second);
+		return values_position_parts(parse, places, found, size == 0, first, second);
 	}
 
 	/* The size's parts: one or two, each a token or a calculation. */
@@ -17927,8 +17984,9 @@ values_background_size(
 }
 
 /*
- * Parses mask-position (size is false) or mask-size (size is true) into its
- * two longhands, a list for each when the layers are several.
+ * Parses mask-position (size is VALUES_PAIR_MASK_POSITION, or 0 for the
+ * -webkit- one, which may have three parts) or mask-size (size is 1) into
+ * its two longhands, a list for each when the layers are several.
  */
 static int
 values_mask_pair(
@@ -17940,11 +17998,11 @@ values_mask_pair(
 	size_t *made)
 {
 	/* The width and height of the sizes. */
-	if (size)
+	if (size == 1)
 		return values_background_pairs(parse, tokens, count, 1, CSS_PROP_MASK_SIZE_WIDTH, CSS_PROP_MASK_SIZE_HEIGHT, out, made);
 
 	/* Succeeded: the two axes of the positions. */
-	return values_background_pairs(parse, tokens, count, 0, CSS_PROP_MASK_POSITION_X, CSS_PROP_MASK_POSITION_Y, out, made);
+	return values_background_pairs(parse, tokens, count, size, CSS_PROP_MASK_POSITION_X, CSS_PROP_MASK_POSITION_Y, out, made);
 }
 
 /*
@@ -27442,6 +27500,9 @@ values_transform_function(
 		error = values_transform_angle(&parts[0], &op->number[index]);
 		if (error != 0)
 			return error;
+
+		/* skewX() and skewY() pair only with themselves when two lists mix, so which one it is is kept. */
+		op->number[2] = spec->id == VALUES_TFN_SKEWX ? 1.0f : 2.0f;
 		return 0;
 
 	case VALUES_TFN_MATRIX:
@@ -28789,6 +28850,7 @@ static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e'
 
 static double values_computed_measure(const struct css_custom_metrics *metrics, int measure);
 static double values_computed_root_measure(const struct css_custom_metrics *metrics, int measure);
+static double values_computed_query(const struct css_custom_metrics *metrics, int unit);
 static int values_computed_sum(const struct css_calc_sum *sum, const struct css_custom_metrics *metrics, double *px, double *percent, int *has_percent);
 static int values_computed_pick(const struct css_calc *calc, const struct css_custom_metrics *metrics, double *px);
 static int values_computed_resolution(const struct css_token *in, size_t count, struct css_token *out, size_t *out_count);
@@ -28902,6 +28964,36 @@ values_computed_root_measure(
 	return (double)measured;
 }
 
+/* The size a container-relative unit (CSS_DUNIT_CQ*) is a hundredth of, asked only for the axes the unit takes. */
+static double
+values_computed_query(
+	const struct css_custom_metrics *metrics,
+	int unit)
+{
+	double width;
+	double height;
+
+	switch (unit) {
+	case CSS_DUNIT_CQW:
+		return (double)metrics->query_size(metrics->query_context, 0);
+	case CSS_DUNIT_CQH:
+		return (double)metrics->query_size(metrics->query_context, 1);
+	case CSS_DUNIT_CQI:
+		return (double)metrics->query_size(metrics->query_context, metrics->vertical);
+	case CSS_DUNIT_CQB:
+		return (double)metrics->query_size(metrics->query_context, !metrics->vertical);
+	default:
+		break;
+	}
+
+	/* cqmin and cqmax take the smaller or the larger of both. */
+	width = (double)metrics->query_size(metrics->query_context, 0);
+	height = (double)metrics->query_size(metrics->query_context, 1);
+	if (unit == CSS_DUNIT_CQMIN)
+		return fmin(width, height);
+	return fmax(width, height);
+}
+
 /* The pixels a length of a unit (CSS_DUNIT_*) stands for; 0 when the unit is not one the value can be computed with. */
 static int
 values_computed_unit(
@@ -28994,6 +29086,16 @@ values_computed_unit(
 	case CSS_DUNIT_VMAX:
 		*px = number * fmax(metrics->viewport_width, metrics->viewport_height) / 100.0;
 		return 1;
+	case CSS_DUNIT_CQW:
+	case CSS_DUNIT_CQH:
+	case CSS_DUNIT_CQI:
+	case CSS_DUNIT_CQB:
+	case CSS_DUNIT_CQMIN:
+	case CSS_DUNIT_CQMAX:
+		if (metrics->query_size == NULL)
+			return 0;
+		*px = number * values_computed_query(metrics, unit) / 100.0;
+		return 1;
 	default:
 		return 0;
 	}
@@ -29001,7 +29103,7 @@ values_computed_unit(
 
 /*
  * The pixels and the percentage of one sum of a calculation of lengths (*has_percent: it has a percentage, even of zero); 0 when it
- * holds a length the value cannot be computed with (a container's, or a relative one without the metrics).
+ * holds a length the value cannot be computed with (a relative one without the metrics, a container's without its size).
  */
 static int
 values_computed_sum(
@@ -29014,11 +29116,27 @@ values_computed_sum(
 	double nested;
 	double small;
 	double large;
+	int queried;
 
-	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
-	    sum->cqmin != 0.0f || sum->cqmax != 0.0f)
+	queried = sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f;
+	if (queried && (metrics == NULL || metrics->query_size == NULL))
 		return 0;
 	*px = sum->px;
+
+	/* Each container's unit asks its size only when the sum has it. */
+	if (sum->cqw != 0.0f)
+		*px += (double)sum->cqw * values_computed_query(metrics, CSS_DUNIT_CQW) / 100.0;
+	if (sum->cqh != 0.0f)
+		*px += (double)sum->cqh * values_computed_query(metrics, CSS_DUNIT_CQH) / 100.0;
+	if (sum->cqi != 0.0f)
+		*px += (double)sum->cqi * values_computed_query(metrics, CSS_DUNIT_CQI) / 100.0;
+	if (sum->cqb != 0.0f)
+		*px += (double)sum->cqb * values_computed_query(metrics, CSS_DUNIT_CQB) / 100.0;
+	if (sum->cqmin != 0.0f)
+		*px += (double)sum->cqmin * values_computed_query(metrics, CSS_DUNIT_CQMIN) / 100.0;
+	if (sum->cqmax != 0.0f)
+		*px += (double)sum->cqmax * values_computed_query(metrics, CSS_DUNIT_CQMAX) / 100.0;
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f || sum->rem != 0.0f ||
 	    sum->rex != 0.0f || sum->rcap != 0.0f || sum->rch != 0.0f || sum->ric != 0.0f ||
 	    sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
@@ -30029,6 +30147,7 @@ values_quirks_kind(
 	case SHORT_BORDER_SPACING:
 	case SHORT_BACKGROUND_POSITION:
 	case SHORT_MASK_POSITION:
+	case SHORT_WEBKIT_MASK_POSITION:
 		return 1;
 	case CSS_PROP_CLIP:
 		return 2;

@@ -11,7 +11,8 @@
  * runs long stops after the page it has and asks for the next round at once;
  * the account's changes go out between rounds (change.c), and the folders
  * they touched are read again in the next one.  The new mail of the inbox and
- * the messages that could not be sent are told from here (arrive.c).
+ * the messages that could not be sent are told from here (arrive.c), and what
+ * the account no longer needs is taken away once a day (tidy.c).
  *
  * An account's struct mail_account is touched by its own thread alone; only
  * the list that finds it by worker is shared.
@@ -25,6 +26,7 @@
 #include "userland/desktop/mailsync/arrive.h"
 #include "userland/desktop/mailsync/fetch.h"
 #include "userland/desktop/mailsync/mailbox.h"
+#include "userland/desktop/mailsync/tidy.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -231,6 +233,11 @@ mail_round(
 	failure = 0;
 	wake = 0;
 	round_run(worker, account, outcome, &failure, &wake);
+
+	/* Once a day, after a good round with nothing left, what is no longer needed goes; a failure is only logged. */
+	if (outcome->kind == OL_DONE && wake == 0 && failure == 0)
+		(void)mail_tidy(ol_worker_db(worker), ol_worker_queue(worker), ol_worker_directory(worker), account->fetch,
+			(int64_t)time(NULL), ol_worker_cancel(worker));
 
 	/* What the window asked and could not be served may be tried again. */
 	mail_fetch_round_done(account->fetch, outcome->kind);

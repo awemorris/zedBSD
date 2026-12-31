@@ -78,6 +78,7 @@ console.log('SC margin ' + reveal('', 'scroll-margin-top:20px'));
 console.log('SC padding ' + reveal('scroll-padding-top:30px', 'scroll-margin-top:20px'));
 console.log('SC padding-percent ' + reveal('scroll-padding-top:10%', ''));
 console.log('SC padding-end ' + reveal('scroll-padding-bottom:30px', 'scroll-margin-bottom:20px', {block: 'end'}));
+// focus() shows a target as any other whatever its scroll-snap-align; the snapping of its scroll container is what moves it on.
 console.log('SC focus-snap ' + reveal('', 'scroll-snap-align:start', 'focus'));
 console.log('SC focus-plain ' + reveal('', '', 'focus'));
 feed.style.cssText = 'display:none';
@@ -117,7 +118,7 @@ SC margin 1980
 SC padding 1950
 SC padding-percent 1970
 SC padding-end 1850
-SC focus-snap 2000
+SC focus-snap 1900
 SC focus-plain 1900
 SC document 1950,2950
 SC written start/start end/x/inline/y mandatory/none

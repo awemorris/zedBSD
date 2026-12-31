@@ -67,7 +67,7 @@ wgsl_emit_path(
 	case WGSL_NODE_UNARY:
 		/* "&" and "*" go between a reference and a pointer to the same piece. */
 		if (expression->detail != WGSL_TOKEN_STAR && expression->detail != WGSL_TOKEN_AND)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		wgsl_emit_path(emitter, expression->a, path);
 		break;
 	case WGSL_NODE_INDEX:
@@ -77,7 +77,7 @@ wgsl_emit_path(
 		path_access(emitter, node, path);
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 	wgsl_emit_leave(emitter);
 }
@@ -230,7 +230,7 @@ wgsl_emit_path_length(
 
 	/* Deeper than a member of the block there is no run-time array. */
 	if (path->count > 1U || (path->count == 1U && path->steps[0].id != 0U))
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The block's member: the structure's, or the wrapper's only one. */
 	operands[0] = emitter->variables[path->variable];
@@ -325,22 +325,22 @@ path_name(
 	/* A predeclared name is no memory. */
 	target = emitter->checked->names.targets[node];
 	if ((target & WGSL_TARGET_PREDECLARED) != 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* A variable is the start of a path; a name of a pointer is the path it was given. */
 	kind = emitter->tree->nodes[target].kind;
 	if (kind == WGSL_NODE_VAR) {
 		if (emitter->variables[target] == 0U)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		path->variable = target;
 		path->type = path_piece(emitter, node);
 		path->count = 0U;
 		return;
 	}
 	if (kind != WGSL_NODE_LET && kind != WGSL_NODE_PARAMETER)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	if (emitter->paths[target] == NULL)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	*path = *emitter->paths[target];
 }
 
@@ -368,10 +368,10 @@ path_index(
 	length = found->count;
 	if (found->kind == WGSL_TYPE_ARRAY && found->detail == WGSL_COUNT_RUNTIME)
 		length_id = wgsl_emit_path_length(emitter, path);
-	else if (found->kind == WGSL_TYPE_ARRAY && found->detail != WGSL_COUNT_FIXED)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	else if (found->kind == WGSL_TYPE_ARRAY)
+		length = wgsl_emit_array_length(emitter, path->type);
 	else if (found->kind != WGSL_TYPE_ARRAY && found->kind != WGSL_TYPE_VECTOR && found->kind != WGSL_TYPE_MATRIX)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The index, guarded, and the step into the element. */
 	step = wgsl_emit_index(emitter, expression->b, length_id, length);
@@ -406,13 +406,13 @@ path_access(
 	} else if (found->kind == WGSL_TYPE_VECTOR) {
 		text = wgsl_module_text(emitter->tree, expression->token, &length);
 		if (length != 1U)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		at = strchr(PATH_LETTERS, text[0]);
 		if (at == NULL)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		step.constant = (uint32_t)(at - PATH_LETTERS) % PATH_SET;
 	} else {
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 	piece = path_piece(emitter, node);
 	wgsl_path_step(emitter, path, step, piece);
@@ -429,7 +429,7 @@ path_piece(
 	/* Only a reference or a pointer is memory. */
 	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[node]);
 	if (found->kind != WGSL_TYPE_REFERENCE && found->kind != WGSL_TYPE_POINTER)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the piece. */
 	return found->element;
@@ -456,7 +456,7 @@ path_member(
 		text = wgsl_module_text(emitter->tree, emitter->tree->nodes[node].token, &length);
 		known = wgsl_builtin_member(found->count, text, length, &index);
 		if (known == 0)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		return index;
 	}
 
@@ -469,7 +469,7 @@ path_member(
 	}
 
 	/* The check found the member, so this cannot be. */
-	wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 }
 
 /*
@@ -520,7 +520,7 @@ path_chain(
 				/* The column of an opened matrix is the member after the matrix's first. */
 				index++;
 				if (path->steps[index].id != 0U)
-					wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+					wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 				number += path->steps[index].constant;
 				type = 0U;
 				break;
@@ -530,7 +530,7 @@ path_chain(
 			default:
 				/* A column of a matrix of an opened element is a member, and only a known one can be. */
 				if (form == WGSL_FORM_UNIFORM && found->kind == WGSL_TYPE_MATRIX && found->detail == 2U && id != 0U)
-					wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+					wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 				type = 0U;
 				break;
 			}

@@ -77,6 +77,9 @@
 #include "paint/layer-filter.h"
 #include "svg/svg-conditions.h"
 #include "svg/svg-filter.h"
+#include "svg/svg-pathdata.h"
+#include "vector/vec-flatten.h"
+#include "vector/vec-path.h"
 #include "vector/vec-stroke.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
@@ -769,6 +772,10 @@ static int svg_reference_box_walk(struct svg_run *run, const struct dom_element 
 static int svg_shape_stroke_bbox(const struct svg_shape *shape, const struct svg_style *style, float box[4]);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_clip_geometry_element(const struct dom_element *element);
+static int svg_clip_matrix(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    const struct dom_element **clip_out, struct css_engine **css_out, struct svg_matrix *base);
+static int svg_clip_clipped(const struct dom_element *element, const struct css_style *kept);
+static int svg_clip_lines(const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, struct vec_lines *lines);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static int svg_find_place(struct svg_canvas *canvas, const struct dom_element *svg, const struct svg_matrix *matrix, const struct svg_style *style);
 static void svg_matrix_give(const struct svg_matrix *matrix, float values[6]);
@@ -9372,31 +9379,18 @@ svg_css_apply(
 	style->anchor = computed->text_anchor;
 	if (computed->dominant_baseline >= 0 && computed->dominant_baseline <= (int)SVG_BASELINE_BOTTOM)
 		style->baseline = (enum svg_baseline)computed->dominant_baseline;
-	if (computed->stroke_width.unit == CSS_UNIT_PX) {
-		style->stroke_width = computed->stroke_width.value / zoom;
-	} else if (computed->stroke_width.unit == CSS_UNIT_PERCENT) {
-		/* A percentage is of the viewport's normalized diagonal. */
-		style->stroke_width = computed->stroke_width.value *
-		    sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
-	}
-	diagonal = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
-	if (computed->stroke_dashoffset.unit == CSS_UNIT_PX)
-		style->dash_offset = computed->stroke_dashoffset.value / zoom;
-	else if (computed->stroke_dashoffset.unit == CSS_UNIT_PERCENT)
-		style->dash_offset = computed->stroke_dashoffset.value * diagonal;
+
+	/* The lengths of the stroke: a percentage is of the viewport's normalized diagonal, under the zoom as the lengths are. */
+	diagonal = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) * zoom;
+	style->stroke_width = css_length_at(&computed->stroke_width, diagonal) / zoom;
+	style->dash_offset = css_length_at(&computed->stroke_dashoffset, diagonal) / zoom;
 	style->dash_count = 0U;
 	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL) {
 		dash_limit = computed->stroke_dash_count;
 		if (dash_limit > SVG_DASHES_MAX)
 			dash_limit = SVG_DASHES_MAX;
-		for (dash_index = 0U; dash_index < dash_limit; dash_index++) {
-			if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PX)
-				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value / zoom;
-			else if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PERCENT)
-				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value * diagonal;
-			else
-				style->dashes[dash_index] = 0.0f;
-		}
+		for (dash_index = 0U; dash_index < dash_limit; dash_index++)
+			style->dashes[dash_index] = css_length_at(&computed->stroke_dashes[dash_index], diagonal) / zoom;
 		style->dash_count = dash_limit;
 	}
 	if (computed->font_size > 0.0f)
@@ -9452,11 +9446,9 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->mask_image, sizeof(computed->mask_image));
 	hash = svg_hash_bytes(hash, &computed->fill_opacity, sizeof(computed->fill_opacity));
 	hash = svg_hash_bytes(hash, &computed->stroke_opacity, sizeof(computed->stroke_opacity));
-	hash = svg_hash_bytes(hash, &computed->stroke_width.value, sizeof(computed->stroke_width.value));
-	hash = svg_hash_bytes(hash, &computed->stroke_width.unit, sizeof(computed->stroke_width.unit));
+	hash = svg_hash_bytes(hash, &computed->stroke_width, sizeof(computed->stroke_width));
 	hash = svg_hash_bytes(hash, &computed->stroke_miterlimit, sizeof(computed->stroke_miterlimit));
-	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.value, sizeof(computed->stroke_dashoffset.value));
-	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.unit, sizeof(computed->stroke_dashoffset.unit));
+	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset, sizeof(computed->stroke_dashoffset));
 	hash = svg_hash_bytes(hash, &computed->stroke_dash_count, sizeof(computed->stroke_dash_count));
 	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL)
 		hash = svg_hash_bytes(hash, computed->stroke_dashes, (size_t)computed->stroke_dash_count * sizeof(*computed->stroke_dashes));
@@ -12760,15 +12752,10 @@ page_svg_clip_shape(
 	float zoom,
 	struct layout_clip_shape *out)
 {
-	char reference[SVG_REF_MAX];
-	struct wb_buffer buffer;
 	struct svg_matrix base;
-	struct svg_matrix bbox;
 	struct svg_matrix local;
 	struct svg_matrix matrix;
 	struct svg_shape shape;
-	const struct dom_node *top;
-	const struct dom_node *up;
 	const struct dom_node *child;
 	const struct dom_element *clip;
 	const struct dom_element *only;
@@ -12776,73 +12763,20 @@ page_svg_clip_shape(
 	struct svg_matrix only_matrix;
 	struct svg_style plain;
 	struct svg_style only_style;
-	struct page *page;
 	struct css_engine *css;
 	const struct css_style *kept;
-	const char *text;
 	float saved_width;
 	float saved_height;
 	float bounds[4];
 	size_t index;
 	int shapes;
 	int whole;
-	int units;
 	int hidden;
 	int error;
 
-	page = (struct page *)context;
 	memset(out, 0, sizeof(*out));
-
-	/* The clipPath of that id in the element's document. */
-	svg_ref_from_atom(reference, element->node.document, url);
-	top = &element->node;
-	while (top->parent != NULL)
-		top = top->parent;
-	clip = svg_find_id(top, reference, 0);
-	if (clip == NULL || !svg_name_is(clip, "clipPath"))
+	if (!svg_clip_matrix(context, element, url, width, height, zoom, &clip, &css, &base))
 		return 0;
-
-	/* Uses the style engine of the document that owns the clipPath element. */
-	css = NULL;
-	if (page != NULL && clip->node.document == page->document)
-		css = page->css;
-	else if (clip->node.document != NULL)
-		css = bind_style_context_current(clip->node.document->view);
-
-	/* One that is under display: none, or has it itself, clips nothing. */
-	for (up = &clip->node; css != NULL && up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
-		kept = css_engine_kept_style(css, (const struct dom_element *)up);
-		if (kept != NULL && kept->display == CSS_DISPLAY_NONE)
-			return 0;
-	}
-
-	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
-	memset(&base, 0, sizeof(base));
-	base.a = zoom;
-	base.d = zoom;
-	units = 0;
-	wb_buffer_init(&buffer);
-	text = svg_attribute(clip, "clipPathUnits", &buffer);
-	if (text != NULL && strcmp(text, "objectBoundingBox") == 0) {
-		units = 1;
-		memset(&bbox, 0, sizeof(bbox));
-		bbox.a = width;
-		bbox.d = height;
-		base = bbox;
-	}
-	wb_buffer_release(&buffer);
-
-	/* Applies the clipPath's CSS or attribute transform. */
-	kept = NULL;
-	if (css != NULL)
-		kept = css_engine_kept_style(css, clip);
-	if (svg_transform_of(clip, kept, 16.0f, &local)) {
-		/* The transform acts outside the unit square's scale to the box. */
-		if (units)
-			svg_matrix_multiply(&base, &local, &bbox);
-		else
-			svg_matrix_multiply(&base, &base, &local);
-	}
 
 	/* The rectangle around the outlines of its shapes (percentages of the border box). */
 	saved_width = svg_view_width;
@@ -12948,6 +12882,300 @@ page_svg_clip_shape(
 	svg_view_width = saved_width;
 	svg_view_height = saved_height;
 	return 1;
+}
+
+/*
+ * Finds the <clipPath> a clip-path url() of an element names, for a border box width by height pixels: its element, the
+ * style engine of its document (NULL without one) and the matrix from its user space to the border box, which is the
+ * zoomed box's or the box itself as the unit square for objectBoundingBox, then its transform.  0 for a url() that
+ * names no <clipPath> or one that is not displayed, which clips nothing.
+ */
+static int
+svg_clip_matrix(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	float width,
+	float height,
+	float zoom,
+	const struct dom_element **clip_out,
+	struct css_engine **css_out,
+	struct svg_matrix *base)
+{
+	char reference[SVG_REF_MAX];
+	struct wb_buffer buffer;
+	struct svg_matrix bbox;
+	struct svg_matrix local;
+	const struct dom_node *top;
+	const struct dom_node *up;
+	const struct dom_element *clip;
+	struct page *page;
+	struct css_engine *css;
+	const struct css_style *kept;
+	const char *text;
+	int units;
+
+	/* The clipPath of that id in the element's document. */
+	page = (struct page *)context;
+	svg_ref_from_atom(reference, element->node.document, url);
+	top = &element->node;
+	while (top->parent != NULL)
+		top = top->parent;
+	clip = svg_find_id(top, reference, 0);
+	if (clip == NULL || !svg_name_is(clip, "clipPath"))
+		return 0;
+
+	/* Uses the style engine of the document that owns the clipPath element. */
+	css = NULL;
+	if (page != NULL && clip->node.document == page->document)
+		css = page->css;
+	else if (clip->node.document != NULL)
+		css = bind_style_context_current(clip->node.document->view);
+
+	/* One that is under display: none, or has it itself, clips nothing. */
+	for (up = &clip->node; css != NULL && up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+		kept = css_engine_kept_style(css, (const struct dom_element *)up);
+		if (kept != NULL && kept->display == CSS_DISPLAY_NONE)
+			return 0;
+	}
+
+	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
+	memset(base, 0, sizeof(*base));
+	base->a = zoom;
+	base->d = zoom;
+	units = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(clip, "clipPathUnits", &buffer);
+	if (text != NULL && strcmp(text, "objectBoundingBox") == 0) {
+		units = 1;
+		memset(&bbox, 0, sizeof(bbox));
+		bbox.a = width;
+		bbox.d = height;
+		*base = bbox;
+	}
+	wb_buffer_release(&buffer);
+
+	/* Applies the clipPath's CSS or attribute transform. */
+	kept = NULL;
+	if (css != NULL)
+		kept = css_engine_kept_style(css, clip);
+	if (svg_transform_of(clip, kept, 16.0f, &local)) {
+		/* The transform acts outside the unit square's scale to the box. */
+		if (units)
+			svg_matrix_multiply(base, &local, &bbox);
+		else
+			svg_matrix_multiply(base, base, &local);
+	}
+
+	/* Succeeded: the clipPath and its user space. */
+	*clip_out = clip;
+	*css_out = css;
+	return 1;
+}
+
+/*
+ * Makes the outline of the clipPath a clip-path url() of an HTML element names, for layout_tree.clip_outline, when it
+ * shows one path, polygon or polyline and nothing else: polylines in layout pixels from the box's border box's top
+ * left, and the fill rule its clip-rule gives.  A clipPath with a clip-path of its own, or whose one child has one,
+ * and one that shows anything else is left to page_svg_clip_cover (*found is 0 and no lines).  A path's data is
+ * read up to its first error.  Returns 0 or ENOMEM.
+ */
+int
+page_svg_clip_outline(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	float width,
+	float height,
+	float zoom,
+	struct vec_lines *lines,
+	int *evenodd,
+	int *found)
+{
+	struct svg_matrix base;
+	struct svg_matrix local;
+	struct svg_matrix matrix;
+	struct svg_style inherited;
+	struct svg_style plain;
+	struct svg_style only_style;
+	const struct dom_node *child;
+	const struct dom_element *clip;
+	const struct dom_element *only;
+	const struct dom_element *element_child;
+	struct css_engine *css;
+	const struct css_style *kept;
+	const struct css_style *only_kept;
+	float saved_width;
+	float saved_height;
+	int hidden;
+	int left;
+	int error;
+
+	*found = 0;
+	*evenodd = 0;
+	if (zoom <= 0.0f || !svg_clip_matrix(context, element, url, width, height, zoom, &clip, &css, &base))
+		return 0;
+
+	/* A clipPath that is clipped itself is drawn with what clips it. */
+	kept = NULL;
+	if (css != NULL)
+		kept = css_engine_kept_style(css, clip);
+	if (svg_clip_clipped(clip, kept))
+		return 0;
+
+	/* The clip-rule its children inherit, when the page gives them no computed style. */
+	memset(&inherited, 0, sizeof(inherited));
+	inherited.font_size = 16.0f;
+	hidden = 0;
+	svg_style_read(clip, &inherited, &hidden, 0);
+
+	/* Percentages are of the border box, or of the viewport of an svg that holds the clipPath. */
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = width / zoom;
+	svg_view_height = height / zoom;
+	svg_clip_viewport(clip, &svg_view_width, &svg_view_height);
+
+	/* The one shape shown; anything else shown beside it leaves the clipPath to be drawn. */
+	only = NULL;
+	only_kept = NULL;
+	memset(&only_style, 0, sizeof(only_style));
+	left = 0;
+	for (child = clip->node.first_child; child != NULL && !left; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element_child = (const struct dom_element *)child;
+
+		/* One that is not shown clips with nothing. */
+		memset(&plain, 0, sizeof(plain));
+		plain.font_size = 16.0f;
+		plain.clip_rule = inherited.clip_rule;
+		hidden = 0;
+		svg_style_read(element_child, &plain, &hidden, 0);
+		kept = NULL;
+		if (css != NULL)
+			kept = css_engine_kept_style(css, element_child);
+		if (kept != NULL)
+			svg_css_apply(&plain, element_child->node.document, kept, &hidden);
+		if (hidden || plain.invisible)
+			continue;
+
+		/* A second shape, or one of another kind, or text or a use is drawn, not outlined. */
+		if (svg_name_is(element_child, "path") || svg_name_is(element_child, "polygon") || svg_name_is(element_child, "polyline")) {
+			left = only != NULL || svg_clip_clipped(element_child, kept);
+			only = element_child;
+			only_kept = kept;
+			only_style = plain;
+		} else {
+			left = svg_name_is(element_child, "rect") || svg_name_is(element_child, "circle") || svg_name_is(element_child, "ellipse") ||
+			    svg_name_is(element_child, "line") || svg_name_is(element_child, "text") || svg_name_is(element_child, "use");
+		}
+	}
+
+	/* Its polylines, through its transform and the clipPath's. */
+	error = 0;
+	if (!left && only != NULL) {
+		matrix = base;
+		if (svg_transform_of(only, only_kept, 16.0f, &local))
+			svg_matrix_multiply(&matrix, &base, &local);
+		error = svg_clip_lines(only, &matrix, &only_style, lines);
+	}
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
+
+	/* One that cannot be made is left to be drawn. */
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0 || lines->vertex_count == 0) {
+		vec_lines_reset(lines);
+		return 0;
+	}
+	*evenodd = only_style.clip_rule == SVG_EVENODD;
+	*found = 1;
+
+	/* Succeeded: the outline is made. */
+	return 0;
+}
+
+/* Tells whether an element of a clipPath has a clip-path of its own (by its computed style, else its attribute). */
+static int
+svg_clip_clipped(
+	const struct dom_element *element,
+	const struct css_style *kept)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	int clipped;
+
+	if (kept != NULL)
+		return kept->clip_url != NULL || kept->clip_shape != NULL;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "clip-path", &buffer);
+	clipped = text != NULL && strncmp(text, "none", 4) != 0;
+	wb_buffer_release(&buffer);
+
+	/* Succeeded: whether it is clipped. */
+	return clipped;
+}
+
+/*
+ * Makes the polylines of a path, polygon or polyline through a matrix: a path's curves flattened as finely as a
+ * clip-path's path() is.  Returns 0 or the error met.
+ */
+static int
+svg_clip_lines(
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	struct vec_lines *lines)
+{
+	struct wb_buffer buffer;
+	struct svg_shape shape;
+	struct vec_matrix placed;
+	struct vec_path_view view;
+	struct vec_path path;
+	const char *text;
+	size_t index;
+	int complete;
+	int error;
+
+	if (svg_name_is(element, "path")) {
+		placed.a = matrix->a;
+		placed.b = matrix->b;
+		placed.c = matrix->c;
+		placed.d = matrix->d;
+		placed.e = matrix->e;
+		placed.f = matrix->f;
+		vec_path_init(&path);
+		error = 0;
+		wb_buffer_init(&buffer);
+		text = svg_attribute(element, "d", &buffer);
+		if (text != NULL)
+			error = svg_path_data_parse(text, &path, &complete);
+		wb_buffer_release(&buffer);
+		if (error == 0) {
+			vec_path_view_of(&path, &view);
+			error = vec_flatten(&view, &placed, 0.1f, lines);
+		}
+		vec_path_release(&path);
+		return error;
+	}
+
+	/* A polygon's or a polyline's points, already through the matrix; an open one is filled as closed. */
+	memset(&shape, 0, sizeof(shape));
+	error = svg_outline_of(element, matrix, style, &shape);
+	for (index = 0; index < shape.count && error == 0; index++) {
+		if (index == 0U || shape.points[index].begin)
+			error = vec_lines_begin(lines, shape.points[index].x, shape.points[index].y, 0U);
+		else
+			error = vec_lines_add(lines, shape.points[index].x, shape.points[index].y, 0U);
+	}
+	if (error == 0 && shape.count != 0U)
+		vec_lines_close(lines);
+	free(shape.points);
+
+	/* Succeeded or failed: the error met. */
+	return error;
 }
 
 /*
@@ -14400,9 +14628,8 @@ svg_shape_css_length(
 	float reference,
 	float zoom)
 {
-	if (css_length_relative(length))
-		return length->value * reference / 100.0f + length->offset / zoom;
-	return (length->value + length->offset) / zoom;
+	/* The computed lengths are under the zoom; the reference is not. */
+	return css_length_at(length, reference * zoom) / zoom;
 }
 
 /*

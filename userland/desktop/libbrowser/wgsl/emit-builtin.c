@@ -17,7 +17,7 @@
  * multiplication and an addition.  The functions of bits, packed words,
  * values in two parts and derivatives are written by emit-pack.c, those of
  * atomics, barriers and arrayLength by emit-sync.c, those that take a sampler
- * by emit-sample.c; the other functions of textures are not translated yet.
+ * by emit-sample.c and the other functions of textures by emit-texel.c.
  */
 
 #include "wgsl/emit-internal.h"
@@ -178,7 +178,7 @@ static uint32_t builtin_held(struct wgsl_emitter *emitter, const struct builtin_
 
 /*
  * Gives the id of the value of a call of a built-in function, 0 for a function
- * that gives none.  The functions not translated yet are refused.
+ * that gives none.  A function it does not know is refused.
  */
 uint32_t
 wgsl_emit_builtin(
@@ -194,6 +194,13 @@ wgsl_emit_builtin(
 	    (name >= WGSL_NAME_ATOMIC_LOAD && name <= WGSL_NAME_ATOMIC_COMPARE_EXCHANGE_WEAK) ||
 	    (name >= WGSL_NAME_STORAGE_BARRIER && name <= WGSL_NAME_WORKGROUP_UNIFORM_LOAD)) {
 		id = wgsl_emit_synchronize(emitter, node, name);
+		return id;
+	}
+
+	/* The loads, the stores and the questions about a texture take its handle, so they write their own arguments. */
+	if (name == WGSL_NAME_TEXTURE_DIMENSIONS || name == WGSL_NAME_TEXTURE_STORE ||
+	    (name >= WGSL_NAME_TEXTURE_LOAD && name <= WGSL_NAME_TEXTURE_NUM_SAMPLES)) {
+		id = wgsl_emit_texel(emitter, node, name);
 		return id;
 	}
 
@@ -650,7 +657,7 @@ builtin_gather(
 	count = 0U;
 	for (argument = emitter->tree->nodes[node].b; argument != 0U; argument = emitter->tree->nodes[argument].next) {
 		if (count >= WGSL_BUILTIN_MOST)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		call->types[count] = wgsl_emit_type_of(emitter, argument);
 		call->arguments[count] = wgsl_emit_value(emitter, argument);
 		count++;
@@ -689,7 +696,7 @@ builtin_number(
 	/* The row of the function. */
 	row = builtin_find(name);
 	if (row == NULL)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The column of the kind. */
 	number = BUILTIN_NONE;
@@ -700,7 +707,7 @@ builtin_number(
 	else if (kind == WGSL_TYPE_U32)
 		number = row->u32;
 	if (number == BUILTIN_NONE)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the instruction. */
 	return number;

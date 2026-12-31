@@ -28,6 +28,7 @@ rdp_evdev_to_scancode(
 	uint16_t *scancode,
 	uint16_t *flags)
 {
+	/* The keys whose scancode is not their evdev number: the key, the scancode and its flag. */
 	static const struct {
 		uint32_t evdev;
 		uint16_t scan;
@@ -59,6 +60,8 @@ rdp_evdev_to_scancode(
 		{ 127U, 0x5DU, RDP_KBD_FLAG_EXTENDED }
 	};
 	size_t i;
+
+	/* Only an extended key carries a flag. */
 	*flags = 0U;
 
 	/* Searches the keys whose scancode is not their evdev number. */
@@ -96,6 +99,7 @@ rdp_key_substitute(
 	int shift,
 	struct rdp_key_step steps[RDP_KEY_STEPS_MAX])
 {
+	/* The keys replaced, what must be held with each, and the events sent in its place. */
 	static const struct {
 		uint32_t evdev;
 		int with_ctrl;		/* 1 when Ctrl must be held, 0 when it must not. */
@@ -134,6 +138,8 @@ rdp_key_substitute(
 		/* Ctrl must be as the key asks. */
 		if (replaced[i].with_ctrl && !ctrl)
 			return 0U;
+
+		/* A key that asks for no Ctrl is sent as it is with Ctrl. */
 		if (!replaced[i].with_ctrl && ctrl)
 			return 0U;
 

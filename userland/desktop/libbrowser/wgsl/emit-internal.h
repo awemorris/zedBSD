@@ -25,9 +25,10 @@
 
 #include "base/base.h"
 #include "wgsl/emit.h"
+#include "wgsl/value.h"
 
 /* The texts of the refusals that more than one file gives. */
-#define WGSL_EMIT_LATER		"this part of the shading language is not translated yet"
+#define WGSL_EMIT_UNAVAILABLE	"the shader needs a feature that is not available"
 #define WGSL_EMIT_LARGE		"the shader is too large once its functions are inlined"
 #define WGSL_EMIT_UNBOUND	"a resource of the shader has no binding"
 
@@ -70,12 +71,12 @@ struct wgsl_path {
 #define WGSL_EFFECT_SAMPLE	0x04U	/* it reads a texture */
 #define WGSL_EFFECT_BARRIER	0x08U	/* it, or a function it calls, waits for the workgroup */
 
-/* One variable for a picture: a texture with a sampler, or alone (emit-sample.c). */
+/* One variable for a picture: a texture with a sampler, or alone, or a storage texture (emit-sample.c). */
 struct wgsl_picture {
 	uint32_t texture;	/* the VAR node */
 	uint32_t sampler;	/* the VAR node, or 0 */
 	uint32_t variable;	/* its OpVariable */
-	uint32_t sampled;	/* the type of the sampled image */
+	uint32_t sampled;	/* the type of the sampled image, or 0 for a storage texture */
 	uint32_t image;		/* the type of the image */
 };
 
@@ -87,6 +88,7 @@ struct wgsl_target {
 	struct wgsl_target *outer;
 	uint32_t leave;			/* where a break goes */
 	uint32_t again;			/* where a continue goes; 0 for a switch */
+	uint64_t trips;			/* a loop's: the turns of it and of the loops around it, 0 when it takes turns from a count */
 };
 
 /* The function being written: the entry point's own body or a call written in its place. */
@@ -100,12 +102,19 @@ struct wgsl_frame {
 	struct wgsl_target *target;	/* the loop or switch that was open at the call */
 };
 
+/* The values an entry point's overrides make (override.c). */
+struct wgsl_overridden {
+	struct wgsl_values values;	/* the values made here: the module's are not changed */
+	uint32_t *numbers;		/* by node: its value's number in values, or 0 */
+};
+
 /* The state of one translation, from wgsl_emit until it returns. */
 struct wgsl_emitter {
 	const struct wgsl_emit_request *request;
 	const struct wgsl_validated *validated;
 	const struct wgsl_checked *checked;
 	const struct wgsl_module *tree;
+	struct wgsl_overridden overridden;	/* worked out before the translation */
 	struct glsl_arena arena;
 	struct glsl_module module;
 	int status;			/* what wgsl_emit returns when the emitter gives up */
@@ -164,6 +173,10 @@ struct wgsl_emitter {
 	struct wgsl_picture *pictures;
 	uint32_t picture_count;
 
+	/* Whether the capabilities of 1D storage images and of the further storage formats are declared. */
+	unsigned image_1d;
+	unsigned extended_formats;
+
 	/* The workgroup's size of a compute shader, all 0 for the other stages. */
 	uint32_t size[3];
 
@@ -172,6 +185,10 @@ struct wgsl_emitter {
 	uint32_t workgroup_count;
 	uint64_t shared;
 };
+
+/* The values of the overrides (override.c): 0, EINVAL or ENOTSUP with a static text in *why, or ENOMEM. */
+int wgsl_override_evaluate(const struct wgsl_emit_request *request, struct wgsl_overridden *overridden, const char **why);
+void wgsl_overridden_release(struct wgsl_overridden *overridden);
 
 /* The instructions and the blocks (emit.c). */
 PORTABLE_NORETURN void wgsl_emit_refuse(struct wgsl_emitter *emitter, int status, const char *why);
@@ -195,6 +212,7 @@ uint32_t wgsl_emit_int(struct wgsl_emitter *emitter, int32_t value);
 uint32_t wgsl_emit_float(struct wgsl_emitter *emitter, float value);
 uint32_t wgsl_emit_bool(struct wgsl_emitter *emitter, int value);
 uint32_t wgsl_emit_constant(struct wgsl_emitter *emitter, uint32_t number, uint32_t type);
+uint32_t wgsl_emit_override_constant(struct wgsl_emitter *emitter, uint32_t number);
 uint32_t wgsl_emit_zero(struct wgsl_emitter *emitter, uint32_t type);
 uint32_t wgsl_emit_splat(struct wgsl_emitter *emitter, uint32_t id, uint32_t type);
 uint32_t wgsl_emit_pointer_type(struct wgsl_emitter *emitter, uint32_t storage, uint32_t type_id);
@@ -228,15 +246,24 @@ void wgsl_emit_store(struct wgsl_emitter *emitter, const struct wgsl_path *path,
 /* The buffers and the workgroup variables (emit-resource.c). */
 void wgsl_emit_resources(struct wgsl_emitter *emitter);
 
-/* The variables of the textures, and the picture of a texture with a sampler; with 0, any one of the texture (emit-sample.c). */
+/*
+ * The variables of the textures, the picture of a texture with a sampler (with
+ * 0, any one of the texture), a picture's image and a capability declared once
+ * (emit-sample.c).
+ */
 void wgsl_emit_pictures(struct wgsl_emitter *emitter);
 const struct wgsl_picture *wgsl_emit_picture(struct wgsl_emitter *emitter, uint32_t texture, uint32_t sampler);
+uint32_t wgsl_emit_image(struct wgsl_emitter *emitter, const struct wgsl_picture *picture);
+void wgsl_emit_capability(struct wgsl_emitter *emitter, uint32_t capability, unsigned *declared);
 
 /* The functions that take a sampler: the arguments are not written yet, for some are handles (emit-sample.c). */
 uint32_t wgsl_emit_sample(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
 
 /* The coordinates of a sample or a load with the layer after them (emit-sample.c). */
 uint32_t wgsl_emit_coordinates(struct wgsl_emitter *emitter, uint32_t coordinates, uint32_t layer, uint32_t type);
+
+/* textureLoad, textureStore and the questions about a texture, their arguments not written yet (emit-texel.c). */
+uint32_t wgsl_emit_texel(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
 
 /* The inputs, the outputs and the entry point (emit-stage.c). */
 void wgsl_emit_inputs(struct wgsl_emitter *emitter);
@@ -269,6 +296,9 @@ uint32_t wgsl_emit_call(struct wgsl_emitter *emitter, uint32_t node);
 uint32_t wgsl_emit_body(struct wgsl_emitter *emitter, uint32_t function);
 void wgsl_emit_variable(struct wgsl_emitter *emitter, uint32_t node);
 void wgsl_emit_privates(struct wgsl_emitter *emitter);
+
+/* The module variable a texture or a sampler argument is (emit-call.c). */
+uint32_t wgsl_emit_handle(struct wgsl_emitter *emitter, uint32_t node);
 
 /*
  * The loops, the switches, the ways out of them, discard and the writes it

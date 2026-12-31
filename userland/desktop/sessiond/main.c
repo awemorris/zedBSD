@@ -234,6 +234,7 @@ main(
 	/* Without a greeter or a display there is no graphical login either: the console takes the screen back. */
 	ready = main_ready(&daemon);
 	if (!ready) {
+		sessiond_seat_restore();
 		main_console_back("there is no greeter or no display");
 		return 0;
 	}
@@ -263,10 +264,13 @@ main(
 	sessiond_streak_clear(&streak);
 	recoveries = 0U;
 
+	/* A session a sessiond before this one left running holds the display: it ends first. */
+	sessiond_session_left();
+
 	/* The account /etc/keiland/autologin names is logged in once at boot; its Log Out brings the greeter. */
 	memset(&account, 0, sizeof(account));
 	error = main_autologin(&account);
-	if (error == 0) {
+	if (error == 0 && !sessiond_stopping) {
 		sessiond_log("SESSIOND AUTOLOGIN user=%s", account.passwd.pw_name);
 		syslog(LOG_NOTICE, "automatic login of %s", account.passwd.pw_name);
 		autologin_ms = sessiond_milliseconds();
@@ -347,10 +351,10 @@ main(
 		memset(&account, 0, sizeof(account));
 	}
 
-	/* Stopped: a greeter a Log Out left goes, and the devices go back to root. */
+	/* Stopped: the devices go back to root first, within init's grace, then a greeter a Log Out left goes. */
+	sessiond_seat_restore();
 	sessiond_greeter_finish(&daemon);
 	sessiond_login_gone(NULL);
-	sessiond_seat_restore();
 	sessiond_log("SESSIOND STOP");
 
 	/* Succeeded: sessiond ended its greeter or session. */

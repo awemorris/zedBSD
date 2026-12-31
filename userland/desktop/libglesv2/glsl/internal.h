@@ -405,6 +405,14 @@ enum glsl_node_kind {
 #define GLSL_NODE_SUBROUTINE_UNIFORM 0x0800U
 #define GLSL_NODE_SUBROUTINE_CALL 0x1000U
 
+/*
+ * The most rounds of all its loops one run of a web page's shader (a
+ * vertex, a fragment) makes: past them every loop is left and the code
+ * goes on.  It keeps a shader from running for ever, not from being slow:
+ * each vertex and fragment of a draw may run that long.
+ */
+#define GLSL_WEBGL_LOOP_MOST	1000000U
+
 /* A node of a long chain in a web page's shader that was checked before the node above it. */
 #define GLSL_NODE_PREPARED	0x2000U
 
@@ -468,6 +476,9 @@ struct glsl_field {
 	const struct glsl_type *type;
 	unsigned row_major;
 	unsigned interpolation;
+
+	/* In a web page's shader, the member's precision (GLSL_PRECISION_*): its qualifier's, or the default where the struct is declared. */
+	unsigned precision;
 
 	/* In a web page's shader, on a struct's first member: how deep the struct nests structs, itself counted. */
 	unsigned nesting;
@@ -629,6 +640,9 @@ struct glsl_node {
 
 	/* In a web page's shader, the most nodes under this one on a way down the expression. */
 	unsigned height;
+
+	/* In a web page's shader, the most rounds a loop runs each time it is reached (UINT32_MAX: not known). */
+	uint32_t rounds;
 
 	/* A selection: the member of a struct, or the components of a swizzle. */
 	unsigned field;
@@ -794,6 +808,14 @@ struct glsl_function {
 	 */
 	unsigned depth;
 	unsigned calls;
+
+	/*
+	 * In a web page's shader, once the emitter counted them: the rounds of
+	 * every loop one run of the function makes, stopping above
+	 * GLSL_WEBGL_LOOP_MOST.
+	 */
+	uint64_t rounds;
+	unsigned rounds_counted;
 
 	/*
 	 * A subroutine function: the subroutine types it is one of (their
@@ -1061,8 +1083,14 @@ struct glsl_shader {
 	/* The GLSL_WEBGL_* extensions the page enabled. */
 	unsigned webgl_extensions;
 
+	/* While a web page's shader is emitted: main's variable counting the rounds of its loops (0: none does). */
+	uint32_t loop_counter;
+
 	/* The levels of a web page's shader being read right now. */
 	unsigned nesting;
+
+	/* A web page's "#pragma STDGL invariant(all)": every output of the vertex shader is invariant. */
+	unsigned invariant_all;
 
 	/*
 	 * The function whose body the walk of main is in, and how many
@@ -1263,6 +1291,12 @@ void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned de
 
 /* parse.c: the syntax tree of the tokens. */
 void glsl_parse(struct glsl_shader *shader);
+
+/*
+ * pack.c: whether the variables of a kind (GLSL_VAR_UNIFORM, _INPUT or
+ * _OUTPUT) a shader uses fit into rows of four components; 0, or ENOMEM.
+ */
+int glsl_pack_fits(const struct glsl_shader *shader, unsigned where, unsigned rows, int *fits);
 
 /* types.c: types. */
 const struct glsl_type *glsl_type_void(void);

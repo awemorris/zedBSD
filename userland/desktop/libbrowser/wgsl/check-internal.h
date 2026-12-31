@@ -68,6 +68,17 @@ int wgsl_operator_unary(struct wgsl_checker *checker, uint32_t node);
 int wgsl_operator_binary(struct wgsl_checker *checker, uint32_t node);
 int wgsl_operator_compound(struct wgsl_checker *checker, uint32_t node, uint32_t store);
 
+/*
+ * The values of the operators, of a conversion and of a bitcast, from values
+ * already known.  The translation computes the values of overrides with them;
+ * each gives 0, EINVAL with *why or ENOMEM, and leaves the module's nodes be.
+ */
+int wgsl_operator_unary_value(struct wgsl_values *values, const struct wgsl_types *types, uint32_t operator, uint32_t operand, uint32_t type, uint32_t *number, const char **why);
+int wgsl_operator_binary_value(struct wgsl_values *values, const struct wgsl_types *types, uint32_t operator, uint32_t left, uint32_t right, uint32_t type, uint32_t *number, const char **why);
+int wgsl_operator_right_value(const struct wgsl_values *values, const struct wgsl_types *types, uint32_t operator, uint32_t right, const char **why);
+int wgsl_construct_cast_value(struct wgsl_values *values, const struct wgsl_types *types, uint32_t argument, uint32_t type, uint32_t *number, const char **why);
+int wgsl_call_bitcast_value(struct wgsl_values *values, const struct wgsl_types *types, uint32_t argument, uint32_t type, uint32_t *number, const char **why);
+
 /* The parts of values and of memory (access.c). */
 int wgsl_access_member(struct wgsl_checker *checker, uint32_t node);
 int wgsl_access_index(struct wgsl_checker *checker, uint32_t node);

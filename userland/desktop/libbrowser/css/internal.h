@@ -1202,17 +1202,46 @@ struct css_condition {
 	int unknown;
 };
 
+/* A reader's answer for a leaf it made of a group that has something in it it cannot read: the condition is unknown. */
+#define CSS_CONDITION_PARTLY (-1)
+
 /*
  * Reads a whole group (parentheses or a function) into a leaf in the arena:
- * 0, EINVAL for one it does not understand, or ENOMEM.  A leaf may not point
- * at the tokens, which do not outlive the reading.  A token copied into a leaf
- * keeps its text in the tokenizer's arena, so the leaf's arena must be that one
- * or one that lives no longer.
+ * 0, CSS_CONDITION_PARTLY, EINVAL for one it does not understand, or ENOMEM.
+ * A leaf may not point at the tokens, which do not outlive the reading.  A
+ * token copied into a leaf keeps its text in the tokenizer's arena, so the
+ * leaf's arena must be that one or one that lives no longer.
  */
 typedef int (*css_condition_reader)(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
 
 /* Answers for a leaf: 1 when it holds, 0 when it does not, -1 when that is unknown. */
 typedef int (*css_condition_test)(void *context, const void *leaf);
+
+/* The forms a query inside style() takes. */
+enum css_style_form {
+	CSS_STYLE_NAMED,
+	CSS_STYLE_DECLARED,
+	CSS_STYLE_RANGE
+};
+
+/* One query inside style(): the tokens are those it was read from, or a copy of them. */
+struct css_style_query {
+	int form;
+	/* Written in parentheses of its own. */
+	int grouped;
+	/* The sides: the name; the name and the value; or the two or three values of a range (without the spaces around them). */
+	const struct css_token *sides[3];
+	size_t counts[3];
+	/* A range's comparisons, as css_range_compare takes them. */
+	int comparisons;
+	int comparison[2];
+};
+
+/* Reads tokens as one query inside style() (--x, --x: value or a range), pointing into them; 0, or EINVAL when they are none. */
+int css_style_query_read(const struct css_token *tokens, size_t count, struct css_style_query *query);
+
+/* Tells whether left stands to right as a comparison of a range says. */
+int css_range_compare(double left, int comparison, double right);
 
 /* The word in front of a media query. */
 enum css_media_restrictor {
@@ -1401,6 +1430,19 @@ struct css_layer_use {
 struct css_sheet_palette {
 	struct css_palette_rule rule;
 	const struct css_media *media;
+};
+
+/*
+ * An @view-transition rule of a sheet: its navigation descriptor (enum css_view_transition_navigation), the atoms of its
+ * types (in the sheet's arena; none for types: none, and when it has no types), the @media it is nested in (NULL: none) and
+ * its cascade layer (0 for none, which outranks every layer).  The document takes the last one that applies as a whole.
+ */
+struct css_sheet_transition {
+	int navigation;
+	struct vm_string **types;
+	size_t type_count;
+	const struct css_media *media;
+	int layer;
 };
 
 /* A @position-try rule: its name (an atom) and its declarations (in the sheet's arena). */
@@ -1649,6 +1691,9 @@ struct css_sheet {
 	/* The sheet's @font-palette-values rules, in the order written. */
 	struct css_sheet_palette *palettes;
 	size_t palette_count;
+	/* The sheet's @view-transition rules, in the order written. */
+	struct css_sheet_transition *transitions;
+	size_t transition_count;
 	struct css_try_rule *try_rules;
 	size_t try_rule_count;
 	struct css_keyframes_rule *keyframes;
@@ -1824,6 +1869,8 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/* Parses a color as css_parse_color() does, and gives the space of its own it was written in (NULL: none), in the parse's arena. */
+int css_parse_color_spaced(struct css_parse *parse, const struct css_token *tokens, size_t count, uint32_t *color, const struct css_spaced_color **spaced);
 /*
  * Puts a color (0xAARRGGBB) in the place of each currentcolor inside the color functions of a value that compute with
  * it (color-mix(), contrast-color() and the relative colors): the token becomes #rrggbbaa, its text taken from the
@@ -1908,8 +1955,14 @@ struct css_custom_metrics {
 	float root_line_height;
 	float viewport_width;
 	float viewport_height;
-	/* The writing mode is a vertical one (vi and vb). */
+	/* The writing mode is a vertical one (vi, vb, cqi and cqb). */
 	int vertical;
+	/*
+	 * One axis of the size the container-relative units are measured against (vertical: the height), asked only for a value
+	 * that has one (NULL: such a value is not computed).
+	 */
+	float (*query_size)(void *context, int vertical);
+	void *query_context;
 	/* The engine that measures a font for ch, ex, cap and ic and the root's for rch, rex, rcap and ric (NULL: ratios of the em), and the zoom the lengths above are divided by. */
 	struct css_engine *engine;
 	float zoom;

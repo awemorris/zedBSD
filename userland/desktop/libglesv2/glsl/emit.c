@@ -40,6 +40,20 @@
 /* The most samplers computed subscripts choose among: a stage has no more. */
 #define EMIT_SAMPLER_CHOICES	16U
 
+/* The room a count of loop rounds starts its stack of nodes with. */
+#define EMIT_FIRST_COUNTED	64U
+
+/*
+ * The nodes of a function still to be counted for its loops' rounds, and
+ * how often each runs in one run of the function.
+ */
+struct emit_counting {
+	const struct glsl_node **nodes;
+	uint64_t *times;
+	unsigned count;
+	unsigned capacity;
+};
+
 static unsigned emit_type_slot(struct emit_state *state, const struct glsl_type *type);
 static uint32_t emit_layout_type(struct emit_state *state, const struct glsl_type *type);
 static void emit_layout_members(struct emit_state *state, uint32_t structure, unsigned member, const struct glsl_type *type, uint32_t offset, const char *name, unsigned row_major);
@@ -82,6 +96,9 @@ static void emit_enter(struct emit_state *state);
 static void emit_declaration(struct emit_state *state, struct glsl_node *node);
 static void emit_if(struct emit_state *state, struct glsl_node *node);
 static void emit_loop(struct emit_state *state, struct glsl_node *node);
+static uint32_t emit_round(struct emit_state *state);
+static uint64_t emit_loop_rounds(struct glsl_arena *arena, struct glsl_function *function);
+static void emit_count_push(struct glsl_arena *arena, struct emit_counting *counting, const struct glsl_node *node, uint64_t times);
 static void emit_switch(struct emit_state *state, struct glsl_node *node);
 static uint32_t emit_case_condition(struct emit_state *state, struct glsl_node *label, uint32_t selector, uint32_t fallen, uint32_t matched_any);
 static void emit_return(struct emit_state *state, struct glsl_node *node);
@@ -181,6 +198,7 @@ glsl_emit(
 	uint32_t function_type;
 	uint32_t main_id;
 	uint32_t *code;
+	uint64_t rounds;
 	unsigned index;
 
 	/* The state and the module. */
@@ -222,6 +240,21 @@ glsl_emit(
 	operands[3] = function_type;
 	glsl_words_add(module, &module->body, SPV_OP_FUNCTION, operands, 4U);
 	emit_label(state, glsl_module_id(module));
+
+	/*
+	 * A web page's shader whose loops may run more than GLSL_WEBGL_LOOP_MOST
+	 * rounds counts them, from none.
+	 */
+	shader->loop_counter = 0U;
+	rounds = 0U;
+	if (shader->webgl != 0U)
+		rounds = emit_loop_rounds(arena, shader->main);
+	if (rounds > GLSL_WEBGL_LOOP_MOST) {
+		shader->loop_counter = emit_variable(state, glsl_type_scalar(GLSL_BASE_UINT));
+		operands[0] = shader->loop_counter;
+		operands[1] = glsl_module_constant(module, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT)), 0U);
+		glsl_words_add(module, &module->body, SPV_OP_STORE, operands, 2U);
+	}
 
 	/* The globals the code uses (with the buffer captured outputs go into), then main's body. */
 	emit_globals(state);
@@ -1616,6 +1649,7 @@ emit_interface_decorations(
 	uint32_t variable)
 {
 	uint32_t value;
+	unsigned invariant;
 
 	/* The built-ins (gl_FragColor and gl_FragData are colour output 0). */
 	value = 0xffffffffU;
@@ -1713,10 +1747,15 @@ emit_interface_decorations(
 	if (symbol->builtin == GLSL_BUILTIN_SAMPLE_ID || symbol->builtin == GLSL_BUILTIN_SAMPLE_MASK_IN)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_FLAT, NULL, 0U);
 
+	/* A web page's fragment shader may call an input invariant, which the link compares and the module need not say. */
+	invariant = symbol->invariant;
+	if (state->shader->webgl != 0U && symbol->where == GLSL_VAR_INPUT)
+		invariant = 0U;
+
 	/* A built-in has no location, only its built-in and invariance (the levels are one per patch). */
 	if (value != 0xffffffffU) {
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_BUILT_IN, &value, 1U);
-		if (symbol->invariant)
+		if (invariant)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 		if (symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_OUTER || symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_INNER)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_PATCH, NULL, 0U);
@@ -1763,7 +1802,7 @@ emit_interface_decorations(
 	/* Centroid and invariance. */
 	if (symbol->centroid)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_CENTROID, NULL, 0U);
-	if (symbol->invariant)
+	if (invariant)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 }
 
@@ -2302,7 +2341,9 @@ emit_if(
 /*
  * Emits for, while and do-while as a structured loop: a header, a block
  * that tests the condition, the body, the continue block (the increment,
- * or do-while's condition) and the merge block.
+ * or do-while's condition) and the merge block.  In a shader that counts
+ * its rounds, the block before the body (do-while's too) also counts one
+ * and leaves the loop past the limit.
  */
 static void
 emit_loop(
@@ -2317,6 +2358,8 @@ emit_loop(
 	uint32_t body_label;
 	uint32_t continue_label;
 	uint32_t merge;
+	uint32_t within;
+	uint32_t operands[2];
 
 	/* A for loop's init comes first. */
 	condition_node = NULL;
@@ -2343,14 +2386,28 @@ emit_loop(
 	emit_label(state, header);
 	emit_loop_merge(state, merge, continue_label);
 
-	/* The condition of for and while, tested before the body; do-while goes to the body first. */
-	if (node->kind == GLSL_N_DO) {
+	/*
+	 * The condition of for and while, tested before the body; do-while goes
+	 * to the body first.  A counted round comes after the condition, whose
+	 * side effects happen as they would.
+	 */
+	if (node->kind == GLSL_N_DO && state->shader->loop_counter == 0U) {
 		emit_branch(state, body_label);
 	} else {
 		emit_branch(state, check);
 		emit_label(state, check);
-		if (condition_node != NULL) {
+		condition.id = 0U;
+		if (condition_node != NULL)
 			condition = glsl_emit_expression(state, condition_node);
+		if (state->shader->loop_counter != 0U) {
+			within = emit_round(state);
+			if (condition.id != 0U) {
+				operands[0] = condition.id;
+				operands[1] = within;
+				within = glsl_emit_op(state, SPV_OP_LOGICAL_AND, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+			}
+			emit_conditional(state, within, body_label, merge);
+		} else if (condition.id != 0U) {
 			emit_conditional(state, condition.id, body_label, merge);
 		} else {
 			emit_branch(state, body_label);
@@ -2378,6 +2435,143 @@ emit_loop(
 	/* The merge block; an inlined function that returned inside the loop goes on out. */
 	emit_label(state, merge);
 	emit_returned_check(state);
+}
+
+/* Counts one round of the shader's loops; returns whether they are still within GLSL_WEBGL_LOOP_MOST. */
+static uint32_t
+emit_round(
+	struct emit_state *state)
+{
+	uint32_t operands[2];
+	uint32_t type;
+	uint32_t count;
+	uint32_t within;
+
+	/* One more than the count so far. */
+	type = glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT));
+	count = glsl_emit_op(state, SPV_OP_LOAD, type, &state->shader->loop_counter, 1U);
+	operands[0] = count;
+	operands[1] = glsl_module_constant(state->module, type, 1U);
+	count = glsl_emit_op(state, SPV_OP_I_ADD, type, operands, 2U);
+	operands[0] = state->shader->loop_counter;
+	operands[1] = count;
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* Compared with the most there may be. */
+	operands[0] = count;
+	operands[1] = glsl_module_constant(state->module, type, GLSL_WEBGL_LOOP_MOST);
+	within = glsl_emit_op(state, SPV_OP_U_LESS_THAN_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+
+	/* Succeeded: whether the round may run. */
+	return within;
+}
+
+/*
+ * Returns the rounds of every loop one run of a function makes, the
+ * functions it calls followed: each loop's rounds times those around it.
+ * It stops above GLSL_WEBGL_LOOP_MOST.  Expressions may be long chains, so
+ * the walk keeps its own stack; it goes down by calls only into a function
+ * called, whose depth a web page's shader bounds.
+ */
+static uint64_t
+emit_loop_rounds(
+	struct glsl_arena *arena,
+	struct glsl_function *function)
+{
+	struct emit_counting counting;
+	const struct glsl_node *node;
+	const struct glsl_node *child;
+	uint64_t total;
+	uint64_t times;
+	uint64_t inner[4];
+	uint64_t rounds;
+	unsigned index;
+
+	/* A function called again is counted once. */
+	if (function->rounds_counted)
+		return function->rounds;
+
+	/* The body, run once. */
+	memset(&counting, 0, sizeof(counting));
+	emit_count_push(arena, &counting, function->body, 1U);
+	total = 0U;
+	while (counting.count > 0U && total <= GLSL_WEBGL_LOOP_MOST) {
+		counting.count--;
+		node = counting.nodes[counting.count];
+		times = counting.times[counting.count];
+
+		/* A node's children run as often as it does, but for a loop's. */
+		for (index = 0U; index < 4U; index++)
+			inner[index] = times;
+
+		/* A loop adds its rounds; its condition runs once more than its body. */
+		if (node->kind == GLSL_N_FOR || node->kind == GLSL_N_WHILE || node->kind == GLSL_N_DO) {
+			rounds = times * (uint64_t)node->rounds;
+			if (rounds > GLSL_WEBGL_LOOP_MOST)
+				rounds = GLSL_WEBGL_LOOP_MOST + 1U;
+			total += rounds;
+			for (index = 0U; index < 4U; index++)
+				inner[index] = rounds;
+			if (node->kind == GLSL_N_FOR) {
+				inner[0] = times;
+				inner[1] = rounds + times;
+			} else if (node->kind == GLSL_N_WHILE) {
+				inner[0] = rounds + times;
+			}
+		} else if (node->kind == GLSL_N_CALL && node->function != NULL && (node->flags & GLSL_NODE_CONSTRUCTOR) == 0U) {
+			/* A call adds the callee's, as often as it is made. */
+			total += times * emit_loop_rounds(arena, node->function);
+		}
+
+		/* The nodes under it, with the lists they head. */
+		for (index = 0U; index < 4U; index++) {
+			for (child = node->child[index]; child != NULL; child = child->next)
+				emit_count_push(arena, &counting, child, inner[index]);
+		}
+	}
+
+	/* The count, kept for the next call of the function. */
+	if (total > GLSL_WEBGL_LOOP_MOST)
+		total = GLSL_WEBGL_LOOP_MOST + 1U;
+	function->rounds = total;
+	function->rounds_counted = 1U;
+
+	/* Succeeded: the rounds. */
+	return total;
+}
+
+/* Puts a node, and how often it runs, on a count's stack, which grows when it is full. */
+static void
+emit_count_push(
+	struct glsl_arena *arena,
+	struct emit_counting *counting,
+	const struct glsl_node *node,
+	uint64_t times)
+{
+	const struct glsl_node **nodes;
+	uint64_t *grown;
+	unsigned capacity;
+
+	/* A larger stack in the arena; the arena does not return on failure. */
+	if (counting->count == counting->capacity) {
+		capacity = counting->capacity * 2U;
+		if (capacity < EMIT_FIRST_COUNTED)
+			capacity = EMIT_FIRST_COUNTED;
+		nodes = glsl_alloc(arena, (size_t)capacity * sizeof(*nodes));
+		grown = glsl_alloc(arena, (size_t)capacity * sizeof(*grown));
+		if (counting->count != 0U) {
+			memcpy(nodes, counting->nodes, (size_t)counting->count * sizeof(*nodes));
+			memcpy(grown, counting->times, (size_t)counting->count * sizeof(*grown));
+		}
+		counting->nodes = nodes;
+		counting->times = grown;
+		counting->capacity = capacity;
+	}
+
+	/* The node on top. */
+	counting->nodes[counting->count] = node;
+	counting->times[counting->count] = times;
+	counting->count++;
 }
 
 /*

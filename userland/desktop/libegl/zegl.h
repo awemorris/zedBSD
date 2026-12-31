@@ -22,7 +22,9 @@
  * A window surface's frame is not waited for when it is presented
  * (ws068-p009): it runs on the GPU while the next one is recorded, in the
  * other slot, and the present waits for the frame before it instead.  A
- * flush (glReadPixels) and a pbuffer's frame are waited for at once.
+ * flush (glReadPixels) and a pbuffer's frame are waited for at once, but
+ * a pbuffer made with EGL_UNWAITED_SWAP_ZEDBSD submits its swaps and
+ * glFlush the way a present does, without waiting for them.
  */
 
 #ifndef ZEGL_H
@@ -216,6 +218,7 @@ struct zegl_surface {
 	 */
 	VkCommandPool pool;
 	VkCommandBuffer commands[ZEGL_SLOTS];
+	VkCommandBuffer preludes[ZEGL_SLOTS];
 	VkFence fences[ZEGL_SLOTS];
 	int pending[ZEGL_SLOTS];
 	VkSemaphore acquires[ZEGL_SLOTS];
@@ -241,9 +244,41 @@ struct zegl_surface {
 	/* Nonzero when commands were recorded since the frame's last submission. */
 	int recorded;
 
+	/*
+	 * Whether the slot's prelude records for the frame, and whether the
+	 * recording (the prelude or the frame's own buffer) holds copies into
+	 * textures that are not submitted yet (libGLESv2 sets it).
+	 */
+	int prelude;
+	int copies;
+
 	/* The swap interval (eglSwapInterval), and how many frames were presented. */
 	EGLint interval;
 	uint64_t frames;
+
+	/* Nonzero for a pbuffer whose swaps and flushes submit without waiting (EGL_UNWAITED_SWAP_ZEDBSD). */
+	int unwaited;
+
+	/*
+	 * How many submissions the surface made (each one's number is its
+	 * place in that count), and the number of the newest one known to be
+	 * done, which every earlier one then is too.
+	 */
+	uint64_t submits;
+	uint64_t completed;
+
+	/*
+	 * Each slot's submission: its number and when it was made
+	 * (CLOCK_MONOTONIC, nanoseconds), and when completed last moved on;
+	 * a submission of an unwaited surface that outlasts ZEGL_TIMEOUT
+	 * counted from the later of the two loses the device.
+	 */
+	uint64_t numbers[ZEGL_SLOTS];
+	uint64_t made[ZEGL_SLOTS];
+	uint64_t advanced;
+
+	/* Nonzero when a glFlush submitted part of an unwaited surface's frame since its last swap. */
+	int flushed;
 };
 
 /*
@@ -280,6 +315,14 @@ struct zegl_gles {
 
 	/* Called before the draw surface's frame is submitted by eglSwapBuffers, and by eglMakeCurrent for the context current so far; NULL until libGLESv2 sets it. */
 	void (*frame_closing)(struct zegl_context *context);
+
+	/*
+	 * Called by eglMakeCurrent, after frame_closing, when the context or
+	 * its draw surface is left (changes_surface nonzero when the draw
+	 * surface is), so that what was recorded stays ahead of what the next
+	 * one records; NULL until libGLESv2 sets it.
+	 */
+	void (*surface_leaving)(struct zegl_context *context, int changes_surface);
 };
 
 /*
@@ -318,12 +361,36 @@ void zegl_frame_leave_pass(struct zegl_surface *surface);
 EGLint zegl_frame_flush(struct zegl_surface *surface);
 
 /*
+ * The command buffer that runs before everything the open frame records,
+ * begun at its first use in a slot; VK_NULL_HANDLE without an open frame
+ * (vulkan.c).  What is recorded into it is submitted with the frame.
+ */
+VkCommandBuffer zegl_frame_prelude(struct zegl_surface *surface);
+
+/* Submits the recording of an unwaited surface without waiting and leaves the frame open in the other slot (vulkan.c). */
+EGLint zegl_frame_submit(struct zegl_surface *surface);
+
+/*
+ * Tells, without waiting, whether a surface's submission of a number is
+ * done: 1 done, 0 not yet (or not made), -1 when the device is lost.
+ */
+int zegl_submission_done(struct zegl_surface *surface, uint64_t number);
+
+/*
  * Waits until everything submitted to the display's queue is done, the
  * frames in flight too (glFinish, and a wait for an earlier frame); and
  * reports, without waiting, whether a surface has no frame in flight.
  */
 EGLint zegl_retire(struct zegl_display *display);
 int zegl_surface_settled(struct zegl_surface *surface);
+
+/*
+ * Tells whether a refused vkResetFences or vkQueueSubmit is to be made once
+ * more: the memory ran short, which by Vulkan leaves the call's command
+ * buffers, fence and semaphores as they were, and the queue came to rest,
+ * which gives back what the work submitted before held.
+ */
+int zegl_submit_again(struct zegl_display *display, VkResult result);
 
 /* The depth and stencil format window surfaces and renderbuffers use, and its aspects (vulkan.c). */
 VkFormat zegl_depth_format(struct zegl_display *display, VkImageAspectFlags *aspects);

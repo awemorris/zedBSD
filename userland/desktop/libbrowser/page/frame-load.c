@@ -113,6 +113,8 @@ struct frame_load {
 	int referrer_policy;
 	/* A form's POST brought the response. */
 	int posted;
+	/* What followed ":~:" in the response's URL, which the document's URL is without (allocated; NULL: none). */
+	char *text_directive;
 	/* How the document is reached, for its navigation entry ("navigate", "reload" or "back_forward"). */
 	const char *navigation_type;
 	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
@@ -240,7 +242,7 @@ static int frame_load_stream(struct frame_load *load);
 static int frame_load_asks(struct dom_element *element, struct vm_string *target);
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
-static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
+static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes, int nested);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
@@ -264,6 +266,7 @@ static int frame_load_javascript(struct frame_load *load, int *shown);
 static int frame_load_made(struct page *page, struct dom_element *element, struct bind_window *window, const uint16_t *units, size_t length);
 static int frame_load_made_takes(struct frame_load *load, struct bind_window *window);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
+static int frame_iframes_inserted(struct page *page, struct dom_element **list, size_t count);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
 static int frame_window_key(struct bind_window *window, struct wb_buffer *text, struct wb_buffer *key, int *valid);
@@ -283,7 +286,7 @@ static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_save(struct frame_load *load);
 static int frame_load_object_failed(struct frame_load *load);
-static int frame_load_leave(struct frame_load *load, int *gone);
+static int frame_load_leave(struct frame_load *load, int swap, int *gone);
 static int frame_load_object_leave(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document, struct page_document_choice *choice);
@@ -557,6 +560,7 @@ frame_threads_walk(
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;
+			element->child_unload_asked = 0;
 			free(element->child_post);
 			element->child_post = NULL;
 		}
@@ -686,12 +690,15 @@ frame_unload_collect(
  * microtasks its listeners queued (no prompt is shown, so a cancel does not
  * keep a document, as for one without sticky activation); then the frames
  * of other agents fire theirs, all at once.  Stops at the first error.
+ * nested: a script of the page is running, so the events are its own
+ * dispatches, with no microtasks run after them.
  */
 static int
 frame_unload_fire(
 	struct page *page,
 	struct wb_vector *windows,
-	struct wb_vector *remotes)
+	struct wb_vector *remotes,
+	int nested)
 {
 	struct vm_cell **slots;
 	struct vm_cover cover;
@@ -732,11 +739,15 @@ frame_unload_fire(
 
 		/* No window opens while its listeners run (nor in the microtasks they queue). */
 		bind_window_dismissal(window, 1);
-		cover = vm_cover_task_begin(page->heap);
-		error = bind_fire_event_covered(cover, window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
-		if (error == 0)
-			error = bind_checkpoint_covered(cover, window);
-		vm_cover_task_end(page->heap, cover);
+		if (nested) {
+			error = bind_fire_event(window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+		} else {
+			cover = vm_cover_task_begin(page->heap);
+			error = bind_fire_event_covered(cover, window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+			if (error == 0)
+				error = bind_checkpoint_covered(cover, window);
+			vm_cover_task_end(page->heap, cover);
+		}
 		bind_window_dismissal(window, 0);
 	}
 
@@ -787,7 +798,7 @@ frame_load_ask_unload(
 			error = frame_unload_collect(&windows, &remotes, child, 1);
 	}
 	if (error == 0)
-		error = frame_unload_fire(page, &windows, &remotes);
+		error = frame_unload_fire(page, &windows, &remotes, 0);
 	wb_vector_release(&windows);
 	wb_vector_release(&remotes);
 
@@ -819,9 +830,49 @@ page_before_unload(
 	wb_vector_init(&remotes, sizeof(struct dom_element *));
 	error = frame_unload_collect(&windows, &remotes, page->window, 1);
 	if (error == 0)
-		error = frame_unload_fire(page, &windows, &remotes);
+		error = frame_unload_fire(page, &windows, &remotes, 0);
 	wb_vector_release(&windows);
 	wb_vector_release(&remotes);
+	return error;
+}
+
+/*
+ * Fires beforeunload, while a script of the frame's window runs, at the
+ * documents a navigation of the window leaves: its own and its frames', as
+ * frame_load_ask_unload does for one the scan starts.  A listener that
+ * failed does not hold the navigation back.  Returns 0 or ENOMEM.
+ */
+int
+page_frame_before_unload(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	struct wb_vector windows;
+	struct wb_vector remotes;
+	int asks;
+	int error;
+
+	/* Only a frame's window with a document to leave. */
+	page = context;
+	if (window->frame == NULL)
+		return 0;
+	asks = frame_load_asks(window->frame, NULL);
+	if (!asks)
+		return 0;
+
+	/* The documents, then their events. */
+	wb_vector_init(&windows, sizeof(struct bind_window *));
+	wb_vector_init(&remotes, sizeof(struct dom_element *));
+	error = frame_unload_collect(&windows, &remotes, window, 1);
+	if (error == 0)
+		error = frame_unload_fire(page, &windows, &remotes, 1);
+	wb_vector_release(&windows);
+	wb_vector_release(&remotes);
+
+	/* A listener that was stopped does not hold the navigation back. */
+	if (error != ENOMEM)
+		error = 0;
 	return error;
 }
 
@@ -970,6 +1021,7 @@ page_frames_stop(
 		element->child_source = source;
 		element->child_load_seen = 1;
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 		element->child_revalidate = 0;
@@ -1579,8 +1631,6 @@ page_frames_inserted(
 	struct dom_element **list;
 	size_t count;
 	size_t index;
-	size_t rooted;
-	int error;
 
 	/* Counts the iframes in the subtree; most insertions have none. */
 	count = 0;
@@ -1600,6 +1650,57 @@ page_frames_inserted(
 		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			list[index++] = (struct dom_element *)walk;
 	}
+	return frame_iframes_inserted(page, list, count);
+}
+
+/*
+ * The parser reached a script: the blank iframes it put into the document before it get their initial documents and tell their
+ * load, which the script does not hear any more.
+ */
+int
+page_frames_parsed(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct dom_element **list;
+	size_t count;
+	size_t index;
+
+	/* Counts the iframes nothing was loaded into yet; most scripts have none before them. */
+	count = 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) && !element->child_load_seen)
+			count++;
+	}
+	if (count == 0)
+		return 0;
+
+	/* A copy, as the listeners may change the document. */
+	list = calloc(count, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	index = 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) && !element->child_load_seen)
+			list[index++] = element;
+	}
+	return frame_iframes_inserted(page, list, count);
+}
+
+/* Gives each still eligible iframe of a list its initial document in turn, and frees the list; the first error stops. */
+static int
+frame_iframes_inserted(
+	struct page *page,
+	struct dom_element **list,
+	size_t count)
+{
+	size_t index;
+	size_t rooted;
+	int error;
+
+	/* The iframes stay while the listeners run. */
 	error = 0;
 	for (rooted = 0; rooted < count; rooted++) {
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&list[rooted]);
@@ -1759,6 +1860,7 @@ frame_load_release(
 	free(load->referrer);
 	free(load->made_base);
 	free(load->made_referrer);
+	free(load->text_directive);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -1870,6 +1972,7 @@ frame_load_scan(
 	int starts;
 	int taken;
 	int asks;
+	int asked_already;
 	struct dom_embedder_cursor cursor;
 	struct dom_element *element;
 	struct vm_string *source;
@@ -1896,8 +1999,15 @@ frame_load_scan(
 				starts = 0;
 		}
 
+		/* Those of a navigation a script made heard beforeunload when it was made. */
+		asked_already = 0;
+		if (starts && element->child_unload_asked && target == element->child_navigation) {
+			element->child_unload_asked = 0;
+			asked_already = 1;
+		}
+
 		/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
-		if (starts && asked != NULL) {
+		if (starts && asked != NULL && !asked_already) {
 			asks = frame_load_asks(element, target);
 			if (asks) {
 				error = wb_vector_push(asked, &element);
@@ -2087,6 +2197,7 @@ frame_load_begin(
 	if (!element->child_load_seen || !same) {
 		dom_embedder_source_take(element, source);
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 		replaces = frame_load_replaces(element, source);
@@ -2729,7 +2840,7 @@ frame_load_send(
 	 */
 	nothing = 0;
 	object = frame_load_is_object(element);
-	if (!blank && (source == NULL || frame_load_blank(source))) {
+	if (!blank && !srcdoc && (source == NULL || frame_load_blank(source))) {
 		if (element->child_context == NULL)
 			return 0;
 		nothing = 1;
@@ -4029,19 +4140,23 @@ frame_load_unshown(
 }
 
 /*
- * Leaves for good the document an element shows: pagehide (not persisted), visibilitychange to hidden and unload on it,
- * then on the documents of its frames.  *gone says a later attempt took the frame meanwhile.
+ * Leaves for good the document an element shows: pageswap when the response of a navigation replaces it (swap nonzero),
+ * pagehide (not persisted), visibilitychange to hidden and unload on it, then on the documents of its frames.  *gone says a
+ * later attempt took the frame meanwhile.
  */
 static int
 frame_load_leave(
 	struct frame_load *load,
+	int swap,
 	int *gone)
 {
 	struct bind_window *leaving;
 	struct vm_realm *realm;
 	struct vm_cell *root;
+	const char *url;
 	int canceled;
 	int current;
+	int shared;
 	int error;
 
 	/* An element with no context shows nothing to leave. */
@@ -4058,9 +4173,21 @@ frame_load_leave(
 		return error;
 
 	/* Each step only while the frame is still this attempt's. */
-	bind_window_set_unloading(leaving);
-	error = bind_fire_page_transition(leaving, "pagehide", 0);
-	current = error == 0 && frame_load_current(load);
+	error = 0;
+	current = 1;
+	if (swap) {
+		url = wb_buffer_string(&load->response.url);
+		shared = bind_origin_owns_response(bind_window_origin(leaving), url, load->response.origin_changes);
+		error = bind_fire_frame_page_swap(leaving, url, shared);
+		current = error == 0 && frame_load_current(load);
+	}
+
+	/* The document is being left from here on. */
+	if (current) {
+		bind_window_set_unloading(leaving);
+		error = bind_fire_page_transition(leaving, "pagehide", 0);
+		current = error == 0 && frame_load_current(load);
+	}
 
 	/* The document left is hidden, as a page left is. */
 	if (current) {
@@ -4103,7 +4230,7 @@ frame_load_object_leave(
 		return 0;
 
 	/* Its listeners may give the element another source or remove it: that attempt then has the frame. */
-	error = frame_load_leave(load, &gone);
+	error = frame_load_leave(load, 0, &gone);
 	if (error != 0 || gone)
 		return error;
 	parent = element->node.document->view;
@@ -4488,7 +4615,9 @@ frame_load_activate(
 	int picture;
 	enum dom_document_content content;
 	struct page_document_choice choice;
+	struct bind_text_arrival arrival;
 	const char *decided;
+	char *directive;
 	struct wb_buffer held;
 	const char *kept;
 	int differs;
@@ -4739,6 +4868,19 @@ frame_load_activate(
 		}
 	}
 
+	/* The document's URL is the response's without its fragment directive, which its window is given. */
+	directive = NULL;
+	if (load->response.url.data != NULL && !load->blank && !load->srcdoc && !load->made) {
+		error = net_url_take_directive((char *)load->response.url.data, &directive);
+		if (error != 0)
+			return error;
+		load->response.url.length = strlen((const char *)load->response.url.data);
+	}
+	if (directive != NULL) {
+		free(load->text_directive);
+		load->text_directive = directive;
+	}
+
 	/* Protect a not-yet-published Document, the executing realm, and its parent realm across every VM allocation. */
 	roots[0] = NULL;
 	roots[1] = NULL;
@@ -4910,11 +5052,13 @@ frame_load_activate(
 		leaving = NULL;
 		if (realm != NULL)
 			leaving = realm->host;
+		if (load->blank && (leaving != NULL || load->initiated))
+			document->blank_navigated = 1;
 		if (leaving != NULL) {
 			/* A document generated from a javascript: URL replaces the current history entry instead of pushing. */
 			if (load->made)
 				bind_session_ask(load->element, 1);
-			error = frame_load_leave(load, &gone);
+			error = frame_load_leave(load, 1, &gone);
 			if (error != 0 || gone)
 				goto release_roots;
 		}
@@ -4935,6 +5079,15 @@ frame_load_activate(
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
+
+		/* The directive of its URL, before its scripts run (a framed document is never scrolled by it). */
+		if (load->text_directive != NULL) {
+			memset(&arrival, 0, sizeof(arrival));
+			arrival.directive = load->text_directive;
+			error = bind_window_set_text_arrival(window, &arrival);
+			if (error != 0)
+				goto release_roots;
+		}
 
 		/* The history entry the document took keeps whether a form's POST brought it. */
 		bind_session_set_posted(window, load->posted);
@@ -5134,7 +5287,7 @@ frame_load_remote(
 	parent = load->element->node.document->view;
 
 	/* The document that is left (an initial about:blank one too) is unloaded, then its frames', unless a later attempt took the frame meanwhile. */
-	error = frame_load_leave(load, &gone);
+	error = frame_load_leave(load, 1, &gone);
 	if (error != 0 || gone)
 		return error;
 
@@ -5398,6 +5551,7 @@ page_remote_navigate(
 	bind_frame_source_take(element);
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	element->child_unload_asked = 0;
 	free(element->child_post);
 	element->child_post = posted;
 	free(element->child_rules);
@@ -6606,6 +6760,7 @@ frame_load_pageshow(
 	error = bind_fire_page_transition_covered(cover, window, "pageshow", 0);
 	vm_cover_task_end(load->page->heap, cover);
 	window->in_pageshow = 0;
+	bind_window_reveal_show(window);
 	vm_heap_remove_root(load->page->heap, &root);
 	if (error != 0)
 		return error;
@@ -9627,6 +9782,9 @@ frame_view_transition_held(
 				page_frames_settle(page, entry->document);
 				entry->document = NULL;
 			}
+			window = bind_frame_child(&element->node);
+			if (window != NULL && window->motions_state != NULL)
+				page_view_transition_forget(window->motions_state->motions, window->document);
 			layout_transition_release(&entry->transition);
 			entry->on = 0;
 			entry->generation++;
@@ -9654,7 +9812,9 @@ frame_view_transition_held(
 			return 0;
 		}
 		entry->on = 1;
+		entry->transition.framed = 1;
 		entry->transition.heap = page->heap;
+		entry->transition.serials = &page->transition_serial;
 		error = layout_transition_measure(tree, &entry->transition, 1);
 		for (index = 0; error == 0 && index < entry->transition.count; index++) {
 			name = &entry->transition.names[index];
@@ -9718,40 +9878,22 @@ page_frame_view_transition(
 	return result;
 }
 
-/* The milliseconds the animations of a frame's shown transition tree run in all, the cache held. */
-static double
-frame_view_transition_duration_held(
+/* The view transition of a frame's document (NULL: it has none, or the document is no frame's). */
+const struct layout_transition *
+page_frame_transition(
 	struct page *page,
-	struct dom_element *element)
+	const struct dom_document *document)
 {
+	struct bind_window *window;
 	struct frame_cache_entry *entry;
-	struct page_child_tree *record;
-	double longest;
 
-	entry = frame_cache_find(page, element);
-	if (entry == NULL || !entry->on || entry->epoch != element->child_loaded_epoch)
-		return 0.0;
-	if (frame_tree(page, element, 0, 0, 0.0f, &entry->transition, 0, &record) != 0 || record == NULL)
-		return 0.0;
-	longest = record->tree.root != NULL ? page_transition_longest(record->tree.root, 0) * 1000.0 : 0.0;
-	page_child_tree_unref(record);
-	return longest;
-}
-
-/* The milliseconds the animations of a frame's shown transition tree run in all. */
-double
-page_frame_view_transition_duration(
-	void *context,
-	struct dom_element *element)
-{
-	struct page *page;
-	double result;
-
-	page = context;
-	page->frame_cache_busy++;
-	result = frame_view_transition_duration_held(page, element);
-	page->frame_cache_busy--;
-	return result;
+	window = page_frame_window(document);
+	if (window == NULL || window->frame == NULL)
+		return NULL;
+	entry = frame_cache_find(page, window->frame);
+	if (entry == NULL || !entry->on)
+		return NULL;
+	return &entry->transition;
 }
 
 /* Tells whether the page holds no frame at all (none of its own agent's, none of another's), so that nothing below it needs a look. */

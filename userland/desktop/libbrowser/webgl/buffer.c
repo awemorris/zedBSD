@@ -29,8 +29,8 @@ static void buffer_fill(struct webgl_context *context, struct webgl_buffer *buff
 static void buffer_write(struct webgl_context *context, struct webgl_buffer *buffer, GLenum target, size_t offset, const void *data, size_t bytes);
 
 /*
- * Makes a buffer for the page, with one hold.  NULL when the context is lost
- * or there is no memory.
+ * Makes a buffer for the page, with one hold; a lost context's has no GL name.
+ * NULL when there is no memory.
  */
 struct webgl_object *
 webgl_create_buffer(
@@ -42,10 +42,12 @@ webgl_create_buffer(
 	int lost;
 	int begun;
 
-	/* A lost context makes nothing. */
+	/* A lost context gives an object OpenGL ES knows nothing of. */
 	lost = webgl_context_lost(context);
-	if (lost)
-		return NULL;
+	if (lost) {
+		object = webgl_context_lost_object(context, WEBGL_BUFFER, sizeof(*buffer));
+		return object;
+	}
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return NULL;

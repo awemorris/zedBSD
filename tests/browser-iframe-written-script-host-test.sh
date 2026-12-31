@@ -280,9 +280,9 @@ CHK nonce | complete | /ret:loading E1[loading] next DCL load LOAD | a
 CHK source defer opens | complete | Ed1 Ed2open Ea1 LOAD | re
 CHK end
 EOF
-# "static closed then open": Chromium 156 also runs the first written document's DOMContentLoaded and load inside
-# close().  Here they run later, and the second open() takes their listeners first, so only the element's load is
-# seen.
+# "static closed then open": Chromium 156 also runs the first written document's DOMContentLoaded and load, and the
+# element's, inside close().  Here they run later, and the second open() comes first, so none is seen (the blank
+# document told its load before the script, where nothing is noted yet).
 cat > "$work/expected-parse" <<'EOF'
 CHK PAGE | -
 CHK static ext | E1[loading] onload DCL load LOAD
@@ -295,7 +295,7 @@ CHK onload always inline | LOAD M DCL
 CHK srcdoc onload | LOAD E8[loading] onload M DCL
 CHK own load | own LOAD E9[loading] onload M DCL
 CHK own load inline | own LOAD M DCL
-CHK static closed then open | LOAD
+CHK static closed then open | -
 CHK static closed twice | DCL load LOAD
 CHK written module | first module written during parse classic after open closed written after open | loads 1
 CHK end

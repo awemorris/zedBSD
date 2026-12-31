@@ -39,7 +39,7 @@ static int call_function(struct wgsl_checker *checker, uint32_t node, uint32_t f
 static int call_bitcast(struct wgsl_checker *checker, uint32_t node);
 static int call_bitcast_target(struct wgsl_checker *checker, uint32_t list, uint32_t *type, uint32_t *kind, uint32_t *rows);
 static int call_bitcast_source(struct wgsl_checker *checker, uint32_t node, uint32_t argument, uint32_t kind, uint32_t rows, uint32_t *taken_kind);
-static int call_bitcast_value(struct wgsl_checker *checker, uint32_t node, uint32_t argument, uint32_t type, uint32_t from, uint32_t to, uint32_t rows, uint32_t *made);
+static int call_bitcast_constant(struct wgsl_checker *checker, uint32_t node, uint32_t argument, uint32_t type, uint32_t *made);
 static uint32_t call_count(const struct wgsl_module *module, uint32_t first);
 
 /*
@@ -310,7 +310,7 @@ call_bitcast(
 
 	/* A constant argument that is evaluated gives a value. */
 	stage = checker->checked->node_stages[argument];
-	status = call_bitcast_value(checker, node, argument, type, taken, kind, rows, &made);
+	status = call_bitcast_constant(checker, node, argument, type, &made);
 	if (status != 0)
 		return status;
 	wgsl_expression_give(checker, node, type, (enum wgsl_stage)stage, made);
@@ -416,22 +416,15 @@ call_bitcast_source(
 
 /* Gives the value of a bitcast of a constant, or 0 when there is none. */
 static int
-call_bitcast_value(
+call_bitcast_constant(
 	struct wgsl_checker *checker,
 	uint32_t node,
 	uint32_t argument,
 	uint32_t type,
-	uint32_t from,
-	uint32_t to,
-	uint32_t rows,
 	uint32_t *made)
 {
-	union wgsl_slot slots[CALL_COMPONENTS];
-	union wgsl_slot slot;
 	const char *why;
 	uint32_t number;
-	uint32_t index;
-	uint32_t bits;
 	int quiet;
 	int status;
 
@@ -441,22 +434,68 @@ call_bitcast_value(
 	number = checker->checked->node_constants[argument];
 	if (checker->checked->node_stages[argument] != WGSL_STAGE_CONST || quiet != 0 || number == 0U)
 		return 0;
-
-	/* Each component's bits are read as the new kind; the same kind keeps its value. */
 	why = NULL;
+	status = wgsl_call_bitcast_value(&checker->checked->values, &checker->checked->types, number, type, made, &why);
+	if (status != 0)
+		return wgsl_check_made(checker, node, status, why);
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/*
+ * Makes the value of a scalar's or a vector's bits read as a type of as many
+ * components; components of the same kind keep their values.
+ */
+int
+wgsl_call_bitcast_value(
+	struct wgsl_values *values,
+	const struct wgsl_types *types,
+	uint32_t argument,
+	uint32_t type,
+	uint32_t *number,
+	const char **why)
+{
+	const struct wgsl_value *value;
+	const struct wgsl_type *source;
+	const struct wgsl_type *target;
+	union wgsl_slot slots[CALL_COMPONENTS];
+	union wgsl_slot slot;
+	uint32_t from;
+	uint32_t to;
+	uint32_t rows;
+	uint32_t index;
+	uint32_t bits;
+	int status;
+
+	/* The kinds of the two, and how many components the type has. */
+	value = wgsl_value_at(values, argument);
+	source = wgsl_type_at(types, value->type);
+	from = source->kind;
+	if (source->kind == WGSL_TYPE_VECTOR)
+		from = source->element;
+	target = wgsl_type_at(types, type);
+	to = target->kind;
+	rows = 1U;
+	if (target->kind == WGSL_TYPE_VECTOR) {
+		to = target->element;
+		rows = target->count;
+	}
+
+	/* Each component's bits are read as the new kind. */
 	for (index = 0; index < rows; index++) {
-		slot = wgsl_value_slot(&checker->checked->values, number, index);
+		slot = wgsl_value_slot(values, argument, index);
 		slots[index] = slot;
 		if (from == to)
 			continue;
 		bits = wgsl_scalar_bits(from, slot);
-		status = wgsl_scalar_from_bits(to, bits, &slots[index], &why);
+		status = wgsl_scalar_from_bits(to, bits, &slots[index], why);
 		if (status != 0)
-			return wgsl_check_made(checker, node, status, why);
+			return status;
 	}
-	status = wgsl_value_make(&checker->checked->values, &checker->checked->types, type, slots, made, &why);
+	status = wgsl_value_make(values, types, type, slots, number, why);
 	if (status != 0)
-		return wgsl_check_made(checker, node, status, why);
+		return status;
 
 	/* Succeeded: the value. */
 	return 0;

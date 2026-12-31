@@ -19,6 +19,7 @@
 #include "wgsl/emit-internal.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 
 /* The name of the one function a module has. */
@@ -29,6 +30,9 @@
 
 /* The most values a built-in value of an array has. */
 #define STAGE_SAMPLE_WORDS	1U
+
+/* The text of the refusal of a workgroup of more invocations than 32 bits count. */
+#define STAGE_WORKGROUP_TOO_LARGE	"the workgroup has more invocations than a u32 counts"
 
 /* The SPIR-V built-in number of each built-in value; position is chosen by the stage. */
 static const uint32_t stage_builtins[WGSL_IO_COUNT] = {
@@ -184,7 +188,7 @@ wgsl_emit_outputs(
 
 	/* The validation lets only a function that returns a value have outputs. */
 	if (emitter->outputs.count != 0U && result == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* One variable for each value, and the write of its part of the result. */
 	emitter->output_variables = glsl_alloc(&emitter->arena, (emitter->outputs.count + 1U) * sizeof(uint32_t));
@@ -626,6 +630,7 @@ stage_workgroup_size(
 {
 	const struct wgsl_entry *entry;
 	union wgsl_slot slot;
+	uint64_t invocations;
 	uint32_t node;
 	uint32_t number;
 	uint32_t index;
@@ -638,13 +643,25 @@ stage_workgroup_size(
 		if (node == 0U)
 			continue;
 
-		/* An override's value comes with the pipeline, which is not translated yet. */
+		/* A constant's value is in the module, an override expression's was worked out. */
 		number = emitter->checked->node_constants[node];
-		if (emitter->checked->node_stages[node] != WGSL_STAGE_CONST || number == 0U)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-		slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+		if (number != 0U) {
+			slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+		} else {
+			number = emitter->overridden.numbers[node];
+			if (number == 0U)
+				wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
+			slot = wgsl_value_slot(&emitter->overridden.values, number, 0U);
+		}
 		emitter->size[index] = (uint32_t)slot.integer;
 	}
+
+	/* SPIR-V counts the invocations in 32 bits, far above any limit of WebGPU. */
+	invocations = (uint64_t)emitter->size[0] * emitter->size[1];
+	if (invocations <= UINT32_MAX)
+		invocations *= emitter->size[2];
+	if (invocations > UINT32_MAX)
+		wgsl_emit_refuse(emitter, EINVAL, STAGE_WORKGROUP_TOO_LARGE);
 }
 
 /* Writes one execution mode of main. */

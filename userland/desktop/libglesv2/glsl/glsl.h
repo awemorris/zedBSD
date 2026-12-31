@@ -387,6 +387,13 @@ struct glsl_binding {
 	unsigned location;
 };
 
+/*
+ * The uniform vectors of each stage and the varying vectors libGLESv2
+ * reports; the link of a web page's program holds the variables to them.
+ */
+#define GLSL_MAX_UNIFORM_VECTORS	256U
+#define GLSL_MAX_VARYING_VECTORS	15U
+
 /* A compiled shader; opaque outside the compiler. */
 struct glsl_shader;
 

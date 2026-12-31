@@ -47,7 +47,7 @@ static uint32_t sync_array_length(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t sync_uniform_load(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t sync_atomic(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
 static uint32_t sync_opcode(uint32_t name, uint32_t element);
-static uint32_t sync_count(const struct wgsl_emitter *emitter, uint32_t node);
+static uint32_t sync_count(struct wgsl_emitter *emitter, uint32_t node);
 static void sync_clear_whole(struct wgsl_emitter *emitter, uint32_t local);
 static void sync_clear_arrays(struct wgsl_emitter *emitter, uint32_t local);
 static void sync_clear_loop(struct wgsl_emitter *emitter, uint32_t local, uint32_t length);
@@ -217,7 +217,7 @@ sync_atomic(
 	wgsl_emit_path(emitter, argument, &path);
 	found = wgsl_type_at(&emitter->checked->types, path.type);
 	if (found->kind != WGSL_TYPE_ATOMIC)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	element = found->element;
 	type_id = wgsl_emit_type(emitter, element, WGSL_FORM_VALUE);
 
@@ -225,7 +225,7 @@ sync_atomic(
 	count = 0U;
 	for (argument = emitter->tree->nodes[argument].next; argument != 0U; argument = emitter->tree->nodes[argument].next) {
 		if (count >= SYNC_VALUES)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		values[count] = wgsl_emit_value(emitter, argument);
 		count++;
 	}
@@ -333,19 +333,23 @@ sync_opcode(
 /* The count of the elements of a workgroup variable that is an array, or 0 for one that is none. */
 static uint32_t
 sync_count(
-	const struct wgsl_emitter *emitter,
+	struct wgsl_emitter *emitter,
 	uint32_t node)
 {
 	const struct wgsl_type *found;
+	uint32_t store;
+	uint32_t length;
 
-	/* The variable's store type; its count was taken as fixed when the variable was declared. */
+	/* The variable's store type; its count is fixed or given by the overrides. */
 	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[node]);
-	found = wgsl_type_at(&emitter->checked->types, found->element);
+	store = found->element;
+	found = wgsl_type_at(&emitter->checked->types, store);
 	if (found->kind != WGSL_TYPE_ARRAY)
 		return 0U;
+	length = wgsl_emit_array_length(emitter, store);
 
 	/* Succeeded: the count. */
-	return found->count;
+	return length;
 }
 
 /* Writes the zeros of the variables that are no arrays, by the first invocation. */
@@ -605,7 +609,7 @@ sync_zero(
 		}
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 	wgsl_emit_leave(emitter);
 }

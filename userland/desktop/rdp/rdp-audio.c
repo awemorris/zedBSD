@@ -100,6 +100,8 @@ rdp_audio_create(
 	audio = (struct rdp_audio *)calloc(1U, sizeof(*audio));
 	if (audio == NULL)
 		return NULL;
+
+	/* The confirmations go to the session. */
 	audio->confirm = confirm;
 	audio->user = user;
 
@@ -122,6 +124,8 @@ rdp_audio_destroy(
 	/* The stream goes first, then the state. */
 	if (audio->stream != NULL)
 		kl_audio_stream_close(audio->stream);
+
+	/* Then the state. */
 	free(audio);
 }
 
@@ -172,6 +176,8 @@ rdp_audio_data(
 	/* A session without sound has no one to confirm the block to. */
 	if (audio == NULL)
 		return;
+
+	/* The confirmations are stamped from this time. */
 	audio->now_ms = now_ms;
 
 	/* Without a stream nothing plays, and the server must not wait for it. */
@@ -225,6 +231,8 @@ rdp_audio_close(
 		held = audio_held(audio);
 		if (held == 0U)
 			return;
+
+		/* Plays what is held. */
 		audio_start(audio);
 		if (audio->running == 0)
 			return;
@@ -257,6 +265,8 @@ rdp_audio_run(
 	/* Without a stream every block was confirmed as it came. */
 	if (audio == NULL || audio->stream == NULL)
 		return -1;
+
+	/* The confirmations are stamped from this time. */
 	audio->now_ms = now_ms;
 
 	/* Takes what the desktop told; a lost stream's sink goes on by itself. */
@@ -310,6 +320,8 @@ rdp_audio_run(
 		left = audio->waiting_since + AUDIO_START_WAIT_MS - now_ms;
 		if (left <= 0)
 			return AUDIO_RUN_MS;
+
+		/* The time left until the start. */
 		return (int)left;
 	}
 

@@ -359,6 +359,10 @@ grid_expand_repeats(
 	    !box->out_of_flow) ||
 	    (box->out_of_flow && box->style->offset[CSS_LEFT].unit != CSS_UNIT_AUTO &&
 	    box->style->offset[CSS_RIGHT].unit != CSS_UNIT_AUTO);
+
+	/* An aspect-ratio makes the width of a definite height (the one a container of an auto height is given by its ratio too). */
+	if (box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX)
+		definite = 1;
 	if (definite && !measuring)
 		available = box->width;
 	definite_width = available >= 0;

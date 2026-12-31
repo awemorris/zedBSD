@@ -41,6 +41,9 @@ const uint32_t *emit_load(const char *name, size_t *count);
 /* Whether lavapipe is there to run modules; a case that runs one asks this first. */
 int emit_with_device(void);
 
+/* A value the next translation gives the override of this name; a translation takes all given since the last. */
+void emit_setting(const char *name, double value);
+
 /*
  * Translates the entry point of this name of a source (NULL: the first), after
  * failing each of the translation's allocations once; 1 when translated, the
@@ -86,7 +89,13 @@ void emit_call_cases(void);
 void emit_value_cases(void);
 void emit_flow_cases(void);
 void emit_sync_cases(void);
+void emit_override_cases(void);
 void emit_sample_cases(void);
+void emit_texel_cases(void);
+void emit_whole_cases(void);
+
+/* Keeps a module in the directory spirv-val reads, under a name. */
+void emit_keep(const char *name, const uint32_t *words, size_t count);
 
 /*
  * Gives each translation the places wgsl_emit_bindings numbers, not those of

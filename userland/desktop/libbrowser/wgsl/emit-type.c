@@ -45,11 +45,11 @@ static uint32_t type_array(struct wgsl_emitter *emitter, uint32_t type, enum wgs
 static uint32_t type_laid_structure(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
 static uint32_t type_columns(struct wgsl_emitter *emitter, uint32_t type);
 static void type_member_layout(struct wgsl_emitter *emitter, uint32_t block, uint32_t index, uint32_t type, enum wgsl_form form, uint32_t offset);
-static int type_all_zero(struct wgsl_emitter *emitter, uint32_t number, uint32_t offset, uint64_t width);
-static uint32_t type_part(struct wgsl_emitter *emitter, uint32_t number, uint32_t type, uint32_t offset);
-static uint32_t type_vector_part(struct wgsl_emitter *emitter, uint32_t number, uint32_t component, uint32_t count, uint32_t offset);
-static uint32_t type_composite_part(struct wgsl_emitter *emitter, uint32_t number, uint32_t type, uint32_t offset);
-static uint32_t type_scalar_part(struct wgsl_emitter *emitter, uint32_t number, uint32_t kind, uint32_t offset);
+static int type_all_zero(const struct wgsl_values *values, uint32_t number, uint32_t offset, uint64_t width);
+static uint32_t type_part(struct wgsl_emitter *emitter, const struct wgsl_values *values, uint32_t number, uint32_t type, uint32_t offset);
+static uint32_t type_vector_part(struct wgsl_emitter *emitter, const struct wgsl_values *values, uint32_t number, uint32_t component, uint32_t count, uint32_t offset);
+static uint32_t type_composite_part(struct wgsl_emitter *emitter, const struct wgsl_values *values, uint32_t number, uint32_t type, uint32_t offset);
+static uint32_t type_scalar_part(struct wgsl_emitter *emitter, const struct wgsl_values *values, uint32_t number, uint32_t kind, uint32_t offset);
 
 /*
  * Gives the id of a WGSL type in a form: a value's, one laid out in a uniform
@@ -94,7 +94,7 @@ wgsl_emit_type(
 	case WGSL_TYPE_ATOMIC:
 		/* An atomic of a buffer or of the workgroup is its integer. */
 		if (form != WGSL_FORM_STORAGE && form != WGSL_FORM_WORKGROUP)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		id = type_scalar(emitter, found->element);
 		break;
 	case WGSL_TYPE_VECTOR:
@@ -130,7 +130,7 @@ wgsl_emit_type(
 			id = type_laid_structure(emitter, type, form);
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 	emitter->types[form][type] = id;
 	wgsl_emit_leave(emitter);
@@ -165,8 +165,8 @@ wgsl_emit_vector_type(
 }
 
 /*
- * Gives the count of an array's elements; only a count known when the shader
- * is made is translated so far.
+ * Gives the count of an array's elements: one known when the shader is made,
+ * or the one the overrides give; a runtime-sized array has none here.
  */
 uint32_t
 wgsl_emit_array_length(
@@ -174,14 +174,24 @@ wgsl_emit_array_length(
 	uint32_t type)
 {
 	const struct wgsl_type *found;
+	union wgsl_slot slot;
+	uint32_t number;
 
-	/* An override's count and a runtime-sized array are not translated yet. */
+	/* A count known when the shader is made is in the type. */
 	found = wgsl_type_at(&emitter->checked->types, type);
-	if (found->kind != WGSL_TYPE_ARRAY || found->detail != WGSL_COUNT_FIXED)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	if (found->kind == WGSL_TYPE_ARRAY && found->detail == WGSL_COUNT_FIXED)
+		return found->count;
+
+	/* An override's count was worked out from the node the type names. */
+	number = 0U;
+	if (found->kind == WGSL_TYPE_ARRAY && found->detail == WGSL_COUNT_OVERRIDE)
+		number = emitter->overridden.numbers[found->count];
+	if (number == 0U)
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
+	slot = wgsl_value_slot(&emitter->overridden.values, number, 0U);
 
 	/* Succeeded: the count. */
-	return found->count;
+	return (uint32_t)slot.integer;
 }
 
 /*
@@ -348,8 +358,31 @@ wgsl_emit_constant(
 	if (value->first == WGSL_VALUE_ZERO)
 		id = wgsl_emit_zero(emitter, type);
 	else
-		id = type_part(emitter, number, type, 0U);
+		id = type_part(emitter, &emitter->checked->values, number, type, 0U);
 	emitter->constants[number] = id;
+
+	/* Succeeded: the constant. */
+	return id;
+}
+
+/*
+ * Gives the id of the constant of a value the overrides made, of the value's
+ * type; the module declares each constant once.
+ */
+uint32_t
+wgsl_emit_override_constant(
+	struct wgsl_emitter *emitter,
+	uint32_t number)
+{
+	const struct wgsl_value *value;
+	uint32_t id;
+
+	/* A value that is all zero has no scalars to walk. */
+	value = wgsl_value_at(&emitter->overridden.values, number);
+	if (value->first == WGSL_VALUE_ZERO)
+		id = wgsl_emit_zero(emitter, value->type);
+	else
+		id = type_part(emitter, &emitter->overridden.values, number, value->type, 0U);
 
 	/* Succeeded: the constant. */
 	return id;
@@ -799,7 +832,7 @@ wgsl_emit_width(
 /* Whether every scalar of a part of a value has all its bits zero. */
 static int
 type_all_zero(
-	struct wgsl_emitter *emitter,
+	const struct wgsl_values *values,
 	uint32_t number,
 	uint32_t offset,
 	uint64_t width)
@@ -809,7 +842,7 @@ type_all_zero(
 
 	/* -0.0 has a bit set, so it is not zero. */
 	for (index = 0U; index < width; index++) {
-		slot = wgsl_value_slot(&emitter->checked->values, number, offset + (uint32_t)index);
+		slot = wgsl_value_slot(values, number, offset + (uint32_t)index);
 		if (slot.integer != 0)
 			return 0;
 	}
@@ -822,6 +855,7 @@ type_all_zero(
 static uint32_t
 type_part(
 	struct wgsl_emitter *emitter,
+	const struct wgsl_values *values,
 	uint32_t number,
 	uint32_t type,
 	uint32_t offset)
@@ -837,13 +871,13 @@ type_part(
 	case WGSL_TYPE_I32:
 	case WGSL_TYPE_U32:
 	case WGSL_TYPE_F32:
-		id = type_scalar_part(emitter, number, found->kind, offset);
+		id = type_scalar_part(emitter, values, number, found->kind, offset);
 		break;
 	case WGSL_TYPE_VECTOR:
-		id = type_vector_part(emitter, number, found->element, found->count, offset);
+		id = type_vector_part(emitter, values, number, found->element, found->count, offset);
 		break;
 	default:
-		id = type_composite_part(emitter, number, type, offset);
+		id = type_composite_part(emitter, values, number, type, offset);
 		break;
 	}
 	wgsl_emit_leave(emitter);
@@ -856,6 +890,7 @@ type_part(
 static uint32_t
 type_vector_part(
 	struct wgsl_emitter *emitter,
+	const struct wgsl_values *values,
 	uint32_t number,
 	uint32_t component,
 	uint32_t count,
@@ -872,7 +907,7 @@ type_vector_part(
 	type_id = wgsl_emit_vector_type(emitter, component, count);
 
 	/* All zero is the null of the vector. */
-	zero = type_all_zero(emitter, number, offset, count);
+	zero = type_all_zero(values, number, offset, count);
 	if (zero != 0) {
 		operands[0] = type_id;
 		operands[1] = 0U;
@@ -882,7 +917,7 @@ type_vector_part(
 
 	/* Each component, then the composite of them. */
 	for (index = 0U; index < count; index++)
-		parts[index] = type_scalar_part(emitter, number, component, offset + index);
+		parts[index] = type_scalar_part(emitter, values, number, component, offset + index);
 	id = glsl_module_composite(&emitter->module, type_id, parts, count);
 
 	/* Succeeded: the vector. */
@@ -893,6 +928,7 @@ type_vector_part(
 static uint32_t
 type_composite_part(
 	struct wgsl_emitter *emitter,
+	const struct wgsl_values *values,
 	uint32_t number,
 	uint32_t type,
 	uint32_t offset)
@@ -911,7 +947,7 @@ type_composite_part(
 
 	/* All zero is the null of the type. */
 	width = wgsl_emit_width(emitter, type);
-	zero = type_all_zero(emitter, number, offset, width);
+	zero = type_all_zero(values, number, offset, width);
 	if (zero != 0) {
 		id = wgsl_emit_zero(emitter, type);
 		return id;
@@ -933,15 +969,15 @@ type_composite_part(
 	at = offset;
 	for (index = 0U; index < count; index++) {
 		if (found->kind == WGSL_TYPE_MATRIX) {
-			parts[index] = type_vector_part(emitter, number, found->element, found->detail, at);
+			parts[index] = type_vector_part(emitter, values, number, found->element, found->detail, at);
 			at += found->detail;
 		} else if (found->kind == WGSL_TYPE_ARRAY) {
-			parts[index] = type_part(emitter, number, found->element, at);
+			parts[index] = type_part(emitter, values, number, found->element, at);
 			element_width = wgsl_emit_width(emitter, found->element);
 			at += (uint32_t)element_width;
 		} else {
 			member = wgsl_member_at(&emitter->checked->types, type, index);
-			parts[index] = type_part(emitter, number, member->type, at);
+			parts[index] = type_part(emitter, values, number, member->type, at);
 			element_width = wgsl_emit_width(emitter, member->type);
 			at += (uint32_t)element_width;
 		}
@@ -956,6 +992,7 @@ type_composite_part(
 static uint32_t
 type_scalar_part(
 	struct wgsl_emitter *emitter,
+	const struct wgsl_values *values,
 	uint32_t number,
 	uint32_t kind,
 	uint32_t offset)
@@ -967,7 +1004,7 @@ type_scalar_part(
 	int truth;
 
 	/* The scalar's bits, as the type holds them. */
-	slot = wgsl_value_slot(&emitter->checked->values, number, offset);
+	slot = wgsl_value_slot(values, number, offset);
 	if (kind == WGSL_TYPE_BOOL) {
 		truth = 0;
 		if (slot.integer != 0)

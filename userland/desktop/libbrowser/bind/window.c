@@ -496,6 +496,7 @@ bind_window_create(
 	made->next_own_timer_id = 1;
 	made->next_animation_id = 1;
 	made->next_own_animation_id = 1;
+	made->reveal_due = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
@@ -979,6 +980,10 @@ window_visibility_update(
 	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
 	if (hidden && leaving)
 		window->unload_depth--;
+
+	/* A document that waited hidden for its first rendering update has one now. */
+	if (!hidden)
+		bind_window_reveal_request(window);
 	return status;
 }
 
@@ -5805,6 +5810,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->declared_policy);
+	bind_window_release_text_target(window);
 	free(window->worker_url);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
@@ -5887,6 +5893,7 @@ window_trace(
 	vm_heap_visit(heap, &window->transition_hook);
 	vm_heap_visit(heap, &window->media_hook);
 	vm_heap_visit(heap, &window->video_frame_hook);
+	vm_heap_visit(heap, &window->rendering_end);
 	vm_heap_visit(heap, &window->canvas_noted);
 	vm_heap_visit(heap, &window->canvas_hook);
 	vm_heap_visit(heap, &window->object_url_reader);
@@ -5915,6 +5922,7 @@ window_trace(
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);
 	vm_heap_visit(heap, &window->joint_hook);
+	vm_heap_visit(heap, &window->page_hook);
 	vm_heap_visit(heap, &window->event_is_trusted);
 	bind_remote_trace(heap, window);
 	vm_heap_visit(heap, &window->listeners);

@@ -19,6 +19,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int shape_mix_path_pair(const struct css_shape *a, const struct css_shape *b);
+static int shape_mix_as_shapes(const struct css_shape *a, const struct css_shape *b, float zoom, struct css_shape *shapes, struct css_shape_command **commands);
+static int shape_mix_as_shape(const struct css_shape *shape, float zoom, struct css_shape *out, struct css_shape_command **commands);
+static int shape_mix_flag(int a, int b, float share);
 static struct css_length shape_mix_zero(void);
 static int shape_mix_length(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int add, int nonnegative, struct css_length *out);
 static int shape_mix_command(struct css_calc_holder *holder, const struct css_shape_command *ca, const struct css_shape_command *cb, float share, int add, struct css_shape_command *out);
@@ -37,10 +41,26 @@ css_shape_mixable(
 {
 	const struct css_shape_command *ca;
 	const struct css_shape_command *cb;
+	struct css_shape shapes[2];
+	struct css_shape_command *commands[2];
 	unsigned index;
 	unsigned ctrl;
 	int compatible;
 	int axis;
+	int pair;
+	int error;
+
+	/* A path() mixes with shape() as the shape() of its commands (with no memory, not at all); it never adds. */
+	pair = shape_mix_path_pair(a, b);
+	if (pair && !add) {
+		error = shape_mix_as_shapes(a, b, 1.0f, shapes, commands);
+		if (error != 0)
+			return 0;
+		compatible = css_shape_mixable(&shapes[0], &shapes[1], 0);
+		free(commands[0]);
+		free(commands[1]);
+		return compatible;
+	}
 
 	/* Neither none, and of one kind and box. */
 	if (a == NULL || b == NULL || a->kind != b->kind || a->box != b->box)
@@ -105,13 +125,28 @@ css_shape_mix(
 	struct css_shape *out,
 	struct css_shape_room *room)
 {
+	struct css_shape shapes[2];
+	struct css_shape_command *commands[2];
 	struct css_length zero;
 	size_t length;
 	unsigned index;
 	int mixable;
 	int ok;
 	int axis;
+	int pair;
 	int error;
+
+	/* A path() and a shape() mix as two shape()s, into a shape(). */
+	pair = shape_mix_path_pair(a, b);
+	if (pair && !add) {
+		error = shape_mix_as_shapes(a, b, room->zoom > 0.0f ? room->zoom : 1.0f, shapes, commands);
+		if (error != 0)
+			return error;
+		error = css_shape_mix(holder, &shapes[0], &shapes[1], share, 0, out, room);
+		free(commands[0]);
+		free(commands[1]);
+		return error;
+	}
 
 	/* Only a pair that mixes. */
 	mixable = css_shape_mixable(a, b, add);
@@ -191,10 +226,14 @@ void
 css_shape_room_free(
 	struct css_shape_room *room)
 {
+	float zoom;
+
+	zoom = room->zoom;
 	free(room->points);
 	free(room->commands);
 	free(room->path_data);
 	memset(room, 0, sizeof(*room));
+	room->zoom = zoom;
 }
 
 /*
@@ -236,6 +275,92 @@ css_shape_same(
 		return a->path_data == b->path_data;
 	differ = strcmp(a->path_data, b->path_data);
 	return differ == 0;
+}
+
+/* Whether one of two shapes is a path() (kept as a polygon of the rectangle around it) and the other a shape(). */
+static int
+shape_mix_path_pair(
+	const struct css_shape *a,
+	const struct css_shape *b)
+{
+	if (a == NULL || b == NULL)
+		return 0;
+	if (a->kind == CSS_SHAPE_POLYGON && a->path_data != NULL)
+		return b->kind == CSS_SHAPE_PATH;
+	if (b->kind == CSS_SHAPE_POLYGON && b->path_data != NULL)
+		return a->kind == CSS_SHAPE_PATH;
+	return 0;
+}
+
+/* Gives both shapes of such a pair as shape()s; the commands made are the caller's to free.  EINVAL or ENOMEM. */
+static int
+shape_mix_as_shapes(
+	const struct css_shape *a,
+	const struct css_shape *b,
+	float zoom,
+	struct css_shape *shapes,
+	struct css_shape_command **commands)
+{
+	int error;
+
+	commands[1] = NULL;
+	error = shape_mix_as_shape(a, zoom, &shapes[0], &commands[0]);
+	if (error != 0)
+		return error;
+	error = shape_mix_as_shape(b, zoom, &shapes[1], &commands[1]);
+	if (error != 0) {
+		free(commands[0]);
+		commands[0] = NULL;
+		return error;
+	}
+
+	/* Succeeded: two shape()s. */
+	return 0;
+}
+
+/* Gives a shape as it is, or a path() as the shape() of its commands (its fill rule and box kept). */
+static int
+shape_mix_as_shape(
+	const struct css_shape *shape,
+	float zoom,
+	struct css_shape *out,
+	struct css_shape_command **commands)
+{
+	int error;
+
+	*commands = NULL;
+	memcpy(out, shape, sizeof(*out));
+	if (shape->kind != CSS_SHAPE_POLYGON)
+		return 0;
+
+	/* The rectangle around the path() and its radius are left out. */
+	out->kind = CSS_SHAPE_PATH;
+	out->path_data = NULL;
+	out->points = NULL;
+	out->point_count = 0U;
+	out->rounded = 0;
+	memset(out->round, 0, sizeof(out->round));
+	error = css_offset_path_commands(shape->path_data, zoom, out->from, commands, &out->command_count);
+	if (error != 0)
+		return error;
+	out->commands = *commands;
+
+	/* Succeeded: the path() is a shape(). */
+	return 0;
+}
+
+/* A flag of an arc (large, or clockwise): the ends' own at the ends and past them, set if either is set between them. */
+static int
+shape_mix_flag(
+	int a,
+	int b,
+	float share)
+{
+	if (share <= 0.0f)
+		return a;
+	if (share >= 1.0f)
+		return b;
+	return a != 0 || b != 0;
 }
 
 /* The length of zero pixels. */
@@ -385,8 +510,8 @@ shape_mix_command(
 			rb = axis < (int)cb->radii ? &cb->radius[axis] : &cb->radius[0];
 			ok = shape_mix_length(holder, ra, rb, share, add, 0, &out->radius[axis]);
 		}
-		out->sweep = share < 0.5f ? ca->sweep : cb->sweep;
-		out->large = share < 0.5f ? ca->large : cb->large;
+		out->sweep = shape_mix_flag(ca->sweep, cb->sweep, share);
+		out->large = shape_mix_flag(ca->large, cb->large, share);
 		out->rotate = add ? ca->rotate + cb->rotate : ca->rotate + (cb->rotate - ca->rotate) * share;
 		break;
 	default:

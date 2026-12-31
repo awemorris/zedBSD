@@ -28,6 +28,7 @@ static void statement_one(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_let(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_pointer(struct wgsl_emitter *emitter, uint32_t node);
 static int statement_is_pointer(const struct wgsl_emitter *emitter, uint32_t type);
+static int statement_is_handle(const struct wgsl_emitter *emitter, uint32_t type);
 static void statement_assign(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_compound(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_step(struct wgsl_emitter *emitter, uint32_t node);
@@ -161,7 +162,7 @@ statement_one(
 		wgsl_emit_discard(emitter);
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 }
 
@@ -220,6 +221,25 @@ statement_is_pointer(
 	return 0;
 }
 
+/* Whether a type is a texture or a sampler, or the memory of one. */
+static int
+statement_is_handle(
+	const struct wgsl_emitter *emitter,
+	uint32_t type)
+{
+	const struct wgsl_type *found;
+
+	/* A variable's name is a reference in the handle space. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	if (found->kind == WGSL_TYPE_REFERENCE)
+		found = wgsl_type_at(&emitter->checked->types, found->element);
+	if (found->kind < WGSL_TYPE_SAMPLER)
+		return 0;
+
+	/* Succeeded: it is a handle. */
+	return 1;
+}
+
 /*
  * "_ = e" works out e and keeps nothing.  "a = e" makes the way into the left
  * side, then works out the right side, then writes it.
@@ -234,6 +254,7 @@ statement_assign(
 	uint32_t type;
 	uint32_t value;
 	int pointer;
+	int handle;
 
 	/* A discarded pointer has its indexes evaluated, and nothing to keep. */
 	statement = &emitter->tree->nodes[node];
@@ -245,6 +266,11 @@ statement_assign(
 			wgsl_emit_path(emitter, statement->b, path);
 			return;
 		}
+
+		/* A texture or a sampler is only its name, with nothing to compute. */
+		handle = statement_is_handle(emitter, type);
+		if (handle != 0)
+			return;
 
 		/* A value the check worked out has nothing to compute. */
 		if (emitter->checked->node_constants[statement->b] != 0U)

@@ -12,9 +12,10 @@
  * together, so each row of the entry point's bindings (emit-binding.c) that
  * names a texture becomes one variable of a sampled image in the
  * UniformConstant class: a texture with one of its samplers, or a texture
- * alone.  The image's Depth operand is 1 only where the sampler compares.
- * Storage and external textures are declared by the functions that load and
- * store them.
+ * alone.  The image's Depth operand is 1 only where the sampler compares.  A
+ * storage texture becomes a variable of an image of its format, read only or
+ * written only as its access says.  An external texture is a two-dimensional
+ * texture of f32 by the time a shader has it.
  *
  * textureSample and its kin and textureGather write their arguments here:
  * the picture of their texture and sampler, the coordinates with the layer of
@@ -41,6 +42,16 @@
 /* An image that is sampled, of no format said. */
 #define SAMPLE_SAMPLED			1U
 #define SAMPLE_FORMAT_UNKNOWN		0U
+
+/* An image that is read and written as texels. */
+#define SAMPLE_STORAGE			2U
+
+/* The capabilities of 1D storage images and of the storage formats beyond the basic ones. */
+#define SAMPLE_CAPABILITY_IMAGE_1D		44U
+#define SAMPLE_CAPABILITY_EXTENDED_FORMATS	49U
+
+/* What a storage texture of a format that is not available is refused with. */
+#define SAMPLE_FORMAT_REFUSED		"this storage texture needs a feature that is not available"
 
 /* The bounds WGSL holds a bias between. */
 #define SAMPLE_BIAS_LOW			(-16.0f)
@@ -69,16 +80,43 @@ struct sample_call {
 	uint32_t offset;		/* the constant offset, or 0 */
 };
 
+/* How one texel format of a storage texture is written in SPIR-V. */
+struct sample_format {
+	uint32_t format;		/* SPIR-V's Image Format, or 0 for none */
+	uint32_t component;		/* the WGSL kind of the texels */
+	int extended;			/* whether it needs StorageImageExtendedFormats */
+};
+
+/* By WGSL's texel format.  The table is constant, so any thread may read it. */
+static const struct sample_format sample_formats[WGSL_FORMAT_BGRA8UNORM + 1] = {
+	[WGSL_FORMAT_RGBA8UNORM] = { 4U, WGSL_TYPE_F32, 0 },
+	[WGSL_FORMAT_RGBA8SNORM] = { 5U, WGSL_TYPE_F32, 0 },
+	[WGSL_FORMAT_RGBA8UINT] = { 32U, WGSL_TYPE_U32, 0 },
+	[WGSL_FORMAT_RGBA8SINT] = { 23U, WGSL_TYPE_I32, 0 },
+	[WGSL_FORMAT_RGBA16UINT] = { 31U, WGSL_TYPE_U32, 0 },
+	[WGSL_FORMAT_RGBA16SINT] = { 22U, WGSL_TYPE_I32, 0 },
+	[WGSL_FORMAT_RGBA16FLOAT] = { 2U, WGSL_TYPE_F32, 0 },
+	[WGSL_FORMAT_R32UINT] = { 33U, WGSL_TYPE_U32, 0 },
+	[WGSL_FORMAT_R32SINT] = { 24U, WGSL_TYPE_I32, 0 },
+	[WGSL_FORMAT_R32FLOAT] = { 3U, WGSL_TYPE_F32, 0 },
+	[WGSL_FORMAT_RG32UINT] = { 35U, WGSL_TYPE_U32, 1 },
+	[WGSL_FORMAT_RG32SINT] = { 25U, WGSL_TYPE_I32, 1 },
+	[WGSL_FORMAT_RG32FLOAT] = { 6U, WGSL_TYPE_F32, 1 },
+	[WGSL_FORMAT_RGBA32UINT] = { 30U, WGSL_TYPE_U32, 0 },
+	[WGSL_FORMAT_RGBA32SINT] = { 21U, WGSL_TYPE_I32, 0 },
+	[WGSL_FORMAT_RGBA32FLOAT] = { 1U, WGSL_TYPE_F32, 0 }
+};
+
 static void sample_declare(struct wgsl_emitter *emitter, const struct wgsl_binding *row);
+static uint32_t sample_variable(struct wgsl_emitter *emitter, uint32_t type_id, const struct wgsl_binding *binding);
+static void sample_storage(struct wgsl_emitter *emitter, struct wgsl_picture *picture, const struct wgsl_type *texture);
 static const struct wgsl_binding *sample_binding(const struct wgsl_emitter *emitter, const struct wgsl_binding *row);
 static uint32_t sample_image_type(struct wgsl_emitter *emitter, const struct wgsl_type *texture, int compares);
-static void sample_capability(struct wgsl_emitter *emitter, uint32_t capability, unsigned *declared);
 static const struct wgsl_type *sample_store(const struct wgsl_emitter *emitter, uint32_t type);
 static int sample_compares(const struct wgsl_emitter *emitter, uint32_t sampler);
 static void sample_arguments(struct wgsl_emitter *emitter, uint32_t node, struct sample_call *call);
 static void sample_own(struct wgsl_emitter *emitter, uint32_t argument, struct sample_call *call);
 static uint32_t sample_component(struct wgsl_emitter *emitter, uint32_t node);
-static uint32_t sample_handle(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t sample_float(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t sample_colour(struct wgsl_emitter *emitter, const struct sample_call *call);
 static uint32_t sample_reference(struct wgsl_emitter *emitter, const struct sample_call *call);
@@ -252,6 +290,50 @@ wgsl_emit_coordinates(
 	return id;
 }
 
+/*
+ * Gives the image of a picture, loaded anew: a storage texture's own, or the
+ * one inside a sampled image.
+ */
+uint32_t
+wgsl_emit_image(
+	struct wgsl_emitter *emitter,
+	const struct wgsl_picture *picture)
+{
+	uint32_t sampled;
+	uint32_t image;
+
+	/* A storage texture's variable is the image. */
+	if (picture->sampled == 0U) {
+		image = wgsl_emit_op(emitter, SPV_OP_LOAD, picture->image, &picture->variable, 1U);
+		return image;
+	}
+
+	/* A sampled image holds it. */
+	sampled = sample_load(emitter, picture);
+	image = wgsl_emit_op(emitter, SPV_OP_IMAGE, picture->image, &sampled, 1U);
+
+	/* Succeeded: the image. */
+	return image;
+}
+
+/*
+ * Declares a capability once, the flag saying whether it is declared.
+ */
+void
+wgsl_emit_capability(
+	struct wgsl_emitter *emitter,
+	uint32_t capability,
+	unsigned *declared)
+{
+	/* Only once. */
+	if (*declared != 0U)
+		return;
+	*declared = 1U;
+
+	/* OpCapability. */
+	glsl_words_add(&emitter->module, &emitter->module.capabilities, SPV_OP_CAPABILITY, &capability, 1U);
+}
+
 /* Declares the variable of one row, when it is a texture that this file declares. */
 static void
 sample_declare(
@@ -263,8 +345,6 @@ sample_declare(
 	const struct wgsl_type *texture;
 	struct wgsl_picture *picture;
 	uint32_t operands[3];
-	uint32_t pointer;
-	uint32_t id;
 	int compares;
 
 	/* A buffer is declared by emit-resource.c. */
@@ -272,18 +352,30 @@ sample_declare(
 	if (reference->count != (uint32_t)WGSL_SPACE_HANDLE)
 		return;
 	texture = wgsl_type_at(&emitter->checked->types, reference->element);
-	if (texture->kind == WGSL_TYPE_TEXTURE_STORAGE || texture->kind == WGSL_TYPE_TEXTURE_EXTERNAL)
-		return;
 
 	/* Where the caller put it. */
 	binding = sample_binding(emitter, row);
 	if (binding == NULL)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNBOUND);
 
-	/* The types of the image and of the image with its sampler. */
+	/* The picture of the row. */
 	picture = &emitter->pictures[emitter->picture_count];
 	picture->texture = row->variable;
 	picture->sampler = row->sampler;
+
+	/* A storage texture is an image without a sampler. */
+	if (texture->kind == WGSL_TYPE_TEXTURE_STORAGE) {
+		sample_storage(emitter, picture, texture);
+		picture->variable = sample_variable(emitter, picture->image, binding);
+		if (texture->count == (uint32_t)WGSL_ACCESS_READ)
+			glsl_module_decorate(&emitter->module, picture->variable, SPV_DECORATION_NON_WRITABLE, NULL, 0U);
+		if (texture->count == (uint32_t)WGSL_ACCESS_WRITE)
+			glsl_module_decorate(&emitter->module, picture->variable, SPV_DECORATION_NON_READABLE, NULL, 0U);
+		emitter->picture_count++;
+		return;
+	}
+
+	/* The types of the image and of the image with its sampler. */
 	compares = sample_compares(emitter, row->sampler);
 	picture->image = sample_image_type(emitter, texture, compares);
 	operands[0] = 0U;
@@ -291,16 +383,83 @@ sample_declare(
 	picture->sampled = glsl_module_declare(&emitter->module, SPV_OP_TYPE_SAMPLED_IMAGE, operands, 2U, 0);
 
 	/* The variable of the two together, at its place. */
-	pointer = wgsl_emit_pointer_type(emitter, SPV_STORAGE_UNIFORM_CONSTANT, picture->sampled);
+	picture->variable = sample_variable(emitter, picture->sampled, binding);
+	emitter->picture_count++;
+}
+
+/* Declares a UniformConstant variable of a type at its set and binding. */
+static uint32_t
+sample_variable(
+	struct wgsl_emitter *emitter,
+	uint32_t type_id,
+	const struct wgsl_binding *binding)
+{
+	uint32_t operands[3];
+	uint32_t pointer;
+	uint32_t id;
+
+	/* OpVariable. */
+	pointer = wgsl_emit_pointer_type(emitter, SPV_STORAGE_UNIFORM_CONSTANT, type_id);
 	id = glsl_module_id(&emitter->module);
 	operands[0] = pointer;
 	operands[1] = id;
 	operands[2] = SPV_STORAGE_UNIFORM_CONSTANT;
 	glsl_words_add(&emitter->module, &emitter->module.globals, SPV_OP_VARIABLE, operands, 3U);
+
+	/* Its place. */
 	glsl_module_decorate(&emitter->module, id, SPV_DECORATION_DESCRIPTOR_SET, &binding->set, 1U);
 	glsl_module_decorate(&emitter->module, id, SPV_DECORATION_BINDING, &binding->binding, 1U);
-	picture->variable = id;
-	emitter->picture_count++;
+
+	/* Succeeded: the variable. */
+	return id;
+}
+
+/* Declares the image type of a storage texture, with its capabilities. */
+static void
+sample_storage(
+	struct wgsl_emitter *emitter,
+	struct wgsl_picture *picture,
+	const struct wgsl_type *texture)
+{
+	const struct sample_format *format;
+	uint32_t operands[SAMPLE_IMAGE_TYPE_OPERANDS];
+	uint32_t component_id;
+	uint32_t dimension;
+	uint32_t arrayed;
+	uint32_t dim;
+
+	/* bgra8unorm and what has no Image Format need a feature this browser has not. */
+	format = &sample_formats[texture->detail >> WGSL_TEXTURE_FORMAT_SHIFT];
+	if (format->format == 0U)
+		wgsl_emit_refuse(emitter, ENOTSUP, SAMPLE_FORMAT_REFUSED);
+	if (format->extended != 0)
+		wgsl_emit_capability(emitter, SAMPLE_CAPABILITY_EXTENDED_FORMATS, &emitter->extended_formats);
+
+	/* The dimension: 1d, 2d, 2d array or 3d. */
+	dimension = texture->detail & ((1U << WGSL_TEXTURE_FORMAT_SHIFT) - 1U);
+	arrayed = 0U;
+	dim = SAMPLE_DIM_2D;
+	if (dimension == WGSL_DIMENSION_1D) {
+		dim = SAMPLE_DIM_1D;
+		wgsl_emit_capability(emitter, SAMPLE_CAPABILITY_IMAGE_1D, &emitter->image_1d);
+	}
+	if (dimension == WGSL_DIMENSION_2D_ARRAY)
+		arrayed = 1U;
+	if (dimension == WGSL_DIMENSION_3D)
+		dim = SAMPLE_DIM_3D;
+
+	/* OpTypeImage of texels of the format, not a sampled one. */
+	component_id = wgsl_emit_type(emitter, format->component, WGSL_FORM_VALUE);
+	operands[0] = 0U;
+	operands[1] = component_id;
+	operands[2] = dim;
+	operands[3] = 0U;
+	operands[4] = arrayed;
+	operands[5] = 0U;
+	operands[6] = SAMPLE_STORAGE;
+	operands[7] = format->format;
+	picture->image = glsl_module_declare(&emitter->module, SPV_OP_TYPE_IMAGE, operands, SAMPLE_IMAGE_TYPE_OPERANDS, 0);
+	picture->sampled = 0U;
 }
 
 /* The place the request gives a row's texture with its sampler, or NULL. */
@@ -323,7 +482,7 @@ sample_binding(
 	return NULL;
 }
 
-/* Declares the image type of a sampled, multisampled or depth texture, with its capabilities. */
+/* Declares the image type of a sampled, multisampled, depth or external texture, with its capabilities. */
 static uint32_t
 sample_image_type(
 	struct wgsl_emitter *emitter,
@@ -344,15 +503,19 @@ sample_image_type(
 	component = texture->element;
 	if (texture->kind == WGSL_TYPE_TEXTURE_DEPTH || texture->kind == WGSL_TYPE_TEXTURE_DEPTH_MULTISAMPLED)
 		component = WGSL_TYPE_F32;
+	if (texture->kind == WGSL_TYPE_TEXTURE_EXTERNAL)
+		component = WGSL_TYPE_F32;
 	component_id = wgsl_emit_type(emitter, component, WGSL_FORM_VALUE);
 
-	/* The dimension and whether it is an array of them. */
+	/* The dimension and whether it is an array of them; an external texture is a flat 2d one. */
 	dimension = texture->detail & ((1U << WGSL_TEXTURE_FORMAT_SHIFT) - 1U);
+	if (texture->kind == WGSL_TYPE_TEXTURE_EXTERNAL)
+		dimension = WGSL_DIMENSION_2D;
 	arrayed = 0U;
 	switch (dimension) {
 	case WGSL_DIMENSION_1D:
 		dim = SAMPLE_DIM_1D;
-		sample_capability(emitter, SPV_CAPABILITY_SAMPLED_1D, &emitter->module.sampled_1d);
+		wgsl_emit_capability(emitter, SPV_CAPABILITY_SAMPLED_1D, &emitter->module.sampled_1d);
 		break;
 	case WGSL_DIMENSION_2D_ARRAY:
 		dim = SAMPLE_DIM_2D;
@@ -367,7 +530,7 @@ sample_image_type(
 	case WGSL_DIMENSION_CUBE_ARRAY:
 		dim = SAMPLE_DIM_CUBE;
 		arrayed = 1U;
-		sample_capability(emitter, SPV_CAPABILITY_SAMPLED_CUBE_ARRAY, &emitter->module.sampled_cube_array);
+		wgsl_emit_capability(emitter, SPV_CAPABILITY_SAMPLED_CUBE_ARRAY, &emitter->module.sampled_cube_array);
 		break;
 	default:
 		dim = SAMPLE_DIM_2D;
@@ -395,22 +558,6 @@ sample_image_type(
 
 	/* Succeeded: the image's type. */
 	return id;
-}
-
-/* Declares a capability once. */
-static void
-sample_capability(
-	struct wgsl_emitter *emitter,
-	uint32_t capability,
-	unsigned *declared)
-{
-	/* Only once. */
-	if (*declared != 0U)
-		return;
-	*declared = 1U;
-
-	/* OpCapability. */
-	glsl_words_add(&emitter->module, &emitter->module.capabilities, SPV_OP_CAPABILITY, &capability, 1U);
 }
 
 /* The type a texture or a sampler expression is, through the reference to a variable of the module. */
@@ -482,13 +629,11 @@ sample_arguments(
 	}
 
 	/* The texture and the sampler are variables, and their picture is found. */
-	texture = sample_handle(emitter, argument);
+	texture = wgsl_emit_handle(emitter, argument);
 	argument = nodes[argument].next;
-	sampler = sample_handle(emitter, argument);
+	sampler = wgsl_emit_handle(emitter, argument);
 	argument = nodes[argument].next;
 	found = sample_store(emitter, emitter->checked->node_types[texture]);
-	if (found->kind == WGSL_TYPE_TEXTURE_EXTERNAL)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 	if (found->kind == WGSL_TYPE_TEXTURE_DEPTH) {
 		call->depth = 1;
 		if (call->name == WGSL_NAME_TEXTURE_GATHER)
@@ -554,7 +699,7 @@ sample_own(
 	if (argument == 0U)
 		return;
 	if (emitter->checked->node_constants[argument] == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	call->offset = wgsl_emit_value(emitter, argument);
 }
 
@@ -571,39 +716,12 @@ sample_component(
 	/* The component is from 0 to 3. */
 	number = emitter->checked->node_constants[node];
 	if (number == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
 	id = wgsl_emit_int(emitter, (int32_t)slot.integer);
 
 	/* Succeeded: the channel. */
 	return id;
-}
-
-/* The variable a texture or a sampler argument is: the variable named, or the parameter's. */
-static uint32_t
-sample_handle(
-	struct wgsl_emitter *emitter,
-	uint32_t node)
-{
-	uint32_t target;
-	uint32_t kind;
-
-	/* A handle is only ever a name. */
-	if (emitter->tree->nodes[node].kind != WGSL_NODE_NAME)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-	target = emitter->checked->names.targets[node];
-	if ((target & WGSL_TARGET_PREDECLARED) != 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-
-	/* A module variable is itself; a parameter is what the call of its function passed. */
-	kind = emitter->tree->nodes[target].kind;
-	if (kind == WGSL_NODE_VAR)
-		return target;
-	if (kind != WGSL_NODE_PARAMETER || emitter->handles[target] == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-
-	/* Succeeded: the variable. */
-	return emitter->handles[target];
 }
 
 /* The value of an argument as an f32. */
@@ -780,7 +898,7 @@ sample_clamped(
 	uint32_t id;
 
 	/* The size of level 0, as f32. */
-	sample_capability(emitter, SPV_CAPABILITY_IMAGE_QUERY, &emitter->module.image_query);
+	wgsl_emit_capability(emitter, SPV_CAPABILITY_IMAGE_QUERY, &emitter->module.image_query);
 	sampled = sample_load(emitter, call->picture);
 	image = wgsl_emit_op(emitter, SPV_OP_IMAGE, call->picture->image, &sampled, 1U);
 	size_type = wgsl_emit_vector_type(emitter, WGSL_TYPE_I32, 2U);

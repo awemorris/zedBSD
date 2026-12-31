@@ -35,7 +35,8 @@ BIND = os.path.join(ROOT, "userland", "desktop", "libbrowser", "bind")
 SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["OfflineAudioCompletionEvent", "AudioProcessingEvent"],
                         "BROWSER_WEBGL": ["WebGLRenderingContext", "WebGLObject", "WebGLBuffer", "WebGLShader", "WebGLProgram",
                                           "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat",
-                                          "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer"]}
+                                          "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer",
+                                          "WebGLContextEvent"]}
 
 
 def rows(path):

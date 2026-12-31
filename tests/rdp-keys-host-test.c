@@ -150,6 +150,8 @@ main(
 		return 1;
 	}
 
+
+	/* Succeeded: every check held. */
 	printf("rdp-keys: PASS\n");
 	return 0;
 }
@@ -181,6 +183,7 @@ test_japanese_keys(
 	size_t index;
 	int known;
 
+	/* Each of the six keys through the four tables. */
 	for (index = 0U; index < COUNT(japanese_keys); index++) {
 		key = &japanese_keys[index];
 
@@ -202,6 +205,8 @@ test_japanese_keys(
 		usage = rdpd_ps2_to_hid_usage(key->scancode, 0U);
 		if (usage != key->usage)
 			fail("rdpd/hid.c", key->name, key->scancode, usage, key->usage);
+
+		/* A release reports the same usage. */
 		usage = rdpd_ps2_to_hid_usage(key->scancode, RDP_KBD_FLAG_RELEASE);
 		if (usage != key->usage)
 			fail("rdpd/hid.c release", key->name, key->scancode, usage, key->usage);
@@ -229,6 +234,7 @@ test_extended_keys(
 	size_t state;
 	int known;
 
+	/* Each extended key typed with. */
 	for (index = 0U; index < COUNT(typed_extended_keys); index++) {
 		key = &typed_extended_keys[index];
 
@@ -238,6 +244,8 @@ test_extended_keys(
 		known = rdp_evdev_to_scancode(key->evdev, &scan, &flags);
 		if (known != 1 || scan != key->scancode || flags != RDP_KBD_FLAG_EXTENDED)
 			fail("rdp/input.c", key->name, key->evdev, scan, key->scancode);
+
+		/* The terminal's tab sends it the same way. */
 		scan = 0U;
 		flags = 0U;
 		known = rdp_tab_evdev_to_scancode(key->evdev, &scan, &flags);
@@ -250,6 +258,8 @@ test_extended_keys(
 			usage = rdpd_ps2_to_hid_usage(key->scancode, sent);
 			if (usage != key->usage)
 				fail("rdpd/hid.c", key->name, key->scancode, usage, key->usage);
+
+			/* The extended screen gets the same key. */
 			evdev = ps2_to_evdev(key->scancode, sent);
 			if (evdev != key->extended)
 				fail("netdisp.c", key->name, key->scancode, evdev, key->extended);
@@ -273,6 +283,7 @@ test_client_others(
 	int known;
 	int table;
 
+	/* Every code the clients' tables can be asked. */
 	for (code = 0U; code < 0x300U; code++) {
 		/* The six keys are checked by themselves. */
 		japanese = 0;
@@ -280,6 +291,8 @@ test_client_others(
 			if (japanese_keys[index].evdev == code)
 				japanese = 1;
 		}
+
+		/* A new key is left to its own check. */
 		if (japanese)
 			continue;
 
@@ -291,6 +304,8 @@ test_client_others(
 			want_known = 1;
 			want_scan = (uint16_t)code;
 		}
+
+		/* The extended keys keep their scancodes. */
 		for (index = 0U; index < COUNT(extended_keys); index++) {
 			if (extended_keys[index].evdev == code) {
 				want_known = 1;
@@ -307,6 +322,8 @@ test_client_others(
 				known = rdp_evdev_to_scancode(code, &scan, &flags);
 			else
 				known = rdp_tab_evdev_to_scancode(code, &scan, &flags);
+
+			/* Either table answers, and answers the same. */
 			if (known != want_known) {
 				fail("client", "known", code, (uint32_t)known, (uint32_t)want_known);
 			} else if (known != 0 && (scan != want_scan || flags != want_flags)) {
@@ -338,6 +355,7 @@ test_server_others(
 	int extended;
 	int japanese;
 
+	/* Every scancode both server tables can be asked. */
 	for (code = 0U; code <= 0xFFFFU; code++) {
 		/* The five scancodes that are new, without the extended flag. */
 		japanese = 0;
@@ -346,9 +364,12 @@ test_server_others(
 				japanese = 1;
 		}
 
+		/* With each set of key flags. */
 		for (set = 0U; set < COUNT(flag_sets); set++) {
 			flags = flag_sets[set];
-			extended = (flags & RDP_KBD_FLAG_EXTENDED) != 0U;
+			extended = 0;
+			if ((flags & RDP_KBD_FLAG_EXTENDED) != 0U)
+				extended = 1;
 
 			/* What the two tables gave. */
 			want_usage = 0U;
@@ -356,6 +377,8 @@ test_server_others(
 			if (!extended) {
 				if (code < COUNT(base_usages))
 					want_usage = base_usages[code];
+
+				/* The base block's evdev number is its scancode. */
 				if (code < 128U)
 					want_evdev = code;
 			} else {
@@ -375,6 +398,8 @@ test_server_others(
 			usage = rdpd_ps2_to_hid_usage((uint16_t)code, flags);
 			if (usage != want_usage)
 				fail("rdpd/hid.c", "scancode", code, usage, want_usage);
+
+			/* The compositor's table too. */
 			evdev = ps2_to_evdev(code, flags);
 			if (evdev != want_evdev)
 				fail("netdisp.c", "scancode", code, evdev, want_evdev);
@@ -439,9 +464,13 @@ test_substitutes(
 			fail("rdp/input.c steps", substitutes[index].name, substitutes[index].evdev, count, substitutes[index].count);
 			continue;
 		}
+
+		/* Each step's scancode and flags. */
 		for (step = 0U; step < count; step++) {
 			if (steps[step].scancode != substitutes[index].steps[step].scancode)
 				fail("rdp/input.c step scancode", substitutes[index].name, step, steps[step].scancode, substitutes[index].steps[step].scancode);
+
+			/* The flags of the step. */
 			if (steps[step].flags != substitutes[index].steps[step].flags)
 				fail("rdp/input.c step flags", substitutes[index].name, step, steps[step].flags, substitutes[index].steps[step].flags);
 		}
@@ -466,7 +495,9 @@ kl_clock_us(
 	return 0U;
 }
 
-/* Stands in for the end of a mutex. */
+/*
+ * Stands in for the end of a mutex.
+ */
 void
 kl_mutex_destroy(
 	struct kl_mutex *mutex)
@@ -474,7 +505,9 @@ kl_mutex_destroy(
 	(void)mutex;
 }
 
-/* Stands in for taking a mutex. */
+/*
+ * Stands in for taking a mutex.
+ */
 void
 kl_mutex_lock(
 	struct kl_mutex *mutex)
@@ -482,7 +515,9 @@ kl_mutex_lock(
 	(void)mutex;
 }
 
-/* Stands in for giving a mutex back. */
+/*
+ * Stands in for giving a mutex back.
+ */
 void
 kl_mutex_unlock(
 	struct kl_mutex *mutex)
@@ -490,7 +525,9 @@ kl_mutex_unlock(
 	(void)mutex;
 }
 
-/* Stands in for waking a worker. */
+/*
+ * Stands in for waking a worker.
+ */
 void
 kl_socket_waker_ring(
 	struct kl_socket_waker *waker)
@@ -498,7 +535,9 @@ kl_socket_waker_ring(
 	(void)waker;
 }
 
-/* Stands in for closing a worker's waker. */
+/*
+ * Stands in for closing a worker's waker.
+ */
 void
 kl_socket_waker_close(
 	struct kl_socket_waker *waker)
@@ -506,7 +545,9 @@ kl_socket_waker_close(
 	(void)waker;
 }
 
-/* Stands in for the terminal's log. */
+/*
+ * Stands in for the terminal's log.
+ */
 void
 mikuterm_log(
 	const char *format,
@@ -515,7 +556,9 @@ mikuterm_log(
 	(void)format;
 }
 
-/* Stands in for hiding the pointer over a tab. */
+/*
+ * Stands in for hiding the pointer over a tab.
+ */
 void
 terminal_window_set_cursor_hidden(
 	struct terminal_window *window,

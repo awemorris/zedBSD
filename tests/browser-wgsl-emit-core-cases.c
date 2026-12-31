@@ -95,7 +95,6 @@ static void core_heights(void);
 static void *core_translate_deep(void *argument);
 static void core_members(void);
 static void core_ids(void);
-static void core_refusals(void);
 static void core_picture(struct emit_picture *picture, const float *positions, uint32_t vertices, struct emit_input *inputs, uint32_t input_count, uint32_t format);
 static void core_pixels(const char *name, const struct emit_picture *picture, const uint32_t expected_below[4], const uint32_t expected_above[4]);
 
@@ -123,7 +122,6 @@ emit_core_cases(void)
 	core_heights();
 	core_members();
 	core_ids();
-	core_refusals();
 }
 
 /* Two triangles over the top half of the screen: WGSL's y goes up, so the top 8 rows are drawn. */
@@ -958,26 +956,6 @@ core_ids(void)
 	seconds = emit_seconds();
 	printf("too-many-ids: refused in %.3f s\n", seconds);
 	emit_check("too-many-ids time", seconds < 2.0, "takes too long");
-}
-
-/* What the later parts of the translator will do is refused, not translated wrong. */
-static void
-core_refusals(void)
-{
-	static const char *sources[4] = {
-		"override n: u32 = 4u;\nvar<workgroup> w: array<u32, n>;\n@compute @workgroup_size(1) fn main() { w[0] = 1u; }\n",
-		"override o: f32 = 1.0;\n@fragment fn fs() -> @location(0) vec4f { return vec4f(o); }\n",
-		"@group(0) @binding(0) var t: texture_2d<f32>;\n@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return vec4f(f32(textureDimensions(t).x)); }\n",
-		"override n: u32 = 4u;\n@compute @workgroup_size(n) fn main() {}\n"
-	};
-	char name[64];
-	uint32_t index;
-
-	/* Each with the text that says so. */
-	for (index = 0U; index < 4U; index++) {
-		(void)snprintf(name, sizeof(name), "later-%u", index);
-		emit_refused(name, sources[index], ENOTSUP, WGSL_EMIT_LATER);
-	}
 }
 
 /* A picture of vertices whose first attribute is a vec2 position at location 0; the others are the caller's. */

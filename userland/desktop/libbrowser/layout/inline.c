@@ -402,12 +402,14 @@ struct inline_decoration_list {
  * the last strong class before it in its paragraph (base at the paragraph's
  * start) and the first class that is not neutral from it to the paragraph's
  * end (NEUTRAL when none); each array has one entry more than the pieces.
- * base is the paragraphs' direction: RIGHT in a right-to-left block, else LEFT.
+ * base is the paragraphs' direction: RIGHT in a right-to-left block, else LEFT.  Where each paragraph takes its own
+ * (unicode-bidi: plaintext), bases holds it for each piece and for the end; else it is NULL.
  */
 struct inline_bidi_context {
 	const unsigned char *before;
 	const unsigned char *after;
 	int base;
+	const unsigned char *bases;
 	/* Whether some inline box isolates its content, so the pieces are not all at the paragraph's level. */
 	int isolates;
 };
@@ -494,7 +496,11 @@ static int inline_level_of(int class, int e);
 static int inline_neutral_level(const unsigned char *kind, const unsigned char *depth, size_t from, size_t to, size_t index, size_t next, int d, int e, int sos, int eos);
 static void inline_resolve(const struct layout_line *line, unsigned char *kind, const unsigned char *depth, const struct layout_box *const *inner, unsigned char *level, unsigned char *cut, size_t count, size_t from, size_t to, int d, int e, int sos, int eos, const struct layout_box *owner);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
-static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, int isolates, unsigned char *before, unsigned char *after);
+static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, const unsigned char *bases, int isolates, unsigned char *before, unsigned char *after);
+static int inline_plaintext(const struct layout_box *box);
+static void inline_paragraph_bases(const struct inline_piece *pieces, size_t count, unsigned char *bases);
+static int inline_first_strong(const uint16_t *text, size_t length);
+static int inline_line_rtl(const struct layout_box *box, const struct inline_bidi_context *bidi, size_t bidi_start);
 static int inline_holds_right(const struct layout_box *block);
 static int inline_cut_class(const uint16_t *text, size_t length, size_t offset, size_t used, uint32_t code_point, int before);
 static int inline_class_step(const uint16_t *text, size_t length, size_t offset, size_t used, uint32_t code_point, int before, int *after_arabic);
@@ -510,6 +516,7 @@ static int inline_quirky(const struct layout_box *box);
 static int inline_lone_covered(const struct layout_line *line, size_t count, const struct layout_box *base);
 static const struct layout_box *inline_unseen_box(const struct inline_unseen *unseen, size_t index, int *kind);
 static int inline_central(const struct layout_box *box);
+static int inline_central_items(const struct inline_cutter *cutter, const struct layout_box *box, layout_unit *baseline);
 static layout_unit inline_central_shift(const struct layout_tree *tree, const struct layout_box *parent, const struct layout_box *box);
 static void inline_box_strut(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, const struct layout_box *inner, struct inline_reach *strut);
 static layout_unit inline_shift(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
@@ -3320,6 +3327,7 @@ inline_add_atomic(
 	int clips;
 	int scrolls;
 	int first;
+	int centered;
 	int error;
 	int wrap;
 
@@ -3356,7 +3364,10 @@ inline_add_atomic(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		if (first && scrolls) {
+		centered = inline_central_items(cutter, box, &baseline);
+		if (centered) {
+			found = 1;
+		} else if (first && scrolls) {
 			/* One that scrolls stands no lower than its border box reaches. */
 			found = inline_border_baseline(box, &baseline, 0, 0);
 			if (found)
@@ -4710,6 +4721,7 @@ inline_build_lines(
 	struct inline_bidi_context bidi_context;
 	const struct inline_bidi_context *bidi;
 	unsigned char *bidi_store;
+	int plaintext;
 	layout_unit cursor;
 	layout_unit x;
 	layout_unit line_left;
@@ -4760,11 +4772,17 @@ inline_build_lines(
 	 */
 	bidi = NULL;
 	if (count != 0 && reorders) {
-		bidi_store = inline_store_take(tree, box, (count + 1U) * 2U, 0);
+		plaintext = inline_plaintext(box);
+		bidi_store = inline_store_take(tree, box, (count + 1U) * (plaintext ? 3U : 2U), 0);
 		if (bidi_store == NULL)
 			return ENOMEM;
 		bidi_context.base = inline_reorders(box) ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
-		inline_bidi_fill(pieces, count, bidi_context.base, isolates, bidi_store, bidi_store + count + 1U);
+		bidi_context.bases = NULL;
+		if (plaintext) {
+			inline_paragraph_bases(pieces, count, bidi_store + 2U * (count + 1U));
+			bidi_context.bases = bidi_store + 2U * (count + 1U);
+		}
+		inline_bidi_fill(pieces, count, bidi_context.base, bidi_context.bases, isolates, bidi_store, bidi_store + count + 1U);
 		bidi_context.before = bidi_store;
 		bidi_context.after = bidi_store + count + 1U;
 		bidi_context.isolates = isolates;
@@ -5489,6 +5507,11 @@ inline_finish_pieces(
 	layout_unit marker_right;
 	int align;
 	int apart;
+	int rtl;
+	layout_unit middle;
+	layout_unit font_ascent;
+	layout_unit font_descent;
+	layout_unit unused;
 	int has_marker;
 	int marker_rtl;
 	int central;
@@ -5508,12 +5531,17 @@ inline_finish_pieces(
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
 	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
 
-	/* Whether its boxes line up by their middles. */
+	/* Whether its boxes line up by their middles, and how far above the baseline the middle of the strut's font is. */
 	central = inline_central(box);
+	middle = (above - below) / 2;
+	if (central) {
+		layout_strut(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &font_ascent, &font_descent, &unused);
+		middle = (font_ascent - font_descent) / 2;
+	}
 
 	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
-	line.central = (below - above) / 2;
+	line.central = -middle;
 	count = 0;
 	for (index = start; index < end; index++) {
 		if (!pieces[index].forced_break && !inline_dropped_space(tree, pieces, index, trim_from))
@@ -5610,13 +5638,9 @@ inline_finish_pieces(
 			    !pieces[index].box->has_baseline &&
 			    pieces[index].box->control == DOM_CONTROL_NONE) {
 				layout_unit whole;
-				layout_unit ascent;
-				layout_unit descent;
-				layout_unit unused;
 
 				whole = fragment->ascent + fragment->descent;
-				layout_strut(tree, box->style, &ascent, &descent, &unused);
-				fragment->ascent = whole / 2 + (ascent - descent) / 2;
+				fragment->ascent = whole / 2 + middle;
 				fragment->descent = whole - fragment->ascent;
 			}
 			reach[line.fragment_count - 1U].above = fragment->ascent;
@@ -5798,7 +5822,12 @@ inline_finish_pieces(
 	}
 
 	/* What this line is aligned by; a line no wrap ends is a last line, which text-align-last may align. */
-	align = css_text_align_line(box->style, !wrapped);
+	rtl = inline_line_rtl(box, bidi, bidi_start);
+	align = css_text_align_value(box->style, !wrapped);
+	if (align == CSS_TEXT_ALIGN_START)
+		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
+	else if (align == CSS_TEXT_ALIGN_END)
+		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
 
 	/*
 	 * A justified line (a wrapped one of a justified block, or a last one that text-align-last justifies) fills its
@@ -5859,7 +5888,7 @@ inline_finish_pieces(
 	 */
 	if (hang_fragment != SIZE_MAX) {
 		limit = inline_pen_sub(x, hung);
-		apart = align == CSS_TEXT_ALIGN_CENTER || (align == CSS_TEXT_ALIGN_RIGHT && box->style->direction != CSS_DIRECTION_RTL);
+		apart = align == CSS_TEXT_ALIGN_CENTER || (align == CSS_TEXT_ALIGN_RIGHT && !rtl);
 		if (!wrapped && box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
 			apart = 0;
 		if (limit < line_width && (!apart || line_width >= LAYOUT_MEASURE_ROOM / 2))
@@ -5940,7 +5969,7 @@ inline_finish_pieces(
 	/* A justified line stands at its start, which one with nothing to grow keeps. */
 	if (align == CSS_TEXT_ALIGN_JUSTIFY) {
 		align = CSS_TEXT_ALIGN_LEFT;
-		if (box->style->direction == CSS_DIRECTION_RTL)
+		if (rtl)
 			align = CSS_TEXT_ALIGN_RIGHT;
 	}
 
@@ -5951,7 +5980,7 @@ inline_finish_pieces(
 	/* A line too long for its room starts at its start edge and overflows its end edge, whatever its alignment. */
 	if (room < 0) {
 		align = CSS_TEXT_ALIGN_LEFT;
-		if (box->style->direction == CSS_DIRECTION_RTL)
+		if (rtl)
 			align = CSS_TEXT_ALIGN_RIGHT;
 	}
 
@@ -7328,17 +7357,103 @@ inline_bracket(
 }
 
 /*
+ * Whether each paragraph of a block's lines takes the direction of its own text (unicode-bidi: plaintext on the block,
+ * or on the block an anonymous block is in).
+ */
+static int
+inline_plaintext(const struct layout_box *box)
+{
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (box->kind == LAYOUT_ANONYMOUS_BLOCK && box->parent != NULL)
+		box = box->parent;
+	return box->style->unicode_bidi == CSS_UNICODE_BIDI_PLAINTEXT;
+}
+
+/*
+ * Gives each piece, and the end, the direction of its paragraph (a forced break ends one): that of its first strong
+ * character outside isolated inline boxes, and left-to-right when it has none, an empty one too (UAX #9 rules P2 and
+ * P3).
+ */
+static void
+inline_paragraph_bases(
+	const struct inline_piece *pieces,
+	size_t count,
+	unsigned char *bases)
+{
+	const struct layout_box *up;
+	size_t start;
+	size_t index;
+	int found;
+
+	start = 0;
+	found = INLINE_BIDI_NEUTRAL;
+	for (index = 0; index <= count; index++) {
+		if (index < count && found == INLINE_BIDI_NEUTRAL && pieces[index].edge == 0 && pieces[index].text != NULL) {
+			for (up = pieces[index].box->parent; up != NULL && up->kind == LAYOUT_INLINE; up = up->parent) {
+				if (up->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE || up->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE ||
+				    up->style->unicode_bidi == CSS_UNICODE_BIDI_PLAINTEXT)
+					break;
+			}
+			if (up == NULL || up->kind != LAYOUT_INLINE)
+				found = inline_first_strong(pieces[index].text, pieces[index].length);
+		}
+		if (index < count && !pieces[index].forced_break)
+			continue;
+
+		/* The paragraph ends here: its pieces, and the end after the last one, take its direction. */
+		for (; start <= index; start++)
+			bases[start] = (unsigned char)(found != INLINE_BIDI_NEUTRAL ? found : INLINE_BIDI_LEFT);
+		found = INLINE_BIDI_NEUTRAL;
+	}
+}
+
+/* The first strong class of a text (left or right), or neutral when it has none. */
+static int
+inline_first_strong(
+	const uint16_t *text,
+	size_t length)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	int class;
+
+	for (offset = 0; offset < length; offset += used) {
+		used = wb_utf16_decode(text + offset, length - offset, &code_point);
+		class = inline_bidi_class(code_point);
+		if (class == INLINE_BIDI_LEFT || class == INLINE_BIDI_RIGHT)
+			return class;
+	}
+	return INLINE_BIDI_NEUTRAL;
+}
+
+/* Whether a line runs from the right: by its paragraph's direction where paragraphs take their own, else by its block's. */
+static int
+inline_line_rtl(
+	const struct layout_box *box,
+	const struct inline_bidi_context *bidi,
+	size_t bidi_start)
+{
+	if (bidi != NULL && bidi->bases != NULL)
+		return bidi->bases[bidi_start] == INLINE_BIDI_RIGHT;
+	return box->style->direction == CSS_DIRECTION_RTL;
+}
+
+/*
  * Fills the bidirectional context of a block's pieces (see struct
  * inline_bidi_context) in one pass forwards and one backwards, so a line asks
  * for it without reading the pieces around it again.  A forced break ends a
  * paragraph; inline box edges and atomic boxes carry no class.  base is the
- * paragraphs' direction.  The text of an isolating box (when isolates) is no part of the context outside it.
+ * paragraphs' direction, or bases holds each one's when not NULL.  The text of an isolating box (when isolates) is
+ * no part of the context outside it.
  */
 static void
 inline_bidi_fill(
 	const struct inline_piece *pieces,
 	size_t count,
 	int base,
+	const unsigned char *bases,
 	int isolates,
 	unsigned char *before,
 	unsigned char *after)
@@ -7350,11 +7465,11 @@ inline_bidi_fill(
 	int kind;
 
 	/* The last strong class before each piece. */
-	state = base;
+	state = bases != NULL ? bases[0] : base;
 	for (index = 0; index < count; index++) {
 		before[index] = (unsigned char)state;
 		if (pieces[index].forced_break) {
-			state = base;
+			state = bases != NULL ? bases[index + 1U] : base;
 			continue;
 		}
 		if (pieces[index].edge != 0 || pieces[index].text == NULL)
@@ -7796,6 +7911,8 @@ inline_reorder(
 
 	/* The paragraph's level. */
 	base = bidi != NULL ? bidi->base : INLINE_BIDI_RIGHT;
+	if (bidi != NULL && bidi->bases != NULL)
+		base = bidi->bases[piece_start];
 	low = base == INLINE_BIDI_RIGHT ? 1 : 0;
 
 	/* How many isolating inline boxes each piece is in, and the innermost; the cuts are where the isolated runs start and end. */
@@ -8303,6 +8420,46 @@ inline_central(
 	if (box->physical_style == NULL || box->physical_style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	return box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+}
+
+/*
+ * Finds where an inline flex or grid container on a line of central baselines has the line's alphabetic baseline, below its
+ * content box's top, for its own central baseline (an item's middle, when no item has a line) to go to the middle of the
+ * line's font.  Reports whether it is such a container and has one.
+ */
+static int
+inline_central_items(
+	const struct inline_cutter *cutter,
+	const struct layout_box *box,
+	layout_unit *baseline)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit middle;
+	layout_unit unused;
+	int central;
+	int found;
+
+	/* A container whose own lines run as the line's, on a line of upright-or-mixed text. */
+	if (box->style->display != CSS_DISPLAY_INLINE_FLEX && box->style->display != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	central = inline_central(cutter->block) && inline_central(box);
+	if (!central)
+		return 0;
+
+	/* Its central baseline. */
+	found = layout_logical_central_baseline(box, 0, &middle);
+	if (!found)
+		return 0;
+
+	/* The alphabetic baseline is half of what the ascent has more than the descent under the middle, toward the line's start in vertical-lr. */
+	layout_strut(cutter->tree, cutter->block->style, &ascent, &descent, &unused);
+	if (inline_mirrored(box))
+		middle -= (ascent - descent) / 2;
+	else
+		middle += (ascent - descent) / 2;
+	*baseline = middle - box->border[CSS_TOP] - box->padding[CSS_TOP];
+	return 1;
 }
 
 /*
@@ -10156,7 +10313,10 @@ inline_cell_unaligned(
 	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
 }
 
-/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box, or the row's top edge without a cell. */
+/*
+ * A row without baseline-aligned cells that have lines: the baseline is the lowest of its cells' content boxes' bottoms
+ * (CSS 2.2 section 17.5.3), no lower than the row for a cell that spans others, or the row's top edge without a cell.
+ */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -10164,14 +10324,20 @@ inline_row_synthesized(
 	int placed)
 {
 	const struct layout_box *cell;
+	layout_unit bottom;
+	layout_unit lowest;
 
+	*baseline = 0;
 	for (cell = row->first_child; cell != NULL; cell = cell->next) {
 		if (cell->out_of_flow || (cell->kind != LAYOUT_BLOCK && cell->kind != LAYOUT_ANONYMOUS_BLOCK))
 			continue;
-		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
-		return 1;
+		bottom = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
+		lowest = row->height - cell->padding[CSS_BOTTOM] - cell->border[CSS_BOTTOM];
+		if (row->height > 0 && bottom > lowest)
+			bottom = lowest;
+		if (bottom > *baseline)
+			*baseline = bottom;
 	}
-	*baseline = 0;
 	return 1;
 }
 

@@ -1286,16 +1286,43 @@ test_quota(void)
 	buffer_free(&media);
 }
 
-/* No WebM type is taken yet by canPlayType or by Media Source Extensions. */
+/* One type and the answers of canPlayType and of Media Source Extensions, with the kinds of a positive answer. */
+struct type_case {
+	const char *type;
+	unsigned play;
+	unsigned mse;
+	unsigned kinds;
+};
+
+/*
+ * The answers about WebM and Ogg types and about Opus: Opus sound is taken,
+ * VP9 is not, and Media Source Extensions take Opus in WebM only.
+ */
 static void
 test_types(void)
 {
-	static const char *const types[] = {
-		"audio/webm; codecs=\"opus\"",
-		"video/webm; codecs=\"vp9\"",
-		"video/webm; codecs=\"vp9,opus\"",
-		"audio/webm"
+	static const struct type_case types[] = {
+		{ "audio/webm; codecs=\"opus\"", MEDIA_TYPE_PROBABLY, MEDIA_TYPE_PROBABLY, MEDIA_TYPE_AUDIO | MEDIA_TYPE_WEBM },
+		{ "video/webm; codecs=\"opus\"", MEDIA_TYPE_PROBABLY, MEDIA_TYPE_PROBABLY, MEDIA_TYPE_AUDIO | MEDIA_TYPE_WEBM },
+		{ "audio/webm", MEDIA_TYPE_MAYBE, MEDIA_TYPE_NO, MEDIA_TYPE_AUDIO | MEDIA_TYPE_WEBM },
+		{ "video/webm", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "video/webm; codecs=\"vp9\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "video/webm; codecs=\"vp9,opus\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "video/webm; codecs=\"opus,vp9\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "video/webm; codecs=\"avc1.42E01E,opus\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "audio/webm; codecs=\"vorbis\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "audio/webm; codecs=\"mp4a.40.2\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "audio/ogg; codecs=\"opus\"", MEDIA_TYPE_PROBABLY, MEDIA_TYPE_NO, MEDIA_TYPE_AUDIO },
+		{ "audio/ogg", MEDIA_TYPE_MAYBE, MEDIA_TYPE_NO, MEDIA_TYPE_AUDIO },
+		{ "audio/ogg; codecs=\"vorbis\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "audio/mp4; codecs=\"opus\"", MEDIA_TYPE_PROBABLY, MEDIA_TYPE_NO, MEDIA_TYPE_AUDIO },
+		{ "audio/mp4; codecs=\"Opus\"", MEDIA_TYPE_PROBABLY, MEDIA_TYPE_NO, MEDIA_TYPE_AUDIO },
+		{ "video/mp4; codecs=\"avc1.64001F, opus\"", MEDIA_TYPE_PROBABLY, MEDIA_TYPE_NO, MEDIA_TYPE_VIDEO | MEDIA_TYPE_AUDIO },
+		{ "video/x-matroska; codecs=\"avc1.64001F,opus\"", MEDIA_TYPE_PROBABLY, MEDIA_TYPE_NO, MEDIA_TYPE_VIDEO | MEDIA_TYPE_AUDIO },
+		{ "audio/wav; codecs=\"opus\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U },
+		{ "audio/x-m4a; codecs=\"opus\"", MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U }
 	};
+	unsigned expected;
 	unsigned answer;
 	unsigned kinds;
 	unsigned use;
@@ -1305,12 +1332,15 @@ test_types(void)
 	/* Each type, for each use. */
 	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
 		for (use = MEDIA_TYPE_PLAY; use <= MEDIA_TYPE_MSE; use++) {
+			expected = types[i].play;
+			if (use == MEDIA_TYPE_MSE)
+				expected = types[i].mse;
 			answer = MEDIA_TYPE_PROBABLY;
 			kinds = MEDIA_TYPE_AUDIO;
-			error = wb_media_type_check(types[i], strlen(types[i]), use, &answer, &kinds);
+			error = wb_media_type_check(types[i].type, strlen(types[i].type), use, &answer, &kinds);
 			CHECK_EQ(error, 0);
-			CHECK_EQ(answer, MEDIA_TYPE_NO);
-			CHECK_EQ(kinds, 0);
+			CHECK_EQ(answer, expected);
+			CHECK_EQ(kinds, expected == MEDIA_TYPE_NO ? 0U : types[i].kinds);
 		}
 	}
 }

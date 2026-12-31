@@ -41,6 +41,7 @@ hand; an `app_id` is only the program's own word.
 | `k/send/<uuid>` | how far the send of the change `<uuid>` has come (see Sending) |
 | `k/sent-draft/<uuid>` | for a draft written in Mail: `change`, the change that sent it, and `at` |
 | `k/drafts` | `mark`: what the drafts looked like when they were last counted before a removal (see Removing an account) |
+| `k/tidied` | `at`: seconds, when what is no longer needed was last taken away (see What is taken away) |
 
 `<stream>` names a folder: the first sixteen hex digits of the SHA-256 of the
 folder's id at the service.  `<id>` is the service's id of the message, with
@@ -581,6 +582,43 @@ in the order of their names.
 
 As a message (`ml_compose_draft`), a draft has no `From` and no `Message-ID`,
 its receivers as written, and `X-Keiland-Unsure: 1` when it may have been sent.
+
+## What is taken away
+
+So that months of mail do not keep growing the table and `body/`, `mailsync`
+takes away what the account no longer needs (`mailsync/tidy.c`), once a day:
+at the end of a round that succeeded and has nothing left to fetch, when the
+last pass is at least 24 hours old (or written in the future, after a clock
+set back).  Nothing is asked of the service, so what goes can be had from it
+again, by a search or by a later change of it.
+
+| What | When it goes |
+| --- | --- |
+| `i/<stream>/<id>` | dated more than 180 days ago, not among the 50 newest of its folder, and no waiting change |
+| the same, by number | while the account holds more than 50,000 after that: the oldest first, keeping the 50 newest of each folder and those a change waits for |
+| a record without a date | kept by the 180 days; counted as the oldest by the number |
+| `k/body/<key>` and its files | no message under that key in the table, not a result of the last search, and `opened` more than 7 days ago (never while `asked` or `words`) |
+| a file of `body/` no record names, and a `.new` | written more than a day ago |
+| `k/moved/<key>` | no message under the old key and no change names it: at once when it leads to no message, otherwise at the next pass after it was first found so (noted with `seen`), so that a window looking at the old key can read again |
+| `k/sent-draft/<uuid>` | more than 30 days old, no draft of that name left and no change of it waiting |
+| `k/send/<uuid>` | its change no longer waits and its record says `done` or `discarded` |
+| `k/opened/<stream>` | more than 30 days old, or the folder is gone |
+
+What a waiting change, a message to send or a draft points at is kept however
+old: the message it changes under every name it has had, the one it answers,
+the draft it was written in.  Mail's window writes changes into `incoming/`
+and stores drafts while the pass runs, so this is gathered again right before
+each commit.  When a change or a draft cannot be read it may point at
+anything, and no message, body, mark or send record goes that day.  Messages
+deleted at the service that still wait for a change are left to the queue.
+When the newest message is half a year or more before now, the clock may be
+wrong, and nothing goes that day.
+
+The thread of bodies is held off while a body's record and file are removed,
+so that a body it has just asked for stays.  Records go in commits of at
+most 500, before the files they name, so that stopping at any point leaves a
+table that is right; the rest goes the next time.  A pass that fails is
+logged and left to the next day, and does not change the round.
 
 ## Removing an account
 

@@ -40,8 +40,9 @@ const char css_user_agent_sheet[] =
 	"[popover] { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em;"
 	" overflow: auto; color: CanvasText; background-color: Canvas; }\n"
 	"[popover]:not(:popover-open):not(dialog[open]) { display: none; }\n"
+	"dialog:popover-open { display: block; }\n"
 	"dialog::backdrop, [popover]::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; }\n"
-	"dialog::backdrop { background-color: rgba(0, 0, 0, 0.1); }\n"
+	"dialog:modal::backdrop { background-color: rgba(0, 0, 0, 0.1); }\n"
 	"[popover]:not(:modal)::backdrop { pointer-events: none !important; }\n"
 	/* A fullscreen iframe shows its document alone; the root of a document with a fullscreen element does not scroll. */
 	"iframe:fullscreen { border: none !important; padding: 0 !important; }\n"
@@ -105,6 +106,7 @@ const char css_user_agent_sheet[] =
 	"[dir=rtl i] { direction: rtl; }\n"
 	"[dir=ltr i] { direction: ltr; }\n"
 	"bdi, output, [dir] { unicode-bidi: isolate; }\n"
+	"pre[dir=auto i], textarea[dir=auto i] { unicode-bidi: plaintext; }\n"
 	"bdo, bdo[dir] { unicode-bidi: isolate-override; }\n"
 	"[contenteditable] { overflow-wrap: break-word; }\n"
 	"[contenteditable=plaintext-only i] { white-space: pre-wrap !important; }\n"
@@ -189,15 +191,22 @@ const char css_user_agent_sheet[] =
 	"textarea[wrap=\"off\" i] { white-space: pre; overflow-wrap: normal; }\n"
 	":root::view-transition { display: block; position: absolute; top: 0; right: 0; bottom: 0; left: 0; }\n"
 	":root::view-transition-group(*) { display: block; position: absolute; top: 0; left: 0;"
-	" animation-name: -ua-view-transition-group; animation-duration: 0.25s; }\n"
+	" animation-name: -ua-view-transition-group; animation-duration: 0.25s; animation-fill-mode: both; }\n"
 	":root::view-transition-image-pair(*) { display: block; position: absolute; top: 0; right: 0; bottom: 0; left: 0;"
-	" isolation: isolate; animation-duration: inherit; animation-delay: inherit; animation-play-state: inherit; animation-timing-function: inherit;"
+	" isolation: isolate; animation-duration: inherit; animation-fill-mode: inherit; animation-delay: inherit; animation-play-state: inherit; animation-timing-function: inherit;"
 	" animation-iteration-count: inherit; animation-direction: inherit; }\n"
 	":root::view-transition-old(*), :root::view-transition-new(*) { display: block; position: absolute; top: 0; left: 0;"
-	" inline-size: 100%; block-size: auto; animation-duration: inherit; animation-delay: inherit;"
+	" inline-size: 100%; block-size: auto; animation-duration: inherit; animation-fill-mode: inherit; animation-delay: inherit;"
 	" animation-play-state: inherit; animation-timing-function: inherit; animation-iteration-count: inherit; animation-direction: inherit; }\n"
-	":root::view-transition-old(*) { animation-name: -ua-view-transition-fade-out; }\n"
-	":root::view-transition-new(*) { animation-name: -ua-view-transition-fade-in; }\n";
+	":root::view-transition-old(*) { animation-name: -ua-view-transition-fade-out, -ua-mix-blend-mode-plus-lighter; }\n"
+	":root::view-transition-new(*) { animation-name: -ua-view-transition-fade-in, -ua-mix-blend-mode-plus-lighter; }\n"
+	":root::view-transition-old(*):only-child { animation-name: -ua-view-transition-fade-out; }\n"
+	":root::view-transition-new(*):only-child { animation-name: -ua-view-transition-fade-in; }\n"
+	/* They move and fade by the layout; the rules give them clocks, so that they run and end as any animation does. */
+	"@keyframes -ua-view-transition-group { to { } }\n"
+	"@keyframes -ua-view-transition-fade-out { to { } }\n"
+	"@keyframes -ua-view-transition-fade-in { to { } }\n"
+	"@keyframes -ua-mix-blend-mode-plus-lighter { to { } }\n";
 
 /* The rules of the user agent for the documents in quirks mode alone. */
 const char css_user_agent_quirks_sheet[] =
