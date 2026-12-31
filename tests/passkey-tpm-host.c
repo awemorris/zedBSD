@@ -38,12 +38,20 @@ static int host_marked(const char *name);
 static void host_owner(struct stat *status);
 
 /*
- * Stands for root, who passkey-tpm is.
+ * Stands for root, who passkey-tpm is, or for a person while the test says so.
  */
 uid_t
 tpm_host_getuid(
 	void)
 {
+	struct stat mark;
+	int result;
+
+	/* The test makes "not-root" non-empty to have a caller that is not root. */
+	result = stat(TPM_TEST_DIR "/not-root", &mark);
+	if (result == 0 && mark.st_size != 0)
+		return 1000;
+
 	/* Root. */
 	return 0;
 }
