@@ -183,6 +183,9 @@ uint32_t wgsl_emit_operator(struct wgsl_emitter *emitter, uint32_t node);
 uint32_t wgsl_emit_unary(struct wgsl_emitter *emitter, uint32_t operator, uint32_t type, uint32_t value);
 uint32_t wgsl_emit_binary(struct wgsl_emitter *emitter, uint32_t operator, uint32_t type, uint32_t left, uint32_t right, int safe);
 
+/* The calls of the built-in functions (emit-builtin.c). */
+uint32_t wgsl_emit_builtin(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+
 /* The conversions and the constructors of scalars and vectors (emit-convert.c). */
 uint32_t wgsl_emit_filled(struct wgsl_emitter *emitter, uint32_t component, uint32_t count, uint32_t bits);
 uint32_t wgsl_emit_convert(struct wgsl_emitter *emitter, uint32_t value, uint32_t from, uint32_t to);
