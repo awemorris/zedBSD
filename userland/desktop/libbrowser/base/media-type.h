@@ -13,13 +13,16 @@
  * parameter (RFC 6381) is read, every other parameter is passed over.
  * The playable codecs are those the decoders have: H.264 (Baseline,
  * Main, High; level 5.1 at most), AAC-LC, and Opus (in Ogg, WebM, Matroska
- * and MP4; in Media Source Extensions in WebM only).
+ * and MP4; in Media Source Extensions in WebM only); and, once the hardware
+ * has been found to decode it (wb_media_type_vp9_set), VP9 in video/webm
+ * (profile 0, 8 bits, level 5.1 at most).
  */
 
 #ifndef KEILAND_BROWSER_BASE_MEDIA_TYPE_H
 #define KEILAND_BROWSER_BASE_MEDIA_TYPE_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #define MEDIA_TYPE_NO		0U	/* "" */
 #define MEDIA_TYPE_MAYBE	1U	/* "maybe" */
@@ -47,5 +50,16 @@
  * Untrusted input: reads only the length bytes; every call returns.
  */
 int wb_media_type_check(const char *text, size_t length, unsigned use, unsigned *answer, unsigned *kinds);
+
+/*
+ * Says whether the hardware decodes VP9 and the largest picture it takes,
+ * for the answers from now on; a width or a height of 0 says it does not,
+ * which is where the process starts.  Sizes above 65535 are kept as 65535.
+ * Any thread.
+ */
+void wb_media_type_vp9_set(uint32_t width, uint32_t height);
+
+/* Returns 1 with the largest VP9 picture, or 0 (and both 0) while VP9 is not taken.  Any thread. */
+int wb_media_type_vp9(uint32_t *width, uint32_t *height);
 
 #endif

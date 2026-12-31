@@ -16,6 +16,7 @@
 
 #include "layout.h"
 
+#include "userland/base/common/esp-path.h"
 #include "userland/base/common/sha256.h"
 #include "userland/base/diskpart/table.h"
 
@@ -669,22 +670,30 @@ probe_answer_text(
 	return "unknown";
 }
 
-/* Reports whether a path is under a mounted FAT. */
+/*
+ * Reports whether a path is under a mounted FAT, whatever the case of its
+ * names, which another system may have written.
+ */
 static enum probe_answer
 probe_file_answer(
 	const char *root,
 	const char *path)
 {
-	char full[256];
-	struct stat status;
+	char found[256];
+	int root_fd;
 	int error;
 
-	/* The path under the mount point. */
-	snprintf(full, sizeof(full), "%s/%s", root, path);
-	error = lstat(full, &status);
+	/* The mount point, which the search starts from. */
+	root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (root_fd < 0)
+		return PROBE_UNKNOWN;
+
+	/* Looks for the path; the descriptor is closed at once, so that the FAT can be unmounted. */
+	error = esp_path_find(root_fd, path, found, sizeof(found));
+	close(root_fd);
 	if (error == 0)
 		return PROBE_YES;
-	if (errno == ENOENT || errno == ENOTDIR)
+	if (error == ENOENT || error == ENOTDIR)
 		return PROBE_NO;
 
 	/* Neither is known. */

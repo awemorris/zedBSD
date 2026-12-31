@@ -989,7 +989,7 @@ hotplug_mirror_copy(
 		return error;
 
 	/* Where it goes; rows of another width are all written again. */
-	nvrtx_disp_mirror_place(snapshot.width, snapshot.height, display->mirror_width, display->mirror_height, &place);
+	nvrtx_disp_mirror_place(snapshot.width, snapshot.height, snapshot.text_bottom, display->mirror_width, display->mirror_height, &place);
 	if (place.width != display->mirror_hashed_width) {
 		kern_memset(display->mirror_hashes, 0, display->mirror_height * sizeof(uint64_t));
 		display->mirror_hashed_width = place.width;

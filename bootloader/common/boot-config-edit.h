@@ -43,7 +43,7 @@
 #define ZBL_CONFIG_NAME_MAX 63U
 
 /* The bounds of menu.wait=, in seconds. */
-#define ZBL_CONFIG_WAIT_DEFAULT 1U
+#define ZBL_CONFIG_WAIT_DEFAULT 5U
 #define ZBL_CONFIG_WAIT_MAX 30U
 
 /* The outcome of an edit; every value but OK leaves the configuration as it was. */

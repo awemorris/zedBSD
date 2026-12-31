@@ -1077,11 +1077,13 @@ upgrade_leaves_done(
 	char text[WB_IDB_NAME_MAX];
 	int error;
 
-	/* A build that failed gives up, however the writes went. */
+	/* A build that failed, or of a database deleted meanwhile, gives up, however the writes went. */
 	database = context;
 	upgrade = database->upgrade;
 	if (upgrade->result != WB_IDB_OK)
 		result = upgrade->result;
+	if (database->removed != 0)
+		result = WB_IDB_FAILED;
 	if (result != WB_IDB_OK) {
 		upgrade_fail(database, result);
 		return;
@@ -1290,6 +1292,12 @@ upgrade_restore_write(
 	char text[WB_IDB_NAME_MAX];
 	enum wb_idb_result result;
 	int error;
+
+	/* A deleted database takes no M any more: what the change wrote goes. */
+	if (database->removed != 0) {
+		upgrade_restored(database);
+		return;
+	}
 
 	/* A copy, since the same bytes may have to be written again. */
 	upgrade = database->upgrade;

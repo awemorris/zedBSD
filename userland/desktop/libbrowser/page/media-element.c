@@ -682,8 +682,9 @@ media_element_follow(
 	if (status->state != MEDIA_PLAYING && status->state != MEDIA_ENDED)
 		media->play_from = NAN;
 
-	/* A failure. */
+	/* A failure; a MediaSource's takes VP9 back before the 'error' event is queued, so that its page asks anew. */
 	if (before != MEDIA_FAILED && status->state == MEDIA_FAILED) {
+		media_mse_failed(media, status);
 		if (media->ready_state == BIND_MEDIA_HAVE_NOTHING)
 			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		else if (media->range_mode == MEDIA_RANGE_DEAD || (media->range != NULL && status->error == EIO))

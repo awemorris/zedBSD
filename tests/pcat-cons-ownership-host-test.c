@@ -12,7 +12,7 @@
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
  * two CPUs (pcat_console_output_test_set_cpu).  One case per process:
  *
- *   pcat-cons-ownership-host-test T1 .. T17
+ *   pcat-cons-ownership-host-test T1 .. T23
  *
  * tests/pcat-cons-ownership-host-test.sh builds it, runs every case in a
  * process of its own under timeout, and runs the static checks of the call
@@ -33,8 +33,8 @@
  * The reveal of a quiet boot's early console by a fatal report (T6..T8):
  *
  *   T6  suspended over a framebuffer: pcat_cons_output_fatal() stops the
- *       splash once, clears the pixels, draws the last 22 lines of the early
- *       log, leaves the log as it was, and a second report does nothing
+ *       splash once, paints the screen white, draws the last 22 lines of the
+ *       early log, leaves the log as it was, and a second report does nothing
  *   T7  after the kernel published its console nothing is revealed
  *   T8  a log that lost characters is not drawn, the screen is still cleared
  *
@@ -44,23 +44,40 @@
  *       the boot parameters do not name the class
  *   T10 the same line is kept and drawn when they do
  *
- * The text area's place (T11):
+ * The grid's place (T11):
  *
- *   T11 over a screen larger than the 640x480 text area the console draws
- *       from the top left corner and leaves the rest of the screen alone
+ *   T11 on an 800x600 screen the console paints the whole screen white and
+ *       draws its 80x34 grid of 8x16 cells in the middle of it
  *
  * The screen the early console hands to the kernel's console (T12..T17):
  *
- *   T12 after "AB\nCD\nEF\n" the record describes the framebuffer and holds
- *       the cells and the cursor, with an even sequence
+ *   T12 after "AB\nCD\nEF\n" on a 1920x1080 screen the record describes the
+ *       framebuffer and the grid of Gallant cells and holds the cells and
+ *       the cursor, with an even sequence
  *   T13 the sequence is odd while the output is owned, at any depth, and
  *       even again after the outermost release (also after an abandon, a
  *       recursion that found it even, and a write that changed it)
  *   T14 a suspended console is not drawn
  *   T15 a released framebuffer is not drawn
- *   T16 after 35 lines the cells hold the last 29 and an empty row
+ *   T16 a full console moves up eight rows at once: after 35 lines on
+ *       640x480 the cells hold L08..L34 and three empty rows, after 40 lines
+ *       on 1920x1080 L08..L39 and two empty rows, and the screen is them
  *   T17 a framebuffer too small for the console describes nothing and the
- *       console goes on over VGA text memory
+ *       console goes on over VGA text memory, 80x25
+ *
+ * The screen itself (T18..T22):
+ *
+ *   T18 after 200 lines of newlines, tabs, backspaces and wrapped lines the
+ *       screen is what drawing every cell of the record gives, at both sizes
+ *   T19 a fatal report on a suspended console that drew nothing leaves no
+ *       pixel of what was on the screen, and its lines follow the log's tail
+ *   T20 a fatal report on a loud console whose screen does not show its
+ *       cells (stopped in the middle of a scroll) paints every cell again,
+ *       whether the console is free, held by the same CPU or held by another
+ *   T21 the cursor's picture is left nowhere as it moves, hides and scrolls
+ *   T22 after the framebuffer's release nothing is written to it
+ *   T23 a fatal report after a stop in the middle of a scroll keeps its first
+ *       line, which starts without a newline
  *
  * The functions the fix adds are weak references, so the same test source
  * builds against a cons.c without them (the unfixed one): T1 and T2 then
@@ -74,6 +91,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "drivers/generic/text-draw.h"
 #include "drivers/platform/pcat/graphics/early-screen.h"
 
 uint64_t pcat_cons_output_begin(void);
@@ -98,6 +116,10 @@ const char *pcat_cons_early_log(const uint32_t **lost);
 void hal_putc(int character);
 extern const struct pcat_early_screen *pcat_console_output_test_early_screen(void) __attribute__((weak));
 extern void pcat_console_output_test_set_sequence(uint32_t) __attribute__((weak));
+extern uint16_t pcat_console_output_test_vga_cell(unsigned, unsigned) __attribute__((weak));
+extern void pcat_console_output_test_reentrant_transient(int) __attribute__((weak));
+extern void pcat_console_output_test_stop_in_scroll(void) __attribute__((weak));
+extern int pcat_console_output_test_state(unsigned *, unsigned *) __attribute__((weak));
 void pcat_cons_framebuffer_release(void);
 
 /* Stubs for what cons.c calls outside itself. */
@@ -191,7 +213,12 @@ static unsigned mode;
 #define FB_WIDTH	640U
 #define FB_HEIGHT	480U
 #define FB_PIXELS	(FB_WIDTH * FB_HEIGHT)
-#define TEST_FILL	0x00ffffffU
+/* A colour the console never draws, which the screen holds before it. */
+#define TEST_FILL	0x00a5c3e1U
+
+/* The screen's white and the colour of the characters and the cursor. */
+#define PAPER		0x00ffffffU
+#define INK		0x0010141cU
 
 static uint32_t fb_pixels[FB_PIXELS];
 
@@ -233,7 +260,7 @@ static void
 put_lines(unsigned n)
 {
 	unsigned i;
-	char line[8];
+	char line[16];
 	const char *p;
 
 	for (i = 0; i < n; i++) {
@@ -508,7 +535,7 @@ t6(const char *name)
 	CHECK(pcat_console_output_test_suspended() == 0, "still suspended after the fatal mark");
 	CHECK(splash_stops == 1, "splash stopped %u times, want 1", splash_stops);
 	CHECK(count_pixels(TEST_FILL) == 0, "the logo was not cleared (%u pixels left)", count_pixels(TEST_FILL));
-	CHECK(count_pixels(0) > 0, "no pixel was cleared");
+	CHECK(count_pixels(PAPER) > 0, "no pixel was painted white");
 
 	/* The last 22 of the 40 lines (L18..L39) are on rows 0..21. */
 	for (row = 0; row < 22; row++) {
@@ -526,12 +553,13 @@ t6(const char *name)
 	CHECK(*lost == 0, "early log lost %u", *lost);
 
 	/* A second report does nothing: no second stop, nothing is cleared again. */
-	empty_before = count_pixels(0);
+	CHECK(fb_pixels[0] == PAPER, "the first pixel is not white");
+	empty_before = count_pixels(PAPER);
 	fb_pixels[0] = TEST_FILL;
 	pcat_cons_output_fatal();
 	CHECK(splash_stops == 1, "second report stopped the splash again (%u)", splash_stops);
-	CHECK(fb_pixels[0] == TEST_FILL, "second report cleared the screen again");
-	CHECK(count_pixels(0) == empty_before - 1, "second report changed the screen");
+	CHECK(fb_pixels[0] == TEST_FILL, "second report painted the screen again");
+	CHECK(count_pixels(PAPER) == empty_before - 1, "second report changed the screen");
 }
 
 static void
@@ -576,8 +604,8 @@ t8(const char *name)
 	CHECK(pcat_console_output_test_suspended() == 0, "still suspended");
 	CHECK(splash_stops == 1, "splash stopped %u times, want 1", splash_stops);
 	CHECK(count_pixels(TEST_FILL) == 0, "the logo was not cleared");
-	/* Only the cursor cell (8x16 pixels) is lit on a blank console. */
-	CHECK(count_pixels(0) >= FB_PIXELS - 128U, "the screen is not blank (%u blank pixels)", count_pixels(0));
+	/* Only the cursor cell (8x16 pixels) is inked on a blank console. */
+	CHECK(count_pixels(PAPER) >= FB_PIXELS - 128U, "the screen is not blank (%u white pixels)", count_pixels(PAPER));
 	for (row = 0; row < 30; row++)
 		for (column = 0; column < 80; column++)
 			if ((pcat_console_output_test_cell(row, column) & 0xffU) == 'x') {
@@ -654,8 +682,8 @@ t11(const char *name)
 {
 	unsigned x;
 	unsigned y;
+	unsigned dirt;
 	unsigned outside;
-	unsigned drawn_inside;
 
 	if (pcat_console_output_test_reset_screen == NULL) {
 		printf("FAIL %s: cons.c has no screen fixture\n", name);
@@ -668,23 +696,27 @@ t11(const char *name)
 	pcat_console_output_test_reset_screen(screen_pixels, SCREEN_WIDTH, SCREEN_HEIGHT);
 	hal_putc('A');
 
-	/* The text area is the top left 640x480: cleared to black, the rest untouched. */
+	/* The grid is 640x544 at 80,28; around it the screen is white. */
+	dirt = 0;
 	outside = 0;
-	drawn_inside = 0;
 	for (y = 0; y < SCREEN_HEIGHT; y++) {
 		for (x = 0; x < SCREEN_WIDTH; x++) {
-			if (x < FB_WIDTH && y < FB_HEIGHT) {
-				if (screen_pixels[y * SCREEN_WIDTH + x] != TEST_FILL)
-					drawn_inside++;
-			} else if (screen_pixels[y * SCREEN_WIDTH + x] != TEST_FILL) {
+			if (screen_pixels[y * SCREEN_WIDTH + x] == TEST_FILL)
+				dirt++;
+			if (x >= 80U && x < 80U + 640U && y >= 28U && y < 28U + 544U)
+				continue;
+			if (screen_pixels[y * SCREEN_WIDTH + x] != PAPER)
 				outside++;
-			}
 		}
 	}
-	CHECK(screen_pixels[0] != TEST_FILL, "the first pixel of the screen was not drawn");
-	CHECK(drawn_inside == FB_PIXELS, "%u of %u pixels of the text area were drawn", drawn_inside, FB_PIXELS);
-	CHECK(outside == 0, "%u pixels outside the text area were drawn", outside);
+	CHECK(dirt == 0, "%u pixels of the screen were not painted", dirt);
+	CHECK(outside == 0, "%u pixels around the grid are not white", outside);
 	CHECK((pcat_console_output_test_cell(0, 0) & 0xffU) == 'A', "the character is not in the first cell");
+
+	/* The cursor, one cell right of the first, is inked there. */
+	CHECK(screen_pixels[28U * SCREEN_WIDTH + 80U + 8U] == INK, "the cursor is not at cell 0,1 of the grid (0x%06x)",
+	    screen_pixels[28U * SCREEN_WIDTH + 80U + 8U]);
+	CHECK(screen_pixels[28U * SCREEN_WIDTH + 80U] == PAPER, "the first cell is not white under the character");
 }
 
 #define BIG_WIDTH	1920U
@@ -724,6 +756,8 @@ screen_setup(const char *name, uint32_t *pixels, unsigned width, unsigned height
 	return pcat_console_output_test_early_screen();
 }
 
+static unsigned screen_differs(const uint32_t *screen, unsigned width, unsigned height, const struct pcat_early_screen *record, int with_cursor);
+
 static void
 t12(const char *name)
 {
@@ -739,7 +773,9 @@ t12(const char *name)
 	CHECK(record->version == PCAT_EARLY_SCREEN_VERSION, "version %u", record->version);
 	CHECK(record->drawn == 1U, "drawn %u", record->drawn);
 	CHECK((record_sequence(record) & 1U) == 0U, "sequence %u is odd", record_sequence(record));
-	CHECK(record->origin_x == 0U && record->origin_y == 0U, "origin %u,%u", record->origin_x, record->origin_y);
+	CHECK(record->origin_x == 480U && record->origin_y == 166U, "origin %u,%u", record->origin_x, record->origin_y);
+	CHECK(record->rows == 34U, "rows %u", record->rows);
+	CHECK(record->cell_width == 12U && record->cell_height == 22U, "cell %ux%u", record->cell_width, record->cell_height);
 	CHECK(record->width == BIG_WIDTH, "width %u", record->width);
 	CHECK(record->height == BIG_HEIGHT, "height %u", record->height);
 	CHECK(record->stride == BIG_WIDTH, "stride %u", record->stride);
@@ -840,12 +876,13 @@ t16(const char *name)
 	unsigned number;
 	unsigned column;
 	unsigned blank;
+	unsigned differ;
 
 	record = screen_setup(name, fb_pixels, FB_WIDTH, FB_HEIGHT);
 	if (record == NULL)
 		return;
 
-	/* 35 lines "L00".."L34" scroll the 30-row grid by six rows. */
+	/* 35 lines "L00".."L34": the 30-row grid moves eight rows up once. */
 	for (number = 0; number < 35U; number++) {
 		line[0] = 'L';
 		line[1] = (char)('0' + number / 10U);
@@ -858,18 +895,36 @@ t16(const char *name)
 
 	CHECK(record_cell(record, 0, 0) == (0x0700U | 'L'), "cell 0,0 is 0x%04x", record_cell(record, 0, 0));
 	CHECK(record_cell(record, 0, 1) == (0x0700U | '0'), "cell 0,1 is 0x%04x", record_cell(record, 0, 1));
-	CHECK(record_cell(record, 0, 2) == (0x0700U | '6'), "cell 0,2 is 0x%04x", record_cell(record, 0, 2));
-	CHECK(record_cell(record, 28, 0) == (0x0700U | 'L'), "cell 28,0 is 0x%04x", record_cell(record, 28, 0));
-	CHECK(record_cell(record, 28, 1) == (0x0700U | '3'), "cell 28,1 is 0x%04x", record_cell(record, 28, 1));
-	CHECK(record_cell(record, 28, 2) == (0x0700U | '4'), "cell 28,2 is 0x%04x", record_cell(record, 28, 2));
+	CHECK(record_cell(record, 0, 2) == (0x0700U | '8'), "cell 0,2 is 0x%04x", record_cell(record, 0, 2));
+	CHECK(record_cell(record, 26, 0) == (0x0700U | 'L'), "cell 26,0 is 0x%04x", record_cell(record, 26, 0));
+	CHECK(record_cell(record, 26, 1) == (0x0700U | '3'), "cell 26,1 is 0x%04x", record_cell(record, 26, 1));
+	CHECK(record_cell(record, 26, 2) == (0x0700U | '4'), "cell 26,2 is 0x%04x", record_cell(record, 26, 2));
 	blank = 0;
-	for (column = 0; column < PCAT_EARLY_SCREEN_COLUMNS; column++) {
-		if (record_cell(record, 29, column) != 0x0720U)
+	for (column = 0; column < 3U * PCAT_EARLY_SCREEN_COLUMNS; column++) {
+		if (record_cell(record, 27U + column / PCAT_EARLY_SCREEN_COLUMNS, column % PCAT_EARLY_SCREEN_COLUMNS) != 0x0720U)
 			blank++;
 	}
-	CHECK(blank == 0U, "%u cells of the last row are not blank", blank);
-	CHECK(record->cursor_row == 29U, "cursor row %u", record->cursor_row);
+	CHECK(blank == 0U, "%u cells of the last three rows are not blank", blank);
+	CHECK(record->cursor_row == 27U, "cursor row %u", record->cursor_row);
 	CHECK(record->cursor_column == 0U, "cursor column %u", record->cursor_column);
+	differ = screen_differs(fb_pixels, FB_WIDTH, FB_HEIGHT, record, 1);
+	CHECK(differ == 0U, "640x480: %u pixels differ", differ);
+
+	/* 40 lines "L00".."L39" on the 34-row grid of a large screen. */
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	put_lines(40U);
+	CHECK(record->rows == 34U, "1920x1080: rows %u", record->rows);
+	CHECK(record_cell(record, 0, 1) == (0x0700U | '0'), "1920x1080: cell 0,1 is 0x%04x", record_cell(record, 0, 1));
+	CHECK(record_cell(record, 0, 2) == (0x0700U | '8'), "1920x1080: cell 0,2 is 0x%04x", record_cell(record, 0, 2));
+	CHECK(record_cell(record, 31, 1) == (0x0700U | '3'), "1920x1080: cell 31,1 is 0x%04x", record_cell(record, 31, 1));
+	CHECK(record_cell(record, 31, 2) == (0x0700U | '9'), "1920x1080: cell 31,2 is 0x%04x", record_cell(record, 31, 2));
+	CHECK(record_cell(record, 32, 0) == 0x0720U, "1920x1080: cell 32,0 is 0x%04x", record_cell(record, 32, 0));
+	CHECK(record_cell(record, 33, 0) == 0x0720U, "1920x1080: cell 33,0 is 0x%04x", record_cell(record, 33, 0));
+	CHECK(record->cursor_row == 32U, "1920x1080: cursor row %u", record->cursor_row);
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "1920x1080: %u pixels differ", differ);
 }
 
 static void
@@ -891,6 +946,23 @@ t17(const char *name)
 	CHECK(record->stride == 0U, "320x200: stride %u", record->stride);
 	CHECK((record_sequence(record) & 1U) == 0U, "320x200: sequence %u is odd", record_sequence(record));
 
+	CHECK(record->rows == 0U && record->cell_width == 0U && record->cell_height == 0U,
+	    "320x200: rows %u, cell %ux%u", record->rows, record->cell_width, record->cell_height);
+
+	/* The text memory holds 25 rows: the last of 30 lines is on row 23. */
+	if (pcat_console_output_test_vga_cell == NULL) {
+		printf("FAIL %s: cons.c has no VGA fixture\n", name);
+		failures++;
+		return;
+	}
+	put_lines(30U);
+	CHECK(pcat_console_output_test_vga_cell(23, 0) == cell_of('L') &&
+	    pcat_console_output_test_vga_cell(23, 1) == cell_of('2') &&
+	    pcat_console_output_test_vga_cell(23, 2) == cell_of('9'),
+	    "row 23 of the text memory is not L29 (0x%04x 0x%04x 0x%04x)",
+	    pcat_console_output_test_vga_cell(23, 0), pcat_console_output_test_vga_cell(23, 1), pcat_console_output_test_vga_cell(23, 2));
+	CHECK((pcat_console_output_test_vga_cell(24, 0) & 0xffU) == ' ', "row 24 of the text memory is not blank");
+
 	/* Wide enough but too short: the height alone refuses it. */
 	record = screen_setup(name, fb_pixels, 640U, 400U);
 	hal_putc('Z');
@@ -900,13 +972,335 @@ t17(const char *name)
 	CHECK(record->stride == 0U, "640x400: stride %u", record->stride);
 }
 
+#define HUGE_WIDTH	2880U
+#define HUGE_HEIGHT	1800U
+
+static uint32_t huge_pixels[HUGE_WIDTH * HUGE_HEIGHT];
+static uint32_t reference_pixels[HUGE_WIDTH * HUGE_HEIGHT];
+
+/*
+ * Reports how many pixels of a screen differ from the record's cells all
+ * drawn on a white screen, with the cursor when asked.
+ */
+static unsigned
+screen_differs(
+	const uint32_t *screen,
+	unsigned width,
+	unsigned height,
+	const struct pcat_early_screen *record,
+	int with_cursor)
+{
+	struct drv_text_layout layout;
+	struct drv_text_surface surface;
+	unsigned row;
+	unsigned column;
+	unsigned index;
+	unsigned differ;
+
+	drv_text_layout_make(&layout, width, height);
+	surface.pixels = reference_pixels;
+	surface.width = width;
+	surface.height = height;
+	surface.stride = width;
+	surface.count = (uint64_t)width * height;
+	surface.rgbx = 0;
+	drv_text_fill(&surface, 0U, 0U, width, height, PAPER);
+	for (row = 0; row < layout.rows; row++)
+		drv_text_draw(&surface, &layout, row, 0U, &record->cells[row * 80U], 80U, 0);
+	if (with_cursor) {
+		(void)pcat_console_output_test_state(&row, &column);
+		if (row < layout.rows && column < 80U)
+			drv_text_draw(&surface, &layout, row, column, &record->cells[row * 80U + column], 1U, 1);
+	}
+	differ = 0;
+	for (index = 0; index < width * height; index++) {
+		if (screen[index] != reference_pixels[index])
+			differ++;
+	}
+	return differ;
+}
+
+/* Writes a string through the console. */
+static void
+put_text(const char *text)
+{
+	for (; *text != '\0'; text++)
+		hal_putc((unsigned char)*text);
+}
+
+/* Writes lines of every kind: wrapped ones, tabs, backspaces and returns. */
+static void
+put_messy(unsigned lines)
+{
+	char number[16];
+	unsigned line;
+	unsigned column;
+
+	for (line = 0; line < lines; line++) {
+		snprintf(number, sizeof(number), "%u:", line);
+		put_text(number);
+		switch (line % 5U) {
+		case 0:
+			for (column = 0; column < 100U; column++)
+				hal_putc('a' + (int)((line + column) % 26U));
+			break;
+		case 1:
+			put_text("a\tbb\tccc");
+			break;
+		case 2:
+			put_text("abc\b\bXY");
+			break;
+		case 3:
+			put_text("hello\rHE");
+			break;
+		default:
+			break;
+		}
+		hal_putc('\n');
+	}
+}
+
+/* The number of pixels of a colour on a screen. */
+static unsigned
+pixels_of(const uint32_t *screen, size_t count, uint32_t value)
+{
+	unsigned n = 0;
+	size_t i;
+
+	for (i = 0; i < count; i++)
+		if (screen[i] == value)
+			n++;
+	return n;
+}
+
+static void
+dirty(uint32_t *screen, size_t count)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++)
+		screen[i] = TEST_FILL;
+}
+
+static void
+t18(const char *name)
+{
+	const struct pcat_early_screen *record;
+	unsigned differ;
+
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	put_messy(200U);
+	put_text("tail");
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "1920x1080: %u pixels differ", differ);
+
+	record = screen_setup(name, huge_pixels, HUGE_WIDTH, HUGE_HEIGHT);
+	if (record == NULL)
+		return;
+	put_messy(200U);
+	put_text("tail");
+	differ = screen_differs(huge_pixels, HUGE_WIDTH, HUGE_HEIGHT, record, 1);
+	CHECK(differ == 0U, "2880x1800: %u pixels differ", differ);
+}
+
+static void
+t19(const char *name)
+{
+	const struct pcat_early_screen *record;
+	size_t count;
+	unsigned differ;
+
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	count = (size_t)BIG_WIDTH * BIG_HEIGHT;
+	put_lines(40U);
+	dirty(big_pixels, count);
+	pcat_console_output_test_suspend();
+
+	/* Nothing is drawn while suspended, scrolling included. */
+	put_lines(40U);
+	CHECK(pixels_of(big_pixels, count, TEST_FILL) == count, "a suspended console drew");
+
+	pcat_cons_output_fatal();
+	put_text("report 1\nreport 2\nreport 3\nreport 4\nreport 5\n");
+	CHECK(pixels_of(big_pixels, count, TEST_FILL) == 0U, "%u pixels of the old screen are left", pixels_of(big_pixels, count, TEST_FILL));
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "%u pixels differ from the cells", differ);
+
+	/* The tail of the 26 (34 - 8) lines, the report below it. */
+	CHECK(record_cell(record, 0, 1) == cell_of('1') && record_cell(record, 0, 2) == cell_of('4'),
+	    "row 0 is not L14 (0x%04x 0x%04x)", record_cell(record, 0, 1), record_cell(record, 0, 2));
+	CHECK(record_cell(record, 25, 1) == cell_of('3') && record_cell(record, 25, 2) == cell_of('9'),
+	    "row 25 is not L39");
+	CHECK(record_cell(record, 26, 0) == cell_of('r') && record_cell(record, 26, 7) == cell_of('1'),
+	    "row 26 is not the report's first line");
+	CHECK(record_cell(record, 30, 7) == cell_of('5'), "row 30 is not the report's last line");
+}
+
+/* Makes the screen show other than the cells, as a scroll stopped in the middle leaves it. */
+static void
+half_scrolled(const struct pcat_early_screen *record)
+{
+	uint16_t *cells;
+
+	cells = (uint16_t *)(uintptr_t)record->cells;
+	memmove(cells, cells + 80U, 10U * 80U * sizeof(cells[0]));
+	dirty(big_pixels, (size_t)BIG_WIDTH * BIG_HEIGHT);
+}
+
+/* A fatal report, its lines, and a second report on a half scrolled screen. */
+static void
+t20_report(const char *name, const struct pcat_early_screen *record, const char *condition)
+{
+	static uint32_t before[BIG_WIDTH * BIG_HEIGHT];
+	unsigned differ;
+
+	pcat_cons_output_fatal();
+	put_text("fatal 1\nfatal 2\nfatal 3\nfatal 4\nfatal 5\n");
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "%s: %u pixels differ from the cells", condition, differ);
+
+	/* A second report paints nothing: a pixel changed meanwhile stays. */
+	big_pixels[0] = TEST_FILL;
+	memcpy(before, big_pixels, sizeof(before));
+	pcat_cons_output_fatal();
+	CHECK(memcmp(before, big_pixels, sizeof(before)) == 0, "%s: a second report changed the screen", condition);
+}
+
+static void
+t20(const char *name)
+{
+	const struct pcat_early_screen *record;
+	uint64_t token;
+
+	/* The console is free. */
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	put_lines(50U);
+	half_scrolled(record);
+	t20_report(name, record, "free");
+
+	/* The same CPU holds it. */
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	put_lines(50U);
+	token = pcat_cons_output_begin();
+	half_scrolled(record);
+	t20_report(name, record, "held by the same CPU");
+	pcat_cons_output_end(token);
+
+	/* Another CPU holds it and never lets go: the report goes on without it. */
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	put_lines(50U);
+	half_scrolled(record);
+	set_clock(0, WAIT_TSC / 4);
+	start_b(2);
+	pcat_console_output_test_set_cpu(0);
+	t20_report(name, record, "held by another CPU");
+	b_go = 1;
+}
+
+static void
+t21(const char *name)
+{
+	const struct pcat_early_screen *record;
+	unsigned differ;
+
+	if (pcat_console_output_test_reentrant_transient == NULL) {
+		printf("FAIL %s: cons.c has no transient fixture\n", name);
+		failures++;
+		return;
+	}
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	put_lines(40U);
+	put_text("abc\rx\b\tq");
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "after moves: %u pixels differ", differ);
+
+	/* The cursor is outside the grid for a moment: it is drawn nowhere. */
+	pcat_console_output_test_reentrant_transient('y');
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 0);
+	CHECK(differ == 0U, "hidden: %u pixels differ", differ);
+	hal_putc('z');
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "shown again: %u pixels differ", differ);
+	put_text("\n\n\n\n\n");
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "after scrolls: %u pixels differ", differ);
+}
+
+static void
+t22(const char *name)
+{
+	const struct pcat_early_screen *record;
+	static uint32_t before[BIG_WIDTH * BIG_HEIGHT];
+
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	put_lines(40U);
+	pcat_cons_framebuffer_release();
+	memcpy(before, big_pixels, sizeof(before));
+	put_messy(50U);
+	CHECK(memcmp(before, big_pixels, sizeof(before)) == 0, "the framebuffer was written after its release");
+}
+
+/* Reports whether a row of the record starts with a text. */
+static int
+row_holds(const struct pcat_early_screen *record, const char *text)
+{
+	unsigned row;
+	unsigned column;
+
+	for (row = 0; row < record->rows; row++) {
+		for (column = 0; text[column] != '\0'; column++) {
+			if (record_cell(record, row, column) != cell_of(text[column]))
+				break;
+		}
+		if (text[column] == '\0')
+			return 1;
+	}
+	return 0;
+}
+
+static void
+t23(const char *name)
+{
+	const struct pcat_early_screen *record;
+	unsigned differ;
+
+	if (pcat_console_output_test_stop_in_scroll == NULL) {
+		printf("FAIL %s: cons.c has no scroll fixture\n", name);
+		failures++;
+		return;
+	}
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	put_lines(50U);
+
+	/* Stopped inside a scroll: the report's first line has no newline before it. */
+	pcat_console_output_test_stop_in_scroll();
+	pcat_cons_output_fatal();
+	put_text("amd64 fault v=0e\nfatal: f.c:1: m\n");
+	CHECK(row_holds(record, "amd64 fault v=0e"), "the report's first line is not on the screen");
+	CHECK(row_holds(record, "fatal: f.c:1: m"), "the report's second line is not on the screen");
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "%u pixels differ from the cells", differ);
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *name;
 
 	if (argc < 2) {
-		printf("usage: %s T1..T17\n", argv[0]);
+		printf("usage: %s T1..T23\n", argv[0]);
 		return 2;
 	}
 	name = argv[1];
@@ -944,6 +1338,18 @@ main(int argc, char **argv)
 		t16(name);
 	else if (strcmp(name, "T17") == 0)
 		t17(name);
+	else if (strcmp(name, "T18") == 0)
+		t18(name);
+	else if (strcmp(name, "T19") == 0)
+		t19(name);
+	else if (strcmp(name, "T20") == 0)
+		t20(name);
+	else if (strcmp(name, "T21") == 0)
+		t21(name);
+	else if (strcmp(name, "T22") == 0)
+		t22(name);
+	else if (strcmp(name, "T23") == 0)
+		t23(name);
 	else {
 		printf("unknown case %s\n", name);
 		return 2;

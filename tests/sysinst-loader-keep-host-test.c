@@ -101,6 +101,11 @@ static void check_removal(void);
 static void check_no_room_at_all(void);
 static void check_left_new_file(void);
 static void check_removal_then_failure(void);
+static void make_directory(const char *relative);
+static void check_spelling(void);
+static void check_spelling_leftovers(void);
+static void check_spelling_other(void);
+static void check_spelling_two(void);
 
 #define TEST_EFI	"boot/efi/EFI/BOOT/BOOTX64.EFI"
 #define TEST_OLD	"boot/efi/EFI/BOOT/BOOTX64.OLD"
@@ -117,6 +122,7 @@ static void check_removal_then_failure(void);
 #define TEST_BROKEN	TEST_NOT_KEPT "the loader is not a whole one.\n"
 #define TEST_FOREIGN	TEST_NOT_KEPT "BOOTX64.OLD is not zedBSD's.\n"
 #define TEST_FOREIGN_FULL	TEST_NOT_KEPT "not enough room in the ESP, and BOOTX64.OLD is not zedBSD's.\n"
+#define TEST_OTHER	"The boot loader was not updated: the loader in the ESP is not zedBSD's.\n"
 #define TEST_HINT	"Free some space in /boot/efi and run the upgrade again.\n"
 
 int
@@ -146,6 +152,10 @@ main(
 	check_no_room_at_all();
 	check_left_new_file();
 	check_removal_then_failure();
+	check_spelling();
+	check_spelling_leftovers();
+	check_spelling_other();
+	check_spelling_two();
 
 	/* Reports how the checks ended. */
 	if (failures != 0) {
@@ -374,6 +384,7 @@ place(
 	int saved_errors;
 	int status;
 	int asked;
+	enum base_loader_outcome outcome;
 
 	root_fd = open(test_root, O_RDONLY | O_DIRECTORY);
 	captured = tmpfile();
@@ -391,7 +402,7 @@ place(
 	if (saved < 0 || saved_errors < 0 || dup2(fileno(captured), 1) < 0 || dup2(fileno(captured_errors), 2) < 0) {
 		exit(1);
 	}
-	status = base_place_efi_loader(root_fd);
+	status = base_place_efi_loader(root_fd, &outcome);
 	fflush(stdout);
 	fflush(stderr);
 	dup2(saved, 1);
@@ -872,4 +883,127 @@ check_removal_then_failure(
 	expect_loader("removal then failure", TEST_EFI, 1, TEST_CURRENT_BYTES, 1);
 	expect_absent("removal then failure", TEST_OLD);
 	expect_absent("removal then failure", TEST_NEW);
+}
+
+/* Makes one directory of the scratch tree. */
+static void
+make_directory(
+	const char *relative)
+{
+	char path[TEST_PATH_MAX + 64];
+
+	snprintf(path, sizeof(path), "%s/%s", test_root, relative);
+	if (mkdir(path, 0755) != 0) {
+		perror(path);
+		exit(1);
+	}
+}
+
+/*
+ * The names in an ESP have no case, but the file system finds them only as
+ * they were written: the loader is found however its path is written, stays
+ * under those names, and nothing is made beside it under others.
+ */
+static void
+check_spelling(
+	void)
+{
+	static const struct {
+		const char *what;
+		const char *top;
+		const char *directory;
+		const char *name;
+	} cases[] = {
+		{ "own directory in lower case", "EFI", "EFI/zedbsd", "BOOTX64.EFI" },
+		{ "own directory in mixed case", "EFI", "EFI/zedBSD", "bootx64.efi" },
+		{ "default directory in mixed case", "EFI", "EFI/Boot", "bootx64.efi" },
+		{ "everything in lower case", "efi", "efi/zedbsd", "bootx64.efi" }
+	};
+	char loader[TEST_PATH_MAX + 64];
+	char older[TEST_PATH_MAX + 64];
+	char output[TEST_TEXT_MAX];
+	size_t at;
+
+	for (at = 0; at < sizeof(cases) / sizeof(cases[0]); at++) {
+		/* The loader under the case's names, and no other directory in the ESP. */
+		make_tree();
+		snprintf(loader, sizeof(loader), "%s/boot/efi", test_root);
+		snprintf(older, sizeof(older), "%s/boot/efi-%zu", test_root, at);
+		if (rename(loader, older) != 0) {
+			perror(loader);
+			exit(1);
+		}
+		make_directory("boot/efi");
+		snprintf(loader, sizeof(loader), "boot/efi/%s", cases[at].top);
+		make_directory(loader);
+		snprintf(loader, sizeof(loader), "boot/efi/%s", cases[at].directory);
+		make_directory(loader);
+		snprintf(loader, sizeof(loader), "boot/efi/%s/%s", cases[at].directory, cases[at].name);
+		snprintf(older, sizeof(older), "boot/efi/%s/BOOTX64.OLD", cases[at].directory);
+		put_loader(loader, 1, TEST_CURRENT_BYTES, 1);
+		put_loader(TEST_STAGED, 2, TEST_NEW_BYTES, 1);
+
+		/* It is replaced and kept, and told by the names it has. */
+		snprintf(output, sizeof(output), "Updated the boot loader (%s/%s).\n", cases[at].directory, cases[at].name);
+		place(cases[at].what, 0, output);
+		expect_loader(cases[at].what, loader, 2, TEST_NEW_BYTES, 1);
+		expect_loader(cases[at].what, older, 1, TEST_CURRENT_BYTES, 1);
+		expect_absent(cases[at].what, TEST_OWN_EFI);
+	}
+}
+
+/* The copy and the files left over are found however they are written, since none can be made beside them. */
+static void
+check_spelling_leftovers(
+	void)
+{
+	static const char what[] = "files left in lower case";
+
+	make_tree();
+	make_directory("boot/efi/EFI/zedbsd");
+	put_loader("boot/efi/EFI/zedbsd/bootx64.efi", 1, TEST_CURRENT_BYTES, 1);
+	put_loader("boot/efi/EFI/zedbsd/bootx64.old", 0, TEST_OLDER_BYTES, 1);
+	put_loader("boot/efi/EFI/zedbsd/bootx64.new", 4, 500, 0);
+	put_loader("boot/efi/EFI/zedbsd/bootx64.tmp", 4, 500, 0);
+	put_loader(TEST_STAGED, 2, TEST_NEW_BYTES, 1);
+	place(what, 0, "Updated the boot loader (EFI/zedbsd/bootx64.efi).\n");
+	expect_loader(what, "boot/efi/EFI/zedbsd/bootx64.efi", 2, TEST_NEW_BYTES, 1);
+	expect_loader(what, "boot/efi/EFI/zedbsd/bootx64.old", 1, TEST_CURRENT_BYTES, 1);
+	expect_absent(what, "boot/efi/EFI/zedbsd/bootx64.new");
+	expect_absent(what, "boot/efi/EFI/zedbsd/bootx64.tmp");
+	expect_absent(what, "boot/efi/EFI/zedbsd/BOOTX64.OLD");
+	expect_absent(what, "boot/efi/EFI/zedbsd/BOOTX64.EFI");
+}
+
+/* Another system's loader in the default place is left alone however its path is written. */
+static void
+check_spelling_other(
+	void)
+{
+	static const char what[] = "another's in mixed case";
+
+	make_tree();
+	make_directory("boot/efi/EFI/Boot");
+	put_loader("boot/efi/EFI/Boot/bootx64.efi", 3, TEST_WIDE_BYTES, 0);
+	put_loader(TEST_STAGED, 2, TEST_NEW_BYTES, 1);
+	place(what, 0, TEST_OTHER);
+	expect_loader(what, "boot/efi/EFI/Boot/bootx64.efi", 3, TEST_WIDE_BYTES, 0);
+	expect_absent(what, "boot/efi/EFI/Boot/BOOTX64.OLD");
+}
+
+/* Of two directories whose names differ only in case, the one that holds the loader is taken. */
+static void
+check_spelling_two(
+	void)
+{
+	static const char what[] = "two directories";
+
+	make_tree();
+	make_own_directory();
+	make_directory("boot/efi/EFI/zedbsd");
+	put_loader("boot/efi/EFI/zedbsd/BOOTX64.EFI", 1, TEST_CURRENT_BYTES, 1);
+	put_loader(TEST_STAGED, 2, TEST_NEW_BYTES, 1);
+	place(what, 0, "Updated the boot loader (EFI/zedbsd/BOOTX64.EFI).\n");
+	expect_loader(what, "boot/efi/EFI/zedbsd/BOOTX64.EFI", 2, TEST_NEW_BYTES, 1);
+	expect_absent(what, TEST_OWN_EFI);
 }

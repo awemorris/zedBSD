@@ -6628,6 +6628,8 @@ page_animations_name(
 	int pseudo)
 {
 	struct css_animation animation;
+	double duration;
+	int progress;
 	int count;
 	int index;
 	int sent;
@@ -6639,8 +6641,11 @@ page_animations_name(
 		css_animation_at(style, index, &animation);
 		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, style->animation_tree, animation.name))
 			continue;
+		/* One on a scroll timeline has no duration of its own: its events follow the timeline's samples. */
+		progress = css_motions_clock_progress(scope->motions, element, pseudo, index);
+		duration = progress ? -1.0 : (double)animation.duration * 1000.0;
 		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0) + (pseudo << 4), element,
-		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
+		    animation.name, (double)animation.delay * 1000.0, duration, (double)animation.iterations,
 		    css_motions_clock_serial(scope->motions, element, pseudo, index));
 		sent = 1;
 	}

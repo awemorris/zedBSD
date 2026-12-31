@@ -327,6 +327,7 @@ static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_restore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_removals(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_editing_call(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, vm_value *returned, int *called);
 static int prelude_editing_range(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, struct vm_cell **range);
 static int prelude_composition_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -399,6 +400,8 @@ static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_v
 static int prelude_css_animation_query(struct vm_realm *realm, const vm_value *args, unsigned count, struct css_motion_listed *item);
 static int prelude_css_timeline(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_timing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_animation_range(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_range_write(const vm_value *args, uint32_t serial, int end, vm_value text, vm_value *result);
 static int prelude_timeline_percent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_color(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1376,6 +1379,23 @@ bind_window_history_manual(
 	return manual;
 }
 
+/* Gives back the number a ticket holds, once: a ticket of none, or one passed on, does nothing. */
+void
+bind_open_ticket_drop(
+	struct bind_open_ticket *ticket)
+{
+	uint64_t number;
+
+	/* Nothing held, or no way to give it back. */
+	if (ticket == NULL || ticket->number == 0U || ticket->drop == NULL)
+		return;
+
+	/* The number leaves the ticket before it is given back, so that it is given back once. */
+	number = ticket->number;
+	ticket->number = 0U;
+	ticket->drop(ticket->context, number);
+}
+
 /* Lets go of what a request for a new window holds. */
 void
 bind_open_request_release(
@@ -1389,6 +1409,7 @@ bind_open_request_release(
 	free(request->method);
 	free(request->content_type);
 	free(request->body);
+	bind_open_ticket_drop(&request->ticket);
 	memset(request, 0, sizeof(*request));
 }
 
@@ -1408,7 +1429,7 @@ prelude_copy_text(
 int
 bind_window_request_open(
 	struct bind_window *window,
-	const struct bind_open_request *request)
+	struct bind_open_request *request)
 {
 	struct bind_open_request *copy;
 
@@ -1453,6 +1474,10 @@ bind_window_request_open(
 		bind_open_request_release(window->open_request);
 		free(window->open_request);
 	}
+
+	/* The number goes with the copy kept. */
+	copy->ticket = request->ticket;
+	request->ticket.number = 0U;
 	window->open_request = copy;
 	return 0;
 }
@@ -1790,7 +1815,8 @@ prelude_open_tokens(
  * behind the page (the person's Control-click or middle click on a link).  What the asking window's own
  * state gives (its document's location and origin, the sandbox the new window is born in) is not the script's to
  * say.  A frame of another agent asks through its parent's agent.  Reports whether the request was made; a request
- * refused, or with no live user's activation, uses none up.
+ * refused before the activation is asked for, or with no live user's activation, uses none up.  Once it is taken it is
+ * used up, even when no window comes of it.
  */
 static int
 prelude_open_window(
@@ -1822,6 +1848,7 @@ prelude_open_window(
 	int noopener;
 	int noreferrer;
 	int blank;
+	int taken;
 	int script;
 	int refused;
 	int status;
@@ -1903,8 +1930,9 @@ prelude_open_window(
 	if (request.referrer_policy == 0)
 		request.referrer_policy = bind_window_referrer_policy(window);
 
-	/* A user's activation not used for a window yet is what lets a page open one. */
-	if (!bind_window_activation_take(window, 0))
+	/* A user's activation lets a page open one window, and is used up whether or not the program opens it. */
+	taken = bind_window_activation_take(window, 1);
+	if (!taken)
 		goto done;
 
 	/* What the asking window gives. */
@@ -1938,10 +1966,11 @@ prelude_open_window(
 		made = 1;
 		status = bind_window_request_open(top, &request);
 	}
-	if (status == 0 && made) {
-		(void)bind_window_activation_take(window, 1);
+	if (status == 0 && made)
 		*result = vm_value_boolean(1);
-	}
+
+	/* A number not passed on with the request is given back. */
+	bind_open_ticket_drop(&request.ticket);
 	free(request.source);
 	free(request.base);
 	free(request.opener_origin);
@@ -1954,7 +1983,13 @@ done:
 	wb_buffer_release(&features);
 	wb_buffer_release(&body);
 	wb_buffer_release(&content_type);
-	return status == ENOENT ? 0 : status;
+
+	/* A frame gone, or a local file it may not open, opens nothing and lets the script go on. */
+	if (status == ENOENT || status == EACCES)
+		return 0;
+
+	/* Reports any other failure of the request. */
+	return status;
 }
 
 /* canOpenWindow(): whether the program opens new windows (a page of a program that does not has its request open in place of the top-level document). */
@@ -6723,8 +6758,13 @@ prelude_window_navigate(
 	saved_navigator = target->navigator;
 	target->navigator = source;
 	target->navigator_sandbox = source->sandbox;
+	/* Records the navigator's transient and sticky activation before judging the navigation. */
 	target->navigator_activation = source->navigation_activation || bind_window_activation_take(source, 0);
-	target->navigator_activated = source->activated || source->navigation_activation;
+	target->navigator_activated = source->navigation_activation;
+
+	/* Falls back to the window's sticky activation (including shared remote activation on top). */
+	if (!target->navigator_activated)
+		target->navigator_activated = bind_window_activated(source);
 	target->navigator_relation = relation;
 	target->navigator_origin = wb_buffer_string(&origin);
 	target->navigator_url = wb_buffer_string(&url);
@@ -6974,8 +7014,13 @@ prelude_navigation_call(
 	saved_origin = window->navigator_origin;
 	saved_url = window->navigator_url;
 	window->navigator_sandbox = source->sandbox;
+	/* Records the navigator's transient and sticky activation before calling the entry. */
 	window->navigator_activation = source->navigation_activation || bind_window_activation_take(source, 0);
-	window->navigator_activated = source->activated || source->navigation_activation;
+	window->navigator_activated = source->navigation_activation;
+
+	/* Falls back to the window's sticky activation (including shared remote activation on top). */
+	if (!window->navigator_activated)
+		window->navigator_activated = bind_window_activated(source);
 	window->navigator_relation = relation;
 	window->navigator_origin = wb_buffer_string(&origin);
 	window->navigator_url = wb_buffer_string(&url);
@@ -7248,7 +7293,11 @@ prelude_navigation_judge(
 		sandbox = window->sandbox;
 		relation = BIND_NAVIGATOR_SELF;
 		activation = window->navigation_activation || bind_window_activation_take(window, 0);
-		activated = window->activated || window->navigation_activation;
+		activated = window->navigation_activation;
+
+		/* Falls back to the window's sticky activation (including shared remote activation on top). */
+		if (!activated)
+			activated = bind_window_activated(window);
 	}
 
 	/* The navigator's top-level window, or a window that is neither it, a descendant of it nor its top-level window. */
@@ -7644,14 +7693,16 @@ prelude_activated(
 	vm_value *result)
 {
 	struct bind_window *window;
+	int activated;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Succeeded: the window's flag is told. */
+	/* Succeeded: whether the window, or for the top-level window a frame of another agent, has had one. */
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->activated);
+	activated = bind_window_activated(window);
+	*result = vm_value_boolean(activated);
 	return 0;
 }
 
@@ -8257,6 +8308,31 @@ prelude_control_restore(
 		return status;
 
 	/* Succeeded: the control has the value, or takes none. */
+	return 0;
+}
+
+/* removals(element): a number that grows each time the element, or what it is in, is taken out of its document. */
+static int
+prelude_removals(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct dom_node *node;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element counts them. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* Succeeded: its count. */
+	*result = vm_value_number((double)((const struct dom_element *)node)->child_epoch);
 	return 0;
 }
 
@@ -12450,6 +12526,118 @@ prelude_css_animation_timing(
 	parts[4] = item.written ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	parts[5] = item.boundary ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return js_builtin_array(realm, parts, 6U, result);
+}
+
+/*
+ * cssAnimationRange(element, serial, end, text): an edge (end true: the end) of
+ * a CSS animation's range.  Without a text, "normal" or [range name's number,
+ * offset, "percent" | "px" | "calc"] ("calc": the percentage, then the pixels
+ * after it).  With one, writes it and gives whether the text was read.
+ */
+static int
+prelude_css_animation_range(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct css_motion_listed item;
+	const struct css_length *offset;
+	vm_value parts[4];
+	uint32_t serial;
+	double percent;
+	double pixels;
+	const char *kind;
+	unsigned made;
+	unsigned at;
+	int status;
+	int found;
+	int end;
+
+	UNUSED_PARAMETER(this_value);
+	end = count >= 3U && args[2] == VM_VALUE_TRUE;
+	if (count >= 4U && args[3] != VM_VALUE_UNDEFINED) {
+		*result = VM_VALUE_NULL;
+		status = vm_to_uint32(realm, args[1], &serial);
+		if (status != 0)
+			return status;
+		return prelude_css_range_write(args, serial, end, args[3], result);
+	}
+
+	/* normal, and an animation that is gone. */
+	found = prelude_css_animation_query(realm, args, count, &item);
+	offset = found ? &item.range[end].offset : NULL;
+	if (!found || item.range[end].name == CSS_RANGE_NORMAL)
+		return bind_string(realm, "normal", result);
+
+	/* The offset: a percentage, pixels, or both (a calculation is read at two bases, as it is linear). */
+	percent = 0.0;
+	pixels = 0.0;
+	made = 3U;
+	if (offset->unit == CSS_UNIT_PERCENT && offset->offset == 0.0f) {
+		kind = "percent";
+		percent = offset->value;
+	} else if (offset->unit == CSS_UNIT_PX) {
+		kind = "px";
+		percent = offset->value / item.range_zoom;
+	} else {
+		kind = "calc";
+		made = 4U;
+		pixels = css_length_at(offset, 0.0f) / item.range_zoom;
+		percent = css_length_at(offset, 100.0f) - css_length_at(offset, 0.0f);
+	}
+	for (at = 0U; at < 4U; at++)
+		parts[at] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 4U);
+	status = bind_string(realm, kind, &parts[2]);
+	if (status != 0)
+		return status;
+	parts[0] = vm_value_int32(item.range[end].name);
+	parts[1] = vm_value_number(percent);
+	parts[3] = vm_value_number(pixels);
+	return js_builtin_array(realm, parts, made, result);
+}
+
+/*
+ * Writes a script's text of an edge of a CSS animation's range: *result is
+ * true once written, false for a text that is not read, and stays null where
+ * nothing takes a write (no document view, a detached window, no box).
+ */
+static int
+prelude_css_range_write(
+	const vm_value *args,
+	uint32_t serial,
+	int end,
+	vm_value text,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct wb_units units;
+	int status;
+	int error;
+
+	/* The element, and its document's window, which may take no write (no document view, a detached one). */
+	node = bind_node_of(args[0]);
+	if (node == NULL || node->type != DOM_ELEMENT || node->document == NULL || !vm_value_is_string(text))
+		return 0;
+	window = node->document->view;
+	if (window == NULL || window->host.css_animation_range == NULL || window->detached)
+		return 0;
+	wb_units_init(&units);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(text), &units);
+	if (status != 0)
+		goto cleanup;
+	error = window->host.css_animation_range(window->host.context, (struct dom_element *)node, serial, end, units.data, units.length);
+	if (error == ENOMEM)
+		status = ENOMEM;
+	else if (error == 0 || error == EINVAL)
+		*result = vm_value_boolean(error == 0);
+
+cleanup:
+	wb_units_release(&units);
+	return status;
 }
 
 /*
@@ -17906,6 +18094,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationTiming", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "cssAnimationRange", 4, prelude_css_animation_range, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationRange", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "timelinePercent", 1, prelude_timeline_percent, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "timelinePercent", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -18304,6 +18496,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlRestore", 8, prelude_control_restore, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "controlRestore", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "removals", 1, prelude_removals, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "removals", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)

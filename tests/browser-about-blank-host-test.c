@@ -10,7 +10,9 @@
  * page is shown however it is opened (the start page, a typed location, a
  * request for a window, a page's script, a reload, Back and Forward), with
  * its URL as it was given and as its title, and a page of another about: URL
- * is not opened, which leaves the page shown.
+ * is not opened, which leaves the page shown.  Back from a page a script went
+ * to passes over the script's page unless the user touched that one, and
+ * stops at it then, wherever the script went.
  *
  *   browser-about-blank-host-test BUILD_DIR
  *
@@ -42,6 +44,8 @@ static void check_shown(struct browser_view *view, const char *url, const char *
 static void loaded(void *context, struct browser_view *view, enum browser_load_state state, const char *location, int error, const char *reason);
 static int write_page(const char *directory, const char *name, const char *script);
 static void script_goes(struct browser_view *view, const char *directory, const char *script, const char *url, const char *title);
+static void click_goes(struct browser_view *view, const char *directory, const char *to, const char *shown);
+static int ends_with(const char *text, const char *end);
 
 int
 main(
@@ -111,10 +115,23 @@ main(
 	script_goes(view, argv[1], "document.forms[0].submit()", "about:blank?a=b", "about:blank?a=b");
 	script_goes(view, argv[1], "open('about:blank', '_self')", "about:blank", "about:blank");
 
-	/* Back to the page before it, Forward to it, a reload, and Back to it from the page after it. */
+	/* A click that goes to it, to another page, or to a place of the page itself. */
+	error = write_page(argv[1], "other.html", "");
+	check(error == 0, "the other page", strerror(error));
+	click_goes(view, argv[1], "about:blank", "about:blank");
+	click_goes(view, argv[1], "about:blank?a=b", "about:blank?a=b");
+	click_goes(view, argv[1], "other.html", "/other.html");
+	click_goes(view, argv[1], "other.html#x", "/other.html#x");
+	click_goes(view, argv[1], "other.html#x:~:text=link", "/other.html#x");
+	click_goes(view, argv[1], "#x", "/click.html#x");
+	click_goes(view, argv[1], "#x:~:text=link", "/click.html#x");
+
+	/* Back over the untouched page whose script went to it, Forward to it, a reload, and Back to it from the page after it. */
+	script_goes(view, argv[1], "document.forms[0].submit()", "about:blank?a=b", "about:blank?a=b");
+	script_goes(view, argv[1], "open('about:blank', '_self')", "about:blank", "about:blank");
 	error = browser_view_go(view, -1);
-	(void)browser_view_settle(view, 0.0, 0U);
-	check(error == 0 && strcmp(browser_view_title(view), "start") == 0, "Back from it", browser_view_title(view));
+	check(error == 0, "Back from it", strerror(error));
+	check_shown(view, "about:blank?a=b", "about:blank?a=b", "Back from it");
 	error = browser_view_go(view, 1);
 	check(error == 0, "Forward to it", strerror(error));
 	check_shown(view, "about:blank", "about:blank", "Forward to it");
@@ -240,4 +257,61 @@ script_goes(
 	(void)browser_view_settle(view, SETTLE_MS, 0U);
 	browser_view_process(view);
 	check_shown(view, url, title, script);
+}
+
+/* Opens a page that a click sends to a URL, clicks it, and checks the page shown and that Back goes to the page clicked. */
+static void
+click_goes(
+	struct browser_view *view,
+	const char *directory,
+	const char *to,
+	const char *shown)
+{
+	char script[256];
+	char path[1024];
+	const char *url;
+	int error;
+
+	/* The page, whose script waits for the click. */
+	snprintf(script, sizeof(script), "onclick = function () { location.href = '%s'; }", to);
+	error = write_page(directory, "click.html", script);
+	snprintf(path, sizeof(path), "%s/click.html", directory);
+	if (error == 0)
+		error = browser_view_load(view, path);
+	check(error == 0, to, strerror(error));
+	(void)browser_view_settle(view, SETTLE_MS, 0U);
+
+	/* The click, and where it goes. */
+	(void)browser_view_pointer_move(view, 200.0F, 200.0F, 0U);
+	(void)browser_view_pointer_button(view, 200.0F, 200.0F, 0, 1, 0U);
+	(void)browser_view_pointer_button(view, 200.0F, 200.0F, 0, 0, 0U);
+	(void)browser_view_settle(view, SETTLE_MS, 0U);
+	browser_view_process(view);
+	url = browser_view_url(view);
+	check(url != NULL && ends_with(url, shown), to, url != NULL ? url : "no URL");
+
+	/* Back to the page clicked, at its own URL. */
+	error = browser_view_go(view, -1);
+	check(error == 0, to, strerror(error));
+	(void)browser_view_settle(view, SETTLE_MS, 0U);
+	browser_view_process(view);
+	url = browser_view_url(view);
+	check(url != NULL && ends_with(url, "/click.html"), to, url != NULL ? url : "no URL");
+}
+
+/* Whether a text ends with another. */
+static int
+ends_with(
+	const char *text,
+	const char *end)
+{
+	size_t length;
+	size_t tail;
+
+	/* A shorter text has no such end. */
+	length = strlen(text);
+	tail = strlen(end);
+	if (length < tail)
+		return 0;
+	return strcmp(text + length - tail, end) == 0;
 }
