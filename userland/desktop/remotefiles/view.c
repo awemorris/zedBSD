@@ -352,6 +352,7 @@ rf_view_draw(
 		if (server != NULL) {
 			rf_form_show(view->form, &server->entry);
 			view->form_open = VIEW_FORM_EDIT;
+			view->detail_shown = 1;
 			view->stale = 1;
 		}
 	}
