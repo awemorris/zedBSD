@@ -15,6 +15,7 @@
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "html/html.h"
 #include "css/css.h"
 #include "js/builtin.h"
@@ -654,6 +655,11 @@ bind_window_set_insecure(
 			return error;
 	}
 
+	/* WebGPU's names go too (bind/webgpu.c). */
+	error = bind_webgpu_hide(window);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: what only a secure context has is gone. */
 	return 0;
 }
@@ -730,9 +736,10 @@ bind_window_detach(
 	if (window->document != NULL && window->document->pdf_release != NULL)
 		window->document->pdf_release(window->document);
 
-	/* The sound it computes ends, telling nothing, and its WebGL contexts are closed. */
+	/* The sound it computes ends, telling nothing, its WebGL contexts are closed and its WebGPU ends. */
 	bind_web_audio_forget(window);
 	bind_webgl_forget(window);
+	bind_webgpu_forget(window);
 
 	/* Its locks are let go while its ports still reach, then its ends and the workers it owns are ended. */
 	bind_locks_leave(window);
@@ -5784,6 +5791,7 @@ window_release(
 	html_parser_destroy(window->document_parser);
 	bind_environment_release(window);
 	bind_surface_release(window);
+	bind_webgpu_release(window);
 	bind_highlights_release(window);
 	bind_style_context_release(window);
 	bind_style_memo_release(window);
@@ -5848,6 +5856,7 @@ window_trace(
 	bind_environment_trace(heap, window);
 	bind_surface_trace(heap, window);
 	bind_subtle_trace(heap, window);
+	bind_webgpu_trace(heap, window);
 
 	/* Initial blank fallback metadata belongs to this managed owner. */
 	VM_HEAP_VISIT_FIELD(heap, window->base_url);

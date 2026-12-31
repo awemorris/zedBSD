@@ -1,0 +1,58 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The keys that move the caret in vertical text</title>
+<style>@font-face { font-family: W; src: url(web.ttf); } body { margin: 0; font: 16px/24px W; } #h { position: absolute; left: 20px; top: 20px; width: 160px; height: 160px; outline: 0; }</style>
+<div id="h" contenteditable></div>
+<script>
+// Key 2 takes the next case (a writing mode and a content), key 1 puts the caret back at its start, and every other key
+// says where the selection is after it.  On load, Selection.modify() of the short content says where it goes in each
+// mode: a script's "left" is backward there too.
+var h = document.getElementById('h'), at = -1, cases = [];
+var contents = {
+	paras: { html: '<div>abcdefgh ijklmnop qrstuvwx yz</div><div>ab cd</div><div>efghijkl mnopqrst uvwxyz ab</div>', start: 11 },
+	short: { html: 'abcdefgh<br>x<br>abcdefgh', start: 5 },
+	rtl: { html: '<div dir="rtl">&#x5D0;&#x5D1;&#x5D2;&#x5D3; &#x5D4;&#x5D5;&#x5D6;</div>', start: 3 }
+};
+['vertical-rl', 'vertical-lr', 'sideways-lr', 'sideways-rl'].forEach(function (mode) {
+	['paras', 'short', 'rtl'].forEach(function (content) { cases.push([mode, content]); });
+});
+function place(node, offset) {
+	var i = [].indexOf.call(h.childNodes, node), d;
+	if (i < 0 && node && node.parentNode && node.parentNode !== h) { d = [].indexOf.call(h.childNodes, node.parentNode); if (d >= 0) return 'd' + d + ':' + offset; }
+	return (i < 0 ? (node === h ? 'H' : node && node.nodeName) : i) + ':' + offset;
+}
+function set(mode, content) {
+	var node;
+	h.style.writingMode = mode;
+	h.innerHTML = contents[content].html;
+	h.focus();
+	node = h.firstChild.nodeType === 3 ? h.firstChild : h.firstChild.firstChild;
+	getSelection().collapse(node, contents[content].start);
+}
+addEventListener('keydown', function (e) {
+	if (e.key === '1' || e.key === '2') {
+		e.preventDefault();
+		if (e.key === '2') at++;
+		set(cases[at][0], cases[at][1]);
+		if (e.key === '2') console.log('TT case ' + cases[at].join(' '));
+		return;
+	}
+	if (e.key === 'Shift' || e.key === 'Control') return;
+	setTimeout(function () {
+		var sel = getSelection();
+		console.log('TT ' + (e.ctrlKey ? 'ctrl+' : '') + (e.shiftKey ? 'shift+' : '') + e.key + ' ' + place(sel.anchorNode, sel.anchorOffset) + ' ' + place(sel.focusNode, sel.focusOffset));
+	}, 0);
+});
+document.fonts.load('16px W').then(function () {
+	['vertical-rl', 'vertical-lr', 'sideways-lr', 'sideways-rl'].forEach(function (mode) {
+		['character', 'word', 'line', 'lineboundary', 'paragraph', 'paragraphboundary'].forEach(function (unit) {
+			var out = ['forward', 'backward', 'left', 'right'].map(function (direction) {
+				var sel = getSelection();
+				set(mode, 'short');
+				sel.modify('move', direction, unit);
+				return direction + ' ' + place(sel.focusNode, sel.focusOffset);
+			});
+			console.log('TT modify ' + mode + ' ' + unit + ' | ' + out.join(' | '));
+		});
+	});
+	h.innerHTML = '';
+});
+</script>

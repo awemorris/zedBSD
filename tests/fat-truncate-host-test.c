@@ -45,6 +45,10 @@
  * a rename moves is never lost where nothing is replaced; there two names can
  * still be left on one chain.  With -v the counts of each case are printed.
  *
+ * A name is also looked up, removed and renamed in other spellings than the
+ * one it was made with, on a volume with two names that differ in case alone
+ * too, where a third spelling must not reach either file.
+ *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
  */
@@ -1935,6 +1939,255 @@ test_power_cuts(const struct layout *layout)
 	mounted = mount_volume();
 }
 
+/* Runs an operation of the root on a name, and drops the inode it finds. */
+static int
+root_lookup(const char *name)
+{
+	struct componentname wanted;
+	struct inode *inode;
+	int error;
+
+	wanted = component(name);
+	inode = NULL;
+	error = mounted->m_root->i_op->lookup(mounted->m_root, &wanted, &inode);
+	if (error == 0)
+		inode_release(inode);
+	return error;
+}
+
+/* Makes a file or a directory in the root, which is expected to be refused. */
+static int
+root_make(const char *name, int directory)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *root;
+	struct inode *made;
+	int error;
+
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = directory ? INODE_DIR : INODE_REG;
+	request.mode = 0755;
+	wanted = component(name);
+	root = mounted->m_root;
+	made = NULL;
+	if (directory)
+		error = root->i_op->mkdir(root, &wanted, &request, &made);
+	else
+		error = root->i_op->create(root, &wanted, &request, &made);
+	if (made != NULL)
+		inode_release(made);
+	return error;
+}
+
+/* Removes a file of the root. */
+static int
+root_unlink(const char *name)
+{
+	struct componentname wanted;
+
+	wanted = component(name);
+	return mounted->m_root->i_op->unlink(mounted->m_root, &wanted);
+}
+
+/* Renames something in the root. */
+static int
+root_rename(const char *old_name, const char *new_name)
+{
+	struct componentname from;
+	struct componentname to;
+	struct inode *root;
+
+	from = component(old_name);
+	to = component(new_name);
+	root = mounted->m_root;
+	return root->i_op->rename(root, &from, root, &to, 0);
+}
+
+/* Counts the names the root lists that are spelled exactly like one. */
+static unsigned
+listed(const char *name)
+{
+	struct dirent entry;
+	struct file file;
+	unsigned count;
+	int end;
+
+	memset(&file, 0, sizeof(file));
+	file.f_inode = mounted->m_root;
+	count = 0;
+	end = 0;
+	for (;;) {
+		must("readdir", mounted->m_root->i_fop->readdir(&file, &entry, &end));
+		if (end)
+			break;
+		if (strcmp(entry.d_name, name) == 0)
+			count++;
+	}
+	return count;
+}
+
+/* Makes a file of the root with the pattern in it. */
+static void
+make_file(const char *name, size_t length)
+{
+	struct file *file;
+
+	file = open_file(name, 1);
+	write_pattern(file, length);
+	close_file(file);
+}
+
+/*
+ * A name is found in every spelling of its letters, and keeps the one it was
+ * made with: by a lookup, a removal and a rename, and as a directory on the way
+ * to another name.
+ */
+static void
+test_name_case(const struct layout *layout)
+{
+	struct componentname from;
+	struct componentname wanted;
+	struct inode *directory;
+	struct inode *inode;
+	struct inode *same;
+	const char *spelled;
+
+	/* A volume without long names shows every name in lower case. */
+	spelled = layout->fat32 ? "Boot.bin" : "boot.bin";
+	format(layout);
+	mounted = mount_volume();
+	make_file("Boot.bin", 100U);
+
+	/* Every spelling is the one file. */
+	inode = find(mounted, "Boot.bin");
+	check_number("case: lookup, upper", (uint64_t)root_lookup("BOOT.BIN"), 0);
+	check_number("case: lookup, lower", (uint64_t)root_lookup("boot.bin"), 0);
+	check_number("case: another name", (uint64_t)root_lookup("boo.bin"), ENOENT);
+	if (root_lookup("BOOT.BIN") == 0) {
+		same = find(mounted, "BOOT.BIN");
+		check_number("case: the same file", same == inode, 1);
+		inode_release(same);
+	}
+	inode_release(inode);
+
+	/* Its name is taken in every spelling. */
+	check_number("case: create", (uint64_t)root_make("BOOT.BIN", 0), EEXIST);
+	check_number("case: mkdir", (uint64_t)root_make("boot.bin", 1), EEXIST);
+	check_number("case: listed", listed(spelled), 1);
+
+	/* A rename to another spelling leaves the file under one name. */
+	check_number("case: rename to itself", (uint64_t)root_rename("Boot.bin", "BOOT.BIN"), 0);
+	check_number("case: after it", stored_size("Boot.bin"), 100U);
+
+	/* A rename onto another spelling replaces the file, whose spelling stays. */
+	make_file("other.bin", 200U);
+	check_number("case: rename over", (uint64_t)root_rename("OTHER.BIN", "bOOT.bin"), 0);
+	check_number("case: replaced", stored_size("Boot.bin"), 200U);
+	check_number("case: moved away", (uint64_t)stored_name("other.bin"), 0);
+	check_number("case: listed after the rename", listed(spelled), 1);
+
+	/* A directory is walked through in another spelling. */
+	make_directory("Dir");
+	check_number("case: lookup of a directory", (uint64_t)root_lookup("DIR"), 0);
+	if (root_lookup("DIR") == 0) {
+		directory = find(mounted, "DIR");
+		from = component("BOOT.BIN");
+		wanted = component("Moved.bin");
+		check_number("case: move below", (uint64_t)mounted->m_root->i_op->rename(mounted->m_root, &from, directory, &wanted, 0), 0);
+		check_number("case: below", (uint64_t)stored_below("dIR", "MOVED.BIN"), 1);
+
+		/* Its inode names the file by the spelling on the volume. */
+		wanted = component("moved.bin");
+		must("lookup below", directory->i_op->lookup(directory, &wanted, &inode));
+		check_number("case: truncate below", (uint64_t)inode->i_op->truncate(inode, 10), 0);
+		inode_release(inode);
+		check_number("case: unlink below", (uint64_t)directory->i_op->unlink(directory, &wanted), 0);
+		check_number("case: gone below", (uint64_t)stored_below("Dir", "Moved.bin"), 0);
+		inode_release(directory);
+	}
+
+	/* Letters past ASCII have two cases as well, which only long names keep. */
+	if (layout->fat32) {
+		make_file("\xc3\x84rger \xce\xa9.bin", 300U);
+		check_number("case: not ASCII", (uint64_t)root_lookup("\xc3\xa4RGER \xcf\x89.BIN"), 0);
+		check_number("case: another letter", (uint64_t)root_lookup("\xc3\xa5rger \xce\xa9.bin"), ENOENT);
+		check_number("case: unlink, not ASCII", (uint64_t)root_unlink("\xc3\xa4rger \xcf\x89.bin"), 0);
+	}
+
+	/* A removal takes any spelling. */
+	make_file("Last.bin", 100U);
+	check_number("case: unlink", (uint64_t)root_unlink("LAST.bin"), 0);
+	check_number("case: unlinked", (uint64_t)stored_name("Last.bin"), 0);
+}
+
+/* Checks that both files whose names differ in case alone are as they were made. */
+static void
+check_twins(const char *what)
+{
+	check_number(what, stored_size("Twin.bin"), 100U);
+	check_number(what, stored_size("twin.bin"), 200U);
+	check_number(what, stored_size("free.bin"), 300U);
+}
+
+/*
+ * A volume another system made can hold two names that differ in case alone.
+ * Each is reached by its own spelling, and a third spelling, which could mean
+ * either, reaches none: nothing is removed or replaced by it.
+ */
+static void
+test_name_case_twins(const struct layout *layout)
+{
+	uint8_t *record;
+	size_t offset;
+	unsigned found;
+
+	/* Only long names keep a spelling. */
+	format(layout);
+	mounted = mount_volume();
+	if (!layout->fat32)
+		return;
+	make_file("Twin.bin", 100U);
+	make_file("swin.bin", 200U);
+	make_file("free.bin", 300U);
+	must("sync", fat_filesystem_type.sync(mounted));
+	unmount_volume(mounted);
+
+	/* The long name swin.bin becomes twin.bin on the volume itself. */
+	found = 0;
+	for (offset = 0; offset < (size_t)layout->sectors * 512U; offset += 32U) {
+		record = image + offset;
+		if (record[0] != 0x41 || record[11] != 0x0f || memcmp(record + 1, "s\0w\0i\0n\0", 8) != 0)
+			continue;
+		record[1] = 't';
+		found++;
+	}
+	check_number("twins: made", found, 1);
+	mounted = mount_volume();
+
+	/* Each spelling reaches its own file, wherever it is in the directory. */
+	check_twins("twins: sizes");
+	check_number("twins: third spelling", (uint64_t)root_lookup("TWIN.BIN"), ENOENT);
+	check_number("twins: create", (uint64_t)root_make("TWIN.BIN", 0), EEXIST);
+	check_number("twins: mkdir", (uint64_t)root_make("TWIN.BIN", 1), EEXIST);
+	check_number("twins: unlink", (uint64_t)root_unlink("TWIN.BIN"), ENOENT);
+	check_number("twins: rename of it", (uint64_t)root_rename("TWIN.BIN", "new.bin"), ENOENT);
+	check_number("twins: rename to it", (uint64_t)root_rename("free.bin", "TWIN.BIN"), EEXIST);
+	check_number("twins: rename of one to it", (uint64_t)root_rename("twin.bin", "TWIN.BIN"), EEXIST);
+	check_twins("twins: untouched");
+
+	/* A rename onto one replaces that one. */
+	check_number("twins: rename over the second", (uint64_t)root_rename("free.bin", "twin.bin"), 0);
+	check_number("twins: replaced", stored_size("twin.bin"), 300U);
+	check_number("twins: the first stays", stored_size("Twin.bin"), 100U);
+
+	/* So does a removal, and the one that is left is found in every spelling. */
+	check_number("twins: unlink the second", (uint64_t)root_unlink("twin.bin"), 0);
+	check_number("twins: the first is left", stored_size("Twin.bin"), 100U);
+	check_number("twins: found again", stored_size("TWIN.BIN"), 100U);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1949,6 +2202,8 @@ main(int argc, char **argv)
 		test_rename_dotdot_later,
 		test_rename_dotdot_stops,
 		test_power_cuts,
+		test_name_case,
+		test_name_case_twins,
 	};
 	size_t i;
 	size_t n;

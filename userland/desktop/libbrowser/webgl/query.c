@@ -575,6 +575,12 @@ query_limit(
 	case GL_MAX_RENDERBUFFER_SIZE:
 		answer_int(value, limits->renderbuffer_size);
 		return 1;
+	case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT:
+		/* EXT_texture_filter_anisotropic's, once the page asked for it. */
+		if (!context->anisotropic)
+			return 0;
+		answer_float(value, limits->anisotropy);
+		return 1;
 	case GL_MAX_VIEWPORT_DIMS:
 		answer_ints(value, limits->viewport, 2U);
 		return 1;
@@ -641,6 +647,17 @@ query_string(
 		string = QUERY_VENDOR;
 		break;
 	case GL_RENDERER:
+		string = QUERY_RENDERER;
+		break;
+	case WEBGL_UNMASKED_VENDOR:
+		/* WEBGL_debug_renderer_info's two: what every page is told, which names no machine. */
+		if (!context->renderer_info)
+			return 0;
+		string = QUERY_VENDOR;
+		break;
+	case WEBGL_UNMASKED_RENDERER:
+		if (!context->renderer_info)
+			return 0;
 		string = QUERY_RENDERER;
 		break;
 	case GL_VERSION:

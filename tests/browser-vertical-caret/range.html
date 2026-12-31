@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The rectangle of a collapsed range in vertical text</title>
+<style>@font-face { font-family: W; src: url(web.ttf); } body { margin: 0; font: 20px/24px W; } #h { position: absolute; left: 20px; top: 20px; width: 180px; height: 180px; outline: 0; }</style>
+<div id="h" contenteditable></div>
+<script>
+var h = document.getElementById('h'), modes = ['vertical-rl', 'vertical-lr', 'sideways-lr', 'sideways-rl', 'horizontal-tb'];
+function show(r) { return [r.x, r.y, r.width, r.height].map(Math.round).join(','); }
+document.fonts.load('20px W').then(function () {
+	modes.forEach(function (mode) {
+		[['abcd', 'T', 0], ['abcd', 'T', 2], ['abcd', 'T', 4], ['ab<br>cd', 'L', 2], ['a<b style="font-size:30px">bc</b>', 'B', 1]].forEach(function (c) {
+			var node, range = document.createRange(), sel = getSelection();
+			h.style.writingMode = mode;
+			h.innerHTML = c[0];
+			node = { T: h.firstChild, L: h.lastChild, B: h.lastChild.firstChild }[c[1]];
+			range.setStart(node, c[2]);
+			range.collapse(true);
+			console.log('TT ' + mode + ' ' + c.join(' ') + ' | ' + show(range.getBoundingClientRect()) + ' | ' + [].map.call(range.getClientRects(), show).join(' ; '));
+		});
+	});
+});
+</script>

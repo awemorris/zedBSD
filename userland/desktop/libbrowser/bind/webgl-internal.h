@@ -292,9 +292,6 @@ void bind_webgl_loss_count(struct bind_window *window);
 /* Fires webglcontextcreationerror with the reason on the canvas; 0, ENOMEM or VM_THROWN (webgl-loss.c). */
 int bind_webgl_creation_error(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const char *reason);
 
-/* Writes the origin a window's session is kept for: its tuple, or "null#<id>" for another (webgl.c). */
-void webgl_origin_write(const struct bind_window *window, char *text, size_t capacity);
-
 /*
  * The next record of a heap whose context went and whose loss no task was
  * given, marked due and told; *queued says that its window has a task queued

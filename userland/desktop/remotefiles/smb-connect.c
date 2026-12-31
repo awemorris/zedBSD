@@ -15,6 +15,10 @@
  * the call's deadline.  A server drops a connection that has not signed in,
  * so after a slow answer the socket is opened again.  The answer is wiped
  * after use and no password is ever written to a message.
+ *
+ * A sign-in names the session of the last connection this process closed, so
+ * the server ends that session first and drops the writes still on their way
+ * from a connection that was cut.
  */
 
 #include "userland/desktop/remotefiles/smb-connect.h"
@@ -22,6 +26,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <pwd.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,8 +79,15 @@ static uint8_t connect_guid[16];
 static int connect_guid_made;
 static pthread_once_t connect_guid_once = PTHREAD_ONCE_INIT;
 
+/*
+ * The session of the last connection closed, 0 when there is none to end.  A
+ * living connection is never here, so a new sign-in does not end it.
+ */
+static atomic_ullong connect_previous;
+
 static int connect_sign_in(const struct rf_target *target, const struct rf_asker *asker, struct rf_call *call, struct rf_smb_server *server);
 static int connect_try(const struct rf_target *target, const struct rf_asker *asker, struct rf_call *call, struct rf_smb_server *server, const char *user, unsigned flags, int again);
+static void connect_keep_previous(unsigned long long previous);
 static int connect_ask_password(const struct rf_asker *asker, struct rf_call *call, const char *host, const char *user, int again, struct rf_answer *answer);
 static int connect_share(struct rf_smb_server *server, struct rf_call *call, const char *share);
 static int connect_follow(struct rf_smb_server *server, struct rf_call *call, const char *path, struct smb_info *info);
@@ -148,9 +160,24 @@ void
 rf_smb_disconnect(
 	struct rf_smb_server *server)
 {
+	struct smb_client_facts facts;
+
 	/* A server that was never made has nothing to end. */
 	if (server == NULL)
 		return;
+
+	/* A connection that signed in has a session the server may still keep. */
+	if (server->smb != NULL) {
+		rf_smb_lock(server->smb);
+
+		smb_client_facts(rf_smb_client(server->smb), &facts);
+
+		rf_smb_unlock(server->smb);
+
+		/* The next sign-in names it, so the server ends it. */
+		if (facts.session != 0U)
+			atomic_store(&connect_previous, (unsigned long long)facts.session);
+	}
 
 	/* The connection, then the server. */
 	rf_smb_close(server->smb);
@@ -270,6 +297,7 @@ connect_try(
 	struct rf_answer answer;
 	struct rf_smb *smb;
 	struct timespec now;
+	unsigned long long previous;
 	unsigned port;
 	int64_t before_ms;
 	int64_t taken_ms;
@@ -332,23 +360,42 @@ connect_try(
 	if (anonymous != 0)
 		options.password = NULL;
 
+	/* The session of the last connection closed ends with this sign-in. */
+	previous = atomic_exchange(&connect_previous, 0ULL);
+	options.previous_session = previous;
+
 	/* The client hashes the password at once; it is wiped right after. */
 	smb = NULL;
 	error = rf_smb_open(descriptor, &options, &smb);
 	explicit_bzero(&answer, sizeof(answer));
-	if (error != 0)
+	if (error != 0) {
+		connect_keep_previous(previous);
 		return error;
+	}
 
 	/* Waits for the server to accept the account. */
 	error = rf_smb_ready(smb, call);
 	if (error != 0) {
 		rf_smb_close(smb);
+		connect_keep_previous(previous);
 		return error;
 	}
 
 	/* Succeeded: the server is signed in. */
 	server->smb = smb;
 	return 0;
+}
+
+/* Keeps a session no sign-in ended for the next one, unless a later one was closed meanwhile. */
+static void
+connect_keep_previous(
+	unsigned long long previous)
+{
+	unsigned long long none;
+
+	/* Only an empty place takes it back. */
+	none = 0ULL;
+	(void)atomic_compare_exchange_strong(&connect_previous, &none, previous);
 }
 
 /* Asks the password; 0 with the answer, EAGAIN, ECANCELED or why the call ended. */

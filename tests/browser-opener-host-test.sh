@@ -130,12 +130,12 @@ run_view_variant() {
 		failed=1
 		return
 	}
-	# WebGL's objects are left out: they need EGL.  bind/webgl-none.c answers what the others ask of them.
+	# WebGL's and WebGPU's objects are left out: they need EGL or a GPU.  bind/webgl-none.c and webgpu-none.c answer what the others ask of them.
 	objects=$(ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
 	    make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
 	    CC="$cc_san" MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
 	    "$build_dir/lib/libbrowser.so" |
-	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-[a-z]+)?\.o$' | grep -v '/view/opener\.o$')
+	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webg(l|pu)(-[a-z]+)?\.o$' | grep -v '/view/opener\.o$')
 	if [ -z "$objects" ]; then
 		echo "FAIL objects-$variant"
 		failed=1
@@ -149,7 +149,7 @@ run_view_variant() {
 	"$cc_san" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
 	    -fsanitize="$sanitize" -fno-omit-frame-pointer -DOPENER_VIEW_TEST \
 	    -I. -Iapps/keiland/include -I"$build_dir/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
-	    tests/browser-opener-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c $objects \
+	    tests/browser-opener-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c userland/desktop/libbrowser/bind/webgpu-none.c $objects \
 	    -L"$build_dir/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 \
 	    -Wl,-rpath,"$root/$build_dir/lib" -Wl,-rpath-link,"$build_dir/lib" \
 	    -lm -ldl -lpthread -o "$work/view-$variant" 2>"$work/link-view-$variant.log" || {

@@ -235,7 +235,9 @@ buffer_stream(
 		if (chunk->frame != state->frame && chunk->frame > state->done)
 			continue;
 		start = (chunk->used + alignment - 1U) / alignment * alignment;
-		if (start + size <= chunk->size)
+
+		/* The room left is taken away, so that no sum can wrap. */
+		if (start <= chunk->size && size <= chunk->size - start)
 			break;
 	}
 
@@ -315,7 +317,8 @@ gles_throw_away(
 
 /*
  * Puts a set of Vulkan objects aside until the frame being recorded is
- * done (without memory for the entry, the device waits and they go now).
+ * done.  Without memory for the entry they are never freed: the frame being
+ * recorded may use them, and no wait covers what is not submitted yet.
  */
 void
 gles_garbage_keep(
@@ -331,13 +334,10 @@ gles_garbage_keep(
 	    objects->modules[2] == VK_NULL_HANDLE && objects->pass == VK_NULL_HANDLE && objects->framebuffer == VK_NULL_HANDLE)
 		return;
 
-	/* The entry. */
+	/* The entry; without it the objects are left as they are. */
 	garbage = malloc(sizeof(*garbage));
-	if (garbage == NULL) {
-		(void)vkDeviceWaitIdle(state->device);
-		gles_garbage_destroy(state, objects);
+	if (garbage == NULL)
 		return;
-	}
 
 	/* Succeeded: waiting for the frame being recorded (and those before it) to be done. */
 	*garbage = *objects;

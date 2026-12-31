@@ -31,6 +31,15 @@
     var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
                  ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary'],
                  ['backward', 'paragraph'], ['forward', 'paragraph'], ['backward', 'page'], ['forward', 'page']];
+    // In a vertical line the arrows move as the lines lie: the move of BIND_CARET_* each takes there.  Those across the
+    // lines go by lines (with Control, by paragraphs) and those along them by characters (by words): to the left is the next
+    // line in vertical-rl and sideways-rl and the one before in vertical-lr and sideways-lr, and up is back along the line
+    // but in sideways-lr, whose lines run upward.
+    var TURNED = { __proto__: null,
+      'vertical-rl': [5, 4, 2, 3, 0, 1, 11, 10, 8, 9, 6, 7, 12, 13],
+      'sideways-rl': [5, 4, 2, 3, 0, 1, 11, 10, 8, 9, 6, 7, 12, 13],
+      'vertical-lr': [4, 5, 2, 3, 0, 1, 10, 11, 8, 9, 6, 7, 12, 13],
+      'sideways-lr': [4, 5, 2, 3, 1, 0, 10, 11, 8, 9, 7, 6, 12, 13] };
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7, NOTE = 8, HISTORY = 9, RESTORE = 10;
     // What the history calls a composition and an input method's deletion (BIND_EDIT_COMPOSE and _AROUND).
     var EDIT_COMPOSE = 10, EDIT_AROUND = 11;
@@ -1171,8 +1180,11 @@
 
     // Moves the caret (or with extend the selection's focus) as an arrow, Home, End or a page key does, alone or with Control; false when the selection is not the host's.
     function move(host, kind, extend) {
-      var points = SELECTION.points(g.document);
+      var points = SELECTION.points(g.document), focus, turned;
       if (!points || !editableAt(host, points[0]) || !editableAt(host, points[2])) return false;
+      focus = SELECTION.focus(g.document);
+      turned = TURNED[style(isElement(focus) ? focus : PARENT(focus)).writingMode];
+      if (turned) kind = turned[kind];
       SELECTION.move(g.document, extend ? 'extend' : 'move', MOVES[kind][0], MOVES[kind][1]);
       return true;
     }

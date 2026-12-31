@@ -1879,7 +1879,7 @@ page_caret_rect(
 		return 0;
 	rect->x = layout_to_px(caret.x);
 	rect->y = layout_to_px(caret.y);
-	rect->width = 0;
+	rect->width = layout_to_px(caret.width);
 	rect->height = layout_to_px(caret.height);
 	geometry_rect_unscale(rect, zoom);
 	return 1;
