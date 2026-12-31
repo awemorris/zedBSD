@@ -145,6 +145,10 @@
 #define LATTICE_LONG_MARK	0x30fcU
 #define LATTICE_KANA_VU		0x3094U
 
+/* The kana の, and the kanji that names of families and places write it with. */
+#define LATTICE_KANA_NO		0x306eU
+#define LATTICE_NAME_NO		"野"
+
 /*
  * What one character of a composition is to the lattice.  A run of characters
  * of one of the middle two kinds is one token; a mark is no token at all.
@@ -333,6 +337,7 @@ static bool lattice_katakana(const char *reading, size_t reading_length, char *o
 static size_t lattice_chars(const struct ja_lattice *lattice, const struct lattice_entry *entry);
 static bool lattice_usable(const char *surface, size_t length);
 static size_t lattice_clauses(struct ja_lattice *lattice, struct ja_span *spans, size_t count);
+static bool lattice_is_name_no(const struct ja_lattice *lattice, const struct lattice_entry *entry);
 static size_t lattice_best_path(struct ja_lattice *lattice);
 static void lattice_push(struct ja_lattice *lattice, int32_t cost, int32_t rest, uint32_t order, uint16_t entry, uint16_t link);
 static void lattice_search(struct ja_lattice *lattice, uint32_t right, size_t limit, struct ja_segment *segment);
@@ -2657,6 +2662,7 @@ lattice_clauses(
 	bool join;
 	bool user_choice;
 	bool word_choice;
+	bool name_no;
 
 	words = lattice_best_path(lattice);
 	if (words == 0U)
@@ -2669,6 +2675,7 @@ lattice_clauses(
 	all_noun = ja_model_class_is_noun(lattice->model, first->word_class);
 	previous_kind = ja_model_class_kind(lattice->model, first->word_class);
 	user_choice = lattice_is_user_choice(lattice, first);
+	name_no = false;
 
 	/* Takes each further word, from the left, into the clause or a new one. */
 	for (at = words - 1U; at > 0U; at--) {
@@ -2700,6 +2707,10 @@ lattice_clauses(
 				all_noun = false;
 			if (word_choice)
 				user_choice = true;
+
+			/* A name begins the clause, and a word that belongs to it follows. */
+			if (last == first && (kind == LATTICE_KIND_SUFFIX || kind == LATTICE_KIND_ATTACHED))
+				name_no = lattice_is_name_no(lattice, last);
 		} else {
 			/* The clause is complete. */
 			memset(&spans[count], 0, sizeof(spans[count]));
@@ -2708,11 +2719,13 @@ lattice_clauses(
 			spans[count].first_lexeme = first->lexeme;
 			spans[count].last_lexeme = last->lexeme;
 			spans[count].user_choice = user_choice;
+			spans[count].name_no = name_no;
 			count++;
 			first = entry;
 			chars = more;
 			all_noun = noun;
 			user_choice = word_choice;
+			name_no = false;
 		}
 
 		last = entry;
@@ -2726,10 +2739,43 @@ lattice_clauses(
 	spans[count].first_lexeme = first->lexeme;
 	spans[count].last_lexeme = last->lexeme;
 	spans[count].user_choice = user_choice;
+	spans[count].name_no = name_no;
 	count++;
 
 	/* The clauses so far. */
 	return count;
+}
+
+/*
+ * Tells whether a word is, or ends, a name that writes the kana の as 野:
+ * 中野 read なかの, or the ending of 岡野 as a word of its own.
+ */
+static bool
+lattice_is_name_no(
+	const struct ja_lattice *lattice,
+	const struct lattice_entry *entry)
+{
+	size_t length;
+	int differs;
+
+	/* Only a word with a writing of its own, whose reading ends with the kana. */
+	length = strlen(LATTICE_NAME_NO);
+	if (entry->form != JA_MODEL_TEXT || entry->surface_length < length)
+		return false;
+
+	if (lattice->token_code[entry->end - 1U] != LATTICE_KANA_NO)
+		return false;
+
+	/* The field 野 by itself is no name. */
+	if (entry->end - entry->start == 1U && entry->kind != LATTICE_KIND_SUFFIX)
+		return false;
+
+	differs = memcmp(entry->surface + entry->surface_length - length, LATTICE_NAME_NO, length);
+	if (differs != 0)
+		return false;
+
+	/* Succeeded: the last character is 野. */
+	return true;
 }
 
 /*
