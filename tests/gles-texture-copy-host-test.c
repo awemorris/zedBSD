@@ -962,6 +962,28 @@ test_cpu(
 	glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 0, 0, SIDE, SIDE, 0);
 	draw_texture(luminance);
 	check("cpu: into luminance", pixel_is(3, 0, 90U, 90U, 90U));
+
+	/* A level the device copied into, then changed by the CPU: read back first. */
+	read_from(GL_TEXTURE_2D, source, 0);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, 4, 4);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 6, 6, 0, 0, 2, 2);
+	draw_texture(texture);
+	check("cpu: after a device copy, the copy stays", area_from(0, 0, 4, 4, 1, 1, 3U));
+	check("cpu: after a device copy, the change", pixel_is(6, 6, 255U, 0U, 0U) && pixel_is(7, 7, 255U, 0U, 0U));
+	check("cpu: after a device copy, the rest", area_from(4, 0, 4, 4, 4, 0, 3U));
+
+	/* Mipmaps of a level the device copied into. */
+	read_from(GL_TEXTURE_2D, source, 0);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, SIDE, SIDE);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	read_from(GL_TEXTURE_2D, texture, 1);
+	check("cpu: mipmaps of a device copy", pixel_is(0, 0, 15U, 15U, 3U) && pixel_is(3, 2, 195U, 135U, 3U));
 	check("cpu: no GL error", glGetError() == GL_NO_ERROR);
 	close_display();
 }
