@@ -95,6 +95,7 @@ MIKUSCAPE_WIN32_LAYER_SOURCES := \
 	userland/desktop/libbrowser/storage/indexed-site.c \
 	userland/desktop/libbrowser/storage/indexed-repair.c \
 	userland/desktop/libbrowser/storage/indexed-door.c \
+	userland/desktop/libbrowser/storage/indexed-read.c \
 	userland/desktop/libbrowser/storage/indexed-message.c \
 	userland/desktop/libbrowser/storage/indexed-engine.c \
 	userland/desktop/libbrowser/storage/indexed-request.c \

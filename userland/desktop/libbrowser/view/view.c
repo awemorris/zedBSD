@@ -737,6 +737,8 @@ struct browser_view {
 	struct page *finishing;
 	/* The page published to the window registry and not yet shown (NULL: none); only compared by address. */
 	struct page *opener_page;
+	/* The published page whose first scripts run inside the call that loads it (NULL: none). */
+	struct page *opener_running;
 	char *finishing_url;
 	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
@@ -750,6 +752,8 @@ struct browser_view {
 	/* A view opened for a page's request: the sandboxing flags its documents are born in, and the name its first document's window takes (NULL once taken, or for none). */
 	unsigned open_sandbox;
 	char *open_name;
+	/* BROWSER_POPUP_OPENER=0: the pages of the view reach no other window. */
+	int opener_off;
 	/*
 	 * The Blob of the object URL the view was opened at for a page's request, kept to load it again (NULL for
 	 * none); opening is set while browser_view_open loads the location the program gave it.
@@ -1151,6 +1155,8 @@ browser_view_create(
 {
 	struct browser_instance *instance;
 	struct browser_view *made;
+	const char *opener_setting;
+	int differs;
 	int error;
 
 	/* Refuses a missing output slot before trying to publish into it. */
@@ -1200,6 +1206,15 @@ browser_view_create(
 	if (made == NULL)
 		return ENOMEM;
 	made->instance = instance;
+
+	/* The environment can keep the pages of the view from reaching those of other views; it is read once, here. */
+	opener_setting = getenv("BROWSER_POPUP_OPENER");
+	if (opener_setting != NULL) {
+		differs = strcmp(opener_setting, "0");
+		if (differs == 0)
+			made->opener_off = 1;
+	}
+
 	made->gpu_submitted = PAINT_GPU_UNREPORTED;
 	made->navigation_entry = -1;
 	made->pending_entry = -1;
@@ -8605,7 +8620,8 @@ view_opener_settle(
 /*
  * Gives the window registry to a window that may use it: the top-level window
  * of the page the view shows, or of the published page that runs its first
- * scripts (being parsed or finishing its style sheets).  A frame's window, a
+ * scripts (inside the call that loads it, being parsed or finishing its style
+ * sheets).  A frame's window, a
  * window gone and a view outside the registry are given none.
  */
 struct view_openers *
@@ -8616,7 +8632,7 @@ view_openers_for(
 	struct page *published;
 
 	/* Only the views of their own threads are in the registry, and only a live top-level window speaks for its view. */
-	if (view == NULL || view->front == NULL)
+	if (view == NULL || view->front == NULL || view->opener_off)
 		return NULL;
 	if (window->detached || window->document == NULL || window->frame != NULL)
 		return NULL;
@@ -8629,13 +8645,29 @@ view_openers_for(
 	published = view->opener_page;
 	if (published == NULL)
 		return NULL;
-	if (published != view->parsing && published != view->finishing)
+	if (published != view->opener_running && published != view->parsing && published != view->finishing)
 		return NULL;
 	if (published->window != window)
 		return NULL;
 
 	/* Succeeded: the published page's window. */
 	return view->instance->openers;
+}
+
+/*
+ * Tells the registry, before a message from window is sent, where the document
+ * shown is now, when window is its window: a script that changed the address
+ * (pushState) is then seen at the new one by whoever takes the message.
+ */
+void
+view_opener_place_sent(
+	struct browser_view *view,
+	const struct bind_window *window)
+{
+	/* Only the page shown has a place in the registry: a published page is placed when it is shown. */
+	if (view->page == NULL || view->page->window != window)
+		return;
+	view_opener_place(view);
 }
 
 /*
@@ -9413,10 +9445,12 @@ view_open_page(
 
 	view_opener_publish(view, loaded, path);
 	view->blob_downloaded = 0;
+	view->opener_running = loaded;
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
 	else
 		error = page_load_location(loaded, path);
+	view->opener_running = NULL;
 	if (error != 0) {
 		/* A load that became a download is no failure. */
 		if (view->blob_downloaded)
@@ -11399,6 +11433,7 @@ view_opener_publish(
 	struct view_frames *frames;
 	struct wb_buffer url;
 	int sandboxed;
+	int parted;
 	int error;
 
 	/* Only own-thread views join the registry; a view outside it has no other window that reaches its page. */
@@ -11440,8 +11475,15 @@ view_opener_publish(
 	/* Remembers the page address until it is shown or settles as lost. */
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
-	opener_publish(view->instance->openers, frames, &arrival);
+	parted = opener_publish(view->instance->openers, frames, &arrival);
 	wb_buffer_release(&url);
+
+	/* A window parted from the others keeps no name they knew it by. */
+	if (parted) {
+		free(view->open_name);
+		view->open_name = NULL;
+		(void)page_set_window_name(page, "");
+	}
 
 	/* Whether the window stands alone now, which the directive of its document asks. */
 	page->text_arrival.alone = opener_alone(view->instance->openers, frames);
@@ -11590,10 +11632,12 @@ view_commit_document(
 	finish = 0;
 	if (error == 0) {
 		view_opener_publish(view, page, url);
+		view->opener_running = page;
 		if (pdf != NULL)
 			error = page_load_pdf(page, pdf, url);
 		else
 			error = page_load_begin(page, bytes, length, url, mime, mime_length, &finish);
+		view->opener_running = NULL;
 		if (error != 0)
 			page_destroy(page);
 	}
@@ -12296,7 +12340,9 @@ view_prefetch_page(
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error == 0) {
 			view_opener_publish(view, page, url);
+			view->opener_running = page;
 			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
+			view->opener_running = NULL;
 		}
 		if (error != 0)
 			page_destroy(page);

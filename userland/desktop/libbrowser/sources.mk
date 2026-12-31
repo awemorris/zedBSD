@@ -512,6 +512,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
 	$(LIBBROWSER_DIR)/storage/indexed-door.c \
+	$(LIBBROWSER_DIR)/storage/indexed-read.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
 	$(LIBBROWSER_DIR)/storage/indexed-engine.c \
 	$(LIBBROWSER_DIR)/storage/indexed-request.c \
@@ -776,7 +777,8 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-call.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-device.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c \
-	$(LIBBROWSER_DIR)/bind/webgpu-error.c
+	$(LIBBROWSER_DIR)/bind/webgpu-error.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-pipeline.c
 
 # The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
 # place of the list above.

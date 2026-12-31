@@ -19,12 +19,15 @@
  * as length 0, whatever an entry of an earlier size says.  The header is
  * written again when the server's size moves; it is within one sector.  The
  * header and the entries are written without a flush; the caller flushes
- * before the first write to the server.
+ * before the first write to the server.  A file that cannot be made or kept
+ * true is taken away, so that nothing an older round wrote is read.
  */
 
 #include "userland/desktop/remotefiles/edit-hash.h"
 #include "userland/desktop/remotefiles/cache-internal.h"
 #include "userland/base/libcrypto/cryc-sha2.h"
+
+#include <sys/stat.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -61,6 +64,7 @@ struct rf_marks {
 	uint64_t size;			/* of the server's file */
 	uint64_t target;		/* the size the writes under way leave it */
 	char *directory;		/* whose name is made durable by rf_marks_sync */
+	uint8_t batch[RF_MARKS_BATCH * MARKS_ENTRY];	/* the entries of one write */
 };
 
 static void marks_put(uint8_t *place, uint64_t value, unsigned bytes);
@@ -212,6 +216,61 @@ rf_marks_close(
 	free(marks);
 }
 
+/* Takes away the file of marks of a change, and makes that durable. */
+int
+rf_marks_discard(
+	const char *directory,
+	uint64_t number)
+{
+	struct stat status;
+	char name[RF_CACHE_FILE_MOST];
+	size_t length;
+	int looked;
+	int removed;
+	int error;
+
+	/* The name of the file must fit. */
+	length = strlen(directory);
+	if (length + RF_CACHE_FILE_TAIL >= RF_CACHE_FILE_MOST)
+		return ENAMETOOLONG;
+	rf_cache_file(directory, number, ".hash", name);
+
+	/* Nothing there, or a folder, holds nothing that was written as marks. */
+	looked = lstat(name, &status);
+	if (looked != 0 && errno == ENOENT)
+		return 0;
+	if (looked != 0)
+		return errno;
+	if (S_ISDIR(status.st_mode))
+		return 0;
+
+	removed = unlink(name);
+	if (removed != 0 && errno != ENOENT)
+		return errno;
+	error = rf_cache_sync(directory);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: no file of marks of the change is left. */
+	return 0;
+}
+
+/* Closes a file of marks that could not be kept true, and takes it away. */
+int
+rf_marks_drop(
+	struct rf_marks *marks)
+{
+	int error;
+
+	error = rf_marks_discard(marks->directory, marks->number);
+	rf_marks_close(marks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file is gone. */
+	return 0;
+}
+
 /* Keeps the size the server's file is now, and the size the writes that follow leave it. */
 int
 rf_marks_base(
@@ -297,16 +356,21 @@ rf_marks_write(
 	unsigned count,
 	const struct rf_unit_marks *units)
 {
-	uint8_t entry[MARKS_ENTRY];
 	uint64_t unit;
+	unsigned done;
+	unsigned here;
 	unsigned index;
 	int error;
 
-	/* One entry after another. */
-	for (index = 0; index < count; index++) {
-		unit = first + index;
-		marks_encode(unit, &units[index], entry);
-		error = marks_write_at(marks->descriptor, entry, sizeof(entry), MARKS_HEADER + unit * MARKS_ENTRY);
+	/* Up to RF_MARKS_BATCH entries in one write. */
+	for (done = 0; done < count; done += here) {
+		here = count - done;
+		if (here > RF_MARKS_BATCH)
+			here = RF_MARKS_BATCH;
+		unit = first + done;
+		for (index = 0; index < here; index++)
+			marks_encode(unit + index, &units[done + index], marks->batch + (size_t)index * MARKS_ENTRY);
+		error = marks_write_at(marks->descriptor, marks->batch, (size_t)here * MARKS_ENTRY, MARKS_HEADER + unit * MARKS_ENTRY);
 		if (error != 0)
 			return error;
 	}
