@@ -22,6 +22,7 @@ LB=userland/desktop/libbrowser
 srcs="tests/browser-indexed-site-host-test.c \
 	tests/browser-storage-crash.c \
 	$LB/storage/indexed-site.c \
+	$LB/storage/indexed-repair.c \
 	$LB/storage/indexed-catalogue.c \
 	$LB/storage/indexed-database.c \
 	$LB/storage/indexed-transaction.c \
