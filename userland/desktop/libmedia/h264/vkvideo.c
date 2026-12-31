@@ -9,7 +9,7 @@
  * Native H.264 uses standard Vulkan Video admission, logical reference
  * marking and retained CPU display pictures.  An H.265 track is opened by
  * vkvideo-h265.c through the same operations: each decoder's first member
- * names its codec, and every operation on an H.265 one goes there.
+ * names its codec, and every operation on another codec's one goes there.
  */
 #include "userland/desktop/libmedia/media-private.h"
 #include "userland/desktop/libmedia/video/vkvideo-runtime.h"
@@ -101,7 +101,7 @@ static int vkvideo_decode(struct vkvideo_decoder *decoder);
 static void vkvideo_dpb_reset(struct vkvideo_decoder *decoder, unsigned max_references);
 static int vkvideo_errno(int problem);
 static int vkvideo_problem(int error);
-static int vkvideo_h265(const void *state);
+static const struct media_decoder_ops *vkvideo_codec_ops(const void *state);
 static int vkvideo_gpu_hold(void *state, unsigned hold);
 static int vkvideo_room(const void *state);
 static void vkvideo_gpu_info(const void *state, unsigned *hold, int *gpu);
@@ -232,8 +232,11 @@ static const char *
 vkvideo_name(
 	const void *state)
 {
-	if (vkvideo_h265(state))
-		return media_vkvideo_h265_ops.decoder_name(state);
+	const struct media_decoder_ops *codec_ops;
+
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL)
+		return codec_ops->decoder_name(state);
 	return "h264";
 }
 
@@ -243,6 +246,7 @@ vkvideo_send(
 	void *state,
 	const struct media_packet *packet)
 {
+	const struct media_decoder_ops *codec_ops;
 	struct vkvideo_decoder *decoder;
 	const uint8_t *data;
 	size_t size;
@@ -250,9 +254,10 @@ vkvideo_send(
 	int found;
 	int error;
 
-	/* An H.265 decoder's own; receive consumes each pending packet before the converter can overwrite its backing storage. */
-	if (vkvideo_h265(state))
-		return media_vkvideo_h265_ops.send(state, packet);
+	/* Another codec's decoder's own; receive consumes each pending packet before the converter can overwrite its backing storage. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL)
+		return codec_ops->send(state, packet);
 	decoder = state;
 	if (decoder->failed != 0)
 		return decoder->failed;
@@ -300,14 +305,16 @@ vkvideo_receive(
 	void *state,
 	int64_t *time_us)
 {
+	const struct media_decoder_ops *codec_ops;
 	struct vkvideo_decoder *decoder;
 	const char *reason;
 	int found;
 	int error;
 
-	/* An H.265 decoder's own; the previous receive's picture stays available until this receive replaces it. */
-	if (vkvideo_h265(state))
-		return media_vkvideo_h265_ops.receive(state, time_us);
+	/* Another codec's decoder's own; the previous receive's picture stays available until this receive replaces it. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL)
+		return codec_ops->receive(state, time_us);
 	decoder = state;
 	if (decoder->current != NULL) {
 		media_picture_unref(decoder->current);
@@ -388,11 +395,13 @@ static void *
 vkvideo_picture(
 	void *state)
 {
+	const struct media_decoder_ops *codec_ops;
 	struct vkvideo_decoder *decoder;
 
-	/* An H.265 decoder's own; exported picture references belong to the caller, independently of the next receive. */
-	if (vkvideo_h265(state))
-		return media_vkvideo_h265_ops.picture(state);
+	/* Another codec's decoder's own; exported picture references belong to the caller, independently of the next receive. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL)
+		return codec_ops->picture(state);
 	decoder = state;
 	if (decoder->current == NULL)
 		return NULL;
@@ -420,11 +429,13 @@ static void
 vkvideo_flush(
 	void *state)
 {
+	const struct media_decoder_ops *codec_ops;
 	struct vkvideo_decoder *decoder;
 
-	/* An H.265 decoder's own. */
-	if (vkvideo_h265(state)) {
-		media_vkvideo_h265_ops.flush(state);
+	/* Another codec's decoder's own. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL) {
+		codec_ops->flush(state);
 		return;
 	}
 
@@ -453,14 +464,16 @@ static void
 vkvideo_close(
 	void *state)
 {
+	const struct media_decoder_ops *codec_ops;
 	struct vkvideo_decoder *decoder;
 
-	/* Partial opens share the same unwind path as completed decoders; an H.265 decoder closes itself. */
+	/* Partial opens share the same unwind path as completed decoders; another codec's decoder closes itself. */
 	decoder = state;
 	if (decoder == NULL)
 		return;
-	if (vkvideo_h265(state)) {
-		media_vkvideo_h265_ops.close(state);
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL) {
+		codec_ops->close(state);
 		return;
 	}
 	media_vkvideo_runtime_close(decoder->runtime);
@@ -895,12 +908,14 @@ vkvideo_gpu_hold(
 	void *state,
 	unsigned hold)
 {
+	const struct media_decoder_ops *codec_ops;
 	struct vkvideo_decoder *decoder;
 	int error;
 
-	/* An H.265 decoder's own. */
-	if (vkvideo_h265(state))
-		return media_vkvideo_h265_ops.gpu_hold(state, hold);
+	/* Another codec's decoder's own. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL)
+		return codec_ops->gpu_hold(state, hold);
 
 	/* The same number: nothing to remake. */
 	decoder = state;
@@ -933,15 +948,17 @@ static int
 vkvideo_room(
 	const void *state)
 {
+	const struct media_decoder_ops *codec_ops;
 	const struct vkvideo_decoder *decoder;
 	uint32_t busy;
 	unsigned slot;
 	unsigned index;
 	int used;
 
-	/* An H.265 decoder's own. */
-	if (vkvideo_h265(state))
-		return media_vkvideo_h265_ops.room(state);
+	/* Another codec's decoder's own. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL)
+		return codec_ops->room(state);
 
 	/* A decoder without a context that holds pictures has no slot to run out of. */
 	decoder = state;
@@ -973,11 +990,13 @@ vkvideo_gpu_info(
 	unsigned *hold,
 	int *gpu)
 {
+	const struct media_decoder_ops *codec_ops;
 	const struct vkvideo_decoder *decoder;
 
-	/* An H.265 decoder's own. */
-	if (vkvideo_h265(state)) {
-		media_vkvideo_h265_ops.gpu_info(state, hold, gpu);
+	/* Another codec's decoder's own. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL) {
+		codec_ops->gpu_info(state, hold, gpu);
 		return;
 	}
 
@@ -998,10 +1017,12 @@ vkvideo_unseen(
 	int64_t before_us,
 	unsigned *passed)
 {
+	const struct media_decoder_ops *codec_ops;
 	struct vkvideo_decoder *decoder;
 
-	/* An H.265 decoder gives every picture. */
-	if (vkvideo_h265(state))
+	/* Another codec's decoder gives every picture. */
+	codec_ops = vkvideo_codec_ops(state);
+	if (codec_ops != NULL)
 		return ENOTSUP;
 
 	/* The pictures completed from now on; a flush forgets it. */
@@ -1017,14 +1038,20 @@ vkvideo_unseen(
 	return 0;
 }
 
-/* Reports whether a decoder is vkvideo-h265.c's (its first member names its codec). */
-static int
-vkvideo_h265(
+/*
+ * Reports the operations of a decoder that another file of this back end
+ * made, by the codec its first member names: NULL for an H.264 decoder, which
+ * is this file's own.
+ */
+static const struct media_decoder_ops *
+vkvideo_codec_ops(
 	const void *state)
 {
 	unsigned codec;
 
-	/* The codec word both decoders begin with. */
+	/* The codec word every decoder of the back end begins with. */
 	memcpy(&codec, state, sizeof(codec));
-	return codec == MEDIA_CODEC_HEVC;
+	if (codec == MEDIA_CODEC_HEVC)
+		return &media_vkvideo_h265_ops;
+	return NULL;
 }
