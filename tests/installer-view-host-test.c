@@ -10,7 +10,11 @@
  * libkeiland's drawing, text and widgets): pictures of S3, S4 and S8 for a
  * disk whose table cannot be read, a disk of another system and a free
  * space on it, and of the user's, the PIN's and the password's pages, in
- * English and Japanese, at the window's usual size.  The
+ * English and Japanese, at the window's usual size.  The pages of a
+ * computer with a security chip (the Secure PIN, the password that may be
+ * left out, the recovery code) are drawn in every language: the chip's node
+ * is a file of the test (INST_SECURITY_NODE), and passkey's answers are
+ * given to the flow as its lines.  The
  * probe is given to the installer as the helper's lines, and the choices are
  * made through the same functions the screens call.  Watched: the texts
  * drawn (that each warning is drawn whole, and that no row's title or detail
@@ -49,6 +53,13 @@
 /* The registration of the test's disk. */
 #define TEST_DISK	7U
 
+/* The room of the log kept, to look for secrets in it. */
+#define TEST_LOG_ROOM		65536
+
+/* The line passkey answers make-line with, and the PIN typed for it. */
+#define TEST_LINE	"alice:1000:tpm:1:o:cGFyZW50:cHVibGlj:cHJpdmF0ZQ:20000101"
+#define TEST_PIN	"4829"
+
 void keiui_theme_set(unsigned appearance, unsigned accent);
 
 int __real_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
@@ -78,6 +89,30 @@ static int test_width = TEST_WIDTH;
 static int test_height = TEST_HEIGHT;
 static unsigned test_scale = 96U;
 
+/* What the installer logged, the requests it sent and the passkey requests it made, with the error to give one. */
+static char test_log[TEST_LOG_ROOM];
+static size_t test_log_used;
+static char test_install_request[INST_REQUEST_MAX];
+static char test_passkey_request[256];
+static unsigned test_passkey_count;
+static int test_passkey_error;
+
+static void test_node(int present);
+static void test_secure(void);
+static void test_secure_page(void);
+static void test_secure_choice(void);
+static void test_secure_code(void);
+static void test_secure_password(void);
+static void test_secure_failure(const char *answer, const char *reason);
+static void test_secure_refusals(void);
+static void test_secure_plain(void);
+static void test_secure_start(void);
+static void test_secure_make(void);
+static void test_answer(const char *line);
+static void test_layout(const char *name);
+static void test_expect_shown(const char *name, const char *english);
+static int test_shown(const char *text);
+static int test_zero(const void *memory, size_t size);
 static void test_start(void);
 static void test_release(void);
 static void test_frame(void);
@@ -114,7 +149,7 @@ main(
 	int argc,
 	char **argv)
 {
-	static const char *const languages[] = {"en", "ja"};
+	static const char *const languages[] = {"en", "ja", "de", "es", "fr", "zh"};
 	static const struct {
 		int width;
 		int height;
@@ -149,13 +184,21 @@ main(
 			test_width = sizes[size].width;
 			test_height = sizes[size].height;
 			test_scale = sizes[size].scale;
-			test_damaged_whole();
-			test_windows_disk();
-			test_free();
-			test_free_then_damaged(0);
-			test_free_then_damaged(1);
-			test_busy();
-			test_pin();
+			test_node(0);
+
+			/* The pages that exist without a security chip, in English and Japanese. */
+			if (language < 2U) {
+				test_damaged_whole();
+				test_windows_disk();
+				test_free();
+				test_free_then_damaged(0);
+				test_free_then_damaged(1);
+				test_busy();
+				test_pin();
+			}
+
+			/* The pages of a computer with a security chip, in every language. */
+			test_secure();
 		}
 		kl_tr_close();
 	}
@@ -570,6 +613,510 @@ test_password(void)
 	inst_next(&test_app);
 	test_expect(test_app.screen == INST_S7B && test_app.pin_second == 0, "start over: the PIN from the first typing");
 	test_expect(test_app.pin.length == 0U && test_app.pin.plain == 1, "start over: the PIN's field is empty and plain");
+}
+
+/* Puts the security chip's node there, or takes it away (a rename: nothing is removed). */
+static void
+test_node(
+	int present)
+{
+	static const char node[] = INST_SECURITY_NODE;
+	char away[1024];
+	FILE *file;
+
+	(void)snprintf(away, sizeof(away), "%s.away", node);
+	if (!present) {
+		(void)rename(node, away);
+		return;
+	}
+	file = fopen(node, "w");
+	if (file == NULL) {
+		test_expect(0, "the node's file");
+		return;
+	}
+	fclose(file);
+}
+
+/* The pages of a computer with a security chip, then nothing secret in the log. */
+static void
+test_secure(void)
+{
+	test_node(1);
+	test_log_used = 0;
+	test_log[0] = '\0';
+	test_secure_page();
+	test_secure_choice();
+	test_secure_code();
+	test_secure_password();
+	test_secure_refusals();
+	test_secure_plain();
+
+	/* Neither the PIN, the line nor a code was logged (test_secure_code looks for the codes). */
+	test_expect(strstr(test_log, TEST_PIN) == NULL, "log: no PIN");
+	test_expect(strstr(test_log, "tpm:") == NULL, "log: no line");
+	test_node(0);
+}
+
+/* S7a's Next on a computer with a chip, the two typings, passkey asked, its page dimmed while it works. */
+static void
+test_secure_page(void)
+{
+	const struct inst_logged *control;
+	unsigned made;
+
+	test_secure_start();
+	test_expect(test_app.screen == INST_S7B && test_app.secure == 1, "secure: S7b is the Secure PIN's");
+	test_expect(test_app.no_password == 1, "secure: the start is without a password");
+	test_frame();
+	test_report("s7b-secure");
+	test_layout("s7b-secure");
+	test_expect_label("s7b-secure", "Choose a Secure PIN");
+	test_expect_shown("s7b-secure", "Four to six digits to sign in with. This computer's security chip protects them.");
+	test_expect_shown("s7b-secure", "Use a PIN Instead");
+	control = test_control("pin-plain");
+	test_expect(control != NULL && control->enabled, "secure: Use a PIN Instead is offered");
+	if (test_width >= TEST_WIDTH)
+		test_expect(test_app.content_height <= test_app.content.height, "secure: the page is seen whole at the usual size");
+
+	/* The second typing that matches asks passkey for the line; nothing more is sent. */
+	made = test_passkey_count;
+	test_secure_make();
+	test_expect(test_passkey_count == made + 1U, "secure: passkey is asked once");
+	test_expect(strcmp(test_passkey_request, "make-line\nalice\n1000\n" TEST_PIN "\n") == 0, "secure: the request of make-line");
+	test_expect(test_app.screen == INST_S7B && test_app.pin_note == INST_PIN_MAKING, "secure: S7b waits");
+	test_expect(test_app.pin.length == 0U && test_app.pin_again.length == 0U, "secure: the digits are gone");
+	test_frame();
+	test_report("s7b-secure-making");
+	test_layout("s7b-secure-making");
+	test_expect_shown("s7b-secure-making", "Setting up the security chip. This can take a few seconds...");
+	control = test_control("pin-1");
+	test_expect(control != NULL && !control->enabled, "making: the keys are faded");
+	control = test_control("pin-go");
+	test_expect(control != NULL && !control->enabled, "making: the arrow is faded");
+	control = test_control("pin");
+	test_expect(control != NULL && !control->enabled, "making: the field is faded");
+	control = test_control("back");
+	test_expect(control != NULL && !control->enabled, "making: Back is faded");
+	control = test_control("pin-plain");
+	test_expect(control != NULL && !control->enabled, "making: Use a PIN Instead is faded");
+
+	/* Back, a press of a key and a typing's end do nothing while passkey works. */
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7B && test_app.pin_note == INST_PIN_MAKING, "making: Back does nothing");
+	test_press("pin-1");
+	test_expect(test_app.pin.length == 0U && test_app.pin_again.length == 0U, "making: a key types nothing");
+	inst_pin_submit(&test_app);
+	test_expect(test_passkey_count == made + 1U, "making: no second request");
+
+	/* The line comes: the password's page, the line kept for the installation. */
+	test_answer("ok line=" TEST_LINE);
+	test_expect(test_app.screen == INST_S7C, "secure: the line made goes to the password");
+	test_expect(strcmp(test_app.secure_pin, TEST_LINE) == 0, "secure: the line is kept");
+}
+
+/* S7c's two choices, the fields only for the second. */
+static void
+test_secure_choice(void)
+{
+	const struct inst_logged *control;
+	const char *reason;
+
+	test_secure_start();
+	test_secure_make();
+	test_answer("ok line=" TEST_LINE);
+	test_frame();
+	test_report("s7c-secure");
+	test_layout("s7c-secure");
+	test_expect_shown("s7c-secure", "With the Secure PIN, a password is not required.");
+	test_expect_shown("s7c-secure", "Go without a password");
+	test_expect_shown("s7c-secure", "A recovery code comes next. SSH and the text screen take no password.");
+	test_expect_shown("s7c-secure", "Choose a password");
+	test_expect_shown("s7c-secure", "It also works for SSH and the text screen.");
+	control = test_control("password");
+	test_expect(control == NULL, "s7c: no field without a password");
+	reason = inst_next_refusal(&test_app);
+	test_expect(reason == NULL, "s7c: without a password, Next is offered");
+
+	/* The second choice brings the two fields, which must hold a password. */
+	test_press("password-choose");
+	test_expect(test_app.no_password == 0, "s7c: the password is chosen");
+	test_report("s7c-secure-password");
+	test_layout("s7c-secure-password");
+	control = test_control("password");
+	test_expect(control != NULL, "s7c: the field is drawn");
+	control = test_control("password-again");
+	test_expect(control != NULL, "s7c: the second field is drawn");
+	reason = inst_next_refusal(&test_app);
+	test_expect(reason != NULL, "s7c: a password must be typed");
+
+	/* And back to the first. */
+	test_press("password-none");
+	test_expect(test_app.no_password == 1, "s7c: no password again");
+	control = test_control("password");
+	test_expect(control == NULL, "s7c: the field is gone");
+}
+
+/* S7d's code, kept while the pages are walked, new with a new PIN, sent in the request and forgotten. */
+static void
+test_secure_code(void)
+{
+	char code[PASSKEY_RECOVERY_SIZE];
+	char expected[128];
+	char shown[64];
+	const struct inst_logged *control;
+	unsigned i;
+
+	test_secure_start();
+	test_secure_make();
+	test_answer("ok line=" TEST_LINE);
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S7D, "code: Next without a password shows the code");
+	test_expect(strlen(test_app.recovery) == PASSKEY_RECOVERY_LENGTH, "code: a code is made");
+	(void)memcpy(code, test_app.recovery, sizeof(code));
+	test_frame();
+	test_report("s7d-code");
+	test_layout("s7d-code");
+	test_expect_label("s7d-code", "Your recovery code");
+	test_expect_shown("s7d-code", "Write this code down. It is the only way in when the security chip stops working, and it is not shown again.");
+	test_expect_shown("s7d-code", "I Wrote It Down");
+	test_expect(test_shown(code), "code: the code is drawn whole");
+	control = test_control("recovery-code");
+	test_expect(control != NULL, "code: the boxes are drawn");
+
+	/* Forward to Confirm and back again: the same code. */
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S8, "code: I Wrote It Down goes to Confirm");
+	test_frame();
+	test_report("s8-secure");
+	test_layout("s8-secure");
+	test_expect_shown("s8-secure", "Secure PIN, no password");
+	test_expect_shown("s8-secure", "Locked. Use sudo.");
+	test_app.catalog.sudo_unit[0] = '\0';
+	test_frame();
+	test_expect_shown("s8-secure", "Locked.");
+	(void)snprintf(test_app.catalog.sudo_unit, sizeof(test_app.catalog.sudo_unit), "%s", test_app.catalog.unit[0].name);
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7D, "code: Back from Confirm shows the code");
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7C, "code: Back from the code");
+	inst_next(&test_app);
+	test_expect(strcmp(test_app.recovery, code) == 0, "code: the same code again");
+
+	/* A new PIN makes a new code. */
+	inst_back(&test_app);
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7B && test_app.secure == 1, "code: Back to the Secure PIN");
+	test_expect(test_zero(test_app.recovery, sizeof(test_app.recovery)) && test_zero(test_app.secure_pin, sizeof(test_app.secure_pin)),
+		    "code: a new PIN forgets the line and the code");
+	test_secure_make();
+	test_answer("ok line=" TEST_LINE);
+	test_expect(test_app.no_password == 1, "code: still without a password");
+	inst_next(&test_app);
+	test_expect(strcmp(test_app.recovery, code) != 0, "code: another code");
+	(void)memcpy(code, test_app.recovery, sizeof(code));
+
+	/* The request holds the code and the line, and nothing secret stays. */
+	inst_next(&test_app);
+	test_app.erase_agreed = 1;
+	test_install_request[0] = '\0';
+	inst_next(&test_app);
+	inst_dialog_answer(&test_app, 0);
+	test_expect(test_app.screen == INST_S9, "code: the installation starts");
+	(void)snprintf(expected, sizeof(expected), " recovery 20:%s secure-pin %u:%s ", code, (unsigned)strlen(TEST_LINE), TEST_LINE);
+	test_expect(strstr(test_install_request, expected) != NULL, "code: the request's recovery code and line");
+	test_expect(strstr(test_install_request, " password ") == NULL && strstr(test_install_request, " pin ") == NULL,
+		    "code: no password and no PIN sent");
+	test_expect(test_zero(test_app.recovery, sizeof(test_app.recovery)), "s9: the code is gone");
+	test_expect(test_zero(test_app.secure_pin, sizeof(test_app.secure_pin)), "s9: the line is gone");
+	test_expect(test_zero(test_app.pin.text, sizeof(test_app.pin.text)) && test_zero(test_app.password.text, sizeof(test_app.password.text)),
+		    "s9: the PIN and the password are gone");
+
+	/* The code, grouped or not, was not logged. */
+	test_expect(strstr(test_log, code) == NULL, "log: no code");
+	for (i = 0; i + 4U <= PASSKEY_RECOVERY_LENGTH; i += 4U) {
+		(void)snprintf(shown, sizeof(shown), "%.4s %.4s", code, code + 4);
+		test_expect(strstr(test_log, shown) == NULL, "log: no part of the code");
+	}
+	memset(code, 0, sizeof(code));
+}
+
+/* A Secure PIN and a password: no code page, the words, the request. */
+static void
+test_secure_password(void)
+{
+	char expected[160];
+
+	test_secure_start();
+	test_secure_make();
+	test_answer("ok line=" TEST_LINE);
+	test_app.no_password = 0;
+	kl_field_set(&test_app.password, "alice123");
+	kl_field_set(&test_app.password_again, "alice123");
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S8, "password: no code page");
+	test_expect(test_zero(test_app.recovery, sizeof(test_app.recovery)), "password: no code is made");
+	test_frame();
+	test_report("s8-secure-password");
+	test_expect_shown("s8-secure-password", "Secure PIN and a password");
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7C, "password: Back from Confirm goes to the password");
+	inst_next(&test_app);
+	test_app.erase_agreed = 1;
+	test_install_request[0] = '\0';
+	inst_next(&test_app);
+	inst_dialog_answer(&test_app, 0);
+	(void)snprintf(expected, sizeof(expected), " password 8:alice123 secure-pin %u:%s ", (unsigned)strlen(TEST_LINE), TEST_LINE);
+	test_expect(strstr(test_install_request, expected) != NULL, "password: the request's password and line");
+	test_expect(strstr(test_install_request, " recovery ") == NULL && strstr(test_install_request, " pin ") == NULL,
+		    "password: no code and no PIN sent");
+}
+
+/* A refusal of passkey's (or none at all): the PIN's page with the reason, and the installation of a PIN. */
+static void
+test_secure_failure(
+	const char *answer,
+	const char *reason)
+{
+	const struct inst_logged *control;
+
+	test_secure_start();
+	test_secure_make();
+	if (answer != NULL)
+		test_answer(answer);
+	else
+		inst_flow_ended(&test_app, INST_JOB_SECURE_PIN, 1);
+	test_expect(test_app.screen == INST_S7B && test_app.secure == 0 && test_app.no_password == 0, "failure: the PIN's page");
+	test_expect(test_app.pin_note == INST_PIN_CHIP && test_app.pin_second == 0, "failure: the digits are typed again");
+	test_expect(test_zero(test_app.secure_pin, sizeof(test_app.secure_pin)), "failure: no line");
+	test_frame();
+	test_report("s7b-failure");
+	test_layout("s7b-failure");
+	test_expect_label("s7b-failure", "Choose a PIN");
+	test_expect_shown("s7b-failure", reason);
+	control = test_control("pin-plain");
+	test_expect(control == NULL, "failure: no button for a PIN instead");
+	control = test_control("pin-1");
+	test_expect(control != NULL && control->enabled, "failure: the keys work");
+
+	/* The reason stays while the digits are typed. */
+	test_type_pin(TEST_PIN);
+	test_frame();
+	test_expect_shown("s7b-failure", reason);
+	test_type_pin(TEST_PIN);
+	test_expect(test_app.screen == INST_S7C, "failure: the PIN goes on to the password");
+	test_frame();
+	control = test_control("password-none");
+	test_expect(control == NULL, "failure: no choice without a password");
+}
+
+/* Each word passkey may refuse with, no answer, a passkey that cannot be started, and an answer that comes too late. */
+static void
+test_secure_refusals(void)
+{
+	static const char *const no_answer = "The security chip did not answer. Choose a PIN instead.";
+	static const char *const owned = "Another system has locked the security chip, so the Secure PIN cannot be used.";
+	static const char *const unfit = "This security chip cannot hold a Secure PIN.";
+	static const char *const locked = "The security chip takes no new PIN for now. Choose a PIN instead.";
+
+	test_secure_failure("fail device", no_answer);
+	test_secure_failure("fail busy", no_answer);
+	test_secure_failure("fail internal", no_answer);
+	test_secure_failure(NULL, no_answer);
+	test_secure_failure("fail chip-owned", owned);
+	test_secure_failure("fail chip-unfit", unfit);
+	test_secure_failure("fail chip-none", unfit);
+	test_secure_failure("fail bad-request", unfit);
+	test_secure_failure("fail chip-locked", locked);
+
+	/* A passkey that cannot be asked is as one that did not answer. */
+	test_secure_start();
+	test_passkey_error = EBUSY;
+	test_secure_make();
+	test_passkey_error = 0;
+	test_expect(test_app.screen == INST_S7B && test_app.secure == 0 && test_app.pin_note == INST_PIN_CHIP, "busy: the PIN's page");
+	test_frame();
+	test_expect_shown("s7b-busy", no_answer);
+
+	/* An answer after the page was left (Cancel) is thrown away. */
+	test_secure_start();
+	test_secure_make();
+	inst_cancel_asked(&test_app);
+	inst_dialog_answer(&test_app, 0);
+	test_expect(test_app.screen == INST_S10, "late: cancelled");
+	test_answer("ok line=" TEST_LINE);
+	test_expect(test_app.screen == INST_S10, "late: the answer changes nothing");
+	test_expect(test_zero(test_app.secure_pin, sizeof(test_app.secure_pin)), "late: no line is kept");
+}
+
+/* Use a PIN Instead, the Secure PIN again from the user's page, and the computers that have no Secure PIN. */
+static void
+test_secure_plain(void)
+{
+	const struct inst_logged *control;
+
+	test_secure_start();
+	test_frame();
+	test_type_pin(TEST_PIN);
+	test_frame();
+	test_press("pin-plain");
+	test_expect(test_app.screen == INST_S7B && test_app.secure == 0 && test_app.no_password == 0, "plain: a PIN's page");
+	test_expect(test_app.pin_second == 0 && test_app.pin.length == 0U, "plain: what was typed is gone");
+	test_frame();
+	test_report("s7b-plain");
+	test_expect_label("s7b-plain", "Choose a PIN");
+	control = test_control("pin-plain");
+	test_expect(control == NULL, "plain: the button is gone");
+
+	/* Back to the user and Next again starts from the Secure PIN. */
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7A, "plain: Back to the user");
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S7B && test_app.secure == 1 && test_app.no_password == 1, "plain: the Secure PIN again");
+
+	/* A removable disk has none: the pages as they were. */
+	test_secure_start();
+	(void)snprintf(test_app.probe.disk[0].kind, sizeof(test_app.probe.disk[0].kind), "removable");
+	inst_back(&test_app);
+	inst_next(&test_app);
+	test_expect(test_app.secure == 0 && test_app.no_password == 0, "removable: no Secure PIN");
+	test_frame();
+	test_expect_label("s7b-removable", "Choose a PIN");
+	control = test_control("pin-plain");
+	test_expect(control == NULL, "removable: no button");
+
+	/* A computer without a chip has none either. */
+	test_node(0);
+	test_secure_start();
+	test_expect(test_app.secure == 0, "no chip: no Secure PIN");
+	test_secure_make();
+	test_expect(test_app.screen == INST_S7C, "no chip: the password's page");
+	test_node(1);
+}
+
+/* A computer's installer at S7b: the fields of S7a filled and Next pressed. */
+static void
+test_secure_start(void)
+{
+	test_start();
+	test_probe_disk("gpt", 5, 1);
+	test_choose_disk();
+	test_to_confirm(1);
+	kl_field_set(&test_app.password, "");
+	kl_field_set(&test_app.password_again, "");
+	inst_show(&test_app, INST_S7A);
+	inst_next(&test_app);
+}
+
+/* The PIN typed twice alike. */
+static void
+test_secure_make(void)
+{
+	test_type_pin(TEST_PIN);
+	test_type_pin(TEST_PIN);
+}
+
+/* passkey's line, and the end of its process. */
+static void
+test_answer(
+	const char *line)
+{
+	char copy[256];
+
+	(void)snprintf(copy, sizeof(copy), "%s", line);
+	inst_flow_line(&test_app, INST_JOB_SECURE_PIN, copy);
+	inst_flow_ended(&test_app, INST_JOB_SECURE_PIN, 0);
+}
+
+/* The controls of the frame stand inside the pane across, and none over another. */
+static void
+test_layout(
+	const char *name)
+{
+	const struct inst_logged *first;
+	const struct inst_logged *second;
+	unsigned i;
+	unsigned j;
+	int bar;
+
+	for (i = 0; i < test_app.drawn_count; i++) {
+		first = &test_app.drawn[i];
+		bar = strcmp(first->name, "next") == 0 || strcmp(first->name, "back") == 0 || strcmp(first->name, "cancel") == 0;
+		if (!bar && (first->rect.x < test_app.content.x || first->rect.x + first->rect.width > test_app.content.x + test_app.content.width)) {
+			printf("installer-view-host-test: FAIL %s %s %dx%d-%u: %s leaves the pane across\n", test_language, name,
+			       test_width, test_height, test_scale, first->name);
+			test_failures++;
+		}
+		for (j = i + 1U; j < test_app.drawn_count; j++) {
+			second = &test_app.drawn[j];
+			bar = strcmp(first->name, "next") == 0 || strcmp(first->name, "back") == 0 || strcmp(first->name, "cancel") == 0;
+			if (bar || strcmp(second->name, "next") == 0 || strcmp(second->name, "back") == 0 || strcmp(second->name, "cancel") == 0)
+				continue;
+			if (first->rect.x < second->rect.x + second->rect.width && second->rect.x < first->rect.x + first->rect.width &&
+			    first->rect.y < second->rect.y + second->rect.height && second->rect.y < first->rect.y + first->rect.height) {
+				printf("installer-view-host-test: FAIL %s %s %dx%d-%u: %s over %s\n", test_language, name,
+				       test_width, test_height, test_scale, first->name, second->name);
+				test_failures++;
+			}
+		}
+	}
+}
+
+/* The translated words are drawn whole, as a line's text or as a row's label. */
+static void
+test_expect_shown(
+	const char *name,
+	const char *english)
+{
+	const char *words;
+
+	words = kl_tr(english);
+	if (!test_shown(words)) {
+		printf("installer-view-host-test: FAIL %s %s %dx%d-%u: not drawn whole: %s\n", test_language, name,
+		       test_width, test_height, test_scale, words);
+		test_failures++;
+	}
+}
+
+/* Reports whether a text (its spaces and line breaks left out) was drawn in the last frame. */
+static int
+test_shown(
+	const char *text)
+{
+	char squeezed[1024];
+	size_t used;
+	size_t i;
+
+	used = 0;
+	for (i = 0; text[i] != '\0' && used + 1U < sizeof(squeezed); i++) {
+		if (text[i] == ' ' || text[i] == '\n')
+			continue;
+		squeezed[used++] = text[i];
+	}
+	squeezed[used] = '\0';
+	if (strstr(test_text_drawn, squeezed) != NULL)
+		return 1;
+	if (strstr(test_labels, squeezed) != NULL)
+		return 1;
+
+	return 0;
+}
+
+/* Reports whether every byte of a memory is zero. */
+static int
+test_zero(
+	const void *memory,
+	size_t size)
+{
+	const unsigned char *bytes;
+	size_t i;
+
+	bytes = memory;
+	for (i = 0; i < size; i++) {
+		if (bytes[i] != 0U)
+			return 0;
+	}
+
+	return 1;
 }
 
 /* A first typing of a shape S7b refuses. */
@@ -1053,7 +1600,22 @@ inst_log(
 	const char *format,
 	...)
 {
-	(void)format;
+	va_list arguments;
+	int written;
+
+	if (test_log_used + 1U >= sizeof(test_log))
+		return;
+	va_start(arguments, format);
+	written = vsnprintf(test_log + test_log_used, sizeof(test_log) - test_log_used, format, arguments);
+	va_end(arguments);
+	if (written > 0)
+		test_log_used += (size_t)written;
+	if (test_log_used + 1U < sizeof(test_log)) {
+		test_log[test_log_used++] = '\n';
+		test_log[test_log_used] = '\0';
+	} else {
+		test_log_used = sizeof(test_log) - 1U;
+	}
 }
 
 void
@@ -1125,8 +1687,21 @@ inst_helper_request(
 {
 	(void)app;
 	(void)disk;
-	(void)job;
-	(void)request;
+	if (job == INST_JOB_INSTALL)
+		(void)snprintf(test_install_request, sizeof(test_install_request), "%s", request);
+	return 0;
+}
+
+int
+inst_helper_passkey(
+	struct inst_app *app,
+	const char *request)
+{
+	(void)app;
+	if (test_passkey_error != 0)
+		return test_passkey_error;
+	test_passkey_count++;
+	(void)snprintf(test_passkey_request, sizeof(test_passkey_request), "%s", request);
 	return 0;
 }
 
