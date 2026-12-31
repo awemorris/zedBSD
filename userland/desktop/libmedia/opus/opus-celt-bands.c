@@ -189,6 +189,7 @@ media_opus_celt_decode_bands(
 	int fold;
 	int dual;
 
+	/* Keeps what the bands are read with and from. */
 	bands->coder = coder;
 	bands->frame = frame;
 
@@ -216,6 +217,8 @@ media_opus_celt_decode_bands(
 		used = media_opus_range_tell8(coder);
 		if (band != frame->start)
 			balance -= used;
+
+		/* Takes off what was already used and the bit held back. */
 		bands->rest = limit - used - 1;
 
 		/* A coded band takes its bits and a third of the balance, over at most the three next bands. */
@@ -224,14 +227,20 @@ media_opus_celt_decode_bands(
 			coded_left = frame->coded - band;
 			if (coded_left > 3U)
 				coded_left = 3U;
+
+			/* Adds the band's own bits to its part of the balance. */
 			bits = frame->bits[band] + opus_celt_truncate(balance, (int32_t)coded_left);
 
 			/* No more than what is left, and nothing from a negative amount. */
 			most = bands->rest + 1;
 			if (most > OPUS_CELT_BAND_MOST)
 				most = OPUS_CELT_BAND_MOST;
+
+			/* Takes no more than a band may have. */
 			if (bits > most)
 				bits = most;
+
+			/* Takes nothing when the balance is negative. */
 			if (bits < 0)
 				bits = 0;
 		}
@@ -255,6 +264,7 @@ media_opus_celt_decode_bands(
 		previous = bits;
 		previous_bins = bins;
 
+		/* Reads the band's shapes. */
 		opus_celt_decode_band(bands, band, bits, fold, &dual);
 	}
 }
@@ -274,6 +284,7 @@ opus_celt_bands_initialize(
 	int32_t cost;
 	uint32_t count;
 
+	/* Counts the codebooks' sizes first. */
 	opus_celt_build_counts();
 
 	/* The cost of each code of each size, as far as the codebook's size fits 32 bits. */
@@ -293,6 +304,7 @@ opus_celt_bands_initialize(
 			if (bins == 11U && code == 9U)
 				cost++;
 
+			/* Keeps the code's cost, and the code as the largest so far. */
 			opus_celt_costs[bins][code] = (unsigned short)cost;
 			opus_celt_largest[bins] = (unsigned char)code;
 		}
@@ -336,6 +348,7 @@ opus_celt_build_counts(
 			if (sum > 0xffffffffU)
 				break;
 
+			/* Keeps the count. */
 			row[pulses] = (uint32_t)sum;
 		}
 
@@ -379,6 +392,7 @@ opus_celt_cost_of(
 		}
 	}
 
+	/* A count of 0 costs nothing. */
 	return 0;
 }
 
@@ -393,6 +407,7 @@ opus_celt_square(
 	unsigned a;
 	unsigned b;
 
+	/* The product starts empty. */
 	memset(product, 0, sizeof(product));
 
 	/* The words of the product, from each pair of words that lands in them. */
@@ -422,6 +437,7 @@ opus_celt_pulse_count(
 	if (code < 8U)
 		return code;
 
+	/* Reports the pulses of a later code. */
 	return (8U + (code & 7U)) << ((code >> 3) - 1U);
 }
 
@@ -431,6 +447,7 @@ opus_celt_count(
 	unsigned bins,
 	unsigned pulses)
 {
+	/* The row of this number of bins, at this number of pulses. */
 	return opus_celt_counts[opus_celt_count_start[bins] + pulses];
 }
 
@@ -448,6 +465,7 @@ opus_celt_shift(
 		return -magnitude;
 	}
 
+	/* Reports the shifted number. */
 	return number >> by;
 }
 
@@ -465,6 +483,7 @@ opus_celt_truncate(
 		return -magnitude;
 	}
 
+	/* Reports the quotient. */
 	return number / divisor;
 }
 
@@ -475,12 +494,14 @@ opus_celt_narrow(
 {
 	int32_t low;
 
+	/* Takes the low 16 bits. */
 	low = (int32_t)((uint32_t)number & 0xffffU);
 
 	/* The top bit is the sign. */
 	if (low >= 0x8000)
 		low -= 0x10000;
 
+	/* Reports the signed number. */
 	return low;
 }
 
@@ -494,10 +515,12 @@ opus_celt_product(
 	int32_t second;
 	int32_t product;
 
+	/* Multiplies the two low halves and keeps the rounded Q15 product. */
 	first = opus_celt_narrow(a);
 	second = opus_celt_narrow(b);
 	product = opus_celt_shift(first * second + 16384, 15);
 
+	/* Reports the product. */
 	return product;
 }
 
@@ -512,6 +535,7 @@ opus_celt_bit_length(
 	for (length = 0; number != 0U; length++)
 		number >>= 1;
 
+	/* Reports the bits. */
 	return length;
 }
 
@@ -527,11 +551,13 @@ opus_celt_cosine(
 	int32_t square;
 	int32_t series;
 
+	/* Sums the series of the cosine in the squared angle. */
 	square = (angle * angle + 4096) >> 13;
 	series = opus_celt_product(-626, square);
 	series = opus_celt_product(square, 8277 + series);
 	series = opus_celt_product(square, -7651 + series);
 
+	/* Reports the cosine. */
 	return 1 + (32767 - square) + series;
 }
 
@@ -552,6 +578,7 @@ opus_celt_log_ratio(
 	int32_t series;
 	int32_t ratio;
 
+	/* Takes each number's length in bits. */
 	sine_length = opus_celt_bit_length((uint32_t)sine);
 	cosine_length = opus_celt_bit_length((uint32_t)cosine);
 
@@ -563,8 +590,10 @@ opus_celt_log_ratio(
 	series = opus_celt_product(cosine_part, -2597);
 	cosine_part = opus_celt_product(cosine_part, series + 7932);
 
+	/* The difference of the two logarithms. */
 	ratio = 2048 * (sine_length - cosine_length) + sine_part - cosine_part;
 
+	/* Reports the ratio. */
 	return ratio;
 }
 
@@ -585,6 +614,7 @@ opus_celt_square_root(
 			root = trial;
 	}
 
+	/* Reports the root. */
 	return root;
 }
 
@@ -599,6 +629,7 @@ opus_celt_noise(
 {
 	bands->seed = bands->seed * MEDIA_OPUS_CELT_NOISE_STEP + MEDIA_OPUS_CELT_NOISE_ADD;
 
+	/* Reports the new state. */
 	return bands->seed;
 }
 
@@ -625,6 +656,8 @@ opus_celt_load(
 		at = from + index;
 		if (at >= decoded)
 			at = decoded - bins + index;
+
+		/* Copies the bin. */
 		bands->source[index] = bands->norm[channel][at];
 	}
 }
@@ -648,6 +681,7 @@ opus_celt_fill_mask(
 	unsigned after;
 	unsigned shift;
 
+	/* Starts with no block filled. */
 	shift = bands->frame->shift;
 	mask = 0;
 
@@ -661,6 +695,7 @@ opus_celt_fill_mask(
 			mask |= bands->masks[channel][other];
 	}
 
+	/* Reports the blocks that have pulses. */
 	return mask;
 }
 
@@ -691,6 +726,7 @@ opus_celt_decode_band(
 	unsigned mask;
 	int folding;
 
+	/* Takes the band's place in the frame. */
 	frame = bands->frame;
 	first = (unsigned)media_opus_celt_edges[frame->start] << frame->shift;
 	start = (unsigned)media_opus_celt_edges[band] << frame->shift;
@@ -706,7 +742,9 @@ opus_celt_decode_band(
 	/* Folding copies a lower band, unless a frame of one block is to keep its tone. */
 	folding = 0;
 	if (fold >= 0) {
-		if (frame->spread != 3U || bands->blocks > 1U || frame->tf[band] < 0)
+		if (frame->spread != 3U ||
+		    bands->blocks > 1U ||
+		    frame->tf[band] < 0)
 			folding = 1;
 	}
 
@@ -718,6 +756,8 @@ opus_celt_decode_band(
 		edge = (unsigned)media_opus_celt_edges[fold] << frame->shift;
 		if (edge >= first + bins)
 			from = edge - bins;
+
+		/* Takes the blocks that had pulses under the bins to copy. */
 		fill[0] = opus_celt_fill_mask(bands, 0U, from, bins, band);
 		fill[1] = opus_celt_fill_mask(bands, frame->channels - 1U, from, bins, band);
 	}
@@ -754,6 +794,7 @@ opus_celt_decode_band(
 		return;
 	}
 
+	/* Reads the one channel of a mono frame. */
 	bands->masks[0][band] = opus_celt_decode_mono(bands, bands->shape[0] + start, source, bands->norm[0] + start, bins, bits, fill[0], 1.0f);
 }
 
@@ -797,6 +838,8 @@ opus_celt_read_angle(
 	most = bits - cap - 32;
 	if (precision > most)
 		precision = most;
+
+	/* At most 64. */
 	if (precision > 64)
 		precision = 64;
 
@@ -809,6 +852,7 @@ opus_celt_read_angle(
 	if (stereo != 0 && bands->band >= bands->frame->intensity)
 		steps = 1;
 
+	/* Starts with no angle, and notes the bits used before it. */
 	angle->angle = 0;
 	angle->inversion = 0;
 	before = media_opus_range_tell8(bands->coder);
@@ -867,6 +911,7 @@ opus_celt_read_angle_step(
 	uint32_t step;
 	uint32_t count;
 
+	/* Takes the half of the steps and their count. */
 	half = (uint32_t)steps / 2U;
 	count = (uint32_t)steps;
 
@@ -907,6 +952,7 @@ opus_celt_read_angle_step(
 		media_opus_range_take(bands->coder, low, high, total);
 	}
 
+	/* Turns the step into the angle. */
 	angle->angle = (int32_t)(step * (uint32_t)OPUS_CELT_ANGLE_FULL / count);
 }
 
@@ -924,14 +970,18 @@ opus_celt_shares(
 {
 	int32_t share;
 
+	/* Takes half of what the angle's ratio leaves. */
 	share = opus_celt_truncate(bits - delta, 2);
 
 	/* The mid takes at most all the bits and at least none. */
 	if (share > bits)
 		share = bits;
+
+	/* The mid takes at least nothing. */
 	if (share < 0)
 		share = 0;
 
+	/* The side takes the rest. */
 	*mid = share;
 	*side = bits - share;
 }
@@ -958,11 +1008,14 @@ opus_celt_decode_vector(
 	unsigned mask;
 
 	/* A vector splits while its bits are past its largest codebook's by more than the margin. */
-	if (lm != -1 && bins > 2U && bits > (int32_t)opus_celt_costs[bins][opus_celt_largest[bins]] + OPUS_CELT_SPLIT_MARGIN) {
+	if (lm != -1 &&
+	    bins > 2U &&
+	    bits > (int32_t)opus_celt_costs[bins][opus_celt_largest[bins]] + OPUS_CELT_SPLIT_MARGIN) {
 		mask = opus_celt_decode_split(bands, out, source, bins, bits, blocks, lm, gain, fill);
 		return mask;
 	}
 
+	/* A vector with few enough bits is read at once. */
 	mask = opus_celt_decode_leaf(bands, out, source, bins, bits, blocks, gain, fill);
 	return mask;
 }
@@ -1002,6 +1055,7 @@ opus_celt_decode_split(
 	unsigned side_mask;
 	unsigned shift;
 
+	/* Each half has half of the bins and blocks, and one size less. */
 	half = bins / 2U;
 	half_blocks = (blocks + 1U) / 2U;
 	lm--;
@@ -1022,12 +1076,16 @@ opus_celt_decode_split(
 	/* A half without energy is not filled. */
 	if (angle.angle == OPUS_CELT_ANGLE_FULL)
 		mid_fill = 0;
+
+	/* A second half without energy is not filled either. */
 	if (angle.angle == 0)
 		side_fill = 0;
 
 	/* Short blocks lean the share toward the quieter half. */
 	delta = angle.delta;
-	if (blocks > 1U && angle.angle != 0 && angle.angle != OPUS_CELT_ANGLE_FULL) {
+	if (blocks > 1U &&
+	    angle.angle != 0 &&
+	    angle.angle != OPUS_CELT_ANGLE_FULL) {
 		if (angle.angle > 8192) {
 			delta -= opus_celt_shift(delta, (unsigned)(4 - lm));
 		} else {
@@ -1054,6 +1112,8 @@ opus_celt_decode_split(
 		left = mid_bits - (before - bands->rest);
 		if (left > OPUS_CELT_SPARE && angle.angle != 0)
 			side_bits += left - OPUS_CELT_SPARE;
+
+		/* Reads the second half with what it has now. */
 		side_mask = opus_celt_decode_vector(bands, out + half, side_source, half, side_bits, half_blocks, lm, side_gain, side_fill);
 	} else {
 		before = bands->rest;
@@ -1061,6 +1121,8 @@ opus_celt_decode_split(
 		left = side_bits - (before - bands->rest);
 		if (left > OPUS_CELT_SPARE && angle.angle != OPUS_CELT_ANGLE_FULL)
 			mid_bits += left - OPUS_CELT_SPARE;
+
+		/* Reads the first half with what it has now. */
 		mid_mask = opus_celt_decode_vector(bands, out, source, half, mid_bits, half_blocks, lm, mid_gain, mid_fill);
 	}
 
@@ -1069,6 +1131,7 @@ opus_celt_decode_split(
 	if (blocks > 1U)
 		shift = blocks / 2U;
 
+	/* Reports the blocks of both halves that have pulses. */
 	return mid_mask | (side_mask << shift);
 }
 
@@ -1097,6 +1160,7 @@ opus_celt_decode_leaf(
 	unsigned pulses;
 	unsigned mask;
 
+	/* Takes the costs of this size's codes. */
 	cost = opus_celt_costs[bins];
 	largest = opus_celt_largest[bins];
 
@@ -1106,6 +1170,8 @@ opus_celt_decode_leaf(
 		low = 0;
 		while (low < largest && (int32_t)cost[low + 1U] < bits)
 			low++;
+
+		/* Starts from the last code cheaper than the bits. */
 		code = low;
 		if (low < largest) {
 			high = low + 1U;
@@ -1129,6 +1195,7 @@ opus_celt_decode_leaf(
 		return mask;
 	}
 
+	/* A vector without pulses is filled. */
 	mask = opus_celt_fill(bands, out, source, bins, blocks, gain, fill);
 	return mask;
 }
@@ -1153,11 +1220,14 @@ opus_celt_decode_codeword(
 	unsigned length;
 	unsigned index;
 
+	/* Reads the pulses of each bin. */
 	opus_celt_read_pulses(bands, bins, pulses);
 
 	/* The pulses as numbers of the vector. */
 	for (index = 0; index < bins; index++)
 		out[index] = (float)bands->pulses[index];
+
+	/* Gives the vector the length of the gain. */
 	opus_celt_scale(out, bins, gain);
 
 	/* The rotation that spreads the pulses is undone. */
@@ -1177,6 +1247,7 @@ opus_celt_decode_codeword(
 		}
 	}
 
+	/* Reports the blocks that have pulses. */
 	return mask;
 }
 
@@ -1201,6 +1272,7 @@ opus_celt_read_pulses(
 	unsigned at;
 	int negative;
 
+	/* Reads the codeword among all of this size. */
 	total = opus_celt_count(bins, pulses);
 	index = media_opus_range_uniform(bands->coder, total);
 
@@ -1229,6 +1301,8 @@ opus_celt_read_pulses(
 		value = (int32_t)(before - left);
 		if (negative != 0)
 			value = -value;
+
+		/* Gives the bin its value and keeps what is left of the index. */
 		bands->pulses[at] = value;
 		index -= (uint32_t)part;
 	}
@@ -1269,6 +1343,8 @@ opus_celt_fill(
 			noise = (int32_t)(seed >> 20);
 			if (noise >= 2048)
 				noise -= 4096;
+
+			/* Keeps the noise in the bin. */
 			out[index] = (float)noise;
 		}
 
@@ -1286,8 +1362,10 @@ opus_celt_fill(
 		}
 	}
 
+	/* Gives the filled vector the length of the gain. */
 	opus_celt_scale(out, bins, gain);
 
+	/* Reports the blocks that are filled. */
 	return fill;
 }
 
@@ -1364,6 +1442,8 @@ opus_celt_spread(
 	for (block = 0; block < blocks; block++) {
 		if (stride != 0U)
 			opus_celt_rotate(vector + block * length, length, wide_cosine, wide_sine, stride);
+
+		/* Rotates the block's neighbouring bins. */
 		opus_celt_rotate(vector + block * length, length, cosine, sine, 1U);
 	}
 }
@@ -1396,6 +1476,8 @@ opus_celt_rotate(
 	/* Back from two strides before the end. */
 	if (bins <= 2U * stride)
 		return;
+
+	/* Rotates the pairs back toward the start. */
 	for (index = bins - 2U * stride; index > 0U; index--) {
 		first = vector[index - 1U];
 		second = vector[index - 1U + stride];
@@ -1414,6 +1496,7 @@ opus_celt_decode_single(
 	uint32_t negative;
 	float value;
 
+	/* A band without a sign bit is positive. */
 	value = 1.0f;
 
 	/* A sign bit, when the frame can pay for it. */
@@ -1424,6 +1507,7 @@ opus_celt_decode_single(
 			value = -1.0f;
 	}
 
+	/* The band's one bin is the sign. */
 	out[0] = value;
 
 	/* The copy for folding, of a band one bin wide, is the value itself. */
@@ -1493,6 +1577,8 @@ opus_celt_decode_mono(
 	if (source != NULL) {
 		for (level = 0; level < merge; level++)
 			opus_celt_haar(source, bins >> level, 1U << level);
+
+		/* Takes the length of one short block. */
 		length = bins / blocks;
 		for (level = 0; level < split; level++)
 			opus_celt_haar(source, length >> level, blocks << level);
@@ -1505,22 +1591,33 @@ opus_celt_decode_mono(
 	columns = blocks;
 	if (inner > columns)
 		columns = inner;
+
+	/* A frame of one block is put in the order of its sequency. */
 	sequency = 0;
 	if (blocks == 1U)
 		sequency = 1;
+
+	/* Puts the source's blocks side by side. */
 	if (inner > 1U && source != NULL)
 		opus_celt_to_blocks(source, bands->scratch, bins, columns, sequency);
 
+	/* Decodes the vector. */
 	mask = opus_celt_decode_vector(bands, out, source, bins, bits, inner, (int)frame->shift, gain, fill);
 
 	/* The vector goes back to the entry's shape. */
 	if (inner > 1U)
 		opus_celt_from_blocks(out, bands->scratch, bins, columns, sequency);
+
+	/* Undoes the merging steps. */
 	for (level = 0; level < merge; level++)
 		opus_celt_haar(out, bins >> level, 1U << level);
+
+	/* Takes the length of one short block. */
 	length = bins / blocks;
 	for (level = split; level > 0U; level--)
 		opus_celt_haar(out, length >> (level - 1U), blocks << (level - 1U));
+
+	/* Gives the mask in the entry's blocks. */
 	mask = opus_celt_entry_mask(mask, blocks, inner, merge, split);
 
 	/* The band for folding has the energy of one per bin. */
@@ -1530,6 +1627,7 @@ opus_celt_decode_mono(
 			norm[index] = out[index] * root;
 	}
 
+	/* Reports the blocks that have pulses. */
 	return mask;
 }
 
@@ -1579,6 +1677,7 @@ opus_celt_to_blocks(
 	unsigned rows;
 	unsigned row;
 
+	/* Takes the number of rows of each column. */
 	rows = bins / columns;
 
 	/* Each column to the run of its place. */
@@ -1586,6 +1685,8 @@ opus_celt_to_blocks(
 		place = column;
 		if (sequency != 0)
 			place = opus_celt_orders[columns - 2U + column];
+
+		/* Copies the column's rows into its run. */
 		for (row = 0; row < rows; row++)
 			scratch[place * rows + row] = vector[column + columns * row];
 	}
@@ -1608,6 +1709,7 @@ opus_celt_from_blocks(
 	unsigned rows;
 	unsigned row;
 
+	/* Takes the number of rows of each column. */
 	rows = bins / columns;
 
 	/* Each column back from the run of its place. */
@@ -1615,6 +1717,8 @@ opus_celt_from_blocks(
 		place = column;
 		if (sequency != 0)
 			place = opus_celt_orders[columns - 2U + column];
+
+		/* Copies the run back into its column. */
 		for (row = 0; row < rows; row++)
 			scratch[column + columns * row] = vector[place * rows + row];
 	}
@@ -1656,6 +1760,7 @@ opus_celt_inner_fill(
 		}
 	}
 
+	/* Reports the blocks to fill. */
 	return result;
 }
 
@@ -1680,6 +1785,7 @@ opus_celt_entry_mask(
 	if (merge == 0U && split == 0U)
 		return mask;
 
+	/* Starts with no block filled. */
 	result = 0;
 
 	/* A merged block's parts are all filled when it is; a split block when any of its parts is. */
@@ -1695,6 +1801,7 @@ opus_celt_entry_mask(
 		}
 	}
 
+	/* Reports the blocks that have pulses. */
 	return result;
 }
 
@@ -1743,6 +1850,7 @@ opus_celt_decode_stereo(
 			second[index] = -second[index];
 	}
 
+	/* Reports the blocks that have pulses. */
 	return mask;
 }
 
@@ -1779,6 +1887,8 @@ opus_celt_decode_pair(
 	reserve = 0;
 	if (angle->angle != 0 && angle->angle != OPUS_CELT_ANGLE_FULL)
 		reserve = OPUS_CELT_ONE;
+
+	/* Takes the angle's bits and the sign's from what is left. */
 	bands->rest -= angle->used + reserve;
 
 	/* The side with more energy is the codeword. */
@@ -1791,6 +1901,7 @@ opus_celt_decode_pair(
 		other = first;
 	}
 
+	/* The turned side is not inverted unless the bit says so. */
 	sign = 1.0f;
 
 	/* The sign of the turned side. */
@@ -1815,6 +1926,7 @@ opus_celt_decode_pair(
 		second[index] = cosine * left + sine * right;
 	}
 
+	/* Reports the blocks that have pulses. */
 	return mask;
 }
 
@@ -1845,6 +1957,7 @@ opus_celt_decode_mid_side(
 	unsigned mid_mask;
 	unsigned side_mask;
 
+	/* The angle's bits are spent. */
 	bands->rest -= angle->used;
 
 	/* A mid without energy is not filled; the side is never filled. */
@@ -1852,6 +1965,7 @@ opus_celt_decode_mid_side(
 	if (angle->angle == OPUS_CELT_ANGLE_FULL)
 		mid_fill = 0;
 
+	/* Shares the bits between the mid and the side. */
 	opus_celt_shares(bits, angle->delta, &mid_bits, &side_bits);
 	first = bands->shape[0] + at;
 	second = bands->shape[1] + at;
@@ -1864,6 +1978,8 @@ opus_celt_decode_mid_side(
 		left = mid_bits - (before - bands->rest);
 		if (left > OPUS_CELT_SPARE && angle->angle != 0)
 			side_bits += left - OPUS_CELT_SPARE;
+
+		/* Reads the side with what it has now. */
 		side_mask = opus_celt_decode_mono(bands, second, NULL, NULL, bins, side_bits, 0U, side_gain);
 	} else {
 		before = bands->rest;
@@ -1871,11 +1987,15 @@ opus_celt_decode_mid_side(
 		left = side_bits - (before - bands->rest);
 		if (left > OPUS_CELT_SPARE && angle->angle != OPUS_CELT_ANGLE_FULL)
 			mid_bits += left - OPUS_CELT_SPARE;
+
+		/* Reads the mid with what it has now. */
 		mid_mask = opus_celt_decode_mono(bands, first, source, bands->norm[0] + at, bins, mid_bits, mid_fill, 1.0f);
 	}
 
+	/* Makes the two channels out of the mid and the side. */
 	opus_celt_merge(first, second, bins, (float)angle->cosine / 32768.0f);
 
+	/* Reports the blocks that have pulses in either. */
 	return mid_mask | side_mask;
 }
 
@@ -1920,6 +2040,7 @@ opus_celt_merge(
 		return;
 	}
 
+	/* The scales that make each channel a unit vector. */
 	left_scale = (float)sqrt((double)left_energy);
 	left_scale = 1.0f / left_scale;
 	right_scale = (float)sqrt((double)right_energy);

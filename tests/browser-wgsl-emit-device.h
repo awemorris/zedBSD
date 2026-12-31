@@ -21,7 +21,9 @@
 /*
  * One buffer or picture given to a module.  A picture's data holds every level
  * of every layer one after another, tightly packed, level 0 first; a picture
- * of more than one sample is cleared to the first four words of its data.
+ * of more than one sample is cleared to the first four words of its data.  A
+ * 3D picture's layers are its slices, halved at each level; a cube's six
+ * layers are its faces in Vulkan's order.
  */
 struct emit_resource {
 	enum { EMIT_UNIFORM, EMIT_STORAGE, EMIT_TEXTURE, EMIT_STORAGE_TEXTURE } kind;
@@ -36,7 +38,17 @@ struct emit_resource {
 	uint32_t levels;
 	uint32_t samples;
 	uint32_t compare;	/* 0, or VkCompareOp + 1 */
+	uint32_t shape;		/* pictures: EMIT_SHAPE_* */
+	uint32_t repeat;	/* a texture's sampler repeats it rather than holding it at the edge */
 };
+
+/* The shapes of a picture: 2D (an array when it has more than one layer), or one of these. */
+#define EMIT_SHAPE_FLAT		0U
+#define EMIT_SHAPE_1D		1U
+#define EMIT_SHAPE_ARRAY	2U
+#define EMIT_SHAPE_3D		3U
+#define EMIT_SHAPE_CUBE		4U
+#define EMIT_SHAPE_CUBE_ARRAY	5U
 
 /* One attribute of the vertices, tightly packed in a buffer of its own. */
 struct emit_input {

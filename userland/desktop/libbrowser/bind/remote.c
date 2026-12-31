@@ -283,7 +283,7 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      if (is === TYPED) {\n"
 	"        name = B.taTag(x);\n"
-	"        if (!B.VIEWS[name]) throw fail('#<' + name + '>');\n"
+	"        if (!B.VIEWS[name] || (native.detached(x) && !native.detached(B.taBuffer(x)))) throw fail('#<' + name + '>');\n"
 	"        B.mapSet(seen, x, next++); push(tape, 'V', name); put(B.taBuffer(x)); push(tape, B.taByteOffset(x), B.taLength(x)); return;\n"
 	"      }\n"
 	"      if (is === MAP) {\n"
@@ -338,7 +338,7 @@ static const char remote_source_head[] =
 	"          p = native.clonePrelude(); info = p && p.readBlob ? p.readBlob(x) : null;\n"
 	"          if (!info || brand(info.bytes) !== TYPED || B.taTag(info.bytes) !== 'Uint8Array') throw fail('#<' + name + '>');\n"
 	"          B.mapSet(seen, x, next++);\n"
-	"          if (name === 'File') { i = B.mathTrunc(info.modified); push(tape, 'F', B.String(info.name), B.isFinite(i) ? i : 0); }\n"
+	"          if (name === 'File') { i = B.mathTrunc(info.modified); push(tape, 'F', B.String(info.name), B.isFinite(i) ? i + 0 : 0); }\n"
 	"          else push(tape, 'L');\n"
 	"          push(tape, B.String(info.type), bytes(info.bytes)); return;\n"
 	"        }\n"
@@ -373,8 +373,14 @@ static const char remote_source_head[] =
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      B.mapSet(seen, x, next++);\n"
 	"      keys = B.ObjectKeys(x);\n"
-	"      push(tape, 'o', keys.length);\n"
-	"      for (i = 0; i < keys.length; i++) { push(tape, keys[i]); put(x[keys[i]]); }\n"
+	"      push(tape, 'o'); countAt = tape.length; push(tape, 0);\n"
+	"      n = 0;\n"
+	"      for (i = 0; i < keys.length; i++) {\n"
+	"        // A getter read before may have deleted the property.\n"
+	"        name = keys[i];\n"
+	"        if (B.hasOwn(x, name)) { push(tape, name); put(x[name]); n++; }\n"
+	"      }\n"
+	"      tape[countAt] = n;\n"
 	"    }\n"
 	"    put(value);\n"
 	"    for (i = 0; i < ports.length; i++)\n"
@@ -2398,9 +2404,12 @@ remote_detached(
 	unsigned count,
 	vm_value *result)
 {
+	vm_value value;
+
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
-	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	value = js_argument(args, count, 0);
+	*result = js_typed_detached(value) || js_typed_view_detached(value) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return 0;
 }
 

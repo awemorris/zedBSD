@@ -148,19 +148,10 @@
       if (entry.url === null) { entry.url = docURL(); loadedURL = entry.url; }
       saveScroll(entry);
     }
-    // The referrer policy the document has now: the last valid <meta name=referrer>.
+    // The entries of a document whose policy keeps its URL from the requests it makes hide it from the documents after it.
     function censorEntries() {
-      var metas, i, policy = '', value;
-      try {
-        metas = g.document.querySelectorAll('meta[name]');
-        for (i = 0; i < metas.length; i++) {
-          if (String(metas[i].getAttribute('name')).toLowerCase() !== 'referrer') continue;
-          value = String(metas[i].getAttribute('content') || '').trim().toLowerCase();
-          if (['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin',
-            'strict-origin-when-cross-origin', 'unsafe-url'].indexOf(value) >= 0) policy = value;
-        }
-      } catch (e) { policy = ''; }
-      for (i = 0; i < entries.length; i++) if (entries[i].docId === docId) entries[i].noRef = policy === 'no-referrer';
+      var hides = native.hidesURL(), i;
+      for (i = 0; i < entries.length; i++) if (entries[i].docId === docId) entries[i].noRef = hides;
     }
     function findHandle(h) {
       for (var i = 0; i < entries.length; i++) if (entries[i].h === h) return entries[i];
@@ -180,7 +171,7 @@
         super();
         this.#e = entry;
       }
-      // The url of an entry of a document that was left under a no-referrer policy is hidden from the documents after it.
+      // The url of an entry of a document that was left under a no-referrer or origin policy is hidden from the documents after it.
       get url() { var e = this.#e; return !active() ? '' : e.noRef && e.docId !== docId ? null : urlOf(e); }
       get key() { var e = this.#e; return active() ? e.key : ''; }
       get id() { var e = this.#e; return active() ? e.id : ''; }
@@ -205,7 +196,7 @@
       get url() { return this._d.url; }
       get key() { return this._d.entry && active() ? this._d.entry.key : ''; }
       get id() { return this._d.entry && active() ? this._d.entry.id : ''; }
-      get index() { return active() ? this._d.index : -1; }
+      get index() { return active() && this._d.entry ? apiIndex(this._d.entry) : -1; }
       get sameDocument() { return this._d.sameDocument; }
       getState() { return deserialize(this._d.navState); }
     }
@@ -366,13 +357,14 @@
     // The events the browser fires are trusted.  A browser error is the document's; a script error's script is not
     // known, so the document as it was loaded stands for it, at line 1 column 1 (the engine keeps no position for an Error).
     function fire(target, event, type) { return native.fire(target, event, type); }
-    function fireError(e) {
-      var filename = browserErrors.has(e) || loadedURL === null ? docURL() : loadedURL;
+    // A browser error that a script's own call raised (called: window.stop()) has that script's place, too.
+    function fireError(e, called) {
+      var filename = (browserErrors.has(e) && !called) || loadedURL === null ? docURL() : loadedURL;
       fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { __proto__: null, error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
-    function abortOngoing(e) {
+    function abortOngoing(e, called) {
       var event = ongoingEvent, n = navOf(event);
       focusChanged = false;
       suppressScroll = false;
@@ -380,12 +372,32 @@
       if (n.dispatching) { n.canceled = true; if (event.cancelable) event.preventDefault(); }
       n.controller.abort(e);
       ongoingEvent = null;
-      fireError(e);
+      fireError(e, called);
       if (ongoingTracker) rejectFinished(ongoingTracker, e);
       if (transition) {
         transition._c.reject(e);
         transition._f.reject(e);
         transition = null;
+      }
+    }
+
+    // Aborts the navigations under way until none is left, as a new navigation does.  What is told of an abort may start
+    // another one, which is aborted as well; a page that does so every time would never let this end, so past
+    // ABORT_ROUNDS_MAX aborts (counted over the loops one inside another) what is started meanwhile is refused.
+    var ABORT_ROUNDS_MAX = 32;
+    var abortLoops = 0, abortRounds = 0, refusingNavigations = false;
+    function abortAll() {
+      abortLoops++;
+      try {
+        while (ongoingEvent) {
+          if (++abortRounds > ABORT_ROUNDS_MAX) refusingNavigations = true;
+          abortOngoing();
+        }
+      } finally {
+        if (--abortLoops === 0) {
+          abortRounds = 0;
+          refusingNavigations = false;
+        }
       }
     }
 
@@ -416,7 +428,7 @@
     function processScroll(event) {
       var n = navOf(event);
       n.state = 'scrolled';
-      if (n.type === 'traverse' || n.type === 'reload') restoreScroll(entries[current]);
+      if (n.type === 'traverse') restoreScroll(entries[current]);
       else scrollToFragment(docURL(), true);
     }
 
@@ -467,6 +479,8 @@
         noteHistory(true);
       } else {
         entry.key = entries[current].key;
+        // The steps of the joint session history name the entry by its handle, which stays with its place.
+        entry.h = entries[current].h;
         if (entries[current].nhe) listAdd(disposed, entries[current].nhe);
         entries[current] = entry;
       }
@@ -639,12 +653,14 @@
     }
     // An entry this document's URL cannot become without a load is another document's.
     function adoptSession(h) {
-      var i, e, url = docURL(), own, fromEntry = null, list = h[2], type = h[0], lo, hi;
+      var i, e, url, own, fromEntry = null, list = h[2], type = h[0], lo, hi;
       // The entries are empty here (its callers have just made them so).
       for (i = 0; i < list.length; i++) listAdd(entries, viewEntry(list[i]));
       current = h[1];
       own = entries[current].origin;
       docId = entries[current].docId;
+      // The document's URL is not set yet while this runs: its entry has it.
+      url = entries[current].url;
       for (i = 0; i < entries.length; i++) {
         e = entries[i];
         if (i !== current && !e.hidden && e.docId === docId && !rewritable(e.url, url)) e.docId = uuid();
@@ -674,6 +690,9 @@
     // commit(), which carries out a navigation of this document that no listener intercepted.
     function fireNavigate(o) {
       var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;
+      // Nothing is started while the aborts are being cut short: navigate() and reload() find their tracker untaken and
+      // reject with AbortError.
+      if (refusingNavigations) return;
       // A document with an opaque origin has no navigate events: a navigation is only carried out.
       if (native.isOpaque()) {
         upcomingTracker = null;
@@ -686,13 +705,16 @@
         if (o.type !== 'reload' && o.type !== 'traverse') leaveForDocument(o);
         return;
       }
-      if (ongoingEvent) abortOngoing();
+      // The tracker of this navigation is taken before the abort: a listener of the abort that calls navigate() sets the
+      // upcoming one for its own.
+      if (o.type !== 'traverse') {
+        t = upcomingTracker;
+        upcomingTracker = null;
+      }
+      abortAll();
       if (o.type === 'traverse') {
         t = MAP_GET(upcomingTraverse, o.entry.key) || null;
         if (t) MAP_DELETE(upcomingTraverse, o.entry.key);
-      } else {
-        t = upcomingTracker;
-        upcomingTracker = null;
       }
       ongoingTracker = t;
       // An entry that is not in the entries this document is shown (one past an entry of another origin) has no key, id or state here.
@@ -700,9 +722,10 @@
       controller = new AbortController();
       event = new NavigateEvent('navigate', {
         __proto__: null,
-        cancelable: o.type !== 'traverse' || o.sameDocument,
+        // The traversal of a frame is one of the whole page, which the page's own window alone may cancel.
+        cancelable: o.type !== 'traverse' || (o.sameDocument && !framed),
         navigationType: o.type,
-        destination: new NavigationDestination(KEY, { url: o.url, entry: listed, index: listed ? apiIndex(listed) : -1,
+        destination: new NavigationDestination(KEY, { url: o.url, entry: listed,
           navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument }),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
         userInitiated: !!o.user,
@@ -2643,7 +2666,7 @@
       def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });
 
     // window.stop() aborts the navigation under way, then the loading of the document (its parser).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.dropRefresh(refreshAccepted); native.stopLoading(); });
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(undefined, true); native.dropRefresh(refreshAccepted); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {

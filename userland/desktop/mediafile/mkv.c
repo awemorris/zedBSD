@@ -249,10 +249,12 @@ mkv_seek(
 	if (time_us > preroll)
 		target = time_us - preroll;
 
-	/* The time in ticks (a tick past the largest is taken for the largest). */
+	/* A tick past the largest is taken for the largest. */
 	scale = state->timecode_scale;
 	if (scale > (uint64_t)INT64_MAX)
 		scale = (uint64_t)INT64_MAX;
+
+	/* The time wanted, in ticks. */
 	ticks = mf_mkv_multiply(target, 1000U) / (int64_t)scale;
 	chosen = state->first_cluster;
 	cluster = 0;

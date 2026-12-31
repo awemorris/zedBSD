@@ -26,9 +26,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most bindings a translation is given. */
-#define FUZZ_BINDINGS		32U
-
 static void fuzz_entry(const struct wgsl_validated *validated, const struct wgsl_entry *entry, uint32_t flags);
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
@@ -83,39 +80,33 @@ fuzz_entry(
 	const struct wgsl_entry *entry,
 	uint32_t flags)
 {
-	const struct wgsl_resource *resources;
-	struct wgsl_binding bindings[FUZZ_BINDINGS];
+	struct wb_vector bindings;
 	struct wgsl_emit_request request;
 	struct wgsl_emitted emitted;
 	spv_context context;
 	spv_diagnostic diagnostic;
 	spv_result_t result;
 	const char *why;
-	size_t count;
-	size_t index;
 	int status;
 
-	/* Each resource at the place its attributes give. */
-	resources = (const struct wgsl_resource *)validated->resources.items;
-	count = validated->resources.count;
-	if (count > FUZZ_BINDINGS)
-		count = FUZZ_BINDINGS;
-	for (index = 0U; index < count; index++) {
-		bindings[index].variable = resources[index].variable;
-		bindings[index].sampler = 0U;
-		bindings[index].set = resources[index].group;
-		bindings[index].binding = resources[index].binding;
+	/* Each resource and each pair of a texture and a sampler at its own place. */
+	wb_vector_init(&bindings, sizeof(struct wgsl_binding));
+	status = wgsl_emit_bindings(validated, entry, &bindings);
+	if (status != 0) {
+		wb_vector_release(&bindings);
+		return;
 	}
 
 	/* The translation. */
 	memset(&request, 0, sizeof(request));
 	request.validated = validated;
 	request.entry = entry;
-	request.bindings = bindings;
-	request.binding_count = (uint32_t)count;
+	request.bindings = (const struct wgsl_binding *)bindings.items;
+	request.binding_count = (uint32_t)bindings.count;
 	request.flags = flags;
 	why = NULL;
 	status = wgsl_emit(&request, &emitted, &why);
+	wb_vector_release(&bindings);
 	if (status != 0 && status != EINVAL && status != ENOTSUP && status != ENOMEM)
 		abort();
 	if (status != 0)

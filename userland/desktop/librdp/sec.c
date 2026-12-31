@@ -43,13 +43,21 @@
 #define CAPSTYPE_GLYPHCACHE		0x0010U
 #define CAPSTYPE_OFFSCREENCACHE		0x0011U
 
+/*
+ * The extra flags of the general set: Fast-Path output and long logon
+ * information.  Windows servers from RDP 8.0 on use Fast-Path output only when
+ * both are set, and have no Slow-Path graphics output (MS-RDPBCGR 2.2.7.1.1).
+ */
+#define GENERAL_FASTPATH_OUTPUT		0x0001U
+#define GENERAL_LONG_CREDENTIALS	0x0004U
+
 /* The order flags: support is negotiated, and bounds may be left out. */
 #define ORDERFLAGS_NEGOTIATE		0x0002U
 #define ORDERFLAGS_ZEROBOUNDSDELTAS	0x0008U
 
 static int append_utf16le_z(struct rdp_buf *buf, const char *utf8, size_t *out_cb);
 static int read_utf16le_z(struct rdp_reader *r, size_t cb, char *out, size_t out_sz);
-static int append_capset_general(struct rdp_buf *buf);
+static int append_capset_general(struct rdp_buf *buf, uint16_t extra_flags);
 static int append_capset_bitmap(struct rdp_buf *buf, uint32_t width, uint32_t height);
 static int append_capset_order(struct rdp_buf *buf);
 static int append_capset_pointer(struct rdp_buf *buf);
@@ -59,7 +67,6 @@ static int append_capset_vc(struct rdp_buf *buf);
 static int append_capset_surfcmds(struct rdp_buf *buf);
 static int append_capset_multifrag(struct rdp_buf *buf, uint32_t max_size);
 static int append_capset_frame_ack(struct rdp_buf *buf);
-static int append_capset_client_order(struct rdp_buf *buf);
 static int append_capset_client_input(struct rdp_buf *buf, uint32_t keyboard_layout);
 static int append_capset_empty(struct rdp_buf *buf, uint16_t type, uint16_t length);
 static int encode_share_data_hdr(struct rdp_buf *buf, uint32_t share_id, uint16_t src_ch, uint8_t pdu_type2, size_t body_len);
@@ -536,9 +543,12 @@ rdp_sec_encode_demand_active(
 	size_t total_len;
 	int error;
 
-	/* Encodes the capability sets into a temporary buffer. */
+	/*
+	 * Encodes the capability sets into a temporary buffer.  The general set
+	 * has no flag: this server sends none of what they announce.
+	 */
 	rdp_buf_init(&caps);
-	error = append_capset_general(&caps);
+	error = append_capset_general(&caps, 0U);
 	if (error != RDP_OK)
 		goto fail;
 
@@ -678,16 +688,16 @@ rdp_sec_encode_confirm_active(
 	 */
 	rdp_buf_init(&caps);
 	count = 0U;
-	error = append_capset_general(&caps);
+	error = append_capset_general(&caps, GENERAL_FASTPATH_OUTPUT | GENERAL_LONG_CREDENTIALS);
 	count++;
 	if (error == RDP_OK) {
 		error = append_capset_bitmap(&caps, width, height);
 		count++;
 	}
 
-	/* Appends the client's order set. */
+	/* Appends the order set. */
 	if (error == RDP_OK) {
-		error = append_capset_client_order(&caps);
+		error = append_capset_order(&caps);
 		count++;
 	}
 
@@ -1480,7 +1490,8 @@ rdp_utf16le_to_utf8(
 /* Appends the General Capability Set (24 bytes). */
 static int
 append_capset_general(
-	struct rdp_buf *buf)
+	struct rdp_buf *buf,
+	uint16_t extra_flags)
 {
 	int error;
 
@@ -1509,18 +1520,18 @@ append_capset_general(
 	if (error != RDP_OK)
 		return error;
 
-	/* Leaves the next three fields zero. */
-	error = rdp_buf_append_zeros(buf, 6U);
+	/* Leaves pad2octetsA and compressionTypes zero. */
+	error = rdp_buf_append_zeros(buf, 4U);
 	if (error != RDP_OK)
 		return error;
 
-	/* Writes the flag word 0x041D. */
-	error = rdp_buf_append_u16_le(buf, 0x041DU);
+	/* Writes extraFlags. */
+	error = rdp_buf_append_u16_le(buf, extra_flags);
 	if (error != RDP_OK)
 		return error;
 
-	/* Leaves the remaining fields zero. */
-	error = rdp_buf_append_zeros(buf, 6U);
+	/* Leaves updateCapabilityFlag and the fields after it zero. */
+	error = rdp_buf_append_zeros(buf, 8U);
 	if (error != RDP_OK)
 		return error;
 
@@ -1592,8 +1603,18 @@ append_capset_bitmap(
 	if (error != RDP_OK)
 		return error;
 
-	/* Leaves the remaining fields zero. */
-	error = rdp_buf_append_zeros(buf, 6U);
+	/* Leaves highColorFlags and drawingFlags zero. */
+	error = rdp_buf_append_u16_le(buf, 0U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Writes multipleRectangleSupport, without which no connection proceeds. */
+	error = rdp_buf_append_u16_le(buf, 1U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Writes the last padding. */
+	error = rdp_buf_append_u16_le(buf, 0U);
 	if (error != RDP_OK)
 		return error;
 
@@ -1601,38 +1622,12 @@ append_capset_bitmap(
 	return RDP_OK;
 }
 
-/* Appends the Order Capability Set (88 bytes, legacy orders disabled). */
-static int
-append_capset_order(
-	struct rdp_buf *buf)
-{
-	int error;
-
-	/* Writes the type of the set. */
-	error = rdp_buf_append_u16_le(buf, CAPSTYPE_ORDER);
-	if (error != RDP_OK)
-		return error;
-
-	/* Writes the length of the set. */
-	error = rdp_buf_append_u16_le(buf, 88U);
-	if (error != RDP_OK)
-		return error;
-
-	/* Leaves every field of the body zero. */
-	error = rdp_buf_append_zeros(buf, 84U);
-	if (error != RDP_OK)
-		return error;
-
-	/* Succeeded: the order set is appended. */
-	return RDP_OK;
-}
-
 /*
- * Appends the client's Order Capability Set (88 bytes).  No drawing order is
+ * Appends the Order Capability Set (88 bytes).  No drawing order is
  * supported: the orderSupport bytes stay zero.
  */
 static int
-append_capset_client_order(
+append_capset_order(
 	struct rdp_buf *buf)
 {
 	int error;
@@ -1687,7 +1682,7 @@ append_capset_client_order(
 	if (error != RDP_OK)
 		return error;
 
-	/* Succeeded: the client's order set is appended. */
+	/* Succeeded: the order set is appended. */
 	return RDP_OK;
 }
 
@@ -1865,8 +1860,11 @@ append_capset_input(
 	if (error != RDP_OK)
 		return error;
 
-	/* INPUT_FLAG_SCANCODES | MOUSEX | FASTPATH_INPUT2 | UNICODE. */
-	error = rdp_buf_append_u16_le(buf, 0x0035U);
+	/*
+	 * INPUT_FLAG_SCANCODES | FASTPATH_INPUT2 | UNICODE.  The extended mouse
+	 * event is not among those the server reads.
+	 */
+	error = rdp_buf_append_u16_le(buf, 0x0031U);
 	if (error != RDP_OK)
 		return error;
 
