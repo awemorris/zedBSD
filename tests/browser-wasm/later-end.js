@@ -66,21 +66,27 @@ if (typeof document === 'undefined') {
 		var frame = document.createElement('iframe');
 		document.body.appendChild(frame);
 		var other = frame.contentWindow;
+		var read;
+		var taken = new Promise(function (resolve) {
+			read = resolve;
+		});
 		var imports = {
 			get env() {
 				frame.remove();
+				read();
 				return { f: function () {} };
 			}
 		};
 		ask(other.WebAssembly, bytes, []);
-		var reached = false;
-		other.WebAssembly.instantiate(makeModule(512, false, true), imports).then(function () {
-			reached = true;
-		});
+		other.WebAssembly.instantiate(makeModule(512, false, true), imports);
+		// Waited until the imports were read (a slow build takes long to compile), then for what would follow it.
+		await Promise.race([taken, new Promise(function (resolve) {
+			setTimeout(resolve, 30000);
+		})]);
 		await new Promise(function (resolve) {
-			setTimeout(resolve, 2000);
+			setTimeout(resolve, 100);
 		});
-		report('frame removed by its imports', frame.parentNode === null, 'kept ' + reached);
+		report('frame removed by its imports', frame.parentNode === null, 'its imports were not read');
 	}
 
 	function workerRound() {
