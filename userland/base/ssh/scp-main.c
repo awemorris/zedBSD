@@ -143,6 +143,8 @@ main(
 		scp_usage();
 		status = SCP_EXIT_FAILURE;
 	}
+
+	/* Leaves for a wrong option or too few arguments. */
 	if (status != SCP_EXIT_SUCCESS) {
 		free(options.ssh_arguments);
 		return status;
@@ -160,12 +162,18 @@ main(
 		free(options.ssh_arguments);
 		return SCP_EXIT_FAILURE;
 	}
+
+	/* Parses each argument, stopping at the first bad one. */
 	for (index = 0; index < count; index++) {
 		error = xfer_place_parse(argv[optind + (int)index], SCP_NAME, &places[index]);
 		if (error != 0) {
 			reason = strerror(error);
+
+			/* A refused user, host or URI gets words of its own. */
 			if (error == EINVAL)
 				reason = "not a valid user, host or URI";
+
+			/* Says which argument was refused, and why. */
 			xfer_print_error(SCP_NAME, argv[optind + (int)index], reason, NULL, 0);
 			status = SCP_EXIT_FAILURE;
 			break;
@@ -193,19 +201,29 @@ main(
 	/* Copies, then closes what was opened. */
 	if (status == SCP_EXIT_SUCCESS)
 		status = scp_copy_all(&run, &options, places, count);
+
+	/* Closes the connection of the last remote source. */
 	if (run.source != NULL)
 		(void)xfer_link_close(run.source);
+
+	/* Closes the connection of the remote destination. */
 	if (run.target != NULL)
 		(void)xfer_link_close(run.target);
 
 	/* Releases the arguments. */
 	for (index = 0; index < count; index++)
 		xfer_place_free(&places[index]);
+
+	/* Releases the places and ssh's options. */
 	free(places);
 	free(options.ssh_arguments);
 
-	/* The status says how the copy went. */
-	return status;
+	/* The status says how the copy failed. */
+	if (status != SCP_EXIT_SUCCESS)
+		return status;
+
+	/* Succeeded: everything was copied. */
+	return SCP_EXIT_SUCCESS;
 }
 
 /* Reads the options; returns SCP_EXIT_SUCCESS, or the status to leave with after saying why. */
@@ -219,12 +237,14 @@ scp_parse_options(
 	int letter;
 	int error;
 
-	/* The messages about wrong options are printed here. */
+	/* Reads each option; the messages about wrong options are printed here. */
 	opterr = 0;
 	for (;;) {
 		letter = getopt(argc, argv, SCP_OPTIONS);
 		if (letter == -1)
 			break;
+
+		/* Takes one option; only adding an argument of ssh can fail. */
 		error = 0;
 		switch (letter) {
 		case 'r':
@@ -256,16 +276,19 @@ scp_parse_options(
 			error = scp_add_ssh(options, "-i");
 			if (error == 0)
 				error = scp_add_ssh(options, optarg);
+
 			break;
 		case 'o':
 			error = scp_add_ssh(options, "-o");
 			if (error == 0)
 				error = scp_add_ssh(options, optarg);
+
 			break;
 		case 'F':
 			error = scp_add_ssh(options, "-F");
 			if (error == 0)
 				error = scp_add_ssh(options, optarg);
+
 			break;
 		case 'S':
 			options->ssh = optarg;
@@ -339,18 +362,26 @@ scp_add_ssh(
 		limit = (size_t)-1 / sizeof(*options->ssh_arguments);
 		if (limit > (size_t)UINT_MAX)
 			limit = (size_t)UINT_MAX;
+
+		/* Doubles the room, never past what the count or the size can say. */
 		if (options->ssh_argument_capacity == 0U) {
 			capacity = SCP_SSH_ARGUMENTS_INITIAL;
 		} else if ((size_t)options->ssh_argument_capacity > limit / 2U) {
 			if ((size_t)options->ssh_argument_capacity >= limit)
 				return ENOMEM;
+
+			/* The last growth stops at the limit. */
 			capacity = limit;
 		} else {
 			capacity = (size_t)options->ssh_argument_capacity * 2U;
 		}
+
+		/* Grows the array. */
 		grown = realloc(options->ssh_arguments, capacity * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
+
+		/* Takes the grown array. */
 		options->ssh_arguments = grown;
 		options->ssh_argument_capacity = (unsigned)capacity;
 	}
@@ -358,6 +389,8 @@ scp_add_ssh(
 	/* The order written is the order ssh reads. */
 	options->ssh_arguments[options->ssh_argument_count] = argument;
 	options->ssh_argument_count++;
+
+	/* Succeeded: the argument is appended. */
 	return 0;
 }
 
@@ -373,6 +406,8 @@ scp_parse_number(
 	/* Digits only: no sign and no space before them. */
 	if (text[0] < '0' || text[0] > '9')
 		return EINVAL;
+
+	/* Converts the digits, catching a number that overflows. */
 	errno = 0;
 	*value = strtoul(text, &end, 10);
 	if (errno != 0 || *end != '\0')
@@ -421,6 +456,8 @@ scp_copy_all(
 		error = scp_connect(run, target, &run->target);
 		if (error == EINTR)
 			return SCP_EXIT_FAILURE;
+
+		/* The destination's connection did not come up. */
 		if (error != 0)
 			return SCP_EXIT_CONNECTION;
 	}
@@ -438,17 +475,27 @@ scp_copy_all(
 		stops = xfer_link_stop_requests();
 		if (stops != 0)
 			return SCP_EXIT_FAILURE;
+
+		/* Copies this source. */
 		error = scp_copy_one(run, options, &places[index], target);
 		if (error == EPIPE)
 			return SCP_EXIT_CONNECTION;
+
+		/* A signal ends the copies. */
 		if (error == EINTR)
 			return SCP_EXIT_FAILURE;
+
+		/* A failed source leaves the others to be copied. */
 		if (error != 0)
 			status = SCP_EXIT_FAILURE;
 	}
 
-	/* Succeeded unless a source failed. */
-	return status;
+	/* A source that failed makes the run fail. */
+	if (status != SCP_EXIT_SUCCESS)
+		return status;
+
+	/* Succeeded: every source was copied. */
+	return SCP_EXIT_SUCCESS;
 }
 
 /* Sees that the destination of several sources is a directory; returns the exit status. */
@@ -492,6 +539,8 @@ scp_check_target(
 		xfer_print_error(SCP_NAME, target->path, "\"~user\" is not supported", NULL, 0);
 		return SCP_EXIT_FAILURE;
 	}
+
+	/* Asks the server what is at the destination. */
 	memset(&attrs, 0, sizeof(attrs));
 	error = xfer_remote_stat(run->target, path, 1, &attrs);
 
@@ -506,6 +555,8 @@ scp_check_target(
 		xfer_print_error(SCP_NAME, target->path, "connection closed", NULL, 0);
 		return SCP_EXIT_CONNECTION;
 	}
+
+	/* Any other failure of the stat ends the copy. */
 	if (error != 0 && error != ENOENT) {
 		detail = xfer_remote_detail(run->target, error, &detail_size);
 		xfer_print_error(SCP_NAME, target->path, strerror(error), detail, detail_size);
@@ -547,10 +598,14 @@ scp_make_remote_directory(
 	error = xfer_path_from_home(target->path, &path);
 	if (error == 0)
 		error = xfer_remote_mkdir(run->target, path, mode);
+
+	/* A lost connection ends the run. */
 	if (error == EPIPE) {
 		xfer_print_error(SCP_NAME, target->path, "connection closed", NULL, 0);
 		return SCP_EXIT_CONNECTION;
 	}
+
+	/* Any other failure to make the directory. */
 	if (error != 0) {
 		detail = xfer_remote_detail(run->target, error, &detail_size);
 		xfer_print_error(SCP_NAME, target->path, strerror(error), detail, detail_size);
@@ -588,16 +643,24 @@ scp_copy_one(
 	same = 0;
 	if (run->source != NULL)
 		same = scp_same_server(run->source_place, source);
+
+	/* A connection to another server is closed. */
 	if (run->source != NULL && !same) {
 		(void)xfer_link_close(run->source);
 		run->source = NULL;
 	}
+
+	/* Connects to the source's server when there is no connection to it. */
 	if (run->source == NULL) {
 		error = scp_connect(run, source, &run->source);
 		if (error == EINTR)
 			return EINTR;
+
+		/* The connection did not come up. */
 		if (error != 0)
 			return EPIPE;
+
+		/* Remembers which server the connection is to. */
 		run->source_place = source;
 	}
 
@@ -609,7 +672,11 @@ scp_copy_one(
 
 	/* From one server to another through this machine. */
 	error = xfer_relay(run->source, source->path, run->target, target->path, &run->copy);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the source was relayed. */
+	return 0;
 }
 
 /* Opens a connection to the server of place, saying why when it does not come up. */
@@ -623,18 +690,24 @@ scp_connect(
 
 	/* Starts ssh, or the server of -D. */
 	error = xfer_link_open(&run->link, place, link);
-	if (error == 0 || error == EINTR)
-		return error;
+	if (error != 0) {
+		/* A signal stopped the wait; nothing needs saying. */
+		if (error == EINTR)
+			return error;
 
-	/* A connection that did not come up was explained by ssh already. */
-	if (error == EPIPE) {
-		fprintf(stderr, "%s: Connection closed\n", SCP_NAME);
+		/* A connection that did not come up was explained by ssh already. */
+		if (error == EPIPE) {
+			fprintf(stderr, "%s: Connection closed\n", SCP_NAME);
+			return error;
+		}
+
+		/* Any other failure happened here. */
+		xfer_print_error(SCP_NAME, place->host, strerror(error), NULL, 0);
 		return error;
 	}
 
-	/* Any other failure happened here. */
-	xfer_print_error(SCP_NAME, place->host, strerror(error), NULL, 0);
-	return error;
+	/* Succeeded: the connection is up. */
+	return 0;
 }
 
 /* Returns whether two remote places are on the same server, with the same user and port. */
@@ -650,11 +723,22 @@ scp_same_server(
 	if (same != 0 || first->port != second->port)
 		return 0;
 
-	/* The user: both absent, or both the same. */
-	if (first->user == NULL || second->user == NULL)
-		return first->user == NULL && second->user == NULL;
+	/* With a user absent, they match only when both are absent. */
+	if (first->user == NULL || second->user == NULL) {
+		if (first->user == NULL && second->user == NULL)
+			return 1;
+
+		/* One names a user and the other does not. */
+		return 0;
+	}
+
+	/* Both name a user; the names decide. */
 	same = strcmp(first->user, second->user);
-	return same == 0;
+	if (same != 0)
+		return 0;
+
+	/* Succeeded: the same server, user and port. */
+	return 1;
 }
 
 /* Copies within this machine with cp; returns 0 or EIO. */
@@ -671,7 +755,7 @@ scp_copy_local(
 	int status;
 	int error;
 
-	/* cp with -r and -p as given, the paths after "--". */
+	/* cp with -r as given. */
 	count = 0;
 	arguments[count] = "cp";
 	count++;
@@ -679,10 +763,14 @@ scp_copy_local(
 		arguments[count] = "-r";
 		count++;
 	}
+
+	/* -p is passed on as given. */
 	if (options->preserve) {
 		arguments[count] = "-p";
 		count++;
 	}
+
+	/* The paths come after "--", so none is taken for an option. */
 	arguments[count] = "--";
 	count++;
 	arguments[count] = from;
@@ -703,6 +791,8 @@ scp_copy_local(
 		waited = waitpid(child, &status, 0);
 		if (waited == child)
 			break;
+
+		/* Only an interrupted wait is tried again. */
 		if (errno != EINTR) {
 			xfer_print_error(SCP_NAME, SCP_CP, strerror(errno), NULL, 0);
 			return EIO;

@@ -91,6 +91,7 @@ webaudio_decode(
 	const struct media_track *track;
 	struct decode_run run;
 	double kept;
+	double expected;
 	unsigned index;
 	int found;
 	int error;
@@ -128,6 +129,13 @@ webaudio_decode(
 	if (track->channels == 1U)
 		run.channels = 1U;
 	run.most = (size_t)WEBAUDIO_DECODE_BYTES_MAX / sizeof(float) / run.channels;
+
+	/* One that says it lasts far longer than a buffer may be is refused before it is decoded that far. */
+	expected = (double)track->duration_us / 1.0e6 * (double)run.rate;
+	if (expected > (double)run.most * 2.0) {
+		error = EFBIG;
+		goto out;
+	}
 
 	/* Its decoder; a codec libmedia has none of is refused. */
 	error = media_decoder_open(track, &decoder);

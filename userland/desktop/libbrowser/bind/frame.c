@@ -2029,6 +2029,7 @@ frame_focus_leaves(
 	int with_root)
 {
 	struct bind_window *window;
+	struct dom_control *control;
 	struct dom_element *element;
 	struct vm_heap *heap;
 	int connected;
@@ -2066,6 +2067,14 @@ frame_focus_leaves(
 	iframe = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME);
 	if (iframe)
 		return 0;
+
+	/* What an input method composes in a text control stays in its value, and the page is not told that it is over (as in Chromium); the input method drops it. */
+	control = element->control;
+	if (control != NULL && control->composing) {
+		control->composing = 0;
+		control->compose_length = 0;
+		root->document->compose_session++;
+	}
 
 	/* The element is held over the listeners, which may let go of it. */
 	heap = window->realm->heap;
@@ -2616,7 +2625,8 @@ frame_removed(
 /*
  * Walks DOM iteratively and recursively retires only bounded child contexts.
  * connected tells that the subtree goes out of its document: its media
- * elements are marked, for the page to pause them.
+ * elements are marked, for the page to pause them, and its text controls'
+ * edits can no longer be undone.
  */
 static void
 frame_remove_subtree(
@@ -2637,6 +2647,10 @@ frame_remove_subtree(
 			/* A media element remembers that it left, until its media is looked at. */
 			if (connected && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO))
 				element->media_left = 1;
+
+			/* The edits of a text control that left are not undone in it, should it come back (as in Chromium). */
+			if (connected && element->control != NULL)
+				element->control->text_serial++;
 
 			/* Removal invalidates pending work even if this element is reinserted before completion. */
 			element->child_epoch++;

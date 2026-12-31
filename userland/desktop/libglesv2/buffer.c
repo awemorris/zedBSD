@@ -1022,6 +1022,7 @@ timed_buffer_data(
 	}
 
 	/* Succeeded: they replace the old ones (what the device wrote too), and the device copy is stale. */
+	gles_buffer_ranges_forget(buffer);
 	if (!buffer->on_device)
 		free(buffer->data);
 	buffer->on_device = 0;
@@ -1233,6 +1234,9 @@ timed_map_buffer_range(
 	if (status != 0)
 		return NULL;
 
+	/* Those bytes may differ from what a draw read before. */
+	gles_buffer_ranges_forget(buffer);
+
 	/* A mapping to write bytes in a device copy this frame reads moves them to the CPU first (ws101-p017). */
 	if ((access & GL_MAP_WRITE_BIT) != 0U) {
 		status = gles_buffer_writable(gles_state(context), buffer);
@@ -1443,6 +1447,9 @@ glCopyBufferSubData(
 		status = gles_buffer_fetch(context, destination);
 	if (status != 0)
 		return;
+
+	/* The source's bytes may differ from what a draw read before (the destination's are forgotten as it is made writable). */
+	gles_buffer_ranges_forget(source);
 
 	/* A destination in a device copy this frame reads moves to the CPU first (ws101-p017). */
 	status = gles_buffer_writable(gles_state(context), destination);
@@ -2216,6 +2223,9 @@ gles_buffer_writable(
 {
 	unsigned char *bytes;
 
+	/* The caller writes the bytes: no range of indices read before holds. */
+	gles_buffer_ranges_forget(buffer);
+
 	/* Bytes on the CPU, or a copy no frame still to finish reads, are written in place. */
 	if (!buffer->on_device || state == NULL || buffer->used <= state->done)
 		return 0;
@@ -2229,6 +2239,19 @@ gles_buffer_writable(
 	buffer->data = bytes;
 	buffer->on_device = 0;
 	return 0;
+}
+
+/*
+ * Forgets the largest indices kept of a buffer's ranges: its bytes change,
+ * or are read back from the device.
+ */
+void
+gles_buffer_ranges_forget(
+	struct gles_buffer *buffer)
+{
+	/* No range is kept. */
+	buffer->range_count = 0U;
+	buffer->range_next = 0U;
 }
 
 /*
@@ -2405,6 +2428,7 @@ buffer_data_on_device(
 	}
 
 	/* The old bytes and copy go (a frame that read the copy keeps it). */
+	gles_buffer_ranges_forget(buffer);
 	if (!buffer->on_device)
 		free(buffer->data);
 	buffer_throw_copy_away(state, buffer);

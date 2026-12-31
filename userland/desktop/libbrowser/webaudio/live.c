@@ -303,20 +303,6 @@ webaudio_live_position(
 }
 
 /*
- * Has the thread look at a live again at once.
- */
-void
-webaudio_live_stir(
-	struct webaudio_live *live)
-{
-	(void)wb_static_mutex_lock(&live_lock);
-
-	live_stir_locked(live);
-
-	wb_static_mutex_unlock(&live_lock);
-}
-
-/*
  * Tells whether a live runs and something sounds.
  */
 int

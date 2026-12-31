@@ -635,7 +635,7 @@ static int32_t shell_status_logged[3];
  * began in the bottom edge holds it (until its release, even once the
  * window has left fullscreen), whether it has moved away from where it
  * began (until then it is a press of the window, given to it by
- * unfullscreen_give), and whether it has taken the window back already;
+ * kwl_glass_give_press), and whether it has taken the window back already;
  * where it began, whether a finger or the pointer made it, and the
  * fullscreen window it began over, which is only compared.  Only the event
  * loop touches it.
@@ -672,7 +672,6 @@ static struct kwl_object *fullscreen_top(struct kwl_server *server);
 static int fullscreen_whole(struct kwl_server *server, float home);
 static int unfullscreen_press(struct kwl_server *server, uint32_t button, uint32_t state);
 static int unfullscreen_motion(struct kwl_server *server);
-static int unfullscreen_give(struct kwl_server *server, int lifted);
 static float desktop_position(struct kwl_server *server);
 static void desktop_turn(struct kwl_server *server, int target, const char *via);
 static void desktop_release(struct kwl_server *server);
@@ -1840,7 +1839,7 @@ unfullscreen_press(
 			return 1;
 
 		/* Otherwise it was a click: the window hears the press now, and the pointer's release goes on to it. */
-		given = unfullscreen_give(server, 1);
+		given = kwl_glass_give_press(server, unfullscreen_swipe.window, unfullscreen_swipe.source, unfullscreen_swipe.start_x, unfullscreen_swipe.start_y, 1);
 		return !given;
 	}
 
@@ -1904,8 +1903,11 @@ unfullscreen_motion(
 		unfullscreen_swipe.moved = 1;
 		axis = kwl_edge_drag_axis(dx, dy);
 		if (axis != KWL_EDGE_DRAG_NONE) {
-			given = unfullscreen_give(server, 0);
-			return !given;
+			given = kwl_glass_give_press(server, unfullscreen_swipe.window, unfullscreen_swipe.source, unfullscreen_swipe.start_x, unfullscreen_swipe.start_y, 0);
+			if (!given)
+				return 1;
+			unfullscreen_swipe.pressing = 0;
+			return 0;
 		}
 	}
 
@@ -1928,46 +1930,103 @@ unfullscreen_motion(
 }
 
 /*
- * Gives a contact held in the bottom edge that is no swipe to the
- * fullscreen window it began over, as a press at the point where it began.
- * A finger is given whole (touch.c), its lift too when it has lifted; for
- * the pointer the event in hand, the release or the motion, is to go on to
- * the window.  Returns 1 when it is, 0 when the event ends here.
+ * Gives a contact held in the bottom edge, or in a bottom corner
+ * (keyboard.c), that is no swipe to the window it began over
+ * (kwl_glass_corner_window), as a press at the point where it began.  A
+ * finger is given whole (touch.c), its lift too when it has lifted; the
+ * pointer's event in hand, the release or the motion, is to go on to the
+ * window.  Returns 1 when the contact is the window's, -1 when it is the
+ * shell's (a resize by the window's frame), 0 when nobody is to hear it.
  */
-static int
-unfullscreen_give(
+int
+kwl_glass_give_press(
 	struct kwl_server *server,
+	const struct kwl_object *window,
+	enum kwl_contact_source source,
+	int32_t x,
+	int32_t y,
 	int lifted)
 {
 	struct kwl_object *top;
-	int32_t x;
-	int32_t y;
+	unsigned covers;
+	int32_t now_x;
+	int32_t now_y;
+	int taken;
 
-	/* Another window, or none, is fullscreen on top by now: nobody hears the contact, held until its release. */
-	top = fullscreen_top(server);
-	if (top == NULL || top != unfullscreen_swipe.window)
+	/* Another window, or none, is there by now, or App Home or Wiseview covers it: nobody hears the contact. */
+	top = kwl_glass_corner_window(server, source, x, y);
+	covers = kwl_glass_covers(server);
+	if (top == NULL || top != window || top->current == NULL || covers != 0U)
 		return 0;
-	unfullscreen_swipe.pressing = 0;
-	printf("KWL GLASS unfullscreen-swipe give lifted=%d source=%d\n", lifted, (int)unfullscreen_swipe.source);
+	printf("KWL GLASS edge-press give lifted=%d source=%d\n", lifted, (int)source);
 
-	/* A finger, by its own events. */
-	if (unfullscreen_swipe.source == KWL_CONTACT_TOUCH) {
-		(void)kwl_touch_shell_handback(server, unfullscreen_swipe.start_x, unfullscreen_swipe.start_y, server->input_time, lifted);
-		return 0;
-	}
-
-	/* The pointer's press, at the point where it was made, in a group of events of its own. */
-	x = server->pointer_x;
-	y = server->pointer_y;
-	server->pointer_x = unfullscreen_swipe.start_x;
-	server->pointer_y = unfullscreen_swipe.start_y;
-	kwl_seat_button_deliver(server, server->input_time, KWL_BUTTON_LEFT, 1U);
-	kwl_seat_frame(server);
+	/* The press where it was made: the shell's first on a window that is not fullscreen (it raises it, or resizes it by its frame). */
+	now_x = server->pointer_x;
+	now_y = server->pointer_y;
 	server->pointer_x = x;
 	server->pointer_y = y;
+	taken = 0;
+	if (!top->fullscreen)
+		taken = kwl_seat_button_shell(server, server->input_time, KWL_BUTTON_LEFT, 1U);
+
+	/* The pointer's to the window, in a group of events of its own. */
+	if (!taken && source != KWL_CONTACT_TOUCH) {
+		kwl_seat_button_deliver(server, server->input_time, KWL_BUTTON_LEFT, 1U);
+		kwl_seat_frame(server);
+	}
+	server->pointer_x = now_x;
+	server->pointer_y = now_y;
+
+	/* The button of a contact that has lifted is held for nobody. */
+	if (lifted)
+		server->buttons_down &= ~1U;
+
+	/* The shell has it, and its release. */
+	if (taken) {
+		if (lifted)
+			(void)kwl_seat_button_shell(server, server->input_time, KWL_BUTTON_LEFT, 0U);
+		return -1;
+	}
+
+	/* A finger, by its own events. */
+	if (source == KWL_CONTACT_TOUCH)
+		(void)kwl_touch_shell_handback(server, x, y, server->input_time, lifted);
 
 	/* Succeeded: the event in hand is the window's. */
 	return 1;
+}
+
+/*
+ * Finds the window that is to hear a press of a source in the bottom edge
+ * or a bottom corner that is no swipe: the fullscreen one on top, else the
+ * one at the point.  None where the other edges' swipes begin, which a press
+ * from the corner does not start: at the sides, and a finger's in the bottom
+ * edge.
+ */
+struct kwl_object *
+kwl_glass_corner_window(
+	struct kwl_server *server,
+	enum kwl_contact_source source,
+	int32_t x,
+	int32_t y)
+{
+	struct kwl_object *window;
+	enum shell_hit hit;
+
+	/* A fullscreen window has the whole output. */
+	window = kwl_top_window(server);
+	if (window != NULL && window->fullscreen)
+		return window;
+
+	/* The other edges' places. */
+	if (x < DESKTOP_EDGE || x >= (int32_t)server->width - DESKTOP_EDGE)
+		return NULL;
+	if (source == KWL_CONTACT_TOUCH && y >= (int32_t)server->height - WISEVIEW_EDGE)
+		return NULL;
+
+	/* Succeeded: the window there, or NULL. */
+	window = window_at(server, x, y, &hit);
+	return window;
 }
 
 /*

@@ -101,10 +101,12 @@ async function o2() {
   });
   var oncomplete = 0;
   c.oncomplete = function (e) { oncomplete++; };
-  var buffer = await c.startRendering();
+  var rendering = c.startRendering();
+  rendering.then(function () { order.push('promise ' + c.state); });
+  var buffer = await rendering;
   await told;
   equal('o2 state', c.state, 'closed');
-  equal('o2 order', order.join(), 'statechange running,statechange closed,complete closed');
+  equal('o2 order', order.join(), 'statechange running,promise closed,statechange closed,complete closed');
   check('o2 event class', event instanceof OfflineAudioCompletionEvent && event instanceof Event && event.type === 'complete');
   check('o2 same buffer', fromEvent === buffer && buffer instanceof AudioBuffer);
   equal('o2 oncomplete', oncomplete, 1);
@@ -170,7 +172,9 @@ async function o5() {
   await zero;
   await two;
   await three;
+  var completed = new Promise(function (resolve) { c.oncomplete = resolve; });
   var buffer = await rendering;
+  await completed;
   equal('o5 stops', stops.join(), 'suspended 0,suspended 256,suspended 384');
   equal('o5 statechanges', changes.join(), 'running,suspended,running,suspended,running,suspended,running,closed');
   samples('o5 result', buffer.getChannelData(0), 0, 1280, 1);

@@ -1,0 +1,16 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+# SPDX-License-Identifier: Zlib
+#
+# Frozen samples of the storage keys of IndexedDB.  Their bytes are stored on
+# disk, so once this file is in the main branch its lines are never changed,
+# only added to.
+#
+# One a line: a name, the origin, the top site ("-" when every ancestor is of
+# the same site), the storage key, its hash and the name of its first catalogue.
+#
+top https://example.org - https://example.org 5fd6a1577f2a2c90 c-5fd6a1577f2a2c90-0
+frame https://docs.a.example:8443 https://b.example https://docs.a.example:8443^https://b.example 6ee7805694afb2d6 c-6ee7805694afb2d6-0
+file file:// - file:// 65295a00a1b7cbc9 c-65295a00a1b7cbc9-0
+frame-in-file https://a.example file:// https://a.example^file:// 72d42c23d8c85b3d c-72d42c23d8c85b3d-0
+frame-of-frame https://a.example https://a.example https://a.example^https://a.example 312cdbe48ab0ad01 c-312cdbe48ab0ad01-0
