@@ -239,6 +239,10 @@ typedef struct {
 typedef EFI_STATUS(EFIAPI *EFI_TEXT_STRING)(
     struct efi_simple_text_output_protocol *, const CHAR16 *);
 
+/* Clears a text console and moves its cursor to the top left. */
+typedef EFI_STATUS(EFIAPI *EFI_TEXT_CLEAR_SCREEN)(
+    struct efi_simple_text_output_protocol *);
+
 /* The text console the loader writes its messages to. */
 typedef struct efi_simple_text_output_protocol {
 	void *Reset;
@@ -247,7 +251,7 @@ typedef struct efi_simple_text_output_protocol {
 	void *QueryMode;
 	void *SetMode;
 	void *SetAttribute;
-	void *ClearScreen;
+	EFI_TEXT_CLEAR_SCREEN ClearScreen;
 	void *SetCursorPosition;
 	void *EnableCursor;
 	void *Mode;

@@ -674,6 +674,8 @@ struct motion_clock {
 	int turns;
 	/* The scroll timeline it runs along (NULL: the document's time), and what it showed last. */
 	struct css_timeline_state *timeline;
+	/* Whether its keyframes have range names, whose offsets move when the ranges measured on the timeline do. */
+	int ranged_keys;
 	/* The shares of a progress timeline's range that the delay and the active time take, and what its events were last told. */
 	double delay_share;
 	double active_share;
@@ -932,6 +934,7 @@ static void motion_timelines_count(struct css_motions *motions, int change);
 static void motion_clock_release(struct css_motions *motions, struct motion_clock *clock);
 static void motion_timelines_drop_tree(struct css_motions *motions, const struct dom_node *node);
 static int motion_timeline_shows(const struct motion_clock *clock);
+static int motion_timeline_moved(const struct css_timeline_state *before, const struct css_timeline_state *after);
 static int motion_range_same(const struct css_range_edge *kept, const struct css_range_edge *edge);
 static void motion_range_keep(struct css_range_edge *kept, const struct css_range_edge *edge);
 static void motion_record_note(struct motion_record *record, int reshaped);
@@ -5653,6 +5656,7 @@ motion_fill_clock_listed(
 	item->percent = state->sampled && state->active ? state->percent : NAN;
 	item->edge_start = state->view && state->sampled && state->active ? state->edge[0] : NAN;
 	item->edge_end = state->view && state->sampled && state->active ? state->edge[3] : NAN;
+	item->sample = state->sampled && state->active ? state : NULL;
 }
 
 /* The timing function's progress of a transition at a time. */
@@ -9919,6 +9923,32 @@ motion_range_keep(
 		*kept = *edge;
 }
 
+/* Whether a new sample moves the parts of the timeline that the range names stand for. */
+static int
+motion_timeline_moved(
+	const struct css_timeline_state *before,
+	const struct css_timeline_state *after)
+{
+	int index;
+
+	/* Whether it runs, and what of a scroll or view timeline it measures. */
+	if (before->sampled != after->sampled || before->active != after->active || before->view != after->view)
+		return 1;
+	if (fabs(before->origin - after->origin) > 0.01 || fabs(before->range - after->range) > 0.01)
+		return 1;
+	if (fabs(before->port - after->port) > 0.01 || fabs(before->scroll_length - after->scroll_length) > 0.01)
+		return 1;
+
+	/* A view timeline's subject entering and leaving. */
+	for (index = 0; index < 4; index++) {
+		if (fabs(before->edge[index] - after->edge[index]) > 0.01)
+			return 1;
+	}
+
+	/* Nothing moved. */
+	return 0;
+}
+
 /*
  * What a clock on a scroll timeline would show at its sample now, or a held clock of a script at its time (as
  * css_motions_animation_progress shows it).
@@ -10001,6 +10031,7 @@ css_motions_timelines_sample(
 	size_t index;
 	int shows;
 	int ranged;
+	int moved;
 	int full;
 	int kind;
 
@@ -10063,11 +10094,16 @@ css_motions_timelines_sample(
 			if (!measured.view)
 				measured.percent = fmin(100.0, fmax(0.0, measured.percent));
 			measured.limit = measured.view && (fabs(position) <= 0.5 || fabs(position) >= measured.scroll_length - 0.5);
+
+			/* The keyframes with range names move with the subject and the scroller, whatever the value shown at once. */
+			moved = 0;
+			if (clock->ranged_keys)
+				moved = motion_timeline_moved(state, &measured);
 			*state = measured;
 
 			/* A changed range times the animation anew, even where the value shown at once stays. */
 			shows = motion_timeline_shows(clock);
-			if (shows != 0 || ranged) {
+			if (shows != 0 || ranged || moved) {
 				motion_bump_revision(motions);
 				motion_record_note(record, shows == 1 || clock->shown_phase == 0);
 				if (relayout != NULL)
@@ -10075,6 +10111,64 @@ css_motions_timelines_sample(
 			}
 		}
 	}
+}
+
+/*
+ * Gives the sample of the timeline that the keyframes with range names of an
+ * element's animation (the index of its name) take their offsets on, and
+ * notes that the animation has such keyframes.  Returns NULL while the
+ * animation is on the document's time, or its timeline has no sample or is
+ * inactive.
+ */
+const struct css_timeline_state *
+css_motions_timeline_offsets(
+	struct css_motions *motions,
+	struct dom_element *element,
+	int pseudo,
+	int index)
+{
+	const struct css_timeline_state *state;
+	struct motion_record *record;
+	struct motion_clock *clock;
+
+	record = motion_find_pseudo(motions, element, pseudo);
+	clock = motion_clock_at(record, index);
+	if (clock == NULL)
+		return NULL;
+	clock->ranged_keys = 1;
+	state = clock->timeline;
+	if (state == NULL || !state->sampled || !state->active)
+		return NULL;
+	return state;
+}
+
+/*
+ * Gives the offset of a keyframe with a range name (a css_range_name and a
+ * fraction of that part of the timeline) within the animation's range on a
+ * sample: below 0 and past 1 outside it.  Returns 0 when the range has no
+ * length, where the keyframe has no offset.
+ */
+int
+css_timeline_keyframe_offset(
+	const struct css_timeline_state *state,
+	int range,
+	float fraction,
+	double *offset)
+{
+	struct css_range_edge edge;
+	double length;
+	double at;
+
+	length = state->range_end - state->range_start;
+	if (!(length > MOTION_SLACK))
+		return 0;
+	memset(&edge, 0, sizeof(edge));
+	edge.name = (unsigned char)range;
+	edge.offset.value = fraction * 100.0f;
+	edge.offset.unit = CSS_UNIT_PERCENT;
+	at = css_timeline_edge(state, &edge, 0);
+	*offset = (at - state->range_start) / length;
+	return 1;
 }
 
 /*

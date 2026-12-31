@@ -1999,6 +1999,24 @@
       }
     })();
 
+    // Location's members are [LegacyUnforgeable]: the window's location has them as its own, none can be redefined, and the
+    // prototype has none.  It has a valueOf and a Symbol.toPrimitive of its own too, so that a page cannot change what its
+    // text is.
+    (function () {
+      var place = g.location, i, d;
+      var names = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'assign', 'replace', 'reload', 'toString'];
+      for (i = 0; i < names.length; i++) {
+        d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(LocationProto, names[i]);
+        d.enumerable = true;
+        d.configurable = false;
+        if ('value' in d) d.writable = false;
+        OBJECT_DEFINE_PROPERTY(place, names[i], d);
+        REFLECT_DELETE_PROPERTY(LocationProto, names[i]);
+      }
+      OBJECT_DEFINE_PROPERTY(place, 'valueOf', { __proto__: null, value: Object.prototype.valueOf, writable: false, enumerable: false, configurable: false });
+      OBJECT_DEFINE_PROPERTY(place, Symbol.toPrimitive, { __proto__: null, value: undefined, writable: false, enumerable: false, configurable: false });
+    })();
+
     // A window that a link, a form or window.open() names: _top and _parent, or a window whose name is the name (this window, its descendants,
     // and the frames of a same-origin ancestor); a window of this origin (its initial about:blank counts) is navigated, as a navigation of its
     // own that fires its navigate event, and one of another origin through its location's href.

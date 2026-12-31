@@ -1865,7 +1865,8 @@ venus_negotiate(
 	high = kern_mmio_read32(common + 4U);
 
 	/* Records the offered feature words when negotiation cannot proceed. */
-	kern_logf("venus: offered features %08x:%08x\n", high, low);
+	kern_logf_debug(KERN_LOG_CLASS_VENUS,
+			"venus: offered features %08x:%08x\n", high, low);
 
 	/* VERSION_1 makes the modern little-endian split-queue contract mandatory. */
 	if ((high & 1U) == 0)
@@ -2723,10 +2724,11 @@ venus_interrupt_start(
 	}
 
 	/* The selected source is part of runtime evidence, not a claim of Vulkan completion. */
-	kern_logf("venus: control IRQ type=%u vector=%u slots=%u\n",
-		(unsigned)transport->interrupt.type,
-		transport->interrupt.vector,
-		transport->slot_count);
+	kern_logf_debug(KERN_LOG_CLASS_VENUS,
+			"venus: control IRQ type=%u vector=%u slots=%u\n",
+			(unsigned)transport->interrupt.type,
+			transport->interrupt.vector,
+			transport->slot_count);
 
 	/* Succeeded: the enabled queue may now notify this retained transport owner. */
 	return 0;

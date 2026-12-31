@@ -9,13 +9,17 @@
 # is compared with a short run's.  tests/browser-webgpu-js/device.html asks for devices and looks at what adapters and
 # devices say and do, also as the collector moves.  tests/browser-webgpu-js/buffer.html makes buffers, maps them and
 # writes to them, and changes their mappings from inside operations that write them, also as the collector moves; a run
-# that lets 2,000 buffers of 16 MiB go takes no more than twice the memory of one that lets 200 go.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
+# that lets 2,000 buffers of 16 MiB go takes no more than twice the memory of one that lets 200 go.
+# tests/browser-webgpu-js/errors.html makes the errors and their scopes and events, also as the collector moves, and the
+# lines of the uncaptured errors on the console are counted.  tests/browser-webgpu-js/pipeline.html makes shader
+# modules, layouts, bind groups and compute pipelines, also as the collector moves.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
 # and WEBGPU DONE when it ran to the end.  The Khronos validation layer is turned on when the host has it, and a
 # validation message fails the test.  The files in WORK_DIR are written over, and none is removed.
 # Last line: browser-webgpu-js-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-webgpu-js-host-test.sh [--only GROUP]... [WORK_DIR]
-# GROUP is base (every page of this list but device.html and buffer.html), device or buffer; --only keeps only the
-# groups named.
+# GROUP is base (every page of this list but device.html, buffer.html, errors.html and pipeline.html), device, buffer,
+# errors or pipeline;
+# --only keeps only the groups named.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -200,6 +204,55 @@ if wanted buffer; then
 	else
 		echo "ok: buffer: ${long} KiB against ${short} KiB"
 	fi
+fi
+
+# Counts the lines of uncaptured errors an errors run wrote: of the buffer warned, of the buffers flood and the line that
+# no more are shown, of the device let go of, of the removed frame's device, and in all.
+lines() {
+	run=$1
+	log=$work/$run.log
+	warned=$(grep -c '^console: WebGPU: uncaptured validation error: .*warned' "$log")
+	flood=$(grep -c '^console: WebGPU: uncaptured validation error: .*flood' "$log")
+	more=$(grep -c '^console: WebGPU: further errors of this device are not shown' "$log")
+	letgo=$(grep -c '^console: WebGPU: uncaptured validation error: .*letgo' "$log")
+	frame=$(grep -c '^console: WebGPU: uncaptured validation error: .*"frame"' "$log")
+	all=$(grep -c '^console: WebGPU: uncaptured ' "$log")
+	if [ "$warned" -ne 1 ] || [ "$flood" -ne 32 ] || [ "$more" -ne 1 ] || [ "$letgo" -ne 1 ] || [ "$frame" -ne 1 ] || [ "$all" -ne 35 ]; then
+		echo "FAIL: $run lines (warned $warned, flood $flood, more $more, let go $letgo, frame $frame, all $all)"
+		failures=$((failures + 1))
+	else
+		echo "ok: $run lines"
+	fi
+}
+
+if wanted errors; then
+	# The errors, their scopes and their events, as usual, as the collector moves and on the view's own threads.
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render errors "$pages/errors.html" --render --gpu-first)
+	judge errors $? errors
+	lines errors
+	(BROWSER_WEBGPU=1 VM_GC_MOVE=64 VM_GC_BODIES=1
+		settle=60000
+		export BROWSER_WEBGPU VM_GC_MOVE VM_GC_BODIES
+		render errors-moving "$pages/errors.html" --render --gpu-first)
+	judge errors-moving $? errors
+	lines errors-moving
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render errors-threads "$pages/errors.html" --render --async --gpu-first --threads)
+	judge errors-threads $? errors
+	lines errors-threads
+fi
+
+if wanted pipeline; then
+	# Shader modules, layouts, bind groups and compute pipelines, as usual, as the collector moves and on the view's own
+	# threads.
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render pipeline "$pages/pipeline.html" --render --gpu-first)
+	judge pipeline $? pipeline
+	(BROWSER_WEBGPU=1 VM_GC_MOVE=64 VM_GC_BODIES=1
+		settle=60000
+		export BROWSER_WEBGPU VM_GC_MOVE VM_GC_BODIES
+		render pipeline-moving "$pages/pipeline.html" --render --gpu-first)
+	judge pipeline-moving $? pipeline
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render pipeline-threads "$pages/pipeline.html" --render --async --gpu-first --threads)
+	judge pipeline-threads $? pipeline
 fi
 
 if [ "$failures" -ne 0 ]; then

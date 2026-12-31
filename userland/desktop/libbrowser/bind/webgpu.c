@@ -903,8 +903,14 @@ gpu_record_deliver(
 	held = NULL;
 	if (event->kind == WEBGPU_REPLY_LOST)
 		gpu_device_lose(record, event);
+	if (event->kind == WEBGPU_REPLY_ERROR) {
+		gpu_errors_uncaptured(record, event);
+		return;
+	}
 	if (event->kind == WEBGPU_REPLY_ADAPTER || event->kind == WEBGPU_REPLY_DEVICE ||
-	    event->kind == WEBGPU_REPLY_MAPPED || event->kind == WEBGPU_REPLY_DONE)
+	    event->kind == WEBGPU_REPLY_MAPPED || event->kind == WEBGPU_REPLY_DONE ||
+	    event->kind == WEBGPU_REPLY_SCOPE || event->kind == WEBGPU_REPLY_PIPELINE ||
+	    event->kind == WEBGPU_REPLY_INFORMATION)
 		wait = gpu_wait_find(record, event->token, &held);
 	if (wait == NULL) {
 		free(event->text);
@@ -912,7 +918,7 @@ gpu_record_deliver(
 		return;
 	}
 
-	/* A device's, a map's and the work's tasks read what their answers say. */
+	/* Every task but an adapter's reads what its answer says. */
 	if (event->kind != WEBGPU_REPLY_ADAPTER) {
 		gpu_wait_arrive(held, wait, event);
 		return;

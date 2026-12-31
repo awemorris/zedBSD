@@ -139,7 +139,7 @@ amdrdna_ih_prepare(
 		kind = "msix";
 
 	/* Marks the ring. */
-	amdrdna_mark("A2 ih ring=0x%llx bus=0x%llx pointer=0x%llx %uKiB irq=%s vector=%u doorbell=0x%x control=0x%08x",
+	amdrdna_note("A2 ih ring=0x%llx bus=0x%llx pointer=0x%llx %uKiB irq=%s vector=%u doorbell=0x%x control=0x%08x",
 	    (unsigned long long)interrupts->ring.gpu_address,
 	    (unsigned long long)interrupts->ring.dma.device_address,
 	    (unsigned long long)interrupts->pointer.gpu_address,

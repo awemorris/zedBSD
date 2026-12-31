@@ -237,6 +237,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-table.c \
 	$(LIBBROWSER_DIR)/wasm/api-global.c \
+	$(LIBBROWSER_DIR)/wasm/api-tag.c \
+	$(LIBBROWSER_DIR)/wasm/api-exception.c \
 	$(LIBBROWSER_DIR)/wasm/api-async.c \
 	$(LIBBROWSER_DIR)/wasm/compile-job.c
 endif
@@ -266,6 +268,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/script.c \
+	$(LIBBROWSER_DIR)/webaudio/seat.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
@@ -508,6 +511,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
+	$(LIBBROWSER_DIR)/storage/indexed-read.c \
+	$(LIBBROWSER_DIR)/storage/indexed-message.c \
+	$(LIBBROWSER_DIR)/storage/indexed-engine.c \
+	$(LIBBROWSER_DIR)/storage/indexed-request.c \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \
 	$(LIBBROWSER_DIR)/storage/indexed-database.c \
@@ -768,7 +775,9 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-wait.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-call.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-device.c \
-	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c
+	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-error.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-pipeline.c
 
 # The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
 # place of the list above.

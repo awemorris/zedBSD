@@ -137,7 +137,13 @@ mali_vk_layout_route(
 	return 0;
 }
 
-/* vkCreateShaderModule: the module's words are kept for the pipelines that compile them. */
+/*
+ * vkCreateShaderModule: the module's words are kept for the pipelines that
+ * compile them.  They are decoded in room of their own, as large as what
+ * remains of the stream, because the session's scratch is smaller than a
+ * large module.  A module larger than the executor accepts is answered as
+ * out of memory, which leaves the session usable.
+ */
 static int
 create_shader(
 	struct mali_vk_session *session,
@@ -145,26 +151,38 @@ create_shader(
 	struct i915_wire_writer *reply)
 {
 	VkShaderModuleCreateInfo info;
+	struct i915_wire_arena arena;
 	struct mali_vk_shader *shader;
 	uint64_t present;
 	uint64_t created;
 	int error;
+
+	/* Takes room for the words: no more of them than the bytes that remain of the stream. */
+	kern_memset(&arena, 0, sizeof(arena));
+	arena.size = (reader->size - reader->offset + 7U) & ~(size_t)7U;
+	arena.base = kern_calloc(1, arena.size);
+	if (arena.base == NULL)
+		return ENOMEM;
 
 	/* The device, the info and the tail. */
 	kern_memset(&info, 0, sizeof(info));
 	(void)drv_i915_wire_read_u64(reader);
 	present = drv_i915_wire_read_u64(reader);
 	if (present != 0U)
-		i915_vkc_dec_VkShaderModuleCreateInfo(reader, &session->arena, &info);
+		i915_vkc_dec_VkShaderModuleCreateInfo(reader, &arena, &info);
 	created = mali_vk_create_tail(reader);
-	if (reader->error != 0)
+	if (reader->error != 0) {
+		kern_free(arena.base);
 		return EINVAL;
+	}
 
-	/* Whole words within the bound. */
+	/* Whole words, no fewer than it says, within the bound. */
 	error = 0;
 	shader = NULL;
-	if (info.pCode == NULL || info.codeSize == 0U || (info.codeSize & 3U) != 0U || info.codeSize > SHADER_BYTES_MAX)
+	if (info.pCode == NULL || info.codeSize == 0U || info.codeSize > arena.size || (info.codeSize & 3U) != 0U)
 		error = EINVAL;
+	else if (info.codeSize > SHADER_BYTES_MAX)
+		error = ENOMEM;
 
 	/* The words after the structure. */
 	if (error == 0) {
@@ -175,6 +193,9 @@ create_shader(
 			kern_memcpy(shader->words, info.pCode, info.codeSize);
 		}
 	}
+
+	/* The decoded words are not needed any more. */
+	kern_free(arena.base);
 
 	/* Succeeded: the reply publishes it. */
 	mali_vk_create_reply(session, reply, I915_VK_OBJ_SHADER_MODULE, created, shader, mali_vk_free_payload, error);

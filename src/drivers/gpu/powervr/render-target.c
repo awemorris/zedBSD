@@ -526,10 +526,11 @@ powervr_session_targets_destroy(
 
 	/* Diagnostics: how often the session's frame shapes outnumbered its targets, and what the targets cost. */
 	if (POWERVR_DEBUG && targets->made != 0U)
-		kern_logf("powervr: session context 0x%x render targets: %u made, %u evicted, %u waited for a render; %u shapes, kept %llu KiB at most, %llu KiB made, %llu us making (limit %u)\n",
-			  (unsigned)session->identity, targets->made, targets->evicted, targets->waited, targets->shapes,
-			  (unsigned long long)(targets->kept_peak >> 10), (unsigned long long)(targets->made_bytes >> 10),
-			  (unsigned long long)targets->make_us, (unsigned)TARGETS_MAX);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: session context 0x%x render targets: %u made, %u evicted, %u waited for a render; %u shapes, kept %llu KiB at most, %llu KiB made, %llu us making (limit %u)\n",
+				(unsigned)session->identity, targets->made, targets->evicted, targets->waited, targets->shapes,
+				(unsigned long long)(targets->kept_peak >> 10), (unsigned long long)(targets->made_bytes >> 10),
+				(unsigned long long)targets->make_us, (unsigned)TARGETS_MAX);
 
 	/* Each target, then the global list. */
 	for (index = 0; index < targets->count; index++)
@@ -865,12 +866,13 @@ target_make(
 
 	/* The diagnostics: the target's record and the physical pages its lists give the parameter manager (whose catalogues come from them). */
 	if (POWERVR_DIAGNOSTICS) {
-		kern_logf("powervr: target made: session 0x%x record 0x%x, local list 0x%llx..0x%llx, global list 0x%llx..0x%llx\n",
-			  (unsigned)session->identity, (unsigned)powervr_object_address(&target->record, 0),
-			  (unsigned long long)target->local.pages->run.paddr,
-			  (unsigned long long)(target->local.pages->run.paddr + target->local.pages->run.size),
-			  (unsigned long long)(session->targets->global.pages != NULL ? session->targets->global.pages->run.paddr : 0U),
-			  (unsigned long long)(session->targets->global.pages != NULL ? session->targets->global.pages->run.paddr + session->targets->global.pages->run.size : 0U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: target made: session 0x%x record 0x%x, local list 0x%llx..0x%llx, global list 0x%llx..0x%llx\n",
+				(unsigned)session->identity, (unsigned)powervr_object_address(&target->record, 0),
+				(unsigned long long)target->local.pages->run.paddr,
+				(unsigned long long)(target->local.pages->run.paddr + target->local.pages->run.size),
+				(unsigned long long)(session->targets->global.pages != NULL ? session->targets->global.pages->run.paddr : 0U),
+				(unsigned long long)(session->targets->global.pages != NULL ? session->targets->global.pages->run.paddr + session->targets->global.pages->run.size : 0U));
 	}
 
 	/* Succeeded: the target is ready for its first render. */
@@ -1367,7 +1369,8 @@ notice_statistics(
 	/* Raises the one it names, and says it. */
 	if (counter == POWERVR_STATISTICS_PARTIAL) {
 		render->target_events.partial_renders += (unsigned)adjustment;
-		kern_logf("powervr: partial render (%u so far)\n", render->target_events.partial_renders);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: partial render (%u so far)\n", render->target_events.partial_renders);
 	} else if (counter == POWERVR_STATISTICS_OUT_OF_MEMORY) {
 		render->target_events.out_of_memory += (unsigned)adjustment;
 		kern_logf("powervr: parameter memory ran out (%u so far)\n", render->target_events.out_of_memory);
@@ -1533,32 +1536,35 @@ powervr_target_dump(
 	uint32_t offset;
 
 	/* The buffers the parameter manager and the tiler use. */
-	kern_logf("powervr: target: macrotiles 0x%llx, region headers 0x%llx, vertex heap 0x%llx, tails 0x%llx, local list 0x%llx (%u pages from 0x%llx)\n",
-		  (unsigned long long)(target->macrolists != NULL ? target->macrolists->address : 0U),
-		  (unsigned long long)(target->region_headers != NULL ? target->region_headers->address : 0U),
-		  (unsigned long long)(target->vertex_heap != NULL ? target->vertex_heap->address : 0U),
-		  (unsigned long long)(target->tails != NULL ? target->tails->address : 0U),
-		  (unsigned long long)(target->local.entries != NULL ? target->local.entries->address : 0U),
-		  (unsigned)target->local.page_count,
-		  (unsigned long long)(target->local.pages != NULL ? target->local.pages->run.paddr : 0U));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: target: macrotiles 0x%llx, region headers 0x%llx, vertex heap 0x%llx, tails 0x%llx, local list 0x%llx (%u pages from 0x%llx)\n",
+			(unsigned long long)(target->macrolists != NULL ? target->macrolists->address : 0U),
+			(unsigned long long)(target->region_headers != NULL ? target->region_headers->address : 0U),
+			(unsigned long long)(target->vertex_heap != NULL ? target->vertex_heap->address : 0U),
+			(unsigned long long)(target->tails != NULL ? target->tails->address : 0U),
+			(unsigned long long)(target->local.entries != NULL ? target->local.entries->address : 0U),
+			(unsigned)target->local.page_count,
+			(unsigned long long)(target->local.pages != NULL ? target->local.pages->run.paddr : 0U));
 
 	/* The record: the first half's data, then the common part. */
 	bytes = POWERVR_TARGET_RECORD_BYTES;
 	for (offset = 0; offset < bytes; offset += 32U) {
-		kern_logf("powervr: target: record +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)offset,
-			  (unsigned)powervr_object_get32(&target->record, offset), (unsigned)powervr_object_get32(&target->record, offset + 4U),
-			  (unsigned)powervr_object_get32(&target->record, offset + 8U), (unsigned)powervr_object_get32(&target->record, offset + 12U),
-			  (unsigned)powervr_object_get32(&target->record, offset + 16U), (unsigned)powervr_object_get32(&target->record, offset + 20U),
-			  (unsigned)powervr_object_get32(&target->record, offset + 24U), (unsigned)powervr_object_get32(&target->record, offset + 28U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: target: record +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)offset,
+				(unsigned)powervr_object_get32(&target->record, offset), (unsigned)powervr_object_get32(&target->record, offset + 4U),
+				(unsigned)powervr_object_get32(&target->record, offset + 8U), (unsigned)powervr_object_get32(&target->record, offset + 12U),
+				(unsigned)powervr_object_get32(&target->record, offset + 16U), (unsigned)powervr_object_get32(&target->record, offset + 20U),
+				(unsigned)powervr_object_get32(&target->record, offset + 24U), (unsigned)powervr_object_get32(&target->record, offset + 28U));
 	}
 
 	/* The local free list's record. */
 	for (offset = 0; offset < (uint32_t)sizeof(struct powervr_fw_free_list); offset += 32U) {
-		kern_logf("powervr: target: local list +%02x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)offset,
-			  (unsigned)powervr_object_get32(&target->local.record, offset), (unsigned)powervr_object_get32(&target->local.record, offset + 4U),
-			  (unsigned)powervr_object_get32(&target->local.record, offset + 8U), (unsigned)powervr_object_get32(&target->local.record, offset + 12U),
-			  (unsigned)powervr_object_get32(&target->local.record, offset + 16U), (unsigned)powervr_object_get32(&target->local.record, offset + 20U),
-			  (unsigned)powervr_object_get32(&target->local.record, offset + 24U), (unsigned)powervr_object_get32(&target->local.record, offset + 28U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: target: local list +%02x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)offset,
+				(unsigned)powervr_object_get32(&target->local.record, offset), (unsigned)powervr_object_get32(&target->local.record, offset + 4U),
+				(unsigned)powervr_object_get32(&target->local.record, offset + 8U), (unsigned)powervr_object_get32(&target->local.record, offset + 12U),
+				(unsigned)powervr_object_get32(&target->local.record, offset + 16U), (unsigned)powervr_object_get32(&target->local.record, offset + 20U),
+				(unsigned)powervr_object_get32(&target->local.record, offset + 24U), (unsigned)powervr_object_get32(&target->local.record, offset + 28U));
 	}
 }
 
@@ -1574,25 +1580,28 @@ powervr_session_global_list_dump(
 	/* Nothing without the list. */
 	targets = session->targets;
 	if (targets == NULL || !targets->global_made) {
-		kern_logf("powervr: target: no global list\n");
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: target: no global list\n");
 		return;
 	}
 
 	/* Its pages, then its record. */
 	list = &targets->global;
-	kern_logf("powervr: target: global list 0x%x: entries 0x%llx (%u pages from 0x%llx)\n",
-		  (unsigned)powervr_object_address(&list->record, 0),
-		  (unsigned long long)(list->entries != NULL ? list->entries->address : 0U),
-		  (unsigned)list->page_count,
-		  (unsigned long long)(list->pages != NULL ? list->pages->run.paddr : 0U));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: target: global list 0x%x: entries 0x%llx (%u pages from 0x%llx)\n",
+			(unsigned)powervr_object_address(&list->record, 0),
+			(unsigned long long)(list->entries != NULL ? list->entries->address : 0U),
+			(unsigned)list->page_count,
+			(unsigned long long)(list->pages != NULL ? list->pages->run.paddr : 0U));
 
 	/* The record, eight words a line. */
 	for (offset = 0; offset < (uint32_t)sizeof(struct powervr_fw_free_list); offset += 32U) {
-		kern_logf("powervr: target: global list +%02x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)offset,
-			  (unsigned)powervr_object_get32(&list->record, offset), (unsigned)powervr_object_get32(&list->record, offset + 4U),
-			  (unsigned)powervr_object_get32(&list->record, offset + 8U), (unsigned)powervr_object_get32(&list->record, offset + 12U),
-			  (unsigned)powervr_object_get32(&list->record, offset + 16U), (unsigned)powervr_object_get32(&list->record, offset + 20U),
-			  (unsigned)powervr_object_get32(&list->record, offset + 24U), (unsigned)powervr_object_get32(&list->record, offset + 28U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: target: global list +%02x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)offset,
+				(unsigned)powervr_object_get32(&list->record, offset), (unsigned)powervr_object_get32(&list->record, offset + 4U),
+				(unsigned)powervr_object_get32(&list->record, offset + 8U), (unsigned)powervr_object_get32(&list->record, offset + 12U),
+				(unsigned)powervr_object_get32(&list->record, offset + 16U), (unsigned)powervr_object_get32(&list->record, offset + 20U),
+				(unsigned)powervr_object_get32(&list->record, offset + 24U), (unsigned)powervr_object_get32(&list->record, offset + 28U));
 	}
 }
 
@@ -1670,18 +1679,20 @@ describe_catalogue(
 					set++;
 			}
 			held++;
-			kern_logf("powervr: hwr: catalogue 0x%llx is page %u of free list %u (%s, %u pages); %u of %u words set: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-				  (unsigned long long)catalogue, (unsigned)((page - list->pages->run.paddr) >> POWERVR_PM_PAGE_SHIFT),
-				  (unsigned)list->identity, list->owner != NULL ? "local" : "global", (unsigned)list->page_count,
-				  set, (unsigned)(POWERVR_PM_PAGE_BYTES / 4U), (unsigned)words[0], (unsigned)words[1], (unsigned)words[2],
-				  (unsigned)words[3], (unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: hwr: catalogue 0x%llx is page %u of free list %u (%s, %u pages); %u of %u words set: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+					(unsigned long long)catalogue, (unsigned)((page - list->pages->run.paddr) >> POWERVR_PM_PAGE_SHIFT),
+					(unsigned)list->identity, list->owner != NULL ? "local" : "global", (unsigned)list->page_count,
+					set, (unsigned)(POWERVR_PM_PAGE_BYTES / 4U), (unsigned)words[0], (unsigned)words[1], (unsigned)words[2],
+					(unsigned)words[3], (unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
 		}
 		describe_listing(list, frame);
 	}
 
 	/* A page no list holds came from elsewhere. */
 	if (held == 0U)
-		kern_logf("powervr: hwr: catalogue 0x%llx is in no free list's pages\n", (unsigned long long)catalogue);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: hwr: catalogue 0x%llx is in no free list's pages\n", (unsigned long long)catalogue);
 }
 
 /* Prints where a free list's entries name a page, and its stack top, when they do. */
@@ -1717,12 +1728,13 @@ describe_listing(
 	/* Said only when listed. */
 	if (count == 0U)
 		return;
-	kern_logf("powervr: hwr: free list %u (%s, %u pages) names the page %u time(s), entries %u..%u; stack top %u, allocated %u, tables %u\n",
-		  (unsigned)list->identity, list->owner != NULL ? "local" : "global", (unsigned)list->page_count, count,
-		  (unsigned)first, (unsigned)last,
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, stack_top)),
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_pages)),
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_table_pages)));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: free list %u (%s, %u pages) names the page %u time(s), entries %u..%u; stack top %u, allocated %u, tables %u\n",
+			(unsigned)list->identity, list->owner != NULL ? "local" : "global", (unsigned)list->page_count, count,
+			(unsigned)first, (unsigned)last,
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, stack_top)),
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_pages)),
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_table_pages)));
 }
 
 /*
@@ -1744,29 +1756,32 @@ describe_half(
 
 	/* The half and its catalogues: VCE 0..3 and their last ones, TE 0..3 and theirs, the ALIST and its last. */
 	base = POWERVR_TARGET_DATA_OFFSET(half);
-	kern_logf("powervr: hwr: target 0x%x %ux%u half %u (next %u): vce %llx %llx %llx %llx last %llx; te %llx %llx %llx %llx last %llx %llx\n",
-		  (unsigned)powervr_object_address(&target->record, 0), (unsigned)target->shape.width, (unsigned)target->shape.height,
-		  half, target->next_half,
-		  (unsigned long long)target_word64(target, base + 8U), (unsigned long long)target_word64(target, base + 16U),
-		  (unsigned long long)target_word64(target, base + 24U), (unsigned long long)target_word64(target, base + 32U),
-		  (unsigned long long)target_word64(target, base + 40U),
-		  (unsigned long long)target_word64(target, base + 72U), (unsigned long long)target_word64(target, base + 80U),
-		  (unsigned long long)target_word64(target, base + 88U), (unsigned long long)target_word64(target, base + 96U),
-		  (unsigned long long)target_word64(target, base + 104U), (unsigned long long)target_word64(target, base + 112U));
-	kern_logf("powervr: hwr: half %u: alist %llx last %llx stack %llx; macrolist stack %x flags %x state %x snapshot %x %x\n",
-		  half, (unsigned long long)target_word64(target, base + 136U), (unsigned long long)target_word64(target, base + 144U),
-		  (unsigned long long)target_word64(target, base + 152U),
-		  (unsigned)powervr_object_get32(&target->record, base + 160U), (unsigned)powervr_object_get32(&target->record, base + 168U),
-		  (unsigned)powervr_object_get32(&target->record, base + 172U), (unsigned)powervr_object_get32(&target->record, base + 188U),
-		  (unsigned)powervr_object_get32(&target->record, base + 192U));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: target 0x%x %ux%u half %u (next %u): vce %llx %llx %llx %llx last %llx; te %llx %llx %llx %llx last %llx %llx\n",
+			(unsigned)powervr_object_address(&target->record, 0), (unsigned)target->shape.width, (unsigned)target->shape.height,
+			half, target->next_half,
+			(unsigned long long)target_word64(target, base + 8U), (unsigned long long)target_word64(target, base + 16U),
+			(unsigned long long)target_word64(target, base + 24U), (unsigned long long)target_word64(target, base + 32U),
+			(unsigned long long)target_word64(target, base + 40U),
+			(unsigned long long)target_word64(target, base + 72U), (unsigned long long)target_word64(target, base + 80U),
+			(unsigned long long)target_word64(target, base + 88U), (unsigned long long)target_word64(target, base + 96U),
+			(unsigned long long)target_word64(target, base + 104U), (unsigned long long)target_word64(target, base + 112U));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: half %u: alist %llx last %llx stack %llx; macrolist stack %x flags %x state %x snapshot %x %x\n",
+			half, (unsigned long long)target_word64(target, base + 136U), (unsigned long long)target_word64(target, base + 144U),
+			(unsigned long long)target_word64(target, base + 152U),
+			(unsigned)powervr_object_get32(&target->record, base + 160U), (unsigned)powervr_object_get32(&target->record, base + 168U),
+			(unsigned)powervr_object_get32(&target->record, base + 172U), (unsigned)powervr_object_get32(&target->record, base + 188U),
+			(unsigned)powervr_object_get32(&target->record, base + 192U));
 
 	/* The half's macrolist: the pages the parameter manager took for its tables. */
 	if (target->macrolists != NULL) {
 		macrolist = (volatile const uint32_t *)(target->macrolists->buffer->view + half * target->layout.macrolist_bytes);
-		kern_logf("powervr: hwr: half %u macrolist: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", half,
-			  (unsigned)macrolist[0], (unsigned)macrolist[1], (unsigned)macrolist[2], (unsigned)macrolist[3],
-			  (unsigned)macrolist[4], (unsigned)macrolist[5], (unsigned)macrolist[6], (unsigned)macrolist[7],
-			  (unsigned)macrolist[8], (unsigned)macrolist[9], (unsigned)macrolist[10], (unsigned)macrolist[11]);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: hwr: half %u macrolist: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", half,
+				(unsigned)macrolist[0], (unsigned)macrolist[1], (unsigned)macrolist[2], (unsigned)macrolist[3],
+				(unsigned)macrolist[4], (unsigned)macrolist[5], (unsigned)macrolist[6], (unsigned)macrolist[7],
+				(unsigned)macrolist[8], (unsigned)macrolist[9], (unsigned)macrolist[10], (unsigned)macrolist[11]);
 	}
 
 	/* Its local list, and the global list its record names. */
@@ -1785,17 +1800,18 @@ describe_list(
 	const struct powervr_free_list *list)
 {
 	/* The pages, then the record's words that move. */
-	kern_logf("powervr: hwr: %s list %u: pages 0x%llx..0x%llx (%u); current %u, stack top %u, allocated %u, tables %u, ready %u, flags %x\n",
-		  name, (unsigned)list->identity,
-		  (unsigned long long)(list->pages != NULL ? list->pages->run.paddr : 0U),
-		  (unsigned long long)(list->pages != NULL ? list->pages->run.paddr + list->pages->run.size : 0U),
-		  (unsigned)list->page_count,
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, current_pages)),
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, stack_top)),
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_pages)),
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_table_pages)),
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, ready_pages)),
-		  (unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, flags)));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: %s list %u: pages 0x%llx..0x%llx (%u); current %u, stack top %u, allocated %u, tables %u, ready %u, flags %x\n",
+			name, (unsigned)list->identity,
+			(unsigned long long)(list->pages != NULL ? list->pages->run.paddr : 0U),
+			(unsigned long long)(list->pages != NULL ? list->pages->run.paddr + list->pages->run.size : 0U),
+			(unsigned)list->page_count,
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, current_pages)),
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, stack_top)),
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_pages)),
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, allocated_table_pages)),
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, ready_pages)),
+			(unsigned)powervr_object_get32(&list->record, (uint32_t)offsetof(struct powervr_fw_free_list, flags)));
 }
 
 /* Reads a 64-bit word of a target's record, low half first. */

@@ -100,7 +100,7 @@ var full = module(
 		descriptor(5, name, W, name, true, false, true);
 	});
 	is(5, 'the order of the namespace', Object.getOwnPropertyNames(W).join(),
-	    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,CompileError,LinkError,RuntimeError');
+	    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,Tag,JSTag,Exception,CompileError,LinkError,RuntimeError');
 	descriptor(6, 'validate', W, 'validate', true, true, true);
 	is(6, 'validate.length', W.validate.length, 1);
 	['exports', 'imports', 'customSections'].forEach(function (name) {

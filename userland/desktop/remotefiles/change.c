@@ -295,13 +295,18 @@ rf_changes_begin(
 		return error;
 	}
 
-	/* The server's file is the version of the copy, and its units are those hashes. */
+	/*
+	 * The server's file is the version of the copy, and its units are those
+	 * hashes, unless a run left a change of the path unflushed: then the server
+	 * may not keep what it shows, and everything is sent.
+	 */
 	made->size_low = made->edit->seen.size;
 	made->size_high = made->edit->seen.size;
 	made->modified = made->edit->modified;
 	made->changed = made->edit->changed;
 	made->resend = change_left_sending(changes, made->edit->path);
-	rf_change_hash_base(changes, made);
+	if (made->resend == 0)
+		rf_change_hash_base(changes, made);
 	made->users = 1U;
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
