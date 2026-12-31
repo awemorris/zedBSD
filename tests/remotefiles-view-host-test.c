@@ -28,6 +28,7 @@
 #define ROW_HEIGHT	28
 #define ROWS_TOP	(12 + 12 + 28 + 8 + 32 + 8)	/* the first row of the opaque list */
 #define KEY_N		49U
+#define FORM_CANCEL	401U	/* the widget of the form's Cancel (form.c) */
 
 enum look {
 	LOOK_LIGHT,
@@ -131,6 +132,18 @@ key(uint32_t code, unsigned modifiers)
 	took = rf_view_key(view, fake_rf_client(), &event, &chosen);
 	settle();
 	return took;
+}
+
+/* Presses the form's Cancel with the keyboard. */
+static void
+press_cancel(void)
+{
+	kl_ui_set_focus(ui, FORM_CANCEL, 0U);
+	draw();
+	now += 1000000U;
+	(void)kl_ui_key(ui, KL_KEY_ENTER, 1, 0U);
+	draw();
+	draw();
 }
 
 /* Starts a view on the fake client as it is now, in one look. */
@@ -314,7 +327,7 @@ test_wide(void)
 	/* Add Server opens the form and Cancel closes it. */
 	click(112, 12 + 48 + 16);
 	check(key(KL_KEY_ENTER, 0U) == 0, "Add Server opened the form");
-	click(320, 94);
+	press_cancel();
 	check(key(KL_KEY_ENTER, 0U) == 1, "Cancel closed it");
 
 	/* A list that cannot be read takes no new server. */
@@ -393,7 +406,7 @@ test_narrow(void)
 	/* The form from the list, left by Cancel, goes back to the list. */
 	click(112, 12 + 48 + 16);
 	check(key(KL_KEY_DELETE, 0U) == 0, "the form is shown");
-	click(60, 138);
+	press_cancel();
 	check(key(KL_KEY_ESC, 0U) == 0, "Cancel goes back to the list");
 }
 

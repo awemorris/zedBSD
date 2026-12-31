@@ -15,7 +15,8 @@
  * The server chosen is kept by its id.  A new one that is not in the list
  * yet stays chosen; one that left the list gives its place to the next in
  * the order of the names.  Leaving a form with changes is asked about by the
- * form; where the user was going is kept until the form may go.
+ * form; where the user was going is kept until the form may go, and
+ * forgotten when the user keeps the form.
  */
 
 #include "userland/desktop/remotefiles/view.h"
@@ -355,8 +356,14 @@ rf_view_draw(
 		}
 	}
 
+	/* A form the user kept after being asked forgets where they were going, the window's close too. */
+	if (form_done == 2) {
+		view->leaving = VIEW_TO_NOWHERE;
+		view->leaving_id[0] = '\0';
+	}
+
 	/* A form that may go lets the user get where they were going, else back. */
-	if (form_done && view->form_open != VIEW_FORM_NONE) {
+	if (form_done == 1 && view->form_open != VIEW_FORM_NONE) {
 		if (view->leaving != VIEW_TO_NOWHERE) {
 			view_apply(view, view->leaving, view->leaving_id);
 		} else {
@@ -710,8 +717,8 @@ view_rects(
 
 /*
  * Draws the second panel: the back button of a narrow window, then the form
- * or the details.  Returns what the details chose; *form_done is set when the
- * form may go.
+ * or the details.  Returns what the details chose; *form_done gets what the
+ * form said: 1 when it may go, 2 when it was kept after being asked.
  */
 static int
 view_second(
