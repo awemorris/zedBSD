@@ -1642,8 +1642,10 @@ spawn_service(
 		service->state = SERVICE_RUNNING;
 		service->starts++;
 		service->up_since = monotonic_milliseconds();
-		printf("init: started %s pid %ld\n", service->name,
-		       (long)child);
+
+		/* The console's login says so itself; the line could come after its prompt. */
+		if (!service->last)
+			printf("init: started %s pid %ld\n", service->name, (long)child);
 		timeline_record("running", service->name);
 
 		/* Reports successful completion. */
