@@ -61,6 +61,7 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/h264/h264sw-decoder.c userland/desktop/libmedia/h264/h264sw-backend.c \
 	userland/desktop/libmedia/h264/h264sw-gpu.c userland/desktop/libmedia/h264/h264sw-gpu-vulkan.c \
 	userland/desktop/mediafile/mediafile.c userland/desktop/mediafile/mp4.c userland/desktop/mediafile/mkv.c \
+	userland/desktop/mediafile/matroska.c userland/desktop/mediafile/webm-stream.c \
 	userland/desktop/mediafile/mp4-box.c userland/desktop/mediafile/fragments.c userland/desktop/mediafile/mp4-write.c \
 	userland/desktop/mediafile/ts.c userland/desktop/mediafile/ogg.c userland/desktop/mediafile/avi.c \
 	userland/desktop/mediafile/wav.c userland/desktop/mediafile/mp3.c \
@@ -70,4 +71,8 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/mp3/mp3-frame.c userland/desktop/libmedia/mp3/mp3-lines.c \
 	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c \
 	userland/desktop/libmedia/opus/opus-range.c userland/desktop/libmedia/opus/opus-packet.c \
+	userland/desktop/libmedia/opus/opus-silk-tables.c \
+	userland/desktop/libmedia/opus/opus-silk-lpc.c \
+	userland/desktop/libmedia/opus/opus-silk-read.c \
+	userland/desktop/libmedia/opus/opus-celt-tables.c userland/desktop/libmedia/opus/opus-celt-bits.c \
 	userland/desktop/libmedia/vp9/vp9-header.c userland/desktop/libmedia/vp9/vp9-references.c

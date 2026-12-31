@@ -181,9 +181,9 @@ builtin_special(
 	case GLSL_SPECIAL_MOD:
 		/* x - y * floor(x / y) is OpFMod (a scalar y spread first). */
 		operands[0] = arguments[0].id;
-		operands[1] = glsl_emit_splat(state, arguments[1].id, type);
-		if (arguments[1].type->kind != GLSL_KIND_SCALAR)
-			operands[1] = arguments[1].id;
+		operands[1] = arguments[1].id;
+		if (arguments[1].type->kind == GLSL_KIND_SCALAR)
+			operands[1] = glsl_emit_splat(state, arguments[1].id, type);
 		result = builtin_value(glsl_emit_op(state, SPV_OP_F_MOD, glsl_emit_type(state, type), operands, 2U), type);
 		return result;
 	case GLSL_SPECIAL_DOT:

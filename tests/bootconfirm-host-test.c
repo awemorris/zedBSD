@@ -643,7 +643,7 @@ check_no_twins(
 	const char *what,
 	const char *directory)
 {
-	static const char *const names[] = { "zedbsd.cfg", "zedbsd.bak", "zedtry.cfg", "zedtry.ok", "zedbsd.bad" };
+	static const char *const names[] = { "zedbsd.cfg", "zedbsd.bak", "zedtry.cfg", "zedtry.ok", "zedbsd.bad", "zedbak.tmp" };
 	char text[TEXT_SIZE];
 	unsigned index;
 
@@ -921,6 +921,33 @@ check_kept_first(
 		check_file(what, directory, "zedbsd.bad", BROKEN_TEXT);
 }
 
+/* The backup is the one before the run or the one the run makes, never a part of either. */
+static void
+check_backup_whole(
+	const char *what,
+	const char *directory,
+	enum token before,
+	enum token after)
+{
+	char text[TEXT_SIZE];
+	const char *old_text;
+	const char *new_text;
+	unsigned count;
+	int old_one;
+	int new_one;
+
+	count = get_file(directory, "zedbsd.bak", text, sizeof(text));
+	old_text = token_text(before);
+	if (count == 0) {
+		check(old_text == NULL, "%s: zedbsd.bak is gone", what);
+		return;
+	}
+	old_one = old_text != NULL && strcmp(text, old_text) == 0;
+	new_text = token_text(after);
+	new_one = new_text != NULL && strcmp(text, new_text) == 0;
+	check(old_one || new_one, "%s: zedbsd.bak holds \"%s\"", what, text);
+}
+
 /*
  * (b) and (c): every cut of a confirming run, and of the run after it, leaves
  * a volume the loader starts whole, and a next run finishes the work.
@@ -966,6 +993,7 @@ test_cuts(
 				check_no_twins(what, directory);
 				if (start->before.zedbsd == T_BROKEN)
 					check_kept_first(what, directory);
+				check_backup_whole(what, directory, start->before.backup, start->backup_after);
 
 				/* The same start goes on, as when only the program died. */
 				make_volume(&start->before, upper, second, sizeof(second));
@@ -977,6 +1005,7 @@ test_cuts(
 				check(error == 0, "%s: going on: error %d, %s", what, error, log_text);
 				check_volume(what, second, &after);
 				check_file(what, second, "zedbsd.bad", start->before.zedbsd == T_BROKEN ? BROKEN_TEXT : NULL);
+				check_file(what, second, "zedbak.tmp", NULL);
 				check_no_twins(what, second);
 
 				/* The next start after a power cut: the trial variable is gone. */
@@ -1061,6 +1090,8 @@ test_failures(
 	check_file("corrupting write", directory, "zedbsd.cfg", OLD_TEXT);
 	check_file("corrupting write", directory, "zedtry.cfg", NEW_TEXT);
 	check_file("corrupting write", directory, "zedtry.ok", NULL);
+	check_file("corrupting write", directory, "zedbsd.bak", BEFORE_TEXT);
+	check_file("corrupting write", directory, "zedbak.tmp", NULL);
 
 	/* A sync that fails ends the run, and what starts is whole. */
 	reset_hooks();
@@ -1070,14 +1101,18 @@ test_failures(
 	check(error == EIO, "a failing sync: error %d", error);
 	check_choice("failing sync", directory, T_OLD);
 	check_file("failing sync", directory, "zedtry.ok", NULL);
+	check_file("failing sync", directory, "zedbsd.bak", BEFORE_TEXT);
+	check_file("failing sync", directory, "zedbak.tmp", NULL);
 
 	/* The mark's sync fails after the backup: the mark may or may not stand. */
 	reset_hooks();
 	make_volume(&trial, 0, directory, sizeof(directory));
-	fsync_fail_at = 3;
+	fsync_fail_at = 4;
 	error = run_on(directory, 1, answer_reached, &end);
 	check(error == EIO, "a failing sync of the mark: error %d", error);
+	check(logged("write-mark"), "the step is not named: %s", log_text);
 	check_choice("failing sync of the mark", directory, T_OLD);
+	check_file("failing sync of the mark", directory, "zedbsd.bak", OLD_TEXT);
 
 	/* A removal that does nothing is reported, not repeated for ever. */
 	reset_hooks();
@@ -1430,6 +1465,52 @@ test_full_backup(
 		check_file("a full volume at the backup", directory, "zedbsd.cfg", OLD_TEXT);
 		check_file("a full volume at the backup", directory, "zedtry.cfg", NEW_TEXT);
 		check_file("a full volume at the backup", directory, "zedtry.ok", NULL);
+		check_file("a full volume at the backup", directory, "zedbsd.bak", index == 0 ? BEFORE_TEXT : NULL);
+		check_file("a full volume at the backup", directory, "zedbak.tmp", NULL);
+	}
+}
+
+/* The backup is written under a second name and takes its own name only when whole. */
+static void
+test_backup_replace(
+	void)
+{
+	static const struct test_state with = { T_OLD, T_BEFORE, T_NEW, M_NONE };
+	static const struct test_state kept = { T_NEW, T_OLD, T_NONE, M_NONE };
+	char directory[PATH_MAX];
+	char junk[TEXT_SIZE];
+	enum confirm_end end;
+	int upper;
+	int error;
+
+	/* A rename that fails keeps the backup, whatever the case of its name. */
+	for (upper = 0; upper <= 1; upper++) {
+		reset_hooks();
+		make_volume(&with, upper, directory, sizeof(directory));
+		rename_fail = 1;
+		error = run_on(directory, 1, answer_reached, &end);
+		check(error == EIO, "a failing rename: error %d", error);
+		check(logged("copy-backup"), "the step is not named: %s", log_text);
+		check_file("a failing rename", directory, "zedbsd.bak", BEFORE_TEXT);
+		check_file("a failing rename", directory, "zedbak.tmp", NULL);
+		check_file("a failing rename", directory, "zedbsd.cfg", OLD_TEXT);
+		check_file("a failing rename", directory, "zedtry.cfg", NEW_TEXT);
+		check_file("a failing rename", directory, "zedtry.ok", NULL);
+		check_no_twins("a failing rename", directory);
+	}
+
+	/* A second file an earlier run left, longer than the new one, is written over. */
+	memset(junk, 'x', sizeof(junk) - 1);
+	junk[sizeof(junk) - 1] = '\0';
+	for (upper = 0; upper <= 1; upper++) {
+		reset_hooks();
+		make_volume(&with, upper, directory, sizeof(directory));
+		put_file(directory, upper ? "ZEDBAK.TMP" : "zedbak.tmp", junk);
+		error = run_on(directory, 1, answer_reached, &end);
+		check(error == 0 && end == CONFIRM_KEPT, "a left second file: error %d end %d", error, (int)end);
+		check_volume("a left second file", directory, &kept);
+		check_file("a left second file", directory, "zedbak.tmp", NULL);
+		check_no_twins("a left second file", directory);
 	}
 }
 
@@ -2521,6 +2602,7 @@ main(
 	test_broken();
 	test_broken_directory();
 	test_full_backup();
+	test_backup_replace();
 	test_usual_start();
 	test_unknown();
 	test_drop();
