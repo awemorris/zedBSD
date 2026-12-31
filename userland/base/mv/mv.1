@@ -8,6 +8,11 @@ mv \- move files
 .SH DESCRIPTION
 Rename each source to the target pathname, or into the target directory under its own last component. An existing destination is asked about when \fB\-i\fR is given, or when it cannot be written and standard input is a terminal, unless \fB\-f\fR is given; the last of \fB\-i\fR and \fB\-f\fR wins. When the destination is on another file system the source is copied with its owner, permission bits, times and symbolic links, as by \fBcp \-pRP\fR, and then removed.
 .PP
+A source and a destination that are the same file are refused.
+Where the file system takes a name in any case (see
+.BR fat (4)),
+a new name in the same directory that only spells the old one anew is not another file, and the source is renamed.
+.PP
 A slash after a name says that it is a directory.
 A file or a symbolic link written with a trailing slash is not moved, and
 \fBmv\fR reports "Not a directory"; this includes a symbolic link to a directory, such as a shell

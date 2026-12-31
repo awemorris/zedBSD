@@ -42,7 +42,10 @@ Use the nightly `zedbsd-macppc32.img.gz`, or build the image yourself (see
 [Build zedBSD from source](build-from-source.md)):
 
 ```sh
-make -j4 CONFIGMK=config/config.macppc32.mk disk
+make PLATFORM=macppc32 toolchain-cached
+make PLATFORM=macppc32 sysroot
+make PLATFORM=macppc32 firmware-licenses
+make -j4 PLATFORM=macppc32 disk
 ls -l build/macppc32/hdd-image.img
 ```
 

@@ -6,9 +6,9 @@
  */
 
 /*
- * The natives of bind/surface.inc for WebGPU: the operation or the getter of
- * an interface's member is found by the two names the running function was
- * made for.
+ * The natives of bind/surface.inc for WebGPU: the operation, the getter or
+ * the setter of an interface's member is found by the two names the running
+ * function was made for.
  */
 
 #include "bind/webgpu-internal.h"
@@ -18,27 +18,55 @@
 #include <errno.h>
 #include <string.h>
 
-/* One operation or getter and the native that is it. */
-struct gpu_member {
+/* One operation, getter or setter and the native that is it; a row without a member is every member of the interface. */
+struct gpu_native {
 	const char *interface;
 	const char *member;
 	vm_native run;
 };
 
 /* The operations, constant for the life of the program. */
-static const struct gpu_member gpu_operations[] = {
+static const struct gpu_native gpu_operations[] = {
 	{ "GPU", "getPreferredCanvasFormat", gpu_preferred_format },
 	{ "GPU", "requestAdapter", gpu_request_adapter },
+	{ "GPUAdapter", "requestDevice", gpu_request_device },
+	{ "GPUDevice", "destroy", gpu_device_destroy },
+	{ "GPUSupportedFeatures", "entries", gpu_setlike_entries },
+	{ "GPUSupportedFeatures", "forEach", gpu_setlike_for_each },
+	{ "GPUSupportedFeatures", "has", gpu_setlike_has },
+	{ "GPUSupportedFeatures", "keys", gpu_setlike_values },
+	{ "GPUSupportedFeatures", "values", gpu_setlike_values },
 	{ NULL, NULL, NULL }
 };
 
 /* The getters of the attributes, constant for the life of the program. */
-static const struct gpu_member gpu_getters[] = {
+static const struct gpu_native gpu_getters[] = {
 	{ "GPU", "wgslLanguageFeatures", gpu_language_features },
+	{ "GPUAdapter", "features", gpu_adapter_features },
+	{ "GPUAdapter", "info", gpu_adapter_info },
+	{ "GPUAdapter", "limits", gpu_adapter_limits },
+	{ "GPUAdapterInfo", NULL, gpu_info_member },
+	{ "GPUDevice", "adapterInfo", gpu_device_adapter_info },
+	{ "GPUDevice", "features", gpu_device_features },
+	{ "GPUDevice", "label", gpu_device_label },
+	{ "GPUDevice", "limits", gpu_device_limits },
+	{ "GPUDevice", "lost", gpu_device_lost },
+	{ "GPUDevice", "queue", gpu_device_queue },
+	{ "GPUDeviceLostInfo", NULL, gpu_lost_member },
+	{ "GPUQueue", "label", gpu_queue_label },
+	{ "GPUSupportedFeatures", "size", gpu_setlike_size },
+	{ "GPUSupportedLimits", NULL, gpu_limit_member },
 	{ NULL, NULL, NULL }
 };
 
-static int gpu_member_run(const struct gpu_member *table, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The setters of the attributes, constant for the life of the program. */
+static const struct gpu_native gpu_setters[] = {
+	{ "GPUDevice", "label", gpu_device_label_set },
+	{ "GPUQueue", "label", gpu_queue_label_set },
+	{ NULL, NULL, NULL }
+};
+
+static int gpu_member_run(const struct gpu_native *table, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Runs an operation of an interface of WebGPU.
@@ -85,7 +113,7 @@ bind_webgpu_get(
 }
 
 /*
- * Sets an attribute of an interface of WebGPU; none has a setter yet.
+ * Sets an attribute of an interface of WebGPU.
  */
 int
 bind_webgpu_set(
@@ -95,19 +123,21 @@ bind_webgpu_set(
 	unsigned count,
 	vm_value *result)
 {
-	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-	UNUSED_PARAMETER(result);
+	int status;
 
-	/* No attribute takes a value. */
-	return bind_throw_illegal(realm);
+	/* The attribute the function was made for. */
+	status = gpu_member_run(gpu_setters, realm, this_value, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
 }
 
 /* Runs the native of a table that the running function's two names say. */
 static int
 gpu_member_run(
-	const struct gpu_member *table,
+	const struct gpu_native *table,
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -137,9 +167,11 @@ gpu_member_run(
 		differs = strcmp(table->interface, entry->name);
 		if (differs != 0)
 			continue;
-		differs = strcmp(table->member, member->name);
-		if (differs != 0)
-			continue;
+		if (table->member != NULL) {
+			differs = strcmp(table->member, member->name);
+			if (differs != 0)
+				continue;
+		}
 		return table->run(realm, this_value, args, count, result);
 	}
 

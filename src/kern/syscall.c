@@ -7140,6 +7140,8 @@ sys_mutation_common(
 	struct inode *victim;
 	int target_error;
 	int same_file;
+	int respelled;
+	struct inode *replaced;
 
 	/* Starts with nothing resolved and nothing held. */
 	process = current_process();
@@ -7357,14 +7359,31 @@ sys_mutation_common(
 			    target->i_ino == source->i_ino)
 				same_file = 1;
 
+			/* A new spelling of the name writes the directory, as a rename to a free name does. */
+			replaced = target;
+			respelled = 0;
+			if (same_file) {
+				respelled = inode_rename_respells(parent.p_inode,
+								  &name,
+								  other_parent.p_inode,
+								  &other_name,
+								  source,
+								  target);
+			}
+
+			if (respelled) {
+				same_file = 0;
+				replaced = NULL;
+			}
+
 			/* Checks the rename against the caller's credentials; a taken name that may not be replaced is said first. */
 			if (error == 0 && !same_file) {
 				error = vfs_may_rename(parent.p_inode,
 						       source,
 						       other_parent.p_inode,
-						       target,
+						       replaced,
 						       credential);
-				if (error != 0 && target != NULL &&
+				if (error != 0 && replaced != NULL &&
 				    (option & RENAME_NOREPLACE) != 0)
 					error = EEXIST;
 			}

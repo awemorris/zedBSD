@@ -520,6 +520,13 @@ struct page_pointer_state {
 	int primary;
 	/* The buttons held (the DOM's bit for each). */
 	unsigned buttons;
+	/* Whether a move of the pointer is kept to measure the next from, and its place in the viewport (device pixels). */
+	int moved;
+	int moved_x;
+	int moved_y;
+	/* How far the move being told went from that one (0 while no move is told). */
+	double movement_x;
+	double movement_y;
 	/* A canceled pointerdown keeps the mouse's own events (mousedown, mousemove, mouseup) from being fired until every button is let go. */
 	int prevent_mouse;
 	/* The element the pointer is over (where its boundary events stand), the one that captures it, and the one asked to. */

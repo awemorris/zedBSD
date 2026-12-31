@@ -189,12 +189,22 @@ host_trap(
 	case VM_RAW_TRAP_NULL:
 		message = "null function";
 		break;
+	case VM_RAW_TRAP_RETHROW_NULL:
+		message = "rethrowing null value";
+		break;
 	default:
 		return EINVAL;
 	}
 
 	/* Thrown. */
 	status = wasm_throw(realm, WASM_ERROR_RUNTIME, message);
+	if (status != VM_THROWN)
+		return status;
+
+	/* WebAssembly's code never catches a trap. */
+	vm_throw_uncatchable(realm);
+
+	/* Reports the throw. */
 	return status;
 }
 
@@ -245,7 +255,7 @@ host_ready(
 
 	/* A frame or code too large for the loop. */
 	if (status == E2BIG) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		status = vm_throw_stack_overflow(realm);
 		return status;
 	}
 	if (status != 0)

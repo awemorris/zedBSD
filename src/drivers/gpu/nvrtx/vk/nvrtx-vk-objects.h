@@ -244,10 +244,12 @@ struct nvrtx_vk_view {
 };
 
 /*
- * A VkSampler: the filters, the levels' range (minLod and maxLod as float
- * bits) and the address modes a texture read uses, whether coordinates
- * are in pixels, and whether a depth texture's reads compare and by which
- * VkCompareOp.  The executor keeps the sampler's words it made (words,
+ * A VkSampler: the filters, the levels' range and bias (minLod, maxLod and
+ * mipLodBias as float bits) and the address modes a texture read uses, whether coordinates
+ * are in pixels, whether a depth texture's reads compare and by which
+ * VkCompareOp, and the most samples an anisotropic filter takes
+ * (max_anisotropy, a float's bits, read only when anisotropy_enable is
+ * set).  The executor keeps the sampler's words it made (words,
  * valid once words_made is set).
  */
 struct nvrtx_vk_sampler {
@@ -256,6 +258,7 @@ struct nvrtx_vk_sampler {
 	uint32_t mipmap_mode;
 	uint32_t min_lod;
 	uint32_t max_lod;
+	uint32_t lod_bias;
 	uint32_t address_u;
 	uint32_t address_v;
 	uint32_t address_w;
@@ -263,6 +266,8 @@ struct nvrtx_vk_sampler {
 	uint32_t unnormalized;
 	uint32_t compare_enable;
 	uint32_t compare_op;
+	uint32_t anisotropy_enable;
+	uint32_t max_anisotropy;
 	bool words_made;
 	uint32_t words[8];
 };

@@ -29,6 +29,7 @@ const struct arm64_fdt_info *arm64_boot_info(void);
 int arm64_boot_is_no_map(uint64_t base, uint64_t size);
 uintptr_t arm64_boot_fdt_phys(void);
 const void *arm64_kernel_handoff(void);
+bool arm64_boot_parameter_given(const char *word);
 void prekern_bsp_cons_init(void);
 
 /*
@@ -44,6 +45,12 @@ void prekern_bsp_cons_irq_init(void);
  * early console's window of it: nothing in the HAL paints it again.
  */
 void arm64_cons_framebuffer_release(void);
+
+/* Takes the framebuffer the board found into the console, honouring a quiet start. */
+void arm64_cons_attach_screen(void);
+
+/* Shows what a quiet start kept off the screen, before a stop is printed. */
+void arm64_cons_reveal_fatal(void);
 
 /*
  * Maps the peripherals the HAL itself uses into the kernel's tables while

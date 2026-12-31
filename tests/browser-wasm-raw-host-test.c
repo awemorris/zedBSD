@@ -13,7 +13,9 @@
  * instructions, a memory two instances share, a stack that runs out, the
  * arithmetic at the edges of 32 and 64 bits (against answers worked out here
  * with 128-bit numbers and bit by bit), throws and traps through several
- * frames, a request to end, and the collector keeping and following what a
+ * frames, the handlers of a unit (what they catch, what they never catch, the
+ * numbers and references an exception carries, the collector meanwhile, and
+ * the check of the handlers), a request to end, and the collector keeping and following what a
  * reference register holds; and, where the heap compiles these units to
  * machine code, that a loop's unit is compiled, traps the same compiled, that
  * the collector follows a reference a compiled call passes, that the machine
@@ -27,6 +29,7 @@
 #include "vm/raw.h"
 #include "vm/internal.h"
 #include "vm/jit/jit.h"
+#include "wasm/instance.h"
 #include "js/js.h"
 #include "js/builtin.h"
 #include "base/base.h"
@@ -72,6 +75,21 @@
 #define TEST_HOST_KEEP		4U
 #define TEST_HOST_COMPARE	5U
 #define TEST_HOST_STOP		6U
+#define TEST_HOST_SCRIPT	7U
+#define TEST_HOST_SEE		8U
+
+/* The tags of an instance, the most numbers and references an exception of this test carries, the handlers of a unit. */
+#define TEST_TAGS		2U
+#define TEST_PAYLOAD		4U
+#define TEST_HANDLERS		4U
+
+/* The depth a throw comes from, and how often it is thrown. */
+#define TEST_THROW_DEPTH	1000U
+#define TEST_THROW_ROUNDS	100000U
+
+/* The entries of the functions this group's units call, which no other group uses. */
+#define TEST_THROWING_ENTRY	11U
+#define TEST_ADDER_ENTRY	12U
 
 /* The pinned values of functions: the cases take them in turn, but for the last four, which serve as scratch. */
 #define TEST_SLOTS		256U
@@ -103,6 +121,16 @@ struct test_instance {
 	vm_value functions[TEST_FUNCTIONS];
 	uint64_t *globals[TEST_GLOBALS];
 	uint64_t values[TEST_GLOBALS];
+};
+
+/* The body of an exception of this test: its tag, then what it carries. */
+struct test_exception {
+	struct vm_native native;
+	uint32_t tag;
+	uint32_t number_count;
+	uint32_t reference_count;
+	uint64_t numbers[TEST_PAYLOAD];
+	vm_value references[TEST_PAYLOAD];
 };
 
 /* What the requesting thread needs. */
@@ -153,6 +181,15 @@ static int test_ready_collects;
 static struct test_table *test_tables_of[TEST_TABLES];
 static uint32_t test_seen_words[4];
 static vm_value test_global_reference;
+
+/* The handlers of the unit being assembled. */
+static struct vm_handler test_handlers[TEST_HANDLERS];
+static uint32_t test_handler_count;
+
+/* The function of a script a host function calls, its result, and the first reference register the host saw. */
+static vm_value test_script_function;
+static vm_value test_script_result;
+static vm_value test_seen_value;
 
 /* The task of the running call, which a host function may ask to end. */
 static uint32_t test_task;
@@ -227,6 +264,31 @@ static void test_values(void);
 static void test_memory_case(void);
 static void test_host_calls(void);
 static void test_throwing(void);
+static void test_handler(uint32_t start, uint32_t end, uint32_t target, uint32_t exception_register);
+static void test_throw(uint32_t first, uint32_t numbers, uint32_t references, uint32_t reference_first, uint32_t tag);
+static void test_tag_take(uint32_t first, uint32_t numbers, uint32_t references, uint32_t reference_first, uint32_t exception_register,
+    uint32_t tag);
+static void test_tag_test(uint32_t destination, uint32_t exception_register, uint32_t tag);
+static int test_exception_new(struct vm_realm *realm, const uint32_t *words, const uint64_t *registers);
+static struct test_exception *test_exception_of(vm_value value);
+static void test_exception_visit(struct vm_visitor *visitor, struct vm_cell *cell);
+static int test_exception_operation(struct vm_realm *realm, const uint32_t *words, uint64_t *registers);
+static int test_marked(vm_value value);
+static void test_set_script(const char *script);
+static vm_value *test_host_unit(uint32_t host);
+static vm_value *test_catcher(void);
+static void test_catching(void);
+static void test_nesting(void);
+static void test_script_values(void);
+static void test_uncatchable(void);
+static void test_uncatchable_script(vm_value function, const char *script, int caught, const char *name);
+static void test_carry_once(int moving);
+static void test_carrying(void);
+static void test_tag_answers(void);
+static void test_handler_checks(void);
+static void test_handler_refused(const char *name, uint32_t start, uint32_t end, uint32_t target, uint32_t reg, uint32_t offset);
+static void test_deep_throw(void);
+static void test_exceptions(void);
 static void test_stopping(void);
 static void test_young_object(struct vm_weak *weak, const char *tag);
 static void test_collecting(void);
@@ -281,6 +343,15 @@ static const struct vm_native_class test_table_class = {
 	0U
 };
 
+/* The class of an exception's body: it traces what it carries. */
+static const struct vm_native_class test_exception_class = {
+	{ "wasm-raw-test-exception", test_exception_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	VM_NATIVE_OWNED
+};
+
 /* The class of the instance's body: it traces the tables and the functions. */
 static const struct vm_native_class test_class = {
 	{ "wasm-raw-test-instance", test_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
@@ -324,6 +395,16 @@ main(
 	/* The value of the global of references. */
 	test_global_reference = VM_VALUE_NULL;
 	status = vm_pin_global(test_heap, &test_global_reference);
+	if (status != 0)
+		return 2;
+
+	/* The script a host function calls, and what it gives. */
+	test_script_function = VM_VALUE_UNDEFINED;
+	status = vm_pin_global(test_heap, &test_script_function);
+	if (status != 0)
+		return 2;
+	test_script_result = VM_VALUE_UNDEFINED;
+	status = vm_pin_global(test_heap, &test_script_result);
 	if (status != 0)
 		return 2;
 
@@ -389,6 +470,8 @@ main(
 	test_host_calls();
 	alarm(TEST_CASE_SECONDS);
 	test_throwing();
+	alarm(TEST_CASE_SECONDS);
+	test_exceptions();
 	alarm(TEST_CASE_SECONDS);
 	test_stopping();
 	alarm(TEST_CASE_SECONDS);
@@ -471,6 +554,11 @@ test_trap(
 
 	test_last_trap = (int)reason;
 	status = vm_throw_type_error(realm, "trap");
+	if (status != VM_THROWN)
+		return status;
+
+	/* As a trap of an instance's, which WebAssembly's code never catches. */
+	vm_throw_uncatchable(realm);
 	return status;
 }
 
@@ -559,6 +647,12 @@ test_operation(
 	case VM_RAW_TABLE_INIT:
 	case VM_RAW_ELEM_DROP:
 		return 0;
+	case VM_RAW_THROW:
+	case VM_RAW_THROW_REF:
+	case VM_RAW_TAG_TEST:
+	case VM_RAW_TAG_TAKE:
+		status = test_exception_operation(realm, words, registers);
+		return status;
 	default:
 		break;
 	}
@@ -608,6 +702,12 @@ test_operation(
 		return 0;
 	case TEST_HOST_STOP:
 		vm_heap_request_termination(test_heap, test_task);
+		return 0;
+	case TEST_HOST_SCRIPT:
+		status = vm_call(realm, test_script_function, VM_VALUE_UNDEFINED, NULL, 0U, &test_script_result);
+		return status;
+	case TEST_HOST_SEE:
+		test_seen_value = registers[first];
 		return 0;
 	default:
 		return EINVAL;
@@ -689,6 +789,7 @@ test_instance_new(
 	instance->raw.table_count = TEST_TABLES;
 	instance->raw.element_count = TEST_SEGMENTS;
 	instance->raw.data_count = TEST_SEGMENTS;
+	instance->raw.tag_count = TEST_TAGS;
 	return instance;
 }
 
@@ -699,6 +800,7 @@ test_begin(
 {
 	test_length = 0;
 	test_position_count = 0;
+	test_handler_count = 0;
 }
 
 /* The first word of an instruction. */
@@ -855,6 +957,10 @@ test_model(
 	model->raw_shape = shape;
 	model->raw_type = 1U;
 	model->flags = VM_CODE_WASM;
+	if (test_handler_count != 0) {
+		model->handlers = test_handlers;
+		model->handler_count = test_handler_count;
+	}
 	if (test_position_count != 0) {
 		model->positions = test_positions;
 		model->position_count = test_position_count;
@@ -887,8 +993,9 @@ test_make_in(
 		exit(1);
 	}
 
-	/* A copy of the words, for the mutation pass. */
-	if (keep && instance == &test_instance_slot && test_model_count < sizeof(test_models) / sizeof(test_models[0])) {
+	/* A copy of the words, for the mutation pass, which changes no handlers. */
+	if (keep && test_handler_count == 0 && instance == &test_instance_slot &&
+	    test_model_count < sizeof(test_models) / sizeof(test_models[0])) {
 		test_model_words[test_model_count] = malloc((size_t)test_length * sizeof(uint32_t));
 		if (test_model_words[test_model_count] == NULL)
 			exit(2);
@@ -2868,6 +2975,877 @@ test_throwing(
 	test_clear_exception();
 }
 
+/* Appends a handler to the unit being assembled. */
+static void
+test_handler(
+	uint32_t start,
+	uint32_t end,
+	uint32_t target,
+	uint32_t exception_register)
+{
+	if (test_handler_count >= TEST_HANDLERS)
+		exit(2);
+	test_handlers[test_handler_count].start = start;
+	test_handlers[test_handler_count].end = end;
+	test_handlers[test_handler_count].handler = target;
+	test_handlers[test_handler_count].exception_register = exception_register;
+	test_handler_count++;
+}
+
+/* Appends a throw: numbers from first and references from reference_first. */
+static void
+test_throw(
+	uint32_t first,
+	uint32_t numbers,
+	uint32_t references,
+	uint32_t reference_first,
+	uint32_t tag)
+{
+	test_three(VM_RAW_THROW, first, VM_RAW_WORD(numbers, references), reference_first);
+	test_emit(tag);
+}
+
+/* Appends the taking of what an exception carries. */
+static void
+test_tag_take(
+	uint32_t first,
+	uint32_t numbers,
+	uint32_t references,
+	uint32_t reference_first,
+	uint32_t exception_register,
+	uint32_t tag)
+{
+	test_three(VM_RAW_TAG_TAKE, first, VM_RAW_WORD(numbers, references), VM_RAW_WORD(reference_first, exception_register));
+	test_emit(tag);
+}
+
+/* Appends the test of an exception's tag. */
+static void
+test_tag_test(
+	uint32_t destination,
+	uint32_t exception_register,
+	uint32_t tag)
+{
+	test_three(VM_RAW_TAG_TEST, destination, VM_RAW_WORD(exception_register, 0), tag);
+}
+
+/* Traces what an exception carries. */
+static void
+test_exception_visit(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct test_exception *exception;
+
+	exception = (struct test_exception *)(void *)cell;
+	vm_visit_values(visitor, exception->references, TEST_PAYLOAD);
+}
+
+/* The body of an exception of this test, or NULL for any other value. */
+static struct test_exception *
+test_exception_of(
+	vm_value value)
+{
+	struct vm_native *native;
+
+	native = vm_native_of(value, &test_exception_class);
+	return (struct test_exception *)(void *)native;
+}
+
+/*
+ * THROW: an object with a body of the tag and what the registers hold, then
+ * thrown.  Every allocation is made before a register is read, for each may
+ * collect and move what a reference register refers to.
+ */
+static int
+test_exception_new(
+	struct vm_realm *realm,
+	const uint32_t *words,
+	const uint64_t *registers)
+{
+	struct vm_native *native;
+	struct test_exception *exception;
+	const vm_value *references;
+	vm_value made;
+	size_t mark;
+	uint32_t index;
+	int status;
+
+	mark = vm_pin_enter(test_heap);
+	vm_pin_local(test_heap, &made);
+	status = vm_native_room(test_heap);
+	if (status != 0)
+		return vm_pin_return(test_heap, mark, status);
+	status = vm_object_new(test_heap, realm->object_prototype, &made);
+	if (status != 0) {
+		vm_native_room_end(test_heap);
+		return vm_pin_return(test_heap, mark, status);
+	}
+	native = vm_native_new(test_heap, &test_exception_class, sizeof(struct test_exception));
+	if (native == NULL) {
+		vm_native_room_end(test_heap);
+		return vm_pin_return(test_heap, mark, ENOMEM);
+	}
+	exception = (struct test_exception *)(void *)native;
+	for (index = 0; index < TEST_PAYLOAD; index++)
+		exception->references[index] = VM_VALUE_NULL;
+	vm_native_tie(test_heap, native, &vm_object_of(made)->cell);
+
+	/* The registers, now that nothing more is allocated. */
+	exception->tag = words[3];
+	exception->number_count = words[1] & 0xFFFFU;
+	exception->reference_count = words[1] >> 16;
+	if (exception->number_count > TEST_PAYLOAD || exception->reference_count > TEST_PAYLOAD)
+		return vm_pin_return(test_heap, mark, EINVAL);
+	for (index = 0; index < exception->number_count; index++)
+		exception->numbers[index] = registers[(words[0] >> 16) + index];
+	references = (const vm_value *)registers + words[2];
+	for (index = 0; index < exception->reference_count; index++)
+		vm_native_write(test_heap, native, &exception->references[index], references[index]);
+	status = vm_throw(realm, made);
+	return vm_pin_return(test_heap, mark, status);
+}
+
+/* The host's exception instructions (vm/raw-ops.inc). */
+static int
+test_exception_operation(
+	struct vm_realm *realm,
+	const uint32_t *words,
+	uint64_t *registers)
+{
+	struct test_exception *exception;
+	uint32_t index;
+	uint32_t first;
+	vm_value value;
+	int status;
+
+	switch (words[0] & 0xFFFFU) {
+	case VM_RAW_THROW:
+		status = test_exception_new(realm, words, registers);
+		return status;
+	case VM_RAW_THROW_REF:
+		/* A null is no exception; a caught null is thrown as the script's null. */
+		value = registers[words[0] >> 16];
+		if (value == VM_VALUE_NULL) {
+			status = test_trap(realm, VM_RAW_TRAP_RETHROW_NULL);
+			return status;
+		}
+		if (value == VM_VALUE_EMPTY)
+			value = VM_VALUE_NULL;
+		status = vm_throw(realm, value);
+		return status;
+	case VM_RAW_TAG_TEST:
+		exception = test_exception_of(registers[words[1] & 0xFFFFU]);
+		registers[words[0] >> 16] = 0;
+		if (exception != NULL && exception->tag == words[2])
+			registers[words[0] >> 16] = 1;
+		return 0;
+	default:
+		break;
+	}
+
+	/* TAG_TAKE: the exception is read first, for the references may land in its register. */
+	exception = test_exception_of(registers[words[2] >> 16]);
+	if (exception == NULL || exception->tag != words[3])
+		return EINVAL;
+	if (exception->number_count != (words[1] & 0xFFFFU) || exception->reference_count != words[1] >> 16)
+		return EINVAL;
+	first = words[0] >> 16;
+	for (index = 0; index < exception->number_count; index++)
+		registers[first + index] = exception->numbers[index];
+	first = words[2] & 0xFFFFU;
+	for (index = 0; index < exception->reference_count; index++)
+		registers[first + index] = exception->references[index];
+	return 0;
+}
+
+/* Tells whether a value is an error WebAssembly's code never catches. */
+static int
+test_marked(
+	vm_value value)
+{
+	const struct vm_object *object;
+	int is_object;
+
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+	object = vm_object_of(value);
+	if ((object->flags & VM_OBJECT_WASM_UNCATCHABLE) == 0U)
+		return 0;
+	return 1;
+}
+
+/* Makes the function a script gives the one TEST_HOST_SCRIPT calls. */
+static void
+test_set_script(
+	const char *script)
+{
+	test_script_function = test_evaluate(script);
+	test_check(test_script_function != VM_VALUE_UNDEFINED, "script", script);
+}
+
+/* A function of no arguments that calls one host function and returns; one number and one reference register. */
+static vm_value *
+test_host_unit(
+	uint32_t host)
+{
+	test_begin();
+	test_host_call(host);
+	test_return(0);
+	return test_make(2, 1, VM_RAW_SHAPE(0, 0, 0, 0));
+}
+
+/*
+ * A function that calls the throwing entry under a handler and gives back what it
+ * caught, as a reference, after a call of the adder entry which adds one to 5: (0,
+ * 6, the caught value) when it caught, (0, 0, null) when the callee returned.
+ */
+static vm_value *
+test_catcher(
+	void)
+{
+	uint32_t pad;
+
+	test_begin();
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
+	test_two(VM_RAW_CONST32, 0, 0);
+	test_return_wide(0, 2);
+	pad = test_length;
+	test_two(VM_RAW_CONST32, 0, 5);
+	test_call(0, 1, 1, TEST_ADDER_ENTRY);
+	test_return_wide(0, 2);
+	test_handler(0, 3, pad, 2);
+	return test_make(3, 2, VM_RAW_SHAPE(0, 1, 0, 1));
+}
+
+/* A handler takes what a script threw, two frames down, and the frame goes on. */
+static void
+test_catching(
+	void)
+{
+	vm_value *callee;
+	vm_value *adder;
+	vm_value *catcher;
+	uint64_t args[1];
+	uint64_t results[1];
+	int status;
+
+	/* The callee runs the script; the adder is what is called after the catch. */
+	callee = test_host_unit(TEST_HOST_SCRIPT);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
+	test_begin();
+	test_three(VM_RAW_I32_ADD_IMM, 0, VM_RAW_WORD(0, 0), 1);
+	test_return(0);
+	adder = test_make_numbers(1, 1, 1);
+	test_set_function(TEST_ADDER_ENTRY, *adder);
+	catcher = test_catcher();
+
+	test_set_script("(function () { throw { tag: 'caught' }; })");
+	results[0] = 99;
+	test_results[0] = VM_VALUE_NULL;
+	status = test_call_values(*catcher, VM_RAW_SHAPE(0, 1, 0, 1), args, results);
+	test_check(status == 0 && results[0] == 6, "catch", "the handler takes the exception and the frame goes on");
+	test_check(test_is_object(test_results[0], "caught"), "catch", "the register holds what was thrown");
+	test_check(test_realm->exception == VM_VALUE_UNDEFINED, "catch", "no exception is left");
+	test_check(test_realm->stack_top == 0, "catch", "the stack is as before");
+
+	/* Nothing thrown: the handler is not entered. */
+	test_set_script("(function () { })");
+	results[0] = 99;
+	test_results[0] = VM_VALUE_NULL;
+	status = test_call_values(*catcher, VM_RAW_SHAPE(0, 1, 0, 1), args, results);
+	test_check(status == 0 && results[0] == 0 && test_results[0] == VM_VALUE_NULL, "catch", "no handler without a throw");
+	test_results[0] = VM_VALUE_NULL;
+	test_row("exceptions catch", "a handler takes a throw from a callee");
+}
+
+/* Two handlers that overlap: the first that holds the instruction takes it. */
+static void
+test_nesting(
+	void)
+{
+	vm_value *callee;
+	vm_value *function;
+	uint64_t args[1];
+	uint64_t results[1];
+	uint32_t branch;
+	uint32_t inner;
+	uint32_t outer_call;
+	uint32_t inner_pad;
+	uint32_t outer_pad;
+	uint32_t pass;
+	int status;
+
+	callee = test_host_unit(TEST_HOST_SCRIPT);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
+	test_set_script("(function () { throw 1; })");
+
+	/* r0 chooses the call inside both ranges (1) or inside the outer only (0); registers r0 a number, r1 a reference. */
+	for (pass = 0; pass < 2U; pass++) {
+		test_begin();
+		branch = test_length;
+		test_two(VM_RAW_BR_UNLESS, 0, 0);
+		inner = test_length;
+		test_call(0, 0, 0, TEST_THROWING_ENTRY);
+		test_two(VM_RAW_CONST32, 0, 99);
+		test_return(0);
+		outer_call = test_length;
+		test_call(0, 0, 0, TEST_THROWING_ENTRY);
+		test_two(VM_RAW_CONST32, 0, 99);
+		test_return(0);
+		inner_pad = test_length;
+		test_two(VM_RAW_CONST32, 0, 1);
+		test_return(0);
+		outer_pad = test_length;
+		test_two(VM_RAW_CONST32, 0, 2);
+		test_return(0);
+		test_patch(branch, outer_call);
+		test_handler(inner, inner + 3U, inner_pad, 1);
+		if (pass == 0U)
+			test_handler(0, inner_pad, outer_pad, 1);
+		function = test_make(2, 1, VM_RAW_SHAPE(1, 1, 0, 0));
+
+		args[0] = 1;
+		status = test_run(*function, args, 1, results, 1);
+		test_check(status == 0 && results[0] == 1, "ranges", "the first handler that holds the instruction takes it");
+		args[0] = 0;
+		status = test_run(*function, args, 1, results, 1);
+		if (pass == 0U) {
+			test_check(status == 0 && results[0] == 2, "ranges", "outside the first range, the second takes it");
+		} else {
+			test_check(status == VM_THROWN, "ranges", "outside every range, the exception leaves");
+			test_clear_exception();
+		}
+		test_check(test_realm->stack_top == 0, "ranges", "the stack is as before");
+	}
+	test_row("exceptions ranges", "the handlers' ranges");
+}
+
+/* What a script threw is what THROW_REF throws again, a null among them, which a register holds as the empty value. */
+static void
+test_script_values(
+	void)
+{
+	static const char *const scripts[4] = {
+		"(function () { throw null; })",
+		"(function () { throw undefined; })",
+		"(function () { throw 5; })",
+		"(function () { throw o; })"
+	};
+	static const char *const same[4] = { "e === null", "e === undefined", "e === 5", "e === o" };
+	vm_value *callee;
+	vm_value *function;
+	uint64_t args[1];
+	uint64_t results[1];
+	uint32_t pad;
+	unsigned index;
+	int status;
+	vm_value object;
+	vm_value key;
+
+	/* The object a script throws, kept in the global o; its key first, so that nothing collects before the global holds it. */
+	key = vm_key_from_ascii(test_heap, "o");
+	object = test_evaluate("({ tag: 'thrown' })");
+	status = vm_put_global(test_realm, key, object, 0);
+	if (status != 0)
+		exit(2);
+
+	/* The callee runs the script; the catcher shows the host what it caught and throws it again. */
+	callee = test_host_unit(TEST_HOST_SCRIPT);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
+	test_begin();
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
+	test_return(0);
+	pad = test_length;
+	test_host_call(TEST_HOST_SEE);
+	test_one(VM_RAW_THROW_REF, 0);
+	test_handler(0, 3, pad, 0);
+	function = test_make(1, 0, VM_RAW_SHAPE(0, 0, 0, 0));
+
+	for (index = 0; index < 4U; index++) {
+		test_set_script(scripts[index]);
+		test_seen_value = VM_VALUE_UNDEFINED;
+		status = test_call_values(*function, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
+		test_check(status == VM_THROWN, "values", scripts[index]);
+		if (index == 0U)
+			test_check(test_seen_value == VM_VALUE_EMPTY, "values", "a caught null is the empty value");
+		else
+			test_check(test_seen_value != VM_VALUE_EMPTY, "values", "another value is itself");
+		test_put_exception();
+		test_clear_exception();
+		test_check(test_script_true(same[index]), "values", same[index]);
+		test_check(test_realm->stack_top == 0, "values", "the stack is as before");
+	}
+	test_seen_value = VM_VALUE_UNDEFINED;
+	test_row("exceptions values", "a script's values go through and come back");
+}
+
+/* Runs a script as the callee of the catcher and checks whether its throw is caught. */
+static void
+test_uncatchable_script(
+	vm_value function,
+	const char *script,
+	int caught,
+	const char *name)
+{
+	uint64_t args[1];
+	uint64_t results[1];
+	int status;
+
+	test_set_script(script);
+	results[0] = 99;
+	test_results[0] = VM_VALUE_NULL;
+	status = test_call_values(function, VM_RAW_SHAPE(0, 1, 0, 1), args, results);
+	if (caught) {
+		test_check(status == 0 && results[0] == 6, name, script);
+	} else {
+		test_check(status == VM_THROWN && results[0] == 99, name, script);
+		test_clear_exception();
+	}
+	test_check(test_realm->stack_top == 0, name, "the stack is as before");
+	test_results[0] = VM_VALUE_NULL;
+}
+
+/* Traps and stack overflows pass every handler of these units, thrown again by a script too; other errors do not. */
+static void
+test_uncatchable(
+	void)
+{
+	static const enum vm_raw_trap reasons[] = {
+		VM_RAW_TRAP_UNREACHABLE, VM_RAW_TRAP_MEMORY, VM_RAW_TRAP_DIVIDE, VM_RAW_TRAP_OVERFLOW, VM_RAW_TRAP_TABLE,
+		VM_RAW_TRAP_SIGNATURE, VM_RAW_TRAP_CONVERSION, VM_RAW_TRAP_REMAINDER, VM_RAW_TRAP_NULL, VM_RAW_TRAP_RETHROW_NULL
+	};
+	vm_value *divider;
+	vm_value *adder;
+	vm_value *catcher;
+	vm_value *callee;
+	vm_value *self;
+	uint64_t args[1];
+	uint64_t results[1];
+	uint32_t pad;
+	unsigned index;
+	int status;
+
+	/* The adder the catcher calls after a catch. */
+	test_begin();
+	test_three(VM_RAW_I32_ADD_IMM, 0, VM_RAW_WORD(0, 0), 1);
+	test_return(0);
+	adder = test_make_numbers(1, 1, 1);
+	test_set_function(TEST_ADDER_ENTRY, *adder);
+
+	/* A division by zero in the callee. */
+	test_begin();
+	test_two(VM_RAW_CONST32, 0, 1);
+	test_two(VM_RAW_CONST32, 1, 0);
+	test_binary(VM_RAW_I32_DIV_S, 0, 0, 1);
+	test_return(0);
+	divider = test_make(2, 2, VM_RAW_SHAPE(0, 0, 0, 0));
+	test_set_function(TEST_THROWING_ENTRY, *divider);
+	catcher = test_catcher();
+	test_last_trap = -1;
+	results[0] = 99;
+	status = test_call_values(*catcher, VM_RAW_SHAPE(0, 1, 0, 1), args, results);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_DIVIDE, "uncaught", "a trap passes the handler");
+	test_check(test_marked(test_realm->exception), "uncaught", "the trap's error is marked");
+	test_check(test_realm->stack_top == 0, "uncaught", "the stack is as before");
+	test_put_exception();
+	test_clear_exception();
+
+	/* A script catches it as any other, and throws it again, frozen too: still not caught here. */
+	test_check(test_script_true("(function () { try { throw e; } catch (x) { return x === e; } })()"), "uncaught", "a script catches a trap");
+	callee = test_host_unit(TEST_HOST_SCRIPT);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
+	test_uncatchable_script(*catcher, "(function () { try { throw e; } catch (x) { throw x; } })", 0, "thrown again");
+	test_uncatchable_script(*catcher, "(function () { throw Object.freeze(e); })", 0, "frozen");
+
+	/* The page's own errors, and one that has a marked one as its prototype, are caught. */
+	test_uncatchable_script(*catcher, "(function () { var x = new Error('m'); x.name = 'RuntimeError'; throw x; })", 1, "own error");
+	test_uncatchable_script(*catcher, "(function () { throw Object.create(e); })", 1, "marked prototype");
+
+	/* A script's recursion that runs out. */
+	test_uncatchable_script(*catcher, "(function () { var f = function () { f(); }; f(); })", 0, "script overflow");
+
+	/* A unit's recursion that runs out, with a handler at every frame. */
+	test_begin();
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
+	test_return(0);
+	pad = test_length;
+	test_return(0);
+	test_handler(0, 3, pad, 0);
+	self = test_make(1, 0, VM_RAW_SHAPE(0, 0, 0, 0));
+	test_set_function(TEST_THROWING_ENTRY, *self);
+	status = test_call_values(*self, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
+	test_check(status == VM_THROWN, "uncaught", "a stack that runs out passes the handlers");
+	test_check(test_marked(test_realm->exception), "uncaught", "the overflow's error is marked");
+	test_check(test_realm->stack_top == 0, "uncaught", "the stack is as before");
+	test_clear_exception();
+
+	/* A null thrown again. */
+	test_begin();
+	test_one(VM_RAW_REF_NULL, 0);
+	test_one(VM_RAW_THROW_REF, 0);
+	self = test_make(1, 0, VM_RAW_SHAPE(0, 0, 0, 0));
+	test_last_trap = -1;
+	status = test_call_values(*self, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_RETHROW_NULL, "uncaught", "THROW_REF of a null traps");
+	test_clear_exception();
+
+	/* The instances' own host marks each of its traps. */
+	for (index = 0; index < sizeof(reasons) / sizeof(reasons[0]); index++) {
+		status = wasm_instance_host.trap(test_realm, reasons[index]);
+		test_check(status == VM_THROWN && test_marked(test_realm->exception), "uncaught", "an instance's trap is marked");
+		test_clear_exception();
+	}
+	test_row("exceptions uncaught", "traps and stack overflows are never caught");
+}
+
+/*
+ * An exception keeps its numbers and references while the collector runs, and
+ * gives them back to the registers TAG_TAKE names, the exception's own among
+ * them.  moving says that every allocation copies.
+ */
+static void
+test_carry_once(
+	int moving)
+{
+	vm_value *thrower;
+	vm_value *catcher;
+	uint64_t args[2];
+	uint64_t results[4];
+	uint32_t pad;
+	int status;
+
+	/* The thrower: 2 numbers and 2 references into an exception of tag 1. */
+	test_begin();
+	test_throw(0, 2, 2, 2, 1);
+	thrower = test_make(4, 2, VM_RAW_SHAPE(2, 0, 2, 0));
+	test_set_function(TEST_THROWING_ENTRY, *thrower);
+
+	/* The catcher: registers r0 to r3 numbers, r4 to r8 references; the exception goes to r6. */
+	test_begin();
+	test_call_wide(0, VM_RAW_WORD(2, 0), VM_RAW_WORD(2, 0), 4, TEST_THROWING_ENTRY);
+	test_return_wide(0, 6);
+	pad = test_length;
+	test_host_call(TEST_HOST_COLLECT);
+	test_host_call(TEST_HOST_COLLECT);
+	test_tag_test(2, 6, 1);
+	test_tag_test(3, 6, 0);
+	test_two(VM_RAW_CONST32, 0, 0);
+	test_two(VM_RAW_CONST32, 1, 0);
+	test_one(VM_RAW_REF_NULL, 4);
+	test_one(VM_RAW_REF_NULL, 5);
+	test_tag_take(0, 2, 2, 6, 6, 1);
+	test_return_wide(0, 6);
+	test_handler(0, 5, pad, 6);
+	catcher = test_make(9, 4, VM_RAW_SHAPE(2, 4, 2, 2));
+
+	args[0] = 0x0123456789ABCDEFULL;
+	args[1] = 42;
+	test_arguments[0] = test_evaluate("({ tag: 'first' })");
+	test_arguments[1] = test_evaluate("({ tag: 'second' })");
+	test_results[0] = VM_VALUE_NULL;
+	test_results[1] = VM_VALUE_NULL;
+	results[0] = 0;
+	results[1] = 0;
+	results[2] = 9;
+	results[3] = 9;
+	if (moving) {
+		vm_heap_set_move_stress(test_heap, 1, 0);
+		test_heap->space.modes.bodies = 1U;
+	}
+	status = test_call_values(*catcher, VM_RAW_SHAPE(2, 4, 2, 2), args, results);
+	test_check(status == 0, "carry", "the exception is caught and read");
+	test_check(results[0] == 0x0123456789ABCDEFULL && results[1] == 42, "carry", "the numbers come back");
+	test_check(results[2] == 1 && results[3] == 0, "carry", "the tag is the thrown one");
+	test_check(test_results[0] == test_arguments[0] && test_results[1] == test_arguments[1], "carry", "the references are the same");
+	test_check(test_is_object(test_results[0], "first") && test_is_object(test_results[1], "second"), "carry", "and whole");
+	test_check(test_realm->stack_top == 0, "carry", "the stack is as before");
+	test_arguments[0] = VM_VALUE_NULL;
+	test_arguments[1] = VM_VALUE_NULL;
+	test_results[0] = VM_VALUE_NULL;
+	test_results[1] = VM_VALUE_NULL;
+}
+
+/* The carried values with two collections after the catch, then with a copy at every allocation, the throw's among them. */
+static void
+test_carrying(
+	void)
+{
+	struct heap_modes saved;
+	size_t copies;
+
+	test_carry_once(0);
+	test_row("exceptions carry", "an exception keeps what it carries");
+
+	saved = test_heap->space.modes;
+	copies = vm_heap_minor_collections(test_heap);
+	test_carry_once(1);
+	test_heap->space.modes = saved;
+	test_check(vm_heap_minor_collections(test_heap) > copies, "moving", "the collector copied meanwhile");
+	test_row("exceptions moving", "the throw's allocations collect");
+}
+
+/* TAG_TEST of values that are no exception gives 0; TAG_TAKE of another tag ends the run with EINVAL. */
+static void
+test_tag_answers(
+	void)
+{
+	static const char *const scripts[2] = { "(function () { throw 5; })", "(function () { throw null; })" };
+	vm_value *callee;
+	vm_value *function;
+	uint64_t args[1];
+	uint64_t results[1];
+	uint32_t pad;
+	unsigned index;
+	int status;
+
+	callee = test_host_unit(TEST_HOST_SCRIPT);
+	test_set_function(TEST_THROWING_ENTRY, *callee);
+
+	/* r0 a number, r1 a reference. */
+	test_begin();
+	test_call(0, 0, 0, TEST_THROWING_ENTRY);
+	test_return(0);
+	pad = test_length;
+	test_two(VM_RAW_CONST32, 0, 9);
+	test_tag_test(0, 1, 0);
+	test_return(0);
+	test_handler(0, 3, pad, 1);
+	function = test_make(2, 1, VM_RAW_SHAPE(0, 1, 0, 0));
+	for (index = 0; index < 2U; index++) {
+		test_set_script(scripts[index]);
+		results[0] = 9;
+		status = test_run(*function, args, 0, results, 1);
+		test_check(status == 0 && results[0] == 0, "TAG_TEST", scripts[index]);
+	}
+
+	/* A throw of tag 1 taken as tag 0, caught in the same function (THROW inside its own handler's range). */
+	test_begin();
+	test_throw(0, 0, 0, 1, 1);
+	pad = test_length;
+	test_tag_take(0, 0, 0, 1, 1, 0);
+	test_return(0);
+	test_handler(0, pad, pad, 1);
+	function = test_make(2, 1, VM_RAW_SHAPE(0, 0, 0, 0));
+	status = test_call_values(*function, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
+	test_check(status == EINVAL, "TAG_TAKE", "another tag is the translator's fault");
+
+	/* THROW_REF in a second handler's range: the exception goes on to it and is read there. */
+	test_begin();
+	test_two(VM_RAW_CONST32, 0, 31);
+	test_throw(0, 1, 0, 1, 0);
+	pad = test_length;
+	test_one(VM_RAW_THROW_REF, 1);
+	test_two(VM_RAW_CONST32, 0, 0);
+	test_tag_take(0, 1, 0, 1, 2, 0);
+	test_return(0);
+	test_handler(0, pad, pad, 1);
+	test_handler(pad, pad + 1U, pad + 1U, 2);
+	function = test_make(3, 1, VM_RAW_SHAPE(0, 1, 0, 0));
+	results[0] = 0;
+	status = test_run(*function, args, 0, results, 1);
+	test_check(status == 0 && results[0] == 31, "THROW_REF", "the same exception, caught twice");
+	test_check(test_realm->stack_top == 0, "THROW_REF", "the stack is as before");
+	test_row("exceptions tags", "the tags' answers and a rethrow");
+}
+
+/* Checks that a unit with one handler, or one beside a good one, is refused. */
+static void
+test_handler_refused(
+	const char *name,
+	uint32_t start,
+	uint32_t end,
+	uint32_t target,
+	uint32_t reg,
+	uint32_t offset)
+{
+	unsigned pass;
+
+	for (pass = 0; pass < 2U; pass++) {
+		/* Instructions at 0, 2 and 4; the unit is 6 words; r0 and r1 numbers, r2 a reference. */
+		test_begin();
+		test_two(VM_RAW_CONST32, 0, 1);
+		test_two(VM_RAW_CONST32, 0, 2);
+		test_return(0);
+		if (pass == 1U)
+			test_handler(0, 4, 4, 2);
+		test_handler(start, end, target, reg);
+		test_refused(name, 3, 2, TEST_NUMBERS(0, 1), offset);
+	}
+}
+
+/* The check of the handlers and of the numbers the exception instructions name. */
+static void
+test_handler_checks(
+	void)
+{
+	test_handler_refused("handler start inside an instruction", 1, 4, 4, 2, 1);
+	test_handler_refused("handler end inside an instruction", 0, 3, 4, 2, 0);
+	test_handler_refused("handler place inside an instruction", 0, 4, 3, 2, 0);
+	test_handler_refused("handler reversed", 4, 2, 4, 2, 4);
+	test_handler_refused("handler empty", 2, 2, 4, 2, 2);
+	test_handler_refused("handler end past the unit", 0, 7, 4, 2, 0);
+	test_handler_refused("handler start at the end", 6, 7, 4, 2, 6);
+	test_handler_refused("handler start past the unit", 100, 101, 4, 2, 6);
+	test_handler_refused("handler place past the unit", 0, 4, 6, 2, 0);
+	test_handler_refused("handler register of numbers", 0, 4, 4, 1, 0);
+	test_handler_refused("handler register past the frame", 0, 4, 4, 3, 0);
+
+	/* A range to the end of the unit is good. */
+	test_begin();
+	test_two(VM_RAW_CONST32, 0, 1);
+	test_two(VM_RAW_CONST32, 0, 2);
+	test_return(0);
+	test_handler(0, 6, 4, 2);
+	(void)test_make(3, 2, TEST_NUMBERS(0, 1));
+
+	/* Registers r0 and r1 numbers, r2 and r3 references; the instance has tags 0 and 1. */
+	test_begin();
+	test_throw(0, 1, 1, 2, TEST_TAGS);
+	test_refused("THROW tag number", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_throw(1, 2, 0, 2, 0);
+	test_refused("THROW numbers into the references", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_throw(0, 0, 1, 1, 0);
+	test_refused("THROW references in the numbers", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_throw(0, 0, 3, 2, 0);
+	test_refused("THROW references past the frame", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_throw(0, VM_RAW_VALUES_MAX + 1U, 0, 2, 0);
+	test_refused("THROW too many numbers", 2000, 1800, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_throw(0, 0, VM_RAW_VALUES_MAX + 1U, 2, 0);
+	test_refused("THROW too many references", 2000, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_one(VM_RAW_THROW_REF, 1);
+	test_refused("THROW_REF of a number", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_test(0, 2, TEST_TAGS);
+	test_return(0);
+	test_refused("TAG_TEST tag number", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_test(2, 2, 0);
+	test_return(0);
+	test_refused("TAG_TEST answer in a reference", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_test(0, 1, 0);
+	test_return(0);
+	test_refused("TAG_TEST of a number", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_three(VM_RAW_TAG_TEST, 0, VM_RAW_WORD(2, 1), 0);
+	test_return(0);
+	test_refused("TAG_TEST unused half", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_take(0, 1, 1, 2, 2, TEST_TAGS);
+	test_return(0);
+	test_refused("TAG_TAKE tag number", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_take(1, 2, 0, 2, 2, 0);
+	test_return(0);
+	test_refused("TAG_TAKE numbers into the references", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_take(0, 0, 1, 1, 2, 0);
+	test_return(0);
+	test_refused("TAG_TAKE references in the numbers", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_take(0, 0, 0, 2, 1, 0);
+	test_return(0);
+	test_refused("TAG_TAKE exception in a number", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_begin();
+	test_tag_take(0, 0, 0, 2, 4, 0);
+	test_return(0);
+	test_refused("TAG_TAKE exception past the frame", 4, 2, TEST_NUMBERS(0, 0), 0);
+	test_row("exceptions checks", "handlers and numbers the check refuses");
+}
+
+/* A throw from many frames down to the handler of the first, again and again. */
+static void
+test_deep_throw(
+	void)
+{
+	vm_value *deep;
+	vm_value *outer;
+	uint64_t args[1];
+	uint64_t results[1];
+	uint32_t branch;
+	uint32_t call_at;
+	uint32_t pad;
+	unsigned round;
+	int status;
+	int good;
+
+	/* deep(n, v): throws v at the bottom; r0 n, r1 v, r2 and r3 the next call's. */
+	test_begin();
+	branch = test_length;
+	test_two(VM_RAW_BR_UNLESS, 0, 0);
+	test_three(VM_RAW_I32_ADD_IMM, 2, VM_RAW_WORD(0, 0), 0xFFFFFFFFU);
+	test_unary(VM_RAW_MOVE, 3, 1);
+	test_call(2, 2, 0, TEST_THROWING_ENTRY);
+	test_return(0);
+	test_patch(branch, test_length);
+	test_throw(1, 1, 0, 4, 0);
+	deep = test_make(5, 4, VM_RAW_SHAPE(2, 0, 0, 0));
+	test_set_function(TEST_THROWING_ENTRY, *deep);
+
+	/* outer(v): deep(TEST_THROW_DEPTH, v) under a handler, which gives v back; r0 to r3 numbers, r4 the exception. */
+	test_begin();
+	test_two(VM_RAW_CONST32, 2, TEST_THROW_DEPTH);
+	test_unary(VM_RAW_MOVE, 3, 0);
+	call_at = test_length;
+	test_call(2, 2, 0, TEST_THROWING_ENTRY);
+	test_two(VM_RAW_CONST32, 0, 0);
+	test_return(0);
+	pad = test_length;
+	test_tag_take(1, 1, 0, 4, 4, 0);
+	test_return(1);
+	test_handler(call_at, call_at + 3U, pad, 4);
+	outer = test_make(5, 4, VM_RAW_SHAPE(1, 1, 0, 0));
+
+	good = 1;
+	for (round = 0; round < TEST_THROW_ROUNDS; round++) {
+		args[0] = round + 1U;
+		results[0] = 0;
+		status = test_run(*outer, args, 1, results, 1);
+		if (status != 0 || results[0] != round + 1U || test_realm->stack_top != 0) {
+			good = 0;
+			break;
+		}
+	}
+	test_check(good, "depth", "every round's value arrives and leaves the stack as before");
+	test_row("exceptions depth", "a throw through many frames, over and over");
+}
+
+/* The handlers of a unit and the exceptions, from the catch to the check. */
+static void
+test_exceptions(
+	void)
+{
+	unsigned slot_mark;
+
+	slot_mark = test_slot_count;
+	test_catching();
+	alarm(TEST_CASE_SECONDS);
+	test_nesting();
+	alarm(TEST_CASE_SECONDS);
+	test_script_values();
+	alarm(TEST_CASE_SECONDS);
+	test_uncatchable();
+	alarm(TEST_CASE_SECONDS);
+	test_carrying();
+	alarm(TEST_CASE_SECONDS);
+	test_tag_answers();
+	alarm(TEST_CASE_SECONDS);
+	test_handler_checks();
+	alarm(TEST_CASE_SECONDS * 5);
+	test_deep_throw();
+
+	/* The functions of this group are no longer called: their slots serve the next. */
+	test_slot_count = slot_mark;
+}
+
 /* The bits of an f32. */
 static uint64_t
 test_f32(
@@ -3651,7 +4629,7 @@ test_every_operation(
 	test_two(VM_RAW_MEMORY_COPY, 0, VM_RAW_WORD(1, 2));
 	test_two(VM_RAW_MEMORY_FILL, 0, VM_RAW_WORD(1, 2));
 	for (op = VM_RAW_REF_MOVE; op < VM_RAW_OP_COUNT; op++) {
-		if (op == VM_RAW_MEMORY_GROW || op == VM_RAW_CALL_HOST)
+		if (op == VM_RAW_MEMORY_GROW || op == VM_RAW_CALL_HOST || op == VM_RAW_THROW || op == VM_RAW_TAG_TAKE)
 			continue;
 		operands = vm_raw_ops[op].operands;
 		half = 0;
@@ -3668,6 +4646,8 @@ test_every_operation(
 				test_emit(1U);
 			} else if (*token == 'H') {
 				test_emit(TEST_REFERENCE_GLOBAL);
+			} else if (*token == 'X') {
+				test_emit(0);
 			} else {
 				half = 0;
 				if (token[0] == 'r' || token[0] == 'd')
@@ -3683,6 +4663,8 @@ test_every_operation(
 			}
 		}
 	}
+	test_throw(1, 1, 1, 4, 1);
+	test_tag_take(1, 1, 1, 4, 5, 1);
 	test_one(VM_RAW_CALL_INDIRECT, 0);
 	test_emit(VM_RAW_WORD(1, 1));
 	test_emit(VM_RAW_WORD(1, 0));
@@ -3712,6 +4694,8 @@ test_every_operation(
 	test_check(found != NULL, "every operation", "the dump has an operation with an immediate");
 	found = strstr(text, "BR_I32_GE_U");
 	test_check(found != NULL, "every operation", "the dump has a compare-and-branch");
+	found = strstr(text, "TAG_TAKE");
+	test_check(found != NULL, "every operation", "the dump has an exception's instruction");
 	wb_buffer_release(&dump);
 	test_row("every operation", "a unit with every new instruction passes the check and is dumped");
 }

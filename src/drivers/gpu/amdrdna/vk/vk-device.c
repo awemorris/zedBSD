@@ -605,7 +605,7 @@ device_limits(
 	limits->maxDrawIndexedIndexValue = 0xffffffffU;
 	limits->maxDrawIndirectCount = 1U;
 	device_set_float(&limits->maxSamplerLodBias, DEVICE_F32_16);
-	device_set_float(&limits->maxSamplerAnisotropy, DEVICE_F32_ONE);
+	device_set_float(&limits->maxSamplerAnisotropy, DEVICE_F32_16);
 
 	/* Viewports. */
 	limits->maxViewports = 1U;
@@ -764,7 +764,10 @@ device_features2(
 	return 0;
 }
 
-/* A cleared record of the device's core features from the session's scratch; NULL when it is full. */
+/*
+ * A cleared record of the device's core features from the session's
+ * scratch, the anisotropic filter among them; NULL when it is full.
+ */
 static VkPhysicalDeviceFeatures *
 device_feature_record(
 	struct amdrdna_vk_session *session)
@@ -783,6 +786,7 @@ device_feature_record(
 	features->vertexPipelineStoresAndAtomics = VK_TRUE;
 	features->fragmentStoresAndAtomics = VK_TRUE;
 	features->occlusionQueryPrecise = VK_TRUE;
+	features->samplerAnisotropy = VK_TRUE;
 
 	/* Succeeded: the record lives until the command returns. */
 	return features;

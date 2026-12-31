@@ -331,7 +331,8 @@ gles_garbage_keep(
 	if (objects->buffer == VK_NULL_HANDLE && objects->image == VK_NULL_HANDLE && objects->view == VK_NULL_HANDLE &&
 	    objects->memory == VK_NULL_HANDLE && objects->pipeline == VK_NULL_HANDLE && objects->layout == VK_NULL_HANDLE &&
 	    objects->set_layout == VK_NULL_HANDLE && objects->modules[0] == VK_NULL_HANDLE && objects->modules[1] == VK_NULL_HANDLE &&
-	    objects->modules[2] == VK_NULL_HANDLE && objects->pass == VK_NULL_HANDLE && objects->framebuffer == VK_NULL_HANDLE)
+	    objects->modules[2] == VK_NULL_HANDLE && objects->pass == VK_NULL_HANDLE && objects->framebuffer == VK_NULL_HANDLE &&
+	    objects->sampler == VK_NULL_HANDLE)
 		return;
 
 	/* The entry; without it the objects are left as they are. */
@@ -363,6 +364,12 @@ gles_garbage_destroy(
 	kept = buffer_spare_keep(state, objects);
 	if (kept)
 		return;
+
+	/* A sampler the cache gave up no longer counts against the context's samplers. */
+	if (objects->sampler != VK_NULL_HANDLE) {
+		vkDestroySampler(device, objects->sampler, NULL);
+		state->sampler_waiting--;
+	}
 
 	/* Views before images, objects before their memory. */
 	if (objects->buffer_view != VK_NULL_HANDLE)
