@@ -44,6 +44,7 @@ cat > "$work/page.html" <<'HTML'
   #empty { height: 0; animation-timeline: view(50px); }
   #change { animation-timeline: scroll(); }
   #end { animation: k linear; animation-timeline: view(); animation-range: contain; }
+  #offset { position: relative; top: 20px; animation-timeline: view(); }
   #timed { animation: k linear 100s; }
 </style>
 <div class="scroller" id="s1"><div class="box" id="a"></div><div class="box" id="b"></div><div style="height: 420px"></div></div>
@@ -56,6 +57,7 @@ cat > "$work/page.html" <<'HTML'
 <div class="scroller" id="s9"><div class="box" id="still"></div></div>
 <div class="scroller" id="s10"><div class="box" id="empty"></div></div>
 <div class="scroller" id="s11"><div class="box" id="end"></div></div>
+<div class="scroller" id="s12"><div class="before"></div><div class="box" id="offset"></div><div class="after"></div></div>
 <div class="scroller" id="s6"><div class="box" id="idle"></div><div id="grow"></div></div>
 <div class="scroller" id="s7"><div class="box" id="held"></div><div class="tall"></div></div>
 <div class="scroller" id="s8"><div class="box" id="change"></div><div class="tall"></div></div>
@@ -93,6 +95,7 @@ function anim(id) { return $(id).getAnimations()[0]; }
 	$('s3').scrollTop = 170;
 	$('s4').scrollTop = 170;
 	$('s7').scrollTop = 100;
+	$('s12').scrollTop = 170;
 	await frame();
 
 	/* The timeline of scroll(): a ScrollTimeline of its own, the same object each time. */
@@ -140,6 +143,9 @@ function anim(id) { return $(id).getAnimations()[0]; }
 	/* view() on a scroller with no overflow: the subject's way is 140px, from 50px before the top; a way of no length is inactive. */
 	percent('view() without overflow', anim('still').currentTime, 35.714);
 	check('view() of no length', anim('empty').currentTime, null);
+
+	/* A relative offset moves the subject along its timeline: cover runs from 120px to 260px. */
+	percent('relative subject', anim('offset').currentTime, 35.714);
 
 	/* The end of a range where the scroller can go no further still shows the end, without fill. */
 	check('end at the limit', anim('end').effect.getComputedTiming().progress, 1);
@@ -236,10 +242,55 @@ HTML
 
 BROWSER_SCROLL_TIMELINE=on timeout 60 "$browser" --run --settle-ms=2000 "file://$work/page.html" > "$work/page.out" 2>&1
 
-if grep -q 'RESULT PASS' "$work/page.out"; then
-	echo "$name: PASS"
-	exit 0
+if ! grep -q 'RESULT PASS' "$work/page.out"; then
+	grep 'FAIL\|RESULT' "$work/page.out" | head -60
+	echo "$name: FAIL ($work)"
+	exit 1
 fi
-grep 'FAIL\|RESULT' "$work/page.out" | head -60
-echo "$name: FAIL ($work)"
-exit 1
+
+# An animation that moves its own subject (top of a relative box, 0 to 100px).
+# Scrolled to 170px: the frame reads 50 percent (top 50px), the layout puts the
+# subject there, and the one sample after it gives (170 - 150) / 140 = 14.286
+# percent.  Nothing measures again by itself or for a script's question, and
+# the page asks for no more updates: it lays out as often in 4s as in 1s.
+cat > "$work/moving.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>a subject its animation moves</title>
+<style>
+  body { margin: 0; }
+  .scroller { width: 100px; height: 100px; overflow: scroll; }
+  .before { height: 200px; }
+  .after { height: 300px; }
+  @keyframes m { from { top: 0px; } to { top: 100px; } }
+  #moving { position: relative; width: 10px; height: 40px; animation: m linear both; animation-timeline: view(); }
+</style>
+<div class="scroller" id="s"><div class="before"></div><div id="moving"></div><div class="after"></div></div>
+<script>
+function time() { return Math.round(document.getElementById('moving').getAnimations()[0].currentTime.value * 1000) / 1000; }
+setTimeout(function () { document.getElementById('s').scrollTop = 170; }, 100);
+setTimeout(function () {
+	var first = time();
+	setTimeout(function () {
+		var again = time();
+		console.log(first === 14.286 && again === 14.286 ? 'RESULT PASS' : 'FAIL moving subject: ' + first + ', ' + again);
+	}, 100);
+}, 500);
+</script>
+HTML
+
+short=
+for settle in 1000 4000; do
+	BROWSER_SCROLL_TIMELINE=on timeout 60 "$browser" --run --stats --settle-ms=$settle "file://$work/moving.html" > "$work/moving.out" 2> "$work/moving.err"
+	if ! grep -q 'RESULT PASS' "$work/moving.out"; then
+		grep 'FAIL\|RESULT' "$work/moving.out" | head -10
+		echo "$name: FAIL ($work)"
+		exit 1
+	fi
+	layouts=$(sed -n 's/.*STATS final .* layout\.count=\([0-9]*\).*/\1/p' "$work/moving.err")
+	if [ -z "$layouts" ] || { [ -n "$short" ] && [ "$layouts" != "$short" ]; }; then
+		echo "$name: FAIL (layouts: $short then $layouts)"
+		exit 1
+	fi
+	short=$layouts
+done
+echo "$name: PASS"
+exit 0

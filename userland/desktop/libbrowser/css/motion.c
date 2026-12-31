@@ -9638,12 +9638,17 @@ motion_record_note(
 }
 
 /*
- * Samples the scroll timelines of the clocks.  Before the frame's callbacks
- * (phase 0) one measured on this layout only reads where its scroller is,
- * another is measured again when the measure can; after a layout (phase 1)
- * one measured on an older layout is measured again, and takes a new sample
- * only when it had none or its range changed.  A clock whose values change
- * marks its element, and sets *relayout in phase 1.
+ * Samples the scroll timelines of the clocks.  A clock is measured on the
+ * layout (its scroller, range and a view's subject) once an update, after it
+ * (phase 1), when the layout is newer than the last measure, and takes a new
+ * sample only when those changed; so one that its own animation moves steps
+ * once an update and asks for no more.  Before the frame's callbacks (phase 0)
+ * only one with no sample yet or a new range is measured, another just reads
+ * where its scroller is.  After a layout a script forced (phase 2) one already
+ * sampled takes the new sample only when it runs along something else or
+ * starts or stops running, so that a script's questions do not step it.  A
+ * clock whose values change marks its element, and sets *relayout after a
+ * layout.
  */
 void
 css_motions_timelines_sample(
@@ -9675,6 +9680,8 @@ css_motions_timelines_sample(
 			if (state == NULL || clock->cancelled)
 				continue;
 			full = state->laid_serial != layout_serial;
+			if (phase == 0 && state->sampled && state->laid_serial != 0U)
+				full = 0;
 			if (phase != 0 && !full)
 				continue;
 			measured = *state;
@@ -9682,14 +9689,19 @@ css_motions_timelines_sample(
 			if (!measure(context, record->element, record->pseudo, &measured, full, &position))
 				continue;
 			measured.active = (measured.source != NULL || measured.document) && fabs(measured.range) > 0.01;
-			measured.laid_serial = layout_serial;
 
 			/* The attachment range, on what was measured. */
 			if (full) {
+				measured.laid_serial = layout_serial;
 				measured.range_start = css_timeline_edge(&measured, &measured.start, 0);
 				measured.range_end = css_timeline_edge(&measured, &measured.end, 1);
 			}
 			ranged = fabs(measured.range_start - state->range_start) > MOTION_SLACK || fabs(measured.range_end - state->range_end) > MOTION_SLACK;
+
+			/* A forced layout answers for what the clock runs along and whether it runs; the rest waits for the update. */
+			if (phase == 2 && state->sampled && state->laid_serial != 0U && measured.active == state->active &&
+			    measured.source == state->source && measured.document == state->document && measured.subject == state->subject)
+				continue;
 
 			/* Another scroller or subject is another timeline to a script. */
 			if (measured.source != state->source || measured.document != state->document || measured.subject != state->subject ||

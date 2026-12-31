@@ -4244,8 +4244,8 @@ struct css_motion_listed {
  * The scroll timelines: the clocks that run along one (css_motions_timelines),
  * whose owner hears each change of that count; the timeline an animation asks
  * for, after css_motions_animation_names; and the sample of them (phase 0
- * before the frame's callbacks, 1 after a layout, which sets *relayout when
- * one more layout is wanted).
+ * before the frame's callbacks, 1 after an update's layout, 2 after one a
+ * script forced; 1 and 2 set *relayout when one more layout is wanted).
  */
 unsigned css_motions_timelines(const struct css_motions *motions);
 void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);

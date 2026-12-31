@@ -68,7 +68,7 @@ struct page_timeline_definer {
  */
 struct page_timeline_place {
 	const struct layout_box *box;
-	/* Nonzero when the box is the element's: its own moves are the element's, and rect is not set. */
+	/* Nonzero when the box is the element's, and rect is not set. */
 	int own;
 	struct layout_rect rect;
 };
@@ -159,7 +159,7 @@ page_timelines_settle(
 	/* Only a page with a clock on a scroll timeline. */
 	if (page->window == NULL)
 		return 0;
-	relayout = page_timelines_settle_clocks(page);
+	relayout = page_timelines_settle_clocks(page, 1);
 
 	/* The timelines scripts hold are sampled on this layout too. */
 	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
@@ -169,12 +169,14 @@ page_timelines_settle(
 
 /*
  * Samples the clocks of the page's CSS animations on progress timelines after
- * a layout, one a script forced too (a script's question of an animation is
- * then answered from it).  Returns 1 when one more layout is wanted.
+ * a layout (phase 1), or after one a script forced (phase 2: only those not
+ * measured yet, so that a script's question is answered without measuring one
+ * a second time).  Returns 1 when one more layout is wanted.
  */
 int
 page_timelines_settle_clocks(
-	struct page *page)
+	struct page *page,
+	int phase)
 {
 	struct page_timeline_view view;
 	struct page_snap_view lent;
@@ -192,7 +194,7 @@ page_timelines_settle_clocks(
 	if (!borrowed)
 		return 0;
 	relayout = 0;
-	css_motions_timelines_sample(page->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
+	css_motions_timelines_sample(page->motions, phase, page_timeline_measure, &view, page->layout_serial, &relayout);
 	page_snap_return(page, &lent);
 	return relayout;
 }
@@ -883,18 +885,16 @@ page_timeline_edges(
 			return 0;
 	}
 
-	/* What moved it from where the layout places it: its own moves, then the transforms and sticky moves up to the scroller. */
+	/*
+	 * What moved it from where the layout places it: the transforms and sticky moves of its box and those above it up to
+	 * the scroller.  A relative offset is part of where it is placed.
+	 */
 	source = NULL;
 	if (!state->document)
 		source = page_timeline_box(view, &state->source->node);
 	moved_x = 0;
 	moved_y = 0;
-	up = place->box;
-	if (place->own) {
-		layout_flow_shift(up, &moved_x, &moved_y);
-		up = page_timeline_above(up);
-	}
-	for (; up != NULL; up = page_timeline_above(up)) {
+	for (up = place->box; up != NULL; up = page_timeline_above(up)) {
 		if (source != NULL && up->node == source->node && up->pseudo == CSS_PSEUDO_ELEMENT_NONE)
 			break;
 		moved_x += up->transform_dx + up->sticky_dx;

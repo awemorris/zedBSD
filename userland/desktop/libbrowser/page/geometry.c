@@ -3288,15 +3288,15 @@ page_css_animations(
 }
 
 /*
- * Samples the progress timelines of the CSS animations on the layout a script
- * forced (one new to it, or whose range or scroller changed; a scroll alone
- * waits for the next frame), laid out once more for what that changes.
+ * Samples, on the layout a script forced, the progress timelines of the CSS
+ * animations that have no sample yet or a new range (the others wait for the
+ * next frame), laid out once more for what that changes.
  */
 static void
 geometry_timelines_flush(
 	struct page *page)
 {
-	if (page->window != NULL && page_timelines_settle_clocks(page))
+	if (page->window != NULL && page_timelines_settle_clocks(page, 2))
 		(void)geometry_layout(page);
 }
 
