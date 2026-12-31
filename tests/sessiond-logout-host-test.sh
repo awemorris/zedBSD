@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and runs, from the top of the tree, the host test of the order of a
 # Log Out in sessiond: tests/sessiond-logout-host-test.c with sessiond's real
-# session.c, seat.c, sweep-rules.c and fallback-rules.c.
+# session.c, seat.c, sweep-rules.c, fallback-rules.c and the line reading of
+# main.c.
 #
 #   sh tests/sessiond-logout-host-test.sh [BUILD_DIR]
 #
@@ -30,8 +31,28 @@ out=$(cd "$out" && pwd) || exit 1
 TMPDIR=$out
 export TMPDIR
 
+# The line reading of main.c, cut out (main.c does not build on the host).
+MAIN=$sessiond/main.c OUT=$out/main-read.inc /usr/bin/python3 -I -c '
+import os, re
+s = open(os.environ["MAIN"]).read()
+parts = []
+for head, needed in (("static int\nmain_read_line(", False),
+                     ("int\nsessiond_read_line(", True),
+                     ("int\nsessiond_read_line_serving(", False)):
+    m = re.search(r"^" + re.escape(head) + r"\n.*?^}\n", s, re.S | re.M)
+    if m is None:
+        if needed:
+            raise SystemExit("definition not found: " + head)
+        continue
+    parts.append(m.group(0))
+text = ""
+if "main_read_line(" in "".join(parts):
+    text += "static int main_read_line(int descriptor, char *line, size_t size, int timeout_ms, int serve_seat);\n"
+open(os.environ["OUT"], "w").write(text + "\n".join(parts))
+' || { echo "FAIL (extract)"; exit 1; }
+
 flags="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -I. -I$out/include -I$sessiond -Iuserland/desktop/sessiond"
-sources="-DLOGOUT_SEAT_C=\"$sessiond/seat.c\" -DLOGOUT_SESSION_C=\"$sessiond/session.c\""
+sources="-DLOGOUT_SEAT_C=\"$sessiond/seat.c\" -DLOGOUT_SESSION_C=\"$sessiond/session.c\" -DLOGOUT_MAIN_C=\"$out/main-read.inc\""
 CC=${CC:-cc}
 
 # The included sources call the test's kill and fork, not the system's.
@@ -72,7 +93,7 @@ if ! timeout 90 sh -c '
 	bin=$1
 	dir=$2
 	status=0
-	for scenario in quick stubborn child twice chatter crash stopped left; do
+	for scenario in quick stubborn child twice chatter crash nostart stopped left; do
 		"$bin" "$scenario" "$dir" > "$dir/$scenario.log" 2>&1 || status=1
 		cat "$dir/$scenario.log"
 	done

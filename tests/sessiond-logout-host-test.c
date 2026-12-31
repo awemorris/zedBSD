@@ -144,6 +144,7 @@ int test_replaced_begin;
 #define chmod		test_chmod
 #include LOGOUT_SEAT_C
 #include LOGOUT_SESSION_C
+#include LOGOUT_MAIN_C
 #undef kill
 #undef fork
 #undef initgroups
@@ -378,54 +379,6 @@ sessiond_log(
 }
 
 int
-sessiond_read_line(
-	int descriptor,
-	char *line,
-	size_t size,
-	int timeout_ms)
-{
-	struct pollfd entry;
-	long long deadline;
-	long long left;
-	size_t used;
-	ssize_t count;
-	char byte;
-	int ready;
-
-	/* Byte after byte until the line ends. */
-	deadline = test_clock() + timeout_ms;
-	used = 0;
-	for (;;) {
-		left = deadline - test_clock();
-		if (left <= 0)
-			return 0;
-		entry.fd = descriptor;
-		entry.events = POLLIN;
-		entry.revents = 0;
-		ready = poll(&entry, 1, (int)left);
-		if (ready < 0 && errno == EINTR)
-			continue;
-		if (ready < 0)
-			return -1;
-		if (ready == 0)
-			return 0;
-		count = read(descriptor, &byte, 1U);
-		if (count < 0 && (errno == EINTR || errno == EAGAIN))
-			continue;
-		if (count <= 0)
-			return -1;
-		if (byte == '\n')
-			break;
-		if (used + 1U < size)
-			line[used++] = byte;
-	}
-
-	/* Succeeded: a whole line. */
-	line[used] = '\0';
-	return 1;
-}
-
-int
 sessiond_read_request(
 	int descriptor,
 	char *line,
@@ -501,6 +454,28 @@ sessiond_greeter_finish(
 {
 	daemon->greeter_pid = 0;
 	daemon->greeter_socket = -1;
+}
+
+void
+sessiond_greeter_leave(
+	struct sessiond *daemon)
+{
+	daemon->greeter_pid = 0;
+	daemon->greeter_socket = -1;
+}
+
+void
+sessiond_greeter_left_tick(
+	struct sessiond *daemon)
+{
+	(void)daemon;
+}
+
+void
+sessiond_greeter_left_finish(
+	struct sessiond *daemon)
+{
+	(void)daemon;
 }
 
 void
@@ -1036,6 +1011,11 @@ test_scenario(
 		test_stop_first_sweeper = 1;
 		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\n%sexit 0\n", head_text, logout, child_text);
 	}
+	error = strcmp(name, "nostart");
+	if (error == 0) {
+		/* Never READY: the socket is closed before a process that stays is started. */
+		(void)snprintf(body, sizeof(body), "#!/bin/sh\nexec 3>&-\n%sexit 9\n", child_text);
+	}
 	error = strcmp(name, "left");
 	if (error == 0) {
 		test_report_left = 1;
@@ -1061,6 +1041,21 @@ test_scenario(
 	started = test_clock();
 	(void)sessiond_session_run(&daemon, &account);
 	total = test_clock() - started;
+
+	/*
+	 * A session that did not start: sessiond starts the next greeter only
+	 * once the session's run has returned, so what is left of it must be
+	 * gone by now, before that greeter asks for its input.
+	 */
+	error = strcmp(name, "nostart");
+	if (error == 0) {
+		int probe;
+
+		probe = test_session > 1 ? kill(-test_session, 0) : 0;
+		test_check(probe != 0, name, "no process of the session is left when the run returns");
+		error = sessiond_greeter_prepare(&daemon);
+		test_check(error == 0, name, "the next greeter asks for its input");
+	}
 	test_answer_greeter();
 
 	/* No process of the session stays behind. */
@@ -1071,7 +1066,8 @@ test_scenario(
 	test_check(!test_shared->refused, name, "no kill was refused");
 	test_seen.waited = test_logged("SEAT waiting=");
 	printf("    %s: total %lld ms, hand-over %lld ms, answer %lld ms\n", name, total,
-	    test_seen.go_ms - test_seen.prepared_ms, test_seen.answered_ms - test_seen.prepared_ms);
+	    test_seen.go_ms != 0 ? test_seen.go_ms - test_seen.prepared_ms : 0LL,
+	    test_seen.answered_ms - test_seen.prepared_ms);
 
 	/* What each scenario must show. */
 	error = strcmp(name, "crash");
@@ -1085,6 +1081,14 @@ test_scenario(
 	test_check(test_seen.prepares == 1, name, "one greeter is started");
 	test_check(test_seen.answered, name, "the greeter's request is answered");
 	test_check(!test_seen.alive_at_answer, name, "no process of the session is left at the answer");
+
+	error = strcmp(name, "nostart");
+	if (error == 0) {
+		test_check(daemon.session_crashed == 1, name, "the session crashed");
+		test_check(!test_seen.waited, name, "the seat never waits");
+		test_check(test_logged("gone=1"), name, "the sweep confirms");
+		test_check(total <= 5000, name, "over within 5 s");
+	}
 
 	error = strcmp(name, "quick");
 	if (error == 0) {
