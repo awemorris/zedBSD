@@ -169,6 +169,14 @@ msg	Operation not supported	不支持此操作
 msg	File exists	文件已存在
 # userland/desktop/locale/installer.keys:95
 msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	该磁盘分区表的两个副本中有一个已损坏。可在终端中用“diskpart repair”修复。
+# userland/desktop/locale/installer.keys:97
+msg	The security chip did not answer. Choose a PIN instead.	安全芯片没有响应。请改为设置 PIN。
+# userland/desktop/locale/installer.keys:98
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	另一个系统锁定了安全芯片，因此无法使用 Secure PIN。
+# userland/desktop/locale/installer.keys:99
+msg	This security chip cannot hold a Secure PIN.	此安全芯片无法保存 Secure PIN。
+# userland/desktop/locale/installer.keys:100
+msg	The security chip takes no new PIN for now. Choose a PIN instead.	安全芯片暂时不接受新的 PIN。请改为设置 PIN。
 # userland/desktop/installer/flow.c:164, userland/desktop/installer/flow.c:179, userland/desktop/installer/flow.c:1262
 msg	The installer's helper did not answer.	安装程序助手未响应。
 # userland/desktop/installer/flow.c:195
@@ -251,6 +259,8 @@ msg	Restart	重启
 msg	Back	返回
 # userland/desktop/installer/screens.c:334
 msg	Next	下一步
+# userland/desktop/installer/screens.c:444
+msg	I Wrote It Down	我已记下
 # userland/desktop/installer/screens.c:478
 msg	Cancel the installation?	取消安装？
 # userland/desktop/installer/screens.c:479
@@ -413,6 +423,8 @@ msg	Computer's name	计算机名
 msg	Log in automatically	自动登录
 # userland/desktop/installer/screens.c:1887
 msg	The user is an administrator of the installed system (the wheel group).	该用户是所安装系统的管理员（wheel 组）。
+# userland/desktop/installer/screens.c:2057
+msg	Setting up the security chip. This can take a few seconds...	正在设置安全芯片，可能需要几秒钟...
 # userland/desktop/installer/screens.c:1949
 msg	New PIN	新 PIN
 # userland/desktop/installer/screens.c:1952
@@ -423,6 +435,16 @@ msg	Type it once more.	请再输入一次。
 msg	Use four to six digits.	请使用 4 到 6 位数字。
 # userland/desktop/installer/screens.c:1991
 msg	The two do not match. Choose again.	两次输入不一致，请重新设置。
+# userland/desktop/installer/screens.c:2178, userland/desktop/installer/screens.c:2179
+msg	Use a PIN Instead	改用 PIN
+# userland/desktop/installer/screens.c:2266
+msg	A recovery code comes next. SSH and the text screen take no password.	接下来会显示恢复代码。SSH 和文本界面无法用密码登录。
+# userland/desktop/installer/screens.c:2271
+msg	Go without a password	不使用密码
+# userland/desktop/installer/screens.c:2278
+msg	It also works for SSH and the text screen.	也可用于 SSH 和文本界面。
+# userland/desktop/installer/screens.c:2281
+msg	Choose a password	设置密码
 # userland/desktop/installer/screens.c:2095, userland/desktop/installer/screens.c:2637
 msg	Password	密码
 # userland/desktop/installer/screens.c:2095
@@ -445,12 +467,18 @@ msg	Loader	引导加载程序
 msg	logs in automatically	自动登录
 # userland/desktop/installer/screens.c:2234, userland/desktop/installer/screens.c:2629
 msg	User	用户
+# userland/desktop/installer/screens.c:2531
+msg	Secure PIN and a password	Secure PIN 和密码
+# userland/desktop/installer/screens.c:2533
+msg	Secure PIN, no password	Secure PIN，无密码
 # userland/desktop/installer/screens.c:2235
 msg	Sign-in	登录方式
 # userland/desktop/installer/screens.c:2235
 msg	PIN and a password	PIN 和密码
 # userland/desktop/installer/screens.c:2236
 msg	Root	root
+# userland/desktop/installer/screens.c:2539
+msg	Locked.	已锁定。
 # userland/desktop/installer/screens.c:2236
 msg	Locked. Use sudo.	已锁定。请使用 sudo。
 # userland/desktop/installer/screens.c:2243
@@ -500,7 +528,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2567
 msg	Start the installed system	启动已安装的系统
 # userland/desktop/installer/screens.c:2570
-msg	Log in as {1} with the PIN or the password you chose.	使用您设置的 PIN 或密码以 {1} 登录。
+msg	Log in as {1} the way you chose.	使用您选择的方式以 {1} 登录。
 # userland/desktop/installer/screens.c:2574
 msg	Remove the drive this system started from	请移除启动本系统的驱动器
 # userland/desktop/installer/screens.c:2575
@@ -535,8 +563,18 @@ msg	The user and the computer's name	用户与计算机名
 msg	Choose a PIN	设置 PIN
 # userland/desktop/installer/screens.c:2634
 msg	Four to six digits to sign in with.	用于登录的 4 到 6 位数字。
+# userland/desktop/installer/screens.c:2943
+msg	Choose a Secure PIN	设置 Secure PIN
+# userland/desktop/installer/screens.c:2944
+msg	Four to six digits to sign in with. This computer's security chip protects them.	用于登录的 4 到 6 位数字，由本机的安全芯片保护。
 # userland/desktop/installer/screens.c:2638
 msg	For SSH, the text screen, and when the PIN cannot be used.	用于 SSH、文本界面以及无法使用 PIN 时。
+# userland/desktop/installer/screens.c:2951
+msg	With the Secure PIN, a password is not required.	使用 Secure PIN 时，可以不设密码。
+# userland/desktop/installer/screens.c:2954
+msg	Your recovery code	您的恢复代码
+# userland/desktop/installer/screens.c:2955
+msg	Write this code down. It is the only way in when the security chip stops working, and it is not shown again.	请记下此代码。当安全芯片无法工作时，它是唯一的进入方式，且不会再次显示。
 # userland/desktop/installer/screens.c:2641
 msg	Confirm	确认
 # userland/desktop/installer/screens.c:2642

@@ -350,6 +350,7 @@ static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, 
 static int gpu_stage_fill(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, struct gpu_instance *instance);
 static int gpu_stage_video(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static int gpu_stage_planes(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *outcome);
+static void gpu_turn_quad(const struct paint_video_planes *planes, const struct gpu_image_box *box, struct paint_video_quad *quad);
 static int gpu_level_video(struct gpu_level *level, size_t index, size_t quad);
 static int gpu_stage_layer(struct gpu_stager *stager, size_t index, size_t end, const struct paint_item *group, layout_unit group_scroll, int *outcome);
 static void gpu_jobs_release(struct paint_gpu *gpu);
@@ -5148,6 +5149,8 @@ gpu_stage_planes(
 	size_t entry;
 	size_t number;
 	size_t index;
+	uint32_t shown_width;
+	uint32_t shown_height;
 	int rounded;
 	int corner;
 	int given;
@@ -5160,13 +5163,24 @@ gpu_stage_planes(
 	video = level->video;
 	if (video == NULL || video->planes == NULL || item->layer == 0U || gpu->draw_mode == PAINT_DRAW_VIDEO_RGB)
 		return 0;
+
+	/* Asks for the planes; a member the layer does not know is 0 (not turned). */
+	memset(&planes, 0, sizeof(planes));
 	given = video->planes(video->picture_context, item->layer, &planes);
 	if (!given)
 		return 0;
 
+	/* The size the picture is shown at: its sides exchanged by a quarter turn or three. */
+	shown_width = planes.width;
+	shown_height = planes.height;
+	if ((planes.turn & 1U) != 0U) {
+		shown_width = planes.height;
+		shown_height = planes.width;
+	}
+
 	/* Where the picture is drawn, as an image would be; a video outside its clip or the target draws nothing. */
 	*outcome = GPU_PLANES_DONE;
-	visible = gpu_image_box(item, scroll_y, level->extent, clip, (int)planes.width, (int)planes.height, &box);
+	visible = gpu_image_box(item, scroll_y, level->extent, clip, (int)shown_width, (int)shown_height, &box);
 	if (!visible)
 		return 0;
 
@@ -5204,6 +5218,7 @@ gpu_stage_planes(
 	memcpy(quad.radius, instance.radius_x, sizeof(quad.radius));
 	quad.opacity = instance.color[3];
 	quad.round = rounded;
+	gpu_turn_quad(&planes, &box, &quad);
 	error = video_gpu_quad(gpu, &quad, &number);
 	if (error != 0)
 		return error;
@@ -5219,6 +5234,71 @@ gpu_stage_planes(
 
 	/* Succeeded: the video is staged. */
 	return 0;
+}
+
+/*
+ * Turns a video's quad so that the shader reads its planes, stored as the
+ * stream has them, as the picture is shown.  box is the shown picture's: its
+ * uncut left and top with its texels to a pixel.  The quad's source then says
+ * where the stored picture's first texel is in the target and its texels to a
+ * pixel along each stored axis, negative where that axis runs backwards.
+ */
+static void
+gpu_turn_quad(
+	const struct paint_video_planes *planes,
+	const struct gpu_image_box *box,
+	struct paint_video_quad *quad)
+{
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float across;
+	float down;
+
+	/* A picture that is not turned is read as the box says. */
+	if (planes->turn == 0U)
+		return;
+
+	/* The shown picture's edges in the target and its texels to a pixel. */
+	left = box->source[0];
+	top = box->source[1];
+	across = box->source[2];
+	down = box->source[3];
+	if ((planes->turn & 1U) != 0U) {
+		right = left + (float)planes->height / across;
+		bottom = top + (float)planes->width / down;
+	} else {
+		right = left + (float)planes->width / across;
+		bottom = top + (float)planes->height / down;
+	}
+
+	/* The shown corner of the stored picture's first texel, and the directions its rows and columns run from it. */
+	switch (planes->turn) {
+	case 1U:
+		/* From the top right: the stored rows run down, one after another to the left. */
+		quad->source[0] = top;
+		quad->source[1] = right;
+		quad->source[2] = down;
+		quad->source[3] = -across;
+		quad->swapped = 1;
+		break;
+	case 2U:
+		/* From the bottom right: both run backwards. */
+		quad->source[0] = right;
+		quad->source[1] = bottom;
+		quad->source[2] = -across;
+		quad->source[3] = -down;
+		break;
+	default:
+		/* From the bottom left: the stored rows run up, one after another to the right. */
+		quad->source[0] = bottom;
+		quad->source[1] = left;
+		quad->source[2] = -down;
+		quad->source[3] = across;
+		quad->swapped = 1;
+		break;
+	}
 }
 
 /* Stages a rectangle, unless it is outside the target. */

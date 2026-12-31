@@ -96,6 +96,7 @@ struct media_frame {
 	const struct media_decoder_ops *ops;
 	void *picture;
 	unsigned refs;
+	unsigned turn;	/* quarter turns clockwise from the back end's picture to the one shown, its track's */
 };
 
 /*

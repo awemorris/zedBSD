@@ -90,6 +90,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-raw.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-memory.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-number.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-float.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \
@@ -448,6 +449,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/download.c \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
+	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \

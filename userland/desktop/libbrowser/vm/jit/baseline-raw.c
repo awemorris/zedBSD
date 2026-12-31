@@ -10,8 +10,8 @@
  * templates of the moves, the constants, the branches, the plain integer
  * operations, the comparisons, the choices and the references' own (those of
  * the integers' multiplications, divisions, rotations and i64 shifts are
- * baseline-raw-number.c's, those of the memory and of the globals
- * baseline-raw-memory.c's), the step of every other instruction, which the
+ * baseline-raw-number.c's, those of floating point baseline-raw-float.c's,
+ * those of the memory and of the globals baseline-raw-memory.c's), the step of every other instruction, which the
  * interpreter's own code runs (vm_raw_one), and the two functions the machine
  * code calls for it.
  *
@@ -151,10 +151,12 @@ vm_jit_raw_template(
 		raw_branch_i32(bl, pc, op);
 		break;
 	default:
-		/* The plain integer operations and the references' own, else the other numbers', else the memory's and the globals'. */
+		/* The plain integer operations and the references' own, else the other numbers', else floating point's, else the memory's and the globals'. */
 		result = raw_integer(bl, op);
 		if (result == VM_JIT_BL_STEP)
 			result = vm_jit_raw_number(bl, pc, op);
+		if (result == VM_JIT_BL_STEP)
+			result = vm_jit_raw_float(bl, pc, op);
 		if (result == VM_JIT_BL_STEP)
 			result = vm_jit_raw_memory(bl, pc, op);
 		return result;

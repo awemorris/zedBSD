@@ -380,13 +380,20 @@ webgl_blend_color(
 	if (lost)
 		return;
 
-	context->state.blend_color[0] = red;
-	context->state.blend_color[1] = green;
-	context->state.blend_color[2] = blue;
-	context->state.blend_color[3] = alpha;
+	/* Each part is held to 0..1 and kept that way, as getParameter gives it back. */
+	context->state.blend_color[0] = state_clamp(red);
+	context->state.blend_color[1] = state_clamp(green);
+	context->state.blend_color[2] = state_clamp(blue);
+	context->state.blend_color[3] = state_clamp(alpha);
+
+	/* OpenGL ES gets the same colour. */
 	ready = state_ready(context);
-	if (ready)
-		glBlendColor(red, green, blue, alpha);
+	if (ready) {
+		glBlendColor(context->state.blend_color[0],
+			     context->state.blend_color[1],
+			     context->state.blend_color[2],
+			     context->state.blend_color[3]);
+	}
 }
 
 /*

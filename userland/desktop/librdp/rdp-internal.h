@@ -195,6 +195,8 @@ struct rdp_mcs_connect_info {
 	uint16_t io_channel;
 	uint16_t drdynvc_channel;
 	int has_drdynvc;
+	uint16_t cliprdr_channel;	/* The ID the server gives the clipboard's channel. */
+	int has_cliprdr;
 	int has_client_requested_protocols;
 	uint32_t client_requested_protocols;
 	uint16_t static_ids[RDP_STATIC_CHANNELS];	/* The server's channel IDs, in the order asked. */

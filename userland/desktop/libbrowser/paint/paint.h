@@ -686,7 +686,8 @@ struct paint_video_layer {
  * (height + 1) / 2 rows of (width + 1) / 2 pairs (Cb, then Cr), both pitch
  * bytes apart.  colour is PAINT_VIDEO_*.  serial tells one picture from
  * another (no bitmap has it either); the pointers live until the drawing
- * ends.
+ * ends.  The planes are stored as the stream has them and shown turned by
+ * turn quarter turns clockwise (0 to 3).
  */
 struct paint_video_planes {
 	const uint8_t *luma;
@@ -697,6 +698,7 @@ struct paint_video_planes {
 	int colour;
 	int full_range;
 	uint64_t serial;
+	unsigned turn;
 };
 
 /*

@@ -16,7 +16,9 @@ INSTALLER_SOURCES := \
 	userland/desktop/installer/flow.c \
 	userland/desktop/installer/screens.c \
 	userland/desktop/artwork/mark.c \
-	userland/base/passkey/request.c
+	userland/base/common/account.c \
+	userland/base/passkey/request.c \
+	userland/base/passkey/recovery.c
 
 # The installer's helper in /usr/libexec/, root's alone (the installer, run as root, starts it).
 INSTALLER_HELPER_SOURCES := \

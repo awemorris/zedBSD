@@ -14,6 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The largest side a turned software picture is scaled to. */
+#define APP_TURN_SIDE_MAX 8192
+
 /* One application decoder retains its track so a deferred first-packet profile refusal can open the optional fallback. */
 struct app_decoder {
 	struct media_decoder *native;
@@ -23,18 +26,28 @@ struct app_decoder {
 	unsigned accepted;
 };
 
-/* One application frame retains either a public native CPU picture or an optional software frame independently of decoder close. */
+/*
+ * One application frame retains either a public native CPU picture or an optional software frame independently of decoder close.
+ * turn is the track's, for a software frame, which this module turns; libmedia turns a native one itself.
+ */
 struct app_frame {
 	struct media_frame *native;
 	void *fallback;
+	unsigned turn;
 };
 
-/* A presentation scaler can be reused across backend switches but owns only the backend-specific scaler state. */
+/*
+ * A presentation scaler can be reused across backend switches but owns only the backend-specific scaler state, and the room a
+ * turned software picture is scaled into as it is stored (turned_pixels of them, grown as needed).
+ */
 struct app_scaler {
 	struct media_scaler *native;
 	void *fallback;
+	uint32_t *turned;
+	size_t turned_pixels;
 };
 
+static int app_scale_turned(const struct app_frame *frame, struct app_scaler *context, uint32_t *pixels, size_t stride, int width, int height);
 static int app_fallback_open(struct app_decoder *decoder, int native_problem);
 static int app_fallback_problem(int problem);
 
@@ -241,6 +254,7 @@ app_decoder_picture(
 	frame = calloc(1U, sizeof(*frame));
 	if (frame == NULL)
 		return NULL;
+	frame->turn = decoder->track.turn;
 	if (decoder->native != NULL) {
 		frame->native = media_decoder_picture(decoder->native);
 		if (frame->native == NULL) {
@@ -399,7 +413,7 @@ app_frame_free(
 }
 
 /*
- * Reports the decoded visible picture size.
+ * Reports the decoded visible picture size as it is shown.
  */
 void
 app_frame_size(
@@ -407,11 +421,21 @@ app_frame_size(
 	int *width,
 	int *height)
 {
+	int stored;
+
 	/* Dimensions come from the decoded picture rather than potentially stale container metadata. */
-	if (frame->native != NULL)
+	if (frame->native != NULL) {
 		media_frame_size(frame->native, width, height);
-	else
-		app_avcodec_ops.picture_size(frame->fallback, width, height);
+		return;
+	}
+	app_avcodec_ops.picture_size(frame->fallback, width, height);
+
+	/* A software picture turned on its side is shown with its sides exchanged. */
+	if ((frame->turn & 1U) != 0U) {
+		stored = *width;
+		*width = *height;
+		*height = stored;
+	}
 }
 
 /*
@@ -479,9 +503,11 @@ app_frame_scale(
 		*scaler = context;
 	}
 
-	/* Choose scaling from the backend which owns this retained picture. */
+	/* Choose scaling from the backend which owns this retained picture; a turned software picture is turned here. */
 	if (frame->native != NULL)
 		error = media_frame_scale(frame->native, &context->native, pixels, stride, width, height);
+	else if (frame->turn != 0U)
+		error = app_scale_turned(frame, context, pixels, stride, width, height);
 	else
 		error = app_avcodec_ops.picture_scale(frame->fallback, &context->fallback, pixels, stride, width, height);
 	if (error != 0)
@@ -505,6 +531,7 @@ app_scaler_free(
 		media_scaler_free(scaler->native);
 	if (scaler->fallback != NULL)
 		app_avcodec_ops.scaler_free(scaler->fallback);
+	free(scaler->turned);
 	free(scaler);
 }
 
@@ -524,6 +551,65 @@ app_codec_log(
 	(void)vfprintf(stderr, format, arguments);
 	va_end(arguments);
 	(void)fputc('\n', stderr);
+}
+
+/*
+ * Scales a turned software picture: as it is stored into the scaler's room,
+ * then turned into the caller's pixels.  Returns 0, EINVAL for a size or
+ * rows it cannot write (nothing is written), ENOMEM, or the codec's error.
+ */
+static int
+app_scale_turned(
+	const struct app_frame *frame,
+	struct app_scaler *context,
+	uint32_t *pixels,
+	size_t stride,
+	int width,
+	int height)
+{
+	uint32_t *grown;
+	size_t needed;
+	int stored_width;
+	int stored_height;
+	int error;
+
+	/* Refuses a size outside what is scaled, and rows shorter than the picture. */
+	if (width < 1 || width > APP_TURN_SIDE_MAX)
+		return EINVAL;
+	if (height < 1 || height > APP_TURN_SIDE_MAX)
+		return EINVAL;
+	if (stride < (size_t)width * sizeof(pixels[0]))
+		return EINVAL;
+
+	/* The size the stored picture is scaled to: the sides exchanged by a quarter turn or three. */
+	stored_width = width;
+	stored_height = height;
+	if ((frame->turn & 1U) != 0U) {
+		stored_width = height;
+		stored_height = width;
+	}
+
+	/* Grows the room for the stored picture when this one is larger. */
+	needed = (size_t)stored_width * (size_t)stored_height;
+	if (needed > context->turned_pixels) {
+		grown = realloc(context->turned, needed * sizeof(grown[0]));
+		if (grown == NULL)
+			return ENOMEM;
+		context->turned = grown;
+		context->turned_pixels = needed;
+	}
+
+	/* The codec scales the picture as it is stored. */
+	error = app_avcodec_ops.picture_scale(frame->fallback, &context->fallback, context->turned, (size_t)stored_width * sizeof(pixels[0]),
+					      stored_width, stored_height);
+	if (error != 0)
+		return error;
+
+	/* Turned into the caller's pixels. */
+	media_frame_turn_pixels(context->turned, stored_width, stored_height, frame->turn, pixels, stride);
+
+	/* Succeeded: the pixels hold the picture turned. */
+	return 0;
 }
 
 /* Select the exact class of native refusal eligible for an optional application codec. */

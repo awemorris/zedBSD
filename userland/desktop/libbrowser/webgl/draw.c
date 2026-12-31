@@ -348,11 +348,17 @@ draw_check_stencil(
 	uint32_t front;
 	uint32_t back;
 	int tested;
+	int stencil;
 	int alike;
 
 	/* Without a stencil test nothing matters. */
 	tested = webgl_state_stencil_tested(context);
 	if (!tested)
+		return 1;
+
+	/* Nor without a stencil for the test to read. */
+	stencil = webgl_framebuffer_has_stencil(context);
+	if (!stencil)
 		return 1;
 
 	/* The write mask, the value mask and the reference of a face, in the bits the buffer has. */
