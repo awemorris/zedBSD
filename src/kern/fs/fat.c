@@ -512,6 +512,7 @@ static int fat_engine_flush_as(struct fat_mount_state *filesystem, uint64_t owne
 static int fat_disk_sync(struct fat_mount_state *state);
 static void fat_sync_judge(struct fat_mount_state *state, uint64_t started);
 static void fat_stop_locked(struct fat_mount_state *state, const char *reason, int error);
+static int fat_stopped(struct mount *mountp);
 static void fat_stop_writing(struct mount *mountp, const char *reason, int error);
 static int fat_sectors_write(struct fat_mount_state *state, uint32_t lba, uint32_t count, const void *buffer, uint64_t owner);
 static int fat_engine_forget_range(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count);
@@ -981,6 +982,7 @@ const struct filesystem_type fat_filesystem_type = {
 	.mount = fat_mount_impl,
 	.sync = fat_sync_mount,
 	.stop = fat_stop_writing,
+	.stopped = fat_stopped,
 	.statvfs = fat_statvfs,
 	.prepare_unmount_revoked = fat_prepare_unmount_revoked,
 	.commit_unmount_revoked = fat_commit_unmount_revoked,
@@ -1626,6 +1628,34 @@ fat_stop_locked(
 		  reason,
 		  error);
 	state->read_only = 1;
+}
+
+/* Tells whether a volume mounted to be written has stopped taking writes. */
+static int
+fat_stopped(
+	struct mount *mountp)
+{
+	struct fat_mount_state *state;
+	int stopped;
+
+	/* Takes the mount state this call runs against. */
+	state = fat_mount_state(mountp);
+	if (state == NULL)
+		return 0;
+
+	/* A read-only mount never took writes. */
+	if ((mountp->m_flags & MOUNT_READ_ONLY) != 0)
+		return 0;
+
+	/* Reads the state under its lock. */
+	stopped = 0;
+	mutex_lock(&state->lock);
+	if (state->read_only)
+		stopped = 1;
+	mutex_unlock(&state->lock);
+
+	/* Reports what was read. */
+	return stopped;
 }
 
 /* Stops the volume for a caller that holds none of its locks. */
@@ -13214,6 +13244,7 @@ fat_sync_volume(
 	uint64_t started;
 	uint8_t dirty;
 	int due;
+	int quiet;
 	int error;
 
 	/* A mount this driver did not make has no state. */
@@ -13280,7 +13311,12 @@ fat_sync_volume(
 	/* The cached sector and the disk are flushed in turn. */
 	if (error == 0)
 		error = fat_engine_flush(state);
-	if (error == 0)
+
+	/* The unmount of a stopped volume flushes the disk itself, once. */
+	quiet = 0;
+	if (state->read_only && mountp->m_unmount_last != 0)
+		quiet = 1;
+	if (error == 0 && !quiet)
 		error = fat_disk_sync(state);
 
 	/* A write of the volume's own that failed its last try stops it. */
@@ -13305,6 +13341,12 @@ fat_sync_volume(
 			state->lost_count++;
 		}
 		error = 0;
+	}
+
+	/* An unmount that has already told of the stop tells of no loss again. */
+	if (quiet) {
+		state->lost_synced = state->lost_count;
+		state->content_error = 0;
 	}
 
 	/* A sync that otherwise succeeded tells of a loss once. */

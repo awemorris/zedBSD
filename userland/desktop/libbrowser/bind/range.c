@@ -300,6 +300,45 @@ bind_range_points(
 	return 1;
 }
 
+/*
+ * Makes a live Range of the window's document between two points of it, both
+ * in the document, as the engine marks text of its own.
+ */
+int
+bind_range_between(
+	struct bind_window *window,
+	struct dom_node *start,
+	uint32_t start_offset,
+	struct dom_node *end,
+	uint32_t end_offset,
+	vm_value *result)
+{
+	struct range_state *state;
+	struct range_point from;
+	struct range_point to;
+	struct vm_object *wrapper;
+	int status;
+
+	/* A Range as new Range() makes one, then its two points together. */
+	status = range_create(window->realm, window->document, result);
+	if (status != 0)
+		return status;
+	wrapper = vm_object_of(*result);
+	state = (struct range_state *)vm_value_as_cell(wrapper->internal);
+	memset(&from, 0, sizeof(from));
+	from.node = start;
+	from.offset = start_offset;
+	memset(&to, 0, sizeof(to));
+	to.node = end;
+	to.offset = end_offset;
+	status = range_commit(state, from, to);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Range covers the text. */
+	return 0;
+}
+
 /* Tells whether the Range a wrapper object holds covers anything of a node (a collapsed one covers nothing, and one of another tree none of the node). */
 int
 bind_range_meets(

@@ -36,6 +36,7 @@
 
 struct webgpu_compute_pipeline;
 struct webgpu_group;
+struct webgpu_pass_record;
 
 /* Where an encoder, a pass or a bundle encoder is in its life. */
 enum webgpu_recorder_state {
@@ -64,7 +65,24 @@ enum webgpu_step_kind {
 	WEBGPU_STEP_COPY_TEXTURE_BUFFER,
 	WEBGPU_STEP_COPY_TEXTURE,
 	WEBGPU_STEP_RESOLVE_QUERIES,
-	WEBGPU_STEP_DISPATCH
+	WEBGPU_STEP_DISPATCH,
+	WEBGPU_STEP_BEGIN_RENDER,
+	WEBGPU_STEP_END_RENDER,
+	WEBGPU_STEP_SET_VIEWPORT,
+	WEBGPU_STEP_SET_SCISSOR,
+	WEBGPU_STEP_SET_BLEND_CONSTANT,
+	WEBGPU_STEP_SET_STENCIL_REFERENCE,
+	WEBGPU_STEP_BEGIN_OCCLUSION,
+	WEBGPU_STEP_END_OCCLUSION,
+	WEBGPU_STEP_SET_PIPELINE,
+	WEBGPU_STEP_SET_GROUP,
+	WEBGPU_STEP_SET_VERTEX,
+	WEBGPU_STEP_SET_INDEX,
+	WEBGPU_STEP_DRAW,
+	WEBGPU_STEP_DRAW_INDEXED,
+	WEBGPU_STEP_DRAW_INDIRECT,
+	WEBGPU_STEP_DRAW_INDEXED_INDIRECT,
+	WEBGPU_STEP_EXECUTE_BUNDLE
 };
 
 /*
@@ -106,6 +124,42 @@ struct webgpu_step {
 			struct webgpu_buffer *indirect;
 			uint64_t offset;		/* of the counts in indirect */
 		} dispatch;
+		struct {
+			struct webgpu_pass_record *record;	/* of render-pass.h; the list frees it and its scope */
+		} begin_render;
+		struct {
+			float x, y, width, height, min_depth, max_depth;
+		} viewport;
+		struct {
+			uint32_t x, y, width, height;
+		} scissor;
+		struct {
+			double color[4];
+		} blend;
+		uint32_t reference;		/* of the stencil */
+		uint32_t query;			/* the occlusion query that begins or ends */
+		struct webgpu_render_pipeline *pipeline;	/* of SET_PIPELINE */
+		struct {
+			struct webgpu_group *group;	/* NULL clears the slot */
+			uint32_t index;
+			uint32_t offsets, count;	/* the dynamic offsets in the words */
+		} group;
+		struct {
+			struct webgpu_buffer *buffer;	/* NULL clears a vertex slot */
+			uint64_t offset, size;		/* the part that is read */
+			uint32_t slot;			/* of SET_VERTEX */
+			uint8_t wide;			/* of SET_INDEX: the indices are 32 bits */
+		} part;
+		struct {
+			uint32_t count, instances;	/* vertices or indices, and instances */
+			uint32_t first, first_instance;
+			int32_t base_vertex;		/* of DRAW_INDEXED */
+		} draw;
+		struct {
+			struct webgpu_buffer *buffer;
+			uint64_t offset;		/* of the values the GPU reads */
+		} indirect;
+		struct webgpu_bundle *bundle;	/* of draw.h; its list sets all it draws with */
 	} u;
 };
 
@@ -146,6 +200,7 @@ void webgpu_recorder_marker(struct webgpu_recorder *recorder);
 
 /* A list of commands (encoder.c). */
 void webgpu_steps_init(struct webgpu_steps *steps, uint64_t id);
+void webgpu_pass_record_free(struct webgpu_pass_record *record);
 void webgpu_steps_release(struct webgpu_steps *steps);
 int webgpu_steps_use(struct webgpu_steps *steps, struct webgpu_object *object);
 int webgpu_steps_add(struct webgpu_steps *steps, const struct webgpu_step *step);

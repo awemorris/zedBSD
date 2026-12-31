@@ -47,6 +47,7 @@
 		zegl_frame_flush;
 		zegl_frame_leave_pass;
 		zegl_frame_pass;
+		zegl_frame_prelude;
 		zegl_frame_submit;
 		zegl_retire;
 		zegl_submission_done;

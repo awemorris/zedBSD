@@ -29,8 +29,19 @@ Pinned registry inputs:
     `vk_video/vulkan_video_codec_h264std_encode.h`,
     `vk_video/vulkan_video_codec_h265std.h`,
     `vk_video/vulkan_video_codec_h265std_decode.h`.
+- Khronos Vulkan-Headers `v1.4.317` `registry/vk.xml`
+  - URL: `https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/v1.4.317/registry/vk.xml`
+  - SHA-256: `2981b59a274eaa85adcb7deeeea52dae6af73c1f913e01e52f9ca62bf20bfc81`
+  - Copyright 2015–2025 The Khronos Group Inc.; license selected: MIT (`LICENSE-API`).
+  - Generates: the `VK_KHR_video_decode_vp9` block of `vulkan_video.h`.
+- Khronos Vulkan-Headers `v1.4.317` `registry/video.xml`
+  - URL: `https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/v1.4.317/registry/video.xml`
+  - SHA-256: `6c2e54f08665e38101caeca53d95032657bb0f722c85693d8c406c14388114b4`
+  - Copyright 2021–2025 The Khronos Group Inc.; license selected: MIT (`LICENSE-API`).
+  - Generates: `vk_video/vulkan_video_codec_vp9std.h`,
+    `vk_video/vulkan_video_codec_vp9std_decode.h`.
 
-All 13 generated headers carry the zedBSD copyright block (Zlib for the zedBSD
+All 15 generated headers carry the zedBSD copyright block (Zlib for the zedBSD
 selection and formatting) followed by the Khronos copyright notice and
 `SPDX-License-Identifier: MIT`.  The independent generator
 (`userland/desktop/libvulkan/tools/maintain-registry.py`), platform wrappers
@@ -55,10 +66,12 @@ intentional maintenance regeneration uses the independent Python tool:
   --registry-269 /path/to/vk-1.3.269.xml \
   --registry-309 /path/to/vk-1.4.309.xml \
   --video-309 /path/to/video-1.4.309.xml \
+  --registry-317 /path/to/vk-1.4.317.xml \
+  --video-317 /path/to/video-1.4.317.xml \
   --output include/libc/vulkan
 ```
 
-The tool verifies the SHA-256 digests of all three XML inputs before writing
+The tool verifies the SHA-256 digests of all five XML inputs before writing
 any output and emits deterministic output.  Its source is maintained in this
 repository; no upstream generator or marshaler is copied.  Changing the
 API-data revision or function set requires reviewing this record, the public
@@ -207,6 +220,18 @@ The video structures are encoded by hand in `userland/desktop/libvulkan/video.c`
 (not by `tools/maintain-codec.noct`, whose input stays the core selection),
 because their chains, their bit-field flags and the H.264 two-dimensional
 scaling lists need rules of their own.
+
+## VP9 decode declarations
+
+`vulkan_video.h` also carries the declarations of `VK_KHR_video_decode_vp9`
+(revision 1) from the pinned `v1.4.317` `vk.xml`, and `vk_video/` carries the
+two VP9 standard headers from the pinned `v1.4.317` `video.xml`, both under
+MIT.  The older registry revisions have no VP9, and the rest of the headers
+stays at them.  The enumerant values the VP9 extension adds to existing
+enumerations are not merged into those enumerations: a small compatibility
+block (`VK_KHR_video_decode_vp9_ENUMS`) at the end of `vulkan_video.h` gives
+them as macros with the registry's names, as for video encode.  The
+declarations do not advertise support.
 
 ## Display-control and surface-counter declarations
 
