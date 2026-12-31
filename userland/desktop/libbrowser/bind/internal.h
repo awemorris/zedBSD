@@ -431,6 +431,14 @@ struct bind_scroll_pending {
 /* How many window states told by the program wait for the hook (PAGE then NONE at once are both given). */
 #define BIND_FULLSCREEN_TOLD 4
 
+/* The fragment directive of a window's document (text-target.c). */
+struct bind_text_target {
+	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
+	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
+	int pending;			/* it has not been put to the document yet */
+	int allowed;			/* it may scroll to what it names */
+};
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -447,14 +455,6 @@ struct bind_scroll_pending {
  * are the window's Storage objects, made when a script first asks for them
  * (NULL until then).
  */
-/* The fragment directive of a window's document (text-target.c). */
-struct bind_text_target {
-	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
-	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
-	int pending;			/* it has not been put to the document yet */
-	int allowed;			/* it may scroll to what it names */
-};
-
 struct bind_window {
 	struct vm_realm *realm;
 	/*
