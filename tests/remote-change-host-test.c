@@ -73,6 +73,8 @@ enum spy_op {
 #define SPY_ERRNO	1
 #define SPY_CUT_BEFORE	2
 #define SPY_CUT_AFTER	3
+#define SPY_STALL	4	/* a write: the server says nothing for a short while */
+#define STALL_SILENCE_MS 200
 
 #define SPY_WRITES	256U
 #define UNIT		65536U
@@ -186,6 +188,9 @@ static const char *test_top;
 static int test_small;
 static unsigned world_count;
 static int world_silence_ms;	/* the silence of the next world's server; 0: the server's own */
+static struct world *stall_world;	/* the world of a sweep point, and the thread of its stall */
+static pthread_t stall_thread;
+static int stalling;
 
 /* The kinds of server: SFTP version 3 tells no change time, no identity and no count; SMB no count. */
 static const struct server_kind server_kinds[] = {
@@ -280,6 +285,9 @@ static void test_truncate_during_call(void);
 static void test_blocked_left(void);
 static void test_halt_silent(void);
 static void test_unused_takes_over(void);
+static void stall_start(void);
+static void stall_end(void);
+static void *stall_main(void *argument);
 static void taken_begin(struct world *world, struct content *content, unsigned char **mine, size_t *size, struct rf_change **newer, int *descriptor);
 static void test_unused_after_theirs(void);
 static void test_unused_after_older_learned(void);
@@ -719,6 +727,8 @@ spy_write(
 
 	error = 0;
 	what = spy_step(SPY_WRITE, server, &error);
+	if (what == SPY_STALL)
+		stall_start();
 	(void)pthread_mutex_lock(&spy.lock);
 	if (spy.writes < SPY_WRITES) {
 		spy.write_offset[spy.writes] = offset;
@@ -3188,6 +3198,52 @@ sweep_ask(
  * fires; other 2: it writes into the file once the change is blocked.  Returns
  * 0 when the op was never called that often.
  */
+/* The server stops answering; a reader waits long enough to show it, then it answers again. */
+static void
+stall_start(void)
+{
+	rf_fake_stall(spy.host, 1);
+	CHECK(pthread_create(&stall_thread, NULL, stall_main, NULL) == 0);
+	stalling = 1;
+}
+
+static void *
+stall_main(
+	void *argument)
+{
+	pthread_t reader;
+	int64_t until;
+	int64_t end;
+	int started;
+	int seen;
+
+	(void)argument;
+	started = pthread_create(&reader, NULL, reader_main, stall_world);
+	CHECK(started == 0);
+
+	/* The silence is asked after, as the mount's watcher does. */
+	seen = 0;
+	end = now_ms() + 4 * STALL_SILENCE_MS;
+	while (now_ms() < end) {
+		if (rf_server_silent(stall_world->server, now_ms(), &until) != 0)
+			seen = 1;
+		pause_ms(20);
+	}
+	CHECK(seen != 0);
+	rf_fake_stall(spy.host, 0);
+	if (started == 0)
+		(void)pthread_join(reader, NULL);
+	return NULL;
+}
+
+static void
+stall_end(void)
+{
+	if (stalling != 0)
+		(void)pthread_join(stall_thread, NULL);
+	stalling = 0;
+}
+
 static int
 sweep_point(
 	int op,
@@ -3216,7 +3272,11 @@ sweep_point(
 	int good;
 
 	before = test_failures;
+	if (mode == SPY_STALL)
+		world_silence_ms = STALL_SILENCE_MS;
 	world_open(&world, 2, 5);
+	world_silence_ms = 0;
+	stall_world = &world;
 	server_put(&world, "a.txt", 5U * UNIT, 1);
 	content_open(&world, "a.txt", &content);
 	content_begin(&world, &content);
@@ -3301,6 +3361,14 @@ sweep_point(
 		if (single != 0)
 			CHECK(reached == 0);
 	}
+	/* A short silence stops nothing: all of it arrives. */
+	if (mode == SPY_STALL) {
+		CHECK(wait_ended(&world, 1, LONG_MS));
+		counts(&world, &waiting, &blocked);
+		CHECK(blocked == 0U);
+		CHECK(server_is(&world, "a.txt", bytes, size));
+	}
+	stall_end();
 	if (test_failures != before)
 		fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d synced %d other %d\n", op, nth, mode, error, persist, synced, other);
 
@@ -4418,6 +4486,15 @@ test_sweep(void)
 					}
 				}
 			}
+		}
+	}
+	/* The server falls silent for a short while in each write. */
+	for (synced = 0; synced < 2; synced++) {
+		for (nth = 1; nth <= 12U; nth++) {
+			reached = sweep_point(SPY_WRITE, nth, SPY_STALL, 0, 0, synced, 0);
+			if (reached == 0)
+				break;
+			points++;
 		}
 	}
 	(void)pthread_mutex_lock(&fault_lock);
