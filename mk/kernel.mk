@@ -917,6 +917,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/work.c \
 	src/drivers/gpu/nvrtx/recover.c \
 	src/drivers/gpu/nvrtx/nvdec-records.c \
+	src/drivers/gpu/nvrtx/nvdec-vp9.c \
 	src/drivers/gpu/nvrtx/nvdec.c \
 	src/drivers/gpu/nvrtx/nvenc-records.c \
 	src/drivers/gpu/nvrtx/nvenc.c \
