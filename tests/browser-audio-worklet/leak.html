@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorkletNode: the nodes of contexts that are let go are collected, and the contexts' scopes with them.  Eighty
+     contexts of two nodes, one after another, are more than the scopes a page may have at once; then one context of two
+     thousand nodes. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+var gone = 0;
+var registry = new FinalizationRegistry(function () { gone++; });
+
+function made(context, count) {
+  for (var i = 0; i < count; i++) registry.register(new AudioWorkletNode(context, 'hi'), 0);
+}
+
+// Allocates until the count of collected nodes reaches least, or for a while.
+async function collected(least) {
+  var until = Date.now() + 20000;
+  while (gone < least && Date.now() < until) {
+    var garbage = [];
+    for (var j = 0; j < 200; j++) garbage.push(new Float32Array(4096), { a: [j] });
+    await wait(10);
+  }
+  return gone;
+}
+
+async function eighty() {
+  var added = 0;
+  for (var i = 0; i < 80; i++) {
+    var c = offline();
+    if (await outcome(c.audioWorklet.addModule('nodes.js'), 20000) !== 'resolved') break;
+    made(c, 2);
+    added++;
+  }
+  return added;
+}
+
+// Two thousand nodes in one context, which then renders (when render is true) or is let go as it is.
+async function thousands(render) {
+  var c = offline();
+  await c.audioWorklet.addModule('nodes.js');
+  for (var i = 0; i < 20; i++) {
+    made(c, 100);
+    await wait(0);
+  }
+  if (render) return outcome(c.startRendering(), 30000);
+  return 'let go';
+}
+
+run(async function () {
+  is('leak eighty contexts one after another', await eighty(), 80);
+  var first = await collected(120);
+  check('leak their nodes are collected', first >= 120, first + ' of 160');
+  gone = 0;
+  is('leak two thousand nodes in one context render', await thousands(true), 'resolved [object AudioBuffer]');
+  gone = 0;
+  await thousands(false);
+  var second = await collected(1500);
+  check('leak its nodes are collected once it is let go', second >= 1500, second + ' of 2000');
+});
+</script>
+</body></html>

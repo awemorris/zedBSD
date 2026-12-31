@@ -113,11 +113,27 @@ the engine and gives a buffer at the context's rate. `libmedia` gives 16-bit
 stereo, so a file with more channels is mixed down and samples have 16 bits. A
 result larger than 512 MiB is refused.
 
+## AudioWorklet
+
+Shown only with `BROWSER_AUDIOWORKLET=1` as well. A context's `audioWorklet`
+scope is a worker of its own (`bind/audio-worklet.c`,
+`bind/prelude/audio-worklet.js`); the node, its parameters and its port are in
+`web-audio.js`. The page and the scope talk over a hidden pair of ports: the
+processors registered and the failures come back on it, and `addModule`'s
+answer. `AudioWorkletNode` asks for its processor on it, and an offline
+computing waits until the processor is there or failed. `process()` is not
+called yet, so a worklet node is silent.
+
+A limit: the hidden pair and `audioWorklet.port` deliver their messages in
+their own tasks. A processor registered after a module posted on `port` may be
+seen by the page only after that message, and a later one, were handled.
+`addModule`'s answer always comes after the names registered before it.
+
 ## What is not there
 
-`AudioWorklet`, the nodes of `MediaStream`, `setSinkId`, `renderSizeHint` and
-`playbackStats` are not implemented. A panner's `HRTF` keeps its name and
-sounds as `equalpower`.
+The nodes of `MediaStream`, `setSinkId`, `renderSizeHint` and `playbackStats`
+are not implemented. A panner's `HRTF` keeps its name and sounds as
+`equalpower`.
 
 ## Tests
 

@@ -39,6 +39,11 @@
   // worklet's scope.  The scope is made by the first addModule (host.workletOpen) and talked to over a hidden pair
   // (support.workletLink); the sink of that pair holds only the addModule promises that wait, never the context, so
   // that a context with nothing waiting goes with its wrapper and its scope with it.
+  // The scope tells the processor names it registered ([10, name, descriptors]) before addModule's answer, and a
+  // processor's failure ([[12, tag], message, filename, line, column]); the worklet's record keeps the names, and a weak
+  // set of its nodes, which the failures are found in.  new AudioWorkletNode asks the scope for its processor over the
+  // same hidden pair ([3, tag], then [2, tag, name, options] with the processor's end of the node's port), and its
+  // parameters are read through an AudioParamMap over the node's record.
   var call = host.call;
   var create = host.create;
   var weakMapGet = host.weakMapGet;
@@ -683,6 +688,9 @@
   // The times a worklet that cannot be made now is tried again, 50 ms apart.
   var WORKLET_TRIES = 20;
 
+  // The note of a scope's link for a scope that failed (BIND_NOTE_FAILED).
+  var WORKLET_SCOPE_FAILED = 2;
+
   // The contexts with a scope, which a scope's sink finds by their numbers (weak, made with the first scope).
   var workletContexts = null;
 
@@ -707,7 +715,10 @@
       opening: false,
       ended: false,
       adds: create(null),
-      serial: 0
+      serial: 0,
+      // The processors its scope registered, by name, and the nodes made of them (weak, made with the first).
+      names: create(null),
+      nodes: null
     };
     return object;
   }
@@ -731,13 +742,23 @@
     return null;
   }
 
-  // What a scope's link hands to: it holds the waiting calls and the context's number, never the context.
-  function workletSink(adds, number) {
+  // What a scope's link hands to: it holds the waiting calls, the processor names and the context's number, never the
+  // context.
+  function workletSink(adds, names, number) {
     return {
       __proto__: null,
       message: function (data) {
         var add;
-        if (data === null || typeof data !== 'object' || data[0] !== 11) return;
+        if (data === null || typeof data !== 'object') return;
+        if (data[0] === 10) {
+          names[data[1]] = data[2];
+          return;
+        }
+        if (data[0] !== null && typeof data[0] === 'object') {
+          if (data[0][0] === 12) failedNode(number, data[0][1], data[1], data[2], data[3], data[4]);
+          return;
+        }
+        if (data[0] !== 11) return;
         add = adds[data[1]];
         if (add === undefined) return;
         delete adds[data[1]];
@@ -747,19 +768,58 @@
         else add.reject(data[3]);
       },
       failed: function () {},
-      // The scope ended or could not run: what waits is let go, and the next addModule makes another.
-      note: function () {
+      // The scope ended or could not run: what waits is let go, and the next addModule makes another.  A scope that
+      // failed is told to each of its nodes, and no node waits for its processor any more.
+      note: function (what) {
         var context = workletContext(number);
-        if (context !== null) context.worklet.ended = true;
+        var nodes, index;
+        if (context !== null) {
+          context.worklet.ended = true;
+          nodes = workletNodes(context);
+          for (index = 0; index < nodes.length; index++) {
+            if (what === WORKLET_SCOPE_FAILED) processorFailed(nodes[index], "The audio worklet's scope failed.", '', 0, 0);
+            host.workletGone(context.handle, nodes[index].tag);
+          }
+        }
         failAdds(adds);
       }
     };
   }
 
+  // The records of a context's worklet nodes that are still there.
+  function workletNodes(context) {
+    var made = [];
+    var list, index;
+    if (context.worklet.nodes === null) return made;
+    list = support.live(context.worklet.nodes);
+    for (index = 0; index < list.length; index++) append(made, call(weakMapGet, records, list[index]));
+    return made;
+  }
+
+  // The scope told that the processor of a node of a number failed.
+  function failedNode(number, tag, message, filename, lineno, colno) {
+    var context = workletContext(number);
+    var nodes, index;
+    if (context === null) return;
+    nodes = workletNodes(context);
+    for (index = 0; index < nodes.length; index++)
+      if (nodes[index].tag === tag) processorFailed(nodes[index], message, filename, lineno, colno);
+  }
+
+  // A node's processorerror, told once, with a line on the console.
+  function processorFailed(node, message, filename, lineno, colno) {
+    var text = message;
+    if (node.processorFailed) return;
+    node.processorFailed = true;
+    if (filename !== '') text = `${message} (at ${filename}:${lineno}:${colno})`;
+    support.report(text);
+    support.fireAt(node.object, support.errorEvent(message, filename, lineno, colno), 'processorerror');
+  }
+
   // Asks a scope that is there for one addModule.
   function askAdd(context, id) {
     var add = context.worklet.adds[id];
-    context.worklet.link.post([1, id, add.url, add.credentials]);
+    context.worklet.link.post([1, id, add.url, add.credentials, add.record]);
   }
 
   // Makes the context's scope, trying again a while when none can be made now, and asks it for the calls that wait.
@@ -792,7 +852,8 @@
     scope.opening = false;
     scope.ended = false;
     scope.seat = opened[0];
-    scope.link = support.workletLink(opened[1], workletSink(scope.adds, context.number));
+    scope.names = create(null);
+    scope.link = support.workletLink(opened[1], workletSink(scope.adds, scope.names, context.number));
     scope.link.post([5], [scope.far]);
     scope.far = null;
     if (context.running) host.workletLive(scope.seat, context.handle);
@@ -833,7 +894,7 @@
       var record = need(receiver, 'worklet');
       var context = record.context;
       var scope = context.worklet;
-      var url, credentials, id;
+      var url, credentials, id, blob;
       if (given < 1) throw new TypeError(`${told}1 argument required, but only 0 present.`);
       url = `${moduleURL}`;
       credentials = credentialsOf(options, told);
@@ -842,9 +903,12 @@
       if (context.closing) throw host.domException('AbortError', `${told}The AudioContext was closed.`);
       // The scope may name the object URLs made here.
       support.share();
+      // The Blob an object URL names is taken now: the page may revoke the URL right after this call.
+      blob = support.blob(url);
       scope.serial += 1;
       id = scope.serial;
-      scope.adds[id] = { __proto__: null, resolve: resolve, reject: reject, url: url, credentials: credentials, context: context };
+      scope.adds[id] = { __proto__: null, resolve: resolve, reject: reject, url: url, credentials: credentials,
+        record: blob, context: context };
       if (scope.seat !== null && !scope.ended) {
         askAdd(context, id);
         return;
@@ -860,6 +924,253 @@
       scope.opening = true;
       openWorklet(context, 0);
     });
+  }
+
+  // ---- The nodes of a context's audio worklet.
+
+  // A member of AudioWorkletNodeOptions that is a sequence of unsigned long, or undefined when not given.
+  function countsMember(value, name, told) {
+    var member = memberOf(value, name);
+    if (member === undefined) return undefined;
+    return numberList(member, function (item) { return item >>> 0; }, told);
+  }
+
+  // A member that is a count of inputs or outputs: an unsigned long, 1 when not given.
+  function portsMember(value, name) {
+    var member = memberOf(value, name);
+    if (member === undefined) return 1;
+    return member >>> 0;
+  }
+
+  // parameterData, a record of parameter names to numbers: a list of [name, number] pairs, or undefined.
+  function parameterData(value, told) {
+    var member = memberOf(value, 'parameterData');
+    var pairs = [];
+    var keys, index, descriptor, key, pair;
+    if (member === undefined) return undefined;
+    if (!isObject(member)) throw new TypeError(`${told}Failed to read the 'parameterData' property: The provided value is not of type 'record<DOMString, double>'.`);
+    keys = host.reflectOwnKeys(member);
+    for (index = 0; index < keys.length; index++) {
+      key = keys[index];
+      descriptor = host.getOwnPropertyDescriptor(member, key);
+      if (descriptor === undefined || !descriptor.enumerable) continue;
+      pair = [];
+      append(pair, `${key}`);
+      append(pair, floatOf(member[key], `${told}Failed to read the 'parameterData' property: `));
+      append(pairs, pair);
+    }
+    return pairs;
+  }
+
+  // The members of AudioWorkletNodeOptions, read in the order of the dictionary: AudioNodeOptions' first.
+  function workletOptions(value, told) {
+    var made = { __proto__: null, settings: nodeOptions(value, told) };
+    var processorOptions;
+    made.inputs = portsMember(value, 'numberOfInputs');
+    made.outputs = portsMember(value, 'numberOfOutputs');
+    made.counts = countsMember(value, 'outputChannelCount', told);
+    made.data = parameterData(value, told);
+    processorOptions = memberOf(value, 'processorOptions');
+    if (processorOptions !== undefined && processorOptions !== null && !isObject(processorOptions))
+      throw new TypeError(`${told}Failed to read the 'processorOptions' property: The provided value is not of type 'object'.`);
+    made.processorOptions = processorOptions;
+    return made;
+  }
+
+  // Throws unless a node may have these inputs, outputs and channels of each output.
+  function checkWorkletPorts(options, told) {
+    var index, counts;
+    if (options.inputs === 0 && options.outputs === 0)
+      throw host.domException('NotSupportedError', `${told}The node cannot have no inputs and no outputs.`);
+    if (options.inputs > 32)
+      throw host.domException('NotSupportedError', `${told}The number of inputs provided (${options.inputs}) is greater than the maximum (32).`);
+    if (options.outputs > 32)
+      throw host.domException('NotSupportedError', `${told}The number of outputs provided (${options.outputs}) is greater than the maximum (32).`);
+    counts = options.counts;
+    if (counts === undefined) return;
+    if (counts.length !== options.outputs)
+      throw host.domException('IndexSizeError', `${told}The length of outputChannelCount (${counts.length}) does not match the number of outputs (${options.outputs}).`);
+    for (index = 0; index < counts.length; index++)
+      if (counts[index] < 1 || counts[index] > 32)
+        throw host.domException('NotSupportedError', `${told}The channel count provided (${counts[index]}) is outside the range [1, 32].`);
+  }
+
+  // The options a processor is given: a dictionary with the members the page gave, numberOfInputs and numberOfOutputs
+  // always.
+  function sentOptions(options) {
+    var made = create(null);
+    var data, index;
+    function put(name, value) {
+      defineProperty(made, name, { __proto__: null, value: value, writable: true, enumerable: true, configurable: true });
+    }
+    if (options.settings.count !== undefined) put('channelCount', options.settings.count);
+    if (options.settings.mode !== undefined) put('channelCountMode', options.settings.mode);
+    if (options.settings.how !== undefined) put('channelInterpretation', options.settings.how);
+    put('numberOfInputs', options.inputs);
+    put('numberOfOutputs', options.outputs);
+    if (options.counts !== undefined) put('outputChannelCount', options.counts);
+    if (options.data !== undefined) {
+      data = create(null);
+      for (index = 0; index < options.data.length; index++)
+        defineProperty(data, options.data[index][0],
+          { __proto__: null, value: options.data[index][1], writable: true, enumerable: true, configurable: true });
+      put('parameterData', data);
+    }
+    if (options.processorOptions !== undefined) put('processorOptions', options.processorOptions);
+    return made;
+  }
+
+  // The parameters of a node from the descriptors of its processor, and the values parameterData gives them.
+  function addWorkletParams(node, descriptors, data) {
+    var index, at;
+    node.names = [];
+    for (index = 0; index < descriptors.length; index++) {
+      addParam(node);
+      append(node.names, descriptors[index][0]);
+    }
+    if (data === undefined) return;
+    for (index = 0; index < data.length; index++)
+      for (at = 0; at < node.names.length; at++)
+        if (node.names[at] === data[index][0]) host.paramWrite(node.handle, at, data[index][1]);
+  }
+
+  // Asks a context's scope for the processor of a node, over the node's own pair of ports.  A clone that fails throws,
+  // and no processor comes.
+  function askProcessor(context, node, name, options) {
+    var link = context.worklet.link;
+    var ports = support.channel();
+    node.port = ports[0];
+    link.post([3, node.tag]);
+    try {
+      link.post([2, node.tag, name, sentOptions(options)], [ports[1]]);
+    } catch (e) {
+      host.workletGone(context.handle, node.tag);
+      support.closePort(ports[0]);
+      support.closePort(ports[1]);
+      throw e;
+    }
+  }
+
+  // new AudioWorkletNode(context, name, options).
+  function newWorklet(object, given, context, name, options) {
+    var told = "Failed to construct 'AudioWorkletNode': ";
+    var record, asked, scope, descriptors, flat, index, handle, node;
+    if (given < 2) throw new TypeError(`${told}2 arguments required, but only ${given} present.`);
+    record = call(weakMapGet, records, context);
+    if (record === undefined || record.kind !== 'context')
+      throw new TypeError(`${told}parameter 1 is not of type 'BaseAudioContext'.`);
+    name = `${name}`;
+    if (options !== undefined && options !== null && !isObject(options))
+      throw new TypeError(`${told}parameter 3 is not of type 'AudioWorkletNodeOptions'.`);
+    asked = workletOptions(options, told);
+    scope = record.worklet;
+    if (scope !== null) descriptors = scope.names[name];
+    if (descriptors === undefined || (!record.closing && (scope.seat === null || scope.ended)))
+      throw host.domException('InvalidStateError', `${told}AudioWorkletNode cannot be created: The node name '${name}' is not defined in AudioWorkletGlobalScope.`);
+    checkNodeOptions(null, 2, 'max', 'speakers', asked.settings, told);
+    checkWorkletPorts(asked, told);
+    flat = [];
+    for (index = 0; index < descriptors.length; index++) {
+      append(flat, descriptors[index][1]);
+      append(flat, descriptors[index][2]);
+      append(flat, descriptors[index][3]);
+      append(flat, descriptors[index][4] === 'a-rate' ? 1 : 0);
+    }
+    handle = host.workletMake(record.handle, asked.inputs, asked.outputs,
+      asked.counts === undefined ? null : asked.counts, flat);
+    node = keepNode(object, 'AudioWorkletNode', record, handle, 'worklet', asked.inputs, asked.outputs);
+    applyOptions(node, asked.settings, told);
+    addWorkletParams(node, descriptors, asked.data);
+    node.tag = host.nodeTag(handle);
+    node.paramMap = null;
+    node.processorFailed = false;
+    // A closed context has no scope any more: the node is made, and no processor comes.
+    if (record.closing) {
+      node.port = support.channel()[0];
+      host.workletGone(record.handle, node.tag);
+      return;
+    }
+    askProcessor(record, node, name, asked);
+    host.workletStart(handle);
+    record.sounding[node.tag] = node;
+    if (scope.nodes === null) scope.nodes = support.weakSet();
+    scope.nodes.add(object);
+    if (!record.offline) sourceStarted(record);
+  }
+
+  // node.parameters: an AudioParamMap over the node's parameters, made when first read and the same object after.
+  function parameterMap(receiver) {
+    var node = needType(receiver, 'worklet');
+    var object;
+    if (node.paramMap !== null) return node.paramMap;
+    object = create(host.prototype('AudioParamMap'));
+    call(weakMapSet, records, object, { __proto__: null, kind: 'paramMap', node: node });
+    host.brand(object, 'AudioParamMap');
+    node.paramMap = object;
+    return object;
+  }
+
+  // The place of a name among a node's parameters, or -1.
+  function paramPlace(node, name) {
+    var index;
+    for (index = 0; index < node.names.length; index++)
+      if (node.names[index] === name) return index;
+    return -1;
+  }
+
+  // The name a get or a has of a map is given.
+  function mapKey(receiver, given, key, method) {
+    var record = need(receiver, 'paramMap');
+    if (given < 1) throw new TypeError(`Failed to execute '${method}' on 'AudioParamMap': 1 argument required, but only 0 present.`);
+    return paramPlace(record.node, `${key}`);
+  }
+
+  // forEach of a map: each parameter and its name, in the order they were registered.
+  function mapForEach(receiver, given, callback, thisArg) {
+    var node = need(receiver, 'paramMap').node;
+    var index;
+    if (given < 1) throw new TypeError("Failed to execute 'forEach' on 'AudioParamMap': 1 argument required, but only 0 present.");
+    if (typeof callback !== 'function')
+      throw new TypeError("Failed to execute 'forEach' on 'AudioParamMap': parameter 1 is not of type 'Function'.");
+    for (index = 0; index < node.names.length; index++)
+      call(callback, thisArg, node.params[index].object, node.names[index], receiver);
+  }
+
+  // The prototype of a map's iterators, made with the first one.
+  var paramIteratorPrototype = null;
+
+  // An iterator over a map: its keys, its values or its entries.
+  function mapIterator(receiver, what) {
+    var node = need(receiver, 'paramMap').node;
+    var object;
+    if (paramIteratorPrototype === null) {
+      paramIteratorPrototype = create(host.iteratorPrototype);
+      defineProperty(paramIteratorPrototype, 'next', { __proto__: null, value: ({ next() { return mapStep(this); } }).next,
+        writable: true, enumerable: true, configurable: true });
+      defineProperty(paramIteratorPrototype, host.symbolToStringTag,
+        { __proto__: null, value: 'AudioParamMap Iterator', configurable: true });
+    }
+    object = create(paramIteratorPrototype);
+    call(weakMapSet, records, object, { __proto__: null, kind: 'paramIterator', node: node, what: what, next: 0 });
+    return object;
+  }
+
+  // next() of a map's iterator.
+  function mapStep(receiver) {
+    var state = need(receiver, 'paramIterator');
+    var index = state.next;
+    var value, pair;
+    if (index >= state.node.names.length) return { value: undefined, done: true };
+    state.next += 1;
+    if (state.what === 'keys') value = state.node.names[index];
+    else if (state.what === 'values') value = state.node.params[index].object;
+    else {
+      pair = [];
+      append(pair, state.node.names[index]);
+      append(pair, state.node.params[index].object);
+      value = pair;
+    }
+    return { value: value, done: false };
   }
 
   // currentTime: the frames computed, which an AudioContext reads once a turn, so that one task sees one time.
@@ -1257,6 +1568,11 @@
       if (tag === 0) break;
       node = context.sounding[tag];
       if (node === undefined) continue;
+      // A worklet's node that nothing active enters only leaves the list; it has no ended event.
+      if (node.type === 'worklet') {
+        delete context.sounding[tag];
+        continue;
+      }
       if (node.type === 'script') {
         if (host.scriptStart(node.handle) === 0) delete context.sounding[tag];
         continue;
@@ -2599,6 +2915,34 @@
     },
     AudioDestinationNode: {
       get_maxChannelCount: function (receiver) { return needDestination(receiver).context.channels; }
+    },
+    AudioWorkletNode: {
+      construct: function (object, context, name, options) {
+        newWorklet(object, arguments.length - 1, context, name, options);
+      },
+      get_port: function (receiver) { return needType(receiver, 'worklet').port; },
+      get_parameters: function (receiver) { return parameterMap(receiver); },
+      get_onprocessorerror: function (receiver) {
+        needType(receiver, 'worklet');
+        return call(support.handlers.processorerror.get, receiver);
+      },
+      set_onprocessorerror: function (receiver, value) {
+        needType(receiver, 'worklet');
+        call(support.handlers.processorerror.set, receiver, value);
+      }
+    },
+    AudioParamMap: {
+      get_size: function (receiver) { return need(receiver, 'paramMap').node.names.length; },
+      get: function (receiver, key) {
+        var place = mapKey(receiver, arguments.length - 1, key, 'get');
+        if (place < 0) return undefined;
+        return need(receiver, 'paramMap').node.params[place].object;
+      },
+      has: function (receiver, key) { return mapKey(receiver, arguments.length - 1, key, 'has') >= 0; },
+      entries: function (receiver) { return mapIterator(receiver, 'entries'); },
+      keys: function (receiver) { return mapIterator(receiver, 'keys'); },
+      values: function (receiver) { return mapIterator(receiver, 'values'); },
+      forEach: function (receiver, callback, thisArg) { mapForEach(receiver, arguments.length - 1, callback, thisArg); }
     },
     MediaElementAudioSourceNode: {
       construct: function (object, context, options) { newMedia(object, arguments.length - 1, context, options); },
