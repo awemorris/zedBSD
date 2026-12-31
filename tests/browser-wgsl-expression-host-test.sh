@@ -4,8 +4,9 @@
 # declarations that take values) linked with the parser, the names and the type
 # table, under ASan and UBSan: literals, names, every operator over every pair
 # of types, constant errors, short circuiting, the parts of values and of
-# memory, the statements, sources of the largest size on a 1 MiB stack, the
-# failure of each allocation and mutated sources.
+# memory, the statements, every built-in function (builtin.c,
+# builtin-texture.c) and common shaders, sources of the largest size on a
+# 1 MiB stack, the failure of each allocation and mutated sources.
 # --fuzz SECONDS runs libFuzzer for that long instead.
 # Last line: browser-wgsl-expression-host-test: PASS or FAIL.
 #   sh tests/browser-wgsl-expression-host-test.sh [--fuzz SECONDS] [WORK_DIR]
@@ -21,6 +22,12 @@ fi
 work=${1:-$root/build/tmp/browser-wgsl-expression-host-test}
 name=browser-wgsl-expression-host-test
 mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
+
+# Every expression has a stage that says when its value is known: none is left for values not worked out.
+if grep -rn 'STAGE_[U]NKNOWN' userland/desktop/libbrowser tests; then
+	echo "$name: FAIL (a stage for values not worked out is left)"
+	exit 1
+fi
 
 cc=${CC:-clang}
 directory=userland/desktop/libbrowser
@@ -43,10 +50,15 @@ if [ -n "$fuzz" ]; then
 	printf 'var<private> v: i32; fn g() { const k = 4; let l: i32 = v; _ = l %% k + v; const_assert k %% 3 == 1; }' >"$work/corpus/e"
 	printf 'struct S { a: vec3f, b: array<i32, 4> } var<storage, read_write> s: S; fn f(p: ptr<function, i32>) -> i32 { let q = &s.b; var x = 1; x += 2; x++; s.a.x = 1.0; (*q)[x] = *p; switch x { case 1, 2: {} default: {} } if x > 0 { return 1; } return s.b[0]; }' >"$work/corpus/f"
 	printf 'struct S { a: vec3f, b: array<i32, 2> } const t = array(vec2f(0, 1), vec2(2.5, 3)); const s = S(vec3(1), array(1, 2)); const u = bitcast<u32>(1.0f) + u32(2i); @must_use fn g(x: f32) -> i32 { return i32(x); } fn f(x: f32) { let y = g(x); _ = array(y, 1)[0] + bitcast<vec2<i32>>(vec2(x, 1.0)).x; _ = mat2x2f(mat2x2(1, 2, 3, 4)); _ = vec4(1, vec2(x), 2); }' >"$work/corpus/g"
+	printf '@group(0) @binding(0) var t: texture_2d<f32>; @group(0) @binding(1) var s: sampler; var<workgroup> a: atomic<u32>; const r = frexp(1.5); fn f(x: f32, v: vec3f) { var q = modf(v); _ = array(r, frexp(x))[0].fract + q.whole.x + dot(v, cross(v, v)) * mix(x, 1.0, 0.5) + ldexp(x, 2); _ = textureSample(t, s, v.xy, vec2i(1, 2)) + textureGather(1, t, s, v.xy); atomicStore(&a, 1); _ = atomicCompareExchangeWeak(&a, 1, 2).old_value; _ = select(vec2(1, 2), vec2(3, 4), x > 0.0); }' >"$work/corpus/h"
 	: >"$work/dict"
 	for word in if else while for loop continuing break switch case default return fn struct storage read_write function ptr '.' '[' ']' '++' '--' '+=' xyz rgba p q x s m \
 		alias const override var let const_assert i32 u32 f32 bool true false vec2f vec3f mat2x3f array \
 		vec2 vec3 vec4 mat2x2 bitcast '@must_use' abs S g \
+		max min clamp mix select dot cross frexp modf ldexp fract exp whole old_value determinant transpose \
+		textureSample textureGather textureLoad textureStore textureDimensions texture_2d sampler \
+		texture_storage_2d rgba8unorm write atomic workgroup atomicAdd atomicStore atomicCompareExchangeWeak \
+		workgroupBarrier arrayLength dpdx pack4x8unorm extractBits \
 		'@align' '@size' 0 1 2 31 32 4294967295u 2147483647i 9223372036854775807 1.5 2.0f 1e38f n o v a b \
 		'+' '-' '*' '/' '%' '==' '!=' '<=' '>=' '&' '|' '^' '<<' '>>' '&&' '||' '!' '~' '<' '>' '(' ')' \
 		'{' '}' ';' ':' ',' '='; do
