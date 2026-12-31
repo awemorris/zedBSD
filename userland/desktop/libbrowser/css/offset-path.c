@@ -630,8 +630,14 @@ css_offset_path_data_mix(
 		}
 		for (index = 0; index < need_a && error == 0; index++) {
 			value = args_a[index] + (args_b[index] - args_a[index]) * (double)share;
-			if (cmd_a == 'A' && (index == 3 || index == 4))
-				value = value >= 0.5 ? 1.0 : 0.0;
+			if (cmd_a == 'A' && (index == 3 || index == 4)) {
+				/* An arc's flags: the ends' own at the ends and past them, set if either is set between them. */
+				value = args_a[index] != 0.0 || args_b[index] != 0.0 ? 1.0 : 0.0;
+				if (share <= 0.0f)
+					value = args_a[index];
+				if (share >= 1.0f)
+					value = args_b[index];
+			}
 			error = offset_chars_put(&buf, &length, &capacity, " ", 1U);
 			if (error == 0)
 				error = offset_chars_put_number(&buf, &length, &capacity, value);

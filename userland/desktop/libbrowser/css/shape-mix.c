@@ -22,6 +22,7 @@
 static int shape_mix_path_pair(const struct css_shape *a, const struct css_shape *b);
 static int shape_mix_as_shapes(const struct css_shape *a, const struct css_shape *b, float zoom, struct css_shape *shapes, struct css_shape_command **commands);
 static int shape_mix_as_shape(const struct css_shape *shape, float zoom, struct css_shape *out, struct css_shape_command **commands);
+static int shape_mix_flag(int a, int b, float share);
 static struct css_length shape_mix_zero(void);
 static int shape_mix_length(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int add, int nonnegative, struct css_length *out);
 static int shape_mix_command(struct css_calc_holder *holder, const struct css_shape_command *ca, const struct css_shape_command *cb, float share, int add, struct css_shape_command *out);
@@ -348,6 +349,20 @@ shape_mix_as_shape(
 	return 0;
 }
 
+/* A flag of an arc (large, or clockwise): the ends' own at the ends and past them, set if either is set between them. */
+static int
+shape_mix_flag(
+	int a,
+	int b,
+	float share)
+{
+	if (share <= 0.0f)
+		return a;
+	if (share >= 1.0f)
+		return b;
+	return a != 0 || b != 0;
+}
+
 /* The length of zero pixels. */
 static struct css_length
 shape_mix_zero(void)
@@ -495,8 +510,8 @@ shape_mix_command(
 			rb = axis < (int)cb->radii ? &cb->radius[axis] : &cb->radius[0];
 			ok = shape_mix_length(holder, ra, rb, share, add, 0, &out->radius[axis]);
 		}
-		out->sweep = share < 0.5f ? ca->sweep : cb->sweep;
-		out->large = share < 0.5f ? ca->large : cb->large;
+		out->sweep = shape_mix_flag(ca->sweep, cb->sweep, share);
+		out->large = shape_mix_flag(ca->large, cb->large, share);
 		out->rotate = add ? ca->rotate + cb->rotate : ca->rotate + (cb->rotate - ca->rotate) * share;
 		break;
 	default:
