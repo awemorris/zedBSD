@@ -13,7 +13,8 @@
  * which modifiers came with a key; otherwise the plain console input is
  * read, which knows no modifiers.  A read that fails is no key.  A control
  * character without a meaning of its own is read as Control with its letter,
- * so a firmware that sends no modifiers still edits the typed line.
+ * so a firmware that sends no modifiers still edits the typed line; Tab is a
+ * key of its own, and a Control-I typed with Ctrl comes with Ctrl's modifier.
  */
 
 #include "menu-keys.h"
@@ -42,6 +43,7 @@
 
 /* The characters a key may give that have a meaning of their own. */
 #define MENU_CHARACTER_BACKSPACE	0x08U
+#define MENU_CHARACTER_TAB		0x09U
 #define MENU_CHARACTER_LINE_FEED	0x0aU
 #define MENU_CHARACTER_RETURN		0x0dU
 #define MENU_CHARACTER_ESCAPE		0x1bU
@@ -311,6 +313,10 @@ control_letter(
 	if (typed->ScanCode != 0U || key->kind != ZBL_MENU_KEY_OTHER)
 		return;
 	if (typed->UnicodeChar < MENU_CHARACTER_CONTROL_FIRST || typed->UnicodeChar > MENU_CHARACTER_CONTROL_LAST)
+		return;
+
+	/* Tab sends the character of Control-I, but no Control is held with it. */
+	if (typed->UnicodeChar == MENU_CHARACTER_TAB)
 		return;
 
 	/* The letter of the control character. */

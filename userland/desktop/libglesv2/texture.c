@@ -121,6 +121,7 @@ static void texture_opaque(const struct gles_format *format, VkComponentMapping 
 static unsigned char *texture_convert(struct zegl_context *context, GLenum format, GLenum type, GLsizei width, GLsizei height, const void *pixels);
 static unsigned char *texture_texels(struct zegl_context *context, const struct gles_format *storage, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels);
 static unsigned char *texture_from_framebuffer(struct zegl_context *context, const struct gles_format *storage, GLint x, GLint y, GLsizei width, GLsizei height);
+static void texture_legacy_channels(GLenum base, unsigned char *pixels, size_t texels);
 static void texture_rows_place(struct gles_level *destination, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, const unsigned char *rows);
 static void texture_split_stencil(unsigned char *out, const unsigned char *kept, size_t texels);
 static int texture_volume_size(struct gles_state *state, const struct gles_texture *texture, GLsizei width, GLsizei height, GLsizei depth);
@@ -3769,9 +3770,11 @@ texture_from_framebuffer(
 		return NULL;
 	}
 
-	/* RGBA8 kept texels are the pixels. */
-	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM)
+	/* RGBA8 kept texels are the pixels, after a luminance or alpha level's channels are put where it keeps them. */
+	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM) {
+		texture_legacy_channels(storage->base, pixels, (size_t)width * (size_t)height);
 		return pixels;
+	}
 
 	/* Any other kept form through four channels. */
 	converted = NULL;
@@ -3784,6 +3787,44 @@ texture_from_framebuffer(
 
 	/* Succeeded: the kept texels. */
 	return converted;
+}
+
+/*
+ * Puts RGBA8 pixels in the form an OpenGL ES 2 luminance or alpha level keeps,
+ * its luminance being the red: (R, R, R, 1), (0, 0, 0, A) or (R, R, R, A), as
+ * an upload keeps them.  Pixels of the other formats are left as they are.
+ */
+static void
+texture_legacy_channels(
+	GLenum base,
+	unsigned char *pixels,
+	size_t texels)
+{
+	unsigned char *texel;
+	size_t index;
+
+	/* Only these three keep a channel elsewhere. */
+	if (base != GL_LUMINANCE &&
+	    base != GL_ALPHA &&
+	    base != GL_LUMINANCE_ALPHA)
+		return;
+
+	/* Each texel's colour, then its alpha. */
+	for (index = 0U; index < texels; index++) {
+		texel = pixels + index * 4U;
+		if (base == GL_ALPHA) {
+			texel[0] = 0U;
+			texel[1] = 0U;
+			texel[2] = 0U;
+		} else {
+			texel[1] = texel[0];
+			texel[2] = texel[0];
+		}
+
+		/* A luminance level alone has no alpha of its own. */
+		if (base == GL_LUMINANCE)
+			texel[3] = 255U;
+	}
 }
 
 /* Copies tight rows of kept texels, slice by slice, into a box of a level at an offset (the caller checked the box fits). */

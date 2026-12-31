@@ -520,6 +520,11 @@ fm_task_free(
 	for (index = 0; index < task->merged_count; index++)
 		free(task->merged[index]);
 
+	/* The paths a cut's paste was made from. */
+	for (index = 0; index < task->cut_count; index++)
+		free(task->cut_paths[index]);
+	free(task->cut_paths);
+
 	/* The tables themselves. */
 	free(task->sources);
 	free(task->results);

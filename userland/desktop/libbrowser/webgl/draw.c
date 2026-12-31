@@ -227,8 +227,14 @@ draw_submit(
 	if (!passed)
 		return;
 
+	/* The textures the program samples, as WebGL lets a draw read them. */
+	passed = webgl_samplers_begin(context, call->function);
+	if (!passed)
+		return;
+
 	/* The draw. */
 	draw_issue(call);
+	webgl_samplers_end(context);
 
 	/* The drawing buffer was written, unless the page's own framebuffer was or nothing is rasterized. */
 	if (context->bindings.framebuffer == NULL && !context->state.rasterizer_discard)

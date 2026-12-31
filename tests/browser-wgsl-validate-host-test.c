@@ -124,6 +124,7 @@ main(
 	validate_flow_cases();
 	validate_attribute_cases();
 	validate_uses_cases();
+	validate_entry_cases();
 	check_control();
 	check_mutations(MUTATIONS * times);
 

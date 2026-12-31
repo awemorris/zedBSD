@@ -185,6 +185,7 @@ msg	Nothing to undo or redo	没有可撤销或重做的操作
 msg	Can't do that: the items were moved or deleted, or their places are taken	无法执行：项目已被移动或删除，或原位置已被占用
 msg	Too many operations at once; wait for one to finish	同时进行的操作太多，请等待其中一个完成
 msg	Answer the question first	请先回答问题
+msg	These items are already being moved	这些项目正在移动中
 msg	It is already in the sidebar	已在边栏中
 msg	The recent list could not be cleared	无法清除最近使用列表
 msg	Recents cleared	已清除最近使用

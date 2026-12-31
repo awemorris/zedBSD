@@ -96,6 +96,7 @@ heap's configuration directly with `vm_jit_heap_set_config`.
 | `BROWSER_JIT_SEAL_MS` | 50 | Time after which written code is sealed. |
 | `BROWSER_JIT_SEAL_MISSES` | 512 | Attempts to run unsealed code after which it is sealed. |
 | `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. |
+| `BROWSER_JIT_WASM` | 0 | 1 compiles WebAssembly's functions too (see *WebAssembly's units*). |
 
 | Variable (mode 2) | Default | Meaning |
 |---|---|---|
@@ -133,6 +134,7 @@ names that begin with `js.jit.`.
 | `vm/jit/jit.c`, `jit.h` | Configuration, the per-heap and per-unit state, the budget, and `vm_jit_hot`, where a hot unit goes. |
 | `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
 | `vm/jit/baseline-control.c` | Templates of moves, constants, jumps, the loop head, call and return. |
+| `vm/jit/baseline-raw.c` | Templates of WebAssembly's moves, constants and branches, and the step that has the interpreter's code run any other of its instructions. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/baseline-property.c` | Templates of named property and global instructions. |
 | `vm/jit/property.c`, `property.h` | The short C functions those templates call: what the instruction's inline cache answers, else its cached read or write. |
@@ -175,7 +177,8 @@ out of reach.
 **Compiling.** `vm_jit_baseline_hot` compiles the unit, places the code in
 the heap's code region and links its calls. A unit is left to the interpreter
 if the machine has no assembler, if it is not compiled yet (`VM_CODE_LAZY`),
-if it works on raw numbers (`VM_CODE_RAW`), if it is empty or longer than the
+if it works on raw numbers (`VM_CODE_RAW`) and is not one of WebAssembly's
+units as below, if it is empty or longer than the
 limit, or if an instruction has neither a template nor a function of its own.
 Such a refusal is remembered. A shortage of memory is not: the unit is tried
 again after a longer and longer wait.
@@ -192,6 +195,34 @@ machine code in the middle of that call (on-stack replacement).
 
 `vm_jit_hot` creates no cell, never starts a flush and never fails: whatever
 goes wrong, the interpreter can run on.
+
+## WebAssembly's units
+
+With `BROWSER_JIT_WASM=1` and a baseline compiler in effect, the units of
+WebAssembly's functions (`VM_CODE_WASM`: raw numbers and references,
+`vm/raw.h`) count against the same budget and are compiled like JavaScript's.
+Their frames are the interpreter's, so a run can move between it and machine
+code at the head of any instruction. A unit of more than 100,000 words
+(`VM_JIT_RAW_MAX_WORDS`), or one the module has not compiled yet, is left to
+the interpreter.
+
+The meaning of each instruction is in one place, `vm/raw.c`. Machine code has
+templates only for moves, constants and branches (`vm/jit/baseline-raw.c`).
+For every other instruction it calls a C function that runs that one
+instruction in the interpreter's loop (`vm_raw_one`). Machine code then goes
+on at the next one, or, after a branch table, a call, a return or a trap,
+leaves through the exit, and the dispatcher goes on wherever the run is. So
+machine code traps nothing itself: the C code decides when an operation traps
+and what its result is.
+
+The loop of `vm_raw_run` is compiled for three uses: the plain loop, which
+runs while the variable is unset and pays nothing for the others; the loop
+that counts budgets and offers frames to machine code; and one instruction.
+
+A backward branch in machine code looks first for a request to end the task.
+When there is one, its cold path has the interpreter run the branch again,
+which sees the request. `BROWSER_JIT=2` makes the same code: these units get
+no type feedback and no optimized version.
 
 ## The contract between the interpreter and machine code
 

@@ -377,6 +377,26 @@ void webgl_bind_renderbuffer(struct webgl_context *context, GLenum target, struc
 void webgl_renderbuffer_storage(struct webgl_context *context, GLenum target, GLenum internal_format, GLsizei width, GLsizei height);
 void webgl_get_renderbuffer_parameter(struct webgl_context *context, GLenum target, GLenum parameter, struct webgl_value *value);
 
+/*
+ * Reading back.  readPixels takes RGBA of unsigned bytes into the page's view
+ * and leaves what lies outside what is read; copyTexImage2D and
+ * copyTexSubImage2D copy what is drawn to into the bound texture.
+ */
+
+/* readPixels into the page's view: data is NULL for the page's null, count is in bytes, element as in struct webgl_bytes. */
+void webgl_read_pixels(struct webgl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *data, size_t count, GLenum element);
+void webgl_copy_tex_image_2d(struct webgl_context *context, GLenum target, GLint level, GLenum internal_format, GLint x, GLint y, GLsizei width, GLsizei height, GLint border);
+void webgl_copy_tex_sub_image_2d(struct webgl_context *context, GLenum target, GLint level, GLint to_x, GLint to_y, GLint x, GLint y, GLsizei width, GLsizei height);
+
+/*
+ * Reads the whole drawing buffer (not a framebuffer of the page's) for the
+ * browser: RGBA bytes with the lowest row first, width times height of the
+ * drawing buffer.  The page's state, errors and picture are left as they are.
+ * 0, EINVAL when bytes is too few, or EIO when the context is lost or the
+ * pixels cannot be read.
+ */
+int webgl_read_picture(struct webgl_context *context, unsigned char *rgba, size_t bytes);
+
 /* About how many bytes an object keeps outside the page's heap; 0 for one that keeps none (any more). */
 uint64_t webgl_object_bytes(const struct webgl_object *object);
 
