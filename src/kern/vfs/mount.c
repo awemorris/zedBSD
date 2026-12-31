@@ -105,6 +105,8 @@ extern int vm_object_discard_mount_refs(struct mount *, struct inode *, unsigned
 extern int vm_object_discard_mount(struct mount *, uint64_t *) __attribute__((weak));
 
 /* The block cache, which a kernel without a disk leaves out. */
+extern int buf_sync(struct disk *) __attribute__((weak));
+extern int buf_write_unjournaled(struct disk *) __attribute__((weak));
 extern void buf_write_left(struct disk *, uint64_t, struct buf_left *) __attribute__((weak));
 extern int buf_discard_dirty(struct disk *, struct buf_left *) __attribute__((weak));
 
@@ -2675,8 +2677,11 @@ mount_filesystem_on_disk(
 	void *data)
 {
 	const struct filesystem_type *type;
+	struct unmount_left left;
 	unsigned check_flags;
 	unsigned lost;
+	int settled;
+	int status;
 	int error;
 
 	/*
@@ -2750,8 +2755,32 @@ mount_filesystem_on_disk(
 	mountp->m_disk = disk;
 	mountp->m_type = type;
 	mountp->m_data = data;
+
+	/*
+	 * Writes out what others left of the disk, so that what a failed mount
+	 * leaves is known to be its own.
+	 */
+	settled = 0;
+	if (disk != NULL && (mountp->m_flags & MOUNT_READ_ONLY) == 0 &&
+	    buf_sync != NULL && buf_write_unjournaled != NULL) {
+		settled = 1;
+		error = buf_sync(disk);
+		if (error != 0)
+			settled = 0;
+		error = buf_write_unjournaled(disk);
+		if (error != 0)
+			settled = 0;
+	}
+
+	/* Mounts the file system. */
 	error = type->mount(mountp);
 	if (error != 0 || mountp->m_root == NULL) {
+		/* What the mount wrote is written or given up, but for a want of memory. */
+		if (settled) {
+			status = write_left(mountp, disk, &left);
+			if (status == 0)
+				discard_left(mountp, disk, &left, "the mount failed");
+		}
 		if (disk != NULL)
 			disk_close(disk);
 		backing_mutation_end(&mountp->m_backing_guard);
@@ -3556,6 +3585,7 @@ prepare_filesystem_destroy(
 	struct unmount_left *left)
 {
 	int stopped;
+	int passes;
 	int status;
 	int error;
 
@@ -3587,6 +3617,18 @@ prepare_filesystem_destroy(
 	status = 0;
 	if (stopped)
 		status = write_last(mountp, left);
+
+	/*
+	 * A stopped volume's sync writes nothing here, so its failure is one the
+	 * mount has on record.  Once an unmount has told of the stop, those met
+	 * since are in the log: they fail no other unmount, or a disk that goes
+	 * on failing between two tries would keep the volume mounted for good.
+	 */
+	passes = 0;
+	if (error != 0 && io_error_passes != NULL)
+		passes = io_error_passes(error);
+	if (stopped && mountp->m_unmount_told && !passes)
+		error = 0;
 
 	/* Reports the failure of the sync. */
 	if (error != 0) {
