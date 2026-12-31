@@ -675,6 +675,28 @@ rdpd_session_force_key(
 	(void)write(sess->rdp_fd, msg, sizeof(msg));
 }
 
+/* Sends the client's clipboard text to the headless compositor. */
+void
+rdpd_session_clip(
+	struct rdpd_session *sess,
+	const char *text,
+	size_t len)
+{
+	uint8_t msg[KWL_RDP_CTRL_HDR_SIZE];
+	int err;
+
+	/* Without a compositor there is no clipboard to give it to. */
+	if (sess == NULL || sess->rdp_fd < 0)
+		return;
+
+	/* The message, then the whole text it announces. */
+	kwl_rdp_pack_ctrl(msg, KWL_RDP_MSG_CLIP, (uint32_t)len, 0U);
+	err = write_str_fd(sess->rdp_fd, (const char *)msg, sizeof(msg));
+	if (err != 0)
+		return;
+	(void)write_str_fd(sess->rdp_fd, text, len);
+}
+
 /* Terminates the headless compositor and session processes. */
 void
 rdpd_session_stop(

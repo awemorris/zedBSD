@@ -18,6 +18,8 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
+static void out_erase(uint8_t *bytes, size_t length);
+
 /* Makes an empty buffer. */
 void
 kwl_rdp_out_init(
@@ -87,6 +89,9 @@ kwl_rdp_out_flush(
 {
 	ssize_t n;
 	int err;
+	uint32_t flags;
+	uint64_t pts_us;
+	uint32_t size;
 
 	/* Nothing is in flight. */
 	if (!kwl_rdp_out_busy(out))
@@ -112,6 +117,11 @@ kwl_rdp_out_flush(
 		out->off += (size_t)n;
 	}
 
+	/* A clipboard's text does not stay in the buffer once it has gone. */
+	kwl_rdp_unpack_frame_hdr(out->buf, &flags, &pts_us, &size);
+	if ((flags & KWL_RDP_FRAME_CLIP) != 0U)
+		out_erase(out->buf, out->len);
+
 	/* The whole frame went out and the buffer is free. */
 	out->len = 0U;
 	out->off = 0U;
@@ -123,9 +133,26 @@ void
 kwl_rdp_out_free(
 	struct kwl_rdp_out *out)
 {
+	/* What is left may be a clipboard's text, which does not stay in freed memory. */
+	if (out->buf != NULL)
+		out_erase(out->buf, out->cap);
 	free(out->buf);
 	out->buf = NULL;
 	out->cap = 0U;
 	out->len = 0U;
 	out->off = 0U;
+}
+
+/* Writes zeros through a volatile pointer, so that the compiler keeps them. */
+static void
+out_erase(
+	uint8_t *bytes,
+	size_t length)
+{
+	volatile uint8_t *byte;
+	size_t index;
+
+	byte = bytes;
+	for (index = 0U; index < length; index++)
+		byte[index] = 0U;
 }
