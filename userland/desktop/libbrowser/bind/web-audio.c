@@ -82,6 +82,7 @@
 #define WEB_AUDIO_NODE_ANALYSER		10U
 #define WEB_AUDIO_NODE_CONVOLVER	11U
 #define WEB_AUDIO_NODE_COMPRESSOR	12U
+#define WEB_AUDIO_NODE_PANNER		14U
 
 /* The answer of convolverBuffer for a buffer a convolver cannot take, which the script sorts its exception by. */
 #define WEB_AUDIO_RESPONSE_REFUSED	1
@@ -290,6 +291,7 @@ static int web_audio_curve_points(struct vm_realm *realm, vm_value *given, float
 static int web_audio_curve_copy(struct vm_realm *realm, const float *values, uint32_t length, vm_value *result);
 static int web_audio_shaper_oversample(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_analyser_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_panner_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_analyser_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_node_tag(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_node_channels(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -383,6 +385,7 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "shaperCurve", 2, web_audio_shaper_curve },
 	{ "shaperOversample", 2, web_audio_shaper_oversample },
 	{ "analyserSet", 5, web_audio_analyser_set },
+	{ "pannerSet", 8, web_audio_panner_set },
 	{ "analyserRead", 4, web_audio_analyser_read },
 	{ "nodeTag", 1, web_audio_node_tag },
 	{ "nodeChannels", 4, web_audio_node_channels },
@@ -1294,6 +1297,8 @@ web_audio_node_make(
 		kind = &webaudio_kind_convolver;
 	} else if (number == (double)WEB_AUDIO_NODE_COMPRESSOR) {
 		kind = &webaudio_kind_compressor;
+	} else if (number == (double)WEB_AUDIO_NODE_PANNER) {
+		kind = &webaudio_kind_panner;
 	} else {
 		return EINVAL;
 	}
@@ -1850,6 +1855,65 @@ web_audio_analyser_set(
 		return status;
 
 	/* Succeeded: the next read uses them. */
+	return 0;
+}
+
+/*
+ * pannerSet(node, model, reference, most, rolloff, inner, outer, outerGain):
+ * how a panner turns a sound down with its distance and direction, which the
+ * script checked.  The model is the graph's number of the distance model.
+ */
+static int
+web_audio_panner_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_space space;
+	double model;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The node's handle and the settings. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	memset(&space, 0, sizeof(space));
+	status = web_audio_number(realm, args, count, 1, &model);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &space.reference);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &space.most);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 4, &space.rolloff);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 5, &space.inner);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 6, &space.outer);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 7, &space.outer_gain);
+	if (status != 0)
+		return status;
+	space.model = (enum webaudio_distance)web_audio_port(model);
+
+	/* The graph takes them. */
+	status = webaudio_panner_set(handle->holds.node, &space);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the next quantum uses them. */
 	return 0;
 }
 

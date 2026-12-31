@@ -1627,6 +1627,7 @@ I	IIRFilterNode	AudioNode	2	new
 I	OfflineAudioCompletionEvent	Event	2	new
 I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
+I	PannerNode	AudioNode	1	new
 I	PeriodicWave	Object	1	new
 I	StereoPannerNode	AudioNode	1	new
 I	WaveShaperNode	AudioNode	1	new
@@ -4034,6 +4035,23 @@ P	OscillatorNode	frequency	attr	-	AudioParam
 P	OscillatorNode	detune	attr	-	AudioParam
 P	OscillatorNode	setPeriodicWave	op	1	-
 P	OscillatorNode	constructor	op	1	-
+P	PannerNode	panningModel	attr-rw	-	PanningModelType
+P	PannerNode	positionX	attr	-	AudioParam
+P	PannerNode	positionY	attr	-	AudioParam
+P	PannerNode	positionZ	attr	-	AudioParam
+P	PannerNode	orientationX	attr	-	AudioParam
+P	PannerNode	orientationY	attr	-	AudioParam
+P	PannerNode	orientationZ	attr	-	AudioParam
+P	PannerNode	distanceModel	attr-rw	-	DistanceModelType
+P	PannerNode	refDistance	attr-rw	-	double
+P	PannerNode	maxDistance	attr-rw	-	double
+P	PannerNode	rolloffFactor	attr-rw	-	double
+P	PannerNode	coneInnerAngle	attr-rw	-	double
+P	PannerNode	coneOuterAngle	attr-rw	-	double
+P	PannerNode	coneOuterGain	attr-rw	-	double
+P	PannerNode	setOrientation	op	3	-
+P	PannerNode	setPosition	op	3	-
+P	PannerNode	constructor	op	1	-
 P	PeriodicWave	constructor	op	1	-
 P	StereoPannerNode	pan	attr	-	AudioParam
 P	StereoPannerNode	constructor	op	1	-

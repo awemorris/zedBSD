@@ -69,6 +69,10 @@
   var ANALYSER = 10;
   var CONVOLVER = 11;
   var COMPRESSOR = 12;
+  var PANNER = 14;
+
+  // The number of a panner's parameters, its position and the direction it faces.
+  var PANNER_PARAMS = 6;
 
   // The number of the listener's parameters: its position, the direction it looks and the direction up.
   var LISTENER_PARAMS = 9;
@@ -80,6 +84,11 @@
     'allpass': 7
   };
   var OVERSAMPLES = { __proto__: null, 'none': 1, '2x': 2, '4x': 4 };
+
+  // The values of DistanceModelType, with the numbers the graph has for them, and of PanningModelType.  A panner of
+  // 'HRTF' sounds as one of 'equalpower' here.
+  var DISTANCES = { __proto__: null, 'linear': 0, 'inverse': 1, 'exponential': 2 };
+  var PANNINGS = { __proto__: null, 'equalpower': true, 'HRTF': true };
 
   // The channel settings a kind of node holds to: a fixed count, mode or interpretation, another of which is an
   // InvalidStateError, or a most of the count and a mode it never has, which are a NotSupportedError.
@@ -1425,8 +1434,8 @@
   }
 
   // Makes a stereo panner's object.
-  function openPanner(object, context) {
-    var node = openNode(object, context, 'StereoPannerNode', 'panner', STEREO_PANNER, 1, 1, 0);
+  function openStereoPanner(object, context) {
+    var node = openNode(object, context, 'StereoPannerNode', 'stereoPanner', STEREO_PANNER, 1, 1, 0);
     node.mode = 'clamped-max';
     node.limits = PANNER_LIMITS;
     addParam(node);
@@ -1434,16 +1443,144 @@
   }
 
   // new StereoPannerNode(context, options).
-  function newPanner(object, given, context, options) {
+  function newStereoPanner(object, given, context, options) {
     var told = "Failed to construct 'StereoPannerNode': ";
     var record = constructorArguments(given, context, options, told);
     var settings = nodeOptions(options, told);
     var pan = floatMember(options, 'pan', told);
     var node;
     checkNodeOptions(PANNER_LIMITS, 2, 'clamped-max', 'speakers', settings, told);
-    node = openPanner(object, record);
+    node = openStereoPanner(object, record);
     applyOptions(node, settings, told);
     if (pan !== undefined) host.paramWrite(node.handle, 0, pan);
+  }
+
+  // The settings of a new panner, and those of a node or of options, which the engine and the checks take.
+  function pannerSettings() {
+    return {
+      __proto__: null,
+      distanceModel: 'inverse',
+      refDistance: 1,
+      maxDistance: 10000,
+      rolloffFactor: 1,
+      coneInnerAngle: 360,
+      coneOuterAngle: 360,
+      coneOuterGain: 0
+    };
+  }
+
+  // Throws unless a panner may have these settings.
+  function checkPanner(settings, told) {
+    if (settings.refDistance < 0)
+      throw new RangeError(`${told}The reference distance provided (${settings.refDistance}) is negative.`);
+    if (!(settings.maxDistance > 0))
+      throw new RangeError(`${told}The maximum distance provided (${settings.maxDistance}) is not positive.`);
+    if (settings.rolloffFactor < 0)
+      throw new RangeError(`${told}The rolloff factor provided (${settings.rolloffFactor}) is negative.`);
+    if (!(settings.coneOuterGain >= 0 && settings.coneOuterGain <= 1))
+      throw host.domException('InvalidStateError',
+        `${told}The outer cone gain provided (${settings.coneOuterGain}) is outside the range [0, 1].`);
+  }
+
+  // Gives a panner checked settings: to the engine at once, then to its record.
+  function givePanner(node, settings) {
+    host.pannerSet(node.handle, DISTANCES[settings.distanceModel], settings.refDistance, settings.maxDistance,
+      settings.rolloffFactor, settings.coneInnerAngle, settings.coneOuterAngle, settings.coneOuterGain);
+    node.distanceModel = settings.distanceModel;
+    node.refDistance = settings.refDistance;
+    node.maxDistance = settings.maxDistance;
+    node.rolloffFactor = settings.rolloffFactor;
+    node.coneInnerAngle = settings.coneInnerAngle;
+    node.coneOuterAngle = settings.coneOuterAngle;
+    node.coneOuterGain = settings.coneOuterGain;
+  }
+
+  // Changes one setting of a panner, if the panner may have the settings with it.
+  function changePanner(node, name, value, told) {
+    var settings = {
+      __proto__: null,
+      distanceModel: node.distanceModel,
+      refDistance: node.refDistance,
+      maxDistance: node.maxDistance,
+      rolloffFactor: node.rolloffFactor,
+      coneInnerAngle: node.coneInnerAngle,
+      coneOuterAngle: node.coneOuterAngle,
+      coneOuterGain: node.coneOuterGain
+    };
+    settings[name] = value;
+    checkPanner(settings, told);
+    givePanner(node, settings);
+  }
+
+  // Sets the panning model of a panner.
+  function setPanning(node, model) {
+    node.panningModel = model;
+  }
+
+  // Makes a panner's object: its position and orientation, and the settings of a new one.
+  function openPanner(object, context) {
+    var node = openNode(object, context, 'PannerNode', 'panner', PANNER, 1, 1, 0);
+    var settings = pannerSettings();
+    var index;
+    node.mode = 'clamped-max';
+    node.limits = PANNER_LIMITS;
+    for (index = 0; index < PANNER_PARAMS; index++) addParam(node);
+    node.panningModel = 'equalpower';
+    node.distanceModel = settings.distanceModel;
+    node.refDistance = settings.refDistance;
+    node.maxDistance = settings.maxDistance;
+    node.rolloffFactor = settings.rolloffFactor;
+    node.coneInnerAngle = settings.coneInnerAngle;
+    node.coneOuterAngle = settings.coneOuterAngle;
+    node.coneOuterGain = settings.coneOuterGain;
+    return node;
+  }
+
+  // A member of a node's options of one of the enumerations, or undefined when the options do not give it.
+  function enumMember(options, name, table, type, told) {
+    var member = memberOf(options, name);
+    if (member === undefined) return undefined;
+    return enumOf(member, table, type, told);
+  }
+
+  // new PannerNode(context, options), whose own members are read after AudioNodeOptions' in the order of their names,
+  // and checked together.
+  function newPanner(object, given, context, options) {
+    var told = "Failed to construct 'PannerNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var inner = doubleMember(options, 'coneInnerAngle', told);
+    var outer = doubleMember(options, 'coneOuterAngle', told);
+    var outerGain = doubleMember(options, 'coneOuterGain', told);
+    var distance = enumMember(options, 'distanceModel', DISTANCES, 'DistanceModelType', told);
+    var most = doubleMember(options, 'maxDistance', told);
+    var facingX = floatMember(options, 'orientationX', told);
+    var facingY = floatMember(options, 'orientationY', told);
+    var facingZ = floatMember(options, 'orientationZ', told);
+    var panning = enumMember(options, 'panningModel', PANNINGS, 'PanningModelType', told);
+    var atX = floatMember(options, 'positionX', told);
+    var atY = floatMember(options, 'positionY', told);
+    var atZ = floatMember(options, 'positionZ', told);
+    var reference = doubleMember(options, 'refDistance', told);
+    var rolloff = doubleMember(options, 'rolloffFactor', told);
+    var places = [atX, atY, atZ, facingX, facingY, facingZ];
+    var asked = pannerSettings();
+    var node, index;
+    if (inner !== undefined) asked.coneInnerAngle = inner;
+    if (outer !== undefined) asked.coneOuterAngle = outer;
+    if (outerGain !== undefined) asked.coneOuterGain = outerGain;
+    if (distance !== undefined) asked.distanceModel = distance;
+    if (most !== undefined) asked.maxDistance = most;
+    if (reference !== undefined) asked.refDistance = reference;
+    if (rolloff !== undefined) asked.rolloffFactor = rolloff;
+    checkPanner(asked, told);
+    checkNodeOptions(PANNER_LIMITS, 2, 'clamped-max', 'speakers', settings, told);
+    node = openPanner(object, record);
+    applyOptions(node, settings, told);
+    givePanner(node, asked);
+    for (index = 0; index < PANNER_PARAMS; index++)
+      if (places[index] !== undefined) host.paramWrite(node.handle, index, places[index]);
+    if (panning !== undefined) setPanning(node, panning);
   }
 
   // Makes a biquad filter's object: a lowpass whose frequency is up to half the rate.
@@ -1880,10 +2017,16 @@
         openMerger(object, context, count);
         return object;
       },
+      createPanner: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('PannerNode'));
+        openPanner(object, context);
+        return object;
+      },
       createStereoPanner: function (receiver) {
         var context = need(receiver, 'context');
         var object = create(host.prototype('StereoPannerNode'));
-        openPanner(object, context);
+        openStereoPanner(object, context);
         return object;
       },
       createBiquadFilter: function (receiver) {
@@ -2122,8 +2265,66 @@
       construct: function (object, context, options) { newMerger(object, arguments.length - 1, context, options); }
     },
     StereoPannerNode: {
+      construct: function (object, context, options) { newStereoPanner(object, arguments.length - 1, context, options); },
+      get_pan: function (receiver) { return needType(receiver, 'stereoPanner').params[0].object; }
+    },
+    PannerNode: {
       construct: function (object, context, options) { newPanner(object, arguments.length - 1, context, options); },
-      get_pan: function (receiver) { return needType(receiver, 'panner').params[0].object; }
+      get_panningModel: function (receiver) { return needType(receiver, 'panner').panningModel; },
+      set_panningModel: function (receiver, value) {
+        var node = needType(receiver, 'panner');
+        var text = `${value}`;
+        if (PANNINGS[text] !== undefined) setPanning(node, text);
+      },
+      get_positionX: function (receiver) { return needType(receiver, 'panner').params[0].object; },
+      get_positionY: function (receiver) { return needType(receiver, 'panner').params[1].object; },
+      get_positionZ: function (receiver) { return needType(receiver, 'panner').params[2].object; },
+      get_orientationX: function (receiver) { return needType(receiver, 'panner').params[3].object; },
+      get_orientationY: function (receiver) { return needType(receiver, 'panner').params[4].object; },
+      get_orientationZ: function (receiver) { return needType(receiver, 'panner').params[5].object; },
+      get_distanceModel: function (receiver) { return needType(receiver, 'panner').distanceModel; },
+      set_distanceModel: function (receiver, value) {
+        var told = "Failed to set the 'distanceModel' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        var text = `${value}`;
+        if (DISTANCES[text] !== undefined) changePanner(node, 'distanceModel', text, told);
+      },
+      get_refDistance: function (receiver) { return needType(receiver, 'panner').refDistance; },
+      set_refDistance: function (receiver, value) {
+        var told = "Failed to set the 'refDistance' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'refDistance', timeOf(value, told), told);
+      },
+      get_maxDistance: function (receiver) { return needType(receiver, 'panner').maxDistance; },
+      set_maxDistance: function (receiver, value) {
+        var told = "Failed to set the 'maxDistance' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'maxDistance', timeOf(value, told), told);
+      },
+      get_rolloffFactor: function (receiver) { return needType(receiver, 'panner').rolloffFactor; },
+      set_rolloffFactor: function (receiver, value) {
+        var told = "Failed to set the 'rolloffFactor' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'rolloffFactor', timeOf(value, told), told);
+      },
+      get_coneInnerAngle: function (receiver) { return needType(receiver, 'panner').coneInnerAngle; },
+      set_coneInnerAngle: function (receiver, value) {
+        var told = "Failed to set the 'coneInnerAngle' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'coneInnerAngle', timeOf(value, told), told);
+      },
+      get_coneOuterAngle: function (receiver) { return needType(receiver, 'panner').coneOuterAngle; },
+      set_coneOuterAngle: function (receiver, value) {
+        var told = "Failed to set the 'coneOuterAngle' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'coneOuterAngle', timeOf(value, told), told);
+      },
+      get_coneOuterGain: function (receiver) { return needType(receiver, 'panner').coneOuterGain; },
+      set_coneOuterGain: function (receiver, value) {
+        var told = "Failed to set the 'coneOuterGain' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'coneOuterGain', timeOf(value, told), told);
+      }
     },
     BiquadFilterNode: {
       construct: function (object, context, options) { newBiquad(object, arguments.length - 1, context, options); },

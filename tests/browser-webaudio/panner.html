@@ -75,16 +75,199 @@ function alone() {
   equal('pn2 forward', l.forwardZ.value, -1);
 }
 
+// The settings of a panner: a new one has the specification's, and what the options name is taken.
+var SETTINGS = ['panningModel', 'distanceModel', 'refDistance', 'maxDistance', 'rolloffFactor', 'coneInnerAngle',
+  'coneOuterAngle', 'coneOuterGain'];
+var PARAMS = ['positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ'];
+var PARAM_DEFAULTS = [0, 0, 0, 1, 0, 0];
+
+function settings(node) {
+  return SETTINGS.map(function (name) { return node[name]; }).join();
+}
+
+function channels(node) {
+  return [node.numberOfInputs, node.numberOfOutputs, node.channelCount, node.channelCountMode,
+    node.channelInterpretation].join();
+}
+
+function panner() {
+  var c = context();
+  var p = c.createPanner();
+  var made = new PannerNode(c);
+  check('pn3 class', p instanceof PannerNode && p instanceof AudioNode && made instanceof PannerNode);
+  equal('pn3 channels', channels(p), '1,1,2,clamped-max,speakers');
+  equal('pn3 settings', settings(p), 'equalpower,inverse,1,10000,1,360,360,0');
+  equal('pn3 made settings', settings(made), settings(p));
+  PARAMS.forEach(function (name, index) {
+    parameter('pn3 ' + name, p[name], PARAM_DEFAULTS[index]);
+    equal('pn3 same param ' + name, p[name], p[name]);
+  });
+  throws('pn3 no context', function () { new PannerNode(); }, 'TypeError');
+  throws('pn3 not a context', function () { new PannerNode({}); }, 'TypeError');
+  equal('pn3 to destination', p.connect(c.destination), c.destination);
+  throws('pn3 count 3', function () { p.channelCount = 3; }, 'NotSupportedError');
+  throws('pn3 count 1', function () { p.channelCount = 1; }, 'nothing');
+  throws('pn3 mode max', function () { p.channelCountMode = 'max'; }, 'NotSupportedError');
+  throws('pn3 mode explicit', function () { p.channelCountMode = 'explicit'; }, 'nothing');
+  throws('pn3 options count', function () { new PannerNode(c, {channelCount: 3}); }, 'NotSupportedError');
+  throws('pn3 options mode', function () { new PannerNode(c, {channelCountMode: 'max'}); }, 'NotSupportedError');
+}
+
+function options() {
+  var c = context();
+  var p = new PannerNode(c, {panningModel: 'HRTF', distanceModel: 'linear', refDistance: 2, maxDistance: 20,
+    rolloffFactor: 0.5, coneInnerAngle: 90, coneOuterAngle: 180, coneOuterGain: 0.25, positionX: 1, positionY: 2,
+    positionZ: 3, orientationX: 4, orientationY: 5, orientationZ: 6});
+  equal('pn4 settings', settings(p), 'HRTF,linear,2,20,0.5,90,180,0.25');
+  equal('pn4 params', PARAMS.map(function (name) { return p[name].value; }).join(), '1,2,3,4,5,6');
+  equal('pn4 one', new PannerNode(c, {positionX: 1, distanceModel: 'linear'}).positionX.value, 1);
+  throws('pn4 reference', function () { new PannerNode(c, {refDistance: -1}); }, 'RangeError');
+  throws('pn4 reference 0', function () { new PannerNode(c, {refDistance: 0}); }, 'nothing');
+  throws('pn4 most 0', function () { new PannerNode(c, {maxDistance: 0}); }, 'RangeError');
+  throws('pn4 most -1', function () { new PannerNode(c, {maxDistance: -1}); }, 'RangeError');
+  throws('pn4 rolloff', function () { new PannerNode(c, {rolloffFactor: -1}); }, 'RangeError');
+  throws('pn4 rolloff 0', function () { new PannerNode(c, {rolloffFactor: 0}); }, 'nothing');
+  throws('pn4 outer gain', function () { new PannerNode(c, {coneOuterGain: 1.5}); }, 'InvalidStateError');
+  throws('pn4 outer gain low', function () { new PannerNode(c, {coneOuterGain: -0.5}); }, 'InvalidStateError');
+  throws('pn4 outer gain 1', function () { new PannerNode(c, {coneOuterGain: 1}); }, 'nothing');
+  throws('pn4 not finite', function () { new PannerNode(c, {refDistance: Infinity}); }, 'TypeError');
+  throws('pn4 NaN', function () { new PannerNode(c, {coneInnerAngle: NaN}); }, 'TypeError');
+  throws('pn4 position NaN', function () { new PannerNode(c, {positionY: NaN}); }, 'TypeError');
+  throws('pn4 model', function () { new PannerNode(c, {distanceModel: 'bogus'}); }, 'TypeError');
+  throws('pn4 panning', function () { new PannerNode(c, {panningModel: 'bogus'}); }, 'TypeError');
+}
+
+function changes() {
+  var c = context();
+  var p = c.createPanner();
+  p.refDistance = 3;
+  p.maxDistance = 30;
+  p.rolloffFactor = 2;
+  p.coneInnerAngle = 45;
+  p.coneOuterAngle = 90;
+  p.coneOuterGain = 0.5;
+  p.distanceModel = 'exponential';
+  p.panningModel = 'HRTF';
+  equal('pn5 set', settings(p), 'HRTF,exponential,3,30,2,45,90,0.5');
+  p.distanceModel = 'bogus';
+  p.panningModel = 'bogus';
+  equal('pn5 unknown', settings(p), 'HRTF,exponential,3,30,2,45,90,0.5');
+  throws('pn5 reference', function () { p.refDistance = -1; }, 'RangeError');
+  throws('pn5 most', function () { p.maxDistance = 0; }, 'RangeError');
+  throws('pn5 rolloff', function () { p.rolloffFactor = -1; }, 'RangeError');
+  throws('pn5 outer gain', function () { p.coneOuterGain = 2; }, 'InvalidStateError');
+  throws('pn5 not finite', function () { p.coneOuterAngle = Infinity; }, 'TypeError');
+  throws('pn5 NaN', function () { p.refDistance = NaN; }, 'TypeError');
+  equal('pn5 kept', settings(p), 'HRTF,exponential,3,30,2,45,90,0.5');
+}
+
+// Renders one quantum of a source of 1 (or of a stereo buffer of 1 and 0.5) through a panner that arrange sets up, and
+// gives the two channels' value at a frame.
+function hear(arrange, stereo) {
+  var c = context(2, 128);
+  var p = c.createPanner();
+  var s, buffer;
+  if (stereo) {
+    buffer = c.createBuffer(2, 128, 8000);
+    buffer.getChannelData(0).fill(1);
+    buffer.getChannelData(1).fill(0.5);
+    s = c.createBufferSource();
+    s.buffer = buffer;
+  } else {
+    s = c.createConstantSource();
+  }
+  s.connect(p).connect(c.destination);
+  s.start();
+  arrange(c, p);
+  return c.startRendering().then(function (made) {
+    return [made.getChannelData(0)[64], made.getChannelData(1)[64]];
+  });
+}
+
+var HALF = Math.SQRT1_2;
+
+function placed(name, arrange, left, right, stereo) {
+  return hear(arrange, stereo).then(function (got) {
+    near(name + ' left', got[0], left);
+    near(name + ' right', got[1], right);
+  });
+}
+
+// The places of the specification's formulas: the listener at the origin looks along -z with +y up.
+function sounds() {
+  return placed('pn7 right', function (c, p) { p.positionX.value = 1; }, 0, 1).then(function () {
+    return placed('pn7 ahead', function (c, p) { p.positionZ.value = -1; }, HALF, HALF);
+  }).then(function () {
+    return placed('pn7 linear', function (c, p) {
+      p.distanceModel = 'linear';
+      p.maxDistance = 11;
+      p.positionZ.value = -6;
+    }, HALF / 2, HALF / 2);
+  }).then(function () {
+    return placed('pn7 inverse', function (c, p) { p.positionZ.value = -3; }, HALF / 3, HALF / 3);
+  }).then(function () {
+    return placed('pn7 exponential', function (c, p) {
+      p.distanceModel = 'exponential';
+      p.rolloffFactor = 2;
+      p.positionZ.value = -2;
+    }, HALF / 4, HALF / 4);
+  }).then(function () {
+    return placed('pn7 cone away', function (c, p) {
+      p.positionZ.value = -1;
+      p.coneInnerAngle = 90;
+      p.coneOuterAngle = 180;
+      p.coneOuterGain = 0.25;
+      p.orientationX.value = 0;
+      p.orientationZ.value = -1;
+    }, HALF / 4, HALF / 4);
+  }).then(function () {
+    return placed('pn7 cone toward', function (c, p) {
+      p.positionZ.value = -1;
+      p.coneInnerAngle = 90;
+      p.coneOuterAngle = 180;
+      p.coneOuterGain = 0.25;
+      p.orientationX.value = 0;
+      p.orientationZ.value = 1;
+    }, HALF, HALF);
+  }).then(function () {
+    return placed('pn7 stereo ahead', function (c, p) { p.positionZ.value = -1; }, 1, 0.5, true);
+  }).then(function () {
+    return placed('pn7 stereo right', function (c, p) { p.positionX.value = 1; }, 0, 1.5, true);
+  }).then(function () {
+    return placed('pn7 HRTF', function (c, p) {
+      p.panningModel = 'HRTF';
+      p.positionX.value = 1;
+    }, 0, 1);
+  }).then(function () {
+    return placed('pn7 listener moved', function (c) { c.listener.positionX.value = 1; }, 1, 0);
+  }).then(function () {
+    return placed('pn7 listener turned', function (c, p) {
+      c.listener.forwardX.value = 1;
+      c.listener.forwardZ.value = 0;
+      p.positionZ.value = 1;
+    }, 0, 1);
+  }).then(function () {
+    return placed('pn8 listener input', function (c) {
+      var one = c.createConstantSource();
+      one.connect(c.listener.positionX);
+      one.start();
+    }, 1, 0);
+  });
+}
+
 function run() {
   if (!('OfflineAudioContext' in window)) {
     hidden();
     console.log('WEBAUDIO DONE');
     return;
   }
-  [listener, alone].forEach(function (step) {
+  [listener, alone, panner, options, changes].forEach(function (step) {
     try { step(); } catch (e) { check('step ' + step.name, false, e.name + ' ' + e.message); }
   });
-  console.log('WEBAUDIO DONE');
+  sounds().then(function () { console.log('WEBAUDIO DONE'); }, function (e) {
+    check('promise', false, e.name + ' ' + e.message);
+    console.log('WEBAUDIO DONE');
+  });
 }
 
 run();
