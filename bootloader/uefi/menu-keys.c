@@ -120,6 +120,29 @@ zbl_uefi_menu_keys_read(
 	return 0;
 }
 
+/*
+ * Whether a key read is Control-C: the letter with Control, as the extended
+ * input reports it or as made from the control character.  Shift or Alt held
+ * as well does not change it.
+ */
+int
+zbl_uefi_menu_key_control_c(
+	const struct zbl_menu_key *key)
+{
+	/* The letter in either case. */
+	if (key->kind != ZBL_MENU_KEY_CHARACTER)
+		return 0;
+	if (key->character != 'c' && key->character != 'C')
+		return 0;
+
+	/* Without Control it is only the letter. */
+	if ((key->modifiers & ZBL_BOOT_OVERRIDE_KMSG) == 0U)
+		return 0;
+
+	/* Reports Control-C. */
+	return 1;
+}
+
 /* Reads the next key of the extended input, keeping the modifiers seen. */
 static int
 read_extended(

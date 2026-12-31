@@ -2510,6 +2510,12 @@ page_focus_host(
 	keep = (how & BIND_FOCUS_KEEP_SCROLL) != 0;
 	how &= ~BIND_FOCUS_KEEP_SCROLL;
 
+	/* One about to leave its document: what is composed in it stays, the page not told that it is over (as in Chromium), and then as blur(). */
+	if (how == BIND_FOCUS_LEAVE) {
+		page_compose_end(page, element);
+		how = BIND_FOCUS_BLUR;
+	}
+
 	/* blur(): only the focused element loses the focus, or the host of the shadow tree it is in, seen from the element's tree. */
 	if (how == BIND_FOCUS_BLUR) {
 		control = input_focused(page);

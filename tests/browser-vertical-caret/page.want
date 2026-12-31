@@ -1,0 +1,54 @@
+vertical-rl abcd T 0 | 118 20 21 1
+vertical-rl abcd T 2 | 118 39 21 1
+vertical-rl abcd T 4 | 118 58 21 1
+vertical-rl ab<br>cd L 0 | 94 20 21 1
+vertical-rl ab<br>cd L 2 | 94 39 21 1
+vertical-rl ab<br><br> H 2 | 94 20 21 1
+vertical-rl  H 0 | 118 20 21 1
+vertical-rl <div><br></div> D 0 | 118 20 21 1
+vertical-rl a<b style="font-size:32px">bc</b> B 1 | 107 48 43 1
+vertical-rl abcdefghijklmnopq T 14 | 94 39 21 1
+vertical-lr abcd T 0 | 22 20 21 1
+vertical-lr abcd T 2 | 22 39 21 1
+vertical-lr abcd T 4 | 22 58 21 1
+vertical-lr ab<br>cd L 0 | 46 20 21 1
+vertical-lr ab<br>cd L 2 | 46 39 21 1
+vertical-lr ab<br><br> H 2 | 46 20 21 1
+vertical-lr  H 0 | 22 20 21 1
+vertical-lr <div><br></div> D 0 | 22 20 21 1
+vertical-lr a<b style="font-size:32px">bc</b> B 1 | 11 48 43 1
+vertical-lr abcdefghijklmnopq T 14 | 46 39 21 1
+sideways-lr abcd T 0 | 21 139 21 1
+sideways-lr abcd T 2 | 21 120 21 1
+sideways-lr abcd T 4 | 21 101 21 1
+sideways-lr ab<br>cd L 0 | 45 139 21 1
+sideways-lr ab<br>cd L 2 | 45 120 21 1
+sideways-lr ab<br><br> H 2 | 45 139 21 1
+sideways-lr  H 0 | 22 139 21 1
+sideways-lr <div><br></div> D 0 | 21 139 21 1
+sideways-lr a<b style="font-size:32px">bc</b> B 1 | 10 111 43 1
+sideways-lr abcdefghijklmnopq T 14 | 45 120 21 1
+sideways-rl abcd T 0 | 118 20 21 1
+sideways-rl abcd T 2 | 118 39 21 1
+sideways-rl abcd T 4 | 118 58 21 1
+sideways-rl ab<br>cd L 0 | 94 20 21 1
+sideways-rl ab<br>cd L 2 | 94 39 21 1
+sideways-rl ab<br><br> H 2 | 94 20 21 1
+sideways-rl  H 0 | 118 20 21 1
+sideways-rl <div><br></div> D 0 | 118 20 21 1
+sideways-rl a<b style="font-size:32px">bc</b> B 1 | 107 48 43 1
+sideways-rl abcdefghijklmnopq T 14 | 94 39 21 1
+horizontal-tb abcd T 0 | 20 21 1 21
+horizontal-tb abcd T 2 | 39 21 1 21
+horizontal-tb abcd T 4 | 58 21 1 21
+horizontal-tb ab<br>cd L 0 | 20 45 1 21
+horizontal-tb ab<br>cd L 2 | 39 45 1 21
+horizontal-tb ab<br><br> H 2 | 20 45 1 21
+horizontal-tb  H 0 | 20 22 1 21
+horizontal-tb <div><br></div> D 0 | 20 21 1 21
+horizontal-tb a<b style="font-size:32px">bc</b> B 1 | 48 10 1 43
+horizontal-tb abcdefghijklmnopq T 14 | 39 45 1 21
+vertical-rl <b style="font:16px J">日本語</b> D 0 | 120 20 16 1
+vertical-rl <b style="font:16px J">日本語</b> B 2 | 120 52 16 1
+vertical-rl <img style="width:30px;height:20px"> H 0 | 110 20 30 1
+vertical-lr <img style="width:30px;height:20px"> H 0 | 20 20 30 1

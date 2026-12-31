@@ -31,7 +31,9 @@ sections below say so. A decoded picture is read back from memory by the program
 pictures can also be sampled or copied (section 1.5).
 
 Other GPU drivers (`amdrdna`, `nvrtx`, `powervr`) contain their own video
-paths behind the same extensions. Their limits are not described here.
+paths behind the same extensions. Their limits are not described here, except
+that `nvrtx` also decodes VP9 Profile 0 (8-bit 4:2:0): pictures of 128 x 128
+to 4096 x 4096, at most 16 DPB slots and 3 references.
 
 ### 1.1 Availability
 

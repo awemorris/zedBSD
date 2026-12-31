@@ -89,13 +89,14 @@ zbl_uefi_start_dots(
 }
 
 /*
- * Waits the seconds for a plain key, showing a dot more on the row every 0.2
- * seconds and the cursor after them, up to one column short of the row's end;
- * the wait goes on once the row is full.
+ * Waits the seconds, showing a dot more on the row every 0.2 seconds and the
+ * cursor after them, up to one column short of the row's end; the wait goes on
+ * once the row is full.
  *
- * A key that came with a modifier, or any key after a modifier was seen, is
- * read and counts for nothing.  Returns whether the time ran out or a plain
- * key was typed, and whether that key was Return.
+ * Return ends the wait at once, with or without a modifier, and so does
+ * Control-C.  Every other key is read and counts for nothing; it does not make
+ * the wait longer or shorter.  Returns whether the time ran out, the start was
+ * asked for now or the command line was asked for.
  */
 enum zbl_uefi_start_end
 zbl_uefi_start_wait(
@@ -108,9 +109,9 @@ zbl_uefi_start_wait(
 	enum zbl_uefi_wait_event event;
 	unsigned whole;
 	unsigned done;
-	unsigned held;
 	unsigned dots;
 	unsigned next;
+	int interrupted;
 
 	whole = seconds * ZBL_UEFI_WAIT_TURNS_PER_SECOND;
 	done = 0U;
@@ -123,18 +124,16 @@ zbl_uefi_start_wait(
 	if (dots != 0U)
 		dots_draw(view, row, dots);
 
-	/* Reads keys and stalls until the time is up or a plain key is typed. */
+	/* Reads keys and stalls until the time is up, Return or Control-C. */
 	while (done < whole) {
 		event = zbl_uefi_wait_turn(wait, &key);
 		if (event == ZBL_UEFI_WAIT_KEY) {
-			held = 0U;
-			if (wait->keys->boot_keys != 0)
-				held = wait->keys->boot_keys->held;
-			if (key.modifiers != 0U || held != 0U)
-				continue;
+			interrupted = zbl_uefi_menu_key_control_c(&key);
+			if (interrupted)
+				return ZBL_UEFI_START_COMMAND_LINE;
 			if (key.kind == ZBL_MENU_KEY_ENTER)
-				return ZBL_UEFI_START_RETURN;
-			return ZBL_UEFI_START_KEY;
+				return ZBL_UEFI_START_NOW;
+			continue;
 		}
 
 		/* One more dot, while the row has room and the time is not up. */

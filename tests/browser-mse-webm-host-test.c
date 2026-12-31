@@ -112,6 +112,8 @@ static void test_pieces(void);
 static void test_broken(void);
 static void test_quota(void);
 static void test_types(void);
+static void test_vp9_types(void);
+static void check_vp9_table(int taken);
 static void test_made(void);
 static void build_video_init(struct test_buffer *out, unsigned width, unsigned height, int with_sound, const char *codec);
 struct video_frame;
@@ -163,6 +165,7 @@ main(
 	test_broken();
 	test_quota();
 	test_types();
+	test_vp9_types();
 	test_made();
 	test_video_init();
 	test_video_lengths();
@@ -1371,6 +1374,191 @@ test_types(void)
 			CHECK_EQ(error, 0);
 			CHECK_EQ(answer, expected);
 			CHECK_EQ(kinds, expected == MEDIA_TYPE_NO ? 0U : types[i].kinds);
+		}
+	}
+}
+
+/* The bits of the kinds a VP9 type says. */
+#define VP9_PICTURE		(MEDIA_TYPE_VIDEO | MEDIA_TYPE_WEBM)
+#define VP9_BOTH		(MEDIA_TYPE_VIDEO | MEDIA_TYPE_AUDIO | MEDIA_TYPE_WEBM)
+
+/* A row of the VP9 table: the answers where VP9 is taken; a refused row is NO. */
+#define VP9_TAKEN(type, kinds)	{ type, MEDIA_TYPE_PROBABLY, MEDIA_TYPE_PROBABLY, kinds }
+#define VP9_REFUSED(type)	{ type, MEDIA_TYPE_NO, MEDIA_TYPE_NO, 0U }
+
+/*
+ * The answers about VP9 types: every row refused while VP9 is not taken, as
+ * the table says once it is, and refused again once it is taken back.
+ */
+static void
+test_vp9_types(void)
+{
+	static const char full[] = "vp09.00.41.08.01.01.01.01.00";
+	char type[64];
+	char *exact;
+	unsigned expected;
+	unsigned answer;
+	unsigned kinds;
+	uint32_t width;
+	uint32_t height;
+	size_t length;
+	size_t size;
+	int error;
+	int taken;
+
+	/* The process starts without it. */
+	taken = wb_media_type_vp9(&width, &height);
+	CHECK_EQ(taken, 0);
+	CHECK_EQ(width, 0);
+	CHECK_EQ(height, 0);
+	check_vp9_table(0);
+
+	/* Taken: the sizes are kept, those above 16 bits at the most that fits. */
+	wb_media_type_vp9_set(70000U, 100U);
+	taken = wb_media_type_vp9(&width, &height);
+	CHECK_EQ(taken, 1);
+	CHECK_EQ(width, 65535);
+	CHECK_EQ(height, 100);
+	wb_media_type_vp9_set(4096U, 2304U);
+	taken = wb_media_type_vp9(&width, &height);
+	CHECK_EQ(taken, 1);
+	CHECK_EQ(width, 4096);
+	CHECK_EQ(height, 2304);
+	check_vp9_table(1);
+
+	/*
+	 * A long form cut at every length up to 16: whole at 13 and 16 only,
+	 * and an empty codecs is a WebM with none, a maybe.  Each type has a
+	 * buffer of its own length, so that a read past it is caught.
+	 */
+	for (length = 0U; length <= 16U; length++) {
+		snprintf(type, sizeof(type), "video/webm; codecs=\"%.*s\"", (int)length, full);
+		size = strlen(type);
+		exact = malloc(size);
+		if (exact == NULL)
+			exit(2);
+		memcpy(exact, type, size);
+		expected = MEDIA_TYPE_NO;
+		if (length == 13U || length == 16U)
+			expected = MEDIA_TYPE_PROBABLY;
+		error = wb_media_type_check(exact, size, MEDIA_TYPE_MSE, &answer, &kinds);
+		CHECK_EQ(error, 0);
+		CHECK_EQ(answer, expected);
+		if (length == 0U)
+			expected = MEDIA_TYPE_MAYBE;
+		error = wb_media_type_check(exact, size, MEDIA_TYPE_PLAY, &answer, &kinds);
+		CHECK_EQ(error, 0);
+		CHECK_EQ(answer, expected);
+		free(exact);
+	}
+
+	/* The same with the type itself cut: what is left is refused or a maybe, and nothing past it is read. */
+	for (size = 1U; size < strlen(type); size++) {
+		exact = malloc(size);
+		if (exact == NULL)
+			exit(2);
+		memcpy(exact, type, size);
+		error = wb_media_type_check(exact, size, MEDIA_TYPE_MSE, &answer, &kinds);
+		CHECK_EQ(error, 0);
+		CHECK_EQ(answer, MEDIA_TYPE_NO);
+		free(exact);
+	}
+
+	/* Taken back, by either side being 0. */
+	wb_media_type_vp9_set(0U, 2304U);
+	taken = wb_media_type_vp9(&width, &height);
+	CHECK_EQ(taken, 0);
+	CHECK_EQ(height, 0);
+	check_vp9_table(0);
+}
+
+/* Asks every row of the VP9 table for both uses; taken says whether VP9 is. */
+static void
+check_vp9_table(
+	int taken)
+{
+	static const struct type_case types[] = {
+		VP9_TAKEN("video/webm; codecs=\"vp9\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=vp9", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp9.0\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp9,opus\"", VP9_BOTH),
+		VP9_TAKEN("video/webm; codecs=\"opus, vp9\"", VP9_BOTH),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.10.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.11.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.20.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.21.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.30.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.31.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.40.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.50.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.51.08\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.41.08,opus\"", VP9_BOTH),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.41.08.00\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.41.08.01.09\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.41.08.01.01.01\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.41.08.01.01.14.09\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp09.00.41.08.01.01.01.01.00\"", VP9_PICTURE),
+		VP9_TAKEN("video/webm; codecs=\"vp9\"; width=1280; framerate=30", VP9_PICTURE),
+		{ "video/webm", MEDIA_TYPE_MAYBE, MEDIA_TYPE_NO, VP9_PICTURE },
+		VP9_REFUSED("video/webm; codecs=\"vp8\""),
+		VP9_REFUSED("video/webm; codecs=\"vp8.0\""),
+		VP9_REFUSED("video/webm; codecs=\"vp9.1\""),
+		VP9_REFUSED("video/webm; codecs=\"VP9\""),
+		VP9_REFUSED("video/webm; codecs=\"vp9,vorbis\""),
+		VP9_REFUSED("video/webm; codecs=\"avc1.42E01E\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.01.41.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.02.41.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.03.41.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.10\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.12\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.12.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.52.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.60.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.08.02\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.08.01.01.16\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.08.01.01.18\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.08.01.01.01.00\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.08.01.01.01.01.00.00\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.0.41.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.041.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.8\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.41.08.1\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09.00.4a.08\""),
+		VP9_REFUSED("video/webm; codecs=\"vp09-00.41.08\""),
+		VP9_REFUSED("audio/webm; codecs=\"vp9\""),
+		VP9_REFUSED("audio/webm; codecs=\"vp09.00.41.08\""),
+		VP9_REFUSED("video/mp4; codecs=\"vp9\""),
+		VP9_REFUSED("video/mp4; codecs=\"vp09.00.41.08\""),
+		VP9_REFUSED("video/x-matroska; codecs=\"vp9\"")
+	};
+	unsigned expected;
+	unsigned expected_kinds;
+	unsigned answer;
+	unsigned kinds;
+	unsigned use;
+	unsigned i;
+	int error;
+
+	/* Each type, for each use; while VP9 is not taken every row is refused. */
+	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+		for (use = MEDIA_TYPE_PLAY; use <= MEDIA_TYPE_MSE; use++) {
+			expected = types[i].play;
+			if (use == MEDIA_TYPE_MSE)
+				expected = types[i].mse;
+			if (!taken)
+				expected = MEDIA_TYPE_NO;
+			expected_kinds = types[i].kinds;
+			if (expected == MEDIA_TYPE_NO)
+				expected_kinds = 0U;
+			answer = MEDIA_TYPE_PROBABLY;
+			kinds = MEDIA_TYPE_AUDIO;
+			error = wb_media_type_check(types[i].type, strlen(types[i].type), use, &answer, &kinds);
+			CHECK_EQ(error, 0);
+			CHECK_EQ(answer, expected);
+			CHECK_EQ(kinds, expected_kinds);
 		}
 	}
 }

@@ -52,6 +52,10 @@
 /* What mediaDecoding answers: the bits of its number. */
 #define DECODING_SUPPORTED	1
 #define DECODING_SMOOTH		2
+#define DECODING_EFFICIENT	4
+
+/* The largest VP9 picture and rate the hardware decodes smoothly: 1080p at 60. */
+#define DECODING_VP9_SMOOTH_PIXELS	(1920U * 1080U)
 
 static int media_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int media_element_argument(struct vm_realm *realm, const vm_value *args, unsigned count, struct dom_element **element);
@@ -967,10 +971,12 @@ media_native_type(
 }
 
 /*
- * mediaDecoding(type, use, kind, width, height, framerate): 0 for a
- * configuration that cannot be decoded, 1 for one that can, 3 for one that
- * can and decodes smoothly.  use is 1 for Media Source Extensions, else 0
- * (a file); kind is 1 for a video and 2 for an audio.
+ * mediaDecoding(type, use, kind, width, height, framerate): the bits 1 for a
+ * configuration that can be decoded, 2 for one that decodes smoothly and 4
+ * for one that decodes power efficiently; 0 for one that cannot be decoded.
+ * Only a WebM video, VP9 which the hardware decodes, is power efficient.  use
+ * is 1 for Media Source Extensions, else 0 (a file); kind is 1 for a video
+ * and 2 for an audio.
  */
 static int
 media_native_decoding(
@@ -985,7 +991,11 @@ media_native_decoding(
 	unsigned kinds;
 	unsigned kind;
 	unsigned use;
+	uint32_t vp9_width;
+	uint32_t vp9_height;
 	uint64_t pixels;
+	uint64_t smooth_pixels;
+	int decoding;
 	int index;
 	int status;
 
@@ -1023,8 +1033,22 @@ media_native_decoding(
 	if (!(numbers[3] >= 0.0 && numbers[3] <= 4294967295.0))
 		return 0;
 	pixels = (uint64_t)numbers[2] * (uint64_t)numbers[3];
-	if (pixels <= DECODING_SMOOTH_PIXELS && numbers[4] <= DECODING_SMOOTH_RATE)
-		*result = vm_value_int32(DECODING_SUPPORTED | DECODING_SMOOTH);
+	decoding = DECODING_SUPPORTED;
+	smooth_pixels = DECODING_SMOOTH_PIXELS;
+
+	/* A WebM video is VP9, which the hardware decodes up to the size it reported, all of it power efficiently. */
+	if ((kinds & MEDIA_TYPE_WEBM) != 0U) {
+		(void)wb_media_type_vp9(&vp9_width, &vp9_height);
+		if (numbers[2] > (double)vp9_width || numbers[3] > (double)vp9_height) {
+			*result = vm_value_int32(0);
+			return 0;
+		}
+		decoding |= DECODING_EFFICIENT;
+		smooth_pixels = DECODING_VP9_SMOOTH_PIXELS;
+	}
+	if (pixels <= smooth_pixels && numbers[4] <= DECODING_SMOOTH_RATE)
+		decoding |= DECODING_SMOOTH;
+	*result = vm_value_int32(decoding);
 
 	/* Succeeded: the answer is in the result. */
 	return 0;
