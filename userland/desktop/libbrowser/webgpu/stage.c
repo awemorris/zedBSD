@@ -9,7 +9,9 @@
  * Checking one stage of a pipeline, by the rules of WebGPU's "validating
  * GPUProgrammableStage": the module and its entry point, the constants that
  * set overrides, the resources against a pipeline layout, what a device without
- * the core features refuses; and the translation of a stage that passed.
+ * the core features refuses; and the translation of a stage that passed.  Here
+ * too are what compute and render pipelines both ask of their stages: the
+ * shape of a value and the buffer sizes a layout leaves to check.
  */
 
 #include "webgpu/stage.h"
@@ -33,6 +35,10 @@
 /* The most bytes of a name that an error tells. */
 #define WEBGPU_STAGE_NAME_MOST	64U
 
+/* What a function reached by an entry point calls that a compatibility device refuses, as bits. */
+#define WEBGPU_CALLS_DEPTH_LOAD		0x1U	/* textureLoad of a depth texture */
+#define WEBGPU_CALLS_FINE_DERIVATIVE	0x2U	/* dpdxFine, dpdyFine or fwidthFine */
+
 static int webgpu_stage_constants(const struct wgsl_validated *validated, const struct wgsl_entry *entry, const struct webgpu_stage_descriptor *descriptor, struct wb_vector *settings, char *text, size_t room);
 static uint32_t webgpu_stage_override(const struct wgsl_validated *validated, const char *name, size_t length);
 static int webgpu_stage_override_named(const struct wgsl_validated *validated, uint32_t node, const char *name, size_t length);
@@ -44,8 +50,8 @@ static int webgpu_stage_samplers_check(const struct webgpu_stage *made, const st
 static const struct webgpu_layout_entry *webgpu_stage_entry_of(const struct webgpu_pipeline_layout *layout, const struct webgpu_need *need);
 static const struct webgpu_need *webgpu_stage_need_of(const struct wb_vector *needs, uint32_t variable);
 static int webgpu_stage_compat_check(const struct webgpu_device *device, const struct webgpu_stage *made, char *text, size_t room);
-static int webgpu_stage_loads_depth(const struct wgsl_validated *validated, const struct wgsl_entry *entry, int *found);
-static int webgpu_stage_function_loads_depth(const struct wgsl_validated *validated, uint32_t place);
+static int webgpu_stage_calls(const struct wgsl_validated *validated, const struct wgsl_entry *entry, uint32_t *found);
+static uint32_t webgpu_stage_function_calls(const struct wgsl_validated *validated, uint32_t place);
 
 /*
  * Checks a stage of a pipeline for the shader stage (one WEBGPU_STAGE_* bit)
@@ -169,7 +175,8 @@ webgpu_stage_layout_check(
 
 /*
  * Translates a stage that passed into SPIR-V with its constants; flags are
- * WGSL_EMIT_*.  The bindings are kept as the translation numbered them.
+ * WGSL_EMIT_*.  The bindings are kept as they were numbered: by the shape of the
+ * pipeline (set-form.c), else by the translation.
  */
 int
 webgpu_stage_translate(
@@ -180,8 +187,10 @@ webgpu_stage_translate(
 	struct wgsl_emit_request request;
 	int status;
 
-	/* The rows of the descriptors, which the translation decorates. */
-	status = wgsl_emit_bindings(stage->validated, stage->entry, &stage->bindings);
+	/* The rows of the descriptors, which the translation decorates; a shape may have numbered them already. */
+	status = 0;
+	if (stage->bindings.count == 0U)
+		status = wgsl_emit_bindings(stage->validated, stage->entry, &stage->bindings);
 	if (status != 0)
 		return status;
 
@@ -632,8 +641,8 @@ webgpu_stage_need_of(
 
 /*
  * What a device without the core features refuses: a depth texture with a
- * sampler that does not compare, textureLoad of a depth texture, and more
- * texture and sampler pairs than the limits.
+ * sampler that does not compare, textureLoad of a depth texture, fine
+ * derivatives, and more texture and sampler pairs than the limits.
  */
 static int
 webgpu_stage_compat_check(
@@ -650,8 +659,8 @@ webgpu_stage_compat_check(
 	uint32_t used;
 	uint64_t sum;
 	uint64_t numbers;
+	uint32_t calls;
 	size_t at;
-	int loads;
 	int error;
 
 	/* A device with the core features has none of these rules. */
@@ -697,13 +706,18 @@ webgpu_stage_compat_check(
 		return EINVAL;
 	}
 
-	/* A depth texture is not loaded from. */
-	error = webgpu_stage_loads_depth(made->validated, made->entry, &loads);
+	/* What the functions of the shader call: a depth texture is not loaded from, fine derivatives are not taken. */
+	error = webgpu_stage_calls(made->validated, made->entry, &calls);
 	if (error != 0)
 		return error;
 
-	if (loads != 0) {
+	if ((calls & WEBGPU_CALLS_DEPTH_LOAD) != 0U) {
 		snprintf(text, room, "textureLoad of a depth texture is not allowed on this device");
+		return EINVAL;
+	}
+
+	if ((calls & WEBGPU_CALLS_FINE_DERIVATIVE) != 0U) {
+		snprintf(text, room, "dpdxFine, dpdyFine and fwidthFine are not allowed on this device");
 		return EINVAL;
 	}
 
@@ -711,12 +725,12 @@ webgpu_stage_compat_check(
 	return 0;
 }
 
-/* Whether a function the entry point reaches loads from a depth texture: 0 or ENOMEM. */
+/* Finds what the functions the entry point reaches call, as WEBGPU_CALLS_* bits: 0 or ENOMEM. */
 static int
-webgpu_stage_loads_depth(
+webgpu_stage_calls(
 	const struct wgsl_validated *validated,
 	const struct wgsl_entry *entry,
-	int *found)
+	uint32_t *found)
 {
 	const struct wgsl_checked *checked;
 	const struct wgsl_run *run;
@@ -725,10 +739,9 @@ webgpu_stage_loads_depth(
 	uint32_t index;
 	uint32_t place;
 	uint32_t which;
-	int loads;
 
 	checked = validated->checked;
-	*found = 0;
+	*found = 0U;
 
 	/* By place in the declarations' order: whether the entry point reaches it. */
 	reached = calloc((size_t)checked->names.order_count + 1U, 1U);
@@ -749,22 +762,18 @@ webgpu_stage_loads_depth(
 				reached[validated->positions[named[which]] - 1U] = 1U;
 		}
 
-		loads = webgpu_stage_function_loads_depth(validated, place);
-		if (loads != 0) {
-			*found = 1;
-			break;
-		}
+		*found |= webgpu_stage_function_calls(validated, place);
 	}
 
 	free(reached);
 
-	/* Succeeded: whether one does. */
+	/* Succeeded: the calls are told. */
 	return 0;
 }
 
-/* Whether a declaration is a function that calls textureLoad on a depth texture. */
-static int
-webgpu_stage_function_loads_depth(
+/* What a declaration that is a function calls of what a compatibility device refuses, as WEBGPU_CALLS_* bits. */
+static uint32_t
+webgpu_stage_function_calls(
 	const struct wgsl_validated *validated,
 	uint32_t place)
 {
@@ -775,6 +784,7 @@ webgpu_stage_function_loads_depth(
 	uint32_t node;
 	uint32_t target;
 	uint32_t argument;
+	uint32_t calls;
 
 	checked = validated->checked;
 	tree = checked->module;
@@ -782,26 +792,136 @@ webgpu_stage_function_loads_depth(
 
 	/* Only a function has calls. */
 	if (tree->nodes[declared->node].kind != WGSL_NODE_FUNCTION)
-		return 0;
+		return 0U;
 
-	/* Every call of textureLoad, whose first argument is the texture. */
+	/* Every call of a built-in function. */
+	calls = 0U;
 	for (node = declared->start; node <= declared->node; node++) {
 		if (tree->nodes[node].kind != WGSL_NODE_CALL)
 			continue;
 
 		target = checked->names.targets[tree->nodes[node].a];
+		if (target == (WGSL_TARGET_PREDECLARED | (uint32_t)WGSL_NAME_DPDX_FINE) ||
+		    target == (WGSL_TARGET_PREDECLARED | (uint32_t)WGSL_NAME_DPDY_FINE) ||
+		    target == (WGSL_TARGET_PREDECLARED | (uint32_t)WGSL_NAME_FWIDTH_FINE)) {
+			calls |= WEBGPU_CALLS_FINE_DERIVATIVE;
+			continue;
+		}
+
 		if (target != (WGSL_TARGET_PREDECLARED | (uint32_t)WGSL_NAME_TEXTURE_LOAD))
 			continue;
 
+		/* The first argument of textureLoad is the texture. */
 		argument = tree->nodes[node].b;
 		type = wgsl_type_at(&checked->types, checked->node_types[argument]);
 		if (type->kind == WGSL_TYPE_REFERENCE)
 			type = wgsl_type_at(&checked->types, type->element);
 
 		if (type->kind == WGSL_TYPE_TEXTURE_DEPTH || type->kind == WGSL_TYPE_TEXTURE_DEPTH_MULTISAMPLED)
-			return 1;
+			calls |= WEBGPU_CALLS_DEPTH_LOAD;
 	}
 
-	/* None of its calls loads depth. */
+	/* The calls of the function. */
+	return calls;
+}
+
+/*
+ * Tells the scalar type (enum wgsl_type_kind) and the number of components of
+ * a value a stage takes or gives: a scalar or a vector.
+ */
+void
+webgpu_stage_value_shape(
+	const struct wgsl_validated *validated,
+	uint32_t type,
+	uint32_t *scalar,
+	uint32_t *components)
+{
+	const struct wgsl_type *found;
+
+	/* The number of a scalar type is its kind. */
+	found = wgsl_type_at(&validated->checked->types, type);
+	if (found->kind != WGSL_TYPE_VECTOR) {
+		*scalar = type;
+		*components = 1U;
+		return;
+	}
+
+	*scalar = found->element;
+	*components = found->count;
+}
+
+/*
+ * Lists the buffer bindings the shaders of a pipeline use whose layout sets no
+ * minimum size, each once with the largest size a stage needs.  *list is the
+ * caller's to free, NULL when there is none.  0, or ENOMEM.
+ */
+int
+webgpu_stage_requirements(
+	const struct webgpu_pipeline_layout *layout,
+	const struct webgpu_stage *stages,
+	uint32_t stage_count,
+	struct webgpu_requirement **list,
+	uint32_t *count)
+{
+	const struct webgpu_group_layout *group;
+	const struct webgpu_layout_entry *entry;
+	const struct webgpu_need *need;
+	struct webgpu_requirement *requirements;
+	size_t most;
+	size_t index;
+	uint32_t stage;
+	uint32_t place;
+	uint32_t used;
+	uint32_t at;
+
+	*list = NULL;
+	*count = 0U;
+
+	/* The requirements are never more than the resources of the stages. */
+	most = 0;
+	for (stage = 0; stage < stage_count; stage++)
+		most += stages[stage].needs.count;
+
+	if (most == 0)
+		return 0;
+
+	requirements = calloc(most, sizeof(*requirements));
+	if (requirements == NULL)
+		return ENOMEM;
+
+	/* Each buffer binding of each stage without a minimum in the layout. */
+	used = 0U;
+	for (stage = 0; stage < stage_count; stage++) {
+		for (index = 0; index < stages[stage].needs.count; index++) {
+			need = wb_vector_at(&stages[stage].needs, index);
+			group = layout->groups[need->group];
+			entry = webgpu_layout_find(group, need->binding);
+			if ((entry->kind != WEBGPU_BINDING_UNIFORM &&
+			     entry->kind != WEBGPU_BINDING_STORAGE &&
+			     entry->kind != WEBGPU_BINDING_STORAGE_READ) || entry->least != 0)
+				continue;
+
+			/* The other stage may have listed the binding already. */
+			place = (uint32_t)(entry - group->entries);
+			for (at = 0; at < used; at++) {
+				if (requirements[at].group == need->group && requirements[at].place == place)
+					break;
+			}
+
+			if (at == used) {
+				requirements[at].group = need->group;
+				requirements[at].place = place;
+				used++;
+			}
+
+			if (need->least > requirements[at].least)
+				requirements[at].least = need->least;
+		}
+	}
+
+	*list = requirements;
+	*count = used;
+
+	/* Succeeded: the list is the caller's. */
 	return 0;
 }

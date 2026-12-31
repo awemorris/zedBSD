@@ -2396,6 +2396,10 @@ frame_windows_apply(
 				continue;
 			each->showing = 1;
 			status = bind_fire_page_transition(each, "pageshow", persisted);
+			if (persisted) {
+				bind_window_reveal_arm(each);
+				bind_window_reveal_show(each);
+			}
 		} else if (visibility) {
 			status = bind_window_set_background(each, what == FRAME_APPLY_BACKGROUND);
 		} else {

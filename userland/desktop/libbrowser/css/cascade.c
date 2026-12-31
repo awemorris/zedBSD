@@ -44,7 +44,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 44
+#define CASCADE_HOLD_LENGTHS 57
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -1236,6 +1236,8 @@ struct css_engine {
 	struct wb_vector layer_runs;
 	struct wb_vector layer_ranks;
 	int layers_valid;
+	/* How many places of the list of sheets hold a sheet with an @view-transition rule: 0 lets css_engine_navigation_transition answer at once. */
+	size_t transition_sheets;
 	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
 	struct wb_vector registry;
 	/* The list of sheets as css_engine_sheets_begin found it, for css_engine_sheets_end to compare with (empty otherwise). */
@@ -1774,6 +1776,7 @@ static void cascade_custom_name_put(struct cascade_custom_name *names, size_t ma
 static const struct css_custom *cascade_custom_name_find(const struct cascade_custom_name *names, size_t mask, const struct vm_string *atom);
 static size_t cascade_custom_name_place(const struct vm_string *atom, size_t mask);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
+static int cascade_custom_end(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct css_property_rule *rule, struct vm_string *name, const struct css_declaration *declaration, const struct css_token **tokens, size_t *count);
 static int cascade_registry_add(struct css_engine *engine);
 static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
 static int cascade_trees_make(struct css_engine *engine);
@@ -2195,6 +2198,7 @@ static void cascade_node_flags(struct css_engine *engine, struct dom_node *node,
 static void cascade_work_init(struct cascade_work *work);
 static void cascade_work_release(struct cascade_work *work);
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
+static const struct css_sheet_transition *cascade_transition_rule(const struct css_engine *engine);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
 static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
@@ -3253,6 +3257,8 @@ css_engine_remove_scopes(
 
 		/* A removed sheet is let go and leaves no place. */
 		if (removed) {
+			if (sheets[index].sheet->transition_count != 0)
+				engine->transition_sheets--;
 			cascade_held_drop(engine, sheets[index].sheet);
 			continue;
 		}
@@ -3323,8 +3329,11 @@ css_engine_sheets_begin(
 	}
 
 	/* The author's sheets leave the list. */
-	for (index = agent; index < engine->sheets.count; index++)
+	for (index = agent; index < engine->sheets.count; index++) {
+		if (sheets[index].sheet->transition_count != 0)
+			engine->transition_sheets--;
 		cascade_held_drop(engine, sheets[index].sheet);
+	}
 	engine->sheets.count = agent;
 
 	/* So does what was noted of them: their @property rules (noted in the order of the sheets) and every sheet's layers. */
@@ -3891,6 +3900,10 @@ css_engine_add_layered(
 	if (error == 0)
 		cascade_held_take(engine, sheet);
 
+	/* The sheets whose @view-transition rules a navigation asks for are counted. */
+	if (error == 0 && sheet->transition_count != 0)
+		engine->transition_sheets++;
+
 	/* The class attributes split before are split again: a word no sheet named may be an atom of this one. */
 	if (error == 0)
 		cascade_classes_forget(engine);
@@ -4244,6 +4257,49 @@ cascade_rule_palette(
 
 	/* Succeeded: the palette's number. */
 	return number;
+}
+
+/*
+ * Reads what the last @view-transition rule of the document that applies says:
+ * nonzero when a navigation makes a transition (navigation: auto), with the
+ * first capacity of its types in types and their number in *count.  The rule
+ * is one of the document's sheets (not of a shadow tree's), whose media and
+ * @media hold, the strongest in the cascade layers' order and the last of
+ * those (https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule).
+ */
+int
+css_engine_navigation_transition(
+	struct css_engine *engine,
+	struct vm_string **types,
+	size_t capacity,
+	size_t *count)
+{
+	const struct css_sheet_transition *rule;
+	size_t index;
+	int error;
+
+	/* Most documents have no rule at all. */
+	*count = 0;
+	if (engine->transition_sheets == 0)
+		return 0;
+
+	/* The order of the layers, which the rules of a layer are ranked by. */
+	error = cascade_layers_order(engine);
+	if (error != 0)
+		return 0;
+
+	/* The rule that applies, if any does, and opts a navigation in. */
+	rule = cascade_transition_rule(engine);
+	if (rule == NULL || rule->navigation != CSS_VIEW_TRANSITION_AUTO)
+		return 0;
+
+	/* Its types, as many as the caller has room for. */
+	for (index = 0; index < rule->type_count && index < capacity; index++)
+		types[index] = rule->types[index];
+	*count = rule->type_count;
+
+	/* Succeeded: the document opts in. */
+	return 1;
 }
 
 /*
@@ -20754,6 +20810,12 @@ cascade_style_hold(
 			lengths[count++] = &style->offset_path->at[side];
 	}
 	lengths[count++] = &style->offset_distance;
+	lengths[count++] = &style->stroke_width;
+	lengths[count++] = &style->stroke_dashoffset;
+	for (side = 0; side < 4; side++)
+		lengths[count++] = &style->scroll_padding[side];
+	for (side = 0; side < 7; side++)
+		lengths[count++] = &style->svg_geometry[side];
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -29851,10 +29913,10 @@ cascade_apply(
 		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_LIGHTING, value);
 		break;
 	case CSS_PROP_STROKE_WIDTH:
-		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->stroke_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_STROKE_DASHOFFSET:
-		style->stroke_dashoffset = cascade_length(engine, value, style->font_size);
+		style->stroke_dashoffset = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_STROKE_DASHARRAY:
 		cascade_stroke_dasharray(engine, style, value);
@@ -29983,7 +30045,8 @@ cascade_apply(
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
-		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
 		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
@@ -30013,12 +30076,13 @@ cascade_apply(
 	case CSS_PROP_SVG_Y:
 	case CSS_PROP_SVG_CX:
 	case CSS_PROP_SVG_CY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length(engine, value, style->font_size);
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_SVG_R:
 	case CSS_PROP_SVG_RX:
 	case CSS_PROP_SVG_RY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->svg_geometry[property - CSS_PROP_SVG_X] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
@@ -31278,7 +31342,7 @@ cascade_stroke_dasharray(
 	if (count > sizeof(dashes) / sizeof(dashes[0]))
 		count = sizeof(dashes) / sizeof(dashes[0]);
 	for (index = 0U; index < count; index++)
-		dashes[index] = cascade_nonnegative(cascade_length(engine, &value->layers->items[index], style->font_size));
+		dashes[index] = cascade_nonnegative(cascade_length_on(engine, &value->layers->items[index], style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 	style->stroke_dashes = cascade_keep(engine, dashes, count * sizeof(*dashes));
 	if (style->stroke_dashes != NULL)
 		style->stroke_dash_count = (unsigned)count;
@@ -33873,6 +33937,7 @@ cascade_animation_shape(
 
 	/* The mixed shape borrows its parts from the room. */
 	memset(&room, 0, sizeof(room));
+	room.zoom = engine->work.zoom_eff;
 	error = css_shape_mix(&engine->home->calc_holder, a, b, share, add, &shape, &room);
 	if (error != 0) {
 		css_shape_room_free(&room);
@@ -33885,7 +33950,7 @@ cascade_animation_shape(
 	if (room.points != NULL)
 		shape.points = cascade_keep(engine, room.points, a->point_count * sizeof(*room.points));
 	if (room.commands != NULL)
-		shape.commands = cascade_keep(engine, room.commands, a->command_count * sizeof(*room.commands));
+		shape.commands = cascade_keep(engine, room.commands, shape.command_count * sizeof(*room.commands));
 	kept = NULL;
 	if ((room.path_data == NULL || shape.path_data != NULL) && (room.points == NULL || shape.points != NULL) &&
 	    (room.commands == NULL || shape.commands != NULL))
@@ -35481,8 +35546,62 @@ cascade_mixed_token(
 }
 
 /*
+ * Gives the tokens an end of a registered custom property's mix has: the element's own value for an end without a keyframe (a
+ * declaration NULL), the keyframe's own tokens, or the value a CSS-wide keyword stands for (initial: the registration's initial
+ * value; inherit: the parent's computed value; unset: the parent's when the property is inherited, else the initial value).  A
+ * property with no such value has the initial one.  Returns 0 when there is no value at all.
+ */
+static int
+cascade_custom_end(
+	struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_style *parent,
+	const struct css_property_rule *rule,
+	struct vm_string *name,
+	const struct css_declaration *declaration,
+	const struct css_token **tokens,
+	size_t *count)
+{
+	const struct css_custom *node;
+	int keyword;
+
+	/* An end without a keyframe is the element's own value. */
+	node = NULL;
+	if (declaration == NULL) {
+		node = cascade_custom_first(engine, style->custom, name);
+	} else {
+		/* A keyframe's value is taken as written, unless it is a keyword. */
+		keyword = cascade_custom_keyword(declaration->raw, declaration->raw_count);
+		if (keyword == 0) {
+			*tokens = declaration->raw;
+			*count = declaration->raw_count;
+			return 1;
+		}
+
+		/* inherit, and unset of an inherited property, take the parent's computed value. */
+		if (parent != NULL && (keyword == 2 || (keyword == 3 && rule->inherits)))
+			node = cascade_custom_first(engine, parent->custom, name);
+	}
+
+	/* Without such a value, the property has the registration's initial one. */
+	if (node == NULL || node->invalid) {
+		if (rule->initial == NULL || rule->initial_count == 0)
+			return 0;
+		*tokens = rule->initial;
+		*count = rule->initial_count;
+		return 1;
+	}
+
+	/* Succeeded: the node's tokens. */
+	*tokens = node->tokens;
+	*count = node->count;
+	return 1;
+}
+
+/*
  * Mixes two values of a registered custom property at a share (a value NULL is the element's own, the one its list had before the
- * animations), into the declaration of the place given (anim_mixed); 0 when the syntax or the values do not mix.  The mixed numbers
+ * animations; cascade_custom_end gives each end's tokens, and currentcolor is the style's color), into the declaration of the
+ * place given (anim_mixed); 0 when the syntax or the values do not mix.  The mixed numbers
  * are rounded (lengths to 1/64 pixel, other numbers to 1/1000), so that an animation that runs on gives no more than so many values:
  * each is kept as a custom property node for as long as the engine lives.
  */
@@ -35490,6 +35609,7 @@ static int
 cascade_custom_mix(
 	struct css_engine *engine,
 	const struct css_style *style,
+	const struct css_style *parent,
 	const struct css_property_rule *rule,
 	struct vm_string *name,
 	const struct css_declaration *from,
@@ -35497,7 +35617,6 @@ cascade_custom_mix(
 	float share,
 	int slot)
 {
-	const struct css_custom *own;
 	const struct css_token *ends[2];
 	struct css_token computed[2][CSS_CUSTOM_COMPUTED_TOKENS];
 	struct css_custom_metrics metrics;
@@ -35513,6 +35632,7 @@ cascade_custom_mix(
 	int percents[2];
 	int end;
 	int type;
+	int found;
 	size_t count;
 
 	/* Only color and numeric/unit syntaxes support interpolation; discrete syntaxes fall back to keyframe flip. */
@@ -35520,24 +35640,10 @@ cascade_custom_mix(
 		return 0;
 
 	/* The two values, the element's own for an end without a keyframe. */
-	own = cascade_custom_first(engine, style->custom, name);
-	ends[0] = from != NULL ? from->raw : NULL;
-	counts[0] = from != NULL ? from->raw_count : 0;
-	ends[1] = to != NULL ? to->raw : NULL;
-	counts[1] = to != NULL ? to->raw_count : 0;
 	for (end = 0; end < 2; end++) {
-		if ((end == 0 ? from : to) != NULL)
-			continue;
-		if (own == NULL || own->invalid) {
-			if (rule->initial != NULL && rule->initial_count != 0) {
-				ends[end] = rule->initial;
-				counts[end] = rule->initial_count;
-				continue;
-			}
+		found = cascade_custom_end(engine, style, parent, rule, name, end == 0 ? from : to, &ends[end], &counts[end]);
+		if (!found)
 			return 0;
-		}
-		ends[end] = own->tokens;
-		counts[end] = own->count;
 	}
 
 	/* Prepares output pointers without modifying the slot until mixing is guaranteed to succeed. */
@@ -35548,8 +35654,10 @@ cascade_custom_mix(
 	/* A color: rgb(r, g, b), or rgba() with its alpha. */
 	if (rule->syntax == CSS_SYNTAX_COLOR) {
 		for (end = 0; end < 2; end++) {
-			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0 || colors[end] == CSS_CURRENT_COLOR)
+			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0)
 				return 0;
+			if (colors[end] == CSS_CURRENT_COLOR)
+				colors[end] = style->color;
 		}
 		memset(out, 0, sizeof(*out));
 		out->property = CSS_PROP_CUSTOM;
@@ -35631,6 +35739,7 @@ static void
 cascade_animation_customs(
 	struct css_engine *engine,
 	const struct css_style *style,
+	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
 	const struct css_animation *animation,
 	float progress)
@@ -35736,7 +35845,7 @@ cascade_animation_customs(
 				registered = cascade_registration_find(engine, declaration->custom_name);
 			mixed = 0;
 			if (registered != NULL)
-				mixed = cascade_custom_mix(engine, style, registered, declaration->custom_name, from_decl, to_decl, share, slot);
+				mixed = cascade_custom_mix(engine, style, parent, registered, declaration->custom_name, from_decl, to_decl, share, slot);
 			if (mixed) {
 				if (slot == engine->work.anim_custom_count)
 					engine->work.anim_custom_count++;
@@ -36342,16 +36451,11 @@ cascade_animation(
 		got[index] = cascade_animation_one(engine, element, pseudo, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
 	}
 
-	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
-	if (!engine->work.anim_custom_again && !engine->work.visited_pass) {
-		for (index = 0; index < total; index++) {
-			if (!got[index])
-				continue;
-			cascade_animation_customs(engine, style, given[index], &animations[index], progress[index]);
-		}
-	}
-
-	/* The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with. */
+	/*
+	 * The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with.
+	 * Between the two, the custom properties they show are noted, which the cascade is computed again with (not in the pass of a
+	 * link's visited color, which keeps the ordinary ones).
+	 */
 	others = NULL;
 	failed = 0;
 	for (pass = 0; !failed && pass < 2; pass++) {
@@ -36365,6 +36469,15 @@ cascade_animation(
 				break;
 			}
 			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, &anim_layers, progress[index], pass == 0);
+		}
+
+		/* The custom properties, once the color is the one the animations end with. */
+		if (pass != 0 || engine->work.anim_custom_again || engine->work.visited_pass)
+			continue;
+		for (index = 0; index < total; index++) {
+			if (!got[index])
+				continue;
+			cascade_animation_customs(engine, style, parent, given[index], &animations[index], progress[index]);
 		}
 	}
 	free(others);
@@ -36557,6 +36670,57 @@ cascade_try_rule(
 			best = rank;
 		}
 	}
+	return found;
+}
+
+/* Finds the @view-transition rule of the document that wins (NULL when none applies): by cascade layer, then by place. */
+static const struct css_sheet_transition *
+cascade_transition_rule(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	const struct css_sheet_transition *found;
+	const struct css_sheet_transition *rule;
+	const int *ranks;
+	size_t sheet;
+	size_t number;
+	int counts;
+	int rank;
+	int best;
+
+	/* Each sheet's rules in order: a later one of the same layer wins. */
+	found = NULL;
+	best = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (entry->sheet->transition_count == 0)
+			continue;
+
+		/* The document's sheets alone, whose media hold. */
+		counts = css_engine_sheet_fonts(engine, sheet);
+		if (!counts)
+			continue;
+		ranks = cascade_layer_ranks(engine, entry);
+		for (number = 0; number < entry->sheet->transition_count; number++) {
+			rule = &entry->sheet->transitions[number];
+			counts = css_engine_media_holds(engine, rule->media);
+			if (!counts)
+				continue;
+
+			/* A rule in a later layer outranks one in an earlier one, and the unlayered outrank all. */
+			rank = 0;
+			if (ranks != NULL)
+				rank = ranks[rule->layer];
+			if (rank == 0)
+				rank = INT_MAX;
+			if (found != NULL && rank < best)
+				continue;
+			found = rule;
+			best = rank;
+		}
+	}
+
+	/* The winner, or none. */
 	return found;
 }
 

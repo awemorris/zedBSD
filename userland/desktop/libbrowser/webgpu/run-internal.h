@@ -16,7 +16,7 @@
  * format of the level has to be there.  The limits offered are the defaults
  * of that level, never larger, so that they say little about the machine.
  *
- * A run is used by one thread at a time.  Fallible functions return 0 or an
+ * A run's device is used by one thread at a time (run.c's own, after its open).  Fallible functions return 0 or an
  * errno value: ENOMEM for memory or a limit, EIO for a lost device and ENOTSUP
  * for what the GPU cannot do.
  */
@@ -26,8 +26,12 @@
 
 #include "base/base.h"
 #include "gpu/share.h"
+#include "webgpu/backend.h"
 #include "webgpu/format.h"
 #include "webgpu/limits.h"
+#include "webgpu/run.h"
+#include "webgpu/set-form.h"
+#include "webgpu/usage.h"
 
 #include <vulkan/vulkan.h>
 
@@ -42,13 +46,6 @@
 
 /* The staging memory the unfinished batches hold together, but for one place larger than it. */
 #define WEBGPU_RUN_STAGING_MOST	((uint64_t)64U * 1024U * 1024U)
-
-/* How a run is opened. */
-struct webgpu_run_options {
-	struct gpu_share *share;	/* the pages' shared images: the run is on its GPU; NULL takes any GPU */
-	const char *origin;		/* the site the run works for */
-	int force;			/* open also on a GPU below both levels, offering its own smaller limits */
-};
 
 /* What a piece of memory is for. */
 enum webgpu_memory_kind {
@@ -120,7 +117,15 @@ struct webgpu_staging {
 };
 
 /* One staging buffer (run-staging.c). */
-struct webgpu_chunk;
+struct webgpu_staging_chunk;
+
+/* One buffer the GPU has (run-buffer.c). */
+struct webgpu_run_buffer;
+
+/* The descriptor pools, the sets and the layouts of the shapes (run-sets.c). */
+struct webgpu_run_sets;
+
+struct webgpu_group;
 
 /* The kinds of Vulkan objects that wait to be destroyed. */
 enum webgpu_retired {
@@ -172,13 +177,25 @@ struct webgpu_run {
 	uint64_t completed;
 	uint8_t open;
 	uint8_t lost;			/* nothing more is recorded or sent; what was sent before may still run */
+	uint8_t gpu_fault;		/* the loss is the GPU's: a lost device, or work not over within WEBGPU_RUN_WAIT_MOST */
+
+	/* Called before a batch's fence is reset (run.c): returns once no other thread waits on it.  NULL without one. */
+	void (*before_reset)(struct webgpu_run *run, uint64_t serial);
 
 	/* The staging buffers (run-staging.c), and the one the small places are cut from. */
-	struct webgpu_chunk *chunks;
-	struct webgpu_chunk *chunk;
+	struct webgpu_staging_chunk *chunks;
+	struct webgpu_staging_chunk *chunk;
 
 	/* What waits for its batch to be over (run-retire.c), in the order of the batches. */
 	struct wb_vector retired;
+
+	/* The buffers the GPU has (run-buffer.c), and the scope and barriers their copies use. */
+	struct webgpu_run_buffer *buffers;
+	struct webgpu_scope *scope;
+	struct wb_vector barriers;	/* struct webgpu_barrier */
+
+	/* The descriptors (run-sets.c); NULL until the first is asked for. */
+	struct webgpu_run_sets *sets;
 };
 
 /* Opening and closing the device (run-device.c). */
@@ -225,5 +242,33 @@ void webgpu_run_retire(struct webgpu_run *run, enum webgpu_retired kind, uint64_
 void webgpu_run_retire_set(struct webgpu_run *run, VkDescriptorPool pool, VkDescriptorSet set);
 void webgpu_run_retire_reclaim(struct webgpu_run *run);
 void webgpu_run_retire_close(struct webgpu_run *run);
+
+/*
+ * The backend of the device layer on a run (run-buffer.c), whose native is the
+ * struct webgpu_run; webgpu_run_buffers_close frees what the objects still
+ * alive have on the GPU, before the device is closed.
+ */
+extern const struct webgpu_backend webgpu_run_backend;
+void webgpu_run_buffers_close(struct webgpu_run *run);
+VkBuffer webgpu_run_buffer_of(const struct webgpu_object *object);
+
+/*
+ * The descriptors (run-sets.c).  webgpu_run_form_native makes the layouts of a
+ * shape, ENOTSUP with *why when the GPU cannot bind it; webgpu_run_set gives
+ * the set of one set of a shape for the bind groups given by index.  The close
+ * comes after webgpu_run_submit_close.
+ */
+int webgpu_run_form_native(struct webgpu_run *run, struct webgpu_form *form, const char **why);
+VkPipelineLayout webgpu_run_form_layout(const struct webgpu_form *form);
+int webgpu_run_set(struct webgpu_run *run, struct webgpu_form *form, uint32_t set, struct webgpu_group *const *groups, VkDescriptorSet *made);
+void webgpu_run_group_release(struct webgpu_run *run, struct webgpu_object *object);
+void webgpu_run_set_freed(struct webgpu_run *run, VkDescriptorSet set);
+void webgpu_run_sets_close(struct webgpu_run *run);
+
+/* Records the barriers a scope asked for (run-barrier.c). */
+void webgpu_run_barriers(VkCommandBuffer command, const struct wb_vector *barriers);
+
+/* The most bytes of commands a run of run.c had queued at once. */
+uint64_t webgpu_run_queued_most(struct webgpu_run *run);
 
 #endif

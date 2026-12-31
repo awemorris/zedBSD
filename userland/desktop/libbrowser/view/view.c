@@ -129,6 +129,11 @@
 
 /* How long the handlers of a page put away for the history may run in a view of its own threads, in milliseconds. */
 #define VIEW_UNLOAD_MS		1000U
+/* The session history's navigation types pageswap tells of (the prelude's order). */
+#define VIEW_SWAP_PUSH		0
+#define VIEW_SWAP_REPLACE	1
+#define VIEW_SWAP_RELOAD	2
+#define VIEW_SWAP_TRAVERSE	3
 
 /* How long a parsed document waits for its style sheets before it is shown without the ones still on their way, in milliseconds. */
 #define VIEW_SHEETS_WAIT_MS	30000U
@@ -954,9 +959,10 @@ static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
-static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops);
+static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
 static void view_opener_publish(struct browser_view *view, struct page *page);
 static void view_opener_shown(struct browser_view *view);
+static void view_page_swap(struct browser_view *view, struct page *next, int type);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
@@ -8866,6 +8872,7 @@ view_make_page(
 		page_destroy(made);
 		return error;
 	}
+	made->view_top = 1;
 
 	/* A view that is not seen makes its pages hidden from their first script. */
 	if (view->hidden)
@@ -8916,6 +8923,9 @@ view_make_page(
 	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
 		bind_window_follow_page_clock(made->window);
+
+	/* Its pagereveal waits until the view shows it. */
+	bind_window_reveal_hold(made->window);
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
@@ -9660,6 +9670,51 @@ view_page_visible(
 }
 
 /*
+ * Fires pageswap at the page shown before it is left for next, of session
+ * history type VIEW_SWAP_*; in a view of its own threads its handlers have the
+ * time its pagehide has.
+ */
+static void
+view_page_swap(
+	struct browser_view *view,
+	struct page *next,
+	int type)
+{
+	const struct bind_origin *from;
+	const struct bind_origin *to;
+	struct vm_agent *began;
+	int shared;
+	int error;
+
+	/* No page is left. */
+	if (view->page == NULL || view->page == next || view->page->window == NULL)
+		return;
+
+	/* The new page is told of only when it is of the same origin and no other one was on the way. */
+	from = bind_window_origin(view->page->window);
+	to = bind_window_origin(next->window);
+	shared = bind_origin_same(from, to) && !next->opener.cross_redirected;
+
+	/* The event, with the deadline set inside a task, as view_keep does for pagehide. */
+	began = NULL;
+	if (view->front != NULL) {
+		began = vm_agent_unit_begin(view_front_agent(view->front), 0);
+		vm_agent_set_deadline(view_front_agent(view->front), VIEW_UNLOAD_MS);
+	}
+	error = page_page_swap(view->page, next, type, shared);
+	if (view->front != NULL) {
+		vm_agent_clear_deadline(view_front_agent(view->front));
+		vm_agent_unit_end(began);
+	}
+
+	/* A script stopped for taking too long is no error of the view; the page is then not kept. */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+}
+
+/*
  * Makes a loaded page the one shown, from its top, as a new step of the
  * history or one already in it; the committed callback hears of it.
  */
@@ -9683,6 +9738,7 @@ view_show_page(
 	int touched;
 	int leaves;
 	int split;
+	int swap;
 	int error;
 
 	/* The page's own location (a URL's after its redirects) is kept for the history and for resolving links. */
@@ -9787,6 +9843,16 @@ view_show_page(
 	replaced_touched = 0;
 	if (split || (page->history_reloaded && !leaves))
 		replaced_touched = view_history_touched(view);
+
+	/* The page left hears where the navigation goes before it is put away or unloaded. */
+	swap = VIEW_SWAP_TRAVERSE;
+	if (page->history_reloaded || (step == VIEW_STEP_KEEP && history_index == view->history_index))
+		swap = VIEW_SWAP_RELOAD;
+	else if (step == VIEW_STEP_NEW)
+		swap = VIEW_SWAP_PUSH;
+	else if (step == VIEW_STEP_REPLACE)
+		swap = VIEW_SWAP_REPLACE;
+	view_page_swap(view, page, swap);
 
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
@@ -9908,6 +9974,9 @@ view_show_page(
 	if (view->callbacks.committed != NULL)
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
+
+	/* The page is shown: its first rendering update reveals it. */
+	bind_window_reveal_show(view->page->window);
 
 	/* Succeeded: the page is the one shown. */
 	return 0;
@@ -10178,7 +10247,7 @@ view_document_arrived(
 	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 	view_opener_note(view, (const char *)response->headers.data, response->headers.length, url,
-	    response->redirects, response->opener_policy_hops);
+	    response->redirects, response->opener_policy_hops, response->origin_changes);
 
 	/* The headers are kept for the page: its policies are read when it is made. */
 	free(view->arrived_headers);
@@ -10424,7 +10493,8 @@ view_arrival_head(
 	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = progress->status;
 	view->arrived_sandbox = page_policy_sandbox(headers, length);
-	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops);
+	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops,
+	    progress->origin_changes);
 
 	/* The bytes that follow tell the rest. */
 	view->arrival = VIEW_ARRIVAL_HEAD;
@@ -10885,7 +10955,8 @@ view_opener_note(
 	size_t length,
 	const char *url,
 	int redirects,
-	int hops)
+	int hops,
+	int origin_changes)
 {
 	struct net_url parsed;
 	int secure;
@@ -10909,6 +10980,9 @@ view_opener_note(
 	view->arrived_opener.hop_policy = 0;
 	if (hops != 0)
 		view->arrived_opener.hop_policy = 1;
+	view->arrived_opener.cross_redirected = 0;
+	if (origin_changes != 0)
+		view->arrived_opener.cross_redirected = 1;
 }
 
 /* Publishes a new page to the window registry before its first script runs. */
@@ -11303,6 +11377,10 @@ view_restore(
 	if (view->page != NULL)
 		page_files_abandon(view->page);
 	view_history_mark(view, 0);
+
+	/* A page kept for back and forward comes without a redirect this time, which the pageswap of the page left goes by. */
+	kept.page->opener.cross_redirected = 0;
+	view_page_swap(view, kept.page, VIEW_SWAP_TRAVERSE);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -11351,6 +11429,7 @@ view_restore(
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
+	bind_window_reveal_show(view->page->window);
 	page_bring_back(view->page);
 	view_clipboard_resume(&view->clipboard, view->page);
 

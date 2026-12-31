@@ -27,6 +27,7 @@
 #include "webgpu/encoder.h"
 #include "webgpu/group.h"
 #include "webgpu/layout-object.h"
+#include "webgpu/binder.h"
 #include "webgpu/module.h"
 #include "webgpu/pipeline.h"
 #include "webgpu/sampler.h"
@@ -80,6 +81,15 @@ enum webgpu_op {
 	WEBGPU_OP_COMPUTE_PIPELINE,
 	WEBGPU_OP_COMPUTE_PIPELINE_ASYNC,
 	WEBGPU_OP_PIPELINE_GROUP_LAYOUT,
+	WEBGPU_OP_COMPUTE_PASS,
+	WEBGPU_OP_COMPUTE_SET_PIPELINE,
+	WEBGPU_OP_COMPUTE_SET_GROUP,
+	WEBGPU_OP_COMPUTE_SET_IMMEDIATES,
+	WEBGPU_OP_DISPATCH,
+	WEBGPU_OP_DISPATCH_INDIRECT,
+	WEBGPU_OP_COMPUTE_END,
+	WEBGPU_OP_RENDER_PIPELINE,
+	WEBGPU_OP_RENDER_PIPELINE_ASYNC,
 	WEBGPU_OP_COUNT
 };
 
@@ -337,11 +347,78 @@ struct webgpu_command_compute_pipeline {
 	const char *label;
 };
 
+/*
+ * createRenderPipeline and createRenderPipelineAsync (promise 0 for the
+ * former); the stages' texts and constants, the descriptor's buffers and
+ * attributes and the label are tails.  layout is NULL for "auto"; the fragment
+ * stage is used when the descriptor's fragment_given is not 0.
+ */
+struct webgpu_command_render_pipeline {
+	struct webgpu_device *device;
+	struct webgpu_render_pipeline *pipeline;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_stage_descriptor vertex, fragment;
+	struct webgpu_render_descriptor descriptor;
+	uint64_t promise;
+	const char *label;
+};
+
 /* getBindGroupLayout; the layout is the page's new handle. */
 struct webgpu_command_pipeline_group_layout {
 	struct webgpu_object *pipeline;
 	struct webgpu_group_layout *layout;
 	uint32_t index;
+};
+
+/* beginComputePass; the label is a tail.  timestamps says timestampWrites was given. */
+struct webgpu_command_compute_pass {
+	struct webgpu_encoder *encoder;
+	struct webgpu_compute_pass *pass;
+	const char *label;
+	uint8_t timestamps;
+};
+
+/* setPipeline of a compute pass. */
+struct webgpu_command_compute_pipeline_set {
+	struct webgpu_compute_pass *pass;
+	struct webgpu_compute_pipeline *pipeline;
+};
+
+/*
+ * setBindGroup of a compute pass; group NULL clears the slot.  The dynamic
+ * offsets, which the putter bounds, are a tail.
+ */
+struct webgpu_command_compute_group {
+	struct webgpu_compute_pass *pass;
+	struct webgpu_group *group;
+	const uint32_t *offsets;
+	uint32_t index;
+	uint32_t count;
+};
+
+/* setImmediates of a compute pass; the bytes are not kept, so only their count is sent. */
+struct webgpu_command_compute_immediates {
+	struct webgpu_compute_pass *pass;
+	uint64_t size;
+	uint32_t offset;
+};
+
+/* dispatchWorkgroups. */
+struct webgpu_command_dispatch {
+	struct webgpu_compute_pass *pass;
+	uint32_t count[3];
+};
+
+/* dispatchWorkgroupsIndirect. */
+struct webgpu_command_dispatch_indirect {
+	struct webgpu_compute_pass *pass;
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+};
+
+/* end of a compute pass. */
+struct webgpu_command_compute_end {
+	struct webgpu_compute_pass *pass;
 };
 
 /*

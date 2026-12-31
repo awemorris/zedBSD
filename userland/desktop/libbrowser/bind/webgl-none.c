@@ -204,6 +204,16 @@ bind_webgl_leave(
 }
 
 /*
+ * No site is refused what none is given.
+ */
+void
+bind_webgl_page_loaded(
+	struct bind_window *window)
+{
+	UNUSED_PARAMETER(window);
+}
+
+/*
  * No context is current.
  */
 void

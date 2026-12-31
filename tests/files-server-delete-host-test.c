@@ -954,7 +954,7 @@ test_boundary(
 	run_tasks();
 	check("c10_files_kept", content_is(file, "a") && content_is(path, "b"));
 	check("c10_folders_kept", exists(nas) && exists(test_servers));
-	check("c10_busy", message_has("Device or resource busy"));
+	check("c10_mount_told", message_has("\"nas\" is on another disk and was not deleted."));
 	end();
 
 	/* C11: the mount itself as the source. */
@@ -971,7 +971,7 @@ test_boundary(
 	fm_action_confirm(&test_app, 1);
 	run_tasks();
 	check("c11_kept", content_is(file, "a") && exists(nas));
-	check("c11_busy", message_has("Device or resource busy"));
+	check("c11_mount_told", message_has("\"nas\" is on another disk and was not deleted."));
 	end();
 
 	/* C12: an empty folder, a hidden file and a deep tree go whole. */

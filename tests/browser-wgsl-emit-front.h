@@ -28,7 +28,7 @@
 /* The drivers of the shared parser, all of them, as an allowance names them. */
 #define EMIT_DRIVER_COMMON	"common"
 
-/* Lets the next module read be refused with this reason (up to four may be given). */
+/* Lets the next module read be refused with this reason (up to eight may be given). */
 void emit_front_allow(const char *reason);
 
 /* As emit_front_allow, only for the driver of this name ("PowerVR", EMIT_DRIVER_COMMON, ...). */

@@ -644,6 +644,8 @@ struct layout_box {
 	unsigned char made_summary;
 	/* Whether a text box is the letter split off for a ::first-letter, whose style is the pseudo-element's and not its text's element's. */
 	unsigned char first_letter;
+	/* Whether an inline box holds the text between two bidirectional formatting characters (box.c). */
+	unsigned char bidi_control;
 	/* Whether a table's own width is that of its content, which keeps the automatic layout however wide its container's layout makes it. */
 	unsigned char table_auto;
 	struct dom_node *node;
@@ -1760,6 +1762,8 @@ struct layout_tree {
 	int vertical_seen;
 	/* Whether a text box whose style has a text-transform was made in this build (box_new). */
 	int transform_seen;
+	/* Whether a text of a document with a bidirectional formatting character was put in a box in this build. */
+	int bidi_controls_seen;
 	/*
 	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
 	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record: the pass number is unique to the tree), how many
@@ -2550,6 +2554,8 @@ int layout_floats_return(struct layout_tree *tree, const struct layout_box *box)
 struct layout_shape;
 int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, layout_unit container_width, struct layout_shape **shape);
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
+/* clip: rect() (hit.c): the rectangle of the page it cuts a positioned box's painting to; 0 when it does not. */
+int layout_clip_rect(const struct layout_box *box, struct layout_rect *out);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
 /*

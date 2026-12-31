@@ -36,8 +36,9 @@
 /* The most items of one array of a command, and the most bytes of a text (the source of a shader apart). */
 #define WEBGPU_CLIENT_ITEMS_MOST	65536U
 
-/* The chunks that may wait before they are handed on. */
+/* The chunks, and the bytes with the blocks they own, that may wait before they are handed on. */
 #define WEBGPU_CLIENT_CHUNKS		4U
+#define WEBGPU_CLIENT_WEIGHT		((uint64_t)1024U * 1024U)
 
 /* The room of the copy of a label that goes with a command; the device keeps less. */
 #define WEBGPU_CLIENT_LABEL_ROOM	(WEBGPU_LABEL_MOST + 8U)
@@ -157,6 +158,7 @@ void webgpu_client_device_destroy(struct webgpu_client *client, struct webgpu_de
 int webgpu_client_module_create(struct webgpu_client *client, struct webgpu_module *module, struct webgpu_device *device, char *source, size_t length, const char *label);
 int webgpu_client_module_info(struct webgpu_client *client, struct webgpu_module *module, uint64_t *promise);
 int webgpu_client_compute_pipeline_create(struct webgpu_client *client, struct webgpu_compute_pipeline *pipeline, struct webgpu_device *device, struct webgpu_pipeline_layout *layout, const struct webgpu_stage_descriptor *stage, const char *label, uint64_t *promise);
+int webgpu_client_render_pipeline_create(struct webgpu_client *client, struct webgpu_render_pipeline *pipeline, struct webgpu_device *device, struct webgpu_pipeline_layout *layout, const struct webgpu_stage_descriptor *vertex, const struct webgpu_stage_descriptor *fragment, const struct webgpu_render_descriptor *descriptor, const char *label, uint64_t *promise);
 int webgpu_client_pipeline_group_layout(struct webgpu_client *client, struct webgpu_object *pipeline, uint32_t index, struct webgpu_group_layout *layout);
 
 /* Promises and replies (client.c). */

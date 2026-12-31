@@ -32,12 +32,16 @@ WRAP
 
 # The parts under test, one a line.
 parts="
+$directory/webgpu/binder.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
+$directory/webgpu/compute-pass.c
 $directory/webgpu/compute-pipeline.c
+$directory/webgpu/render-pipeline.c
 $directory/webgpu/layout-default.c
 $directory/webgpu/stage.c
+$directory/webgpu/set-form.c
 $directory/webgpu/dispatch.c
 $directory/webgpu/stream.c
 $directory/webgpu/format.c
@@ -63,6 +67,8 @@ $directory/webgpu/copy-query.c
 $directory/webgpu/copy-texture.c
 $directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
+$directory/webgpu/target.c
+$directory/webgpu/vertex.c
 $directory/base/vector.c
 $directory/base/hash.c
 $directory/wgsl/lexer.c
@@ -150,6 +156,9 @@ tests/browser-webgpu-texture-cases.c
 tests/browser-webgpu-encoder-cases.c
 tests/browser-webgpu-module-cases.c
 tests/browser-webgpu-pipeline-cases.c
+tests/browser-webgpu-compute-cases.c
+tests/browser-webgpu-vertex-cases.c
+tests/browser-webgpu-render-cases.c
 userland/tests/browser-threads/threads-posix.c
 tests/browser-webgpu-copy-cases.c
 tests/browser-webgpu-group-cases.c

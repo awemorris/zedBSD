@@ -1432,6 +1432,19 @@ struct css_sheet_palette {
 	const struct css_media *media;
 };
 
+/*
+ * An @view-transition rule of a sheet: its navigation descriptor (enum css_view_transition_navigation), the atoms of its
+ * types (in the sheet's arena; none for types: none, and when it has no types), the @media it is nested in (NULL: none) and
+ * its cascade layer (0 for none, which outranks every layer).  The document takes the last one that applies as a whole.
+ */
+struct css_sheet_transition {
+	int navigation;
+	struct vm_string **types;
+	size_t type_count;
+	const struct css_media *media;
+	int layer;
+};
+
 /* A @position-try rule: its name (an atom) and its declarations (in the sheet's arena). */
 struct css_try_rule {
 	struct vm_string *name;
@@ -1678,6 +1691,9 @@ struct css_sheet {
 	/* The sheet's @font-palette-values rules, in the order written. */
 	struct css_sheet_palette *palettes;
 	size_t palette_count;
+	/* The sheet's @view-transition rules, in the order written. */
+	struct css_sheet_transition *transitions;
+	size_t transition_count;
 	struct css_try_rule *try_rules;
 	size_t try_rule_count;
 	struct css_keyframes_rule *keyframes;

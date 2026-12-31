@@ -59,6 +59,15 @@ struct img_bitmap;
 /* A custom element whose definition's static disabledFeatures holds "shadow": no declarative shadow root is attached to it. */
 #define DOM_NODE_CUSTOM_NO_SHADOW 0x4000000U
 
+/*
+ * The node has a custom element registry of its own, which its registry field holds (NULL there is the null registry).
+ * Without it an element or a shadow root has the registry of its document: its window's global one, or null.
+ */
+#define DOM_NODE_REGISTRY_OWN 0x8000000U
+
+/* The node was given the null registry and keeps it, wherever it moves. */
+#define DOM_NODE_REGISTRY_KEEP 0x10000000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
@@ -627,6 +636,8 @@ struct dom_element {
 	uint32_t animation_contents_pass;
 	/* The binding's cache of the inline declarations (an array of its own layout), or NULL. */
 	struct vm_object *inline_style_cache;
+	/* The custom element registry of an element whose node flags hold DOM_NODE_REGISTRY_OWN (NULL: the null registry). */
+	struct vm_object *registry;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */
 	struct vm_cell *style_sheet;
 	/* Cached stylesheet request decision for a <link> element (owned by the page layer; NULL until judged). */
@@ -833,6 +844,11 @@ struct dom_element {
 	double marquee_time;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
+	/*
+	 * The element that showed this popover: a popovertarget or commandfor button, or the source of showPopover and
+	 * togglePopover.  NULL while it is not shown, or when none did.  Tab's order puts the popover after it.
+	 */
+	struct dom_element *popover_invoker;
 	/* The place the element took last in the top layer (a larger number is above), kept while a transition holds it there after it left. */
 	int top_place;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
@@ -914,6 +930,8 @@ struct dom_shadow_root {
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;
+	/* The custom element registry of a shadow root whose node flags hold DOM_NODE_REGISTRY_OWN (NULL: the null registry). */
+	struct vm_object *registry;
 	/* The constructed sheets the root adopted (NULL: none). */
 	struct dom_adopted *adopted;
 	/*
@@ -1064,6 +1082,8 @@ struct dom_document {
 	struct dom_element *modal;
 	uint32_t modal_generation;
 	int modal_known;
+	/* Whether a popover shown by an element may be in this document (0: none is looked for); a look that finds none clears it. */
+	int popover_invoked;
 	/*
 	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete
 	 * (the page's; NULL: nobody).  It may not allocate, collect, run a script or change a tree.
@@ -1095,6 +1115,12 @@ struct dom_document {
 	struct vm_object *applets_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
+	/*
+	 * The custom element registry of the document, and whether it is its window's global one, which the elements and the
+	 * shadow roots without a registry of their own have (none have one when it is not the global one).
+	 */
+	struct vm_object *registry;
+	int registry_global;
 	/* The constructed sheets the document adopted (NULL: none). */
 	struct dom_adopted *adopted;
 	/* Initial FontFaceSet.ready and its SameObject wrapper survive GC with this Document. */
@@ -2082,6 +2108,12 @@ void dom_element_set_custom_state(struct dom_element *element, int state);
 int dom_element_has_custom_state(const struct dom_element *element, const struct vm_string *name);
 void dom_custom_count(struct dom_element *element, struct dom_document *document, int add);
 int dom_custom_waiting(const struct dom_document *document, struct vm_string *name);
+
+/* The custom element registries of nodes (registry.c). */
+int dom_registry_wanted(void);
+struct vm_object *dom_registry_of(const struct dom_node *node);
+void dom_registry_set(struct dom_node *node, struct vm_object *registry, int keep);
+void dom_registry_adopt(struct dom_node *node);
 
 /* The write barrier after a cell pointer (or NULL) was stored in a node: the node's heap remembers the node. */
 static __inline void
