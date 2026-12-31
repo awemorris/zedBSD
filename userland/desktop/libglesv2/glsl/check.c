@@ -84,6 +84,8 @@ static void check_pop_scope(struct glsl_shader *shader);
 static struct glsl_symbol *check_lookup(struct glsl_shader *shader, const char *name);
 static struct glsl_symbol *check_lookup_local(struct glsl_shader *shader, const char *name);
 static int check_reserved_name(struct glsl_shader *shader, const char *name, unsigned line);
+static int check_es100(const struct glsl_shader *shader);
+static int check_es100_array(const struct glsl_shader *shader, const struct glsl_type *type);
 static void check_external(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_precision(struct glsl_shader *shader, struct glsl_node *node);
 static void check_invariant(struct glsl_shader *shader, struct glsl_node *node);
@@ -449,6 +451,40 @@ check_reserved_name(
 	/* Such a name is refused. */
 	glsl_error(shader, line, "names starting with 'gl_' are reserved ('%s')", name);
 	return 1;
+}
+
+/* Reports whether the shader is OpenGL ES 1.00, whose rules are tighter than the later versions'. */
+static int
+check_es100(
+	const struct glsl_shader *shader)
+{
+	/* The ES profile, before 3.00. */
+	if (!shader->es || shader->version >= GLSL_VERSION_ES300)
+		return 0;
+
+	/* Succeeded: 1.00. */
+	return 1;
+}
+
+/* Reports whether an OpenGL ES 1.00 shader's type is an array or holds one, which it cannot compare, assign, choose or return. */
+static int
+check_es100_array(
+	const struct glsl_shader *shader,
+	const struct glsl_type *type)
+{
+	int es100;
+	int contains;
+
+	/* Only OpenGL ES 1.00 has the rule. */
+	es100 = check_es100(shader);
+	if (!es100)
+		return 0;
+
+	/* An array, or a struct with one in it. */
+	contains = glsl_type_contains_array(type);
+
+	/* Succeeded: whether it holds one. */
+	return contains;
 }
 
 /* Checks one external declaration. */
@@ -2524,6 +2560,8 @@ check_prototype(
 	int differs;
 	int redefined;
 	int has_sampler;
+	int holds_array;
+	int es100;
 
 	/* The return type. */
 	return_type = check_type(shader, node->child[0]);
@@ -2533,6 +2571,11 @@ check_prototype(
 	has_sampler = glsl_type_contains_sampler(return_type);
 	if (has_sampler)
 		glsl_error(shader, node->line, "a function cannot return a sampler");
+
+	/* OpenGL ES 1.00 returns no array, nor a struct that holds one. */
+	holds_array = check_es100_array(shader, return_type);
+	if (holds_array)
+		glsl_error(shader, node->line, "a function cannot return an array or a struct that holds one");
 	check_reserved_name(shader, node->name, node->line);
 
 	/* The parameters. */
@@ -2571,14 +2614,27 @@ check_prototype(
 		if (!same)
 			continue;
 
-		/* Its return type and qualifiers must be the same. */
+		/* Its return type and qualifiers must be the same (OpenGL ES holds const to the same as well). */
 		same = glsl_type_equal(existing->return_type, return_type);
 		if (!same)
 			glsl_error(shader, node->line, "function '%s' redeclared with another return type", node->name);
 		for (index = 0U; index < count; index++) {
+			differs = 0;
 			if (existing->parameters[index]->storage != parameters[index]->storage)
+				differs = 1;
+			if (shader->es && existing->parameters[index]->const_parameter != parameters[index]->const_parameter)
+				differs = 1;
+			if (differs)
 				glsl_error(shader, node->line, "function '%s' redeclared with other parameter qualifiers", node->name);
 			existing->parameters[index]->name = parameters[index]->name;
+		}
+
+		/* OpenGL ES 1.00 declares a function without its body once. */
+		es100 = check_es100(shader);
+		if (node->child[2] == NULL) {
+			if (es100 && existing->prototyped)
+				glsl_error(shader, node->line, "function '%s' is already declared", node->name);
+			existing->prototyped = 1U;
 		}
 
 		/* The definition's parameters are the ones used. */
@@ -2596,6 +2652,8 @@ check_prototype(
 	function->parameter_count = count;
 	function->next = symbol->functions;
 	symbol->functions = function;
+	if (node->child[2] == NULL)
+		function->prototyped = 1U;
 
 	/* main is void main(). */
 	differs = strcmp(node->name, "main");
@@ -2644,6 +2702,10 @@ check_parameter(
 		storage = GLSL_STORAGE_IN;
 	}
 
+	/* An OpenGL ES parameter's array has its size. */
+	if (shader->es && type->kind == GLSL_KIND_ARRAY && type->length == 0U)
+		glsl_error(shader, parameter->line, "an array parameter needs a size");
+
 	/* A sampler is only passed in. */
 	has_sampler = glsl_type_contains_sampler(type);
 	if (storage != GLSL_STORAGE_IN && has_sampler)
@@ -2660,6 +2722,8 @@ check_parameter(
 	symbol->where = GLSL_VAR_PARAMETER;
 	symbol->memory = type_node->memory;
 	symbol->explicit_location = GLSL_NO_LOCATION;
+	if (((type_node->flags | parameter->flags) & GLSL_NODE_CONST_PARAM) != 0U)
+		symbol->const_parameter = 1U;
 	if (parameter->name != NULL)
 		check_reserved_name(shader, parameter->name, parameter->line);
 
@@ -3509,6 +3573,7 @@ check_operator(
 	int same;
 	int has_sampler;
 	int arrays;
+	int holds_array;
 
 	/* The logical operators take bool scalars. */
 	version_130 = (unsigned)glsl_since(shader, GLSL_VERSION_130, GLSL_VERSION_ES300);
@@ -3565,6 +3630,13 @@ check_operator(
 		arrays = glsl_since(shader, GLSL_VERSION_120, GLSL_VERSION_ES300);
 		if (left_type->kind == GLSL_KIND_ARRAY && !arrays) {
 			glsl_error(shader, node->line, "comparing arrays needs GLSL 1.20");
+			return glsl_type_error();
+		}
+
+		/* Nor do structs that hold one in OpenGL ES 1.00. */
+		holds_array = check_es100_array(shader, left_type);
+		if (holds_array) {
+			glsl_error(shader, node->line, "comparing structs that hold arrays needs GLSL ES 3.00");
 			return glsl_type_error();
 		}
 
@@ -3746,6 +3818,7 @@ check_assign(
 	int same;
 	int has_sampler;
 	int arrays;
+	int holds_array;
 	int floating;
 
 	/* The two sides, the left one writable. */
@@ -3763,6 +3836,13 @@ check_assign(
 		arrays = glsl_since(shader, GLSL_VERSION_120, GLSL_VERSION_ES300);
 		if (left->kind == GLSL_KIND_ARRAY && !arrays) {
 			glsl_error(shader, node->line, "assigning arrays needs GLSL 1.20");
+			return glsl_type_error();
+		}
+
+		/* Nor can OpenGL ES 1.00 assign a struct that holds one. */
+		holds_array = check_es100_array(shader, left);
+		if (holds_array) {
+			glsl_error(shader, node->line, "assigning structs that hold arrays needs GLSL ES 3.00");
 			return glsl_type_error();
 		}
 
@@ -3856,6 +3936,7 @@ check_ternary(
 	const struct glsl_type *third;
 	int same;
 	int has_sampler;
+	int holds_array;
 
 	/* The condition and the two choices. */
 	check_condition(shader, node->child[0]);
@@ -3874,8 +3955,9 @@ check_ternary(
 		return glsl_type_error();
 	}
 
-	/* No arrays in OpenGL ES 1.00, no samplers anywhere. */
-	if (second->kind == GLSL_KIND_ARRAY && shader->es && shader->version < GLSL_VERSION_ES300) {
+	/* No arrays or structs holding them in OpenGL ES 1.00, no samplers anywhere. */
+	holds_array = check_es100_array(shader, second);
+	if (holds_array) {
 		glsl_error(shader, node->line, "'?:' cannot choose arrays in OpenGL ES");
 		return glsl_type_error();
 	}
@@ -5414,6 +5496,12 @@ check_lvalue(
 	/* Nor is a readonly storage block (ws101-p008). */
 	if ((symbol->where == GLSL_VAR_BUFFER || symbol->where == GLSL_VAR_BUFFER_MEMBER) && check_buffer_readonly(symbol)) {
 		glsl_error(shader, node->line, "%s cannot write '%s', which is in a readonly buffer", what, symbol->name);
+		return -1;
+	}
+
+	/* Nor is a parameter declared const. */
+	if (symbol->where == GLSL_VAR_PARAMETER && symbol->const_parameter) {
+		glsl_error(shader, node->line, "%s cannot write '%s', which is a const parameter", what, symbol->name);
 		return -1;
 	}
 

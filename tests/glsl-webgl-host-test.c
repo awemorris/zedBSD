@@ -304,6 +304,8 @@ static void call_chain(struct source *source, unsigned functions, int shallow_fi
 static void expect_chain(unsigned functions, int shallow_first, const char *message);
 static void expect_doubled(unsigned levels, unsigned extra, const char *message);
 static void test_calls(void);
+static void expect_rule(const char *name, unsigned webgl, unsigned stage, const char *source, const char *message);
+static void test_rules_types(void);
 static void expect_macro_chain(unsigned levels, const char *message);
 static void expect_macro_body(const char *name, unsigned tokens, const char *message);
 static void test_macros(void);
@@ -381,6 +383,7 @@ main(
 	test_overloads();
 	test_draw_buffers();
 	test_struct_samplers();
+	test_rules_types();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4278,6 +4281,143 @@ deep_shader(
 		append_times(source, ".m", depth);
 	append(source, members);
 	append(source, "; }\n");
+}
+
+/*
+ * A shader that must compile (message NULL) or must be refused with the
+ * message: a web page's of WebGL 1 or 2, or (webgl 0) a desktop 3.30 one.
+ */
+static void
+expect_rule(
+	const char *name,
+	unsigned webgl,
+	unsigned stage,
+	const char *source,
+	const char *message)
+{
+	struct glsl_shader *shader;
+	const char *found;
+	char *log;
+	int passed;
+
+	/* A desktop shader takes the version given. */
+	if (webgl == 0U) {
+		shader = glsl_compile(stage, source, 330U, &log);
+	} else {
+		shader = glsl_compile_webgl(stage, source, webgl, 0U, &log);
+	}
+
+	/* Compiled when no message is wanted; refused with it otherwise. */
+	passed = shader != NULL;
+	if (message != NULL) {
+		found = NULL;
+		if (log != NULL)
+			found = strstr(log, message);
+		passed = shader == NULL && found != NULL;
+	}
+	report(name, passed, log);
+	glsl_shader_free(shader);
+	free(log);
+}
+
+/*
+ * OpenGL ES 1.00 compares, assigns, chooses and returns no array and no
+ * struct that holds one; 3.00 does.  A const parameter is not written, a
+ * prototype's const matches its definition, a prototype is given once and a
+ * parameter's array has its size.
+ */
+static void
+test_rules_types(
+	void)
+{
+	static const char *head100 = FRAGMENT_HEADER "struct inner { float a[2]; };\n"
+		"struct outer { inner i; };\nstruct plain { vec2 v; };\n";
+	static const char *head300 = "#version 300 es\nprecision mediump float;\nstruct inner { float a[2]; };\n"
+		"struct outer { inner i; };\nstruct plain { vec2 v; };\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		const char *message100;
+		const char *message300;
+	} cases[] = {
+		{ "compare: a struct holding an array",
+		  "bool f(outer a, outer b) { return a == b; }\n",
+		  "comparing structs that hold arrays needs GLSL ES 3.00", NULL },
+		{ "compare: unequal of a struct holding an array",
+		  "bool f(inner a, inner b) { return a != b; }\n",
+		  "comparing structs that hold arrays needs GLSL ES 3.00", NULL },
+		{ "compare: a struct of vectors",
+		  "bool f(plain a, plain b) { return a == b; }\n", NULL, NULL },
+		{ "assign: a struct holding an array",
+		  "void f(outer a) { outer b; b = a; }\n",
+		  "assigning structs that hold arrays needs GLSL ES 3.00", NULL },
+		{ "assign: a struct of vectors",
+		  "void f(plain a) { plain b; b = a; }\n", NULL, NULL },
+		{ "choose: a struct holding an array",
+		  "void f(bool c, inner a, inner b) { float x = (c ? a : b).a[0]; }\n",
+		  "'?:' cannot choose arrays in OpenGL ES", NULL },
+		{ "return: a struct holding an array",
+		  "outer f(outer a) { return a; }\n",
+		  "a function cannot return an array or a struct that holds one", NULL },
+		{ "return: a struct of vectors",
+		  "plain f(plain a) { return a; }\n", NULL, NULL },
+		{ "const parameter: assigned",
+		  "void f(const float a) { a = 1.0; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: const in, incremented",
+		  "void f(const in int a) { a++; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: a component",
+		  "void f(const vec2 a) { a.x = 1.0; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: an element",
+		  "void f(const float a[2]) { a[0] = 1.0; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: given as out",
+		  "void g(out float x) { x = 1.0; }\nvoid f(const float a) { g(a); }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: read and copied",
+		  "float f(const float a) { float b = a; b += 1.0; return b; }\n", NULL, NULL },
+		{ "prototype: const differs",
+		  "void g(float x);\nvoid g(const float x) { }\n",
+		  "redeclared with other parameter qualifiers", "redeclared with other parameter qualifiers" },
+		{ "prototype: const alike",
+		  "void g(const float x);\nvoid g(const float y) { }\n", NULL, NULL },
+		{ "prototype: given twice",
+		  "void g(float x);\nvoid g(float x);\nvoid g(float x) { }\n",
+		  "function 'g' is already declared", NULL },
+		{ "prototype: once, then defined",
+		  "void g(float x);\nvoid g(float x) { }\n", NULL, NULL },
+		{ "prototype: after the definition",
+		  "void g(float x) { }\nvoid g(float x);\n", NULL, NULL },
+		{ "parameter: an array without a size",
+		  "void g(vec3 v[]);\n",
+		  "an array parameter needs a size", "an array parameter needs a size" },
+	};
+	struct source source;
+	char label[128];
+	size_t index;
+
+	/* Each case in 1.00, then in 3.00. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, head100);
+		append(&source, cases[index].body);
+		append(&source, "void main() { gl_FragColor = vec4(0.0); }\n");
+		snprintf(label, sizeof(label), "%s, 1.00", cases[index].name);
+		expect_rule(label, 1U, GLSL_STAGE_FRAGMENT, source.text, cases[index].message100);
+		free(source.text);
+
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, head300);
+		append(&source, cases[index].body);
+		append(&source, "out vec4 color;\nvoid main() { color = vec4(0.0); }\n");
+		snprintf(label, sizeof(label), "%s, 3.00", cases[index].name);
+		expect_rule(label, 2U, GLSL_STAGE_FRAGMENT, source.text, cases[index].message300);
+		free(source.text);
+	}
 }
 
 #endif
