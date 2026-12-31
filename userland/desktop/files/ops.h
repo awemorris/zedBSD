@@ -232,6 +232,9 @@ struct fm_task {
 	int copy_out;
 	uint64_t copy_done;
 
+	/* Whether the copy's bytes, mode and times are all written and only its sync is still to be answered soon. */
+	int copy_settling;
+
 	/* Which file the copy made (a half copy is removed only while its name is still that file). */
 	dev_t made_device;
 	ino_t made_inode;

@@ -22,8 +22,8 @@
 static int early_screen_copy_once(const volatile struct pcat_early_screen *screen, struct pcat_early_screen_copy *scratch, unsigned try_index);
 
 /*
- * Copies the early console's cells into the top left of the target's grid
- * and reports its cursor.
+ * Copies the early console's cells into the target's grid and reports its
+ * cursor.
  *
  * The record keeps changing while the early console prints, so the cells go
  * through a local copy that is taken only while the record's sequence is the
@@ -41,13 +41,12 @@ drv_pcat_early_screen_take(
 	uint32_t version;
 	uint32_t origin_x;
 	uint32_t origin_y;
+	uint32_t rows;
 	uint32_t row;
 	uint32_t column;
 	uint32_t value;
 	uint64_t physical;
 	unsigned try_index;
-	unsigned target_row;
-	unsigned target_column;
 	int copied;
 
 	/* Refuses a missing record, target, scratch or cursor output. */
@@ -71,14 +70,15 @@ drv_pcat_early_screen_take(
 
 	/*
 	 * Checks that the early console drew on the framebuffer the kernel
-	 * draws on, from the same corner, with the same font.  These fields
-	 * are written once, before any output, so they need no sequence.
+	 * draws on, from the same corner, in cells of the same size.  These
+	 * fields are written once, before any output, so they need no
+	 * sequence.
 	 */
 	origin_x = screen->origin_x;
 	origin_y = screen->origin_y;
-	if (origin_x != 0U)
+	if (origin_x != target->origin_x)
 		return PCAT_EARLY_SCREEN_OTHER;
-	if (origin_y != 0U)
+	if (origin_y != target->origin_y)
 		return PCAT_EARLY_SCREEN_OTHER;
 
 	physical = screen->physical;
@@ -106,14 +106,22 @@ drv_pcat_early_screen_take(
 			return PCAT_EARLY_SCREEN_OTHER;
 	}
 
-	if (target->builtin_font != 1)
+	value = screen->cell_width;
+	if (value != target->cell_width)
 		return PCAT_EARLY_SCREEN_OTHER;
 
-	/* Refuses a target grid too small to hold the early console's. */
-	if (target->columns < PCAT_EARLY_SCREEN_COLUMNS)
-		return PCAT_EARLY_SCREEN_SMALL;
-	if (target->rows < PCAT_EARLY_SCREEN_ROWS)
-		return PCAT_EARLY_SCREEN_SMALL;
+	value = screen->cell_height;
+	if (value != target->cell_height)
+		return PCAT_EARLY_SCREEN_OTHER;
+
+	/* Refuses another grid, and a row count the record cannot hold. */
+	rows = screen->rows;
+	if (rows != target->rows)
+		return PCAT_EARLY_SCREEN_OTHER;
+	if (rows == 0U || rows > PCAT_EARLY_SCREEN_ROWS)
+		return PCAT_EARLY_SCREEN_OTHER;
+	if (target->columns != PCAT_EARLY_SCREEN_COLUMNS)
+		return PCAT_EARLY_SCREEN_OTHER;
 
 	/* Tries for one consistent copy, without waiting between tries. */
 	copied = 0;
@@ -132,17 +140,15 @@ drv_pcat_early_screen_take(
 	/* Judges the copy, not the live record, which may have moved on. */
 	if (scratch->drawn != 1U)
 		return PCAT_EARLY_SCREEN_NOT_DRAWN;
-	if (scratch->cursor_row >= PCAT_EARLY_SCREEN_ROWS)
+	if (scratch->cursor_row >= rows)
 		return PCAT_EARLY_SCREEN_OTHER;
 	if (scratch->cursor_column >= PCAT_EARLY_SCREEN_COLUMNS)
 		return PCAT_EARLY_SCREEN_OTHER;
 
-	/* Writes the copied cells into the top left of the target's grid. */
-	for (row = 0; row < PCAT_EARLY_SCREEN_ROWS; row++) {
+	/* Writes the copied rows of cells into the target's grid. */
+	for (row = 0; row < rows; row++) {
 		for (column = 0; column < PCAT_EARLY_SCREEN_COLUMNS; column++) {
-			target_row = row;
-			target_column = column;
-			target->cells[target_row * target->columns + target_column] =
+			target->cells[row * PCAT_EARLY_SCREEN_COLUMNS + column] =
 			    scratch->cells[row * PCAT_EARLY_SCREEN_COLUMNS + column];
 		}
 	}
@@ -171,8 +177,6 @@ drv_pcat_early_screen_result_name(
 		return "not drawn";
 	case PCAT_EARLY_SCREEN_OTHER:
 		return "other";
-	case PCAT_EARLY_SCREEN_SMALL:
-		return "small";
 	case PCAT_EARLY_SCREEN_BUSY:
 		return "busy";
 	default:

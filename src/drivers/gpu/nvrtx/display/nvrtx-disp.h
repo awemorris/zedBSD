@@ -852,8 +852,8 @@ struct nvrtx_disp_hotplug_request {
 /*
  * Where the console's copy goes on a surface of capacity_width by
  * capacity_height: the snapshot's part shown (its first column and row, its
- * width and height), the bottom left of a snapshot larger than the surface,
- * where its newest lines are.
+ * width and height), of a snapshot larger than the surface its middle
+ * across and, down, the middle lowered until the last row of text is in it.
  */
 struct nvrtx_disp_mirror_place {
 	uint32_t column;
@@ -895,7 +895,7 @@ enum nvrtx_disp_hotplug_action nvrtx_disp_hotplug_request_verdict(const struct n
 void nvrtx_disp_hotplug_done(struct nvrtx_disp_hotplug_state *state, enum nvrtx_disp_hotplug_action action, int error, uint64_t now_us);
 const char *nvrtx_disp_hotplug_name(enum nvrtx_disp_hotplug_action action);
 enum nvrtx_disp_console_step nvrtx_disp_console_decide(const struct nvrtx_disp_console_facts *facts);
-void nvrtx_disp_mirror_place(uint32_t snapshot_width, uint32_t snapshot_height, uint32_t capacity_width, uint32_t capacity_height, struct nvrtx_disp_mirror_place *place);
+void nvrtx_disp_mirror_place(uint32_t snapshot_width, uint32_t snapshot_height, uint32_t text_bottom, uint32_t capacity_width, uint32_t capacity_height, struct nvrtx_disp_mirror_place *place);
 uint64_t nvrtx_disp_row_hash(const uint32_t *row, uint32_t width);
 
 /* The DisplayPort sink's record decoding and the link's arithmetic (dp-format.c). */

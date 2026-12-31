@@ -22,8 +22,14 @@
 /* The extension that imports another device's memory. */
 #define CONTEXT_SHARING		"GL_EXT_memory_object_fd"
 
-/* About the most bytes left in the recording before it is submitted. */
-#define CONTEXT_MOST_SPENT	(UINT64_C(256) << 20)
+/*
+ * About the most bytes left in the recording before it is submitted.  The old copies of up to two submits are still
+ * held while the next fills, so they take up to about three times this.
+ */
+#define CONTEXT_MOST_SPENT	(UINT64_C(128) << 20)
+
+/* About the most work, in pixels drawn, left in the recording before it is submitted: within the time a device may take. */
+#define CONTEXT_MOST_WORK	(UINT64_C(1) << 26)
 
 /* The uses of the process's contexts, which order them (webgl_context_used). */
 static uint64_t context_uses;
@@ -324,6 +330,9 @@ void
 webgl_context_shown(
 	struct webgl_context *context)
 {
+	/* The picture went with the recording's submit, and its work with it. */
+	context->work = 0U;
+
 	/* A preserved buffer keeps what it has. */
 	context->drawn = 0;
 	if (!context->attributes.preserve_drawing_buffer)
@@ -341,24 +350,34 @@ webgl_context_drawn(
 }
 
 /*
- * Notes about how many bytes a call leaves in the recording.  OpenGL ES keeps
- * the old copies of the buffers and the streams of the draws until a submit,
- * so a page that draws without a present is submitted here.  The context is
- * current.  A device that is gone is recorded by the flush.
+ * Notes about how many bytes a call leaves in the recording and how much work,
+ * in pixels drawn, it gives the device.  OpenGL ES keeps the old copies of the
+ * buffers and the streams of the draws until a submit, and a device gives up on
+ * a submit that runs too long, so a page that draws without a present is
+ * submitted here.  The context is current.  A device that is gone is recorded
+ * by the submit.
  */
 void
 webgl_context_spend(
 	struct webgl_context *context,
-	uint64_t bytes)
+	uint64_t bytes,
+	uint64_t work)
 {
-	/* The recording holds that much more. */
+	uint64_t total;
+
+	/* The recording holds that much more, and that much more work, the sum held at the largest number. */
 	context->spent += bytes;
-	if (context->spent <= CONTEXT_MOST_SPENT)
+	total = context->work + work;
+	if (total < work)
+		total = UINT64_MAX;
+	context->work = total;
+	if (context->spent <= CONTEXT_MOST_SPENT && context->work <= CONTEXT_MOST_WORK)
 		return;
 
-	/* Submitted and waited for, which frees what it held. */
-	(void)webgl_session_flush(context->session);
+	/* Submitted without waiting; a submit waits only when the one before it still runs, which bounds what is held. */
+	(void)webgl_session_submit(context->session);
 	context->spent = 0U;
+	context->work = 0U;
 }
 
 /*
@@ -416,6 +435,7 @@ webgl_context_lose(
 	context->drawn = 0;
 	context->clear_due = 0;
 	context->spent = 0U;
+	context->work = 0U;
 	context->lost = 1;
 }
 

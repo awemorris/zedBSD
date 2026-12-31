@@ -40,6 +40,7 @@ out="$resolved"
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. -Iapps/keiland/include -Iuserland/desktop/files \
+    -Wl,--wrap=fsync -Wl,--wrap=clock_gettime \
     tests/files-task-safety-host-test.c \
     userland/desktop/files/task.c \
     userland/desktop/files/trash.c \

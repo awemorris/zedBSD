@@ -910,6 +910,49 @@ wb_idb_io_now_ms(
 }
 
 /*
+ * The wall clock of the layer's source.
+ */
+uint64_t
+wb_idb_io_wall_ms(
+	const struct wb_idb_io *io)
+{
+	/* The source's clock, the tests' or the real one. */
+	return io->calls.wall_ms(io->calls.context);
+}
+
+/*
+ * The hash of the layer's source.
+ */
+uint64_t
+wb_idb_io_hash(
+	const struct wb_idb_io *io,
+	const void *bytes,
+	size_t length)
+{
+	uint64_t hash;
+
+	/* Asks the source the layer was given. */
+	hash = io->calls.hash(io->calls.context, bytes, length);
+
+	/* Succeeded: the hash of the whole run. */
+	return hash;
+}
+
+/*
+ * Gives the layer's source a line for the console.
+ */
+void
+wb_idb_io_note(
+	const struct wb_idb_io *io,
+	int what,
+	const struct wb_buffer *site,
+	const struct wb_units *name)
+{
+	/* The source prints it, or nothing does. */
+	io->calls.note(io->calls.context, what, site, name);
+}
+
+/*
  * Fills bytes with random numbers of the layer's source.
  */
 int

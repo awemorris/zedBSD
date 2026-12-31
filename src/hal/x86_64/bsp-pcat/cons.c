@@ -15,6 +15,10 @@
  * diagnostics through hal_printf() before /dev/graphics and /dev/console
  * are up. The keyboard belongs to drivers/isa/ps2-8042.c and
  * the text grid to drivers/platform/pcat/graphics/text.c.
+ *
+ * The screen looks as the loader's text screen does: the characters of
+ * drivers/generic/text-draw.c in the middle of a white framebuffer, or 25
+ * rows of the VGA text memory when there is no framebuffer to draw on.
  */
 
 #include <hal/hal.h>
@@ -26,8 +30,8 @@
 #include "../defs.h"
 #include "../irq.h"
 #include "bootloader/include/amd64-handoff.h"
+#include "drivers/generic/text-draw.h"
 #include "drivers/platform/pcat/graphics/early-screen.h"
-#include "drivers/platform/pcat/graphics/vgafont.h"
 #include "drivers/platform/pcat/graphics/splash.h"
 #include "early-log.h"
 
@@ -66,13 +70,20 @@ static int early_debug_shown;
 static const struct zbl6_framebuffer *framebuffer;
 static volatile uint32_t *framebuffer_pixels;
 /*
- * Text console geometry. The 8x16 VGA font gives 80 columns by 30 rows, a
- * 640x480 text area that sits at the top left of the firmware framebuffer,
- * where the kernel's own console starts, so that the screen does not jump
- * when the kernel takes over.
+ * The columns of the console, and the rows of the VGA text memory.  On a
+ * framebuffer the grid is the loader's (drv_text_layout_make()), which has
+ * the same columns.
  */
 #define PCAT_CONS_COLUMNS	PCAT_EARLY_SCREEN_COLUMNS
-#define PCAT_CONS_ROWS		PCAT_EARLY_SCREEN_ROWS
+#define PCAT_CONS_VGA_ROWS	25U
+
+/* The smallest framebuffer the console draws on. */
+#define PCAT_CONS_LEAST_WIDTH	640U
+#define PCAT_CONS_LEAST_HEIGHT	480U
+
+_Static_assert(DRV_TEXT_COLUMNS == PCAT_EARLY_SCREEN_COLUMNS &&
+    DRV_TEXT_ROWS <= PCAT_EARLY_SCREEN_ROWS,
+    "the record holds every cell of the grid");
 
 /*
  * What the early console drew: the cells (the shadow of the screen), the
@@ -84,8 +95,15 @@ static volatile uint32_t *framebuffer_pixels;
  * when the console is initialized.  It is zero until then.
  */
 static struct pcat_early_screen early_screen;
-static unsigned framebuffer_x;
-static unsigned framebuffer_y;
+
+/* The grid on the framebuffer, the memory drawn into, and the rows in use. */
+static struct drv_text_layout console_layout;
+static struct drv_text_surface console_surface;
+static unsigned console_rows = PCAT_CONS_VGA_ROWS;
+
+/* Whether a fatal report has had the whole screen painted; set once. */
+static int console_fatal_painted;
+
 static unsigned drawn_cursor_row;
 static unsigned drawn_cursor_column;
 static int framebuffer_cursor_drawn;
@@ -132,18 +150,11 @@ static uint64_t console_test_clock_step;
 static uint32_t console_test_clock_reads;
 #endif
 
-static const uint32_t vga_palette[16] = {
-	0x000000U, 0x0000aaU, 0x00aa00U, 0x00aaaaU,
-	0xaa0000U, 0xaa00aaU, 0xaa5500U, 0xaaaaaaU,
-	0x555555U, 0x5555ffU, 0x55ff55U, 0x55ffffU,
-	0xff5555U, 0xff55ffU, 0xffff55U, 0xffffffU
-};
-
 #ifdef KERN_CONSOLE_OUTPUT_TEST
 static struct zbl6_framebuffer console_test_framebuffer;
 
 /* The simulated VGA text memory, so that the host test does not touch the real one. */
-static volatile uint16_t console_test_vga[PCAT_CONS_ROWS * PCAT_CONS_COLUMNS];
+static volatile uint16_t console_test_vga[DRV_TEXT_ROWS * PCAT_CONS_COLUMNS];
 #endif
 
 static int console_interrupt_disable(void);
@@ -155,12 +166,10 @@ static uint32_t console_cpu_identity(void);
 static uint64_t console_fatal_clock(void);
 static struct console_output_token console_output_lock(void);
 static void console_output_unlock(struct console_output_token token);
-static uint32_t framebuffer_color_locked(unsigned color);
-static void framebuffer_draw_cell_locked(unsigned row, unsigned column, uint16_t cell, int cursor);
+static void cell_draw_locked(unsigned row, unsigned column, int cursor);
 static void write_cell_locked(unsigned row, unsigned column, int character, uint8_t attribute);
 static void update_cursor_locked(void);
 static void clear_row_locked(unsigned row);
-static void clear_locked(void);
 static void reset_locked(void);
 static void place_console_locked(void);
 static void scroll_locked(void);
@@ -173,6 +182,7 @@ static int debug_hal_boot(void);
 static int text_has(const char *text, const char *word, unsigned length);
 static void quiet_panel_locked(void);
 static void reveal_fatal_locked(void);
+static void repaint_locked(void);
 static int framebuffer_usable(const struct zbl6_framebuffer *candidate);
 static void early_screen_describe_locked(void);
 static void early_screen_enter_locked(void);
@@ -257,7 +267,9 @@ pcat_cpu_identity(
 
 /*
  * Tells the console that a fatal report is starting, so that its waits for
- * another CPU's ownership are bounded from now on.
+ * another CPU's ownership are bounded from now on, and makes its screen
+ * ready for the report: a quiet console is shown, and the screen of one that
+ * drew is painted again from its cells, once.
  */
 void
 pcat_cons_output_fatal(
@@ -268,15 +280,29 @@ pcat_cons_output_fatal(
 	/* Publishes the sticky mark. */
 	__atomic_store_n(&console_output_fatal, 1U, __ATOMIC_RELEASE);
 
-	/* Leaves a console the kernel published, or one already shown, alone. */
-	if (__atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE) != NULL ||
-	    __atomic_load_n(&console_suspended, __ATOMIC_ACQUIRE) == 0) {
+	/* Leaves a console the kernel published alone. */
+	if (__atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE) != NULL)
 		return;
-	}
+
+	/* The ownership, or the bounded wait's leave to go on without it. */
+	token = console_output_lock();
 
 	/* Shows the quiet early console so that the report is visible. */
-	token = console_output_lock();
 	reveal_fatal_locked();
+
+	/*
+	 * A CPU that stopped in the middle of a scroll or a draw leaves the
+	 * screen other than the cells, and a scroll draws only what changes.
+	 * The mark is set before the painting so that a fault inside it does
+	 * not start it again.
+	 */
+	if (!console_fatal_painted &&
+	    !console_suspended &&
+	    framebuffer != NULL &&
+	    framebuffer_pixels != NULL) {
+		console_fatal_painted = 1;
+		repaint_locked();
+	}
 	console_output_unlock(token);
 }
 
@@ -489,6 +515,7 @@ console_test_install(
 	if (framebuffer_pixels != NULL)
 		early_screen_describe_locked();
 	framebuffer_cursor_drawn = 0;
+	console_fatal_painted = 0;
 	console_suspended = 0;
 	reset_locked();
 	console_output_unlock(token);
@@ -502,12 +529,12 @@ pcat_console_output_test_reset(
 	uint32_t *pixels,
 	size_t pixel_count)
 {
-	/* The framebuffer is exactly the text area. */
+	/* The smallest framebuffer the console draws on. */
 	(void)pixel_count;
 	console_test_install(
 	    pixels,
-	    PCAT_CONS_COLUMNS * 8U,
-	    PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT);
+	    PCAT_CONS_LEAST_WIDTH,
+	    PCAT_CONS_LEAST_HEIGHT);
 }
 
 /*
@@ -534,9 +561,9 @@ pcat_console_output_test_reentrant_transient(
 
 	/* Models a fault or NMI after newline publishes its transient row. */
 	token = console_output_lock();
-	cursor_row = PCAT_CONS_ROWS;
+	cursor_row = console_rows;
 	hal_putc(character);
-	cursor_row = PCAT_CONS_ROWS - 1U;
+	cursor_row = console_rows - 1U;
 	cursor_column = 0;
 	console_output_unlock(token);
 }
@@ -576,9 +603,23 @@ pcat_console_output_test_cell(
 	unsigned column)
 {
 	/* Reports the shadow cell, or 0 outside the geometry. */
-	if (row >= PCAT_CONS_ROWS || column >= PCAT_CONS_COLUMNS)
+	if (row >= console_rows || column >= PCAT_CONS_COLUMNS)
 		return 0;
 	return early_screen.cells[row * PCAT_CONS_COLUMNS + column];
+}
+
+/*
+ * Reports the cell of the simulated VGA text memory.
+ */
+uint16_t
+pcat_console_output_test_vga_cell(
+	unsigned row,
+	unsigned column)
+{
+	/* Reports the cell, or 0 outside the simulated memory. */
+	if (row >= DRV_TEXT_ROWS || column >= PCAT_CONS_COLUMNS)
+		return 0;
+	return console_test_vga[row * PCAT_CONS_COLUMNS + column];
 }
 
 /*
@@ -606,7 +647,7 @@ pcat_console_output_test_state(
 
 	/* Captures the fixture state under output serialization. */
 	token = console_output_lock();
-	valid = cursor_row < PCAT_CONS_ROWS;
+	valid = cursor_row < console_rows;
 
 	/* Checks the column only after the cursor row proves valid. */
 	if (valid)
@@ -693,7 +734,11 @@ prekern_pcat_cons_init(
 		offset = framebuffer->physical_base - aligned;
 		framebuffer_pixels = (volatile uint32_t *)(uintptr_t)
 		    (ZBL6_FRAMEBUFFER_VIRTUAL_BASE + offset);
-		place_console_locked();
+	}
+	place_console_locked();
+
+	/* What a framebuffer needs before the first character. */
+	if (framebuffer_pixels != NULL) {
 		early_screen_describe_locked();
 
 		/*
@@ -716,45 +761,65 @@ prekern_pcat_cons_init(
 			return;
 		}
 
-		/* Clears every visible firmware framebuffer pixel. */
-		pixel_count = (uint64_t)framebuffer->stride *
-		    framebuffer->height;
-		for (pixel = 0; pixel < pixel_count; pixel++)
-			framebuffer_pixels[pixel] = 0;
-
 		/*
-		 * A quiet boot draws nothing here (the copy of the early console
-		 * still has every line), so without a logo the screen stays black.
+		 * A quiet boot without a logo leaves a black screen and draws
+		 * nothing (the copy of the early console still has every line).
 		 * The kernel's own console takes over from here, quiet as well.
 		 */
 		if (quiet) {
+			pixel_count = (uint64_t)framebuffer->stride *
+			    framebuffer->height;
+			for (pixel = 0; pixel < pixel_count; pixel++)
+				framebuffer_pixels[pixel] = 0;
 			console_suspended = 1;
 			console_output_unlock(token);
 			return;
 		}
 	}
 
-	/* Resets rendering before releasing output ownership. */
+	/* Paints the screen and homes the cursor before releasing output ownership. */
 	reset_locked();
 	console_output_unlock(token);
 
 }
 
 /*
- * Puts the text area at the top left of the framebuffer.
+ * Lays the grid of the text area on the framebuffer, or takes the 25 rows of
+ * the VGA text memory when there is no framebuffer to draw on.
  */
 static void
 place_console_locked(
 	void)
 {
-	/* The kernel's console also starts at the top left corner. */
-	framebuffer_x = 0;
-	framebuffer_y = 0;
+	int fits;
+
+	/* The loader's grid on the framebuffer. */
+	fits = 0;
+	if (framebuffer != NULL && framebuffer_pixels != NULL)
+		fits = drv_text_layout_make(&console_layout, framebuffer->width, framebuffer->height);
+	if (fits && console_layout.columns == PCAT_CONS_COLUMNS) {
+		console_surface.pixels = framebuffer_pixels;
+		console_surface.width = framebuffer->width;
+		console_surface.height = framebuffer->height;
+		console_surface.stride = framebuffer->stride;
+		console_surface.count = framebuffer->size / sizeof(uint32_t);
+		console_surface.rgbx = 0;
+		if (framebuffer->format == ZBL6_FRAMEBUFFER_RGBX8888)
+			console_surface.rgbx = 1;
+		console_rows = console_layout.rows;
+		return;
+	}
+
+	/* No grid fits a framebuffer: the text memory is the screen. */
+	framebuffer_pixels = NULL;
+	(void)drv_text_layout_make(&console_layout, 0U, 0U);
+	memset(&console_surface, 0, sizeof(console_surface));
+	console_rows = PCAT_CONS_VGA_ROWS;
 }
 
 /*
  * Reports whether the firmware framebuffer is one the console can draw on:
- * at least as large as the text area, with a stride that holds a row, and
+ * at least 640x480, with a stride that holds a row, and
  * mapped memory that holds every row.
  */
 static int
@@ -765,10 +830,10 @@ framebuffer_usable(
 	if (candidate == NULL)
 		return 0;
 
-	/* Refuses one smaller than the text area. */
-	if (candidate->width < PCAT_CONS_COLUMNS * 8U)
+	/* Refuses one too small for the console. */
+	if (candidate->width < PCAT_CONS_LEAST_WIDTH)
 		return 0;
-	if (candidate->height < PCAT_CONS_ROWS * PCAT_VGAFONT_HEIGHT)
+	if (candidate->height < PCAT_CONS_LEAST_HEIGHT)
 		return 0;
 
 	/* Refuses a stride shorter than a row. */
@@ -793,8 +858,11 @@ early_screen_describe_locked(
 {
 	/* Describes the framebuffer the cells are drawn on. */
 	if (framebuffer != NULL && framebuffer_pixels != NULL) {
-		early_screen.origin_x = framebuffer_x;
-		early_screen.origin_y = framebuffer_y;
+		early_screen.origin_x = console_layout.left;
+		early_screen.origin_y = console_layout.top;
+		early_screen.rows = console_layout.rows;
+		early_screen.cell_width = console_layout.cell_width;
+		early_screen.cell_height = console_layout.cell_height;
 		early_screen.physical = framebuffer->physical_base;
 		early_screen.width = framebuffer->width;
 		early_screen.height = framebuffer->height;
@@ -815,6 +883,9 @@ early_screen_describe_locked(
 	early_screen.height = 0;
 	early_screen.stride = 0;
 	early_screen.rgbx = 0;
+	early_screen.rows = 0;
+	early_screen.cell_width = 0;
+	early_screen.cell_height = 0;
 }
 
 /*
@@ -884,8 +955,8 @@ pcat_cons_early_screen(
 
 /*
  * Ends the quiet boot's silence of the early console: stops the splash,
- * clears the logo and draws the tail of what the console printed, so that
- * a fatal report before the kernel's console is published is seen.  The
+ * paints the logo over and draws the tail of what the console printed, so
+ * that a fatal report before the kernel's console is published is seen.  The
  * caller holds the output ownership.  It runs once; the first call clears
  * console_suspended.
  */
@@ -893,8 +964,6 @@ static void
 reveal_fatal_locked(
 	void)
 {
-	uint64_t pixel;
-	uint64_t pixel_count;
 	uint32_t start;
 	unsigned lines;
 
@@ -905,12 +974,12 @@ reveal_fatal_locked(
 		return;
 	}
 
-	/* Stops the spinner and clears the logo. */
+	/* The reset below paints the whole screen, so no repaint follows. */
+	console_fatal_painted = 1;
+
+	/* Stops the spinner and paints the screen white over the logo. */
 	drv_pcat_splash_stop();
 	__atomic_store_n(&console_suspended, 0, __ATOMIC_RELEASE);
-	pixel_count = (uint64_t)framebuffer->stride * framebuffer->height;
-	for (pixel = 0; pixel < pixel_count; pixel++)
-		framebuffer_pixels[pixel] = 0;
 	reset_locked();
 
 	/* A log that lost characters has no latest tail to show. */
@@ -923,7 +992,7 @@ reveal_fatal_locked(
 	while (start > 0) {
 		if (early_log.text[start - 1U] == '\n' &&
 		    start != early_log.used) {
-			if (lines + 1U >= PCAT_CONS_ROWS - 8U)
+			if (lines + 1U >= console_rows - 8U)
 				break;
 			lines++;
 		}
@@ -933,6 +1002,30 @@ reveal_fatal_locked(
 	/* Draws that tail without recording it again. */
 	while (start < early_log.used)
 		putc_locked((unsigned char)early_log.text[start++]);
+}
+
+/*
+ * Paints the whole screen again from the cells, and the cursor.  The caller
+ * holds the output ownership, or goes on without it in a fatal stop.  The
+ * console is not suspended and draws on a framebuffer.
+ */
+static void
+repaint_locked(
+	void)
+{
+	uint32_t letter;
+	uint32_t paper;
+	unsigned row;
+
+	/* The paper over the whole screen, then every row of cells. */
+	drv_text_colors(0x07U, 0, &letter, &paper);
+	drv_text_fill(&console_surface, 0U, 0U, console_surface.width, console_surface.height, paper);
+	for (row = 0; row < console_rows; row++)
+		drv_text_draw(&console_surface, &console_layout, row, 0U, &early_screen.cells[row * PCAT_CONS_COLUMNS], PCAT_CONS_COLUMNS, 0);
+
+	/* The painting took the cursor's picture away. */
+	framebuffer_cursor_drawn = 0;
+	update_cursor_locked();
 }
 
 /*
@@ -1423,121 +1516,19 @@ console_output_unlock(
 		console_interrupt_enable();
 }
 
-/* Converts one VGA palette index to the framebuffer format. */
-static uint32_t
-framebuffer_color_locked(
-	unsigned color)
-{
-	uint32_t rgb;
-	uint32_t converted;
-
-	/* Selects the VGA palette entry for the requested attribute. */
-	rgb = vga_palette[color & 15U];
-
-	/* Swaps red and blue for an RGBX framebuffer. */
-	if (framebuffer != NULL &&
-	    framebuffer->format == ZBL6_FRAMEBUFFER_RGBX8888) {
-		converted = ((rgb & 0xff0000U) >> 16) |
-		    (rgb & 0x00ff00U) |
-		    ((rgb & 0x0000ffU) << 16);
-
-		/* Reports the converted RGBX palette value. */
-		return converted;
-	}
-
-	/* Reports the native BGRX palette value. */
-	return rgb;
-}
-
-/* Draws one text cell into the firmware framebuffer. */
+/* Draws one cell of the record on the framebuffer, its colours swapped for the cursor. */
 static void
-framebuffer_draw_cell_locked(
+cell_draw_locked(
 	unsigned row,
 	unsigned column,
-	uint16_t cell,
 	int cursor)
 {
-	volatile uint32_t *out;
-	uint8_t character;
-	uint8_t attribute;
-	uint8_t bits;
-	uint32_t foreground;
-	uint32_t background;
-	uint64_t first_x;
-	uint64_t first_y;
-	uint64_t pixel_count;
-	unsigned glyph_row;
-	unsigned glyph_column;
-
-	/* Decodes the character and attribute stored in the text cell. */
-	character = (uint8_t)cell;
-	attribute = (uint8_t)(cell >> 8);
-
-	/* Rejects a cell outside the fixed console geometry. */
-	if (row >= PCAT_CONS_ROWS || column >= PCAT_CONS_COLUMNS)
-		return;
-
-	/* Rejects an unavailable framebuffer backend. */
+	/* Nothing is drawn with no framebuffer or outside the grid. */
 	if (framebuffer == NULL || framebuffer_pixels == NULL)
 		return;
-
-	/* Computes the pixel extent occupied by the requested cell. */
-	first_x = (uint64_t)framebuffer_x + (uint64_t)column * 8U;
-	first_y = (uint64_t)framebuffer_y +
-	    (uint64_t)row * PCAT_VGAFONT_HEIGHT;
-	pixel_count = (uint64_t)framebuffer->stride * framebuffer->height;
-
-	/* Rejects a framebuffer with no usable stride. */
-	if (framebuffer->stride == 0)
+	if (row >= console_rows || column >= PCAT_CONS_COLUMNS)
 		return;
-
-	/* Rejects a glyph wider than the visible framebuffer. */
-	if (first_x + 8U > framebuffer->width)
-		return;
-
-	/* Rejects a glyph wider than the framebuffer stride. */
-	if (first_x + 8U > framebuffer->stride)
-		return;
-
-	/* Rejects a glyph below the visible framebuffer. */
-	if (first_y + PCAT_VGAFONT_HEIGHT > framebuffer->height)
-		return;
-
-	/* Rejects a framebuffer whose declared storage is too small. */
-	if (pixel_count > framebuffer->size / sizeof(*framebuffer_pixels))
-		return;
-
-	/* Rejects a glyph whose last row exceeds the pixel extent. */
-	if ((first_y + PCAT_VGAFONT_HEIGHT - 1U) *
-	    framebuffer->stride + first_x + 8U > pixel_count) {
-		return;
-	}
-
-	/* Inverts the cell colors while drawing the cursor. */
-	if (cursor)
-		attribute = (uint8_t)((attribute << 4) | (attribute >> 4));
-
-	/* Resolves VGA attributes into framebuffer colors. */
-	foreground = framebuffer_color_locked(attribute & 15U);
-	background = framebuffer_color_locked((attribute >> 4) & 15U);
-
-	/* Renders every row of the selected glyph. */
-	for (glyph_row = 0;
-	     glyph_row < PCAT_VGAFONT_HEIGHT;
-	     glyph_row++) {
-		bits = drv_pcat_vgafont16[(unsigned)character *
-		    PCAT_VGAFONT_HEIGHT + glyph_row];
-		out = framebuffer_pixels +
-		    (framebuffer_y + row * PCAT_VGAFONT_HEIGHT + glyph_row) *
-		    framebuffer->stride + framebuffer_x + column * 8U;
-
-		/* Renders all eight pixels in this glyph row. */
-		for (glyph_column = 0; glyph_column < 8U; glyph_column++) {
-			out[glyph_column] =
-			    bits & (0x80U >> glyph_column) ?
-			    foreground : background;
-		}
-	}
+	drv_text_draw(&console_surface, &console_layout, row, column, &early_screen.cells[row * PCAT_CONS_COLUMNS + column], 1U, cursor);
 }
 
 /* Writes one cell through the active console backend. */
@@ -1552,25 +1543,23 @@ write_cell_locked(
 
 	/* Ignores rendering while suspended or outside the console geometry. */
 	if (console_suspended ||
-	    row >= PCAT_CONS_ROWS ||
+	    row >= console_rows ||
 	    column >= PCAT_CONS_COLUMNS) {
 		return;
 	}
+	cell = (uint16_t)((uint8_t)character | ((uint16_t)attribute << 8));
 
 	/* Updates the framebuffer shadow and rendered cell when available. */
 	if (framebuffer != NULL && framebuffer_pixels != NULL) {
-		cell = (uint16_t)((uint8_t)character |
-		    ((uint16_t)attribute << 8));
 		early_screen.cells[row * PCAT_CONS_COLUMNS + column] = cell;
-		framebuffer_draw_cell_locked(row, column, cell, 0);
+		cell_draw_locked(row, column, 0);
 
 		/* Completes the framebuffer-backed write. */
 		return;
 	}
 
 	/* Writes the cell directly into VGA text memory. */
-	VGA_MEMORY[row * PCAT_CONS_COLUMNS + column] =
-	    (uint16_t)((uint8_t)character | ((uint16_t)attribute << 8));
+	VGA_MEMORY[row * PCAT_CONS_COLUMNS + column] = cell;
 }
 
 /* Updates the cursor through the active console backend. */
@@ -1590,32 +1579,19 @@ update_cursor_locked(
 	/* Restores and redraws the framebuffer cursor when available. */
 	if (framebuffer != NULL && framebuffer_pixels != NULL) {
 		/* Restores the previously inverted cursor cell. */
-		if (framebuffer_cursor_drawn &&
-		    drawn_cursor_row < PCAT_CONS_ROWS &&
-		    drawn_cursor_column < PCAT_CONS_COLUMNS) {
-			framebuffer_draw_cell_locked(
-				drawn_cursor_row,
-				drawn_cursor_column,
-				early_screen.cells[drawn_cursor_row *
-				PCAT_CONS_COLUMNS + drawn_cursor_column],
-				0);
-		}
+		if (framebuffer_cursor_drawn)
+			cell_draw_locked(drawn_cursor_row, drawn_cursor_column, 0);
 
 		/* Records whether the logical cursor should be drawn. */
 		framebuffer_cursor_drawn = cursor_visible &&
-		    cursor_row < PCAT_CONS_ROWS &&
+		    cursor_row < console_rows &&
 		    cursor_column < PCAT_CONS_COLUMNS;
 
 		/* Inverts the new cursor cell when it is visible. */
 		if (framebuffer_cursor_drawn) {
 			drawn_cursor_row = cursor_row;
 			drawn_cursor_column = cursor_column;
-			framebuffer_draw_cell_locked(
-				cursor_row,
-				cursor_column,
-				early_screen.cells[cursor_row * PCAT_CONS_COLUMNS +
-				cursor_column],
-				1);
+			cell_draw_locked(cursor_row, cursor_column, 1);
 		}
 
 		/* Completes the framebuffer cursor update. */
@@ -1631,37 +1607,20 @@ update_cursor_locked(
 	asm_outb(VGA_DATA, (uint8_t)position);
 }
 
-/* Clears one row using the current text attribute. */
+/* Clears one row of the VGA text memory using the current text attribute. */
 static void
 clear_row_locked(
 	unsigned row)
 {
 	unsigned column;
 
-	/* Ignores a row outside the fixed console geometry. */
-	if (row >= PCAT_CONS_ROWS)
+	/* Ignores a suspended console and a row outside the geometry. */
+	if (console_suspended || row >= console_rows)
 		return;
 
 	/* Replaces every cell in the row with a space. */
 	for (column = 0; column < PCAT_CONS_COLUMNS; column++)
-		write_cell_locked(row, column, ' ', current_attribute);
-}
-
-/* Clears the terminal and homes the cursor. */
-static void
-clear_locked(
-	void)
-{
-	unsigned row;
-
-	/* Clears every row of the fixed terminal. */
-	for (row = 0; row < PCAT_CONS_ROWS; row++)
-		clear_row_locked(row);
-
-	/* Homes and publishes the cursor. */
-	cursor_row = 0;
-	cursor_column = 0;
-	update_cursor_locked();
+		VGA_MEMORY[row * PCAT_CONS_COLUMNS + column] = (uint16_t)((uint8_t)' ' | ((uint16_t)current_attribute << 8));
 }
 
 /* Resets terminal attributes, mode, cursor, and contents. */
@@ -1669,10 +1628,37 @@ static void
 reset_locked(
 	void)
 {
-	/* Restores the default terminal presentation. */
+	uint32_t letter;
+	uint32_t paper;
+	uint16_t blank;
+	unsigned index;
+	unsigned row;
+
+	/* Restores the default terminal presentation and homes the cursor. */
 	current_attribute = 0x07U;
 	cursor_visible = 1;
-	clear_locked();
+	cursor_row = 0;
+	cursor_column = 0;
+
+	/*
+	 * A framebuffer is painted whole, around the grid too, and the cells
+	 * become blanks without drawing each; the text memory is cleared row by
+	 * row.  A suspended console keeps both as they are.
+	 */
+	if (!console_suspended && framebuffer != NULL && framebuffer_pixels != NULL) {
+		drv_text_colors(current_attribute, 0, &letter, &paper);
+		drv_text_fill(&console_surface, 0U, 0U, console_surface.width, console_surface.height, paper);
+		blank = (uint16_t)((uint8_t)' ' | ((uint16_t)current_attribute << 8));
+		for (index = 0; index < PCAT_EARLY_SCREEN_CELLS; index++)
+			early_screen.cells[index] = blank;
+		framebuffer_cursor_drawn = 0;
+	} else {
+		for (row = 0; row < console_rows; row++)
+			clear_row_locked(row);
+	}
+
+	/* Shows the cursor at the top. */
+	update_cursor_locked();
 }
 
 /* Scrolls terminal contents upward by one row. */
@@ -1682,46 +1668,35 @@ scroll_locked(
 {
 	unsigned row;
 	unsigned column;
-	uint16_t cell;
+	uint16_t blank;
 
-	/* Scrolls and redraws the framebuffer shadow when active. */
-	if (!console_suspended &&
-	    framebuffer != NULL &&
-	    framebuffer_pixels != NULL) {
-		/* Copies every framebuffer row to its predecessor. */
-		for (row = 1; row < PCAT_CONS_ROWS; row++) {
-			/* Copies every cell in this framebuffer row. */
-			for (column = 0;
-			     column < PCAT_CONS_COLUMNS;
-			     column++) {
-				cell = early_screen.cells[
-				    row * PCAT_CONS_COLUMNS + column];
-				early_screen.cells[
-				    (row - 1U) * PCAT_CONS_COLUMNS + column] =
-				    cell;
-				framebuffer_draw_cell_locked(
-					row - 1U,
-					column,
-					cell,
-					0);
-			}
+	/* A suspended console keeps the screen and its cells as they are. */
+	if (console_suspended)
+		return;
+
+	/* Moves the framebuffer's cells, drawing those that change. */
+	if (framebuffer != NULL && framebuffer_pixels != NULL) {
+		/* The scroll takes the screen to show the cells, so the cursor's picture comes off first. */
+		if (framebuffer_cursor_drawn) {
+			cell_draw_locked(drawn_cursor_row, drawn_cursor_column, 0);
+			framebuffer_cursor_drawn = 0;
 		}
-	} else if (!console_suspended) {
-		/* Copies every VGA row to its predecessor. */
-		for (row = 1; row < PCAT_CONS_ROWS; row++) {
-			/* Copies every text cell in this VGA row. */
-			for (column = 0;
-			     column < PCAT_CONS_COLUMNS;
-			     column++) {
-				VGA_MEMORY[
-				    (row - 1U) * PCAT_CONS_COLUMNS + column] =
-				    VGA_MEMORY[row * PCAT_CONS_COLUMNS + column];
-			}
+		blank = (uint16_t)((uint8_t)' ' | ((uint16_t)current_attribute << 8));
+		drv_text_scroll(&console_surface, &console_layout, early_screen.cells, blank);
+		return;
+	}
+
+	/* Copies every VGA row to its predecessor. */
+	for (row = 1; row < console_rows; row++) {
+		/* Copies every text cell in this VGA row. */
+		for (column = 0; column < PCAT_CONS_COLUMNS; column++) {
+			VGA_MEMORY[(row - 1U) * PCAT_CONS_COLUMNS + column] =
+			    VGA_MEMORY[row * PCAT_CONS_COLUMNS + column];
 		}
 	}
 
 	/* Clears the vacated final row. */
-	clear_row_locked(PCAT_CONS_ROWS - 1U);
+	clear_row_locked(console_rows - 1U);
 }
 
 /* Advances output to the beginning of the next terminal row. */
@@ -1731,9 +1706,9 @@ newline_locked(
 {
 	/* Advances the logical cursor and scrolls at the terminal bottom. */
 	cursor_column = 0;
-	if (++cursor_row >= PCAT_CONS_ROWS) {
+	if (++cursor_row >= console_rows) {
 		scroll_locked();
-		cursor_row = PCAT_CONS_ROWS - 1U;
+		cursor_row = console_rows - 1U;
 	}
 
 	/* Publishes the advanced cursor. */
@@ -1881,6 +1856,7 @@ pcat_cons_framebuffer_release(
 
 	/* No drawing reaches the framebuffer from now on. */
 	framebuffer_pixels = NULL;
+	console_surface.pixels = NULL;
 	framebuffer_cursor_drawn = 0;
 
 	console_output_unlock(token);

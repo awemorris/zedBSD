@@ -22,7 +22,10 @@ struct kern_text_range;
 struct kern_text_snapshot;
 struct kern_boot_framebuffer;
 
-/* Light grey on black, the default text attribute. */
+/*
+ * The default text attribute: dark characters on white on a framebuffer,
+ * light grey on black in VGA text memory.
+ */
 #define DRV_PCAT_TEXT_ATTRIB_NORMAL	0x07U
 
 void drv_pcat_text_init(void);
@@ -43,6 +46,12 @@ void drv_pcat_text_show_cursor(int visible);
 void drv_pcat_text_update_cursor(void);
 void drv_pcat_text_suspend(void);
 void drv_pcat_text_resume(void);
+/*
+ * Draws again after a suspend during which nothing else drew on the screen
+ * (only its mapping changed): the screen already shows the cells, so nothing
+ * is painted.
+ */
+void drv_pcat_text_continue(void);
 void drv_pcat_text_reveal(void);
 void drv_pcat_text_reveal_fatal(void);
 void drv_pcat_text_progress(int end);

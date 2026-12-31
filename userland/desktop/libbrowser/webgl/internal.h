@@ -207,10 +207,24 @@ enum webgl_buffer_type {
 	WEBGL_BUFFER_OTHER
 };
 
+/* How many ranges of a buffer of indices have their largest index kept. */
+#define WEBGL_RANGES		8
+
+/* A range of indices whose largest is known, until the buffer's bytes change. */
+struct webgl_range {
+	GLenum type;
+	int restarts;		/* the type's largest index restarted a primitive */
+	int none;		/* every index of it restarts */
+	uint32_t count;
+	uint32_t largest;
+	uint64_t offset;
+};
+
 /*
  * A buffer.  copy is the layer's own copy of the bytes of a buffer of
  * indices (NULL for others and for no bytes), which a draw reads to know the
- * vertices it reaches; it always equals what OpenGL ES was given.
+ * vertices it reaches; it always equals what OpenGL ES was given.  The
+ * ranges drawn last keep what was read, the oldest giving way.
  */
 struct webgl_buffer {
 	struct webgl_object object;
@@ -219,6 +233,9 @@ struct webgl_buffer {
 	GLenum usage;
 	unsigned char *copy;
 	uint64_t taken;		/* the bytes counted for the store and the copy (memory.c) */
+	struct webgl_range ranges[WEBGL_RANGES];
+	unsigned range_count;
+	unsigned range_next;
 };
 
 /* One vertex attribute's array.  buffer holds its object. */
@@ -408,6 +425,9 @@ struct webgl_context {
 
 	/* About how many bytes the calls left in the recording since it was last submitted (webgl_context_spend). */
 	uint64_t spent;
+
+	/* About how much work, in pixels drawn, they give the device (webgl_context_spend). */
+	uint64_t work;
 
 	/*
 	 * The bytes of GPU memory counted for the context, those of names that
@@ -669,8 +689,8 @@ int webgl_context_begin(struct webgl_context *context);
 /* Notes that the drawing buffer was written, so the next present makes a picture. */
 void webgl_context_drawn(struct webgl_context *context);
 
-/* Notes about how many bytes a call leaves in the recording; past the most it may hold, the recording is submitted and waited for (context.c). */
-void webgl_context_spend(struct webgl_context *context, uint64_t bytes);
+/* Notes the bytes a call leaves in the recording and its work in pixels; past either limit the recording is submitted without waiting (context.c). */
+void webgl_context_spend(struct webgl_context *context, uint64_t bytes, uint64_t work);
 
 /*
  * The GPU memory of WebGL (memory.c): take counts bytes before they are

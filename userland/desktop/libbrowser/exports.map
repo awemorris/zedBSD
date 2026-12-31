@@ -15,6 +15,7 @@
 		browser_download*;
 		browser_storage_*;
 		browser_free;
+		browser_open_drop;
 		browser_add_ca_file;
 		browser_script_tool;
 		browser_threads_set;

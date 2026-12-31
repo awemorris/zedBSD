@@ -3369,6 +3369,7 @@ const struct layout_box *page_layout_box(struct page *page, const struct dom_nod
 /* The scroll timelines (timeline.c). */
 void page_timeline_tick(void *context, struct bind_window *window);
 int page_timelines_settle(struct page *page);
+int page_timelines_settle_clocks(struct page *page, int phase);
 int page_child_timelines_settle(struct page *page, struct bind_window *window, const struct layout_tree *tree, double width, double height, double zoom);
 void page_timelines_changed(void *context, unsigned count);
 void page_child_timelines_changed(void *context, unsigned count);
