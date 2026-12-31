@@ -153,6 +153,8 @@ rdp_session_window_open(
 		session_free(w);
 		return error;
 	}
+
+	/* The View menu, where the compositor shows menus. */
 	session_menu(w);
 	w->width = w->target.width;
 	w->height = w->target.height;
@@ -630,6 +632,7 @@ session_menu(
 	if (error != 0)
 		return;
 
+	/* Succeeded: the menu is shown, checked as the window is now. */
 	w->menu = 1;
 	session_menu_state(w);
 }
