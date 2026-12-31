@@ -57,7 +57,8 @@ static void (*const host_cases[])(void) = {
 	emit_value_cases,
 	emit_flow_cases,
 	emit_sync_cases,
-	emit_sample_cases
+	emit_sample_cases,
+	emit_texel_cases
 };
 
 /* The directory of the modules kept for spirv-val and the one of glslc's, from the command line. */

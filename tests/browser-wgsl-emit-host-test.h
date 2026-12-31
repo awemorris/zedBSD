@@ -87,6 +87,7 @@ void emit_value_cases(void);
 void emit_flow_cases(void);
 void emit_sync_cases(void);
 void emit_sample_cases(void);
+void emit_texel_cases(void);
 
 /*
  * Gives each translation the places wgsl_emit_bindings numbers, not those of

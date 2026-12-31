@@ -31,7 +31,7 @@ fail() {
 # translation, the builder, the entry points' inputs and outputs and the array they grow are compiled with the test's
 # allocator, so that each of a translation's allocations can be made to fail.
 directory=userland/desktop/libbrowser
-wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-memory.c wgsl/emit-resource.c wgsl/emit-sync.c wgsl/emit-sample.c wgsl/emit-binding.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/emit-builtin.c wgsl/emit-pack.c wgsl/emit-call.c wgsl/emit-flow.c wgsl/entry.c base/vector.c"
+wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-memory.c wgsl/emit-resource.c wgsl/emit-sync.c wgsl/emit-sample.c wgsl/emit-texel.c wgsl/emit-binding.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/emit-builtin.c wgsl/emit-pack.c wgsl/emit-call.c wgsl/emit-flow.c wgsl/entry.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/uses.c wgsl/shader-stage.c wgsl/memory.c wgsl/handles.c wgsl/uniform.c wgsl/uniform-expression.c wgsl/uniform-statement.c wgsl/uniform-join.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 # The effects' marking, which the test compiles under another name so that its cases can mark nodes of their own.
 effects=wgsl/emit-effect.c
@@ -61,6 +61,7 @@ if [ -n "$fuzz" ]; then
 	printf 'struct S { a: atomic<i32>, v: vec3<bool> } var<workgroup> w: array<atomic<u32>, 4>; var<workgroup> b: array<bool, 5>; var<workgroup> s: S; @group(0) @binding(0) var<storage, read_write> t: array<atomic<u32>>; @compute @workgroup_size(2) fn main(@builtin(local_invocation_index) i: u32) { atomicAdd(&w[i], 1u); workgroupBarrier(); storageBarrier(); let r = atomicCompareExchangeWeak(&t[i], 0u, atomicLoad(&w[0])); atomicStore(&s.a, i32(r.old_value)); b[i] = r.exchanged; s.v = vec3<bool>(b[1]); let n = workgroupUniformLoad(&s.a); for (var k = 0i; k < n; k++) { workgroupBarrier(); } atomicMax(&t[arrayLength(&t) - 1u], 2u); _ = atomicExchange(&t[0], 1u) + atomicSub(&t[1], 1u) + atomicMin(&t[1], 1u) + atomicAnd(&t[1], 1u) + atomicOr(&t[1], 1u) + atomicXor(&t[1], 1u); }' > "$out/corpus/l"
 	printf '@group(0) @binding(0) var<storage, read_write> s: atomic<i32>; @fragment fn fs(@builtin(position) p: vec4f) { if p.x > 1.0 { discard; } _ = atomicAdd(&s, 1); var r = atomicCompareExchangeWeak(&s, 0, 1); _ = r.exchanged; }' > "$out/corpus/m"
 	printf '@group(0) @binding(0) var t: texture_2d_array<f32>; @group(0) @binding(1) var d: texture_depth_cube; @group(0) @binding(2) var s: sampler; @group(0) @binding(3) var c: sampler_comparison; fn f(t: texture_2d_array<f32>, q: sampler, p: vec4f) -> vec4f { return textureSample(t, q, p.xy, 1i, vec2i(1)) + textureSampleBias(t, q, p.xy, 2u, p.z) + textureSampleLevel(t, q, p.xy, 0, p.w) + textureSampleGrad(t, q, p.xy, 1, p.xy, p.zw) + textureGather(1, t, q, p.xy, 0); } @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f { let a = textureSampleCompare(d, c, p.xyz, p.w) + textureSampleCompareLevel(d, c, p.xyz, 0.5); return f(t, s, p) + textureGatherCompare(d, c, p.xyz, a) + textureSample(d, s, p.xyz); }' > "$out/corpus/n"
+	printf '@group(0) @binding(0) var t: texture_2d_array<i32>; @group(0) @binding(1) var m: texture_depth_multisampled_2d; @group(0) @binding(2) var e: texture_external; @group(0) @binding(3) var w: texture_storage_3d<rg32uint, write>; @group(0) @binding(4) var r: texture_storage_1d<r32float, read_write>; @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) g: vec3u) { _ = textureLoad(t, g.xy, -1i, 0); _ = textureLoad(m, vec2i(1), g.z); _ = textureLoad(e, g.xy); _ = textureDimensions(t, 1) + textureDimensions(e); _ = textureNumLayers(t) + textureNumLevels(t) + textureNumSamples(m); textureStore(w, g, vec4u(1u)); textureStore(r, 2, textureLoad(r, i32(g.x))); _ = t; }' > "$out/corpus/o"
 	: > "$out/dict"
 	for word in '@vertex' '@fragment' '@compute' '@workgroup_size(1)' '@location(0)' '@location(1)' '@builtin(position)' \
 		'@builtin(vertex_index)' '@builtin(instance_index)' '@builtin(front_facing)' '@builtin(frag_depth)' \
@@ -78,6 +79,8 @@ if [ -n "$fuzz" ]; then
 		'texture_2d<f32>' 'texture_2d_array<i32>' 'texture_3d<f32>' 'texture_cube_array<f32>' 'texture_1d<u32>' 'texture_depth_2d' 'sampler_comparison' \
 		'textureSample(' 'textureSampleBias(' 'textureSampleLevel(' 'textureSampleGrad(' 'textureSampleCompare(' 'textureSampleCompareLevel(' \
 		'textureGather(' 'textureGatherCompare(' 'textureSampleBaseClampToEdge(' 't, s, ' \
+		'textureLoad(' 'textureStore(' 'textureDimensions(' 'textureNumLayers(' 'textureNumLevels(' 'textureNumSamples(' \
+		'texture_storage_2d<r32float, read_write>' 'texture_storage_1d<rg32sint, write>' 'texture_external' 'texture_multisampled_2d<f32>' \
 		'var<workgroup> w: ' 'atomic<u32>' 'atomic<i32>' 'atomicLoad(&' 'atomicStore(&' 'atomicAdd(&' 'atomicExchange(&' 'atomicCompareExchangeWeak(&' '.old_value' '.exchanged' \
 		'workgroupBarrier();' 'storageBarrier();' 'workgroupUniformLoad(&' 'arrayLength(&' '@builtin(workgroup_id)'; do
 		printf '"%s"\n' "$word" >> "$out/dict"
@@ -223,6 +226,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 $sanitize -Wall -Wextra -Werr
 	tests/browser-wgsl-emit-flow-cases.c \
 	tests/browser-wgsl-emit-sync-cases.c \
 	tests/browser-wgsl-emit-sample-cases.c \
+	tests/browser-wgsl-emit-texel-cases.c \
 	tests/browser-wgsl-emit-chain.c \
 	tests/browser-wgsl-emit-device.c \
 	$objects "$out"/objects/*.o -lvulkan -lm -pthread >> "$out/test-build.log" 2>&1 ||
