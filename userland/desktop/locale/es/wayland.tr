@@ -441,6 +441,8 @@ msg	Checking...	Comprobando...
 msg	Caps Lock is on.	Bloq Mayús está activado.
 # userland/desktop/wayland/greeter.c:1902
 msg	Use your password	Usar su contraseña
+# userland/desktop/wayland/greeter.c:1927
+msg	Use your recovery code	Usar su código de recuperación
 # userland/desktop/wayland/greeter.c:1904
 msg	Use your PIN	Usar su PIN
 # userland/desktop/wayland/greeter.c:1906
