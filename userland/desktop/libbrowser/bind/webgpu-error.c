@@ -660,7 +660,7 @@ gpu_uncaptured_settle(
 	status = bind_dispatch(window, device, value, &canceled);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	if (!canceled)
+	if (!canceled && !window->detached)
 		gpu_error_console(window, &own->reported, event->error, event->text);
 
 	/* Succeeded: the page was told. */
