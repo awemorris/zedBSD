@@ -87,8 +87,10 @@ drv_xe_gfx_batch_run_on(
 	/* Counts the batch handed to the GPU. */
 	session->gpu_sends++;
 
-	/* Waits for the job; a context that failed reports its error. */
+	/* Waits for the job; a context that failed reports its error, never EINVAL or ENOTSUP, which a caller takes for a draw's refusal. */
 	error = drv_xe_context_wait(context, seqno, XE_VK_BATCH_WAIT_MS);
+	if (error == EINVAL || error == ENOTSUP)
+		error = EIO;
 	if (error != 0)
 		return error;
 

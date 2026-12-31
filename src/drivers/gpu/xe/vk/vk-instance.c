@@ -26,6 +26,7 @@
 #include "vk-gfx.h"
 #include "vk-object.h"
 #include <kern/kcrt.h>
+#include <drivers/kapi/pmem.h>
 
 #include "../session.h"
 
@@ -43,7 +44,7 @@
 #define XE_VK_F32_32767		0x46fffe00U	/* 32767.0f */
 #define XE_VK_F32_255_875	0x437fe000U	/* 255.875f */
 
-/* The bytes of the one memory heap, which holds the largest allocation. */
+/* The least bytes of the one memory heap (half of the system's memory when that is more), which holds the largest allocation. */
 #define XE_VK_HEAP_BYTES		(1024ULL * 1024ULL * 1024ULL)
 _Static_assert(XE_VK_HEAP_BYTES >= XE_MAX_RESOURCE_BYTES, "the heap must hold the largest allocation");
 
@@ -110,6 +111,7 @@ static void xe_instance_core11(struct i915_vkc_core11 *core11);
 static void xe_instance_core12(struct i915_vkc_core12 *core12);
 static int xe_instance_identity_reply(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int xe_instance_memory_properties(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static VkDeviceSize xe_instance_heap_bytes(void);
 static int xe_instance_queue_families(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static void xe_instance_format_features(uint32_t format, int video, VkFormatProperties *properties);
 static uint32_t xe_instance_storage_features(uint32_t format);
@@ -464,6 +466,9 @@ xe_instance_core11(
 	/* The descriptors of one set and the largest allocation (one session object). */
 	core11->maintenance3.maxPerSetDescriptors = XE_GFX_MAX_SET_DESCRIPTORS;
 	core11->maintenance3.maxMemoryAllocationSize = XE_MAX_RESOURCE_BYTES;
+
+	/* The viewport's sides do not clip a point: only the near and far planes and the shader's clip distances do. */
+	core11->point_clipping.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_USER_CLIP_PLANES_ONLY;
 }
 
 /* Fills the device's Vulkan 1.2 answers: those every executor starts from, under its name. */
@@ -923,7 +928,7 @@ xe_instance_memory_properties(
 
 	/* Describes one heap of the budget the GPU's share of the system's memory is given. */
 	memory->memoryHeapCount = 1U;
-	memory->memoryHeaps[0].size = XE_VK_HEAP_BYTES;
+	memory->memoryHeaps[0].size = xe_instance_heap_bytes();
 	memory->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 
 	/* Replies the present word and the record. */
@@ -932,6 +937,23 @@ xe_instance_memory_properties(
 
 	/* Succeeded: the memory properties are reported. */
 	return 0;
+}
+
+/* The bytes of the memory heap: half of the system's memory, never less than XE_VK_HEAP_BYTES. */
+static VkDeviceSize
+xe_instance_heap_bytes(void)
+{
+	struct kern_memstat memory;
+	VkDeviceSize bytes;
+
+	/* Half of the memory of the machine, which the GPU shares with the CPU. */
+	kern_memstat(&memory);
+	bytes = (VkDeviceSize)(memory.physical_total / 2U);
+	if (bytes < XE_VK_HEAP_BYTES)
+		bytes = XE_VK_HEAP_BYTES;
+
+	/* The budget. */
+	return bytes;
 }
 
 /*
