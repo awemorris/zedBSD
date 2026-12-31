@@ -14,6 +14,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 BOOTCONFIRM_SOURCES := \
 	userland/base/bootconfirm/main.c \
 	userland/base/bootconfirm/confirm.c \
+	userland/base/bootconfirm/copy.c \
 	userland/base/bootconfirm/login.c \
 	userland/base/service/zsv1-client.c \
 	userland/base/service/zsv1-protocol.c \
