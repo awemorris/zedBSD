@@ -8984,6 +8984,7 @@ cascade_compute(
 		style->writing_sideways = parent->writing_sideways;
 		engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->text_orientation = parent->text_orientation;
+		style->text_combine = parent->text_combine;
 		style->border_spacing[0] = parent->border_spacing[0];
 		style->border_spacing[1] = parent->border_spacing[1];
 		style->border_collapse = parent->border_collapse;
@@ -27755,6 +27756,7 @@ cascade_apply(
 		    property == CSS_PROP_DIRECTION ||
 		    property == CSS_PROP_WRITING_MODE ||
 		    property == CSS_PROP_TEXT_ORIENTATION ||
+		    property == CSS_PROP_TEXT_COMBINE ||
 		    property == CSS_PROP_BORDER_SPACING_X ||
 		    property == CSS_PROP_BORDER_SPACING_Y ||
 		    property == CSS_PROP_BORDER_COLLAPSE ||
@@ -28340,6 +28342,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_ORIENTATION:
 		style->text_orientation = value->keyword;
+		break;
+	case CSS_PROP_TEXT_COMBINE:
+		style->text_combine = value->keyword;
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = value->keyword;
@@ -29899,6 +29904,9 @@ cascade_inherit(
 	case CSS_PROP_TEXT_ORIENTATION:
 		style->text_orientation = parent->text_orientation;
 		break;
+	case CSS_PROP_TEXT_COMBINE:
+		style->text_combine = parent->text_combine;
+		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = parent->container_type;
 		break;
@@ -31440,11 +31448,13 @@ cascade_animation_motion(
 	if (apply) {
 		share = cascade_interval_share(animation, &interval);
 
-		/* A share of one end is that keyframe's value alone, in its own units. */
-		if (share == 1.0f)
-			*from = *to;
-		if (share == 0.0f)
-			*to = *from;
+		/* A share of one end of two lists of functions is that keyframe's list alone: lists that do not pair up mix as one matrix. */
+		if (channel == CSS_MOTION_TRANSFORM && from->transform_op_count != 0 && to->transform_op_count != 0) {
+			if (share == 1.0f)
+				*from = *to;
+			if (share == 0.0f)
+				*to = *from;
+		}
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
@@ -31957,6 +31967,7 @@ cascade_animation_group(
 	case CSS_PROP_COUNTER_INCREMENT:
 	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
+	case CSS_PROP_TEXT_COMBINE:
 	case CSS_PROP_UNICODE_BIDI:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
@@ -32198,6 +32209,10 @@ cascade_animation_length(
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		*nonnegative = 0;
 		return &style->transform_origin[group - CSS_PROP_TRANSFORM_ORIGIN_X];
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		*nonnegative = 0;
+		return &style->perspective_origin[group - CSS_PROP_PERSPECTIVE_ORIGIN_X];
 	case CSS_PROP_FLEX_BASIS:
 		return &style->flex_basis;
 	case CSS_PROP_SHAPE_MARGIN:
@@ -32238,6 +32253,9 @@ cascade_animation_pixels(
 	case CSS_PROP_OUTLINE_OFFSET:
 		*nonnegative = 0;
 		return &style->outline_offset;
+	case CSS_PROP_TRANSFORM_ORIGIN_Z:
+		*nonnegative = 0;
+		return &style->transform_origin_z;
 	default:
 		return NULL;
 	}
@@ -32874,7 +32892,7 @@ cascade_length_mix(
 		mixed.value = percent_a + (percent_b - percent_a) * share;
 		mixed.offset = pixels_a + (pixels_b - pixels_a) * share;
 	}
-	if (nonnegative && mixed.value < 0.0f)
+	if (nonnegative && mixed.value < 0.0f && mixed.offset == 0.0f)
 		mixed.value = 0.0f;
 	*out = mixed;
 	return 1;
@@ -34016,10 +34034,6 @@ cascade_animation_others(
 			share = cascade_interval_share(animation, &interval);
 			from_frame = interval.from;
 			to_frame = interval.to;
-
-			/* At the end, the last keyframe's value alone, in its own units. */
-			if (progress >= 1.0f && share == 1.0f && to_frame != NULL)
-				from_frame = to_frame;
 			work[0] = *style;
 			work[1] = *style;
 

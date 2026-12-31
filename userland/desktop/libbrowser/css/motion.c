@@ -3646,8 +3646,9 @@ motion_mix(
 			break;
 		}
 		out->length = motion_mix_length_kept(&a->length, &b->length, t, motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative, holder);
-		if (motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative && (out->length.unit == CSS_UNIT_PX || out->length.unit == CSS_UNIT_NUMBER) &&
-		    out->length.value < 0.0f)
+		if (motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative && out->length.value < 0.0f &&
+		    (out->length.unit == CSS_UNIT_PX || out->length.unit == CSS_UNIT_NUMBER ||
+		     (out->length.unit == CSS_UNIT_PERCENT && out->length.offset == 0.0f)))
 			out->length.value = 0.0f;
 		break;
 	}

@@ -215,6 +215,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-memory.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-sync.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-sample.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-binding.c \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
 
