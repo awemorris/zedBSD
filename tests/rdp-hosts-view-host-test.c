@@ -25,7 +25,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* The password typed, which must not be found anywhere it is not kept. */
 #define SECRET		"hunter2secret"
+
+/* Where the list's rows and New Connection are in the window. */
 #define ROW_TOP		53
 #define ROW_HEIGHT	62
 #define ROW_X		120
@@ -67,34 +70,136 @@ static const char *const texts[][2] = {
 };
 #define TEXTS (sizeof(texts) / sizeof(texts[0]))
 
-unsigned kl_appearance_get(const struct kl_appearance *appearance);
-
+/* The text, widgets, canvas and style the window is drawn with, and the frame's pixels. */
 static struct kl_text text;
 static struct kl_ui *ui;
 static struct kl_canvas canvas;
 static struct kl_style style;
 static uint32_t pixels[1000 * 700];
+
+/* The view under test. */
 static struct hosts_view view;
+
+/* The folder of the pictures, the folder of the saved connections and the checks that failed. */
 static const char *out_dir;
 static char folder[1024];
 static int failures;
+
+/* The window's size and the time of the next input. */
 static int width = 940;
 static int height = 620;
 static uint64_t now = 1000000U;
 
+static void check(int ok, const char *what);
+static enum hosts_action draw(void);
+static void settle(void);
+static enum hosts_action press(uint32_t key);
+static void tab(int count);
+static enum hosts_action click(int x, int y);
+static enum hosts_action click_row(int row);
+static enum hosts_action click_new(void);
+static void entry_set(struct rdp_host_entry *entry, const char *name, const char *host, uint16_t port, const char *user, const char *domain);
+static void list_three(struct rdp_host_list *list);
+static void view_start(const struct rdp_host_list *list);
+static void write_picture(const char *name);
+static void write_catalog(const char *directory);
+static void scene(const char *name, const char *language, int which);
+static void test_pictures(const char *catalogs);
+static int holds_secret(const void *data, size_t size);
+static size_t file_read(char *out, size_t size);
+static long file_row(const struct rdp_host_list *file, const struct rdp_host_entry *shown);
+static enum hosts_action window_save(void);
+static void window_delete(void);
+static void start_saved(void);
+static void type_secret(void);
+static void test_save_delete(void);
+static void test_unsaved(void);
+static void test_connect(void);
+static void test_entry(void);
+static void test_locked(void);
+static void test_narrow(void);
+static void test_release(void);
+
+/*
+ * The host has no compositor: the light appearance.
+ */
+unsigned
+kl_appearance_get(
+	const struct kl_appearance *appearance)
+{
+	(void)appearance;
+	return KL_APPEARANCE_LIGHT;
+}
+
+/*
+ * Draws the pictures and works the view as a user would.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	char catalogs[1024];
+
+	/* The pictures' folder and the two fonts. */
+	if (argc != 4) {
+		fprintf(stderr, "usage: rdp-hosts-view-host-test OUTDIR FONT FALLBACK\n");
+		return 2;
+	}
+
+	/* The catalog, and a folder for the saved connections. */
+	out_dir = argv[1];
+	(void)snprintf(catalogs, sizeof(catalogs), "%s/tr", out_dir);
+	write_catalog(catalogs);
+	(void)snprintf(folder, sizeof(folder), "%s/config.XXXXXX", out_dir);
+	assert(mkdtemp(folder) != NULL);
+
+	assert(kl_text_open(&text, argv[2], argv[3]) == 0);
+	style.text = &text;
+	style.theme = kl_theme_default();
+	style.glass = 0;
+
+	/* The pictures, then each way of working the view. */
+	test_pictures(catalogs);
+	test_save_delete();
+	test_unsaved();
+	test_connect();
+	test_entry();
+	test_locked();
+	test_narrow();
+	test_release();
+
+	/* Let go of what was made. */
+	kl_canvas_release(&canvas);
+	kl_text_close(&text);
+	if (failures != 0) {
+		printf("rdp-hosts-view: FAIL (%d)\n", failures);
+		return 1;
+	}
+
+	/* Succeeded. */
+	printf("rdp-hosts-view: PASS\n");
+	return 0;
+}
+
 /* Records a check that did not hold. */
 static void
-check(int ok, const char *what)
+check(
+	int ok,
+	const char *what)
 {
 	if (ok)
 		return;
+
+	/* Say which check it was. */
 	printf("FAIL: %s\n", what);
 	failures++;
 }
 
 /* Draws one frame. */
 static enum hosts_action
-draw(void)
+draw(
+	void)
 {
 	kl_canvas_release(&canvas);
 	assert(kl_canvas_init(&canvas, pixels, (size_t)width, width, height) == 0);
@@ -105,7 +210,8 @@ draw(void)
 
 /* Draws frames until the view has nothing more to show. */
 static void
-settle(void)
+settle(
+	void)
 {
 	(void)draw();
 	(void)draw();
@@ -114,7 +220,8 @@ settle(void)
 
 /* Presses a key and draws the frame that answers it. */
 static enum hosts_action
-press(uint32_t key)
+press(
+	uint32_t key)
 {
 	(void)kl_ui_key(ui, key, 1, 0U);
 	(void)kl_ui_key(ui, key, 0, 0U);
@@ -123,17 +230,21 @@ press(uint32_t key)
 
 /* Moves the keyboard on by Tab, count times. */
 static void
-tab(int count)
+tab(
+	int count)
 {
 	int index;
 
+	/* One press of Tab each. */
 	for (index = 0; index < count; index++)
 		(void)kl_ui_key(ui, KEY_TAB, 1, 0U);
 }
 
 /* Clicks a point and draws the frame that answers it. */
 static enum hosts_action
-click(int x, int y)
+click(
+	int x,
+	int y)
 {
 	now += 500000U;
 	(void)kl_ui_pointer_motion(ui, x, y);
@@ -144,21 +255,29 @@ click(int x, int y)
 
 /* Clicks a saved connection's row. */
 static enum hosts_action
-click_row(int row)
+click_row(
+	int row)
 {
 	return click(ROW_X, ROW_TOP + ROW_HEIGHT * row + ROW_HEIGHT / 2);
 }
 
 /* Clicks New Connection at the list's foot. */
 static enum hosts_action
-click_new(void)
+click_new(
+	void)
 {
 	return click(NEW_X, 12 + (height - 24) - 45 + 15);
 }
 
 /* Fills one entry. */
 static void
-entry_set(struct rdp_host_entry *entry, const char *name, const char *host, uint16_t port, const char *user, const char *domain)
+entry_set(
+	struct rdp_host_entry *entry,
+	const char *name,
+	const char *host,
+	uint16_t port,
+	const char *user,
+	const char *domain)
 {
 	memset(entry, 0, sizeof(*entry));
 	(void)snprintf(entry->name, sizeof(entry->name), "%s", name);
@@ -170,7 +289,8 @@ entry_set(struct rdp_host_entry *entry, const char *name, const char *host, uint
 
 /* The three connections of the sample. */
 static void
-list_three(struct rdp_host_list *list)
+list_three(
+	struct rdp_host_list *list)
 {
 	memset(list, 0, sizeof(*list));
 	list->count = 3U;
@@ -183,12 +303,15 @@ list_three(struct rdp_host_list *list)
 
 /* Starts a view of a list, with a fresh input. */
 static void
-view_start(const struct rdp_host_list *list)
+view_start(
+	const struct rdp_host_list *list)
 {
 	if (ui != NULL) {
 		kl_ui_destroy(ui);
 		hosts_view_release(&view);
 	}
+
+	/* A new input and a view of the list. */
 	ui = kl_ui_create();
 	assert(ui != NULL);
 	assert(hosts_view_init(&view, list) == 0);
@@ -197,7 +320,8 @@ view_start(const struct rdp_host_list *list)
 
 /* Writes the canvas as a PPM picture. */
 static void
-write_picture(const char *name)
+write_picture(
+	const char *name)
 {
 	char path[2048];
 	FILE *file;
@@ -205,6 +329,7 @@ write_picture(const char *name)
 	int x;
 	int y;
 
+	/* The size line, then the pixels as red, green and blue. */
 	(void)snprintf(path, sizeof(path), "%s/%s.ppm", out_dir, name);
 	file = fopen(path, "wb");
 	assert(file != NULL);
@@ -217,17 +342,20 @@ write_picture(const char *name)
 			fputc((int)(pixel & 0xffU), file);
 		}
 	}
+
 	assert(fclose(file) == 0);
 }
 
 /* Writes the Japanese catalog, DIRECTORY/ja/rdp.tr. */
 static void
-write_catalog(const char *directory)
+write_catalog(
+	const char *directory)
 {
 	char path[2048];
 	FILE *file;
 	size_t index;
 
+	/* The folder of the language, then its catalog. */
 	(void)mkdir(directory, 0700);
 	(void)snprintf(path, sizeof(path), "%s/ja", directory);
 	(void)mkdir(path, 0700);
@@ -236,12 +364,16 @@ write_catalog(const char *directory)
 	assert(file != NULL);
 	for (index = 0; index < TEXTS; index++)
 		fprintf(file, "msg\t%s\t%s\n", texts[index][0], texts[index][1]);
+
 	assert(fclose(file) == 0);
 }
 
 /* One scene of the pictures: what is in the list and what is shown of it. */
 static void
-scene(const char *name, const char *language, int which)
+scene(
+	const char *name,
+	const char *language,
+	int which)
 {
 	static struct rdp_host_list list;
 	static const int sizes[][2] = { { 940, 620 }, { 560, 640 }, { 360, 640 } };
@@ -253,12 +385,15 @@ scene(const char *name, const char *language, int which)
 	unsigned index;
 	enum hosts_action action;
 
+	/* The scene at every window size. */
 	for (size = 0U; size < 3U; size++) {
 		width = sizes[size][0];
 		height = sizes[size][1];
 		memset(&list, 0, sizeof(list));
 		if (which == 1 || which >= 5)
 			list_three(&list);
+
+		/* As many connections as the list holds. */
 		if (which == 2) {
 			list.count = RDP_HOSTS_MAX;
 			for (index = 0U; index < RDP_HOSTS_MAX; index++) {
@@ -267,6 +402,8 @@ scene(const char *name, const char *language, int which)
 				entry_set(&list.entries[index], label, host, 3389U, "user", "");
 			}
 		}
+
+		/* Names longer than the list and the card. */
 		if (which == 3) {
 			list.count = 2U;
 			entry_set(&list.entries[0], "An extraordinarily long name of a computer that goes on and on without end",
@@ -274,6 +411,8 @@ scene(const char *name, const char *language, int which)
 			entry_set(&list.entries[1], "とても長い名前の日本語のコンピュータで一覧の幅に入りきらないもの",
 			    "nihongo.example", 3389U, "利用者", "会社");
 		}
+
+		/* Show it. */
 		view_start(&list);
 		(void)snprintf(picture, sizeof(picture), "%s-%dx%d-%s", language, width, height, name);
 
@@ -302,31 +441,43 @@ scene(const char *name, const char *language, int which)
 			action = click_row(1);
 			check(view.asking == HOSTS_ASKING_UNSAVED && action == HOSTS_ACTION_NONE, "picture: unsaved question");
 		}
+
+		/* And before deleting one. */
 		if (which == 7) {
 			tab(1);
 			(void)press(KL_KEY_ENTER);
 			check(view.asking == HOSTS_ASKING_DELETE, "picture: delete question");
 		}
+
+		/* Let the question settle. */
 		settle();
 
 		/* In the widest window every part fits without scrolling. */
 		if (width == 940 && which != 2)
 			check(view.scroll.content_height <= view.scroll.viewport_height, "the card fits in 940x620");
+
+		/* Keep the picture to look at. */
 		write_picture(picture);
 	}
+
+	/* Back to the wide window. */
 	width = 940;
 	height = 620;
 }
 
 /* Every scene in English and Japanese. */
 static void
-test_pictures(const char *catalogs)
+test_pictures(
+	const char *catalogs)
 {
 	static const char *const names[] = { "empty", "three", "many", "long", "new", "bad-port", "ask-unsaved", "ask-delete" };
 	static const char *const languages[] = { "en", "ja" };
+	static struct rdp_host_list list;
+	char picture[64];
 	int language;
 	int index;
 
+	/* Each language, every scene. */
 	for (language = 0; language < 2; language++) {
 		if (language == 0) {
 			kl_tr_close();
@@ -334,6 +485,8 @@ test_pictures(const char *catalogs)
 			assert(kl_tr_open_directory(catalogs, "rdp", "ja") == 0);
 			assert(strcmp(kl_tr("Password"), "Password") != 0);
 		}
+
+		/* Every scene but the new one, which is drawn over a list below. */
 		for (index = 0; index < 8; index++) {
 			if (index != 4) {
 				scene(names[index], languages[language], index);
@@ -342,54 +495,60 @@ test_pictures(const char *catalogs)
 		}
 
 		/* A new connection over a list. */
-		{
-			static struct rdp_host_list list;
-
-			list_three(&list);
-			view_start(&list);
-			(void)click_new();
-			settle();
-			check(view.selected == -1, "picture: new over the list");
-			{
-				char picture[64];
-
-				(void)snprintf(picture, sizeof(picture), "%s-940x620-%s", languages[language], names[4]);
-				write_picture(picture);
-			}
-		}
+		list_three(&list);
+		view_start(&list);
+		(void)click_new();
+		settle();
+		check(view.selected == -1, "picture: new over the list");
+		(void)snprintf(picture, sizeof(picture), "%s-940x620-%s", languages[language], names[4]);
+		write_picture(picture);
 	}
+
+	/* Back to English. */
 	kl_tr_close();
 }
 
 /* Tells whether a buffer holds the secret anywhere. */
 static int
-holds_secret(const void *data, size_t size)
+holds_secret(
+	const void *data,
+	size_t size)
 {
 	const unsigned char *bytes;
 	size_t length;
 	size_t at;
+	int differs;
 
+	/* Compare at every place the secret would fit. */
 	bytes = data;
 	length = strlen(SECRET);
 	for (at = 0U; at + length <= size; at++) {
-		if (memcmp(bytes + at, SECRET, length) == 0)
+		differs = memcmp(bytes + at, SECRET, length);
+		if (differs == 0)
 			return 1;
 	}
+
+	/* Not found. */
 	return 0;
 }
 
 /* Reads the saved connections' file whole. */
 static size_t
-file_read(char *out, size_t size)
+file_read(
+	char *out,
+	size_t size)
 {
 	char path[2048];
 	FILE *file;
 	size_t length;
 
+	/* No file yet reads as nothing. */
 	(void)snprintf(path, sizeof(path), "%s/rdp-hosts", folder);
 	file = fopen(path, "r");
 	if (file == NULL)
 		return 0U;
+
+	/* The text, ending in a zero byte. */
 	length = fread(out, 1U, size - 1U, file);
 	out[length] = '\0';
 	(void)fclose(file);
@@ -398,24 +557,36 @@ file_read(char *out, size_t size)
 
 /* The row of the file's connection that equals the one shown, or -1. */
 static long
-file_row(const struct rdp_host_list *file, const struct rdp_host_entry *shown)
+file_row(
+	const struct rdp_host_list *file,
+	const struct rdp_host_entry *shown)
 {
+	const struct rdp_host_entry *entry;
 	unsigned index;
+	int name_differs;
+	int host_differs;
+	int user_differs;
+	int domain_differs;
 
+	/* Compare what is shown with each connection of the file. */
 	for (index = 0U; index < file->count; index++) {
-		if (strcmp(file->entries[index].name, shown->name) == 0 &&
-		    strcmp(file->entries[index].host_name, shown->host_name) == 0 &&
-		    file->entries[index].port == shown->port &&
-		    strcmp(file->entries[index].user, shown->user) == 0 &&
-		    strcmp(file->entries[index].domain, shown->domain) == 0)
+		entry = &file->entries[index];
+		name_differs = strcmp(entry->name, shown->name);
+		host_differs = strcmp(entry->host_name, shown->host_name);
+		user_differs = strcmp(entry->user, shown->user);
+		domain_differs = strcmp(entry->domain, shown->domain);
+		if (name_differs == 0 && host_differs == 0 && entry->port == shown->port && user_differs == 0 && domain_differs == 0)
 			return (long)index;
 	}
+
+	/* No connection of the file is the one shown. */
 	return -1;
 }
 
 /* Does what the window does for HOSTS_ACTION_SAVE, and checks no password is written. */
 static enum hosts_action
-window_save(void)
+window_save(
+	void)
 {
 	static struct rdp_host_list file;
 	static char bytes[65536];
@@ -424,17 +595,24 @@ window_save(void)
 	int error;
 	enum hosts_action action;
 
+	/* What the view would save. */
 	error = hosts_view_entry(&view, &entry);
 	if (error != 0)
 		return HOSTS_ACTION_NONE;
+
+	/* The file as it is now. */
 	assert(rdp_store_hosts_load(folder, &file) == 0);
 	row = -1;
 	if (view.selected >= 0)
 		row = file_row(&file, &view.list.entries[view.selected]);
+
+	/* A new connection goes at the end. */
 	if (row < 0) {
 		assert(file.count < RDP_HOSTS_MAX);
 		row = (long)file.count++;
 	}
+
+	/* Write the file. */
 	file.entries[row] = entry;
 	assert(rdp_store_hosts_save(folder, &file) == 0);
 
@@ -449,7 +627,8 @@ window_save(void)
 
 /* Does what the window does for HOSTS_ACTION_DELETE. */
 static void
-window_delete(void)
+window_delete(
+	void)
 {
 	static struct rdp_host_list file;
 	long row;
@@ -466,10 +645,12 @@ window_delete(void)
 
 /* A view on the three sample connections, written to the file first. */
 static void
-start_saved(void)
+start_saved(
+	void)
 {
 	static struct rdp_host_list list;
 
+	/* Saved, then read back, as the program would have them. */
 	list_three(&list);
 	assert(rdp_store_hosts_save(folder, &list) == 0);
 	assert(rdp_store_hosts_load(folder, &list) == 0);
@@ -478,7 +659,8 @@ start_saved(void)
 
 /* Types the secret into the password's field, which has the keyboard. */
 static void
-type_secret(void)
+type_secret(
+	void)
 {
 	static const char *const keys = "hunter2secret";
 	static const unsigned codes[26] = {
@@ -488,18 +670,22 @@ type_secret(void)
 	const char *at;
 	uint32_t code;
 
+	/* The letters and the digit of the secret. */
 	for (at = keys; *at != '\0'; at++) {
 		if (*at == '2')
 			code = KEY_2;
 		else
 			code = codes[*at - 'a'];
+
+		/* Press its key. */
 		(void)press(code);
 	}
 }
 
 /* Choosing, typing, saving, the new connection and deleting. */
 static void
-test_save_delete(void)
+test_save_delete(
+	void)
 {
 	static struct rdp_host_list file;
 	struct rdp_host_entry entry;
@@ -507,6 +693,7 @@ test_save_delete(void)
 	static char after[65536];
 	enum hosts_action action;
 
+	/* The first connection is shown, its password empty. */
 	start_saved();
 	check(view.selected == 0, "the first connection is shown");
 	check(strcmp(view.address.text, "desk.example") == 0, "its fields are filled");
@@ -612,13 +799,15 @@ test_save_delete(void)
 
 /* The three answers to the question about unsaved changes, and the window's close. */
 static void
-test_unsaved(void)
+test_unsaved(
+	void)
 {
 	static struct rdp_host_list file;
 	static char before[65536];
 	static char after[65536];
 	enum hosts_action action;
 
+	/* A change to the user, to be asked about. */
 	start_saved();
 	(void)file_read(before, sizeof(before));
 	kl_field_set(&view.user, "other");
@@ -686,6 +875,7 @@ test_unsaved(void)
 	action = press(KL_KEY_ENTER);
 	check(action == HOSTS_ACTION_CLOSE, "Discard closes");
 
+	/* With changes: Enter on the question saves, and then closes. */
 	start_saved();
 	kl_field_set(&view.name, "kept");
 	hosts_view_close(&view);
@@ -699,8 +889,10 @@ test_unsaved(void)
 
 /* The ways to connect. */
 static void
-test_connect(void)
+test_connect(
+	void)
 {
+	static struct rdp_host_list none;
 	enum hosts_action action;
 	int x;
 	int y;
@@ -735,54 +927,60 @@ test_connect(void)
 	check(click(x, y) == HOSTS_ACTION_NONE && view.asking == HOSTS_ASKING_UNSAVED && action == HOSTS_ACTION_NONE, "no connect over the question");
 
 	/* No connection saved: the address has the keyboard. */
-	{
-		static struct rdp_host_list none;
-
-		view_start(&none);
-		check(view.selected == -1, "an empty list shows a new one");
-		(void)press(KEY_A);
-		check(view.address.length == 1U, "with the keyboard on its address");
-	}
+	view_start(&none);
+	check(view.selected == -1, "an empty list shows a new one");
+	(void)press(KEY_A);
+	check(view.address.length == 1U, "with the keyboard on its address");
 }
 
 /* What the address, port and other fields make. */
 static void
-test_entry(void)
+test_entry(
+	void)
 {
 	struct rdp_host_entry entry;
 	static struct rdp_host_list none;
 
+	/* The address in every form. */
 	view_start(&none);
 
+	/* A user and an IPv6 address with its port. */
 	kl_field_set(&view.address, "awe@[::1]:3390");
 	check(hosts_view_entry(&view, &entry) == 0, "awe@[::1]:3390");
 	check(strcmp(entry.host_name, "::1") == 0 && entry.port == 3390U && strcmp(entry.user, "awe") == 0, "split IPv6");
 	check(strcmp(view.address.text, "::1") == 0 && strcmp(view.port.text, "3390") == 0 && strcmp(view.user.text, "awe") == 0, "the fields show the split");
 	check(strcmp(entry.name, "::1") == 0, "the name is the address");
 
+	/* A domain, a user and a name. */
 	kl_field_set(&view.port, "4000");
 	kl_field_set(&view.address, "CORP\\bob@pc");
 	check(hosts_view_entry(&view, &entry) == 0, "CORP\\bob@pc");
 	check(strcmp(entry.host_name, "pc") == 0 && strcmp(entry.user, "bob") == 0 && strcmp(entry.domain, "CORP") == 0, "split domain");
 	check(entry.port == 4000U, "the port typed stays when the address names none");
 
+	/* A port in the address. */
 	kl_field_set(&view.address, "h.example:1");
 	check(hosts_view_entry(&view, &entry) == 0 && entry.port == 1U, "port 1 in the address");
 
+	/* Brackets without a port. */
 	kl_field_set(&view.address, "[fe80::1]");
 	check(hosts_view_entry(&view, &entry) == 0 && strcmp(entry.host_name, "fe80::1") == 0 && entry.port == 1U, "brackets without a port");
 
+	/* Blanks around the address and the name. */
 	kl_field_set(&view.address, "  spaced.example  ");
 	kl_field_set(&view.name, "  A name  ");
 	check(hosts_view_entry(&view, &entry) == 0 && strcmp(entry.host_name, "spaced.example") == 0 && strcmp(entry.name, "A name") == 0, "blanks are left out");
 
+	/* A port out of range. */
 	kl_field_set(&view.address, "host:70000");
 	check(hosts_view_entry(&view, &entry) == EINVAL && view.bad == HOSTS_BAD_ADDRESS, "a bad port in the address");
 	check(strcmp(view.message, "The address cannot be used.") == 0, "its message");
 
+	/* No address at all. */
 	kl_field_set(&view.address, "");
 	check(hosts_view_entry(&view, &entry) == EINVAL && strcmp(view.message, "Enter an address.") == 0, "no address");
 
+	/* Ports on their own. */
 	kl_field_set(&view.address, "ok.example");
 	kl_field_set(&view.port, "0");
 	check(hosts_view_entry(&view, &entry) == EINVAL && view.bad == HOSTS_BAD_PORT, "port 0");
@@ -796,6 +994,7 @@ test_entry(void)
 	kl_field_set(&view.port, "");
 	check(hosts_view_entry(&view, &entry) == 0 && entry.port == 3389U, "an empty port is 3389");
 
+	/* Characters that a field cannot hold. */
 	kl_field_set(&view.name, "a\nb");
 	check(hosts_view_entry(&view, &entry) == EINVAL && view.bad == HOSTS_BAD_NAME, "a line break in the name");
 	check(strcmp(view.message, "This text has characters that cannot be used.") == 0, "its message");
@@ -824,19 +1023,25 @@ test_entry(void)
 
 /* A file that cannot be written: Save and Delete are off. */
 static void
-test_locked(void)
+test_locked(
+	void)
 {
 	static struct rdp_host_list list;
 	enum hosts_action action;
 	int round;
 
+	/* A list with dropped entries, then a locked file. */
 	for (round = 0; round < 2; round++) {
 		list_three(&list);
 		if (round == 0)
 			list.dropped = 1U;
+
+		/* Draw it. */
 		view_start(&list);
 		if (round == 1)
 			view.locked = 1;
+
+		/* Changed, but only Connect can be pressed. */
 		kl_field_set(&view.name, "changed");
 		settle();
 		tab(1);
@@ -847,11 +1052,13 @@ test_locked(void)
 
 /* A narrow window scrolls the card to the widget with the keyboard. */
 static void
-test_narrow(void)
+test_narrow(
+	void)
 {
 	static struct rdp_host_list list;
 	int index;
 
+	/* A narrow, tall window. */
 	width = 360;
 	height = 640;
 	list_three(&list);
@@ -862,6 +1069,8 @@ test_narrow(void)
 	tab(3);
 	for (index = 0; index < 30; index++)
 		(void)draw();
+
+	/* The card moved to show them. */
 	check(view.scroll.y > 0.0, "the card scrolls to the buttons");
 	write_picture("en-360x640-scrolled");
 	width = 940;
@@ -870,11 +1079,13 @@ test_narrow(void)
 
 /* Nothing of the password stays in a view let go. */
 static void
-test_release(void)
+test_release(
+	void)
 {
 	const unsigned char *bytes;
 	size_t index;
 
+	/* Type the secret, then let the view go. */
 	start_saved();
 	type_secret();
 	check(strcmp(view.password.text, SECRET) == 0, "the password is typed");
@@ -886,52 +1097,8 @@ test_release(void)
 		if (bytes[index] != 0U)
 			break;
 	}
+
+	/* No byte of the field is left. */
 	check(index == sizeof(view.password), "the password's field is all zero");
 	check(!holds_secret(&view, sizeof(view)), "no password anywhere in the view");
-}
-
-unsigned
-kl_appearance_get(const struct kl_appearance *appearance)
-{
-	(void)appearance;
-	return KL_APPEARANCE_LIGHT;
-}
-
-int
-main(int argc, char **argv)
-{
-	char catalogs[1024];
-
-	if (argc != 4) {
-		fprintf(stderr, "usage: rdp-hosts-view-host-test OUTDIR FONT FALLBACK\n");
-		return 2;
-	}
-	out_dir = argv[1];
-	(void)snprintf(catalogs, sizeof(catalogs), "%s/tr", out_dir);
-	write_catalog(catalogs);
-	(void)snprintf(folder, sizeof(folder), "%s/config.XXXXXX", out_dir);
-	assert(mkdtemp(folder) != NULL);
-
-	assert(kl_text_open(&text, argv[2], argv[3]) == 0);
-	style.text = &text;
-	style.theme = kl_theme_default();
-	style.glass = 0;
-
-	test_pictures(catalogs);
-	test_save_delete();
-	test_unsaved();
-	test_connect();
-	test_entry();
-	test_locked();
-	test_narrow();
-	test_release();
-
-	kl_canvas_release(&canvas);
-	kl_text_close(&text);
-	if (failures != 0) {
-		printf("rdp-hosts-view: FAIL (%d)\n", failures);
-		return 1;
-	}
-	printf("rdp-hosts-view: PASS\n");
-	return 0;
 }

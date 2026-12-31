@@ -368,8 +368,8 @@ path_index(
 	length = found->count;
 	if (found->kind == WGSL_TYPE_ARRAY && found->detail == WGSL_COUNT_RUNTIME)
 		length_id = wgsl_emit_path_length(emitter, path);
-	else if (found->kind == WGSL_TYPE_ARRAY && found->detail != WGSL_COUNT_FIXED)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	else if (found->kind == WGSL_TYPE_ARRAY)
+		length = wgsl_emit_array_length(emitter, path->type);
 	else if (found->kind != WGSL_TYPE_ARRAY && found->kind != WGSL_TYPE_VECTOR && found->kind != WGSL_TYPE_MATRIX)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 

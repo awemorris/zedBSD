@@ -48,6 +48,8 @@ rdp_view_text_wrapped(
 		/* Draws the line, unless only its room is wanted. */
 		if (drawing)
 			(void)kl_text_draw(style->text, style->canvas, x, y + line.ascent, string, take, pixels, bold, color);
+
+		/* The next line goes under this one. */
 		y += line.height + VIEW_TEXT_LINE_EXTRA;
 
 		/* The next line starts at its first character. */

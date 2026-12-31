@@ -1616,6 +1616,7 @@ emit_interface_decorations(
 	uint32_t variable)
 {
 	uint32_t value;
+	unsigned invariant;
 
 	/* The built-ins (gl_FragColor and gl_FragData are colour output 0). */
 	value = 0xffffffffU;
@@ -1713,10 +1714,15 @@ emit_interface_decorations(
 	if (symbol->builtin == GLSL_BUILTIN_SAMPLE_ID || symbol->builtin == GLSL_BUILTIN_SAMPLE_MASK_IN)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_FLAT, NULL, 0U);
 
+	/* A web page's fragment shader may call an input invariant, which the link compares and the module need not say. */
+	invariant = symbol->invariant;
+	if (state->shader->webgl != 0U && symbol->where == GLSL_VAR_INPUT)
+		invariant = 0U;
+
 	/* A built-in has no location, only its built-in and invariance (the levels are one per patch). */
 	if (value != 0xffffffffU) {
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_BUILT_IN, &value, 1U);
-		if (symbol->invariant)
+		if (invariant)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 		if (symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_OUTER || symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_INNER)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_PATCH, NULL, 0U);
@@ -1763,7 +1769,7 @@ emit_interface_decorations(
 	/* Centroid and invariance. */
 	if (symbol->centroid)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_CENTROID, NULL, 0U);
-	if (symbol->invariant)
+	if (invariant)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 }
 

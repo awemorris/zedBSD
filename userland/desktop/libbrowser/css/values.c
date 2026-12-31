@@ -3810,6 +3810,33 @@ values_color_into(
 	return 0;
 }
 
+/*
+ * Parses a color as css_parse_color() does, and gives the space of its own it was written in (NULL: a legacy color, or
+ * no room), in the parse's arena.
+ */
+int
+css_parse_color_spaced(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color,
+	const struct css_spaced_color **spaced)
+{
+	struct css_value value;
+	int error;
+
+	/* Reads it as a property's color is read. */
+	memset(&value, 0, sizeof(value));
+	error = values_color_into(parse, tokens, count, &value);
+	if (error != 0)
+		return error;
+	*color = value.color;
+	*spaced = value.spaced;
+
+	/* Succeeded: the color and its space. */
+	return 0;
+}
+
 /* Appends ASCII text to UTF-16. */
 static int
 values_ascii_append(
@@ -6850,44 +6877,29 @@ css_value_canonical(
 		return error;
 	}
 	if (vm_string_equal_ascii(name, "perspective-origin") || vm_string_equal_ascii(name, "-webkit-perspective-origin")) {
-		size_t comps;
-		size_t p_starts[4];
-		size_t p_lengths[4];
-
 		wb_units_init(&units);
 		wb_arena_init(&arena, 0);
 		error = vm_string_append_units(value, &units);
 		if (error == 0)
 			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
 		if (error == 0) {
+			int known;
+
 			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
 				count--;
-			comps = values_components(tokens, count, p_starts, p_lengths, 4U);
-			if (comps == 1U) {
-				int skip;
 
-				skip = 0;
-				for (index = 0; index < count; index++) {
-					if (tokens[index].type == CSS_TOKEN_FUNCTION &&
-					    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
-					     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if"))) {
-						skip = 1;
-						break;
-					}
-				}
-				if (!skip && p_lengths[0] == 1U && tokens[p_starts[0]].type == CSS_TOKEN_IDENT &&
-				    (css_ident_equal(&tokens[p_starts[0]], "inherit") || css_ident_equal(&tokens[p_starts[0]], "initial") ||
-				     css_ident_equal(&tokens[p_starts[0]], "unset") || css_ident_equal(&tokens[p_starts[0]], "revert") ||
-				     css_ident_equal(&tokens[p_starts[0]], "revert-layer")))
-					skip = 1;
-				if (!skip) {
-					error = wb_units_append(out, units.data, units.length);
-					if (error == 0)
-						error = shape_put(out, " center");
-					if (error == 0)
-						*handled = 1;
-				}
+			/* A substitution function anywhere leaves the value as written; else it is a position, both its parts. */
+			known = 1;
+			for (index = 0; index < count; index++) {
+				if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+				    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+				     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
+					known = 0;
 			}
+			if (known)
+				error = css_position_canonical(units.data, tokens, 0, count, CSS_POSITION_PLAIN, out, &known);
+			if (error == 0 && known)
+				*handled = 1;
 		}
 		wb_arena_release(&arena);
 		wb_units_release(&units);
@@ -9022,11 +9034,7 @@ css_computed_spaced_color(
 	struct wb_units *out,
 	int *handled)
 {
-	static const char *const functions[4] = { "lab(", "lch(", "oklab(", "oklch(" };
-	static const int spaces[4] = { CSS_COLOR_SPACE_LAB, CSS_COLOR_SPACE_LCH, CSS_COLOR_SPACE_OKLAB, CSS_COLOR_SPACE_OKLCH };
 	const struct css_spaced_color *node;
-	const char *function;
-	size_t index;
 	int error;
 
 	/* The node of the property (or of color for currentcolor), of the color the style has. */
@@ -9040,6 +9048,31 @@ css_computed_spaced_color(
 		node = node->next;
 	if (node == NULL || node->packed != color || node->space < 0)
 		return 0;
+
+	/* The color in its space. */
+	error = css_spaced_color_text(node, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the color is written. */
+	*handled = 1;
+	return 0;
+}
+
+/*
+ * Writes a color in the space it was written in, as a computed value does: the space's own function or color() naming
+ * it, none for a missing component, and the alpha after a slash unless it is one.
+ */
+int
+css_spaced_color_text(
+	const struct css_spaced_color *node,
+	struct wb_units *out)
+{
+	static const char *const functions[4] = { "lab(", "lch(", "oklab(", "oklch(" };
+	static const int spaces[4] = { CSS_COLOR_SPACE_LAB, CSS_COLOR_SPACE_LCH, CSS_COLOR_SPACE_OKLAB, CSS_COLOR_SPACE_OKLCH };
+	const char *function;
+	size_t index;
+	int error;
 
 	/* The function: the space's own, or color() naming it. */
 	function = NULL;
@@ -9083,7 +9116,6 @@ css_computed_spaced_color(
 		return error;
 
 	/* Succeeded: the color is written. */
-	*handled = 1;
 	return 0;
 }
 
@@ -22631,12 +22663,7 @@ values_filters(
 			error = values_one_shadow(parse, tokens + index + 1U, used - 2U, &filter->shadow);
 			if (error != 0)
 				return error;
-			if (filter->shadow.inset || filter->shadow.written > 3 || filter->shadow.lengths[0].unit == CSS_DUNIT_PERCENT ||
-			    filter->shadow.lengths[1].unit == CSS_DUNIT_PERCENT || filter->shadow.lengths[2].unit == CSS_DUNIT_PERCENT ||
-			    (filter->shadow.lengths[0].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[0].calc)) ||
-			    (filter->shadow.lengths[1].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[1].calc)) ||
-			    (filter->shadow.lengths[2].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[2].calc)) ||
-			    (filter->shadow.lengths[2].unit != CSS_DUNIT_CALC && filter->shadow.lengths[2].number < 0))
+			if (filter->shadow.inset || filter->shadow.written > 3)
 				return EINVAL;
 			list->count++;
 			index += used;
@@ -22825,6 +22852,10 @@ values_one_shadow(
 			error = values_calc(parse, CSS_PROP_TEXT_SHADOW, tokens + starts[index], lengths[index], &candidate);
 		}
 		if (error == 0) {
+			/* A shadow's lengths take no percentage, not even in a calculation. */
+			if (candidate.unit == CSS_DUNIT_PERCENT || (candidate.unit == CSS_DUNIT_CALC && values_calc_has_percent(candidate.calc)))
+				return EINVAL;
+
 			/* The lengths run together: none after an inset or a color that follows them. */
 			if (lengths_closed)
 				return EINVAL;
@@ -27458,6 +27489,9 @@ values_transform_function(
 		error = values_transform_angle(&parts[0], &op->number[index]);
 		if (error != 0)
 			return error;
+
+		/* skewX() and skewY() pair only with themselves when two lists mix, so which one it is is kept. */
+		op->number[2] = spec->id == VALUES_TFN_SKEWX ? 1.0f : 2.0f;
 		return 0;
 
 	case VALUES_TFN_MATRIX:

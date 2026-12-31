@@ -17,7 +17,7 @@
  * multiplication and an addition.  The functions of bits, packed words,
  * values in two parts and derivatives are written by emit-pack.c, those of
  * atomics, barriers and arrayLength by emit-sync.c, those that take a sampler
- * by emit-sample.c; the other functions of textures are not translated yet.
+ * by emit-sample.c and the other functions of textures by emit-texel.c.
  */
 
 #include "wgsl/emit-internal.h"
@@ -194,6 +194,13 @@ wgsl_emit_builtin(
 	    (name >= WGSL_NAME_ATOMIC_LOAD && name <= WGSL_NAME_ATOMIC_COMPARE_EXCHANGE_WEAK) ||
 	    (name >= WGSL_NAME_STORAGE_BARRIER && name <= WGSL_NAME_WORKGROUP_UNIFORM_LOAD)) {
 		id = wgsl_emit_synchronize(emitter, node, name);
+		return id;
+	}
+
+	/* The loads, the stores and the questions about a texture take its handle, so they write their own arguments. */
+	if (name == WGSL_NAME_TEXTURE_DIMENSIONS || name == WGSL_NAME_TEXTURE_STORE ||
+	    (name >= WGSL_NAME_TEXTURE_LOAD && name <= WGSL_NAME_TEXTURE_NUM_SAMPLES)) {
+		id = wgsl_emit_texel(emitter, node, name);
 		return id;
 	}
 

@@ -44,7 +44,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 37
+#define CASCADE_HOLD_LENGTHS 44
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -19894,7 +19894,12 @@ cascade_style_hold(
 		lengths[count++] = &style->object_position[side];
 		lengths[count++] = &style->background_position[side];
 		lengths[count++] = &style->mask_position[side];
+		lengths[count++] = &style->offset_position[side];
+		lengths[count++] = &style->offset_anchor[side];
+		if (style->offset_path != NULL)
+			lengths[count++] = &style->offset_path->at[side];
 	}
+	lengths[count++] = &style->offset_distance;
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -29112,7 +29117,7 @@ cascade_apply(
 			style->offset_path = cascade_offset_path(engine, value->offset_path, style->font_size);
 		break;
 	case CSS_PROP_OFFSET_DISTANCE:
-		style->offset_distance = cascade_length(engine, value, style->font_size);
+		style->offset_distance = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_OFFSET_POSITION_X:
 	case CSS_PROP_OFFSET_POSITION_Y:
@@ -29122,7 +29127,7 @@ cascade_apply(
 			memset(style->offset_position, 0, sizeof(style->offset_position));
 		} else {
 			style->offset_position_kind = 2;
-			style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = cascade_length(engine, value, style->font_size);
+			style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		}
 		break;
 	case CSS_PROP_OFFSET_ANCHOR_X:
@@ -29132,7 +29137,7 @@ cascade_apply(
 			memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
 		} else {
 			style->offset_anchor_set = 1;
-			style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = cascade_length(engine, value, style->font_size);
+			style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		}
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
@@ -31447,14 +31452,6 @@ cascade_animation_motion(
 	*moves = moved;
 	if (apply) {
 		share = cascade_interval_share(animation, &interval);
-
-		/* A share of one end of two lists of functions is that keyframe's list alone: lists that do not pair up mix as one matrix. */
-		if (channel == CSS_MOTION_TRANSFORM && from->transform_op_count != 0 && to->transform_op_count != 0) {
-			if (share == 1.0f)
-				*from = *to;
-			if (share == 0.0f)
-				*to = *from;
-		}
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
@@ -35912,7 +35909,7 @@ cascade_offset_path(
 	}
 	if (declared->at_given) {
 		for (index = 0; index < 2U; index++)
-			path.at[index] = cascade_length(engine, &declared->at[index], font_size);
+			path.at[index] = cascade_length_on(engine, &declared->at[index], font_size, CASCADE_BASIS_LAYOUT);
 	}
 	if (declared->shape != NULL) {
 		path.shape = cascade_shape(engine, declared->shape, font_size);
@@ -37373,6 +37370,10 @@ cascade_gradient(
 		}
 		if (stop->unit != CSS_GRADIENT_AT_LENGTH)
 			stop->position = cascade_gradient_held(stop->position);
+
+		/* The engine's copy of a color's space, the same one for equal contents, so that the bytes compare. */
+		if (stop->spaced != NULL)
+			stop->spaced = cascade_spaced_node(engine, stop->spaced, 0, NULL);
 	}
 
 	/* Each radius (a negative result of a calculation is zero). */
@@ -39172,7 +39173,7 @@ cascade_text_shadow(
 		length = cascade_length_unheld(engine, &declared->lengths[1], style->font_size);
 		shadow->y = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		length = cascade_length_unheld(engine, &declared->lengths[2], style->font_size);
-		shadow->blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		shadow->blur = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 		shadow->color = declared->color;
 		style->text_shadow_count++;
 	}

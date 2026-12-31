@@ -4380,7 +4380,9 @@ static const struct value_row value_rows[] = {
 	{ "a Date of infinity", "'D #inf", EINVAL },
 	{ "a number of -0 is a number", "'d #-0", 0 },
 
-	/* A File's time is whole. */
+	/* A File's time is whole, and not -0. */
+	{ "a File of a -0 time", "'F 'n #-0 't b", EINVAL },
+	{ "a File of a time of -infinity", "'F 'n #-inf 't b", EINVAL },
 	{ "a File of a fraction of a time", "'F 'n #1.5 't b", EINVAL },
 	{ "a File of a small fraction of a time", "'F 'n #-0.5 't b", EINVAL },
 
@@ -5762,6 +5764,62 @@ test_real_engine_error_names(
 	check_real_bytes(page, "new TypeError('m')", typed, sizeof(typed), "a TypeError is stored as one");
 }
 
+/*
+ * A File's -0 time is stored as 0, a property a getter deleted is left out,
+ * and a typed array outside its shrunken buffer is refused, by each way a
+ * value is copied.
+ */
+static void
+test_real_engine_changed(
+	struct page *page)
+{
+	/* 'F', the name "n", the time 0, no type and the bytes; 'o' of the one name "a" and the number 1. */
+	static const unsigned char file[] = { 0x01, 0x46, 0x6e, 0x80, 0x05, 0x00, 0x07, 0x02, 'x', 'y' };
+	static const unsigned char object[] = { 0x01, 0x6f, 0x81, 0x61, 0x64, 0x81 };
+	static const char setup_js[] =
+		"window.__deleting = function () { return { get a() { delete this.b; return 1; }, b: 2 }; };\n"
+		"window.__outside = function (at, n) {\n"
+		"  var b = new ArrayBuffer(8, { maxByteLength: 8 }), v = n < 0 ? new Uint8Array(b, at) : new Uint8Array(b, at, n);\n"
+		"  b.resize(4); return v;\n"
+		"};\n"
+		"window.__refuses = function (f) { try { f(); } catch (e) { return e.name === 'DataCloneError' && e.message.indexOf('#<Uint8Array>') >= 0; } return false; };\n";
+	static const char *const conditions[] = {
+		"Object.is(structuredClone(new File(['xy'], 'n', { lastModified: -0 })).lastModified, 0)",
+		"Object.keys(structuredClone(__deleting())).join() === 'a'",
+		"(history.replaceState(__deleting(), ''), Object.keys(history.state).join() === 'a')",
+		"__refuses(function () { structuredClone(__outside(6, 2)); })",
+		"__refuses(function () { structuredClone(__outside(2, 4)); })",
+		"__refuses(function () { structuredClone(__outside(6, -1)); })",
+		"__refuses(function () { postMessage(__outside(6, 2), '*'); })",
+		"__refuses(function () { history.replaceState([__outside(2, 4)], ''); })",
+		"structuredClone(__outside(2, 2)).length === 2 && structuredClone(__outside(4, -1)).length === 0",
+		"structuredClone(__outside(2, -1)).length === 2"
+	};
+	struct bind_tape tape;
+	vm_value value;
+	char script[256];
+	size_t i;
+
+	check(run_script_ascii(page, setup_js) == 0, "install the changed values");
+	check_real_bytes(page, "new File(['xy'], 'n', { lastModified: -0 })", file, sizeof(file), "a File's -0 time is stored as 0");
+	check_real_bytes(page, "__deleting()", object, sizeof(object), "a deleted property is not stored");
+
+	/* What the page sees of each way to copy. */
+	for (i = 0; i < sizeof(conditions) / sizeof(conditions[0]); i++) {
+		snprintf(script, sizeof(script), "window.__ok = false; window.__ok = %s;", conditions[i]);
+		value = VM_VALUE_FALSE;
+		check(run_script_ascii(page, script) == 0 && global_get(page, "__ok", &value) == 0 && value == VM_VALUE_TRUE, conditions[i]);
+	}
+
+	/* The writer of a stored value refuses the array too. */
+	check(run_script_ascii(page, "window.__cur = __outside(6, 2);") == 0, "make the array outside");
+	value = VM_VALUE_UNDEFINED;
+	check(global_get(page, "__cur", &value) == 0, "get the array outside");
+	bind_tape_init(&tape);
+	check(bind_remote_write(page->realm, page->window, &value, 1U, &tape) != 0, "an array outside its buffer is not stored");
+	bind_tape_release(&tape);
+}
+
 /* A stored value of the earlier form, bytes as a string, is read by neither the validator nor the reader. */
 static void
 test_real_engine_earlier_form(
@@ -6695,6 +6753,7 @@ main(
 			test_real_engine_values(page, hex_path, flip_dump_path);
 			test_real_engine_key_paths(page);
 			test_real_engine_error_names(page);
+			test_real_engine_changed(page);
 			test_real_engine_earlier_form(page);
 			test_real_engine_depth(page);
 			test_real_engine_clone_paths(page);

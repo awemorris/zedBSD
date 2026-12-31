@@ -39,6 +39,7 @@ GPU0_LINUX_LIBGLESV2_GLSL_SOURCES := \
 	userland/desktop/libglesv2/glsl/arena.c \
 	userland/desktop/libglesv2/glsl/lex.c \
 	userland/desktop/libglesv2/glsl/preprocess.c \
+	userland/desktop/libglesv2/glsl/pack.c \
 	userland/desktop/libglesv2/glsl/parse.c \
 	userland/desktop/libglesv2/glsl/types.c \
 	userland/desktop/libglesv2/glsl/builtins.c \
