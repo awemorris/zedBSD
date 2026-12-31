@@ -1254,6 +1254,9 @@ struct kwl_perf {
 	uint32_t timeouts;
 	/* Window mode: frames completed, and their time from the start of drawing to the fence. */
 	uint32_t compose_frames;
+	/* The glass's backdrops drawn, and those kept as they were (backdrop.c). */
+	uint32_t backdrop_drawn;
+	uint32_t backdrop_kept;
 	uint64_t compose_cycles;
 	uint64_t compose_draw_cycles;
 	uint64_t compose_acquire_cycles;

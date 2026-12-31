@@ -1040,6 +1040,7 @@ kwl_compose_draw(
 		compose->drawing_open = 0U;
 		compose->turn.frame = 0U;
 		compose->scene.valid = 0U;
+		compose->backdrop.key_valid = 0U;
 		if (compose->recorded != 0U)
 			kwl_record_frame_done(server, compose->recorded, 1);
 		compose->recorded = 0U;
@@ -6220,6 +6221,7 @@ kwl_compose_submit_quiet(
 	/* A list that could not grow is not given (nor written any more). */
 	if (compose->list.failed) {
 		compose->drawing_open = 0U;
+		compose->backdrop.key_valid = 0U;
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
@@ -6862,6 +6864,7 @@ compose_completed(
 	/* A drawing that could not be recorded, submitted or waited for ends the compositor. */
 	if (outcome->result != VK_SUCCESS) {
 		compose->scene.valid = 0U;
+		compose->backdrop.key_valid = 0U;
 		if (slot->recorded != 0U)
 			kwl_record_frame_done(server, slot->recorded, 1);
 		slot->recorded = 0U;
