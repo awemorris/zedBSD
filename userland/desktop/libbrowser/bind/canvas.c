@@ -786,6 +786,18 @@ bind_canvas_size(
 	*height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
 }
 
+/* The width and height of an OffscreenCanvas as a picture's. */
+void
+bind_canvas_offscreen_size(
+	const struct canvas_offscreen *offscreen,
+	int *width,
+	int *height)
+{
+	/* Each side, kept within an int. */
+	*width = canvas_offscreen_side(offscreen->width);
+	*height = canvas_offscreen_side(offscreen->height);
+}
+
 /*
  * Takes the picture an OffscreenCanvas with a context shows, held once more
  * (no pixels for a transparent one), with the size its canvas takes: the
