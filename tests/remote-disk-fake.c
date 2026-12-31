@@ -92,6 +92,29 @@ disk_fake_arm(
 }
 
 void
+disk_fake_write_back(void)
+{
+	struct fake_file *file;
+	int index;
+	int passing;
+
+	/* A failure that only passes leaves nothing to see. */
+	(void)pthread_mutex_lock(&fake_lock);
+
+	passing = fake_passing(fake_error);
+	for (index = 0; index < fake_file_count && fake_times != 0 && passing == 0; index++) {
+		file = &fake_files[index];
+		fake_times--;
+		file->number++;
+		file->error = fake_error;
+		file->told = 0;
+		fake_lose(file);
+	}
+
+	(void)pthread_mutex_unlock(&fake_lock);
+}
+
+void
 disk_fake_reset(void)
 {
 	int index;

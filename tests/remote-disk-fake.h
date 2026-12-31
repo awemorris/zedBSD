@@ -26,6 +26,7 @@
 
 /* Watches the files of directory, and has the next times flushes fail with error, losing lose_size bytes from lose_from. */
 void disk_fake_arm(const char *directory, int error, uint64_t lose_from, uint64_t lose_size, unsigned times);
+void disk_fake_write_back(void);		/* the system writes back by itself now: an armed failure that loses bytes happens, and nobody is told yet */
 void disk_fake_reset(void);			/* forgets the files, the descriptors and the plan */
 unsigned disk_fake_failures(void);		/* flushes that were told of a failure since the last reset */
 int disk_fake_fsync(int descriptor);		/* 0, or -1 with errno, like fsync */

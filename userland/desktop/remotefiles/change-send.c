@@ -21,7 +21,8 @@
  * A file that stays open and grows is sent every grow_ms, only the whole units
  * past what the server has; it is never blocked by that.
  *
- * A change whose bytes the disk here may have lost is never sent again.
+ * A change whose bytes the disk here may have lost is never sent again.  The
+ * bytes are flushed before they are sent, the units of a growing file too.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -40,6 +41,7 @@ static struct rf_change *change_pick(struct rf_changes *changes, int connected, 
 static int change_grows(const struct rf_changes *changes, const struct rf_change *change, int connected);
 static int change_run(struct change_sender *sender, struct rf_change *change, int put_away, int grow, int connected);
 static void change_grow(struct change_sender *sender, struct rf_change *change);
+static int change_flush(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static int change_grown(struct rf_changes *changes, struct rf_change *change);
 static int change_send(struct change_sender *sender, struct rf_change *change);
 static int change_open(struct rf_changes *changes, struct rf_change *change);
@@ -431,6 +433,11 @@ change_grow(
 	if (change->server_size != CHANGE_UNKNOWN && size / RF_UNIT <= (change->server_size + RF_UNIT - 1U) / RF_UNIT)
 		return;
 
+	/* Only bytes on the disk are sent: what was not written back may be lost before it is read. */
+	error = change_flush(changes, change, &sender->answers);
+	if (error != 0)
+		return;
+
 	rf_change_fit(change, size);
 	error = change_open(changes, change);
 	if (error == 0) {
@@ -457,6 +464,41 @@ change_grow(
 	}
 	keep = error == CHANGE_YIELD || error == CHANGE_LATER;
 	change_drop_file(changes, change, keep);
+}
+
+/*
+ * Flushes the bytes of a change the caller has.  A failure that may have lost
+ * bytes makes the change doubtful for good and answers its fsyncs with EIO; one
+ * that passes changes nothing.  Returns the errno.
+ */
+static int
+change_flush(
+	struct rf_changes *changes,
+	struct rf_change *change,
+	struct change_waiter **answers)
+{
+	int passing;
+	int error;
+
+	error = rf_edits_sync(change->descriptor);
+	if (error == 0)
+		return 0;
+
+	/* Nothing was lost by one that passes: the caller tries again later. */
+	passing = rf_change_passes(error);
+	if (passing != 0)
+		return error;
+
+	/* Bytes may be lost: the record stays OPEN, and nothing is sent again. */
+	(void)pthread_mutex_lock(&changes->lock);
+
+	change->doubtful = 1;
+	change->blocked = EIO;
+	rf_change_answer_all(change, EIO, answers);
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
+	return EIO;
 }
 
 /* Takes the version the name shows after a growing file got its units; returns 0 or why not. */
@@ -561,27 +603,19 @@ rf_change_disk(
 	if (flushing == 0 || unflushed != 0)
 		return 0;
 
-	error = rf_edits_sync(change->descriptor);
-	if (error != 0) {
-		passing = rf_change_passes(error);
+	error = change_flush(changes, change, answers);
+	passing = rf_change_passes(error);
+	if (passing != 0) {
+		/* Nothing was lost: it is tried again in a while, and the fsyncs wait their time. */
 		(void)pthread_mutex_lock(&changes->lock);
 
-		if (passing != 0) {
-			/* Nothing was lost: it is tried again in a while, and the fsyncs wait their time. */
-			change_back_off(change, changes->options.retry_ms, changes->options.retry_ms * CHANGE_BACKOFF_MOST);
-			change->disk_due_ms = change->due_ms;
-		} else {
-			/* Bytes may be lost: the record stays OPEN, and nothing is sent again. */
-			change->doubtful = 1;
-			change->blocked = EIO;
-			error = EIO;
-			rf_change_answer_all(change, error, answers);
-		}
+		change_back_off(change, changes->options.retry_ms, changes->options.retry_ms * CHANGE_BACKOFF_MOST);
+		change->disk_due_ms = change->due_ms;
 
 		(void)pthread_mutex_unlock(&changes->lock);
-
-		return error;
 	}
+	if (error != 0)
+		return error;
 
 	/* The bytes of the fsyncs that were there are on the disk now. */
 	(void)pthread_mutex_lock(&changes->lock);

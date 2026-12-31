@@ -132,6 +132,7 @@ struct world {
 	int64_t retry_ms;
 	int64_t sync_ms;
 	int64_t still_ms;
+	int64_t grow_ms;	/* 0: the framework's own */
 };
 
 /* What a content holds: the copy, its descriptor and what the file should be. */
@@ -248,6 +249,7 @@ static void test_end_failure(void);
 static void test_take_after_move(void);
 static void test_sync_failure(void);
 static void test_disk_lost(void);
+static void test_disk_grow(void);
 static void test_disk_passing(void);
 static void test_disk_settled(void);
 static void test_disk_newer(void);
@@ -304,6 +306,7 @@ main(
 	test_take_after_move();
 	test_sync_failure();
 	test_disk_lost();
+	test_disk_grow();
 	test_disk_passing();
 	test_disk_settled();
 	test_disk_newer();
@@ -965,6 +968,8 @@ world_start(
 	options.sync_ms = world->sync_ms;
 	options.still_ms = world->still_ms;
 	options.retry_ms = world->retry_ms;
+	if (world->grow_ms != 0)
+		options.grow_ms = world->grow_ms;
 	error = rf_changes_open(&options, &world->changes);
 	if (error != 0) {
 		fprintf(stderr, "rf_changes_open: %s\n", strerror(error));
@@ -2485,6 +2490,51 @@ test_disk_lost(void)
 		else
 			printf("disk lost bytes, the program told first: the close sends nothing, the server keeps the old file\n");
 	}
+}
+
+/*
+ * A file that stays open and grows: the system writes it back by itself,
+ * fails and drops a part before the framework reads it.  What grew is flushed
+ * before it is sent, so the torn bytes never reach the server.
+ */
+static void
+test_disk_grow(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	unsigned char original[100000];
+	int same;
+
+	world_open(&world, 2, 20);
+	world_stop(&world);
+	world.grow_ms = 500;
+	world_start(&world);
+	server_put(&world, "a.txt", sizeof(original), 1);
+	pattern(original, sizeof(original), 1);
+	content_open(&world, "a.txt", &content);
+	disk_fake_arm(world.edit_dir, EIO, 3U * UNIT, 1000, 1);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	content_begin(&world, &content);
+	content_write(&content, sizeof(original), 5U * UNIT - sizeof(original), 2);
+	disk_fake_write_back();
+	pause_ms(1500);
+	same = server_is(&world, "a.txt", original, sizeof(original));
+	if (same == 0)
+		fprintf(stderr, "the server holds torn bytes\n");
+	CHECK(same);
+	CHECK(spy.writes == 0U);
+	CHECK(disk_fake_failures() == 1U);
+	result_open(&result);
+	rf_changes_sync(world.changes, content.change, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == EIO);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	pause_ms(200);
+	CHECK(server_is(&world, "a.txt", original, sizeof(original)));
+	CHECK(record_says(&world, "phase open"));
+	content_close(&content);
+	world_close(&world);
+	printf("disk lost bytes of a growing file: flushed before sending, nothing sent\n");
 }
 
 /* A flush that fails for want of memory loses nothing: tried again until it passes, and a halt does not wait for it. */
