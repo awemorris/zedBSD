@@ -2614,6 +2614,8 @@ struct clone_registry {
 	int given;
 };
 int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, const struct clone_registry *registry, struct dom_node **created);
+int bind_clone_document(struct vm_realm *realm, struct dom_document *source, int deep, struct dom_document **created);
+int bind_document_windowless(struct vm_realm *realm, struct dom_document *source, struct dom_document **created);
 int bind_document_import(struct vm_realm *realm, struct dom_document *document, vm_value node, int deep, const struct clone_registry *registry, vm_value *result);
 int bind_template_inert(const struct dom_node *node);
 int bind_images_adopted(struct dom_node *node);

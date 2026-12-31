@@ -47,6 +47,10 @@ bind_document_url(
 			url = window->base_url;
 	}
 
+	/* A copy of a document has no window and keeps the base URL it took itself. */
+	if (use_base && window == NULL && document->fallback_base != NULL)
+		url = document->fallback_base;
+
 	/* Copy native strings without allocating VM objects or invoking script. */
 	if (url != NULL) {
 		error = vm_string_to_utf8(url, out);
