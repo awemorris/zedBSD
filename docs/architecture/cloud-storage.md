@@ -48,8 +48,13 @@ files named by 16-digit lowercase hex file number, opened with `O_CLOEXEC` and
 remote files, `edit/<number>` for modified or newly created local contents,
 `payload/<uuid>` hard links queued for upload, and the external rescue
 directory (`~/Documents/<service> から戻したファイル/`) where `cl_store_rescue`
-copies unreferenced `edit/` strays (temp file, `fsync`, rename, byte-for-byte
-re-read) before unlinking them from `edit/`.  No files in `cache/` or `edit/`
+copies unreferenced `edit/` strays (temp file, `fsync`, byte-for-byte re-read,
+a free name) before unlinking them from `edit/`.  That directory is shared by
+the accounts of one service, whose file numbers are often the same, and with
+the user: a copy takes the first free of `<number>`, `<number> (2)`, ... with a
+call that refuses a taken name (`link`, or `renameat2` with `RENAME_NOREPLACE`
+where there are no hard links), so nothing there is ever replaced, and a copy
+that cannot get a name leaves the stray in `edit/`.  No files in `cache/` or `edit/`
 are deleted before `cl_store_recover` completes, and `cl_store_make_room`
 evicts only unheld, unshared (`st_nlink == 1`), non-writing `cache/` files
 ordered by the last-opened timestamp stamped via `futimens` when available space

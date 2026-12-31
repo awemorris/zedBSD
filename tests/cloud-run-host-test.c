@@ -85,6 +85,8 @@ static void expect_reason(struct ol_watch *watch, const char *reason);
 static void test_rescue(void);
 static void test_restored_language(void);
 static int server_has_copy(const char *start);
+static void test_rescue_shared(void);
+static int wait_rescued(const char *folder, const char *text, int want);
 static void rescue_stray(const struct place *place, struct child *child, const char *file, const char *folder);
 static void measure_idle(void);
 static void test_parallel(void);
@@ -153,6 +155,8 @@ main(
 		test_place();
 	if (wanted(only, "rescue"))
 		test_rescue();
+	if (wanted(only, "shared"))
+		test_rescue_shared();
 	if (wanted(only, "restored"))
 		test_restored_language();
 	if (wanted(only, "parallel"))
@@ -1163,6 +1167,111 @@ test_rescue(void)
 	CHECK(stat(english, &status) != 0);
 	(void)kill(accountd, SIGTERM);
 	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * Two OneDrive accounts, each with a file of the same number left without a
+ * record, share the folder: both are there after, and so is what an earlier
+ * run put there, changed by the user since.
+ */
+static void
+test_rescue_shared(void)
+{
+	struct place place;
+	struct child child;
+	struct stat status;
+	char folder[600];
+	char stray_a[700];
+	char stray_b[700];
+	char path[700];
+	int64_t deadline;
+	pid_t accountd;
+
+	printf("== test_rescue_shared\n");
+	seed_graph();
+	make_place(&place, "OneDrive",
+		   ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n"
+		   ID_B "\t1\t4\t0\tbob@example.com\tbob\tTOK_SECRET_2\t3600\n");
+	(void)snprintf(folder, sizeof(folder), "%s/Documents/OneDrive Recovered Files", place.home);
+	(void)snprintf(stray_a, sizeof(stray_a), "%s/.local/share/keiland/cloud/" ID_A "/edit/0000000100000001", place.home);
+	(void)snprintf(stray_b, sizeof(stray_b), "%s/.local/share/keiland/cloud/" ID_B "/edit/0000000100000001", place.home);
+	accountd = start_accountd(&place);
+
+	/* The first run makes the accounts' own folders. */
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/cloud/" ID_B "/edit", place.home);
+	deadline = mono_ms() + 10000;
+	while (stat(path, &status) != 0 && mono_ms() < deadline)
+		sleep_ms(50);
+	CHECK(stat(path, &status) == 0);
+	stop_daemon(&child);
+
+	/* The first account's alone, which the user then changes. */
+	write_text(stray_a, "from the first run");
+	start_daemon(&child, &place, NULL);
+	CHECK(wait_rescued(folder, "from the first run", 1) == 1);
+	stop_daemon(&child);
+	(void)snprintf(path, sizeof(path), "%s/0000000100000001", folder);
+	write_text(path, "changed by the user");
+
+	/* Both accounts' in one run. */
+	write_text(stray_a, "of the one account");
+	write_text(stray_b, "of the other account");
+	start_daemon(&child, &place, NULL);
+	CHECK(wait_rescued(folder, NULL, 3) == 3);
+	stop_daemon(&child);
+	CHECK(wait_rescued(folder, "changed by the user", 1) == 1);
+	CHECK(wait_rescued(folder, "of the one account", 1) == 1);
+	CHECK(wait_rescued(folder, "of the other account", 1) == 1);
+	CHECK(stat(stray_a, &status) != 0);
+	CHECK(stat(stray_b, &status) != 0);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* Waits for so many files in the rescue folder, all or those with one text; returns how many there are. */
+static int
+wait_rescued(
+	const char *folder,
+	const char *text,
+	int want)
+{
+	struct dirent *entry;
+	DIR *directory;
+	FILE *file;
+	char path[900];
+	char held[64];
+	size_t got;
+	int64_t deadline;
+	int found;
+
+	deadline = mono_ms() + 10000;
+	for (;;) {
+		found = 0;
+		directory = opendir(folder);
+		while (directory != NULL && (entry = readdir(directory)) != NULL) {
+			if (entry->d_name[0] == '.')
+				continue;
+			(void)snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+			file = fopen(path, "r");
+			if (file == NULL)
+				continue;
+			got = fread(held, 1U, sizeof(held) - 1U, file);
+			held[got] = '\0';
+			(void)fclose(file);
+			if (text == NULL || strcmp(held, text) == 0)
+				found++;
+		}
+		if (directory != NULL)
+			(void)closedir(directory);
+		if (found == want || mono_ms() >= deadline)
+			break;
+		sleep_ms(50);
+	}
+	if (found != want)
+		printf("rescued: %d files, not %d (%s)\n", found, want, text != NULL ? text : "all");
+	return found;
 }
 
 /*

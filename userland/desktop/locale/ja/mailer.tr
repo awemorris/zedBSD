@@ -249,6 +249,8 @@ msg	the network cannot reach the server	ネットワークからサーバーに�
 msg	the server closed the connection	サーバーが接続を閉じました
 msg	TLS cannot be set up	TLS を準備できません
 msg	the TLS connection could not be made ({1})	TLS の接続を確立できません（{1}）
+msg	the server turned the connection away ({1})	サーバーが接続を受け付けませんでした（{1}）
+msg	the server ended the session ({1})	サーバーがセッションを終了しました（{1}）
 msg	the server refused the user name or the password	サーバーがユーザー名かパスワードを拒否しました
 msg	it failed ({1})	失敗しました（{1}）
 # A file's kind and size (store.c).

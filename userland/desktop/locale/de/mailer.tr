@@ -249,6 +249,8 @@ msg	the network cannot reach the server	Das Netzwerk erreicht den Server nicht
 msg	the server closed the connection	Der Server hat die Verbindung geschlossen
 msg	TLS cannot be set up	TLS kann nicht eingerichtet werden
 msg	the TLS connection could not be made ({1})	Die TLS-Verbindung konnte nicht hergestellt werden ({1})
+msg	the server turned the connection away ({1})	Der Server hat die Verbindung abgewiesen ({1})
+msg	the server ended the session ({1})	Der Server hat die Sitzung beendet ({1})
 msg	the server refused the user name or the password	Der Server hat den Benutzernamen oder das Passwort abgelehnt
 msg	it failed ({1})	Es ist fehlgeschlagen ({1})
 # A file's kind and size (store.c).
