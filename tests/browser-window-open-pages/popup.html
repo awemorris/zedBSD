@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf-8><title>popup</title><p>popup</p><script>
+// A window another page opens: a click tells the page that opened it something.
+onclick = function () { console.log('L opener closed=' + (opener && opener.closed)); if (opener) opener.postMessage('after', '*'); };
+</script>

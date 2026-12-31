@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Zlib
 //
 // The WebAssembly object, the Module class, WebAssembly.validate and the error
-// classes, run by "browser --js" with BROWSER_WASM=1.  Each check prints
+// classes, run by "browser --js".  Each check prints
 // "ok GROUP name" or "not ok GROUP name why"; the last line is "DONE".
 
 function report(group, name, passed, why) {
@@ -100,7 +100,7 @@ var full = module(
 		descriptor(5, name, W, name, true, false, true);
 	});
 	is(5, 'the order of the namespace', Object.getOwnPropertyNames(W).join(),
-	    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,CompileError,LinkError,RuntimeError');
+	    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,Tag,JSTag,Exception,CompileError,LinkError,RuntimeError');
 	descriptor(6, 'validate', W, 'validate', true, true, true);
 	is(6, 'validate.length', W.validate.length, 1);
 	['exports', 'imports', 'customSections'].forEach(function (name) {

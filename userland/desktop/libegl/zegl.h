@@ -341,6 +341,9 @@ struct zegl_context {
 	struct zegl_config *config;
 	EGLint version;
 
+	/* Nonzero when made without client arrays: its draws read buffer objects alone (EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE). */
+	int no_client_arrays;
+
 	/* The surfaces it draws to and reads from while current (EGL_NO_SURFACE when none). */
 	struct zegl_surface *draw;
 	struct zegl_surface *read;

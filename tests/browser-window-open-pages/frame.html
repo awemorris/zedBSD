@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>frame</title><p>frame</p><script>
+// A frame that opens windows: as before, one with no opener, and none under a name.
+onclick = function () {
+  console.log('L child ' + (open('popup.html?p=7') === null));
+  console.log('L named ' + (open('popup.html?p=8', 'other') === null));
+};
+</script>

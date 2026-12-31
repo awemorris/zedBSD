@@ -1195,7 +1195,8 @@ const struct bind_interface bind_performance_interface = {
 
 /*
  * The operations of Location (the parts are accessors added by
- * environment_install_location).  The table is constant for the life of
+ * environment_install_location; the prelude then makes each member the
+ * location object's own).  The table is constant for the life of
  * the program.
  */
 static const struct bind_operation environment_location_operations[] = {
@@ -2916,10 +2917,10 @@ static const char environment_structured_clone[] =
 	"  }\n"
 	"  // The session history's copy, which the window keeps out of the page's reach.\n"
 	"  native.keepStored(function (value, stored) { return clone(value, undefined, stored); });\n"
-	"  return function structuredClone(value) {\n"
+	"  return { structuredClone(value) {\n"
 	"    if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
 	"    return clone(value, arguments[1]);\n"
-	"  };\n"
+	"  } }.structuredClone;\n"
 	"})";
 
 /* detach(buffer): an ArrayBuffer that was transferred keeps no bytes. */
@@ -3359,11 +3360,6 @@ environment_install_window(
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 
-	/* Browsing-context relatives are live accessors on Window's prototype. */
-	error = bind_window_global_value(realm, "opener", VM_VALUE_NULL, VM_PROPERTY_CONFIGURABLE, 1);
-	if (error != 0)
-		return vm_pin_return(window->realm->heap, mark, error);
-
 	/* The count of the window's frames (length) is the prelude's: it counts the windows of the document's frames. */
 
 	/* The window's name is an accessor: a frame's is its element's. */
@@ -3710,7 +3706,7 @@ environment_navigator_agent_data(
 	unsigned count,
 	vm_value *result)
 {
-	struct net_agent_brand brands[3];
+	struct net_agent_brand brands[NET_AGENT_BRANDS];
 	char text[512];
 	const char *family;
 	const char *bits;
@@ -3731,7 +3727,7 @@ environment_navigator_agent_data(
 	net_agent_platform_version(version, sizeof(version));
 
 	/* The fields, one string. */
-	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_OWN_MAJOR, WB_AGENT_OWN_FULL, family, bits, version, WB_AGENT_PLATFORM);
+	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_MAJOR, WB_AGENT_BUILD, family, bits, version, WB_AGENT_PLATFORM);
 	number = net_agent_brands(brands);
 	length += (size_t)snprintf(text + length, sizeof(text) - length, "|%u", (unsigned)number);
 	for (index = 0; index < number && length < sizeof(text); index++)

@@ -39,6 +39,9 @@
 /* Initial allocation capacity for validator stacks and object tables. */
 #define VAL_INIT_CAPACITY	16U
 
+/* What multiEntry may gather above twice its distinct keys before it drops the repeats. */
+#define VAL_MULTI_HELD_SLACK	(1024U * 1024U)
+
 /*
  * Container frame kinds pushed on the iterative heap stack during
  * wb_idb_value_open.
@@ -231,6 +234,9 @@ static int val_write_node_key(const struct wb_idb_value *value, size_t pos, stru
 static int val_write_eval_key(const struct wb_idb_value *value, const struct val_eval_state *state, const struct val_inject_anchor *anchor, struct wb_idb_key_writer *writer, int *result);
 static int val_key_list_push(struct wb_idb_key_list *list, struct wb_idb_key_writer *writer);
 static int val_multi_compare(const void *left, const void *right);
+static void val_multi_writer_reset(struct wb_idb_key_writer *writer);
+static int val_multi_keep(const struct wb_idb_key_writer *writer, struct wb_idb_key_writer *kept);
+static size_t val_multi_compact(struct val_multi_entry *entries, size_t entry_count, size_t *held);
 static int val_extract_multi(const struct wb_idb_value *value, size_t array_pos, const struct val_inject_anchor *anchor, struct wb_idb_key_list *out, int *result);
 
 /*
@@ -3602,6 +3608,96 @@ val_multi_compare(
 	return 0;
 }
 
+/* Empties a begun writer for its next key; its buffers keep their storage. */
+static void
+val_multi_writer_reset(
+	struct wb_idb_key_writer *writer)
+{
+	/* Drops the bytes of the last key. */
+	wb_buffer_clear(&writer->key);
+	wb_buffer_clear(&writer->original);
+
+	/* Returns to the state of a writer that holds no value. */
+	writer->minus_zero = 0;
+	writer->depth = 0;
+	writer->has_root = 0;
+	writer->ended = 0;
+	writer->failed = 0;
+}
+
+/* Copies the finished key of writer into kept, which then owns bytes of its own. */
+static int
+val_multi_keep(
+	const struct wb_idb_key_writer *writer,
+	struct wb_idb_key_writer *kept)
+{
+	int error;
+
+	/* Takes the state of the finished key, with buffers that hold nothing yet. */
+	*kept = *writer;
+	wb_buffer_init(&kept->key);
+	wb_buffer_init(&kept->original);
+
+	/* Copies the comparison bytes. */
+	error = wb_buffer_append(&kept->key, writer->key.data, writer->key.length);
+	if (error != 0)
+		return error;
+
+	/* Copies the bytes that keep -0, which only a key holding one has. */
+	if (writer->minus_zero) {
+		error = wb_buffer_append(&kept->original, writer->original.data, writer->original.length);
+		if (error != 0) {
+			wb_idb_key_writer_release(kept);
+			return error;
+		}
+	}
+
+	/* Succeeded: kept is the same key as writer's. */
+	return 0;
+}
+
+/*
+ * Sorts the gathered keys and drops every repeat, keeping of each run the one
+ * the array held first.  Gives the number of keys left and, in held, the bytes
+ * they hold.
+ */
+static size_t
+val_multi_compact(
+	struct val_multi_entry *entries,
+	size_t entry_count,
+	size_t *held)
+{
+	size_t index;
+	size_t count;
+	int cmp;
+
+	/* Puts equal keys next to each other, the first of them leading. */
+	qsort(entries, entry_count, sizeof(*entries), val_multi_compare);
+
+	/* Moves the leader of each run down and releases those behind it. */
+	count = 0;
+	*held = 0;
+	for (index = 0; index < entry_count; index++) {
+		if (count > 0) {
+			cmp = wb_idb_key_compare(entries[count - 1U].writer.key.data,
+						 entries[count - 1U].writer.key.length,
+						 entries[index].writer.key.data,
+						 entries[index].writer.key.length);
+			if (cmp == 0) {
+				wb_idb_key_writer_release(&entries[index].writer);
+				continue;
+			}
+		}
+
+		entries[count] = entries[index];
+		*held += sizeof(*entries) + entries[count].writer.key.capacity + entries[count].writer.original.capacity;
+		count++;
+	}
+
+	/* Succeeded: the keys left are distinct and in key order. */
+	return count;
+}
+
 /*
  * Extracts the sorted, unique multiEntry keys of an array: the array node at
  * array_pos, or, when anchor is given, the anchor's injected array key.
@@ -3610,6 +3706,10 @@ val_multi_compare(
  * element already named is passed over: its key is gathered already, or it is
  * no key.  Without that, a few bytes of references to one large buffer would
  * cost a whole key each.
+ *
+ * Different objects can still give equal keys, so the repeats are also dropped
+ * on the way, whenever what is gathered has passed twice what was left the time
+ * before.
  */
 static int
 val_extract_multi(
@@ -3623,6 +3723,7 @@ val_extract_multi(
 	struct val_multi_entry *entries;
 	struct val_multi_entry *grown;
 	struct wb_idb_key_writer writer;
+	struct wb_idb_key_writer kept;
 	const unsigned char *source;
 	unsigned char *seen;
 	unsigned char seen_bit;
@@ -3638,6 +3739,8 @@ val_extract_multi(
 	size_t entry_cap;
 	size_t next_cap;
 	size_t index;
+	size_t held;
+	size_t held_distinct;
 	uint32_t obj_id;
 	int is_original;
 	int is_object;
@@ -3685,10 +3788,13 @@ val_extract_multi(
 			return ENOMEM;
 	}
 
-	/* Converts every keyable element and ignores elements that are not valid keys. */
+	/* Converts every keyable element, all in one writer, and ignores elements that are not valid keys. */
 	entries = NULL;
 	entry_count = 0;
 	entry_cap = 0;
+	held = 0;
+	held_distinct = 0;
+	wb_idb_key_writer_begin(&writer);
 	for (order = 0; ; order++) {
 		if (anchor != NULL) {
 			/* Stops at the end of the injected array. */
@@ -3699,7 +3805,7 @@ val_extract_multi(
 			error = wb_idb_key_measure(source + source_at, source_length - source_at, is_original, &used);
 			if (error != 0)
 				goto fail;
-			wb_idb_key_writer_begin(&writer);
+			val_multi_writer_reset(&writer);
 			error = val_write_encoded_key(source + source_at, used, is_original, &writer, &key_status);
 			source_at += used;
 		} else {
@@ -3721,25 +3827,18 @@ val_extract_multi(
 			}
 
 			/* Converts the element. */
-			wb_idb_key_writer_begin(&writer);
+			val_multi_writer_reset(&writer);
 			error = val_write_node_key(value, element, &writer, &key_status);
 		}
 
-		if (error != 0) {
-			wb_idb_key_writer_release(&writer);
+		if (error != 0)
 			goto fail;
-		}
-
-		if (key_status != WB_IDB_KEY_FOUND) {
-			wb_idb_key_writer_release(&writer);
+		if (key_status != WB_IDB_KEY_FOUND)
 			continue;
-		}
 
 		error = wb_idb_key_writer_end(&writer);
-		if (error != 0) {
-			wb_idb_key_writer_release(&writer);
+		if (error != 0)
 			goto fail;
-		}
 
 		/* Keeps the key with its place in the array. */
 		if (entry_count == entry_cap) {
@@ -3747,14 +3846,12 @@ val_extract_multi(
 			if (next_cap < 8U)
 				next_cap = 8U;
 			if (next_cap > ((size_t)-1) / sizeof(*grown)) {
-				wb_idb_key_writer_release(&writer);
 				error = ENOMEM;
 				goto fail;
 			}
 
 			grown = realloc(entries, next_cap * sizeof(*grown));
 			if (grown == NULL) {
-				wb_idb_key_writer_release(&writer);
 				error = ENOMEM;
 				goto fail;
 			}
@@ -3763,10 +3860,24 @@ val_extract_multi(
 			entry_cap = next_cap;
 		}
 
-		entries[entry_count].writer = writer;
+		/* Copies the key out of the writer, which the next element uses again. */
+		error = val_multi_keep(&writer, &kept);
+		if (error != 0)
+			goto fail;
+		entries[entry_count].writer = kept;
 		entries[entry_count].order = order;
 		entry_count++;
+
+		/* Drops the repeats once they may make up most of what is gathered. */
+		held += sizeof(*entries) + kept.key.capacity + kept.original.capacity;
+		if (held > held_distinct * 2U + VAL_MULTI_HELD_SLACK) {
+			entry_count = val_multi_compact(entries, entry_count, &held);
+			held_distinct = held;
+		}
 	}
+
+	/* Frees the memory the keys were made in. */
+	wb_idb_key_writer_release(&writer);
 
 	/* Sorts keys into canonical key order, and keeps the first of each run of equal ones. */
 	if (entry_count > 1U)
@@ -3801,6 +3912,7 @@ val_extract_multi(
 	return 0;
 
 fail:
+	wb_idb_key_writer_release(&writer);
 	for (index = 0; index < entry_count; index++)
 		wb_idb_key_writer_release(&entries[index].writer);
 	free(entries);

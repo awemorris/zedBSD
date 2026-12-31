@@ -14,6 +14,7 @@
 
 #include "webgl/internal.h"
 
+static void extension_imply(struct webgl_context *context, enum webgl_extension extension);
 static int extension_listed(const struct webgl_context *context, unsigned bit);
 
 /*
@@ -58,9 +59,24 @@ webgl_extension_offered(
 	case WEBGL_EXT_HALF_FLOAT_LINEAR:
 		listed = extension_listed(context, WEBGL_DEVICE_HALF_LINEAR);
 		return listed;
+	case WEBGL_EXT_COLOR_FLOAT:
+		listed = extension_listed(context, WEBGL_DEVICE_COLOR_FLOAT);
+		return listed;
+	case WEBGL_EXT_COLOR_HALF_FLOAT:
+		listed = extension_listed(context, WEBGL_DEVICE_COLOR_HALF);
+		return listed;
+	case WEBGL_EXT_FLOAT_BLEND:
+		/* Blending into floats is of use only where floats are drawn into. */
+		listed = extension_listed(context, WEBGL_DEVICE_COLOR_FLOAT);
+		if (!listed)
+			return 0;
+		listed = extension_listed(context, WEBGL_DEVICE_FLOAT_BLEND);
+		return listed;
 	case WEBGL_EXT_VERTEX_ARRAY:
 	case WEBGL_EXT_INSTANCED:
 	case WEBGL_EXT_MINMAX:
+	case WEBGL_EXT_TEXTURE_LOD:
+	case WEBGL_EXT_FRAG_DEPTH:
 		return context->three;
 	default:
 		break;
@@ -71,7 +87,10 @@ webgl_extension_offered(
 }
 
 /*
- * Turns on an extension the context has; asked again, it stays on.
+ * Turns on an extension the context has; asked again, it stays on.  Asking
+ * for float or half float textures turns on drawing into them too, and
+ * drawing into floats turns on blending into them, where the context has
+ * those.
  */
 void
 webgl_extension_enable(
@@ -103,15 +122,33 @@ webgl_extension_enable(
 		break;
 	case WEBGL_EXT_FLOAT:
 		context->float_textures = 1;
+		extension_imply(context, WEBGL_EXT_COLOR_FLOAT);
 		break;
 	case WEBGL_EXT_FLOAT_LINEAR:
 		context->float_linear = 1;
 		break;
 	case WEBGL_EXT_HALF_FLOAT:
 		context->half_textures = 1;
+		extension_imply(context, WEBGL_EXT_COLOR_HALF_FLOAT);
 		break;
 	case WEBGL_EXT_HALF_FLOAT_LINEAR:
 		context->half_linear = 1;
+		break;
+	case WEBGL_EXT_TEXTURE_LOD:
+		context->shader_extensions |= GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD;
+		break;
+	case WEBGL_EXT_FRAG_DEPTH:
+		context->shader_extensions |= GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD;
+		break;
+	case WEBGL_EXT_COLOR_FLOAT:
+		context->color_float = 1;
+		extension_imply(context, WEBGL_EXT_FLOAT_BLEND);
+		break;
+	case WEBGL_EXT_COLOR_HALF_FLOAT:
+		context->color_half_float = 1;
+		break;
+	case WEBGL_EXT_FLOAT_BLEND:
+		context->float_blend = 1;
 		break;
 	default:
 		break;
@@ -149,6 +186,21 @@ webgl_derivative_hint_exists(
 
 	/* Succeeded: no such hint. */
 	return 0;
+}
+
+/* Turns on an extension that another one brings with it, when the context has it. */
+static void
+extension_imply(
+	struct webgl_context *context,
+	enum webgl_extension extension)
+{
+	int offered;
+
+	/* One the context does not have stays off. */
+	offered = webgl_extension_offered(context, extension);
+	if (!offered)
+		return;
+	webgl_extension_enable(context, extension);
 }
 
 /* Whether the device's OpenGL ES lists what an extension needs. */

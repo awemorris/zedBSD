@@ -1,7 +1,8 @@
 # The browser's WebAssembly
 
-Status: WebAssembly is **hidden by default**. Scripts see the `WebAssembly`
-object only when the browser runs with `BROWSER_WASM=1`. Code runs in the
+Status: WebAssembly is **on by default**. To turn it off, run the browser with
+`BROWSER_WASM=0`: scripts then see no `WebAssembly` object. No other value turns
+it off, and the variable is read once in the life of the program. Code runs in the
 interpreter. With `BROWSER_JIT_WASM=1` the baseline compiler makes machine code
 of it (browser-jit.md); it is off by default.
 

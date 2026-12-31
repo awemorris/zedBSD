@@ -469,13 +469,16 @@ size_t net_languages(const char *const **list);
 const char *net_accept_language(void);
 int net_language_normalize(const char *name, char tag[NET_LANGUAGE_TAG_MAX + 1U]);
 
+/* How many brands the browser names itself by (net_agent_brands). */
+#define NET_AGENT_BRANDS	2U
+
 /* A brand the browser names itself by (net_agent_brands): its name, its major version and its full version. */
 struct net_agent_brand {
 	const char *name;
 	char major[8];
 	char full[24];
 };
-size_t net_agent_brands(struct net_agent_brand out[3]);
+size_t net_agent_brands(struct net_agent_brand out[NET_AGENT_BRANDS]);
 int net_agent_brand_header(int full, struct wb_buffer *out);
 void net_agent_machine(const char **family, const char **bits);
 void net_agent_platform_version(char *out, size_t size);
@@ -725,6 +728,8 @@ uint64_t net_cookie_changed(struct net_cookie_jar *jar);
 int net_cookie_changes(struct net_cookie_jar *jar, const struct net_url *url, int context, uint64_t *since, struct wb_buffer *out);
 int net_cookie_context(const struct net_url *url, const struct net_send *send);
 int net_site_same(const char *text, const struct net_url *url);
+/* The site of a URL as text ("scheme://registrable domain or host", cookie.c); ENOENT for a URL without a host. */
+int net_site_text(const struct net_url *url, struct wb_buffer *out);
 
 /*
  * The persistent HTTP cache (cache.c): an instance's index of the responses

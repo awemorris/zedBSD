@@ -675,6 +675,9 @@ test_setters(
 	check(parameter_four(context, GL_BLEND_COLOR, 1.0, 0.0, 0.5, 1.0), "blendColor is held to 0..1");
 	webgl_blend_color(context, NAN, 0.25f, NAN, 1.0f);
 	check(parameter_four(context, GL_BLEND_COLOR, 0.0, 0.25, 0.0, 1.0), "blendColor takes what is no number as 0");
+	webgl_extension_enable(context, WEBGL_EXT_COLOR_HALF_FLOAT);
+	webgl_blend_color(context, 2.0f, -1.0f, 0.5f, 3.0f);
+	check(parameter_four(context, GL_BLEND_COLOR, 2.0, -1.0, 0.5, 3.0), "blendColor is kept as given with a float target extension");
 	webgl_clear_color(context, 0.25f, 0.5f, 0.75f, 1.0f);
 	check(parameter_four(context, GL_COLOR_CLEAR_VALUE, 0.25, 0.5, 0.75, 1.0), "clearColor");
 	webgl_clear_depth(context, 2.0f);
@@ -896,6 +899,7 @@ test_clears(
 	struct webgl_context *context;
 	struct webgl_attributes wanted;
 	struct paint_shared_image *image;
+	GLuint buffer;
 	GLuint program;
 	GLuint vertex;
 	GLuint fragment;
@@ -971,11 +975,16 @@ test_clears(
 	glBindAttribLocation(program, 0U, "position");
 	glLinkProgram(program);
 	glUseProgram(program);
-	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
+	glGenBuffers(1, &buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STREAM_DRAW);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+	glBindBuffer(GL_ARRAY_BUFFER, 0U);
 	glEnableVertexAttribArray(0U);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	check(pixel_is(3, 3, 255, 0, 0, 255), "nor is a draw");
 	glDisableVertexAttribArray(0U);
+	glDeleteBuffers(1, &buffer);
 	glDeleteShader(vertex);
 	glDeleteShader(fragment);
 	glDeleteProgram(program);

@@ -223,7 +223,7 @@ int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change)
 unsigned rf_change_can(struct rf_changes *changes);
 int rf_change_open_file(struct rf_changes *changes, struct rf_change *change);
 int rf_change_resize_file(struct change_sender *sender, struct rf_change *change, uint64_t size);
-int rf_change_begin_write(struct rf_changes *changes, struct rf_change *change, uint64_t target);	/* before every write and resize: the first of a round finds the server's file still seen, and what it has is on this disk; target: how long the round leaves it */
+int rf_change_begin_write(struct rf_changes *changes, struct rf_change *change, uint64_t target);	/* before every write and resize: the first of a round keeps what the server has on this disk and then finds its file still seen; target: how long the round leaves it */
 int rf_change_of_connection(int error);	/* 1: the connection's, or a stop of the round; 0: the server's answer about the file */
 int rf_change_look_name(struct rf_changes *changes, struct rf_change *change, struct rf_info *info);
 int rf_change_check_name(struct rf_changes *changes, struct rf_change *change, uint64_t size, struct rf_info *info);	/* the name shows seen; EIO for another size, else ESTALE */
@@ -245,6 +245,6 @@ int rf_change_send_grown(struct change_sender *sender, struct rf_change *change,
 int rf_change_learn(struct change_sender *sender, struct rf_change *change, uint64_t size, int growing);	/* reads from the server the units below size whose hashes are not known; 0, CHANGE_YIELD, CHANGE_LATER or an errno of the connection */
 int rf_change_read_head(struct change_sender *sender, struct rf_change *change, uint64_t offset, int *known);	/* the server's bytes from the start of offset's unit to offset, to the start of the buffer; *known 0: it cannot be read; 0 or as rf_change_learn */
 void rf_change_keep_known(struct rf_change *change);	/* writes to marks the known units as what the server had */
-void rf_change_keep_after(struct rf_change *change, uint64_t first, unsigned count, const struct rf_unit_hash *after);	/* writes to marks what the units from first hold before and after a write or a cut */
+int rf_change_keep_after(struct rf_change *change, uint64_t first, unsigned count, const struct rf_unit_hash *after);	/* writes to marks what the units from first hold before and after a write or a cut; 0, or CHANGE_DISK_FULL: marks that failed could not be taken away */
 
 #endif

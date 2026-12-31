@@ -95,6 +95,9 @@ Write the usage.
 \fBBROWSER_JIT\fR
 The compilers of JavaScript: \fB0\fR runs every script in the interpreter, \fB1\fR compiles the functions that run often, and \fB2\fR also optimizes the hottest ones, which is experimental. When it is not set, the line \fBjit=\fR\fIvalue\fR of the settings file decides, and without it x86_64, arm64 and riscv64 machines use \fB1\fR and others \fB0\fR.
 .TP
+\fBBROWSER_WASM\fR
+\fB0\fR hides \fBWebAssembly\fR from the scripts of every page and Worker. With any other value, or when it is not set, scripts have it.
+.TP
 \fBBROWSER_TEXT_PHASE\fR
 Where the letters of horizontal text stand: \fB0\fR puts each on a whole pixel, and any other value on the nearest quarter of a pixel, which makes the gaps between letters even but keeps more pictures of letters in memory. When it is not set, letters stand on the nearest quarter of a pixel.
 .TP

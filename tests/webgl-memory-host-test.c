@@ -557,6 +557,17 @@ test_renderbuffers(
 	check(value.as.integers[0] == 512, "the refused storage keeps the old one");
 	check(webgl_memory_held() == PLAIN_BUFFER + 1U * MIB, "the refused storage counts nothing");
 
+	/* Halves take 8 bytes a pixel and floats 16. */
+	webgl_extension_enable(context, WEBGL_EXT_COLOR_HALF_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_COLOR_FLOAT);
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA16F, 512, 512);
+	check(webgl_memory_held() == PLAIN_BUFFER + 2U * MIB, "a 512 RGBA16F renderbuffer counts 2 MiB");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA32F, 512, 512);
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * MIB, "a 512 RGBA32F renderbuffer counts 4 MiB");
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA4, 512, 512);
+	check(webgl_memory_held() == PLAIN_BUFFER + 1U * MIB, "and a smaller storage gives back");
+	expect(context, GL_NO_ERROR, "the float storages record nothing");
+
 	/* A delete gives back. */
 	webgl_delete_renderbuffer(context, renderbuffer);
 	check(webgl_memory_held() == PLAIN_BUFFER, "a deleted renderbuffer gives back");
