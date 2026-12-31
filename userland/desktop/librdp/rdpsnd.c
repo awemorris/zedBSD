@@ -149,9 +149,11 @@ rdp_snd_feed(
 	error = RDP_OK;
 	switch (msg[0]) {
 	case SND_MSG_WAVE_INFO:
+		/* Keeps the start of a block; its Wave follows. */
 		error = take_wave_info(snd, body, body_len, size);
 		break;
 	case SND_MSG_WAVE2:
+		/* Takes a whole block. */
 		error = take_wave2(snd, body, body_len, size);
 		break;
 	case SND_MSG_CLOSE:
@@ -160,14 +162,19 @@ rdp_snd_feed(
 			snd->wave_next = 0;
 			end_sound(snd);
 		}
+
 		break;
 	case SND_MSG_TRAINING:
+		/* Confirms a training. */
 		if (whole != 0)
 			error = take_training(snd, body, size);
+
 		break;
 	case SND_MSG_FORMATS:
+		/* Answers the server's formats. */
 		if (whole != 0)
 			error = take_formats(snd, body, size);
+
 		break;
 	default:
 		/* Another type is not of this side's use. */
@@ -320,10 +327,14 @@ choose_format(
 		rest = len - at;
 		if (rest < SND_FORMAT_FIXED)
 			break;
+
+		/* Reads the entry's extra size, which must fit what is left. */
 		entry = list + at;
 		extra = get_u16(entry + SND_FORMAT_COPIED);
 		if (extra > rest - SND_FORMAT_FIXED)
 			break;
+
+		/* Moves past the entry. */
 		at += SND_FORMAT_FIXED + extra;
 
 		/* Skips a format that cannot be played, or that is no better. */
@@ -331,9 +342,12 @@ choose_format(
 		rate = get_u32(entry + 4U);
 		if (rank == SND_RANK_NONE || rank < best_rank)
 			continue;
+
+		/* Among equal ranks the faster rate wins. */
 		if (rank == best_rank && rate <= best_rate)
 			continue;
 
+		/* Keeps it as the best so far. */
 		chosen = entry;
 		best_rank = rank;
 		best_rate = rate;
@@ -364,18 +378,28 @@ rank_format(
 	/* Only 16 bit PCM of one or two channels, whose frames add up, is played. */
 	if (tag != SND_FORMAT_PCM || bits != SND_PCM_BITS)
 		return SND_RANK_NONE;
+
+	/* Refuses more than two channels. */
 	if (channels != 1U && channels != 2U)
 		return SND_RANK_NONE;
+
+	/* Refuses a rate outside the bounds. */
 	if (rate < SND_RATE_MIN || rate > SND_RATE_MAX)
 		return SND_RANK_NONE;
+
+	/* Refuses a frame size that does not add up. */
 	if (align != channels * SND_PCM_BYTES)
 		return SND_RANK_NONE;
 
 	/* Ranks stereo above mono, and the two common rates above the rest. */
 	if (channels == 1U)
 		return SND_RANK_MONO;
+
+	/* Prefers 48 kHz. */
 	if (rate == SND_RATE_FIRST)
 		return SND_RANK_STEREO_FIRST;
+
+	/* Then 44.1 kHz. */
 	if (rate == SND_RATE_SECOND)
 		return SND_RANK_STEREO_SECOND;
 
@@ -491,6 +515,7 @@ take_wave_info(
 	if (snd->answered == 0 || len < SND_BLOCK_NAMED)
 		return RDP_OK;
 
+	/* Reads the block's stamp and number. */
 	stamp = (uint16_t)get_u16(body);
 	block = body[4];
 
@@ -540,6 +565,8 @@ take_wave(
 		error = rdp_buf_append(&snd->wave, snd->wave_head, sizeof(snd->wave_head));
 		if (error == RDP_OK)
 			error = rdp_buf_append(&snd->wave, msg + SND_WAVE_PAD, snd->wave_rest);
+
+		/* Gives the block up when it could not be gathered. */
 		if (error != RDP_OK)
 			gathered = 0;
 	}
@@ -580,6 +607,7 @@ take_wave2(
 	if (snd->answered == 0 || len < SND_BLOCK_NAMED)
 		return RDP_OK;
 
+	/* Reads the block's stamp, format and number. */
 	stamp = (uint16_t)get_u16(body);
 	format = get_u16(body + 2U);
 	block = body[4];
@@ -649,6 +677,7 @@ end_sound(
 	if (snd->started == 0)
 		return;
 
+	/* Tells it once. */
 	snd->started = 0;
 	snd->ops->close(snd->ctx);
 }
@@ -660,6 +689,7 @@ get_u16(
 {
 	uint32_t value;
 
+	/* Joins the bytes, the low one first. */
 	value = (uint32_t)data[0];
 	value |= (uint32_t)data[1] << 8;
 
@@ -674,6 +704,7 @@ get_u32(
 {
 	uint32_t value;
 
+	/* Joins the bytes, the low one first. */
 	value = (uint32_t)data[0];
 	value |= (uint32_t)data[1] << 8;
 	value |= (uint32_t)data[2] << 16;
@@ -689,6 +720,7 @@ put_u16(
 	uint8_t *out,
 	uint32_t value)
 {
+	/* Writes the low byte first. */
 	out[0] = (uint8_t)(value & 0xFFU);
 	out[1] = (uint8_t)((value >> 8) & 0xFFU);
 }

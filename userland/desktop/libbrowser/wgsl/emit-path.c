@@ -20,6 +20,7 @@
 
 #include "wgsl/emit-internal.h"
 
+#include "wgsl/builtin.h"
 #include "wgsl/names.h"
 
 #include <errno.h>
@@ -39,7 +40,6 @@ static void path_name(struct wgsl_emitter *emitter, uint32_t node, struct wgsl_p
 static void path_index(struct wgsl_emitter *emitter, uint32_t node, struct wgsl_path *path);
 static void path_access(struct wgsl_emitter *emitter, uint32_t node, struct wgsl_path *path);
 static uint32_t path_piece(struct wgsl_emitter *emitter, uint32_t node);
-static uint32_t path_length(struct wgsl_emitter *emitter, const struct wgsl_path *path);
 static uint32_t path_member(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
 static uint32_t path_chain(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t type, enum wgsl_form form, uint32_t *operands, uint32_t count);
 
@@ -215,6 +215,36 @@ wgsl_path_step(
 }
 
 /*
+ * Gives the count of the run-time array a path ends at, read from the buffer:
+ * the array is the whole store of the variable or the last member of its
+ * structure.
+ */
+uint32_t
+wgsl_emit_path_length(
+	struct wgsl_emitter *emitter,
+	const struct wgsl_path *path)
+{
+	uint32_t operands[2];
+	uint32_t u32_id;
+	uint32_t id;
+
+	/* Deeper than a member of the block there is no run-time array. */
+	if (path->count > 1U || (path->count == 1U && path->steps[0].id != 0U))
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+
+	/* The block's member: the structure's, or the wrapper's only one. */
+	operands[0] = emitter->variables[path->variable];
+	operands[1] = 0U;
+	if (path->count == 1U)
+		operands[1] = path->steps[0].constant;
+	u32_id = wgsl_emit_type(emitter, WGSL_TYPE_U32, WGSL_FORM_VALUE);
+	id = wgsl_emit_op(emitter, SPV_OP_ARRAY_LENGTH, u32_id, operands, 2U);
+
+	/* Succeeded: the length. */
+	return id;
+}
+
+/*
  * Makes the step of an index expression: a constant within a fixed length is
  * that constant, and any other index is taken as unsigned and held below the
  * length.  The length is the id of a run-time length, or else the count
@@ -337,7 +367,7 @@ path_index(
 	length_id = 0U;
 	length = found->count;
 	if (found->kind == WGSL_TYPE_ARRAY && found->detail == WGSL_COUNT_RUNTIME)
-		length_id = path_length(emitter, path);
+		length_id = wgsl_emit_path_length(emitter, path);
 	else if (found->kind == WGSL_TYPE_ARRAY && found->detail != WGSL_COUNT_FIXED)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 	else if (found->kind != WGSL_TYPE_ARRAY && found->kind != WGSL_TYPE_VECTOR && found->kind != WGSL_TYPE_MATRIX)
@@ -405,36 +435,6 @@ path_piece(
 	return found->element;
 }
 
-/*
- * The count of the run-time array a path ends at, read from the buffer: the
- * array is the whole store of the variable or the last member of its
- * structure.
- */
-static uint32_t
-path_length(
-	struct wgsl_emitter *emitter,
-	const struct wgsl_path *path)
-{
-	uint32_t operands[2];
-	uint32_t u32_id;
-	uint32_t id;
-
-	/* Deeper than a member of the block there is no run-time array. */
-	if (path->count > 1U || (path->count == 1U && path->steps[0].id != 0U))
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-
-	/* The block's member: the structure's, or the wrapper's only one. */
-	operands[0] = emitter->variables[path->variable];
-	operands[1] = 0U;
-	if (path->count == 1U)
-		operands[1] = path->steps[0].constant;
-	u32_id = wgsl_emit_type(emitter, WGSL_TYPE_U32, WGSL_FORM_VALUE);
-	id = wgsl_emit_op(emitter, SPV_OP_ARRAY_LENGTH, u32_id, operands, 2U);
-
-	/* Succeeded: the length. */
-	return id;
-}
-
 /* The place of the structure member the name after '.' says. */
 static uint32_t
 path_member(
@@ -444,15 +444,23 @@ path_member(
 {
 	const struct wgsl_type *found;
 	const struct wgsl_member *member;
+	const char *text;
+	size_t length;
 	uint32_t name;
 	uint32_t index;
+	int known;
 
-	/* A structure of a built-in function's result is never in memory. */
+	/* A structure that a built-in function gives names its members by words. */
 	found = wgsl_type_at(&emitter->checked->types, type);
-	if (found->count >= emitter->tree->node_count)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	if (found->count >= WGSL_BUILTIN_RESULT_NAME) {
+		text = wgsl_module_text(emitter->tree, emitter->tree->nodes[node].token, &length);
+		known = wgsl_builtin_member(found->count, text, length, &index);
+		if (known == 0)
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		return index;
+	}
 
-	/* Members are known by the numbers of their names. */
+	/* A declared structure's members are known by the numbers of their names. */
 	name = emitter->checked->names.symbols[emitter->tree->nodes[node].token];
 	for (index = 0U; index < found->member_count; index++) {
 		member = wgsl_member_at(&emitter->checked->types, type, index);

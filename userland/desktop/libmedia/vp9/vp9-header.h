@@ -82,6 +82,7 @@ struct media_vp9_piece {
  * tile_rows_log2) tiles, row by row, from the frame's first byte.
  */
 struct media_vp9_frame {
+	/* The format of the samples. */
 	unsigned profile;
 	unsigned bit_depth;
 	unsigned subsampling_x;
@@ -89,35 +90,43 @@ struct media_vp9_frame {
 	unsigned color_space;
 	int full_range;
 
+	/* A frame that only shows a slot's picture. */
 	int show_existing;
 	unsigned show_slot;
 
+	/* The frame's type and flags. */
 	int key;
 	int show;
 	int error_resilient;
 	int intra_only;
 	unsigned reset_context;
 
+	/* The frame's size and the size to show it at. */
 	unsigned width;
 	unsigned height;
 	unsigned render_width;
 	unsigned render_height;
 
+	/* The slots it updates and predicts from. */
 	unsigned refresh;
 	unsigned reference[MEDIA_VP9_REFERENCES];
 	unsigned reference_width[MEDIA_VP9_REFERENCES];
 	unsigned reference_height[MEDIA_VP9_REFERENCES];
 	unsigned sign_bias[MEDIA_VP9_REFERENCE_KINDS];
 
+	/* How it predicts motion. */
 	int high_precision_mv;
 	unsigned filter;
 
+	/* The probability context it uses and keeps. */
 	int refresh_context;
 	int parallel;
 	unsigned context;
 
+	/* Whether it depends on no earlier frame. */
 	int independent;
 
+	/* The loop filter. */
 	unsigned loop_level;
 	unsigned loop_sharpness;
 	int loop_delta;
@@ -127,12 +136,14 @@ struct media_vp9_frame {
 	unsigned loop_reference_update;
 	unsigned loop_mode_update;
 
+	/* The quantizers. */
 	unsigned quantizer;
 	int delta_y_dc;
 	int delta_uv_dc;
 	int delta_uv_ac;
 	int lossless;
 
+	/* The segmentation. */
 	int segmentation;
 	int segment_update_map;
 	int segment_temporal;
@@ -143,6 +154,7 @@ struct media_vp9_frame {
 	unsigned segment_enabled[MEDIA_VP9_SEGMENTS];
 	int16_t segment_value[MEDIA_VP9_SEGMENTS][MEDIA_VP9_FEATURES];
 
+	/* The tiles and where the data lies. */
 	unsigned tile_columns_log2;
 	unsigned tile_rows_log2;
 	size_t header_size;
@@ -150,6 +162,7 @@ struct media_vp9_frame {
 	size_t tile_offset[MEDIA_VP9_TILES];
 	size_t tile_size[MEDIA_VP9_TILES];
 
+	/* Whether the earlier frame's motion vectors may be used. */
 	int previous_motion;
 };
 
@@ -171,21 +184,26 @@ struct media_vp9_slot {
  * size and show_frame of the last frame that was not a show_existing one.
  */
 struct media_vp9_stream {
+	/* The pictures of the eight slots. */
 	struct media_vp9_slot slots[MEDIA_VP9_SLOTS];
 
+	/* The loop filter's deltas. */
 	int loop_reference[MEDIA_VP9_REFERENCE_KINDS];
 	int loop_mode[MEDIA_VP9_MODES];
 
+	/* The segmentation's values. */
 	int segment_absolute;
 	unsigned segment_enabled[MEDIA_VP9_SEGMENTS];
 	int16_t segment_value[MEDIA_VP9_SEGMENTS][MEDIA_VP9_FEATURES];
 
+	/* The format of the last key or intra-only frame. */
 	unsigned bit_depth;
 	unsigned subsampling_x;
 	unsigned subsampling_y;
 	unsigned color_space;
 	int full_range;
 
+	/* The last frame shown or hidden. */
 	int has_previous;
 	unsigned previous_width;
 	unsigned previous_height;

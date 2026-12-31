@@ -34,6 +34,7 @@
 #include "kern/klog.h"
 #include "kern/text-display.h"
 #include "kern/partition.h"
+#include "kern/posix-mq.h"
 #include "kern/swap.h"
 #include "kern/uaccess.h"
 #include "kern/vm-reclaim.h"
@@ -85,6 +86,7 @@ static int system_get_block(uintptr_t argument);
 static int system_get_vmstat(uintptr_t argument);
 static int system_get_commit(uintptr_t argument);
 static int system_get_interrupt(uintptr_t argument);
+static int system_get_mqueue(uintptr_t argument);
 static void system_drop_caches(void);
 static int system_show_console(void);
 static int system_stop(unsigned long request);
@@ -777,6 +779,9 @@ system_ioctl(
 	case KERN_SYSTEM_GET_INTERRUPT:
 		error = system_get_interrupt(argument);
 		break;
+	case KERN_SYSTEM_GET_MQUEUE:
+		error = system_get_mqueue(argument);
+		break;
 	case KERN_SYSTEM_GET_RESOURCES:
 		error = system_get_resources(argument);
 		break;
@@ -1014,6 +1019,44 @@ system_get_interrupt(
 
 	/* Samples one row of the interrupt table. */
 	error = kern_irq_get_interrupt(request.index, &output);
+	if (error != 0)
+		return error;
+
+	/* Copies the answer back outside the table lock. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Describes the named POSIX message queue in the caller's slot. */
+static int
+system_get_mqueue(
+	uintptr_t argument)
+{
+	struct system_mqueue_info request;
+	struct system_mqueue_info output;
+	int empty;
+	int error;
+
+	/* Reads and validates the request header. */
+	error = copyin(argument, &request, sizeof(request));
+	if (error != 0)
+		return error;
+	if (request.version != KERN_SYSTEM_MQUEUE_VERSION ||
+	    request.struct_size != sizeof(request) ||
+	    request.reserved0 != 0U)
+		return EINVAL;
+
+	/* Refuses a reserved word that is not zero. */
+	empty = words_are_zero(request.reserved, 4U);
+	if (empty == 0)
+		return EINVAL;
+
+	/* Samples one slot of the name table. */
+	error = posix_mq_describe(request.index, &output);
 	if (error != 0)
 		return error;
 

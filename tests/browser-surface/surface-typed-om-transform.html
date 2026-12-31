@@ -354,7 +354,33 @@ is('position', function () {
   out.push(String(p));
   return out;
 }, ['1px 2%', true, true, '[object CSSPositionValue]', '1em 2%']);
-is('position-math', function () { return String(new CSSPositionValue(px(-1), px(3).add(U(1, 'em')))); }, '-1px calc(3px + 1em)');
+is('position-math', function () { return String(new CSSPositionValue(px(-1), px(3).add(U(1, 'em')))); }, '-1px calc(1em + 3px)');
+// The terms and factors of a calculation in a position or a transform are in order: numbers, percentages, dimensions by
+// their canonical unit's name, then the rest.  The value itself keeps its own.
+is('calculation-order', function () {
+  var em = function (value) { return U(value, 'em'); };
+  var least = new CSSMathMin(px(1).add(em(1)), pc(2)), wide = new CSSMathSum(U(1, 'vw'), U(2, 'rem'), U(1, 'in'), em(1), pc(3));
+  return [px(1).add(pc(1)), px(1).sub(em(1)), wide, new CSSMathNegate(px(1).add(em(1))),
+    new CSSMathSum(px(1), new CSSMathSum(em(1), pc(1))), new CSSMathSum(px(1), new CSSMathNegate(px(2).add(em(1)))),
+    least, new CSSMathSum(least, px(1)), new CSSMathNegate(least), new CSSMathSum(new CSSMathNegate(least), least),
+    px(1).add(em(1)).mul(2), new CSSMathProduct(new CSSMathProduct(px(1), 2), 3),
+    new CSSMathProduct(new CSSMathInvert(em(2)), em(1), px(1))].map(function (value) {
+    return String(new CSSPositionValue(value, px(1))).slice(0, -4);
+  });
+}, ['calc(1% + 1px)', 'calc(-1em + 1px)', 'calc(3% + 1em + 96px + 2rem + 1vw)', 'calc(-1em - 1px)',
+  'calc(1% + 1em + 1px)', 'calc(-1em + 1px - 2px)',
+  'min(1em + 1px, 2%)', 'calc(1px + min(1em + 1px, 2%))', 'calc(-1 * min(1em + 1px, 2%))',
+  'calc((-1 * min(1em + 1px, 2%)) + min(1em + 1px, 2%))',
+  'calc(2 * (1em + 1px))', 'calc(2 * 3 * 1px)', 'calc(1em * 1px / 2em)']);
+is('calculation-order-kept', function () {
+  var sum = px(1).add(U(1, 'em')), t = new CSSTranslate(sum, px(1)), list = [], i;
+  for (i = 0; i < 20000; i++) list.push(i < 10000 ? px(1) : U(1, 'em'));
+  return [String(t), String(t.x), String(new CSSRotate(new CSSMathSum(deg(1), U(1, 'turn')))),
+    String(CSSStyleValue.parse('transform', 'translate(calc(1px + 1em), 0)')),
+    String(CSSStyleValue.parse('object-position', 'calc(1px + 1%) 3px')),
+    String(new CSSTranslate(new CSSMathSum(...list), px(1))).slice(0, 21)];
+}, ['translate(calc(1em + 1px), 1px)', 'calc(1px + 1em)', 'rotate(calc(1deg + 360deg))',
+  'translate(calc(1em + 1px), 0px)', 'calc(1% + 1px) 3px', 'translate(calc(1em + ']);
 throws('position-count', function () { new CSSPositionValue(px(1)); }, TypeError, C('CSSPositionValue') + ONLY(2, 1));
 throws('position-kind', function () { new CSSPositionValue(px(1), 3); }, TypeError, C('CSSPositionValue') + NOT(2));
 throws('position-x', function () { new CSSPositionValue(deg(1), px(1)); }, TypeError,

@@ -15,8 +15,9 @@
  * or a smoothstep with its low bound above its high one), so those are written
  * out; a fused multiply and add may be either rounding in WGSL, so it is a
  * multiplication and an addition.  The functions of bits, packed words,
- * values in two parts and derivatives are written by emit-pack.c; those of
- * memory and textures are not translated yet.
+ * values in two parts and derivatives are written by emit-pack.c, those of
+ * atomics, barriers and arrayLength by emit-sync.c, those that take a sampler
+ * by emit-sample.c; the other functions of textures are not translated yet.
  */
 
 #include "wgsl/emit-internal.h"
@@ -187,6 +188,21 @@ wgsl_emit_builtin(
 {
 	const struct builtin_row *row;
 	uint32_t id;
+
+	/* The functions of memory take a pointer, so they write their own arguments. */
+	if (name == WGSL_NAME_ARRAY_LENGTH ||
+	    (name >= WGSL_NAME_ATOMIC_LOAD && name <= WGSL_NAME_ATOMIC_COMPARE_EXCHANGE_WEAK) ||
+	    (name >= WGSL_NAME_STORAGE_BARRIER && name <= WGSL_NAME_WORKGROUP_UNIFORM_LOAD)) {
+		id = wgsl_emit_synchronize(emitter, node, name);
+		return id;
+	}
+
+	/* The functions that take a sampler find their picture, so they write their own arguments. */
+	if (name == WGSL_NAME_TEXTURE_GATHER || name == WGSL_NAME_TEXTURE_GATHER_COMPARE ||
+	    (name >= WGSL_NAME_TEXTURE_SAMPLE && name <= WGSL_NAME_TEXTURE_SAMPLE_BASE_CLAMP_TO_EDGE)) {
+		id = wgsl_emit_sample(emitter, node, name);
+		return id;
+	}
 
 	/* The functions that are more than one instruction have their own writing. */
 	switch (name) {

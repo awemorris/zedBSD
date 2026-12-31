@@ -44,7 +44,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 37
+#define CASCADE_HOLD_LENGTHS 44
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -8984,6 +8984,7 @@ cascade_compute(
 		style->writing_sideways = parent->writing_sideways;
 		engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->text_orientation = parent->text_orientation;
+		style->text_combine = parent->text_combine;
 		style->border_spacing[0] = parent->border_spacing[0];
 		style->border_spacing[1] = parent->border_spacing[1];
 		style->border_collapse = parent->border_collapse;
@@ -19893,7 +19894,12 @@ cascade_style_hold(
 		lengths[count++] = &style->object_position[side];
 		lengths[count++] = &style->background_position[side];
 		lengths[count++] = &style->mask_position[side];
+		lengths[count++] = &style->offset_position[side];
+		lengths[count++] = &style->offset_anchor[side];
+		if (style->offset_path != NULL)
+			lengths[count++] = &style->offset_path->at[side];
 	}
+	lengths[count++] = &style->offset_distance;
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -27755,6 +27761,7 @@ cascade_apply(
 		    property == CSS_PROP_DIRECTION ||
 		    property == CSS_PROP_WRITING_MODE ||
 		    property == CSS_PROP_TEXT_ORIENTATION ||
+		    property == CSS_PROP_TEXT_COMBINE ||
 		    property == CSS_PROP_BORDER_SPACING_X ||
 		    property == CSS_PROP_BORDER_SPACING_Y ||
 		    property == CSS_PROP_BORDER_COLLAPSE ||
@@ -28340,6 +28347,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_ORIENTATION:
 		style->text_orientation = value->keyword;
+		break;
+	case CSS_PROP_TEXT_COMBINE:
+		style->text_combine = value->keyword;
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = value->keyword;
@@ -29107,7 +29117,7 @@ cascade_apply(
 			style->offset_path = cascade_offset_path(engine, value->offset_path, style->font_size);
 		break;
 	case CSS_PROP_OFFSET_DISTANCE:
-		style->offset_distance = cascade_length(engine, value, style->font_size);
+		style->offset_distance = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_OFFSET_POSITION_X:
 	case CSS_PROP_OFFSET_POSITION_Y:
@@ -29117,7 +29127,7 @@ cascade_apply(
 			memset(style->offset_position, 0, sizeof(style->offset_position));
 		} else {
 			style->offset_position_kind = 2;
-			style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = cascade_length(engine, value, style->font_size);
+			style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		}
 		break;
 	case CSS_PROP_OFFSET_ANCHOR_X:
@@ -29127,7 +29137,7 @@ cascade_apply(
 			memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
 		} else {
 			style->offset_anchor_set = 1;
-			style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = cascade_length(engine, value, style->font_size);
+			style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		}
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
@@ -29898,6 +29908,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_ORIENTATION:
 		style->text_orientation = parent->text_orientation;
+		break;
+	case CSS_PROP_TEXT_COMBINE:
+		style->text_combine = parent->text_combine;
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = parent->container_type;
@@ -31440,11 +31453,13 @@ cascade_animation_motion(
 	if (apply) {
 		share = cascade_interval_share(animation, &interval);
 
-		/* A share of one end is that keyframe's value alone, in its own units. */
-		if (share == 1.0f)
-			*from = *to;
-		if (share == 0.0f)
-			*to = *from;
+		/* A share of one end of two lists of functions is that keyframe's list alone: lists that do not pair up mix as one matrix. */
+		if (channel == CSS_MOTION_TRANSFORM && from->transform_op_count != 0 && to->transform_op_count != 0) {
+			if (share == 1.0f)
+				*from = *to;
+			if (share == 0.0f)
+				*to = *from;
+		}
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
@@ -31957,6 +31972,7 @@ cascade_animation_group(
 	case CSS_PROP_COUNTER_INCREMENT:
 	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
+	case CSS_PROP_TEXT_COMBINE:
 	case CSS_PROP_UNICODE_BIDI:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
@@ -32198,6 +32214,10 @@ cascade_animation_length(
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		*nonnegative = 0;
 		return &style->transform_origin[group - CSS_PROP_TRANSFORM_ORIGIN_X];
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		*nonnegative = 0;
+		return &style->perspective_origin[group - CSS_PROP_PERSPECTIVE_ORIGIN_X];
 	case CSS_PROP_FLEX_BASIS:
 		return &style->flex_basis;
 	case CSS_PROP_SHAPE_MARGIN:
@@ -32238,6 +32258,9 @@ cascade_animation_pixels(
 	case CSS_PROP_OUTLINE_OFFSET:
 		*nonnegative = 0;
 		return &style->outline_offset;
+	case CSS_PROP_TRANSFORM_ORIGIN_Z:
+		*nonnegative = 0;
+		return &style->transform_origin_z;
 	default:
 		return NULL;
 	}
@@ -32874,7 +32897,7 @@ cascade_length_mix(
 		mixed.value = percent_a + (percent_b - percent_a) * share;
 		mixed.offset = pixels_a + (pixels_b - pixels_a) * share;
 	}
-	if (nonnegative && mixed.value < 0.0f)
+	if (nonnegative && mixed.value < 0.0f && mixed.offset == 0.0f)
 		mixed.value = 0.0f;
 	*out = mixed;
 	return 1;
@@ -34016,10 +34039,6 @@ cascade_animation_others(
 			share = cascade_interval_share(animation, &interval);
 			from_frame = interval.from;
 			to_frame = interval.to;
-
-			/* At the end, the last keyframe's value alone, in its own units. */
-			if (progress >= 1.0f && share == 1.0f && to_frame != NULL)
-				from_frame = to_frame;
 			work[0] = *style;
 			work[1] = *style;
 
@@ -35898,7 +35917,7 @@ cascade_offset_path(
 	}
 	if (declared->at_given) {
 		for (index = 0; index < 2U; index++)
-			path.at[index] = cascade_length(engine, &declared->at[index], font_size);
+			path.at[index] = cascade_length_on(engine, &declared->at[index], font_size, CASCADE_BASIS_LAYOUT);
 	}
 	if (declared->shape != NULL) {
 		path.shape = cascade_shape(engine, declared->shape, font_size);
@@ -39158,7 +39177,7 @@ cascade_text_shadow(
 		length = cascade_length_unheld(engine, &declared->lengths[1], style->font_size);
 		shadow->y = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		length = cascade_length_unheld(engine, &declared->lengths[2], style->font_size);
-		shadow->blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		shadow->blur = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 		shadow->color = declared->color;
 		style->text_shadow_count++;
 	}

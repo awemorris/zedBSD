@@ -1449,7 +1449,7 @@ operator_effects(void)
 		"let x5 = a && samples();\n"
 		"let x6 = a || (a && (a || plain()));\n"
 		"}\n",
-		ENOTSUP, WGSL_EMIT_LATER);
+		ENOTSUP, "a resource of the shader has no binding");
 	same = operator_mark_count == 8U;
 	for (index = 0U; same && index < 8U; index++) {
 		if (operator_marks[index] != expected[index])

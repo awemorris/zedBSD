@@ -62,6 +62,8 @@ media_opus_silk_create(
 	made = malloc(sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+
+	/* Starts the decoder as before the first frame and hands it out. */
 	media_opus_silk_reset(made);
 	*silk = made;
 
@@ -124,6 +126,8 @@ media_opus_silk_decode(
 	interval_milliseconds = 20;
 	if (milliseconds == 10U)
 		interval_milliseconds = 10;
+
+	/* Counts the samples of one interval at the internal rate. */
 	samples = (rate / 1000U) * interval_milliseconds;
 
 	/* Each interval's sound, one after the other. */
@@ -152,6 +156,8 @@ opus_silk_prepare(
 	if (silk->rate != rate) {
 		for (channel = 0; channel < channels; channel++)
 			opus_silk_channel_reset(silk, channel);
+
+		/* Starts both conversions over. */
 		memset(silk->resampler, 0, sizeof(silk->resampler));
 	} else if (channels == 1U && silk->channels == 2U) {
 		both = 1;
@@ -165,9 +171,11 @@ opus_silk_prepare(
 		silk->resampler[1] = silk->resampler[0];
 	}
 
+	/* Keeps the rate and channel count to compare the next frame with. */
 	silk->rate = rate;
 	silk->channels = channels;
 
+	/* Reports whether a mono frame feeds both conversions. */
 	return both;
 }
 
@@ -207,8 +215,11 @@ opus_silk_interval(
 	/* The mid channel after its last two samples. */
 	memcpy(mid, silk->mid_past, sizeof(silk->mid_past));
 	media_opus_silk_synthesize(&silk->synthesis[0], rate, &silk->layer.frame[interval][0], mid + OPUS_SILK_KEPT);
+
+	/* Keeps the mid's last two samples for the next interval. */
 	memcpy(silk->mid_past, mid + samples, sizeof(silk->mid_past));
 
+	/* Counts the interval's samples at 48 kHz. */
 	outputs = samples * 48U / (rate / 1000U);
 	if (channels == 1U) {
 		/* Mono is delayed by one sample like stereo, and goes to both sides. */
@@ -219,6 +230,8 @@ opus_silk_interval(
 			for (index = 0; index < outputs; index++)
 				stereo[2U * index + 1U] = stereo[2U * index];
 		}
+
+		/* The mono interval is written. */
 		return;
 	}
 
@@ -231,6 +244,8 @@ opus_silk_interval(
 		memset(&silk->synthesis[1], 0, sizeof(silk->synthesis[1]));
 		memset(side + OPUS_SILK_KEPT, 0, samples * sizeof(side[0]));
 	}
+
+	/* Keeps the side's last two samples for the next interval. */
 	memcpy(silk->side_past, side + samples, sizeof(silk->side_past));
 
 	/* Left and right from mid and side, each converted by itself. */
@@ -277,6 +292,7 @@ opus_silk_unmix(
 	first_step = (int32_t)media_opus_silk_floor((int64_t)(weight[0] - silk->weight_past[0]) * up + 32768, 16);
 	second_step = (int32_t)media_opus_silk_floor((int64_t)(weight[1] - silk->weight_past[1]) * up + 32768, 16);
 
+	/* Unmixes the interval sample by sample as the weights move. */
 	for (index = 0; index < samples; index++) {
 		/* The weights at this sample. */
 		first_now = weight[0];
@@ -294,10 +310,12 @@ opus_silk_unmix(
 		sum += media_opus_silk_multiply(2048 * centre, second_now);
 		added = media_opus_silk_sample(media_opus_silk_floor(sum + 128, 8));
 
+		/* Makes left the mid plus the side, and right the mid less the side. */
 		left[index] = media_opus_silk_sample((int64_t)centre + added);
 		right[index] = media_opus_silk_sample((int64_t)centre - added);
 	}
 
+	/* Keeps these weights: the next interval's move starts from them. */
 	silk->weight_past[0] = weight[0];
 	silk->weight_past[1] = weight[1];
 }

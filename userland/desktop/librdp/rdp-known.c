@@ -59,6 +59,8 @@ rdp_known_find(
 	/* Refuses a place too small for a fingerprint. */
 	if (fingerprint == NULL || fingerprint_size < RDP_KNOWN_FINGERPRINT)
 		return EINVAL;
+
+	/* The result is "" until a line is found. */
 	fingerprint[0] = '\0';
 
 	/* Refuses a server that no line can name. */
@@ -116,6 +118,8 @@ rdp_known_set(
 	/* Refuses missing places for the result. */
 	if (out == NULL || out_size == NULL)
 		return EINVAL;
+
+	/* Nothing is given until the text is made. */
 	*out = NULL;
 	*out_size = 0U;
 
@@ -123,6 +127,8 @@ rdp_known_set(
 	valid = known_host_valid(host);
 	if (valid == 0 || port == 0U)
 		return EINVAL;
+
+	/* Refuses a fingerprint that is not 64 digits. */
 	valid = known_fingerprint_valid(fingerprint);
 	if (valid == 0)
 		return EINVAL;
@@ -130,12 +136,16 @@ rdp_known_set(
 	/* A missing text is an empty one, and a text too long is not rewritten. */
 	if (text == NULL)
 		size = 0U;
+
+	/* Refuses a text too long to rewrite. */
 	if (size > RDP_KNOWN_FILE_MAX)
 		return EFBIG;
 
 	/* Writes the new line, with the host in small letters. */
 	for (i = 0U; host[i] != '\0'; i++)
 		name[i] = known_lower(host[i]);
+
+	/* Ends the name. */
 	name[i] = '\0';
 	colon = strchr(name, ':');
 	if (colon != NULL) {
@@ -145,8 +155,12 @@ rdp_known_set(
 		written = snprintf(entry, sizeof(entry), "%s:%u " KNOWN_PREFIX "%s",
 				   name, (unsigned)port, fingerprint);
 	}
+
+	/* Refuses a line that did not fit. */
 	if (written < 0 || (size_t)written >= sizeof(entry))
 		return EINVAL;
+
+	/* Keeps the line's length. */
 	entry_length = (size_t)written;
 
 	/* Makes room for the whole text, the new line, two newlines and the NUL. */
@@ -185,11 +199,15 @@ rdp_known_set(
 			made[used] = '\n';
 			used++;
 		}
+
+		/* Appends the line and its newline. */
 		memcpy(made + used, entry, entry_length);
 		used += entry_length;
 		made[used] = '\n';
 		used++;
 	}
+
+	/* Ends the text. */
 	made[used] = '\0';
 
 	/* Refuses a result over the longest file. */
@@ -197,6 +215,8 @@ rdp_known_set(
 		free(made);
 		return EFBIG;
 	}
+
+	/* Hands the text to the caller. */
 	*out = made;
 	*out_size = used;
 
@@ -247,9 +267,13 @@ known_host_valid(
 	for (i = 0U; host[i] != '\0'; i++) {
 		if (i >= KNOWN_HOST_MAX)
 			return 0;
+
+		/* Refuses a blank or a control byte. */
 		byte = (unsigned char)host[i];
 		if (byte <= 0x20U || byte == 0x7fU)
 			return 0;
+
+		/* Refuses the bytes that mark comments and brackets. */
 		if (byte == '#' || byte == '[' || byte == ']')
 			return 0;
 	}
@@ -276,6 +300,8 @@ known_fingerprint_valid(
 		if (digit == 0)
 			return 0;
 	}
+
+	/* Refuses anything after the digits. */
 	if (fingerprint[KNOWN_DIGITS] != '\0')
 		return 0;
 
@@ -341,6 +367,8 @@ known_line_span(
 	end = start;
 	while (end < size && text[end] != '\n')
 		end++;
+
+	/* A line without a newline ends at the end of the text. */
 	*next = end;
 	if (end < size)
 		*next = end + 1U;
@@ -348,6 +376,8 @@ known_line_span(
 	/* A carriage return before the end belongs to the line ending. */
 	if (end > start && text[end - 1U] == '\r')
 		end--;
+
+	/* Gives the line's length without its ending. */
 	*length = end - start;
 }
 
@@ -377,6 +407,8 @@ known_line_server(
 	int blank;
 	int digit;
 	int different;
+	char left;
+	char right;
 
 	/* Skips the blanks before the server. */
 	pos = 0U;
@@ -384,6 +416,8 @@ known_line_server(
 		blank = known_blank(line[pos]);
 		if (blank == 0)
 			break;
+
+		/* Counts the blank. */
 		pos++;
 	}
 
@@ -393,8 +427,12 @@ known_line_server(
 		blank = known_blank(line[pos]);
 		if (blank != 0)
 			break;
+
+		/* Counts the byte of the server. */
 		pos++;
 	}
+
+	/* A line with no server, or a comment, is not the server's. */
 	end = pos;
 	if (end == start || line[start] == '#')
 		return 0;
@@ -405,19 +443,27 @@ known_line_server(
 		close = (const char *)memchr(name, ']', end - start - 1U);
 		if (close == NULL)
 			return 0;
+
+		/* Refuses a bracketed host without a colon, so not an IPv6 one. */
 		name_length = (size_t)(close - name);
 		colon = (const char *)memchr(name, ':', name_length);
 		if (colon == NULL)
 			return 0;
+
+		/* The port follows the closing bracket and a colon. */
 		digits = close + 1;
 		if (digits >= line + end || *digits != ':')
 			return 0;
+
+		/* Steps past the colon. */
 		digits++;
 	} else {
 		name = line + start;
 		colon = (const char *)memchr(name, ':', end - start);
 		if (colon == NULL)
 			return 0;
+
+		/* The port follows the colon. */
 		name_length = (size_t)(colon - name);
 		digits = colon + 1;
 	}
@@ -425,14 +471,20 @@ known_line_server(
 	/* The port is 1 to 65535 in decimal, without a leading 0. */
 	if (digits >= line + end || *digits == '0')
 		return 0;
+
+	/* Reads the port's digits. */
 	number = 0U;
 	for (i = 0U; digits + i < line + end; i++) {
 		if (digits[i] < '0' || digits[i] > '9')
 			return 0;
+
+		/* Adds the digit and refuses a number past the last port. */
 		number = number * 10U + (unsigned long)(digits[i] - '0');
 		if (number > 65535U)
 			return 0;
 	}
+
+	/* Refuses another port. */
 	if (number != (unsigned long)port)
 		return 0;
 
@@ -440,11 +492,17 @@ known_line_server(
 	host_length = strlen(host);
 	if (name_length != host_length)
 		return 0;
+
+	/* Compares the names letter by letter. */
 	different = 0;
 	for (i = 0U; i < name_length; i++) {
-		if (known_lower(name[i]) != known_lower(host[i]))
+		left = known_lower(name[i]);
+		right = known_lower(host[i]);
+		if (left != right)
 			different = 1;
 	}
+
+	/* Refuses another host. */
 	if (different != 0)
 		return 0;
 
@@ -453,21 +511,29 @@ known_line_server(
 		blank = known_blank(line[pos]);
 		if (blank == 0)
 			break;
+
+		/* Counts the blank. */
 		pos++;
 	}
 
 	/* The fingerprint is "sha256:" and 64 small hexadecimal digits. */
 	if (length - pos < sizeof(KNOWN_PREFIX) - 1U + KNOWN_DIGITS)
 		return 0;
+
+	/* Refuses another kind of fingerprint. */
 	different = memcmp(line + pos, KNOWN_PREFIX, sizeof(KNOWN_PREFIX) - 1U);
 	if (different != 0)
 		return 0;
+
+	/* Checks the 64 digits. */
 	pos += sizeof(KNOWN_PREFIX) - 1U;
 	for (i = 0U; i < KNOWN_DIGITS; i++) {
 		digit = known_digit(line[pos + i]);
 		if (digit == 0)
 			return 0;
 	}
+
+	/* Gives the digits to the caller. */
 	*fingerprint = line + pos;
 	pos += KNOWN_DIGITS;
 
@@ -481,8 +547,12 @@ known_line_server(
 		blank = known_blank(line[pos]);
 		if (blank == 0)
 			break;
+
+		/* Skips the blanks before a comment. */
 		pos++;
 	}
+
+	/* Refuses anything but a comment. */
 	if (pos < length && line[pos] != '#')
 		return 0;
 

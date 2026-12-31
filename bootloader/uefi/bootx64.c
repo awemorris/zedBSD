@@ -494,7 +494,7 @@ static uint64_t find_acpi_rsdp(const EFI_SYSTEM_TABLE *system);
 static void console_ascii(struct loader_context *context, const char *string);
 static void console_hold(const char *string);
 static void console_flush(struct loader_context *context);
-static int read_typed_keys(struct loader_context *context);
+static enum zbl_uefi_start_end read_typed_keys(struct loader_context *context, int returns);
 static EFI_STATUS prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held);
 static unsigned first_screen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int typed);
 static enum zbl_uefi_start_end first_screen_wait(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, unsigned held, int typed);
@@ -699,7 +699,7 @@ efi_main(
 	 */
 	zbl_uefi_boot_keys_open(&context.keys, system);
 	zbl_uefi_menu_keys_open(&context.menu_keys, &context.keys, system);
-	context.typed_early = read_typed_keys(&context);
+	context.typed_early = read_typed_keys(&context, 0) != ZBL_UEFI_START_TIME;
 
 	/*
 	 * A warm reset can leave the mark of a trial boot behind; this boot
@@ -1206,31 +1206,38 @@ efi_main(
 }
 
 /*
- * Reads the keys typed so far, gathering the modifiers held; returns whether
- * a key without a modifier, other than Return, was among them.  Return is for
- * the first screen once it is shown.
+ * Reads the keys typed so far, gathering the modifiers held.  Reports the first
+ * one without a modifier as the first screen's wait does, or TIME for none.
+ *
+ * Return counts only when returns says so, which is from the moment the first
+ * screen is drawn; one typed before may be left from the firmware's own menu.
  */
-static int
+static enum zbl_uefi_start_end
 read_typed_keys(
-	struct loader_context *context)
+	struct loader_context *context,
+	int returns)
 {
 	struct zbl_menu_key key;
+	enum zbl_uefi_start_end first;
 	unsigned count;
 	int got;
-	int plain;
 
 	/* Empties the queue, a bounded number of keys at most. */
-	plain = 0;
+	first = ZBL_UEFI_START_TIME;
 	for (count = 0U; count < TYPED_KEYS_MAX; count++) {
 		got = zbl_uefi_menu_keys_read(&context->menu_keys, &key);
 		if (!got)
 			break;
-		if (key.modifiers == 0U && key.kind != ZBL_MENU_KEY_ENTER)
-			plain = 1;
+		if (key.modifiers != 0U || first != ZBL_UEFI_START_TIME)
+			continue;
+		if (key.kind != ZBL_MENU_KEY_ENTER)
+			first = ZBL_UEFI_START_KEY;
+		else if (returns)
+			first = ZBL_UEFI_START_RETURN;
 	}
 
-	/* Reports a plain key. */
-	return plain;
+	/* Reports the first key that counts. */
+	return first;
 }
 
 /*
@@ -1360,18 +1367,18 @@ first_screen(
 	int typed)
 {
 	enum zbl_uefi_start_end asked;
+	enum zbl_uefi_start_end late;
 	EFI_STATUS status;
 	unsigned now;
-	int late;
 	int usable;
 
 	/* Shows the screen and waits, as far as this boot does. */
 	asked = first_screen_wait(context, discovered, configuration, gop, held, typed);
 
-	/* Takes the keys left and the modifiers held at the end. */
-	late = read_typed_keys(context);
-	if (late && asked == ZBL_UEFI_START_TIME)
-		asked = ZBL_UEFI_START_KEY;
+	/* Takes the keys left and the modifiers held at the end; Return counts when the screen was drawn. */
+	late = read_typed_keys(context, context->first_shown);
+	if (asked == ZBL_UEFI_START_TIME)
+		asked = late;
 	now = context->keys.held;
 
 	/* With a modifier it is the modifier that counts; the menu needs a screen and Stall. */
@@ -1426,7 +1433,6 @@ first_screen_wait(
 	unsigned index;
 	int usable;
 	int shown;
-	int late;
 
 	/* A screen that cannot show it, or a firmware that cannot wait. */
 	usable = zbl_uefi_screen_usable(gop);
@@ -1444,6 +1450,14 @@ first_screen_wait(
 		seconds = context->notice_seconds;
 	if (seconds == 0U)
 		return ZBL_UEFI_START_TIME;
+
+	/*
+	 * Takes the keys typed before anything is drawn, so that every Return read
+	 * from here on is an answer to this screen.
+	 */
+	asked = read_typed_keys(context, 0);
+	if (asked != ZBL_UEFI_START_TIME && context->keys.held == 0U)
+		return asked;
 
 	/* The banner first, as reading the root partition may take a while; without the storage nothing is drawn. */
 	row = 0U;
@@ -1464,11 +1478,9 @@ first_screen_wait(
 		context->first_shown = 1;
 	}
 
-	/* A plain key typed while the screen was made needs no wait. */
-	late = read_typed_keys(context);
-	if (late && context->keys.held == 0U) {
-		asked = ZBL_UEFI_START_KEY;
-	} else {
+	/* A plain key or Return typed while the screen was drawn needs no wait. */
+	asked = read_typed_keys(context, shown);
+	if (asked == ZBL_UEFI_START_TIME || context->keys.held != 0U) {
 		zbl_uefi_wait_open(&wait, context->boot, &context->menu_keys);
 		asked = zbl_uefi_start_wait(&wait, shown ? &view : 0, row, seconds);
 
@@ -1649,7 +1661,7 @@ start_kernel(
 	reason[0] = '\0';
 	if (kind == START_OK) {
 		configured = 1;
-		typed = read_typed_keys(context);
+		typed = read_typed_keys(context, 0) != ZBL_UEFI_START_TIME;
 		if (context->typed_early)
 			typed = 1;
 		held = context->keys.held;
@@ -1710,7 +1722,7 @@ start_kernel(
 		context->save_asked = 0;
 
 		/* Keys typed before the screen appears are not meant for it. */
-		(void)read_typed_keys(context);
+		(void)read_typed_keys(context, 0);
 
 		/* After a save that failed the menu comes back as it was left, on its saving screen. */
 		if (refused) {
@@ -2303,7 +2315,7 @@ run_menu(
 	}
 
 	/* The keys and modifiers typed in the menu are not boot keys. */
-	(void)read_typed_keys(context);
+	(void)read_typed_keys(context, 0);
 	context->keys.held = 0U;
 
 	/* Reports how the menu ended. */

@@ -70,6 +70,15 @@ struct wgsl_path {
 #define WGSL_EFFECT_SAMPLE	0x04U	/* it reads a texture */
 #define WGSL_EFFECT_BARRIER	0x08U	/* it, or a function it calls, waits for the workgroup */
 
+/* One variable for a picture: a texture with a sampler, or alone (emit-sample.c). */
+struct wgsl_picture {
+	uint32_t texture;	/* the VAR node */
+	uint32_t sampler;	/* the VAR node, or 0 */
+	uint32_t variable;	/* its OpVariable */
+	uint32_t sampled;	/* the type of the sampled image */
+	uint32_t image;		/* the type of the image */
+};
+
 /* What a call's argument gives (emit-call.c). */
 struct wgsl_argument;
 
@@ -151,8 +160,17 @@ struct wgsl_emitter {
 	 */
 	uint32_t **uniform_members;
 
+	/* The combined variables of the textures the entry point uses, and how many (emit-sample.c). */
+	struct wgsl_picture *pictures;
+	uint32_t picture_count;
+
 	/* The workgroup's size of a compute shader, all 0 for the other stages. */
 	uint32_t size[3];
+
+	/* The VAR nodes of the workgroup variables the entry point uses, how many, and their bytes. */
+	uint32_t *workgroup;
+	uint32_t workgroup_count;
+	uint64_t shared;
 };
 
 /* The instructions and the blocks (emit.c). */
@@ -200,17 +218,37 @@ uint32_t wgsl_emit_pointer_to(struct wgsl_emitter *emitter, const struct wgsl_pa
 void wgsl_path_step(struct wgsl_emitter *emitter, struct wgsl_path *path, struct wgsl_step step, uint32_t type);
 struct wgsl_step wgsl_emit_index(struct wgsl_emitter *emitter, uint32_t node, uint32_t length_id, uint32_t length);
 
-/* Reads or writes a piece of memory of any type, a scalar or a vector at a time in a buffer (emit-memory.c). */
+/* The count of the run-time array a path ends at (emit-path.c). */
+uint32_t wgsl_emit_path_length(struct wgsl_emitter *emitter, const struct wgsl_path *path);
+
+/* Reads or writes a piece of memory of any type, a scalar or a vector at a time in shared memory (emit-memory.c). */
 uint32_t wgsl_emit_load(struct wgsl_emitter *emitter, const struct wgsl_path *path);
 void wgsl_emit_store(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t value);
 
-/* The buffers (emit-resource.c). */
+/* The buffers and the workgroup variables (emit-resource.c). */
 void wgsl_emit_resources(struct wgsl_emitter *emitter);
+
+/* The variables of the textures, and the picture of a texture with a sampler; with 0, any one of the texture (emit-sample.c). */
+void wgsl_emit_pictures(struct wgsl_emitter *emitter);
+const struct wgsl_picture *wgsl_emit_picture(struct wgsl_emitter *emitter, uint32_t texture, uint32_t sampler);
+
+/* The functions that take a sampler: the arguments are not written yet, for some are handles (emit-sample.c). */
+uint32_t wgsl_emit_sample(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+
+/* The coordinates of a sample or a load with the layer after them (emit-sample.c). */
+uint32_t wgsl_emit_coordinates(struct wgsl_emitter *emitter, uint32_t coordinates, uint32_t layer, uint32_t type);
 
 /* The inputs, the outputs and the entry point (emit-stage.c). */
 void wgsl_emit_inputs(struct wgsl_emitter *emitter);
 void wgsl_emit_outputs(struct wgsl_emitter *emitter, uint32_t result);
 void wgsl_emit_entry(struct wgsl_emitter *emitter);
+uint32_t wgsl_emit_local_index(struct wgsl_emitter *emitter);
+
+/* The atomics, the barriers and arrayLength (emit-sync.c): the arguments are not written yet, for one of them is a pointer. */
+uint32_t wgsl_emit_synchronize(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+
+/* Makes the workgroup's memory zero before the shader begins (emit-sync.c). */
+void wgsl_emit_clear(struct wgsl_emitter *emitter);
 
 /* The effects of each node (emit-effect.c). */
 void wgsl_emit_effects(struct wgsl_emitter *emitter);

@@ -1,0 +1,30 @@
+<!DOCTYPE html><meta charset=utf-8>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!-- How a style declaration writes the calculations given to it. -->
+<div id=a></div>
+<script>
+const a=document.getElementById('a');
+function t(p,v){a.style.cssText='';a.style.setProperty(p,v);console.log('TT '+p+': '+v+' -> '+a.style.getPropertyValue(p))}
+[
+/* the products */
+'calc(sign(1em - 10px) * 10px)','calc(100px + (sign(20cqw - 10px) * 5px))','calc(min(3%,4px) * 2)','calc(min(3%,4px) / 2)','calc(min(3%,4px) * 2 * 3)','calc(2 * min(3%,4px) * 3)','calc((1em + 3%) * 2)','calc(2 * (1em + min(3%,4px)))','calc((min(1em,2px) + 3px) * 4)','calc(-1 * min(3%,4px))','calc(1px - min(3%,4px))','calc(1px - 2 * min(3%,4px))','calc(1px + min(3%,4px) * -2)',
+/* a length divided by a length */
+'calc(1em / 1rem * 100px)','calc(100px * (1em / 1rem))','calc(100% / (1em / 1px))','calc(1px * (1em / 1px) + 2px)','calc(min(3%,4px) * (1em / 1px))','max(1em / 1px * 1px,10%)',
+/* the sums */
+'calc(sign(1em) * 1px + 2px)','calc(min(1px,2%) + 1px)','calc(min(1px,2%) + 1em + 3% + max(1em,2%))','calc(1px + (2px + 3%))','calc(1px + (min(1em,2%) + 3%))','calc(1em + 1px + 1%)','calc(1vw + 1em + 1px + 1rem + 1%)','calc(1em - 1em + 1px)','calc(1em - 1em)','calc(1em - 2em)','calc(0px + 1em)','calc(0% + 1em)',
+/* min() and max() of one, of sums and of many */
+'min(1em)','min(10%)','min(1em + 10%)','max(calc(1em + 2px))','calc(min(10% + 1px) + max(1em + 10%) + min(10% + 20px))','calc(1em + max(10% + 20px) + 5% + min(1em + 10%) + 10px)','max((min(10%,30px) + 10px) * 2 + 10px,5em + 5%)','min(1em,2em,3%,4px)','min(1px,2px,1em)','min(1em,min(2em,3%))','calc(min(1em,3px))','calc((min(1em,3px)))','calc(1 * min(1em,3px))','calc(0 * min(1em,3px))','max(1px,calc(2% + 3px))','min(1em * 2,(3px + 4px))',
+/* clamp() with none */
+'clamp(none,30%,50px)','clamp(20px,30%,none)','clamp(none,30%,none)','clamp(none,30% + 1px,none)','clamp(1px,2px,none)','clamp(1px,1em / 1rem * 1px,none)','clamp(1px,1em,3%)','clamp(1px,2px,3px)',
+/* abs(), hypot() and the others with a length no one knows yet */
+'hypot(30%)','hypot(1em)','hypot(30px,10%)','calc(hypot(30px,10%) + 1px)','abs(10% - 90px)','abs(-1px)','abs(1em)','calc(abs(10% - 90px) + 1px)','calc(abs(1em) * 2)','calc(1px * sqrt(1em / 1px))','calc(sqrt(1em / 1px) * 1px)','calc(1px * pow(1em / 1px,2))','calc(100px * progress(1em,10px,30px))','round(1em,3px)','round(up,37%,10px)','round(nearest,1em,3px)','round(1em + 1px,1px + 2px)','mod(37%,9px)','rem(-1em,9px)','calc(round(1em,3px) + 1px)','calc(1px * log(1em / 1px,2))',
+/* constants */
+'calc(infinity * 1px)','calc(-infinity * 1px)','calc(NaN * 1px)','calc(1em * infinity)','calc(1px / 0)','calc(1em / 0)','calc(infinity * 1px + 1em)','calc(pi * 1em)','min(1em,infinity * 1px)',
+/* white space, letters and nesting */
+'CALC( 1EM + 2PX )','calc(calc(1em) + calc(2%))','calc(((1em)))','calc((1em) * (2))','-webkit-calc(1em + 1px)','calc(1.5em + 1e2px)','calc(1in + 1em)','calc(1em + -1px)','calc(1em - -1px)'
+].forEach(v=>t('width',v));
+['calc(1 + 2)','calc(sign(1em - 10px))','calc(10 * sign(1em - 10px))','calc(sign(1em) * 10 + 5)','calc(10 + (sign(20cqw - 10px) * 5))','calc(1em / 1px)','calc(1em / 1px / 2)','calc(1em / 2px * 3)','calc(infinity)','max(1,2)','calc(sibling-index() - 2)','calc(sibling-index() * 2)','calc(2 + sibling-index())','calc(sibling-index())','calc(1 / sibling-index())','calc(sibling-count() - sibling-index())','min(sibling-index(),3)'].forEach(v=>{t('flex-grow',v);t('z-index',v)});
+['translateX(calc(sign(1em) * 1px))','translateX(clamp(none,10%,5px))','rotate(calc(sign(1em - 1px) * 10deg))','rotate(calc(10deg + 1turn))','scale(calc(1em / 10px))','translate(calc(1px + 2px),min(1em))'].forEach(v=>t('transform',v));
+['span calc(sibling-index() - 2)','calc(sibling-index() + 1) / 3'].forEach(v=>t('grid-column',v));
+t('flex','calc(10 + (sign(20cqw - 10px) * 5)) calc(2 * 3) 1px');t('margin','calc(sign(1em) * 1px) min(1em)');t('transition-duration','calc(sign(1em) * 1s)');t('transition-duration','calc(1s + 200ms)');t('grid-template-columns','minmax(min(1em),1fr) calc(sign(1em) * 1px)');t('background-position','calc(sign(1em) * 1px) clamp(none,1em,2%)');t('box-shadow','calc(sign(1em) * 1px) 2px red');t('--x','calc(sign(1em) * 1px)');t('width','calc(var(--x) * 2 + 1px)');
+</script>

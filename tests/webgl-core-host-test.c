@@ -54,11 +54,17 @@ struct reader {
 	uint32_t width;
 };
 
-/* What a thread of the session cases finds: its own session, and the one it was told of. */
+/* What a thread of the session cases finds: whether it is given the session it was told of. */
 struct opened {
 	struct gpu_share *share;
 	const struct webgl_session *other;
-	int differs;
+	int same;
+};
+
+/* What a thread that ends makes, for the thread that draws with it afterwards. */
+struct made {
+	struct gpu_share *share;
+	struct webgl_context *context;
 };
 
 /* What a drawing thread is given, and what it found wrong. */
@@ -88,10 +94,11 @@ static int reader_open(struct reader *reader);
 static void reader_close(struct reader *reader);
 static void attributes_all(struct webgl_attributes *attributes);
 static void *session_on_thread(void *argument);
+static void *context_on_thread(void *argument);
 static void test_sessions(struct gpu_share *share);
 static void test_attributes(struct gpu_share *share);
 static void test_sizes(struct gpu_share *share);
-static int context_new(struct gpu_share *share, const struct webgl_attributes *wanted, uint32_t width, uint32_t height, struct webgl_session **session, struct webgl_context **context);
+static int context_new(struct gpu_share *share, const void *agent, const struct webgl_attributes *wanted, uint32_t width, uint32_t height, struct webgl_session **session, struct webgl_context **context);
 static void context_end(struct webgl_session *session, struct webgl_context *context);
 static GLuint fill_program(void);
 static void fill_draw(GLuint program, float red, float green, float blue, float alpha);
@@ -267,7 +274,7 @@ attributes_all(
 	attributes->premultiplied_alpha = 1;
 }
 
-/* Another thread's session of the same origin is another one. */
+/* Another thread of the same agent is given the same session of an origin. */
 static void *
 session_on_thread(
 	void *argument)
@@ -277,16 +284,39 @@ session_on_thread(
 	int error;
 
 	opened = argument;
-	error = webgl_session_open(opened->share, "https://a.example", &session);
+	error = webgl_session_open(opened->share, opened->share, "https://a.example", &session);
 	if (error != 0)
 		return NULL;
-	if (session != opened->other)
-		opened->differs = 1;
+	if (session == opened->other)
+		opened->same = 1;
 	webgl_session_close(session);
 	return NULL;
 }
 
-/* One session an origin and thread, counted, eight at most. */
+/* A thread makes a context in a session of an agent of its own, leaves it and ends. */
+static void *
+context_on_thread(
+	void *argument)
+{
+	struct made *made;
+	struct webgl_session *session;
+	struct webgl_attributes wanted;
+	int error;
+
+	made = argument;
+	attributes_all(&wanted);
+	error = webgl_session_open(made->share, made, "https://a.example", &session);
+	if (error != 0)
+		return NULL;
+	error = webgl_context_create(session, 1U, &wanted, 16U, 16U, &made->context);
+	if (error != 0)
+		made->context = NULL;
+	webgl_session_close(session);
+	webgl_thread_leave();
+	return NULL;
+}
+
+/* One session an origin and agent, counted, eight at most, whichever thread asks. */
 static void
 test_sessions(
 	struct gpu_share *share)
@@ -296,20 +326,28 @@ test_sessions(
 	struct webgl_session *again;
 	struct webgl_session *other;
 	struct webgl_session *ninth;
+	struct webgl_session *stranger;
 	struct opened opened;
+	struct made made;
 	pthread_t thread;
+	unsigned char pixel[4];
 	char origin[64];
+	GLuint program;
 	unsigned index;
 	unsigned opens;
 	int error;
+	int right;
+	int read;
 
-	/* The same origin and thread give the same session, another origin another. */
-	error = webgl_session_open(share, "https://a.example", &first);
+	/* The same origin and agent give the same session, another origin or another agent another. */
+	error = webgl_session_open(share, share, "https://a.example", &first);
 	check(error == 0, "a session opens");
-	error = webgl_session_open(share, "https://a.example", &again);
-	check(error == 0 && again == first, "the same origin and thread give the same session");
-	error = webgl_session_open(share, "https://b.example", &other);
+	error = webgl_session_open(share, share, "https://a.example", &again);
+	check(error == 0 && again == first, "the same origin and agent give the same session");
+	error = webgl_session_open(share, share, "https://b.example", &other);
 	check(error == 0 && other != first, "another origin gives another session");
+	error = webgl_session_open(share, &opened, "https://a.example", &stranger);
+	check(error == 0 && stranger != first, "another agent on the same thread gives another session");
 
 	/* Another thread. */
 	memset(&opened, 0, sizeof(opened));
@@ -317,24 +355,46 @@ test_sessions(
 	opened.other = first;
 	pthread_create(&thread, NULL, session_on_thread, &opened);
 	pthread_join(thread, NULL);
-	check(opened.differs == 1, "another thread gives another session");
+	check(opened.same == 1, "another thread of the agent gives the same session");
 	webgl_session_close(first);
 	webgl_session_close(again);
 	webgl_session_close(other);
+	webgl_session_close(stranger);
+
+	/* A context made on a thread that has ended is drawn with and ended on this one. */
+	memset(&made, 0, sizeof(made));
+	made.share = share;
+	pthread_create(&thread, NULL, context_on_thread, &made);
+	pthread_join(thread, NULL);
+	check(made.context != NULL, "a thread makes a context and ends");
+	if (made.context != NULL) {
+		right = 0;
+		error = webgl_context_begin(made.context);
+		if (error == 0) {
+			program = fill_program();
+			fill_draw(program, 0.0f, 1.0f, 0.0f, 1.0f);
+			read = pixel_read(8, 8, pixel);
+			if (read)
+				right = pixel_is(pixel, 0, 255, 0, 255);
+			glDeleteProgram(program);
+		}
+		check(right, "another thread draws with the context of an ended one");
+		webgl_context_destroy(made.context);
+	}
 
 	/* Eight are open at once, the ninth is refused, and closing one makes room. */
 	opens = 0U;
 	for (index = 0U; index < WEBGL_SESSIONS; index++) {
 		snprintf(origin, sizeof(origin), "https://%u.example", index);
-		error = webgl_session_open(share, origin, &sessions[index]);
+		error = webgl_session_open(share, share, origin, &sessions[index]);
 		if (error == 0)
 			opens++;
 	}
 	check(opens == WEBGL_SESSIONS, "eight sessions open");
-	error = webgl_session_open(share, "https://ninth.example", &ninth);
+	error = webgl_session_open(share, share, "https://ninth.example", &ninth);
 	check(error == EBUSY && ninth == NULL, "the ninth session is EBUSY");
 	webgl_session_close(sessions[3]);
-	error = webgl_session_open(share, "https://ninth.example", &ninth);
+	error = webgl_session_open(share, share, "https://ninth.example", &ninth);
 	check(error == 0, "a closed one makes room");
 	sessions[3] = ninth;
 	for (index = 0U; index < WEBGL_SESSIONS; index++)
@@ -357,7 +417,7 @@ test_attributes(
 	int same;
 
 	/* A session for the contexts. */
-	error = webgl_session_open(share, "https://a.example", &session);
+	error = webgl_session_open(share, share, "https://a.example", &session);
 	check(error == 0, "a session for the contexts");
 	if (error != 0)
 		return;
@@ -417,7 +477,7 @@ test_sizes(
 
 	attributes_all(&wanted);
 	for (index = 0U; index < 3U; index++) {
-		error = context_new(share, &wanted, wanted_sizes[index][0], wanted_sizes[index][1], &session, &context);
+		error = context_new(share, share, &wanted, wanted_sizes[index][0], wanted_sizes[index][1], &session, &context);
 		right = 0;
 		if (error == 0) {
 			webgl_context_size(context, &width, &height);
@@ -430,10 +490,11 @@ test_sizes(
 	}
 }
 
-/* A session with one WebGL 1 context of the attributes, begun.  0 or an errno value. */
+/* A session of an agent with one WebGL 1 context of the attributes, begun.  0 or an errno value. */
 static int
 context_new(
 	struct gpu_share *share,
+	const void *agent,
 	const struct webgl_attributes *wanted,
 	uint32_t width,
 	uint32_t height,
@@ -442,7 +503,7 @@ context_new(
 {
 	int error;
 
-	error = webgl_session_open(share, "https://a.example", session);
+	error = webgl_session_open(share, agent, "https://a.example", session);
 	if (error != 0)
 		return error;
 	error = webgl_context_create(*session, 1U, wanted, width, height, context);
@@ -575,7 +636,7 @@ test_first_contents(
 
 	/* With alpha. */
 	attributes_all(&wanted);
-	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 	right = 0;
 	if (error == 0) {
 		read = pixel_read(3, 3, pixel);
@@ -587,7 +648,7 @@ test_first_contents(
 
 	/* Without alpha. */
 	wanted.alpha = 0;
-	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 	if (error != 0) {
 		check(0, "a context without alpha");
 		return;
@@ -651,7 +712,7 @@ test_missing_tests(
 			wanted.stencil = 0;
 		if (which == 1U)
 			wanted.depth = 0;
-		error = context_new(share, &wanted, 16U, 16U, &session, &context);
+		error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 		if (error != 0) {
 			check(0, "a context for the tests");
 			continue;
@@ -902,7 +963,7 @@ test_state(
 	int right;
 
 	attributes_all(&wanted);
-	error = context_new(share, &wanted, 64U, 64U, &session, &context);
+	error = context_new(share, share, &wanted, 64U, 64U, &session, &context);
 	if (error != 0) {
 		check(0, "a context for the state");
 		return;
@@ -1217,7 +1278,7 @@ paint_on_thread(
 		return NULL;
 	}
 	attributes_all(&wanted);
-	error = context_new(painter->share, &wanted, 32U, 32U, &session, &context);
+	error = context_new(painter->share, painter, &wanted, 32U, 32U, &session, &context);
 	if (error != 0) {
 		painter->wrong = THREAD_ROUNDS;
 		reader_close(&reader);
@@ -1278,7 +1339,7 @@ test_picture(
 
 	/* The upper half of the canvas red, the lower green. */
 	attributes_all(&wanted);
-	error = context_new(share, &wanted, 64U, 64U, &session, &context);
+	error = context_new(share, share, &wanted, 64U, 64U, &session, &context);
 	if (error != 0) {
 		check(0, "a context for the picture");
 		return;
@@ -1305,7 +1366,7 @@ test_picture(
 
 	/* Colours the page does not premultiply are premultiplied. */
 	wanted.premultiplied_alpha = 0;
-	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 	if (error != 0) {
 		check(0, "a context without premultiplied alpha");
 		return;
@@ -1326,7 +1387,7 @@ test_picture(
 
 	/* Without alpha the picture is opaque. */
 	wanted.alpha = 0;
-	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 	if (error != 0) {
 		check(0, "a context without alpha for the picture");
 		return;
@@ -1366,7 +1427,7 @@ test_antialias(
 
 	attributes_all(&wanted);
 	wanted.antialias = 1;
-	error = context_new(share, &wanted, 64U, 64U, &session, &context);
+	error = context_new(share, share, &wanted, 64U, 64U, &session, &context);
 	if (error != 0) {
 		check(0, "a context with antialiasing");
 		return;
@@ -1422,7 +1483,7 @@ test_waiting(
 	int right;
 
 	attributes_all(&wanted);
-	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 	if (error != 0) {
 		check(0, "a context for the waiting");
 		return;
@@ -1495,7 +1556,7 @@ test_preserve(
 	for (preserve = 0; preserve < 2; preserve++) {
 		attributes_all(&wanted);
 		wanted.preserve_drawing_buffer = preserve;
-		error = context_new(share, &wanted, 16U, 16U, &session, &context);
+		error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 		if (error != 0) {
 			check(0, "a context for the preserving");
 			continue;
@@ -1547,7 +1608,7 @@ test_resize(
 
 	attributes_all(&wanted);
 	wanted.antialias = 1;
-	error = context_new(share, &wanted, 300U, 150U, &session, &context);
+	error = context_new(share, share, &wanted, 300U, 150U, &session, &context);
 	if (error != 0) {
 		check(0, "a context for the sizes");
 		return;
@@ -1632,7 +1693,7 @@ test_cycles(
 	unsigned wrong;
 	int error;
 
-	error = webgl_session_open(share, "https://a.example", &session);
+	error = webgl_session_open(share, share, "https://a.example", &session);
 	if (error != 0) {
 		check(0, "a session for the cycles");
 		return;
@@ -1697,7 +1758,7 @@ test_lost(
 	int right;
 
 	attributes_all(&wanted);
-	error = context_new(share, &wanted, 16U, 16U, &session, &first);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &first);
 	if (error != 0) {
 		check(0, "a context to lose");
 		return;
@@ -1760,7 +1821,7 @@ test_lost(
 	paint_shared_image_drop(image);
 
 	/* A new session draws. */
-	error = context_new(share, &wanted, 16U, 16U, &again, &context);
+	error = context_new(share, share, &wanted, 16U, 16U, &again, &context);
 	right = 0;
 	if (error == 0) {
 		program = fill_program();
@@ -1797,7 +1858,7 @@ test_expired(
 	int right;
 
 	attributes_all(&wanted);
-	error = context_new(share, &wanted, LONG_SIDE, LONG_SIDE, &session, &context);
+	error = context_new(share, share, &wanted, LONG_SIDE, LONG_SIDE, &session, &context);
 	if (error != 0) {
 		check(0, "a context to draw long with");
 		return;
@@ -1832,7 +1893,7 @@ test_expired(
 	context_end(session, context);
 
 	/* The same of the browser's own reading of the whole picture. */
-	error = context_new(share, &wanted, LONG_SIDE, LONG_SIDE, &session, &context);
+	error = context_new(share, share, &wanted, LONG_SIDE, LONG_SIDE, &session, &context);
 	picture = malloc((size_t)LONG_SIDE * LONG_SIDE * 4U);
 	if (error == 0 && picture != NULL) {
 		program = fill_program();
@@ -1849,7 +1910,7 @@ test_expired(
 	free(picture);
 
 	/* A new session, whose device is made anew, draws. */
-	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	error = context_new(share, share, &wanted, 16U, 16U, &session, &context);
 	right = 0;
 	if (error == 0) {
 		program = fill_program();

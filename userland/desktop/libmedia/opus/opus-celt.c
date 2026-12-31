@@ -70,12 +70,15 @@ media_opus_celt_create(
 	struct media_opus_celt *made;
 	int error;
 
+	/* A refused creation gives no decoder. */
 	*celt = NULL;
 
 	/* The tables that all decoders share. */
 	error = media_opus_celt_bands_prepare();
 	if (error != 0)
 		return error;
+
+	/* Builds the synthesis's tables. */
 	error = media_opus_celt_synth_prepare();
 	if (error != 0)
 		return error;
@@ -85,6 +88,7 @@ media_opus_celt_create(
 	if (made == NULL)
 		return ENOMEM;
 
+	/* Starts the decoder before its first frame and hands it out. */
 	media_opus_celt_reset(made);
 	*celt = made;
 
@@ -99,6 +103,7 @@ void
 media_opus_celt_free(
 	struct media_opus_celt *celt)
 {
+	/* Frees the one block; NULL is allowed. */
 	free(celt);
 }
 
@@ -112,6 +117,7 @@ media_opus_celt_reset(
 	unsigned channel;
 	unsigned band;
 
+	/* Everything the frames carry starts at 0. */
 	memset(celt, 0, sizeof(*celt));
 
 	/* No past energy makes anti-collapse add next to nothing. */
@@ -146,6 +152,7 @@ media_opus_celt_decode(
 	struct media_opus_celt_frame *frame;
 	uint32_t collapse;
 
+	/* Takes the frame's size and shape from the caller. */
 	frame = &celt->frame;
 	frame->size = size;
 	frame->shift = shift;
@@ -167,6 +174,8 @@ media_opus_celt_decode(
 	collapse = 0;
 	if (frame->reserve != 0)
 		collapse = media_opus_range_raw(coder, 1);
+
+	/* Spends the bits left over on more energy. */
 	media_opus_celt_read_tail(coder, frame, celt->energy);
 	if (collapse != 0U)
 		opus_celt_anti_collapse(celt);
@@ -174,6 +183,7 @@ media_opus_celt_decode(
 	/* The next frame's noise starts from where the range ended. */
 	celt->seed = coder->range;
 
+	/* Puts the energies on the shapes, then makes the samples. */
 	opus_celt_denormalize(celt);
 	opus_celt_finish(celt, stereo);
 }
@@ -198,6 +208,7 @@ media_opus_celt_silence(
 	frame->silence = 1;
 	frame->period = 15U;
 
+	/* Synthesizes the empty frame. */
 	opus_celt_mute(celt, stereo);
 }
 
@@ -211,6 +222,7 @@ opus_celt_finish(
 	struct media_opus_celt_pitch current;
 	unsigned channel;
 
+	/* Takes the post-filter's parameters of this frame. */
 	frame = &celt->frame;
 	current.period = frame->period;
 	current.tapset = frame->tapset;
@@ -227,8 +239,11 @@ opus_celt_finish(
 	celt->older = celt->last;
 	if (frame->shift > 0U)
 		celt->older = current;
+
+	/* This frame's parameters are the last ones now. */
 	celt->last = current;
 
+	/* Keeps the energies for the next frames. */
 	opus_celt_remember(celt);
 }
 
@@ -254,6 +269,7 @@ opus_celt_mute(
 	/* No coefficients. */
 	memset(celt->bands.shape, 0, sizeof(celt->bands.shape));
 
+	/* Synthesizes, so that the overlap and the filters go on. */
 	opus_celt_finish(celt, stereo);
 }
 
@@ -303,6 +319,7 @@ opus_celt_collapse_band(
 	unsigned index;
 	int filled;
 
+	/* Finds the band's coefficients and its short blocks. */
 	frame = &celt->frame;
 	width = (unsigned)(media_opus_celt_edges[band + 1U] - media_opus_celt_edges[band]);
 	bins = width << frame->shift;
@@ -319,14 +336,22 @@ opus_celt_collapse_band(
 	quieter = past1;
 	if (past2 < quieter)
 		quieter = past2;
+
+	/* Takes how far this band rose above the quieter frame. */
 	difference = celt->energy[channel][band] - quieter;
 	if (difference < 0.0f)
 		difference = 0.0f;
+
+	/* The noise is quieter the more the band rose. */
 	height = (float)(2.0 * pow(2.0, -(double)difference));
 	if (frame->shift == 3U)
 		height *= OPUS_CELT_ROOT_TWO;
+
+	/* The noise is no louder than the allocation allows. */
 	if (height > threshold)
 		height = threshold;
+
+	/* Spreads the height over the band's bins. */
 	scale = (float)sqrt((double)bins);
 	height /= scale;
 
@@ -354,9 +379,13 @@ opus_celt_collapse_band(
 	/* A band that got noise is made a unit vector again. */
 	if (filled == 0)
 		return;
+
+	/* A little energy keeps the division safe. */
 	energy = 1.0e-15f;
 	for (index = 0; index < bins; index++)
 		energy += vector[index] * vector[index];
+
+	/* The scale that makes the length 1. */
 	scale = (float)sqrt((double)energy);
 	scale = 1.0f / scale;
 	for (index = 0; index < bins; index++)
@@ -379,6 +408,7 @@ opus_celt_past_energy(
 	if (channels == 1U && past[1][band] > past[0][band])
 		return past[1][band];
 
+	/* Reports the channel's own energy. */
 	return past[channel][band];
 }
 
@@ -403,6 +433,7 @@ opus_celt_denormalize(
 	unsigned after;
 	unsigned length;
 
+	/* Takes the frame and the number of coefficients of the block. */
 	frame = &celt->frame;
 	length = MEDIA_OPUS_CELT_OVERLAP << frame->shift;
 
@@ -415,8 +446,11 @@ opus_celt_denormalize(
 			/* Damaged input cannot ask for an infinite gain. */
 			if (exponent > OPUS_CELT_EXPONENT_MOST)
 				exponent = OPUS_CELT_EXPONENT_MOST;
+
+			/* Turns the logarithm into the gain. */
 			gain = (float)pow(2.0, (double)exponent);
 
+			/* Takes the band's bins. */
 			from = (unsigned)media_opus_celt_edges[band] << frame->shift;
 			after = (unsigned)media_opus_celt_edges[band + 1U] << frame->shift;
 
@@ -450,6 +484,7 @@ opus_celt_remember(
 	unsigned channel;
 	unsigned band;
 
+	/* Takes the frame whose energies are kept. */
 	frame = &celt->frame;
 
 	/* A mono frame's energy is that of both channels. */

@@ -879,10 +879,11 @@ memory_draw(void)
 static void
 memory_refused(void)
 {
-	/* Workgroup memory comes later. */
+	/* A workgroup array sized by an override comes later. */
 	emit_refused("workgroup",
-		"var<workgroup> w: u32;\n"
-		"@compute @workgroup_size(1) fn main() { w = 1u; }\n",
+		"override n: u32 = 2u;\n"
+		"var<workgroup> w: array<u32, n>;\n"
+		"@compute @workgroup_size(1) fn main() { w[0] = 1u; }\n",
 		ENOTSUP, WGSL_EMIT_LATER);
 }
 

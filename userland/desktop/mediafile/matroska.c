@@ -67,7 +67,7 @@ mf_mkv_vint(
 	uint64_t result;
 	uint64_t all_ones;
 
-	/* The first byte, which tells the length. */
+	/* Refuses a number that starts past the end. */
 	if (*offset >= size)
 		return EINVAL;
 
@@ -347,7 +347,7 @@ mf_mkv_track_entry(
 			return error;
 		}
 
-		/* The number blocks name the track by, and its kind. */
+		/* The number blocks name the track by. */
 		if (id == MKV_TRACKNUMBER)
 			number = mf_mkv_uint(value, length);
 
@@ -367,8 +367,12 @@ mf_mkv_track_entry(
 		/* How long the decoder's output lags, how much it needs after a jump, and a frame's length. */
 		if (id == MKV_CODECDELAY)
 			delay_ns = mf_mkv_uint(value, length);
+
+		/* What a jump needs. */
 		if (id == MKV_SEEKPREROLL)
 			preroll_ns = mf_mkv_uint(value, length);
+
+		/* The length of a frame. */
 		if (id == MKV_DEFAULTDURATION)
 			frame_ns = mf_mkv_uint(value, length);
 
@@ -619,6 +623,8 @@ mf_mkv_multiply(
 	if (factor > (uint64_t)INT64_MAX) {
 		if (value > 0)
 			return INT64_MAX;
+
+		/* Or past the smallest. */
 		return INT64_MIN;
 	}
 
@@ -626,6 +632,8 @@ mf_mkv_multiply(
 	limit = INT64_MAX / (int64_t)factor;
 	if (value > limit)
 		return INT64_MAX;
+
+	/* Or past the smallest on the other side. */
 	if (value < -limit)
 		return INT64_MIN;
 
@@ -699,6 +707,7 @@ read_colour(
 	/* Each child; the end or a damaged one ends the walk. */
 	offset = 0;
 	for (;;) {
+		/* The next child. */
 		step = mf_mkv_child(data, size, &offset, &id, &value, &length);
 		if (step != 0)
 			break;
@@ -717,6 +726,8 @@ read_colour(
 			number = mf_mkv_uint(value, length);
 			if (number == MKV_RANGE_FULL)
 				track->full_range = 1;
+
+			/* Or the broadcast range. */
 			if (number == MKV_RANGE_BROADCAST)
 				track->full_range = 0;
 		}

@@ -10,7 +10,9 @@
  * WGSL type, the constants of the values the check worked out, the zero
  * values and a scalar spread over a vector.  A type in the memory of a buffer
  * carries its layout (offsets and strides), so it is another type than that
- * of a value.
+ * of a value.  In the workgroup's memory no layout is said, a bool is kept
+ * as a u32 (the drivers have no bool there) and an atomic is its integer, as
+ * it is in a storage buffer.
  *
  * Vulkan has no matrix in a uniform block whose columns are closer than 16
  * bytes, and a WGSL matrix of two rows has columns 8 bytes apart, so in a
@@ -38,7 +40,7 @@
 #define TYPE_WIDTH_MOST		((uint64_t)1U << 40)
 
 static uint32_t type_scalar(struct wgsl_emitter *emitter, uint32_t kind);
-static uint32_t type_structure(struct wgsl_emitter *emitter, uint32_t type);
+static uint32_t type_structure(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
 static uint32_t type_array(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
 static uint32_t type_laid_structure(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
 static uint32_t type_columns(struct wgsl_emitter *emitter, uint32_t type);
@@ -50,8 +52,8 @@ static uint32_t type_composite_part(struct wgsl_emitter *emitter, uint32_t numbe
 static uint32_t type_scalar_part(struct wgsl_emitter *emitter, uint32_t number, uint32_t kind, uint32_t offset);
 
 /*
- * Gives the id of a WGSL type in a form: a value's, or one laid out in a
- * uniform or a storage buffer.
+ * Gives the id of a WGSL type in a form: a value's, one laid out in a uniform
+ * or a storage buffer, or one of the workgroup's memory.
  */
 uint32_t
 wgsl_emit_type(
@@ -66,10 +68,7 @@ wgsl_emit_type(
 	uint32_t count;
 	uint32_t rows;
 	uint32_t opened;
-
-	/* The layouts of workgroup memory are not written yet. */
-	if (form == WGSL_FORM_WORKGROUP)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	uint32_t element;
 
 	/* The type was declared already. */
 	id = emitter->types[form][type];
@@ -81,14 +80,29 @@ wgsl_emit_type(
 	found = wgsl_type_at(&emitter->checked->types, type);
 	switch (found->kind) {
 	case WGSL_TYPE_BOOL:
+		/* A bool of the workgroup's memory is kept as a u32. */
+		if (form == WGSL_FORM_WORKGROUP)
+			id = type_scalar(emitter, WGSL_TYPE_U32);
+		else
+			id = type_scalar(emitter, found->kind);
+		break;
 	case WGSL_TYPE_I32:
 	case WGSL_TYPE_U32:
 	case WGSL_TYPE_F32:
 		id = type_scalar(emitter, found->kind);
 		break;
+	case WGSL_TYPE_ATOMIC:
+		/* An atomic of a buffer or of the workgroup is its integer. */
+		if (form != WGSL_FORM_STORAGE && form != WGSL_FORM_WORKGROUP)
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		id = type_scalar(emitter, found->element);
+		break;
 	case WGSL_TYPE_VECTOR:
 		count = found->count;
-		id = wgsl_emit_vector_type(emitter, found->element, count);
+		element = found->element;
+		if (form == WGSL_FORM_WORKGROUP && element == WGSL_TYPE_BOOL)
+			element = WGSL_TYPE_U32;
+		id = wgsl_emit_vector_type(emitter, element, count);
 		break;
 	case WGSL_TYPE_MATRIX:
 		count = found->count;
@@ -110,8 +124,8 @@ wgsl_emit_type(
 		id = type_array(emitter, type, form);
 		break;
 	case WGSL_TYPE_STRUCT:
-		if (form == WGSL_FORM_VALUE)
-			id = type_structure(emitter, type);
+		if (form == WGSL_FORM_VALUE || form == WGSL_FORM_WORKGROUP)
+			id = type_structure(emitter, type, form);
 		else
 			id = type_laid_structure(emitter, type, form);
 		break;
@@ -444,11 +458,12 @@ type_scalar(
 	return id;
 }
 
-/* Declares the type of a structure from its members' types. */
+/* Declares the type of a structure from its members' types in a form of no layout. */
 static uint32_t
 type_structure(
 	struct wgsl_emitter *emitter,
-	uint32_t type)
+	uint32_t type,
+	enum wgsl_form form)
 {
 	const struct wgsl_type *found;
 	const struct wgsl_member *member;
@@ -463,7 +478,7 @@ type_structure(
 	operands = glsl_alloc(&emitter->arena, ((size_t)count + 1U) * sizeof(*operands));
 	for (index = 0U; index < count; index++) {
 		member = wgsl_member_at(&emitter->checked->types, type, index);
-		operands[index + 1U] = wgsl_emit_type(emitter, member->type, WGSL_FORM_VALUE);
+		operands[index + 1U] = wgsl_emit_type(emitter, member->type, form);
 	}
 	id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_STRUCT, operands, count + 1U, 0);
 
@@ -473,7 +488,8 @@ type_structure(
 
 /*
  * Declares the type of an array.  In a buffer it carries its stride, and there
- * each form's array is its own type, for the stride is on the type.
+ * each form's array is its own type, for the stride is on the type; elsewhere
+ * an array of the same elements and length is one type.
  */
 static uint32_t
 type_array(
@@ -489,13 +505,15 @@ type_array(
 	uint32_t stride;
 	int unique;
 	int runtime;
+	int laid;
 
 	/* The element in the same form. */
 	found = wgsl_type_at(&emitter->checked->types, type);
 	element = wgsl_emit_type(emitter, found->element, form);
-	unique = 0;
-	if (form != WGSL_FORM_VALUE)
-		unique = 1;
+	laid = 0;
+	if (form == WGSL_FORM_UNIFORM || form == WGSL_FORM_STORAGE)
+		laid = 1;
+	unique = laid;
 	runtime = 0;
 	if (form == WGSL_FORM_STORAGE && found->detail == WGSL_COUNT_RUNTIME)
 		runtime = 1;
@@ -515,7 +533,7 @@ type_array(
 	}
 
 	/* The stride of a buffer's array is the layout's. */
-	if (form != WGSL_FORM_VALUE) {
+	if (laid != 0) {
 		stride = found->stride;
 		glsl_module_decorate(&emitter->module, id, SPV_DECORATION_ARRAY_STRIDE, &stride, 1U);
 	}

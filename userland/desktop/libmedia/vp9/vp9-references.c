@@ -30,6 +30,7 @@ void
 media_vp9_stream_reset(
 	struct media_vp9_stream *stream)
 {
+	/* Every slot and carried value starts at 0. */
 	memset(stream, 0, sizeof(*stream));
 }
 
@@ -84,6 +85,8 @@ media_vp9_references_check(
 		    frame->height <= VP9_SCALE_UP_MAX * slot->height)
 			scaled++;
 	}
+
+	/* No reference can be scaled from. */
 	if (scaled == 0U)
 		return ENOENT;
 
@@ -109,6 +112,7 @@ media_vp9_stream_advance(
 	if (frame->show_existing != 0)
 		return;
 
+	/* Puts the picture in its slots, then keeps the frame's values. */
 	vp9_replace_slots(stream, frame, picture, released, released_count);
 	vp9_keep_values(stream, frame);
 }
@@ -140,11 +144,15 @@ vp9_replace_slots(
 	for (i = 0U; i < MEDIA_VP9_SLOTS; i++) {
 		if ((frame->refresh & (1U << i)) == 0U)
 			continue;
+
+		/* Lists the picture the slot held. */
 		slot = &stream->slots[i];
 		if (slot->present != 0) {
 			replaced[replaced_count] = slot->picture;
 			replaced_count++;
 		}
+
+		/* The slot now holds the frame's picture, size and format. */
 		slot->present = 1;
 		slot->picture = picture;
 		slot->width = frame->width;
@@ -161,10 +169,14 @@ vp9_replace_slots(
 			if (stream->slots[j].present != 0 && stream->slots[j].picture == replaced[i])
 				named = 1;
 		}
+
+		/* A picture listed already is not listed again. */
 		for (j = 0U; j < *released_count; j++) {
 			if (released[j] == replaced[i])
 				named = 1;
 		}
+
+		/* Releases a picture that no slot names. */
 		if (named == 0) {
 			released[*released_count] = replaced[i];
 			(*released_count)++;
@@ -178,6 +190,7 @@ vp9_keep_values(
 	struct media_vp9_stream *stream,
 	const struct media_vp9_frame *frame)
 {
+	/* Keeps the loop filter deltas as the frame leaves them. */
 	memcpy(stream->loop_reference, frame->loop_reference, sizeof(stream->loop_reference));
 	memcpy(stream->loop_mode, frame->loop_mode, sizeof(stream->loop_mode));
 
@@ -204,6 +217,7 @@ vp9_keep_values(
 		stream->full_range = frame->full_range;
 	}
 
+	/* The next frame may look at this one's size and whether it was shown. */
 	stream->has_previous = 1;
 	stream->previous_width = frame->width;
 	stream->previous_height = frame->height;
