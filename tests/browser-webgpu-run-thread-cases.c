@@ -24,6 +24,8 @@
 #include "webgpu/command.h"
 #include "webgpu/session.h"
 
+#include "base/os.h"
+
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -127,6 +129,15 @@ __wrap_vkCmdFillBuffer(
 {
 	__atomic_store_n(&filled_buffer, buffer, __ATOMIC_SEQ_CST);
 	__real_vkCmdFillBuffer(command, buffer, offset, size, data);
+}
+
+/* The processors the parse threads of the modules are made for. */
+int
+wb_os_processor_usable(
+	unsigned *count)
+{
+	*count = 2;
+	return 0;
 }
 
 /* Counts a wake and lets the page's thread go on. */

@@ -17,6 +17,16 @@ work=${1:-$root/build/tmp/browser-webgpu-run-host-test}
 name=browser-webgpu-run-host-test
 mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
 
+# The test and its libraries keep their caches in the work directory, not in the user's home.
+HOME=$work/home
+XDG_DATA_HOME=$HOME/data
+XDG_CONFIG_HOME=$HOME/config
+XDG_CACHE_HOME=$HOME/cache
+XDG_RUNTIME_DIR=$HOME/run
+mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" || { echo "$name: FAIL (mkdir)"; exit 1; }
+chmod 700 "$XDG_RUNTIME_DIR" || { echo "$name: FAIL (chmod)"; exit 1; }
+export HOME XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR
+
 icd=/usr/share/vulkan/icd.d/lvp_icd.json
 layer=/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json
 if [ ! -f "$icd" ]; then
@@ -55,6 +65,66 @@ $directory/webgpu/run.c
 $directory/webgpu/run-barrier.c
 $directory/webgpu/run-buffer.c
 $directory/base/hash.c
+$directory/webgpu/module.c
+$directory/webgpu/module-needs.c
+$directory/webgpu/group.c
+$directory/webgpu/group-uses.c
+$directory/webgpu/texture.c
+$directory/webgpu/texture-object.c
+$directory/webgpu/sampler.c
+$directory/webgpu/encoder.c
+$directory/webgpu/copy-buffer.c
+$directory/webgpu/copy-query.c
+$directory/webgpu/copy-texture.c
+$directory/webgpu/write-texture.c
+$directory/webgpu/submit.c
+$directory/wgsl/lexer.c
+$directory/wgsl/number.c
+$directory/wgsl/template.c
+$directory/wgsl/tree.c
+$directory/wgsl/parse.c
+$directory/wgsl/parse-expression.c
+$directory/wgsl/parse-statement.c
+$directory/wgsl/names.c
+$directory/wgsl/symbols.c
+$directory/wgsl/predeclared.c
+$directory/wgsl/type.c
+$directory/wgsl/layout.c
+$directory/wgsl/declare.c
+$directory/wgsl/type-name.c
+$directory/wgsl/constant.c
+$directory/wgsl/expression.c
+$directory/wgsl/operator.c
+$directory/wgsl/call.c
+$directory/wgsl/construct.c
+$directory/wgsl/access.c
+$directory/wgsl/statement.c
+$directory/wgsl/value.c
+$directory/wgsl/scalar.c
+$directory/wgsl/half.c
+$directory/wgsl/builtin.c
+$directory/wgsl/builtin-texture.c
+$directory/wgsl/evaluate.c
+$directory/wgsl/evaluate-math.c
+$directory/wgsl/evaluate-pack.c
+$directory/wgsl/validate.c
+$directory/wgsl/flow.c
+$directory/wgsl/attribute.c
+$directory/wgsl/attribute-io.c
+$directory/wgsl/entry.c
+$directory/wgsl/uses.c
+$directory/wgsl/shader-stage.c
+$directory/wgsl/memory.c
+$directory/wgsl/handles.c
+$directory/wgsl/uniform.c
+$directory/wgsl/uniform-expression.c
+$directory/wgsl/uniform-statement.c
+$directory/wgsl/uniform-join.c
+$directory/base/buffer.c
+$directory/base/utf.c
+$directory/base/job.c
+$directory/vm/number.c
+$directory/js/unicode-props-table.c
 $directory/webgpu/run-device.c
 $directory/webgpu/run-format.c
 $directory/webgpu/run-memory.c
@@ -77,7 +147,7 @@ wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyB
 
 # The lists of sources and wraps are split into words on purpose.
 # shellcheck disable=SC2086
-"$cc" $cflags $includes $sources $wraps -lvulkan -lpthread -o "$work/test" || {
+"$cc" $cflags $includes $sources $wraps -lvulkan -lm -lpthread -o "$work/test" || {
 	echo "$name: FAIL (build)"
 	exit 1
 }
