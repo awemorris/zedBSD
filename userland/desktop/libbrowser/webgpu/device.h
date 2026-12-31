@@ -79,6 +79,7 @@ void webgpu_device_free(struct webgpu_object *object);
 
 /* The errors of a device (error.c). */
 void webgpu_report(struct webgpu_device *device, enum webgpu_error type, const char *format, ...) PORTABLE_PRINTF(3, 4);
+void webgpu_report_failure(struct webgpu_device *device, int error, const char *why);
 void webgpu_errors_push(struct webgpu_device *device, enum webgpu_error filter);
 void webgpu_errors_pop(struct webgpu_device *device, uint64_t promise);
 void webgpu_errors_release(struct webgpu_device *device);

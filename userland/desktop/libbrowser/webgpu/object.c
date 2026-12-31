@@ -13,6 +13,7 @@
 #include "webgpu/object.h"
 
 #include "webgpu/backend.h"
+#include "webgpu/buffer.h"
 #include "webgpu/device.h"
 #include "webgpu/session.h"
 
@@ -38,7 +39,7 @@ struct webgpu_object_kind {
  */
 static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = {
 	{sizeof(struct webgpu_device), webgpu_device_free, "Device"},
-	{0, NULL, "Buffer"},
+	{sizeof(struct webgpu_buffer), webgpu_buffer_free, "Buffer"},
 	{0, NULL, "Texture"},
 	{0, NULL, "TextureView"},
 	{0, NULL, "Sampler"},
