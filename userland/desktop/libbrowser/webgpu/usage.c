@@ -266,6 +266,33 @@ webgpu_scope_resource(
 }
 
 /*
+ * The uses a scope recorded of one part of one of its resources: 0 when the
+ * scope does not use the part.  A buffer's part is 0 of each.
+ */
+uint16_t
+webgpu_scope_use(
+	const struct webgpu_scope *scope,
+	uint32_t index,
+	uint32_t level,
+	uint32_t layer,
+	uint32_t aspect)
+{
+	const struct scope_item *item;
+	size_t part;
+
+	assert(index < scope->items.count);
+	item = wb_vector_at(&scope->items, index);
+
+	/* One set of uses for every part. */
+	if (item->parts == NULL)
+		return item->whole;
+
+	/* The part's own. */
+	part = part_index(&item->shape, aspect, level, layer);
+	return item->parts[part];
+}
+
+/*
  * Starts the record of a resource that has not been used.
  */
 void

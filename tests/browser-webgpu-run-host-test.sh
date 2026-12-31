@@ -52,6 +52,7 @@ tests/browser-webgpu-run-thread-cases.c
 $directory/webgpu/binder.c
 tests/browser-webgpu-run-sets-cases.c
 tests/browser-webgpu-run-compute-cases.c
+tests/browser-webgpu-run-texture-cases.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
@@ -73,6 +74,8 @@ $directory/webgpu/wait.c
 $directory/webgpu/run.c
 $directory/webgpu/run-barrier.c
 $directory/webgpu/run-buffer.c
+$directory/webgpu/run-sampler.c
+$directory/webgpu/run-texture.c
 $directory/base/hash.c
 $directory/webgpu/module.c
 $directory/webgpu/module-needs.c

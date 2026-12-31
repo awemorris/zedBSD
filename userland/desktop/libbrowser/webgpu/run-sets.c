@@ -20,14 +20,17 @@
  * The sets come from pools of 64 that count what they have left, so that a
  * pool is never asked for more than it was made with.
  *
- * Only buffers are written into sets so far; a set with a texture, a sampler
- * or a storage texture is refused.
+ * A texture is written with its sampler, or with the run's own when the shader
+ * only loads from it, in the layout the texture is read in.  A shape with a
+ * storage texture of a format that needs StorageImageExtendedFormats is refused
+ * where the GPU lacks it.
  */
 
 #include "webgpu/run-internal.h"
 
 #include "webgpu/group.h"
 #include "webgpu/set-form.h"
+#include "webgpu/texture-object.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -116,6 +119,7 @@ struct webgpu_run_sets {
 
 static int run_sets_make(struct webgpu_run *run);
 static uint32_t run_type_of(const struct webgpu_layout_entry *entry);
+static int run_extended_format(const struct webgpu_layout_entry *entry);
 static void run_count(const struct webgpu_form *form, uint32_t counts[WEBGPU_FORM_SETS][RUN_TYPES]);
 static const char *run_limits_check(const VkPhysicalDeviceLimits *limits, const struct webgpu_form *form);
 static int run_layouts_make(struct webgpu_run *run, struct run_form *made);
@@ -126,6 +130,7 @@ static int run_set_take(struct webgpu_run *run, VkDescriptorSetLayout layout, st
 static int run_pool_make(struct webgpu_run *run, const uint32_t *counts, struct run_pool **made);
 static VkResult run_pool_allocate(struct webgpu_run *run, struct run_pool *pool, VkDescriptorSetLayout layout, struct run_set *record);
 static int run_set_write(struct webgpu_run *run, const struct webgpu_form *form, uint32_t set, struct webgpu_group *const *groups, VkDescriptorSet target);
+static int run_image_info(struct webgpu_run *run, const struct webgpu_form_entry *entry, struct webgpu_group *const *groups, VkDescriptorImageInfo *info);
 static void run_set_give_up(struct webgpu_run *run, struct run_set *record);
 
 /*
@@ -144,6 +149,7 @@ webgpu_run_form_native(
 	const char *refusal;
 	uint32_t type;
 	size_t index;
+	int extended;
 	int error;
 
 	/* Made before. */
@@ -154,12 +160,17 @@ webgpu_run_form_native(
 	if (run->device == VK_NULL_HANDLE || run->lost)
 		return EIO;
 
-	/* External textures, and more than the GPU binds, are refused before anything is made. */
+	/* External textures, formats and counts the GPU lacks are refused before anything is made. */
 	for (index = 0U; index < form->entries.count; index++) {
 		entry = wb_vector_at(&form->entries, index);
 		type = run_type_of(&entry->entry);
 		if (type == RUN_TYPES) {
 			*why = "external textures do not run on the GPU yet";
+			return ENOTSUP;
+		}
+		extended = run_extended_format(&entry->entry);
+		if (extended != 0 && run->extended_formats == 0U) {
+			*why = "this GPU cannot use a storage texture of this format";
 			return ENOTSUP;
 		}
 	}
@@ -227,7 +238,6 @@ webgpu_run_set(
 	struct webgpu_group *const *groups,
 	VkDescriptorSet *made)
 {
-	const struct webgpu_form_entry *entry;
 	struct run_form *native;
 	struct run_group *kept;
 	struct run_set *record;
@@ -235,7 +245,6 @@ webgpu_run_set(
 	const char *why;
 	uint32_t group;
 	uint32_t index;
-	uint32_t type;
 	int differs;
 	int error;
 
@@ -278,14 +287,6 @@ webgpu_run_set(
 
 		*made = record->set;
 		return 0;
-	}
-
-	/* Only buffers are written yet. */
-	for (index = form->first[set]; index < form->first[set + 1U]; index++) {
-		entry = wb_vector_at(&form->entries, index);
-		type = run_type_of(&entry->entry);
-		if (type == RUN_SAMPLED || type == RUN_STORAGE_TEXTURE)
-			return ENOTSUP;
 	}
 
 	/* A new set from a pool, written once. */
@@ -495,6 +496,23 @@ run_type_of(
 
 	/* An external texture; a sampler is never an entry of its own. */
 	return RUN_TYPES;
+}
+
+/* Tells whether a storage texture's format needs StorageImageExtendedFormats in its shader. */
+static int
+run_extended_format(
+	const struct webgpu_layout_entry *entry)
+{
+	/* Only storage textures declare a format in a shader. */
+	if (entry->kind != WEBGPU_BINDING_STORAGE_TEXTURE)
+		return 0;
+
+	/* The two-channel 32 bit formats of those WebGPU stores into. */
+	if (entry->format == WEBGPU_FORMAT_RG32UINT || entry->format == WEBGPU_FORMAT_RG32SINT || entry->format == WEBGPU_FORMAT_RG32FLOAT)
+		return 1;
+
+	/* The others are core. */
+	return 0;
 }
 
 /* Counts the descriptors of each set by type. */
@@ -892,38 +910,85 @@ run_set_write(
 	const struct webgpu_form_entry *entry;
 	const struct webgpu_bound *bound;
 	VkDescriptorBufferInfo *buffers;
+	VkDescriptorImageInfo *images;
 	VkWriteDescriptorSet *writes;
 	uint32_t count;
 	uint32_t index;
+	uint32_t type;
+	int error;
 
 	count = form->first[set + 1U] - form->first[set];
 	buffers = calloc(count, sizeof(*buffers));
+	images = calloc(count, sizeof(*images));
 	writes = calloc(count, sizeof(*writes));
-	if (buffers == NULL || writes == NULL) {
-		free(buffers);
-		free(writes);
-		return ENOMEM;
-	}
+	error = 0;
+	if (buffers == NULL || images == NULL || writes == NULL)
+		error = ENOMEM;
 
 	/* One write for each binding. */
-	for (index = 0U; index < count; index++) {
+	for (index = 0U; index < count && error == 0; index++) {
 		entry = wb_vector_at(&form->entries, form->first[set] + index);
 		bound = &groups[entry->group]->bound[entry->place];
-		buffers[index].buffer = webgpu_run_buffer_of(bound->resource);
-		buffers[index].offset = bound->offset;
-		buffers[index].range = bound->size;
+		type = run_type_of(&entry->entry);
 		writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		writes[index].dstSet = target;
 		writes[index].dstBinding = entry->binding;
 		writes[index].descriptorCount = 1U;
-		writes[index].descriptorType = run_types[run_type_of(&entry->entry)];
+		writes[index].descriptorType = run_types[type];
+		if (type == RUN_SAMPLED || type == RUN_STORAGE_TEXTURE) {
+			error = run_image_info(run, entry, groups, &images[index]);
+			writes[index].pImageInfo = &images[index];
+			continue;
+		}
+		buffers[index].buffer = webgpu_run_buffer_of(bound->resource);
+		buffers[index].offset = bound->offset;
+		buffers[index].range = bound->size;
 		writes[index].pBufferInfo = &buffers[index];
 	}
-	vkUpdateDescriptorSets(run->device, count, writes, 0U, NULL);
+	if (error == 0)
+		vkUpdateDescriptorSets(run->device, count, writes, 0U, NULL);
 	free(buffers);
+	free(images);
 	free(writes);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the set is written. */
+	return 0;
+}
+
+/* Fills the view, layout and sampler of a texture's descriptor. */
+static int
+run_image_info(
+	struct webgpu_run *run,
+	const struct webgpu_form_entry *entry,
+	struct webgpu_group *const *groups,
+	VkDescriptorImageInfo *info)
+{
+	const struct webgpu_bound *bound;
+	const struct webgpu_view *view;
+	const struct webgpu_bound *sampled;
+	int error;
+
+	/* The view the group holds, read in the texture's one layout. */
+	bound = &groups[entry->group]->bound[entry->place];
+	view = (const struct webgpu_view *)bound->resource;
+	info->imageView = (VkImageView)webgpu_run_handle_of(bound->resource);
+	info->imageLayout = run_texture_read_layout(view->texture);
+	if (entry->entry.kind == WEBGPU_BINDING_STORAGE_TEXTURE)
+		return 0;
+
+	/* The sampler it is paired with, else the run's own. */
+	if (entry->sampler_place != UINT32_MAX) {
+		sampled = &groups[entry->sampler_group]->bound[entry->sampler_place];
+		info->sampler = (VkSampler)webgpu_run_handle_of(sampled->resource);
+		return 0;
+	}
+	error = webgpu_run_plain_sampler(run, &info->sampler);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the descriptor is filled. */
 	return 0;
 }
 
