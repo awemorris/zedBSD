@@ -283,6 +283,8 @@ static void test_sizes(void);
 static void test_values(void);
 static void check_module(const char *label, unsigned webgl, const char *fragment);
 static void test_modf(void);
+static void test_mod(void);
+static void test_units(void);
 static void expect_limit(const char *name, unsigned stage, const char *source, const char *message);
 static void test_loops(void);
 static void test_indices(void);
@@ -356,6 +358,8 @@ main(
 	test_sizes();
 	test_values();
 	test_modf();
+	test_mod();
+	test_units();
 	test_loops();
 	test_indices();
 	test_long_chains();
@@ -1652,6 +1656,58 @@ test_values(
 	expect_ok("values: the most", 2U, GLSL_STAGE_FRAGMENT, 0U,
 		  "#version 300 es\nprecision highp float;\nout vec4 color;\nvoid main() { float a[32768]; color = vec4(a[0]); }\n");
 	free(source.text);
+}
+
+/* mod of a float and of each vector, the divisor a vector of the same size or a float. */
+static void
+test_mod(
+	void)
+{
+	static const char *head = "#version 300 es\nprecision highp float;\nuniform vec4 u;\nout vec4 color;\n";
+	static const char *types[] = { "float", "vec2", "vec3", "vec4" };
+	static const char *swizzles[] = { ".x", ".xy", ".xyz", "" };
+	struct source source;
+	char text[256];
+	char label[128];
+	unsigned index;
+
+	/* A divisor of the same type, then a float divisor. */
+	memset(&source, 0, sizeof(source));
+	for (index = 0U; index < 4U; index++) {
+		snprintf(text, sizeof(text), "void main() { %s f = mod(u%s, u%s); color = vec4(0.0); color%s = f; }\n",
+			 types[index], swizzles[index], swizzles[index], swizzles[index]);
+		source.length = 0U;
+		append(&source, head);
+		append(&source, text);
+		snprintf(label, sizeof(label), "mod: %s %s", types[index], types[index]);
+		check_module(label, 2U, source.text);
+
+		snprintf(text, sizeof(text), "void main() { %s f = mod(u%s, u.w); color = vec4(0.0); color%s = f; }\n",
+			 types[index], swizzles[index], swizzles[index]);
+		source.length = 0U;
+		append(&source, head);
+		append(&source, text);
+		snprintf(label, sizeof(label), "mod: %s float", types[index]);
+		check_module(label, 2U, source.text);
+	}
+
+	/* The one buffer all the cases were written in. */
+	free(source.text);
+}
+
+/* The built-in count of texture units is the one the context answers, sixteen. */
+static void
+test_units(
+	void)
+{
+	static const char *fragment =
+		"#version 300 es\nprecision highp float;\nout vec4 color;\n"
+		"int above[17 - gl_MaxCombinedTextureImageUnits];\n"
+		"int below[gl_MaxCombinedTextureImageUnits - 15];\n"
+		"void main() { above[0] = 1; below[0] = 2; color = vec4(float(above[0] + below[0])); }\n";
+
+	/* Both arrays have one element only when the count is sixteen. */
+	check_module("units: combined texture image units", 2U, fragment);
 }
 
 /* modf of a float and of each vector, its whole part into every kind of place; and the constants of the language's limits. */
