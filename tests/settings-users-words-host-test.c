@@ -255,7 +255,7 @@ static void case_pin_rows(void);
 static void case_pin_words(void);
 static void case_pin_chip_changed(void);
 static void check_no_overlap(const struct kl_rect *rects, unsigned count, const char *what);
-static void check_layout(const char *what, int whole);
+static void check_layout(const char *what);
 static void case_pin_layout(void);
 static void case_sign_in_page(void);
 static void case_key_refusals(void);
@@ -1289,11 +1289,10 @@ check_no_overlap(
 	}
 }
 
-/* Checks the card drawn: every line and button inside it and none over another, and with whole no line cut. */
+/* Checks the card drawn: no line cut, every line and button inside it, and none over another. */
 static void
 check_layout(
-	const char *what,
-	int whole)
+	const char *what)
 {
 	struct kl_rect rects[TEST_LINES + TEST_DRAWN_BUTTONS];
 	struct kl_text_line metrics;
@@ -1311,12 +1310,7 @@ check_layout(
 		line = &test_lines[index];
 		width = kl_text_width(&test_font, line->text, strlen(line->text), line->pixels, 0);
 		(void)snprintf(place, sizeof(place), "%s: the line \"%.100s\" (%d of %d)", what, line->text, width, line->width);
-		if (whole)
-			check(line->width < 0 || width <= line->width, place);
-
-		/* A line cut to its width takes that at most. */
-		if (line->width >= 0 && width > line->width)
-			width = line->width;
+		check(line->width < 0 || width <= line->width, place);
 		kl_text_metrics(&test_font, line->pixels, &metrics);
 		rects[count].x = line->x;
 		rects[count].y = line->baseline - metrics.ascent;
@@ -1395,8 +1389,7 @@ case_pin_layout(void)
 				test_drawn_count = 0U;
 				(void)se_keys_soft_draw(&test_app, NULL, 0, 0, widths[width]);
 				check(test_drawn_count == 2U, what);
-				/* A card narrower than a full page's may cut a long sentence, as the page's other cards do. */
-				check_layout(what, widths[width] == TEST_CARD_WIDTH);
+				check_layout(what);
 			}
 		}
 
