@@ -15,7 +15,10 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 PASSKEY_TPM_SOURCES := \
 	userland/base/passkey-tpm/main.c \
 	userland/base/passkey-tpm/helper.c \
+	userland/base/passkey-tpm/chip.c \
+	userland/base/passkey-tpm/store.c \
 	userland/base/passkey-tpm/wire.c \
+	userland/base/passkey-fido2/wire.c \
 	userland/base/passkey/record.c \
 	userland/base/passkey/request.c \
 	userland/base/common/account.c \
