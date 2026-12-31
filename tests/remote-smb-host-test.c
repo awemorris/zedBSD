@@ -672,7 +672,7 @@ snapshot(
 	(void)closedir(stream);
 }
 
-/* What is not yet offered answers EROFS and leaves the server as it was. */
+/* A flush of a file only read is 0, and it leaves the server as it was. */
 static void
 test_changes(
 	void *server)
@@ -693,9 +693,6 @@ test_changes(
 	file = open_read(server, "data/mib", &info);
 	call_new(&call);
 	check(rf_smb_backend.flush(server, &call, file) == 0, "flush");
-	check(rf_smb_backend.remove_file(server, &call, "data/one") == EROFS, "remove a file");
-	check(rf_smb_backend.remove_folder(server, &call, "empty") == EROFS, "remove a folder");
-	check(rf_smb_backend.rename(server, &call, "data/one", "data/two", RF_RENAME_REPLACE) == EROFS, "rename");
 	close_read(server, file, MIB);
 
 	after = NULL;

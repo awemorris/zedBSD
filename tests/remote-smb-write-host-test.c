@@ -776,12 +776,27 @@ relay_end(
 	free(relay);
 }
 
+/*
+ * What the backend offers once it says it may be written: the contract runs
+ * the changes only for such a backend.
+ */
+static void
+offered_abilities(
+	void *server,
+	struct rf_abilities *abilities)
+{
+	rf_smb_backend.abilities(server, abilities);
+	abilities->read_only = 0;
+	abilities->can |= RF_CAN_REPLACE;
+}
+
 /* The contract of every backend, in an empty folder of the share. */
 static void
 row_contract(
 	unsigned port)
 {
 	static unsigned rounds;
+	static struct rf_backend offered;
 	struct rf_check contract;
 	struct rf_asker asker;
 	struct relay *relay;
@@ -792,7 +807,9 @@ row_contract(
 	(void)snprintf(folder, sizeof(folder), "contract-%ld-%u", (long)getpid(), rounds++);
 	make_disk_folder(folder, 0755);
 	memset(&contract, 0, sizeof(contract));
-	contract.backend = &rf_smb_backend;
+	offered = rf_smb_backend;
+	offered.abilities = offered_abilities;
+	contract.backend = &offered;
 	contract.target.host = "127.0.0.1";
 	contract.target.port = relay->port;
 	contract.target.user = account;

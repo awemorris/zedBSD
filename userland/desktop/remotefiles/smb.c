@@ -379,14 +379,14 @@ smb_server_abilities(
 
 	rf_smb_unlock(place->smb);
 
-	/* Writing is offered to the framework only when the rest of the changes are; names that differ only in case are one. */
+	/* The framework is not told yet that it may write; names that differ only in case are one. */
 	memset(abilities, 0, sizeof(*abilities));
 	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH;
 	abilities->time_grain_ns = SMB_TIME_GRAIN_NS;
 	abilities->read_best = facts.read_max;
 	abilities->write_best = facts.write_max;
 	abilities->name_max = SMB_NAME_MOST;
-	abilities->read_only = 0;
+	abilities->read_only = 1;
 }
 
 /* Tells each name of a folder. */
