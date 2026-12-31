@@ -38,28 +38,33 @@ processor, the loader's version, the memory and the first Ethernet address,
 each only when it can be read), then what it starts (`Boot device: disk0:N
 File and args: /PATH PARAMETERS`, or the partition's `PARTUUID=` when the root
 cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
-It waits `menu.wait=` seconds (0 to 30, 1 without the line; the line is not
+It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
 passed to the kernel), then blacks the screen, draws the logo and reads the
-kernel.  Return opens the boot menu's command line and any other key the menu;
-a modifier, or a key with one, changes the boot (below) and opens nothing.
-Return and the other keys count from the moment the loader begins to draw the
-screen, before the line that names them is up.  A key typed while the loader
-runs, before that, opens the menu without the screen, except Return, which is
-dropped as it may be left from the firmware's own menu.  With `menu.wait=0`
-there is no first screen, and the loader does not stop to wait for a key: it
-boots, and the menu opens only when a key was typed while the loader ran.  A
-notice, that `zedbsd.bak` is booted or that `zedonce.cfg` is rejected, is shown
-on the screen, which then waits at least 10 s even with `menu.wait=0`; settings
-saved that did not reach the login are told without a longer wait.  In the
-menu, Escape on the main screen opens the command line; the first screen is
-shown once a start.  When no key at all is typed there for 60 s, the settings
-that would have started are booted. Where the screen cannot be drawn (no GOP, a
+kernel.  Return ends the wait at once and starts, with or without a modifier,
+whose effect on the boot (below) stays.  Control-C opens the command line, from
+which `menu` shows the boot menu.  Every other key does nothing, and the wait is
+as long.  Return counts from the moment the loader begins to draw the screen,
+before the line that names the keys is up; one typed earlier is dropped, as it
+may be left from the firmware's own menu.  Control-C counts whenever it is typed
+while the loader runs: typed before the screen, it opens the command line
+without it.  The Ctrl of Control-C is not the Ctrl boot key: what it changed is
+taken back, the parameters and the video mode.  When both are queued, Control-C
+wins.  With `menu.wait=0` there is no first screen, and the loader does not stop
+to wait for a key: it boots, and the command line opens only when Control-C was
+typed while the loader ran.  A notice, that `zedbsd.bak` is booted or that
+`zedonce.cfg` is rejected, is shown on the screen, which then waits at least
+10 s even with `menu.wait=0`; settings saved that did not reach the login are
+told without a longer wait.  In the menu, Escape on the main screen opens the
+command line; the first screen is shown once a start.  When no key at all is
+typed on the command line or in the menu for 60 s, the settings that would have
+started are booted. Where the screen cannot be drawn (no GOP, a
 GOP smaller than 640x400 or without `Blt`, no `Stall`), nothing is shown and no
 key is waited for, but a notice with a time of its own holds the console's text
 for it.
 
 The command line is rows of text on the white screen, below what the first
-screen showed, at the prompt `ok`.  Its words are a small Forth; the loader's
+screen showed, at the prompt `ok`.  Opened by Control-C, it first says `Type
+"menu" for the boot menu, "help" for the commands.`  Its words are a small Forth; the loader's
 commands are `boot`, `printenv`, `setenv`, `unsetenv`, `set-default`,
 `set-defaults`, `before`, `save`, `dir`, `probe-scsi`, `probe-scsi-all`,
 `partitions`, `show-disks`, `devalias`, `show-devs`, `banner`, `menu`,
@@ -136,8 +141,8 @@ file name; with no such file it draws nothing.
 
 An image built with `CONFIG_BOOT_SPLASH=y` that starts by UEFI has
 `kmsg=quiet`, `logo=firmware` and `menu.wait=0`, so no first screen draws over
-the picture and the loader does not stop for a key (a key typed while it ran
-still opens the menu); other images name no
+the picture and the loader does not stop for a key (Control-C typed while it ran
+still opens the command line); other images name no
 logo, and a person adds `logo=` with a picture of their own.
 
 A one-time configuration changes the next boot only.  When the volume that

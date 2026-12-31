@@ -85,19 +85,20 @@ This section and the next four describe the amd64 UEFI loader. The BIOS and
 riscv64 loaders have no first screen, menu, boot keys or saved settings.
 
 Before it reads the kernel, the loader shows a white screen with the machine,
-what it is about to start and `Return: command line    Any other key: menu`,
-with a row of dots that grows while it waits. Press **Return** for the command
-line, another key for the boot menu, or nothing to start the system. The wait
-is 1 second; `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With
-`menu.wait=0` there is no first screen: tap a key other than Return while the
-loader starts, just after the machine is turned on.
+what it is about to start and `Return: start now    Control-C: command line`,
+with a row of dots that grows while it waits. Press nothing and the system
+starts after 5 seconds; **Return** starts it at once; **Control-C** opens the
+command line (the `ok` prompt), where `menu` shows the boot menu. Other keys do
+nothing. `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With `menu.wait=0`
+there is no first screen: press Control-C while the loader starts, just after
+the machine is turned on.
 
 The menu has **Start zedBSD**, **Choose what to start** (kernel, system image,
 data image and options), **Recovery**, **Command line** (the `ok` prompt;
 `help` lists its words), **Start another system**, **Firmware settings**,
-**Restart** and **Turn off**. Nothing on the disk changes unless you save. A
-menu that is not touched for 60 seconds starts the system. Escape moves between
-the main screen and the command line.
+**Restart** and **Turn off**. Nothing on the disk changes unless you save. When
+no key is typed after Control-C for 60 seconds, the system starts. Escape moves
+between the main screen and the command line.
 
 Three keys change one start without the menu. Turn the machine on, hold the
 key and tap Space:
