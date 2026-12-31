@@ -213,6 +213,12 @@ main(
 	    "done by message\n"
 	    "close: undefined then closed=true\n"
 	    "later closed=true\n");
+	test_sign_in("button",
+	    "case button\n"
+	    "message from http://localhost source===w true data={\"type\":\"ready\"} ports=0\n"
+	    "port: {\"credential\":\"abc\",\"nonce\":\"n1\",\"name\":\"account_picker_1\"}\n"
+	    "close: undefined then closed=true\n"
+	    "later closed=true\n");
 	test_sign_in("form",
 	    "case form\n"
 	    "message from http://localhost source===w true data={\"type\":\"authorization_response\",\"response\":{\"code\":\"abc\"}} ports=0\n"

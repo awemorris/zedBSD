@@ -8719,7 +8719,7 @@ view_opener_deliver(
 			break;
 
 		/* Run, and let go. */
-		view_remotes_opener(view->page, &parcel);
+		view_remotes_opener(frames, view->page, &parcel);
 		if (parcel.release != NULL)
 			parcel.release(parcel.payload);
 
@@ -8728,6 +8728,9 @@ view_opener_deliver(
 		if (now >= limit || count + 1U >= 64U)
 			full = 1;
 	}
+
+	/* The bridges of message ports whose end here closed end. */
+	view_remotes_bridges_round(frames);
 
 	/* What is left does not ring again: the view wakes itself for it. */
 	if (full) {

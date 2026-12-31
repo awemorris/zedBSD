@@ -78,6 +78,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "storage/instance.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -100,6 +101,9 @@
 
 /* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
 #define REMOTE_UP_MAX		65536U
+
+/* The most bridges to other views' message ports one view has at once. */
+#define REMOTE_BRIDGES_MAX	1024U
 
 /* How long an animation frame of a page with nothing new to draw waits for its chance, in nanoseconds (no present comes for it). */
 #define REMOTE_FRAME_NS		16000000ULL
@@ -600,6 +604,33 @@ struct remote_authentication {
 	struct bind_window *window;
 };
 
+/* A message of a bridge that came ahead of one numbered before it, kept until its turn. */
+struct remote_held {
+	int64_t seq;
+	struct bind_tape tape;
+};
+
+/*
+ * One bridge between a message port of the view and one of another view's
+ * window: its number (opener_bridge's, the same in both views), the end of the
+ * view's pair that stands for the other side (at home in no window), and the
+ * number of the other window.  next is the number of the message of the end
+ * that goes over next; those that came ahead of it wait in held.
+ */
+struct remote_bridge {
+	uint64_t number;
+	uint64_t end;
+	uint64_t peer;
+	int64_t next;
+	struct wb_vector held;
+};
+
+/* A bridge whose end is to be told to the window of the other view. */
+struct remote_ended {
+	uint64_t number;
+	uint64_t peer;
+};
+
 /* The frames of other agents of a view. */
 struct view_remotes {
 	struct view_frames *frames;
@@ -616,6 +647,8 @@ struct view_remotes {
 	struct wb_vector up;
 	uint64_t next_number;
 	struct view_ports *ports;
+	/* The bridges to other views' message ports (struct remote_bridge; under lock). */
+	struct wb_vector bridges;
 	/* The registry of locks of the view's instance (locks.c), from view_remotes_set_view on. */
 	struct view_locks *locks;
 	/* The dedicated workers (worker.c), whose numbers are the frames' too. */
@@ -723,6 +756,18 @@ static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_
 static void remote_route_cut(void *context, uint64_t id);
 static void remote_forget_page(struct view_remote *remote);
 static void remote_deliver_port(struct view_remotes *remotes, void *runner, struct remote_up *up);
+static struct remote_bridge *remote_bridge_find(struct view_remotes *remotes, uint64_t number, uint64_t end);
+static int remote_bridge_add(struct view_remotes *remotes, uint64_t number, uint64_t end, uint64_t peer);
+static void remote_bridge_erase(struct view_remotes *remotes, struct remote_bridge *bridge);
+static void remote_bridge_drop(struct view_remotes *remotes, uint64_t number);
+static int remote_bridge_tape(struct view_remotes *remotes, struct view_openers *openers, uint64_t peer, struct bind_tape *tape, uint64_t **made, size_t *count);
+static void remote_bridge_adopt(struct view_remotes *remotes, uint64_t peer, struct bind_tape *tape);
+static void remote_bridge_send(struct view_remotes *remotes, struct view_openers *openers, uint64_t number, uint64_t peer, struct bind_tape *tape);
+static int remote_bridge_take_held(struct remote_bridge *bridge, int64_t seq, struct bind_tape *tape);
+static int remote_bridge_forward(struct view_remotes *remotes, uint64_t end, int64_t seq, struct bind_tape *tape);
+static void remote_bridge_receive(struct view_remotes *remotes, uint64_t sender, struct remote_up *up);
+static int remote_bridge_waits(struct view_remotes *remotes, const struct remote_bridge *bridge);
+static void remote_bridges_ring(struct view_remotes *remotes);
 static void remote_round_port(struct view_remote *remote, struct remote_entry *entry);
 static struct view_remote *remote_find(struct view_remotes *remotes, uint64_t number);
 static int remote_queue(struct view_remote *remote, struct remote_entry *entry, int bounded);
@@ -976,6 +1021,7 @@ view_remotes_create(
 	wb_vector_init(&made->live, sizeof(struct view_remote *));
 	wb_vector_init(&made->clusters, sizeof(struct view_cluster *));
 	wb_vector_init(&made->up, sizeof(struct remote_up));
+	wb_vector_init(&made->bridges, sizeof(struct remote_bridge));
 	error = wb_mutex_init(&made->lock);
 	if (error != 0) {
 		free(made);
@@ -1073,7 +1119,22 @@ view_remotes_destroy(
 		remote_up_free(up);
 	}
 
+	/* The bridges left, and what they held. */
+	for (index = 0; index < remotes->bridges.count; index++) {
+		struct remote_bridge *bridge;
+		struct remote_held *held;
+		size_t at;
+
+		bridge = wb_vector_at(&remotes->bridges, index);
+		for (at = 0; at < bridge->held.count; at++) {
+			held = wb_vector_at(&bridge->held, at);
+			bind_tape_release(&held->tape);
+		}
+		wb_vector_release(&bridge->held);
+	}
+
 	/* Releases the lists, the message ports' registry and the lock. */
+	wb_vector_release(&remotes->bridges);
 	wb_vector_release(&remotes->up);
 	free(remotes->shown.text);
 	wb_vector_release(&remotes->live);
@@ -1609,6 +1670,7 @@ remote_end(
 
 	remote->attached = 0;
 	view_ports_forget_frame(remotes->ports, remote->number);
+	remote_bridges_ring(remotes);
 	for (index = 0; index < remotes->live.count; index++) {
 		slot = wb_vector_at(&remotes->live, index);
 		if (*slot != remote)
@@ -4621,6 +4683,7 @@ remote_ports_close(
 	wb_mutex_lock(&remotes->lock);
 
 	view_ports_close(remotes->ports, id);
+	remote_bridges_ring(remotes);
 
 	wb_mutex_unlock(&remotes->lock);
 }
@@ -4635,6 +4698,7 @@ remote_ports_forget(
 	wb_mutex_lock(&remotes->lock);
 
 	view_ports_forget_window(remotes->ports, window);
+	remote_bridges_ring(remotes);
 
 	wb_mutex_unlock(&remotes->lock);
 }
@@ -4918,10 +4982,557 @@ remote_route_frame(
 	return 0;
 }
 
+/* Finds a bridge by its number or by its end (0: not looked for; the frames' lock held; the pointer lasts until the table changes). */
+static struct remote_bridge *
+remote_bridge_find(
+	struct view_remotes *remotes,
+	uint64_t number,
+	uint64_t end)
+{
+	struct remote_bridge *bridge;
+	size_t index;
+
+	/* The table is short. */
+	for (index = 0; index < remotes->bridges.count; index++) {
+		bridge = wb_vector_at(&remotes->bridges, index);
+		if (number != 0U && bridge->number == number)
+			return bridge;
+		if (end != 0U && bridge->end == end)
+			return bridge;
+	}
+
+	/* Reports that no bridge is that one. */
+	return NULL;
+}
+
+/*
+ * Makes the row of a bridge and claims its end, which is in transit, for the
+ * bridge: at home in no window, so that what is sent to it comes to the queue
+ * of the page's own thread (the frames' lock held).  Reports 0, ENOSPC (the
+ * view has its most), ENOMEM, or ENOENT (the end is closed).
+ */
+static int
+remote_bridge_add(
+	struct view_remotes *remotes,
+	uint64_t number,
+	uint64_t end,
+	uint64_t peer)
+{
+	struct remote_bridge made;
+	struct remote_bridge *bridge;
+	int64_t next;
+	int error;
+
+	/* A view has only so many. */
+	if (remotes->bridges.count >= REMOTE_BRIDGES_MAX)
+		return ENOSPC;
+
+	/* The row, before the messages that waited for the end are sent on. */
+	made.number = number;
+	made.end = end;
+	made.peer = peer;
+	made.next = 0;
+	wb_vector_init(&made.held, sizeof(struct remote_held));
+	error = wb_vector_push(&remotes->bridges, &made);
+	if (error != 0)
+		return error;
+
+	/* The end is the bridge's now: what waited for it goes to the queue, numbered from next. */
+	next = 0;
+	error = view_ports_claim(remotes->ports, end, NULL, 0U, NULL, &next);
+	if (error != 0) {
+		wb_vector_pop(&remotes->bridges);
+		return error;
+	}
+	bridge = wb_vector_at(&remotes->bridges, remotes->bridges.count - 1U);
+	bridge->next = next;
+
+	/* Succeeded: the bridge is made. */
+	return 0;
+}
+
+/* Closes a bridge's end, drops what it held, and takes its row out of the table (the frames' lock held). */
+static void
+remote_bridge_erase(
+	struct view_remotes *remotes,
+	struct remote_bridge *bridge)
+{
+	struct remote_held *held;
+	struct remote_bridge *last;
+	size_t index;
+
+	/* The messages that waited for their turn go, with the ports they carry. */
+	for (index = 0; index < bridge->held.count; index++) {
+		held = wb_vector_at(&bridge->held, index);
+		view_ports_drop_tape(remotes->ports, &held->tape);
+		bind_tape_release(&held->tape);
+	}
+	wb_vector_release(&bridge->held);
+	view_ports_close(remotes->ports, bridge->end);
+
+	/* The last row takes its place. */
+	last = wb_vector_at(&remotes->bridges, remotes->bridges.count - 1U);
+	*bridge = *last;
+	wb_vector_pop(&remotes->bridges);
+}
+
+/* Ends the bridge a number names, if the view has it (the frames' lock not held). */
+static void
+remote_bridge_drop(
+	struct view_remotes *remotes,
+	uint64_t number)
+{
+	struct remote_bridge *bridge;
+
+	/* The row and its end, under the lock. */
+	wb_mutex_lock(&remotes->lock);
+
+	bridge = remote_bridge_find(remotes, number, 0U);
+	if (bridge != NULL)
+		remote_bridge_erase(remotes, bridge);
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/*
+ * Makes a bridge for each message port a message to the window of another
+ * view carries, and puts the bridge's number in the port's place in the tape's
+ * head (the frames' lock not held: the numbers come from the registry first).
+ * peer is the window the message goes to.  Gives the numbers made (made, the
+ * caller's to free, count of them), which the caller drops when the message
+ * does not go.  On an error the message's ports are all closed and no bridge
+ * is left: ENOSPC (the view has its most), ENOMEM, or ENOENT (a port is
+ * closed).
+ */
+static int
+remote_bridge_tape(
+	struct view_remotes *remotes,
+	struct view_openers *openers,
+	uint64_t peer,
+	struct bind_tape *tape,
+	uint64_t **made,
+	size_t *count)
+{
+	struct remote_bridge *bridge;
+	struct bind_tape_item *item;
+	uint64_t *ends;
+	uint64_t *numbers;
+	size_t carried;
+	size_t index;
+	size_t added;
+	int error;
+
+	/* A message that carries no port needs no bridge. */
+	*made = NULL;
+	*count = 0;
+	carried = bind_tape_ports(tape, NULL, 0);
+	if (carried == 0)
+		return 0;
+
+	/* The ends the head names, and a number for each bridge, before the lock. */
+	error = 0;
+	ends = malloc(carried * sizeof(*ends));
+	numbers = malloc(carried * sizeof(*numbers));
+	if (ends == NULL || numbers == NULL)
+		error = ENOMEM;
+	if (error == 0) {
+		(void)bind_tape_ports(tape, ends, carried);
+		for (index = 0; index < carried; index++) {
+			numbers[index] = 0U;
+			if (ends[index] != 0U)
+				numbers[index] = opener_bridge(openers);
+		}
+	}
+
+	/* Each port's end becomes a bridge's. */
+	wb_mutex_lock(&remotes->lock);
+
+	added = 0;
+	while (error == 0 && added < carried) {
+		if (ends[added] != 0U)
+			error = remote_bridge_add(remotes, numbers[added], ends[added], peer);
+		if (error == 0)
+			added++;
+	}
+
+	/* One that cannot be made leaves none of the message's ports open. */
+	if (error != 0) {
+		for (index = 0; index < added; index++) {
+			bridge = remote_bridge_find(remotes, numbers[index], 0U);
+			if (bridge != NULL)
+				remote_bridge_erase(remotes, bridge);
+		}
+		view_ports_drop_tape(remotes->ports, tape);
+	}
+
+	/* The head names the bridges now. */
+	if (error == 0) {
+		for (index = 0; index < carried; index++) {
+			item = wb_vector_at(&tape->items, index + 1U);
+			item->number = (double)numbers[index];
+		}
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+	free(ends);
+	if (error != 0) {
+		free(numbers);
+		return error;
+	}
+
+	/* Succeeded: the numbers are the caller's. */
+	*made = numbers;
+	*count = carried;
+	return 0;
+}
+
+/*
+ * Makes this view's side of each bridge a message from the window of another
+ * view carries, and puts in its place in the tape's head the end of a new
+ * pair, which the message's port is to stand for (0 for one that cannot be
+ * made: that port is silent).  peer is the window the message came from.  The
+ * frames' lock not held.
+ */
+static void
+remote_bridge_adopt(
+	struct view_remotes *remotes,
+	uint64_t peer,
+	struct bind_tape *tape)
+{
+	struct bind_tape_item *item;
+	uint64_t number;
+	uint64_t mine;
+	uint64_t theirs;
+	size_t carried;
+	size_t index;
+	int error;
+
+	/* Each bridge the head names, under the lock. */
+	carried = bind_tape_ports(tape, NULL, 0);
+	wb_mutex_lock(&remotes->lock);
+
+	for (index = 0; index < carried; index++) {
+		item = wb_vector_at(&tape->items, index + 1U);
+		number = 0U;
+		if (item->type == BIND_TAPE_NUMBER)
+			number = (uint64_t)item->number;
+
+		/* A new pair: one end the bridge's, the other the page's. */
+		theirs = 0U;
+		mine = 0U;
+		error = ENOENT;
+		if (number != 0U)
+			error = view_ports_open(remotes->ports, 0U, &mine, &theirs);
+		if (error == 0) {
+			error = remote_bridge_add(remotes, number, mine, peer);
+			if (error != 0) {
+				view_ports_close(remotes->ports, mine);
+				view_ports_close(remotes->ports, theirs);
+				theirs = 0U;
+			}
+		}
+		item->number = (double)theirs;
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/*
+ * Sends a bridge's message to the window of the other view (tape NULL: the end
+ * of the bridge).  The tape is the callee's, released on either outcome.  A
+ * message that cannot go cuts the bridge, and the other side is told of its
+ * end, once.  The frames' lock not held.
+ */
+static void
+remote_bridge_send(
+	struct view_remotes *remotes,
+	struct view_openers *openers,
+	uint64_t number,
+	uint64_t peer,
+	struct bind_tape *tape)
+{
+	struct remote_up *up;
+	struct opener_parcel parcel;
+	uint64_t *made;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* The message, as the queue keeps it, its own ports bridged. */
+	made = NULL;
+	count = 0;
+	error = 0;
+	up = calloc(1, sizeof(*up));
+	if (up == NULL)
+		error = ENOMEM;
+	if (error == 0 && tape != NULL)
+		error = remote_bridge_tape(remotes, openers, peer, tape, &made, &count);
+
+	/* It waits in the window's queue, which a new document of the window leaves it in. */
+	if (error == 0) {
+		up->kind = REMOTE_UP_PORT;
+		up->port = number;
+		bind_tape_init(&up->tape);
+		up->nobody = 1;
+		if (tape != NULL) {
+			up->tape = *tape;
+			up->nobody = 0;
+			bind_tape_init(tape);
+		}
+		memset(&parcel, 0, sizeof(parcel));
+		parcel.kind = OPENER_PARCEL_PORT;
+		parcel.bytes = remote_tape_weight(&up->tape);
+		parcel.payload = up;
+		parcel.release = remote_opener_free;
+
+		/* The registry owns the payload now, whether it takes it or not. */
+		error = opener_post(openers, remotes->frames, peer, &parcel);
+		up = NULL;
+	}
+
+	/* A tape that did not go on is let go (its ports were closed or bridged above). */
+	if (tape != NULL) {
+		bind_tape_release(tape);
+		bind_tape_init(tape);
+	}
+	if (error == 0) {
+		free(made);
+		return;
+	}
+
+	/* The message's bridges and its own bridge end; the other side hears of the end, once. */
+	for (index = 0; index < count; index++) {
+		if (made[index] != 0U)
+			remote_bridge_drop(remotes, made[index]);
+	}
+	free(made);
+	free(up);
+	remote_bridge_drop(remotes, number);
+	if (tape != NULL)
+		remote_bridge_send(remotes, openers, number, peer, NULL);
+}
+
+/* Takes out of a bridge's held messages the one numbered seq (0: the lowest numbered); reports 1 with it (the frames' lock held). */
+static int
+remote_bridge_take_held(
+	struct remote_bridge *bridge,
+	int64_t seq,
+	struct bind_tape *tape)
+{
+	struct remote_held *held;
+	struct remote_held *last;
+	size_t index;
+	size_t found;
+
+	/* The one asked for, or the lowest. */
+	found = bridge->held.count;
+	for (index = 0; index < bridge->held.count; index++) {
+		held = wb_vector_at(&bridge->held, index);
+		if (seq != 0 && held->seq == seq) {
+			found = index;
+			break;
+		}
+		if (seq == 0 && found == bridge->held.count)
+			found = index;
+		else if (seq == 0 && held->seq < ((struct remote_held *)wb_vector_at(&bridge->held, found))->seq)
+			found = index;
+	}
+	if (found == bridge->held.count)
+		return 0;
+
+	/* It goes out of the list, the last one taking its place. */
+	held = wb_vector_at(&bridge->held, found);
+	*tape = held->tape;
+	last = wb_vector_at(&bridge->held, bridge->held.count - 1U);
+	*held = *last;
+	wb_vector_pop(&bridge->held);
+
+	/* Succeeded: the tape is the caller's. */
+	return 1;
+}
+
+/*
+ * Sends what a bridge's end received over to the other view, in the order of
+ * its numbers: one ahead of its turn waits.  Reports 1 when the end is a
+ * bridge's (the tape is then taken or left to the caller to release), else 0.
+ * The frames' lock not held; only the page's own thread calls it.
+ */
+static int
+remote_bridge_forward(
+	struct view_remotes *remotes,
+	uint64_t end,
+	int64_t seq,
+	struct bind_tape *tape)
+{
+	struct view_openers *openers;
+	struct remote_bridge *bridge;
+	struct remote_held kept;
+	struct bind_tape next;
+	uint64_t number;
+	uint64_t peer;
+	int found;
+	int error;
+
+	/* Only a bridge's end. */
+	wb_mutex_lock(&remotes->lock);
+
+	bridge = remote_bridge_find(remotes, 0U, end);
+	if (bridge == NULL) {
+		wb_mutex_unlock(&remotes->lock);
+		return 0;
+	}
+
+	/* A message whose turn passed is dropped, one ahead of its turn waits. */
+	if (seq < bridge->next) {
+		view_ports_drop_tape(remotes->ports, tape);
+		wb_mutex_unlock(&remotes->lock);
+		return 1;
+	}
+	openers = view_instance_of(remotes->view)->openers;
+	number = bridge->number;
+	peer = bridge->peer;
+	if (seq > bridge->next) {
+		kept.seq = seq;
+		kept.tape = *tape;
+		error = wb_vector_push(&bridge->held, &kept);
+		if (error == 0) {
+			bind_tape_init(tape);
+		} else {
+			/* One that cannot be kept would leave a gap: the bridge ends. */
+			view_ports_drop_tape(remotes->ports, tape);
+			remote_bridge_erase(remotes, bridge);
+		}
+
+		wb_mutex_unlock(&remotes->lock);
+		if (error != 0)
+			remote_bridge_send(remotes, openers, number, peer, NULL);
+		return 1;
+	}
+
+	/* Its turn: it goes, and then those that waited behind it. */
+	next = *tape;
+	bind_tape_init(tape);
+	found = 1;
+	while (found) {
+		number = bridge->number;
+		peer = bridge->peer;
+		bridge->next++;
+
+		wb_mutex_unlock(&remotes->lock);
+		remote_bridge_send(remotes, openers, number, peer, &next);
+		wb_mutex_lock(&remotes->lock);
+
+		/* The send may have ended the bridge; the table may have moved. */
+		found = 0;
+		bridge = remote_bridge_find(remotes, number, 0U);
+		if (bridge != NULL)
+			found = remote_bridge_take_held(bridge, bridge->next, &next);
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Succeeded: the end's messages went on. */
+	return 1;
+}
+
+/*
+ * Takes a parcel of a bridge from the window of another view (the page's own
+ * thread): its message goes out of the view's end of the bridge, to the port
+ * the bridge stands for; one that says the bridge ends ends it.  A parcel of a
+ * bridge the view does not have is answered with the end, so that the sender
+ * lets it go.
+ */
+static void
+remote_bridge_receive(
+	struct view_remotes *remotes,
+	uint64_t sender,
+	struct remote_up *up)
+{
+	struct view_openers *openers;
+	struct remote_bridge *bridge;
+	uint64_t end;
+	int known;
+
+	/* The bridge, if the view has it, and only from the window at its other side. */
+	openers = view_instance_of(remotes->view)->openers;
+	known = 0;
+	end = 0U;
+	wb_mutex_lock(&remotes->lock);
+
+	bridge = remote_bridge_find(remotes, up->port, 0U);
+	if (bridge != NULL) {
+		known = 1;
+		if (bridge->peer == sender)
+			end = bridge->end;
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* An unknown one is told it is gone; a parcel that says so itself is not answered. */
+	if (!known) {
+		if (!up->nobody)
+			remote_bridge_send(remotes, openers, up->port, sender, NULL);
+		return;
+	}
+
+	/* Another window's parcel is not this bridge's. */
+	if (end == 0U)
+		return;
+
+	/* The end of the bridge. */
+	if (up->nobody) {
+		remote_bridge_drop(remotes, up->port);
+		return;
+	}
+
+	/* The message, its ports bridged back, out of the view's end. */
+	remote_bridge_adopt(remotes, sender, &up->tape);
+	wb_mutex_lock(&remotes->lock);
+
+	(void)view_ports_send(remotes->ports, end, &up->tape);
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Whether a bridge still has messages to send over: held for their turn, or in the queue (the frames' lock held). */
+static int
+remote_bridge_waits(
+	struct view_remotes *remotes,
+	const struct remote_bridge *bridge)
+{
+	const struct remote_up *up;
+	size_t index;
+
+	/* Those kept for their turn. */
+	if (bridge->held.count != 0U)
+		return 1;
+
+	/* Those the queue holds for its end. */
+	for (index = 0; index < remotes->up.count; index++) {
+		up = wb_vector_at(&remotes->up, index);
+		if (up->kind == REMOTE_UP_PORT && up->port == bridge->end)
+			return 1;
+	}
+
+	/* Succeeded: nothing waits. */
+	return 0;
+}
+
+/* Wakes the page's own thread to look at the bridges, when the view has any (the frames' lock held). */
+static void
+remote_bridges_ring(
+	struct view_remotes *remotes)
+{
+	/* A port closed may have been the other end of a bridge's. */
+	if (remotes->bridges.count != 0U)
+		view_frames_ring(remotes->frames, NULL);
+}
+
 /*
  * Delivers an entry of the queue for a message port's end (the thread that
  * runs the window, the agent held): to the window the end is at home in,
- * or, when the end moved on, to its home now.
+ * or, when the end moved on, to its home now; a bridge's end sends it on to
+ * the other view.
  */
 static void
 remote_deliver_port(
@@ -4935,6 +5546,12 @@ remote_deliver_port(
 	struct vm_cover cover;
 	vm_value kept_realm;
 	size_t mark;
+	int bridged;
+
+	/* A bridge's end has no home here: what it receives goes to the other view (the page's own thread has it). */
+	bridged = remote_bridge_forward(remotes, up->port, up->seq, &up->tape);
+	if (bridged)
+		return;
 
 	/* The end's home, under the lock. */
 	wb_mutex_lock(&remotes->lock);
@@ -5438,6 +6055,7 @@ remote_drop_tape(
 	wb_mutex_lock(&remotes->lock);
 
 	view_ports_drop_tape(remotes->ports, tape);
+	remote_bridges_ring(remotes);
 
 	wb_mutex_unlock(&remotes->lock);
 }
@@ -9901,9 +10519,9 @@ remote_strdup(
 }
 
 /*
- * postMessage of a top-level window to the window of another view: the message, which carries no message port, is queued
- * in that window's row of the registry (the tape is the callee's, released on either outcome).  Reports 0, ENOENT (no
- * such window for the sender), ENOBUFS (its queue is full) or ENOMEM.
+ * postMessage of a top-level window to the window of another view: the message is queued in that window's row of the
+ * registry, each message port it carries bridged to it (the tape is the callee's, released on either outcome).  Reports
+ * 0, ENOENT (no such window for the sender), ENOBUFS (its queue is full) or ENOMEM.
  */
 static int
 remote_opener_post(
@@ -9918,11 +10536,15 @@ remote_opener_post(
 	struct remote_up *up;
 	struct opener_parcel parcel;
 	uint64_t bytes;
+	uint64_t *made;
+	size_t count;
+	size_t index;
 	int error;
 
 	/* Only the view's own top-level window reaches the windows of other views. */
 	openers = view_openers_for(remotes->view, from);
 	if (openers == NULL) {
+		remote_drop_tape(remotes, tape);
 		bind_tape_release(tape);
 		bind_tape_init(tape);
 		return ENOENT;
@@ -9931,6 +10553,7 @@ remote_opener_post(
 	/* The message, as the queue keeps it: the tape is its own from now on. */
 	up = calloc(1, sizeof(*up));
 	if (up == NULL) {
+		remote_drop_tape(remotes, tape);
 		bind_tape_release(tape);
 		bind_tape_init(tape);
 		return ENOMEM;
@@ -9942,13 +10565,25 @@ remote_opener_post(
 	/* The sender's origin, and the one the message may go to. */
 	up->origin = remote_strdup(origin, strlen(origin));
 	if (up->origin == NULL) {
-		remote_opener_free(up);
+		remote_up_discard(remotes, up);
+		free(up);
 		return ENOMEM;
 	}
 	up->target_origin = remote_strdup(target_origin, strlen(target_origin));
 	if (up->target_origin == NULL) {
-		remote_opener_free(up);
+		remote_up_discard(remotes, up);
+		free(up);
 		return ENOMEM;
+	}
+
+	/* The ports it carries are bridged to the window; the bridges' numbers are kept in case it does not go. */
+	error = remote_bridge_tape(remotes, openers, number, &up->tape, &made, &count);
+	if (error != 0) {
+		remote_opener_free(up);
+		if (error != ENOSPC)
+			return error;
+		bind_console(from, BIND_CONSOLE_ERROR, "A message to another window was dropped: it has too many message ports.");
+		return 0;
 	}
 
 	/* What the registry counts of it against the window's queue. */
@@ -9965,8 +10600,15 @@ remote_opener_post(
 
 	/* The registry owns the payload now, whether it takes it or not. */
 	error = opener_post(openers, remotes->frames, number, &parcel);
-	if (error != 0)
+	if (error != 0) {
+		for (index = 0; index < count; index++) {
+			if (made[index] != 0U)
+				remote_bridge_drop(remotes, made[index]);
+		}
+		free(made);
 		return error;
+	}
+	free(made);
 
 	/* Succeeded: the message is queued for the window. */
 	return 0;
@@ -10220,17 +10862,167 @@ size_t
 view_remotes_bridges_count(
 	struct view_frames *frames)
 {
-	/* None yet. */
-	(void)frames;
-	return 0;
+	struct view_remotes *remotes;
+	size_t count;
+
+	/* The table's size, under the lock. */
+	remotes = view_frames_remotes(frames);
+	if (remotes == NULL)
+		return 0;
+	wb_mutex_lock(&remotes->lock);
+
+	count = remotes->bridges.count;
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Succeeded: the count. */
+	return count;
 }
 
-/* Runs one parcel of the registry as a task of the page. */
+/* Ends the bridges whose page's end closed. */
+void
+view_remotes_bridges_round(
+	struct view_frames *frames)
+{
+	struct view_remotes *remotes;
+	struct view_openers *openers;
+	struct remote_bridge *bridge;
+	struct remote_ended told;
+	struct remote_ended *ended;
+	struct wb_vector gone;
+	size_t index;
+	int open;
+	int waits;
+	int error;
+
+	/* The rows whose other end is closed and that have nothing left to send over. */
+	remotes = view_frames_remotes(frames);
+	if (remotes == NULL)
+		return;
+	wb_vector_init(&gone, sizeof(struct remote_ended));
+	wb_mutex_lock(&remotes->lock);
+
+	index = 0;
+	while (index < remotes->bridges.count) {
+		bridge = wb_vector_at(&remotes->bridges, index);
+		open = view_ports_open_end(remotes->ports, bridge->end ^ 1U);
+		waits = 1;
+		if (!open)
+			waits = remote_bridge_waits(remotes, bridge);
+		if (waits) {
+			index++;
+			continue;
+		}
+
+		/* One that cannot be noted stays for the next round. */
+		told.number = bridge->number;
+		told.peer = bridge->peer;
+		error = wb_vector_push(&gone, &told);
+		if (error != 0) {
+			index++;
+			continue;
+		}
+
+		/* The last row takes this one's place. */
+		remote_bridge_erase(remotes, bridge);
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* The other sides are told, without the lock (the registry comes first in the order of the locks). */
+	if (gone.count != 0U) {
+		openers = view_instance_of(remotes->view)->openers;
+		for (index = 0; index < gone.count; index++) {
+			ended = wb_vector_at(&gone, index);
+			remote_bridge_send(remotes, openers, ended->number, ended->peer, NULL);
+		}
+	}
+	wb_vector_release(&gone);
+}
+
+/* Sends what waits for the view's bridges and ends them: the window goes. */
+void
+view_remotes_bridges_end(
+	struct view_frames *frames)
+{
+	struct view_remotes *remotes;
+	struct view_openers *openers;
+	struct remote_bridge *bridge;
+	struct remote_up *up;
+	struct remote_up taken;
+	struct bind_tape tape;
+	uint64_t number;
+	uint64_t peer;
+	size_t index;
+	int found;
+	int has_held;
+
+	/* The messages the queue holds for the bridges' ends go first, in order. */
+	remotes = view_frames_remotes(frames);
+	if (remotes == NULL)
+		return;
+	found = 1;
+	while (found) {
+		found = 0;
+		wb_mutex_lock(&remotes->lock);
+
+		for (index = 0; index < remotes->up.count; index++) {
+			up = wb_vector_at(&remotes->up, index);
+			if (up->kind != REMOTE_UP_PORT)
+				continue;
+			bridge = remote_bridge_find(remotes, 0U, up->port);
+			if (bridge == NULL)
+				continue;
+			taken = *up;
+			memmove(up, up + 1, (remotes->up.count - index - 1U) * sizeof(*up));
+			remotes->up.count--;
+			found = 1;
+			break;
+		}
+
+		wb_mutex_unlock(&remotes->lock);
+		if (found) {
+			(void)remote_bridge_forward(remotes, taken.port, taken.seq, &taken.tape);
+			remote_up_discard(remotes, &taken);
+		}
+	}
+
+	/* Then what still waits for its turn, lowest first, and the end of each bridge. */
+	openers = view_instance_of(remotes->view)->openers;
+	found = 1;
+	while (found) {
+		found = 0;
+		has_held = 0;
+		wb_mutex_lock(&remotes->lock);
+
+		if (remotes->bridges.count != 0U) {
+			found = 1;
+			bridge = wb_vector_at(&remotes->bridges, 0U);
+			number = bridge->number;
+			peer = bridge->peer;
+			has_held = remote_bridge_take_held(bridge, 0, &tape);
+			if (!has_held)
+				remote_bridge_erase(remotes, bridge);
+		}
+
+		wb_mutex_unlock(&remotes->lock);
+		if (!found)
+			break;
+		if (has_held)
+			remote_bridge_send(remotes, openers, number, peer, &tape);
+		else
+			remote_bridge_send(remotes, openers, number, peer, NULL);
+	}
+}
+
+/* Runs one parcel of the registry, a message or a navigation as a task of the page, a bridge's message without one. */
 void
 view_remotes_opener(
+	struct view_frames *frames,
 	struct page *page,
 	struct opener_parcel *parcel)
 {
+	struct view_remotes *remotes;
 	struct remote_up *up;
 	struct vm_agent *agent;
 	struct bind_remote_source source;
@@ -10239,6 +11031,15 @@ view_remotes_opener(
 	up = parcel->payload;
 	if (up == NULL)
 		return;
+
+	/* A bridge's message runs no script; the ports of a window's message get their bridges here before it is delivered. */
+	remotes = view_frames_remotes(frames);
+	if (parcel->kind == OPENER_PARCEL_PORT) {
+		remote_bridge_receive(remotes, parcel->sender, up);
+		return;
+	}
+	if (parcel->kind == OPENER_PARCEL_POST)
+		remote_bridge_adopt(remotes, parcel->sender, &up->tape);
 
 	/* The task of the page's window. */
 	agent = vm_heap_agent(page->heap);

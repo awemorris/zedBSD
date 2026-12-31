@@ -122,8 +122,14 @@ size_t view_remotes_count(struct view_remotes *remotes);
 /* Delivers what the frames ask of the documents a thread runs (runner: frames.c's, NULL for the page's own), the agent held. */
 void view_remotes_deliver(struct view_remotes *remotes, void *runner);
 
-/* Runs one parcel of the registry, a message or a navigation, as a task of the page. */
-void view_remotes_opener(struct page *page, struct opener_parcel *parcel);
+/* Runs one parcel of the registry, a message or a navigation as a task of the page, a bridge's message without one. */
+void view_remotes_opener(struct view_frames *frames, struct page *page, struct opener_parcel *parcel);
+
+/* Ends the bridges whose page's end closed. */
+void view_remotes_bridges_round(struct view_frames *frames);
+
+/* Sends what waits for the view's bridges and ends them: the window goes. */
+void view_remotes_bridges_end(struct view_frames *frames);
 
 /* How many bridges to other views' message ports the view has (from any thread). */
 size_t view_remotes_bridges_count(struct view_frames *frames);
