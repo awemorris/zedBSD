@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks CSS transitions of rotate, clip-path, shape-outside and
 # backdrop-filter against the values Chromium 156 gives: the values at the
-# middle of the time and the pairs that only change at once, a clip-path
+# middle of the time and the pairs that only change at once, clip-path's url()
+# and offset-path's shapes in transitions that allow the discrete values, a clip-path
 # circle half way on the screen (software and Vulkan), the shared values a
 # long clip-path transition of many boxes leaves behind, and the events.
 # Last line: browser-transition-shapes-host-test: PASS or FAIL.
@@ -166,6 +167,27 @@ TT 63 text-size-adjust 100% [text-size-adjust]
 TT 64 container-name b []
 WANT
 
+# clip-path between a url() and a shape, and offset-path between shapes that do
+# not pair: at 40% and 60% of a transition that allows the discrete values the
+# first and the second, at once in one that does not; two circles mix.
+cat > "$work/discrete.html" <<'HTML'
+<!doctype html><meta charset=utf-8><body><script>
+const R=[['clip-path','url("#a")','ellipse(10px 20px at 0px 0px)',40,'allow-discrete'],['clip-path','url("#a")','ellipse(10px 20px at 0px 0px)',60,'allow-discrete'],['clip-path','url("#a")','ellipse(10px 20px at 0px 0px)',40,'normal'],['offset-path','circle(10px)','inset(20px)',40,'allow-discrete'],['offset-path','circle(10px)','inset(20px)',60,'allow-discrete'],['offset-path','circle(10px)','inset(20px)',40,'normal'],['offset-path','circle(10px)','none',40,'allow-discrete'],['offset-path','circle(10px)','circle(20px)',25,'normal']];
+R.forEach(([p,a,b,t,behavior],i)=>{const e=document.createElement('div');e.style.cssText='transition:'+p+' 100s linear -'+t+'s '+behavior;e.style.setProperty(p,a);document.body.append(e);getComputedStyle(e).getPropertyValue(p);e.style.setProperty(p,b);
+console.log('TT '+i+' '+p+' '+getComputedStyle(e).getPropertyValue(p).replace(/url\("[^"]*#/g,'url("#')+' ['+e.getAnimations().map(x=>x.transitionProperty).join()+']')});
+</script><img src="slow.png?2" hidden>
+HTML
+cat > "$work/discrete.want" <<'WANT'
+TT 0 clip-path url("#a") [clip-path]
+TT 1 clip-path ellipse(10px 20px at 0px 0px) [clip-path]
+TT 2 clip-path ellipse(10px 20px at 0px 0px) []
+TT 3 offset-path circle(10px) [offset-path]
+TT 4 offset-path inset(20px) [offset-path]
+TT 5 offset-path inset(20px) []
+TT 6 offset-path circle(10px) [offset-path]
+TT 7 offset-path circle(12.5px) [offset-path]
+WANT
+
 # A circle of clip-path half way between nothing and 100px is a circle of 50px.
 cat > "$work/circle.html" <<'HTML'
 <!doctype html><meta charset=utf-8><style>body{margin:0;background:#fff}#a{width:200px;height:200px;background:#f00;clip-path:circle(0px at 100px 100px)}</style><div id=a></div>
@@ -296,6 +318,7 @@ page motion 15 16 20
 page motion2 0-16 42
 
 page events 0-3
+page discrete 0-7
 
 # The circle at its edge, one pixel inside and outside, drawn in software and by Vulkan.
 circle() {

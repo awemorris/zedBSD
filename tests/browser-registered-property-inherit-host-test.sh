@@ -4,7 +4,8 @@
 # value and from the CSS-wide keywords, as the registrations change with sheets,
 # the CSSOM, registerProperty, adopted sheets, shadow trees and the width of the
 # viewport.  Also checks that a frame made wider and narrower takes the initial
-# value of the @media that holds.
+# value of the @media that holds.  Checks the keywords and currentcolor in the
+# keyframes of animations of registered properties.
 # Last line: browser-registered-property-inherit-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-registered-property-inherit-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -147,6 +148,52 @@ cat > "$work/frame.want" <<'WANT'
 CHK wide a=20px c=9px|narrow a=20px c=3px|wide a=20px c=9px
 WANT
 check frame "$work/frame.html" "$work/frame.want" 1000
+
+# 4. The CSS-wide keywords and currentcolor in the keyframes of @keyframes and of element.animate, halfway, as the parent's value,
+# the parent's color and the registration change.  On the root, which has no parent, inherit is the initial value.
+cat > "$work/keyframes.html" <<'HTML'
+<!DOCTYPE html><meta charset=utf-8>
+<style>
+@property --k{syntax:"<length>";inherits:false;initial-value:10px}
+@property --h{syntax:"<length>";inherits:true;initial-value:10px}
+@property --c{syntax:"<color>";inherits:false;initial-value:black}
+@keyframes ki{from{--k:inherit}to{--k:300px}}
+@keyframes kn{from{--k:initial}to{--k:300px}}
+@keyframes ku{from{--k:unset}to{--k:300px}}
+@keyframes hu{from{--h:unset}to{--h:300px}}
+@keyframes cc{from{--c:currentcolor}to{--c:rgb(200,200,200)}}
+@keyframes col{from{color:rgb(0,0,0)}to{color:rgb(40,40,40)}}
+:root{animation:ki 100s -50s linear paused}
+#o{--k:100px;--h:100px;color:rgb(100,100,100)}
+#i{animation:ki 100s -50s linear paused}
+#n{animation:kn 100s -50s linear paused}
+#u{animation:ku 100s -50s linear paused}
+#h{animation:hu 100s -50s linear paused}
+#c{animation:cc 100s -50s linear paused}
+#a{animation:col 100s -50s linear paused,cc 100s -50s linear paused}
+</style>
+<div id=o><div id=i><b id=s></b></div><div id=n></div><div id=u></div><div id=h></div><div id=c></div><div id=a></div><div id=j></div></div>
+<script>
+var m=j.animate([{'--k':'inherit','--c':'currentColor'},{'--k':'300px','--c':'rgb(200, 200, 200)'}],{duration:1000});
+m.currentTime=500;m.pause();
+function V(e,n){return getComputedStyle(e).getPropertyValue(n)}
+function all(t){console.log('CHK',t,'root='+V(document.documentElement,'--k'),'i='+V(i,'--k'),'s='+V(s,'--k'),'n='+V(n,'--k'),'u='+V(u,'--k'),'h='+V(h,'--h'),
+'c='+V(c,'--c'),'a='+V(a,'--c'),'j='+V(j,'--k')+','+V(j,'--c'))}
+all('first');
+o.style.setProperty('--k','200px');o.style.setProperty('--h','200px');all('parent');
+o.style.color='rgb(50,50,50)';all('color');
+var t=document.createElement('style');t.textContent='@property --k{syntax:"<length>";inherits:false;initial-value:20px}';document.head.append(t);all('initial');
+t.textContent='@property --k{syntax:"<length>";inherits:true;initial-value:20px}';all('inherits');
+</script>
+HTML
+cat > "$work/keyframes.want" <<'WANT'
+CHK first root=155px i=200px s=10px n=155px u=155px h=200px c=rgb(150, 150, 150) a=rgb(110, 110, 110) j=200px,rgb(150, 150, 150)
+CHK parent root=155px i=250px s=10px n=155px u=155px h=250px c=rgb(150, 150, 150) a=rgb(110, 110, 110) j=250px,rgb(150, 150, 150)
+CHK color root=155px i=250px s=10px n=155px u=155px h=250px c=rgb(125, 125, 125) a=rgb(110, 110, 110) j=250px,rgb(125, 125, 125)
+CHK initial root=160px i=250px s=20px n=160px u=160px h=250px c=rgb(125, 125, 125) a=rgb(110, 110, 110) j=250px,rgb(125, 125, 125)
+CHK inherits root=160px i=250px s=250px n=160px u=250px h=250px c=rgb(125, 125, 125) a=rgb(110, 110, 110) j=250px,rgb(125, 125, 125)
+WANT
+check keyframes "$work/keyframes.html" "$work/keyframes.want" 1000
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"

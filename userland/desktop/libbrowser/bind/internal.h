@@ -1019,6 +1019,8 @@ struct bind_window {
 	struct vm_cell *canvas_hook;
 	/* Whether a WebGL context drew since the last rendering update (bind/webgl.c). */
 	int webgl_noted;
+	/* A WebGL context of this window's was lost with its device: the window is given no more (bind/webgl-loss.c). */
+	int webgl_refused;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
@@ -1757,6 +1759,7 @@ void bind_session_note_url(struct bind_window *window, const char *url);
 
 /* AbortSignal's state and natives (abort.c). */
 int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
+int bind_custom_registry_install(struct vm_realm *realm, struct vm_object *natives);
 struct bind_abort *bind_abort_of(struct vm_realm *realm, vm_value value);
 int bind_abort_watch(struct vm_heap *heap, struct bind_abort *state, struct bind_listeners *listeners);
 void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *listeners);

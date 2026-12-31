@@ -298,7 +298,10 @@ when there is no display node or no compositor binary, when the greeter fails
 six times in a row, or when failing greeters have kept the screen from the
 console for 90 seconds. A greeter has failed when it exits before it reports
 ready, or exits with an error or a signal within 20 seconds of starting.
-Serial and SSH logins are not affected. Any other value is an error.
+Serial and SSH logins are not affected. devfs also reads it: with `graphical`
+the input event nodes (`/dev/input/event*`) are mode `0600`, root's alone, from
+the start; otherwise they are `0640`, group `wheel`. Any other value is an
+error.
 
 **`kmsg.debug=NAME[,NAME...]`.** Which diagnostic records the console draws.
 A diagnostic record tells how a driver or the kernel went about its work: the

@@ -28,6 +28,16 @@
 #include <stdint.h>
 
 /*
+ * A buffer binding the shaders of a pipeline need to be at least so large,
+ * because its layout sets no minimum.  A dispatch or a draw checks the group
+ * set at group, at the binding's place in it.
+ */
+struct webgpu_requirement {
+	uint32_t group, place;
+	uint64_t least;
+};
+
+/*
  * A GPUComputePipeline.  It holds its layout.  The backend reads the stage's
  * words while it makes the pipeline; after that they are freed, entry and
  * validated are NULL and only needs, bindings, size and shared stay.
@@ -37,6 +47,8 @@ struct webgpu_compute_pipeline {
 	struct webgpu_pipeline_layout *layout;
 	struct webgpu_stage stage;
 	struct webgpu_form *form;	/* the shape of its descriptors; NULL until it is made */
+	struct webgpu_requirement *requirements;	/* by group and place */
+	uint32_t requirement_count;
 	uint8_t automatic;	/* its layout is its own default one */
 };
 

@@ -49,9 +49,11 @@ tests/browser-webgpu-run-host-test.c
 tests/browser-webgpu-run-submit-cases.c
 tests/browser-webgpu-run-thread-cases.c
 tests/browser-webgpu-run-sets-cases.c
+$directory/webgpu/binder.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
+$directory/webgpu/compute-pass.c
 $directory/webgpu/compute-pipeline.c
 $directory/webgpu/layout-default.c
 $directory/webgpu/stage.c
