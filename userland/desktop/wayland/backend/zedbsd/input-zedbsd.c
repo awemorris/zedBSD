@@ -15,7 +15,9 @@
  * sessiond answers one line: OK with the node's descriptor (SCM_RIGHTS),
  * or FAIL errno (FAIL EPERM when the compositor does not hold the seat).
  * Only the compositor's threads ask (the devices' thread and the finding's),
- * one request and its answer at a time under seat_lock, and the answer is
+ * one request and its answer at a time under seat_lock (a node whose
+ * descriptor still reads is not asked for again: the devices' thread and a
+ * finding may both see a new node), and the answer is
  * waited for without a time limit: sessiond answers once its loop runs
  * again, and the socket's end or the cancel ends the wait.  sessiond keeps
  * the nodes root's and opens them itself, so a node is read at once and its
@@ -50,6 +52,7 @@ static void probe_device(struct kl_backend *backend, const char *path, unsigned 
 static int open_node(struct kl_backend *backend, unsigned events_heard, unsigned ask, const char *path, unsigned long node, int *descriptor, struct kl_backend_input_caps *capabilities);
 static int seat_socket(const struct kl_backend *backend);
 static int seat_open(struct kl_backend *backend, unsigned long node, int *descriptor);
+static int seat_node_read(struct kl_backend *backend, unsigned long node);
 static int seat_ask(struct kl_backend *backend, int socket, const char *request, int *descriptor);
 static int seat_answer(struct kl_backend *backend, int socket, char *answer, size_t size, int *descriptor);
 static int find_known(const struct kl_backend_input_find *find, const char *path);
@@ -401,7 +404,14 @@ kl_backend_input_close(
 	struct kl_backend *backend,
 	int descriptor)
 {
-	(void)backend;
+	unsigned node;
+	int held;
+
+	/* A node the session manager gave with this descriptor is read no more. */
+	for (node = 0U; backend != NULL && node < KL_BACKEND_INPUT_SEAT_NODES; node++) {
+		held = descriptor + 1;
+		(void)__atomic_compare_exchange_n(&backend->seat_held[node], &held, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	}
 
 	/* Releases the node's descriptor. */
 	close(descriptor);
@@ -553,7 +563,7 @@ open_node(
 	/* Reads the bits that determine the device's role. */
 	error = read_capabilities(opened, capabilities);
 	if (error != 0) {
-		close(opened);
+		kl_backend_input_close(backend, opened);
 		return error;
 	}
 
@@ -649,6 +659,7 @@ seat_open(
 	char request[INPUT_SEAT_LINE];
 	int socket;
 	int error;
+	int read;
 
 	/* The request's line. */
 	socket = seat_socket(backend);
@@ -660,8 +671,16 @@ seat_open(
 
 	/* Nothing is asked on a socket given up. */
 	error = EPIPE;
-	if (!backend->seat_gone)
-		error = seat_ask(backend, socket, request, descriptor);
+	if (!backend->seat_gone) {
+		read = seat_node_read(backend, node);
+		error = EEXIST;
+		if (!read)
+			error = seat_ask(backend, socket, request, descriptor);
+	}
+
+	/* The node is read through this descriptor from now on. */
+	if (error == 0 && node < KL_BACKEND_INPUT_SEAT_NODES)
+		__atomic_store_n(&backend->seat_held[node], *descriptor + 1, __ATOMIC_RELEASE);
 
 	/* Lets the next request use the seat's socket. */
 	if (backend->seat_lock_ready)
@@ -674,6 +693,39 @@ seat_open(
 
 	/* Succeeded: the caller owns the descriptor. */
 	return 0;
+}
+
+/*
+ * Tells whether the descriptor the session manager gave for eventN still
+ * reads it: one whose device went, or that another open ended, reports so
+ * to poll.  Called under seat_lock.
+ */
+static int
+seat_node_read(
+	struct kl_backend *backend,
+	unsigned long node)
+{
+	struct pollfd entry;
+	int held;
+	int ready;
+
+	/* A node not kept track of, or not given. */
+	if (node >= KL_BACKEND_INPUT_SEAT_NODES)
+		return 0;
+	held = __atomic_load_n(&backend->seat_held[node], __ATOMIC_ACQUIRE);
+	if (held == 0)
+		return 0;
+
+	/* The descriptor's end, when it has one. */
+	entry.fd = held - 1;
+	entry.events = 0;
+	entry.revents = 0;
+	ready = poll(&entry, 1U, 0);
+	if (ready > 0 && (entry.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+		return 0;
+
+	/* Succeeded: it still reads. */
+	return 1;
 }
 
 /*

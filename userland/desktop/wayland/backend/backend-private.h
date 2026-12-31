@@ -39,6 +39,9 @@
  */
 #define KL_BACKEND_INPUT_REFUSED_WORDS	4U
 
+/* The evdev nodes whose descriptor from the session manager is kept track of: the same N. */
+#define KL_BACKEND_INPUT_SEAT_NODES	(64U * KL_BACKEND_INPUT_REFUSED_WORDS)
+
 /*
  * The compositor's backend.
  *
@@ -188,6 +191,13 @@ struct kl_backend {
 	pthread_mutex_t seat_lock;
 	unsigned seat_lock_ready;
 	unsigned seat_gone;
+	/*
+	 * For eventN, one more than the descriptor the session manager gave and
+	 * still open, or 0: a node still read is not asked for again, since the
+	 * later open would end the earlier one.  Read and written atomically
+	 * (the close does not wait for seat_lock).
+	 */
+	int seat_held[KL_BACKEND_INPUT_SEAT_NODES];
 };
 
 /*
