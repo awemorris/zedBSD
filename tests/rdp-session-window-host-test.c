@@ -1,0 +1,546 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Works one Remote Desktop connection window on the host: the window's own
+ * source with the compositor's side, the cards and the session stood in for,
+ * given keys as a user would give them, and what it sent to the server and
+ * asked of the compositor read back.
+ *
+ *   rdp-session-window-host-test
+ */
+
+#include "userland/desktop/rdp/session-window.c"
+
+#include <assert.h>
+#include <stdio.h>
+
+#define SCREEN_WIDTH	1920U
+#define SCREEN_HEIGHT	1080U
+
+#define KEY_A		30U
+#define KEY_ALT		56U
+#define KEY_RIGHT_ALT	100U
+#define KEY_CTRL	29U
+#define KEY_RIGHT_CTRL	97U
+#define KEY_SHIFT	42U
+#define KEY_HOME	102U
+#define KEY_PAGE_UP	104U
+#define KEY_END		107U
+#define KEY_PAGE_DOWN	109U
+#define KEY_DELETE	111U
+
+/* One key sent to the server. */
+struct sent_key {
+	uint16_t scancode;
+	uint16_t flags;
+};
+
+/* What the stand-ins saw, and what they answer. */
+static struct {
+	/* The window. */
+	int fullscreen;			/* What the compositor last configured. */
+	unsigned fullscreen_asked;	/* How many times the window asked for a change. */
+	int fullscreen_wanted;		/* The last change asked. */
+	uint32_t width;
+	uint32_t height;
+	unsigned closed;
+
+	/* The menu. */
+	int menu_error;
+	unsigned menus;
+	size_t menu_count;
+	struct kl_menu_entry menu[4];
+	uint32_t action;		/* The last action whose state was set. */
+	unsigned action_state;
+	unsigned action_states;
+
+	/* The session. */
+	int start_error;
+	unsigned started;
+	unsigned stopped;
+	unsigned cancelled;
+	unsigned resizes;
+	uint32_t resize_width;
+	uint32_t resize_height;
+	int framed;			/* The server's picture has come. */
+	struct sent_key keys[64];
+	unsigned key_count;
+} seen;
+
+static char window_storage;
+static char session_storage;
+static struct rdp_app app;
+static struct rdp_session_window *current;
+static int failures;
+
+struct kl_ui *
+kl_ui_create(void)
+{
+	static char ui_storage;
+
+	return (struct kl_ui *)&ui_storage;
+}
+
+void
+kl_ui_destroy(struct kl_ui *ui)
+{
+	(void)ui;
+}
+
+int
+kl_ui_window_input(struct kl_ui *ui, const struct kl_window_event *event)
+{
+	(void)ui;
+	(void)event;
+	return 0;
+}
+
+void
+kl_ui_window_text(struct kl_ui *ui, struct kl_window *window)
+{
+	(void)ui;
+	(void)window;
+}
+
+int
+kl_canvas_init(struct kl_canvas *canvas, uint32_t *pixels, size_t stride, int width, int height)
+{
+	(void)canvas;
+	(void)pixels;
+	(void)stride;
+	(void)width;
+	(void)height;
+	return 0;
+}
+
+void
+kl_canvas_release(struct kl_canvas *canvas)
+{
+	(void)canvas;
+}
+
+const struct kl_theme *
+kl_theme_default(void)
+{
+	return NULL;
+}
+
+const char *
+kl_tr(const char *english)
+{
+	return english;
+}
+
+struct kl_window *
+kl_app_window_create(struct kl_app *kl, const struct kl_window_options *options)
+{
+	(void)kl;
+	(void)options;
+	return (struct kl_window *)&window_storage;
+}
+
+void
+kl_window_close(struct kl_window *window)
+{
+	(void)window;
+	seen.closed++;
+}
+
+int
+kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height)
+{
+	(void)window;
+	*width = seen.width;
+	*height = seen.height;
+	return 0;
+}
+
+int
+kl_window_present(struct kl_window *window, const uint32_t *pixels, size_t stride)
+{
+	(void)window;
+	(void)pixels;
+	(void)stride;
+	return 0;
+}
+
+void
+kl_window_text_input(struct kl_window *window, int enabled)
+{
+	(void)window;
+	(void)enabled;
+}
+
+void
+kl_window_set_fullscreen(struct kl_window *window, int fullscreen)
+{
+	(void)window;
+	seen.fullscreen_asked++;
+	seen.fullscreen_wanted = fullscreen;
+}
+
+int
+kl_window_fullscreen(const struct kl_window *window)
+{
+	(void)window;
+	return seen.fullscreen;
+}
+
+int
+kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count)
+{
+	(void)window;
+	seen.menus++;
+	if (seen.menu_error != 0)
+		return seen.menu_error;
+	assert(count <= sizeof(seen.menu) / sizeof(seen.menu[0]));
+	seen.menu_count = count;
+	memcpy(seen.menu, entries, count * sizeof(entries[0]));
+	return 0;
+}
+
+int
+kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned state)
+{
+	(void)window;
+	seen.action = action;
+	seen.action_state = state;
+	seen.action_states++;
+	return 0;
+}
+
+void
+session_view_show(struct session_view *view, struct kl_ui *ui, enum session_card card, uint64_t now_us)
+{
+	(void)ui;
+	view->card = card;
+	view->shown_us = now_us;
+}
+
+enum session_action
+session_view_draw(struct session_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us)
+{
+	(void)view;
+	(void)ui;
+	(void)style;
+	(void)width;
+	(void)height;
+	(void)now_us;
+	return SESSION_ACTION_NONE;
+}
+
+enum session_action
+session_view_key(const struct session_view *view, uint32_t key, int repeated, uint64_t now_us)
+{
+	(void)view;
+	(void)key;
+	(void)repeated;
+	(void)now_us;
+	return SESSION_ACTION_NONE;
+}
+
+int
+session_view_holds(const struct session_view *view, uint32_t key, int repeated, uint64_t now_us)
+{
+	(void)view;
+	(void)key;
+	(void)repeated;
+	(void)now_us;
+	return 0;
+}
+
+void
+session_view_wipe(struct session_view *view)
+{
+	(void)view;
+}
+
+int
+rdp_app_session_start(struct kl_app *kl, struct kl_window *window, const struct rdp_app_target *target, struct rdp_app_session **out)
+{
+	(void)kl;
+	(void)window;
+	(void)target;
+	if (seen.start_error != 0)
+		return seen.start_error;
+	seen.started++;
+	*out = (struct rdp_app_session *)&session_storage;
+	return 0;
+}
+
+void
+rdp_app_session_stop(struct rdp_app_session *session)
+{
+	(void)session;
+	seen.stopped++;
+}
+
+void
+rdp_app_session_cancel(struct rdp_app_session *session)
+{
+	(void)session;
+	seen.cancelled++;
+}
+
+int
+rdp_app_session_end(struct rdp_app_session *session, struct rdp_app_end *end)
+{
+	(void)session;
+	memset(end, 0, sizeof(*end));
+	return 0;
+}
+
+int
+rdp_app_session_connected(struct rdp_app_session *session)
+{
+	(void)session;
+	return 0;
+}
+
+void
+rdp_app_session_send_key(struct rdp_app_session *session, uint16_t scancode, uint16_t flags)
+{
+	(void)session;
+	assert(seen.key_count < sizeof(seen.keys) / sizeof(seen.keys[0]));
+	seen.keys[seen.key_count].scancode = scancode;
+	seen.keys[seen.key_count].flags = flags;
+	seen.key_count++;
+}
+
+void
+rdp_app_session_send_mouse(struct rdp_app_session *session, uint16_t flags, uint16_t x, uint16_t y)
+{
+	(void)session;
+	(void)flags;
+	(void)x;
+	(void)y;
+}
+
+void
+rdp_app_session_request_resize(struct rdp_app_session *session, uint32_t width, uint32_t height)
+{
+	(void)session;
+	seen.resizes++;
+	seen.resize_width = width;
+	seen.resize_height = height;
+}
+
+int
+rdp_app_session_copy_frame(struct rdp_app_session *session, uint32_t *pixels, uint32_t width, uint32_t height)
+{
+	(void)session;
+	(void)pixels;
+	(void)width;
+	(void)height;
+	return 0;
+}
+
+int
+rdp_app_session_frame_size(struct rdp_app_session *session, uint32_t *width, uint32_t *height)
+{
+	(void)session;
+	(void)width;
+	(void)height;
+	return seen.framed;
+}
+
+int
+rdp_store_known_load(const char *folder, const char *host, uint16_t port, char *fingerprint, size_t size)
+{
+	(void)folder;
+	(void)host;
+	(void)port;
+	(void)size;
+	fingerprint[0] = '\0';
+	return 0;
+}
+
+int
+rdp_store_known_save(const char *folder, const char *host, uint16_t port, const char *fingerprint)
+{
+	(void)folder;
+	(void)host;
+	(void)port;
+	(void)fingerprint;
+	return 0;
+}
+
+void
+OPENSSL_cleanse(void *memory, size_t length)
+{
+	memset(memory, 0, length);
+}
+
+/* Records a check that did not hold. */
+static void
+check(int ok, const char *what)
+{
+	if (ok)
+		return;
+	printf("FAIL: %s\n", what);
+	failures++;
+}
+
+/* Opens a window for a computer, with a password or without (the sign-in card). */
+static void
+window_open(const char *password)
+{
+	struct rdp_host_entry target;
+	int error;
+
+	memset(&target, 0, sizeof(target));
+	(void)snprintf(target.name, sizeof(target.name), "desk");
+	(void)snprintf(target.host_name, sizeof(target.host_name), "desk.example");
+	(void)snprintf(target.password, sizeof(target.password), "%s", password);
+	target.port = 3389U;
+	target.width = 1280U;
+	target.height = 720U;
+	error = rdp_session_window_open(&app, &target);
+	assert(error == 0);
+	current = rdp_session_window_of(&app, (struct kl_window *)&window_storage);
+	assert(current != NULL);
+}
+
+/* Frees the window's record. */
+static void
+window_free(void)
+{
+	session_free(current);
+	current = NULL;
+}
+
+/* Starts again with nothing seen and no window. */
+static void
+reset(void)
+{
+	memset(&seen, 0, sizeof(seen));
+	seen.width = 1280U;
+	seen.height = 720U;
+}
+
+/* The server's first frame arrives. */
+static void
+picture_come(void)
+{
+	seen.framed = 1;
+	rdp_session_window_post(&app, RDP_APP_POST_FRAME, &session_storage);
+}
+
+/* Gives the window one input. */
+static void
+input(unsigned kind, uint32_t code, int pressed, int repeated)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = kind;
+	event.code = code;
+	event.pressed = pressed;
+	event.repeated = repeated;
+	rdp_session_window_event(current, &event);
+}
+
+/* Presses a key. */
+static void
+down(uint32_t key)
+{
+	input(KL_WINDOW_KEY, key, 1, 0);
+}
+
+/* A held key repeats. */
+static void
+repeat(uint32_t key)
+{
+	input(KL_WINDOW_KEY, key, 1, 1);
+}
+
+/* Releases a key. */
+static void
+up(uint32_t key)
+{
+	input(KL_WINDOW_KEY, key, 0, 0);
+}
+
+/* Compares what was sent with a list of count keys, and forgets it. */
+static void
+check_sent(const struct sent_key *want, unsigned count, const char *what)
+{
+	unsigned index;
+	int same;
+
+	same = 1;
+	if (seen.key_count != count)
+		same = 0;
+	for (index = 0U; same && index < count; index++) {
+		if (seen.keys[index].scancode != want[index].scancode || seen.keys[index].flags != want[index].flags)
+			same = 0;
+	}
+	if (!same) {
+		printf("FAIL: %s: sent", what);
+		for (index = 0U; index < seen.key_count; index++)
+			printf(" %02x/%x", seen.keys[index].scancode, seen.keys[index].flags);
+		printf("\n");
+		failures++;
+	}
+	seen.key_count = 0U;
+}
+
+/* The keys as they are sent without any replacement. */
+static void
+test_keys(void)
+{
+	static const struct sent_key plain[] = { { 0x1EU, 0U }, { 0x1EU, 1U } };
+	static const struct sent_key held[] = { { 0x1DU, 0U }, { 0x1EU, 0U } };
+	static const struct sent_key released[] = { { 0x1EU, 1U }, { 0x1DU, 1U } };
+	static const struct sent_key repeated[] = { { 0x1EU, 0U }, { 0x1EU, 0U }, { 0x1EU, 1U } };
+
+	reset();
+	window_open("secret");
+	check(seen.started == 1U, "a window with a password connects");
+
+	/* A card takes no key to the server. */
+	down(KEY_A);
+	up(KEY_A);
+	check_sent(NULL, 0U, "a card sends nothing");
+
+	picture_come();
+	down(KEY_A);
+	up(KEY_A);
+	check_sent(plain, 2U, "a key goes and comes back");
+
+	/* A held key's repeats go as presses. */
+	down(KEY_A);
+	repeat(KEY_A);
+	up(KEY_A);
+	check_sent(repeated, 3U, "a repeat is sent again");
+
+	/* A key never sent is not released. */
+	up(KEY_A);
+	check_sent(NULL, 0U, "a release without a press is not sent");
+
+	/* Losing the keyboard releases what is held. */
+	down(KEY_CTRL);
+	down(KEY_A);
+	check_sent(held, 2U, "keys held");
+	input(KL_WINDOW_FOCUS, 0U, 0, 0);
+	check_sent(released, 2U, "focus lost releases them");
+	window_free();
+}
+
+int
+main(void)
+{
+	test_keys();
+
+	if (failures != 0) {
+		printf("rdp-session-window: FAIL (%d)\n", failures);
+		return 1;
+	}
+	printf("rdp-session-window: PASS\n");
+	return 0;
+}
