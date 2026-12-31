@@ -170,6 +170,7 @@ void sessiond_fds_close(struct sessiond_fds *fds);
 
 long long sessiond_milliseconds(void);
 int sessiond_session_run(struct sessiond *daemon, struct sessiond_account *account);
+void sessiond_session_left(void);
 void sessiond_seat_give(uid_t uid, gid_t gid, int keys);
 void sessiond_seat_restore(void);
 void sessiond_seat_keep_closed(void);

@@ -264,10 +264,13 @@ main(
 	sessiond_streak_clear(&streak);
 	recoveries = 0U;
 
+	/* A session a sessiond before this one left running holds the display: it ends first. */
+	sessiond_session_left();
+
 	/* The account /etc/keiland/autologin names is logged in once at boot; its Log Out brings the greeter. */
 	memset(&account, 0, sizeof(account));
 	error = main_autologin(&account);
-	if (error == 0) {
+	if (error == 0 && !sessiond_stopping) {
 		sessiond_log("SESSIOND AUTOLOGIN user=%s", account.passwd.pw_name);
 		syslog(LOG_NOTICE, "automatic login of %s", account.passwd.pw_name);
 		autologin_ms = sessiond_milliseconds();

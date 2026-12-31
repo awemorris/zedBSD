@@ -480,6 +480,9 @@ make_runtime_directories(
 
 	/* The mark of a desktop shown is this boot's to leave, not the last one's. */
 	(void)unlink(KERN_INIT_DESKTOP_SHOWN);
+
+	/* Nor is a session of the last boot: its process IDs are not this boot's. */
+	(void)unlink(KERN_SESSION_RUNNING);
 }
 
 /* Supports the load rcconf snapshot operation. */

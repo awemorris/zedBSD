@@ -40,6 +40,11 @@
  * confirmed gone, sessiond says how many are left and answers all the same,
  * so the machine stays usable.
  *
+ * While a session runs, its leader and user are kept in KERN_SESSION_RUNNING.
+ * A sessiond that finds the record at its start was preceded by one that
+ * ended without its session: that session still holds the display, so it is
+ * ended and swept before the login screen starts (sessiond_session_left).
+ *
  * The hand-over of the display: the script is given one end of a socket pair
  * as descriptor 3 and the option --control-fd=3 for the compositor (and its
  * seat socket as descriptor 4 with --seat-fd=4, on which sessiond opens the
@@ -99,13 +104,16 @@
 #include "fallback-rules.h"
 #include "runtime-dir.h"
 #include "sweep-rules.h"
+#include "userland/base/service/service-config.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -199,6 +207,10 @@ static int session_request(struct sessiond *daemon, struct sessiond_account *acc
     struct sessiond_confirm *confirm);
 static void session_logout(struct sessiond *daemon, int control);
 static void session_record(int type, pid_t pid, const char *user);
+static void session_running_write(pid_t leader, uid_t uid);
+static int session_running_read(pid_t *leader, uid_t *uid);
+static int session_leader_matches(pid_t leader, uid_t uid);
+static int session_leader_end(pid_t leader, uid_t uid);
 static int session_sweep(struct sessiond_account *account, pid_t leader);
 static int session_sweep_user(uid_t uid, pid_t leader);
 static pid_t session_sweep_start(uid_t uid, pid_t leader, int kill_now);
@@ -320,6 +332,9 @@ sessiond_session_run(
 	}
 	control = pair[0];
 	(void)fcntl(control, F_SETFD, FD_CLOEXEC);
+
+	/* For a sessiond that starts after this one ended without the session. */
+	session_running_write(child, account->passwd.pw_uid);
 
 	/* The login is on record while the session runs. */
 	session_record(USER_PROCESS, child, account->passwd.pw_name);
@@ -535,6 +550,7 @@ sessiond_session_run(
 	    daemon->session_crashed, daemon->session_locked, sessiond_milliseconds());
 	gone = session_sweep(account, child);
 	sessiond_log("SESSIOND SESSION swept at_ms=%lld gone=%d", sessiond_milliseconds(), gone);
+	(void)unlink(KERN_SESSION_RUNNING);
 
 	/* A Log Out's greeter has its input devices opened from here on. */
 	sessiond_seat_wait(0);
@@ -550,6 +566,65 @@ sessiond_session_run(
 
 	/* Succeeded: the session ran and ended. */
 	return 0;
+}
+
+/*
+ * Ends a session that a sessiond before this one left running, if one did:
+ * the record (KERN_SESSION_RUNNING) names its leader and its user.  Only a
+ * process that still is that leader (its own session and process group, and
+ * the user's) is signalled; the user's other processes are then ended as
+ * after a Log Out, root's excepted.  A sessiond told to stop meanwhile
+ * leaves the record for the next one.
+ */
+void
+sessiond_session_left(
+	void)
+{
+	pid_t leader;
+	uid_t uid;
+	int matched;
+	int ended;
+	int gone;
+	int error;
+
+	/* Without a record, no session was left running. */
+	error = session_running_read(&leader, &uid);
+	if (error == ENOENT)
+		return;
+	if (error != 0) {
+		sessiond_log("SESSIOND SESSION left-over record bad errno=%d", error);
+		(void)unlink(KERN_SESSION_RUNNING);
+		return;
+	}
+
+	/* The leader, asked and then killed, when it still is the one recorded. */
+	matched = session_leader_matches(leader, uid);
+	ended = 1;
+	if (matched)
+		ended = session_leader_end(leader, uid);
+
+	/* The user's other processes (no group of the leader's is signalled here); root's are the system's. */
+	gone = 1;
+	if (uid != 0 && !sessiond_stopping)
+		gone = session_sweep_user(uid, 0);
+
+	/* A stopping sessiond leaves the record; the input nodes are not given to the console. */
+	if (sessiond_stopping) {
+		sessiond_log("SESSIOND SESSION left-over uid=%u pid=%ld leader=%d ended=0 at_ms=%lld", (unsigned)uid, (long)leader, matched, sessiond_milliseconds());
+		sessiond_seat_keep_closed();
+		return;
+	}
+
+	/* Processes that could not be confirmed gone are written down, and the input nodes stay root's. */
+	if (!gone)
+		session_left(uid);
+	if (!gone || !ended)
+		sessiond_seat_keep_closed();
+	sessiond_log("SESSIOND SESSION left-over uid=%u pid=%ld leader=%d ended=%d at_ms=%lld", (unsigned)uid, (long)leader, matched, gone && ended,
+	    sessiond_milliseconds());
+
+	/* The record is done with. */
+	(void)unlink(KERN_SESSION_RUNNING);
 }
 
 /*
@@ -1462,6 +1537,167 @@ session_record(
 }
 
 /*
+ * Keeps the leader and the user of the session that runs, so that a sessiond
+ * that starts after this one can end it (sessiond_session_left).  Without the
+ * record the session runs all the same.
+ */
+static void
+session_running_write(
+	pid_t leader,
+	uid_t uid)
+{
+	char line[64];
+	ssize_t written;
+	int length;
+	int descriptor;
+
+	/* A new record, root's own. */
+	descriptor = open(KERN_SESSION_RUNNING, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (descriptor < 0) {
+		sessiond_log("SESSIOND SESSION record errno=%d", errno);
+		return;
+	}
+
+	/* "PID UID" on one line; a record cut short is removed. */
+	length = snprintf(line, sizeof(line), "%ld %lu\n", (long)leader, (unsigned long)uid);
+	written = write(descriptor, line, (size_t)length);
+	(void)close(descriptor);
+	if (written != (ssize_t)length) {
+		sessiond_log("SESSIOND SESSION record not written");
+		(void)unlink(KERN_SESSION_RUNNING);
+	}
+}
+
+/*
+ * Reads the record of a session left running.
+ *
+ * Returns 0, ENOENT without a record, EINVAL for a record that is not a
+ * leader above 1 and a user, or the errno value of one that cannot be read.
+ */
+static int
+session_running_read(
+	pid_t *leader,
+	uid_t *uid)
+{
+	char line[64];
+	char *end;
+	char *next;
+	long long leader_value;
+	long long uid_value;
+	ssize_t length;
+	int descriptor;
+	int error;
+
+	/* No leader until the record names one. */
+	*leader = 0;
+	*uid = 0;
+
+	/* The record, when there is one. */
+	descriptor = open(KERN_SESSION_RUNNING, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (descriptor < 0)
+		return errno;
+	length = read(descriptor, line, sizeof(line) - 1U);
+	error = errno;
+	(void)close(descriptor);
+	if (length < 0)
+		return error;
+	line[length] = '\0';
+
+	/* The leader's ID, then the user's, on one line. */
+	errno = 0;
+	leader_value = strtoll(line, &end, 10);
+	if (end == line || *end != ' ' || errno != 0 || leader_value <= 1 || leader_value > INT32_MAX)
+		return EINVAL;
+	next = end + 1;
+	uid_value = strtoll(next, &end, 10);
+	if (end == next || strcmp(end, "\n") != 0 || errno != 0 || uid_value < 0 || uid_value >= (long long)UINT32_MAX)
+		return EINVAL;
+
+	/* Succeeded: the record's leader and user. */
+	*leader = (pid_t)leader_value;
+	*uid = (uid_t)uid_value;
+	return 0;
+}
+
+/*
+ * Tells whether a process still is the leader a session had: it lives, it is
+ * the leader of its session and of its process group, and it is the user's.
+ */
+static int
+session_leader_matches(
+	pid_t leader,
+	uid_t uid)
+{
+	struct process_info info;
+	int descriptor;
+	int result;
+
+	/* The process after the one before the leader's ID. */
+	descriptor = open("/dev/system", O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0)
+		return 0;
+	memset(&info, 0, sizeof(info));
+	info.pid = (int32_t)leader - 1;
+	result = ioctl(descriptor, KERN_SYSTEM_GET_PROCESS, &info);
+	(void)close(descriptor);
+	if (result != 0)
+		return 0;
+
+	/* The same ID, as a leader still, and of the same user. */
+	if (info.pid != (int32_t)leader || info.session != (int32_t)leader || info.process_group != (int32_t)leader || info.uid != (uint32_t)uid)
+		return 0;
+	if (info.state == SESSION_PROCESS_ZOMBIE || info.state == SESSION_PROCESS_DEAD)
+		return 0;
+
+	/* Succeeded: it is the session's leader. */
+	return 1;
+}
+
+/*
+ * Asks a session left running to end, and kills it when it does not in time
+ * (sweep-rules.c).  It is not this process's child, so its end is looked for
+ * in the list of processes.
+ *
+ * Reports 1 when it is gone, 0 when it is not or sessiond is told to stop.
+ */
+static int
+session_leader_end(
+	pid_t leader,
+	uid_t uid)
+{
+	struct sessiond_leave leave;
+	enum sessiond_leave_step step;
+	int left;
+
+	/* The leader and its group, asked. */
+	(void)kill(-leader, SIGTERM);
+	(void)kill(leader, SIGTERM);
+	memset(&leave, 0, sizeof(leave));
+	sessiond_leave_ask(&leave, sessiond_milliseconds());
+
+	/* Looked at again every step; a KILL goes only to a process just seen to be the leader still. */
+	for (;;) {
+		if (sessiond_stopping)
+			return 0;
+		left = session_leader_matches(leader, uid);
+		if (!left)
+			break;
+		step = sessiond_leave_step(&leave, sessiond_milliseconds());
+		if (step == SESSIOND_LEAVE_GIVE_UP)
+			return 0;
+		if (step == SESSIOND_LEAVE_KILL) {
+			sessiond_log("SESSIOND SESSION left-over kill pid=%ld", (long)leader);
+			(void)kill(-leader, SIGKILL);
+			(void)kill(leader, SIGKILL);
+		}
+		session_sweep_pause(NULL, SESSIOND_SWEEP_STEP_MS);
+	}
+
+	/* Succeeded: it has ended. */
+	return 1;
+}
+
+/*
  * Ends what is left of a session: its process group, then every process of
  * the user.
  *
@@ -1497,7 +1733,7 @@ session_sweep(
 	return 1;
 }
 
-/* What the sweep of a user's processes knows: the session's process group. */
+/* What the sweep of a user's processes knows: the session's process group (0: none). */
 struct session_sweep_state {
 	pid_t leader;
 };
@@ -1774,10 +2010,12 @@ session_sweep_remains(
 	if (error == 0)
 		return 1;
 
-	/* The session's process group. */
-	error = kill(-state->leader, 0);
-	if (error == 0)
-		return 1;
+	/* The session's process group, when there is one to look at. */
+	if (state->leader > 1) {
+		error = kill(-state->leader, 0);
+		if (error == 0)
+			return 1;
+	}
 
 	/* None is left. */
 	return 0;

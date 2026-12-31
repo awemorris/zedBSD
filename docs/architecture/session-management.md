@@ -212,6 +212,19 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      log says so. A `sessiond` killed before it could finish (a process stuck in
      the kernel) leaves them 0600.
    - On the login screen the devices go back before the greeter is ended.
+7. **A session left running** (`sessiond` ended without its session, which
+   still holds the display):
+   - While a session runs, `sessiond` keeps its leader and its user in
+     `/run/session-running` (`PID UID`, root's, mode 0600). `init` removes the
+     file at each boot, so a record never names a process of an earlier boot.
+   - A `sessiond` that finds the record at its start, before the automatic
+     login and the login screen, signals the leader's group only when the
+     process is still that leader (the ID is its session's and its process
+     group's, and its user is the recorded one): `SIGTERM`, then after 20
+     seconds `SIGKILL`, looked at again just before. The user's other processes
+     are then ended as after a Log Out (not for root), whether or not the
+     leader still ran, and the record is removed.
+   - A `sessiond` told to stop meanwhile leaves the record for the next one.
 
 ---
 

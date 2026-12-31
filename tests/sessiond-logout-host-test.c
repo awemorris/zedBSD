@@ -57,6 +57,8 @@
 #include <uapi/input.h>
 #include <uapi/system.h>
 
+#include "userland/base/service/service-config.h"
+
 /* The most sweep children and log lines a scenario keeps. */
 #define TEST_SWEEPERS		8U
 #define TEST_LINES		128U
@@ -155,6 +157,7 @@ static int test_open(const char *path, int flags, ...);
 static int test_ioctl(int descriptor, unsigned long request, void *argument);
 static DIR *test_opendir(const char *path);
 static int test_stat(const char *path, struct stat *status);
+static int test_unlink(const char *path);
 
 /*
  * From here to the end of the included sources, the calls that could reach
@@ -179,9 +182,11 @@ int test_replaced_begin;
 /* The sweep's count reads the system's list of processes, which the test stands in for. */
 #define open		test_open
 #define ioctl		test_ioctl
+#define unlink		test_unlink
 #include LOGOUT_SESSION_C
 #undef open
 #undef ioctl
+#undef unlink
 #include LOGOUT_MAIN_C
 #undef kill
 #undef fork
@@ -422,6 +427,7 @@ test_open(
 	...)
 {
 	va_list arguments;
+	char record[600];
 	mode_t mode;
 	int match;
 
@@ -432,6 +438,13 @@ test_open(
 		return test_system;
 	}
 
+	/* The record of a running session is in the scenario's directory. */
+	match = strcmp(path, KERN_SESSION_RUNNING);
+	if (match == 0) {
+		(void)snprintf(record, sizeof(record), "%s/record", test_directory);
+		path = record;
+	}
+
 	/* A file that may be made has a mode. */
 	mode = 0;
 	if ((flags & O_CREAT) != 0) {
@@ -440,6 +453,22 @@ test_open(
 		va_end(arguments);
 	}
 	return open(path, flags, mode);
+}
+
+/* sessiond removes the record of a running session from the scenario's directory; other files as asked. */
+static int
+test_unlink(
+	const char *path)
+{
+	char record[600];
+	int match;
+
+	match = strcmp(path, KERN_SESSION_RUNNING);
+	if (match == 0) {
+		(void)snprintf(record, sizeof(record), "%s/record", test_directory);
+		path = record;
+	}
+	return unlink(path);
 }
 
 /* The system's list of processes: what the scenario says, and never the host's. */
@@ -1179,7 +1208,7 @@ test_scenario(
 	/* What the scenario's session does after GO. */
 	error = strcmp(name, "quick");
 	if (error == 0)
-		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\nsleep 0.3\nexit 0\n", head_text, logout);
+		(void)snprintf(body, sizeof(body), "%s[ \"$(cat record 2>/dev/null)\" = \"$$ %u\" ] && : > record-ok\n%sprintf 'RELEASED\\n' >&3\nsleep 0.3\nexit 0\n", head_text, (unsigned)getuid(), logout);
 	error = strcmp(name, "stubborn");
 	if (error == 0)
 		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\n%s", head_text, logout, wait_bounded);
@@ -1326,6 +1355,12 @@ test_scenario(
 			test_check(stopped_ms <= 1500, name, "over within 1.5 s of the stop");
 		}
 		return (int)test_failures;
+	}
+
+	/* The session is on record while it runs, with its leader and user, and no longer after it. */
+	if (strcmp(name, "quick") == 0) {
+		test_check(access("record-ok", F_OK) == 0, name, "the record names the session's leader and user");
+		test_check(access("record", F_OK) != 0, name, "the record is gone after the session");
 	}
 
 	/*

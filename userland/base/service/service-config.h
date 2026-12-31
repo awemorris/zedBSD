@@ -33,6 +33,13 @@
  */
 #define KERN_LOGIN_SHOWN "/run/login-shown"
 
+/*
+ * The leader and the user of the session that runs ("PID UID"), which
+ * sessiond keeps while it does, so that a sessiond started after it can end
+ * the session.  init removes it at each boot.
+ */
+#define KERN_SESSION_RUNNING "/run/session-running"
+
 int assignment_get(const char *, const char *, char *, size_t);
 int service_name_valid(const char *);
 
