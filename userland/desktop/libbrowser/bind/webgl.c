@@ -1277,16 +1277,18 @@ webgl_record_restore_take(
  * Makes the context of a record anew for the canvas's size now: the old one,
  * which lost its drawing buffer and its objects' memory, ends, and the
  * page's objects of it stay invalid.  The canvas shows nothing until it is
- * drawn again.  On failure the old context stays, lost; 0 or why.
+ * drawn again.  On failure the old context stays, lost, and the console and
+ * line say why; 0 or why.
  */
 int
 webgl_record_restore(
-	struct webgl_record *record)
+	struct webgl_record *record,
+	char *line,
+	size_t capacity)
 {
 	struct bind_webgl *webgl;
 	struct webgl_context *context;
 	struct gpu_share *share;
-	char line[256];
 	size_t at;
 	int width;
 	int height;
@@ -1300,7 +1302,7 @@ webgl_record_restore(
 	if (error == 0)
 		error = webgl_context_open(record->window, share, &record->asked, (uint32_t)width, (uint32_t)height, &context);
 	if (error != 0) {
-		webgl_refusal_line(line, sizeof(line), "restored", error);
+		webgl_refusal_line(line, capacity, "restored", error);
 		bind_console(record->window, BIND_CONSOLE_WARN, line);
 		return error;
 	}

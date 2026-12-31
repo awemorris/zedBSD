@@ -309,7 +309,7 @@ int bind_webgl_restore_ask(struct bind_webgl *webgl);
 struct webgl_record *webgl_record_restore_take(const struct bind_window *window);
 
 /* Makes the record's context anew, its state and drawing buffer at their start; 0 or why not (webgl.c). */
-int webgl_record_restore(struct webgl_record *record);
+int webgl_record_restore(struct webgl_record *record, char *line, size_t capacity);
 
 /* Makes the drawing buffer the canvas's size, when its attributes changed it since (webgl.c). */
 void webgl_size_fit(struct bind_webgl *webgl);

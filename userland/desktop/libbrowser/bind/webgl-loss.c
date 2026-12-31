@@ -366,6 +366,7 @@ webgl_restore_tell(
 	struct bind_webgl *webgl;
 	struct vm_heap *heap;
 	vm_value body;
+	char line[256];
 	size_t mark;
 	int canceled;
 	int error;
@@ -378,10 +379,12 @@ webgl_restore_tell(
 	body = vm_value_cell(&webgl->cell);
 	vm_pin_local(heap, &body);
 
-	/* A new context in the record; why one cannot be made was said on the console. */
-	error = webgl_record_restore(record);
-	if (error != 0)
-		return vm_pin_return(heap, mark, 0);
+	/* A new context in the record; why one cannot be made is told as a creation error. */
+	error = webgl_record_restore(record, line, sizeof(line));
+	if (error != 0) {
+		status = webgl_event_fire(window, webgl->element, webgl->offscreen, "webglcontextcreationerror", 1, line, &canceled);
+		return vm_pin_return(heap, mark, status);
+	}
 
 	/* The event, which cannot be canceled. */
 	status = webgl_event_fire(window, webgl->element, webgl->offscreen, "webglcontextrestored", 0, "", &canceled);
