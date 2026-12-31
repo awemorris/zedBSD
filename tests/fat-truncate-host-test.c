@@ -39,7 +39,9 @@
  * The power is also cut in the middle of renames, truncates and removals: after
  * every flush of the disk, with every choice of the writes that came since, as
  * a cache may write them in any order.  A file that is replaced is then whole,
- * as the old one or as the new one, and no cluster belongs to two names.  What
+ * as the old one or as the new one, and no cluster belongs to two names.  That
+ * holds too when the new one is written just before the rename, with no sync in
+ * between.  What
  * a rename moves is never lost where nothing is replaced; there two names can
  * still be left on one chain.  With -v the counts of each case are printed.
  *
@@ -1254,18 +1256,18 @@ put_target_back_later(const struct layout *layout)
 	must("sync", fat_filesystem_type.sync(mounted));
 
 	/*
-	 * The steps are the target's write, which also empties the old name, a
-	 * flush, the old name's removal, its undoing and a flush, and the writes
-	 * that put the old name's file and the target back.
+	 * The steps are a flush, the target's write, which also empties the old
+	 * name, a flush, the old name's removal, its undoing and a flush, and the
+	 * writes that put the old name's file and the target back.
 	 */
 	from = component("old.bin");
 	to = component("new.bin");
 	root = mounted->m_root;
-	fail_steps(3, 1, 0);
-	fail_later = 7;
+	fail_steps(4, 1, 0);
+	fail_later = 8;
 	error = root->i_op->rename(root, &from, root, &to, 0);
 	check_number("put back later: rename", (uint64_t)error, EIO);
-	check_number("put back later: steps", steps, 7);
+	check_number("put back later: steps", steps, 8);
 	check_number("put back later: injected", injected, 2);
 	fail_steps(0, 0, 0);
 }
@@ -1544,6 +1546,9 @@ struct cut_case {
 	/* The moved file may be lost, or left under two names. */
 	int may_lose;
 	int may_share;
+
+	/* The moved file is written just before the rename and not synced. */
+	int unsynced;
 };
 
 /* What the volume held after each cut of one case. */
@@ -1563,18 +1568,22 @@ struct cut_counts {
 
 /* The cases, with 16 records in each sector of a directory. */
 static const struct cut_case cut_cases[] = {
-	{ "over a file, one sector", CUT_RENAME, "on", "old.bin", "new.bin", 0, 0, 0, 0, 0, 0 },
-	{ "over a file, two sectors", CUT_RENAME, "offfffffffffffffffn", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0 },
-	{ "over a file, long name in two sectors, short with target", CUT_RENAME, "fffffffon", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 0, 0 },
-	{ "over a file, long name in two sectors, long with target", CUT_RENAME, "nffffffo", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 1, 0 },
-	{ "over a file from another directory", CUT_RENAME, "on", "old.bin", "new.bin", 1, 0, 0, 0, 1, 0 },
-	{ "over an empty directory, one sector", CUT_RENAME, "on", "old", "new", 0, 0, 1, 0, 0, 0 },
-	{ "over an empty directory in another one", CUT_RENAME, "on", "old", "new", 0, 1, 1, 0, 0, 1 },
-	{ "to a new name", CUT_RENAME, "o", "old.bin", "new.bin", 0, 0, 0, 0, 0, 1 },
-	{ "to a new name in another directory", CUT_RENAME, "o", "old.bin", "new.bin", 0, 1, 0, 0, 0, 1 },
-	{ "a directory to another one", CUT_RENAME, "o", "old", "new", 0, 1, 1, 0, 0, 1 },
-	{ "unlink", CUT_UNLINK, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0 },
-	{ "truncate to nothing", CUT_TRUNCATE, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0 },
+	{ "over a file, one sector", CUT_RENAME, "on", "old.bin", "new.bin", 0, 0, 0, 0, 0, 0, 0 },
+	{ "over a file, two sectors", CUT_RENAME, "offfffffffffffffffn", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
+	{ "over a file, long name in two sectors, short with target", CUT_RENAME, "fffffffon", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 0, 0, 0 },
+	{ "over a file, long name in two sectors, long with target", CUT_RENAME, "nffffffo", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 1, 0, 0 },
+	{ "over a file from another directory", CUT_RENAME, "on", "old.bin", "new.bin", 1, 0, 0, 0, 1, 0, 0 },
+	{ "over a file, one sector, not synced", CUT_RENAME, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 1 },
+	{ "over a file, two sectors, not synced", CUT_RENAME, "offfffffffffffffffn", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 1 },
+	{ "over a file, long name in two sectors, short with target, not synced", CUT_RENAME, "fffffffon", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 1, 0, 1 },
+	{ "over a file from another directory, not synced", CUT_RENAME, "on", "old.bin", "new.bin", 1, 0, 0, 0, 1, 0, 1 },
+	{ "over an empty directory, one sector", CUT_RENAME, "on", "old", "new", 0, 0, 1, 0, 0, 0, 0 },
+	{ "over an empty directory in another one", CUT_RENAME, "on", "old", "new", 0, 1, 1, 0, 0, 1, 0 },
+	{ "to a new name", CUT_RENAME, "o", "old.bin", "new.bin", 0, 0, 0, 0, 0, 1, 0 },
+	{ "to a new name in another directory", CUT_RENAME, "o", "old.bin", "new.bin", 0, 1, 0, 0, 0, 1, 0 },
+	{ "a directory to another one", CUT_RENAME, "o", "old", "new", 0, 1, 1, 0, 0, 1, 0 },
+	{ "unlink", CUT_UNLINK, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
+	{ "truncate to nothing", CUT_TRUNCATE, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
 };
 
 /* Finds a name in a directory of the mount in use; NULL when it is not there. */
@@ -1816,7 +1825,7 @@ cut_power(const struct layout *layout, const struct cut_case *cut)
 			(void)snprintf(name, sizeof(name), "f%u.bin", (unsigned)(at - cut->order));
 			(void)make_in(mounted->m_root, name, 0, 0);
 		} else if (*at == 'o' && !cut->from_below) {
-			source = make_in(mounted->m_root, cut->from, cut->directory, unit + 1U);
+			source = make_in(mounted->m_root, cut->from, cut->directory, cut->unsynced ? 0U : unit + 1U);
 			if (cut->directory)
 				(void)make_in(source, INNER, 0, unit + 1U);
 		} else if (*at == 'n' && !cut->to_below) {
@@ -1825,7 +1834,7 @@ cut_power(const struct layout *layout, const struct cut_case *cut)
 	}
 	below = make_in(mounted->m_root, "sub", 1, 0);
 	if (cut->from_below)
-		(void)make_in(below, cut->from, cut->directory, unit + 1U);
+		(void)make_in(below, cut->from, cut->directory, cut->unsynced ? 0U : unit + 1U);
 	if (cut->to_below && strchr(cut->order, 'n') != NULL)
 		(void)make_in(below, cut->to, cut->directory, 2U * unit + 1U);
 	must("sync", fat_filesystem_type.sync(mounted));
@@ -1845,6 +1854,12 @@ cut_power(const struct layout *layout, const struct cut_case *cut)
 	target = find_in(cut_directory(cut->to_below), cut->to);
 	event_count = 0;
 	recording = 1;
+	if (cut->unsynced) {
+		file = open_inode(source);
+		write_pattern(file, unit + 1U);
+		must("close", file->f_ops->close(file));
+		free(file);
+	}
 	if (cut->change == CUT_RENAME) {
 		must("rename", mounted->m_root->i_op->rename(cut_directory(cut->from_below), &from, cut_directory(cut->to_below), &to, 0));
 		if (target != NULL)
