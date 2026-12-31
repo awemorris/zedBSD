@@ -1742,6 +1742,8 @@ static int cascade_style_own(struct css_engine *engine, const struct css_propert
 static const struct css_custom *cascade_style_parent(struct css_engine *engine, const struct cascade_subst_ctx *ctx);
 static int cascade_style_wanted(struct css_engine *engine, const struct css_property_rule *rule, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct cascade_style_value *value, int *reverts);
 static int cascade_style_alike(const struct css_property_rule *rule, const struct cascade_style_value *left, const struct cascade_style_value *right);
+static int cascade_style_computed(struct css_engine *engine, const struct css_property_rule *rule, struct wb_arena *texts, const struct cascade_subst_ctx *ctx, struct cascade_style_value *value);
+static int cascade_scheme_registered(const struct css_style *style, const struct css_property_rule *rule, struct wb_arena *texts, const struct css_token **tokens, size_t *count);
 static size_t cascade_function_end(const struct css_token *tokens, size_t count, size_t start);
 static const struct css_custom *cascade_custom_cached(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
@@ -16066,6 +16068,8 @@ cascade_custom_metrics(
 	metrics->viewport_width = engine->viewport_width;
 	metrics->viewport_height = engine->viewport_height;
 	metrics->vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	metrics->query_size = NULL;
+	metrics->query_context = NULL;
 	metrics->engine = engine;
 	metrics->zoom = zoom;
 }
@@ -16114,6 +16118,8 @@ cascade_customs_computed(
 	const struct css_custom *kept;
 	struct css_custom draft;
 	struct wb_arena arena;
+	const struct css_token *tokens;
+	size_t token_count;
 	size_t count;
 	size_t made;
 	size_t index;
@@ -16160,7 +16166,11 @@ cascade_customs_computed(
 		made = 0U;
 		converted = 0;
 		if (rule != NULL && rule->syntax != CSS_SYNTAX_ANY) {
-			error = css_custom_computed_rule(rule, node->tokens, node->count, &metrics, &arena, &computed, &made, &converted);
+			tokens = node->tokens;
+			token_count = node->count;
+			error = cascade_scheme_registered(style, rule, &arena, &tokens, &token_count);
+			if (error == 0)
+				error = css_custom_computed_rule(rule, tokens, token_count, &metrics, &arena, &computed, &made, &converted);
 			if (error != 0)
 				break;
 			if (converted) {
@@ -17362,6 +17372,10 @@ cascade_style_declared(
 	status = cascade_style_own(engine, rule, list, shared, name, depth, texts, ctx, &own);
 	if (status == 0)
 		status = cascade_style_wanted(engine, rule, list, shared, name, value, value_count, depth, texts, ctx, &wanted, &reverts);
+	if (status == 0 && !reverts)
+		status = cascade_style_computed(engine, rule, texts, ctx, &own);
+	if (status == 0 && !reverts)
+		status = cascade_style_computed(engine, rule, texts, ctx, &wanted);
 	if (status == ENOMEM) {
 		*error = ENOMEM;
 		return -1;
@@ -17407,6 +17421,13 @@ cascade_style_named(
 	cascade_style_initial(rule, &initial);
 	if (!initial.present || !own.present)
 		return own.present;
+	status = cascade_style_computed(engine, rule, texts, ctx, &own);
+	if (status == 0)
+		status = cascade_style_computed(engine, rule, texts, ctx, &initial);
+	if (status != 0) {
+		*error = status;
+		return -1;
+	}
 	return !cascade_style_alike(rule, &own, &initial);
 }
 
@@ -17631,6 +17652,136 @@ cascade_style_wanted(
 	value->present = 1;
 	value->tokens = tokens;
 	value->count = count;
+	return 0;
+}
+
+/*
+ * Makes a style() value of a registered property with a syntax its computed
+ * value where it is asked: in the container's font and size for a container
+ * condition; for an if() only what needs no element (absolute lengths, numbers
+ * and colors), as the element's font is not known yet.  A value computed
+ * before stays the same.
+ */
+static int
+cascade_style_computed(
+	struct css_engine *engine,
+	const struct css_property_rule *rule,
+	struct wb_arena *texts,
+	const struct cascade_subst_ctx *ctx,
+	struct cascade_style_value *value)
+{
+	const struct cascade_container_font *asked;
+	const struct css_custom_metrics *measured;
+	const struct css_style *outer_zero;
+	struct css_custom_metrics metrics;
+	struct css_token *computed;
+	size_t made;
+	int converted;
+	int error;
+
+	if (!value->present || rule == NULL || rule->syntax == CSS_SYNTAX_ANY)
+		return 0;
+
+	/* A color in the container's scheme (an if()'s is not known yet). */
+	if (ctx->asked != NULL) {
+		error = cascade_scheme_registered(ctx->asked->style, rule, texts, &value->tokens, &value->count);
+		if (error != 0)
+			return error;
+	}
+
+	/* The container's lengths, and its font for ch and its kin. */
+	asked = ctx->asked;
+	measured = NULL;
+	outer_zero = engine->work.zero_style;
+	if (asked != NULL) {
+		cascade_custom_metrics(engine, asked->style, &metrics);
+		metrics.line_height = cascade_line_pixels(asked->style) / metrics.zoom;
+		metrics.query_size = cascade_container_query_size;
+		metrics.query_context = (void *)(uintptr_t)asked;
+		measured = &metrics;
+		engine->work.zero_style = asked->style;
+	}
+	error = css_custom_computed_rule(rule, value->tokens, value->count, measured, texts, &computed, &made, &converted);
+	engine->work.zero_style = outer_zero;
+	if (error != 0)
+		return error;
+	if (converted) {
+		value->tokens = computed;
+		value->count = made;
+	}
+
+	/* Succeeded: computed, or as written when it cannot be. */
+	return 0;
+}
+
+/*
+ * Reads light-dark() and the system colors in the value of a registered
+ * property whose syntax takes a color in the style's color scheme, so that its
+ * computed value is that scheme's.  Another value, and one that cannot be
+ * read, stays as it is.
+ */
+static int
+cascade_scheme_registered(
+	const struct css_style *style,
+	const struct css_property_rule *rule,
+	struct wb_arena *texts,
+	const struct css_token **tokens,
+	size_t *count)
+{
+	struct css_declaration declaration;
+	struct wb_vector words;
+	struct css_token *copy;
+	uint32_t argb;
+	size_t index;
+	int colored;
+	int waits;
+	int error;
+
+	/* Only a syntax that takes a color. */
+	colored = rule->syntax == CSS_SYNTAX_COLOR;
+	for (index = 0; !colored && index < rule->component_count; index++)
+		colored = rule->components[index].kind == CSS_SYNTAX_COLOR;
+	if (!colored)
+		return 0;
+
+	/* Only a value that waits for the scheme. */
+	waits = 0;
+	for (index = 0; !waits && index < *count; index++) {
+		if ((*tokens)[index].type == CSS_TOKEN_FUNCTION)
+			waits = css_ident_equal(&(*tokens)[index], "light-dark");
+		else if ((*tokens)[index].type == CSS_TOKEN_IDENT)
+			waits = css_system_color(&(*tokens)[index], 0, &argb) == 0;
+	}
+	if (!waits)
+		return 0;
+
+	/* Read on a copy, as the value itself is not ours to change. */
+	wb_vector_init(&words, sizeof(struct css_token));
+	error = 0;
+	for (index = 0; error == 0 && index < *count; index++) {
+		if (wb_vector_push(&words, &(*tokens)[index]) != 0)
+			error = ENOMEM;
+	}
+	memset(&declaration, 0, sizeof(declaration));
+	declaration.scheme_colors = 1;
+	if (error == 0)
+		error = cascade_scheme_tokens(style, &declaration, texts, &words);
+	copy = NULL;
+	if (error == 0 && words.count != 0) {
+		copy = wb_arena_alloc(texts, words.count * sizeof(*copy));
+		if (copy == NULL)
+			error = ENOMEM;
+	}
+	if (copy != NULL) {
+		memcpy(copy, words.items, words.count * sizeof(*copy));
+		*tokens = copy;
+		*count = words.count;
+	}
+	wb_vector_release(&words);
+	if (error == ENOMEM)
+		return error;
+
+	/* Succeeded: read, or as written. */
 	return 0;
 }
 
