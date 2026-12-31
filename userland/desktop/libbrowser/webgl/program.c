@@ -1350,6 +1350,7 @@ static int
 program_tables_read(
 	struct webgl_program *program)
 {
+	GLint outputs;
 	int read;
 
 	read = program_uniforms_read(program);
@@ -1362,6 +1363,11 @@ program_tables_read(
 
 	/* The attributes a draw reads, by location. */
 	program_inputs_fill(program);
+
+	/* The draw buffers the fragment shader writes, which a draw with several checks. */
+	outputs = 0;
+	glGetProgramiv(program->object.name, GL_PROGRAM_DRAW_OUTPUTS_ZEDBSD, &outputs);
+	program->link.outputs = (unsigned)outputs;
 
 	/* Succeeded: the link is whole. */
 	program->link.linked = 1;

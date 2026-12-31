@@ -805,7 +805,7 @@ dump_raw_words(
 			token++;
 		if (*token == 'J')
 			error = wb_buffer_printf(out, " @%u", offset + word);
-		else if (*token == 'r' || *token == 'd' || *token == 's' || *token == 'e' || *token == '-')
+		else if (*token == 'r' || *token == 'd' || *token == 's' || *token == 'e' || *token == 'x' || *token == 'y' || *token == '-')
 			error = wb_buffer_printf(out, " r%u r%u", word & 0xFFFFU, word >> 16);
 		else
 			error = wb_buffer_printf(out, " %u", word);

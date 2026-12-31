@@ -25,7 +25,7 @@
     // The operations of a drag as effectAllowed and dropEffect name them, and their bits: 1 copy, 2 move, 4 link.
     var EFFECT_BITS = { __proto__: null, none: 0, copy: 1, move: 2, link: 4, copyLink: 5, copyMove: 3, linkMove: 6, all: 7, uninitialized: 7 };
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
-    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, ITERATOR = Symbol.iterator, IS_VIEW = ArrayBuffer.isView;
+    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, ITERATOR = Symbol.iterator;
     // What decodes the picture of an image/png that clipboard.write is given.
     var BITMAP = g.createImageBitmap, BITMAP_CLOSE = typeof g.ImageBitmap === 'function' ? UNCURRY(g.ImageBitmap.prototype.close) : null;
     var WEB_DATA = 'application/x-keiland-web-data';
@@ -499,16 +499,6 @@
       return REGEXP_TEST(/^web [!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, type);
     }
     function ignore() { }
-    // The bytes and the type of a Blob, of this window or of a frame's, read from its own hidden data properties (null for another
-    // value): a page that puts getters there makes it no Blob here, and no getter runs.
-    function blobData(v) {
-      var bytes, type;
-      if (typeof v !== 'object' || v === null) return null;
-      bytes = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(v, '_bytes');
-      type = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(v, '_type');
-      if (bytes === undefined || own(bytes, 'enumerable') !== false || !IS_VIEW(own(bytes, 'value')) || type === undefined || typeof own(type, 'value') !== 'string') return null;
-      return { __proto__: null, bytes: own(bytes, 'value'), type: own(type, 'value') };
-    }
     // Whether bytes start as a PNG does.
     function startsAsPng(bytes) {
       return BYTES_LENGTH(bytes) >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
@@ -538,7 +528,7 @@
       var s, t, i;
       try { s = of(CLIPS, this); need(arguments, 1, 'getType', 'ClipboardItem'); t = `${type}`; } catch (e) { return PROMISE_REJECT(e); }
       for (i = 0; i < s.types.length; i++) {
-        if (s.types[i] === t) return PROMISE_THEN(s.values[i], function (v) { return blobData(v) !== null ? v : native.shared.makeBlob(`${v}`, t); });
+        if (s.types[i] === t) return PROMISE_THEN(s.values[i], function (v) { return native.shared.blobRecord(v) !== null ? v : native.shared.makeBlob(`${v}`, t); });
       }
       return PROMISE_REJECT(new SAFE_DOM_EXCEPTION("Failed to execute 'getType' on 'ClipboardItem': The type was not found", 'NotFoundError'));
     });
@@ -792,7 +782,7 @@
           type = types[i];
           blob = blobs[i];
           if (STRING_SLICE(type, 0, 4) === 'web ') {
-            bytes = blob !== null ? blob.bytes : blobData(native.shared.makeBlob(`${values[i]}`, type)).bytes;
+            bytes = blob !== null ? blob.bytes : native.shared.blobRecord(native.shared.makeBlob(`${values[i]}`, type)).bytes;
             text = native.clipboardLatin1(bytes);
             if (text === null) { settle('Write permission denied.'); return; }
             if (web === null) web = { __proto__: null };
@@ -817,7 +807,7 @@
       function unreadable() { fail('DataError', 'Failed to read or decode ClipboardItemData for type image/png.'); }
       for (i = 0; i < types.length; i++) {
         if (types[i] === 'image/png') png = i;
-        data = blobData(values[i]);
+        data = native.shared.blobRecord(values[i]);
         if (data === null) { push(blobs, null); continue; }
         if (essence(data.type) !== essence(types[i])) {
           fail('NotAllowedError', 'Type ' + types[i] + " does not match the blob's type " + data.type);

@@ -12,15 +12,20 @@
  * A GpioInt resource names its controller (\_SB.GPI0) and a pin in the
  * controller's GPIO numbering, where each pad group starts at a multiple of
  * 32.  Which group a pin is in, and where the group's pads are, is
- * platform data that Intel's reference ACPI code puts in the firmware's own
- * tables: \_SB.GPCL holds one package per group (its community's offset in
- * the sideband space, its pad count, the offset of its first pad's
+ * platform data.  For the Tiger Lake LP family (and Alder Lake, which has
+ * the same registers) Intel's reference ACPI code puts it in the firmware's
+ * own tables: \_SB.GPCL holds one package per group (its community's offset
+ * in the sideband space, its pad count, the offset of its first pad's
  * configuration, and, last on Alder Lake, its first GPIO number; Tiger
  * Lake's has none, its groups numbered by their place), and \SBRG is the
- * sideband space's base.  So a pad is found without a table of this
- * driver's own: its configuration (DW0) is at SBRG + the community's
- * offset + the group's pad offset + 16 bytes a pad.  The address is checked
- * against the controller's own _CRS memory ranges before it is mapped.
+ * sideband space's base.  A group's community is then at SBRG + its offset.
+ * The Meteor Lake-P firmware does not give that table, so the driver has one
+ * of its own for that family: each group's community is one of the
+ * controller's _CRS memory ranges, the community's register at 0x00c says
+ * where its pads' configuration starts, and the group's place in the
+ * community comes from the table.  Either way a pad's configuration (DW0) is
+ * 16 bytes a pad from its group's first, and the address is checked against
+ * the controller's own _CRS memory ranges before it is mapped.
  *
  * DW0's bit 1 is the pad's input as it is on the wire, before the pad's
  * input inversion.
@@ -31,12 +36,13 @@
  * low), and while a bit is set in both GPI_IS and GPI_IE the controller
  * asserts its own interrupt line, the Interrupt of its _CRS (the 5330's
  * \_SB.GPI0: IRQ 14, level, active low; its MADT has no override for 14,
- * so the line is configured with kern_irq_set_mode).  The registers are
- * those of the Tiger Lake LP family (INTC1055, INT34C5): HOSTSW_OWN at 0xb0,
- * GPI_IS at 0x100 and GPI_IE at 0x120 in the community, one 32-bit
- * register a group, the group's index being where its HOSTSW_OWN register
- * is (\_SB.GPCL's fourth field: 0xb0 plus 4 a group).  Another family is
- * refused, and the user watches the level instead.
+ * so the line is configured with kern_irq_set_mode).  A community holds
+ * HOSTSW_OWN, GPI_IS and GPI_IE, one 32-bit register a group, at offsets
+ * that depend on the controller's family: 0xb0, 0x100 and 0x120 for the
+ * Tiger Lake LP family (INTC1055, INT34C5), 0x140, 0x200 and 0x210 for
+ * Meteor Lake-P (INTC105E, INTC1083).  A group's index is where its
+ * HOSTSW_OWN register is, 4 bytes a group from the family's first.  Another
+ * family is refused, and the user watches the level instead.
  *
  * The handler of the controller's line looks at each pad that asked: one
  * whose bit is set in GPI_IS and GPI_IE has its GPI_IE bit cleared and its
@@ -47,7 +53,7 @@
  * does not fire again and again.
  *
  * When the line is taken, the GPI interrupts of every group of the
- * controller (the groups of \_SB.GPCL whose registers lie in the
+ * controller (the groups whose registers lie in the
  * controller's memory) are turned off and their status cleared: a pad the
  * firmware left enabled would otherwise assert the line with no pad of the
  * driver's to explain it.  A firing no pad of the driver's explains is looked into: a
@@ -60,6 +66,8 @@
 
 #include <drivers/acpi/acpi.h>
 #include <drivers/gpio/intel-gpio.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
 #include <drivers/kapi/device-io.h>
 #include <drivers/kapi/irq.h>
 #include <drivers/kapi/kcrt.h>
@@ -67,6 +75,7 @@
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
 #include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -79,7 +88,7 @@
  * The fields of one group's package: the community's offset, the pad
  * count, the first pad's offset, HOSTSW_OWN's offset, and on Alder Lake
  * (nine fields) the first GPIO number.  Tiger Lake's package has seven
- * fields and no first number (ws183-p001, the Latitude 5320): its groups
+ * fields and no first number (the Latitude 5320): its groups
  * are numbered GROUP_NUMBER_STEP apart in the table's order (Linux's
  * pinctrl-tigerlake gives TGL-LP's groups the bases 0, 32, 64, ... in the
  * communities' order; Alder Lake's numbers have gaps, hence its field).
@@ -101,19 +110,20 @@
 #define PAD_PAGE_SIZE		4096U
 
 /*
- * The Tiger Lake LP family's registers in a community: HOSTSW_OWN, GPI_IS
- * and GPI_IE of the first group.
+ * The registers every community has: its revision (all ones when there is
+ * no community there) and the offset of its pads' configuration in it.
  *
- * Values referenced: Linux v6.8.12
- * drivers/pinctrl/intel/pinctrl-tigerlake.c (the community register
- * offsets).
+ * Values referenced: Linux v7.2 drivers/pinctrl/intel/pinctrl-intel.c (the
+ * revision and pad base registers of a community).
  */
-#define COMMUNITY_HOSTSW_OWN	0xb0U
-#define COMMUNITY_GPI_IS	0x100U
-#define COMMUNITY_GPI_IE	0x120U
+#define COMMUNITY_REVISION	0x000U
+#define COMMUNITY_PAD_BASE	0x00cU
+#define COMMUNITY_ABSENT	0xffffffffU
 
-/* The most groups a community has (each one register), the most pads that interrupt, and a group's most pads. */
-#define COMMUNITY_GROUPS_MAX	8U
+/* How long a thread that finds the driver's lock taken sleeps before it tries again (milliseconds). */
+#define LOCK_RETRY_MS		1U
+
+/* The most pads that interrupt, and a group's most pads. */
 #define IRQ_PADS_MAX		4U
 #define GROUP_PADS_MAX		32U
 
@@ -123,15 +133,55 @@
 
 /*
  * How many firings in a row that nothing explains give the controller's
- * line up (BUG-261).  A level line can fire once more right after a pad
+ * line up.  A level line can fire once more right after a pad
  * was turned off, before the controller lowered it; a line that keeps
  * firing with no pad asking is another matter, and is given up, as the
  * I2C-HID's own Interrupt line is after 200.
  */
 #define IRQ_UNEXPLAINED_MAX	200U
 
-/* The controllers whose registers are the Tiger Lake LP family's. */
-static const char *const irq_families[] = { "INTC1055", "INT34C5" };
+/*
+ * One group in a family's own table: which memory range of the controller's
+ * _CRS its community is, its register's place among the community's, the
+ * place of its first pad in the community, its pad count and its first GPIO
+ * number.
+ */
+struct table_group {
+	uint8_t range;
+	uint8_t index;
+	uint8_t first_pad;
+	uint8_t pads;
+	uint16_t first_number;
+};
+
+/*
+ * One family of controllers: its _HID, the offsets of HOSTSW_OWN, GPI_IS and
+ * GPI_IE in its communities, how many groups those registers have room for,
+ * and its own table of groups (NULL: the firmware's \_SB.GPCL).
+ */
+struct gpio_family {
+	const char *hid;
+	uint32_t hostsw;
+	uint32_t status;
+	uint32_t enable;
+	uint32_t groups_max;
+	const struct table_group *table;
+	unsigned table_count;
+};
+
+/*
+ * One group of a controller, wherever it was read from: the physical
+ * addresses of its community and of its first pad's DW0, its pad count,
+ * HOSTSW_OWN's offset in the community and its first GPIO number.  It lives
+ * while the groups are read and looked through.
+ */
+struct gpio_group {
+	uint64_t community;
+	uint64_t first_dw0;
+	uint64_t pads;
+	uint64_t hostsw_offset;
+	uint64_t first_number;
+};
 
 /*
  * One pad: its controller's path and pin, the physical address of its DW0,
@@ -144,8 +194,9 @@ struct drv_intel_gpio_pad {
 	uint64_t dw0;
 	void *page;
 	const volatile uint32_t *dw0_mapped;
-	/* What its interrupt needs: its controller, its community, its group's HOSTSW_OWN offset, its bit in the group. */
+	/* What its interrupt needs: its controller and family, its community, its group's HOSTSW_OWN offset, its bit in the group. */
 	struct drv_acpi_node *controller;
+	const struct gpio_family *family;
 	uint64_t community;
 	uint32_t hostsw_offset;
 	uint32_t bit;
@@ -163,7 +214,7 @@ struct drv_intel_gpio_pad {
 /*
  * One group of the controller whose GPI interrupts the driver turns off
  * when it takes the line and looks into when the line fires for no pad of
- * its own (BUG-261): its GPIO numbers, for the log, and its registers in
+ * its own: its GPIO numbers, for the log, and its registers in
  * the community's mapped page.  Filled when the line is taken; it lives
  * for the kernel's life.
  */
@@ -197,7 +248,7 @@ struct irq_controller {
 	unsigned pad_count;
 	struct spinlock lock;
 
-	/* The controller's groups (BUG-261), and the community pages mapped for them. */
+	/* The controller's groups, and the community pages mapped for them. */
 	struct irq_group groups[IRQ_GROUPS_MAX];
 	unsigned group_count;
 	uint64_t page_addresses[IRQ_PAGES_MAX];
@@ -230,20 +281,90 @@ struct range_search {
 	bool inside;
 };
 
+/*
+ * What the walk of the controller's _CRS looks for: the memory range of a
+ * place among its ranges.  It lives on the stack of the search.
+ */
+struct memory_search {
+	unsigned wanted;
+	unsigned seen;
+	bool found;
+	uint64_t base;
+	uint64_t length;
+};
+
+/*
+ * The groups of Meteor Lake-P, whose firmware gives no table of them: the
+ * community (the place of its memory range in the _CRS), the register, the
+ * first pad in the community, the pad count and the first GPIO number.
+ *
+ * Values referenced: Linux v7.2 drivers/pinctrl/intel/pinctrl-meteorlake.c
+ * (the Meteor Lake-P community register offsets, groups and ACPI
+ * identifiers).
+ */
+static const struct table_group meteorlake_groups[] = {
+	{ 0U, 0U, 0U, 5U, 0U },
+	{ 0U, 1U, 5U, 24U, 32U },
+	{ 0U, 2U, 29U, 24U, 64U },
+	{ 1U, 0U, 0U, 25U, 96U },
+	{ 1U, 1U, 25U, 25U, 128U },
+	{ 2U, 0U, 0U, 26U, 160U },
+	{ 2U, 1U, 26U, 26U, 192U },
+	{ 2U, 2U, 52U, 15U, 224U },
+	{ 2U, 3U, 67U, 14U, 256U },
+	{ 3U, 0U, 0U, 8U, 288U },
+	{ 3U, 1U, 8U, 12U, 320U },
+	{ 4U, 0U, 0U, 25U, 352U },
+	{ 4U, 1U, 25U, 25U, 384U },
+	{ 4U, 2U, 50U, 32U, 416U },
+	{ 4U, 3U, 82U, 3U, 448U }
+};
+
+/*
+ * The controllers whose registers the driver knows, by their _HID.
+ *
+ * Values referenced: Linux v7.2 drivers/pinctrl/intel/pinctrl-tigerlake.c
+ * and pinctrl-meteorlake.c (the community register offsets and the ACPI
+ * identifiers).
+ */
+static const struct gpio_family gpio_families[] = {
+	{ "INTC1055", 0xb0U, 0x100U, 0x120U, 8U, NULL, 0U },
+	{ "INT34C5", 0xb0U, 0x100U, 0x120U, 8U, NULL, 0U },
+	{ "INTC105E", 0x140U, 0x200U, 0x210U, 4U, meteorlake_groups, sizeof(meteorlake_groups) / sizeof(meteorlake_groups[0]) },
+	{ "INTC1083", 0x140U, 0x200U, 0x210U, 4U, meteorlake_groups, sizeof(meteorlake_groups) / sizeof(meteorlake_groups[0]) }
+};
+
+/*
+ * Nonzero while a thread reads a controller's groups or takes its line: the
+ * page table and the controller's state below are shared by the threads of
+ * the pads.  The holder may sleep (ACPI, mapping), so it is no spinlock: a
+ * thread that finds it set sleeps and tries again.  Zero when free, so it
+ * needs no initialization.
+ */
+static atomic_uint_t gpio_busy;
+
+/* The one controller whose line the driver took (see struct irq_controller). */
 static struct irq_controller irq_controller;
 
+static void gpio_lock(void);
+static void gpio_unlock(void);
+static const struct gpio_family *family_find(struct drv_acpi_node *node);
+static int groups_read(struct drv_acpi_node *node, const struct gpio_family *family, struct gpio_group *groups, unsigned *count);
+static int groups_read_firmware(struct gpio_group *groups, unsigned *count);
+static int groups_read_table(struct drv_acpi_node *node, const struct gpio_family *family, struct gpio_group *groups, unsigned *count);
+static int community_read(struct drv_acpi_node *node, unsigned range, uint64_t *community, uint64_t *length, uint32_t *pad_base);
+static int memory_visitor(const struct drv_acpi_resource *resource, void *argument);
 static int group_field(const struct drv_acpi_object *group, unsigned index, uint64_t *value);
 static int group_first(const struct drv_acpi_object *group, unsigned index, uint64_t *first);
-static void irq_groups_load(struct drv_acpi_node *node);
-static int irq_group_add(struct drv_acpi_node *node, uint64_t sideband, const struct drv_acpi_object *group, unsigned index);
+static void irq_groups_load(struct drv_acpi_node *node, const struct gpio_family *family);
+static int irq_group_add(struct drv_acpi_node *node, const struct gpio_family *family, const struct gpio_group *group);
 static int irq_page_map(uint64_t page, void **mapped);
 static void irq_groups_quiet(void);
 static bool irq_strays_off(struct irq_controller *controller, int irq);
 static uint32_t irq_pads_mask(const struct irq_controller *controller, uint64_t status_address);
 static int range_visitor(const struct drv_acpi_resource *resource, void *argument);
 static int irq_visitor(const struct drv_acpi_resource *resource, void *argument);
-static bool irq_family(struct drv_acpi_node *node);
-static int irq_take(struct drv_acpi_node *node);
+static int irq_take(struct drv_acpi_node *node, const struct gpio_family *family);
 static void irq_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument);
 
 /*
@@ -256,18 +377,12 @@ drv_intel_gpio_pad_find(
 	uint32_t pin,
 	struct drv_intel_gpio_pad **result)
 {
+	const struct gpio_family *family;
 	struct drv_acpi_node *node;
-	struct drv_acpi_object *table;
-	struct drv_acpi_object *group;
 	struct drv_intel_gpio_pad *pad;
+	struct gpio_group *groups;
+	struct gpio_group group;
 	struct range_search search;
-	enum drv_acpi_type type;
-	uint64_t sideband;
-	uint64_t community;
-	uint64_t pads;
-	uint64_t pad_offset;
-	uint64_t hostsw;
-	uint64_t first;
 	uint64_t page;
 	unsigned count;
 	unsigned index;
@@ -279,62 +394,50 @@ drv_intel_gpio_pad_find(
 	if (error != 0)
 		return error;
 
-	/* The sideband space's base. */
-	error = drv_acpi_evaluate_integer(NULL, GPIO_SIDEBAND_BASE, &sideband);
-	if (error != 0)
-		return error;
-	if (sideband == 0U)
-		return ENODEV;
+	/* Its family, when its identifier is one the driver knows. */
+	family = family_find(node);
 
-	/* The pad groups' table. */
-	table = NULL;
-	error = drv_acpi_evaluate(NULL, GPIO_GROUP_TABLE, NULL, 0U, &table);
-	if (error != 0)
+	/* Room for the controller's groups. */
+	groups = kern_calloc(IRQ_GROUPS_MAX, sizeof(*groups));
+	if (groups == NULL)
+		return ENOMEM;
+
+	/* Reads them, from the family's table or the firmware's, one thread at a time. */
+	gpio_lock();
+
+	count = 0;
+	error = groups_read(node, family, groups, &count);
+
+	gpio_unlock();
+
+	/* Without its groups no pin can be placed; says why. */
+	if (error != 0) {
+		kern_logf("intel-gpio: pin %u: no group table (%d)\n", pin, error);
+		kern_free(groups);
 		return error;
-	type = drv_acpi_object_type(table);
-	if (type != DRV_ACPI_TYPE_PACKAGE) {
-		drv_acpi_object_release(table);
-		return ENODEV;
 	}
 
 	/* The group whose GPIO numbers hold the pin. */
 	found = false;
-	community = 0;
-	pad_offset = 0;
-	first = 0;
-	count = drv_acpi_object_package_count(table);
+	kern_memset(&group, 0, sizeof(group));
 	for (index = 0; index < count; index++) {
-		/* A group's package, with its fields. */
-		group = drv_acpi_object_package_element(table, index);
-		error = group_field(group, GROUP_COMMUNITY, &community);
-		if (error == 0)
-			error = group_field(group, GROUP_PADS, &pads);
-		if (error == 0)
-			error = group_field(group, GROUP_PAD_OFFSET, &pad_offset);
-		if (error == 0)
-			error = group_field(group, GROUP_HOSTSW_OWN, &hostsw);
-		if (error != 0)
+		/* A group that starts past the pin or ends before it is passed over. */
+		if (pin < groups[index].first_number || pin >= groups[index].first_number + groups[index].pads)
 			continue;
-
-		/* Its first GPIO number: Alder Lake's last field, or Tiger Lake's place in the table. */
-		error = group_first(group, index, &first);
-		if (error != 0)
-			continue;
-
-		/* The pin is one of the group's pads. */
-		if (pin >= first && pin < first + pads) {
-			found = true;
-			break;
-		}
+		group = groups[index];
+		found = true;
+		break;
 	}
 
-	/* The table is no longer needed. */
-	drv_acpi_object_release(table);
-	if (!found)
+	/* The groups are no longer needed. */
+	kern_free(groups);
+	if (!found) {
+		kern_logf("intel-gpio: pin %u is in no group of %s\n", pin, controller);
 		return ENOENT;
+	}
 
 	/* The pad's DW0 must lie in one of the controller's memory ranges. */
-	search.address = sideband + community + pad_offset + (uint64_t)(pin - first) * PAD_CONFIG_SIZE;
+	search.address = group.first_dw0 + (uint64_t)(pin - group.first_number) * PAD_CONFIG_SIZE;
 	search.inside = false;
 	error = drv_acpi_resources_walk(node, NULL, range_visitor, &search);
 	if (error != 0)
@@ -351,10 +454,11 @@ drv_intel_gpio_pad_find(
 	pad->pin = pin;
 	pad->dw0 = search.address;
 	pad->controller = node;
-	pad->community = sideband + community;
-	pad->hostsw_offset = (uint32_t)hostsw;
-	pad->bit = pin - (uint32_t)first;
-	if (pads > GROUP_PADS_MAX)
+	pad->family = family;
+	pad->community = group.community;
+	pad->hostsw_offset = (uint32_t)group.hostsw_offset;
+	pad->bit = pin - (uint32_t)group.first_number;
+	if (group.pads > GROUP_PADS_MAX)
 		pad->hostsw_offset = 0U;
 
 	/* Maps the page that holds the pad's DW0, uncached. */
@@ -403,28 +507,29 @@ drv_intel_gpio_pad_irq_enable(
 	drv_intel_gpio_handler_t handler,
 	void *argument)
 {
+	const struct gpio_family *family;
 	struct range_search search;
 	uint64_t page;
 	uint32_t group;
 	uint32_t owned;
+	uint32_t dw0;
 	unsigned long state;
-	bool family;
 	int error;
 
-	/* A controller of the family whose registers the driver knows. */
-	family = irq_family(pad->controller);
-	if (!family)
+	/* A controller of a family whose registers the driver knows. */
+	family = pad->family;
+	if (family == NULL)
 		return ENOTSUP;
 
 	/* A group of at most 32 pads, whose HOSTSW_OWN register is one of the community's. */
-	if (pad->hostsw_offset < COMMUNITY_HOSTSW_OWN || (pad->hostsw_offset & 3U) != 0U)
+	if (pad->hostsw_offset < family->hostsw || (pad->hostsw_offset & 3U) != 0U)
 		return ENOTSUP;
-	group = (pad->hostsw_offset - COMMUNITY_HOSTSW_OWN) / 4U;
-	if (group >= COMMUNITY_GROUPS_MAX)
+	group = (pad->hostsw_offset - family->hostsw) / 4U;
+	if (group >= family->groups_max)
 		return ENOTSUP;
 
 	/* The registers must lie in the controller's memory too. */
-	search.address = pad->community + COMMUNITY_GPI_IE + 4U * group;
+	search.address = pad->community + family->enable + 4U * group;
 	search.inside = false;
 	error = drv_acpi_resources_walk(pad->controller, NULL, range_visitor, &search);
 	if (error != 0)
@@ -438,21 +543,27 @@ drv_intel_gpio_pad_irq_enable(
 	if (error != 0)
 		return error;
 	pad->hostsw = (volatile uint32_t *)((uint8_t *)pad->community_page + (pad->community - page) + pad->hostsw_offset);
-	pad->status = (volatile uint32_t *)((uint8_t *)pad->community_page + (pad->community - page) + COMMUNITY_GPI_IS + 4U * group);
-	pad->enable = (volatile uint32_t *)((uint8_t *)pad->community_page + (pad->community - page) + COMMUNITY_GPI_IE + 4U * group);
-	pad->status_address = pad->community + COMMUNITY_GPI_IS + 4U * group;
+	pad->status = (volatile uint32_t *)((uint8_t *)pad->community_page + (pad->community - page) + family->status + 4U * group);
+	pad->enable = (volatile uint32_t *)((uint8_t *)pad->community_page + (pad->community - page) + family->enable + 4U * group);
+	pad->status_address = pad->community + family->status + 4U * group;
 
 	/* The pad must be the OS's (HOSTSW_OWN set): one the firmware keeps interrupts through ACPI. */
 	owned = kern_mmio_read32(pad->hostsw);
 	if ((owned & (1U << pad->bit)) == 0U)
 		return EPERM;
 
-	/* The controller's line, once. */
-	if (!irq_controller.taken) {
-		error = irq_take(pad->controller);
-		if (error != 0)
-			return error;
-	}
+	/* The controller's line, once, taken by one thread at a time. */
+	gpio_lock();
+
+	error = 0;
+	if (!irq_controller.taken)
+		error = irq_take(pad->controller, family);
+
+	gpio_unlock();
+
+	/* A line that could not be had leaves the pad to be watched. */
+	if (error != 0)
+		return error;
 
 	/* That controller's line, alive, with room for the pad. */
 	if (irq_controller.node != pad->controller || irq_controller.dead)
@@ -472,8 +583,11 @@ drv_intel_gpio_pad_irq_enable(
 
 	spin_unlock_irqrestore(&irq_controller.lock, state);
 
+	/* The pad's configuration, which says how it raises its status. */
+	dw0 = kern_mmio_read32(pad->dw0_mapped);
+
 	/* Succeeded: the pad interrupts through the controller's line. */
-	kern_logf("intel-gpio: pin %u interrupts through irq %d\n", pad->pin, irq_controller.irq);
+	kern_logf("intel-gpio: pin %u interrupts through irq %d (DW0 %08x)\n", pad->pin, irq_controller.irq, dw0);
 	return 0;
 }
 
@@ -517,42 +631,311 @@ drv_intel_gpio_pad_irq_alive(
 	return 1;
 }
 
-/* Tells whether a controller's _HID is one of the family whose registers the driver knows. */
-static bool
-irq_family(
+/* Takes the driver's lock, sleeping while another thread holds it. */
+static void
+gpio_lock(void)
+{
+	uint64_t deadline;
+	int acquired;
+
+	/* Tries until the holder lets it go. */
+	for (;;) {
+		acquired = atomic_try_acquire_zero(&gpio_busy);
+		if (acquired)
+			break;
+
+		/* Held by another thread: looks again a little later. */
+		deadline = clock_ticks() + kern_ms_to_ticks(LOCK_RETRY_MS) + 1U;
+		kern_thread_sleep_until(deadline);
+	}
+}
+
+/* Lets the driver's lock go. */
+static void
+gpio_unlock(void)
+{
+	/* The next thread's try finds it free. */
+	atomic_store_release(&gpio_busy, 0U);
+}
+
+/* Gives the family of a controller by its _HID, or NULL when the driver does not know it. */
+static const struct gpio_family *
+family_find(
 	struct drv_acpi_node *node)
 {
+	const struct gpio_family *family;
 	struct drv_acpi_object *hid;
 	enum drv_acpi_type type;
 	const char *text;
 	size_t length;
 	unsigned index;
-	bool known;
 	int same;
 	int error;
 
-	/* The controller's _HID, a string. */
+	/* The controller's _HID. */
 	hid = NULL;
 	error = drv_acpi_evaluate(node, "_HID", NULL, 0U, &hid);
 	if (error != 0 || hid == NULL)
-		return false;
-	known = false;
+		return NULL;
+
+	/* The family whose identifier the string is. */
+	family = NULL;
+	text = NULL;
 	type = drv_acpi_object_type(hid);
-	if (type == DRV_ACPI_TYPE_STRING) {
-		/* One of the family. */
+	if (type == DRV_ACPI_TYPE_STRING)
 		text = drv_acpi_object_string(hid, &length);
-		for (index = 0; text != NULL && index < sizeof(irq_families) / sizeof(irq_families[0]); index++) {
-			same = kern_strcmp(text, irq_families[index]);
-			if (same == 0)
-				known = true;
-		}
+	for (index = 0; text != NULL && index < sizeof(gpio_families) / sizeof(gpio_families[0]); index++) {
+		same = kern_strcmp(text, gpio_families[index].hid);
+		if (same == 0)
+			family = &gpio_families[index];
 	}
 
 	/* The identifier is no longer needed. */
 	drv_acpi_object_release(hid);
 
 	/* Succeeded: known or not. */
-	return known;
+	return family;
+}
+
+/*
+ * Reads a controller's groups, into room for IRQ_GROUPS_MAX of them: from
+ * its family's own table when it has one, from the firmware's otherwise.
+ * The caller holds the driver's lock.
+ */
+static int
+groups_read(
+	struct drv_acpi_node *node,
+	const struct gpio_family *family,
+	struct gpio_group *groups,
+	unsigned *count)
+{
+	int error;
+
+	/* A family with a table of its own is read from it, another from the firmware's. */
+	if (family != NULL && family->table != NULL) {
+		error = groups_read_table(node, family, groups, count);
+	} else {
+		error = groups_read_firmware(groups, count);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the groups are read. */
+	return 0;
+}
+
+/*
+ * Reads the groups of the firmware's \_SB.GPCL, whose communities are at
+ * \SBRG plus their offsets.  A group whose fields cannot be read is left out.
+ */
+static int
+groups_read_firmware(
+	struct gpio_group *groups,
+	unsigned *count)
+{
+	struct drv_acpi_object *table;
+	struct drv_acpi_object *element;
+	enum drv_acpi_type type;
+	uint64_t sideband;
+	uint64_t community;
+	uint64_t pads;
+	uint64_t pad_offset;
+	uint64_t hostsw;
+	uint64_t first;
+	unsigned elements;
+	unsigned index;
+	int error;
+
+	/* The sideband space's base. */
+	error = drv_acpi_evaluate_integer(NULL, GPIO_SIDEBAND_BASE, &sideband);
+	if (error != 0)
+		return error;
+	if (sideband == 0U)
+		return ENODEV;
+
+	/* The pad groups' table. */
+	table = NULL;
+	error = drv_acpi_evaluate(NULL, GPIO_GROUP_TABLE, NULL, 0U, &table);
+	if (error != 0)
+		return error;
+	type = drv_acpi_object_type(table);
+	if (type != DRV_ACPI_TYPE_PACKAGE) {
+		drv_acpi_object_release(table);
+		return ENODEV;
+	}
+
+	/* Keeps each group whose fields can be read, as many as there is room for. */
+	*count = 0;
+	elements = drv_acpi_object_package_count(table);
+	for (index = 0; index < elements && *count < IRQ_GROUPS_MAX; index++) {
+		/* A group's package, with its fields. */
+		element = drv_acpi_object_package_element(table, index);
+		error = group_field(element, GROUP_COMMUNITY, &community);
+		if (error == 0)
+			error = group_field(element, GROUP_PADS, &pads);
+		if (error == 0)
+			error = group_field(element, GROUP_PAD_OFFSET, &pad_offset);
+		if (error == 0)
+			error = group_field(element, GROUP_HOSTSW_OWN, &hostsw);
+		if (error != 0)
+			continue;
+
+		/* Its first GPIO number: Alder Lake's last field, or Tiger Lake's place in the table. */
+		error = group_first(element, index, &first);
+		if (error != 0)
+			continue;
+
+		/* The group as the driver uses it. */
+		groups[*count].community = sideband + community;
+		groups[*count].first_dw0 = sideband + community + pad_offset;
+		groups[*count].pads = pads;
+		groups[*count].hostsw_offset = hostsw;
+		groups[*count].first_number = first;
+		(*count)++;
+	}
+
+	/* The table is no longer needed. */
+	drv_acpi_object_release(table);
+
+	/* Succeeded: the groups are read. */
+	return 0;
+}
+
+/*
+ * Reads the groups of a family's own table, each community from its memory
+ * range in the controller's _CRS.  A community that is not there, or whose
+ * pads would not fit its range, fails the whole table.
+ */
+static int
+groups_read_table(
+	struct drv_acpi_node *node,
+	const struct gpio_family *family,
+	struct gpio_group *groups,
+	unsigned *count)
+{
+	const struct table_group *row;
+	uint64_t community;
+	uint64_t length;
+	uint64_t end;
+	uint32_t pad_base;
+	unsigned index;
+	int error;
+
+	/* Reads each row's group, its community looked at once, at its first row. */
+	*count = 0;
+	community = 0;
+	length = 0;
+	pad_base = 0;
+	for (index = 0; index < family->table_count && *count < IRQ_GROUPS_MAX; index++) {
+		row = &family->table[index];
+
+		/* A community the rows before did not name is read. */
+		if (index == 0U || row->range != family->table[index - 1U].range) {
+			error = community_read(node, row->range, &community, &length, &pad_base);
+			if (error != 0)
+				return error;
+		}
+
+		/* The group's pads must lie in the community's memory. */
+		end = (uint64_t)pad_base + ((uint64_t)row->first_pad + row->pads) * PAD_CONFIG_SIZE;
+		if (end > length)
+			return ENODEV;
+
+		/* The group as the driver uses it. */
+		groups[*count].community = community;
+		groups[*count].first_dw0 = community + pad_base + (uint64_t)row->first_pad * PAD_CONFIG_SIZE;
+		groups[*count].pads = row->pads;
+		groups[*count].hostsw_offset = family->hostsw + 4U * row->index;
+		groups[*count].first_number = row->first_number;
+		(*count)++;
+	}
+
+	/* Succeeded: the groups are read. */
+	return 0;
+}
+
+/*
+ * Reads a community: the memory range at a place in the controller's _CRS,
+ * and where its pads' configuration starts, which its registers say.
+ *
+ * Procedure referenced: Linux v7.2 drivers/pinctrl/intel/pinctrl-intel.c
+ * (intel_pinctrl_probe).
+ */
+static int
+community_read(
+	struct drv_acpi_node *node,
+	unsigned range,
+	uint64_t *community,
+	uint64_t *length,
+	uint32_t *pad_base)
+{
+	struct memory_search search;
+	const volatile uint8_t *registers;
+	uint64_t page;
+	uint32_t revision;
+	uint32_t base;
+	void *mapped;
+	int error;
+
+	/* The community's memory range in the controller's _CRS. */
+	search.wanted = range;
+	search.seen = 0;
+	search.found = false;
+	search.base = 0;
+	search.length = 0;
+	error = drv_acpi_resources_walk(node, NULL, memory_visitor, &search);
+	if (error != 0)
+		return error;
+	if (!search.found || search.length < PAD_PAGE_SIZE)
+		return ENODEV;
+
+	/* Its first page, which holds the registers. */
+	page = search.base & ~(uint64_t)(PAD_PAGE_SIZE - 1U);
+	error = irq_page_map(page, &mapped);
+	if (error != 0)
+		return error;
+	registers = (const volatile uint8_t *)mapped + (search.base - page);
+
+	/* A community that reads all ones is not there. */
+	revision = kern_mmio_read32(registers + COMMUNITY_REVISION);
+	if (revision == COMMUNITY_ABSENT)
+		return ENODEV;
+
+	/* Where its pads' configuration starts. */
+	base = kern_mmio_read32(registers + COMMUNITY_PAD_BASE);
+	if (base == 0U || (base & 3U) != 0U)
+		return ENODEV;
+
+	/* Succeeded: the community's address, its range's length and its pads' offset. */
+	*community = search.base;
+	*length = search.length;
+	*pad_base = base;
+	return 0;
+}
+
+/* Notes the controller's memory range at the wanted place. */
+static int
+memory_visitor(
+	const struct drv_acpi_resource *resource,
+	void *argument)
+{
+	struct memory_search *search;
+
+	/* Only memory ranges count. */
+	search = argument;
+	if (resource->kind != DRV_ACPI_RESOURCE_MEMORY)
+		return 0;
+
+	/* The range at the wanted place. */
+	if (search->seen == search->wanted) {
+		search->found = true;
+		search->base = resource->base;
+		search->length = resource->length;
+	}
+
+	/* One more range seen; goes on. */
+	search->seen++;
+	return 0;
 }
 
 /*
@@ -562,7 +945,8 @@ irq_family(
  */
 static int
 irq_take(
-	struct drv_acpi_node *node)
+	struct drv_acpi_node *node,
+	const struct gpio_family *family)
 {
 	struct irq_search search;
 	unsigned trigger;
@@ -587,8 +971,8 @@ irq_take(
 	irq_controller.taken = true;
 	irq_controller.dead = true;
 
-	/* Every group's GPI interrupts off and their status cleared, while the line is still masked (BUG-261). */
-	irq_groups_load(node);
+	/* Every group's GPI interrupts off and their status cleared, while the line is still masked. */
+	irq_groups_load(node, family);
 	irq_groups_quiet();
 
 	/* The handler, while the line is still masked. */
@@ -649,7 +1033,7 @@ irq_visitor(
  * interrupt turned off and acknowledged, and its handler called.  A firing
  * no pad of the driver's explains turns off the pads not the driver's that
  * asked; a run of IRQ_UNEXPLAINED_MAX firings that nothing explains gives
- * the line up (BUG-261).
+ * the line up.
  */
 static void
 irq_interrupt(
@@ -727,8 +1111,8 @@ irq_interrupt(
 
 /*
  * Turns off the GPI interrupt of every pad not the driver's that asked on
- * the controller's line, and acknowledges it; the caller holds the lock
- * (BUG-261).  Reports whether one was found.
+ * the controller's line, and acknowledges it; the caller holds the lock.
+ * Reports whether one was found.
  */
 static bool
 irq_strays_off(
@@ -804,118 +1188,75 @@ irq_pads_mask(
 
 /*
  * Finds the controller's groups whose GPI interrupt registers lie in its
- * memory, from \_SB.GPCL and \SBRG, and maps their community pages
- * (BUG-261).  A table that cannot be read leaves no group: the driver then
- * only knows its own pads, as before.
+ * memory and maps their community pages.  Groups that cannot be read leave
+ * none: the driver then only knows its own pads, as before.  The caller
+ * holds the driver's lock.
  */
 static void
 irq_groups_load(
-	struct drv_acpi_node *node)
+	struct drv_acpi_node *node,
+	const struct gpio_family *family)
 {
-	struct drv_acpi_object *table;
-	struct drv_acpi_object *group;
-	enum drv_acpi_type type;
-	uint64_t sideband;
+	struct gpio_group *groups;
 	unsigned count;
 	unsigned index;
 	int error;
 
-	/* The sideband space's base. */
-	error = drv_acpi_evaluate_integer(NULL, GPIO_SIDEBAND_BASE, &sideband);
+	/* Room for the controller's groups. */
+	groups = kern_calloc(IRQ_GROUPS_MAX, sizeof(*groups));
+	if (groups == NULL) {
+		kern_logf("intel-gpio: no memory for the pad groups; only the driver's pads are watched\n");
+		return;
+	}
+
+	/* Reads them, from the family's table or the firmware's. */
+	count = 0;
+	error = groups_read(node, family, groups, &count);
 	if (error != 0) {
-		kern_logf("intel-gpio: %s cannot be read (%d); only the driver's pads are watched\n", GPIO_SIDEBAND_BASE, error);
+		kern_logf("intel-gpio: the pad groups cannot be read (%d); only the driver's pads are watched\n", error);
+		kern_free(groups);
 		return;
 	}
 
-	/* The pad groups' table. */
-	table = NULL;
-	error = drv_acpi_evaluate(NULL, GPIO_GROUP_TABLE, NULL, 0U, &table);
-	if (error != 0) {
-		kern_logf("intel-gpio: %s cannot be read (%d); only the driver's pads are watched\n", GPIO_GROUP_TABLE, error);
-		return;
-	}
-
-	/* A table that is no package names no group. */
-	type = drv_acpi_object_type(table);
-	if (type != DRV_ACPI_TYPE_PACKAGE) {
-		drv_acpi_object_release(table);
-		return;
-	}
-
-	/* Adds each group whose registers the driver can reach. */
-	count = drv_acpi_object_package_count(table);
+	/* Adds each group whose registers the driver can reach; one that cannot be added is left out. */
 	for (index = 0; index < count; index++) {
-		/* The table may hold more groups than the driver keeps. */
-		if (irq_controller.group_count >= IRQ_GROUPS_MAX)
-			break;
-
-		/* A group that cannot be added is left out. */
-		group = drv_acpi_object_package_element(table, index);
-		error = irq_group_add(node, sideband, group, index);
+		error = irq_group_add(node, family, &groups[index]);
 		(void)error;
 	}
 
-	/* The table is no longer needed. */
-	drv_acpi_object_release(table);
+	/* The groups are no longer needed. */
+	kern_free(groups);
 }
 
 /*
- * Adds one group of \_SB.GPCL to the controller's: its interrupt
- * registers must be the Tiger Lake LP family's of a group of at most 32
- * pads and lie in the controller's memory.  Returns 0, or why it was left
- * out.
+ * Adds one group to the controller's: its interrupt registers must be the
+ * family's of a group of at most 32 pads and lie in the controller's memory.
+ * Returns 0, or why it was left out.
  */
 static int
 irq_group_add(
 	struct drv_acpi_node *node,
-	uint64_t sideband,
-	const struct drv_acpi_object *group,
-	unsigned index)
+	const struct gpio_family *family,
+	const struct gpio_group *group)
 {
 	struct irq_group *entry;
 	struct range_search search;
-	uint64_t community;
-	uint64_t pads;
-	uint64_t hostsw;
-	uint64_t first;
 	uint64_t page;
-	uint64_t base;
 	void *mapped;
 	uint32_t register_index;
 	int error;
 
-	/* The community's offset. */
-	error = group_field(group, GROUP_COMMUNITY, &community);
-	if (error != 0)
-		return error;
-
-	/* The pad count. */
-	error = group_field(group, GROUP_PADS, &pads);
-	if (error != 0)
-		return error;
-
-	/* HOSTSW_OWN's offset, which says which of the community's registers are the group's. */
-	error = group_field(group, GROUP_HOSTSW_OWN, &hostsw);
-	if (error != 0)
-		return error;
-
-	/* The first GPIO number. */
-	error = group_first(group, index, &first);
-	if (error != 0)
-		return error;
-
 	/* A group of more than 32 pads, or a HOSTSW_OWN outside the family's registers, has no interrupt register of its own. */
-	if (pads > GROUP_PADS_MAX)
+	if (group->pads > GROUP_PADS_MAX)
 		return ENOTSUP;
-	if (hostsw < COMMUNITY_HOSTSW_OWN || (hostsw & 3U) != 0U)
+	if (group->hostsw_offset < family->hostsw || (group->hostsw_offset & 3U) != 0U)
 		return ENOTSUP;
-	register_index = (uint32_t)((hostsw - COMMUNITY_HOSTSW_OWN) / 4U);
-	if (register_index >= COMMUNITY_GROUPS_MAX)
+	register_index = (uint32_t)((group->hostsw_offset - family->hostsw) / 4U);
+	if (register_index >= family->groups_max)
 		return ENOTSUP;
 
 	/* The group's GPI_IE, the last of its registers, must lie in the controller's memory. */
-	base = sideband + community;
-	search.address = base + COMMUNITY_GPI_IE + 4U * register_index;
+	search.address = group->community + family->enable + 4U * register_index;
 	search.inside = false;
 	error = drv_acpi_resources_walk(node, NULL, range_visitor, &search);
 	if (error != 0)
@@ -924,19 +1265,19 @@ irq_group_add(
 		return ENODEV;
 
 	/* The community's first page, which holds the registers. */
-	page = base & ~(uint64_t)(PAD_PAGE_SIZE - 1U);
+	page = group->community & ~(uint64_t)(PAD_PAGE_SIZE - 1U);
 	error = irq_page_map(page, &mapped);
 	if (error != 0)
 		return error;
 
 	/* The group's registers in the page. */
 	entry = &irq_controller.groups[irq_controller.group_count];
-	entry->first = (uint32_t)first;
-	entry->pads = (uint32_t)pads;
-	entry->status_address = base + COMMUNITY_GPI_IS + 4U * register_index;
-	entry->hostsw = (volatile uint32_t *)((uint8_t *)mapped + (base - page) + (uint32_t)hostsw);
-	entry->status = (volatile uint32_t *)((uint8_t *)mapped + (base - page) + COMMUNITY_GPI_IS + 4U * register_index);
-	entry->enable = (volatile uint32_t *)((uint8_t *)mapped + (base - page) + COMMUNITY_GPI_IE + 4U * register_index);
+	entry->first = (uint32_t)group->first_number;
+	entry->pads = (uint32_t)group->pads;
+	entry->status_address = group->community + family->status + 4U * register_index;
+	entry->hostsw = (volatile uint32_t *)((uint8_t *)mapped + (group->community - page) + (uint32_t)group->hostsw_offset);
+	entry->status = (volatile uint32_t *)((uint8_t *)mapped + (group->community - page) + family->status + 4U * register_index);
+	entry->enable = (volatile uint32_t *)((uint8_t *)mapped + (group->community - page) + family->enable + 4U * register_index);
 	irq_controller.group_count++;
 
 	/* Succeeded: the group is watched. */
@@ -1062,7 +1403,7 @@ group_field(
 /*
  * Gives a group's first GPIO number: Alder Lake's last field, or, for
  * Tiger Lake's seven fields, its place in the table GROUP_NUMBER_STEP
- * apart (ws183-p001).
+ * apart.
  */
 static int
 group_first(

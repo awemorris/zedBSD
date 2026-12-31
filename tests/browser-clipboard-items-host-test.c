@@ -237,7 +237,7 @@ static const char blob_page_html[] =
 	"var big,steps=["
 	"function(){T('nopng',function(){return write({'image/png':blob(new Uint8Array([1,2,3,4,5,6,7,8,9]),'image/png')});});},"
 	"function(){T('gif',function(){return write({'image/png':blob(GIF,'image/png')});});},"
-	"function(){var b=blob('AAAA','text/plain'),a=b._bytes;T('mutate',function(){return write({'text/plain':b,'image/png':blob(PNG,'image/png')});});"
+	"function(){var a=new Uint8Array([65,65,65,65]),b=blob(a,'text/plain');T('mutate',function(){return write({'text/plain':b,'image/png':blob(PNG,'image/png')});});"
 	" Promise.resolve().then().then().then().then().then().then(function(){a.fill(66);});},"
 	"function(){var b=blob('zz','text/plain');Object.defineProperty(b,'_bytes',{get:function(){return new Uint8Array([81]);},configurable:true});"
 	" T('getter',function(){return write({'text/plain':b});});},"
@@ -1336,11 +1336,11 @@ test_blobs(
 	expect_line("blob-mutate", "mutate OK undefined");
 	expect_written("blob-mutate-text", 1, "text/plain", "AAAA", 4);
 
-	/* A Blob whose bytes a getter stands for is no Blob. */
+	/* A name a page puts on a Blob stands for nothing: the Blob's own bytes are written. */
 	step(view, 0);
 	pump(view, "getter ");
 	expect_line("blob-getter", "getter OK undefined");
-	expect_written("blob-getter-text", 0, "text/plain", "[object Blob]", 13);
+	expect_written("blob-getter-text", 0, "text/plain", "zz", 2);
 
 	/* A byte order mark goes, and a broken byte becomes U+FFFD. */
 	step(view, 0);

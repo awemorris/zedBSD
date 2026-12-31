@@ -605,6 +605,7 @@ static const struct {
 	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
 	{ WINDOW_SECURE_SURFACE, "BaseAudioContext", "audioWorklet" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "AudioWorklet" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "AudioWorkletNode" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "Worklet" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "ClipboardItem" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "cookieStore" },

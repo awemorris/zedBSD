@@ -18,6 +18,10 @@
  *
  * - workletImport(url, credentials): the promise of bind_host's import_worklet
  *   (credentials: 'same-origin', 'omit' or 'include').
+ * - workletMade(number): the construction of the processor of the node of a
+ *   number has ended, so the context's computing no longer waits for it.
+ * - workletReport(exception): reports an exception a processor threw, as
+ *   thrown from where it was thrown; the error hook sends it to the page.
  * - workletFrame(): the frame of the context's graph.
  * - workletRate(): the context's sample rate.
  */
@@ -25,7 +29,9 @@
 #include "bind/internal.h"
 #include "js/builtin.h"
 #include "webaudio/graph.h"
+#include "webaudio/offline.h"
 #include "webaudio/seat.h"
+#include "webaudio/worklet.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -34,6 +40,8 @@
 static int audio_worklet_import(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int audio_worklet_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int audio_worklet_rate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int audio_worklet_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int audio_worklet_report(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int audio_worklet_text(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *text);
 static struct webaudio_context *audio_worklet_context(struct vm_realm *realm);
 
@@ -48,7 +56,9 @@ struct audio_worklet_native {
 static const struct audio_worklet_native audio_worklet_natives[] = {
 	{ "workletImport", 2, audio_worklet_import },
 	{ "workletFrame", 0, audio_worklet_frame },
-	{ "workletRate", 0, audio_worklet_rate }
+	{ "workletRate", 0, audio_worklet_rate },
+	{ "workletMade", 1, audio_worklet_made },
+	{ "workletReport", 1, audio_worklet_report }
 };
 
 /*
@@ -212,6 +222,53 @@ audio_worklet_rate(
 	if (context != NULL)
 		rate = context->rate;
 	*result = vm_value_number(rate);
+	return 0;
+}
+
+/* workletMade(number): the processor of the node of a number is there, or failed. */
+static int
+audio_worklet_made(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_context *context;
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The node's number, which the page gave. */
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_number(realm, js_argument(args, count, 0), &number);
+	if (status != 0)
+		return status;
+	context = audio_worklet_context(realm);
+	if (context == NULL)
+		return 0;
+
+	/* The node no longer holds up the computing, which goes on if it only waited for this. */
+	webaudio_worklet_made(context->graph, (uint32_t)number);
+	webaudio_offline_answered(context);
+	return 0;
+}
+
+/* workletReport(exception): reports what a processor threw, which the error hook sends the page. */
+static int
+audio_worklet_report(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+
+	/* The realm still knows where the value was thrown, as the prelude caught it. */
+	*result = VM_VALUE_UNDEFINED;
+	bind_report_exception(bind_window_of(realm), js_argument(args, count, 0));
 	return 0;
 }
 

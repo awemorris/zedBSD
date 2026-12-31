@@ -20,6 +20,8 @@
  *	r	a number register the instruction reads
  *	e	a reference register the instruction writes
  *	s	a reference register the instruction reads
+ *	x	a v128 the instruction writes, in two number registers: the one named and the next
+ *	y	a v128 the instruction reads
  *	-	an unused half or field, which is zero
  *	I	an immediate
  *	J	a branch target: the difference from the instruction's start
@@ -316,6 +318,20 @@ VM_RAW_OPERATION(REF_FUNC, 2, "e F")
 /* Reading a table: TABLE_GET's second word is the index's register and the result's. */
 VM_RAW_OPERATION(TABLE_GET, 3, "- re T")
 VM_RAW_OPERATION(TABLE_SIZE, 2, "d T")
+
+/*
+ * Vectors (v128): a vector is two number registers, the low half in the
+ * first.  The moves here, then the instructions of vm/raw-vector-ops.inc, all
+ * of which vm/raw-vector.c runs: VM_RAW_VECTOR_FIRST is V128_MOVE, and the
+ * last is before the host's.
+ */
+VM_RAW_OPERATION(V128_MOVE, 2, "x y-")
+VM_RAW_OPERATION(V128_SELECT, 3, "x yy r-")
+VM_RAW_OPERATION(V128_GLOBAL_GET, 2, "x G")
+VM_RAW_OPERATION(V128_GLOBAL_SET, 2, "y G")
+#define VM_RAW_VECTOR(code, name, text, immediate, takes, gives, words, operands) VM_RAW_OPERATION(name, words, operands)
+#include "vm/raw-vector-ops.inc"
+#undef VM_RAW_VECTOR
 
 /*
  * The host's: MEMORY_GROW grows the memory by the pages in r and gives the old

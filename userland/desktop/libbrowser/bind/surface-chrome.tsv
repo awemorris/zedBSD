@@ -5107,3 +5107,18 @@ P	AudioWorklet	port	attr	-	MessagePort
 P	AudioWorklet	constructor	op	0	-
 P	Worklet	addModule	op	1	-
 P	Worklet	constructor	op	0	-
+I	AudioWorkletNode	AudioNode	2	new
+I	AudioParamMap	Object	0	illegal
+P	AudioWorkletNode	parameters	attr	-	AudioParamMap
+P	AudioWorkletNode	port	attr	-	MessagePort
+P	AudioWorkletNode	onprocessorerror	attr-rw	-	EventHandler
+P	AudioWorkletNode	constructor	op	2	-
+P	AudioParamMap	size	attr	-	unsigned long
+P	AudioParamMap	entries	op	0	-
+P	AudioParamMap	forEach	op	1	-
+P	AudioParamMap	get	op	1	-
+P	AudioParamMap	has	op	1	-
+P	AudioParamMap	keys	op	0	-
+P	AudioParamMap	values	op	0	-
+P	AudioParamMap	constructor	op	0	-
+P	AudioParamMap	@@iterator	op	0	-

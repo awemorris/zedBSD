@@ -1123,6 +1123,7 @@ static int
 jit_bl_heads(
 	struct vm_jit_bl *bl)
 {
+	uint32_t operation;
 	uint32_t count;
 	uint32_t pc;
 	int error;
@@ -1138,6 +1139,11 @@ jit_bl_heads(
 			/* An instruction that is none, or cut short. */
 			error = vm_raw_length(bl->code, pc, &count);
 			if (error != 0)
+				return ENOTSUP;
+
+			/* A unit with a vector instruction is faster in the interpreter, which runs them in a loop of their own. */
+			operation = bl->words[pc] & 0xFFFFU;
+			if (operation >= VM_RAW_VECTOR_FIRST && operation < VM_RAW_HOST_FIRST)
 				return ENOTSUP;
 		} else {
 			/* An opcode the compiler does not know. */
