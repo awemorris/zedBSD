@@ -25,7 +25,7 @@
 
 #define HEIGHT		560
 #define WIDEST		1600
-#define ROW_HEIGHT	28
+#define ROW_HEIGHT	56
 #define ROWS_TOP	(12 + 12 + 28 + 8 + 32 + 8)	/* the first row of the opaque list */
 #define KEY_N		49U
 
