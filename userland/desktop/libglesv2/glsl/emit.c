@@ -3521,12 +3521,12 @@ emit_sampler_count(
 	if (node->child[1]->constant != NULL)
 		return 0U;
 
-	/* A uniform array of samplers (not of images) named by the subscript. */
+	/* A uniform array of samplers (not of images) named by the subscript, or a parameter given one. */
 	array = node->child[0];
 	if (array->kind != GLSL_N_IDENTIFIER || array->symbol == NULL)
 		return 0U;
 	symbol = array->symbol;
-	if (symbol->where != GLSL_VAR_UNIFORM || symbol->type->kind != GLSL_KIND_ARRAY)
+	if ((symbol->where != GLSL_VAR_UNIFORM && symbol->where != GLSL_VAR_PARAMETER) || symbol->type->kind != GLSL_KIND_ARRAY)
 		return 0U;
 	if (symbol->type->element->kind != GLSL_KIND_SAMPLER || symbol->type->element->image)
 		return 0U;
@@ -5029,8 +5029,8 @@ emit_matrix_resize(
 
 /*
  * Inlines a call of a user function: the arguments evaluated, the
- * parameters as variables (copied in; a sampler parameter is the
- * sampler itself), the body (inside a loop that runs once when it
+ * parameters as variables (copied in; a sampler parameter, or an array
+ * of them, is the sampler itself), the body (inside a loop that runs once when it
  * returns early), the out parameters copied back, and the result read.
  */
 static struct emit_value
@@ -5053,6 +5053,7 @@ emit_inline(
 	uint32_t merge;
 	unsigned index;
 	unsigned count;
+	unsigned units;
 	int status;
 
 	/* A place for each argument, from the arena: inlined calls nest, and the stack is a thread's. */
@@ -5068,8 +5069,9 @@ emit_inline(
 		argument_nodes[count] = argument;
 		values[count].id = 0U;
 		values[count].type = parameter->type;
-		if (parameter->type->kind == GLSL_KIND_SAMPLER) {
-			/* A sampler is passed as the sampler variable itself. */
+		units = glsl_type_sampler_units(parameter->type);
+		if (units != 0U || parameter->type->kind == GLSL_KIND_SAMPLER) {
+			/* A sampler, or an array of them, is passed as the variable itself. */
 			status = emit_path(state, argument, &paths[count]);
 			if (status != 0)
 				paths[count].base = 0U;
@@ -5088,7 +5090,8 @@ emit_inline(
 	/* The parameters: variables holding their first values (an out one starts as zero). */
 	for (index = 0U; index < count; index++) {
 		parameter = function->parameters[index];
-		if (parameter->type->kind == GLSL_KIND_SAMPLER) {
+		units = glsl_type_sampler_units(parameter->type);
+		if (units != 0U || parameter->type->kind == GLSL_KIND_SAMPLER) {
 			/*
 			 * The variable, or the element of an array of them the
 			 * argument names; one at a computed subscript goes with

@@ -2764,6 +2764,14 @@ test_sampler_arrays(
 		  "#version 120\nuniform sampler2D t[2];\nuniform int n;\nvec4 f(sampler2D s) { return texture2D(s, vec2(0.5)); }\n"
 		  "vec4 g(sampler2D s) { return f(s) + f(s); }\nvoid main() { gl_FragColor = g(t[n]); }\n",
 		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice in a function given the array", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[3];\nvec4 f(sampler2D s[3]) { vec4 c = vec4(0.0); for (int i = 0; i < 3; i++) c = texture2D(s[i], vec2(u)); return c; }\n"
+		  "void main() { gl_FragColor = f(t); }\n",
+		  GLSL_STAGE_FRAGMENT, 3U, 0U },
+		{ "an element of an array through two functions", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvec4 f(sampler2D s) { return texture2D(s, vec2(u)); }\n"
+		  "vec4 g(sampler2D s[2]) { return f(s[1]); }\nvoid main() { gl_FragColor = g(t); }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, 0U },
 		{ "constant element", 1U, NULL,
 		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvoid main() { gl_FragColor = texture2D(t[1], vec2(u)); }\n",
 		  GLSL_STAGE_FRAGMENT, 1U, 0U },
@@ -2814,6 +2822,14 @@ test_sampler_arrays(
 		report(label, refused == NULL, refused);
 		glsl_program_free(&program);
 	}
+
+	/* A sampler is named by itself, never by the value of an operator or a call. */
+	expect_log("sampler: a comma's operand", 1U, GLSL_STAGE_FRAGMENT, 0U,
+		   FRAGMENT_HEADER "uniform sampler2D s;\nvec4 f(sampler2D q) { return texture2D(q, vec2(0.0)); }\nvoid main() { gl_FragColor = f((1, s)); }\n",
+		   0, "samplers cannot be the operands of a comma");
+	expect_log("sampler: a function's value", 1U, GLSL_STAGE_FRAGMENT, 0U,
+		   FRAGMENT_HEADER "uniform sampler2D s;\nsampler2D f() { return s; }\nvoid main() { gl_FragColor = texture2D(f(), vec2(0.0)); }\n",
+		   0, "a function cannot return a sampler");
 }
 
 /*
