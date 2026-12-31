@@ -697,7 +697,8 @@ scrolled(
 	uint16_t *expected,
 	const uint16_t *cells,
 	const struct drv_text_layout *layout,
-	uint16_t blank)
+	uint16_t blank,
+	unsigned lines)
 {
 	unsigned index;
 	unsigned count;
@@ -706,8 +707,8 @@ scrolled(
 	count = layout->rows * layout->columns;
 	for (index = 0U; index < count; index++) {
 		cell = blank;
-		if (index + layout->columns < count)
-			cell = cells[index + layout->columns];
+		if (index + lines * layout->columns < count)
+			cell = cells[index + lines * layout->columns];
 		if ((cell & 0xffU) == 0U)
 			cell = (uint16_t)((cell & 0xff00U) | 0x20U);
 		expected[index] = cell;
@@ -731,6 +732,7 @@ check_scroll_random(
 	unsigned changes;
 	unsigned place;
 	unsigned round;
+	unsigned lines;
 	uint16_t blank;
 
 	drv_text_layout_make(&layout, width, height);
@@ -751,8 +753,14 @@ check_scroll_random(
 		blank = (uint16_t)(0x0700U | ' ');
 		if (random_next() % 4U == 0U)
 			blank = random_cell();
-		scrolled(expected, cells, &layout, blank);
-		drv_text_scroll(&moving.surface, &layout, cells, blank);
+		/* Mostly one row, sometimes eight, any number or more than the grid. */
+		lines = 1U;
+		if (random_next() % 4U == 0U)
+			lines = 8U;
+		else if (random_next() % 8U == 0U)
+			lines = random_next() % (layout.rows + 4U);
+		scrolled(expected, cells, &layout, blank, lines);
+		drv_text_scroll(&moving.surface, &layout, cells, blank, lines);
 		if (memcmp(cells, expected, count * sizeof(cells[0])) != 0) {
 			check(0, "a scroll left the wrong cells");
 			break;
@@ -805,8 +813,8 @@ check_scroll_picture(void)
 		top = layout.top + (places[which] / layout.columns) * layout.cell_height;
 		drv_text_fill(&moving.surface, left, top, layout.cell_width, layout.cell_height, 0x00ff00U);
 	}
-	scrolled(expected, cells, &layout, 0x0720U);
-	drv_text_scroll(&moving.surface, &layout, cells, 0x0720U);
+	scrolled(expected, cells, &layout, 0x0720U, 1U);
+	drv_text_scroll(&moving.surface, &layout, cells, 0x0720U, 1U);
 	check(memcmp(cells, expected, count * sizeof(cells[0])) == 0, "the cells under the picture after a scroll");
 	for (index = 0U; index < count; index++)
 		check((cells[index] & 0xffU) != 0U, "a picture's cell stayed");
@@ -817,13 +825,13 @@ check_scroll_picture(void)
 	for (index = 0U; index < count; index++)
 		cells[index] = random_cell();
 	memcpy(before, cells, sizeof(before));
-	scrolled(expected, before, &layout, 0x0720U);
-	drv_text_scroll(NULL, &layout, cells, 0x0720U);
+	scrolled(expected, before, &layout, 0x0720U, 1U);
+	drv_text_scroll(NULL, &layout, cells, 0x0720U, 1U);
 	check(memcmp(cells, expected, count * sizeof(cells[0])) == 0, "a scroll with no surface");
 	nothing = moving.surface;
 	nothing.pixels = NULL;
 	memcpy(cells, before, sizeof(before));
-	drv_text_scroll(&nothing, &layout, cells, 0x0720U);
+	drv_text_scroll(&nothing, &layout, cells, 0x0720U, 1U);
 	check(memcmp(cells, expected, count * sizeof(cells[0])) == 0, "a scroll with no pixels");
 	screen_free(&moving);
 	screen_free(&again);

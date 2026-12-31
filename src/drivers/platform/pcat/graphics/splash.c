@@ -255,14 +255,16 @@ drv_pcat_splash_start(
 
 /*
  * Moves the spinner to another mapping of the same framebuffer (the
- * kernel's own, once the text console takes over from the HAL's).
+ * kernel's own, once the text console takes over from the HAL's).  With no
+ * mapping (pixels 0, while the framebuffer is mapped again or when it cannot
+ * be) the spinner is not drawn until it has one.
  */
 void
 drv_pcat_splash_retarget(
 	volatile uint32_t *pixels)
 {
-	/* Only a spinner that is shown, onto a mapping there is. */
-	if (!splash.active || pixels == 0)
+	/* Only a spinner that is shown. */
+	if (!splash.active)
 		return;
 
 	/* The same framebuffer seen through another address. */
@@ -280,8 +282,8 @@ drv_pcat_splash_step(
 	unsigned frame;
 	int timed;
 
-	/* Nothing when the spinner is not shown. */
-	if (!splash.active)
+	/* Nothing when the spinner is not shown, or has no mapping to draw through. */
+	if (!splash.active || splash.pixels == 0)
 		return;
 
 	/* The frame the time gives; without the counter, the next frame. */
