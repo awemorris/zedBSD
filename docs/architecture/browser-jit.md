@@ -97,6 +97,8 @@ heap's configuration directly with `vm_jit_heap_set_config`.
 | `BROWSER_JIT_SEAL_MISSES` | 512 | Attempts to run unsealed code after which it is sealed. |
 | `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. |
 | `BROWSER_JIT_WASM` | 0 | 1 compiles WebAssembly's functions too (see *WebAssembly's units*). |
+| `BROWSER_JIT_WASM_TASK_WORDS` | 30000 | Bytecode words of WebAssembly's units that one task compiles (0: no limit). |
+| `BROWSER_JIT_WASM_SHARE` | 50 | Share of the code memory, in percent (1 to 100), that WebAssembly's code may take. |
 
 | Variable (mode 2) | Default | Meaning |
 |---|---|---|
@@ -247,6 +249,19 @@ instance lives: its memory's and its globals' places.
 The loop of `vm_raw_run` is compiled for three uses: the plain loop, which
 runs while the variable is unset and pays nothing for the others; the loop
 that counts budgets and offers frames to machine code; and one instruction.
+
+A large module can make many units hot at once, so what is compiled of them is
+limited. One task of the agent compiles their words only up to
+`BROWSER_JIT_WASM_TASK_WORDS`: after that a unit that becomes hot stays with
+the interpreter and is looked at again after one new unit's budget, so that the
+next task compiles it, and a unit put off three times is compiled all the same,
+so that a task that computes for seconds does not stay slow. The count is of the
+words compiled before, so a task's first unit is compiled however large it is.
+Outside a task, and with `BROWSER_JIT_EAGER=1`, there is no limit. Their machine
+code takes at most `BROWSER_JIT_WASM_SHARE` percent of the code memory, which
+leaves the rest for JavaScript's: past it they are not compiled until a flush,
+and the region is not marked full. The limits count words and bytes and read no
+clock.
 
 A backward branch in machine code looks first for a request to end the task.
 When there is one, its cold path has the interpreter run the branch again,
