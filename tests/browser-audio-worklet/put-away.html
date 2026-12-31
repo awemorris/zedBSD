@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: a page with a scope is not kept to be gone back to; it is read again. -->
+<html><head><meta charset="utf-8"></head><body>
+<script>
+function say(what) { console.log('put-away ' + what); }
+say('script');
+addEventListener('pageshow', function (e) { if (e.persisted) say('shown'); });
+addEventListener('keydown', function (e) { if (!e.altKey && e.key === 'n') location.href = 'other.html'; });
+var live = new AudioContext();
+live.audioWorklet.addModule('ok.js').then(function () { say('up'); });
+</script>
+</body></html>

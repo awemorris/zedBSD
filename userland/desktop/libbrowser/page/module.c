@@ -113,6 +113,8 @@ struct page_import {
 	/* Another import() of the same module failed with this in the run it waited for (0: none), and the syntax error of it. */
 	int failed;
 	struct js_syntax_error syntax;
+	/* An audio worklet's addModule(): the promise tells 0 (the module ran) or 1 (it could not be fetched). */
+	int worklet;
 };
 
 /* The child of an entry where the graph fails (an import it cannot load). */
@@ -168,6 +170,11 @@ static int module_import_run(struct page_modules *m, size_t index);
 static int module_import_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_imports_any(const struct page_modules *m, int coming_only);
 static void module_imports_check(struct page_modules *m);
+static int module_waits(const struct bind_window *window);
+static int module_import_call(struct page *page, struct bind_window *window, const char *specifier, const char *base,
+	int json, unsigned source_flags, int worklet, vm_value *promise);
+static int module_import_worklet_settle(struct page_modules *m, struct page_import *import, int status,
+	const struct js_syntax_error *syntax, vm_value evaluation);
 static struct page_module_ahead *module_ahead_find(const struct page_modules *m, const char *url);
 static void module_ahead_clear(struct page_modules *m);
 static void module_ahead_leave(struct page_modules *m);
@@ -1573,17 +1580,66 @@ page_import_module(
 	unsigned source_flags,
 	vm_value *promise)
 {
+	int status;
+
+	/* A script's import() is never a worklet's addModule(). */
+	status = module_import_call(context, window, specifier, base, json, source_flags, 0, promise);
+	return status;
+}
+
+/*
+ * The addModule() of an audio worklet's scope: import() of the module at url, whose root and imports are fetched with
+ * credentials (a BIND_CREDENTIALS_*).  The promise resolves with 0 when the module ran (even when it threw, which the
+ * scope's console is told) and with 1 when it could not be fetched, and rejects with what parsing or linking threw.
+ */
+int
+page_import_worklet(
+	void *context,
+	struct bind_window *window,
+	const char *url,
+	int credentials,
+	vm_value *promise)
+{
+	struct page_modules *m;
+	struct page *page;
+	int status;
+
+	page = context;
+	*promise = VM_VALUE_UNDEFINED;
+
+	/* What the module imports is fetched as the call says. */
+	status = page_modules_of(page, window, 1, &m);
+	if (status != 0)
+		return status;
+	m->import_credentials = credentials;
+
+	/* The URL is absolute, and names itself. */
+	status = module_import_call(page, window, url, url, 0, 0, 1, promise);
+	return status;
+}
+
+/* Starts import() (or an audio worklet's addModule(), with worklet) of the module specifier names against base. */
+static int
+module_import_call(
+	struct page *page,
+	struct bind_window *window,
+	const char *specifier,
+	const char *base,
+	int json,
+	unsigned source_flags,
+	int worklet,
+	vm_value *promise)
+{
 	struct page_import *import;
 	struct page_modules *m;
 	struct wb_buffer key;
-	struct page *page;
 	vm_value kept;
 	size_t index;
 	size_t mark;
 	int evaluating;
+	int waits;
 	int status;
 
-	page = context;
 	*promise = VM_VALUE_UNDEFINED;
 
 	/* A removed frame imports nothing, whether or not its module state is still kept. */
@@ -1625,6 +1681,7 @@ page_import_module(
 	}
 	import->promise = VM_VALUE_UNDEFINED;
 	import->json = json;
+	import->worklet = worklet;
 
 	/* import() is trusted as the script that called it is: it was let in by a nonce or 'strict-dynamic'. */
 	import->trusted = (source_flags & VM_SOURCE_CSP_TRUSTED) != 0U;
@@ -1649,7 +1706,8 @@ page_import_module(
 	/* What the module imports is fetched ahead too, a JSON module as any other. */
 	m->ahead_users++;
 	status = module_ahead_start(m, import->key, json, import->trusted, 0, NULL, &import->ahead);
-	if (status == 0 && modules_window(m)->worker)
+	waits = module_waits(modules_window(m));
+	if (status == 0 && waits)
 		status = module_ahead_wait(m, &import->ahead, 1);
 
 	/* The entry's place in the list, which a failure or the run takes it from. */
@@ -1664,8 +1722,8 @@ page_import_module(
 		return status;
 	}
 
-	/* A window takes what already came; the promise is read again from the pinned slot, as what ran since may have moved it. */
-	if (!modules_window(m)->worker) {
+	/* A window or a worklet takes what already came; the promise is read again from the pinned slot, as what ran since may have moved it. */
+	if (!waits) {
 		(void)module_ahead_run(m);
 		*promise = import->promise;
 		return 0;
@@ -1786,6 +1844,76 @@ module_import_error(
 }
 
 /*
+ * Tells whether a window's import() waits for what it loads: a dedicated worker's does, on its own thread.  A page's
+ * and an audio worklet's (whose thread computes sound) run it in a task once all of it came.
+ */
+static int
+module_waits(
+	const struct bind_window *window)
+{
+	return window->worker && !window->worklet;
+}
+
+/*
+ * Settles the promise of an audio worklet's addModule() (page_import_worklet) after its graph was run with status.
+ * Returns what import() does: VM_THROWN when the promise is to reject with what was thrown.
+ */
+static int
+module_import_worklet_settle(
+	struct page_modules *m,
+	struct page_import *import,
+	int status,
+	const struct js_syntax_error *syntax,
+	vm_value evaluation)
+{
+	struct vm_realm *realm;
+	vm_value reason;
+	size_t mark;
+	int parsed;
+	int linked;
+
+	realm = modules_realm(m);
+
+	/* A failure that ends the scope. */
+	if (status == ENOMEM || status == VM_TERMINATED)
+		return status;
+
+	/* A script that threw ran: its exception is the scope's to tell. */
+	if (status == VM_THROWN) {
+		linked = js_module_graph_linked(m->graph, import->key);
+		if (!linked)
+			return status;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &reason);
+		reason = realm->exception;
+		realm->exception = VM_VALUE_UNDEFINED;
+		bind_report_exception(modules_window(m), reason);
+		status = vm_promise_resolve(realm, import->promise, vm_value_int32(0));
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* A text that did not parse rejects as import() does; anything else did not come. */
+	if (status != 0) {
+		parsed = status == EINVAL && syntax->message[0] != '\0';
+		if (parsed) {
+			status = module_import_error(m, status, syntax, import->key);
+			return status;
+		}
+		status = vm_promise_resolve(realm, import->promise, vm_value_int32(1));
+		return status;
+	}
+
+	/* A top-level await that stays is not waited for; its failure is told when it comes. */
+	if (evaluation != VM_VALUE_UNDEFINED) {
+		status = module_report_later(m, evaluation);
+		if (status != 0)
+			return status;
+	}
+	status = vm_promise_resolve(realm, import->promise, vm_value_int32(0));
+	return status;
+}
+
+/*
  * Runs the module of one waiting call of import() and settles its promise.
  * The entry is taken off the list first, as the module's script may add calls
  * and run others.  Only ENOMEM or VM_TERMINATED leaves the promise unsettled.
@@ -1846,7 +1974,9 @@ module_import_run(
 	}
 
 	/* The namespace resolves the promise, once the evaluation has ended when it waits; a failure rejects it with what was thrown. */
-	if (status == 0 && evaluation == VM_VALUE_UNDEFINED)
+	if (import->worklet)
+		status = module_import_worklet_settle(m, import, status, &syntax, evaluation);
+	else if (status == 0 && evaluation == VM_VALUE_UNDEFINED)
 		status = vm_promise_resolve(realm, import->promise, namespace_object);
 	else if (status == 0)
 		status = module_import_wait(m, evaluation, namespace_object, import->promise);
@@ -1972,6 +2102,7 @@ module_imports_check(
 	size_t index;
 	int result;
 	int ready;
+	int waits;
 	int status;
 
 	if (m->imports.count == 0)
@@ -1979,7 +2110,8 @@ module_imports_check(
 
 	/* A removed frame runs none; a worker runs its import() at the call. */
 	window = modules_window(m);
-	if (window->detached || window->worker)
+	waits = module_waits(window);
+	if (window->detached || waits)
 		return;
 	ready = 0;
 	for (index = 0; index < m->imports.count; index++) {
@@ -2707,10 +2839,10 @@ module_send_fill(
 	if (m->import_credentials == BIND_CREDENTIALS_OMIT)
 		send->credentials = NET_CREDENTIALS_OMIT;
 
-	/* A worker's requests say what they are for (Sec-Fetch-Dest: worker). */
+	/* A dedicated worker's requests say what they are for (Sec-Fetch-Dest: worker); an audio worklet's are not a worker's. */
 	window = modules_window(m);
 	if (window != NULL)
-		send->worker = window->worker;
+		send->worker = window->worker && !window->worklet;
 
 	/* Succeeded: the request is filled. */
 	return 0;
@@ -3559,7 +3691,7 @@ module_ahead_run(
 
 /*
  * Tells whether a module that no nonce or 'strict-dynamic' let in is left to the graph: a policy of the window refuses
- * its URL, or the window is a worker's (whose static imports are asked of another directive).  Nothing is told of a
+ * its URL, or the window is a dedicated worker's (whose static imports are asked of another directive).  Nothing is told of a
  * refusal here: the graph judges the URL again when it loads it, and tells then.  Returns 0, or ENOMEM.
  */
 static int
@@ -3571,10 +3703,12 @@ module_ahead_refused(
 {
 	struct bind_csp_request request;
 	int allowed;
+	int waits;
 	int status;
 
 	*refused = 1;
-	if (window->worker || m->loading_worker)
+	waits = module_waits(window);
+	if (waits || m->loading_worker)
 		return 0;
 
 	/* The question the graph asks of an import, quietly. */

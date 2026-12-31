@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: the scope of a context that is let go ends once the collector finds it gone. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+async function one() { return outcome(offline().audioWorklet.addModule('ok.js'), 20000); }
+run(async function () {
+  var added = 0;
+  for (var i = 0; i < 80; i++) {
+    if (await one() !== 'resolved') break;
+    added++;
+  }
+  is('row18 eighty one after another', added, 80);
+  is('row18 the eighty-first', await one(), 'resolved');
+});
+</script>
+</body></html>

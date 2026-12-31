@@ -35,18 +35,34 @@ fallback.
 Before it reads the kernel, the loader shows its first screen: white, with the
 mark and lines on the machine (its maker and product from SMBIOS, the
 processor, the loader's version, the memory and the first Ethernet address,
-each only when it can be read), then what it starts (`Boot device: disk0:N
-File and args: /PATH PARAMETERS`, or the partition's `PARTUUID=` when the root
-cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
+each only when it can be read), then `Boot device: disk0:N  File and args: `
+(or the partition's `PARTUUID=` when the root cannot be opened) with the cursor
+after it.  A usual start, `zedbsd.cfg` as it is, names nothing after it.  A start
+that is not usual names the kernel's path and the parameters (`boot0=` and
+`rootpart=` left out): settings for one start, a trial, the settings before or a
+root's copy, and a boot key that changed something.
+
 It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
-passed to the kernel), then blacks the screen, draws the logo and reads the
-kernel.  A boot that shows the kernel's messages (no `kmsg=quiet`) with no
-`logo=`, on a screen that holds at least 80 columns and 24 rows of the
-characters, keeps the screen instead: only the cursor goes, and the loader
-leaves the characters in the bootstrap block, under which the kernel goes on
-writing.  The command line's rows stay the same way when what boots was typed
-there; a start from the menu's picture blacks the screen.  A start that still
-fails with such a screen up clears it before the firmware's text says why.
+passed to the kernel).  Any key in the wait, a byte of a serial console too,
+opens the command line under an empty row, at the prompt `ok`; the key is not
+typed there.  A modifier held alone is no key, and nor is Space with a modifier
+held, which only carries the boot keys (below).  Every key typed before the
+screen is drawn whole is dropped, as it may be left from the firmware's own
+menu; the modifiers held then are still boot keys (below), and the modifiers of
+the key that opens the command line are not.
+
+When the time runs out, the row under it says the start as the command line
+would be told it: `Evaluating: boot`, followed by the kernel when it is not the
+usual one, by `console` for a console login and by the other words that differ
+from the settings, cut at the screen's columns.  Then the loader blacks the
+screen, draws the logo and reads the kernel.  A boot that shows the kernel's
+messages (no `kmsg=quiet`) with no `logo=`, on a screen that holds at least 80
+columns and 24 rows of the characters, keeps the screen instead: only the
+cursor goes, and the loader leaves the characters in the bootstrap block, under
+which the kernel goes on writing.  The command line's rows stay the same way
+when what boots was typed there, which says no `Evaluating` line; a start from
+the menu's picture blacks the screen.  A start that still fails with such a
+screen up clears it before the firmware's text says why.
 
 With `kmsg=console` (written, or added by Ctrl) on such a boot, the loader's
 text kept back is written under the first screen's rows in the same characters,
@@ -58,22 +74,14 @@ firmware's console list (a text output marked `ConsoleOutDevice` on a serial
 line), and a second screen shows none of this text.  When such a start fails,
 the screen is cleared and its rows are written again on the firmware's console
 before the reason (a serial console then has those lines twice).  Where the
-screen is not kept (a small screen, `menu.wait=0`, a `logo=`), or has no storage
-for a row, `kmsg=console` writes on the firmware's console over a black screen.
-Return ends the wait at once and starts, with or without a modifier,
-whose effect on the boot (below) stays.  A boot key first seen during the wait
-changes the line of what is started when the wait ends (Alt: the `.old`
-kernel).  Control-C opens the command line, from
-which `menu` shows the boot menu.  Every other key does nothing, and the wait is
-as long.  Return counts from the moment the loader begins to draw the screen,
-before the line that names the keys is up; one typed earlier is dropped, as it
-may be left from the firmware's own menu.  Control-C counts whenever it is typed
-while the loader runs: typed before the screen, it opens the command line
-without it.  The Ctrl of Control-C is not the Ctrl boot key: what it changed is
-taken back, the parameters and the video mode.  When both are queued, Control-C
-wins.  With `menu.wait=0` there is no first screen, and the loader does not stop
-to wait for a key: it boots, and the command line opens only when Control-C was
-typed while the loader ran.  A notice, that `zedbsd.bak` is booted or that
+screen is not kept (a small screen, a `logo=`), or has no storage for a row,
+`kmsg=console` writes on the firmware's console over a black screen.
+
+With `menu.wait=0` the first screen is drawn with its `Evaluating` line and the
+start goes on at once; with `logo=firmware` nothing is drawn, so that the
+firmware's picture stays.  No key is waited for: the command line opens only
+when Control-C was typed while the loader ran, and then the Ctrl of that
+Control-C is no boot key.  A notice, that `zedbsd.bak` is booted or that
 `zedonce.cfg` is rejected, is shown on the screen, which then waits at least
 10 s even with `menu.wait=0`; settings saved that did not reach the login are
 told without a longer wait.  In the menu, Escape on the main screen opens the
@@ -85,8 +93,7 @@ key is waited for, but a notice with a time of its own holds the console's text
 for it.
 
 The command line is rows of text on the white screen, below what the first
-screen showed, at the prompt `ok`.  Opened by Control-C, it first says `Type
-"menu" for the boot menu, "help" for the commands.`  Its words are a small Forth; the loader's
+screen showed, at the prompt `ok`.  Its words are a small Forth; the loader's
 commands are `boot`, `printenv`, `setenv`, `unsetenv`, `set-default`,
 `set-defaults`, `before`, `save`, `dir`, `probe-scsi`, `probe-scsi-all`,
 `partitions`, `show-disks`, `devalias`, `show-devs`, `banner`, `menu`,
