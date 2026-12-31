@@ -54,6 +54,7 @@ static enum zbl_config_result kernel_write(struct zbl_menu *menu);
 static enum zbl_config_result partition_apply(struct zbl_menu *menu);
 static enum zbl_config_result image_apply(struct zbl_menu *menu);
 static enum zbl_config_result base_apply(struct zbl_menu *menu);
+static enum zbl_config_result other_apply(struct zbl_menu *menu);
 static enum zbl_config_result choices_apply(struct zbl_menu *menu);
 static int data_is_listed(const struct zbl_menu *menu, const struct zbl_boot_item *item);
 static size_t data_default(const struct zbl_menu *menu, const char **name);
@@ -348,6 +349,15 @@ menu_system_effective(
 		system->partition = 0U;
 		system->name = menu->choice.image;
 		system->length = text_length(menu->choice.image);
+		return;
+	}
+
+	/* A chosen partition of another disk. */
+	if (menu->choice.system == ZBL_MENU_SYSTEM_OTHER) {
+		system->kind = ZBL_MENU_SYSTEM_OTHER;
+		system->partition = 0U;
+		system->name = menu->choice.other;
+		system->length = text_length(menu->choice.other);
 		return;
 	}
 
@@ -652,6 +662,75 @@ menu_choose_system_partition(
 }
 
 /*
+ * Chooses a partition of another disk as the system, named by its rootpart=
+ * value.  The loader starts only a kernel of its own disk for it, so a chosen
+ * or saved kernel of the boot volume stays and any other is left to the
+ * partition.
+ */
+void
+menu_choose_system_other(
+	struct zbl_menu *menu,
+	const char *value)
+{
+	struct menu_system base;
+	struct menu_kernel kernel;
+	char kept[ZBL_BOOT_NAME_STORAGE];
+	size_t length;
+	int keep;
+	int same;
+	int unchanged;
+
+	/* A kernel of the boot volume in place now goes on with the new system. */
+	menu_kernel_shown(menu, &kernel);
+	keep = 0;
+	if (kernel.place == ZBL_BOOT_PLACE_FAT && kernel.length != 0U)
+		keep = name_copy(kept, kernel.name, kernel.length);
+
+	/* Choosing a system takes its kernel and partition lines back from the hand. */
+	menu_edit_forget(menu, "kernel");
+	menu_edit_forget(menu, "rootpart");
+
+	/* Another system takes its own kernel again. */
+	menu->choice.kernel_set = 0;
+	menu->choice.kernel_missing = 0;
+
+	/* The base's own partition is no change. */
+	length = text_length(value);
+	menu_system_of(menu, &menu->base, &base);
+	same = 0;
+	if (base.kind == ZBL_MENU_SYSTEM_OTHER && base.length == length)
+		same = menu_name_is(base.name, base.length, value);
+
+	/* Takes the value, whose room holds a PARTUUID. */
+	menu->choice.system = ZBL_MENU_SYSTEM_OTHER;
+	if (same)
+		menu->choice.system = ZBL_MENU_SYSTEM_NONE;
+
+	if (length >= sizeof(menu->choice.other))
+		length = sizeof(menu->choice.other) - 1U;
+
+	(void)name_copy(menu->choice.other, value, length);
+
+	/* The kept kernel is a change unless the base starts the same partition with it. */
+	if (keep) {
+		menu_kernel_of(menu, &menu->base, &kernel);
+		unchanged = 0;
+		if (same && kernel.place == ZBL_BOOT_PLACE_FAT)
+			unchanged = menu_name_is(kernel.name, kernel.length, kept);
+
+		if (!unchanged) {
+			length = text_length(kept);
+			(void)name_copy(menu->choice.kernel, kept, length);
+			menu->choice.kernel_place = ZBL_BOOT_PLACE_FAT;
+			menu->choice.kernel_set = 1;
+		}
+	}
+
+	/* Makes the configuration again. */
+	menu_rebuild(menu);
+}
+
+/*
  * Chooses a system image, with the kernel of its version from the boot volume
  * when it has one.
  */
@@ -936,6 +1015,7 @@ choice_clear(
 	choice->system = ZBL_MENU_SYSTEM_NONE;
 	choice->partition = 0U;
 	choice->image[0] = '\0';
+	choice->other[0] = '\0';
 	choice->kernel_set = 0;
 	choice->kernel_place = 0U;
 	choice->kernel[0] = '\0';
@@ -1150,6 +1230,29 @@ base_apply(
 	return error;
 }
 
+/* Writes a partition of another disk, named by its rootpart= value, and the kernel chosen with it. */
+static enum zbl_config_result
+other_apply(
+	struct zbl_menu *menu)
+{
+	enum zbl_config_result error;
+
+	/* Takes back what an image set aside and names the partition. */
+	error = zbl_config_choose_partition(&menu->made, &menu->scratch, menu->choice.other);
+	if (error != ZBL_CONFIG_OK)
+		return error;
+
+	/* Without a chosen kernel the partition keeps the one in place. */
+	if (!menu->choice.kernel_set)
+		return ZBL_CONFIG_OK;
+
+	/* Writes its line. */
+	error = kernel_write(menu);
+
+	/* Reports what the editor said. */
+	return error;
+}
+
 /* Writes the choices into the copy of the base. */
 static enum zbl_config_result
 choices_apply(
@@ -1164,6 +1267,9 @@ choices_apply(
 		break;
 	case ZBL_MENU_SYSTEM_IMAGE:
 		error = image_apply(menu);
+		break;
+	case ZBL_MENU_SYSTEM_OTHER:
+		error = other_apply(menu);
 		break;
 	default:
 		error = base_apply(menu);

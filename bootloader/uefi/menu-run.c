@@ -15,8 +15,10 @@
  * keys and the seconds come from the loader's wait, except while a command
  * runs, when a key is only looked for and the command goes on.  What the menu
  * asks of the machine is done here, except what reads the disk, which the
- * caller does, and a start or a leave, which ends the run.  Every page and
- * pool taken is given back when the run ends.
+ * caller does, and a start or a leave, which ends the run.  A directory is
+ * read name by name without drawing until a page is full or it ends, and it
+ * is closed when its listing is over.  Every page and pool taken is given
+ * back when the run ends.
  */
 
 #include "menu-run.h"
@@ -65,6 +67,8 @@ struct menu_display {
 static int pictures_open(struct menu_pictures *pictures, EFI_BOOT_SERVICES *boot, const EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
 static uint32_t *picture_take(struct menu_pictures *pictures);
 static void pictures_close(struct menu_pictures *pictures);
+static enum zbl_menu_action directory_read(struct zbl_uefi_menu_run *run);
+static void directory_keep(const struct zbl_uefi_menu_run *run);
 static int display_draw(struct menu_display *display, const struct zbl_uefi_menu_run *run);
 static void display_close(struct menu_display *display);
 static void console_draw(struct menu_display *display, const struct zbl_uefi_menu_run *run, int all);
@@ -98,6 +102,7 @@ zbl_uefi_menu_run(
 	int drawn;
 	int got;
 	int opened;
+	int probe;
 
 	/* Without a screen to draw on or storage for a picture there is no menu. */
 	opened = pictures_open(&display.pictures, run->system->BootServices, run->gop);
@@ -108,6 +113,9 @@ zbl_uefi_menu_run(
 	/* Does what was asked, then takes the next key or second. */
 	action = first;
 	for (;;) {
+		/* A listing that was stopped holds no directory open, a start included. */
+		directory_keep(run);
+
 		drawn = 1;
 		switch (action) {
 		case ZBL_MENU_BOOT:
@@ -151,6 +159,19 @@ zbl_uefi_menu_run(
 			zbl_menu_refuse(run->menu, TEXT_NO_SAVE);
 			drawn = display_draw(&display, run);
 			break;
+		case ZBL_MENU_DISKS:
+			/* The screen says the disks are looked for before they are. */
+			drawn = display_draw(&display, run);
+			if (!drawn)
+				break;
+			probe = zbl_menu_disks_probe(run->menu);
+			run->read_disks(run->context, probe);
+			action = zbl_menu_disks_read(run->menu);
+			continue;
+		case ZBL_MENU_DIRECTORY:
+			/* The names are taken before anything is drawn. */
+			action = directory_read(run);
+			continue;
 		case ZBL_MENU_NONE:
 			break;
 		}
@@ -179,6 +200,54 @@ zbl_uefi_menu_run(
 		else if (event == ZBL_UEFI_WAIT_SECOND)
 			action = zbl_menu_second(run->menu);
 	}
+}
+
+/*
+ * Takes the names of the directory being listed until something else is
+ * asked for, such as a full page; the directory is closed at its end, so
+ * that a listing that follows on the same line opens its own.
+ */
+static enum zbl_menu_action
+directory_read(
+	struct zbl_uefi_menu_run *run)
+{
+	struct zbl_menu_directory_item item;
+	struct zbl_ok_text path;
+	enum zbl_menu_action action;
+	unsigned partition;
+	int listing;
+
+	/* One name a round, while the menu wants the next. */
+	action = ZBL_MENU_DIRECTORY;
+	while (action == ZBL_MENU_DIRECTORY) {
+		/* A listing that is no longer under way asks for nothing. */
+		listing = zbl_menu_directory(run->menu, &partition, &path);
+		if (!listing)
+			return ZBL_MENU_DRAW;
+
+		run->read_directory(run->context, partition, path, &item);
+		if (item.ended != ZBL_MENU_DIRECTORY_MORE)
+			run->close_directory(run->context);
+
+		action = zbl_menu_directory_take(run->menu, &item);
+	}
+
+	/* Reports what the menu asks for next. */
+	return action;
+}
+
+/* Closes the directory read when no listing is under way, as when it was stopped. */
+static void
+directory_keep(
+	const struct zbl_uefi_menu_run *run)
+{
+	struct zbl_ok_text path;
+	unsigned partition;
+	int listing;
+
+	listing = zbl_menu_directory(run->menu, &partition, &path);
+	if (!listing)
+		run->close_directory(run->context);
 }
 
 /*

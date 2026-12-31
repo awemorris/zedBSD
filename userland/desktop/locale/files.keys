@@ -48,6 +48,7 @@ msg	Nothing to undo or redo
 msg	Can't do that: the items were moved or deleted, or their places are taken
 msg	Too many operations at once; wait for one to finish
 msg	Answer the question first
+msg	These items are already being moved
 msg	It is already in the sidebar
 msg	The recent list could not be cleared
 msg	Recents cleared

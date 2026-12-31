@@ -21,7 +21,8 @@ FLAGS="-std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
 $CC $FLAGS "$ROOT/bootloader/common/boot-menu.c" "$ROOT/bootloader/common/boot-menu-config.c" \
     "$ROOT/bootloader/common/boot-menu-edits.c" "$ROOT/bootloader/common/boot-menu-options.c" \
     "$ROOT/bootloader/common/boot-menu-recovery.c" "$ROOT/bootloader/common/boot-menu-cli.c" \
-    "$ROOT/bootloader/common/boot-menu-env.c" "$ROOT/bootloader/common/ok-forth.c" \
+    "$ROOT/bootloader/common/boot-menu-env.c" "$ROOT/bootloader/common/boot-menu-disks.c" \
+    "$ROOT/bootloader/common/ok-list.c" "$ROOT/bootloader/common/ok-device.c" "$ROOT/bootloader/common/ok-forth.c" \
     "$ROOT/bootloader/common/ok-forth-run.c" "$ROOT/bootloader/common/ok-line.c" \
     "$ROOT/bootloader/common/ok-screen.c" "$ROOT/bootloader/common/start-screen.c" \
     "$ROOT/bootloader/common/boot-config-edit.c" "$ROOT/bootloader/common/boot-list.c" \
