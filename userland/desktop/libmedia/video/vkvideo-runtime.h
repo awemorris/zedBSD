@@ -51,6 +51,12 @@ struct vkvideo_shape {
  * Where references have sizes of their own, extents holds each slot's
  * coded size by slot (an entry for every slot of the session); the written
  * slot always has the job's.
+ *
+ * A VP9 job is one frame (one slice, sent as it is): its picture record is
+ * a StdVideoDecodeVP9PictureInfo and it has no reference or setup records.
+ * names are the slots the frame's three reference names use, each one of
+ * references or -1; the two offsets say where its compressed header and
+ * its tiles start.
  */
 struct vkvideo_job {
 	const uint8_t *data;
@@ -72,11 +78,15 @@ struct vkvideo_job {
 	uint32_t crop_y;
 	int64_t time_us;
 	const struct vkvideo_extent *extents;	/* each slot's coded size, by slot; NULL: every slot has the job's */
+	int32_t names[3];			/* VP9: the slots of last, golden and altref, -1 for none */
+	uint32_t compressed_offset;		/* VP9: the compressed header and the tiles, from the frame's start */
+	uint32_t tiles_offset;
 };
 
 struct vkvideo_runtime;
 int media_vkvideo_runtime_open(const StdVideoH264SequenceParameterSet *sps, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 int media_vkvideo_runtime_open_h265(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
+int media_vkvideo_runtime_open_vp9(const struct vkvideo_shape *shape, unsigned hold, struct vkvideo_runtime **runtime);
 int media_vkvideo_gpu_fit(unsigned references, unsigned reorder, unsigned flights, unsigned hold, unsigned limit, unsigned *flights_used, unsigned *hold_used, unsigned *slots_used);
 unsigned media_vkvideo_runtime_hold(const struct vkvideo_runtime *runtime);
 int media_vkvideo_runtime_gpu(const struct vkvideo_runtime *runtime);
@@ -85,6 +95,7 @@ int media_vkvideo_runtime_parameters_h265(struct vkvideo_runtime *runtime, const
 int media_vkvideo_runtime_reserve(struct vkvideo_runtime *runtime);
 int media_vkvideo_runtime_submit(struct vkvideo_runtime *runtime, const struct h264_stream *stream, const struct h264_picture *picture, const struct h264_dpb_plan *plan, int64_t time_us, struct media_picture *output, uint32_t *ticket);
 int media_vkvideo_runtime_submit_h265(struct vkvideo_runtime *runtime, const struct vkvideo_job *job, struct media_picture *output, uint32_t *ticket);
+int media_vkvideo_runtime_submit_vp9(struct vkvideo_runtime *runtime, const struct vkvideo_job *job, struct media_picture *output, uint32_t *ticket);
 int media_vkvideo_runtime_finish(struct vkvideo_runtime *runtime, uint32_t ticket);
 void media_vkvideo_runtime_discard(struct vkvideo_runtime *runtime);
 uint32_t media_vkvideo_runtime_busy(const struct vkvideo_runtime *runtime);

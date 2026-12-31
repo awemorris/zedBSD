@@ -7,10 +7,11 @@
 
 /*
  * Host test for what libmedia's Vulkan Video runtime gives Vulkan: the
- * records of one H.264 and one H.265 picture's decode, the bitstream bytes
- * it copies, the session and capability admission, references of which one
- * picture uses fewer than are kept, references of sizes of their own, and
- * the bytes of a codec without start codes.
+ * records of one H.264, one H.265 and one VP9 picture's decode, the
+ * bitstream bytes it copies, the session and capability admission,
+ * references of which one picture uses fewer than are kept, references of
+ * sizes of their own, the VP9 jobs it refuses and the devices it does not
+ * take for VP9.
  *
  * The runtime's source is included, the context is made by hand, and the
  * dispatch table holds functions of this file that copy what they were
@@ -85,12 +86,25 @@ struct test_seen {
 	unsigned sessions;
 	VkVideoSessionCreateInfoKHR session;
 	VkExtensionProperties session_header;
+	int32_t names[VK_MAX_VIDEO_VP9_REFERENCES_PER_FRAME_KHR];
+	uint32_t uncompressed_offset;
+	uint32_t compressed_offset;
+	uint32_t tiles_offset;
+	VkStructureType capability_types[2];
+	unsigned queried_vp9;
+	unsigned devices;
+	VkStructureType device_chain[2];
+	uint32_t device_extensions;
+	int device_has_vp9_extension;
 };
 
-/* What the device answers the capability query with. */
+/* What the device answers the queries with. */
 struct test_device {
 	uint32_t max_slots;
 	uint32_t max_references;
+	StdVideoVP9Level max_vp9_level;
+	const char *decode_extension;
+	VkBool32 vp9_feature;
 };
 
 static void check(int passed, const char *what);
@@ -106,6 +120,19 @@ static void check_active_references(void);
 static void check_extents(void);
 static void check_no_start_code(void);
 static void fill_h264_job(struct vkvideo_job *job);
+static void fill_vp9_job(struct vkvideo_job *job, const StdVideoDecodeVP9PictureInfo *picture);
+static void check_vp9_context(void);
+static void check_vp9_decode(void);
+static void check_vp9_refused(void);
+static void check_refusal(const struct vkvideo_job *job, const char *what);
+static void check_devices(void);
+static int probe_device(unsigned codec, const char *decode_extension, VkBool32 vp9_feature);
+static VKAPI_ATTR VkResult VKAPI_CALL fake_devices(VkInstance instance, uint32_t *count, VkPhysicalDevice *devices);
+static VKAPI_ATTR void VKAPI_CALL fake_properties(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties);
+static VKAPI_ATTR void VKAPI_CALL fake_families(VkPhysicalDevice physical, uint32_t *count, VkQueueFamilyProperties2 *families);
+static VKAPI_ATTR VkResult VKAPI_CALL fake_extensions(VkPhysicalDevice physical, const char *layer, uint32_t *count, VkExtensionProperties *properties);
+static VKAPI_ATTR void VKAPI_CALL fake_features(VkPhysicalDevice physical, VkPhysicalDeviceFeatures2 *features);
+static VKAPI_ATTR VkResult VKAPI_CALL fake_create_device(VkPhysicalDevice physical, const VkDeviceCreateInfo *info, const VkAllocationCallbacks *allocator, VkDevice *device);
 static VKAPI_ATTR VkResult VKAPI_CALL fake_begin_command(VkCommandBuffer command, const VkCommandBufferBeginInfo *info);
 static VKAPI_ATTR VkResult VKAPI_CALL fake_end_command(VkCommandBuffer command);
 static VKAPI_ATTR void VKAPI_CALL fake_barrier(VkCommandBuffer command, const VkDependencyInfo *dependency);
@@ -162,6 +189,12 @@ main(void)
 	check_extents();
 	check_no_start_code();
 
+	/* VP9: its context, its decode, the jobs refused and the devices taken. */
+	check_vp9_context();
+	check_vp9_decode();
+	check_vp9_refused();
+	check_devices();
+
 	/* Reports what failed. */
 	if (failures != 0) {
 		printf("media-vkvideo-runtime: %d checks failed\n", failures);
@@ -214,6 +247,12 @@ setup_runtime(
 	video->fn.vkBindVideoSessionMemoryKHR = fake_bind_session;
 	video->fn.vkGetPhysicalDeviceVideoCapabilitiesKHR = fake_video_capabilities;
 	video->fn.vkGetPhysicalDeviceVideoFormatPropertiesKHR = fake_formats;
+	video->fn.vkEnumeratePhysicalDevices = fake_devices;
+	video->fn.vkGetPhysicalDeviceProperties = fake_properties;
+	video->fn.vkGetPhysicalDeviceQueueFamilyProperties2KHR = fake_families;
+	video->fn.vkEnumerateDeviceExtensionProperties = fake_extensions;
+	video->fn.vkGetPhysicalDeviceFeatures2KHR = fake_features;
+	video->fn.vkCreateDevice = fake_create_device;
 
 	/* The device, its queues and the session's objects. */
 	video->device = TEST_HANDLE(VkDevice, 0x11U);
@@ -747,6 +786,443 @@ check_no_start_code(void)
 	check(seen.source_range == TEST_ALIGNMENT, "the frame's range");
 }
 
+/* Makes a VP9 job: one frame of 40 bytes, references in slots 0 and 1, slot 2 written. */
+static void
+fill_vp9_job(
+	struct vkvideo_job *job,
+	const StdVideoDecodeVP9PictureInfo *picture)
+{
+	static const size_t offset[1] = { 4U };
+	static const size_t size[1] = { 40U };
+	static const int32_t references[2] = { 0, 1 };
+
+	/* Last and golden are slots 1 and 0, altref is unused. */
+	memset(job, 0, sizeof(*job));
+	job->data = stream_data;
+	job->slice_count = 1U;
+	job->slice_offsets = offset;
+	job->slice_sizes = size;
+	job->setup = 2;
+	job->reference_count = 2U;
+	job->references = references;
+	job->picture_info = picture;
+	job->names[0] = 1;
+	job->names[1] = 0;
+	job->names[2] = -1;
+	job->compressed_offset = 10U;
+	job->tiles_offset = 20U;
+	job->width = 112U;
+	job->height = 80U;
+}
+
+/* Checks the VP9 profile and capability chains, the level and the session. */
+static void
+check_vp9_context(void)
+{
+	struct vkvideo_runtime video;
+	int error;
+
+	/* The profile: VP9's record, 8-bit 4:2:0, and the list of it. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	vkvideo_profile(&video, STD_VIDEO_VP9_PROFILE_0);
+	check(video.profile.sType == VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR, "the profile's type");
+	check(video.profile.pNext == &video.vp9_profile, "the profile chains VP9's record");
+	check(video.vp9_profile.sType == VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PROFILE_INFO_KHR, "VP9's record type");
+	check(video.vp9_profile.stdProfile == STD_VIDEO_VP9_PROFILE_0, "profile 0");
+	check(video.profile.videoCodecOperation == VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR, "the VP9 decode operation");
+	check(video.profile.lumaBitDepth == VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR, "8 bits");
+	check(video.profile_list.profileCount == 1U && video.profile_list.pProfiles == &video.profile, "the profile list");
+
+	/* The H.264 and H.265 profiles keep their records. */
+	setup_runtime(&video, VKVIDEO_H264);
+	vkvideo_profile(&video, STD_VIDEO_H264_PROFILE_IDC_HIGH);
+	check(video.profile.pNext == &video.h264_profile, "H.264 chains its record");
+	check(video.h264_profile.pictureLayout == VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR, "H.264 is progressive");
+	check(video.profile.videoCodecOperation == VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, "the H.264 operation");
+	setup_runtime(&video, VKVIDEO_H265);
+	vkvideo_profile(&video, STD_VIDEO_H265_PROFILE_IDC_MAIN);
+	check(video.profile.pNext == &video.h265_profile, "H.265 chains its record");
+	check(video.profile.videoCodecOperation == VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR, "the H.265 operation");
+
+	/* The capability chain, and a level of 1.0 (also an unknown one) is within the device's 5.1. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	device_limits.max_slots = 17U;
+	device_limits.max_references = 4U;
+	device_limits.max_vp9_level = STD_VIDEO_VP9_LEVEL_5_1;
+	video.level = STD_VIDEO_VP9_LEVEL_1_0;
+	error = vkvideo_capabilities(&video);
+	check(error == 0, "the VP9 profile is admitted");
+	check(seen.capability_types[0] == VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR, "the decode capabilities");
+	check(seen.capability_types[1] == VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_CAPABILITIES_KHR, "VP9's capabilities");
+
+	/* A level above the device's is refused. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	video.level = STD_VIDEO_VP9_LEVEL_5_2;
+	error = vkvideo_capabilities(&video);
+	check(error == ENOTSUP, "a VP9 level above the device's");
+
+	/* The session names VP9's header. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	error = vkvideo_session(&video);
+	check(error == 0, "the VP9 session");
+	check(strcmp(seen.session_header.extensionName, VK_STD_VULKAN_VIDEO_CODEC_VP9_DECODE_EXTENSION_NAME) == 0, "VP9's header name");
+	check(seen.session_header.specVersion == VK_STD_VULKAN_VIDEO_CODEC_VP9_DECODE_SPEC_VERSION, "VP9's header version");
+}
+
+/* Checks one VP9 frame: its bytes without a start code, no parameters, no slot records and every field of its picture record. */
+static void
+check_vp9_decode(void)
+{
+	StdVideoDecodeVP9PictureInfo picture;
+	struct vkvideo_extent extents[TEST_SLOTS];
+	struct vkvideo_runtime video;
+	struct vkvideo_job job;
+	struct media_picture output;
+	uint8_t expected[TEST_ALIGNMENT];
+	uint32_t ticket;
+	int error;
+
+	/* The references have sizes of their own. */
+	memset(&picture, 0, sizeof(picture));
+	memset(extents, 0, sizeof(extents));
+	extents[0].width = 64U;
+	extents[0].height = 48U;
+	extents[1].width = 96U;
+	extents[1].height = 64U;
+
+	/* A VP9 context has no parameters object. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	video.parameters = VK_NULL_HANDLE;
+	fill_vp9_job(&job, &picture);
+	job.extents = extents;
+	memset(source_map, 0xaa, sizeof(source_map));
+	memset(&output, 0, sizeof(output));
+	error = media_vkvideo_runtime_submit_vp9(&video, &job, &output, &ticket);
+	check(error == 0, "a VP9 frame is submitted");
+	check(ticket == 1U, "the VP9 ticket");
+
+	/* The frame's 40 bytes, then zeros to the alignment. */
+	memset(expected, 0, sizeof(expected));
+	memcpy(expected, stream_data + 4, 40U);
+	check(memcmp(source_map, expected, sizeof(expected)) == 0, "the VP9 source bytes");
+	check(source_map[TEST_ALIGNMENT] == 0xaaU, "nothing past the VP9 range");
+	check(seen.source_range == TEST_ALIGNMENT, "the VP9 range");
+
+	/* The scope has no parameters. */
+	check(seen.begins == 1U, "one VP9 scope");
+	check(seen.begin_parameters == VK_NULL_HANDLE, "no parameters object");
+	check(seen.begin_count == 3U, "the VP9 scope's slot count");
+
+	/* The picture record: the names' slots and where the parts start. */
+	check(seen.picture_type == VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR, "VP9's picture record type");
+	check(seen.std_picture == &picture, "VP9's picture record");
+	check(seen.names[0] == 1 && seen.names[1] == 0 && seen.names[2] == -1, "the reference names");
+	check(seen.uncompressed_offset == 0U, "the uncompressed header starts the frame");
+	check(seen.compressed_offset == 10U, "the compressed header's offset");
+	check(seen.tiles_offset == 20U, "the tiles' offset");
+
+	/* No slot records, the references at their own sizes, the written one at the job's. */
+	check(seen.reference_count == 2U, "the VP9 reference count");
+	check(seen.references[0].chained == 0 && seen.references[1].chained == 0, "a VP9 reference has no record");
+	check(seen.references[0].index == 0 && seen.references[1].index == 1, "the VP9 reference slots");
+	check_resource(&seen.references[0].resource, 0U, 64U, 48U, "VP9 reference 0");
+	check_resource(&seen.references[1].resource, 1U, 96U, 64U, "VP9 reference 1");
+	check(seen.setup.chained == 0, "the VP9 setup slot has no record");
+	check(seen.setup.index == 2, "the VP9 setup slot");
+	check_resource(&seen.destination, 2U, 112U, 80U, "the VP9 destination");
+
+	/* A key frame has no references and names none. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	fill_vp9_job(&job, &picture);
+	job.reference_count = 0U;
+	job.names[0] = -1;
+	job.names[1] = -1;
+	error = media_vkvideo_runtime_submit_vp9(&video, &job, &output, &ticket);
+	check(error == 0, "a frame without references");
+	check(seen.names[0] == -1 && seen.names[1] == -1 && seen.names[2] == -1, "no reference names");
+}
+
+/* Checks that a refused job is neither recorded nor submitted. */
+static void
+check_refusal(
+	const struct vkvideo_job *job,
+	const char *what)
+{
+	struct vkvideo_runtime video;
+	struct media_picture output;
+	uint32_t ticket;
+	int error;
+
+	/* A fresh VP9 context for each job. */
+	setup_runtime(&video, VKVIDEO_VP9);
+	memset(&output, 0, sizeof(output));
+	error = media_vkvideo_runtime_submit_vp9(&video, job, &output, &ticket);
+	check(error == EINVAL, what);
+	check(seen.begins == 0U && seen.submits == 0U, what);
+}
+
+/* Checks every VP9 job the runtime refuses, one fault at a time. */
+static void
+check_vp9_refused(void)
+{
+	static const int32_t twice[2] = { 0, 0 };
+	static const int32_t with_setup[2] = { 0, 2 };
+	static const size_t offsets[2] = { 0U, 0U };
+	static const size_t sizes[2] = { 40U, 40U };
+	StdVideoDecodeVP9PictureInfo picture;
+	struct vkvideo_runtime video;
+	struct vkvideo_job job;
+	struct media_picture output;
+	uint32_t ticket;
+	int error;
+
+	/* Another codec's context. */
+	memset(&picture, 0, sizeof(picture));
+	setup_runtime(&video, VKVIDEO_H264);
+	fill_vp9_job(&job, &picture);
+	error = media_vkvideo_runtime_submit_vp9(&video, &job, &output, &ticket);
+	check(error == EINVAL, "a VP9 job on an H.264 context");
+
+	/* Not one frame, or no picture record. */
+	fill_vp9_job(&job, &picture);
+	job.slice_count = 0U;
+	check_refusal(&job, "no frame");
+	fill_vp9_job(&job, &picture);
+	job.slice_count = 2U;
+	job.slice_offsets = offsets;
+	job.slice_sizes = sizes;
+	check_refusal(&job, "two frames");
+	fill_vp9_job(&job, NULL);
+	check_refusal(&job, "no picture record");
+
+	/* References that do not fit the names or each other. */
+	fill_vp9_job(&job, &picture);
+	job.names[2] = 3;
+	check_refusal(&job, "a name of a slot that is no reference");
+	fill_vp9_job(&job, &picture);
+	job.names[0] = 2;
+	check_refusal(&job, "a name of the written slot");
+	fill_vp9_job(&job, &picture);
+	job.references = twice;
+	job.names[0] = 0;
+	check_refusal(&job, "a slot referenced twice");
+	fill_vp9_job(&job, &picture);
+	job.references = with_setup;
+	job.names[0] = 0;
+	check_refusal(&job, "the written slot referenced");
+	fill_vp9_job(&job, &picture);
+	job.reference_count = VKVIDEO_SLOTS + 1U;
+	check_refusal(&job, "more references than slots");
+
+	/* Parts that do not follow each other within the frame. */
+	fill_vp9_job(&job, &picture);
+	job.compressed_offset = 0U;
+	check_refusal(&job, "a compressed header at the frame's start");
+	fill_vp9_job(&job, &picture);
+	job.compressed_offset = 20U;
+	check_refusal(&job, "an empty compressed header");
+	fill_vp9_job(&job, &picture);
+	job.compressed_offset = 21U;
+	check_refusal(&job, "tiles before the compressed header");
+	fill_vp9_job(&job, &picture);
+	job.tiles_offset = 40U;
+	check_refusal(&job, "no tiles in the frame");
+	fill_vp9_job(&job, &picture);
+	job.tiles_offset = 41U;
+	check_refusal(&job, "tiles past the frame");
+}
+
+/* Probes one device that offers a codec's decode extension and a VP9 feature; reports the probe's result. */
+static int
+probe_device(
+	unsigned codec,
+	const char *decode_extension,
+	VkBool32 vp9_feature)
+{
+	struct vkvideo_runtime video;
+	int error;
+
+	/* A device whose capabilities take the sizes of setup_runtime. */
+	setup_runtime(&video, codec);
+	video.device = VK_NULL_HANDLE;
+	device_limits.max_slots = 17U;
+	device_limits.max_references = 4U;
+	device_limits.max_vp9_level = STD_VIDEO_VP9_LEVEL_5_1;
+	device_limits.decode_extension = decode_extension;
+	device_limits.vp9_feature = vp9_feature;
+	error = vkvideo_device(&video);
+
+	/* Succeeded: the probe's own answer. */
+	return error;
+}
+
+/* Checks which devices are asked to be made: VP9 needs its extension and its feature; H.264 asks for no VP9 feature. */
+static void
+check_devices(void)
+{
+	int error;
+
+	/* No feature: the device is not made. */
+	error = probe_device(VKVIDEO_VP9, VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME, VK_FALSE);
+	check(error == ENODEV, "a device without the VP9 feature");
+	check(seen.devices == 0U, "no device without the VP9 feature");
+
+	/* No extension: the device is not made. */
+	error = probe_device(VKVIDEO_VP9, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_TRUE);
+	check(error == ENODEV, "a device without the VP9 extension");
+	check(seen.devices == 0U, "no device without the VP9 extension");
+
+	/* Both: the device is asked for, with the VP9 feature behind synchronization2 (the fake then refuses). */
+	error = probe_device(VKVIDEO_VP9, VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME, VK_TRUE);
+	check(error == ENODEV, "the only device refuses to be made");
+	check(seen.devices == 1U, "a VP9 device is asked for");
+	check(seen.queried_vp9 == 1U, "the VP9 feature is queried");
+	check(seen.device_chain[0] == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, "synchronization2 is enabled");
+	check(seen.device_chain[1] == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR, "the VP9 feature is enabled");
+	check(seen.device_extensions == 4U, "the four video extensions");
+	check(seen.device_has_vp9_extension == 1, "the VP9 extension is enabled");
+
+	/* H.264 asks for no VP9 feature. */
+	error = probe_device(VKVIDEO_H264, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_TRUE);
+	check(seen.devices == 1U, "an H.264 device is asked for");
+	check(seen.queried_vp9 == 0U, "no VP9 feature is queried for H.264");
+	check(seen.device_chain[1] == (VkStructureType)0, "only synchronization2 is chained for H.264");
+}
+
+/* The fake device enumeration: one device. */
+static VKAPI_ATTR VkResult VKAPI_CALL
+fake_devices(
+	VkInstance instance,
+	uint32_t *count,
+	VkPhysicalDevice *devices)
+{
+	(void)instance;
+
+	/* The count, then the device. */
+	*count = 1U;
+	if (devices != NULL)
+		devices[0] = TEST_HANDLE(VkPhysicalDevice, 0x21U);
+
+	/* Succeeded: one device. */
+	return VK_SUCCESS;
+}
+
+/* The fake device properties: a device of no special vendor. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_properties(
+	VkPhysicalDevice physical,
+	VkPhysicalDeviceProperties *properties)
+{
+	(void)physical;
+
+	/* Any vendor but the firmware decoder's. */
+	properties->vendorID = 0x8086U;
+}
+
+/* The fake queue families: one that decodes every codec and transfers. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_families(
+	VkPhysicalDevice physical,
+	uint32_t *count,
+	VkQueueFamilyProperties2 *families)
+{
+	VkQueueFamilyVideoPropertiesKHR *video;
+
+	(void)physical;
+
+	/* One family. */
+	*count = 1U;
+	if (families == NULL)
+		return;
+	families[0].queueFamilyProperties.queueFlags = VK_QUEUE_VIDEO_DECODE_BIT_KHR | VK_QUEUE_TRANSFER_BIT;
+	video = families[0].pNext;
+	video->videoCodecOperations = VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR | VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR | VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR;
+}
+
+/* The fake device extensions: the two video ones, synchronization2 and one codec's decode. */
+static VKAPI_ATTR VkResult VKAPI_CALL
+fake_extensions(
+	VkPhysicalDevice physical,
+	const char *layer,
+	uint32_t *count,
+	VkExtensionProperties *properties)
+{
+	const char *names[4];
+	uint32_t index;
+
+	(void)physical;
+	(void)layer;
+
+	/* The four the codec's device needs. */
+	names[0] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+	names[1] = VK_KHR_VIDEO_QUEUE_EXTENSION_NAME;
+	names[2] = VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME;
+	names[3] = device_limits.decode_extension;
+	*count = 4U;
+	if (properties == NULL)
+		return VK_SUCCESS;
+	for (index = 0U; index < 4U; index++)
+		snprintf(properties[index].extensionName, sizeof(properties[index].extensionName), "%s", names[index]);
+
+	/* Succeeded: the names. */
+	return VK_SUCCESS;
+}
+
+/* The fake features: synchronization2 always, VP9 as device_limits says where it is asked. */
+static VKAPI_ATTR void VKAPI_CALL
+fake_features(
+	VkPhysicalDevice physical,
+	VkPhysicalDeviceFeatures2 *features)
+{
+	VkPhysicalDeviceSynchronization2Features *synchronization;
+	VkPhysicalDeviceVideoDecodeVP9FeaturesKHR *vp9;
+
+	(void)physical;
+
+	/* The first record of the chain, then VP9's behind it. */
+	synchronization = features->pNext;
+	synchronization->synchronization2 = VK_TRUE;
+	vp9 = synchronization->pNext;
+	if (vp9 == NULL)
+		return;
+	seen.queried_vp9++;
+	vp9->videoDecodeVP9 = device_limits.vp9_feature;
+}
+
+/* The fake device creation: keeps what is asked and refuses. */
+static VKAPI_ATTR VkResult VKAPI_CALL
+fake_create_device(
+	VkPhysicalDevice physical,
+	const VkDeviceCreateInfo *info,
+	const VkAllocationCallbacks *allocator,
+	VkDevice *device)
+{
+	const VkBaseInStructure *next;
+	uint32_t index;
+	unsigned position;
+
+	(void)physical;
+	(void)allocator;
+	(void)device;
+
+	/* The chain's types and the extensions. */
+	seen.devices++;
+	position = 0U;
+	for (next = info->pNext; next != NULL; next = next->pNext) {
+		if (position < 2U)
+			seen.device_chain[position] = next->sType;
+		position++;
+	}
+	seen.device_extensions = info->enabledExtensionCount;
+	for (index = 0U; index < info->enabledExtensionCount; index++) {
+		if (strcmp(info->ppEnabledExtensionNames[index], VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME) == 0)
+			seen.device_has_vp9_extension = 1;
+	}
+
+	/* Refused: the test needs no device. */
+	return VK_ERROR_INITIALIZATION_FAILED;
+}
+
 /* The fake command buffer begin. */
 static VKAPI_ATTR VkResult VKAPI_CALL
 fake_begin_command(
@@ -823,6 +1299,7 @@ fake_decode(
 {
 	const VkVideoDecodeH264PictureInfoKHR *h264;
 	const VkVideoDecodeH265PictureInfoKHR *h265;
+	const VkVideoDecodeVP9PictureInfoKHR *vp9;
 	const VkBaseInStructure *next;
 	const uint32_t *offsets;
 	uint32_t index;
@@ -859,6 +1336,14 @@ fake_decode(
 		seen.std_picture = h265->pStdPictureInfo;
 		seen.slice_count = h265->sliceSegmentCount;
 		offsets = h265->pSliceSegmentOffsets;
+	} else if (next->sType == VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR) {
+		vp9 = info->pNext;
+		seen.std_picture = vp9->pStdPictureInfo;
+		for (index = 0U; index < VK_MAX_VIDEO_VP9_REFERENCES_PER_FRAME_KHR; index++)
+			seen.names[index] = vp9->referenceNameSlotIndices[index];
+		seen.uncompressed_offset = vp9->uncompressedHeaderOffset;
+		seen.compressed_offset = vp9->compressedHeaderOffset;
+		seen.tiles_offset = vp9->tilesOffset;
 	}
 
 	/* The offsets, copied while the caller's memory stands. */
@@ -985,6 +1470,8 @@ fake_video_capabilities(
 	VkVideoDecodeCapabilitiesKHR *decode;
 	VkVideoDecodeH264CapabilitiesKHR *h264;
 	VkVideoDecodeH265CapabilitiesKHR *h265;
+	VkVideoDecodeVP9CapabilitiesKHR *vp9;
+	unsigned position;
 
 	(void)physical;
 	(void)profile;
@@ -1001,7 +1488,11 @@ fake_video_capabilities(
 	capabilities->pictureAccessGranularity.height = 16U;
 
 	/* The decode capabilities and the codec's level. */
+	position = 0U;
 	for (next = capabilities->pNext; next != NULL; next = next->pNext) {
+		if (position < 2U)
+			seen.capability_types[position] = next->sType;
+		position++;
 		if (next->sType == VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR) {
 			decode = (VkVideoDecodeCapabilitiesKHR *)next;
 			decode->flags = VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR;
@@ -1011,6 +1502,9 @@ fake_video_capabilities(
 		} else if (next->sType == VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_CAPABILITIES_KHR) {
 			h265 = (VkVideoDecodeH265CapabilitiesKHR *)next;
 			h265->maxLevelIdc = STD_VIDEO_H265_LEVEL_IDC_5_1;
+		} else if (next->sType == VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_CAPABILITIES_KHR) {
+			vp9 = (VkVideoDecodeVP9CapabilitiesKHR *)next;
+			vp9->maxLevel = device_limits.max_vp9_level;
 		}
 	}
 
