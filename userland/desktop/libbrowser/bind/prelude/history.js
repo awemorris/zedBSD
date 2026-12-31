@@ -381,6 +381,26 @@
       }
     }
 
+    // Aborts the navigations under way until none is left, as a new navigation does.  What is told of an abort may start
+    // another one, which is aborted as well; a page that does so every time would never let this end, so past
+    // ABORT_ROUNDS_MAX aborts (counted over the loops one inside another) what is started meanwhile is refused.
+    var ABORT_ROUNDS_MAX = 32;
+    var abortLoops = 0, abortRounds = 0, refusingNavigations = false;
+    function abortAll() {
+      abortLoops++;
+      try {
+        while (ongoingEvent) {
+          if (++abortRounds > ABORT_ROUNDS_MAX) refusingNavigations = true;
+          abortOngoing();
+        }
+      } finally {
+        if (--abortLoops === 0) {
+          abortRounds = 0;
+          refusingNavigations = false;
+        }
+      }
+    }
+
     // Scrolling: an entry keeps where the page was scrolled when it was left, and a fragment navigation scrolls to its target.
     // One left where its fragment had put it goes back to the fragment, wherever that is by then.
     function saveScroll(entry) {
@@ -670,6 +690,9 @@
     // commit(), which carries out a navigation of this document that no listener intercepted.
     function fireNavigate(o) {
       var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;
+      // Nothing is started while the aborts are being cut short: navigate() and reload() find their tracker untaken and
+      // reject with AbortError.
+      if (refusingNavigations) return;
       // A document with an opaque origin has no navigate events: a navigation is only carried out.
       if (native.isOpaque()) {
         upcomingTracker = null;
@@ -682,14 +705,16 @@
         if (o.type !== 'reload' && o.type !== 'traverse') leaveForDocument(o);
         return;
       }
-      // What is told of the abort may start another navigation, which this one ends as well.
-      while (ongoingEvent) abortOngoing();
+      // The tracker of this navigation is taken before the abort: a listener of the abort that calls navigate() sets the
+      // upcoming one for its own.
+      if (o.type !== 'traverse') {
+        t = upcomingTracker;
+        upcomingTracker = null;
+      }
+      abortAll();
       if (o.type === 'traverse') {
         t = MAP_GET(upcomingTraverse, o.entry.key) || null;
         if (t) MAP_DELETE(upcomingTraverse, o.entry.key);
-      } else {
-        t = upcomingTracker;
-        upcomingTracker = null;
       }
       ongoingTracker = t;
       // An entry that is not in the entries this document is shown (one past an entry of another origin) has no key, id or state here.
