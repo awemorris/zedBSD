@@ -43,6 +43,9 @@ and an upgrade replaces
 .I /etc/defaults/rc.conf
 and not
 .IR /etc/rc.conf .
+.BR service (8)
+changes only the line it sets, so the comments and the other lines of the file
+stay as they are.
 .PP
 The file is written in a small subset of YAML.
 Only the forms described here are accepted.
@@ -138,6 +141,15 @@ Each value is text of up to 511 bytes, in quotes when it has a character that
 a bare string may not hold, and a service has at most eight.
 A setting that no program reads does nothing: it is no error, so that a file
 written for another release can still be read.
+.BR init (8)
+says at boot which settings the definition of their service does not declare
+(see
+.BR service.d (5)),
+such as a misspelt name.
+.B "service option"
+.I name
+lists the options of a service and sets them (see
+.BR service (8)).
 A setting that switches something is on with
 .BR on ,
 .BR yes ,
@@ -192,9 +204,19 @@ They do not change the settings of the desktop.
 See
 .BR console (4).
 .SS When the file cannot be read
+At boot
 .BR init (8)
-reports it and goes on.
-The host name is left unset and every service is taken as disabled.
+reports why, and then reads
+.I /etc/defaults/rc.conf
+alone, or nothing when that cannot be read either, with
+.B getty_console
+enabled, and says that the file is to be corrected.
+The host name is left unset, and only the services of the defaults and the
+login of the console are started, so that the file can be corrected there;
+start the system again after that.
+A
+.B "service reload"
+of a file that cannot be read is refused and changes nothing.
 .SH FILES
 .TP
 .I /etc/defaults/rc.conf

@@ -3,8 +3,9 @@
 # other api-*.c) on the Linux host: with BROWSER_WASM=0 it is not
 # there; without it the checks of tests/browser-wasm/api-module.js,
 # api-instance.js, api-async.js, api-memory.js, api-table.js, api-global.js,
-# api-tag.js, api-exception.js and api-exception-old.js (the instructions try, catch, catch_all, throw, rethrow
-# and delegate) pass in "browser --js", and tests/browser-wasm/api-page.html passes in a window, a Worker and two
+# api-tag.js, api-exception.js, api-exception-old.js (the instructions try, catch, catch_all, throw, rethrow
+# and delegate) and api-exception-new.js (exnref, try_table and throw_ref) pass in "browser --js", and
+# tests/browser-wasm/api-page.html passes in a window, a Worker and two
 # frames, served on 127.0.0.1.  tests/browser-wasm/clone.js
 # checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
 # checks the compiling of a module away from the page's thread, and
@@ -88,6 +89,7 @@ script api-global.js 14 15 16 17 18 19 20 21 22 23 24 25 share during reenter ke
 script api-tag.js 1 2 3 4 5 6 7
 script api-exception.js 1 2 3 4 5 6 7 8 9
 script api-exception-old.js 1 2 3 4 5 6 7 8 9 10 11 13 j s v l n d t w r
+script api-exception-new.js types null catch order label value mix border object import share gc
 
 # The memory of 2 GiB is checked unless the machine refuses it.
 if grep -q '^SKIP large' "$work/api-memory.log"; then

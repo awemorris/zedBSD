@@ -130,22 +130,41 @@ signature, for example
 The reads that follow return the bytes of the table as it starts with its
 header, two hexadecimal digits for each byte and sixteen bytes to a line.
 Nothing is evaluated.
-When the firmware lists several tables with one signature, the first is
-given.
-Only the tables that the root table lists are found, so the DSDT and the
-FACS, which the FADT names, are not.
+When the firmware lists several tables with one signature, a number after a
+blank says which, counted from 1 in the order of the root table, for example
+.RB \(lq "table SSDT 2" \(rq;
+without a number the first is given.
+The tables found are those that the root table lists, and the DSDT, which the
+FADT names.
+The FACS, and the tables that the firmware's code loads while the system runs,
+are not found.
 A table that is not there gives
 .IR "table NAME = error n" .
-A name that is not four letters or digits fails with
-.BR EINVAL ,
-and a table whose text does not fit in the kernel's memory fails with
-.B ENOMEM
-and gives nothing.
+A name that is not four letters or digits, or a number that is not from 1 to
+999, fails with
+.BR EINVAL .
+The text of a table is made as it is read, so that a table of any size is
+given whole; a read that finds no memory for it fails with
+.BR ENOMEM ,
+and the next goes on where it stopped.
 .PP
 For example:
 .PP
 .nf
 exec 3<>/dev/acpi; printf \(aqtable TPM2\en\(aq >&3; cat <&3; exec 3>&-
+.fi
+.PP
+With the text of a table in the file
+.IR t.txt ,
+the following puts its bytes back in
+.IR t.dat ,
+the form in which a disassembler reads it:
+.PP
+.nf
+awk \(aq{ s = ""; for (i = 1; i <= NF; i++)
+    s = s sprintf("\e\e0%03o", 16 * index(h, substr($i, 1, 1)) +
+    index(h, substr($i, 2, 1)) \- 17); print s }\(aq h=0123456789ABCDEF t.txt |
+while read \-r l; do printf %b "$l"; done >t.dat
 .fi
 .SH FILES
 .TP

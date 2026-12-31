@@ -7,8 +7,9 @@
 
 /*
  * Decoding of a response's body as it comes, for the content codings whose
- * library decodes a stream (NET_HTTP_CODING_BR; gzip and deflate have their
- * own path over zlib).  One decoder is for one body and one thread at a time.
+ * library decodes a stream (NET_HTTP_CODING_BR and NET_HTTP_CODING_ZSTD; gzip
+ * and deflate have their own path over zlib).  One decoder is for one body and
+ * one thread at a time.
  */
 
 #ifndef KEILAND_BROWSER_NET_CODING_H
@@ -28,12 +29,14 @@ int net_decoder_knows(int coding);
 
 /*
  * Decodes bytes and appends what they make to out, at most limit bytes in
- * this call.  Returns 0, ENOMEM, EILSEQ (the body is damaged) or EFBIG (it
- * makes more than limit).  Bytes after the end of the stream are dropped.
+ * this call.  Returns 0, ENOMEM, EILSEQ (the body is damaged, or a zstd
+ * frame's window is past 8 MiB) or EFBIG (it makes more than limit).  Bytes
+ * after the end of a brotli stream are dropped; after a zstd frame they are
+ * the next frame.
  */
 int net_decoder_feed(struct net_decoder *decoder, const unsigned char *bytes, size_t length, size_t limit, struct wb_buffer *out);
 
-/* Tells whether the stream has ended. */
+/* Tells whether the stream has ended (for zstd: whether the last frame begun has). */
 int net_decoder_ended(const struct net_decoder *decoder);
 
 /* Lets go of a decoder (NULL: nothing). */

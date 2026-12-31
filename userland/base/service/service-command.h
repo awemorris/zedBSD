@@ -27,6 +27,7 @@ typedef int (*service_zsv1_call_t)(void *, const char *,
 
 struct service_command_context {
 	const char *rcconf_path;
+	const char *rcconf_defaults_path;
 	const char *service_directory;
 	const char *init_socket;
 	uid_t effective_uid;

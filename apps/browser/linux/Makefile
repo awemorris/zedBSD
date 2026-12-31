@@ -143,6 +143,9 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,use
 # The license of libbrotli's parts from RFC 7932.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libbrotli/RFC7932-BSD-2-Clause,userland/desktop/libbrotli/RFC7932-BSD-2-Clause))
 
+# The license of libzstd's tables from RFC 8878.
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libzstd/RFC8878-BSD-2-Clause,userland/base/libzstd/RFC8878-BSD-2-Clause))
+
 # The licenses of the browser engine's tables and of zedBSD itself.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-entities,userland/base/licenses/browser/WHATWG-entities))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-encoding,userland/base/licenses/browser/WHATWG-encoding))
@@ -170,6 +173,7 @@ include userland/desktop/libmedia/sources.mk
 include userland/desktop/libwebp/sources.mk
 include userland/desktop/libwoff/sources.mk
 include userland/desktop/libbrotli/sources.mk
+include userland/base/libzstd/sources.mk
 include userland/base/libcrypto/sources.mk
 include userland/base/libssl/sources.mk
 include userland/desktop/browser/sources.mk
@@ -179,7 +183,7 @@ MIKUSCAPE_LINUX_ENGINE_EXCLUDED :=
 # The media, WebP, TLS and crypto code is built into the engine's library; its version script
 # lets only the engine's own calls out.
 MIKUSCAPE_LINUX_ENGINE_SOURCES := $(filter-out $(MIKUSCAPE_LINUX_ENGINE_EXCLUDED), \
-	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_SOURCES) $(LIBWOFF_SOURCES) $(LIBBROTLI_SOURCES) \
+	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_SOURCES) $(LIBWOFF_SOURCES) $(LIBBROTLI_SOURCES) $(LIBZSTD_SOURCES) \
 	$(LIBCRYPTO_SOURCES) $(LIBCRYPTO_POSIX_SOURCES) $(LIBSSL_SOURCES))
 $(eval $(call KEILAND_LINUX_LIBRARY,browser,libbrowser.so,$(MIKUSCAPE_LINUX_ENGINE_SOURCES) $(LIBBROWSER_WEBGL_SOURCES), \
 	libtruetype.so libjpeg.so libpng.so libz.so libgif.so libvulkan.so.1 libzed-egl.so libzed-gles.so, \
@@ -272,6 +276,7 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	$(MIKUSCAPE_LINUX_BUILD)/share/licenses/noto-color-emoji/OFL-1.1.txt
 MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
 	libbrotli/RFC7932-BSD-2-Clause \
+	libzstd/RFC8878-BSD-2-Clause \
 	browser/WHATWG-entities \
 	browser/WHATWG-encoding \
 	browser/W3C-MathML-Core \

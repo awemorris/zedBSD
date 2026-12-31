@@ -11,7 +11,9 @@
  * Bytes come in one at a time, possibly split across writes.  A control
  * sequence is ESC, '[', parameters separated by ';', and one final byte.
  * A sequence with a private marker, a sub-parameter or an intermediate
- * byte is read to its end and dropped, so it never shows up as text.
+ * byte is read to its end and dropped, so it never shows up as text.  So is
+ * a string sent to the terminal, such as a window title: OSC, DCS, SOS, PM
+ * or APC, which are ESC and one of "]PX^_", with any text after it.
  * The rendition is kept in ANSI colour numbers and turned into the
  * display's attribute byte only when text is written.
  */
@@ -20,6 +22,13 @@
 
 /* The byte that opens every escape sequence. */
 #define TTY_CSI_ESCAPE_BYTE 0x1bU
+
+/* The byte that ends a string, besides the escape sequence made for that. */
+#define TTY_CSI_BELL_BYTE 0x07U
+
+/* The two bytes that give up a sequence or a string: CAN and SUB. */
+#define TTY_CSI_CANCEL_BYTE 0x18U
+#define TTY_CSI_SUBSTITUTE_BYTE 0x1aU
 
 /* The selection that follows an extended colour introducer names a palette index. */
 #define TTY_CSI_EXTENDED_INDEXED 5U
@@ -47,6 +56,7 @@ static const uint8_t tty_csi_display_colors[8] = {
 
 static void tty_csi_begin(struct tty_csi_parser *parser);
 static void tty_csi_add_digit(struct tty_csi_parser *parser, unsigned char byte);
+static enum tty_csi_result tty_csi_string(struct tty_csi_parser *parser, unsigned char byte);
 static unsigned tty_csi_coordinate(const struct tty_csi_parser *parser, unsigned index, unsigned limit);
 static unsigned tty_csi_extended_length(const struct tty_csi_parser *parser, unsigned index);
 
@@ -73,6 +83,8 @@ tty_csi_feed(
 	struct tty_csi_parser *parser,
 	unsigned char byte)
 {
+	enum tty_csi_result meaning;
+
 	/* Outside a sequence, every byte but an escape is text. */
 	if (parser->state == TTY_CSI_GROUND) {
 		/* Shows the byte as text. */
@@ -82,6 +94,12 @@ tty_csi_feed(
 		/* Waits for the byte that says what the escape starts. */
 		parser->state = TTY_CSI_ESCAPE;
 		return TTY_CSI_PENDING;
+	}
+
+	/* Inside a string, the text is dropped up to its end. */
+	if (parser->state == TTY_CSI_STRING) {
+		meaning = tty_csi_string(parser, byte);
+		return meaning;
 	}
 
 	/* After an escape, only an opening bracket starts a control sequence. */
@@ -94,6 +112,12 @@ tty_csi_feed(
 		if (byte < 0x20U || byte == 0x7fU) {
 			parser->state = TTY_CSI_GROUND;
 			return TTY_CSI_PLAIN;
+		}
+
+		/* Five bytes start a string: OSC, DCS, SOS, PM and APC. */
+		if (byte == ']' || byte == 'P' || byte == 'X' || byte == '^' || byte == '_') {
+			parser->state = TTY_CSI_STRING;
+			return TTY_CSI_PENDING;
 		}
 
 		/* Any other byte finishes an escape the console does not know. */
@@ -331,6 +355,44 @@ tty_csi_attribute_byte(
 
 	/* Reports the colours packed into one attribute byte. */
 	return (uint8_t)((back_color << 4) | text_color);
+}
+
+/*
+ * Reads one byte of a string and reports what the console does with it.
+ *
+ * A string ends at a bell or at ESC and a backslash.  Its sender may have
+ * been cut off before that, so the end of the line ends it as well, and no
+ * string can keep the console from showing more than the rest of its line.
+ */
+static enum tty_csi_result
+tty_csi_string(
+	struct tty_csi_parser *parser,
+	unsigned char byte)
+{
+	/*
+	 * An escape ends the string whatever follows it.  The backslash of a
+	 * proper end is then dropped as an escape the console does not know,
+	 * and any other sequence is carried out.
+	 */
+	if (byte == TTY_CSI_ESCAPE_BYTE) {
+		parser->state = TTY_CSI_ESCAPE;
+		return TTY_CSI_PENDING;
+	}
+
+	/* The end of the line ends the string and keeps its own meaning. */
+	if (byte == '\n' || byte == '\r') {
+		parser->state = TTY_CSI_GROUND;
+		return TTY_CSI_PLAIN;
+	}
+
+	/* A bell ends the string, and the two cancel bytes give it up. */
+	if (byte == TTY_CSI_BELL_BYTE || byte == TTY_CSI_CANCEL_BYTE || byte == TTY_CSI_SUBSTITUTE_BYTE) {
+		parser->state = TTY_CSI_GROUND;
+		return TTY_CSI_DISCARDED;
+	}
+
+	/* Any other byte is text of the string. */
+	return TTY_CSI_PENDING;
 }
 
 /* Empties the parameters for a new sequence. */

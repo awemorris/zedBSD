@@ -198,6 +198,41 @@ after 30 seconds.
 .TP
 .BI required= yes|no
 Read, but no program acts on it.
+.TP
+.BI options= names
+The options of the service: the names of the settings in
+.IR /etc/rc.conf
+that its program reads, separated by commas, in the order in which
+.BR "service option"
+lists them.
+A name is made like a service name, is at most 56 characters, and appears once.
+At most eight options may be listed.
+.TP
+.BI option\- name = kind " " ... " " description
+Declares the option
+.IR name ,
+which every listed option must have.
+.B switch
+is followed by the default,
+.B on
+or
+.BR off ,
+and the description;
+.B text
+is followed by the description alone, and its default is empty.
+The default here is the one the program takes when the setting is absent.
+A description that holds
+.BR # ,
+.B ;
+or a backquote is written in quotes.
+.PP
+.BR init (8)
+and
+.BR service (8)
+skip a key they do not know, so an older system reads a definition with these
+keys.
+.BR init (8)
+says at boot which settings of a loaded service its definition does not declare.
 .PP
 For the keys
 .BR late ,
@@ -244,6 +279,16 @@ type=oneshot
 command=/bin/sh
 arguments=/usr/libexec/make-homes
 after=syslogd
+.EE
+.RE
+.PP
+The options of the login of the console:
+.PP
+.RS
+.EX
+options=swap_ctrl_caps,swap_alt_super
+option-swap_ctrl_caps=switch off Swap the left Ctrl and Caps Lock keys of the text console
+option-swap_alt_super=switch off Swap the Alt and Super keys of the text console
 .EE
 .RE
 .SH SEE ALSO
