@@ -219,7 +219,7 @@ fm_desktop_drop_event(
 
 		/* The folder and the operation (a copy when the compositor chose one). */
 		snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", app->drag_folder);
-		app->drop_operation = FM_TASK_MOVE;
+		app->drop_operation = FM_TASK_DROP;
 		if (app->drop_action == FM_DND_COPY)
 			app->drop_operation = FM_TASK_COPY;
 		app->request = FM_REQUEST_DROP;

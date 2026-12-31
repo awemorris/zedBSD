@@ -30,11 +30,11 @@ includes="-I. -I$directory -Itests"
 cflags="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread"
 
 # The validation and the array it grows are compiled with the test's allocator, so that each allocation can be made to fail.
-wrapped="wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/entry.c wgsl/uses.c wgsl/shader-stage.c wgsl/memory.c wgsl/handles.c wgsl/uniform.c wgsl/uniform-expression.c wgsl/uniform-statement.c base/vector.c"
+wrapped="wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/entry.c wgsl/uses.c wgsl/shader-stage.c wgsl/memory.c wgsl/handles.c wgsl/uniform.c wgsl/uniform-expression.c wgsl/uniform-statement.c wgsl/uniform-join.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 
 # The cases of each group of rules.
-cases="tests/browser-wgsl-validate-flow-cases.c tests/browser-wgsl-validate-attribute-cases.c tests/browser-wgsl-validate-uses-cases.c tests/browser-wgsl-validate-entry-cases.c tests/browser-wgsl-validate-alias-cases.c tests/browser-wgsl-validate-uniform-cases.c tests/browser-wgsl-validate-uniform-run.c"
+cases="tests/browser-wgsl-validate-flow-cases.c tests/browser-wgsl-validate-attribute-cases.c tests/browser-wgsl-validate-uses-cases.c tests/browser-wgsl-validate-entry-cases.c tests/browser-wgsl-validate-alias-cases.c tests/browser-wgsl-validate-uniform-cases.c tests/browser-wgsl-validate-uniform-flow-cases.c tests/browser-wgsl-validate-uniform-run.c"
 
 # The libFuzzer run: everything compiled for coverage, from a few modules and a dictionary.
 if [ -n "$fuzz" ]; then
@@ -50,12 +50,13 @@ if [ -n "$fuzz" ]; then
 	printf 'var<private> c: bool; var<private> x: i32; fn g() { loop { let s = 1; if c { break; } continuing { x += s; loop { if c { continue; } break; } } } }' >"$work/corpus/e"
 	printf '@group(0) @binding(0) var<uniform> u: vec4f; @id(3) override o: i32; struct S { @location(0) @interpolate(flat, either) a: u32 } @vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) @invariant vec4f { return u; }' >"$work/corpus/f"
 	printf 'var<private> g: bool; var<workgroup> w: i32; fn a(p: ptr<function, bool>) -> bool { *p = g; return *p && dpdx(1.0) > 0.0; } @compute @workgroup_size(1) fn e() { var v: bool; _ = g && a(&v); _ = workgroupUniformLoad(&w); }' >"$work/corpus/g"
+	printf 'var<private> g: bool; fn f(p: ptr<function, i32>) { *p += 1; } @fragment fn e() { var x = 0; for (var i = 0; i < 4; i++) { if g { continue; } else if x > 1 { break; } switch x { case 1: { f(&x); break; } default: { return; } } } loop { var y = x; continuing { @diagnostic(warning, derivative_uniformity) { _ = dpdx(1.0); } break if y > 0; } } while g { x++; } }' >"$work/corpus/h"
 	: >"$work/dict"
 	for word in 'loop {' 'continuing {' 'break;' 'continue;' 'return;' 'discard;' 'break if c;' 'if c {' 'else {' 'switch 1 {' 'case 1:' default 'for (;;) {' 'while c {' \
 		'let s = 1;' 'x += s;' 'var<private> c: bool;' '@vertex' '@fragment' '@compute' '@workgroup_size(1)' '@diagnostic(off, a)' 'diagnostic(info, derivative_uniformity);' \
 		'@group(0)' '@binding(0)' '@id(1)' '@location(0)' '@builtin(position)' '@interpolate(flat, first)' '@invariant' '@must_use' '-1' '4u' \
 		'workgroupBarrier();' 'dpdx(1.0)' 'workgroupUniformLoad(&w)' '&&' '||' 'ptr<function, bool>' '*p = g;' 'x++;' 'diagnostic(warning, derivative_uniformity);' \
-		'-> i32' 'fn f() {' '{' '}' '(' ')' ';' ':' ',' '.' '='; do
+		'if g {' 'else if g {' 'switch x {' 'default: {' 'for (var i = 0; i < 4; i++) {' 'while g {' '@diagnostic(off, derivative_uniformity)' 'break if g;' '-> i32' 'fn f() {' '{' '}' '(' ')' ';' ':' ',' '.' '='; do
 		printf '"%s"\n' "$word" >>"$work/dict"
 	done
 	if "$cc" $cflags $includes -fsanitize=fuzzer,address,undefined tests/browser-wgsl-validate-fuzz.c tests/browser-wgsl-validate-uniform-run.c $sources -lm -o "$work/fuzz" 2>"$work/fuzz-build.log"; then

@@ -9,6 +9,8 @@ textedit \- plain text editor of the desktop
 A file in UTF\-16 (with a byte order mark), ISO\-2022\-JP, EUC\-JP or Shift_JIS is opened as text, the encoding told from its bytes, and saved in the same encoding. A text with a character that encoding does not have is saved as UTF\-8 instead, and the editor says so. When a file writes some characters in another way than a save would (a duplicate code of Shift_JIS or EUC\-JP, an older ISO\-2022\-JP escape), a save changes those bytes but not the characters, and the editor says so when it opens the file.
 .PP
 The outcome is written as one line to standard error: \fBTEXTEDIT DONE\fR with the reason, or \fBTEXTEDIT FAILED\fR naming what failed; \fBTEXTEDIT READY\fR says that the first frame is shown. These lines are for tests.
+.PP
+On a touch screen, one finger's drag scrolls the text, which goes on moving after the finger lifts; a touch on moving text only stops it. A tap puts the caret and a double tap selects a word. A finger held on a word selects it, with a handle at each end of the selection and a bar of editing buttons (Cut, Copy, Paste, Select All) over it. Dragging on without lifting, or dragging a handle later, moves that end, and the text scrolls by itself near the edge of the view. A tap inside the selection hides or shows the bar. Two fingers scroll as well.
 .SH OPTIONS
 .TP
 \fB\-\-display=\fR\fIname\fR

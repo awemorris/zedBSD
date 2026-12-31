@@ -9,11 +9,11 @@
  * The cases of the uniformity analysis of a WGSL module (15.2 of the language)
  * for the statements that do not part the flow: the values each source gives,
  * the variables of a function, calls of the module's functions and what their
- * summaries hold, the diagnostics, large sources and failed allocations.
+ * summaries hold, the diagnostics, large sources and failed allocations.  The
+ * statements that part the flow have cases of their own
+ * (browser-wgsl-validate-uniform-flow-cases.c).
  *
- * Every expected answer is worked out by hand from the language's rules.  The
- * analysis is not yet a step of wgsl_module_validate, so it is run here on what
- * the validation found.
+ * Every expected answer is worked out by hand from the language's rules.
  */
 
 #include "browser-wgsl-validate-host-test.h"
@@ -219,8 +219,8 @@ validate_uniform_cases(void)
 }
 
 /*
- * A source in three parts which the validation takes; the analysis then
- * accepts it when the text is NULL, or refuses it at the middle part.
+ * A source in three parts: accepted when the text is NULL, or refused at the
+ * middle part with that text.
  */
 static void
 uniform_expect(
@@ -231,50 +231,17 @@ uniform_expect(
 	const char *text)
 {
 	static char source[8192];
-	struct wgsl_module *module;
-	struct wgsl_checked *checked;
-	struct wgsl_validated *validated;
-	struct wgsl_error error;
-	uint32_t offset;
-	uint32_t length;
-	int status;
-	int same;
-	int differs;
 
-	/* The source in one piece, through the validation first. */
-	snprintf(source, sizeof(source), "%s%s%s", before, at, after);
-	status = validate_open(source, &module, &checked, &validated);
-	check(status == 0, label, source);
-	if (status != 0) {
-		validate_close(module, checked, validated);
+	/* The analysis is a step of the validation. */
+	if (text != NULL) {
+		validate_bad(label, before, at, after, text);
 		return;
 	}
-
-	/* The analysis accepts, or refuses at the middle part. */
-	memset(&error, 0, sizeof(error));
-	status = validate_uniform_step(checked, validated, &error);
-	if (text == NULL) {
-		check(status == 0, label, source);
-		check(validated->notices.count == 0U, label, "no notice");
-		if (status != 0)
-			printf("  refused: %s at %u,%u in %s\n", error.text, error.offset, error.length, source);
-	} else {
-		offset = (uint32_t)strlen(before);
-		length = (uint32_t)strlen(at);
-		same = 0;
-		if (status == EINVAL && error.offset == offset && error.length == length) {
-			differs = strcmp(error.text, text);
-			if (differs == 0)
-				same = 1;
-		}
-		check(same, label, source);
-		if (same == 0)
-			printf("  wanted %u,%u '%s'\n  got %d %u,%u '%s'\n", offset, length, text, status, error.offset, error.length, error.text);
-	}
-	validate_close(module, checked, validated);
+	snprintf(source, sizeof(source), "%s%s%s", before, at, after);
+	validate_good(label, source);
 }
 
-/* A source the analysis accepts with one notice about its middle part. */
+/* A source accepted with one notice of the derivatives' rule about its middle part. */
 static void
 uniform_noted(
 	const char *label,
@@ -289,7 +256,6 @@ uniform_noted(
 	struct wgsl_checked *checked;
 	struct wgsl_validated *validated;
 	const struct wgsl_notice *notice;
-	struct wgsl_error error;
 	int status;
 
 	snprintf(source, sizeof(source), "%s%s%s", before, at, after);
@@ -299,9 +265,6 @@ uniform_noted(
 		validate_close(module, checked, validated);
 		return;
 	}
-	memset(&error, 0, sizeof(error));
-	status = validate_uniform_step(checked, validated, &error);
-	check(status == 0, label, source);
 	check(validated->notices.count == 1U, label, "one notice");
 	if (validated->notices.count == 1U) {
 		notice = wb_vector_at(&validated->notices, 0U);
@@ -715,7 +678,7 @@ check_diagnostics(void)
 		       "@compute @workgroup_size(1) fn e() { _ = g && ", "workgroupUniformLoad(&w)", " > 0; }", FLOW_BARRIER);
 }
 
-/* Reads, checks and validates a source on a small stack, then runs the analysis, timed. */
+/* Reads, checks and validates a source on a small stack, timed. */
 static void
 uniform_large(
 	const char *label,
@@ -781,8 +744,6 @@ uniform_large_thread(
 		status = wgsl_module_check(module, &checked, &large->error);
 	if (status == 0)
 		status = wgsl_module_validate(checked, &validated, &large->error);
-	if (status == 0)
-		status = validate_uniform_step(checked, validated, &large->error);
 	large->status = status;
 	wgsl_validated_free(validated);
 	wgsl_checked_free(checked);
