@@ -10,8 +10,8 @@
  *
  * A page's object is a script object with a body that never moves.  A body of
  * a record is on the record's list from its making; at its end it takes itself
- * off and leaves its handle on the record's dead list, which the page's thread
- * releases in bind_webgpu_process.  A body whose window went is a husk: it has
+ * off and leaves its handle (a buffer's, with its page side) on the record's
+ * dead lists, which the page's thread releases in bind_webgpu_process.  A body whose window went is a husk: it has
  * no record and no handle, and its end touches no list.
  *
  * A device is an EventTarget, so its body is the payload of its listeners
@@ -44,7 +44,8 @@ static const char *const gpu_kind_names[GPU_OBJECT_KINDS] = {
 	"GPUSupportedLimits",
 	"GPUDevice",
 	"GPUQueue",
-	"GPUDeviceLostInfo"
+	"GPUDeviceLostInfo",
+	"GPUBuffer"
 };
 
 /* What ends the C values of each kind, by enum gpu_object_kind; NULL for a kind that keeps none. */
@@ -57,11 +58,12 @@ static void (*const gpu_kind_ends[GPU_OBJECT_KINDS])(void *own) = {
 	free,		/* struct webgpu_limits */
 	free,		/* struct gpu_device */
 	NULL,		/* GPUQueue */
-	free		/* struct gpu_lost */
+	free,		/* struct gpu_lost */
+	free		/* struct gpu_buffer_values */
 };
 
 static void gpu_body_trace(struct vm_visitor *visitor, struct vm_cell *cell);
-static void gpu_body_end(struct gpu_body *body);
+static void gpu_body_end(struct vm_heap *heap, struct gpu_body *body);
 #if VM_HEAP_NEW
 static void gpu_body_finalize_native(struct vm_heap *heap, struct vm_native *native);
 #else
@@ -381,6 +383,8 @@ gpu_body_unlink(
 	struct gpu_body *body)
 {
 	struct gpu_record *record;
+	struct gpu_buffer_values *values;
+	struct gpu_buffer *state;
 
 	/* A body of no record is on no list. */
 	record = body->record;
@@ -398,6 +402,17 @@ gpu_body_unlink(
 	body->previous = NULL;
 	body->record = NULL;
 	record->body_count--;
+
+	/* A buffer's handle goes with what the page's side has of it, which the page's thread releases. */
+	if (body->kind == GPU_OBJECT_BUFFER && body->handle != NULL) {
+		values = body->own;
+		state = values->state;
+		values->state = NULL;
+		state->body_gone = 1U;
+		state->dead_next = record->dead_buffers;
+		record->dead_buffers = state;
+		body->handle = NULL;
+	}
 
 	/* Its handle waits for the page's thread to release it. */
 	if (body->handle != NULL) {
@@ -486,15 +501,24 @@ gpu_body_trace(
 }
 
 /*
- * Ends a body that is dead: off its record's list, its handle on the dead
- * list, and its C values freed.  It allocates nothing in the heap and calls no
- * client.
+ * Ends a body that is dead: off its record's list, its handle or its buffer on
+ * the dead list, and its C values freed.  It allocates nothing in the heap and
+ * calls no client.
  */
 static void
 gpu_body_end(
+	struct vm_heap *heap,
 	struct gpu_body *body)
 {
+	const struct gpu_buffer_values *values;
 	int error;
+
+	/* A dead buffer's memory is no longer the heap's to count; its ranges may live on. */
+	if (body->kind == GPU_OBJECT_BUFFER && body->own != NULL) {
+		values = body->own;
+		if (values->state != NULL)
+			bind_external_tell(heap, &values->state->external, 0U);
+	}
 
 	/* Off the list; a husk has neither a record nor a handle. */
 	error = wb_static_mutex_lock(&webgpu_lock);
@@ -519,9 +543,7 @@ gpu_body_finalize_native(
 	struct vm_heap *heap,
 	struct vm_native *native)
 {
-	UNUSED_PARAMETER(heap);
-
-	gpu_body_end((struct gpu_body *)(void *)native);
+	gpu_body_end(heap, (struct gpu_body *)(void *)native);
 }
 #else
 /* The end of a dead body. */
@@ -530,8 +552,6 @@ gpu_body_finalize(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	UNUSED_PARAMETER(heap);
-
-	gpu_body_end((struct gpu_body *)(void *)cell);
+	gpu_body_end(heap, (struct gpu_body *)(void *)cell);
 }
 #endif
