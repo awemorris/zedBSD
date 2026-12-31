@@ -33,6 +33,7 @@ static int query_raster(const struct webgl_context *context, GLenum name, struct
 static int query_pixels(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_binding(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_bits(const struct webgl_context *context, GLenum name, struct webgl_value *value);
+static int query_framebuffer_bits(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_limit(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_string(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static void answer_bool(struct webgl_value *value, int on);
@@ -442,7 +443,7 @@ query_binding(
 	return 0;
 }
 
-/* The bits and samples of the drawing buffer, from its attributes. */
+/* The bits and samples of what is drawn to: the drawing buffer's from its attributes, else the framebuffer's. */
 static int
 query_bits(
 	const struct webgl_context *context,
@@ -451,6 +452,13 @@ query_bits(
 {
 	const struct webgl_attributes *attributes;
 	GLint bits;
+	int answered;
+
+	/* The page's own framebuffer has the bits of what is in it. */
+	if (context->bindings.framebuffer != NULL) {
+		answered = query_framebuffer_bits(context, name, value);
+		return answered;
+	}
 
 	attributes = &context->attributes;
 	bits = 0;
@@ -485,6 +493,55 @@ query_bits(
 	}
 
 	answer_int(value, bits);
+
+	/* Succeeded: answered. */
+	return 1;
+}
+
+/* The bits of each part of what is attached to the framebuffer in use, 0 for a place with nothing; it has no samples. */
+static int
+query_framebuffer_bits(
+	const struct webgl_context *context,
+	GLenum name,
+	struct webgl_value *value)
+{
+	const struct webgl_framebuffer *framebuffer;
+	const struct webgl_attachment *attachment;
+	const struct webgl_texture_level *level;
+	const struct webgl_renderbuffer *renderbuffer;
+	GLint bits[WEBGL_BITS];
+	unsigned part;
+
+	/* The sizes of the parts are numbered one after another; a framebuffer has no samples. */
+	if (name == GL_SAMPLES || name == GL_SAMPLE_BUFFERS) {
+		answer_int(value, 0);
+		return 1;
+	}
+	if (name < GL_RED_BITS || name > GL_STENCIL_BITS)
+		return 0;
+	part = name - GL_RED_BITS;
+
+	/* The place that holds the part: DEPTH_STENCIL's when depth or stencil has nothing of its own. */
+	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
+	attachment = &framebuffer->places[WEBGL_PLACE_COLOR];
+	if (name == GL_DEPTH_BITS)
+		attachment = &framebuffer->places[WEBGL_PLACE_DEPTH];
+	if (name == GL_STENCIL_BITS)
+		attachment = &framebuffer->places[WEBGL_PLACE_STENCIL];
+	if ((name == GL_DEPTH_BITS || name == GL_STENCIL_BITS) && attachment->object == NULL)
+		attachment = &framebuffer->places[WEBGL_PLACE_DEPTH_STENCIL];
+
+	/* The format of what is there. */
+	memset(bits, 0, sizeof(bits));
+	if (attachment->object != NULL && attachment->object->kind == WEBGL_TEXTURE) {
+		level = webgl_texture_level_find((const struct webgl_texture *)attachment->object, attachment->face, attachment->level);
+		if (level != NULL)
+			webgl_format_bits(level->format, level->type, bits);
+	} else if (attachment->object != NULL) {
+		renderbuffer = (const struct webgl_renderbuffer *)attachment->object;
+		webgl_format_bits(renderbuffer->format, 0U, bits);
+	}
+	answer_int(value, bits[part]);
 
 	/* Succeeded: answered. */
 	return 1;

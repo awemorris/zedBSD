@@ -216,6 +216,35 @@ webgl_state_layer_end(
 }
 
 /*
+ * Gives OpenGL ES the four values that differ between the drawing buffer and
+ * a framebuffer of the page's, after the binding changed.  The context is
+ * current.
+ */
+void
+webgl_state_target_changed(
+	struct webgl_context *context)
+{
+	const struct webgl_state *state;
+	GLboolean alpha;
+	GLfloat clear_alpha;
+	int depth_test;
+	int stencil_test;
+
+	/* The tests of a buffer the drawing buffer may not have. */
+	depth_test = state_effective_depth_test(context);
+	stencil_test = webgl_state_stencil_tested(context);
+	state_capability(GL_DEPTH_TEST, depth_test);
+	state_capability(GL_STENCIL_TEST, stencil_test);
+
+	/* The alpha a draw and a clear write. */
+	state = &context->state;
+	alpha = state_effective_alpha_mask(context);
+	glColorMask(state->color_mask[0], state->color_mask[1], state->color_mask[2], alpha);
+	clear_alpha = state_effective_clear_alpha(context);
+	glClearColor(state->clear_color[0], state->clear_color[1], state->clear_color[2], clear_alpha);
+}
+
+/*
  * Gives the place that says whether one of the page's capabilities is on.
  */
 int *
@@ -1025,6 +1054,11 @@ webgl_clear(
 	if (!ready)
 		return;
 
+	/* A framebuffer of the page's that is not complete takes no clear. */
+	ready = webgl_framebuffer_usable(context, "clear");
+	if (!ready)
+		return;
+
 	/*
 	 * A colour mask that keeps some channels off makes a clear cost a draw.
 	 * The clear value of alpha is already 1 where there is no alpha, so the
@@ -1055,7 +1089,7 @@ state_capability(
 		glDisable(capability);
 }
 
-/* Binds what the page has bound: its program, its array buffer and the first unit's 2D texture, and the drawing buffer as the framebuffer. */
+/* Binds what the page has bound: its program, its array buffer, the first unit's 2D texture, its renderbuffer and its framebuffer or the drawing buffer. */
 static void
 state_restore_bindings(
 	struct webgl_context *context)
@@ -1063,6 +1097,8 @@ state_restore_bindings(
 	GLuint array;
 	GLuint program;
 	GLuint texture;
+	GLuint renderbuffer;
+	GLuint framebuffer;
 
 	/* The vertex array, which the layer's copy uses its own of. */
 	glBindVertexArray(0U);
@@ -1085,9 +1121,17 @@ state_restore_bindings(
 		array = context->bindings.array_buffer->name;
 	glBindBuffer(GL_ARRAY_BUFFER, array);
 
-	/* The renderbuffer and the framebuffer. */
-	glBindRenderbuffer(GL_RENDERBUFFER, 0U);
-	glBindFramebuffer(GL_FRAMEBUFFER, context->drawbuffer.framebuffer);
+	/* The page's renderbuffer, or none. */
+	renderbuffer = 0U;
+	if (context->bindings.renderbuffer != NULL)
+		renderbuffer = context->bindings.renderbuffer->name;
+	glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+
+	/* The page's framebuffer, or the drawing buffer. */
+	framebuffer = context->drawbuffer.framebuffer;
+	if (context->bindings.framebuffer != NULL)
+		framebuffer = context->bindings.framebuffer->name;
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 }
 
 
