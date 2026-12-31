@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks the shape Web IDL gives the interfaces: an operation (a method, a
 # static method or a function of the window) cannot be constructed and has no
-# prototype property, an interface object's prototype is read-only, and an
-# interface object inherits from the interface it extends as its prototype does.
+# prototype property, an interface object's prototype is read-only, an
+# interface object inherits from the interface it extends as its prototype does,
+# and the members of Location are the location object's own.
 # Last line: browser-interface-shape-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-interface-shape-host-test.sh [WORK_DIR]
 # Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib
@@ -74,6 +75,24 @@ check('deref of no WeakRef: ' + constructed, constructed === 'TypeError');
 check('NodeFilter', typeof NodeFilter === 'function' && NodeFilter.name === 'NodeFilter' && NodeFilter.length === 0 && !OWN.call(NodeFilter, 'prototype') && NodeFilter.SHOW_ELEMENT === 1 && NodeFilter.FILTER_SKIP === 3);
 try { NodeFilter(); constructed = 'made'; } catch (error) { constructed = error.name; }
 check('NodeFilter(): ' + constructed, constructed === 'TypeError');
+// Location's members are the location object's own and cannot be redefined; its prototype has none.
+var places = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'assign', 'replace', 'reload', 'toString'];
+places.forEach(function (name) {
+	var d = Object.getOwnPropertyDescriptor(location, name);
+	check('location.' + name + ' is own', !!d && d.enumerable && !d.configurable && (d.value === undefined ? typeof d.get === 'function' : !d.writable) && !OWN.call(Location.prototype, name));
+});
+check('location.href has a setter', typeof Object.getOwnPropertyDescriptor(location, 'href').set === 'function' && Object.getOwnPropertyDescriptor(location, 'origin').set === undefined);
+var own = Object.getOwnPropertyDescriptor(location, 'valueOf');
+check('location.valueOf', !!own && own.value === Object.prototype.valueOf && !own.enumerable && !own.writable && !own.configurable);
+own = Object.getOwnPropertyDescriptor(location, Symbol.toPrimitive);
+check('location toPrimitive', !!own && own.value === undefined && !own.configurable);
+check('location as text', String(location) === location.href && location + '' === location.href && document.location === location);
+try { Object.defineProperty(location, 'href', { value: 'x' }); constructed = 'made'; } catch (error) { constructed = error.name; }
+check('location.href redefined: ' + constructed, constructed === 'TypeError');
+location.hash = 'probe';
+check('location.hash is set', location.hash === '#probe' && location.href.slice(-6) === '#probe');
+var frame = document.documentElement.appendChild(document.createElement('iframe'));
+check('a frame\'s location', OWN.call(frame.contentWindow.location, 'href') && !OWN.call(frame.contentWindow.Location.prototype, 'href'));
 var heard = 0;
 navigator.clipboard.addEventListener('probe', function () { heard++; });
 navigator.clipboard.dispatchEvent(new Event('probe'));

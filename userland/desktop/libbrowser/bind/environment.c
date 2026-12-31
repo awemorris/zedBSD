@@ -1195,7 +1195,8 @@ const struct bind_interface bind_performance_interface = {
 
 /*
  * The operations of Location (the parts are accessors added by
- * environment_install_location).  The table is constant for the life of
+ * environment_install_location; the prelude then makes each member the
+ * location object's own).  The table is constant for the life of
  * the program.
  */
 static const struct bind_operation environment_location_operations[] = {
