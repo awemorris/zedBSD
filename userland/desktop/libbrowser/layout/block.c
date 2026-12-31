@@ -1052,15 +1052,12 @@ layout_center_button(
 	int button;
 	int align;
 
-	/*
-	 * A button's content is in the middle whatever it declares.  A cell is aligned in its rows by the table, and the
-	 * content of a box with columns stays at the start: its height here is the flow's before the cut.
-	 */
+	/* A button's content is in the middle whatever it declares; a cell is aligned in its rows by the table. */
 	button = block_is_button(box);
 	align = button ? CSS_VALIGN_MIDDLE : layout_content_valign(box);
 	if (align != CSS_VALIGN_MIDDLE && align != CSS_VALIGN_BOTTOM)
 		return;
-	if (!button && (box->style->display == CSS_DISPLAY_TABLE_CELL || layout_multicol_wanted(box)))
+	if (!button && box->style->display == CSS_DISPLAY_TABLE_CELL)
 		return;
 
 	/* The room over the content, or what the content is taller by (which only an unsafe alignment puts above the box). */
@@ -1069,6 +1066,9 @@ layout_center_button(
 		return;
 	if (align == CSS_VALIGN_MIDDLE)
 		shift /= 2;
+
+	/* The static position of a box out of the flow on no line is found again later, and moves with the content then. */
+	box->content_shift += shift;
 
 	/* A fieldset's legend stays on the border. */
 	legend = layout_rendered_legend(box);
@@ -1856,6 +1856,7 @@ block_content(
 	box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
 	box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
 	box->margins_apart = 0;
+	box->content_shift = 0;
 
 	/* What a line clamp cut before is shown again unless this layout cuts it. */
 	box->clamp_line = 0;

@@ -60,6 +60,8 @@ row('cell-top', '<table cellspacing=0 cellpadding=0><tr><td class=t style="verti
 row('overflow', '<div class=t>' + big + '</div>');
 row('scroller', '<div class=t style="overflow:auto">' + big + '</div>');
 row('scroller-room', '<div class=t style="overflow:auto;padding:7px">' + kid + '</div>');
+row('columns', '<div class=t style="columns:2"><div class=k style="margin:0;height:20px"></div></div>');
+row('static-only', '<div class=t style="position:relative"><div class=k style="margin:0;position:absolute"></div></div>');
 
 /* Across a vertical block, and beside a float. */
 var across = [];
@@ -106,6 +108,8 @@ ROW cell-top 5 5 5 30 55 5 55 55 5 30 30 30 30 55
 ROW overflow 0 0 0 0 0 0 0 0 0 0 0 0 -50 -100
 ROW scroller 0/200 0/200 0/200 0/200 0/200 0/200 0/200 0/200 0/200 0/200 0/200 0/200 -50/150 -100/100
 ROW scroller-room 12/114 12/114 12/114 37/114 62/114 12/114 62/114 62/114 12/114 37/114 37/114 37/114 37/114 62/114
+ROW columns 0 0 0 45 90 0 90 90 0 45 45 45 45 90
+ROW static-only 0 0 0 50 100 0 100 100 0 50 50 50 50 100
 ROW across 60 30 0 0 30 60
 ROW beside 30
 ROW dynamic 70 20 40 80 0

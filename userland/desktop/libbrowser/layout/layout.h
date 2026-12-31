@@ -1169,6 +1169,8 @@ struct layout_box {
 	layout_unit reuse_float_entry;
 	/* How far above its top its content in its parent's context was placed (negative margins; 0: not above). */
 	layout_unit rise;
+	/* How far down its align-content (or a button's centring) moved the block's content. */
+	layout_unit content_shift;
 	/* The floats the block's content left in its parent's formatting context (set with the record; NULL: none). */
 	struct layout_kept_floats *kept_floats;
 	/* How high the box was where it was too tall beside a float (NULL: it never was). */
