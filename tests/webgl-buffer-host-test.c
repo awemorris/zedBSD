@@ -18,6 +18,7 @@
 
 #include "gpu/share.h"
 #include "paint/shared-image.h"
+#include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -114,6 +115,13 @@ main(
 	uint32_t count;
 	VkResult result;
 	int error;
+
+	/* The program's threads, with which the process's table of GPU sessions is locked. */
+	error = browser_threads_set(browser_threads_posix());
+	if (error != 0) {
+		printf("browser_threads_set: %s\n", strerror(error));
+		return 1;
+	}
 
 	/* The page's instance and the maker on its first device. */
 	memset(&application, 0, sizeof(application));

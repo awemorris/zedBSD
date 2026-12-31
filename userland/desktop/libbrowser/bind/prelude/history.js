@@ -521,6 +521,9 @@
       }
       active = document.activeElement;
       if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+      // The next Tab starts at the body, as a fragment navigation to it would leave it (native.focus: the fragment, without a scroll).
+      active = document.activeElement;
+      if (document.body && (!active || active === document.body)) native.focus(document.body, 8 | 256);
     }
     function finish(event, fulfilled) {
       var n = navOf(event);

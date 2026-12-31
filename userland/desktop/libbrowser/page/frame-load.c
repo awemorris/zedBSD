@@ -4968,6 +4968,8 @@ frame_load_activate(
 		leaving = NULL;
 		if (realm != NULL)
 			leaving = realm->host;
+		if (load->blank && (leaving != NULL || load->initiated))
+			document->blank_navigated = 1;
 		if (leaving != NULL) {
 			/* A document generated from a javascript: URL replaces the current history entry instead of pushing. */
 			if (load->made)

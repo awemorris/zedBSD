@@ -2212,9 +2212,9 @@ prelude_initial_blank(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A top-level window has its page's resource; a frame without a loaded resource is blank. */
+	/* A top-level window has its page's resource; a frame without a loaded resource is blank, unless a navigation to about:blank left another document. */
 	window = bind_window_of(realm);
-	blank = (window->parent_global != NULL || window->frame != NULL) && window->document->resource_url == NULL;
+	blank = (window->parent_global != NULL || window->frame != NULL) && window->document->resource_url == NULL && !window->document->blank_navigated;
 	*result = vm_value_boolean(blank);
 	return 0;
 }
@@ -8945,6 +8945,7 @@ bind_window_media_env(
 	const struct bind_window *window,
 	struct css_media_env *env)
 {
+	memset(env, 0, sizeof(*env));
 	env->width = (float)window->viewport_exact_width;
 	env->height = (float)window->viewport_exact_height;
 	env->viewport_width = env->width;

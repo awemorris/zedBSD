@@ -67,6 +67,9 @@
 /* How many times more a layout is made at most for the query containers' sizes (nested containers settle one level a time). */
 #define PAGE_CONTAINER_PASSES	8
 
+/* The same for containers nested deeper than that, as long as each layout more settles the outermost ones that moved in the one before. */
+#define PAGE_CONTAINER_DEEP_PASSES	64
+
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
@@ -223,6 +226,7 @@ struct page_tree_lookups {
 	layout_frame_remote frame_remote;
 	layout_clip_lookup clip_lookup;
 	layout_clip_cover clip_cover;
+	layout_clip_outline clip_outline;
 	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
 	layout_caption_lookup caption_lookup;
@@ -494,6 +498,7 @@ static int page_link_visited(void *context, struct dom_element *element);
 static int page_tree_settle(struct page_tree_args *args, struct wb_vector *sizes);
 static int page_containers_note(struct wb_vector *sizes, const struct layout_tree *tree);
 static int page_containers_same(const struct wb_vector *first, const struct wb_vector *second);
+static size_t page_containers_depth(const struct wb_vector *before, const struct wb_vector *after);
 static int page_containers_walk(struct wb_vector *sizes, const struct layout_box *box, int depth);
 static int page_containers_order(const void *left, const void *right);
 static struct css_container_size *page_containers_find(struct page *page, const struct dom_element *element);
@@ -4982,6 +4987,9 @@ page_layout_work(
 	struct wb_vector before;
 	struct page *page;
 	size_t retired;
+	size_t deepest;
+	size_t depth;
+	int limit;
 	int aimable;
 	int aimed;
 	int missed;
@@ -5019,6 +5027,7 @@ page_layout_work(
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
 	page->layout.clip_cover = page_svg_clip_cover;
+	page->layout.clip_outline = page_svg_clip_outline;
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
 	page->layout.caption_lookup = page_media_captions;
@@ -5046,7 +5055,9 @@ page_layout_work(
 	if (page->restyled && previous != NULL)
 		aimable = 1;
 	settled = 0;
-	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
+	limit = PAGE_CONTAINER_PASSES;
+	deepest = 0;
+	for (pass = 0; pass < limit; pass++) {
 		aimed = 0;
 		if (aimable && !css_engine_container_unkept(page->css))
 			aimed = 1;
@@ -5104,6 +5115,7 @@ page_layout_work(
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
 		page->layout.clip_cover = page_svg_clip_cover;
+		page->layout.clip_outline = page_svg_clip_outline;
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
 		page->layout.caption_lookup = page_media_captions;
@@ -5118,6 +5130,14 @@ page_layout_work(
 		settled = 0;
 		if (error == 0)
 			settled = page_containers_same(&before, &page->containers);
+
+		/* The last layout goes on to another when the containers it moved are all deeper than those the one before moved. */
+		if (error == 0 && !settled && pass + 1 == limit && limit < PAGE_CONTAINER_DEEP_PASSES) {
+			depth = page_containers_depth(&before, &page->containers);
+			if (depth > deepest)
+				limit++;
+			deepest = depth;
+		}
 		wb_vector_release(&before);
 		if (error != 0)
 			return error;
@@ -5942,7 +5962,7 @@ page_layout_whole(
 	css_engine_set_container_lookup(fresh, page_container_size_in, given);
 	error = layout_build(whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
 	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
-	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_PASSES; pass++) {
+	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_DEEP_PASSES; pass++) {
 		if (!css_engine_container_missed(fresh) && !page_containers_moved(fresh, whole))
 			break;
 		css_engine_set_container_lookup(fresh, page_container_size_in, whole);
@@ -5968,6 +5988,7 @@ page_layout_whole(
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
 	whole->clip_cover = page_svg_clip_cover;
+	whole->clip_outline = page_svg_clip_outline;
 	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
 	whole->caption_lookup = page_media_captions;
@@ -6329,6 +6350,7 @@ page_tree_lookups_plain(
 	kept->frame_remote = tree->frame_remote;
 	kept->clip_lookup = tree->clip_lookup;
 	kept->clip_cover = tree->clip_cover;
+	kept->clip_outline = tree->clip_outline;
 	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
 	kept->caption_lookup = tree->caption_lookup;
@@ -6338,6 +6360,7 @@ page_tree_lookups_plain(
 	tree->frame_remote = NULL;
 	tree->clip_lookup = page_svg_clip_shape;
 	tree->clip_cover = page_svg_clip_cover;
+	tree->clip_outline = page_svg_clip_outline;
 	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
 	tree->caption_lookup = NULL;
@@ -6355,6 +6378,7 @@ page_tree_lookups_restore(
 	tree->frame_remote = kept->frame_remote;
 	tree->clip_lookup = kept->clip_lookup;
 	tree->clip_cover = kept->clip_cover;
+	tree->clip_outline = kept->clip_outline;
 	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
 	tree->caption_lookup = kept->caption_lookup;
@@ -6425,6 +6449,9 @@ page_tree_settle(
 	struct wb_vector before;
 	uint32_t lookups;
 	size_t retired;
+	size_t deepest;
+	size_t depth;
+	int limit;
 	int pass;
 	int same;
 	int unkept;
@@ -6432,6 +6459,8 @@ page_tree_settle(
 	int error;
 
 	/* Until the sizes stand. */
+	limit = PAGE_CONTAINER_PASSES;
+	deepest = 0;
 	for (pass = 0; ; pass++) {
 		/* A frame none of whose styles ever asked for a query container stands as it is. */
 		lookups = css_engine_container_lookups(args->engine);
@@ -6445,13 +6474,19 @@ page_tree_settle(
 		same = 0;
 		if (error == 0 && pass != 0)
 			same = page_containers_same(&before, sizes);
+		if (error == 0 && !same && pass == limit && limit < PAGE_CONTAINER_DEEP_PASSES) {
+			depth = page_containers_depth(&before, sizes);
+			if (depth > deepest)
+				limit++;
+			deepest = depth;
+		}
 		wb_vector_release(&before);
 		if (error != 0)
 			return error;
 		error = css_engine_set_container_sizes(args->engine, sizes->items, sizes->count);
 		if (error != 0)
 			return error;
-		if (pass == PAGE_CONTAINER_PASSES)
+		if (pass == limit)
 			return 0;
 
 		/* What the styles that are not kept were made with is read before the retiring below forgets it. */
@@ -11726,6 +11761,52 @@ page_containers_same(
 
 	/* Succeeded: they are the same. */
 	return 1;
+}
+
+/*
+ * Tells how many nodes deep the outermost container is that two tables of
+ * containers' sizes, ordered by element, do not name at the same size
+ * (SIZE_MAX when they are the same).
+ */
+static size_t
+page_containers_depth(
+	const struct wb_vector *before,
+	const struct wb_vector *after)
+{
+	const struct css_container_size *one;
+	const struct css_container_size *other;
+	const struct dom_node *node;
+	size_t first;
+	size_t index;
+	size_t least;
+	size_t depth;
+
+	/* Each container of the second table, with the first's entry of the same element; one gone from the first moved nothing. */
+	least = SIZE_MAX;
+	first = 0;
+	for (index = 0; index < after->count; index++) {
+		other = wb_vector_at(after, index);
+		one = NULL;
+		while (first < before->count) {
+			one = wb_vector_at(before, first);
+			if ((uintptr_t)one->element >= (uintptr_t)other->element)
+				break;
+			one = NULL;
+			first++;
+		}
+		if (one != NULL && one->element == other->element && one->width == other->width && one->height == other->height)
+			continue;
+
+		/* How deep it is. */
+		depth = 0;
+		for (node = &other->element->node; node != NULL; node = dom_flat_parent(node))
+			depth++;
+		if (depth < least)
+			least = depth;
+	}
+
+	/* Reports the outermost's. */
+	return least;
 }
 
 /*
