@@ -165,6 +165,17 @@ struct ph_view {
 	double logged_x;
 	double logged_y;
 
+	/*
+	 * How far a finger has pulled the zoomed picture past an edge (logical
+	 * units, the way the picture moves; pan.c), 0 otherwise.  Whether the
+	 * touch now down stopped a glide (its tap counts for no double tap),
+	 * and whether the last click of the picture was such a tap.
+	 */
+	double pull_x;
+	double pull_y;
+	int tap_caught;
+	int tap_spent;
+
 	/* The main button is held (main.c), and a press on a zoomed picture drags it, from this place. */
 	int button_held;
 	int panning;

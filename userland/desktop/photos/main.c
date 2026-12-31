@@ -28,6 +28,7 @@
 
 #include "app.h"
 #include "media-worker.h"
+#include "pan.h"
 #include "../picture/png-write.h"
 
 #include "userland/desktop/drop-path/drop-path.h"
@@ -166,7 +167,7 @@ struct ph_window {
 	 * The fingers over a photo shown whole: their gestures (NULL when they
 	 * could not be made), how many are down, whether two pinch it (with the
 	 * fingers' ratio and the zoom when they started and their last middle),
-	 * and whether one drags a zoomed photo (with the drag followed so far).
+	 * whether one drags a zoomed photo, and the glide of the picture under it.
 	 */
 	struct kl_gesture *gesture;
 	unsigned fingers;
@@ -176,8 +177,7 @@ struct ph_window {
 	double pinch_x;
 	double pinch_y;
 	int finger_pan;
-	double finger_dx;
-	double finger_dy;
+	struct ph_pan pan;
 
 	/*
 	 * The files dropped on the window that the media worker has not taken
@@ -413,10 +413,13 @@ main(
 	}
 	kl_ui_set_scale(photos.ui, photos.scale);
 
-	/* The fingers' pinch of a photo shown whole; without it, the rest still works. */
+	/* The fingers' pinch and drag of a photo shown whole; without them, the rest still works. */
 	photos.gesture = kl_gesture_create();
 	if (photos.gesture == NULL)
 		ph_log("FAILED operation=gesture");
+	error = ph_pan_open(&photos.pan);
+	if (error != 0)
+		ph_log("FAILED operation=pan error=%d", error);
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
 	ph_menu_show(&photos);
@@ -444,6 +447,7 @@ main(
 	ph_worker_stop();
 	if (photos.gesture != NULL)
 		kl_gesture_destroy(photos.gesture);
+	ph_pan_close(&photos.pan);
 	kl_ui_destroy(photos.ui);
 	if (photos.canvas_made)
 		kl_canvas_release(&photos.canvas);
@@ -1121,7 +1125,8 @@ ph_held(
 }
 
 /*
- * Gives a finger of a photo shown whole to its gestures, and zooms it while
+ * Gives a finger of a photo shown whole to its gestures, takes the picture
+ * under the first one (it glides on when let go, pan.c), and zooms it while
  * two pinch.  Returns 1 while a pinch keeps the fingers from the widgets
  * (from its start until every finger is up).
  */
@@ -1134,6 +1139,7 @@ ph_touch(
 	double ratio;
 	double x;
 	double y;
+	int inside;
 	int taken;
 	int error;
 
@@ -1153,12 +1159,28 @@ ph_touch(
 			kl_gesture_cancel(photos->gesture);
 		photos->fingers = 0U;
 		photos->pinching = 0;
+		photos->finger_pan = 0;
+		ph_pan_cancel(&photos->pan, event->arrival_us);
 		return 0;
 	}
 
-	/* The finger joins, moves or leaves. */
+	/* Where the finger is, in units. */
 	x = ph_units(photos->scale, event->x);
 	y = ph_units(photos->scale, event->y);
+
+	/* The first finger on the picture's area takes the picture, or stops its glide. */
+	if (event->kind == KL_WINDOW_TOUCH_DOWN && photos->fingers == 0U) {
+		photos->finger_pan = 0;
+		photos->view.tap_caught = 0;
+		inside = 0;
+		if (x >= photos->view.area_x && x < photos->view.area_x + photos->view.area_width &&
+		    y >= photos->view.area_y && y < photos->view.area_y + photos->view.area_height)
+			inside = 1;
+		if (inside)
+			photos->view.tap_caught = ph_pan_press(&photos->pan, &photos->view, event->arrival_us);
+	}
+
+	/* The finger joins, moves or leaves. */
 	switch (event->kind) {
 	case KL_WINDOW_TOUCH_DOWN:
 		error = kl_gesture_down(photos->gesture, event->id, event->time_us, event->arrival_us, x, y);
@@ -1176,6 +1198,8 @@ ph_touch(
 	default:
 		kl_gesture_cancel(photos->gesture);
 		photos->fingers = 0U;
+		photos->finger_pan = 0;
+		ph_pan_cancel(&photos->pan, event->arrival_us);
 		break;
 	}
 
@@ -1218,6 +1242,7 @@ ph_pinch(
 		photos->pinch_x = x;
 		photos->pinch_y = y;
 		photos->finger_pan = 0;
+		ph_pan_stop(&photos->pan, &photos->view);
 		(void)kl_ui_touch_cancel(photos->ui, now_us);
 		return;
 	}
@@ -1229,7 +1254,7 @@ ph_pinch(
 	ph_view_zoom(&photos->view, photos->pinch_zoom * ratio / photos->pinch_ratio / photos->view.zoom, x, y);
 }
 
-/* Moves a zoomed photo as far as one finger dragged it since the last frame. */
+/* Moves a zoomed photo as far as one finger has dragged it. */
 static void
 ph_finger_follow(
 	struct ph_window *photos,
@@ -1242,15 +1267,12 @@ ph_finger_follow(
 	if (!photos->finger_pan)
 		return;
 
+	/* A drag already over keeps its flag: its end, still waiting, throws the picture. */
 	error = kl_ui_drag_offset(photos->ui, now_us, &dx, &dy);
-	if (error != 0) {
-		photos->finger_pan = 0;
+	if (error != 0)
 		return;
-	}
 
-	ph_view_pan(&photos->view, dx - photos->finger_dx, dy - photos->finger_dy);
-	photos->finger_dx = dx;
-	photos->finger_dy = dy;
+	ph_pan_drag(&photos->pan, dx, dy);
 }
 
 /*
@@ -1269,6 +1291,12 @@ ph_pan_input(
 		photos->view.button_held = event->pressed;
 		if (!event->pressed)
 			photos->view.panning = 0;
+
+		/* A click is not a finger's: it is half of a double click whatever a finger stopped. */
+		if (event->pressed) {
+			photos->view.tap_caught = 0;
+			photos->view.tap_spent = 0;
+		}
 		return;
 	}
 
@@ -1277,6 +1305,7 @@ ph_pan_input(
 
 	x = ph_units(photos->scale, event->x);
 	y = ph_units(photos->scale, event->y);
+	ph_pan_stop(&photos->pan, &photos->view);
 	ph_view_pan(&photos->view, x - photos->view.pan_x, y - photos->view.pan_y);
 	photos->view.pan_x = x;
 	photos->view.pan_y = y;
@@ -2429,17 +2458,19 @@ ph_draw(
 		taken = kl_ui_take(photos->ui, &event);
 		if (!taken)
 			break;
-		/* One finger dragging a zoomed photo moves it, frame by frame. */
+		/* One finger dragging a zoomed photo moves it, frame by frame; let go, it glides on. */
 		if (event.kind == KL_EVENT_DRAG_BEGIN) {
 			if (photos->view.open >= 0 && photos->view.zoom > 1.0 && !photos->view.adding) {
 				photos->finger_pan = 1;
-				photos->finger_dx = 0.0;
-				photos->finger_dy = 0.0;
 				photos->dirty = 1;
 			}
 			continue;
 		}
 		if (event.kind == KL_EVENT_DRAG_END) {
+			if (photos->finger_pan) {
+				ph_pan_release(&photos->pan, now_us, event.dx, event.dy);
+				photos->dirty = 1;
+			}
 			photos->finger_pan = 0;
 			continue;
 		}
@@ -2473,6 +2504,12 @@ ph_draw(
 			ph_view_long_press(&photos->view, event.x, event.y);
 			photos->dirty = 1;
 		}
+	}
+
+	/* A finger lifted without a drag lets the picture it stopped or held settle. */
+	if (photos->fingers == 0U && photos->pan.held) {
+		ph_pan_release(&photos->pan, now_us, 0.0, 0.0);
+		photos->dirty = 1;
 	}
 
 	/* Up zooms in, down out (the Image Viewer's way). */
@@ -2534,10 +2571,12 @@ ph_draw_view(
 	int picking;
 	int list;
 	int adding;
+	int gliding;
 
-	/* A finger's drag of a zoomed photo, for this frame. */
+	/* A finger's drag of a zoomed photo, or its glide, for this frame. */
 	kl_ui_begin(photos->ui, now_us);
 	ph_finger_follow(photos, now_us);
+	gliding = ph_pan_step(&photos->pan, &photos->view, now_us);
 
 	/* What the view shows before it draws. */
 	open = photos->view.open;
@@ -2564,6 +2603,8 @@ ph_draw_view(
 	else if (photos->view.delete_album[0] != '\0')
 		ph_album_dialog(photos, now_us);
 	photos->moving = kl_ui_end(photos->ui, now_us);
+	if (gliding)
+		photos->moving = 1;
 }
 
 /* Confirms the selected identities before admitting a background deletion job. */
