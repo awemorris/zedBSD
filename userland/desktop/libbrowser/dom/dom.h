@@ -1402,8 +1402,9 @@ struct dom_document {
 	/*
 	 * Asked by the page's parser to build a custom element of a hyphenated name as it reads it (DOM_CUSTOM_PARSE_*),
 	 * with the cover of the parse; NULL in a document without a window, and not passed on to a template's contents.
+	 * registry is the registry the element is built by (DOM_CUSTOM_PARSE_MAKE; NULL: the document's global one).
 	 */
-	int (*custom_parsed)(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
+	int (*custom_parsed)(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct vm_object *registry, struct dom_element **element);
 	/*
 	 * Told of each node the page's parser puts into the tree (removed 0) or takes out of it (removed 1), with the siblings
 	 * the node had there, so that the mutation observers get their records; NULL in a document without a window.
@@ -2114,6 +2115,8 @@ int dom_registry_wanted(void);
 struct vm_object *dom_registry_of(const struct dom_node *node);
 void dom_registry_set(struct dom_node *node, struct vm_object *registry, int keep);
 void dom_registry_adopt(struct dom_node *node);
+void dom_registry_inherit(struct dom_node *node, const struct dom_node *parent);
+void dom_registry_parsed(struct dom_element *element, const struct dom_node *parent, int named);
 
 /* The write barrier after a cell pointer (or NULL) was stored in a node: the node's heap remembers the node. */
 static __inline void

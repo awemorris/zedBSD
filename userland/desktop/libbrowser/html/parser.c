@@ -31,7 +31,8 @@ static void parser_trace(struct vm_heap *heap, void *context);
 static int parser_run(struct vm_cover cover, struct html_parser *p);
 static int parser_script_waits(const struct html_parser *p, const struct dom_element *script);
 static void parser_run_script(struct vm_cover cover, struct html_parser *p, struct dom_element *script);
-static int parser_custom_asked(struct html_parser *p, const struct tb_token *token, int ns);
+static int parser_custom_asked(struct html_parser *p, const struct tb_token *token, int ns, const struct dom_node *parent, struct vm_object **registry);
+static int parser_registry_named(const struct tb_token *token);
 static void parser_connect_custom(struct vm_cover cover, struct html_parser *p);
 static int parser_keep_script_text(struct html_parser *p, struct dom_element *script);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
@@ -49,7 +50,7 @@ static void parser_set_open(struct html_parser *p, size_t index, struct dom_elem
 static void parser_insert_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_set_formatting(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_formatting(struct html_parser *p, size_t index, struct dom_element *element);
-static struct dom_element *parser_clone_element(struct html_parser *p, const struct dom_element *element);
+static struct dom_element *parser_clone_element(struct html_parser *p, const struct dom_element *element, const struct dom_node *parent);
 static void parser_nomem(struct html_parser *p);
 static int parser_note_written(struct html_parser *p, size_t at, size_t length);
 static int parser_fragment_state(const struct dom_element *context, int scripting);
@@ -178,6 +179,36 @@ html_parser_create_fragment(
 	/* Succeeded: the parser takes the fragment's text. */
 	*parser = p;
 	return 0;
+}
+
+/*
+ * Gives a fragment parser's nodes the custom element registry of place, the
+ * node the fragment goes into (NULL: the context), which its root takes and
+ * passes on to what is built in it.  A template element's fragment (one not
+ * put in its contents, which take none) has the null registry.
+ */
+void
+html_parser_set_registry_place(
+	struct html_parser *parser,
+	const struct dom_node *place)
+{
+	int template;
+
+	/* Only a fragment parser has a root. */
+	if (parser->fragment_root == NULL)
+		return;
+	if (place == NULL)
+		place = &parser->context->node;
+
+	/* What is read in a template element's own context has the null registry. */
+	template = dom_element_is(place, DOM_NS_HTML, DOM_TAG_TEMPLATE);
+	if (template) {
+		dom_registry_set(&parser->fragment_root->node, NULL, 0);
+		return;
+	}
+
+	/* The root takes the registry of the place. */
+	dom_registry_inherit(&parser->fragment_root->node, place);
 }
 
 /*
@@ -1634,6 +1665,8 @@ tb_create_element(
 	struct vm_string *name;
 	struct vm_string *value;
 	struct vm_cell *element_root;
+	struct vm_object *registry;
+	struct dom_node *parent;
 	size_t index;
 	int custom;
 	int error;
@@ -1651,12 +1684,16 @@ tb_create_element(
 		return NULL;
 	}
 
+	/* The node the element goes under, which gives it its document and its custom element registry. */
+	parent = tb_intended_parent(p);
+
 	/* A custom element of the page's own parser is built by its definition at once, before its attributes are put on. */
 	element = NULL;
 	element_root = NULL;
-	custom = parser_custom_asked(p, token, ns);
+	registry = NULL;
+	custom = parser_custom_asked(p, token, ns, parent, &registry);
 	if (custom) {
-		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_MAKE, local_name, &element);
+		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_MAKE, local_name, registry, &element);
 		if (error != 0) {
 			parser_nomem(p);
 			return NULL;
@@ -1673,7 +1710,8 @@ tb_create_element(
 			}
 		}
 
-		/* The constructor ran, so the name is taken anew. */
+		/* Its microtasks and constructor ran, so the place and the name are taken anew. */
+		parent = tb_intended_parent(p);
 		local_name = vm_atom_from_units(p->heap, token->raw->name.data, token->raw->name.length);
 		if (local_name == NULL) {
 			parser_nomem(p);
@@ -1683,9 +1721,12 @@ tb_create_element(
 		}
 	}
 
-	/* Makes the element, of the document of the place it goes (a template's contents are of their own). */
-	if (element == NULL)
-		element = dom_element_create(tb_intended_document(p), ns, local_name, NULL);
+	/* Makes the element, of the document of the place it goes (a template's contents are of their own), with its registry. */
+	if (element == NULL) {
+		element = dom_element_create(parent->document, ns, local_name, NULL);
+		if (element != NULL)
+			tb_element_registry(element, parent, token);
+	}
 	if (element == NULL) {
 		parser_nomem(p);
 		return NULL;
@@ -1758,7 +1799,7 @@ tb_create_element(
 
 	/* A custom element's definition hears of the attributes while the element is still out of the tree. */
 	if (custom && element->attribute_count != 0U) {
-		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_ATTRIBUTES, NULL, &element);
+		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_ATTRIBUTES, NULL, NULL, &element);
 		if (error != 0)
 			parser_nomem(p);
 	}
@@ -1784,6 +1825,7 @@ tb_create_element_for_tag(
 	struct dom_element *element;
 	struct vm_string *local_name;
 	struct vm_cell *element_root;
+	struct dom_node *parent;
 	int error;
 
 	/* Interns the tag's name. */
@@ -1793,12 +1835,14 @@ tb_create_element_for_tag(
 		return NULL;
 	}
 
-	/* Makes the element, of the document of the place it goes. */
-	element = dom_element_create(tb_intended_document(p), DOM_NS_HTML, local_name, NULL);
+	/* Makes the element, of the document of the place it goes, with that place's registry. */
+	parent = tb_intended_parent(p);
+	element = dom_element_create(parent->document, DOM_NS_HTML, local_name, NULL);
 	if (element == NULL) {
 		parser_nomem(p);
 		return NULL;
 	}
+	tb_element_registry(element, parent, NULL);
 	if (p->context == NULL)
 		element->node.flags |= DOM_NODE_PARSER_CREATED;
 
@@ -2271,6 +2315,7 @@ tb_reconstruct_formatting(
 	size_t index;
 	size_t unused;
 	int open;
+	int kept;
 
 	/* Nothing to do for an empty list, or when the last entry is a marker or open. */
 	if (p->formatting.count == 0)
@@ -2295,10 +2340,15 @@ tb_reconstruct_formatting(
 
 	/* Advances, reopening each entry as a new element that replaces it. */
 	for (; index < p->formatting.count; index++) {
-		clone = parser_clone_element(p, entries[index].element);
+		kept = (entries[index].element->node.flags & DOM_NODE_REGISTRY_KEEP) != 0U;
+		clone = parser_clone_element(p, entries[index].element, NULL);
 		if (clone == NULL)
 			return;
 		tb_insert_node(p, &clone->node, NULL, 1);
+
+		/* The place it went to gives it its custom element registry. */
+		if (clone->node.parent != NULL)
+			dom_registry_parsed(clone, clone->node.parent, kept);
 		tb_push(p, clone);
 		entries = p->formatting.items;
 		entries[index].element = clone;
@@ -2502,7 +2552,7 @@ tb_adoption_agency(
 			}
 
 			/* The node is replaced by a new element in the list and the stack. */
-			clone = parser_clone_element(p, node);
+			clone = parser_clone_element(p, node, &common_ancestor->node);
 			if (clone == NULL)
 				return 0;
 			parser_set_formatting(p, list_index, clone);
@@ -2526,7 +2576,7 @@ tb_adoption_agency(
 		tb_insert_node(p, &last_node->node, common_ancestor, 1);
 
 		/* A new formatting element takes the furthest block's children and goes into it. */
-		clone = parser_clone_element(p, formatting_element);
+		clone = parser_clone_element(p, formatting_element, &furthest_block->node);
 		if (clone == NULL)
 			return 0;
 		while (furthest_block->node.first_child != NULL) {
@@ -2943,16 +2993,19 @@ parser_script_waits(
 
 /*
  * Whether a custom element definition is asked to build the element of a tag: an HTML element of a hyphenated name, of the
- * page's own parser, that goes into the page's document.
+ * page's own parser, that goes under parent in the page's document and is given a registry.  registry receives the one
+ * it is given when that is a scoped one of the place (NULL: the document's global one).
  */
 static int
 parser_custom_asked(
 	struct html_parser *p,
 	const struct tb_token *token,
-	int ns)
+	int ns,
+	const struct dom_node *parent,
+	struct vm_object **registry)
 {
-	const struct dom_document *intended;
 	size_t index;
+	int named;
 
 	/* The cheap answers first: the namespace, the parser and the name. */
 	if (ns != DOM_NS_HTML || p->context != NULL || p->document->custom_parsed == NULL)
@@ -2965,8 +3018,18 @@ parser_custom_asked(
 		return 0;
 
 	/* A template's contents are of another document. */
-	intended = tb_intended_document(p);
-	if (intended != p->document)
+	if (parent->document != p->document)
+		return 0;
+
+	/* The null registry of the place, or of the tag, has no definition. */
+	*registry = NULL;
+	if ((parent->flags & DOM_NODE_REGISTRY_OWN) != 0U) {
+		*registry = dom_registry_of(parent);
+		if (*registry == NULL)
+			return 0;
+	}
+	named = parser_registry_named(token);
+	if (named)
 		return 0;
 
 	/* Succeeded: the definition is asked. */
@@ -2992,7 +3055,7 @@ parser_connect_custom(
 		p->failed = 1;
 		return;
 	}
-	error = p->document->custom_parsed(cover, p->document, DOM_CUSTOM_PARSE_CONNECT, NULL, &element);
+	error = p->document->custom_parsed(cover, p->document, DOM_CUSTOM_PARSE_CONNECT, NULL, NULL, &element);
 	if (error != 0)
 		p->failed = 1;
 	vm_heap_remove_root(p->heap, &root);
@@ -3404,21 +3467,75 @@ parser_insertion_parent(
 	return parent;
 }
 
-/* Reports the document of the appropriate place for inserting a node (the intended parent's). */
-struct dom_document *
-tb_intended_document(
+/* Reports the appropriate place for inserting a node (the intended parent); the document when there is none. */
+struct dom_node *
+tb_intended_parent(
 	struct html_parser *p)
 {
 	struct dom_node *parent;
 	struct dom_node *before;
 
-	/* Resolves the intended parent without depth lifting to pick the owner document. */
+	/* Resolves the intended parent without depth lifting. */
 	parent = parser_insertion_parent(p, NULL, 0, &before);
 	if (parent == NULL)
-		return p->document;
+		return &p->document->node;
 
-	/* Reports the intended parent's document. */
+	/* Succeeded: the intended parent. */
+	return parent;
+}
+
+/* Reports the document of the appropriate place for inserting a node (the intended parent's). */
+struct dom_document *
+tb_intended_document(
+	struct html_parser *p)
+{
+	const struct dom_node *parent;
+
+	/* The intended parent picks the owner document. */
+	parent = tb_intended_parent(p);
 	return parent->document;
+}
+
+/*
+ * Gives an element the parser made the custom element registry of parent, the
+ * node it is built under; one of a tag with the customelementregistry
+ * attribute (token, NULL for a tag the parser made itself) has the null one.
+ */
+void
+tb_element_registry(
+	struct dom_element *element,
+	const struct dom_node *parent,
+	const struct tb_token *token)
+{
+	int named;
+
+	/* Only an HTML element's tag is looked at for the attribute. */
+	named = 0;
+	if (token != NULL && element->ns == DOM_NS_HTML)
+		named = parser_registry_named(token);
+
+	/* The registry of the place, unless the attribute names the null one. */
+	dom_registry_parsed(element, parent, named);
+}
+
+/* Whether a tag has the customelementregistry attribute, which gives its element the null custom element registry. */
+static int
+parser_registry_named(
+	const struct tb_token *token)
+{
+	const struct html_token_attribute *attribute;
+	int wanted;
+
+	/* A tag without attributes is the common case. */
+	if (token->raw == NULL || token->raw->attribute_count == 0)
+		return 0;
+	wanted = dom_registry_wanted();
+	if (!wanted)
+		return 0;
+
+	/* Looks for the attribute. */
+	attribute = tb_token_attribute(token, "customelementregistry");
+	return attribute != NULL;
 }
 
 /* Redirects an insertion into a template to the template's contents. */
@@ -3579,11 +3696,15 @@ parser_insert_formatting(
 	entries[index] = entry;
 }
 
-/* Creates a new element like an existing one (for the token it was created for). */
+/*
+ * Creates a new element like an existing one (for the token it was created for), built under parent, whose custom
+ * element registry it takes (NULL: the caller gives it once it is in).
+ */
 static struct dom_element *
 parser_clone_element(
 	struct html_parser *p,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	const struct dom_node *parent)
 {
 	struct dom_element *clone;
 	struct vm_cell *clone_root;
@@ -3598,6 +3719,8 @@ parser_clone_element(
 	}
 	if (p->context == NULL)
 		clone->node.flags |= DOM_NODE_PARSER_CREATED;
+	if (parent != NULL)
+		dom_registry_parsed(clone, parent, (element->node.flags & DOM_NODE_REGISTRY_KEEP) != 0U);
 
 	/* The clone is detached while its attributes are copied and the policy is asked. */
 	clone_root = &clone->node.cell;

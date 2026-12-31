@@ -34,6 +34,7 @@ static int modes_current_tag(const struct html_parser *p);
 static int modes_text_kind(uint16_t unit);
 static void modes_template_start(struct html_parser *p, const struct tb_token *token);
 static struct dom_element *modes_declarative_host(struct html_parser *p, const struct tb_token *token, int *closed);
+static void modes_shadow_registry(struct dom_shadow_root *root, const struct tb_token *token);
 
 /*
  * The public identifiers whose prefixes put a document in quirks mode
@@ -426,6 +427,7 @@ modes_template_start(
 		assignment = tb_token_attribute(token, "shadowrootslotassignment");
 		root->slot_manual = assignment != NULL && tb_units_equal_ascii(assignment->value.data, assignment->value.length, "manual", 1);
 		root->declarative = 1;
+		modes_shadow_registry(root, token);
 
 		/* The template's contents are the shadow root; the template itself is only on the stack. */
 		template->content = &root->node;
@@ -438,6 +440,28 @@ modes_template_start(
 	p->frameset_ok = 0;
 	p->mode = TB_IN_TEMPLATE;
 	tb_push_template_mode(p, TB_IN_TEMPLATE);
+}
+
+/*
+ * Gives a declarative shadow root whose template names the
+ * shadowrootcustomelementregistry attribute the null custom element registry,
+ * kept; any other has its document's (not its host's), as every shadow root.
+ */
+static void
+modes_shadow_registry(
+	struct dom_shadow_root *root,
+	const struct tb_token *token)
+{
+	const struct html_token_attribute *attribute;
+	int wanted;
+
+	/* The attribute makes it null. */
+	wanted = dom_registry_wanted();
+	if (!wanted)
+		return;
+	attribute = tb_token_attribute(token, "shadowrootcustomelementregistry");
+	if (attribute != NULL)
+		dom_registry_set(&root->node, NULL, 1);
 }
 
 /*

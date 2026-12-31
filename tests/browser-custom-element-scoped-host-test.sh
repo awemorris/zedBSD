@@ -3,7 +3,8 @@
 # shows scripts: making one, its definitions and upgrades, createElement(), createElementNS() and attachShadow() with a
 # registry, the customElementRegistry of documents, elements and shadow roots, a constructor that runs for one of several
 # registries, registries that live through collections, initialize(), the registries of adopted, cloned and imported
-# nodes, and the order a scoped define() upgrades documents in.  Without the variable it checks that none of that is there.
+# nodes, the order a scoped define() upgrades documents in, and the registries the parsers give (page, fragment, XML,
+# declarative shadow roots) and serializing names.  Without the variable it checks that none of that is there.
 # Last line: browser-custom-element-scoped-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-custom-element-scoped-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -327,6 +328,133 @@ console.log('DONE');
 </body>
 HTML
 
+cat > "$work/parse.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>scoped registries and parsing</title>
+<body>
+<script>
+var log = [];
+function check(label, got, expected) {
+	console.log((got === expected ? 'PASS ' : 'FAIL ') + label + (got === expected ? '' : ': expected ' + expected + ', got ' + got));
+}
+var scoped = new CustomElementRegistry();
+function of(e) {
+	var r = e.customElementRegistry;
+	return r === null ? 'null' : r === customElements ? 'global' : r === scoped ? 'scoped' : 'unknown';
+}
+class Parsed extends HTMLElement { constructor() { super(); log.push('parsed:' + this.id + ':' + of(this)); } }
+class Global extends HTMLElement { constructor() { super(); log.push('global:' + this.id); } }
+scoped.define('x-p', Parsed);
+customElements.define('x-g', Global);
+function shadowOf(registry) {
+	var host = document.body.appendChild(document.createElement('div'));
+	return host.attachShadow({ mode: 'open', customElementRegistry: registry });
+}
+</script>
+<div customelementregistry id=nulled><x-g id=a></x-g><b></b></div>
+<div customelementregistry id=later><script>scoped.initialize(document.getElementById('later'));</script><x-p id=b></x-p></div>
+<div id=plain><template shadowrootmode=open shadowrootcustomelementregistry><x-g id=c></x-g></template></div>
+<div customelementregistry id=outer><template shadowrootmode=open><p></p></template></div>
+<script>
+var nulled = document.getElementById('nulled');
+check('page-attribute', of(nulled) + ' ' + of(nulled.firstElementChild) + ' ' + of(nulled.lastElementChild), 'null null null');
+// Built as it is read, before its attributes are put on.
+check('page-scoped-parent', log.join(' '), 'parsed::scoped');
+var later = document.getElementById('later');
+check('page-initialized', of(later) + ' ' + of(later.lastElementChild), 'scoped scoped');
+var plain = document.getElementById('plain').shadowRoot;
+check('declarative-named', of(plain) + ' ' + of(plain.firstElementChild), 'null null');
+var outer = document.getElementById('outer').shadowRoot;
+check('declarative-unnamed', of(outer) + ' ' + of(outer.firstElementChild), 'global global');
+log = [];
+customElements.define('x-late', class extends HTMLElement { constructor() { super(); log.push('late'); } });
+document.body.appendChild(nulled);
+check('null-not-upgraded', log.join(' '), '');
+var moved = document.body.appendChild(nulled.firstElementChild);
+check('attribute-kept', of(moved), 'null');
+var set = document.body.appendChild(document.createElement('div'));
+set.setAttribute('customelementregistry', '');
+check('attribute-later', of(set), 'global');
+
+// innerHTML of a scoped shadow root: elements of every namespace, those the parser implies, and template contents.
+var shadow = shadowOf(scoped);
+shadow.innerHTML = '<x-p id=d></x-p><svg><circle></circle></svg><table><tr><td></td></tr></table><template><i></i></template>';
+check('inner-html', of(shadow.firstElementChild) + ' ' + of(shadow.querySelector('circle')) + ' ' + of(shadow.querySelector('tbody')), 'scoped scoped scoped');
+var template = shadow.querySelector('template');
+check('inner-template', of(template) + ' ' + of(template.content.firstElementChild), 'scoped null');
+shadow.innerHTML = '<table><x-p id=e></x-p></table>';
+check('foster', of(shadow.firstElementChild), 'scoped');
+shadow.innerHTML = '<p><b id=f></p><span></span>';
+check('formatting-copy', of(shadow.lastElementChild) + ' ' + of(shadow.lastElementChild.previousElementSibling), 'scoped scoped');
+shadow.innerHTML = '<b customelementregistry><p>x</b></p>';
+var bold = shadow.querySelectorAll('b');
+check('agency-copy', bold.length + ' ' + of(bold[0]) + ' ' + of(bold[1]), '2 null null');
+shadow.innerHTML = '<div customelementregistry><span></span></div>';
+check('inner-attribute', of(shadow.firstElementChild) + ' ' + of(shadow.firstElementChild.firstElementChild), 'null null');
+
+// The other calls, by the place the nodes go.
+var box = document.body.appendChild(document.createElement('div', { customElementRegistry: scoped }));
+box.innerHTML = '<i></i>';
+check('element-inner', of(box.firstElementChild), 'scoped');
+box.insertAdjacentHTML('beforeend', '<u></u>');
+check('adjacent-inside', of(box.lastElementChild), 'scoped');
+box.firstElementChild.insertAdjacentHTML('beforebegin', '<s></s>');
+check('adjacent-before', of(box.firstElementChild), 'scoped');
+box.firstElementChild.outerHTML = '<em></em>';
+check('outer-html', of(box.firstElementChild), 'scoped');
+box.insertAdjacentHTML('beforebegin', '<q></q>');
+check('adjacent-outside', of(box.previousElementSibling), 'global');
+box.setHTMLUnsafe('<div><template shadowrootmode=open><i></i></template></div>');
+check('set-unsafe', of(box.firstElementChild) + ' ' + of(box.firstElementChild.shadowRoot), 'scoped global');
+var range = document.createRange();
+range.selectNodeContents(box);
+check('contextual', of(range.createContextualFragment('<i></i>').firstElementChild), 'scoped');
+var held = document.createElement('template', { customElementRegistry: scoped });
+range.selectNodeContents(held);
+check('contextual-template', of(range.createContextualFragment('<i></i>').firstElementChild), 'null');
+held.innerHTML = '<i></i>';
+document.body.appendChild(held.content.firstElementChild);
+check('template-inner', of(document.body.lastElementChild), 'global');
+
+// XML: an XHTML document's elements and fragments.
+var xml = new DOMParser().parseFromString('<html xmlns="http://www.w3.org/1999/xhtml"><body><div customelementregistry=""><span/></div></body></html>', 'application/xhtml+xml');
+var div = xml.querySelector('div');
+check('xhtml-attribute', of(div) + ' ' + of(div.firstElementChild), 'null null');
+scoped.initialize(xml);
+xml.body.innerHTML = '<p><i/></p>';
+check('xml-fragment', of(xml.body.firstElementChild) + ' ' + of(xml.body.firstElementChild.firstElementChild), 'scoped scoped');
+var made = xml.createElement('section');
+var root = made.attachShadow({ mode: 'open' });
+check('scoped-document', of(made) + ' ' + of(root), 'scoped scoped');
+
+// The template's attribute, and what serializing a shadow root names.
+var named = document.createElement('template');
+named.shadowRootCustomElementRegistry = 'x';
+check('reflected', named.getAttribute('shadowrootcustomelementregistry') + ' ' + named.shadowRootCustomElementRegistry, 'x x');
+var writer = document.body.appendChild(document.createElement('div'));
+writer.attachShadow({ mode: 'open', serializable: true, customElementRegistry: scoped });
+check('serialized-scoped', writer.getHTML({ serializableShadowRoots: true }), '<template shadowrootmode="open" shadowrootserializable="" shadowrootcustomelementregistry=""></template>');
+var usual = document.body.appendChild(document.createElement('div'));
+usual.attachShadow({ mode: 'open', serializable: true });
+check('serialized-global', usual.getHTML({ serializableShadowRoots: true }), '<template shadowrootmode="open" shadowrootserializable=""></template>');
+
+// A frame's scoped shadow tree, connected before the definition: the later define() upgrades it in the order connected.
+var fresh = new CustomElementRegistry();
+var frame = document.body.appendChild(document.createElement('iframe'));
+var other = frame.contentDocument;
+var far = other.createElement('div');
+var farShadow = far.attachShadow({ mode: 'open', customElementRegistry: fresh });
+other.body.appendChild(far);
+farShadow.innerHTML = '<x-far id=g></x-far>';
+var near = shadowOf(fresh);
+near.innerHTML = '<x-far id=h></x-far>';
+log = [];
+fresh.define('x-far', class extends HTMLElement { constructor() { super(); log.push(this.id); } });
+check('frame-order', log.join(' '), 'g h');
+console.log('DONE');
+</script>
+</body>
+HTML
+
 cat > "$work/off.html" <<'HTML'
 <!DOCTYPE html><meta charset="utf-8"><title>no scoped custom element registries</title>
 <body>
@@ -372,6 +500,8 @@ run on on.html 47 BROWSER_SCOPED_REGISTRY=1
 run on-collected on.html 47 BROWSER_SCOPED_REGISTRY=1 VM_GC_MOVE=64 VM_GC_BODIES=1
 run tree tree.html 18 BROWSER_SCOPED_REGISTRY=1
 run tree-collected tree.html 18 BROWSER_SCOPED_REGISTRY=1 VM_GC_MOVE=64 VM_GC_BODIES=1
+run parse parse.html 30 BROWSER_SCOPED_REGISTRY=1
+run parse-collected parse.html 30 BROWSER_SCOPED_REGISTRY=1 VM_GC_MOVE=64 VM_GC_BODIES=1
 run off off.html 7 -u BROWSER_SCOPED_REGISTRY
 
 if [ "$failed" -eq 0 ]; then

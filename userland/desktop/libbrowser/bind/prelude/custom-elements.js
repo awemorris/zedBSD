@@ -233,14 +233,18 @@
     function formNewsBuilt(element, p) {
       if (p.form) formNews(element, native.internalsForm(element), native.controlDisabled(element), REFLECT_APPLY(hasAttributeOf, element, ['disabled']));
     }
-    // What the page's parser asks as it reads a custom element (step 0: given is a name and the element is built from it, or
-    // undefined when the name is not defined; 1: the element's attributes are on; 2: it is in the tree).
-    function parsed(step, given) {
-      var initial, i, element, failure;
+    // What the page's parser asks as it reads a custom element (step 0: given is a name and the element is built from it, by
+    // the definition of registry, the scoped registry of the place it goes, or of the global one when undefined; it is
+    // undefined when the name is not defined; 1: the element's attributes are on; 2: it is in the tree).  Another window's
+    // registry builds nothing here: its observer upgrades the element once it is in.
+    function parsed(step, given, registry) {
+      var initial, i, element, failure, state;
       if (step === 0) {
-        if (globalState.byName[given] === undefined) return undefined;
+        state = registry === undefined ? globalState : WEAK_MAP_GET(STATES, registry);
+        if (state === undefined || state.byName[given] === undefined) return undefined;
         element = REFLECT_APPLY(createElementNS, document, [NS, given]);
-        return make(globalState, element, null, document);
+        if (state.scoped) keepRegistry(state, element);
+        return make(state, element, null, document);
       }
       failure = step === 2 ? WEAK_MAP_GET(PARSE_ERRORS, given) : undefined;
       if (failure !== undefined) {
@@ -327,10 +331,13 @@
       if (operations !== null) operations.placed(ownerDocumentGet(node));
       return operations;
     }
-    // Watches the document of a node that was given a scoped registry, when it is not this window's own.
+    // A window that makes a node of a scoped registry watches its trees from then on, so that where the node is connected is
+    // noted; another document of the node is watched by the registry's window.
     function join(node) {
       var operations = scopedOf(node), owner = ownerDocumentGet(node);
-      if (operations !== null && owner !== document) operations.join(owner);
+      if (operations === null) return;
+      watchForScoped();
+      if (owner !== document) operations.join(owner);
     }
     // The state of the registry an element has, when this window's prelude made that registry; undefined otherwise.
     function stateOf(element) {
@@ -720,6 +727,8 @@
     function registryGetter(P) {
       OBJECT_DEFINE_PROPERTY(P, 'customElementRegistry', { __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get customElementRegistry() { return native.customRegistry(this); } }, 'customElementRegistry').get, set: undefined, enumerable: true, configurable: true });
     }
+    // Without scoped registries, the template element does not show its shadow root's registry either.
+    if (!SCOPED && g.HTMLTemplateElement) delete g.HTMLTemplateElement.prototype.shadowRootCustomElementRegistry;
     if (SCOPED) {
       registryGetter(g.Document.prototype);
       registryGetter(g.Element.prototype);
@@ -894,11 +903,9 @@
       }
       root = REFLECT_APPLY(attach, this, arguments);
       if (SCOPED && value !== undefined && !had && value !== documentRegistry) native.setCustomRegistry(root, value);
+      if (AGENT.made) join(root);
       watch(root);
-      if (AGENT.made) {
-        join(root);
-        if (isConnectedGet(root)) place(root);
-      }
+      if (AGENT.made && isConnectedGet(root)) place(root);
       return root;
     });
     // The parser builds the elements of the definitions it has when it reads them; the rest are upgraded once it is done, which
