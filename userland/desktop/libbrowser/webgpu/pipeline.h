@@ -215,5 +215,6 @@ int webgpu_target_check(const struct webgpu_device *device, const struct webgpu_
 int webgpu_depth_check(const struct webgpu_device *device, const struct webgpu_render_descriptor *descriptor, char *text, size_t room);
 void webgpu_target_layout_make(const struct webgpu_render_descriptor *descriptor, struct webgpu_target_layout *layout);
 int webgpu_target_layout_equal(const struct webgpu_target_layout *first, const struct webgpu_target_layout *second);
+uint64_t webgpu_target_cost(uint64_t total, uint32_t format);
 
 #endif
