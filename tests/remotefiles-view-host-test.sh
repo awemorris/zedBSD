@@ -19,7 +19,7 @@ files=$desktop/remotefiles
 # shellcheck disable=SC2086
 "$cc" $flags -o "$out/remotefiles-view-host-test" \
 	"$root/tests/remotefiles-view-host-test.c" "$files/view.c" "$files/view-list.c" "$files/view-detail.c" \
-	"$files/view-text.c" "$files/form.c" $sources -lpthread -lm
+	"$files/view-text.c" "$files/form.c" "$files/ask.c" $sources -lpthread -lm
 
 status=0
 # shellcheck disable=SC2086
