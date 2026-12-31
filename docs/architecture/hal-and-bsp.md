@@ -991,28 +991,40 @@ Create the directory `mk/platform-<board>/` containing the platform build rules:
 2. **`vmunix.mk`**:
    Configures compiler flags, include paths, and platform sources:
    ```makefile
-   ARCH_CFLAGS  += -mcpu=cortex-a72 -march=armv8-a
-   ARCH_LDFLAGS += -T mk/platform-myboard/vmunix.ld
+   include mk/kernel.mk
+
+   # Define KERN_CPPFLAGS and KERN_CFLAGS with := as in a similar platform,
+   # for example mk/platform-rpi4/vmunix.mk.
 
    # HAL sources
-   HAL_SRCS += src/hal/arm64/locore.S \
-               src/hal/arm64/cmain.c \
-               src/hal/arm64/space.c \
-               src/hal/arm64/task.c \
-               src/hal/arm64/bsp-myboard/cons.c
+   KERN_SOURCES += \
+       src/hal/arm64/cmain.c \
+       src/hal/arm64/space.c \
+       src/hal/arm64/task.c \
+       src/hal/arm64/bsp-myboard/cons.c
+   KERN_ASM += \
+       src/hal/arm64/locore.S
 
    # Platform unit
-   PLATFORM_SRCS += src/kern/platform/myboard.c
+   KERN_SOURCES += src/kern/platform/myboard.c
    ```
+
+   The same file holds the object list, the link rule that names
+   `mk/platform-<board>/vmunix.ld`, and the `vmunix-platform` target.
 3. **`vmunix.ld`**:
    Linker script specifying entry point (`hal_start` or `_start`), memory sections,
    and page alignment.
 4. **`bootloader.mk` & `image.mk`**:
-   Targets for creating the bootloader artifact (e.g. UEFI `.efi`, U-Boot `fitImage`,
-   or Raspberry Pi `kernel8.img`) and constructing the bootable disk image
-   (FAT boot partition + UFS root partition).
+   Targets for creating the boot files (e.g. the UEFI loader `BOOTX64.EFI`, or
+   the Raspberry Pi's `config.txt`, `cmdline.txt` and device tree) and
+   constructing the bootable disk image `hdd-image.img` (FAT boot partition +
+   UFS root partition).
 5. **`Makefile`**:
-   Standard target entrypoint including `defaults.mk`, `vmunix.mk`, and `image.mk`.
+   The entry point the top-level `Makefile` calls. It includes `mk/config.mk`,
+   `defaults.mk`, `$(ZEDBSD_CONFIGMK)`, the toolchain, one file for each stage
+   (`libc.mk`, `sysroot.mk`, `vmunix.mk`, `firmware.mk`, `bootloader.mk`,
+   `programs.mk`, `rootfs.mk`, `image.mk`) and `mk/tracking.mk`, in that order.
+   See the [build system guide](../../mk/README.md).
 
 ### Step 4: Verification Checklist
 
