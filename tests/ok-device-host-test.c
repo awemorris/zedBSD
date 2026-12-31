@@ -812,6 +812,7 @@ test_random(void)
 	long count;
 	long named;
 	int sound;
+	int answer;
 
 	/* Starts from a fixed seed. */
 	state = 7U;
@@ -846,7 +847,8 @@ test_random(void)
 		}
 
 		/* Reads it and checks what came out. */
-		if (zbl_ok_disk_path_make(bytes, size, &made) != 0) {
+		answer = zbl_ok_disk_path_make(bytes, size, &made);
+		if (answer != 0) {
 			named++;
 			if (strlen(made.text) >= ZBL_OK_PATH_SIZE ||
 			    made.text[0] != '/' ||

@@ -93,6 +93,7 @@ zbl_ok_line_key(
 	const struct zbl_menu_key *key)
 {
 	enum line_action action;
+	size_t start;
 	int changed;
 
 	/* Refuses a call without its line or key. */
@@ -163,7 +164,9 @@ zbl_ok_line_key(
 		changed = cut_range(line, line->cursor, line->length);
 		break;
 	case LINE_CUT_WORD:
-		changed = cut_range(line, word_start(line), line->cursor);
+		/* Cuts from the start of the word to the cursor. */
+		start = word_start(line);
+		changed = cut_range(line, start, line->cursor);
 		break;
 	case LINE_PUT:
 		changed = insert_bytes(line, line->cut, line->cut_length);
@@ -232,6 +235,7 @@ zbl_ok_line_cut_set(
 
 	/* Copies the text up to the longest line or a NUL. */
 	for (index = 0; index < length && index < ZBL_OK_LINE_MAX; index++) {
+		/* A NUL ends the text. */
 		if (bytes[index] == '\0')
 			break;
 		line->cut[index] = bytes[index];
@@ -376,6 +380,8 @@ insert_bytes(
 	count = length;
 	if (count > room)
 		count = room;
+
+	/* A full line, or nothing to put, changes nothing. */
 	if (count == 0U)
 		return 0;
 
@@ -470,6 +476,7 @@ text_copy(
 
 	/* Copies up to the NUL or the longest line. */
 	for (index = 0; index < ZBL_OK_LINE_MAX; index++) {
+		/* The NUL ends the text. */
 		if (source[index] == '\0')
 			break;
 		destination[index] = source[index];
@@ -542,6 +549,7 @@ line_blank(
 
 	/* Looks for a byte that is not a blank. */
 	for (index = 0; index < line->length; index++) {
+		/* Any other byte makes the line worth keeping. */
 		if (line->text[index] != ' ')
 			return 0;
 	}
@@ -560,6 +568,7 @@ text_equal(
 
 	/* Compares up to the end of the first text. */
 	for (index = 0; first[index] != '\0'; index++) {
+		/* A different byte makes the texts differ. */
 		if (first[index] != second[index])
 			return 0;
 	}

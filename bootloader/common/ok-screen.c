@@ -107,9 +107,11 @@ zbl_ok_screen_write(
 	int begun;
 	int needed;
 
-	/* Refuses a call without its screen or bytes, and takes nothing while waiting. */
+	/* Refuses a call without its screen or bytes. */
 	if (screen == 0 || bytes == 0)
 		return 0;
+
+	/* Nothing is taken while the output waits. */
 	if (screen->paused)
 		return 0;
 
@@ -119,6 +121,7 @@ zbl_ok_screen_write(
 
 		/* A newline ends the open row, or makes an empty row of its own. */
 		if (character == '\n') {
+			/* With no open row, the newline begins the row it ends. */
 			if (!screen->open) {
 				begun = row_begin(screen);
 				if (!begun)
@@ -134,11 +137,13 @@ zbl_ok_screen_write(
 		if (!screen->open) {
 			needed = 1;
 		} else {
+			/* A full open row is folded. */
 			row = row_last(screen);
 			if (row->length >= screen->columns)
 				needed = 1;
 		}
 
+		/* Begins the new row, and waits instead when the page is full. */
 		if (needed) {
 			begun = row_begin(screen);
 			if (!begun)
@@ -245,6 +250,8 @@ zbl_ok_screen_keep(
 	if (head != 0) {
 		length_of_head = head_length(head);
 		total = length_of_head;
+
+		/* A line is a part of the foot when there is one. */
 		if (line != 0)
 			total += line->length;
 
@@ -310,6 +317,8 @@ zbl_ok_screen_view(
 		length_of_head = head_length(head);
 		foot_length = length_of_head;
 		cursor_position = length_of_head;
+
+		/* The cursor is in the line when there is one, else after the head. */
 		if (line != 0) {
 			foot_length += line->length;
 			cursor_position += line->cursor;
@@ -322,6 +331,8 @@ zbl_ok_screen_view(
 		/* With no foot the cursor is at the end of an open row that has room, else on a row of its own. */
 		cursor_row = screen->count;
 		cursor_column = 0;
+
+		/* An open row holds the cursor after its last byte while it has room. */
 		if (screen->open) {
 			row = row_at(screen, screen->count - 1U);
 			if (row->length < screen->columns) {
@@ -337,6 +348,8 @@ zbl_ok_screen_view(
 	skipped = 0;
 	if (total > screen->rows)
 		skipped = total - screen->rows;
+
+	/* A row below the whole is empty. */
 	seen = skipped + index;
 	if (seen >= total)
 		return;
