@@ -2527,10 +2527,11 @@ light_check(
 
 	/* The display took the mode and scans: said once for each lighting. */
 	if (status == GHCI_DISP_COMP_OK) {
-		kern_logf("ghci: %s: display lit, %u x %u\n",
-		    device->name,
-		    (unsigned)display->modes[display->mode].width,
-		    (unsigned)display->modes[display->mode].height);
+		kern_logf_debug(KERN_LOG_CLASS_GHCI,
+				"ghci: %s: display lit, %u x %u\n",
+				device->name,
+				(unsigned)display->modes[display->mode].width,
+				(unsigned)display->modes[display->mode].height);
 		return;
 	}
 
@@ -3513,7 +3514,8 @@ scan_flush(
 	/* The boot image goes back to the allocator, with no lock held. */
 	if (release) {
 		ghci_memory_boot_release(device);
-		kern_logf("ghci: %s: boot framebuffer given back\n", device->name);
+		kern_logf_debug(KERN_LOG_CLASS_GHCI,
+				"ghci: %s: boot framebuffer given back\n", device->name);
 	}
 
 	/* The console leaves the display, with no lock held. */
@@ -3565,7 +3567,8 @@ boot_end(
 			return;
 		}
 	} else {
-		kern_logf("ghci: %s: the console never drew on the boot display; it is left on its own display\n", device->name);
+		kern_logf_debug(KERN_LOG_CLASS_GHCI,
+				"ghci: %s: the console never drew on the boot display; it is left on its own display\n", device->name);
 	}
 
 	mutex_lock(&device->lock);
@@ -3589,7 +3592,8 @@ boot_end(
 	/* The boot image goes back to the allocator, with no lock held. */
 	if (release) {
 		ghci_memory_boot_release(device);
-		kern_logf("ghci: %s: boot framebuffer given back\n", device->name);
+		kern_logf_debug(KERN_LOG_CLASS_GHCI,
+				"ghci: %s: boot framebuffer given back\n", device->name);
 	}
 
 	/* Succeeded: the console left the display. */
