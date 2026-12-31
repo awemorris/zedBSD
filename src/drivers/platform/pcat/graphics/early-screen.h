@@ -11,9 +11,9 @@
  * The PC/AT early console's screen, as the kernel's text console takes it
  * over.
  *
- * The hardware layer's early console draws an 80x30 grid of 8x16 cells at
- * the top left of the firmware framebuffer.  It keeps what it drew in a
- * record, which the kernel reads once through the architecture handoff
+ * The hardware layer's early console draws a grid of 80 columns in the
+ * middle of the firmware framebuffer, as the loader's text screen lays it
+ * (drivers/generic/text-draw.h).  It keeps what it drew in a record, which the kernel reads once through the architecture handoff
  * "pcat.early-screen", so that its own console goes on from the same cells
  * and does not clear the screen.  The record keeps changing while the early
  * console prints; a reader takes a consistent copy through its sequence.
@@ -27,17 +27,17 @@
 #include <stdint.h>
 
 /* The layout of struct pcat_early_screen below. */
-#define PCAT_EARLY_SCREEN_VERSION	1U
+#define PCAT_EARLY_SCREEN_VERSION	2U
 
-/* The early console's grid: 640 / 8 columns and 480 / 16 rows. */
+/* The early console's columns, and the most rows its grid has. */
 #define PCAT_EARLY_SCREEN_COLUMNS	80U
-#define PCAT_EARLY_SCREEN_ROWS		30U
+#define PCAT_EARLY_SCREEN_ROWS		34U
 #define PCAT_EARLY_SCREEN_CELLS		(PCAT_EARLY_SCREEN_COLUMNS * PCAT_EARLY_SCREEN_ROWS)
 
 /* How many copies a reader tries, without waiting between them, before it gives up. */
 #define PCAT_EARLY_SCREEN_COPY_TRIES	4U
 
-/* A blank cell: a space, light grey on black. */
+/* A blank cell: a space with the normal attribute. */
 #define PCAT_EARLY_SCREEN_BLANK		0x0720U
 
 /*
@@ -54,18 +54,20 @@
  *             (not quiet, framebuffer usable, not yet released); else 0.
  *             Changes only with sequence odd.
  * cursor_row, cursor_column
- *             where the next character goes; < ROWS and < COLUMNS (the console
+ *             where the next character goes; < rows and < COLUMNS (the console
  *             starts a new row as soon as a row is full).  Changes only with
  *             sequence odd.
- * origin_x, origin_y, physical, width, height, stride, rgbx
- *             the pixel of cell (0,0), 0 and 0, and the framebuffer drawn on:
- *             physical base, pixels, pixels per row, 1 for RGBX8888 (0 for
- *             BGRX8888).  0 when no framebuffer is usable.  Written once at
- *             the console's initialization, never changed after.
- * reserved    0.
- * cells       ROWS rows of COLUMNS cells, character in the low byte and VGA
- *             attribute in the high byte, as drawn, without the cursor image.
- *             Changes only with sequence odd.
+ * origin_x, origin_y, physical, width, height, stride, rgbx, rows,
+ * cell_width, cell_height
+ *             the pixel of cell (0,0), the framebuffer drawn on (physical
+ *             base, pixels, pixels per row, 1 for RGBX8888 and 0 for
+ *             BGRX8888), the rows of the grid and the pixels of a cell.  0
+ *             when no framebuffer is usable.  Written once at the console's
+ *             initialization, never changed after.
+ * cells       ROWS rows of COLUMNS cells, of which the first rows rows are
+ *             used, character in the low byte and VGA attribute in the high
+ *             byte, as drawn, without the cursor image.  Changes only with
+ *             sequence odd.
  */
 struct pcat_early_screen {
 	uint32_t version;
@@ -80,7 +82,9 @@ struct pcat_early_screen {
 	uint32_t width;
 	uint32_t height;
 	uint32_t stride;
-	uint32_t reserved;
+	uint32_t rows;
+	uint32_t cell_width;
+	uint32_t cell_height;
 	uint16_t cells[PCAT_EARLY_SCREEN_CELLS];
 };
 
@@ -89,19 +93,21 @@ enum pcat_early_screen_result {
 	PCAT_EARLY_SCREEN_KEPT = 0,	/* copied to the target */
 	PCAT_EARLY_SCREEN_ABSENT,	/* no record, another version, or a missing argument */
 	PCAT_EARLY_SCREEN_NOT_DRAWN,	/* the console did not draw the cells (quiet, no framebuffer, released) */
-	PCAT_EARLY_SCREEN_OTHER,	/* another framebuffer, origin or font, or a cursor out of range */
-	PCAT_EARLY_SCREEN_SMALL,	/* the target's grid is smaller than COLUMNS x ROWS */
+	PCAT_EARLY_SCREEN_OTHER,	/* another framebuffer, origin, cell size or grid, or a cursor out of range */
 	PCAT_EARLY_SCREEN_BUSY		/* no try saw the same even sequence before and after its copy */
 };
 
-/* The kernel's side: the framebuffer and font it draws with, and its grid. */
+/* The kernel's side: the framebuffer it draws on and its grid. */
 struct pcat_early_screen_target {
 	uint64_t physical;	/* the framebuffer's physical base */
 	uint32_t width;		/* pixels */
 	uint32_t height;	/* pixels */
 	uint32_t stride;	/* pixels per row */
 	int rgbx;		/* 1 for RGBX8888, 0 for BGRX8888 */
-	int builtin_font;	/* 1 when the kernel draws with drv_pcat_vgafont16 as the early console does */
+	uint32_t origin_x;	/* the pixel of cell (0,0) */
+	uint32_t origin_y;
+	uint32_t cell_width;	/* pixels of a cell */
+	uint32_t cell_height;
 	unsigned columns;	/* the grid */
 	unsigned rows;
 	uint16_t *cells;	/* columns * rows cells, row-major; owned by the caller */
@@ -120,29 +126,28 @@ struct pcat_early_screen_copy {
 };
 
 /*
- * Copies the early console's cells into the top left COLUMNS x ROWS of the
- * target's grid and reports the early console's cursor.
+ * Copies the early console's cells into the target's grid, which must be the
+ * same grid at the same place, and reports the early console's cursor.
  *
  * screen: the record, or NULL (ABSENT).
  * target: the kernel's grid; NULL, or target->cells NULL, gives ABSENT.
  * scratch: the caller's storage for one copy; NULL gives ABSENT.
  * cursor_row, cursor_column: written only on KEPT; NULL gives ABSENT.
  *
- * Checks, in order: version (ABSENT); origin 0,0 and physical, width,
- * height, stride and rgbx equal to the target's, and target->builtin_font
- * 1 (OTHER); the target's grid at least COLUMNS x ROWS (SMALL).  Then tries
- * at most COPY_TRIES times, without waiting: reads sequence (acquire), and
+ * Checks, in order: version (ABSENT); origin, physical, width, height,
+ * stride, rgbx, cell_width and cell_height equal to the target's (OTHER);
+ * rows equal to the target's rows and 1 to ROWS, and the target's columns
+ * COLUMNS (OTHER).  Then tries at most COPY_TRIES times, without waiting: reads sequence (acquire), and
  * when it is even reads drawn, the cursor and all the cells into scratch,
  * then an acquire fence and sequence again; the try succeeds when both
  * reads are the same.  No success gives BUSY.  From the successful copy
- * only: drawn not 1 gives NOT_DRAWN; a cursor row >= ROWS or column >=
- * COLUMNS gives OTHER.  Otherwise writes the copied cells into the
- * target's rows 0 to ROWS - 1, columns 0 to COLUMNS - 1, writes the cursor
- * and returns KEPT.
+ * only: drawn not 1 gives NOT_DRAWN; a cursor row >= rows or column >=
+ * COLUMNS gives OTHER.  Otherwise writes the copied cells of the rows 0 to
+ * rows - 1 into the target, writes the cursor and returns KEPT.
  *
  * On every result other than KEPT the target's cells and the cursor
- * arguments are not written.  The target's cells outside the top left
- * COLUMNS x ROWS are never written.  The record is read through volatile
+ * arguments are not written.  The target's cells past its rows are never
+ * written.  The record is read through volatile
  * loads; whatever it holds, every loop is bounded and no index leaves the
  * arrays.
  */
@@ -156,7 +161,7 @@ drv_pcat_early_screen_take(
 
 /*
  * The word the log uses for a result: "kept", "absent", "not drawn",
- * "other", "small", "busy"; "unknown" for any other value.  Never NULL.
+ * "other", "busy"; "unknown" for any other value.  Never NULL.
  */
 const char *
 drv_pcat_early_screen_result_name(

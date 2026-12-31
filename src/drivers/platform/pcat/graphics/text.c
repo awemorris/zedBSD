@@ -697,7 +697,10 @@ drv_pcat_text_init(
 		target.height = height;
 		target.stride = text_stride;
 		target.rgbx = text_rgbx;
-		target.builtin_font = drv_pcat_font_builtin();
+		target.origin_x = 0U;
+		target.origin_y = 0U;
+		target.cell_width = TEXT_GLYPH_WIDTH;
+		target.cell_height = TEXT_GLYPH_HEIGHT;
 		target.columns = text_columns;
 		target.rows = text_rows;
 		target.cells = text_cells;
