@@ -73,7 +73,8 @@ void webaudio_live_close(struct webaudio_live *live);
  * Holds a threaded live, so that it stays after webaudio_live_close until the
  * last drop, which takes a closed one apart on the calling thread.  A live
  * that was closed and left by the engine's thread is silent and computed no
- * more.  0, or EINVAL (it has no thread).
+ * more.  A taker gives it back before the last drop.  0, or EINVAL (it has
+ * no thread).
  */
 int webaudio_live_keep(struct webaudio_live *live);
 void webaudio_live_drop(struct webaudio_live *live);

@@ -265,6 +265,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/script.c \
+	$(LIBBROWSER_DIR)/webaudio/seat.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \

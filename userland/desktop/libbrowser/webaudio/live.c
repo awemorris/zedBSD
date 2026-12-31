@@ -129,9 +129,9 @@ static struct wb_thread live_thread;
 static int live_thread_started;
 
 /*
- * The threaded lives, newest first, taken ones too.  Only the thread takes one off; open puts
- * new ones at the head, so a walk that lets the lock go may go on from its
- * live's next.
+ * The threaded lives, newest first, taken ones too.  Only the thread takes
+ * one off; open puts new ones at the head, so a walk that lets the lock go may
+ * go on from its live's next.
  */
 static struct webaudio_live *live_list;
 
