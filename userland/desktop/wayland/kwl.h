@@ -3583,6 +3583,7 @@ int kwl_glass_fullscreen_input(struct kwl_server *server);
 int kwl_glass_edge_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_glass_edge_motion(struct kwl_server *server);
 int kwl_glass_overlay(struct kwl_server *server);
+struct kwl_object *kwl_glass_corner_window(struct kwl_server *server, enum kwl_contact_source source, int32_t x, int32_t y);
 int kwl_glass_give_press(struct kwl_server *server, const struct kwl_object *window, enum kwl_contact_source source, int32_t x, int32_t y, int lifted);
 struct kwl_object *kwl_glass_title_at(struct kwl_server *server, int32_t x, int32_t y);
 void kwl_glass_lower(struct kwl_server *server, struct kwl_object *surface, const char *via);

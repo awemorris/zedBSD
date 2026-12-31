@@ -32,6 +32,7 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/wayland/edge.c \
     userland/desktop/wayland/keyboard.c \
     userland/desktop/wayland/keyboard-layout.c \
+    userland/desktop/wayland/layout.c \
     userland/desktop/wayland/secret-log.c \
     userland/desktop/wayland/swipe.c \
     -lm -o "$WORK/edge-screens"
