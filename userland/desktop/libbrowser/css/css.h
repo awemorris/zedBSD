@@ -3972,6 +3972,8 @@ void css_motions_keep_moved(struct css_motions *motions, const struct dom_elemen
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
+/* Whether the values two styles have of a channel mix smoothly (they switch at the half otherwise). */
+int css_motion_style_mixable(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
 /* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
 struct css_timing;
