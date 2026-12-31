@@ -30,7 +30,7 @@ make -f apps/browser/linux/Makefile -j3 MIKUSCAPE_LINUX_BUILD="$build" browser >
 
 # /page serves the page, whose query names the case; /r and /r2 are redirects without and with a fragment in Location.
 cat > "$work/server.py" <<'PY'
-import http.server, sys
+import http.server, sys, time
 
 PAGE = b"""<!DOCTYPE html><meta charset="utf-8"><title>page</title><body>
 <a id="link" href="#a:~:text=x">link</a><p style="height:3000px">top</p><p id="a">a</p><p style="height:3000px">mid</p>
@@ -133,9 +133,17 @@ var made = {
 	plain: '<p id="n">needle here</p>', link: '<p><a id="n" href="#x">needle</a> here</p>',
 	mid: '<p id="n">needle here</p>', refresh: '', stay: '<p id="n">needle here</p>', stayed: '<p id="n">needle here</p>',
 	away: '', again3: '<p id="n">needle here</p>', top: '<p id="n">needle here</p>', topid: '<p id="n">needle here</p>',
-	toptext: '<p id="n">needle here</p>', twice: '', relay: '', refused: '<p id="n">needle here</p>', cleaned: '<p id="n">needle here</p>'
+	toptext: '<p id="n">needle here</p>', twice: '', relay: '', refused: '<p id="n">needle here</p>', cleaned: '<p id="n">needle here</p>', late: '', kept: '<p id="n">needle here</p>'
 };
 box.innerHTML = made[which];
+// A directive that names nothing leaves the page where its own script put it.
+if (which === 'kept') scrollTo(0, 500);
+// Text that comes after DOMContentLoaded and before the load is found at the load.
+if (which === 'late') addEventListener('DOMContentLoaded', function () {
+	var script = document.createElement('script');
+	script.src = '/late.js';
+	document.head.appendChild(script);
+});
 // A page that tidies its URL while it loads still has its directive put to it.
 if (which === 'cleaned') {
 	history.replaceState(null, '', '/find?case=other&tidy=1');
@@ -145,6 +153,8 @@ if (which === 'dcl') addEventListener('DOMContentLoaded', function () { box.inne
 document.addEventListener('beforematch', function (e) { say('beforematch ' + e.target.id); });
 onload = function () {
 	if (which === 'dcl') say('dcl ' + state('n'));
+	if (which === 'kept') say('kept ' + Math.round(scrollY));
+	if (which === 'late') say('late ' + state('n'));
 	if (which === 'cleaned') say('cleaned ' + state('n') + ' ' + location.search);
 	if (which === 'landed' || which === 'plain') say(which + ' ' + state());
 	if (which === 'details') say('details ' + document.getElementById('d').open + ' ' + state('n'));
@@ -226,6 +236,8 @@ onload = function () {
 };
 </script>"""
 
+LATE = b"document.getElementById('box').innerHTML = '<p id=\"n\">needle here</p>';"
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if '#' in self.path or ':~:' in self.path:
@@ -233,6 +245,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path, status, body = self.path.split('?')[0], 200, PAGE
         if path == '/find':
             body = FIND.encode()
+        if path == '/late.js':
+            time.sleep(0.3)
+            body = LATE
         policy = 'case=top' in self.path
         if path == '/r' or path == '/r2':
             status, body = 302, b''
@@ -312,6 +327,8 @@ find_check find-dcl 'dcl#:~:text=needle' "" 'dcl n scrolled true|marked'
 find_check find-details 'details#:~:text=needle' "" 'details true n scrolled true|marked'
 find_check find-until 'until#:~:text=needle' "" 'beforematch u|until false n scrolled true|marked'
 find_check find-cleaned 'cleaned#:~:text=needle' "" 'cleaned n scrolled true ?case=other&tidy=2|marked'
+find_check find-late 'late#:~:text=needle' "--async" 'late n scrolled true|marked'
+find_check find-kept 'kept#:~:text=zzz' "" 'kept 500|unmarked'
 find_check find-none 'none#b:~:text=needle' "" 'none b scrolled|unmarked'
 find_check find-two 'two#:~:text=charlie&text=alpha' "" 'two c scrolled true|marked'
 find_check find-script 'script' --follow=1 'script - top|landed n scrolled|marked'

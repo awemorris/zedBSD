@@ -52,7 +52,8 @@ It is looked for:
 
 - after `DOMContentLoaded`: when nothing is found, nothing else is scrolled to yet;
 - before the window's load: found before, it is scrolled to again while the scroll has not moved; not found, it is
-  looked for once more and else the element the fragment names is shown (a frame's document looks once);
+  looked for once more and else the element the fragment names is shown (a frame's document looks once). A URL whose
+  fragment was only a directive names no element: nothing moves, also not to the top;
 - at a navigation within the document. While the parser still adds to it, nothing hidden is opened.
 
 The scroll makes the element around the first place the target, opens what hides it, puts the text in the middle (at

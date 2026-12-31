@@ -2391,6 +2391,12 @@ bind_scroll_to_url_fragment(
 		return error;
 	}
 
+	/* A directive leaves an empty fragment behind: it names no place, and going to the top would lay the page out for it. */
+	if (fragment.length == 0U && window->text_target != NULL && window->text_target->arrived != NULL) {
+		wb_buffer_release(&fragment);
+		return 0;
+	}
+
 	/* A document that loads at its top has its target and no scroll. */
 	found = 0;
 	if (window->load_at_top) {
@@ -9017,10 +9023,10 @@ environment_scroll_to_text(
 	int moved;
 	int error;
 
-	/* The directive is put to the document; a parse that goes on looks again later. */
+	/* The directive is put to the document; a parse or a load that goes on looks again later. */
 	*shown = 0;
 	parsed = strcmp(window->ready_state, "loading") != 0;
-	error = bind_text_target_apply(window, parsed, &scroll);
+	error = bind_text_target_apply(window, parsed && !loading, &scroll);
 	if (error != 0)
 		return error;
 	if (!scroll && window->text_target != NULL)
