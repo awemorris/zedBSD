@@ -43,6 +43,7 @@
 #define TEXT_IN_PARTITION "Data is in the partition."
 #define TEXT_IMAGES_ONLY "Use boot-device and data-file for the images."
 #define TEXT_WITH_IMAGE "Use boot-file and boot-device with a system image."
+#define TEXT_ONLY_DISK0 "Only a kernel of disk0 can be started."
 
 /* A word read as a disk's name: disk0, then ":N" and ",NAME" when given. */
 struct env_disk {
@@ -63,6 +64,7 @@ struct env_line {
 
 static int disk_read(struct zbl_ok_text value, struct env_disk *disk);
 static int disk_shaped(struct zbl_ok_text value);
+static int env_device_missing(struct zbl_menu *menu, const struct env_disk *disk, struct zbl_ok_text value, struct menu_text *why);
 static int env_device_partition(struct zbl_menu *menu, const struct env_disk *disk, struct menu_text *why);
 static int env_device_image(struct zbl_menu *menu, const char *name, size_t length, struct menu_text *why);
 static int env_file_efi(struct zbl_menu *menu, const char *name, size_t length, struct menu_text *why);
@@ -95,6 +97,68 @@ static int env_starts(const char *bytes, size_t length, const char *prefix);
 static size_t env_length(const char *string);
 
 /*
+ * Reports whether a word can only be read with the table of the disks: a
+ * device path, another disk, or a partition of disk0 the menu does not know.
+ */
+int
+menu_env_disks_wanted(
+	const struct zbl_menu *menu,
+	struct zbl_ok_text word)
+{
+	struct env_disk disk;
+	unsigned partition;
+	int path;
+	int shaped;
+	int read;
+	int found;
+
+	/* A device path is read from the table; a file needs none. */
+	path = menu_disks_path(word);
+	if (path)
+		return 1;
+
+	shaped = disk_shaped(word);
+	if (!shaped)
+		return 0;
+
+	/* Another disk is only in the table. */
+	read = disk_read(word, &disk);
+	if (!read)
+		return 1;
+
+	if (!disk.numbered)
+		return 0;
+
+	/* A file of the loader's partition and a zedBSD partition of the menu are known. */
+	if (disk.named && disk.number == menu->machine->boot_partition)
+		return 0;
+
+	found = env_partition_find(menu, disk.number, &partition);
+
+	/* Reports a partition the menu does not know. */
+	return !found;
+}
+
+/*
+ * Reports whether a word is a device's name: it begins as "disk" does, or is
+ * a device path.
+ */
+int
+menu_env_disk_shaped(
+	struct zbl_ok_text word)
+{
+	int shaped;
+	int path;
+
+	/* Either form of a device's name. */
+	shaped = disk_shaped(word);
+	path = menu_disks_path(word);
+
+	/* Reports a device's name. */
+	return shaped || path;
+}
+
+/*
  * Reads a word given before the options of boot: a device, a file, or both
  * in disk0:N,PATH.  device and file get the parts to show for it.
  */
@@ -121,7 +185,7 @@ menu_env_boot_word(
 	device->length = 0U;
 	file->bytes = word.bytes;
 	file->length = word.length;
-	shaped = disk_shaped(word);
+	shaped = menu_env_disk_shaped(word);
 	if (!shaped)
 		return MENU_ENV_WORD_FILE;
 
@@ -173,35 +237,40 @@ menu_env_device(
 	struct menu_text *why)
 {
 	struct env_disk disk;
+	struct zbl_ok_text word;
+	char room[ZBL_OK_LINE_MAX + 1U];
 	unsigned partition;
 	uint32_t efi;
+	int shaped;
+	int ready;
 	int read;
 	int found;
 	int done;
 
-	/* Only disk0 can be named. */
-	read = disk_read(value, &disk);
+	/* A device path of disk0 is read as its short name. */
+	word = menu_disks_short(menu, value, room, sizeof(room));
+	read = disk_read(word, &disk);
 	if (!read) {
+		/* Other disks and paths are read from the table. */
+		shaped = menu_env_disk_shaped(word);
+		ready = menu_disks_ready(menu);
+		if (shaped && ready) {
+			done = menu_disks_device(menu, word, why);
+			return done;
+		}
+
 		menu_text_bytes(why, value.bytes, value.length);
 		menu_text(why, TEXT_NO_DEVICE);
 		return 0;
 	}
 
-	/* A disk without a name is a partition. */
-	if (!disk.named) {
-		done = env_device_partition(menu, &disk, why);
-		return done;
-	}
-
 	/* A name in a zedBSD partition is a kernel, not a system. */
 	efi = menu->machine->boot_partition;
-	if (disk.numbered && disk.number != efi) {
+	if (disk.named && disk.numbered && disk.number != efi) {
 		found = env_partition_find(menu, disk.number, &partition);
 		if (!found) {
-			menu_text(why, "disk0 has no zedBSD partition ");
-			menu_number(why, disk.number);
-			menu_text(why, ".");
-			return 0;
+			done = env_device_missing(menu, &disk, word, why);
+			return done;
 		}
 
 		menu_text(why, TEXT_BOOT_DEVICE_KIND);
@@ -209,7 +278,22 @@ menu_env_device(
 	}
 
 	/* A name of the loader's partition is a system image. */
-	done = env_device_image(menu, disk.name, disk.name_length, why);
+	if (disk.named) {
+		done = env_device_image(menu, disk.name, disk.name_length, why);
+		return done;
+	}
+
+	/* A partition the menu does not know is read from the table. */
+	if (disk.numbered) {
+		found = env_partition_find(menu, disk.number, &partition);
+		if (!found) {
+			done = env_device_missing(menu, &disk, word, why);
+			return done;
+		}
+	}
+
+	/* A disk without a name is a partition. */
+	done = env_device_partition(menu, &disk, why);
 
 	/* Reports whether it was chosen. */
 	return done;
@@ -226,10 +310,36 @@ menu_env_file(
 {
 	struct menu_system system;
 	struct env_disk disk;
+	char room[ZBL_OK_LINE_MAX + 1U];
+	size_t index;
 	uint32_t root;
 	uint32_t efi;
+	int shaped;
+	int other;
+	int path;
 	int read;
 	int done;
+
+	/* A device path of disk0 is read as its short name; one of no disk0 is no kernel. */
+	value = menu_disks_short(menu, value, room, sizeof(room));
+	path = menu_disks_path(value);
+	if (path) {
+		menu_text_bytes(why, value.bytes, value.length);
+		menu_text(why, TEXT_NO_DEVICE);
+		return 0;
+	}
+
+	/* Nor is a file of another disk, whose number is not 0. */
+	shaped = disk_shaped(value);
+	read = disk_read(value, &disk);
+	other = shaped && !read && value.length > 4U && value.bytes[4] >= '1' && value.bytes[4] <= '9';
+	for (index = 0U; other && index < value.length; index++) {
+		if (value.bytes[index] != ',')
+			continue;
+
+		menu_text(why, TEXT_ONLY_DISK0);
+		return 0;
+	}
 
 	/* The kernel is looked for where the system chosen keeps it. */
 	menu_system_effective(menu, &system);
@@ -239,7 +349,6 @@ menu_env_file(
 		root = menu->machine->partitions[system.partition].number;
 
 	/* A name of a partition is one of the loader's or of the root's. */
-	read = disk_read(value, &disk);
 	if (read && disk.named) {
 		/* The loader's partition holds files by their names. */
 		if (!disk.numbered || disk.number == efi) {
@@ -294,6 +403,7 @@ menu_env_data(
 	struct menu_system system;
 	struct env_disk disk;
 	char name[ZBL_OK_LINE_MAX + 1U];
+	char room[ZBL_OK_LINE_MAX + 1U];
 	const char *bytes;
 	size_t length;
 	uint32_t efi;
@@ -306,7 +416,8 @@ menu_env_data(
 		return 0;
 	}
 
-	/* The name may stand with the loader's partition. */
+	/* The name may stand with the loader's partition, named by its path too. */
+	value = menu_disks_short(menu, value, room, sizeof(room));
 	bytes = value.bytes;
 	length = value.length;
 	efi = menu->machine->boot_partition;
@@ -833,6 +944,32 @@ disk_shaped(
 	return 0;
 }
 
+/* Chooses a partition the menu does not know, from the table of the disks when it was read. */
+static int
+env_device_missing(
+	struct zbl_menu *menu,
+	const struct env_disk *disk,
+	struct zbl_ok_text value,
+	struct menu_text *why)
+{
+	int ready;
+	int done;
+
+	/* The table knows every partition of every disk. */
+	ready = menu_disks_ready(menu);
+	if (ready) {
+		done = menu_disks_device(menu, value, why);
+		return done;
+	}
+
+	menu_text(why, "disk0 has no zedBSD partition ");
+	menu_number(why, disk->number);
+	menu_text(why, ".");
+
+	/* Reports that none was chosen. */
+	return 0;
+}
+
 /* Chooses the partition a disk word names, or the only one. */
 static int
 env_device_partition(
@@ -968,7 +1105,15 @@ env_file_path(
 	struct menu_text text;
 	size_t index;
 	char byte;
+	int other;
 	int set;
+
+	/* The loader reads no kernel of another disk. */
+	other = menu_disks_other(system);
+	if (other) {
+		menu_text(why, TEXT_ONLY_DISK0);
+		return 0;
+	}
 
 	/* An image keeps no kernel of its own. */
 	if (system->kind == ZBL_MENU_SYSTEM_IMAGE) {
@@ -1073,6 +1218,8 @@ env_default_device(
 	const struct zbl_config *saved;
 	struct menu_system system;
 	char image[ZBL_BOOT_NAME_STORAGE];
+	char rootpart[sizeof(menu->choice.other)];
+	int other;
 
 	/* The saved system, when it names a partition or an image. */
 	saved = menu->machine->saved;
@@ -1088,6 +1235,14 @@ env_default_device(
 	if (system.kind == ZBL_MENU_SYSTEM_IMAGE && menu->boot0_ok) {
 		env_copy(image, sizeof(image), system.name, system.length);
 		menu_choose_system_image(menu, image);
+		return;
+	}
+
+	/* A partition of another disk, when the value is a PARTUUID. */
+	other = menu_disks_other(&system);
+	if (other && system.length < sizeof(rootpart)) {
+		env_copy(rootpart, sizeof(rootpart), system.name, system.length);
+		menu_choose_system_other(menu, rootpart);
 		return;
 	}
 
@@ -1410,7 +1565,9 @@ env_system_word(
 	const struct menu_system *system,
 	struct menu_text *text)
 {
-	/* A partition by its number, an image by its name, any other value as it is. */
+	int named;
+
+	/* A partition by its number, an image by its name, another disk's as the table names it. */
 	switch (system->kind) {
 	case ZBL_MENU_SYSTEM_PARTITION:
 		env_disk_word(menu, text, menu->machine->partitions[system->partition].number);
@@ -1419,7 +1576,10 @@ env_system_word(
 		env_efi_word(menu, text, system->name, system->length);
 		return 1;
 	case ZBL_MENU_SYSTEM_OTHER:
-		menu_text_bytes(text, system->name, system->length);
+		named = menu_disks_name(menu, system, text);
+		if (!named)
+			menu_text_bytes(text, system->name, system->length);
+
 		return 1;
 	default:
 		break;

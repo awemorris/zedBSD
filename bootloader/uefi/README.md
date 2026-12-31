@@ -41,18 +41,32 @@ a time of its own holds the console's text for it.
 The command line is rows of text on the white screen, below what the first
 screen showed, at the prompt `ok`.  Its words are a small Forth; the loader's
 commands are `boot`, `printenv`, `setenv`, `unsetenv`, `set-default`,
-`set-defaults`, `before`, `save`, `dir`, `banner`, `menu`, `reset-all`,
-`power-off`, `words` and `help`.  `boot [DEVICE] [FILE] [NAME=VALUE ...]`
-starts with changes for that start only, a device being `disk0:N` or an image
-`disk0:E,NAME`.  A long answer stops at each page (`More`), Escape stops a
-command that runs, and the line is edited with the Control letters as well as
-the arrow keys; `menu`, or Escape at the prompt, goes to the menu, and
-the output and the typed line are there when the command line is opened
-again.  A start asked for here that fails comes back to the prompt with the
+`set-defaults`, `before`, `save`, `dir`, `probe-scsi`, `probe-scsi-all`,
+`partitions`, `show-disks`, `devalias`, `show-devs`, `banner`, `menu`,
+`reset-all`, `power-off`, `words` and `help`.  `boot [DEVICE] [FILE]
+[NAME=VALUE ...]` starts with changes for that start only, a device being
+`diskK:N`, an image `disk0:E,NAME` or a device path of `show-devs`.  A long
+answer stops at each page (`More`), Escape stops a command that runs, and the
+line is edited with the Control letters as well as the arrow keys; `menu`, or
+Escape at the prompt, goes to the menu, and the output and the typed line are
+there when the command line is opened again.  A start asked for here that fails comes back to the prompt with the
 reason, its settings as before.  Nothing typed here is written to the disk.
 The command line's memory and the list of files are taken when a menu is
 first opened and kept; a usual start takes none, and without that memory there
 is no menu.
+
+The disks are the whole block devices the firmware knows, the loader's own
+first, with their partitions; the table is read when a command first needs
+it, and again by each list typed without a disk.  `dir diskK:N[,PATH]` lists a
+directory, of a FAT volume through the firmware and of a zedBSD UFS one through
+the loader's reader.  A zedBSD partition of another disk can be the root: it is
+named to the kernel by its PARTUUID, and the kernel is still read from the
+loader's disk.  To read all of this the loader uses the firmware's Block I/O,
+device paths, file system and disk information, and, for a disk's model, one
+ATA or SCSI identification through the disk information protocol or an NVMe
+Identify.  It writes no disk, resets no device and disconnects no driver;
+only `probe-scsi` and `probe-scsi-all` connect drivers to the devices again,
+as is done once when the menu first looks for the boot disk's partitions.
 
 A boot that cannot go on for want of usable settings or a kernel (no usable
 configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD

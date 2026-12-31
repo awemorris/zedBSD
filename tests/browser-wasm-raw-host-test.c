@@ -14,12 +14,15 @@
  * arithmetic at the edges of 32 and 64 bits (against answers worked out here
  * with 128-bit numbers and bit by bit), throws and traps through several
  * frames, a request to end, and the collector keeping and following what a
- * reference register holds.
+ * reference register holds; and, where the heap compiles these units to
+ * machine code, that a loop's unit is compiled, traps the same compiled, and
+ * that the collector follows a reference a compiled call passes.
  */
 
 #include "vm/vm.h"
 #include "vm/bytecode.h"
 #include "vm/raw.h"
+#include "vm/internal.h"
 #include "js/js.h"
 #include "js/builtin.h"
 #include "base/base.h"
@@ -218,6 +221,8 @@ static void test_throwing(void);
 static void test_stopping(void);
 static void test_young_object(struct vm_weak *weak, const char *tag);
 static void test_collecting(void);
+static int test_compiled_tier(const vm_value *function);
+static void test_compiled(void);
 static void test_recursion(void);
 static void test_exits(void);
 static void test_mutant(const struct vm_code *model, unsigned *made, unsigned *other);
@@ -323,7 +328,9 @@ main(
 			return 2;
 	}
 
-	/* Every group, each under an alarm. */
+	/* Every group, each under an alarm; the compiled units first, while the code region has room. */
+	alarm(TEST_CASE_SECONDS);
+	test_compiled();
 	alarm(TEST_CASE_SECONDS);
 	test_checking();
 	alarm(TEST_CASE_SECONDS);
@@ -3887,6 +3894,153 @@ test_collecting(
 	test_arguments[0] = VM_VALUE_NULL;
 	test_results[0] = VM_VALUE_NULL;
 	vm_weak_remove(test_heap, &kept);
+}
+
+/* Tells whether a function's unit has machine code of the baseline compiler. */
+static int
+test_compiled_tier(
+	const vm_value *function)
+{
+	const struct vm_code *code;
+
+	code = vm_function_fixed_part(*function)->code;
+	if (code->jit == NULL)
+		return 0;
+	return code->jit->tier == VM_JIT_TIER_BASELINE;
+}
+
+/*
+ * Units compiled to machine code, when the heap compiles them: a loop is
+ * compiled while it runs, a division's traps are the same ones, and a
+ * collection in a callee of a compiled call moves the reference passed.
+ */
+static void
+test_compiled(
+	void)
+{
+	struct vm_weak kept;
+	uint64_t args[2];
+	uint64_t results[2];
+	uint64_t held;
+	vm_value *loop;
+	vm_value *divide;
+	vm_value *inner;
+	vm_value *outer;
+	uint32_t top;
+	uint32_t branch;
+	uint32_t end;
+	unsigned index;
+	int compiled;
+	int status;
+
+	/* Without compiled units, the other groups have covered all there is. */
+	if (test_heap->jit.wasm == 0U)
+		return;
+
+	/* sum(n) = n + (n - 1) + ... + 1, in i64: r0 n, r1 the sum, r2 the test, r3 the one. */
+	test_begin();
+	test_three(VM_RAW_CONST64, 1, 0, 0);
+	top = test_length;
+	test_unary(VM_RAW_I64_EQZ, 2, 0);
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 2, 0);
+	test_binary(VM_RAW_I64_ADD, 1, 1, 0);
+	test_three(VM_RAW_CONST64, 3, 1, 0);
+	test_binary(VM_RAW_I64_SUB, 0, 0, 3);
+	end = test_length;
+	test_two(VM_RAW_JUMP, 0, 0);
+	test_patch(end, top);
+	test_patch(branch, test_length);
+	test_return(1);
+	loop = test_make_in(&test_instance_slot, 4, 4, TEST_NUMBERS(1, 1), 0);
+
+	/* 10000 * 10001 / 2 is 50005000. */
+	args[0] = 10000;
+	results[0] = 0;
+	status = test_run(*loop, args, 1, results, 1);
+	test_check(status == 0 && results[0] == 50005000ULL, "compiled loop", "the sum is 50005000");
+	compiled = test_compiled_tier(loop);
+	test_check(compiled, "compiled loop", "the loop's unit has machine code");
+
+	/* divide(a, b) = a / b, signed, in i32, called until it is compiled. */
+	test_begin();
+	test_binary(VM_RAW_I32_DIV_S, 2, 0, 1);
+	test_return(2);
+	divide = test_make_in(&test_instance_slot, 3, 3, TEST_NUMBERS(2, 1), 0);
+	args[0] = 7;
+	args[1] = 2;
+	for (index = 0; index < 200U; index++) {
+		results[0] = 0;
+		status = test_run(*divide, args, 2, results, 1);
+		test_check(status == 0 && results[0] == 3, "compiled divide", "7 / 2 is 3");
+	}
+	compiled = test_compiled_tier(divide);
+	test_check(compiled, "compiled divide", "the division's unit has machine code");
+
+	/* A division by zero, then the one quotient too large for i32. */
+	args[1] = 0;
+	test_last_trap = -1;
+	status = test_run(*divide, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_DIVIDE, "compiled divide", "a division by zero traps");
+	test_clear_exception();
+	args[0] = 0x80000000ULL;
+	args[1] = 0xFFFFFFFFULL;
+	test_last_trap = -1;
+	status = test_run(*divide, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_OVERFLOW, "compiled divide", "INT32_MIN / -1 traps");
+	test_clear_exception();
+	test_check(test_realm->stack_top == 0, "compiled divide", "every frame is popped");
+
+	/* inner(ref) collects and gives the reference back. */
+	test_begin();
+	test_host_call(TEST_HOST_COLLECT);
+	test_return_wide(0, 0);
+	inner = test_make_in(&test_instance_slot, 1, 0, VM_RAW_SHAPE(0, 0, 1, 1), 0);
+	test_set_function(10, *inner);
+
+	/* outer(n, ref) counts n down, then passes ref to inner: r0 n, r1 the test, r2 the one, r3 ref. */
+	test_begin();
+	top = test_length;
+	test_unary(VM_RAW_I64_EQZ, 1, 0);
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 1, 0);
+	test_three(VM_RAW_CONST64, 2, 1, 0);
+	test_binary(VM_RAW_I64_SUB, 0, 0, 2);
+	end = test_length;
+	test_two(VM_RAW_JUMP, 0, 0);
+	test_patch(end, top);
+	test_patch(branch, test_length);
+	test_call_wide(0, 0, VM_RAW_WORD(1, 1), 3, 10);
+	test_return_wide(0, 3);
+	outer = test_make_in(&test_instance_slot, 4, 3, VM_RAW_SHAPE(1, 0, 1, 1), 0);
+
+	/* A long run compiles the outer unit, and many runs compile the inner one. */
+	args[0] = 2000;
+	test_arguments[0] = VM_VALUE_NULL;
+	status = test_call_values(*outer, VM_RAW_SHAPE(1, 0, 1, 1), args, results);
+	test_check(status == 0, "compiled collect", "the long run returns");
+	args[0] = 1;
+	for (index = 0; index < 150U; index++) {
+		status = test_call_values(*outer, VM_RAW_SHAPE(1, 0, 1, 1), args, results);
+		test_check(status == 0, "compiled collect", "a short run returns");
+	}
+	compiled = test_compiled_tier(outer) && test_compiled_tier(inner);
+	test_check(compiled, "compiled collect", "both units have machine code");
+
+	/* A young object passed through the compiled call moves in the callee's collection. */
+	test_young_object(&kept, "compiled");
+	held = kept.value;
+	test_arguments[0] = held;
+	test_results[0] = VM_VALUE_NULL;
+	status = test_call_values(*outer, VM_RAW_SHAPE(1, 0, 1, 1), args, results);
+	test_check(status == 0, "compiled collect", "the call returns");
+	test_check(kept.value != held, "compiled collect", "the collection moved the object");
+	test_check(test_results[0] == kept.value && test_arguments[0] == kept.value, "compiled collect", "the reference followed the object");
+	test_check(test_is_object(kept.value, "compiled"), "compiled collect", "the object keeps its property");
+	test_arguments[0] = VM_VALUE_NULL;
+	test_results[0] = VM_VALUE_NULL;
+	vm_weak_remove(test_heap, &kept);
+	test_row("compiled", "machine code of a loop, of a division's traps and of a call that collects");
 }
 
 /*

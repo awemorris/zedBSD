@@ -52,7 +52,7 @@ build() {
 	"$CC" $FLAGS $sanitizer $INCLUDES -I"$OUT/shim" -DRF_TIME_DIV=10LL -Wl,--wrap=rf_mount_busy \
 		$DAEMON $FAKES $JSON "$OUT/control-$name.o" -o "$OUT/remotefilesd-$name"
 	# shellcheck disable=SC2086
-	"$CC" $FLAGS $sanitizer $INCLUDES -D_GNU_SOURCE "$ROOT/tests/remote-command-host-test.c" $JSON -o "$OUT/driver-$name" -lutil
+	"$CC" $FLAGS $sanitizer $INCLUDES -D_GNU_SOURCE "$ROOT/tests/remote-command-host-test.c" "$DIR/words.c" $JSON -o "$OUT/driver-$name" -lutil
 }
 
 build asan "-fsanitize=address,undefined -fno-sanitize-recover=all"
