@@ -2485,7 +2485,7 @@ int layout_stands_upright(const struct layout_box *box);
 /* Tells whether a text box's characters are combined upright: they stand side by side in the room of one character of its vertical line. */
 int layout_combines(const struct layout_box *box);
 /* Measures a combined fragment: how wide its characters are side by side (natural), and how wide they are shown, at most a tenth over the font size. */
-int layout_combined_width(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit *natural, layout_unit *shown);
+int layout_combined_width(struct text_system *text, const struct layout_fragment *fragment, layout_unit *natural, layout_unit *shown);
 layout_unit layout_glyph_advance(struct text_system *text, const struct layout_box *box, const struct text_font *font, uint32_t code_point, const struct text_glyph *glyph);
 layout_unit layout_word_spacing(const struct css_style *style);
 int layout_word_separator(uint32_t code_point);

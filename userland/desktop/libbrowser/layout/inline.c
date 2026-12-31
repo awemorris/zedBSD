@@ -9523,7 +9523,7 @@ layout_combines(
  */
 int
 layout_combined_width(
-	const struct layout_tree *tree,
+	struct text_system *text,
 	const struct layout_fragment *fragment,
 	layout_unit *natural,
 	layout_unit *shown)
@@ -9538,7 +9538,7 @@ layout_combined_width(
 
 	/* The advances of the fragment's own characters, shaped as they are drawn. */
 	wide = 0;
-	text_shape_begin(&shape, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, layout_shape_joins(0, 0));
+	text_shape_begin(&shape, text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, layout_shape_joins(0, 0));
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {

@@ -501,7 +501,7 @@ bounds_down(
 	if (piece != NULL && piece->node == node && fragment->edge == 0 && fragment->text != NULL)
 		combined = layout_combines(piece);
 	if (combined) {
-		error = layout_combined_width(tree, fragment, &natural, &shown);
+		error = layout_combined_width(tree->text, fragment, &natural, &shown);
 		if (error == 0) {
 			x += (width - shown) / 2;
 			width = shown;
