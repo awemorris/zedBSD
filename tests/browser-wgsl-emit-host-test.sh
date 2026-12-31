@@ -108,7 +108,7 @@ shared uint held[4];
 void main()
 {
 	for (uint i = 0u; i < 1u; i++) {
-		for (uint j = 0u; j < 2u; j++) {
+		for (uint j = 0u; j < results[0]; j++) {
 			held[gl_LocalInvocationIndex] = j;
 			barrier();
 		}
