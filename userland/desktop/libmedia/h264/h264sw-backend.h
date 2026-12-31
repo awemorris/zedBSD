@@ -57,7 +57,8 @@
  *   track's (colour by the container's matrix when it has one, else 709
  *   for a width of 1280 and more or a height above 576, else 601), then
  *   the frame's: full_range when signal_present, and with colour_present
- *   matrix_coefficients 1 gives 709, 9 and 10 give 2020, other values
+ *   matrix_coefficients 1 gives 709, 9 and 10 give 2020, 5 and 6 give
+ *   601, other values
  *   keep the choice before.  The times: each frame's time_us (with
  *   decode_order_times set on the decoder, the decoder has already moved
  *   the times into output order).

@@ -57,6 +57,8 @@ static int smb_look(void *server, struct rf_call *call, const char *path, int fo
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+static int smb_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+static int smb_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
 static int smb_remove_file(void *server, struct rf_call *call, const char *path);
 static int smb_remove_folder(void *server, struct rf_call *call, const char *path);
 static int smb_rename(void *server, struct rf_call *call, const char *from, const char *to, unsigned flags);
@@ -83,6 +85,8 @@ const struct rf_backend rf_smb_backend = {
 	rf_smb_resize,
 	rf_smb_flush,
 	smb_close_file,
+	smb_look_file,
+	smb_set_file,
 	rf_smb_set,
 	rf_smb_make_folder,
 	smb_remove_file,
@@ -706,6 +710,44 @@ smb_close_file(
 
 	/* Succeeded: the file is gone. */
 	return 0;
+}
+
+/* Tells nothing of an open file: it is not done for SMB yet. */
+static int
+smb_look_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	/* Nothing of the server is asked. */
+	(void)server;
+	(void)call;
+	(void)file;
+	(void)info;
+
+	/* Reports that nothing may be changed. */
+	return EROFS;
+}
+
+/* Changes no attribute of an open file. */
+static int
+smb_set_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	unsigned which,
+	const struct rf_info *info)
+{
+	/* Nothing of the server is asked. */
+	(void)server;
+	(void)call;
+	(void)file;
+	(void)which;
+	(void)info;
+
+	/* Reports that nothing may be changed. */
+	return EROFS;
 }
 
 /* Removes no file. */

@@ -143,6 +143,7 @@ def names(number, entries):
     send(104, payload)
 
 handles = {}
+looked = set()
 listed = {}
 count = 0
 read(struct.unpack(">I", read(4))[0])
@@ -227,9 +228,11 @@ while True:
             listed[text] = True
             names(number, [(b".", 0o40755), (b"..", 0o40755), (b"", 0o100644), (b"a/b", 0o100644), (b"ok", 0o100644)])
     elif kind == 8:  # FSTAT
-        if handles.get(text, "") == "fstatfail":
+        name = handles.get(text, "")
+        if name == "fstatfail" or (name == "closefstat" and text in looked):
             status(number, 4, b"cannot look")
         else:
+            looked.add(text)
             send(105, struct.pack(">I", number) + attributes(SIZE, 0o100644))
     elif kind == 5:  # READ
         name = handles.get(text, "")

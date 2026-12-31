@@ -11,7 +11,8 @@
  * scancode-to-HID table and the compositor's scancode-to-evdev table (the
  * extended screen).  The extended keys come out as the same key on both ways
  * of the server.  Every other key is compared with the tables as they were
- * without those keys.
+ * without those keys.  And the keys sent in place of those the desktop keeps
+ * for itself.
  *
  * netdisp.c is included for its static table; the linker drops what the test
  * does not reach.  The terminal's tab keeps its whole table of operations,
@@ -28,6 +29,7 @@
 #include "userland/desktop/terminal/terminal.h"
 
 #include <stdio.h>
+#include <string.h>
 
 /* One key of the Japanese keyboard, as it must come through each table. */
 struct japanese_key {
@@ -126,6 +128,7 @@ static void test_japanese_keys(void);
 static void test_extended_keys(void);
 static void test_client_others(void);
 static void test_server_others(void);
+static void test_substitutes(void);
 
 /*
  * Runs the checks and reports the result.
@@ -139,6 +142,7 @@ main(
 	test_extended_keys();
 	test_client_others();
 	test_server_others();
+	test_substitutes();
 
 	/* The last line tells the result. */
 	if (failures != 0U) {
@@ -375,6 +379,79 @@ test_server_others(
 			if (evdev != want_evdev)
 				fail("netdisp.c", "scancode", code, evdev, want_evdev);
 		}
+	}
+}
+
+/* What the client sends in place of the keys the desktop keeps for itself. */
+static void
+test_substitutes(
+	void)
+{
+	static const struct {
+		const char *name;
+		uint32_t evdev;
+		int ctrl;
+		int shift;
+		unsigned count;
+		struct rdp_key_step steps[RDP_KEY_STEPS_MAX];
+	} substitutes[] = {
+		{ "Alt+Home", 102U, 0, 0, 5U,
+			{ { 0x1DU, 0x00U }, { 0x38U, 0x01U }, { 0x1DU, 0x01U }, { 0x5BU, 0x02U }, { 0x5BU, 0x03U } } },
+		{ "Alt+PageUp", 104U, 0, 0, 2U,
+			{ { 0x0FU, 0x00U }, { 0x0FU, 0x01U } } },
+		{ "Alt+Shift+PageUp", 104U, 0, 1, 2U,
+			{ { 0x0FU, 0x00U }, { 0x0FU, 0x01U } } },
+		{ "Alt+PageDown", 109U, 0, 0, 4U,
+			{ { 0x2AU, 0x00U }, { 0x0FU, 0x00U }, { 0x0FU, 0x01U }, { 0x2AU, 0x01U } } },
+		{ "Alt+Delete", 111U, 0, 0, 2U,
+			{ { 0x39U, 0x00U }, { 0x39U, 0x01U } } },
+		{ "Ctrl+Alt+End", 107U, 1, 0, 2U,
+			{ { 0x53U, 0x02U }, { 0x53U, 0x03U } } }
+	};
+	static const struct {
+		const char *name;
+		uint32_t evdev;
+		int ctrl;
+		int alt;
+		int shift;
+	} kept[] = {
+		{ "Home without Alt", 102U, 0, 0, 0 },
+		{ "Ctrl+Alt+Home", 102U, 1, 1, 0 },
+		{ "Alt+Shift+Home", 102U, 0, 1, 1 },
+		{ "Ctrl+Alt+PageUp", 104U, 1, 1, 0 },
+		{ "Ctrl+Alt+PageDown", 109U, 1, 1, 0 },
+		{ "Ctrl+Alt+Delete", 111U, 1, 1, 0 },
+		{ "Alt+End without Ctrl", 107U, 0, 1, 0 },
+		{ "Ctrl+End without Alt", 107U, 1, 0, 0 },
+		{ "Alt+Tab", 15U, 0, 1, 0 },
+		{ "Alt+A", 30U, 0, 1, 0 }
+	};
+	struct rdp_key_step steps[RDP_KEY_STEPS_MAX];
+	unsigned count;
+	unsigned step;
+	size_t index;
+
+	/* Each replaced key, all of its steps. */
+	for (index = 0U; index < COUNT(substitutes); index++) {
+		memset(steps, 0xFF, sizeof(steps));
+		count = rdp_key_substitute(substitutes[index].evdev, substitutes[index].ctrl, 1, substitutes[index].shift, steps);
+		if (count != substitutes[index].count) {
+			fail("rdp/input.c steps", substitutes[index].name, substitutes[index].evdev, count, substitutes[index].count);
+			continue;
+		}
+		for (step = 0U; step < count; step++) {
+			if (steps[step].scancode != substitutes[index].steps[step].scancode)
+				fail("rdp/input.c step scancode", substitutes[index].name, step, steps[step].scancode, substitutes[index].steps[step].scancode);
+			if (steps[step].flags != substitutes[index].steps[step].flags)
+				fail("rdp/input.c step flags", substitutes[index].name, step, steps[step].flags, substitutes[index].steps[step].flags);
+		}
+	}
+
+	/* The keys that go as they are. */
+	for (index = 0U; index < COUNT(kept); index++) {
+		count = rdp_key_substitute(kept[index].evdev, kept[index].ctrl, kept[index].alt, kept[index].shift, steps);
+		if (count != 0U)
+			fail("rdp/input.c kept", kept[index].name, kept[index].evdev, count, 0U);
 	}
 }
 

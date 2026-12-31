@@ -1230,7 +1230,28 @@ extdisp_d3d12_build_sps_pps(
 		extdisp_rbsp_put_ue(&r, 0U);
 		extdisp_rbsp_put_ue(&r, (d12->aligned_h - d12->height) / 2U);
 	}
-	extdisp_rbsp_put_bits(&r, 0U, 1);
+
+	/*
+	 * The VUI says only the colour of the video processor's output:
+	 * video_format unspecified, limited range, BT.709 primaries, the sRGB
+	 * transfer and the BT.709 matrix.
+	 */
+	extdisp_rbsp_put_bits(&r, 1U, 1);	/* vui_parameters_present_flag */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* aspect_ratio_info_present_flag */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* overscan_info_present_flag */
+	extdisp_rbsp_put_bits(&r, 1U, 1);	/* video_signal_type_present_flag */
+	extdisp_rbsp_put_bits(&r, 5U, 3);	/* video_format */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* video_full_range_flag */
+	extdisp_rbsp_put_bits(&r, 1U, 1);	/* colour_description_present_flag */
+	extdisp_rbsp_put_bits(&r, 1U, 8);	/* colour_primaries */
+	extdisp_rbsp_put_bits(&r, 13U, 8);	/* transfer_characteristics */
+	extdisp_rbsp_put_bits(&r, 1U, 8);	/* matrix_coefficients */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* chroma_loc_info_present_flag */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* timing_info_present_flag */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* nal_hrd_parameters_present_flag */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* vcl_hrd_parameters_present_flag */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* pic_struct_present_flag */
+	extdisp_rbsp_put_bits(&r, 0U, 1);	/* bitstream_restriction_flag */
 	extdisp_rbsp_finish_nal(&r, 0x67U, d12->ps_buf, &d12->ps_len, sizeof(d12->ps_buf));
 
 	memset(&r, 0, sizeof(r));

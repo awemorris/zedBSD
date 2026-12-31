@@ -218,7 +218,12 @@ struct rf_backend {
 	int (*write)(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
 	int (*resize)(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 	int (*flush)(void *server, struct rf_call *call, struct rf_file *file);
-	int (*close_file)(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);	/* info: after the last write */
+	/* info: after the last write; its kind is RF_KIND_NONE when a file opened to write was closed and the server did not tell what it is now. */
+	int (*close_file)(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+	/* What the open file is now, not what its name leads to; also when the name is gone. */
+	int (*look_file)(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+	/* Sets which (RF_SET_*) of the open file; the caller writes nothing through it afterwards, and closes it. */
+	int (*set_file)(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
 
 	int (*set)(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
 	int (*make_folder)(void *server, struct rf_call *call, const char *path, unsigned mode);
