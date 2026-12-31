@@ -127,6 +127,15 @@ run_step(
 	case WEBGPU_STEP_CLEAR_BUFFER:
 		error = run_clear(run, step);
 		break;
+	case WEBGPU_STEP_COPY_BUFFER_TEXTURE:
+		error = webgpu_run_copy_buffer_texture(run, step);
+		break;
+	case WEBGPU_STEP_COPY_TEXTURE_BUFFER:
+		error = webgpu_run_copy_texture_buffer(run, step);
+		break;
+	case WEBGPU_STEP_COPY_TEXTURE:
+		error = webgpu_run_copy_textures(run, step);
+		break;
 	default:
 		error = ENOTSUP;
 		break;
@@ -182,7 +191,7 @@ run_dispatch(
 	}
 
 	/* The zeros and barriers, then the batch they are in, which may be new. */
-	error = webgpu_run_enter(run, run->scope);
+	error = webgpu_run_enter(run, run->scope, NULL);
 	if (error != 0)
 		return error;
 	error = webgpu_run_record(run, &command);
@@ -312,7 +321,7 @@ run_copy(
 	/* A destination written whole needs no zeros first. */
 	if (step->u.copy.target_offset == 0 && step->u.copy.size >= target->size)
 		run->overwritten = &target->object;
-	error = webgpu_run_enter(run, run->scope);
+	error = webgpu_run_enter(run, run->scope, NULL);
 	run->overwritten = NULL;
 	if (error != 0)
 		return error;
@@ -353,7 +362,7 @@ run_clear(
 	/* A buffer cleared whole needs no zeros first. */
 	if (step->u.clear.offset == 0 && step->u.clear.size >= target->size)
 		run->overwritten = &target->object;
-	error = webgpu_run_enter(run, run->scope);
+	error = webgpu_run_enter(run, run->scope, NULL);
 	run->overwritten = NULL;
 	if (error != 0)
 		return error;

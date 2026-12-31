@@ -213,17 +213,19 @@ fly(int *least, int *most)
 	return moved;
 }
 
-/* A finger on the screen: hands Settings one of its events, as its window does. */
+/* A finger on the screen, at a place between two units too: hands Settings one of its events, as its window does. */
 static void
-finger(unsigned type, int x, int y, int pressed, int cancelled)
+finger(unsigned type, double x, double y, int pressed, int cancelled)
 {
 	struct se_event event;
 
 	memset(&event, 0, sizeof(event));
 	event.type = type;
-	event.x = x;
-	event.y = y;
+	event.x = (int)lround(x);
+	event.y = (int)lround(y);
 	event.touch = 1;
+	event.touch_x = x;
+	event.touch_y = y;
 	event.time = now;
 	event.touch_us = now * 1000U;
 	event.cancelled = cancelled;
@@ -498,6 +500,73 @@ finger_scenes(int limit)
 	check(app.look.dragging == 0, "the lift ends the slider's drag", app.look.dragging);
 }
 
+/* A finger that rests trembles by just under three units from end to end: neither the page it scrolls nor the slider it drags moves with it. */
+static void
+finger_rests(void)
+{
+	static const double trembles[] = { 0.4, -1.3, 1.45, -0.2, -1.45, 0.9, 1.45, -1.4, 0.0, -1.45 };
+	struct kl_rect rect;
+	double middle;
+	unsigned index;
+	int rate;
+	int before;
+	int held;
+	int step;
+	int x;
+	int y;
+
+	/* The page: the finger goes on up to a place between two units, and rests there. */
+	rest(SE_PAGE_HOME, 0);
+	x = app.layout.page.x + 40;
+	y = app.layout.page.y + 700;
+	finger_down(x, y);
+	held = finger_move(x, y, -200, 20);
+	for (step = 0; step < 4; step++) {
+		middle = (double)held - 9.8 * (double)(step + 1) + 1.45;
+		tick();
+		finger(SE_EVENT_MOTION, x, middle - 1.45, 0, 0);
+		tick();
+		before = shown();
+		check(before > 0, "the page follows a slow finger", before);
+		for (index = 0U; index < sizeof(trembles) / sizeof(trembles[0]); index++) {
+			tick();
+			finger(SE_EVENT_MOTION, x, middle + trembles[index], 0, 0);
+			tick();
+			check(shown() == before, "the page rests under a trembling finger", shown() - before);
+		}
+	}
+	finger_cancel();
+
+	/* The Keyboard page's repeat rate: the finger comes from the left and rests, wherever the value turns. */
+	rest(SE_PAGE_KEYBOARD, 0);
+	check(control_rect(4, &rect), "the slider to rest on shows", 0);
+	for (step = 0; step < 80; step++) {
+		y = rect.y + rect.height / 2;
+		middle = (double)(rect.x + rect.width / 2) + 0.65 * (double)step;
+		finger_down((int)middle - 40, y);
+		tick();
+		finger(SE_EVENT_MOTION, middle + 1.45, y, 0, 0);
+		rate = app.look.repeat_rate;
+		for (index = 0U; index < sizeof(trembles) / sizeof(trembles[0]); index++) {
+			tick();
+			finger(SE_EVENT_MOTION, middle + trembles[index], y, 0, 0);
+			check(app.look.repeat_rate == rate, "the slider rests under a trembling finger", app.look.repeat_rate - rate);
+		}
+
+		/* The lift leaves it, one the compositor makes too; a finger past the end takes it there. */
+		if ((step & 1) == 0)
+			finger_up((int)middle, y);
+		else
+			finger_cancel();
+		check(app.look.repeat_rate == rate, "the slider stays at the lift", app.look.repeat_rate - rate);
+	}
+	finger_down(rect.x + rect.width / 2, y);
+	tick();
+	finger(SE_EVENT_MOTION, rect.x + rect.width, y, 0, 0);
+	check(app.look.repeat_rate == 60, "the slider reaches its end", app.look.repeat_rate);
+	finger_up(rect.x + rect.width, y);
+}
+
 int
 main(void)
 {
@@ -617,6 +686,7 @@ main(void)
 
 	/* A finger on the screen. */
 	finger_scenes(limit);
+	finger_rests();
 
 	/* The result. */
 	se_ui_close(&app);

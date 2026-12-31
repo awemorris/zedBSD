@@ -768,7 +768,7 @@ gles_texture_fetch(
 
 		/* The level, which the image has from the base level on. */
 		level = &texture->levels[index];
-		image_level = (GLint)(index % GLES_LEVELS) - texture->base_level;
+		image_level = (GLint)(index % GLES_LEVELS) - (GLint)texture->image_base;
 		if (image_level < 0 || (uint32_t)image_level >= texture->level_count || level->format != format)
 			continue;
 

@@ -9,7 +9,9 @@
  * The Vulkan instance and device of one WebGPU session: the GPU is chosen
  * (the one the pages' shared images are made on), its limits, features and
  * formats are judged against the two levels of WebGPU, and a device with one
- * queue is made with what that level uses.
+ * queue is made with what that level uses.  VK_KHR_maintenance1 and 2 are
+ * enabled by name when offered: the instance is of Vulkan 1.0, so their
+ * functions are not taken as part of the core.
  */
 
 #include "webgpu/run-internal.h"
@@ -18,6 +20,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The most physical devices and queue families looked at. */
@@ -29,6 +32,11 @@
 
 /* The stride WebGPU's vertex attributes may reach, which also bounds their offsets. */
 #define RUN_STRIDE	2048U
+
+/* The maintenance extensions a run uses where the GPU has them, and their names. */
+#define RUN_MAINTENANCE1	"VK_KHR_maintenance1"
+#define RUN_MAINTENANCE2	"VK_KHR_maintenance2"
+#define RUN_EXTENSIONS		(GPU_SHARE_EXTENSIONS + 2U)
 
 /* A vendor's PCI identifier and the word WebGPU's adapter information gives. */
 struct run_vendor {
@@ -72,6 +80,7 @@ static int run_physical(struct webgpu_run *run, const struct gpu_share *share, i
 static int run_is_share(struct webgpu_run *run, VkPhysicalDevice physical, const struct gpu_share *share);
 static void run_facts(struct webgpu_run *run, struct webgpu_run_facts *facts);
 static int run_device(struct webgpu_run *run, const VkPhysicalDeviceFeatures *features, int shared);
+static int run_maintenance(struct webgpu_run *run, const char **extensions, uint32_t *named);
 static void run_enable(const VkPhysicalDeviceFeatures *features, VkPhysicalDeviceFeatures *enabled);
 static void run_names(struct webgpu_run *run);
 static void run_reached(const struct webgpu_run_facts *facts, struct webgpu_limits *reached);
@@ -150,6 +159,7 @@ webgpu_run_device_close(
 		webgpu_run_submit_close(run);
 		webgpu_run_pipelines_close(run);
 		webgpu_run_sets_close(run);
+		webgpu_run_textures_close(run);
 		webgpu_memory_close(run);
 		vkDestroyDevice(run->device, NULL);
 		run->device = VK_NULL_HANDLE;
@@ -437,11 +447,14 @@ run_device(
 	VkPhysicalDeviceFeatures enabled;
 	VkDeviceQueueCreateInfo queue;
 	VkDeviceCreateInfo create;
+	const char *extensions[RUN_EXTENSIONS];
 	VkQueueFlags wanted;
 	uint32_t count;
 	uint32_t index;
+	uint32_t named;
 	float priority;
 	int usable;
+	int error;
 	VkResult result;
 
 	/* The first queue family that draws and computes. */
@@ -473,13 +486,19 @@ run_device(
 	create.queueCreateInfoCount = 1U;
 	create.pQueueCreateInfos = &queue;
 	create.pEnabledFeatures = &enabled;
+	named = 0U;
 	usable = 0;
 	if (shared)
 		usable = gpu_share_usable(run->instance, run->physical);
 	if (usable) {
-		create.enabledExtensionCount = GPU_SHARE_EXTENSIONS;
-		create.ppEnabledExtensionNames = gpu_share_extensions;
+		for (named = 0U; named < GPU_SHARE_EXTENSIONS; named++)
+			extensions[named] = gpu_share_extensions[named];
 	}
+	error = run_maintenance(run, extensions, &named);
+	if (error != 0)
+		return error;
+	create.enabledExtensionCount = named;
+	create.ppEnabledExtensionNames = extensions;
 
 	/* Makes the device and takes its queue. */
 	result = vkCreateDevice(run->physical, &create, NULL, &run->device);
@@ -488,8 +507,56 @@ run_device(
 		return webgpu_run_error(result);
 	}
 	vkGetDeviceQueue(run->device, run->family, 0U, &run->queue);
+	run->extended_formats = (uint8_t)enabled.shaderStorageImageExtendedFormats;
+	run->anisotropy = (uint8_t)enabled.samplerAnisotropy;
 
 	/* Succeeded: the device. */
+	return 0;
+}
+
+/* Adds the names of the maintenance extensions the GPU has, and remembers which: 0 or ENOMEM. */
+static int
+run_maintenance(
+	struct webgpu_run *run,
+	const char **extensions,
+	uint32_t *named)
+{
+	VkExtensionProperties *offered;
+	uint32_t count;
+	uint32_t index;
+	VkResult result;
+	int differs;
+
+	/* What the GPU offers; a GPU that will not tell has neither. */
+	count = 0U;
+	result = vkEnumerateDeviceExtensionProperties(run->physical, NULL, &count, NULL);
+	if (result != VK_SUCCESS || count == 0U)
+		return 0;
+	offered = calloc(count, sizeof(*offered));
+	if (offered == NULL)
+		return ENOMEM;
+	result = vkEnumerateDeviceExtensionProperties(run->physical, NULL, &count, offered);
+	if (result != VK_SUCCESS)
+		count = 0U;
+
+	/* Each one the run uses. */
+	for (index = 0U; index < count; index++) {
+		differs = strcmp(offered[index].extensionName, RUN_MAINTENANCE1);
+		if (differs == 0) {
+			run->sliced_views = 1U;
+			extensions[*named] = RUN_MAINTENANCE1;
+			(*named)++;
+		}
+		differs = strcmp(offered[index].extensionName, RUN_MAINTENANCE2);
+		if (differs == 0) {
+			run->narrow_views = 1U;
+			extensions[*named] = RUN_MAINTENANCE2;
+			(*named)++;
+		}
+	}
+	free(offered);
+
+	/* Succeeded: the names are listed. */
 	return 0;
 }
 
@@ -507,6 +574,7 @@ run_enable(
 
 	/* What the views, the pipelines and the shaders of WebGPU use. */
 	enabled->imageCubeArray = features->imageCubeArray;
+	enabled->shaderStorageImageExtendedFormats = features->shaderStorageImageExtendedFormats;
 	enabled->independentBlend = features->independentBlend;
 	enabled->fullDrawIndexUint32 = features->fullDrawIndexUint32;
 	enabled->depthClamp = features->depthClamp;

@@ -679,11 +679,12 @@ enum vulkan_device_extension_bits {
 	VULKAN_DEVICE_SWAPCHAIN_MAINTENANCE1 = 32768,
 	VULKAN_DEVICE_VIDEO_ENCODE_QUEUE = 65536,
 	VULKAN_DEVICE_VIDEO_ENCODE_H264 = 131072,
-	VULKAN_DEVICE_NATIVE_COMPUTE = 262144
+	VULKAN_DEVICE_NATIVE_COMPUTE = 262144,
+	VULKAN_DEVICE_VIDEO_DECODE_VP9 = 524288
 };
 
 /* The device extensions vkEnumerateDeviceExtensionProperties can name at once: one for each bit above. */
-#define VULKAN_DEVICE_EXTENSION_COUNT 19U
+#define VULKAN_DEVICE_EXTENSION_COUNT 20U
 
 /*
  * Owns a completed reply after the transport transaction unlocks.
@@ -782,13 +783,14 @@ struct vulkan_context {
 	/* The paired renderer maps native scanout memory for its display. */
 	VkBool32 host_scanout;
 	/*
-	 * The native renderer's promises of an H.264 and of an H.265 decode
-	 * queue family.  Only a session whose capability record carries the
+	 * The native renderer's promises of an H.264, of an H.265 and of a
+	 * VP9 decode queue family.  Only a session whose capability record carries the
 	 * native word can set them, and one of them is what lets the video
 	 * extensions be named at all.
 	 */
 	VkBool32 video_h264;
 	VkBool32 video_h265;
+	VkBool32 video_vp9;
 	VkBool32 video_encode_h264;
 	/*
 	 * The native renderer's promise that it takes kernels already built

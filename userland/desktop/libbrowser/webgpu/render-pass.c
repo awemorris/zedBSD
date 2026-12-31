@@ -54,6 +54,7 @@ webgpu_render_pass_begin(
 	pass->recorder.state = WEBGPU_RECORDER_OPEN;
 	webgpu_object_hold(&encoder->recorder.object);
 	pass->encoder = encoder;
+	webgpu_drawer_init(&pass->drawer, &pass->recorder, &encoder->steps, &pass->targets);
 
 	/* An encoder that is not open refuses, and the pass is invalid. */
 	state = encoder->recorder.state;
@@ -337,8 +338,8 @@ webgpu_render_pass_end(
 	}
 
 	/* The record keeps what the pass used as a whole; then the list closes it. */
-	pass->record->scope = pass->scope;
-	pass->scope = NULL;
+	pass->record->scope = pass->drawer.scope;
+	pass->drawer.scope = NULL;
 
 	/* The end of the pass in the list. */
 	memset(&step, 0, sizeof(step));
@@ -362,7 +363,7 @@ webgpu_render_pass_free(
 
 	/* The mistake, the scope end did not give away, the queries and their set, and the hold of the encoder; a pass never begun has none. */
 	free(pass->recorder.mistake);
-	webgpu_scope_free(pass->scope);
+	webgpu_scope_free(pass->drawer.scope);
 	free(pass->queried);
 	if (pass->occlusion != NULL)
 		webgpu_object_release(&pass->occlusion->object);
@@ -437,7 +438,7 @@ webgpu_render_pass_start(
 	}
 
 	/* The uses of the attachments start the scope of the whole pass. */
-	error = webgpu_pass_scope(record, &pass->scope);
+	error = webgpu_pass_scope(record, &pass->drawer.scope);
 	if (error != 0) {
 		webgpu_recorder_fail(&pass->recorder, "beginRenderPass: out of memory");
 		webgpu_pass_record_free(record);
@@ -466,8 +467,8 @@ webgpu_render_pass_start(
 	if (occlusion != NULL)
 		webgpu_object_hold(&occlusion->object);
 
-	pass->depth_read_only = descriptor->depth.view != NULL && descriptor->depth.depth_read_only != 0U;
-	pass->stencil_read_only = descriptor->depth.view != NULL && descriptor->depth.stencil_read_only != 0U;
+	pass->drawer.depth_read_only = descriptor->depth.view != NULL && descriptor->depth.depth_read_only != 0U;
+	pass->drawer.stencil_read_only = descriptor->depth.view != NULL && descriptor->depth.stencil_read_only != 0U;
 }
 
 /* Appends a step of the pass to its encoder's list. */
@@ -502,7 +503,7 @@ webgpu_render_pass_refusal(
 	}
 
 	/* The uses of the whole pass can be together. */
-	failed = webgpu_scope_failed(pass->scope);
+	failed = webgpu_scope_failed(pass->drawer.scope);
 	if (failed != 0)
 		return "end: a resource is used in two ways in the render pass";
 
@@ -515,7 +516,7 @@ webgpu_render_pass_refusal(
 		return "end: an occlusion query is still open";
 
 	/* The draws are within maxDrawCount. */
-	if (pass->draws > pass->most_draws)
+	if (pass->drawer.draws > pass->most_draws)
 		return "end: there are more draws than maxDrawCount";
 
 	/* The pass can end. */

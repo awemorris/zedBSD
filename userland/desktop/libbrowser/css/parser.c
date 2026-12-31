@@ -6071,8 +6071,9 @@ parser_nth(
 
 /*
  * Parses a declaration block into declarations (shorthands expanded).  A keyframe's block (keyframe 1) drops the animation shorthand,
- * which a keyframe ignores: its animation-timing-function would otherwise count as the keyframe's.  It drops an !important
- * declaration too, which CSS Animations has a keyframe ignore.
+ * which a keyframe ignores: its animation-timing-function would otherwise count as the keyframe's.  It drops
+ * animation-timeline and the animation range too (no keyframe moves them), and an !important declaration, which CSS
+ * Animations has a keyframe ignore.
  */
 static int
 parser_declarations(
@@ -6136,7 +6137,9 @@ parser_declarations(
 		if (block.tokens[start].type != CSS_TOKEN_IDENT)
 			continue;
 		name = &block.tokens[start];
-		if (keyframe && css_ident_equal(name, "animation"))
+		if (keyframe && (css_ident_equal(name, "animation") || css_ident_equal(name, "animation-timeline") ||
+		    css_ident_equal(name, "animation-range") || css_ident_equal(name, "animation-range-start") ||
+		    css_ident_equal(name, "animation-range-end")))
 			continue;
 		start++;
 		while (start < end && block.tokens[start].type == CSS_TOKEN_WHITESPACE)

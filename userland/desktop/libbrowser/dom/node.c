@@ -2790,6 +2790,12 @@ dom_shadow_attach(
 	root->sheets_stamp = dom_sheets_stamp_new();
 	host->shadow_root = &root->node;
 	dom_node_barrier(&host->node, root);
+
+	/* A document with a registry of its own gives it to the shadow roots it makes. */
+	if ((host->node.document->node.flags & DOM_NODE_REGISTRY_OWN) != 0U)
+		dom_registry_set(&root->node, host->node.document->registry, 0);
+
+	/* The document knows it has shadow trees, and the host is drawn anew. */
 	host->node.document->shadow_attached = 1;
 	dom_note_change(&host->node, DOM_CHANGE_SHADOW, NULL, NULL);
 

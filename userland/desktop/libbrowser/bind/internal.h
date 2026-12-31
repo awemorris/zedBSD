@@ -2257,7 +2257,7 @@ int bind_custom_concerns(const struct dom_element *element, const struct vm_stri
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
 int bind_mutation_moved(struct dom_node *node);
 int bind_mutation_made(struct bind_window *caller, struct dom_node *root);
-int bind_custom_parsed(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
+int bind_custom_parsed(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct vm_object *registry, struct dom_element **element);
 int bind_mutation_forms_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *nodes, size_t count);
 int bind_mutation_forms_attribute(struct bind_window *window, struct dom_element *element, struct vm_string *name, int ns);
 int bind_mutation_forms_reset(struct bind_window *window, struct dom_element *form);
