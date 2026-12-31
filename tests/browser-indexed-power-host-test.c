@@ -1950,7 +1950,8 @@ scripts_run(
 
 /*
  * Runs the named scripts cut at every change; the one of more than one log
- * record, long to run, on its own and cut at every stride-th change.
+ * record, long to run, on its own and cut at every stride-th change.  Each
+ * script runs even when one before it failed, so that all that fail are told.
  */
 static void
 named_run(
@@ -1964,10 +1965,13 @@ named_run(
 	unsigned i;
 	unsigned seed;
 	int second;
+	int failed;
 
-	for (i = 0; i < SCENARIOS && violated == 0; i++) {
+	failed = violated;
+	for (i = 0; i < SCENARIOS; i++) {
 		if ((i == SPLIT_SCENARIO) != (split_only != 0))
 			continue;
+		violated = 0;
 		before = runs_total;
 		(void)snprintf(line, sizeof(line), "--replay %s -1 0 0", scenarios[i].name);
 		replay_line = line;
@@ -1985,7 +1989,9 @@ named_run(
 		}
 		printf("named %s: %zu changes, %llu runs%s\n", scenarios[i].name, total, runs_total - before,
 		    violated != 0 ? " VIOLATION" : "");
+		failed |= violated;
 	}
+	violated = failed;
 }
 
 /* Puts one record of a database: the commit used by the named scripts. */
