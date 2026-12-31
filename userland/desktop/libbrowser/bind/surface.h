@@ -99,7 +99,9 @@ enum surface_idl {
 	/* Promise<any>: a value that is not a promise is made one. */
 	SURFACE_IDL_PROMISE,
 	/* AudioBuffer: a member of an init that must be one. */
-	SURFACE_IDL_AUDIO_BUFFER
+	SURFACE_IDL_AUDIO_BUFFER,
+	/* GPUError: a member of an init that must be one. */
+	SURFACE_IDL_GPU_ERROR
 };
 
 /*

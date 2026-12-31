@@ -2420,6 +2420,10 @@ int bind_quota_exceeded_requested(struct vm_realm *realm, vm_value this_value, c
 int bind_dom_error_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_error_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* GPUPipelineError (exception.c): new of it, its reason, and the one a promise is rejected with. */
+int bind_gpu_pipeline_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_gpu_pipeline_reason(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_gpu_pipeline_error(struct bind_window *window, int internal, const char *message, vm_value *value);
 /* BarProp's visible and External's two operations (window-legacy.c). */
 int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_external_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2861,6 +2865,8 @@ int bind_fire_visibility_event(struct vm_cover cover, struct bind_window *window
 int bind_surface_rejection_event(struct bind_window *window, const char *type, int cancelable, vm_value promise, vm_value reason, vm_value *value, struct bind_event **event);
 /* Makes a trusted WebGLContextEvent of the window; the caller has pinned *value's slot. */
 int bind_surface_webgl_event(struct bind_window *window, const char *type, int cancelable, const char *message, vm_value *value, struct bind_event **event);
+/* Makes a trusted uncapturederror event of the window with a GPUError; the caller has pinned *value's slot and the error. */
+int bind_surface_gpu_event(struct bind_window *window, vm_value error, vm_value *value, struct bind_event **event);
 struct dom_node *bind_surface_event_source(const struct bind_event *event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
 void bind_event_set_mouse(const struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse);
@@ -2898,6 +2904,9 @@ int bind_define_handlers(struct bind_window *window, struct vm_object *prototype
 /* Takes away from a window whose document is not in a secure context the members only one has, before its first script runs (window.c). */
 int bind_window_set_insecure(struct bind_window *window);
 int bind_handler_prepare(struct bind_window *window, vm_value current, struct vm_string *type);
+/* The handler of a type (an atom) of any event target, as its on attribute reads and sets it (handler.c). */
+int bind_handler_value(struct bind_window *window, vm_value target, struct vm_string *type, vm_value *result);
+int bind_handler_put(struct bind_window *window, vm_value target, struct vm_string *type, vm_value value);
 int bind_handler_attribute_type(const struct dom_element *element, const struct vm_string *name);
 int bind_handler_attribute_pending(const struct dom_node *node, const struct bind_listeners *listeners, const struct vm_string *type,
     const struct vm_string *name);
