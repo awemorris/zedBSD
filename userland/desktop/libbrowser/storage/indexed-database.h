@@ -90,6 +90,7 @@ struct wb_idb_changes {
 
 struct wb_idb_checkpoint;
 struct wb_idb_transaction;
+struct wb_idb_upgrade;
 
 /* Where the writer of the log records of a commit is in the changes of its group. */
 struct wb_idb_commit_cursor {
@@ -147,6 +148,7 @@ struct wb_idb_database {
 	uint64_t written_ms;			/* of the last commit */
 	int full;				/* the manifest would be too large for new items */
 	int held;				/* a commit waits for room in the tables */
+	struct wb_idb_upgrade *upgrade;		/* NULL while the version does not change (storage/indexed-upgrade.c) */
 };
 
 /*
@@ -159,6 +161,19 @@ int wb_idb_changes_init(struct wb_idb_changes *changes, const struct wb_idb_mani
 
 /* Frees what a set of changes holds and leaves it empty. */
 void wb_idb_changes_release(struct wb_idb_changes *changes);
+
+/*
+ * The change of the shape of a set of changes, for a change of version.  A
+ * store added at the end gets empty changes of its trees, an index added to a
+ * store's changes an empty layer.  wb_idb_changes_take_store moves the
+ * changes of a store to the end of into, keeping only its values (the trees
+ * are emptied); into must have room for it (wb_vector_reserve of its stores).
+ * Adding returns WB_IDB_OK or WB_IDB_NO_MEMORY and on failure changes nothing.
+ */
+int wb_idb_changes_add_store(struct wb_idb_changes *changes, const struct wb_idb_manifest_store *store, uint64_t seed);
+void wb_idb_changes_take_store(struct wb_idb_changes *changes, uint32_t store, struct wb_idb_changes *into);
+int wb_idb_changes_add_index(struct wb_idb_store_changes *changes, uint32_t index, uint64_t seed);
+void wb_idb_changes_remove_index(struct wb_idb_store_changes *changes, uint32_t index);
 
 /*
  * Puts the changes of upper onto lower, the set under it, made from the same
@@ -181,11 +196,16 @@ uint64_t wb_idb_values_number(const struct wb_idb_entry *entry);
 /*
  * Tells whether a database must stay in memory: a commit or an abort of it is
  * not finished, or a log record that failed may be on the disk, or values of
- * a failed commit still wait to be removed, or a checkpoint runs.
+ * a failed commit still wait to be removed, or a checkpoint runs, or its
+ * version changes (the old manifest may still have to be written again).
  */
 int wb_idb_database_busy(const struct wb_idb_database *database);
 
-/* Starts the next group of commits when one is ready and there is room; the checkpoint calls it when it ends. */
+/*
+ * Starts the next group of commits when one is ready and there is room, and
+ * goes on with a change of version that waits for the checkpoint; the
+ * checkpoint calls it when it ends or waits.
+ */
 void wb_idb_database_commit_next(struct wb_idb_database *database);
 
 /* Frees the transactions of the database that are still committing or aborting; no done runs. */

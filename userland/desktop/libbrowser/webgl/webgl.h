@@ -99,10 +99,23 @@ void webgl_context_size(const struct webgl_context *context, uint32_t *width, ui
 int webgl_context_resize(struct webgl_context *context, uint32_t width, uint32_t height);
 
 /*
- * Makes the picture drawn so far a shared image the page may show, held once
- * for the caller (paint_shared_image_drop).  Reports 0, EALREADY when nothing
- * was drawn since the last one, EAGAIN when every image is still in use (the
- * drawing stays, to be presented later), ENOMEM, or EIO (lost).
+ * The picture drawn so far, given to the page as a shared image in two steps
+ * that do not wait for the device.  begin copies it and submits the copy: 0,
+ * EALREADY when nothing was drawn since the last one, EBUSY when a picture
+ * still runs, EAGAIN when every image is still in use (the drawing stays, to
+ * be presented later), ENOMEM, or EIO (lost).  take gives the picture once the
+ * device finished it, held once for the caller (paint_shared_image_drop): 0,
+ * EALREADY when none was begun (or it went with the drawing buffer), EBUSY
+ * while it runs, or EIO.
+ */
+int webgl_context_present_begin(struct webgl_context *context);
+int webgl_context_present_take(struct webgl_context *context, struct paint_shared_image **image);
+
+/*
+ * As begin and take, waiting for the device (and a little for the page to let
+ * an image go): for the tests and the paths that need the picture now.  A
+ * picture still running is given when nothing was drawn after it, else let go.
+ * Reports 0, EALREADY, EAGAIN, ENOMEM or EIO.
  */
 int webgl_context_present(struct webgl_context *context, struct paint_shared_image **image);
 

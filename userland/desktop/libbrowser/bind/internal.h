@@ -507,6 +507,8 @@ struct bind_window {
 	struct bind_motions *motions_state;
 	/* How many animations run along scroll timelines: a scroll asks for an update only for them when not 0. */
 	unsigned timelines;
+	/* How many of those are timelines a script holds (ScrollTimeline and ViewTimeline objects whose time was read). */
+	unsigned script_timelines;
 	/* The caches it took the place of while a caller held styles of theirs (style_holds of them), destroyed when the last lets go. */
 	struct bind_style_context *style_retired;
 	unsigned style_holds;
@@ -546,6 +548,8 @@ struct bind_window {
 	struct vm_cell *listeners;
 	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */
 	struct wb_vector timers;
+	/* No timer in the queue refers to a cell a copy of the young cells would move, so copies leave the queue out; 0 when one may (bind_timers_trace). */
+	int timers_settled;
 	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
 	uint32_t *timer_buckets;
 	size_t timer_bucket_count;
@@ -940,6 +944,8 @@ struct bind_window {
 	struct bind_open_request *open_request;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
+	/* The prelude's function that samples the scripts' scroll and view timelines at a frame (NULL until the prelude sets it). */
+	struct vm_cell *timeline_hook;
 	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *transition_hook;
 	/* The number of the pass of the page's layouts the transition events are on, and whether the prelude has transitions running. */
@@ -1043,6 +1049,8 @@ struct bind_window {
 	struct vm_cell *canvas_hook;
 	/* Whether a WebGL context drew since the last rendering update (bind/webgl.c). */
 	int webgl_noted;
+	/* A canvas was drawn again while its picture still ran at the last bind_webgl_deliver: the animation callbacks wait. */
+	int webgl_behind;
 	/* A WebGL context of this window's was lost with its device: the window is given no more (bind/webgl-loss.c). */
 	int webgl_refused;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
@@ -2053,6 +2061,8 @@ void bind_window_motions_wake(struct bind_window *window);
 void bind_window_child_styles_settle(struct bind_window *window, const struct css_engine *engine);
 /* The animations' tick and catch-up of a window: a frame's own, else the page's (bind_host). */
 int bind_window_animation_tick(struct bind_window *window, int *rest);
+/* Samples the scroll and view timelines scripts hold (phase 0 before a frame's callbacks, 1 after a layout); 1 when one more layout is wanted. */
+int bind_timeline_sample(struct bind_window *window, int phase, uint32_t serial);
 void bind_window_animation_catch_up(struct bind_window *window);
 void bind_style_memo_release(struct bind_window *window);
 
@@ -2623,6 +2633,8 @@ struct clone_registry {
 	int given;
 };
 int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, const struct clone_registry *registry, struct dom_node **created);
+int bind_clone_document(struct vm_realm *realm, struct dom_document *source, int deep, struct dom_document **created);
+int bind_document_windowless(struct vm_realm *realm, struct dom_document *source, struct dom_document **created);
 int bind_document_import(struct vm_realm *realm, struct dom_document *document, vm_value node, int deep, const struct clone_registry *registry, vm_value *result);
 int bind_template_inert(const struct dom_node *node);
 int bind_images_adopted(struct dom_node *node);
@@ -2695,6 +2707,9 @@ int bind_image_bitmap_picture(struct vm_realm *realm, const struct bind_image_bi
 /* An OffscreenCanvas of a size without a context (offscreen.c). */
 int bind_canvas_offscreen_make(struct vm_realm *realm, uint64_t width, uint64_t height, vm_value *result);
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
+
+/* Whether the window's animation callbacks wait for the device, as bind_webgl_deliver settled it (webgl.c). */
+int bind_webgl_behind(const struct bind_window *window);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
 /* A frame's window that held or asked for full screen is retired: its ancestors in this agent put their iframes away (prelude.c). */

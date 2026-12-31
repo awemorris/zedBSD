@@ -816,6 +816,9 @@ bind_timer_push(
 	status = wb_vector_push(&window->timers, timer);
 	if (status != 0)
 		return status;
+
+	/* Its callback and arguments may be young: the next copy has to visit them. */
+	window->timers_settled = 0;
 	timer_place(window, window->timers.count - 1U, timer);
 	return 0;
 }
@@ -852,7 +855,22 @@ bind_timers_drop(
 }
 
 /*
- * Marks the callbacks and arguments of a window's timers.
+ * Visits the callbacks and arguments of a window's timers.
+ *
+ * A page may have a very large number of timers waiting, and the young cells
+ * are copied at the end of every callback.  A copy moves young cells alone, and
+ * a cell that is not young never becomes so again: once a copy has found that
+ * no timer refers to a young cell (timers_settled), the next ones have nothing
+ * to do with the queue.  Two things may put a young cell in it after that:
+ *
+ * - a timer that joins it, which bind_timer_push notes.  It is the only place
+ *   that stores a callback or an argument there: the others move whole timers
+ *   within the queue or take them off;
+ * - a marking of all the cells, which gives a slot that refers to a replaced
+ *   object the one in use, and that may be a young one.
+ *
+ * So any walk but a copy visits every timer, and a marking leaves the queue to
+ * be visited by the next copy.
  */
 void
 bind_timers_trace(
@@ -861,16 +879,44 @@ bind_timers_trace(
 {
 	struct bind_timer *timer;
 	size_t index;
+	int copying;
+	int checking;
+	int young;
+
+	/* Whether the walk is a copy of the young cells, or a check, which changes nothing (the older heap has no copy that leaves anything out). */
+	copying = 0;
+	checking = 0;
+#if VM_HEAP_NEW
+	copying = heap_space_of(heap)->visitor->phase == HEAP_PHASE_COPY;
+	checking = heap_space_of(heap)->visitor->phase == HEAP_PHASE_CHECK;
+#endif
 
 	/* Each timer's callback and arguments. */
-	for (index = 0; index < window->timers.count; index++) {
-		/* The stored timer owns both callback and argument values until removal. */
+	young = 0;
+	for (index = 0; index < window->timers.count && !(copying && window->timers_settled); index++) {
 		timer = wb_vector_at(&window->timers, index);
+#if VM_HEAP_NEW
+		/* A copy has nothing to do with one that refers to no young cell (a realm never is one). */
+		if (copying && !vm_value_is_young(heap, timer->callback) && !vm_value_is_young(heap, timer->arguments))
+			continue;
+#endif
+
+		/* The stored timer owns both callback and argument values until removal. */
 		vm_heap_visit_value(heap, &timer->callback);
 		vm_heap_visit_value(heap, &timer->arguments);
 		if (timer->incumbent != NULL && timer->incumbent->managed)
 			vm_heap_mark(heap, &timer->incumbent->cell);
+
+#if VM_HEAP_NEW
+		/* The copy may have left them young, for the next one to move again. */
+		if (vm_value_is_young(heap, timer->callback) || vm_value_is_young(heap, timer->arguments))
+			young = 1;
+#endif
 	}
+
+	/* The copies after this one leave the queue out when it refers to no young cell any more. */
+	if (!checking)
+		window->timers_settled = copying && !young;
 
 	/* The callbacks of the rendering update that is running. */
 	for (index = 0; index < window->frame_callbacks.count; index++) {
@@ -2028,6 +2074,7 @@ timer_run_frame(
 	size_t mark;
 	int rest;
 	int listens;
+	int behind;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -2185,6 +2232,18 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 
+	/*
+	 * A window behind the device first gives the page the pictures that are done and submits the ones drawn since,
+	 * which its callbacks would otherwise draw over; while it stays behind, its callbacks wait for a later update.
+	 */
+	behind = bind_webgl_behind(window);
+	if (status == 0 && behind && !window->detached) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_webgl_deliver(window);
+		bind_unit_end(unit);
+		behind = bind_webgl_behind(window);
+	}
+
 	/* Out of memory or a task asked to end leaves the animation frame callbacks to the next update. */
 	if (status != 0) {
 		kept_any = 0;
@@ -2204,6 +2263,16 @@ timer_run_frame(
 		if (queued->callback == VM_VALUE_EMPTY)
 			continue;
 		copy = *queued;
+
+		/* A window behind the device keeps the page's callbacks (the browser's own run) for a later frame. */
+		if (behind && copy.id != 0U && !copy.own) {
+			timer_frame_set(window, &copy);
+			if (copy.frame == 0U && copy.due <= window->now)
+				copy.due = window->now + TIMER_FRAME;
+			(void)timer_frame_keep(window, &copy);
+			continue;
+		}
+
 		unit = bind_unit_begin(window, 0);
 		status = timer_run(cover, window, &copy);
 		bind_unit_end(unit);

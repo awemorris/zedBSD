@@ -104,6 +104,7 @@ ja_undo_begin(
 	if (core->undo.count == JA_UNDO_MAX)
 		core->undo.count--;
 
+	/* The record holds the word before, the characters and the segments. */
 	memset(record, 0, sizeof(*record));
 	record->left = core->left;
 	memcpy(record->units, core->units, unit_count * sizeof(core->units[0]));
@@ -119,6 +120,7 @@ ja_undo_begin(
 			return NULL;
 		}
 
+		/* How the segment was cut, shown and chosen. */
 		kept = &record->segments[i];
 		kept->start = segment->start;
 		kept->end = segment->end;
@@ -131,6 +133,7 @@ ja_undo_begin(
 		kept->shown_at = record->shown_length;
 		kept->shown_length = length;
 
+		/* Its shown text, terminated, after those of the segments before. */
 		memcpy(record->shown + record->shown_length, shown, length);
 		record->shown_length += length + 1U;
 	}
@@ -162,11 +165,14 @@ ja_undo_end(
 
 	/* A commit the application was not given whole cannot be taken back. */
 	length = out->commit_length - start;
-	if (!complete || length == 0U || length > sizeof(record->given)) {
+	if (!complete ||
+	    length == 0U ||
+	    length > sizeof(record->given)) {
 		ja_undo_discard(core);
 		return;
 	}
 
+	/* Keeps what was given and what the commit left. */
 	memcpy(record->given, out->commit + start, length);
 	record->given_length = length;
 	record->rest_count = rest_count;
@@ -188,6 +194,7 @@ ja_undo_discard(
 	if (core->undo.records == NULL)
 		return;
 
+	/* Empties the ring, with the text its records held. */
 	memset(core->undo.records, 0, JA_UNDO_MAX * sizeof(core->undo.records[0]));
 	core->undo.next = 0;
 	core->undo.count = 0;
@@ -224,6 +231,8 @@ ja_undo_surrounding(
 	length = strlen(text);
 	if (cursor > length)
 		return;
+
+	/* The text before the cursor ends at it. */
 	end = cursor;
 
 	/* The room keeps the text nearest the cursor. */
@@ -231,6 +240,7 @@ ja_undo_surrounding(
 	if (end > sizeof(core->before))
 		start = end - sizeof(core->before);
 
+	/* Keeps it. */
 	core->before_length = end - start;
 	memcpy(core->before, text + start, core->before_length);
 	core->before_known = true;
@@ -266,6 +276,7 @@ ja_undo_follow(
 		core->before_length -= drop;
 	}
 
+	/* Adds the commit at the end. */
 	memcpy(core->before + core->before_length, out->commit, length);
 	core->before_length += length;
 }
@@ -296,9 +307,15 @@ ja_core_undo(
 
 	/* Only with nothing composed, in a conversion nothing was typed into, or on kana an undo gave back. */
 	composing = ja_core_composing(core);
-	if (composing && core->converting && core->typed)
+	if (composing &&
+	    core->converting &&
+	    core->typed)
 		return false;
-	if (composing && !core->converting && !core->restored)
+
+	/* Kana being typed are not put aside for an older commit. */
+	if (composing &&
+	    !core->converting &&
+	    !core->restored)
 		return false;
 
 	/* The application's text must end with what the commit gave it. */
@@ -344,9 +361,12 @@ ja_core_undo(
 		restored = core->restored;
 		if (restored)
 			undo_segment_kana(core);
+
+		/* Converts the record's characters again in front. */
 		undo_convert(core, record, text, restored);
 	}
 
+	/* The conversion keeps nothing of the text. */
 	free(text);
 
 	/* The application takes the commit's text away. */
@@ -402,6 +422,7 @@ undo_text_matches(
 	if (different != 0)
 		return false;
 
+	/* The text ends with what the commit gave. */
 	return true;
 }
 
@@ -430,11 +451,13 @@ undo_rest_matches(
 		if (now->code != then->code || now->kind != then->kind)
 			return false;
 
+		/* The letters typed for it. */
 		different = strncmp(now->raw, then->raw, JA_RAW_MAX);
 		if (different != 0)
 			return false;
 	}
 
+	/* Every character is unchanged. */
 	return true;
 }
 
@@ -476,6 +499,7 @@ undo_unlearn(
 				for (j = 0; j < (size_t)kept->content_units && kept->start + j < kept->end; j++)
 					length += ja_utf8_encode(record->units[kept->start + j].code, reading + length);
 
+				/* The word it was learned as, terminated. */
 				memcpy(word, record->shown + kept->shown_at, (size_t)kept->content_bytes);
 				word[kept->content_bytes] = '\0';
 				ja_user_unlearn(&core->chosen_words, reading, length, word, &kept->change);
@@ -490,10 +514,12 @@ undo_unlearn(
 				for (j = kept->start; j < kept->end; j++)
 					length += ja_utf8_encode(record->units[j].code, reading + length);
 
+				/* The word before it, "^" being the start of the text. */
 				left_clause = record->left_texts + kept->left_at;
 				if (kept->left_length == 1U && left_clause[0] == '^')
 					left_clause = NULL;
 
+				/* Takes it back when the key can be made. */
 				has_key = ja_convert_clause_key(left_clause,
 								reading,
 								length,
@@ -514,6 +540,7 @@ undo_unlearn(
 			continue;
 		}
 
+		/* A segment that taught nothing has nothing to take back. */
 		if (!kept->change.learned)
 			continue;
 
@@ -522,6 +549,7 @@ undo_unlearn(
 		for (j = kept->start; j < kept->end; j++)
 			length += ja_utf8_encode(record->units[j].code, reading + length);
 
+		/* Takes the choice back from the user's dictionary, to be saved. */
 		ja_user_unlearn(&core->user, reading, length, record->shown + kept->shown_at, &kept->change);
 		core->user_unsaved = true;
 	}
@@ -535,6 +563,7 @@ undo_compose(
 	struct ja_core *core,
 	const struct ja_undo_record *record)
 {
+	/* The record's characters, with the cursor at the end, as an undo's kana. */
 	memcpy(core->units, record->units, record->unit_count * sizeof(core->units[0]));
 	core->unit_count = record->unit_count;
 	core->caret = core->unit_count;
@@ -553,6 +582,7 @@ undo_prepend(
 {
 	size_t rest;
 
+	/* What the commit left goes, and the record's characters take its place. */
 	rest = record->rest_count;
 	memmove(core->units + record->unit_count, core->units + rest, (core->unit_count - rest) * sizeof(core->units[0]));
 	memcpy(core->units, record->units, record->unit_count * sizeof(core->units[0]));
@@ -569,6 +599,7 @@ static void
 undo_segment_kana(
 	struct ja_core *core)
 {
+	/* One segment over all the kana, in focus. */
 	memset(&core->segments[0], 0, sizeof(core->segments[0]));
 	core->segments[0].end = core->unit_count;
 	core->segments[0].reading = true;
@@ -613,6 +644,7 @@ undo_convert(
 	while (drop < old_count && core->segments[drop].end <= rest)
 		drop++;
 
+	/* A segment that reaches past what was left is cut. */
 	straddles = false;
 	kana = false;
 	if (drop < old_count && core->segments[drop].start < rest) {
@@ -630,6 +662,7 @@ undo_convert(
 	if (head == 0U)
 		head = 1;
 
+	/* Moves the segments kept along, after the record's. */
 	memmove(core->segments + head, core->segments + drop, (old_count - drop) * sizeof(core->segments[0]));
 	core->segment_count = head + (old_count - drop);
 	for (i = head; i < core->segment_count; i++) {

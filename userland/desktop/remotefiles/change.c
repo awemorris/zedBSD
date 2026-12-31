@@ -432,6 +432,7 @@ rf_changes_begin_empty(
 	/* What the older one had sent of the server's file is the new one's too. */
 	if (error == 0 && before != NULL && before->edit->sending != 0) {
 		made->edit->sending = 1;
+		made->partial = 1;
 		made->restore_size = before->restore_size;
 		error = rf_edits_save(changes->options.edits, made->edit);
 	}
@@ -712,9 +713,11 @@ rf_changes_leave(
 }
 
 /*
- * Waits, through done, until the server has a change.  After a failure of the
- * disk here that may have lost bytes, the answer is EIO until the file is saved
- * again from empty.
+ * Waits, through done, until the server has a change.  After sync_ms an fsync
+ * of bytes durable here whose sending goes on is answered 0: they are not yet
+ * on the server, and a failure after that is told by troubled.  After a
+ * failure of the disk here that may have lost bytes, the answer is EIO until
+ * the file is saved again from empty.
  */
 void
 rf_changes_sync(
@@ -855,6 +858,69 @@ rf_changes_count(
 
 	*waiting = open;
 	*blocked = stopped;
+}
+
+/*
+ * Lists the changes the server does not have yet.
+ */
+int
+rf_changes_list(
+	struct rf_changes *changes,
+	int (*each)(void *context, const struct rf_change_state *state),
+	void *context)
+{
+	struct rf_change_state *states;
+	struct rf_change *change;
+	size_t count;
+	size_t taken;
+	size_t index;
+	char *path;
+	int result;
+
+	states = NULL;
+	taken = 0;
+	result = 0;
+
+	/* A copy of each is taken under the lock, and told without it. */
+	(void)pthread_mutex_lock(&changes->lock);
+
+	count = 0;
+	for (change = changes->list; change != NULL; change = change->next)
+		count++;
+	if (count != 0) {
+		states = calloc(count, sizeof(*states));
+		if (states == NULL)
+			result = ENOMEM;
+	}
+	for (change = changes->list; change != NULL && result == 0; change = change->next) {
+		/* Not on the server: neither sent, nor thrown away, nor held back by a newer one. */
+		if (change->unwanted != 0 || change->sent != 0 || change->held_by != NULL)
+			continue;
+		path = strdup(change->edit->path);
+		if (path == NULL) {
+			result = ENOMEM;
+			break;
+		}
+		states[taken].node = change->node;
+		states[taken].path = path;
+		states[taken].error = change->blocked;
+		states[taken].partial = change->partial;
+		states[taken].doubtful = change->doubtful;
+		taken++;
+	}
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* Each is told until one says to stop, and the copies are freed. */
+	for (index = 0; index < taken; index++) {
+		if (result == 0)
+			result = each(context, &states[index]);
+		free((void *)states[index].path);
+	}
+	free(states);
+
+	/* Succeeded: every change was told, unless result says why not. */
+	return result;
 }
 
 /* Reads the monotonic clock in milliseconds. */

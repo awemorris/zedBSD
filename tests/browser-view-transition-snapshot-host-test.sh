@@ -7,7 +7,9 @@
 # box split into columns ends the transition, and that what it captured is not hit where it stands while its pictures are; that a blurred
 # inline box in a captured box is blurred in its picture; that a box under a scale, a turned one and one in perspective are captured flat
 # and shown by their group where they stood, also in a group an author gives a border and a margin; that a group follows a turn made while
-# it shows; and that a captured element stays flat and shown once it has its name no longer.
+# it shows; and that a captured element stays flat and shown once it has its name no longer.  The pictures keep web font text, shadows and
+# blurs, boxes of no width or height, unequal scales and a turned ancestor, the same on the caller's thread and on the view's own threads,
+# and a pseudo-element given its own size stretches its picture to it.
 # Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -20,10 +22,13 @@ browser=${BROWSER:-$root/build/browser-linux/bin/browser}
 work=${1:-$root/build/tmp/browser-view-transition-snapshot}
 mkdir -p "$work" || exit 1
 if BROWSER="$browser" timeout 300 /usr/bin/python3 -I - "$work" <<'PY'
-import os, subprocess, sys
+import os, shutil, subprocess, sys
 
 work = sys.argv[1]
 browser = os.environ['BROWSER']
+# A web font of the repository's, beside the pages.
+shutil.copyfile('userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf', os.path.join(work, 'web.ttf'))
+shutil.copyfile('userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf', os.path.join(work, 'other.ttf'))
 START = '''<script>onload = () => requestAnimationFrame(() => requestAnimationFrame(() => {
 let t = document.startViewTransition(() => { %s }); t.ready.then(() => { %s }); }));</script>'''
 HOLD = '''html::view-transition-group(*) { animation-duration: 300s; }
@@ -192,28 +197,80 @@ PLACED = [
     ('scaled-about', '#o { margin: 200px; width: 100px; transform: scale(0.5); }', '<div id=o><div id=a><div></div></div></div>'),
     ('turned', '#a { margin: 100px; transform: rotate(30deg); }', '<div id=a><div></div></div>'),
     ('seen', 'body { perspective: 500px; height: 500px; } #a { margin: 100px; transform: rotateY(60deg); }', '<div id=a><div></div></div>'),
+    ('stretched', '#o { width: 100px; transform: scale(2, 0.5); transform-origin: 0 0; }', '<div id=o><div id=a><div></div></div></div>'),
+    ('turned-ancestor', '#o { margin: 100px; width: 100px; transform: rotate(30deg); }', '<div id=o><div id=a><div></div></div></div>'),
+    ('empty', '#a { width: 0; } #b { width: 100px; height: 0; view-transition-name: b; } #c { width: 100px; height: 100px; background: #0f0; }',
+     '<div id=a></div><div id=b></div><div id=c></div>'),
+    ('font', '@font-face { font-family: Web; src: url(web.ttf); } #a { width: 300px; height: 60px; background: #fff; color: #000; font: 40px Web; }',
+     '<div id=a>Web font</div>'),
+    ('shadow', '#a { margin: 40px; box-shadow: 10px 10px 8px #000; } #a div { filter: blur(3px); }', '<div id=a><div></div></div>'),
 ]
+def shown(case, page, options):
+    picture = os.path.join(work, case + '.ppm')
+    ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture] + options + [page],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
+    if ran.returncode != 0:
+        print('FAIL %s: status %d, %r' % (case, ran.returncode, ran.stdout[-300:]))
+        return None
+    with open(picture, 'rb') as data:
+        return data.read()[-800 * 600 * 3:]
+
+
+def write(case, style, body, held):
+    page = os.path.join(work, case + '.html')
+    with open(page, 'w') as out:
+        out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s %s %s</style></head><body>%s%s</body></html>'
+                  % (held or '', NAMED_A, style, body, '' if held is None else START % ('', '')))
+    return page
+
+
 for case, style, body in PLACED:
-    pictures = []
-    for held in (None, HOLD, HOLD_NEW):
-        page = os.path.join(work, case + '.html')
-        with open(page, 'w') as out:
-            out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s %s %s</style></head><body>%s%s</body></html>'
-                      % (held or '', NAMED_A, style, body, '' if held is None else START % ('', '')))
-        picture = os.path.join(work, case + '.ppm')
-        ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture, page],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
-        if ran.returncode != 0:
+    still = shown(case, write(case, style, body, None), [])
+    for which, held in (('old', HOLD), ('new', HOLD_NEW)):
+        page = write(case, style, body, held)
+        direct = shown(case, page, [])
+        threaded = shown(case, page, ['--threads'])
+        if still is None or direct is None or threaded is None:
             failed = 1
-            print('FAIL %s: status %d, %r' % (case, ran.returncode, ran.stdout[-300:]))
             break
-        with open(picture, 'rb') as data:
-            pictures.append(data.read()[-800 * 600 * 3:])
-    for which, got in enumerate(pictures[1:]):
-        differ = sum(1 for a, b in zip(pictures[0], got) if abs(a - b) > 2)
+        # The caller's thread and the view's own threads draw the same picture, and it is the still page's.
+        differ = sum(1 for a, b in zip(direct, threaded) if a != b)
+        if differ:
+            failed = 1
+            print('FAIL %s with the %s picture: the threads draw %d values otherwise' % (case, which, differ))
+        differ = sum(1 for a, b in zip(still, direct) if abs(a - b) > 2)
         if differ > 1200:
             failed = 1
-            print('FAIL %s with the %s picture: %d values differ from the still page' % (case, ('old', 'new')[which], differ))
+            print('FAIL %s with the %s picture: %d values differ from the still page' % (case, which, differ))
+# The old picture keeps its web font once the page has given it up or put another in its place.
+FONT = ('<style id=f>@font-face { font-family: Web; src: url(web.ttf); }</style><style>#a { width: 300px; height: 60px; background: #fff; color: #000; '
+        'font: 40px Web; view-transition-name: a; }</style><div id=a>Web font</div><p id=p style="font: 40px Web; margin: 0">%s</p>')
+still = shown('font-kept', write('font-kept', '', FONT % '', None), [])
+for case, change in (('font-gone', 'f.remove();'), ('font-other', 'f.textContent = "@font-face { font-family: Web; src: url(other.ttf); }";')):
+    page = os.path.join(work, case + '.html')
+    with open(page, 'w') as out:
+        out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s #p { display: none; }</style></head><body>%s%s</body></html>'
+                  % (HOLD, FONT % 'x', START % (change, '')))
+    for options in ([], ['--threads']):
+        got = shown(case, page, options)
+        differ = -1 if got is None or still is None else sum(1 for a, b in zip(still, got) if abs(a - b) > 2)
+        if differ:
+            failed = 1
+            print('FAIL %s %s: %d values differ from the old page' % (case, options, differ))
+# A pseudo-element given its own size stretches the old picture to it (the group keeps the box's place).
+SIZED = HOLD + 'html::view-transition-old(a) { width: 200px; height: 50px; }'
+page = write('sized', '', '<div id=a><div></div></div>', SIZED)
+for options in ([], ['--threads']):
+    pixels = shown('sized', page, options)
+    if pixels is None:
+        failed = 1
+        continue
+    for x, y, want in [(40, 10, 'ff0000'), (80, 10, '0000ff'), (180, 40, '0000ff'), (40, 30, '0000ff'), (180, 60, 'ffffff')]:
+        at = (y * 800 + x) * 3
+        got = pixels[at:at + 3]
+        if max(abs(a - b) for a, b in zip(got, bytes.fromhex(want))) > 2:
+            failed = 1
+            print('FAIL sized %s at %d,%d: %s, not %s' % (options, x, y, got.hex(), want))
 sys.exit(failed)
 PY
 then

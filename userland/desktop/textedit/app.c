@@ -2431,9 +2431,13 @@ app_text(
 		end = app->cursor + (size_t)event->button;
 		if (end > total)
 			end = total;
+
+		/* Deletes them; a failure is told to the user. */
 		error = te_edit_delete(app, start, end, TE_MERGE_NONE);
 		if (error != 0)
 			te_app_message(app, "Not enough memory.");
+
+		/* Shows where the caret is now. */
 		te_edit_reveal(app);
 		app->dirty = 1;
 		te_log("TEXT delete before=%u after=%u", (unsigned)event->key, (unsigned)event->button);

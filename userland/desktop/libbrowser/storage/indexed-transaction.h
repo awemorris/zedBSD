@@ -70,6 +70,7 @@ struct wb_idb_transaction {
 	struct wb_idb_database *database;
 	struct wb_idb_changes changes;		/* empty and never used when not write */
 	int write;
+	struct wb_idb_upgrade *upgrade;		/* NULL unless it changes the version (storage/indexed-upgrade.c) */
 	struct wb_idb_batch *batch;		/* its V records; NULL when not write or in memory only */
 	enum wb_idb_result values_result;	/* of those V records */
 	int values_done;			/* the V records were written or failed */
@@ -114,6 +115,14 @@ uint64_t wb_idb_transaction_next_key(struct wb_idb_transaction *transaction, uin
 void wb_idb_transaction_set_next_key(struct wb_idb_transaction *transaction, uint32_t store, uint64_t next);
 
 /*
+ * Puts into a new index of a change of version the records of its store after
+ * the key in after (all when empty), a step of them, and moves after on;
+ * *finished is 1 when none is left.  It answers as wb_idb_upgrade_index_step
+ * of storage/indexed-upgrade.h, which is its caller.
+ */
+enum wb_idb_result wb_idb_transaction_index_build(struct wb_idb_transaction *transaction, uint32_t store, uint32_t index, struct wb_buffer *after, int *finished);
+
+/*
  * Fills out with what the transaction reads of one tree.  out borrows the
  * transaction and the database and holds until the next request or pump.
  */
@@ -134,6 +143,9 @@ void wb_idb_commit_values_done(void *context, enum wb_idb_result result);
 
 /* Removes the V records the transaction made; only when no log record names them. */
 void wb_idb_transaction_remove_values(struct wb_idb_transaction *transaction);
+
+/* Removes the V records a set of changes marks as added; only when nothing names them. */
+void wb_idb_database_remove_values(struct wb_idb_database *database, const struct wb_idb_changes *changes);
 
 /* Frees a transaction that is in no list and has no batch running; NULL does nothing. */
 void wb_idb_transaction_free(struct wb_idb_transaction *transaction);

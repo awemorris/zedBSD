@@ -1097,12 +1097,18 @@ layout_line_above_reach(
 	/* The block of the node's text. */
 	if (tree->root == NULL || node->type != DOM_TEXT)
 		return 0;
+
+	/* Its box, one of text. */
 	text_box = caret_box(tree, find, node);
 	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
 		return 0;
+
+	/* The block that lays it out, in horizontal lines. */
 	block = caret_block_of(text_box);
 	if (block == NULL || block->vertical_inline)
 		return 0;
+
+	/* Where the block stands. */
 	caret_origin(block, &left, &top);
 
 	/* The line whose band holds the rectangle's middle. */
@@ -1134,6 +1140,8 @@ layout_line_above_reach(
 		bottom = top + line->y + line->baseline + fragment->shift + fragment->descent;
 		if (!found || bottom > *reach)
 			*reach = bottom;
+
+		/* The line above has a glyph. */
 		found = 1;
 	}
 
