@@ -11,11 +11,18 @@
  * Implements the zedBSD getty userland command.
  */
 
+#include "userland/base/service/rcconf.h"
+
+#include <uapi/console.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pty.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/sysctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -24,6 +31,7 @@
 /* The most bytes of the kernel's line, with its NUL. */
 #define GETTY_BANNER_MAX 160U
 
+static void apply_key_swaps(const char *device, int descriptor);
 static int login_failed_before(const char *device);
 static void show_banner(void);
 static void record_login_process(const char *device);
@@ -67,6 +75,9 @@ main(
 		/* Reports operation failure. */
 		return 1;
 	}
+
+	/* The console takes its keys' swaps from the system's configuration. */
+	apply_key_swaps(argv[1], descriptor);
 
 	/* Handles a failed tcgetattr operation. */
 	if (tcgetattr(descriptor, &attributes) == 0) {
@@ -121,6 +132,57 @@ main(
 
 	/* Reports operation failure. */
 	return 1;
+}
+
+/*
+ * Gives the text console the key swaps /etc/rc.conf names for getty_console.
+ *
+ * Only the getty of the console does this.  A configuration that cannot be
+ * read leaves the value the console has, and no failure stops the login: an
+ * older kernel does not know the request.
+ */
+static void
+apply_key_swaps(
+	const char *device,
+	int descriptor)
+{
+	struct rcconf_model *model;
+	uint32_t swaps;
+	int differs;
+	int status;
+	int ctrl_caps;
+	int alt_super;
+
+	/* The other lines do not read a keyboard. */
+	differs = strcmp(device, "console");
+	if (differs != 0)
+		return;
+
+	/* The model is too large for the stack. */
+	model = malloc(sizeof(*model));
+	if (model == NULL)
+		return;
+
+	/* A configuration that cannot be read changes nothing. */
+	status = rcconf_load_system(model);
+	if (status != 0) {
+		free(model);
+		return;
+	}
+
+	/* A setting that is absent is off, so that removing it takes effect. */
+	ctrl_caps = rcconf_setting_on(model, "getty_console", "swap_ctrl_caps", 0);
+	alt_super = rcconf_setting_on(model, "getty_console", "swap_alt_super", 0);
+	free(model);
+
+	/* The bits the console is told. */
+	swaps = 0;
+	if (ctrl_caps)
+		swaps |= KERN_CONSOLE_SWAP_CTRL_CAPS;
+	if (alt_super)
+		swaps |= KERN_CONSOLE_SWAP_ALT_SUPER;
+
+	(void)ioctl(descriptor, KERN_CONSOLE_SET_KEY_SWAPS, &swaps);
 }
 
 /*
