@@ -9,13 +9,14 @@
  * Host test of the finding of the TPM 2.0 in the ACPI firmware,
  * src/drivers/tpm/tpm-acpi.c.  The firmware is a fake: a list of TPM2
  * tables, of which the lookup hands out the first, and a namespace of a few
- * devices with their identifiers, _STA and _CRS.  The kernel's memory
+ * devices with their identifiers, _STA, _CRS and _DSM.  The kernel's memory
  * mapping, the two interfaces' probes and the buffers' release, the chip's
  * start and the node's registration are fakes that keep what they were given.
  *
  * The expected values are the ones of the TCG ACPI Specification 1.4 (the
- * table's offsets, every field little endian) and of the driver's own
- * promises: what it refuses, and that a machine without a TPM says nothing.
+ * table's offsets, every field little endian; section 4.1, the _DSM of the
+ * ACPI start method) and of the driver's own promises: what it refuses, and
+ * that a machine without a TPM says nothing.
  *
  * Run by tests/tpm-acpi-host-test.sh.
  */
@@ -51,12 +52,31 @@
 /* The log's room. */
 #define FAKE_LOG_SIZE		4096U
 
+/* The _DSM of the ACPI start method: its arguments, the revision and the two functions. */
+#define DSM_ARGUMENTS		4U
+#define DSM_REVISION		0U
+#define DSM_QUERY		0U
+#define DSM_START		1U
+
 struct drv_acpi_object {
 	enum drv_acpi_type type;
 	const char *text;
 	uint64_t integer;
 	const struct drv_acpi_object *elements;
 	unsigned count;
+	const uint8_t *bytes;
+	size_t length;
+	int dynamic;		/* made by the fake, and given back by its release */
+};
+
+/* What one function of the _DSM answers: an error, nothing, or an integer or a buffer. */
+struct fake_answer {
+	int error;
+	int none;
+	enum drv_acpi_type type;
+	uint64_t integer;
+	uint8_t bytes[2];
+	size_t length;
 };
 
 struct drv_acpi_node {
@@ -84,6 +104,9 @@ struct fake {
 	unsigned nodes;
 
 	/* The answers of the fakes below. */
+	struct fake_answer query;
+	struct fake_answer start_answer;
+	int no_memory;
 	int map_error;
 	int probe_error;
 	int register_error;
@@ -111,6 +134,14 @@ struct fake {
 	uint64_t probe_page;
 	unsigned releases;
 	unsigned unmaps_at_release;
+	unsigned queries;
+	unsigned start_calls;
+	const struct drv_acpi_node *dsm_device;
+	const struct drv_acpi_node *probe_device;
+	volatile uint8_t *probe_registers;
+	volatile uint8_t *probe_control;
+	unsigned objects_made;
+	unsigned objects_released;
 	char log[FAKE_LOG_SIZE];
 	unsigned log_lines;
 };
@@ -189,6 +220,133 @@ drv_acpi_node_type(
 	return node->type;
 }
 
+/* A new object of the fake's, counted. */
+static struct drv_acpi_object *
+fake_object(
+	enum drv_acpi_type type)
+{
+	struct drv_acpi_object *object;
+
+	if (fake.no_memory)
+		return NULL;
+	object = calloc(1U, sizeof(*object));
+	object->type = type;
+	object->dynamic = 1;
+	fake.objects_made++;
+	return object;
+}
+
+struct drv_acpi_object *
+drv_acpi_object_integer_new(
+	uint64_t value)
+{
+	struct drv_acpi_object *object;
+
+	object = fake_object(DRV_ACPI_TYPE_INTEGER);
+	if (object != NULL)
+		object->integer = value;
+	return object;
+}
+
+struct drv_acpi_object *
+drv_acpi_object_buffer_new(
+	const void *bytes,
+	size_t length)
+{
+	struct drv_acpi_object *object;
+	uint8_t *copy;
+
+	object = fake_object(DRV_ACPI_TYPE_BUFFER);
+	if (object != NULL) {
+		copy = malloc(length == 0U ? 1U : length);
+		memcpy(copy, bytes, length);
+		object->bytes = copy;
+		object->length = length;
+	}
+	return object;
+}
+
+struct drv_acpi_object *
+drv_acpi_object_package_new(
+	uint32_t count)
+{
+	struct drv_acpi_object *object;
+
+	object = fake_object(DRV_ACPI_TYPE_PACKAGE);
+	if (object != NULL)
+		object->count = count;
+	return object;
+}
+
+const uint8_t *
+drv_acpi_object_buffer(
+	const struct drv_acpi_object *object,
+	size_t *length)
+{
+	if (object->type != DRV_ACPI_TYPE_BUFFER)
+		return NULL;
+	*length = object->length;
+	return object->bytes;
+}
+
+/* The _DSM of the ACPI start method: checks what it is asked and answers as the test says. */
+static int
+fake_dsm(
+	struct drv_acpi_node *scope,
+	struct drv_acpi_object **arguments,
+	unsigned argument_count,
+	struct drv_acpi_object **result)
+{
+	/* 6bbf6cab-5463-4714-b7cd-f0203c0368d4 in the order of an ACPI buffer. */
+	static const uint8_t uuid[16] = {
+		0xab, 0x6c, 0xbf, 0x6b, 0x63, 0x54, 0x14, 0x47,
+		0xb7, 0xcd, 0xf0, 0x20, 0x3c, 0x03, 0x68, 0xd4
+	};
+	const struct fake_answer *answer;
+	struct drv_acpi_object *object;
+	uint64_t function;
+
+	CHECK(argument_count == DSM_ARGUMENTS);
+	CHECK(arguments[0]->type == DRV_ACPI_TYPE_BUFFER);
+	CHECK(arguments[0]->length == sizeof(uuid));
+	CHECK(memcmp(arguments[0]->bytes, uuid, sizeof(uuid)) == 0);
+	CHECK(arguments[1]->type == DRV_ACPI_TYPE_INTEGER);
+	CHECK(arguments[1]->integer == DSM_REVISION);
+	CHECK(arguments[2]->type == DRV_ACPI_TYPE_INTEGER);
+	CHECK(arguments[3]->type == DRV_ACPI_TYPE_PACKAGE);
+	CHECK(arguments[3]->count == 0U);
+	fake.dsm_device = scope;
+
+	function = arguments[2]->integer;
+	if (function == DSM_QUERY) {
+		fake.queries++;
+		answer = &fake.query;
+	} else {
+		CHECK(function == DSM_START);
+		fake.start_calls++;
+		answer = &fake.start_answer;
+	}
+
+	if (answer->error != 0)
+		return answer->error;
+	if (answer->none) {
+		*result = NULL;
+		return 0;
+	}
+	object = fake_object(answer->type);
+	object->integer = answer->integer;
+	if (answer->type == DRV_ACPI_TYPE_BUFFER) {
+		uint8_t *copy;
+
+		copy = malloc(sizeof(answer->bytes));
+		memcpy(copy, answer->bytes, sizeof(answer->bytes));
+		object->bytes = copy;
+		object->length = answer->length;
+	}
+	*result = object;
+	return 0;
+}
+
 int
 drv_acpi_evaluate(
 	struct drv_acpi_node *scope,
@@ -199,8 +357,9 @@ drv_acpi_evaluate(
 {
 	const struct drv_acpi_object *found;
 
-	(void)arguments;
-	(void)argument_count;
+	if (strcmp(path, "_DSM") == 0)
+		return fake_dsm(scope, arguments, argument_count, result);
+
 	found = NULL;
 	if (strcmp(path, "_HID") == 0)
 		found = scope->hid;
@@ -273,7 +432,11 @@ void
 drv_acpi_object_release(
 	struct drv_acpi_object *object)
 {
-	(void)object;
+	if (object == NULL || !object->dynamic)
+		return;
+	fake.objects_released++;
+	free((void *)object->bytes);
+	free(object);
 }
 
 int
@@ -407,8 +570,9 @@ tpm_crb_probe(
 	fake.probe_interface = chip->interface;
 	fake.probe_start_method = chip->start_method;
 	fake.probe_page = page;
-	CHECK(chip->registers == fake_page);
-	CHECK(chip->control == fake_page + CONTROL_IN_PAGE);
+	fake.probe_device = chip->device;
+	fake.probe_registers = chip->registers;
+	fake.probe_control = chip->control;
 	return fake.probe_error;
 }
 
@@ -542,6 +706,10 @@ reset(
 {
 	memset(&fake, 0, sizeof(fake));
 	fake.start_state = SECURITY_STATE_READY;
+	fake.query.type = DRV_ACPI_TYPE_BUFFER;
+	fake.query.bytes[0] = 0x03U;
+	fake.query.length = 1U;
+	fake.start_answer.type = DRV_ACPI_TYPE_INTEGER;
 	make_table(table_first, size, control, start_method);
 	fake.table[0] = table_first;
 	fake.table_size[0] = size;
@@ -635,8 +803,6 @@ test_without_table(void)
 static void
 test_refused_tables(void)
 {
-	static const uint32_t command_buffer[2] = { 2U, 8U };
-	unsigned index;
 	int error;
 
 	reset(6U, 0U, 51U);
@@ -655,17 +821,6 @@ test_refused_tables(void)
 	CHECK(fake.log_lines == 2U);
 	CHECK(fake.maps == 0U);
 	check_nothing_kept();
-
-	for (index = 0U; index < 2U; index++) {
-		reset(command_buffer[index], 0xfed40040ULL, 52U);
-		add_device();
-		error = drv_tpm_acpi_attach();
-		CHECK(error == EOPNOTSUPP);
-		CHECK(strstr(fake.log, "not usable yet") != NULL);
-		CHECK(fake.log_lines == 2U);
-		CHECK(fake.maps == 0U);
-		check_nothing_kept();
-	}
 }
 
 /* The usual chip of a FIFO table. */
@@ -750,6 +905,10 @@ test_attach_command_buffer(void)
 	CHECK(fake.probe_interface == &tpm_crb_interface);
 	CHECK(fake.probe_start_method == 7U);
 	CHECK(fake.probe_page == FIFO_PAGE);
+	CHECK(fake.probe_registers == fake_page);
+	CHECK(fake.probe_control == fake_page + CONTROL_IN_PAGE);
+	CHECK(fake.probe_device == NULL);
+	CHECK(fake.queries == 0U);
 	CHECK(fake.starts == 1U);
 	CHECK(fake.registers == 1U);
 	CHECK(fake.releases == 0U);
@@ -829,6 +988,259 @@ test_attach_command_buffer(void)
 	CHECK(fake.unmaps_at_release == 0U);
 	CHECK(fake.unmaps == 1U);
 	CHECK(fake.allocations == fake.frees);
+}
+
+/* Checks that every object the driver made or was given went back. */
+static void
+check_objects(void)
+{
+	CHECK(fake.objects_made == fake.objects_released);
+}
+
+/* A chip started through the firmware method: 8 keeps the registers' page, 2 the control area alone. */
+static void
+test_attach_firmware(void)
+{
+	struct drv_acpi_node *node;
+	int error;
+
+	reset(8U, 0xfed40040ULL, 52U);
+	node = add_device();
+	error = drv_tpm_acpi_attach();
+	CHECK(error == 0);
+	CHECK(fake.queries == 1U);
+	CHECK(fake.start_calls == 0U);
+	CHECK(fake.dsm_device == node);
+	CHECK(strstr(fake.log, "tpm: start method 8 has not been tried on a machine\n") != NULL);
+	CHECK(fake.log_lines == 2U);
+	CHECK(fake.maps == 1U);
+	CHECK(fake.map_address == FIFO_PAGE);
+	CHECK(fake.map_size == 4096U);
+	CHECK(fake.map_attributes == KERN_DEVICE_UNCACHED);
+	CHECK(fake.probe_interface == &tpm_crb_interface);
+	CHECK(fake.probe_start_method == 8U);
+	CHECK(fake.probe_page == FIFO_PAGE);
+	CHECK(fake.probe_registers == fake_page);
+	CHECK(fake.probe_control == fake_page + CONTROL_IN_PAGE);
+	CHECK(fake.probe_device == node);
+	CHECK(fake.chip != NULL && fake.chip->device == node);
+	check_objects();
+	free(fake.chip);
+
+	reset(2U, 0xfed40040ULL, 52U);
+	node = add_device();
+	error = drv_tpm_acpi_attach();
+	CHECK(error == 0);
+	CHECK(fake.queries == 1U);
+	CHECK(strstr(fake.log, "tpm: start method 2 has not been tried on a machine\n") != NULL);
+	CHECK(fake.log_lines == 2U);
+	CHECK(fake.map_address == 0xfed40040ULL);
+	CHECK(fake.map_size == 0x30U);
+	CHECK(fake.map_attributes == KERN_DEVICE_UNCACHED);
+	CHECK(fake.probe_interface == &tpm_crb_interface);
+	CHECK(fake.probe_start_method == 2U);
+	CHECK(fake.probe_page == 0U);
+	CHECK(fake.probe_registers == NULL);
+	CHECK(fake.probe_control == fake_page);
+	CHECK(fake.probe_device == node);
+	CHECK(fake.unmaps == 0U);
+	check_objects();
+	free(fake.chip);
+
+	/* Any four-byte address will do for 2, and the area's end may be the range's. */
+	reset(2U, 0xfed44fd0ULL, 52U);
+	add_device();
+	error = drv_tpm_acpi_attach();
+	CHECK(error == 0);
+	CHECK(fake.map_address == 0xfed44fd0ULL);
+	free(fake.chip);
+
+	/* Past the device's memory by four bytes. */
+	reset(2U, 0xfed44fd4ULL, 52U);
+	add_device();
+	error = drv_tpm_acpi_attach();
+	CHECK(error == EINVAL);
+	CHECK(strstr(fake.log, "outside the device's memory") != NULL);
+	CHECK(fake.maps == 0U);
+	CHECK(fake.queries == 0U);
+	check_nothing_kept();
+}
+
+/* A table of 2 whose address cannot be a control area. */
+static void
+test_misplaced_alone(void)
+{
+	static const uint64_t misplaced[3] = { 0ULL, 0xfed40042ULL, 0xfed40041ULL };
+	unsigned index;
+	int error;
+
+	for (index = 0U; index < 3U; index++) {
+		reset(2U, misplaced[index], 52U);
+		add_device();
+		error = drv_tpm_acpi_attach();
+		CHECK(error == EOPNOTSUPP);
+		CHECK(strstr(fake.log, "is not where a chip with a command buffer has it") != NULL);
+		CHECK(fake.log_lines == 2U);
+		CHECK(fake.maps == 0U);
+		check_nothing_kept();
+	}
+}
+
+/* Without the firmware method there is nothing to start the chip with. */
+static void
+test_method_missing(void)
+{
+	static const uint32_t methods[2] = { 2U, 8U };
+	struct fake_answer answers[6];
+	char expected[96];
+	unsigned method;
+	unsigned index;
+	int error;
+
+	/* No buffer with the bit of function 1. */
+	memset(answers, 0, sizeof(answers));
+	answers[0].type = DRV_ACPI_TYPE_BUFFER;
+	answers[0].bytes[0] = 0x01U;
+	answers[0].length = 1U;
+	answers[1].type = DRV_ACPI_TYPE_BUFFER;
+	answers[1].bytes[0] = 0x03U;
+	answers[1].length = 0U;
+	answers[2].type = DRV_ACPI_TYPE_INTEGER;
+	answers[2].integer = 3U;
+	answers[3].error = ENOENT;
+	answers[4].none = 1;
+	answers[5].type = DRV_ACPI_TYPE_PACKAGE;
+
+	for (method = 0U; method < 2U; method++) {
+		(void)snprintf(expected, sizeof(expected), "tpm: start method %u needs a firmware method that is not there\n", methods[method]);
+
+		/* No device that could have the method. */
+		reset(methods[method], 0xfed40040ULL, 52U);
+		error = drv_tpm_acpi_attach();
+		CHECK(error == EOPNOTSUPP);
+		CHECK(strstr(fake.log, expected) != NULL);
+		CHECK(fake.log_lines == 2U);
+		CHECK(fake.queries == 0U);
+		CHECK(fake.maps == 0U);
+		check_nothing_kept();
+
+		for (index = 0U; index < 6U; index++) {
+			reset(methods[method], 0xfed40040ULL, 52U);
+			add_device();
+			fake.query = answers[index];
+			error = drv_tpm_acpi_attach();
+			CHECK(error == EOPNOTSUPP);
+			CHECK(strstr(fake.log, expected) != NULL);
+			CHECK(fake.log_lines == 2U);
+			CHECK(fake.maps == 0U);
+			check_objects();
+			check_nothing_kept();
+		}
+
+		/* The bit of function 1 alone is enough, and so is it with the query's. */
+		reset(methods[method], 0xfed40040ULL, 52U);
+		add_device();
+		fake.query.bytes[0] = 0x02U;
+		error = drv_tpm_acpi_attach();
+		CHECK(error == 0);
+		check_objects();
+		free(fake.chip);
+
+		/* The arguments cannot be made. */
+		reset(methods[method], 0xfed40040ULL, 52U);
+		add_device();
+		fake.no_memory = 1;
+		error = drv_tpm_acpi_attach();
+		CHECK(error == EOPNOTSUPP);
+		CHECK(fake.maps == 0U);
+		check_nothing_kept();
+	}
+}
+
+/* A chip with the firmware method that does not answer, or whose node cannot be registered. */
+static void
+test_firmware_failures(void)
+{
+	int error;
+
+	reset(8U, 0xfed40040ULL, 52U);
+	add_device();
+	fake.probe_error = EIO;
+	error = drv_tpm_acpi_attach();
+	CHECK(error == EIO);
+	CHECK(strstr(fake.log, "has not been tried") == NULL);
+	CHECK(fake.unmaps == 1U);
+	check_objects();
+	check_nothing_kept();
+
+	reset(2U, 0xfed40040ULL, 52U);
+	add_device();
+	fake.register_error = EEXIST;
+	error = drv_tpm_acpi_attach();
+	CHECK(error == EEXIST);
+	CHECK(fake.releases == 1U);
+	CHECK(fake.unmaps_at_release == 0U);
+	CHECK(fake.unmaps == 1U);
+	CHECK(fake.allocations == fake.frees);
+	CHECK(strstr(fake.log, "has not been tried") == NULL);
+	check_objects();
+}
+
+/* tpm_acpi_start(): function 1, and only an integer 0 is a success. */
+static void
+test_start(void)
+{
+	static const uint64_t refused[3] = { 1ULL, 2ULL, 0x100000000ULL };
+	struct drv_acpi_node device;
+	struct tpm_chip chip;
+	unsigned index;
+	int error;
+
+	memset(&device, 0, sizeof(device));
+	memset(&chip, 0, sizeof(chip));
+	chip.device = &device;
+	chip.start_method = TPM_START_ACPI;
+
+	reset(2U, 0U, 52U);
+	error = tpm_acpi_start(&chip);
+	CHECK(error == 0);
+	CHECK(fake.start_calls == 1U);
+	CHECK(fake.queries == 0U);
+	CHECK(fake.dsm_device == &device);
+	check_objects();
+
+	for (index = 0U; index < 3U; index++) {
+		reset(2U, 0U, 52U);
+		fake.start_answer.integer = refused[index];
+		error = tpm_acpi_start(&chip);
+		CHECK(error == EIO);
+		check_objects();
+	}
+
+	reset(2U, 0U, 52U);
+	fake.start_answer.type = DRV_ACPI_TYPE_BUFFER;
+	fake.start_answer.length = 1U;
+	error = tpm_acpi_start(&chip);
+	CHECK(error == EIO);
+	check_objects();
+
+	reset(2U, 0U, 52U);
+	fake.start_answer.error = ENOENT;
+	error = tpm_acpi_start(&chip);
+	CHECK(error == EIO);
+	check_objects();
+
+	reset(2U, 0U, 52U);
+	fake.start_answer.none = 1;
+	error = tpm_acpi_start(&chip);
+	CHECK(error == EIO);
+	check_objects();
+
+	reset(2U, 0U, 52U);
+	fake.no_memory = 1;
+	error = tpm_acpi_start(&chip);
+	CHECK(error == EIO);
+	CHECK(fake.start_calls == 0U);
 }
 
 /* Which device says whether the chip is there. */
@@ -1046,6 +1458,11 @@ main(void)
 	test_refused_tables();
 	test_attach();
 	test_attach_command_buffer();
+	test_attach_firmware();
+	test_misplaced_alone();
+	test_method_missing();
+	test_firmware_failures();
+	test_start();
 	test_devices();
 	test_resources();
 	test_failures_after_the_table();
