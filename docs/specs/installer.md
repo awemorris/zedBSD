@@ -148,8 +148,9 @@ through the helper. Each screen's Next is refused as follows.
 | Free space (only for a free space) | the free space and the size used of it, partitions marked for deletion; nothing is written | see **Free space** below |
 | Install | items, the default packages and firmware licences | the root is too small, or Firmware is on without accepting its licences |
 | User | name, display name, automatic login, hostname | a field breaks its rule |
-| PIN | the PIN, typed twice with a keypad | always: OK, the arrow or Enter ends a typing and goes on |
-| Password | the user's password, typed twice | the password is empty or breaks its rule, or the two differ |
+| PIN | the PIN or the Secure PIN, typed twice with a keypad | always: OK, the arrow or Enter ends a typing and goes on |
+| Password | the user's password, typed twice; with a Secure PIN also no password | a password is wanted, and it is empty or breaks its rule, or the two differ |
+| Recovery code (only without a password) | the code to write down (**I Wrote It Down** is Next) | never |
 | Confirm | the whole plan | with the whole disk, the erase box is not ticked; with a free space, the size no longer holds, or partitions are marked for deletion and the box is not ticked |
 | Progress, Failure, Finished | steps and bytes; the failing step and what the target now holds (Start over or Close); how to start the installed system | |
 
@@ -233,13 +234,36 @@ Rules the screens apply (the helper checks them again, section 4.3):
   the computer's keyboard types into it. A first typing that is not four to six
   digits is refused, and a second typing that differs from the first starts
   both again. Back from the Password screen also starts the PIN again.
-- **Password.** Non-empty and typed twice; it serves SSH, the text screen and
-  the times when the PIN cannot be used. No password is asked for root: the
+- **Secure PIN.** A PIN that the computer's security chip protects. It is
+  offered in place of the PIN when the machine has `/dev/security0` and the
+  disk chosen is not removable; this is decided again at each Next of the User
+  screen. **Use a PIN Instead**, under the keypad, goes back to the plain PIN.
+  After the second typing the installer (not the helper) runs
+  `/usr/sbin/passkey`, writes it `make-line`, the login name, the key's
+  iteration count and the PIN, closes its input and reads one line:
+  `ok line=LINE` (the account's `tpm` line) or `fail WORD`. While it answers,
+  the field and the keypad are faded and Back is closed. On a line the
+  Password screen follows. On a failure, or an answer that never comes, the
+  plain PIN is asked for on the same screen, with the reason above the keypad.
+  The line is kept until Install is sent; neither it nor the PIN is logged.
+- **Password.** With the PIN, non-empty and typed twice; it serves SSH, the
+  text screen and the times when the PIN cannot be used. With a Secure PIN the
+  screen offers **Go without a password**, chosen at first, and **Choose a
+  password**, which shows the two fields. Without a password, SSH and the text
+  screen take none for the account, and a recovery code follows: twenty
+  characters in five groups of four, made when the screen is first shown, shown
+  again unchanged while the Secure PIN stands, and made anew with a new one. It
+  is the way in when the security chip stops working; it is put in no file and
+  not in the clipboard. No password is asked for root: the
   installed system's root has no usable password, so the system is administered
   with `sudo`. A system configured without `sudo` needs another means of
   administration, and the installer then gives root the user's password (4.4).
-  The Confirm screen says how the user signs in, and whether root is locked or
-  has the user's password (by whether a `setid` record of the index names sudo).
+  The Confirm screen says how the user signs in (a PIN and a password, a
+  Secure PIN and a password, or a Secure PIN without one), and whether root is
+  locked or has the user's password (by whether a `setid` record of the index
+  names sudo; a root without sudo and without a password stays locked). Once
+  Install is sent, the screens keep no copy of the PIN, the password, the line
+  or the recovery code.
 
 Text is translated through the `installer` domain and follows the desktop's
 language.
