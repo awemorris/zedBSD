@@ -4654,7 +4654,10 @@ prelude_reset_form(
 	vm_value *result)
 {
 	struct dom_element *form;
+	struct bind_window *window;
 	int canceled;
+	int before;
+	int status;
 
 	UNUSED_PARAMETER(this_value);
 
@@ -4662,7 +4665,16 @@ prelude_reset_form(
 	form = prelude_form_argument(js_argument(args, count, 0));
 	if (form == NULL)
 		return vm_throw_type_error(realm, "resetForm: parameter 1 is not a form.");
-	return bind_reset_form(bind_window_of(realm), form, &canceled);
+
+	/* The form's custom elements are told before the call returns (in the window of the form's document). */
+	window = form->node.document->view;
+	if (window == NULL)
+		return 0;
+	before = window->reset_called;
+	window->reset_called = 1;
+	status = bind_reset_form(window, form, &canceled);
+	window->reset_called = before;
+	return status;
 }
 
 /*
