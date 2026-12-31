@@ -17,6 +17,7 @@
 		media_writer_*;
 		media_codec_load;
 		media_codec_reason;
+		media_codec_hardware;
 		media_decoder_*;
 		media_frame_*;
 		media_encoder_*;
