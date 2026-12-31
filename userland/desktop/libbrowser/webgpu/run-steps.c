@@ -88,6 +88,8 @@ webgpu_run_submit(
 			error = run_step(run, &bound, steps, step);
 		}
 	}
+
+	/* A lost device sends nothing more. */
 	if (error == EIO)
 		return EIO;
 
@@ -95,6 +97,8 @@ webgpu_run_submit(
 	sent = webgpu_run_send(run);
 	if (sent != 0)
 		return sent;
+
+	/* The command that failed is told after what runs is sent. */
 	if (error != 0)
 		return error;
 

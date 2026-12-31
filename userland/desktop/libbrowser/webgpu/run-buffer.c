@@ -231,6 +231,7 @@ run_write(
 	if (error != 0)
 		return error;
 
+	/* The zeros and barriers, without zeros for a buffer written whole. */
 	if (offset == 0 && size >= buffer->size)
 		run->overwritten = &buffer->object;
 	error = webgpu_run_enter(run, run->scope);

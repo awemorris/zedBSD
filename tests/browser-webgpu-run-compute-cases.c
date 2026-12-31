@@ -80,6 +80,7 @@ static unsigned done(enum webgpu_error *kind);
 static void expect_done(const char *what);
 static int read_buffer(struct webgpu_client_buffer *buffer, void *bytes);
 static struct webgpu_compute_pipeline *increment_pipeline(void);
+static int close_enough(float got, float wanted);
 static void test_line(void);
 static void test_matrix(void);
 static void test_prefix(void);
@@ -581,6 +582,23 @@ read_buffer(
 	return 1;
 }
 
+/* Tells whether a product is within one part in ten thousand of the CPU's. */
+static int
+close_enough(
+	float got,
+	float wanted)
+{
+	float off;
+	float scale;
+
+	off = fabsf(got - wanted);
+	scale = fmaxf(1.0F, fabsf(wanted));
+	if (off > 1e-4F * scale)
+		return 0;
+
+	return 1;
+}
+
 /* A pipeline that adds one to the first word of its buffer. */
 static struct webgpu_compute_pipeline *
 increment_pipeline(void)
@@ -613,8 +631,10 @@ test_line(void)
 	uint32_t index;
 	uint32_t wrong;
 	int read;
+	int ready;
 
-	if (!page_begin("https://line.example"))
+	ready = page_begin("https://line.example");
+	if (!ready)
 		return;
 	values = malloc(LINE_COUNT * sizeof(*values));
 	results = malloc(LINE_COUNT * sizeof(*results));
@@ -681,9 +701,12 @@ test_matrix(void)
 	uint32_t k;
 	uint32_t wrong;
 	uint64_t bytes;
+	int close;
 	int read;
+	int ready;
 
-	if (!page_begin("https://matrix.example"))
+	ready = page_begin("https://matrix.example");
+	if (!ready)
 		return;
 	bytes = (uint64_t)SIDE * SIDE * sizeof(float);
 	left = malloc((size_t)bytes);
@@ -724,7 +747,8 @@ test_matrix(void)
 			sum = 0.0F;
 			for (k = 0; k < SIDE; k++)
 				sum += left[row * SIDE + k] * right[k * SIDE + column];
-			if (fabsf(product[row * SIDE + column] - sum) > 1e-4F * fmaxf(1.0F, fabsf(sum)))
+			close = close_enough(product[row * SIDE + column], sum);
+			if (!close)
 				wrong++;
 		}
 	}
@@ -770,8 +794,10 @@ test_prefix(void)
 	uint32_t index;
 	uint32_t wrong;
 	int read;
+	int ready;
 
-	if (!page_begin("https://prefix.example"))
+	ready = page_begin("https://prefix.example");
+	if (!ready)
 		return;
 	bytes = (uint64_t)PREFIX_COUNT * sizeof(uint32_t);
 	values = malloc((size_t)bytes);
@@ -878,8 +904,10 @@ test_order(void)
 	uint32_t index;
 	uint32_t wrong;
 	int read;
+	int ready;
 
-	if (!page_begin("https://order.example"))
+	ready = page_begin("https://order.example");
+	if (!ready)
 		return;
 	p = make_buffer(64, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_UNIFORM | WEBGPU_BUFFER_COPY_SRC);
 	q = make_buffer(64, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
@@ -987,8 +1015,10 @@ test_zeros(void)
 	uint32_t wrong;
 	uint32_t wanted;
 	int read;
+	int ready;
 
-	if (!page_begin("https://zeros.example"))
+	ready = page_begin("https://zeros.example");
+	if (!ready)
 		return;
 	bytes = (uint64_t)ZERO_WORDS * sizeof(uint32_t);
 	pattern = malloc((size_t)bytes);
@@ -1056,7 +1086,10 @@ test_zeros(void)
 		if (index >= 16U && index < 24U)
 			wanted = words[index - 16U];
 		wrong += results[ZERO_WORDS + index] != wanted;
-		wrong += results[ZERO_WORDS * 2U + index] != (index == 1U ? 5U : 0U);
+		wanted = 0;
+		if (index == 1U)
+			wanted = 5U;
+		wrong += results[ZERO_WORDS * 2U + index] != wanted;
 		wrong += results[ZERO_WORDS * 3U + index] != 0;
 		wanted = 0;
 		if (index >= 8U && index < 16U)
@@ -1100,8 +1133,10 @@ test_offsets(void)
 	uint32_t index;
 	uint32_t wrong;
 	int read;
+	int ready;
 
-	if (!page_begin("https://offsets.example"))
+	ready = page_begin("https://offsets.example");
+	if (!ready)
 		return;
 	uniforms[0] = make_buffer(1024, WEBGPU_BUFFER_UNIFORM | WEBGPU_BUFFER_COPY_DST);
 	uniforms[1] = make_buffer(1024, WEBGPU_BUFFER_UNIFORM | WEBGPU_BUFFER_COPY_DST);
@@ -1189,8 +1224,10 @@ test_overrides(void)
 	uint32_t wrong;
 	uint32_t wanted;
 	int read;
+	int ready;
 
-	if (!page_begin("https://overrides.example"))
+	ready = page_begin("https://overrides.example");
+	if (!ready)
 		return;
 	outs[0] = make_buffer(1024, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
 	outs[1] = make_buffer(1024, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
@@ -1248,8 +1285,10 @@ test_indirect(void)
 	uint32_t result;
 	unsigned errors;
 	int read;
+	int ready;
 
-	if (!page_begin("https://indirect.example"))
+	ready = page_begin("https://indirect.example");
+	if (!ready)
 		return;
 	v = make_buffer(4, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
 	grid = make_buffer(12, WEBGPU_BUFFER_INDIRECT | WEBGPU_BUFFER_COPY_DST);
@@ -1307,13 +1346,17 @@ test_destroyed(void)
 	struct webgpu_compute_pipeline *other;
 	struct webgpu_group *group;
 	struct webgpu_group *other_group;
+	struct webgpu_compute_pipeline *pipelines[2];
+	struct webgpu_group *groups[2];
 	struct webgpu_encoder *encoder;
 	struct webgpu_compute_pass *pass;
 	enum webgpu_error kind;
 	unsigned errors;
 	uint32_t index;
+	int ready;
 
-	if (!page_begin("https://destroyed.example"))
+	ready = page_begin("https://destroyed.example");
+	if (!ready)
 		return;
 	v = make_buffer(16, WEBGPU_BUFFER_STORAGE);
 	pipeline = increment_pipeline();
@@ -1331,11 +1374,15 @@ test_destroyed(void)
 	expect_done("the dispatch before the destroy runs");
 
 	webgpu_client_buffer_destroy(client, v, NULL);
+	pipelines[0] = pipeline;
+	pipelines[1] = other;
+	groups[0] = group;
+	groups[1] = other_group;
 	for (index = 0; index < 2U; index++) {
 		encoder = make_encoder();
 		pass = begin_pass(encoder);
-		set_pipeline(pass, index == 0 ? pipeline : other);
-		set_group(pass, 0, index == 0 ? group : other_group, NULL, 0);
+		set_pipeline(pass, pipelines[index]);
+		set_group(pass, 0, groups[index], NULL, 0);
 		dispatch(pass, 1, 1);
 		end_pass(pass);
 		submit(encoder);
@@ -1359,8 +1406,10 @@ test_many(void)
 	uint32_t result;
 	uint32_t index;
 	int read;
+	int ready;
 
-	if (!page_begin("https://many.example"))
+	ready = page_begin("https://many.example");
+	if (!ready)
 		return;
 	v = make_buffer(4, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
 	back = make_buffer(4, WEBGPU_BUFFER_MAP_READ | WEBGPU_BUFFER_COPY_DST);
