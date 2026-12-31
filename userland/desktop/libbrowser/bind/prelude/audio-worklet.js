@@ -103,8 +103,8 @@
     var made = { __proto__: null, name: '', initial: 0, least: -WORKLET_MOST, most: WORKLET_MOST, rate: 'a-rate' }, member, text;
     if (value !== undefined && value !== null && typeof value !== 'object' && typeof value !== 'function')
       throw new SAFE_TYPE_ERROR(told + "The provided value is not of type 'AudioParamDescriptor'.");
-    if (value === undefined || value === null) value = null;
-    if (value !== null) {
+    member = undefined;
+    if (value !== undefined && value !== null) {
       member = value.automationRate;
       if (member !== undefined) {
         text = `${member}`;
@@ -119,8 +119,6 @@
       member = value.minValue;
       if (member !== undefined) made.least = workletFloat(member, told);
       member = value.name;
-    } else {
-      member = undefined;
     }
     if (member === undefined) throw new SAFE_TYPE_ERROR(told + "Failed to read the 'name' property from 'AudioParamDescriptor': Required member is undefined.");
     made.name = `${member}`;

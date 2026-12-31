@@ -1805,6 +1805,8 @@ done:
 	free(channels);
 	free(numbers);
 	free(given);
+
+	/* Succeeded or not: our own memory is let go, and the status tells which. */
 	return status;
 }
 
