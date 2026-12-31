@@ -59,6 +59,7 @@ static void (*const host_cases[])(void) = {
 	emit_flow_cases,
 	emit_sync_cases,
 	emit_sample_cases,
+	emit_texel_cases,
 	emit_override_cases
 };
 

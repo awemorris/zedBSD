@@ -71,12 +71,12 @@ struct wgsl_path {
 #define WGSL_EFFECT_SAMPLE	0x04U	/* it reads a texture */
 #define WGSL_EFFECT_BARRIER	0x08U	/* it, or a function it calls, waits for the workgroup */
 
-/* One variable for a picture: a texture with a sampler, or alone (emit-sample.c). */
+/* One variable for a picture: a texture with a sampler, or alone, or a storage texture (emit-sample.c). */
 struct wgsl_picture {
 	uint32_t texture;	/* the VAR node */
 	uint32_t sampler;	/* the VAR node, or 0 */
 	uint32_t variable;	/* its OpVariable */
-	uint32_t sampled;	/* the type of the sampled image */
+	uint32_t sampled;	/* the type of the sampled image, or 0 for a storage texture */
 	uint32_t image;		/* the type of the image */
 };
 
@@ -172,6 +172,10 @@ struct wgsl_emitter {
 	struct wgsl_picture *pictures;
 	uint32_t picture_count;
 
+	/* Whether the capabilities of 1D storage images and of the further storage formats are declared. */
+	unsigned image_1d;
+	unsigned extended_formats;
+
 	/* The workgroup's size of a compute shader, all 0 for the other stages. */
 	uint32_t size[3];
 
@@ -241,15 +245,24 @@ void wgsl_emit_store(struct wgsl_emitter *emitter, const struct wgsl_path *path,
 /* The buffers and the workgroup variables (emit-resource.c). */
 void wgsl_emit_resources(struct wgsl_emitter *emitter);
 
-/* The variables of the textures, and the picture of a texture with a sampler; with 0, any one of the texture (emit-sample.c). */
+/*
+ * The variables of the textures, the picture of a texture with a sampler (with
+ * 0, any one of the texture), a picture's image and a capability declared once
+ * (emit-sample.c).
+ */
 void wgsl_emit_pictures(struct wgsl_emitter *emitter);
 const struct wgsl_picture *wgsl_emit_picture(struct wgsl_emitter *emitter, uint32_t texture, uint32_t sampler);
+uint32_t wgsl_emit_image(struct wgsl_emitter *emitter, const struct wgsl_picture *picture);
+void wgsl_emit_capability(struct wgsl_emitter *emitter, uint32_t capability, unsigned *declared);
 
 /* The functions that take a sampler: the arguments are not written yet, for some are handles (emit-sample.c). */
 uint32_t wgsl_emit_sample(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
 
 /* The coordinates of a sample or a load with the layer after them (emit-sample.c). */
 uint32_t wgsl_emit_coordinates(struct wgsl_emitter *emitter, uint32_t coordinates, uint32_t layer, uint32_t type);
+
+/* textureLoad, textureStore and the questions about a texture, their arguments not written yet (emit-texel.c). */
+uint32_t wgsl_emit_texel(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
 
 /* The inputs, the outputs and the entry point (emit-stage.c). */
 void wgsl_emit_inputs(struct wgsl_emitter *emitter);
@@ -282,6 +295,9 @@ uint32_t wgsl_emit_call(struct wgsl_emitter *emitter, uint32_t node);
 uint32_t wgsl_emit_body(struct wgsl_emitter *emitter, uint32_t function);
 void wgsl_emit_variable(struct wgsl_emitter *emitter, uint32_t node);
 void wgsl_emit_privates(struct wgsl_emitter *emitter);
+
+/* The module variable a texture or a sampler argument is (emit-call.c). */
+uint32_t wgsl_emit_handle(struct wgsl_emitter *emitter, uint32_t node);
 
 /*
  * The loops, the switches, the ways out of them, discard and the writes it
