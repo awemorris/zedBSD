@@ -514,6 +514,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
+	$(LIBBROWSER_DIR)/storage/indexed-session.c \
 	$(LIBBROWSER_DIR)/storage/indexed-door.c \
 	$(LIBBROWSER_DIR)/storage/indexed-read.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
