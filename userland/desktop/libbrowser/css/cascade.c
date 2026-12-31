@@ -1774,6 +1774,7 @@ static void cascade_custom_name_put(struct cascade_custom_name *names, size_t ma
 static const struct css_custom *cascade_custom_name_find(const struct cascade_custom_name *names, size_t mask, const struct vm_string *atom);
 static size_t cascade_custom_name_place(const struct vm_string *atom, size_t mask);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
+static int cascade_custom_end(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct css_property_rule *rule, struct vm_string *name, const struct css_declaration *declaration, const struct css_token **tokens, size_t *count);
 static int cascade_registry_add(struct css_engine *engine);
 static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
 static int cascade_trees_make(struct css_engine *engine);
@@ -35482,8 +35483,62 @@ cascade_mixed_token(
 }
 
 /*
+ * Gives the tokens an end of a registered custom property's mix has: the element's own value for an end without a keyframe (a
+ * declaration NULL), the keyframe's own tokens, or the value a CSS-wide keyword stands for (initial: the registration's initial
+ * value; inherit: the parent's computed value; unset: the parent's when the property is inherited, else the initial value).  A
+ * property with no such value has the initial one.  Returns 0 when there is no value at all.
+ */
+static int
+cascade_custom_end(
+	struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_style *parent,
+	const struct css_property_rule *rule,
+	struct vm_string *name,
+	const struct css_declaration *declaration,
+	const struct css_token **tokens,
+	size_t *count)
+{
+	const struct css_custom *node;
+	int keyword;
+
+	/* An end without a keyframe is the element's own value. */
+	node = NULL;
+	if (declaration == NULL) {
+		node = cascade_custom_first(engine, style->custom, name);
+	} else {
+		/* A keyframe's value is taken as written, unless it is a keyword. */
+		keyword = cascade_custom_keyword(declaration->raw, declaration->raw_count);
+		if (keyword == 0) {
+			*tokens = declaration->raw;
+			*count = declaration->raw_count;
+			return 1;
+		}
+
+		/* inherit, and unset of an inherited property, take the parent's computed value. */
+		if (parent != NULL && (keyword == 2 || (keyword == 3 && rule->inherits)))
+			node = cascade_custom_first(engine, parent->custom, name);
+	}
+
+	/* Without such a value, the property has the registration's initial one. */
+	if (node == NULL || node->invalid) {
+		if (rule->initial == NULL || rule->initial_count == 0)
+			return 0;
+		*tokens = rule->initial;
+		*count = rule->initial_count;
+		return 1;
+	}
+
+	/* Succeeded: the node's tokens. */
+	*tokens = node->tokens;
+	*count = node->count;
+	return 1;
+}
+
+/*
  * Mixes two values of a registered custom property at a share (a value NULL is the element's own, the one its list had before the
- * animations), into the declaration of the place given (anim_mixed); 0 when the syntax or the values do not mix.  The mixed numbers
+ * animations; cascade_custom_end gives each end's tokens, and currentcolor is the style's color), into the declaration of the
+ * place given (anim_mixed); 0 when the syntax or the values do not mix.  The mixed numbers
  * are rounded (lengths to 1/64 pixel, other numbers to 1/1000), so that an animation that runs on gives no more than so many values:
  * each is kept as a custom property node for as long as the engine lives.
  */
@@ -35491,6 +35546,7 @@ static int
 cascade_custom_mix(
 	struct css_engine *engine,
 	const struct css_style *style,
+	const struct css_style *parent,
 	const struct css_property_rule *rule,
 	struct vm_string *name,
 	const struct css_declaration *from,
@@ -35498,7 +35554,6 @@ cascade_custom_mix(
 	float share,
 	int slot)
 {
-	const struct css_custom *own;
 	const struct css_token *ends[2];
 	struct css_token computed[2][CSS_CUSTOM_COMPUTED_TOKENS];
 	struct css_custom_metrics metrics;
@@ -35514,6 +35569,7 @@ cascade_custom_mix(
 	int percents[2];
 	int end;
 	int type;
+	int found;
 	size_t count;
 
 	/* Only color and numeric/unit syntaxes support interpolation; discrete syntaxes fall back to keyframe flip. */
@@ -35521,24 +35577,10 @@ cascade_custom_mix(
 		return 0;
 
 	/* The two values, the element's own for an end without a keyframe. */
-	own = cascade_custom_first(engine, style->custom, name);
-	ends[0] = from != NULL ? from->raw : NULL;
-	counts[0] = from != NULL ? from->raw_count : 0;
-	ends[1] = to != NULL ? to->raw : NULL;
-	counts[1] = to != NULL ? to->raw_count : 0;
 	for (end = 0; end < 2; end++) {
-		if ((end == 0 ? from : to) != NULL)
-			continue;
-		if (own == NULL || own->invalid) {
-			if (rule->initial != NULL && rule->initial_count != 0) {
-				ends[end] = rule->initial;
-				counts[end] = rule->initial_count;
-				continue;
-			}
+		found = cascade_custom_end(engine, style, parent, rule, name, end == 0 ? from : to, &ends[end], &counts[end]);
+		if (!found)
 			return 0;
-		}
-		ends[end] = own->tokens;
-		counts[end] = own->count;
 	}
 
 	/* Prepares output pointers without modifying the slot until mixing is guaranteed to succeed. */
@@ -35549,8 +35591,10 @@ cascade_custom_mix(
 	/* A color: rgb(r, g, b), or rgba() with its alpha. */
 	if (rule->syntax == CSS_SYNTAX_COLOR) {
 		for (end = 0; end < 2; end++) {
-			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0 || colors[end] == CSS_CURRENT_COLOR)
+			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0)
 				return 0;
+			if (colors[end] == CSS_CURRENT_COLOR)
+				colors[end] = style->color;
 		}
 		memset(out, 0, sizeof(*out));
 		out->property = CSS_PROP_CUSTOM;
@@ -35632,6 +35676,7 @@ static void
 cascade_animation_customs(
 	struct css_engine *engine,
 	const struct css_style *style,
+	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
 	const struct css_animation *animation,
 	float progress)
@@ -35737,7 +35782,7 @@ cascade_animation_customs(
 				registered = cascade_registration_find(engine, declaration->custom_name);
 			mixed = 0;
 			if (registered != NULL)
-				mixed = cascade_custom_mix(engine, style, registered, declaration->custom_name, from_decl, to_decl, share, slot);
+				mixed = cascade_custom_mix(engine, style, parent, registered, declaration->custom_name, from_decl, to_decl, share, slot);
 			if (mixed) {
 				if (slot == engine->work.anim_custom_count)
 					engine->work.anim_custom_count++;
@@ -36343,16 +36388,11 @@ cascade_animation(
 		got[index] = cascade_animation_one(engine, element, pseudo, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
 	}
 
-	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
-	if (!engine->work.anim_custom_again && !engine->work.visited_pass) {
-		for (index = 0; index < total; index++) {
-			if (!got[index])
-				continue;
-			cascade_animation_customs(engine, style, given[index], &animations[index], progress[index]);
-		}
-	}
-
-	/* The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with. */
+	/*
+	 * The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with.
+	 * Between the two, the custom properties they show are noted, which the cascade is computed again with (not in the pass of a
+	 * link's visited color, which keeps the ordinary ones).
+	 */
 	others = NULL;
 	failed = 0;
 	for (pass = 0; !failed && pass < 2; pass++) {
@@ -36366,6 +36406,15 @@ cascade_animation(
 				break;
 			}
 			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, &anim_layers, progress[index], pass == 0);
+		}
+
+		/* The custom properties, once the color is the one the animations end with. */
+		if (pass != 0 || engine->work.anim_custom_again || engine->work.visited_pass)
+			continue;
+		for (index = 0; index < total; index++) {
+			if (!got[index])
+				continue;
+			cascade_animation_customs(engine, style, parent, given[index], &animations[index], progress[index]);
 		}
 	}
 	free(others);
