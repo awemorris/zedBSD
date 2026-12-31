@@ -28,9 +28,9 @@
 #include <string.h>
 
 /*
- * Whether the environment asks for the object: -1 until it is first asked,
- * then 0 or 1 for the life of the program.  Any thread may be the first to
- * ask, so it is read and written through portable_atomic.
+ * Whether scripts see the object: -1 until it is first asked, then 0 or 1
+ * for the life of the program.  Any thread may be the first to ask, so it is
+ * read and written through portable_atomic.
  */
 static int api_wanted = -1;
 
@@ -38,8 +38,8 @@ static int api_make_space(struct vm_realm *realm, vm_value *value);
 static int api_store_prototype(struct vm_realm *realm, int which, const char *tag);
 
 /*
- * Tells whether the environment variable BROWSER_WASM is 1, which alone
- * shows the WebAssembly object to scripts.  The environment is read at the
+ * Tells whether scripts see the WebAssembly object: they do, unless the
+ * environment variable BROWSER_WASM is 0.  The environment is read at the
  * first call.
  */
 int
@@ -55,14 +55,14 @@ wasm_api_wanted(
 	if (wanted >= 0)
 		return wanted;
 
-	/* Only the value 1 asks for it. */
-	wanted = 0;
+	/* Only the value 0 hides it. */
+	wanted = 1;
 	text = getenv("BROWSER_WASM");
 	if (text != NULL) {
-		/* Compares the value with the one that shows the object. */
-		differs = strcmp(text, "1");
+		/* Compares the value with the one that hides the object. */
+		differs = strcmp(text, "0");
 		if (differs == 0)
-			wanted = 1;
+			wanted = 0;
 	}
 
 	/* Keeps the answer. */

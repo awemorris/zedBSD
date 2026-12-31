@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 //
-// WebAssembly.Global, run by "browser --js" with BROWSER_WASM=1.  Each check
+// WebAssembly.Global, run by "browser --js".  Each check
 // prints "ok GROUP name" or "not ok GROUP name why"; the last line is "DONE".
 // The groups 14 to 25 are the rules of the constructor, value and valueOf;
 // "share", "during", "reenter", "keep" and "subclass" are what a page does with
