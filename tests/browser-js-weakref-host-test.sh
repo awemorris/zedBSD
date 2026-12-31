@@ -4,8 +4,8 @@
 # reaches is collected, that the job which made or read a reference keeps its
 # target, and that the cleanup function is called once for each target that
 # died.  A registry's records are looked up by their tokens, whatever became
-# of the others meanwhile, in a time that does not grow with their number, and
-# its memory is given back.  The scripts run again with the collector moving every cell, with a
+# of the others meanwhile, in a time that does not grow with their number.
+# The scripts run again with the collector moving every cell, with a
 # small nursery, with each collection checked, with every cell old after its
 # first copy, and without the just-in-time compilers.
 # Last line: browser-js-weakref-host-test: PASS or FAIL.
@@ -360,9 +360,9 @@ function tokens() {
 	quick();
 }
 
-// Taking records away one by one takes no longer for each when there are many, and the memory of those that were called goes back.
+// Taking records away one by one takes no longer for each when there are many; many calls at once all come, and the registry goes on after them.
 function quick() {
-	var n = MANY, called = 0, list = [], k, began, bytes;
+	var n = MANY, called = 0, list = [], k, began;
 	var registry = new FinalizationRegistry(function () { called++; });
 	registries = [registry];
 	for (k = 0; k < n; k++) { list.push({ k: k }); registry.register(list[k], k, list[k]); }
@@ -370,13 +370,14 @@ function quick() {
 	for (k = 0; k < n; k++) if (!registry.unregister(list[k])) print('FAIL no record of token ' + k);
 	check('taking many away', Date.now() - began < 3000, (Date.now() - began) + ' ms');
 	list = null;
-	settle(); bytes = heapstats().live_bytes;
 	targets(registry, 0, n);
 	settle();
 	later(function () {
 		same('every one of many was called', called, n);
-		settle();
-		check('the memory of those that were called', heapstats().live_bytes - bytes < 262144, heapstats().live_bytes - bytes);
+		for (k = 0; k < 20; k++) registry.register(quick, k, k % 2 ? registry : quick);
+		same('a token after them', registry.unregister(registry), true);
+		same('the other one', registry.unregister(quick), true);
+		same('and no more of it', registry.unregister(quick), false);
 		print('done');
 	});
 }

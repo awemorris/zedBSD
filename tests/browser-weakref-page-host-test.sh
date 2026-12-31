@@ -191,30 +191,33 @@ HTML
 
 # A page that drops its targets in a timer and does nothing more: the collection of the idle view that finds them dead
 # may be one that is reported as none, and the calls are due from then on all the same.  Which one it is depends on
-# the collections before it, so on the number of steps.  Targets that no collection found dead have no calls.
+# the collections before it, so on the number of steps.  The timer at the end has the round that would make the calls
+# in any case, so they are late when they come with it; targets that no collection found dead have none.
 cat > "$work/drop.html" <<'HTML'
 <!DOCTYPE html><title>drop</title><body><script src="common.js"></script><script>
-var called = false, list = [], refs = [], steps = 0, k;
+var last = 3500, began = 0, called = false, list = [], steps = 0, k, first;
 var registry = new FinalizationRegistry(function () {
+	var took = performance.now() - began;
 	if (called) return;
 	called = true;
-	console.log(list ? 'FAIL a target the script holds' : 'called');
+	if (list) console.log('FAIL a target the script holds');
+	console.log(took < last / 2 ? 'called' : 'FAIL the calls waited for the timer, ' + Math.round(took) + ' ms');
 	console.log('done');
 });
 for (k = 0; k < 50; k++) { list.push({ number: k }); registry.register(list[k], k); }
+first = new WeakRef(list[0]);
 function step() {
 	churn(100);
 	if (++steps < STEPS) { setTimeout(step, 20); return; }
-	setTimeout(function () { list = null; }, 300);
-	setTimeout(function () {
-		if (called) return;
-		called = true;
-		console.log(first.deref() ? 'none died' : 'FAIL the calls waited for a timer');
-		console.log('done');
-	}, 3300);
+	setTimeout(function () { list = null; began = performance.now(); }, 300);
 }
-var first = new WeakRef(list[0]);
 setTimeout(step, 20);
+setTimeout(function () {
+	if (called) return;
+	called = true;
+	console.log(first.deref() ? 'none died' : 'FAIL no call for the dead');
+	console.log('done');
+}, last);
 </script>
 HTML
 
