@@ -7,10 +7,12 @@
 
 /*
  * The WebGL context (WebGLRenderingContext) of a canvas element, as the rest
- * of libbrowser's bindings see it.  webgl.c and webgl-call.c are the context;
- * webgl-none.c answers every call of this header in a build that has no
- * WebGL (the Windows port and the host tests that link the engine's objects
- * alone).  This header names no EGL or OpenGL ES.
+ * of libbrowser's bindings see it.  webgl.c is the context, webgl-call.c the
+ * conversion of a page's arguments, webgl-state.c, webgl-buffer.c,
+ * webgl-program.c and webgl-uniform.c its operations and webgl-object.c the
+ * page's objects; webgl-none.c answers every call of this header in a build
+ * that has no WebGL (the Windows port and the host tests that link the
+ * engine's objects alone).  This header names no EGL or OpenGL ES.
  */
 
 #ifndef KEILAND_BROWSER_BIND_WEBGL_H
