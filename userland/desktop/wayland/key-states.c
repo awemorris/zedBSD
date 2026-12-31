@@ -88,7 +88,7 @@ static const struct state_row state_rows[KWL_KEY_STATE_COUNT] = {
 /* A NOTICE's text and its other wording, in the order of enum kwl_key_notice. */
 static const char *const notice_texts[KWL_KEY_NOTICE_COUNT][2] = {
 	{ "This key is locked after too many wrong PINs. It must be reset, which erases its registrations.", NULL },
-	{ "This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.",
+	{ "This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.",
 	  "This site needs a key with a PIN, and this key has none. Set one with \"fidoctl set-pin\"." },
 	{ "This key wants a new PIN before it can be used.", NULL },
 	{ "This key cannot be used for this request.", NULL },

@@ -35,6 +35,7 @@
 
 #include "kwl.h"
 #include "compose.h"
+#include "confirm-ask.h"
 #include "key-states.h"
 #include "record.h"
 
@@ -570,6 +571,11 @@ sleep_begin(
 	 */
 	kwl_system_keys_cancel(server, "sleep");
 	kwl_key_ask_close(server, KWL_KEY_CLOSE_LOCK, "sleep");
+
+	/* A change of the person's PIN is given up too (confirm-ask.c). */
+	kwl_confirm_ask_close(server, "sleep");
+
+	/* The login or lock screen's attempt and card. */
 	kwl_greeter_sleep(server);
 
 	/* A recording of the screen stops first, so that the sleep is the reason said and not the lock after it; it is not waited for (record.c). */

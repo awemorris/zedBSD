@@ -17,6 +17,8 @@ $cc -O1 -g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -D_GNU_SOURCE 
     -c tests/settings-users-words-host-test.c -o "$out/test.o" ||
 	{ echo "FAIL (build)"; exit 1; }
 objects=$(ls "$out"/obj/*.o | grep -v '/host-settings-host-render\.o$')
-$cc -fsanitize=address,undefined -o "$out/test" "$out/test.o" $objects -lm -pthread ||
+# The PIN card's drawing calls go to the test, which keeps what was shown.
+wrap=-Wl,--wrap=se_card_begin,--wrap=kl_text_draw_fit,--wrap=se_button_width,--wrap=se_button_draw
+$cc -fsanitize=address,undefined "$wrap" -o "$out/test" "$out/test.o" $objects -lm -pthread ||
 	{ echo "FAIL (link)"; exit 1; }
 timeout 300 "$out/test"

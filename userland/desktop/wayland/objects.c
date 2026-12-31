@@ -12,6 +12,7 @@
 #include "desktop.h"
 #include "kwl.h"
 #include "compose.h"
+#include "confirm-ask.h"
 #include "menu.h"
 #include "titlebar.h"
 #include "popup.h"
@@ -530,6 +531,10 @@ kwl_object_destroy(
 	    object->kind == KWL_SURFACE ||
 	    object->kind == KWL_TOPLEVEL)
 		kwl_key_ask_gone(object);
+
+	/* A change of the person's PIN asked from a window that goes is given up (confirm-ask.c). */
+	if (object->kind == KWL_SURFACE || object->kind == KWL_TOPLEVEL)
+		kwl_confirm_ask_gone(object);
 
 	/* A phone object's hearing, what it was owed and its sync waiting go (phone-shell.c, ws197-p004a). */
 	if (object->kind == KWL_SYSTEM_PHONE)

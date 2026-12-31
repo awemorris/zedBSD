@@ -32,6 +32,15 @@
  * news on the context and wakes the page; bind_web_audio_process, on the
  * page's thread, hands them to the group, which posts a task for them.
  *
+ * A media element's sound goes into a graph through a tap (webaudio/tap.h),
+ * which the window's host gives the element's sound to; the node that plays
+ * it is made with the tap already in its hand.
+ *
+ * A script processor (webaudio/script.h) leaves its blocks of sound in the
+ * graph; the script takes each one into buffers of its own and answers it,
+ * which wakes an offline computing that waits.  A window that goes wakes it
+ * too, after closing its context.
+ *
  * The same list holds each decoding of decodeAudioData (webaudio/decode.h),
  * a job of the parse threads over a copy of the file's bytes: from its start
  * until the script takes what it came to, or the window goes.  The job's end
@@ -57,7 +66,9 @@
 #include "webaudio/node.h"
 #include "webaudio/offline.h"
 #include "webaudio/param.h"
+#include "webaudio/script.h"
 #include "webaudio/source.h"
+#include "webaudio/tap.h"
 
 #include <errno.h>
 #include <math.h>
@@ -103,6 +114,10 @@
 
 /* The answer of a start of a source already started, and of a stop of one not started, as the script sorts them. */
 #define WEB_AUDIO_NOT_NOW		1
+
+/* The answers of mediaMake for an element it cannot take, as the script sorts them. */
+#define WEB_AUDIO_MEDIA_TAKEN		1
+#define WEB_AUDIO_MEDIA_OTHER		2
 
 /* The answers of offlineSuspend, as the script sorts them. */
 #define WEB_AUDIO_PASSED		1
@@ -161,6 +176,9 @@ struct web_audio_holds {
 	struct webaudio_wave *wave;
 	struct web_audio_rendering *playing;	/* an AudioContext's entry, which the handle frees */
 	size_t bytes;			/* outside the heap, which the heap is told of: a buffer's samples */
+	uint32_t script_size;		/* a script processor's block, in frames; 0 for another node */
+	uint32_t script_inputs;		/* and its channels */
+	uint32_t script_outputs;
 };
 
 /*
@@ -279,6 +297,14 @@ static int web_audio_graph_owned(struct vm_realm *realm, vm_value context_value,
 static int web_audio_node_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_node_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_node_new(struct vm_realm *realm, struct web_audio_handle *handle, const struct webaudio_kind *kind, uint32_t inputs, uint32_t outputs, const void *setting, vm_value *result);
+static int web_audio_node_give(struct vm_realm *realm, struct web_audio_handle *handle, struct webaudio_node *node, vm_value *result);
+static int web_audio_script_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_script_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_script_waiting(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_script_take(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_script_answer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_script_planes(struct vm_realm *realm, vm_value value, uint32_t channels, uint32_t size, float **planes, uint32_t *given);
+static int web_audio_media_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_biquad_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_biquad_response(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_responses(struct vm_realm *realm, const vm_value *args, unsigned count, struct web_audio_handle **handle, float **arrays, uint32_t *frequencies);
@@ -325,6 +351,8 @@ static int web_audio_offline_suspend(struct vm_realm *realm, vm_value this_value
 static int web_audio_offline_resume(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_take_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_completion_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_processing_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_event(struct vm_realm *realm, const char *name, const char *type, vm_value init, vm_value *result);
 static struct web_audio_rendering *web_audio_playing_new(struct vm_realm *realm, struct webaudio_context *context);
 static void web_audio_playing_free(struct web_audio_rendering *playing);
 static void web_audio_stop(struct web_audio_rendering *playing);
@@ -380,6 +408,12 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "biquadResponse", 4, web_audio_biquad_response },
 	{ "convolverBuffer", 3, web_audio_convolver_buffer },
 	{ "compressorReduction", 1, web_audio_compressor_reduction },
+	{ "mediaMake", 2, web_audio_media_make },
+	{ "scriptMake", 5, web_audio_script_make },
+	{ "scriptStart", 1, web_audio_script_start },
+	{ "scriptWaiting", 1, web_audio_script_waiting },
+	{ "scriptTake", 3, web_audio_script_take },
+	{ "scriptAnswer", 3, web_audio_script_answer },
 	{ "iirMake", 3, web_audio_iir_make },
 	{ "iirResponse", 4, web_audio_iir_response },
 	{ "shaperCurve", 2, web_audio_shaper_curve },
@@ -418,6 +452,7 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "offlineResume", 1, web_audio_offline_resume },
 	{ "takeEnded", 1, web_audio_take_ended },
 	{ "completionEvent", 1, web_audio_completion_event },
+	{ "processingEvent", 1, web_audio_processing_event },
 	{ "liveOpen", 1, web_audio_live_open },
 	{ "liveRun", 2, web_audio_live_run },
 	{ "liveStir", 1, web_audio_live_stir },
@@ -684,9 +719,10 @@ web_audio_end(
 			continue;
 		}
 
-		/* No wake runs after the watch ends, and the close stops the computing. */
+		/* No wake runs after the watch ends, and the close stops the computing, woken if it waits for a script. */
 		webaudio_context_watch(rendering->context, NULL, NULL);
 		webaudio_context_close(rendering->context);
+		webaudio_offline_answered(rendering->context);
 		web_audio_rendering_free(rendering);
 	}
 	wb_static_mutex_unlock(&web_audio_lock);
@@ -1313,8 +1349,7 @@ web_audio_node_make(
 }
 
 /*
- * Makes a node of a context's graph and its handle, numbered before anything
- * else can read its tag.
+ * Makes a node of a context's graph and its handle.
  */
 static int
 web_audio_node_new(
@@ -1326,21 +1361,42 @@ web_audio_node_new(
 	const void *setting,
 	vm_value *result)
 {
-	struct webaudio_context *context;
 	struct webaudio_node *node;
-	struct web_audio_holds holds;
 	int status;
 
 	/* The node. */
-	context = handle->holds.context;
 	node = NULL;
-	status = webaudio_node_make(context->graph, kind, inputs, outputs, setting, &node);
+	status = webaudio_node_make(handle->holds.context->graph, kind, inputs, outputs, setting, &node);
 	if (status != 0)
 		return status;
+	status = web_audio_node_give(realm, handle, node, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node's handle. */
+	return 0;
+}
+
+/*
+ * Gives a new node of a context's graph its handle, numbered before anything
+ * else can read its tag.  The handle holds the node from here.
+ */
+static int
+web_audio_node_give(
+	struct vm_realm *realm,
+	struct web_audio_handle *handle,
+	struct webaudio_node *node,
+	vm_value *result)
+{
+	struct webaudio_context *context;
+	struct web_audio_holds holds;
+	int status;
+
+	/* Its number. */
 	node->tag = portable_atomic_add_fetch(&web_audio_tags, 1, PORTABLE_RELAXED);
 
 	/* The handle holds the context once more, and the node. */
-	context = webaudio_context_keep(context);
+	context = webaudio_context_keep(handle->holds.context);
 	memset(&holds, 0, sizeof(holds));
 	holds.kind = WEB_AUDIO_HANDLE_NODE;
 	holds.context = context;
@@ -1350,6 +1406,397 @@ web_audio_node_new(
 		return status;
 
 	/* Succeeded: the node's handle. */
+	return 0;
+}
+
+/*
+ * scriptMake(context, size, inputs, outputs, waits): a new script processor
+ * of the context's graph, and its handle.  The script checked the size and
+ * the channels; an offline context's waits for its script.
+ */
+static int
+web_audio_script_make(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_handle *made;
+	struct webaudio_script_setting setting;
+	double size;
+	double inputs;
+	double outputs;
+	double waits;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle and the setting. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &size);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &inputs);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &outputs);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 4, &waits);
+	if (status != 0)
+		return status;
+	setting.size = web_audio_port(size);
+	setting.inputs = web_audio_port(inputs);
+	setting.outputs = web_audio_port(outputs);
+	setting.waits = 0;
+	if (waits != 0.0)
+		setting.waits = 1;
+
+	/* The node, of the kind's own input and output. */
+	status = web_audio_node_new(realm, handle, &webaudio_kind_script, 0, 0, &setting, result);
+	if (status != 0)
+		return status;
+
+	/* The handle keeps the setting, which the buffers of its blocks are checked against. */
+	made = NULL;
+	status = web_audio_of(realm, *result, WEB_AUDIO_HANDLE_NODE, &made);
+	if (status != 0)
+		return status;
+	made->holds.script_size = setting.size;
+	made->holds.script_inputs = setting.inputs;
+	made->holds.script_outputs = setting.outputs;
+
+	/* Succeeded: the node's handle. */
+	return 0;
+}
+
+/*
+ * scriptStart(node): runs a script processor that has a connection, from an
+ * empty ring if it had stopped, and answers 1; 0 for one with no connection
+ * or another kind of node.
+ */
+static int
+web_audio_script_start(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_node *node;
+	int connected;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The node's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	node = handle->holds.node;
+	*result = vm_value_int32(0);
+	if (node->kind != &webaudio_kind_script)
+		return 0;
+
+	/* Whether something goes into it or out of it. */
+	connected = 0;
+	webaudio_graph_lock(node->graph);
+	if (node->incoming != 0 || node->outputs[0].first != NULL)
+		connected = 1;
+	webaudio_graph_unlock(node->graph);
+	if (!connected)
+		return 0;
+
+	/* Succeeded: it runs. */
+	webaudio_script_start(node);
+	*result = vm_value_int32(1);
+	return 0;
+}
+
+/* scriptWaiting(context): the tag of the script processor whose waiting block is due first, or 0 for none. */
+static int
+web_audio_script_waiting(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	uint32_t tag;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the tag. */
+	tag = webaudio_script_waiting(handle->holds.context->graph);
+	*result = vm_value_number((double)tag);
+	return 0;
+}
+
+/*
+ * scriptTake(node, input buffer, output buffer): silences both buffers,
+ * copies the oldest waiting block's input into the first, and gives
+ * [number, time]; null when no block waits.
+ */
+static int
+web_audio_script_take(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_script_block block;
+	struct vm_object *made;
+	float *input[WEBAUDIO_CHANNELS_MAX];
+	float *output[WEBAUDIO_CHANNELS_MAX];
+	vm_value array;
+	vm_value item;
+	uint32_t input_given;
+	uint32_t output_given;
+	uint32_t channel;
+	uint32_t size;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The array and its items are read after calls that may collect. */
+	array = VM_VALUE_UNDEFINED;
+	item = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &item);
+
+	/* The node's handle and the buffers, which the script made to its setting. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	size = handle->holds.script_size;
+	status = web_audio_script_planes(realm, js_argument(args, count, 1), handle->holds.script_inputs, size, input, &input_given);
+	if (status != 0)
+		return status;
+	status = web_audio_script_planes(realm, js_argument(args, count, 2), handle->holds.script_outputs, size, output, &output_given);
+	if (status != 0)
+		return status;
+
+	/* The script writes into silence, and reads silence where the node takes no channel. */
+	for (channel = 0; channel < input_given; channel++)
+		memset(input[channel], 0, (size_t)size * sizeof(float));
+	for (channel = 0; channel < output_given; channel++)
+		memset(output[channel], 0, (size_t)size * sizeof(float));
+
+	/* The block. */
+	error = webaudio_script_take(handle->holds.node, &block, input);
+	if (error == ENOENT) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Its number and the time its answer is played at. */
+	status = bind_array_create(realm, &made);
+	if (status != 0)
+		return status;
+	array = vm_value_cell(made);
+	item = vm_value_number((double)block.number);
+	status = vm_property_put_own(realm->heap, &array, vm_value_int32(0), &item, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+	item = vm_value_number(block.time);
+	status = vm_property_put_own(realm->heap, &array, vm_value_int32(1), &item, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script has the block. */
+	*result = array;
+	return 0;
+}
+
+/*
+ * scriptAnswer(node, number, output buffer): gives a block's answer, and lets
+ * an offline computing that waits for it go on.
+ */
+static int
+web_audio_script_answer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	float *output[WEBAUDIO_CHANNELS_MAX];
+	const float *answer[WEBAUDIO_CHANNELS_MAX];
+	double number;
+	uint32_t given;
+	uint32_t channel;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The node's handle, the block's number and the buffer of the answer. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &number);
+	if (status != 0)
+		return status;
+	status = web_audio_script_planes(realm, js_argument(args, count, 2), handle->holds.script_outputs,
+					 handle->holds.script_size, output, &given);
+	if (status != 0)
+		return status;
+	for (channel = 0; channel < given; channel++)
+		answer[channel] = output[channel];
+
+	/* The answer, and the computing that may wait for it. */
+	webaudio_script_answer(handle->holds.node, (uint64_t)number, answer);
+	webaudio_offline_answered(handle->holds.context);
+
+	/* Succeeded: the block is answered. */
+	return 0;
+}
+
+/*
+ * Gives the channels of a buffer of a script processor's block, which must
+ * have at least channels of them (one where the node has none) of size frames.
+ */
+static int
+web_audio_script_planes(
+	struct vm_realm *realm,
+	vm_value value,
+	uint32_t channels,
+	uint32_t size,
+	float **planes,
+	uint32_t *given)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_buffer *buffer;
+	uint32_t least;
+	uint32_t channel;
+	int status;
+
+	/* The buffer's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, value, WEB_AUDIO_HANDLE_BUFFER, &handle);
+	if (status != 0)
+		return status;
+	buffer = handle->holds.buffer;
+
+	/* One that holds the whole of a block. */
+	least = channels;
+	if (least == 0)
+		least = 1;
+	if (buffer->channels < least || buffer->channels > WEBAUDIO_CHANNELS_MAX || buffer->length < size)
+		return EINVAL;
+	for (channel = 0; channel < buffer->channels; channel++)
+		planes[channel] = buffer->samples[channel];
+	*given = buffer->channels;
+
+	/* Succeeded: the channels are given. */
+	return 0;
+}
+
+/*
+ * mediaMake(context, element): a node that plays a media element's sound into
+ * the context's graph, and its handle; 1 for an element whose sound is taken
+ * already, 2 for what is no media element.  A window out of its document asks
+ * its host nothing, and its node is silent.
+ */
+static int
+web_audio_media_make(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_node *node;
+	struct webaudio_tap *tap;
+	struct bind_window *window;
+	struct dom_node *found;
+	struct dom_element *element;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+
+	/* A <video> or an <audio>. */
+	found = bind_node_of(js_argument(args, count, 1));
+	if (found == NULL || found->type != DOM_ELEMENT) {
+		*result = vm_value_int32(WEB_AUDIO_MEDIA_OTHER);
+		return 0;
+	}
+	element = (struct dom_element *)found;
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_VIDEO && element->tag != DOM_TAG_AUDIO)) {
+		*result = vm_value_int32(WEB_AUDIO_MEDIA_OTHER);
+		return 0;
+	}
+
+	/* The tap, and the node that plays it, which holds it from here. */
+	tap = NULL;
+	error = webaudio_tap_create(&tap);
+	if (error != 0)
+		return error;
+	node = NULL;
+	status = webaudio_node_make(handle->holds.context->graph, &webaudio_kind_media, 0, 0, tap, &node);
+	if (status != 0) {
+		webaudio_tap_release(tap);
+		return status;
+	}
+
+	/* The element's sound goes to the tap from now on, which the element's media holds too. */
+	window = bind_window_of(realm);
+	error = 0;
+	if (window != NULL && !window->detached && window->host.media_tap != NULL)
+		error = window->host.media_tap(window->host.context, element, tap);
+	webaudio_tap_release(tap);
+
+	/* An element whose sound was taken keeps it where it is. */
+	if (error == EBUSY) {
+		webaudio_node_release(node);
+		*result = vm_value_int32(WEB_AUDIO_MEDIA_TAKEN);
+		return 0;
+	}
+	if (error != 0) {
+		webaudio_node_release(node);
+		return error;
+	}
+
+	/* Succeeded: the node's handle. */
+	status = web_audio_node_give(realm, handle, node, result);
+	if (status != 0)
+		return status;
 	return 0;
 }
 
@@ -3364,31 +3811,77 @@ web_audio_completion_event(
 	unsigned count,
 	vm_value *result)
 {
+	vm_value init;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The event of its interface and type, from the init the script gave. */
+	init = js_argument(args, count, 0);
+	status = web_audio_event(realm, "OfflineAudioCompletionEvent", "complete", init, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* processingEvent(init): this window's AudioProcessingEvent of the type audioprocess. */
+static int
+web_audio_processing_event(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value init;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The event of its interface and type, from the init the script gave. */
+	init = js_argument(args, count, 0);
+	status = web_audio_event(realm, "AudioProcessingEvent", "audioprocess", init, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* Makes an event of the table's interface of this name and of this type, as new would make it from the init. */
+static int
+web_audio_event(
+	struct vm_realm *realm,
+	const char *name,
+	const char *type,
+	vm_value init,
+	vm_value *result)
+{
 	vm_value arguments[2];
 	vm_value new_target;
 	uint32_t number;
 	size_t mark;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	arguments[0] = VM_VALUE_UNDEFINED;
-	arguments[1] = js_argument(args, count, 0);
+	arguments[1] = init;
 	new_target = realm->new_target;
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &new_target);
 
 	/* The interface, and the event's type. */
-	status = bind_surface_number("OfflineAudioCompletionEvent", &number);
+	status = bind_surface_number(name, &number);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	status = bind_string(realm, "complete", &arguments[0]);
+	status = bind_string(realm, type, &arguments[0]);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* The event is made as new would make it, but for the interface's own prototype whatever called this. */
+	/* The event is made for the interface's own prototype whatever called this. */
 	realm->new_target = VM_VALUE_UNDEFINED;
 	status = bind_surface_event_make(realm, number, arguments, 2U, result);
 	realm->new_target = new_target;

@@ -13,7 +13,8 @@
  * numbers.  A structure is its own type for each declaration.  What a type
  * is, its layout in memory and where it may be placed are worked out once,
  * from its direct parts only, when it is made, and are read from the type
- * afterwards.
+ * afterwards.  The structures that built-in functions give are structures
+ * too, named by numbers of their own.
  *
  * The scalar types, the two sampler types and texture_external need no making:
  * their number is their kind.  The other numbers are given in the order the
@@ -199,6 +200,7 @@ int wgsl_type_matrix(struct wgsl_types *types, uint32_t component, uint32_t colu
 int wgsl_type_atomic(struct wgsl_types *types, uint32_t component, uint32_t *made, const char **why);
 int wgsl_type_array(struct wgsl_types *types, uint32_t element, enum wgsl_count kind, uint32_t count, uint32_t *made, const char **why);
 int wgsl_type_struct(struct wgsl_types *types, uint32_t name, const struct wgsl_member *members, uint32_t count, uint32_t *made, uint32_t *at, const char **why);
+int wgsl_type_result(struct wgsl_types *types, uint32_t name, uint32_t first, uint32_t second, uint32_t *made, const char **why);
 int wgsl_type_texture(struct wgsl_types *types, enum wgsl_type_kind kind, enum wgsl_dimension dimension, uint32_t sample, enum wgsl_format format, enum wgsl_access access, uint32_t *made, const char **why);
 int wgsl_type_view(struct wgsl_types *types, enum wgsl_type_kind kind, enum wgsl_space space, uint32_t store, enum wgsl_access access, uint32_t *made, const char **why);
 

@@ -64,7 +64,8 @@ static int surface_audio_shown;
  * the group's.
  */
 static const char *const surface_audio_names[] = {
-	"OfflineAudioCompletionEvent"
+	"OfflineAudioCompletionEvent",
+	"AudioProcessingEvent"
 };
 
 static int surface_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);

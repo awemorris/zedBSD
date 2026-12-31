@@ -57,8 +57,8 @@ refusing a second one.
 the loader reads no file and keeps the picture the firmware left on the screen
 (the maker's logo) as the logo. It asks for no splash size, so the picture
 stays unless `video=` or the monitor's own size changes the GOP mode, which
-clears the screen; once text was written to the screen or the boot menu was
-opened, the screen is black instead. A quiet boot turns its ring of dots over
+clears the screen; once the loader's first screen (section 8) or the boot menu
+was shown, or text was written to the screen, the screen is black instead. A quiet boot turns its ring of dots over
 it, as over any logo. The BIOS loaders take the word as a file name and, with
 no such file, draw nothing.
 
@@ -372,9 +372,9 @@ The amd64 image's `zedbsd.cfg` gets `login=graphical` and `kmsg=quiet` when the
 image build options ask for graphical login and quiet boot; the default image
 build options of x86_64 ask for the graphical login only, so the file has no
 `kmsg=`: the console is loud, without the diagnostic records. With
-`CONFIG_BOOT_SPLASH=y`, an image that starts by UEFI gets `kmsg=quiet` and
-`logo=firmware`. No other image has a `logo=` line, and no image has a logo
-file. The installer writes neither name. A machine
+`CONFIG_BOOT_SPLASH=y`, an image that starts by UEFI gets `kmsg=quiet`,
+`logo=firmware` and `menu.wait=0`. No other image has a `logo=` line, and no
+image has a logo file. The installer writes neither `logo=` nor `kmsg=`. A machine
 installed earlier may still have `logo=` and `kmsg=quiet` in its `zedbsd.cfg`.
 For kernel development, remove those tokens or write
 `kmsg=console login=console` in `zedbsd.cfg` on the boot FAT32 partition
@@ -398,10 +398,10 @@ loaders do not read these keys.
 | neither | unchanged | unchanged |
 
 - Press: turn the machine on, hold the modifier and tap Space repeatedly until
-  the logo or kernel messages appear. The loader never waits for a key; it
-  reads the firmware's key queue and held-modifier state when it starts and
-  again after reading `zedbsd.cfg`. A modifier held alone is seen only by
-  firmware that reports held state, and Shift with a letter may not be
+  the logo or kernel messages appear. The loader reads the firmware's key
+  queue and held-modifier state when it starts, again after reading
+  `zedbsd.cfg` and while its first screen waits. A modifier held alone is seen
+  only by firmware that reports held state, and Shift with a letter may not be
   reported as Shift, so Space is used.
 - Ctrl shows kernel messages from the start, so the last message before a
   stop stays on the screen. It adds `kmsg=console`, which names every class of
@@ -427,6 +427,17 @@ loaders do not read these keys.
   modifiers resets the lock keys to off. Some firmware skips USB keyboard
   initialization in its fastest boot mode, and some warns of a stuck key when
   a key is held from power-on; tapping Space after POST avoids both.
+
+**The first screen.** Before it reads the kernel the amd64 UEFI loader shows
+what it is about to start and waits for a key. Return opens the boot menu's
+command line, and any other plain key the menu; a modifier, or a key with one,
+opens nothing and only changes the boot as above. A key typed before the screen
+is up opens the menu without it, except Return, which is dropped. The wait is
+`menu.wait=N` seconds in the configuration, 0 to 30 and 1 when the line is
+absent; with 0 there is no first screen. A `menu.` line is read by the loader
+alone and is not passed to the kernel. A notice on the screen (`zedbsd.bak` is
+booted, or `zedonce.cfg` is rejected) makes the wait at least 10 s. The screen
+is described in [`bootloader/uefi/README.md`](../../bootloader/uefi/README.md).
 
 ## 9. Loader configuration and handoff
 
@@ -459,9 +470,9 @@ whole file for one such line rather than guess what was meant: a line such as
 the `kernel=` line included. A rejected `zedbsd.cfg` stops the boot and the
 loader shows `zedbsd.cfg rejected: REASON (line N)`, N being the file's first
 line as 1. On the UEFI loader a rejected `zedonce.cfg` shows `zedonce.cfg
-rejected: REASON (line N)` and holds the screen for 10 s; the file is already
-deleted, and the boot then goes on with `zedbsd.cfg`, so a one-time file that
-is written wrongly boots the usual kernel. The one-line form with blanks between
+rejected: REASON (line N)` on its first screen, which then waits at least 10 s;
+the file is already deleted, and the boot then goes on with `zedbsd.cfg`, so a
+one-time file that is written wrongly boots the usual kernel. The one-line form with blanks between
 parameters belongs to `cmdline.txt` and to the kernel's own parameter string,
 not to these files.
 

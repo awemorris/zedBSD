@@ -277,6 +277,30 @@ zbl_menu_restart_count(
 }
 
 /*
+ * Opens the command line over the main screen, whatever screen is shown, so
+ * that its Esc goes back to the main screen.  The choices and the countdown
+ * stay as they are.  Reports ZBL_MENU_LIST the first time, when the disk was
+ * not read yet.
+ */
+enum zbl_menu_action
+zbl_menu_open_cli(
+	struct zbl_menu *menu)
+{
+	enum zbl_menu_action action;
+
+	/* Refuses a call without its menu. */
+	if (menu == NULL)
+		return ZBL_MENU_NONE;
+
+	/* The main screen with nothing behind it, which reads no disk. */
+	(void)menu_start_over(menu, ZBL_MENU_MAIN);
+	action = menu_go(menu, ZBL_MENU_CLI);
+
+	/* Reports a disk to read, or a screen to draw. */
+	return action;
+}
+
+/*
  * Takes the list the loader has read into the machine's list; complete is 0
  * when some files could not be read.
  */

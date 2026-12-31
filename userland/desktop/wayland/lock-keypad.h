@@ -12,7 +12,7 @@
  * for a security key's PIN "ABC" turns it into the letters (with Shift),
  * where the password's starts, from which two
  * faces of symbols are reached, so every printable ASCII character can be
- * typed; the Software Security Key's PIN has the digits alone.  A physical
+ * typed; the account's PIN has the digits alone.  A physical
  * keyboard types as well.
  *
  * It knows nothing of the server or the fonts: the caller hands it the

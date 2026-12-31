@@ -339,4 +339,7 @@ enum zbl_menu_action zbl_menu_fail(struct zbl_menu *menu, const char *reason, co
 /* Restarts the machine from an untouched menu when its seconds are over; for the screen of a failed start nobody may be at. */
 void zbl_menu_restart_count(struct zbl_menu *menu);
 
+/* Opens the command line over the main screen, whatever screen is shown; choices and the countdown stay. */
+enum zbl_menu_action zbl_menu_open_cli(struct zbl_menu *menu);
+
 #endif
