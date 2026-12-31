@@ -19122,9 +19122,9 @@ static const char prelude_source_65[] =
 	"      var force, src = null, want;\n"
 	"      need(this);\n"
 	"      if (options !== undefined && options !== null && typeof options === 'object') {\n"
-	"        force = options.force;\n"
-	"        if (options.source instanceof g.HTMLElement) src = options.source;\n";
+	"        force = options.force;\n";
 static const char prelude_source_66[] =
+	"        if (options.source instanceof g.HTMLElement) src = options.source;\n"
 	"      } else {\n"
 	"        force = options;\n"
 	"      }\n"
@@ -19428,9 +19428,9 @@ static const char prelude_source_66[] =
 	"          filter = parsePrimary();\n"
 	"          var preds = parsePreds();\n"
 	"          if (preds.length) filter = { t: 'filter', e: filter, preds: preds };\n"
-	"          if (eat('/')) parseSteps(steps);\n"
-	"          else if (eat('//')) { steps.push(dosStep()); parseSteps(steps); }\n";
+	"          if (eat('/')) parseSteps(steps);\n";
 static const char prelude_source_67[] =
+	"          else if (eat('//')) { steps.push(dosStep()); parseSteps(steps); }\n"
 	"          return steps.length ? { t: 'path', abs: false, filter: filter, steps: fuse(steps) } : filter;\n"
 	"        }\n"
 	"        if (!startsStep(t)) throw syntaxError(src);\n"
