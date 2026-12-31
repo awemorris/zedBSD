@@ -95,6 +95,7 @@ static void check_folder_unsynced(int error);
 static void check_large(int error);
 static void check_empty_record(void);
 static void check_folder_attrs(void);
+static void check_drop(void);
 
 /* Sees each sync of a folder, and fails it when the case asks. */
 int
@@ -211,6 +212,7 @@ main(
 	check_large(EIO);
 	check_empty_record();
 	check_folder_attrs();
+	check_drop();
 
 	/* A leak is a failure too, told before anything is removed. */
 	leaked = __lsan_do_recoverable_leak_check();
@@ -257,6 +259,51 @@ check_move(void)
 	expect(holds(far_at("dst/d/f"), "F") && holds(far_at("dst/d/sub/g"), "G"), "the files arrive");
 	length = readlink(far_at("dst/d/l"), link, sizeof(link));
 	expect(length == 1 && link[0] == 'f', "the link arrives");
+	fm_task_free(task);
+}
+
+/* A drop moves within a file system and copies to another one, also through a link and a folder merged. */
+static void
+check_drop(void)
+{
+	struct fm_task *task;
+	size_t added;
+
+	/* Within one: a move. */
+	begin("drop-near");
+	put(near_at("a/f"), "F");
+	mkdir(near_at("in"), 0755);
+	task = make_task(FM_TASK_DROP, near_at("a/f"), NULL, near_at("in"));
+	expect(task->kind == FM_TASK_MOVE, "a move until it is planned");
+	run(task);
+	expect(task->kind == FM_TASK_MOVE && task->error_count == 0U, "it moved");
+	expect(!exists(near_at("a/f")) && holds(near_at("in/f"), "F"), "the file moved");
+	fm_task_free(task);
+
+	/* To another, and by a link that leads there: a copy. */
+	begin("drop-far");
+	put(near_at("a/f"), "F");
+	put(near_at("a/g"), "G");
+	expect(symlink(far_at("dst"), near_at("link")) == 0, "a link to the other file system");
+	task = make_task(FM_TASK_DROP, near_at("a/f"), NULL, far_at("dst"));
+	run(task);
+	expect(task->kind == FM_TASK_COPY && task->error_count == 0U, "it copied");
+	expect(holds(near_at("a/f"), "F") && holds(far_at("dst/f"), "F"), "the file is in both");
+	fm_task_free(task);
+	task = make_task(FM_TASK_DROP, near_at("a/g"), NULL, near_at("link"));
+	run(task);
+	expect(task->kind == FM_TASK_COPY && task->error_count == 0U, "it copied through the link");
+	expect(holds(near_at("a/g"), "G") && holds(far_at("dst/g"), "G"), "the other file is in both");
+	fm_task_free(task);
+
+	/* An empty folder merged into one of its name on another: the source stays too. */
+	begin("drop-merge");
+	mkdir(near_at("a/d"), 0755);
+	mkdir(far_at("dst/d"), 0755);
+	task = make_task(FM_TASK_DROP, near_at("a/d"), NULL, far_at("dst"));
+	expect(fm_task_merge(task, 0U, &added) == 0 && added == 0U, "merged");
+	run(task);
+	expect(task->kind == FM_TASK_COPY && exists(near_at("a/d")), "the merged folder stays");
 	fm_task_free(task);
 }
 
