@@ -167,7 +167,7 @@ static const struct test_case cases[] = {
 	/* Too deep: the fifth evaluate and the thirty-third open word. */
 	{ { ": f \" f\" evaluate ;", "f" }, "Too deep\n" },
 	{ { ": f if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if" }, "Too deep\n" },
-	{ { ": f 0 if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if then then then then then then then then then then then then then then then then then then then then then then then then then then then then then then then then ;", "f .s" }, "Empty " },
+	{ { ": f 0 if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if if", "then then then then then then then then then then then then then then then then then then then then then then then then then then then then then then then then ;", "f .s" }, "Empty " },
 
 	/* The words that only a definition has. */
 	{ { "exit" }, "exit is only for a definition\n" },
@@ -941,10 +941,10 @@ full_run(void)
 			break;
 	}
 	check(round == 128 && captured_length == 0, "128 words");
-	check(feed("0 constant over", WAY_MANY_STEPS), "one more");
+	check(feed("0 constant zz", WAY_MANY_STEPS), "one more");
 	check(strcmp(captured, "Dictionary full\n") == 0, "words are full");
 	capture_clear();
-	check(feed(": over ;", WAY_MANY_STEPS) && strcmp(captured, "Dictionary full\n") == 0, "words are full for a colon");
+	check(feed(": zz ;", WAY_MANY_STEPS) && strcmp(captured, "Dictionary full\n") == 0, "words are full for a colon");
 	capture_clear();
 	check(feed("w127 . w0 .", WAY_MANY_STEPS) && strcmp(captured, "7f 0 ") == 0, "the words stay");
 
