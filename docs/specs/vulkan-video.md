@@ -343,10 +343,11 @@ cannot work or does not take the codec passes it on:
 3. The native AAC-LC decoder.
 4. The native MP3 (MPEG audio Layer III) decoder.
 5. The native FLAC decoder.
-6. The PCM decoder (uncompressed sound, as a WAVE file holds it).
+6. The native Opus decoder.
+7. The PCM decoder (uncompressed sound, as a WAVE file holds it).
 
 In `userland/desktop/libmedia/`, `h264/` and `h265/` hold each codec's CPU and Vulkan Video paths, `video/` what
-the two share, `aac/` the AAC codec, `mp3/` the MP3 decoder, `flac/` the FLAC decoder, `pcm/` PCM and `audio/` the converter the sound codecs
+the two share, `aac/` the AAC codec, `mp3/` the MP3 decoder, `flac/` the FLAC decoder, `opus/` the Opus decoder, `pcm/` PCM and `audio/` the converter the sound codecs
 share.
 
 Decoded video becomes CPU NV12 pictures through `vkCmdCopyImageToBuffer`, or,
@@ -371,6 +372,11 @@ Limits:
   channels, 4 to 32 bits; a stream whose rate, channels or sample size change
   in the middle is not taken, and FLAC in Ogg, Matroska or MP4 is not read. A
   damaged frame is left out.
+- Opus support is RFC 6716 in Ogg, Matroska, WebM and MP4, with the header of
+  RFC 7845: mapping family 0 only (one or two channels), with the header's
+  output gain. A lost or broken frame is filled in from the sound before it, and
+  the error correction a stream carries (LBRR) is read past and not used. The
+  browser's `canPlayType` does not answer yes for Opus yet.
 - The MP4 reader applies edit-list start and end trimming. `iTunSMPB` metadata
   is not read.
 

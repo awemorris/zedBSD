@@ -415,6 +415,8 @@ enum wb_stat {
 	WB_STAT_PDF_CLIENT_MAX_US,
 	/* The records of media elements the pages hold now. */
 	WB_STAT_MEDIA_ELEMENTS,
+	/* The boxes the measures of what a box scrolls over walked into (not those whose kept cover stood). */
+	WB_STAT_LAYOUT_SCROLL_COVER_COUNT,
 	WB_STAT_COUNT
 };
 
