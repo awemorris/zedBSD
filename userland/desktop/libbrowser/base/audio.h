@@ -35,10 +35,14 @@
  * The output's calls are made only on the mixer's thread (or by the
  * caller of wb_audio_mixer_pump), never with a lock of the mixer's or a
  * source's held, so a call that waits (open, start and stop may wait
- * seconds) holds up nobody else.  While it waits, the sources' heard
- * goes on at the monotonic clock's pace, as the virtual output's would,
- * up to what was written; the frames so heard are passed over, unheard,
- * when the mixer reads again.
+ * seconds) holds up nobody else.  While it waits, the heard of a source
+ * whose sound has yet to begin (at its start, or after a hold or a flush)
+ * stands still for up to WB_AUDIO_HOLD_MS, so that the output plays it
+ * from its first frame and its clock starts with the sound.  After that,
+ * and for a source whose clock already runs (one that was muted) at once,
+ * heard goes on at the monotonic clock's pace, as the virtual output's
+ * would, up to what was written; the frames so heard are passed over,
+ * unheard, when the mixer reads again.
  *
  * Volume and muting are a source's gain (0 to 1), applied in the sum; the
  * sum is clipped to the samples' range.  The rate is not converted: a
@@ -81,6 +85,13 @@
 
 /* The least wait before a failed open of the output is tried again (ms). */
 #define WB_AUDIO_RETRY_MS	30000U
+
+/*
+ * The longest a sound that has yet to begin waits for one call into the
+ * output (ms).  An output that takes longer costs the sound its first
+ * frames instead of keeping the media standing still.
+ */
+#define WB_AUDIO_HOLD_MS	500U
 
 /*
  * The anchors a source keeps.  A tick that reads a source on from where
