@@ -846,7 +846,10 @@ glCompileWebShaderZEDBSD(
 	}
 
 	/* A WebGL version there is, and extensions there are. */
-	unknown = extensions & ~(GLbitfield)GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD;
+	unknown = extensions & ~(GLbitfield)(GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD |
+					     GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD |
+					     GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD |
+					     GL_WEB_SHADER_DRAW_BUFFERS_BIT_ZEDBSD);
 	if (version < 1U || version > 2U || unknown != 0U) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
@@ -856,6 +859,12 @@ glCompileWebShaderZEDBSD(
 	enabled = 0U;
 	if ((extensions & GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD) != 0U)
 		enabled |= GLSL_WEBGL_STANDARD_DERIVATIVES;
+	if ((extensions & GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD) != 0U)
+		enabled |= GLSL_WEBGL_TEXTURE_LOD;
+	if ((extensions & GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD) != 0U)
+		enabled |= GLSL_WEBGL_FRAG_DEPTH;
+	if ((extensions & GL_WEB_SHADER_DRAW_BUFFERS_BIT_ZEDBSD) != 0U)
+		enabled |= GLSL_WEBGL_DRAW_BUFFERS;
 
 	/* The call, timed as glCompileShader is. */
 	started = gles_time_begin();
@@ -906,6 +915,7 @@ program_compile(
 	unsigned shader_version;
 	unsigned latest;
 	unsigned features;
+	unsigned draw_buffers;
 	char message[96];
 	int es;
 	char *log;
@@ -956,8 +966,15 @@ program_compile(
 	if (webgl == 0U) {
 		compiled = glsl_compile_features(stage, shader->source, version, features, &log);
 	} else {
+		/* The draw buffers its draw buffers extension counts: the colour attachments, 1 to 8. */
+		draw_buffers = 1U;
+		if (state != NULL && state->color_attachments != 0U)
+			draw_buffers = state->color_attachments;
+		if (draw_buffers > GLSL_WEBGL_MAX_DRAW_BUFFERS)
+			draw_buffers = GLSL_WEBGL_MAX_DRAW_BUFFERS;
+
 		/* A web page's shader: WebGL's language, with none of the optional features. */
-		compiled = glsl_compile_webgl(stage, shader->source, webgl, extensions, &log);
+		compiled = glsl_compile_webgl(stage, shader->source, webgl, extensions, draw_buffers, &log);
 	}
 
 	/* The log (errors, or the warnings of a shader that compiled). */
@@ -1535,6 +1552,9 @@ glGetProgramiv(
 	case GL_LINK_STATUS:
 	case GL_VALIDATE_STATUS:
 		*params = program->linked;
+		return;
+	case GL_PROGRAM_DRAW_OUTPUTS_ZEDBSD:
+		*params = (GLint)program->draw_outputs;
 		return;
 	case GL_INFO_LOG_LENGTH:
 		*params = 0;
@@ -4053,6 +4073,8 @@ program_link(
 		program_glsl_types(program, &linked);
 	if (status == 0)
 		status = program_glsl_blocks(program, &linked, log);
+	if (status == 0)
+		program->draw_outputs = linked.draw_outputs;
 	glsl_program_free(&linked);
 
 	/* Reports why the link failed. */
@@ -6104,6 +6126,7 @@ program_unlink(
 	program->capture_stage = GLSL_STAGE_VERTEX;
 	program->capture_primitive = GL_NONE;
 	program->geometry_own = 0;
+	program->draw_outputs = 0U;
 	program->compute_pipeline = VK_NULL_HANDLE;
 	memset(program->local_size, 0, sizeof(program->local_size));
 	memset(program->storages, 0, sizeof(program->storages));

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 //
-// WebAssembly.Table, run by "browser --js" with BROWSER_WASM=1.  Each check
+// WebAssembly.Table, run by "browser --js".  Each check
 // prints "ok GROUP name" or "not ok GROUP name why"; the last line is "DONE".
 // The groups 1 to 13 are the rules of the constructor, length, get, set and
 // grow; "call", "share", "during", "reenter", "keep" and "subclass" are what a
