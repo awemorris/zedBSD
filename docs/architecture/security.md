@@ -640,9 +640,11 @@ none, and an update of the firmware would turn every Secure PIN off.
 
 ### Changing the PIN from the desktop (not implemented yet)
 
-**Not implemented yet.** The interfaces are in the tree, nothing calls them,
-and Settings still asks for the current password in its own window. This
-section is the design; it becomes the description as the parts are written.
+**Not implemented yet.** `sessiond`'s side is written (it keeps the change,
+has passkey check the person and set the PIN); the compositor sends it nothing
+yet, and Settings still asks for the current password in its own window.
+passkey checks no recovery code yet. This section is the design; it becomes
+the description as the parts are written.
 
 Settings asks for a change of the PIN and hears how it ended. It handles no
 secret: who the person is, and the new PIN, are asked for by the compositor in
