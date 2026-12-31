@@ -299,6 +299,8 @@ gles_target_open(
 	/* Framebuffer 0: the surface's pass, after any framebuffer object's, with its one colour image. */
 	if (state->framebuffer == 0U) {
 		gles_target_close(state);
+		if (!surface->in_pass)
+			gles_dynamic_forget();
 		zegl_frame_pass(surface, clear);
 		target->pass = surface->pass;
 		target->extent = surface->extent;
@@ -338,6 +340,7 @@ gles_target_open(
 		begin.framebuffer = fbo->framebuffer;
 		begin.renderArea.extent = fbo->extent;
 		vkCmdBeginRenderPass(surface->command, &begin, VK_SUBPASS_CONTENTS_INLINE);
+		gles_dynamic_forget();
 
 		/*
 		 * The pass is open in this surface's frame until gles_target_close;
@@ -4290,6 +4293,9 @@ framebuffer_resolve_depth(
 	begin.clearValueCount = 1U;
 	begin.pClearValues = &clear;
 	vkCmdBeginRenderPass(side->command, &begin, VK_SUBPASS_CONTENTS_INLINE);
+
+	/* What follows sets dynamic state of its own. */
+	gles_dynamic_forget();
 
 	/* The viewport of the multisampled image's own size (texel for pixel), drawn inside the framebuffer's. */
 	memset(&viewport, 0, sizeof(viewport));

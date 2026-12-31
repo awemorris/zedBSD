@@ -28,6 +28,7 @@
 #include "gles.h"
 #include "glsl/glsl.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,8 @@ static const char draw_clear_stencil_source[] =
 
 static void draw_primitives(GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices, GLsizei instances);
 static int draw_indices(struct zegl_context *context, GLsizei count, GLenum type, const void *indices, uint32_t **out, uint32_t *largest, int *restarted);
+static int draw_indices_direct(struct gles_state *state, GLsizei count, GLenum type, const void *indices, uint32_t *largest);
+static void draw_index_scan(const unsigned char *bytes, struct gles_index_range *range);
 static uint32_t *draw_restart(GLenum mode, const uint32_t *indices, GLsizei count, uint32_t restart, int rotate, uint32_t *expanded);
 static uint32_t draw_restart_index(const struct gles_state *state, GLenum type);
 static int draw_geometry_mode(const struct gles_program *program, GLenum mode);
@@ -127,6 +130,12 @@ static int draw_dual_source(const struct gles_raster *raster);
 static int draw_blend_alike(const struct gles_state *state, const struct gles_raster *raster);
 static VkBlendOp draw_blend_op(GLenum equation);
 static VkStencilOp draw_stencil_op(GLenum op);
+
+/* The context whose draws recorded the dynamic state last (NULL: none, or it was disturbed since). */
+static _Atomic(const struct gles_state *) draw_dynamic_owner;
+
+/* The two faces, in the order the stencil state keeps them. */
+static const VkStencilFaceFlags draw_stencil_faces[2] = { VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_FACE_BACK_BIT };
 
 /*
  * Forgets the pipelines made for a program's link (they wait for the
@@ -1826,6 +1835,8 @@ draw_program(
 	VkDescriptorBufferInfo blocks[GLES_NAMED_BLOCKS];
 	VkBuffer index_buffer;
 	VkDeviceSize index_offset;
+	VkIndexType index_type;
+	struct gles_buffer *elements;
 	VkPipeline pipeline;
 	VkDescriptorSet set;
 	uint32_t dynamic_offset;
@@ -1849,6 +1860,7 @@ draw_program(
 	int strip;
 	int shaded;
 	int counted;
+	int direct;
 	int status;
 	GLenum refusal;
 
@@ -1915,11 +1927,16 @@ draw_program(
 	if (count == 0 || instances == 0)
 		return;
 
-	/* The indices: read for glDrawElements (whether the restart index splits them), the range for glDrawArrays. */
+	/* Indices of a form Vulkan draws as they stand come from the element buffer's device copy, without being read again. */
+	direct = 0;
+	largest = (uint32_t)first + (uint32_t)count - 1U;
+	if (type != GL_NONE && !strip && !flat && !capturing)
+		direct = draw_indices_direct(state, count, type, indices, &largest);
+
+	/* The other indices: read for glDrawElements (whether the restart index splits them), the range for glDrawArrays. */
 	read = NULL;
 	restarted = 0;
-	largest = (uint32_t)first + (uint32_t)count - 1U;
-	if (type != GL_NONE) {
+	if (type != GL_NONE && !direct) {
 		status = draw_indices(context, count, type, indices, &read, &largest, &restarted);
 		if (status != 0)
 			return;
@@ -1987,6 +2004,24 @@ draw_program(
 		free(list);
 		gles_error(context, refusal);
 		return;
+	}
+
+	/* Indices drawn as they stand: the element buffer's device copy, up to date and kept for the frame. */
+	index_type = VK_INDEX_TYPE_UINT32;
+	if (direct) {
+		elements = state->element_buffer;
+		status = gles_buffer_sync(state, elements);
+		if (status != 0) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return;
+		}
+
+		/* The draw of this frame reads it at the application's offset. */
+		elements->used = state->frame;
+		index_buffer = elements->buffer;
+		index_offset = (VkDeviceSize)(uintptr_t)indices;
+		if (type == GL_UNSIGNED_SHORT)
+			index_type = VK_INDEX_TYPE_UINT16;
 	}
 
 	/* The buffer ranges the named uniform blocks read. */
@@ -2106,7 +2141,7 @@ draw_program(
 
 	/* Indexed, or not. */
 	if (index_buffer != VK_NULL_HANDLE)
-		vkCmdBindIndexBuffer(target.command, index_buffer, index_offset, VK_INDEX_TYPE_UINT32);
+		vkCmdBindIndexBuffer(target.command, index_buffer, index_offset, index_type);
 	if (geometry) {
 		/* A capturing geometry shader's instances one at a time, each with its own area. */
 		for (instance = 0; instance < instances; instance++) {
@@ -2144,6 +2179,127 @@ draw_program(
 		gles_feedback_record(context, state, &capture, first, instances, list, expanded);
 	}
 	free(list);
+}
+
+/*
+ * Returns whether glDrawElements' indices can be drawn from the element
+ * buffer's device copy as they stand, giving their largest: 16-bit or
+ * 32-bit indices at an offset that is a multiple of their size, inside a
+ * buffer no mapping or device write holds, with no restart index among
+ * them and no base vertex to add.  The largest is read once and kept with
+ * the buffer until its bytes change.  Every other draw, and every error, is
+ * left to draw_indices.
+ */
+static int
+draw_indices_direct(
+	struct gles_state *state,
+	GLsizei count,
+	GLenum type,
+	const void *indices,
+	uint32_t *largest)
+{
+	struct gles_buffer *buffer;
+	struct gles_index_range *range;
+	struct gles_index_range *found;
+	size_t size;
+	size_t offset;
+	uint32_t restart;
+	unsigned index;
+	int restarts;
+
+	/* Indices Vulkan takes as they are (bytes become 32-bit ones). */
+	size = 0U;
+	if (type == GL_UNSIGNED_SHORT)
+		size = 2U;
+	if (type == GL_UNSIGNED_INT)
+		size = 4U;
+	buffer = state->element_buffer;
+	if (size == 0U || buffer == NULL || state->base_vertex != 0)
+		return 0;
+
+	/* A buffer the application has mapped is not drawn from, and one the device wrote differs from the CPU's bytes. */
+	if (buffer->map_active || buffer->gpu_written)
+		return 0;
+
+	/* The indices lie inside the buffer at a multiple of their size. */
+	offset = (size_t)(uintptr_t)indices;
+	if (offset % size != 0U || offset > buffer->size || (uint64_t)count * size > (uint64_t)(buffer->size - offset))
+		return 0;
+
+	/* The restart index, when restarts are on. */
+	restarts = 0;
+	if (state->primitive_restart || state->primitive_restart_any)
+		restarts = 1;
+	restart = draw_restart_index(state, type);
+
+	/* A range read before, unchanged since. */
+	found = NULL;
+	for (index = 0U; index < buffer->range_count; index++) {
+		range = &buffer->ranges[index];
+		if (range->type == type &&
+		    range->restarts == restarts &&
+		    range->restart == restart &&
+		    range->count == count &&
+		    range->offset == offset) {
+			found = range;
+			break;
+		}
+	}
+
+	/* One not read: read now, in place of the oldest kept. */
+	if (found == NULL) {
+		found = &buffer->ranges[buffer->range_next];
+		buffer->range_next = (buffer->range_next + 1U) % GLES_INDEX_RANGES;
+		if (buffer->range_count < GLES_INDEX_RANGES)
+			buffer->range_count++;
+		found->type = type;
+		found->restarts = restarts;
+		found->restart = restart;
+		found->count = count;
+		found->offset = offset;
+		draw_index_scan(buffer->data + offset, found);
+	}
+
+	/* Restarts are made into a list, and a largest the device cannot index is left to the list too. */
+	if (found->restarted || found->largest == UINT32_MAX || found->largest > state->limits.maxDrawIndexedIndexValue)
+		return 0;
+
+	/* Succeeded: drawn as they stand, up to the largest vertex. */
+	*largest = found->largest;
+	return 1;
+}
+
+/* Reads a range's indices for the largest of them and whether the restart index is among them. */
+static void
+draw_index_scan(
+	const unsigned char *bytes,
+	struct gles_index_range *range)
+{
+	uint32_t value;
+	uint16_t half;
+	GLsizei index;
+
+	/* Each one, as 32 bits. */
+	range->largest = 0U;
+	range->restarted = 0;
+	for (index = 0; index < range->count; index++) {
+		if (range->type == GL_UNSIGNED_SHORT) {
+			memcpy(&half, bytes + (size_t)index * 2U, 2U);
+			value = half;
+		} else {
+			memcpy(&value, bytes + (size_t)index * 4U, 4U);
+		}
+
+		/* The restart index names no vertex. */
+		if (range->restarts && value == range->restart) {
+			range->restarted = 1;
+			continue;
+		}
+
+		/* The largest so far. */
+		if (value > range->largest)
+			range->largest = value;
+	}
 }
 
 /*
@@ -4424,17 +4580,48 @@ draw_vertex_attrib_integer(
 	state->attribs[index].value_type = type;
 }
 
-/* Records the dynamic state: viewport (GL's, turned over), scissor, line width, depth bias, blend colour, stencil values. */
+/*
+ * Records the dynamic state: viewport (GL's, turned over), scissor, line
+ * width, depth bias, blend colour, stencil values.  What the same context
+ * recorded last into the same recording is not recorded again.
+ */
 static void
 draw_dynamic(
 	struct gles_state *state,
 	struct zegl_context *context,
 	const struct gles_target *target)
 {
+	struct gles_dynamic *kept;
+	const struct gles_state *owner;
 	VkViewport viewport;
 	VkRect2D scissor;
 	float width;
 	float height;
+	uint32_t compare;
+	uint32_t write;
+	uint32_t reference;
+	unsigned face;
+	int fresh;
+	int differs;
+
+	/* What is kept holds only when this context recorded last, into this recording. */
+	kept = &state->dynamic;
+	owner = atomic_load(&draw_dynamic_owner);
+	fresh = 0;
+	if (owner != state ||
+	    kept->surface != target->surface ||
+	    kept->command != target->command ||
+	    kept->submits != target->surface->submits)
+		fresh = 1;
+
+	/* Otherwise everything is recorded, and this context's is what the recording holds from here. */
+	if (fresh) {
+		memset(kept, 0, sizeof(*kept));
+		kept->surface = target->surface;
+		kept->command = target->command;
+		kept->submits = target->surface->submits;
+		atomic_store(&draw_dynamic_owner, state);
+	}
 
 	/* The viewport, from the top of a window (a zero size is made one pixel so Vulkan takes it). */
 	width = (float)context->gles.viewport[2];
@@ -4451,30 +4638,70 @@ draw_dynamic(
 	viewport.height = height;
 	viewport.minDepth = state->depth_near;
 	viewport.maxDepth = state->depth_far;
-	vkCmdSetViewport(target->command, 0U, 1U, &viewport);
+	differs = memcmp(&viewport, &kept->viewport, sizeof(viewport));
+	if (fresh || differs) {
+		vkCmdSetViewport(target->command, 0U, 1U, &viewport);
+		kept->viewport = viewport;
+	}
 
 	/* The scissor box, or the whole surface. */
 	scissor = draw_scissor_rect(state, target);
-	vkCmdSetScissor(target->command, 0U, 1U, &scissor);
+	differs = memcmp(&scissor, &kept->scissor, sizeof(scissor));
+	if (fresh || differs) {
+		vkCmdSetScissor(target->command, 0U, 1U, &scissor);
+		kept->scissor = scissor;
+	}
 
-	/* Lines are one pixel wide (the device is made without wide lines). */
-	vkCmdSetLineWidth(target->command, 1.0f);
+	/* Lines are one pixel wide (the device is made without wide lines), which never changes. */
+	if (fresh)
+		vkCmdSetLineWidth(target->command, 1.0f);
 
 	/* The polygon offset. */
-	vkCmdSetDepthBias(target->command, state->polygon_units, 0.0f, state->polygon_factor);
+	if (fresh || state->polygon_units != kept->bias_units || state->polygon_factor != kept->bias_factor) {
+		vkCmdSetDepthBias(target->command, state->polygon_units, 0.0f, state->polygon_factor);
+		kept->bias_units = state->polygon_units;
+		kept->bias_factor = state->polygon_factor;
+	}
 
 	/* A discarding pipeline has no fragment state, so none of it is set (the next draw that rasterizes sets it). */
 	if (state->rasterizer_discard)
 		return;
 
-	/* The blend colour, and the stencil values of both faces. */
-	vkCmdSetBlendConstants(target->command, state->blend_color);
-	vkCmdSetStencilCompareMask(target->command, VK_STENCIL_FACE_FRONT_BIT, state->stencil_value_mask[0]);
-	vkCmdSetStencilCompareMask(target->command, VK_STENCIL_FACE_BACK_BIT, state->stencil_value_mask[1]);
-	vkCmdSetStencilWriteMask(target->command, VK_STENCIL_FACE_FRONT_BIT, state->stencil_write_mask[0]);
-	vkCmdSetStencilWriteMask(target->command, VK_STENCIL_FACE_BACK_BIT, state->stencil_write_mask[1]);
-	vkCmdSetStencilReference(target->command, VK_STENCIL_FACE_FRONT_BIT, (uint32_t)state->stencil_ref[0]);
-	vkCmdSetStencilReference(target->command, VK_STENCIL_FACE_BACK_BIT, (uint32_t)state->stencil_ref[1]);
+	/* The blend colour. */
+	differs = memcmp(state->blend_color, kept->blend, sizeof(kept->blend));
+	if (!kept->fragments || differs) {
+		vkCmdSetBlendConstants(target->command, state->blend_color);
+		memcpy(kept->blend, state->blend_color, sizeof(kept->blend));
+	}
+
+	/* The stencil values of both faces. */
+	for (face = 0U; face < 2U; face++) {
+		compare = state->stencil_value_mask[face];
+		write = state->stencil_write_mask[face];
+		reference = (uint32_t)state->stencil_ref[face];
+		if (!kept->fragments || compare != kept->compare[face])
+			vkCmdSetStencilCompareMask(target->command, draw_stencil_faces[face], compare);
+		if (!kept->fragments || write != kept->write[face])
+			vkCmdSetStencilWriteMask(target->command, draw_stencil_faces[face], write);
+		if (!kept->fragments || (GLint)reference != kept->reference[face])
+			vkCmdSetStencilReference(target->command, draw_stencil_faces[face], reference);
+		kept->compare[face] = compare;
+		kept->write[face] = write;
+		kept->reference[face] = (GLint)reference;
+	}
+	kept->fragments = 1;
+}
+
+/*
+ * Forgets what the draws recorded of the dynamic state: the next draw of any
+ * context records all of it.  Called when another pass begins and after
+ * commands other than a draw's set dynamic state.
+ */
+void
+gles_dynamic_forget(void)
+{
+	/* No context recorded last. */
+	atomic_store(&draw_dynamic_owner, NULL);
 }
 
 /*
@@ -4783,6 +5010,9 @@ draw_clear_masked(
 		vkCmdSetStencilWriteMask(target->command, VK_STENCIL_FACE_FRONT_AND_BACK, state->stencil_write_mask[0] & 0xffU);
 		vkCmdSetStencilReference(target->command, VK_STENCIL_FACE_FRONT_AND_BACK, value->depthStencil.stencil);
 	}
+
+	/* Those are not the application's state: the next draw records its own. */
+	gles_dynamic_forget();
 
 	/* The triangle. */
 	dynamic_count = 0U;
@@ -5416,6 +5646,9 @@ draw_indirect_command(
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return -1;
 	}
+
+	/* They may differ from what an indexed draw read before. */
+	gles_buffer_ranges_forget(buffer);
 
 	/* Succeeded: the command's words. */
 	memcpy(command, buffer->data + offset, (size_t)words * 4U);

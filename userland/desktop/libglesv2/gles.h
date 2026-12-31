@@ -459,6 +459,23 @@ struct gles_image_unit {
 	GLenum format;
 };
 
+/* How many ranges of a buffer of indices have their largest index kept. */
+#define GLES_INDEX_RANGES	8
+
+/*
+ * A range of a buffer's indices as a draw read it, with the largest of
+ * them, until the buffer's bytes change.
+ */
+struct gles_index_range {
+	GLenum type;
+	int restarts;		/* primitive restart was on, with the index below */
+	uint32_t restart;
+	GLsizei count;
+	size_t offset;
+	uint32_t largest;
+	int restarted;		/* one of them is the restart index */
+};
+
 /*
  * A buffer object: its bytes on the CPU, and the device buffer draws read.
  */
@@ -501,6 +518,11 @@ struct gles_buffer {
 	GLbitfield map_access;
 	size_t map_offset;
 	size_t map_length;
+
+	/* The index ranges read last, for draws that take the device copy as it is (the oldest gives way). */
+	struct gles_index_range ranges[GLES_INDEX_RANGES];
+	unsigned range_count;
+	unsigned range_next;
 };
 
 /*
@@ -1843,6 +1865,25 @@ struct gles_names {
 };
 
 /*
+ * The dynamic state the draws of a context recorded last, and the recording
+ * it went into: a value that is there already is not recorded again.
+ */
+struct gles_dynamic {
+	struct zegl_surface *surface;
+	VkCommandBuffer command;
+	uint64_t submits;
+	VkViewport viewport;
+	VkRect2D scissor;
+	float bias_units;
+	float bias_factor;
+	int fragments;		/* the values below are recorded too */
+	float blend[4];
+	GLuint compare[2];
+	GLuint write[2];
+	GLint reference[2];
+};
+
+/*
  * The state of one context that only libGLESv2 sees.
  */
 struct gles_state {
@@ -2229,6 +2270,9 @@ struct gles_state {
 	 * first use and freed with the context.
 	 */
 	struct gles_program *clear_programs[GLES_CLEAR_KINDS][GLES_COLOR_ATTACHMENTS];
+
+	/* What the draws recorded of the dynamic state last (draw.c). */
+	struct gles_dynamic dynamic;
 };
 
 /*
@@ -2297,6 +2341,7 @@ int gles_buffer_sync(struct gles_state *state, struct gles_buffer *buffer);
 struct gles_buffer *gles_buffer_named(struct zegl_context *context, struct gles_state *state, GLuint name);
 void gles_buffer_free(struct gles_state *state, struct gles_buffer *buffer);
 int gles_buffer_writable(struct gles_state *state, struct gles_buffer *buffer);
+void gles_buffer_ranges_forget(struct gles_buffer *buffer);
 void gles_spares_release(struct gles_state *state);
 void gles_vertex_arrays_release(struct gles_state *state);
 int gles_upload_begin(struct gles_state *state);
@@ -2358,6 +2403,9 @@ void gles_compressed_decode(const struct gles_format *format, const unsigned cha
 /* pixels.c: the pixel store and the pixel buffers of the application's pixels. */
 GLenum gles_unpack(struct gles_state *state, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels, const void **packed, unsigned char **owned);
 GLenum gles_pack_target(struct gles_state *state, GLenum format, GLenum type, GLsizei width, GLsizei height, void *pixels, unsigned char **base, size_t *stride);
+
+/* draw.c: what was recorded of the dynamic state no longer holds (another pass, or other commands set it). */
+void gles_dynamic_forget(void);
 
 /* framebuffer.c: framebuffer objects, renderbuffers, and the target of a draw. */
 int gles_target_open(struct zegl_context *context, struct gles_state *state, const VkClearValue *clear, struct gles_target *target);
