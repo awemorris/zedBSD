@@ -166,6 +166,16 @@ const cases = [
     const o = new D();
     return [o.a, o.same];
   }],
+  ["a derived class in the code", "22,21", () => {
+    class D extends Base {
+      constructor() {
+        const e = eval("super(22); class E extends Base { constructor() { eval('super(21)'); } } new E().a");
+        this.e = e;
+      }
+    }
+    const o = new D();
+    return [o.a, o.e];
+  }],
   ["called again after the code's", "ReferenceError,2", () => {
     class D extends Base { constructor() { eval("super()"); super(); } }
     made = 0;
