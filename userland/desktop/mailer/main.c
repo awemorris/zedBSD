@@ -4918,6 +4918,7 @@ ml_failed_reason(
 	const char *meaning;
 	const char *translated;
 	const char *detail;
+	const char *pattern;
 	char cut[124];
 	char number[16];
 	int differs;
@@ -4941,6 +4942,25 @@ ml_failed_reason(
 	if (error == EPROTO && detail != NULL) {
 		(void)snprintf(cut, sizeof(cut), "%.120s", detail);
 		(void)kl_tr_format(reason, size, kl_tr("the TLS connection could not be made ({1})"), cut, (const char *)NULL);
+		return;
+	}
+
+	/* A server that sent us off: what it did in our words, and its own as they are. */
+	pattern = NULL;
+	differs = strncmp(said, ML_SAID_TURNED_AWAY, sizeof(ML_SAID_TURNED_AWAY) - 1U);
+	if (differs == 0) {
+		pattern = kl_tr("the server turned the connection away ({1})");
+		detail = said + sizeof(ML_SAID_TURNED_AWAY) - 1U;
+	}
+	differs = strncmp(said, ML_SAID_ENDED, sizeof(ML_SAID_ENDED) - 1U);
+	if (differs == 0) {
+		pattern = kl_tr("the server ended the session ({1})");
+		detail = said + sizeof(ML_SAID_ENDED) - 1U;
+	}
+	if (pattern != NULL) {
+		detail += strspn(detail, " ");
+		(void)snprintf(cut, sizeof(cut), "%.120s", detail);
+		(void)kl_tr_format(reason, size, pattern, cut, (const char *)NULL);
 		return;
 	}
 
