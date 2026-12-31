@@ -785,9 +785,16 @@ test_zeros(void)
 	end_pass(pass);
 	submit(encoder);
 	destroy_texture(dirty);
-	expect_done("the memory is dirtied and given back");
+	expect_done("the memory is dirtied");
 
-	/* The textures never written, and their readers. */
+	/* Its memory is given back once a later batch is over. */
+	out = make_buffer(256U, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC | WEBGPU_BUFFER_COPY_DST);
+	write_buffer(out, 0, counts, sizeof(counts));
+	encoder = make_encoder();
+	submit(encoder);
+	expect_done("the dirtied memory is given back");
+
+	/* The textures never written, and their readers, take that memory. */
 	textures[0] = make_texture(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_RGBA8UNORM, 4U, 4U, 3U, 2U, 1U, WEBGPU_TEXTURE_TEXTURE_BINDING, WEBGPU_FORMAT_NONE);
 	textures[1] = make_texture(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_BC1_RGBA_UNORM, 8U, 8U, 2U, 1U, 1U, WEBGPU_TEXTURE_TEXTURE_BINDING, WEBGPU_FORMAT_NONE);
 	textures[2] = make_texture(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_DEPTH32FLOAT, 4U, 4U, 1U, 1U, 1U, WEBGPU_TEXTURE_TEXTURE_BINDING, WEBGPU_FORMAT_NONE);
@@ -810,7 +817,6 @@ test_zeros(void)
 	pipelines[4] = make_pipeline(stencil, NULL, "", NULL, 0);
 	pipelines[5] = make_pipeline(solid, NULL, "", NULL, 0);
 	pipelines[6] = make_pipeline(samples, NULL, "", NULL, 0);
-	out = make_buffer(256U, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_SRC);
 	resources[1] = (struct webgpu_object *)out->handle;
 	for (index = 0U; index < 7U; index++) {
 		resources[0] = &views[index]->object;
