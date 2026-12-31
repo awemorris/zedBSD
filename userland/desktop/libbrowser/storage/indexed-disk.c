@@ -411,8 +411,10 @@ wb_idb_leaf_open(
 
 	/* Reads the fixed head and prepares the table of the whole keys. */
 	error = disk_leaf_head(leaf, body, body_length);
-	if (error != 0)
+	if (error != 0) {
+		wb_idb_leaf_close(leaf);
 		return error;
+	}
 
 	/* Walks every item once, rebuilding the keys in one buffer. */
 	wb_buffer_init(&key);
@@ -1134,7 +1136,7 @@ disk_writer_item(
 	int error;
 
 	/* Refuses lengths no record could hold before any is added up. */
-	if (item->payload_length > WB_STORAGE_RECORD_MAX)
+	if (!item->outside && item->payload_length > WB_STORAGE_RECORD_MAX)
 		return EFBIG;
 
 	/* Every 16th key is whole; the others share as much of the one before as they can. */
