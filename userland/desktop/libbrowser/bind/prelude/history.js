@@ -1213,7 +1213,7 @@
     function movePage(target) {
       var position, plan, before;
       if (target === entries[current]) return target;
-      position = entryStep(null, target.h);
+      position = entryStep(null, target);
       if (position === undefined) return target;
       plan = jointPlan(position);
       if (plan.n === 0 || plan.remote) return target;
@@ -1425,15 +1425,15 @@
       if (trims === null) return;
       for (i = 0; i < trims.length; i++) native.jointTraverse(trims[i].frame, trims[i].prev, true);
     }
-    // The position in the steps (how many are done) at which a frame (null: the page) shows its entry of a handle: the
-    // one nearest the current position of those at which it does (undefined: not among the steps kept).
+    // The position in the steps (how many are done) at which a frame shows its entry of a handle (frame null: the page
+    // shows its entry, given itself, as the page's entries have no handle): the one nearest the current position of those
+    // at which it does (undefined: not among the steps kept).
     function entryStep(frame, handle) {
       var i, j, low = -1, high = jointLength, count, target;
       if (jointLength === 0) return undefined;
       if (frame === null) {
-        target = findHandle(handle);
-        if (!target) return undefined;
-        target = entryIndex(target);
+        target = entryIndex(handle);
+        if (target < 0) return undefined;
         if (target < jointBase) return jointCut ? undefined : 0;
         // The page is at its entry of index jointBase plus the number of its own steps done.
         for (i = 0, count = jointBase; i <= jointLength; i++) {
@@ -1592,9 +1592,9 @@
         if (!framed && !held) native.historyGo(back ? current + own : current + own - (entries.length - 1));
         return;
       }
-      // Both move: the page first, as a task, which may cancel the frames' too (the position moves now, so that the next
-      // step goes on from there).
-      if (plan.n !== 0 && own !== 0 && !plan.remote) {
+      // The page moves: it goes first, as a task, and its cancel keeps the frames and the position where they are (the
+      // position moves now, so that the next step goes on from there).
+      if (own !== 0 && !plan.remote) {
         before = jointPos;
         jointPos = position;
         SET_TIMEOUT(function () {
