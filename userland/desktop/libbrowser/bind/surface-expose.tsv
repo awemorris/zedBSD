@@ -1157,6 +1157,11 @@ M	AudioContext	playbackStats	absent
 M	AudioContext	sinkId	absent
 M	AudioContext	onsinkchange	absent
 M	AudioContext	setSinkId	absent
+X	AudioProcessingEvent	lazy	event:Event	wrap
+R	AudioProcessingEvent	bind:BIND_EVENT
+M	AudioProcessingEvent	playbackTime	native:bind_surface_event_get
+M	AudioProcessingEvent	inputBuffer	native:bind_surface_event_get
+M	AudioProcessingEvent	outputBuffer	native:bind_surface_event_get
 X	OfflineAudioCompletionEvent	lazy	event:Event	wrap
 R	OfflineAudioCompletionEvent	bind:BIND_EVENT
 M	OfflineAudioCompletionEvent	renderedBuffer	native:bind_surface_event_get

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: the sound computed by script (ScriptProcessorNode) and its event (AudioProcessingEvent).  The checks are
+  grouped by what they test: e1 an AudioProcessingEvent made by a page, e2 its init refused.  Prints
+  WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function throws(name, call, expected) {
+  try { call(); check(name, false, 'nothing was thrown'); } catch (e) { equal(name, e.name, expected); }
+}
+
+// The members of an event's init, all of them given.
+function init(context) {
+  return {playbackTime: 1.5, inputBuffer: context.createBuffer(1, 256, 48000), outputBuffer: context.createBuffer(2, 256, 48000)};
+}
+
+// An init without one of its members.
+function without(context, name) {
+  var given = init(context);
+  delete given[name];
+  return given;
+}
+
+// An init with one member changed.
+function changed(context, name, value) {
+  var given = init(context);
+  given[name] = value;
+  return given;
+}
+
+function events() {
+  var c = new OfflineAudioContext(1, 128, 48000), given = init(c), event = new AudioProcessingEvent('audioprocess', given);
+
+  equal('e1 interface', Object.prototype.toString.call(event), '[object AudioProcessingEvent]');
+  check('e1 event', event instanceof Event && event instanceof AudioProcessingEvent);
+  equal('e1 type', event.type, 'audioprocess');
+  equal('e1 bubbles', event.bubbles + ' ' + event.cancelable + ' ' + event.isTrusted, 'false false false');
+  equal('e1 time', event.playbackTime, 1.5);
+  check('e1 buffers', event.inputBuffer === given.inputBuffer && event.outputBuffer === given.outputBuffer);
+  equal('e1 other type', new AudioProcessingEvent('mine', init(c)).type, 'mine');
+  equal('e1 converted', new AudioProcessingEvent('audioprocess', changed(c, 'playbackTime', '2')).playbackTime, 2);
+
+  throws('e2 no init', function () { new AudioProcessingEvent('audioprocess'); }, 'TypeError');
+  throws('e2 no time', function () { new AudioProcessingEvent('audioprocess', without(c, 'playbackTime')); }, 'TypeError');
+  throws('e2 no input', function () { new AudioProcessingEvent('audioprocess', without(c, 'inputBuffer')); }, 'TypeError');
+  throws('e2 no output', function () { new AudioProcessingEvent('audioprocess', without(c, 'outputBuffer')); }, 'TypeError');
+  throws('e2 not a number', function () { new AudioProcessingEvent('audioprocess', changed(c, 'playbackTime', NaN)); }, 'TypeError');
+  throws('e2 infinite', function () { new AudioProcessingEvent('audioprocess', changed(c, 'playbackTime', Infinity)); }, 'TypeError');
+  throws('e2 null input', function () { new AudioProcessingEvent('audioprocess', changed(c, 'inputBuffer', null)); }, 'TypeError');
+  throws('e2 no buffer', function () { new AudioProcessingEvent('audioprocess', changed(c, 'outputBuffer', {})); }, 'TypeError');
+}
+
+async function run() {
+  if (typeof AudioContext === 'undefined') {
+    check('hidden AudioProcessingEvent', typeof AudioProcessingEvent === 'undefined' && !('AudioProcessingEvent' in window));
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+
+  events();
+  console.log('WEBAUDIO DONE');
+}
+run().catch(function (e) {
+  check('uncaught', false, e.name + ' ' + e.message);
+  console.log('WEBAUDIO DONE');
+});
+</script>
+</body></html>

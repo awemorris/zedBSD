@@ -17,7 +17,8 @@
 # the nodes that shape sound, as the collector usually runs and as it moves, as tests/browser-webaudio/reverb.html
 # does the convolver, the compressor and the IIR filter and tests/browser-webaudio/panner.html the listener and the
 # panner; tests/browser-webaudio/media-source.html checks a media element's sound in a graph, with
-# BROWSER_AUTOPLAY=1, as the collector usually runs and as it moves; and tests/browser-webaudio/live-gesture.html,
+# BROWSER_AUTOPLAY=1, tests/browser-webaudio/processor.html the sound computed by script and its event, both as the
+# collector usually runs and as it moves; and tests/browser-webaudio/live-gesture.html,
 # with a click from --click and without BROWSER_AUTOPLAY, what the user's first click changes.  A page prints WEBAUDIO
 # PASS name or WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
 # over, and none is removed.
@@ -133,6 +134,18 @@ judge media-source $? "m1" "m2" "m3" "m4" "m5" "m6"
 	--settle-ms=60000 --output=media-source-moving.ppm --width=200 --height=200 "$page" >/dev/null \
 	2>media-source-moving.log)
 judge media-source-moving $? "m1" "m2" "m3" "m4" "m5" "m6"
+
+# The sound computed by script and its event: hidden, as the collector usually runs, and as it moves.
+page=$root/tests/browser-webaudio/processor.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=processor-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>processor-hidden.log)
+judge processor-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=20000 \
+	--output=processor.ppm --width=200 --height=200 "$page" >/dev/null 2>processor.log)
+judge processor $? "e1" "e2"
+(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=60000 \
+	--output=processor-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>processor-moving.log)
+judge processor-moving $? "e1" "e2"
 
 # The offline renderings: as the collector usually runs, and as it moves.
 page=$root/tests/browser-webaudio/offline.html

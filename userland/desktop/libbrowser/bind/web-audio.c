@@ -336,6 +336,8 @@ static int web_audio_offline_suspend(struct vm_realm *realm, vm_value this_value
 static int web_audio_offline_resume(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_take_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_completion_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_processing_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_event(struct vm_realm *realm, const char *name, const char *type, vm_value init, vm_value *result);
 static struct web_audio_rendering *web_audio_playing_new(struct vm_realm *realm, struct webaudio_context *context);
 static void web_audio_playing_free(struct web_audio_rendering *playing);
 static void web_audio_stop(struct web_audio_rendering *playing);
@@ -430,6 +432,7 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "offlineResume", 1, web_audio_offline_resume },
 	{ "takeEnded", 1, web_audio_take_ended },
 	{ "completionEvent", 1, web_audio_completion_event },
+	{ "processingEvent", 1, web_audio_processing_event },
 	{ "liveOpen", 1, web_audio_live_open },
 	{ "liveRun", 2, web_audio_live_run },
 	{ "liveStir", 1, web_audio_live_stir },
@@ -3477,31 +3480,77 @@ web_audio_completion_event(
 	unsigned count,
 	vm_value *result)
 {
+	vm_value init;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The event of its interface and type, from the init the script gave. */
+	init = js_argument(args, count, 0);
+	status = web_audio_event(realm, "OfflineAudioCompletionEvent", "complete", init, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* processingEvent(init): this window's AudioProcessingEvent of the type audioprocess. */
+static int
+web_audio_processing_event(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value init;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The event of its interface and type, from the init the script gave. */
+	init = js_argument(args, count, 0);
+	status = web_audio_event(realm, "AudioProcessingEvent", "audioprocess", init, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* Makes an event of the table's interface of this name and of this type, as new would make it from the init. */
+static int
+web_audio_event(
+	struct vm_realm *realm,
+	const char *name,
+	const char *type,
+	vm_value init,
+	vm_value *result)
+{
 	vm_value arguments[2];
 	vm_value new_target;
 	uint32_t number;
 	size_t mark;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	arguments[0] = VM_VALUE_UNDEFINED;
-	arguments[1] = js_argument(args, count, 0);
+	arguments[1] = init;
 	new_target = realm->new_target;
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &new_target);
 
 	/* The interface, and the event's type. */
-	status = bind_surface_number("OfflineAudioCompletionEvent", &number);
+	status = bind_surface_number(name, &number);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	status = bind_string(realm, "complete", &arguments[0]);
+	status = bind_string(realm, type, &arguments[0]);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* The event is made as new would make it, but for the interface's own prototype whatever called this. */
+	/* The event is made for the interface's own prototype whatever called this. */
 	realm->new_target = VM_VALUE_UNDEFINED;
 	status = bind_surface_event_make(realm, number, arguments, 2U, result);
 	realm->new_target = new_target;

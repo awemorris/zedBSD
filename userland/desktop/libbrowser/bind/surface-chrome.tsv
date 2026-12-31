@@ -1613,6 +1613,7 @@ I	AudioDestinationNode	AudioNode	0	illegal
 I	AudioListener	Object	0	illegal
 I	AudioNode	EventTarget	0	illegal
 I	AudioParam	Object	0	illegal
+I	AudioProcessingEvent	Event	2	new
 I	AudioScheduledSourceNode	AudioNode	0	illegal
 I	BaseAudioContext	EventTarget	0	illegal
 I	BiquadFilterNode	AudioNode	1	new
@@ -3964,6 +3965,10 @@ P	AudioParam	setTargetAtTime	op	3	-
 P	AudioParam	setValueAtTime	op	2	-
 P	AudioParam	setValueCurveAtTime	op	3	-
 P	AudioParam	constructor	op	0	-
+P	AudioProcessingEvent	playbackTime	attr	-	double
+P	AudioProcessingEvent	inputBuffer	attr	-	AudioBuffer
+P	AudioProcessingEvent	outputBuffer	attr	-	AudioBuffer
+P	AudioProcessingEvent	constructor	op	2	-
 P	AudioScheduledSourceNode	onended	attr-rw	-	EventHandler
 P	AudioScheduledSourceNode	start	op	0	-
 P	AudioScheduledSourceNode	stop	op	0	-
