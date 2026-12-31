@@ -71,6 +71,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -6371,8 +6372,8 @@ cluster_publish(
 		if (remote->frame_waits && remotes->presents != remote->presents_seen)
 			cluster->rung = 1;
 
-		/* A script that came and is being prepared is waited for as its request was. */
-		if (remote->own != NULL && page_scripts_preparing(remote->own))
+		/* A script that came and is being prepared is waited for as its request was, and so is a promise of WebGPU. */
+		if (remote->own != NULL && (page_scripts_preparing(remote->own) || bind_webgpu_busy(remote->own)))
 			requests++;
 	}
 	cluster->due_ns = settle_ns;
@@ -6888,10 +6889,11 @@ remote_round_page(
 			error = page_images_checkpoint(remote->own);
 		(void)error;
 
-		/* The media's engines: their states and the pictures due; the news of the audio contexts; and the WebGL contexts let go. */
+		/* The media's engines: their states and the pictures due; the news of the audio contexts; the WebGL contexts let go; and WebGPU's answers. */
 		page_media_process(remote->own);
 		bind_web_audio_process(remote->own);
 		bind_webgl_process(remote->own->heap);
+		bind_webgpu_process(remote->own->heap);
 	}
 
 	/* What a layout or a scroll brought under the mouse hears of it. */
