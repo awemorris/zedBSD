@@ -15,7 +15,7 @@
  * The header, 32 bytes, the same in every version:
  *
  *	0	"KLIDB\r\n" and a zero, 8 bytes
- *	8	kind, 4 bytes: 'D', 'V' or 'L' ('C' and 'M' belong to records not written yet)
+ *	8	kind, 4 bytes: 'D', 'V' or 'L' ('C' and 'M' belong to records not written here)
  *	12	version, 4 bytes: each kind has its own, all 1
  *	16	length of the body, 8 bytes, the header not counted
  *	24	checksum, 8 bytes: the 64-bit FNV-1a of the whole record with this field zero
