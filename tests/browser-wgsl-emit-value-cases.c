@@ -669,15 +669,14 @@ value_dynamic(void)
 static void
 value_large(void)
 {
-	/* A copy, and a zero written whole. */
-	emit_refused("large-copy",
-		"@group(0) @binding(0) var<storage> a: array<u32, 70000>;\n"
-		"@group(0) @binding(1) var<storage, read_write> b: array<u32, 70000>;\n"
-		"@compute @workgroup_size(1) fn main() { b = a; }\n",
+	/* A read, and a zero written whole, of 65540 scalars: a module could hold either, so only the bound refuses them. */
+	emit_refused("large-read",
+		"@group(0) @binding(0) var<storage> a: array<vec4u, 16385>;\n"
+		"@compute @workgroup_size(1) fn main() { let v = a; _ = v; }\n",
 		ENOTSUP, WGSL_EMIT_LARGE);
 	emit_refused("large-zero",
-		"@group(0) @binding(0) var<storage, read_write> b: array<u32, 70000>;\n"
-		"@compute @workgroup_size(1) fn main() { b = array<u32, 70000>(); }\n",
+		"@group(0) @binding(0) var<storage, read_write> b: array<vec4u, 16385>;\n"
+		"@compute @workgroup_size(1) fn main() { b = array<vec4u, 16385>(); }\n",
 		ENOTSUP, WGSL_EMIT_LARGE);
 }
 
