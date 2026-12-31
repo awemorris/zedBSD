@@ -24,13 +24,32 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Serialized value format version byte. */
+/*
+ * Serialized value format version, the value's first byte.
+ *
+ * A letter or an item added to the format raises the version.  The writer
+ * writes the smallest version that has every letter the value uses; every
+ * letter there is now is in version 1.  A version a reader does not know is
+ * refused with ENOTSUP, which tells it from the EINVAL of broken bytes.
+ */
 #define WB_IDB_VALUE_VERSION		1U
 
 /* Upper bounds on one serialized value's items, encoded bytes, and BigInt digits. */
 #define WB_IDB_VALUE_ITEMS_MAX		(1U << 22)
 #define WB_IDB_VALUE_BYTES_MAX		(1UL << 30)
 #define WB_IDB_VALUE_BIGINT_MAX		1048576U
+
+/*
+ * The most containers one value may nest: arrays, objects, Maps, Sets, causes
+ * and FileLists, each holding the next.  Checking a value takes no recursion,
+ * but the script that reads it back does, and its stack is limited, the more
+ * so in a 32-bit process.
+ */
+#if SIZE_MAX <= 0xffffffffU
+#define WB_IDB_VALUE_DEPTH_MAX		800U
+#else
+#define WB_IDB_VALUE_DEPTH_MAX		3700U
+#endif
 
 /* Wire tags for canonical tape items. */
 #define WB_IDB_VAL_TAG_UNDEFINED	0x00U
