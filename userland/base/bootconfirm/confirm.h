@@ -100,5 +100,7 @@ int confirm_keep(struct confirm_volume *volume, enum confirm_end *end, enum zbl_
 int confirm_drop(struct confirm_volume *volume, int force, struct confirm_state *state, enum confirm_drop_end *end);
 enum confirm_trial confirm_trial_booted(const struct confirm_state *state, int error, const void *value, size_t size);
 int confirm_trial_elsewhere(const struct confirm_state *state, int error, const void *value, size_t size);
+int confirm_lock(const struct confirm_volume *volume);
+void confirm_unlock(const struct confirm_volume *volume);
 
 #endif

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and runs tests/bootconfirm-host-test.c against
-# userland/base/bootconfirm/confirm.c and login.c, with the loader's choice and
+# userland/base/bootconfirm/confirm.c, copy.c and login.c, with the loader's choice and
 # parsers (bootloader/common and bootloader/uefi).  A directory stands for the
 # volume, and the calls that change it are counted, cut and failed.
 #

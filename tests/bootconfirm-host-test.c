@@ -6,10 +6,11 @@
  */
 
 /*
- * Host test of userland/base/bootconfirm (confirm.c and login.c).
+ * Host test of userland/base/bootconfirm (confirm.c, copy.c and login.c).
  *
- * A directory stands for the volume.  write, fsync, unlinkat and an openat
- * for writing are counted, so that a child process can stop just before the n-th of them
+ * A directory stands for the volume, and another for /boot on the root
+ * partition.  write, fsync, unlinkat, renameat, sync and an openat for writing
+ * are counted, so that a child process can stop just before the n-th of them
  * (and, for a write, halfway through it), which is what a power cut leaves.
  * They can also be made to fail or to do nothing.  The volume's free space, the
  * mark of the graphical login, the accounting records and init's answer are
@@ -45,6 +46,8 @@ static int test_openat(int directory, const char *name, int flags, ...);
 static ssize_t test_write(int descriptor, const void *bytes, size_t size);
 static int test_fsync(int descriptor);
 static int test_unlinkat(int directory, const char *name, int flags);
+static int test_renameat(int from_directory, const char *from, int to_directory, const char *to);
+static void test_sync(void);
 static int test_fstatvfs(int descriptor, struct statvfs *information);
 static struct dirent *test_readdir(DIR *stream);
 static void test_syslog(int priority, const char *format, ...);
@@ -56,18 +59,23 @@ static char test_mark_path[PATH_MAX];
 #define write(...) test_write(__VA_ARGS__)
 #define fsync(descriptor) test_fsync(descriptor)
 #define unlinkat(...) test_unlinkat(__VA_ARGS__)
+#define renameat(...) test_renameat(__VA_ARGS__)
+#define sync() test_sync()
 #define fstatvfs(...) test_fstatvfs(__VA_ARGS__)
 #define readdir(stream) test_readdir(stream)
 #define syslog(...) test_syslog(__VA_ARGS__)
 #define CONFIRM_LOGIN_MARK test_mark_path
 
 #include "userland/base/bootconfirm/confirm.c"
+#include "userland/base/bootconfirm/copy.c"
 #include "userland/base/bootconfirm/login.c"
 
 #undef openat
 #undef write
 #undef fsync
 #undef unlinkat
+#undef renameat
+#undef sync
 #undef fstatvfs
 #undef readdir
 #undef syslog
@@ -126,6 +134,10 @@ static int statvfs_fail;
 static int ignore_unlink;
 static int readdir_fail;
 static const char *open_fail_name;
+static int open_fail_error;
+static int rename_fail;
+static void (*rename_hook)(void);
+static char events[64];
 static int revert_on;
 static char revert_path[PATH_MAX];
 static char revert_text[TEXT_SIZE];
@@ -161,6 +173,20 @@ check(
 	printf("\n");
 }
 
+/* Notes what a call did, for the tests that look at the order. */
+static void
+note(
+	char event)
+{
+	size_t used;
+
+	used = strlen(events);
+	if (used + 1 < sizeof(events)) {
+		events[used] = event;
+		events[used + 1] = '\0';
+	}
+}
+
 static void
 cut_here(
 	void)
@@ -191,9 +217,10 @@ test_openat(
 	if ((flags & (O_WRONLY | O_RDWR | O_CREAT)) != 0) {
 		cut_here();
 		change_count++;
+		note('O');
 	}
 	if (open_fail_name != NULL && strcasecmp(name, open_fail_name) == 0) {
-		errno = EIO;
+		errno = open_fail_error;
 		return -1;
 	}
 
@@ -212,6 +239,7 @@ test_write(
 	call_count++;
 	change_count++;
 	write_count++;
+	note('W');
 	if (cut_at != 0 && call_count == cut_at) {
 		if (cut_half) {
 			written = write(descriptor, bytes, size / 2);
@@ -261,6 +289,10 @@ test_fsync(
 	cut_here();
 	change_count++;
 	fsync_count++;
+	if (fstat(descriptor, &information) == 0 && S_ISDIR(information.st_mode))
+		note('D');
+	else
+		note('F');
 	if (fsync_fail_at != 0 && fsync_count == fsync_fail_at) {
 		errno = EIO;
 		return -1;
@@ -288,6 +320,35 @@ test_unlinkat(
 		return 0;
 
 	return unlinkat(directory, name, flags);
+}
+
+static int
+test_renameat(
+	int from_directory,
+	const char *from,
+	int to_directory,
+	const char *to)
+{
+	cut_here();
+	change_count++;
+	note('R');
+	if (rename_hook != NULL)
+		rename_hook();
+	if (rename_fail) {
+		errno = EIO;
+		return -1;
+	}
+
+	return renameat(from_directory, from, to_directory, to);
+}
+
+/* The test's files need not reach the disk. */
+static void
+test_sync(
+	void)
+{
+	cut_here();
+	note('S');
 }
 
 static int
@@ -360,6 +421,10 @@ reset_hooks(
 	ignore_unlink = 0;
 	readdir_fail = 0;
 	open_fail_name = NULL;
+	open_fail_error = EIO;
+	rename_fail = 0;
+	rename_hook = NULL;
+	events[0] = '\0';
 	revert_on = 0;
 	log_text[0] = '\0';
 	unlink_hook = NULL;
@@ -1742,6 +1807,504 @@ test_lock(
 	close(volume.directory);
 }
 
+/* The usual file another person writes while the login is waited for. */
+#define COPY_TEXT "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=0F3C2B6A-7D51-4E0B-9A47-2C1D5E8F6A90\nlogin=console\n"
+
+/* The answers of the waited-for login, and what happens while it is waited for. */
+static int wait_zeros;
+static int wait_answer;
+static void (*wait_hook)(void);
+static char hook_volume[PATH_MAX];
+static char hook_root[PATH_MAX];
+
+static int
+copy_answer(
+	void *context)
+{
+	(void)context;
+	waits_counted++;
+	if (wait_zeros > 0) {
+		wait_zeros--;
+		return 0;
+	}
+	if (wait_hook != NULL)
+		wait_hook();
+	return wait_answer;
+}
+
+static void
+reset_copy(
+	void)
+{
+	reset_hooks();
+	waits_counted = 0;
+	wait_zeros = 0;
+	wait_answer = 1;
+	wait_hook = NULL;
+}
+
+/* A volume with a valid usual file that names a root, and a directory for /boot holding u (NULL for none). */
+static void
+make_copy_start(
+	const struct test_state *state,
+	const char *copy,
+	char *volume,
+	char *root,
+	size_t size)
+{
+	make_volume(state, 0, volume, size);
+	new_directory(root, size);
+	if (copy != NULL)
+		put_file(root, "zedbsd.cfg", copy);
+}
+
+static int
+copy_on(
+	const char *volume_directory,
+	const char *root_directory)
+{
+	struct confirm_volume volume;
+	int descriptor;
+	int error;
+
+	open_volume(volume_directory, &volume);
+	descriptor = open(root_directory, O_RDONLY | O_DIRECTORY);
+	if (descriptor < 0) {
+		perror(root_directory);
+		exit(1);
+	}
+	error = copy_run(&volume, descriptor, copy_answer, NULL);
+	close(descriptor);
+	close(volume.directory);
+	return error;
+}
+
+/* The copy is a regular file of these bytes, and no half written one is left. */
+static void
+check_copied(
+	const char *what,
+	const char *root,
+	const char *expected)
+{
+	char path[PATH_MAX + 32];
+	struct stat information;
+
+	check_file(what, root, "zedbsd.cfg", expected);
+	snprintf(path, sizeof(path), "%s/zedbsd.cfg", root);
+	check(lstat(path, &information) == 0 && S_ISREG(information.st_mode), "%s: the copy is not a regular file", what);
+	snprintf(path, sizeof(path), "%s/zedbsd.cfg.new", root);
+	check(lstat(path, &information) != 0, "%s: a second file is left", what);
+}
+
+/* A copy that is the usual file already: nothing is written or waited for. */
+static void
+test_copy_same(
+	void)
+{
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	char volume[PATH_MAX];
+	char root[PATH_MAX];
+	int upper;
+	int error;
+
+	for (upper = 0; upper <= 1; upper++) {
+		reset_copy();
+		make_volume(&usual, upper, volume, sizeof(volume));
+		new_directory(root, sizeof(root));
+		put_file(root, "zedbsd.cfg", OLD_TEXT);
+		error = copy_on(volume, root);
+		check(error == 0, "same: error %d", error);
+		check(change_count == 0, "same: %ld changes", change_count);
+		check(waits_counted == 0, "same: the login was waited for");
+		check_volume("same", volume, &usual);
+		check_copied("same", root, OLD_TEXT);
+	}
+}
+
+/* A missing or different copy is replaced after the login. */
+static void
+test_copy_differs(
+	void)
+{
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	static char longer[TEXT_SIZE];
+	static char big[5001];
+	const char *copies[] = { NULL, BEFORE_TEXT, "", "kernel=vmunix\n", longer, big };
+	char volume[PATH_MAX];
+	char root[PATH_MAX];
+	char path[PATH_MAX + 32];
+	char victim[PATH_MAX + 32];
+	char text[TEXT_SIZE];
+	char same_length[TEXT_SIZE];
+	unsigned index;
+	int error;
+
+	snprintf(longer, sizeof(longer), "%sx=1\n", OLD_TEXT);
+	memset(big, 'a', sizeof(big) - 1);
+	big[sizeof(big) - 1] = '\0';
+	for (index = 0; index < sizeof(copies) / sizeof(copies[0]); index++) {
+		reset_copy();
+		make_copy_start(&usual, copies[index], volume, root, sizeof(volume));
+		error = copy_on(volume, root);
+		check(error == 0, "differs %u: error %d, %s", index, error, log_text);
+		check(waits_counted == 1, "differs %u: %u waits", index, waits_counted);
+		check_copied("differs", root, OLD_TEXT);
+		check_volume("differs", volume, &usual);
+		check(logged_count("zedbsd.cfg was copied to the root partition") == 1, "differs %u: logged: %s", index, log_text);
+		check(strcmp(events, "OWFSRDS") == 0, "differs %u: the calls were %s", index, events);
+	}
+
+	/* The same length with one other byte. */
+	snprintf(same_length, sizeof(same_length), "%s", OLD_TEXT);
+	same_length[strlen(same_length) - 2] = 'X';
+	reset_copy();
+	make_copy_start(&usual, same_length, volume, root, sizeof(volume));
+	error = copy_on(volume, root);
+	check(error == 0, "same length: error %d", error);
+	check_copied("same length", root, OLD_TEXT);
+
+	/* A second file left by an earlier run is written over. */
+	reset_copy();
+	make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+	put_file(root, "zedbsd.cfg.new", "a longer left over than the configuration itself, to be cut down to size by the next run..............................\n");
+	error = copy_on(volume, root);
+	check(error == 0, "left over: error %d", error);
+	check_copied("left over", root, OLD_TEXT);
+
+	/* A copy that is a symbolic link is replaced, and what it points at is left alone. */
+	reset_copy();
+	make_copy_start(&usual, NULL, volume, root, sizeof(volume));
+	snprintf(victim, sizeof(victim), "%s/victim", root);
+	put_file(root, "victim", OLD_TEXT "y=2\n");
+	snprintf(path, sizeof(path), "%s/zedbsd.cfg", root);
+	if (symlink(victim, path) != 0) {
+		perror(path);
+		exit(1);
+	}
+	error = copy_on(volume, root);
+	check(error == 0, "a link: error %d", error);
+	check_copied("a link", root, OLD_TEXT);
+	(void)get_file(root, "victim", text, sizeof(text));
+	check(strcmp(text, OLD_TEXT "y=2\n") == 0, "a link: the file pointed at was written");
+}
+
+/* A copy that must not be written: nothing is changed and the login is not asked. */
+static void
+test_copy_not_wanted(
+	void)
+{
+	static const struct test_state states[] = {
+		{ T_OLD, T_BEFORE, T_NEW, M_NONE },
+		{ T_OLD, T_BEFORE, T_BROKEN, M_NONE },
+		{ T_OLD, T_BEFORE, T_NEW, M_MATCH },
+		{ T_OLD, T_BEFORE, T_NONE, M_MATCH },
+		{ T_OLD, T_BEFORE, T_NONE, M_TORN },
+		{ T_BROKEN, T_BEFORE, T_NONE, M_NONE },
+		{ T_NONE, T_BEFORE, T_NONE, M_NONE },
+		{ T_NEW, T_OLD, T_NONE, M_NONE },
+		{ T_BEFORE, T_OLD, T_NONE, M_NONE },
+	};
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	char volume[PATH_MAX];
+	char root[PATH_MAX];
+	unsigned index;
+	int copy;
+	int error;
+
+	for (index = 0; index < sizeof(states) / sizeof(states[0]); index++) {
+		for (copy = 0; copy <= 1; copy++) {
+			reset_copy();
+			make_copy_start(&states[index], copy ? BEFORE_TEXT : NULL, volume, root, sizeof(volume));
+			error = copy_on(volume, root);
+			check(error == 0, "not wanted %u: error %d", index, error);
+			check(change_count == 0, "not wanted %u: %ld changes", index, change_count);
+			check(waits_counted == 0, "not wanted %u: the login was waited for", index);
+			check_file("not wanted", root, "zedbsd.cfg", copy ? BEFORE_TEXT : NULL);
+			check_volume("not wanted", volume, &states[index]);
+		}
+	}
+
+	/* A usual file that cannot be read. */
+	reset_copy();
+	make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+	open_fail_name = "zedbsd.cfg";
+	error = copy_on(volume, root);
+	check(error == 0, "unreadable usual file: error %d", error);
+	check(change_count == 0 && waits_counted == 0, "unreadable usual file: %ld changes, %u waits", change_count, waits_counted);
+	open_fail_name = NULL;
+	check_file("unreadable usual file", root, "zedbsd.cfg", BEFORE_TEXT);
+}
+
+static void
+change_usual(
+	void)
+{
+	put_file(hook_volume, "zedbsd.cfg", COPY_TEXT);
+}
+
+static void
+break_usual(
+	void)
+{
+	put_file(hook_volume, "zedbsd.cfg", BROKEN_TEXT);
+}
+
+static void
+start_trial(
+	void)
+{
+	put_file(hook_volume, "zedtry.cfg", NEW_TEXT);
+}
+
+static void
+copy_by_another(
+	void)
+{
+	put_file(hook_root, "zedbsd.cfg", OLD_TEXT);
+}
+
+/* The files are read again after the wait, and what they hold then is what counts. */
+static void
+test_copy_waits(
+	void)
+{
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	static const struct {
+		const char *name;
+		void (*hook)(void);
+		const char *copy_after;
+	} cases_after_wait[] = {
+		{ "changed", change_usual, COPY_TEXT },
+		{ "broken", break_usual, BEFORE_TEXT },
+		{ "trial", start_trial, BEFORE_TEXT },
+		{ "copied by another", copy_by_another, OLD_TEXT },
+	};
+	char volume[PATH_MAX];
+	char root[PATH_MAX];
+	unsigned index;
+	int error;
+
+	for (index = 0; index < sizeof(cases_after_wait) / sizeof(cases_after_wait[0]); index++) {
+		reset_copy();
+		make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+		snprintf(hook_volume, sizeof(hook_volume), "%s", volume);
+		snprintf(hook_root, sizeof(hook_root), "%s", root);
+		wait_hook = cases_after_wait[index].hook;
+		error = copy_on(volume, root);
+		check(error == 0, "%s during the wait: error %d", cases_after_wait[index].name, error);
+		check_file(cases_after_wait[index].name, root, "zedbsd.cfg", cases_after_wait[index].copy_after);
+		if (strcmp(cases_after_wait[index].name, "changed") != 0)
+			check(change_count == 0, "%s during the wait: %ld changes", cases_after_wait[index].name, change_count);
+	}
+
+	/* The login is asked until it answers. */
+	reset_copy();
+	make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+	wait_zeros = 2;
+	error = copy_on(volume, root);
+	check(error == 0 && waits_counted == 3, "asked again: error %d, %u waits", error, waits_counted);
+	check_copied("asked again", root, OLD_TEXT);
+
+	/* A login that cannot be told leaves the copy alone. */
+	reset_copy();
+	make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+	wait_answer = -1;
+	error = copy_on(volume, root);
+	check(error == 0 && change_count == 0, "no login: error %d, %ld changes", error, change_count);
+	check_file("no login", root, "zedbsd.cfg", BEFORE_TEXT);
+}
+
+/* Each call that can fail leaves the old copy, is logged once, and changes nothing else. */
+static void
+test_copy_failures(
+	void)
+{
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	static const struct {
+		const char *name;
+		int error;
+		const char *copy_after;
+	} failures_of[] = {
+		{ "a full file system", ENOSPC, BEFORE_TEXT },
+		{ "a failing sync of the file", EIO, BEFORE_TEXT },
+		{ "a corrupting write", EIO, BEFORE_TEXT },
+		{ "a failing rename", EIO, BEFORE_TEXT },
+		{ "a second file that cannot be opened", EIO, BEFORE_TEXT },
+		{ "a failing sync of the directory", EIO, OLD_TEXT },
+	};
+	char volume[PATH_MAX];
+	char root[PATH_MAX];
+	unsigned index;
+	int error;
+
+	for (index = 0; index < sizeof(failures_of) / sizeof(failures_of[0]); index++) {
+		reset_copy();
+		make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+		if (index == 0)
+			write_fail_at = 1;
+		if (index == 1)
+			fsync_fail_at = 1;
+		if (index == 2)
+			corrupt_write = 1;
+		if (index == 3)
+			rename_fail = 1;
+		if (index == 4)
+			open_fail_name = "zedbsd.cfg.new";
+		if (index == 5)
+			fsync_fail_at = 2;
+		error = copy_on(volume, root);
+		open_fail_name = NULL;
+		check(error == failures_of[index].error, "%s: error %d", failures_of[index].name, error);
+		check_file(failures_of[index].name, root, "zedbsd.cfg", failures_of[index].copy_after);
+		check_volume(failures_of[index].name, volume, &usual);
+		check(logged_count("the copy of zedbsd.cfg on the root partition could not be written: ") == 1, "%s: logged: %s", failures_of[index].name, log_text);
+	}
+
+	/* A read only root is not reported. */
+	reset_copy();
+	make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+	open_fail_name = "zedbsd.cfg.new";
+	open_fail_error = EROFS;
+	error = copy_on(volume, root);
+	open_fail_name = NULL;
+	check(error == EROFS, "read only: error %d", error);
+	check(log_text[0] == '\0', "read only: logged: %s", log_text);
+	check_file("read only", root, "zedbsd.cfg", BEFORE_TEXT);
+}
+
+/* A second file that is a symbolic link is not written through. */
+static void
+test_copy_link(
+	void)
+{
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	char volume[PATH_MAX];
+	char root[PATH_MAX];
+	char path[PATH_MAX + 32];
+	char victim[PATH_MAX + 32];
+	char text[TEXT_SIZE];
+	struct stat information;
+	int exists;
+	int error;
+
+	for (exists = 0; exists <= 1; exists++) {
+		reset_copy();
+		make_copy_start(&usual, BEFORE_TEXT, volume, root, sizeof(volume));
+		snprintf(victim, sizeof(victim), "%s/victim", root);
+		if (exists)
+			put_file(root, "victim", "victim\n");
+		snprintf(path, sizeof(path), "%s/zedbsd.cfg.new", root);
+		if (symlink(victim, path) != 0) {
+			perror(path);
+			exit(1);
+		}
+		error = copy_on(volume, root);
+		check(error != 0, "a linked second file: ran to the end");
+		check_file("a linked second file", root, "zedbsd.cfg", BEFORE_TEXT);
+		check(lstat(path, &information) == 0 && S_ISLNK(information.st_mode), "a linked second file: the link is gone");
+		if (exists) {
+			(void)get_file(root, "victim", text, sizeof(text));
+			check(strcmp(text, "victim\n") == 0, "a linked second file: the victim holds \"%s\"", text);
+		} else {
+			check(lstat(victim, &information) != 0, "a linked second file: the target was made");
+		}
+		check_volume("a linked second file", volume, &usual);
+	}
+}
+
+/*
+ * Every cut of a copying run leaves the old copy or the new one, the volume as
+ * it was, and the next run finishes the copy.  A copy run makes seven counted
+ * calls: the open for writing, the write, the sync of the file, the first
+ * sync, the rename, the sync of the directory and the last sync.
+ */
+static unsigned
+test_copy_cuts(
+	void)
+{
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	static const char *const olds[] = { NULL, BEFORE_TEXT };
+	char volume[PATH_MAX];
+	char root[PATH_MAX];
+	char text[TEXT_SIZE];
+	unsigned cuts;
+	unsigned index;
+	unsigned count;
+	pid_t child;
+	int status;
+	int half;
+	long n;
+	int error;
+
+	cuts = 0;
+	for (index = 0; index < sizeof(olds) / sizeof(olds[0]); index++) {
+		for (half = 0; half <= 1; half++) {
+			for (n = 1; n < 100; n++) {
+				reset_copy();
+				make_copy_start(&usual, olds[index], volume, root, sizeof(volume));
+				fflush(stdout);
+				child = fork();
+				if (child == 0) {
+					cut_at = n;
+					cut_half = half;
+					(void)copy_on(volume, root);
+					_exit(0);
+				}
+				(void)waitpid(child, &status, 0);
+				if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+					break;
+				check(WIFEXITED(status) && WEXITSTATUS(status) == CUT_STATUS, "copy cut %ld: status %x", n, status);
+				cuts++;
+				count = get_file(root, "zedbsd.cfg", text, sizeof(text));
+				check((count == 0 && olds[index] == NULL) ||
+				      (count == 1 && olds[index] != NULL && strcmp(text, olds[index]) == 0) ||
+				      (count == 1 && strcmp(text, OLD_TEXT) == 0), "copy cut %ld%s: the copy is \"%s\"", n, half ? " half" : "", text);
+				check_volume("copy cut", volume, &usual);
+
+				reset_copy();
+				error = copy_on(volume, root);
+				check(error == 0, "copy cut %ld: again: error %d, %s", n, error, log_text);
+				check_copied("after a copy cut", root, OLD_TEXT);
+				check_volume("after a copy cut", volume, &usual);
+			}
+			check(n == 8, "copy cuts: %ld points, expected 7", n - 1);
+		}
+	}
+	return cuts;
+}
+
+/* The lock is not held while the login is waited for and is held while the copy is written. */
+static void
+test_copy_lock(
+	void)
+{
+	static const struct test_state usual = { T_OLD, T_BEFORE, T_NONE, M_NONE };
+	struct confirm_volume volume;
+	char directory[PATH_MAX];
+	char root[PATH_MAX];
+	int descriptor;
+	int error;
+
+	reset_copy();
+	make_copy_start(&usual, BEFORE_TEXT, directory, root, sizeof(directory));
+	snprintf(lock_path, sizeof(lock_path), "%.4000s/lock", directory);
+	open_volume(directory, &volume);
+	volume.lock = open(lock_path, O_RDWR | O_CREAT, 0600);
+	descriptor = open(root, O_RDONLY | O_DIRECTORY);
+	lock_free_while_waiting = 0;
+	lock_held_while_stepping = 0;
+	rename_hook = look_at_the_lock;
+	error = copy_run(&volume, descriptor, answer_looking_at_the_lock, NULL);
+	check(error == 0, "copy with a lock: error %d", error);
+	check(lock_free_while_waiting, "the lock is held while the copy waits");
+	check(lock_held_while_stepping, "the lock is not held while the copy is written");
+	check(lock_is_free(), "the lock is held after the copy");
+	rename_hook = NULL;
+	close(descriptor);
+	close(volume.lock);
+	close(volume.directory);
+}
+
 static int
 fake_greeter(
 	pid_t *service)
@@ -1964,6 +2527,14 @@ main(
 	test_keep();
 	test_variable();
 	test_lock();
+	test_copy_same();
+	test_copy_differs();
+	test_copy_not_wanted();
+	test_copy_waits();
+	test_copy_failures();
+	test_copy_link();
+	cuts += test_copy_cuts();
+	test_copy_lock();
 	test_login();
 
 	printf("%u checks, %u cuts, %u failures\n", checks, cuts, failures);
