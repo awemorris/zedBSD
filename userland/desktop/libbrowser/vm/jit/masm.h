@@ -118,6 +118,13 @@
 #define VM_MASM_SITE_BYTES	4U
 #endif
 
+/* Whether a load and a store want an address that is a multiple of their width (riscv64). */
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+#define VM_MASM_ALIGNED		1
+#else
+#define VM_MASM_ALIGNED		0
+#endif
+
 /*
  * Windows unwinds a stack through a unit by data that describes its entry
  * (vm_masm_unwind), and these are its bytes; the other systems need none.

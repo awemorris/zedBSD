@@ -115,7 +115,7 @@ vm_jit_raw_template(
 	/* The first register the instruction names. */
 	a = op[0] >> 16;
 
-	/* The moves, the constants and the branches, none of which can trap; the integer operations are raw_integer's. */
+	/* The moves, the constants and the branches, none of which can trap. */
 	switch (op[0] & 0xFFFFU) {
 	case VM_RAW_MOVE:
 	case VM_RAW_REF_MOVE:
@@ -149,7 +149,10 @@ vm_jit_raw_template(
 		raw_branch_i32(bl, pc, op);
 		break;
 	default:
+		/* The integer operations and the references' own, else the memory's and the globals'. */
 		result = raw_integer(bl, op);
+		if (result == VM_JIT_BL_STEP)
+			result = vm_jit_raw_memory(bl, pc, op);
 		return result;
 	}
 

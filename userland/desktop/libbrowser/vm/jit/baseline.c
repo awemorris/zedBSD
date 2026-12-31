@@ -1023,8 +1023,14 @@ vm_jit_bl_begin(
 	bl->code = code;
 	bl->words = code->words;
 	bl->word_count = code->word_count;
-	if ((code->flags & VM_CODE_WASM) != 0U)
+	if ((code->flags & VM_CODE_WASM) != 0U) {
 		bl->raw = 1;
+
+		/* The templates take the addresses that never change from the instance the unit is compiled for. */
+		bl->instance = heap->jit.raw_instance;
+		if (bl->instance == NULL)
+			return ENOTSUP;
+	}
 	bl->stress = heap->jit.config.stress_exit;
 	bl->stress_seed = heap->jit.config.stress_seed;
 	bl->island_reach = heap->jit.config.island_reach;
