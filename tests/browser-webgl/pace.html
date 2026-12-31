@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+body { margin: 0 }
+canvas { position: absolute; top: 0; width: 64px; height: 64px }
+#first { left: 0 }
+#second { left: 64px }
+@keyframes move { from { left: 0 } to { left: 6000px } }
+#mover { position: absolute; top: 80px; width: 10px; height: 10px; animation: move 60s linear }
+</style>
+</head>
+<body>
+<canvas id="first" width="512" height="512"></canvas>
+<canvas id="second" width="512" height="512"></canvas>
+<div id="mover"></div>
+<script>
+// A page whose every picture takes the GPU long: the test counts its animation frames against the pictures the
+// browser gives it, and reads the console.  MODE is "one", "two", "lose", "device" or "settle" (the test writes it).
+var MODE = "@MODE@";
+var FRAMES = 8;
+
+function say(text) {
+	console.log("PACE " + text);
+}
+
+// A context whose every draw covers the canvas with a long loop in each pixel, in one colour.
+function make(id) {
+	var canvas = document.getElementById(id);
+	var gl = canvas.getContext("webgl");
+	var shader = function (type, source) {
+		var made = gl.createShader(type);
+		gl.shaderSource(made, source);
+		gl.compileShader(made);
+		return made;
+	};
+	var program = gl.createProgram();
+	gl.attachShader(program, shader(gl.VERTEX_SHADER,
+		"attribute vec2 position; void main() { gl_Position = vec4(position, 0.0, 1.0); }"));
+	gl.attachShader(program, shader(gl.FRAGMENT_SHADER,
+		"precision mediump float;\n" +
+		"uniform vec3 colour;\n" +
+		"void main() {\n" +
+		"	float sum = 0.0;\n" +
+		"	for (int i = 0; i < 160; i++)\n" +
+		"		sum += sin(sum + gl_FragCoord.x * 0.01 + float(i));\n" +
+		"	gl_FragColor = vec4(colour + vec3(sum * 0.000001), 1.0);\n" +
+		"}\n"));
+	gl.linkProgram(program);
+	gl.useProgram(program);
+	gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+	gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+	gl.enableVertexAttribArray(0);
+	gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+	var place = gl.getUniformLocation(program, "colour");
+	return {
+		gl: gl,
+		canvas: canvas,
+		draw: function (r, g, b) {
+			gl.uniform3f(place, r, g, b);
+			gl.drawArrays(gl.TRIANGLES, 0, 3);
+		}
+	};
+}
+
+var first = make("first");
+var second = MODE === "two" ? make("second") : null;
+var frames = 0;
+var ticks = 0;
+var places = new Set();
+var mover = document.getElementById("mover");
+var lost = 0;
+var after = 0;
+
+// A timer that keeps the page busy a little and notes how far the CSS animation has gone.
+var timer = setInterval(function () {
+	ticks++;
+	places.add(getComputedStyle(mover).left);
+	var sum = 0;
+	for (var i = 0; i < 20000; i++)
+		sum += i;
+	if (sum < 0)
+		say("never");
+}, 16);
+
+function finish() {
+	clearInterval(timer);
+	mover.remove();
+	say("ticks " + ticks + " css " + places.size);
+	say("done");
+}
+
+first.canvas.addEventListener("webglcontextlost", function () {
+	lost++;
+	say("lost");
+});
+
+function frame() {
+	frames++;
+	say("raf " + frames);
+	if (MODE === "lose" || MODE === "device") {
+		// Draws on until the context is lost, then a few frames more, which must still come.
+		first.draw(frames % 2, 0, 1 - frames % 2);
+		if (MODE === "lose" && frames === 3)
+			setTimeout(function () { first.gl.getExtension("WEBGL_lose_context").loseContext(); }, 1);
+		if (lost)
+			after++;
+		if (after < 3 && frames < 200)
+			requestAnimationFrame(frame);
+		else
+			finish();
+		return;
+	}
+
+	// Red and blue by turns, then green (and yellow on the second canvas), which stays.
+	if (frames < FRAMES) {
+		first.draw(frames % 2, 0, 1 - frames % 2);
+		if (second)
+			second.draw(1 - frames % 2, 0, frames % 2);
+		requestAnimationFrame(frame);
+		return;
+	}
+	first.draw(0, 1, 0);
+	if (second)
+		second.draw(1, 1, 0);
+	finish();
+}
+if (MODE === "settle") {
+	// Draws once and asks for nothing more: the screenshot still shows the picture.
+	clearInterval(timer);
+	mover.remove();
+	first.draw(0, 1, 0);
+	say("done");
+} else {
+	requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

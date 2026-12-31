@@ -178,6 +178,32 @@ bind_webgl_deliver(
 }
 
 /*
+ * There is no picture to wait for.
+ */
+int
+bind_webgl_behind(
+	const struct bind_window *window)
+{
+	UNUSED_PARAMETER(window);
+
+	/* Succeeded: no callback waits. */
+	return 0;
+}
+
+/*
+ * No picture ever runs.
+ */
+int
+bind_webgl_busy(
+	void *host)
+{
+	UNUSED_PARAMETER(host);
+
+	/* Succeeded: nothing to wait for. */
+	return 0;
+}
+
+/*
  * There is no context to close.
  */
 void

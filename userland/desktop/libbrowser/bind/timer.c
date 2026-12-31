@@ -2028,6 +2028,7 @@ timer_run_frame(
 	size_t mark;
 	int rest;
 	int listens;
+	int behind;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -2185,6 +2186,18 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 
+	/*
+	 * A window behind the device first gives the page the pictures that are done and submits the ones drawn since,
+	 * which its callbacks would otherwise draw over; while it stays behind, its callbacks wait for a later update.
+	 */
+	behind = bind_webgl_behind(window);
+	if (status == 0 && behind && !window->detached) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_webgl_deliver(window);
+		bind_unit_end(unit);
+		behind = bind_webgl_behind(window);
+	}
+
 	/* Out of memory or a task asked to end leaves the animation frame callbacks to the next update. */
 	if (status != 0) {
 		kept_any = 0;
@@ -2204,6 +2217,16 @@ timer_run_frame(
 		if (queued->callback == VM_VALUE_EMPTY)
 			continue;
 		copy = *queued;
+
+		/* A window behind the device keeps the page's callbacks (the browser's own run) for a later frame. */
+		if (behind && copy.id != 0U && !copy.own) {
+			timer_frame_set(window, &copy);
+			if (copy.frame == 0U && copy.due <= window->now)
+				copy.due = window->now + TIMER_FRAME;
+			(void)timer_frame_keep(window, &copy);
+			continue;
+		}
+
 		unit = bind_unit_begin(window, 0);
 		status = timer_run(cover, window, &copy);
 		bind_unit_end(unit);

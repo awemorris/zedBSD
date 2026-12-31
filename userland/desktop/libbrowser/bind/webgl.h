@@ -103,6 +103,12 @@ void bind_webgl_page_loaded(struct bind_window *window);
 /* Closes the contexts of a window that is detached. */
 void bind_webgl_forget(struct bind_window *window);
 
+/*
+ * Tells whether a picture a page is to be given still runs on the device: a
+ * caller that stands in for the display waits for it (page/script.c).
+ */
+int bind_webgl_busy(void *host);
+
 /* Closes the contexts of a page that goes. */
 void bind_webgl_leave(void *host);
 
