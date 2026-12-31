@@ -549,6 +549,8 @@ media_encoder_set_quantizer(
 	status = encoder_answer(status);
 	if (status == MEDIA_PROBLEM_LOST)
 		encoder->lost = 1;
+
+	/* Any failure leaves the configuration as it was. */
 	if (status != 0)
 		return status;
 
@@ -585,10 +587,16 @@ media_encoder_codec_data(
 		return MEDIA_PROBLEM_LOST;
 
 	/* Refuses a form that does not exist, then one the codec has no such data in. */
-	if (form != MEDIA_CODEC_DATA_PARAMETER_SETS && form != MEDIA_CODEC_DATA_HVCC && form != MEDIA_CODEC_DATA_AVCC)
+	if (form != MEDIA_CODEC_DATA_PARAMETER_SETS &&
+	    form != MEDIA_CODEC_DATA_HVCC &&
+	    form != MEDIA_CODEC_DATA_AVCC)
 		return EINVAL;
+
+	/* HEVC's record for HEVC alone. */
 	if (form == MEDIA_CODEC_DATA_HVCC && encoder->config.codec != MEDIA_CODEC_HEVC)
 		return ENOTSUP;
+
+	/* H.264's record for H.264 alone. */
 	if (form == MEDIA_CODEC_DATA_AVCC && encoder->config.codec != MEDIA_CODEC_H264)
 		return ENOTSUP;
 
@@ -1747,6 +1755,8 @@ encoder_avcc(
 		/* A unit's length is 16 bits in the record. */
 		if (nal_size > UINT16_MAX)
 			return EINVAL;
+
+		/* The record holds it after its length. */
 		needed += ENCODER_AVCC_NAL_BYTES + nal_size;
 		if (type == ENCODER_H264_PPS) {
 			pps_count++;
@@ -1756,6 +1766,8 @@ encoder_avcc(
 		/* An SPS has its profile, compatibility and level bytes; the first one describes the stream. */
 		if (nal_size < 4U)
 			return EINVAL;
+
+		/* The first one is kept for the header. */
 		sps_count++;
 		if (first_sps == NULL)
 			first_sps = nal;
@@ -1764,12 +1776,19 @@ encoder_avcc(
 	/* Both kinds, in the record's counts of 5 and 8 bits. */
 	if (first_sps == NULL || pps_count == 0U)
 		return EINVAL;
+
+	/* No more than the counts can say. */
 	if (sps_count > ENCODER_AVCC_MAX_SPS || pps_count > UINT8_MAX)
 		return EINVAL;
 
 	/* The header, the PPS count and, for a High profile, the extension. */
 	profile = first_sps[1];
-	high = profile == 100U || profile == 110U || profile == 122U || profile == 144U;
+	high = 0;
+	if (profile == 100U ||
+	    profile == 110U ||
+	    profile == 122U ||
+	    profile == 144U)
+		high = 1;
 	needed += ENCODER_AVCC_HEADER + 1U;
 	if (high)
 		needed += ENCODER_AVCC_EXTENSION;

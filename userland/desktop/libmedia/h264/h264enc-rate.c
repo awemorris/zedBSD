@@ -113,10 +113,16 @@ h264enc_rate_picture(
 		elapsed = time_us - rate->last_us;
 		if (elapsed > H264ENC_RATE_ELAPSED_MAX)
 			elapsed = H264ENC_RATE_ELAPSED_MAX;
+
+		/* A clock that went back counts as none. */
 		if (elapsed < 0)
 			elapsed = 0;
+
+		/* The budget of the time passed is paid off. */
 		rate->debt -= (int64_t)((uint64_t)rate->bitrate * (uint64_t)elapsed / H264ENC_RATE_SECOND);
 	}
+
+	/* From this picture on. */
 	rate->last_us = time_us;
 
 	/* What a quiet time saved is kept only so far. */
@@ -134,11 +140,17 @@ h264enc_rate_picture(
 	least = (int64_t)(rate->bitrate / H264ENC_RATE_FLOOR);
 	if (room < least)
 		room = least;
+
+	/* A picture takes no more than the peak, a key picture a larger one. */
 	most = (int64_t)(rate->max_bitrate / H264ENC_RATE_PEAK);
 	if (key != 0)
 		most = (int64_t)(rate->max_bitrate / H264ENC_RATE_KEY_PEAK);
+
+	/* Held under it. */
 	if (room > most)
 		room = most;
+
+	/* Succeeded: the bytes this picture may take. */
 	*budget = (uint64_t)room;
 
 	/* A key picture codes every macroblock. */
@@ -157,13 +169,17 @@ h264enc_rate_picture(
 	/* The quantizer comes down slowly, so that the picture does not overshoot when the guess is low. */
 	if (rate->qp != 0U && qp + H264ENC_RATE_STEP_DOWN < rate->qp)
 		qp = rate->qp - H264ENC_RATE_STEP_DOWN;
+
+	/* Kept for the next picture. */
 	rate->qp = qp;
 
 	/* Succeeded: the picture's quantizer. */
 	return qp;
 }
 
-/* Returns the macroblocks the budget has room for beside the changed ones. */
+/*
+ * Returns the macroblocks the budget has room for beside the changed ones.
+ */
 uint64_t
 h264enc_rate_spare(
 	const struct h264enc_rate *rate,
@@ -265,6 +281,8 @@ rate_power(
 	value = sixths[part];
 	for (; whole > 0; whole--)
 		value *= 2.0;
+
+	/* The halves below the base. */
 	for (; whole < 0; whole++)
 		value *= 0.5;
 

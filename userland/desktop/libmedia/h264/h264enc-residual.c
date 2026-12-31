@@ -104,7 +104,9 @@ static const uint8_t pos_class[16] = {
 	2U, 1U, 2U, 1U
 };
 
-/* Makes the coeff_token tables the first time it is called in the process. */
+/*
+ * Makes the coeff_token tables the first time it is called in the process.
+ */
 void
 h264enc_residual_init(
 	void)
@@ -146,18 +148,24 @@ h264enc_block(
 	first = 0U;
 	if (count == 15U)
 		first = 1U;
+
+	/* The values that are not zero, in order, with their places. */
 	total = 0U;
 	for (index = 0U; index < count; index++) {
 		if (count == 4U)
 			value = coefficients[index];
 		else
 			value = coefficients[zigzag4[index + first]];
+
+		/* Kept with its place. */
 		if (value != 0) {
 			levels[total] = value;
 			places[total] = index;
 			total++;
 		}
 	}
+
+	/* How many, for the neighbours' context. */
 	*nonzero = (uint8_t)total;
 
 	/* The trailing ones: up to three values of 1 or -1 at the end, their signs from the last. */
@@ -167,9 +175,13 @@ h264enc_block(
 		value = levels[total - 1U - ones];
 		if (value != 1 && value != -1)
 			break;
+
+		/* Its sign, a bit of 1 for minus. */
 		signs <<= 1;
 		if (value < 0)
 			signs |= 1U;
+
+		/* Another trailing one. */
 		ones++;
 	}
 
@@ -177,17 +189,23 @@ h264enc_block(
 	residual_coeff_token(bits, context, total, ones);
 	if (total == 0U)
 		return;
+
+	/* The trailing ones' signs. */
 	h264enc_bits_put(bits, signs, ones);
 
 	/* The other levels from the last, the suffix growing with their size (9.2.2). */
 	suffix_length = 0U;
 	if (total > 10U && ones < 3U)
 		suffix_length = 1U;
+
+	/* From the last level down. */
 	for (index = total - ones; index > 0U; index--) {
 		value = levels[index - 1U];
 		magnitude = value;
 		if (value < 0)
 			magnitude = -value;
+
+		/* The code of the sign and the size. */
 		if (value > 0)
 			level_code = (uint32_t)(value * 2 - 2);
 		else
@@ -196,9 +214,13 @@ h264enc_block(
 		/* The first level after fewer than three ones cannot be 1 or -1, so two codes are spared. */
 		if (index == total - ones && ones < 3U)
 			level_code -= 2U;
+
+		/* The level. */
 		residual_level(bits, level_code, suffix_length);
 		if (suffix_length == 0U)
 			suffix_length = 1U;
+
+		/* A longer suffix for larger levels. */
 		if (magnitude > (3 << (suffix_length - 1U)) && suffix_length < 6U)
 			suffix_length++;
 	}
@@ -206,11 +228,15 @@ h264enc_block(
 	/* total_zeros, unless the block is full (Tables 9-7 to 9-9). */
 	if (total >= count)
 		return;
+
+	/* The zeros before the last value. */
 	zeros_left = places[total - 1U] + 1U - total;
 	if (context < 0)
 		code = &h264sw_cavlc_total_zeros_chroma_dc[total - 1U][zeros_left];
 	else
 		code = &h264sw_cavlc_total_zeros[total - 1U][zeros_left];
+
+	/* Their number. */
 	h264enc_bits_put(bits, code->code, code->length);
 
 	/* run_before of each level from the last, while zeros are left and more than one level (Table 9-10). */
@@ -219,13 +245,17 @@ h264enc_block(
 		row = zeros_left - 1U;
 		if (zeros_left >= 7U)
 			row = 6U;
+
+		/* The run before each value. */
 		code = &h264sw_cavlc_run_before[row][run];
 		h264enc_bits_put(bits, code->code, code->length);
 		zeros_left -= run;
 	}
 }
 
-/* The forward 4x4 integer transform: the rows, then the columns. */
+/*
+ * The forward 4x4 integer transform: the rows, then the columns.
+ */
 void
 h264enc_forward(
 	const int16_t *samples,
@@ -263,7 +293,10 @@ h264enc_forward(
 	}
 }
 
-/* The inverse 4x4 integer transform of 8.5.12.2: the rows, then the columns, rounded by 2^6. */
+/*
+ * The inverse 4x4 integer transform of 8.5.12.2: the rows, then the columns,
+ * rounded by 2^6.
+ */
 void
 h264enc_inverse(
 	const int16_t *coefficients,
@@ -301,7 +334,10 @@ h264enc_inverse(
 	}
 }
 
-/* Quantizes a transformed block in place, rounding a third (intra) or a sixth (inter) up. */
+/*
+ * Quantizes a transformed block in place, rounding a third (intra) or a sixth
+ * (inter) up.
+ */
 unsigned
 h264enc_quantize(
 	int16_t *block,
@@ -329,6 +365,8 @@ h264enc_quantize(
 	first = 0;
 	if (skip_dc != 0)
 		first = 1;
+
+	/* What is left after quantizing, OR-ed together. */
 	nonzero = 0U;
 	for (index = first; index < 16; index++) {
 		value = block[index];
@@ -336,6 +374,8 @@ h264enc_quantize(
 			magnitude = (uint32_t)-value;
 		else
 			magnitude = (uint32_t)value;
+
+		/* Quantized, with the rounding. */
 		magnitude = (magnitude * factors[pos_class[index]] + round) >> shift;
 		nonzero |= magnitude;
 		if (value < 0)
@@ -347,10 +387,14 @@ h264enc_quantize(
 	/* Succeeded: whether a value is left. */
 	if (nonzero != 0U)
 		return 1U;
+
+	/* Succeeded: nothing is left. */
 	return 0U;
 }
 
-/* Scales a quantized block back in place. */
+/*
+ * Scales a quantized block back in place.
+ */
 void
 h264enc_dequantize(
 	int16_t *block,
@@ -370,11 +414,15 @@ h264enc_dequantize(
 	first = 0;
 	if (skip_dc != 0)
 		first = 1;
+
+	/* Each scaled by its place's factor. */
 	for (index = first; index < 16; index++)
 		block[index] = (int16_t)(((int32_t)block[index] * (int32_t)factors[pos_class[index]]) * scale);
 }
 
-/* The 4x4 Hadamard transform of the luma DC values, the result halved. */
+/*
+ * The 4x4 Hadamard transform of the luma DC values, the result halved.
+ */
 void
 h264enc_hadamard(
 	const int16_t *samples,
@@ -412,7 +460,9 @@ h264enc_hadamard(
 	}
 }
 
-/* The inverse 4x4 Hadamard transform of 8.5.10. */
+/*
+ * The inverse 4x4 Hadamard transform of 8.5.10.
+ */
 void
 h264enc_hadamard_inverse(
 	const int16_t *coefficients,
@@ -450,7 +500,10 @@ h264enc_hadamard_inverse(
 	}
 }
 
-/* Quantizes DC values in place, one more bit down than an AC value and a third rounded up. */
+/*
+ * Quantizes DC values in place, one more bit down than an AC value and a third
+ * rounded up.
+ */
 void
 h264enc_quantize_dc(
 	int16_t *block,
@@ -476,6 +529,8 @@ h264enc_quantize_dc(
 			magnitude = (uint32_t)-value;
 		else
 			magnitude = (uint32_t)value;
+
+		/* Quantized, a bit further. */
 		magnitude = (magnitude * factor + round) >> shift;
 		if (value < 0)
 			block[index] = (int16_t)-(int32_t)magnitude;
@@ -484,7 +539,10 @@ h264enc_quantize_dc(
 	}
 }
 
-/* Scales DC values back in place, rounded where the shift goes down (8.5.10, 8.5.11). */
+/*
+ * Scales DC values back in place, rounded where the shift goes down (8.5.10,
+ * 8.5.11).
+ */
 void
 h264enc_dequantize_dc(
 	int16_t *block,
@@ -512,6 +570,8 @@ h264enc_dequantize_dc(
 			value = value * (int32_t)(1U << (shift - base));
 		else
 			value = (value + (int32_t)(1U << (base - shift - 1U))) >> (base - shift);
+
+		/* Scaled back. */
 		block[index] = (int16_t)value;
 	}
 }
@@ -572,6 +632,8 @@ residual_coeff_token(
 		column = 2U;
 	else
 		column = 3U;
+
+	/* The table of the neighbours' context. */
 	code = &token_codes[column][total][ones];
 	h264enc_bits_put(bits, code->code, code->length);
 }
@@ -594,6 +656,8 @@ residual_level(
 			h264enc_bits_put(bits, (1U << 4) | (level_code - 14U), 19U);
 		else
 			residual_escape(bits, level_code - 30U);
+
+		/* Succeeded: the long code is written. */
 		return;
 	}
 
@@ -604,6 +668,8 @@ residual_level(
 		h264enc_bits_put(bits, (1U << suffix_length) | (level_code & ((1U << suffix_length) - 1U)), prefix + 1U + suffix_length);
 		return;
 	}
+
+	/* Larger than the codes reach. */
 	residual_escape(bits, level_code - limit);
 }
 
@@ -621,6 +687,8 @@ residual_escape(
 		rest -= (1U << (prefix - 3U));
 		prefix++;
 	}
+
+	/* The prefix and its end. */
 	h264enc_bits_put(bits, 0U, prefix);
 	h264enc_bits_put(bits, 1U, 1U);
 	h264enc_bits_put(bits, rest, prefix - 3U);

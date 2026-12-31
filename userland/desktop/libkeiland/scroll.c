@@ -35,6 +35,14 @@
  * compositor's times (the track below, kl_axis_track), throws it when they
  * lift (kl_scroller_axis, _axis_stop).
  *
+ * A finger that rests on the screen still trembles by a part of a pixel or
+ * two, and the content must not.  The content therefore follows the finger
+ * on a slack string (axis_follow): it stays while the finger moves within
+ * SCROLL_STILL of it and goes exactly as the finger beyond that, so nothing
+ * jumps as it starts and it is never further behind than that, at any speed.
+ * It takes no time into account and does not touch the speed at the lift.
+ * A touch pad's moves are not a place that trembles and are followed whole.
+ *
  * What the touch screen's finger does is described above.  A touch pad's
  * throw feels as macOS does: the content goes on with the momentum of
  * scroll-pad.c, from the time of the fingers' last move (20 ms back at most);
@@ -112,6 +120,13 @@
 #define SCROLL_LOCK_DISTANCE		8.0
 #define SCROLL_LOCK_ANGLE		22.5
 
+/*
+ * How far a finger on the screen moves back or on before the content moves
+ * with it (logical px, on each axis): half of the most a resting finger
+ * trembles from end to end, or a little more.
+ */
+#define SCROLL_STILL			1.0
+
 /* A fling adds the speed it caught when it comes this soon (us) after the catch, within this angle (degrees). */
 #define SCROLL_ACCELERATE_WITHIN	400000U
 #define SCROLL_ACCELERATE_ANGLE		30.0
@@ -147,8 +162,9 @@ enum scroll_mode {
  * and the phase's start: its time, and for a fling the start position,
  * velocity and the step it ends at.  spring_pending asks the next
  * step to start a spring at rest (the bounds shrank under it).
- * press_position is where a drag started; locked says the drag's lock
- * holds this axis still.  unit is the scale of the motion under way, and
+ * press_position is where a drag started and followed how far of the finger's
+ * way since then the content has gone; locked says the drag's lock holds this
+ * axis still.  unit is the scale of the motion under way, and
  * stiffness the rubber band's, which the finger or the touch pad that last
  * took the content chose.
  *
@@ -171,6 +187,7 @@ struct scroll_axis {
 	double overshoot;
 	int spring_pending;
 	double press_position;
+	double followed;
 	int locked;
 	double unit;
 	double stiffness;
@@ -213,6 +230,7 @@ static double rubber(double distance, double viewport, double stiffness);
 static double rubber_pull(double shown, double viewport, double stiffness);
 static int scroller_press(struct kl_scroller *scroller, uint64_t now_us, double stiffness);
 static int scroller_release(struct kl_scroller *scroller, uint64_t now_us, double vx, double vy, int pad, uint64_t momentum_us);
+static double axis_follow(double followed, double moved, double still);
 static void axis_stiffen(struct scroll_axis *axis, double stiffness);
 static void axis_fling(struct scroll_axis *axis, uint64_t now_us, double velocity, double speed);
 static void axis_return(struct scroll_axis *axis, enum scroll_mode mode, uint64_t start_us, double bound, double distance, double velocity);
@@ -398,6 +416,7 @@ kl_scroller_drag(
 	double moved[2];
 	double distance;
 	double angle;
+	double still;
 	int scrolls_x;
 	int scrolls_y;
 	int scrolls;
@@ -423,6 +442,11 @@ kl_scroller_drag(
 		}
 	}
 
+	/* A finger's trembling is not followed; a touch pad's moves all are. */
+	still = SCROLL_STILL * scroller->scale;
+	if (scroller->axis_holding)
+		still = 0.0;
+
 	/* Each dragged axis moves against the finger (the content follows it), past the bounds too. */
 	moved[0] = dx;
 	moved[1] = dy;
@@ -435,7 +459,8 @@ kl_scroller_drag(
 		scrolls = axis_scrolls(axis);
 		if (!scrolls)
 			continue;
-		axis->position = axis->press_position - moved[index];
+		axis->followed = axis_follow(axis->followed, moved[index], still);
+		axis->position = axis->press_position - axis->followed;
 	}
 }
 
@@ -874,6 +899,25 @@ rubber_pull(
 	return pull;
 }
 
+/* Gives how far the content follows a way moved: as far as it had, unless that is further than still from it. */
+static double
+axis_follow(
+	double followed,
+	double moved,
+	double still)
+{
+	/* The finger went on past the slack: the content is pulled behind it. */
+	if (followed < moved - still)
+		return moved - still;
+
+	/* It came back past the slack: the content is pushed before it. */
+	if (followed > moved + still)
+		return moved + still;
+
+	/* Within the slack the content stays. */
+	return followed;
+}
+
 /* Takes every axis at a time for a finger or a touch pad's fingers (the rubber band's stiffness says which). */
 static int
 scroller_press(
@@ -910,6 +954,7 @@ scroller_press(
 		axis->mode = SCROLL_DRAG;
 		axis->spring_pending = 0;
 		axis->press_position = axis->position;
+		axis->followed = 0.0;
 		axis->locked = 0;
 	}
 

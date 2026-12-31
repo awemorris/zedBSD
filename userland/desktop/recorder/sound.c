@@ -69,6 +69,8 @@ record_sound_open(
 	sound->source[0].name = "system sound";
 	if ((flags & RECORD_SYSTEM_SOUND) != 0U)
 		sound->source[0].asked = 1;
+
+	/* The microphone is the second source. */
 	sound->source[1].direction = AUDIOD_CAPTURE;
 	sound->source[1].name = "microphone";
 	if ((flags & RECORD_MICROPHONE) != 0U)
@@ -80,15 +82,21 @@ record_sound_open(
 		source = &sound->source[index];
 		if (!source->asked)
 			continue;
+
+		/* Opens the source's stream and makes its memory. */
 		error = sound_source_open(source);
 		if (error != 0) {
 			printf("RECORDER no %s: %s\n", source->name, strerror(error));
 			source->partial = 1;
 			continue;
 		}
+
+		/* The source gives its samples to the mix from now on. */
 		source->wanted = 1;
 		opened++;
 	}
+
+	/* Without a source the file has no sound track. */
 	if (opened == 0U)
 		return;
 
@@ -96,6 +104,8 @@ record_sound_open(
 	error = media_aac_encoder_create(AUDIO_SOURCE_RATE, RECORD_SOUND_CHANNELS, RECORD_SOUND_BITRATE, &sound->encoder);
 	if (error == 0)
 		error = media_aac_audio_specific_config(sound->encoder, sound->config);
+
+	/* Without the encoder the file has no sound track either. */
 	if (error != 0) {
 		printf("RECORDER no sound encoder: %s\n", strerror(error));
 		sound_release(sound);
@@ -138,6 +148,7 @@ record_sound_picture(
 	struct record_sound_run *run;
 	unsigned index;
 	unsigned each;
+	int64_t at;
 
 	/* Without sound there is nothing to lay out. */
 	if (sound->encoder == NULL)
@@ -151,10 +162,15 @@ record_sound_picture(
 			source = &sound->source[index];
 			if (!source->wanted)
 				continue;
+
+			/* Each held run goes to the line at the index its time gives, the oldest first. */
 			for (each = 0U; each < source->held_count; each++) {
 				run = &source->held[(source->held_first + each) % RECORD_SOUND_HELD];
-				sound_line_put(source->line, run->frames, run->count, sound_index(sound, run->time_ns));
+				at = sound_index(sound, run->time_ns);
+				sound_line_put(source->line, run->frames, run->count, at);
 			}
+
+			/* No run waits any more. */
 			source->held_count = 0U;
 		}
 	}
@@ -191,13 +207,19 @@ record_sound_step(
 	limit = sound->pictured;
 	if (now_index - SOUND_PICTURES_LATE > limit)
 		limit = now_index - SOUND_PICTURES_LATE;
+
+	/* Makes one unit after another while the next is due. */
 	for (;;) {
 		end = (sound->units + 1) * (int64_t)MEDIA_AAC_FRAME_SAMPLES;
 		if (end > limit || sound->failed)
 			break;
+
+		/* The next unit waits for every source, up to a limit. */
 		ready = sound_ready(sound, end, now_index);
 		if (!ready)
 			break;
+
+		/* Writes the unit. */
 		sound_unit(sound, output, 0);
 	}
 }
@@ -220,7 +242,9 @@ record_sound_finish(
 	int error;
 
 	/* A file without sound, without a picture, or already broken takes no more. */
-	if (sound->encoder == NULL || sound->failed || !sound->zeroed)
+	if (sound->encoder == NULL ||
+	    sound->failed ||
+	    !sound->zeroed)
 		return;
 
 	/* The samples up to the end of the last picture, never far past the present. */
@@ -235,16 +259,21 @@ record_sound_finish(
 		error = record_output_error(output);
 		if (error != 0)
 			return;
+
+		/* Takes what came meanwhile and looks whether the unit can be made. */
 		now_ns = sound_now_ns();
 		sound_read(sound, now_ns);
 		end = (sound->units + 1) * (int64_t)MEDIA_AAC_FRAME_SAMPLES;
-		ready = sound_ready(sound, end, sound_index(sound, now_ns));
+		now_index = sound_index(sound, now_ns);
+		ready = sound_ready(sound, end, now_index);
 		if (!ready) {
 			wait.tv_sec = 0;
 			wait.tv_nsec = SOUND_END_POLL_NS;
 			(void)nanosleep(&wait, NULL);
 			continue;
 		}
+
+		/* Writes the unit. */
 		sound_unit(sound, output, 0);
 	}
 
@@ -264,9 +293,13 @@ record_sound_flags(
 
 	/* A source missing for a while, or all of the sound once the encoder failed. */
 	flags = 0U;
-	if (sound->source[0].asked && (sound->source[0].partial || sound->failed))
+	if (sound->source[0].asked &&
+	    (sound->source[0].partial ||
+	     sound->failed))
 		flags |= RECORD_DONE_SYSTEM_PARTIAL;
-	if (sound->source[1].asked && (sound->source[1].partial || sound->failed))
+	if (sound->source[1].asked &&
+	    (sound->source[1].partial ||
+	     sound->failed))
 		flags |= RECORD_DONE_MICROPHONE_PARTIAL;
 
 	/* Succeeded: the bits. */
@@ -287,11 +320,14 @@ record_sound_close(
 		sound_source_close(&sound->source[index]);
 
 	/* A recording that asked for sound says how much it made and lost. */
-	if (sound->source[0].asked || sound->source[1].asked)
+	if (sound->source[0].asked || sound->source[1].asked) {
 		printf("RECORDER sound units %lld dropped periods system %u microphone %u\n",
 		       (long long)sound->units,
 		       sound->source[0].overruns,
 		       sound->source[1].overruns);
+	}
+
+	/* Lets the encoder, the lines and the held runs go. */
 	sound_release(sound);
 }
 
@@ -330,6 +366,8 @@ sound_source_open(
 	source->line = malloc(sizeof(*source->line));
 	if (source->line == NULL)
 		return ENOMEM;
+
+	/* Empties the line. */
 	sound_line_start(source->line);
 
 	/* The runs before the first picture. */
@@ -356,17 +394,22 @@ sound_source_read(
 	int16_t frames[MEDIA_AAC_FRAME_SAMPLES * RECORD_SOUND_CHANNELS];
 	uint32_t count;
 	int64_t time_ns;
+	int64_t at;
 	int error;
 
 	/* A lost stream: one try each second. */
 	if (source->stream == NULL) {
 		if (now_ns < source->retry_ns)
 			return;
+
+		/* Opens the stream again. */
 		error = audio_source_open(source->direction, &source->stream);
 		if (error != 0) {
 			source->retry_ns = now_ns + SOUND_RETRY_NS;
 			return;
 		}
+
+		/* Says that the source records again. */
 		printf("RECORDER %s again\n", source->name);
 	}
 
@@ -377,10 +420,15 @@ sound_source_read(
 			sound_source_lose(source, error, now_ns);
 			return;
 		}
+
+		/* Nothing more waits. */
 		if (count == 0U)
 			break;
+
+		/* Before the first picture the run is held, after it the line takes it. */
 		if (sound->zeroed) {
-			sound_line_put(source->line, frames, count, sound_index(sound, time_ns));
+			at = sound_index(sound, time_ns);
+			sound_line_put(source->line, frames, count, at);
 		} else {
 			sound_hold(source, frames, count, time_ns);
 		}
@@ -409,6 +457,8 @@ sound_source_close(
 	/* A source without a stream has nothing to close. */
 	if (source->stream == NULL)
 		return;
+
+	/* Keeps the stream's count of dropped periods. */
 	source->overruns += audio_source_overruns(source->stream);
 	audio_source_close(source->stream);
 	source->stream = NULL;
@@ -429,6 +479,8 @@ sound_hold(
 		source->held_first = (source->held_first + 1U) % RECORD_SOUND_HELD;
 		source->held_count--;
 	}
+
+	/* The run goes after the newest held. */
 	run = &source->held[(source->held_first + source->held_count) % RECORD_SOUND_HELD];
 	source->held_count++;
 
@@ -471,6 +523,8 @@ sound_ready(
 	for (index = 0U; index < RECORD_SOUND_SOURCES; index++) {
 		if (!sound->source[index].wanted)
 			continue;
+
+		/* A source behind the unit's end is waited for. */
 		reach = sound_line_reach(sound->source[index].line);
 		if (reach < end)
 			return 0;
@@ -510,8 +564,12 @@ sound_unit(
 		value = mix[each];
 		if (value > 32767)
 			value = 32767;
+
+		/* The lower bound of a sample. */
 		if (value < -32768)
 			value = -32768;
+
+		/* The mixed sample. */
 		pcm[each] = (int16_t)value;
 	}
 
@@ -522,6 +580,8 @@ sound_unit(
 		sound->failed = 1;
 		return;
 	}
+
+	/* The unit is encoded and counted. */
 	sound->units++;
 
 	/* A write that failed ends the recording, which the caller sees in the file's error. */

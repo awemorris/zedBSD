@@ -494,6 +494,8 @@ kwl_popup_offset(
 	for (depth = 0U; popup != NULL && depth < POPUP_DEPTH; depth++) {
 		if (popup->popup_parent == NULL)
 			return NULL;
+
+		/* Its place on its parent's window geometry. */
 		geometry_offset(popup->popup_parent, &parent_x, &parent_y);
 		geometry_offset(link, &own_x, &own_y);
 		*x = *x + parent_x + popup->popup_x - own_x;
