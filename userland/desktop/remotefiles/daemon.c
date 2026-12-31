@@ -1065,8 +1065,12 @@ daemon_open_window(
 	middle = fork();
 	if (middle < 0)
 		return;
+
+	/* In the middle one: it starts the window and ends at once. */
 	if (middle == 0) {
 		window = fork();
+
+		/* In the window's own process: the window takes its place. */
 		if (window == 0) {
 			arguments[0] = (char *)DAEMON_WINDOW;
 			arguments[1] = NULL;
