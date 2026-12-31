@@ -243,6 +243,8 @@ zbl_menu_second(
 	/* The last second boots the settings as they are. */
 	menu->seconds--;
 	note_build(menu);
+	if (menu->seconds == 0U && menu->restarting)
+		return ZBL_MENU_RESTART;
 	if (menu->seconds == 0U) {
 		menu->result = menu->started;
 		return ZBL_MENU_BOOT;
@@ -254,6 +256,24 @@ zbl_menu_second(
 
 	/* Reports nothing to draw. */
 	return ZBL_MENU_NONE;
+}
+
+/*
+ * Starts a countdown that restarts the machine, which any key ends as it ends
+ * the one of a new menu.
+ */
+void
+zbl_menu_restart_count(
+	struct zbl_menu *menu)
+{
+	/* Refuses a call without its menu. */
+	if (menu == NULL)
+		return;
+
+	/* Counts from the whole time and says so. */
+	menu->restarting = 1;
+	menu->seconds = ZBL_MENU_SECONDS;
+	note_build(menu);
 }
 
 /*
@@ -1845,8 +1865,11 @@ note_build(
 	if (menu->seconds == 0U)
 		return;
 
-	/* Says when the settings start. */
-	menu_text(&note, "zedBSD starts in ");
+	/* Says when the settings start, or the machine does. */
+	if (menu->restarting)
+		menu_text(&note, "This was a one-time start. The machine restarts with the usual settings in ");
+	else
+		menu_text(&note, "zedBSD starts in ");
 	menu_number(&note, menu->seconds);
 	if (menu->seconds == 1U)
 		menu_text(&note, " second");

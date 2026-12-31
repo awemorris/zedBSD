@@ -255,6 +255,9 @@ struct zbl_menu {
 	/* The seconds left before the unchanged settings boot; 0 once a key was taken or when they cannot. */
 	unsigned seconds;
 
+	/* The seconds lead to a restart of the machine instead. */
+	int restarting;
+
 	/* What an unchanged menu starts, and whether it can be booted. */
 	const struct zbl_config *started;
 	int started_good;
@@ -332,5 +335,8 @@ const struct zbl_menu_other *zbl_menu_other_chosen(const struct zbl_menu *menu);
 
 /* Shows why a start failed and what can be done; tried is copied and may be NULL. */
 enum zbl_menu_action zbl_menu_fail(struct zbl_menu *menu, const char *reason, const struct zbl_config *tried);
+
+/* Restarts the machine from an untouched menu when its seconds are over; for the screen of a failed start nobody may be at. */
+void zbl_menu_restart_count(struct zbl_menu *menu);
 
 #endif

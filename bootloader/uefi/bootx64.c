@@ -181,6 +181,12 @@ struct loader_context {
 	int once_used;
 
 	/*
+	 * The one-time configuration failed and nobody has touched a key since:
+	 * the machine restarts by itself, into the usual settings.
+	 */
+	int once_failed;
+
+	/*
 	 * The boot menu is made and keeps its choices; leaving it makes the
 	 * next one anew.
 	 */
@@ -572,6 +578,7 @@ efi_main(
 	context.partitions_found = 0;
 	context.menu_ready = 0;
 	context.once_used = 0;
+	context.once_failed = 0;
 	tried_known = 0;
 	boot = context.boot;
 	console_ascii(&context, "loader: starting the UEFI loader\n");
@@ -1333,7 +1340,6 @@ start_kernel(
 	int typed;
 	int again;
 	int usual;
-	int failed_once;
 
 	/*
 	 * With settings to start from, the keys typed so far tell whether a plain
@@ -1401,8 +1407,8 @@ start_kernel(
 		 * A one-time configuration that failed is not tried again: the menu
 		 * and leaving it go on from the usual settings, when they can be used.
 		 */
-		failed_once = once_tried(context);
-		if (failed_once) {
+		context->once_failed = once_tried(context);
+		if (context->once_failed) {
 			tried = &once_settings;
 			context->once_used = 0;
 			context->menu_ready = 0;
@@ -1418,6 +1424,9 @@ start_kernel(
 		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, reason, tried);
 		if (action == ZBL_MENU_NONE)
 			fail_discovered(context, discovered, failure->operation, failure->status);
+
+		/* Somebody is there: the menu ends only by a key. */
+		context->once_failed = 0;
 
 		/* What was chosen starts as a menu's choice does. */
 		if (action == ZBL_MENU_BOOT) {
@@ -1843,6 +1852,8 @@ run_menu(
 	action = ZBL_MENU_DRAW;
 	if (reason != 0)
 		action = zbl_menu_fail(&boot_menu, reason, tried);
+	if (context->once_failed)
+		zbl_menu_restart_count(&boot_menu);
 
 	/* Shows it until what it chose can be started, or it is left. */
 	for (;;) {
@@ -2489,7 +2500,11 @@ console_status(
 	console_ascii(context, message);
 }
 
-/* Reports the operation that failed and stops the machine. */
+/*
+ * Reports the operation that failed and stops the machine.  A start of the
+ * one-time configuration restarts it after a time to read the words, since
+ * its next start is a usual one.
+ */
 static void __attribute__((noreturn))
 fail_status(
 	struct loader_context *context,
@@ -2499,6 +2514,13 @@ fail_status(
 	/* What was kept back is shown before the error that stops the boot, over the logo too. */
 	console_flush(context);
 	console_status(context, operation, status);
+	if (context->once_used || context->once_failed) {
+		console_ascii(context, "loader: restarting with the usual settings in 60 seconds\n");
+		hold_screen(context, ZBL_MENU_SECONDS);
+		zbl_uefi_reset_system(context->system, ZBL_UEFI_RESET_RESTART);
+	}
+
+	/* Nothing else can be done. */
 	halt();
 }
 

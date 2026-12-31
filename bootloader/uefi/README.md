@@ -24,6 +24,11 @@ restarted.  It waits for a choice, starts nothing by itself and writes
 nothing.  A start from it that fails shows it again.  Where the screen
 cannot be drawn (no GOP, a GOP smaller than 640x400 or without `Blt`, no
 memory), the loader stops with the name of the failed step and its status.
+A start of the one-time configuration (below) is the exception, as it may be
+tried from afar: when it fails, the failure screen counts down 60 seconds and
+restarts the machine, which then starts with the usual settings.  Any key
+ends the countdown for good.  Where the loader would stop, it restarts the
+machine after 60 seconds as well.
 
 Two tokens of the parameter lines are also the loader's.
 `logo=PATH` names a binary PPM (P6, maximum value 255, at most 4096 pixels a
@@ -79,7 +84,7 @@ the machine is left by switching it off and on.  The loader prints
 on its console.  When the boot menu is opened at such a start, "Start zedBSD"
 and the end of its 60 seconds start the one-time configuration, and the menu
 says so; what is chosen in the menu is made from `zedbsd.cfg`.  Once the
-one-time configuration has failed, both start `zedbsd.cfg`.  From zedBSD,
+one-time configuration has failed, "Start zedBSD" and leaving the menu start `zedbsd.cfg`.  From zedBSD,
 the volume with `zedbsd.cfg` is mounted at
 `/boot/boot0`: `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
 

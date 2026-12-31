@@ -1127,6 +1127,13 @@ fake_reset_system(int type, EFI_STATUS status, UINTN size, void *data)
 	resets++;
 	reset_type = type;
 
+	/* A machine that shows no menu has its words on the console. */
+	if (boot_menu.machine == 0) {
+		if (reset_returns)
+			return;
+		siglongjmp(stopped, RUN_RESET);
+	}
+
 	/* The words must be on the screen already: nothing draws after this call. */
 	(void)snprintf(reset_words, sizeof(reset_words), "%s", boot_menu.refused ? boot_menu.refusal : "");
 	memset(expected_screen, 0, sizeof(expected_screen));
@@ -2379,7 +2386,7 @@ test_failure_screen(void)
 	set_text("zedbsd.cfg", NOTHING_A);
 	run(30000);
 	check_failed("The kernel /nothing was not found on the EFI partition.", NOTHING_A);
-	check(stall_calls >= 30000U, "six hundred seconds passed");
+	check(stall_calls >= 30000U && resets == 0, "six hundred seconds passed");
 
 	case_name = "leave and fail again";
 	world_reset();
@@ -2554,6 +2561,7 @@ test_once(void)
 
 	/* A start that fails tells what was tried, and is not tried again: Start zedBSD and leaving start the usual one. */
 	once_world("settings of one start that fail", USUAL, once_nothing);
+	key(300, 'z', 0);
 	run(2000);
 	check_failed("The kernel /nothing was not found on the EFI partition.", once_nothing);
 	check_once_taken(USUAL);
@@ -2620,6 +2628,109 @@ test_once(void)
 	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
 }
 
+/* Runs the machine again after its restart, as the firmware would, and it starts the usual settings. */
+static void
+check_restarted(void)
+{
+	unsigned index;
+
+	check(ran == RUN_RESET && resets == 1 && reset_type == EfiResetCold, "the machine restarts once");
+	check(find_entry("zedonce.cfg") == 0, "the settings of one start are used up");
+	check_clean();
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (page_records[index].used) {
+			(void)munmap(page_records[index].address, page_records[index].amount * PAGE_SIZE);
+			page_records[index].used = 0;
+		}
+	}
+	memset(&root_partition, 0, sizeof(root_partition));
+	memset(&boot_menu, 0, sizeof(boot_menu));
+	open_files = 0;
+	picture_budget = 1000;
+	gop.Blt = fake_blt;
+	gop_absent = 0;
+	script_count = 0;
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+}
+
+/* A failed start of settings of one start restarts an untouched machine, and only that. */
+static void
+test_once_restart(void)
+{
+	static const char once_nothing[] = "kernel=nothing\n" TAIL_A "panic.wait=7\n";
+	static const char once_video[] = "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n";
+	static const char nothing_text[] = "The kernel /nothing was not found on the EFI partition.";
+	unsigned way;
+	unsigned at;
+
+	once_world("an untouched failure restarts", USUAL, once_nothing);
+	run(30000);
+	check(stall_calls >= 3000U && stall_calls < 3200U, "sixty seconds passed");
+	check(strcmp(reset_words, "Restarting...") == 0 && reset_words_shown, "the screen says so");
+	check_restarted();
+
+	once_world("an untouched video mode failure restarts", USUAL, once_video);
+	run(30000);
+	check_restarted();
+
+	/* The key that opened the menu was before the failure: nobody may be there now. */
+	once_world("Start zedBSD that fails restarts", USUAL, once_nothing);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(30000);
+	check_restarted();
+
+	once_world("a key ends the countdown", USUAL, once_nothing);
+	key(3000, 'z', 0);
+	run(30000);
+	check_failed(nothing_text, once_nothing);
+	check(resets == 0 && boot_menu.note[0] == '\0', "no restart, and no word of one");
+
+	once_world("a chosen start that fails waits", USUAL, once_nothing);
+	kernel_read_failures = 1;
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	run(30000);
+	check_failed("The kernel /vmunix cannot be used: Read ELF segment.", USUAL);
+	check(resets == 0, "no restart");
+
+	once_world("a firmware that does not restart", USUAL, once_nothing);
+	reset_returns = 1;
+	run(30000);
+	check(ran == RUN_GAVE_UP && resets == 1, "one try, then the menu waits");
+	check(strcmp(boot_menu.refusal, "The firmware did not do it. Use the power button.") == 0, "the menu says so");
+
+	/* Without a screen for the menu the words are on the console. */
+	for (way = 0; way < 4; way++) {
+		for (at = 0; at < 2; at++) {
+			once_world(at == 0 ? "no menu: a restart" : "no menu: a firmware that does not restart", USUAL, once_nothing);
+			reset_returns = (int)at;
+			if (way == 0)
+				picture_budget = 0;
+			else if (way == 1)
+				gop.Blt = 0;
+			else if (way == 2)
+				gop_absent = 1;
+			else {
+				/* A stop after the kernel was loaded. */
+				set_text("zedonce.cfg", ONCE_TEXT);
+				system_table.NumberOfTableEntries = 0;
+			}
+			run(30000);
+			system_table.NumberOfTableEntries = 1;
+			check(strstr(console_text, way == 3 ? "Locate ACPI RSDP: 0x" : "Open configured kernel: 0x") != 0, "the words of the stop");
+			check(strstr(console_text, "loader: restarting with the usual settings in 60 seconds\r\n") != 0, "the words of the restart");
+			check(stall_calls >= 60U && stall_calls < 200U, "sixty stalls of a second");
+			if (at == 0)
+				check_restarted();
+			else
+				check(ran == RUN_HALTED && resets == 1, "the machine stops when it cannot restart");
+		}
+	}
+}
+
 /* A machine that cannot show the menu stops with the words it stopped with before. */
 static void
 stopped_case(const char *name, int way, int what, const char *line)
@@ -2641,7 +2752,7 @@ stopped_case(const char *name, int way, int what, const char *line)
 	else
 		set_text("zedbsd.cfg", "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n");
 	run(5000);
-	check(ran == RUN_HALTED, "the machine stops");
+	check(ran == RUN_HALTED && resets == 0, "the machine stops");
 	check(strstr(console_text, line) != 0, "the words of the stop");
 	if (strstr(console_text, line) == 0)
 		printf("  got \"%s\"\n", console_text);
@@ -2801,6 +2912,7 @@ main(int argc, char **argv)
 	test_failures_again();
 	test_failure_screen();
 	test_once();
+	test_once_restart();
 	test_no_menu();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
