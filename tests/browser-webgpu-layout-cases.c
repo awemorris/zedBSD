@@ -949,11 +949,13 @@ check_dynamic(
 	count = fill_entries(0, 5, entry);
 	expect_layout("5 dynamic storage buffers", device, entries, count, 0);
 
-	/* The specification counts only the storage type, so read-only ones are not limited. */
+	/* Read-only storage buffers are storage buffers, so they take the same dynamic slots. */
 	entry = buffer_entry(0, 0, WEBGPU_BINDING_STORAGE_READ);
 	entry.dynamic = 1;
+	count = fill_entries(0, 4, entry);
+	expect_layout("4 dynamic read-only storage buffers", device, entries, count, 1);
 	count = fill_entries(0, 5, entry);
-	expect_layout("5 dynamic read-only storage buffers", device, entries, count, 1);
+	expect_layout("5 dynamic read-only storage buffers", device, entries, count, 0);
 
 	/* The count of dynamic offsets is over every buffer type. */
 	entries[0] = uniform_entry(0, 0);
