@@ -236,7 +236,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-table.c \
 	$(LIBBROWSER_DIR)/wasm/api-global.c \
-	$(LIBBROWSER_DIR)/wasm/api-async.c
+	$(LIBBROWSER_DIR)/wasm/api-async.c \
+	$(LIBBROWSER_DIR)/wasm/compile-job.c
 endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
@@ -407,6 +408,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/idb-value.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
 	$(LIBBROWSER_DIR)/bind/web-audio.c \
+	$(LIBBROWSER_DIR)/bind/wasm-compile.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
@@ -723,7 +725,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
 
-# WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.
+# WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.  The
+# bindings of WebGPU are here too: their runs share images with the view as WebGL's do.
 LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/context.c \
 	$(LIBBROWSER_DIR)/webgl/buffer.c \
@@ -758,7 +761,14 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgl-program.c \
 	$(LIBBROWSER_DIR)/bind/webgl-uniform.c \
 	$(LIBBROWSER_DIR)/bind/webgl-extension.c \
-	$(LIBBROWSER_DIR)/bind/webgl-loss.c
+	$(LIBBROWSER_DIR)/bind/webgl-loss.c \
+	$(LIBBROWSER_DIR)/bind/webgpu.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-object.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-wait.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-call.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-device.c
 
-# The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
-LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c
+# The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
+# place of the list above.
+LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-none.c

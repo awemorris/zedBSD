@@ -41,6 +41,7 @@ static const struct layout_box *caret_box(const struct layout_tree *tree, const 
 static const struct layout_box *caret_letter_rest(const struct layout_box *box);
 static size_t caret_block_rects(const struct layout_tree *tree, const struct layout_box *block, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
 static void caret_stand_up(const struct layout_box *block, struct layout_rect *rect);
+static void caret_lay_down(const struct layout_box *block, layout_unit *x, layout_unit *y);
 static size_t caret_index(const struct dom_node *node);
 static size_t caret_text_length(const struct dom_node *node);
 static const struct layout_box *caret_block_of(const struct layout_box *box);
@@ -1090,6 +1091,35 @@ caret_stand_up(
 }
 
 /*
+ * Turns a point of the page to the measure of a vertical block's lines, the other way from caret_stand_up: along the
+ * line in x and across the lines in y, both from the content box's corner.  A horizontal block's point stays.
+ */
+static void
+caret_lay_down(
+	const struct layout_box *block,
+	layout_unit *x,
+	layout_unit *y)
+{
+	layout_unit left;
+	layout_unit top;
+	layout_unit along;
+	layout_unit across;
+
+	/* Horizontal lines are measured as they are drawn. */
+	if (!block->vertical_inline)
+		return;
+
+	/* Down the line, or up it (sideways-lr), and across the lines from the left. */
+	caret_origin(block, &left, &top);
+	along = *y - top;
+	if (block->vertical_inline == 2)
+		along = block->height - along;
+	across = *x - left;
+	*x = left + along;
+	*y = top + across;
+}
+
+/*
  * Tells which part of a fragment the units [start, end) of its text node's
  * data cover, as distances from the fragment's left (its start in a vertical
  * line): all of it for a collapsed run of white space, and never the white
@@ -1378,7 +1408,7 @@ caret_descend_blocks(
 	return current;
 }
 
-/* Walks the boxes for the line nearest a point, in the blocks inside the root: the one by the vertical distance, then the horizontal. */
+/* Walks the boxes for the line nearest a point, in the blocks inside the root: the one by the distance across the line, then along it. */
 static void
 caret_scan(
 	const struct layout_box *box,
@@ -1392,26 +1422,36 @@ caret_scan(
 	const struct layout_line *line;
 	layout_unit left;
 	layout_unit top;
+	layout_unit length;
+	layout_unit along;
+	layout_unit across;
 	layout_unit vertical;
 	layout_unit horizontal;
 	size_t index;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
-	if (box->children_inline && !box->vertical_inline && box->line_count != 0 && caret_inside(root, box)) {
+	if (box->children_inline && box->line_count != 0 && caret_inside(root, box)) {
+		/* The point measured as the box's lines are, and how long they are. */
+		along = x;
+		across = y;
+		caret_lay_down(box, &along, &across);
 		caret_origin(box, &left, &top);
-		if (x < left)
-			horizontal = left - x;
-		else if (x >= left + box->width)
-			horizontal = x - (left + box->width) + 1;
+		length = box->vertical_inline ? box->height : box->width;
+
+		/* How far the point is past the ends of the lines, then across from each. */
+		if (along < left)
+			horizontal = left - along;
+		else if (along >= left + length)
+			horizontal = along - (left + length) + 1;
 		else
 			horizontal = 0;
 		for (index = 0; index < box->line_count; index++) {
 			line = &box->lines[index];
-			if (y < top + line->y)
-				vertical = top + line->y - y;
-			else if (y >= top + line->y + line->height)
-				vertical = y - (top + line->y + line->height) + 1;
+			if (across < top + line->y)
+				vertical = top + line->y - across;
+			else if (across >= top + line->y + line->height)
+				vertical = across - (top + line->y + line->height) + 1;
 			else
 				vertical = 0;
 			if (!best->found || vertical < best->vertical || (vertical == best->vertical && horizontal < best->horizontal)) {
@@ -1583,7 +1623,8 @@ caret_pick(
  * the point, else the nearest line by its height and then its distance
  * across, looked for inside what the point is on first and then ever further
  * out; the fragment on it; the boundary of the units in it (a point above the
- * line goes to its start, one below it to its end).  A point on a box
+ * line goes to its start, one below it to its end; in vertical lines, above and
+ * below are toward the line before and the line after).  A point on a box
  * a transform moves is taken back to where the box is laid out.  Only the
  * boxes inside the root node are looked at (all, when it is NULL).  A line
  * of nothing but a <br> is the point before the <br>, and a block of no lines
@@ -1611,6 +1652,8 @@ layout_position_at(
 	layout_unit laid_y;
 	int found;
 	int rtl;
+	int before;
+	int past;
 
 	if (tree->root == NULL)
 		return 0;
@@ -1654,7 +1697,7 @@ layout_position_at(
 			block = box;
 		}
 	}
-	if (block != NULL && (block->line_count == 0 || block->vertical_inline || !caret_inside(root, block)))
+	if (block != NULL && (block->line_count == 0 || !caret_inside(root, block)))
 		block = NULL;
 
 	/*
@@ -1708,23 +1751,33 @@ layout_position_at(
 			return 0;
 		block = best.block;
 		line = best.line;
-	} else {
-		caret_nearest(block, &line, y);
 	}
+
+	/* From here on the point is measured as the block's lines are: lying down in a vertical block. */
+	caret_lay_down(block, &x, &y);
+	if (line == NULL)
+		caret_nearest(block, &line, y);
 	if (line == NULL)
 		return 0;
 
 	/*
-	 * The place across the line, from the content box's left edge less the line's own left.  A point above the line
-	 * goes to its start and one below it to its end (as browsers on Unix take them); the line's left is its end where
-	 * the base direction is right to left.
+	 * The place along the line, from the content box's start less the line's own offset.  A point before the line
+	 * across the lines goes to its start and one past it to its end (as browsers on Unix take them); the line's start
+	 * is its end where the base direction is right to left.  In vertical-rl and sideways-rl the next line is to the
+	 * left, so a point to the left of the line is past it.
 	 */
 	caret_origin(block, &left, &top);
 	x -= left + line->left;
 	rtl = block->style != NULL && block->style->direction == CSS_DIRECTION_RTL;
-	if (y < top + line->y)
+	before = y < top + line->y;
+	past = y >= top + line->y + line->height;
+	if (block->vertical_inline && block->style != NULL && block->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
+		before = past;
+		past = y < top + line->y;
+	}
+	if (before)
 		x = rtl ? CARET_FAR : -CARET_FAR;
-	else if (y >= top + line->y + line->height)
+	else if (past)
 		x = rtl ? -CARET_FAR : CARET_FAR;
 	return caret_pick(tree, block, line, x, node, offset);
 }

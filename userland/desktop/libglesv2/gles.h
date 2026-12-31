@@ -608,6 +608,9 @@ struct gles_sampling {
 	/* The depth comparison: GL_NONE or GL_COMPARE_REF_TO_TEXTURE, and its function. */
 	GLenum compare_mode;
 	GLenum compare_func;
+
+	/* The most samples along a footprint's long axis (1: isotropic), as given; a sampler takes no more than the device's. */
+	float max_anisotropy;
 };
 
 /*
@@ -1939,6 +1942,12 @@ struct gles_state {
 	int color_buffer_float;
 	int texel_buffers;
 	int texel_rgb32;
+
+	/* Whether the device filters anisotropically (GL_EXT_texture_filter_anisotropic). */
+	int anisotropy;
+
+	/* glGetString's list of the extensions the context offers, made with the state and freed with it. */
+	char *extensions;
 
 	/*
 	 * OpenGL ES 3.1's compute (ws101-p009): whether the context offers it

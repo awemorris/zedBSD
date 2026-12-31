@@ -12,8 +12,11 @@
 
 #include "webgpu/device.h"
 
+#include "webgpu/buffer.h"
 #include "webgpu/format.h"
+#include "webgpu/sampler.h"
 #include "webgpu/session.h"
+#include "webgpu/texture-object.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -26,6 +29,7 @@ static int webgpu_device_alignment_too_wide(const char *name, size_t length, uin
 static void webgpu_device_stages(struct webgpu_limits *limits, uint32_t features);
 static void webgpu_device_refuse(struct webgpu_session *session, uint64_t promise, enum webgpu_error error, const char *text);
 static uint32_t webgpu_device_larger(uint32_t first, uint32_t second);
+static void webgpu_device_destroy_resources(struct webgpu_device *device);
 
 /*
  * Opens the device of a handle the page made, and answers its promise with a
@@ -133,7 +137,9 @@ webgpu_device_open(
 
 /*
  * Loses a device: it is invalid from now on, its scopes go, and the page is
- * told once.  destroyed tells a destroy() of the page from any other loss.
+ * told once.  destroyed tells a destroy() of the page from any other loss, and
+ * then the device's buffers, textures and query sets are destroyed too, so
+ * that their GPU memory comes back before the page lets them go.
  */
 void
 webgpu_device_lose(
@@ -148,9 +154,12 @@ webgpu_device_lose(
 	session = device->session;
 	webgpu_session_forget(session, device);
 
-	/* A device is lost once. */
-	if (device->lost != 0)
+	/* A device is lost once; a destroy() of one lost before still gives its memory back. */
+	if (device->lost != 0) {
+		if (destroyed != 0)
+			webgpu_device_destroy_resources(device);
 		return;
+	}
 
 	device->lost = 1;
 	device->object.invalid = 1;
@@ -169,8 +178,16 @@ webgpu_device_lose(
 	reply.text = webgpu_text_copy(text, WEBGPU_ERROR_ROOM - 1U);
 	webgpu_session_reply(session, &reply);
 
-	/* What waited for the device is over; this may give up its last hold. */
+	/*
+	 * What waited for the device is over, which may give up its last hold,
+	 * so it is held here.  The waits are answered first: destroying a
+	 * buffer drops its pending map without an answer.
+	 */
+	webgpu_object_hold(&device->object);
 	webgpu_session_waits_lost(session, device);
+	if (destroyed != 0)
+		webgpu_device_destroy_resources(device);
+	webgpu_object_release(&device->object);
 }
 
 /*
@@ -198,6 +215,32 @@ webgpu_device_free(
 
 	/* Every pipeline is gone, and with it its shape. */
 	wb_vector_release(&device->forms);
+}
+
+/* Destroys every buffer, texture and query set of a device, as the destroy() of each would. */
+static void
+webgpu_device_destroy_resources(
+	struct webgpu_device *device)
+{
+	struct webgpu_object *object;
+
+	/* Destroying one gives up no hold, so none leaves the list meanwhile. */
+	for (object = device->resources; object != NULL; object = object->resource_next) {
+		/* By the kind of the object. */
+		switch (object->kind) {
+		case WEBGPU_KIND_BUFFER:
+			webgpu_buffer_destroy((struct webgpu_buffer *)object);
+			break;
+		case WEBGPU_KIND_TEXTURE:
+			webgpu_texture_destroy((struct webgpu_texture *)object);
+			break;
+		case WEBGPU_KIND_QUERY_SET:
+			webgpu_query_set_destroy((struct webgpu_query_set *)object);
+			break;
+		default:
+			break;
+		}
+	}
 }
 
 /* Makes the limits of the device from the defaults and the requests; EINVAL with a text when one cannot be given. */

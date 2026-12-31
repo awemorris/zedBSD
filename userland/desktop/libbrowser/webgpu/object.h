@@ -14,7 +14,8 @@
  * passes its address on; from its first command on, everything in it belongs
  * to the thread that runs the device timeline.  So the holds are plain
  * counts.  An object holds its device and whatever else it is made of, and
- * is freed when its last hold goes.
+ * is freed when its last hold goes.  A device lists its objects that have
+ * memory of their own on the GPU, so that destroy() of it can give that back.
  *
  * Nothing here knows about a GPU, the heap or JavaScript.
  */
@@ -80,6 +81,7 @@ struct webgpu_object {
 	uint8_t invalid;
 	uint8_t destroyed;
 	struct webgpu_object *orphan_next;	/* the page's: the next handle whose release could not be sent */
+	struct webgpu_object *resource_next, *resource_previous;	/* a buffer, texture or query set: the others of its device */
 	uint64_t used_by;		/* the number of the list of commands that named it last (encoder.h) */
 };
 

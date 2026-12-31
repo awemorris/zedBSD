@@ -615,6 +615,7 @@ bind_frame_install(
 		host.css_animation_range = parent->host.css_animation_range;
 		host.css_transition_endpoints = parent->host.css_transition_endpoints;
 		host.script_animation = parent->host.script_animation;
+		host.script_animation_time = parent->host.script_animation_time;
 		host.transition_change = parent->host.transition_change;
 		host.child_motions = parent->host.child_motions;
 		host.child_rendering = parent->host.child_rendering;
@@ -657,6 +658,9 @@ bind_frame_install(
 		host.request = parent->host.request;
 		host.request_cancel = parent->host.request_cancel;
 		host.request_leave = parent->host.request_leave;
+
+		/* What other threads finish for it wakes the page's thread, as for its parent. */
+		host.thread_wake = parent->host.thread_wake;
 		host.socket_open = parent->host.socket_open;
 		host.socket_drop = parent->host.socket_drop;
 		host.socket_send = parent->host.socket_send;

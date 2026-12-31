@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Ends what waits for modules that compile, again and again (BROWSER_WASM=1).  The query names the way: "frame" (the
+  frame that asked is removed), "terminate" (the Worker that asked is ended by its owner), "close" (the Worker ends
+  itself) or "navigate" (the page goes to another address).  Prints WASMEND PASS name / WASMEND FAIL name why, and
+  WASMEND DONE.
+-->
+<html><body>
+<script src="later-modules.js"></script>
+<script src="later-end.js"></script>
+</body></html>

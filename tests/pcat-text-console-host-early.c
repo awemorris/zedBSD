@@ -21,6 +21,7 @@ void asm_outb(uint16_t port, uint8_t data);
 void hal_irq_mask(int irq);
 void *hal_get_arch_handoff(const char *name);
 const void *bsp_boot_framebuffer(void);
+const void *bsp_boot_text_screen(void);
 void hal_putc(int character);
 void pcat_console_output_test_set_cpu(uint32_t cpu);
 void pcat_console_output_test_reset_screen(uint32_t *pixels, unsigned width, unsigned height);
@@ -68,6 +69,12 @@ hal_get_arch_handoff(
 
 const void *
 bsp_boot_framebuffer(void)
+{
+	return NULL;
+}
+
+const void *
+bsp_boot_text_screen(void)
 {
 	return NULL;
 }

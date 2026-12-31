@@ -1,0 +1,110 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu frames</title>
+<body>
+<script>
+// Frames that go or navigate while a request waits, frames with a script of their own, and more origins than a process
+// has sessions.
+function check(group, name, value, why) {
+	console.log(value ? 'WEBGPU PASS ' + group + ' ' + name : 'WEBGPU FAIL ' + group + ' ' + name + ' ' + (why || ''));
+}
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+function frameMade(attributes) {
+	const frame = document.createElement('iframe');
+	for (const name in attributes)
+		frame.setAttribute(name, attributes[name]);
+	const loaded = new Promise(resolve => { frame.onload = () => resolve(frame); });
+	document.body.appendChild(frame);
+	return loaded;
+}
+
+function watched(promise) {
+	const state = { answered: false, value: undefined };
+	promise.then(value => { state.answered = true; state.value = value; }, error => { state.answered = true; state.value = error; });
+	return state;
+}
+
+// Two frames of one origin: the one that goes leaves its request waiting, and the other's is answered.
+async function removed() {
+	const first = await frameMade({ srcdoc: '<p>first</p>' });
+	const second = await frameMade({ srcdoc: '<p>second</p>' });
+	const lost = watched(first.contentWindow.navigator.gpu.requestAdapter());
+	const kept = second.contentWindow.navigator.gpu;
+	const answered = kept.requestAdapter();
+	first.remove();
+	const adapter = await answered;
+	check('frame', 'other', adapter instanceof second.contentWindow.GPUAdapter);
+	await wait(300);
+	check('frame', 'removed', !lost.answered);
+	check('frame', 'again', (await kept.requestAdapter()) instanceof second.contentWindow.GPUAdapter);
+	const mine = await navigator.gpu.requestAdapter();
+	check('frame', 'parent', mine instanceof GPUAdapter);
+	second.remove();
+	check('frame', 'after-both', (await navigator.gpu.requestAdapter()) instanceof GPUAdapter);
+}
+
+// A frame that navigates while its request waits.
+async function navigated() {
+	const frame = await frameMade({ srcdoc: '<p>before</p>' });
+	const lost = watched(frame.contentWindow.navigator.gpu.requestAdapter());
+	const loaded = new Promise(resolve => { frame.onload = resolve; });
+	frame.srcdoc = '<p>after</p>';
+	await loaded;
+	await wait(300);
+	check('navigate', 'waiting', !lost.answered);
+	check('navigate', 'new', (await frame.contentWindow.navigator.gpu.requestAdapter()) instanceof frame.contentWindow.GPUAdapter);
+	frame.remove();
+}
+
+// A frame's own script.
+async function own() {
+	const source = '<script>navigator.gpu.requestAdapter().then(a => parent.postMessage(a instanceof GPUAdapter, "*"));<\/script>';
+	const answered = new Promise(resolve => addEventListener('message', event => resolve(event.data), { once: true }));
+	const frame = await frameMade({ srcdoc: source });
+	check('frame', 'own-script', (await answered) === true);
+	frame.remove();
+}
+
+// More origins than the process has sessions: the ones past them get null, and a new one gets an adapter once the
+// frames went.
+async function many() {
+	const source = '<script>navigator.gpu.requestAdapter().then(a => parent.postMessage(a === null ? "null" : "adapter", "*"));<\/script>';
+	const count = 20;
+	const answers = [];
+	const all = new Promise(resolve => {
+		const listener = event => {
+			answers.push(event.data);
+			if (answers.length === count) {
+				removeEventListener('message', listener);
+				resolve();
+			}
+		};
+		addEventListener('message', listener);
+	});
+	const frames = [];
+	for (let index = 0; index < count; index++)
+		frames.push(await frameMade({ sandbox: 'allow-scripts', srcdoc: source }));
+	await all;
+	const adapters = answers.filter(answer => answer === 'adapter').length;
+	check('many', 'limit', adapters <= 16 && adapters >= 1 && answers.filter(answer => answer === 'null').length >= 4, adapters);
+	for (const frame of frames)
+		frame.remove();
+	const answered = new Promise(resolve => addEventListener('message', event => resolve(event.data), { once: true }));
+	const later = await frameMade({ sandbox: 'allow-scripts', srcdoc: source });
+	check('many', 'given-back', (await answered) === 'adapter');
+	later.remove();
+}
+
+async function run() {
+	await removed();
+	await navigated();
+	await own();
+	await many();
+}
+
+run().then(() => console.log('WEBGPU DONE'), error => console.log('WEBGPU FAIL run threw ' + error.stack));
+</script>

@@ -1,0 +1,224 @@
+TT modify vertical-rl character | forward 0:6 | backward 0:4 | left 0:4 | right 0:6
+TT modify vertical-rl word | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify vertical-rl line | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify vertical-rl lineboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify vertical-rl paragraph | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify vertical-rl paragraphboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify vertical-lr character | forward 0:6 | backward 0:4 | left 0:4 | right 0:6
+TT modify vertical-lr word | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify vertical-lr line | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify vertical-lr lineboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify vertical-lr paragraph | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify vertical-lr paragraphboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify sideways-lr character | forward 0:6 | backward 0:4 | left 0:4 | right 0:6
+TT modify sideways-lr word | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify sideways-lr line | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify sideways-lr lineboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify sideways-lr paragraph | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify sideways-lr paragraphboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify sideways-rl character | forward 0:6 | backward 0:4 | left 0:4 | right 0:6
+TT modify sideways-rl word | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify sideways-rl line | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify sideways-rl lineboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT modify sideways-rl paragraph | forward 2:1 | backward 0:0 | left 0:0 | right 2:1
+TT modify sideways-rl paragraphboundary | forward 0:8 | backward 0:0 | left 0:0 | right 0:8
+TT case vertical-rl paras
+TT ArrowUp d0:10 d0:10
+TT ArrowDown d0:12 d0:12
+TT ArrowLeft d0:20 d0:20
+TT ArrowRight d0:2 d0:2
+TT Home d0:9 d0:9
+TT ctrl+ArrowUp d0:9 d0:9
+TT ctrl+ArrowDown d0:17 d0:17
+TT ctrl+ArrowLeft d1:2 d1:2
+TT ctrl+ArrowRight d0:0 d0:0
+TT ArrowLeft d0:20 d0:20
+TT ArrowLeft d1:2 d1:2
+TT ArrowRight d0:2 d0:2
+TT ArrowLeft d0:11 d0:11
+TT shift+ArrowLeft d0:11 d0:20
+TT shift+ArrowLeft d0:11 d1:2
+TT case vertical-rl short
+TT ArrowUp 0:4 0:4
+TT ArrowDown 0:6 0:6
+TT ArrowLeft 2:1 2:1
+TT ArrowRight 0:0 0:0
+TT Home 0:0 0:0
+TT ctrl+ArrowUp 0:0 0:0
+TT ctrl+ArrowDown 0:8 0:8
+TT ctrl+ArrowLeft 2:1 2:1
+TT ctrl+ArrowRight 0:0 0:0
+TT ArrowLeft 2:1 2:1
+TT ArrowLeft 4:5 4:5
+TT ArrowRight 0:0 0:0
+TT ArrowLeft 2:1 2:1
+TT shift+ArrowLeft 0:5 2:1
+TT shift+ArrowLeft 0:5 4:5
+TT End 0:8 0:8
+TT case vertical-rl rtl
+TT ArrowUp d0:4 d0:4
+TT ArrowDown d0:2 d0:2
+TT ArrowLeft d0:8 d0:8
+TT ArrowRight d0:0 d0:0
+TT Home d0:0 d0:0
+TT ctrl+ArrowUp d0:4 d0:4
+TT ctrl+ArrowDown d0:0 d0:0
+TT ctrl+ArrowLeft d0:8 d0:8
+TT ctrl+ArrowRight d0:0 d0:0
+TT ArrowLeft d0:8 d0:8
+TT ArrowLeft d0:8 d0:8
+TT ArrowRight d0:0 d0:0
+TT ArrowLeft d0:8 d0:8
+TT shift+ArrowLeft d0:3 d0:8
+TT shift+ArrowLeft d0:3 d0:8
+TT End d0:8 d0:8
+TT case vertical-lr paras
+TT ArrowUp d0:10 d0:10
+TT ArrowDown d0:12 d0:12
+TT ArrowLeft d0:2 d0:2
+TT ArrowRight d0:20 d0:20
+TT Home d0:9 d0:9
+TT ctrl+ArrowUp d0:9 d0:9
+TT ctrl+ArrowDown d0:17 d0:17
+TT ctrl+ArrowLeft d0:0 d0:0
+TT ctrl+ArrowRight d1:2 d1:2
+TT ArrowLeft d0:2 d0:2
+TT ArrowLeft d0:0 d0:0
+TT ArrowRight d0:20 d0:20
+TT ArrowLeft d0:11 d0:11
+TT shift+ArrowLeft d0:11 d0:2
+TT shift+ArrowLeft d0:11 d0:0
+TT case vertical-lr short
+TT ArrowUp 0:4 0:4
+TT ArrowDown 0:6 0:6
+TT ArrowLeft 0:0 0:0
+TT ArrowRight 2:1 2:1
+TT Home 0:0 0:0
+TT ctrl+ArrowUp 0:0 0:0
+TT ctrl+ArrowDown 0:8 0:8
+TT ctrl+ArrowLeft 0:0 0:0
+TT ctrl+ArrowRight 2:1 2:1
+TT ArrowLeft 0:0 0:0
+TT ArrowLeft 0:0 0:0
+TT ArrowRight 2:1 2:1
+TT ArrowLeft 0:5 0:5
+TT shift+ArrowLeft 0:5 0:0
+TT shift+ArrowLeft 0:5 0:0
+TT End 0:8 0:8
+TT case vertical-lr rtl
+TT ArrowUp d0:4 d0:4
+TT ArrowDown d0:2 d0:2
+TT ArrowLeft d0:0 d0:0
+TT ArrowRight d0:8 d0:8
+TT Home d0:0 d0:0
+TT ctrl+ArrowUp d0:4 d0:4
+TT ctrl+ArrowDown d0:0 d0:0
+TT ctrl+ArrowLeft d0:0 d0:0
+TT ctrl+ArrowRight d0:8 d0:8
+TT ArrowLeft d0:0 d0:0
+TT ArrowLeft d0:0 d0:0
+TT ArrowRight d0:8 d0:8
+TT ArrowLeft d0:0 d0:0
+TT shift+ArrowLeft d0:3 d0:0
+TT shift+ArrowLeft d0:3 d0:0
+TT End d0:8 d0:8
+TT case sideways-lr paras
+TT ArrowUp d0:12 d0:12
+TT ArrowDown d0:10 d0:10
+TT ArrowLeft d0:2 d0:2
+TT ArrowRight d0:20 d0:20
+TT Home d0:9 d0:9
+TT ctrl+ArrowUp d0:17 d0:17
+TT ctrl+ArrowDown d0:9 d0:9
+TT ctrl+ArrowLeft d0:0 d0:0
+TT ctrl+ArrowRight d1:2 d1:2
+TT ArrowLeft d0:2 d0:2
+TT ArrowLeft d0:0 d0:0
+TT ArrowRight d0:20 d0:20
+TT ArrowLeft d0:11 d0:11
+TT shift+ArrowLeft d0:11 d0:2
+TT shift+ArrowLeft d0:11 d0:0
+TT case sideways-lr short
+TT ArrowUp 0:6 0:6
+TT ArrowDown 0:4 0:4
+TT ArrowLeft 0:0 0:0
+TT ArrowRight 2:1 2:1
+TT Home 0:0 0:0
+TT ctrl+ArrowUp 0:8 0:8
+TT ctrl+ArrowDown 0:0 0:0
+TT ctrl+ArrowLeft 0:0 0:0
+TT ctrl+ArrowRight 2:1 2:1
+TT ArrowLeft 0:0 0:0
+TT ArrowLeft 0:0 0:0
+TT ArrowRight 2:1 2:1
+TT ArrowLeft 0:5 0:5
+TT shift+ArrowLeft 0:5 0:0
+TT shift+ArrowLeft 0:5 0:0
+TT End 0:8 0:8
+TT case sideways-lr rtl
+TT ArrowUp d0:2 d0:2
+TT ArrowDown d0:4 d0:4
+TT ArrowLeft d0:0 d0:0
+TT ArrowRight d0:8 d0:8
+TT Home d0:0 d0:0
+TT ctrl+ArrowUp d0:0 d0:0
+TT ctrl+ArrowDown d0:4 d0:4
+TT ctrl+ArrowLeft d0:0 d0:0
+TT ctrl+ArrowRight d0:8 d0:8
+TT ArrowLeft d0:0 d0:0
+TT ArrowLeft d0:0 d0:0
+TT ArrowRight d0:8 d0:8
+TT ArrowLeft d0:0 d0:0
+TT shift+ArrowLeft d0:3 d0:0
+TT shift+ArrowLeft d0:3 d0:0
+TT End d0:8 d0:8
+TT case sideways-rl paras
+TT ArrowUp d0:10 d0:10
+TT ArrowDown d0:12 d0:12
+TT ArrowLeft d0:20 d0:20
+TT ArrowRight d0:2 d0:2
+TT Home d0:9 d0:9
+TT ctrl+ArrowUp d0:9 d0:9
+TT ctrl+ArrowDown d0:17 d0:17
+TT ctrl+ArrowLeft d1:2 d1:2
+TT ctrl+ArrowRight d0:0 d0:0
+TT ArrowLeft d0:20 d0:20
+TT ArrowLeft d1:2 d1:2
+TT ArrowRight d0:2 d0:2
+TT ArrowLeft d0:11 d0:11
+TT shift+ArrowLeft d0:11 d0:20
+TT shift+ArrowLeft d0:11 d1:2
+TT case sideways-rl short
+TT ArrowUp 0:4 0:4
+TT ArrowDown 0:6 0:6
+TT ArrowLeft 2:1 2:1
+TT ArrowRight 0:0 0:0
+TT Home 0:0 0:0
+TT ctrl+ArrowUp 0:0 0:0
+TT ctrl+ArrowDown 0:8 0:8
+TT ctrl+ArrowLeft 2:1 2:1
+TT ctrl+ArrowRight 0:0 0:0
+TT ArrowLeft 2:1 2:1
+TT ArrowLeft 4:5 4:5
+TT ArrowRight 0:0 0:0
+TT ArrowLeft 2:1 2:1
+TT shift+ArrowLeft 0:5 2:1
+TT shift+ArrowLeft 0:5 4:5
+TT End 0:8 0:8
+TT case sideways-rl rtl
+TT ArrowUp d0:4 d0:4
+TT ArrowDown d0:2 d0:2
+TT ArrowLeft d0:8 d0:8
+TT ArrowRight d0:0 d0:0
+TT Home d0:0 d0:0
+TT ctrl+ArrowUp d0:4 d0:4
+TT ctrl+ArrowDown d0:0 d0:0
+TT ctrl+ArrowLeft d0:8 d0:8
+TT ctrl+ArrowRight d0:0 d0:0
+TT ArrowLeft d0:8 d0:8
+TT ArrowLeft d0:8 d0:8
+TT ArrowRight d0:0 d0:0
+TT ArrowLeft d0:8 d0:8
+TT shift+ArrowLeft d0:3 d0:8
+TT shift+ArrowLeft d0:3 d0:8
+TT End d0:8 d0:8
