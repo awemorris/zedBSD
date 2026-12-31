@@ -1113,6 +1113,10 @@ hit_clip_path_out(
 	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
 		return 0;
 
+	/* An inline box's stands over its spans on the page. */
+	if (box->kind == LAYOUT_INLINE)
+		return layout_inline_clip_shape(tree, NULL, box, &shape) && hit_shape_out(&shape, 0, 0, x, y);
+
 	/* The shape's rectangle, as the painting clips to it, then its outline when it is more than that. */
 	if (!layout_clip_path_shape(tree, box, &shape))
 		return 0;
@@ -2885,7 +2889,7 @@ hit_unclipped(
 
 	/* A clip-path and a clip: rect() cut all that is inside their box, wherever the layer's containing block is. */
 	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
-		if (up->kind == LAYOUT_INLINE || (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect))
+		if (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect)
 			continue;
 		clip_x = x;
 		clip_y = y;

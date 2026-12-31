@@ -29,9 +29,13 @@
 #include "webgpu/buffer.h"
 #include "webgpu/copy.h"
 #include "webgpu/device.h"
+#include "webgpu/layout-object.h"
 #include "webgpu/object.h"
 
 #include <stdint.h>
+
+struct webgpu_compute_pipeline;
+struct webgpu_group;
 
 /* Where an encoder, a pass or a bundle encoder is in its life. */
 enum webgpu_recorder_state {
@@ -59,7 +63,8 @@ enum webgpu_step_kind {
 	WEBGPU_STEP_COPY_BUFFER_TEXTURE,
 	WEBGPU_STEP_COPY_TEXTURE_BUFFER,
 	WEBGPU_STEP_COPY_TEXTURE,
-	WEBGPU_STEP_RESOLVE_QUERIES
+	WEBGPU_STEP_RESOLVE_QUERIES,
+	WEBGPU_STEP_DISPATCH
 };
 
 /*
@@ -93,6 +98,14 @@ struct webgpu_step {
 			uint64_t offset;
 			uint32_t first, count;
 		} resolve;
+		struct {
+			struct webgpu_compute_pipeline *pipeline;
+			struct webgpu_group *groups[WEBGPU_BIND_GROUPS_MOST];	/* NULL where the layout has none */
+			uint32_t offsets[WEBGPU_BIND_GROUPS_MOST];		/* where each group's dynamic offsets begin in the words */
+			uint32_t count[3];		/* of workgroups, when indirect is NULL */
+			struct webgpu_buffer *indirect;
+			uint64_t offset;		/* of the counts in indirect */
+		} dispatch;
 	} u;
 };
 
