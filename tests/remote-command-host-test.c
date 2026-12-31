@@ -113,6 +113,7 @@ static void test_remove(struct home *home);
 static void test_broken(const char *base);
 static void test_start_delays(const char *base);
 static void test_shares(struct home *home);
+static void test_untold(const char *base, const char *still);
 static void expect_words(const char *scheme, const char *word, const char *want);
 static void test_words(void);
 
@@ -124,8 +125,8 @@ main(
 	struct home home;
 
 	signal(SIGPIPE, SIG_IGN);
-	if (argc != 4) {
-		fprintf(stderr, "usage: %s directory remotefiles remotefilesd\n", argv[0]);
+	if (argc != 5) {
+		fprintf(stderr, "usage: %s directory remotefiles remotefilesd remotefilesd-that-tells-once\n", argv[0]);
 		return 2;
 	}
 	snprintf(command_path, sizeof(command_path), "%s", argv[2]);
@@ -146,6 +147,7 @@ main(
 	scan_tree(&home, "");
 	test_broken(argv[1]);
 	test_start_delays(argv[1]);
+	test_untold(argv[1], argv[4]);
 
 	expect("no password in what was said", memmem(everything, everything_length, PASSWORD, strlen(PASSWORD)) == NULL);
 	expect("no password left in the heap", memmem(everything, everything_length, "secret left", 11) == NULL);
@@ -1098,6 +1100,30 @@ test_broken(
 	run(&home, &out, NULL, "list", NULL);
 	expect_status("a broken list", &out, 1);
 	expect_has("told", out.err, "cannot be read");
+	stop(&home);
+}
+
+/*
+ * A parent that tells no status after the first one, as one does whose server
+ * came back to what it told within its pause: the command still learns that a
+ * server it saw connecting was refused.
+ */
+static void
+test_untold(
+	const char *base,
+	const char *still)
+{
+	static struct outcome out;
+	struct home home;
+
+	memset(&home, 0, sizeof(home));
+	home_make(&home, base, "s");
+	snprintf(daemon_path, sizeof(daemon_path), "%s", still);
+	run(&home, &out, NULL, "add", "sftp://tester@err-slow", "--name", "slow", NULL);
+	expect_status("the late refusal is learnt", &out, 1);
+	expect_has("told why", out.err, "The user name or the password is not right.");
+	run(&home, &out, NULL, "connect", "slow", NULL);
+	expect_status("the late refusal is learnt again", &out, 1);
 	stop(&home);
 }
 
