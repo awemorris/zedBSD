@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks WEBGL_lose_context and webglcontextlost on the Linux host, with the software Vulkan of Mesa.
+# Checks WEBGL_lose_context, webglcontextlost and webglcontextrestored on the Linux host, with the software Vulkan of Mesa.
 # tests/browser-webgl/loss.html is rendered with BROWSER_WEBGL=1 and a GPU, and repeated as the collector moves every
 # young cell; it is then rendered once without BROWSER_WEBGL, when there is no WebGL at all.  The page prints
 # WEBGL PASS name or WEBGL FAIL name why on the console and WEBGL DONE when it ran to the end.  The Khronos validation
@@ -80,7 +80,7 @@ for gc in usual moving; do
 		cd "$work" && timeout 900 "$browser" --render-gpu --gpu-first --settle-ms=20000 --output="loss-$gc.ppm" --width=200 --height=120 \
 			"$root/tests/browser-webgl/loss.html" >"loss-$gc.out" 2>"loss-$gc.log"
 	)
-	judge loss-$gc $? names extension one errors lost event offscreen two constructor
+	judge loss-$gc $? names extension one errors lost event offscreen two declined restore twice handler deaf constructor
 done
 
 (
