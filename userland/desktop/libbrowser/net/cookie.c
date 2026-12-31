@@ -196,6 +196,8 @@ static int cookie_unchanged(const struct cookie *old, const struct cookie *cooki
 static void cookie_order_by_path(struct cookie **chosen, size_t count);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
 static const char *cookie_site_scheme(const char *scheme);
+static int cookie_site_address(const char *host);
+static const char *cookie_site_host(const char *host);
 static int64_t cookie_now(void);
 static int cookie_max_age(const char *value, size_t length, int64_t now, int64_t *expires);
 static int cookie_parse_date(const char *text, size_t length, int64_t *time);
@@ -1754,6 +1756,45 @@ net_cookie_context(
 }
 
 /*
+ * Appends the site of a URL as text, "scheme://host": the scheme with ws as
+ * http and wss as https, and the registrable domain (an IP address, or a
+ * host that is a public suffix, the host itself), without a port.  Two URLs
+ * net_site_same finds of one site give the same text.  Returns 0, ENOENT for
+ * a URL without a host, or ENOMEM.
+ */
+int
+net_site_text(
+	const struct net_url *url,
+	struct wb_buffer *out)
+{
+	const char *scheme;
+	const char *host;
+	int error;
+
+	/* A URL without a host is of no site. */
+	if (url->scheme == NULL || url->host == NULL || url->host[0] == '\0')
+		return ENOENT;
+
+	/* The scheme a site is of. */
+	scheme = cookie_site_scheme(url->scheme);
+	error = wb_buffer_append_string(out, scheme);
+	if (error != 0)
+		return error;
+	error = wb_buffer_append_string(out, "://");
+	if (error != 0)
+		return error;
+
+	/* The host that stands for the site. */
+	host = cookie_site_host(url->host);
+	error = wb_buffer_append_string(out, host);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the site's text is appended. */
+	return 0;
+}
+
+/*
  * Tells whether a URL or an origin (text; "null" and anything else that
  * does not parse is opaque, of no site) is of the same site as a URL: the
  * same scheme (ws as http, wss as https) and the same registrable domain
@@ -1767,7 +1808,7 @@ net_site_same(
 	struct net_url other;
 	const char *mine;
 	const char *theirs;
-	size_t length;
+	int address;
 	int same;
 
 	/* An opaque origin is of no site; so are URLs without a host. */
@@ -1782,9 +1823,9 @@ net_site_same(
 	if (strcmp(cookie_site_scheme(other.scheme), cookie_site_scheme(url->scheme)) != 0)
 		goto done;
 
-	/* An IP address (its last character a digit, or in brackets) is its own site. */
-	length = strlen(url->host);
-	if (url->host[0] == '[' || (length != 0 && url->host[length - 1U] >= '0' && url->host[length - 1U] <= '9')) {
+	/* An IP address is its own site. */
+	address = cookie_site_address(url->host);
+	if (address) {
 		same = strcmp(other.host, url->host) == 0;
 		goto done;
 	}
@@ -1812,6 +1853,48 @@ cookie_site_scheme(
 	if (strcmp(scheme, "wss") == 0)
 		return "https";
 	return scheme;
+}
+
+/* Tells whether a host is an IP address: its last character a digit, or in brackets. */
+static int
+cookie_site_address(
+	const char *host)
+{
+	size_t length;
+
+	/* An IPv6 address is written in brackets. */
+	if (host[0] == '[')
+		return 1;
+
+	/* The name of an IPv4 address ends with a digit; no domain's top label does. */
+	length = strlen(host);
+	if (length != 0 && host[length - 1U] >= '0' && host[length - 1U] <= '9')
+		return 1;
+
+	/* A domain name. */
+	return 0;
+}
+
+/* The host that stands for a host's site: its registrable domain, or itself for an IP address and a public suffix. */
+static const char *
+cookie_site_host(
+	const char *host)
+{
+	const char *domain;
+	int address;
+
+	/* An IP address has no domain above it. */
+	address = cookie_site_address(host);
+	if (address)
+		return host;
+
+	/* A public suffix (and no domain at all) has no registrable domain. */
+	domain = net_psl_registrable_domain(host);
+	if (domain == NULL)
+		return host;
+
+	/* Succeeded: a pointer into the host. */
+	return domain;
 }
 
 /* Reports the wall clock in milliseconds since 1970-01-01 00:00 UTC, the unit of the cookies' times. */
