@@ -51,7 +51,6 @@ static void engine_handle(struct wb_idb_engine *engine, int closing);
 static void engine_accept(struct wb_idb_engine *engine, struct idb_mail *mail);
 static void engine_client_left(struct wb_idb_client *client);
 static void engine_leave_rest(struct wb_idb_engine *engine);
-static int engine_work(struct wb_idb_engine *engine, uint64_t deadline_ms);
 static size_t engine_committing(const struct wb_idb_engine *engine);
 static void engine_reap(struct wb_idb_engine *engine, int closing);
 static int engine_key_shared(struct wb_idb_engine *engine, const struct wb_idb_client *client);
@@ -762,10 +761,10 @@ engine_main(
 		wb_idb_store_run(engine->kept);
 		wb_idb_store_run(engine->memory);
 
-		/* The doors and the transactions. */
+		/* The doors and the listings. */
 		deadline = idb_engine_now_ms(engine);
 		deadline += ENGINE_ROUND_MS;
-		more = engine_work(engine, deadline);
+		more = idb_doors_work(engine, deadline);
 
 		/* The clients that are done with, and the rings to try again. */
 		engine_reap(engine, closing);
@@ -865,6 +864,7 @@ engine_accept(
 	struct wb_idb_engine *engine,
 	struct idb_mail *mail)
 {
+	struct idb_connection *connection;
 	struct wb_idb_client *client;
 	int result;
 
@@ -883,7 +883,28 @@ engine_accept(
 			engine->memory = NULL;
 	}
 
-	/* No request is carried out yet: each one is answered as unknown. */
+	/* What is asked about the databases goes to the doors. */
+	switch (mail->request->kind) {
+	case WB_IDB_REQUEST_OPEN:
+	case WB_IDB_REQUEST_DELETE_DATABASE:
+	case WB_IDB_REQUEST_DATABASES:
+	case WB_IDB_REQUEST_CLOSE:
+	case WB_IDB_REQUEST_TOLD:
+		idb_door_accept(engine, mail);
+		return;
+	case WB_IDB_REQUEST_BEGIN:
+		/* A transaction of a connection that is closed, or closing, is over at once. */
+		connection = idb_connection_find(client, mail->request->connection);
+		if (connection == NULL || connection->closing != 0) {
+			idb_engine_fail(mail, WB_IDB_FAILURE_ABORTED);
+			return;
+		}
+		break;
+	default:
+		break;
+	}
+
+	/* No transaction is carried out yet: each of their requests is answered as unknown. */
 	idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
 }
 
@@ -892,52 +913,55 @@ static void
 engine_client_left(
 	struct wb_idb_client *client)
 {
-	/* The reap of this round may free it. */
+	/* Its waiting requests go and its connections close; the reap of this round may free it. */
+	idb_door_client_left(client);
 	client->left = 1;
 }
 
-/* Treats every client that is still there as gone, when the engine closes. */
+/*
+ * Treats every client that is still there as gone, when the engine closes.
+ * The list only grows from other threads while the engine is not closing, and
+ * loses members only on this one, so a member's next is stable here.
+ */
 static void
 engine_leave_rest(
 	struct wb_idb_engine *engine)
 {
 	struct wb_idb_client *client;
+	struct wb_idb_client *next;
 	struct wb_idb_answer *answers;
+	int stayed;
 
-	/* One client a turn, as the list is changed by others under the lock only. */
-	for (;;) {
+	wb_mutex_lock(&engine->lock);
+
+	client = engine->clients;
+
+	wb_mutex_unlock(&engine->lock);
+
+	/* Each client that the thread has not seen leave. */
+	for (; client != NULL; client = next) {
 		wb_mutex_lock(&engine->lock);
 
-		for (client = engine->clients; client != NULL; client = client->next) {
-			if (client->ended == 0)
-				break;
-		}
-
-		/* Its ring and answers go as if it had left. */
+		next = client->next;
+		stayed = 0;
 		answers = NULL;
-		if (client != NULL)
+
+		/* One that stayed: its ring and answers go as if it had left. */
+		if (client->ended == 0) {
 			answers = engine_detach(client);
+			stayed = 1;
+		}
 
 		wb_mutex_unlock(&engine->lock);
 
-		if (client == NULL)
-			return;
 		engine_answers_free(answers);
-		engine_client_left(client);
+
+		/* One whose leave is still on its way is marked when the mail is read. */
+		if (client->left == 0)
+			idb_door_client_left(client);
+		if (stayed != 0)
+			client->left = 1;
 	}
-}
-
-/* Moves the doors and transactions on; returns 1 when more can be done at once. */
-static int
-engine_work(
-	struct wb_idb_engine *engine,
-	uint64_t deadline_ms)
-{
-	UNUSED_PARAMETER(engine);
-	UNUSED_PARAMETER(deadline_ms);
-
-	/* There are no doors and no transactions yet. */
-	return 0;
 }
 
 /* Gives the number of commits a closing engine waits for. */
@@ -1045,8 +1069,10 @@ engine_forget_memory(
 		listed = wb_idb_site_at(site, 0);
 		wb_units_init(&name);
 		error = wb_units_append(&name, listed->name.data, listed->name.length);
-		if (error != 0)
+		if (error != 0) {
+			wb_units_release(&name);
 			break;
+		}
 
 		/* One that cannot be deleted ends the sweep rather than being asked forever. */
 		result = wb_idb_site_remove(site, &name);

@@ -22,8 +22,10 @@
  *    thread, once it has left and has no connection and no request left at a
  *    door.
  *  - A door (a store, a storage key and a name) orders the opens and deletes
- *    of one database.  It is made by the first of them and freed when it holds
- *    no request, no connection and no transaction.
+ *    of one database (storage/indexed-door.c).  It is made by the first of
+ *    them and freed, at the end of a round, when it holds no request, no
+ *    connection and no transaction.
+ *  - A listing is one DATABASES request being answered, a database a round.
  *  - A connection is made by an open that succeeds (or begins a change of
  *    version); it holds one use of its database and goes once it is closed
  *    and has no transaction.
@@ -95,6 +97,14 @@ struct idb_door {
 	struct idb_session *sessions_tail;
 };
 
+/* One DATABASES request being answered (the engine's thread only). */
+struct idb_listing {
+	struct idb_listing *next;		/* in the engine, first come first */
+	struct idb_mail *mail;			/* owned until the answer is posted */
+	struct wb_idb_answer *answer;		/* its databases hold the names; version 0 until read */
+	size_t read;				/* the databases whose version was looked for */
+};
+
 /* One client of the engine. */
 struct wb_idb_client {
 	struct wb_idb_engine *engine;		/* never changes */
@@ -118,7 +128,7 @@ struct wb_idb_client {
 	/* The engine's thread only. */
 	int left;				/* the leave was read */
 	struct idb_connection *connections;
-	size_t waiting;				/* requests the doors still hold */
+	size_t waiting;				/* requests the doors and listings still hold */
 };
 
 /* One engine. */
@@ -142,6 +152,8 @@ struct wb_idb_engine {
 	struct idb_mail *backlog_head;		/* read and not yet handled */
 	struct idb_mail *backlog_tail;
 	struct idb_door *doors;
+	struct idb_listing *listings_head;
+	struct idb_listing *listings_tail;
 };
 
 /* The engine's monotonic clock, in ms. */
@@ -171,5 +183,22 @@ void idb_engine_done(struct idb_mail *mail);
 
 /* Tells whether a client left too many bytes of answers untaken (1) or not (0). */
 int idb_engine_client_full(struct wb_idb_client *client);
+
+/*
+ * The doors (storage/indexed-door.c).  Accept takes over a mail about the
+ * databases (OPEN, DELETE_DATABASE, DATABASES, CLOSE, TOLD).  Work goes on
+ * until the deadline and returns 1 when more can be done at once.
+ */
+void idb_door_accept(struct wb_idb_engine *engine, struct idb_mail *mail);
+int idb_doors_work(struct wb_idb_engine *engine, uint64_t deadline_ms);
+
+/* Gives a client's connection of a number, NULL when it has none. */
+struct idb_connection *idb_connection_find(struct wb_idb_client *client, uint64_t number);
+
+/* Closes a connection, at once or when its last transaction ends; then it is freed. */
+void idb_connection_close(struct idb_connection *connection);
+
+/* Drops the waiting requests of a client that left and closes its connections. */
+void idb_door_client_left(struct wb_idb_client *client);
 
 #endif

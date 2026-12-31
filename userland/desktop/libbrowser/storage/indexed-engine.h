@@ -16,7 +16,10 @@
  *
  * What a client may rely on:
  *
- *  - The requests of one client are handled in the order they were sent.
+ *  - The requests of one client are handled in the order they were sent.  The
+ *    opens and deletes of one database, from any client, are answered in the
+ *    order the engine took them; their answers, and those of DATABASES, may
+ *    come after those of requests sent later.
  *  - The answers wait in a list of the client.  When the list gets its first
  *    answer the ring of the client is called; after a ring, take until NULL
  *    (the next ring comes only after a take found nothing), or ring oneself.
