@@ -146,9 +146,10 @@ void opener_drop(struct view_openers *openers, uint64_t number);
 /*
  * Updates a window's document lifecycle state in the registry.  In
  * opener_publish, arrival NULL is a document with no policy and an origin of
- * its own; the window may get a new number and group.
+ * its own; the window may get a new number and group.  Returns 1 when the
+ * document parted the window from the others, else 0.
  */
-void opener_publish(struct view_openers *openers, void *context, const struct opener_arrival *arrival);
+int opener_publish(struct view_openers *openers, void *context, const struct opener_arrival *arrival);
 void opener_shown(struct view_openers *openers, void *context);
 void opener_lost(struct view_openers *openers, void *context, int page_left);
 /* Tells whether no other window of the registry can reach the context's (it is alone in its group). */
@@ -162,7 +163,7 @@ int opener_take(struct view_openers *openers, void *context, struct opener_parce
 /* Tells where the document a window shows is now (a move inside the document), and how many entries its history has. */
 void opener_place(struct view_openers *openers, void *context, const char *url, uint32_t steps);
 
-/* Whether the window a number names is closed as the caller sees it, and whether the caller's window is its opener. */
+/* Whether the window a number names is closed as the caller sees it (0: the caller's own), and whether the caller's window is its opener. */
 int opener_closed(struct view_openers *openers, const void *context, uint64_t number);
 int opener_is_mine(struct view_openers *openers, const void *context, uint64_t number);
 

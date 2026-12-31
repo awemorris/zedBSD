@@ -19,9 +19,15 @@ srcs="tests/browser-indexed-engine-host-test.c \
 	tests/browser-indexed-engine-rig.c \
 	tests/browser-storage-crash.c \
 	$LB/storage/indexed-engine.c \
+	$LB/storage/indexed-door.c \
+	$LB/storage/indexed-session.c \
+	$LB/storage/indexed-request.c \
+	$LB/storage/indexed-read.c \
 	$LB/storage/indexed-message.c \
 	$LB/storage/indexed-site.c \
 	$LB/storage/indexed-repair.c \
+	$LB/storage/indexed-room.c \
+	$LB/storage/indexed-ledger.c \
 	$LB/storage/indexed-catalogue.c \
 	$LB/storage/indexed-database.c \
 	$LB/storage/indexed-transaction.c \

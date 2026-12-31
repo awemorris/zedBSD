@@ -66,7 +66,8 @@ struct leaver {
 /* One thread of the test of the order. */
 struct sender {
 	struct engine_window window;
-	uint64_t expected;			/* the number of the next answer */
+	uint64_t expected;			/* the number of the next answer of an ordinary request */
+	uint64_t expected_open;			/* and of the next one of an OPEN */
 	unsigned long answers;
 	unsigned long failures;
 };
@@ -101,6 +102,7 @@ static void test_order(void);
 static void *order_main(void *argument);
 static void order_check(struct sender *sender, struct wb_idb_answer *answer);
 static int order_kind(uint64_t number);
+static uint64_t order_next(uint64_t number, int open);
 static void test_leave(void);
 static void *leave_main(void *argument);
 static void test_ring_failure(void);
@@ -257,8 +259,10 @@ alloc_fails(void)
 
 /*
  * Four windows on four threads send ten thousand requests each: every request
- * that has an answer gets exactly one, in the order sent, and there are no
- * more rings than answers.
+ * that has an answer gets exactly one and there are no more rings than answers.
+ * The answers of the opens come in the order the opens were sent, and so do
+ * those of the other requests; an open waits at its door, so that its answer
+ * may come after those of later requests.
  */
 static void
 test_order(void)
@@ -274,7 +278,8 @@ test_order(void)
 	/* A window each, then all at once. */
 	for (i = 0; i < ORDER_WINDOWS; i++) {
 		memset(&senders[i], 0, sizeof(senders[i]));
-		senders[i].expected = 1;
+		senders[i].expected = order_next(1, 0);
+		senders[i].expected_open = order_next(1, 1);
 		snprintf(key, sizeof(key), "order-%u", i);
 		CHECK(engine_window_open(&rig, &senders[i].window, key, 0) == 0);
 	}
@@ -344,21 +349,46 @@ order_check(
 	struct sender *sender,
 	struct wb_idb_answer *answer)
 {
+	uint64_t *expected;
+	int failure;
 	int kind;
+	int open;
 
-	/* A COMMIT has no answer of its own here. */
-	while (order_kind(sender->expected) == WB_IDB_REQUEST_COMMIT)
-		sender->expected++;
+	/* Opens and the others each come in their own order. */
+	open = order_kind(answer->number) == WB_IDB_REQUEST_OPEN;
+	expected = open ? &sender->expected_open : &sender->expected;
+
+	/* A BEGIN is of a connection that is not there, so its transaction ends aborted. */
 	kind = WB_IDB_ANSWER_RESULT;
-	if (order_kind(sender->expected) == WB_IDB_REQUEST_BEGIN)
+	failure = WB_IDB_FAILURE_UNKNOWN;
+	if (order_kind(answer->number) == WB_IDB_REQUEST_BEGIN) {
 		kind = WB_IDB_ANSWER_ENDED;
+		failure = WB_IDB_FAILURE_ABORTED;
+	}
 
 	/* The number, the kind and the failure. */
-	if (answer->number != sender->expected || answer->kind != kind || answer->failure != WB_IDB_FAILURE_UNKNOWN)
+	if (answer->number != *expected || answer->kind != kind || answer->failure != failure)
 		sender->failures++;
-	sender->expected++;
+	*expected = order_next(answer->number + 1U, open);
 	sender->answers++;
 	wb_idb_answer_free(answer);
+}
+
+/* The first number from one on whose request has an answer and is (open not 0) or is not an OPEN. */
+static uint64_t
+order_next(
+	uint64_t number,
+	int open)
+{
+	int kind;
+
+	for (;; number++) {
+		kind = order_kind(number);
+		if (kind == WB_IDB_REQUEST_COMMIT)
+			continue;
+		if ((kind == WB_IDB_REQUEST_OPEN) == (open != 0))
+			return number;
+	}
 }
 
 /* The kind of the request of a number: a mix with and without answers. */
@@ -372,7 +402,7 @@ order_kind(
 		return WB_IDB_REQUEST_BEGIN;
 	if (number % 13U == 0)
 		return WB_IDB_REQUEST_OPEN;
-	return WB_IDB_REQUEST_GET;
+	return WB_IDB_REQUEST_ESTIMATE;
 }
 
 /*
@@ -458,7 +488,7 @@ leave_main(
 
 		requests = (unsigned)rand_r(&leaver->seed) % 8U;
 		for (i = 0; i < requests; i++) {
-			error = engine_window_send(window, WB_IDB_REQUEST_GET, i + 1U);
+			error = engine_window_send(window, WB_IDB_REQUEST_ESTIMATE, i + 1U);
 			if (error != 0)
 				leaver->failures++;
 		}
@@ -494,7 +524,7 @@ test_ring_failure(void)
 	window.fail = 3;
 
 	/* The answer rings until the ring goes through. */
-	CHECK(engine_window_send(&window, WB_IDB_REQUEST_GET, 1) == 0);
+	CHECK(engine_window_send(&window, WB_IDB_REQUEST_ESTIMATE, 1) == 0);
 	CHECK(engine_window_wait_rings(&window, 4));
 	CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 1, WB_IDB_FAILURE_UNKNOWN));
 
@@ -525,20 +555,20 @@ test_request_limit(void)
 	CHECK(engine_window_open(&rig, &window, "limit", 0) == 0);
 
 	/* One that alone is too large. */
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 1, 300U * 1024U * 1024U) == ENOBUFS);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 1, 300U * 1024U * 1024U) == ENOBUFS);
 
 	/* The thread is held, so that what is sent stays counted. */
 	engine_rig_gate(&rig, 1);
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 2, 200U * 1024U * 1024U) == 0);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 2, 200U * 1024U * 1024U) == 0);
 	CHECK(engine_rig_wait_held(&rig));
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 3, 100U * 1024U * 1024U) == ENOBUFS);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 3, 100U * 1024U * 1024U) == ENOBUFS);
 	CHECK(send_weighing(&window, WB_IDB_REQUEST_COMMIT, 4, 100U * 1024U * 1024U) == 0);
 	engine_rig_gate(&rig, 0);
 
 	/* Once they are done there is room again. */
 	CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 2, WB_IDB_FAILURE_UNKNOWN));
 	CHECK(engine_window_barrier(&window, 5));
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 6, 200U * 1024U * 1024U) == 0);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 6, 200U * 1024U * 1024U) == 0);
 	CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 6, WB_IDB_FAILURE_UNKNOWN));
 
 	engine_window_leave(&window);
@@ -721,7 +751,7 @@ test_close(void)
 	CHECK(engine_rig_open(&rig, 0, 0) == 0);
 	CHECK(engine_window_open(&rig, &idle, "close", 0) == 0);
 	engine_rig_gate(&rig, 1);
-	CHECK(engine_window_send(&idle, WB_IDB_REQUEST_GET, 1) == 0);
+	CHECK(engine_window_send(&idle, WB_IDB_REQUEST_ESTIMATE, 1) == 0);
 	CHECK(engine_rig_wait_held(&rig));
 	CHECK(pthread_create(&closer, NULL, close_main, &rig) == 0);
 	error = 0;
@@ -904,7 +934,7 @@ test_allocations(void)
 				CHECK(window.client == NULL);
 				failed = 1;
 			} else {
-				request = wb_idb_request_new(WB_IDB_REQUEST_GET);
+				request = wb_idb_request_new(WB_IDB_REQUEST_ESTIMATE);
 				if (request == NULL) {
 					failed = 1;
 				} else {
@@ -928,7 +958,7 @@ test_allocations(void)
 			if (failed != 0 && request != NULL)
 				CHECK(wb_idb_client_send(window.client, request) == 0);
 			if (request == NULL)
-				CHECK(engine_window_send(&window, WB_IDB_REQUEST_GET, 1) == 0);
+				CHECK(engine_window_send(&window, WB_IDB_REQUEST_ESTIMATE, 1) == 0);
 			CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 1, WB_IDB_FAILURE_UNKNOWN));
 			engine_window_leave(&window);
 		} else {

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Zlib
 //
 // The WebAssembly object, the Module class, WebAssembly.validate and the error
-// classes, run by "browser --js" with BROWSER_WASM=1.  Each check prints
+// classes, run by "browser --js".  Each check prints
 // "ok GROUP name" or "not ok GROUP name why"; the last line is "DONE".
 
 function report(group, name, passed, why) {

@@ -10,8 +10,8 @@
  * (storage/indexed-engine.h).
  *
  * A send puts a mail at the end of the arrived list; the thread takes the
- * whole list, handles the mails in order, lets the stores go on, frees the
- * clients that are gone, and sleeps until a mail comes, the storage thread
+ * whole list, handles the mails in order, lets the stores, the doors and the
+ * transactions go on, frees the clients that are gone, and sleeps until a mail comes, the storage thread
  * finishes something (the stores' wake) or a clock is due.  Answers go to a
  * list of their client; the client's ring says that it has one.
  *
@@ -51,8 +51,6 @@ static void engine_handle(struct wb_idb_engine *engine, int closing);
 static void engine_accept(struct wb_idb_engine *engine, struct idb_mail *mail);
 static void engine_client_left(struct wb_idb_client *client);
 static void engine_leave_rest(struct wb_idb_engine *engine);
-static int engine_work(struct wb_idb_engine *engine, uint64_t deadline_ms);
-static size_t engine_committing(const struct wb_idb_engine *engine);
 static void engine_reap(struct wb_idb_engine *engine, int closing);
 static int engine_key_shared(struct wb_idb_engine *engine, const struct wb_idb_client *client);
 static void engine_forget_memory(struct wb_idb_engine *engine, const struct wb_idb_client *client);
@@ -745,6 +743,7 @@ engine_main(
 	size_t committing;
 	int closing;
 	int more;
+	int moving;
 
 	engine = argument;
 
@@ -762,17 +761,24 @@ engine_main(
 		wb_idb_store_run(engine->kept);
 		wb_idb_store_run(engine->memory);
 
-		/* The doors and the transactions. */
+		/* The transactions, before the doors: an end may close a connection and empty a door. */
 		deadline = idb_engine_now_ms(engine);
 		deadline += ENGINE_ROUND_MS;
-		more = engine_work(engine, deadline);
+		moving = idb_sessions_work(engine, deadline);
+
+		/* The doors and the listings, with a time of their own. */
+		deadline = idb_engine_now_ms(engine);
+		deadline += ENGINE_ROUND_MS;
+		more = idb_doors_work(engine, deadline);
+		if (moving != 0)
+			more = 1;
 
 		/* The clients that are done with, and the rings to try again. */
 		engine_reap(engine, closing);
 		wait = engine_ring_due(engine);
 
 		/* The end: nothing left to read and no commit to wait for. */
-		committing = engine_committing(engine);
+		committing = idb_sessions_committing(engine);
 		if (closing != 0 && engine->backlog_head == NULL && committing == 0)
 			break;
 
@@ -883,8 +889,38 @@ engine_accept(
 			engine->memory = NULL;
 	}
 
-	/* No request is carried out yet: each one is answered as unknown. */
-	idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
+	/* What is asked about the databases goes to the doors, what belongs to a transaction to the sessions. */
+	switch (mail->request->kind) {
+	case WB_IDB_REQUEST_OPEN:
+	case WB_IDB_REQUEST_DELETE_DATABASE:
+	case WB_IDB_REQUEST_DATABASES:
+	case WB_IDB_REQUEST_CLOSE:
+	case WB_IDB_REQUEST_TOLD:
+		idb_door_accept(engine, mail);
+		break;
+	case WB_IDB_REQUEST_BEGIN:
+	case WB_IDB_REQUEST_COMMIT:
+	case WB_IDB_REQUEST_ABORT:
+	case WB_IDB_REQUEST_PUT:
+	case WB_IDB_REQUEST_DELETE:
+	case WB_IDB_REQUEST_CLEAR:
+	case WB_IDB_REQUEST_GET:
+	case WB_IDB_REQUEST_GET_ALL:
+	case WB_IDB_REQUEST_COUNT:
+	case WB_IDB_REQUEST_CURSOR:
+	case WB_IDB_REQUEST_STORE_NEW:
+	case WB_IDB_REQUEST_STORE_REMOVE:
+	case WB_IDB_REQUEST_STORE_RENAME:
+	case WB_IDB_REQUEST_INDEX_NEW:
+	case WB_IDB_REQUEST_INDEX_REMOVE:
+	case WB_IDB_REQUEST_INDEX_RENAME:
+		idb_session_accept(engine, mail);
+		break;
+	default:
+		/* The estimate is not carried out yet: it is answered as unknown. */
+		idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
+		break;
+	}
 }
 
 /* Ends what a client that left holds in the engine; it is freed once nothing is. */
@@ -892,7 +928,13 @@ static void
 engine_client_left(
 	struct wb_idb_client *client)
 {
-	/* The reap of this round may free it. */
+	/*
+	 * Its waiting requests go and its connections close, then the
+	 * transactions it did not ask to commit are aborted; a reap frees the
+	 * client once its last connection is gone.
+	 */
+	idb_door_client_left(client);
+	idb_sessions_client_left(client);
 	client->left = 1;
 }
 
@@ -925,30 +967,6 @@ engine_leave_rest(
 		engine_answers_free(answers);
 		engine_client_left(client);
 	}
-}
-
-/* Moves the doors and transactions on; returns 1 when more can be done at once. */
-static int
-engine_work(
-	struct wb_idb_engine *engine,
-	uint64_t deadline_ms)
-{
-	UNUSED_PARAMETER(engine);
-	UNUSED_PARAMETER(deadline_ms);
-
-	/* There are no doors and no transactions yet. */
-	return 0;
-}
-
-/* Gives the number of commits a closing engine waits for. */
-static size_t
-engine_committing(
-	const struct wb_idb_engine *engine)
-{
-	UNUSED_PARAMETER(engine);
-
-	/* There are no transactions yet. */
-	return 0;
 }
 
 /* Frees every client that left and holds nothing any more. */
@@ -1045,8 +1063,10 @@ engine_forget_memory(
 		listed = wb_idb_site_at(site, 0);
 		wb_units_init(&name);
 		error = wb_units_append(&name, listed->name.data, listed->name.length);
-		if (error != 0)
+		if (error != 0) {
+			wb_units_release(&name);
 			break;
+		}
 
 		/* One that cannot be deleted ends the sweep rather than being asked forever. */
 		result = wb_idb_site_remove(site, &name);

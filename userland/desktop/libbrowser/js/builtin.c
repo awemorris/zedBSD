@@ -524,6 +524,11 @@ builtin_install_all(
 	if (error != 0)
 		return error;
 
+	/* Installs the weak references, whose targets may be what a weak collection's keys may. */
+	error = js_builtin_install_weakref(realm);
+	if (error != 0)
+		return error;
+
 	/* Installs native Proxy after its callable, Array and property-protocol foundations are complete. */
 	error = js_builtin_install_proxy(realm);
 	if (error != 0)
@@ -555,7 +560,7 @@ builtin_install_all(
 		return error;
 
 #if VM_HEAP_NEW
-	/* Installs the name WebAssembly, made at its first read, when the environment asks for it. */
+	/* Installs the name WebAssembly, made at its first read, unless the environment hides it. */
 	wanted = wasm_api_wanted();
 	if (wanted) {
 		error = js_builtin_value(realm, realm->global, "WebAssembly", vm_value_lazy(JS_BUILTIN_LAZY_WEBASSEMBLY), JS_BUILTIN_METHOD);

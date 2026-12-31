@@ -91,6 +91,8 @@ struct wb_crash_store {
 	size_t log_count;
 	int log_enabled;
 	unsigned delay_us;
+	uint64_t space_free;
+	int space_error;
 	int gated;
 	size_t entered_calls;
 	int inside;
@@ -130,6 +132,7 @@ static int crash_remove(void *context, unsigned space, const char *key);
 static int crash_list(void *context, unsigned space, int (*each)(void *each_context, const char *key), void *each_context);
 static int crash_clear(void *context, unsigned space);
 static void crash_close(void *context);
+static int crash_space(void *context, uint64_t *free_bytes);
 
 /*
  * Constant table of storage callbacks backed by struct wb_crash_store.
@@ -142,7 +145,7 @@ static const struct browser_storage_calls crash_store_table = {
 	crash_list,
 	crash_clear,
 	crash_close,
-	NULL
+	crash_space
 };
 
 static unsigned crash_hash(unsigned space, const char *key);
@@ -215,6 +218,9 @@ wb_crash_store_create(
 		free(created);
 		return error;
 	}
+
+	/* A new store cannot say its free space. */
+	created->space_error = ENOTSUP;
 
 	/* Succeeded: the caller owns the store. */
 	*store = created;
@@ -550,6 +556,24 @@ wb_crash_store_read_fault(
 
 	/* Succeeded: the fault is set. */
 	return 0;
+}
+
+/*
+ * Sets what the store answers about its free space.
+ */
+void
+wb_crash_store_set_space(
+	struct wb_crash_store *store,
+	uint64_t free_bytes,
+	int error)
+{
+	/* Read by the backend thread under the same lock. */
+	pthread_mutex_lock(&store->lock);
+
+	store->space_free = free_bytes;
+	store->space_error = error;
+
+	pthread_mutex_unlock(&store->lock);
 }
 
 /*
@@ -1929,6 +1953,33 @@ crash_clear(
 	crash_leave(store);
 
 	/* Succeeded: the space is empty. */
+	return 0;
+}
+
+/* Answers the free space the test set. */
+static int
+crash_space(
+	void *context,
+	uint64_t *free_bytes)
+{
+	struct wb_crash_store *store;
+	int error;
+
+	/* Marks entry and logs the question. */
+	store = context;
+	crash_enter(store, 'S', 0, "", NULL);
+
+	pthread_mutex_lock(&store->lock);
+
+	error = store->space_error;
+	*free_bytes = store->space_free;
+
+	pthread_mutex_unlock(&store->lock);
+	crash_leave(store);
+
+	/* Succeeded or failed, as the test said. */
+	if (error != 0)
+		return error;
 	return 0;
 }
 

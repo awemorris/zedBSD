@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>post</title><p>post</p><script>
+// A window that says hello to the page that opened it, if it has one, and tells what it may read of it.
+var t = function (f) { try { f(); return 'ok'; } catch (e) { return e.name; } };
+if (window.opener) {
+  console.log('L opener document ' + t(function () { return opener.document; }) + ' name ' + t(function () { return opener.name; }));
+  opener.postMessage('hello', '*');
+}
+</script>

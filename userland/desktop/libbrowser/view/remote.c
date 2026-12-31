@@ -175,6 +175,8 @@ struct remote_entry {
 	size_t ancestor_urls_length;
 	char *ancestor_origins;
 	size_t ancestor_origins_length;
+	char *ancestor_list;
+	size_t ancestor_list_length;
 	/* The response's header lines, which its Content-Security-Policies are read from (NULL for none). */
 	char *headers;
 	size_t headers_length;
@@ -845,6 +847,8 @@ static const char *remote_opener_origin(const struct bind_window *from);
 static int remote_opener_arrive(struct page *page, const struct remote_up *up);
 static size_t remote_tape_weight(const struct bind_tape *tape);
 static int remote_opener_ask(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+static int remote_opener_reserve(void *context, struct bind_window *from, struct bind_open_ticket *ticket);
+static void remote_opener_unreserve(void *context, uint64_t number);
 static int remote_authenticator_available(void *context);
 static int remote_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void remote_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -917,7 +921,8 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_locks,
 	remote_fullscreen_state,
 	remote_activation,
-	remote_opener_ask
+	remote_opener_ask,
+	remote_opener_reserve
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -941,7 +946,9 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_history,
 	child_locks,
 	remote_fullscreen_state,
-	child_activation
+	child_activation,
+	NULL,
+	NULL
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -1181,6 +1188,8 @@ view_remotes_load(
 	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
 	entry.ancestor_origins = remote_strdup(response->ancestor_origins != NULL ? response->ancestor_origins : "", response->ancestor_origins != NULL ? response->ancestor_origins_length : 0);
 	entry.ancestor_origins_length = response->ancestor_origins != NULL ? response->ancestor_origins_length : 0;
+	entry.ancestor_list = remote_strdup(response->ancestor_list != NULL ? response->ancestor_list : "", response->ancestor_list != NULL ? response->ancestor_list_length : 0);
+	entry.ancestor_list_length = response->ancestor_list != NULL ? response->ancestor_list_length : 0;
 	if (response->headers != NULL && response->headers_length != 0) {
 		entry.headers = remote_strdup(response->headers, response->headers_length);
 		entry.headers_length = response->headers_length;
@@ -1193,7 +1202,7 @@ view_remotes_load(
 	entry.insecure = response->insecure;
 	entry.permissions = response->permissions;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL) ||
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || entry.ancestor_list == NULL || (response->name != NULL && entry.name == NULL) ||
 	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL) || (response->referrer != NULL && entry.referrer == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
@@ -5492,6 +5501,7 @@ remote_entry_free(
 	free(entry->body);
 	free(entry->ancestor_urls);
 	free(entry->ancestor_origins);
+	free(entry->ancestor_list);
 	free(entry->headers);
 	free(entry->referrer);
 	bind_tape_release(&entry->tape);
@@ -7138,6 +7148,11 @@ remote_show(
 		return;
 	}
 	error = bind_window_set_embedder_origins(made->window, (const char *)made->embedder_origins.data, made->embedder_origins.length);
+	if (error != 0) {
+		cluster_drop_page(cluster, made);
+		return;
+	}
+	error = bind_window_set_ancestor_list(made->window, entry->ancestor_list, entry->ancestor_list_length);
 	if (error != 0) {
 		cluster_drop_page(cluster, made);
 		return;
@@ -9955,6 +9970,9 @@ remote_opener_post(
 	parcel.payload = up;
 	parcel.release = remote_opener_free;
 
+	/* The address the window's scripts left the page at, before whoever takes the message reads it. */
+	view_opener_place_sent(remotes->view, from);
+
 	/* The registry owns the payload now, whether it takes it or not. */
 	error = opener_post(openers, remotes->frames, number, &parcel);
 	if (error != 0)
@@ -10165,6 +10183,46 @@ remote_opener_ask(
 
 	/* Succeeded: answered. */
 	return 0;
+}
+
+/* Reserves the number of a new window a top-level window of the view opens and reaches (NULL registry: ENOENT). */
+static int
+remote_opener_reserve(
+	void *context,
+	struct bind_window *from,
+	struct bind_open_ticket *ticket)
+{
+	struct view_remotes *remotes;
+	struct view_openers *openers;
+	uint64_t number;
+	int error;
+
+	/* Only the view's own top-level window reaches the windows of other views. */
+	remotes = view_frames_remotes(context);
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL)
+		return ENOENT;
+
+	/* A number in the window's group, given back to the instance when no window takes it. */
+	number = 0U;
+	error = opener_reserve(openers, remotes->frames, &number);
+	if (error != 0)
+		return error;
+	ticket->number = number;
+	ticket->drop = remote_opener_unreserve;
+	ticket->context = view_instance_of(remotes->view);
+
+	/* Succeeded: the number is the ticket's. */
+	return 0;
+}
+
+/* Gives a reserved number back to its instance (any thread). */
+static void
+remote_opener_unreserve(
+	void *context,
+	uint64_t number)
+{
+	browser_open_drop(context, number);
 }
 
 /* Runs one parcel of the registry as a task of the page. */

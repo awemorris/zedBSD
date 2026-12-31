@@ -597,6 +597,70 @@ bind_surface_lock_manager(
 }
 
 /*
+ * Makes a DOMStringList of the lines of a text, each ended by LF, in the
+ * window of a realm: what location.ancestorOrigins gives.  The object is made
+ * by the script group "string-list".  Returns 0, EINVAL, ENOMEM or
+ * VM_THROWN.
+ */
+int
+bind_surface_string_list(
+	struct vm_realm *realm,
+	const char *lines,
+	size_t length,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	struct vm_string *text;
+	vm_value function;
+	vm_value argument;
+	uint32_t number;
+	size_t mark;
+	int error;
+
+	/* Finds the group of DOMStringList in the surface table. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return EINVAL;
+	error = bind_surface_number("DOMStringList", &number);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	function = VM_VALUE_UNDEFINED;
+	argument = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &argument);
+
+	/* Loads the group and takes its maker of a list. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = surface_group_own(realm, group, "__make", &function);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* The maker takes the lines as one string (an empty text has no data to point at). */
+	text = vm_string_from_utf8(realm->heap, length != 0 ? lines : "", length);
+	if (text == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	argument = vm_value_cell(text);
+	error = surface_group_run(realm, function, &argument, NULL, 0U, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the list. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
  * Constructs a script-backed geometry object (DOMPoint, DOMPointReadOnly,
  * DOMQuad, DOMMatrix or DOMMatrixReadOnly) from its interface name and numeric
  * array through the unmodifiable geometry script group.

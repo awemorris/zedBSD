@@ -20,6 +20,9 @@
 #include <string.h>
 #include <time.h>
 
+/* Set on a thread that is not a bench's owner once it read the clock. */
+static __thread int rig_engine_thread;
+
 static uint64_t rig_now(void *context);
 static int rig_random(void *context, void *bytes, size_t length);
 static int window_ring(void *context);
@@ -84,6 +87,30 @@ engine_rig_close(
 	rig->store = NULL;
 	pthread_cond_destroy(&rig->changed);
 	pthread_mutex_destroy(&rig->lock);
+}
+
+/*
+ * Moves the bench's clock on.
+ */
+void
+engine_rig_advance(
+	struct engine_rig *rig,
+	uint64_t ms)
+{
+	pthread_mutex_lock(&rig->lock);
+
+	rig->now_ms += ms;
+
+	pthread_mutex_unlock(&rig->lock);
+}
+
+/*
+ * Tells whether the calling thread is an engine's.
+ */
+int
+engine_rig_on_engine_thread(void)
+{
+	return rig_engine_thread;
 }
 
 /*
@@ -300,13 +327,23 @@ engine_window_barrier(
 	struct engine_window *window,
 	uint64_t number)
 {
+	struct wb_idb_request *request;
 	int error;
 	int same;
 
-	error = engine_window_send(window, WB_IDB_REQUEST_GET, number);
-	if (error != 0)
+	/* A transaction of a connection that is never opened ends as aborted, at once and in order. */
+	request = wb_idb_request_new(WB_IDB_REQUEST_BEGIN);
+	if (request == NULL)
 		return 0;
-	same = engine_window_expect(window, WB_IDB_ANSWER_RESULT, number, WB_IDB_FAILURE_UNKNOWN);
+	request->number = number;
+	request->connection = ENGINE_WINDOW_NO_CONNECTION;
+	request->transaction = ENGINE_WINDOW_NO_CONNECTION;
+	error = wb_idb_client_send(window->client, request);
+	if (error != 0) {
+		wb_idb_request_free(request);
+		return 0;
+	}
+	same = engine_window_expect(window, WB_IDB_ANSWER_ENDED, number, WB_IDB_FAILURE_ABORTED);
 
 	/* Succeeded: whether the answer came. */
 	return same;
@@ -373,6 +410,7 @@ rig_now(
 
 	own = pthread_equal(pthread_self(), rig->owner);
 	if (own == 0) {
+		rig_engine_thread = 1;
 		rig->clock_reads++;
 		while (rig->gated != 0) {
 			rig->held = 1;

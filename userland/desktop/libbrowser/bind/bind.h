@@ -101,6 +101,7 @@ struct css_style;
 struct html_parser;
 struct js_prepared;
 struct text_system;
+struct webaudio_seat;
 struct webaudio_tap;
 
 /* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed, or (fonts_list only) already in before its current identifier was assigned. */
@@ -827,6 +828,8 @@ struct bind_lock_calls {
 int bind_lock_note(struct bind_tape *tape, uint64_t serial, int kind);
 void bind_lock_list_free(struct bind_lock_info *list, size_t count);
 
+struct bind_open_ticket;
+
 /*
  * How a window reaches windows of other agents, the embedder's: a frame
  * of an iframe of its document (BIND_REMOTE_CHILD, by the frame's number,
@@ -908,6 +911,11 @@ struct bind_remote_calls {
 	 * such window for it), EACCES or ENOMEM.  NULL: it reaches none.
 	 */
 	int (*opener)(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+	/*
+	 * Reserves a number for a new window from, a top-level window, opens and reaches; *ticket has it, with how to give it back.
+	 * 0, ENOENT (from has no such windows), EAGAIN (too many wait to open) or ENOMEM.  NULL: ENOENT.
+	 */
+	int (*reserve)(void *context, struct bind_window *from, struct bind_open_ticket *ticket);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -1112,6 +1120,7 @@ struct bind_worker_script {
 	int insecure;			/* whether its maker is not in a secure context */
 	int module;
 	int credentials;		/* BIND_CREDENTIALS_*, of a module's root and its imports */
+	struct webaudio_seat *audio;	/* the seat of the context whose worklet this is, or NULL: a dedicated worker; start keeps it */
 };
 
 /*
@@ -1534,6 +1543,12 @@ struct bind_host {
 	int (*transition_change)(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 	/* Starts the load of a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives a promise of its namespace, or throws. */
 	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
+	/*
+	 * import_module for an audio worklet's addModule(): credentials (BIND_CREDENTIALS_*) are those of the root and its imports.
+	 * The promise resolves with 0 when the module ran and 1 when it could not be fetched, and rejects with what parsing or
+	 * linking threw.
+	 */
+	int (*import_worklet)(void *context, struct bind_window *window, const char *url, int credentials, vm_value *promise);
 	/* Writes a wrap=hard textarea's value with line feeds inserted at its visual soft wraps; sets *wrapped to 1 when a box was laid out. */
 	int (*textarea_wrapped_value)(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 	/*
@@ -1757,6 +1772,20 @@ void bind_window_set_remote(struct bind_window *window, const struct bind_remote
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
 
 /*
+ * Writes the origins location.ancestorOrigins shows a document of an iframe:
+ * the parent's, then those the parent's own shows, nearest first, each ended
+ * by LF, with those the iframe's referrerpolicy hides as "null".  child is
+ * the document's origin.  Returns 0 or ENOMEM.
+ */
+int bind_frame_ancestor_list(const struct bind_window *parent, const struct dom_element *element, const struct bind_origin *child, struct wb_buffer *out);
+
+/* Gives a window the list its location.ancestorOrigins shows, made by bind_frame_ancestor_list on its parent's side. */
+int bind_window_set_ancestor_list(struct bind_window *window, const char *list, size_t length);
+
+/* Notes the referrerpolicy an iframe has as a load of it begins; inserted: at its insertion, for the load that follows too. */
+void bind_frame_container_note(struct dom_element *element, int inserted);
+
+/*
  * Workers (worker.c).  bind_window_set_worker gives a window the calls that
  * make workers (NULL calls: the window makes none, and has no Worker);
  * bind_worker_forget ends the workers of a window that goes.
@@ -1767,6 +1796,8 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
 int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
 void bind_worker_forget(struct bind_window *window);
 int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url, int module);
+/* Makes a window the global of an audio worklet, whose end of the pair is move; its URLs are read against url.  The window keeps the seat (audio-worklet.c). */
+int bind_worklet_scope(struct bind_window *window, uint64_t move, const char *url, struct webaudio_seat *seat);
 /* A worker's script's UTF-8 as UTF-16 units, without a byte order mark (a bad sequence is U+FFFD).  0 or ENOMEM. */
 int bind_worker_script_units(const unsigned char *bytes, size_t length, struct wb_units *units);
 int bind_worker_open(struct bind_window *window);

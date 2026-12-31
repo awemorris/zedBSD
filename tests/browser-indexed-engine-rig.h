@@ -29,6 +29,9 @@
 /* The longest a wait of the bench takes, in seconds. */
 #define ENGINE_RIG_WAIT_SECONDS	10
 
+/* A number no connection of a test takes. */
+#define ENGINE_WINDOW_NO_CONNECTION	UINT64_C(0xffffffff00000001)
+
 /* The most rings of which a window remembers the time. */
 #define ENGINE_WINDOW_TIMES	8
 
@@ -73,6 +76,12 @@ int engine_rig_open(struct engine_rig *rig, int memory_only, int real_clock);
 /* Closes the engine, then the queue, and destroys the store. */
 void engine_rig_close(struct engine_rig *rig);
 
+/* Moves the bench's clock on by ms; the engine sees it at its next round. */
+void engine_rig_advance(struct engine_rig *rig, uint64_t ms);
+
+/* Tells whether the calling thread read a bench's clock, that is, is an engine's thread. */
+int engine_rig_on_engine_thread(void);
+
 /* Holds (1) or releases (0) the threads other than the owner at the clock. */
 void engine_rig_gate(struct engine_rig *rig, int gated);
 
@@ -100,7 +109,7 @@ struct wb_idb_answer *engine_window_next(struct engine_window *window);
 /* Takes the next answer and tells whether it is this one (1) or not (0). */
 int engine_window_expect(struct engine_window *window, int kind, uint64_t number, int failure);
 
-/* Sends a GET and waits for its answer: what was sent before is handled.  Returns 1 on success. */
+/* Sends a BEGIN of no connection and waits for its end: what was sent before is handled.  Returns 1 on success. */
 int engine_window_barrier(struct engine_window *window, uint64_t number);
 
 /* Waits until the ring was called count times; returns 1, or 0 when it was not in time. */

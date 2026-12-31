@@ -1,10 +1,10 @@
 #!/bin/sh
 # Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and the
-# other api-*.c) on the Linux host: without BROWSER_WASM it is not there; with
-# BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js,
+# other api-*.c) on the Linux host: with BROWSER_WASM=0 it is not
+# there; without it the checks of tests/browser-wasm/api-module.js,
 # api-instance.js, api-async.js, api-memory.js, api-table.js, api-global.js,
 # api-tag.js and api-exception.js pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
-# window, a Worker and a frame, served on 127.0.0.1.  tests/browser-wasm/clone.js
+# window, a Worker and two frames, served on 127.0.0.1.  tests/browser-wasm/clone.js
 # checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
 # checks the compiling of a module away from the page's thread, and
 # tests/browser-wasm/later-end.js ends what waits for it (frames, Workers and
@@ -31,6 +31,7 @@ name=browser-wasm-api-host-test
 python=/usr/bin/python3
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
+unset BROWSER_WASM
 failures=0
 
 fail() {
@@ -38,13 +39,19 @@ fail() {
 	failures=$((failures + 1))
 }
 
-# Without the variable there is no WebAssembly.
+# There is no WebAssembly with 0, and there is without the variable.
 printf 'print(typeof WebAssembly, "WebAssembly" in globalThis);\n' >"$work/hidden.js"
-got=$(env -u BROWSER_WASM timeout 300 "$browser" --js "$work/hidden.js" 2>&1)
+got=$(BROWSER_WASM=0 timeout 300 "$browser" --js "$work/hidden.js" 2>&1)
 if [ "$got" = "undefined false" ]; then
 	echo "ok: hidden"
 else
 	fail "hidden ($got)"
+fi
+got=$(timeout 300 "$browser" --js "$work/hidden.js" 2>&1)
+if [ "$got" = "object true" ]; then
+	echo "ok: shown by default"
+else
+	fail "shown by default ($got)"
 fi
 
 # The checks of one script: its log, and each group that must have a passing check.
@@ -52,7 +59,7 @@ script() {
 	file=$1
 	shift
 	log=$work/${file%.js}.log
-	BROWSER_WASM=1 timeout 900 "$browser" --js "$root/tests/browser-wasm/$file" >"$log" 2>&1
+	timeout 900 "$browser" --js "$root/tests/browser-wasm/$file" >"$log" 2>&1
 	status=$?
 	passes=$(grep -c '^ok ' "$log")
 	fails=$(grep -c '^not ok ' "$log")
@@ -138,10 +145,10 @@ page() {
 	fi
 }
 
-env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
-page hidden 3 $?
-BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 74 $?
+BROWSER_WASM=0 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
+page hidden 4 $?
+timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
+page shown 75 $?
 
 # Judges a run of a page of later.js or later-end.js: its log, the prefix of its lines, the status of the run and the
 # number of checks that must pass.
@@ -163,7 +170,7 @@ later() {
 
 # The compiling of a module away from the thread of the page, in a window and in a Worker (later.js): 22 checks of
 # the window, 18 of the Worker.
-BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" later-page.html >"$work/later.log" 2>"$work/later.err"
+timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" later-page.html >"$work/later.log" 2>"$work/later.err"
 status=$?
 later "$work/later.log" WASMLATER "$status" 40
 
@@ -174,7 +181,7 @@ later "$work/later.log" WASMLATER "$status" 40
 for way in frame:3 terminate:1 close:1; do
 	more=
 	[ "${way%:*}" = frame ] && more=--rescale=1
-	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" $more \
+	timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" $more \
 	    >"$work/later-${way%:*}.log" 2>"$work/later-${way%:*}.err"
 	status=$?
 	later "$work/later-${way%:*}.log" WASMEND "$status" "${way#*:}"
@@ -182,7 +189,7 @@ done
 rounds=0
 failed=0
 while [ "$rounds" -lt "${WASM_LEAVE_ROUNDS:-50}" ]; do
-	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?navigate" \
+	timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?navigate" \
 	    >"$work/later-navigate.log" 2>"$work/later-navigate.err"
 	status=$?
 	grep -q '^WASMEND DONE' "$work/later-navigate.log" || status=1
@@ -197,7 +204,7 @@ done
 [ "$failed" -eq 0 ] && echo "ok: later-navigate ($rounds runs)"
 
 # A Module in structured clones (clone.js): copies, what storage refuses, Workers, ports and frames, 24 checks.
-BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" clone-page.html >"$work/clone.log" 2>"$work/clone.err"
+timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" clone-page.html >"$work/clone.log" 2>"$work/clone.err"
 status=$?
 later "$work/clone.log" WASMCLONE "$status" 24
 
@@ -218,7 +225,7 @@ wpt_run() {
 		esac
 	done
 	cat "$source" "$root/tests/browser-wasm/wpt-tail.js" >>"$script"
-	BROWSER_WASM=1 timeout 900 "$browser" --js "$script" >"$log" 2>&1
+	timeout 900 "$browser" --js "$script" >"$log" 2>&1
 }
 
 if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
@@ -369,7 +376,7 @@ WebAssembly.instantiate(bytes, imports).then(function (pair) {
 	words.forEach(function (word) { print(word); });
 }, function (error) { print(error.name + ': ' + error.message); });""")
 PY
-	BROWSER_WASM=1 timeout 900 "$browser" --js "$work/guest.js" >"$work/guest.log" 2>&1
+	timeout 900 "$browser" --js "$work/guest.js" >"$work/guest.log" 2>&1
 	if cmp -s "$work/guest.log" "$work/guest.host"; then
 		echo "ok: real C ($(wc -l <"$work/guest.host") words of SHA-256 as on the host)"
 	else
@@ -382,7 +389,7 @@ fi
 
 # The process's peak memory in KiB while a script runs (nothing when it did not run to the end).
 measure() {
-	BROWSER_WASM=1 "$python" -I -c '
+	"$python" -I -c '
 import resource, subprocess, sys
 run = subprocess.run(sys.argv[1:], capture_output=True, text=True, timeout=900)
 if run.returncode == 0 and run.stdout.strip() == "DONE":
@@ -469,7 +476,7 @@ lifetime() {
 
 # New modules of 1 MiB cloned and posted to a port, and every tenth to a Worker ended at once, by the clone page.
 clones_peak() {
-	BROWSER_WASM=1 "$python" -I -c '
+	"$python" -I -c '
 import resource, subprocess, sys
 run = subprocess.run(sys.argv[1:], capture_output=True, text=True, errors="replace", timeout=900)
 if run.returncode == 0 and "WASMCLONE PASS churn" in run.stdout:

@@ -149,6 +149,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
 	$(LIBBROWSER_DIR)/js/builtin_collection.c \
+	$(LIBBROWSER_DIR)/js/builtin_weakref.c \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
 	$(LIBBROWSER_DIR)/js/tool.c \
 	$(LIBBROWSER_DIR)/wasm/module.c \
@@ -412,6 +413,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/idb-value.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
 	$(LIBBROWSER_DIR)/bind/web-audio.c \
+	$(LIBBROWSER_DIR)/bind/audio-worklet.c \
 	$(LIBBROWSER_DIR)/bind/wasm-compile.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
@@ -508,9 +510,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-room.c \
+	$(LIBBROWSER_DIR)/storage/indexed-ledger.c \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
+	$(LIBBROWSER_DIR)/storage/indexed-session.c \
+	$(LIBBROWSER_DIR)/storage/indexed-door.c \
 	$(LIBBROWSER_DIR)/storage/indexed-read.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
 	$(LIBBROWSER_DIR)/storage/indexed-engine.c \
@@ -545,6 +551,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/importmap.c \
 	$(LIBBROWSER_DIR)/page/geometry.c \
 	$(LIBBROWSER_DIR)/page/storage.c \
+	$(LIBBROWSER_DIR)/page/indexed-key.c \
 	$(LIBBROWSER_DIR)/page/images.c \
 	$(LIBBROWSER_DIR)/page/svg.c \
 	$(LIBBROWSER_DIR)/page/svg-filter-read.c \

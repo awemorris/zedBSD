@@ -193,9 +193,13 @@ R	SVGAnimatedBoolean	object
 R	SVGAnimatedAngle	object
 R	SVGAngle	object
 
-# Miscellaneous: an interface only; nothing in the page creates an object of it.
-X	DOMStringList	lazy	illegal	none
+# The list of strings location.ancestorOrigins gives (bind/environment.c makes it with bind/surface-js/string-list.js).
+X	DOMStringList	lazy	illegal	wrap
 R	DOMStringList	object
+M	DOMStringList	length	script:string-list
+M	DOMStringList	contains	script:string-list
+M	DOMStringList	item	script:string-list
+M	DOMStringList	@@iterator	array
 
 # Web Crypto: the window's crypto object (made with the window; bind/subtle.c gives it Crypto's prototype), the keys and the SubtleCrypto
 # object, whose algorithms are the script group "subtle" (bind/subtle.c forwards each member to it).
@@ -1268,7 +1272,7 @@ M	BaseAudioContext	createStereoPanner	script:web-audio
 M	BaseAudioContext	createWaveShaper	script:web-audio
 M	BaseAudioContext	decodeAudioData	script:web-audio
 M	BaseAudioContext	renderQuantumSize	script:web-audio
-M	BaseAudioContext	audioWorklet	absent
+M	BaseAudioContext	audioWorklet	script:web-audio
 X	AudioContext	lazy	script:web-audio	wrap
 R	AudioContext	surface:BaseAudioContext
 M	AudioContext	baseLatency	script:web-audio
@@ -1310,6 +1314,12 @@ M	AudioNode	channelCountMode	script:web-audio
 M	AudioNode	channelInterpretation	script:web-audio
 M	AudioNode	connect	script:web-audio
 M	AudioNode	disconnect	script:web-audio
+X	AudioWorklet	lazy	illegal	wrap
+R	AudioWorklet	surface:Worklet
+M	AudioWorklet	port	script:web-audio
+X	Worklet	lazy	illegal	wrap
+R	Worklet	object
+M	Worklet	addModule	script:web-audio
 X	AudioParam	lazy	illegal	wrap
 R	AudioParam	object
 M	AudioParam	value	script:web-audio

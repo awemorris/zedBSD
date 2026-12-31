@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf-8><title>push</title><p>push</p><script>
+// A window that changes its address and at once tells the page that opened it.
+setTimeout(function () { history.pushState(null, '', '?pushed'); opener.postMessage('moved', '*'); }, 100);
+</script>

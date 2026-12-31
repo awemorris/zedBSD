@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>client hints</title>
+<pre id="out"></pre>
+<script>
+// Says on the console, and in the page, what the server saw in the client
+// hints of a request and what navigator.userAgentData tells.
+function say(line) {
+  console.log('CH ' + line);
+  document.getElementById('out').textContent += 'CH ' + line + '\n';
+}
+function list(brands) {
+  return brands.map(function (item) { return '"' + item.brand + '";v="' + item.version + '"'; }).join(', ');
+}
+async function run() {
+  var seen = await (await fetch('/headers')).json();
+  var data = navigator.userAgentData;
+  var high = await data.getHighEntropyValues(['architecture', 'bitness', 'fullVersionList', 'platformVersion', 'uaFullVersion']);
+  say('header sec-ch-ua: ' + seen['sec-ch-ua']);
+  say('header sec-ch-ua-full-version-list: ' + seen['sec-ch-ua-full-version-list']);
+  say('header sec-ch-ua-full-version: ' + seen['sec-ch-ua-full-version']);
+  say('script brands: ' + list(data.brands));
+  say('script toJSON: ' + list(data.toJSON().brands));
+  say('script fullVersionList: ' + list(high.fullVersionList));
+  say('script uaFullVersion: "' + high.uaFullVersion + '"');
+  say('same brands: ' + (seen['sec-ch-ua'] === list(data.brands)));
+  say('same full version list: ' + (seen['sec-ch-ua-full-version-list'] === list(high.fullVersionList)));
+  say('same full version: ' + (seen['sec-ch-ua-full-version'] === '"' + high.uaFullVersion + '"'));
+  say('same machine: ' + (seen['sec-ch-ua-arch'] === '"' + high.architecture + '"' && seen['sec-ch-ua-bitness'] === '"' + high.bitness + '"'));
+  say('same platform: ' + (seen['sec-ch-ua-platform'] === '"' + data.platform + '"' && seen['sec-ch-ua-platform-version'] === '"' + high.platformVersion + '"'));
+  say('user agent: ' + navigator.userAgent.replace(/^.*\) Chrome/, 'Chrome'));
+  say('same user agent: ' + (seen['user-agent'] === navigator.userAgent));
+}
+run().catch(function (error) { say('failed: ' + error); });
+</script>

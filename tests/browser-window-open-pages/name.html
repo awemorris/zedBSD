@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>name</title><p>name</p><script>
+// name.html?t=<tag>[&set=<name>][&to=<url>][&open=<url>]: tells its window's name as it is loaded; a click names the
+// window (set), opens a window (open) and goes to another page (to), whichever the address asks for.
+var q = new URLSearchParams(location.search), tag = q.get('t');
+function log() { console.log('L ' + tag + ' name=' + name); }
+log();
+onclick = function () {
+  if (q.get('set') !== null) { name = q.get('set'); log(); }
+  if (q.get('open') !== null) open(q.get('open'));
+  if (q.get('to') !== null) location.href = q.get('to');
+};
+</script>

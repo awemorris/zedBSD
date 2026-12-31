@@ -1201,6 +1201,10 @@ wb_idb_checkpoint_due(
 	if (database->checkpoint_delay != 0 && now < database->checkpoint_after)
 		return 0;
 
+	/* A site that wants room back, when there is a log record to take in. */
+	if (database->pressed != 0 && database->log_count != 0)
+		return 1;
+
 	/* A commit that waits for room, or a large log. */
 	if (database->held != 0)
 		return 1;
@@ -1328,6 +1332,7 @@ wb_idb_database_wait_ms(
 	uint64_t quiet;
 	size_t waiting;
 	uint32_t delay;
+	int pressed;
 
 	/* A database in memory does nothing by itself. */
 	if (database->io == NULL)
@@ -1359,11 +1364,12 @@ wb_idb_database_wait_ms(
 	/* A checkpoint to start later: after the delay, or once quiet. */
 	if (database->lost != 0 || database->removed != 0)
 		return UINT32_MAX;
-	if (database->held == 0 && database->log_bytes < CHECKPOINT_QUIET_BYTES && database->log_count < CHECKPOINT_QUIET_COUNT)
+	pressed = database->pressed != 0 && database->log_count != 0;
+	if (pressed == 0 && database->held == 0 && database->log_bytes < CHECKPOINT_QUIET_BYTES && database->log_count < CHECKPOINT_QUIET_COUNT)
 		return UINT32_MAX;
 	if (database->checkpoint_delay != 0 && now < database->checkpoint_after)
 		return (uint32_t)(database->checkpoint_after - now);
-	if (database->held != 0 || database->log_bytes >= CHECKPOINT_NOW_BYTES || database->log_count >= CHECKPOINT_NOW_COUNT)
+	if (pressed != 0 || database->held != 0 || database->log_bytes >= CHECKPOINT_NOW_BYTES || database->log_count >= CHECKPOINT_NOW_COUNT)
 		return 0;
 	quiet = database->written_ms + CHECKPOINT_QUIET_MS;
 	if (now >= quiet)
@@ -1466,6 +1472,9 @@ checkpoint_freeze(
 	database->frozen = taken;
 	database->is_frozen = 1;
 	run->frozen = 1;
+
+	/* The room wanted is being made. */
+	database->pressed = 0;
 
 	/* The log records the frozen changes come from. */
 	run->bytes = database->log_bytes;

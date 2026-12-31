@@ -10,6 +10,7 @@
  */
 
 #include <hal/hal.h>
+#include <kern/boot-banner.h>
 #include "asm.h"
 #include "bootinfo.h"
 #include "bsp.h"
@@ -74,6 +75,9 @@ riscv64_cmain(
 
 	/* Learns which firmware calls exist before the console uses them. */
 	riscv64_sbi_probe();
+
+	/* The banner is the first thing the kernel says on the console. */
+	hal_puts(kern_boot_banner_for_hal());
 
 	/* Refuses a boot without an argument. */
 	if (boot_argument == 0)
