@@ -29,9 +29,11 @@ long wgsl_validate_fuzz_refused;
 long wgsl_validate_fuzz_accepted;
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+int validate_uniform_step(const struct wgsl_checked *checked, struct wgsl_validated *validated, struct wgsl_error *error);
 static void fuzz_require(int condition, const char *what);
 static void fuzz_error(size_t length, const struct wgsl_error *error);
 static void fuzz_validated(const struct wgsl_validated *validated);
+static void fuzz_uniform(const struct wgsl_checked *checked, struct wgsl_validated *validated);
 static void fuzz_control(const struct wgsl_checked *checked);
 
 int
@@ -72,6 +74,7 @@ LLVMFuzzerTestOneInput(
 		wgsl_validate_fuzz_refused++;
 	} else if (status == 0) {
 		fuzz_validated(validated);
+		fuzz_uniform(checked, validated);
 		wgsl_validate_fuzz_accepted++;
 		wgsl_validated_free(validated);
 	}
@@ -135,6 +138,22 @@ fuzz_validated(
 		fuzz_require(module->nodes[entry->function].kind == WGSL_NODE_FUNCTION, "an entry point is a function");
 		fuzz_require(entry->shader < WGSL_SHADER_COUNT, "an entry point has a stage");
 	}
+}
+
+/* The uniformity analysis of an accepted module ends in one of its three ways. */
+static void
+fuzz_uniform(
+	const struct wgsl_checked *checked,
+	struct wgsl_validated *validated)
+{
+	struct wgsl_error error;
+	int status;
+
+	memset(&error, 0, sizeof(error));
+	status = validate_uniform_step(checked, validated, &error);
+	fuzz_require(status == 0 || status == EINVAL || status == ENOMEM, "the analysis ends one of three ways");
+	if (status == EINVAL)
+		fuzz_error(checked->module->length, &error);
 }
 
 /* The words of every diagnostic control are read or refused, and noted. */

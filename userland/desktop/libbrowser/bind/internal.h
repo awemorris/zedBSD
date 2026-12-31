@@ -1197,6 +1197,8 @@ struct bind_image_bitmap {
 #endif
 	struct img_bitmap bitmap;
 	int origin_clean;
+	/* Set for one made with premultiplyAlpha 'none', whose colours WebGL uploads not multiplied by alpha; the 2D context does not look at it. */
+	int straight;
 	/* Set once the picture was released (close, or a transfer). */
 	int detached;
 	/* The bytes of the picture the heap was told of (bind_external_tell). */

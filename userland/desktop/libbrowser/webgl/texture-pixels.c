@@ -6,12 +6,14 @@
  */
 
 /*
- * texImage2D and texSubImage2D with the page's bytes: the checks of the
- * format and type, the bytes the pixels need, and the copy the layer makes
- * when the page asked for the rows to be turned over or the colour to be
- * multiplied by alpha, which OpenGL ES does not do.  The page's bytes are
- * read once into that copy.  Without either, OpenGL ES reads the page's bytes
- * itself, by the page's row alignment.
+ * texImage2D and texSubImage2D with the page's bytes or with a picture: the
+ * checks of the format and type, the bytes the pixels need, and the copy the
+ * layer makes when the page asked for the rows to be turned over or the
+ * colour to be multiplied by alpha, which OpenGL ES does not do.  The page's
+ * bytes are read once into that copy.  Without either, OpenGL ES reads the
+ * page's bytes itself, by the page's row alignment.  A picture is written as
+ * bytes of the format and type, turned over and multiplied as it asks, and
+ * then given like the page's bytes.
  */
 
 #include "webgl/internal.h"
@@ -25,6 +27,10 @@
 /* The bytes of a texel OpenGL ES keeps of the unsized formats. */
 #define PIXELS_KEPT_BYTES		4U
 
+static void pixels_image(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const struct webgl_bytes *bytes, int settled);
+static void pixels_sub_image(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes, int settled);
+static unsigned char *pixels_convert(const struct webgl_context *context, GLenum format, GLenum type, const struct webgl_picture *picture, struct webgl_bytes *bytes);
+static void pixels_texel_write(unsigned char *texel, uint32_t colour, GLenum format, GLenum type, int multiply);
 static int pixels_format_check(struct webgl_context *context, const char *function, GLenum format, GLenum type);
 static int pixels_format_valid(GLenum format);
 static int pixels_type_valid(GLenum type);
@@ -55,6 +61,121 @@ webgl_tex_image_2d(
 	GLenum format,
 	GLenum type,
 	const struct webgl_bytes *bytes)
+{
+	/* The bytes are turned over and multiplied as the unpack parameters ask. */
+	pixels_image(context, target, level, internal_format, width, height, border, format, type, bytes, 0);
+}
+
+/*
+ * Replaces a rectangle of a level of the texture bound to an image target
+ * with the page's bytes.
+ */
+void
+webgl_tex_sub_image_2d(
+	struct webgl_context *context,
+	GLenum target,
+	GLint level,
+	GLint x,
+	GLint y,
+	GLsizei width,
+	GLsizei height,
+	GLenum format,
+	GLenum type,
+	const struct webgl_bytes *bytes)
+{
+	/* The bytes are turned over and multiplied as the unpack parameters ask. */
+	pixels_sub_image(context, target, level, x, y, width, height, format, type, bytes, 0);
+}
+
+/*
+ * Makes a level of the texture bound to an image target of a picture, which
+ * has the size of the picture.  The colours and rows follow the unpack
+ * parameters unless the picture was settled when it was made.
+ */
+void
+webgl_tex_image_picture(
+	struct webgl_context *context,
+	GLenum target,
+	GLint level,
+	GLint internal_format,
+	GLenum format,
+	GLenum type,
+	const struct webgl_picture *picture)
+{
+	struct webgl_bytes bytes;
+	unsigned char *copy;
+	int lost;
+
+	/* A lost context does nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* The picture as bytes of the format and type, in the page's row layout. */
+	copy = pixels_convert(context, format, type, picture, &bytes);
+	if (copy == NULL) {
+		webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
+		return;
+	}
+
+	/* The level, with the checks the page's bytes have. */
+	pixels_image(context, target, level, internal_format, picture->width, picture->height, 0, format, type, &bytes, 1);
+	free(copy);
+}
+
+/*
+ * Replaces a rectangle of a level of the texture bound to an image target
+ * with a picture, whose size the rectangle has.
+ */
+void
+webgl_tex_sub_image_picture(
+	struct webgl_context *context,
+	GLenum target,
+	GLint level,
+	GLint x,
+	GLint y,
+	GLenum format,
+	GLenum type,
+	const struct webgl_picture *picture)
+{
+	struct webgl_bytes bytes;
+	unsigned char *copy;
+	int lost;
+
+	/* A lost context does nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* The picture as bytes of the format and type, in the page's row layout. */
+	copy = pixels_convert(context, format, type, picture, &bytes);
+	if (copy == NULL) {
+		webgl_error(context, "texSubImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
+		return;
+	}
+
+	/* The rectangle, with the checks the page's bytes have. */
+	pixels_sub_image(context, target, level, x, y, picture->width, picture->height, format, type, &bytes, 1);
+	free(copy);
+}
+
+/*
+ * Makes a level of the page's bytes, or of bytes already turned over and
+ * multiplied as they are to be (settled).
+ */
+static void
+pixels_image(
+	struct webgl_context *context,
+	GLenum target,
+	GLint level,
+	GLint internal_format,
+	GLsizei width,
+	GLsizei height,
+	GLint border,
+	GLenum format,
+	GLenum type,
+	const struct webgl_bytes *bytes,
+	int settled)
 {
 	struct webgl_texture *texture;
 	const void *source;
@@ -130,6 +251,8 @@ webgl_tex_image_2d(
 	source = NULL;
 	copy = NULL;
 	needed = pixels_needs_copy(context);
+	if (settled)
+		needed = 0;
 	if (required != 0U && bytes->data != NULL) {
 		source = bytes->data;
 		if (needed) {
@@ -174,12 +297,9 @@ webgl_tex_image_2d(
 	webgl_context_spend(context, kept);
 }
 
-/*
- * Replaces a rectangle of a level of the texture bound to an image target
- * with the page's bytes.
- */
-void
-webgl_tex_sub_image_2d(
+/* Replaces a rectangle with the page's bytes, or with bytes already as they are to be (settled). */
+static void
+pixels_sub_image(
 	struct webgl_context *context,
 	GLenum target,
 	GLint level,
@@ -189,7 +309,8 @@ webgl_tex_sub_image_2d(
 	GLsizei height,
 	GLenum format,
 	GLenum type,
-	const struct webgl_bytes *bytes)
+	const struct webgl_bytes *bytes,
+	int settled)
 {
 	const struct webgl_texture_level *made;
 	struct webgl_texture *texture;
@@ -276,6 +397,8 @@ webgl_tex_sub_image_2d(
 	source = bytes->data;
 	copy = NULL;
 	needed = pixels_needs_copy(context);
+	if (settled)
+		needed = 0;
 	if (needed) {
 		copy = pixels_copy(context, format, type, width, height, bytes->data);
 		if (copy == NULL) {
@@ -633,4 +756,139 @@ pixels_scale(
 {
 	/* Succeeded: the nearest part. */
 	return (colour * alpha + largest / 2U) / largest;
+}
+
+/*
+ * Writes a picture as bytes of a format and type, rows aligned as the page's
+ * unpack alignment says: the last row first and the colours multiplied by
+ * alpha when the page's unpack parameters ask, or as the picture was settled.
+ * A picture without pixels gives zeros.  *bytes describes the copy, which the
+ * caller frees; NULL without memory.
+ */
+static unsigned char *
+pixels_convert(
+	const struct webgl_context *context,
+	GLenum format,
+	GLenum type,
+	const struct webgl_picture *picture,
+	struct webgl_bytes *bytes)
+{
+	unsigned char *copy;
+	unsigned char *out;
+	const uint32_t *row;
+	size_t texel;
+	size_t stride;
+	size_t unit;
+	size_t size;
+	GLsizei line;
+	GLsizei from;
+	GLsizei column;
+	int flip;
+	int multiply;
+
+	/* What the page asks for, which a settled picture does not look at. */
+	flip = context->state.unpack_flip_y;
+	multiply = context->state.unpack_premultiply_alpha;
+	if (picture->settled) {
+		flip = 0;
+		multiply = picture->multiplied;
+	}
+
+	/* The copy, zeros for a transparent picture; an empty picture still has a place. */
+	texel = pixels_texel_bytes(format, type);
+	unit = (size_t)context->state.unpack_alignment;
+	stride = ((size_t)picture->width * texel + unit - 1U) / unit * unit;
+	size = stride * (size_t)picture->height;
+	copy = calloc(size + 1U, 1U);
+	if (copy == NULL)
+		return NULL;
+	bytes->data = copy;
+	bytes->count = size;
+	bytes->element = GL_UNSIGNED_BYTE;
+	if (type != GL_UNSIGNED_BYTE)
+		bytes->element = GL_UNSIGNED_SHORT;
+	if (picture->pixels == NULL)
+		return copy;
+
+	/* Each pixel of each row, from the other end when turned over. */
+	for (line = 0; line < picture->height; line++) {
+		from = line;
+		if (flip)
+			from = picture->height - 1 - line;
+		row = picture->pixels + (size_t)from * (size_t)picture->width;
+		out = copy + (size_t)line * stride;
+		for (column = 0; column < picture->width; column++)
+			pixels_texel_write(out + (size_t)column * texel, row[column], format, type, multiply);
+	}
+
+	/* Succeeded: the copy. */
+	return copy;
+}
+
+/*
+ * Writes one texel of an 0xAARRGGBB colour: the channels the format has, the
+ * upper bits of each for a packed short (its low byte first).
+ */
+static void
+pixels_texel_write(
+	unsigned char *texel,
+	uint32_t colour,
+	GLenum format,
+	GLenum type,
+	int multiply)
+{
+	unsigned alpha;
+	unsigned red;
+	unsigned green;
+	unsigned blue;
+	unsigned value;
+
+	/* The channels, multiplied by alpha when asked. */
+	alpha = (colour >> 24) & 255U;
+	red = (colour >> 16) & 255U;
+	green = (colour >> 8) & 255U;
+	blue = colour & 255U;
+	if (multiply) {
+		red = pixels_scale(red, alpha, 255U);
+		green = pixels_scale(green, alpha, 255U);
+		blue = pixels_scale(blue, alpha, 255U);
+	}
+
+	/* A packed short. */
+	if (type != GL_UNSIGNED_BYTE) {
+		if (type == GL_UNSIGNED_SHORT_5_6_5)
+			value = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3);
+		else if (type == GL_UNSIGNED_SHORT_4_4_4_4)
+			value = ((red >> 4) << 12) | ((green >> 4) << 8) | ((blue >> 4) << 4) | (alpha >> 4);
+		else
+			value = ((red >> 3) << 11) | ((green >> 3) << 6) | ((blue >> 3) << 1) | (alpha >> 7);
+		texel[0] = (unsigned char)(value & 255U);
+		texel[1] = (unsigned char)(value >> 8);
+		return;
+	}
+
+	/* One byte a channel: luminance takes the red. */
+	switch (format) {
+	case GL_RGBA:
+		texel[0] = (unsigned char)red;
+		texel[1] = (unsigned char)green;
+		texel[2] = (unsigned char)blue;
+		texel[3] = (unsigned char)alpha;
+		break;
+	case GL_RGB:
+		texel[0] = (unsigned char)red;
+		texel[1] = (unsigned char)green;
+		texel[2] = (unsigned char)blue;
+		break;
+	case GL_LUMINANCE_ALPHA:
+		texel[0] = (unsigned char)red;
+		texel[1] = (unsigned char)alpha;
+		break;
+	case GL_ALPHA:
+		texel[0] = (unsigned char)alpha;
+		break;
+	default:
+		texel[0] = (unsigned char)red;
+		break;
+	}
 }

@@ -594,7 +594,23 @@ The VideoCore shader compiler (`src/drivers/gpu/videocore/compiler/`) lowers sca
 - **Sinking indirect block reads**: Before lowering, `sink_block_loads()` moves each `LOAD_UBO_INDIRECT` forward (bounded to 1,024 instructions per load) to immediately before its first reader (using the same operand, contiguous-run, and guard rules as analysis), loop or skippable-block boundary, discard, barrier, fence, or loop-variable `MOVE` redefining its offset. Keeping loads adjacent to their consumers shortens live ranges without altering immutable uniform reads.
 - **No register spilling**: The compiler does not spill registers to memory. A program whose live values still exceed the two-thread register window is refused with `E2BIG` instead of emitting invalid code; when the browser's fragment pipeline is refused, the browser falls back to CPU rendering for that group.
 
-## 10. Related Documents
+## 10. Workgroup Barriers in Loops
+
+The shared SPIR-V frontend (`src/drivers/gpu/compiler/`) lowers a loop to a do-while that every thread runs at least once, and a `BARRIER` waits once each time a thread passes it, whatever the predicates of its channels. Threads that run a loop around a barrier a different number of times would hang the GPU, so the frontend lowers a workgroup barrier in loops only when every thread is known to reach it equally often.
+
+- A barrier in one loop that every invocation enters is accepted as it is.
+- A barrier in a loop that some invocation might not enter (a nested loop, or a loop inside an `if`) is accepted when the value that every enclosing loop goes round by is computed only from inputs shared by the whole workgroup: constants, push constants, uniform blocks, the length of a storage buffer, the workgroup's number, and arithmetic on such values (`spirv-barrier.inc`). The check reads the finished IR and makes at most 32 passes over it.
+- Every other such barrier is refused (`ENOTSUP`, "workgroup barrier in a loop not every invocation enters"), as is a barrier after a `return`. No driver changes its code for barriers: they all use a hardware barrier.
+
+Some correct shaders are still refused:
+
+| Form | Why |
+| --- | --- |
+| A nested loop whose trip count comes from the contents of a read-only storage buffer, `gl_NumWorkGroups` or a `workgroupUniformLoad` | The IR does not say a buffer is read-only, and memory cannot be shown to be the same in every invocation |
+| A nested loop with an `if (...) continue;` of the invocation's own after the barrier | The loop's condition becomes `(p and c) or (p and not c)`, which the check does not see as `p` |
+| A barrier in a `do { if (...) break; ... } while (false)` inside a loop | The check does not see that "anything and false" is false |
+
+## 11. Related Documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Session management and graphical login](session-management.md)

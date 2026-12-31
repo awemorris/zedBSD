@@ -17,10 +17,13 @@
  * a failure waits 2 seconds, twice as long after every three in a row, at
  * most 16.  The PIN is offered from the start, so that a machine without a
  * keyboard (a tablet) can log in, and is turned off by five wrong PINs in a
- * row until the account's password or security key is accepted.  The PIN's
- * wrong tries are kept in a file of root's too (auth.c reads and writes it;
- * the text is made and read here), so that a restart, which anyone at the
- * login screen can cause, gives no new tries.
+ * row until the account's password or security key is accepted.  An account
+ * without a password is offered its recovery code in the password's place,
+ * and its PIN is left to passkey, which after five wrong ones looks at it
+ * again only after a wait.  The PIN's wrong tries are kept in a file of
+ * root's too (auth.c reads and writes it; the text is made and read here), so
+ * that a restart, which anyone at the login screen can cause, gives no new
+ * tries.
  *
  * A Secure PIN is checked by the machine's security chip, which may not
  * judge a try at all (it is gone, was cleared, refuses everybody, or did not
@@ -189,21 +192,27 @@ sessiond_policy_style(
 	if (match == 0)
 		return SESSIOND_STYLE_FIDO2;
 
+	/* The recovery code of an account without a password. */
+	match = strcmp(word, "recovery");
+	if (match == 0)
+		return SESSIOND_STYLE_RECOVERY;
+
 	/* No style. */
 	return -1;
 }
 
 /*
  * Tells why the PIN may not be tried at now_ms: "pin-off" after five wrong in
- * a row, "chip-gone" while the chip could not check it; NULL when it may.
+ * a row (of an account with a password; one without is passkey's to make
+ * wait), "chip-gone" while the chip could not check it; NULL when it may.
  */
 const char *
 sessiond_policy_pin_refusal(
 	const struct sessiond_count *count,
 	long long now_ms)
 {
-	/* Not after five wrong in a row. */
-	if (count->pin_wrong >= SESSIOND_PIN_TRIES)
+	/* Not after five wrong in a row, where a password turns it on again. */
+	if (!count->no_password && count->pin_wrong >= SESSIOND_PIN_TRIES)
 		return "pin-off";
 
 	/* Not while the chip could not check it: for a time, or until a new PIN. */
@@ -409,7 +418,8 @@ sessiond_policy_reason(
  * Writes the styles the account may use now ("password pin fido2"): those
  * passkey listed (comma-separated), without the PIN when it may not be tried
  * at now_ms.  With secure, the PIN is a Secure PIN and is written
- * "secure-pin".
+ * "secure-pin".  An account without a password has "recovery" first and no
+ * "password".
  */
 void
 sessiond_policy_styles(
@@ -437,12 +447,29 @@ sessiond_policy_styles(
 	out[0] = '\0';
 	separator = "";
 	cursor = copy;
+
+	/* The recovery code is the way in that is always there for an account without a password. */
+	if (count->no_password) {
+		length = strlen("recovery");
+		if (length < size) {
+			snprintf(out, size, "recovery");
+			used = length;
+			separator = " ";
+		}
+	}
+
 	word = sessiond_policy_word(&cursor, ',');
 	while (word != NULL) {
 		style = sessiond_policy_style(word);
 		allowed = 0;
 		if (style >= 0)
 			allowed = 1;
+
+		/* The recovery code is written above alone, and the password is never offered beside it. */
+		if (style == SESSIOND_STYLE_RECOVERY)
+			allowed = 0;
+		if (style == SESSIOND_STYLE_PASSWORD && count->no_password)
+			allowed = 0;
 		written = word;
 		if (style == SESSIOND_STYLE_PIN) {
 			refusal = sessiond_policy_pin_refusal(count, now_ms);

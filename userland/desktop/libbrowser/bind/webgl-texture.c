@@ -47,8 +47,8 @@ enum webgl_texture_operation {
 static int webgl_texture_run(struct webgl_call *call, vm_value *result);
 static void webgl_texture_left(int operation, vm_value *result);
 static int webgl_texture_answer(struct webgl_call *call, vm_value *result);
-static void webgl_texture_image_give(const struct webgl_call *call);
-static void webgl_texture_sub_image_give(const struct webgl_call *call);
+static int webgl_texture_image_give(struct webgl_call *call);
+static int webgl_texture_sub_image_give(struct webgl_call *call);
 static void webgl_texture_weigh(const struct webgl_call *call, GLenum target);
 static GLint webgl_texture_real(GLfloat real);
 
@@ -66,10 +66,10 @@ const struct webgl_method webgl_texture_methods[] = {
 	{ "getTexParameter", "ee", 0, WEBGL_OP_GET_TEX_PARAMETER, webgl_texture_run },
 	{ "isTexture", "C", 0, WEBGL_OP_IS_TEXTURE, webgl_texture_run },
 	{ "readPixels", "iiiieev", WEBGL_READS, WEBGL_OP_READ_PIXELS, webgl_texture_run },
-	{ "texImage2D", "eiiee!|eiiiiieev", 0, WEBGL_OP_TEX_IMAGE, webgl_texture_run },
+	{ "texImage2D", "eiieeM|eiiiiieev", 0, WEBGL_OP_TEX_IMAGE, webgl_texture_run },
 	{ "texParameterf", "eef", 0, WEBGL_OP_TEX_PARAMETER_F, webgl_texture_run },
 	{ "texParameteri", "eei", 0, WEBGL_OP_TEX_PARAMETER_I, webgl_texture_run },
-	{ "texSubImage2D", "eiiiee!|eiiiiieev", 0, WEBGL_OP_TEX_SUB_IMAGE, webgl_texture_run },
+	{ "texSubImage2D", "eiiieeM|eiiiiieev", 0, WEBGL_OP_TEX_SUB_IMAGE, webgl_texture_run },
 	{ NULL, NULL, 0, 0, NULL }
 };
 
@@ -144,7 +144,9 @@ webgl_texture_run(
 		webgl_read_pixels(context, argument[0].integer, argument[1].integer, argument[2].integer, argument[3].integer, argument[4].number, argument[5].number, (void *)argument[6].bytes.data, argument[6].bytes.count, argument[6].bytes.element);
 		break;
 	case WEBGL_OP_TEX_IMAGE:
-		webgl_texture_image_give(call);
+		status = webgl_texture_image_give(call);
+		if (status != 0)
+			return status;
 		break;
 	case WEBGL_OP_TEX_PARAMETER_F:
 		value = webgl_texture_real(argument[2].real);
@@ -154,7 +156,9 @@ webgl_texture_run(
 		webgl_tex_parameter(context, call->name, argument[0].number, argument[1].number, argument[2].integer);
 		break;
 	case WEBGL_OP_TEX_SUB_IMAGE:
-		webgl_texture_sub_image_give(call);
+		status = webgl_texture_sub_image_give(call);
+		if (status != 0)
+			return status;
 		break;
 	default:
 		break;
@@ -209,30 +213,50 @@ webgl_texture_answer(
 	return status;
 }
 
-/* texImage2D with the page's view, then the heap is told. */
-static void
+/* texImage2D with the page's view or its picture, then the heap is told. */
+static int
 webgl_texture_image_give(
-	const struct webgl_call *call)
+	struct webgl_call *call)
 {
 	const union webgl_argument *argument;
+	int status;
 
-	/* The nine arguments of the form with a view. */
+	/* The six arguments of the form with a picture, or the nine of the form with a view. */
 	argument = call->arguments;
-	webgl_tex_image_2d(call->context, argument[0].number, argument[1].integer, argument[2].integer, argument[3].integer, argument[4].integer, argument[5].integer, argument[6].number, argument[7].number, &argument[8].bytes);
+	if (call->form == 0U) {
+		status = bind_webgl_picture_upload(call, 0);
+		if (status != 0)
+			return status;
+	} else {
+		webgl_tex_image_2d(call->context, argument[0].number, argument[1].integer, argument[2].integer, argument[3].integer, argument[4].integer, argument[5].integer, argument[6].number, argument[7].number, &argument[8].bytes);
+	}
 	webgl_texture_weigh(call, argument[0].number);
+
+	/* Succeeded: the level was asked for. */
+	return 0;
 }
 
-/* texSubImage2D with the page's view, then the heap is told. */
-static void
+/* texSubImage2D with the page's view or its picture, then the heap is told. */
+static int
 webgl_texture_sub_image_give(
-	const struct webgl_call *call)
+	struct webgl_call *call)
 {
 	const union webgl_argument *argument;
+	int status;
 
-	/* The nine arguments of the form with a view. */
+	/* The seven arguments of the form with a picture, or the nine of the form with a view. */
 	argument = call->arguments;
-	webgl_tex_sub_image_2d(call->context, argument[0].number, argument[1].integer, argument[2].integer, argument[3].integer, argument[4].integer, argument[5].integer, argument[6].number, argument[7].number, &argument[8].bytes);
+	if (call->form == 0U) {
+		status = bind_webgl_picture_upload(call, 1);
+		if (status != 0)
+			return status;
+	} else {
+		webgl_tex_sub_image_2d(call->context, argument[0].number, argument[1].integer, argument[2].integer, argument[3].integer, argument[4].integer, argument[5].integer, argument[6].number, argument[7].number, &argument[8].bytes);
+	}
 	webgl_texture_weigh(call, argument[0].number);
+
+	/* Succeeded: the rectangle was asked for. */
+	return 0;
 }
 
 /* Tells the heap the bytes of the texture bound to a target, which may be a cube face.  The queries of a binding record no error. */

@@ -2630,8 +2630,8 @@ behaves like the desktop. sessiond starts it like this:
    | Request | Answer |
    | --- | --- |
    | `READY` | `GO` once nothing else holds the display |
-   | `STYLES name` | `STYLES password[ pin\|secure-pin][ fido2]`: the ways the account can log in now. A Secure PIN is told as `secure-pin` (its request is still `AUTH name pin`), and the PIN is left out while it may not be tried |
-   | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
+   | `STYLES name` | `STYLES password[ pin\|secure-pin][ fido2]`: the ways the account can log in now; an account without a password is told `STYLES recovery[ pin\|secure-pin][ fido2]`, its recovery code first and never the password. A Secure PIN is told as `secure-pin` (its request is still `AUTH name pin`), and the PIN is left out while it may not be tried |
+   | `AUTH name style`, then the secret on the next line (for `recovery`, the code) | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
    | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
@@ -2670,6 +2670,7 @@ from passkey's own ([the request](security.md#the-request)):
 | `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request`, and an enrolment's `chip-none`, `chip-unfit`, `changed-meanwhile` | the same word |
 | `internal` | `internal`; or none, when passkey ended by itself or is not there |
 | `pin-off` | `pin-off`; or none, when sessiond has turned the PIN off and does not ask passkey |
+| `pin-wait` | `pin-off`, of an account without a password: its PIN waits for its next try; told at once and not counted |
 
 A Secure PIN that the chip did not judge (`chip-gone`, `device` or `busy`) is
 not counted and is told without a delay
@@ -2701,7 +2702,9 @@ passkey uses the same routine as the console `login`
 
 After a wrong password, PIN or key the answer waits: 2 seconds, doubling after
 every three failures in a row, up to 16 seconds. Five wrong PINs in a row turn
-the PIN off until the next password or security key login. Every success and
+the PIN off until the next password or security key login; the PIN of an
+account without a password waits instead
+([Failure counts and delays](security.md#failure-counts-and-delays)). Every success and
 failure is logged to syslog, and no secret is ever written anywhere.
 
 ### Starting the session
@@ -2717,7 +2720,7 @@ signing in, and two others:
 
 | Request | Meaning |
 | --- | --- |
-| `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
+| `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN, security key or recovery code, as at login. The user is the session's, not a name the compositor sends. |
 | `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES` (`secure-pin` for a Secure PIN, unlocked with `UNLOCK pin`). |
 | `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
