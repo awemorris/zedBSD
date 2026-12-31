@@ -19,7 +19,9 @@
  * a stream (and the first after a seek or a lost page) are timed back from
  * the end their page's granule position gives, the rest go on by each
  * packet's length (an Opus packet's from its TOC byte, a Vorbis packet's
- * from its mode's block size, one frame of Theora).  Opus's pre-skip is
+ * from its mode's block size, one frame of Theora).  An Opus page that ends
+ * past that count has a hole before its end (a packet whose length cannot be
+ * told, or one left out), and the times go on past it.  Opus's pre-skip is
  * taken off its times; a Theora granule position is the key frame's number
  * shifted and the frames since it.
  *
@@ -194,6 +196,7 @@ static int keep_private(struct media_file *file, struct ogg_stream *stream);
 static int take_page(struct media_file *file, struct ogg_state *state, int headers);
 static int finish_packet(struct media_file *file, struct ogg_state *state, unsigned index, int headers);
 static void time_packets(struct ogg_state *state, unsigned index, unsigned first);
+static int64_t bridge_hole(const struct ogg_state *state, const struct ogg_stream *stream, int64_t start, int64_t total, int64_t *lengths, unsigned first);
 static int64_t packet_length(struct ogg_stream *stream, const unsigned char *data, size_t size);
 static int64_t vorbis_samples(struct ogg_stream *stream, const unsigned char *data, size_t size);
 static int64_t granule_end(const struct ogg_stream *stream, int64_t granule);
@@ -1490,8 +1493,8 @@ finish_packet(
 /*
  * Times the packets a page ended (from first in the queue): each one's
  * length in its stream's units, and its start going on from the packet
- * before; when that is not known, back from the end the page's granule
- * position gives.
+ * before, past a hole the page tells of; when that is not known, back from
+ * the end the page's granule position gives.
  */
 static void
 time_packets(
@@ -1522,7 +1525,7 @@ time_packets(
 	/* The start of the first: going on, else back from the page's end, else unknown (0). */
 	start = 0;
 	if (stream->next_granule != OGG_NO_GRANULE)
-		start = stream->next_granule;
+		start = bridge_hole(state, stream, stream->next_granule, total, lengths, first);
 	else if (state->page_granule != OGG_NO_GRANULE)
 		start = granule_end(stream, state->page_granule) - total;
 
@@ -1535,6 +1538,48 @@ time_packets(
 	/* The next packet goes on from there, when this page's times were known. */
 	if (stream->next_granule != OGG_NO_GRANULE || state->page_granule != OGG_NO_GRANULE)
 		stream->next_granule = start;
+}
+
+/*
+ * Finds the hole in an Opus stream that a page's granule position tells of:
+ * the samples between the end of the page's packets (total samples from
+ * start) and the granule position, when that is later.  They are given to
+ * the page's first packet whose length could not be told, else they come
+ * before the page's packets.  An earlier granule position is the trimming
+ * of the stream's end and moves nothing.  Returns where the page's first
+ * packet starts.
+ */
+static int64_t
+bridge_hole(
+	const struct ogg_state *state,
+	const struct ogg_stream *stream,
+	int64_t start,
+	int64_t total,
+	int64_t *lengths,
+	unsigned first)
+{
+	int64_t missing;
+	unsigned i;
+
+	/* Only Opus's packets tell their whole length by themselves. */
+	if (stream->kind != OGG_OPUS || state->page_granule == OGG_NO_GRANULE)
+		return start;
+
+	/* The packets reach the page's end, or past it. */
+	if (state->page_granule <= start + total)
+		return start;
+	missing = state->page_granule - (start + total);
+
+	/* The packet whose length could not be told takes the hole's place. */
+	for (i = first; i < state->queue_count; i++) {
+		if (lengths[i] == 0) {
+			lengths[i] = missing;
+			return start;
+		}
+	}
+
+	/* The hole comes before the page's packets. */
+	return start + missing;
 }
 
 /* Tells a packet's length in its stream's units: samples, or one frame of Theora. */
