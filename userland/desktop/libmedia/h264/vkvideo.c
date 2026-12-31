@@ -8,7 +8,8 @@
 /*
  * Native H.264 uses standard Vulkan Video admission, logical reference
  * marking and retained CPU display pictures.  An H.265 track is opened by
- * vkvideo-h265.c through the same operations: each decoder's first member
+ * vkvideo-h265.c, and a VP9 one by vkvideo-vp9.c where the Vulkan headers
+ * have VP9 decode, through the same operations: each decoder's first member
  * names its codec, and every operation on another codec's one goes there.
  */
 #include "userland/desktop/libmedia/media-private.h"
@@ -143,10 +144,14 @@ vkvideo_open(
 	unsigned index;
 	int error;
 
-	/* H.265 is vkvideo-h265.c's; another codec is a normal backend-selection refusal. */
+	/* H.265 is vkvideo-h265.c's and VP9 vkvideo-vp9.c's; another codec is a normal backend-selection refusal. */
 	*result = NULL;
 	if (track->codec == MEDIA_CODEC_HEVC)
 		return media_vkvideo_h265_ops.open(track, result);
+#if defined(VK_KHR_video_decode_vp9)
+	if (track->codec == MEDIA_CODEC_VP9)
+		return media_vkvideo_vp9_ops.open(track, result);
+#endif
 	if (track->codec != MEDIA_CODEC_H264)
 		return MEDIA_PROBLEM_FORMAT;
 	decoder = calloc(1U, sizeof(*decoder));
@@ -1053,5 +1058,9 @@ vkvideo_codec_ops(
 	memcpy(&codec, state, sizeof(codec));
 	if (codec == MEDIA_CODEC_HEVC)
 		return &media_vkvideo_h265_ops;
+#if defined(VK_KHR_video_decode_vp9)
+	if (codec == MEDIA_CODEC_VP9)
+		return &media_vkvideo_vp9_ops;
+#endif
 	return NULL;
 }
