@@ -165,6 +165,8 @@ static void settle_suggestions(struct fm_app *app);
 static void test_drops(struct fm_app *app);
 static void drop_one(struct fm_app *app, const char *source, const char *folder);
 static void test_start_paths(struct kl_text *text);
+static void gate_pass_window(int pass);
+static void test_drop_silent(struct fm_app *app);
 static void start_app(struct fm_app *app, struct kl_text *text, const char *start);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
@@ -253,6 +255,7 @@ main(
 	test_typed_moves(&app);
 	test_suggestions(&app);
 	test_drops(&app);
+	test_drop_silent(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -1771,6 +1774,82 @@ test_drops(
 	go_folder(app, test_fast);
 	settle(app);
 	fm_mounts_set(NULL, 0U);
+}
+
+/* Lets the window's own calls on the slow folder go on (and be counted) while the gate holds the others. */
+static void
+gate_pass_window(
+	int pass)
+{
+	pthread_mutex_lock(&gate_lock);
+	gate_window_passes = pass;
+	pthread_mutex_unlock(&gate_lock);
+}
+
+/*
+ * A drop from a folder that does not answer: what follows the drop is done
+ * away from the window, which asks the folder nothing while it waits.
+ */
+static void
+test_drop_silent(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char words[512];
+	char *paths[1];
+	struct fm_tab *tab;
+	int turn;
+
+	snprintf(source, sizeof(source), "%s/drop-s", gate_slow);
+	snprintf(here, sizeof(here), "%s/drop-silent", test_fast);
+	snprintf(made, sizeof(made), "%s/drop-s", here);
+	make_folder(here);
+	gate_open();
+	make_file(source);
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* The mounts untold, as for the desktop's icons: the operation learns the file systems itself.  The drop may ask. */
+	gate_close();
+	gate_pass_window(1);
+	paths[0] = source;
+	app->drop_operation = FM_TASK_MOVE;
+	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", here);
+	fm_drop_perform(app, paths, 1U);
+
+	/* The ticks that follow ask nothing of the folder, and the operation waits. */
+	gate_reset_calls();
+	for (turn = 0; turn < 5; turn++) {
+		tick(app, 200U);
+		usleep(20000U);
+	}
+	draw_window(app);
+	check("silent drop: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	check("silent drop: the operation waits", app->task_count == 1);
+	words[0] = '\0';
+	if (app->task_count == 1)
+		fm_task_text(app->tasks[0], words, sizeof(words));
+	check("silent drop: the row says what it does", strstr(words, "Moving") != NULL);
+
+	/* The window goes on elsewhere while it waits. */
+	go_folder(app, here);
+	settle(app);
+	tab = fm_ui_tab(app);
+	check("silent drop: another folder is listed meanwhile", tab->listed && tab->listing.count == 0U);
+
+	/* The folder answers, and the file arrives. */
+	gate_pass_window(0);
+	gate_open();
+	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+		tick(app, 1U);
+		usleep(2000U);
+	}
+	check("silent drop: the operation finished", app->task_count == 0);
+	check("silent drop: the file arrived", access(made, F_OK) == 0 && access(source, F_OK) != 0);
+	go_folder(app, test_fast);
+	settle(app);
 }
 
 /* Starts an app on a path, as files PATH does. */
