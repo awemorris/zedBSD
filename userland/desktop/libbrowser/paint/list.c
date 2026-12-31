@@ -4174,6 +4174,9 @@ list_clip_path(
 	struct list_area area;
 	layout_unit width;
 	layout_unit height;
+	float right;
+	float bottom;
+	int shaped;
 	int side;
 
 	/* The border box, which clip: rect() measures. */
@@ -4210,6 +4213,17 @@ list_clip_path(
 		walk->url_clips = 1;
 	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
+
+	/* A shape the group's mask draws has its edges there: the rectangle only holds the whole pixels of it (as the mask's does), so that no edge is thinned twice. */
+	shaped = box->svg_fo == NULL || !box->svg_fo->cover ? list_clip_shaped(walk, box) : 0;
+	if (shaped) {
+		right = ceilf(shape.x + shape.width);
+		bottom = ceilf(shape.y + shape.height);
+		shape.x = floorf(shape.x);
+		shape.y = floorf(shape.y);
+		shape.width = right - shape.x;
+		shape.height = bottom - shape.y;
+	}
 	list_clip_push(walk, &shape, box->x, box->y);
 
 	/* The clip is started. */
