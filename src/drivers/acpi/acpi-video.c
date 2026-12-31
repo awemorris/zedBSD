@@ -41,7 +41,7 @@
 #define VIDEO_KEY_BRIGHTNESSUP		225U
 
 /* The most outputs whose notifications are taken. */
-#define VIDEO_OUTPUT_MAX		8U
+#define VIDEO_OUTPUT_MAX		32U
 
 /* What the one input device of the keys can report. */
 static const struct input_capability video_capabilities[] = {

@@ -30,7 +30,7 @@
 #include <drivers/kapi/klog.h>
 
 /* The most nodes, handlers and events one case uses. */
-#define TEST_NODES	32U
+#define TEST_NODES 48U
 #define TEST_EVENTS	64U
 
 /* A fake namespace node: what it is and which names it holds. */
@@ -369,12 +369,12 @@ test_notifications(void)
 	check(event_count == 0U, "notifications: the other values press nothing");
 }
 
-/* Eight outputs are taken; the rest are left with one log line. */
+/* Thirty-two outputs are taken; the rest are left with one log line. */
 static void
 test_overflow(void)
 {
 	struct drv_acpi_node *adapter;
-	struct drv_acpi_node *outputs[10];
+	struct drv_acpi_node *outputs[34];
 	unsigned index;
 	unsigned taken;
 	int error;
@@ -382,18 +382,18 @@ test_overflow(void)
 	reset();
 	adapter = add_node(NULL, true);
 	adapter->has_dod = true;
-	for (index = 0U; index < 10U; index++)
+	for (index = 0U; index < 34U; index++)
 		outputs[index] = add_node(adapter, true);
 
 	error = drv_acpi_video_attach();
 	taken = 0U;
-	for (index = 0U; index < 10U; index++) {
+	for (index = 0U; index < 34U; index++) {
 		if (outputs[index]->handler != NULL)
 			taken++;
 	}
 
 	check(error == 0, "overflow: attach succeeds");
-	check(taken == 8U, "overflow: eight outputs are taken");
+	check(taken == 32U, "overflow: thirty-two outputs are taken");
 	check(log_lines == 1U, "overflow: one line for the rest");
 }
 
