@@ -205,6 +205,8 @@ static size_t software_group_end(const struct paint_list *list, size_t start, si
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
 static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
 static int software_group_works(const struct paint_item *group);
+static int software_page_picture(const struct paint_list *list, struct text_system *text, const struct paint_item *rect, size_t count, const struct paint_item *filtered, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
+static int software_mask_cover(const struct paint_list *list, struct text_system *text, size_t start, size_t mask_end, const struct paint_scroll *scroll, const struct paint_video_state *video, int left, int top, int width, int height, float *cover);
 static int software_group_single(const struct paint_list *list, size_t start, size_t end, uint32_t *color);
 static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
 static float software_mask_join(int composite, float layer, float under);
@@ -326,6 +328,7 @@ software_items(
 	const struct paint_clip *base)
 {
 	const struct paint_item *item;
+	const struct paint_item *closing;
 	struct paint_clips clips;
 	layout_unit item_scroll;
 	size_t index;
@@ -379,10 +382,17 @@ software_items(
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(item))
 				continue;
+
+			/* A group still open at last (the page drawn up to an item inside it) holds its last item too. */
 			end = software_group_end(list, index, last);
+			closing = wb_vector_at(&list->items, end);
+			if (closing->kind != PAINT_GROUP_END)
+				end = last;
 			if (paint_group_shows_layer(list, index, end, video))
 				continue;
 			only = paint_group_only_fades(item);
+			if (!only && memo == NULL)
+				only = paint_group_masks_backdrop(list, index, end);
 			if (only)
 				error = software_faded(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video, memo);
 			else
@@ -2230,6 +2240,65 @@ software_group_mask(
 }
 
 /*
+ * Multiplies cover (width by height pixels, from left, top of the target) by how much a masked group's mask covers each
+ * pixel: the group's mask items, the ones up to mask_end, drawn as software_group_colors draws them, moved so that left,
+ * top is the origin.
+ */
+static int
+software_mask_cover(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t mask_end,
+	const struct paint_scroll *scroll,
+	const struct paint_video_state *video,
+	int left,
+	int top,
+	int width,
+	int height,
+	float *cover)
+{
+	struct paint_video_state inner;
+	struct paint_scroll moved;
+	struct paint_list masks;
+	struct paint_item item;
+	layout_unit shift_x;
+	size_t index;
+	int error;
+
+	/* The mask's items, moved; a picture painted over the group's colors is not part of a mask drawn so. */
+	memset(&masks, 0, sizeof(masks));
+	wb_vector_init(&masks.items, sizeof(struct paint_item));
+	masks.budget = list->budget;
+	shift_x = layout_from_px((float)left);
+	error = 0;
+	for (index = start + 1U; index < mask_end && error == 0; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&list->items, index);
+		item.x -= shift_x;
+		if (item.kind == PAINT_GROUP)
+			item.map_x -= shift_x;
+		item.masking = 0;
+		item.color |= 0x00ffffffU;
+		error = wb_vector_push(&masks.items, &item);
+	}
+
+	/* Drawn and read as the group's own mask is. */
+	moved = *scroll;
+	moved.scroll_y += layout_from_px((float)top);
+	memset(&inner, 0, sizeof(inner));
+	if (video != NULL) {
+		inner.picture = video->picture;
+		inner.picture_context = video->picture_context;
+	}
+	if (error == 0)
+		error = software_group_mask(&masks, text, &moved, &inner, width, height, cover);
+	wb_vector_release(&masks.items);
+
+	/* Succeeded or failed: the error met. */
+	return error;
+}
+
+/*
  * Joins the coverage of a mask's layer onto that of the layers under it (under), by the layer's operator (enum
  * css_mask_composite).  https://drafts.csswg.org/css-masking-1/#the-mask-composite
  */
@@ -3704,6 +3773,9 @@ software_unmap(
  * Draws a group that only fades what it holds: its items are drawn over the
  * page as they are, and each pixel of the group's rectangle (cut to the clip)
  * then goes back toward what it was by what the opacity leaves of it.
+ *
+ * A group that only masks and fades what it holds around a backdrop filter is drawn so too: the filter reads the page
+ * under the group, and each pixel goes back by what the opacity and the mask leave of it.
  */
 static int
 software_faded(
@@ -3737,6 +3809,9 @@ software_faded(
 	int bottom;
 	int y;
 	int error;
+	size_t content;
+	float *cover;
+	float group_fade;
 
 	/* The whole pixels its rectangle touches, inside the clip and the target. */
 	group = wb_vector_at(&list->items, start);
@@ -3768,6 +3843,20 @@ software_faded(
 		memcpy(kept + (size_t)y * (size_t)width, pixel, (size_t)width * sizeof(*kept));
 	}
 
+	/* A masked group's mask is not drawn on the page: how much it covers each pixel is worked out apart. */
+	content = start + 1U;
+	cover = NULL;
+	if (group->masked) {
+		content = software_mask_end(list, start, end);
+		cover = malloc((size_t)width * (size_t)height * sizeof(*cover));
+		if (cover == NULL) {
+			free(kept);
+			return ENOMEM;
+		}
+		for (at = 0; at < (size_t)width * (size_t)height; at++)
+			cover[at] = 1.0f;
+	}
+
 	/* The items, drawn nowhere else. */
 	if (inside.pixel_left < left)
 		inside.pixel_left = left;
@@ -3777,10 +3866,13 @@ software_faded(
 		inside.pixel_right = right;
 	if (inside.pixel_bottom > bottom)
 		inside.pixel_bottom = bottom;
-	error = software_items(list, text, start + 1U, end, scroll, bitmap, video, memo, &inside);
+	error = software_items(list, text, content, end, scroll, bitmap, video, memo, &inside);
+	if (error == 0 && group->masked)
+		error = software_mask_cover(list, text, start, content, scroll, video, left, top, width, height, cover);
 
-	/* Each channel of each pixel, between the two by the opacity (in 65536ths). */
+	/* Each channel of each pixel, between the two by the opacity (in 65536ths) and the mask's cover. */
 	weight = (uint32_t)(group->fade * 65536.0f + 0.5f);
+	group_fade = group->faded ? group->fade : 1.0f;
 	count = (size_t)width * (size_t)height;
 	for (at = 0; error == 0 && at < count; at++) {
 		pixel = bitmap->pixels + ((size_t)top + at / (size_t)width) * (size_t)bitmap->width + (size_t)left + at % (size_t)width;
@@ -3788,11 +3880,14 @@ software_faded(
 		after = *pixel;
 		if (before == after)
 			continue;
+		if (group->masked)
+			weight = (uint32_t)(group_fade * cover[at] * 65536.0f + 0.5f);
 		mixed = 0;
 		for (shift = 0; shift < 32U; shift += 8U)
 			mixed |= ((((after >> shift) & 0xffU) * weight + ((before >> shift) & 0xffU) * (65536U - weight) + 32768U) >> 16) << shift;
 		*pixel = mixed;
 	}
+	free(cover);
 	free(kept);
 	if (error != 0)
 		return error;
@@ -4254,6 +4349,51 @@ paint_group_only_fades(
 	return group->faded && !works;
 }
 
+/* Tells whether a group only masks and fades what it holds and holds a backdrop filter. */
+int
+paint_group_masks_backdrop(
+	const struct paint_list *list,
+	size_t start,
+	size_t end)
+{
+	const struct paint_item *group;
+	const struct paint_item *item;
+	size_t index;
+	size_t mask_end;
+	int filter;
+	int draws;
+
+	/* Masked, and nothing else but a fade. */
+	group = wb_vector_at(&list->items, start);
+	if (!group->masked || group->transformed || group->blend != 0 || group->isolate)
+		return 0;
+	for (filter = 0; filter < group->filter_count; filter++) {
+		if (group->filters[filter].kind != CSS_FILTER_URL || group->filters[filter].program != NULL)
+			return 0;
+	}
+
+	/* A mask without a picture painted over the group's colors. */
+	mask_end = software_mask_end(list, start, end);
+	for (index = start + 1U; index < mask_end; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->masking == 2)
+			return 0;
+	}
+
+	/* A backdrop filter that draws among what it holds. */
+	for (index = mask_end; index < end; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind != PAINT_BACKDROP)
+			continue;
+		draws = paint_group_draws(item);
+		if (draws)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
 /* Tells whether a group does something else to what it holds than fading it. */
 static int
 software_group_works(
@@ -4457,6 +4597,54 @@ paint_software_backdrop(
 	struct paint_group_picture *out)
 {
 	const struct paint_item *item;
+
+	item = wb_vector_at(&list->items, at);
+	return software_page_picture(list, text, item, at, item, scroll, target_width, target_height, clip, video, out);
+}
+
+/*
+ * Draws the page up to and with a group (start to end) inside the group's whole rectangle (within the target) into an
+ * opaque picture of the rectangle cut to the clip, in the target's pixels.  A rectangle of no pixels gives a width of 0.
+ * The caller frees the pixels.
+ */
+int
+paint_software_page(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
+	const struct paint_item *group;
+
+	group = wb_vector_at(&list->items, start);
+	return software_page_picture(list, text, group, end + 1U, NULL, scroll, target_width, target_height, clip, video, out);
+}
+
+/*
+ * Draws the first count items of the page inside the whole rectangle of rect (within the target), and then the backdrop
+ * filter of filtered over it (NULL: none), into an opaque picture of the rectangle cut to the clip, in the target's
+ * pixels.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
+ */
+static int
+software_page_picture(
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_item *rect,
+	size_t count,
+	const struct paint_item *filtered,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
 	struct paint_video_state inner;
 	struct paint_bitmap target;
 	struct paint_clip region;
@@ -4472,16 +4660,15 @@ paint_software_backdrop(
 
 	/* Its rectangle in the target: the part cut to the clip it changes, and the whole that its filter reads. */
 	memset(out, 0, sizeof(*out));
-	item = wb_vector_at(&list->items, at);
-	item_scroll = paint_item_scroll(scroll, item);
+	item_scroll = paint_item_scroll(scroll, rect);
 	target.width = target_width;
 	target.height = target_height;
-	if (!software_region(&target, item, item_scroll, clip, &out->x, &out->y, &out->width, &out->height))
+	if (!software_region(&target, rect, item_scroll, clip, &out->x, &out->y, &out->width, &out->height))
 		return 0;
 	memset(&region, 0, sizeof(region));
 	region.right = (float)target_width;
 	region.bottom = (float)target_height;
-	if (!software_region(&target, item, item_scroll, &region, &read_x, &read_y, &read_width, &read_height)) {
+	if (!software_region(&target, rect, item_scroll, &region, &read_x, &read_y, &read_width, &read_height)) {
 		memset(out, 0, sizeof(*out));
 		return 0;
 	}
@@ -4510,9 +4697,9 @@ paint_software_backdrop(
 		inner.picture = video->picture;
 		inner.picture_context = video->picture_context;
 	}
-	error = software_items(list, text, 0, at, scroll, &target, &inner, NULL, &region);
-	if (error == 0)
-		error = software_backdrop(&target, item, item_scroll, clip);
+	error = software_items(list, text, 0, count, scroll, &target, &inner, NULL, &region);
+	if (error == 0 && filtered != NULL)
+		error = software_backdrop(&target, filtered, paint_item_scroll(scroll, filtered), clip);
 	if (error == 0) {
 		out->pixels = malloc((size_t)out->width * (size_t)out->height * sizeof(uint32_t));
 		if (out->pixels == NULL)
@@ -5955,8 +6142,10 @@ software_text(
 	int pixel_y;
 	int turned;
 	int painted;
+	int pixel;
 	int u;
 	int v;
+	int64_t pen;
 	layout_unit face_units;
 	size_t index;
 	int error;
@@ -5993,7 +6182,12 @@ software_text(
 
 	/* Each glyph's box first; the coverage bitmap is drawn only for a glyph that reaches the clip. */
 	for (index = 0; index < item->glyph_count; index++) {
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
+		/* A horizontal run's glyph is placed by its pen (on quarters of a pixel when the text system asks). */
+		pen = (int64_t)item->x + (int64_t)item->glyphs[index].x;
+		if (!item->vertical)
+			error = text_glyph_at(text, &item->font, item->glyphs[index].code_point, pen, 0, &glyph, &pixel);
+		else
+			error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0) {
 			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
 			if (error != 0)
@@ -6021,7 +6215,7 @@ software_text(
 			/* The pen runs down from the run's start, rounded once as a horizontal run's is. */
 			origin_y = software_floor_int(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->glyphs[index].x) + 0.5f) + glyph.left;
 		} else {
-			origin_x = software_floor_int(software_units_to_px((int64_t)item->x + (int64_t)item->glyphs[index].x) + 0.5f) + glyph.left;
+			origin_x = pixel + glyph.left;
 			origin_y = baseline - glyph.top;
 		}
 
@@ -6038,7 +6232,10 @@ software_text(
 			continue;
 
 		/* The glyph reaches the clip: its coverage bitmap. */
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		if (!item->vertical)
+			error = text_glyph_at(text, &item->font, item->glyphs[index].code_point, pen, 1, &glyph, &pixel);
+		else
+			error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
 		if (error != 0) {
 			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
 			if (error != 0)

@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WEBGL_lose_context and webglcontextlost: the extension's name and object,
+  the loss of one context of two, the errors after it, the answers of a lost
+  context, the event of an element's and of an OffscreenCanvas's context,
+  restoreContext and webglcontextrestored, and WebGLContextEvent made by
+  new.  Prints WEBGL PASS / WEBGL FAIL, and
+  WEBGL DONE.  With #hidden in the address the page checks that there is no
+  WebGL at all.
+-->
+<html><head><style>body { margin: 0; } canvas { display: block; }</style></head><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function placed() {
+  var canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 16;
+  document.body.appendChild(canvas);
+  return canvas;
+}
+
+function thrown(run) {
+  try {
+    run();
+  } catch (error) {
+    return error.name;
+  }
+  return 'nothing';
+}
+
+function later() {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, 100);
+  });
+}
+
+// The events a target was given.
+function heard(target) {
+  var events = [];
+  target.addEventListener('webglcontextlost', function (event) {
+    events.push({ event: event, target: event.target, current: event.currentTarget });
+  });
+  return events;
+}
+
+// The webglcontextlost listener that cancels, and counts both events.
+function restoring(target) {
+  var seen = { lost: 0, restored: [] };
+  target.addEventListener('webglcontextlost', function (event) {
+    seen.lost++;
+    event.preventDefault();
+  });
+  target.addEventListener('webglcontextrestored', function (event) {
+    seen.restored.push({ event: event, target: event.target, lost: target.getContext('webgl').isContextLost() });
+  });
+  return seen;
+}
+
+function error(gl) {
+  return gl.getError();
+}
+
+function read(gl) {
+  var pixel = new Uint8Array(4);
+  gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  return Array.prototype.join.call(pixel, ',');
+}
+
+async function run() {
+  var canvas = placed();
+  var other = placed();
+  var gl = canvas.getContext('webgl');
+  var second = other.getContext('webgl');
+  var events = heard(canvas);
+  var others = heard(other);
+  var bubbled = heard(document.body);
+
+  group = 'names';
+  check('list', function () {
+    var names = gl.getSupportedExtensions();
+    return names.join(',') === 'WEBGL_lose_context' || names.join(',');
+  });
+  check('new array', function () {
+    var names = gl.getSupportedExtensions();
+    names.push('x');
+    return gl.getSupportedExtensions() !== names && gl.getSupportedExtensions().length === 1;
+  });
+
+  group = 'extension';
+  var extension = gl.getExtension('WEBGL_lose_context');
+  check('object', function () { return extension !== null && typeof extension === 'object'; });
+  check('same', function () { return gl.getExtension('WEBGL_lose_context') === extension; });
+  check('case', function () { return gl.getExtension('webgl_LOSE_context') === extension; });
+  check('unknown', function () {
+    return gl.getExtension('WEBGL_lose') === null && gl.getExtension('OES_nothing') === null && gl.getExtension('') === null &&
+      gl.getExtension('WEBGL_lose_context\0') === null;
+  });
+  check('per context', function () { return second.getExtension('WEBGL_lose_context') !== extension; });
+  check('string', function () { return Object.prototype.toString.call(extension) === '[object WebGLLoseContext]' || Object.prototype.toString.call(extension); });
+  check('no interface', function () { return !('WebGLLoseContext' in window) && !('WEBGL_lose_context' in window); });
+  check('methods', function () {
+    return typeof extension.loseContext === 'function' && typeof extension.restoreContext === 'function' &&
+      extension.loseContext.length === 0 && extension.loseContext.name === 'loseContext';
+  });
+  check('receiver', function () {
+    return thrown(function () { extension.loseContext.call({}); }) === 'TypeError' &&
+      thrown(function () { extension.loseContext.call(gl); }) === 'TypeError' &&
+      thrown(function () { extension.restoreContext.call(null); }) === 'TypeError';
+  });
+  check('restore while live', function () {
+    extension.restoreContext();
+    return gl.getError() === gl.INVALID_OPERATION && gl.getError() === gl.NO_ERROR && !gl.isContextLost();
+  });
+
+  var buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+
+  group = 'one';
+  extension.loseContext();
+  var immediate = events.length;
+  check('lost at once', function () { return gl.isContextLost() === true; });
+  check('other kept', function () { return second.isContextLost() === false; });
+  check('not synchronous', function () { return immediate === 0; });
+  check('other draws', function () {
+    second.clearColor(0, 1, 0, 1);
+    second.clear(second.COLOR_BUFFER_BIT);
+    return read(second) === '0,255,0,255' || read(second);
+  });
+
+  group = 'errors';
+  check('context lost once', function () {
+    var first = gl.getError();
+    var next = gl.getError();
+    return (first === gl.CONTEXT_LOST_WEBGL && next === gl.NO_ERROR) || first + ' ' + next;
+  });
+  check('lose again', function () {
+    extension.loseContext();
+    var first = gl.getError();
+    var next = gl.getError();
+    return (first === gl.INVALID_OPERATION && next === gl.NO_ERROR) || first + ' ' + next;
+  });
+  check('restore', function () {
+    extension.restoreContext();
+    return gl.getError() === gl.INVALID_OPERATION && gl.getError() === gl.NO_ERROR && gl.isContextLost();
+  });
+
+  group = 'lost';
+  check('no extension', function () {
+    return gl.getExtension('WEBGL_lose_context') === null && gl.getSupportedExtensions() === null;
+  });
+  check('objects made', function () {
+    var made = gl.createBuffer();
+    var texture = gl.createTexture();
+    var framebuffer = gl.createFramebuffer();
+    var renderbuffer = gl.createRenderbuffer();
+    var program = gl.createProgram();
+    var shader = gl.createShader(gl.VERTEX_SHADER);
+    return made !== null && texture !== null && framebuffer !== null && renderbuffer !== null && program !== null && shader !== null &&
+      gl.isBuffer(made) === false && gl.isBuffer(buffer) === false && gl.isProgram(program) === false;
+  });
+  check('values', function () {
+    return gl.getParameter(gl.VIEWPORT) === null && gl.getContextAttributes() === null &&
+      gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.HIGH_FLOAT) === null && gl.getAttribLocation(gl.createProgram(), 'place') === -1 &&
+      gl.getVertexAttribOffset(0, gl.VERTEX_ATTRIB_ARRAY_POINTER) === 0 && gl.getSupportedExtensions() === null;
+  });
+  check('framebuffer', function () { return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_UNSUPPORTED; });
+  check('silent', function () {
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return gl.getError() === gl.NO_ERROR;
+  });
+
+  await later();
+  await later();
+
+  group = 'event';
+  check('once', function () { return events.length === 1 || events.length; });
+  check('other none', function () { return others.length === 0 && bubbled.length === 0; });
+  check('shape', function () {
+    var event = events[0].event;
+    return (event.type === 'webglcontextlost' && event.bubbles === false && event.cancelable === true && event.isTrusted === true &&
+      event.statusMessage === '') || [event.type, event.bubbles, event.cancelable, event.isTrusted, event.statusMessage].join(' ');
+  });
+  check('interface', function () {
+    var event = events[0].event;
+    return event instanceof WebGLContextEvent && event instanceof Event && Object.prototype.toString.call(event) === '[object WebGLContextEvent]';
+  });
+  check('target', function () { return events[0].target === canvas && events[0].current === canvas; });
+  check('no second', function () {
+    extension.loseContext();
+    return true;
+  });
+  await later();
+  check('still once', function () { return events.length === 1 || events.length; });
+
+  group = 'offscreen';
+  var offscreen = new OffscreenCanvas(8, 8);
+  var third = offscreen.getContext('webgl');
+  var offscreened = heard(offscreen);
+  third.getExtension('WEBGL_lose_context').loseContext();
+  check('lost', function () { return third.isContextLost() === true && offscreened.length === 0; });
+  await later();
+  check('event', function () {
+    return (offscreened.length === 1 && offscreened[0].target === offscreen && offscreened[0].event.type === 'webglcontextlost') || offscreened.length;
+  });
+
+  group = 'two';
+  second.getExtension('WEBGL_lose_context').loseContext();
+  await later();
+  check('both told', function () { return others.length === 1 && events.length === 1; });
+
+  group = 'declined';
+  var declined = placed();
+  var ignoring = declined.getContext('webgl');
+  var loser = ignoring.getExtension('WEBGL_lose_context');
+  var restored = 0;
+  declined.addEventListener('webglcontextrestored', function () { restored++; });
+  loser.loseContext();
+  await later();
+  check('after delivery', function () {
+    ignoring.getError();
+    loser.restoreContext();
+    return error(ignoring) === ignoring.INVALID_OPERATION && ignoring.isContextLost();
+  });
+  await later();
+  check('stays lost', function () { return restored === 0 && ignoring.isContextLost(); });
+
+  group = 'restore';
+  var fourth = placed();
+  var seen = restoring(fourth);
+  var again = fourth.getContext('webgl', { antialias: false, preserveDrawingBuffer: true });
+  var attributes = JSON.stringify(again.getContextAttributes());
+  var lose = again.getExtension('WEBGL_lose_context');
+  var before = {
+    buffer: again.createBuffer(),
+    texture: again.createTexture(),
+    framebuffer: again.createFramebuffer(),
+    renderbuffer: again.createRenderbuffer(),
+    program: again.createProgram(),
+    shader: again.createShader(again.FRAGMENT_SHADER)
+  };
+  again.bindBuffer(again.ARRAY_BUFFER, before.buffer);
+  again.clearColor(1, 0, 0, 1);
+  again.clear(again.COLOR_BUFFER_BIT);
+  again.viewport(1, 2, 3, 4);
+  lose.loseContext();
+  await later();
+  fourth.width = 24;
+  fourth.height = 12;
+  check('asked', function () {
+    again.getError();
+    lose.restoreContext();
+    lose.restoreContext();
+    var first = error(again);
+    return (first === again.NO_ERROR && again.isContextLost()) || first + ' ' + again.isContextLost();
+  });
+  check('not synchronous', function () { return seen.restored.length === 0; });
+  await later();
+  await later();
+  check('told once', function () { return (seen.lost === 1 && seen.restored.length === 1) || seen.lost + ' ' + seen.restored.length; });
+  check('event', function () {
+    var told = seen.restored[0];
+    var event = told.event;
+    return (event instanceof WebGLContextEvent && event.cancelable === false && event.bubbles === false && event.statusMessage === '' &&
+      told.target === fourth && told.lost === false) || [event.cancelable, event.statusMessage, told.lost].join(' ');
+  });
+  check('same context', function () { return fourth.getContext('webgl') === again && !again.isContextLost(); });
+  check('no error', function () { return error(again) === again.NO_ERROR; });
+  check('state', function () {
+    var viewport = Array.prototype.join.call(again.getParameter(again.VIEWPORT), ',');
+    var colour = Array.prototype.join.call(again.getParameter(again.COLOR_CLEAR_VALUE), ',');
+    return (again.getParameter(again.ARRAY_BUFFER_BINDING) === null && viewport === '0,0,24,12' && colour === '0,0,0,0') ||
+      viewport + ' ' + colour;
+  });
+  check('buffer', function () {
+    return (again.drawingBufferWidth === 24 && again.drawingBufferHeight === 12 && read(again) === '0,0,0,0') || read(again);
+  });
+  check('attributes', function () { return JSON.stringify(again.getContextAttributes()) === attributes; });
+  check('old objects refused', function () {
+    var answers = [];
+    again.bindBuffer(again.ARRAY_BUFFER, before.buffer);
+    answers.push(error(again));
+    again.bindTexture(again.TEXTURE_2D, before.texture);
+    answers.push(error(again));
+    again.bindFramebuffer(again.FRAMEBUFFER, before.framebuffer);
+    answers.push(error(again));
+    again.bindRenderbuffer(again.RENDERBUFFER, before.renderbuffer);
+    answers.push(error(again));
+    again.useProgram(before.program);
+    answers.push(error(again));
+    again.compileShader(before.shader);
+    answers.push(error(again));
+    return answers.every(function (code) { return code === again.INVALID_OPERATION; }) || answers.join(' ');
+  });
+  check('old objects are not', function () {
+    return again.isBuffer(before.buffer) === false && again.isTexture(before.texture) === false &&
+      again.isFramebuffer(before.framebuffer) === false && again.isRenderbuffer(before.renderbuffer) === false &&
+      again.isProgram(before.program) === false && again.isShader(before.shader) === false;
+  });
+  check('old objects deleted', function () {
+    again.deleteBuffer(before.buffer);
+    again.deleteTexture(before.texture);
+    again.deleteFramebuffer(before.framebuffer);
+    again.deleteRenderbuffer(before.renderbuffer);
+    again.deleteProgram(before.program);
+    again.deleteShader(before.shader);
+    var first = error(again);
+    return first === again.NO_ERROR || first;
+  });
+  check('same extension', function () { return again.getExtension('WEBGL_lose_context') === lose; });
+  check('draws', function () {
+    var made = again.createBuffer();
+    again.bindBuffer(again.ARRAY_BUFFER, made);
+    again.clearColor(0, 0, 1, 1);
+    again.clear(again.COLOR_BUFFER_BIT);
+    return (again.isBuffer(made) && read(again) === '0,0,255,255' && error(again) === again.NO_ERROR) || read(again);
+  });
+  check('live again', function () {
+    lose.restoreContext();
+    return error(again) === again.INVALID_OPERATION;
+  });
+
+  group = 'twice';
+  lose.loseContext();
+  check('lost again', function () { return again.isContextLost() && error(again) === again.CONTEXT_LOST_WEBGL; });
+  await later();
+  lose.restoreContext();
+  await later();
+  await later();
+  check('restored again', function () {
+    return (!again.isContextLost() && seen.lost === 2 && seen.restored.length === 2) || seen.lost + ' ' + seen.restored.length;
+  });
+
+  group = 'handler';
+  var fifth = new OffscreenCanvas(8, 8);
+  var inside = fifth.getContext('webgl');
+  var asker = inside.getExtension('WEBGL_lose_context');
+  var given = [];
+  var asked = null;
+  fifth.addEventListener('webglcontextlost', function (event) {
+    event.preventDefault();
+    asker.restoreContext();
+    asked = inside.getError() + ' ' + inside.isContextLost();
+  });
+  fifth.addEventListener('webglcontextrestored', function (event) { given.push(event.target); });
+  asker.loseContext();
+  await later();
+  await later();
+  await later();
+  check('restored from the handler', function () {
+    return (asked === (inside.CONTEXT_LOST_WEBGL + ' true') && given.length === 1 && given[0] === fifth && !inside.isContextLost()) ||
+      asked + ' ' + given.length + ' ' + inside.isContextLost();
+  });
+
+  group = 'deaf';
+  var sixth = placed();
+  var deaf = sixth.getContext('webgl');
+  var giver = deaf.getExtension('WEBGL_lose_context');
+  var back = 0;
+  sixth.addEventListener('webglcontextlost', function () { giver.restoreContext(); });
+  sixth.addEventListener('webglcontextrestored', function () { back++; });
+  giver.loseContext();
+  await later();
+  await later();
+  check('not restored', function () { return back === 0 && deaf.isContextLost(); });
+
+  group = 'constructor';
+  check('given', function () {
+    var event = new WebGLContextEvent('webglcontextrestored', { statusMessage: 'message', bubbles: true, cancelable: true });
+    return event.type === 'webglcontextrestored' && event.statusMessage === 'message' && event.bubbles && event.cancelable && !event.isTrusted;
+  });
+  check('defaults', function () {
+    var event = new WebGLContextEvent('x');
+    return event.statusMessage === '' && !event.bubbles && !event.cancelable;
+  });
+  check('needs type', function () { return thrown(function () { new WebGLContextEvent(); }) === 'TypeError'; });
+
+  console.log('WEBGL DONE');
+}
+
+if (location.hash === '#hidden') {
+  group = 'hidden';
+  check('no interface', function () { return typeof window.WebGLContextEvent === 'undefined' && !('WebGLContextEvent' in window); });
+  check('no context', function () { return placed().getContext('webgl') === null; });
+  console.log('WEBGL DONE');
+} else {
+  run();
+}
+</script>
+</body></html>

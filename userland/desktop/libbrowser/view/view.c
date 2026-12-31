@@ -8872,6 +8872,7 @@ view_make_page(
 		page_destroy(made);
 		return error;
 	}
+	made->view_top = 1;
 
 	/* A view that is not seen makes its pages hidden from their first script. */
 	if (view->hidden)

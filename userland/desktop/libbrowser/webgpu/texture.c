@@ -25,6 +25,7 @@ static int webgpu_texture_3d_check(const struct webgpu_texture_shape *shape, con
 static int webgpu_texture_blocks_check(const struct webgpu_texture_shape *shape, char *text, size_t room);
 static int webgpu_texture_multisample_check(const struct webgpu_texture_shape *shape, uint32_t features, char *text, size_t room);
 static int webgpu_texture_usage_check(const struct webgpu_texture_shape *shape, uint32_t features, char *text, size_t room);
+static int webgpu_texture_transient_check(const struct webgpu_texture_shape *shape, char *text, size_t room);
 static int webgpu_texture_view_formats_check(const struct webgpu_texture_shape *shape, uint32_t features, char *text, size_t room);
 static void webgpu_view_defaults(const struct webgpu_texture_shape *texture, struct webgpu_view_shape *view);
 static enum webgpu_format webgpu_aspect_format(enum webgpu_format format, enum webgpu_aspect aspect);
@@ -655,6 +656,7 @@ webgpu_texture_usage_check(
 {
 	const struct webgpu_format_info *info;
 	uint32_t abilities;
+	int error;
 
 	/* Finds what the format can do on the device. */
 	info = webgpu_format_info(shape->format);
@@ -669,6 +671,53 @@ webgpu_texture_usage_check(
 	/* Storing needs a format that can be stored into. */
 	if ((shape->usage & WEBGPU_TEXTURE_STORAGE_BINDING) != 0 && (abilities & WEBGPU_CAN_STORE) == 0) {
 		snprintf(text, room, "the format %s cannot be a STORAGE_BINDING", info->name);
+		return EINVAL;
+	}
+
+	/* A transient attachment has rules of its own. */
+	if ((shape->usage & WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT) != 0) {
+		error = webgpu_texture_transient_check(shape, text, room);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Checks a transient attachment: only drawn into, one 2d level and layer, viewed in its own format. */
+static int
+webgpu_texture_transient_check(
+	const struct webgpu_texture_shape *shape,
+	char *text,
+	size_t room)
+{
+	/* The usage is exactly the two bits. */
+	if (shape->usage != (WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT | WEBGPU_TEXTURE_RENDER_ATTACHMENT)) {
+		snprintf(text, room, "usage (0x%x) with TRANSIENT_ATTACHMENT must be TRANSIENT_ATTACHMENT | RENDER_ATTACHMENT",
+			 shape->usage);
+		return EINVAL;
+	}
+
+	/* It is viewed in no other format. */
+	if (shape->view_format_count != 0) {
+		snprintf(text, room, "a TRANSIENT_ATTACHMENT texture cannot have viewFormats");
+		return EINVAL;
+	}
+
+	/* One 2d image. */
+	if (shape->dimension != WEBGPU_DIMENSION_2D) {
+		snprintf(text, room, "a TRANSIENT_ATTACHMENT texture is 2d");
+		return EINVAL;
+	}
+
+	if (shape->levels != 1) {
+		snprintf(text, room, "a TRANSIENT_ATTACHMENT texture cannot have a mipLevelCount of %u", shape->levels);
+		return EINVAL;
+	}
+
+	if (shape->size.layers != 1) {
+		snprintf(text, room, "a TRANSIENT_ATTACHMENT texture cannot have %u layers", shape->size.layers);
 		return EINVAL;
 	}
 
@@ -712,6 +761,13 @@ webgpu_texture_view_formats_check(
 		views = webgpu_format_views(shape->format, view);
 		if (!views) {
 			snprintf(text, room, "viewFormats has %s, which differs from the texture's %s by more than -srgb",
+				 view_info->name, info->name);
+			return EINVAL;
+		}
+
+		/* A compatibility device views a texture in its own format only. */
+		if (view != shape->format && (features & WEBGPU_FEATURE_CORE) == 0) {
+			snprintf(text, room, "viewFormats has %s, which differs from the texture's %s without the core feature",
 				 view_info->name, info->name);
 			return EINVAL;
 		}
@@ -989,6 +1045,13 @@ webgpu_view_usage_check(
 	/* Only usages the texture has. */
 	if ((view->usage & ~texture->usage) != 0) {
 		snprintf(text, room, "the view usage (0x%x) has bits the texture's usage (0x%x) lacks", view->usage, texture->usage);
+		return EINVAL;
+	}
+
+	/* A transient attachment is viewed with all of its usage. */
+	if ((texture->usage & WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT) != 0 && view->usage != texture->usage) {
+		snprintf(text, room, "the view usage (0x%x) of a TRANSIENT_ATTACHMENT texture must be its usage (0x%x)", view->usage,
+			 texture->usage);
 		return EINVAL;
 	}
 

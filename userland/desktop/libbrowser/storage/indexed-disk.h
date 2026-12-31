@@ -8,14 +8,15 @@
 /*
  * The bytes of the IndexedDB records on disk: the header every record has,
  * the leaf D (items in the order of their keys) and the value V (the bytes
- * of a large value, in parts).  All integers are little-endian.  The log
- * records L use the header described here; their bodies are those of
- * storage/indexed-log.h.
+ * of a large value, in parts).  All integers are little-endian.  The other
+ * records use the header described here; their bodies are those of
+ * storage/indexed-log.h (L), storage/indexed-catalogue.h (C) and
+ * storage/indexed-manifest.h (M).
  *
  * The header, 32 bytes, the same in every version:
  *
  *	0	"KLIDB\r\n" and a zero, 8 bytes
- *	8	kind, 4 bytes: 'D', 'V' or 'L' ('C' and 'M' belong to records not written here)
+ *	8	kind, 4 bytes: 'D', 'V', 'L', 'C' or 'M'
  *	12	version, 4 bytes: each kind has its own, all 1
  *	16	length of the body, 8 bytes, the header not counted
  *	24	checksum, 8 bytes: the 64-bit FNV-1a of the whole record with this field zero
@@ -76,13 +77,17 @@
 #define WB_IDB_RECORD_HEADER	32U
 
 /* The kinds of record written by the engine, the values of their letters. */
+#define WB_IDB_RECORD_CATALOGUE	0x43U	/* 'C' */
 #define WB_IDB_RECORD_LEAF	0x44U	/* 'D' */
 #define WB_IDB_RECORD_LOG	0x4cU	/* 'L' */
+#define WB_IDB_RECORD_MANIFEST	0x4dU	/* 'M' */
 #define WB_IDB_RECORD_VALUE	0x56U	/* 'V' */
 
 /* The version of each kind that this engine writes and reads. */
+#define WB_IDB_RECORD_CATALOGUE_VERSION	1U
 #define WB_IDB_RECORD_LEAF_VERSION	1U
 #define WB_IDB_RECORD_LOG_VERSION	1U
+#define WB_IDB_RECORD_MANIFEST_VERSION	1U
 #define WB_IDB_RECORD_VALUE_VERSION	1U
 
 /* A key is written whole every this many items of a leaf. */
@@ -95,7 +100,7 @@
 #define WB_IDB_PAYLOAD_INSIDE_MAX	(32U * 1024U)
 
 /* The trees a leaf can belong to. */
-enum wb_idb_tree {
+enum wb_idb_tree_kind {
 	WB_IDB_TREE_DATA,
 	WB_IDB_TREE_BACK,
 	WB_IDB_TREE_INDEX
