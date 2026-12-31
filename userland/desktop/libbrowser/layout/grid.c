@@ -4874,6 +4874,15 @@ grid_column_item_contribution(
 	    item->padding[CSS_RIGHT] + item->border[CSS_RIGHT]);
 	margins = grid_clamp_unit((int64_t)item->margin[CSS_LEFT] + item->margin[CSS_RIGHT]);
 
+	/* A picture with a limit of its own size is as wide as it is by itself, whatever its rows are. */
+	if (item->replaced && !layout_replaced_fills(item) && !css_length_relative(&item->style->width) && !css_length_relative(&item->style->max_width) &&
+	    (layout_length_keyword(&item->style->min_width) || layout_length_keyword(&item->style->max_width) ||
+	    layout_length_keyword(&item->style->min_height) || layout_length_keyword(&item->style->max_height))) {
+		layout_replaced_size(item, LAYOUT_MEASURE_ROOM, LAYOUT_MEASURE_ROOM, 0, 0);
+		*outer = grid_clamp_unit((int64_t)item->width + frame + margins);
+		return 0;
+	}
+
 	/* A width the fixed rows and the ratio give (floored by min-content when automatic minimum applies). */
 	if (kind != GRID_CONTRIBUTION_MINIMUM &&
 	    grid_ratio_width(tree, item->parent, item_rows, grid_item, grid_fixed_row_gap(tree, item->parent), &ratio_width)) {
