@@ -432,6 +432,7 @@ rf_changes_begin_empty(
 	/* What the older one had sent of the server's file is the new one's too. */
 	if (error == 0 && before != NULL && before->edit->sending != 0) {
 		made->edit->sending = 1;
+		made->restore_size = before->restore_size;
 		error = rf_edits_save(changes->options.edits, made->edit);
 	}
 
@@ -987,6 +988,7 @@ change_new(
 	made->node = node;
 	made->descriptor = -1;
 	made->due_ms = rf_change_now_ms();
+	made->restore_size = CHANGE_UNKNOWN;
 
 	/* Succeeded: the change is the caller's. */
 	return made;

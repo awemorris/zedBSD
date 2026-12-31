@@ -62,21 +62,10 @@ void __real_vkCmdFillBuffer(VkCommandBuffer command, VkBuffer buffer, VkDeviceSi
 void __wrap_vkCmdFillBuffer(VkCommandBuffer command, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, uint32_t data);
 
 static void page_wake(void *context);
-static struct webgpu_run *page_open(const char *origin);
-static int page_next(struct webgpu_run *run, struct webgpu_event *event);
 static int page_wait(struct webgpu_run *run, enum webgpu_reply_kind kind, uint64_t token, enum webgpu_error *error);
-static void page_adapter(struct webgpu_run *run);
-static struct webgpu_device *page_device(struct webgpu_run *run, uint64_t token);
-static void page_release(struct webgpu_run *run, struct webgpu_object *object);
-static void page_buffer(struct webgpu_run *run, struct webgpu_client_buffer *buffer, struct webgpu_device *device, uint64_t token, uint64_t size, uint32_t usage);
 static void page_write(struct webgpu_run *run, struct webgpu_client_buffer *buffer, struct webgpu_device *device, uint64_t offset, uint64_t size, uint32_t seed);
-static void page_write_copy(struct webgpu_run *run, struct webgpu_client_buffer *buffer, struct webgpu_device *device, uint64_t offset, const uint8_t *source, uint64_t size);
-static uint64_t page_done(struct webgpu_run *run, struct webgpu_device *device);
 static void page_scope(struct webgpu_run *run, struct webgpu_device *device, int pop);
 static uint64_t page_map_ask(struct webgpu_run *run, struct webgpu_client_buffer *buffer);
-static const uint8_t *page_map(struct webgpu_run *run, struct webgpu_client_buffer *buffer);
-static void page_unmap(struct webgpu_run *run, struct webgpu_client_buffer *buffer);
-static void page_end(struct webgpu_run *run);
 static void ignore_abort(void *context, uint64_t promise);
 static void ignore_detach(void *context, struct webgpu_client_buffer *buffer, uint64_t offset, uint64_t size, void *address);
 static void pattern(uint8_t *bytes, uint64_t size, uint32_t seed);
@@ -153,7 +142,7 @@ page_wake(
 }
 
 /* Opens a run for a site, forced so that any GPU serves. */
-static struct webgpu_run *
+struct webgpu_run *
 page_open(
 	const char *origin)
 {
@@ -174,7 +163,7 @@ page_open(
 }
 
 /* Takes the next event, waiting for wakes; 0 when none comes. */
-static int
+int
 page_next(
 	struct webgpu_run *run,
 	struct webgpu_event *event)
@@ -236,7 +225,7 @@ page_wait(
 }
 
 /* requestAdapter, and its answer. */
-static void
+void
 page_adapter(
 	struct webgpu_run *run)
 {
@@ -256,7 +245,7 @@ page_adapter(
 }
 
 /* requestDevice of a token, and its answer. */
-static struct webgpu_device *
+struct webgpu_device *
 page_device(
 	struct webgpu_run *run,
 	uint64_t token)
@@ -284,7 +273,7 @@ page_device(
 }
 
 /* Lets the page's hold of a handle go. */
-static void
+void
 page_release(
 	struct webgpu_run *run,
 	struct webgpu_object *object)
@@ -293,7 +282,7 @@ page_release(
 }
 
 /* createBuffer. */
-static void
+void
 page_buffer(
 	struct webgpu_run *run,
 	struct webgpu_client_buffer *buffer,
@@ -337,7 +326,7 @@ page_write(
 }
 
 /* writeBuffer of a copy of some bytes, which the command takes over. */
-static void
+void
 page_write_copy(
 	struct webgpu_run *run,
 	struct webgpu_client_buffer *buffer,
@@ -363,7 +352,7 @@ page_write_copy(
 }
 
 /* onSubmittedWorkDone; returns the promise. */
-static uint64_t
+uint64_t
 page_done(
 	struct webgpu_run *run,
 	struct webgpu_device *device)
@@ -421,7 +410,7 @@ page_map_ask(
 }
 
 /* mapAsync for reading, waited for; NULL when it fails. */
-static const uint8_t *
+const uint8_t *
 page_map(
 	struct webgpu_run *run,
 	struct webgpu_client_buffer *buffer)
@@ -449,7 +438,7 @@ page_map(
 }
 
 /* unmap. */
-static void
+void
 page_unmap(
 	struct webgpu_run *run,
 	struct webgpu_client_buffer *buffer)
@@ -458,7 +447,7 @@ page_unmap(
 }
 
 /* Closes a run and waits until its thread is gone. */
-static void
+void
 page_end(
 	struct webgpu_run *run)
 {
