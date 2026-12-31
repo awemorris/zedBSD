@@ -1,0 +1,476 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu pipelines</title>
+<body>
+<script>
+// Each line is "WEBGPU PASS group name" or "WEBGPU FAIL group name why"; the last one is "WEBGPU DONE".
+//
+// Shader modules and their compilation info, bind group layouts, pipeline layouts, bind groups, compute pipelines made
+// at once and by a promise, their labels, and the objects of a frame that is removed.  Every operation that raises an
+// error of validation does so in a scope, and the expected values are those of the WebGPU specification.
+
+function check(name, value, why) {
+	console.log(value ? 'WEBGPU PASS pipeline ' + name : 'WEBGPU FAIL pipeline ' + name + ' ' + (why || ''));
+}
+
+function thrown(run) {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+async function rejected(promise) {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+const named = (error, name) => error !== null && error !== undefined && error.name === name;
+const said = error => error ? String(error.name) + ': ' + String(error.message) : String(error);
+const refused = run => named(thrown(run), 'TypeError');
+const invalid = error => error instanceof GPUValidationError;
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Allocates and drops enough for the collector to run over what was let go.
+function churn() {
+	let kept = [];
+	for (let index = 0; index < 20000; index++)
+		kept.push({ index: index, text: 'x' + index, list: [index, index + 1] });
+	kept = null;
+}
+
+async function deviceMade(gpu) {
+	const adapter = await (gpu || navigator.gpu).requestAdapter();
+	return adapter.requestDevice();
+}
+
+let device;
+
+// What run made and the error a scope of the filter caught while it ran.
+async function scoped(of, run, filter) {
+	of.pushErrorScope(filter || 'validation');
+	const made = run();
+	const error = await of.popErrorScope();
+	return { made: made, error: error };
+}
+
+// Runs run in a scope and checks that the device raised no error of validation.
+async function clean(name, run) {
+	const result = await scoped(device, run);
+	check(name, result.error === null, said(result.error));
+	return result.made;
+}
+
+// Runs run in a scope and checks that the device raised an error of validation.
+async function faulty(name, run) {
+	const result = await scoped(device, run);
+	check(name, invalid(result.error), said(result.error));
+	return result.made;
+}
+
+const STORE = '@group(0) @binding(0) var<storage, read_write> data: array<u32>;\n' +
+      '@compute @workgroup_size(1) fn main() { data[0] = 1u; }';
+const TWO = '@compute @workgroup_size(1) fn a() {}\n@compute @workgroup_size(1) fn b() {}';
+
+const moduleOf = (code, of) => (of || device).createShaderModule({ code: code });
+const storeLayout = () => device.createBindGroupLayout({
+	entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }]
+});
+const storeBuffer = () => device.createBuffer({ size: 512, usage: GPUBufferUsage.STORAGE });
+
+function surface() {
+	check('stage', GPUShaderStage.VERTEX === 1 && GPUShaderStage.FRAGMENT === 2 && GPUShaderStage.COMPUTE === 4 &&
+	      Object.prototype.toString.call(GPUShaderStage) === '[object GPUShaderStage]');
+	const names = ['GPUShaderModule', 'GPUCompilationInfo', 'GPUCompilationMessage', 'GPUBindGroupLayout',
+		       'GPUPipelineLayout', 'GPUBindGroup', 'GPUComputePipeline'];
+	for (const name of names)
+		check(name + '-illegal', refused(() => new self[name]()));
+	const members = ['createShaderModule', 'createBindGroupLayout', 'createPipelineLayout', 'createBindGroup',
+			 'createComputePipeline', 'createComputePipelineAsync'];
+	for (const name of members)
+		check(name + '-there', typeof GPUDevice.prototype[name] === 'function' &&
+		      GPUDevice.prototype[name].length === 1);
+}
+
+async function modules() {
+	const made = await clean('module', () => moduleOf(STORE));
+	check('module-made', made instanceof GPUShaderModule && made.label === '');
+	const bad = await faulty('module-bad', () => moduleOf('fn ('));
+	check('module-bad-made', bad instanceof GPUShaderModule);
+	await clean('module-hints', () => device.createShaderModule({
+		code: STORE,
+		compilationHints: [{ entryPoint: 'main' }, { entryPoint: 'main', layout: 'auto' }]
+	}));
+	check('module-none', refused(() => device.createShaderModule()));
+	check('module-no-code', refused(() => device.createShaderModule({})));
+	check('module-hint-no-entry', refused(() => device.createShaderModule({ code: '', compilationHints: [{}] })));
+	check('module-hint-layout', refused(() => device.createShaderModule({
+		code: '', compilationHints: [{ entryPoint: 'main', layout: 'x' }]
+	})));
+	check('module-brand', refused(() => GPUDevice.prototype.createShaderModule.call({}, { code: '' })));
+
+	// A source longer than a module takes makes an object and an internal error.
+	const long = await scoped(device, () => moduleOf('a'.repeat(16 * 1024 * 1024 + 1)), 'internal');
+	check('module-long', long.error instanceof GPUInternalError && long.made instanceof GPUShaderModule,
+	      said(long.error));
+}
+
+async function information() {
+	const good = moduleOf(STORE);
+	const info = await good.getCompilationInfo();
+	check('info-clean', info instanceof GPUCompilationInfo && Array.isArray(info.messages) &&
+	      info.messages.every(message => message.type !== 'error'), String(info.messages.length));
+
+	// The places count in UTF-16 units: the line has two characters of one unit each and one of two.
+	const code = 'const good = 1;\n/* \u65e5\u672c\ud83d\ude00 */ fn f() -> i32 { return y; }';
+	const made = await scoped(device, () => moduleOf(code));
+	check('info-bad-module', invalid(made.error), said(made.error));
+	const bad = await made.made.getCompilationInfo();
+	churn();
+	const messages = bad.messages;
+	check('info-frozen', Object.isFrozen(messages) && messages === bad.messages &&
+	      refused(() => messages.push(1)), String(messages.length));
+	const error = messages.find(message => message.type === 'error');
+	check('info-error', error instanceof GPUCompilationMessage && error.message.length > 0, String(error));
+	if (error) {
+		const start = code.indexOf('\n') + 1;
+		const place = code.indexOf('y;');
+		check('info-place', error.lineNum === 2 && error.offset === place && error.linePos === place - start + 1,
+		      [error.lineNum, error.linePos, error.offset, error.length, place].join(' '));
+		check('info-span', code.substr(error.offset, error.length) === 'y',
+		      JSON.stringify(code.substr(error.offset, error.length)));
+	}
+	const again = await made.made.getCompilationInfo();
+	check('info-again', again !== bad && again.messages.length === messages.length);
+	const get = GPUShaderModule.prototype.getCompilationInfo;
+	check('info-brand', named(await rejected(get.call({})), 'TypeError'));
+	const list = Object.getOwnPropertyDescriptor(GPUCompilationInfo.prototype, 'messages').get;
+	const type = Object.getOwnPropertyDescriptor(GPUCompilationMessage.prototype, 'type').get;
+	check('info-getters-brand', refused(() => list.call({})) && refused(() => type.call(bad)));
+}
+
+async function layouts() {
+	const made = await clean('layout-kinds', () => device.createBindGroupLayout({
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: {} },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE,
+			  buffer: { type: 'read-only-storage', hasDynamicOffset: true, minBindingSize: 16 } },
+			{ binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+			{ binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+			{ binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { format: 'rgba8unorm' } }
+		]
+	}));
+	check('layout-made', made instanceof GPUBindGroupLayout && made.label === '');
+	await clean('layout-empty', () => device.createBindGroupLayout({ entries: [] }));
+	const external = await scoped(device, () => device.createBindGroupLayout({
+		entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, externalTexture: {} }]
+	}));
+	check('layout-external', external.made instanceof GPUBindGroupLayout);
+	await faulty('layout-no-kind', () => device.createBindGroupLayout({
+		entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE }]
+	}));
+	await faulty('layout-two-kinds', () => device.createBindGroupLayout({
+		entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: {}, sampler: {} }]
+	}));
+	await faulty('layout-same-binding', () => device.createBindGroupLayout({
+		entries: [{ binding: 0, visibility: 4, buffer: {} }, { binding: 0, visibility: 4, buffer: {} }]
+	}));
+
+	const entry = one => () => device.createBindGroupLayout({ entries: [one] });
+	const wrong = [
+		['none', () => device.createBindGroupLayout()],
+		['no-entries', () => device.createBindGroupLayout({})],
+		['entry-number', entry(5)],
+		['no-binding', entry({ visibility: 4, buffer: {} })],
+		['no-visibility', entry({ binding: 0, buffer: {} })],
+		['binding-negative', entry({ binding: -1, visibility: 4, buffer: {} })],
+		['binding-large', entry({ binding: 4294967296, visibility: 4, buffer: {} })],
+		['buffer-number', entry({ binding: 0, visibility: 4, buffer: 5 })],
+		['buffer-type', entry({ binding: 0, visibility: 4, buffer: { type: 'x' } })],
+		['sampler-type', entry({ binding: 0, visibility: 4, sampler: { type: 'x' } })],
+		['sample-type', entry({ binding: 0, visibility: 4, texture: { sampleType: 'x' } })],
+		['dimension', entry({ binding: 0, visibility: 4, texture: { viewDimension: '4d' } })],
+		['access', entry({ binding: 0, visibility: 4, storageTexture: { access: 'x', format: 'r32float' } })],
+		['no-format', entry({ binding: 0, visibility: 4, storageTexture: {} })],
+		['format', entry({ binding: 0, visibility: 4, storageTexture: { format: 'x' } })],
+		['format-astc', entry({ binding: 0, visibility: 4, storageTexture: { format: 'astc-4x4-unorm' } })],
+		['format-r16', entry({ binding: 0, visibility: 4, storageTexture: { format: 'r16unorm' } })]
+	];
+	for (const [name, run] of wrong)
+		check('layout-' + name, refused(run), said(thrown(run)));
+}
+
+async function pipelineLayouts() {
+	const group = storeLayout();
+	const made = await clean('pipeline-layout', () => device.createPipelineLayout({ bindGroupLayouts: [group] }));
+	check('pipeline-layout-made', made instanceof GPUPipelineLayout);
+	await clean('pipeline-layout-null', () => device.createPipelineLayout({
+		bindGroupLayouts: [group, null, undefined], immediateSize: 0
+	}));
+	await clean('pipeline-layout-empty', () => device.createPipelineLayout({ bindGroupLayouts: new Set() }));
+	await faulty('pipeline-layout-many', () => device.createPipelineLayout({
+		bindGroupLayouts: [group, group, group, group, group]
+	}));
+	check('pipeline-layout-none', refused(() => device.createPipelineLayout({})));
+	check('pipeline-layout-element', refused(() => device.createPipelineLayout({ bindGroupLayouts: [{}] })));
+	check('pipeline-layout-kind', refused(() => device.createPipelineLayout({ bindGroupLayouts: [made] })));
+	check('pipeline-layout-list', refused(() => device.createPipelineLayout({ bindGroupLayouts: 5 })));
+}
+
+async function groups() {
+	const layout = storeLayout();
+	const buffer = storeBuffer();
+	const bind = resource => () => device.createBindGroup({ layout: layout, entries: [{ binding: 0, resource: resource }] });
+	const made = await clean('group-buffer', bind(buffer));
+	check('group-made', made instanceof GPUBindGroup);
+	await clean('group-binding', bind({ buffer: buffer }));
+	await clean('group-range', bind({ buffer: buffer, offset: 256, size: 16 }));
+	await faulty('group-offset', bind({ buffer: buffer, offset: 4, size: 16 }));
+	await faulty('group-long', bind({ buffer: buffer, offset: 0, size: 1024 }));
+	await faulty('group-usage', bind(device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM })));
+	await faulty('group-missing', () => device.createBindGroup({ layout: layout, entries: [] }));
+	const wrong = [
+		['none', () => device.createBindGroup()],
+		['no-layout', () => device.createBindGroup({ entries: [] })],
+		['layout', () => device.createBindGroup({ layout: {}, entries: [] })],
+		['no-entries', () => device.createBindGroup({ layout: layout })],
+		['no-binding', () => device.createBindGroup({ layout: layout, entries: [{ resource: buffer }] })],
+		['no-resource', () => device.createBindGroup({ layout: layout, entries: [{ binding: 0 }] })],
+		['resource-number', bind(5)],
+		['resource-null', bind(null)],
+		['resource-empty', bind({})],
+		['resource-layout', bind(layout)],
+		['resource-buffer', bind({ buffer: layout })],
+		['resource-offset', bind({ buffer: buffer, offset: -1 })]
+	];
+	for (const [name, run] of wrong)
+		check('group-' + name, refused(run), said(thrown(run)));
+
+	// The getter of a later entry destroys the buffer of an earlier one, or the device: nothing is taken before the
+	// last getter, and a bind group may name a destroyed buffer.
+	const two = device.createBindGroupLayout({
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+	const early = storeBuffer();
+	await clean('group-getter-buffer', () => device.createBindGroup({
+		layout: two,
+		entries: [
+			{ binding: 0, resource: early },
+			{ binding: 1, get resource() { early.destroy(); churn(); return storeBuffer(); } }
+		]
+	}));
+	const other = await deviceMade();
+	const empty = other.createBindGroupLayout({ entries: [] });
+	const late = other.createBindGroup({
+		get entries() { other.destroy(); churn(); return []; },
+		layout: empty
+	});
+	check('group-getter-device', late instanceof GPUBindGroup);
+}
+
+async function computes() {
+	const module = moduleOf(STORE);
+	const automatic = await clean('compute-auto', () => device.createComputePipeline({
+		layout: 'auto', compute: { module: module, entryPoint: 'main' }
+	}));
+	check('compute-made', automatic instanceof GPUComputePipeline && automatic.label === '');
+	const layout = device.createPipelineLayout({ bindGroupLayouts: [storeLayout()] });
+	await clean('compute-explicit', () => device.createComputePipeline({
+		layout: layout, compute: { module: module }
+	}));
+	await faulty('compute-entry', () => device.createComputePipeline({
+		layout: 'auto', compute: { module: module, entryPoint: 'other' }
+	}));
+	await faulty('compute-entry-empty', () => device.createComputePipeline({
+		layout: 'auto', compute: { module: module, entryPoint: '' }
+	}));
+	const two = moduleOf(TWO);
+	await clean('compute-entry-named', () => device.createComputePipeline({
+		layout: 'auto', compute: { module: two, entryPoint: 'b' }
+	}));
+	await faulty('compute-entry-two', () => device.createComputePipeline({ layout: 'auto', compute: { module: two } }));
+
+	const sized = moduleOf('override n: u32;\n@compute @workgroup_size(n) fn main() {}');
+	const constants = values => () => device.createComputePipeline({
+		layout: 'auto', compute: { module: sized, constants: values }
+	});
+	await clean('constant', constants({ n: 2 }));
+	await faulty('constant-missing', constants({}));
+	await faulty('constant-unknown', constants({ n: 2, m: 1 }));
+	const marked = moduleOf('override \u00f1: u32;\n@compute @workgroup_size(\u00f1) fn main() {}');
+	await clean('constant-utf8', () => device.createComputePipeline({
+		layout: 'auto', compute: { module: marked, constants: { '\u00f1': 1 } }
+	}));
+	check('constant-nan', refused(constants({ n: NaN })));
+	check('constant-infinite', refused(constants({ n: Infinity })));
+	check('constant-number', refused(constants(5)));
+
+	const wrong = [
+		['none', () => device.createComputePipeline()],
+		['no-layout', () => device.createComputePipeline({ compute: { module: module } })],
+		['layout', () => device.createComputePipeline({ layout: 'x', compute: { module: module } })],
+		['layout-object', () => device.createComputePipeline({ layout: {}, compute: { module: module } })],
+		['no-compute', () => device.createComputePipeline({ layout: 'auto' })],
+		['no-module', () => device.createComputePipeline({ layout: 'auto', compute: {} })],
+		['module', () => device.createComputePipeline({ layout: 'auto', compute: { module: layout } })]
+	];
+	for (const [name, run] of wrong)
+		check('compute-' + name, refused(run), said(thrown(run)));
+}
+
+async function promises() {
+	const module = moduleOf(STORE);
+	const good = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: module } });
+	check('async-made', good instanceof GPUComputePipeline);
+
+	// A failure rejects, and no scope sees it.
+	device.pushErrorScope('validation');
+	const failed = device.createComputePipelineAsync({
+		label: 'failing', layout: 'auto', compute: { module: module, entryPoint: 'other' }
+	});
+	const error = await rejected(failed);
+	check('async-fails', error instanceof GPUPipelineError && error.reason === 'validation', said(error));
+	const seen = await device.popErrorScope();
+	check('async-unscoped', seen === null, said(seen));
+
+	check('async-converts', named(await rejected(device.createComputePipelineAsync({ layout: 'x' })), 'TypeError'));
+	check('async-none', named(await rejected(device.createComputePipelineAsync()), 'TypeError'));
+	const make = GPUDevice.prototype.createComputePipelineAsync;
+	check('async-brand', named(await rejected(make.call({}, {})), 'TypeError'));
+
+	// A device destroyed while or before a pipeline is made still gives it.
+	const other = await deviceMade();
+	const code = moduleOf(STORE, other);
+	const pending = other.createComputePipelineAsync({ layout: 'auto', compute: { module: code } });
+	other.destroy();
+	const late = await pending;
+	check('async-destroyed', late instanceof GPUComputePipeline);
+	const after = await other.createComputePipelineAsync({ layout: 'auto', compute: { module: code } });
+	check('async-after-destroy', after instanceof GPUComputePipeline);
+	const info = await code.getCompilationInfo();
+	check('info-destroyed', info instanceof GPUCompilationInfo && Array.isArray(info.messages));
+}
+
+async function bindGroupLayouts() {
+	const module = moduleOf(STORE);
+	const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: module } });
+	const first = await clean('get-layout', () => pipeline.getBindGroupLayout(0));
+	const second = pipeline.getBindGroupLayout(0);
+	check('get-layout-new', first instanceof GPUBindGroupLayout && second instanceof GPUBindGroupLayout &&
+	      first !== second && first.label === '');
+	await clean('get-layout-used', () => device.createBindGroup({
+		layout: first, entries: [{ binding: 0, resource: storeBuffer() }]
+	}));
+	const outside = await faulty('get-layout-outside', () => pipeline.getBindGroupLayout(4));
+	check('get-layout-outside-made', outside instanceof GPUBindGroupLayout);
+	check('get-layout-none', refused(() => pipeline.getBindGroupLayout()));
+	check('get-layout-negative', refused(() => pipeline.getBindGroupLayout(-1)));
+	const get = GPUComputePipeline.prototype.getBindGroupLayout;
+	check('get-layout-brand', refused(() => get.call({}, 0)));
+}
+
+function labels() {
+	const module = device.createShaderModule({ label: 'module', code: STORE });
+	const group = device.createBindGroupLayout({ label: 'group', entries: [] });
+	const layout = device.createPipelineLayout({ label: 'layout', bindGroupLayouts: [] });
+	const bound = device.createBindGroup({ label: 'bound', layout: group, entries: [] });
+	const pipeline = device.createComputePipeline({
+		label: 'pipeline', layout: 'auto', compute: { module: module }
+	});
+	const all = [[module, 'module'], [group, 'group'], [layout, 'layout'], [bound, 'bound'], [pipeline, 'pipeline']];
+	for (const [object, label] of all) {
+		check('label-' + label, object.label === label, object.label);
+		object.label = 'a\ud800b';
+		check('label-set-' + label, object.label === 'a\ufffdb', object.label);
+		object.label = 7;
+		check('label-number-' + label, object.label === '7', object.label);
+		const property = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(object), 'label');
+		check('label-brand-' + label, refused(() => property.get.call({})) && refused(() => property.set.call({}, 'x')));
+	}
+}
+
+async function collected() {
+	const layout = storeLayout();
+	const module = moduleOf(STORE);
+	(() => device.createBindGroup({ layout: layout, entries: [{ binding: 0, resource: storeBuffer() }] }))();
+	(() => device.createPipelineLayout({ bindGroupLayouts: [layout] }))();
+	churn();
+	await device.queue.onSubmittedWorkDone();
+	churn();
+	await clean('collected', () => {
+		device.createBindGroup({ layout: layout, entries: [{ binding: 0, resource: storeBuffer() }] });
+		device.createComputePipeline({
+			layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module: module }
+		});
+	});
+
+	// A module of another device of the page is one of the same run: the layer refuses it.
+	const other = await deviceMade();
+	const foreign = moduleOf(STORE, other);
+	await faulty('other-device', () => device.createComputePipeline({ layout: 'auto', compute: { module: foreign } }));
+}
+
+async function removed() {
+	const frame = document.createElement('iframe');
+	frame.srcdoc = '<p>frame</p>';
+	const loaded = new Promise(resolve => { frame.onload = resolve; });
+	document.body.appendChild(frame);
+	await loaded;
+	const own = await deviceMade(frame.contentWindow.navigator.gpu);
+	const module = moduleOf(STORE, own);
+	const pipeline = own.createComputePipeline({ layout: 'auto', compute: { module: module } });
+	frame.remove();
+	churn();
+	await wait(50);
+
+	const husk = own.createShaderModule({ label: 'husk', code: STORE });
+	check('removed-module', husk.label === 'husk', String(husk.label));
+	const layout = own.createBindGroupLayout({ entries: [] });
+	check('removed-layout', layout !== null && typeof layout === 'object');
+	own.createBindGroup({ layout: layout, entries: [] });
+	own.createPipelineLayout({ bindGroupLayouts: [layout] });
+	const from = pipeline.getBindGroupLayout(0);
+	check('removed-get-layout', from !== null && typeof from === 'object');
+	own.createComputePipeline({ layout: 'auto', compute: { module: module } });
+	check('removed-made', true);
+	const promised = await rejected(own.createComputePipelineAsync({ layout: 'auto', compute: { module: module } }));
+	check('removed-async', named(promised, 'OperationError'), said(promised));
+	const info = await rejected(module.getCompilationInfo());
+	check('removed-info', named(info, 'OperationError'), said(info));
+
+	// The main window's device takes a removed frame's module and makes an object that does nothing.
+	const made = await clean('removed-passed', () => device.createComputePipeline({
+		layout: 'auto', compute: { module: module }
+	}));
+	check('removed-passed-made', made instanceof GPUComputePipeline);
+}
+
+(async () => {
+	device = await deviceMade();
+	surface();
+	const steps = [modules, information, layouts, pipelineLayouts, groups, computes, promises, bindGroupLayouts,
+		       labels, collected, removed];
+	for (const step of steps) {
+		try {
+			await step();
+		} catch (error) {
+			check(step.name, false, String(error));
+		}
+	}
+	console.log('WEBGPU DONE');
+})();
+</script>
+</body>
+</html>
