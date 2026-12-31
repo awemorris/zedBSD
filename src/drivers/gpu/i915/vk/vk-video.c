@@ -546,7 +546,7 @@ struct i915_video_chain {
 	uint32_t max_sps;
 	uint32_t max_pps;
 
-	/* An H.264 add record: its sets, newest first, not yet linked anywhere. */
+	/* An H.264 add record: its sets, newest first, not yet linked anywhere; the counts are H.264's alone. */
 	int has_add;
 	struct i915_video_sps *new_sps[I915_VIDEO_SPS_IDS];
 	uint32_t new_sps_count;
@@ -3040,7 +3040,6 @@ i915_video_read_h265_add(
 			chain->add_error = EINVAL;
 		sps->next = chain->new_h265_sps;
 		chain->new_h265_sps = sps;
-		chain->new_sps_count++;
 	}
 
 	/* The picture parameter sets. */
@@ -3069,7 +3068,6 @@ i915_video_read_h265_add(
 			chain->add_error = EINVAL;
 		pps->next = chain->new_h265_pps;
 		chain->new_h265_pps = pps;
-		chain->new_pps_count++;
 	}
 
 	/* The scratches go. */
@@ -3222,8 +3220,6 @@ i915_video_h265_take(
 		pps->next = parameters->h265_pps;
 		parameters->h265_pps = pps;
 	}
-	chain->new_sps_count = 0U;
-	chain->new_pps_count = 0U;
 
 	/* Succeeded: the sets are the object's. */
 	return 0;

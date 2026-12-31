@@ -11,8 +11,9 @@
  * records whose counts do not match their bytes.
  *
  * It checks that an encode picture with its reference lists is read whole,
- * and that a list longer than the command is refused.  Run it with
- * tests/i915-video-wire-host-test.sh.
+ * that a list longer than the command is refused, and that H.265 parameter
+ * sets stay apart from H.264's in the record and in a parameters object.
+ * Run it with tests/i915-video-wire-host-test.sh.
  */
 
 #include <stdio.h>
@@ -21,8 +22,13 @@
 
 #include "src/drivers/gpu/i915/vk/vk-video.c"
 
-/* The structure type of the encode picture record. */
+/* The structure types of the records. */
 #define TYPE_ENCODE_PICTURE	1000038003U
+#define TYPE_H265_ADD		1000187002U
+
+/* The words of an H.265 sequence set of nothing but its ids, and more sets than H.264 has ids. */
+#define H265_SPS_WORDS		46U
+#define H265_MANY_SETS		40U
 
 /* The bytes of an entry of each list of an encode picture: two of modifications, one of markings. */
 #define MODIFICATION_BYTES	12U
@@ -222,11 +228,84 @@ test_lists(void)
 	free(wire);
 }
 
+/* H.265 sequence sets: read, freed, and offered to a parameters object of each codec. */
+static void
+test_h265_sets(void)
+{
+	static const uint32_t set_counts[] = { 1U, H265_MANY_SETS };
+	struct i915_video_parameters *parameters;
+	struct i915_video_h265_sps_node *held;
+	struct i915_video_chain *chain;
+	struct wire *wire;
+	size_t offset;
+	unsigned index;
+	unsigned kept;
+	int refused;
+	int error;
+
+	wire = calloc(1U, sizeof(*wire));
+	if (wire == NULL)
+		exit(1);
+	for (index = 0U; index < 2U; index++) {
+		/* The add record: no video set, the sequence sets, no picture set. */
+		wire->length = 0U;
+		put64(wire, 1U);
+		put32(wire, TYPE_H265_ADD);
+		put64(wire, 0U);
+		put32(wire, 0U);
+		put64(wire, 0U);
+		put32(wire, set_counts[index]);
+		put64(wire, set_counts[index]);
+		put_zeros(wire, (size_t)set_counts[index] * H265_SPS_WORDS * 4U);
+		put32(wire, 0U);
+		put64(wire, 0U);
+
+		/* Read whole, then freed with nothing taken. */
+		chain = read_wire(wire, &refused, &offset);
+		check("sets taken", (uint64_t)refused, 0U);
+		check("sets read whole", offset, wire->length);
+		i915_video_chain_free(chain);
+		free(chain);
+
+		/* An H.264 object takes none of them. */
+		parameters = calloc(1U, sizeof(*parameters));
+		if (parameters == NULL)
+			exit(1);
+		parameters->codec = I915_VIDEO_CODEC_H264;
+		chain = read_wire(wire, &refused, &offset);
+		error = i915_video_parameters_take(parameters, chain, 0);
+		check("H.264 update", (uint64_t)error, 0U);
+		check("H.264 object holds none", parameters->sps[0] == NULL, 1U);
+		i915_video_chain_free(chain);
+		free(chain);
+		i915_video_parameters_free(parameters);
+
+		/* An H.265 object keeps one of the sets, which all have one key. */
+		parameters = calloc(1U, sizeof(*parameters));
+		if (parameters == NULL)
+			exit(1);
+		parameters->codec = I915_VIDEO_CODEC_H265;
+		parameters->max_sps = H265_MANY_SETS;
+		chain = read_wire(wire, &refused, &offset);
+		error = i915_video_h265_take(parameters, chain, 1);
+		check("H.265 creation", (uint64_t)error, 0U);
+		kept = 0U;
+		for (held = parameters->h265_sps; held != NULL; held = held->next)
+			kept++;
+		check("H.265 object holds one", kept, 1U);
+		i915_video_chain_free(chain);
+		free(chain);
+		i915_video_parameters_free(parameters);
+	}
+	free(wire);
+}
+
 /* Runs every part and reports. */
 int
 main(void)
 {
 	test_lists();
+	test_h265_sets();
 
 	/* The verdict. */
 	if (g_failures != 0U) {
