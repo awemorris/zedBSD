@@ -307,6 +307,11 @@ log_each_class(void)
 	kern_logf_debug(KERN_LOG_CLASS_XE, "x\n");
 	kern_logf_debug(KERN_LOG_CLASS_NVRTX, "n\n");
 	kern_logf_debug(KERN_LOG_CLASS_AMDRDNA, "a\n");
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE, "v\n");
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR, "p\n");
+	kern_logf_debug(KERN_LOG_CLASS_MALI, "m\n");
+	kern_logf_debug(KERN_LOG_CLASS_GHCI, "g\n");
+	kern_logf_debug(KERN_LOG_CLASS_VENUS, "e\n");
 	kern_logf_debug(KERN_LOG_CLASS_BOOT, "b\n");
 	kern_logf_debug(KERN_LOG_CLASS_HAL, "h\n");
 }
@@ -335,17 +340,17 @@ test_names(void)
 	log_each_class();
 	CHECK(drawn_is("i\n"));
 
-	/* gpu: the four drivers, not the boot class. */
+	/* gpu: the nine drivers, not the boot class. */
 	reset();
 	kern_log_debug_configure("gpu", 3, 0);
 	log_each_class();
-	CHECK(drawn_is("i\nx\nn\na\n"));
+	CHECK(drawn_is("i\nx\nn\na\nv\np\nm\ng\ne\n"));
 
 	/* all: every class. */
 	reset();
 	kern_log_debug_configure("all", 3, 0);
 	log_each_class();
-	CHECK(drawn_is("i\nx\nn\na\nb\nh\n"));
+	CHECK(drawn_is("i\nx\nn\na\nv\np\nm\ng\ne\nb\nh\n"));
 
 	/* off and no value: no class. */
 	reset();
@@ -374,6 +379,26 @@ test_names(void)
 	kern_log_debug_configure("amdrdna", 7, 0);
 	log_each_class();
 	CHECK(drawn_is("a\n"));
+	reset();
+	kern_log_debug_configure("videocore", 9, 0);
+	log_each_class();
+	CHECK(drawn_is("v\n"));
+	reset();
+	kern_log_debug_configure("powervr", 7, 0);
+	log_each_class();
+	CHECK(drawn_is("p\n"));
+	reset();
+	kern_log_debug_configure("mali", 4, 0);
+	log_each_class();
+	CHECK(drawn_is("m\n"));
+	reset();
+	kern_log_debug_configure("ghci", 4, 0);
+	log_each_class();
+	CHECK(drawn_is("g\n"));
+	reset();
+	kern_log_debug_configure("venus", 5, 0);
+	log_each_class();
+	CHECK(drawn_is("e\n"));
 }
 
 /* Case 4 and 14: a name the log does not know is left out, noted, and counted. */
@@ -389,7 +414,7 @@ test_unknown(void)
 	CHECK(drawn_is("kmsg: kmsg.debug= names no class nosuch; it is ignored\n"
 	    "x\n"));
 	CHECK(ring_is("kmsg: kmsg.debug= names no class nosuch; it is ignored\n"
-	    "i\nx\nn\na\nb\nh\n"));
+	    "i\nx\nn\na\nv\np\nm\ng\ne\nb\nh\n"));
 	CHECK(kern_log_debug_unknown(&first) == 1U);
 	CHECK(strcmp(first, "nosuch") == 0);
 
@@ -523,7 +548,7 @@ test_format(void)
 	"kmsg: step: console drew 3 records, 30 bytes in 3000 us; " \
 	"waited 5000 us; debug port 5000 us; " \
 	"kept off the console 2 records, 10 bytes " \
-	"(i915 1, xe 1, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); " \
+	"(i915 1, xe 1, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0); " \
 	"0 records not timed\n"
 
 /* Case 9: the report, with the counts worked out by hand. */
@@ -561,7 +586,7 @@ test_report(void)
 	    "kmsg: -: console drew 3 records, 30 bytes in 3000 us; "
 	    "waited 6000 us; debug port 6000 us; "
 	    "kept off the console 3 records, %zu bytes "
-	    "(i915 1, xe 1, nvrtx 0, amdrdna 0, boot 1, hal 0, ucsi 0); "
+	    "(i915 1, xe 1, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 1, hal 0, ucsi 0); "
 	    "0 records not timed\n",
 	    10U + strlen(FIRST_REPORT));
 	CHECK(last_line_is(second));
@@ -586,7 +611,7 @@ test_nested(void)
 	CHECK(last_line_is("kmsg: nested: console drew 1 records, 6 bytes in 7000 us; "
 	    "waited 1000 us; debug port 1000 us; "
 	    "kept off the console 0 records, 0 bytes "
-	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); "
+	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0); "
 	    "1 records not timed\n"));
 }
 
@@ -601,7 +626,7 @@ test_no_console(void)
 	CHECK(last_line_is("kmsg: none: console drew 0 records, 0 bytes in 0 us; "
 	    "waited 1000 us; debug port 1000 us; "
 	    "kept off the console 0 records, 0 bytes "
-	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); "
+	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0); "
 	    "0 records not timed\n"));
 }
 
@@ -636,11 +661,11 @@ test_console_flag(void)
 	reset();
 	kern_log_debug_configure("xe", 2, 1);
 	log_each_class();
-	CHECK(drawn_is("i\nx\nn\na\nb\nh\n"));
+	CHECK(drawn_is("i\nx\nn\na\nv\np\nm\ng\ne\nb\nh\n"));
 	reset();
 	kern_log_debug_configure(NULL, 0, 1);
 	log_each_class();
-	CHECK(drawn_is("i\nx\nn\na\nb\nh\n"));
+	CHECK(drawn_is("i\nx\nn\na\nv\np\nm\ng\ne\nb\nh\n"));
 }
 
 /* Case 15: a counter that cannot be read leaves the times out and counts the record. */
@@ -654,7 +679,7 @@ test_counter_fails(void)
 	CHECK(last_line_is("kmsg: blind: console drew 1 records, 6 bytes in 0 us; "
 	    "waited 0 us; debug port 0 us; "
 	    "kept off the console 0 records, 0 bytes "
-	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); "
+	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0); "
 	    "1 records not timed\n"));
 }
 
