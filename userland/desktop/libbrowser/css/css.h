@@ -3336,6 +3336,15 @@ int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
+
+/* Whether two written track lists have the same tracks and repeats, so that they mix track by track. */
+int css_grid_declared_alike(const char *a, const char *b);
+
+/*
+ * Writes a written track list again with the tracks of a mixed list (its repeats written out, count of them) in place of its own.
+ * EINVAL for a list it does not fit, ENOTSUP for a length it cannot write, ENOMEM.
+ */
+int css_grid_declared_mixed(const char *declared, const struct css_track *tracks, int count, struct wb_units *out);
 const struct css_line_names *css_name_line(const struct css_name_lines *names, int line);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
