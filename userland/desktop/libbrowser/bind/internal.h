@@ -1047,6 +1047,8 @@ struct bind_window {
 	/* The document's pagereveal is still to fire at a rendering update, and the view holds it until it shows the page. */
 	int reveal_due;
 	int reveal_held;
+	/* The shown view transition is to be skipped at the end of a rendering update. */
+	int transition_break_due;
 	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
 	struct vm_cell *event_is_trusted;
 	/* The document of the frame's session history this window's document is (0 until it takes the history). */

@@ -1932,6 +1932,8 @@ void bind_window_start_background(struct bind_window *window);
 void bind_window_reveal_hold(struct bind_window *window);
 void bind_window_reveal_show(struct bind_window *window);
 void bind_window_reveal_arm(struct bind_window *window);
+/* A shown view transition cannot go on: it is skipped once the next rendering update is done (timer.c). */
+void bind_window_view_transition_break(struct bind_window *window);
 /* Fires pageswap at a window about to be left for next's document (session.c). */
 int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
 int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);

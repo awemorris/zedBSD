@@ -54,6 +54,7 @@ transition_end(
 		return;
 	layout_transition_release(&page->transition);
 	page->transition_on = 0;
+	page->transition_broken = 0;
 	page->transition_generation++;
 }
 
@@ -355,7 +356,8 @@ page_view_transition_tick(
  * Brings the shown tree to where the named boxes of the new state are in the page's layout, as each update of the
  * rendering does: the group of a box that grew or moved since goes to its new rectangle, and its new image has the shape
  * of what the box is now (its content is painted live, and would be squeezed into the old shape).  Returns whether a
- * rectangle changed; the page is to be laid out again then, for the boxes of the tree alone.
+ * rectangle changed; the page is to be laid out again then, for the boxes of the tree alone.  A named box split into
+ * fragments cannot be shown so: the transition is then to be skipped, which the window does after its rendering update.
  */
 int
 page_view_transition_follow(
@@ -378,6 +380,10 @@ page_view_transition_follow(
 		if (!entry->has_new || entry->new_is_root)
 			continue;
 		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
+		if (box != NULL && box->fragmented && !page->transition_broken && page->window != NULL) {
+			page->transition_broken = 1;
+			bind_window_view_transition_break(page->window);
+		}
 		if (box == NULL || box->fragmented || !layout_transition_view_rect(&page->layout, box, &rect))
 			continue;
 		if (rect.x == entry->new_rect.x && rect.y == entry->new_rect.y &&

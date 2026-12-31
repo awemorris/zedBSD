@@ -204,12 +204,16 @@
     def(g, 'PageSwapEvent', PageSwapEvent);
     def(g, 'PageRevealEvent', PageRevealEvent);
     // The engine's calls around a change of document: (0, entry, type) before the page leaves, pageswap, and (1) at a
-    // document's first rendering update, pagereveal.
+    // document's first rendering update, pagereveal.  (2) The shown transition cannot go on: it is skipped.
     if (typeof native.setPageHook === 'function') {
       native.setPageHook(function (op, record, type) {
         var activation;
         if (op === 1) {
           native.fire(g, new PageRevealEvent('pagereveal'), 'pagereveal');
+          return;
+        }
+        if (op === 2) {
+          if (current) skip(current, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
           return;
         }
         activation = PAGE_SWAP_ACTIVATION === null ? null : PAGE_SWAP_ACTIVATION(record, type);

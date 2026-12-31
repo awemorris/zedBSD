@@ -1364,6 +1364,15 @@ bind_window_reveal_arm(
 	window->reveal_due = 1;
 }
 
+/* A shown view transition cannot go on: the next rendering update has the script side skip it. */
+void
+bind_window_view_transition_break(
+	struct bind_window *window)
+{
+	window->transition_break_due = 1;
+	(void)bind_rendering_request(window);
+}
+
 /*
  * Asks for a rendering update for a scroll: as bind_rendering_request does, but when no update has run since the
  * last present the update is due at once instead of with the next present, so that what the scroll brought into
@@ -2228,6 +2237,14 @@ timer_run_frame(
 	if (status == 0 && !window->detached) {
 		unit = bind_unit_begin(window, 0);
 		status = bind_environment_rendering_covered(cover, window);
+		bind_unit_end(unit);
+	}
+
+	/* A view transition that cannot go on (the update split a box it shows) is skipped; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->transition_break_due && window->page_hook != NULL) {
+		window->transition_break_due = 0;
+		unit = bind_unit_begin(window, 0);
+		status = timer_hook(cover, window, window->page_hook, vm_value_int32(2), "a view transition");
 		bind_unit_end(unit);
 	}
 
