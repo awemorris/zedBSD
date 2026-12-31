@@ -721,10 +721,10 @@ motion_eval_distance(
 	percent = css_length_relative(distance);
 	if (!percent)
 		return layout_motion_point(path, distance->value + distance->offset, 0, &closed, x, y, angle);
-	if (distance->offset == 0.0f)
+	if (distance->unit == CSS_UNIT_PERCENT && distance->offset == 0.0f)
 		return layout_motion_point(path, distance->value, 1, &closed, x, y, angle);
 
-	/* Mixed calc(% + px): measures total flattened path length first. */
+	/* Mixed calc(% + px), or a kept calculation: measures total flattened path length first. */
 	vec_path_view_of(path, &view);
 	vec_lines_init(&lines);
 	total = 0.0f;

@@ -88,16 +88,22 @@ opus_vector_open(
 		opus_vector_close(vector);
 		return -1;
 	}
+
+	/* The samples, little-endian. */
 	for (index = 0; index < vector->frames * 2U; index++) {
 		value = bytes[2U * index] | ((unsigned)bytes[2U * index + 1U] << 8);
 		number_of_sample = (int)value;
 		if (value >= 0x8000U)
 			number_of_sample = (int)value - 0x10000;
+
+		/* Keeps the sample. */
 		vector->reference[index] = (short)number_of_sample;
 	}
 
+	/* The file's bytes are no longer needed. */
 	free(bytes);
 
+	/* Succeeded: the vector is open. */
 	return 0;
 }
 
@@ -118,6 +124,8 @@ opus_vector_next(
 	/* A record needs its eight bytes of head. */
 	if (vector->stream_size - vector->at < 8U)
 		return 0;
+
+	/* The record's head: the length, then the range. */
 	head = vector->stream + vector->at;
 	length = ((size_t)head[0] << 24) | ((size_t)head[1] << 16) | ((size_t)head[2] << 8) | head[3];
 	if (length > vector->stream_size - vector->at - 8U)
@@ -129,6 +137,7 @@ opus_vector_next(
 	*size = length;
 	vector->at += 8U + length;
 
+	/* Succeeded: one record is read. */
 	return 1;
 }
 
@@ -169,6 +178,7 @@ opus_vector_quality(
 	double frame_error;
 	double total;
 	double error;
+	double quality;
 	size_t windows;
 	size_t window;
 	unsigned channel;
@@ -178,6 +188,8 @@ opus_vector_quality(
 	/* A sound shorter than a window cannot be compared. */
 	if (frames < QUALITY_WINDOW)
 		return -1000.0;
+
+	/* How many windows fit, a hop apart. */
 	windows = (frames - (QUALITY_WINDOW - QUALITY_HOP)) / QUALITY_HOP;
 
 	/* Nothing is masked and nothing was before the first window. */
@@ -199,8 +211,12 @@ opus_vector_quality(
 				sum_x = 0.0;
 				for (bin = quality_edges[band]; bin < quality_edges[band + 1U]; bin++)
 					sum_x += power_x[channel][bin];
+
+				/* The band's mean. */
 				spread[channel][band] = sum_x / (quality_edges[band + 1U] - quality_edges[band]);
 			}
+
+			/* The masking spreads up the bands. */
 			for (band = 1; band < QUALITY_BANDS; band++)
 				spread[channel][band] += 0.1 * spread[channel][band - 1U];
 
@@ -235,18 +251,27 @@ opus_vector_quality(
 						sum_x += last_x[channel][bin];
 						sum_y += last_y[channel][bin];
 					}
+
+					/* This window's spectra are the next one's past. */
 					last_x[channel][bin] = x;
 					last_y[channel][bin] = y;
 
+					/* The distance of the two spectra at the bin. */
 					ratio = sum_y / sum_x;
 					distance = ratio - log(ratio) - 1.0;
 					if (bin >= 79U && bin <= 81U)
 						distance *= 0.1;
+
+					/* Less weight still at the middle bin. */
 					if (bin == 80U)
 						distance *= 0.1;
+
+					/* Adds the bin's distance. */
 					band_distance += distance;
 				}
 			}
+
+			/* The band's mean. */
 			band_distance /= (quality_edges[band + 1U] - quality_edges[band]) * 2U;
 			frame_error += band_distance * band_distance;
 		}
@@ -259,7 +284,9 @@ opus_vector_quality(
 	/* The mean, its sixteenth root, and the scale of the value. */
 	error = pow(total / (double)windows, 1.0 / 16.0);
 
-	return 100.0 * (1.0 - 0.5 * log(1.0 + error) / log(1.13));
+	/* Succeeded: the value, 100 for the same sound. */
+	quality = 100.0 * (1.0 - 0.5 * log(1.0 + error) / log(1.13));
+	return quality;
 }
 
 /*
@@ -298,6 +325,8 @@ opus_writer_encode(
 	} else {
 		writer->range -= step * (total - high);
 	}
+
+	/* Keeps the range large enough. */
 	writer_normalize(writer);
 }
 
@@ -310,6 +339,7 @@ opus_writer_bit(
 {
 	uint32_t total;
 
+	/* A bit that is 1 once in 1 << log2. */
 	total = 1U << log2;
 	if (one != 0) {
 		opus_writer_encode(writer, total - 1U, total, total);
@@ -329,10 +359,13 @@ opus_writer_symbol(
 	uint32_t total;
 	uint32_t low;
 
+	/* The symbol's part of the range, from what follows it. */
 	total = 1U << log2;
 	low = 0;
 	if (symbol > 0U)
 		low = total - tail[symbol - 1U];
+
+	/* Encodes it. */
 	opus_writer_encode(writer, low, total - tail[symbol], total);
 }
 
@@ -361,6 +394,8 @@ opus_writer_uniform(
 		opus_writer_encode(writer, number, number + 1U, total);
 		return;
 	}
+
+	/* The high eight bits as a symbol, the rest as raw bits. */
 	shift = (unsigned)width - 8U;
 	top = ((total - 1U) >> shift) + 1U;
 	opus_writer_encode(writer, number >> shift, (number >> shift) + 1U, top);
@@ -384,6 +419,8 @@ opus_writer_raw(
 			writer->overflow = 1;
 			return;
 		}
+
+		/* Takes the low byte of the window. */
 		writer->back[writer->back_count++] = (unsigned char)(writer->window & 0xffU);
 		writer->window >>= 8;
 		writer->window_count -= 8U;
@@ -395,7 +432,13 @@ int32_t
 opus_writer_tell(
 	const struct opus_writer *writer)
 {
-	return writer->bits - writer_log(writer->range);
+	int32_t held;
+
+	/* What the range still holds. */
+	held = writer_log(writer->range);
+
+	/* Succeeded: the bits put in, less those. */
+	return writer->bits - held;
 }
 
 /*
@@ -411,6 +454,7 @@ opus_writer_tell8(
 	int32_t estimate;
 	unsigned step;
 
+	/* The bits of the range, with more of the fraction from each squaring. */
 	estimate = writer_log(writer->range);
 	fraction = writer->range >> (estimate - 16);
 	for (step = 0; step < 3U; step++) {
@@ -420,6 +464,7 @@ opus_writer_tell8(
 			fraction >>= 1;
 	}
 
+	/* The bits used. */
 	return writer->bits * 8 - estimate;
 }
 
@@ -456,6 +501,8 @@ opus_writer_finish(
 		end = ((uint64_t)writer->low + mask) & ~mask;
 		if (end + mask < top)
 			break;
+
+		/* Otherwise the lowest value itself. */
 		end = writer->low;
 	}
 
@@ -463,11 +510,15 @@ opus_writer_finish(
 	bytes = (unsigned)(31 - low_zeros + 7) / 8U;
 	if (bytes == 0U && end != 0U)
 		bytes = 1U;
+
+	/* Writes those bytes out. */
 	rest = (uint32_t)end;
 	for (index = 0; index < bytes; index++) {
 		writer_carry(writer, rest >> 23);
 		rest = (rest << 8) & 0x7fffffffU;
 	}
+
+	/* The bits of the last byte that are still free. */
 	free_bits = 0;
 	if (bytes > 0U) {
 		free_bits = bytes * 8U - (unsigned)(31 - low_zeros);
@@ -483,17 +534,25 @@ opus_writer_finish(
 	used = 0;
 	if (writer->back_count > 0U)
 		used = 8U;
+
+	/* The raw bits left over make a last byte at the back. */
 	if (writer->window_count > 0U) {
 		if (writer->back_count >= OPUS_WRITER_BYTES)
 			return 0;
+
+		/* Keeps it. */
 		writer->back[writer->back_count++] = (unsigned char)writer->window;
 		used = writer->window_count;
 	}
 
 	/* The two ends share a byte when the raw bits fit in the free ones. */
 	size = writer->front_count + writer->back_count;
-	if (writer->back_count > 0U && writer->front_count > 0U && used <= free_bits)
+	if (writer->back_count > 0U &&
+	    writer->front_count > 0U &&
+	    used <= free_bits)
 		size--;
+
+	/* The frame has to fit, with nothing overflowed. */
 	if (writer->overflow != 0 || size > room)
 		return 0;
 
@@ -503,6 +562,7 @@ opus_writer_finish(
 	for (at = 0; at < writer->back_count; at++)
 		out[size - 1U - at] |= writer->back[at];
 
+	/* The frame's length. */
 	return size;
 }
 
@@ -521,6 +581,7 @@ vector_file(
 	size_t taken;
 	int failed;
 
+	/* The vector's file. */
 	snprintf(path, sizeof(path), "%s/testvector%02u.%s", directory, number, ending);
 	file = fopen(path, "rb");
 	if (file == NULL)
@@ -548,10 +609,13 @@ vector_file(
 			data = NULL;
 		}
 	}
+
+	/* Done with the file. */
 	fclose(file);
 	if (data != NULL)
 		*size = (size_t)length;
 
+	/* The bytes, or NULL. */
 	return data;
 }
 
@@ -568,17 +632,24 @@ writer_carry(
 {
 	unsigned carry;
 
+	/* A 255 may still take a carry, so it waits. */
 	if (carried_byte == 255U) {
 		writer->carried++;
 		return;
 	}
+
+	/* The carry goes into the byte that waited. */
 	carry = carried_byte >> 8;
 	if (writer->pending >= 0)
 		writer_put(writer, (unsigned)writer->pending + carry);
+
+	/* The 255s that waited turn with it. */
 	while (writer->carried > 0U) {
 		writer_put(writer, (255U + carry) & 255U);
 		writer->carried--;
 	}
+
+	/* The new byte waits in turn. */
 	writer->pending = (int)(carried_byte & 255U);
 }
 
@@ -592,6 +663,8 @@ writer_put(
 		writer->overflow = 1;
 		return;
 	}
+
+	/* Appends the byte. */
 	writer->front[writer->front_count++] = (unsigned char)byte;
 }
 
@@ -615,12 +688,14 @@ writer_log(
 {
 	int32_t width;
 
+	/* Counts the bits. */
 	width = 0;
 	while (number != 0U) {
 		number >>= 1;
 		width++;
 	}
 
+	/* The width. */
 	return width;
 }
 
@@ -631,6 +706,7 @@ quality_tables(
 {
 	unsigned index;
 
+	/* The window and the roots of unity. */
 	for (index = 0; index < QUALITY_WINDOW; index++) {
 		quality_hann[index] = 0.5 - 0.5 * cos(2.0 * QUALITY_PI * index / (QUALITY_WINDOW - 1U));
 		quality_roots[index].real = cos(2.0 * QUALITY_PI * index / QUALITY_WINDOW);
@@ -659,6 +735,7 @@ quality_transform(
 	unsigned branch;
 	unsigned place;
 
+	/* One point is its own transform. */
 	if (length == 1U) {
 		output[0] = input[0];
 		return;
@@ -668,8 +745,12 @@ quality_transform(
 	factor = 2U;
 	if (length % 2U != 0U)
 		factor = 3U;
+
+	/* Or of 5. */
 	if (length % 2U != 0U && length % 3U != 0U)
 		factor = 5U;
+
+	/* The length of each branch. */
 	part = length / factor;
 
 	/* Each branch is transformed by itself. */
@@ -681,6 +762,8 @@ quality_transform(
 	for (line = 0; line < part; line++) {
 		for (branch = 0; branch < factor; branch++)
 			parts[branch] = output[branch * part + line];
+
+		/* Each output of the line. */
 		for (place = 0; place < factor; place++) {
 			sum.real = 0.0;
 			sum.imaginary = 0.0;
@@ -689,6 +772,8 @@ quality_transform(
 				sum.real += parts[branch].real * root.real - parts[branch].imaginary * root.imaginary;
 				sum.imaginary += parts[branch].real * root.imaginary + parts[branch].imaginary * root.real;
 			}
+
+			/* Stores it in its place. */
 			output[place * part + line] = sum;
 		}
 	}
@@ -706,10 +791,13 @@ quality_power(
 	static struct quality_complex output[QUALITY_WINDOW];
 	unsigned index;
 
+	/* The windowed samples of the channel. */
 	for (index = 0; index < QUALITY_WINDOW; index++) {
 		input[index].real = quality_hann[index] * samples[2U * (start + index) + channel];
 		input[index].imaginary = 0.0;
 	}
+
+	/* Their spectrum's power. */
 	quality_transform(input, output, QUALITY_WINDOW, 1);
 	for (index = 0; index < QUALITY_BINS; index++)
 		power[index] = output[index].real * output[index].real + output[index].imaginary * output[index].imaginary + QUALITY_FLOOR;

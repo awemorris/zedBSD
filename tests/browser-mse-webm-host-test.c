@@ -126,6 +126,8 @@ main(
 	/* The folder of the files, and the threads the store's lock needs. */
 	if (argc != 2)
 		return 2;
+
+	/* The folder the files are in. */
 	folder = argv[1];
 	error = browser_threads_set(browser_threads_posix());
 	if (error != 0)
@@ -152,6 +154,8 @@ main(
 
 	/* Every check passed. */
 	printf("browser-mse-webm-host-test: PASS (%lu checks)\n", checks);
+
+	/* Succeeded: every check held. */
 	return 0;
 }
 
@@ -212,6 +216,8 @@ random_number(void)
 	seed ^= seed << 13;
 	seed ^= seed >> 17;
 	seed ^= seed << 5;
+
+	/* Succeeded: the next number. */
 	return seed;
 }
 
@@ -237,6 +243,7 @@ build_init(
 	static struct test_webm webm;
 	struct test_track *track;
 
+	/* An EBML header, and a Segment of unknown size. */
 	webm_start(&webm);
 	webm.unknown_segment = 1;
 	if (!options->no_audio) {
@@ -247,6 +254,8 @@ build_init(
 		track->rate = 48000.0;
 		track->encoded = options->encoded;
 	}
+
+	/* The video track, where asked for. */
 	if (options->video) {
 		track = &webm.tracks[webm.track_count];
 		track->number = 2U;
@@ -254,6 +263,8 @@ build_init(
 		track->codec = "V_VP9";
 		webm.track_count++;
 	}
+
+	/* The builder's bytes; then it goes. */
 	webm_build(&webm, out);
 	webm_free(&webm);
 }
@@ -274,9 +285,12 @@ build_cluster(
 	unsigned i;
 	unsigned number;
 
+	/* One block's bytes, numbered for each block. */
 	bytes = calloc(1, payload);
 	if (bytes == NULL)
 		exit(2);
+
+	/* One cluster, timed at the first block's place. */
 	webm_start(&webm);
 	webm_cluster(&webm, (uint64_t)first * 20U);
 	for (i = 0; i < count; i++) {
@@ -286,6 +300,8 @@ build_cluster(
 		bytes[2] = (unsigned char)(number >> 8);
 		webm_block(&webm, 1U, (int)(i * 20U), LACE_NONE, bytes, payload);
 	}
+
+	/* Only the cluster is kept. */
 	put_bytes(out, webm.clusters.data, webm.clusters.length);
 	webm_free(&webm);
 	free(bytes);
@@ -300,13 +316,18 @@ rig_make(
 {
 	int error;
 
+	/* A source with one buffer of the quota and container. */
 	memset(rig, 0, sizeof(*rig));
 	error = mse_source_create(&rig->source);
 	if (error != 0)
 		exit(2);
+
+	/* Its buffer. */
 	error = mse_buffer_add(rig->source, quota, &rig->buffer);
 	if (error != 0)
 		exit(2);
+
+	/* Of the asked container. */
 	error = mse_buffer_set_container(rig->buffer, container);
 	if (error != 0)
 		exit(2);
@@ -335,6 +356,7 @@ append_at(
 	struct mse_append record;
 	int error;
 
+	/* The window and the offset of this append. */
 	memset(&record, 0, sizeof(record));
 	record.timestamp_offset = offset;
 	record.window_start = start;
@@ -342,7 +364,13 @@ append_at(
 	error = mse_buffer_append(buffer, bytes, length, &record);
 	if (flags != NULL)
 		*flags = record.flags;
-	return error;
+
+	/* The append's own error. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the piece was taken. */
+	return 0;
 }
 
 /* Appends a built piece with no offset and the window open. */
@@ -352,7 +380,15 @@ append(
 	const struct test_buffer *bytes,
 	unsigned *flags)
 {
-	return append_at(rig->buffer, bytes->data, bytes->length, 0.0, 0.0, INFINITY, flags);
+	int error;
+
+	/* The whole piece at once. */
+	error = append_at(rig->buffer, bytes->data, bytes->length, 0.0, 0.0, INFINITY, flags);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the piece was taken. */
+	return 0;
 }
 
 /* Appends bytes in pieces of piece bytes (0: random lengths of 1 to 200). */
@@ -367,16 +403,23 @@ append_pieces(
 	size_t take;
 	int error;
 
+	/* Piece by piece; the first error stops it. */
 	for (done = 0; done < length; done += take) {
 		take = piece;
 		if (take == 0U)
 			take = 1U + random_number() % 200U;
+
+		/* The last piece is what is left. */
 		if (take > length - done)
 			take = length - done;
+
+		/* One piece. */
 		error = append_at(buffer, bytes + done, take, 0.0, 0.0, INFINITY, NULL);
 		if (error != 0)
 			return error;
 	}
+
+	/* Succeeded: all of it was taken. */
 	return 0;
 }
 
@@ -391,15 +434,28 @@ ranges_text(
 	size_t used;
 	size_t i;
 	int error;
+	const char *separator;
 
+	/* The ranges, as text. */
 	wb_ranges_init(&ranges);
 	out[0] = 0;
 	used = 0;
 	error = mse_buffer_ranges(buffer, &ranges);
 	if (error != 0)
 		snprintf(out, size, "error %d", error);
-	for (i = 0; error == 0 && i < ranges.count && used < size; i++)
-		used += (size_t)snprintf(out + used, size - used, "%s[%.6f, %.6f)", i == 0 ? "" : " ", ranges.items[2U * i], ranges.items[2U * i + 1U]);
+
+	/* One range after another. */
+	for (i = 0; error == 0 && i < ranges.count && used < size; i++) {
+		/* A space between two ranges. */
+		separator = " ";
+		if (i == 0)
+			separator = "";
+
+		/* This range. */
+		used += (size_t)snprintf(out + used, size - used, "%s[%.6f, %.6f)", separator, ranges.items[2U * i], ranges.items[2U * i + 1U]);
+	}
+
+	/* The list goes. */
 	wb_ranges_release(&ranges);
 }
 
@@ -415,14 +471,19 @@ drain(
 	size_t i;
 	int error;
 
+	/* The feed of the source's tracks. */
 	error = mse_source_feed(rig->source, &rig->feed);
 	if (error != 0)
 		return error;
+
+	/* Every frame until there is no more. */
 	out->count = 0;
 	for (;;) {
 		error = rig->feed.read(rig->feed.context, MEDIA_TRACK_AUDIO, &packet, &generation, &hold);
 		if (error != 0)
 			return error;
+
+		/* Kept while there is room. */
 		i = out->count;
 		if (i < FRAMES_MAX) {
 			out->pts[i] = packet.pts_us;
@@ -433,8 +494,12 @@ drain(
 			out->number[i] = 0;
 			if (packet.size >= 3U)
 				out->number[i] = (unsigned)packet.data[1] | (unsigned)packet.data[2] << 8;
+
+			/* One more frame kept. */
 			out->count++;
 		}
+
+		/* The packet is given back. */
 		rig->feed.release(rig->feed.context, hold);
 	}
 }
@@ -453,22 +518,33 @@ seek_read(
 	void *hold;
 	int error;
 
+	/* Nothing yet. */
 	*start = 0;
 	*pts = 0;
 	*number = 0;
 	error = mse_source_feed(rig->source, &rig->feed);
 	if (error != 0)
 		return error;
+
+	/* Sought to the time. */
 	error = rig->feed.seek(rig->feed.context, time, start);
 	if (error != 0)
 		return error;
+
+	/* The first packet after it. */
 	error = rig->feed.read(rig->feed.context, MEDIA_TRACK_AUDIO, &packet, &generation, &hold);
 	if (error != 0)
 		return error;
+
+	/* Its time and number. */
 	*pts = packet.pts_us;
 	if (packet.size >= 3U)
 		*number = (unsigned)packet.data[1] | (unsigned)packet.data[2] << 8;
+
+	/* The packet is given back. */
 	rig->feed.release(rig->feed.context, hold);
+
+	/* Succeeded: the packet was read. */
 	return 0;
 }
 
@@ -482,19 +558,32 @@ load(
 	FILE *file;
 	unsigned char *data;
 	long length;
+	size_t got;
 
+	/* The file. */
 	snprintf(path, sizeof(path), "%s/%s", folder, name);
 	file = fopen(path, "rb");
 	if (file == NULL)
 		exit(2);
+
+	/* Its length. */
 	fseek(file, 0, SEEK_END);
 	length = ftell(file);
 	fseek(file, 0, SEEK_SET);
 	data = malloc((size_t)length + 1U);
-	if (data == NULL || fread(data, 1, (size_t)length, file) != (size_t)length)
+	if (data == NULL)
 		exit(2);
+
+	/* The whole of it. */
+	got = fread(data, 1, (size_t)length, file);
+	if (got != (size_t)length)
+		exit(2);
+
+	/* The file is read. */
 	fclose(file);
 	*size = (size_t)length;
+
+	/* Succeeded: the bytes, the caller's to free. */
 	return data;
 }
 
@@ -518,6 +607,7 @@ test_init_and_frames(void)
 	int wrong;
 	int error;
 
+	/* An initialization segment and three clusters of media. */
 	memset(&init, 0, sizeof(init));
 	memset(&media, 0, sizeof(media));
 	init_default(&options);
@@ -555,15 +645,22 @@ test_init_and_frames(void)
 	for (i = 0; i < got.count; i++) {
 		if (got.pts[i] != (int64_t)i * 20000 - DELAY_US || got.dts[i] != got.pts[i])
 			wrong++;
-		if (got.number[i] != i || got.size[i] != 3U || got.key[i] != 1)
+
+		/* Numbers, sizes and keyframes as built. */
+		if (got.number[i] != i ||
+		    got.size[i] != 3U ||
+		    got.key[i] != 1)
 			wrong++;
 	}
+
+	/* None differed. */
 	CHECK_EQ(wrong, 0);
 	CHECK_EQ(got.pts[0], -6500);
 	mse_source_end(rig.source, 1);
 	error = drain(&rig, &got);
 	CHECK_EQ(error, ENODATA);
 
+	/* Everything goes. */
 	rig_free(&rig);
 	buffer_free(&init);
 	buffer_free(&media);
@@ -587,6 +684,7 @@ test_seek(void)
 	unsigned number;
 	int error;
 
+	/* An initialization segment in stereo, one in mono, and media. */
 	memset(&init, 0, sizeof(init));
 	memset(&other, 0, sizeof(other));
 	memset(&media, 0, sizeof(media));
@@ -681,6 +779,7 @@ test_seek(void)
 	error = seek_read(&rig, 60000000, &start, &pts, &number);
 	CHECK_EQ(error, EAGAIN);
 
+	/* Everything goes. */
 	rig_free(&rig);
 	buffer_free(&init);
 	buffer_free(&other);
@@ -699,6 +798,7 @@ test_times(void)
 	char text[256];
 	int error;
 
+	/* An initialization segment and three seconds of media. */
 	memset(&init, 0, sizeof(init));
 	memset(&media, 0, sizeof(media));
 	init_default(&options);
@@ -749,6 +849,7 @@ test_times(void)
 	CHECK_EQ(got.pts[0], -DELAY_US);
 	rig_free(&rig);
 
+	/* The built bytes go. */
 	buffer_free(&init);
 	buffer_free(&media);
 }
@@ -765,6 +866,7 @@ test_refused(void)
 	unsigned which;
 	int error;
 
+	/* Each kind of track that is not taken. */
 	memset(&bytes, 0, sizeof(bytes));
 	memset(&media, 0, sizeof(media));
 	for (which = 0; which < 4U; which++) {
@@ -779,6 +881,8 @@ test_refused(void)
 		} else {
 			options.encoded = 1;
 		}
+
+		/* Refused, with nothing taken. */
 		build_init(&bytes, &options);
 		rig_make(&rig, MSE_AUDIO_QUOTA, MSE_CONTAINER_WEBM);
 		error = append(&rig, &bytes, &flags);
@@ -820,6 +924,7 @@ test_refused(void)
 	CHECK_EQ(mse_buffer_set_container(rig.buffer, 7U), EINVAL);
 	rig_free(&rig);
 
+	/* The built bytes go. */
 	buffer_free(&bytes);
 	buffer_free(&media);
 }
@@ -841,6 +946,7 @@ test_change(void)
 	unsigned flags;
 	int error;
 
+	/* The WebM pieces and the two MP4 files. */
 	memset(&init, 0, sizeof(init));
 	memset(&media, 0, sizeof(media));
 	init_default(&options);
@@ -875,6 +981,7 @@ test_change(void)
 	CHECK_EQ(error, 0);
 	CHECK_EQ(flags, MSE_APPEND_FRAMES);
 
+	/* The buffer changes its type to MP4. */
 	CHECK_EQ(mse_buffer_set_container(rig.buffer, MSE_CONTAINER_MP4), 0);
 	error = append_at(rig.buffer, mp4, mp4_size, 10.0, 0.0, INFINITY, &flags);
 	CHECK_EQ(error, 0);
@@ -890,6 +997,8 @@ test_change(void)
 		CHECK(ranges.items[2] == 5.0 && ranges.items[3] == 7.0);
 		CHECK(ranges.items[4] >= 10.0 && ranges.items[4] < 10.1);
 	}
+
+	/* The ranges go. */
 	wb_ranges_release(&ranges);
 	error = drain(&rig, &got);
 	CHECK_EQ(error, EAGAIN);
@@ -904,6 +1013,7 @@ test_change(void)
 	CHECK_EQ(error, EINVAL);
 	rig_free(&rig);
 
+	/* Everything goes. */
 	free(mp4);
 	free(av);
 	buffer_free(&init);
@@ -925,6 +1035,7 @@ test_cut(void)
 	size_t cut;
 	int error;
 
+	/* A cluster to cut, and one after the cut. */
 	memset(&init, 0, sizeof(init));
 	memset(&media, 0, sizeof(media));
 	memset(&later, 0, sizeof(later));
@@ -951,6 +1062,7 @@ test_cut(void)
 	CHECK_EQ(got.count, 30);
 	rig_free(&rig);
 
+	/* The built bytes go. */
 	buffer_free(&init);
 	buffer_free(&media);
 	buffer_free(&later);
@@ -975,6 +1087,7 @@ test_pieces(void)
 	int wrong;
 	int error;
 
+	/* A stream of two clusters, appended whole. */
 	memset(&stream, 0, sizeof(stream));
 	init_default(&options);
 	build_init(&stream, &options);
@@ -987,6 +1100,7 @@ test_pieces(void)
 	error = drain(&rig, &whole);
 	CHECK_EQ(whole.count, 100);
 
+	/* Each piece length gives the same frames. */
 	for (which = 0; which < sizeof(lengths) / sizeof(lengths[0]); which++) {
 		rig_make(&other, MSE_AUDIO_QUOTA, MSE_CONTAINER_WEBM);
 		error = append_pieces(other.buffer, stream.data, stream.length, lengths[which]);
@@ -997,9 +1111,13 @@ test_pieces(void)
 		CHECK_EQ(pieces.count, whole.count);
 		wrong = 0;
 		for (i = 0; i < whole.count && i < pieces.count; i++) {
-			if (pieces.pts[i] != whole.pts[i] || pieces.number[i] != whole.number[i] || pieces.size[i] != whole.size[i])
+			if (pieces.pts[i] != whole.pts[i] ||
+			    pieces.number[i] != whole.number[i] ||
+			    pieces.size[i] != whole.size[i])
 				wrong++;
 		}
+
+		/* None differed. */
 		CHECK_EQ(wrong, 0);
 		rig_free(&other);
 	}
@@ -1014,6 +1132,7 @@ test_pieces(void)
 	CHECK_EQ(error, 0);
 	CHECK(!(flags & MSE_APPEND_IN_SEGMENT));
 
+	/* Everything goes. */
 	rig_free(&rig);
 	buffer_free(&stream);
 }
@@ -1034,6 +1153,7 @@ test_broken(void)
 	unsigned wrong;
 	int error;
 
+	/* A stream of three clusters, and room for a copy. */
 	memset(&stream, 0, sizeof(stream));
 	init_default(&options);
 	build_init(&stream, &options);
@@ -1044,6 +1164,7 @@ test_broken(void)
 	if (copy == NULL)
 		exit(2);
 
+	/* Many damaged copies. */
 	wrong = 0;
 	for (round = 0; round < BROKEN_CASES; round++) {
 		/* One byte changed, or the stream cut. */
@@ -1060,11 +1181,19 @@ test_broken(void)
 		exact = malloc(length + 1U);
 		if (exact == NULL)
 			exit(2);
+
+		/* The damaged bytes. */
 		memcpy(exact, copy, length);
 		rig_make(&rig, MSE_AUDIO_QUOTA, MSE_CONTAINER_WEBM);
 		error = append_pieces(rig.buffer, exact, length, 0U);
-		if (error != 0 && error != EINVAL && error != ENOTSUP && error != EFBIG && error != ENOBUFS)
+		if (error != 0 &&
+		    error != EINVAL &&
+		    error != ENOTSUP &&
+		    error != EFBIG &&
+		    error != ENOBUFS)
 			wrong++;
+
+		/* The copy goes. */
 		free(exact);
 
 		/* After the reset a correct stream is taken and read to its end. */
@@ -1072,14 +1201,21 @@ test_broken(void)
 		error = append(&rig, &stream, NULL);
 		if (error != 0)
 			wrong++;
+
+		/* Read to the end of the stream. */
 		mse_source_end(rig.source, 1);
 		error = drain(&rig, &got);
 		if (error != ENODATA && error != EAGAIN)
 			wrong++;
+
+		/* The rig goes. */
 		rig_free(&rig);
 	}
+
+	/* No copy went wrong. */
 	CHECK_EQ(wrong, 0);
 
+	/* The stream goes. */
 	free(copy);
 	buffer_free(&stream);
 }
@@ -1098,12 +1234,15 @@ test_quota(void)
 	unsigned i;
 	int error;
 
+	/* Four clusters of large packets. */
 	memset(&init, 0, sizeof(init));
 	memset(&media, 0, sizeof(media));
 	init_default(&options);
 	build_init(&init, &options);
 	for (i = 0; i < 4U; i++)
 		build_cluster(&media, i * 50U, 50U, 1000U);
+
+	/* A quota of 256 KiB. */
 	quota = (size_t)256 * 1024U;
 
 	/* 200 packets of 1,000 bytes; all read, the position 3 s. */
@@ -1125,6 +1264,8 @@ test_quota(void)
 		CHECK(ranges.items[0] > 0.0 && ranges.items[0] < 3.0);
 		CHECK(ranges.items[1] == 4.0);
 	}
+
+	/* The ranges go. */
 	wb_ranges_release(&ranges);
 	error = mse_buffer_evict(rig.buffer, (size_t)300 * 1024U, 3.0);
 	CHECK_EQ(error, ENOSPC);
@@ -1140,6 +1281,7 @@ test_quota(void)
 	CHECK_EQ(error, ENOSPC);
 	rig_free(&rig);
 
+	/* The built bytes go. */
 	buffer_free(&init);
 	buffer_free(&media);
 }
@@ -1160,6 +1302,7 @@ test_types(void)
 	unsigned i;
 	int error;
 
+	/* Each type, for each use. */
 	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
 		for (use = MEDIA_TYPE_PLAY; use <= MEDIA_TYPE_MSE; use++) {
 			answer = MEDIA_TYPE_PROBABLY;
@@ -1187,6 +1330,7 @@ test_made(void)
 	unsigned flags;
 	int error;
 
+	/* The file, appended whole. */
 	data = load("opus.webm", &size);
 	rig_make(&rig, MSE_AUDIO_QUOTA, MSE_CONTAINER_WEBM);
 	error = append_at(rig.buffer, data, size, 0.0, 0.0, INFINITY, &flags);

@@ -21,8 +21,8 @@
  * parent or its top, and as the source of a message, as the window itself.
  *
  * A message is written out of the sender's heap as a tape of plain items
- * (the structured clone's serialization: primitives, Arrays, plain
- * objects, Map, Set, Date, RegExp, the wrappers of primitives, Errors,
+ * (the structured clone's serialization: primitives, Arrays with their
+ * properties, plain objects, Map, Set, Date, RegExp, the wrappers of primitives, Errors,
  * ArrayBuffers and their views, the geometry types, references to an object met before), an
  * ArrayBuffer of the transfer list is copied and its sender's detached,
  * a MessagePort of the transfer list goes as the number of the end of a pair
@@ -127,7 +127,7 @@ static const char remote_builtins_source[] =
 	"    hasOwn: U(g.Object.prototype.hasOwnProperty), ReflectApply: g.Reflect.apply, Proxy: g.Proxy,\n"
 	"    Array: g.Array, ArrayFrom: g.Array.from, ArrayPush: U(g.Array.prototype.push),\n"
 	"    ArrayIndexOf: U(g.Array.prototype.indexOf),\n"
-	"    String: g.String, StringFromCharCode: g.String.fromCharCode, StringCharCodeAt: U(g.String.prototype.charCodeAt),\n"
+	"    String: g.String, StringFromCharCode: g.String.fromCharCode,\n"
 	"    BigInt: g.BigInt, Date: g.Date, RegExp: g.RegExp, Boolean: g.Boolean, Number: g.Number,\n"
 	"    Map: g.Map, Set: g.Set, ArrayBuffer: g.ArrayBuffer, DataView: g.DataView,\n"
 	"    Uint8Array: g.Uint8Array, Uint8ClampedArray: g.Uint8ClampedArray,\n"
@@ -223,7 +223,7 @@ static const char remote_source_head[] =
 	"    // ports is checked here and then goes as it is (the receiver sees what the sender changes afterwards).\n"
 	"    if (keep && ports.length !== 0 && (moving || ports.length === list.length) && !native.portsCross()) kept = true;\n"
 	"    function put(x) {\n"
-	"      var keys, i, n, is, name, s, v, p, info;\n"
+	"      var keys, i, n, is, name, s, v, p, info, m, tagAt, countAt;\n"
 	"      if (x === undefined) { push(tape, 'u'); return; }\n"
 	"      if (x === null) { push(tape, 'n'); return; }\n"
 	"      switch (typeof x) {\n"
@@ -247,8 +247,18 @@ static const char remote_source_head[] =
 	"      is = brand(x);\n"
 	"      if (is === ARRAY) {\n"
 	"        B.mapSet(seen, x, next++);\n"
-	"        n = x.length; push(tape, 'a', n);\n"
+	"        // The keys are taken before any element is read, so that a getter of one adds no property to the copy.\n"
+	"        keys = B.ObjectKeys(x);\n"
+	"        // The indices lead the keys and the other names follow the last of them; 4294967295 is such a name.\n"
+	"        for (m = keys.length; m > 0; m--) { i = index(keys[m - 1]); if (i >= 0 && i !== 4294967295) break; }\n"
+	"        n = x.length; tagAt = tape.length; push(tape, 'a', n);\n"
 	"        for (i = 0; i < n; i++) { if (B.hasOwn(x, i)) put(x[i]); else push(tape, 'h'); }\n"
+	"        if (m === keys.length) return;\n"
+	"        // An array with other properties is an 'A': the elements, the count of the names, and each name's value.\n"
+	"        countAt = tape.length; push(tape, 0); n = 0;\n"
+	"        for (i = m; i < keys.length; i++) { name = keys[i]; if (B.hasOwn(x, name)) { push(tape, name); put(x[name]); n++; } }\n"
+	"        if (n === 0) { tape.length = countAt; return; }\n"
+	"        tape[tagAt] = 'A'; tape[countAt] = n;\n"
 	"        return;\n"
 	"      }\n"
 	"      if (is === DATE) { B.mapSet(seen, x, next++); push(tape, 'D', B.dateGetTime(x)); return; }\n"
@@ -273,7 +283,7 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      if (is === TYPED) {\n"
 	"        name = B.taTag(x);\n"
-	"        if (!B.VIEWS[name]) throw fail('#<' + name + '>');\n"
+	"        if (!B.VIEWS[name] || (native.detached(x) && !native.detached(B.taBuffer(x)))) throw fail('#<' + name + '>');\n"
 	"        B.mapSet(seen, x, next++); push(tape, 'V', name); put(B.taBuffer(x)); push(tape, B.taByteOffset(x), B.taLength(x)); return;\n"
 	"      }\n"
 	"      if (is === MAP) {\n"
@@ -291,7 +301,9 @@ static const char remote_source_head[] =
 	"        return;\n"
 	"      }\n"
 	"      if (is === ERROR) {\n"
-	"        B.mapSet(seen, x, next++); is = B.hasOwn(x, 'cause'); push(tape, is ? 'C' : 'E', B.String(x.name), B.String(x.message));\n"
+	"        B.mapSet(seen, x, next++); is = B.hasOwn(x, 'cause'); name = B.String(x.name);\n"
+	"        // A name the reader makes no constructor for is stored as Error.\n"
+	"        push(tape, is ? 'C' : 'E', B.hasOwn(B.ERRORS, name) ? name : 'Error', B.String(x.message));\n"
 	"        if (is) put(x.cause);\n"
 	"        return;\n"
 	"      }\n"
@@ -326,7 +338,7 @@ static const char remote_source_head[] =
 	"          p = native.clonePrelude(); info = p && p.readBlob ? p.readBlob(x) : null;\n"
 	"          if (!info || brand(info.bytes) !== TYPED || B.taTag(info.bytes) !== 'Uint8Array') throw fail('#<' + name + '>');\n"
 	"          B.mapSet(seen, x, next++);\n"
-	"          if (name === 'File') { i = B.mathTrunc(info.modified); push(tape, 'F', B.String(info.name), B.isFinite(i) ? i : 0); }\n"
+	"          if (name === 'File') { i = B.mathTrunc(info.modified); push(tape, 'F', B.String(info.name), B.isFinite(i) ? i + 0 : 0); }\n"
 	"          else push(tape, 'L');\n"
 	"          push(tape, B.String(info.type), bytes(info.bytes)); return;\n"
 	"        }\n"
@@ -361,8 +373,14 @@ static const char remote_source_head[] =
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      B.mapSet(seen, x, next++);\n"
 	"      keys = B.ObjectKeys(x);\n"
-	"      push(tape, 'o', keys.length);\n"
-	"      for (i = 0; i < keys.length; i++) { push(tape, keys[i]); put(x[keys[i]]); }\n"
+	"      push(tape, 'o'); countAt = tape.length; push(tape, 0);\n"
+	"      n = 0;\n"
+	"      for (i = 0; i < keys.length; i++) {\n"
+	"        // A getter read before may have deleted the property.\n"
+	"        name = keys[i];\n"
+	"        if (B.hasOwn(x, name)) { push(tape, name); put(x[name]); n++; }\n"
+	"      }\n"
+	"      tape[countAt] = n;\n"
 	"    }\n"
 	"    put(value);\n"
 	"    for (i = 0; i < ports.length; i++)\n"
@@ -394,15 +412,11 @@ static const char remote_source_tail[] =
 	"      if (s.length === 0 || s.length > BIGINT_MAX || B.reExec(BIGINT_RE, s) === null) throw fail('A message');\n"
 	"      return B.BigInt(s);\n"
 	"    }\n"
-	"    // The bytes of an ArrayBuffer, a Blob, a File or an ImageData: the buffer C made of a block, or a string of one\n"
-	"    // character a byte, as a stored value of the earlier form holds them.\n"
+	"    // The bytes of an ArrayBuffer, a Blob, a File or an ImageData: the buffer C made of a block.\n"
 	"    function data() {\n"
-	"      var s = tape[at++], u, i, c;\n"
-	"      if (brand(s) === BUFFER) return new B.Uint8Array(s);\n"
-	"      if (typeof s !== 'string') throw fail('A message');\n"
-	"      u = new B.Uint8Array(s.length);\n"
-	"      for (i = 0; i < s.length; i++) { c = B.StringCharCodeAt(s, i); if (c > 255) throw fail('A message'); u[i] = c; }\n"
-	"      return u;\n"
+	"      var s = tape[at++];\n"
+	"      if (brand(s) !== BUFFER) throw fail('A message');\n"
+	"      return new B.Uint8Array(s);\n"
 	"    }\n"
 	"    count = upTo(tape.length - 1);\n"
 	"    for (j = 0; j < count; j++) push(ports, native.portAdopt(tape[at++]));\n"
@@ -422,8 +436,11 @@ static const char remote_source_tail[] =
 	"      case 'h': return HOLE;\n"
 	"      case 'P': return ports[upTo(ports.length - 1)];\n"
 	"      case 'a':\n"
+	"      case 'A':\n"
 	"        n = upTo(tape.length - at); r = new B.Array(n); push(refs, r);\n"
 	"        for (i = 0; i < n; i++) { v = get(); if (v !== HOLE) own(r, i, v); }\n"
+	"        // The properties of an 'A' that are no elements become the array's own, past any setter.\n"
+	"        if (tag === 'A') { n = upTo(tape.length - at); for (i = 0; i < n; i++) { k = text(); own(r, k, get()); } }\n"
 	"        return r;\n"
 	"      case 'D': n = tape[at++]; if (typeof n !== 'number') throw fail('A message'); r = new B.Date(n); push(refs, r); return r;\n"
 	"      case 'R': name = text(); s = text(); r = new B.RegExp(name, s); push(refs, r); return r;\n"
@@ -2387,9 +2404,12 @@ remote_detached(
 	unsigned count,
 	vm_value *result)
 {
+	vm_value value;
+
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
-	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	value = js_argument(args, count, 0);
+	*result = js_typed_detached(value) || js_typed_view_detached(value) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return 0;
 }
 

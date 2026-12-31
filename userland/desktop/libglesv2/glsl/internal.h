@@ -469,6 +469,9 @@ struct glsl_field {
 	unsigned row_major;
 	unsigned interpolation;
 
+	/* In a web page's shader, the member's precision (GLSL_PRECISION_*): its qualifier's, or the default where the struct is declared. */
+	unsigned precision;
+
 	/* In a web page's shader, on a struct's first member: how deep the struct nests structs, itself counted. */
 	unsigned nesting;
 };
@@ -664,6 +667,12 @@ struct glsl_symbol {
 	/* A const variable's value, and a global's constant initializer. */
 	struct glsl_constant *constant;
 	struct glsl_constant *initial;
+
+	/*
+	 * A web page's 1.00 global started from other globals or uniforms:
+	 * the expression, computed where main starts (NULL: none).
+	 */
+	struct glsl_node *initializer;
 
 	/* A function's overloads. */
 	struct glsl_function *functions;
@@ -1058,6 +1067,9 @@ struct glsl_shader {
 	/* The levels of a web page's shader being read right now. */
 	unsigned nesting;
 
+	/* A web page's "#pragma STDGL invariant(all)": every output of the vertex shader is invariant. */
+	unsigned invariant_all;
+
 	/*
 	 * The function whose body the walk of main is in, and how many
 	 * functions it is below main.
@@ -1246,15 +1258,23 @@ void glsl_webgl_expanded(struct glsl_shader *shader, unsigned line);
 /*
  * limits.c: what OpenGL ES 2 lets a shader do in its loops and subscripts
  * (the GLSL ES 1.00 specification's Appendix A), which WebGL 1 makes the
- * most a page may do.  Called once a function's body is checked.
+ * most a page may do.  Called once a function's body is checked, and for a
+ * global's initializer that is computed where main starts.
  */
 void glsl_limits_function(struct glsl_shader *shader, struct glsl_function *function);
+void glsl_limits_expression(struct glsl_shader *shader, const struct glsl_node *expression);
 
 /* preprocess.c: the preprocessed tokens of a source. */
 void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned default_version);
 
 /* parse.c: the syntax tree of the tokens. */
 void glsl_parse(struct glsl_shader *shader);
+
+/*
+ * pack.c: whether the variables of a kind (GLSL_VAR_UNIFORM, _INPUT or
+ * _OUTPUT) a shader uses fit into rows of four components; 0, or ENOMEM.
+ */
+int glsl_pack_fits(const struct glsl_shader *shader, unsigned where, unsigned rows, int *fits);
 
 /* types.c: types. */
 const struct glsl_type *glsl_type_void(void);

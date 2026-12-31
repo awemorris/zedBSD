@@ -97,6 +97,8 @@ main(void)
 	} else {
 		for (number = 1U; number <= 12U; number++)
 			test_vector(directory, number);
+
+		/* And the streams joined from their packets. */
 		test_joined(directory);
 	}
 
@@ -113,6 +115,7 @@ main(void)
 	/* Every check held. */
 	printf("opus-decode-host-test: PASS (%lu checks)\n", test_checks);
 
+	/* Succeeded: the test passed. */
 	return 0;
 }
 
@@ -127,6 +130,7 @@ test_check(
 	if (ok)
 		return;
 
+	/* Counts it and reports the first ones. */
 	test_failures++;
 	if (test_failures <= 30UL)
 		printf("failed: %s at %lu\n", what, at);
@@ -158,6 +162,7 @@ test_vector(
 	int status;
 	int more;
 
+	/* The vector's files. */
 	status = opus_vector_open(&vector, directory, number);
 	test_check(status == 0, "vector opens", number);
 	if (status != 0)
@@ -174,6 +179,7 @@ test_vector(
 		return;
 	}
 
+	/* Nothing is decoded yet. */
 	at = 0;
 	packets = 0;
 	mismatches = 0;
@@ -183,21 +189,37 @@ test_vector(
 		more = opus_vector_next(&vector, &data, &size, &range);
 		if (!more)
 			break;
+
+		/* The TOC byte, and the one before it, to report a mismatch with. */
 		before_toc = toc;
-		toc = size > 0U ? data[0] : 0U;
+		toc = 0U;
+		if (size > 0U)
+			toc = data[0];
+
+		/* Decodes it; a refused packet gives no samples. */
 		status = media_opus_decode(opus, data, size, sound, &samples, &mine_range);
 		if (status != 0)
 			samples = 0;
+
+		/* The final range has to be the reference's. */
 		if (mine_range != range) {
 			if (mismatches == 0UL) {
 				printf("vector %02u: first range mismatch at packet %lu, toc 0x%02x after 0x%02x\n", number, packets, toc, before_toc);
 			}
+
+			/* Counts it. */
 			mismatches++;
 		}
+
+		/* No more than the reference holds. */
 		if (at + samples > vector.frames)
 			break;
+
+		/* The samples as 16 bits. */
 		for (index = 0; index < 2U * samples; index++)
 			mine[2U * at + index] = test_integer(sound[index]);
+
+		/* The next packet. */
 		at += samples;
 		packets++;
 	}
@@ -211,13 +233,18 @@ test_vector(
 		if (mine[index] != vector.reference[index])
 			different++;
 	}
+
+	/* Reports the vector's counts and quality. */
 	printf("vector %02u: %lu packets, %lu range mismatches, %zu of %zu samples, quality %.2f, %zu differ\n", number, packets, mismatches, at, vector.frames, quality, different);
 	test_check(quality >= TEST_QUALITY, "vector quality", number);
 	if (number >= 2U && number <= 4U)
 		test_check(different == 0, "vector samples", number);
+
+	/* A poor vector shows where it goes wrong. */
 	if (quality < TEST_QUALITY)
 		test_spans(vector.reference, mine, at);
 
+	/* Done with the vector. */
 	free(mine);
 	media_opus_free(opus);
 	opus_vector_close(&vector);
@@ -237,6 +264,7 @@ test_spans(
 	double noise;
 	double difference;
 
+	/* A line of figures, one a span. */
 	span = (size_t)TEST_SPAN * 960U;
 	printf("  snr per %u packets (dB):", TEST_SPAN);
 	for (from = 0; from + span <= frames; from += span) {
@@ -247,8 +275,12 @@ test_spans(
 			difference = (double)reference[index] - (double)mine[index];
 			noise += difference * difference;
 		}
+
+		/* The span's ratio. */
 		printf(" %.0f", 10.0 * log10(signal / noise));
 	}
+
+	/* Ends the line. */
 	printf("\n");
 }
 
@@ -259,12 +291,16 @@ test_integer(
 {
 	long rounded;
 
+	/* Scaled to 16 bits and held in range. */
 	rounded = lrintf(value * 32768.0f);
 	if (rounded > 32767L)
 		rounded = 32767L;
+
+	/* And above the least. */
 	if (rounded < -32768L)
 		rounded = -32768L;
 
+	/* The sample. */
 	return (int16_t)rounded;
 }
 
@@ -286,6 +322,7 @@ test_joined(
 	int found_stereo;
 	int found_mono;
 
+	/* A run of packets of each kind, from the vectors. */
 	found_silk = test_find(directory, MEDIA_OPUS_SILK, -1, 0U, &silk);
 	found_narrow = test_find(directory, MEDIA_OPUS_SILK, (int)MEDIA_OPUS_NARROW, 0U, &narrow);
 	found_celt = test_find(directory, MEDIA_OPUS_CELT, -1, 0U, &celt);
@@ -294,9 +331,17 @@ test_joined(
 	found_mono = test_find(directory, MEDIA_OPUS_CELT, -1, 1U, &mono);
 	printf("joined: silk 0x%02x, narrow 0x%02x, celt 0x%02x, hybrid 0x%02x, stereo 0x%02x, mono 0x%02x\n", silk.toc, narrow.toc, celt.toc, hybrid.toc, stereo.toc, mono.toc);
 	test_check(found_silk && found_narrow && found_celt && found_hybrid && found_stereo && found_mono, "runs found", 0);
-	if (!(found_silk && found_narrow && found_celt && found_hybrid && found_stereo && found_mono))
+
+	/* Without a run of every kind there is nothing to join. */
+	if (!(found_silk &&
+	      found_narrow &&
+	      found_celt &&
+	      found_hybrid &&
+	      found_stereo &&
+	      found_mono))
 		return;
 
+	/* Each pair of modes and channel counts. */
 	test_switch(&silk, &celt, "silk to celt");
 	test_switch(&celt, &silk, "celt to silk");
 	test_switch(&narrow, &hybrid, "narrow silk to hybrid");
@@ -336,10 +381,13 @@ test_find(
 	int status;
 	int more;
 
+	/* Each vector in turn, until one has a long enough run. */
 	for (number = 1U; number <= 12U; number++) {
 		status = opus_vector_open(&vector, directory, number);
 		if (status != 0)
 			continue;
+
+		/* Nothing is kept of this vector yet. */
 		kept = 0;
 		skipped = 0;
 		toc = 0x100U;
@@ -347,23 +395,33 @@ test_find(
 			more = opus_vector_next(&vector, &data, &size, &range);
 			if (!more)
 				break;
+
+			/* An unusable packet breaks the run. */
 			if (size < 2U || size > TEST_PACKET) {
 				kept = 0;
 				skipped = 0;
 				continue;
 			}
+
+			/* A new TOC byte starts a new run. */
 			if ((data[0] & 0xfcU) != toc) {
 				toc = data[0] & 0xfcU;
 				kept = 0;
 				skipped = 0;
 			}
+
+			/* Only runs of the kind asked. */
 			matching = test_matches(toc, mode, bandwidth, channels);
 			if (!matching)
 				continue;
+
+			/* The start of the run is left out. */
 			if (skipped < TEST_MARGIN) {
 				skipped++;
 				continue;
 			}
+
+			/* Keeps the packet. */
 			memcpy(run->data[kept], data, size);
 			run->size[kept] = size;
 			run->toc = data[0];
@@ -371,11 +429,14 @@ test_find(
 			if (kept == TEST_PART)
 				break;
 		}
+
+		/* Done with the vector. */
 		opus_vector_close(&vector);
 		if (kept == TEST_PART)
 			return 1;
 	}
 
+	/* No vector has such a run. */
 	return 0;
 }
 
@@ -391,18 +452,26 @@ test_matches(
 	unsigned char byte[2];
 	int status;
 
+	/* A packet of the TOC byte and one byte says its kind. */
 	byte[0] = (unsigned char)toc;
 	byte[1] = 0;
 	status = media_opus_packet_read(byte, 2U, &packet);
 	if (status != 0)
 		return 0;
+
+	/* The mode asked. */
 	if (packet.mode != mode)
 		return 0;
+
+	/* The bandwidth, unless any. */
 	if (bandwidth >= 0 && packet.bandwidth != (unsigned)bandwidth)
 		return 0;
+
+	/* The channels, unless any. */
 	if (channels != 0U && packet.channels != channels)
 		return 0;
 
+	/* The kind asked. */
 	return 1;
 }
 
@@ -429,14 +498,18 @@ test_feed(
 	size_t index;
 	uint32_t range;
 	int finite;
+	int sample_finite;
 	int status;
 	int parsed;
 
+	/* Where the packet's samples start. */
 	stream->start[stream->count] = stream->samples;
 	status = media_opus_decode(opus, data, size, stream->sound + 2U * stream->samples, &samples, &range);
 	test_check(status == 0, "joined packet decoded", stream->count);
 	if (status != 0)
 		samples = 0;
+
+	/* The length the packet itself says. */
 	parsed = media_opus_packet_read(data, size, &packet);
 	test_check(parsed != 0 || samples == packet.samples_total, "joined packet length", stream->count);
 
@@ -444,13 +517,18 @@ test_feed(
 	if (size <= 1U)
 		test_check(range == 0U, "empty frame range", stream->count);
 
+	/* Every sample is a finite number. */
 	finite = 1;
 	for (index = 0; index < 2U * samples; index++) {
-		if (!isfinite(stream->sound[2U * stream->samples + index]))
+		sample_finite = isfinite(stream->sound[2U * stream->samples + index]);
+		if (!sample_finite)
 			finite = 0;
 	}
+
+	/* No sample left the finite range. */
 	test_check(finite, "joined samples finite", stream->count);
 
+	/* Keeps the packet's range and its samples. */
 	stream->range[stream->count] = range;
 	stream->samples += samples;
 	stream->count++;
@@ -471,22 +549,39 @@ test_seam(
 	float largest;
 	float here;
 
+	/* A seam at the very start or end has nothing on one side. */
 	if (seam == 0U || seam >= stream->samples)
 		return;
-	from = seam > TEST_TEN ? seam - TEST_TEN : 1U;
-	to = seam + TEST_TEN < stream->samples ? seam + TEST_TEN : stream->samples;
+
+	/* From 10 ms before the seam, but not the first sample, which has none before it. */
+	from = 1U;
+	if (seam > TEST_TEN)
+		from = seam - TEST_TEN;
+
+	/* To 10 ms after it, within the stream. */
+	to = stream->samples;
+	if (seam + TEST_TEN < stream->samples)
+		to = seam + TEST_TEN;
+
+	/* Each channel. */
 	for (channel = 0; channel < 2U; channel++) {
 		here = fabsf(stream->sound[2U * seam + channel] - stream->sound[2U * (seam - 1U) + channel]);
 		largest = 0.0f;
 		for (index = from; index < to; index++) {
 			if (index == seam)
 				continue;
+
+			/* The step between neighbouring samples. */
 			step = fabsf(stream->sound[2U * index + channel] - stream->sound[2U * (index - 1U) + channel]);
 			if (step > largest)
 				largest = step;
 		}
+
+		/* Shows a step that stands out. */
 		if (here > 4.0f * largest + 1.0e-4f)
 			printf("  %s: step %.5f at sample %zu channel %u, largest around %.5f\n", what, here, seam, channel, largest);
+
+		/* The seam's step is no more than that. */
 		test_check(here <= 4.0f * largest + 1.0e-4f, what, (unsigned long)seam);
 	}
 }
@@ -504,19 +599,28 @@ test_switch(
 	size_t seam;
 	int status;
 
+	/* The decoder under test. */
 	status = media_opus_create(&opus);
 	test_check(status == 0, "joined decoder made", 0);
 	if (status != 0)
 		return;
+
+	/* An empty stream to decode into. */
 	test_open(&stream);
 
+	/* The first run. */
 	for (index = 0; index < TEST_PART; index++)
 		test_feed(opus, &stream, first->data[index], first->size[index]);
+
+	/* The seam is where the second run starts. */
 	seam = stream.samples;
 	for (index = 0; index < TEST_PART; index++)
 		test_feed(opus, &stream, second->data[index], second->size[index]);
+
+	/* The seam is smooth. */
 	test_seam(&stream, seam, what);
 
+	/* Done with the stream and the decoder. */
 	free(stream.sound);
 	media_opus_free(opus);
 }
@@ -538,21 +642,31 @@ test_gap(
 	int silent;
 	int status;
 
+	/* The decoder under test. */
 	status = media_opus_create(&opus);
 	test_check(status == 0, "gap decoder made", 0);
 	if (status != 0)
 		return;
+
+	/* An empty stream, and a packet of the run's TOC byte alone. */
 	test_open(&stream);
 	empty[0] = (unsigned char)(run->toc & 0xfcU);
 
+	/* The first half of the run. */
 	for (index = 0; index < TEST_PART / 2U; index++)
 		test_feed(opus, &stream, run->data[index], run->size[index]);
+
+	/* The empty packets. */
 	from = stream.samples;
 	for (index = 0; index < empties; index++)
 		test_feed(opus, &stream, empty, 1U);
+
+	/* The second half of the run. */
 	after = stream.samples;
 	for (index = TEST_PART / 2U; index < TEST_PART; index++)
 		test_feed(opus, &stream, run->data[index], run->size[index]);
+
+	/* The start of the gap is smooth. */
 	test_seam(&stream, from, what);
 
 	/* A gap longer than 60 ms ends in silence. */
@@ -561,8 +675,11 @@ test_gap(
 		if (stream.sound[2U * sample] != 0.0f || stream.sound[2U * sample + 1U] != 0.0f)
 			silent = 0;
 	}
+
+	/* The rest of the gap is silent. */
 	test_check(silent, "long gap silent", empties);
 
+	/* Done with the stream and the decoder. */
 	free(stream.sound);
 	media_opus_free(opus);
 }
@@ -581,10 +698,13 @@ test_unheard(void)
 	int silent;
 	int status;
 
+	/* The decoder under test. */
 	status = media_opus_create(&opus);
 	test_check(status == 0, "unheard decoder made", 0);
 	if (status != 0)
 		return;
+
+	/* Each TOC byte's empty frame, before any sound. */
 	for (toc = 0; toc < 256U; toc += 4U) {
 		data[0] = (unsigned char)toc;
 		status = media_opus_decode(opus, data, 1U, sound, &samples, &range);
@@ -594,6 +714,8 @@ test_unheard(void)
 			if (sound[index] != 0.0f)
 				silent = 0;
 		}
+
+		/* It gave only silence. */
 		test_check(silent, "empty frame before sound silent", toc);
 	}
 
@@ -617,12 +739,16 @@ test_damaged(void)
 	uint32_t range;
 	uint32_t seed;
 	int finite;
+	int sample_finite;
 	int status;
 
+	/* The decoder under test. */
 	status = media_opus_create(&opus);
 	test_check(status == 0, "damaged decoder made", 0);
 	if (status != 0)
 		return;
+
+	/* The same packets every run. */
 	seed = 12345U;
 	for (trial = 0; trial < TEST_DAMAGED; trial++) {
 		seed = seed * 1103515245U + 12345U;
@@ -635,18 +761,27 @@ test_damaged(void)
 		/* Now and then the bytes are few, or all of one value. */
 		if (trial % 5U == 0UL)
 			size = size % 8U;
+
+		/* Or all the bytes after the TOC set. */
 		if (trial % 11U == 0UL && size > 1U)
 			memset(data + 1, 0xff, size - 1U);
+
+		/* Decodes it: no more samples than a packet holds, and all of them finite. */
 		samples = 0;
 		status = media_opus_decode(opus, data, size, sound, &samples, &range);
 		test_check(samples <= MEDIA_OPUS_SAMPLES, "damaged length", trial);
 		finite = 1;
 		for (index = 0; index < 2U * samples; index++) {
-			if (!isfinite(sound[index]))
+			sample_finite = isfinite(sound[index]);
+			if (!sample_finite)
 				finite = 0;
 		}
+
+		/* No sample left the finite range. */
 		test_check(finite, "damaged samples finite", trial);
 		(void)status;
 	}
+
+	/* Done with the decoder. */
 	media_opus_free(opus);
 }

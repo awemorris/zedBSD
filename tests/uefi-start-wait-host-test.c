@@ -943,7 +943,7 @@ run_start(
 	console_ascii(&loader, "loader: starting the UEFI loader\n");
 	usable = framebuffer_from_gop(&gop, framebuffer, &mapping);
 	check(usable == 1, "framebuffer", "usable");
-	typed = read_typed_keys(&loader);
+	typed = read_typed_keys(&loader, 0) != ZBL_UEFI_START_TIME;
 	held = loader.keys.held;
 	byte_copy(&unchanged, &config, sizeof(config));
 	check(apply_boot_keys(&loader, &config, held) == EFI_SUCCESS, "keys", "apply");
@@ -1032,11 +1032,12 @@ test_modifiers(void)
 
 	/*
 	 * A modifier first seen after the last turn of the wait: read 1 is the
-	 * look before it, read 2 the look once the screen is drawn, reads 3 to
-	 * 52 its fifty turns, read 53 the look after.
+	 * look before it, read 2 the look just before the screen is drawn, read 3
+	 * the look once it is drawn, reads 4 to 53 its fifty turns, read 54 the
+	 * look after.
 	 */
 	reset(MODE_FULL);
-	hold_from = 53U;
+	hold_from = 54U;
 	hold_shift = EFI_LEFT_SHIFT_PRESSED;
 	(void)run_start(BASE_TEXT, &framebuffer);
 	check(strstr(config.parameter_record.text, "login=console") != 0, "modifier at the end", "counts");
@@ -1110,16 +1111,56 @@ test_first_screen(void)
 	(void)run_start(BASE_TEXT, &framebuffer);
 	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return before", "dropped");
 
-	/* A key typed while the screen is drawn needs no wait. */
+	/* The same of a key and a Return typed while the mode was set, just before the drawing. */
 	reset(MODE_FULL);
 	add_key(2U, 0U);
 	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls != 0U, "key while drawing", "no wait");
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls == 0U, "key just before", "no screen");
 
 	reset(MODE_FULL);
 	add_return(2U);
 	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return while drawing", "dropped");
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return just before", "dropped");
+
+	/* A key or a Return typed while the screen is drawn needs no wait. */
+	reset(MODE_FULL);
+	add_key(3U, 0U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls != 0U, "key while drawing", "no wait");
+
+	reset(MODE_FULL);
+	add_return(3U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_RETURN && stall_calls == 0U && blt_calls != 0U, "Return while drawing", "no wait");
+	check(row_shows(screen, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) && !screen_is_black(),
+	      "Return while drawing", "the screen stays");
+
+	/* Of both, the first typed counts. */
+	reset(MODE_FULL);
+	add_return(3U);
+	add_key(4U, 0U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_RETURN && stall_calls == 0U, "Return, then a key", "Return");
+
+	reset(MODE_FULL);
+	add_key(3U, 0U);
+	add_return(4U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U, "a key, then Return", "the key");
+
+	/* A Return typed after the last turn of the wait still counts. */
+	reset(MODE_FULL);
+	add_return(54U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_RETURN && stall_calls == 50U, "Return at the end", "counts");
+
+	/* With a modifier a Return opens nothing. */
+	reset(MODE_FULL);
+	add_return(3U);
+	hold_from = 4U;
+	hold_shift = EFI_LEFT_SHIFT_PRESSED;
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return and modifier while drawing", "waits");
 
 	/* With a modifier too, it is the modifier that counts. */
 	reset(MODE_FULL);
@@ -1136,6 +1177,15 @@ test_first_screen(void)
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
 	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls == 0U && loader.screen_used == 0,
 	      "menu.wait=0", "no screen, no wait");
+
+	/* Without a screen no Return counts, whenever it comes. */
+	reset(MODE_FULL);
+	loader.wait_seconds = 0U;
+	add_return(1U);
+	take_configuration(BASE_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U, "menu.wait=0, Return", "dropped");
 
 	/* A screen too small for the pictures. */
 	reset(MODE_SHORT);

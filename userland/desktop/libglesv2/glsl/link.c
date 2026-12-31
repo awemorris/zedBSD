@@ -80,6 +80,7 @@ struct link_state {
 
 static void link_error(struct link_state *state, const char *format, ...);
 static int link_same_type(const struct glsl_type *left, const struct glsl_type *right);
+static int link_same_precision(const struct glsl_type *left, const struct glsl_type *right);
 static void link_uniforms(struct link_state *state, struct glsl_shader *shader);
 static int link_samplers(struct link_state *state, const struct glsl_type *type, const char *name, unsigned precision);
 static void link_layout(struct link_state *state);
@@ -87,6 +88,9 @@ static void link_blocks(struct link_state *state, struct glsl_shader **stages, u
 static const char *link_block_name(const struct glsl_symbol *symbol);
 static void link_attributes(struct link_state *state, struct glsl_shader *vertex, const struct glsl_binding *bindings, unsigned binding_count);
 static void link_varyings(struct link_state *state, struct glsl_shader *producer, struct glsl_shader *consumer);
+static void link_invariance(struct link_state *state, struct glsl_shader *vertex, struct glsl_shader *fragment);
+static void link_packing(struct link_state *state, const struct glsl_shader *vertex, const struct glsl_shader *fragment);
+static void link_fits(struct link_state *state, const struct glsl_shader *shader, unsigned where, unsigned rows, const char *what);
 static const struct glsl_type *link_input_type(const struct glsl_shader *consumer, const struct glsl_symbol *input);
 static const struct glsl_type *link_output_type(const struct glsl_shader *producer, const struct glsl_symbol *output);
 static unsigned link_place_outputs(struct glsl_shader *producer, unsigned patch, unsigned location);
@@ -317,6 +321,8 @@ glsl_link_pipeline(
 	link_attributes(state, vertex, bindings, binding_count);
 	for (index = 0U; index + 1U < count; index++)
 		link_varyings(state, stages[index], stages[index + 1U]);
+	link_invariance(state, vertex, fragment);
+	link_packing(state, vertex, fragment);
 
 	/* The fragment outputs and the captured outputs. */
 	link_outputs(state, fragment);
@@ -659,6 +665,40 @@ link_same_type(
 	return 1;
 }
 
+/* Reports whether two types of the same shape give every struct member the same precision, where both give one. */
+static int
+link_same_precision(
+	const struct glsl_type *left,
+	const struct glsl_type *right)
+{
+	unsigned index;
+	int same;
+
+	/* An array's element. */
+	if (left->kind == GLSL_KIND_ARRAY) {
+		left = left->element;
+		right = right->element;
+	}
+
+	/* Only a struct has members. */
+	if (left->kind != GLSL_KIND_STRUCT)
+		return 1;
+
+	/* Each member, and the members of its struct. */
+	for (index = 0U; index < left->field_count; index++) {
+		if (left->fields[index].precision != GLSL_PRECISION_NONE &&
+		    right->fields[index].precision != GLSL_PRECISION_NONE &&
+		    left->fields[index].precision != right->fields[index].precision)
+			return 0;
+		same = link_same_precision(left->fields[index].type, right->fields[index].type);
+		if (!same)
+			return 0;
+	}
+
+	/* Succeeded: the same. */
+	return 1;
+}
+
 /* Adds a stage's used uniforms to the program's (one of a name, which both stages must agree on). */
 static void
 link_uniforms(
@@ -671,6 +711,7 @@ link_uniforms(
 	unsigned leaves;
 	int differs;
 	int same;
+	int alike;
 	int status;
 
 	/* Each uniform the stage uses. */
@@ -695,6 +736,14 @@ link_uniforms(
 			    state->uniforms[index].precision != GLSL_PRECISION_NONE &&
 			    symbol->precision != state->uniforms[index].precision)
 				link_error(state, "uniform '%s' has different precisions in the two shaders", symbol->name);
+
+			/* A web page's 1.00 uniform struct has members of the same precisions too. */
+			if (same && shader->webgl != 0U && shader->version < GLSL_VERSION_ES300) {
+				alike = link_same_precision(state->uniforms[index].type, symbol->type);
+				if (!alike)
+					link_error(state, "uniform '%s' has members of different precisions in the two shaders", symbol->name);
+			}
+
 			symbol->uniform = index;
 			continue;
 		}
@@ -1090,6 +1139,95 @@ link_varyings(
 		if (output->interpolation == GLSL_INTERP_FLAT)
 			symbol->interpolation = GLSL_INTERP_FLAT;
 	}
+}
+
+/*
+ * In a web page's 1.00 program, holds the invariance of the two stages to
+ * each other (GLSL ES 1.00, section 4.6.4): a varying both declare is
+ * invariant in both or in neither, and an invariant gl_FragCoord or
+ * gl_PointCoord needs an invariant gl_Position or gl_PointSize.  Errors go
+ * to the log.
+ */
+static void
+link_invariance(
+	struct link_state *state,
+	struct glsl_shader *vertex,
+	struct glsl_shader *fragment)
+{
+	struct glsl_symbol *symbol;
+	struct glsl_symbol *output;
+	const char *needs;
+
+	/* Only a web page's 1.00 program has the rule here. */
+	if (fragment->webgl == 0U || !fragment->es || fragment->version >= GLSL_VERSION_ES300)
+		return;
+
+	/* Each input the fragment shader declares, used or not. */
+	for (symbol = fragment->globals; symbol != NULL; symbol = symbol->next_global) {
+		if (symbol->where != GLSL_VAR_INPUT)
+			continue;
+
+		/* A varying of the two is compared with the vertex shader's. */
+		if (symbol->builtin == GLSL_BUILTIN_NONE) {
+			output = link_find(vertex, symbol->name, GLSL_VAR_OUTPUT);
+			if (output != NULL && output->invariant != symbol->invariant)
+				link_error(state, "varying '%s' is invariant in one shader only", symbol->name);
+			continue;
+		}
+
+		/* An invariant gl_FragCoord or gl_PointCoord needs its source in the vertex shader. */
+		needs = NULL;
+		if (symbol->invariant && symbol->builtin == GLSL_BUILTIN_FRAG_COORD)
+			needs = "gl_Position";
+		if (symbol->invariant && symbol->builtin == GLSL_BUILTIN_POINT_COORD)
+			needs = "gl_PointSize";
+		if (needs == NULL)
+			continue;
+		output = link_find(vertex, needs, GLSL_VAR_OUTPUT);
+		if (output != NULL && !output->invariant)
+			link_error(state, "%s is invariant in the fragment shader and %s is not invariant", symbol->name, needs);
+	}
+}
+
+/*
+ * In a web page's 1.00 program, holds what the stages use to the vectors
+ * libGLESv2 reports, packed as GLSL ES 1.00 packs them (Appendix A,
+ * section 7).  Errors go to the log.
+ */
+static void
+link_packing(
+	struct link_state *state,
+	const struct glsl_shader *vertex,
+	const struct glsl_shader *fragment)
+{
+	/* Only a web page's 1.00 program has the rule here. */
+	if (fragment->webgl == 0U || !fragment->es || fragment->version >= GLSL_VERSION_ES300)
+		return;
+
+	/* The uniforms of each stage, and the varyings the fragment shader reads. */
+	link_fits(state, vertex, GLSL_VAR_UNIFORM, GLSL_MAX_UNIFORM_VECTORS, "the vertex shader's uniforms");
+	link_fits(state, fragment, GLSL_VAR_UNIFORM, GLSL_MAX_UNIFORM_VECTORS, "the fragment shader's uniforms");
+	link_fits(state, fragment, GLSL_VAR_INPUT, GLSL_MAX_VARYING_VECTORS, "the varyings");
+}
+
+/* Reports the variables of a kind that do not fit in their rows; what names them in the log. */
+static void
+link_fits(
+	struct link_state *state,
+	const struct glsl_shader *shader,
+	unsigned where,
+	unsigned rows,
+	const char *what)
+{
+	int fits;
+	int status;
+
+	/* Packed, and the answer. */
+	status = glsl_pack_fits(shader, where, rows, &fits);
+	if (status != 0)
+		longjmp(state->failure, 1);
+	if (!fits)
+		link_error(state, "%s do not fit in %u vectors", what, rows);
 }
 
 /*

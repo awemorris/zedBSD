@@ -58,13 +58,13 @@ css_shape_mixable(
 	case CSS_SHAPE_INSET:
 		return 1;
 	case CSS_SHAPE_POLYGON:
-		if (a->point_count == 0 || a->point_count != b->point_count)
+		if (a->point_count == 0 || a->point_count != b->point_count || a->evenodd != b->evenodd)
 			return 0;
 
 		/* A polygon of the rectangle around a path(): the other is a path() of the same commands, and no add. */
 		if (a->path_data == NULL && b->path_data == NULL)
 			return 1;
-		if (a->path_data == NULL || b->path_data == NULL || a->evenodd != b->evenodd || add)
+		if (a->path_data == NULL || b->path_data == NULL || add)
 			return 0;
 		compatible = css_offset_path_data_compatible(a->path_data, b->path_data);
 		return compatible;
@@ -105,6 +105,7 @@ css_shape_mix(
 	struct css_shape *out,
 	struct css_shape_room *room)
 {
+	struct css_length zero;
 	size_t length;
 	unsigned index;
 	int mixable;
@@ -150,6 +151,16 @@ css_shape_mix(
 				ok = shape_mix_length(holder, &a->points[index][axis], &b->points[index][axis], share, add, 0, &room->points[index][axis]);
 		}
 		out->points = (const struct css_length (*)[2])room->points;
+
+		/* The radius its corners are rounded by: zero where a polygon has none. */
+		if (ok && (a->rounded || b->rounded)) {
+			zero = shape_mix_zero();
+			ok = shape_mix_length(holder, a->rounded ? &a->round[0][0] : &zero, b->rounded ? &b->round[0][0] : &zero, share, add, 1,
+			    &out->round[0][0]);
+			out->rounded = out->round[0][0].value != 0.0f || out->round[0][0].offset != 0.0f;
+			if (!out->rounded)
+				memset(out->round, 0, sizeof(out->round));
+		}
 		break;
 	case CSS_SHAPE_PATH:
 		for (axis = 0; axis < 2 && ok; axis++)

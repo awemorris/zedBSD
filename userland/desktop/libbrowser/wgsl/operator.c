@@ -58,10 +58,9 @@ struct operator_plan {
 	struct operator_shape left;	/* what each side is taken as */
 	struct operator_shape right;
 	struct operator_shape result;
-	int product;			/* a matrix product by columns */
 };
 
-static void operator_shape_of(const struct wgsl_checker *checker, uint32_t type, struct operator_shape *shape);
+static void operator_shape_of(const struct wgsl_types *types, uint32_t type, struct operator_shape *shape);
 static int operator_type(struct wgsl_checker *checker, uint32_t node, const struct operator_shape *shape, uint32_t *type);
 static int operator_refuse(struct wgsl_checker *checker, uint32_t node);
 static uint32_t operator_kind(uint32_t allowed, uint32_t left, uint32_t right, int constant);
@@ -71,10 +70,10 @@ static int operator_plan_shift(const struct operator_shape *left, const struct o
 static int operator_plan_arithmetic(uint32_t operator, const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
 static int operator_plan_product(const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
 static int operator_plan_same(uint32_t operator, const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
-static int operator_one_side(struct wgsl_checker *checker, uint32_t node, uint32_t operator, uint32_t right, const struct operator_plan *plan);
+static int operator_one_side(struct wgsl_checker *checker, uint32_t node, uint32_t operator, uint32_t right);
 static uint32_t operator_width(const struct operator_shape *shape);
-static int operator_compute(struct wgsl_checker *checker, uint32_t node, const struct operator_plan *plan, uint32_t type, uint32_t *number);
-static int operator_product(struct wgsl_checker *checker, const struct operator_plan *plan, uint32_t left, uint32_t right, union wgsl_slot *slots, const char **why);
+static int operator_compute(struct wgsl_checker *checker, uint32_t node, uint32_t type, uint32_t *number);
+static int operator_product(const struct wgsl_values *values, const struct operator_shape *left_shape, const struct operator_shape *right_shape, uint32_t left, uint32_t right, union wgsl_slot *slots, const char **why);
 
 /*
  * Applies -, ~ or ! to its operand, component by component.
@@ -86,16 +85,12 @@ wgsl_operator_unary(
 {
 	const struct wgsl_node *expression;
 	struct operator_shape shape;
-	union wgsl_slot slots[OPERATOR_SLOTS];
-	union wgsl_slot slot;
 	const char *why;
 	uint32_t operand;
 	uint32_t type;
 	uint32_t allowed;
 	uint32_t number;
 	uint32_t made;
-	uint32_t index;
-	uint32_t width;
 	uint32_t stage;
 	int quiet;
 	int status;
@@ -113,7 +108,7 @@ wgsl_operator_unary(
 		allowed = OPERATOR_INTEGERS;
 	if (expression->detail == WGSL_TOKEN_BANG)
 		allowed = OPERATOR_BOOL;
-	operator_shape_of(checker, type, &shape);
+	operator_shape_of(&checker->checked->types, type, &shape);
 	if (shape.form != OPERATOR_SCALAR && shape.form != OPERATOR_VECTOR)
 		return operator_refuse(checker, node);
 	if ((allowed & (1U << shape.kind)) == 0U)
@@ -128,15 +123,8 @@ wgsl_operator_unary(
 	number = checker->checked->node_constants[operand];
 	made = 0;
 	if (stage == WGSL_STAGE_CONST && quiet == 0 && number != 0U) {
-		width = operator_width(&shape);
 		why = NULL;
-		for (index = 0; index < width; index++) {
-			slot = wgsl_value_slot(&checker->checked->values, number, index);
-			status = wgsl_scalar_unary((enum wgsl_token_kind)expression->detail, shape.kind, slot, &slots[index], &why);
-			if (status != 0)
-				return wgsl_check_made(checker, node, status, why);
-		}
-		status = wgsl_value_make(&checker->checked->values, &checker->checked->types, type, slots, &made, &why);
+		status = wgsl_operator_unary_value(&checker->checked->values, &checker->checked->types, expression->detail, number, type, &made, &why);
 		if (status != 0)
 			return wgsl_check_made(checker, node, status, why);
 	}
@@ -192,8 +180,8 @@ wgsl_operator_binary(
 		stage = other;
 
 	/* Each group of operators takes its own shapes and kinds. */
-	operator_shape_of(checker, left_type, &left_shape);
-	operator_shape_of(checker, right_type, &right_shape);
+	operator_shape_of(&checker->checked->types, left_type, &left_shape);
+	operator_shape_of(&checker->checked->types, right_type, &right_shape);
 	if (left_shape.form == OPERATOR_OTHER || right_shape.form == OPERATOR_OTHER)
 		return operator_refuse(checker, node);
 	fits = operator_plan(expression->detail, &left_shape, &right_shape, constant, &plan);
@@ -222,11 +210,11 @@ wgsl_operator_binary(
 	made = 0;
 	if (quiet == 0) {
 		if (constant != 0) {
-			status = operator_compute(checker, node, &plan, type, &made);
+			status = operator_compute(checker, node, type, &made);
 			if (status != 0)
 				return status;
 		} else {
-			status = operator_one_side(checker, node, expression->detail, right, &plan);
+			status = operator_one_side(checker, node, expression->detail, right);
 			if (status != 0)
 				return status;
 		}
@@ -269,8 +257,8 @@ wgsl_operator_compound(
 
 	/* The sides fit as those of the operator alone would, the left one being no constant. */
 	operator = operator_of_assignment(statement->detail);
-	operator_shape_of(checker, store, &left_shape);
-	operator_shape_of(checker, right_type, &right_shape);
+	operator_shape_of(&checker->checked->types, store, &left_shape);
+	operator_shape_of(&checker->checked->types, right_type, &right_shape);
 	if (left_shape.form == OPERATOR_OTHER || right_shape.form == OPERATOR_OTHER)
 		return operator_refuse(checker, node);
 	fits = operator_plan(operator, &left_shape, &right_shape, 0, &plan);
@@ -293,7 +281,7 @@ wgsl_operator_compound(
 		return status;
 	quiet = wgsl_expression_quiet(checker, node);
 	if (quiet == 0) {
-		status = operator_one_side(checker, node, operator, right, &plan);
+		status = operator_one_side(checker, node, operator, right);
 		if (status != 0)
 			return status;
 	}
@@ -302,17 +290,178 @@ wgsl_operator_compound(
 	return 0;
 }
 
+/*
+ * Makes the value of -, ~ or ! applied to each component of a value, as a value
+ * of a type.
+ */
+int
+wgsl_operator_unary_value(
+	struct wgsl_values *values,
+	const struct wgsl_types *types,
+	uint32_t operator,
+	uint32_t operand,
+	uint32_t type,
+	uint32_t *number,
+	const char **why)
+{
+	const struct wgsl_value *value;
+	struct operator_shape shape;
+	union wgsl_slot slots[OPERATOR_SLOTS];
+	union wgsl_slot slot;
+	uint32_t index;
+	uint32_t width;
+	int status;
+
+	/* The operand's shape. */
+	value = wgsl_value_at(values, operand);
+	operator_shape_of(types, value->type, &shape);
+	width = operator_width(&shape);
+
+	/* Each component. */
+	for (index = 0; index < width; index++) {
+		slot = wgsl_value_slot(values, operand, index);
+		status = wgsl_scalar_unary((enum wgsl_token_kind)operator, shape.kind, slot, &slots[index], why);
+		if (status != 0)
+			return status;
+	}
+	status = wgsl_value_make(values, types, type, slots, number, why);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value of the operator. */
+	return 0;
+}
+
+/*
+ * Makes the value of a binary operator other than && and || applied to two
+ * values, as a value of a type: a scalar goes with each component of the other
+ * side, and a product with a matrix in it is computed column by column.
+ */
+int
+wgsl_operator_binary_value(
+	struct wgsl_values *values,
+	const struct wgsl_types *types,
+	uint32_t operator,
+	uint32_t left,
+	uint32_t right,
+	uint32_t type,
+	uint32_t *number,
+	const char **why)
+{
+	const struct wgsl_value *value;
+	struct operator_shape left_shape;
+	struct operator_shape right_shape;
+	union wgsl_slot slots[OPERATOR_SLOTS];
+	union wgsl_slot first;
+	union wgsl_slot second;
+	uint32_t index;
+	uint32_t width;
+	uint32_t other;
+	int product;
+	int status;
+
+	/* The two shapes; each value is of the type its side is taken as. */
+	value = wgsl_value_at(values, left);
+	operator_shape_of(types, value->type, &left_shape);
+	value = wgsl_value_at(values, right);
+	operator_shape_of(types, value->type, &right_shape);
+
+	/* A matrix times a matrix or a vector is a product. */
+	product = 0;
+	if (operator == WGSL_TOKEN_STAR) {
+		if (left_shape.form == OPERATOR_MATRIX && right_shape.form != OPERATOR_SCALAR)
+			product = 1;
+		if (left_shape.form == OPERATOR_VECTOR && right_shape.form == OPERATOR_MATRIX)
+			product = 1;
+	}
+
+	/* A product, or the operator on each pair of components. */
+	if (product != 0) {
+		status = operator_product(values, &left_shape, &right_shape, left, right, slots, why);
+		if (status != 0)
+			return status;
+	} else {
+		width = operator_width(&left_shape);
+		other = operator_width(&right_shape);
+		if (other > width)
+			width = other;
+		for (index = 0; index < width; index++) {
+			first = wgsl_value_slot(values, left, left_shape.form == OPERATOR_SCALAR ? 0U : index);
+			second = wgsl_value_slot(values, right, right_shape.form == OPERATOR_SCALAR ? 0U : index);
+			status = wgsl_scalar_binary((enum wgsl_token_kind)operator, left_shape.kind, first, second, &slots[index], why);
+			if (status != 0)
+				return status;
+		}
+	}
+	status = wgsl_value_make(values, types, type, slots, number, why);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value of the operator. */
+	return 0;
+}
+
+/*
+ * Refuses a right side that no left side can go with: a zero divisor of
+ * integers, or a shift as wide as the type or wider.
+ */
+int
+wgsl_operator_right_value(
+	const struct wgsl_values *values,
+	const struct wgsl_types *types,
+	uint32_t operator,
+	uint32_t right,
+	const char **why)
+{
+	const struct wgsl_value *value;
+	struct operator_shape shape;
+	union wgsl_slot slot;
+	uint32_t index;
+	uint32_t width;
+	int divides;
+	int shifts;
+
+	/* Only division of integers and shifts have such right sides. */
+	value = wgsl_value_at(values, right);
+	operator_shape_of(types, value->type, &shape);
+	divides = 0;
+	if (operator == WGSL_TOKEN_SLASH || operator == WGSL_TOKEN_PERCENT)
+		divides = 1;
+	if ((OPERATOR_INTEGERS & (1U << shape.kind)) == 0U)
+		divides = 0;
+	shifts = 0;
+	if (operator == WGSL_TOKEN_SHIFT_LEFT || operator == WGSL_TOKEN_SHIFT_RIGHT)
+		shifts = 1;
+
+	/* Each component. */
+	width = operator_width(&shape);
+	for (index = 0; index < width; index++) {
+		slot = wgsl_value_slot(values, right, index);
+		if (divides != 0 && slot.integer == 0) {
+			*why = OPERATOR_ZERO_DIVIDE;
+			return EINVAL;
+		}
+		if (shifts != 0 && slot.integer >= (int64_t)OPERATOR_BITS) {
+			*why = OPERATOR_SHIFT_WIDE;
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: the right side is allowed. */
+	return 0;
+}
+
 /* Reads what a type is made of. */
 static void
 operator_shape_of(
-	const struct wgsl_checker *checker,
+	const struct wgsl_types *types,
 	uint32_t type,
 	struct operator_shape *shape)
 {
 	const struct wgsl_type *found;
 
 	memset(shape, 0, sizeof(*shape));
-	found = wgsl_type_at(&checker->checked->types, type);
+	found = wgsl_type_at(types, type);
 	switch (found->kind) {
 	case WGSL_TYPE_BOOL:
 	case WGSL_TYPE_I32:
@@ -588,7 +737,6 @@ operator_plan_product(
 	}
 
 	/* A vector on the left is a row of the matrix's rows, one on the right a column of its columns. */
-	plan->product = 1;
 	plan->result.kind = kind;
 	if (left->form == OPERATOR_VECTOR) {
 		if (left->rows != right->rows)
@@ -683,41 +831,21 @@ operator_one_side(
 	struct wgsl_checker *checker,
 	uint32_t node,
 	uint32_t operator,
-	uint32_t right,
-	const struct operator_plan *plan)
+	uint32_t right)
 {
-	union wgsl_slot slot;
+	const char *why;
 	uint32_t number;
-	uint32_t index;
-	uint32_t width;
-	int divides;
-	int shifts;
 	int status;
 
+	/* A right side that is no constant cannot be judged. */
 	number = checker->checked->node_constants[right];
 	if (number == 0U)
 		return 0;
-
-	divides = 0;
-	if (operator == WGSL_TOKEN_SLASH || operator == WGSL_TOKEN_PERCENT)
-		divides = 1;
-	if ((OPERATOR_INTEGERS & (1U << plan->right.kind)) == 0U)
-		divides = 0;
-	shifts = 0;
-	if (operator == WGSL_TOKEN_SHIFT_LEFT || operator == WGSL_TOKEN_SHIFT_RIGHT)
-		shifts = 1;
-
-	width = operator_width(&plan->right);
-	for (index = 0; index < width; index++) {
-		slot = wgsl_value_slot(&checker->checked->values, number, index);
-		if (divides != 0 && slot.integer == 0) {
-			status = wgsl_check_refuse(checker, node, OPERATOR_ZERO_DIVIDE);
-			return status;
-		}
-		if (shifts != 0 && slot.integer >= (int64_t)OPERATOR_BITS) {
-			status = wgsl_check_refuse(checker, node, OPERATOR_SHIFT_WIDE);
-			return status;
-		}
+	why = NULL;
+	status = wgsl_operator_right_value(&checker->checked->values, &checker->checked->types, operator, number, &why);
+	if (status != 0) {
+		status = wgsl_check_refuse(checker, node, why);
+		return status;
 	}
 
 	/* Succeeded: the constant side is allowed. */
@@ -740,20 +868,15 @@ static int
 operator_compute(
 	struct wgsl_checker *checker,
 	uint32_t node,
-	const struct operator_plan *plan,
 	uint32_t type,
 	uint32_t *number)
 {
 	const struct wgsl_node *expression;
 	enum wgsl_token_kind operator;
-	union wgsl_slot slots[OPERATOR_SLOTS];
 	union wgsl_slot first;
-	union wgsl_slot second;
 	const char *why;
 	uint32_t left;
 	uint32_t right;
-	uint32_t index;
-	uint32_t width;
 	int status;
 
 	expression = &checker->checked->module->nodes[node];
@@ -780,21 +903,7 @@ operator_compute(
 	if (left == 0U || right == 0U)
 		return 0;
 
-	width = operator_width(&plan->result);
-	if (plan->product != 0) {
-		status = operator_product(checker, plan, left, right, slots, &why);
-		if (status != 0)
-			return wgsl_check_made(checker, node, status, why);
-	} else {
-		for (index = 0; index < width; index++) {
-			first = wgsl_value_slot(&checker->checked->values, left, plan->left.form == OPERATOR_SCALAR ? 0U : index);
-			second = wgsl_value_slot(&checker->checked->values, right, plan->right.form == OPERATOR_SCALAR ? 0U : index);
-			status = wgsl_scalar_binary(operator, plan->left.kind, first, second, &slots[index], &why);
-			if (status != 0)
-				return wgsl_check_made(checker, node, status, why);
-		}
-	}
-	status = wgsl_value_make(&checker->checked->values, &checker->checked->types, type, slots, number, &why);
+	status = wgsl_operator_binary_value(&checker->checked->values, &checker->checked->types, operator, left, right, type, number, &why);
 	if (status != 0)
 		return wgsl_check_made(checker, node, status, why);
 
@@ -810,14 +919,14 @@ operator_compute(
  */
 static int
 operator_product(
-	struct wgsl_checker *checker,
-	const struct operator_plan *plan,
+	const struct wgsl_values *values,
+	const struct operator_shape *left_shape,
+	const struct operator_shape *right_shape,
 	uint32_t left,
 	uint32_t right,
 	union wgsl_slot *slots,
 	const char **why)
 {
-	const struct wgsl_values *values;
 	union wgsl_slot first;
 	union wgsl_slot second;
 	union wgsl_slot term;
@@ -830,24 +939,23 @@ operator_product(
 	uint32_t k;
 	int status;
 
-	values = &checker->checked->values;
-	inner = plan->left.form == OPERATOR_VECTOR ? plan->left.rows : plan->left.columns;
-	left_rows = plan->left.form == OPERATOR_VECTOR ? 1U : plan->left.rows;
-	columns = plan->right.form == OPERATOR_VECTOR ? 1U : plan->right.columns;
+	inner = left_shape->form == OPERATOR_VECTOR ? left_shape->rows : left_shape->columns;
+	left_rows = left_shape->form == OPERATOR_VECTOR ? 1U : left_shape->rows;
+	columns = right_shape->form == OPERATOR_VECTOR ? 1U : right_shape->columns;
 	for (column = 0; column < columns; column++) {
 		for (row = 0; row < left_rows; row++) {
 			memset(&sum, 0, sizeof(sum));
 			for (k = 0; k < inner; k++) {
 				first = wgsl_value_slot(values, left, k * left_rows + row);
 				second = wgsl_value_slot(values, right, column * inner + k);
-				status = wgsl_scalar_binary(WGSL_TOKEN_STAR, plan->left.kind, first, second, &term, why);
+				status = wgsl_scalar_binary(WGSL_TOKEN_STAR, left_shape->kind, first, second, &term, why);
 				if (status != 0)
 					return status;
 				if (k == 0U) {
 					sum = term;
 					continue;
 				}
-				status = wgsl_scalar_binary(WGSL_TOKEN_PLUS, plan->left.kind, sum, term, &sum, why);
+				status = wgsl_scalar_binary(WGSL_TOKEN_PLUS, left_shape->kind, sum, term, &sum, why);
 				if (status != 0)
 					return status;
 			}
