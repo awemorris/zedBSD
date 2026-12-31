@@ -189,7 +189,7 @@ $(BUILD)/packages/libegl/.stamp: $(BUILD)/packages/libvulkan/.stamp $(BUILD)/pac
 $(BUILD)/packages/libglesv2/.stamp: $(BUILD)/packages/libegl/.stamp
 $(BUILD)/packages/libGL/.stamp: $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
 $(BUILD)/packages/libwoff/.stamp: $(BUILD)/packages/libbrotli/.stamp
-$(BUILD)/packages/libbrowser/.stamp: $(BUILD)/packages/libbrotli/.stamp $(BUILD)/packages/libwoff/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libgif/.stamp $(BUILD)/packages/libwebp/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
+$(BUILD)/packages/libbrowser/.stamp: $(BUILD)/packages/libbrotli/.stamp $(BUILD)/packages/libzstd/.stamp $(BUILD)/packages/libwoff/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libgif/.stamp $(BUILD)/packages/libwebp/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
 $(BUILD)/packages/libGLX/.stamp: $(BUILD)/packages/libGL/.stamp $(BUILD)/packages/libegl/.stamp
 
 # Desktop app dependencies

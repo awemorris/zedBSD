@@ -152,6 +152,7 @@ decoder(
 	int behind_ended;
 	int knows;
 	int error;
+	size_t plain_length;
 	int failures;
 
 	/* The two files. */
@@ -230,12 +231,13 @@ decoder(
 	}
 
 	/* The two buffers. */
+	plain_length = plain.length;
 	wb_buffer_release(&plain);
 	wb_buffer_release(&coded);
 
 	/* Succeeded when none failed. */
 	if (failures == 0)
-		printf("ok   decoder %d, %zu bytes\n", coding, plain.length);
+		printf("ok   decoder %d, %zu bytes\n", coding, plain_length);
 	return failures;
 }
 

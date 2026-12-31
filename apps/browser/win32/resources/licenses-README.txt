@@ -84,6 +84,11 @@ RFC7932-BSD-2-Clause.txt
     its context classes give the values of sections 3.5, 5, 6 and 7.1 of
     that RFC.
 
+RFC8878-BSD-2-Clause.txt
+    The Zstandard decoder's short tables of the format's codes and default
+    distributions (libzstd) give the values of RFC 8878: the BSD 2-Clause
+    License of the IETF Trust.
+
 arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
     The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
     decoder (libmedia of this project): the permission notice of that

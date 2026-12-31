@@ -522,6 +522,7 @@ struct net_http_head {
 #define NET_HTTP_CODING_GZIP	1
 #define NET_HTTP_CODING_DEFLATE	2
 #define NET_HTTP_CODING_BR	3
+#define NET_HTTP_CODING_ZSTD	4
 void net_response_init(struct net_response *response);
 int net_http_parse_head(const struct net_url *url, const unsigned char *raw, size_t length, struct net_http_head *head, struct wb_buffer *headers);
 void net_http_framing_init(struct net_http_framing *framing);

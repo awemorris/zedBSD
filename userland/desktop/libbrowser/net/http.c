@@ -158,6 +158,7 @@ struct http_headers {
 #define HTTP_ENCODING_GZIP	1
 #define HTTP_ENCODING_DEFLATE	2
 #define HTTP_ENCODING_BR	3
+#define HTTP_ENCODING_ZSTD	4
 
 /*
  * A request's connection: the socket, and its TLS for https (NULL for
@@ -425,7 +426,7 @@ http_accept_encoding(
 	/* Over plain HTTP only the codings every proxy on the way knows are offered: some change or break a body of a coding they do not know. */
 	trusted = http_trustworthy_url(url);
 	if (trusted)
-		return "Accept-Encoding: gzip, deflate, br\r\n";
+		return "Accept-Encoding: gzip, deflate, br, zstd\r\n";
 	return "Accept-Encoding: gzip, deflate\r\n";
 }
 
@@ -2797,7 +2798,7 @@ net_http_parse_response(
 		error = wb_buffer_append(&response->body, body, body_length);
 	}
 
-	/* A body in a content coding is decoded (gzip, zlib's deflate, or brotli). */
+	/* A body in a content coding is decoded (gzip, zlib's deflate, brotli or zstd). */
 	if (error == 0 && headers.encoding != HTTP_ENCODING_NONE)
 		error = http_decode_body(headers.encoding, response);
 
@@ -2876,6 +2877,8 @@ net_http_parse_head(
 		head->coding = NET_HTTP_CODING_DEFLATE;
 	if (read.encoding == HTTP_ENCODING_BR)
 		head->coding = NET_HTTP_CODING_BR;
+	if (read.encoding == HTTP_ENCODING_ZSTD)
+		head->coding = NET_HTTP_CODING_ZSTD;
 	head->has_length = 0;
 	if (read.has_length && !read.transfer)
 		head->has_length = 1;
@@ -3375,6 +3378,8 @@ http_header(
 		headers->encoding = HTTP_ENCODING_DEFLATE;
 	if (found && value_length == 2U && http_case_differs(value, "br", 2) == 0)
 		headers->encoding = HTTP_ENCODING_BR;
+	if (found && value_length == 4U && http_case_differs(value, "zstd", 4) == 0)
+		headers->encoding = HTTP_ENCODING_ZSTD;
 
 	/* Where a redirect goes. */
 	found = http_header_value(line, length, "location", &value, &value_length);
