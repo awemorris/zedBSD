@@ -42,6 +42,10 @@
 #define LARGE_SIDE		1024U
 #define LARGE_DRAWS		1000U
 
+/* A buffer larger than the most a recording holds, and the side of a texture of 4 bytes a texel larger than it. */
+#define LARGE_BYTES		(160U << 20)
+#define LARGE_TEXTURE_SIDE	6144
+
 /* One canvas under test, and the draws OpenGL ES had when the case began. */
 struct page {
 	struct webgl_session *session;
@@ -135,6 +139,7 @@ static void test_stencil(struct gpu_share *share);
 static void test_discard(struct gpu_share *share);
 static void test_submit(struct gpu_share *share);
 static void test_work(struct gpu_share *share);
+static void test_large_bytes(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
 static void test_initializers(struct gpu_share *share);
 static void test_extensions(struct gpu_share *share);
@@ -280,6 +285,7 @@ main(
 	test_discard(share);
 	test_submit(share);
 	test_work(share);
+	test_large_bytes(share);
 	test_lost(share);
 	test_initializers(share);
 	test_extensions(share);
@@ -1707,6 +1713,61 @@ test_work(
 	lost = webgl_context_lost(page.context);
 	check(!lost, "the device is not lost");
 	check(webgl_get_error(page.context) == GL_NO_ERROR, "the whole draws run without an error");
+	page_close(&page);
+}
+
+/*
+ * A buffer or a texture larger than the most a recording holds is made again
+ * and again: each call is submitted at once, the next waits only for the one
+ * before it, and the context goes on drawing.
+ */
+static void
+test_large_bytes(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_object *buffer;
+	struct webgl_object *texture;
+	struct webgl_bytes none;
+	unsigned round;
+	int error;
+	int lost;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	buffer = keep(webgl_create_buffer(page.context));
+	webgl_bind_buffer(page.context, GL_ARRAY_BUFFER, buffer);
+	webgl_vertex_attrib_pointer(page.context, 0U, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	webgl_enable_vertex_attrib_array(page.context, 0U);
+	tint_current(page.context, 1U, 0.0f, 1.0f);
+
+	/* The same buffer made large again three times, drawn from each time. */
+	for (round = 0U; round < 3U; round++) {
+		begin(&page);
+		webgl_buffer_data_size(page.context, GL_ARRAY_BUFFER, (int64_t)LARGE_BYTES, GL_STATIC_DRAW);
+		check(page.context->spent == 0U, "a large buffer is submitted at once");
+		webgl_buffer_sub_data(page.context, GL_ARRAY_BUFFER, 0, triangle, TRIANGLE_BYTES);
+		page.calls = gles_draws;
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		check(drew_green(&page), "a draw from a large buffer");
+	}
+
+	/* A large texture, which the draws do not sample. */
+	if (page.context->limits.texture_size >= LARGE_TEXTURE_SIDE) {
+		texture = keep(webgl_create_texture(page.context));
+		webgl_bind_texture(page.context, GL_TEXTURE_2D, texture);
+		memset(&none, 0, sizeof(none));
+		webgl_tex_image_2d(page.context, GL_TEXTURE_2D, 0, GL_RGBA, LARGE_TEXTURE_SIDE, LARGE_TEXTURE_SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+		check(page.context->spent == 0U, "a large texture is submitted at once");
+		begin(&page);
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		check(drew_green(&page), "a draw after a large texture");
+	}
+
+	lost = webgl_context_lost(page.context);
+	check(!lost, "the large calls lose nothing");
 	page_close(&page);
 }
 

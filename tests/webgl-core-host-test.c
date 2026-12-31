@@ -2015,9 +2015,9 @@ test_work(
 	webgl_context_spend(context, 0U, 1U);
 	check(context->work == 0U, "work past the limit is submitted");
 
-	/* Bytes past 256 MiB submit the work too, and a sum past the largest number is past the limit. */
+	/* Bytes past 128 MiB submit the work too, and a sum past the largest number is past the limit. */
 	webgl_context_spend(context, 0U, 100U);
-	webgl_context_spend(context, (UINT64_C(256) << 20) + 1U, 0U);
+	webgl_context_spend(context, (UINT64_C(128) << 20) + 1U, 0U);
 	check(context->spent == 0U && context->work == 0U, "bytes past the limit are submitted");
 	webgl_context_spend(context, 0U, 100U);
 	webgl_context_spend(context, 0U, UINT64_MAX - 10U);

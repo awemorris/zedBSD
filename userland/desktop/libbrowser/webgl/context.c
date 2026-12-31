@@ -22,8 +22,11 @@
 /* The extension that imports another device's memory. */
 #define CONTEXT_SHARING		"GL_EXT_memory_object_fd"
 
-/* About the most bytes left in the recording before it is submitted. */
-#define CONTEXT_MOST_SPENT	(UINT64_C(256) << 20)
+/*
+ * About the most bytes left in the recording before it is submitted.  The old copies of up to two submits are still
+ * held while the next fills, so they take up to about three times this.
+ */
+#define CONTEXT_MOST_SPENT	(UINT64_C(128) << 20)
 
 /* About the most work, in pixels drawn, left in the recording before it is submitted: within the time a device may take. */
 #define CONTEXT_MOST_WORK	(UINT64_C(1) << 26)
