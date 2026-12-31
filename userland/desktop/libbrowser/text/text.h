@@ -184,6 +184,9 @@ _Static_assert(TEXT_GLYPH_SMALL + TEXT_UPRIGHT_LIMIT <= 0x200000U, "every glyph'
 /* The most single substitution subtables of a face's vertical forms, and of its proportional ones. */
 #define TEXT_VERTICAL_TABLES	8U
 
+/* Whether text_glyph_at places glyphs on quarters of a pixel when BROWSER_TEXT_PHASE does not say (0: on whole pixels). */
+#define TEXT_PHASE_DEFAULT	0
+
 struct truetype_glyph_outline;
 struct text_glyph_entry;
 
@@ -798,6 +801,8 @@ struct text_system {
 	struct text_want_seen *want_seen[TEXT_WANT_SEEN];
 	int want_seen_count;
 	uint64_t want_seen_serial;
+	/* Whether text_glyph_at places glyphs on quarters of a pixel (BROWSER_TEXT_PHASE when the system opens; 0: whole pixels). */
+	int phases;
 	/* Whether several threads use the system at once (text_system_share), and the lock they take then (made by the first sharing). */
 	int shared;
 	int lock_ready;
@@ -899,6 +904,13 @@ int text_font_file(const unsigned char *bytes, size_t length, struct wb_buffer *
 int text_font_packed(const unsigned char *bytes, size_t length);
 int text_font_metrics(struct text_system *system, const struct text_font *font, struct text_metrics *metrics);
 int text_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
+/*
+ * Finds the glyph as text_glyph does for a pen at a place of its line (pen, in 1/64 pixels from the target's left edge):
+ * *pixel is the whole pixel its box is placed from (the box starts at *pixel + glyph->left).  With the phases on
+ * (text_system.phases) the glyph is drawn moved right by the quarters of a pixel the pen is past that pixel; a colour
+ * glyph, and every glyph with them off, is placed on the nearest whole pixel.  Returns 0, or what text_glyph returns.
+ */
+int text_glyph_at(struct text_system *system, const struct text_font *font, uint32_t code_point, int64_t pen, int with_bitmap, struct text_glyph *glyph, int *pixel);
 unsigned text_glyph_cached(struct text_system *system, const struct text_font *font, uint32_t code_point);
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
