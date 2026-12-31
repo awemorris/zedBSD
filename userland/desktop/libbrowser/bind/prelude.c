@@ -1372,6 +1372,23 @@ bind_window_history_manual(
 	return manual;
 }
 
+/* Gives back the number a ticket holds, once: a ticket of none, or one passed on, does nothing. */
+void
+bind_open_ticket_drop(
+	struct bind_open_ticket *ticket)
+{
+	uint64_t number;
+
+	/* Nothing held, or no way to give it back. */
+	if (ticket == NULL || ticket->number == 0U || ticket->drop == NULL)
+		return;
+
+	/* The number leaves the ticket before it is given back, so that it is given back once. */
+	number = ticket->number;
+	ticket->number = 0U;
+	ticket->drop(ticket->context, number);
+}
+
 /* Lets go of what a request for a new window holds. */
 void
 bind_open_request_release(
@@ -1404,7 +1421,7 @@ prelude_copy_text(
 int
 bind_window_request_open(
 	struct bind_window *window,
-	const struct bind_open_request *request)
+	struct bind_open_request *request)
 {
 	struct bind_open_request *copy;
 

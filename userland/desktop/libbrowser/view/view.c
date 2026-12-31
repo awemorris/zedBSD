@@ -1284,6 +1284,29 @@ browser_view_create(
 	return 0;
 }
 
+/* Gives back the number of a request for a new window no view was made with (opener_drop ignores one not reserved any more). */
+void
+browser_open_drop(
+	struct browser_instance *instance,
+	uint64_t window_number)
+{
+	int error;
+
+	/* No number: nothing to give back, and no instance is made for it. */
+	if (window_number == 0U)
+		return;
+
+	/* The instance of the view that asked, or the process's default one. */
+	if (instance == NULL) {
+		error = wb_instance_default(&instance);
+		if (error != 0)
+			return;
+	}
+
+	/* The reserved row goes; one a view took stays. */
+	opener_drop(instance->openers, window_number);
+}
+
 /*
  * Tells the page shown that the view closes (page_close), with a second
  * for its listeners, after which they are stopped; on the thread that runs
