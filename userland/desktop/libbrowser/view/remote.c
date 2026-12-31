@@ -477,7 +477,9 @@ struct view_remote {
 	uint32_t slots_parent_generation;
 	uint32_t slots_top_generation;
 	int parent_is_top;
+	/* The dark color scheme, and the program's window fullscreen, as the page that holds the frame has them (the frames' lock). */
 	int dark;
+	int window_fullscreen;
 	int screen_width;
 	int screen_height;
 	/* The view is not seen (view_remotes_set_visible; the frames' lock). */
@@ -1249,6 +1251,7 @@ view_remotes_load(
 	remote->attached = 1;
 	remote->parent_is_top = element->node.document->view == page->window;
 	remote->dark = page->dark;
+	remote->window_fullscreen = page->window_fullscreen;
 	remote->permissions = response->permissions;
 	remote->tally = page->frame_tally;
 	bind_frame_tally_retain(remote->tally);
@@ -1784,7 +1787,8 @@ view_remotes_set_visible(
 
 /*
  * Finds again what of each frame of other agents of a page the top-level viewport shows (the page's layout, a scroll
- * or a document changed it), and wakes the thread of the ones it changed for.
+ * or a document changed it), and the page's color scheme and display mode, whose change makes a layout too, and wakes
+ * the thread of the ones it changed for.
  */
 void
 view_remotes_seen(
@@ -1801,11 +1805,19 @@ view_remotes_seen(
 	if (remotes == NULL || remotes->seeing)
 		return;
 
-	/* The lists of the frames' relatives, made again when a document changed. */
+	/* The lists of the frames' relatives, made again when a document changed, and the color scheme and the display mode. */
 	for (index = 0; index < remotes->live.count; index++) {
 		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
-		if (remote->page == page && remote->element != NULL)
-			remote_slots_refresh(remotes, remote, 0);
+		if (remote->page != page || remote->element == NULL)
+			continue;
+		remote_slots_refresh(remotes, remote, 0);
+		wb_mutex_lock(&remotes->lock);
+		if (remote->dark != page->dark || remote->window_fullscreen != page->window_fullscreen) {
+			remote->dark = page->dark;
+			remote->window_fullscreen = page->window_fullscreen;
+			cluster_wake(remote->cluster, 0);
+		}
+		wb_mutex_unlock(&remotes->lock);
 	}
 
 	/* A layout that is out of date is not done here; the one that follows tells again. */
@@ -6282,6 +6294,7 @@ cluster_make_page(
 	int screen_height,
 	struct page **page)
 {
+	int dark;
 	int error;
 
 	/* The heap, whose agent is published for the question of a page that does not answer. */
@@ -6294,8 +6307,15 @@ cluster_make_page(
 		wb_mutex_unlock(&cluster->lock);
 	}
 
+	/* The color scheme, which the frame's parent changes. */
+	wb_mutex_lock(&cluster->remotes->lock);
+
+	dark = remote->dark;
+
+	wb_mutex_unlock(&cluster->remotes->lock);
+
 	/* The page in it. */
-	error = view_make_remote_page(cluster->remotes->view, cluster->stack_base, width, height, zoom, remote->dark, screen_width, screen_height, cluster->heap, page);
+	error = view_make_remote_page(cluster->remotes->view, cluster->stack_base, width, height, zoom, dark, screen_width, screen_height, cluster->heap, page);
 	if (error != 0) {
 		cluster_drop_heap(cluster);
 		return error;
@@ -6694,16 +6714,20 @@ remote_round_page(
 	int error;
 	int ran;
 	int hidden;
+	int dark;
+	int fullscreen;
 
 	/* Nothing for a frame that shows no document. */
 	if (remote->own == NULL)
 		return;
 	cluster = remote->home;
 
-	/* Whether the view is seen, as the program last told it. */
+	/* Whether the view is seen, the color scheme and the display mode, as the program last told them. */
 	wb_mutex_lock(&remote->remotes->lock);
 
 	hidden = remote->hidden;
+	dark = remote->dark;
+	fullscreen = remote->window_fullscreen;
 
 	wb_mutex_unlock(&remote->remotes->lock);
 
@@ -6723,6 +6747,12 @@ remote_round_page(
 
 	/* The document hears that it is no longer seen, or is seen again (an error of its listeners is not the round's). */
 	(void)page_set_visible(remote->own, !hidden);
+
+	/* Another color scheme or display mode: the media queries of the page and of the frames inside it. */
+	if (dark != remote->own->dark)
+		page_set_color_scheme(remote->own, dark);
+	if (fullscreen != remote->own->window_fullscreen)
+		page_set_window_fullscreen(remote->own, fullscreen);
 
 	/* What of the frame is shown moved. */
 	remote_seen_give(remote, remote->own, 1);
@@ -6841,6 +6871,7 @@ remote_show(
 	int screen_height;
 	int parent_is_top;
 	int hidden;
+	int fullscreen;
 	int error;
 
 	/* The page shown is left for good. */
@@ -6867,6 +6898,7 @@ remote_show(
 	screen_width = remote->screen_width;
 	screen_height = remote->screen_height;
 	hidden = remote->hidden;
+	fullscreen = remote->window_fullscreen;
 	remote->sized = 0;
 
 	wb_mutex_unlock(&remotes->lock);
@@ -6879,6 +6911,9 @@ remote_show(
 	/* A view that is not seen makes its pages hidden from their first script. */
 	if (hidden)
 		page_start_hidden(made);
+
+	/* Its display-mode queries know the window's full screen from the first script too. */
+	page_set_window_fullscreen(made, fullscreen);
 
 	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message), or for its animation frames and its changes. */
 	page_set_yield(made, remote_yield, remote);

@@ -1153,7 +1153,12 @@ struct css_custom {
 	unsigned char state;
 	/* For a node being drafted, the base of the declaration that set it (NULL for a node the engine keeps); not part of its content. */
 	const struct vm_string *base;
+	/* For a node the engine keeps, the engine whose arena it is in (NULL for another); not part of its content. */
+	struct css_engine *home;
 };
+
+/* How many custom properties with a value a style has, and the name of the one at a place of its list (NULL past the last). */
+size_t css_custom_listed(const struct css_style *style, size_t place, struct vm_string **name);
 
 /* The kinds of node a condition is made of (condition.c). */
 enum css_condition_kind {

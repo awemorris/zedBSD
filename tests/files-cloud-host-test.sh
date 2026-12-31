@@ -63,7 +63,7 @@ build_variant() {
 	for src in \
 		"$F/work.c" "$F/read.c" "$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 		"$F/mime.c" "$F/places.c" "$F/devices.c" "$F/mounts.c" \
-		"$F/actions.c" "$F/undo.c" "$F/task.c" "$F/trash.c" "$F/clip.c" \
+		"$F/actions.c" "$F/undo.c" "$F/task.c" "$F/task-run.c" "$F/trash.c" "$F/clip.c" \
 		"$F/ui-input.c" "$F/suggest.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
 		"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \
 		"$F/ui-preview.c" "$F/ui-info.c" "$F/ui-help.c" "$F/ui-home.c" \

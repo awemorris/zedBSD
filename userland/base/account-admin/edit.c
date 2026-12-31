@@ -19,6 +19,8 @@
 
 #include "edit.h"
 
+#include "userland/base/common/account.h"
+
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -713,8 +715,9 @@ admin_field_set(
  * Copies a shadow file's text with a user's password locked (a '!' put
  * before its hash, unless one is there) or unlocked (one '!' taken off).
  * An unlock that would leave no password that can be typed -- nothing
- * after the '!', or another '!' or a '*' -- is refused, since an empty
- * hash takes an empty password at login.  Returns 0 (the copy, changed or
+ * after the '!', or another '!' or a '*' other than *passkey (no password,
+ * signing in with a PIN or a key) -- is refused, since an empty hash takes
+ * an empty password at login.  Returns 0 (the copy, changed or
  * not), ENOENT when the shadow has no line of the user, EACCES for the
  * refused unlock, or ERANGE.
  */
@@ -733,6 +736,7 @@ admin_lock_hash(
 	const char *rest;
 	size_t hash_length;
 	size_t rest_length;
+	enum account_kind kind;
 	int locked;
 	int error;
 
@@ -764,10 +768,9 @@ admin_lock_hash(
 		rest = hash + 1;
 		rest_length = hash_length - 1U;
 
-		/* Nothing, or no hash, behind the '!'. */
-		if (rest_length == 0U ||
-		    rest[0] == '!' ||
-		    rest[0] == '*') {
+		/* Only a hash or *passkey behind the '!': nothing, or another lock, is no password to unlock. */
+		kind = account_password_kind(rest, rest_length);
+		if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY) {
 			edit_wipe(changed, sizeof(changed));
 			return EACCES;
 		}
@@ -1948,6 +1951,7 @@ edit_login_usable(
 	const char *expiry;
 	size_t hash_length;
 	size_t expiry_length;
+	enum account_kind kind;
 	int expired;
 	int error;
 
@@ -1956,10 +1960,9 @@ edit_login_usable(
 	if (error != 0)
 		return 0;
 
-	/* An empty hash, or a locked one. */
-	if (hash_length == 0U)
-		return 0;
-	if (hash[0] == '!' || hash[0] == '*')
+	/* A password, or *passkey in its place: not an empty field, nor a locked one. */
+	kind = account_password_kind(hash, hash_length);
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;
 
 	/* A line without the expiry field never expires. */
