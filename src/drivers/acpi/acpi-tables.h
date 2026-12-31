@@ -78,4 +78,19 @@ void
 drv_acpi_firmware_release(
 	struct drv_acpi_firmware *firmware);
 
+/*
+ * Lends the bytes of a table of the running machine by the four characters
+ * of its signature, which name starts with, and its number, from 1, among
+ * the tables of that signature in the root table's order.  "DSDT" is the
+ * table the FADT names.  The bytes are the kernel's copy and stay valid for
+ * the life of the system.  Returns ENODEV when the platform has no tables
+ * and ENOENT when it has no such table (the kernel's acpi-kern.c).
+ */
+int
+drv_acpi_table_numbered(
+	const char *name,
+	unsigned number,
+	const uint8_t **data,
+	size_t *length);
+
 #endif

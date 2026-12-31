@@ -14,6 +14,9 @@
 
 #include "webgl/internal.h"
 
+/* The fewest colours WEBGL_draw_buffers is offered with: libraries take them as given. */
+#define EXTENSION_LEAST_COLOURS	4
+
 static void extension_imply(struct webgl_context *context, enum webgl_extension extension);
 static int extension_listed(const struct webgl_context *context, unsigned bit);
 
@@ -71,6 +74,12 @@ webgl_extension_offered(
 		if (!listed)
 			return 0;
 		listed = extension_listed(context, WEBGL_DEVICE_FLOAT_BLEND);
+		return listed;
+	case WEBGL_EXT_DRAW_BUFFERS:
+		/* Enough colours (none without OpenGL ES 3), and attachments that blend and mask each alone, for NONE among them. */
+		if (context->limits.draw_buffers < EXTENSION_LEAST_COLOURS)
+			return 0;
+		listed = extension_listed(context, WEBGL_DEVICE_INDEPENDENT_BLEND);
 		return listed;
 	case WEBGL_EXT_VERTEX_ARRAY:
 	case WEBGL_EXT_INSTANCED:
@@ -153,6 +162,10 @@ webgl_extension_enable(
 		break;
 	case WEBGL_EXT_DEPTH_TEXTURE:
 		context->depth_textures = 1;
+		break;
+	case WEBGL_EXT_DRAW_BUFFERS:
+		context->colours = (unsigned)context->limits.draw_buffers;
+		context->shader_extensions |= GL_WEB_SHADER_DRAW_BUFFERS_BIT_ZEDBSD;
 		break;
 	default:
 		break;

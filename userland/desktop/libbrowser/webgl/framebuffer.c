@@ -16,7 +16,11 @@
 
 #include <string.h>
 
-static int framebuffer_place(GLenum attachment);
+static int framebuffer_place(const struct webgl_context *context, GLenum attachment);
+static int framebuffer_colour_index(unsigned place);
+static unsigned framebuffer_colour_place(unsigned colour);
+static void framebuffer_buffers_give(const struct webgl_context *context, const struct webgl_framebuffer *framebuffer);
+static int framebuffer_colour_twice(const struct webgl_framebuffer *framebuffer);
 static struct webgl_framebuffer *framebuffer_in_use(struct webgl_context *context, const char *function);
 static void framebuffer_attach(struct webgl_framebuffer *framebuffer, unsigned place, struct webgl_object *object, GLenum face);
 static void framebuffer_let_go(struct webgl_attachment *attachment);
@@ -38,6 +42,7 @@ webgl_create_framebuffer(
 	struct webgl_context *context)
 {
 	struct webgl_object *object;
+	struct webgl_framebuffer *made;
 	GLuint name;
 	int lost;
 	int begun;
@@ -67,6 +72,10 @@ webgl_create_framebuffer(
 		webgl_error(context, "createFramebuffer", GL_OUT_OF_MEMORY, "no memory for a framebuffer");
 		return NULL;
 	}
+
+	/* Draw buffer 0 alone writes, as in OpenGL ES's new framebuffer. */
+	made = (struct webgl_framebuffer *)object;
+	made->drawn = 1U;
 
 	/* Succeeded: a framebuffer. */
 	return object;
@@ -274,7 +283,7 @@ webgl_framebuffer_texture_2d(
 		webgl_error(context, "framebufferTexture2D", GL_INVALID_ENUM, "target is not FRAMEBUFFER");
 		return;
 	}
-	place = framebuffer_place(attachment);
+	place = framebuffer_place(context, attachment);
 	if (place < 0) {
 		webgl_error(context, "framebufferTexture2D", GL_INVALID_ENUM, "attachment is not an attachment point");
 		return;
@@ -346,7 +355,7 @@ webgl_framebuffer_renderbuffer(
 		webgl_error(context, "framebufferRenderbuffer", GL_INVALID_ENUM, "a target is wrong");
 		return;
 	}
-	place = framebuffer_place(attachment);
+	place = framebuffer_place(context, attachment);
 	if (place < 0) {
 		webgl_error(context, "framebufferRenderbuffer", GL_INVALID_ENUM, "attachment is not an attachment point");
 		return;
@@ -409,7 +418,7 @@ webgl_get_framebuffer_attachment_parameter(
 	framebuffer = framebuffer_in_use(context, "getFramebufferAttachmentParameter");
 	if (framebuffer == NULL)
 		return;
-	place = framebuffer_place(attachment);
+	place = framebuffer_place(context, attachment);
 	if (place < 0) {
 		webgl_error(context, "getFramebufferAttachmentParameter", GL_INVALID_ENUM, "attachment is not an attachment point");
 		return;
@@ -621,6 +630,132 @@ webgl_framebuffer_colour_type(
 }
 
 /*
+ * The colours a draw writes into now (bit i draw buffer i): those whose draw
+ * buffer is not NONE and, of a page's framebuffer, which have something.
+ */
+unsigned
+webgl_framebuffer_targets(
+	const struct webgl_context *context)
+{
+	const struct webgl_framebuffer *framebuffer;
+
+	/* The drawing buffer's one. */
+	if (context->bindings.framebuffer == NULL) {
+		if (context->back_drawn)
+			return 1U;
+		return 0U;
+	}
+
+	/* Succeeded: the page's, from the notes of its places. */
+	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
+	return framebuffer->drawn & framebuffer->coloured;
+}
+
+/* Tells whether one of the colours a draw writes into keeps 32-bit floats.  The framebuffer in use is complete. */
+int
+webgl_framebuffer_floats_drawn(
+	const struct webgl_context *context)
+{
+	const struct webgl_framebuffer *framebuffer;
+	const struct webgl_attachment *attachment;
+	unsigned targets;
+	unsigned colour;
+	GLenum type;
+
+	/* The drawing buffer keeps bytes. */
+	if (context->bindings.framebuffer == NULL)
+		return 0;
+
+	/* Each colour written. */
+	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
+	targets = webgl_framebuffer_targets(context);
+	for (colour = 0U; colour < WEBGL_COLOURS; colour++) {
+		if ((targets & (1U << colour)) == 0U)
+			continue;
+		attachment = &framebuffer->places[framebuffer_colour_place(colour)];
+		type = framebuffer_type(attachment);
+		if (type == GL_FLOAT)
+			return 1;
+	}
+
+	/* Succeeded: none does. */
+	return 0;
+}
+
+/*
+ * Chooses the colours the draws and clears write into (drawBuffersWEBGL): of
+ * the drawing buffer BACK or NONE alone, of a page's framebuffer NONE or
+ * COLOR_ATTACHMENTi for draw buffer i, those past count being NONE.  Each
+ * framebuffer keeps its own.
+ */
+void
+webgl_draw_buffers(
+	struct webgl_context *context,
+	const char *function,
+	const GLenum *list,
+	GLsizei count)
+{
+	struct webgl_framebuffer *framebuffer;
+	GLenum buffer;
+	unsigned drawn;
+	unsigned index;
+	int lost;
+	int begun;
+
+	/* A lost context does nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* No more draw buffers than there are. */
+	if (count < 0 || (unsigned)count > context->colours) {
+		webgl_error(context, function, GL_INVALID_VALUE, "too many draw buffers");
+		return;
+	}
+
+	/* The drawing buffer has one, BACK or NONE. */
+	if (context->bindings.framebuffer == NULL) {
+		if (count != 1 || (list[0] != GL_BACK && list[0] != GL_NONE)) {
+			webgl_error(context, function, GL_INVALID_OPERATION, "the drawing buffer takes BACK or NONE alone");
+			return;
+		}
+		begun = webgl_context_begin(context);
+		if (begun != 0)
+			return;
+
+		/* Kept, and given to the framebuffer object that holds the picture. */
+		context->back_drawn = list[0] == GL_BACK;
+		buffer = GL_NONE;
+		if (context->back_drawn)
+			buffer = GL_COLOR_ATTACHMENT0;
+		glDrawBuffers(1, &buffer);
+		return;
+	}
+
+	/* Draw buffer i writes its own colour or nothing. */
+	drawn = 0U;
+	for (index = 0U; index < (unsigned)count; index++) {
+		if (list[index] == GL_NONE)
+			continue;
+		if (list[index] != GL_COLOR_ATTACHMENT0 + index) {
+			webgl_error(context, function, GL_INVALID_OPERATION, "draw buffer i takes COLOR_ATTACHMENTi or NONE");
+			return;
+		}
+		drawn |= 1U << index;
+	}
+
+	/* OpenGL ES's framebuffer keeps them, so only a change is given. */
+	framebuffer = (struct webgl_framebuffer *)context->bindings.framebuffer;
+	if (drawn == framebuffer->drawn)
+		return;
+	begun = webgl_context_begin(context);
+	if (begun != 0)
+		return;
+	framebuffer->drawn = drawn;
+	framebuffer_buffers_give(context, framebuffer);
+}
+
+/*
  * Takes a texture or a renderbuffer that the page deletes out of every place
  * of the framebuffer in use.  The context is current.
  */
@@ -660,12 +795,21 @@ webgl_framebuffer_end(
 		framebuffer_let_go(&framebuffer->places[place]);
 }
 
-/* The place of an attachment point of WebGL 1, or -1 for another name. */
+/* The place of an attachment point the page may name, or -1 for another name. */
 static int
 framebuffer_place(
+	const struct webgl_context *context,
 	GLenum attachment)
 {
-	/* The four points. */
+	unsigned place;
+
+	/* The colours past the first, those WEBGL_draw_buffers gives. */
+	if (attachment > GL_COLOR_ATTACHMENT0 && attachment < GL_COLOR_ATTACHMENT0 + context->colours) {
+		place = framebuffer_colour_place(attachment - GL_COLOR_ATTACHMENT0);
+		return (int)place;
+	}
+
+	/* The four points of WebGL 1. */
 	switch (attachment) {
 	case GL_COLOR_ATTACHMENT0:
 		return WEBGL_PLACE_COLOR;
@@ -681,6 +825,34 @@ framebuffer_place(
 
 	/* Not a point. */
 	return -1;
+}
+
+/* Which colour a place is of (0 to WEBGL_COLOURS - 1), or -1 for a place of depth or stencil. */
+static int
+framebuffer_colour_index(
+	unsigned place)
+{
+	/* The first colour keeps the first number. */
+	if (place == WEBGL_PLACE_COLOR)
+		return 0;
+	if (place < WEBGL_PLACE_COLOR_1)
+		return -1;
+
+	/* Succeeded: one of those past it. */
+	return (int)(place - WEBGL_PLACE_COLOR_1) + 1;
+}
+
+/* The place of a colour, 0 to WEBGL_COLOURS - 1. */
+static unsigned
+framebuffer_colour_place(
+	unsigned colour)
+{
+	/* The first colour is apart from the rest. */
+	if (colour == 0U)
+		return WEBGL_PLACE_COLOR;
+
+	/* Succeeded: one of the rest. */
+	return WEBGL_PLACE_COLOR_1 + colour - 1U;
 }
 
 /* The framebuffer of the page's that is in use, for a call; reports when the drawing buffer is. */
@@ -709,6 +881,7 @@ framebuffer_attach(
 {
 	struct webgl_attachment *attachment;
 	unsigned *count;
+	int colour;
 
 	/* The new one is held before the old one is let go, so that the same one again keeps its name. */
 	if (object != NULL) {
@@ -720,6 +893,13 @@ framebuffer_attach(
 	framebuffer_let_go(attachment);
 	attachment->object = object;
 	attachment->face = face;
+
+	/* The note of which colours have something, which a draw reads. */
+	colour = framebuffer_colour_index(place);
+	if (colour >= 0 && object != NULL)
+		framebuffer->coloured |= 1U << colour;
+	else if (colour >= 0)
+		framebuffer->coloured &= ~(1U << colour);
 
 	framebuffer_apply(framebuffer, place);
 }
@@ -787,14 +967,18 @@ framebuffer_apply(
 	unsigned place)
 {
 	const struct webgl_attachment *places;
+	GLenum point;
+	int colour;
 
-	/* The colour point alone. */
+	/* A colour point alone. */
 	places = framebuffer->places;
-	if (place == WEBGL_PLACE_COLOR) {
-		if (places[WEBGL_PLACE_COLOR].object == NULL)
-			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, 0U);
+	colour = framebuffer_colour_index(place);
+	if (colour >= 0) {
+		point = GL_COLOR_ATTACHMENT0 + (GLenum)colour;
+		if (places[place].object == NULL)
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, point, GL_RENDERBUFFER, 0U);
 		else
-			framebuffer_give(&places[WEBGL_PLACE_COLOR], GL_COLOR_ATTACHMENT0);
+			framebuffer_give(&places[place], point);
 		return;
 	}
 
@@ -806,6 +990,24 @@ framebuffer_apply(
 		framebuffer_give(&places[WEBGL_PLACE_STENCIL], GL_STENCIL_ATTACHMENT);
 	if (places[WEBGL_PLACE_DEPTH_STENCIL].object != NULL)
 		framebuffer_give(&places[WEBGL_PLACE_DEPTH_STENCIL], GL_DEPTH_STENCIL_ATTACHMENT);
+}
+
+/* Gives OpenGL ES the draw buffers of the page's framebuffer in use. */
+static void
+framebuffer_buffers_give(
+	const struct webgl_context *context,
+	const struct webgl_framebuffer *framebuffer)
+{
+	GLenum buffers[WEBGL_COLOURS];
+	unsigned index;
+
+	/* Each draw buffer's own colour, or none. */
+	for (index = 0U; index < context->colours; index++) {
+		buffers[index] = GL_NONE;
+		if ((framebuffer->drawn & (1U << index)) != 0U)
+			buffers[index] = GL_COLOR_ATTACHMENT0 + index;
+	}
+	glDrawBuffers((GLsizei)context->colours, buffers);
 }
 
 /* Gives OpenGL ES the object of one place at a point. */
@@ -837,10 +1039,11 @@ framebuffer_status(
 	int any;
 	int same;
 	int image;
+	int twice;
 
 	/* Only one of the depth, stencil and depth-stencil places may have something. */
 	depths = 0U;
-	for (place = WEBGL_PLACE_DEPTH; place < WEBGL_PLACES; place++) {
+	for (place = WEBGL_PLACE_DEPTH; place < WEBGL_PLACE_COLOR_1; place++) {
 		if (framebuffer->places[place].object != NULL)
 			depths++;
 	}
@@ -871,11 +1074,44 @@ framebuffer_status(
 	if (!same)
 		return GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
 
+	/* One image in two colour places is a combination nothing draws into. */
+	twice = framebuffer_colour_twice(framebuffer);
+	if (twice)
+		return GL_FRAMEBUFFER_UNSUPPORTED;
+
 	/* What the device cannot draw into, OpenGL ES knows. */
 	status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
 
 	/* Succeeded: its answer. */
 	return status;
+}
+
+/* Whether one image (of a texture's face and level, or a renderbuffer) is in two colour places. */
+static int
+framebuffer_colour_twice(
+	const struct webgl_framebuffer *framebuffer)
+{
+	const struct webgl_attachment *first;
+	const struct webgl_attachment *second;
+	unsigned colour;
+	unsigned other;
+
+	/* Each colour that has something against each one after it. */
+	for (colour = 0U; colour < WEBGL_COLOURS; colour++) {
+		first = &framebuffer->places[framebuffer_colour_place(colour)];
+		if (first->object == NULL)
+			continue;
+		for (other = colour + 1U; other < WEBGL_COLOURS; other++) {
+			second = &framebuffer->places[framebuffer_colour_place(other)];
+			if (second->object == first->object &&
+			    second->face == first->face &&
+			    second->level == first->level)
+				return 1;
+		}
+	}
+
+	/* Succeeded: each image once. */
+	return 0;
 }
 
 /* Whether what is in a place has an image the place may draw into, and its size. */
@@ -891,6 +1127,7 @@ framebuffer_image(
 	const struct webgl_texture_level *level;
 	const struct webgl_renderbuffer *renderbuffer;
 	GLenum wanted;
+	int colour;
 	int cube;
 	int fits;
 
@@ -919,9 +1156,10 @@ framebuffer_image(
 			wanted = GL_DEPTH_COMPONENT16;
 		if (place == WEBGL_PLACE_STENCIL)
 			wanted = GL_STENCIL_INDEX8;
-		if (place != WEBGL_PLACE_COLOR && renderbuffer->format == wanted)
+		colour = framebuffer_colour_index(place);
+		if (colour < 0 && renderbuffer->format == wanted)
 			fits = 1;
-		if (place == WEBGL_PLACE_COLOR &&
+		if (colour >= 0 &&
 		    (renderbuffer->format == GL_RGBA4 ||
 		     renderbuffer->format == GL_RGB565 ||
 		     renderbuffer->format == GL_RGB5_A1 ||
@@ -955,6 +1193,8 @@ framebuffer_texture_fits(
 	const struct webgl_texture_level *level,
 	unsigned place)
 {
+	int colour;
+
 	/* The depth places take their own format alone. */
 	if (place == WEBGL_PLACE_DEPTH) {
 		if (level->format != GL_DEPTH_COMPONENT)
@@ -966,7 +1206,8 @@ framebuffer_texture_fits(
 			return 0;
 		return 1;
 	}
-	if (place != WEBGL_PLACE_COLOR)
+	colour = framebuffer_colour_index(place);
+	if (colour < 0)
 		return 0;
 
 	/* Colour, and floats or half floats only once drawing into them is on. */
