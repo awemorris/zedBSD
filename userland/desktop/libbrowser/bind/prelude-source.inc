@@ -15409,7 +15409,8 @@ static const char prelude_source_54[] =
 	"      }\n"
 	"      target = anim._target;\n"
 	"      if (anim._parked === null) {\n"
-	"        if (anim._pending === 0 && target !== null && !NODE_IS_CONNECTED(target)) park(anim);\n"
+	"        // One still pending on a timeline with no time waits with its target, so that it goes with it.\n"
+	"        if ((anim._pending === 0 || now === null) && target !== null && !NODE_IS_CONNECTED(target)) park(anim);\n"
 	"        else nativeShow(anim);\n"
 	"      }\n"
 	"    }\n"
@@ -15700,9 +15701,9 @@ static const char prelude_source_54[] =
 	"      get _timing() { return this._effect ? this._effect._timing : NO_TIMING; }\n"
 	"      get _composite() { return this._effect ? this._effect._composite : 'replace'; }\n"
 	"      get effect() { return this._cssKind >= 0 ? cssAnimEffect(this) : this._effect; }\n"
-	"      set effect(e) { if (!(this._cssKind >= 0)) setEffect(this, e); }\n"
-	"      // The animation's end moved (its timing or effect changed): a finished one runs again if time is left, and the end of one that is on is set anew.\n";
+	"      set effect(e) { if (!(this._cssKind >= 0)) setEffect(this, e); }\n";
 static const char prelude_source_55[] =
+	"      // The animation's end moved (its timing or effect changed): a finished one runs again if time is left, and the end of one that is on is set anew.\n"
 	"      _retime() {\n"
 	"        if (isProgress(this)) {\n"
 	"          updateFinished(this, false);\n"
@@ -16034,10 +16035,10 @@ static const char prelude_source_55[] =
 	"        anim._start = startAt(anim, now, time);\n"
 	"        anim._hold = anim._rate === 0 ? time : null;\n"
 	"      }\n"
-	"      anim._state = 'running';\n"
-	"      anim._finished = deferred();\n"
-	"      PROMISE_THEN(anim._finished.promise, undefined, function () {});\n";
+	"      anim._state = 'running';\n";
 static const char prelude_source_56[] =
+	"      anim._finished = deferred();\n"
+	"      PROMISE_THEN(anim._finished.promise, undefined, function () {});\n"
 	"      if (anim._replace === 'removed') anim._replace = 'active';\n"
 	"      SET_ADD(all, anim);\n"
 	"    }\n"
@@ -16335,10 +16336,10 @@ static const char prelude_source_56[] =
 	"      var bucket;\n"
 	"      if (obj._serial !== 0) MAP_DELETE(cssAnims, obj._serial);\n"
 	"      if (obj._cssTarget) {\n"
-	"        bucket = WEAK_MAP_GET(cssAnimsByEl, obj._cssTarget);\n"
-	"        if (bucket && obj._serial !== 0) {\n"
-	"          MAP_DELETE(bucket, obj._serial);\n";
+	"        bucket = WEAK_MAP_GET(cssAnimsByEl, obj._cssTarget);\n";
 static const char prelude_source_57[] =
+	"        if (bucket && obj._serial !== 0) {\n"
+	"          MAP_DELETE(bucket, obj._serial);\n"
 	"          if (MAP_SIZE(bucket) === 0) WEAK_MAP_DELETE(cssAnimsByEl, obj._cssTarget);\n"
 	"        }\n"
 	"      }\n"
@@ -16669,11 +16670,11 @@ static const char prelude_source_57[] =
 	"        anim._ready.resolve(anim);\n"
 	"      });\n"
 	"    }\n"
-	"    // The pending CSS animations on a progress timeline without a time, asked again after each sample of the timelines (the\n"
+	"    // The pending CSS animations on a progress timeline without a time, asked again after each sample of the timelines (the\n";
+static const char prelude_source_58[] =
 	"    // window counts them, so that the samples go on).\n"
 	"    var cssProgressPending = new SAFE_SET();\n"
-	"    function cssProgressWait(anim) {\n";
-static const char prelude_source_58[] =
+	"    function cssProgressWait(anim) {\n"
 	"      if (SET_HAS(cssProgressPending, anim)) return;\n"
 	"      SET_ADD(cssProgressPending, anim);\n"
 	"      native.timelineCount(1);\n"
@@ -17006,12 +17007,12 @@ static const char prelude_source_58[] =
 	"      if (self._cssPending) {\n"
 	"        self._cssPending = false;\n"
 	"        self._ready.resolve(self);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_59[] =
 	"      cssAnimControlled(self, 'running', cssAnimLive(self));\n"
 	"    }\n"
 	"    function cssAnimCurrentTime(self) {\n"
-	"      var live;\n";
-static const char prelude_source_59[] =
+	"      var live;\n"
 	"      cssAnimToldRun();\n"
 	"      if (self._cssTarget && !NODE_IS_CONNECTED(self._cssTarget)) cssAnimSyncIfNeeded(self);\n"
 	"      if (self._cssState === 'idle') return null;\n"

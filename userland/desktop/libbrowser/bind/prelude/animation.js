@@ -802,7 +802,8 @@
       }
       target = anim._target;
       if (anim._parked === null) {
-        if (anim._pending === 0 && target !== null && !NODE_IS_CONNECTED(target)) park(anim);
+        // One still pending on a timeline with no time waits with its target, so that it goes with it.
+        if ((anim._pending === 0 || now === null) && target !== null && !NODE_IS_CONNECTED(target)) park(anim);
         else nativeShow(anim);
       }
     }
