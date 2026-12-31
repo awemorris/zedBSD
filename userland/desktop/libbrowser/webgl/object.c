@@ -36,7 +36,7 @@ static object_end *const object_ends[WEBGL_RENDERBUFFER + 1] = {
 	webgl_shader_end,
 	webgl_program_end,
 	NULL,
-	NULL,
+	webgl_framebuffer_end,
 	NULL
 };
 
@@ -100,6 +100,7 @@ webgl_object_bytes(
 {
 	const struct webgl_buffer *buffer;
 	const struct webgl_texture *texture;
+	const struct webgl_renderbuffer *renderbuffer;
 	uint64_t bytes;
 
 	/* The memory of the kind. */
@@ -117,12 +118,32 @@ webgl_object_bytes(
 		if (object->context != NULL)
 			bytes = texture->bytes;
 		break;
+	case WEBGL_RENDERBUFFER:
+		renderbuffer = (const struct webgl_renderbuffer *)object;
+		if (object->context != NULL)
+			bytes = renderbuffer->bytes;
+		break;
 	default:
 		break;
 	}
 
 	/* Succeeded: the count. */
 	return bytes;
+}
+
+/*
+ * Gives back the GL name of an object that the page deleted and a framebuffer
+ * kept.  It waits for the context to be used again, so that no call of OpenGL
+ * ES is made here.
+ */
+void
+webgl_object_name_queue(
+	struct webgl_object *object)
+{
+	/* A context that is still there deletes it later; one that went already did. */
+	if (object->context != NULL && object->name != 0U)
+		object_queue(object->context, object->kind, object->name);
+	object->name = 0U;
 }
 
 /*

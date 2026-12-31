@@ -82,8 +82,9 @@ webgl_create_texture(
 }
 
 /*
- * Deletes a texture: every unit that has it lets it go, and OpenGL ES's
- * texture goes at once.  The object stays while it is held.
+ * Deletes a texture: every unit and the framebuffer in use let it go, and
+ * OpenGL ES's texture goes at once unless another framebuffer of the page's
+ * still has it.  The object stays while it is held.
  */
 void
 webgl_delete_texture(
@@ -91,6 +92,7 @@ webgl_delete_texture(
 	struct webgl_object *texture)
 {
 	struct webgl_bindings *bindings;
+	struct webgl_texture *deleted;
 	unsigned unit;
 	int lost;
 	int usable;
@@ -114,25 +116,35 @@ webgl_delete_texture(
 	/* A hold of this call's own keeps the object while its bindings let go. */
 	webgl_object_retain(texture);
 
-	/* Each unit that has it lets it go, under both targets. */
+	/* Each unit that has it lets it go, under both targets, in OpenGL ES too: its name may outlive this call. */
 	bindings = &context->bindings;
 	for (unit = 0U; unit < WEBGL_UNITS; unit++) {
 		/* The unit's 2D binding. */
 		if (bindings->texture_2d[unit] == texture) {
 			bindings->texture_2d[unit] = NULL;
 			webgl_object_drop(texture);
+			glActiveTexture(GL_TEXTURE0 + unit);
+			glBindTexture(GL_TEXTURE_2D, 0U);
 		}
 
 		/* The unit's cube map binding. */
 		if (bindings->texture_cube[unit] == texture) {
 			bindings->texture_cube[unit] = NULL;
 			webgl_object_drop(texture);
+			glActiveTexture(GL_TEXTURE0 + unit);
+			glBindTexture(GL_TEXTURE_CUBE_MAP, 0U);
 		}
 	}
+	glActiveTexture(context->state.active_texture);
 
-	/* OpenGL ES's texture goes now, which unbinds it there too. */
-	texture_name_delete((struct webgl_texture *)texture);
+	/* The framebuffer in use lets it go. */
+	webgl_framebuffer_forget(context, texture);
 	texture->deleted = 1;
+
+	/* OpenGL ES's texture goes now, unless a framebuffer the page is not using holds it. */
+	deleted = (struct webgl_texture *)texture;
+	if (deleted->attached == 0U)
+		texture_name_delete(deleted);
 	webgl_object_drop(texture);
 }
 

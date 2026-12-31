@@ -437,7 +437,7 @@ NUL or another control character. Anything else is answered `bad-request`.
 
 | Operation | Fields after the account name |
 | --- | --- |
-| `auth` | the style; the password, the PIN, or the key's PIN |
+| `auth` | the style (`password`, `pin`, `fido2` or `recovery`); the password, the PIN, the key's PIN, or [the recovery code](#the-recovery-code) |
 | `auth-fido2` | `login`, `unlock` or `sudo`; the key's PIN (empty when the account asks none) |
 | `styles` | none: the styles the account has enrolled and may use now |
 | `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
@@ -517,7 +517,7 @@ disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
 computed. passkey's count starts again after a right PIN, an `auth` with the
-password or a security key, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
+password, a security key or the recovery code, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
 `enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
 that ends well. A count that cannot be read, written or made sense of also
 answers `pin-off`; the password and the keys still sign in, and they repair a
@@ -539,12 +539,13 @@ like `/etc/shadow`.
 ```text
 # zedBSD passkey 1
 <name>:<uid>:pin:<SHA-512 crypt hash>
+<name>:<uid>:recovery:<SHA-512 crypt hash>
 <name>:<uid>:fido2:<credential ID>:<COSE public key>:<signature count>:<relying party>:<label>:<date>
 ```
 
 A line counts only while both its name and its user ID match the account in
 `/etc/passwd`. The credential ID and the key are base64url. An account has at
-most one PIN and five security keys; a label has at most 32 characters, none
+most one PIN, one recovery code and five security keys; a label has at most 32 characters, none
 of them a control character or `:`. A line of a kind passkey does not know is
 kept as it is when the file is rewritten; a file whose first line names a
 later version is only read. A malformed line is ignored and logged once.
@@ -574,6 +575,29 @@ to an account whose PIN was never changed.
 Four digits give ten thousand combinations and six a million: the
 protection is the file's permissions, the limit of five attempts and the
 file of wrong attempts that a restart does not clear, not the hash.
+
+### The recovery code
+
+An account without a password (`*passkey`) may have a recovery code, so that
+its person still gets in when the PIN or the key can no longer be checked. It
+is 20 characters of the digits and the capital letters without I, L, O and U,
+100 random bits, and the account's `recovery` line keeps only its SHA-512
+crypt hash. [`recovery.c`](../../userland/base/passkey/recovery.c) makes a
+code, reads one as it was typed (spaces and hyphens left out, small letters as
+large ones, O as 0, I and L as 1) and makes the line.
+
+`auth NAME recovery CODE` answers `ok` for a right code of such an account,
+and starts the count of wrong PINs again. The line stays: the code is not used
+up, so a person who signed in with it and lost power before choosing a new PIN
+still has it. A `set-pin`, the removal of the account and a password reset
+take the line away, and it signs in nobody once the account has a password.
+The account's sign-in methods do not turn it off. Wrong codes are not counted
+and passkey does not delay them: 100 bits cannot be guessed (the screens wait
+as after any wrong secret), and a count would let anybody shut the account's
+last way in. `styles` and `enrolled` do not tell of it.
+
+No program makes a code yet, and the login and lock screens do not ask for
+one.
 
 ### The Secure PIN (not used yet)
 
@@ -675,7 +699,7 @@ Settings              compositor                    sessiond             passkey
 | Part | Where |
 | --- | --- |
 | The application's calls | `kl_system_account_change` and `kl_system_account_pin_state` in [`<keiland/keiland_system.h>`](../../include/libc/keiland/keiland_system.h) (`KL_SYSTEM_HAS_SIGN_IN`) |
-| Settings' PIN card | [`page-users-pin.c`](../../userland/desktop/settings/page-users-pin.c), on the Sign-in page; a desktop without the change offers none |
+| Settings' PIN card | [`page-users-pin.c`](../../userland/desktop/settings/page-users-pin.c), on the Sign-in page: with a chip that can hold a Secure PIN, or with one already set, a row each for the Secure PIN and the PIN; a desktop without the change offers none |
 | The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
 | The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
 
@@ -699,7 +723,7 @@ code for an account without a password. A wrong one counts and waits as a
 wrong one of the lock screen does. A security key does not confirm a change of
 the PIN yet.
 
-**Not implemented yet.** `passkey` checks no recovery code, so an account that
+**Not implemented yet.** Nothing writes a recovery code yet, so an account that
 has no password and whose PIN is unset or turned off cannot confirm a change.
 A Secure PIN cannot be set or changed this way: `sessiond` refuses it
 (`chip-none`).

@@ -298,7 +298,7 @@
 	// Response does not take.
 	async function statuses() {
 		var wanted = {
-			204: '204 true "No Content"', 205: '205 true ""', 304: '304 false "Not Modified"',
+			204: '204 true "No Content"', 205: '205 true "Reset Content"', 304: '304 false "Not Modified"',
 			600: '600 false ""', 700: '700 false ""', 999: '999 false ""'
 		};
 		var codes = [204, 205, 304, 600, 700, 999];

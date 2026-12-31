@@ -11,7 +11,9 @@
  * One call returns at most one key and never waits.  The extended console
  * input that the boot keys opened is used when there is one, because it says
  * which modifiers came with a key; otherwise the plain console input is
- * read, which knows no modifiers.  A read that fails is no key.
+ * read, which knows no modifiers.  A read that fails is no key.  A control
+ * character without a meaning of its own is read as Control with its letter,
+ * so a firmware that sends no modifiers still edits the typed line.
  */
 
 #include "menu-keys.h"
@@ -47,11 +49,17 @@
 #define MENU_CHARACTER_LAST		0x7eU
 #define MENU_CHARACTER_DELETE		0x7fU
 
+/* The control characters a letter makes with Control, and what gives the small letter back. */
+#define MENU_CHARACTER_CONTROL_FIRST	0x01U
+#define MENU_CHARACTER_CONTROL_LAST	0x1aU
+#define MENU_CHARACTER_CONTROL_TO_LETTER	0x60U
+
 static int read_extended(struct zbl_uefi_boot_keys *boot_keys, struct zbl_menu_key *key);
 static int read_plain(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *plain, struct zbl_menu_key *key);
 static enum zbl_menu_key_kind scan_kind(unsigned scan);
 static enum zbl_menu_key_kind character_kind(unsigned character);
 static void set_key(struct zbl_menu_key *key, const EFI_INPUT_KEY *typed, unsigned modifiers);
+static void control_letter(struct zbl_menu_key *key, const EFI_INPUT_KEY *typed);
 
 /*
  * Chooses the input the menu reads.
@@ -285,4 +293,28 @@ set_key(
 
 	/* The modifiers held with the key. */
 	key->modifiers = modifiers;
+
+	/* A control character with no meaning of its own is Control held with its letter. */
+	control_letter(key, typed);
+}
+
+/*
+ * Turns a control character the firmware sends for Control with a letter into
+ * the letter with the Control modifier.
+ */
+static void
+control_letter(
+	struct zbl_menu_key *key,
+	const EFI_INPUT_KEY *typed)
+{
+	/* Only a character without a meaning of its own; Return and Backspace have one. */
+	if (typed->ScanCode != 0U || key->kind != ZBL_MENU_KEY_OTHER)
+		return;
+	if (typed->UnicodeChar < MENU_CHARACTER_CONTROL_FIRST || typed->UnicodeChar > MENU_CHARACTER_CONTROL_LAST)
+		return;
+
+	/* The letter of the control character. */
+	key->kind = ZBL_MENU_KEY_CHARACTER;
+	key->character = (char)(typed->UnicodeChar + MENU_CHARACTER_CONTROL_TO_LETTER);
+	key->modifiers |= ZBL_BOOT_OVERRIDE_KMSG;
 }

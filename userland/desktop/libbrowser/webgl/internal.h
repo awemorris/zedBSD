@@ -142,8 +142,52 @@ struct webgl_texture {
 	GLint wrap_s;
 	GLint wrap_t;
 	uint64_t bytes;		/* of all the levels, as OpenGL ES keeps them */
+	unsigned attached;	/* the places of framebuffers it is in; a deleted one keeps its name while any is */
 	struct webgl_texture_level levels[WEBGL_FACES][WEBGL_LEVELS];	/* face 0 alone for a 2D one */
 };
+
+/* The four places of a framebuffer. */
+enum webgl_place {
+	WEBGL_PLACE_COLOR,
+	WEBGL_PLACE_DEPTH,
+	WEBGL_PLACE_STENCIL,
+	WEBGL_PLACE_DEPTH_STENCIL,
+	WEBGL_PLACES
+};
+
+/* What is attached to one place: object (held) is NULL, a texture or a renderbuffer; face is the texture's target. */
+struct webgl_attachment {
+	struct webgl_object *object;
+	GLenum face;
+	GLint level;
+};
+
+/*
+ * A framebuffer of the page's.  The layer keeps what is in each place, which
+ * decides whether it is complete, and gives OpenGL ES the same.
+ */
+struct webgl_framebuffer {
+	struct webgl_object object;
+	int bound_once;
+	struct webgl_attachment places[WEBGL_PLACES];
+};
+
+/*
+ * A renderbuffer.  format is the one the page asked for, 0 while it has no
+ * storage; its storage is cleared when made.
+ */
+struct webgl_renderbuffer {
+	struct webgl_object object;
+	int bound_once;
+	GLenum format;
+	GLsizei width;
+	GLsizei height;
+	uint64_t bytes;		/* as OpenGL ES keeps them */
+	unsigned attached;	/* the places of framebuffers it is in; a deleted one keeps its name while any is */
+};
+
+/* The order of the sizes of the parts of a format: webgl_format_bits. */
+#define WEBGL_BITS		6
 
 /* What a buffer may be bound to; its first binding settles it for good. */
 enum webgl_buffer_type {
@@ -496,6 +540,31 @@ int webgl_texture_image_check(struct webgl_context *context, const char *functio
 const struct webgl_texture_level *webgl_texture_level_find(const struct webgl_texture *texture, GLenum target, GLint level);
 void webgl_texture_level_set(struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum format, GLenum type);
 int webgl_texture_power(const struct webgl_texture *texture);
+
+/*
+ * The framebuffers (framebuffer.c).  webgl_framebuffer_usable tells whether
+ * the framebuffer in use can be drawn to and read, else records
+ * INVALID_FRAMEBUFFER_OPERATION (the context is current);
+ * webgl_framebuffer_extent and webgl_framebuffer_colour give the size and the
+ * colour format (GL_RGBA, GL_RGB, or 0 without one) of what is drawn to and
+ * read now; webgl_framebuffer_forget takes a texture or a renderbuffer that
+ * the page deletes out of the framebuffer in use; and webgl_framebuffer_end is
+ * what a framebuffer does when its last hold goes, with no call of OpenGL ES.
+ */
+int webgl_framebuffer_usable(struct webgl_context *context, const char *function);
+void webgl_framebuffer_extent(const struct webgl_context *context, GLsizei *width, GLsizei *height);
+GLenum webgl_framebuffer_colour(const struct webgl_context *context);
+void webgl_framebuffer_forget(struct webgl_context *context, const struct webgl_object *object);
+void webgl_framebuffer_end(struct webgl_object *object);
+
+/* The bits of red, green, blue, alpha, depth and stencil of a renderbuffer's format (type 0) or a texture's format and type (renderbuffer.c). */
+void webgl_format_bits(GLenum format, GLenum type, GLint *bits);
+
+/* Gives OpenGL ES the values that differ between the drawing buffer and the page's own framebuffers (state.c). */
+void webgl_state_target_changed(struct webgl_context *context);
+
+/* Gives back the GL name of a deleted object that a framebuffer kept, to be deleted when the context is next used (object.c). */
+void webgl_object_name_queue(struct webgl_object *object);
 
 /* What a buffer does when its last hold goes (buffer.c). */
 void webgl_buffer_end(struct webgl_object *object);
