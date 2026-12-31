@@ -1018,6 +1018,10 @@ raw_loop(
 				if (status != 0)
 					return status;
 
+				/* A throw that comes back has thrown nothing, and may be the unit's last instruction. */
+				if (operation == VM_RAW_THROW || operation == VM_RAW_THROW_REF)
+					return EINVAL;
+
 				/* The host may have moved or grown the memory. */
 				memory = instance->memory->bytes;
 				memory_bytes = instance->memory->size;

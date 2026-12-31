@@ -143,6 +143,27 @@ zbl_uefi_menu_key_control_c(
 	return 1;
 }
 
+/*
+ * Whether a key read is Space with Control, Shift or Alt held: a person taps
+ * it to send the modifier as a boot key, to a firmware that reports modifiers
+ * only with a key.
+ */
+int
+zbl_uefi_menu_key_boot_tap(
+	const struct zbl_menu_key *key)
+{
+	/* Only Space. */
+	if (key->kind != ZBL_MENU_KEY_CHARACTER || key->character != ' ')
+		return 0;
+
+	/* Without a modifier it is only Space. */
+	if (key->modifiers == 0U)
+		return 0;
+
+	/* Reports the tap. */
+	return 1;
+}
+
 /* Reads the next key of the extended input, keeping the modifiers seen. */
 static int
 read_extended(

@@ -481,6 +481,14 @@ bind_webgpu_release(
 		free(wait);
 		wait = next;
 	}
+	wait = held->aborted.first;
+	while (wait != NULL) {
+		next = wait->next;
+		free(wait->event.text);
+		free(wait->event.data);
+		free(wait);
+		wait = next;
+	}
 
 	free(held);
 	window->webgpu = NULL;
@@ -648,7 +656,7 @@ gpu_record_explain(
 }
 
 /*
- * Lets go of the handles of a record whose bodies are gone.
+ * Lets go of the handles and the buffers of a record whose bodies are gone.
  */
 void
 gpu_record_release_dead(
@@ -657,6 +665,9 @@ gpu_record_release_dead(
 	struct webgpu_object *handle;
 	struct webgpu_object *next;
 	int error;
+
+	/* The dead buffers, whose handles the client releases with them. */
+	gpu_buffers_release_dead(record);
 
 	/* Taken off under the lock, as finalizers add to them. */
 	error = wb_static_mutex_lock(&webgpu_lock);
@@ -811,6 +822,10 @@ gpu_record_close(
 	struct gpu_record **link;
 	int error;
 
+	/* The buffers' mappings end while their bodies still name them. */
+	if (record->run != NULL)
+		gpu_buffers_end(record, NULL);
+
 	/* Any body still on its list becomes a husk, so none keeps the record's address. */
 	error = wb_static_mutex_lock(&webgpu_lock);
 	if (error != 0)
@@ -888,7 +903,14 @@ gpu_record_deliver(
 	held = NULL;
 	if (event->kind == WEBGPU_REPLY_LOST)
 		gpu_device_lose(record, event);
-	if (event->kind == WEBGPU_REPLY_ADAPTER || event->kind == WEBGPU_REPLY_DEVICE)
+	if (event->kind == WEBGPU_REPLY_ERROR) {
+		gpu_errors_uncaptured(record, event);
+		return;
+	}
+	if (event->kind == WEBGPU_REPLY_ADAPTER || event->kind == WEBGPU_REPLY_DEVICE ||
+	    event->kind == WEBGPU_REPLY_MAPPED || event->kind == WEBGPU_REPLY_DONE ||
+	    event->kind == WEBGPU_REPLY_SCOPE || event->kind == WEBGPU_REPLY_PIPELINE ||
+	    event->kind == WEBGPU_REPLY_INFORMATION)
 		wait = gpu_wait_find(record, event->token, &held);
 	if (wait == NULL) {
 		free(event->text);
@@ -896,8 +918,8 @@ gpu_record_deliver(
 		return;
 	}
 
-	/* A device's task reads what its answer says. */
-	if (event->kind == WEBGPU_REPLY_DEVICE) {
+	/* Every task but an adapter's reads what its answer says. */
+	if (event->kind != WEBGPU_REPLY_ADAPTER) {
 		gpu_wait_arrive(held, wait, event);
 		return;
 	}
@@ -987,6 +1009,13 @@ gpu_window_husk(
 	gpu = gpu_body_of(held->gpu, GPU_OBJECT_GPU);
 	if (gpu != NULL)
 		gpu->window = NULL;
+
+	/* Its buffers first, whose mappings the client ends outside the lock. */
+	for (index = 0; index < GPU_WINDOW_RECORDS; index++) {
+		record = held->records[index];
+		if (record != NULL && record->run != NULL)
+			gpu_buffers_end(record, held->window);
+	}
 
 	/* The window's objects of each of its records, and the handles they held. */
 	error = wb_static_mutex_lock(&webgpu_lock);

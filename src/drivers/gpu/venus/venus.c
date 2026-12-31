@@ -500,7 +500,8 @@ venus_open(
 	pid = -1;
 	if (thread != NULL)
 		pid = (int)kern_thread_pid(thread);
-	kern_logf("venus: context=%u opened pid=%d\n", session->context, pid);
+	kern_logf_debug(KERN_LOG_CLASS_VENUS,
+			"venus: context=%u opened pid=%d\n", session->context, pid);
 
 	/* Only a successfully created renderer context is exposed to its open. */
 	*result = session;
@@ -587,13 +588,13 @@ venus_close(
 	spin_unlock_irqrestore(&controller->transport.queue_lock, irq);
 
 	/* Closing a context emits one cumulative diagnostic after queue synchronization is released. */
-	kern_logf(
-		"venus: context=%u transport submitted=%llu completed=%llu interrupts=%llu sleeps=%llu\n",
-		session->context,
-		(unsigned long long)submitted,
-		(unsigned long long)completed,
-		(unsigned long long)interrupts,
-		(unsigned long long)sleeps);
+	kern_logf_debug(KERN_LOG_CLASS_VENUS,
+			"venus: context=%u transport submitted=%llu completed=%llu interrupts=%llu sleeps=%llu\n",
+			session->context,
+			(unsigned long long)submitted,
+			(unsigned long long)completed,
+			(unsigned long long)interrupts,
+			(unsigned long long)sleeps);
 
 	/* The controller owns any quarantined numeric context and resources. */
 	kern_free(session);

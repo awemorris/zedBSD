@@ -1,17 +1,17 @@
 #!/bin/sh
 # Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and the
-# other api-*.c) on the Linux host: without BROWSER_WASM it is not there; with
-# BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js,
-# api-instance.js, api-async.js, api-memory.js, api-table.js and api-global.js
-# pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
-# window, a Worker and a frame, served on 127.0.0.1.  tests/browser-wasm/clone.js
+# other api-*.c) on the Linux host: with BROWSER_WASM=0 it is not
+# there; without it the checks of tests/browser-wasm/api-module.js,
+# api-instance.js, api-async.js, api-memory.js, api-table.js, api-global.js,
+# api-tag.js and api-exception.js pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
+# window, a Worker and two frames, served on 127.0.0.1.  tests/browser-wasm/clone.js
 # checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
 # checks the compiling of a module away from the page's thread, and
 # tests/browser-wasm/later-end.js ends what waits for it (frames, Workers and
 # pages that go, WASM_LEAVE_ROUNDS of the last).  When WPT_JSAPI names the
 # directory wasm/jsapi of the web platform tests, the pages of Module, Instance,
-# Table, Memory, Global, validate, compile, instantiate and the error classes
-# are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
+# Table, Memory, Global, Tag, Exception, validate, compile, instantiate and the
+# error classes are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
 # target, SHA-256 written in C is built for it, instantiated with the script's
 # functions and compared with the same C built for the host.  Last, scripts make and
 # let go of modules of 1 MiB, of instances whose imports hold their exports, of
@@ -31,6 +31,7 @@ name=browser-wasm-api-host-test
 python=/usr/bin/python3
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
+unset BROWSER_WASM
 failures=0
 
 fail() {
@@ -38,13 +39,19 @@ fail() {
 	failures=$((failures + 1))
 }
 
-# Without the variable there is no WebAssembly.
+# There is no WebAssembly with 0, and there is without the variable.
 printf 'print(typeof WebAssembly, "WebAssembly" in globalThis);\n' >"$work/hidden.js"
-got=$(env -u BROWSER_WASM timeout 300 "$browser" --js "$work/hidden.js" 2>&1)
+got=$(BROWSER_WASM=0 timeout 300 "$browser" --js "$work/hidden.js" 2>&1)
 if [ "$got" = "undefined false" ]; then
 	echo "ok: hidden"
 else
 	fail "hidden ($got)"
+fi
+got=$(timeout 300 "$browser" --js "$work/hidden.js" 2>&1)
+if [ "$got" = "object true" ]; then
+	echo "ok: shown by default"
+else
+	fail "shown by default ($got)"
 fi
 
 # The checks of one script: its log, and each group that must have a passing check.
@@ -52,7 +59,7 @@ script() {
 	file=$1
 	shift
 	log=$work/${file%.js}.log
-	BROWSER_WASM=1 timeout 900 "$browser" --js "$root/tests/browser-wasm/$file" >"$log" 2>&1
+	timeout 900 "$browser" --js "$root/tests/browser-wasm/$file" >"$log" 2>&1
 	status=$?
 	passes=$(grep -c '^ok ' "$log")
 	fails=$(grep -c '^not ok ' "$log")
@@ -76,6 +83,8 @@ script api-async.js 10 11 12 13 14 15 16 17 18 19
 script api-memory.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 share stale convert outlive many
 script api-table.js 1 2 3 4 5 6 7 8 9 10 11 12 13 call share during reenter keep subclass
 script api-global.js 14 15 16 17 18 19 20 21 22 23 24 25 share during reenter keep subclass
+script api-tag.js 1 2 3 4 5 6 7
+script api-exception.js 1 2 3 4 5 6 7 8 9
 
 # The memory of 2 GiB is checked unless the machine refuses it.
 if grep -q '^SKIP large' "$work/api-memory.log"; then
@@ -99,7 +108,7 @@ fi
 cat >"$work/run.py" <<'PY'
 import functools, http.server, subprocess, sys, threading
 
-browser, pages, page = sys.argv[1], sys.argv[2], sys.argv[3]
+browser, pages, page, more = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
@@ -113,7 +122,7 @@ class Server(http.server.ThreadingHTTPServer):
 server = Server(('127.0.0.1', 0), functools.partial(Handler, directory=pages))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = 'http://127.0.0.1:%d/%s' % (server.server_address[1], page)
-run = subprocess.run([browser, '--run', '--settle-ms=60000', '--threads', url], capture_output=True, text=True, errors='replace', timeout=600)
+run = subprocess.run([browser, '--run', '--settle-ms=60000', '--threads'] + more + [url], capture_output=True, text=True, errors='replace', timeout=600)
 sys.stdout.write(run.stdout)
 sys.stderr.write(run.stderr)
 sys.exit(run.returncode)
@@ -136,10 +145,10 @@ page() {
 	fi
 }
 
-env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
-page hidden 3 $?
-BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 59 $?
+BROWSER_WASM=0 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
+page hidden 4 $?
+timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
+page shown 75 $?
 
 # Judges a run of a page of later.js or later-end.js: its log, the prefix of its lines, the status of the run and the
 # number of checks that must pass.
@@ -161,14 +170,18 @@ later() {
 
 # The compiling of a module away from the thread of the page, in a window and in a Worker (later.js): 22 checks of
 # the window, 18 of the Worker.
-BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" later-page.html >"$work/later.log" 2>"$work/later.err"
+timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" later-page.html >"$work/later.log" 2>"$work/later.err"
 status=$?
 later "$work/later.log" WASMLATER "$status" 40
 
 # What waits for a module that compiles is ended again and again (later-end.js): a frame removed, a Worker ended by
-# its owner and by itself, and the page leaving for another address.
+# its owner and by itself, and the page leaving for another address.  The rounds of frames take close to a minute when
+# the collector moves things on a loaded machine, past the longest settle limit there is (60 s): shown again at the
+# scale it has (--rescale=1), the page settles until twice that limit.
 for way in frame:3 terminate:1 close:1; do
-	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" \
+	more=
+	[ "${way%:*}" = frame ] && more=--rescale=1
+	timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" $more \
 	    >"$work/later-${way%:*}.log" 2>"$work/later-${way%:*}.err"
 	status=$?
 	later "$work/later-${way%:*}.log" WASMEND "$status" "${way#*:}"
@@ -176,7 +189,7 @@ done
 rounds=0
 failed=0
 while [ "$rounds" -lt "${WASM_LEAVE_ROUNDS:-50}" ]; do
-	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?navigate" \
+	timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?navigate" \
 	    >"$work/later-navigate.log" 2>"$work/later-navigate.err"
 	status=$?
 	grep -q '^WASMEND DONE' "$work/later-navigate.log" || status=1
@@ -191,7 +204,7 @@ done
 [ "$failed" -eq 0 ] && echo "ok: later-navigate ($rounds runs)"
 
 # A Module in structured clones (clone.js): copies, what storage refuses, Workers, ports and frames, 24 checks.
-BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" clone-page.html >"$work/clone.log" 2>"$work/clone.err"
+timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" clone-page.html >"$work/clone.log" 2>"$work/clone.err"
 status=$?
 later "$work/clone.log" WASMCLONE "$status" 24
 
@@ -212,13 +225,15 @@ wpt_run() {
 		esac
 	done
 	cat "$source" "$root/tests/browser-wasm/wpt-tail.js" >>"$script"
-	BROWSER_WASM=1 timeout 900 "$browser" --js "$script" >"$log" 2>&1
+	timeout 900 "$browser" --js "$script" >"$log" 2>&1
 }
 
 if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	wpt=$(cd "$WPT_JSAPI/../.." && pwd)
 
-	# The pages that must pass as many tests as they are known to pass.
+	# The pages that must pass as many tests as they are known to pass.  Exception's basic page needs the
+	# instructions that throw and catch, and one test of its getArg page asks a RangeError for an index that Web
+	# IDL (and Chromium) refuse with a TypeError.
 	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
 	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
 	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
@@ -227,7 +242,10 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	    memory/constructor:24:24 memory/grow:18:19 memory/buffer:4:4 memory/toString:2:2 \
 	    table/constructor:32:32 table/get-set:32:32 table/grow:18:18 table/length:4:4 table/toString:2:2 \
 	    global/constructor:60:60 global/value-get-set:68:68 global/valueOf:2:2 global/toString:2:2 \
-	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212; do
+	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212 \
+	    exception/basic.tentative:0:5 exception/constructor.tentative:6:6 exception/getArg.tentative:4:5 \
+	    exception/identity.tentative:1:1 exception/is.tentative:3:3 exception/toString.tentative:2:2 \
+	    tag/constructor.tentative:6:6 tag/toString.tentative:2:2; do
 		page_name=${entry%%:*}
 		count=${entry#*:}
 		total=${count#*:}
@@ -358,7 +376,7 @@ WebAssembly.instantiate(bytes, imports).then(function (pair) {
 	words.forEach(function (word) { print(word); });
 }, function (error) { print(error.name + ': ' + error.message); });""")
 PY
-	BROWSER_WASM=1 timeout 900 "$browser" --js "$work/guest.js" >"$work/guest.log" 2>&1
+	timeout 900 "$browser" --js "$work/guest.js" >"$work/guest.log" 2>&1
 	if cmp -s "$work/guest.log" "$work/guest.host"; then
 		echo "ok: real C ($(wc -l <"$work/guest.host") words of SHA-256 as on the host)"
 	else
@@ -371,7 +389,7 @@ fi
 
 # The process's peak memory in KiB while a script runs (nothing when it did not run to the end).
 measure() {
-	BROWSER_WASM=1 "$python" -I -c '
+	"$python" -I -c '
 import resource, subprocess, sys
 run = subprocess.run(sys.argv[1:], capture_output=True, text=True, timeout=900)
 if run.returncode == 0 and run.stdout.strip() == "DONE":
@@ -458,7 +476,7 @@ lifetime() {
 
 # New modules of 1 MiB cloned and posted to a port, and every tenth to a Worker ended at once, by the clone page.
 clones_peak() {
-	BROWSER_WASM=1 "$python" -I -c '
+	"$python" -I -c '
 import resource, subprocess, sys
 run = subprocess.run(sys.argv[1:], capture_output=True, text=True, errors="replace", timeout=900)
 if run.returncode == 0 and "WASMCLONE PASS churn" in run.stdout:

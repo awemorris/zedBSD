@@ -1268,7 +1268,7 @@ M	BaseAudioContext	createStereoPanner	script:web-audio
 M	BaseAudioContext	createWaveShaper	script:web-audio
 M	BaseAudioContext	decodeAudioData	script:web-audio
 M	BaseAudioContext	renderQuantumSize	script:web-audio
-M	BaseAudioContext	audioWorklet	absent
+M	BaseAudioContext	audioWorklet	script:web-audio
 X	AudioContext	lazy	script:web-audio	wrap
 R	AudioContext	surface:BaseAudioContext
 M	AudioContext	baseLatency	script:web-audio
@@ -1310,6 +1310,12 @@ M	AudioNode	channelCountMode	script:web-audio
 M	AudioNode	channelInterpretation	script:web-audio
 M	AudioNode	connect	script:web-audio
 M	AudioNode	disconnect	script:web-audio
+X	AudioWorklet	lazy	illegal	wrap
+R	AudioWorklet	surface:Worklet
+M	AudioWorklet	port	script:web-audio
+X	Worklet	lazy	illegal	wrap
+R	Worklet	object
+M	Worklet	addModule	script:web-audio
 X	AudioParam	lazy	illegal	wrap
 R	AudioParam	object
 M	AudioParam	value	script:web-audio
@@ -1739,6 +1745,22 @@ M	GPUAdapterInfo	description	native:bind_webgpu_get
 M	GPUAdapterInfo	subgroupMinSize	native:bind_webgpu_get
 M	GPUAdapterInfo	subgroupMaxSize	native:bind_webgpu_get
 M	GPUAdapterInfo	isFallbackAdapter	native:bind_webgpu_get
+X	GPUBuffer	lazy	illegal	wrap
+R	GPUBuffer	object
+M	GPUBuffer	size	native:bind_webgpu_get
+M	GPUBuffer	usage	native:bind_webgpu_get
+M	GPUBuffer	mapState	native:bind_webgpu_get
+M	GPUBuffer	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUBuffer	destroy	native:bind_webgpu_call
+M	GPUBuffer	getMappedRange	native:bind_webgpu_call
+M	GPUBuffer	mapAsync	native:bind_webgpu_call
+M	GPUBuffer	unmap	native:bind_webgpu_call
+X	GPUBufferUsage	lazy	illegal	none
+R	GPUBufferUsage	object
+X	GPUMapMode	lazy	illegal	none
+R	GPUMapMode	object
+X	GPUShaderStage	lazy	illegal	none
+R	GPUShaderStage	object
 X	GPUDevice	lazy	illegal	wrap
 R	GPUDevice	bind:BIND_EVENT_TARGET
 M	GPUDevice	features	native:bind_webgpu_get
@@ -1746,26 +1768,41 @@ M	GPUDevice	limits	native:bind_webgpu_get
 M	GPUDevice	adapterInfo	native:bind_webgpu_get
 M	GPUDevice	lost	native:bind_webgpu_get
 M	GPUDevice	queue	native:bind_webgpu_get
-M	GPUDevice	onuncapturederror	absent
+M	GPUDevice	onuncapturederror	native:bind_webgpu_get,bind_webgpu_set
 M	GPUDevice	label	native:bind_webgpu_get,bind_webgpu_set
-M	GPUDevice	createBindGroup	absent
-M	GPUDevice	createBindGroupLayout	absent
-M	GPUDevice	createBuffer	absent
+M	GPUDevice	createBindGroup	native:bind_webgpu_call
+M	GPUDevice	createBindGroupLayout	native:bind_webgpu_call
+M	GPUDevice	createBuffer	native:bind_webgpu_call
 M	GPUDevice	createCommandEncoder	absent
-M	GPUDevice	createComputePipeline	absent
-M	GPUDevice	createComputePipelineAsync	absent
-M	GPUDevice	createPipelineLayout	absent
+M	GPUDevice	createComputePipeline	native:bind_webgpu_call
+M	GPUDevice	createComputePipelineAsync	native:bind_webgpu_call
+M	GPUDevice	createPipelineLayout	native:bind_webgpu_call
 M	GPUDevice	createQuerySet	absent
 M	GPUDevice	createRenderBundleEncoder	absent
 M	GPUDevice	createRenderPipeline	absent
 M	GPUDevice	createRenderPipelineAsync	absent
 M	GPUDevice	createSampler	absent
-M	GPUDevice	createShaderModule	absent
+M	GPUDevice	createShaderModule	native:bind_webgpu_call
 M	GPUDevice	createTexture	absent
 M	GPUDevice	destroy	native:bind_webgpu_call
 M	GPUDevice	importExternalTexture	absent
-M	GPUDevice	popErrorScope	absent
-M	GPUDevice	pushErrorScope	absent
+M	GPUDevice	popErrorScope	native:bind_webgpu_call
+M	GPUDevice	pushErrorScope	native:bind_webgpu_call
+X	GPUError	lazy	illegal	wrap
+R	GPUError	object
+M	GPUError	message	native:bind_webgpu_get
+X	GPUValidationError	lazy	native:bind_webgpu_construct_validation	wrap
+R	GPUValidationError	surface:GPUError
+X	GPUOutOfMemoryError	lazy	native:bind_webgpu_construct_memory	wrap
+R	GPUOutOfMemoryError	surface:GPUError
+X	GPUInternalError	lazy	native:bind_webgpu_construct_internal	wrap
+R	GPUInternalError	surface:GPUError
+X	GPUPipelineError	lazy	native:bind_gpu_pipeline_construct	wrap
+R	GPUPipelineError	bind:BIND_DOM_EXCEPTION
+M	GPUPipelineError	reason	native:bind_gpu_pipeline_reason
+X	GPUUncapturedErrorEvent	lazy	event:Event	wrap
+R	GPUUncapturedErrorEvent	bind:BIND_EVENT
+M	GPUUncapturedErrorEvent	error	native:bind_surface_event_get
 X	GPUDeviceLostInfo	lazy	illegal	wrap
 R	GPUDeviceLostInfo	object
 M	GPUDeviceLostInfo	reason	native:bind_webgpu_get
@@ -1774,10 +1811,38 @@ X	GPUQueue	lazy	illegal	wrap
 R	GPUQueue	object
 M	GPUQueue	label	native:bind_webgpu_get,bind_webgpu_set
 M	GPUQueue	copyExternalImageToTexture	absent
-M	GPUQueue	onSubmittedWorkDone	absent
+M	GPUQueue	onSubmittedWorkDone	native:bind_webgpu_call
 M	GPUQueue	submit	absent
-M	GPUQueue	writeBuffer	absent
+M	GPUQueue	writeBuffer	native:bind_webgpu_call
 M	GPUQueue	writeTexture	absent
+X	GPUShaderModule	lazy	illegal	wrap
+R	GPUShaderModule	object
+M	GPUShaderModule	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUShaderModule	getCompilationInfo	native:bind_webgpu_call
+X	GPUCompilationInfo	lazy	illegal	wrap
+R	GPUCompilationInfo	object
+M	GPUCompilationInfo	messages	native:bind_webgpu_get
+X	GPUCompilationMessage	lazy	illegal	wrap
+R	GPUCompilationMessage	object
+M	GPUCompilationMessage	message	native:bind_webgpu_get
+M	GPUCompilationMessage	type	native:bind_webgpu_get
+M	GPUCompilationMessage	lineNum	native:bind_webgpu_get
+M	GPUCompilationMessage	linePos	native:bind_webgpu_get
+M	GPUCompilationMessage	offset	native:bind_webgpu_get
+M	GPUCompilationMessage	length	native:bind_webgpu_get
+X	GPUBindGroupLayout	lazy	illegal	wrap
+R	GPUBindGroupLayout	object
+M	GPUBindGroupLayout	label	native:bind_webgpu_get,bind_webgpu_set
+X	GPUPipelineLayout	lazy	illegal	wrap
+R	GPUPipelineLayout	object
+M	GPUPipelineLayout	label	native:bind_webgpu_get,bind_webgpu_set
+X	GPUBindGroup	lazy	illegal	wrap
+R	GPUBindGroup	object
+M	GPUBindGroup	label	native:bind_webgpu_get,bind_webgpu_set
+X	GPUComputePipeline	lazy	illegal	wrap
+R	GPUComputePipeline	object
+M	GPUComputePipeline	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUComputePipeline	getBindGroupLayout	native:bind_webgpu_call
 X	GPUSupportedFeatures	lazy	illegal	wrap
 R	GPUSupportedFeatures	object
 M	GPUSupportedFeatures	size	native:bind_webgpu_get

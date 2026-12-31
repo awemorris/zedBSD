@@ -13,17 +13,19 @@
  * screen looks as the loader's text screen (drivers/generic/text-draw.h):
  * at most 80 columns by 34 rows of the Gallant characters, or of the VGA
  * ones where 80 Gallant columns do not fit, dark letters in the middle of a
- * white screen.  Each character the console or the kernel writes goes to the
- * grid, and to the board's serial line when that is the console; the
- * kernel's own characters reach it through kernel_putc, which the console
- * publishes once it can show a character, so the hardware layer stops
- * touching the display and the serial line.  Terminal output reaches the
- * serial line as it is (line_write) and is then drawn on the grid alone
- * (draw), while a character of the kernel's own gets a carriage return
- * before a newline on the line.  While /dev/graphics or a display driver
- * owns the screen nothing is drawn and the characters reach only the serial
- * line; when the screen is given back the grid is drawn again over a cleared
- * screen.
+ * white screen.  Where the HAL's early console drew the same grid on the
+ * screen, the console takes its cells and cursor over and goes on without
+ * painting the screen again (drivers/generic/early-text.h).  Each character
+ * the console or the kernel writes goes to the grid, and to the board's
+ * serial line when that is the console; the kernel's own characters reach it
+ * through kernel_putc, which the console publishes once it can show a
+ * character, so the hardware layer stops touching the display and the serial
+ * line.  Terminal output reaches the serial line as it is (line_write) and is
+ * then drawn on the grid alone (draw), while a character of the kernel's own
+ * gets a carriage return before a newline on the line.  While /dev/graphics
+ * or a display driver owns the screen nothing is drawn and the characters
+ * reach only the serial line; when the screen is given back the grid is drawn
+ * again over a cleared screen.
  * A quiet boot (kmsg=quiet) leaves the screen black and only keeps the
  * cells, until the console is revealed (a reader on it, a fatal stop).
  * Once a GPU shows its own image the console leaves the screen until the
@@ -36,6 +38,7 @@
 
 #include <drivers/generic/boot-fb.h>
 #include <drivers/generic/fb-text.h>
+#include "drivers/generic/early-text.h"
 #include "drivers/generic/text-draw.h"
 
 #include <drivers/kapi/atomic.h>
@@ -237,6 +240,8 @@ static int text_ended;
 static int text_test_started;
 #endif
 
+static int early_text_fits(const struct drv_early_text *early, unsigned width, unsigned height);
+static void early_text_take_locked(const struct drv_early_text *early);
 static int cells_live_locked(void);
 static void line_putc(int character);
 static void putc_locked(int character);
@@ -259,18 +264,22 @@ void
 drv_fb_text_init(
 	const struct drv_fb_text_board *board)
 {
+	const struct drv_early_text *early;
 	void (*published)(int);
 	unsigned long irq;
 	unsigned width;
 	unsigned height;
 	unsigned index;
 	int ready;
+	int kept;
 
 	/* Readies the lock before any writer can reach the console. */
 	spin_init(&text_lock, LOCK_RANK_CONSOLE_TEXT, "framebuffer text console");
 	text_board = board;
 
 	/* Lays the grid on the screen; without one the console is the serial line alone. */
+	width = 0;
+	height = 0;
 	ready = drv_boot_fb_ready();
 	if (ready) {
 		drv_boot_fb_get_size(&width, &height);
@@ -285,7 +294,19 @@ drv_fb_text_init(
 	/* A quiet boot keeps the kernel's screen black until the console is revealed. */
 	text_hidden = kern_log_quiet();
 
-	/* Starts from a blank grid at the top of a cleared screen. */
+	/*
+	 * A loud boot goes on from what the early console shows, when it drew
+	 * the same grid on the same screen.  The record is read before the
+	 * console's lock is taken: the HAL takes its own lock to copy it.
+	 */
+	early = NULL;
+	if (text_surface && !text_hidden)
+		early = kern_boot_handoff("early.text");
+	kept = 0;
+	if (early != NULL)
+		kept = early_text_fits(early, width, height);
+
+	/* Starts from a blank grid at the top of a cleared screen, or from the early console's. */
 	irq = spin_lock_irqsave(&text_lock);
 
 	for (index = 0; index < DRV_TEXT_ROWS * DRV_TEXT_COLUMNS; index++)
@@ -295,7 +316,11 @@ drv_fb_text_init(
 	text_cursor_visible = 1;
 	if (text_surface) {
 		text_drawing = 1;
-		repaint_locked();
+		if (kept) {
+			early_text_take_locked(early);
+		} else {
+			repaint_locked();
+		}
 	}
 
 	spin_unlock_irqrestore(&text_lock, irq);
@@ -318,6 +343,82 @@ drv_fb_text_init(
 		__atomic_store_n(&text_published, 1, __ATOMIC_RELEASE);
 		kern_log_console_publish(kern_text_kernel_putc, kern_text_kernel_putc_try);
 	}
+
+	/*
+	 * Says what became of the early console's screen, now that the line is
+	 * drawn by this console and not on the screen behind its back.
+	 */
+	if (kept) {
+		kern_logf("console: the early console's screen is kept (cursor at row %u)\n", early->cursor_row);
+	} else if (early != NULL) {
+		kern_logf("console: the early console's screen is not kept: another grid\n");
+	}
+}
+
+/*
+ * Reports whether the early console's record describes the grid this console
+ * laid on the screen, so that its cells can be taken over as they stand.
+ */
+static int
+early_text_fits(
+	const struct drv_early_text *early,
+	unsigned width,
+	unsigned height)
+{
+	/* Another form of the record is not read. */
+	if (early->version != DRV_EARLY_TEXT_VERSION)
+		return 0;
+
+	/* The screen, the grid and the characters' size must be the same. */
+	if (early->width != width)
+		return 0;
+	if (early->height != height)
+		return 0;
+	if (early->columns != text_layout.columns)
+		return 0;
+	if (early->rows != text_layout.rows)
+		return 0;
+	if (early->cell_width != text_layout.cell_width)
+		return 0;
+	if (early->cell_height != text_layout.cell_height)
+		return 0;
+	if (early->left != text_layout.left)
+		return 0;
+	if (early->top != text_layout.top)
+		return 0;
+
+	/* And the cursor must stand on the grid. */
+	if (early->cursor_row >= text_layout.rows)
+		return 0;
+	if (early->cursor_column >= text_layout.columns)
+		return 0;
+
+	/* Succeeded: the screen shows this console's grid. */
+	return 1;
+}
+
+/*
+ * Takes the early console's cells and cursor as they are on the screen, so
+ * that nothing is painted: each cell is marked as drawn, the cursor's cell
+ * with the cursor on it.
+ */
+static void
+early_text_take_locked(
+	const struct drv_early_text *early)
+{
+	unsigned index;
+
+	/* Every cell of the grid stands on the screen as the record says. */
+	for (index = 0; index < text_rows * text_columns; index++) {
+		text_cells[index] = early->cells[index];
+		text_drawn[index] = early->cells[index];
+	}
+
+	/* The cursor goes on from the early console's place, drawn there already. */
+	text_cursor_row = early->cursor_row;
+	text_cursor_column = early->cursor_column;
+	index = text_cursor_row * text_columns + text_cursor_column;
+	text_drawn[index] |= TEXT_DRAWN_CURSOR;
 }
 
 /* Reports the grid, or the assumed terminal's without a screen. */

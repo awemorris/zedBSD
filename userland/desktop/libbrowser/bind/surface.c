@@ -59,6 +59,15 @@ _Static_assert(SURFACE_LAZY_BASE + SURFACE_INTERFACE_COUNT < BIND_LAZY_STYLE, "t
 static struct wb_once surface_audio_once = WB_ONCE_INIT;
 static int surface_audio_shown;
 
+/* Whether the environment asks for the audio worklet's names too, read with the above. */
+static int surface_worklet_shown;
+
+/* The names of the audio worklet, which wait for their own environment variable as well. */
+static const char *const surface_worklet_names[] = {
+	"Worklet",
+	"AudioWorklet"
+};
+
 /*
  * The names of Web Audio that the group "web-audio" does not give, and so are
  * not told by their group (the event is an event interface's); hidden with
@@ -72,6 +81,7 @@ static const char *const surface_audio_names[] = {
 static int surface_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 static int surface_hidden(const struct surface_interface *entry);
 static void surface_audio_read(void *argument);
+static int surface_member_hidden(const struct surface_interface *entry, const struct surface_member *member);
 static int surface_stub(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_make(struct bind_window *window, uint32_t number, struct vm_object **object);
 static int surface_make_interface(struct bind_window *window, const struct surface_interface *entry, struct vm_object **object);
@@ -827,6 +837,7 @@ surface_define_members(
 	uint32_t index;
 	vm_value target_value;
 	size_t mark;
+	int hidden;
 	int error;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -838,6 +849,9 @@ surface_define_members(
 	for (index = 0; index < entry->member_count; index++) {
 		member = &surface_members[entry->first_member + index];
 		if (surface_member_is_static(member) != statics)
+			continue;
+		hidden = surface_member_hidden(entry, member);
+		if (hidden)
 			continue;
 		error = surface_define_member(realm, vm_object_of(target_value), entry, member);
 		if (error != 0)
@@ -1466,10 +1480,42 @@ surface_hidden(
 
 	/* The names of Web Audio wait for the environment variable. */
 	wb_once_run(&surface_audio_once, surface_audio_read, NULL);
-	if (surface_audio_shown)
+	if (!surface_audio_shown)
+		return 1;
+
+	/* Those of the audio worklet wait for theirs as well. */
+	for (index = 0; index < sizeof(surface_worklet_names) / sizeof(surface_worklet_names[0]); index++) {
+		differs = strcmp(entry->name, surface_worklet_names[index]);
+		if (differs == 0 && !surface_worklet_shown)
+			return 1;
+	}
+
+	/* Succeeded: the name is shown. */
+	return 0;
+}
+
+/* Whether a member of an interface is not defined for now: a context's audioWorklet waits for the worklet's names. */
+static int
+surface_member_hidden(
+	const struct surface_interface *entry,
+	const struct surface_member *member)
+{
+	int differs;
+
+	/* Every other member is defined. */
+	differs = strcmp(member->name, "audioWorklet");
+	if (differs != 0)
+		return 0;
+	differs = strcmp(entry->name, "BaseAudioContext");
+	if (differs != 0)
 		return 0;
 
-	/* Succeeded: the name is hidden. */
+	/* The worklet's environment variable shows it. */
+	wb_once_run(&surface_audio_once, surface_audio_read, NULL);
+	if (surface_worklet_shown)
+		return 0;
+
+	/* Succeeded: the member is hidden. */
 	return 1;
 }
 
@@ -1482,6 +1528,14 @@ surface_audio_read(
 	int differs;
 
 	UNUSED_PARAMETER(argument);
+
+	/* BROWSER_AUDIOWORKLET=1 shows the audio worklet's names, among those of Web Audio. */
+	value = getenv("BROWSER_AUDIOWORKLET");
+	if (value != NULL) {
+		differs = strcmp(value, "1");
+		if (differs == 0)
+			surface_worklet_shown = 1;
+	}
 
 	/* Only BROWSER_WEBAUDIO=1 shows them. */
 	value = getenv("BROWSER_WEBAUDIO");

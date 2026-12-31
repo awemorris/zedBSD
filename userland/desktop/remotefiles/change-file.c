@@ -34,6 +34,16 @@
  * A change that stops while nothing was written over what the server had (only
  * what the file grew by was sent) cuts the file back to that size, after the
  * same look, through its own handle.
+ *
+ * Before the first write or cut of a round what the server has is kept in the
+ * marks on this disk (edit-hash.h), durably, then the handle must still show
+ * the version the change knows, and only then does the record say that the
+ * server may hold a part.  Marks that cannot be made or kept are taken away;
+ * when that fails too, nothing is written yet.
+ *
+ * What the server is known to have holds on the connection it was learned on:
+ * on another one, while something may not be flushed, it is read or sent
+ * again, as the server may have lost it with its power.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -42,6 +52,8 @@
 #include <string.h>
 
 static int change_own(struct rf_change *change, const struct rf_info *info);
+static int change_keep_marks(struct rf_changes *changes, struct rf_change *change, uint64_t target);
+static int change_write_marks(const char *directory, struct rf_change *change, uint64_t target);
 static int change_close_entered(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int *taken);
 
 /* The RF_CAN_* of the server. */
@@ -182,6 +194,8 @@ rf_change_open_file(
 	struct rf_info info;
 	struct rf_version version;
 	struct rf_file *file;
+	int readable;
+	int connection;
 	int same;
 	int error;
 
@@ -192,11 +206,29 @@ rf_change_open_file(
 		if (error != 0)
 			return error;
 		file = NULL;
-		error = backend->open_file(turn.object, &turn.call, change->edit->path, RF_OPEN_WRITE, 0, &info, &file);
+		readable = 1;
+		error = backend->open_file(turn.object, &turn.call, change->edit->path, RF_OPEN_READ | RF_OPEN_WRITE, 0, &info, &file);
 		rf_change_leave_call(changes, change, &turn, error);
+
+		/* A file the server does not let be read is only written; a server may refuse that with any errno. */
+		connection = rf_change_of_connection(error);
+		if (error != 0 && connection == 0 && error != ENOENT && error != EISDIR && error != ELOOP && error != ENAMETOOLONG) {
+			error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
+			if (error != 0)
+				return error;
+			file = NULL;
+			readable = 0;
+			error = backend->open_file(turn.object, &turn.call, change->edit->path, RF_OPEN_WRITE, 0, &info, &file);
+			rf_change_leave_call(changes, change, &turn, error);
+		}
 		if (error != 0)
 			return error;
 		change->file = file;
+		change->readable = readable;
+
+		/* Another connection: the server may have lost what was not flushed on the last one. */
+		if (turn.generation != change->generation)
+			change->known = 0;
 		change->generation = turn.generation;
 		change->written = 0;
 
@@ -223,20 +255,97 @@ rf_change_open_file(
 	return 0;
 }
 
-/* Cuts or lengthens the server's file to the size of the local one. */
+/*
+ * Before a write or a cut of the server's file.  The first of a round keeps
+ * what the server has in the marks on this disk and then finds the open file
+ * still in the version the change knows, so that only the saving of the record
+ * is between that check and the write; then the record says that the server may
+ * hold a part.  target is how long the round leaves the file.  A round that has
+ * written goes on, its file checked and kept already.
+ */
 int
-rf_change_resize_file(
+rf_change_begin_write(
 	struct rf_changes *changes,
 	struct rf_change *change,
-	uint64_t size)
+	uint64_t target)
 {
-	const struct rf_backend *backend;
-	struct rf_turn turn;
 	int error;
 
+	if (change->written == 0) {
+		error = change_keep_marks(changes, change, target);
+		if (error != 0)
+			return error;
+		error = rf_change_look_handle(changes, change);
+		if (error != 0)
+			return error;
+	}
 	error = rf_change_mark_sending(changes, change);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the file may be written. */
+	return 0;
+}
+
+/* Tells whether error stops the round whatever was asked: the connection's, or a yield. */
+int
+rf_change_of_connection(
+	int error)
+{
+	/* The CHANGE_* are below zero. */
+	if (error < 0)
+		return 1;
+	if (error == ENOTCONN || error == ENETUNREACH || error == ETIMEDOUT)
+		return 1;
+	if (error == ECANCELED || error == EBUSY)
+		return 1;
+
+	/* The server's answer about the file. */
+	return 0;
+}
+
+/*
+ * Cuts or lengthens the server's file to the size of the local one.  A cut in
+ * the middle of a unit first reads the head the unit keeps, so that what it
+ * holds after is told.
+ */
+int
+rf_change_resize_file(
+	struct change_sender *sender,
+	struct rf_change *change,
+	uint64_t size)
+{
+	struct rf_changes *changes;
+	const struct rf_backend *backend;
+	struct rf_unit_hash head;
+	struct rf_turn turn;
+	uint64_t unit;
+	int in_unit;
+	int known;
+	int error;
+
+	changes = sender->changes;
+	unit = size / RF_UNIT;
+	in_unit = size < change->size_low && size % RF_UNIT != 0;
+	known = 0;
+	memset(&head, 0, sizeof(head));
+	head.length = RF_HASH_UNKNOWN;
+	if (in_unit != 0) {
+		error = rf_change_read_head(sender, change, size, &known);
+		if (error != 0)
+			return error;
+		if (known != 0)
+			rf_unit_hash_take(sender->buffer, (size_t)(size % RF_UNIT), &head);
+	}
+
+	error = rf_change_begin_write(changes, change, size);
+	if (error != 0)
+		return error;
+	if (in_unit != 0) {
+		error = rf_change_keep_after(change, unit, 1U, &head);
+		if (error != 0)
+			return error;
+	}
 
 	backend = rf_server_backend(changes->options.server);
 	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
@@ -254,8 +363,13 @@ rf_change_resize_file(
 		return error;
 	}
 
-	/* What was cut off the server no longer has. */
+	/*
+	 * What was cut off the server no longer has; the head of the unit it is in
+	 * it still has, unless all is sent again.
+	 */
 	rf_change_forget_beyond(change, size);
+	if (known != 0 && change->resend == 0 && unit < change->unit_count)
+		change->units[unit] = head;
 	change->size_low = size;
 	change->size_high = size;
 
@@ -450,11 +564,14 @@ rf_change_save_record(
  */
 int
 rf_change_restore(
-	struct rf_changes *changes,
+	struct change_sender *sender,
 	struct rf_change *change)
 {
+	struct rf_changes *changes;
 	uint64_t size;
 	int error;
+
+	changes = sender->changes;
 
 	if (change->restore_size == CHANGE_UNKNOWN || change->edit->sending == 0)
 		return 0;
@@ -470,7 +587,7 @@ rf_change_restore(
 	size = change->restore_size;
 	if (change->size_low < size)
 		return ESTALE;
-	error = rf_change_resize_file(changes, change, size);
+	error = rf_change_resize_file(sender, change, size);
 	if (error != 0)
 		return error;
 	change->cursor = 0;
@@ -606,6 +723,101 @@ rf_change_inherit(
 }
 
 /*
+ * Keeps in the marks what the server has, before the first write of a round.
+ * Marks that cannot be made or kept are taken away, so that no older content
+ * stays beside a record that says something is there, and the sending goes on
+ * without them; when they cannot be taken away, CHANGE_DISK_FULL: nothing is
+ * written, and it is tried again.
+ */
+static int
+change_keep_marks(
+	struct rf_changes *changes,
+	struct rf_change *change,
+	uint64_t target)
+{
+	const char *directory;
+	int error;
+
+	/* The marks of this round, in place of what was there. */
+	directory = rf_edits_directory(changes->options.edits);
+	error = change_write_marks(directory, change, target);
+	if (error == 0)
+		return 0;
+
+	/* Without them nothing of an older round may stay. */
+	rf_marks_close(change->marks);
+	change->marks = NULL;
+	error = rf_marks_discard(directory, change->edit->number);
+	if (error != 0)
+		return CHANGE_DISK_FULL;
+
+	/* Succeeded: there are no marks, and none that says anything old. */
+	return 0;
+}
+
+/*
+ * Writes the marks of a round and makes them durable: the record says that
+ * nothing of the change is on the server, so older marks say nothing true any
+ * more and are made again; else those of the change are used, or made when
+ * there are none.  The known units are written when the marks are new or hashes
+ * were read since.  Returns the errno that stopped it.
+ */
+static int
+change_write_marks(
+	const char *directory,
+	struct rf_change *change,
+	uint64_t target)
+{
+	uint64_t number;
+	uint64_t size;
+	uint64_t kept;
+	int wrote;
+	int error;
+
+	number = change->edit->number;
+	wrote = 0;
+	if (change->edit->sending == 0) {
+		rf_marks_close(change->marks);
+		change->marks = NULL;
+	} else if (change->marks == NULL) {
+		error = rf_marks_open(directory, number, &change->marks);
+		if (error != 0 && error != ENOENT && error != EINVAL)
+			return error;
+	}
+	if (change->marks == NULL) {
+		error = rf_marks_make(directory, number, change->size_low, &change->marks);
+		if (error != 0)
+			return error;
+		change->fresh = 1;
+		wrote = 1;
+	}
+
+	if (change->fresh != 0) {
+		rf_change_keep_known(change);
+		if (change->marks == NULL)
+			return EIO;
+		change->fresh = 0;
+		wrote = 1;
+	}
+
+	/* The sizes of the header. */
+	size = rf_marks_size(change->marks);
+	kept = rf_marks_target(change->marks);
+	error = 0;
+	if (size != change->size_low || kept != target) {
+		error = rf_marks_base(change->marks, change->size_low, target);
+		wrote = 1;
+	}
+	if (error == 0 && wrote != 0)
+		error = rf_marks_sync(change->marks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the marks say what the server has. */
+	return 0;
+}
+
+/*
  * The one rule by which a version of the server's file becomes the change's:
  * info is what the change's open file told.  ESTALE: it cannot be the
  * change's own; EIO: the server told nothing.  A handle once found ESTALE is
@@ -672,6 +884,10 @@ change_close_entered(
 	error = backend->close_file(turn->object, &turn->call, change->file, &info);
 	change->file = NULL;
 	rf_change_leave_call(changes, change, turn, error);
+
+	/* A server may report at the close what it could not keep. */
+	if (error != 0)
+		change->resend = 1;
 
 	written = change->written;
 	owned = change_own(change, &info);

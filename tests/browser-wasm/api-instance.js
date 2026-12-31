@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Zlib
 //
 // WebAssembly.Instance, the Exported Functions, functions of scripts imported
-// by a module and the conversion of values, run by "browser --js" with
-// BROWSER_WASM=1.  Each check prints "ok GROUP name" or "not ok GROUP name
-// why"; the last line is "DONE".
+// by a module and the conversion of values, run by "browser --js".
+// Each check prints "ok GROUP name" or "not ok GROUP name why"; the last line
+// is "DONE".
 
 function report(group, name, passed, why) {
 	print((passed ? 'ok ' : 'not ok ') + group + ' ' + name + (passed ? '' : ' -- ' + why));
@@ -77,10 +77,11 @@ function list(items) {
 }
 
 var I32 = 0x7f, I64 = 0x7e, F32 = 0x7d, F64 = 0x7c, FUNCREF = 0x70, EXTERNREF = 0x6f;
-var FUNC = 0, TABLE = 1, MEMORY = 2, GLOBAL = 3;
+var FUNC = 0, TABLE = 1, MEMORY = 2, GLOBAL = 3, TAG = 4;
 
 // A module of parts: types [[params, results]], imports [[module, name, kind, desc]], funcs [[type, code]],
-// tables [[minimum]], memory minimum, globals [[type, init, mutable]], exports [[name, kind, index]], start, data [[offset, bytes]].
+// tables [[minimum]], memory minimum, tags [type], globals [[type, init, mutable]], exports [[name, kind, index]], start,
+// data [[offset, bytes]].
 function build(parts) {
 	var bytes = [0, 97, 115, 109, 1, 0, 0, 0];
 	if (parts.types)
@@ -97,6 +98,8 @@ function build(parts) {
 		bytes = bytes.concat(section(4, list(parts.tables.map(function (t) { return [FUNCREF, 0].concat(leb(t[0])); }))));
 	if (parts.memory !== undefined)
 		bytes = bytes.concat(section(5, list([[0].concat(leb(parts.memory))])));
+	if (parts.tags)
+		bytes = bytes.concat(section(13, list(parts.tags.map(function (t) { return [0].concat(leb(t)); }))));
 	if (parts.globals)
 		bytes = bytes.concat(section(6, list(parts.globals.map(function (g) { return [g[0], g[2] ? 1 : 0].concat(g[1], [0x0b]); }))));
 	if (parts.exports)
@@ -549,5 +552,33 @@ throws(17, 'stops at the refused', function () {
 	    { m: { get g() { reading.push('g'); return {}; }, get f() { reading.push('f'); return one; } } });
 }, W.LinkError, 'WebAssembly.Instance(): Import #0 "m" "g": ' + WRONG_GLOBAL);
 same(17, 'read order', reading, ['g']);
+
+// A tag is one object, imported and exported as the same; each instance's own are others.
+function tagging() {
+	return instance({
+		types: [[[I32], []], [[EXTERNREF], []]],
+		tags: [0, 1],
+		exports: [['t', TAG, 0], ['t2', TAG, 0], ['e', TAG, 1]]
+	}).exports;
+}
+var tags = tagging();
+is(9, 'a tag is an object', typeof tags.t, 'object');
+is(9, 'tag one', tags.t, tags.t2);
+report(9, 'two tags', tags.t !== tags.e, 'the same object');
+report(9, 'each instance\'s own', tagging().t !== tags.t, 'the same object');
+function tagUser(tag) {
+	return instance({
+		types: [[[I32], []]],
+		imports: [['m', 't', TAG, [0, 0]]],
+		exports: [['t', TAG, 0]]
+	}, { m: { t: tag } }).exports;
+}
+is(17, 'tag reexported', tagUser(tags.t).t, tags.t);
+var WRONG_TAG = 'WebAssembly.Instance(): Import #0 "m" "t": tag import requires a WebAssembly.Tag';
+[undefined, null, 1, {}, one, exporter.mem].forEach(function (value, i) {
+	throws(17, 'not a tag ' + i, function () { tagUser(value); }, W.LinkError, WRONG_TAG);
+});
+throws(17, 'tag of another type', function () { tagUser(tags.e); }, W.LinkError,
+    'WebAssembly.Instance(): Import #0 "m" "t": imported tag does not match the expected type');
 
 print('DONE');

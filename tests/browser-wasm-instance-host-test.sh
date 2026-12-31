@@ -46,7 +46,7 @@ includes="-I. -Iapps/keiland/include -I$build/include -I$directory -I$out"
 import sys
 
 I32, I64, F32, F64, FUNCREF, EXTERNREF = 0x7f, 0x7e, 0x7d, 0x7c, 0x70, 0x6f
-FUNC, TABLE, MEMORY, GLOBAL = 0, 1, 2, 3
+FUNC, TABLE, MEMORY, GLOBAL, TAG = 0, 1, 2, 3, 4
 
 def u(value):
     result = bytearray()
@@ -109,7 +109,7 @@ def data_passive(payload):
     return b"\x01" + u(len(payload)) + payload
 
 def module(types=(), imports=(), funcs=(), tables=(), memory=None, globals_=(),
-           exports=(), start=None, elements=(), datas=(), data_count=False):
+           exports=(), start=None, elements=(), datas=(), data_count=False, tags=()):
     sections = []
     def section(number, payload):
         sections.append(bytes([number]) + u(len(payload)) + payload)
@@ -125,6 +125,8 @@ def module(types=(), imports=(), funcs=(), tables=(), memory=None, globals_=(),
                 detail = bytes([described[0]]) + limits(*described[1:])
             elif kind == MEMORY:
                 detail = limits(*described)
+            elif kind == TAG:
+                detail = b"\x00" + u(described)
             else:
                 detail = bytes([described[0], described[1]])
             entries.append(string(where) + string(what) + bytes([kind]) + detail)
@@ -135,6 +137,8 @@ def module(types=(), imports=(), funcs=(), tables=(), memory=None, globals_=(),
         section(4, vec([bytes([t[0]]) + limits(*t[1:]) for t in tables]))
     if memory is not None:
         section(5, vec([limits(*memory)]))
+    if tags:
+        section(13, vec([b"\x00" + u(t) for t in tags]))
     if globals_:
         section(6, vec([bytes([kind, changes]) + init for kind, changes, init in globals_]))
     if exports:
@@ -313,7 +317,8 @@ modules["everything"] = module(
     funcs=[(0, i32(1)), (1, i32(4) + call(0)), (0, b"\xd2\x01" + b"\x1a" + i32(2))],
     tables=[(FUNCREF, 3, 5)], memory=(1, 2),
     globals_=[(I32, 1, const(3)), (FUNCREF, 0, b"\xd2\x01" + END), (EXTERNREF, 1, b"\xd0\x6f" + END)],
-    exports=[("f", FUNC, 1), ("t", TABLE, 0), ("m", MEMORY, 0), ("g", GLOBAL, 0), ("h", FUNC, 3)],
+    exports=[("f", FUNC, 1), ("t", TABLE, 0), ("m", MEMORY, 0), ("g", GLOBAL, 0), ("h", FUNC, 3), ("tag", TAG, 0)],
+    tags=[2],
     start=2, elements=[active(0, [1, 2]), passive([1])],
     datas=[data(0, b"hello"), data_passive(b"world")], data_count=True)
 
@@ -325,6 +330,16 @@ modules["cycle_b"] = module(
     types=[([], [I32])], imports=[("a", "t", TABLE, (FUNCREF, 2))],
     funcs=[(0, i32(1) + b"\x11\x00\x00"), (0, i32(2))],
     exports=[("first", FUNC, 0)], elements=[active(1, [1])])
+
+# Tags: of two of one type, of nothing and of a thousand mixed parameters.
+T_MIXED = [I32, EXTERNREF, F64]
+modules["tags"] = module(
+    types=[([], []), (T_MIXED, []), ([I32, EXTERNREF] * 500, [])],
+    tags=[1, 1, 0, 2],
+    exports=[("a", TAG, 0), ("b", TAG, 1), ("e", TAG, 2), ("w", TAG, 3), ("a2", TAG, 0)])
+modules["need_tag"] = module(types=[(T_MIXED, [])], imports=[("m", "t", TAG, 0)], exports=[("t", TAG, 0)])
+modules["need_tag_extern"] = module(types=[([EXTERNREF], [])], imports=[("m", "t", TAG, 0)])
+modules["need_tag_funcref"] = module(types=[([FUNCREF], [])], imports=[("m", "t", TAG, 0)])
 
 with open(sys.argv[1], "w") as header:
     for key, value in sorted(modules.items()):

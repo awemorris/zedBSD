@@ -67,9 +67,10 @@
   var WORKER_NAVIGATOR_NAMES =
     'appCodeName appName appVersion connection deviceMemory hardwareConcurrency language languages locks mediaCapabilities onLine ' +
     'permissions platform product storage userAgent userAgentData';
-  // Takes the names a worker does not have off the global: a property the engine would not let a script delete is stripped by the embedder.
-  function workerNarrowNames() {
-    var keep = OBJECT_CREATE(null), words = STRING_SPLIT(WORKER_NAMES, ' '), names, i;
+  // Takes the names not in the list (words parted by spaces) off a worker's global: a property the engine would not let a script
+  // delete is stripped by the embedder.
+  function workerNarrowNames(list) {
+    var keep = OBJECT_CREATE(null), words = STRING_SPLIT(list, ' '), names, i;
     for (i = 0; i < words.length; i++) keep[words[i]] = true;
     names = WORKER_OWN_NAMES(g);
     for (i = 0; i < names.length; i++)
@@ -159,7 +160,7 @@
     workerDocument = g.document;
     navigatorValue = new WorkerNavigator(KEY, pageNavigator);
     locationValue = new WorkerLocation(KEY, native.scopeBase());
-    workerNarrowNames();
+    workerNarrowNames(WORKER_NAMES);
     workerNarrowMembers();
     WORKER_SET_PROTOTYPE_OF(g, DedicatedWorkerGlobalScope.prototype);
     REFLECT_DEFINE_PROPERTY(WorkerGlobalScope.prototype, 'location', { __proto__: null, get: function () { return locationValue; }, set: undefined, enumerable: true, configurable: true });

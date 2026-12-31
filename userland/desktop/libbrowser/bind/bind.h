@@ -101,6 +101,7 @@ struct css_style;
 struct html_parser;
 struct js_prepared;
 struct text_system;
+struct webaudio_seat;
 struct webaudio_tap;
 
 /* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed, or (fonts_list only) already in before its current identifier was assigned. */
@@ -687,6 +688,15 @@ int bind_tape_note_of(const struct bind_tape *tape);
 #define BIND_REMOTE_TOP		2
 #define BIND_REMOTE_WINDOW	3	/* a window of another agent named by its number */
 #define BIND_REMOTE_NOBODY	4	/* a message's source that is no window the receiver can name: null */
+#define BIND_REMOTE_OPENER	5	/* the top-level window of another view, named by its number in the registry */
+
+/* What a top-level window asks of those of other views (bind_remote_calls's opener). */
+#define BIND_OPENER_CLOSED	0	/* whether number is closed (*answer) */
+#define BIND_OPENER_MINE	1	/* whether from is the opener of number (*answer) */
+#define BIND_OPENER_READ	2	/* the number of from's opener, 0 for none (*answer) */
+#define BIND_OPENER_DISOWN	3	/* ends from's tie to its opener (number 0), or that of the window number to from */
+#define BIND_OPENER_CLOSE	4	/* asks that number close (0: from itself) */
+#define BIND_OPENER_URL		5	/* appends to text the address of number's document, of from's own origin */
 
 /* What a window asks of itself (bind_remote_calls's self). */
 #define BIND_REMOTE_SELF_FRAME	0	/* the number of the frame of another agent the window is in (0: the view's agent) */
@@ -695,8 +705,9 @@ int bind_tape_note_of(const struct bind_tape *tape);
 /*
  * What a message's sender is to the window it is delivered to: its parent or its top (kind), the frame an iframe
  * element of the receiver's agent shows (BIND_REMOTE_CHILD, the element), a window of another agent named by its number
- * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), or no window the
- * receiver can name (BIND_REMOTE_NOBODY: null).
+ * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), the window of another
+ * view that number names in the registry (BIND_REMOTE_OPENER), or no window the receiver can name
+ * (BIND_REMOTE_NOBODY: null).
  */
 struct bind_remote_source {
 	int kind;
@@ -710,6 +721,12 @@ struct bind_remote_source {
  * scroller of a ScrollTimeline (source) or the subject of a ViewTimeline
  * (subject, source NULL), the axis (CSS_TIMELINE_BLOCK ...), a view
  * timeline's two insets as text, and whether to lay the document out first.
+ *
+ * With length_text not NULL nothing of the timeline is measured: what is
+ * asked is the length that text (an offset of animation-range) stands for in
+ * the style of the subject, or of the source without one, its percentage of
+ * length_basis CSS pixels.  The caller owns the text, which the host only
+ * reads during the call.
  */
 struct bind_timeline_query {
 	struct dom_element *source;
@@ -718,6 +735,9 @@ struct bind_timeline_query {
 	const uint16_t *inset[2];
 	size_t inset_length[2];
 	int layout;
+	const uint16_t *length_text;
+	size_t length_text_length;
+	double length_basis;
 };
 
 /*
@@ -726,7 +746,11 @@ struct bind_timeline_query {
  * a view timeline, where its subject enters and leaves and is contained; a
  * scroll timeline runs from 0 to edge[3]), in CSS pixels, with the scroller
  * (NULL: the document's), whether the axis is horizontal and its direction
- * (-1: the offset grows below 0).
+ * (-1: the offset grows below 0).  scroll_length is how far a view
+ * timeline's source scrolls in all, in CSS pixels (the range named scroll; 0
+ * for a scroll timeline).  For a query of a length, only length is set: the
+ * pixels of the text.  An inactive answer (an element with no box, as under
+ * display: none, or a text that is not an offset) leaves it unset.
  */
 struct bind_timeline_measure {
 	double scroll;
@@ -734,6 +758,8 @@ struct bind_timeline_measure {
 	struct dom_element *scroller;
 	int horizontal;
 	int direction;
+	double scroll_length;
+	double length;
 };
 
 /* What a frame's window or the page's asks of the other through bind_remote_calls's history: a step recorded, a history.go() (up to the top-level window), a traversal (down to the frame). */
@@ -802,6 +828,8 @@ struct bind_lock_calls {
 int bind_lock_note(struct bind_tape *tape, uint64_t serial, int kind);
 void bind_lock_list_free(struct bind_lock_info *list, size_t count);
 
+struct bind_open_ticket;
+
 /*
  * How a window reaches windows of other agents, the embedder's: a frame
  * of an iframe of its document (BIND_REMOTE_CHILD, by the frame's number,
@@ -816,7 +844,10 @@ void bind_lock_list_free(struct bind_lock_info *list, size_t count);
  * sees itself, not through a proxy.
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
- * goes to no window) and the sender's; navigate points the window at a URL (resolved already); name tells
+ * goes to no window) and the sender's, to the window kind says (BIND_REMOTE_OPENER:
+ * the number is a window of another view, which only a top-level window reaches);
+ * navigate points the window at a URL (resolved already; 0, ENOENT, EACCES when
+ * the sender may not move it, ENOBUFS or ENOMEM); name tells
  * the embedder the name the top-level window of a frame of another agent gave itself (window.name), which
  * the frame's next documents keep (NULL: no such window); info
  * tells whether it is closed or how many frames it has.  The calls are
@@ -875,6 +906,16 @@ struct bind_remote_calls {
 	 * view used one up at that time or later (of windows that ask at once, one gets it).  GIVE and READ return 0.  NULL: none.
 	 */
 	int (*activation)(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
+	/*
+	 * What from, a top-level window, asks (op, a BIND_OPENER_) of the window of another view a number names.  0, ENOENT (no
+	 * such window for it), EACCES or ENOMEM.  NULL: it reaches none.
+	 */
+	int (*opener)(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+	/*
+	 * Reserves a number for a new window from, a top-level window, opens and reaches; *ticket has it, with how to give it back.
+	 * 0, ENOENT (from has no such windows), EAGAIN (too many wait to open) or ENOMEM.  NULL: ENOENT.
+	 */
+	int (*reserve)(void *context, struct bind_window *from, struct bind_open_ticket *ticket);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -1079,6 +1120,7 @@ struct bind_worker_script {
 	int insecure;			/* whether its maker is not in a secure context */
 	int module;
 	int credentials;		/* BIND_CREDENTIALS_*, of a module's root and its imports */
+	struct webaudio_seat *audio;	/* the seat of the context whose worklet this is, or NULL: a dedicated worker; start keeps it */
 };
 
 /*
@@ -1501,6 +1543,12 @@ struct bind_host {
 	int (*transition_change)(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 	/* Starts the load of a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives a promise of its namespace, or throws. */
 	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
+	/*
+	 * import_module for an audio worklet's addModule(): credentials (BIND_CREDENTIALS_*) are those of the root and its imports.
+	 * The promise resolves with 0 when the module ran and 1 when it could not be fetched, and rejects with what parsing or
+	 * linking threw.
+	 */
+	int (*import_worklet)(void *context, struct bind_window *window, const char *url, int credentials, vm_value *promise);
 	/* Writes a wrap=hard textarea's value with line feeds inserted at its visual soft wraps; sets *wrapped to 1 when a box was laid out. */
 	int (*textarea_wrapped_value)(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 	/*
@@ -1734,11 +1782,15 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
 int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
 void bind_worker_forget(struct bind_window *window);
 int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url, int module);
+/* Makes a window the global of an audio worklet, whose end of the pair is move; its URLs are read against url.  The window keeps the seat (audio-worklet.c). */
+int bind_worklet_scope(struct bind_window *window, uint64_t move, const char *url, struct webaudio_seat *seat);
 /* A worker's script's UTF-8 as UTF-16 units, without a byte order mark (a bad sequence is U+FFFD).  0 or ENOMEM. */
 int bind_worker_script_units(const unsigned char *bytes, size_t length, struct wb_units *units);
 int bind_worker_open(struct bind_window *window);
 int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
+/* The object by which a top-level window sees the one of another view a number names (the same one each time).  0 or a fatal error. */
+int bind_opener_proxy(struct bind_window *window, uint64_t number, vm_value *value);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;

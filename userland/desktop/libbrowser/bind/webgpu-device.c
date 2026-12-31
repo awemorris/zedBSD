@@ -8,8 +8,8 @@
 /*
  * The members of the GPU object (navigator.gpu), of adapters, devices and
  * queues: the request of an adapter and of a device, their features and
- * limits, a device's loss and destroy, and the features of the WebGPU
- * Shading Language.
+ * limits, a device's loss and destroy, the labels, and the features of the
+ * WebGPU Shading Language.
  *
  * requestAdapter gives an adapter when the GPU reaches the core of WebGPU, a
  * compatibility request the same one, and null otherwise; a fallback adapter
@@ -169,10 +169,6 @@ static int gpu_features_of(struct vm_realm *realm, vm_value this_value, enum gpu
 static int gpu_limits_of(struct vm_realm *realm, vm_value this_value, enum gpu_object_kind kind, vm_value *result);
 static int gpu_info_of(struct vm_realm *realm, vm_value this_value, enum gpu_object_kind kind, vm_value *result);
 static const struct webgpu_capabilities *gpu_capabilities_of(const struct gpu_body *body);
-static int gpu_label_of(struct vm_realm *realm, vm_value this_value, enum gpu_object_kind kind, vm_value *result);
-static int gpu_label_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum gpu_object_kind kind);
-static int gpu_callee_member(struct vm_realm *realm, const char **name);
-static int gpu_text_string(struct vm_realm *realm, const char *bytes, size_t length, vm_value *result);
 static int gpu_setlike_of(vm_value value, const struct gpu_name **names, uint32_t *mask);
 static int gpu_setlike_list(struct vm_realm *realm, const struct gpu_name *names, uint32_t mask, int pairs, vm_value *result);
 
@@ -335,6 +331,7 @@ gpu_adapter_retry(
 	if (body != NULL)
 		gpu_body_move(body, record);
 	wait->record = record;
+	wait->record_number = record->number;
 	wait->number = number;
 	wait->retried = 1U;
 
@@ -420,21 +417,6 @@ gpu_device_lose(
 
 	/* The lost promises the page reads wait in their windows' rows. */
 	gpu_wait_row_arrive(record->heap, body->device);
-}
-
-/*
- * Ends what the page holds of a destroyed device's buffers, before the layer
- * destroys it.
- */
-void
-gpu_buffers_part(
-	struct gpu_record *record,
-	uint64_t token)
-{
-	UNUSED_PARAMETER(record);
-	UNUSED_PARAMETER(token);
-
-	/* No object of a buffer is made yet. */
 }
 
 /*
@@ -671,6 +653,8 @@ gpu_device_destroy(
 {
 	struct gpu_body *body;
 	struct gpu_device *own;
+	struct gpu_window *held;
+	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
@@ -688,8 +672,18 @@ gpu_device_destroy(
 	own->destroyed = 1U;
 
 	/* The buffers first, then the device; its loss comes as a reply. */
+	held = NULL;
+	if (body->window != NULL)
+		held = body->window->webgpu;
 	gpu_buffers_part(body->record, own->token);
 	gpu_device_unmap_destroy(body->record, body);
+
+	/* The maps that were cancelled are rejected once the client is done with. */
+	if (held != NULL) {
+		status = gpu_wait_reject_aborted(held);
+		if (status != 0)
+			return status;
+	}
 
 	/* Succeeded: the device is on its way to be lost. */
 	return 0;
@@ -783,6 +777,54 @@ gpu_queue_label_set(
 
 	/* The new string. */
 	status = gpu_label_set(realm, this_value, args, count, GPU_OBJECT_QUEUE);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Succeeded: the label is set. */
+	return 0;
+}
+
+/*
+ * GPUBuffer.label.
+ */
+int
+gpu_buffer_label(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The string as the page set it. */
+	status = gpu_label_of(realm, this_value, GPU_OBJECT_BUFFER, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the label. */
+	return 0;
+}
+
+/*
+ * Sets GPUBuffer.label, which the layer is told.
+ */
+int
+gpu_buffer_label_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The new string. */
+	status = gpu_label_set(realm, this_value, args, count, GPU_OBJECT_BUFFER);
 	if (status != 0)
 		return status;
 	*result = VM_VALUE_UNDEFINED;
@@ -1238,6 +1280,97 @@ gpu_language_install(
 	held->language_prototype = prototype;
 
 	/* Succeeded: the interface is made. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * The label of an object of a kind, empty until one is set.
+ */
+int
+gpu_label_of(
+	struct vm_realm *realm,
+	vm_value this_value,
+	enum gpu_object_kind kind,
+	vm_value *result)
+{
+	const struct gpu_body *body;
+	int status;
+
+	/* Only an object of the kind has it. */
+	body = gpu_body_of(this_value, kind);
+	if (body == NULL)
+		return bind_throw_illegal(realm);
+	if (body->label != VM_VALUE_UNDEFINED) {
+		*result = body->label;
+		return 0;
+	}
+	status = bind_string(realm, "", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the empty label. */
+	return 0;
+}
+
+/*
+ * Sets the label of an object of a kind to the USVString of a value; the
+ * layer is told of the label of everything but a queue.
+ */
+int
+gpu_label_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	enum gpu_object_kind kind)
+{
+	struct gpu_body *body;
+	struct vm_string *string;
+	struct wb_buffer bytes;
+	vm_value value;
+	vm_value self;
+	vm_value label;
+	size_t mark;
+	int status;
+
+	/* Only an object of the kind has it. */
+	body = gpu_body_of(this_value, kind);
+	if (body == NULL)
+		return bind_throw_illegal(realm);
+	value = VM_VALUE_UNDEFINED;
+	if (count != 0U)
+		value = args[0];
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	self = this_value;
+	vm_pin_argument(realm->heap, &self);
+	vm_pin_local(realm->heap, &label);
+
+	/* The string, whose lone surrogates become U+FFFD through UTF-8. */
+	status = bind_to_string(realm, value, &string);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	wb_buffer_init(&bytes);
+	status = vm_string_to_utf8(string, &bytes);
+	if (status == 0)
+		status = gpu_text_string(realm, (const char *)bytes.data, bytes.length, &label);
+	if (status == 0)
+		status = wb_buffer_append_byte(&bytes, 0U);
+	if (status != 0) {
+		wb_buffer_release(&bytes);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	vm_write(realm->heap, &body->cell, &body->label, label);
+
+	/* The label of a live object goes to the layer; a queue has no object of its own there. */
+	if (kind != GPU_OBJECT_QUEUE && body->record != NULL && body->handle != NULL) {
+		webgpu_client_label(body->record->client, body->handle, (const char *)bytes.data);
+		gpu_queued(body->record);
+	}
+	wb_buffer_release(&bytes);
+
+	/* Succeeded: the label is set. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -2085,94 +2218,10 @@ gpu_capabilities_of(
 	return &device->capabilities;
 }
 
-/* The label of a device or a queue, empty until one is set. */
-static int
-gpu_label_of(
-	struct vm_realm *realm,
-	vm_value this_value,
-	enum gpu_object_kind kind,
-	vm_value *result)
-{
-	const struct gpu_body *body;
-	int status;
-
-	/* Only an object of the kind has it. */
-	body = gpu_body_of(this_value, kind);
-	if (body == NULL)
-		return bind_throw_illegal(realm);
-	if (body->label != VM_VALUE_UNDEFINED) {
-		*result = body->label;
-		return 0;
-	}
-	status = bind_string(realm, "", result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the empty label. */
-	return 0;
-}
-
-/* Sets the label of a device or a queue to the USVString of a value; a device's is told to the layer. */
-static int
-gpu_label_set(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	enum gpu_object_kind kind)
-{
-	struct gpu_body *body;
-	struct vm_string *string;
-	struct wb_buffer bytes;
-	vm_value value;
-	vm_value self;
-	vm_value label;
-	size_t mark;
-	int status;
-
-	/* Only an object of the kind has it. */
-	body = gpu_body_of(this_value, kind);
-	if (body == NULL)
-		return bind_throw_illegal(realm);
-	value = VM_VALUE_UNDEFINED;
-	if (count != 0U)
-		value = args[0];
-
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	self = this_value;
-	vm_pin_argument(realm->heap, &self);
-	vm_pin_local(realm->heap, &label);
-
-	/* The string, whose lone surrogates become U+FFFD through UTF-8. */
-	status = bind_to_string(realm, value, &string);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
-	wb_buffer_init(&bytes);
-	status = vm_string_to_utf8(string, &bytes);
-	if (status == 0)
-		status = gpu_text_string(realm, (const char *)bytes.data, bytes.length, &label);
-	if (status == 0)
-		status = wb_buffer_append_byte(&bytes, 0U);
-	if (status != 0) {
-		wb_buffer_release(&bytes);
-		return vm_pin_return(realm->heap, mark, status);
-	}
-	vm_write(realm->heap, &body->cell, &body->label, label);
-
-	/* A live device's label goes to the layer; a queue has no object of its own there. */
-	if (kind == GPU_OBJECT_DEVICE && body->record != NULL && body->handle != NULL) {
-		webgpu_client_label(body->record->client, body->handle, (const char *)bytes.data);
-		gpu_queued(body->record);
-	}
-	wb_buffer_release(&bytes);
-
-	/* Succeeded: the label is set. */
-	return vm_pin_return(realm->heap, mark, 0);
-}
-
-/* The name of the surface member whose getter runs. */
-static int
+/*
+ * The name of the surface member whose native runs.  0 or EINVAL.
+ */
+int
 gpu_callee_member(
 	struct vm_realm *realm,
 	const char **name)
@@ -2199,8 +2248,11 @@ gpu_callee_member(
 	return 0;
 }
 
-/* Makes a string value of UTF-8 bytes (NULL of none for the empty one). */
-static int
+/*
+ * Makes a string value of UTF-8 bytes (NULL of none for the empty one).  0 or
+ * ENOMEM.
+ */
+int
 gpu_text_string(
 	struct vm_realm *realm,
 	const char *bytes,

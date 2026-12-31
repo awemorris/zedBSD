@@ -130,6 +130,7 @@ struct webaudio_graph {
 	int standing;			/* a quantum is being computed: nodes taken out are kept and no collection runs */
 	struct webaudio_node *gone_first;	/* the nodes taken out in it, linked by next */
 	struct webaudio_runner runner;	/* who runs the worklet nodes; all NULL for nobody */
+	int runner_gone;		/* the runner was taken away: no new node waits to be made */
 	int ran;			/* a worklet node was run in the quantum being computed */
 };
 
@@ -165,6 +166,7 @@ static int graph_self_edge(const struct graph_record *record);
 static int graph_mix(struct webaudio_node *node);
 static uint32_t graph_input_channels(const struct webaudio_node *node, const struct webaudio_input *input);
 static int graph_node_active(const struct webaudio_node *node);
+static int graph_node_sounding(const struct webaudio_node *node);
 static void graph_mute(struct webaudio_node *node);
 static void graph_run_unheard(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void gain_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
@@ -310,13 +312,17 @@ webaudio_graph_destroy(
 		}
 	}
 
-	/* Closes and frees every node. */
+	/* Closes and frees every node, with the graph held, as a runner is told of a node's going. */
+	wb_mutex_lock(&graph->lock);
+
 	for (node = graph->first; node != NULL; node = next) {
 		next = node->next;
 		if (node->kind->close != NULL)
 			node->kind->close(node);
 		graph_node_free(node);
 	}
+
+	wb_mutex_unlock(&graph->lock);
 
 	/* The arrays of the walk, the mix, the lock and the graph. */
 	webaudio_bus_release(&graph->given);
@@ -441,6 +447,10 @@ webaudio_graph_render(
 		 */
 		if (node->kind->process != NULL)
 			node->kind->process(node, &quantum);
+
+		/* A delay on a cycle is active by what it gives alone, so that a cycle with nothing left in it ends. */
+		if (node->late)
+			node->active = graph_node_sounding(node);
 	}
 
 	/* What reached the destination; where it was mixed to another count, mixed to the graph's by the speakers rules. */
@@ -690,7 +700,8 @@ webaudio_graph_runner(
 
 /*
  * Names who runs the worklet nodes, keeping a copy, or nobody for NULL; the
- * lock is held.
+ * lock is held.  Nobody named is told apart from nobody yet: a runner taken
+ * away does not come to make the processors of the nodes made after.
  */
 void
 webaudio_graph_keep_runner(
@@ -700,9 +711,23 @@ webaudio_graph_keep_runner(
 	/* Nobody is a runner with no call. */
 	if (runner != NULL) {
 		graph->runner = *runner;
+		graph->runner_gone = 0;
 	} else {
 		memset(&graph->runner, 0, sizeof(graph->runner));
+		graph->runner_gone = 1;
 	}
+}
+
+/*
+ * Tells whether the runner was taken away and none named since; the lock is
+ * held.
+ */
+int
+webaudio_graph_runner_gone(
+	const struct webaudio_graph *graph)
+{
+	/* A graph that never had one still waits for its first. */
+	return graph->runner_gone;
 }
 
 /*
@@ -1095,6 +1120,22 @@ uint64_t
 webaudio_graph_position(
 	const struct webaudio_graph *graph)
 {
+	/* Reports the frames. */
+	return graph->frame;
+}
+
+/*
+ * Reports the first frame of the next quantum to be computed, past the one
+ * being computed; the lock is held.
+ */
+uint64_t
+webaudio_graph_next(
+	const struct webaudio_graph *graph)
+{
+	/* A change made while a quantum is computed is heard from the one after. */
+	if (graph->standing)
+		return graph->frame + WEBAUDIO_QUANTUM;
+
 	/* Reports the frames. */
 	return graph->frame;
 }
@@ -2370,6 +2411,32 @@ graph_node_active(
 	}
 
 	/* Nothing does. */
+	return 0;
+}
+
+/* Tells whether any output of a node holds a sample of at least the smallest normal magnitude, 2^-126. */
+static int
+graph_node_sounding(
+	const struct webaudio_node *node)
+{
+	const struct webaudio_bus *bus;
+	size_t samples;
+	size_t frame;
+	uint32_t index;
+
+	/* The first such sample of any output answers. */
+	for (index = 0; index < node->output_count; index++) {
+		bus = &node->outputs[index].bus;
+		if (bus->silent)
+			continue;
+		samples = (size_t)bus->channels * WEBAUDIO_QUANTUM;
+		for (frame = 0; frame < samples; frame++) {
+			if (bus->samples[frame] >= FLT_MIN || bus->samples[frame] <= -FLT_MIN)
+				return 1;
+		}
+	}
+
+	/* None has. */
 	return 0;
 }
 

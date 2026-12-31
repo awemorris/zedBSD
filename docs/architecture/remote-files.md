@@ -196,7 +196,8 @@ passphrase is written to a message.
 ### After the sign-in
 
 The server's `limits@openssh.com`, when it has it, gives the size of one read
-and write (64 KiB at most, 32 KiB when not told).  The top is the folder of the
+and write (64 KiB at most, 32 KiB when not told; a write is a whole number of
+32 KiB, so that a cut one leaves whole pieces of the hashes below).  The top is the folder of the
 registration, an absolute path as it is and another under the folder the sign-in
 starts in, as the server's `REALPATH` writes it; it must be a folder.  The
 extensions decide `RF_CAN_REPLACE`, `RF_CAN_SPACE` and `RF_CAN_FLUSH`.
@@ -706,11 +707,26 @@ server has all of them or nobody wants them.
 
 - **MODIFY**: every unit of the open file is already there.  The units of the
   bytes are hashed in memory (64 KiB each, at most 10 seconds; an unknown one
-  is sent), the record is written and flushed, the copy's file moves into the
+  is sent; none is hashed when an earlier run left a change of the path with a
+  part on the server), the record is written and flushed, the copy's file moves into the
   changes' directory, and only then is the request answered.  Any failure
   answers `ENOSPC` or `EIO` and changes nothing.  A server that only reads, or
   that tells neither a time nor a count of changes, refuses with `EROFS`.  A
   truncating open begins an empty change and does not touch the server.
+- **What the server has** is known as hashes of each 64 KiB unit of its file,
+  one for each 32 KiB piece begun (`edit-hash.h`).  A table in memory holds
+  what the server is known to have.  The file `<number>.hash` beside the record
+  says, for each unit, what the server held before the last write of it began
+  and what that write sends, and in its header the size of the server's file
+  and the size the writes under way leave it, so that what a cut send left can
+  be told from another's.  It is made and flushed before the record says that
+  something is on the server, and made again for a round that begins with
+  nothing there, so that no older content stays in it; its entries are written
+  before each write without a flush, up to 256 in one write.  A file that
+  cannot be made or kept true is taken away, and when that fails too nothing is
+  written yet and it is tried again.  A header or entry that cannot be believed
+  says nothing is known.  It goes with its change, before the record; one of no
+  record and no bytes is removed when the changes are opened.
 - **While a change is there**, the file is served from it: an open asks the
   server nothing, so it works while the connection is lost, and the name shows
   the change's size and times.  The name and the folders above it stay also
@@ -759,7 +775,7 @@ a new version:
 
 | What it tells | Then |
 | --- | --- |
-| nothing (the close did not say) | not taken: what was sent stays unknown, and all of it is sent again if the file still is `seen` |
+| nothing (the close did not say) | not taken: what was sent stays unknown, and if the file still is `seen`, what it has is read back and what differs is sent |
 | something that is no file | not taken, `ESTALE` |
 | nothing was written through it, and it is `seen` | taken (nothing changes) |
 | nothing was written through it, and it differs | not taken, `ESTALE`: another wrote |
@@ -777,23 +793,51 @@ record, stops as well.
 ### One round
 
 1. A file left to be closed is closed first, and its version taken.
-2. The server's file is opened (or, with the file kept open, the name looked
-   at) and must be `seen`.
-3. When the local file is longer than the server's, only what is past the
-   server's end is sent: without room for it, what was there is still as it
-   was, and can be cut back.
-4. The units whose hash differs from what the server has are sent from the
+2. The server's file is opened to read and write (to write only where the
+   server does not let it be read) and must be `seen`; with the file kept open,
+   the name is looked at.
+3. The units of its file up to the local length whose hashes are not known (a
+   truncating open knows none, a MODIFY what it hashed) are read from it, so
+   that only what differs is sent and what it had is kept.  It gives way as the
+   sending does, and while an fsync waits no more is read after 10 seconds; a
+   server that refuses leaves them unknown, and they are sent.
+4. A longer file is cut first, so that each unit changes for one reason at a
+   time.  Before a cut in the middle of a unit, the unit's head is read, which
+   is what it holds after.
+5. When the local file is longer than the server's, what is past the server's
+   end is sent: without room for it, what was there is still as it was, and can
+   be cut back.  The head of the unit the end is in is read first, and that
+   unit's part is written up to each multiple of 32 KiB in turn.
+6. The units whose hashes differ from what the server has are sent from the
    start, then the length is set when it still differs, after another look at
    the open file.
-5. The server is asked to flush.
-6. While a program still writes and the server flushes to its disk
+7. The server is asked to flush.
+8. While a program still writes and the server flushes to its disk
    (`RF_CAN_FLUSH`), the open file is asked, its version taken, the record
    saved and the name looked at; the file stays open.
-7. Else the open file is closed, its version taken, the record saved and the
+9. Else the open file is closed, its version taken, the record saved and the
    name looked at.  In the last round (nothing released since it began, and no
    program writing) the time the programs saw is first set on the open file
    (`RF_CAN_TIME`): on the open file, before the close, as nothing is written
    after it and a time set by name could land on another's file.
+
+Before the first write, cut or setting of the time of a round, what the server
+has is kept in the marks on this disk, and then the open file is asked once
+more and must be `seen`, so that nothing another wrote while the file was read
+or the marks were kept is written over; only the saving of the record, with its
+flush, is between that check and the write.  Where the file cannot be asked,
+nothing is written.
+
+A flush that fails (but not one that is only late), a close that fails, or a
+write the server answers with an error of its own may leave bytes on the server
+that it did not keep, though they can still be read.  From then until a flush
+goes well nothing is read back, and everything is sent again; a change that a
+newer truncating open holds gives this on to it, and so does a change an
+earlier run left with a part on the server, to the path's changes of this run.
+
+While something may not be flushed, what the server is known to have holds only
+on the connection it was learned on: on a new one it is read back, so a server
+that lost what it took (it lost its power) is found, and what differs is sent.
 
 A round gives way, between two calls, to who wants the change and, when no
 other sender is free, to another change's waiting fsync.
@@ -828,8 +872,11 @@ close, and the record saying that nothing is there.
 | another renames a file over it, during the send or after the close | the other's | kept | `EIO` | blocked `ESTALE` |
 | another writes the same size around the setting of the time | the other's when after the close; unknown before it | kept, or done | — | blocked, or done |
 | the server is silent for a few seconds | partly new, whole later | kept | waits its time | closed and gone on; not read as another's |
-| the connection is cut | maybe partly new | kept | waits once, then `ENETUNREACH` | the version matches: all sent again; else blocked `ESTALE` |
+| the connection is cut | maybe partly new | kept | waits once, then `ENETUNREACH` | the version matches: what differs is sent (all after a failed close); else blocked `ESTALE` |
 | the flush is slow | the new contents | kept | `ETIMEDOUT`, or 0 while the sending goes on | only the flush is asked again |
+| a flush or a close fails | maybe not kept | kept | its errno | all of it sent again, nothing read back until a flush goes well |
+| the server refuses a write | maybe not kept | kept | its errno | as above |
+| the marks cannot be made and the old ones cannot be taken away | unchanged | kept | `ENOSPC` | tried again |
 | no room for what the file grew by | the former contents (a new time) | kept | `ENOSPC` | blocked, no part there |
 | an overwrite is refused | partly new | kept | its errno | blocked, a part there |
 | the flush of the disk here fails | what was sent before | kept, doubtful | `EIO` from then on | blocked, doubtful; saving from empty repairs |
@@ -877,7 +924,8 @@ SFTP and SMB have no locks over a change, so:
 2. A write by another that keeps the length, made while this one sends, is not
    seen; so is a cut in the middle that this writing fills again (the gap is
    zeros), and an append within the range being grown.
-3. Between the check of the version and the first write, and between the last
+3. Between the check of the version and the first write (the saving of the
+   record on this disk, with its flush, and one call), and between the last
    write and the close, another's write of the same size is mixed with the
    change and gets the time of this save.
 4. When a server has no room, what another appends within the part being sent,
@@ -963,7 +1011,9 @@ The parent (`daemon.c`) is one for each user, held by a lock in
 `~/.local/share/keiland/remote/`; a second one ends with 75.  It starts every
 registration that connects at login, listens on `control.sock` there, and tells
 all children when the network comes back or the wall clock jumped (the machine
-slept).  It keeps the file `held` while a registration is there.  With no
+slept).  Login here is the start of a desktop session, whose compositor starts
+the parent while `held` is there; a login through ssh or on a console starts
+nothing.  It keeps the file `held` while a registration is there.  With no
 registration, no child and nobody on the socket for 30 seconds it removes
 `held`, goes on answering for 2 seconds (a client or a new `held` takes the
 ending back) and ends with 0.  On SIGTERM it tells the children, waits up to 9

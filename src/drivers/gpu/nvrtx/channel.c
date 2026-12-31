@@ -178,14 +178,14 @@ nvrtx_space_start(
 	engine = &gpu->engine;
 
 	/* Takes the VRAM block at the top of the last usable region. */
-	nvrtx_stage_mark("address-space begin");
+	nvrtx_stage_note("address-space begin");
 	error = nvrtx_mmu_vram_block(gpu->static_info, CHANNEL_BLOCK_BYTES, &engine->vram_block, &region);
 	if (error != 0) {
 		nvrtx_stage_mark("address-space fail: no usable VRAM region (%d)", error);
 		return error;
 	}
 
-	nvrtx_stage_mark("address-space vram: region %u, block at %llx", (unsigned)region, (unsigned long long)engine->vram_block);
+	nvrtx_stage_note("address-space vram: region %u, block at %llx", (unsigned)region, (unsigned long long)engine->vram_block);
 
 	/* Allocates the system-memory buffers the range maps. */
 	error = channel_buffers(gpu);
@@ -216,7 +216,7 @@ nvrtx_space_start(
 	if (error != 0)
 		return error;
 
-	nvrtx_stage_mark("address-space page tables at %llx", (unsigned long long)engine->vram_block);
+	nvrtx_stage_note("address-space page tables at %llx", (unsigned long long)engine->vram_block);
 
 	/* Makes the address space the driver owns. */
 	nvrtx_space_params(params);
@@ -247,7 +247,7 @@ nvrtx_space_start(
 		return error;
 
 	/* Succeeded: the address space maps the range. */
-	nvrtx_stage_mark("address-space ok: vaspace");
+	nvrtx_stage_note("address-space ok: vaspace");
 	return 0;
 }
 
@@ -270,7 +270,7 @@ nvrtx_channel_start(
 	engine = &gpu->engine;
 
 	/* Reads the engines and their runlists, and picks a copy engine. */
-	nvrtx_stage_mark("copy-channel begin");
+	nvrtx_stage_note("copy-channel begin");
 	kern_memset(gpu->reply, 0, NVRTX_DEVINFO_PARAMS_BYTES);
 	error = nvrtx_rm_control(gpu,
 	    gpu->internal_client,
@@ -312,7 +312,7 @@ nvrtx_channel_start(
 	if (error != 0)
 		return error;
 
-	nvrtx_stage_mark("copy-channel copy engine %x runlist %u (graphics %u), method buffer %u",
+	nvrtx_stage_note("copy-channel copy engine %x runlist %u (graphics %u), method buffer %u",
 	    (unsigned)engine->pick.engine,
 	    (unsigned)engine->pick.runlist,
 	    (unsigned)engine->pick.graphics_runlist,
@@ -366,7 +366,7 @@ nvrtx_channel_start(
 	/* The stop takes the channel off the scheduler before it frees it. */
 	engine->scheduled = 1;
 
-	nvrtx_stage_mark("copy-channel ok: channel %u on runlist %u", (unsigned)CHANNEL_ID, (unsigned)engine->pick.runlist);
+	nvrtx_stage_note("copy-channel ok: channel %u on runlist %u", (unsigned)CHANNEL_ID, (unsigned)engine->pick.runlist);
 
 	/* Runs one fence through the channel. */
 	error = channel_fence(gpu);
@@ -480,7 +480,7 @@ nvrtx_channel_stop(
 
 	/* Says how the stop went. */
 	if (failures == 0) {
-		nvrtx_stage_mark("channel-stop ok: channel and vaspace freed");
+		nvrtx_stage_note("channel-stop ok: channel and vaspace freed");
 	} else {
 		nvrtx_stage_mark("channel-stop: %d frees failed; the unload removes the rest", failures);
 	}
@@ -942,7 +942,7 @@ channel_wait(
 		value = *semaphore;
 		waited = nvrtx_now_us() - start;
 		if (value == expected) {
-			nvrtx_stage_mark("copy-channel ok: fence 0x%x reached after %u us", (unsigned)value, (unsigned)waited);
+			nvrtx_stage_note("copy-channel ok: fence 0x%x reached after %u us", (unsigned)value, (unsigned)waited);
 			return 0;
 		}
 
@@ -1051,7 +1051,7 @@ channel_copy_fill(
 	}
 
 	/* Succeeded: the copy engine wrote the words. */
-	nvrtx_stage_mark("copy-channel ok: copy engine filled %u words", (unsigned)CHANNEL_FILL_WORDS);
+	nvrtx_stage_note("copy-channel ok: copy engine filled %u words", (unsigned)CHANNEL_FILL_WORDS);
 	return 0;
 }
 

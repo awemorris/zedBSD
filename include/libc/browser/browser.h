@@ -639,12 +639,13 @@ struct browser_authenticator_result {
 /*
  * A page's request for a new top-level window (the open_window callback): a
  * link or a form whose target is _blank or names no window the page may
- * navigate, or window.open of such a name that opens a window with no
- * opener.  All of it is valid during the call only.
+ * navigate, or window.open of such a name (a script's window.open of a
+ * top-level page asks with or without an opener; window_number says that
+ * the page keeps the window).  All of it is valid during the call only.
  *
  * - url: the location to open, absolute.
  * - name, referrer, opener_origin: NULL is the same as "".
- * - name: the new window's name (window.name of its first document); ""
+ * - name: the new window's name (window.name, which its documents keep); ""
  *   when the target was _blank.
  * - referrer: the Referer the first request carries, made from the location
  *   of the document that asked under the referrer policy the request was
@@ -663,9 +664,9 @@ struct browser_authenticator_result {
  *   (sandbox), and the program neither keeps nor reads its bits.
  * - noopener: nonzero when the new window gets no opener (rel="noopener" or
  *   "noreferrer", a _blank link or form, a noopener feature of
- *   window.open).  A window the program opens has no opener reach in
- *   either case (a window of one view is not reached from another view);
- *   a request that is not noopener asks the program to give the new view a
+ *   window.open).  Where window_number is not 0 the new window's pages
+ *   have the asking page as their window.opener, and the asking page reaches
+ *   them; a request that is not noopener asks the program to give the new view a
  *   copy of the asking view's sessionStorage of opener_origin (the options'
  *   session_source and session_origin), as a window with an opener is born
  *   with one.
@@ -871,8 +872,9 @@ struct browser_find {
  *   when it cannot (the page is not told).  The engine asks only within a
  *   page's user activation, and one activation asks for one window: a
  *   request the page makes without one is refused and never gets here.
- *   window.open asks only when the window has no opener (noopener or
- *   noreferrer).  NULL: the program has no other window, and a request
+ *   window.open of a top-level page asks with or without an opener (the
+ *   request's window_number says that the page keeps the window).  NULL:
+ *   the program has no other window, and a request
  *   opens in place of the page's top-level document, as the page's own
  *   navigation of its top would (the same sandbox and framebusting checks
  *   apply).
@@ -1105,9 +1107,10 @@ struct browser_gpu_failure {
  * _image_at report ENOTSUP, and browser_view_timeout reports -1.
  *
  * A view opened for a page's request (the open_window callback) is made
- * with the request's window_name (the name of the window of its first
- * document; NULL or "" for none) and sandbox (the sandboxing flags its
- * documents are born in, as the request gave them; 0 for none).
+ * with the request's window_name (the window's name, which its documents
+ * keep as a window keeps its name; NULL or "" for none) and sandbox (the
+ * sandboxing flags its documents are born in, as the request gave them; 0
+ * for none).
  * session_source, a view of the same instance made on the same thread as
  * this one (NULL for none), gives it a copy of its sessionStorage as it is
  * now: that of the origin session_origin names (as struct

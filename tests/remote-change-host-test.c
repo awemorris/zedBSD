@@ -37,6 +37,7 @@
 #include "userland/desktop/remotefiles/change-internal.h"
 #include "tests/remote-backend-fake.h"
 #include "tests/remote-disk-fake.h"
+#include "userland/base/libcrypto/cryc-sha2.h"
 
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -65,6 +66,7 @@ enum spy_op {
 	SPY_SET_FILE,
 	SPY_LOOK_FILE,
 	SPY_LOOK,
+	SPY_READ,
 	SPY_OPS
 };
 
@@ -111,6 +113,12 @@ struct spy {
 	unsigned writes;
 	uint64_t write_offset[SPY_WRITES];
 	uint64_t write_size[SPY_WRITES];
+	unsigned reads;			/* the reads of the server's file, counted like the writes */
+	uint64_t read_offset[SPY_WRITES];
+	uint64_t read_size[SPY_WRITES];
+	int deny_read;			/* an open that asks to read is refused with EACCES */
+	char refused_path[256];		/* of an open that asked to read and to write and was refused by the plan */
+	int refused_error;		/* its errno, given to the open to write only that follows; 0: none */
 	int write_delay_ms;
 	int look_lie;
 	size_t meddle_size;		/* somebody else writes this much after the next close */
@@ -194,6 +202,17 @@ static const char *test_top;
 static int test_small;
 static unsigned world_count;
 static int world_silence_ms;	/* the silence of the next world's server; 0: the server's own */
+static int world_hash_ms;	/* the next world's time for hashes; 0: a minute */
+
+/* What the file of marks said at a moment the spy chose; written by a sender before it goes on. */
+static struct {
+	struct world *world;
+	unsigned char bytes[64U + 80U * 400U];
+	ssize_t length;			/* of the file; -1: none */
+	int sending;			/* a record said "sending 1" */
+	unsigned reads;			/* made by then */
+	unsigned writes;
+} marks_seen;
 static struct world *stall_world;	/* the world of a sweep point, and the thread of its stall */
 static pthread_t stall_thread;
 static int stalling;
@@ -243,6 +262,8 @@ static int fault_errno;
 static unsigned fault_skip;
 static unsigned fault_hits;
 static int fsync_quick;		/* the sweep, which checks nothing of a power failure, does not wait for the disk */
+static size_t marks_write_of_theirs;	/* another client writes this much when the marks are next made durable; 0: nobody */
+static atomic_int unlink_refused;	/* an unlink of a file of marks fails with EPERM while set */
 
 /* The reads of one unit while slow_reads: each takes 2 ms and is counted. */
 static pthread_mutex_t read_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -251,6 +272,8 @@ static unsigned unit_reads;
 
 int __real_fsync(int descriptor);
 int __wrap_fsync(int descriptor);
+int __real_unlink(const char *path);
+int __wrap_unlink(const char *path);
 ssize_t __real_pread(int descriptor, void *bytes, size_t size, off_t offset);
 ssize_t __wrap_pread(int descriptor, void *bytes, size_t size, off_t offset);
 
@@ -341,6 +364,32 @@ static unsigned edit_files(struct world *world);
 static void test_release(void);
 static void test_unchanged(void);
 static void test_sparse(void);
+static ssize_t marks_load(struct world *world, unsigned char *bytes, size_t size);
+static uint64_t marks_number(const unsigned char *bytes, unsigned count);
+static void marks_capture(void *server);
+static void marks_watch(struct world *world, int op, unsigned nth);
+static void marks_piece_hashes(const unsigned char *bytes, size_t size, unsigned char *hashes);
+static int marks_has_header(uint64_t size, uint64_t target);
+static int marks_holds(uint64_t unit, int after, const unsigned char *bytes, size_t size);
+static void empty_begin(struct world *world, const char *path, struct rf_change **change, int *descriptor);
+static void empty_release(struct world *world, struct rf_change *change, int descriptor);
+static int wait_no_edits(struct world *world, int ms);
+static void test_marks(void);
+static void test_learn(void);
+static void rewrite_as_theirs(void *server);
+static void other_before(int op, unsigned nth, size_t old_size, size_t new_size);
+static void test_shrink_marks(size_t old_size, size_t new_size, size_t changed);
+static void test_grow_marks(size_t old_size, size_t new_size);
+static void test_resave_marks(void);
+static void test_round_marks(void);
+static void test_resend(int how);
+static void test_resend_modify(void);
+static void test_late_flush_lost(void);
+static void test_other_at_marks(void);
+static void test_marks_batch(void);
+static void test_stale_marks(int removable);
+static void test_write_error(int error);
+static int spy_read(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, uint64_t length, int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size), void *context, uint64_t *end);
 static void test_read_only(void);
 static void test_offline(void);
 static void test_truncate(void);
@@ -914,6 +963,32 @@ main(
 	if (test_small == 0)
 		test_sparse();
 	test_read_only();
+	test_marks();
+	test_learn();
+
+	/* Another's writing before the first write or cut, files that shrink and grow, and a save over one being sent. */
+	other_before(SPY_READ, 2, 40U * (size_t)UNIT, 40U * (size_t)UNIT);
+	other_before(SPY_LOOK_FILE, 1, 40U * (size_t)UNIT, 40U * (size_t)UNIT);
+	other_before(SPY_LOOK_FILE, 1, 100U * 1024U, 90U * 1024U);
+	printf("edges: another's writing before the first write or cut stops the change\n");
+	test_shrink_marks(100U * 1024U, 90U * 1024U, 70000U);
+	test_shrink_marks(20U * 1024U, 19U * 1024U, 10U);
+	test_shrink_marks(20000U, 0, 0);
+	test_grow_marks(40000U, 200000U);
+	test_grow_marks(20000U, 100000U);
+	test_resave_marks();
+	test_round_marks();
+	test_resend(0);
+	test_resend(1);
+	test_resend(2);
+	test_resend_modify();
+	test_late_flush_lost();
+	test_other_at_marks();
+	test_marks_batch();
+	test_stale_marks(1);
+	test_stale_marks(0);
+	test_write_error(EIO);
+	test_write_error(ENOSPC);
 	test_offline();
 	test_truncate();
 	test_held_unused();
@@ -1004,16 +1079,1138 @@ main(
 	return test_failures != 0;
 }
 
+/* The bytes of the file of marks of the one change; -1 when there is none. */
+static ssize_t
+marks_load(
+	struct world *world,
+	unsigned char *bytes,
+	size_t size)
+{
+	DIR *directory;
+	struct dirent *item;
+	char path[1500];
+	FILE *file;
+	char newest[22];
+	ssize_t length;
+	size_t name;
+
+	length = -1;
+	newest[0] = '\0';
+	directory = opendir(world->edit_dir);
+	if (directory == NULL)
+		return -1;
+	while ((item = readdir(directory)) != NULL) {
+		name = strlen(item->d_name);
+		if (name != 21U || strcmp(item->d_name + 16, ".hash") != 0 || strcmp(item->d_name, newest) < 0)
+			continue;
+		memcpy(newest, item->d_name, sizeof(newest));
+		snprintf(path, sizeof(path), "%s/%s", world->edit_dir, item->d_name);
+		file = fopen(path, "r");
+		if (file == NULL)
+			continue;
+		length = (ssize_t)fread(bytes, 1, size, file);
+		(void)fclose(file);
+	}
+	(void)closedir(directory);
+	return length;
+}
+
+/* A number of count bytes, the lowest first. */
+static uint64_t
+marks_number(
+	const unsigned char *bytes,
+	unsigned count)
+{
+	uint64_t number;
+	unsigned index;
+
+	number = 0;
+	for (index = 0; index < count; index++)
+		number |= (uint64_t)bytes[index] << (8U * index);
+	return number;
+}
+
+/* The spy's action: keeps what the marks and the record say now. */
+static void
+marks_capture(
+	void *server)
+{
+	(void)server;
+	marks_seen.length = marks_load(marks_seen.world, marks_seen.bytes, sizeof(marks_seen.bytes));
+	marks_seen.sending = record_says(marks_seen.world, "sending 1");
+	marks_seen.reads = spy_calls(SPY_READ);
+	marks_seen.writes = spy_calls(SPY_WRITE);
+}
+
+/* Has the marks kept right before the nth call of op. */
+static void
+marks_watch(
+	struct world *world,
+	int op,
+	unsigned nth)
+{
+	memset(&marks_seen, 0, sizeof(marks_seen));
+	marks_seen.world = world;
+	marks_seen.length = -1;
+	spy_before(op, nth, marks_capture);
+}
+
+/* The first 16 bytes of the SHA-256 of each 32 KiB begun, the rest zero. */
+static void
+marks_piece_hashes(
+	const unsigned char *bytes,
+	size_t size,
+	unsigned char *hashes)
+{
+	struct cryc_sha256 hash;
+	unsigned char digest[CRYC_SHA256_SIZE];
+	size_t piece;
+	size_t length;
+
+	memset(hashes, 0, 32);
+	for (piece = 0; piece < 2U && piece * 32768U < size; piece++) {
+		length = size - piece * 32768U;
+		if (length > 32768U)
+			length = 32768U;
+		cryc_sha256_init(&hash);
+		cryc_sha256_update(&hash, bytes + piece * 32768U, length);
+		cryc_sha256_final(&hash, digest);
+		memcpy(hashes + piece * 16U, digest, 16);
+	}
+}
+
+/* The marks kept are a file of marks for a server's file of size bytes, to be left target bytes long. */
+static int
+marks_has_header(
+	uint64_t size,
+	uint64_t target)
+{
+	if (marks_seen.length < 64 || memcmp(marks_seen.bytes, "RFMARKS1", 8) != 0)
+		return 0;
+	return marks_number(marks_seen.bytes + 16, 4) == UNIT && marks_number(marks_seen.bytes + 20, 4) == 32768U &&
+	       marks_number(marks_seen.bytes + 24, 8) == size && marks_number(marks_seen.bytes + 32, 8) == target;
+}
+
+/* The marks kept say that the unit held (after: was sent) size bytes of these. */
+static int
+marks_holds(
+	uint64_t unit,
+	int after,
+	const unsigned char *bytes,
+	size_t size)
+{
+	const unsigned char *entry;
+	unsigned char hashes[32];
+	size_t at;
+
+	at = 64U + (size_t)unit * 80U;
+	if (marks_seen.length < 0 || (size_t)marks_seen.length < at + 80U)
+		return 0;
+	entry = marks_seen.bytes + at;
+	if (marks_number(entry + (after != 0 ? 4 : 0), 4) != size)
+		return 0;
+	marks_piece_hashes(bytes, size, hashes);
+	return memcmp(entry + (after != 0 ? 40 : 8), hashes, 32) == 0;
+}
+
+/* A truncating open of a file the server has. */
+static void
+empty_begin(
+	struct world *world,
+	const char *path,
+	struct rf_change **change,
+	int *descriptor)
+{
+	struct rf_info info;
+	struct rf_version version;
+
+	server_look(world, path, &info);
+	rf_version_of(&info, &version);
+	CHECK(rf_changes_begin_empty(world->changes, NODE, path, &version, change, descriptor) == 0);
+}
+
+/* The program that opened it closes it. */
+static void
+empty_release(
+	struct world *world,
+	struct rf_change *change,
+	int descriptor)
+{
+	struct timespec modified;
+
+	modified.tv_sec = 3000;
+	modified.tv_nsec = 0;
+	rf_changes_leave(world->changes, change, RF_CHANGE_CHANGED, &modified, &modified);
+	(void)close(descriptor);
+}
+
+/* Waits until no file of a change is left. */
+static int
+wait_no_edits(
+	struct world *world,
+	int ms)
+{
+	int64_t until;
+
+	until = now_ms() + ms;
+	while (edit_files(world) != 0U) {
+		if (now_ms() >= until)
+			return 0;
+		pause_ms(2);
+	}
+	return 1;
+}
+
+/* The marks on the disk: what the server had, before the first write, and gone with the change. */
+static void
+test_marks(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *change;
+	struct rf_change *newer;
+	unsigned char *old;
+	unsigned char *bytes;
+	char name[64];
+	char path[1500];
+	char hash_path[1500];
+	DIR *directory;
+	struct dirent *item;
+	FILE *file;
+	size_t size;
+	size_t length;
+	uint64_t unit;
+	int descriptor;
+	int newer_descriptor;
+	int ended;
+	struct fsync_result result;
+
+	/* A MODIFY hashed its bytes: nothing is read from the server, and every unit is kept before the first write. */
+	size = 300U * 1024U;
+	old = malloc(size);
+	if (old == NULL)
+		exit(2);
+	pattern(old, size, 1);
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, UNIT + 5U, 100, 2);
+	bytes = content_bytes(&content, &length);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_WRITE, 1);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(marks_seen.sending != 0 && marks_seen.reads == 0U);
+	CHECK(marks_has_header(size, size));
+	for (unit = 0; unit < 5U; unit++) {
+		length = size - (size_t)unit * UNIT;
+		if (length > UNIT)
+			length = UNIT;
+		CHECK(marks_holds(unit, 0, old + unit * UNIT, length));
+	}
+	CHECK(marks_holds(1, 1, bytes + UNIT, UNIT));
+	CHECK(edit_files(&world) == 0U);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	free(bytes);
+	free(old);
+	content_close(&content);
+	world_close(&world);
+
+	/* While an fsync waits, the hashes are read for hash_ms only; what is past it is sent without being known. */
+	world_hash_ms = 100;
+	world_open(&world, 2, 20);
+	world_hash_ms = 0;
+	size = 40U * (size_t)UNIT;
+	old = malloc(size);
+	if (old == NULL)
+		exit(2);
+	pattern(old, size, 5);
+	server_put(&world, "big", size, 5);
+	empty_begin(&world, "big", &change, &descriptor);
+	CHECK(pwrite(descriptor, old, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_delay_plan(SPY_READ, 1, 400);
+	empty_release(&world, change, descriptor);
+	wait_calls(SPY_READ, 1);
+	if (spy_calls(SPY_READ) != 0) {
+		/* The change is there while its read is held back. */
+		result_open(&result);
+		rf_changes_sync(world.changes, change, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == 0);
+	}
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 1U);
+	CHECK(spy.writes == 2U && spy.write_offset[0] == 16U * UNIT && spy.write_size[0] == 16U * UNIT);
+	CHECK(spy.writes == 2U && spy.write_offset[1] == 32U * UNIT && spy.write_size[1] == 8U * UNIT);
+	CHECK(server_is(&world, "big", old, size));
+	world_close(&world);
+
+	/* With no fsync waiting, the time does not stop the reading. */
+	world_hash_ms = 100;
+	world_open(&world, 2, 20);
+	world_hash_ms = 0;
+	server_put(&world, "big", size, 5);
+	empty_begin(&world, "big", &change, &descriptor);
+	CHECK(pwrite(descriptor, old, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_delay_plan(SPY_READ, 1, 400);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 3U && spy.writes == 0U);
+	CHECK(server_is(&world, "big", old, size));
+	free(old);
+	world_close(&world);
+
+	/* A new size of 0: nothing is read, the marks are made for the old size, and the file is only cut. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 200000, 3);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_RESIZE, 1);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 0U);
+	CHECK(marks_has_header(200000, 0));
+	CHECK(server_is(&world, "a.txt", NULL, 0));
+	CHECK(edit_files(&world) == 0U);
+	world_close(&world);
+
+	/* Marks that cannot be written (a folder in their place): the change is sent all the same. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 20, 2);
+	bytes = content_bytes(&content, &length);
+	name[0] = '\0';
+	directory = opendir(world.edit_dir);
+	CHECK(directory != NULL);
+	while (directory != NULL && (item = readdir(directory)) != NULL) {
+		if (strlen(item->d_name) == 21U && strcmp(item->d_name + 16, ".edit") == 0)
+			snprintf(name, sizeof(name), "%.16s", item->d_name);
+	}
+	if (directory != NULL)
+		(void)closedir(directory);
+	CHECK(name[0] != '\0');
+	snprintf(hash_path, sizeof(hash_path), "%s/%s.hash", world.edit_dir, name);
+	CHECK(mkdir(hash_path, 0700) == 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(server_is(&world, "a.txt", bytes, length));
+	CHECK(record_says(&world, "number") == 0);
+	free(bytes);
+	content_close(&content);
+	world_close(&world);
+
+	/* A change that is thrown away takes its marks with it. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 20, 2);
+	spy_plan(SPY_WRITE, 1, SPY_ERRNO, EACCES, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(marks_load(&world, marks_seen.bytes, sizeof(marks_seen.bytes)) >= 64);
+	content_close(&content);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	empty_begin(&world, "a.txt", &newer, &newer_descriptor);
+	CHECK(pwrite(newer_descriptor, "new", 3, 0) == 3);
+	empty_release(&world, newer, newer_descriptor);
+	CHECK(wait_no_edits(&world, LONG_MS));
+	CHECK(server_is(&world, "a.txt", (const unsigned char *)"new", 3));
+	world_close(&world);
+
+	/* Marks of no change, left by a run that stopped, go when the edits are opened again. */
+	world_open(&world, 2, 20);
+	snprintf(path, sizeof(path), "%s/0000000000000099.hash", world.edit_dir);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file != NULL)
+		(void)fclose(file);
+	world_stop(&world);
+	world_start(&world);
+	ended = access(path, F_OK);
+	CHECK(ended != 0 && errno == ENOENT);
+	world_close(&world);
+	printf("marks: kept before the first write, limited by hash_ms, gone with the change\n");
+}
+
+/* The units whose hashes are not known are read from the server before the first write. */
+static void
+test_learn(void)
+{
+	struct world world;
+	struct rf_change *change;
+	struct rf_change *newer;
+	unsigned char *old;
+	unsigned char *bytes;
+	size_t size;
+	size_t length;
+	uint64_t unit;
+	int64_t started;
+	int descriptor;
+	int newer_descriptor;
+
+	/* A truncating open: what the server had is read and kept, and only the unit that differs is sent. */
+	size = 3U * (size_t)UNIT - 100U;
+	old = malloc(size);
+	bytes = malloc(size);
+	if (old == NULL || bytes == NULL)
+		exit(2);
+	pattern(old, size, 1);
+	memcpy(bytes, old, size);
+	pattern(bytes + UNIT, UNIT, 9);
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	CHECK(pwrite(descriptor, bytes, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_WRITE, 1);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(marks_seen.sending != 0 && marks_seen.reads >= 1U);
+	CHECK(marks_has_header(size, size));
+	for (unit = 0; unit < 3U; unit++) {
+		length = size - (size_t)unit * UNIT;
+		if (length > UNIT)
+			length = UNIT;
+		CHECK(marks_holds(unit, 0, old + unit * UNIT, length));
+	}
+	CHECK(spy.writes == 1U && spy.write_offset[0] == UNIT && spy.write_size[0] == UNIT);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	CHECK(edit_files(&world) == 0U);
+	world_close(&world);
+
+	/* A server's file that cannot be opened to read is sent without reading. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	CHECK(pwrite(descriptor, bytes, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.deny_read = 1;
+	(void)pthread_mutex_unlock(&spy.lock);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 0U && spy_calls(SPY_OPEN_FILE) == 2U);
+	CHECK(spy.writes == 1U && spy.write_offset[0] == 0 && spy.write_size[0] == size);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	world_close(&world);
+
+	/* A connection lost while reading is waited out like one lost while writing. */
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	CHECK(pwrite(descriptor, bytes, size, 0) == (ssize_t)size);
+	spy_plan(SPY_READ, 1, SPY_CUT_BEFORE, 0, 0);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_READ) >= 2U);
+	CHECK(spy.writes == 1U && spy.write_offset[0] == UNIT && spy.write_size[0] == UNIT);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	world_close(&world);
+	free(old);
+	free(bytes);
+
+	/* One who waits for the change ends the reading at once; what was read is kept. */
+	size = 40U * (size_t)UNIT;
+	old = malloc(size);
+	if (old == NULL)
+		exit(2);
+	pattern(old, size, 5);
+	pattern(old + 20U * UNIT, UNIT, 9);
+	world_open(&world, 2, 20);
+	server_put(&world, "big", size, 5);
+	empty_begin(&world, "big", &change, &descriptor);
+	CHECK(pwrite(descriptor, old, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_delay_plan(SPY_READ, 2, 10000);
+	empty_release(&world, change, descriptor);
+	wait_calls(SPY_READ, 2);
+	started = now_ms();
+	empty_begin(&world, "big", &newer, &newer_descriptor);
+	CHECK(now_ms() - started < 3000);
+	rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
+	(void)close(newer_descriptor);
+	CHECK(wait_no_edits(&world, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 4U);
+	CHECK(spy.read_offset[2] == 16U * UNIT && spy.read_offset[3] == 32U * UNIT);
+	CHECK(spy.writes == 1U && spy.write_offset[0] == 20U * UNIT && spy.write_size[0] == UNIT);
+	CHECK(server_is(&world, "big", old, size));
+	world_close(&world);
+
+	/* A halt ends the reading at once. */
+	world_open(&world, 2, 20);
+	server_put(&world, "big", size, 5);
+	empty_begin(&world, "big", &change, &descriptor);
+	CHECK(pwrite(descriptor, old, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_delay_plan(SPY_READ, 1, 10000);
+	empty_release(&world, change, descriptor);
+	wait_calls(SPY_READ, 1);
+	started = now_ms();
+	rf_changes_halt(world.changes);
+	CHECK(now_ms() - started < 3000);
+	CHECK(spy_calls(SPY_WRITE) == 0U && spy_calls(SPY_READ) == 1U);
+	world.forgotten = 1;
+	world_close(&world);
+	free(old);
+	printf("learn: read before writing, the same kept back, yields to a taker and to a halt\n");
+}
+
+/* Another client writes the first unit of the file, of its own bytes and the same size. */
+static void
+rewrite_as_theirs(
+	void *server)
+{
+	theirs_change(server, "a.txt", 0, UNIT, 0);
+}
+
+/*
+ * Another writes before the nth call of op, after the first read and before the
+ * first write or cut of a change that makes the file new_size bytes: the change
+ * stops, nothing is written or cut, and theirs stays.
+ */
+static void
+other_before(
+	int op,
+	unsigned nth,
+	size_t old_size,
+	size_t new_size)
+{
+	struct world world;
+	struct rf_change *change;
+	unsigned char *old;
+	unsigned char *bytes;
+	unsigned char *theirs;
+	int descriptor;
+
+	old = malloc(old_size);
+	bytes = malloc(old_size);
+	theirs = malloc(old_size);
+	if (old == NULL || bytes == NULL || theirs == NULL)
+		exit(2);
+	pattern(old, old_size, 1);
+	memcpy(bytes, old, old_size);
+	bytes[new_size - 10U] ^= 0xffU;
+	memcpy(theirs, old, old_size);
+	pattern(theirs, UNIT, 77);
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", old_size, 1);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	CHECK(pwrite(descriptor, bytes, new_size, 0) == (ssize_t)new_size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_before(op, nth, rewrite_as_theirs);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(spy_calls(op) >= nth);
+	CHECK(spy_calls(SPY_WRITE) == 0U && spy_calls(SPY_RESIZE) == 0U);
+	CHECK(server_is(&world, "a.txt", theirs, old_size));
+	world_close(&world);
+	free(theirs);
+	free(bytes);
+	free(old);
+}
+
+/*
+ * A file that shrinks to new_size, with the byte at changed changed: the
+ * server's file is cut first, after the head of the unit the cut is in was read
+ * and kept as what that unit holds after, and then the units that differ are
+ * written.
+ */
+static void
+test_shrink_marks(
+	size_t old_size,
+	size_t new_size,
+	size_t changed)
+{
+	struct world world;
+	struct rf_change *change;
+	unsigned char *old;
+	unsigned char *bytes;
+	size_t length;
+	size_t unit;
+	size_t start;
+	int descriptor;
+
+	old = malloc(old_size);
+	bytes = malloc(old_size);
+	if (old == NULL || bytes == NULL)
+		exit(2);
+	pattern(old, old_size, 1);
+	memcpy(bytes, old, old_size);
+	if (new_size != 0)
+		bytes[changed] ^= 0xffU;
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", old_size, 1);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	if (new_size != 0)
+		CHECK(pwrite(descriptor, bytes, new_size, 0) == (ssize_t)new_size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_RESIZE, 1);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(marks_seen.sending != 0 && marks_seen.writes == 0U);
+	CHECK(marks_has_header(old_size, new_size));
+	CHECK(server_is(&world, "a.txt", bytes, new_size));
+	CHECK(spy_calls(SPY_RESIZE) == 1U);
+	if (new_size == 0) {
+		CHECK(spy_calls(SPY_READ) == 0U && spy_calls(SPY_WRITE) == 0U);
+	} else {
+		/* The unit the cut is in: all of it before, its head after, and the head read once. */
+		unit = new_size / UNIT;
+		start = unit * UNIT;
+		length = old_size - start;
+		if (length > UNIT)
+			length = UNIT;
+		CHECK(marks_holds(unit, 0, old + start, length));
+		CHECK(marks_holds(unit, 1, old + start, new_size - start));
+		CHECK(marks_seen.reads == 2U && spy.read_offset[1] == start && spy.read_size[1] == new_size - start);
+		start = changed / UNIT * UNIT;
+		length = new_size - start;
+		if (length > UNIT)
+			length = UNIT;
+		CHECK(spy.writes == 1U && spy.write_offset[0] == start && spy.write_size[0] == length);
+	}
+	world_close(&world);
+	free(bytes);
+	free(old);
+}
+
+/*
+ * A file that grows from old_size, in the middle of a unit, to new_size: the
+ * head of that unit is read from the server, the first write ends at a multiple
+ * of 32 KiB, and what that unit holds after it is the head and what was sent.
+ * A byte of the head is changed when the server's end is in the first piece,
+ * so that the unit is sent again at the end.
+ */
+static void
+test_grow_marks(
+	size_t old_size,
+	size_t new_size)
+{
+	struct world world;
+	struct rf_change *change;
+	unsigned char *old;
+	unsigned char *bytes;
+	unsigned char *first;
+	size_t piece_end;
+	unsigned writes;
+	int descriptor;
+
+	old = malloc(old_size);
+	bytes = malloc(new_size);
+	first = malloc(new_size);
+	if (old == NULL || bytes == NULL || first == NULL)
+		exit(2);
+	pattern(old, old_size, 1);
+	pattern(bytes, new_size, 9);
+	memcpy(bytes, old, old_size);
+	piece_end = (old_size / 32768U + 1U) * 32768U;
+	writes = 2U;
+	if (piece_end == 32768U) {
+		bytes[100] ^= 0xffU;
+		writes = 4U;
+	}
+	memcpy(first, bytes, new_size);
+	memcpy(first, old, old_size);
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", old_size, 1);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	CHECK(pwrite(descriptor, bytes, new_size, 0) == (ssize_t)new_size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_WRITE, 1);
+	empty_release(&world, change, descriptor);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(marks_seen.sending != 0 && marks_has_header(old_size, new_size));
+	CHECK(marks_holds(0, 0, old, old_size));
+	CHECK(marks_holds(0, 1, first, piece_end));
+	CHECK(spy_calls(SPY_READ) == 2U && spy.read_offset[1] == 0 && spy.read_size[1] == old_size);
+	CHECK(spy.writes == writes && spy.write_offset[0] == old_size && spy.write_size[0] == piece_end - old_size);
+	if (piece_end < UNIT) {
+		CHECK(spy.write_offset[1] == piece_end && spy.write_size[1] == UNIT - piece_end);
+		CHECK(spy.write_offset[2] == UNIT && spy.write_size[2] == new_size - UNIT);
+		CHECK(spy.write_offset[3] == 0 && spy.write_size[3] == UNIT);
+	} else {
+		CHECK(spy.write_offset[1] == UNIT && spy.write_size[1] == new_size - UNIT);
+	}
+	CHECK(server_is(&world, "a.txt", bytes, new_size));
+	world_close(&world);
+	free(first);
+	free(bytes);
+	free(old);
+}
+
+/*
+ * A save over a change being sent: the newer one reads what the server has
+ * now, and writes only what differs from it.
+ */
+static void
+test_resave_marks(void)
+{
+	struct world world;
+	struct rf_change *change;
+	struct rf_change *newer;
+	unsigned char *old;
+	unsigned char *first;
+	unsigned char *second;
+	size_t size;
+	int descriptor;
+	int newer_descriptor;
+
+	size = 40U * (size_t)UNIT;
+	old = malloc(size);
+	first = malloc(size);
+	second = malloc(size);
+	if (old == NULL || first == NULL || second == NULL)
+		exit(2);
+	pattern(old, size, 1);
+	pattern(first, size, 5);
+	memcpy(second, old, size);
+	memcpy(second, first, 16U * UNIT);
+	pattern(second + 5U * UNIT, UNIT, 9);
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	empty_begin(&world, "a.txt", &change, &descriptor);
+	CHECK(pwrite(descriptor, first, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_delay_plan(SPY_WRITE, 2, 10000);
+	empty_release(&world, change, descriptor);
+	wait_calls(SPY_WRITE, 2);
+	empty_begin(&world, "a.txt", &newer, &newer_descriptor);
+	CHECK(pwrite(newer_descriptor, second, size, 0) == (ssize_t)size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_WRITE, 1);
+	empty_release(&world, newer, newer_descriptor);
+	CHECK(wait_no_edits(&world, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 3U);
+	CHECK(marks_holds(0, 0, first, UNIT));
+	CHECK(marks_holds(16, 0, old + 16U * UNIT, UNIT));
+	CHECK(spy.writes == 1U && spy.write_offset[0] == 5U * UNIT && spy.write_size[0] == UNIT);
+	CHECK(server_is(&world, "a.txt", second, size));
+	world_close(&world);
+	free(second);
+	free(first);
+	free(old);
+	printf("edges: cut first, heads from the server, a save over one being sent reads again\n");
+}
+
+/*
+ * A round after one that ended: the marks are made again, so a unit written in
+ * the round before and not in this one says only what the server has of it
+ * now, not what it had before that write, which another may bring back.
+ */
+static void
+test_round_marks(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result first;
+	struct fsync_result second;
+	unsigned char *sent;
+	unsigned char *bytes;
+	size_t size;
+	size_t length;
+
+	size = 3U * (size_t)UNIT;
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 2);
+	result_open(&first);
+	rf_changes_sync(world.changes, content.change, result_done, &first);
+	CHECK(result_wait(&first, LONG_MS) == 0);
+	sent = content_bytes(&content, &length);
+	content_write(&content, UNIT + 10U, 100, 3);
+	bytes = content_bytes(&content, &length);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_WRITE, 1);
+	result_open(&second);
+	rf_changes_sync(world.changes, content.change, result_done, &second);
+	CHECK(result_wait(&second, LONG_MS) == 0);
+	CHECK(marks_holds(0, 0, sent, UNIT));
+	CHECK(marks_seen.length >= 64 + 80 && marks_number(marks_seen.bytes + 64 + 4, 4) == UINT32_MAX);
+	CHECK(spy.writes == 1U && spy.write_offset[0] == UNIT);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	free(bytes);
+	free(sent);
+	content_close(&content);
+	world_close(&world);
+	printf("edges: a later round's marks say only what the server has now\n");
+}
+
+/*
+ * After a close that failed (how 0), or after a flush that failed and then a
+ * save over the change (how 1) or a new run and a save (how 2), everything is
+ * sent again: the server may show bytes it did not keep.
+ */
+static void
+test_resend(
+	int how)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *change;
+	unsigned char *bytes;
+	size_t size;
+	size_t length;
+	int descriptor;
+
+	size = 3U * (size_t)UNIT;
+	world_open(&world, 2, 5);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, size, 2);
+	bytes = content_bytes(&content, &length);
+	if (how == 0)
+		spy_plan(SPY_CLOSE_FILE, 1, SPY_ERRNO, EIO, 0);
+	else
+		spy_plan(SPY_FLUSH, 1, SPY_ERRNO, EIO, 1);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	if (how == 0) {
+		CHECK(wait_ended(&world, 1, LONG_MS));
+		CHECK(spy.writes == 2U && spy.write_size[1] == size);
+		CHECK(spy_calls(SPY_READ) == 0U);
+		CHECK(server_is(&world, "a.txt", bytes, size));
+	} else {
+		CHECK(wait_blocked(&world, 1, LONG_MS));
+		content_close(&content);
+		if (how == 2) {
+			world_stop(&world);
+			world_start(&world);
+		}
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		empty_begin(&world, "a.txt", &change, &descriptor);
+		CHECK(pwrite(descriptor, bytes, size, 0) == (ssize_t)size);
+		empty_release(&world, change, descriptor);
+		/* The older one, held, ends too; the one of the earlier run stays. */
+		CHECK(wait_ended(&world, how == 1 ? 2U : 1U, LONG_MS));
+		CHECK(spy_calls(SPY_READ) == 0U);
+		CHECK(spy.writes == 1U && spy.write_offset[0] == 0 && spy.write_size[0] == size);
+		CHECK(server_is(&world, "a.txt", bytes, size));
+	}
+	free(bytes);
+	if (how == 0)
+		content_close(&content);
+	world_close(&world);
+	printf("edges: all is sent again after a failed %s\n", how == 0 ? "close" : how == 1 ? "flush, saved over" : "flush, a new run");
+}
+
+/*
+ * A MODIFY of a file an earlier run left half flushed: the bytes of the copy
+ * are not taken as what the server has, so everything is sent again.
+ */
+static void
+test_resend_modify(void)
+{
+	struct world world;
+	struct content content;
+	unsigned char *bytes;
+	size_t size;
+	size_t length;
+
+	size = 3U * (size_t)UNIT;
+	world_open(&world, 2, 5);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, size, 2);
+	spy_plan(SPY_FLUSH, 1, SPY_ERRNO, EIO, 1);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	content_close(&content);
+	world_stop(&world);
+	world_start(&world);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 3);
+	bytes = content_bytes(&content, &length);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 3000);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 0U);
+	CHECK(spy.writes == 1U && spy.write_offset[0] == 0 && spy.write_size[0] == size);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	free(bytes);
+	content_close(&content);
+	world_close(&world);
+	printf("edges: a MODIFY after an unflushed run sends all of it again\n");
+}
+
+/*
+ * A flush that was late, then a close that went well, then the server loses
+ * its power: it keeps the time of the overwrite and not its bytes.  On the new
+ * connection the file is read again and what differs is sent.
+ */
+static void
+test_late_flush_lost(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_info info;
+	unsigned char *bytes;
+	unsigned char *old;
+	size_t size;
+	size_t length;
+
+	kind = &server_kinds[1];
+	size = 3U * (size_t)UNIT;
+	world_open(&world, 2, 1500);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, size, 2);
+	bytes = content_bytes(&content, &length);
+	spy_plan(SPY_FLUSH, 1, SPY_ERRNO, ETIMEDOUT, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	wait_calls(SPY_CLOSE_FILE, 1);
+	pause_ms(50);
+	server_look(&world, "a.txt", &info);
+	server_away(&world);
+	rf_fake_cut(world.host);
+	old = malloc(size);
+	if (old == NULL)
+		exit(2);
+	pattern(old, size, 1);
+	CHECK(rf_fake_put(world.host, "a.txt", old, size, 0644, info.modified.tv_sec) == 0);
+	pause_ms(100);
+	server_back(&world);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	free(bytes);
+	free(old);
+	content_close(&content);
+	world_close(&world);
+	kind = &server_kinds[0];
+	printf("edges: bytes a server lost with its power are sent again\n");
+}
+
+/* Another writes while the marks go to the disk, before the first write: the change stops and theirs stays. */
+static void
+test_other_at_marks(void)
+{
+	struct world world;
+	struct content content;
+	size_t size;
+
+	size = 100000U;
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 20, 2);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&fault_lock);
+	marks_write_of_theirs = size;
+	(void)pthread_mutex_unlock(&fault_lock);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_WRITE) == 0U);
+	CHECK(theirs_is(&world, "a.txt", size));
+	content_close(&content);
+	world_close(&world);
+	printf("edges: another's writing while the marks are kept stops the change\n");
+}
+
+/* The known units of a long file, past one batch of entries, are all in the marks before the first write. */
+static void
+test_marks_batch(void)
+{
+	struct world world;
+	struct content content;
+	unsigned char *old;
+	unsigned char *bytes;
+	size_t size;
+	size_t length;
+	uint64_t unit;
+	unsigned index;
+	static const uint64_t units[] = { 0, 1, 255, 256, 299 };
+
+	size = 300U * (size_t)UNIT;
+	old = malloc(size);
+	if (old == NULL)
+		exit(2);
+	pattern(old, size, 1);
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 2);
+	bytes = content_bytes(&content, &length);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_WRITE, 1);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(marks_has_header(size, size));
+	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++) {
+		unit = units[index];
+		CHECK(marks_holds(unit, 0, old + unit * UNIT, UNIT));
+	}
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	free(bytes);
+	free(old);
+	content_close(&content);
+	world_close(&world);
+	printf("marks: more than one batch of entries is kept\n");
+}
+
+/*
+ * Marks of an earlier round that cannot be made again (the file is read only)
+ * are taken away before anything is written; when they cannot be taken away
+ * either, nothing is written until they can.
+ */
+static void
+test_stale_marks(
+	int removable)
+{
+	struct world world;
+	struct content content;
+	unsigned char *bytes;
+	char name[64];
+	char path[1500];
+	DIR *directory;
+	struct dirent *item;
+	FILE *file;
+	size_t length;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 20, 2);
+	bytes = content_bytes(&content, &length);
+	name[0] = '\0';
+	directory = opendir(world.edit_dir);
+	CHECK(directory != NULL);
+	while (directory != NULL && (item = readdir(directory)) != NULL) {
+		if (strlen(item->d_name) == 21U && strcmp(item->d_name + 16, ".edit") == 0)
+			snprintf(name, sizeof(name), "%.16s", item->d_name);
+	}
+	if (directory != NULL)
+		(void)closedir(directory);
+	CHECK(name[0] != '\0');
+	snprintf(path, sizeof(path), "%s/%s.hash", world.edit_dir, name);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		(void)fputs("older marks", file);
+		(void)fclose(file);
+	}
+	CHECK(chmod(path, 0400) == 0);
+	atomic_store(&unlink_refused, removable == 0);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	marks_watch(&world, SPY_WRITE, 1);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	if (removable == 0) {
+		pause_ms(500);
+		CHECK(spy_calls(SPY_WRITE) == 0U);
+		CHECK(record_says(&world, "sending 0"));
+		atomic_store(&unlink_refused, 0);
+	}
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(marks_seen.sending != 0 && marks_seen.length == -1);
+	CHECK(server_is(&world, "a.txt", bytes, length));
+	free(bytes);
+	content_close(&content);
+	world_close(&world);
+	printf("marks: older ones that cannot be made again %s\n", removable != 0 ? "are taken away" : "hold the write back until they can be taken away");
+}
+
+/*
+ * A write that the server answers with its own errno may speak for an earlier
+ * one as well: nothing is read back, and all is sent again.
+ */
+static void
+test_write_error(
+	int error)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct fsync_result result;
+	unsigned char *bytes;
+	size_t size;
+	size_t length;
+	int descriptor;
+
+	size = 40U * (size_t)UNIT;
+	world_open(&world, 2, 5);
+	server_put(&world, "a.txt", size, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, size, 2);
+	bytes = content_bytes(&content, &length);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	spy_plan(SPY_WRITE, 2, SPY_ERRNO, error, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	if (error == ENOSPC) {
+		CHECK(wait_blocked(&world, 1, LONG_MS));
+		result_open(&result);
+		rf_changes_sync(world.changes, joined, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == 0);
+	}
+	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(spy_calls(SPY_READ) == 0U);
+	CHECK(spy.writes == 5U && spy.write_offset[2] == 0 && spy.write_size[2] == 16U * UNIT);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	free(bytes);
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("edges: all is sent again after a write refused with %s\n", error == ENOSPC ? "ENOSPC" : "EIO");
+}
+
+/* Unlinks, unless it is a file of marks and the test refuses it. */
+int
+__wrap_unlink(
+	const char *path)
+{
+	size_t length;
+	int refused;
+
+	refused = atomic_load(&unlink_refused);
+	length = strlen(path);
+	if (refused != 0 && length > 5U && strcmp(path + length - 5U, ".hash") == 0) {
+		errno = EPERM;
+		return -1;
+	}
+	return __real_unlink(path);
+}
+
 /* Flushes through the fault. */
 int
 __wrap_fsync(
 	int descriptor)
 {
 	struct stat status;
+	char link[64];
+	char target[1500];
+	size_t theirs;
+	ssize_t named_length;
+	int named;
 	int fail;
 	int error;
 
 	meet_fsync();
+	theirs = 0;
+	named = snprintf(link, sizeof(link), "/proc/self/fd/%d", descriptor);
+	named_length = readlink(link, target, sizeof(target) - 1U);
+	(void)pthread_mutex_lock(&fault_lock);
+	if (named > 0 && named_length > 5 && memcmp(target + named_length - 5, ".hash", 5) == 0) {
+		theirs = marks_write_of_theirs;
+		marks_write_of_theirs = 0;
+	}
+	(void)pthread_mutex_unlock(&fault_lock);
+	if (theirs != 0)
+		theirs_put(spy.host, "a.txt", theirs);
 	fail = 0;
 	error = 0;
 	(void)pthread_mutex_lock(&fault_lock);
@@ -1197,11 +2394,32 @@ spy_open_file(
 {
 	int what;
 	int error;
+	int denied;
 
+	/* A refused open is refused to write only as well: the two are one attempt, counted once. */
+	(void)pthread_mutex_lock(&spy.lock);
 	error = 0;
-	what = spy_step(SPY_OPEN_FILE, server, &error);
-	if (what == SPY_ERRNO)
+	if (spy.refused_error != 0 && flags == RF_OPEN_WRITE && strcmp(spy.refused_path, path) == 0)
+		error = spy.refused_error;
+	spy.refused_error = 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (error != 0)
 		return error;
+	what = spy_step(SPY_OPEN_FILE, server, &error);
+	if (what == SPY_ERRNO) {
+		if ((flags & RF_OPEN_READ) != 0) {
+			(void)pthread_mutex_lock(&spy.lock);
+			spy.refused_error = error;
+			snprintf(spy.refused_path, sizeof(spy.refused_path), "%s", path);
+			(void)pthread_mutex_unlock(&spy.lock);
+		}
+		return error;
+	}
+	(void)pthread_mutex_lock(&spy.lock);
+	denied = spy.deny_read != 0 && (flags & RF_OPEN_READ) != 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (denied != 0)
+		return EACCES;
 	error = spy_delay(SPY_OPEN_FILE, call);
 	if (error != 0)
 		return error;
@@ -1224,6 +2442,40 @@ spy_open_file(
 		*file = NULL;
 		return ENOTCONN;
 	}
+	return error;
+}
+
+static int
+spy_read(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	uint64_t offset,
+	uint64_t length,
+	int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size),
+	void *context,
+	uint64_t *end)
+{
+	int what;
+	int error;
+
+	error = 0;
+	what = spy_step(SPY_READ, server, &error);
+	(void)pthread_mutex_lock(&spy.lock);
+	if (spy.reads < SPY_WRITES) {
+		spy.read_offset[spy.reads] = offset;
+		spy.read_size[spy.reads] = length;
+		spy.reads++;
+	}
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (what == SPY_ERRNO)
+		return error;
+	error = spy_delay(SPY_READ, call);
+	if (error != 0)
+		return error;
+	if (what == SPY_CUT_BEFORE)
+		rf_fake_cut(spy.host);
+	error = spy_inner->read(server, call, file, offset, length, sink, context, end);
 	return error;
 }
 
@@ -1604,6 +2856,7 @@ spy_setup(void)
 {
 	spy_backend = rf_fake_backend;
 	spy_backend.open_file = spy_open_file;
+	spy_backend.read = spy_read;
 	spy_backend.write = spy_write;
 	spy_backend.resize = spy_resize;
 	spy_backend.flush = spy_flush;
@@ -1628,6 +2881,9 @@ spy_reset(
 	memset(spy.counts, 0, sizeof(spy.counts));
 	spy.failures = 0;
 	spy.writes = 0;
+	spy.reads = 0;
+	spy.deny_read = 0;
+	spy.refused_error = 0;
 	spy.write_delay_ms = 0;
 	spy.look_lie = 0;
 	spy.meddle_size = 0;
@@ -1667,6 +2923,7 @@ spy_plan(
 	memset(spy.counts, 0, sizeof(spy.counts));
 	spy.failures = 0;
 	spy.writes = 0;
+	spy.reads = 0;
 	spy.op = op;
 	spy.nth = nth;
 	spy.mode = mode;
@@ -1824,6 +3081,8 @@ world_start(
 	options.senders = world->senders;
 	options.patience_ms = 5000;
 	options.hash_ms = 60000;
+	if (world_hash_ms != 0)
+		options.hash_ms = world_hash_ms;
 	options.sync_ms = world->sync_ms;
 	options.still_ms = world->still_ms;
 	options.retry_ms = world->retry_ms;
@@ -2714,7 +3973,8 @@ test_held_halt(void)
 	CHECK(pwrite(descriptor, fresh, sizeof(fresh), 0) == (ssize_t)sizeof(fresh));
 	rf_changes_halt(world.changes);
 	world.forgotten = 1;
-	CHECK(edit_files(&world) == 4U);
+	/* The bytes and the record of each, and the marks of the one that was sent. */
+	CHECK(edit_files(&world) == 5U);
 	CHECK(local_holds(&world, bytes, size));
 	CHECK(local_holds(&world, fresh, sizeof(fresh)));
 	free(bytes);
@@ -4454,6 +5714,8 @@ test_close_silent(void)
 	struct rf_change *joined;
 	struct rf_info info;
 	struct fsync_result result;
+	struct fsync_result healed;
+	unsigned char original[100000];
 	unsigned char *mine;
 	size_t size;
 	unsigned waiting;
@@ -4463,6 +5725,7 @@ test_close_silent(void)
 	int which;
 	int error;
 
+	pattern(original, sizeof(original), 1);
 	for (which = 0; which < 3; which++) {
 		world_open(&world, 2, 10);
 		server_put(&world, "a.txt", 100000, 1);
@@ -4485,20 +5748,40 @@ test_close_silent(void)
 		CHECK(spy_calls(SPY_OPEN_FILE) == opens && opens <= CHANGE_ROUNDS_MOST);
 		counts(&world, &waiting, &blocked);
 		CHECK(waiting == 0 && blocked == 1);
-		CHECK(server_is(&world, "a.txt", mine, size));
 		CHECK(local_holds(&world, mine, size));
 		CHECK(ended_count(&world) == 0U);
 
-		/* Nothing changed: nothing was sent before it stopped. */
-		if (which == 2)
+		/*
+		 * Where the version of the open file cannot be asked, nothing is
+		 * written: the server keeps what it had.
+		 */
+		if (which == 0) {
+			CHECK(server_is(&world, "a.txt", mine, size));
+		} else {
 			CHECK(spy.writes == 0U);
+			CHECK(server_is(&world, "a.txt", original, sizeof(original)));
+		}
 
 		/* An fsync tries once more, and hears of it: the other version, or again a close that tells nothing. */
 		result_open(&result);
 		rf_changes_sync(world.changes, joined, result_done, &result);
 		error = result_wait(&result, LONG_MS);
-		CHECK(error == EIO);
+		CHECK(error == (which == 0 ? EIO : EACCES));
+
+		/* Once the version can be asked, what was kept here is sent. */
+		if (which != 0) {
+			(void)pthread_mutex_lock(&spy.lock);
+			spy.look_file_error = 0;
+			spy.close_silent = 0;
+			(void)pthread_mutex_unlock(&spy.lock);
+			result_open(&healed);
+			rf_changes_sync(world.changes, joined, result_done, &healed);
+			CHECK(result_wait(&healed, LONG_MS) == 0);
+			CHECK(server_is(&world, "a.txt", mine, size));
+		}
 		rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+		if (which != 0)
+			CHECK(wait_ended(&world, 1, LONG_MS));
 		(void)close(descriptor);
 		free(mine);
 		content_close(&content);
@@ -5244,7 +6527,7 @@ test_judged_handle(void)
 	content_write(&content, 10, 100, 2);
 	mine = content_bytes(&content, &size);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
-	spy_before(SPY_LOOK_FILE, 1, grow_as_theirs);
+	spy_before(SPY_LOOK_FILE, 2, grow_as_theirs);
 	result_open(&first);
 	rf_changes_sync(world.changes, content.change, result_done, &first);
 	CHECK(result_wait(&first, LONG_MS) == EIO);
@@ -6225,7 +7508,7 @@ test_no_room_appended(void)
 		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
 		spy_plan(SPY_WRITE, 2, SPY_ERRNO, ENOSPC, 0);
 		if (look != 0)
-			spy_before(SPY_LOOK_FILE, 1, append_far);
+			spy_before(SPY_LOOK_FILE, 2, append_far);
 		else
 			spy_before(SPY_WRITE, 2, append_far);
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
@@ -6511,7 +7794,7 @@ test_shrink_appended(void)
 	CHECK(ftruncate(content.descriptor, (off_t)(20U * UNIT)) == 0);
 	mine = content_bytes(&content, &size);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
-	spy_before(SPY_WRITE, 1, append_far);
+	spy_before(SPY_LOOK_FILE, 1, append_far);
 	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 	CHECK(wait_stopped(&world));
 	CHECK(stopped_with(&world, ESTALE));

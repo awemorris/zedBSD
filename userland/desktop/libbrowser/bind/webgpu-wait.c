@@ -13,10 +13,12 @@
  * A window keeps the waits that have no answer yet and the ones whose answer
  * came, in order.  Each answer asks for one timer of the browser's own, which
  * settles the first of the queue; a wait that needs no answer (a request
- * refused before it reaches the GPU) goes to the queue at once.  A promise of
+ * refused before it reaches the GPU) goes to the queue at once, and so does an
+ * event that answers no promise (an uncaptured error), in the order it came.  A promise of
  * an event that may never come (a device's loss) is kept in a row apart, and
- * goes to the queue when it comes.  A window that goes discards its waits and
- * rows, whose promises wait for ever.
+ * goes to the queue when it comes.  An unmap or a destroy takes a map's wait
+ * off either list and rejects its promise at once.  A window that goes
+ * discards its waits and rows, whose promises wait for ever.
  */
 
 #include "bind/webgpu-internal.h"
@@ -74,6 +76,7 @@ gpu_wait_add(
 	if (wait == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	wait->record = record;
+	wait->record_number = record == NULL ? 0U : record->number;
 	wait->number = number;
 	wait->settle = settle;
 	wait->promise = *promise;
@@ -98,43 +101,98 @@ gpu_wait_add(
 }
 
 /*
- * Takes back the wait of a record's number from a window, giving its promise
- * to the caller to settle.  0 or ENOENT.
+ * Takes the wait of a record's number off a window, whether its answer came or
+ * not, and keeps its promise for gpu_wait_reject_aborted.  0 or ENOENT.
  */
 int
-gpu_wait_cancel(
-	struct bind_window *window,
+gpu_wait_abort(
+	struct gpu_window *held,
 	struct gpu_record *record,
-	uint64_t number,
-	vm_value *promise)
+	uint64_t number)
 {
-	struct gpu_window *held;
 	struct gpu_wait *wait;
+	int pending;
 	int error;
 
-	/* The window's pending waits. */
-	held = window->webgpu;
-	if (held == NULL)
-		return ENOENT;
+	/* The window's waits, those waiting for an answer first. */
 	error = wb_static_mutex_lock(&webgpu_lock);
 	if (error != 0)
 		return ENOENT;
+	pending = 1;
 	wait = held->pending.first;
-	while (wait != NULL && (wait->record != record || wait->number != number))
+	while (wait != NULL && (wait->record_number != record->number || wait->number != number))
 		wait = wait->next;
-	if (wait != NULL)
+	if (wait != NULL) {
 		gpu_waits_remove(&held->pending, wait);
+	} else {
+		pending = 0;
+		wait = held->arrived.first;
+		while (wait != NULL && (wait->record_number != record->number || wait->number != number))
+			wait = wait->next;
+		if (wait != NULL)
+			gpu_waits_remove(&held->arrived, wait);
+	}
+	if (wait != NULL)
+		gpu_waits_append(&held->aborted, wait);
 	wb_static_mutex_unlock(&webgpu_lock);
 	if (wait == NULL)
 		return ENOENT;
 
-	/* The client hears the page settled it. */
-	webgpu_client_settle(record->client, number);
-	*promise = wait->promise;
-	gpu_wait_free(wait);
+	/* The client hears the page settled one it still waited for. */
+	if (pending && record->client != NULL)
+		webgpu_client_settle(record->client, number);
+	wait->record = NULL;
 
-	/* Succeeded: the caller settles it. */
+	/* Succeeded: the caller rejects it once the client is done with. */
 	return 0;
+}
+
+/*
+ * Rejects the promises that were aborted, each with an AbortError of the
+ * window's realm.  0, ENOMEM or VM_THROWN.
+ */
+int
+gpu_wait_reject_aborted(
+	struct gpu_window *held)
+{
+	struct vm_realm *realm;
+	struct gpu_wait *wait;
+	vm_value promise;
+	size_t mark;
+	int error;
+
+	/* One at a time, the others staying on the list the trace reads. */
+	realm = held->window->realm;
+	for (;;) {
+		error = wb_static_mutex_lock(&webgpu_lock);
+		if (error != 0)
+			return ENOMEM;
+		wait = gpu_waits_take_first(&held->aborted);
+		wb_static_mutex_unlock(&webgpu_lock);
+		if (wait == NULL)
+			break;
+		mark = vm_pin_enter(realm->heap);
+		promise = wait->promise;
+		vm_pin_argument(realm->heap, &promise);
+		gpu_wait_free(wait);
+		error = gpu_reject_dom(realm, promise, "AbortError", "Failed to execute 'mapAsync' on 'GPUBuffer': The buffer was unmapped or destroyed.");
+		error = vm_pin_return(realm->heap, mark, error);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every one is rejected. */
+	return 0;
+}
+
+/*
+ * Tells whether a window waits for as many promises as one may.
+ */
+int
+gpu_wait_full(
+	const struct gpu_window *held)
+{
+	return held->pending.count + held->arrived.count >= GPU_WAITS_MOST;
 }
 
 /*
@@ -209,6 +267,54 @@ gpu_wait_row_arrive(
 		}
 	}
 	wb_static_mutex_unlock(&webgpu_lock);
+}
+
+/*
+ * Puts a task of an event that answers no promise at the end of a window's
+ * queue, with the event's text and data, which are taken also when this fails.
+ * A window that went, or one whose queue is full, drops it.  0 or ENOMEM.
+ */
+int
+gpu_wait_post(
+	struct gpu_window *held,
+	vm_value subject,
+	gpu_wait_function *settle,
+	struct webgpu_event *event)
+{
+	struct gpu_wait *wait;
+	int full;
+	int error;
+
+	/* Nothing to do in a window that went, and no more than a window may wait for. */
+	full = gpu_wait_full(held);
+	if (held->forgotten || full) {
+		free(event->text);
+		free(event->data);
+		return 0;
+	}
+
+	/* The wait, which the window's trace reads from here on; the round asks for its task. */
+	wait = calloc(1U, sizeof(*wait));
+	if (wait == NULL) {
+		free(event->text);
+		free(event->data);
+		return ENOMEM;
+	}
+	wait->settle = settle;
+	wait->promise = VM_VALUE_UNDEFINED;
+	wait->subject = subject;
+	wait->event = *event;
+	wait->has_event = 1U;
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0) {
+		gpu_wait_free(wait);
+		return ENOMEM;
+	}
+	gpu_waits_append(&held->arrived, wait);
+	wb_static_mutex_unlock(&webgpu_lock);
+
+	/* Succeeded: the task is to come. */
+	return 0;
 }
 
 /*
@@ -441,6 +547,18 @@ gpu_wait_discard(
 	}
 	held->scheduled = 0U;
 
+	/* The aborted ones that were not rejected. */
+	for (;;) {
+		error = wb_static_mutex_lock(&webgpu_lock);
+		if (error != 0)
+			return;
+		wait = gpu_waits_take_first(&held->aborted);
+		wb_static_mutex_unlock(&webgpu_lock);
+		if (wait == NULL)
+			break;
+		gpu_wait_free(wait);
+	}
+
 	/* The rows. */
 	for (;;) {
 		error = wb_static_mutex_lock(&webgpu_lock);
@@ -465,6 +583,7 @@ gpu_wait_trace(
 	gpu_waits_trace(heap, &held->pending);
 	gpu_waits_trace(heap, &held->arrived);
 	gpu_waits_trace(heap, &held->rows);
+	gpu_waits_trace(heap, &held->aborted);
 }
 
 /* The task of one answer: settles the first wait of its window's queue. */

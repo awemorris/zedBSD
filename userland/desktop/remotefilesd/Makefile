@@ -37,6 +37,7 @@ REMOTEFILESD_SOURCES := \
 	$(REMOTEFILESD_DIR)/cache-map.c \
 	$(REMOTEFILESD_DIR)/units.c \
 	$(REMOTEFILESD_DIR)/edit.c \
+	$(REMOTEFILESD_DIR)/edit-hash.c \
 	$(REMOTEFILESD_DIR)/change.c \
 	$(REMOTEFILESD_DIR)/change-send.c \
 	$(REMOTEFILESD_DIR)/change-file.c \

@@ -560,7 +560,7 @@ builtin_install_all(
 		return error;
 
 #if VM_HEAP_NEW
-	/* Installs the name WebAssembly, made at its first read, when the environment asks for it. */
+	/* Installs the name WebAssembly, made at its first read, unless the environment hides it. */
 	wanted = wasm_api_wanted();
 	if (wanted) {
 		error = js_builtin_value(realm, realm->global, "WebAssembly", vm_value_lazy(JS_BUILTIN_LAZY_WEBASSEMBLY), JS_BUILTIN_METHOD);

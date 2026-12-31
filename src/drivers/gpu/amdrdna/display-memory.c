@@ -284,7 +284,7 @@ amdrdna_memory_display_start(
 		ceiling_error = amdrdna_smu_message(device, MEMORY_MESSAGE_CEILING, (MEMORY_CLOCK_MEMORY << 16) | memory_floor_mhz, NULL);
 
 	/* Marks each part's answer and the plan. */
-	amdrdna_mark("memory display: table %d, displays %d, display clock floor %uMHz (%d), plan %d switch=%u watermark=%uns",
+	amdrdna_note("memory display: table %d, displays %d, display clock floor %uMHz (%d), plan %d switch=%u watermark=%uns",
 	    table_error,
 	    count_error,
 	    (unsigned)display_mhz,
@@ -292,7 +292,7 @@ amdrdna_memory_display_start(
 	    plan_error,
 	    plan_error == 0 ? plan.memory_switch : 0U,
 	    plan_error == 0 ? (unsigned)plan.switch_ns : 0U);
-	amdrdna_mark("memory display: plan blank use %u start %u lines, prefetch %u/4, blank ttu %u, urgent %uns, refresh %u/%uns, trip %uns",
+	amdrdna_note("memory display: plan blank use %u start %u lines, prefetch %u/4, blank ttu %u, urgent %uns, refresh %u/%uns, trip %uns",
 	    plan.vblank_use,
 	    (unsigned)plan.start_lines,
 	    (unsigned)plan.prefetch_quarters,
@@ -301,7 +301,7 @@ amdrdna_memory_display_start(
 	    (unsigned)plan.refresh_enter_exit_ns,
 	    (unsigned)plan.refresh_exit_ns,
 	    (unsigned)plan.trip_ns);
-	amdrdna_mark("memory display: display clock voltage floor %uMHz (%d), forces %s, memory clock floor %uMHz (%d, ceiling %d), %s",
+	amdrdna_note("memory display: display clock voltage floor %uMHz (%d), forces %s, memory clock floor %uMHz (%d, ceiling %d), %s",
 	    (unsigned)pipe_mhz,
 	    pipe_error,
 	    released ? "off" : "change allowed",
@@ -367,7 +367,7 @@ amdrdna_memory_display_end(
 	amdrdna_memory_display_hold(device);
 	error = amdrdna_smu_message(device, MEMORY_MESSAGE_DISPLAYS, 0U, NULL);
 	thermal->memory_display = false;
-	amdrdna_mark("memory display: ended, held at the highest level, displays 0 (%d)", error);
+	amdrdna_note("memory display: ended, held at the highest level, displays 0 (%d)", error);
 }
 
 /*

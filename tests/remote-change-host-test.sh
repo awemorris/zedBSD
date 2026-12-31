@@ -25,7 +25,7 @@ DIR=$ROOT/userland/desktop/remotefiles
 CRYPTO=$ROOT/userland/base/libcrypto
 BASE="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -pthread"
 FLAGS="$BASE -O1"
-SOURCES="$ROOT/tests/remote-change-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/remote-disk-fake.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c $DIR/edit.c
+SOURCES="$ROOT/tests/remote-change-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/remote-disk-fake.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c $DIR/edit-hash.c $DIR/edit.c
 	$DIR/cache.c $DIR/cache-map.c $DIR/units.c $DIR/names.c $DIR/server.c $DIR/call.c"
 
 # The hashes of a file of 1 GiB are computed without a sanitizer's checks.
@@ -35,10 +35,10 @@ SOURCES="$ROOT/tests/remote-change-host-test.c $ROOT/tests/remote-backend-fake.c
 "$CC" $BASE -O2 -I"$ROOT" -c "$CRYPTO/cryc-util.c" -o "$OUT/cryc-util.o"
 
 # shellcheck disable=SC2086
-"$CC" $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" $SOURCES "$OUT/cryc-sha2.o" "$OUT/cryc-util.o" -Wl,--wrap=open,--wrap=close,--wrap=fsync,--wrap=pread -o "$OUT/remote-change-asan"
+"$CC" $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" $SOURCES "$OUT/cryc-sha2.o" "$OUT/cryc-util.o" -Wl,--wrap=open,--wrap=close,--wrap=fsync,--wrap=pread,--wrap=unlink -o "$OUT/remote-change-asan"
 
 # shellcheck disable=SC2086
-"$CC" $FLAGS -fsanitize=thread -I"$ROOT" $SOURCES "$OUT/cryc-sha2.o" "$OUT/cryc-util.o" -Wl,--wrap=open,--wrap=close,--wrap=fsync,--wrap=pread -o "$OUT/remote-change-tsan"
+"$CC" $FLAGS -fsanitize=thread -I"$ROOT" $SOURCES "$OUT/cryc-sha2.o" "$OUT/cryc-util.o" -Wl,--wrap=open,--wrap=close,--wrap=fsync,--wrap=pread,--wrap=unlink -o "$OUT/remote-change-tsan"
 
 failed=0
 RUN=$(mktemp -d "$OUT/run-asan.XXXXXX")

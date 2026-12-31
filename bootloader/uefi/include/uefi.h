@@ -239,6 +239,10 @@ typedef struct {
 typedef EFI_STATUS(EFIAPI *EFI_TEXT_STRING)(
     struct efi_simple_text_output_protocol *, const CHAR16 *);
 
+/* Clears a text console and moves its cursor to the top left. */
+typedef EFI_STATUS(EFIAPI *EFI_TEXT_CLEAR_SCREEN)(
+    struct efi_simple_text_output_protocol *);
+
 /* The text console the loader writes its messages to. */
 typedef struct efi_simple_text_output_protocol {
 	void *Reset;
@@ -247,7 +251,7 @@ typedef struct efi_simple_text_output_protocol {
 	void *QueryMode;
 	void *SetMode;
 	void *SetAttribute;
-	void *ClearScreen;
+	EFI_TEXT_CLEAR_SCREEN ClearScreen;
 	void *SetCursorPosition;
 	void *EnableCursor;
 	void *Mode;
@@ -754,6 +758,19 @@ static const EFI_GUID EFI_DEVICE_PATH_PROTOCOL_GUID = {
     0x6d3f,
     0x11d2,
     {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+
+static const EFI_GUID EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL_GUID = {
+    0x387477c2,
+    0x69c7,
+    0x11d2,
+    {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+
+/* The mark the firmware puts on a device that its combined console writes to. */
+static const EFI_GUID EFI_CONSOLE_OUT_DEVICE_GUID = {
+    0xd3b36f2c,
+    0xd551,
+    0x11d4,
+    {0x9a, 0x46, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
 
 static const EFI_GUID EFI_FILE_INFO_ID = {
     0x09576e92,

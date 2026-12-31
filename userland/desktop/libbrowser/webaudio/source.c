@@ -434,7 +434,7 @@ source_is_source(
 	return 0;
 }
 
-/* The current time of a node's graph; the lock is held. */
+/* The time a change to a node is heard from, the current time between quanta; the lock is held. */
 static double
 source_now(
 	const struct webaudio_node *node)
@@ -443,7 +443,7 @@ source_now(
 	double rate;
 
 	rate = webaudio_graph_rate(node->graph);
-	position = webaudio_graph_position(node->graph);
+	position = webaudio_graph_next(node->graph);
 
 	/* Reports the time. */
 	return (double)position / rate;

@@ -20,6 +20,9 @@
  * characters written, drawn pixel by pixel on white paper (black for a quiet
  * console), and from the grid sizes and colours the test states.
  *
+ * The scenes "kept" and "other" put a screen there before the console starts,
+ * as an early console leaves it, and give the console its record of it.
+ *
  * Each scene runs in its own process: fb-console-host-test SCENE ...; the
  * scene "look" writes a picture of the screen as a PPM file.
  */
@@ -74,6 +77,22 @@ static const struct kern_text_ops *ops_registered;
 
 /* What the stubs give and saw. */
 static int quiet_boot;
+static struct drv_early_text *early_record;
+static unsigned early_reads;
+
+/* What a scene does to the mapped screen before the console starts; NULL for nothing. */
+static void (*before_console)(void);
+
+/* The wrong field of the record a scene gives, or NULL. */
+static const char *console_other;
+
+/*
+ * The early console's record a scene gives, the model of the screen it
+ * describes, and the screen's bytes as the early console left them.
+ */
+static struct drv_early_text record;
+static struct model early_model;
+static uint8_t *early_picture;
 static void (*published_console)(int);
 static unsigned serial_bytes;
 static unsigned failures;
@@ -214,6 +233,8 @@ console_start(
 	else
 		error = drv_boot_fb_init(&screen, form == FORM_OPAQUE ? 0xff000000U : 0U);
 	expect(error == 0, "the screen is mapped");
+	if (before_console != NULL)
+		before_console();
 	drv_fb_text_init(&board);
 	expect(ops_registered != NULL && ops_registered->reveal != NULL, "the console registers its reveal");
 }
@@ -289,45 +310,56 @@ place(
 }
 
 /*
- * Checks every pixel of the screen against the model on white paper with the
- * grid where the layout stated puts it, the cursor drawn at the model's.
+ * The colour of one pixel of the model on white paper, the grid where the
+ * layout stated puts it and the cursor drawn at the model's.
  */
+static uint32_t
+model_pixel(
+	const struct model *model,
+	const struct drv_text_layout *layout,
+	unsigned x,
+	unsigned y)
+{
+	uint32_t letter;
+	uint32_t behind;
+	uint16_t cell;
+	uint16_t bits;
+	unsigned row;
+	unsigned column;
+
+	if (x < layout->left || y < layout->top ||
+	    x >= layout->left + model->columns * layout->cell_width ||
+	    y >= layout->top + model->rows * layout->cell_height)
+		return PAPER;
+	row = (y - layout->top) / layout->cell_height;
+	column = (x - layout->left) / layout->cell_width;
+	cell = model->cells[row * model->columns + column];
+	drv_text_colors((uint8_t)(cell >> 8), row == model->row && column == model->column,
+	    &letter, &behind);
+	bits = drv_text_glyph_line(layout, cell & 0xffU,
+	    (y - layout->top) % layout->cell_height / layout->scale);
+	if (bits & (0x8000U >> ((x - layout->left) % layout->cell_width / layout->scale)))
+		return letter;
+	return behind;
+}
+
+/* Checks every pixel of the screen against the model. */
 static void
 screen_is_model(
 	const struct model *model,
 	const char *what)
 {
 	struct drv_text_layout layout;
-	uint32_t letter;
-	uint32_t behind;
 	uint32_t wanted;
-	uint16_t cell;
-	uint16_t bits;
 	unsigned x;
 	unsigned y;
-	unsigned row;
-	unsigned column;
 	unsigned differ;
 
 	drv_text_layout_make(&layout, screen_width, screen_height);
 	differ = 0U;
 	for (y = 0; y < screen_height; y++) {
 		for (x = 0; x < screen_width; x++) {
-			wanted = PAPER;
-			if (x >= layout.left && y >= layout.top &&
-			    x < layout.left + model->columns * layout.cell_width &&
-			    y < layout.top + model->rows * layout.cell_height) {
-				row = (y - layout.top) / layout.cell_height;
-				column = (x - layout.left) / layout.cell_width;
-				cell = model->cells[row * model->columns + column];
-				drv_text_colors((uint8_t)(cell >> 8), row == model->row && column == model->column,
-				    &letter, &behind);
-				bits = drv_text_glyph_line(&layout, cell & 0xffU,
-				    (y - layout.top) % layout.cell_height / layout.scale);
-				wanted = behind;
-				if (bits & (0x8000U >> ((x - layout.left) % layout.cell_width / layout.scale)))
-					wanted = letter;
-			}
+			wanted = model_pixel(model, &layout, x, y);
 			if (screen_form == FORM_INDEXED)
 				wanted = mac_shown(wanted);
 			if (screen_pixel(x, y) != wanted)
@@ -608,6 +640,122 @@ scene_contrast(
 	expect(same == 0U, "no attribute shows letters in their ground's colour");
 }
 
+/*
+ * Leaves on the mapped screen what an early console draws, a BGRX screen with
+ * a few lines on white paper and the cursor after them, and makes its record
+ * of it.
+ */
+static void
+early_screen_leave(
+	void)
+{
+	static const char text[2][24] = { "hal: framebuffer ready", "hal: starting the kern" };
+	struct drv_text_layout layout;
+	uint32_t pixel;
+	unsigned x;
+	unsigned y;
+	unsigned index;
+	unsigned line;
+
+	drv_text_layout_make(&layout, screen_width, screen_height);
+	early_model.columns = layout.columns;
+	early_model.rows = layout.rows;
+	for (index = 0; index < DRV_TEXT_ROWS * DRV_TEXT_COLUMNS; index++)
+		early_model.cells[index] = 0x0720U;
+	for (line = 0; line < 2U; line++) {
+		for (index = 0; index < sizeof(text[0]) && text[line][index] != '\0'; index++)
+			early_model.cells[line * layout.columns + index] = (uint16_t)(0x0700U | (uint8_t)text[line][index]);
+	}
+	early_model.row = 2U;
+	early_model.column = 5U;
+
+	for (y = 0; y < screen_height; y++) {
+		for (x = 0; x < screen_width; x++) {
+			pixel = model_pixel(&early_model, &layout, x, y);
+			memcpy(screen_memory + (size_t)y * screen_pitch + (size_t)x * 4U, &pixel, 4);
+		}
+	}
+
+	/* The bytes as they stand before the console starts. */
+	early_picture = malloc(screen_bytes);
+	memcpy(early_picture, screen_memory, screen_bytes);
+
+	record.version = DRV_EARLY_TEXT_VERSION;
+	record.width = screen_width;
+	record.height = screen_height;
+	record.columns = layout.columns;
+	record.rows = layout.rows;
+	record.cell_width = layout.cell_width;
+	record.cell_height = layout.cell_height;
+	record.left = layout.left;
+	record.top = layout.top;
+	record.cursor_row = early_model.row;
+	record.cursor_column = early_model.column;
+	memcpy(record.cells, early_model.cells, sizeof(record.cells));
+
+	/* One field of another grid, when the scene asks for one. */
+	if (console_other == NULL)
+		return;
+	if (strcmp(console_other, "version") == 0)
+		record.version++;
+	if (strcmp(console_other, "width") == 0)
+		record.width++;
+	if (strcmp(console_other, "rows") == 0)
+		record.rows--;
+	if (strcmp(console_other, "left") == 0)
+		record.left++;
+	if (strcmp(console_other, "cell") == 0)
+		record.cell_height++;
+	if (strcmp(console_other, "cursor") == 0)
+		record.cursor_row = record.rows;
+}
+
+/*
+ * The console goes on from the early console's screen: not one pixel changes
+ * at the start, and the next characters follow its cursor.
+ */
+static void
+scene_kept(
+	unsigned width,
+	unsigned height)
+{
+	before_console = early_screen_leave;
+	early_record = &record;
+	console_start(width, height, FORM_BGRX, 0);
+	expect(early_reads == 1U, "the record is read");
+	expect(memcmp(early_picture, screen_memory, screen_bytes) == 0, "no pixel changes at the start");
+	screen_is_model(&early_model, "the early console's screen stays");
+	type(&early_model, "\nthen the kernel\n\nlogin: ", ops_registered->putc);
+	screen_is_model(&early_model, "the next characters follow the early cursor");
+}
+
+/*
+ * A record of another grid or none at all, or a quiet boot: the console
+ * paints its own empty grid, or keeps the screen black without reading.
+ */
+static void
+scene_other(
+	const char *which)
+{
+	struct model model;
+	int quiet;
+
+	quiet = strcmp(which, "quiet") == 0;
+	early_record = &record;
+	if (strcmp(which, "none") == 0)
+		early_record = NULL;
+	before_console = early_screen_leave;
+	console_other = which;
+	console_start(1280, 720, FORM_BGRX, quiet);
+	if (quiet) {
+		screen_is_one(BLACK, "a quiet start is black");
+		expect(early_reads == 0U, "a quiet start reads no record");
+		return;
+	}
+	model_start(&model);
+	screen_is_model(&model, "the screen is painted again, empty");
+}
+
 /* Reads a screen form's name. */
 static enum form
 form_of(
@@ -643,9 +791,14 @@ main(
 		scene_fatal(strcmp(argv[2], "quiet") == 0, argv[3]);
 	} else if (strcmp(scene, "contrast") == 0) {
 		scene_contrast();
+	} else if (strcmp(scene, "kept") == 0 && argc == 4) {
+		scene_kept((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]));
+	} else if (strcmp(scene, "other") == 0 && argc == 3) {
+		scene_other(argv[2]);
 	} else {
 		return 2;
 	}
+	free(early_picture);
 	free(screen_memory);
 	return failures != 0U;
 }
@@ -747,6 +900,16 @@ kern_logf(
 	...)
 {
 	(void)format;
+}
+
+void *
+kern_boot_handoff(
+	const char *name)
+{
+	if (strcmp(name, "early.text") != 0)
+		return NULL;
+	early_reads++;
+	return early_record;
 }
 
 void

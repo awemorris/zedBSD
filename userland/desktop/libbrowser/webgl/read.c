@@ -11,7 +11,8 @@
  * is read as the page had it, where OpenGL ES writes zeros, so the layer asks
  * OpenGL ES only for the part of a rectangle that lies inside and puts it in
  * place itself.  A drawing buffer with antialiasing is read from its resolved
- * picture.
+ * picture.  A page's framebuffer of floats or half floats is read as floats,
+ * and a copy from it makes a level of its type.
  */
 
 #include "webgl/internal.h"
@@ -21,8 +22,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The bytes of a pixel of RGBA and UNSIGNED_BYTE, the one pair readPixels takes. */
+/* The bytes of a pixel readPixels gives: RGBA of unsigned bytes, or of floats from a target of floats. */
 #define READ_PIXEL_BYTES	4U
+#define READ_FLOAT_PIXEL_BYTES	16U
 
 /*
  * The part of a rectangle a call asks for that lies inside what is read: where
@@ -44,7 +46,7 @@ static GLenum read_source_colour(struct webgl_context *context, const char *func
 static void read_clip(const struct webgl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, struct read_area *area);
 static int read_source_begin(struct webgl_context *context);
 static void read_source_end(struct webgl_context *context, int layered);
-static int read_area_pixels(struct webgl_context *context, const struct read_area *area, unsigned char *pixels);
+static int read_area_pixels(struct webgl_context *context, const struct read_area *area, GLenum type, unsigned char *pixels);
 static void read_failed(struct webgl_context *context);
 static void read_opaque(unsigned char *pixels, size_t texels);
 static int read_copy_check(struct webgl_context *context, const char *function, const struct webgl_texture *texture, GLenum target, GLint level, GLenum format, GLenum colour);
@@ -76,8 +78,11 @@ webgl_read_pixels(
 	uint64_t stride;
 	size_t texels;
 	size_t wide;
+	size_t pixel;
 	GLsizei line;
 	GLenum colour;
+	GLenum source;
+	GLenum wanted;
 	int lost;
 	int known;
 	int begun;
@@ -88,12 +93,12 @@ webgl_read_pixels(
 	if (lost)
 		return;
 
-	/* RGBA of unsigned bytes is the one pair read. */
+	/* RGBA of unsigned bytes or of floats; which of the two what is read takes is checked below. */
 	known = read_format_check(context, format, type);
 	if (!known)
 		return;
 
-	/* A view of bytes, and a size that is not negative. */
+	/* A view of the type read, and a size that is not negative. */
 	if (data == NULL) {
 		webgl_error(context, "readPixels", GL_INVALID_VALUE, "no pixels");
 		return;
@@ -102,18 +107,29 @@ webgl_read_pixels(
 		webgl_error(context, "readPixels", GL_INVALID_VALUE, "the size is negative");
 		return;
 	}
-	if (element != GL_UNSIGNED_BYTE) {
-		webgl_error(context, "readPixels", GL_INVALID_OPERATION, "the view does not hold bytes");
+	if (element != type) {
+		webgl_error(context, "readPixels", GL_INVALID_OPERATION, "the view does not hold the type read");
 		return;
 	}
 
-	/* Every row but the last is aligned; a row is at most 2^33 bytes and there are fewer than 2^31, so nothing wraps. */
-	row = (uint64_t)width * READ_PIXEL_BYTES;
+	/*
+	 * Every row but the last is aligned.  A row is at most 2^35 bytes and there are fewer than 2^31; the rows before
+	 * the last are multiplied out only when the view could hold them, so that nothing wraps.
+	 */
+	pixel = READ_PIXEL_BYTES;
+	if (type == GL_FLOAT)
+		pixel = READ_FLOAT_PIXEL_BYTES;
+	row = (uint64_t)width * pixel;
 	unit = (uint64_t)context->state.pack_alignment;
 	stride = (row + unit - 1U) / unit * unit;
 	required = 0U;
-	if (width > 0 && height > 0)
+	if (width > 0 && height > 0) {
+		if ((uint64_t)(height - 1) > (uint64_t)count / stride) {
+			webgl_error(context, "readPixels", GL_INVALID_OPERATION, "the view is too short");
+			return;
+		}
 		required = stride * (uint64_t)(height - 1) + row;
+	}
 	if ((uint64_t)count < required) {
 		webgl_error(context, "readPixels", GL_INVALID_OPERATION, "the view is too short");
 		return;
@@ -127,6 +143,16 @@ webgl_read_pixels(
 	if (colour == 0U)
 		return;
 
+	/* Floats and half floats are read as floats, everything else as unsigned bytes. */
+	source = webgl_framebuffer_colour_type(context);
+	wanted = GL_UNSIGNED_BYTE;
+	if (source != GL_UNSIGNED_BYTE)
+		wanted = GL_FLOAT;
+	if (type != wanted) {
+		webgl_error(context, "readPixels", GL_INVALID_OPERATION, "the type does not fit what is read");
+		return;
+	}
+
 	/* The part that lies inside; nothing is read when there is none. */
 	read_clip(context, x, y, width, height, &area);
 	if (area.width == 0 || area.height == 0)
@@ -134,12 +160,14 @@ webgl_read_pixels(
 
 	/* The part is read into memory of the layer's own, tightly packed. */
 	texels = (size_t)area.width * (size_t)area.height;
-	pixels = malloc(texels * READ_PIXEL_BYTES);
+	pixels = NULL;
+	if (texels <= SIZE_MAX / pixel)
+		pixels = malloc(texels * pixel);
 	if (pixels == NULL) {
 		webgl_error(context, "readPixels", GL_OUT_OF_MEMORY, "no memory for the pixels");
 		return;
 	}
-	failed = read_area_pixels(context, &area, pixels);
+	failed = read_area_pixels(context, &area, type, pixels);
 	if (failed) {
 		free(pixels);
 		webgl_error(context, "readPixels", GL_OUT_OF_MEMORY, "the pixels could not be read");
@@ -151,9 +179,9 @@ webgl_read_pixels(
 		read_opaque(pixels, texels);
 
 	/* Each row of the part into its place of the view, whose length was checked against the whole rectangle. */
-	wide = (size_t)area.width * READ_PIXEL_BYTES;
+	wide = (size_t)area.width * pixel;
 	for (line = 0; line < area.height; line++) {
-		into = (unsigned char *)data + (size_t)(area.below + line) * (size_t)stride + (size_t)area.left * READ_PIXEL_BYTES;
+		into = (unsigned char *)data + (size_t)(area.below + line) * (size_t)stride + (size_t)area.left * pixel;
 		memcpy(into, pixels + (size_t)line * wide, wide);
 	}
 	free(pixels);
@@ -179,6 +207,7 @@ webgl_copy_tex_image_2d(
 	uint64_t kept;
 	uint64_t wanted;
 	GLenum colour;
+	GLenum type;
 	int lost;
 	int image;
 	int known;
@@ -224,8 +253,9 @@ webgl_copy_tex_image_2d(
 	if (!valid)
 		return;
 
-	/* The level's memory, counted before OpenGL ES lets the old level go. */
-	wanted = webgl_texture_bytes_with(texture, target, level, width, height);
+	/* The level takes the type of what is read, as OpenGL ES keeps it; its memory is counted before the old level goes. */
+	type = webgl_framebuffer_colour_type(context);
+	wanted = webgl_texture_bytes_with(texture, target, level, width, height, type);
 	error = webgl_texture_reserve(context, texture, wanted);
 	if (error != 0) {
 		webgl_memory_refused(context, "copyTexImage2D", "no memory for the level");
@@ -235,7 +265,7 @@ webgl_copy_tex_image_2d(
 	/* A level of no pixels is made empty; else OpenGL ES copies, and its errors are kept apart from this call's. */
 	if (width == 0 || height == 0) {
 		webgl_error_gather(context);
-		glTexImage2D(target, level, (GLint)internal_format, width, height, 0, internal_format, GL_UNSIGNED_BYTE, NULL);
+		glTexImage2D(target, level, (GLint)internal_format, width, height, 0, internal_format, type, NULL);
 		failed = webgl_gl_failed();
 	} else {
 		layered = read_source_begin(context);
@@ -251,9 +281,9 @@ webgl_copy_tex_image_2d(
 	}
 
 	/* The level is the texture's, and what was copied stays in the recording until a submit. */
-	webgl_texture_level_set(texture, target, level, width, height, internal_format, GL_UNSIGNED_BYTE);
+	webgl_texture_level_set(texture, target, level, width, height, internal_format, type);
 	webgl_texture_settle(context, texture);
-	kept = (uint64_t)width * (uint64_t)height * READ_PIXEL_BYTES;
+	kept = (uint64_t)width * (uint64_t)height * webgl_texel_kept(type);
 	webgl_context_spend(context, kept, 0U);
 }
 
@@ -354,7 +384,7 @@ webgl_copy_tex_sub_image_2d(
 	}
 
 	/* What was copied stays in the recording until a submit. */
-	webgl_context_spend(context, (uint64_t)area.width * (uint64_t)area.height * READ_PIXEL_BYTES, 0U);
+	webgl_context_spend(context, (uint64_t)area.width * (uint64_t)area.height * webgl_texel_kept(made->type), 0U);
 }
 
 /*
@@ -413,15 +443,15 @@ webgl_read_picture(
 	return 0;
 }
 
-/* Whether readPixels takes a format and type; else records INVALID_OPERATION for a pair there is, INVALID_ENUM for none. */
+/* Whether readPixels may take a format and type; else records INVALID_OPERATION for a pair there is, INVALID_ENUM for none. */
 static int
 read_format_check(
 	struct webgl_context *context,
 	GLenum format,
 	GLenum type)
 {
-	/* The one pair read. */
-	if (format == GL_RGBA && type == GL_UNSIGNED_BYTE)
+	/* The two pairs read, of which what is read takes one. */
+	if (format == GL_RGBA && (type == GL_UNSIGNED_BYTE || type == GL_FLOAT))
 		return 1;
 
 	/* A format readPixels may name in some pair. */
@@ -440,8 +470,8 @@ read_format_check(
 		return 0;
 	}
 
-	/* Both are known, but do not make the pair read. */
-	webgl_error(context, "readPixels", GL_INVALID_OPERATION, "only RGBA of unsigned bytes is read");
+	/* Both are known, but do not make a pair read. */
+	webgl_error(context, "readPixels", GL_INVALID_OPERATION, "only RGBA of unsigned bytes or floats is read");
 	return 0;
 }
 
@@ -572,11 +602,12 @@ read_source_end(
 		webgl_state_layer_end(context);
 }
 
-/* Reads a part of what is drawn to into tightly packed RGBA bytes; nonzero when OpenGL ES could not. */
+/* Reads a part of what is drawn to into tightly packed RGBA of a type; nonzero when OpenGL ES could not. */
 static int
 read_area_pixels(
 	struct webgl_context *context,
 	const struct read_area *area,
+	GLenum type,
 	unsigned char *pixels)
 {
 	int layered;
@@ -585,7 +616,7 @@ read_area_pixels(
 	/* Rows one after another, and the page's alignment put back after. */
 	layered = read_source_begin(context);
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glReadPixels(area->x, area->y, area->width, area->height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	glReadPixels(area->x, area->y, area->width, area->height, GL_RGBA, type, pixels);
 	failed = webgl_gl_failed();
 	glPixelStorei(GL_PACK_ALIGNMENT, context->state.pack_alignment);
 	read_source_end(context, layered);

@@ -223,10 +223,11 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
 
-# The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
+# The memories, tables, globals and tags of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
 LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/table.c \
+	$(LIBBROWSER_DIR)/wasm/tag.c \
 	$(LIBBROWSER_DIR)/wasm/instance.c \
 	$(LIBBROWSER_DIR)/wasm/host.c \
 	$(LIBBROWSER_DIR)/wasm/errors.c \
@@ -237,6 +238,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-table.c \
 	$(LIBBROWSER_DIR)/wasm/api-global.c \
+	$(LIBBROWSER_DIR)/wasm/api-tag.c \
+	$(LIBBROWSER_DIR)/wasm/api-exception.c \
 	$(LIBBROWSER_DIR)/wasm/api-async.c \
 	$(LIBBROWSER_DIR)/wasm/compile-job.c
 endif
@@ -266,6 +269,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/script.c \
+	$(LIBBROWSER_DIR)/webaudio/seat.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
@@ -409,6 +413,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/idb-value.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
 	$(LIBBROWSER_DIR)/bind/web-audio.c \
+	$(LIBBROWSER_DIR)/bind/audio-worklet.c \
 	$(LIBBROWSER_DIR)/bind/wasm-compile.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
@@ -508,6 +513,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
+	$(LIBBROWSER_DIR)/storage/indexed-door.c \
+	$(LIBBROWSER_DIR)/storage/indexed-read.c \
+	$(LIBBROWSER_DIR)/storage/indexed-message.c \
+	$(LIBBROWSER_DIR)/storage/indexed-engine.c \
+	$(LIBBROWSER_DIR)/storage/indexed-request.c \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \
 	$(LIBBROWSER_DIR)/storage/indexed-database.c \
@@ -538,6 +548,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/importmap.c \
 	$(LIBBROWSER_DIR)/page/geometry.c \
 	$(LIBBROWSER_DIR)/page/storage.c \
+	$(LIBBROWSER_DIR)/page/indexed-key.c \
 	$(LIBBROWSER_DIR)/page/images.c \
 	$(LIBBROWSER_DIR)/page/svg.c \
 	$(LIBBROWSER_DIR)/page/svg-filter-read.c \
@@ -767,7 +778,10 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-object.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-wait.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-call.c \
-	$(LIBBROWSER_DIR)/bind/webgpu-device.c
+	$(LIBBROWSER_DIR)/bind/webgpu-device.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-error.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-pipeline.c
 
 # The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
 # place of the list above.

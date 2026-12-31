@@ -272,6 +272,7 @@ if lines and not any(line.startswith('EDGE counter ') and line.endswith(' counte
     fail('/edge.html: the counter content')
 
 # The late font changes the width; the keyframes give the height of 35px (20px for the same height) and one animation.
+# The events of a ::before's animation are the element's, and name the pseudo-element.
 for kind in ('font', 'ps', 'an', 'same'):
     page = '/solo.html?%s' % kind
     lines = compare(page, 'EDGE solo ')
@@ -282,7 +283,7 @@ for kind in ('font', 'ps', 'an', 'same'):
     seen = (values.get('font'), words[-1], words[3])
     if kind == 'font' and seen != ('true', '0', ''):
         fail('%s: %r' % (page, lines[-1]))
-    if kind == 'ps' and (seen != ('false', '1', '') or int(values['ps']) - int(values['an']) != 35):
+    if kind == 'ps' and (seen != ('false', '1', 'ps::before') or int(values['ps']) - int(values['an']) != 35):
         fail('%s: %r' % (page, lines[-1]))
     if kind == 'an' and (seen != ('false', '1', 'an') or values['an'] != '35'):
         fail('%s: %r' % (page, lines[-1]))

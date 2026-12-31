@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks the worklet node of the Web Audio graph (webaudio/worklet.c) with
-# webaudio/graph.c, webaudio/bus.c, webaudio/param.c and the sources, linked
+# webaudio/graph.c, webaudio/bus.c, webaudio/param.c, the delay and the sources, linked
 # alone with the engine's threads over POSIX: under ASan and UBSan, and under
 # TSan, each with the check of one thread computing while another changes the
 # graph.
@@ -37,12 +37,12 @@ build() {
 	sanitize=$1
 	dir=$work/$2
 	mkdir -p "$dir" || return 1
-	for part in graph bus param source oscillator fourier worklet; do
+	for part in graph bus param source oscillator fourier delay worklet; do
 		"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
 		    -c "$library/webaudio/$part.c" -o "$dir/$part.o" || return 1
 	done
 	"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes \
-	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" "$dir/source.o" "$dir/oscillator.o" "$dir/fourier.o" "$dir/worklet.o" \
+	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" "$dir/source.o" "$dir/oscillator.o" "$dir/fourier.o" "$dir/delay.o" "$dir/worklet.o" \
 	    $support -lm -lpthread -o "$work/test-$2"
 }
 

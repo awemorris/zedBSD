@@ -493,7 +493,7 @@ opener_drop(
  * is discarded.  An about:blank arriving before any other document was shown
  * is not judged.
  */
-void
+int
 opener_publish(
 	struct view_openers *openers,
 	void *context,
@@ -509,7 +509,7 @@ opener_publish(
 
 	/* Ignores a missing registry or context. */
 	if (openers == NULL || context == NULL)
-		return;
+		return 0;
 
 	/* A document that is not told about counts as the plain one. */
 	if (arrival == NULL)
@@ -518,6 +518,7 @@ opener_publish(
 	/* Transitions state, enables hold, detaches queued posts, and judges the document under lock. */
 	trash_posts = NULL;
 	has_trash_nav = 0;
+	parts = 0;
 	memset(&trash_nav, 0, sizeof(trash_nav));
 	wb_mutex_lock(&openers->lock);
 
@@ -556,6 +557,9 @@ opener_publish(
 
 	/* Releases discarded post payloads outside the registry lock. */
 	opener_posts_free(trash_posts);
+
+	/* Succeeded: whether the window stands apart from the others now. */
+	return parts;
 }
 
 /*
@@ -1034,8 +1038,9 @@ opener_closed(
 	/* Looks the number up as the caller sees it. */
 	wb_mutex_lock(&openers->lock);
 
+	/* Number 0 is the caller's own window. */
 	own = opener_row_of(openers, context);
-	target = opener_find_other(openers, own, number);
+	target = number == 0U ? own : opener_find_other(openers, own, number);
 	closed = 1;
 	if (target != NULL && target->state != OPENER_CLOSING && !target->close_asked)
 		closed = 0;

@@ -23,8 +23,9 @@ static void framebuffer_let_go(struct webgl_attachment *attachment);
 static unsigned *framebuffer_count(struct webgl_object *object);
 static void framebuffer_apply(const struct webgl_framebuffer *framebuffer, unsigned place);
 static void framebuffer_give(const struct webgl_attachment *attachment, GLenum point);
-static GLenum framebuffer_status(const struct webgl_framebuffer *framebuffer);
-static int framebuffer_image(const struct webgl_attachment *attachment, unsigned place, GLsizei *width, GLsizei *height);
+static GLenum framebuffer_status(const struct webgl_context *context, const struct webgl_framebuffer *framebuffer);
+static int framebuffer_image(const struct webgl_context *context, const struct webgl_attachment *attachment, unsigned place, GLsizei *width, GLsizei *height);
+static GLenum framebuffer_type(const struct webgl_attachment *attachment);
 static int framebuffer_cube_complete(const struct webgl_texture *texture);
 
 /*
@@ -234,7 +235,7 @@ webgl_check_framebuffer_status(
 
 	/* The page's framebuffer, from what is in it. */
 	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
-	status = framebuffer_status(framebuffer);
+	status = framebuffer_status(context, framebuffer);
 
 	/* Succeeded: the status. */
 	return status;
@@ -385,9 +386,11 @@ webgl_get_framebuffer_attachment_parameter(
 {
 	const struct webgl_framebuffer *framebuffer;
 	const struct webgl_attachment *found;
+	GLenum type;
 	int place;
 	int lost;
 	int texture;
+	int component;
 
 	/* A refused question gives nothing. */
 	memset(value, 0, sizeof(*value));
@@ -415,6 +418,15 @@ webgl_get_framebuffer_attachment_parameter(
 	if (found->object != NULL && found->object->kind == WEBGL_TEXTURE)
 		texture = 1;
 
+	/* The component type is a question only once an extension of drawing into floats is on. */
+	component = 0;
+	if (parameter == GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE && (context->color_float || context->color_half_float))
+		component = 1;
+	if (component && attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
+		webgl_error(context, "getFramebufferAttachmentParameter", GL_INVALID_OPERATION, "a depth and stencil attachment has no one component type");
+		return;
+	}
+
 	/* What is there, its object, and of a texture its level and face. */
 	value->count = 1U;
 	if (parameter == GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) {
@@ -435,6 +447,12 @@ webgl_get_framebuffer_attachment_parameter(
 		value->as.unsigneds[0] = 0U;
 		if (found->face != GL_TEXTURE_2D)
 			value->as.unsigneds[0] = found->face;
+	} else if (component && found->object != NULL) {
+		value->kind = WEBGL_VALUE_UINT;
+		value->as.unsigneds[0] = GL_UNSIGNED_NORMALIZED;
+		type = framebuffer_type(found);
+		if (type != GL_UNSIGNED_BYTE)
+			value->as.unsigneds[0] = GL_FLOAT;
 	} else {
 		value->count = 0U;
 		webgl_error(context, "getFramebufferAttachmentParameter", GL_INVALID_ENUM, "pname is not a parameter of what is attached");
@@ -459,7 +477,7 @@ webgl_framebuffer_usable(
 
 	/* The page's, from what is in it. */
 	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
-	status = framebuffer_status(framebuffer);
+	status = framebuffer_status(context, framebuffer);
 	if (status != GL_FRAMEBUFFER_COMPLETE) {
 		webgl_error(context, function, GL_INVALID_FRAMEBUFFER_OPERATION, "the framebuffer is not complete");
 		return 0;
@@ -520,7 +538,7 @@ webgl_framebuffer_extent(
 	for (place = 0U; place < WEBGL_PLACES; place++) {
 		if (framebuffer->places[place].object == NULL)
 			continue;
-		image = framebuffer_image(&framebuffer->places[place], place, width, height);
+		image = framebuffer_image(context, &framebuffer->places[place], place, width, height);
 		if (image)
 			return;
 	}
@@ -558,7 +576,7 @@ webgl_framebuffer_colour(
 	attachment = &framebuffer->places[WEBGL_PLACE_COLOR];
 	if (attachment->object == NULL)
 		return 0U;
-	image = framebuffer_image(attachment, WEBGL_PLACE_COLOR, &width, &height);
+	image = framebuffer_image(context, attachment, WEBGL_PLACE_COLOR, &width, &height);
 	if (!image)
 		return 0U;
 
@@ -573,6 +591,32 @@ webgl_framebuffer_colour(
 
 	/* Succeeded: with alpha. */
 	return GL_RGBA;
+}
+
+/*
+ * Gives the type the colour of what is drawn to and read now is kept in:
+ * GL_FLOAT or GL_HALF_FLOAT_OES for a page's framebuffer of floats, and
+ * GL_UNSIGNED_BYTE for every other, also without colour.
+ */
+GLenum
+webgl_framebuffer_colour_type(
+	const struct webgl_context *context)
+{
+	const struct webgl_framebuffer *framebuffer;
+	GLenum colour;
+	GLenum type;
+
+	/* The drawing buffer keeps bytes, and so does nothing to read. */
+	colour = webgl_framebuffer_colour(context);
+	if (colour == 0U || context->bindings.framebuffer == NULL)
+		return GL_UNSIGNED_BYTE;
+
+	/* The page's colour place. */
+	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
+	type = framebuffer_type(&framebuffer->places[WEBGL_PLACE_COLOR]);
+
+	/* Succeeded: its type. */
+	return type;
 }
 
 /*
@@ -779,6 +823,7 @@ framebuffer_give(
 /* Whether a framebuffer of the page's is complete, by WebGL's rules in their order and then OpenGL ES's. */
 static GLenum
 framebuffer_status(
+	const struct webgl_context *context,
 	const struct webgl_framebuffer *framebuffer)
 {
 	GLsizei width;
@@ -809,7 +854,7 @@ framebuffer_status(
 	for (place = 0U; place < WEBGL_PLACES; place++) {
 		if (framebuffer->places[place].object == NULL)
 			continue;
-		image = framebuffer_image(&framebuffer->places[place], place, &width, &height);
+		image = framebuffer_image(context, &framebuffer->places[place], place, &width, &height);
 		if (!image)
 			return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
 		if (!any) {
@@ -835,6 +880,7 @@ framebuffer_status(
 /* Whether what is in a place has an image the place may draw into, and its size. */
 static int
 framebuffer_image(
+	const struct webgl_context *context,
 	const struct webgl_attachment *attachment,
 	unsigned place,
 	GLsizei *width,
@@ -847,13 +893,20 @@ framebuffer_image(
 	int cube;
 	int fits;
 
-	/* A texture is colour of RGB or RGBA; a face of a cube map needs all six alike. */
+	/*
+	 * A texture is colour of RGB or RGBA, of bytes or packed shorts, or of RGBA floats once the page asked to draw into
+	 * them; a face of a cube map needs all six alike.
+	 */
 	if (attachment->object->kind == WEBGL_TEXTURE) {
 		if (place != WEBGL_PLACE_COLOR)
 			return 0;
 		texture = (const struct webgl_texture *)attachment->object;
 		level = webgl_texture_level_find(texture, attachment->face, attachment->level);
 		if (level == NULL || (level->format != GL_RGB && level->format != GL_RGBA))
+			return 0;
+		if (level->type == GL_FLOAT && (!context->color_float || level->format != GL_RGBA))
+			return 0;
+		if (level->type == GL_HALF_FLOAT_OES && (!context->color_half_float || level->format != GL_RGBA))
 			return 0;
 		if (attachment->face != GL_TEXTURE_2D) {
 			cube = framebuffer_cube_complete(texture);
@@ -876,7 +929,9 @@ framebuffer_image(
 		if (place == WEBGL_PLACE_COLOR &&
 		    (renderbuffer->format == GL_RGBA4 ||
 		     renderbuffer->format == GL_RGB565 ||
-		     renderbuffer->format == GL_RGB5_A1))
+		     renderbuffer->format == GL_RGB5_A1 ||
+		     renderbuffer->format == GL_RGBA16F ||
+		     renderbuffer->format == GL_RGBA32F))
 			fits = 1;
 		if (!fits)
 			return 0;
@@ -890,6 +945,33 @@ framebuffer_image(
 
 	/* Succeeded: it may be drawn into. */
 	return 1;
+}
+
+/* The type what is in a filled place is kept in: GL_FLOAT, GL_HALF_FLOAT_OES, or GL_UNSIGNED_BYTE for every other. */
+static GLenum
+framebuffer_type(
+	const struct webgl_attachment *attachment)
+{
+	const struct webgl_texture_level *level;
+	const struct webgl_renderbuffer *renderbuffer;
+
+	/* A texture's level says its own. */
+	if (attachment->object->kind == WEBGL_TEXTURE) {
+		level = webgl_texture_level_find((const struct webgl_texture *)attachment->object, attachment->face, attachment->level);
+		if (level != NULL && (level->type == GL_FLOAT || level->type == GL_HALF_FLOAT_OES))
+			return level->type;
+		return GL_UNSIGNED_BYTE;
+	}
+
+	/* A renderbuffer's format says it. */
+	renderbuffer = (const struct webgl_renderbuffer *)attachment->object;
+	if (renderbuffer->format == GL_RGBA32F)
+		return GL_FLOAT;
+	if (renderbuffer->format == GL_RGBA16F)
+		return GL_HALF_FLOAT_OES;
+
+	/* Succeeded: bytes. */
+	return GL_UNSIGNED_BYTE;
 }
 
 /* Whether level 0 of every face of a cube map is made, of one size, format and type. */

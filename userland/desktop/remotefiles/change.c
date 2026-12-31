@@ -37,6 +37,7 @@ static int change_comparable(const struct rf_version *version);
 static struct rf_change *change_new(uint64_t node);
 static struct rf_change *change_lookup(struct rf_changes *changes, uint64_t node);
 static int change_path_taken(struct rf_changes *changes, uint64_t node, const char *path);
+static int change_left_sending(struct rf_changes *changes, const char *path);
 static void change_link(struct rf_changes *changes, struct rf_change *change);
 static int change_take(struct rf_changes *changes, struct rf_change *change, int64_t timeout_ms);
 static void change_give_up_call(struct rf_changes *changes, struct rf_change *change);
@@ -294,12 +295,18 @@ rf_changes_begin(
 		return error;
 	}
 
-	/* The server's file is the version of the copy, and its units are those hashes. */
+	/*
+	 * The server's file is the version of the copy, and its units are those
+	 * hashes, unless a run left a change of the path unflushed: then the server
+	 * may not keep what it shows, and everything is sent.
+	 */
 	made->size_low = made->edit->seen.size;
 	made->size_high = made->edit->seen.size;
 	made->modified = made->edit->modified;
 	made->changed = made->edit->changed;
-	rf_change_hash_base(changes, made);
+	made->resend = change_left_sending(changes, made->edit->path);
+	if (made->resend == 0)
+		rf_change_hash_base(changes, made);
 	made->users = 1U;
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
@@ -460,6 +467,11 @@ rf_changes_begin_empty(
 		error = rf_change_modify_error(error);
 		return error;
 	}
+
+	/* What the older one, or one of an earlier run, could not be sure of the server keeping, this one sends too. */
+	made->resend = change_left_sending(changes, path);
+	if (before != NULL && before->resend != 0)
+		made->resend = 1;
 
 	/* A truncation is a change at this time, and an open with O_TRUNC counts as a MODIFY. */
 	made->size_low = version.size;
@@ -1068,6 +1080,7 @@ rf_change_free(
 	/* The descriptor, the hashes and the change. */
 	if (change->descriptor >= 0)
 		(void)close(change->descriptor);
+	rf_marks_close(change->marks);
 	free(change->units);
 	free(change);
 }
@@ -1112,6 +1125,31 @@ change_path_taken(
 	}
 
 	/* No other node has one. */
+	return 0;
+}
+
+/*
+ * Whether an earlier run left a change of the path that it was sending: whether
+ * the server kept what it took is not known, so the path's changes send all.
+ * The changes an earlier run left stay as they are while this one runs.
+ */
+static int
+change_left_sending(
+	struct rf_changes *changes,
+	const char *path)
+{
+	struct rf_edit *left;
+	int order;
+
+	for (left = rf_edits_left(changes->options.edits); left != NULL; left = left->next) {
+		if (left->sending == 0)
+			continue;
+		order = strcmp(left->path, path);
+		if (order == 0)
+			return 1;
+	}
+
+	/* None was. */
 	return 0;
 }
 
@@ -1332,6 +1370,10 @@ change_discard(
 	}
 	change->over = NULL;
 	change->held_by = NULL;
+
+	/* A close of the handle it took over may have failed: the older one sends all again too. */
+	if (older != NULL && change->resend != 0)
+		older->resend = 1;
 
 	/*
 	 * The older one goes on, with its own fsyncs.  Those of the thrown one

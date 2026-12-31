@@ -28,15 +28,13 @@
 #include <stdint.h>
 
 #include "userland/desktop/remotefiles/change.h"
+#include "userland/desktop/remotefiles/edit-hash.h"
 
 /* The most units a change keeps hashes of, 16 GiB of them; a unit past them is always sent. */
 #define CHANGE_UNITS_MOST	(UINT64_C(16) * 1024U * 1024U * 1024U / RF_UNIT)
 
 /* The units one write sends at the most: 1 MiB. */
 #define CHANGE_BATCH		16U
-
-/* The bytes of a unit's hash that are kept. */
-#define CHANGE_HASH_SIZE	16U
 
 /* How many times a change is tried again after EIO before it is blocked. */
 #define CHANGE_EIO_MOST		3U
@@ -76,12 +74,6 @@ enum change_job {
 	CHANGE_JOB_GROW,	/* what a file still written grew by */
 	CHANGE_JOB_CLOSE,	/* closes an open file left to be closed */
 	CHANGE_JOB_TELL		/* nothing but the telling: a part is on a server that is gone */
-};
-
-/* What the server is known to have of one unit: length bytes of this hash; a length of 0 is not known. */
-struct change_unit {
-	uint32_t length;
-	uint8_t hash[CHANGE_HASH_SIZE];
 };
 
 /*
@@ -155,8 +147,13 @@ struct rf_change {
 	uint64_t restore_size;		/* the server's file up to here is as it was before anything was sent, which was all of it; CHANGE_UNKNOWN */
 	uint64_t loose;			/* bytes written since a flush last went well */
 	int touched;			/* a call that changes the server's file was about to be made */
-	struct change_unit *units;
+	struct rf_unit_hash *units;	/* what the server is known to have of each unit; a length of 0 is not known */
 	uint64_t unit_count;
+	struct rf_marks *marks;		/* what the server had and was sent, on this disk; NULL: not open */
+	int readable;			/* the open file may be read */
+	int gave_up;			/* the units not known are not asked for any more: no time, or the server refused */
+	int fresh;			/* hashes were read from the server that marks does not have yet */
+	int resend;			/* a flush or a close failed: what the server has may not be on its disk, so it is not read back until a flush goes well */
 	uint64_t asks;			/* one more at each fsync that has to wait */
 	uint64_t cursor;		/* the units before it the server has, as of cursor_epoch and cursor_asks */
 	uint64_t cursor_epoch;
@@ -225,13 +222,15 @@ void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, 
 int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
 unsigned rf_change_can(struct rf_changes *changes);
 int rf_change_open_file(struct rf_changes *changes, struct rf_change *change);
-int rf_change_resize_file(struct rf_changes *changes, struct rf_change *change, uint64_t size);
+int rf_change_resize_file(struct change_sender *sender, struct rf_change *change, uint64_t size);
+int rf_change_begin_write(struct rf_changes *changes, struct rf_change *change, uint64_t target);	/* before every write and resize: the first of a round keeps what the server has on this disk and then finds its file still seen; target: how long the round leaves it */
+int rf_change_of_connection(int error);	/* 1: the connection's, or a stop of the round; 0: the server's answer about the file */
 int rf_change_look_name(struct rf_changes *changes, struct rf_change *change, struct rf_info *info);
 int rf_change_check_name(struct rf_changes *changes, struct rf_change *change, uint64_t size, struct rf_info *info);	/* the name shows seen; EIO for another size, else ESTALE */
 int rf_change_look_handle(struct rf_changes *changes, struct rf_change *change);	/* asks the open file and takes its version when it is the change's own */
 int rf_change_close_file(struct rf_changes *changes, struct rf_change *change);	/* closes it and takes the version told, when it is the change's own */
 int rf_change_save_record(struct rf_changes *changes, struct rf_change *change);
-int rf_change_restore(struct rf_changes *changes, struct rf_change *change);	/* cuts off what the file grew by; 0: done, or nothing to do; ESTALE: it is another's */
+int rf_change_restore(struct change_sender *sender, struct rf_change *change);	/* cuts off what the file grew by; 0: done, or nothing to do; ESTALE: it is another's */
 void rf_change_leave_file(struct rf_changes *changes, struct rf_change *change, int trusted);	/* no more is written through it; closed now when that needs no waiting */
 int rf_change_close_left(struct rf_changes *changes, struct rf_change *change);	/* 0: nothing is left open; CHANGE_LATER: not yet */
 void rf_change_inherit(struct rf_change *change);	/* takes over the open file of an older change it holds; the lock is held */
@@ -243,5 +242,9 @@ void rf_change_forget(struct rf_change *change);
 void rf_change_forget_beyond(struct rf_change *change, uint64_t size);
 int rf_change_send_units(struct change_sender *sender, struct rf_change *change, uint64_t size);
 int rf_change_send_grown(struct change_sender *sender, struct rf_change *change, uint64_t from, uint64_t end, int growing);	/* bytes; growing: whole units only, and stops for an fsync and a release too */
+int rf_change_learn(struct change_sender *sender, struct rf_change *change, uint64_t size, int growing);	/* reads from the server the units below size whose hashes are not known; 0, CHANGE_YIELD, CHANGE_LATER or an errno of the connection */
+int rf_change_read_head(struct change_sender *sender, struct rf_change *change, uint64_t offset, int *known);	/* the server's bytes from the start of offset's unit to offset, to the start of the buffer; *known 0: it cannot be read; 0 or as rf_change_learn */
+void rf_change_keep_known(struct rf_change *change);	/* writes to marks the known units as what the server had */
+int rf_change_keep_after(struct rf_change *change, uint64_t first, unsigned count, const struct rf_unit_hash *after);	/* writes to marks what the units from first hold before and after a write or a cut; 0, or CHANGE_DISK_FULL: marks that failed could not be taken away */
 
 #endif

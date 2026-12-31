@@ -700,13 +700,13 @@
       return SET_ENTRIES(snap);
     });
     OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, Symbol.iterator, { __proto__: null, value: fontSetValues, writable: true, configurable: true, enumerable: false });
-    def(FontFaceSet.prototype, 'load', function load(font, text) {
+    def(FontFaceSet.prototype, 'load', function load(font, text = undefined) {
       var st = fontSetState(this);
       if (st === null) return PROMISE_REJECT(contextTypeError("Failed to execute 'load' on 'FontFaceSet': ", 'Illegal invocation'));
       if (arguments.length < 1) return PROMISE_REJECT(new TypeError("Failed to execute 'load' on 'FontFaceSet': 1 argument required, but only 0 present."));
       return st.load(font, text);
     });
-    def(FontFaceSet.prototype, 'check', function check(font, text) {
+    def(FontFaceSet.prototype, 'check', function check(font, text = undefined) {
       var st = fontSetState(this);
       if (st === null) throw illegal();
       if (arguments.length < 1) throw new TypeError("Failed to execute 'check' on 'FontFaceSet': 1 argument required, but only 0 present.");

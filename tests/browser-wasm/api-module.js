@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Zlib
 //
 // The WebAssembly object, the Module class, WebAssembly.validate and the error
-// classes, run by "browser --js" with BROWSER_WASM=1.  Each check prints
+// classes, run by "browser --js".  Each check prints
 // "ok GROUP name" or "not ok GROUP name why"; the last line is "DONE".
 
 function report(group, name, passed, why) {
@@ -100,7 +100,7 @@ var full = module(
 		descriptor(5, name, W, name, true, false, true);
 	});
 	is(5, 'the order of the namespace', Object.getOwnPropertyNames(W).join(),
-	    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,CompileError,LinkError,RuntimeError');
+	    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,Tag,JSTag,Exception,CompileError,LinkError,RuntimeError');
 	descriptor(6, 'validate', W, 'validate', true, true, true);
 	is(6, 'validate.length', W.validate.length, 1);
 	['exports', 'imports', 'customSections'].forEach(function (name) {
@@ -260,6 +260,23 @@ var full = module(
 	is(17, 'in the module\'s order', imported.map(function (e) { return e.module + '.' + e.name + ':' + e.kind; }).join(), 'm.f:function,m.t:table,n.mem:memory,m.é:global');
 	is(17, 'the members', Object.keys(imported[0]).join(), 'module,name,kind');
 	is(17, 'none', W.Module.imports(new W.Module(empty)).length, 0);
+})();
+
+// A module's tags, imported and defined.
+(function () {
+	var tagged = module(
+		section(1, list([[0x60, 1, 0x7f, 0]])),
+		section(2, list([text('m').concat(text('t'), [4, 0, 0])])),
+		section(13, list([[0, 0]])),
+		section(7, list([text('t').concat([4, 0]), text('u').concat([4, 1])]))
+	);
+	var made = new W.Module(tagged);
+	is(16, 'tags', W.Module.exports(made).map(function (e) { return e.name + ':' + e.kind; }).join(), 't:tag,u:tag');
+	is(17, 'a tag imported', JSON.stringify(W.Module.imports(made)), '[{"module":"m","name":"t","kind":"tag"}]');
+	is(20, 'a module of tags', W.validate(tagged), true);
+	var result = module(section(1, list([[0x60, 0, 1, 0x7f]])), section(13, list([[0, 0]])));
+	is(20, 'a tag of a type with a result', W.validate(result), false);
+	throws(20, 'compiled, a tag of a type with a result', function () { new W.Module(result); }, W.CompileError);
 })();
 
 // Custom sections.

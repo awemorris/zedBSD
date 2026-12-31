@@ -1110,7 +1110,8 @@ ghci_cp_fw_start(
 		    ((status >> GHCI_CP_FW_STATUS_STATE_SHIFT) & GHCI_CP_FW_STATUS_STATE_MASK) != 0U &&
 		    version != 0U) {
 			/* Succeeded: the firmware runs, and says which one. */
-			kern_logf("ghci: CP firmware %08x started\n", (unsigned)version);
+			kern_logf_debug(KERN_LOG_CLASS_GHCI,
+					"ghci: CP firmware %08x started\n", (unsigned)version);
 			return 0;
 		}
 

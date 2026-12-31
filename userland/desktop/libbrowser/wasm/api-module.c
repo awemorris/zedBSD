@@ -38,7 +38,7 @@ struct wasm_module_body {
 };
 
 /* The names a script is told the kinds of what a module imports and exports by, by enum wasm_kind. */
-static const char *const module_kind_names[] = { "function", "table", "memory", "global" };
+static const char *const module_kind_names[] = { "function", "table", "memory", "global", "tag" };
 
 static void module_finalize(struct vm_heap *heap, struct vm_native *native);
 static size_t module_external(const struct vm_native *native);

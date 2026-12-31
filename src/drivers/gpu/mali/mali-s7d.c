@@ -196,11 +196,12 @@ power_up(
 		kern_usleep_range(RESET_SETTLE_MIN_US, RESET_SETTLE_MAX_US);
 
 	/* Says what the steps found, for the first look at the board. */
-	kern_logf("mali: s7d clocks %08x %08x gate %08x%s\n",
-		  (unsigned)kern_mmio_read32((const volatile void *)(s7d->clocks + CLOCK_MALI)),
-		  (unsigned)kern_mmio_read32((const volatile void *)(s7d->clocks + CLOCK_MALI_STACK)),
-		  (unsigned)kern_mmio_read32((const volatile void *)(s7d->clocks + CLOCK_GATE0)),
-		  released ? ", resets released" : "");
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: s7d clocks %08x %08x gate %08x%s\n",
+			(unsigned)kern_mmio_read32((const volatile void *)(s7d->clocks + CLOCK_MALI)),
+			(unsigned)kern_mmio_read32((const volatile void *)(s7d->clocks + CLOCK_MALI_STACK)),
+			(unsigned)kern_mmio_read32((const volatile void *)(s7d->clocks + CLOCK_GATE0)),
+			released ? ", resets released" : "");
 
 	/* Succeeded: the GPU is clocked and out of reset. */
 	*core_rate = CLOCK_RATE;

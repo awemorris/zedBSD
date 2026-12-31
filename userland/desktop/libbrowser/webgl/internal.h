@@ -125,8 +125,19 @@ struct webgl_dead {
 	uint64_t bytes;
 };
 
-/* The bits of device_extensions: anisotropic filtering. */
-#define WEBGL_DEVICE_ANISOTROPY	0x1U
+/*
+ * The bits of device_extensions: anisotropic filtering, float and half float
+ * textures and their linear filtering, drawing into floats (found by a try,
+ * not by a name) and into half floats, and blending into floats.
+ */
+#define WEBGL_DEVICE_ANISOTROPY		0x01U
+#define WEBGL_DEVICE_FLOAT		0x02U
+#define WEBGL_DEVICE_FLOAT_LINEAR	0x04U
+#define WEBGL_DEVICE_HALF		0x08U
+#define WEBGL_DEVICE_HALF_LINEAR	0x10U
+#define WEBGL_DEVICE_COLOR_FLOAT	0x20U
+#define WEBGL_DEVICE_COLOR_HALF		0x40U
+#define WEBGL_DEVICE_FLOAT_BLEND	0x80U
 
 /* The most levels a texture has (a side of 16384), and the faces. */
 #define WEBGL_LEVELS	15
@@ -429,6 +440,17 @@ struct webgl_context {
 	int anisotropic;
 	int renderer_info;
 
+	/* Whether WebGL 1's extensions of float and half float textures, and those of their linear filtering, are on. */
+	int float_textures;
+	int float_linear;
+	int half_textures;
+	int half_linear;
+
+	/* Whether WebGL 1's extensions of drawing into floats and half floats, and of blending into floats, are on. */
+	int color_float;
+	int color_half_float;
+	int float_blend;
+
 	/* What the device's OpenGL ES lists that an extension of the page needs (WEBGL_DEVICE_*), read once when the context is made. */
 	unsigned device_extensions;
 
@@ -655,7 +677,8 @@ void webgl_samplers_end(struct webgl_context *context);
  * INVALID_FRAMEBUFFER_OPERATION (the context is current);
  * webgl_framebuffer_extent and webgl_framebuffer_colour give the size and the
  * colour format (GL_RGBA, GL_RGB, or 0 without one) of what is drawn to and
- * read now; webgl_framebuffer_forget takes a texture or a renderbuffer that
+ * read now, webgl_framebuffer_colour_type the type that colour is kept in
+ * (GL_UNSIGNED_BYTE, GL_HALF_FLOAT_OES or GL_FLOAT); webgl_framebuffer_forget takes a texture or a renderbuffer that
  * the page deletes out of the framebuffer in use; and webgl_framebuffer_end is
  * what a framebuffer does when its last hold goes, with no call of OpenGL ES.
  */
@@ -665,6 +688,7 @@ int webgl_framebuffer_usable(struct webgl_context *context, const char *function
 int webgl_framebuffer_has_stencil(const struct webgl_context *context);
 void webgl_framebuffer_extent(const struct webgl_context *context, GLsizei *width, GLsizei *height);
 GLenum webgl_framebuffer_colour(const struct webgl_context *context);
+GLenum webgl_framebuffer_colour_type(const struct webgl_context *context);
 void webgl_framebuffer_forget(struct webgl_context *context, const struct webgl_object *object);
 void webgl_framebuffer_end(struct webgl_object *object);
 
@@ -717,12 +741,15 @@ void webgl_memory_give(struct webgl_context *context, uint64_t bytes);
 uint64_t webgl_memory_held(void);
 void webgl_memory_refused(struct webgl_context *context, const char *function, const char *message);
 
+/* The bytes OpenGL ES keeps of a texel of a type, 4, 8 or 16 (texture-pixels.c). */
+uint64_t webgl_texel_kept(GLenum type);
+
 /*
  * A texture's count of memory (texture.c): bytes_with is what it would hold
  * with a level of a size, reserve counts that many before OpenGL ES is given
  * the level (0 or ENOMEM), and settle gives back what the levels do not use.
  */
-uint64_t webgl_texture_bytes_with(const struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height);
+uint64_t webgl_texture_bytes_with(const struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum type);
 int webgl_texture_reserve(struct webgl_context *context, struct webgl_texture *texture, uint64_t bytes);
 void webgl_texture_settle(struct webgl_context *context, struct webgl_texture *texture);
 

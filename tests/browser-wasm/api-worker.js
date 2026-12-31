@@ -18,6 +18,16 @@
 		thrown = error instanceof WebAssembly.CompileError ? 'CompileError' : error.name;
 	}
 	var said = [typeof WebAssembly, made instanceof WebAssembly.Module, WebAssembly.Module.exports(made).length, thrown];
+	var tag = new WebAssembly.Tag({ parameters: ['i32'] });
+	var exception = new WebAssembly.Exception(tag, [3]);
+	said.push(exception.getArg(tag, 0), WebAssembly.JSTag instanceof WebAssembly.Tag);
+	var cloned = 'cloned';
+	try {
+		structuredClone(exception);
+	} catch (error) {
+		cloned = error.name;
+	}
+	said.push(cloned);
 	WebAssembly.instantiate(empty).then(function (pair) {
 		said.push(pair.instance instanceof WebAssembly.Instance);
 		postMessage(said.join());

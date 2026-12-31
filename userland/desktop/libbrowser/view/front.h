@@ -59,8 +59,10 @@ struct view_scroll_answer {
 #define VIEW_SNAPSHOT_TEXT_MAX	8192U
 
 struct bind_clipboard_data;
+struct bind_window;
 struct page;
 struct view_front;
+struct view_openers;
 struct view_stats;
 struct net_loader;
 struct script_left;
@@ -316,6 +318,19 @@ struct view_front *view_front_of(const struct browser_view *view);
 /* The instance a view belongs to, and what the window registry hears when a published page disappears. */
 struct browser_instance *view_instance_of(const struct browser_view *view);
 void view_opener_settle(struct browser_view *view);
+/*
+ * The registry, for a window that may use it: the top-level one of the page the view shows, or of the one that runs its
+ * first scripts.  NULL for any other.
+ */
+struct view_openers *view_openers_for(struct browser_view *view, const struct bind_window *window);
+
+/*
+ * Tells the registry, before a message from window is sent, where the document shown is now, when window is its window: a
+ * script that changed the address (pushState) is then seen at the new one by whoever takes the message.
+ */
+void view_opener_place_sent(struct browser_view *view, const struct bind_window *window);
+/* Delivers what the windows of other views queued for the view's window (the view's script thread, its agent held). */
+void view_opener_deliver(struct browser_view *view);
 /* Tells a view it was made for a page that reaches it by its number: the blank page it begins with gives its place to the next one. */
 void view_opened(struct browser_view *view);
 /* Asks the program to close the view's window, on the thread that runs the view's scripts (nothing for a program that closes none). */

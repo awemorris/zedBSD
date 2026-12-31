@@ -7,17 +7,19 @@
 
 /*
  * The WebAssembly object of scripts: its names, the Module, Instance, Table,
- * Memory and Global classes, WebAssembly.validate, compile and instantiate,
- * compileStreaming and instantiateStreaming.
+ * Memory, Global, Tag and Exception classes and JSTag, WebAssembly.validate,
+ * compile and instantiate, compileStreaming and instantiateStreaming.
  * api.c makes the object at the first read of its name and throws its errors;
  * api-module.c is the Module class and the reading of a module a script gives;
  * api-instance.c is the Instance class, the reading of its imports and its
  * exports; api-table.c, api-memory.c and api-global.c are the Table, Memory
- * and Global classes; api-async.c is compile and instantiate and their
- * streaming forms, which answer with promises; api-function.c converts values
- * and makes the functions that cross between scripts and WebAssembly.
+ * and Global classes; api-tag.c is the Tag class and JSTag, and
+ * api-exception.c the Exception class; api-async.c is compile and instantiate
+ * and their streaming forms, which answer with promises; api-function.c
+ * converts values and makes the functions that cross between scripts and
+ * WebAssembly.
  *
- * The object is hidden unless the environment variable BROWSER_WASM is 1.
+ * Scripts see the object unless the environment variable BROWSER_WASM is 0.
  */
 
 #ifndef KEILAND_BROWSER_WASM_API_H
@@ -35,7 +37,7 @@
  */
 #define WASM_API_LATER_BYTES	(16U * 1024U)
 
-/* Tells whether the environment asks for the WebAssembly object (BROWSER_WASM=1); read once, any thread (api.c). */
+/* Tells whether scripts see the WebAssembly object, which BROWSER_WASM=0 hides; read once, any thread (api.c). */
 int wasm_api_wanted(void);
 
 /* Makes the WebAssembly object of a realm, for the first read of its name: 0, or an errno value (api.c). */
@@ -75,6 +77,19 @@ int wasm_api_reference(struct vm_realm *realm, const char *who, const char *befo
 
 /* Puts Global on the namespace object, a slot the collector knows: 0, or an errno value (api-global.c). */
 int wasm_api_install_global(struct vm_realm *realm, const vm_value *space);
+
+/* Puts Tag and JSTag on the namespace object, a slot the collector knows: 0, or an errno value (api-tag.c). */
+int wasm_api_install_tag(struct vm_realm *realm, const vm_value *space);
+
+/*
+ * Reads the length of an array-like object, a slot: a value whose text is an
+ * array index; any other throws a TypeError of who with a text.  It may run a
+ * script (api-tag.c).
+ */
+int wasm_api_array_length(struct vm_realm *realm, const char *who, const char *text, const vm_value *object, uint32_t *length);
+
+/* Puts Exception on the namespace object, a slot the collector knows: 0, or an errno value (api-exception.c). */
+int wasm_api_install_exception(struct vm_realm *realm, const vm_value *space);
 
 /* Puts Module on the namespace object, a slot the collector knows: 0, or an errno value (api-module.c). */
 int wasm_api_install_module(struct vm_realm *realm, const vm_value *space);
@@ -131,7 +146,7 @@ vm_value wasm_api_function_inside(vm_value value);
 /* A function of WebAssembly's that calls a function of a script's, for an import; index is its number in the module (api-function.c). */
 int wasm_api_import_function(struct vm_realm *realm, uint32_t type_number, uint32_t index, const vm_value *callee, vm_value *result);
 
-/* The object scripts see of a memory's, a table's or a global's body, made the first time; body is a slot (api-instance.c). */
+/* The object scripts see of a memory's, a table's, a global's or a tag's body, made the first time; body is a slot (api-instance.c). */
 int wasm_api_store_object(struct vm_realm *realm, const vm_value *body, vm_value *result);
 
 /* Puts Instance on the namespace object, a slot the collector knows: 0, or an errno value (api-instance.c). */

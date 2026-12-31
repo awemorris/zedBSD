@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 //
-// WebAssembly.Memory and memory.buffer, run by "browser --js" with
-// BROWSER_WASM=1.  Each check prints "ok GROUP name" or "not ok GROUP name
-// why"; the last line is "DONE".  The groups 1 to 19 are the rules of the
-// constructor, grow and buffer; "share", "stale", "convert", "outlive",
-// "large" and "many" are what a page does with the bytes.
+// WebAssembly.Memory and memory.buffer, run by "browser --js".
+// Each check prints "ok GROUP name" or "not ok GROUP name why"; the last line
+// is "DONE".  The groups 1 to 19 are the rules of the constructor, grow and
+// buffer; "share", "stale", "convert", "outlive", "large" and "many" are what
+// a page does with the bytes.
 
 function report(group, name, passed, why) {
 	print((passed ? 'ok ' : 'not ok ') + group + ' ' + name + (passed ? '' : ' -- ' + why));
@@ -132,7 +132,7 @@ report(1, 'buffer', buffered.enumerable && buffered.configurable && buffered.set
 is(1, 'tag', W.Memory.prototype[Symbol.toStringTag], 'WebAssembly.Memory');
 is(1, 'to string', String(make({ initial: 0 })), '[object WebAssembly.Memory]');
 is(1, 'the order of the namespace', Object.getOwnPropertyNames(W).join(),
-    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,CompileError,LinkError,RuntimeError');
+    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,Tag,JSTag,Exception,CompileError,LinkError,RuntimeError');
 throws(1, 'no new', function () { W.Memory({ initial: 1 }); }, TypeError, HEAD + "WebAssembly.Memory must be invoked with 'new'");
 
 // 2: the argument is an object.

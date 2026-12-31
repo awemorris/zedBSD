@@ -54,11 +54,61 @@ enum gpu_object_kind {
 	GPU_OBJECT_DEVICE,
 	GPU_OBJECT_QUEUE,
 	GPU_OBJECT_LOST_INFO,
+	GPU_OBJECT_BUFFER,
+	GPU_OBJECT_ERROR,
+	GPU_OBJECT_SHADER_MODULE,
+	GPU_OBJECT_COMPILATION_INFO,
+	GPU_OBJECT_COMPILATION_MESSAGE,
+	GPU_OBJECT_GROUP_LAYOUT,
+	GPU_OBJECT_PIPELINE_LAYOUT,
+	GPU_OBJECT_GROUP,
+	GPU_OBJECT_COMPUTE_PIPELINE,
 	GPU_OBJECT_KINDS
 };
 
 /* The objects a body keeps of its own, one for each kind. */
 #define GPU_BODY_PARTS		GPU_OBJECT_KINDS
+
+/* The most ranges one buffer gives out at once, and the most promises a window waits for. */
+#define GPU_RANGES_MOST		65536U
+#define GPU_WAITS_MOST		65536U
+
+/* The most errors of one device written on the console, and the most bytes of one such line. */
+#define GPU_ERRORS_SHOWN	32U
+#define GPU_ERROR_LINE_MOST	1024U
+
+/* Memory of an ended mapping that could not wait for the end of the round; from malloc. */
+struct gpu_kept {
+	struct gpu_kept *next;
+	void *memory;
+	size_t bytes;
+};
+
+/*
+ * The page's side of a buffer: what the client knows of it, and what its
+ * ranges still need once the object is gone.  From malloc; it goes when
+ * it is released and no range is alive.
+ */
+struct gpu_buffer {
+	struct webgpu_client_buffer client;	/* linked in the client while the body lives */
+	struct gpu_buffer *dead_next;
+	struct vm_heap *heap;		/* told of the memory, and takes it at the end of a round */
+	size_t ranges;			/* the ArrayBuffers whose cells are alive; under the lock */
+	struct gpu_kept *kept;		/* the memory of ended mappings that native code may still name; freed when no range is alive */
+	uint64_t map;			/* the number of the wait of a mapAsync, or 0 */
+	size_t given;			/* the ArrayBuffers of the present mapping, which the body keeps */
+	uint8_t body_gone;		/* the object is dead, and this is or was on the dead list */
+	uint8_t released;		/* it is out of the client and of every list; under the lock */
+	uint8_t told;			/* the page was told of the mapping: getMappedRange may be used */
+	size_t external;		/* bind_external_tell */
+};
+
+/* The C values of a buffer's body, from malloc: what a husk still answers, and the page's side while it has one. */
+struct gpu_buffer_values {
+	uint64_t size;
+	uint32_t usage;
+	struct gpu_buffer *state;	/* NULL once released or on the dead list */
+};
 
 /* The WebGPU of one origin in one heap: a run and everything the pages made with it. */
 struct gpu_record {
@@ -71,6 +121,7 @@ struct gpu_record {
 	char origin[GPU_ORIGIN_ROOM];
 	struct gpu_body *bodies;	/* all of them, dead ones taken off */
 	struct webgpu_object *dead;	/* handles whose bodies are gone, by orphan_next */
+	struct gpu_buffer *dead_buffers;	/* buffers whose bodies are gone, by dead_next */
 	size_t body_count;
 	uint32_t windows;		/* the windows that use it */
 	uint32_t pass;			/* the round of bind_webgpu_process that took it last */
@@ -80,6 +131,7 @@ struct gpu_record {
 	uint8_t stale;			/* no new adapter comes of it */
 	uint8_t queued;			/* commands wait for a flush */
 	uint8_t explained;		/* the console was told why it gives no adapter */
+	uint32_t reported;		/* the errors written for devices whose objects went */
 };
 
 /* The body behind an object of WebGPU. */
@@ -142,6 +194,7 @@ struct gpu_wait {
 	struct gpu_wait *next;
 	struct gpu_record *record;	/* NULL once no answer is to come */
 	uint64_t number;		/* the client's number of the promise */
+	uint64_t record_number;		/* of the record it was asked of, 0 for none */
 	gpu_wait_function *settle;
 	vm_value promise;
 	vm_value subject;
@@ -170,6 +223,7 @@ struct gpu_window {
 	struct gpu_waits pending;	/* for an answer */
 	struct gpu_waits arrived;	/* for their tasks */
 	struct gpu_waits rows;		/* the lost promises the page read, waiting for the loss; no work to wait for */
+	struct gpu_waits aborted;	/* the maps unmap or destroy cancelled, whose promises are not rejected yet */
 	size_t scheduled;		/* tasks asked for and not run yet */
 	uint32_t pass;			/* the round of bind_webgpu_process that took it last */
 	uint8_t forgotten;		/* the window went */
@@ -193,6 +247,7 @@ void gpu_queued(struct gpu_record *record);
 
 /* webgpu-object.c: the bodies. */
 int gpu_body_make(struct vm_realm *realm, enum gpu_object_kind kind, struct gpu_record *record, struct webgpu_object *handle, struct gpu_body **made, vm_value *result);
+int gpu_body_make_of(struct vm_realm *realm, enum gpu_object_kind kind, vm_value prototype, struct gpu_record *record, struct webgpu_object *handle, struct gpu_body **made, vm_value *result);
 struct gpu_body *gpu_body_of(vm_value value, enum gpu_object_kind kind);
 void gpu_body_move(struct gpu_body *body, struct gpu_record *record);
 void gpu_body_unlink(struct gpu_body *body);	/* with the lock held */
@@ -202,7 +257,9 @@ int gpu_child_make(struct vm_realm *realm, vm_value device, enum gpu_object_kind
 
 /* webgpu-wait.c: the promises and their tasks. */
 int gpu_wait_add(struct vm_realm *realm, struct gpu_record *record, uint64_t number, vm_value subject, gpu_wait_function *settle, vm_value *promise);
-int gpu_wait_cancel(struct bind_window *window, struct gpu_record *record, uint64_t number, vm_value *promise);
+int gpu_wait_abort(struct gpu_window *held, struct gpu_record *record, uint64_t number);
+int gpu_wait_reject_aborted(struct gpu_window *held);
+int gpu_wait_full(const struct gpu_window *held);
 int gpu_rejected(struct vm_realm *realm, vm_value reason, vm_value *promise);
 int gpu_rejected_thrown(struct vm_realm *realm, int status, vm_value *promise);
 struct gpu_wait *gpu_wait_find(struct gpu_record *record, uint64_t number, struct gpu_window **owner);
@@ -212,6 +269,7 @@ void gpu_wait_discard(struct gpu_window *held);
 void gpu_wait_trace(struct vm_heap *heap, struct gpu_window *held);
 int gpu_wait_row_add(struct vm_realm *realm, vm_value subject, gpu_wait_function *settle, vm_value promise);
 void gpu_wait_row_arrive(const struct vm_heap *heap, vm_value subject);
+int gpu_wait_post(struct gpu_window *held, vm_value subject, gpu_wait_function *settle, struct webgpu_event *event);
 int gpu_reject_dom(struct vm_realm *realm, vm_value promise, const char *name, const char *message);
 
 /* webgpu-device.c: the members of the GPU object, of adapters, devices and queues, and the features of the language. */
@@ -221,7 +279,12 @@ int gpu_language_features(struct vm_realm *realm, vm_value this_value, const vm_
 int gpu_adapter_retry(struct gpu_window *held, struct gpu_wait *wait);
 int gpu_language_install(struct bind_window *window, struct gpu_window *held);
 void gpu_device_lose(struct gpu_record *record, struct webgpu_event *event);
-void gpu_buffers_part(struct gpu_record *record, uint64_t token);
+int gpu_callee_member(struct vm_realm *realm, const char **name);
+int gpu_text_string(struct vm_realm *realm, const char *bytes, size_t length, vm_value *result);
+int gpu_label_of(struct vm_realm *realm, vm_value this_value, enum gpu_object_kind kind, vm_value *result);
+int gpu_label_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum gpu_object_kind kind);
+int gpu_buffer_label(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_buffer_label_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_request_device(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_adapter_features(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_adapter_limits(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -244,5 +307,45 @@ int gpu_setlike_has(struct vm_realm *realm, vm_value this_value, const vm_value 
 int gpu_setlike_for_each(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_setlike_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_setlike_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* webgpu-error.c: the errors, their scopes, and the events of those no scope caught. */
+int gpu_error_make(struct vm_realm *realm, enum webgpu_error error, const char *text, vm_value *result);
+int gpu_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_push_error_scope(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_pop_error_scope(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_uncaptured_handler(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_uncaptured_handler_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Takes an ERROR reply of a record, and its text. */
+void gpu_errors_uncaptured(struct gpu_record *record, struct webgpu_event *event);
+
+/* webgpu-pipeline.c: shader modules, layouts, bind groups and compute pipelines. */
+int gpu_create_shader_module(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_create_bind_group_layout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_create_pipeline_layout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_create_bind_group(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_create_compute_pipeline(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_create_compute_pipeline_async(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_compilation_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_info_messages(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_message_member(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_get_bind_group_layout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_made_label(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_made_label_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* webgpu-buffer.c: buffers, the queue's writes and its work's end. */
+/* Takes away the memory of every buffer of a device before the client unmaps them, and detaches what was given. */
+void gpu_buffers_part(struct gpu_record *record, uint64_t token);
+/* Releases every buffer of a record that a window made (NULL: any), before the window or the record goes. */
+void gpu_buffers_end(struct gpu_record *record, const struct bind_window *window);
+/* Releases the buffers whose bodies are gone. */
+void gpu_buffers_release_dead(struct gpu_record *record);
+int gpu_create_buffer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_buffer_member(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_buffer_map_async(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_buffer_mapped_range(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_buffer_unmap(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_buffer_destroy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_queue_write_buffer_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_queue_work_done(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #endif

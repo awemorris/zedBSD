@@ -184,7 +184,7 @@ nvrtx_gsp_start(
 	nvrtx_vram_fault_before(gpu);
 
 	/* Prepares everything devinit and later need. */
-	nvrtx_stage_mark("layout begin");
+	nvrtx_stage_note("layout begin");
 	error = gsp_prepare(gpu);
 	if (error != 0) {
 		nvrtx_stage_mark("layout fail (%d); the GPU is untouched", error);
@@ -194,7 +194,7 @@ nvrtx_gsp_start(
 	}
 
 	gpu->state = NVRTX_GSP_PREPARED;
-	nvrtx_stage_mark("layout ok vram %lluM wpr2 %llx+%lluM heap %lluM",
+	nvrtx_stage_note("layout ok vram %lluM wpr2 %llx+%lluM heap %lluM",
 	    (unsigned long long)(gpu->layout.vram_size >> 20),
 	    (unsigned long long)gpu->layout.region,
 	    (unsigned long long)(gpu->layout.region_size >> 20),
@@ -456,7 +456,7 @@ nvrtx_gsp_start(
 		error = nvrtx_node_start(gpu);
 		if (error == 0) {
 			gpu->resident = 1;
-			nvrtx_stage_mark("gpu-device: the GSP stays up until power-off");
+			nvrtx_stage_note("gpu-device: the GSP stays up until power-off");
 			return 0;
 		}
 	}
@@ -465,7 +465,7 @@ nvrtx_gsp_start(
 	 * Says where the boot ends; the end keeps a console's GSP up, or runs
 	 * display's and channel-stop's stops and unload.
 	 */
-	nvrtx_stage_mark("display done; this revision ends at gpu-device");
+	nvrtx_stage_note("display done; this revision ends at gpu-device");
 	gsp_end(gpu);
 
 	/* Succeeded: the boot stopped where this revision ends. */
@@ -493,7 +493,7 @@ nvrtx_gsp_shutdown(
 		return 0;
 
 	/* Stops the firmware and tears the region down; a failure is reported and the reset follows anyway. */
-	nvrtx_stage_mark("unload shutdown begin: stopping the GSP before the reset");
+	nvrtx_stage_note("unload shutdown begin: stopping the GSP before the reset");
 	error = gsp_teardown(gpu);
 	if (error != 0) {
 		nvrtx_stage_mark("unload shutdown fail (%d); the reset follows anyway", error);
@@ -501,7 +501,7 @@ nvrtx_gsp_shutdown(
 	}
 
 	/* Succeeded: the GPU is as the firmware left it, as far as the driver can put it. */
-	nvrtx_stage_mark("unload shutdown ok: the GSP is stopped");
+	nvrtx_stage_note("unload shutdown ok: the GSP is stopped");
 	return 0;
 }
 
@@ -673,7 +673,7 @@ gsp_load_files(
 	}
 
 	/* Succeeded: the small files are read. */
-	nvrtx_stage_mark("layout files: booters %zu/%zu bytes, bootloader %zu bytes",
+	nvrtx_stage_note("layout files: booters %zu/%zu bytes, bootloader %zu bytes",
 	    gpu->booter_load.size,
 	    gpu->booter_unload.size,
 	    gpu->bootloader_file.size);
@@ -718,7 +718,7 @@ gsp_prepare_image(
 		return error;
 
 	/* Succeeded: the booter can find every page of the image. */
-	nvrtx_stage_mark("layout image: %zu bytes in %zu chunks, signature %zu bytes",
+	nvrtx_stage_note("layout image: %zu bytes in %zu chunks, signature %zu bytes",
 	    memory->image_size,
 	    memory->image.chunk_count,
 	    memory->signature_size);
@@ -976,7 +976,7 @@ gsp_prepare_fwsec(
 		return error;
 
 	/* Succeeded: both programs are ready. */
-	nvrtx_stage_mark("layout vbios %zu bytes, fwsec v%u %u bytes",
+	nvrtx_stage_note("layout vbios %zu bytes, fwsec v%u %u bytes",
 	    gpu->vbios_size,
 	    (unsigned)gpu->fwsec.version,
 	    (unsigned)gpu->fwsec.program_size);
@@ -1012,7 +1012,7 @@ gsp_prepare_falcons(
 		gpu->sec2_falcon.base = NVRTX_FALCON_SEC2_BASE;
 		gpu->sec2_falcon.pmc_mask = 0U;
 		gpu->sec2_falcon.style = style;
-		nvrtx_stage_mark("layout falcons: boot ROM loading (%s)", gpu->identity.chip.profile->name);
+		nvrtx_stage_note("layout falcons: boot ROM loading (%s)", gpu->identity.chip.profile->name);
 		return 0;
 	}
 
@@ -1031,7 +1031,7 @@ gsp_prepare_falcons(
 	gpu->sec2_falcon.style = style;
 
 	/* Succeeded: both falcons are known. */
-	nvrtx_stage_mark("layout falcons: SEC2 reset bit %u", (unsigned)bit);
+	nvrtx_stage_note("layout falcons: SEC2 reset bit %u", (unsigned)bit);
 	return 0;
 }
 
@@ -1051,14 +1051,14 @@ gsp_devinit_wait(
 	uint32_t progress;
 
 	/* Polls both registers until devinit is complete or the time is spent. */
-	nvrtx_stage_mark("devinit begin: devinit");
+	nvrtx_stage_note("devinit begin: devinit");
 	start = nvrtx_now_us();
 	for (;;) {
 		level = nvrtx_rd32(gpu, NVRTX_REG_DEVINIT_LEVEL);
 		progress = nvrtx_rd32(gpu, NVRTX_REG_DEVINIT_PROGRESS);
 		waited = nvrtx_now_us() - start;
 		if ((level & 0x1U) != 0U && (progress & 0xffU) == NVRTX_DEVINIT_COMPLETED) {
-			nvrtx_stage_mark("devinit ok after %u ms", (unsigned)(waited / 1000U));
+			nvrtx_stage_note("devinit ok after %u ms", (unsigned)(waited / 1000U));
 			return 0;
 		}
 
@@ -1104,7 +1104,7 @@ gsp_region_set(
 
 	/* Runs FWSEC-FRTS; from here on the end of the boot reports or tears down the region. */
 	gpu->region_written = 1;
-	nvrtx_stage_mark("frts begin: FWSEC-FRTS at %llx", (unsigned long long)gpu->layout.frts);
+	nvrtx_stage_note("frts begin: FWSEC-FRTS at %llx", (unsigned long long)gpu->layout.frts);
 	error = nvrtx_fwsec_run(gpu, &gpu->memory.fwsec_frts);
 	if (error == ETIMEDOUT) {
 		gsp_hold(gpu, NVRTX_GSP_HOLD_FWSEC, "frts fail: FWSEC did not halt");
@@ -1122,7 +1122,7 @@ gsp_region_set(
 
 	/* The region is set up. */
 	gpu->state = NVRTX_GSP_REGION_SET;
-	nvrtx_stage_mark("frts ok: region %08x-%08x", (unsigned)low, (unsigned)high);
+	nvrtx_stage_note("frts ok: region %08x-%08x", (unsigned)low, (unsigned)high);
 
 	/* A test run gives up here as if FWSEC had not halted. */
 	fail = nvrtx_stage_fail_wanted("frts");
@@ -1154,7 +1154,7 @@ gsp_end(
 	    gpu->console.mapped != 0 &&
 	    gpu->state == NVRTX_GSP_RUNNING) {
 		gpu->resident = 1;
-		nvrtx_stage_mark("display: the GSP stays up to keep the console");
+		nvrtx_stage_note("display: the GSP stays up to keep the console");
 		return;
 	}
 
@@ -1397,15 +1397,15 @@ gsp_boot_riscv(
 	bool fail;
 	int error;
 
-	nvrtx_stage_mark("booter begin: booter_load");
+	nvrtx_stage_note("booter begin: booter_load");
 
 	/* Shows where the memory the firmware writes is, for a dump from outside the machine. */
-	nvrtx_stage_mark("booter memory: libos %llx rmargs %llx queues %llx+%x",
+	nvrtx_stage_note("booter memory: libos %llx rmargs %llx queues %llx+%x",
 	    (unsigned long long)gpu->memory.libos.dma.device_address,
 	    (unsigned long long)gpu->memory.rmargs.dma.device_address,
 	    (unsigned long long)gpu->memory.queues.dma.device_address,
 	    (unsigned)NVRTX_QUEUE_SHARED_BYTES);
-	nvrtx_stage_mark("booter memory: logs %llx %llx %llx, %x bytes each",
+	nvrtx_stage_note("booter memory: logs %llx %llx %llx, %x bytes each",
 	    (unsigned long long)gpu->memory.logs[0].dma.device_address,
 	    (unsigned long long)gpu->memory.logs[1].dma.device_address,
 	    (unsigned long long)gpu->memory.logs[2].dma.device_address,
@@ -1464,7 +1464,7 @@ gsp_boot_riscv(
 
 	/* Succeeded: the GSP firmware runs; from here the end of the boot must stop it. */
 	gpu->state = NVRTX_GSP_RUNNING;
-	nvrtx_stage_mark("booter ok: RISC-V running");
+	nvrtx_stage_note("booter ok: RISC-V running");
 	return 0;
 }
 
@@ -1496,7 +1496,7 @@ gsp_init_done(
 	int error;
 
 	/* Waits for the event up to each point in turn, showing the progress at each. */
-	nvrtx_stage_mark("gsp-init begin: waiting for init done");
+	nvrtx_stage_note("gsp-init begin: waiting for init done");
 	start = nvrtx_now_us();
 
 	/* A test run gives the init up 200 ms in, as if the event had not come. */
@@ -1537,7 +1537,7 @@ gsp_init_done(
 	}
 
 	/* Succeeded: the firmware is up. */
-	nvrtx_stage_mark("gsp-init ok: GSP-RM is up after %u ms", (unsigned)(elapsed / 1000U));
+	nvrtx_stage_note("gsp-init ok: GSP-RM is up after %u ms", (unsigned)(elapsed / 1000U));
 	return 0;
 }
 
@@ -1561,7 +1561,7 @@ gsp_progress(
 	 * status queue's header (its size is zero until the firmware writes it)
 	 * and write pointer are the firmware's.
 	 */
-	nvrtx_stage_mark("gsp-init %u ms: cmd put %u got %u; msg size %x put %u got %u",
+	nvrtx_stage_note("gsp-init %u ms: cmd put %u got %u; msg size %x put %u got %u",
 	    (unsigned)milliseconds,
 	    (unsigned)gsp_queue_word(gpu, NVRTX_QUEUE_COMMAND_AT + NVRTX_QHDR_WRITE_AT),
 	    (unsigned)gsp_queue_word(gpu, NVRTX_QUEUE_STATUS_AT + NVRTX_QHDR_READ_AT),
@@ -1570,7 +1570,7 @@ gsp_progress(
 	    (unsigned)gsp_queue_word(gpu, NVRTX_QUEUE_COMMAND_AT + NVRTX_QHDR_READ_AT));
 
 	/* The firmware's registers; a mark line holds 79 columns, so each group has its own. */
-	nvrtx_stage_mark("gsp-init %u ms: mbox %08x %08x riscv %08x boot %08x",
+	nvrtx_stage_note("gsp-init %u ms: mbox %08x %08x riscv %08x boot %08x",
 	    (unsigned)milliseconds,
 	    (unsigned)nvrtx_rd32(gpu, GSP_REG_MAILBOX0),
 	    (unsigned)nvrtx_rd32(gpu, GSP_REG_MAILBOX1),
@@ -1578,7 +1578,7 @@ gsp_progress(
 	    (unsigned)nvrtx_rd32(gpu, GSP_REG_BOOT_SCRATCH));
 
 	/* The three logs' put pointers: how many words the firmware has written in each. */
-	nvrtx_stage_mark("gsp-init %u ms: log put %llx %llx %llx",
+	nvrtx_stage_note("gsp-init %u ms: log put %llx %llx %llx",
 	    (unsigned)milliseconds,
 	    (unsigned long long)gsp_log_put(gpu, 0U),
 	    (unsigned long long)gsp_log_put(gpu, 1U),
@@ -1636,7 +1636,7 @@ gsp_stop(
 	int error;
 
 	/* Asks the firmware to unload and waits for its reply; a lost reply still goes on to the halt check. */
-	nvrtx_stage_mark("unload begin: unload");
+	nvrtx_stage_note("unload begin: unload");
 	nvrtx_unload_args(args);
 	error = nvrtx_rpc_send(gpu, NVRTX_CALL_UNLOAD, args, sizeof(args), 1, &sequence);
 	if (error == 0)
@@ -1678,7 +1678,7 @@ gsp_static_info(
 	int error;
 
 	/* Sends a zeroed record of the information's size and waits for it to come back filled. */
-	nvrtx_stage_mark("static-info begin: static info");
+	nvrtx_stage_note("static-info begin: static info");
 	kern_memset(gpu->reply, 0, NVRTX_STATIC_INFO_BYTES);
 	error = nvrtx_rpc_send(gpu, NVRTX_CALL_STATIC_INFO, gpu->reply, NVRTX_STATIC_INFO_BYTES, 1, &sequence);
 	if (error != 0)
@@ -1719,10 +1719,10 @@ gsp_static_info(
 	name[index] = '\0';
 
 	/* Succeeded: the firmware knows the GPU. */
-	nvrtx_stage_mark("static-info static: %s vram %lluM uefi %u", name,
+	nvrtx_stage_note("static-info static: %s vram %lluM uefi %u", name,
 	    (unsigned long long)(nvrtx_get64(gpu->reply, NVRTX_STATIC_FB_LENGTH_AT) >> 20),
 	    (unsigned)gpu->reply[NVRTX_STATIC_UEFI_AT]);
-	nvrtx_stage_mark("static-info static: bar1 root %llx bar2 root %llx",
+	nvrtx_stage_note("static-info static: bar1 root %llx bar2 root %llx",
 	    (unsigned long long)nvrtx_get64(gpu->reply, NVRTX_STATIC_BAR1_ROOT_AT),
 	    (unsigned long long)nvrtx_get64(gpu->reply, NVRTX_STATIC_BAR2_ROOT_AT));
 	return 0;
@@ -1758,6 +1758,6 @@ gsp_objects(
 		return error;
 
 	/* Succeeded: the driver has its client, device and subdevice. */
-	nvrtx_stage_mark("static-info ok: client, device and subdevice");
+	nvrtx_stage_note("static-info ok: client, device and subdevice");
 	return 0;
 }

@@ -147,7 +147,7 @@ amdrdna_vk_node_bind(
 
 	/* The vertex programs run as primitive shaders unless the boot line asks for the legacy stage. */
 	node->vk_geometry = amdrdna_parameter_number("amdrdna.vk.ngg", VK_NODE_GEOMETRY_DEFAULT);
-	amdrdna_mark("vk: vertex programs run as %s", node->vk_geometry != 0U ? "primitive shaders" : "legacy vertex programs");
+	amdrdna_note("vk: vertex programs run as %s", node->vk_geometry != 0U ? "primitive shaders" : "legacy vertex programs");
 
 	/* Timed only when the boot line asks for it. */
 	period_ms = amdrdna_parameter_number("amdrdna.vk.timing", 0U);
@@ -326,7 +326,7 @@ amdrdna_a9_draw(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A9 begin");
+	amdrdna_note("A9 begin");
 	node = device->node;
 
 	/* The device registered by stage A5s, a renderer. */
@@ -377,7 +377,7 @@ amdrdna_a9_draw(
 	}
 
 	/* Marks the result. */
-	amdrdna_mark("A9 ok draw pixels=%u copy=%u quads=%u words=%u renderer bound",
+	amdrdna_note("A9 ok draw pixels=%u copy=%u quads=%u words=%u renderer bound",
 	    (unsigned)trial.drawn, (unsigned)trial.copied, (unsigned)trial.quads, (unsigned)trial.words);
 
 	/* Succeeded: the executor draws on the GPU. */
