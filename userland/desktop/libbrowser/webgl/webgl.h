@@ -163,6 +163,9 @@ void webgl_context_report(struct webgl_context *context, webgl_report *report, v
  * the state as it was.
  */
 GLenum webgl_get_error(struct webgl_context *context);
+
+/* Records INVALID_VALUE for a name with a zero character, which no call here can take: function is the WebGL name the page called. */
+void webgl_refuse_name(struct webgl_context *context, const char *function);
 void webgl_get_parameter(struct webgl_context *context, GLenum parameter, struct webgl_value *value);
 int webgl_is_enabled(struct webgl_context *context, GLenum capability);
 void webgl_clear(struct webgl_context *context, GLbitfield mask);
