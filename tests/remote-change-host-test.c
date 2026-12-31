@@ -308,7 +308,7 @@ static int spy_look(void *server, struct rf_call *call, const char *path, int fo
 static void slow_change(struct world *world, struct content *content, unsigned char **bytes, size_t *size);
 static void held_begin(struct world *world, struct rf_change **change, int *descriptor);
 static void *writer_main(void *argument);
-static int sweep_point(int op, unsigned nth, int mode, int error, int persist, int synced, int other);
+static int sweep_point(int op, unsigned nth, int mode, int error, int persist, int synced, int other, int grows);
 static void sweep_ask(struct world *world);
 static void on_stored(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
 static void on_ended(void *context, uint64_t node);
@@ -3226,9 +3226,9 @@ sweep_ask(
 }
 
 /*
- * One point of the sweep: a change of three units and a shrink, with the
- * fault at the nth call of op.  synced: it is also synced while it is written,
- * twice.  other 1: another client puts its file at the name when the fault
+ * One point of the sweep: a change of three units and a shrink, or (grows) one
+ * that only adds three units to five, with the fault at the nth call of op.
+ * synced: it is also synced while it is written, twice.  other 1: another client puts its file at the name when the fault
  * fires; other 2: it writes into the file once the change is blocked.  Returns
  * 0 when the op was never called that often.
  */
@@ -3286,7 +3286,8 @@ sweep_point(
 	int error,
 	int persist,
 	int synced,
-	int other)
+	int other,
+	int grows)
 {
 	struct world world;
 	struct content content;
@@ -3314,7 +3315,10 @@ sweep_point(
 	server_put(&world, "a.txt", 5U * UNIT, 1);
 	content_open(&world, "a.txt", &content);
 	content_begin(&world, &content);
-	content_write(&content, 10, 100, 2);
+	if (grows != 0)
+		content_write(&content, 5U * UNIT, UNIT, 2);
+	else
+		content_write(&content, 10, 100, 2);
 	spy_plan(op, nth, mode, error, persist);
 	(void)pthread_mutex_lock(&spy.lock);
 	spy.replace_at_fault = other == 1;
@@ -3324,8 +3328,12 @@ sweep_point(
 		rf_changes_sync(world.changes, content.change, result_done, &first);
 		CHECK(result_wait(&first, LONG_MS) != -1);
 	}
-	content_write(&content, 2U * UNIT + 10U, 100, 2);
-	CHECK(ftruncate(content.descriptor, (off_t)(3U * UNIT + 40000U)) == 0);
+	if (grows != 0) {
+		content_write(&content, 6U * UNIT, 2U * UNIT, 2);
+	} else {
+		content_write(&content, 2U * UNIT + 10U, 100, 2);
+		CHECK(ftruncate(content.descriptor, (off_t)(3U * UNIT + 40000U)) == 0);
+	}
 	if (synced != 0) {
 		result_open(&second);
 		rf_changes_sync(world.changes, content.change, result_done, &second);
@@ -3395,6 +3403,14 @@ sweep_point(
 		if (single != 0)
 			CHECK(reached == 0);
 	}
+	/*
+	 * A server without room has the file as it was or as it was synced or
+	 * released, never a part of what it grew by.
+	 */
+	if (grows != 0 && persist != 0 && error == ENOSPC) {
+		CHECK(server_is(&world, "a.txt", bytes, 5U * UNIT) || server_is(&world, "a.txt", bytes, 6U * UNIT) ||
+		      server_is(&world, "a.txt", bytes, size));
+	}
 	/* A short silence stops nothing: all of it arrives. */
 	if (mode == SPY_STALL) {
 		CHECK(wait_ended(&world, 1, LONG_MS));
@@ -3404,7 +3420,7 @@ sweep_point(
 	}
 	stall_end();
 	if (test_failures != before)
-		fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d synced %d other %d\n", op, nth, mode, error, persist, synced, other);
+		fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d synced %d other %d grows %d\n", op, nth, mode, error, persist, synced, other, grows);
 
 	free(bytes);
 	content_close(&content);
@@ -4512,11 +4528,19 @@ test_sweep(void)
 					/* Another client's writing is tried with the single faults. */
 					for (other = 0; other < (persist ? 1 : 3); other++) {
 						for (nth = 1; nth <= 12U; nth++) {
-							reached = sweep_point(ops[op], nth, mode, error, persist, synced, other);
+							reached = sweep_point(ops[op], nth, mode, error, persist, synced, other, 0);
 							if (reached == 0)
 								break;
 							points++;
 						}
+					}
+
+					/* The growing file, without another client. */
+					for (nth = 1; nth <= 12U; nth++) {
+						reached = sweep_point(ops[op], nth, mode, error, persist, synced, 0, 1);
+						if (reached == 0)
+							break;
+						points++;
 					}
 				}
 			}
@@ -4525,7 +4549,13 @@ test_sweep(void)
 	/* The server falls silent for a short while in each write. */
 	for (synced = 0; synced < 2; synced++) {
 		for (nth = 1; nth <= 12U; nth++) {
-			reached = sweep_point(SPY_WRITE, nth, SPY_STALL, 0, 0, synced, 0);
+			reached = sweep_point(SPY_WRITE, nth, SPY_STALL, 0, 0, synced, 0, 0);
+			if (reached == 0)
+				break;
+			points++;
+		}
+		for (nth = 1; nth <= 12U; nth++) {
+			reached = sweep_point(SPY_WRITE, nth, SPY_STALL, 0, 0, synced, 0, 1);
 			if (reached == 0)
 				break;
 			points++;
