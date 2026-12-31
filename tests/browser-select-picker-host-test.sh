@@ -788,14 +788,20 @@ expect('up-highlight', active is not None, active)
 if active:
     expect('up-above', active[3] < 550, active)
 
-# Groups: a highlighted row indented in its group, a grey disabled label above it.
+# Groups: a highlighted row indented in its group, a grey disabled label above it:
+# two rows above, with the group's label between.  The exact grey is looked for in
+# that row only, since a smoothed edge of black letters elsewhere can be the same.
 image = load('groups')
 active = box(image, ACTIVE)
 grey = box(image, GREY)
 expect('groups-highlight', active is not None, active)
 expect('groups-disabled-grey', grey is not None, grey)
-if active and grey:
-    expect('groups-order', grey[3] < active[1], 'grey=%s active=%s' % (grey, active))
+if active:
+    width, height, at = image
+    row = active[3] - active[1] + 1
+    band = [(x, y) for y in range(active[1] - 2 * row, active[1] - row) for x in range(width)
+        if at(x, y) == GREY]
+    expect('groups-order', len(band) > 0, 'grey-in-row=%d active=%s' % (len(band), active))
 
 sys.exit(1 if failed else 0)
 PY
