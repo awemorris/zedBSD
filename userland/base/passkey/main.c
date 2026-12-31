@@ -65,6 +65,11 @@
 /* The largest /etc/passkey, read and written whole. */
 #define PASSKEY_FILE_MAX	65536U
 
+/* What PIN an account has, as enrolled tells it: none, a hash in /etc/passkey, or a Secure PIN of the security chip. */
+#define PASSKEY_PIN_NONE	0
+#define PASSKEY_PIN_HASH	1
+#define PASSKEY_PIN_SECURE	3
+
 /* What an options line's change sets: the key's PIN and touch (set-options), or the sign-in methods (set-methods, WS200). */
 #define PASSKEY_CHANGE_KEY	1
 #define PASSKEY_CHANGE_METHODS	2
@@ -82,6 +87,7 @@ static int passkey_account(const char *name, struct passwd *account, char *buffe
 static enum account_kind passkey_shadow_kind(const char *name, uid_t uid);
 static int passkey_usable(const char *name, uid_t uid);
 static int passkey_file(char *text, size_t capacity, size_t *length, int need_private);
+static int passkey_pin_kind(const char *text, size_t length, const char *name, uid_t uid);
 static int passkey_auth_pin(const char *name, uid_t uid, char *pin);
 static int passkey_auth_recovery(const char *name, uid_t uid, char *code);
 static int passkey_styles(const char *name, uid_t uid, int enrolled);
@@ -470,6 +476,33 @@ passkey_file(
 	return 0;
 }
 
+/*
+ * Tells what PIN an account has: a pin line's hash, or else a tpm line's
+ * Secure PIN.  The pin line alone counts when both are there.
+ */
+static int
+passkey_pin_kind(
+	const char *text,
+	size_t length,
+	const char *name,
+	uid_t uid)
+{
+	int lines;
+
+	/* A hashed PIN. */
+	lines = passkey_record_count(text, length, name, uid, "pin");
+	if (lines > 0)
+		return PASSKEY_PIN_HASH;
+
+	/* A Secure PIN. */
+	lines = passkey_record_count(text, length, name, uid, "tpm");
+	if (lines > 0)
+		return PASSKEY_PIN_SECURE;
+
+	/* None. */
+	return PASSKEY_PIN_NONE;
+}
+
 /* Checks a PIN against the account's line. */
 static int
 passkey_auth_pin(
@@ -631,21 +664,22 @@ passkey_styles(
 	char extra[PASSKEY_REQUEST_MAX];
 	char styles[PASSKEY_METHODS_MAX];
 	enum account_kind kind;
+	const char *secure;
 	size_t length;
 	unsigned methods;
 	unsigned effective;
-	int pins;
+	int pin_kind;
 	int keys;
 	int usable;
 	int has_password;
 	int error;
 
 	/* What the file holds for the account (none when it cannot be read as it must be). */
-	pins = 0;
+	pin_kind = PASSKEY_PIN_NONE;
 	keys = 0;
 	error = passkey_file(text, sizeof(text), &length, 1);
 	if (error == 0) {
-		pins = passkey_record_count(text, length, name, uid, "pin");
+		pin_kind = passkey_pin_kind(text, length, name, uid);
 		keys = passkey_record_count(text, length, name, uid, "fido2");
 	}
 
@@ -666,9 +700,14 @@ passkey_styles(
 
 	/* styles: those of the methods set up and turned on, the PIN and the keys only when usable. */
 	if (!enrolled) {
-		effective = passkey_methods_effective(methods, has_password, usable && pins > 0, usable && keys > 0);
+		effective = passkey_methods_effective(methods, has_password, usable && pin_kind != PASSKEY_PIN_NONE, usable && keys > 0);
 		passkey_methods_text(effective, styles, sizeof(styles));
-		snprintf(extra, sizeof(extra), "styles=%s", styles);
+
+		/* A Secure PIN is told before styles=, which a reader takes to the line's end. */
+		secure = "";
+		if (pin_kind == PASSKEY_PIN_SECURE)
+			secure = "secure-pin=1 ";
+		snprintf(extra, sizeof(extra), "%sstyles=%s", secure, styles);
 		return passkey_ok(uid, extra);
 	}
 
@@ -677,7 +716,7 @@ passkey_styles(
 	 * (ws199-p001), the methods turned on as bits (WS200), then each key's
 	 * reference and label (ws172-p003).
 	 */
-	snprintf(extra, sizeof(extra), "pin=%d fido2=%d key-pin=%d key-touch=%d methods=%u", pins > 0, keys, options.key_pin, options.key_touch,
+	snprintf(extra, sizeof(extra), "pin=%d fido2=%d key-pin=%d key-touch=%d methods=%u", pin_kind, keys, options.key_pin, options.key_touch,
 	    methods);
 	if (error == 0)
 		passkey_keys_listed(text, length, name, uid, extra, sizeof(extra));
@@ -1093,7 +1132,7 @@ passkey_method_off(
 	size_t length;
 	unsigned methods;
 	unsigned effective;
-	int pins;
+	int pin_kind;
 	int keys;
 	int has_password;
 	int error;
@@ -1105,13 +1144,13 @@ passkey_method_off(
 	passkey_options_default(&options);
 	(void)passkey_options_read(text, length, name, uid, &options);
 	methods = passkey_options_methods(&options);
-	pins = passkey_record_count(text, length, name, uid, "pin");
+	pin_kind = passkey_pin_kind(text, length, name, uid);
 	keys = passkey_record_count(text, length, name, uid, "fido2");
 	kind = passkey_shadow_kind(name, uid);
 	has_password = 1;
 	if (kind == ACCOUNT_KIND_PASSKEY)
 		has_password = 0;
-	effective = passkey_methods_effective(methods, has_password, pins > 0, keys > 0);
+	effective = passkey_methods_effective(methods, has_password, pin_kind != PASSKEY_PIN_NONE, keys > 0);
 
 	/* Among the methods, or taken in their stead. */
 	if ((methods & method) != 0U)
