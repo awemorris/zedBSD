@@ -75,11 +75,15 @@
 /* The message of the SecurityError for touching a window of another origin. */
 #define REMOTE_BLOCKED		"Blocked a frame from accessing a cross-origin frame."
 
+/* What the sender's console says of a message a window of another view had no room for. */
+#define REMOTE_DROPPED		"A message to another window was dropped: too many are waiting there."
+
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_opener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -160,7 +164,9 @@ static const char remote_source_head[] =
 	"  'use strict';\n"
 	"  var blocked = native.blocked, push = B.ArrayPush, indexOf = B.ArrayIndexOf;\n"
 	"  function fail(what) { return new B.DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
-	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
+	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, OPENER = 5, known = {__proto__: null};\n"
+	"  // The windows of other views, whose numbers count apart from those of frames.\n"
+	"  var openers = {__proto__: null};\n"
 	"  var brand = native.brand, NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
 	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14, WEBASSEMBLY = 24;\n"
 	"  var KEPT = {__proto__: null, ImageBitmap: true, OffscreenCanvas: true, CryptoKey: true,\n"
@@ -177,7 +183,8 @@ static const char remote_source_head[] =
 	"    if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
 	"  }\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
-	"  function write(value, transfer, source, what, keep) {\n"
+	"  // apart: the message goes to the window of another view, which takes no message port.\n"
+	"  function write(value, transfer, source, what, keep, apart) {\n"
 	"    if (keep) held.length = 0;\n"
 	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, moving = false, placed = [], i, t, kind, name;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
@@ -194,6 +201,7 @@ static const char remote_source_head[] =
 	"      t = list[i];\n"
 	"      kind = native.portKind(t);\n"
 	"      if (kind !== 0) {\n"
+	"        if (apart) throw new B.DOMException(pre + 'Message port at index ' + i + ' cannot be sent to this window.', 'DataCloneError');\n"
 	"        if (t === source) throw new B.DOMException(pre + 'Port at index ' + i + ' contains the source port.', 'DataCloneError');\n"
 	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Message port at index ' + i + ' is a duplicate of an earlier port.', 'DataCloneError');\n"
 	"        if (kind === 2) throw new B.DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
@@ -202,7 +210,10 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      name = native.platform(t);\n"
 	"      if (name === 'ImageBitmap') moving = true;\n"
-	"      if (name === 'OffscreenCanvas' && native.canvasPlaced(t) !== 0) { moving = true; push(placed, t); }\n"
+	"      if (name === 'OffscreenCanvas' && native.canvasPlaced(t) !== 0) {\n"
+	"        if (apart) throw new B.DOMException(pre + 'Value at index ' + i + ' cannot be sent to this window.', 'DataCloneError');\n"
+	"        moving = true; push(placed, t);\n"
+	"      }\n"
 	"      if (keep && KEPT[name] && name !== 'ImageBitmap' && indexOf(placed, t) < 0) {\n"
 	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier value.', 'DataCloneError');\n"
 	"        kept = true;\n"
@@ -545,10 +556,21 @@ static const char remote_source_tail[] =
 	"  function index(k) { var n; if (typeof k !== 'string') return -1; n = +k >>> 0; return '' + n === k ? n : -1; }\n"
 	"  // The proxy of the window of another agent a number names: made once, from the proxy its relation goes through.\n"
 	"  function windowOf(n, from) { var p = known[n]; if (p === undefined) { p = make(WINDOW, n, from); known[n] = p; } return p; }\n"
-	"  function lookup(n, via) { return windowOf(n, via === TOP ? g.top : native.parent()); }\n"
+	"  function lookup(n, via) {\n"
+	"    var p;\n"
+	"    if (via === OPENER) {\n"
+	"      p = openers[n];\n"
+	"      if (p === undefined) { p = make(OPENER, n, null); openers[n] = p; }\n"
+	"      return p;\n"
+	"    }\n"
+	"    return windowOf(n, via === TOP ? g.top : native.parent());\n"
+	"  }\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
-	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
+	"    function closed() {\n"
+	"      if (kind === OPENER) return native.opener(0, frame);\n"
+	"      return native.info(kind, frame, 0) !== 0;\n"
+	"    }\n"
 	"    function nth(i) {\n"
 	"      var r;\n"
 	"      if (kind !== PARENT && kind !== TOP) return undefined;\n"
@@ -559,7 +581,7 @@ static const char remote_source_tail[] =
 	"      return windowOf(r, proxy);\n"
 	"    }\n"
 	"    function go(url, replacing, what) {\n"
-	"      if (kind === WINDOW) throw blocked();\n"
+	"      if (kind === WINDOW || kind === OPENER) throw blocked();\n"
 	"      // One string, read once: the refusal judges the place the navigation goes to.\n"
 	"      var place = B.String(url), refusal = native.navigationRefusal(kind, place);\n"
 	"      if (refusal) {\n"
@@ -570,6 +592,7 @@ static const char remote_source_tail[] =
 	"      native.navigate(kind, frame, place, replacing);\n"
 	"    }\n"
 	"    function relative(k) {\n"
+	"      if (kind === OPENER) return proxy;\n"
 	"      if (kind === CHILD) return k === 'top' ? owner.top : owner;\n"
 	"      if (kind === WINDOW) return k === 'top' ? g.top : owner;\n"
 	"      return g.top;\n"
@@ -614,8 +637,8 @@ static const char remote_source_tail[] =
 	"        if (k === 'window' || k === 'self' || k === 'frames') return proxy;\n"
 	"        if (k === 'postMessage') return post;\n"
 	"        if (k === 'closed') return closed();\n"
-	"        if (k === 'length') return native.info(kind, frame, 1);\n"
-	"        if (k === 'location') return location;\n"
+	"        if (k === 'length') return kind === OPENER ? 0 : native.info(kind, frame, 1);\n"
+	"        if (k === 'location') { if (kind === OPENER) throw blocked(); return location; }\n"
 	"        if (k === 'parent' || k === 'top') return relative(k);\n"
 	"        if (k === 'opener') return null;\n"
 	"        if (k === 'focus' || k === 'blur' || k === 'close') return noop;\n"
@@ -1012,6 +1035,33 @@ bind_remote_lookup(
 }
 
 /*
+ * Gives the object by which a top-level window sees the top-level window of
+ * another view a number of the registry names: the same one each time, made by
+ * the window's prelude (null for the number 0).  Reports 0, or a fatal error.
+ */
+int
+bind_opener_proxy(
+	struct bind_window *window,
+	uint64_t number,
+	vm_value *value)
+{
+	int status;
+
+	/* No window has the number 0. */
+	*value = VM_VALUE_NULL;
+	if (number == 0U)
+		return 0;
+
+	/* The prelude keeps the one it made of each number. */
+	status = bind_remote_lookup(window, number, BIND_REMOTE_OPENER, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the window as this one sees it. */
+	return 0;
+}
+
+/*
  * Delivers a message from a window of another agent to a window (a task
  * of the window's thread): unless the window's origin is not the one the
  * message may go to, its value is read from the tape into the window's
@@ -1019,7 +1069,7 @@ bind_remote_lookup(
  * the source and the message ports it carries is dispatched at the window.  The source is the proxy of
  * the sender as the window sees it (struct bind_remote_source): its parent's
  * or its top's, the frame an iframe element of its agent shows, a window of
- * another agent its number names, or null.  Reports 0 (a message that may not go there, or whose
+ * another agent its number names, a window of another view, or null.  Reports 0 (a message that may not go there, or whose
  * value could not be read, is dropped), or a fatal error.
  */
 int
@@ -1109,6 +1159,10 @@ bind_remote_deliver(
 		break;
 	case BIND_REMOTE_NOBODY:
 		status = 0;
+		break;
+	case BIND_REMOTE_OPENER:
+		/* The sender's proxy whether or not it is still there, so that an answer sent before it closed names it. */
+		status = bind_opener_proxy(window, from->number, &source);
 		break;
 	default:
 		status = bind_remote_relative(window, from->kind, &source);
@@ -1887,6 +1941,7 @@ bind_remote_ready(
 		{ "navigationEntry", 1, bind_navigation_entry },
 		{ "navigationRefusal", 2, bind_navigation_refusal },
 		{ "info", 3, remote_info },
+		{ "opener", 2, remote_opener },
 		{ "frameAt", 3, remote_frame_at },
 		{ "self", 1, remote_self },
 		{ "parent", 0, remote_parent },
@@ -2034,7 +2089,8 @@ remote_set(
 /*
  * post(kind, frame, message, transfer, targetOrigin): a message given to the embedder.  The sender is the window whose
  * script posts (HTML's incumbent), which may be another window than the proxy's of the same agent: the message is
- * written by its prelude, in its realm, and its origin is the message's.
+ * written by its prelude, in its realm, and its origin is the message's.  A message to the window of another view
+ * carries no port, and one the embedder has no room for (ENOBUFS) is dropped with a line in the sender's console.
  */
 static int
 remote_post(
@@ -2047,7 +2103,9 @@ remote_post(
 	struct bind_window *window;
 	struct bind_window *sender;
 	struct bind_tape tape;
-	vm_value pass[2];
+	vm_value pass[6];
+	unsigned passed;
+	unsigned slot;
 	struct wb_buffer target;
 	struct wb_buffer origin;
 	double kind;
@@ -2069,15 +2127,23 @@ remote_post(
 		return status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	pass[0] = VM_VALUE_UNDEFINED;
-	pass[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, pass, 2U);
+	for (slot = 0; slot < 6U; slot++)
+		pass[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pass, 6U);
 
 	/* The message and its transfer list written by the sender's prelude (its transfer list let go even when nothing is sent). */
 	pass[0] = js_argument(args, count, 2);
 	pass[1] = js_argument(args, count, 3);
+	passed = 2;
+
+	/* For the window of another view the writer is told to carry no port (its sixth argument). */
+	if ((int)kind == BIND_REMOTE_OPENER) {
+		pass[5] = VM_VALUE_TRUE;
+		passed = 6;
+	}
+
 	bind_tape_init(&tape);
-	status = bind_remote_write(realm, sender, pass, 2, &tape);
+	status = bind_remote_write(realm, sender, pass, passed, &tape);
 	if (status != 0)
 		return status;
 	if (window->host.remote == NULL || window->detached) {
@@ -2101,6 +2167,12 @@ remote_post(
 	}
 	wb_buffer_release(&target);
 	wb_buffer_release(&origin);
+
+	/* A window of another view with no room for it drops this one message, which its sender's console says. */
+	if (status == ENOBUFS && (int)kind == BIND_REMOTE_OPENER) {
+		bind_console(sender, BIND_CONSOLE_ERROR, REMOTE_DROPPED);
+		status = 0;
+	}
 
 	/* A window gone takes no message: nothing happens. */
 	if (status == ENOENT)
@@ -2253,6 +2325,55 @@ remote_info(
 	if (window->host.remote == NULL || window->detached)
 		return 0;
 	*result = vm_value_int32(window->host.remote->info(window->host.remote_context, (int)kind, (uint64_t)frame, (int)what));
+	return 0;
+}
+
+/* opener(op, number): what the window asks of the top-level window of another view a number names (op, a BIND_OPENER_). */
+static int
+remote_opener(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *sender;
+	uint64_t answer;
+	double op;
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window the script asks through (HTML's incumbent), else the proxy's own. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	sender = bind_window_incumbent(realm);
+	if (sender->detached || sender->document == NULL)
+		sender = window;
+	status = vm_to_number(realm, js_argument(args, count, 0), &op);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 1), &number);
+	if (status != 0)
+		return status;
+
+	/* A window that reaches none sees the other one closed. */
+	*result = VM_VALUE_TRUE;
+	if (window->host.remote == NULL || window->host.remote->opener == NULL || window->detached)
+		return 0;
+
+	/* The embedder's answer. */
+	answer = 0U;
+	status = window->host.remote->opener(window->host.remote_context, sender, (int)op, (uint64_t)number, NULL, &answer);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	if (answer == 0U)
+		*result = VM_VALUE_FALSE;
+
+	/* Succeeded: whether it is closed. */
 	return 0;
 }
 

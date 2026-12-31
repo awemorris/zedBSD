@@ -64,6 +64,7 @@
 #include "view/clipboard.h"
 #include "view/frames.h"
 #include "view/locks.h"
+#include "view/opener.h"
 #include "view/ports.h"
 #include "view/worker.h"
 #include "view/front.h"
@@ -836,6 +837,10 @@ static int remote_navigate_self(struct view_remote *remote, const char *url, int
 static int remote_up_post(struct remote_up *up, const struct bind_post *post);
 static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
+static int remote_opener_post(struct view_remotes *remotes, struct bind_window *from, uint64_t number, struct bind_tape *tape, const char *target_origin, const char *origin);
+static void remote_opener_free(void *payload);
+static size_t remote_tape_weight(const struct bind_tape *tape);
+static int remote_opener_ask(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
 static int remote_authenticator_available(void *context);
 static int remote_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void remote_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -907,7 +912,8 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_history,
 	remote_locks,
 	remote_fullscreen_state,
-	remote_activation
+	remote_activation,
+	remote_opener_ask
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -3485,7 +3491,7 @@ view_remotes_stop(
 	return 0;
 }
 
-/* postMessage of a window of the view's agent to the frame an iframe shows (its proxy's). */
+/* postMessage of a window of the view's agent to the frame an iframe shows (its proxy's), or to the window of another view. */
 static int
 remote_post(
 	void *context,
@@ -3503,8 +3509,14 @@ remote_post(
 	struct page *page;
 	int error;
 
-	/* The entry: the tape is the frame's from now on. */
+	/* A window of another view takes it through the instance's registry. */
 	remotes = view_frames_remotes(context);
+	if (kind == BIND_REMOTE_OPENER) {
+		error = remote_opener_post(remotes, from, frame, tape, target_origin, origin);
+		return error;
+	}
+
+	/* The entry: the tape is the frame's from now on. */
 	memset(&entry, 0, sizeof(entry));
 	entry.kind = REMOTE_ENTRY_MESSAGE;
 	entry.tape = *tape;
@@ -9835,6 +9847,174 @@ remote_strdup(
 	memcpy(copy, text, length);
 	copy[length] = '\0';
 	return copy;
+}
+
+/*
+ * postMessage of a top-level window to the window of another view: the message, which carries no message port, is queued
+ * in that window's row of the registry (the tape is the callee's, released on either outcome).  Reports 0, ENOENT (no
+ * such window for the sender), ENOBUFS (its queue is full) or ENOMEM.
+ */
+static int
+remote_opener_post(
+	struct view_remotes *remotes,
+	struct bind_window *from,
+	uint64_t number,
+	struct bind_tape *tape,
+	const char *target_origin,
+	const char *origin)
+{
+	struct view_openers *openers;
+	struct remote_up *up;
+	struct opener_parcel parcel;
+	uint64_t bytes;
+	int error;
+
+	/* Only the view's own top-level window reaches the windows of other views. */
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL) {
+		bind_tape_release(tape);
+		bind_tape_init(tape);
+		return ENOENT;
+	}
+
+	/* The message, as the queue keeps it: the tape is its own from now on. */
+	up = calloc(1, sizeof(*up));
+	if (up == NULL) {
+		bind_tape_release(tape);
+		bind_tape_init(tape);
+		return ENOMEM;
+	}
+	up->kind = REMOTE_UP_MESSAGE;
+	up->tape = *tape;
+	bind_tape_init(tape);
+
+	/* The sender's origin, and the one the message may go to. */
+	up->origin = remote_strdup(origin, strlen(origin));
+	if (up->origin == NULL) {
+		remote_opener_free(up);
+		return ENOMEM;
+	}
+	up->target_origin = remote_strdup(target_origin, strlen(target_origin));
+	if (up->target_origin == NULL) {
+		remote_opener_free(up);
+		return ENOMEM;
+	}
+
+	/* What the registry counts of it against the window's queue. */
+	bytes = (uint64_t)remote_tape_weight(&up->tape) + (uint64_t)strlen(up->origin) + (uint64_t)strlen(up->target_origin);
+	if (bytes > (uint64_t)SIZE_MAX)
+		bytes = (uint64_t)SIZE_MAX;
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = (size_t)bytes;
+	parcel.payload = up;
+	parcel.release = remote_opener_free;
+
+	/* The registry owns the payload now, whether it takes it or not. */
+	error = opener_post(openers, remotes->frames, number, &parcel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the message is queued for the window. */
+	return 0;
+}
+
+/* Lets go of a parcel's payload, a queued entry with no frame (any thread). */
+static void
+remote_opener_free(
+	void *payload)
+{
+	struct remote_up *up;
+
+	/* Its strings and tape, then the entry. */
+	up = payload;
+	remote_up_free(up);
+	free(up);
+}
+
+/* The bytes a tape holds: its items, their strings, blocks and pictures, at most SIZE_MAX. */
+static size_t
+remote_tape_weight(
+	const struct bind_tape *tape)
+{
+	const struct bind_tape_item *item;
+	uint64_t weight;
+	size_t index;
+
+	/* Each item, and what it holds outside itself. */
+	weight = 0U;
+	for (index = 0; index < tape->items.count; index++) {
+		item = wb_vector_at(&tape->items, index);
+		weight += sizeof(*item);
+		if (item->units != NULL)
+			weight += (uint64_t)item->length * 2U;
+		if (item->type == BIND_TAPE_BYTES && item->bytes != NULL)
+			weight += (uint64_t)item->length;
+		if (item->bitmap != NULL)
+			weight += (uint64_t)item->bitmap->width * (uint64_t)item->bitmap->height * 4U;
+	}
+
+	/* Saturated at the largest size. */
+	if (weight > (uint64_t)SIZE_MAX)
+		return SIZE_MAX;
+
+	/* Succeeded: the bytes. */
+	return (size_t)weight;
+}
+
+/* What a top-level window of the view asks of the window of another view a number names (op, a BIND_OPENER_). */
+static int
+remote_opener_ask(
+	void *context,
+	struct bind_window *from,
+	int op,
+	uint64_t number,
+	struct wb_buffer *text,
+	uint64_t *answer)
+{
+	struct view_remotes *remotes;
+	struct view_openers *openers;
+
+	UNUSED_PARAMETER(text);
+
+	/* Only the view's own top-level window reaches them. */
+	remotes = view_frames_remotes(context);
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL)
+		return ENOENT;
+
+	/* The registry's answer. */
+	if (op != BIND_OPENER_CLOSED)
+		return ENOENT;
+	*answer = (uint64_t)opener_closed(openers, remotes->frames, number);
+
+	/* Succeeded: whether it is closed. */
+	return 0;
+}
+
+/* Runs one parcel of the registry as a task of the page. */
+void
+view_remotes_opener(
+	struct page *page,
+	struct opener_parcel *parcel)
+{
+	struct remote_up *up;
+	struct vm_agent *agent;
+	struct bind_remote_source source;
+
+	/* The task of the page's window. */
+	up = parcel->payload;
+	agent = vm_heap_agent(page->heap);
+	vm_agent_task_begin(agent);
+
+	/* A message, whose source is the sender's window as the registry numbers it (a failure drops this one alone). */
+	if (parcel->kind == OPENER_PARCEL_POST) {
+		memset(&source, 0, sizeof(source));
+		source.kind = BIND_REMOTE_OPENER;
+		source.number = parcel->sender;
+		(void)bind_remote_deliver(page->window, &up->tape, up->origin, up->target_origin, &source);
+	}
+
+	vm_agent_task_end(agent);
 }
 
 /* The registry of locks of the windows of the view's agent: ENOENT before the view is told of. */

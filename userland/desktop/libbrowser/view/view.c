@@ -8603,6 +8603,93 @@ view_opener_settle(
 }
 
 /*
+ * Gives the window registry to a window that may use it: the top-level window
+ * of the page the view shows, or of the published page that runs its first
+ * scripts (being parsed or finishing its style sheets).  A frame's window, a
+ * window gone and a view outside the registry are given none.
+ */
+struct view_openers *
+view_openers_for(
+	struct browser_view *view,
+	const struct bind_window *window)
+{
+	struct page *published;
+
+	/* Only the views of their own threads are in the registry, and only a live top-level window speaks for its view. */
+	if (view == NULL || view->front == NULL)
+		return NULL;
+	if (window->detached || window->document == NULL || window->frame != NULL)
+		return NULL;
+
+	/* The window of the page shown. */
+	if (view->page != NULL && view->page->window == window)
+		return view->instance->openers;
+
+	/* Else that of the published page whose first scripts run (the pointer is compared before the page is read). */
+	published = view->opener_page;
+	if (published == NULL)
+		return NULL;
+	if (published != view->parsing && published != view->finishing)
+		return NULL;
+	if (published->window != window)
+		return NULL;
+
+	/* Succeeded: the published page's window. */
+	return view->instance->openers;
+}
+
+/*
+ * Delivers what the windows of other views queued for the view's window, each
+ * as a task of the page shown, for at most 8 ms or 64 of them a round; the
+ * rest is for the next round, which the view asks for itself.  Nothing is taken
+ * while no page with a window is shown, or while the registry holds delivery
+ * for a page to come.
+ */
+void
+view_opener_deliver(
+	struct browser_view *view)
+{
+	struct view_frames *frames;
+	struct opener_parcel parcel;
+	int64_t limit;
+	int64_t now;
+	unsigned count;
+	int taken;
+	int full;
+
+	/* Only own-thread views join the registry. */
+	if (view->front == NULL)
+		return;
+	frames = view_front_frames(view->front);
+
+	/* One at a time, the page looked up again for each, as the one before may have changed it. */
+	full = 0;
+	limit = wb_stats_now_us() + 8000;
+	for (count = 0; count < 64U && !full; count++) {
+		if (view->page == NULL || view->page->window == NULL)
+			break;
+
+		/* The next one, if any can be taken now. */
+		taken = opener_take(view->instance->openers, frames, &parcel);
+		if (!taken)
+			break;
+
+		/* Run, and let go. */
+		view_remotes_opener(view->page, &parcel);
+		parcel.release(parcel.payload);
+
+		/* The round's time or number is used up. */
+		now = wb_stats_now_us();
+		if (now >= limit || count + 1U >= 64U)
+			full = 1;
+	}
+
+	/* What is left does not ring again: the view wakes itself for it. */
+	if (full)
+		view_frames_ring(frames, NULL);
+}
+
+/*
  * Notes that the view was made for a page that reaches it by its number: it
  * begins with about:blank, which gives its place to the next document.
  */
