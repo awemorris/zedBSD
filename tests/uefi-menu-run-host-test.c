@@ -17,7 +17,12 @@
  * trial configuration be written and look at the order of what was done.
  *
  *   uefi-menu-run-host-test --write-kernel FILE SEED
- *   uefi-menu-run-host-test ROOT-A.img ROOT-B.img NO-BOOT.img
+ *   uefi-menu-run-host-test --write-copies DIRECTORY
+ *   uefi-menu-run-host-test ROOT-A.img ROOT-B.img NO-BOOT.img DIRECTORY
+ *
+ * --write-copies makes a tree of files for each copy of the settings a case
+ * needs on a root partition; the script makes an image of each beside the
+ * tree, which the run reads from DIRECTORY.
  *
  * The expected texts, kernels and counts are written by hand.
  */
@@ -25,6 +30,8 @@
 #define _GNU_SOURCE
 
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
@@ -178,6 +185,10 @@ static int refuse_places;
 static int gop_absent;
 static unsigned modifiers_held;
 static unsigned modifiers_until;
+
+/* The reads of the root partitions and the searches for a copy of the settings on them. */
+static unsigned root_reads;
+static unsigned copy_searches;
 
 /* Files left open, and whether the root partition was open while the menu was up. */
 static int open_files;
@@ -557,6 +568,8 @@ fake_read_blocks(EFI_BLOCK_IO_PROTOCOL *block, UINT32 media_id, UINT64 lba, UINT
 
 	(void)media_id;
 	disk = (struct fake_disk *)block;
+	if (disk != &disks[DISK_ESP])
+		root_reads++;
 	if (disk->broken || disk->image == 0 || lba * 512U + amount > disk->image_bytes)
 		return EFI_DEVICE_ERROR;
 	memcpy(buffer, disk->image + lba * 512U, amount);
@@ -667,6 +680,17 @@ fake_connect_controller(EFI_HANDLE controller, EFI_HANDLE *driver, void *remaini
 	(void)recursive;
 	controller_connects++;
 	return EFI_SUCCESS;
+}
+
+/* The search for a copy of the settings, counted on its way to the loader's own. */
+int __real_zbl_uefi_root_copy_find(const struct zbl_uefi_partitions *partitions, const char *uuid, struct zbl_ufs_work *work, struct zbl_config_workspace *workspace, struct zbl_config *copy);
+int __wrap_zbl_uefi_root_copy_find(const struct zbl_uefi_partitions *partitions, const char *uuid, struct zbl_ufs_work *work, struct zbl_config_workspace *workspace, struct zbl_config *copy);
+
+int
+__wrap_zbl_uefi_root_copy_find(const struct zbl_uefi_partitions *partitions, const char *uuid, struct zbl_ufs_work *work, struct zbl_config_workspace *workspace, struct zbl_config *copy)
+{
+	copy_searches++;
+	return __real_zbl_uefi_root_copy_find(partitions, uuid, work, workspace, copy);
 }
 
 /* Files. */
@@ -1694,6 +1718,8 @@ world_reset(void)
 	modifiers_until = 0;
 	open_files = 0;
 	root_left_open = 0;
+	root_reads = 0;
+	copy_searches = 0;
 	screen_checks = 0;
 	screen_mismatches = 0;
 	looking_seen = 0;
@@ -2608,7 +2634,7 @@ test_sizes(void)
 
 /* The partitions found, and their PARTUUID texts read back by the configuration's parser. */
 static void
-find_partitions(void)
+find_boot_partitions(void)
 {
 	static struct zbl_uefi_partition_path disk;
 	enum zbl_uefi_device_path_result parsed;
@@ -2656,13 +2682,13 @@ test_partitions(void)
 	world_reset();
 	disks[1].present = 0;
 	disks[2].present = 0;
-	find_partitions();
+	find_boot_partitions();
 	check(boot_partitions.count == 0U && !boot_partitions.incomplete, "none is found");
 
 	case_name = "one partition";
 	world_reset();
 	disks[2].present = 0;
-	find_partitions();
+	find_boot_partitions();
 	check(boot_partitions.count == 1U && boot_partitions.table[0].number == 2U, "one is found");
 	check(strcmp(boot_partitions.table[0].partuuid, TEXT_A) == 0, "its PARTUUID");
 	check(boot_partitions.table[0].size == image_a_bytes, "its size");
@@ -2673,7 +2699,7 @@ test_partitions(void)
 	set_disk(1, image_a, image_a_bytes, 0, 7, uuid_a, 1);
 	set_disk(2, image_b, image_b_bytes, 0, 3, uuid_b, 1);
 	set_disk(3, image_no_boot, image_no_boot_bytes, 0, 5, uuid_esp, 1);
-	find_partitions();
+	find_boot_partitions();
 	check(boot_partitions.count == 3U, "three are found");
 	check(boot_partitions.table[0].number == 3U && boot_partitions.table[1].number == 5U &&
 	      boot_partitions.table[2].number == 7U, "in the order of their numbers");
@@ -2683,14 +2709,14 @@ test_partitions(void)
 	set_disk(1, image_a, image_a_bytes, 1, 2, uuid_a, 1);
 	set_disk(2, image_b, image_b_bytes, 0, 3, uuid_b, 0);
 	set_disk(3, junk, sizeof(junk), 0, 4, uuid_esp, 1);
-	find_partitions();
+	find_boot_partitions();
 	check(boot_partitions.count == 0U && !boot_partitions.incomplete,
 	      "another disk, an MBR partition and another file system are not listed");
 
 	case_name = "an unreadable partition";
 	world_reset();
 	disks[1].broken = 1;
-	find_partitions();
+	find_boot_partitions();
 	check(boot_partitions.count == 1U && boot_partitions.table[0].number == 3U, "the other is found");
 	check(boot_partitions.incomplete, "the list is not whole");
 
@@ -2701,7 +2727,7 @@ test_partitions(void)
 		signatures[index][15] = (uint8_t)index;
 		set_disk(index, image_a, image_a_bytes, 0, 130U - index + 1U, signatures[index], 1);
 	}
-	find_partitions();
+	find_boot_partitions();
 	check(boot_partitions.count == ZBL_MENU_PARTITION_MAX, "the most are listed");
 	check(boot_partitions.table[0].number == 2U && boot_partitions.table[127].number == 129U,
 	      "the smallest numbers are kept");
@@ -2710,14 +2736,14 @@ test_partitions(void)
 	case_name = "kernels of the partitions";
 	world_reset();
 	set_disk(3, image_no_boot, image_no_boot_bytes, 0, 4, uuid_esp, 1);
-	find_partitions();
+	find_boot_partitions();
 	zbl_boot_list_init(list);
 	whole = zbl_uefi_partitions_list(&boot_partitions, &root_work, list);
 	check(whole, "a partition without /boot is no error");
 	check(list->count == 3U, "two kernels of one and one of the other");
 
 	case_name = "one partition unreadable";
-	find_partitions();
+	find_boot_partitions();
 	disks[2].broken = 1;
 	zbl_boot_list_init(list);
 	whole = zbl_uefi_partitions_list(&boot_partitions, &root_work, list);
@@ -4412,10 +4438,332 @@ test_save_faults(void)
 	check(strchr(events, 'k') == 0, "no kernel was read");
 }
 
+/* The settings of a copy: the FAT volume's second kernel on partition A, told apart from the usual ones. */
+#define COPY_A "kernel=vmunix-2\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n"
+#define COPY_B "kernel=vmunix-2\nrootpart=PARTUUID=" TEXT_B "\nmenu.wait=1\nvideo=800x600\n"
+#define COPY_UPPER "kernel=vmunix-2\nrootpart=PARTUUID=030201A1-0504-0706-0809-0A0B0C0D0E0F\nmenu.wait=1\nvideo=800x600\n"
+#define COPY_ROOT "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n"
+#define COPY_NEWER "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n"
+
+/* What the file or files on the partition of one image are. */
+enum copy_kind {
+	COPY_FILE,
+	COPY_NEW_ONLY,
+	COPY_SYMLINK,
+	COPY_DIRECTORY,
+	COPY_PADDED,
+	COPY_LONG
+};
+
+/* One image of a root partition: its /boot/zedbsd.cfg, and a second file beside it when newer is set. */
+struct copy_image {
+	const char *name;
+	enum copy_kind kind;
+	const char *text;
+	const char *newer;
+	uint8_t *bytes;
+	uint64_t length;
+};
+
+static struct copy_image copy_images[] = {
+	{ "a", COPY_FILE, COPY_A, 0, 0, 0 },
+	{ "a-root", COPY_FILE, COPY_ROOT, 0, 0, 0 },
+	{ "a-upper", COPY_FILE, COPY_UPPER, 0, 0, 0 },
+	{ "b", COPY_FILE, COPY_B, 0, 0, 0 },
+	{ "no-rootpart", COPY_FILE, "kernel=vmunix-2\nmenu.wait=1\nvideo=800x600\n", 0, 0, 0 },
+	{ "menu-rootpart", COPY_FILE, "kernel=vmunix-2\nmenu.rootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n", 0, 0, 0 },
+	/* The shapes a write cut short may leave. */
+	{ "zeros", COPY_FILE, "", 0, 0, 0 },
+	{ "cut", COPY_FILE, "kernel=vmunix-2\nrootpart=PARTUUID=030201a1-05", 0, 0, 0 },
+	{ "cut-kernel", COPY_FILE, "kern", 0, 0, 0 },
+	{ "padded", COPY_PADDED, COPY_A, 0, 0, 0 },
+	{ "long", COPY_LONG, COPY_A, 0, 0, 0 },
+	{ "empty", COPY_FILE, "", 0, 0, 0 },
+	{ "older", COPY_FILE, COPY_A, COPY_NEWER, 0, 0 },
+	{ "new-only", COPY_NEW_ONLY, COPY_A, 0, 0, 0 },
+	{ "symlink", COPY_SYMLINK, COPY_A, 0, 0, 0 },
+	{ "directory", COPY_DIRECTORY, COPY_A, 0, 0, 0 }
+};
+
+#define COPY_IMAGES (sizeof(copy_images) / sizeof(copy_images[0]))
+
+/* The 64 bytes of zeros a file of nothing written holds. */
+#define COPY_ZEROS 64U
+
+static struct copy_image *
+copy_image(const char *name)
+{
+	size_t index;
+
+	for (index = 0; index < COPY_IMAGES; index++) {
+		if (strcmp(copy_images[index].name, name) == 0)
+			return &copy_images[index];
+	}
+	printf("FAIL: no image %s\n", name);
+	exit(1);
+}
+
+static void
+write_file(const char *path, const void *bytes, size_t size)
+{
+	FILE *stream;
+
+	stream = fopen(path, "wb");
+	if (stream == 0 || fwrite(bytes, 1, size, stream) != size || fclose(stream) != 0) {
+		printf("FAIL: cannot write %s\n", path);
+		exit(1);
+	}
+}
+
+/* Makes the tree of one image's files under directory/name. */
+static void
+write_copy_tree(const char *directory, const struct copy_image *image)
+{
+	static uint8_t file[KERNEL_FILE_BYTES];
+	static char text[8192];
+	char path[1024];
+	size_t size;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", directory, image->name);
+	(void)mkdir(path, 0755);
+	(void)snprintf(path, sizeof(path), "%s/%s/boot", directory, image->name);
+	(void)mkdir(path, 0755);
+	write_kernel_bytes(file, 3);
+	(void)snprintf(path, sizeof(path), "%s/%s/boot/vmunix", directory, image->name);
+	write_file(path, file, sizeof(file));
+
+	/* The bytes of the copy. */
+	size = strlen(image->text);
+	memcpy(text, image->text, size);
+	if (strcmp(image->name, "zeros") == 0) {
+		size = COPY_ZEROS;
+		memset(text, 0, size);
+	}
+	if (image->kind == COPY_PADDED) {
+		memset(text + size, 0, 16);
+		size += 16;
+	}
+	if (image->kind == COPY_LONG) {
+		while (size <= ZBL_KERN_CONFIG_FILE_MAX) {
+			memcpy(text + size, "menu.option=x=1\n", 16);
+			size += 16;
+		}
+	}
+
+	(void)snprintf(path, sizeof(path), "%s/%s/boot/zedbsd.cfg", directory, image->name);
+	if (image->kind == COPY_NEW_ONLY || image->kind == COPY_SYMLINK) {
+		(void)snprintf(path, sizeof(path), "%s/%s/boot/zedbsd.cfg.new", directory, image->name);
+		write_file(path, text, size);
+		if (image->kind == COPY_SYMLINK) {
+			(void)snprintf(path, sizeof(path), "%s/%s/boot/zedbsd.cfg", directory, image->name);
+			if (symlink("zedbsd.cfg.new", path) != 0) {
+				printf("FAIL: cannot link %s\n", path);
+				exit(1);
+			}
+		}
+		return;
+	}
+	if (image->kind == COPY_DIRECTORY) {
+		(void)mkdir(path, 0755);
+		return;
+	}
+	write_file(path, text, size);
+	if (image->newer != 0) {
+		(void)snprintf(path, sizeof(path), "%s/%s/boot/zedbsd.cfg.new", directory, image->name);
+		write_file(path, image->newer, strlen(image->newer));
+	}
+}
+
+/* The two root partitions of the disk hold these images; 0 leaves the plain image. */
+static void
+copy_disks(const char *first, const char *second)
+{
+	const struct copy_image *image;
+
+	if (first != 0) {
+		image = copy_image(first);
+		set_disk(1, image->bytes, image->length, 0, 2, uuid_a, 1);
+	}
+	if (second != 0) {
+		image = copy_image(second);
+		set_disk(2, image->bytes, image->length, 0, 3, uuid_b, 1);
+	}
+}
+
+/* A world whose FAT volume has no settings that can be used. */
+static void
+copy_world(const char *name, const char *first, const char *second)
+{
+	case_name = name;
+	world_reset();
+	remove_entry("zedbsd.cfg");
+	copy_disks(first, second);
+}
+
+/* A disk on which no single copy counts stops as a volume without settings does. */
+static void
+copy_refused(const char *name, const char *first, const char *second)
+{
+	copy_world(name, first, second);
+	run(2000);
+	check_failed(NO_CONFIGURATION_TEXT, 0);
+	check(copy_searches == 1U, "the disk was searched once");
+}
+
+/* The copy on the root partition: when it is read, which one counts and what it starts. */
+static void
+test_root_copy(void)
+{
+	static const char notice[] = "zedbsd.cfg cannot be used. Its copy on the zedBSD partition is used.";
+	static const char once_nothing[] = "kernel=rootpart:/boot/nothing\n" TAIL_A "panic.wait=7\n";
+	static const char *const refused[] = {
+		"no-rootpart", "menu-rootpart", "zeros", "cut", "cut-kernel", "padded",
+		"long", "empty", "new-only", "symlink", "directory"
+	};
+	const struct fake_entry *entry;
+	const struct boot_variable *mark;
+	struct zbl_menu_page page;
+	uint64_t marked;
+	size_t index;
+	unsigned at;
+	int usual_pools;
+
+	case_name = "a good usual file, copies on the partitions";
+	world_reset();
+	copy_disks("a", "b");
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(copy_searches == 0U && root_reads == 0U, "no partition was read");
+	usual_pools = records_held(pool_records);
+
+	case_name = "a good backup, copies on the partitions";
+	world_reset();
+	remove_entry("zedbsd.cfg");
+	set_text("zedbsd.bak", USUAL);
+	copy_disks("a", "b");
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(copy_searches == 0U && root_reads == 0U, "no partition was read");
+
+	copy_world("no file, one copy, the first screen", "a", 0);
+	run(10);
+	check(ran == RUN_GAVE_UP, "the wait is running");
+	check(row_shows(ROW_BOOT, "zedbsd.cfg cannot be used. Its copy on the zedBSD partition is"), "the notice");
+	check(row_shows(ROW_BOOT + 1U, "used."), "the notice's end");
+	check(row_shows(ROW_BOOT + 3U, "Boot device: disk0:1  File and args: /vmunix-2 video=800x600"), "what is started");
+
+	copy_world("no file, one copy", "a", 0);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+	check(stall_calls == 500U, "the notice is shown for ten seconds");
+	check(copy_searches == 1U, "the disk was searched once");
+	check(records_held(pool_records) == usual_pools, "no more pool is held than a usual start holds");
+
+	case_name = "a broken usual file and a broken backup";
+	world_reset();
+	set_text("zedbsd.cfg", "junk line\n");
+	set_text("zedbsd.bak", "junk line\n");
+	copy_disks("a", 0);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+
+	case_name = "an unreadable usual file";
+	world_reset();
+	set_unreadable("zedbsd.cfg");
+	copy_disks("a", 0);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+
+	copy_world("a kernel on the root", "a-root", 0);
+	run(5000);
+	check_booted(3, "rootpart=PARTUUID=" TEXT_A);
+
+	copy_world("a PARTUUID in capitals", "a-upper", 0);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=030201A1-0504-0706-0809-0A0B0C0D0E0F");
+
+	/* The one whole copy that names its partition is taken past a broken one. */
+	copy_world("a broken copy and a good one", "zeros", "b");
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_B);
+
+	/* The name still holds the copy before, the newer file has not taken it. */
+	copy_world("the copy before the rename", "older", 0);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++)
+		copy_refused(refused[index], refused[index], 0);
+
+	copy_refused("a copy naming another partition", "b", 0);
+	copy_refused("two copies naming themselves", "a", "b");
+
+	copy_world("two partitions of one PARTUUID", "a", 0);
+	set_disk(3, copy_image("a")->bytes, copy_image("a")->length, 0, 4, uuid_a, 1);
+	run(2000);
+	check_failed(NO_CONFIGURATION_TEXT, 0);
+
+	copy_world("a partition that cannot be read", "a", 0);
+	disks[2].broken = 1;
+	run(2000);
+	check_failed(NO_CONFIGURATION_TEXT, 0);
+
+	/* The menu says why, and Start zedBSD starts the copy. */
+	copy_world("the menu says the copy is used", "a", 0);
+	KEY_PLAIN(10);
+	key(20, 'z', 0);
+	run(500);
+	check(ran == RUN_GAVE_UP, "the menu waits");
+	zbl_menu_page(&boot_menu, &page);
+	check(page.warning != 0 && strcmp(page.warning, notice) == 0, "the menu says the copy is used");
+
+	copy_world("Start zedBSD starts the copy", "a", 0);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+	check(copy_searches == 1U, "the disk was searched once");
+
+	/* Saving from the copy writes the trial the confirming program makes zedbsd.cfg. */
+	copy_world("save from the copy", "a", 0);
+	trial_writable = 1;
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	run(5000);
+	check_started(2);
+	entry = find_entry("zedtry.cfg");
+	check(entry != 0 && entry->length == strlen(COPY_A) && memcmp(entry->bytes, COPY_A, strlen(COPY_A)) == 0,
+	      "the trial holds the copy's text");
+	mark = find_variable("ZedbsdBootTry");
+	check(mark != 0 && mark->size == 8U, "the mark is set");
+	if (mark != 0 && mark->size == 8U && entry != 0) {
+		marked = 0;
+		for (at = 0; at < 8U; at++)
+			marked |= (uint64_t)mark->data[at] << (8U * at);
+		check(marked == zbl_boot_hash(entry->bytes, (size_t)entry->length), "the mark names the trial");
+	}
+	check(find_entry("zedbsd.cfg") == 0, "the loader writes no usual file");
+	check(file_writes == 0, "no other file was written");
+
+	/* A one-time configuration that fails leaves the root open, and the copy is then searched for. */
+	case_name = "a one-time configuration fails, then the copy";
+	once_world("a one-time configuration fails, then the copy", "junk line\n", once_nothing);
+	copy_disks("a", 0);
+	KEY_ESC(200);
+	KEY_ESC(210);
+	KEY_ESC(220);
+	KEY_ENTER(230);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+	check(copy_searches == 1U, "the disk was searched once");
+}
+
 int
 main(int argc, char **argv)
 {
 	static uint8_t file[KERNEL_FILE_BYTES];
+	char path[1024];
+	size_t index;
 	FILE *stream;
 
 	if (argc == 4 && strcmp(argv[1], "--write-kernel") == 0) {
@@ -4425,14 +4773,23 @@ main(int argc, char **argv)
 			return 1;
 		return fclose(stream) != 0;
 	}
-	if (argc != 4) {
-		printf("usage: %s ROOT-A.img ROOT-B.img NO-BOOT.img\n", argv[0]);
+	if (argc == 3 && strcmp(argv[1], "--write-copies") == 0) {
+		for (index = 0; index < COPY_IMAGES; index++)
+			write_copy_tree(argv[2], &copy_images[index]);
+		return 0;
+	}
+	if (argc != 5) {
+		printf("usage: %s ROOT-A.img ROOT-B.img NO-BOOT.img DIRECTORY\n", argv[0]);
 		return 2;
 	}
 	(void)setvbuf(stdout, 0, _IONBF, 0);
 	image_a = read_image(argv[1], &image_a_bytes);
 	image_b = read_image(argv[2], &image_b_bytes);
 	image_no_boot = read_image(argv[3], &image_no_boot_bytes);
+	for (index = 0; index < COPY_IMAGES; index++) {
+		(void)snprintf(path, sizeof(path), "%s/%s.img", argv[4], copy_images[index].name);
+		copy_images[index].bytes = read_image(path, &copy_images[index].length);
+	}
 	write_kernel_bytes(kernels[0], 1);
 	write_kernel_bytes(kernels[1], 2);
 	install_firmware();
@@ -4463,6 +4820,7 @@ main(int argc, char **argv)
 	test_disks();
 	test_save();
 	test_save_faults();
+	test_root_copy();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {

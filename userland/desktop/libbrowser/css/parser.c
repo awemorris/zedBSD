@@ -43,6 +43,9 @@
 /* The deepest nesting of style rules in one another that is read. */
 #define PARSER_STYLE_DEPTH_MAX	64
 
+/* The most simple selectors one compound holds. */
+#define PARSER_SIMPLES_MAX	32U
+
 /*
  * A run of tokens: where it starts and how many there are.
  */
@@ -82,6 +85,8 @@ struct parser_state {
 	struct wb_vector import_layer_uses;
 	/* What was read that an @import may follow: nothing but @layer statements, @import rules too, or else it may not (PARSER_IMPORTS_*). */
 	int imports_state;
+	/* Nonzero once a rule with a block was read: no @namespace counts after it. */
+	int spaces_over;
 	/* The @container preludes of the block being read (NULL outside one). */
 	const struct css_container *container;
 	/* The style rule whose nested at-rule is being read (NULL outside one). */
@@ -106,6 +111,18 @@ struct parser_style {
 	size_t selector_count;
 	/* How deep the rules nested in it are (parser_style_rule). */
 	int depth;
+};
+
+/*
+ * One namespace an @namespace rule of the sheet being read declares: its prefix (length 0 for the default namespace), its
+ * DOM_NS_* class and its URI.  It lives in the sheet's arena, and the list of them puts the later declaration first.
+ */
+struct parser_space {
+	const uint16_t *prefix;
+	size_t length;
+	int space_class;
+	struct vm_string *uri;
+	struct parser_space *next;
 };
 
 /*
@@ -145,6 +162,13 @@ static PORTABLE_THREAD_LOCAL int parser_user_agent;
  * names are folded to ASCII lower case, as the elements' are where they are compared (cascade.c).
  */
 static PORTABLE_THREAD_LOCAL int parser_fold_names;
+
+/*
+ * The namespaces the @namespace rules of the sheet being read on this thread have declared so far, which its selectors
+ * name by prefix and the default one of which they take.  NULL outside parser_sheet_back, so a script's selector list and
+ * CSS.supports know no prefix and have no default.
+ */
+static PORTABLE_THREAD_LOCAL struct parser_space *parser_spaces;
 
 /*
  * What may follow a pseudo-element in its compound (PARSER_AFTER_*), plus one, while the arguments of a logical
@@ -364,6 +388,10 @@ static int parser_keep_imports(struct parser_state *state);
 static int parser_supports(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_supports_group(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count, size_t start);
+static int parser_namespace(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
+static const struct parser_space *parser_space_find(const uint16_t *prefix, size_t length);
+static void parser_space_take(struct css_simple *simple, const struct parser_space *space);
+static int parser_default_space(struct css_simple *simples, size_t *made, int nested);
 static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
@@ -421,6 +449,8 @@ static size_t parser_scope_declaration(const struct css_token *tokens, size_t co
 static int parser_scope_self(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_selector(struct vm_heap *heap, struct wb_arena *arena, struct token_range tokens, struct css_selector *selector);
 static int parser_compound(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_compound *compound, uint32_t *specificity);
+static int parser_type_starts(const struct css_token *token);
+static int parser_type(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
 static int parser_attribute(struct vm_heap *heap, const struct css_token *tokens, size_t count, struct css_simple *simple);
 static int parser_pseudo(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
 static int parser_pseudo_element(const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, int *after);
@@ -572,6 +602,7 @@ parser_sheet_back(
 	state.style = NULL;
 	state.layer = 0;
 	state.imports_state = PARSER_IMPORTS_FIRST;
+	state.spaces_over = 0;
 	state.starting = 0;
 	state.rules_depth = 0;
 	state.scope_depth = 0;
@@ -598,12 +629,16 @@ parser_sheet_back(
 	/* A quirks-mode document's sheet names classes and ids without case. */
 	parser_fold_names = sheet->quirks;
 
+	/* Only the sheet's own @namespace rules declare prefixes. */
+	parser_spaces = NULL;
+
 	/* Reads them. */
 	error = parser_rules(&state, tokens, count, NULL);
 
 	/* Takes the names back: nothing read after the sheet's rules may use them. */
 	parser_user_agent = 0;
 	parser_fold_names = 0;
+	parser_spaces = NULL;
 	if (error == 0)
 		error = parser_keep_imports(&state);
 	if (error == 0)
@@ -2442,6 +2477,7 @@ parser_at_rule(
 	int is_starting;
 	int is_palette;
 	int is_kept;
+	int is_namespace;
 	int outer_starting;
 	int holds;
 	int valid;
@@ -2456,6 +2492,15 @@ parser_at_rule(
 			return 0;
 		state->imports_state = PARSER_IMPORTS_SEEN;
 		error = parser_import(state, tokens + 1, count - 1U, tokens[0].source_start);
+		if (error == ENOMEM)
+			return error;
+		return 0;
+	}
+
+	/* An @namespace declares a prefix, or the default namespace, of the selectors read after it. */
+	is_namespace = css_ident_equal(&tokens[0], "namespace");
+	if (is_namespace) {
+		error = parser_namespace(state, tokens + 1, count - 1U, media);
 		if (error == ENOMEM)
 			return error;
 		return 0;
@@ -2500,6 +2545,7 @@ parser_at_rule(
 	/* Nothing more of a rule that only the CSSOM keeps. */
 	if (is_kept) {
 		state->imports_state = PARSER_IMPORTS_OVER;
+		state->spaces_over = 1;
 		return 0;
 	}
 
@@ -2518,6 +2564,9 @@ parser_at_rule(
 	}
 	if (is_starting && prelude.count != 0)
 		return 0;
+
+	/* No @namespace may follow a block. */
+	state->spaces_over = 1;
 
 	/* No @import may follow a block; an @scope or @container whose prelude does not read is as if it were not there. */
 	if (!is_scope && !is_container)
@@ -3632,6 +3681,191 @@ parser_import(
 	return 0;
 }
 
+/*
+ * Reads an @namespace rule (its tokens after the at-keyword): an optional prefix, then the URI as a string or a url.  It
+ * counts only at the top of a sheet, before every rule but @charset, @import, @layer statements and other @namespace
+ * rules; anywhere else, and with anything more in it, it is ignored.  Reports ENOMEM, or 0.
+ */
+static int
+parser_namespace(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_media *media)
+{
+	struct token_range range;
+	struct parser_space *made;
+	const struct css_token *prefix;
+	const struct css_token *url;
+	struct vm_string *uri;
+	size_t index;
+	int is_url;
+
+	/* Ignores a rule that is not at the top of the sheet, before its rules. */
+	if (media != NULL ||
+	    state->style != NULL ||
+	    state->rules.count != 0 ||
+	    state->spaces_over)
+		return 0;
+
+	/* The rule without its semicolon and the whitespace around it. */
+	range.tokens = tokens;
+	range.count = count;
+	range = parser_trim(range);
+	if (range.count != 0 && range.tokens[range.count - 1U].type == CSS_TOKEN_SEMICOLON)
+		range.count--;
+	range = parser_trim(range);
+
+	/* A name before the URI is the prefix. */
+	prefix = NULL;
+	index = 0;
+	if (index < range.count && range.tokens[index].type == CSS_TOKEN_IDENT) {
+		prefix = &range.tokens[index];
+		index++;
+		while (index < range.count && range.tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+	}
+
+	/* A string, a url token, or url("...") with a string inside and nothing else. */
+	url = NULL;
+	if (index < range.count && (range.tokens[index].type == CSS_TOKEN_STRING || range.tokens[index].type == CSS_TOKEN_URL)) {
+		url = &range.tokens[index];
+		index++;
+	} else if (index < range.count && range.tokens[index].type == CSS_TOKEN_FUNCTION) {
+		is_url = css_ident_equal(&range.tokens[index], "url");
+		index++;
+		while (index < range.count && range.tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (is_url && index < range.count && range.tokens[index].type == CSS_TOKEN_STRING) {
+			url = &range.tokens[index];
+			index++;
+		}
+		while (index < range.count && range.tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= range.count || range.tokens[index].type != CSS_TOKEN_CLOSE_PAREN)
+			return 0;
+		index++;
+	}
+
+	/* A rule without a URI, or with something after it, declares nothing. */
+	if (url == NULL || index != range.count)
+		return 0;
+
+	/* The declaration, in the sheet's arena. */
+	uri = css_atom_from_units(state->heap, url->text, url->length);
+	if (uri == NULL)
+		return ENOMEM;
+	made = wb_arena_alloc(&state->sheet->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->prefix = NULL;
+	made->length = 0;
+	if (prefix != NULL) {
+		made->prefix = prefix->text;
+		made->length = prefix->length;
+	}
+	made->uri = uri;
+
+	/* An empty URI is no namespace. */
+	made->space_class = DOM_NS_NONE;
+	if (uri->length != 0)
+		made->space_class = dom_namespace_id(uri);
+
+	/* The newest declaration is found first, so it wins. */
+	made->next = parser_spaces;
+	parser_spaces = made;
+
+	/* Succeeded: the namespace is declared. */
+	return 0;
+}
+
+/* Finds the declaration of a prefix (length 0 for the default namespace), its case kept; NULL when there is none. */
+static const struct parser_space *
+parser_space_find(
+	const uint16_t *prefix,
+	size_t length)
+{
+	const struct parser_space *space;
+	int differs;
+
+	/* The first of the name in the list is the latest. */
+	for (space = parser_spaces; space != NULL; space = space->next) {
+		if (space->length != length)
+			continue;
+
+		/* A default namespace has no characters to compare. */
+		differs = 0;
+		if (length != 0)
+			differs = memcmp(space->prefix, prefix, length * sizeof(*prefix));
+		if (!differs)
+			return space;
+	}
+
+	/* No rule declares it. */
+	return NULL;
+}
+
+/* Makes a simple selector ask for a declared namespace. */
+static void
+parser_space_take(
+	struct css_simple *simple,
+	const struct parser_space *space)
+{
+	/* The class tells the namespace, and the URI the ones the classes do not tell apart. */
+	simple->space = CSS_NS_ONE;
+	simple->space_class = space->space_class;
+	simple->space_uri = space->uri;
+}
+
+/*
+ * Gives a compound without a type or universal selector the default namespace, as a universal selector before its others.
+ * It does not in the arguments of a logical pseudo-class, nor in a compound with & (nested), :host or ::slotted().  Reports
+ * EINVAL when the compound has no room for it.
+ */
+static int
+parser_default_space(
+	struct css_simple *simples,
+	size_t *made,
+	int nested)
+{
+	const struct parser_space *space;
+	size_t at;
+
+	/* Without a default namespace, and in arguments, a compound is as written. */
+	space = parser_space_find(NULL, 0);
+	if (space == NULL || parser_arguments_depth != 0 || nested)
+		return 0;
+
+	/* A type or universal selector written first has its namespace already. */
+	if (simples[0].kind == CSS_SIMPLE_TYPE || simples[0].kind == CSS_SIMPLE_UNIVERSAL)
+		return 0;
+
+	/* A compound with &, :host or ::slotted() names its element whatever the namespace. */
+	for (at = 0; at < *made; at++) {
+		if (simples[at].kind == CSS_SIMPLE_SLOTTED)
+			return 0;
+		if (simples[at].kind != CSS_SIMPLE_PSEUDO_CLASS)
+			continue;
+		if (simples[at].pseudo == CSS_PSEUDO_SCOPE_NEST ||
+		    simples[at].pseudo == CSS_PSEUDO_HOST ||
+		    simples[at].pseudo == CSS_PSEUDO_HOST_FN ||
+		    simples[at].pseudo == CSS_PSEUDO_HOST_CONTEXT)
+			return 0;
+	}
+
+	/* The universal selector goes first. */
+	if (*made >= PARSER_SIMPLES_MAX)
+		return EINVAL;
+	memmove(simples + 1, simples, *made * sizeof(*simples));
+	memset(&simples[0], 0, sizeof(simples[0]));
+	simples[0].kind = CSS_SIMPLE_UNIVERSAL;
+	parser_space_take(&simples[0], space);
+	(*made)++;
+
+	/* Succeeded: the compound asks for the default namespace. */
+	return 0;
+}
+
 /* Parses one qualified rule and appends it to the list; returns EINVAL for a rule that is dropped. */
 static int
 parser_add_rule(
@@ -4383,7 +4617,7 @@ parser_compound(
 	struct css_compound *compound,
 	uint32_t *specificity)
 {
-	struct css_simple simples[32];
+	struct css_simple simples[PARSER_SIMPLES_MAX];
 	struct css_simple *simple;
 	struct css_selector *filtered;
 	const struct css_token *token;
@@ -4398,6 +4632,8 @@ parser_compound(
 	int error;
 	int rule;
 	int has_nested;
+	int starts_type;
+	int nested;
 
 	/*
 	 * Reads simple selectors until whitespace, a combinator or the end.  What may come after a pseudo-element
@@ -4409,44 +4645,28 @@ parser_compound(
 	compound->pseudo_class_count = 0;
 	element = NULL;
 	rule = parser_after - 1;
-	while (*index < count && made < 32U) {
+	nested = 0;
+	while (*index < count && made < PARSER_SIMPLES_MAX) {
 		token = &tokens[*index];
 		simple = &simples[made];
 		memset(simple, 0, sizeof(*simple));
 		before = rule;
 		allowed = 0;
 
-		/* A type selector (with optional *| universal namespace prefix), or the universal selector. */
-		if (made == 0 && token->type == CSS_TOKEN_DELIM && token->delim == '*' &&
-		    *index + 1U < count && tokens[*index + 1U].type == CSS_TOKEN_DELIM && tokens[*index + 1U].delim == '|') {
-			if (*index + 2U >= count)
-				return EINVAL;
-			if (tokens[*index + 2U].type == CSS_TOKEN_DELIM && tokens[*index + 2U].delim == '*') {
-				simple->kind = CSS_SIMPLE_UNIVERSAL;
-				*index += 2U;
-			} else if (tokens[*index + 2U].type == CSS_TOKEN_IDENT) {
-				simple->kind = CSS_SIMPLE_TYPE;
-				simple->name = parser_atom(heap, &tokens[*index + 2U], 1);
-				simple->exact = parser_atom(heap, &tokens[*index + 2U], 0);
-				if (simple->name == NULL || simple->exact == NULL)
-					return ENOMEM;
-				*specificity += 1U;
-				*index += 2U;
-			} else {
-				return EINVAL;
-			}
-		} else if (token->type == CSS_TOKEN_IDENT && made == 0) {
-			simple->kind = CSS_SIMPLE_TYPE;
-			simple->name = parser_atom(heap, token, 1);
-			simple->exact = parser_atom(heap, token, 0);
-			if (simple->name == NULL || simple->exact == NULL)
-				return ENOMEM;
-			*specificity += 1U;
-		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '*' && made == 0) {
-			simple->kind = CSS_SIMPLE_UNIVERSAL;
+		/* A type or universal selector, with or without a namespace prefix, comes first in its compound. */
+		starts_type = 0;
+		if (made == 0)
+			starts_type = parser_type_starts(token);
+
+		/* Reads the simple selector by what it starts with. */
+		if (starts_type) {
+			error = parser_type(heap, tokens, count, index, simple, specificity);
+			if (error != 0)
+				return error;
 		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '&' && parser_nest_parent != NULL) {
 			/* The nesting selector inside a style rule: any of the parent rule's selectors (filtering out :has() inside :has()). */
 			simple->kind = CSS_SIMPLE_PSEUDO_CLASS;
+			nested = 1;
 			*specificity += parser_nest_parent->specificity;
 			if (parser_in_has > 0) {
 				kept = 0U;
@@ -4609,6 +4829,13 @@ parser_compound(
 	if (made == 0)
 		return EINVAL;
 
+	/* One without a type selector takes the sheet's default namespace. */
+	if (parser_spaces != NULL) {
+		error = parser_default_space(simples, &made, nested);
+		if (error != 0)
+			return error;
+	}
+
 	/* Moves the simple selectors into the arena. */
 	compound->simples = wb_arena_alloc(arena, made * sizeof(struct css_simple));
 	if (compound->simples == NULL)
@@ -4618,6 +4845,99 @@ parser_compound(
 	compound->combinator = CSS_COMBINATOR_NONE;
 
 	/* Succeeded: the compound is complete. */
+	return 0;
+}
+
+/* Tells whether a token can start a type or universal selector: a name, *, or the | of a name in no namespace. */
+static int
+parser_type_starts(
+	const struct css_token *token)
+{
+	/* A name. */
+	if (token->type == CSS_TOKEN_IDENT)
+		return 1;
+
+	/* The universal selector, or the | before a name. */
+	if (token->type != CSS_TOKEN_DELIM)
+		return 0;
+	if (token->delim == '*' || token->delim == '|')
+		return 1;
+
+	/* Anything else is another simple selector. */
+	return 0;
+}
+
+/*
+ * Reads a type or universal selector at *index: name, *, *|x, |x or prefix|x, x being a name or *, with nothing around the
+ * |.  A prefix no @namespace declares makes the selector invalid.  *index is left on the last token of the selector.
+ */
+static int
+parser_type(
+	struct vm_heap *heap,
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	struct css_simple *simple,
+	uint32_t *specificity)
+{
+	const struct css_token *first;
+	const struct css_token *local;
+	const struct parser_space *space;
+	size_t at;
+
+	/* A prefix is written when a | follows the first token, or stands first itself. */
+	at = *index;
+	first = &tokens[at];
+	simple->space = CSS_NS_FREE;
+	if (first->type == CSS_TOKEN_DELIM && first->delim == '|') {
+		/* |x: no namespace. */
+		simple->space = CSS_NS_NONE;
+		at += 1U;
+	} else if (at + 1U < count && tokens[at + 1U].type == CSS_TOKEN_DELIM && tokens[at + 1U].delim == '|') {
+		/* *|x: any namespace; prefix|x: the declared one, without which the selector is invalid. */
+		if (first->type == CSS_TOKEN_IDENT) {
+			/* The prefix must have been declared. */
+			space = parser_space_find(first->text, first->length);
+			if (space == NULL)
+				return EINVAL;
+			parser_space_take(simple, space);
+		}
+		at += 2U;
+	} else {
+		/* x alone is in the default namespace, when one is declared. */
+		space = parser_space_find(NULL, 0);
+
+		/* Without one it asks for none. */
+		if (space != NULL)
+			parser_space_take(simple, space);
+	}
+
+	/* The name or * the selector asks for. */
+	if (at >= count)
+		return EINVAL;
+	local = &tokens[at];
+	if (local->type == CSS_TOKEN_DELIM && local->delim == '*') {
+		simple->kind = CSS_SIMPLE_UNIVERSAL;
+		*index = at;
+		return 0;
+	}
+
+	/* Anything else is no selector. */
+	if (local->type != CSS_TOKEN_IDENT)
+		return EINVAL;
+
+	/* A type selector: the name folded to lower case, and as written for the documents that match with case. */
+	simple->kind = CSS_SIMPLE_TYPE;
+	simple->name = parser_atom(heap, local, 1);
+	if (simple->name == NULL)
+		return ENOMEM;
+	simple->exact = parser_atom(heap, local, 0);
+	if (simple->exact == NULL)
+		return ENOMEM;
+	*specificity += 1U;
+	*index = at;
+
+	/* Succeeded: the simple selector is read. */
 	return 0;
 }
 
@@ -4631,14 +4951,15 @@ parser_attribute(
 {
 	struct token_range range;
 	const struct css_token *operator_token;
+	const struct parser_space *space;
 	size_t index;
 	size_t first;
 	int insensitive;
 	int sensitive;
 
 	/*
-	 * The name comes first, after *| (any namespace) or | (no namespace, as without it) written next to it.  A prefix
-	 * (x|name) needs an @namespace this pass does not read, so x stays undeclared and the selector is invalid.
+	 * The name comes first, after *| (any namespace), | (no namespace, as without it) or a prefix an @namespace declares,
+	 * written next to it.  The default namespace is not an attribute's.
 	 */
 	range.tokens = tokens;
 	range.count = count;
@@ -4650,6 +4971,14 @@ parser_attribute(
 		first = 2;
 	} else if (range.count >= 2 && range.tokens[0].type == CSS_TOKEN_DELIM && range.tokens[0].delim == '|') {
 		first = 1;
+	} else if (range.count >= 3 && range.tokens[0].type == CSS_TOKEN_IDENT && range.tokens[1].type == CSS_TOKEN_DELIM &&
+	    range.tokens[1].delim == '|' && range.tokens[2].type == CSS_TOKEN_IDENT) {
+		/* x|name; x|=value is a comparison, which the name test above leaves alone. */
+		space = parser_space_find(range.tokens[0].text, range.tokens[0].length);
+		if (space == NULL)
+			return EINVAL;
+		parser_space_take(simple, space);
+		first = 2;
 	}
 	if (range.count <= first || range.tokens[first].type != CSS_TOKEN_IDENT)
 		return EINVAL;

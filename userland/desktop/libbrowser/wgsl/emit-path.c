@@ -10,8 +10,8 @@
  *
  * A reference or a pointer is not a value of the module being written: it is a
  * path, the variable it begins at and the steps into it, with every index
- * already worked out.  A load or a store makes an access chain of the path and
- * reads or writes the scalar or the vector it ends at.
+ * already worked out.  A load or a store (emit-memory.c) makes access chains
+ * of paths, and what turns the steps of WGSL into the steps of SPIR-V is here.
  *
  * Every index that the check could not judge is clamped where its step is
  * made, so no read and no write, of this or a later kind, can leave the
@@ -41,7 +41,7 @@ static void path_access(struct wgsl_emitter *emitter, uint32_t node, struct wgsl
 static uint32_t path_piece(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t path_length(struct wgsl_emitter *emitter, const struct wgsl_path *path);
 static uint32_t path_member(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
-static void path_check_value(struct wgsl_emitter *emitter, const struct wgsl_path *path);
+static uint32_t path_chain(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t type, enum wgsl_form form, uint32_t *operands, uint32_t count);
 
 /*
  * Makes the path of a reference or a pointer expression, evaluating the
@@ -84,13 +84,38 @@ wgsl_emit_path(
 
 /*
  * Makes the pointer to the piece of memory a path ends at, an access chain
- * from its variable.  This is the one place that turns the steps of WGSL into
- * the steps of SPIR-V.
+ * from its variable, the piece being of the path's type.
  */
 uint32_t
 wgsl_emit_pointer(
 	struct wgsl_emitter *emitter,
 	const struct wgsl_path *path)
+{
+	enum wgsl_form form;
+	uint32_t storage;
+	uint32_t type_id;
+	uint32_t id;
+
+	/* The pointer's type is that of the piece in the variable's layout. */
+	form = wgsl_emit_form(emitter, path->variable, &storage);
+	type_id = wgsl_emit_type(emitter, path->type, form);
+	id = wgsl_emit_pointer_to(emitter, path, type_id);
+
+	/* Succeeded: the pointer. */
+	return id;
+}
+
+/*
+ * Makes the pointer to the piece of memory a path ends at, the SPIR-V type of
+ * the piece given (a column of a matrix may have no type in the check's
+ * table).  This is the one place that turns the steps of WGSL into the steps
+ * of SPIR-V.
+ */
+uint32_t
+wgsl_emit_pointer_to(
+	struct wgsl_emitter *emitter,
+	const struct wgsl_path *path,
+	uint32_t type_id)
 {
 	uint32_t operands[2U + WGSL_PATH_STEPS];
 	const struct wgsl_type *found;
@@ -98,21 +123,23 @@ wgsl_emit_pointer(
 	enum wgsl_form form;
 	uint32_t storage;
 	uint32_t variable;
-	uint32_t type_id;
 	uint32_t pointer;
+	uint32_t opened;
 	uint32_t count;
-	uint32_t index;
 	uint32_t id;
 	int wrapped;
 
-	/* A buffer whose store is no structure is wrapped in a structure of one member. */
+	/* A buffer whose store is no structure is wrapped in a structure of one member, but for an opened matrix. */
 	form = wgsl_emit_form(emitter, path->variable, &storage);
 	variable = emitter->variables[path->variable];
 	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[path->variable]);
 	store = wgsl_type_at(&emitter->checked->types, found->element);
+	opened = wgsl_emit_opened_columns(emitter, found->element);
 	wrapped = 0;
 	if (storage == SPV_STORAGE_UNIFORM && store->kind != WGSL_TYPE_STRUCT)
 		wrapped = 1;
+	if (form == WGSL_FORM_UNIFORM && opened != 0U)
+		wrapped = 0;
 
 	/* The whole of a variable that is not wrapped is the variable. */
 	if (path->count == 0U && wrapped == 0)
@@ -125,16 +152,9 @@ wgsl_emit_pointer(
 		operands[count] = wgsl_emit_uint(emitter, 0U);
 		count++;
 	}
-	for (index = 0U; index < path->count; index++) {
-		id = path->steps[index].id;
-		if (id == 0U)
-			id = wgsl_emit_uint(emitter, path->steps[index].constant);
-		operands[count] = id;
-		count++;
-	}
+	count = path_chain(emitter, path, found->element, form, operands, count);
 
-	/* The pointer's type is that of the piece in the variable's layout. */
-	type_id = wgsl_emit_type(emitter, path->type, form);
+	/* The access chain. */
 	pointer = wgsl_emit_pointer_type(emitter, storage, type_id);
 	id = wgsl_emit_op(emitter, SPV_OP_ACCESS_CHAIN, pointer, operands, count);
 
@@ -192,52 +212,6 @@ wgsl_path_step(
 	path->steps[path->count] = step;
 	path->count++;
 	path->type = type;
-}
-
-/*
- * Loads the value a path ends at: a scalar or a vector, or any value of the
- * function's own memory.
- */
-uint32_t
-wgsl_emit_load(
-	struct wgsl_emitter *emitter,
-	const struct wgsl_path *path)
-{
-	uint32_t pointer;
-	uint32_t type_id;
-	uint32_t id;
-
-	/* A buffer is read a scalar or a vector at a time. */
-	path_check_value(emitter, path);
-
-	/* The pointer, then the load. */
-	pointer = wgsl_emit_pointer(emitter, path);
-	type_id = wgsl_emit_type(emitter, path->type, WGSL_FORM_VALUE);
-	id = wgsl_emit_op(emitter, SPV_OP_LOAD, type_id, &pointer, 1U);
-
-	/* Succeeded: the value. */
-	return id;
-}
-
-/*
- * Stores a value where a path ends: a scalar or a vector, or any value in the
- * function's own memory.
- */
-void
-wgsl_emit_store(
-	struct wgsl_emitter *emitter,
-	const struct wgsl_path *path,
-	uint32_t id)
-{
-	uint32_t operands[2];
-
-	/* A buffer is written a scalar or a vector at a time. */
-	path_check_value(emitter, path);
-
-	/* The pointer, then the store. */
-	operands[0] = wgsl_emit_pointer(emitter, path);
-	operands[1] = id;
-	wgsl_emit_void(emitter, SPV_OP_STORE, operands, 2U);
 }
 
 /*
@@ -490,32 +464,75 @@ path_member(
 	wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 }
 
-/* Refuses a load or a store of a buffer of anything but a scalar or a vector. */
-static void
-path_check_value(
+/*
+ * Adds the index of each step of a path to the operands of its access chain,
+ * walking the types from the variable's store: in a uniform block a member's
+ * number moves past the columns of the opened matrices before it, and the
+ * column of such a matrix that is a member is one of its structure's members.
+ */
+static uint32_t
+path_chain(
 	struct wgsl_emitter *emitter,
-	const struct wgsl_path *path)
+	const struct wgsl_path *path,
+	uint32_t type,
+	enum wgsl_form form,
+	uint32_t *operands,
+	uint32_t count)
 {
 	const struct wgsl_type *found;
-	enum wgsl_form form;
-	uint32_t storage;
+	const struct wgsl_member *member;
+	const struct wgsl_step *step;
+	uint32_t structure;
+	uint32_t columns;
+	uint32_t number;
+	uint32_t index;
+	uint32_t id;
 
-	/* A value in the function's own memory is one value of its type, however it is made. */
-	form = wgsl_emit_form(emitter, path->variable, &storage);
-	if (form == WGSL_FORM_VALUE)
-		return;
+	/* The type is 0 once a column of a matrix was taken: only a component can follow. */
+	for (index = 0U; index < path->count; index++) {
+		step = &path->steps[index];
+		id = step->id;
+		if (id == 0U)
+			number = step->constant;
+		else
+			number = 0U;
+		if (type != 0U) {
+			found = wgsl_type_at(&emitter->checked->types, type);
+			switch (found->kind) {
+			case WGSL_TYPE_STRUCT:
+				structure = type;
+				member = wgsl_member_at(&emitter->checked->types, structure, step->constant);
+				type = member->type;
+				if (form != WGSL_FORM_UNIFORM)
+					break;
+				number = wgsl_uniform_member(emitter, structure, step->constant, &columns);
+				if (columns == 1U || index + 1U >= path->count)
+					break;
 
-	/* Structures, arrays, matrices and atomics of a buffer are not read or written in one piece yet. */
-	found = wgsl_type_at(&emitter->checked->types, path->type);
-	switch (found->kind) {
-	case WGSL_TYPE_BOOL:
-	case WGSL_TYPE_I32:
-	case WGSL_TYPE_U32:
-	case WGSL_TYPE_F32:
-	case WGSL_TYPE_VECTOR:
-		return;
-	default:
-		break;
+				/* The column of an opened matrix is the member after the matrix's first. */
+				index++;
+				if (path->steps[index].id != 0U)
+					wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+				number += path->steps[index].constant;
+				type = 0U;
+				break;
+			case WGSL_TYPE_ARRAY:
+				type = found->element;
+				break;
+			default:
+				/* A column of a matrix of an opened element is a member, and only a known one can be. */
+				if (form == WGSL_FORM_UNIFORM && found->kind == WGSL_TYPE_MATRIX && found->detail == 2U && id != 0U)
+					wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+				type = 0U;
+				break;
+			}
+		}
+		if (id == 0U)
+			id = wgsl_emit_uint(emitter, number);
+		operands[count] = id;
+		count++;
 	}
-	wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+
+	/* Succeeded: how many operands there are. */
+	return count;
 }

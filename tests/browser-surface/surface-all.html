@@ -3,8 +3,8 @@
 <!-- Copyright (C) 2026 Awe Morris -->
 <!-- SPDX-License-Identifier: Zlib -->
 <!--
-  Every interface made when its name is first used is made here (by reading every descriptor of the
-  global object) and compared with the observed surface (surface-tables.js, written from the observed
+  Every interface and namespace made when its name is first used is made here (by reading every descriptor
+  of the global object) and compared with the observed surface (surface-tables.js, written from the observed
   table): the parents, the length, the names of the prototype's and the interface object's members in
   the observed order, each member's kind (an attribute is an accessor that is enumerable and
   configurable, with a setter only when it can be assigned; an operation is a function that is
@@ -111,6 +111,29 @@ SURFACE_LAZY.forEach(function (entry) {
   }
   check('interface-' + name, problem === '', problem);
 });
+
+// Each namespace is an ordinary object with its members of its own, in the observed order, and a class label.
+SURFACE_NAMESPACES.forEach(function (entry) {
+  var name = entry.name;
+  var space = window[name];
+  var problem = '';
+  if (typeof space !== 'object' || space === null) problem = 'typeof ' + typeof space;
+  else if (space !== window[name]) problem = 'two objects';
+  else if (Object.getPrototypeOf(space) !== Object.prototype) problem = 'the prototype is not Object.prototype';
+  var observed = entry.statics.map(function (m) { return m[0]; });
+  var actual = problem === '' ? Object.getOwnPropertyNames(space) : [];
+  if (problem === '' && actual.join(',') !== observed.join(','))
+    problem = 'names ' + actual.join(',') + ' (expected ' + observed.join(',') + ')';
+  if (problem === '') entry.statics.forEach(function (m) { if (problem === '') problem = memberProblem(space, m, true); });
+  var tag = problem === '' ? getOwn(space, Symbol.toStringTag) : undefined;
+  if (problem === '' && (tag === undefined || tag.value !== name || tag.writable !== false || tag.enumerable !== false || tag.configurable !== true))
+    problem = 'the class label is ' + (tag && tag.value);
+  var d = getOwn(window, name);
+  if (problem === '' && (d.writable !== true || d.enumerable !== false || d.configurable !== true))
+    problem = 'the global property is ' + JSON.stringify(d);
+  check('namespace-' + name, problem === '', problem);
+});
+check('namespaces', SURFACE_NAMESPACES.length > 0, '');
 
 // Reading every descriptor again gives the objects that are there (nothing is made twice).
 var again = Object.getOwnPropertyDescriptors(window);

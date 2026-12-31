@@ -41,4 +41,7 @@ void emit_front_allow_driver(const char *driver, const char *reason);
  */
 int emit_front_read(const uint32_t *words, size_t count, int stage, const char **driver, const char **reason);
 
+/* What PowerVR's compiler answered for the last module read: 0 when it took it, else its error. */
+int emit_front_powervr_error(void);
+
 #endif
