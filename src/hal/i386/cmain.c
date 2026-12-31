@@ -10,6 +10,7 @@
  */
 
 #include <hal/hal.h>
+#include <kern/boot-banner.h>
 
 #include "asm.h"
 #include "bsp.h"
@@ -19,11 +20,6 @@
 #include "mce.h"
 #include "smp.h"
 #include "space.h"
-
-/* The version, from VERSION: the Makefile defines it on the command line. */
-#ifndef ZEDBSD_VERSION
-#error ZEDBSD_VERSION is not defined
-#endif
 
 void i386_page_init(void);
 void i386_int_init(void);
@@ -42,16 +38,10 @@ cmain(
 	bsp_boot_init(raw_boot_info);
 	prekern_bsp_cons_init();
 
-	/* Prints the board-specific startup banner. */
+	/* The banner is the first thing the kernel says on the screen. */
+	hal_puts(kern_boot_banner_for_hal());
 #if defined(HAL_BOARD_PC98)
 	hal_puts("NEC PC-9800 ｼﾘｰｽﾞ ﾊﾟｰｿﾅﾙ ｺﾝﾋﾟｭｰﾀ\n\n");
-#else
-	hal_puts("\nzedBSD " ZEDBSD_VERSION "\n"
-	    "Copyright (C) 2005, 2026, Awe Morris.\n\n");
-#endif
-#if defined(HAL_BOARD_PC98)
-	hal_puts("zedBSD ｵﾍﾟﾚｰﾃｨﾝｸﾞ ｼｽﾃﾑ ﾊﾞｰｼﾞｮﾝ " ZEDBSD_VERSION "\n"
-	    "Copyright (C) 2005, 2026, Awe Morris.\n\n");
 #endif
 
 	/* Initializes memory, interrupts, timers, and console input. */

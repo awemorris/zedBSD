@@ -3132,6 +3132,21 @@ const char *page_cookie_site_of(struct wb_buffer *out, const char *own, const ch
 int page_cookie_context(struct page *page, struct bind_window *window, const struct net_url *url);
 /* The origins of the documents of a window and of those that embed it, nearest first, each ended by LF (frame-load.c). */
 int page_window_ancestor_origins(struct page *page, struct bind_window *window, struct wb_buffer *out);
+/*
+ * The partition of a window's storage (frame-load.c): "1" for a top-level window and one whose embedding documents
+ * are all of its site, else "3:" and the top-level document's site ("3:file://" for a local file); empty for a window
+ * of an opaque origin.  *opaque is 1, and nothing is written, when another site's document embeds it and the top-level
+ * one has no site of its own to name.  Returns 0, ENOENT when the way up is cut, or ENOMEM.
+ */
+int page_window_partition(struct page *page, struct bind_window *window, struct wb_buffer *out, int *opaque);
+/*
+ * The name a window's IndexedDB is kept under (indexed-key.c): its origin, and '^' with the top-level site when another
+ * site's document embeds it.  *memory is 1 for a key that may not reach the disk.  Returns 0, EACCES (an opaque
+ * origin), ENOENT (the way up is cut) or ENOMEM; out is empty on failure.
+ */
+int page_window_indexed_key(struct page *page, struct bind_window *window, struct wb_buffer *out, int *memory);
+/* The key from an origin and a top-level site (NULL: every embedding document is of the origin's site). */
+int page_indexed_key_text(const char *origin, const char *top_site, struct wb_buffer *out);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
 int page_post_fill(struct net_send *send, struct wb_buffer *headers, const char *content_type, const unsigned char *body, size_t body_length, const char *origin);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);

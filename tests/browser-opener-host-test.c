@@ -2139,6 +2139,7 @@ static void test_internal_addresses(void);
 static void test_internal_opener_tie(void);
 static void test_internal_navigation_rights(void);
 static void test_internal_closing_rights(void);
+static void test_internal_publish_parted(void);
 static void test_internal_closing_order(void);
 #endif
 
@@ -2249,6 +2250,7 @@ main(
 	test_internal_opener_tie();
 	test_internal_navigation_rights();
 	test_internal_closing_rights();
+	test_internal_publish_parted();
 	test_internal_closing_order();
 #else
 	/* Runs the full public registry unit test suite and 8-thread concurrency test. */
@@ -4595,8 +4597,10 @@ test_internal_closing_rights(void)
 	test_asking_end(openers, &a, &b, "close: nothing is left after the maker");
 
 	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	second = opener_closed(openers, &b, 0U);
 	error = opener_close(openers, &b, 0U, "https://x.example");
 	test_check(error == 0 && opener_closed(openers, &a, number_b) == 1, "close: a window closes itself", "error=%d", error);
+	test_check(second == 0 && opener_closed(openers, &b, 0U) == 1, "close: a window hears it is closing", "before=%d", second);
 	error = opener_close(openers, &a, number_b, "https://x.example");
 	test_check(error == 0, "close: asking again is no error", "error=%d", error);
 	test_asking_end(openers, &a, &b, "close: nothing is left after itself");
@@ -4637,6 +4641,29 @@ test_internal_closing_rights(void)
 	test_check(error == ENOENT && second == ENOENT && opener_closed(openers, &z, number_b) == 1 &&
 	    opener_closed(openers, &a, number_b + 1000U) == 1, "close: no caller and no window", "error=%d,%d", error, second);
 	test_asking_end(openers, &a, &b, "close: nothing is left at the end");
+}
+
+/* A publish tells whether the document it publishes parted the window from the others. */
+static void
+test_internal_publish_parted(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx a;
+	struct test_view_ctx b;
+	struct opener_arrival arrival;
+	uint64_t number_a;
+	uint64_t number_b;
+	int kept;
+	int parted;
+
+	/* A document with no policy stays; one of a same-origin policy does not stay with a window without it. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	test_arrival_fill(&arrival, OPENER_POLICY_NONE, "https://a.example");
+	kept = opener_publish(openers, &b, &arrival);
+	test_arrival_fill(&arrival, OPENER_POLICY_SAME_ORIGIN, "https://a.example");
+	parted = opener_publish(openers, &b, &arrival);
+	test_check(kept == 0 && parted == 1, "publish: whether the window was parted is told", "kept=%d parted=%d", kept, parted);
+	test_asking_end(openers, &a, &b, "publish: nothing is left");
 }
 
 /* A window asked to close hears of it once, after the posts that came before. */

@@ -24,6 +24,7 @@
 #include "kern/vfs.h"
 #include "kern/init.h"
 #include "kern/boot.h"
+#include "kern/boot-banner.h"
 #include "kern/platform.h"
 #include "kern/klog.h"
 #include "kern/text-display.h"
@@ -178,11 +179,12 @@ boot_start(
 	int truncated;
 	int error;
 	int init_error;
+	int drawn;
 
-#ifdef ZEDBSD_VERSION
-	/* The version, first in the kernel's log (the HAL's banner reaches only the console). */
-	kern_logf("zedBSD %s\n", ZEDBSD_VERSION);
-#endif
+	/* The banner, where no hardware layer drew it before the kernel. */
+	drawn = kern_boot_banner_drawn();
+	if (!drawn)
+		kern_logf("%s", kern_boot_banner());
 
 	/* Reports the boot parameter line the loader handed over. */
 	boot_parameter_line = hal_get_arch_handoff("boot.command-line");

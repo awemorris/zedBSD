@@ -639,8 +639,9 @@ struct browser_authenticator_result {
 /*
  * A page's request for a new top-level window (the open_window callback): a
  * link or a form whose target is _blank or names no window the page may
- * navigate, or window.open of such a name that opens a window with no
- * opener.  All of it is valid during the call only.
+ * navigate, or window.open of such a name (a script's window.open of a
+ * top-level page asks with or without an opener; window_number says that
+ * the page keeps the window).  All of it is valid during the call only.
  *
  * - url: the location to open, absolute.
  * - name, referrer, opener_origin: NULL is the same as "".
@@ -663,9 +664,9 @@ struct browser_authenticator_result {
  *   (sandbox), and the program neither keeps nor reads its bits.
  * - noopener: nonzero when the new window gets no opener (rel="noopener" or
  *   "noreferrer", a _blank link or form, a noopener feature of
- *   window.open).  A window the program opens has no opener reach in
- *   either case (a window of one view is not reached from another view);
- *   a request that is not noopener asks the program to give the new view a
+ *   window.open).  Where window_number is not 0 the new window's pages
+ *   have the asking page as their window.opener, and the asking page reaches
+ *   them; a request that is not noopener asks the program to give the new view a
  *   copy of the asking view's sessionStorage of opener_origin (the options'
  *   session_source and session_origin), as a window with an opener is born
  *   with one.
@@ -871,8 +872,9 @@ struct browser_find {
  *   when it cannot (the page is not told).  The engine asks only within a
  *   page's user activation, and one activation asks for one window: a
  *   request the page makes without one is refused and never gets here.
- *   window.open asks only when the window has no opener (noopener or
- *   noreferrer).  NULL: the program has no other window, and a request
+ *   window.open of a top-level page asks with or without an opener (the
+ *   request's window_number says that the page keeps the window).  NULL:
+ *   the program has no other window, and a request
  *   opens in place of the page's top-level document, as the page's own
  *   navigation of its top would (the same sandbox and framebusting checks
  *   apply).

@@ -822,45 +822,38 @@ net_accept_language(void)
  * Makes the list of brands the browser names itself by, in the order a
  * Chromium browser puts them: the one that keeps servers from matching on a
  * fixed list (the "greasy" brand, whose name, version and place follow from
- * the major version), Chromium, which stands for the engines a page may treat
- * alike, and the browser's own.  The algorithm is that of Chromium's
- * GenerateBrandVersionList in components/embedder_support/user_agent_utils.cc
- * for a browser of the three brands.  Returns the number of brands.
+ * the major version) and Chromium, which stands for the engines a page may
+ * treat alike.  The browser's own name is not among them.  The algorithm is
+ * that of Chromium's GenerateBrandVersionList in
+ * components/embedder_support/user_agent_utils.cc for a browser without a
+ * brand of its own.  Returns the number of brands.
  */
 size_t
 net_agent_brands(
-	struct net_agent_brand out[3])
+	struct net_agent_brand out[NET_AGENT_BRANDS])
 {
 	static const char *const versions[] = { "8", "99", "24" };
-	static const unsigned char orders[6][3] = {
-		{ 0U, 1U, 2U }, { 0U, 2U, 1U }, { 1U, 0U, 2U }, { 1U, 2U, 0U }, { 2U, 0U, 1U }, { 2U, 1U, 0U }
-	};
 	unsigned seed;
 	unsigned grease;
 	unsigned chromium;
-	unsigned own;
 
 	/* The greasy brand's name, made on the first call (threads share it). */
 	wb_once_run(&url_grease_once, url_grease_make, NULL);
 
-	/* The three take their places by the seed. */
+	/* The two take their places by the seed: the greasy one first for an even one. */
 	seed = WB_AGENT_MAJOR_NUMBER;
-	grease = orders[seed % 6U][0];
-	chromium = orders[seed % 6U][1];
-	own = orders[seed % 6U][2];
-	memset(out, 0, 3U * sizeof(out[0]));
+	grease = seed % NET_AGENT_BRANDS;
+	chromium = (seed + 1U) % NET_AGENT_BRANDS;
+	memset(out, 0, NET_AGENT_BRANDS * sizeof(out[0]));
 	out[grease].name = url_grease_name;
 	snprintf(out[grease].major, sizeof(out[grease].major), "%s", versions[seed % 3U]);
 	snprintf(out[grease].full, sizeof(out[grease].full), "%s.0.0.0", versions[seed % 3U]);
 	out[chromium].name = "Chromium";
 	snprintf(out[chromium].major, sizeof(out[chromium].major), "%s", WB_AGENT_MAJOR);
 	snprintf(out[chromium].full, sizeof(out[chromium].full), "%s", WB_AGENT_BUILD);
-	out[own].name = WB_AGENT_NAME;
-	snprintf(out[own].major, sizeof(out[own].major), "%s", WB_AGENT_OWN_MAJOR);
-	snprintf(out[own].full, sizeof(out[own].full), "%s", WB_AGENT_OWN_FULL);
 
 	/* The count. */
-	return 3U;
+	return NET_AGENT_BRANDS;
 }
 
 /*
@@ -873,7 +866,7 @@ net_agent_brand_header(
 	int full,
 	struct wb_buffer *out)
 {
-	struct net_agent_brand brands[3];
+	struct net_agent_brand brands[NET_AGENT_BRANDS];
 	size_t count;
 	size_t index;
 	int error;
