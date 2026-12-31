@@ -762,6 +762,8 @@ struct bind_window {
 	 */
 	int custom_forms;
 	int custom_form_ids;
+	/* Whether a script's reset() resets a form now: its custom elements hear of it before that call returns. */
+	int reset_called;
 	/*
 	 * The prelude's function the page's parser calls to build a custom element (traced, NULL until the prelude sets it), and
 	 * how many of its constructors and first attribute callbacks run now: they may not write into the parser.

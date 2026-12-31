@@ -182,6 +182,8 @@ hosts_view_init(
 	first = -1;
 	if (view->list.count > 0U)
 		first = 0;
+
+	/* Its fields and password come with it. */
 	view_select(view, first);
 	view->focus_wanted = view_field_focus(view);
 
@@ -230,6 +232,8 @@ hosts_view_draw(
 	view->redraw = 0;
 	if (view->focus_wanted != 0U)
 		kl_ui_set_focus(ui, view->focus_wanted, 0U);
+
+	/* The request is served once. */
 	view->focus_wanted = 0U;
 
 	/* Whether a question stood over the window before this frame. */
@@ -310,6 +314,8 @@ hosts_view_entry(
 	/* Refuses missing arguments and starts from an empty entry. */
 	if (view == NULL || out == NULL)
 		return EINVAL;
+
+	/* Nothing is carried over from the caller. */
 	memset(out, 0, sizeof(*out));
 	view->bad = 0U;
 	view->message[0] = '\0';
@@ -403,11 +409,17 @@ hosts_view_changed(
 	if (view->selected < 0) {
 		if (name[0] != '\0' || address[0] != '\0')
 			return 1;
+
+		/* The same for a user or a domain. */
 		if (user[0] != '\0' || domain[0] != '\0')
 			return 1;
+
+		/* The port starts as the usual one. */
 		differs = strcmp(port, "3389");
 		if (port[0] != '\0' && differs != 0)
 			return 1;
+
+		/* Succeeded: nothing was typed. */
 		return 0;
 	}
 
@@ -416,16 +428,24 @@ hosts_view_changed(
 	differs = strcmp(name, saved->name);
 	if (differs != 0)
 		return 1;
+
+	/* The address. */
 	differs = strcmp(address, saved->host_name);
 	if (differs != 0)
 		return 1;
+
+	/* The port, compared as its digits. */
 	(void)snprintf(number, sizeof(number), "%u", (unsigned)saved->port);
 	differs = strcmp(port, number);
 	if (differs != 0)
 		return 1;
+
+	/* The user. */
 	differs = strcmp(user, saved->user);
 	if (differs != 0)
 		return 1;
+
+	/* The domain. */
 	differs = strcmp(domain, saved->domain);
 	if (differs != 0)
 		return 1;
@@ -476,6 +496,8 @@ hosts_view_saved(
 	count = (long)view->list.count;
 	if (index >= count)
 		index = count - 1;
+
+	/* Shows that row. */
 	view->selected = index;
 	view->rows.selected = index;
 	view->bad = 0U;
@@ -516,6 +538,8 @@ hosts_view_deleted(
 	count = (long)view->list.count;
 	if (index >= count)
 		index = count - 1;
+
+	/* Shows it, with an empty password. */
 	view_select(view, index);
 	view->focus_wanted = view_field_focus(view);
 	view->redraw = 1;
@@ -602,6 +626,8 @@ view_rects(
 	side->width = HOSTS_SIDE_WIDTH;
 	if (width < HOSTS_NARROW_WINDOW)
 		side->width = HOSTS_SIDE_NARROW;
+
+	/* The panels reach from margin to margin. */
 	side->height = height - 2 * HOSTS_MARGIN;
 
 	/* The card takes the rest. */
@@ -652,6 +678,7 @@ view_side(
 	int new_current;
 	int clicked;
 
+	/* Nothing is asked for until the panel says. */
 	*wanted = HOSTS_WANTED_NONE;
 	*activated = 0;
 
@@ -674,11 +701,15 @@ view_side(
 	list.height = panel->height - HOSTS_LIST_TOP - HOSTS_NEW_FOOT - HOSTS_ROW_BAR;
 	if (list.height < 0)
 		list.height = 0;
+
+	/* Lays out the rows that show. */
 	changes = kl_list_begin(ui, &rows_style, HOSTS_ID_LIST, &list, &view->rows, view->list.count, &first, &last);
 	for (index = first; index < last; index++) {
 		changes |= kl_list_row(ui, &rows_style, HOSTS_ID_LIST, &list, &view->rows, index, &row, &ink);
 		view_side_row(style, &view->list.entries[index], &row, ink);
 	}
+
+	/* Ends the list and draws its bar. */
 	kl_list_end(ui, &rows_style, &list, &view->rows);
 
 	/* The new connection's place at the foot. */
@@ -689,6 +720,8 @@ view_side(
 	new_current = 0;
 	if (view->selected < 0)
 		new_current = 1;
+
+	/* The row that starts a new connection. */
 	clicked = kl_sidebar_item(ui, style, HOSTS_ID_NEW, 0U, &place, KL_ICON_PLUS, kl_tr("New Connection"), new_current);
 
 	/* A new connection asked for, else another row. */
@@ -776,6 +809,8 @@ view_card(
 		layout->stacked = 1;
 		padding = HOSTS_PAD_NARROW;
 	}
+
+	/* The content lies within the padding. */
 	layout->x = card.x + padding;
 	layout->width = card.width - 2 * padding;
 
@@ -823,6 +858,7 @@ view_card_fields(
 	int note_width;
 	int baseline;
 
+	/* The colours of this frame. */
 	theme = layout->style->theme;
 
 	/* The title: the connection's name, or that it is a new one. */
@@ -833,11 +869,15 @@ view_card_fields(
 		if (title[0] == '\0')
 			title = saved->host_name;
 	}
+
+	/* The title's height at its size. */
 	kl_text_metrics(layout->style->text, HOSTS_TEXT_TITLE, &line);
 	if (layout->drawing) {
 		baseline = layout->y + line.ascent;
 		(void)kl_text_draw_fit(layout->style->text, layout->style->canvas, layout->x, baseline, title, HOSTS_TEXT_TITLE, 1, layout->width, theme->text);
 	}
+
+	/* The words under the title start below it. */
 	layout->y += line.height + HOSTS_TITLE_GAP;
 
 	/* What to do. */
@@ -860,6 +900,8 @@ view_card_fields(
 		note_x += HOSTS_LABEL_WIDTH;
 		note_width -= HOSTS_LABEL_WIDTH;
 	}
+
+	/* The note starts a gap below the password. */
 	layout->y += HOSTS_BUTTON_GAP;
 	layout->y = rdp_view_text_wrapped(layout->style, note_x, layout->y, note_width, kl_tr("The password is not saved."), HOSTS_TEXT_NOTE, 0, theme->text_secondary, layout->drawing);
 
@@ -873,6 +915,8 @@ view_card_fields(
 	layout->y += HOSTS_PAD_BOTTOM;
 	if (layout->drawing)
 		kl_canvas_line(layout->style->canvas, (float)layout->x, (float)layout->y, (float)(layout->x + layout->width), (float)layout->y, 1.0f, theme->separator);
+
+	/* The buttons start below the line. */
 	layout->y += HOSTS_LINE_AFTER;
 
 	/* The buttons. */
@@ -1049,6 +1093,7 @@ view_buttons(
 	int index;
 	int pressed;
 
+	/* The buttons are as tall as the theme's controls. */
 	height = layout->style->theme->control_height;
 	count = 0;
 
@@ -1060,6 +1105,8 @@ view_buttons(
 		flags[count] = KL_BUTTON_DANGER;
 		if (view->locked || view->list.dropped != 0U)
 			flags[count] |= KL_BUTTON_DISABLED;
+
+		/* Delete takes the first place. */
 		count++;
 	}
 
@@ -1067,12 +1114,16 @@ view_buttons(
 	labels[count] = kl_tr("Save");
 	if (view->selected >= 0)
 		labels[count] = kl_tr("Save Changes");
+
+	/* Save is the next one. */
 	ids[count] = HOSTS_ID_SAVE;
 	actions[count] = HOSTS_ACTION_SAVE;
 	flags[count] = 0U;
 	changed = hosts_view_changed(view);
 	if (!changed || view->locked || view->list.dropped != 0U)
 		flags[count] = KL_BUTTON_DISABLED;
+
+	/* Save takes its place. */
 	count++;
 
 	/* Connect, the default one. */
@@ -1088,8 +1139,12 @@ view_buttons(
 		widths[index] = kl_button_width(layout->style, labels[index]);
 		if (widths[index] < HOSTS_BUTTON_MIN)
 			widths[index] = HOSTS_BUTTON_MIN;
+
+		/* The row's width with this button. */
 		total += widths[index];
 	}
+
+	/* Stacks the buttons when a row cannot hold them. */
 	stacked = 0;
 	if (total > layout->width)
 		stacked = 1;
@@ -1109,6 +1164,8 @@ view_buttons(
 			rects[index].y = layout->y + index * (height + HOSTS_BUTTON_GAP);
 		}
 	}
+
+	/* Delete goes to the left edge, apart from the others. */
 	if (!stacked && actions[0] == HOSTS_ACTION_DELETE)
 		rects[0].x = layout->x;
 
@@ -1116,6 +1173,8 @@ view_buttons(
 	layout->y += height;
 	if (stacked)
 		layout->y += (count - 1) * (height + HOSTS_BUTTON_GAP);
+
+	/* A measuring pass draws nothing. */
 	if (!layout->drawing)
 		return HOSTS_ACTION_NONE;
 
@@ -1181,12 +1240,16 @@ view_reveal(
 	if (!focused) {
 		if (view->focused == id)
 			view->focused = 0U;
+
+		/* There is nothing to bring into sight. */
 		return;
 	}
 
 	/* Only the widget that newly has the keyboard. */
 	if (view->focused == id)
 		return;
+
+	/* Remembers that it has been brought into sight. */
 	view->focused = id;
 
 	/* Its place in the card's content, with the room around it. */
@@ -1227,6 +1290,8 @@ view_question(
 		name = saved->name;
 		if (name[0] == '\0')
 			name = saved->host_name;
+
+		/* Says which connection is deleted. */
 		(void)kl_tr_format(title, sizeof(title), kl_tr("Delete {1}?"), name, (const char *)NULL);
 		body = kl_tr("The saved connection is removed. The remembered certificate stays.");
 		labels[0] = kl_tr("Delete");
@@ -1263,6 +1328,8 @@ view_question(
 	} else if (answer == 1) {
 		action = view_go(view);
 	}
+
+	/* The keyboard goes back to a field. */
 	view->focus_wanted = view_field_focus(view);
 
 	/* Succeeded: what the answer asks of the window. */
@@ -1314,6 +1381,8 @@ view_go(
 	count = (long)view->list.count;
 	if (next >= count)
 		next = count - 1;
+
+	/* Shows that row, or a new connection. */
 	view_select(view, next);
 	view->focus_wanted = view_field_focus(view);
 
@@ -1419,6 +1488,8 @@ view_text_of(
 	start = field->text;
 	while (*start == ' ' || *start == '\t')
 		start++;
+
+	/* The end, before the blanks there. */
 	end = field->text + field->length;
 	while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
 		end--;
@@ -1427,6 +1498,8 @@ view_text_of(
 	length = (size_t)(end - start);
 	if (length >= size)
 		length = size - 1U;
+
+	/* Copies the text between the blanks. */
 	memcpy(out, start, length);
 	out[length] = '\0';
 }
@@ -1474,6 +1547,8 @@ view_split_address(
 			view_message(view, HOSTS_BAD_ADDRESS, kl_tr("The address cannot be used."));
 			return EINVAL;
 		}
+
+		/* Keeps the whole address. */
 		memcpy(out->host_name, address, length + 1U);
 		return 0;
 	}
@@ -1484,6 +1559,8 @@ view_split_address(
 		view_message(view, HOSTS_BAD_ADDRESS, kl_tr("The address cannot be used."));
 		return EINVAL;
 	}
+
+	/* The second parse, with another default port. */
 	error = rdp_hosts_parse_target(address, 2U, &other);
 	if (error != 0) {
 		view_message(view, HOSTS_BAD_ADDRESS, kl_tr("The address cannot be used."));
@@ -1497,10 +1574,16 @@ view_split_address(
 		(void)snprintf(number, sizeof(number), "%u", (unsigned)parsed.port);
 		kl_field_set(&view->port, number);
 	}
+
+	/* What was written with the host goes to its own field. */
 	if (parsed.user[0] != '\0')
 		kl_field_set(&view->user, parsed.user);
+
+	/* The domain likewise. */
 	if (parsed.domain[0] != '\0')
 		kl_field_set(&view->domain, parsed.domain);
+
+	/* The fields changed: draw them again. */
 	view->redraw = 1;
 
 	/* Succeeded: the host is read. */
@@ -1527,12 +1610,18 @@ view_port_of(
 	for (index = 0U; text[index] != '\0'; index++) {
 		if (text[index] < '0' || text[index] > '9')
 			return EINVAL;
+
+		/* Takes the next digit. */
 		number = number * 10U + (uint32_t)(text[index] - '0');
 		if (number > 65535U)
 			return EINVAL;
 	}
+
+	/* Port 0 is no port. */
 	if (number == 0U)
 		return EINVAL;
+
+	/* Gives the port. */
 	*port = (uint16_t)number;
 
 	/* Succeeded: the port is read. */
@@ -1555,6 +1644,8 @@ view_copy_cut(
 		while (length > 0U && ((unsigned char)text[length] & 0xc0U) == 0x80U)
 			length--;
 	}
+
+	/* Copies what fits. */
 	memcpy(out, text, length);
 	out[length] = '\0';
 }

@@ -43,6 +43,7 @@ struct confirm {
 	uint8_t block;
 };
 
+/* The stream opened last, the confirmations made and what the stand-ins saw and were set to do. */
 static struct kl_audio_stream *current;
 static struct confirm confirms[CONFIRMS];
 static unsigned confirm_count;
@@ -66,6 +67,9 @@ static void test_start_and_underrun(void);
 static void test_held_and_table(void);
 static void test_streams(void);
 
+/*
+ * Opens the stand-in stream, or fails as the case asks.
+ */
 int
 kl_audio_stream_open(
 	const struct kl_audio_format *format,
@@ -73,9 +77,12 @@ kl_audio_stream_open(
 {
 	struct kl_audio_stream *made;
 
+	/* A case may refuse the device. */
 	open_calls++;
 	if (open_error != 0)
 		return open_error;
+
+	/* The case reads the stream it opened. */
 	made = calloc(1U, sizeof(*made));
 	assert(made != NULL);
 	made->format = *format;
@@ -84,6 +91,9 @@ kl_audio_stream_open(
 	return 0;
 }
 
+/*
+ * Closes the stream and forgets it.
+ */
 void
 kl_audio_stream_close(
 	struct kl_audio_stream *stream)
@@ -91,9 +101,14 @@ kl_audio_stream_close(
 	close_calls++;
 	if (current == stream)
 		current = NULL;
+
+	/* Freed like the real one. */
 	free(stream);
 }
 
+/*
+ * Counts the starts; a lost service refuses.
+ */
 int
 kl_audio_stream_start(
 	struct kl_audio_stream *stream)
@@ -102,10 +117,14 @@ kl_audio_stream_start(
 	start_calls++;
 	if (lost != 0)
 		return EPIPE;
+
+	/* Succeeded. */
 	return 0;
 }
 
-/* A stop finds underruns told before it, as the real stream does. */
+/*
+ * A stop finds underruns told before it, as the real stream does.
+ */
 int
 kl_audio_stream_stop(
 	struct kl_audio_stream *stream)
@@ -115,9 +134,14 @@ kl_audio_stream_stop(
 	pending_events |= KL_AUDIO_EVENT_UNDERRUN;
 	if (lost != 0)
 		return EPIPE;
+
+	/* Succeeded. */
 	return 0;
 }
 
+/*
+ * Counts the drains; a lost service refuses.
+ */
 int
 kl_audio_stream_drain(
 	struct kl_audio_stream *stream)
@@ -126,9 +150,14 @@ kl_audio_stream_drain(
 	drain_calls++;
 	if (lost != 0)
 		return EPIPE;
+
+	/* Succeeded. */
 	return 0;
 }
 
+/*
+ * Takes what fits in the buffer.
+ */
 size_t
 kl_audio_stream_write(
 	struct kl_audio_stream *stream,
@@ -137,14 +166,20 @@ kl_audio_stream_write(
 {
 	uint64_t room;
 
+	/* The sound itself is not kept. */
 	(void)frames;
 	room = stream->format.buffer_frames - (stream->written - stream->consumed);
 	if (count > room)
 		count = (size_t)room;
+
+	/* The stream holds that much more. */
 	stream->written += count;
 	return count;
 }
 
+/*
+ * The position written, as the case's stream keeps it.
+ */
 uint64_t
 kl_audio_stream_written(
 	const struct kl_audio_stream *stream)
@@ -152,6 +187,9 @@ kl_audio_stream_written(
 	return stream->written;
 }
 
+/*
+ * The position played, which the cases set.
+ */
 uint64_t
 kl_audio_stream_consumed(
 	const struct kl_audio_stream *stream)
@@ -159,6 +197,9 @@ kl_audio_stream_consumed(
 	return stream->consumed;
 }
 
+/*
+ * Gives the events the case set, once.
+ */
 int
 kl_audio_stream_dispatch(
 	struct kl_audio_stream *stream,
@@ -169,10 +210,14 @@ kl_audio_stream_dispatch(
 	pending_events = 0U;
 	if (lost != 0)
 		return EPIPE;
+
+	/* Succeeded. */
 	return 0;
 }
 
-/* Runs the cases. */
+/*
+ * Runs the cases.
+ */
 int
 main(
 	void)
@@ -183,6 +228,8 @@ main(
 	test_held_and_table();
 	test_streams();
 	printf("rdp-audio: PASS\n");
+
+	/* Succeeded: every case held. */
 	return 0;
 }
 
@@ -206,6 +253,7 @@ make(void)
 {
 	struct rdp_audio *audio;
 
+	/* A new sound, and the stand-ins forgotten. */
 	reset();
 	audio = rdp_audio_create(confirm_block, &confirm_count);
 	assert(audio != NULL);
@@ -240,6 +288,7 @@ send_block(
 	rdp_audio_data(audio, pcm, frames * 4U, stamp, block, now);
 }
 
+/* Checks one confirmation, printing it when it differs. */
 static void
 expect_confirm(
 	unsigned at,
@@ -249,6 +298,8 @@ expect_confirm(
 	assert(at < confirm_count);
 	if (confirms[at].stamp != stamp || confirms[at].block != block)
 		printf("confirm %u: stamp 0x%04x block %u\n", at, confirms[at].stamp, confirms[at].block);
+
+	/* Both numbers must be as expected. */
 	assert(confirms[at].stamp == stamp);
 	assert(confirms[at].block == block);
 }
@@ -261,6 +312,7 @@ test_stamps(void)
 	unsigned i;
 	int wait;
 
+	/* A stream of the format the server names. */
 	audio = make();
 	rdp_audio_format(audio, 48000U, 2U);
 	assert(open_calls == 1U && current != NULL);
@@ -268,12 +320,15 @@ test_stamps(void)
 	assert(current->format.rate == 48000U && current->format.channels == 2U);
 	assert(current->format.buffer_frames == 24000U);
 
+	/* Five blocks of 20 ms; the fifth starts it. */
 	for (i = 0U; i < 5U; i++) {
 		assert(start_calls == 0U);
 		send_block(audio, BLOCK_FRAMES, (uint16_t)(0xFFF0U + i), (uint8_t)(i + 1U), 20 * (int64_t)i);
 		wait = rdp_audio_run(audio, 20 * (int64_t)i);
 		assert(wait == 10);
 	}
+
+	/* Nothing is confirmed before anything is played. */
 	assert(start_calls == 1U && confirm_count == 0U);
 	assert(current->written == 4800U);
 
@@ -298,6 +353,7 @@ test_stamps(void)
 	expect_confirm(4U, 0x0080U, 5U);
 	assert(stop_calls == 0U && drain_calls == 0U);
 
+	/* Nothing more is confirmed by the end. */
 	rdp_audio_destroy(audio);
 	assert(close_calls == 1U && confirm_count == 5U);
 	printf("stamps and order: ok\n");
@@ -311,6 +367,7 @@ test_start_and_underrun(void)
 	unsigned i;
 	int wait;
 
+	/* A short sound starts by time. */
 	audio = make();
 	rdp_audio_format(audio, 48000U, 2U);
 	send_block(audio, 1440U, 7U, 1U, 1000);
@@ -335,6 +392,8 @@ test_start_and_underrun(void)
 		(void)rdp_audio_run(audio, 1300 + 20 * (int64_t)i);
 		assert(start_calls == 1U);
 	}
+
+	/* The fifth block's worth starts it again. */
 	send_block(audio, BLOCK_FRAMES, 0U, 6U, 1380);
 	(void)rdp_audio_run(audio, 1380);
 	assert(start_calls == 2U);
@@ -343,6 +402,7 @@ test_start_and_underrun(void)
 	(void)rdp_audio_run(audio, 1390);
 	assert(stop_calls == 1U);
 
+	/* The stream goes. */
 	rdp_audio_destroy(audio);
 	printf("start and underrun: ok\n");
 }
@@ -359,6 +419,8 @@ test_held_and_table(void)
 	rdp_audio_format(audio, 48000U, 2U);
 	for (i = 0U; i < 21U; i++)
 		send_block(audio, BLOCK_FRAMES, (uint16_t)i, (uint8_t)i, 500);
+
+	/* The last block fits. */
 	assert(confirm_count == 0U && current->written == 20160U);
 	send_block(audio, BLOCK_FRAMES, 21U, 21U, 500);
 	assert(confirm_count == 1U && current->written == 20160U);
@@ -371,12 +433,16 @@ test_held_and_table(void)
 	rdp_audio_format(audio, 48000U, 2U);
 	for (i = 0U; i < 70U; i++)
 		send_block(audio, 48U, 100U, (uint8_t)i, 600);
+
+	/* The oldest six were let go. */
 	assert(confirm_count == 6U);
 	current->consumed = current->written;
 	(void)rdp_audio_run(audio, 600);
 	assert(confirm_count == 70U);
 	for (i = 0U; i < 70U; i++)
 		expect_confirm(i, 100U, (uint8_t)i);
+
+	/* The stream goes. */
 	rdp_audio_destroy(audio);
 
 	/* 600 ms at once: the 500 ms that fit, confirmed once all of them are taken. */

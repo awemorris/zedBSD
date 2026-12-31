@@ -104,20 +104,28 @@ rdp_hosts_window_open(
 	/* One at a time. */
 	if (app->hosts != NULL)
 		return 0;
+
+	/* The window's record. */
 	w = (struct rdp_hosts_window *)calloc(1U, sizeof(*w));
 	if (w == NULL)
 		return ENOMEM;
+
+	/* Keeps the program it belongs to. */
 	w->app = app;
 
 	/* The saved connections; a file that cannot be read shows as none. */
 	read_error = rdp_store_hosts_load(app->folder, &list);
 	if (read_error != 0)
 		memset(&list, 0, sizeof(list));
+
+	/* The view shows that list. */
 	error = hosts_view_init(&w->view, &list);
 	if (error != 0) {
 		free(w);
 		return error;
 	}
+
+	/* Says why when the file cannot be written. */
 	hosts_read_report(w, read_error, &list);
 
 	/* The widgets' input. */
@@ -141,10 +149,14 @@ rdp_hosts_window_open(
 		hosts_destroy(w);
 		return error;
 	}
+
+	/* The window follows the scale the compositor gives it. */
 	(void)kl_window_follow_scale(w->window);
 	w->scale = kl_window_scale(w->window);
 	if (w->scale == 0U)
 		w->scale = KL_SCALE_BASE;
+
+	/* The widgets work at that scale. */
 	kl_ui_set_scale(w->ui, w->scale);
 	(void)kl_window_set_pacing(w->window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 
@@ -187,20 +199,27 @@ rdp_hosts_window_event(
 	struct rdp_hosts_window *w,
 	const struct kl_window_event *event)
 {
+	double x;
+	double y;
 	int redraw;
 
 	/* Any input but a motion may change what is shown. */
 	if (event->kind != KL_WINDOW_MOTION)
 		w->dirty = 1;
 
+	/* Each kind of input. */
 	switch (event->kind) {
 	case KL_WINDOW_MOTION:
 		/* A drag draws everything; another widget under the pointer only its part. */
-		redraw = kl_ui_pointer_motion(w->ui, hosts_units(w->scale, event->x), hosts_units(w->scale, event->y));
+		x = hosts_units(w->scale, event->x);
+		y = hosts_units(w->scale, event->y);
+		redraw = kl_ui_pointer_motion(w->ui, x, y);
 		if (w->buttons_held != 0U)
 			w->dirty = 1;
 		else if (redraw)
 			w->lit_changed = 1;
+
+		/* The motion is taken. */
 		break;
 	case KL_WINDOW_BUTTON:
 		/* The buttons held, for the motions of a drag. */
@@ -208,6 +227,8 @@ rdp_hosts_window_event(
 			w->buttons_held++;
 		else if (w->buttons_held != 0U)
 			w->buttons_held--;
+
+		/* The widgets take the press or release. */
 		(void)kl_ui_window_input(w->ui, event);
 		break;
 	case KL_WINDOW_KEY:
@@ -221,6 +242,8 @@ rdp_hosts_window_event(
 		w->scale = kl_window_scale(w->window);
 		if (w->scale == 0U)
 			w->scale = KL_SCALE_BASE;
+
+		/* The widgets take the new scale. */
 		kl_ui_set_scale(w->ui, w->scale);
 		w->resized = 1;
 		break;
@@ -232,6 +255,8 @@ rdp_hosts_window_event(
 		hosts_view_close(&w->view);
 		if (w->view.closing)
 			rdp_hosts_window_close(w->app);
+
+		/* The window is gone or waits for the answer. */
 		break;
 	default:
 		(void)kl_ui_window_input(w->ui, event);
@@ -266,6 +291,8 @@ rdp_hosts_window_draw(
 	/* Nothing changed, or nothing to draw into. */
 	if (!w->dirty && !w->moving && !w->lit_changed)
 		return;
+
+	/* There is nothing to draw into. */
 	if (w->pixels == NULL)
 		return;
 
@@ -289,19 +316,25 @@ rdp_hosts_window_wait(
 	const struct rdp_app *app)
 {
 	const struct rdp_hosts_window *w;
+	uint64_t now;
 	int pace;
 
 	/* No window, or nothing to draw. */
 	w = app->hosts;
 	if (w == NULL || w->pixels == NULL)
 		return -1;
+
+	/* A new size is taken at once. */
 	if (w->resized)
 		return 0;
+
+	/* Nothing is due. */
 	if (!w->dirty && !w->moving && !w->lit_changed)
 		return -1;
 
 	/* The compositor's answer first. */
-	pace = kl_window_frame_wait(w->window, kl_clock_us());
+	now = kl_clock_us();
+	pace = kl_window_frame_wait(w->window, now);
 	if (pace != 0)
 		return pace;
 
@@ -347,6 +380,8 @@ rdp_hosts_window_close(
 	/* Nothing open. */
 	if (app->hosts == NULL)
 		return;
+
+	/* Frees the window and its parts. */
 	hosts_destroy(app->hosts);
 	app->hosts = NULL;
 }
@@ -360,11 +395,17 @@ hosts_destroy(
 	hosts_view_release(&w->view);
 	if (w->ui != NULL)
 		kl_ui_destroy(w->ui);
+
+	/* The canvas, when one was made. */
 	if (w->canvas_made)
 		kl_canvas_release(&w->canvas);
+
+	/* The frame's pixels and the window. */
 	free(w->pixels);
 	if (w->window != NULL)
 		kl_window_close(w->window);
+
+	/* Then the record. */
 	free(w);
 }
 
@@ -378,6 +419,8 @@ hosts_key(
 	if (event->pressed && (event->modifiers & KL_MOD_CTRL) != 0U && event->code == HOSTS_KEY_N) {
 		if (!event->repeated)
 			hosts_view_new(&w->view);
+
+		/* The Ctrl+N is used up. */
 		return;
 	}
 
@@ -385,6 +428,8 @@ hosts_key(
 	if (event->pressed && event->repeated) {
 		if (w->view.asking != HOSTS_ASKING_NONE)
 			return;
+
+		/* A held Enter connects only once. */
 		if (event->code == KL_KEY_ENTER || event->code == KL_KEY_KPENTER)
 			return;
 	}
@@ -420,17 +465,23 @@ hosts_resize(
 	/* A frame's pixels and the canvas on them, in place of the old ones. */
 	if (w->canvas_made)
 		kl_canvas_release(&w->canvas);
+
+	/* The old pixels are gone. */
 	w->canvas_made = 0;
 	free(w->pixels);
 	w->pixels = NULL;
 	pixels = (uint32_t *)malloc((size_t)w->width * (size_t)w->height * sizeof(*pixels));
 	if (pixels == NULL)
 		return;
+
+	/* A canvas that cannot be made leaves nothing to draw into. */
 	error = kl_canvas_init(&w->canvas, pixels, (size_t)w->width, (int)w->width, (int)w->height);
 	if (error != 0) {
 		free(pixels);
 		return;
 	}
+
+	/* The pixels and the canvas are the window's now. */
 	w->pixels = pixels;
 	w->canvas_made = 1;
 	w->style.canvas = &w->canvas;
@@ -470,9 +521,13 @@ hosts_frame(
 			w->lit_changed = 0;
 			return HOSTS_ACTION_NONE;
 		}
+
+		/* Too much changed for parts. */
 		if (need == KL_FRAME_WHOLE)
 			count = 0U;
 	}
+
+	/* The motion is served by this frame. */
 	w->lit_changed = 0;
 	w->dirty = 0;
 
@@ -480,6 +535,8 @@ hosts_frame(
 	action = HOSTS_ACTION_NONE;
 	if (count == 0U)
 		action = hosts_view_draw(&w->view, w->ui, &w->style, (int)w->logical_width, (int)w->logical_height, now_us);
+
+	/* Each part in turn. */
 	for (index = 0U; index < count; index++) {
 		kl_canvas_clip_push(&w->canvas, &parts[index]);
 		chosen = hosts_view_draw(&w->view, w->ui, &w->style, (int)w->logical_width, (int)w->logical_height, now_us);
@@ -487,6 +544,8 @@ hosts_frame(
 		if (chosen != HOSTS_ACTION_NONE)
 			action = chosen;
 	}
+
+	/* What the frame asks next. */
 	w->moving = w->view.moving;
 	if (w->view.redraw)
 		w->dirty = 1;
@@ -531,6 +590,7 @@ hosts_glass(
 		panels[index].radius = hosts_pixel(panels[index].radius, w->scale);
 	}
 
+	/* A compositor that refuses the glass leaves the window opaque. */
 	error = kl_window_set_glass(w->window, panels, count);
 	if (error != 0) {
 		w->style.glass = 0;
@@ -565,7 +625,13 @@ hosts_present(
 	error = kl_window_present_parts(w->window, w->pixels, (size_t)w->width, pixel_parts, count);
 	if (error == EAGAIN)
 		w->resized = 1;
-	w->present_busy = (error == EBUSY);
+
+	/* Whether no buffer was free. */
+	w->present_busy = 0;
+	if (error == EBUSY)
+		w->present_busy = 1;
+
+	/* The frame is drawn again when one is. */
 	if (w->present_busy)
 		w->dirty = 1;
 }
@@ -587,6 +653,8 @@ hosts_act(
 		closed = hosts_save(w);
 		if (closed != 0)
 			return;
+
+		/* The connection window is opened. */
 		break;
 	case HOSTS_ACTION_DELETE:
 		hosts_delete(w);
@@ -597,6 +665,8 @@ hosts_act(
 	case HOSTS_ACTION_NONE:
 		return;
 	}
+
+	/* The view changed. */
 	w->dirty = 1;
 }
 
@@ -615,9 +685,12 @@ hosts_connect(
 		OPENSSL_cleanse(&entry, sizeof(entry));
 		return;
 	}
+
 	/* A new or unsized connection takes the default size. */
 	if (entry.width == 0U)
 		entry.width = HOSTS_REMOTE_WIDTH;
+
+	/* The height, likewise. */
 	if (entry.height == 0U)
 		entry.height = HOSTS_REMOTE_HEIGHT;
 
@@ -629,6 +702,8 @@ hosts_connect(
 		(void)kl_tr_format(w->view.message, sizeof(w->view.message), kl_tr("Up to {1} connections can be open at once."), number, (const char *)NULL);
 		return;
 	}
+
+	/* Any other failure is shown in the window. */
 	if (error != 0) {
 		hosts_report(w, kl_tr("The connection could not be opened: {1}"), error);
 		return;
@@ -669,14 +744,20 @@ hosts_save(
 	index = -1;
 	if (w->view.selected >= 0)
 		index = hosts_find(&list, &w->view.list.entries[w->view.selected]);
+
+	/* A connection not in the file is added at the end. */
 	if (index < 0) {
 		if (list.count >= RDP_HOSTS_MAX) {
 			(void)snprintf(w->view.message, sizeof(w->view.message), "%s", kl_tr("The list of connections is full."));
 			return 0;
 		}
+
+		/* Takes the next place. */
 		index = (long)list.count;
 		list.count++;
 	}
+
+	/* Puts the fields' connection there. */
 	list.entries[index] = entry;
 
 	/* Writes it, and shows what was written. */
@@ -685,6 +766,8 @@ hosts_save(
 		hosts_report(w, kl_tr("The connections could not be saved: {1}"), error);
 		return 0;
 	}
+
+	/* The view takes the list as written. */
 	action = hosts_view_saved(&w->view, &list, index);
 	if (action == HOSTS_ACTION_CLOSE) {
 		rdp_hosts_window_close(w->app);
@@ -728,6 +811,8 @@ hosts_delete(
 			return;
 		}
 	}
+
+	/* The view shows what remains. */
 	hosts_view_deleted(&w->view, &list);
 }
 
@@ -744,6 +829,7 @@ hosts_read_report(
 		hosts_report(w, kl_tr("The connections could not be read: {1}"), error);
 		return;
 	}
+
 	/* A file with more than the list keeps would lose some when written. */
 	if (list->dropped != 0U) {
 		w->view.locked = 1;
@@ -760,6 +846,7 @@ hosts_report(
 {
 	const char *reason;
 
+	/* The error's own words go into the line. */
 	reason = strerror(error);
 	(void)kl_tr_format(w->view.message, sizeof(w->view.message), words, reason, (const char *)NULL);
 	w->dirty = 1;
@@ -781,15 +868,23 @@ hosts_find(
 		differ = strcmp(one->name, entry->name);
 		if (differ != 0)
 			continue;
+
+		/* The address. */
 		differ = strcmp(one->host_name, entry->host_name);
 		if (differ != 0)
 			continue;
+
+		/* The user. */
 		differ = strcmp(one->user, entry->user);
 		if (differ != 0)
 			continue;
+
+		/* The domain. */
 		differ = strcmp(one->domain, entry->domain);
 		if (differ != 0)
 			continue;
+
+		/* The port and the size. */
 		if (one->port == entry->port && one->width == entry->width && one->height == entry->height)
 			return (long)index;
 	}
@@ -807,6 +902,8 @@ hosts_units(
 	/* At 100 % the pixels are the units. */
 	if (scale == 0U || scale == KL_SCALE_BASE)
 		return pixels;
+
+	/* Scales by the window's scale. */
 	return pixels * (double)KL_SCALE_BASE / (double)scale;
 }
 
@@ -819,5 +916,7 @@ hosts_pixel(
 	/* At 100 % the units are the pixels. */
 	if (scale == 0U || scale == KL_SCALE_BASE)
 		return units;
+
+	/* Scales and rounds to the nearest pixel. */
 	return (units * (int)scale + (int)KL_SCALE_BASE / 2) / (int)KL_SCALE_BASE;
 }

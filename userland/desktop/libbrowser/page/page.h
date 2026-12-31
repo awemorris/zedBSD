@@ -293,12 +293,11 @@ struct page_cache_counts {
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
 	/*
-	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), the groups let through
-	 * with a larger rectangle and the items passed over at a fraction of a pixel (paint_scene_differs).
+	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let
+	 * through with a larger rectangle (paint_scene_differs).
 	 */
 	uint64_t scenes;
 	uint64_t scene_grown;
-	uint64_t scene_skipped;
 	/*
 	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
 	 * and the differences and kept styles of elements no longer in their document that those found.
@@ -1887,7 +1886,7 @@ struct page {
 	uint32_t painted_focus;
 	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
 	uint64_t radio_entered;
-	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
+	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element, no stop of the order itself (NULL otherwise). */
 	const struct dom_element *tab_start;
 	/*
 	 * While Tab's order is gathered for a starting point (input.c): the node

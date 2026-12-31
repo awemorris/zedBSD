@@ -43,7 +43,8 @@
  * The most containers one value may nest: arrays, objects, Maps, Sets, causes
  * and FileLists, each holding the next.  Checking a value takes no recursion,
  * but the script that reads it back does, and its stack is limited, the more
- * so in a 32-bit process.
+ * so in a 32-bit process.  A later version may raise these and must never
+ * lower them: a value stored at the old depth would no longer open.
  */
 #if SIZE_MAX <= 0xffffffffU
 #define WB_IDB_VALUE_DEPTH_MAX		800U

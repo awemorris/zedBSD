@@ -9209,6 +9209,8 @@ computed_gradient_stop(
 	if (stop->hint == 0) {
 		if (stop->color == COMPUTED_CURRENT_COLOR)
 			error = computed_ascii("currentcolor", out);
+		else if (stop->spaced != NULL)
+			error = css_spaced_color_text(stop->spaced, out);
 		else
 			error = computed_color(stop->color, out);
 		if (error != 0)
