@@ -656,6 +656,9 @@ kwl_system_tick(
 	/* The security key requests: their waits, the engine's news and the dialog (key-ask.c). */
 	kwl_key_ask_tick(server);
 
+	/* The dialog that confirms the person: the lock, the end of its wait (confirm-ask.c). */
+	kwl_confirm_ask_tick(server);
+
 	/* The phone: the paired phone's news, the answers and the messages (phone-shell.c, ws197-p004a). */
 	kwl_phone_tick(server);
 

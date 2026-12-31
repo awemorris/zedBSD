@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: the sound computed by script (ScriptProcessorNode) and its event (AudioProcessingEvent).  The checks are
+  grouped by what they test: e1 an AudioProcessingEvent made by a page, e2 its init refused, p1 the processor and its
+  channels, p2 its event in an offline rendering and the sound its handler writes, p3 a processor with no handler or
+  one that throws, p4 no channel on one side, p5 buffers whose bytes the page takes away, p6 a processor disconnected
+  and connected again, p7 one the page lets go, p8 a processor in real time and one whose handler closes its context.
+  The test runs it with BROWSER_AUTOPLAY=1.  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function throws(name, call, expected) {
+  try { call(); check(name, false, 'nothing was thrown'); } catch (e) { equal(name, e.name, expected); }
+}
+
+// The members of an event's init, all of them given.
+function init(context) {
+  return {playbackTime: 1.5, inputBuffer: context.createBuffer(1, 256, 48000), outputBuffer: context.createBuffer(2, 256, 48000)};
+}
+
+// An init without one of its members.
+function without(context, name) {
+  var given = init(context);
+  delete given[name];
+  return given;
+}
+
+// An init with one member changed.
+function changed(context, name, value) {
+  var given = init(context);
+  given[name] = value;
+  return given;
+}
+
+function events() {
+  var c = new OfflineAudioContext(1, 128, 48000), given = init(c), event = new AudioProcessingEvent('audioprocess', given);
+
+  equal('e1 interface', Object.prototype.toString.call(event), '[object AudioProcessingEvent]');
+  check('e1 event', event instanceof Event && event instanceof AudioProcessingEvent);
+  equal('e1 type', event.type, 'audioprocess');
+  equal('e1 bubbles', event.bubbles + ' ' + event.cancelable + ' ' + event.isTrusted, 'false false false');
+  equal('e1 time', event.playbackTime, 1.5);
+  check('e1 buffers', event.inputBuffer === given.inputBuffer && event.outputBuffer === given.outputBuffer);
+  equal('e1 other type', new AudioProcessingEvent('mine', init(c)).type, 'mine');
+  equal('e1 converted', new AudioProcessingEvent('audioprocess', changed(c, 'playbackTime', '2')).playbackTime, 2);
+
+  throws('e2 no init', function () { new AudioProcessingEvent('audioprocess'); }, 'TypeError');
+  throws('e2 no time', function () { new AudioProcessingEvent('audioprocess', without(c, 'playbackTime')); }, 'TypeError');
+  throws('e2 no input', function () { new AudioProcessingEvent('audioprocess', without(c, 'inputBuffer')); }, 'TypeError');
+  throws('e2 no output', function () { new AudioProcessingEvent('audioprocess', without(c, 'outputBuffer')); }, 'TypeError');
+  throws('e2 not a number', function () { new AudioProcessingEvent('audioprocess', changed(c, 'playbackTime', NaN)); }, 'TypeError');
+  throws('e2 infinite', function () { new AudioProcessingEvent('audioprocess', changed(c, 'playbackTime', Infinity)); }, 'TypeError');
+  throws('e2 null input', function () { new AudioProcessingEvent('audioprocess', changed(c, 'inputBuffer', null)); }, 'TypeError');
+  throws('e2 no buffer', function () { new AudioProcessingEvent('audioprocess', changed(c, 'outputBuffer', {})); }, 'TypeError');
+}
+
+function sleep(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
+// Waits until a condition holds, at most for a number of milliseconds, and says whether it did.
+async function until(test, ms) {
+  var waited = 0;
+  while (!test()) {
+    if (waited >= ms) return false;
+    await sleep(50);
+    waited += 50;
+  }
+  return true;
+}
+
+// Makes many objects, so that a collection runs.
+function churn() {
+  var list = [], i;
+  for (i = 0; i < 4000; i++) list.push({index: i, text: 'x' + i, data: new Float32Array(32)});
+  return list.length;
+}
+
+var RATE = 44100, BLOCK = 256;
+
+// Whether every sample of an array from one index up to another is one value.
+function all(samples, from, to, value) {
+  var i;
+  for (i = from; i < to; i++) if (Math.abs(samples[i] - value) > 1e-6) return false;
+  return true;
+}
+
+// A source of one value into a context.
+function constant(context, value) {
+  var source = new ConstantSourceNode(context, {offset: value});
+  source.start();
+  return source;
+}
+
+// A handler that writes a share of each channel of its input into its output.
+function share(part) {
+  return function (event) {
+    var input = event.inputBuffer.getChannelData(0), output = event.outputBuffer.getChannelData(0), i;
+    for (i = 0; i < output.length; i++) output[i] = input[i] * part;
+  };
+}
+
+function processors() {
+  var c = new OfflineAudioContext(1, 128, RATE), node = c.createScriptProcessor(), mono = c.createScriptProcessor(512, 0, 1);
+
+  equal('p1 interface', Object.prototype.toString.call(node), '[object ScriptProcessorNode]');
+  check('p1 node', node instanceof AudioNode && node instanceof ScriptProcessorNode);
+  equal('p1 defaults', node.bufferSize + ' ' + node.channelCount + ' ' + node.channelCountMode, '2048 2 explicit');
+  equal('p1 ports', node.numberOfInputs + ' ' + node.numberOfOutputs, '1 1');
+  equal('p1 no input', mono.bufferSize + ' ' + mono.channelCount + ' ' + mono.numberOfInputs, '512 1 1');
+  equal('p1 zero size', c.createScriptProcessor(0, 1, 1).bufferSize, 2048);
+  equal('p1 largest', c.createScriptProcessor(16384, 32, 32).channelCount, 32);
+  check('p1 handler', node.onaudioprocess === null);
+  node.onaudioprocess = share(1);
+  check('p1 handler set', typeof node.onaudioprocess === 'function');
+  check('p1 handler only', 'onaudioprocess' in ScriptProcessorNode.prototype && !('onaudioprocess' in AudioNode.prototype) &&
+    !('onaudioprocess' in GainNode.prototype));
+  throws('p1 small', function () { c.createScriptProcessor(128); }, 'IndexSizeError');
+  throws('p1 large', function () { c.createScriptProcessor(32768); }, 'IndexSizeError');
+  throws('p1 not a power', function () { c.createScriptProcessor(1000); }, 'IndexSizeError');
+  throws('p1 no channel', function () { c.createScriptProcessor(256, 0, 0); }, 'IndexSizeError');
+  throws('p1 too many in', function () { c.createScriptProcessor(256, 33, 1); }, 'NotSupportedError');
+  throws('p1 too many out', function () { c.createScriptProcessor(256, 1, 33); }, 'NotSupportedError');
+  throws('p1 count', function () { node.channelCount = 1; }, 'NotSupportedError');
+  throws('p1 mode', function () { node.channelCountMode = 'max'; }, 'NotSupportedError');
+  node.channelCount = 2;
+  node.channelCountMode = 'explicit';
+  equal('p1 same', node.channelCount + ' ' + node.channelCountMode, '2 explicit');
+  throws('p1 new', function () { new ScriptProcessorNode(c); }, 'TypeError');
+  equal('p1 offline create', typeof c.createScriptProcessor, 'function');
+}
+
+// A rendering of a constant through a processor whose handler writes half of it: the output starts two blocks late.
+async function offline() {
+  var c = new OfflineAudioContext(1, 4096, RATE), node = c.createScriptProcessor(BLOCK, 1, 1), seen = [], done = false;
+  var ok = true, silent = true, times = true, buffer, data;
+  node.onaudioprocess = function (event) {
+    var out = event.outputBuffer.getChannelData(0);
+    if (done) seen.push('late');
+    if (!all(out, 0, out.length, 0)) silent = false;
+    if (event.type !== 'audioprocess' || event.target !== node || !(event instanceof AudioProcessingEvent)) ok = false;
+    if (event.inputBuffer.numberOfChannels !== 1 || event.inputBuffer.length !== BLOCK ||
+        event.inputBuffer.sampleRate !== RATE || !all(event.inputBuffer.getChannelData(0), 0, BLOCK, 0.5)) ok = false;
+    if (Math.abs(event.playbackTime - (seen.length + 2) * BLOCK / RATE) > 1e-9) times = false;
+    seen.push(event.playbackTime);
+    share(0.5)(event);
+  };
+  constant(c, 0.5).connect(node).connect(c.destination);
+  buffer = await c.startRendering();
+  done = true;
+  data = buffer.getChannelData(0);
+  check('p2 event', ok);
+  check('p2 silent output', silent);
+  check('p2 times', times, seen.slice(0, 3).join(' '));
+  equal('p2 count', seen.length, 4096 / BLOCK);
+  check('p2 before', all(data, 0, BLOCK * 2, 0));
+  check('p2 sound', all(data, BLOCK * 2, 4096, 0.25), data[BLOCK * 2] + ' ' + data[4095]);
+}
+
+// No handler, and a handler that throws: silence, and the rendering ends; the exception reaches window's error.
+async function quiet() {
+  var c = new OfflineAudioContext(1, 2048, RATE), node = c.createScriptProcessor(BLOCK, 1, 1), buffer, errors = 0, calls = 0;
+  constant(c, 0.5).connect(node).connect(c.destination);
+  buffer = await c.startRendering();
+  check('p3 no handler', all(buffer.getChannelData(0), 0, 2048, 0));
+
+  c = new OfflineAudioContext(1, 2048, RATE);
+  node = c.createScriptProcessor(BLOCK, 1, 1);
+  node.onaudioprocess = function () { calls++; throw new Error('processor'); };
+  window.onerror = function (message) {
+    if (String(message).indexOf('processor') >= 0) errors++;
+    return true;
+  };
+  constant(c, 0.5).connect(node).connect(c.destination);
+  buffer = await c.startRendering();
+  await sleep(50);
+  window.onerror = null;
+  equal('p3 thrown', calls + ' ' + errors, '8 8');
+  check('p3 silence', all(buffer.getChannelData(0), 0, 2048, 0));
+}
+
+// No input channel: the handler makes the sound.  No output channel: it only hears.
+async function sides() {
+  var c = new OfflineAudioContext(1, 2048, RATE), node = c.createScriptProcessor(BLOCK, 0, 1), buffer, heard = 0;
+  node.onaudioprocess = function (event) {
+    var out = event.outputBuffer.getChannelData(0), i;
+    for (i = 0; i < out.length; i++) out[i] = 0.25;
+  };
+  node.connect(c.destination);
+  buffer = await c.startRendering();
+  check('p4 made', all(buffer.getChannelData(0), BLOCK * 2, 2048, 0.25), buffer.getChannelData(0)[BLOCK * 2]);
+
+  c = new OfflineAudioContext(1, 2048, RATE);
+  node = c.createScriptProcessor(BLOCK, 1, 0);
+  node.onaudioprocess = function (event) {
+    if (all(event.inputBuffer.getChannelData(0), 0, BLOCK, 0.5)) heard++;
+  };
+  constant(c, 0.5).connect(node);
+  await c.startRendering();
+  equal('p4 heard', heard, 2048 / BLOCK);
+}
+
+// A handler that sends the bytes of its buffers away has whole ones again the next time.
+async function taken() {
+  var c = new OfflineAudioContext(1, 2048, RATE), node = c.createScriptProcessor(BLOCK, 1, 1), buffer, whole = 0, away = 0;
+  node.onaudioprocess = function (event) {
+    var input = event.inputBuffer.getChannelData(0), out = event.outputBuffer.getChannelData(0), i;
+    if (input.length === BLOCK && out.length === BLOCK && all(out, 0, BLOCK, 0) && all(input, 0, BLOCK, 0.5)) whole++;
+    for (i = 0; i < out.length; i++) out[i] = input[i];
+    postMessage(1, '*', [input.buffer, out.buffer]);
+    if (input.length === 0 && out.length === 0) away++;
+  };
+  constant(c, 0.5).connect(node).connect(c.destination);
+  buffer = await c.startRendering();
+  equal('p5 whole', whole, 2048 / BLOCK);
+  equal('p5 taken away', away, 2048 / BLOCK);
+  check('p5 ends', buffer.length === 2048);
+}
+
+// A processor whose every connection is dropped stops, and runs again once connected.
+async function again() {
+  var c = new OfflineAudioContext(1, 8192, RATE), node = c.createScriptProcessor(BLOCK, 1, 1), buffer, data;
+  var source = constant(c, 0.5), count = 0, stopped = 0, between;
+  node.onaudioprocess = function (event) { count++; share(0.5)(event); };
+  source.connect(node).connect(c.destination);
+  c.suspend(2048 / RATE).then(function () {
+    source.disconnect();
+    node.disconnect();
+    c.resume();
+  });
+  c.suspend(4096 / RATE).then(function () {
+    stopped = count;
+    c.resume();
+  });
+  c.suspend(6144 / RATE).then(function () {
+    between = count - stopped;
+    source.connect(node).connect(c.destination);
+    c.resume();
+  });
+  buffer = await c.startRendering();
+  data = buffer.getChannelData(0);
+  equal('p6 stopped', between, 0);
+  check('p6 again', count > stopped, count + ' ' + stopped);
+  check('p6 sound', all(data, 6144 + BLOCK * 2, 8192, 0.25), data[6144 + BLOCK * 2] + ' ' + data[8191]);
+  check('p6 silence', all(data, 2048, 6144, 0), data[2048] + ' ' + data[6143]);
+}
+
+function makeAndForget(context, source) {
+  var node = context.createScriptProcessor(BLOCK, 1, 1);
+  node.onaudioprocess = share(0.5);
+  source.connect(node).connect(context.destination);
+}
+
+// A processor the page let go goes on computing.
+async function forgotten() {
+  var c = new OfflineAudioContext(1, 8192, RATE), buffer;
+  makeAndForget(c, constant(c, 0.5));
+  churn();
+  c.suspend(4096 / RATE).then(function () { churn(); c.resume(); });
+  buffer = await c.startRendering();
+  check('p7 offline', all(buffer.getChannelData(0), BLOCK * 2, 8192, 0.25), buffer.getChannelData(0)[8191]);
+}
+
+// The loudest sample an analyser holds now.
+function peak(analyser) {
+  var samples = new Float32Array(analyser.fftSize), most = 0, i;
+  analyser.getFloatTimeDomainData(samples);
+  for (i = 0; i < samples.length; i++) if (Math.abs(samples[i]) > most) most = Math.abs(samples[i]);
+  return most;
+}
+
+var liveCount = 0;
+
+function makeLive(context, analyser) {
+  var node = context.createScriptProcessor(1024, 1, 1);
+  node.onaudioprocess = function (event) { liveCount++; share(0.5)(event); };
+  constant(context, 0.5).connect(node).connect(analyser);
+}
+
+// In real time, a processor the page let go goes on; a handler may close its context.
+async function live() {
+  var c = new AudioContext(), heard = c.createAnalyser(), before, calls = 0, node, silent = c.createScriptProcessor(256, 1, 1);
+  var listening = 0;
+  heard.connect(c.destination);
+  makeLive(c, heard);
+  silent.onaudioprocess = function () { listening++; };
+  constant(c, 0).connect(silent);
+  await c.resume();
+  check('p8 events', await until(function () { return liveCount > 4; }, 5000), 'count ' + liveCount);
+  check('p8 sound', await until(function () { var p = peak(heard); return p > 0.2 && p < 0.3; }, 5000), 'peak ' + peak(heard));
+  churn();
+  before = liveCount;
+  check('p8 goes on', await until(function () { return liveCount > before + 4; }, 5000), 'count ' + liveCount + ' ' + before);
+  before = listening;
+  await sleep(1500);
+  check('p8 silent goes on', listening > before + 20, 'count ' + listening + ' ' + before);
+  await c.close();
+
+  c = new AudioContext();
+  node = c.createScriptProcessor(256, 1, 1);
+  node.onaudioprocess = function () {
+    calls++;
+    if (calls === 2) {
+      node.disconnect();
+      c.close();
+    }
+  };
+  constant(c, 0.5).connect(node).connect(c.destination);
+  await c.resume();
+  check('p8 closes', await until(function () { return c.state === 'closed'; }, 5000), c.state);
+  before = calls;
+  await sleep(300);
+  equal('p8 no more', calls, before);
+}
+
+async function run() {
+  if (typeof AudioContext === 'undefined') {
+    check('hidden AudioProcessingEvent', typeof AudioProcessingEvent === 'undefined' && !('AudioProcessingEvent' in window));
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+
+  events();
+  processors();
+  await offline();
+  await quiet();
+  await sides();
+  await taken();
+  await again();
+  await forgotten();
+  await live();
+  console.log('WEBAUDIO DONE');
+}
+run().catch(function (e) {
+  check('uncaught', false, e.name + ' ' + e.message);
+  console.log('WEBAUDIO DONE');
+});
+</script>
+</body></html>

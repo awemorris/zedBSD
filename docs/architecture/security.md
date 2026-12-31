@@ -549,7 +549,9 @@ often follows a lost or misused account.
 ### The PIN
 
 A PIN is four to six decimal digits, hashed like a password (SHA-512 crypt).
-Setting, changing or removing it requires the account's current password. An
+Setting or changing it from the desktop is confirmed by `sessiond`
+([Changing the PIN from the desktop](#changing-the-pin-from-the-desktop));
+`enroll-pin` and `remove-pin` require the account's current password. An
 account whose password is locked cannot have a PIN.
 
 The people of an installed system choose their PIN during the installation.
@@ -566,9 +568,9 @@ file of wrong attempts that a restart does not clear, not the hash.
 
 **Not used yet.** `passkey-tpm` and `libsecurity` are in the tree, but
 `passkey` does not start the program yet, and no image has it. The program
-signs in with a key's line and answers what the chip is; making a key is not
-implemented yet. This section is the design; it becomes the description as the
-parts are written.
+signs in with a key's line, makes new keys and their lines and answers what the
+chip is. This section is the design; it becomes the description as the parts
+are written.
 
 A Secure PIN is the same four to six digits, checked by a key in the machine's
 security chip (a TPM 2.0) instead of a hash in a file. `/etc/passkey` then
@@ -641,13 +643,7 @@ never opens the chip.
 The key is not bound to the measurements of the start (PCRs): the loader makes
 none, and an update of the firmware would turn every Secure PIN off.
 
-### Changing the PIN from the desktop (not implemented yet)
-
-**Not implemented yet.** `sessiond`'s side is written (it keeps the change,
-has passkey check the person and set the PIN); the compositor sends it nothing
-yet, and Settings still asks for the current password in its own window.
-passkey checks no recovery code yet. This section is the design; it becomes
-the description as the parts are written.
+### Changing the PIN from the desktop
 
 Settings asks for a change of the PIN and hears how it ended. It handles no
 secret: who the person is, and the new PIN, are asked for by the compositor in
@@ -660,14 +656,15 @@ Settings              compositor                    sessiond             passkey
   |                      |<- ASK id styles (if needed) -|                    |
   |                      | CONFIRM id style, secret --->| auth ------------->|
   |                      |<- AGAIN id reason styles ----| (wrong)            |
-  |                      |<- NEED id pin ---------------| (right)            |
-  |                      | GIVE id pin, new PIN ------->| set-pin ---------->|
+  |                      |<- NEED id pin|account -------| (right)            |
+  |                      | GIVE id pin|account, new --->| set-pin ---------->|
   |<------ result -------|<- CHANGE OK / FAIL reason ---|                    |
 ```
 
 | Part | Where |
 | --- | --- |
 | The application's calls | `kl_system_account_change` and `kl_system_account_pin_state` in [`<keiland/keiland_system.h>`](../../include/libc/keiland/keiland_system.h) (`KL_SYSTEM_HAS_SIGN_IN`) |
+| Settings' PIN card | [`page-users-pin.c`](../../userland/desktop/settings/page-users-pin.c), on the Sign-in page; a desktop without the change offers none |
 | The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
 | The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
 
@@ -683,16 +680,28 @@ minutes, and the lock, a sleep and the end of the session end them. A change
 that another program than Settings asks for, or that comes when nobody has
 pressed anything for ten seconds, is always confirmed.
 
+**The new PIN.** `NEED id pin` asks for it alone, and `NEED id account` for
+it with a new password, of an account that has none.
+
 **What confirms.** The PIN or the Secure PIN, or the password; the recovery
 code for an account without a password. A wrong one counts and waits as a
 wrong one of the lock screen does. A security key does not confirm a change of
 the PIN yet.
 
+**Not implemented yet.** `passkey` checks no recovery code, so an account that
+has no password and whose PIN is unset or turned off cannot confirm a change.
+A Secure PIN cannot be set or changed this way: `sessiond` refuses it
+(`chip-none`).
+
 **The end.** The person's Cancel, a minute without a touch, the lock, a sleep,
-the program's window closing or five minutes in all end the change, and
-`sessiond` erases what it holds. passkey writes the change in one rewrite, so
-a change that was stopped is either not made or made whole. A change that was
-made is told in a notification and in syslog.
+the power button, the program's window closing or five minutes in all end the
+change, and `sessiond` erases what it holds. The card cannot be cancelled
+while the new PIN is being set, and the minute does not run while a secret is
+checked or the PIN is set. passkey writes the PIN in one rewrite of its file,
+so a change that was stopped leaves the old PIN or the new one. An account
+given its first password with the PIN has the password written first, and
+keeps it if writing the PIN then fails. A change that was made is told in a
+notification and in syslog.
 
 What it does not protect against: someone who knows the PIN, or sits down
 within the five minutes, can change it (the notification tells the owner); a
@@ -751,8 +760,8 @@ The key's attestation statement is not checked, so the make of the key is
 not part of the trust: what registration protects against is a credential
 the user did not create on a key they hold, not a counterfeit key.
 
-**How a key signs in.** An account with a key chooses on Settings' Security
-Keys page how it signs in (a line of /etc/passkey,
+**How a key signs in.** An account with a key chooses on Settings' Sign-in
+page how it signs in (a line of /etc/passkey,
 `name:uid:options:methods=...:key-pin=0|1:key-touch=0|1`, which WS200's
 Sign-in Methods shares; none, several or one that does not read are the
 defaults): the key's PIN and a touch (the default), a touch alone, or
@@ -816,7 +825,7 @@ screen's card closed a key that comes or goes does nothing, and a sleep
 closes the card and cancels the key's attempt under way, so a key left
 plugged in never unlocks the screen without the swipe.
 
-**The key's own operations.** Settings' Security Keys page also asks what
+**The key's own operations.** Settings' Sign-in page also asks what
 key is there, sets or changes the key's PIN, and resets the key, through
 sessiond's `KEYINFO`, `KEYPIN set|change` and `KEYRESET` (a session's only;
 the greeter cannot ask them) and passkey's `key-info`, `key-set-pin`,

@@ -123,7 +123,6 @@ ZEFI_SOURCES := \
 	bootloader/common/boot-menu-config.c \
 	bootloader/common/boot-menu-draw.c \
 	bootloader/common/boot-menu-edits.c \
-	bootloader/common/boot-menu-hint.c \
 	bootloader/common/boot-menu-options.c \
 	bootloader/common/boot-menu-recovery.c
 
@@ -206,7 +205,6 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/common-boot-menu-config.o \
 			   $(BUILD)/uefi/common-boot-menu-draw.o \
 			   $(BUILD)/uefi/common-boot-menu-edits.o \
-			   $(BUILD)/uefi/common-boot-menu-hint.o \
 			   $(BUILD)/uefi/common-boot-menu-options.o \
 			   $(BUILD)/uefi/common-boot-menu-recovery.o \
 			   $(BUILD)/uefi/transition.o \
@@ -424,10 +422,6 @@ $(BUILD)/uefi/common-boot-menu-draw.o: bootloader/common/boot-menu-draw.c
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/common-boot-menu-edits.o: bootloader/common/boot-menu-edits.c
-	@mkdir -p $(dir $@)
-	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
-
-$(BUILD)/uefi/common-boot-menu-hint.o: bootloader/common/boot-menu-hint.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 

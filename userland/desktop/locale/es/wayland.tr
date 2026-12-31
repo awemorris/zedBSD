@@ -108,7 +108,7 @@ msg	This key is already registered with this site.	Esta llave ya está registrad
 # userland/desktop/locale/wayland.keys:60
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	Esta llave está bloqueada por demasiados PIN incorrectos. Hay que restablecerla, lo que borra sus registros.
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	Este sitio necesita una llave con PIN, y esta no tiene. Configúrelo en Ajustes > Llaves de seguridad.
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	Este sitio necesita una llave con PIN, y esta no tiene. Configúrelo en Ajustes > Inicio de sesión.
 # userland/desktop/locale/wayland.keys:62
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	Este sitio necesita una llave con PIN, y esta no tiene. Configúrelo con "fidoctl set-pin".
 # userland/desktop/locale/wayland.keys:63
@@ -864,3 +864,31 @@ msg	Output	Salida
 
 # Not asked for by the source any more (kept for a text that comes back):
 # msg	Record the Screen	Grabar la pantalla
+# The dialog that confirms who the person is (confirm-form.c, confirm-draw.c, system.c).
+msg	Confirm it is you	Confirme que es usted
+msg	To change the PIN	Se cambiará el PIN.
+msg	To set the PIN	Se establecerá el PIN.
+msg	To change the Secure PIN	Se cambiará el Secure PIN.
+msg	To set up the Secure PIN	Se configurará el Secure PIN.
+msg	Choose four to six digits.	Elija de cuatro a seis dígitos.
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.	Elija de cuatro a seis dígitos.\nSustituirán al PIN actual.
+msg	New PIN	PIN nuevo
+msg	Type it once more.	Escríbalo una vez más.
+msg	The same again	Otra vez
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.	Elija una contraseña. Sirve para SSH, la pantalla de texto y cuando no se pueda usar el PIN.
+msg	New password	Contraseña nueva
+msg	Setting up the security chip. This can take a few seconds...	Configurando el chip de seguridad. Puede tardar unos segundos...
+msg	Setting the PIN...	Estableciendo el PIN...
+msg	Recovery code	Recuperación
+msg	Secure PIN	Secure PIN
+msg	Set up the PIN	Configurar el PIN
+msg	Set up the Secure PIN	Configurar el Secure PIN
+msg	Too many wrong PINs. Use your password.	Demasiados PIN incorrectos. Use su contraseña.
+msg	Too many wrong PINs. Try again in 5 minutes.	Demasiados PIN incorrectos. Inténtelo de nuevo en 5 minutos.
+msg	That did not work. Try again.	No ha funcionado. Inténtelo de nuevo.
+msg	That recovery code is wrong. Try again.	Código de recuperación incorrecto. Inténtelo de nuevo.
+msg	Use four to six digits.	Use de cuatro a seis dígitos.
+msg	The two do not match. Choose again.	Las dos no coinciden. Elija de nuevo.
+msg	Use at least 8 characters.	Use al menos 8 caracteres.
+msg	The PIN was set	Se ha establecido el PIN
+msg	If this was not you, look at Sign-in in Settings.	Si no fue usted, revise «Métodos de inicio de sesión» en Ajustes.

@@ -7,7 +7,7 @@
 
 /*
  * The changes sessiond keeps for the person at the screen
- * (docs/architecture/security.md, "Changing the sign-in from the desktop"):
+ * (docs/architecture/security.md, "Changing the PIN from the desktop"):
  * the session's compositor asks for a change of the PIN, sessiond decides
  * whether the person has to confirm who they are, has passkey check it, and
  * has passkey make the change.  No program of the session, its compositor

@@ -24,6 +24,7 @@
 #include "bind/surface.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1079,8 +1080,10 @@ surface_event_init_entry(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		if (!present) {
-			/* A TaskPriority, promise or AudioBuffer member of an init is a required one. */
-			if (next->idl == SURFACE_IDL_TASK_PRIORITY || next->idl == SURFACE_IDL_PROMISE || next->idl == SURFACE_IDL_AUDIO_BUFFER) {
+			/* A TaskPriority, promise, AudioBuffer or double member of an init is a required one (the generator takes a
+			 * double of an event only when its member is required). */
+			if (next->idl == SURFACE_IDL_TASK_PRIORITY || next->idl == SURFACE_IDL_PROMISE || next->idl == SURFACE_IDL_AUDIO_BUFFER ||
+			    next->idl == SURFACE_IDL_DOUBLE) {
 				snprintf(text, sizeof(text), "Failed to construct '%s': Failed to read the '%s' property from '%sInit': Required member is undefined.",
 				    entry->name, next->name, entry->name);
 				status = vm_throw_type_error(realm, text);
@@ -1113,6 +1116,7 @@ surface_event_convert(
 	struct vm_string *text;
 	struct dom_node *node;
 	uint32_t number;
+	double real;
 	int flag;
 	int nullish;
 	int status;
@@ -1165,6 +1169,17 @@ surface_event_convert(
 			return status;
 		}
 		*value = given;
+		break;
+	case SURFACE_IDL_DOUBLE:
+		status = vm_to_number(realm, given, &real);
+		if (status != 0)
+			return status;
+		flag = isfinite(real);
+		if (!flag) {
+			status = vm_throw_type_error(realm, "Failed to construct the event: The provided double value is non-finite.");
+			return status;
+		}
+		*value = vm_value_number(real);
 		break;
 	case SURFACE_IDL_UNSIGNED_SHORT:
 		status = vm_to_uint32(realm, given, &number);

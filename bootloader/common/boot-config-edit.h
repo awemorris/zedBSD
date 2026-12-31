@@ -20,7 +20,7 @@
  * Lines whose name starts with "menu." are read by the loader alone.  It
  * takes them out before the kernel sees the text:
  *
- *   menu.wait=N              seconds the notice is shown, 0 to 30
+ *   menu.wait=N              seconds the first screen waits for a key, 0 to 30
  *   menu.option=name=value   an option offered in the menu; repeatable
  *   menu.kernel=, menu.logo=, menu.rootpart=, menu.swap0= to menu.swap3=
  *                            the lines set aside while an image is booted
@@ -112,7 +112,7 @@ void zbl_config_unset(struct zbl_config *config, const char *name);
  */
 size_t zbl_config_strip_menu(const void *source, size_t size, void *output);
 
-/* Reports how long menu.wait= asks the notice to be shown. */
+/* Reports how long menu.wait= asks the loader's first screen to wait. */
 unsigned zbl_config_wait(const struct zbl_config *config);
 
 /* Reports whether the configuration boots an image rather than a partition. */
