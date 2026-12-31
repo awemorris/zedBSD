@@ -43,13 +43,14 @@ struct webaudio_live_position {
  */
 int webaudio_live_open(struct webaudio_context *context, struct wb_audio_mixer *mixer, unsigned flags, struct webaudio_live **live);
 
-/* Plays (1) or holds (0) it; a held context's time stands still. */
+/*
+ * Plays (1) or holds (0) it; a held context's time stands still.  The thread
+ * looks at it at once, so one that plays is asked again when a source was
+ * started.
+ */
 void webaudio_live_run(struct webaudio_live *live, int running);
 
 void webaudio_live_position(struct webaudio_live *live, struct webaudio_live_position *position);
-
-/* A source was started: the thread looks again at once. */
-void webaudio_live_stir(struct webaudio_live *live);
 
 /* Whether it runs and something sounds. */
 int webaudio_live_sounding(struct webaudio_live *live);

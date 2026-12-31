@@ -661,7 +661,7 @@ pattern_at(
 /*
  * An impulse into a delay of a quarter of a second fed back through a gain of
  * one half, everything let go at once: an echo every 12000 frames, each half
- * the one before, until it is under -120 dB and the loop is gone.
+ * the one before, until it is under -146 dB and the loop is gone.
  */
 static void
 check_echo(
@@ -707,18 +707,18 @@ check_echo(
 				wanted = pow(0.5, (double)(frame / ECHO_FRAMES - 1));
 			if ((double)out[0][index] != wanted || (double)out[1][index] != wanted)
 				bad++;
-			if (wanted >= 1.0e-6 && out[0][index] != 0.0f)
+			if (wanted >= 5.0e-8 && out[0][index] != 0.0f)
 				echoes++;
-			if (wanted > 0.0 && wanted < 1.0e-6 && out[0][index] != 0.0f)
+			if (wanted > 0.0 && wanted < 5.0e-8 && out[0][index] != 0.0f)
 				faint++;
 		}
 		count = webaudio_graph_count(graph);
 	}
 	check(bad == 0, "2: an echo of 1, 0.5, 0.25 ... every 12000 frames, nothing between");
-	check(echoes == 20, "2: every echo above -120 dB was heard after its owners were gone");
-	check(faint >= 1, "7: an echo under -120 dB is given unchanged while the ring still holds louder ones");
+	check(echoes == 25, "2: every echo above -146 dB was heard after its owners were gone");
+	check(faint >= 1, "7: an echo under -146 dB is given unchanged while the ring still holds louder ones");
 	check(count == 1, "2, 7: and then the loop is gone");
-	check(frame >= 21 * ECHO_FRAMES && frame < 26 * ECHO_FRAMES, "7: one longest delay after the last audible echo");
+	check(frame >= 26 * ECHO_FRAMES && frame < 31 * ECHO_FRAMES, "7: one longest delay after the last audible echo");
 	webaudio_graph_destroy(graph);
 }
 

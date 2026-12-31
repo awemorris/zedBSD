@@ -909,7 +909,7 @@ check_tail(
 			if (fabs(wanted) > loudest)
 				loudest = fabs(wanted);
 		}
-		if (loudest < 1.0e-6 && fabs(state.x1) < 1.0e-6 && fabs(state.x2) < 1.0e-6 && fabs(state.y1) < 1.0e-6 && fabs(state.y2) < 1.0e-6)
+		if (loudest < 5.0e-8 && fabs(state.x1) < 5.0e-8 && fabs(state.x2) < 5.0e-8 && fabs(state.y1) < 5.0e-8 && fabs(state.y2) < 5.0e-8)
 			break;
 	}
 	check(expected > 5 && expected < 10000, "the tail is long enough to see");

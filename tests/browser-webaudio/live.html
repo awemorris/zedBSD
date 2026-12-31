@@ -6,8 +6,8 @@
   Web Audio: AudioContext, which plays in real time, with BROWSER_AUTOPLAY=1 (a page as if the user had touched it).
   The checks are grouped by what they test: l1 the construction and its options, l2 running, l5 resume, l6 suspend,
   l7 close, l8 the nodes of a closed context and the ended sources, l9 currentTime, l10 the latencies, l11
-  getOutputTimestamp, l12 the destination, l13 the most contexts, l14 documents that go, l16 contexts the page lets go
-  of.  MODE 'leave' runs only the leaving of documents and of the page with contexts still playing, where the process
+  getOutputTimestamp, l12 the destination, l13 the most contexts, l14 documents that go, l15 short sounds scheduled by
+  one task, l16 contexts the page lets go of.  MODE 'leave' runs only the leaving of documents and of the page with contexts still playing, where the process
   is to end at once.  A running context makes the settle wait by the real clock, which keeper holds for the checks
   that wait.  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
 -->
@@ -283,6 +283,51 @@ async function l14() {
   equal('l14 nothing told', events, 0);
 }
 
+// The frames a context gives that are not 0, as a script processor hears them within ms.
+function heard(c, ms, schedule) {
+  return new Promise(function (resolve) {
+    var tap = c.createScriptProcessor(4096, 1, 1);
+    var count = 0;
+    var most = 0;
+    tap.onaudioprocess = function (e) {
+      e.inputBuffer.getChannelData(0).forEach(function (x) { if (x !== 0) count++; if (x > most) most = x; });
+    };
+    tap.connect(c.destination);
+    schedule(tap);
+    setTimeout(function () { tap.disconnect(); resolve({count: count, most: most}); }, ms);
+  });
+}
+
+// A sound of 50 ms whose times are all taken from currentTime in one task keeps its length and its envelope, also
+// when the context just begins and the task takes long, in a reaction of resume(), and after a silence.
+async function l15() {
+  var spent = 0;
+  function beep(c, busy) {
+    return function (tap) {
+      var at = c.currentTime;
+      var s = new ConstantSourceNode(c, {offset: 1});
+      var g = new GainNode(c, {gain: 0.25});
+      s.connect(g).connect(tap);
+      s.start(at);
+      for (var i = 0; i < busy; i++) spent += Math.sqrt(i);
+      g.gain.setValueAtTime(0.25, at);
+      g.gain.setValueAtTime(0.5, at + 0.025);
+      s.stop(at + 0.05);
+    };
+  }
+  function whole(name, got) {
+    check(name, Math.abs(got.count - 2400) <= 1 && got.most === 0.5, 'frames ' + got.count + ' most ' + got.most);
+  }
+  var c = new AudioContext();
+  whole('l15 at the beginning', await heard(c, 600, beep(c, 1000000)));
+  await sleep(1300);
+  whole('l15 after a silence', await heard(c, 600, beep(c, 0)));
+  await c.suspend();
+  await c.resume();
+  whole('l15 after resume', await heard(c, 600, beep(c, 0)));
+  await c.close();
+}
+
 async function l16() {
   var ended = 0;
   (function () {
@@ -350,6 +395,7 @@ async function all() {
   await l12();
   await l13();
   await l14();
+  await l15();
   await l16();
   await keeper.close();
 }
