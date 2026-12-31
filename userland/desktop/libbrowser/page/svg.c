@@ -769,6 +769,8 @@ static int svg_reference_box_walk(struct svg_run *run, const struct dom_element 
 static int svg_shape_stroke_bbox(const struct svg_shape *shape, const struct svg_style *style, float box[4]);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_clip_geometry_element(const struct dom_element *element);
+static int svg_clip_matrix(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    const struct dom_element **clip_out, struct css_engine **css_out, struct svg_matrix *base);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static int svg_find_place(struct svg_canvas *canvas, const struct dom_element *svg, const struct svg_matrix *matrix, const struct svg_style *style);
 static void svg_matrix_give(const struct svg_matrix *matrix, float values[6]);
@@ -12760,15 +12762,10 @@ page_svg_clip_shape(
 	float zoom,
 	struct layout_clip_shape *out)
 {
-	char reference[SVG_REF_MAX];
-	struct wb_buffer buffer;
 	struct svg_matrix base;
-	struct svg_matrix bbox;
 	struct svg_matrix local;
 	struct svg_matrix matrix;
 	struct svg_shape shape;
-	const struct dom_node *top;
-	const struct dom_node *up;
 	const struct dom_node *child;
 	const struct dom_element *clip;
 	const struct dom_element *only;
@@ -12776,73 +12773,20 @@ page_svg_clip_shape(
 	struct svg_matrix only_matrix;
 	struct svg_style plain;
 	struct svg_style only_style;
-	struct page *page;
 	struct css_engine *css;
 	const struct css_style *kept;
-	const char *text;
 	float saved_width;
 	float saved_height;
 	float bounds[4];
 	size_t index;
 	int shapes;
 	int whole;
-	int units;
 	int hidden;
 	int error;
 
-	page = (struct page *)context;
 	memset(out, 0, sizeof(*out));
-
-	/* The clipPath of that id in the element's document. */
-	svg_ref_from_atom(reference, element->node.document, url);
-	top = &element->node;
-	while (top->parent != NULL)
-		top = top->parent;
-	clip = svg_find_id(top, reference, 0);
-	if (clip == NULL || !svg_name_is(clip, "clipPath"))
+	if (!svg_clip_matrix(context, element, url, width, height, zoom, &clip, &css, &base))
 		return 0;
-
-	/* Uses the style engine of the document that owns the clipPath element. */
-	css = NULL;
-	if (page != NULL && clip->node.document == page->document)
-		css = page->css;
-	else if (clip->node.document != NULL)
-		css = bind_style_context_current(clip->node.document->view);
-
-	/* One that is under display: none, or has it itself, clips nothing. */
-	for (up = &clip->node; css != NULL && up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
-		kept = css_engine_kept_style(css, (const struct dom_element *)up);
-		if (kept != NULL && kept->display == CSS_DISPLAY_NONE)
-			return 0;
-	}
-
-	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
-	memset(&base, 0, sizeof(base));
-	base.a = zoom;
-	base.d = zoom;
-	units = 0;
-	wb_buffer_init(&buffer);
-	text = svg_attribute(clip, "clipPathUnits", &buffer);
-	if (text != NULL && strcmp(text, "objectBoundingBox") == 0) {
-		units = 1;
-		memset(&bbox, 0, sizeof(bbox));
-		bbox.a = width;
-		bbox.d = height;
-		base = bbox;
-	}
-	wb_buffer_release(&buffer);
-
-	/* Applies the clipPath's CSS or attribute transform. */
-	kept = NULL;
-	if (css != NULL)
-		kept = css_engine_kept_style(css, clip);
-	if (svg_transform_of(clip, kept, 16.0f, &local)) {
-		/* The transform acts outside the unit square's scale to the box. */
-		if (units)
-			svg_matrix_multiply(&base, &local, &bbox);
-		else
-			svg_matrix_multiply(&base, &base, &local);
-	}
 
 	/* The rectangle around the outlines of its shapes (percentages of the border box). */
 	saved_width = svg_view_width;
@@ -12947,6 +12891,95 @@ page_svg_clip_shape(
 	}
 	svg_view_width = saved_width;
 	svg_view_height = saved_height;
+	return 1;
+}
+
+/*
+ * Finds the <clipPath> a clip-path url() of an element names, for a border box width by height pixels: its element, the
+ * style engine of its document (NULL without one) and the matrix from its user space to the border box, which is the
+ * zoomed box's or the box itself as the unit square for objectBoundingBox, then its transform.  0 for a url() that
+ * names no <clipPath> or one that is not displayed, which clips nothing.
+ */
+static int
+svg_clip_matrix(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	float width,
+	float height,
+	float zoom,
+	const struct dom_element **clip_out,
+	struct css_engine **css_out,
+	struct svg_matrix *base)
+{
+	char reference[SVG_REF_MAX];
+	struct wb_buffer buffer;
+	struct svg_matrix bbox;
+	struct svg_matrix local;
+	const struct dom_node *top;
+	const struct dom_node *up;
+	const struct dom_element *clip;
+	struct page *page;
+	struct css_engine *css;
+	const struct css_style *kept;
+	const char *text;
+	int units;
+
+	/* The clipPath of that id in the element's document. */
+	page = (struct page *)context;
+	svg_ref_from_atom(reference, element->node.document, url);
+	top = &element->node;
+	while (top->parent != NULL)
+		top = top->parent;
+	clip = svg_find_id(top, reference, 0);
+	if (clip == NULL || !svg_name_is(clip, "clipPath"))
+		return 0;
+
+	/* Uses the style engine of the document that owns the clipPath element. */
+	css = NULL;
+	if (page != NULL && clip->node.document == page->document)
+		css = page->css;
+	else if (clip->node.document != NULL)
+		css = bind_style_context_current(clip->node.document->view);
+
+	/* One that is under display: none, or has it itself, clips nothing. */
+	for (up = &clip->node; css != NULL && up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+		kept = css_engine_kept_style(css, (const struct dom_element *)up);
+		if (kept != NULL && kept->display == CSS_DISPLAY_NONE)
+			return 0;
+	}
+
+	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
+	memset(base, 0, sizeof(*base));
+	base->a = zoom;
+	base->d = zoom;
+	units = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(clip, "clipPathUnits", &buffer);
+	if (text != NULL && strcmp(text, "objectBoundingBox") == 0) {
+		units = 1;
+		memset(&bbox, 0, sizeof(bbox));
+		bbox.a = width;
+		bbox.d = height;
+		*base = bbox;
+	}
+	wb_buffer_release(&buffer);
+
+	/* Applies the clipPath's CSS or attribute transform. */
+	kept = NULL;
+	if (css != NULL)
+		kept = css_engine_kept_style(css, clip);
+	if (svg_transform_of(clip, kept, 16.0f, &local)) {
+		/* The transform acts outside the unit square's scale to the box. */
+		if (units)
+			svg_matrix_multiply(base, &local, &bbox);
+		else
+			svg_matrix_multiply(base, base, &local);
+	}
+
+	/* Succeeded: the clipPath and its user space. */
+	*clip_out = clip;
+	*css_out = css;
 	return 1;
 }
 
