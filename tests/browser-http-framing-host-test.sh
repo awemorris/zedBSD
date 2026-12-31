@@ -22,7 +22,7 @@ heap_flags=$(browser_host_heap_flags "$build") || { echo "FAIL (heap)"; exit 1; 
 
 # The library's link command, as make would run it again, gives its objects and libraries.
 link=$(make -s -f apps/browser/linux/Makefile MIKUSCAPE_LINUX_BUILD="$build" -n -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
-	grep -- ' -shared ')
+	grep -- '-soname,libbrowser.so ')
 [ -n "$link" ] || { echo "FAIL (no link command for $library)"; exit 1; }
 flags="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra $heap_flags -I. -Iapps/keiland/include -I$build/include -Iuserland/desktop/libbrowser"
 sanitize=
