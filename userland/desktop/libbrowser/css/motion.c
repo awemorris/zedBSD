@@ -522,6 +522,10 @@ struct motion_value {
 	int keyword;
 	const struct css_track *tracks;
 	int track_count;
+	/* A grid axis's line names, automatic repeat and written list (an owned value's written list is its own copy). */
+	const struct css_name_lines *track_names;
+	struct css_track_repeat track_repeat;
+	const char *track_declared;
 	/*
 	 * The items of a list of shadows or filter functions (item_size each, struct css_shadow or struct css_filter), and which of
 	 * them were currentcolor before the style put the color in (a bit each; the text shadows keep CSS_CURRENT_COLOR themselves).
@@ -775,6 +779,9 @@ static unsigned motion_shape_lengths(const struct css_shape *shape);
 static struct css_length *motion_shape_length(const struct css_shape *shape, unsigned index);
 static struct css_shape *motion_shape_copy(const struct css_shape *from);
 static void motion_mix_tracks(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
+static void motion_mix_minmax(const struct css_track *a, const struct css_track *b, float t, struct css_calc_holder *holder, struct css_track *out);
+static void motion_mix_breadth(const struct css_track *a, const struct css_track *b, float t, struct css_calc_holder *holder, struct css_track *out);
+static int motion_written_tracks(struct css_intern *intern, const struct motion_value *value, const char **declared);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
@@ -878,6 +885,7 @@ motion_value_clear(
 {
 	free((void *)value->ops);
 	free((void *)value->tracks);
+	free((void *)value->track_declared);
 	free((void *)value->items);
 	free((void *)value->shape);
 	memset(value, 0, sizeof(*value));
@@ -938,6 +946,7 @@ motion_keep(
 	struct css_track *tracks;
 	struct css_shape *shape;
 	void *items;
+	char *declared;
 
 	/* The kept calculations the value holds live while the table keeps it (css_motions_rehold holds them again). */
 	motion_value_hold(from, holder);
@@ -978,11 +987,24 @@ motion_keep(
 			return ENOMEM;
 		}
 	}
+	declared = NULL;
+	if (from->track_declared != NULL) {
+		declared = strdup(from->track_declared);
+		if (declared == NULL) {
+			free(copy);
+			free(tracks);
+			free(items);
+			free(shape);
+			return ENOMEM;
+		}
+	}
 	free((void *)to->ops);
 	free((void *)to->tracks);
+	free((void *)to->track_declared);
 	free((void *)to->items);
 	free((void *)to->shape);
 	*to = *from;
+	to->track_declared = declared;
 	to->ops = copy;
 	to->tracks = tracks;
 	to->items = items;
@@ -1343,11 +1365,17 @@ motion_get(
 		/* A list with an automatic repeat or a subgrid's changes at once (keyword). */
 		value->tracks = style->columns;
 		value->track_count = style->column_count;
+		value->track_names = style->column_names;
+		value->track_repeat = style->column_repeat;
+		value->track_declared = style->column_declared;
 		value->keyword = style->column_repeat.length > 0 || style->column_subgrid != NULL;
 		break;
 	case MOTION_GRID_ROWS:
 		value->tracks = style->rows;
 		value->track_count = style->row_count;
+		value->track_names = style->row_names;
+		value->track_repeat = style->row_repeat;
+		value->track_declared = style->row_declared;
 		value->keyword = style->row_repeat.length > 0 || style->row_subgrid != NULL;
 		break;
 	default:
@@ -1832,6 +1860,7 @@ motion_put(
 	const struct css_filter *filters;
 	const struct css_shape *kept_shape;
 	const struct motion_field *field;
+	const char *declared;
 	struct css_shadow copy[CSS_SHADOWS];
 	int error;
 	int side;
@@ -1883,12 +1912,22 @@ motion_put(
 		error = intern != NULL ? css_intern_tracks(intern, value->tracks, value->track_count, &tracks) : 0;
 		if (error != 0)
 			return error;
+		declared = value->track_declared;
+		error = motion_written_tracks(intern, value, &declared);
+		if (error != 0)
+			return error;
 		if (channel == MOTION_GRID_COLUMNS) {
 			style->columns = tracks;
 			style->column_count = value->track_count;
+			style->column_names = value->track_names;
+			style->column_repeat = value->track_repeat;
+			style->column_declared = declared;
 		} else {
 			style->rows = tracks;
 			style->row_count = value->track_count;
+			style->row_names = value->track_names;
+			style->row_repeat = value->track_repeat;
+			style->row_declared = declared;
 		}
 		break;
 	default:
@@ -2254,6 +2293,7 @@ motion_equal(
 {
 	int same;
 	int index;
+	int written;
 
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
@@ -2273,7 +2313,13 @@ motion_equal(
 		return a->whole == b->whole;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
-		return a->keyword == b->keyword && a->track_count == b->track_count &&
+		/* The line names and the written list are part of the value too. */
+		if (a->track_declared == NULL || b->track_declared == NULL)
+			written = a->track_declared == b->track_declared;
+		else
+			written = strcmp(a->track_declared, b->track_declared) == 0;
+		return written && a->keyword == b->keyword && a->track_count == b->track_count && a->track_names == b->track_names &&
+		    memcmp(&a->track_repeat, &b->track_repeat, sizeof(a->track_repeat)) == 0 &&
 		    (a->track_count == 0 || memcmp(a->tracks, b->tracks, (size_t)a->track_count * sizeof(*a->tracks)) == 0);
 	default:
 		if (motion_field_color(channel))
@@ -2382,7 +2428,7 @@ motion_track_blends(
 /*
  * Whether a channel's value can move from one value to the other (a length only between pixels, percentages and kept calculations, or between two
  * numbers where the property has them (line-height), z-index only between two numbers, a grid's tracks only between lists of the
- * same length whose tracks blend).
+ * same length written with the same repeats).
  */
 static int
 motion_interpolable(
@@ -2393,6 +2439,7 @@ motion_interpolable(
 	int shared;
 	int kind;
 	int index;
+	int alike;
 
 	if (motion_field_list(channel)) {
 		/* Shadows blend when the ones the lists share are both inset or both not; filter functions when those are of a kind and none is a url. */
@@ -2485,15 +2532,13 @@ motion_interpolable(
 		return 1;
 	}
 	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS) {
-		/* Lists of the same length whose tracks each blend (or are the same). */
+		/* Lists of the same length with the same repeats as written (motion_mix_tracks moves each track that blends). */
 		if (a->keyword || b->keyword || a->track_count != b->track_count || a->track_count == 0)
 			return 0;
-		for (index = 0; index < a->track_count; index++) {
-			if (!motion_track_blends(&a->tracks[index], &b->tracks[index]) &&
-			    memcmp(&a->tracks[index], &b->tracks[index], sizeof(a->tracks[index])) != 0)
-				return 0;
-		}
-		return 1;
+		if (a->track_declared == NULL || b->track_declared == NULL)
+			return a->track_declared == b->track_declared;
+		alike = css_grid_declared_alike(a->track_declared, b->track_declared);
+		return alike;
 	}
 	if (channel < MOTION_LENGTH_FIRST)
 		return 1;
@@ -2629,9 +2674,10 @@ motion_mix_track_length(
 }
 
 /*
- * Mixes two lists of a grid's tracks into out: the tracks that blend move (motion_track_blends), the others change at the halfway
- * point.  The mixed tracks are in the buffer's own run.  Lists of different lengths, and no memory for the run, give the second list
- * as it is (b is the cascade's value, whose line names and repeat the style keeps).
+ * Mixes two lists of a grid's tracks into out.  The line names, the written list and its repeats are those of the nearer end.
+ * Each track that blends moves (motion_track_blends), and each bound of two minmax() on its own; the others change at the halfway
+ * point.  The mixed tracks are in the buffer's own run.  Lists of different lengths or repeats, and no memory for the run, give
+ * the nearer end as it is.
  */
 static void
 motion_mix_tracks(
@@ -2642,15 +2688,25 @@ motion_mix_tracks(
 	struct motion_value *out,
 	struct motion_buffer *buffer)
 {
+	const struct motion_value *side;
 	const struct css_track *from;
 	const struct css_track *to;
 	struct css_track *tracks;
+	int alike;
 	int index;
+	int blends;
 
-	/* The second list as it is, unless the two can be mixed. */
-	out->tracks = b->tracks;
-	out->track_count = b->track_count;
-	if (a->track_count != b->track_count || b->track_count <= 0)
+	/* The nearer end as it is, unless the two can be mixed. */
+	side = t < 0.5f ? a : b;
+	out->tracks = side->tracks;
+	out->track_count = side->track_count;
+	out->track_names = side->track_names;
+	out->track_repeat = side->track_repeat;
+	out->track_declared = side->track_declared;
+	alike = a->track_count == b->track_count && b->track_count > 0 && !a->keyword && !b->keyword;
+	if (alike && a->track_declared != NULL && b->track_declared != NULL)
+		alike = css_grid_declared_alike(a->track_declared, b->track_declared);
+	if (!alike)
 		return;
 
 	/* A run for the mixed tracks. */
@@ -2663,22 +2719,106 @@ motion_mix_tracks(
 		from = &a->tracks[index];
 		to = &b->tracks[index];
 		tracks[index] = t < 0.5f ? *from : *to;
-		if (!motion_track_blends(from, to))
+
+		/* Two minmax() mix their minimum and their maximum each. */
+		if (from->minimum_rule != CSS_TRACK_MINIMUM_NONE && to->minimum_rule != CSS_TRACK_MINIMUM_NONE) {
+			motion_mix_minmax(from, to, t, holder, &tracks[index]);
 			continue;
-		if (from->kind == CSS_TRACK_FR)
-			tracks[index].fr = fmaxf(0.0f, motion_lerp(from->fr, to->fr, t));
-		if (from->kind == CSS_TRACK_LENGTH || from->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
-			tracks[index].size = motion_mix_track_length(&from->size, &to->size, t, holder);
-			tracks[index].computed_maximum = motion_mix_track_length(&from->computed_maximum, &to->computed_maximum, t, holder);
 		}
-		if (from->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
-			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t, holder);
+		blends = motion_track_blends(from, to);
+		if (blends)
+			motion_mix_breadth(from, to, t, holder, &tracks[index]);
 	}
 
 	/* The buffer's earlier run is freed only now, since a or b may have been in it. */
 	free(buffer->tracks);
 	buffer->tracks = tracks;
 	out->tracks = tracks;
+}
+
+/*
+ * Mixes two minmax() tracks into out, which is the nearer one: the minimum moves between two lengths, the maximum between two of
+ * one kind, and the used size keeps at least a length minimum.
+ */
+static void
+motion_mix_minmax(
+	const struct css_track *a,
+	const struct css_track *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct css_track *out)
+{
+	/* The minimum: two lengths of pixels or a percentage. */
+	if (a->minimum_rule == CSS_TRACK_MINIMUM_LENGTH && b->minimum_rule == CSS_TRACK_MINIMUM_LENGTH &&
+	    motion_track_length(&a->minimum) && motion_track_length(&b->minimum))
+		out->minimum = motion_mix_track_length(&a->minimum, &b->minimum, t, holder);
+
+	/* The maximum: shares, or lengths, or fit-content() limits. */
+	if (a->kind == b->kind && a->maximum_rule == b->maximum_rule &&
+	    ((a->kind != CSS_TRACK_LENGTH && a->maximum_rule != CSS_TRACK_MAXIMUM_FIT_CONTENT) ||
+	     (motion_track_length(&a->size) && motion_track_length(&b->size))))
+		motion_mix_breadth(a, b, t, holder, out);
+
+	/* A used size below the minimum of pixels is the minimum, as the cascade has it. */
+	if (out->kind == CSS_TRACK_LENGTH && out->minimum_rule == CSS_TRACK_MINIMUM_LENGTH &&
+	    out->size.unit == CSS_UNIT_PX && out->minimum.unit == CSS_UNIT_PX && out->size.value < out->minimum.value)
+		out->size = out->minimum;
+}
+
+/* Mixes the breadths of two tracks of one kind that blend into out: an fr share, or a length or fit-content() limit. */
+static void
+motion_mix_breadth(
+	const struct css_track *a,
+	const struct css_track *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct css_track *out)
+{
+	/* A share is never negative. */
+	if (a->kind == CSS_TRACK_FR)
+		out->fr = fmaxf(0.0f, motion_lerp(a->fr, b->fr, t));
+
+	/* A length moves as written; the used size is it (motion_mix_minmax holds a minimum). */
+	if (a->kind == CSS_TRACK_LENGTH || a->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
+		out->computed_maximum = motion_mix_track_length(&a->computed_maximum, &b->computed_maximum, t, holder);
+		out->size = out->computed_maximum;
+	}
+}
+
+/*
+ * The written list of a grid axis's value with its tracks in place of the written ones, kept in the shared strings.  A value with
+ * no written list, and no table (an endpoint's style), leave *declared as it is; so does a list the tracks cannot be written in.
+ */
+static int
+motion_written_tracks(
+	struct css_intern *intern,
+	const struct motion_value *value,
+	const char **declared)
+{
+	struct wb_units units;
+	struct wb_buffer text;
+	const char *kept;
+	int error;
+
+	/* Only a written list is written again. */
+	if (value->track_declared == NULL || intern == NULL)
+		return 0;
+
+	/* The list with the value's tracks. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	error = css_grid_declared_mixed(value->track_declared, value->tracks, value->track_count, &units);
+	if (error == 0)
+		error = wb_units_to_utf8(units.data, units.length, &text);
+	if (error == 0)
+		error = css_intern_offset_data(intern, wb_buffer_string(&text), text.length, &kept);
+	if (error == 0)
+		*declared = kept;
+	wb_units_release(&units);
+	wb_buffer_release(&text);
+	if (error == EINVAL || error == ENOTSUP)
+		return 0;
+	return error;
 }
 
 /* A color that may be currentcolor of the text shadows, as the element's color. */
@@ -7292,15 +7432,6 @@ css_motions_transition_endpoints(
 				from->zoom_eff = record->zoom > 0.0f ? record->zoom : 1.0f;
 			if (to->zoom_eff <= 0.0f)
 				to->zoom_eff = record->zoom > 0.0f ? record->zoom : 1.0f;
-
-			/* Drops inherited grid line names so destination names do not leak into the starting track list. */
-			if (kind == MOTION_GRID_COLUMNS) {
-				from->column_names = NULL;
-				to->column_names = NULL;
-			} else if (kind == MOTION_GRID_ROWS) {
-				from->row_names = NULL;
-				to->row_names = NULL;
-			}
 
 			/* Writes the starting endpoint value into from. */
 			error = motion_put(NULL, from, kind, &run->from);

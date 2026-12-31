@@ -447,6 +447,12 @@ css_intern_mark_style(
 	intern_mark_shape(table, style->clip_shape);
 	intern_mark_shape(table, style->shape_outside);
 
+	/* The written track lists a transition mixed (the others are the engine's arena's). */
+	if (style->column_declared != NULL)
+		intern_mark(table, INTERN_OFFSET_DATA, style->column_declared, (int)(strlen(style->column_declared) + 1U));
+	if (style->row_declared != NULL)
+		intern_mark(table, INTERN_OFFSET_DATA, style->row_declared, (int)(strlen(style->row_declared) + 1U));
+
 	/* The offset-path an animation mixed: mark both descriptor and path() data string (arena values are skipped). */
 	if (style->offset_path != NULL) {
 		intern_mark(table, INTERN_OFFSET_PATH, style->offset_path, 1);
