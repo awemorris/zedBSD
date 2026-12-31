@@ -348,6 +348,8 @@ test_textures(
 	struct webgl_context *context;
 	struct webgl_object *first;
 	struct webgl_object *second;
+	struct webgl_object *third;
+	struct webgl_object *cube;
 	struct webgl_bytes none;
 	unsigned char *pixels;
 	uint64_t held;
@@ -384,7 +386,7 @@ test_textures(
 	upload(context, 2048, NULL);
 	expect(context, GL_NO_ERROR, "giving it again counts it once");
 	check(webgl_memory_held() == PLAIN_BUFFER + 40U * MIB, "the two textures count 40 MiB");
-	(void)texture_make(context, 2048, NULL);
+	third = texture_make(context, 2048, NULL);
 	expect(context, GL_OUT_OF_MEMORY, "a third past the ceiling is refused");
 
 	/* copyTexImage2D is refused the same way. */
@@ -406,8 +408,8 @@ test_textures(
 	expect(context, GL_NO_ERROR, "with room again the upload passes");
 
 	/* The faces of a cube map count one by one. */
-	second = webgl_create_texture(context);
-	webgl_bind_texture(context, GL_TEXTURE_CUBE_MAP, second);
+	cube = webgl_create_texture(context);
+	webgl_bind_texture(context, GL_TEXTURE_CUBE_MAP, cube);
 	memset(&none, 0, sizeof(none));
 	held = webgl_memory_held();
 	webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, &none);
@@ -415,6 +417,10 @@ test_textures(
 	check(webgl_memory_held() == held + 1U * MIB, "two faces of 256 count 1 MiB");
 
 	free(pixels);
+	webgl_object_drop(first);
+	webgl_object_drop(second);
+	webgl_object_drop(third);
+	webgl_object_drop(cube);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "textures go with their context");
 }
@@ -506,6 +512,8 @@ test_mipmap(
 {
 	struct webgl_session *session;
 	struct webgl_context *context;
+	struct webgl_object *small;
+	struct webgl_object *large;
 	struct webgl_object *buffer;
 	uint64_t held;
 	int error;
@@ -515,14 +523,14 @@ test_mipmap(
 		return;
 
 	/* A chain below 4 by 4: 2 by 2 and 1 by 1, eight bytes a texel. */
-	(void)texture_make(context, 4, NULL);
+	small = texture_make(context, 4, NULL);
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
 	check(webgl_memory_held() == PLAIN_BUFFER + (16U + 4U + 1U) * 8U, "a chain counts its levels");
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
 	check(webgl_memory_held() == PLAIN_BUFFER + (16U + 4U + 1U) * 8U, "a chain made again counts once");
 
 	/* With 2048 (32 MiB) and a buffer of 13 MiB (26 MiB), a chain below it (10.7 MiB) does not fit. */
-	(void)texture_make(context, 2048, NULL);
+	large = texture_make(context, 2048, NULL);
 	buffer = webgl_create_buffer(context);
 	webgl_bind_buffer(context, GL_ARRAY_BUFFER, buffer);
 	webgl_buffer_data_size(context, GL_ARRAY_BUFFER, (int64_t)(13U * MIB), GL_STATIC_DRAW);
@@ -532,6 +540,8 @@ test_mipmap(
 	expect(context, GL_OUT_OF_MEMORY, "a chain past the ceiling is OUT_OF_MEMORY");
 	check(webgl_memory_held() == held, "the refused chain counts nothing");
 
+	webgl_object_drop(small);
+	webgl_object_drop(large);
 	webgl_object_drop(buffer);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "chains go with their context");
@@ -591,6 +601,7 @@ test_contexts_gone(
 	struct webgl_session *other_session;
 	struct webgl_context *other;
 	struct webgl_object *texture;
+	struct webgl_object *lost;
 	int error;
 
 	/* Two contexts share the process's count. */
@@ -616,8 +627,9 @@ test_contexts_gone(
 
 	/* A lost device: the context is destroyed without calls of OpenGL ES. */
 	(void)webgl_context_begin(other);
-	(void)texture_make(other, 512, NULL);
+	lost = texture_make(other, 512, NULL);
 	webgl_session_lose(other_session);
+	webgl_object_drop(lost);
 	webgl_context_destroy(other);
 	webgl_session_close(other_session);
 	check(webgl_memory_held() == 0U, "a lost device's context gives everything back");
@@ -630,13 +642,14 @@ test_defer(
 {
 	struct webgl_session *session;
 	struct webgl_context *context;
+	struct webgl_object *texture;
 	int error;
 	int refused;
 
 	error = page_open(share, 0, &session, &context);
 	if (error != 0)
 		return;
-	(void)texture_make(context, 4, NULL);
+	texture = texture_make(context, 4, NULL);
 	refused = webgl_context_short(context);
 	check(!refused, "no mark without a refusal");
 
@@ -656,6 +669,7 @@ test_defer(
 	refused = webgl_context_short(context);
 	check(refused, "and leaves the mark");
 
+	webgl_object_drop(texture);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "nothing is left");
 }
