@@ -1931,11 +1931,12 @@ unfullscreen_motion(
 
 /*
  * Gives a contact held in the bottom edge, or in a bottom corner
- * (keyboard.c), that is no swipe to the fullscreen window it began over, as
- * a press at the point where it began.  A finger is given whole (touch.c),
- * its lift too when it has lifted; the pointer's event in hand, the release
- * or the motion, is to go on to the window.  Returns 1 when the contact is
- * the window's, 0 when nobody is to hear it.
+ * (keyboard.c), that is no swipe to the window it began over
+ * (kwl_glass_corner_window), as a press at the point where it began.  A
+ * finger is given whole (touch.c), its lift too when it has lifted; the
+ * pointer's event in hand, the release or the motion, is to go on to the
+ * window.  Returns 1 when the contact is the window's, -1 when it is the
+ * shell's (a resize by the window's frame), 0 when nobody is to hear it.
  */
 int
 kwl_glass_give_press(
@@ -1950,32 +1951,82 @@ kwl_glass_give_press(
 	unsigned covers;
 	int32_t now_x;
 	int32_t now_y;
+	int taken;
 
-	/* Another window, or none, is fullscreen on top by now, or App Home or Wiseview covers it: nobody hears the contact. */
-	top = kwl_top_window(server);
+	/* Another window, or none, is there by now, or App Home or Wiseview covers it: nobody hears the contact. */
+	top = kwl_glass_corner_window(server, source, x, y);
 	covers = kwl_glass_covers(server);
-	if (top == NULL || top != window || !top->fullscreen || top->current == NULL || covers != 0U)
+	if (top == NULL || top != window || top->current == NULL || covers != 0U)
 		return 0;
 	printf("KWL GLASS edge-press give lifted=%d source=%d\n", lifted, (int)source);
 
-	/* A finger, by its own events. */
-	if (source == KWL_CONTACT_TOUCH) {
-		(void)kwl_touch_shell_handback(server, x, y, server->input_time, lifted);
-		return 1;
-	}
-
-	/* The pointer's press, at the point where it was made, in a group of events of its own. */
+	/* The press where it was made: the shell's first on a window that is not fullscreen (it raises it, or resizes it by its frame). */
 	now_x = server->pointer_x;
 	now_y = server->pointer_y;
 	server->pointer_x = x;
 	server->pointer_y = y;
-	kwl_seat_button_deliver(server, server->input_time, KWL_BUTTON_LEFT, 1U);
-	kwl_seat_frame(server);
+	taken = 0;
+	if (!top->fullscreen)
+		taken = kwl_seat_button_shell(server, server->input_time, KWL_BUTTON_LEFT, 1U);
+
+	/* The pointer's to the window, in a group of events of its own. */
+	if (!taken && source != KWL_CONTACT_TOUCH) {
+		kwl_seat_button_deliver(server, server->input_time, KWL_BUTTON_LEFT, 1U);
+		kwl_seat_frame(server);
+	}
 	server->pointer_x = now_x;
 	server->pointer_y = now_y;
 
+	/* The button of a contact that has lifted is held for nobody. */
+	if (lifted)
+		server->buttons_down &= ~1U;
+
+	/* The shell has it, and its release. */
+	if (taken) {
+		if (lifted)
+			(void)kwl_seat_button_shell(server, server->input_time, KWL_BUTTON_LEFT, 0U);
+		return -1;
+	}
+
+	/* A finger, by its own events. */
+	if (source == KWL_CONTACT_TOUCH)
+		(void)kwl_touch_shell_handback(server, x, y, server->input_time, lifted);
+
 	/* Succeeded: the event in hand is the window's. */
 	return 1;
+}
+
+/*
+ * Finds the window that is to hear a press of a source in the bottom edge
+ * or a bottom corner that is no swipe: the fullscreen one on top, else the
+ * one at the point.  None where the other edges' swipes begin, which a press
+ * from the corner does not start: at the sides, and a finger's in the bottom
+ * edge.
+ */
+struct kwl_object *
+kwl_glass_corner_window(
+	struct kwl_server *server,
+	enum kwl_contact_source source,
+	int32_t x,
+	int32_t y)
+{
+	struct kwl_object *window;
+	enum shell_hit hit;
+
+	/* A fullscreen window has the whole output. */
+	window = kwl_top_window(server);
+	if (window != NULL && window->fullscreen)
+		return window;
+
+	/* The other edges' places. */
+	if (x < DESKTOP_EDGE || x >= (int32_t)server->width - DESKTOP_EDGE)
+		return NULL;
+	if (source == KWL_CONTACT_TOUCH && y >= (int32_t)server->height - WISEVIEW_EDGE)
+		return NULL;
+
+	/* Succeeded: the window there, or NULL. */
+	window = window_at(server, x, y, &hit);
+	return window;
 }
 
 /*

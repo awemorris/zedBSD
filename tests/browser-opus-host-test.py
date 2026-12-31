@@ -283,11 +283,20 @@ def engine_tests(engine, media, variants, wanted):
                 check("frames %s both channels alike" % name, side == 0, str(side))
 
     if wanted("six"):
+        # Six channels of one sound, mixed to two at 0.4142 + 0.2929 + 0.2929 = 1: the source's left on both sides.
         y, fields, text = engine.file("six.webm")
+        left = om.source(2, 1)[:, :1]
+        truth = np.concatenate([left, left], 1)
         opened = [line for line in text.split("\n") if "MEDIA open" in line]
+        moved = om.clicks_at(y, truth, om.CLICKS[:2]) if len(y) else []
+        # The container's discard padding at the end is not read, so up to 648 frames of the encoder's padding follow.
+        sides = om.peak(y[:48000, 0] - y[:48000, 1]) if len(y) else None
         row("6 channels six.webm", state=fields.get("state"), error=fields.get("error"), problem=fields.get("problem"),
-            frames=len(y), log=opened[:1])
-        check("six channels refused", fields.get("state") == "4" and len(y) == 0, str(fields))
+            frames=len(y), clicks=moved, sides=sides, log=opened[:1])
+        check("six channels ended", fields.get("state") == "3", str(fields))
+        check("six channels length", 48000 <= len(y) <= 48648, str(len(y)))
+        check("six channels clicks", len(moved) == 2 and all(m is not None and abs(m) <= 2 for m in moved), str(moved))
+        check("six channels sides alike", sides is not None and sides <= 0.001, str(sides))
 
     if wanted("loss"):
         for name in ("drop1", "drop3", "drop200ms", "invalid", "random", "toc-only"):
@@ -640,7 +649,9 @@ def page_tests(browser, wanted):
         report, y = browser.page("six", {"ops": [["src", "/six.webm"], ["play"], ["ended"]]})
         row("element 6 channels", error=report.get("error"), message=repr(report.get("message")), events=report.get("events"),
             log=report.get("log"), sound_peak=om.peak(y))
-        check("six channels error told", report.get("error") == 4, str(report))
+        check("six channels no error", report.get("error") is None, str(report))
+        check("six channels ended", bool(report.get("ended")), str(report.get("events")))
+        check("six channels heard", len(y) > 0 and om.peak(y) > 0.1, str(om.peak(y) if len(y) else None))
 
     if wanted("page-mse"):
         webm = 'audio/webm; codecs="opus"'

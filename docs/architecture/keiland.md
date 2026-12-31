@@ -1973,7 +1973,11 @@ views have run: a tab of the window that asked, or, for `window.open` asking for
 a popup (or when that window is gone), a window of its own at the size asked
 (at least 200x150, at most the screen).  A URL handed over by a later start
 of the program opens in a new tab of the window it is handed to, or in a window
-of its own when that window holds its 32 tabs or is closing.
+of its own when that window holds its 32 tabs or is closing.  The request carries
+the number the page reaches the new window by, which the program gives to the
+view it makes or gives back.  A page's request to close its window
+(`close_window`) closes its tab as the person would, once the loop walks no
+list.
 
 ## The Browser App's library
 
@@ -2292,9 +2296,15 @@ The bottom corners (28 pixels square) are the on-screen keyboard's swipe, over
 the same strip too. Over a fullscreen window a press there waits in the same
 way: moved inwards and up it is the swipe; let go without that, moved 40 pixels
 along an edge, or moved again after 1.5 seconds, it is the window's from where
-it was made. That holds beside the other corner's open panel, but not under a
-panel. Over other windows and the desktop the corners keep the press
-(`keyboard_contact_give`, `keyboard.c`).
+it was made. That holds beside the other corner's open panel. On an open panel
+the same press is the panel's: the key under it acts when the press is let go,
+or before the key another finger presses next, while the swipe still changes or
+closes the panel (`keyboard_contact_give`, `keyboard.c`). Over a docked or
+floating window it is that window's in the same way as over a fullscreen one,
+after what the press does in the shell: the window comes to the front, and its
+frame resizes it. The corner keeps the press where another edge's swipe begins,
+within 16 pixels of the side and, for a finger, 20 pixels of the bottom
+(`kwl_glass_corner_window`, `shell.c`), and on the desktop.
 
 A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App

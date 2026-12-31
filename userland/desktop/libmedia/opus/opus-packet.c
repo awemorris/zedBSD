@@ -7,7 +7,8 @@
 
 /*
  * The frames of an Opus packet (RFC 6716 3): the table-of-contents byte and
- * the four ways of packing frames, checked against the rules of section 3.4.
+ * the four ways of packing frames, checked against the rules of section 3.4,
+ * in the usual form and in the self-delimited one.
  * The bytes come from outside, so every length is compared with what is left
  * before it is used.
  */
@@ -55,6 +56,8 @@ static int opus_packet_one(size_t size, struct media_opus_packet *packet);
 static int opus_packet_equal(size_t size, struct media_opus_packet *packet);
 static int opus_packet_different(const unsigned char *data, size_t size, struct media_opus_packet *packet);
 static int opus_packet_signaled(const unsigned char *data, size_t size, struct media_opus_packet *packet);
+static int opus_packet_count(const unsigned char *data, size_t size, struct media_opus_packet *packet, unsigned *count, size_t *position, size_t *padding);
+static int opus_packet_written(const unsigned char *data, size_t size, struct media_opus_packet *packet, size_t *used);
 static int opus_packet_padding(const unsigned char *data, size_t size, size_t *position, size_t *padding);
 static int opus_packet_lengths(const unsigned char *data, size_t position, size_t end, unsigned count, struct media_opus_packet *packet);
 static int opus_packet_place(struct media_opus_packet *packet, size_t position, unsigned count);
@@ -107,6 +110,44 @@ media_opus_packet_read(
 	}
 
 	/* Succeeded: the packet's frames are described. */
+	return 0;
+}
+
+/*
+ * Splits a self-delimited packet from the start of data into its frames.
+ *
+ * Procedure referenced: RFC 6716 Appendix B
+ */
+int
+media_opus_packet_delimited(
+	const unsigned char *data,
+	size_t size,
+	struct media_opus_packet *packet,
+	size_t *used)
+{
+	int error;
+
+	/* An unread packet has no frames and takes no byte. */
+	memset(packet, 0, sizeof(*packet));
+	*used = 0;
+
+	/* A packet has at least its first byte. */
+	if (size == 0U)
+		return EINVAL;
+
+	/* The first byte says how the frames are coded and how many there are. */
+	opus_packet_configuration(data[0], packet);
+
+	/* The lengths and the places of the frames. */
+	error = opus_packet_written(data, size, packet, used);
+	if (error != 0) {
+		/* A broken packet has no frames and takes no byte. */
+		packet->count = 0;
+		*used = 0;
+		return error;
+	}
+
+	/* Succeeded: the packet's frames and its end are described. */
 	return 0;
 }
 
@@ -288,27 +329,13 @@ opus_packet_signaled(
 	unsigned index;
 	int error;
 
-	/* The frame count byte. */
-	if (size < 2U)
-		return EINVAL;
+	/* The frame count and the padding. */
+	error = opus_packet_count(data, size, packet, &count, &position, &padding);
+	if (error != 0)
+		return error;
 
-	/* Takes the count, at least one frame and at most 120 ms of them. */
+	/* The byte that said the count is there, since the count was read. */
 	frames = data[1];
-	count = frames & 0x3fU;
-	if (count == 0U || count * packet->samples > OPUS_PACKET_SAMPLES)
-		return EINVAL;
-
-	/* The frames' count gives the packet's length in time. */
-	packet->samples_total = count * packet->samples;
-
-	/* The padding, at the end of the packet. */
-	position = 2;
-	padding = 0;
-	if ((frames & 0x40U) != 0U) {
-		error = opus_packet_padding(data, size, &position, &padding);
-		if (error != 0)
-			return error;
-	}
 
 	/* The frames end where the padding starts. */
 	end = size - padding;
@@ -332,6 +359,132 @@ opus_packet_signaled(
 	error = opus_packet_place(packet, position, count);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: every frame is placed. */
+	return 0;
+}
+
+/*
+ * Reads the frame count byte of a code 3 packet and its padding's length:
+ * at least one frame and at most 120 ms of them.  *position receives the
+ * place of what follows.
+ */
+static int
+opus_packet_count(
+	const unsigned char *data,
+	size_t size,
+	struct media_opus_packet *packet,
+	unsigned *count,
+	size_t *position,
+	size_t *padding)
+{
+	unsigned frames;
+	int error;
+
+	/* The frame count byte. */
+	if (size < 2U)
+		return EINVAL;
+
+	/* Takes the count. */
+	frames = data[1];
+	*count = frames & 0x3fU;
+	if (*count == 0U || *count * packet->samples > OPUS_PACKET_SAMPLES)
+		return EINVAL;
+
+	/* The frames' count gives the packet's length in time. */
+	packet->samples_total = *count * packet->samples;
+
+	/* The padding, at the end of the packet. */
+	*position = 2;
+	*padding = 0;
+	if ((frames & 0x40U) != 0U) {
+		error = opus_packet_padding(data, size, position, padding);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the count and the padding are known. */
+	return 0;
+}
+
+/*
+ * Reads a self-delimited packet after its first byte: the lengths, one more
+ * than in the usual form, before the frames, and where the packet ends.
+ *
+ * Procedure referenced: RFC 6716 Appendix B
+ */
+static int
+opus_packet_written(
+	const unsigned char *data,
+	size_t size,
+	struct media_opus_packet *packet,
+	size_t *used)
+{
+	size_t position;
+	size_t padding;
+	size_t end;
+	size_t sum;
+	unsigned count;
+	unsigned index;
+	unsigned code;
+	int separate;
+	int error;
+
+	/* How many frames, where their lengths start and whether each has its own. */
+	code = data[0] & 3U;
+	position = 1;
+	padding = 0;
+	separate = 0;
+	if (code == 3U) {
+		error = opus_packet_count(data, size, packet, &count, &position, &padding);
+		if (error != 0)
+			return error;
+
+		/* The frames of different lengths write each of them. */
+		if ((data[1] & 0x80U) != 0U)
+			separate = 1;
+	} else {
+		count = 2U;
+		if (code == 0U)
+			count = 1U;
+
+		/* Two frames of different lengths write both. */
+		if (code == 2U)
+			separate = 1;
+
+		/* The packet's length in time is known whether or not the frames are. */
+		packet->samples_total = count * packet->samples;
+	}
+
+	/* The frames end where the padding starts. */
+	end = size - padding;
+
+	/* The written lengths: one for each frame, or one for all. */
+	sum = 0;
+	for (index = 0; index < count; index++) {
+		if (index == 0U || separate != 0) {
+			error = opus_packet_length(data, end, &position, &packet->length[index]);
+			if (error != 0)
+				return error;
+		} else {
+			packet->length[index] = packet->length[0];
+		}
+
+		/* Adds the length to the bytes the frames take. */
+		sum += packet->length[index];
+	}
+
+	/* The frames must fit in what is left. */
+	if (sum > end - position)
+		return EINVAL;
+
+	/* The frames follow the lengths. */
+	error = opus_packet_place(packet, position, count);
+	if (error != 0)
+		return error;
+
+	/* The packet ends after its padding. */
+	*used = position + sum + padding;
 
 	/* Succeeded: every frame is placed. */
 	return 0;

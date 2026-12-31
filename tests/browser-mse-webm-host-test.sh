@@ -1,12 +1,13 @@
 #!/bin/sh
 # Builds and runs tests/browser-mse-webm-host-test.c: a SourceBuffer's store
-# (libbrowser's page/mse.c) reading WebM of Opus sound, under ASan and UBSan,
+# (libbrowser's page/mse.c) reading WebM of VP9 pictures and Opus sound, under
+# ASan and UBSan,
 # on bytes the test builds and on files that ffmpeg makes.
 #
 #   sh tests/browser-mse-webm-host-test.sh [OUTDIR]
 #
 # The last line is `browser-mse-webm-host-test: PASS (N checks)` or FAIL;
-# exits 2 if it cannot build.  Needs ffmpeg (libopus, libx264, AAC) and the
+# exits 2 if it cannot build.  Needs ffmpeg and ffprobe (libvpx-vp9, libopus, libx264, AAC) and the
 # Vulkan loader of the host.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -38,6 +39,24 @@ made aac.mp4 -f lavfi -i "sine=frequency=330:sample_rate=48000:duration=1" -ac 2
 made av.mp4 -f lavfi -i "testsrc2=size=64x64:rate=25:duration=1" \
     -f lavfi -i "sine=frequency=550:sample_rate=48000:duration=1" -ac 2 -c:v libx264 -c:a aac \
     -movflags frag_keyframe+empty_moov+default_base_moof -f mp4
+
+# VP9 pictures with Opus sound, as ffmpeg's WebM muxer writes them, and the
+# number of pictures each holds.
+made_video() {
+	video=$1
+	shift
+	made "$video" -f lavfi -i "testsrc2=size=160x90:rate=30:duration=2" \
+	    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" -ac 2 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 \
+	    -g 20 -b:v 200k -c:a libopus "$@" -f webm
+	ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 "$work/$video" >"$work/$video.count" || exit 2
+}
+made_video vp9.webm
+# A DASH file holds one track.
+made vp9-dash.webm -f lavfi -i "testsrc2=size=160x90:rate=30:duration=2" -c:v libvpx-vp9 -deadline realtime -cpu-used 8 \
+    -g 20 -b:v 200k -dash 1 -f webm
+ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 "$work/vp9-dash.webm" \
+    >"$work/vp9-dash.webm.count" || exit 2
+made_video vp9-limit.webm -cluster_time_limit 200
 
 cd "$ROOT" || exit 2
 U=userland/desktop

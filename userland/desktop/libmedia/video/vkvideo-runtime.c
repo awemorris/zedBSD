@@ -370,6 +370,7 @@ static uint32_t vkvideo_gpu_identity;
 static void vkvideo_loader(void);
 static int vkvideo_runtime_open(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
 static int vkvideo_runtime_make(const struct vkvideo_shape *shape, unsigned reorder, unsigned hold, struct vkvideo_runtime **runtime);
+static int vkvideo_problem(int error);
 static void vkvideo_sizes(struct vkvideo_runtime *video, const struct vkvideo_shape *shape);
 static void vkvideo_profile(struct vkvideo_runtime *video, uint32_t profile);
 #if defined(VK_KHR_video_decode_vp9)
@@ -500,6 +501,76 @@ media_vkvideo_runtime_open_vp9(
 #endif
 }
 
+/*
+ * Asks whether a device decodes VP9 profile 0, and the largest coded size it
+ * takes.  A Vulkan instance and device are made and closed again; no video
+ * session is made, so the answer does not depend on whether one is free.
+ * Returns 0, or a problem (MEDIA_PROBLEM_*) or errno value with both sizes 0.
+ * Where libmedia is built with Vulkan headers that have no VP9 decode, it
+ * reports MEDIA_PROBLEM_PROFILE.
+ */
+int
+media_vkvideo_vp9_limits(
+	uint32_t *width,
+	uint32_t *height)
+{
+#if defined(VK_KHR_video_decode_vp9)
+	struct vkvideo_shape shape;
+	struct vkvideo_runtime *video;
+	int error;
+
+	/* Nothing is known until a device answers. */
+	*width = 0U;
+	*height = 0U;
+
+	/* The loader, as for opening a context. */
+	(void)media_os_once(&vkvideo_loader_once, vkvideo_loader);
+	if (vkvideo_library == NULL) {
+		media_log("Vulkan Video: no Vulkan loader");
+		return MEDIA_PROBLEM_DEVICE;
+	}
+
+	/* A small shape of profile 0 that every VP9 decoder takes, only to choose the device. */
+	memset(&shape, 0, sizeof(shape));
+	shape.codec = VKVIDEO_VP9;
+	shape.width = 256U;
+	shape.height = 256U;
+	shape.references = 8U;
+	shape.active = 3U;
+
+	/* The context's owner, so that a partly made instance or device is closed the same way. */
+	video = calloc(1U, sizeof(*video));
+	if (video == NULL)
+		return ENOMEM;
+	video->unseen_before_us = INT64_MIN;
+	vkvideo_sizes(video, &shape);
+	vkvideo_profile(video, shape.profile);
+
+	/* The instance, then the device that decodes the profile; no session. */
+	error = vkvideo_instance(video);
+	if (error == 0)
+		error = vkvideo_device(video);
+	if (error != 0) {
+		media_vkvideo_runtime_close(video);
+		error = vkvideo_problem(error);
+		return error;
+	}
+
+	/* The largest coded size the chosen device takes. */
+	*width = video->capabilities.maxCodedExtent.width;
+	*height = video->capabilities.maxCodedExtent.height;
+	media_vkvideo_runtime_close(video);
+
+	/* Succeeded: the device decodes VP9 up to that size. */
+	return 0;
+#else
+	/* Nothing can be asked of a device without the declarations. */
+	*width = 0U;
+	*height = 0U;
+	return MEDIA_PROBLEM_PROFILE;
+#endif
+}
+
 /* Opens a context of a shape holding hold pictures of the program's: the one the program asked for, else one whose pictures are read back. */
 static int
 vkvideo_runtime_open(
@@ -571,18 +642,34 @@ vkvideo_runtime_make(
 	error = vkvideo_resources(video);
 	if (error != 0) {
 		media_vkvideo_runtime_close(video);
-		if (error == ENOTSUP)
-			return MEDIA_PROBLEM_PROFILE;
-		if (error == EBUSY)
-			return MEDIA_PROBLEM_BUSY;
-		if (error == EIO || error == ENODEV)
-			return MEDIA_PROBLEM_DEVICE;
+		error = vkvideo_problem(error);
 		return error;
 	}
 
 	/* Succeeded: the context owns every image, buffer and session it decodes with. */
 	*runtime = video;
 	return 0;
+}
+
+/* The problem (MEDIA_PROBLEM_*) a context could not be made for, or the errno value itself. */
+static int
+vkvideo_problem(
+	int error)
+{
+	/* A profile, size or format no device takes. */
+	if (error == ENOTSUP)
+		return MEDIA_PROBLEM_PROFILE;
+
+	/* Every video session taken. */
+	if (error == EBUSY)
+		return MEDIA_PROBLEM_BUSY;
+
+	/* No device, or one that failed. */
+	if (error == EIO || error == ENODEV)
+		return MEDIA_PROBLEM_DEVICE;
+
+	/* Succeeded: an error of the program's own, such as no memory. */
+	return error;
 }
 
 /* Sets a new context's codec, level, coded size and reference counts from the shape. */

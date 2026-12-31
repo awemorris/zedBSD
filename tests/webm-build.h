@@ -92,6 +92,8 @@ struct test_track {
 	unsigned range;
 	unsigned channels;	/* 0 for no Audio element */
 	double rate;		/* the SamplingFrequency, written when channels is set */
+	unsigned width;		/* a video track's size; 0 for the 64 by 64 of the others */
+	unsigned height;
 };
 
 /* What a built WebM is made of. */
@@ -128,5 +130,6 @@ void webm_laced(struct test_webm *webm, int relative, unsigned lacing, const uns
 void webm_build(const struct test_webm *webm, struct test_buffer *file);
 void webm_free(struct test_webm *webm);
 void opus_track(struct test_webm *webm, uint64_t delay_ns, uint64_t preroll_ns, uint64_t default_ns);
+void vp9_track(struct test_webm *webm, unsigned number, unsigned width, unsigned height, uint64_t default_ns);
 
 #endif
