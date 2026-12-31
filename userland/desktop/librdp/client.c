@@ -54,6 +54,8 @@ struct rdp_client {
 	struct rdp_clear *clear;
 	struct rdp_rfx *rfx;
 	struct rdp_gfx *gfx;
+	const struct rdp_gfx_rect *frame_damage;	/* The changed rectangle while on_gfx_frame runs; NULL otherwise. */
+	int output_cleared;	/* A reset blacked the whole output since the last frame shown. */
 	uint16_t user_id;
 	uint16_t io_channel;
 	uint16_t drdynvc_channel;
@@ -614,6 +616,46 @@ rdp_client_has_graphics(
 		return 0;
 
 	/* Succeeded: the pipeline is agreed. */
+	return 1;
+}
+
+/*
+ * Gives, while on_gfx_frame runs, the bounding rectangle of the pixels of the
+ * output that changed, its right and bottom edges outside it.
+ *
+ * Returns 1 with the rectangle, or 0 when nothing changed and outside the
+ * callback.
+ */
+int
+rdp_client_frame_damage(
+	const struct rdp_client *client,
+	uint32_t *left,
+	uint32_t *top,
+	uint32_t *right,
+	uint32_t *bottom)
+{
+	const struct rdp_gfx_rect *damage;
+
+	/* The places the rectangle goes to. */
+	if (client == NULL || left == NULL || top == NULL || right == NULL || bottom == NULL)
+		return 0;
+
+	/* Only during the callback is there a rectangle to give. */
+	damage = client->frame_damage;
+	if (damage == NULL)
+		return 0;
+
+	/* A frame that changed nothing has an empty one. */
+	if (damage->left >= damage->right)
+		return 0;
+	if (damage->top >= damage->bottom)
+		return 0;
+
+	/* Succeeded: the rectangle is given. */
+	*left = damage->left;
+	*top = damage->top;
+	*right = damage->right;
+	*bottom = damage->bottom;
 	return 1;
 }
 
@@ -2164,8 +2206,11 @@ graphics_reset(
 {
 	struct rdp_client *c;
 
-	/* A reset to the size the session already has changes nothing. */
+	/* The reset blacked the whole output, beyond the surfaces that will be drawn again. */
 	c = (struct rdp_client *)user;
+	c->output_cleared = 1;
+
+	/* A reset to the size the session already has changes nothing else. */
 	if (width == c->cfg.width && height == c->cfg.height)
 		return RDP_OK;
 
@@ -2212,7 +2257,7 @@ graphics_avc_release(
 		c->cb.on_gfx_avc_release(c->user, surface_id);
 }
 
-/* Hands the app the whole output at the end of a frame. */
+/* Hands the app the whole output at the end of a frame, with what changed of it. */
 static int
 graphics_frame(
 	void *user,
@@ -2224,14 +2269,29 @@ graphics_frame(
 	const struct rdp_gfx_rect *damaged)
 {
 	struct rdp_client *c;
-
-	UNUSED_PARAMETER(damaged);
+	struct rdp_gfx_rect whole;
+	int error;
 
 	/* A frame before the first reset has no output to show. */
 	if (pixels == NULL)
 		return RDP_OK;
 
-	/* The app copies what it needs out of the output. */
+	/* After a reset the whole output is new, whatever the surfaces drew of it. */
 	c = (struct rdp_client *)user;
-	return c->cb.on_gfx_frame(c->user, frame_id, pixels, stride, width, height);
+	if (c->output_cleared != 0) {
+		whole.left = 0U;
+		whole.top = 0U;
+		whole.right = (uint16_t)width;
+		whole.bottom = (uint16_t)height;
+		damaged = &whole;
+		c->output_cleared = 0;
+	}
+
+	/* The app copies what it needs out of the output, the changed rectangle readable meanwhile. */
+	c->frame_damage = damaged;
+	error = c->cb.on_gfx_frame(c->user, frame_id, pixels, stride, width, height);
+	c->frame_damage = NULL;
+
+	/* The app's result, which ends the connection when it is an error. */
+	return error;
 }
