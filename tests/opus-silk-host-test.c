@@ -261,7 +261,7 @@ test_synthesis_voiced(
 }
 
 /*
- * The conversion to 48 kHz keeps a constant of 1 at 1, a tone of 1 kHz at its
+ * The conversion to 48 kHz keeps a full constant full, a tone of 1 kHz at its
  * level, and delays it by about what the format gives the rate.
  */
 static void
@@ -269,7 +269,7 @@ test_resampler(
 	void)
 {
 	static struct media_opus_silk_resampler resampler;
-	static float input[MEDIA_OPUS_SILK_SAMPLES];
+	static int16_t input[MEDIA_OPUS_SILK_SAMPLES];
 	static float output[TEST_BLOCKS * 960U];
 	static const unsigned rates[TEST_RATES] = { 8000, 12000, 16000 };
 	static const double delays[TEST_RATES] = { 0.538, 0.692, 0.706 };
@@ -294,10 +294,10 @@ test_resampler(
 		rate = rates[which];
 		samples = rate / 50U;
 
-		/* A constant of 1, over the last blocks. */
+		/* A constant of a full step, over the last blocks. */
 		memset(&resampler, 0, sizeof(resampler));
 		for (index = 0; index < samples; index++)
-			input[index] = 1.0f;
+			input[index] = INT16_MAX;
 		for (block = 0; block < TEST_BLOCKS; block++)
 			media_opus_silk_resample(&resampler, rate, input, samples, output + block * 960U, 1);
 		least = 2.0;
@@ -310,12 +310,12 @@ test_resampler(
 		}
 		test_check(least >= 0.99 && most <= 1.01, "constant level", most, 1.0);
 
-		/* A tone of 1 kHz. */
+		/* A tone of 1 kHz at half of a full step. */
 		memset(&resampler, 0, sizeof(resampler));
 		place = 0;
 		for (block = 0; block < TEST_BLOCKS; block++) {
 			for (index = 0; index < samples; index++) {
-				input[index] = (float)sin(2.0 * TEST_PI * 1000.0 * (double)place / (double)rate);
+				input[index] = (int16_t)lround(16384.0 * sin(2.0 * TEST_PI * 1000.0 * (double)place / (double)rate));
 				place++;
 			}
 			media_opus_silk_resample(&resampler, rate, input, samples, output + block * 960U, 1);
@@ -330,7 +330,7 @@ test_resampler(
 			in_phase += output[index] * sin(angle);
 			quadrature += output[index] * cos(angle);
 		}
-		level = 2.0 * sqrt(in_phase * in_phase + quadrature * quadrature) / (double)window;
+		level = 2.0 * sqrt(in_phase * in_phase + quadrature * quadrature) / (double)window / 0.5;
 		decibel = 20.0 * log10(level);
 		delay = atan2(-quadrature, in_phase) * 48000.0 / (2.0 * TEST_PI * 1000.0);
 		if (delay < 0.0)

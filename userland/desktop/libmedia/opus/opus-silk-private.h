@@ -110,9 +110,9 @@ struct media_opus_silk_synthesis {
  * samples at that double rate.  All zero at the start.
  */
 struct media_opus_silk_resampler {
-	float delay[MEDIA_OPUS_SILK_DELAY];
-	float stage[2][MEDIA_OPUS_SILK_STAGES];
-	float tail[MEDIA_OPUS_SILK_TAIL];
+	int16_t delay[MEDIA_OPUS_SILK_DELAY];
+	int32_t stage[2][MEDIA_OPUS_SILK_STAGES];	/* Q10 */
+	int16_t tail[MEDIA_OPUS_SILK_TAIL];
 };
 
 /* Puts a channel's history at its start, as after a reset of the decoder. */
@@ -164,6 +164,6 @@ void media_opus_silk_synthesize(struct media_opus_silk_synthesis *past, unsigned
  * Converts count samples at rate (a whole number of milliseconds, 10 to 20)
  * to count * 48000 / rate samples at 48 kHz, written stride places apart.
  */
-void media_opus_silk_resample(struct media_opus_silk_resampler *resampler, unsigned rate, const float *input, unsigned count, float *output, unsigned stride);
+void media_opus_silk_resample(struct media_opus_silk_resampler *resampler, unsigned rate, const int16_t *input, unsigned count, float *output, unsigned stride);
 
 #endif

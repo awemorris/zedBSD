@@ -48,7 +48,6 @@ static int opus_silk_prepare(struct media_opus_silk *silk, unsigned rate, unsign
 static void opus_silk_channel_reset(struct media_opus_silk *silk, unsigned channel);
 static void opus_silk_interval(struct media_opus_silk *silk, unsigned interval, unsigned rate, unsigned channels, unsigned samples, int both, float *stereo);
 static void opus_silk_unmix(struct media_opus_silk *silk, const int32_t *weight, unsigned rate, unsigned samples, const int16_t *mid, const int16_t *side, int16_t *left, int16_t *right);
-static void opus_silk_float(const int16_t *input, unsigned samples, float *output);
 
 /*
  * Makes a decoder at its start.
@@ -201,7 +200,6 @@ opus_silk_interval(
 	int16_t side[OPUS_SILK_ROOM];
 	int16_t left[MEDIA_OPUS_SILK_SAMPLES];
 	int16_t right[MEDIA_OPUS_SILK_SAMPLES];
-	float sound[MEDIA_OPUS_SILK_SAMPLES];
 	const struct media_opus_silk_frame *frame;
 	unsigned outputs;
 	unsigned index;
@@ -214,10 +212,9 @@ opus_silk_interval(
 	outputs = samples * 48U / (rate / 1000U);
 	if (channels == 1U) {
 		/* Mono is delayed by one sample like stereo, and goes to both sides. */
-		opus_silk_float(mid + OPUS_SILK_KEPT - 1U, samples, sound);
-		media_opus_silk_resample(&silk->resampler[0], rate, sound, samples, stereo, 2);
+		media_opus_silk_resample(&silk->resampler[0], rate, mid + OPUS_SILK_KEPT - 1U, samples, stereo, 2);
 		if (both != 0) {
-			media_opus_silk_resample(&silk->resampler[1], rate, sound, samples, stereo + 1, 2);
+			media_opus_silk_resample(&silk->resampler[1], rate, mid + OPUS_SILK_KEPT - 1U, samples, stereo + 1, 2);
 		} else {
 			for (index = 0; index < outputs; index++)
 				stereo[2U * index + 1U] = stereo[2U * index];
@@ -238,10 +235,8 @@ opus_silk_interval(
 
 	/* Left and right from mid and side, each converted by itself. */
 	opus_silk_unmix(silk, silk->layer.weight[interval], rate, samples, mid, side, left, right);
-	opus_silk_float(left, samples, sound);
-	media_opus_silk_resample(&silk->resampler[0], rate, sound, samples, stereo, 2);
-	opus_silk_float(right, samples, sound);
-	media_opus_silk_resample(&silk->resampler[1], rate, sound, samples, stereo + 1, 2);
+	media_opus_silk_resample(&silk->resampler[0], rate, left, samples, stereo, 2);
+	media_opus_silk_resample(&silk->resampler[1], rate, right, samples, stereo + 1, 2);
 }
 
 /*
@@ -305,17 +300,4 @@ opus_silk_unmix(
 
 	silk->weight_past[0] = weight[0];
 	silk->weight_past[1] = weight[1];
-}
-
-/* Turns 16-bit samples into floating point, 32768 for one. */
-static void
-opus_silk_float(
-	const int16_t *input,
-	unsigned samples,
-	float *output)
-{
-	unsigned index;
-
-	for (index = 0; index < samples; index++)
-		output[index] = (float)input[index] / 32768.0f;
 }
