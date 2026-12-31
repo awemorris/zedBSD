@@ -293,9 +293,11 @@ want = [
     "T10 | SecurityError SecurityError",
 ]
 
-for threads in ([], ["--threads"]):
-    mode = "threads" if threads else "one agent"
-    command = [browser, "--run"] + threads + ["--settle-ms=60000", "--width=800", "--height=600", origins["A"] + "/top.html"]
+# --async keeps every frame in the page's agent (a view that reads at once loads no iframe); --threads gives each
+# frame of another origin an agent of its own.
+for fetch in ("--async", "--threads"):
+    mode = "one agent" if fetch == "--async" else "threads"
+    command = [browser, "--run", fetch, "--settle-ms=60000", "--width=800", "--height=600", origins["A"] + "/top.html"]
     done = subprocess.run(command, cwd=work, capture_output=True, text=True, errors="replace", timeout=200)
     check(done.returncode == 0, "%s: exit %d %s" % (mode, done.returncode, done.stderr[-600:]))
     got = [line for line in done.stdout.splitlines() if not line.startswith("ZRUN ")]
