@@ -146,6 +146,15 @@ void media_opus_silk_interpolate(unsigned order, unsigned weight, const int16_t 
 void media_opus_silk_lpc(unsigned order, const int16_t *lsf, int16_t *lpc);
 
 /*
+ * The arithmetic that the sound of SILK is made with: the product over 65536
+ * (its low 32 bits), a division by 2 to places rounding down, and the limit of
+ * a sample to 16 bits.
+ */
+int32_t media_opus_silk_multiply(int32_t a, int32_t b);
+int64_t media_opus_silk_floor(int64_t value, unsigned places);
+int16_t media_opus_silk_sample(int64_t value);
+
+/*
  * Makes the sound of a coded frame at rate (8000, 12000 or 16000): the
  * frame's samples (5 ms a subframe) in output, 16 bits each.
  */

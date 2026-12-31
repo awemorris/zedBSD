@@ -15,7 +15,7 @@
  * LTP filter is kept from subframe to subframe; a change of the gain between
  * them is made up with the ratio of the two gains.  A right shift of a
  * negative value and sums that a damaged stream could overflow go through
- * the helpers at the end of the file.
+ * helpers of this file, which the unmixing and the conversion share.
  */
 
 #include "opus-silk-private.h"
@@ -49,10 +49,7 @@ static int32_t opus_silk_inverse(int32_t gain);
 static int32_t opus_silk_ratio(int32_t previous, int32_t gain);
 static unsigned opus_silk_headroom(int32_t value);
 static int32_t opus_silk_scaled(int64_t value, int places);
-static int32_t opus_silk_multiply(int32_t a, int32_t b);
 static int32_t opus_silk_low(int64_t value);
-static int64_t opus_silk_floor(int64_t value, unsigned places);
-static int16_t opus_silk_sample(int64_t value);
 
 /*
  * Makes the sound of a coded frame of one channel.
@@ -112,6 +109,50 @@ media_opus_silk_synthesize(
 }
 
 /*
+ * The product of two values over 65536, the low 32 bits of it.
+ *
+ * Procedure referenced: RFC 6716 Appendix A
+ */
+int32_t
+media_opus_silk_multiply(
+	int32_t a,
+	int32_t b)
+{
+	return (int32_t)(uint32_t)((uint64_t)((int64_t)a * b) >> 16);
+}
+
+/*
+ * Divides by 2 to places, rounding down for negative values too.
+ */
+int64_t
+media_opus_silk_floor(
+	int64_t value,
+	unsigned places)
+{
+	/* A value of 0 or more shifts as it is. */
+	if (value >= 0)
+		return value >> places;
+
+	return -((-(value + 1)) >> places) - 1;
+}
+
+/*
+ * Keeps a sample within 16 bits.
+ */
+int16_t
+media_opus_silk_sample(
+	int64_t value)
+{
+	/* The two ends of the range. */
+	if (value > INT16_MAX)
+		return INT16_MAX;
+	if (value < INT16_MIN)
+		return INT16_MIN;
+
+	return (int16_t)value;
+}
+
+/*
  * Brings the past of a subframe to its gain: the LPC filter's values are
  * scaled by the ratio of the two gains, and the residual that a voiced
  * subframe's LTP filter looks back over is made again from the output at the
@@ -139,7 +180,7 @@ opus_silk_gain_change(
 	if (past->gain != 0 && past->gain != gain) {
 		ratio = opus_silk_ratio(past->gain, gain);
 		for (place = start - (int)MEDIA_OPUS_SILK_ORDER_WIDE; place < start; place++)
-			work->filtered[place] = opus_silk_multiply(work->filtered[place], ratio);
+			work->filtered[place] = media_opus_silk_multiply(work->filtered[place], ratio);
 	}
 	past->gain = gain;
 
@@ -156,7 +197,7 @@ opus_silk_gain_change(
 	/* Otherwise it goes on, at the new gain. */
 	if (ratio != OPUS_SILK_ONE_Q16) {
 		for (place = start - frame->lag[subframe] - 2; place < start; place++)
-			work->residual[place] = opus_silk_multiply(work->residual[place], ratio);
+			work->residual[place] = media_opus_silk_multiply(work->residual[place], ratio);
 	}
 }
 
@@ -185,7 +226,7 @@ opus_silk_rewhiten(
 	start = (int)(subframe * work->samples);
 	factor = opus_silk_inverse(frame->gain[subframe]);
 	if (subframe == 0U) {
-		factor = opus_silk_multiply(factor, frame->ltp_scale);
+		factor = media_opus_silk_multiply(factor, frame->ltp_scale);
 		factor = opus_silk_low((int64_t)factor * 4);
 	}
 
@@ -194,8 +235,8 @@ opus_silk_rewhiten(
 		sum = (int64_t)work->output[place] * 4096;
 		for (k = 0; k < work->order; k++)
 			sum -= (int64_t)work->lpc[k] * work->output[place - (int)k - 1];
-		whitened = opus_silk_sample(opus_silk_floor(sum + 2048, 12));
-		work->residual[place] = opus_silk_multiply(factor, whitened);
+		whitened = media_opus_silk_sample(media_opus_silk_floor(sum + 2048, 12));
+		work->residual[place] = media_opus_silk_multiply(factor, whitened);
 	}
 }
 
@@ -227,7 +268,7 @@ opus_silk_long_term(
 			back = place - frame->lag[subframe] + 2;
 			predicted = 2;
 			for (k = 0; k < MEDIA_OPUS_SILK_TAPS; k++)
-				predicted += opus_silk_multiply(work->residual[back - (int)k], 128 * (int32_t)frame->ltp[subframe][k]);
+				predicted += media_opus_silk_multiply(work->residual[back - (int)k], 128 * (int32_t)frame->ltp[subframe][k]);
 			value += 2 * (int64_t)opus_silk_low(predicted);
 		}
 		work->input[place] = opus_silk_low(value);
@@ -263,12 +304,12 @@ opus_silk_short_term(
 		/* The prediction in Q10 from the values before, then this value in Q14. */
 		predicted = (int64_t)(work->order / 2U);
 		for (k = 0; k < work->order; k++)
-			predicted += opus_silk_multiply(work->filtered[place - (int)k - 1], work->lpc[k]);
+			predicted += media_opus_silk_multiply(work->filtered[place - (int)k - 1], work->lpc[k]);
 		work->filtered[place] = opus_silk_low((int64_t)work->input[place] + 16 * (int64_t)opus_silk_low(predicted));
 
 		/* The sample: the value times the gain, rounded and limited. */
-		scaled = opus_silk_multiply(work->filtered[place], gain);
-		work->output[place] = opus_silk_sample(opus_silk_floor((int64_t)scaled + 128, 8));
+		scaled = media_opus_silk_multiply(work->filtered[place], gain);
+		work->output[place] = media_opus_silk_sample(media_opus_silk_floor((int64_t)scaled + 128, 8));
 	}
 }
 
@@ -287,8 +328,8 @@ opus_silk_inverse(
 	headroom = opus_silk_headroom(gain);
 	normal = opus_silk_low((int64_t)gain * ((int64_t)1 << headroom));
 	quotient = 536870911 / (normal / 65536);
-	error = opus_silk_low(((int64_t)536870912 - opus_silk_multiply(normal, quotient)) * 8);
-	value = (int64_t)quotient * 65536 + opus_silk_floor((int64_t)error * quotient, 16);
+	error = opus_silk_low(((int64_t)536870912 - media_opus_silk_multiply(normal, quotient)) * 8);
+	value = (int64_t)quotient * 65536 + media_opus_silk_floor((int64_t)error * quotient, 16);
 
 	return opus_silk_scaled(value, 14 - (int)headroom);
 }
@@ -315,9 +356,9 @@ opus_silk_ratio(
 	top = opus_silk_low((int64_t)previous * ((int64_t)1 << top_headroom));
 	bottom = opus_silk_low((int64_t)gain * ((int64_t)1 << bottom_headroom));
 	quotient = 536870911 / (bottom / 65536);
-	first = opus_silk_multiply(top, quotient);
-	error = opus_silk_low((int64_t)top - 8 * opus_silk_floor((int64_t)bottom * first, 32));
-	value = (int64_t)first + opus_silk_multiply(error, quotient);
+	first = media_opus_silk_multiply(top, quotient);
+	error = opus_silk_low((int64_t)top - 8 * media_opus_silk_floor((int64_t)bottom * first, 32));
+	value = (int64_t)first + media_opus_silk_multiply(error, quotient);
 
 	/* Back to Q16; a ratio too small for 32 places is nothing. */
 	places = 13 + (int)top_headroom - (int)bottom_headroom;
@@ -352,7 +393,7 @@ opus_silk_scaled(
 {
 	/* Down by a floor, or up. */
 	if (places > 0)
-		value = opus_silk_floor(value, (unsigned)places);
+		value = media_opus_silk_floor(value, (unsigned)places);
 	else
 		value *= (int64_t)1 << -places;
 
@@ -364,46 +405,10 @@ opus_silk_scaled(
 	return (int32_t)value;
 }
 
-/* The product of two values over 65536, the low 32 bits of it. */
-static int32_t
-opus_silk_multiply(
-	int32_t a,
-	int32_t b)
-{
-	return (int32_t)(uint32_t)((uint64_t)((int64_t)a * b) >> 16);
-}
-
 /* The low 32 bits of a sum, as the filters keep it. */
 static int32_t
 opus_silk_low(
 	int64_t value)
 {
 	return (int32_t)(uint32_t)(uint64_t)value;
-}
-
-/* Divides by 2 to places, rounding down for negative values too. */
-static int64_t
-opus_silk_floor(
-	int64_t value,
-	unsigned places)
-{
-	/* A value of 0 or more shifts as it is. */
-	if (value >= 0)
-		return value >> places;
-
-	return -((-(value + 1)) >> places) - 1;
-}
-
-/* Keeps a sample within 16 bits. */
-static int16_t
-opus_silk_sample(
-	int64_t value)
-{
-	/* The two ends of the range. */
-	if (value > INT16_MAX)
-		return INT16_MAX;
-	if (value < INT16_MIN)
-		return INT16_MIN;
-
-	return (int16_t)value;
 }
