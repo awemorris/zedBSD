@@ -318,6 +318,7 @@ static int prelude_timeline_measure(struct vm_realm *realm, vm_value this_value,
 static int prelude_timeline_scroll(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timeline_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timelines_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_timeline_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timeline_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timeline_inset_valid(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -9208,6 +9209,61 @@ prelude_timelines_enabled(
 	return 0;
 }
 
+/* timelineLive(set): the objects a WeakSet of the prelude's holds now, in an array (the set itself holds them weakly). */
+static int
+prelude_timeline_live(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value set;
+	vm_value key;
+	vm_value value;
+	vm_value *live;
+	uint32_t index;
+	size_t held;
+	size_t filled;
+	size_t mark;
+	int status;
+	int found;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	set = js_argument(args, count, 0);
+	if (!vm_value_is_object(set))
+		return 0;
+
+	/* Counted, then taken: nothing between the two walks allocates on the heap. */
+	held = 0U;
+	index = 0U;
+	for (;;) {
+		found = js_collection_step(set, &index, &key, &value);
+		if (!found)
+			break;
+		held++;
+	}
+	live = calloc(held + 1U, sizeof(*live));
+	if (live == NULL)
+		return ENOMEM;
+	index = 0U;
+	for (filled = 0U; filled < held; filled++) {
+		found = js_collection_step(set, &index, &key, &value);
+		if (!found)
+			break;
+		live[filled] = key;
+	}
+
+	/* The array holds them; the pins do until it does. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, live, filled);
+	status = js_builtin_array(realm, live, (uint32_t)filled, result);
+	status = vm_pin_return(realm->heap, mark, status);
+	free(live);
+	return status;
+}
+
 /* setTimelineHook(function): the function bind_timeline_sample calls (phase, serial), which returns whether it marked something. */
 static int
 prelude_set_timeline_hook(
@@ -18090,6 +18146,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "timelineSource", 1, prelude_timeline_source, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "timelineSource", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineLive", 1, prelude_timeline_live, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineLive", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTimelineHook", 1, prelude_set_timeline_hook, NULL, &function);
 	if (status == 0)

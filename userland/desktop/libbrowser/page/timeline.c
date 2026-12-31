@@ -22,7 +22,9 @@
  * (page_timeline_tick, without laying out) and again after a layout
  * (page_timelines_settle), which asks for one more layout when a timeline
  * new to it or changed in range gives another value.  A page whose count of
- * such clocks is 0 calls none of this.
+ * such clocks is 0 calls none of this.  The ScrollTimeline and ViewTimeline
+ * objects scripts hold are measured by the same rules (page_timeline_script)
+ * and sampled at the same two places (bind_timeline_sample).
  */
 
 #include "page/page.h"

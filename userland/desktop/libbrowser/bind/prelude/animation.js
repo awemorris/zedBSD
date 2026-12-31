@@ -206,7 +206,8 @@
     // ---- ScrollTimeline and ViewTimeline (https://drafts.csswg.org/scroll-animations-1/): the time is how far a scroller is.
     // A timeline whose time was read is sampled at each frame (the hook); what a script reads is that sample.
     var scrollTimelines = new SAFE_WEAK_SET(), viewTimelines = new SAFE_WEAK_SET();
-    var liveTimelines = nodeArray();
+    // The sampled ones, held weakly (this engine's WeakRef holds its target), and how many the window counts for them.
+    var liveTimelines = new SAFE_WEAK_SET(), countedTimelines = 0;
     function measureTimeline(t, layout) {
       var inset = t._inset;
       return native.timelineMeasure(t._source, t._subject, t._axis, inset === null ? null : inset[0], inset === null ? null : inset[1], layout);
@@ -220,7 +221,8 @@
     function keepTimeline(t) {
       if (t._kept) return;
       t._kept = true;
-      liveTimelines[liveTimelines.length] = new SAFE_WEAK_REF(t);
+      KE_ADD(liveTimelines, t);
+      countedTimelines++;
       native.timelineCount(1);
     }
     // The sample a script reads: null while inactive, else the frame's, taken now when there is none or it was inactive.
@@ -257,18 +259,13 @@
         old.serial = serial;
       }
     }
-    // The frame's hook (bind_timeline_sample): no script of the page runs; timelines that are gone are dropped.
+    // The frame's hook (bind_timeline_sample): no script of the page runs; timelines that are gone leave the count.
     function sampleTimelines(phase, serial) {
-      var live = 0;
-      for (var i = 0; i < liveTimelines.length; i++) {
-        var ref = liveTimelines[i], t = WEAK_REF_DEREF(ref);
-        if (t === undefined) continue;
-        liveTimelines[live++] = ref;
-        frameSample(t, phase, serial);
-      }
-      if (live !== liveTimelines.length) {
-        native.timelineCount(live - liveTimelines.length);
-        liveTimelines.length = live;
+      var live = native.timelineLive(liveTimelines);
+      for (var i = 0; i < live.length; i++) frameSample(live[i], phase, serial);
+      if (live.length !== countedTimelines) {
+        native.timelineCount(live.length - countedTimelines);
+        countedTimelines = live.length;
       }
       return false;
     }
