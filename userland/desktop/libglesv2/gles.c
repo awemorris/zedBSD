@@ -96,7 +96,7 @@ static int gles_report_first(const char *what);
 static void gles_timing_read(void);
 static void gles_frame_done(struct zegl_context *context, int finished);
 static void gles_frame_closing(struct zegl_context *context);
-static void gles_surface_leaving(struct zegl_context *context, int changes_surface);
+static void gles_surface_leaving(struct zegl_context *context, int changes_surface, int keeps_context);
 static void gles_surface_hand_on(struct zegl_context *context, struct gles_state *state, int wait);
 static void gles_release(struct zegl_context *context);
 static int gles_capability(struct gles_state *state, GLenum cap, int **flag);
@@ -2019,12 +2019,16 @@ gles_frame_done(
  * images in this frame, and a surface left is submitted when it is an
  * unwaited one with anything recorded (which runs ahead of the next one's
  * without a wait), or when it holds copies not submitted (waited for), so
- * that what another surface records later runs after them.
+ * that what another surface records later runs after them.  When the context
+ * goes on with another surface, anything recorded is submitted and waited
+ * for: the frames are counted for the context, so a frame that ends on the
+ * other surface gives back what this recording uses.
  */
 static void
 gles_surface_leaving(
 	struct zegl_context *context,
-	int changes_surface)
+	int changes_surface,
+	int keeps_context)
 {
 	struct gles_state *state;
 	struct zegl_surface *surface;
@@ -2050,8 +2054,14 @@ gles_surface_leaving(
 		return;
 	}
 
-	/* Another one's only when it holds copies, which what comes later must run after. */
-	if (surface->copies)
+	/* Another one's when it holds copies, which what comes later must run after. */
+	if (surface->copies) {
+		gles_surface_hand_on(context, state, 1);
+		return;
+	}
+
+	/* Or when the same context records elsewhere next, whose frames done would free what this recording uses. */
+	if (keeps_context && surface->recorded)
 		gles_surface_hand_on(context, state, 1);
 }
 
