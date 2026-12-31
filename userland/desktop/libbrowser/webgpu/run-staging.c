@@ -70,6 +70,8 @@ webgpu_run_staging(
 	memset(place, 0, sizeof(*place));
 	if (run->lost)
 		return EIO;
+
+	/* No alignment asked is an alignment of one byte. */
 	if (alignment == 0U)
 		alignment = 1U;
 

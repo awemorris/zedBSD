@@ -78,6 +78,8 @@ webgpu_run_send(
 	/* A lost run sends nothing. */
 	if (run->lost)
 		return EIO;
+
+	/* With no batch recorded there is nothing to send. */
 	if (!run->open)
 		return 0;
 
@@ -164,6 +166,8 @@ webgpu_run_batch_wait(
 	/* Only what was sent can be waited for. */
 	if (serial > run->submitted)
 		serial = run->submitted;
+
+	/* What is over already needs no wait. */
 	if (serial <= run->completed)
 		return 0;
 
@@ -195,6 +199,8 @@ webgpu_run_finished(
 	/* Only what was sent can be over. */
 	if (serial > run->submitted)
 		serial = run->submitted;
+
+	/* A number taken as over before changes nothing. */
 	if (serial <= run->completed)
 		return;
 
@@ -357,9 +363,11 @@ run_batch_destroy(
 	struct webgpu_run *run,
 	struct webgpu_batch *batch)
 {
-	/* The fence, then the pool. */
+	/* The fence, when the slot has one. */
 	if (batch->fence != VK_NULL_HANDLE)
 		vkDestroyFence(run->device, batch->fence, NULL);
+
+	/* The pool, which frees its command buffer too. */
 	if (batch->pool != VK_NULL_HANDLE)
 		vkDestroyCommandPool(run->device, batch->pool, NULL);
 
