@@ -446,12 +446,14 @@ static const struct net_device_ops sungem_operations = {
 static const struct drv_sungem_board *sungem_board;
 
 /*
- * The controllers, and how many of them attachments have taken.
+ * The controllers, one unit each.
  *
  * Attachment runs at boot, one controller at a time, and takes the next
  * unit for good, failed or not; nothing gives a unit back.
  */
 static struct sungem_unit sungem_units[SUNGEM_UNIT_MAX];
+
+/* How many units attachments have taken: the index of the next free one; it only grows. */
 static unsigned sungem_unit_count;
 
 static int map_registers(struct sungem_unit *unit);
@@ -503,6 +505,9 @@ drv_sungem_set_board(
 {
 	/* Keeps the description for the attachments that follow. */
 	sungem_board = board;
+
+	/* Succeeded: the hooks are kept. */
+	return;
 }
 
 /*
@@ -557,6 +562,8 @@ sungem_attach(
 	unit->name[4] = '\0';
 	sungem_unit_count++;
 	unit->pci = pci;
+
+	/* An Apple GMAC differs in its PHY's line and takes two bug fixes. */
 	unit->apple = 0;
 	if (id->vendor == SUNGEM_VENDOR_APPLE)
 		unit->apple = 1;
@@ -647,6 +654,8 @@ map_registers(
 	/* Refuses a BAR that is not memory or too small for the registers. */
 	if (bar.type != DRV_PCI_BAR_MEMORY32 && bar.type != DRV_PCI_BAR_MEMORY64)
 		return ENODEV;
+
+	/* The registers must all lie inside it. */
 	if (bar.size < SUNGEM_REGISTER_BYTES)
 		return ENODEV;
 
@@ -661,6 +670,8 @@ map_registers(
 	/* Refuses a mapping that does not cover the registers. */
 	if (unit->mapping.address == NULL || unit->mapping.size < SUNGEM_REGISTER_BYTES)
 		return EIO;
+
+	/* The registers start where the mapping does. */
 	unit->registers = unit->mapping.address;
 
 	/* Turns on memory decoding. */
@@ -753,6 +764,9 @@ reset_controller(
 
 	/* Resets the receive MAC. */
 	reset_receive_mac(unit);
+
+	/* Succeeded: both halves have been told to stop and reset. */
+	return;
 }
 
 /*
@@ -779,6 +793,9 @@ reset_receiver(
 
 	/* Resets the receive MAC. */
 	reset_receive_mac(unit);
+
+	/* Succeeded: the receive half has been told to reset. */
+	return;
 }
 
 /* Resets the receive MAC and waits for its bit to clear. */
@@ -793,6 +810,9 @@ reset_receive_mac(
 	error = wait_register(unit, GEM_MAC_RXRESET, 1U, 0, SUNGEM_ENGINE_TIMEOUT_US);
 	if (error != 0)
 		kern_logf("sungem: %s receive MAC did not reset (%d)\n", unit->name, error);
+
+	/* Succeeded: the receive MAC has been told to reset. */
+	return;
 }
 
 /*
@@ -812,12 +832,17 @@ quiesce_receiver(
 	/* Stops taking frames off the wire. */
 	disable_mac_receive(unit);
 
-	/* Turns the DMA off and waits for it, then lets what was in flight land. */
+	/* Turns the DMA off and waits for it. */
 	write_register(unit, GEM_RX_CONFIG, 0);
 	error = wait_register(unit, GEM_RX_CONFIG, GEM_RX_CONFIG_RXDMA_EN, 0, SUNGEM_ENGINE_TIMEOUT_US);
 	if (error != 0)
 		kern_logf("sungem: %s receive DMA did not stop (%d)\n", unit->name, error);
+
+	/* Lets what was in flight land. */
 	wait_microseconds(SUNGEM_ENGINE_SETTLE_US);
+
+	/* Succeeded: the receive half has been told to stop. */
+	return;
 }
 
 /*
@@ -837,12 +862,17 @@ quiesce_transmitter(
 	/* Stops putting frames on the wire. */
 	disable_mac_transmit(unit);
 
-	/* Turns the DMA off and waits for it, then lets what was in flight land. */
+	/* Turns the DMA off and waits for it. */
 	write_register(unit, GEM_TX_CONFIG, 0);
 	error = wait_register(unit, GEM_TX_CONFIG, GEM_TX_CONFIG_TXDMA_EN, 0, SUNGEM_ENGINE_TIMEOUT_US);
 	if (error != 0)
 		kern_logf("sungem: %s transmit DMA did not stop (%d)\n", unit->name, error);
+
+	/* Lets what was in flight land. */
 	wait_microseconds(SUNGEM_ENGINE_SETTLE_US);
+
+	/* Succeeded: the transmit half has been told to stop. */
+	return;
 }
 
 /* Turns the receive MAC off and waits until it is. */
@@ -861,6 +891,9 @@ disable_mac_receive(
 	error = wait_register(unit, GEM_MAC_RX_CONFIG, GEM_MAC_RX_ENABLE, 0, SUNGEM_ENGINE_TIMEOUT_US);
 	if (error != 0)
 		kern_logf("sungem: %s receive MAC did not stop (%d)\n", unit->name, error);
+
+	/* Succeeded: the receive MAC has been told to stop. */
+	return;
 }
 
 /* Turns the transmit MAC off and waits until it is. */
@@ -879,6 +912,9 @@ disable_mac_transmit(
 	error = wait_register(unit, GEM_MAC_TX_CONFIG, GEM_MAC_TX_ENABLE, 0, SUNGEM_ENGINE_TIMEOUT_US);
 	if (error != 0)
 		kern_logf("sungem: %s transmit MAC did not stop (%d)\n", unit->name, error);
+
+	/* Succeeded: the transmit MAC has been told to stop. */
+	return;
 }
 
 /*
@@ -906,10 +942,15 @@ select_mii(
 	config &= ~GEM_MIF_CONFIG_PHY_SEL;
 	if (unit->apple == 0)
 		config |= GEM_MIF_CONFIG_PHY_SEL;
+
+	/* Writes the mode back. */
 	write_register(unit, GEM_MIF_CONFIG, config);
 
 	/* Turns the MII's outputs on. */
 	write_register(unit, GEM_MAC_XIF_CONFIG, GEM_MAC_XIF_TX_MII_ENA);
+
+	/* Succeeded: the management interface reaches the PHY's line. */
+	return;
 }
 
 /*
@@ -934,8 +975,9 @@ find_phy(
 	address = GEM_PHY_ADDRESS_APPLE;
 	error = drv_mii_phy_read_identity(&unit->mdio, address, &identity);
 
-	/* Asks every other address in turn and takes the first that answers. */
+	/* Only a silent first address leads to a search. */
 	if (error == ENXIO) {
+		/* Asks every other address in turn and takes the first that answers. */
 		for (address = 0; address <= SUNGEM_PHY_ADDRESS_MAX; address++) {
 			/* Skips the address already asked. */
 			if (address == GEM_PHY_ADDRESS_APPLE)
@@ -953,6 +995,8 @@ find_phy(
 		kern_logf("sungem: %s has no PHY (%d)\n", unit->name, error);
 		return error;
 	}
+
+	/* Remembers where the PHY is. */
 	unit->phy_address = address;
 
 	/* Brings a Broadcom 10/100 PHY out of its isolation. */
@@ -1003,6 +1047,8 @@ reset_board_phy(
 		error = sungem_board->reset_phy();
 		if (error != 0)
 			return;
+
+		/* Lets the PHY come out of reset. */
 		wait_microseconds(SUNGEM_PHY_SETTLE_US);
 
 		/* Resets the PHY by its control register as well, which some PHYs need to answer again. */
@@ -1017,6 +1063,9 @@ reset_board_phy(
 
 	/* Reports a PHY that did not come back; the search goes on. */
 	kern_logf("sungem: %s PHY does not answer after its reset\n", unit->name);
+
+	/* Succeeded: the pulses are done; the search goes on with or without an answer. */
+	return;
 }
 
 /*
@@ -1037,14 +1086,19 @@ prepare_broadcom_phy(
 	    (identity & BCM52X1_IDENTITY_MASK) != BCM5221_IDENTITY)
 		return;
 
-	/* Clears the super-isolation bit. */
+	/* Reads the register that holds the super-isolation bit. */
 	error = mdio_read(unit, unit->phy_address, BCM52X1_MULTIPHY, &multiphy);
 	if (error != 0)
 		return;
+
+	/* Clears the bit. */
 	(void)mdio_write(unit, unit->phy_address, BCM52X1_MULTIPHY, multiphy & (uint16_t)~BCM52X1_MULTIPHY_SUPERISOLATE);
 
 	/* Turns the PHY's interrupts off; the driver reads the link by polling. */
 	(void)mdio_write(unit, unit->phy_address, BCM52X1_INTERRUPT, 0);
+
+	/* Succeeded: the PHY answers on the MII and raises no interrupt. */
+	return;
 }
 
 /*
@@ -1070,6 +1124,8 @@ allocate_buffers(
 	error = drv_dma_alloc_coherent(dma, 2U * ring_bytes, SUNGEM_RING_ALIGN, &unit->rings);
 	if (error != 0)
 		return error;
+
+	/* The transmit ring is the block's first half, the receive ring its second. */
 	unit->tx_descriptors = unit->rings.address;
 	unit->rx_descriptors = unit->tx_descriptors + SUNGEM_RING_COUNT * SUNGEM_DESCRIPTOR_WORDS;
 	unit->tx_ring_address = unit->rings.device_address;
@@ -1121,6 +1177,9 @@ setup_interrupt(
 
 	/* The line reaches the handler. */
 	unit->has_irq = 1;
+
+	/* Succeeded: the controller interrupts. */
+	return;
 }
 
 /*
@@ -1230,6 +1289,9 @@ initialize_mac(
 
 	/* Turns the MII's outputs on. */
 	write_register(unit, GEM_MAC_XIF_CONFIG, GEM_MAC_XIF_TX_MII_ENA);
+
+	/* Succeeded: the MAC is set up. */
+	return;
 }
 
 /*
@@ -1252,6 +1314,9 @@ initialize_transmit_ring(
 
 	/* Publishes the descriptors before the controller is given them. */
 	kern_io_write_barrier();
+
+	/* Succeeded: the transmit ring is empty. */
+	return;
 }
 
 /*
@@ -1275,6 +1340,8 @@ start_receiver(
 	/* Hands every descriptor to the controller, pointing at its slot. */
 	for (index = 0; index < SUNGEM_RING_COUNT; index++)
 		arm_receive_descriptor(unit, index);
+
+	/* The driver starts at the first slot, and the descriptors are published before the engine sees them. */
 	unit->rx_next = 0;
 	kern_io_write_barrier();
 
@@ -1305,6 +1372,9 @@ start_receiver(
 
 	/* Sets the filter, which starts the receive MAC again on a link that is up. */
 	set_receive_filter(unit);
+
+	/* Succeeded: the receive engine runs. */
+	return;
 }
 
 /*
@@ -1340,6 +1410,8 @@ start_controller(
 	config = GEM_CONFIG_TXDMA_LIMIT | GEM_CONFIG_RXDMA_LIMIT | GEM_CONFIG_BURST_INF;
 	if (unit->apple != 0)
 		config |= GEM_CONFIG_RONPAULBIT | GEM_CONFIG_BUG2FIX;
+
+	/* Writes the bus configuration. */
 	write_register(unit, GEM_CONFIG, config);
 
 	/* Leaves out the MAC's transmit and control events the driver does not serve. */
@@ -1365,6 +1437,9 @@ start_controller(
 	unit->full_duplex = 0;
 	unit->next_link_check = 0;
 	update_link(unit);
+
+	/* Succeeded: the controller runs with fresh rings. */
+	return;
 }
 
 /*
@@ -1399,7 +1474,12 @@ set_receive_filter(
 	/* Starts the receive MAC again when the interface is up on a link. */
 	if (unit->link != 0)
 		config |= GEM_MAC_RX_ENABLE;
+
+	/* Writes the filter's configuration. */
 	write_register(unit, GEM_MAC_RX_CONFIG, config);
+
+	/* Succeeded: the filter is in place. */
+	return;
 }
 
 /*
@@ -1435,6 +1515,8 @@ apply_link(
 		rx_config |= GEM_MAC_RX_CARR_EXTEND;
 		tx_config |= GEM_MAC_TX_CARR_EXTEND;
 	}
+
+	/* Remembers the receive configuration for the filter. */
 	unit->mac_rx_config = rx_config;
 
 	/* Stops both MACs and writes their configurations. */
@@ -1455,17 +1537,23 @@ apply_link(
 		write_register(unit, GEM_MAC_SLOT_TIME, GEM_MAC_SLOT_TIME_NORMAL);
 	}
 
-	/* The MII's outputs and LEDs, the receive buffers of the first line, GMII at a gigabit. */
+	/* The MII's outputs and the link LED; on an Apple board the receive buffers of the first line. */
 	xif = GEM_MAC_XIF_LINK_LED | GEM_MAC_XIF_TX_MII_ENA;
 	if (unit->apple != 0) {
 		xif |= GEM_MAC_XIF_MII_BUF_ENA;
 	} else if (unit->full_duplex == 0) {
 		xif |= GEM_MAC_XIF_ECHO_DISABL;
 	}
+
+	/* A gigabit goes over the GMII. */
 	if (gigabit != 0)
 		xif |= GEM_MAC_XIF_GMII_MODE;
+
+	/* Lights the full-duplex LED. */
 	if (unit->full_duplex != 0)
 		xif |= GEM_MAC_XIF_FDPLX_LED;
+
+	/* Writes the interface's configuration. */
 	write_register(unit, GEM_MAC_XIF_CONFIG, xif);
 
 	/* Starts both MACs on a link that is up. */
@@ -1473,6 +1561,9 @@ apply_link(
 		write_register(unit, GEM_MAC_TX_CONFIG, tx_config | GEM_MAC_TX_ENABLE);
 		write_register(unit, GEM_MAC_RX_CONFIG, rx_config | GEM_MAC_RX_ENABLE);
 	}
+
+	/* Succeeded: the MAC matches the link. */
+	return;
 }
 
 /*
@@ -1492,6 +1583,8 @@ update_link(
 	now = clock_ticks();
 	if (unit->next_link_check != 0 && now < unit->next_link_check)
 		return;
+
+	/* Sets when the next sample is due. */
 	unit->next_link_check = now + kern_ms_to_ticks(SUNGEM_LINK_MS);
 
 	/* Reads the negotiated speed and duplex. */
@@ -1500,6 +1593,8 @@ update_link(
 		/* Reports a failing management interface once, and stops traffic until it answers. */
 		if (unit->mdio_fault == 0)
 			kern_logf("sungem: %s PHY status failed (%d)\n", unit->name, error);
+
+		/* The failure counts as a link that is down. */
 		unit->mdio_fault = 1;
 		link.speed_mbps = 0;
 		link.full_duplex = 0;
@@ -1508,10 +1603,12 @@ update_link(
 		unit->mdio_fault = 0;
 	}
 
-	/* Leaves the MAC alone while the link is as it was. */
+	/* The duplex as a flag of the unit's kind. */
 	full_duplex = 0;
-	if (link.full_duplex)
+	if (link.full_duplex != 0)
 		full_duplex = 1;
+
+	/* Leaves the MAC alone while the link is as it was. */
 	if (link.speed_mbps == unit->speed && full_duplex == unit->full_duplex)
 		return;
 
@@ -1530,8 +1627,13 @@ update_link(
 	unit->link = 0;
 	if (link.speed_mbps != 0)
 		unit->link = 1;
+
+	/* Tells the stack the speed, then sets the MAC. */
 	unit->net->link_mbps = link.speed_mbps;
 	apply_link(unit);
+
+	/* Succeeded: the new link is published. */
+	return;
 }
 
 /* Opens the interface with fresh rings, and starts the periodic service. */
@@ -1595,6 +1697,9 @@ sungem_close(
 
 	/* Withdraws the carrier. */
 	(void)net_device_set_carrier(net, 0);
+
+	/* Succeeded: the interface is stopped. */
+	return;
 }
 
 /* Copies one frame into the next transmit slot and kicks the transmit engine. */
@@ -1696,6 +1801,9 @@ reclaim_transmitted(
 	while (unit->tx_consumer != unit->tx_producer &&
 	       unit->tx_consumer % SUNGEM_RING_COUNT != completion)
 		unit->tx_consumer++;
+
+	/* Succeeded: the sent slots are free. */
+	return;
 }
 
 /*
@@ -1715,6 +1823,9 @@ arm_receive_descriptor(
 	address = unit->rx.device_address + (uint64_t)slot * SUNGEM_PACKET_BYTES;
 	flags = (((uint64_t)SUNGEM_PACKET_BYTES << GEM_RD_BUFSHIFT) & GEM_RD_BUFSIZE) | GEM_RD_OWN;
 	write_descriptor(unit->rx_descriptors + slot * SUNGEM_DESCRIPTOR_WORDS, flags, address);
+
+	/* Succeeded: the controller owns the descriptor. */
+	return;
 }
 
 /*
@@ -1752,11 +1863,13 @@ receive_packets(
 		valid = 0;
 		irq = spin_lock_irqsave(&unit->lock);
 
-		/* Stops on a closed interface and at the slot the controller has not filled. */
+		/* Reads how far the controller has filled; a closed interface has no register to ask. */
 		slot = unit->rx_next;
 		completion = 0;
 		if (unit->opened != 0)
 			completion = read_register(unit, GEM_RX_COMPLETION) % SUNGEM_RING_COUNT;
+
+		/* Stops on a closed interface and at the slot the controller has not filled. */
 		if (unit->opened == 0 || slot == completion) {
 			spin_unlock_irqrestore(&unit->lock, irq);
 			packet_buf_free(packet);
@@ -1771,6 +1884,8 @@ receive_packets(
 			packet_buf_free(packet);
 			break;
 		}
+
+		/* The frame's length, from the descriptor. */
 		length = (size_t)((flags & GEM_RD_BUFSIZE) >> GEM_RD_BUFSHIFT);
 
 		/* Copies a sound frame of a sensible length out of the slot. */
@@ -1847,6 +1962,7 @@ sungem_poll(
 			start_receiver(unit);
 		}
 
+		/* Takes back the slots the controller has sent. */
 		reclaim_transmitted(unit);
 	}
 
@@ -1990,6 +2106,9 @@ start_service(
 
 	/* Makes the thread runnable. */
 	thread_start(unit->poll_thread);
+
+	/* Succeeded: the service runs. */
+	return;
 }
 
 /*
@@ -2129,6 +2248,8 @@ wait_register(
 	counted = kern_rtc_read_counter(&start, &frequency);
 	if (!counted || frequency == 0)
 		return EIO;
+
+	/* The deadline's length in counter ticks, at least one. */
 	duration = frequency * microseconds / 1000000U + 1U;
 
 	/* Bounds the reads as well, in case the counter stops. */
@@ -2136,7 +2257,7 @@ wait_register(
 		/* Stops once the register shows the wanted state. */
 		bits = read_register(unit, offset);
 		if ((bits & mask) == wanted)
-			return 0;
+			break;
 
 		/* Refuses an unavailable time base. */
 		counted = kern_rtc_read_counter(&now, &frequency);
@@ -2149,7 +2270,11 @@ wait_register(
 	}
 
 	/* Reports a wait that ran out of reads. */
-	return ETIMEDOUT;
+	if (reads == SUNGEM_WAIT_MAX_READS)
+		return ETIMEDOUT;
+
+	/* Succeeded: the register shows the wanted state. */
+	return 0;
 }
 
 /*
@@ -2170,16 +2295,24 @@ wait_microseconds(
 	counted = kern_rtc_read_counter(&start, &frequency);
 	if (!counted || frequency == 0)
 		return;
+
+	/* The wait's length in counter ticks, at least one. */
 	duration = frequency * microseconds / 1000000U + 1U;
 
 	/* Spins until the counter has moved that far. */
 	for (;;) {
+		/* A counter that stops answering ends the wait. */
 		counted = kern_rtc_read_counter(&now, &frequency);
 		if (!counted)
 			return;
+
+		/* The time has passed. */
 		if (now - start >= duration)
-			return;
+			break;
 	}
+
+	/* Succeeded: at least the given time has passed. */
+	return;
 }
 
 /* Reads one controller register, little-endian on the bus. */
@@ -2206,6 +2339,9 @@ write_register(
 {
 	/* Writes it through the uncached mapping, in order with other device accesses. */
 	kern_mmio_write32(unit->registers + offset, to_le32(value));
+
+	/* Succeeded: the write is on its way to the controller. */
+	return;
 }
 
 /*
@@ -2229,6 +2365,9 @@ write_descriptor(
 	descriptor[1] = to_le32((uint32_t)(flags >> 32));
 	kern_io_write_barrier();
 	descriptor[0] = to_le32((uint32_t)flags);
+
+	/* Succeeded: the descriptor is complete. */
+	return;
 }
 
 /* Reads a descriptor's little-endian flags. */

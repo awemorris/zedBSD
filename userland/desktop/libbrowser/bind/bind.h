@@ -1393,6 +1393,8 @@ struct bind_host {
 	 * them are out of sight).
 	 */
 	int (*animation_tick)(void *context, int *rest);
+	/* Samples the scroll timelines of a window's animations, before its frame's callbacks (may be NULL). */
+	void (*timeline_tick)(void *context, struct bind_window *window);
 	/* Brings the animations to the window's time between frames, for an animation event a timer sends at it (may be NULL). */
 	void (*animation_catch_up)(void *context);
 	/*

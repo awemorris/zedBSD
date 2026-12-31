@@ -612,6 +612,7 @@ bind_frame_install(
 		host.child_motions = parent->host.child_motions;
 		host.child_rendering = parent->host.child_rendering;
 		host.child_animation_tick = parent->host.child_animation_tick;
+		host.timeline_tick = parent->host.timeline_tick;
 		host.child_animation_catch_up = parent->host.child_animation_catch_up;
 		host.child_node_removed = parent->host.child_node_removed;
 

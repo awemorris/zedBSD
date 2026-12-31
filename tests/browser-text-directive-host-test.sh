@@ -239,8 +239,9 @@ find_check find-plain 'plain#n' "" 'plain n scrolled|unmarked'
 # Text inside a link: the link is not focused.
 find_check find-link 'link#:~:text=needle' "" 'link true n scrolled true|marked'
 
-# No request had a fragment or a directive in it.
-if [ -s "$work/server.log" ]; then echo "FAIL requests"; cat "$work/server.log"; failed=1; else echo "PASS requests"; fi
+# No request had a fragment or a directive in it.  (The log may also hold the server's own report of a connection the
+# browser closed before it took all of a page, which says nothing of the request.)
+if grep '^sent ' "$work/server.log"; then echo "FAIL requests"; failed=1; else echo "PASS requests"; fi
 
 # The engine's objects and the C checks.  WebGL's objects are left out: they need EGL, and bind/webgl-none.c answers
 # what the others ask of them.
