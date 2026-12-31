@@ -607,7 +607,8 @@ bcm2711_vulkan_video_promise(
 	session->video = true;
 	if (!video_announced) {
 		video_announced = true;
-		kern_logf("v3d: vk: capset declares H.264 video decode (VideoCore firmware decoder)\n");
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"v3d: vk: capset declares H.264 video decode (VideoCore firmware decoder)\n");
 	}
 }
 

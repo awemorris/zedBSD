@@ -228,7 +228,8 @@ bcm2712_hevc_decoder_hold(void)
 
 	/* The block's version, once the clock runs, with the rate. */
 	if (hevc_rate == 0U)
-		kern_logf("v3d: hevc: clock %u Hz, version %08x\n", (unsigned)rate, (unsigned)read_decoder(REG_VERSION));
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"v3d: hevc: clock %u Hz, version %08x\n", (unsigned)rate, (unsigned)read_decoder(REG_VERSION));
 	hevc_rate = rate;
 	hevc_holders = 1U;
 
@@ -516,5 +517,6 @@ report_iommu(
 		setting = "on";
 
 	/* Logs the setting. */
-	kern_logf("v3d: hevc: iommu %llx ctrl %08x (%s)\n", (unsigned long long)iommu.physical, (unsigned)control, setting);
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"v3d: hevc: iommu %llx ctrl %08x (%s)\n", (unsigned long long)iommu.physical, (unsigned)control, setting);
 }
