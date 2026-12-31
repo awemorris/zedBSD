@@ -431,10 +431,12 @@ loaders do not read these keys.
 **The first screen.** Before it reads the kernel the amd64 UEFI loader shows
 what it is about to start and waits for a key. Return opens the boot menu's
 command line, and any other plain key the menu; a modifier, or a key with one,
-opens nothing and only changes the boot as above. A key typed before the screen
-is up opens the menu without it, except Return, which is dropped. The wait is
-`menu.wait=N` seconds in the configuration, 0 to 30 and 1 when the line is
-absent; with 0 there is no first screen. A `menu.` line is read by the loader
+opens nothing and only changes the boot as above. A key typed while the loader
+runs, before the screen is up, opens the menu without it, except Return, which
+is dropped. The wait is `menu.wait=N` seconds in the configuration, 0 to 30 and
+1 when the line is absent. With 0 there is no first screen and the loader does
+not stop to wait for a key: it boots, and the menu opens only when a key was
+typed while the loader ran. A `menu.` line is read by the loader
 alone and is not passed to the kernel. A notice on the screen (`zedbsd.bak` is
 booted, or `zedonce.cfg` is rejected) makes the wait at least 10 s. The screen
 is described in [`bootloader/uefi/README.md`](../../bootloader/uefi/README.md).

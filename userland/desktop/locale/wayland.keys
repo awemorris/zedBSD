@@ -147,6 +147,10 @@ msg	Set up the PIN
 msg	Set up the Secure PIN
 msg	Too many wrong PINs. Use your password.
 msg	Too many wrong PINs. Try again in 5 minutes.
+msg	The Secure PIN cannot be used now. Use your password.
+msg	The Secure PIN cannot be used now. Use your recovery code.
+msg	The Secure PIN cannot be used now. Use another way to sign in.
+msg	The Secure PIN was set
 msg	That did not work. Try again.
 msg	That recovery code is wrong. Try again.
 msg	Use four to six digits.

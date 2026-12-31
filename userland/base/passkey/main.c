@@ -36,6 +36,8 @@
  *
  * The wrong PINs in a row are counted here (tries.h), whichever program
  * asks; five turn the PIN off until the password or a key proves the account.
+ * An account without a password has none to prove, so its PIN is off for a
+ * wait and then looked at once more.
  *
  * An account without a password may also sign in with its recovery code
  * (recovery.h).  Wrong codes are not counted: a code of 100 bits cannot be
@@ -110,6 +112,7 @@ static int passkey_ok(uid_t uid, const char *extra);
 static int passkey_account(const char *name, struct passwd *account, char *buffer, size_t size);
 static enum account_kind passkey_shadow_kind(const char *name, uid_t uid);
 static int passkey_usable(const char *name, uid_t uid);
+static int passkey_waits(const char *name, uid_t uid);
 static int passkey_file(char *text, size_t capacity, size_t *length, int need_private);
 static int passkey_pin_kind(const char *text, size_t length, const char *name, uid_t uid);
 static int passkey_auth_pin(const char *name, uid_t uid, char *pin);
@@ -498,6 +501,23 @@ passkey_usable(
 	return 1;
 }
 
+/* Tells whether the account's PIN waits instead of staying off: it has no password to turn it on again with. */
+static int
+passkey_waits(
+	const char *name,
+	uid_t uid)
+{
+	enum account_kind kind;
+
+	/* *passkey in its password's place. */
+	kind = passkey_shadow_kind(name, uid);
+	if (kind != ACCOUNT_KIND_PASSKEY)
+		return 0;
+
+	/* It waits. */
+	return 1;
+}
+
 /*
  * Reads /etc/passkey whole: a missing file is empty.  With need_private, a
  * file not root's or readable by anyone else is refused (EPERM).
@@ -568,6 +588,8 @@ passkey_auth_pin(
 	const char *hash;
 	char *made;
 	size_t length;
+	unsigned before;
+	int waits;
 	int descriptor;
 	int good;
 	int same;
@@ -614,7 +636,8 @@ passkey_auth_pin(
 	hash += 5;
 
 	/* The try counted before the PIN is looked at; a PIN that is off, or uncountable, is not looked at. */
-	error = passkey_tries_begin(uid, &descriptor);
+	waits = passkey_waits(name, uid);
+	error = passkey_tries_begin(uid, waits, &descriptor, &before);
 	if (error != 0) {
 		passkey_wipe(pin, strlen(pin));
 		return passkey_fail("pin-off");
@@ -653,6 +676,8 @@ passkey_auth_tpm(
 	char request[PASSKEY_REQUEST_MAX];
 	char answer[PASSKEY_REQUEST_MAX];
 	char expected[32];
+	unsigned before;
+	int waits;
 	int descriptor;
 	int written;
 	int proven;
@@ -669,7 +694,8 @@ passkey_auth_tpm(
 	}
 
 	/* The try counted before the chip is asked; a PIN that is off, or uncountable, is not asked about. */
-	error = passkey_tries_begin(uid, &descriptor);
+	waits = passkey_waits(name, uid);
+	error = passkey_tries_begin(uid, waits, &descriptor, &before);
 	if (error != 0) {
 		passkey_wipe(pin, strlen(pin));
 		return passkey_fail("pin-off");
@@ -696,7 +722,7 @@ passkey_auth_tpm(
 
 	/* The count settled before the answer is out. */
 	if (unjudged) {
-		passkey_tries_undo(descriptor);
+		passkey_tries_undo(descriptor, before);
 	} else {
 		passkey_tries_end(descriptor, proven);
 	}

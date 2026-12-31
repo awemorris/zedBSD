@@ -17,7 +17,7 @@ cd "$ROOT" || exit 1
 # The parts of the compositor the checked paths do not reach are left unresolved.
 $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-confirm-draw-host-test.c userland/desktop/wayland/confirm-form.c \
-    userland/desktop/wayland/text-wrap.c -o "$WORK/test" -lm ||
+    userland/desktop/wayland/pin-words.c userland/desktop/wayland/text-wrap.c -o "$WORK/test" -lm ||
 	{ echo "build: FAIL"; echo FAIL; exit 1; }
 
 timeout 120 "$WORK/test" > "$WORK/test.log" 2>&1

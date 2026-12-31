@@ -21,6 +21,6 @@ LOADER=$ROOT/bootloader/uefi
 COMMON=$ROOT/bootloader/common
 $CC $FLAGS "$ROOT/tests/uefi-boot-entries-host-test.c" \
     "$LOADER/boot-entries.c" "$LOADER/partitions.c" "$LOADER/volume-discovery.c" \
-    "$COMMON/ufs-read.c" "$COMMON/boot-list.c" \
+    "$COMMON/ufs-read.c" "$COMMON/boot-list.c" "$COMMON/boot-choice.c" \
     -o "$WORK/test" || { echo "BUILD FAILED"; exit 1; }
 timeout 120 "$WORK/test" || { echo "FAIL"; exit 1; }

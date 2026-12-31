@@ -18,16 +18,11 @@
  */
 
 #include "confirm.h"
-#include "../../base/common/account.h"
 
-#include <shadow.h>
 #include <stdio.h>
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
-
-/* The room for an account's shadow line. */
-#define CONFIRM_SHADOW_SIZE	4096U
 
 /* The longest reason word of passkey's that is passed on. */
 #define CONFIRM_REASON_MAX	32
@@ -48,7 +43,6 @@ static void confirm_need(struct sessiond_confirm *confirm);
 static void confirm_record(const struct sessiond_confirm *confirm, const char *reason);
 static void confirm_end(struct sessiond_confirm *confirm);
 static void confirm_answer(const struct sessiond_confirm *confirm, const char *line);
-static int confirm_password(const struct sessiond_confirm *confirm);
 static void confirm_wipe(void *memory, size_t size);
 
 /*
@@ -271,12 +265,6 @@ confirm_change(
 		return;
 	}
 
-	/* No security chip keeps a Secure PIN yet. */
-	if (confirm->pending.change != SESSIOND_CHANGE_PIN) {
-		confirm_answer(confirm, "CHANGE FAIL chip-none");
-		return;
-	}
-
 	/* The passkey of the change before, or its wrong secret's wait, is not over yet. */
 	busy = sessiond_exchange_busy(&confirm->exchange);
 	if (busy) {
@@ -339,12 +327,13 @@ confirm_answer_of(
 	}
 }
 
-/* GIVE: has passkey set the new PIN, with a new password where the account has none. */
+/* GIVE: has passkey set the new PIN (with a new password where the account has none) or make the new Secure PIN's key. */
 static void
 confirm_give(
 	struct sessiond_confirm *confirm)
 {
 	char *password;
+	char chip[8];
 	int error;
 
 	/* Only the new PIN the change awaits, with a password exactly when one is asked for. */
@@ -355,15 +344,25 @@ confirm_give(
 		return;
 	}
 
-	/* The new password's line, if there is one. */
-	password = NULL;
-	if (confirm->account)
-		password = confirm->lines[1];
-
 	/* passkey sets it. */
 	confirm->state = SESSIOND_CONFIRM_RUNNING;
-	error = sessiond_exchange_ask(&confirm->exchange, SESSIOND_COMMAND_SET_PIN, SESSIOND_STYLE_PIN, confirm->lines[0], password,
-	    SESSIOND_SET_PIN_MS);
+	if (confirm->change == SESSIOND_CHANGE_PIN) {
+		/* The new password's line, if there is one. */
+		password = NULL;
+		if (confirm->account)
+			password = confirm->lines[1];
+		error = sessiond_exchange_ask(&confirm->exchange, SESSIOND_COMMAND_SET_PIN, SESSIOND_STYLE_PIN, confirm->lines[0],
+		    password, SESSIOND_SET_PIN_MS);
+	} else {
+		/* Whether the person was told that the chip is not the one of before. */
+		snprintf(chip, sizeof(chip), "same");
+		if (confirm->change == SESSIOND_CHANGE_SECURE_PIN_CHANGED)
+			snprintf(chip, sizeof(chip), "changed");
+		error = sessiond_exchange_ask(&confirm->exchange, SESSIOND_COMMAND_SET_SECURE_PIN, SESSIOND_STYLE_PIN, confirm->lines[0],
+		    chip, SESSIOND_SET_SECURE_PIN_MS);
+	}
+
+	/* A passkey that cannot be asked ends the change. */
 	if (error != 0) {
 		confirm_answer(confirm, "CHANGE FAIL internal");
 		confirm_end(confirm);
@@ -418,14 +417,19 @@ confirm_styles_told(
 	}
 
 	/* The ways; an account without a password is never asked for one. */
-	password = confirm_password(confirm);
+	password = sessiond_account_password(confirm->owner->passwd.pw_name);
 	confirm->styles = sessiond_confirm_styles(answer + 7, password);
 	if (!password) {
 		confirm->styles &= ~SESSIOND_CONFIRM_PASSWORD;
 		if (confirm->styles == 0U)
 			confirm->styles = SESSIOND_CONFIRM_RECOVERY;
 	}
-	confirm->account = !password;
+	confirm->has_password = password;
+
+	/* A new password comes with the new PIN of an account that has none; a Secure PIN alone is set. */
+	confirm->account = 0;
+	if (confirm->change == SESSIOND_CHANGE_PIN && !password)
+		confirm->account = 1;
 
 	/* Asked unless the person has just typed a secret. */
 	now = sessiond_milliseconds();
@@ -450,6 +454,7 @@ confirm_checked(
 	int match;
 	int off;
 	int allowed;
+	int waits;
 
 	/* Right: the new PIN is asked for. */
 	match = strcmp(answer, "OK");
@@ -463,15 +468,20 @@ confirm_checked(
 	if (match != 0)
 		return;
 
-	/* The PIN goes once it is off; an account left with no way has its password, or its recovery code. */
+	/* A PIN that waits for its next try is told as the PIN off, which the card says already. */
 	reason = answer + 5;
+	waits = strcmp(reason, "pin-wait");
+	if (waits == 0)
+		reason = "pin-off";
+
+	/* The PIN goes once it is off; an account left with no way has its password, or its recovery code. */
 	off = strcmp(reason, "pin-off");
 	allowed = sessiond_exchange_pin_allowed(&confirm->exchange);
 	if (off == 0 || !allowed)
 		confirm->styles &= ~SESSIOND_CONFIRM_PIN;
 	if (confirm->styles == 0U) {
 		confirm->styles = SESSIOND_CONFIRM_PASSWORD;
-		if (confirm->account)
+		if (!confirm->has_password)
 			confirm->styles = SESSIOND_CONFIRM_RECOVERY;
 	}
 
@@ -551,9 +561,9 @@ confirm_need(
 }
 
 /*
- * Records a change that passkey was asked to make: the account, how the
- * person was confirmed, and how it went (reason NULL when it was made).  No
- * secret and nothing of one is told.
+ * Records a change that passkey was asked to make: what was changed, the
+ * account, how the person was confirmed, and how it went (reason NULL when
+ * it was made).  No secret and nothing of one is told.
  */
 static void
 confirm_record(
@@ -562,6 +572,12 @@ confirm_record(
 {
 	char styles[SESSIOND_CONFIRM_STYLES_TEXT];
 	const char *method;
+	const char *what;
+
+	/* The PIN, or the Secure PIN the chip checks. */
+	what = "pin";
+	if (confirm->change != SESSIOND_CHANGE_PIN)
+		what = "Secure PIN";
 
 	/* The way the person was confirmed, or that nothing was asked. */
 	method = "recent sign-in";
@@ -572,10 +588,10 @@ confirm_record(
 
 	/* Made, or not. */
 	if (reason == NULL) {
-		syslog(LOG_NOTICE, "change of the pin of %s, confirmed by %s: changed", confirm->owner->passwd.pw_name, method);
+		syslog(LOG_NOTICE, "change of the %s of %s, confirmed by %s: changed", what, confirm->owner->passwd.pw_name, method);
 	} else {
-		syslog(LOG_WARNING, "change of the pin of %s, confirmed by %s: not changed (%s)", confirm->owner->passwd.pw_name, method,
-		    reason);
+		syslog(LOG_WARNING, "change of the %s of %s, confirmed by %s: not changed (%s)", what, confirm->owner->passwd.pw_name,
+		    method, reason);
 	}
 }
 
@@ -588,6 +604,7 @@ confirm_end(
 	confirm->state = SESSIOND_CONFIRM_NONE;
 	confirm->styles = 0U;
 	confirm->style = 0U;
+	confirm->has_password = 0;
 	confirm->account = 0;
 	confirm->canceled = 0;
 	confirm->deadline_ms = 0LL;
@@ -607,39 +624,6 @@ confirm_answer(
 	length = snprintf(text, sizeof(text), "%s\n", line);
 	if (length > 0 && (size_t)length < sizeof(text))
 		(void)write(confirm->socket, text, (size_t)length);
-}
-
-/*
- * Tells whether the account has a password: every account but one whose
- * shadow field is just *passkey.  One that cannot be read is taken to have
- * one, so that no password is asked for that is not needed.
- */
-static int
-confirm_password(
-	const struct sessiond_confirm *confirm)
-{
-	struct spwd shadow;
-	struct spwd *found;
-	char buffer[CONFIRM_SHADOW_SIZE];
-	enum account_kind kind;
-	int password;
-	int error;
-
-	/* The account's shadow line. */
-	found = NULL;
-	error = getspnam_r(confirm->owner->passwd.pw_name, &shadow, buffer, sizeof(buffer), &found);
-	if (error != 0 || found == NULL)
-		return 1;
-
-	/* Its password field. */
-	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
-	password = 1;
-	if (kind == ACCOUNT_KIND_PASSKEY)
-		password = 0;
-	confirm_wipe(buffer, sizeof(buffer));
-
-	/* Succeeded: whether there is one. */
-	return password;
 }
 
 /* Wipes a secret through a volatile pointer, which the compiler may not drop. */

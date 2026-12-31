@@ -46,7 +46,7 @@ these registrations; it does not add its own screen for registering one.
 | A key's PIN is sent to one key only. | A key that does not know the PIN counts it as a wrong try. |
 | A registration takes exactly one key being present. A USB key currently held by another program is not counted; if another card is lying on an NFC reader at that time, that card is registered. | A second device cannot slip in its own credential; keep only the key to be registered connected and clear the NFC reader. |
 | The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. On an NFC reader, being there is the touch: a card already lying on the reader can answer a login with nobody doing anything (`sudo`'s request, `auth-fido2 NAME sudo`, takes only a card that arrives after the reader was empty). With that said, a login always asks for a touch; an unlock may go without one only if the account chose so, and the compositor sends `UNLOCK` only after the lock screen's swipe (`sessiond` does not see pointer or touch input). | The compositor of a session runs as its user, so it must not be able to name another account. |
-| The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. An account without a password (`*passkey`) is never offered the password: it is offered the methods it chose of those it has, or all it has when it has none of them (a PIN alone is then enough). | The methods can never shut an account out of the screens. |
+| The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. An account without a password (`*passkey`) is never offered the password: it is offered the methods it chose of those it has, or all it has when it has none of them (a PIN alone is then enough), and always its recovery code. | The methods can never shut an account out of the screens. |
 | Changing the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. A change of the account's PIN from the desktop is confirmed by `sessiond` ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)). | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
 | The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. `sudo --passkey` uses the PIN or a key only when the methods have it, and takes the password whenever neither signs in. An account without a password has none to take: `sudo` asks its PIN or a key without the option, and fails when neither signs in. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
 | An application never gets a key's PIN. The compositor shows its own dialog. | A program cannot cover that dialog or type into it. |
@@ -70,13 +70,17 @@ secret from the application: the compositor asks for them in a card of its own
 
 `passkey` also checks the
 [recovery code](security.md#the-recovery-code) of an account without a password
-(`auth NAME recovery CODE`). `sudo` and `login` do not take it, and no screen
-asks for it at sign-in yet.
+(`auth NAME recovery CODE`). The console `login` and `passwd` ask an account
+without a password for its PIN or recovery code, and `sessiond` takes the code
+from the login and lock screens, which do not ask for it yet; `sudo` does not
+take the code.
 
 The console login, `su`, `sudo` and SSH are checks of the first row too.
 `sudo` asks `passkey` for the PIN or a security key of the account when it is
 given `--passkey`, or when the account has no password
-([Security](security.md#sudo)). Otherwise, and the other
+([Security](security.md#sudo)). `login` asks `passkey` about the PIN or the
+recovery code of an account without a password, and `passwd` likewise in place
+of its current password. Otherwise, and the other
 programs always, they check the password against `/etc/shadow` themselves (SSH also has
 its own public keys), and take no PIN and no security key of the account. That
 is what these programs do now, not a limit of `passkey`.
@@ -403,9 +407,10 @@ account that Settings adds and the removal of an account's lines. The format is 
   key's request answers `fail no-key`. It is not tied to one architecture: the
   default configurations of x86_64, the Raspberry Pi 4 and 5 and the VisionFive 2
   name it.
-- The console login, `su`, `passwd` and SSH take no PIN and no security key of
-  an account now. `sudo` takes the PIN or a security key only with
-  `--passkey`, except for an account without a password.
+- `su` and SSH take no PIN and no security key of an account now. The console
+  login and `passwd` take the PIN or the recovery code of an account without a
+  password only, and no security key. `sudo` takes the PIN or a security key
+  only with `--passkey`, except for an account without a password.
 - `sudo --passkey` over SSH asks the PIN and the keys of the machine it runs on,
   not a key at the side of the person who logged in.
 - SSH with a key held on a security key, and unlocking an encrypted home with a

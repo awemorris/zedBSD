@@ -45,5 +45,15 @@ void validate_attribute_cases(void);
 void validate_uses_cases(void);
 void validate_entry_cases(void);
 void validate_alias_cases(void);
+void validate_uniform_cases(void);
+
+/* Failing the allocation so many allocations ahead (0 for none). */
+void validate_fail_allocation(long which);
+
+/* The uniformity analysis on what a validation found (browser-wgsl-validate-uniform-run.c). */
+struct wgsl_validator;
+int validate_uniform_begin(struct wgsl_validator *validator, const struct wgsl_checked *checked, struct wgsl_validated *validated, struct wgsl_error *error);
+void validate_uniform_end(struct wgsl_validator *validator);
+int validate_uniform_step(const struct wgsl_checked *checked, struct wgsl_validated *validated, struct wgsl_error *error);
 
 #endif
