@@ -74,6 +74,16 @@ void wb_crash_store_fail_rate(struct wb_crash_store *store, unsigned percent, ui
 /* Fails every write, remove, and clear with error_code when nonzero (0 disables). */
 void wb_crash_store_fail_always(struct wb_crash_store *store, int error_code);
 
+/* Fails every write, and no remove, with error_code when nonzero (0 disables): a full disk. */
+void wb_crash_store_fail_writes(struct wb_crash_store *store, int error_code);
+
+/*
+ * Once a write or a remove of key is reported failed (placed or not), every
+ * read of key fails with error_code (0 disables): a record that cannot be read
+ * back after its write failed.
+ */
+void wb_crash_store_unread_after_failure(struct wb_crash_store *store, const char *key, int error_code);
+
 /* Fails every read with error_code when nonzero (0 disables). */
 void wb_crash_store_fail_reads(struct wb_crash_store *store, int error_code);
 

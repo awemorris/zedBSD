@@ -27,6 +27,7 @@
 struct repair_catalogue {
 	struct wb_idb_catalogue catalogue;
 	uint64_t number;			/* the collision number of its name */
+	uint64_t checksum;			/* of the record */
 	int changed;				/* the sweep set databases aside in it */
 };
 
@@ -35,6 +36,7 @@ struct repair_manifest {
 	uint64_t k;
 	uint64_t database;
 	enum wb_idb_repair_read read;
+	int given_up;				/* damaged because it could not be read, not because of its bytes */
 	uint64_t made;
 	uint64_t used;				/* of its leaves and values */
 	struct wb_buffer site;
@@ -57,6 +59,7 @@ static void repair_hash_release(struct repair_hash *hash);
 static enum wb_idb_result repair_read_catalogues(struct wb_idb_io *io, uint64_t h, struct repair_hash *hash);
 static enum wb_idb_result repair_read_manifests(struct wb_idb_io *io, uint64_t h, struct repair_hash *hash);
 static enum wb_idb_result repair_read_one(struct wb_idb_io *io, const char *text, const struct wb_idb_name *name, struct repair_hash *hash);
+static enum wb_idb_repair_read repair_manifest_record(struct wb_idb_io *io, const char *name, struct wb_idb_manifest *manifest, int *given_up);
 static int repair_listed(const struct repair_hash *hash, uint64_t k);
 static enum wb_idb_result repair_sweep_decide(struct wb_idb_io *io, uint64_t h, uint32_t day, struct repair_hash *hash, struct wb_vector *dead);
 static enum wb_idb_result repair_sweep_keys(struct wb_idb_io *io, uint64_t h, const struct repair_hash *hash, struct wb_vector *keys);
@@ -103,6 +106,123 @@ wb_idb_repair_names(
 
 	/* Succeeded: every name that starts so is there. */
 	return 0;
+}
+
+/*
+ * Appends the names of the records of a database, or of every database of a K.
+ */
+int
+wb_idb_repair_record_names(
+	struct wb_idb_io *io,
+	uint64_t h,
+	uint64_t k,
+	uint64_t database,
+	const char *kinds,
+	struct wb_vector *names)
+{
+	struct wb_idb_repair_name exact;
+	struct wb_idb_entry *entry;
+	struct wb_idb_name under;
+	char prefix[WB_IDB_NAME_MAX];
+	size_t length;
+	size_t i;
+	int fields;
+	int error;
+
+	/* Each kind in the order asked. */
+	for (i = 0; kinds[i] != '\0'; i++) {
+		memset(&under, 0, sizeof(under));
+		under.kind = kinds[i];
+		under.h = h;
+		under.k = k;
+		under.database = database;
+
+		/* The M of one database has nothing after its number: only its exact name is it. */
+		if (under.kind == 'b' && database != 0) {
+			wb_idb_name_write(&under, exact.text);
+			length = strlen(exact.text);
+			entry = wb_idb_io_names(io, exact.text);
+			if (entry == NULL || entry->key_length != length)
+				continue;
+			error = wb_vector_push(names, &exact);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* The others begin with the database, or with the K alone. */
+		fields = 3;
+		if (database == 0)
+			fields = 2;
+		wb_idb_name_prefix(&under, fields, prefix);
+		error = wb_idb_repair_names(io, prefix, names);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every record of them is named. */
+	return 0;
+}
+
+/*
+ * Gives the one catalogue of a storage key that records may be removed by.
+ */
+enum wb_idb_result
+wb_idb_repair_sole_catalogue(
+	struct wb_idb_io *io,
+	uint64_t h,
+	const struct wb_buffer *site,
+	struct wb_idb_catalogue *catalogue,
+	uint64_t *number,
+	uint64_t *checksum,
+	int *found)
+{
+	struct repair_hash hash;
+	struct repair_catalogue *one;
+	struct repair_catalogue *taken;
+	enum wb_idb_result result;
+	unsigned same_count;
+	int ready;
+	int same;
+	size_t i;
+
+	/* Nothing is found until all of it was read. */
+	*found = 0;
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return ready;
+	repair_hash_init(&hash);
+	result = repair_read_catalogues(io, h, &hash);
+	if (result != WB_IDB_OK) {
+		repair_hash_release(&hash);
+		return result;
+	}
+
+	/* One that does not read right may be of the same key, or list what another does. */
+	taken = NULL;
+	same_count = 0;
+	for (i = 0; hash.untrusted == 0 && i < hash.catalogues.count; i++) {
+		one = wb_vector_at(&hash.catalogues, i);
+		same = repair_same_site(&one->catalogue.site, site);
+		if (same == 0)
+			continue;
+		taken = one;
+		same_count++;
+	}
+
+	/* Two of one key: which of them holds cannot be told here. */
+	if (taken != NULL && same_count == 1U) {
+		wb_idb_catalogue_release(catalogue);
+		*catalogue = taken->catalogue;
+		wb_idb_catalogue_init(&taken->catalogue);
+		*number = taken->number;
+		*checksum = taken->checksum;
+		*found = 1;
+	}
+	repair_hash_release(&hash);
+
+	/* Succeeded: *found says whether there is one. */
+	return WB_IDB_OK;
 }
 
 /*
@@ -156,14 +276,35 @@ wb_idb_repair_read_manifest(
 	const char *name,
 	struct wb_idb_manifest *manifest)
 {
+	enum wb_idb_repair_read read;
+	int given_up;
+
+	/* Given up is told apart only for those who remove by it. */
+	read = repair_manifest_record(io, name, manifest, &given_up);
+
+	/* Succeeded or failed, as the read said. */
+	return read;
+}
+
+/* Reads and decodes an M record; *given_up says that it is damaged only because it could not be read. */
+static enum wb_idb_repair_read
+repair_manifest_record(
+	struct wb_idb_io *io,
+	const char *name,
+	struct wb_idb_manifest *manifest,
+	int *given_up)
+{
 	struct wb_buffer record;
 	enum wb_idb_read read;
 	int error;
 
 	/* Reads the record. */
+	*given_up = 0;
 	wb_buffer_init(&record);
 	read = wb_idb_io_read(io, name, WB_IDB_RECORD_MANIFEST, &record);
 	if (read != WB_IDB_FOUND) {
+		if (read == WB_IDB_GIVEN_UP)
+			*given_up = 1;
 		wb_buffer_release(&record);
 		if (read == WB_IDB_ABSENT)
 			return WB_IDB_REPAIR_ABSENT;
@@ -308,6 +449,65 @@ wb_idb_repair_database_used(
 
 	/* Succeeded: the bytes it takes, as far as they can be read. */
 	return used;
+}
+
+/*
+ * Gives the K's of a hash no one owns and nothing can bring back.
+ */
+enum wb_idb_result
+wb_idb_repair_ownerless(
+	struct wb_idb_io *io,
+	uint64_t h,
+	struct wb_vector *ks)
+{
+	struct repair_hash hash;
+	const struct repair_manifest *manifest;
+	const struct repair_manifest *other;
+	const uint64_t *seen;
+	enum wb_idb_result result;
+	int kept;
+	int ready;
+	int error;
+	size_t i;
+	size_t j;
+
+	/* Without the names nothing is known. */
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return ready;
+
+	/* A catalogue that does not read right may own any K of the hash. */
+	repair_hash_init(&hash);
+	result = repair_read_catalogues(io, h, &hash);
+	if (result == WB_IDB_OK && hash.untrusted == 0)
+		result = repair_read_manifests(io, h, &hash);
+
+	/* Each K with a damaged M and no M that cannot be read or known, once. */
+	for (i = 0; result == WB_IDB_OK && i < hash.manifests.count; i++) {
+		manifest = wb_vector_at(&hash.manifests, i);
+		if (manifest->read != WB_IDB_REPAIR_DAMAGED || manifest->given_up != 0)
+			continue;
+		kept = 0;
+		for (j = 0; j < hash.manifests.count; j++) {
+			other = wb_vector_at(&hash.manifests, j);
+			if (other->k == manifest->k && (other->read == WB_IDB_REPAIR_UNKNOWN || other->given_up != 0))
+				kept = 1;
+		}
+		for (j = 0; kept == 0 && j < ks->count; j++) {
+			seen = wb_vector_at(ks, j);
+			if (*seen == manifest->k)
+				kept = 1;
+		}
+		if (kept != 0)
+			continue;
+		error = wb_vector_push(ks, &manifest->k);
+		if (error != 0)
+			result = WB_IDB_NO_MEMORY;
+	}
+	repair_hash_release(&hash);
+
+	/* Succeeded or failed, as the reads said. */
+	return result;
 }
 
 /*
@@ -495,7 +695,6 @@ repair_read_catalogues(
 	char prefix[WB_IDB_NAME_MAX];
 	enum wb_idb_repair_read read;
 	enum wb_idb_result result;
-	uint64_t checksum;
 	int error;
 	size_t i;
 
@@ -519,7 +718,7 @@ repair_read_catalogues(
 		memset(&one, 0, sizeof(one));
 		wb_idb_catalogue_init(&one.catalogue);
 		one.number = name.number;
-		read = wb_idb_repair_read_catalogue(io, entry->text, &one.catalogue, &checksum);
+		read = wb_idb_repair_read_catalogue(io, entry->text, &one.catalogue, &one.checksum);
 		if (read == WB_IDB_REPAIR_GOOD) {
 			error = wb_vector_push(&hash->catalogues, &one);
 			if (error == 0)
@@ -601,11 +800,12 @@ repair_read_one(
 	struct wb_idb_manifest manifest;
 	struct repair_manifest one;
 	enum wb_idb_repair_read read;
+	int given_up;
 	int error;
 
 	/* Reads it. */
 	wb_idb_manifest_init(&manifest);
-	read = wb_idb_repair_read_manifest(io, text, &manifest);
+	read = repair_manifest_record(io, text, &manifest, &given_up);
 	if (read == WB_IDB_REPAIR_NO_MEMORY || read == WB_IDB_REPAIR_ABSENT) {
 		wb_idb_manifest_release(&manifest);
 		return read == WB_IDB_REPAIR_ABSENT ? WB_IDB_OK : WB_IDB_NO_MEMORY;
@@ -620,6 +820,7 @@ repair_read_one(
 	one.k = name->k;
 	one.database = name->database;
 	one.read = read;
+	one.given_up = given_up;
 	wb_buffer_init(&one.site);
 	wb_units_init(&one.name);
 	if (read == WB_IDB_REPAIR_GOOD) {
@@ -871,31 +1072,20 @@ repair_sweep_remove(
 	uint64_t h,
 	const struct wb_vector *dead)
 {
-	static const char kinds[] = "dae";
 	struct wb_vector names;
 	struct wb_idb_repair_name *entry;
-	struct wb_idb_name under;
 	const uint64_t *k;
-	char prefix[WB_IDB_NAME_MAX];
 	int error;
-	size_t kind;
 	size_t i;
 
 	/* The names are gathered first, so that nothing is asked for without all of them. */
 	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
 	for (i = 0; i < dead->count; i++) {
 		k = wb_vector_at(dead, i);
-		for (kind = 0; kinds[kind] != '\0'; kind++) {
-			memset(&under, 0, sizeof(under));
-			under.kind = kinds[kind];
-			under.h = h;
-			under.k = *k;
-			wb_idb_name_prefix(&under, 2, prefix);
-			error = wb_idb_repair_names(io, prefix, &names);
-			if (error != 0) {
-				wb_vector_release(&names);
-				return WB_IDB_NO_MEMORY;
-			}
+		error = wb_idb_repair_record_names(io, h, *k, 0, "dae", &names);
+		if (error != 0) {
+			wb_vector_release(&names);
+			return WB_IDB_NO_MEMORY;
 		}
 	}
 
