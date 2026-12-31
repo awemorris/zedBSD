@@ -207,10 +207,24 @@ enum webgl_buffer_type {
 	WEBGL_BUFFER_OTHER
 };
 
+/* How many ranges of a buffer of indices have their largest index kept. */
+#define WEBGL_RANGES		8
+
+/* A range of indices whose largest is known, until the buffer's bytes change. */
+struct webgl_range {
+	GLenum type;
+	int restarts;		/* the type's largest index restarted a primitive */
+	int none;		/* every index of it restarts */
+	uint32_t count;
+	uint32_t largest;
+	uint64_t offset;
+};
+
 /*
  * A buffer.  copy is the layer's own copy of the bytes of a buffer of
  * indices (NULL for others and for no bytes), which a draw reads to know the
- * vertices it reaches; it always equals what OpenGL ES was given.
+ * vertices it reaches; it always equals what OpenGL ES was given.  The
+ * ranges drawn last keep what was read, the oldest giving way.
  */
 struct webgl_buffer {
 	struct webgl_object object;
@@ -219,6 +233,9 @@ struct webgl_buffer {
 	GLenum usage;
 	unsigned char *copy;
 	uint64_t taken;		/* the bytes counted for the store and the copy (memory.c) */
+	struct webgl_range ranges[WEBGL_RANGES];
+	unsigned range_count;
+	unsigned range_next;
 };
 
 /* One vertex attribute's array.  buffer holds its object. */

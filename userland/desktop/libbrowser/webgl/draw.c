@@ -52,6 +52,7 @@ static int draw_check_stencil(struct webgl_context *context, const struct draw_c
 static int draw_check_inputs(struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs);
 static int draw_check_extent(struct webgl_context *context, const struct draw_call *call);
 static int draw_largest_index(struct webgl_context *context, const struct draw_call *call, uint32_t *largest);
+static const struct webgl_range *draw_index_range(struct webgl_buffer *elements, const struct draw_call *call, int restarts);
 static void draw_scan_indices(const unsigned char *bytes, uint32_t count, uint32_t width, int restarts, uint32_t restart, int *counted, uint32_t *largest);
 static int draw_check_ranges(struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs, uint32_t largest);
 static void draw_issue(const struct draw_call *call);
@@ -484,9 +485,8 @@ draw_largest_index(
 	const struct draw_call *call,
 	uint32_t *largest)
 {
-	const struct webgl_buffer *elements;
-	uint32_t width;
-	uint32_t restart;
+	struct webgl_buffer *elements;
+	const struct webgl_range *range;
 	int restarts;
 	int counted;
 
@@ -497,16 +497,15 @@ draw_largest_index(
 		counted = 1;
 	} else {
 		/* The restart index of WebGL 2, always on, is the largest of the type and names no vertex. */
-		elements = (const struct webgl_buffer *)context->arrays->element_buffer;
-		width = draw_index_width(call->type);
+		elements = (struct webgl_buffer *)context->arrays->element_buffer;
 		restarts = 0;
 		if (context->version == 2U)
 			restarts = 1;
-		restart = UINT32_MAX;
-		if (width < 4U)
-			restart = (1U << (width * 8U)) - 1U;
-		counted = 0;
-		draw_scan_indices(elements->copy + call->offset, (uint32_t)call->count, width, restarts, restart, &counted, largest);
+		range = draw_index_range(elements, call, restarts);
+		*largest = range->largest;
+		counted = 1;
+		if (range->none)
+			counted = 0;
 	}
 
 	/* Nothing but restarts draws nothing. */
@@ -521,6 +520,62 @@ draw_largest_index(
 
 	/* Succeeded: the largest vertex. */
 	return 1;
+}
+
+/*
+ * Gives the largest index of a draw of elements' range: kept from a draw
+ * before, or read from the copy now and kept in place of the oldest range.
+ */
+static const struct webgl_range *
+draw_index_range(
+	struct webgl_buffer *elements,
+	const struct draw_call *call,
+	int restarts)
+{
+	struct webgl_range *range;
+	uint32_t width;
+	uint32_t restart;
+	uint32_t count;
+	uint64_t offset;
+	unsigned index;
+	int counted;
+
+	/* One drawn before, unchanged since. */
+	offset = (uint64_t)call->offset;
+	count = (uint32_t)call->count;
+	for (index = 0U; index < elements->range_count; index++) {
+		range = &elements->ranges[index];
+		if (range->type == call->type &&
+		    range->restarts == restarts &&
+		    range->offset == offset &&
+		    range->count == count)
+			return range;
+	}
+
+	/* The place of the oldest, or a free one. */
+	range = &elements->ranges[elements->range_next];
+	elements->range_next = (elements->range_next + 1U) % WEBGL_RANGES;
+	if (elements->range_count < WEBGL_RANGES)
+		elements->range_count++;
+	range->type = call->type;
+	range->restarts = restarts;
+	range->offset = offset;
+	range->count = count;
+	range->largest = 0U;
+
+	/* Read from the copy. */
+	width = draw_index_width(call->type);
+	restart = UINT32_MAX;
+	if (width < 4U)
+		restart = (1U << (width * 8U)) - 1U;
+	counted = 0;
+	draw_scan_indices(elements->copy + offset, count, width, restarts, restart, &counted, &range->largest);
+	range->none = 0;
+	if (!counted)
+		range->none = 1;
+
+	/* Succeeded: the range. */
+	return range;
 }
 
 /* Reads count indices of a width and keeps the largest of those that are not the restart index. */

@@ -126,6 +126,7 @@ static void test_attributes(struct gpu_share *share);
 static void test_integers(struct gpu_share *share);
 static void test_indices(struct gpu_share *share);
 static void test_replace(struct gpu_share *share);
+static void test_ranges(struct gpu_share *share);
 static void test_divisors(struct gpu_share *share);
 static void test_stencil(struct gpu_share *share);
 static void test_discard(struct gpu_share *share);
@@ -270,6 +271,7 @@ main(
 	test_integers(share);
 	test_indices(share);
 	test_replace(share);
+	test_ranges(share);
 	test_divisors(share);
 	test_stencil(share);
 	test_discard(share);
@@ -1271,6 +1273,125 @@ test_replace(
 	begin(&page);
 	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
 	check(drew_green(&page), "linked back");
+	page_close(&page);
+}
+
+/* How many ranges of one buffer of indices are drawn: more than any one set of kept answers holds. */
+#define RANGES		12U
+
+/* A range of indices asked about before is checked again once the buffer's bytes change. */
+static void
+test_ranges(
+	struct gpu_share *share)
+{
+	static const uint16_t shorts[3] = { 0U, 1U, 2U };
+	static const uint16_t past[3] = { 0U, 1U, 3U };
+	static const uint16_t longer[4] = { 0U, 1U, 2U, 3U };
+	static const uint8_t typed[6] = { 0U, 1U, 2U, 0U, 1U, 2U };
+	static const uint16_t cuts[3] = { 0xffffU, 0xffffU, 0xffffU };
+	static const uint16_t three = 3U;
+	static const uint16_t two = 2U;
+	uint16_t many[RANGES * 3U];
+	struct page page;
+	unsigned range;
+	unsigned pass;
+	unsigned drawn;
+	unsigned turned_away;
+	int green;
+	int no;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	(void)triangle_make(page.context);
+
+	/* The same range twice, then an index of it rewritten in place. */
+	(void)elements_make(page.context, shorts, sizeof(shorts));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "a range drawn once");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "the range drawn again");
+	webgl_buffer_sub_data(page.context, GL_ELEMENT_ARRAY_BUFFER, 4, &three, sizeof(three));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "a range drawn before, then rewritten past the vertices");
+	webgl_buffer_sub_data(page.context, GL_ELEMENT_ARRAY_BUFFER, 4, &two, sizeof(two));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "the range rewritten back");
+
+	/* All of the buffer's bytes replaced. */
+	webgl_buffer_data(page.context, GL_ELEMENT_ARRAY_BUFFER, past, sizeof(past), GL_STATIC_DRAW);
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "a range drawn before, then the buffer filled anew");
+
+	/* The count and the type are parts of what a range is. */
+	(void)elements_make(page.context, longer, sizeof(longer));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "the first three of four indices");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 4, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "all four of them");
+	(void)elements_make(page.context, typed, sizeof(typed));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, 0);
+	check(drew_green(&page), "three bytes as indices");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "the same bytes as shorts");
+
+	/* Many ranges, one of them past the vertices, asked about twice over. */
+	for (range = 0U; range < RANGES; range++) {
+		many[range * 3U] = 0U;
+		many[range * 3U + 1U] = 1U;
+		many[range * 3U + 2U] = 2U;
+	}
+	many[5U * 3U + 2U] = 3U;
+	(void)elements_make(page.context, many, sizeof(many));
+	drawn = 0U;
+	turned_away = 0U;
+	for (pass = 0U; pass < 2U; pass++) {
+		for (range = 0U; range < RANGES; range++) {
+			begin(&page);
+			webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (int64_t)(range * 6U));
+			if (range == 5U) {
+				no = refused(&page, GL_INVALID_OPERATION);
+				if (no)
+					turned_away++;
+			} else {
+				green = drew_green(&page);
+				if (green)
+					drawn++;
+			}
+		}
+	}
+	check(drawn == 2U * (RANGES - 1U), "twelve ranges drawn twice over");
+	check(turned_away == 2U, "the one past the vertices refused each time");
+	page_close(&page);
+
+	/* WebGL 2: a range of nothing but restart indices, then rewritten. */
+	error = page_open(share, 2U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	(void)triangle_make(page.context);
+	(void)elements_make(page.context, cuts, sizeof(cuts));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(quiet(&page), "restart indices only");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(quiet(&page), "restart indices only, again");
+	webgl_buffer_sub_data(page.context, GL_ELEMENT_ARRAY_BUFFER, 0, &three, sizeof(three));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "one of them rewritten past the vertices");
 	page_close(&page);
 }
 
