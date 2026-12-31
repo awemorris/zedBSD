@@ -235,6 +235,22 @@ report_loader_not_kept(
 }
 
 /*
+ * Writes what to do about a boot loader that was not brought to the kernel's
+ * release.
+ */
+void
+report_loader_advice(
+	const char *text)
+{
+	/* The text is one line. */
+	if (report_machine)
+		printf("NOTE loader-advice: %s\n", text);
+	else
+		printf("%s\n", text);
+	fflush(stdout);
+}
+
+/*
  * Writes that a part of the base system is at the release and stays.
  */
 void

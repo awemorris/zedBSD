@@ -63,6 +63,7 @@ IMAGE_PACKAGES_ABI := zedbsd:$(firstword $(subst ., ,$(VERSION)))
 IMAGE_PACKAGES_HOST_SOURCES := \
 	$(wildcard userland/base/sysinst/*.c userland/base/sysinst/*.h) \
 	$(wildcard userland/base/common/sha256.c userland/base/common/sha256.h) \
+	$(wildcard userland/base/common/esp-path.c userland/base/common/esp-path.h) \
 	$(wildcard userland/desktop/installer/admin/*.c userland/desktop/installer/admin/*.h) \
 	$(wildcard userland/base/libz/*.c userland/base/libz/*.h)
 

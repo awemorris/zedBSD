@@ -34,6 +34,7 @@ INSTALLER_HELPER_SOURCES := \
 	userland/desktop/installer/admin/probe.c \
 	userland/desktop/installer/admin/session.c \
 	userland/base/common/account.c \
+	userland/base/common/esp-path.c \
 	userland/base/common/sha256.c \
 	userland/base/passkey/request.c \
 	userland/base/passkey/recovery.c \

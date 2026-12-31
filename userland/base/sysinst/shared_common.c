@@ -1,4 +1,5 @@
 #include "../common/sha256.c"
+#include "../common/esp-path.c"
 #include "../libz/inflate.c"
 #include "../libz/inflate-huffman.c"
 #include "../libz/checksum.c"

@@ -26,6 +26,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <uapi/block.h>
 #include <uapi/system.h>
@@ -130,6 +131,7 @@ static int command_prune(int argc, char **argv);
 static int entry_delete(unsigned number);
 static int command_order(const char *operand);
 static int command_next(const char *operand);
+static void explain_unreachable(void);
 static void usage(void);
 
 /*
@@ -185,8 +187,14 @@ main(
 		error = EINVAL;
 	}
 
-	/* Reports a failed command by its status. */
+	/* The device is not used again. */
 	close(system_descriptor);
+
+	/* A kernel that does not reach the firmware's variables is told with the way out. */
+	if (error == EOPNOTSUPP)
+		explain_unreachable();
+
+	/* Reports a failed command by its status. */
 	if (error != 0)
 		return 1;
 
@@ -1771,6 +1779,39 @@ command_next(
 
 	/* Succeeded: BootNext holds the entry's number. */
 	return 0;
+}
+
+/*
+ * Tells the way out when a machine that UEFI started cannot reach the
+ * firmware's variables.  A machine that BIOS started has none and is told
+ * nothing more, and only x86_64 has a boot loader that an upgrade replaces.
+ */
+static void
+explain_unreachable(
+	void)
+{
+#if defined(__x86_64__)
+	char partition[128];
+	size_t size;
+	int status;
+	int difference;
+
+	/* Asks which partition the firmware started the machine from. */
+	memset(partition, 0, sizeof(partition));
+	size = sizeof(partition) - 1U;
+	status = sysctlbyname("kern.boot.firmware_partition", partition, &size, NULL, 0);
+	if (status != 0)
+		return;
+
+	/* Only a start by UEFI names a partition of the disk's table. */
+	difference = strncmp(partition, "PARTUUID=", 9U);
+	if (difference != 0)
+		return;
+
+	/* Names the usual cause, the way out, and where the reason is told. */
+	fprintf(stderr, "efiboot: the kernel cannot reach the firmware's variables; a boot loader that is too old does this.\n");
+	fprintf(stderr, "efiboot: run \"sysinst upgrade\" as root and restart; the kernel's messages that begin with \"uefi:\" tell the reason.\n");
+#endif
 }
 
 /* Shows how efiboot is used. */

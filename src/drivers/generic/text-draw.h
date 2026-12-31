@@ -80,11 +80,11 @@ void drv_text_draw(const struct drv_text_surface *surface, const struct drv_text
 
 /*
  * Moves the grid of rows x columns cells (a row is layout->columns cells) up
- * by one row and fills the last one with blank, drawing only the runs of
- * cells that changed: the screen must show the cells as they are, with no
- * cursor drawn.  A cell of character 0 becomes a space.  With a surface of
- * NULL only the cells move.
+ * by lines rows and fills the rows left at the bottom with blank, drawing
+ * only the runs of cells that changed: the screen must show the cells as they
+ * are, with no cursor drawn.  A cell of character 0 becomes a space.  With a
+ * surface of NULL only the cells move.
  */
-void drv_text_scroll(const struct drv_text_surface *surface, const struct drv_text_layout *layout, uint16_t *cells, uint16_t blank);
+void drv_text_scroll(const struct drv_text_surface *surface, const struct drv_text_layout *layout, uint16_t *cells, uint16_t blank, unsigned lines);
 
 #endif
