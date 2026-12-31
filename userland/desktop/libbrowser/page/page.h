@@ -2303,6 +2303,7 @@ struct page_image_marks;
 void page_frames_mark_images(struct page *page, struct page_image_marks *marks);
 void page_frames_prune(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
+int page_frames_parsed(struct page *page, struct dom_document *document);
 void page_frames_size(struct page *page);
 /* Tells each <object> and <embed> that shows an SVG document the size the document gives it now, and marks one whose size changed for a new layout. */
 void page_frame_shapes_sync(struct page *page);
