@@ -1292,6 +1292,11 @@ struct bind_host {
 	 * keeps when a width changed since they were computed (returns 1 then; may be NULL).  Called on the style thread.
 	 */
 	int (*zero_refresh)(void *context, struct css_engine *engine, struct dom_document *document);
+	/*
+	 * Gives one font unit (measure, CSS_FONT_MEASURE_*) of a media query in CSS pixels, by the initial font; negative where
+	 * no font tells it (may be NULL).
+	 */
+	float (*media_font_unit)(void *context, int measure);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT

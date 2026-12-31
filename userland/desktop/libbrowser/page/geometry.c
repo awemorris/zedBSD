@@ -380,6 +380,37 @@ page_node_box(
 }
 
 /*
+ * Gives one font unit of a media query a script asks (measure, CSS_FONT_MEASURE_*) in CSS pixels by the initial font at
+ * its initial size; negative where the page cannot be laid out or has no fonts open.  context is the page.
+ */
+float
+page_media_font_unit(
+	void *context,
+	int measure)
+{
+	struct page *page;
+	struct css_zero_font key;
+	float size;
+	int laid;
+
+	/* The fonts are those the layout opens. */
+	page = context;
+	laid = geometry_layout(page);
+	if (!laid || !page->text_open)
+		return -1.0f;
+
+	/* The initial font's measure, as the styles measure it. */
+	css_media_font_key(measure, &key);
+	if (measure == CSS_FONT_MEASURE_ZERO)
+		size = layout_zero_width(&page->text, page->document->font_scope, &key);
+	else
+		size = layout_font_measure(&page->text, page->document->font_scope, &key);
+
+	/* Succeeded: the measure. */
+	return size;
+}
+
+/*
  * Tells for bind_host.layout_waiting whether the page that shows the document
  * is to be laid out again.  Nothing is styled or laid out to answer.
  */
