@@ -278,9 +278,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
 	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
+	$(LIBBROWSER_DIR)/webgpu/texture-object.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/webgpu/wait.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \

@@ -23,8 +23,10 @@
 
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
+#include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/stream.h"
+#include "webgpu/texture-object.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -45,6 +47,12 @@ enum webgpu_op {
 	WEBGPU_OP_BUFFER_UNMAP,
 	WEBGPU_OP_BUFFER_DESTROY,
 	WEBGPU_OP_WRITE_BUFFER,
+	WEBGPU_OP_TEXTURE,
+	WEBGPU_OP_TEXTURE_DESTROY,
+	WEBGPU_OP_VIEW,
+	WEBGPU_OP_SAMPLER,
+	WEBGPU_OP_QUERY_SET,
+	WEBGPU_OP_QUERY_SET_DESTROY,
 	WEBGPU_OP_COUNT
 };
 
@@ -128,6 +136,44 @@ struct webgpu_command_write_buffer {
 	struct webgpu_buffer *buffer;
 	uint64_t offset;
 	struct webgpu_block data;
+};
+
+/* createTexture; the view formats, which the putter bounds, and the label are tails. */
+struct webgpu_command_texture {
+	struct webgpu_device *device;
+	struct webgpu_texture *texture;
+	struct webgpu_texture_descriptor descriptor;
+};
+
+/* GPUTexture.destroy. */
+struct webgpu_command_texture_destroy {
+	struct webgpu_texture *texture;
+};
+
+/* createView; the label is a tail. */
+struct webgpu_command_view {
+	struct webgpu_texture *texture;
+	struct webgpu_view *view;
+	struct webgpu_view_descriptor descriptor;
+};
+
+/* createSampler; the label is a tail. */
+struct webgpu_command_sampler {
+	struct webgpu_device *device;
+	struct webgpu_sampler *sampler;
+	struct webgpu_sampler_descriptor descriptor;
+};
+
+/* createQuerySet; the label is a tail. */
+struct webgpu_command_query_set {
+	struct webgpu_device *device;
+	struct webgpu_query_set *query_set;
+	struct webgpu_query_set_descriptor descriptor;
+};
+
+/* GPUQuerySet.destroy. */
+struct webgpu_command_query_set_destroy {
+	struct webgpu_query_set *query_set;
 };
 
 /*

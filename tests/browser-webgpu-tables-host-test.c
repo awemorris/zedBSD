@@ -823,7 +823,7 @@ check_texture_rules(void)
 	shape.format = WEBGPU_FORMAT_RGBA8UNORM;
 	shape.usage = 0;
 	texture("no usage", &shape, core, "usage");
-	shape.usage = 0x20;
+	shape.usage = 0x40;
 	texture("unknown usage", &shape, core, "usage");
 	shape.usage = 0x1f | 0x100;
 	texture("unknown usage among known", &shape, core, "usage");
@@ -975,6 +975,40 @@ check_texture_rules(void)
 	shape.view_formats = others;
 	shape.view_format_count = 1;
 	texture("bc view formats", &shape, bc, NULL);
+
+	/* A compatibility device views a texture in its own format only. */
+	shape = shape_make(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_RGBA8UNORM, 16, 16, 1, 1, 1, tb);
+	others[0] = WEBGPU_FORMAT_RGBA8UNORM;
+	shape.view_formats = others;
+	shape.view_format_count = 1;
+	texture("own view format in compatibility", &shape, 0, NULL);
+	others[0] = WEBGPU_FORMAT_RGBA8UNORM_SRGB;
+	texture("srgb view format in compatibility", &shape, 0, "viewFormats");
+
+	/* Rule 9: a transient attachment is only drawn into, one 2d level and layer. */
+	shape = shape_make(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_RGBA8UNORM, 16, 16, 1, 1, 1, ra | WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT);
+	texture("transient attachment", &shape, core, NULL);
+	shape.samples = 4;
+	texture("transient multisampled", &shape, core, NULL);
+	shape.samples = 1;
+	shape.usage = WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT;
+	texture("transient alone", &shape, core, "TRANSIENT_ATTACHMENT");
+	shape.usage = ra | WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT | tb;
+	texture("transient with another usage", &shape, core, "TRANSIENT_ATTACHMENT");
+	shape.usage = ra | WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT;
+	others[0] = WEBGPU_FORMAT_RGBA8UNORM;
+	shape.view_formats = others;
+	shape.view_format_count = 1;
+	texture("transient with view formats", &shape, core, "viewFormats");
+	shape.view_format_count = 0;
+	shape.levels = 2;
+	texture("transient levels", &shape, core, "mipLevelCount");
+	shape.levels = 1;
+	shape.size.layers = 2;
+	texture("transient layers", &shape, core, "layers");
+	shape.size.layers = 1;
+	shape.dimension = WEBGPU_DIMENSION_3D;
+	texture("transient 3d", &shape, core, "2d");
 }
 
 /* Resolves a view that must be accepted. */
@@ -1179,6 +1213,16 @@ check_view_rules(void)
 	view_bad("cube array not square", &shape, &view, core, "width");
 	view.dimension = WEBGPU_VIEW_CUBE;
 	view_bad("cube not square", &shape, &view, core, "width");
+
+	/* A transient attachment is viewed with all of its usage. */
+	shape = shape_make(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_RGBA8UNORM, 16, 16, 1, 1, 1, ra | WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT);
+	view.dimension = WEBGPU_VIEW_DEFAULT;
+	view.layers = WEBGPU_WHOLE;
+	view.usage = 0;
+	view_good("transient view", &shape, &view, core, &out);
+	check("transient view usage", out.usage == (ra | WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT));
+	view.usage = ra;
+	view_bad("transient view of part of the usage", &shape, &view, core, "TRANSIENT_ATTACHMENT");
 
 	/* A multisampled texture is viewed in 2d only. */
 	shape = shape_make(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_RGBA8UNORM, 16, 16, 1, 1, 4, ra);
@@ -2337,10 +2381,12 @@ static void
 check_interface_usages(
 	const char *source)
 {
-	static const char *const names[] = {"COPY_SRC", "COPY_DST", "TEXTURE_BINDING", "STORAGE_BINDING", "RENDER_ATTACHMENT"};
+	static const char *const names[] = {
+		"COPY_SRC", "COPY_DST", "TEXTURE_BINDING", "STORAGE_BINDING", "RENDER_ATTACHMENT", "TRANSIENT_ATTACHMENT"
+	};
 	static const uint32_t values[] = {
 		WEBGPU_TEXTURE_COPY_SRC, WEBGPU_TEXTURE_COPY_DST, WEBGPU_TEXTURE_TEXTURE_BINDING,
-		WEBGPU_TEXTURE_STORAGE_BINDING, WEBGPU_TEXTURE_RENDER_ATTACHMENT
+		WEBGPU_TEXTURE_STORAGE_BINDING, WEBGPU_TEXTURE_RENDER_ATTACHMENT, WEBGPU_TEXTURE_TRANSIENT_ATTACHMENT
 	};
 	char wanted[96];
 	const char *cursor;
@@ -2357,7 +2403,7 @@ check_interface_usages(
 	}
 
 	all = 0;
-	for (index = 0; index < 5; index++) {
+	for (index = 0; index < 6; index++) {
 		snprintf(wanted, sizeof(wanted), "GPUFlagsConstant %s ", names[index]);
 		found = strstr(cursor, wanted);
 		if (found == NULL) {

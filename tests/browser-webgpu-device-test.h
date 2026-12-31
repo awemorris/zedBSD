@@ -54,5 +54,6 @@ void test_device_cases(void);
 void test_buffer_cases(void);
 void test_client_cases(void);
 void test_layout_cases(void);
+void test_texture_cases(void);
 
 #endif
