@@ -22,6 +22,8 @@
 #include "storage/indexed-checkpoint.h"
 #include "storage/indexed-disk.h"
 #include "storage/indexed-log.h"
+#include "storage/indexed-repair.h"
+#include "storage/indexed-room.h"
 #include "storage/indexed-upgrade.h"
 
 #include <errno.h>
@@ -80,6 +82,7 @@ static int database_has_number(const struct wb_vector *numbers, uint64_t number)
 static void database_sweep_send(struct wb_idb_database *database, const struct database_sweep *sweep);
 static void database_sweep_release(struct database_sweep *sweep);
 static void database_tree_of_store(const struct wb_idb_manifest_store *store, uint32_t tree, uint32_t index, struct wb_idb_tree *out);
+static uint64_t database_added_bytes(const struct wb_idb_changes *changes);
 
 /*
  * Makes the empty changes of every store and index of a manifest.
@@ -504,6 +507,58 @@ wb_idb_database_free(
 	wb_idb_changes_release(&database->frozen);
 	wb_idb_manifest_release(&database->manifest);
 	free(database);
+}
+
+/*
+ * Gives the bytes a database takes.
+ */
+uint64_t
+wb_idb_database_used(
+	const struct wb_idb_database *database)
+{
+	uint64_t used;
+	size_t bytes;
+
+	/* In memory only the tables are all there is. */
+	if (database->io == NULL) {
+		bytes = wb_idb_changes_bytes(&database->live);
+		return bytes;
+	}
+
+	/* The leaves and values of M, and the log records applied since. */
+	used = wb_idb_repair_manifest_used(&database->manifest);
+	used = wb_idb_room_add(used, database->log_bytes);
+
+	/* The values the tables hold that no checkpoint has put into M yet. */
+	used = wb_idb_room_add(used, database_added_bytes(&database->live));
+	used = wb_idb_room_add(used, database_added_bytes(&database->frozen));
+
+	/* Succeeded: the bytes it takes. */
+	return used;
+}
+
+/*
+ * Counts a database again into its room.
+ */
+void
+wb_idb_database_recount(
+	struct wb_idb_database *database)
+{
+	struct wb_idb_room *room;
+	uint64_t settled;
+	uint64_t used;
+
+	/* Without a room nothing counts it. */
+	room = database->room;
+	if (room == NULL)
+		return;
+
+	/* The old count goes out of the settled bytes and the new one comes in. */
+	used = wb_idb_database_used(database);
+	settled = wb_idb_room_less(room->settled, database->counted);
+	settled = wb_idb_room_add(settled, used);
+	wb_idb_room_settle(room, settled);
+	database->counted = used;
 }
 
 /*
@@ -1665,4 +1720,31 @@ database_sweep_release(
 	wb_vector_release(&sweep->removals);
 	wb_vector_release(&sweep->leaves);
 	wb_vector_release(&sweep->values);
+}
+
+/* Gives the bytes of the values a set of changes added and did not drop. */
+static uint64_t
+database_added_bytes(
+	const struct wb_idb_changes *changes)
+{
+	const struct wb_idb_store_changes *store;
+	const struct wb_idb_value_mark *mark;
+	const struct wb_idb_entry *entry;
+	uint64_t bytes;
+	size_t i;
+
+	/* The marks of each store's values. */
+	bytes = 0;
+	for (i = 0; i < changes->stores.count; i++) {
+		store = wb_vector_at(&changes->stores, i);
+		for (entry = wb_idb_table_first(&store->values.table); entry != NULL; entry = wb_idb_table_next(entry)) {
+			mark = entry->extra;
+			if (mark->added == 0 || mark->dropped != 0)
+				continue;
+			bytes = wb_idb_room_add(bytes, mark->length);
+		}
+	}
+
+	/* Succeeded: their sum. */
+	return bytes;
 }

@@ -137,7 +137,7 @@ static void check_vp9_decode(void);
 static void check_vp9_refused(void);
 static void check_refusal(const struct vkvideo_job *job, const char *what);
 static void check_devices(void);
-static void check_vp9_limits(void);
+static void check_limits(void);
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_instance_proc(VkInstance instance, const char *name);
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_device_proc(VkDevice device, const char *name);
 static VKAPI_ATTR VkResult VKAPI_CALL fake_create_instance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator, VkInstance *instance);
@@ -215,7 +215,7 @@ main(void)
 	check_vp9_decode();
 	check_vp9_refused();
 	check_devices();
-	check_vp9_limits();
+	check_limits();
 
 	/* Reports what failed. */
 	if (failures != 0) {
@@ -1111,52 +1111,59 @@ check_devices(void)
 	check(seen.device_chain[1] == (VkStructureType)0, "only synchronization2 is chained for H.264");
 }
 
-/* Checks what the VP9 limits' probe answers and that it makes no session and keeps nothing. */
+/* Checks what the limits' question answers for each codec and that it makes no device or session and keeps nothing. */
 static void
-check_vp9_limits(void)
+check_limits(void)
 {
-	uint32_t width;
-	uint32_t height;
-	int error;
+	struct media_codec_support codecs[4];
 
-	/* A device that takes VP9: its largest coded size, with the instance and the device closed. */
+	/* A device that takes VP9 and would refuse to be made: its largest coded size, with no device asked and the instance closed. */
 	memset(&seen, 0, sizeof(seen));
 	device_limits.max_slots = 17U;
 	device_limits.max_references = 4U;
 	device_limits.max_vp9_level = STD_VIDEO_VP9_LEVEL_5_1;
 	device_limits.decode_extension = VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME;
 	device_limits.vp9_feature = VK_TRUE;
-	device_limits.makes_device = 1;
-	width = 1U;
-	height = 1U;
-	error = media_vkvideo_vp9_limits(&width, &height);
-	check(error == 0, "the VP9 limits of a device that decodes VP9");
-	check(width == 4096U && height == 4096U, "the VP9 limits are the device's largest coded size");
-	check(seen.sessions == 0U, "the VP9 limits make no video session");
-	check(seen.instances == 1U && seen.instances_destroyed == 1U, "the VP9 limits close the instance");
-	check(seen.devices == 1U && seen.devices_destroyed == 1U, "the VP9 limits close the device");
-	check(seen.unexpected == 0U, "the VP9 limits call nothing else of the device");
+	device_limits.makes_device = 0;
+	memset(codecs, 0x5a, sizeof(codecs));
+	codecs[0].codec = MEDIA_CODEC_VP9;
+	media_vkvideo_limits(codecs, 1U);
+	check(codecs[0].problem == 0, "the VP9 limits of a device that decodes VP9");
+	check(codecs[0].width == 4096U && codecs[0].height == 4096U, "the VP9 limits are the device's largest coded size");
+	check(seen.sessions == 0U, "the limits make no video session");
+	check(seen.devices == 0U, "the limits make no logical device");
+	check(seen.instances == 1U && seen.instances_destroyed == 1U, "the limits close the instance");
+	check(seen.unexpected == 0U, "the limits call nothing else");
 
-	/* A device without the extension: no size, no device, the instance closed. */
+	/* H.264, H.265 and VP9 of a device of H.264 alone, in one instance; a sound codec's row is left as it is. */
 	memset(&seen, 0, sizeof(seen));
 	device_limits.decode_extension = VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME;
-	width = 1U;
-	height = 1U;
-	error = media_vkvideo_vp9_limits(&width, &height);
-	check(error == MEDIA_PROBLEM_DEVICE, "the VP9 limits of a device without VP9");
-	check(width == 0U && height == 0U, "no VP9 limits of a device without VP9");
-	check(seen.devices == 0U && seen.instances_destroyed == 1U, "a refused device leaves nothing");
+	memset(codecs, 0x5a, sizeof(codecs));
+	codecs[0].codec = MEDIA_CODEC_VP9;
+	codecs[1].codec = MEDIA_CODEC_H264;
+	codecs[2].codec = MEDIA_CODEC_HEVC;
+	codecs[3].codec = MEDIA_CODEC_AAC;
+	codecs[3].problem = ENOTSUP;
+	media_vkvideo_limits(codecs, 4U);
+	check(codecs[0].problem == MEDIA_PROBLEM_DEVICE, "no VP9 on a device of H.264");
+	check(codecs[0].width == 0U && codecs[0].height == 0U, "no VP9 size on a device of H.264");
+	check(codecs[1].problem == 0, "H.264 on a device of H.264");
+	check(codecs[1].width == 4096U && codecs[1].height == 4096U, "the H.264 size is the device's");
+	check(codecs[2].problem == MEDIA_PROBLEM_DEVICE, "no H.265 on a device of H.264");
+	check(codecs[2].width == 0U && codecs[2].height == 0U, "no H.265 size on a device of H.264");
+	check(codecs[3].problem == ENOTSUP, "a sound codec's row is not asked about");
+	check(seen.instances == 1U && seen.instances_destroyed == 1U, "one instance answers every codec");
+	check(seen.devices == 0U && seen.sessions == 0U, "no device and no session for any codec");
 
-	/* A device that takes the extension but refuses to be made: no size, the instance closed. */
+	/* A device without the VP9 feature: no VP9. */
 	memset(&seen, 0, sizeof(seen));
 	device_limits.decode_extension = VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME;
-	device_limits.makes_device = 0;
-	width = 1U;
-	height = 1U;
-	error = media_vkvideo_vp9_limits(&width, &height);
-	check(error == MEDIA_PROBLEM_DEVICE, "the VP9 limits where no device can be made");
-	check(width == 0U && height == 0U, "no VP9 limits where no device can be made");
-	check(seen.instances_destroyed == 1U && seen.devices_destroyed == 0U, "no device to close");
+	device_limits.vp9_feature = VK_FALSE;
+	codecs[0].codec = MEDIA_CODEC_VP9;
+	media_vkvideo_limits(codecs, 1U);
+	check(codecs[0].problem == MEDIA_PROBLEM_DEVICE, "no VP9 without the feature");
+	check(codecs[0].width == 0U && codecs[0].height == 0U, "no VP9 size without the feature");
+	check(seen.instances_destroyed == 1U, "a refused device leaves nothing");
 }
 
 /* The loader of the test: there is one, and it is never looked into. */

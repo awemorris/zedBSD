@@ -423,6 +423,9 @@ struct page_remote_response {
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
 	const char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* What location.ancestorOrigins of the frame's document shows (bind_frame_ancestor_list), with what the iframe hides. */
+	const char *ancestor_list;
+	size_t ancestor_list_length;
 	/* The response's header lines (one "Name: value" and LF each), which the document's Content-Security-Policies are read from (NULL or empty: none). */
 	const char *headers;
 	size_t headers_length;

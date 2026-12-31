@@ -94,6 +94,13 @@ void wb_crash_store_fail_placed(struct wb_crash_store *store, size_t call, int e
  */
 int wb_crash_store_read_fault(struct wb_crash_store *store, const char *key, int error_code, size_t times);
 
+/*
+ * What the store answers when it is asked for its free space: free_bytes, or
+ * the error when it is not 0.  A new store answers ENOTSUP.  Clearing the
+ * controls keeps it.
+ */
+void wb_crash_store_set_space(struct wb_crash_store *store, uint64_t free_bytes, int error);
+
 /* Forgets every read fault. */
 void wb_crash_store_read_faults_clear(struct wb_crash_store *store);
 
@@ -145,7 +152,7 @@ void wb_crash_store_enable_log(struct wb_crash_store *store, int enabled);
 size_t wb_crash_store_log_count(struct wb_crash_store *store);
 
 /*
- * Copies one entry of the execution log: kind ('R', 'W', 'X', 'L', 'C', 'Q'),
+ * Copies one entry of the execution log: kind ('R', 'W', 'X', 'L', 'C', 'S', 'Q'),
  * space, and key.  Returns 1 if index is in range, 0 otherwise.
  */
 int wb_crash_store_log_entry(struct wb_crash_store *store, size_t index, char *kind, unsigned *space, char *key, size_t key_size);

@@ -1149,6 +1149,15 @@ struct bind_window {
 	/* The origins of the documents of other agents that embed this window's document, nearest first, each ended by LF; the last is the top-level window's. */
 	struct wb_buffer embedder_origins;
 	/*
+	 * What location.ancestorOrigins shows: the origins of the documents around the frame this window is in, nearest
+	 * first, each ended by LF, "null" for those the iframe's referrerpolicy hides; empty for a top-level window.  It is
+	 * fixed when the window is made and never decides anything (embedder_origins hides none and does).
+	 */
+	struct wb_buffer ancestor_list;
+	/* The DOMStringList made of it at the first read (NULL until then), and whether that is the empty one of a window since detached. */
+	struct vm_object *ancestor_strings;
+	int ancestor_strings_gone;
+	/*
 	 * Whether the window has had a user's activation (sticky activation): a trusted keydown, mousedown, pointerdown or
 	 * pointerup of its document, which sets it in the windows of this agent that embed it too.
 	 */
@@ -2182,6 +2191,8 @@ int bind_lock_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_lock_deliver(struct bind_window *window, const struct bind_tape *tape);
 /* navigator.locks: what the script group "locks" keeps once for the window (surface-group.c). */
 int bind_surface_lock_manager(struct vm_realm *realm, vm_value *result);
+/* A DOMStringList of the lines of a text, each ended by LF, made by the script group "string-list" (surface-group.c). */
+int bind_surface_string_list(struct vm_realm *realm, const char *lines, size_t length, vm_value *result);
 void bind_locks_leave(struct bind_window *window);
 
 /*
@@ -2573,6 +2584,9 @@ int bind_viewport_steps(struct vm_cover cover, struct bind_window *window);
 int bind_cookie_steps_pending(const struct bind_window *window);
 int bind_cookie_steps(struct bind_window *window);
 void bind_cookie_watch_end(struct bind_window *window);
+/* The calls of the FinalizationRegistry objects whose cleanup function is of the window's realm (timer.c): whether some wait, and a round of them. */
+int bind_finalization_waits(const struct bind_window *window);
+int bind_finalization_steps(struct vm_cover cover, struct bind_window *window);
 /* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
 int bind_scroll_steps(struct bind_window *window);
 int bind_scroll_waiting(const struct bind_window *window);

@@ -17,8 +17,9 @@
  * decoded (and an http source without a loader fetched) at once, and the
  * engine reads those bytes from memory.  With a crossorigin attribute the
  * requests are CORS ones, and only answers the document may read are played.
- * Whether the types take VP9 is asked of the hardware once for the process,
- * on a thread of its own (BROWSER_VP9 chooses).
+ * What the hardware decodes is asked once for the process, on a thread of
+ * its own: the types take VP9 only where it does, and decodingInfo calls
+ * what it does power efficient (BROWSER_VP9 chooses).
  * Each engine's sound is a source of the process's mixer, its volume the
  * source's gain.  Each engine's wake wakes the page's thread (page_wake: the loader's own client, or the
  * frame's own thread), which then follows the engines (page_media_process,
@@ -59,7 +60,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Whether the hardware is asked about VP9 where BROWSER_VP9 says nothing; 0 keeps every page at H.264. */
+/* Whether the hardware is asked where BROWSER_VP9 says nothing; 0 asks nothing and keeps every page at H.264. */
 #ifdef __ZEDBSD__
 #define MEDIA_VP9_DEFAULT	1
 #else
@@ -255,6 +256,9 @@ static struct wb_once media_log_once = WB_ONCE_INIT;
 /* 1 when BROWSER_VP9=1 asks for VP9 to be taken whatever the device says; set before the thread that asks starts. */
 static int media_vp9_forced;
 
+/* 1 when the thread that asks the hardware asks about VP9 too (BROWSER_VP9=0 does not); set before it starts. */
+static int media_vp9_asked;
+
 #if VM_HEAP_NEW
 static void media_element_lost(void *record);
 #endif
@@ -371,8 +375,9 @@ static int media_bar_height(int height);
 static size_t media_overlay_add(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color);
 static void media_state_fill(const struct page_media *media, struct bind_media *state);
 static void media_log_start(void *argument);
-static void media_vp9_start(void);
-static void media_vp9_ask(void *argument);
+static void media_hardware_start(void);
+static void media_hardware_ask(void *argument);
+static void media_hardware_log(const char *codec, const struct media_codec_support *support, uint64_t taken_ns);
 
 /*
  * Starts a page's table of media empty, and sends libmedia's log lines to
@@ -482,8 +487,8 @@ page_http_date(
 }
 
 /*
- * Sends libmedia's log lines to media_log_line, then asks the hardware about
- * VP9 (wb_once_run of page_media_init's).
+ * Sends libmedia's log lines to media_log_line, then asks the hardware what
+ * it decodes (wb_once_run of page_media_init's).
  */
 static void
 media_log_start(
@@ -495,35 +500,41 @@ media_log_start(
 	/* The library's log. */
 	media_set_log(media_log_line, NULL);
 
-	/* The answer about VP9, logged like the rest. */
-	media_vp9_start();
+	/* What the hardware decodes, logged like the rest. */
+	media_hardware_start();
 }
 
 /*
- * Asks the hardware whether it decodes VP9, on a thread of its own, once for
- * the process.  Until it answers, the types say VP9 is not taken, and no
- * question waits for it.  BROWSER_VP9=0 does not ask; BROWSER_VP9=1 asks and
+ * Asks the hardware what it decodes of H.264 and VP9, on a thread of its
+ * own, once for the process.  Until it answers, the types say VP9 is not
+ * taken and nothing is power efficient, and no question waits for it.
+ * BROWSER_VP9=0 asks about H.264 only; BROWSER_VP9=1 asks about both and
  * takes VP9 even where the device refuses it, so that the failing path can
- * be run.
+ * be run; with BROWSER_VP9 unset a build that does not ask about VP9 asks
+ * nothing.
  */
 static void
-media_vp9_start(void)
+media_hardware_start(void)
 {
 	static struct wb_thread thread;
 	const char *setting;
 	int ask;
 	int same;
 
-	/* What the environment says, or else the build's choice. */
+	/* What the build asks, or what the environment says instead. */
 	ask = MEDIA_VP9_DEFAULT;
+	media_vp9_asked = MEDIA_VP9_DEFAULT;
 	setting = getenv("BROWSER_VP9");
 	if (setting != NULL) {
 		same = strcmp(setting, "0");
-		if (same == 0)
-			ask = 0;
+		if (same == 0) {
+			ask = 1;
+			media_vp9_asked = 0;
+		}
 		same = strcmp(setting, "1");
 		if (same == 0) {
 			ask = 1;
+			media_vp9_asked = 1;
 			media_vp9_forced = 1;
 		}
 	}
@@ -531,14 +542,16 @@ media_vp9_start(void)
 		return;
 
 	/* The thread lives as long as the process and nothing waits for it; where it cannot start, VP9 stays refused. */
-	(void)wb_thread_start("media-vp9", 0U, media_vp9_ask, NULL, &thread);
+	(void)wb_thread_start("media-hardware", 0U, media_hardware_ask, NULL, &thread);
 }
 
-/* The thread: the hardware's answer becomes the types' answer, and is logged. */
+/* The thread: the hardware's answers become the types' and decodingInfo's, and are logged. */
 static void
-media_vp9_ask(
+media_hardware_ask(
 	void *argument)
 {
+	struct media_codec_support codecs[2];
+	size_t count;
 	uint32_t width;
 	uint32_t height;
 	uint64_t started;
@@ -548,21 +561,57 @@ media_vp9_ask(
 	/* No argument. */
 	(void)argument;
 
-	/* The device's largest VP9 picture. */
-	width = 0U;
-	height = 0U;
+	/* H.264, and VP9 where it is asked about, in one question. */
+	memset(codecs, 0, sizeof(codecs));
+	codecs[0].codec = MEDIA_CODEC_H264;
+	codecs[1].codec = MEDIA_CODEC_VP9;
+	count = 1U;
+	if (media_vp9_asked != 0)
+		count = 2U;
 	started = wb_os_monotonic_ns();
-	error = media_codec_hardware(MEDIA_CODEC_VP9, &width, &height);
+	error = media_codec_ask(codecs, count);
 	taken_ns = wb_os_monotonic_ns() - started;
-	if (error != 0 && media_vp9_forced != 0) {
+	if (error != 0)
+		return;
+
+	/* The largest H.264 picture of the hardware (0 by 0 without it). */
+	wb_media_type_h264_hardware_set(codecs[0].width, codecs[0].height);
+	media_hardware_log("H264", &codecs[0], taken_ns);
+	if (media_vp9_asked == 0)
+		return;
+
+	/* The largest VP9 picture, or the forced one where the device refuses VP9. */
+	width = codecs[1].width;
+	height = codecs[1].height;
+	if (codecs[1].problem != 0 && media_vp9_forced != 0) {
 		width = MEDIA_VP9_FORCED_SIZE;
 		height = MEDIA_VP9_FORCED_SIZE;
 	}
 
-	/* The answers from now on. */
+	/* The types' answers from now on. */
 	wb_media_type_vp9_set(width, height);
-	fprintf(stderr, "BROWSER MEDIA VP9 hardware=%d width=%u height=%u time_ms=%llu\n",
-		error == 0, (unsigned)width, (unsigned)height, (unsigned long long)(taken_ns / 1000000U));
+	codecs[1].width = width;
+	codecs[1].height = height;
+	media_hardware_log("VP9", &codecs[1], taken_ns);
+}
+
+/* Logs one codec's answer; the time is that of the whole question. */
+static void
+media_hardware_log(
+	const char *codec,
+	const struct media_codec_support *support,
+	uint64_t taken_ns)
+{
+	int hardware;
+
+	/* Whether the hardware decodes the codec. */
+	hardware = 0;
+	if (support->problem == 0)
+		hardware = 1;
+
+	/* One line a codec, which the tests and the tools read. */
+	fprintf(stderr, "BROWSER MEDIA %s hardware=%d width=%u height=%u time_ms=%llu\n",
+		codec, hardware, (unsigned)support->width, (unsigned)support->height, (unsigned long long)(taken_ns / 1000000U));
 }
 
 /*

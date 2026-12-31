@@ -91,8 +91,19 @@ The device reports no fingers.
 .BI "i2c-hid: " path " samples its input (" ... )
 How the device is read; a device that is sampled is read by polling.
 .TP
+.BI "i2c-hid: " path ": irq " n " not taken (" error )
+The interrupt line of the device could not be had; its input is sampled.
+.TP
 .BI "i2c-hid: " path " not taken (" error )
 The device could not be set up.
+.PP
+The lines that tell how a device is read (its interrupt, its line, sampling) are
+diagnostic records of the class
+.BR input :
+the kernel's log always has them, and the console draws them only with
+.B kmsg.debug=input
+(see
+.BR zedbsd.cfg (5)).
 .SH BUGS
 The controller must be one of
 .BR lpss-i2c (4):
@@ -103,4 +114,5 @@ A touch pad's mouse collection is not published.
 .BR lpss-i2c (4),
 .BR lpss-gpio (4),
 .BR acpi (4),
-.BR devfs (4)
+.BR devfs (4),
+.BR zedbsd.cfg (5)

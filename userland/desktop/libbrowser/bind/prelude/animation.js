@@ -342,7 +342,7 @@
     // ---- ScrollTimeline and ViewTimeline (https://drafts.csswg.org/scroll-animations-1/): the time is how far a scroller is.
     // A timeline whose time was read is sampled at each frame (the hook); what a script reads is that sample.
     var scrollTimelines = new SAFE_WEAK_SET(), viewTimelines = new SAFE_WEAK_SET();
-    // The sampled ones, held weakly (this engine's WeakRef holds its target), and how many the window counts for them.
+    // The sampled ones, held weakly, and how many the window counts for them.
     var liveTimelines = new SAFE_WEAK_SET(), countedTimelines = 0;
     function measureTimeline(t, layout) {
       var inset = t._inset;
@@ -802,7 +802,8 @@
       }
       target = targetOf(anim);
       if (anim._parked === null) {
-        if (anim._pending === 0 && target !== null && !NODE_IS_CONNECTED(target)) park(anim);
+        // One still pending on a timeline with no time waits with its target, so that it goes with it.
+        if ((anim._pending === 0 || now === null) && target !== null && !NODE_IS_CONNECTED(target)) park(anim);
         else nativeShow(anim);
       }
     }

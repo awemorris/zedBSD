@@ -23,6 +23,7 @@
 #include "storage/indexed-upgrade.h"
 
 #include "storage/indexed-checkpoint.h"
+#include "storage/indexed-room.h"
 #include "storage/indexed-disk.h"
 #include "storage/indexed-io.h"
 #include "storage/indexed-name.h"
@@ -80,6 +81,7 @@ static void upgrade_build_failed(struct wb_idb_database *database, enum wb_idb_r
 static void upgrade_leaves_done(void *context, enum wb_idb_result result);
 static void upgrade_manifest_done(void *context, enum wb_idb_result result);
 static void upgrade_succeed(struct wb_idb_database *database);
+static void upgrade_land(struct wb_idb_database *database);
 static void upgrade_fail(struct wb_idb_database *database, enum wb_idb_result result);
 static void upgrade_remove_written(struct wb_idb_database *database);
 static void upgrade_finish(struct wb_idb_database *database, enum wb_idb_result result);
@@ -900,6 +902,7 @@ upgrade_commit_memory(
 	wb_idb_changes_merge(&upgrade->live, &upgrade->transaction->changes);
 
 	/* The draft is the manifest now. */
+	upgrade_land(database);
 	wb_idb_manifest_release(&database->manifest);
 	database->manifest = upgrade->draft;
 	wb_idb_manifest_init(&upgrade->draft);
@@ -909,6 +912,7 @@ upgrade_commit_memory(
 	wb_idb_changes_release(&database->frozen);
 	database->frozen = upgrade->frozen;
 	wb_vector_init(&upgrade->frozen.stores, sizeof(struct wb_idb_store_changes));
+	wb_idb_database_recount(database);
 
 	/* Succeeded. */
 	upgrade_finish(database, WB_IDB_OK);
@@ -1224,9 +1228,26 @@ upgrade_succeed(
 	database->checkpoint_delay = 0;
 	database->checkpoint_after = 0;
 	database->written_ms = wb_idb_io_now_ms(database->io);
+	upgrade_land(database);
 
 	/* Succeeded. */
 	upgrade_finish(database, WB_IDB_OK);
+}
+
+/* Moves the bytes a change of version took into the settled ones: its M is on the disk. */
+static void
+upgrade_land(
+	struct wb_idb_database *database)
+{
+	struct wb_idb_transaction *transaction;
+
+	/* Without a room nothing was taken. */
+	transaction = database->upgrade->transaction;
+	if (database->room == NULL)
+		return;
+	wb_idb_room_land(database->room, transaction->taken);
+	database->counted = wb_idb_room_add(database->counted, transaction->taken);
+	transaction->taken = 0;
 }
 
 /* Gives a change of version up: what it wrote goes, and the database keeps the old version. */

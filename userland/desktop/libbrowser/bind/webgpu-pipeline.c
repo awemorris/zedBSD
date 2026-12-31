@@ -151,9 +151,6 @@ struct gpu_compilation_message {
 	uint32_t length;
 };
 
-/* Makes the object a create operation reads a descriptor for. */
-typedef int gpu_make_function(struct vm_realm *realm, struct gpu_reading *reading, vm_value device, const void *request, vm_value *result);
-
 static int gpu_read_layout(struct gpu_reading *reading, vm_value value, void *place);
 static int gpu_read_group_layout(struct gpu_reading *reading, vm_value value, void *place);
 static int gpu_read_buffer(struct gpu_reading *reading, vm_value value, void *place);
@@ -398,6 +395,9 @@ static const struct {
 } gpu_labelled[] = {
 	{ "GPUBindGroup", GPU_OBJECT_GROUP },
 	{ "GPUBindGroupLayout", GPU_OBJECT_GROUP_LAYOUT },
+	{ "GPUCommandBuffer", GPU_OBJECT_COMMANDS },
+	{ "GPUCommandEncoder", GPU_OBJECT_ENCODER },
+	{ "GPUComputePassEncoder", GPU_OBJECT_COMPUTE_PASS },
 	{ "GPUComputePipeline", GPU_OBJECT_COMPUTE_PIPELINE },
 	{ "GPUPipelineLayout", GPU_OBJECT_PIPELINE_LAYOUT },
 	{ "GPUShaderModule", GPU_OBJECT_SHADER_MODULE },
@@ -411,7 +411,6 @@ static const char *const gpu_message_types[] = {
 	"info"
 };
 
-static int gpu_create(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *function, const struct gpu_dictionary *dictionary, void *request, gpu_make_function *make, vm_value *result);
 static int gpu_module_make(struct vm_realm *realm, struct gpu_reading *reading, vm_value device, const void *request, vm_value *result);
 static int gpu_layouts_make(struct vm_realm *realm, struct gpu_reading *reading, vm_value device, const void *request, vm_value *result);
 static int gpu_pipeline_layout_make(struct vm_realm *realm, struct gpu_reading *reading, vm_value device, const void *request, vm_value *result);
@@ -421,13 +420,9 @@ static int gpu_compute_make_async(struct vm_realm *realm, struct gpu_reading *re
 static int gpu_pipeline_make(struct vm_realm *realm, struct gpu_reading *reading, vm_value device, const struct gpu_compute_request *request, int async, vm_value *result);
 static int gpu_group_put(struct gpu_reading *reading, const struct gpu_body *device, const struct gpu_group_request *request, struct webgpu_object **made, int *husk);
 static int gpu_stage_make(struct gpu_reading *reading, const struct gpu_stage_request *request, struct webgpu_stage_descriptor *stage);
-static struct gpu_body *gpu_live_device(vm_value device);
-static int gpu_taken(struct gpu_reading *reading, uint32_t number, enum gpu_object_kind kind, const struct gpu_body *device, struct webgpu_object **handle, int *husk);
-static int gpu_keep_object(struct gpu_reading *reading, vm_value value, enum gpu_object_kind kind, const char *problem, void *place);
 static int gpu_info_settle(struct vm_realm *realm, struct webgpu_event *event, vm_value subject, vm_value promise);
 static int gpu_message_object(struct vm_realm *realm, const unsigned char *data, size_t size, uint32_t index, vm_value *result);
 static int gpu_pipeline_settle(struct vm_realm *realm, struct webgpu_event *event, vm_value subject, vm_value promise);
-static int gpu_callee_kind(struct vm_realm *realm, enum gpu_object_kind *kind);
 
 /*
  * GPUDevice.createShaderModule().  A source with errors makes an object too,
@@ -854,7 +849,7 @@ gpu_made_label_set(
 }
 
 /* Reads the descriptor of a create operation of a device, and makes its object. */
-static int
+int
 gpu_create(
 	struct vm_realm *realm,
 	vm_value this_value,
@@ -1494,7 +1489,7 @@ gpu_stage_make(
 }
 
 /* The device's body when commands of it may be queued; NULL for a husk. */
-static struct gpu_body *
+struct gpu_body *
 gpu_live_device(
 	vm_value device)
 {
@@ -1514,7 +1509,7 @@ gpu_live_device(
  * run; *husk is set for one whose window went.  A TypeError for one of another
  * run.
  */
-static int
+int
 gpu_taken(
 	struct gpu_reading *reading,
 	uint32_t number,
@@ -1553,7 +1548,7 @@ gpu_taken(
 }
 
 /* Keeps an object of a kind of a reading and writes its number. */
-static int
+int
 gpu_keep_object(
 	struct gpu_reading *reading,
 	vm_value value,
@@ -1921,7 +1916,7 @@ gpu_pipeline_settle(
 }
 
 /* The kind of the interface the running label accessor was made for. */
-static int
+int
 gpu_callee_kind(
 	struct vm_realm *realm,
 	enum gpu_object_kind *kind)

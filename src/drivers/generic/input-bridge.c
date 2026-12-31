@@ -6,9 +6,8 @@
  */
 
 /*
- * /dev/input/bridge (ws143-p005, design D3): HID devices a program makes from
- * a report descriptor, the Bluetooth daemon's keyboards and mice among
- * them.
+ * /dev/input/bridge: HID devices a program makes from a report descriptor,
+ * the Bluetooth daemon's keyboards and mice among them.
  *
  * Only root may open the node, and at most INPUT_BRIDGE_OPENS_MAX opens at a
  * time.  The first write of an open declares one device (struct
@@ -237,7 +236,7 @@ input_bridge_write(
 
 /*
  * Answers INPUT_BRIDGE_GET_DEVICE: what the open made.  This is the one place
- * the request is answered (ws143-p005 Q2).
+ * the request is answered.
  */
 static int
 input_bridge_ioctl(
@@ -367,7 +366,7 @@ input_bridge_publish(
 	int touch_event;
 	int error;
 
-	/* A security key is not an input device: its page is FIDO's (hidraw's, ws161). */
+	/* A security key is not an input device: its page is FIDO's (hidraw's). */
 	described = drv_hidraw_describe(setup->descriptor, setup->descriptor_size, &raw);
 	if (described == 0 && raw.usage_page == HIDRAW_USAGE_PAGE_FIDO)
 		return ENXIO;
@@ -420,12 +419,13 @@ input_bridge_publish(
 	/* The open's device from now on. */
 	state->input = input;
 	drv_hid_input_numbers(input, &event, &touch_event);
-	kern_logf("input-bridge: %s: event=%d touch=%d bus=%u name=%s\n",
-		  setup->physical_path,
-		  event,
-		  touch_event,
-		  (unsigned)setup->bus,
-		  name);
+	kern_logf_debug(KERN_LOG_CLASS_INPUT,
+			"input-bridge: %s: event=%d touch=%d bus=%u name=%s\n",
+			setup->physical_path,
+			event,
+			touch_event,
+			(unsigned)setup->bus,
+			name);
 
 	/* Succeeded: the devices are published. */
 	return 0;

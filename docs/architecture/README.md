@@ -85,6 +85,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's scrolls that move by themselves](browser-scroll.md): Who holds
   a scroll's place, how a smooth scroll moves, where `scroll-behavior` is read,
   and what stops one under way.
+- [The browser's scroll-driven animations](browser-scroll-timeline.md): Where
+  the scroll timelines live, when they are sampled and measured, and what a
+  page without them pays.
 - [Calendar](calendar.md):
   Calendar's standalone core library (time zones, recurrence, iCalendar
   preservation, event models and alarms) and desktop/sync boundaries.
@@ -109,6 +112,9 @@ the target design; the implementation follows ([rules](../style.md)).
   ring buffers (without socket PCM streaming), cache-line isolation, and how
   applications reach it through `libkeiland` and the Keiland compositor (a
   `libpulse` compatibility library is planned, not in the tree).
+- [Media decoding](media-decoding.md):
+  The order of `libmedia`'s hardware and software decoders, how a program asks
+  what the hardware decodes, and which video codecs the browser takes.
 - [Security design](security.md):
   Privilege boundaries, account administration through the set-user-ID
   `account-admin`, and the shared account core.

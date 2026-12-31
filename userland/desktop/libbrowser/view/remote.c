@@ -175,6 +175,8 @@ struct remote_entry {
 	size_t ancestor_urls_length;
 	char *ancestor_origins;
 	size_t ancestor_origins_length;
+	char *ancestor_list;
+	size_t ancestor_list_length;
 	/* The response's header lines, which its Content-Security-Policies are read from (NULL for none). */
 	char *headers;
 	size_t headers_length;
@@ -1186,6 +1188,8 @@ view_remotes_load(
 	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
 	entry.ancestor_origins = remote_strdup(response->ancestor_origins != NULL ? response->ancestor_origins : "", response->ancestor_origins != NULL ? response->ancestor_origins_length : 0);
 	entry.ancestor_origins_length = response->ancestor_origins != NULL ? response->ancestor_origins_length : 0;
+	entry.ancestor_list = remote_strdup(response->ancestor_list != NULL ? response->ancestor_list : "", response->ancestor_list != NULL ? response->ancestor_list_length : 0);
+	entry.ancestor_list_length = response->ancestor_list != NULL ? response->ancestor_list_length : 0;
 	if (response->headers != NULL && response->headers_length != 0) {
 		entry.headers = remote_strdup(response->headers, response->headers_length);
 		entry.headers_length = response->headers_length;
@@ -1198,7 +1202,7 @@ view_remotes_load(
 	entry.insecure = response->insecure;
 	entry.permissions = response->permissions;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL) ||
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || entry.ancestor_list == NULL || (response->name != NULL && entry.name == NULL) ||
 	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL) || (response->referrer != NULL && entry.referrer == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
@@ -5497,6 +5501,7 @@ remote_entry_free(
 	free(entry->body);
 	free(entry->ancestor_urls);
 	free(entry->ancestor_origins);
+	free(entry->ancestor_list);
 	free(entry->headers);
 	free(entry->referrer);
 	bind_tape_release(&entry->tape);
@@ -7143,6 +7148,11 @@ remote_show(
 		return;
 	}
 	error = bind_window_set_embedder_origins(made->window, (const char *)made->embedder_origins.data, made->embedder_origins.length);
+	if (error != 0) {
+		cluster_drop_page(cluster, made);
+		return;
+	}
+	error = bind_window_set_ancestor_list(made->window, entry->ancestor_list, entry->ancestor_list_length);
 	if (error != 0) {
 		cluster_drop_page(cluster, made);
 		return;

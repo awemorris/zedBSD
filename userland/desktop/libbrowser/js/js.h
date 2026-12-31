@@ -379,6 +379,16 @@ js_argument(
 	return args[index];
 }
 
+/*
+ * Calls the cleanup function of the first FinalizationRegistry that waits for
+ * the realm (vm_finalization_first), for each of its records whose target
+ * died, until budget_us microseconds passed; the rest waits again.  It is a
+ * task of the host's, with no script running.  Returns 0, VM_THROWN with the
+ * realm's exception set (the rest waits again), or another error of a call
+ * (builtin_weakref.c).
+ */
+int js_finalization_run_covered(struct vm_cover cover, struct vm_realm *realm, int64_t budget_us);
+
 /* The calendar of Date for the host's own users (builtin_date.c). */
 void js_date_local_fields(double time, int fields[6]);
 double js_date_current(struct vm_realm *realm);

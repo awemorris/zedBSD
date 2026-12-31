@@ -15127,7 +15127,7 @@ static const char prelude_source_53[] =
 	"    // ---- ScrollTimeline and ViewTimeline (https://drafts.csswg.org/scroll-animations-1/): the time is how far a scroller is.\n"
 	"    // A timeline whose time was read is sampled at each frame (the hook); what a script reads is that sample.\n"
 	"    var scrollTimelines = new SAFE_WEAK_SET(), viewTimelines = new SAFE_WEAK_SET();\n"
-	"    // The sampled ones, held weakly (this engine's WeakRef holds its target), and how many the window counts for them.\n"
+	"    // The sampled ones, held weakly, and how many the window counts for them.\n"
 	"    var liveTimelines = new SAFE_WEAK_SET(), countedTimelines = 0;\n"
 	"    function measureTimeline(t, layout) {\n"
 	"      var inset = t._inset;\n"
@@ -15339,9 +15339,9 @@ static const char prelude_source_53[] =
 	"    }\n"
 	"    // ---- a script's animation on a progress timeline (https://drafts.csswg.org/web-animations-2/): its times are kept in\n"
 	"    // thousandths of a percent of the timeline's range (the whole of it), and it takes its time at each sample.\n"
-	"    var PROGRESS_END = 100000, EDGE_SLACK = 0.5;\n";
+	"    var PROGRESS_END = 100000, EDGE_SLACK = 0.5;\n"
+	"    // Set while the frame's hook runs, in which only the times are written to the styles; written, that one was.\n";
 static const char prelude_source_54[] =
-	"    // Set while the frame's hook runs, in which only the times are written to the styles; written, that one was.\n"
 	"    var sampling = false, written = false;\n"
 	"    // The animations whose target left the document, by the target (so that both go once no script holds them).\n"
 	"    var parkedAnims = new SAFE_WEAK_MAP(), parkedTargets = new SAFE_WEAK_SET();\n"
@@ -15588,7 +15588,8 @@ static const char prelude_source_54[] =
 	"      }\n"
 	"      target = targetOf(anim);\n"
 	"      if (anim._parked === null) {\n"
-	"        if (anim._pending === 0 && target !== null && !NODE_IS_CONNECTED(target)) park(anim);\n"
+	"        // One still pending on a timeline with no time waits with its target, so that it goes with it.\n"
+	"        if ((anim._pending === 0 || now === null) && target !== null && !NODE_IS_CONNECTED(target)) park(anim);\n"
 	"        else nativeShow(anim);\n"
 	"      }\n"
 	"    }\n"
@@ -15654,9 +15655,9 @@ static const char prelude_source_54[] =
 	"    // An end reached by a scroll or a written time is told in a microtask: one that goes back before it is not told.\n"
 	"    function queueFinished(anim) {\n"
 	"      if (anim._queued || anim._told === anim._finished) return;\n"
-	"      anim._queued = true;\n"
-	"      PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {\n";
+	"      anim._queued = true;\n";
 static const char prelude_source_55[] =
+	"      PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {\n"
 	"        anim._queued = false;\n"
 	"        if (anim._state === 'finished' && anim._told !== anim._finished) tellFinished(anim, true);\n"
 	"      });\n"
@@ -16007,10 +16008,10 @@ static const char prelude_source_55[] =
 	"          freshFinished(this);\n"
 	"          if (this._replace !== 'removed') SET_ADD(all, this);\n"
 	"          follow(this);\n"
-	"        }\n"
-	"        if (this._pending === 0) this._ready = deferred();\n"
-	"        this._pending = 2;\n";
+	"        }\n";
 static const char prelude_source_56[] =
+	"        if (this._pending === 0) this._ready = deferred();\n"
+	"        this._pending = 2;\n"
 	"        this._state = 'paused';\n"
 	"        armAnim(this);\n"
 	"        askFrame(this);\n"
@@ -16314,9 +16315,9 @@ static const char prelude_source_56[] =
 	"      if (anim._state !== 'finished' || isProgress(anim)) return;\n"
 	"      if (!fillsAfter(anim)) SET_DELETE(all, anim);\n"
 	"      else removeReplaced(anim);\n"
-	"    }\n"
-	"    // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).\n";
+	"    }\n";
 static const char prelude_source_57[] =
+	"    // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).\n"
 	"    // A play waits for the next frame (pending): the time stands at its hold until then, and the start is the frame's time less it.\n"
 	"    // It starts over from the side it runs from when its time is not between its beginning and its end.\n"
 	"    function playAnimation(anim) {\n"
@@ -16625,11 +16626,11 @@ static const char prelude_source_57[] =
 	"        }\n"
 	"        return r;\n"
 	"      }\n"
-	"      getKeyframes() {\n"
+	"      getKeyframes() {\n";
+static const char prelude_source_58[] =
 	"        var a = this._cssAnim, cs, rule, out = [], i, j, k, rr, style, rawStyle, offs, prop, val, fromVal, toVal, eps, easing, defaultEasing, comp, kf, ranged, cssNames;\n"
 	"        if (a._cssKind === 1) {\n"
-	"          prop = camelOf(a._cssProp || '');\n";
-static const char prelude_source_58[] =
+	"          prop = camelOf(a._cssProp || '');\n"
 	"          if (a._cssFrom === null && a._serial !== 0 && typeof native.cssTransitionEndpoints === 'function') {\n"
 	"            eps = native.cssTransitionEndpoints(a._cssTarget, a._cssPseudo, a._serial);\n"
 	"            if (eps && eps.length === 2) { a._cssFrom = eps[0]; a._cssTo = eps[1]; }\n"
@@ -16949,12 +16950,12 @@ static const char prelude_source_58[] =
 	"      }\n"
 	"      return anim._cssTimeline;\n"
 	"    }\n"
-	"    // animation.rangeStart and rangeEnd: 'normal' or {rangeName, offset}.  A CSS animation's are read from its clock, and a\n"
+	"    // animation.rangeStart and rangeEnd: 'normal' or {rangeName, offset}.  A CSS animation's are read from its clock, and a\n";
+static const char prelude_source_59[] =
 	"    // write goes there, which the style then no longer changes.\n"
 	"    function rangeDefine(proto) {\n"
 	"      function brand(anim) {\n"
-	"        if (anim === null || typeof anim !== 'object' || anim._cssKind === undefined) throw new SAFE_TYPE_ERROR('not an Animation');\n";
-static const char prelude_source_59[] =
+	"        if (anim === null || typeof anim !== 'object' || anim._cssKind === undefined) throw new SAFE_TYPE_ERROR('not an Animation');\n"
 	"        return anim;\n"
 	"      }\n"
 	"      function read(anim, end) {\n"
@@ -17298,14 +17299,14 @@ static const char prelude_source_59[] =
 	"      self._cssState = 'paused';\n"
 	"      self._cssStartTime = null;\n"
 	"      cssScheduleReady(self);\n"
-	"      cssAnimControlled(self, 'paused', cssAnimLive(self));\n"
+	"      cssAnimControlled(self, 'paused', cssAnimLive(self));\n";
+static const char prelude_source_60[] =
 	"    }\n"
 	"    function cssAnimPlay(self) {\n"
 	"      var wasEnded, r;\n"
 	"      cssAnimToldRun();\n"
 	"      cssAnimSyncIfNeeded(self);\n"
-	"      if (self._cssState === 'running' && !self._cssPending) return;\n";
-static const char prelude_source_60[] =
+	"      if (self._cssState === 'running' && !self._cssPending) return;\n"
 	"      wasEnded = self._cssState === 'finished' || self._cssState === 'idle';\n"
 	"      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 2, 0) : 0;\n"
 	"      if (r < 0) return;\n"
@@ -17645,10 +17646,10 @@ static const char prelude_source_60[] =
 	"        if (subtree ? NODE_CONTAINS(self, targetOf(a)) : targetOf(a) === self && effectPseudo(a) === null) out[out.length] = a;\n"
 	"      }\n"
 	"      return out;\n"
-	"    });\n"
-	"    // The animations whose target is in the tree of a document or shadow root (not in the shadow trees inside it).\n"
-	"    function animationsIn(root) {\n";
+	"    });\n";
 static const char prelude_source_61[] =
+	"    // The animations whose target is in the tree of a document or shadow root (not in the shadow trees inside it).\n"
+	"    function animationsIn(root) {\n"
 	"      var out = cssAnimationsList(root, true), pool = scriptPool(), i, a;\n"
 	"      for (i = 0; i < pool.length; i++) {\n"
 	"        a = pool[i];\n"
@@ -17930,9 +17931,9 @@ static const char prelude_source_61[] =
 	"      'flexShrink': 'flex-shrink', 'flex-shrink': 'flex-shrink',\n"
 	"      'order': 'order',\n"
 	"      'flexBasis': 'flex-basis', 'flex-basis': 'flex-basis',\n"
-	"      'gridTemplateColumns': 'grid-template-columns', 'gridTemplate-columns': 'grid-template-columns', 'grid-templateColumns': 'grid-template-columns', 'grid-template-columns': 'grid-template-columns',\n"
-	"      'gridTemplateRows': 'grid-template-rows', 'gridTemplate-rows': 'grid-template-rows', 'grid-templateRows': 'grid-template-rows', 'grid-template-rows': 'grid-template-rows',\n";
+	"      'gridTemplateColumns': 'grid-template-columns', 'gridTemplate-columns': 'grid-template-columns', 'grid-templateColumns': 'grid-template-columns', 'grid-template-columns': 'grid-template-columns',\n";
 static const char prelude_source_62[] =
+	"      'gridTemplateRows': 'grid-template-rows', 'gridTemplate-rows': 'grid-template-rows', 'grid-templateRows': 'grid-template-rows', 'grid-template-rows': 'grid-template-rows',\n"
 	"      'backdropFilter': 'backdrop-filter', 'backdrop-filter': 'backdrop-filter',\n"
 	"      'backgroundColor': 'background-color', 'background-color': 'background-color',\n"
 	"      'color': 'color',\n"

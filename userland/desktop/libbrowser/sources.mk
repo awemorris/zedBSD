@@ -149,6 +149,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
 	$(LIBBROWSER_DIR)/js/builtin_collection.c \
+	$(LIBBROWSER_DIR)/js/builtin_weakref.c \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
 	$(LIBBROWSER_DIR)/js/tool.c \
 	$(LIBBROWSER_DIR)/wasm/module.c \
@@ -509,9 +510,12 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-room.c \
+	$(LIBBROWSER_DIR)/storage/indexed-ledger.c \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
+	$(LIBBROWSER_DIR)/storage/indexed-session.c \
 	$(LIBBROWSER_DIR)/storage/indexed-door.c \
 	$(LIBBROWSER_DIR)/storage/indexed-read.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
@@ -780,7 +784,8 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-device.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-error.c \
-	$(LIBBROWSER_DIR)/bind/webgpu-pipeline.c
+	$(LIBBROWSER_DIR)/bind/webgpu-pipeline.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-encoder.c
 
 # The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
 # place of the list above.
