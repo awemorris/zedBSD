@@ -1772,6 +1772,7 @@ static void cascade_custom_name_put(struct cascade_custom_name *names, size_t ma
 static const struct css_custom *cascade_custom_name_find(const struct cascade_custom_name *names, size_t mask, const struct vm_string *atom);
 static size_t cascade_custom_name_place(const struct vm_string *atom, size_t mask);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
+static int cascade_custom_end(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct css_property_rule *rule, struct vm_string *name, const struct css_declaration *declaration, const struct css_token **tokens, size_t *count);
 static int cascade_registry_add(struct css_engine *engine);
 static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
 static int cascade_trees_make(struct css_engine *engine);
@@ -2129,6 +2130,7 @@ static void cascade_animation_flush(struct css_engine *engine, struct css_style 
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
+static int cascade_animation_table_channel(int group);
 static void cascade_offset_path_add(struct css_engine *engine, const struct css_offset_path *under, struct css_style *value);
 static int cascade_offset_path_mix(struct css_intern *intern, struct css_calc_holder *holder, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
 static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
@@ -7233,6 +7235,8 @@ cascade_text_target_own(
 	target->text_underline_offset = style->text_underline_offset;
 	target->tab_size = style->tab_size;
 	target->font_stretch = style->font_stretch;
+	target->font_adjust_metric = style->font_adjust_metric;
+	target->font_adjust = style->font_adjust;
 	target->border_spacing[0] = style->border_spacing[0];
 	target->border_spacing[1] = style->border_spacing[1];
 	target->caret_color = style->caret_color;
@@ -7269,6 +7273,10 @@ cascade_text_target(
 		break;
 	case CSS_PROP_FONT_STRETCH:
 		style->text_target.font_stretch = from->font_stretch;
+		break;
+	case CSS_PROP_FONT_SIZE_ADJUST:
+		style->text_target.font_adjust_metric = from->font_adjust_metric;
+		style->text_target.font_adjust = from->font_adjust;
 		break;
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
@@ -32480,6 +32488,12 @@ static const struct {
 	{ CSS_PROP_COLUMN_COUNT, "column-count" },
 	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
 	{ CSS_PROP_CLIP, "clip" },
+	{ CSS_PROP_BORDER_IMAGE_SLICE, "border-image-slice" },
+	{ CSS_PROP_BORDER_IMAGE_WIDTH, "border-image-width" },
+	{ CSS_PROP_BORDER_IMAGE_OUTSET, "border-image-outset" },
+	{ CSS_PROP_FONT_SIZE_ADJUST, "font-size-adjust" },
+	{ CSS_PROP_CONTAIN_INTRINSIC_WIDTH, "contain-intrinsic-width" },
+	{ CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, "contain-intrinsic-height" },
 	{ CSS_PROP_COLUMN_WIDTH, "column-width" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_X, "border-top-left-radius" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_Y, "border-top-left-radius" },
@@ -32899,6 +32913,33 @@ cascade_animation_group(
 	default:
 		return property;
 	}
+}
+
+/* The motions' channel of a group of keyframe properties the motions' table mixes. */
+static int
+cascade_animation_table_channel(
+	int group)
+{
+	const char *name;
+	int channel;
+
+	name = "rotate";
+	if (group == CSS_PROP_BORDER_IMAGE_SLICE)
+		name = "border-image-slice";
+	if (group == CSS_PROP_BORDER_IMAGE_WIDTH)
+		name = "border-image-width";
+	if (group == CSS_PROP_BORDER_IMAGE_OUTSET)
+		name = "border-image-outset";
+	if (group == CSS_PROP_FONT_SIZE_ADJUST)
+		name = "font-size-adjust";
+	if (group == CSS_PROP_CONTAIN_INTRINSIC_WIDTH)
+		name = "contain-intrinsic-width";
+	if (group == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT)
+		name = "contain-intrinsic-height";
+
+	/* The table knows it by that name. */
+	channel = css_motion_channel(name);
+	return channel;
 }
 
 /* Applies one keyframe declaration, resolving revert to the user-agent origin and revert-layer to the underlying style. */
@@ -33417,8 +33458,15 @@ cascade_animation_compose(
 		    cascade_color_resolved(value->outline_color, value));
 		return;
 	case CSS_PROP_ROTATE_X:
-		/* The motions' table composes it: angles about one axis add, rotations about two multiply. */
-		channel = css_motion_channel("rotate");
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+		/*
+		 * The motions' table composes them: rotate's angles about one axis add and rotations about two multiply, a border
+		 * image's sides add, and the ratios of font-size-adjust of one measure.
+		 */
+		channel = cascade_animation_table_channel(group);
 		(void)cascade_motion_style_compose(engine, channel, 0, under, value);
 		return;
 	case CSS_PROP_CLIP_PATH:
@@ -33820,6 +33868,7 @@ cascade_animation_shape(
 
 	/* The mixed shape borrows its parts from the room. */
 	memset(&room, 0, sizeof(room));
+	room.zoom = engine->work.zoom_eff;
 	error = css_shape_mix(&engine->home->calc_holder, a, b, share, add, &shape, &room);
 	if (error != 0) {
 		css_shape_room_free(&room);
@@ -33832,7 +33881,7 @@ cascade_animation_shape(
 	if (room.points != NULL)
 		shape.points = cascade_keep(engine, room.points, a->point_count * sizeof(*room.points));
 	if (room.commands != NULL)
-		shape.commands = cascade_keep(engine, room.commands, a->command_count * sizeof(*room.commands));
+		shape.commands = cascade_keep(engine, room.commands, shape.command_count * sizeof(*room.commands));
 	kept = NULL;
 	if ((room.path_data == NULL || shape.path_data != NULL) && (room.points == NULL || shape.points != NULL) &&
 	    (room.commands == NULL || shape.commands != NULL))
@@ -34071,8 +34120,14 @@ cascade_animation_mix(
 		memcpy(style->clip_edges, edges, sizeof(style->clip_edges));
 		return 1;
 	case CSS_PROP_ROTATE_X:
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		/* The motions' table mixes it (the caller holds the engine's lock). */
-		channel = css_motion_channel("rotate");
+		channel = cascade_animation_table_channel(group);
 		smooth = css_motion_style_mixable(channel, from, to);
 		if (!smooth)
 			return 0;
@@ -35378,8 +35433,62 @@ cascade_mixed_token(
 }
 
 /*
+ * Gives the tokens an end of a registered custom property's mix has: the element's own value for an end without a keyframe (a
+ * declaration NULL), the keyframe's own tokens, or the value a CSS-wide keyword stands for (initial: the registration's initial
+ * value; inherit: the parent's computed value; unset: the parent's when the property is inherited, else the initial value).  A
+ * property with no such value has the initial one.  Returns 0 when there is no value at all.
+ */
+static int
+cascade_custom_end(
+	struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_style *parent,
+	const struct css_property_rule *rule,
+	struct vm_string *name,
+	const struct css_declaration *declaration,
+	const struct css_token **tokens,
+	size_t *count)
+{
+	const struct css_custom *node;
+	int keyword;
+
+	/* An end without a keyframe is the element's own value. */
+	node = NULL;
+	if (declaration == NULL) {
+		node = cascade_custom_first(engine, style->custom, name);
+	} else {
+		/* A keyframe's value is taken as written, unless it is a keyword. */
+		keyword = cascade_custom_keyword(declaration->raw, declaration->raw_count);
+		if (keyword == 0) {
+			*tokens = declaration->raw;
+			*count = declaration->raw_count;
+			return 1;
+		}
+
+		/* inherit, and unset of an inherited property, take the parent's computed value. */
+		if (parent != NULL && (keyword == 2 || (keyword == 3 && rule->inherits)))
+			node = cascade_custom_first(engine, parent->custom, name);
+	}
+
+	/* Without such a value, the property has the registration's initial one. */
+	if (node == NULL || node->invalid) {
+		if (rule->initial == NULL || rule->initial_count == 0)
+			return 0;
+		*tokens = rule->initial;
+		*count = rule->initial_count;
+		return 1;
+	}
+
+	/* Succeeded: the node's tokens. */
+	*tokens = node->tokens;
+	*count = node->count;
+	return 1;
+}
+
+/*
  * Mixes two values of a registered custom property at a share (a value NULL is the element's own, the one its list had before the
- * animations), into the declaration of the place given (anim_mixed); 0 when the syntax or the values do not mix.  The mixed numbers
+ * animations; cascade_custom_end gives each end's tokens, and currentcolor is the style's color), into the declaration of the
+ * place given (anim_mixed); 0 when the syntax or the values do not mix.  The mixed numbers
  * are rounded (lengths to 1/64 pixel, other numbers to 1/1000), so that an animation that runs on gives no more than so many values:
  * each is kept as a custom property node for as long as the engine lives.
  */
@@ -35387,6 +35496,7 @@ static int
 cascade_custom_mix(
 	struct css_engine *engine,
 	const struct css_style *style,
+	const struct css_style *parent,
 	const struct css_property_rule *rule,
 	struct vm_string *name,
 	const struct css_declaration *from,
@@ -35394,7 +35504,6 @@ cascade_custom_mix(
 	float share,
 	int slot)
 {
-	const struct css_custom *own;
 	const struct css_token *ends[2];
 	struct css_token computed[2][CSS_CUSTOM_COMPUTED_TOKENS];
 	struct css_custom_metrics metrics;
@@ -35410,6 +35519,7 @@ cascade_custom_mix(
 	int percents[2];
 	int end;
 	int type;
+	int found;
 	size_t count;
 
 	/* Only color and numeric/unit syntaxes support interpolation; discrete syntaxes fall back to keyframe flip. */
@@ -35417,24 +35527,10 @@ cascade_custom_mix(
 		return 0;
 
 	/* The two values, the element's own for an end without a keyframe. */
-	own = cascade_custom_first(engine, style->custom, name);
-	ends[0] = from != NULL ? from->raw : NULL;
-	counts[0] = from != NULL ? from->raw_count : 0;
-	ends[1] = to != NULL ? to->raw : NULL;
-	counts[1] = to != NULL ? to->raw_count : 0;
 	for (end = 0; end < 2; end++) {
-		if ((end == 0 ? from : to) != NULL)
-			continue;
-		if (own == NULL || own->invalid) {
-			if (rule->initial != NULL && rule->initial_count != 0) {
-				ends[end] = rule->initial;
-				counts[end] = rule->initial_count;
-				continue;
-			}
+		found = cascade_custom_end(engine, style, parent, rule, name, end == 0 ? from : to, &ends[end], &counts[end]);
+		if (!found)
 			return 0;
-		}
-		ends[end] = own->tokens;
-		counts[end] = own->count;
 	}
 
 	/* Prepares output pointers without modifying the slot until mixing is guaranteed to succeed. */
@@ -35445,8 +35541,10 @@ cascade_custom_mix(
 	/* A color: rgb(r, g, b), or rgba() with its alpha. */
 	if (rule->syntax == CSS_SYNTAX_COLOR) {
 		for (end = 0; end < 2; end++) {
-			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0 || colors[end] == CSS_CURRENT_COLOR)
+			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0)
 				return 0;
+			if (colors[end] == CSS_CURRENT_COLOR)
+				colors[end] = style->color;
 		}
 		memset(out, 0, sizeof(*out));
 		out->property = CSS_PROP_CUSTOM;
@@ -35528,6 +35626,7 @@ static void
 cascade_animation_customs(
 	struct css_engine *engine,
 	const struct css_style *style,
+	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
 	const struct css_animation *animation,
 	float progress)
@@ -35633,7 +35732,7 @@ cascade_animation_customs(
 				registered = cascade_registration_find(engine, declaration->custom_name);
 			mixed = 0;
 			if (registered != NULL)
-				mixed = cascade_custom_mix(engine, style, registered, declaration->custom_name, from_decl, to_decl, share, slot);
+				mixed = cascade_custom_mix(engine, style, parent, registered, declaration->custom_name, from_decl, to_decl, share, slot);
 			if (mixed) {
 				if (slot == engine->work.anim_custom_count)
 					engine->work.anim_custom_count++;
@@ -36240,16 +36339,11 @@ cascade_animation(
 		got[index] = cascade_animation_one(engine, element, pseudo, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
 	}
 
-	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
-	if (!engine->work.anim_custom_again && !engine->work.visited_pass) {
-		for (index = 0; index < total; index++) {
-			if (!got[index])
-				continue;
-			cascade_animation_customs(engine, style, given[index], &animations[index], progress[index]);
-		}
-	}
-
-	/* The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with. */
+	/*
+	 * The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with.
+	 * Between the two, the custom properties they show are noted, which the cascade is computed again with (not in the pass of a
+	 * link's visited color, which keeps the ordinary ones).
+	 */
 	others = NULL;
 	failed = 0;
 	for (pass = 0; !failed && pass < 2; pass++) {
@@ -36263,6 +36357,15 @@ cascade_animation(
 				break;
 			}
 			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, &anim_layers, progress[index], pass == 0);
+		}
+
+		/* The custom properties, once the color is the one the animations end with. */
+		if (pass != 0 || engine->work.anim_custom_again || engine->work.visited_pass)
+			continue;
+		for (index = 0; index < total; index++) {
+			if (!got[index])
+				continue;
+			cascade_animation_customs(engine, style, parent, given[index], &animations[index], progress[index]);
 		}
 	}
 	free(others);
@@ -37900,6 +38003,24 @@ css_mask_layer_count(
 	if (style->mask_more == NULL)
 		return 1;
 	return style->mask_more->count[CSS_MASK_LIST_IMAGE];
+}
+
+/*
+ * Gives the lists of the layers of a style's mask: of a style without lists, one entry of each, of its own fields.
+ */
+void
+css_mask_lists(
+	const struct css_style *style,
+	struct css_mask_more *out)
+{
+	/* The lists the style keeps. */
+	if (style->mask_more != NULL) {
+		memcpy(out, style->mask_more, sizeof(*out));
+		return;
+	}
+
+	/* One layer of the style's own fields. */
+	cascade_mask_fields(style, out);
 }
 
 /*

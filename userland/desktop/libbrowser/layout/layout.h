@@ -2552,6 +2552,8 @@ int layout_floats_return(struct layout_tree *tree, const struct layout_box *box)
 struct layout_shape;
 int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, layout_unit container_width, struct layout_shape **shape);
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
+/* clip: rect() (hit.c): the rectangle of the page it cuts a positioned box's painting to; 0 when it does not. */
+int layout_clip_rect(const struct layout_box *box, struct layout_rect *out);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
 /*

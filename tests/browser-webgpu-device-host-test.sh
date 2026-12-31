@@ -32,9 +32,14 @@ WRAP
 
 # The parts under test, one a line.
 parts="
+$directory/webgpu/binder.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
+$directory/webgpu/compute-pass.c
+$directory/webgpu/compute-pipeline.c
+$directory/webgpu/layout-default.c
+$directory/webgpu/stage.c
 $directory/webgpu/dispatch.c
 $directory/webgpu/stream.c
 $directory/webgpu/format.c
@@ -42,6 +47,8 @@ $directory/webgpu/layout-object.c
 $directory/webgpu/layout-shape.c
 $directory/webgpu/module.c
 $directory/webgpu/module-needs.c
+$directory/webgpu/group.c
+$directory/webgpu/group-uses.c
 $directory/webgpu/object.c
 $directory/webgpu/device.c
 $directory/webgpu/error.c
@@ -54,6 +61,9 @@ $directory/webgpu/texture-object.c
 $directory/webgpu/sampler.c
 $directory/webgpu/encoder.c
 $directory/webgpu/copy-buffer.c
+$directory/webgpu/copy-query.c
+$directory/webgpu/copy-texture.c
+$directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
 $directory/base/vector.c
 $directory/base/hash.c
@@ -99,6 +109,28 @@ $directory/wgsl/uniform.c
 $directory/wgsl/uniform-expression.c
 $directory/wgsl/uniform-statement.c
 $directory/wgsl/uniform-join.c
+$directory/wgsl/emit.c
+$directory/wgsl/emit-type.c
+$directory/wgsl/emit-stage.c
+$directory/wgsl/emit-expression.c
+$directory/wgsl/emit-operator.c
+$directory/wgsl/override.c
+$directory/wgsl/emit-builtin.c
+$directory/wgsl/emit-pack.c
+$directory/wgsl/emit-convert.c
+$directory/wgsl/emit-effect.c
+$directory/wgsl/emit-statement.c
+$directory/wgsl/emit-call.c
+$directory/wgsl/emit-flow.c
+$directory/wgsl/emit-path.c
+$directory/wgsl/emit-memory.c
+$directory/wgsl/emit-resource.c
+$directory/wgsl/emit-sync.c
+$directory/wgsl/emit-sample.c
+$directory/wgsl/emit-texel.c
+$directory/wgsl/emit-binding.c
+userland/desktop/libglesv2/glsl/module.c
+userland/desktop/libglesv2/glsl/arena.c
 $directory/base/buffer.c
 $directory/base/utf.c
 $directory/base/job.c
@@ -119,7 +151,11 @@ tests/browser-webgpu-layout-cases.c
 tests/browser-webgpu-texture-cases.c
 tests/browser-webgpu-encoder-cases.c
 tests/browser-webgpu-module-cases.c
+tests/browser-webgpu-pipeline-cases.c
+tests/browser-webgpu-compute-cases.c
 userland/tests/browser-threads/threads-posix.c
+tests/browser-webgpu-copy-cases.c
+tests/browser-webgpu-group-cases.c
 "
 
 objects=""

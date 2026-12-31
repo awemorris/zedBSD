@@ -157,9 +157,13 @@ webgl_delete_shader(
 	if (begun != 0)
 		return;
 
-	/* One of this context's shaders; a second delete does nothing. */
+	/* A second delete does nothing, nor one of a shader of a context that went. */
+	if (object->deleted)
+		return;
+
+	/* One of this context's shaders. */
 	mine = program_object_of(context, object, WEBGL_SHADER, "deleteShader");
-	if (!mine || object->deleted)
+	if (!mine)
 		return;
 
 	/* OpenGL ES keeps the name while a program has it. */
@@ -469,9 +473,13 @@ webgl_delete_program(
 	if (begun != 0)
 		return;
 
-	/* One of this context's programs; a second delete does nothing. */
+	/* A second delete does nothing, nor one of a program of a context that went. */
+	if (object->deleted)
+		return;
+
+	/* One of this context's programs. */
 	mine = program_object_of(context, object, WEBGL_PROGRAM, "deleteProgram");
-	if (!mine || object->deleted)
+	if (!mine)
 		return;
 
 	/* In use: it goes when it is left. */

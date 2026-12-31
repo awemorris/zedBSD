@@ -58,5 +58,9 @@ void test_texture_cases(void);
 void test_encoder_cases(void);
 void test_module_cases(void);
 void test_module_threads(void);
+void test_copy_cases(void);
+void test_group_cases(void);
+void test_pipeline_cases(void);
+void test_compute_cases(void);
 
 #endif

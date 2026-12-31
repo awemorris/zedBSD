@@ -36,6 +36,9 @@ static void webgpu_dispatch_view(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_sampler(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_query_set(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_query_set_destroy(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_group_layout(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_pipeline_layout(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_group(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_encoder(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_encoder_finish(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_copy_buffer(struct webgpu_session *session, void *command);
@@ -46,6 +49,20 @@ static void webgpu_dispatch_debug_marker(struct webgpu_session *session, void *c
 static void webgpu_dispatch_submit(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_module(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_module_info(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_copy_buffer_to_texture(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_copy_texture_to_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_copy_texture(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_resolve_queries(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_write_texture(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_pipeline(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_pipeline_group_layout(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_pass(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_set_pipeline(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_set_group(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_set_immediates(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_dispatch(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_dispatch_indirect(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_end(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -73,6 +90,9 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_sampler), webgpu_dispatch_sampler, -1, 0},
 	{sizeof(struct webgpu_command_query_set), webgpu_dispatch_query_set, -1, 0},
 	{sizeof(struct webgpu_command_query_set_destroy), webgpu_dispatch_query_set_destroy, -1, 0},
+	{sizeof(struct webgpu_command_group_layout), webgpu_dispatch_group_layout, -1, 0},
+	{sizeof(struct webgpu_command_pipeline_layout), webgpu_dispatch_pipeline_layout, -1, 0},
+	{sizeof(struct webgpu_command_group), webgpu_dispatch_group, -1, 0},
 	{sizeof(struct webgpu_command_encoder), webgpu_dispatch_encoder, -1, 0},
 	{sizeof(struct webgpu_command_finish), webgpu_dispatch_encoder_finish, -1, 0},
 	{sizeof(struct webgpu_command_copy_buffer), webgpu_dispatch_copy_buffer, -1, 0},
@@ -82,7 +102,22 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_debug), webgpu_dispatch_debug_marker, -1, 0},
 	{sizeof(struct webgpu_command_submit), webgpu_dispatch_submit, -1, 1},
 	{sizeof(struct webgpu_command_module), webgpu_dispatch_module, (int)offsetof(struct webgpu_command_module, source), 0},
-	{sizeof(struct webgpu_command_module_info), webgpu_dispatch_module_info, -1, 1}
+	{sizeof(struct webgpu_command_module_info), webgpu_dispatch_module_info, -1, 1},
+	{sizeof(struct webgpu_command_copy_texel), webgpu_dispatch_copy_buffer_to_texture, -1, 0},
+	{sizeof(struct webgpu_command_copy_texel), webgpu_dispatch_copy_texture_to_buffer, -1, 0},
+	{sizeof(struct webgpu_command_copy_texture), webgpu_dispatch_copy_texture, -1, 0},
+	{sizeof(struct webgpu_command_resolve), webgpu_dispatch_resolve_queries, -1, 0},
+	{sizeof(struct webgpu_command_write_texture), webgpu_dispatch_write_texture, (int)offsetof(struct webgpu_command_write_texture, data), 0},
+	{sizeof(struct webgpu_command_compute_pipeline), webgpu_dispatch_compute_pipeline, -1, 0},
+	{sizeof(struct webgpu_command_compute_pipeline), webgpu_dispatch_compute_pipeline, -1, 1},
+	{sizeof(struct webgpu_command_pipeline_group_layout), webgpu_dispatch_pipeline_group_layout, -1, 0},
+	{sizeof(struct webgpu_command_compute_pass), webgpu_dispatch_compute_pass, -1, 0},
+	{sizeof(struct webgpu_command_compute_pipeline_set), webgpu_dispatch_compute_set_pipeline, -1, 0},
+	{sizeof(struct webgpu_command_compute_group), webgpu_dispatch_compute_set_group, -1, 0},
+	{sizeof(struct webgpu_command_compute_immediates), webgpu_dispatch_compute_set_immediates, -1, 0},
+	{sizeof(struct webgpu_command_dispatch), webgpu_dispatch_dispatch, -1, 0},
+	{sizeof(struct webgpu_command_dispatch_indirect), webgpu_dispatch_dispatch_indirect, -1, 0},
+	{sizeof(struct webgpu_command_compute_end), webgpu_dispatch_compute_end, -1, 0}
 };
 
 /*
@@ -482,6 +517,51 @@ webgpu_dispatch_query_set_destroy(
 	webgpu_query_set_destroy(destroy->query_set);
 }
 
+/* createBindGroupLayout. */
+static void
+webgpu_dispatch_group_layout(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_group_layout *create;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device checks the entries and makes the layout. */
+	create = command;
+	webgpu_group_layout_create(create->device, create->layout, &create->descriptor);
+}
+
+/* createPipelineLayout. */
+static void
+webgpu_dispatch_pipeline_layout(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_pipeline_layout *create;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device checks the group layouts and makes the pipeline layout. */
+	create = command;
+	webgpu_pipeline_layout_create(create->device, create->layout, &create->descriptor);
+}
+
+/* createBindGroup. */
+static void
+webgpu_dispatch_group(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_group *create;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device checks each resource against its layout entry and makes the group. */
+	create = command;
+	webgpu_group_create(create->device, create->group, create->layout, create->values, create->count, create->label);
+}
+
 /* Makes a command encoder. */
 static void
 webgpu_dispatch_encoder(
@@ -635,6 +715,217 @@ webgpu_dispatch_module_info(
 	/* The device layer answers the promise. */
 	info = command;
 	webgpu_module_info(info->module, info->promise);
+}
+
+/* Records a copy from a buffer to a texture. */
+static void
+webgpu_dispatch_copy_buffer_to_texture(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_copy_texel *copy;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	copy = command;
+	webgpu_encoder_copy_buffer_to_texture(copy->encoder, &copy->buffer, &copy->texture, &copy->size);
+}
+
+/* Records a copy from a texture to a buffer. */
+static void
+webgpu_dispatch_copy_texture_to_buffer(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_copy_texel *copy;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	copy = command;
+	webgpu_encoder_copy_texture_to_buffer(copy->encoder, &copy->texture, &copy->buffer, &copy->size);
+}
+
+/* Records a copy between textures. */
+static void
+webgpu_dispatch_copy_texture(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_copy_texture *copy;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	copy = command;
+	webgpu_encoder_copy_texture(copy->encoder, &copy->source, &copy->target, &copy->size);
+}
+
+/* Records a resolve of queries. */
+static void
+webgpu_dispatch_resolve_queries(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_resolve *resolve;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder checks and records it. */
+	resolve = command;
+	webgpu_encoder_resolve_queries(resolve->encoder, resolve->query_set, resolve->first, resolve->count, resolve->target, resolve->offset);
+}
+
+/* Writes into a texture in the order of the queue. */
+static void
+webgpu_dispatch_write_texture(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_write_texture *write;
+
+	UNUSED_PARAMETER(session);
+
+	/* The data is the block, and the write has its size. */
+	write = command;
+	write->write.bytes = write->data.size;
+	webgpu_queue_write_texture(write->device, &write->write, write->data.bytes);
+}
+
+/* Makes a compute pipeline. */
+static void
+webgpu_dispatch_compute_pipeline(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_pipeline *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer checks and makes it. */
+	make = command;
+	webgpu_compute_pipeline_create(make->device, make->pipeline, make->layout, &make->stage, make->label, make->promise);
+}
+
+/* Answers getBindGroupLayout. */
+static void
+webgpu_dispatch_pipeline_group_layout(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_pipeline_group_layout *get;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer fills the handle. */
+	get = command;
+	webgpu_pipeline_group_layout(get->pipeline, get->index, get->layout);
+}
+
+/* Begins a compute pass. */
+static void
+webgpu_dispatch_compute_pass(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_pass *begin;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes a pass of the encoder. */
+	begin = command;
+	webgpu_compute_pass_begin(begin->encoder, begin->pass, begin->label, begin->timestamps);
+}
+
+/* Sets the pipeline of a compute pass. */
+static void
+webgpu_dispatch_compute_set_pipeline(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_pipeline_set *set;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass checks it. */
+	set = command;
+	webgpu_compute_pass_set_pipeline(set->pass, set->pipeline);
+}
+
+/* Sets a bind group of a compute pass. */
+static void
+webgpu_dispatch_compute_set_group(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_group *set;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass keeps it in the list of its encoder. */
+	set = command;
+	webgpu_binder_set(&set->pass->binder, &set->pass->recorder, &set->pass->encoder->steps, set->index, set->group, set->offsets, set->count);
+}
+
+/* Sets immediate data of a compute pass. */
+static void
+webgpu_dispatch_compute_set_immediates(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_immediates *set;
+
+	UNUSED_PARAMETER(session);
+
+	/* Only the range is checked. */
+	set = command;
+	webgpu_binder_immediates(&set->pass->recorder, set->offset, set->size);
+}
+
+/* Records a dispatch. */
+static void
+webgpu_dispatch_dispatch(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_dispatch *run;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass checks and records it. */
+	run = command;
+	webgpu_compute_pass_dispatch(run->pass, run->count[0], run->count[1], run->count[2]);
+}
+
+/* Records a dispatch whose counts are in a buffer. */
+static void
+webgpu_dispatch_dispatch_indirect(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_dispatch_indirect *run;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass checks and records it. */
+	run = command;
+	webgpu_compute_pass_dispatch_indirect(run->pass, run->buffer, run->offset);
+}
+
+/* Ends a compute pass. */
+static void
+webgpu_dispatch_compute_end(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_end *end;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder is unlocked. */
+	end = command;
+	webgpu_compute_pass_end(end->pass);
 }
 
 /* Frees the block of a command, if its operation has one. */

@@ -67,6 +67,9 @@ int css_intern_offset_path(struct css_intern *table, const struct css_offset_pat
 /* Finds or adds a NUL-terminated path() data string of length bytes (excluding NUL). */
 int css_intern_offset_data(struct css_intern *table, const char *data, size_t length, const char **kept);
 
+/* Finds or adds the lists of a mask's layers (their images stay the caller's pointers). */
+int css_intern_mask_layers(struct css_intern *table, const struct css_mask_more *more, const struct css_mask_more **kept);
+
 /* Finds or adds the line names of a template's tracks. */
 int css_intern_name_lines(struct css_intern *table, const struct css_name_lines *names, const struct css_name_lines **kept);
 
@@ -75,6 +78,9 @@ int css_intern_name_lines(struct css_intern *table, const struct css_name_lines 
  * points at the table's copies of them.  Returns 0, or ENOMEM (*kept is then NULL).
  */
 int css_intern_shape(struct css_intern *table, const struct css_shape *shape, const struct css_shape **kept);
+
+/* Finds or adds a whole border image (its image, gradient and image-set stay the caller's pointers). */
+int css_intern_border_image(struct css_intern *table, const struct css_border_image *image, const struct css_border_image **kept);
 
 /* The sweep: every value starts unmarked, the owners mark theirs, and the unmarked are freed (returns how many). */
 void css_intern_mark_begin(struct css_intern *table);

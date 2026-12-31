@@ -1054,7 +1054,45 @@ hit_inside(
 	return layout_round_holds(box->x, box->y, width, height, radius, x, y);
 }
 
-/* Tells whether a point is outside the shape a box's clip-path clips its painting to (nothing of the box or inside it is hit there). */
+/*
+ * Finds the rectangle the clip: rect() of a positioned box cuts its painting
+ * to, which the painting clips to and a point is looked for in: the edges are
+ * from the border box's top left, an auto edge being the box's own.  Reports
+ * 0 when it cuts nothing.
+ * https://drafts.fxtf.org/css-masking-1/#clip-property
+ */
+int
+layout_clip_rect(
+	const struct layout_box *box,
+	struct layout_rect *out)
+{
+	layout_unit edge[4];
+	int side;
+
+	/* It applies to a box out of the flow alone. */
+	if (!box->style->clip_rect || (box->style->position != CSS_POSITION_ABSOLUTE && box->style->position != CSS_POSITION_FIXED))
+		return 0;
+
+	/* The edges. */
+	for (side = 0; side < 4; side++) {
+		edge[side] = 0;
+		if (box->style->clip_edges[side].unit == CSS_UNIT_PX)
+			edge[side] = layout_from_px(box->style->clip_edges[side].value);
+	}
+	if (box->style->clip_edges[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		edge[CSS_RIGHT] = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	if (box->style->clip_edges[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		edge[CSS_BOTTOM] = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* The rectangle between them; edges past one another leave nothing. */
+	out->x = box->x + edge[CSS_LEFT];
+	out->y = box->y + edge[CSS_TOP];
+	out->width = edge[CSS_RIGHT] > edge[CSS_LEFT] ? edge[CSS_RIGHT] - edge[CSS_LEFT] : 0;
+	out->height = edge[CSS_BOTTOM] > edge[CSS_TOP] ? edge[CSS_BOTTOM] - edge[CSS_TOP] : 0;
+	return 1;
+}
+
+/* Tells whether a point is outside what a box's clip: rect() or clip-path clips its painting to (nothing of the box or inside it is hit there). */
 static int
 hit_clip_path_out(
 	const struct layout_tree *tree,
@@ -1063,10 +1101,21 @@ hit_clip_path_out(
 	layout_unit y)
 {
 	struct layout_clip_shape shape;
+	struct layout_rect rect;
+	int cut;
+
+	/* clip: rect() cuts in place of the clip-path, as in the painting. */
+	cut = layout_clip_rect(box, &rect);
+	if (cut)
+		return x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height;
 
 	/* Most boxes have no clip-path. */
 	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
 		return 0;
+
+	/* An inline box's stands over its spans on the page. */
+	if (box->kind == LAYOUT_INLINE)
+		return layout_inline_clip_shape(tree, NULL, box, &shape) && hit_shape_out(&shape, 0, 0, x, y);
 
 	/* The shape's rectangle, as the painting clips to it, then its outline when it is more than that. */
 	if (!layout_clip_path_shape(tree, box, &shape))
@@ -2813,7 +2862,7 @@ hit_target(
 	return 0;
 }
 
-/* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting, and the clip-paths around it. */
+/* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting, and what the clip-paths and clip: rect()s around it leave. */
 static int
 hit_unclipped(
 	const struct layout_tree *tree,
@@ -2838,9 +2887,9 @@ hit_unclipped(
 			return 0;
 	}
 
-	/* A clip-path cuts all that is inside its box, wherever the layer's containing block is. */
+	/* A clip-path and a clip: rect() cut all that is inside their box, wherever the layer's containing block is. */
 	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
-		if (up->kind == LAYOUT_INLINE || (up->style->clip_url == NULL && up->style->clip_shape == NULL))
+		if (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect)
 			continue;
 		clip_x = x;
 		clip_y = y;

@@ -27,10 +27,15 @@
 
 #include "base/base.h"
 #include "webgpu/buffer.h"
+#include "webgpu/copy.h"
 #include "webgpu/device.h"
+#include "webgpu/layout-object.h"
 #include "webgpu/object.h"
 
 #include <stdint.h>
+
+struct webgpu_compute_pipeline;
+struct webgpu_group;
 
 /* Where an encoder, a pass or a bundle encoder is in its life. */
 enum webgpu_recorder_state {
@@ -54,7 +59,12 @@ struct webgpu_recorder {
 /* What one step of a list of commands does. */
 enum webgpu_step_kind {
 	WEBGPU_STEP_COPY_BUFFER,
-	WEBGPU_STEP_CLEAR_BUFFER
+	WEBGPU_STEP_CLEAR_BUFFER,
+	WEBGPU_STEP_COPY_BUFFER_TEXTURE,
+	WEBGPU_STEP_COPY_TEXTURE_BUFFER,
+	WEBGPU_STEP_COPY_TEXTURE,
+	WEBGPU_STEP_RESOLVE_QUERIES,
+	WEBGPU_STEP_DISPATCH
 };
 
 /*
@@ -73,6 +83,29 @@ struct webgpu_step {
 			struct webgpu_buffer *target;
 			uint64_t offset, size;
 		} clear;
+		struct {
+			struct webgpu_buffer_place buffer;
+			struct webgpu_texture_place texture;
+			struct webgpu_extent size;
+		} texel;			/* between a buffer and a texture, either way */
+		struct {
+			struct webgpu_texture_place source, target;
+			struct webgpu_extent size;
+		} textures;
+		struct {
+			struct webgpu_query_set *query_set;
+			struct webgpu_buffer *target;
+			uint64_t offset;
+			uint32_t first, count;
+		} resolve;
+		struct {
+			struct webgpu_compute_pipeline *pipeline;
+			struct webgpu_group *groups[WEBGPU_BIND_GROUPS_MOST];	/* NULL where the layout has none */
+			uint32_t offsets[WEBGPU_BIND_GROUPS_MOST];		/* where each group's dynamic offsets begin in the words */
+			uint32_t count[3];		/* of workgroups, when indirect is NULL */
+			struct webgpu_buffer *indirect;
+			uint64_t offset;		/* of the counts in indirect */
+		} dispatch;
 	} u;
 };
 

@@ -13601,7 +13601,10 @@ prelude_import_rewrite(
 	return vm_native_run(realm, bind_cssom_import_rewrite, args[0], args + 1, count - 1U, result);
 }
 
-/* setPopover(element, open, modal): whether the element is in the top layer, as a popover or as a modal dialog (the page is styled again). */
+/*
+ * setPopover(element, open, modal, source): whether the element is in the top layer, as a popover or as a modal dialog (the
+ * page is styled again); source is the element that showed a popover (its button or showPopover's source), if one did.
+ */
 static int
 prelude_set_popover(
 	struct vm_realm *realm,
@@ -13611,6 +13614,7 @@ prelude_set_popover(
 	vm_value *result)
 {
 	struct dom_node *node;
+	struct dom_node *source;
 	struct dom_element *element;
 	int open;
 	int order;
@@ -13633,6 +13637,17 @@ prelude_set_popover(
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
 		if (element->dialog_modal != 0)
 			node->document->modal_opened = 1;
+
+		/* The element that showed it, which Tab's order puts it after until it closes. */
+		source = NULL;
+		if (open)
+			source = bind_node_of(js_argument(args, count, 3));
+		element->popover_invoker = NULL;
+		if (source != NULL && source->type == DOM_ELEMENT) {
+			element->popover_invoker = (struct dom_element *)source;
+			dom_node_barrier(node, source);
+			node->document->popover_invoked = 1;
+		}
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 		if (open)
 			prelude_top_layer_reveal(node);
@@ -16682,6 +16697,8 @@ bind_install_prelude(
 		status = bind_typed_om_install(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_abort_install(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_custom_registry_install(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "keepCss", 2, prelude_keep_css, NULL, &function);
 	if (status == 0)
