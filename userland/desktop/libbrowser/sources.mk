@@ -274,6 +274,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/compute-pass.c \
 	$(LIBBROWSER_DIR)/webgpu/render-attachment.c \
 	$(LIBBROWSER_DIR)/webgpu/render-pass.c \
+	$(LIBBROWSER_DIR)/webgpu/draw.c \
+	$(LIBBROWSER_DIR)/webgpu/bundle.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
