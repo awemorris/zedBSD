@@ -119,6 +119,18 @@ check('a URL follows its parameters', address.search === '?b=3' && address.searc
 	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
 	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
 });
+var headers = new Headers({ a: '1' }), form = new FormData(), reader = new other.FileReader();
+form.append('k', 'v');
+check('another window reads Headers, a FormData and a FileReader', other.Headers.prototype.get.call(headers, 'a') === '1' &&
+	new other.Headers(headers).get('a') === '1' && other.FormData.prototype.get.call(form, 'k') === 'v' &&
+	getter(FileReader, 'readyState').call(reader) === 0);
+[['Headers', function () { Headers.prototype.get.call(Object.create(Headers.prototype), 'a'); }],
+ ['FormData', function () { FormData.prototype.append.call({}, 'a', 'b'); }],
+ ['FileReader', function () { getter(FileReader, 'result').call(Object.create(FileReader.prototype)); }],
+ ['FileReader read', function () { FileReader.prototype.readAsText.call({}, new Blob([])); }]].forEach(function (entry) {
+	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
+	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
+});
 var task = new TaskController();
 task.abort('done');
 check('a TaskController aborts its signal', task.signal.aborted && task.signal.reason === 'done' && task.signal instanceof TaskSignal);
@@ -252,10 +264,9 @@ check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('ma
 		XMLHttpRequest: '_state _method _url _blob _async _headers _status _statusText _body _textCache _textEncoding _responseCache _responseHeaders ' +
 			'_responseUrl _responseType _timeout _withCredentials _id _sent _timer _mime _headed _chunks _received _contentLength _lastBeat _told _upload ' +
 			'_uploadLength _uploadTold _uploadBeat',
-		FormData: '_entries', Headers: '_list _index _guard',
 		Request: '_url _blob _method _headers _body _used _stream _owned _cloned _abort _credentials _mode _cache _integrity _redirect _referrer _referrerPolicy _signal _keepalive',
 		Response: '_body _used _stream _owned _cloned _abort _live _status _statusText _headers _url _redirected _type',
-		Blob: '_bytes _type', File: '_bytes _type _name _modified _path', FileReader: '_state _result _error _run',
+		Blob: '_bytes _type', File: '_bytes _type _name _modified _path',
 		AnimationEvent: '_name _elapsed _pseudo', TransitionEvent: '_property _elapsed _pseudo', FormDataEvent: '_formData',
 		Animation: animation, ElementAnimate: animation, KeyframeEffect: '_target _keyframes _named _timing _composite _pseudo _anim',
 		DocumentTimeline: '_origin', Timeline: '_origin',
