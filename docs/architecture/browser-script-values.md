@@ -447,6 +447,13 @@ A `vm_value` in a file's variable or a long-lived structure uses
 the collector a function that visits them (`vm_root_add`, `vm_root_remove`).
 Take either off before the memory is freed.
 
+Such a function may be called at the end of every callback, for the young cells
+are copied then. One with very many slots may leave them out of a copy while
+none of them refers to a young cell. It then has to look at them again after
+each store into one, and also after each collection of all the cells, which may
+put a young object in a slot whose object was replaced
+(`bind_timers_trace` does so for the queue of the timers).
+
 ## Writing a field
 
 A store into a field of a cell or of a body that already exists tells the
