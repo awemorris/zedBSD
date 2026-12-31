@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks WebGPU's Vulkan code (libbrowser/webgpu/run*.c) on lavapipe with the
-# Khronos validation layer, whose messages have to be none.
+# Khronos validation layer and its synchronization checks, whose messages have to
+# be none.
 # With --tsan the same checks run under ThreadSanitizer, whose reports have to be none.
 # Last line: browser-webgpu-run-host-test: PASS, NOT RUN (no lavapipe or no layer) or FAIL.
 #   sh tests/browser-webgpu-run-host-test.sh [--tsan] [WORK_DIR]
@@ -49,6 +50,7 @@ tests/browser-webgpu-run-host-test.c
 tests/browser-webgpu-run-submit-cases.c
 tests/browser-webgpu-run-thread-cases.c
 tests/browser-webgpu-run-sets-cases.c
+tests/browser-webgpu-run-compute-cases.c
 $directory/webgpu/binder.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
@@ -188,7 +190,10 @@ VK_DRIVER_FILES=$icd
 VK_ICD_FILENAMES=$icd
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 VK_LAYER_REPORT_FLAGS=error,warn
-export VK_DRIVER_FILES VK_ICD_FILENAMES VK_INSTANCE_LAYERS VK_LAYER_REPORT_FLAGS
+# The accesses the barriers leave unordered too, which lavapipe would answer right all the same.
+VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+VK_LAYER_VALIDATE_SYNC=true
+export VK_DRIVER_FILES VK_ICD_FILENAMES VK_INSTANCE_LAYERS VK_LAYER_REPORT_FLAGS VK_LAYER_ENABLES VK_LAYER_VALIDATE_SYNC
 
 # The layer has to be watching: one mistake on purpose must be heard.
 timeout 600 "$work/test" --provoke > "$work/provoke.log" 2>&1 || {
