@@ -37,6 +37,7 @@ static const char *const projection_uris[] = {
 static int projection_tree(struct xml_projection *projection, const struct xml_document *model);
 static int projection_node(struct xml_projection *projection, struct dom_document *owner, const struct xml_node *source, struct dom_node **created);
 static int projection_element(struct xml_projection *projection, struct dom_document *owner, const struct xml_node *source, struct dom_node **created);
+static void projection_registry(struct dom_element *element, const struct dom_node *parent);
 static int projection_attributes(struct xml_projection *projection, struct dom_element *element, const struct xml_attribute *source);
 static int projection_string(struct xml_projection *projection, struct xml_units input, int atom, int optional, unsigned slot, struct vm_string **created);
 static int projection_namespace(const struct vm_string *uri);
@@ -152,6 +153,8 @@ projection_tree(
 		/* Protect the newly allocated record until its native parent owns the connected edge. */
 		projection->pending = node;
 		dom_append_child(parent, node);
+		if (node->type == DOM_ELEMENT)
+			projection_registry((struct dom_element *)node, parent);
 
 		/* Actual child edges descend into the complete newly linked native parent (or an HTML template's content fragment). */
 		if (source->first_child != NULL) {
@@ -182,6 +185,30 @@ projection_tree(
 
 	/* Succeeded: every real model record has exactly one corresponding native record. */
 	return 0;
+}
+
+/*
+ * Gives a copied element the custom element registry of the node it was put
+ * under, as the HTML parser does: an HTML element with the
+ * customelementregistry attribute has the null one.
+ */
+static void
+projection_registry(
+	struct dom_element *element,
+	const struct dom_node *parent)
+{
+	const struct vm_string *attribute;
+	int named;
+
+	/* Only an HTML element's attributes are looked at. */
+	named = 0;
+	if (element->ns == DOM_NS_HTML && element->attribute_count != 0U) {
+		attribute = dom_attribute_ascii(element, "customelementregistry");
+		named = attribute != NULL;
+	}
+
+	/* The registry of the place, unless the attribute names the null one. */
+	dom_registry_parsed(element, parent, named);
 }
 
 /* Copies one actual node while preserving its exact character kind and immutable PI target. */

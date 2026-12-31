@@ -19,7 +19,6 @@ static int registry_custom_registry(struct vm_realm *realm, vm_value this_value,
 static int registry_set_custom_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int registry_window_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int registry_has_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int registry_scoped_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int registry_initialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int registry_initialize_tree(struct dom_node *root, vm_value registry, struct wb_vector *found);
 static int registry_import_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -34,7 +33,6 @@ static const struct {
 	{ "setCustomRegistry", 2, registry_set_custom_registry },
 	{ "windowRegistry", 1, registry_window_registry },
 	{ "hasShadow", 1, registry_has_shadow },
-	{ "scopedRegistry", 0, registry_scoped_registry },
 	{ "registryInitialize", 2, registry_initialize },
 	{ "importNode", 4, registry_import_node }
 };
@@ -202,32 +200,6 @@ registry_has_shadow(
 	/* Reports whether it has one. */
 	element = (struct dom_element *)node;
 	if (element->shadow_root != NULL)
-		*result = VM_VALUE_TRUE;
-
-	/* Succeeded: the answer is in the result. */
-	return 0;
-}
-
-/* scopedRegistry(): whether scripts are shown the members of scoped registries (dom_registry_wanted). */
-static int
-registry_scoped_registry(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	int wanted;
-
-	UNUSED_PARAMETER(realm);
-	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* Reports what the environment asks for. */
-	wanted = dom_registry_wanted();
-	*result = VM_VALUE_FALSE;
-	if (wanted)
 		*result = VM_VALUE_TRUE;
 
 	/* Succeeded: the answer is in the result. */
