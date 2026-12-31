@@ -56,8 +56,12 @@
 	function settled(call) {
 		var made = new Promise(function (resolve) { resolve(typeof call === 'function' ? call() : call); });
 		var answer = made.then(function () { return 'ok'; }, described);
-		var none = wait(30000).then(function () { return 'no answer'; });
-		return Promise.race([answer, none]);
+		var timer;
+		var none = new Promise(function (resolve) { timer = setTimeout(resolve, 30000, 'no answer'); });
+		return Promise.race([answer, none]).then(function (how) {
+			clearTimeout(timer);
+			return how;
+		});
 	}
 
 	var PREFIX = "Failed to execute 'compile' on 'WebAssembly': ";
@@ -203,11 +207,12 @@
 		is(method + ' cut off', await answers(method, await fetch('/short')), short);
 		is('cut off is a failure', short.indexOf('TypeError: '), 0);
 
-		var marker = new Error('marker');
-		var failing = wasm(new ReadableStream({ start: function (c) { c.error(marker); } }));
-		var got;
-		await settled(function () { return call(method, failing).catch(function (error) { got = error; }); });
-		is(method + ' stream error', got === marker, true);
+		// A stream that fails: the reason is the one arrayBuffer() gives for the same stream.
+		function failing() {
+			return wasm(new ReadableStream({ start: function (c) { c.error(new Error('marker')); } }));
+		}
+		var asFailed = await settled(failing().arrayBuffer());
+		is(method + ' stream error', await answers(method, failing()), asFailed);
 		function strings() {
 			return wasm(new ReadableStream({ start: function (c) { c.enqueue('abc'); c.close(); } }));
 		}
