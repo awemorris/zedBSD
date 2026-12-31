@@ -16,6 +16,12 @@
  * and fires webglcontextrestored.  A lost device's context is never made
  * again.
  *
+ * A device lost is the doing of a page's work, or may be: its window is given
+ * no more contexts, its site none until a top-level page of the site is loaded
+ * again, and after a second loss none for the rest of the process (the sites
+ * of gpu/session.h, which the other GPU sessions share).  A context refused,
+ * or one that cannot be made, is told by webglcontextcreationerror.
+ *
  * The task's function is made with the context, so that noticing a loss makes
  * nothing in the heap and may come in the middle of a call.
  */
@@ -24,6 +30,7 @@
 
 #include "bind/canvas-offscreen.h"
 #include "bind/internal.h"
+#include "gpu/session.h"
 #include "js/js.h"
 
 #include <errno.h>
@@ -32,7 +39,7 @@ static int webgl_loss_task(struct vm_realm *realm, vm_value this_value, const vm
 static int webgl_loss_tell(struct bind_window *window, struct bind_webgl *webgl);
 static int webgl_restore_tell(struct bind_window *window, struct webgl_record *record);
 static void webgl_restore_start(struct webgl_record *record);
-static int webgl_event_fire(struct bind_window *window, struct bind_webgl *webgl, const char *type, int cancelable, int *canceled);
+static int webgl_event_fire(struct bind_window *window, struct dom_element *element, struct canvas_offscreen *offscreen, const char *type, int cancelable, const char *message, int *canceled);
 
 /*
  * Makes the function of the context's task of losses and restores, which the
@@ -67,6 +74,7 @@ bind_webgl_loss_look(
 {
 	struct webgl_record *record;
 	int queued;
+	int device;
 	int status;
 
 	/* One record after another. */
@@ -74,6 +82,11 @@ bind_webgl_loss_look(
 		record = webgl_record_lost_take(window->realm->heap, &queued);
 		if (record == NULL)
 			return;
+
+		/* A device lost refuses its window and counts against its site. */
+		device = webgl_context_device_lost(record->context);
+		if (device)
+			bind_webgl_loss_count(record->window);
 
 		/* A window's task tells of every record due for it. */
 		if (queued)
@@ -132,9 +145,9 @@ bind_webgl_restore_ask(
 	if (!lost)
 		return EINVAL;
 
-	/* A lost device's context is never made again. */
+	/* A lost device's context is never made again, nor one of a window that lost one. */
 	device = webgl_context_device_lost(record->context);
-	if (device)
+	if (device || record->window->webgl_refused)
 		return EINVAL;
 
 	/* Decided when the delivery ends. */
@@ -153,6 +166,93 @@ bind_webgl_restore_ask(
 
 	/* Succeeded: a later task makes the context. */
 	return 0;
+}
+
+/*
+ * Why the window's page or its site is given no context now: a sentence for
+ * the page, or NULL when it may have one.
+ */
+const char *
+bind_webgl_refused(
+	const struct bind_window *window)
+{
+	char origin[WEBGL_ORIGIN_TEXT];
+	int banned;
+	int refused;
+
+	/* The site's record in the process's table. */
+	webgl_origin_write(window, origin, sizeof(origin));
+	banned = gpu_session_banned(origin);
+	if (banned)
+		return "WebGL is off for this site after the GPU was reset twice.";
+
+	/* The window that lost, or the site until a page of it is loaded again. */
+	refused = gpu_session_refused(origin);
+	if (window->webgl_refused || refused)
+		return "WebGL is off for this page after the GPU was reset.";
+
+	/* Succeeded: it may have one. */
+	return NULL;
+}
+
+/*
+ * Notes that a context of the window's was lost with its device.  The window
+ * is refused, and its site is counted one loss, but not again while it is
+ * refused: the same reset takes the sessions of every page of the site.
+ */
+void
+bind_webgl_loss_count(
+	struct bind_window *window)
+{
+	char origin[WEBGL_ORIGIN_TEXT];
+	int refused;
+
+	window->webgl_refused = 1;
+
+	/* The site's loss, once. */
+	webgl_origin_write(window, origin, sizeof(origin));
+	refused = gpu_session_refused(origin);
+	if (!refused)
+		gpu_session_blame(origin);
+}
+
+/*
+ * A top-level page of the window's origin was loaded, which lifts the refusal
+ * of its site's first loss; a second loss stays.  The table keeps sites, not
+ * pages, so that this page's load lifts it for the site's other tabs too.
+ */
+void
+bind_webgl_page_loaded(
+	struct bind_window *window)
+{
+	char origin[WEBGL_ORIGIN_TEXT];
+
+	webgl_origin_write(window, origin, sizeof(origin));
+	gpu_session_forgive(origin);
+}
+
+/*
+ * Fires webglcontextcreationerror, cancelable, with the reason as its
+ * statusMessage, on the canvas a context was asked of.  0, ENOMEM or
+ * VM_THROWN.
+ */
+int
+bind_webgl_creation_error(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct canvas_offscreen *offscreen,
+	const char *reason)
+{
+	struct bind_window *window;
+	int canceled;
+	int status;
+
+	/* The event, fired before getContext returns. */
+	window = bind_window_of(realm);
+	status = webgl_event_fire(window, element, offscreen, "webglcontextcreationerror", 1, reason, &canceled);
+
+	/* Succeeded or thrown: the page was told. */
+	return status;
 }
 
 /*
@@ -233,7 +333,7 @@ webgl_loss_tell(
 	if (record != NULL)
 		record->telling = 1;
 	canceled = 0;
-	status = webgl_event_fire(window, webgl, "webglcontextlost", 1, &canceled);
+	status = webgl_event_fire(window, webgl->element, webgl->offscreen, "webglcontextlost", 1, "", &canceled);
 
 	/* The record, unless a listener closed the context. */
 	record = webgl->record;
@@ -284,7 +384,7 @@ webgl_restore_tell(
 		return vm_pin_return(heap, mark, 0);
 
 	/* The event, which cannot be canceled. */
-	status = webgl_event_fire(window, webgl, "webglcontextrestored", 0, &canceled);
+	status = webgl_event_fire(window, webgl->element, webgl->offscreen, "webglcontextrestored", 0, "", &canceled);
 
 	/* Succeeded or thrown: the page was told. */
 	return vm_pin_return(heap, mark, status);
@@ -302,13 +402,15 @@ webgl_restore_start(
 		record->restore_due = 0;
 }
 
-/* Fires an event of a context, with no message, on its canvas. */
+/* Fires a WebGL context event on a canvas: an element's, or an OffscreenCanvas's. */
 static int
 webgl_event_fire(
 	struct bind_window *window,
-	struct bind_webgl *webgl,
+	struct dom_element *element,
+	struct canvas_offscreen *offscreen,
 	const char *type,
 	int cancelable,
+	const char *message,
 	int *canceled)
 {
 	struct bind_event *event;
@@ -327,16 +429,16 @@ webgl_event_fire(
 	vm_pin_local(heap, &value);
 
 	/* The canvas: the element's object, or the OffscreenCanvas. */
-	if (webgl->element != NULL) {
-		status = bind_wrap(window, &webgl->element->node, &target);
+	if (element != NULL) {
+		status = bind_wrap(window, &element->node, &target);
 		if (status != 0)
 			return vm_pin_return(heap, mark, status);
 	} else {
-		target = vm_value_cell(webgl->offscreen->object);
+		target = vm_value_cell(offscreen->object);
 	}
 
 	/* The event, fired. */
-	status = bind_surface_webgl_event(window, type, cancelable, "", &value, &event);
+	status = bind_surface_webgl_event(window, type, cancelable, message, &value, &event);
 	if (status == 0)
 		status = bind_dispatch(window, target, value, canceled);
 

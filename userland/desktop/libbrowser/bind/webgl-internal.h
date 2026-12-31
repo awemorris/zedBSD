@@ -23,6 +23,9 @@
 /* The most arguments an operation takes. */
 #define WEBGL_ARGUMENTS		9U
 
+/* The longest origin a session is kept for. */
+#define WEBGL_ORIGIN_TEXT	(BIND_ORIGIN_TEXT_MAX + 32)
+
 /* The extensions a context has (webgl-extension.c's table), and the place of WEBGL_lose_context in it. */
 #define WEBGL_EXTENSIONS	1U
 #define WEBGL_LOSE_CONTEXT	0U
@@ -276,6 +279,18 @@ void bind_webgl_loss_look(struct bind_window *window);
 
 /* Looks for losses when the context's is one not told of yet. */
 void bind_webgl_loss_notice(struct bind_webgl *webgl);
+
+/* Why the window's page or its site is given no context now, NULL when it may have one (webgl-loss.c). */
+const char *bind_webgl_refused(const struct bind_window *window);
+
+/* Notes that a context of the window's was lost with its device (webgl-loss.c). */
+void bind_webgl_loss_count(struct bind_window *window);
+
+/* Fires webglcontextcreationerror with the reason on the canvas; 0, ENOMEM or VM_THROWN (webgl-loss.c). */
+int bind_webgl_creation_error(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const char *reason);
+
+/* Writes the origin a window's session is kept for: its tuple, or "null#<id>" for another (webgl.c). */
+void webgl_origin_write(const struct bind_window *window, char *text, size_t capacity);
 
 /*
  * The next record of a heap whose context went and whose loss no task was

@@ -49,9 +49,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The longest origin a session is kept for. */
-#define WEBGL_ORIGIN_TEXT	(BIND_ORIGIN_TEXT_MAX + 32)
-
 /*
  * Every context's record of the process, from its making until it is closed,
  * and the count of the calls of bind_webgl_deliver, both under this lock.  No
@@ -81,10 +78,10 @@ static int webgl_flag_read(struct vm_realm *realm, vm_value options, const char 
 static int webgl_power_read(struct vm_realm *realm, vm_value options, enum webgl_power *power);
 static int webgl_context_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
 static void webgl_owner_size(const struct dom_element *element, const struct canvas_offscreen *offscreen, int *width, int *height);
-static void webgl_origin_write(const struct bind_window *window, char *text, size_t capacity);
 static int webgl_record_make(struct bind_window *window, int width, int height, const struct webgl_asked *asked, struct webgl_record **made);
 static int webgl_context_open(struct bind_window *window, struct gpu_share *share, const struct webgl_attributes *asked, uint32_t width, uint32_t height, struct webgl_context **context);
-static void webgl_refusal_say(struct bind_window *window, const char *refused, int error);
+static int webgl_refusal_tell(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const char *line);
+static void webgl_refusal_line(char *line, size_t capacity, const char *refused, int error);
 static int webgl_object_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const struct webgl_asked *asked, struct webgl_record *record, struct vm_object **made);
 static void webgl_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 #if VM_HEAP_NEW
@@ -639,6 +636,8 @@ webgl_context_make(
 	struct bind_window *window;
 	struct webgl_record *record;
 	struct webgl_asked asked;
+	const char *reason;
+	char line[256];
 	int width;
 	int height;
 	int error;
@@ -664,12 +663,20 @@ webgl_context_make(
 	/* The contexts the collector let go are closed first, which frees their sessions. */
 	webgl_close_dead(realm->heap);
 
+	/* A page or a site whose work lost the device is given none. */
+	reason = bind_webgl_refused(window);
+	if (reason != NULL) {
+		status = webgl_refusal_tell(realm, element, offscreen, reason);
+		return status;
+	}
+
 	/* The layer's context and its record, at the size the canvas has. */
 	webgl_owner_size(element, offscreen, &width, &height);
 	error = webgl_record_make(window, width, height, &asked, &record);
 	if (error != 0) {
-		webgl_refusal_say(window, "made", error);
-		return 0;
+		webgl_refusal_line(line, sizeof(line), "made", error);
+		status = webgl_refusal_tell(realm, element, offscreen, line);
+		return status;
 	}
 
 	/* The object and its body, which the canvas keeps. */
@@ -829,8 +836,11 @@ webgl_power_read(
 	return 0;
 }
 
-/* Writes the origin a window's session is kept for: its tuple, or "null#<id>" for another. */
-static void
+/*
+ * Writes the origin a window's session is kept for: its tuple, or "null#<id>"
+ * for another.
+ */
+void
 webgl_origin_write(
 	const struct bind_window *window,
 	char *text,
@@ -934,20 +944,39 @@ webgl_context_open(
 	return error;
 }
 
-/* Says on the console why a context cannot be made or restored. */
+/* Says why getContext gives no context: on the console and by webglcontextcreationerror.  0, ENOMEM or VM_THROWN. */
+static int
+webgl_refusal_tell(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct canvas_offscreen *offscreen,
+	const char *line)
+{
+	struct bind_window *window;
+	int status;
+
+	/* The console, then the canvas's listeners, which may run script. */
+	window = bind_window_of(realm);
+	bind_console(window, BIND_CONSOLE_WARN, line);
+	status = bind_webgl_creation_error(realm, element, offscreen, line);
+
+	/* Succeeded or thrown: the page was told. */
+	return status;
+}
+
+/* Writes the line that says why a context cannot be made or restored. */
 static void
-webgl_refusal_say(
-	struct bind_window *window,
+webgl_refusal_line(
+	char *line,
+	size_t capacity,
 	const char *refused,
 	int error)
 {
 	const char *reason;
-	char line[256];
 
 	/* One line. */
 	reason = wb_os_error_text(error);
-	(void)snprintf(line, sizeof(line), "WebGL: the context cannot be %s (%s)", refused, reason);
-	bind_console(window, BIND_CONSOLE_WARN, line);
+	(void)snprintf(line, capacity, "WebGL: the context cannot be %s (%s)", refused, reason);
 }
 
 /*
@@ -1257,6 +1286,7 @@ webgl_record_restore(
 	struct bind_webgl *webgl;
 	struct webgl_context *context;
 	struct gpu_share *share;
+	char line[256];
 	size_t at;
 	int width;
 	int height;
@@ -1270,7 +1300,8 @@ webgl_record_restore(
 	if (error == 0)
 		error = webgl_context_open(record->window, share, &record->asked, (uint32_t)width, (uint32_t)height, &context);
 	if (error != 0) {
-		webgl_refusal_say(record->window, "restored", error);
+		webgl_refusal_line(line, sizeof(line), "restored", error);
+		bind_console(record->window, BIND_CONSOLE_WARN, line);
 		return error;
 	}
 
