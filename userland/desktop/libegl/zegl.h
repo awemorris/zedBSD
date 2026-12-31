@@ -325,6 +325,14 @@ EGLint zegl_frame_flush(struct zegl_surface *surface);
 EGLint zegl_retire(struct zegl_display *display);
 int zegl_surface_settled(struct zegl_surface *surface);
 
+/*
+ * Tells whether a refused vkResetFences or vkQueueSubmit is to be made once
+ * more: the memory ran short, which by Vulkan leaves the call's command
+ * buffers, fence and semaphores as they were, and the queue came to rest,
+ * which gives back what the work submitted before held.
+ */
+int zegl_submit_again(struct zegl_display *display, VkResult result);
+
 /* The depth and stencil format window surfaces and renderbuffers use, and its aspects (vulkan.c). */
 VkFormat zegl_depth_format(struct zegl_display *display, VkImageAspectFlags *aspects);
 
