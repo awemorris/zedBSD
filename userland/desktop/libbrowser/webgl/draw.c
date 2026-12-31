@@ -52,6 +52,7 @@ struct draw_call {
 
 static void draw_submit(struct webgl_context *context, const struct draw_call *call);
 static int draw_check_blend(struct webgl_context *context, const struct draw_call *call);
+static int draw_check_outputs(struct webgl_context *context, const struct draw_call *call);
 static int draw_check_call(struct webgl_context *context, const struct draw_call *call);
 static int draw_check_indices(struct webgl_context *context, const struct draw_call *call);
 static int draw_check_arrays(struct webgl_context *context, const struct draw_call *call);
@@ -227,6 +228,9 @@ draw_submit(
 	passed = draw_check_inputs(context, call, inputs);
 	if (!passed)
 		return;
+	passed = draw_check_outputs(context, call);
+	if (!passed)
+		return;
 
 	/* Nothing to draw. */
 	if (call->count == 0 || call->instances == 0)
@@ -280,20 +284,58 @@ draw_check_blend(
 	struct webgl_context *context,
 	const struct draw_call *call)
 {
-	GLenum type;
+	int floats;
 
 	/* A draw without blending, or with the extension, may. */
 	if (!context->state.blend || context->float_blend)
 		return 1;
 
 	/* What is drawn into decides. */
-	type = webgl_framebuffer_colour_type(context);
-	if (type == GL_FLOAT) {
+	floats = webgl_framebuffer_floats_drawn(context);
+	if (floats) {
 		webgl_error(context, call->function, GL_INVALID_OPERATION, "blending into floats needs EXT_float_blend");
 		return 0;
 	}
 
 	/* Succeeded: it may. */
+	return 1;
+}
+
+/*
+ * Whether the program writes every colour a draw writes into, which
+ * WEBGL_draw_buffers asks unless every channel is masked off; else records
+ * the error.
+ */
+static int
+draw_check_outputs(
+	struct webgl_context *context,
+	const struct draw_call *call)
+{
+	const struct webgl_link *link;
+	const GLboolean *mask;
+	unsigned targets;
+
+	/* Without the extension draw buffer 0 is alone, and a shader that writes nothing leaves it undefined. */
+	if (context->colours == 1U)
+		return 1;
+
+	/* With every channel off nothing is written. */
+	mask = context->state.color_mask;
+	if (!mask[0] &&
+	    !mask[1] &&
+	    !mask[2] &&
+	    !mask[3])
+		return 1;
+
+	/* What is drawn into against what the fragment shader writes. */
+	link = webgl_program_current_link(context);
+	targets = webgl_framebuffer_targets(context);
+	if ((targets & ~link->outputs) != 0U) {
+		webgl_error(context, call->function, GL_INVALID_OPERATION, "a draw buffer has no output of the fragment shader");
+		return 0;
+	}
+
+	/* Succeeded: each is written. */
 	return 1;
 }
 

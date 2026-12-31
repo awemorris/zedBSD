@@ -7,18 +7,26 @@
 
 /*
  * The Brotli decoder of libbrotli (brotli.c): the compressed data format of RFC 7932,
- * decoded all at once into a buffer the caller holds.  The data of the format that cannot be computed (the
+ * decoded all at once into a buffer the caller holds, or piece by piece by the core that
+ * stream.c drives.  The data of the format that cannot be computed (the
  * static dictionary, the bit depths of its words and the word transformations) is the committed
  * dictionary.c, made from the RFC by tools/gen-brotli-dict.py.
  *
- * It depends on the C library only (malloc, memcpy), so that a host test can
- * link it alone.
+ * It depends on the C library only (malloc, memcpy) and on the types of
+ * <brotli/types.h>, so that a host test can link it alone.
  */
 
 #ifndef KEILAND_LIBBROTLI_BROTLI_H
 #define KEILAND_LIBBROTLI_BROTLI_H
 
+#include <brotli/types.h>
+
 #include <stddef.h>
+
+/* Why the core stopped, besides an errno value. */
+#define BROTLI_CORE_DONE	0
+#define BROTLI_CORE_INPUT	(-1)
+#define BROTLI_CORE_OUTPUT	(-2)
 
 /*
  * One of the 121 word transformations of the static dictionary: the bytes put
@@ -56,5 +64,38 @@ extern const struct brotli_transform brotli_transforms[121];
  * mean nothing.
  */
 int brotli_decode(const unsigned char *in, size_t in_size, unsigned char *out, size_t out_size, size_t *out_length, size_t *in_used);
+
+/* The memory a decoder takes when its caller gives no functions: malloc and free. */
+void *brotli_default_get(void *opaque, size_t size);
+void brotli_default_give(void *opaque, void *address);
+
+/*
+ * The core of the decoder.  It is given input and output and run; it stops
+ * with BROTLI_CORE_INPUT or BROTLI_CORE_OUTPUT and goes on from there when run
+ * again with more.
+ */
+struct brotli_state;
+
+int brotli_state_create(struct brotli_state **made, brotli_alloc_func get, brotli_free_func give, void *opaque);
+void brotli_state_destroy(struct brotli_state *state);
+
+/* Points the core at the input that has not been taken; final: no more follows.  The bits it already holds stay. */
+void brotli_state_input(struct brotli_state *state, const unsigned char *in, size_t size, int final);
+
+/* Tells how many bytes of that input the core took (whole bytes still in its accumulator count as taken). */
+size_t brotli_state_taken(const struct brotli_state *state);
+
+/* Tells how many whole bytes of the accumulator are left when the stream is done. */
+size_t brotli_state_left(const struct brotli_state *state);
+
+/* Points the core at its output: position bytes of out are what it made last. */
+void brotli_state_output(struct brotli_state *state, unsigned char *out, size_t size, size_t position);
+size_t brotli_state_made(const struct brotli_state *state);
+
+/* The window in bytes, 0 until the stream's first bits are read. */
+size_t brotli_state_window(const struct brotli_state *state);
+
+/* Runs the core: BROTLI_CORE_DONE, BROTLI_CORE_INPUT, BROTLI_CORE_OUTPUT, EINVAL or ENOMEM. */
+int brotli_state_run(struct brotli_state *state);
 
 #endif

@@ -136,6 +136,7 @@ struct wasm_function_type {
 	const uint8_t *types;
 	uint32_t parameters;
 	uint32_t results;
+	uint8_t closed;		/* a parameter or result has no value scripts see (exnref, v128) */
 };
 
 /* The process's number of a function type (types.c); any thread. */

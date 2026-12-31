@@ -21,12 +21,16 @@
 #include "vm/core.h"
 #include "js/builtin.h"
 #include "wasm/api.h"
+#include "wasm/reader.h"
 #include "wasm/store.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Why a value cannot cross between a script and a module. */
+static const char api_incompatible_text[] = "type incompatibility when transforming from/to JS";
 
 /* The most parameters or results a call keeps on the C stack; a call of more takes memory for them. */
 #define API_INLINE_VALUES	8U
@@ -71,7 +75,6 @@ static int import_run(struct vm_realm *realm, struct function_import *body, cons
 static int import_results(struct vm_realm *realm, const struct wasm_function_type *type, struct vm_raw_values results,
     const vm_value *answer);
 static int api_from_js(struct vm_realm *realm, uint8_t type, vm_value value, uint64_t *number, vm_value *reference);
-static int api_is_reference(uint8_t type);
 static uint64_t api_shape(const struct wasm_function_type *type);
 static int api_room_take(struct vm_heap *heap, struct api_room *room, const struct wasm_function_type *type);
 static void api_room_give(struct api_room *room);
@@ -368,6 +371,12 @@ function_called(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* A type with a value scripts never see refuses the call before any argument is converted. */
+	if (type.closed != 0U) {
+		status = vm_throw_type_error(realm, api_incompatible_text);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
 	/* The places of the values, held until the call is done. */
 	status = api_room_take(realm->heap, &room, &type);
 	if (status != 0)
@@ -410,7 +419,7 @@ function_run(
 	references = 0U;
 	for (index = 0U; index < type->parameters; index++) {
 		kind = type->types[index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		value = js_argument(args, count, index);
 		if (is_reference) {
 			status = wasm_api_from_js(realm, kind, value, &number, &room->references[references]);
@@ -442,7 +451,7 @@ function_run(
 	references = 0U;
 	for (index = 0U; index < type->results; index++) {
 		kind = type->types[type->parameters + index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		number = 0U;
 		reference = VM_VALUE_NULL;
 		if (is_reference) {
@@ -491,6 +500,12 @@ import_called(
 	if (status != 0)
 		return status;
 
+	/* A type with a value scripts never see refuses the call, and the script's function is not called. */
+	if (type.closed != 0U) {
+		status = vm_throw_type_error(realm, api_incompatible_text);
+		return status;
+	}
+
 	/* What the script gives back, and the places of the values. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &answer);
@@ -536,7 +551,7 @@ import_run(
 	references = 0U;
 	for (index = 0U; index < type->parameters; index++) {
 		kind = type->types[index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		number = 0U;
 		reference = VM_VALUE_NULL;
 		if (is_reference) {
@@ -597,7 +612,7 @@ import_results(
 	/* One value is converted and written. */
 	if (type->results == 1U) {
 		kind = type->types[type->parameters];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		status = wasm_api_from_js(realm, kind, *answer, &number, &reference);
 		if (status != 0)
 			return status;
@@ -635,7 +650,7 @@ import_results(
 	references = 0U;
 	for (index = 0U; index < type->results; index++) {
 		kind = type->types[type->parameters + index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
@@ -721,7 +736,7 @@ api_from_js(
 		}
 		inside = wasm_api_function_inside(value);
 		if (inside == VM_VALUE_EMPTY) {
-			status = vm_throw_type_error(realm, "type incompatibility when transforming from/to JS");
+			status = vm_throw_type_error(realm, api_incompatible_text);
 			return status;
 		}
 		*reference = inside;
@@ -731,21 +746,6 @@ api_from_js(
 	}
 
 	/* Succeeded: the value is converted. */
-	return 0;
-}
-
-/* Tells whether a type is one of references. */
-static int
-api_is_reference(
-	uint8_t type)
-{
-	/* A function's reference, or any value's. */
-	if (type == WASM_TYPE_FUNCREF)
-		return 1;
-	if (type == WASM_TYPE_EXTERNREF)
-		return 1;
-
-	/* It is a number's type. */
 	return 0;
 }
 
@@ -765,7 +765,7 @@ api_shape(
 	numbers = 0U;
 	references = 0U;
 	for (index = 0U; index < type->parameters; index++) {
-		is_reference = api_is_reference(type->types[index]);
+		is_reference = wasm_type_is_reference(type->types[index]);
 		if (is_reference) {
 			references++;
 		} else {
@@ -777,7 +777,7 @@ api_shape(
 	number_results = 0U;
 	reference_results = 0U;
 	for (index = 0U; index < type->results; index++) {
-		is_reference = api_is_reference(type->types[type->parameters + index]);
+		is_reference = wasm_type_is_reference(type->types[type->parameters + index]);
 		if (is_reference) {
 			reference_results++;
 		} else {

@@ -13,7 +13,7 @@
  *
  * A declared value is a list of entries (struct css_timeline_list); the
  * cascade turns it into the computed form (css.h).  The properties are
- * known only while BROWSER_SCROLL_TIMELINE=on.
+ * known unless BROWSER_SCROLL_TIMELINE=off.
  * https://drafts.csswg.org/scroll-animations-1/
  */
 
@@ -102,10 +102,10 @@ css_timelines_enabled(
 	made = portable_atomic_load(&asked, PORTABLE_RELAXED);
 	if (made >= 0)
 		return made;
-	made = 0;
+	made = 1;
 	value = getenv("BROWSER_SCROLL_TIMELINE");
-	if (value != NULL && strcmp(value, "on") == 0)
-		made = 1;
+	if (value != NULL && strcmp(value, "off") == 0)
+		made = 0;
 	portable_atomic_store(&asked, made, PORTABLE_RELAXED);
 	return made;
 }

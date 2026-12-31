@@ -64,7 +64,7 @@ gate "$out/test.o" "$test_calls" || { echo "FAIL (gate: nothing was run)"; exit 
 # The objects linked with it.
 objects=$out/test.o
 for source in userland/base/init/child-wake.c userland/base/service/service-config.c \
-	userland/base/service/rcconf.c userland/base/service/zsv1-protocol.c \
+	userland/base/service/service-option.c userland/base/service/rcconf.c userland/base/service/zsv1-protocol.c \
 	userland/base/service/zsv1-server.c; do
 	object=$out/$(basename "$source" .c).o
 	${CC:-cc} $flags -c "$source" -o "$object" || { echo "FAIL (build)"; exit 1; }

@@ -24,8 +24,12 @@ ZSV1 control protocol.
    enabled services (see [Boot order](#boot-order)) and prints
    `init: system running`.
 
-An invalid startup `rc.conf` is never used in part: init continues with no
-enabled policy from that file and reports the failure. Network addresses,
+An invalid startup `rc.conf` is never used in part: init reports the failure,
+reads `/etc/defaults/rc.conf` alone (or nothing when that cannot be read
+either), enables `getty_console` over it, and writes
+`init: starting only the defaults and the console login; correct /etc/rc.conf and restart`
+before the login, so the file can be corrected on the console. A reload of an
+invalid file is refused and changes nothing. Network addresses,
 routes, DNS and DHCP are not `rc.conf` options. They live in `/etc/net.conf`
 and are applied by the `net` oneshot after `networkd` is ready
 ([network administration](network-administration.md)).
@@ -53,20 +57,29 @@ services:
   (default false). An `optional` service may have no definition in
   `/etc/service.d`; init then does not report it, so a package that is left
   out of an image is tolerated.
-- The accepted settings are `ntpdate.settings.servers` and
-  `networking.settings.wait`. `wait: true` (also `yes` or `1`) makes
-  `net startup` wait up to 30 seconds for an interface that has an address the
-  machine can be reached at.
+- A setting is text that a program of the service reads: `ntpdate` reads
+  `servers`, and `networking` reads `wait`, which makes `net startup` wait up
+  to 30 seconds for an interface that has an address the machine can be reached
+  at. A setting that switches something is on with `on`, `yes`, `true` or `1`
+  and off with `off`, `no`, `false` or `0`.
+- A setting with a name no program reads is kept and does nothing. It does not
+  make the file invalid, so going back to an older release does not take the
+  logins and the network away, and a writer writes it back.
 - Service and setting names are at most 63 characters of letters, digits,
   `_` and `-`.
-- Indentation is exactly two spaces. Tabs, duplicate or unknown keys,
-  sequences, flow collections, anchors, tags, document markers, multiline
-  scalars, inline comments and escapes are rejected. Blank lines and
+- Indentation is exactly two spaces. Tabs, duplicate keys, unknown keys other
+  than settings, sequences, flow collections, anchors, tags, document markers,
+  multiline scalars, inline comments and escapes are rejected. Blank lines and
   full-line comments are allowed. Plain strings use only letters, digits and
   `. _ - / :`; others need one matching pair of single or double quotes, and
   a quoted string cannot contain its own delimiter.
-- The model holds at most 32 services and 4 settings per service, counted on
+- The model holds at most 32 services and 8 settings per service, counted on
   the merged result of the two files.
+- The definition of a service declares the settings its program reads (see
+  `options` below), and `service option` lists and changes them. At the start
+  init writes one line for each setting of a loaded service that the definition
+  does not declare (`init: NAME: SETTING is not an option of this service`);
+  a reload says nothing.
 
 **Defaults.** The release carries `/etc/defaults/rc.conf` in the same format.
 A reader (init, `service`, `net`, `ntpdate`, the session manager) loads it
@@ -87,17 +100,20 @@ settings saved in the boot menu the usual ones once a start with them reaches
 the login.
 
 Load and reload are all-or-nothing: a failed reload keeps the last valid
-policy in memory and leaves running services alone. The writer emits a
-canonical form (top-level keys first, services and settings in byte order).
+policy in memory and leaves running services alone.
 
-**Persistent updates.** `service enable NAME` and `service disable NAME` take
-an exclusive `fcntl()` lock on `/etc/rc.conf.lock` (mode `0600`), re-read the
-latest policy, write a temporary file in `/etc`, `fsync()` it and rename it
-over `/etc/rc.conf` (root-owned, mode `0644`) while holding the lock. The
-writer reads and writes `/etc/rc.conf` alone, so the keys of the defaults
-file are never copied into it: enabling a service that only the defaults name
-adds just `enabled: true` for it. A failure before the rename leaves the old
-file. Readers need no lock.
+**Persistent updates.** `service enable NAME`, `service disable NAME` and
+`service option NAME set|unset` take an exclusive `fcntl()` lock on
+`/etc/rc.conf.lock` (mode `0600`), re-read the latest file, and change only the
+line of the key they set, or add the lines that key needs (a `settings:` block,
+or the service itself); comments, blank lines and every other byte stay. The
+result is written to a temporary file in `/etc`, `fsync()`ed, read back to check
+that it says what was meant, and renamed over `/etc/rc.conf`, keeping its mode
+and owner, while the lock is held. A service that `service option` adds takes the
+`enabled` state the defaults give it, or `false`. The writer reads and writes
+`/etc/rc.conf` alone, so the keys of the defaults file are never copied into
+it: enabling a service that only the defaults name adds just `enabled: true` for
+it. A failure before the rename leaves the old file. Readers need no lock.
 
 ## `/etc/service.d/NAME`
 
@@ -119,7 +135,10 @@ are loaded, each with at most 16 argument fields.
 | `required` | Parsed as metadata; it does not make a boot failure fatal |
 | `replaces` | A service this one stands in for. While this one is enabled the other is not started (it shows as skipped); when this one ends and is not restarted, the other starts. Not applied while the system is stopping. The graphical login `greeter` replaces `getty_console` |
 | `desktop` | `yes` for the service that shows the desktop (`greeter`) |
+| `options` | Comma-separated names of the settings the program reads, at most 8, each at most 56 characters; `service option` lists them in this order |
+| `option-NAME` | `switch on\|off DESCRIPTION` (a switch and its default) or `text DESCRIPTION` (default empty), one for each listed name. A key init and `service` do not know is skipped, so an older release reads the definition |
 | `late` | `yes` for a service the login does not need at once (network, sound, Bluetooth, removable media, sshd, cron, the clock, `homes`) |
+| `last` | `yes` for the console's login (`getty_console`): it is started when every other service has been started. No service can be ordered after it |
 
 Daemons must stay in the foreground: init tracks the child PID directly, and
 pidfiles and double-forking are not used. `service reload` reloads the YAML
@@ -130,10 +149,10 @@ The definitions shipped in the base system are under
 ## Boot order
 
 Unless the boot asks for the kernel's messages on the console
-(`kmsg=console`, the debug boot), the login comes first: the graphical login
-(`login=graphical`) or the console getty, whichever the boot shows, starts
-before the network and the other late services so the machine is usable as
-soon as possible. Init starts enabled services in two rounds:
+(`kmsg=console`, the debug boot), the graphical login (`login=graphical`)
+comes first: it starts before the network and the other late services so the
+machine is usable as soon as possible. Init starts enabled services in two
+rounds:
 
 1. Every service that is not `late`, in dependency order. A late service named
    in `after=` is not waited for; a service that `requires=` a late one waits
@@ -145,6 +164,14 @@ soon as possible. Init starts enabled services in two rounds:
    the round when the mark exists, when no `desktop` service runs any more,
    or after 30 seconds. A boot whose login is the console getty starts the
    round at once.
+
+The console getty (`last=yes`) starts after both rounds, and after init has
+written `init: system running`, in every boot. What the services write while
+they start, and why one did not start, then stands over the login prompt, and
+the prompt is the last line. A graphical login that gives the screen back
+during the rounds is followed by the getty in the same place; one that ends
+later is followed by it at once. A daemon keeps what it reports after its start
+in the system log and does not write it to the console.
 
 The debug boot starts everything in one round in dependency order, so the
 network is up before the login. A boot with no `kmsg=`, or `kmsg=quiet`, is
@@ -234,7 +261,7 @@ sessiond (the graphical login's session manager) waits 3 seconds.
 ## `/sbin/service`
 
 Every command requires effective UID 0 before init is contacted or policy is
-changed.
+changed, except listing options, which reads files that anybody may read.
 
 ```sh
 service list
@@ -243,6 +270,9 @@ service status NAME
 service start|stop|restart NAME
 service enable|disable NAME
 service reload
+service option NAME [list]
+service option NAME set OPTION VALUE...
+service option NAME unset OPTION
 ```
 
 `list` and `show` without a name print the same name-sorted table of
@@ -259,6 +289,16 @@ because that could overwrite a concurrent writer; a later reload or reboot
 reconciles. A reload does not start a newly enabled service or stop a newly
 disabled one.
 
+`option` asks init nothing: it works on the definition, `/etc/rc.conf` and the
+defaults, so it also works while init does not answer. `list` prints a table of
+`OPTION VALUE FROM DESCRIPTION`, where `FROM` is `set` for a line of
+`/etc/rc.conf` and `default` otherwise (the defaults file's value, or the
+declared default); settings of `/etc/rc.conf` that are no option follow. `set`
+takes a switch's words and saves `on` or `off`, joins several words of a value
+by one space, and refuses a name the definition does not declare. `unset` takes
+the line out, also of a setting that is no option. A change takes effect the
+next time the service starts; neither command restarts it.
+
 **Exit status:** `0` success, `1` authorization, configuration, transport,
 protocol, timeout or operation failure, `2` invalid command grammar.
 
@@ -267,8 +307,10 @@ same commands plus `help`, `?`, `exit` and `quit`. Each command makes a fresh
 ZSV1 exchange. The input grammar is not a shell: only space and tab separate
 fields, there is no quoting, expansion or redirection, at most 16 fields are
 accepted, a line is at most 511 bytes (a longer line is consumed whole and
-rejected), and control characters are rejected. There is no `save`, `commit`
-or candidate configuration, and no completion or line editing.
+rejected), and only printable ASCII is accepted. At a terminal the line is
+edited with the system's line editor (libedit, the one of `sh`), which also
+calls back earlier lines; a pipe or a file is read as it is. There is no
+`save`, `commit` or candidate configuration, and no completion.
 
 ## Supervision and restart
 
@@ -369,4 +411,6 @@ that its driver cannot give back to the console shows none of these.
 - `service: invalid ZSV1 ... response`: framing, bounds or the success token
   did not match.
 - `init: dependency cycle: NAME`: no dependency-ready order exists.
+- `init: NAME: SETTING is not an option of this service`: a setting in
+  `rc.conf` that the service's definition does not declare.
 - `init: NAME readiness timeout`: the FD 3 deadline expired.

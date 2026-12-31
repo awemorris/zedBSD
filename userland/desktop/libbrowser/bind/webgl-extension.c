@@ -28,6 +28,9 @@
 #include <stddef.h>
 #include <string.h>
 
+/* The most names of a drawBuffersWEBGL list given to the layer, which refuses far fewer. */
+#define WEBGL_DRAW_BUFFERS_MOST	64U
+
 /* One method of an extension: the function a script calls, and what it runs on the context. */
 struct webgl_extension_method {
 	vm_native native;
@@ -83,8 +86,10 @@ static int webgl_extension_bind_vertex_array(struct vm_realm *realm, vm_value th
 static int webgl_extension_draw_arrays(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_draw_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_divisor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_draw_buffers(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_lose_run(struct webgl_call *call, vm_value *result);
 static int webgl_vertex_array_run(struct webgl_call *call, vm_value *result);
+static int webgl_draw_buffers_run(struct webgl_call *call, vm_value *result);
 static int webgl_instanced_run(struct webgl_call *call, vm_value *result);
 static int webgl_expired_run(struct webgl_call *call, vm_value *result);
 static int webgl_restore_run(struct webgl_call *call, vm_value *result);
@@ -139,6 +144,12 @@ static const struct webgl_extension_method webgl_instanced_methods[] = {
 	{ NULL, { NULL, NULL, 0, 0, NULL } }
 };
 
+/* WEBGL_draw_buffers' method. */
+static const struct webgl_extension_method webgl_draw_buffers_methods[] = {
+	{ webgl_extension_draw_buffers, { "drawBuffersWEBGL", "I", 0, WEBGL_EXTENSION_NONE, webgl_draw_buffers_run } },
+	{ NULL, { NULL, NULL, 0, 0, NULL } }
+};
+
 /* The methods of an extension that has none. */
 static const struct webgl_extension_method webgl_no_methods[] = {
 	{ NULL, { NULL, NULL, 0, 0, NULL } }
@@ -187,6 +198,47 @@ static const struct webgl_extension_constant webgl_color_half_float_constants[] 
 	{ "UNSIGNED_NORMALIZED_EXT", 0x8c17U },
 	{ NULL, 0U }
 };
+static const struct webgl_extension_constant webgl_depth_texture_constants[] = {
+	{ "UNSIGNED_INT_24_8_WEBGL", 0x84faU },
+	{ NULL, 0U }
+};
+static const struct webgl_extension_constant webgl_draw_buffers_constants[] = {
+	{ "COLOR_ATTACHMENT0_WEBGL", 0x8ce0U },
+	{ "COLOR_ATTACHMENT1_WEBGL", 0x8ce1U },
+	{ "COLOR_ATTACHMENT2_WEBGL", 0x8ce2U },
+	{ "COLOR_ATTACHMENT3_WEBGL", 0x8ce3U },
+	{ "COLOR_ATTACHMENT4_WEBGL", 0x8ce4U },
+	{ "COLOR_ATTACHMENT5_WEBGL", 0x8ce5U },
+	{ "COLOR_ATTACHMENT6_WEBGL", 0x8ce6U },
+	{ "COLOR_ATTACHMENT7_WEBGL", 0x8ce7U },
+	{ "COLOR_ATTACHMENT8_WEBGL", 0x8ce8U },
+	{ "COLOR_ATTACHMENT9_WEBGL", 0x8ce9U },
+	{ "COLOR_ATTACHMENT10_WEBGL", 0x8ceaU },
+	{ "COLOR_ATTACHMENT11_WEBGL", 0x8cebU },
+	{ "COLOR_ATTACHMENT12_WEBGL", 0x8cecU },
+	{ "COLOR_ATTACHMENT13_WEBGL", 0x8cedU },
+	{ "COLOR_ATTACHMENT14_WEBGL", 0x8ceeU },
+	{ "COLOR_ATTACHMENT15_WEBGL", 0x8cefU },
+	{ "DRAW_BUFFER0_WEBGL", 0x8825U },
+	{ "DRAW_BUFFER1_WEBGL", 0x8826U },
+	{ "DRAW_BUFFER2_WEBGL", 0x8827U },
+	{ "DRAW_BUFFER3_WEBGL", 0x8828U },
+	{ "DRAW_BUFFER4_WEBGL", 0x8829U },
+	{ "DRAW_BUFFER5_WEBGL", 0x882aU },
+	{ "DRAW_BUFFER6_WEBGL", 0x882bU },
+	{ "DRAW_BUFFER7_WEBGL", 0x882cU },
+	{ "DRAW_BUFFER8_WEBGL", 0x882dU },
+	{ "DRAW_BUFFER9_WEBGL", 0x882eU },
+	{ "DRAW_BUFFER10_WEBGL", 0x882fU },
+	{ "DRAW_BUFFER11_WEBGL", 0x8830U },
+	{ "DRAW_BUFFER12_WEBGL", 0x8831U },
+	{ "DRAW_BUFFER13_WEBGL", 0x8832U },
+	{ "DRAW_BUFFER14_WEBGL", 0x8833U },
+	{ "DRAW_BUFFER15_WEBGL", 0x8834U },
+	{ "MAX_COLOR_ATTACHMENTS_WEBGL", 0x8cdfU },
+	{ "MAX_DRAW_BUFFERS_WEBGL", 0x8824U },
+	{ NULL, 0U }
+};
 static const struct webgl_extension_constant webgl_renderer_info_constants[] = {
 	{ "UNMASKED_VENDOR_WEBGL", 0x9245U },
 	{ "UNMASKED_RENDERER_WEBGL", 0x9246U },
@@ -214,7 +266,9 @@ static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_FRAG_DEPTH] = { "EXT_frag_depth", "EXTFragDepth", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_COLOR_FLOAT] = { "WEBGL_color_buffer_float", "WEBGLColorBufferFloat", webgl_color_float_constants, webgl_no_methods },
 	[WEBGL_EXT_COLOR_HALF_FLOAT] = { "EXT_color_buffer_half_float", "EXTColorBufferHalfFloat", webgl_color_half_float_constants, webgl_no_methods },
-	[WEBGL_EXT_FLOAT_BLEND] = { "EXT_float_blend", "EXTFloatBlend", webgl_no_constants, webgl_no_methods }
+	[WEBGL_EXT_FLOAT_BLEND] = { "EXT_float_blend", "EXTFloatBlend", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_DEPTH_TEXTURE] = { "WEBGL_depth_texture", "WEBGLDepthTexture", webgl_depth_texture_constants, webgl_no_methods },
+	[WEBGL_EXT_DRAW_BUFFERS] = { "WEBGL_draw_buffers", "WebGLDrawBuffers", webgl_draw_buffers_constants, webgl_draw_buffers_methods }
 };
 
 /*
@@ -652,6 +706,25 @@ webgl_extension_divisor(
 	return 0;
 }
 
+/* drawBuffersWEBGL(): the function of WEBGL_draw_buffers' method. */
+static int
+webgl_extension_draw_buffers(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_DRAW_BUFFERS, 0U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
 /* Runs a method of an extension on its context; a receiver that is not the extension's object is illegal. */
 static int
 webgl_extension_call(
@@ -709,6 +782,31 @@ webgl_extension_call(
 		return status;
 
 	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* drawBuffersWEBGL(buffers). */
+static int
+webgl_draw_buffers_run(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	const struct webgl_list *list;
+	size_t count;
+
+	/* A context the page left takes no call. */
+	*result = VM_VALUE_UNDEFINED;
+	if (call->context == NULL)
+		return 0;
+
+	/* A list longer than a framebuffer's places is refused by the layer whatever its length, which then fits its count. */
+	list = &call->arguments[0].list;
+	count = list->count;
+	if (count > WEBGL_DRAW_BUFFERS_MOST)
+		count = WEBGL_DRAW_BUFFERS_MOST;
+	webgl_draw_buffers(call->context, call->name, list->data, (GLsizei)count);
+
+	/* Succeeded: asked. */
 	return 0;
 }
 

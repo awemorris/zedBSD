@@ -536,6 +536,36 @@ layout_replaced_size(
 	if (box->style->max_height.unit == CSS_UNIT_STRETCH && height_definite)
 		max_height = layout_stretch_height(box, containing_height);
 
+	/*
+	 * A limit that is a width of the content is the picture's own, or the one its ratio gives from the height it has within the
+	 * limits of that; so is one that is a height, from the width.
+	 */
+	if (natural_width > 0 && natural_height > 0 && !ratio_override && !svg_numbers && !layout_replaced_fills(box)) {
+		limit = height_given ? height : natural_height;
+		if (max_height >= 0 && limit > max_height)
+			limit = max_height;
+		if (limit < min_height)
+			limit = min_height;
+		limit = has_ratio ? (layout_unit)((int64_t)limit * natural_width / natural_height) : natural_width;
+		if (layout_length_keyword(&box->style->min_width))
+			min_width = limit;
+		if (layout_length_keyword(&box->style->max_width))
+			max_width = limit;
+
+		/* Down, from the width it has. */
+		limit = width_given ? width : natural_width;
+		if (max_width >= 0 && limit > max_width)
+			limit = max_width;
+		if (limit < min_width)
+			limit = min_width;
+		limit = has_ratio ? (layout_unit)((int64_t)limit * natural_height / natural_width) : natural_height;
+		if (layout_length_keyword(&box->style->min_height))
+			min_height = limit;
+		if (layout_length_keyword(&box->style->max_height))
+			max_height = limit;
+	}
+
+	/* A minimum wins over a smaller maximum. */
 	if (max_width >= 0 && max_width < min_width)
 		max_width = min_width;
 	if (max_height >= 0 && max_height < min_height)

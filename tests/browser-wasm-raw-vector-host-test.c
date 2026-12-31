@@ -1,0 +1,1568 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The vector instructions of WebAssembly's code units (vm/raw-vector.c),
+ * assembled by hand: each instruction with its operands and result in
+ * several places of the frame, its expected value written out byte by byte or
+ * worked out a byte at a time; the memory instructions at the last bytes of
+ * the memory and one past them; the rows of the operation table; units the
+ * check refuses; calls that pass vectors; and, where the heap compiles these
+ * units to machine code, that a unit with a vector instruction stays in the
+ * interpreter while a function compiled to machine code calls it.
+ */
+
+#include "vm/vm.h"
+#include "vm/bytecode.h"
+#include "vm/raw.h"
+#include "vm/raw-vector.h"
+#include "vm/internal.h"
+#include "vm/jit/jit.h"
+#include "js/js.h"
+#include "js/builtin.h"
+#include "base/base.h"
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#if !VM_HEAP_NEW
+#error "this test is for the heap of vm/cell.h"
+#endif
+
+/* The number registers of the unit of one instruction, which it returns all. */
+#define TEST_REGISTERS		16U
+
+/* The functions and globals of the test's instance; global 1 is of references. */
+#define TEST_FUNCTIONS		4U
+#define TEST_GLOBALS		3U
+
+/* The bytes of the memory, and those after it that nothing may write. */
+#define TEST_MEMORY_BYTES	128U
+#define TEST_BUFFER_BYTES	256U
+
+/* The words of an assembled unit. */
+#define TEST_WORDS		128U
+
+/* The most seconds the program may take. */
+#define TEST_SECONDS		240U
+
+/* The places the operands and the result of one instruction are put in. */
+#define TEST_PLACES		10U
+
+/* An instance of this test: the loop's part, then what it owns. */
+struct test_instance {
+	struct vm_raw_instance raw;
+	vm_value functions[TEST_FUNCTIONS];
+	uint64_t *globals[TEST_GLOBALS];
+	uint64_t values[4];
+};
+
+/* Where one run puts the vectors, the scalar and the result. */
+struct test_place {
+	uint32_t vector[3];
+	uint32_t scalar;
+	uint32_t result;
+};
+
+/* What one instruction reads: its vectors, its scalar and its immediates in order. */
+struct test_input {
+	const uint8_t *vectors[3];
+	uint64_t scalar;
+	uint32_t immediates[4];
+};
+
+/* One row of the table of the vector instructions. */
+struct test_row_of_table {
+	uint32_t code;
+	const char *name;
+	const char *immediate;
+	const char *takes;
+	const char *gives;
+	uint32_t words;
+	const char *operands;
+};
+
+#define VM_RAW_VECTOR(code, name, text, immediate, takes, gives, words, operands) \
+	{ code, #name, #immediate, takes, gives, words, operands },
+static const struct test_row_of_table test_table[] = {
+#include "vm/raw-vector-ops.inc"
+};
+#undef VM_RAW_VECTOR
+
+/* The places: apart, over each operand, over the scalar, and starting at odd numbers. */
+static const struct test_place test_places[TEST_PLACES] = {
+	{ { 0, 2, 4 }, 6, 8 },
+	{ { 0, 2, 4 }, 6, 0 },
+	{ { 0, 2, 4 }, 6, 1 },
+	{ { 0, 2, 4 }, 6, 2 },
+	{ { 0, 2, 4 }, 6, 3 },
+	{ { 0, 2, 4 }, 6, 5 },
+	{ { 0, 2, 4 }, 6, 6 },
+	{ { 3, 5, 7 }, 9, 2 },
+	{ { 1, 3, 5 }, 7, 4 },
+	{ { 9, 11, 13 }, 8, 0 },
+};
+
+/* Three vectors the instructions read: the numbers 0 to 15, one with high bits, one mixed. */
+static const uint8_t test_a[16] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f };
+static const uint8_t test_b[16] = { 0x80, 0xff, 0x7f, 0x01, 0xfe, 0x10, 0x20, 0xc0, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88 };
+static const uint8_t test_c[16] = { 0xf0, 0x0f, 0xaa, 0x55, 0x00, 0xff, 0x33, 0xcc, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0 };
+
+static struct vm_heap *test_heap;
+static struct vm_realm *test_realm;
+static struct test_instance *test_instance;
+static vm_value test_instance_slot;
+static vm_value test_functions[TEST_FUNCTIONS];
+static unsigned test_checks;
+static unsigned test_failures;
+static unsigned test_row_failures;
+static int test_last_trap;
+
+/* The memory, and the guard after it. */
+static struct vm_raw_memory test_memory_object;
+static unsigned char test_memory[TEST_BUFFER_BYTES];
+
+/* The unit being assembled. */
+static uint32_t test_words[TEST_WORDS];
+static uint32_t test_length;
+
+/* The vector operations some case ran. */
+static unsigned char test_covered[VM_RAW_OP_COUNT];
+
+static void test_check(int condition, const char *name, const char *what);
+static void test_row(const char *row, const char *what);
+static int test_trap(struct vm_realm *realm, enum vm_raw_trap reason);
+static int test_function(struct vm_realm *realm, struct vm_raw_instance *instance, uint32_t index);
+static int test_ready(struct vm_realm *realm, const vm_value *function);
+static int test_operation(struct vm_realm *realm, struct vm_raw_instance *instance, const struct vm_code *code, const uint32_t *words,
+    uint64_t *registers);
+static void test_visit(struct vm_visitor *visitor, struct vm_cell *cell);
+static void test_setup(void);
+static void test_reset_memory(void);
+static void test_emit(uint32_t word);
+static void test_emit_return(uint32_t first);
+static void test_model(struct vm_code *model, uint32_t registers, uint32_t numbers, uint64_t shape);
+static vm_value test_make(uint32_t index, uint32_t registers, uint32_t numbers, uint64_t shape);
+static int test_call(vm_value function, uint64_t shape, const uint64_t *arguments, uint64_t *results);
+static uint64_t test_half(const uint8_t *bytes);
+static void test_encode(uint32_t op, const struct test_input *input, const struct test_place *place, uint64_t *registers);
+static void test_result(const char *name, uint32_t op, const struct test_input *input, const uint8_t *expected,
+    const uint8_t *stored, uint32_t stored_at, uint32_t stored_bytes);
+static void test_value(const char *name, uint32_t op, const struct test_input *input, uint64_t expected);
+static void test_vector_case(const char *name, uint32_t op, const uint8_t *first, const uint8_t *second, const uint8_t *third,
+    const uint8_t *expected);
+static void test_moves(void);
+static void test_loads(void);
+static void test_lanes_memory(void);
+static void test_constants(void);
+static void test_lanes(void);
+static void test_bits(void);
+static void test_reference(uint32_t op, uint32_t width, uint32_t lane, const uint8_t *memory, const uint8_t *vector, uint8_t *result);
+static void test_edges(void);
+static void test_table_rows(void);
+static void test_refusals(void);
+static void test_refused(const char *name, uint32_t registers, uint32_t numbers);
+static void test_calls(void);
+static void test_compiled(void);
+
+/* The host of this test's instance. */
+static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
+
+/* The class of the instance's body: it traces the functions. */
+static const struct vm_native_class test_class = {
+	{ "wasm-raw-vector-test-instance", test_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+
+/* Makes the heap and the instance, then runs every group of cases. */
+int
+main(
+	void)
+{
+	uint32_t op;
+	int status;
+
+	/* A line at a time, and an end to a unit that never stops. */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	alarm(TEST_SECONDS);
+
+	/* The units may be compiled, so that the refusal of the compiler is seen. */
+	setenv("BROWSER_JIT", "1", 1);
+	setenv("BROWSER_JIT_WASM", "1", 1);
+
+	/* The heap, the realm with the builtins the errors need, and the instance. */
+	status = vm_heap_create(&test_heap, 0);
+	if (status != 0)
+		return 2;
+	vm_heap_set_stack_base(test_heap, __builtin_frame_address(0));
+	status = vm_realm_create(test_heap, &test_realm);
+	if (status != 0)
+		return 2;
+	status = js_install_builtins(test_realm);
+	if (status != 0)
+		return 2;
+	test_setup();
+
+	/* Every group. */
+	test_table_rows();
+	test_moves();
+	test_loads();
+	test_lanes_memory();
+	test_constants();
+	test_lanes();
+	test_bits();
+	test_edges();
+	test_refusals();
+	test_calls();
+	test_compiled();
+
+	/* No vector operation was left without a case. */
+	for (op = VM_RAW_VECTOR_FIRST; op < VM_RAW_HOST_FIRST; op++)
+		test_check(test_covered[op] != 0, vm_raw_ops[op].name, "has a case");
+	test_row("covered", "every vector operation has a case");
+
+	/* Everything the realm and the heap hold. */
+	vm_realm_destroy(test_realm);
+	vm_heap_destroy(test_heap);
+
+	/* The result. */
+	printf("%u checks, %u failures\n", test_checks, test_failures);
+	if (test_failures != 0)
+		return 1;
+
+	/* Succeeded: every case passed. */
+	return 0;
+}
+
+/* Counts one check and says which failed. */
+static void
+test_check(
+	int condition,
+	const char *name,
+	const char *what)
+{
+	/* Each check is counted. */
+	test_checks++;
+	if (condition)
+		return;
+
+	/* A failure is named. */
+	test_failures++;
+	printf("FAIL %s: %s\n", name, what);
+}
+
+/* Says whether the checks since the last row passed. */
+static void
+test_row(
+	const char *row,
+	const char *what)
+{
+	const char *answer;
+
+	/* The answer for the checks since the last one. */
+	answer = "ok";
+	if (test_failures != test_row_failures)
+		answer = "FAILED";
+	test_row_failures = test_failures;
+	printf("%s: %s: %s\n", row, what, answer);
+}
+
+/* The host's trap: notes the reason and throws an error WebAssembly's code never catches. */
+static int
+test_trap(
+	struct vm_realm *realm,
+	enum vm_raw_trap reason)
+{
+	int status;
+
+	/* The reason, then the error. */
+	test_last_trap = (int)reason;
+	status = vm_throw_type_error(realm, "trap");
+	if (status != VM_THROWN)
+		return status;
+	vm_throw_uncatchable(realm);
+	return status;
+}
+
+/* No function is filled late. */
+static int
+test_function(
+	struct vm_realm *realm,
+	struct vm_raw_instance *instance,
+	uint32_t index)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(instance);
+	UNUSED_PARAMETER(index);
+	return EINVAL;
+}
+
+/* No function is a stub. */
+static int
+test_ready(
+	struct vm_realm *realm,
+	const vm_value *function)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(function);
+	return EINVAL;
+}
+
+/* No unit uses an instruction of the host's. */
+static int
+test_operation(
+	struct vm_realm *realm,
+	struct vm_raw_instance *instance,
+	const struct vm_code *code,
+	const uint32_t *words,
+	uint64_t *registers)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(instance);
+	UNUSED_PARAMETER(code);
+	UNUSED_PARAMETER(words);
+	UNUSED_PARAMETER(registers);
+	return EINVAL;
+}
+
+/* Traces the functions of an instance's body. */
+static void
+test_visit(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct test_instance *instance;
+
+	instance = (struct test_instance *)(void *)cell;
+	vm_visit_values(visitor, instance->functions, TEST_FUNCTIONS);
+}
+
+/* Makes the instance, its globals and its memory, and pins the slots of the functions. */
+static void
+test_setup(
+	void)
+{
+	struct vm_native *native;
+	uint32_t index;
+	int status;
+
+	/* The instance's body, kept by a pinned slot. */
+	native = vm_native_new(test_heap, &test_class, sizeof(struct test_instance));
+	if (native == NULL)
+		exit(2);
+	test_instance = (struct test_instance *)(void *)native;
+	test_instance_slot = vm_value_cell(native);
+	status = vm_pin_global(test_heap, &test_instance_slot);
+	if (status != 0)
+		exit(2);
+
+	/* Global 0 and 2 are two words each; global 1 is of references. */
+	test_instance->raw.host = &test_host;
+	test_instance->raw.memory = &test_memory_object;
+	test_instance->raw.functions = test_instance->functions;
+	test_instance->raw.function_count = TEST_FUNCTIONS;
+	test_instance->globals[0] = &test_instance->values[0];
+	test_instance->globals[1] = NULL;
+	test_instance->globals[2] = &test_instance->values[2];
+	test_instance->raw.globals = test_instance->globals;
+	test_instance->raw.global_count = TEST_GLOBALS;
+
+	/* The memory, and the slots the functions are made in. */
+	test_memory_object.bytes = test_memory;
+	test_memory_object.size = TEST_MEMORY_BYTES;
+	for (index = 0; index < TEST_FUNCTIONS; index++) {
+		test_functions[index] = VM_VALUE_NULL;
+		status = vm_pin_global(test_heap, &test_functions[index]);
+		if (status != 0)
+			exit(2);
+	}
+}
+
+/* The memory as each run begins: a byte a step from 0x78, and a guard after it. */
+static void
+test_reset_memory(
+	void)
+{
+	uint32_t index;
+
+	/* The bytes of the memory, then those after it. */
+	for (index = 0; index < TEST_MEMORY_BYTES; index++)
+		test_memory[index] = (unsigned char)(0x78U + index);
+	for (; index < TEST_BUFFER_BYTES; index++)
+		test_memory[index] = 0xeeU;
+}
+
+/* Appends a word. */
+static void
+test_emit(
+	uint32_t word)
+{
+	if (test_length < TEST_WORDS)
+		test_words[test_length] = word;
+	test_length++;
+}
+
+/* Appends a return of numbers from first. */
+static void
+test_emit_return(
+	uint32_t first)
+{
+	test_emit(VM_RAW_WORD(VM_RAW_RETURN, first));
+	test_emit(0U);
+}
+
+/* Fills a model with the assembled unit. */
+static void
+test_model(
+	struct vm_code *model,
+	uint32_t registers,
+	uint32_t numbers,
+	uint64_t shape)
+{
+	memset(model, 0, sizeof(*model));
+	model->words = test_words;
+	model->word_count = test_length;
+	model->register_count = registers;
+	model->raw_numbers = numbers;
+	model->raw_shape = shape;
+	model->raw_type = 1U;
+	model->flags = VM_CODE_WASM;
+}
+
+/* Makes a function of the assembled unit in the slot of index, which must pass the check. */
+static vm_value
+test_make(
+	uint32_t index,
+	uint32_t registers,
+	uint32_t numbers,
+	uint64_t shape)
+{
+	struct vm_code model;
+	uint32_t bad;
+	int status;
+
+	/* The stub, then its code. */
+	status = vm_raw_function_new(test_realm, &test_instance_slot, 1U, 0U, &test_functions[index]);
+	if (status != 0)
+		exit(2);
+	test_model(&model, registers, numbers, shape);
+	status = vm_raw_function_fill(test_heap, test_functions[index], &model, &bad);
+	if (status != 0) {
+		printf("FAIL unit refused at %u (error %d)\n", (unsigned)bad, status);
+		exit(1);
+	}
+
+	/* The function, which the slot keeps. */
+	return test_functions[index];
+}
+
+/* Calls a function of numbers only as one task. */
+static int
+test_call(
+	vm_value function,
+	uint64_t shape,
+	const uint64_t *arguments,
+	uint64_t *results)
+{
+	struct vm_raw_values given;
+	struct vm_raw_values returned;
+	int status;
+
+	/* The values, then the call in a task of its own. */
+	given.numbers = (uint64_t *)arguments;
+	given.references = NULL;
+	returned.numbers = results;
+	returned.references = NULL;
+	(void)vm_heap_task_begin(test_heap);
+	status = vm_raw_call(test_realm, function, shape, given, returned);
+	vm_heap_task_end(test_heap);
+	return status;
+}
+
+/* Eight bytes as the number a register holds them in: the first is the low one. */
+static uint64_t
+test_half(
+	const uint8_t *bytes)
+{
+	uint64_t half;
+	uint32_t index;
+
+	/* A byte a step, the first lowest. */
+	half = 0;
+	for (index = 0; index < 8U; index++)
+		half |= (uint64_t)bytes[index] << (8U * index);
+	return half;
+}
+
+/* Appends one instruction with its operands in the places, and puts what it reads in the registers. */
+static void
+test_encode(
+	uint32_t op,
+	const struct test_input *input,
+	const struct test_place *place,
+	uint64_t *registers)
+{
+	const char *token;
+	uint32_t words[8];
+	uint32_t count;
+	uint32_t vectors;
+	uint32_t immediates;
+	uint32_t half;
+	uint32_t register_of[2];
+	uint32_t a;
+
+	/* The register of the first word: the result, or the vector a global is set from. */
+	token = vm_raw_ops[op].operands;
+	vectors = 0;
+	immediates = 0;
+	a = 0;
+	if (*token == 'x' || *token == 'd')
+		a = place->result;
+	if (*token == 'y') {
+		a = place->vector[vectors];
+		registers[a] = test_half(input->vectors[vectors]);
+		registers[a + 1U] = test_half(input->vectors[vectors] + 8);
+		vectors++;
+	}
+	count = 1;
+	token++;
+
+	/* Each further word: an immediate, or two register halves, the low one first. */
+	while (*token == ' ') {
+		token++;
+		if (*token == 'I' || *token == 'G') {
+			words[count] = input->immediates[immediates];
+			immediates++;
+			count++;
+			token++;
+			continue;
+		}
+		for (half = 0; half < 2U; half++) {
+			register_of[half] = 0;
+			if (token[half] == 'r') {
+				register_of[half] = place->scalar;
+				registers[place->scalar] = input->scalar;
+			}
+			if (token[half] == 'y') {
+				register_of[half] = place->vector[vectors];
+				registers[register_of[half]] = test_half(input->vectors[vectors]);
+				registers[register_of[half] + 1U] = test_half(input->vectors[vectors] + 8);
+				vectors++;
+			}
+		}
+		words[count] = VM_RAW_WORD(register_of[0], register_of[1]);
+		count++;
+		token += 2;
+	}
+
+	/* The instruction into the unit. */
+	test_emit(VM_RAW_WORD(op, a));
+	for (half = 1; half < count; half++)
+		test_emit(words[half]);
+}
+
+/*
+ * Runs one instruction with a vector result (expected, NULL for none) in every
+ * place and checks every register and byte of the memory after it: stored is
+ * what the instruction writes at stored_at, NULL for none.
+ */
+static void
+test_result(
+	const char *name,
+	uint32_t op,
+	const struct test_input *input,
+	const uint8_t *expected,
+	const uint8_t *stored,
+	uint32_t stored_at,
+	uint32_t stored_bytes)
+{
+	const struct test_place *place;
+	unsigned char memory[TEST_BUFFER_BYTES];
+	uint64_t registers[TEST_REGISTERS];
+	uint64_t wanted[TEST_REGISTERS];
+	uint64_t results[TEST_REGISTERS];
+	vm_value function;
+	uint32_t index;
+	uint32_t at;
+	int same;
+	int status;
+
+	/* Every place in turn. */
+	test_covered[op] = 1;
+	for (at = 0; at < TEST_PLACES; at++) {
+		place = &test_places[at];
+		for (index = 0; index < TEST_REGISTERS; index++)
+			registers[index] = 0x1111111111111111ULL * (index + 1U) + index;
+		test_length = 0;
+		test_encode(op, input, place, registers);
+		test_emit_return(0);
+		test_reset_memory();
+		memcpy(memory, test_memory, sizeof(memory));
+		function = test_make(0, TEST_REGISTERS, TEST_REGISTERS, VM_RAW_SHAPE(TEST_REGISTERS, TEST_REGISTERS, 0, 0));
+		status = test_call(function, VM_RAW_SHAPE(TEST_REGISTERS, TEST_REGISTERS, 0, 0), registers, results);
+		test_check(status == 0, name, "runs");
+
+		/* What the registers must be: as before, but the result. */
+		memcpy(wanted, registers, sizeof(wanted));
+		if (expected != NULL) {
+			wanted[place->result] = test_half(expected);
+			wanted[place->result + 1U] = test_half(expected + 8);
+		}
+		same = memcmp(wanted, results, sizeof(wanted));
+		test_check(same == 0, name, "the registers are the expected ones");
+
+		/* What the memory must be: as before, but what was stored. */
+		if (stored != NULL)
+			memcpy(memory + stored_at, stored, stored_bytes);
+		same = memcmp(memory, test_memory, sizeof(memory));
+		test_check(same == 0, name, "the memory is the expected one");
+	}
+}
+
+/* Runs one instruction with a number result in every place and checks every register after it. */
+static void
+test_value(
+	const char *name,
+	uint32_t op,
+	const struct test_input *input,
+	uint64_t expected)
+{
+	const struct test_place *place;
+	uint64_t registers[TEST_REGISTERS];
+	uint64_t wanted[TEST_REGISTERS];
+	uint64_t results[TEST_REGISTERS];
+	vm_value function;
+	uint32_t index;
+	uint32_t at;
+	int same;
+	int status;
+
+	/* Every place in turn. */
+	test_covered[op] = 1;
+	for (at = 0; at < TEST_PLACES; at++) {
+		place = &test_places[at];
+		for (index = 0; index < TEST_REGISTERS; index++)
+			registers[index] = 0x1111111111111111ULL * (index + 1U) + index;
+		test_length = 0;
+		test_encode(op, input, place, registers);
+		test_emit_return(0);
+		function = test_make(0, TEST_REGISTERS, TEST_REGISTERS, VM_RAW_SHAPE(TEST_REGISTERS, TEST_REGISTERS, 0, 0));
+		status = test_call(function, VM_RAW_SHAPE(TEST_REGISTERS, TEST_REGISTERS, 0, 0), registers, results);
+		test_check(status == 0, name, "runs");
+
+		/* What the registers must be: as before, but the result. */
+		memcpy(wanted, registers, sizeof(wanted));
+		wanted[place->result] = expected;
+		same = memcmp(wanted, results, sizeof(wanted));
+		test_check(same == 0, name, "the registers are the expected ones");
+	}
+}
+
+/* An instruction of vectors only (up to three) with a vector result. */
+static void
+test_vector_case(
+	const char *name,
+	uint32_t op,
+	const uint8_t *first,
+	const uint8_t *second,
+	const uint8_t *third,
+	const uint8_t *expected)
+{
+	struct test_input input;
+
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = first;
+	input.vectors[1] = second;
+	input.vectors[2] = third;
+	test_result(name, op, &input, expected, NULL, 0U, 0U);
+}
+
+/* The moves, the select and the globals. */
+static void
+test_moves(
+	void)
+{
+	struct test_input input;
+	int same;
+
+	/* A copy. */
+	test_vector_case("move", VM_RAW_V128_MOVE, test_b, NULL, NULL, test_b);
+
+	/* The first vector for any i32 but zero; only the low 32 bits of the register count. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_b;
+	input.vectors[1] = test_c;
+	input.scalar = 1U;
+	test_result("select first", VM_RAW_V128_SELECT, &input, test_b, NULL, 0U, 0U);
+	input.scalar = 0U;
+	test_result("select second", VM_RAW_V128_SELECT, &input, test_c, NULL, 0U, 0U);
+	input.scalar = 0x100000000ULL;
+	test_result("select high bits", VM_RAW_V128_SELECT, &input, test_c, NULL, 0U, 0U);
+
+	/* A global of two words is read, and written. */
+	memset(&input, 0, sizeof(input));
+	input.immediates[0] = 2U;
+	test_instance->values[2] = 0x0706050403020100ULL;
+	test_instance->values[3] = 0x0f0e0d0c0b0a0908ULL;
+	test_result("global get", VM_RAW_V128_GLOBAL_GET, &input, test_a, NULL, 0U, 0U);
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_c;
+	input.immediates[0] = 0U;
+	test_instance->values[0] = 0U;
+	test_instance->values[1] = 0U;
+	test_result("global set", VM_RAW_V128_GLOBAL_SET, &input, NULL, NULL, 0U, 0U);
+	same = test_instance->values[0] == 0xcc33ff0055aa0ff0ULL && test_instance->values[1] == 0xf0debc9a78563412ULL;
+	test_check(same, "global set", "the two words are the vector");
+
+	test_row("moves", "copy, select and the globals of vectors");
+}
+
+/* The loads: the address's low 32 bits and the offset, then what each makes of the bytes. */
+static void
+test_loads(
+	void)
+{
+	static const uint8_t whole[16] = { 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f };
+	static const uint8_t s8[16] = { 0x7c, 0, 0x7d, 0, 0x7e, 0, 0x7f, 0, 0x80, 0xff, 0x81, 0xff, 0x82, 0xff, 0x83, 0xff };
+	static const uint8_t u8[16] = { 0x7c, 0, 0x7d, 0, 0x7e, 0, 0x7f, 0, 0x80, 0, 0x81, 0, 0x82, 0, 0x83, 0 };
+	static const uint8_t s16[16] = { 0x7c, 0x7d, 0, 0, 0x7e, 0x7f, 0, 0, 0x80, 0x81, 0xff, 0xff, 0x82, 0x83, 0xff, 0xff };
+	static const uint8_t u16[16] = { 0x7c, 0x7d, 0, 0, 0x7e, 0x7f, 0, 0, 0x80, 0x81, 0, 0, 0x82, 0x83, 0, 0 };
+	static const uint8_t s32[16] = { 0x7c, 0x7d, 0x7e, 0x7f, 0, 0, 0, 0, 0x80, 0x81, 0x82, 0x83, 0xff, 0xff, 0xff, 0xff };
+	static const uint8_t u32[16] = { 0x7c, 0x7d, 0x7e, 0x7f, 0, 0, 0, 0, 0x80, 0x81, 0x82, 0x83, 0, 0, 0, 0 };
+	static const uint8_t splat8[16] = { 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80 };
+	static const uint8_t splat16[16] = { 0x80, 0x81, 0x80, 0x81, 0x80, 0x81, 0x80, 0x81, 0x80, 0x81, 0x80, 0x81, 0x80, 0x81, 0x80, 0x81 };
+	static const uint8_t splat32[16] = { 0x80, 0x81, 0x82, 0x83, 0x80, 0x81, 0x82, 0x83, 0x80, 0x81, 0x82, 0x83, 0x80, 0x81, 0x82, 0x83 };
+	static const uint8_t splat64[16] = { 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87 };
+	static const uint8_t zero32[16] = { 0x80, 0x81, 0x82, 0x83 };
+	static const uint8_t zero64[16] = { 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87 };
+	struct test_input input;
+
+	/* Address 6 and offset 2 are 8; the high half of the address's register counts for nothing. */
+	memset(&input, 0, sizeof(input));
+	input.scalar = 0xffffffff00000006ULL;
+	input.immediates[0] = 2U;
+	test_result("load", VM_RAW_V128_LOAD, &input, whole, NULL, 0U, 0U);
+	test_result("load8 splat", VM_RAW_V128_LOAD8_SPLAT, &input, splat8, NULL, 0U, 0U);
+	test_result("load16 splat", VM_RAW_V128_LOAD16_SPLAT, &input, splat16, NULL, 0U, 0U);
+	test_result("load32 splat", VM_RAW_V128_LOAD32_SPLAT, &input, splat32, NULL, 0U, 0U);
+	test_result("load64 splat", VM_RAW_V128_LOAD64_SPLAT, &input, splat64, NULL, 0U, 0U);
+	test_result("load32 zero", VM_RAW_V128_LOAD32_ZERO, &input, zero32, NULL, 0U, 0U);
+	test_result("load64 zero", VM_RAW_V128_LOAD64_ZERO, &input, zero64, NULL, 0U, 0U);
+
+	/* Address 2 and offset 2 are 4, where the bytes change their sign bit. */
+	input.scalar = 0xffffffff00000002ULL;
+	test_result("load8x8_s", VM_RAW_V128_LOAD8X8_S, &input, s8, NULL, 0U, 0U);
+	test_result("load8x8_u", VM_RAW_V128_LOAD8X8_U, &input, u8, NULL, 0U, 0U);
+	test_result("load16x4_s", VM_RAW_V128_LOAD16X4_S, &input, s16, NULL, 0U, 0U);
+	test_result("load16x4_u", VM_RAW_V128_LOAD16X4_U, &input, u16, NULL, 0U, 0U);
+	test_result("load32x2_s", VM_RAW_V128_LOAD32X2_S, &input, s32, NULL, 0U, 0U);
+	test_result("load32x2_u", VM_RAW_V128_LOAD32X2_U, &input, u32, NULL, 0U, 0U);
+
+	test_row("loads", "whole, widened, splatted and with zeros");
+}
+
+/* The loads of one lane, and the stores. */
+static void
+test_lanes_memory(
+	void)
+{
+	static const uint8_t lane8[16] = { 0, 1, 2, 0x80, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+	static const uint8_t lane16[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x80, 0x81, 12, 13, 14, 15 };
+	static const uint8_t lane32[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 0x80, 0x81, 0x82, 0x83, 12, 13, 14, 15 };
+	static const uint8_t lane64[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87 };
+	static const uint8_t last8[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x80 };
+	static const uint8_t last16[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0x80, 0x81 };
+	static const uint8_t last32[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x80, 0x81, 0x82, 0x83 };
+	struct test_input input;
+
+	/* A lane of the vector a takes the bytes at 8; a lane number of 255 is the last lane. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_a;
+	input.scalar = 6U;
+	input.immediates[0] = 2U;
+	input.immediates[1] = 3U;
+	test_result("load8 lane", VM_RAW_V128_LOAD8_LANE, &input, lane8, NULL, 0U, 0U);
+	input.immediates[1] = 5U;
+	test_result("load16 lane", VM_RAW_V128_LOAD16_LANE, &input, lane16, NULL, 0U, 0U);
+	input.immediates[1] = 2U;
+	test_result("load32 lane", VM_RAW_V128_LOAD32_LANE, &input, lane32, NULL, 0U, 0U);
+	input.immediates[1] = 1U;
+	test_result("load64 lane", VM_RAW_V128_LOAD64_LANE, &input, lane64, NULL, 0U, 0U);
+	input.immediates[1] = 255U;
+	test_result("load8 lane 255", VM_RAW_V128_LOAD8_LANE, &input, last8, NULL, 0U, 0U);
+	test_result("load16 lane 255", VM_RAW_V128_LOAD16_LANE, &input, last16, NULL, 0U, 0U);
+	test_result("load32 lane 255", VM_RAW_V128_LOAD32_LANE, &input, last32, NULL, 0U, 0U);
+	test_result("load64 lane 255", VM_RAW_V128_LOAD64_LANE, &input, lane64, NULL, 0U, 0U);
+
+	/* The stores, of the vector b at 8. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_b;
+	input.scalar = 6U;
+	input.immediates[0] = 2U;
+	test_result("store", VM_RAW_V128_STORE, &input, NULL, test_b, 8U, 16U);
+	input.immediates[1] = 9U;
+	test_result("store8 lane", VM_RAW_V128_STORE8_LANE, &input, NULL, test_b + 9, 8U, 1U);
+	input.immediates[1] = 3U;
+	test_result("store16 lane", VM_RAW_V128_STORE16_LANE, &input, NULL, test_b + 6, 8U, 2U);
+	input.immediates[1] = 1U;
+	test_result("store32 lane", VM_RAW_V128_STORE32_LANE, &input, NULL, test_b + 4, 8U, 4U);
+	test_result("store64 lane", VM_RAW_V128_STORE64_LANE, &input, NULL, test_b + 8, 8U, 8U);
+	input.immediates[1] = 255U;
+	test_result("store8 lane 255", VM_RAW_V128_STORE8_LANE, &input, NULL, test_b + 15, 8U, 1U);
+	test_result("store16 lane 255", VM_RAW_V128_STORE16_LANE, &input, NULL, test_b + 14, 8U, 2U);
+	test_result("store32 lane 255", VM_RAW_V128_STORE32_LANE, &input, NULL, test_b + 12, 8U, 4U);
+	test_result("store64 lane 255", VM_RAW_V128_STORE64_LANE, &input, NULL, test_b + 8, 8U, 8U);
+
+	test_row("lane memory", "loads and stores of one lane, and the store");
+}
+
+/* The constant, the shuffle, the swizzle and the splats. */
+static void
+test_constants(
+	void)
+{
+	static const uint8_t shuffled[16] = { 0x00, 0x80, 0x0f, 0x88, 0x01, 0xff, 0x03, 0x88, 0x08, 0x81, 0x07, 0xc0, 0x0e, 0x87, 0x02, 0x7f };
+	static const uint8_t picks[16] = { 0, 1, 2, 3, 15, 14, 16, 17, 255, 128, 7, 8, 9, 10, 11, 12 };
+	static const uint8_t swizzled[16] = { 0x80, 0xff, 0x7f, 0x01, 0x88, 0x87, 0, 0, 0, 0, 0xc0, 0x81, 0x82, 0x83, 0x84, 0x85 };
+	static const uint8_t byte_splat[16] = { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10 };
+	static const uint8_t short_splat[16] = { 0x10, 0x32, 0x10, 0x32, 0x10, 0x32, 0x10, 0x32, 0x10, 0x32, 0x10, 0x32, 0x10, 0x32, 0x10, 0x32 };
+	static const uint8_t word_splat[16] = { 0x10, 0x32, 0x54, 0x76, 0x10, 0x32, 0x54, 0x76, 0x10, 0x32, 0x54, 0x76, 0x10, 0x32, 0x54, 0x76 };
+	static const uint8_t long_splat[16] = { 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe };
+	struct test_input input;
+
+	/* Four words, the low one first. */
+	memset(&input, 0, sizeof(input));
+	input.immediates[0] = 0x03020100U;
+	input.immediates[1] = 0x07060504U;
+	input.immediates[2] = 0x0b0a0908U;
+	input.immediates[3] = 0x0f0e0d0cU;
+	test_result("const", VM_RAW_V128_CONST, &input, test_a, NULL, 0U, 0U);
+
+	/* The numbers 0, 16, 15, 31, 1, 17, 35, 255, 8, 24, 7, 23, 14, 30, 2, 18, four to a word; 35 is 3 and 255 is 31. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_a;
+	input.vectors[1] = test_b;
+	input.immediates[0] = 0x1f0f1000U;
+	input.immediates[1] = 0xff231101U;
+	input.immediates[2] = 0x17071808U;
+	input.immediates[3] = 0x12021e0eU;
+	test_result("shuffle", VM_RAW_I8X16_SHUFFLE, &input, shuffled, NULL, 0U, 0U);
+
+	/* A number of 16 or more gives 0. */
+	test_vector_case("swizzle", VM_RAW_I8X16_SWIZZLE, test_b, picks, NULL, swizzled);
+
+	/* The low bits of the scalar in every lane. */
+	memset(&input, 0, sizeof(input));
+	input.scalar = 0xfedcba9876543210ULL;
+	test_result("i8 splat", VM_RAW_I8X16_SPLAT, &input, byte_splat, NULL, 0U, 0U);
+	test_result("i16 splat", VM_RAW_I16X8_SPLAT, &input, short_splat, NULL, 0U, 0U);
+	test_result("i32 splat", VM_RAW_I32X4_SPLAT, &input, word_splat, NULL, 0U, 0U);
+	test_result("i64 splat", VM_RAW_I64X2_SPLAT, &input, long_splat, NULL, 0U, 0U);
+	test_result("f32 splat", VM_RAW_F32X4_SPLAT, &input, word_splat, NULL, 0U, 0U);
+	test_result("f64 splat", VM_RAW_F64X2_SPLAT, &input, long_splat, NULL, 0U, 0U);
+
+	test_row("constants", "the constant, the shuffle, the swizzle and the splats");
+}
+
+/* The lanes taken out and put in. */
+static void
+test_lanes(
+	void)
+{
+	static const uint8_t put8[16] = { 0, 1, 0x10, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+	static const uint8_t last8[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x10 };
+	static const uint8_t put16[16] = { 0, 1, 0x10, 0x32, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+	static const uint8_t put32[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x10, 0x32, 0x54, 0x76 };
+	static const uint8_t put64[16] = { 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 8, 9, 10, 11, 12, 13, 14, 15 };
+	static const uint8_t float32[16] = { 0, 1, 2, 3, 0x10, 0x32, 0x54, 0x76, 8, 9, 10, 11, 12, 13, 14, 15 };
+	static const uint8_t float64[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe };
+	struct test_input input;
+
+	/* Out of the vector a: the lane's number is its value. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_a;
+	input.immediates[0] = 9U;
+	test_value("i8 extract 9", VM_RAW_I8X16_EXTRACT_LANE_U, &input, 9U);
+	input.immediates[0] = 7U;
+	test_value("i16 extract 7", VM_RAW_I16X8_EXTRACT_LANE_S, &input, 0x0f0eU);
+
+	/* Out of the vector b, with and without the sign; a number of 255 is the last lane. */
+	input.vectors[0] = test_b;
+	input.immediates[0] = 1U;
+	test_value("i8 extract signed", VM_RAW_I8X16_EXTRACT_LANE_S, &input, 0xffffffffULL);
+	test_value("i8 extract unsigned", VM_RAW_I8X16_EXTRACT_LANE_U, &input, 0xffU);
+	input.immediates[0] = 255U;
+	test_value("i8 extract signed 255", VM_RAW_I8X16_EXTRACT_LANE_S, &input, 0xffffff88ULL);
+	test_value("i8 extract unsigned 255", VM_RAW_I8X16_EXTRACT_LANE_U, &input, 0x88U);
+	test_value("i16 extract signed 255", VM_RAW_I16X8_EXTRACT_LANE_S, &input, 0xffff8887ULL);
+	test_value("i16 extract unsigned 255", VM_RAW_I16X8_EXTRACT_LANE_U, &input, 0x8887U);
+	input.immediates[0] = 0U;
+	test_value("i16 extract signed", VM_RAW_I16X8_EXTRACT_LANE_S, &input, 0xffffff80ULL);
+	test_value("i16 extract unsigned", VM_RAW_I16X8_EXTRACT_LANE_U, &input, 0xff80U);
+	test_value("i64 extract", VM_RAW_I64X2_EXTRACT_LANE, &input, 0xc02010fe017fff80ULL);
+	input.immediates[0] = 1U;
+	test_value("i32 extract", VM_RAW_I32X4_EXTRACT_LANE, &input, 0xc02010feULL);
+	test_value("f64 extract", VM_RAW_F64X2_EXTRACT_LANE, &input, 0x8887868584838281ULL);
+	input.immediates[0] = 2U;
+	test_value("f32 extract", VM_RAW_F32X4_EXTRACT_LANE, &input, 0x84838281ULL);
+	input.immediates[0] = 255U;
+	test_value("i32 extract 255", VM_RAW_I32X4_EXTRACT_LANE, &input, 0x88878685ULL);
+	test_value("i64 extract 255", VM_RAW_I64X2_EXTRACT_LANE, &input, 0x8887868584838281ULL);
+
+	/* Into the vector a. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_a;
+	input.scalar = 0xfedcba9876543210ULL;
+	input.immediates[0] = 2U;
+	test_result("i8 replace", VM_RAW_I8X16_REPLACE_LANE, &input, put8, NULL, 0U, 0U);
+	input.immediates[0] = 255U;
+	test_result("i8 replace 255", VM_RAW_I8X16_REPLACE_LANE, &input, last8, NULL, 0U, 0U);
+	input.immediates[0] = 1U;
+	test_result("i16 replace", VM_RAW_I16X8_REPLACE_LANE, &input, put16, NULL, 0U, 0U);
+	test_result("f32 replace", VM_RAW_F32X4_REPLACE_LANE, &input, float32, NULL, 0U, 0U);
+	test_result("f64 replace", VM_RAW_F64X2_REPLACE_LANE, &input, float64, NULL, 0U, 0U);
+	input.immediates[0] = 3U;
+	test_result("i32 replace", VM_RAW_I32X4_REPLACE_LANE, &input, put32, NULL, 0U, 0U);
+	input.immediates[0] = 0U;
+	test_result("i64 replace", VM_RAW_I64X2_REPLACE_LANE, &input, put64, NULL, 0U, 0U);
+
+	test_row("lanes", "extract and replace of every width");
+}
+
+/* The operations on the bits, worked out here a byte at a time. */
+static void
+test_bits(
+	void)
+{
+	static const uint8_t zero[16];
+	static const uint8_t last[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80 };
+	static const uint8_t first[16] = { 1 };
+	uint8_t expected[16];
+	struct test_input input;
+	uint32_t index;
+
+	/* Each bit of the vector turned. */
+	for (index = 0; index < 16U; index++)
+		expected[index] = (uint8_t)(0xffU - test_b[index]);
+	test_vector_case("not", VM_RAW_V128_NOT, test_b, NULL, NULL, expected);
+
+	/* Two vectors. */
+	for (index = 0; index < 16U; index++)
+		expected[index] = test_b[index] & test_c[index];
+	test_vector_case("and", VM_RAW_V128_AND, test_b, test_c, NULL, expected);
+	for (index = 0; index < 16U; index++)
+		expected[index] = (uint8_t)(test_b[index] & (0xffU - test_c[index]));
+	test_vector_case("andnot", VM_RAW_V128_ANDNOT, test_b, test_c, NULL, expected);
+	for (index = 0; index < 16U; index++)
+		expected[index] = test_b[index] | test_c[index];
+	test_vector_case("or", VM_RAW_V128_OR, test_b, test_c, NULL, expected);
+	for (index = 0; index < 16U; index++)
+		expected[index] = test_b[index] ^ test_c[index];
+	test_vector_case("xor", VM_RAW_V128_XOR, test_b, test_c, NULL, expected);
+
+	/* The first where the third has a one, else the second. */
+	for (index = 0; index < 16U; index++)
+		expected[index] = (uint8_t)((test_b[index] & test_c[index]) | (test_a[index] & (0xffU - test_c[index])));
+	test_vector_case("bitselect", VM_RAW_V128_BITSELECT, test_b, test_a, test_c, expected);
+
+	/* One bit anywhere is true. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = zero;
+	test_value("any_true none", VM_RAW_V128_ANY_TRUE, &input, 0U);
+	input.vectors[0] = last;
+	test_value("any_true last", VM_RAW_V128_ANY_TRUE, &input, 1U);
+	input.vectors[0] = first;
+	test_value("any_true first", VM_RAW_V128_ANY_TRUE, &input, 1U);
+
+	test_row("bits", "not, and, andnot, or, xor, bitselect and any_true");
+}
+
+/* What a memory instruction does with the bytes at an address, a byte at a time: the result of a load, or what a store writes. */
+static void
+test_reference(
+	uint32_t op,
+	uint32_t width,
+	uint32_t lane,
+	const uint8_t *memory,
+	const uint8_t *vector,
+	uint8_t *result)
+{
+	uint32_t index;
+	uint32_t from;
+	uint8_t fill;
+	int sign;
+
+	/* A store writes the vector's lane. */
+	if (op == VM_RAW_V128_STORE ||
+	    (op >= VM_RAW_V128_STORE8_LANE && op <= VM_RAW_V128_STORE64_LANE)) {
+		for (index = 0; index < width; index++)
+			result[index] = vector[lane * width + index];
+		return;
+	}
+
+	/* A load of one lane keeps the others. */
+	if (op >= VM_RAW_V128_LOAD8_LANE && op <= VM_RAW_V128_LOAD64_LANE) {
+		memcpy(result, vector, 16U);
+		for (index = 0; index < width; index++)
+			result[lane * width + index] = memory[index];
+		return;
+	}
+
+	/* A widening load: each lane of from bytes, then its sign or zeros. */
+	if (op >= VM_RAW_V128_LOAD8X8_S && op <= VM_RAW_V128_LOAD32X2_U) {
+		from = 1U << ((op - VM_RAW_V128_LOAD8X8_S) / 2U);
+		sign = (op - VM_RAW_V128_LOAD8X8_S) % 2U == 0U;
+		for (index = 0; index < 16U; index++) {
+			fill = 0;
+			if (sign && memory[((index / (2U * from)) * from) + from - 1U] >= 0x80U)
+				fill = 0xffU;
+			result[index] = fill;
+			if (index % (2U * from) < from)
+				result[index] = memory[(index / (2U * from)) * from + index % (2U * from)];
+		}
+		return;
+	}
+
+	/* A splat repeats the bytes; a load with zeros keeps them at the bottom; the whole load is the bytes. */
+	for (index = 0; index < 16U; index++) {
+		result[index] = 0;
+		if (index < width)
+			result[index] = memory[index];
+		if (op >= VM_RAW_V128_LOAD8_SPLAT && op <= VM_RAW_V128_LOAD64_SPLAT)
+			result[index] = memory[index % width];
+	}
+}
+
+/* Each memory instruction at the last bytes of the memory, one past them, and with an offset past every address. */
+static void
+test_edges(
+	void)
+{
+	static const uint32_t ops[] = {
+		VM_RAW_V128_LOAD, VM_RAW_V128_LOAD8X8_S, VM_RAW_V128_LOAD8X8_U, VM_RAW_V128_LOAD16X4_S, VM_RAW_V128_LOAD16X4_U,
+		VM_RAW_V128_LOAD32X2_S, VM_RAW_V128_LOAD32X2_U, VM_RAW_V128_LOAD8_SPLAT, VM_RAW_V128_LOAD16_SPLAT,
+		VM_RAW_V128_LOAD32_SPLAT, VM_RAW_V128_LOAD64_SPLAT, VM_RAW_V128_LOAD32_ZERO, VM_RAW_V128_LOAD64_ZERO,
+		VM_RAW_V128_LOAD8_LANE, VM_RAW_V128_LOAD16_LANE, VM_RAW_V128_LOAD32_LANE, VM_RAW_V128_LOAD64_LANE,
+		VM_RAW_V128_STORE, VM_RAW_V128_STORE8_LANE, VM_RAW_V128_STORE16_LANE, VM_RAW_V128_STORE32_LANE,
+		VM_RAW_V128_STORE64_LANE
+	};
+	static const uint32_t widths[] = { 16, 8, 8, 8, 8, 8, 8, 1, 2, 4, 8, 4, 8, 1, 2, 4, 8, 16, 1, 2, 4, 8 };
+	static const struct test_place place = { { 0, 2, 4 }, 6, 8 };
+	struct test_input input;
+	uint8_t expected[16];
+	uint64_t registers[TEST_REGISTERS];
+	uint64_t before[TEST_REGISTERS];
+	uint64_t results[TEST_REGISTERS];
+	unsigned char memory[TEST_BUFFER_BYTES];
+	vm_value function;
+	uint32_t address[3];
+	uint32_t offset[3];
+	uint32_t index;
+	uint32_t at;
+	uint32_t next;
+	uint32_t width;
+	uint32_t op;
+	int trapped;
+	int store;
+	int same;
+	int status;
+
+	/* Each memory instruction. */
+	for (index = 0; index < sizeof(ops) / sizeof(ops[0]); index++) {
+		op = ops[index];
+		width = widths[index];
+		store = 0;
+		if (op == VM_RAW_V128_STORE || (op >= VM_RAW_V128_STORE8_LANE && op <= VM_RAW_V128_STORE64_LANE))
+			store = 1;
+		memset(&input, 0, sizeof(input));
+		input.vectors[0] = test_c;
+		input.scalar = TEST_MEMORY_BYTES - width - 8U;
+		input.immediates[0] = 8U;
+
+		/* The last bytes of the memory: lane 0, expected values worked out a byte at a time. */
+		test_reset_memory();
+		test_reference(op, width, 0U, test_memory + TEST_MEMORY_BYTES - width, test_c, expected);
+		if (store != 0)
+			test_result(vm_raw_ops[op].name, op, &input, NULL, expected, TEST_MEMORY_BYTES - width, width);
+		else
+			test_result(vm_raw_ops[op].name, op, &input, expected, NULL, 0U, 0U);
+
+		/* One byte past, an offset of all ones, and an address and an offset of all ones: each traps. */
+		address[0] = TEST_MEMORY_BYTES - width - 7U;
+		offset[0] = 8U;
+		address[1] = 0U;
+		offset[1] = 0xffffffffU;
+		address[2] = 0xffffffffU;
+		offset[2] = 0xffffffffU;
+		for (at = 0; at < 3U; at++) {
+			input.scalar = address[at];
+			input.immediates[0] = offset[at];
+			for (next = 0; next < TEST_REGISTERS; next++)
+				registers[next] = next * 3U + 1U;
+			test_length = 0;
+			test_encode(op, &input, &place, registers);
+			memcpy(before, registers, sizeof(before));
+			test_reset_memory();
+			memcpy(memory, test_memory, sizeof(memory));
+
+			/* The loop of the vector instructions itself: it stays at the instruction and writes nothing. */
+			trapped = -1;
+			next = vm_raw_vector_run(test_words, 0U, registers, test_instance->raw.globals, test_memory, TEST_MEMORY_BYTES, 0,
+			    &trapped);
+			test_check(trapped == 1 && next == 0U, vm_raw_ops[op].name, "traps at the instruction");
+			same = memcmp(before, registers, sizeof(before));
+			test_check(same == 0, vm_raw_ops[op].name, "writes no register when it traps");
+			same = memcmp(memory, test_memory, sizeof(memory));
+			test_check(same == 0, vm_raw_ops[op].name, "writes no byte when it traps");
+
+			/* The same through a call. */
+			test_emit_return(0);
+			function = test_make(0, TEST_REGISTERS, TEST_REGISTERS, VM_RAW_SHAPE(TEST_REGISTERS, TEST_REGISTERS, 0, 0));
+			test_last_trap = -1;
+			status = test_call(function, VM_RAW_SHAPE(TEST_REGISTERS, TEST_REGISTERS, 0, 0), before, results);
+			test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_MEMORY, vm_raw_ops[op].name, "throws the memory's trap");
+			test_realm->exception = VM_VALUE_UNDEFINED;
+			same = memcmp(memory, test_memory, sizeof(memory));
+			test_check(same == 0, vm_raw_ops[op].name, "writes no byte through a call that traps");
+		}
+	}
+
+	/* With one set the loop runs one instruction only. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_V128_MOVE, 2));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_V128_MOVE, 4));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit_return(0);
+	for (next = 0; next < TEST_REGISTERS; next++)
+		registers[next] = next;
+	next = vm_raw_vector_run(test_words, 0U, registers, test_instance->raw.globals, test_memory, 0U, 1, &trapped);
+	test_check(next == 2U && trapped == 0 && registers[2] == 0U && registers[4] == 4U, "one", "one instruction is run");
+	next = vm_raw_vector_run(test_words, 0U, registers, test_instance->raw.globals, test_memory, 0U, 0, &trapped);
+	test_check(next == 4U && registers[4] == 0U, "run", "the vector instructions are run up to the first that is none");
+
+	/* A trap after a vector instruction that ran: the run stops at the one that trapped. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_V128_MOVE, 2));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_V128_LOAD, 4));
+	test_emit(VM_RAW_WORD(6, 0));
+	test_emit(0U);
+	registers[6] = 0U;
+	next = vm_raw_vector_run(test_words, 0U, registers, test_instance->raw.globals, test_memory, 0U, 0, &trapped);
+	test_check(next == 2U && trapped == 1, "run trap", "the trap is at its instruction");
+
+	test_row("edges", "the last bytes of the memory and past them, and one instruction at a time");
+}
+
+/* Every row of the table says what its operands say. */
+static void
+test_table_rows(
+	void)
+{
+	const struct test_row_of_table *row;
+	const char *token;
+	char takes[8];
+	char first;
+	uint32_t count;
+	uint32_t words;
+	uint32_t immediates;
+	uint32_t wanted;
+	uint32_t index;
+	uint32_t half;
+	int same;
+
+	/* Row after row. */
+	for (index = 0; index < sizeof(test_table) / sizeof(test_table[0]); index++) {
+		row = &test_table[index];
+
+		/* The numbers go up. */
+		if (index > 0U)
+			test_check(row->code > test_table[index - 1U].code, row->name, "the codes go up");
+
+		/* The result: x for a vector, d for a number, - for none. */
+		first = '-';
+		if (row->gives[0] == 'V')
+			first = 'x';
+		else if (row->gives[0] != '\0')
+			first = 'd';
+		test_check(row->operands[0] == first, row->name, "the first operand is the result");
+
+		/* Each further word: what it takes in order, and the immediates. */
+		count = 0;
+		words = 1;
+		immediates = 0;
+		token = row->operands + 1;
+		while (*token == ' ') {
+			token++;
+			words++;
+			if (*token == 'I') {
+				immediates++;
+				token++;
+				continue;
+			}
+			for (half = 0; half < 2U; half++) {
+				if (token[half] == 'y' && count < 4U) {
+					takes[count] = 'V';
+					count++;
+				}
+				if (token[half] == 'r' && count < 4U) {
+					takes[count] = 'r';
+					count++;
+				}
+			}
+			token += 2;
+		}
+		takes[count] = '\0';
+		test_check(*token == '\0' && words == row->words, row->name, "as many words as operands");
+		test_check(count == strlen(row->takes), row->name, "as many registers read as taken");
+
+		/* A vector taken is a y, a number an r. */
+		for (half = 0; half < count && half < strlen(row->takes); half++) {
+			same = (takes[half] == 'V') == (row->takes[half] == 'V');
+			test_check(same, row->name, "a vector is a y and a number an r");
+		}
+
+		/* The immediates of the module's kind: the offset and lane, the lane, or four words. */
+		wanted = 0;
+		same = strncmp(row->immediate, "MEMORY", 6);
+		if (same == 0)
+			wanted = 1;
+		if (same == 0 && strstr(row->immediate, "_LANE") != NULL)
+			wanted = 2;
+		if (strncmp(row->immediate, "LANE", 4) == 0)
+			wanted = 1;
+		if (strcmp(row->immediate, "V128") == 0 || strcmp(row->immediate, "SHUFFLE") == 0)
+			wanted = 4;
+		test_check(immediates == wanted, row->name, "the immediates of its kind");
+	}
+	test_check(sizeof(test_table) / sizeof(test_table[0]) == 52U, "table", "has the 52 rows of the memory, lane and bit group");
+
+	test_row("table", "codes, operands, words and immediates");
+}
+
+/* The check refuses a unit, for an instance, at the first word. */
+static void
+test_refused(
+	const char *name,
+	uint32_t registers,
+	uint32_t numbers)
+{
+	struct vm_code model;
+	uint32_t bad;
+	int status;
+
+	/* The unit is the one assembled. */
+	test_model(&model, registers, numbers, VM_RAW_SHAPE(0, 0, 0, 0));
+	bad = 12345U;
+	status = vm_raw_check(&model, &test_instance->raw, &bad);
+	test_check(status == EINVAL && bad == 0U, name, "is refused with EINVAL at the instruction");
+}
+
+/* Units with an operand out of its place: every vector and number operand of every instruction, and the globals. */
+static void
+test_refusals(
+	void)
+{
+	const char *token;
+	struct test_input input;
+	uint64_t registers[TEST_REGISTERS];
+	struct test_place place;
+	struct vm_code model;
+	uint32_t op;
+	uint32_t word;
+	uint32_t half;
+	uint32_t at;
+	uint32_t bad;
+	uint32_t bad_register;
+	uint32_t saved;
+	int status;
+	int pair;
+
+	/* The places of a unit that passes: 16 numbers then 2 references. */
+	memset(&input, 0, sizeof(input));
+	input.vectors[0] = test_a;
+	input.vectors[1] = test_a;
+	input.vectors[2] = test_a;
+	place = test_places[0];
+	for (op = VM_RAW_VECTOR_FIRST; op < VM_RAW_HOST_FIRST; op++) {
+		test_length = 0;
+		test_encode(op, &input, &place, registers);
+		test_emit_return(0);
+		test_model(&model, 18, 16, VM_RAW_SHAPE(0, 0, 0, 0));
+		status = vm_raw_check(&model, &test_instance->raw, &bad);
+		test_check(status == 0, vm_raw_ops[op].name, "passes with its operands in range");
+
+		/* Each register operand in turn: a pair that runs out of the numbers, and a reference's register. */
+		token = vm_raw_ops[op].operands;
+		for (word = 0; *token != '\0'; word++) {
+			for (half = 0; half < 2U; half++) {
+				if (word == 0U && half != 0U)
+					continue;
+				pair = token[half] == 'x' || token[half] == 'y';
+				if (!pair && token[half] != 'r' && token[half] != 'd')
+					continue;
+				for (at = 0; at < 2U; at++) {
+					bad_register = 16U;
+					if (at == 0U && pair)
+						bad_register = 15U;
+					saved = test_words[word];
+					if (word == 0U)
+						test_words[word] = VM_RAW_WORD(op, bad_register);
+					else if (half == 0U)
+						test_words[word] = VM_RAW_WORD(bad_register, saved >> 16);
+					else
+						test_words[word] = VM_RAW_WORD(saved & 0xffffU, bad_register);
+					test_refused(vm_raw_ops[op].name, 18, 16);
+					test_words[word] = saved;
+				}
+			}
+
+			/* The next word's letters. */
+			while (*token != '\0' && *token != ' ')
+				token++;
+			if (*token == ' ')
+				token++;
+		}
+	}
+
+	/* A global past the instance's, and one of references. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_V128_GLOBAL_GET, 0));
+	test_emit(TEST_GLOBALS);
+	test_emit_return(0);
+	test_refused("global past", 16, 16);
+	test_words[1] = 1U;
+	test_refused("global of references", 16, 16);
+	test_words[0] = VM_RAW_WORD(VM_RAW_V128_GLOBAL_SET, 0);
+	test_refused("global set of references", 16, 16);
+	test_words[1] = TEST_GLOBALS;
+	test_refused("global set past", 16, 16);
+
+	test_row("refusals", "a vector past the numbers, a reference's register and a global that is none");
+}
+
+/* A call of a function of two vectors that gives one, and a function of 2,000 slots. */
+static void
+test_calls(
+	void)
+{
+	static uint64_t many[2000];
+	struct vm_code model;
+	uint64_t arguments[4];
+	uint64_t results[2];
+	uint8_t expected[16];
+	vm_value callee;
+	vm_value caller;
+	uint32_t index;
+	uint32_t bad;
+	int status;
+
+	/* callee(x, y) is x ^ y: four numbers in, two out. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_V128_XOR, 4));
+	test_emit(VM_RAW_WORD(0, 2));
+	test_emit_return(4);
+	callee = test_make(1, 6, 6, VM_RAW_SHAPE(4, 2, 0, 0));
+	vm_native_write(test_heap, &test_instance->raw.native, &test_instance->functions[1], callee);
+
+	/* The caller copies its arguments into the call's registers and returns what came back. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_V128_MOVE, 4));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_V128_MOVE, 6));
+	test_emit(VM_RAW_WORD(2, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_CALL, 4));
+	test_emit(VM_RAW_WORD(4, 2));
+	test_emit(1U);
+	test_emit(VM_RAW_WORD(VM_RAW_V128_MOVE, 8));
+	test_emit(VM_RAW_WORD(4, 0));
+	test_emit_return(8);
+	caller = test_make(2, 10, 10, VM_RAW_SHAPE(4, 2, 0, 0));
+
+	/* b ^ c, a byte at a time. */
+	arguments[0] = test_half(test_b);
+	arguments[1] = test_half(test_b + 8);
+	arguments[2] = test_half(test_c);
+	arguments[3] = test_half(test_c + 8);
+	for (index = 0; index < 16U; index++)
+		expected[index] = test_b[index] ^ test_c[index];
+	status = test_call(caller, VM_RAW_SHAPE(4, 2, 0, 0), arguments, results);
+	test_check(status == 0 && results[0] == test_half(expected) && results[1] == test_half(expected + 8), "call", "b ^ c");
+
+	/* 2,000 slots of arguments are a function; it gives back its last. */
+	test_length = 0;
+	test_emit_return(1999);
+	callee = test_make(3, 2000, 2000, VM_RAW_SHAPE(2000, 1, 0, 0));
+	for (index = 0; index < 2000U; index++)
+		many[index] = index + 7U;
+	status = test_call(callee, VM_RAW_SHAPE(2000, 1, 0, 0), many, results);
+	test_check(status == 0 && results[0] == 2006U, "2000 slots", "gives back its last argument");
+
+	/* 2,001 are too many. */
+	test_model(&model, 2001, 2001, VM_RAW_SHAPE(2001, 1, 0, 0));
+	status = vm_raw_check(&model, &test_instance->raw, &bad);
+	test_check(status == EINVAL, "2001 slots", "is refused");
+	test_model(&model, 2001, 2001, VM_RAW_SHAPE(0, 2001, 0, 0));
+	status = vm_raw_check(&model, &test_instance->raw, &bad);
+	test_check(status == EINVAL, "2001 results", "are refused");
+
+	test_row("calls", "vectors passed and given, and the most slots of a function");
+}
+
+/* A unit with a vector instruction is not compiled, and a compiled function calls it. */
+static void
+test_compiled(
+	void)
+{
+	const struct vm_code *code;
+	uint64_t arguments[1];
+	uint64_t results[1];
+	vm_value scalar;
+	vm_value loop;
+	vm_value inner;
+	vm_value outer;
+	uint32_t top;
+	uint32_t branch;
+	uint32_t end;
+	uint32_t index;
+	int status;
+
+	/* Without compiled units there is nothing to refuse. */
+	if (test_heap->jit.wasm == 0U) {
+		printf("compiled: this heap compiles no unit: SKIP\n");
+		return;
+	}
+
+	/* sum(n) without a vector, as a control: its loop is compiled. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_CONST64, 1));
+	test_emit(0U);
+	test_emit(0U);
+	top = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_I64_EQZ, 2));
+	test_emit(VM_RAW_WORD(0, 0));
+	branch = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_BR_IF, 2));
+	test_emit(0U);
+	test_emit(VM_RAW_WORD(VM_RAW_I64_ADD, 1));
+	test_emit(VM_RAW_WORD(1, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_CONST64, 3));
+	test_emit(1U);
+	test_emit(0U);
+	test_emit(VM_RAW_WORD(VM_RAW_I64_SUB, 0));
+	test_emit(VM_RAW_WORD(0, 3));
+	end = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_JUMP, 0));
+	test_emit(0U);
+	test_words[end + 1U] = top - end;
+	test_words[branch + 1U] = test_length - branch;
+	test_emit_return(1);
+	scalar = test_make(0, 4, 4, VM_RAW_SHAPE(1, 1, 0, 0));
+	arguments[0] = 10000U;
+	status = test_call(scalar, VM_RAW_SHAPE(1, 1, 0, 0), arguments, results);
+	code = vm_function_fixed_part(test_functions[0])->code;
+	test_check(status == 0 && results[0] == 50005000ULL, "control", "the sum is 50005000");
+	test_check(code->jit != NULL && code->jit->tier == VM_JIT_TIER_BASELINE, "control", "the scalar loop has machine code");
+
+	/* The exclusive or of the splats of 1 to n, in i64x2: r0 n, r2 r3 the accumulator, r4 r5 the splat. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_ENTER, 2));
+	test_emit(2U);
+	top = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_I64_EQZ, 1));
+	test_emit(VM_RAW_WORD(0, 0));
+	branch = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_BR_IF, 1));
+	test_emit(0U);
+	test_emit(VM_RAW_WORD(VM_RAW_I64X2_SPLAT, 4));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_V128_XOR, 2));
+	test_emit(VM_RAW_WORD(2, 4));
+	test_emit(VM_RAW_WORD(VM_RAW_CONST64, 6));
+	test_emit(1U);
+	test_emit(0U);
+	test_emit(VM_RAW_WORD(VM_RAW_I64_SUB, 0));
+	test_emit(VM_RAW_WORD(0, 6));
+	end = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_JUMP, 0));
+	test_emit(0U);
+	test_words[end + 1U] = top - end;
+	test_words[branch + 1U] = test_length - branch;
+	test_emit(VM_RAW_WORD(VM_RAW_I64X2_EXTRACT_LANE, 7));
+	test_emit(VM_RAW_WORD(2, 0));
+	test_emit(1U);
+	test_emit_return(7);
+	loop = test_make(1, 8, 8, VM_RAW_SHAPE(1, 1, 0, 0));
+
+	/* The exclusive or of 1 to 10000 is 10000, for 10000 is a multiple of 4; the accumulator begins at zero. */
+	arguments[0] = 10000U;
+	status = test_call(loop, VM_RAW_SHAPE(1, 1, 0, 0), arguments, results);
+	code = vm_function_fixed_part(test_functions[1])->code;
+	test_check(status == 0 && results[0] == 10000U, "vector loop", "gives 10000");
+	test_check(code->jit != NULL && code->jit->tier != VM_JIT_TIER_BASELINE, "vector loop", "has no machine code");
+	test_check(code->jit != NULL && (code->jit->flags & VM_JIT_BASELINE_FAILED) != 0U, "vector loop", "was refused");
+
+	/* inner(x) is lane 3 of i32x4.splat x. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_I32X4_SPLAT, 1));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_I32X4_EXTRACT_LANE, 0));
+	test_emit(VM_RAW_WORD(1, 0));
+	test_emit(3U);
+	test_emit_return(0);
+	inner = test_make(2, 3, 3, VM_RAW_SHAPE(1, 1, 0, 0));
+	vm_native_write(test_heap, &test_instance->raw.native, &test_instance->functions[2], inner);
+
+	/* outer(n) adds up inner(k) for k from n down to 1: r0 n, r1 the sum, r2 the test, r3 the one, r4 the call. */
+	test_length = 0;
+	test_emit(VM_RAW_WORD(VM_RAW_CONST64, 1));
+	test_emit(0U);
+	test_emit(0U);
+	top = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_I64_EQZ, 2));
+	test_emit(VM_RAW_WORD(0, 0));
+	branch = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_BR_IF, 2));
+	test_emit(0U);
+	test_emit(VM_RAW_WORD(VM_RAW_MOVE, 4));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(VM_RAW_WORD(VM_RAW_CALL, 4));
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(2U);
+	test_emit(VM_RAW_WORD(VM_RAW_I64_ADD, 1));
+	test_emit(VM_RAW_WORD(1, 4));
+	test_emit(VM_RAW_WORD(VM_RAW_CONST64, 3));
+	test_emit(1U);
+	test_emit(0U);
+	test_emit(VM_RAW_WORD(VM_RAW_I64_SUB, 0));
+	test_emit(VM_RAW_WORD(0, 3));
+	end = test_length;
+	test_emit(VM_RAW_WORD(VM_RAW_JUMP, 0));
+	test_emit(0U);
+	test_words[end + 1U] = top - end;
+	test_words[branch + 1U] = test_length - branch;
+	test_emit_return(1);
+	outer = test_make(3, 5, 5, VM_RAW_SHAPE(1, 1, 0, 0));
+	arguments[0] = 10000U;
+	for (index = 0; index < 3U; index++) {
+		status = test_call(outer, VM_RAW_SHAPE(1, 1, 0, 0), arguments, results);
+		test_check(status == 0 && results[0] == 50005000ULL, "outer", "the sum is 50005000");
+	}
+	code = vm_function_fixed_part(test_functions[3])->code;
+	test_check(code->jit != NULL && code->jit->tier == VM_JIT_TIER_BASELINE, "outer", "has machine code");
+	code = vm_function_fixed_part(test_functions[2])->code;
+	test_check(code->jit == NULL || code->jit->tier != VM_JIT_TIER_BASELINE, "inner", "has no machine code");
+	test_row("compiled", "a unit with a vector stays in the interpreter and is called by machine code");
+}

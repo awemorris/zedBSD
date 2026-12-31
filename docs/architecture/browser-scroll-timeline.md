@@ -7,8 +7,8 @@ to `userland/desktop/libbrowser/`.
 
 CSS animations take their time from a scroll with `animation-timeline` (`scroll()`, `view()`, or a name given by
 `scroll-timeline` or `view-timeline`, widened by `timeline-scope`) and `animation-range`; scripts use `ScrollTimeline`,
-`ViewTimeline`, `animation.timeline` and `rangeStart`. The properties and the classes are known only while
-`BROWSER_SCROLL_TIMELINE=on`. A timeline is inactive (its time is null) without a box, a scroll container or an
+`ViewTimeline`, `animation.timeline` and `rangeStart`. The properties and the classes are known unless
+`BROWSER_SCROLL_TIMELINE=off` is set. A timeline is inactive (its time is null) without a box, a scroll container or an
 element that gives the name; a `scroll()` timeline also on an axis with no overflow. A view timeline's points are
 taken from where the subject is placed; transforms and relative offsets of the subject do not move them, but the
 sticky boxes between the subject and its scroller do: a point stands at the scroll that brings the subject to its line,
@@ -30,6 +30,13 @@ measured yet or whose range or activity changed; if a style changes, one more la
 animation that changes the size of what it scrolls settles on the next frame. The points are measured only when the
 layout is another one; a scroll alone costs one addition and division for each clock. A scroll the drawing shows ahead
 of the script thread leaves the animation up to one frame behind it.
+
+## Drawing the new values
+
+Boxes whose transform alone changed keep the page's display list: the scene is made again with new maps for their groups
+(`page_paint_reframe`), for up to `PAGE_MOVED_MAX` of them. A box that changed otherwise (an opacity, a color) has the run
+of the list around its stacking context painted again, for up to `PAGE_REPAINT_MAX` of them. Past either the page is
+painted whole at each step, as it is when boxes that stay with the viewport move and `BROWSER_PAINT_FOLLOW` is not on.
 
 ## A page that uses none of it
 

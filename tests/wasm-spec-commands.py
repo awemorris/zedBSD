@@ -255,9 +255,10 @@ class Writer:
             self.emit("unlinkable", arguments[0][1], line)
         elif kind == "assert_uninstantiable":
             self.emit("uninstantiable", arguments[0][1], line)
-        elif kind in ("run", "assert_trap", "assert_exhaustion"):
+        elif kind in ("run", "assert_trap", "assert_exhaustion", "assert_exception"):
             words = self.action(arguments[0], line)
-            command = {"run": "run", "assert_trap": "trap", "assert_exhaustion": "exhaust"}[kind]
+            command = {"run": "run", "assert_trap": "trap", "assert_exhaustion": "exhaust",
+                       "assert_exception": "exception"}[kind]
             self.emit(command, line, *words)
         elif kind == "assert_return":
             words = self.action(arguments[0], line)
@@ -269,9 +270,10 @@ class Writer:
 def main():
     directory, output = sys.argv[1], sys.argv[2]
     names = sorted(n for n in os.listdir(directory) if n.endswith(".wast.js"))
-    bulk = os.path.join(directory, "bulk-memory")
-    if os.path.isdir(bulk):
-        names += ["bulk-memory/" + n for n in sorted(os.listdir(bulk)) if n.endswith(".wast.js")]
+    for part in ("bulk-memory", "exceptions"):
+        under = os.path.join(directory, part)
+        if os.path.isdir(under):
+            names += [part + "/" + n for n in sorted(os.listdir(under)) if n.endswith(".wast.js")]
     with open(output, "w") as out:
         writer = Writer(out)
         for name in names:

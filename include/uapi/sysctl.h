@@ -827,6 +827,8 @@ struct memory_stats {
 #define KERN_OSVERSION		16
 /* The base ABI version (int), the value of KERN_ABI_VERSION in <uapi/abi.h>. */
 #define KERN_ABIVERSION		17
+/* The line the kernel names the system with when it starts (string), as getty shows it over the login prompt. */
+#define KERN_BANNER		18
 
 /* The initial thread's stack bounds reported by KERN_PROC_STACK. */
 struct kern_proc_stack {

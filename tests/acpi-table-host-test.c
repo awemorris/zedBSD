@@ -9,10 +9,11 @@
  * Host tests for the "table NAME" write of /dev/acpi
  * (src/drivers/acpi/acpi-dev.c with acpi-text.c): the reads that follow
  * give the bytes of the firmware table of that signature, sixteen to a
- * line in hexadecimal.  A signature the firmware does not list gives an
+ * line in hexadecimal.  "table NAME N" asks for the Nth table of the
+ * signature.  A signature the firmware does not list gives an
  * error line, a name that is not four letters or digits is refused, a
- * text that does not fit in memory is refused whole, and a path written
- * is still evaluated.
+ * large table needs no large block of memory, and a path written is still
+ * evaluated.
  *
  * The device is opened, written and read through the operations it
  * registers.  The lock, the heap, the firmware tables and the interpreter
@@ -91,9 +92,13 @@ static size_t fake_length;
 /* What the fake lookup answers when it is not zero, whatever is asked. */
 static int fake_lookup_error;
 
-/* How many times the table was looked up, and the signature asked last. */
+/* How many times a table was looked up, and the signature and the number asked last. */
 static unsigned fake_lookups;
 static char fake_asked[16];
+static unsigned fake_number;
+
+/* How many tables of the signature the fake firmware has, all of the same bytes. */
+static unsigned fake_count = 1;
 
 /* The largest block the interpreter's allocator gives; zero is no limit. */
 static size_t fake_alloc_limit;
@@ -202,19 +207,21 @@ drv_acpi_os_free(
 	free(pointer);
 }
 
-/* Lends the fake table when its signature is asked. */
+/* Lends the fake table when its signature and a number it has are asked. */
 int
-drv_acpi_table_lookup(
-	const char *signature,
+drv_acpi_table_numbered(
+	const char *name,
+	unsigned number,
 	const uint8_t **data,
 	size_t *length)
 {
 	fake_lookups++;
-	snprintf(fake_asked, sizeof(fake_asked), "%s", signature);
+	snprintf(fake_asked, sizeof(fake_asked), "%.4s", name);
+	fake_number = number;
 
 	if (fake_lookup_error != 0)
 		return fake_lookup_error;
-	if (strcmp(signature, fake_signature) != 0)
+	if (strncmp(name, fake_signature, 4) != 0 || number > fake_count)
 		return ENOENT;
 
 	*data = fake_bytes;
@@ -495,6 +502,30 @@ test_missing(
 	fake_lookup_error = 0;
 }
 
+/* A number after the signature asks for that table, and none asks for the first. */
+static void
+test_number(
+	struct file *file)
+{
+	static const uint8_t table[2] = { 0x55, 0xaa };
+	char expected[64];
+
+	set_table("SSDT", table, sizeof(table));
+	fake_count = 12;
+	expect_text(file, "table SSDT\n", "55 AA\n", 4096);
+	assert(strcmp(fake_asked, "SSDT") == 0 && fake_number == 1);
+	expect_text(file, "table SSDT 1\n", "55 AA\n", 4096);
+	assert(fake_number == 1);
+	expect_text(file, "table SSDT 12", "55 AA\n", 4096);
+	assert(fake_number == 12);
+
+	/* A number past the last gives an error line that names it. */
+	snprintf(expected, sizeof(expected), "table SSDT 13 = error %d\n", ENOENT);
+	expect_text(file, "table SSDT 13\n", expected, 4096);
+	assert(fake_number == 13);
+	fake_count = 1;
+}
+
 /* A name that is not four letters or digits is refused and looked up nowhere. */
 static void
 test_bad_name(
@@ -502,10 +533,13 @@ test_bad_name(
 {
 	static const char *const commands[] = {
 		"table ", "table \n", "table ABC\n", "table TPM2X\n", "table  TPM\n",
-		"table TP-2\n", "table TPM 2\n", "table \\_SB\n"
+		"table TP-2\n", "table TPM 2\n", "table \\_SB\n",
+		"table TPM2 0\n", "table TPM2  1\n", "table TPM2 -1\n", "table TPM2 1x\n",
+		"table TPM2 1 2\n", "table TPM2 1000\n", "table TPM2 4294967297\n", "table TPM2\t1\n"
 	};
 	static const uint8_t table[2] = { 0x12, 0x34 };
 	static const char with_nul[] = { 't', 'a', 'b', 'l', 'e', ' ', 'A', 'B', '\0', 'D' };
+	static const char nul_number[] = { 't', 'a', 'b', 'l', 'e', ' ', 'T', 'P', 'M', '2', ' ', '1', '\0', '2' };
 	static char output[OUTPUT_MAX];
 	unsigned lookups;
 	unsigned index;
@@ -523,6 +557,8 @@ test_bad_name(
 	}
 	written = registered->write(file, with_nul, sizeof(with_nul));
 	assert(written == -EINVAL);
+	written = registered->write(file, nul_number, sizeof(nul_number));
+	assert(written == -EINVAL);
 	assert(fake_lookups == lookups);
 
 	/* A refused write leaves the text of the write before it. */
@@ -530,7 +566,7 @@ test_bad_name(
 	assert(strcmp(output, "12 34\n") == 0);
 }
 
-/* A large table is given whole, and one that does not fit is refused whole. */
+/* A large table is given whole from small blocks, and goes on after a read that found no memory. */
 static void
 test_large(
 	struct file *file)
@@ -541,6 +577,8 @@ test_large(
 	size_t index;
 	size_t length;
 	ssize_t written;
+	ssize_t count;
+	ssize_t failed;
 	char end;
 
 	/* The expected text is made here from the bytes, apart from the driver. */
@@ -555,16 +593,42 @@ test_large(
 	set_table("DSDT", table, sizeof(table));
 	expect_text(file, "table DSDT\n", expected, 4096);
 
-	/* With no memory for the whole text the write fails and nothing of the table is read. */
-	fake_alloc_limit = LARGE_TABLE_BYTES;
-	written = write_text(file, "table DSDT\n");
-	assert(written == -ENOMEM);
-	length = read_all(file, output, 4096);
-	assert(length == 0);
-	fake_alloc_limit = 0;
-
-	/* The open goes on working afterwards. */
+	/* No block larger than one page is needed, whatever size the reads are. */
+	fake_alloc_limit = 4096;
 	expect_text(file, "table DSDT\n", expected, 4096);
+	expect_text(file, "table DSDT\n", expected, 777);
+	expect_text(file, "table DSDT\n", expected, 1);
+
+	/* A read that finds no memory fails and loses nothing: the reads after it go on from there. */
+	written = write_text(file, "table DSDT\n");
+	assert(written == 11);
+	count = registered->read(file, output, 5000);
+	assert(count > 0);
+	fake_alloc_limit = 1;
+	failed = registered->read(file, output + count, 5000);
+	assert(failed == -ENOMEM);
+	failed = registered->read(file, output + count, 5000);
+	assert(failed == -ENOMEM);
+	assert(fake_locks_held == 0);
+	fake_alloc_limit = 0;
+	read_all(file, output + count, 4096);
+	assert(strcmp(output, expected) == 0);
+
+	/* A path written part way through a table leaves nothing of the table. */
+	written = write_text(file, "table DSDT\n");
+	assert(written == 11);
+	count = registered->read(file, output, 100);
+	assert(count == 100);
+	expect_text(file, "\\_SB.X\n", "\\_SB.X = Integer 0x2A\n", 4096);
+
+	/* So does a table that is not there. */
+	written = write_text(file, "table DSDT\n");
+	assert(written == 11);
+	count = registered->read(file, output, 100);
+	assert(count == 100);
+	length = (size_t)snprintf(output, sizeof(output), "table NOPE = error %d\n", ENOENT);
+	assert(length < sizeof(output));
+	expect_text(file, "table NOPE\n", output, 4096);
 }
 
 /* A path written is evaluated as before, one that only starts like the command too. */
@@ -602,6 +666,7 @@ main(void)
 	test_table(&file);
 	test_rewind(&file);
 	test_missing(&file);
+	test_number(&file);
 	test_bad_name(&file);
 	test_large(&file);
 	test_path(&file);

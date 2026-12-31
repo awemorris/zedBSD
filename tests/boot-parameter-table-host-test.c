@@ -98,12 +98,12 @@ static const struct class_row class_rows[] = {
 /* The names kmsg.debug= has to know, in order. */
 static const char *const expected_classes[] = {
 	"i915", "xe", "nvrtx", "amdrdna", "videocore", "powervr", "mali", "ghci", "venus",
-	"boot", "hal", "ucsi", "platform", "storage", "usb", "net", "input", "gpu", "all", "off"
+	"boot", "hal", "ucsi", "platform", "storage", "usb", "net", "input", "acpi", "gpu", "all", "off"
 };
 
 /* The names the menu has to offer for kmsg.debug=, in order. */
 static const char *const expected_menu_classes[] = {
-	"i915", "xe", "nvrtx", "amdrdna", "ghci", "venus", "storage", "usb", "net", "input", "gpu", "all"
+	"i915", "xe", "nvrtx", "amdrdna", "ghci", "venus", "storage", "usb", "net", "input", "acpi", "gpu", "all"
 };
 
 /* How many checks failed. */

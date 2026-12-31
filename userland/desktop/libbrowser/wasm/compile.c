@@ -22,7 +22,10 @@
  * A try's body is a range of words with a handler that goes to its catches,
  * which are ordinary branches: each compares the exception's tag and takes
  * what it carries.  The exception is a value of the stack under the values of
- * the catches, so a branch out of them copies its values over it.
+ * the catches, so a branch out of them copies its values over it.  A
+ * try_table's body is a range with a handler too; the clauses are written
+ * after the body, when the block closes, each as a test, the values it gives
+ * and a branch to its label.
  *
  * The time and the memory are in proportion to the bytes of the body and the
  * words of the code, however deep the blocks and however high the stack.
@@ -89,7 +92,7 @@ struct compile_types {
 
 /* One open block: what opened it, where its values start and what a branch to it needs. */
 struct compile_block {
-	uint32_t opcode;		/* WASM_OP_BLOCK, LOOP, IF, ELSE, TRY, CATCH or CATCH_ALL; the function's is BLOCK */
+	uint32_t opcode;		/* WASM_OP_BLOCK, LOOP, IF, ELSE, TRY, CATCH, CATCH_ALL or TRY_TABLE; the function's is BLOCK */
 	struct compile_types takes;
 	struct compile_types gives;
 	uint32_t value_base;		/* the values below what it takes */
@@ -105,6 +108,8 @@ struct compile_block {
 	uint32_t waiting_last;		/* the last of them */
 	uint32_t outer_try;		/* the nearest block outside this one that is a try whose body is open, or WASM_NONE */
 	uint32_t next_clause;		/* a catch: the branch to the next clause, or WASM_NONE */
+	struct wasm_span clauses;	/* a try_table: its clauses, still encoded */
+	uint32_t clause_count;		/* and how many */
 };
 
 /* A handler being made: its landing and its register are known when the catches of the try it goes to begin. */
@@ -184,10 +189,10 @@ static const uint8_t compile_single_types[] = {
 	WASM_TYPE_F32,
 	WASM_TYPE_F64,
 	WASM_TYPE_FUNCREF,
-	WASM_TYPE_EXTERNREF
+	WASM_TYPE_EXTERNREF,
+	WASM_TYPE_EXNREF
 };
 
-static int compile_is_reference(uint8_t type);
 static struct compile_types compile_types_of(const uint8_t *types, uint32_t count);
 static void compile_function(struct compile_state *state, uint32_t function);
 static void compile_locals(struct compile_state *state, uint32_t function);
@@ -226,6 +231,8 @@ static void compile_block_type(struct compile_state *state, struct compile_types
 static void compile_open(struct compile_state *state);
 static void compile_else(struct compile_state *state);
 static void compile_close(struct compile_state *state);
+static void compile_try_table_close(struct compile_state *state);
+static void compile_catch(struct compile_state *state, const struct wasm_clause *clause, uint32_t exception);
 static void compile_join(struct compile_state *state);
 static uint32_t compile_exception_register(const struct compile_state *state, const struct compile_block *block);
 static uint32_t compile_handler_new(struct compile_state *state, uint32_t start);
@@ -238,6 +245,7 @@ static void compile_clause_end(struct compile_state *state);
 static void compile_delegate(struct compile_state *state);
 static void compile_throw(struct compile_state *state);
 static void compile_rethrow(struct compile_state *state);
+static void compile_throw_ref(struct compile_state *state);
 static void compile_leave(struct compile_state *state);
 static struct compile_types compile_tag_types(const struct compile_state *state, uint32_t tag);
 static struct compile_block *compile_label(struct compile_state *state, uint32_t depth);
@@ -410,19 +418,6 @@ wasm_signature_shape(
 			    parameters.references, results.references);
 }
 
-/* Says whether a value of a type is a reference. */
-static int
-compile_is_reference(
-	uint8_t type)
-{
-	/* The two reference types. */
-	if (type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXTERNREF)
-		return 1;
-
-	/* The numbers. */
-	return 0;
-}
-
 /* A list of types with its references counted. */
 static struct compile_types
 compile_types_of(
@@ -438,7 +433,7 @@ compile_types_of(
 	list.count = count;
 	list.references = 0U;
 	for (index = 0U; index < count; index++) {
-		reference = compile_is_reference(types[index]);
+		reference = wasm_type_is_reference(types[index]);
 		if (reference != 0)
 			list.references++;
 	}
@@ -528,7 +523,7 @@ compile_locals(
 	state->local_count = count;
 	for (index = 0U; index < count; index++) {
 		local = &state->locals[index];
-		reference = compile_is_reference(types[index]);
+		reference = wasm_type_is_reference(types[index]);
 		local->reference = (uint8_t)reference;
 		local->top = WASM_NONE;
 		if (reference != 0) {
@@ -1403,7 +1398,7 @@ compile_end(
 		while (state->value_count > 0U)
 			compile_pop(state);
 		for (index = 0U; index < results->count; index++) {
-			reference = compile_is_reference(results->types[index]);
+			reference = wasm_type_is_reference(results->types[index]);
 			status = compile_push_own(state, reference);
 			if (status != 0)
 				return;
@@ -1459,7 +1454,7 @@ compile_block_type(
 }
 
 /*
- * block, loop, if and try: every value of the stack goes into its own register, so
+ * block, loop, if, try and try_table: every value of the stack goes into its own register, so
  * that nothing inside can change what is below the block, and an if branches
  * past its first arm when its condition is zero.
  */
@@ -1508,6 +1503,11 @@ compile_open(
 	state->result_word = WASM_NONE;
 	block = &state->blocks[state->block_count - 1U];
 	block->start = state->word_count;
+	if (code == WASM_OP_TRY_TABLE) {
+		block->clauses = state->instruction.targets;
+		block->clause_count = state->instruction.index;
+	}
+
 	if (code != WASM_OP_IF)
 		return;
 
@@ -1542,7 +1542,7 @@ compile_else(
 	while (state->value_count > block->value_base)
 		compile_pop(state);
 	for (index = 0U; index < block->takes.count; index++) {
-		reference = compile_is_reference(block->takes.types[index]);
+		reference = wasm_type_is_reference(block->takes.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -1561,7 +1561,8 @@ compile_else(
 
 /*
  * The end of a block inside the function.  A try with no catch hands what
- * waits for it to the try around it; a try with catches ends its last clause.
+ * waits for it to the try around it; a try with catches ends its last clause;
+ * a try_table writes its clauses.
  */
 static void
 compile_close(
@@ -1575,11 +1576,186 @@ compile_close(
 		return;
 	}
 
+	if (block->opcode == WASM_OP_TRY_TABLE) {
+		compile_try_table_close(state);
+		return;
+	}
+
 	if (state->dead == 0)
 		compile_settle(state, block->value_base);
 	if (block->opcode == WASM_OP_TRY)
 		compile_wait(state, block->outer_try, block->waiting, block->waiting_last);
 	compile_join(state);
+}
+
+/*
+ * The end of a try_table: the body jumps to the end, its range becomes a
+ * handler, and the clauses are written where the handler lands, with the
+ * exception in the register above what is below the block.  The block is
+ * taken off the list while they are written, as their labels are counted
+ * outside it.  An exception that no clause takes is thrown again.
+ */
+static void
+compile_try_table_close(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	struct wasm_reader clauses;
+	struct wasm_clause clause;
+	uint32_t handler;
+	uint32_t exception;
+	uint32_t index;
+	int all;
+	int status;
+
+	block = &state->blocks[state->block_count - 1U];
+	if (state->dead == 0) {
+		compile_settle(state, block->value_base);
+		if (block->clause_count != 0U)
+			compile_jump(state, block);
+	}
+
+	/* A body with no instruction, or a try_table with no clause, catches nothing: only the ways into the end are left. */
+	handler = WASM_NONE;
+	if (block->clause_count != 0U)
+		handler = compile_handler_new(state, block->body_start);
+	if (handler == WASM_NONE) {
+		compile_join(state);
+		return;
+	}
+
+	/* The handler waits for no block: it lands here, in the order the blocks close, inner before outer. */
+	while (state->value_count > block->value_base)
+		compile_pop(state);
+	status = compile_push_own(state, 1);
+	if (status != 0)
+		return;
+
+	exception = compile_exception_register(state, block);
+	compile_land(state, handler, state->word_count, exception);
+	state->dead = 0;
+	state->settled = state->value_count;
+	state->result_word = WASM_NONE;
+
+	/* The clauses, in order, up to one that takes every exception. */
+	clauses = state->reader;
+	clauses.at = block->clauses.offset;
+	clauses.end = block->clauses.offset + block->clauses.length;
+	all = 0;
+	state->block_count--;
+	for (index = 0U; index < block->clause_count && all == 0 && state->error == 0; index++) {
+		status = wasm_clause_read(&clauses, &clause);
+		if (status != 0) {
+			state->error = EINVAL;
+			break;
+		}
+
+		compile_catch(state, &clause, exception);
+		if (clause.kind == WASM_CLAUSE_CATCH_ALL || clause.kind == WASM_CLAUSE_CATCH_ALL_REF)
+			all = 1;
+	}
+
+	state->block_count++;
+	if (state->error != 0)
+		return;
+
+	if (all == 0)
+		compile_one(state, VM_RAW_THROW_REF, exception);
+	compile_join(state);
+}
+
+/*
+ * One clause of a try_table: the branch past it for another tag, the values it
+ * gives, and the branch to its label.  The values it pushed are taken off
+ * again for the next.
+ */
+static void
+compile_catch(
+	struct compile_state *state,
+	const struct wasm_clause *clause,
+	uint32_t exception)
+{
+	struct compile_block *target;
+	struct compile_types takes;
+	struct compile_types types;
+	uint32_t held;
+	uint32_t answer;
+	uint32_t from;
+	uint32_t unless;
+	uint32_t first;
+	uint32_t reference_first;
+	uint32_t counts;
+	uint32_t index;
+	uint32_t own;
+	int reference;
+	int status;
+
+	/* A clause of a tag is skipped for an exception of another one, and gives what its tag carries. */
+	held = state->value_count;
+	unless = WASM_NONE;
+	if (clause->kind == WASM_CLAUSE_CATCH || clause->kind == WASM_CLAUSE_CATCH_REF) {
+		takes = compile_tag_types(state, clause->tag);
+		status = compile_push_own(state, 0);
+		if (status != 0)
+			return;
+
+		answer = compile_register(state, state->value_count - 1U);
+		compile_pop(state);
+		compile_three(state, VM_RAW_TAG_TEST, answer, exception, clause->tag);
+		from = state->word_count;
+		compile_two(state, VM_RAW_BR_UNLESS, answer, 0U);
+		unless = compile_patch_new(state, from + 1U, from);
+
+		first = state->number_base + state->number_height;
+		reference_first = state->reference_base + state->reference_height;
+		for (index = 0U; index < takes.count; index++) {
+			reference = wasm_type_is_reference(takes.types[index]);
+			status = compile_push_own(state, reference);
+			if (status != 0)
+				return;
+		}
+
+		if (takes.count != 0U) {
+			counts = VM_RAW_WORD(takes.count - takes.references, takes.references);
+			compile_three(state, VM_RAW_TAG_TAKE, first, counts, VM_RAW_WORD(reference_first, exception));
+			compile_emit(state, clause->tag);
+		}
+	}
+
+	/* The _ref kinds give the exception itself after that. */
+	if (clause->kind == WASM_CLAUSE_CATCH_REF || clause->kind == WASM_CLAUSE_CATCH_ALL_REF) {
+		status = compile_push_own(state, 1);
+		if (status != 0)
+			return;
+
+		own = compile_register(state, state->value_count - 1U);
+		compile_move(state, 1, own, exception);
+	}
+
+	state->settled = state->value_count;
+
+	/* The branch to the label; to the function's own block it is a return. */
+	target = compile_label(state, clause->label);
+	if (target == NULL)
+		return;
+
+	if (target == &state->blocks[0]) {
+		compile_return(state);
+	} else {
+		types = compile_label_types(target);
+		status = compile_require(state, types.count);
+		if (status != 0)
+			return;
+
+		compile_copies(state, target, types);
+		compile_jump(state, target);
+	}
+
+	while (state->value_count > held)
+		compile_pop(state);
+	state->settled = state->value_count;
+	if (unless != WASM_NONE)
+		compile_patch_resolve(state, unless);
 }
 
 /* The ways into a block's end meet with the values the block gives in their own registers. */
@@ -1611,7 +1787,7 @@ compile_join(
 		compile_pop(state);
 	state->block_count--;
 	for (index = 0U; index < block->gives.count; index++) {
-		reference = compile_is_reference(block->gives.types[index]);
+		reference = wasm_type_is_reference(block->gives.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -1847,7 +2023,7 @@ compile_clause_test(
 	first = state->number_base + state->number_height;
 	reference_first = state->reference_base + state->reference_height;
 	for (index = 0U; index < takes.count; index++) {
-		reference = compile_is_reference(takes.types[index]);
+		reference = wasm_type_is_reference(takes.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -2002,6 +2178,24 @@ compile_rethrow(
 	}
 
 	compile_one(state, VM_RAW_THROW_REF, compile_exception_register(state, block));
+	state->dead = 1;
+}
+
+/* throw_ref: the exception on top of the stack is thrown again. */
+static void
+compile_throw_ref(
+	struct compile_state *state)
+{
+	uint32_t exception;
+	int status;
+
+	status = compile_require(state, 1U);
+	if (status != 0)
+		return;
+
+	exception = compile_use(state, state->value_count - 1U);
+	compile_pop(state);
+	compile_one(state, VM_RAW_THROW_REF, exception);
 	state->dead = 1;
 }
 
@@ -2309,7 +2503,7 @@ compile_call(
 
 	/* The results take the places the arguments had. */
 	for (index = 0U; index < gives.count; index++) {
-		reference = compile_is_reference(gives.types[index]);
+		reference = wasm_type_is_reference(gives.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -2360,6 +2554,7 @@ compile_skip(
 	case WASM_OP_LOOP:
 	case WASM_OP_IF:
 	case WASM_OP_TRY:
+	case WASM_OP_TRY_TABLE:
 		state->skip_depth++;
 		return 1;
 	case WASM_OP_ELSE:
@@ -2413,6 +2608,7 @@ compile_step(
 	case WASM_OP_LOOP:
 	case WASM_OP_IF:
 	case WASM_OP_TRY:
+	case WASM_OP_TRY_TABLE:
 		compile_open(state);
 		break;
 	case WASM_OP_CATCH:
@@ -2427,6 +2623,9 @@ compile_step(
 		break;
 	case WASM_OP_RETHROW:
 		compile_rethrow(state);
+		break;
+	case WASM_OP_THROW_REF:
+		compile_throw_ref(state);
 		break;
 	case WASM_OP_ELSE:
 		compile_else(state);
@@ -2964,7 +3163,7 @@ compile_select(
 	/* A typed select says its kind; an untyped one is of numbers. */
 	reference = 0;
 	if (state->instruction.info->code == WASM_OP_SELECT_TYPED)
-		reference = compile_is_reference((uint8_t)state->instruction.value);
+		reference = wasm_type_is_reference((uint8_t)state->instruction.value);
 
 	status = compile_require(state, 3U);
 	if (status != 0)
@@ -3106,7 +3305,7 @@ compile_global(
 	}
 
 	/* The kind of the global names its operations. */
-	reference = compile_is_reference(state->module->globals[index].type);
+	reference = wasm_type_is_reference(state->module->globals[index].type);
 
 	/* A get gives the global's value in a new register. */
 	if (state->instruction.info->code == WASM_OP_GLOBAL_GET) {

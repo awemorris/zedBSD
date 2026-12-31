@@ -16,6 +16,7 @@
  * moves, so that an instance keeps the address.
  */
 
+#include "wasm/reader.h"
 #include "wasm/store.h"
 
 #include <errno.h>
@@ -70,12 +71,14 @@ wasm_table_new(
 	struct vm_native *native;
 	vm_value *items;
 	uint32_t index;
+	int is_reference;
 
 	/* Nothing is made yet. */
 	*result = VM_VALUE_UNDEFINED;
 
-	/* A table holds references of one of the two types. */
-	if (type != WASM_TYPE_FUNCREF && type != WASM_TYPE_EXTERNREF)
+	/* A table holds references of one of the types. */
+	is_reference = wasm_type_is_reference(type);
+	if (is_reference == 0)
 		return EINVAL;
 	if (limits.minimum > WASM_MAX_TABLE_ITEMS)
 		return ENOMEM;
@@ -319,6 +322,7 @@ wasm_variable_new(
 	case WASM_TYPE_F64:
 	case WASM_TYPE_FUNCREF:
 	case WASM_TYPE_EXTERNREF:
+	case WASM_TYPE_EXNREF:
 		break;
 	default:
 		return EINVAL;

@@ -108,6 +108,9 @@ struct wb_crash_store {
 	int fail_rate_error;
 	int fail_always_error;
 	int fail_read_error;
+	int fail_writes_error;
+	char unread_key[BROWSER_STORAGE_KEY_MAX + 1];
+	int unread_error;
 	size_t placed_call;
 	int placed_error;
 	struct crash_fault faults[CRASH_FAULTS];
@@ -155,6 +158,7 @@ static int crash_note_locked(struct wb_crash_store *store, unsigned space, const
 static int crash_apply_change_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length, int unflushed);
 static void crash_forget_changes_locked(struct wb_crash_store *store, unsigned space, const char *key);
 static int crash_take_fault_locked(struct wb_crash_store *store, const char *key);
+static void crash_unread_locked(struct wb_crash_store *store, const char *key);
 static void crash_flush_locked(struct wb_crash_store *store, unsigned space);
 static void crash_cut_locked(struct wb_crash_store *store);
 static void crash_drop_changes_locked(struct wb_crash_store *store);
@@ -282,6 +286,9 @@ wb_crash_store_reset_controls(
 	store->fail_rate_error = 0;
 	store->fail_always_error = 0;
 	store->fail_read_error = 0;
+	store->fail_writes_error = 0;
+	store->unread_key[0] = '\0';
+	store->unread_error = 0;
 	store->placed_call = 0;
 	store->placed_error = 0;
 	memset(store->faults, 0, sizeof(store->faults));
@@ -493,6 +500,44 @@ wb_crash_store_fail_placed(
 
 	store->placed_call = call;
 	store->placed_error = error_code;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Fails every write and no remove.
+ */
+void
+wb_crash_store_fail_writes(
+	struct wb_crash_store *store,
+	int error_code)
+{
+	/* Read by the backend thread under the same lock. */
+	pthread_mutex_lock(&store->lock);
+
+	store->fail_writes_error = error_code;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Makes a key unreadable from the moment a change of it is reported failed.
+ */
+void
+wb_crash_store_unread_after_failure(
+	struct wb_crash_store *store,
+	const char *key,
+	int error_code)
+{
+	/* Read by the backend thread under the same lock. */
+	pthread_mutex_lock(&store->lock);
+
+	store->unread_key[0] = '\0';
+	store->unread_error = 0;
+	if (key != NULL && strlen(key) <= BROWSER_STORAGE_KEY_MAX) {
+		strcpy(store->unread_key, key);
+		store->unread_error = error_code;
+	}
 
 	pthread_mutex_unlock(&store->lock);
 }
@@ -1378,6 +1423,37 @@ crash_take_fault_locked(
 	return 0;
 }
 
+/* Gives the reads of the key that goes unreadable after a failed change their fault; the lock is held. */
+static void
+crash_unread_locked(
+	struct wb_crash_store *store,
+	const char *key)
+{
+	struct crash_fault *fault;
+	unsigned index;
+	int difference;
+
+	/* Only the key set, once. */
+	if (store->unread_error == 0)
+		return;
+	difference = strcmp(store->unread_key, key);
+	if (difference != 0)
+		return;
+
+	/* The first free slot takes it for good. */
+	for (index = 0; index < CRASH_FAULTS; index++) {
+		fault = &store->faults[index];
+		if (fault->key[0] != '\0')
+			continue;
+		strcpy(fault->key, store->unread_key);
+		fault->error = store->unread_error;
+		fault->times = 0;
+		fault->times_forever = 1;
+		break;
+	}
+	store->unread_error = 0;
+}
+
 /* Cuts the power: each unflushed change is kept or lost as a whole. */
 static void
 crash_cut_locked(
@@ -1714,6 +1790,10 @@ crash_write(
 	pthread_mutex_lock(&store->lock);
 
 	error = crash_should_fail_locked(store, 1, &stopped, &placed);
+	if (error == 0 && stopped == 0 && store->fail_writes_error != 0)
+		error = store->fail_writes_error;
+	if (error != 0)
+		crash_unread_locked(store, key);
 	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
 		/* The change in flight may or may not reach the disk. */
 		error = crash_note_locked(store, space, key, 1, copy, length);
@@ -1772,6 +1852,8 @@ crash_remove(
 	pthread_mutex_lock(&store->lock);
 
 	error = crash_should_fail_locked(store, 1, &stopped, &placed);
+	if (error != 0)
+		crash_unread_locked(store, key);
 	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
 		/* The removal in flight may or may not reach the disk. */
 		error = crash_note_locked(store, space, key, 0, NULL, 0);

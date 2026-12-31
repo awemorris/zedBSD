@@ -527,6 +527,12 @@ unless it is forced.
 The same number is in
 .IR /usr/share/zedbsd/abi-version .
 .TP
+.BR kern.banner " (string, read-only)"
+The line the kernel names the system with when it starts, without a line
+break.
+.BR getty (8)
+shows it over the login prompt.
+.TP
 .BR kern.hostname " (string)"
 The name of the host, with its terminating NUL on a read.
 The superuser may write a new name of 1 to 64 bytes, given without a NUL; a
