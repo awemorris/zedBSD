@@ -12,8 +12,8 @@
  * 64 MiB (BROWSER_WEBGL_MEMORY) and the calls past it are checked to be
  * refused with the previous contents kept, and every way an object, a drawing
  * buffer or a context goes is checked to give back exactly what it took.  The
- * counts are worked out here from the sizes: a texture counts eight bytes a
- * texel, a buffer twice its bytes, a renderbuffer of RGBA4 four bytes a pixel
+ * counts are worked out here from the sizes: a texture counts four bytes a
+ * texel, eight for a level under 64 KiB, a buffer twice its bytes, a renderbuffer of RGBA4 four bytes a pixel
  * and a drawing buffer four bytes a pixel for its picture and each of its
  * three images, its depth and (antialiased) its four samples.  Built and run
  * by webgl-memory-host-test.sh.
@@ -35,6 +35,9 @@
 
 /* A MiB. */
 #define MIB			((uint64_t)1024U * 1024U)
+
+/* What a level of a square of 2896 counts: nearly 32 MiB. */
+#define HALF_LEVEL		((uint64_t)2896U * 2896U * 4U)
 
 /* What a 64 by 64 buffer with depth and no antialiasing counts: the picture and three images and the depth. */
 #define PLAIN_BUFFER		((uint64_t)SIDE * SIDE * 4U * 5U)
@@ -352,6 +355,8 @@ test_textures(
 	struct webgl_object *second;
 	struct webgl_object *third;
 	struct webgl_object *cube;
+	struct webgl_object *large;
+	struct webgl_object *small;
 	struct webgl_bytes none;
 	unsigned char *pixels;
 	uint64_t held;
@@ -370,41 +375,41 @@ test_textures(
 	for (texel = 0U; texel < 1024U * 1024U; texel++)
 		memcpy(pixels + texel * 4U, red, 4U);
 
-	/* 1024 by 1024 counts 8 MiB. */
+	/* 1024 by 1024 counts 4 MiB. */
 	first = texture_make(context, 1024, pixels);
-	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "a 1024 texture counts 8 MiB");
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * MIB, "a 1024 texture counts 4 MiB");
 	expect(context, GL_NO_ERROR, "the first upload records nothing");
 
-	/* 2896 by 2896 would be 63.9 MiB: refused, and the old level is read back. */
+	/* 4096 by 4096 would be 64 MiB: refused, and the old level is read back. */
 	held = webgl_memory_held();
-	upload(context, 2896, NULL);
+	upload(context, 4096, NULL);
 	expect(context, GL_OUT_OF_MEMORY, "a level past the ceiling is OUT_OF_MEMORY");
 	check(webgl_memory_held() == held, "the refused level counts nothing");
 	check(attached_colour(context, first, red), "the refused level leaves the old picture");
 
-	/* A second texture of 2048 (32 MiB) fits, a third of 2048 does not. */
-	second = texture_make(context, 2048, NULL);
-	expect(context, GL_NO_ERROR, "a second texture of 32 MiB fits");
-	upload(context, 2048, NULL);
+	/* A second texture of 2896 (nearly 32 MiB) fits, a third of 2896 does not. */
+	second = texture_make(context, 2896, NULL);
+	expect(context, GL_NO_ERROR, "a second texture of nearly 32 MiB fits");
+	upload(context, 2896, NULL);
 	expect(context, GL_NO_ERROR, "giving it again counts it once");
-	check(webgl_memory_held() == PLAIN_BUFFER + 40U * MIB, "the two textures count 40 MiB");
-	third = texture_make(context, 2048, NULL);
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * MIB + HALF_LEVEL, "the two textures count their levels");
+	third = texture_make(context, 2896, NULL);
 	expect(context, GL_OUT_OF_MEMORY, "a third past the ceiling is refused");
 
 	/* copyTexImage2D is refused the same way. */
 	webgl_bind_texture(context, GL_TEXTURE_2D, first);
-	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 2048, 2048, 0);
+	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 2896, 2896, 0);
 	expect(context, GL_OUT_OF_MEMORY, "a copy past the ceiling is OUT_OF_MEMORY");
 	check(attached_colour(context, first, red), "the refused copy leaves the old picture");
 
 	/* A level made smaller gives back. */
 	webgl_bind_texture(context, GL_TEXTURE_2D, second);
 	upload(context, 1024, NULL);
-	check(webgl_memory_held() == PLAIN_BUFFER + 16U * MIB, "a smaller level gives back");
+	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "a smaller level gives back");
 
 	/* A delete gives back the rest, and the next upload passes. */
 	webgl_delete_texture(context, second);
-	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "a deleted texture gives back");
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * MIB, "a deleted texture gives back");
 	webgl_bind_texture(context, GL_TEXTURE_2D, first);
 	upload(context, 2048, NULL);
 	expect(context, GL_NO_ERROR, "with room again the upload passes");
@@ -416,13 +421,23 @@ test_textures(
 	held = webgl_memory_held();
 	webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, &none);
 	webgl_tex_image_2d(context, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, &none);
-	check(webgl_memory_held() == held + 1U * MIB, "two faces of 256 count 1 MiB");
+	check(webgl_memory_held() == held + MIB / 2U, "two faces of 256 count 512 KiB");
+
+	/* A level of 64 KiB counts its image; a smaller one its copy too. */
+	held = webgl_memory_held();
+	large = texture_make(context, 128, NULL);
+	check(webgl_memory_held() == held + 64U * 1024U, "a 128 level counts 64 KiB");
+	held = webgl_memory_held();
+	small = texture_make(context, 64, NULL);
+	check(webgl_memory_held() == held + 32U * 1024U, "a 64 level counts 32 KiB");
 
 	free(pixels);
 	webgl_object_drop(first);
 	webgl_object_drop(second);
 	webgl_object_drop(third);
 	webgl_object_drop(cube);
+	webgl_object_drop(large);
+	webgl_object_drop(small);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "textures go with their context");
 }
@@ -531,11 +546,11 @@ test_mipmap(
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
 	check(webgl_memory_held() == PLAIN_BUFFER + (16U + 4U + 1U) * 8U, "a chain made again counts once");
 
-	/* With 2048 (32 MiB) and a buffer of 13 MiB (26 MiB), a chain below it (10.7 MiB) does not fit. */
+	/* With 2048 (16 MiB) and a buffer of 22 MiB (44 MiB), a chain below it (5.4 MiB) does not fit. */
 	large = texture_make(context, 2048, NULL);
 	buffer = webgl_create_buffer(context);
 	webgl_bind_buffer(context, GL_ARRAY_BUFFER, buffer);
-	webgl_buffer_data_size(context, GL_ARRAY_BUFFER, (int64_t)(13U * MIB), GL_STATIC_DRAW);
+	webgl_buffer_data_size(context, GL_ARRAY_BUFFER, (int64_t)(22U * MIB), GL_STATIC_DRAW);
 	expect(context, GL_NO_ERROR, "the texture and buffer fit");
 	held = webgl_memory_held();
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
@@ -578,7 +593,7 @@ test_objects_gone(
 	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
 	webgl_delete_texture(context, texture);
-	check(webgl_memory_held() == PLAIN_BUFFER + MIB / 2U, "an attached deleted texture is still counted");
+	check(webgl_memory_held() == PLAIN_BUFFER + MIB / 4U, "an attached deleted texture is still counted");
 	webgl_delete_framebuffer(context, framebuffer);
 	webgl_object_drop(framebuffer);
 	webgl_object_drop(texture);
