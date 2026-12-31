@@ -16,7 +16,9 @@
  * frames, the handlers of a unit (what they catch, what they never catch, the
  * numbers and references an exception carries, the collector meanwhile, and
  * the check of the handlers), a request to end, and the collector keeping and following what a
- * reference register holds; and, where the heap compiles these units to
+ * reference register holds; calls in the place of a return (their frames
+ * do not move, whatever the two frames' sizes and however the arguments
+ * overlap, across instances and through tables); and, where the heap compiles these units to
  * machine code, that a loop's unit is compiled, traps the same compiled, that
  * the collector follows a reference a compiled call passes, that the machine
  * code of the comparisons, the shifts and the operations with an immediate
@@ -77,6 +79,11 @@
 #define TEST_HOST_STOP		6U
 #define TEST_HOST_SCRIPT	7U
 #define TEST_HOST_SEE		8U
+#define TEST_HOST_TOP		9U
+
+/* The calls in the place of a return of the deep cases, and the registers of a frame that no room is left for. */
+#define TEST_TAIL_ROUNDS	1000000U
+#define TEST_TAIL_HUGE		40000U
 
 /* The tags of an instance, the most numbers and references an exception of this test carries, the handlers of a unit. */
 #define TEST_TAGS		2U
@@ -190,6 +197,11 @@ static uint32_t test_handler_count;
 static vm_value test_script_function;
 static vm_value test_script_result;
 static vm_value test_seen_value;
+
+/* The frame the host first looked at, how often it looked, and how often the frame was elsewhere. */
+static const uint64_t *test_top_place;
+static unsigned test_top_looks;
+static unsigned test_top_moves;
 
 /* The task of the running call, which a host function may ask to end. */
 static uint32_t test_task;
@@ -324,6 +336,15 @@ static void test_tables(void);
 static void test_set_item(uint32_t index, vm_value item);
 static vm_value *test_caller(uint32_t type, uint32_t parameters);
 static void test_indirect(void);
+static void test_tail_call(uint32_t first, uint32_t parameters, uint32_t results, uint32_t index);
+static void test_tail_indirect(uint32_t first, uint32_t parameters, uint32_t results, uint32_t index_register, uint32_t type);
+static void test_top_begin(void);
+static void test_other_function(uint32_t index, vm_value function);
+static void test_tail(void);
+static void test_tail_deep(void);
+static void test_tail_places(void);
+static void test_tail_table(void);
+static void test_tail_leaving(void);
 static void test_host_one(uint32_t op, uint32_t a, const uint32_t *words, uint32_t count);
 static void test_host_group(void);
 static void test_new_refusals(void);
@@ -492,6 +513,8 @@ main(
 	test_tables();
 	alarm(TEST_CASE_SECONDS);
 	test_indirect();
+	alarm(TEST_CASE_SECONDS);
+	test_tail();
 	alarm(TEST_CASE_SECONDS);
 	test_host_group();
 	alarm(TEST_CASE_SECONDS);
@@ -708,6 +731,14 @@ test_operation(
 		return status;
 	case TEST_HOST_SEE:
 		test_seen_value = registers[first];
+		return 0;
+	case TEST_HOST_TOP:
+		/* A call in the place of a return leaves the frame where it was, its end the top of the stack. */
+		if (test_top_place == NULL)
+			test_top_place = registers;
+		if (registers != test_top_place || realm->stack_top != (uint32_t)(registers - realm->stack) + code->register_count)
+			test_top_moves++;
+		test_top_looks++;
 		return 0;
 	default:
 		return EINVAL;
@@ -4436,6 +4467,442 @@ test_indirect(
 	test_results[0] = VM_VALUE_NULL;
 	test_check(test_realm->stack_top == 0, "row 17", "no frame is left");
 	test_row("ops row 17", "call_indirect");
+}
+
+/* Appends a call of numbers in the place of a return. */
+static void
+test_tail_call(
+	uint32_t first,
+	uint32_t parameters,
+	uint32_t results,
+	uint32_t index)
+{
+	test_three(VM_RAW_RETURN_CALL, first, VM_RAW_WORD(parameters, results), index);
+}
+
+/* Appends a call of numbers through table 0 in the place of a return. */
+static void
+test_tail_indirect(
+	uint32_t first,
+	uint32_t parameters,
+	uint32_t results,
+	uint32_t index_register,
+	uint32_t type)
+{
+	test_three(VM_RAW_RETURN_CALL_INDIRECT, first, VM_RAW_WORD(parameters, results), VM_RAW_WORD(index_register, 0));
+	test_emit(type);
+	test_emit(0);
+}
+
+/* Forgets the frame the host looked at. */
+static void
+test_top_begin(
+	void)
+{
+	test_top_place = NULL;
+	test_top_looks = 0;
+	test_top_moves = 0;
+}
+
+/* Puts a function in the other instance's table of functions. */
+static void
+test_other_function(
+	uint32_t index,
+	vm_value function)
+{
+	vm_native_write(test_heap, &test_other->raw.native, &test_other->functions[index], function);
+}
+
+/* Calls in the place of a return. */
+static void
+test_tail(
+	void)
+{
+	test_tail_deep();
+	test_tail_places();
+	test_tail_table();
+	test_tail_leaving();
+	test_row("tail", "calls in the place of a return");
+}
+
+/* A million calls in the place of a return, to itself, to a frame of another size and to another instance, move no frame. */
+static void
+test_tail_deep(
+	void)
+{
+	uint64_t args[2];
+	uint64_t results[1];
+	vm_value *self;
+	vm_value *small;
+	vm_value *large;
+	vm_value *near;
+	vm_value *far;
+	uint32_t branch;
+	int status;
+
+	/* f(n, a) = n != 0 ? f(n - 1, a + 1) : a, the arguments made above their places. */
+	test_begin();
+	test_host_call(TEST_HOST_TOP);
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 0, 0);
+	test_return(1);
+	test_patch(branch, test_length);
+	test_three(VM_RAW_I32_ADD_IMM, 2, VM_RAW_WORD(0, 0), 0xFFFFFFFFU);
+	test_three(VM_RAW_I32_ADD_IMM, 3, VM_RAW_WORD(1, 0), 1U);
+	test_tail_call(2, 2, 1, 9);
+	self = test_make_numbers(4, 2, 1);
+	test_set_function(9, *self);
+	test_top_begin();
+	args[0] = TEST_TAIL_ROUNDS;
+	args[1] = 0;
+	status = test_run(*self, args, 2, results, 1);
+	test_check(status == 0 && results[0] == TEST_TAIL_ROUNDS, "tail self", "a million calls");
+	test_check(test_top_looks == TEST_TAIL_ROUNDS + 1U && test_top_moves == 0, "tail self", "the frame stays");
+
+	/* A frame of 1 register and one of 200, each the other's callee. */
+	test_begin();
+	test_host_call(TEST_HOST_TOP);
+	test_tail_call(0, 1, 1, 8);
+	small = test_make_numbers(1, 1, 1);
+	test_set_function(7, *small);
+	test_begin();
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 0, 0);
+	test_two(VM_RAW_CONST32, 199, 5U);
+	test_return(199);
+	test_patch(branch, test_length);
+	test_three(VM_RAW_I32_ADD_IMM, 199, VM_RAW_WORD(0, 0), 0xFFFFFFFFU);
+	test_tail_call(199, 1, 1, 7);
+	large = test_make_numbers(200, 1, 1);
+	test_set_function(8, *large);
+	test_top_begin();
+	args[0] = TEST_TAIL_ROUNDS;
+	status = test_run(*small, args, 1, results, 1);
+	test_check(status == 0 && results[0] == 5, "tail sizes", "a million calls");
+	test_check(test_top_looks == TEST_TAIL_ROUNDS + 1U && test_top_moves == 0, "tail sizes", "the frame stays");
+	test_check(test_realm->stack_top == 0, "tail sizes", "no frame is left");
+
+	/* The two instances call each other; the last gives a global of the other one's. */
+	test_begin();
+	test_host_call(TEST_HOST_TOP);
+	test_tail_call(0, 1, 1, 11);
+	near = test_make_numbers(1, 1, 1);
+	test_begin();
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 0, 0);
+	test_two(VM_RAW_GLOBAL_GET, 1, 0);
+	test_return(1);
+	test_patch(branch, test_length);
+	test_three(VM_RAW_I32_ADD_IMM, 1, VM_RAW_WORD(0, 0), 0xFFFFFFFFU);
+	test_tail_call(1, 1, 1, 10);
+	far = test_make_in(&test_other_slot, 2, 2, TEST_NUMBERS(1, 1), 0);
+	test_set_function(10, *near);
+	test_set_function(11, *far);
+	test_other_function(10, *near);
+	test_other_function(11, *far);
+	test_other->values[0] = 1234U;
+	test_top_begin();
+	args[0] = TEST_TAIL_ROUNDS;
+	status = test_run(*near, args, 1, results, 1);
+	test_check(status == 0 && results[0] == 1234U, "tail instances", "the other instance's global");
+	test_check(test_top_looks == TEST_TAIL_ROUNDS + 1U && test_top_moves == 0, "tail instances", "the frame stays");
+}
+
+/*
+ * The arguments move to the callee's places in six arrangements of the two
+ * frames: the references' places below, at, above and past the caller's, and
+ * the numbers' places over one another; a collection then follows what the
+ * callee's references hold, the others null.
+ */
+static void
+test_tail_places(
+	void)
+{
+	/* The callee's number registers and registers, and where the caller puts the numbers and the references. */
+	static const uint32_t places[6][4] = {
+		{ 4U, 8U, 2U, 12U },
+		{ 8U, 16U, 0U, 8U },
+		{ 9U, 16U, 1U, 8U },
+		{ 7U, 16U, 4U, 8U },
+		{ 40U, 48U, 3U, 9U },
+		{ 12U, 16U, 1U, 13U },
+	};
+	uint64_t args[3];
+	uint64_t results[4];
+	vm_value *callee;
+	vm_value *caller;
+	vm_value *outer;
+	const uint32_t *place;
+	uint64_t shape;
+	uint32_t index;
+	uint32_t round;
+	uint32_t n;
+	int status;
+
+	shape = VM_RAW_SHAPE(3, 4, 3, 3);
+	for (index = 0; index < 6U; index++) {
+		place = places[index];
+
+		/* The callee gives its arguments back, and whether its last reference register is null. */
+		test_begin();
+		test_host_call(TEST_HOST_COLLECT);
+		test_unary(VM_RAW_REF_IS_NULL, 3, place[1] - 1U);
+		test_return_wide(0, place[0]);
+		callee = test_make(place[1], place[0], shape);
+		test_set_function(14, *callee);
+
+		/* The caller puts other values in its registers, then the arguments where the case has them. */
+		test_begin();
+		for (n = 3; n < 8U; n++)
+			test_two(VM_RAW_CONST32, n, 0x55U + n);
+		test_unary(VM_RAW_REF_MOVE, 15, 8);
+		for (n = 3; n > 0U; n--)
+			test_unary(VM_RAW_MOVE, place[2] + n - 1U, n - 1U);
+		for (n = 3; n > 0U; n--)
+			test_unary(VM_RAW_REF_MOVE, place[3] + n - 1U, 8U + n - 1U);
+		test_three(VM_RAW_RETURN_CALL_WIDE, place[2], VM_RAW_WORD(3, 4), VM_RAW_WORD(3, 3));
+		test_emit(VM_RAW_WORD(place[3], 0));
+		test_emit(14);
+		caller = test_make(16, 8, shape);
+		test_set_function(15, *caller);
+
+		/* A caller of the caller, so that the callee also returns to a frame of WebAssembly's. */
+		test_begin();
+		test_call_wide(0, VM_RAW_WORD(3, 4), VM_RAW_WORD(3, 3), 4, 15);
+		test_return_wide(0, 4);
+		outer = test_make(8, 4, shape);
+
+		for (round = 0; round < 2U; round++) {
+			args[0] = 11;
+			args[1] = 22;
+			args[2] = 33;
+			memset(results, 0, sizeof(results));
+			test_arguments[0] = test_evaluate("({ tag: 'first' })");
+			test_arguments[1] = test_evaluate("({ tag: 'second' })");
+			test_arguments[2] = test_evaluate("({ tag: 'third' })");
+			for (n = 0; n < 4U; n++)
+				test_results[n] = VM_VALUE_NULL;
+			status = test_call_values(round == 0U ? *caller : *outer, shape, args, results);
+			test_check(status == 0, "tail places", "the call runs");
+			test_check(results[0] == 11 && results[1] == 22 && results[2] == 33, "tail places", "the numbers");
+			test_check(results[3] == 1, "tail places", "a register past the arguments is null");
+			test_check(test_is_object(test_results[0], "first") && test_is_object(test_results[1], "second") &&
+			    test_is_object(test_results[2], "third"), "tail places", "the references");
+		}
+	}
+	for (n = 0; n < 4U; n++) {
+		test_arguments[n] = VM_VALUE_NULL;
+		test_results[n] = VM_VALUE_NULL;
+	}
+}
+
+/* Through a table: a million calls, the three traps, a stub compiled by the call, and references; and a direct call of an empty entry. */
+static void
+test_tail_table(
+	void)
+{
+	uint64_t args[2];
+	uint64_t results[1];
+	vm_value *self;
+	vm_value *away;
+	vm_value *echo;
+	vm_value *wide;
+	vm_value *stub;
+	uint32_t branch;
+	int status;
+
+	/* f(n, i) = n != 0 ? table[i](n - 1, i) : n. */
+	test_begin();
+	test_host_call(TEST_HOST_TOP);
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 0, 0);
+	test_return(0);
+	test_patch(branch, test_length);
+	test_three(VM_RAW_I32_ADD_IMM, 2, VM_RAW_WORD(0, 0), 0xFFFFFFFFU);
+	test_unary(VM_RAW_MOVE, 3, 1);
+	test_tail_indirect(2, 2, 1, 3, 1U);
+	self = test_make_numbers(4, 2, 1);
+	test_set_item(0, *self);
+	test_set_item(1, VM_VALUE_NULL);
+	stub = test_slot();
+	status = vm_raw_function_new(test_realm, &test_instance_slot, 4U, 4U, stub);
+	if (status != 0)
+		exit(2);
+	test_set_item(2, *stub);
+	test_top_begin();
+	args[0] = TEST_TAIL_ROUNDS;
+	args[1] = 0;
+	status = test_run(*self, args, 2, results, 1);
+	test_check(status == 0 && results[0] == 0, "tail table", "a million calls");
+	test_check(test_top_looks == TEST_TAIL_ROUNDS + 1U && test_top_moves == 0, "tail table", "the frame stays");
+
+	/* The traps, in the order of a call through a table. */
+	test_begin();
+	test_tail_indirect(0, 2, 1, 1, 1U);
+	away = test_make_numbers(2, 2, 1);
+	args[0] = 1;
+	args[1] = 4;
+	test_last_trap = -1;
+	status = test_run(*away, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_TABLE, "tail table", "past the table traps");
+	test_clear_exception();
+	args[1] = 1;
+	test_last_trap = -1;
+	status = test_run(*away, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_NULL, "tail table", "a null item traps");
+	test_clear_exception();
+	args[1] = 2;
+	test_last_trap = -1;
+	status = test_run(*away, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_SIGNATURE, "tail table", "another type traps");
+	test_clear_exception();
+	test_check(test_realm->stack_top == 0, "tail table", "no frame is left");
+
+	/* A stub of the type, compiled by the call, which collects. */
+	test_begin();
+	test_binary(VM_RAW_I64_ADD, 0, 0, 1);
+	test_return(0);
+	test_save_lazy(5, 2, 2, TEST_NUMBERS(2, 1));
+	stub = test_slot();
+	status = vm_raw_function_new(test_realm, &test_instance_slot, 5U, 5U, stub);
+	if (status != 0)
+		exit(2);
+	test_set_item(3, *stub);
+	test_begin();
+	test_tail_indirect(0, 2, 1, 1, 5U);
+	away = test_make_numbers(2, 2, 1);
+	test_ready_collects = 1;
+	test_ready_calls = 0;
+	args[0] = 40;
+	args[1] = 3;
+	status = test_run(*away, args, 2, results, 1);
+	test_check(status == 0 && results[0] == 43 && test_ready_calls == 1U, "tail table", "the stub is compiled and runs");
+	test_ready_collects = 0;
+
+	/* A reference through the table. */
+	test_begin();
+	test_return_wide(0, 0);
+	echo = test_make(1, 0, VM_RAW_SHAPE(0, 0, 1, 1));
+	test_set_item(0, *echo);
+	test_begin();
+	test_three(VM_RAW_RETURN_CALL_INDIRECT_WIDE, 0, VM_RAW_WORD(0, 0), VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(1, 0));
+	test_emit(1U);
+	test_emit(0);
+	wide = test_make(3, 1, VM_RAW_SHAPE(1, 0, 1, 1));
+	test_arguments[0] = test_evaluate("({ tag: 'through' })");
+	test_results[0] = VM_VALUE_NULL;
+	args[0] = 0;
+	status = test_call_values(*wide, VM_RAW_SHAPE(1, 0, 1, 1), args, results);
+	test_check(status == 0 && test_is_object(test_results[0], "through"), "tail table", "a reference through the table");
+
+	/* A direct call of an empty entry, filled and compiled, with a collection. */
+	test_begin();
+	test_host_call(TEST_HOST_COLLECT);
+	test_return_wide(0, 0);
+	test_save_lazy(6, 1, 0, VM_RAW_SHAPE(0, 0, 1, 1));
+	test_instance->functions[6] = VM_VALUE_EMPTY;
+	test_lazy_value = VM_VALUE_EMPTY;
+	test_begin();
+	test_three(VM_RAW_RETURN_CALL_WIDE, 0, VM_RAW_WORD(0, 0), VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(6);
+	wide = test_make(1, 0, VM_RAW_SHAPE(0, 0, 1, 1));
+	test_ready_collects = 1;
+	test_ready_calls = 0;
+	test_arguments[0] = test_evaluate("({ tag: 'filled' })");
+	test_results[0] = VM_VALUE_NULL;
+	status = test_call_values(*wide, VM_RAW_SHAPE(0, 0, 1, 1), args, results);
+	test_check(status == 0 && test_ready_calls == 1U && test_is_object(test_results[0], "filled"), "tail stub",
+	    "the reference followed");
+	test_ready_collects = 0;
+	test_arguments[0] = VM_VALUE_NULL;
+	test_results[0] = VM_VALUE_NULL;
+}
+
+/* What a call in the place of a return leaves: the unit's handlers, a frame with no room, and a request to end. */
+static void
+test_tail_leaving(
+	void)
+{
+	uint64_t args[1];
+	uint64_t results[1];
+	vm_value *thrower;
+	vm_value *caught;
+	vm_value *huge;
+	vm_value *deep;
+	vm_value *endless;
+	uint32_t branch;
+	uint32_t call;
+	uint32_t after;
+	unsigned in_place;
+	int status;
+
+	/* A call of a function that throws, then the same in the place of a return, under a handler that gives 99. */
+	test_begin();
+	test_host_call(TEST_HOST_THROW);
+	test_return(0);
+	thrower = test_make_numbers(1, 0, 1);
+	test_set_function(9, *thrower);
+	for (in_place = 0; in_place < 2U; in_place++) {
+		test_begin();
+		call = test_length;
+		if (in_place == 0U) {
+			test_call(0, 0, 1, 9);
+		} else {
+			test_tail_call(0, 0, 1, 9);
+		}
+
+		after = test_length;
+		test_return(0);
+		branch = test_length;
+		test_two(VM_RAW_CONST32, 0, 99U);
+		test_return(0);
+		test_handler(call, after, branch, 1);
+		caught = test_make(2, 1, TEST_NUMBERS(0, 1));
+		results[0] = 0;
+		status = test_run(*caught, args, 0, results, 1);
+		if (in_place == 0U) {
+			test_check(status == 0 && results[0] == 99, "tail handler", "a call's exception is caught");
+		} else {
+			test_check(status == VM_THROWN, "tail handler", "the frame and its handlers are gone");
+			test_clear_exception();
+		}
+	}
+
+	/* A frame of many registers in the place of one near the stack's end. */
+	test_begin();
+	test_return(0);
+	huge = test_make_numbers(TEST_TAIL_HUGE, 1, 1);
+	test_set_function(13, *huge);
+	test_begin();
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 0, 0);
+	test_tail_call(0, 1, 1, 13);
+	test_patch(branch, test_length);
+	test_three(VM_RAW_I32_ADD_IMM, 1, VM_RAW_WORD(0, 0), 0xFFFFFFFFU);
+	test_call(1, 1, 1, 12);
+	test_return(1);
+	deep = test_make_numbers(2, 1, 1);
+	test_set_function(12, *deep);
+	args[0] = 10;
+	status = test_run(*deep, args, 1, results, 1);
+	test_check(status == 0 && results[0] == 0, "tail room", "there is room near the start");
+	args[0] = 27000;
+	status = test_run(*deep, args, 1, results, 1);
+	test_check(status == VM_THROWN, "tail room", "no room near the end");
+	test_put_exception();
+	test_clear_exception();
+	test_check(test_script_true("e instanceof RangeError && e.message === 'Maximum call stack size exceeded'"),
+	    "tail room", "it is the RangeError of the stack");
+	test_check(test_realm->stack_top == 0, "tail room", "every frame is popped");
+
+	/* A function that calls itself in the place of its return for ever. */
+	test_begin();
+	test_tail_call(0, 1, 1, 9);
+	endless = test_make_numbers(1, 1, 1);
+	test_set_function(9, *endless);
+	test_stop_case("tail stop", *endless);
 }
 
 /* Runs a unit of one instruction of the host's and a CONST32 after it, and checks what the host saw. */
