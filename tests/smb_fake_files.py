@@ -541,6 +541,8 @@ class FileCommands:
         if self.server.faults.hit("partial-write", "WRITE", self.log, self.number):
             os.pwrite(handle.fd, data[:len(data) // 4], offset)
             raise Refused("DISK_FULL")
+        if self.server.faults.hit("short-write", "WRITE", self.log, self.number):
+            data = data[:max(len(data) // 2, 1)]
         done = 0
         while done < len(data):
             done += os.pwrite(handle.fd, data[done:], offset + done)

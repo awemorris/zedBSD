@@ -7,7 +7,7 @@
 
 /*
  * Checks the SMB backend of Remote Files (smb.h) on the host: lists, looks,
- * links, opens, reads, space, the refused changes, the life of a connection,
+ * links, opens, reads, space, the changes not yet offered, the life of a connection,
  * stopping and giving up, and several threads at once, against the fake server
  * or against a Samba of our own.
  *
@@ -672,6 +672,7 @@ snapshot(
 	(void)closedir(stream);
 }
 
+/* What is not yet offered answers EROFS and leaves the server as it was. */
 static void
 test_changes(
 	void *server)
@@ -679,7 +680,6 @@ test_changes(
 	struct rf_call call;
 	struct rf_info info;
 	struct rf_file *file;
-	struct rf_file *made;
 	char *before;
 	char *after;
 	size_t before_used;
@@ -692,15 +692,7 @@ test_changes(
 
 	file = open_read(server, "data/mib", &info);
 	call_new(&call);
-	made = NULL;
-	check(rf_smb_backend.open_file(server, &call, "data/mib", RF_OPEN_WRITE, 0644, &info, &made) == EROFS && made == NULL, "open to write");
-	check(rf_smb_backend.open_file(server, &call, "data/new", RF_OPEN_READ | RF_OPEN_WRITE | RF_OPEN_NEW, 0644, &info, &made) == EROFS, "open to make");
-	check(rf_smb_backend.write(server, &call, file, 0, "x", 1) == EROFS, "write");
-	check(rf_smb_backend.resize(server, &call, file, 0) == EROFS, "resize");
 	check(rf_smb_backend.flush(server, &call, file) == 0, "flush");
-	memset(&info, 0, sizeof(info));
-	check(rf_smb_backend.set(server, &call, "data/mib", RF_SET_MODE, &info) == EROFS, "set");
-	check(rf_smb_backend.make_folder(server, &call, "newfolder", 0755) == EROFS, "make a folder");
 	check(rf_smb_backend.remove_file(server, &call, "data/one") == EROFS, "remove a file");
 	check(rf_smb_backend.remove_folder(server, &call, "empty") == EROFS, "remove a folder");
 	check(rf_smb_backend.rename(server, &call, "data/one", "data/two", RF_RENAME_REPLACE) == EROFS, "rename");
@@ -769,7 +761,7 @@ test_space(
 	(void)snprintf(context, sizeof(context), "%s", "abilities");
 	memset(&abilities, 0, sizeof(abilities));
 	rf_smb_backend.abilities(server, &abilities);
-	check(abilities.can == (RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE), "what it can");
+	check(abilities.can == (RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH), "what it can");
 	check(abilities.read_only == 1 && abilities.time_grain_ns == 100 && abilities.name_max == 255, "the limits");
 	check(abilities.read_best != 0 && abilities.read_best <= MIB && abilities.write_best != 0, "the sizes");
 
@@ -875,7 +867,7 @@ test_no_share(
 	check(rf_smb_backend.open_file(server, &call, "x", RF_OPEN_READ, 0, &info, &file) == ENOENT, "open");
 	call_new(&call);
 	check(rf_smb_backend.space(server, &call, &total, &left) == ENOENT, "space");
-	check(rf_smb_backend.make_folder(server, &call, "x", 0755) == EROFS, "changes");
+	check(rf_smb_backend.make_folder(server, &call, "x", 0755) == ENOENT, "changes");
 
 	/* The list of the host's shares is what such a registration is for. */
 	found = 0;

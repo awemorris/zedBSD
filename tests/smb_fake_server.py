@@ -45,6 +45,7 @@ FAULTS = {
     "rpc-length": "IOCTL", "rpc-cut": "IOCTL",
     # "REMOVE" is not an SMB command: the CLOSE that would remove a marked file.
     "close-refused": "REMOVE", "partial-write": "WRITE", "lost-name": "CREATE",
+    "short-write": "WRITE",
 }
 
 
