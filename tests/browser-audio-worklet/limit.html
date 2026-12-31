@@ -7,9 +7,10 @@
 <script src="helpers.js"></script>
 <script>
 run(async function () {
+  // The first is closed at the end; the rest render offline, as a page may play only so many.
   var held = [], added = 0;
   for (var i = 0; i < 64; i++) {
-    held.push(new AudioContext());
+    held.push(i === 0 ? new AudioContext() : offline());
     if (await outcome(held[i].audioWorklet.addModule('ok.js'), 20000) === 'resolved') added++;
   }
   is('row19 sixty-four scopes', added, 64);

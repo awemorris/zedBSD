@@ -603,6 +603,9 @@ static const struct {
 	{ BIND_NAVIGATOR, NULL, "userAgentData" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "subtle" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
+	{ WINDOW_SECURE_SURFACE, "BaseAudioContext", "audioWorklet" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "AudioWorklet" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "Worklet" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "ClipboardItem" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "cookieStore" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "CookieStore" },
@@ -5829,6 +5832,7 @@ window_release(
 	bind_window_release_text_target(window);
 	free(window->worker_url);
 	webaudio_seat_release(window->seat);
+	bind_web_audio_window_release(window);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);

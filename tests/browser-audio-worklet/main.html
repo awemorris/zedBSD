@@ -106,9 +106,8 @@ async function row9() {
 async function row10() {
   var c = offline(), next = inbox(c);
   var url = URL.createObjectURL(new Blob(['port.postMessage("blob")'], { type: 'text/javascript' }));
-  var added = outcome(c.audioWorklet.addModule(url));
+  is('row10 blob', await outcome(c.audioWorklet.addModule(url)), 'resolved');
   URL.revokeObjectURL(url);
-  is('row10 blob', await added, 'resolved');
   is('row10 blob ran', await next(), 'blob');
   is('row10 data', await outcome(c.audioWorklet.addModule('data:text/javascript,port.postMessage("data")')),
     'resolved');

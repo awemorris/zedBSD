@@ -1268,7 +1268,7 @@ M	BaseAudioContext	createStereoPanner	script:web-audio
 M	BaseAudioContext	createWaveShaper	script:web-audio
 M	BaseAudioContext	decodeAudioData	script:web-audio
 M	BaseAudioContext	renderQuantumSize	script:web-audio
-M	BaseAudioContext	audioWorklet	absent
+M	BaseAudioContext	audioWorklet	script:web-audio
 X	AudioContext	lazy	script:web-audio	wrap
 R	AudioContext	surface:BaseAudioContext
 M	AudioContext	baseLatency	script:web-audio
@@ -1310,6 +1310,12 @@ M	AudioNode	channelCountMode	script:web-audio
 M	AudioNode	channelInterpretation	script:web-audio
 M	AudioNode	connect	script:web-audio
 M	AudioNode	disconnect	script:web-audio
+X	AudioWorklet	lazy	illegal	wrap
+R	AudioWorklet	surface:Worklet
+M	AudioWorklet	port	script:web-audio
+X	Worklet	lazy	illegal	wrap
+R	Worklet	object
+M	Worklet	addModule	script:web-audio
 X	AudioParam	lazy	illegal	wrap
 R	AudioParam	object
 M	AudioParam	value	script:web-audio

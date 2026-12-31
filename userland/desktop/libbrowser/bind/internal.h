@@ -446,6 +446,8 @@ struct bind_text_target {
 	size_t range_count;
 };
 
+struct web_audio_worklets;
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -1131,6 +1133,8 @@ struct bind_window {
 	/* Whether the worker is an audio worklet's scope (worker is 1 too), and then the seat of its context (NULL otherwise). */
 	int worklet;
 	struct webaudio_seat *seat;
+	/* The record of the audio worklets this window made (web-audio.c; NULL until the first). */
+	struct web_audio_worklets *worklet_ends;
 	int scope_closed;
 	/* A worker's script's URL (NULL until the window is made a worker's global), freed with the window. */
 	char *worker_url;
@@ -2198,6 +2202,8 @@ int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
 extern const struct bind_group_native bind_web_audio_natives[];
 /* Ends the audio contexts a window computes, as it is detached (web-audio.c). */
 void bind_web_audio_forget(struct bind_window *window);
+/* Lets go of the record of a window's audio worklets, as it is released (web-audio.c). */
+void bind_web_audio_window_release(struct bind_window *window);
 
 /* The realm's host hook that takes a WebAssembly module to compile away from its thread (wasm-compile.c, vm_compile_wasm_later). */
 int bind_wasm_later(struct vm_realm *realm, struct wasm_compiling *compiling, const vm_value *request);
