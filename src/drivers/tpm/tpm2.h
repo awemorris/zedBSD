@@ -193,7 +193,9 @@ struct tpm_chip;
  *   receive  reads the whole response.  The size in its header is checked
  *            against the 10 bytes of a header and against capacity before
  *            any more is read: EIO below, EMSGSIZE above.
- *   cancel   asks the chip to give the command up and returns at once
+ *   cancel   asks the chip to give the command up and returns at once,
+ *            except where the firmware's method waits for the end of the
+ *            command (TPM_START_ACPI, TPM_START_CRB_ACPI)
  *   idle     ends the command, whatever became of it, and gives the locality
  *            back.  Called once after every request that returned 0.
  *
@@ -316,7 +318,9 @@ int tpm2_check(void *context, const uint8_t *command, size_t size);
  * FAILED.
  *
  * The interface's waits end at the same times, so a stop is answered at the
- * latest TPM_TIMEOUT_B_MS after it was asked for.
+ * latest TPM_TIMEOUT_B_MS after it was asked for, except where the firmware's
+ * method waits for the end of the command (TPM_START_ACPI,
+ * TPM_START_CRB_ACPI).
  */
 int tpm2_command(struct tpm_chip *chip, const uint8_t *command, size_t size, uint8_t *response, size_t capacity, size_t *response_size, unsigned wait, uint64_t deadline);
 
