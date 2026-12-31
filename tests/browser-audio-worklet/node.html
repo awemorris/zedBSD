@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet's registerProcessor, AudioWorkletProcessor and AudioWorkletNode: the registration, the construction of a
+     processor in the scope, the node's parameters and port, and what is told when a processor fails. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+document.cookie = 'ck=1';
+
+// The next message of a port, or 'none' after a while.
+function box(port) {
+  var items = [], want = [];
+  port.onmessage = function (e) {
+    if (want.length) want.shift()(e.data);
+    else items.push(e.data);
+  };
+  return function (ms) {
+    if (items.length) return Promise.resolve(items.shift());
+    return new Promise(function (r) {
+      var timer = setTimeout(function () { r('none'); }, ms || 8000);
+      want.push(function (data) { clearTimeout(timer); r(data); });
+    });
+  };
+}
+// The processorerror events a node had.
+function errors(node) {
+  var got = [];
+  node.onprocessorerror = function (e) { got.push(e); };
+  return got;
+}
+// Waits until a node had a processorerror, or a while.
+async function failed(got, ms) {
+  for (var i = 0; i < (ms || 8000) / 100 && !got.length; i++) await wait(100);
+  return got.length;
+}
+// A context with a module added, or the context alone when the module failed.
+async function scope(module, context) {
+  var c = context || offline();
+  await c.audioWorklet.addModule(module);
+  return c;
+}
+function thrown(f) {
+  try { f(); return 'nothing'; } catch (e) { return e.name; }
+}
+
+async function node1() {
+  var c = offline(), next = inbox(c);
+  await c.audioWorklet.addModule('reg.js');
+  is('node1 the checks in order', JSON.stringify(await next()), JSON.stringify(['TypeError', 'TypeError',
+    'NotSupportedError', 'NotSupportedError', 'TypeError', 'TypeError', 'TypeError', 'TypeError', 'TypeError', 'nothing',
+    'nothing', 2]));
+}
+
+async function node2() {
+  var c = offline(), next = inbox(c);
+  await c.audioWorklet.addModule('desc.js');
+  is('node2 the descriptors', JSON.stringify(await next()), JSON.stringify(['TypeError', 'TypeError', 'TypeError',
+    'TypeError', 'NotSupportedError', 'InvalidStateError', 'InvalidStateError', 'nothing']));
+  var p = new AudioWorkletNode(c, 'd8').parameters, a = p.get('a'), b = p.get('b');
+  is('node2 the defaults', [a.value, a.defaultValue, a.minValue, a.maxValue, a.automationRate].join(),
+    [0, 0, -3.4028234663852886e38, 3.4028234663852886e38, 'a-rate'].join());
+  is('node2 the given', [b.value, b.defaultValue, b.minValue, b.maxValue, b.automationRate].join(), '0.5,0.5,0,1,k-rate');
+}
+
+async function node3() {
+  var c = await scope('desc.js');
+  for (var name of ['d1', 'd2', 'd3', 'd4', 'd6', 'd7'])
+    is('node3 nothing registered for ' + name, thrown(function () { new AudioWorkletNode(c, name); }), 'InvalidStateError');
+}
+
+async function node4() {
+  var c = offline(), next = inbox(c);
+  await c.audioWorklet.addModule('order.js');
+  is('node4 registered when addModule answers', thrown(function () { new AudioWorkletNode(c, 'o4'); }), 'nothing');
+  is('node4 then the message', await next(), 'after');
+  is('node4 registered by then', thrown(function () { new AudioWorkletNode(c, 'o4'); }), 'nothing');
+  var c2 = offline(), next = inbox(c2);
+  await c2.audioWorklet.addModule('late.js');
+  c2.audioWorklet.port.postMessage('go');
+  is('node4 registered in a handler', await next(), 'done');
+  is('node4 then usable', thrown(function () { new AudioWorkletNode(c2, 'late'); }), 'nothing');
+}
+
+async function node5() {
+  var c = await scope('once.js');
+  var node = new AudioWorkletNode(c, 'once'), got = errors(node), next = box(node.port);
+  is('node5 once each', JSON.stringify(await next()), '["TypeError","TypeError",true,true]');
+  is('node5 no error', got.length, 0);
+}
+
+async function node6() {
+  var c = await scope('fail.js');
+  var first = new AudioWorkletNode(c, 'single'), e1 = errors(first);
+  var second = new AudioWorkletNode(c, 'single'), e2 = errors(second);
+  var fresh = new AudioWorkletNode(c, 'fresh'), e3 = errors(fresh);
+  await wait(1000);
+  is('node6 another object is the processor', e1.length + e2.length + e3.length, 0);
+}
+
+async function node7() {
+  var c = await scope('fail.js');
+  for (var name of ['boom', 'nosuper', 'bare', 'twice']) {
+    var node = new AudioWorkletNode(c, name), got = errors(node);
+    is('node7 ' + name + ' fails', await failed(got), 1);
+  }
+}
+
+async function node8() {
+  var c = await scope('nodes.js');
+  var node = new AudioWorkletNode(c, 'hi', { processorOptions: { b: new Blob(['x']) } }), got = errors(node);
+  is('node8 not restored in the scope', await failed(got), 1);
+  var next = new AudioWorkletNode(c, 'hi', { processorOptions: { k: 2 } }), port = box(next.port);
+  is('node8 the next one is made', JSON.stringify(await port()), '["hi",2]');
+  next.port.postMessage(new Blob(['y']));
+  next.port.postMessage('after');
+  is('node8 a Blob on the port is not delivered there', JSON.stringify(await port()), '["echo","after"]');
+}
+
+async function node9() {
+  var c = await scope('nodes.js');
+  is('node9 one argument', thrown(function () { new AudioWorkletNode(c); }), 'TypeError');
+  is('node9 not a context', thrown(function () { new AudioWorkletNode({}, 'hi'); }), 'TypeError');
+  is('node9 not an object', thrown(function () { new AudioWorkletNode(c, 'hi', 5); }), 'TypeError');
+  is('node9 not registered', thrown(function () { new AudioWorkletNode(c, 'nothing'); }), 'InvalidStateError');
+  var plain = offline();
+  is('node9 no scope', thrown(function () { new AudioWorkletNode(plain, 'hi'); }), 'InvalidStateError');
+  plain.audioWorklet.port;
+  is('node9 no module', thrown(function () { new AudioWorkletNode(plain, 'hi'); }), 'InvalidStateError');
+  class X extends AudioWorkletNode { get mine() { return 7; } }
+  var x = new X(c, 'hi');
+  check('node9 a subclass', x instanceof X && x instanceof AudioWorkletNode && x instanceof AudioNode && x.mine === 7,
+    Object.prototype.toString.call(x));
+  is('node9 the string', Object.prototype.toString.call(new AudioWorkletNode(c, 'hi')), '[object AudioWorkletNode]');
+}
+
+async function node10() {
+  var c = await scope('nodes.js');
+  function made(options) { return thrown(function () { new AudioWorkletNode(c, 'hi', options); }); }
+  var node = new AudioWorkletNode(c, 'hi');
+  is('node10 one and one', node.numberOfInputs + ',' + node.numberOfOutputs, '1,1');
+  is('node10 none at all', made({ numberOfInputs: 0, numberOfOutputs: 0 }), 'NotSupportedError');
+  is('node10 33 inputs', made({ numberOfInputs: 33 }), 'NotSupportedError');
+  is('node10 33 outputs', made({ numberOfOutputs: 33 }), 'NotSupportedError');
+  is('node10 minus one', made({ numberOfInputs: -1 }), 'NotSupportedError');
+  is('node10 no inputs', made({ numberOfInputs: 0 }), 'nothing');
+  is('node10 no outputs', made({ numberOfOutputs: 0 }), 'nothing');
+  var many = new AudioWorkletNode(c, 'hi', { numberOfInputs: 32, numberOfOutputs: 32 });
+  is('node10 32 and 32', many.numberOfInputs + ',' + many.numberOfOutputs, '32,32');
+}
+
+async function node11() {
+  var c = await scope('nodes.js');
+  function made(options) { return thrown(function () { new AudioWorkletNode(c, 'hi', options); }); }
+  is('node11 the length', made({ outputChannelCount: [2, 2] }), 'IndexSizeError');
+  is('node11 zero', made({ outputChannelCount: [0] }), 'NotSupportedError');
+  is('node11 33', made({ outputChannelCount: [33] }), 'NotSupportedError');
+  is('node11 not a sequence', made({ outputChannelCount: 5 }), 'TypeError');
+  is('node11 a set', made({ outputChannelCount: new Set([2]) }), 'nothing');
+  is('node11 two', made({ numberOfOutputs: 2, outputChannelCount: [32, 1] }), 'nothing');
+}
+
+async function node12() {
+  var c = await scope('nodes.js');
+  function made(options) { return thrown(function () { new AudioWorkletNode(c, 'hi', options); }); }
+  var node = new AudioWorkletNode(c, 'hi');
+  is('node12 the defaults', [node.channelCount, node.channelCountMode, node.channelInterpretation].join(), '2,max,speakers');
+  is('node12 count 0', made({ channelCount: 0 }), 'NotSupportedError');
+  is('node12 count 33', made({ channelCount: 33 }), 'NotSupportedError');
+  is('node12 a mode', made({ channelCountMode: 'x' }), 'TypeError');
+  is('node12 an interpretation', made({ channelInterpretation: 'x' }), 'TypeError');
+  var set = new AudioWorkletNode(c, 'hi', { channelCount: 3, channelCountMode: 'explicit', channelInterpretation: 'discrete' });
+  is('node12 set', [set.channelCount, set.channelCountMode, set.channelInterpretation].join(), '3,explicit,discrete');
+}
+
+async function node13() {
+  var c = await scope('desc.js');
+  var p = new AudioWorkletNode(c, 'd8', { parameterData: { b: 0.75, zz: 3 } }).parameters;
+  is('node13 the named one', p.get('b').value + ',' + p.get('b').defaultValue, '0.75,0.5');
+  is('node13 the other', p.get('a').value, 0);
+  is('node13 not finite', thrown(function () { new AudioWorkletNode(c, 'd8', { parameterData: { b: NaN } }); }), 'TypeError');
+  is('node13 not an object', thrown(function () { new AudioWorkletNode(c, 'd8', { parameterData: 4 }); }), 'TypeError');
+}
+
+async function node14() {
+  var c = await scope('nodes.js');
+  is('node14 a number', thrown(function () { new AudioWorkletNode(c, 'hi', { processorOptions: 4 }); }), 'TypeError');
+  is('node14 a function', thrown(function () { new AudioWorkletNode(c, 'hi', { processorOptions: { f: function () {} } }); }),
+    'DataCloneError');
+  var node = new AudioWorkletNode(c, 'hi', { processorOptions: null }), next = box(node.port);
+  is('node14 null', JSON.stringify(await next()), '["hi",null]');
+  is('node14 then renders', (await c.startRendering()).length, 128);
+}
+
+async function node15() {
+  var c = await scope('nodes.js');
+  var first = new AudioWorkletNode(c, 'opts'), next = box(first.port);
+  is('node15 nothing given', JSON.stringify(await next()), '[["numberOfInputs","numberOfOutputs"],1,1]');
+  var all = new AudioWorkletNode(c, 'opts', { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+    numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [1], parameterData: {}, processorOptions: { x: 1 } });
+  var next2 = box(all.port);
+  is('node15 all given', JSON.stringify(await next2()), JSON.stringify([['channelCount', 'channelCountMode',
+    'channelInterpretation', 'numberOfInputs', 'numberOfOutputs', 'outputChannelCount', 'parameterData',
+    'processorOptions'], 2, 1]));
+}
+
+async function node16() {
+  var c = await scope('desc.js');
+  var node = new AudioWorkletNode(c, 'd8'), p = node.parameters;
+  check('node16 an AudioParamMap', p instanceof AudioParamMap, Object.prototype.toString.call(p));
+  check('node16 the same object', p === node.parameters, 'another');
+  is('node16 size', p.size, 2);
+  is('node16 has', [p.has('a'), p.has('zz'), p.get('zz') === undefined].join(), 'true,false,true');
+  is('node16 keys', Array.from(p.keys()).join(), 'a,b');
+  check('node16 values', Array.from(p.values()).every(function (v) { return v instanceof AudioParam; }), 'no');
+  is('node16 entries', Array.from(p.entries()).map(function (e) { return e[0] + (e[1] === p.get(e[0])); }).join(),
+    'atrue,btrue');
+  var walked = [];
+  p.forEach(function (v, k, m) { walked.push(k + (m === p) + (v === p.get(k))); });
+  is('node16 forEach', walked.join(), 'atruetrue,btruetrue');
+  var looped = [];
+  for (var pair of p) looped.push(pair[0]);
+  is('node16 for of', looped.join(), 'a,b');
+  is('node16 the iterator', Object.prototype.toString.call(p.keys()), '[object AudioParamMap Iterator]');
+  Object.defineProperty(Object.prototype, 'x', { get: function () { return 1; }, configurable: true });
+  is('node16 past Object.prototype', [p.has('x'), p.get('x') === undefined, p.has('toString')].join(), 'false,true,false');
+  delete Object.prototype.x;
+  var none = new AudioWorkletNode(await scope('nodes.js'), 'hi').parameters;
+  is('node16 empty', none.size + ',' + Array.from(none.keys()).length, '0,0');
+}
+
+async function node17() {
+  var c = await scope('fail.js');
+  var node = new AudioWorkletNode(c, 'boom');
+  check('node17 one port', node.port instanceof MessagePort && node.port === node.port, node.port);
+  is('node17 no handler yet', node.onprocessorerror, null);
+  var got = errors(node), listened = 0;
+  node.addEventListener('processorerror', function () { listened++; });
+  await failed(got);
+  await wait(500);
+  is('node17 once', got.length + ',' + listened, '1,1');
+  var e = got[0] || {};
+  check('node17 an ErrorEvent', e instanceof ErrorEvent && e.type === 'processorerror', e);
+  check('node17 message', String(e.message).indexOf('boom7') >= 0, e.message);
+  check('node17 filename', String(e.filename).indexOf('fail.js') >= 0, e.filename);
+  check('node17 position', e.lineno > 0 && typeof e.colno === 'number', e.lineno + ':' + e.colno);
+}
+
+// The example of a node and its processor, over the port.
+async function example() {
+  var c = await scope('nodes.js');
+  var node = new AudioWorkletNode(c, 'hi', { processorOptions: { k: 1 } }), next = box(node.port);
+  is('node17 the example', JSON.stringify(await next()), '["hi",1]');
+  node.port.postMessage('ping');
+  is('node17 the port', JSON.stringify(await next()), '["echo","ping"]');
+}
+
+async function trip(node) {
+  var next = box(node.port);
+  await next();
+  node.port.postMessage('ping');
+  return JSON.stringify(await next());
+}
+
+async function node19() {
+  var live = new AudioContext();
+  await live.audioWorklet.addModule('nodes.js');
+  await live.suspend();
+  is('node19 suspended', await trip(new AudioWorkletNode(live, 'hi')), '["echo","ping"]');
+  var c = await scope('nodes.js');
+  is('node19 before start', await trip(new AudioWorkletNode(c, 'hi')), '["echo","ping"]');
+  await c.startRendering();
+  is('node19 after the end', await trip(new AudioWorkletNode(c, 'hi')), '["echo","ping"]');
+}
+
+async function node20() {
+  var c = await scope('spin.js');
+  var from = Date.now();
+  var node = new AudioWorkletNode(c, 'spin');
+  node.connect(c.destination);
+  is('node20 rendered', await outcome(c.startRendering()), 'resolved [object AudioBuffer]');
+  check('node20 after the processor was made', Date.now() - from >= 1000, Date.now() - from);
+  var c2 = await scope('fail.js');
+  new AudioWorkletNode(c2, 'boom').connect(c2.destination);
+  is('node20 a failed one does not hold', await outcome(c2.startRendering()), 'resolved [object AudioBuffer]');
+}
+
+async function node21() {
+  var c = await scope('oom.js');
+  var first = new AudioWorkletNode(c, 'oom'), second = new AudioWorkletNode(c, 'oom');
+  var e1 = errors(first), e2 = errors(second);
+  first.connect(c.destination);
+  first.port.postMessage('grow');
+  await failed(e1, 60000);
+  await failed(e2, 1000);
+  is('node21 every node of the scope', e1.length + ',' + e2.length, '1,1');
+  is('node21 the message', String(e2[0] && e2[0].message), "The audio worklet's scope failed.");
+  is('node21 computes on', await outcome(c.startRendering()), 'resolved [object AudioBuffer]');
+}
+
+async function node22() {
+  var live = new AudioContext();
+  await live.audioWorklet.addModule('nodes.js');
+  await live.close();
+  var node = new AudioWorkletNode(live, 'hi'), got = errors(node), next = box(node.port);
+  check('node22 made', node instanceof AudioWorkletNode, node);
+  node.port.postMessage('ping');
+  is('node22 no processor', await next(1000), 'none');
+  is('node22 no error', got.length, 0);
+}
+
+// An object URL revoked right after addModule was called still runs.
+async function node23() {
+  var url = URL.createObjectURL(new Blob(['port.postMessage("blob")'], { type: 'text/javascript' }));
+  var c = offline(), next = inbox(c);
+  var added = c.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  is('node23 revoked after the call', await outcome(added), 'resolved');
+  is('node23 ran', await next(), 'blob');
+}
+
+// Each call's credentials are its own, for the modules its graph fetches later as well.
+async function node24() {
+  var c = offline(), next = inbox(c);
+  var first = c.audioWorklet.addModule('slowsame.js');
+  var second = c.audioWorklet.addModule('ok.js', { credentials: 'omit' });
+  await Promise.all([first, second]);
+  var told = [await next(), await next()];
+  var ck = told[0] === 'ok' ? told[1] : told[0];
+  check('node24 the first call keeps its cookie', String(ck).indexOf('cookie:') >= 0, ck);
+}
+
+run(async function () {
+  var all = [node1, node2, node3, node4, node5, node6, node7, node8, node9, node10, node11, node12, node13, node14, node15,
+    node16, node17, example, node19, node20, node21, node22, node23, node24];
+  var only = location.search.slice(1);
+  for (var f of all) {
+    if (only && only.split(',').indexOf(f.name) < 0) continue;
+    try { await f(); } catch (e) { check(f.name + ' threw', false, e + ' ' + (e && e.stack)); }
+  }
+});
+</script>
+</body></html>

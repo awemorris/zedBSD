@@ -1,10 +1,13 @@
 #!/bin/sh
-# Checks AudioWorklet's scope and addModule (bind/audio-worklet.c, bind/prelude/audio-worklet.js, and audioWorklet in
-# bind/surface-js/web-audio.js) on the Linux host, with the pages in tests/browser-audio-worklet: the object and its
+# Checks AudioWorklet's scope, addModule, registerProcessor and AudioWorkletNode (bind/audio-worklet.c,
+# bind/prelude/audio-worklet.js, and audioWorklet and the node in bind/surface-js/web-audio.js) on the Linux host, with
+# the pages in tests/browser-audio-worklet: the object and its
 # port, how a module is fetched, run and refused, what its global holds, the frames it reads, a page's Content Security
 # Policy, how a scope ends (close, a removed iframe, a page left, a context let go), the limit of scopes, a page that is
-# gone back to, a page that is not secure, and a page without the variable that shows the names.  A loopback server
-# (python3) answers on two ports.  Each row of the behaviour is named in a line "rowN: ok" or "rowN: FAIL".
+# gone back to, a page that is not secure, and a page without the variable that shows the names; then the registration of
+# processors, their construction, the node's options, parameters and port, and processorerror (node.html).  A loopback
+# server (python3) answers on two ports.  Each row of the behaviour is named in a line "rowN: ok" or "rowN: FAIL", and
+# "nodeN: ok" or "nodeN: FAIL" for the rows of the node.
 # VM_GC_MOVE=64 VM_GC_BODIES=1 runs it with a collector that moves every young cell.
 # Last line: browser-audio-worklet-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-audio-worklet-host-test.sh [WORK_DIR]
@@ -26,6 +29,104 @@ import http.server, os, sys, threading, time
 J = 'text/javascript'
 M = {
     '/ok.js': (200, J, 'port.postMessage("ok")'),
+    '/reg.js': (200, J, '''
+function caught(f) { try { f(); return 'nothing'; } catch (e) { return e.name; } }
+class P extends AudioWorkletProcessor {}
+var r = [], gets = 0;
+r.push(caught(function () { registerProcessor(); }));
+r.push(caught(function () { registerProcessor('a'); }));
+r.push(caught(function () { registerProcessor('', P); }));
+registerProcessor('dup', P);
+r.push(caught(function () { registerProcessor('dup', P); }));
+r.push(caught(function () { registerProcessor('b', {}); }));
+r.push(caught(function () { registerProcessor('b', () => 1); }));
+r.push(caught(function () { registerProcessor('b', function () {}.bind()); }));
+class Q extends AudioWorkletProcessor { static get parameterDescriptors() { gets++; return 5; } }
+r.push(caught(function () { registerProcessor('q', Q); }));
+class R extends AudioWorkletProcessor { get process() { throw new Error('read'); } }
+r.push(caught(function () { var b = function () {}; b.prototype = 3; registerProcessor('c', b); }));
+r.push(caught(function () { registerProcessor('r', R); }));
+class S extends AudioWorkletProcessor { static get parameterDescriptors() { gets++; return new Set(); } }
+r.push(caught(function () { registerProcessor('s', S); }));
+r.push(gets);
+port.postMessage(r);
+'''),
+    '/desc.js': (200, J, '''
+function one(name, list) {
+  class P extends AudioWorkletProcessor { static get parameterDescriptors() { return list; } }
+  try { registerProcessor(name, P); return 'nothing'; } catch (e) { return e.name; }
+}
+port.postMessage([one('d1', [{}]), one('d2', [{ name: 'a', automationRate: 'x' }]),
+  one('d3', [{ name: 'a', defaultValue: Infinity }]), one('d4', [{ name: 'a', maxValue: 1e39 }]),
+  one('d5', [{ name: 'a' }, { name: 'a' }]), one('d6', [{ name: 'a', defaultValue: 2, maxValue: 1 }]),
+  one('d7', [{ name: 'a', defaultValue: -1, minValue: 0 }]),
+  one('d8', [{ name: 'a' }, { name: 'b', defaultValue: 0.5, minValue: 0, maxValue: 1, automationRate: 'k-rate' }])]);
+'''),
+    '/order.js': (200, J, '''
+registerProcessor('o4', class extends AudioWorkletProcessor {});
+port.postMessage('after');
+'''),
+    '/late.js': (200, J, '''
+port.onmessage = function () {
+  registerProcessor('late', class extends AudioWorkletProcessor {});
+  port.postMessage('done');
+};
+'''),
+    '/once.js': (200, J, '''
+var outside = 'nothing';
+try { new AudioWorkletProcessor(); } catch (e) { outside = e.name; }
+registerProcessor('once', class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    var again = 'nothing';
+    try { new AudioWorkletProcessor(); } catch (e) { again = e.name; }
+    this.port.postMessage([outside, again, this.port instanceof MessagePort, this.port === this.port]);
+  }
+});
+'''),
+    '/fail.js': (200, J, '''
+var single;
+registerProcessor('boom', class extends AudioWorkletProcessor {
+  constructor() { super(); throw new Error('boom7'); }
+});
+registerProcessor('nosuper', class extends AudioWorkletProcessor { constructor() { return {}; } });
+registerProcessor('bare', class extends AudioWorkletProcessor { constructor() {} });
+registerProcessor('twice', class extends AudioWorkletProcessor {
+  constructor() { super(); new AudioWorkletProcessor(); }
+});
+registerProcessor('single', class extends AudioWorkletProcessor {
+  constructor() { if (single) return single; super(); single = this; }
+});
+registerProcessor('fresh', class extends AudioWorkletProcessor {
+  constructor() { return new AudioWorkletProcessor(); }
+});
+'''),
+    '/nodes.js': (200, J, '''
+registerProcessor('hi', class extends AudioWorkletProcessor {
+  constructor(o) {
+    super();
+    this.port.onmessage = (e) => this.port.postMessage(['echo', e.data]);
+    this.port.postMessage(['hi', o.processorOptions && o.processorOptions.k]);
+  }
+});
+registerProcessor('opts', class extends AudioWorkletProcessor {
+  constructor(o) { super(); this.port.postMessage([Object.keys(o).sort(), o.numberOfInputs, o.numberOfOutputs]); }
+});
+'''),
+    '/spin.js': (200, J, '''
+registerProcessor('spin', class extends AudioWorkletProcessor {
+  constructor() { super(); var end = Date.now() + 1500; while (Date.now() < end); }
+});
+'''),
+    '/oom.js': (200, J, '''
+registerProcessor('oom', class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.port.onmessage = function () { var keep = []; for (;;) keep.push(new Array(65536).fill(keep.length)); };
+  }
+});
+'''),
+    '/slowsame.js': (200, J, 'import {ck} from "./ck.js";port.postMessage(ck)'),
     '/echo.js': (200, J, 'port.onmessage=function(e){port.postMessage(["echo",e.data])}'),
     '/mark.js': (200, J, 'globalThis.mark3="one"'),
     '/mark2.js': (200, J, 'port.postMessage(String(globalThis.mark3))'),
@@ -89,6 +190,8 @@ class H(http.server.BaseHTTPRequestHandler):
             c = M.get(p, (404, 'text/plain', 'x'))
         if p == '/slow.js':
             time.sleep(2)
+        if p == '/slowsame.js':
+            time.sleep(1)
         if p in ('/cors.js', '/ckc.js', '/hdr.js', '/same.js', '/cross.js', '/ck.js'):
             headers = [('Access-Control-Allow-Origin', s.headers.get('Origin') or '*'),
                 ('Access-Control-Allow-Credentials', 'true')]
@@ -169,6 +272,15 @@ run frames "$A/frames.html"
 run many "$A/many.html"
 run limit "$A/limit.html"
 run away "$A/away.html"
+run node "$A/node.html"
+# A failed processor is told on the console.
+if grep -v '^RES ' "$work/node.out" | grep -q 'boom7'; then
+	echo "RES PASS node18 the failure is on the console" >> "$work/all"
+else
+	echo "RES FAIL node18 nothing on the console" >> "$work/all"
+	echo "FAIL: node (the failure is not on the console)"
+	failures=$((failures + 1))
+fi
 
 # A page with a scope is left and gone back to: it is read again.
 got=$(BROWSER_WORKER=1 BROWSER_WEBAUDIO=1 BROWSER_AUDIOWORKLET=1 timeout 60 "$browser" --run --threads --follow=9 \
@@ -206,6 +318,20 @@ while [ "$row" -le 20 ]; do
 		echo "row$row: ok"
 	else
 		echo "row$row: FAIL ($passed passed, $failed failed)"
+		failures=$((failures + 1))
+	fi
+	row=$((row + 1))
+done
+
+# Every row of the node and its processor, the last two the blob and the credentials of an addModule.
+row=1
+while [ "$row" -le 24 ]; do
+	passed=$(grep -c "^RES PASS node$row " "$work/all")
+	failed=$(grep -c "^RES FAIL node$row " "$work/all")
+	if [ "$passed" -gt 0 ] && [ "$failed" -eq 0 ]; then
+		echo "node$row: ok"
+	else
+		echo "node$row: FAIL ($passed passed, $failed failed)"
 		failures=$((failures + 1))
 	fi
 	row=$((row + 1))

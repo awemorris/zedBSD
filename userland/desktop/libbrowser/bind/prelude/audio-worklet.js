@@ -180,6 +180,13 @@
   }
   // Makes the window an audio worklet's global, whose end of the worker's pair is id.
   function makeWorkletScope(id) {
+    // What a message brings that the scope does not expose (Blob, File, FileList and ImageData) does not read here: the
+    // message fails to deserialize.
+    var unexposed = function () { throw new SAFE_DOM_EXCEPTION('This value cannot be deserialized in an AudioWorkletGlobalScope.', 'DataCloneError'); };
+    native.shared.clone.makeBlob = unexposed;
+    native.shared.clone.makeFile = unexposed;
+    native.shared.clone.makeFileList = unexposed;
+    native.shared.clone.makeImageData = unexposed;
     // The modules may be named by the page's object URLs, and name their own.
     shareObjectUrls();
     workerScopeId = id;

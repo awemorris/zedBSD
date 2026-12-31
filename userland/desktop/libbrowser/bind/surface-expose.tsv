@@ -1316,6 +1316,21 @@ M	AudioWorklet	port	script:web-audio
 X	Worklet	lazy	illegal	wrap
 R	Worklet	object
 M	Worklet	addModule	script:web-audio
+X	AudioWorkletNode	lazy	script:web-audio	wrap
+R	AudioWorkletNode	surface:AudioNode
+M	AudioWorkletNode	parameters	script:web-audio
+M	AudioWorkletNode	port	script:web-audio
+M	AudioWorkletNode	onprocessorerror	script:web-audio
+X	AudioParamMap	lazy	illegal	wrap
+R	AudioParamMap	object
+M	AudioParamMap	size	script:web-audio
+M	AudioParamMap	entries	script:web-audio
+M	AudioParamMap	forEach	script:web-audio
+M	AudioParamMap	get	script:web-audio
+M	AudioParamMap	has	script:web-audio
+M	AudioParamMap	keys	script:web-audio
+M	AudioParamMap	values	script:web-audio
+M	AudioParamMap	@@iterator	script:web-audio
 X	AudioParam	lazy	illegal	wrap
 R	AudioParam	object
 M	AudioParam	value	script:web-audio
