@@ -964,18 +964,17 @@ core_ids(void)
 static void
 core_refusals(void)
 {
-	static const char *sources[5] = {
+	static const char *sources[4] = {
 		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { loop { break; } return p; }\n",
 		"override o: f32 = 1.0;\n@fragment fn fs() -> @location(0) vec4f { return vec4f(o); }\n",
 		"@group(0) @binding(0) var t: texture_2d<f32>;\n@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return vec4f(f32(textureDimensions(t).x)); }\n",
-		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { let m = mat2x2f(p.x, p.y, p.z, p.w); return p; }\n",
 		"override n: u32 = 4u;\n@compute @workgroup_size(n) fn main() {}\n"
 	};
 	char name[64];
 	uint32_t index;
 
 	/* Each with the text that says so. */
-	for (index = 0U; index < 5U; index++) {
+	for (index = 0U; index < 4U; index++) {
 		(void)snprintf(name, sizeof(name), "later-%u", index);
 		emit_refused(name, sources[index], ENOTSUP, WGSL_EMIT_LATER);
 	}

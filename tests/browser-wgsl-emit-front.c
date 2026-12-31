@@ -86,6 +86,9 @@ static const char *front_allowed_driver[FRONT_ALLOWED];
 /* How many reasons front_allowed holds. */
 static unsigned front_allowed_count;
 
+/* What PowerVR's compiler answered for the last module read. */
+static int front_powervr_error;
+
 /* The code PowerVR's compiler writes, which the test does not read. */
 static uint8_t front_code[FRONT_CODE_BYTES];
 
@@ -219,6 +222,7 @@ emit_front_read(
 
 	/* PowerVR's compiler. */
 	error = front_powervr(words, count, stage);
+	front_powervr_error = error;
 	if (error != 0) {
 		allowed = front_is_allowed("PowerVR", EMIT_POWERVR_REFUSED);
 		if (!allowed && status == 0) {
@@ -237,6 +241,16 @@ emit_front_read(
 
 	/* Succeeded: every driver reads the module. */
 	return 0;
+}
+
+/*
+ * What PowerVR's compiler answered for the last module read.
+ */
+int
+emit_front_powervr_error(void)
+{
+	/* 0 when it took the module, else its error. */
+	return front_powervr_error;
 }
 
 /* Whether a driver's reason was allowed for this module: the same text, for that driver. */

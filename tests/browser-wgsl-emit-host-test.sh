@@ -31,7 +31,7 @@ fail() {
 # translation, the builder, the entry points' inputs and outputs and the array they grow are compiled with the test's
 # allocator, so that each of a translation's allocations can be made to fail.
 directory=userland/desktop/libbrowser
-wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-resource.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/emit-builtin.c wgsl/emit-pack.c wgsl/emit-call.c wgsl/entry.c base/vector.c"
+wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-memory.c wgsl/emit-resource.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/emit-builtin.c wgsl/emit-pack.c wgsl/emit-call.c wgsl/entry.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/uses.c wgsl/shader-stage.c wgsl/memory.c wgsl/handles.c wgsl/uniform.c wgsl/uniform-expression.c wgsl/uniform-statement.c wgsl/uniform-join.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 # The effects' marking, which the test compiles under another name so that its cases can mark nodes of their own.
 effects=wgsl/emit-effect.c
@@ -206,6 +206,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 $sanitize -Wall -Wextra -Werr
 	tests/browser-wgsl-emit-number-cases.c \
 	tests/browser-wgsl-emit-pack-cases.c \
 	tests/browser-wgsl-emit-call-cases.c \
+	tests/browser-wgsl-emit-value-cases.c \
 	tests/browser-wgsl-emit-chain.c \
 	tests/browser-wgsl-emit-device.c \
 	$objects "$out"/objects/*.o -lvulkan -lm -pthread >> "$out/test-build.log" 2>&1 ||

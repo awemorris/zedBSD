@@ -6,8 +6,9 @@
  */
 
 /*
- * The conversions of scalar kinds in a translated shader, and the value
- * constructors of scalars and vectors, which convert their arguments.
+ * The conversions of scalar kinds in a translated shader, the value
+ * constructors of scalars, vectors and matrices, which convert their
+ * arguments, and bitcast, which keeps the bits as another kind.
  *
  * SPIR-V leaves a float converted to an integer outside its range undefined,
  * so the float is held in the range first: WGSL gives the nearest number of
@@ -22,7 +23,7 @@
 /* GLSL.std.450's instruction for a float held between two bounds. */
 #define CONVERT_FCLAMP		43U
 
-/* The most components of a vector. */
+/* The most components of a vector, and the most columns of a matrix. */
 #define CONVERT_COMPONENTS	4U
 
 /* The bounds of the integer types that an f32 holds exactly: the largest is the last f32 below each limit. */
@@ -32,6 +33,7 @@
 
 static uint32_t convert_scalar(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
 static uint32_t convert_vector(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
+static uint32_t convert_matrix(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
 static uint32_t convert_boolean(struct wgsl_emitter *emitter, uint32_t value, uint32_t from, uint32_t count, uint32_t type_id);
 static uint32_t convert_choice(struct wgsl_emitter *emitter, uint32_t value, uint32_t to, uint32_t count, uint32_t type_id);
 static uint32_t convert_integer(struct wgsl_emitter *emitter, uint32_t value, uint32_t to, uint32_t count, uint32_t type_id);
@@ -133,8 +135,8 @@ wgsl_emit_convert(
 }
 
 /*
- * Gives the value of a constructor of a scalar or a vector: of its arguments,
- * converted where the constructor converts.
+ * Gives the value of a constructor of a scalar, a vector or a matrix: of its
+ * arguments, converted where the constructor converts.
  */
 uint32_t
 wgsl_emit_construct(
@@ -142,15 +144,53 @@ wgsl_emit_construct(
 	uint32_t node,
 	uint32_t type)
 {
+	const struct wgsl_type *found;
 	uint32_t count;
 	uint32_t id;
 
-	/* A scalar is one value; a vector is put together from parts. */
+	/* A scalar is one value; a vector and a matrix are put together from parts. */
+	found = wgsl_type_at(&emitter->checked->types, type);
 	count = wgsl_emit_component_count(emitter, type);
-	if (count == 0U)
+	if (found->kind == WGSL_TYPE_MATRIX)
+		id = convert_matrix(emitter, node, type);
+	else if (count == 0U)
 		id = convert_scalar(emitter, node, type);
 	else
 		id = convert_vector(emitter, node, type);
+
+	/* Succeeded: the value. */
+	return id;
+}
+
+/*
+ * Gives the value of bitcast<T>(e): the bits of its argument as T, a number of
+ * the same size; the same type is the value itself.
+ */
+uint32_t
+wgsl_emit_bitcast(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	uint32_t argument;
+	uint32_t from;
+	uint32_t to;
+	uint32_t value;
+	uint32_t type_id;
+	uint32_t id;
+
+	/* The one argument, taken as a number of the shape of the result. */
+	argument = emitter->tree->nodes[node].b;
+	if (argument == 0U)
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	from = wgsl_emit_type_of(emitter, argument);
+	to = wgsl_emit_type_of(emitter, node);
+	value = wgsl_emit_value(emitter, argument);
+	if (from == to)
+		return value;
+
+	/* The bits, unchanged, as the other type. */
+	type_id = wgsl_emit_type(emitter, to, WGSL_FORM_VALUE);
+	id = wgsl_emit_op(emitter, SPV_OP_BITCAST, type_id, &value, 1U);
 
 	/* Succeeded: the value. */
 	return id;
@@ -261,6 +301,76 @@ convert_vector(
 	id = wgsl_emit_op(emitter, SPV_OP_COMPOSITE_CONSTRUCT, type_id, parts, filled);
 
 	/* Succeeded: the vector. */
+	return id;
+}
+
+/*
+ * A matrix: one matrix of the shape converted, its columns as vectors, or its
+ * components one by one, column after column.
+ */
+static uint32_t
+convert_matrix(
+	struct wgsl_emitter *emitter,
+	uint32_t node,
+	uint32_t type)
+{
+	const struct wgsl_type *found;
+	const struct wgsl_type *taken_type;
+	uint32_t parts[CONVERT_COMPONENTS * CONVERT_COMPONENTS];
+	uint32_t columns[CONVERT_COMPONENTS];
+	uint32_t argument;
+	uint32_t taken;
+	uint32_t count;
+	uint32_t rows;
+	uint32_t type_id;
+	uint32_t column_id;
+	uint32_t column;
+	uint32_t id;
+
+	/* Each argument's value, in order. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	rows = found->detail;
+	count = 0U;
+	taken = 0U;
+	for (argument = emitter->tree->nodes[node].b; argument != 0U; argument = emitter->tree->nodes[argument].next) {
+		if (count >= CONVERT_COMPONENTS * CONVERT_COMPONENTS)
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		taken = wgsl_emit_type_of(emitter, argument);
+		parts[count] = wgsl_emit_value(emitter, argument);
+		count++;
+	}
+
+	/* Without an argument it is zero. */
+	if (count == 0U) {
+		id = wgsl_emit_zero(emitter, type);
+		return id;
+	}
+
+	/* One matrix of the shape is converted; only f32 matrices are translated, so it is the value itself. */
+	if (count == 1U) {
+		taken_type = wgsl_type_at(&emitter->checked->types, taken);
+		if (taken_type->kind != WGSL_TYPE_MATRIX || taken != type)
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		return parts[0];
+	}
+
+	/* Components one by one make the columns first. */
+	column_id = wgsl_emit_vector_type(emitter, found->element, rows);
+	if (count == found->count * rows) {
+		for (column = 0U; column < found->count; column++)
+			columns[column] = wgsl_emit_op(emitter, SPV_OP_COMPOSITE_CONSTRUCT, column_id, &parts[column * rows], rows);
+	} else if (count == found->count) {
+		for (column = 0U; column < found->count; column++)
+			columns[column] = parts[column];
+	} else {
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	}
+
+	/* The matrix of its columns. */
+	type_id = wgsl_emit_type(emitter, type, WGSL_FORM_VALUE);
+	id = wgsl_emit_op(emitter, SPV_OP_COMPOSITE_CONSTRUCT, type_id, columns, found->count);
+
+	/* Succeeded: the matrix. */
 	return id;
 }
 
