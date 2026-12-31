@@ -10701,10 +10701,16 @@ list_frame(
 	struct list_area area;
 	uint64_t number;
 	size_t index;
+	int skips;
 	int error;
 
 	if (walk->error != 0 || walk->source == NULL || walk->source->frame_paint == NULL || box->node == NULL ||
 	    box->node->type != DOM_ELEMENT || box->width <= 0 || box->height <= 0)
+		return;
+
+	/* The document of a box whose content is skipped is not shown. */
+	skips = layout_box_skips(box);
+	if (skips)
 		return;
 	element = (const struct dom_element *)box->node;
 	if (element->ns != DOM_NS_HTML)
@@ -14671,6 +14677,12 @@ list_image(
 {
 	struct layout_box placed;
 	int clipped;
+	int skips;
+
+	/* The picture of a box whose content is skipped is not shown. */
+	skips = layout_box_skips(box);
+	if (skips)
+		return;
 
 	/* A broken replaced box paints its fallback frame and icon inside its content box. */
 	if (box->image == NULL && box->broken != 0) {
