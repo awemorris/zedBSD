@@ -149,6 +149,8 @@ static void test_growing_other(void);
 static void test_left(void);
 static void test_left_open(void);
 static void test_no_room(void);
+static void test_told_no_room(void);
+static void note_trouble(void *context, const struct rf_change_state *state);
 static void test_random(unsigned runs, unsigned seed);
 static void run_case(const char *name, void (*body)(void));
 
@@ -207,6 +209,7 @@ main(
 	run_case("left", test_left);
 	run_case("left open", test_left_open);
 	run_case("no room", test_no_room);
+	run_case("no room on the server, told", test_told_no_room);
 	test_random(runs, seed);
 
 	if (test_failures != 0) {
@@ -400,6 +403,7 @@ rig_again(
 	mount.cache = rig->cache;
 	mount.boot = BOOT;
 	mount.wait_seconds = 15;
+	mount.troubled = note_trouble;
 	if (rig->writing != 0)
 		mount.edits = rig->edits;
 	if (error == 0)
@@ -1857,6 +1861,79 @@ test_left_open(void)
 	fake_close(file);
 	expect("open: the bytes are in the change", edit_has(&rig, "f", &want));
 	free_bytes(&want);
+}
+
+/* What the mount told of a change that is not on the server; told counts once it is written. */
+static atomic_int told_count;
+static char told_path[64];
+static int told_error;
+static int told_partial;
+
+static void
+note_trouble(
+	void *context,
+	const struct rf_change_state *state)
+{
+	(void)context;
+	(void)snprintf(told_path, sizeof(told_path), "%s", state->path);
+	told_error = state->error;
+	told_partial = state->partial;
+	atomic_fetch_add(&told_count, 1);
+}
+
+/* 0 when the change listed is the one of f, with no room. */
+static int
+one_unsent(
+	void *context,
+	const struct rf_change_state *state)
+{
+	unsigned *count;
+	int same;
+
+	count = context;
+	(*count)++;
+	same = strcmp(state->path, "f") == 0 && state->error == ENOSPC && state->partial == 0;
+	return same ? 0 : 1;
+}
+
+/* A file that grows past the server's room: the mount tells and lists its path and ENOSPC. */
+static void
+test_told_no_room(void)
+{
+	struct rf_fake_plan plan;
+	struct rig rig;
+	struct fake_file *file;
+	struct bytes old;
+	struct bytes more;
+	int64_t until;
+	unsigned count;
+
+	rf_fake_reset("full");
+	fill_bytes(&old, 90U * KIB, 41U);
+	fill_bytes(&more, 64U * KIB, 43U);
+	put("full", "f", &old);
+	atomic_store(&told_count, 0);
+	rig_start(&rig, "full", "full", 1);
+	file = open_file(&rig, "f", 0U);
+	rf_fake_plain(&plan);
+	plan.room = 0;
+	rf_fake_set("full", &plan);
+	expect_number("told: write", write_range(file, old.size, more.data, more.size), 0);
+	fake_close(file);
+	until = now_ms() + 10000;
+	while (atomic_load(&told_count) == 0 && now_ms() < until)
+		sleep_ms(2);
+	expect_number("told: once", atomic_load(&told_count), 1);
+	expect("told: the path", strcmp(told_path, "f") == 0);
+	expect_number("told: the errno", told_error, ENOSPC);
+	expect_number("told: no part there", told_partial, 0);
+	count = 0;
+	expect_number("told: listed", rf_mount_unsent_list(rig.mount, one_unsent, &count), 0);
+	expect_number("told: one listed", (int)count, 1);
+	expect("told: the server as before", server_has("full", "f", &old));
+	rig_close(&rig);
+	free_bytes(&old);
+	free_bytes(&more);
 }
 
 /* A MODIFY the disk has no room for fails the write and changes nothing. */

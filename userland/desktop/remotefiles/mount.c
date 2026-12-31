@@ -99,6 +99,7 @@ struct rf_mount {
 	int stop_pipe[2];		/* a byte ends the receiving */
 	atomic_int gone_told;
 	void (*gone)(void *context);
+	void (*troubled)(void *context, const struct rf_change_state *state);
 	void *context;
 	char name[MOUNT_NAME_MOST + 1];
 	char directory[MOUNT_PATH_BYTES];
@@ -121,6 +122,7 @@ static int mount_modify(void *context, struct userfs_call *call, uint64_t node, 
 static int mount_sync(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
 static void mount_stored(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
 static void mount_ended(void *context, uint64_t node);
+static void mount_troubled(void *context, const struct rf_change_state *state);
 static void mount_ask_space(struct rf_mount *mount);
 static void mount_space_run(struct rf_job *job);
 static int64_t mount_now_ms(void);
@@ -278,6 +280,7 @@ rf_mount_open(
 	atomic_init(&made->space.busy, 0);
 	atomic_init(&made->space.next_ms, 0);
 	made->gone = options->gone;
+	made->troubled = options->troubled;
 	made->context = options->context;
 	mount_name(made->name, sizeof(made->name), options->scheme, options->host);
 	written = snprintf(made->directory, sizeof(made->directory), "%s", options->directory);
@@ -423,6 +426,26 @@ rf_mount_unsent(
 	*blocked = 0U;
 	if (mount->changes != NULL)
 		rf_changes_count(mount->changes, waiting, blocked);
+}
+
+/*
+ * Lists the changes of this run that are not on the server.
+ */
+int
+rf_mount_unsent_list(
+	struct rf_mount *mount,
+	int (*each)(void *context, const struct rf_change_state *state),
+	void *context)
+{
+	int result;
+
+	/* A mount that only reads has none. */
+	if (mount->changes == NULL)
+		return 0;
+	result = rf_changes_list(mount->changes, each, context);
+
+	/* Succeeded: what the list said. */
+	return result;
 }
 
 /* Asks the folders what a name is. */
@@ -648,6 +671,19 @@ mount_ended(
 
 	mount = context;
 	rf_contents_let(mount->contents, node);
+}
+
+/* Tells the owner of the mount of a change that is not on the server. */
+static void
+mount_troubled(
+	void *context,
+	const struct rf_change_state *state)
+{
+	struct rf_mount *mount;
+
+	mount = context;
+	if (mount->troubled != NULL)
+		mount->troubled(mount->context, state);
 }
 
 /* Has a worker ask the server's free space when it has not for a minute. */
@@ -1046,6 +1082,7 @@ mount_writing(
 	changes.edits = mount->edits;
 	changes.stored = mount_stored;
 	changes.ended = mount_ended;
+	changes.troubled = mount_troubled;
 	changes.context = mount;
 	changes.hash_ms /= RF_TIME_DIV;
 	changes.sync_ms /= RF_TIME_DIV;
