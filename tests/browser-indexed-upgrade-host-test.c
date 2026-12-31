@@ -208,6 +208,7 @@ static void test_reverted_manifest(void);
 static void test_new_log_on_old_manifest(void);
 static void test_rewriting_checkpoint(void);
 static void test_failures_of_change(void);
+static void test_replaced_back(void);
 static size_t manifest_offset(struct bench *bench);
 static void image_save(struct bench *bench, struct image *image);
 static void image_restore(struct bench *bench, const struct image *image);
@@ -296,6 +297,7 @@ main(void)
 	test_new_log_on_old_manifest();
 	test_rewriting_checkpoint();
 	test_failures_of_change();
+	test_replaced_back();
 #endif
 
 	wb_buffer_release(&test_site);
@@ -2619,6 +2621,51 @@ test_failures_of_change(void)
 	wb_buffer_release(&before);
 	wb_buffer_release(&made);
 	wb_buffer_release(&after);
+}
+/*
+ * A record with a long indexed string keeps its keys in V records too.  When
+ * it is replaced, the old ones go with the next checkpoint: with a long one
+ * the new value's two stay (data and keys), with a short one none does.
+ */
+static void
+test_replaced_back(void)
+{
+	struct bench bench;
+	struct wb_idb_transaction *transaction;
+	uint32_t a;
+	uint32_t n;
+	uint32_t i;
+
+	bench_start(&bench);
+	transaction = upgrade_open(&bench, 1);
+	CHECK(store_new(transaction, "a", NULL, 0, &a) == WB_IDB_OK);
+	CHECK(index_new(transaction, a, "s", "s", 0, 0, &n) == WB_IDB_OK);
+	CHECK(put_record(transaction, a, 1, 1, LONG_LENGTH) == WB_IDB_OK);
+	CHECK(commit(&bench, transaction) == WB_IDB_OK);
+	CHECK(count_records(&bench, 'e') == 2);
+
+	/* Replaced twice, each time with its keys outside or not. */
+	for (i = 0; i < 2U; i++) {
+		CHECK(wb_idb_transaction_open(bench.database, 1, &transaction) == WB_IDB_OK);
+		CHECK(put_record(transaction, a, 1, 2U + i, i == 0 ? LONG_LENGTH : SHORT_LENGTH) == WB_IDB_OK);
+		CHECK(commit(&bench, transaction) == WB_IDB_OK);
+		wb_idb_checkpoint_start(bench.database);
+		settle(&bench);
+		CHECK(count_records(&bench, 'e') == (i == 0 ? 2U : 0U));
+		CHECK(count_tree(bench.database, a, WB_IDB_TREE_INDEX, n) == 1);
+		check_disk(&bench);
+	}
+
+	/* The same when one transaction replaces its own record. */
+	CHECK(wb_idb_transaction_open(bench.database, 1, &transaction) == WB_IDB_OK);
+	CHECK(put_record(transaction, a, 1, 4, LONG_LENGTH) == WB_IDB_OK);
+	CHECK(put_record(transaction, a, 1, 5, LONG_LENGTH) == WB_IDB_OK);
+	CHECK(commit(&bench, transaction) == WB_IDB_OK);
+	wb_idb_checkpoint_start(bench.database);
+	settle(&bench);
+	CHECK(count_records(&bench, 'e') == 2);
+	check_disk(&bench);
+	bench_stop(&bench);
 }
 #endif
 

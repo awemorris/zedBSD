@@ -912,6 +912,13 @@ transaction_put_record(
 		}
 	}
 
+	/* The value of the back item that is replaced or removed goes with it. */
+	if (had_back != 0) {
+		result = transaction_drop_back(request, put->key, put->key_length);
+		if (result != WB_IDB_OK)
+			goto out;
+	}
+
 	/* The back item: the new keys, or none when the record has none now. */
 	memset(&item, 0, sizeof(item));
 	item.key = put->key;
