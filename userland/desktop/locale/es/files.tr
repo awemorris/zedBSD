@@ -185,6 +185,7 @@ msg	Nothing to undo or redo	No hay nada que deshacer o rehacer
 msg	Can't do that: the items were moved or deleted, or their places are taken	No es posible: los elementos se movieron o eliminaron, o su lugar está ocupado
 msg	Too many operations at once; wait for one to finish	Demasiadas operaciones a la vez; espere a que termine una
 msg	Answer the question first	Responda primero a la pregunta
+msg	These items are already being moved	Estos elementos ya se están moviendo
 msg	It is already in the sidebar	Ya está en la barra lateral
 msg	The recent list could not be cleared	No se pudo borrar la lista de recientes
 msg	Recents cleared	Recientes borrados

@@ -191,6 +191,9 @@ static void test_release_copying(struct kl_text *text);
 static void test_drop_names(struct fm_app *app);
 static void test_names_merge(struct fm_app *app);
 static void test_cut_names(struct fm_app *app);
+static void test_cut_twice(struct fm_app *app);
+static void clipboard_put(unsigned mode, const char *source);
+static int clipboard_holds(unsigned mode, const char *source);
 static void test_release_looking(struct kl_text *text);
 static void *gate_open_soon(void *argument);
 static int wait_question(struct fm_app *app);
@@ -297,6 +300,7 @@ main(
 	test_drop_names(&app);
 	test_names_merge(&app);
 	test_cut_names(&app);
+	test_cut_twice(&app);
 	test_noted_once();
 
 	/* The window closes while a folder is being read; then the folder answers. */
@@ -758,6 +762,7 @@ setup_home(
 	setenv("XDG_DATA_HOME", path, 1);
 	snprintf(path, sizeof(path), "%s/.cache", home);
 	setenv("XDG_CACHE_HOME", path, 1);
+	setenv("XDG_RUNTIME_DIR", home, 1);
 }
 
 /* Makes a folder, which may be there already. */
@@ -2385,6 +2390,157 @@ test_cut_names(
 	check("cut: the clipboard is emptied once queued", error == 0 && mode == FM_CLIP_NONE);
 	fm_paths_free(kept, count);
 	check("cut: the item arrives", file_size(made) == TEST_BIG);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Puts one path on the clipboard, to be copied or cut. */
+static void
+clipboard_put(
+	unsigned mode,
+	const char *source)
+{
+	char path[FM_PATH_MAX];
+	char *paths[1];
+	int error;
+
+	snprintf(path, sizeof(path), "%s", source);
+	paths[0] = path;
+	error = fm_clip_set(mode, paths, 1U);
+	check("clipboard: written", error == 0);
+}
+
+/* Tells whether the clipboard holds one path, in a mode. */
+static int
+clipboard_holds(
+	unsigned mode,
+	const char *source)
+{
+	char **kept;
+	unsigned read;
+	size_t count;
+	int error;
+	int holds;
+
+	error = fm_clip_get(&read, &kept, &count);
+	holds = error == 0 && read == mode && count == 1U && strcmp(kept[0], source) == 0;
+	fm_paths_free(kept, count);
+	return holds;
+}
+
+/*
+ * A cut pasted while its folder is silent, then pasted again: the second
+ * paste is refused whether the first is looked at, waits its turn or asks,
+ * and the clipboard is emptied only while it still holds that cut.
+ */
+static void
+test_cut_twice(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char waiting[FM_PATH_MAX];
+	char asked[FM_PATH_MAX];
+	char copied[FM_PATH_MAX];
+	char other[FM_PATH_MAX];
+	char later[FM_PATH_MAX];
+	char dropped[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char made_waiting[FM_PATH_MAX];
+	char made_asked[FM_PATH_MAX];
+	int recorded;
+	int came;
+
+	snprintf(source, sizeof(source), "%s/twice-cut", gate_slow);
+	snprintf(waiting, sizeof(waiting), "%s/twice-wait", gate_slow);
+	snprintf(asked, sizeof(asked), "%s/twice-ask", gate_slow);
+	snprintf(dropped, sizeof(dropped), "%s/twice-drop", gate_slow);
+	snprintf(copied, sizeof(copied), "%s/a.txt", test_fast);
+	snprintf(here, sizeof(here), "%s/twice-in", test_fast);
+	snprintf(made, sizeof(made), "%s/twice-cut", here);
+	snprintf(made_waiting, sizeof(made_waiting), "%s/twice-wait", here);
+	snprintf(made_asked, sizeof(made_asked), "%s/twice-ask", here);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(waiting, TEST_BIG);
+	make_lines(asked, TEST_BIG);
+	make_lines(dropped, TEST_BIG);
+	mount_slow();
+	go_folder(app, here);
+	settle(app);
+
+	/* Pasted again while the first is looked at. */
+	recorded = app->undo.undo_count;
+	clipboard_put(FM_CLIP_CUT, source);
+	gate_close();
+	fm_action_paste(app);
+	app->message[0] = '\0';
+	fm_action_paste(app);
+	check("twice: a paste while the first is looked at is refused", app->task_count == 0 && app->collision_task != NULL && strstr(app->message, "already being moved") != NULL);
+	app->message[0] = '\0';
+	gate_open();
+	drop_finish(app);
+	check("twice: moved once", file_size(made) == TEST_BIG && file_size(source) == -1 && app->undo.undo_count == recorded + 1);
+	check("twice: nothing failed", strstr(app->message, "Couldn't") == NULL);
+	check("twice: the clipboard is emptied", !clipboard_holds(FM_CLIP_CUT, source));
+
+	/* Pasted again while it waits its turn behind a drop being looked at. */
+	gate_close();
+	drop_start(app, dropped, here);
+	clipboard_put(FM_CLIP_CUT, waiting);
+	fm_action_paste(app);
+	app->message[0] = '\0';
+	fm_action_paste(app);
+	check("twice: a paste while the first waits its turn is refused", app->task_count == 1 && strstr(app->message, "already being moved") != NULL);
+	app->message[0] = '\0';
+	gate_open();
+	drop_finish(app);
+	check("twice: the waiting one is moved once", file_size(made_waiting) == TEST_BIG && file_size(waiting) == -1);
+	check("twice: nothing failed after the wait", strstr(app->message, "Couldn't") == NULL);
+
+	/* Pasted again while the card asks; after Esc the paste is taken again. */
+	make_lines(made_asked, TEST_OLD);
+	clipboard_put(FM_CLIP_CUT, asked);
+	fm_action_paste(app);
+	came = wait_question(app);
+	check("twice: asked about the taken name", came && asked_about(app, "twice-ask"));
+	app->message[0] = '\0';
+	fm_action_paste(app);
+	check("twice: a paste while the card asks is refused", asked_about(app, "twice-ask") && strstr(app->message, "already being moved") != NULL);
+	fm_action_collision_cancel(app);
+	fm_action_paste(app);
+	came = wait_question(app);
+	check("twice: after Esc the paste is taken again", came && asked_about(app, "twice-ask"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("twice: the asked one arrives", file_size(made_asked) == TEST_BIG);
+
+	/* Something else copied while the names are looked at stays on the clipboard. */
+	snprintf(other, sizeof(other), "%s/twice-copy-while", gate_slow);
+	gate_open();
+	make_lines(other, TEST_BIG);
+	clipboard_put(FM_CLIP_CUT, other);
+	gate_close();
+	fm_action_paste(app);
+	clipboard_put(FM_CLIP_COPY, copied);
+	gate_open();
+	drop_finish(app);
+	check("copy while looked at: the clipboard keeps the copy", clipboard_holds(FM_CLIP_COPY, copied));
+
+	/* Another cut made while the names are looked at stays on the clipboard. */
+	snprintf(later, sizeof(later), "%s/twice-cut-while", gate_slow);
+	gate_open();
+	make_lines(later, TEST_BIG);
+	clipboard_put(FM_CLIP_CUT, later);
+	gate_close();
+	fm_action_paste(app);
+	clipboard_put(FM_CLIP_CUT, copied);
+	gate_open();
+	drop_finish(app);
+	check("cut while looked at: the clipboard keeps the other cut", clipboard_holds(FM_CLIP_CUT, copied));
 
 	go_folder(app, test_fast);
 	settle(app);
