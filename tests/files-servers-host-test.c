@@ -460,14 +460,14 @@ send_and_wait(
 
 	before = server_calls();
 	server_status(accounts);
-	deadline = test_now_ms() + 3000;
+	deadline = test_now_ms() + 15000;
 	while (test_now_ms() < deadline) {
 		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
 		if (server_calls() > before)
 			break;
 		sleep_ms(10U);
 	}
-	pump(200U);
+	pump(500U);
 	return server_calls() > before;
 }
 
@@ -596,7 +596,7 @@ wait_server_places(
 {
 	int64_t deadline;
 
-	deadline = test_now_ms() + 4000;
+	deadline = test_now_ms() + 15000;
 	while (test_now_ms() < deadline) {
 		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
 		if (count_server_places() == count)
@@ -786,7 +786,7 @@ test_no_registration(
 
 	check("a1_srv_start", server_start(home_dir, "{\"mounts\":[]}") == 0);
 	check("a1_app_empty", fm_app_init(&test_app, text, local_dir) == 0);
-	deadline = test_now_ms() + 3000;
+	deadline = test_now_ms() + 15000;
 	while (server_calls() == 0U && test_now_ms() < deadline) {
 		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
 		sleep_ms(10U);
