@@ -725,6 +725,8 @@ uint64_t net_cookie_changed(struct net_cookie_jar *jar);
 int net_cookie_changes(struct net_cookie_jar *jar, const struct net_url *url, int context, uint64_t *since, struct wb_buffer *out);
 int net_cookie_context(const struct net_url *url, const struct net_send *send);
 int net_site_same(const char *text, const struct net_url *url);
+/* The site of a URL as text ("scheme://registrable domain or host", cookie.c); ENOENT for a URL without a host. */
+int net_site_text(const struct net_url *url, struct wb_buffer *out);
 
 /*
  * The persistent HTTP cache (cache.c): an instance's index of the responses
