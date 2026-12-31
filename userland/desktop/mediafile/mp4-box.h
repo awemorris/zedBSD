@@ -185,12 +185,12 @@ int mf_mp4_media_header(const struct mf_box *mdia, uint32_t *timescale, struct m
  * (stsd) into a track whose kind is already known: the codec's name (the
  * entry's type, mf_set_codec_name) and codec (MEDIA_CODEC_*; an esds can
  * refine it), then for a video track the picture's size, the pixel aspect
- * (pasp), the colour (colr nclx or nclc) and the codec's configuration
- * (avcC, hvcC, av1C, vpcC kept whole, or an esds's decoder-specific
- * information), and for a sound track the channels and rate (sound sample
- * entry versions 0, 1 and 2) and the configuration (an esds's
- * decoder-specific information, or dOps kept whole).  The configuration
- * is copied into the track (mf_keep_private): the caller frees
+ * (pasp), the colour (colr nclx or nclc, else a vpcC's) and the codec's
+ * configuration (avcC, hvcC, av1C, vpcC kept whole, or an esds's
+ * decoder-specific information), and for a sound track the channels and rate
+ * (sound sample entry versions 0, 1 and 2) and the configuration (an esds's
+ * decoder-specific information, or a dOps as an OpusHead).  The
+ * configuration is copied into the track (mf_keep_private): the caller frees
  * info->private_data.
  *
  * An encrypted entry ("encv", "enca") is read like any other: its codec
