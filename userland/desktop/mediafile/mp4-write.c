@@ -204,8 +204,13 @@ media_writer_open(
 	/* Refuses missing arguments. */
 	if (writer == NULL)
 		return EINVAL;
+
+	/* Nothing is handed out on a failure. */
 	*writer = NULL;
-	if (sink == NULL || config == NULL || sink->write_at == NULL || sink->sync == NULL)
+	if (sink == NULL ||
+	    config == NULL ||
+	    sink->write_at == NULL ||
+	    sink->sync == NULL)
 		return EINVAL;
 
 	/* Refuses a configuration a file cannot hold. */
@@ -217,6 +222,8 @@ media_writer_open(
 	opened = calloc(1, sizeof(*opened));
 	if (opened == NULL)
 		return ENOMEM;
+
+	/* Its copies of the sink and the configuration. */
 	opened->sink = *sink;
 	opened->config = *config;
 	memcpy(opened->avcc, config->avcc, config->avcc_size);
@@ -256,19 +263,28 @@ media_writer_picture(
 	int status;
 
 	/* Refuses missing or impossible arguments. */
-	if (writer == NULL || data == NULL || size == 0 || size > WRITER_SAMPLE_MAX)
+	if (writer == NULL ||
+	    data == NULL ||
+	    size == 0 ||
+	    size > WRITER_SAMPLE_MAX)
 		return EINVAL;
 
 	/* A writer that failed answers the same; a finished one takes nothing. */
 	if (writer->error != 0)
 		return writer->error;
+
+	/* Finished files take nothing more. */
 	if (writer->finished)
 		return EINVAL;
 
 	/* The first picture starts the file at time 0 with a key; later ones move on. */
 	if (time_us > INT64_MAX / 9)
 		return EINVAL;
-	if (!writer->started && (time_us != 0 || !key))
+
+	/* The first picture is at time 0 and a key. */
+	if (!writer->started &&
+	    (time_us != 0 ||
+	     !key))
 		return EINVAL;
 	if (writer->started && time_us <= writer->picture_time)
 		return EINVAL;
@@ -281,6 +297,8 @@ media_writer_picture(
 		duration = ticks - writer->picture_ticks;
 		if (duration > (int64_t)UINT32_MAX)
 			return EINVAL;
+
+		/* The one before lasts up to this one. */
 		track->samples[track->count - 1U].duration = (uint32_t)duration;
 
 		/* A full fragment is written before this picture is kept. */
@@ -300,8 +318,12 @@ media_writer_picture(
 		writer->error = status;
 		return status;
 	}
+
+	/* The fragment's time starts at its first picture. */
 	if (track->open_samples == 1U)
 		track->base = (uint64_t)ticks;
+
+	/* The times of the next duration. */
 	writer->picture_time = time_us;
 	writer->picture_ticks = ticks;
 	writer->started = 1;
@@ -322,7 +344,10 @@ media_writer_sound(
 	int status;
 
 	/* Refuses missing or impossible arguments, and a file without sound. */
-	if (writer == NULL || data == NULL || size == 0 || size > WRITER_SAMPLE_MAX)
+	if (writer == NULL ||
+	    data == NULL ||
+	    size == 0 ||
+	    size > WRITER_SAMPLE_MAX)
 		return EINVAL;
 	if (writer->config.channels == 0U)
 		return EINVAL;
@@ -330,6 +355,8 @@ media_writer_sound(
 	/* A writer that failed answers the same; a finished one takes nothing. */
 	if (writer->error != 0)
 		return writer->error;
+
+	/* Finished files take nothing more. */
 	if (writer->finished)
 		return EINVAL;
 
@@ -360,10 +387,16 @@ media_writer_finish(
 	/* Refuses a missing writer, a failed or a finished one, and a file of no pictures. */
 	if (writer == NULL)
 		return EINVAL;
+
+	/* A failed writer's error. */
 	if (writer->error != 0)
 		return writer->error;
+
+	/* A file finished once. */
 	if (writer->finished)
 		return EINVAL;
+
+	/* A file of no picture is none. */
 	if (!writer->started)
 		return ENODATA;
 
@@ -371,10 +404,16 @@ media_writer_finish(
 	duration = 0;
 	if (end_us > writer->picture_time && end_us <= INT64_MAX / 9)
 		duration = end_us * 9 / 100 - writer->picture_ticks;
+
+	/* Without an end, the last lasts a set time. */
 	if (duration <= 0)
 		duration = WRITER_LAST_TICKS;
+
+	/* What the box can hold. */
 	if (duration > (int64_t)UINT32_MAX)
 		duration = UINT32_MAX;
+
+	/* The last picture's duration. */
 	track = &writer->picture;
 	track->samples[track->count - 1U].duration = (uint32_t)duration;
 
@@ -391,6 +430,8 @@ media_writer_finish(
 		writer->error = status;
 		return status;
 	}
+
+	/* Nothing more is taken. */
 	writer->finished = 1;
 
 	/* Succeeded: the file is complete. */
@@ -437,11 +478,15 @@ writer_config_check(
 	/* The picture's size fits its 16-bit fields. */
 	if (config->width == 0U || config->width > UINT16_MAX)
 		return EINVAL;
+
+	/* The height likewise. */
 	if (config->height == 0U || config->height > UINT16_MAX)
 		return EINVAL;
 
 	/* The avcC. */
-	if (config->avcc == NULL || config->avcc_size < WRITER_AVCC_MIN || config->avcc_size > WRITER_AVCC_MAX)
+	if (config->avcc == NULL ||
+	    config->avcc_size < WRITER_AVCC_MIN ||
+	    config->avcc_size > WRITER_AVCC_MAX)
 		return EINVAL;
 
 	/* A file without sound needs no more. */
@@ -451,7 +496,11 @@ writer_config_check(
 	/* One or two channels, a rate (the sound's timescale) and the AudioSpecificConfig. */
 	if (config->channels > 2U || config->sample_rate == 0U)
 		return EINVAL;
-	if (config->sound_config == NULL || config->sound_config_size == 0U || config->sound_config_size > WRITER_CONFIG_MAX)
+
+	/* The sound's configuration must be there. */
+	if (config->sound_config == NULL ||
+	    config->sound_config_size == 0U ||
+	    config->sound_config_size > WRITER_CONFIG_MAX)
 		return EINVAL;
 
 	/* Succeeded: the file holds it. */
@@ -471,6 +520,8 @@ bytes_reserve(
 	/* A failed buffer stays failed, and one with the room is done. */
 	if (bytes->error != 0)
 		return;
+
+	/* The room is there. */
 	if (more <= bytes->room - bytes->size)
 		return;
 
@@ -479,17 +530,23 @@ bytes_reserve(
 		bytes->error = ENOMEM;
 		return;
 	}
+
+	/* The size it must take. */
 	needed = bytes->size + more;
 
 	/* Doubles until it fits. */
 	room = bytes->room;
 	if (room == 0U)
 		room = 256;
+
+	/* Doubled until it holds it. */
 	while (room < needed) {
 		if (room > SIZE_MAX / 2U) {
 			room = needed;
 			break;
 		}
+
+		/* Twice the room. */
 		room *= 2U;
 	}
 
@@ -499,6 +556,8 @@ bytes_reserve(
 		bytes->error = ENOMEM;
 		return;
 	}
+
+	/* The grown buffer. */
 	bytes->data = grown;
 	bytes->room = room;
 }
@@ -514,6 +573,8 @@ bytes_put(
 	bytes_reserve(bytes, size);
 	if (bytes->error != 0 || size == 0U)
 		return;
+
+	/* After what is there. */
 	memcpy(bytes->data + bytes->size, data, size);
 	bytes->size += size;
 }
@@ -528,6 +589,8 @@ bytes_zero(
 	bytes_reserve(bytes, size);
 	if (bytes->error != 0 || size == 0U)
 		return;
+
+	/* Zeros after what is there. */
 	memset(bytes->data + bytes->size, 0, size);
 	bytes->size += size;
 }
@@ -657,6 +720,8 @@ box_end(
 		bytes->error = EFBIG;
 		return;
 	}
+
+	/* The box's size, now that it is known. */
 	bytes_patch32(bytes, start, (uint32_t)size);
 }
 
@@ -676,11 +741,17 @@ track_sample_room(
 	room = track->room * 2U;
 	if (room == 0U)
 		room = 256;
+
+	/* A size the address space holds. */
 	if (room > SIZE_MAX / sizeof(*grown))
 		return ENOMEM;
+
+	/* The table of samples, larger. */
 	grown = realloc(track->samples, room * sizeof(*grown));
 	if (grown == NULL)
 		return ENOMEM;
+
+	/* The grown table. */
 	track->samples = grown;
 	track->room = room;
 
@@ -704,11 +775,17 @@ track_chunk_room(
 	room = track->chunk_room * 2U;
 	if (room == 0U)
 		room = 64;
+
+	/* A size the address space holds. */
 	if (room > SIZE_MAX / sizeof(*grown))
 		return ENOMEM;
+
+	/* The table of chunks, larger. */
 	grown = realloc(track->chunks, room * sizeof(*grown));
 	if (grown == NULL)
 		return ENOMEM;
+
+	/* The grown table. */
 	track->chunks = grown;
 	track->chunk_room = room;
 
@@ -732,6 +809,8 @@ track_add(
 	status = track_sample_room(track);
 	if (status != 0)
 		return status;
+
+	/* The sample's bytes. */
 	bytes_put(&track->data, data, size);
 	if (track->data.error != 0)
 		return track->data.error;
@@ -743,6 +822,8 @@ track_add(
 	sample->key = 0;
 	if (key)
 		sample->key = 1;
+
+	/* One more sample. */
 	track->count++;
 	track->open_samples++;
 
@@ -829,11 +910,17 @@ put_movie(
 		picture_media = track_duration(&writer->picture);
 		sound_media = track_duration(&writer->sound);
 	}
+
+	/* The sound shown, past its delay. */
 	if (sound_media > writer->config.sound_delay)
 		sound_shown = (sound_media - writer->config.sound_delay) * WRITER_TIMESCALE / writer->config.sample_rate;
+
+	/* The movie lasts as long as its longest track. */
 	longest = picture_media;
 	if (sound_shown > longest)
 		longest = sound_shown;
+
+	/* The picture, and the sound when there is one. */
 	tracks = 1;
 	if (writer->config.channels != 0U)
 		tracks = 2;
@@ -868,8 +955,12 @@ put_movie(
 			bytes_zero(bytes, 12);
 			box_end(bytes, box);
 		}
+
+		/* The fragments' defaults. */
 		box_end(bytes, extends);
 	}
+
+	/* Succeeded: the movie box is closed. */
 	box_end(bytes, movie);
 }
 
@@ -914,7 +1005,11 @@ put_track(
 		created = (uint64_t)writer->config.created + WRITER_EPOCH;
 
 	/* What differs between the picture's track and the sound's. */
-	sound = id == WRITER_SOUND_ID;
+	sound = 0;
+	if (id == WRITER_SOUND_ID)
+		sound = 1;
+
+	/* The picture's handler, name, timescale and size, or the sound's. */
 	handler = "vide";
 	name = "Video";
 	timescale = WRITER_TIMESCALE;
@@ -989,6 +1084,8 @@ put_track(
 		box = full_box_begin(bytes, "vmhd", 0, 1);
 		bytes_zero(bytes, 8);
 	}
+
+	/* The media's header. */
 	box_end(bytes, box);
 	data = box_begin(bytes, "dinf");
 	box = full_box_begin(bytes, "dref", 0, 0);
@@ -1035,6 +1132,8 @@ put_sample_table(
 	} else {
 		put_picture_entry(writer, bytes);
 	}
+
+	/* The descriptions. */
 	box_end(bytes, box);
 
 	/* The head's movie box lists no samples. */
@@ -1068,6 +1167,8 @@ put_sample_table(
 	bytes_put32(bytes, (uint32_t)track->count);
 	for (i = 0; i < track->count; i++)
 		bytes_put32(bytes, track->samples[i].size);
+
+	/* Each sample's size. */
 	box_end(bytes, box);
 
 	/* Where each chunk starts, in 64 bits whatever the file's size. */
@@ -1075,6 +1176,8 @@ put_sample_table(
 	bytes_put32(bytes, (uint32_t)track->chunk_count);
 	for (i = 0; i < track->chunk_count; i++)
 		bytes_put64(bytes, track->chunks[i].offset);
+
+	/* Each chunk's place. */
 	box_end(bytes, box);
 	box_end(bytes, table);
 }
@@ -1102,11 +1205,15 @@ put_times(
 	for (i = 1; i <= track->count; i++) {
 		if (i < track->count && track->samples[i].duration == track->samples[first].duration)
 			continue;
+
+		/* A run of one duration. */
 		bytes_put32(bytes, (uint32_t)(i - first));
 		bytes_put32(bytes, track->samples[first].duration);
 		count++;
 		first = i;
 	}
+
+	/* The number of runs. */
 	bytes_patch32(bytes, entries, count);
 	box_end(bytes, box);
 }
@@ -1132,9 +1239,13 @@ put_keys(
 	for (i = 0; i < track->count; i++) {
 		if (track->samples[i].key == 0U)
 			continue;
+
+		/* A key picture's number. */
 		bytes_put32(bytes, (uint32_t)i + 1U);
 		count++;
 	}
+
+	/* How many there are. */
 	bytes_patch32(bytes, entries, count);
 	box_end(bytes, box);
 }
@@ -1160,11 +1271,15 @@ put_chunks(
 	for (i = 0; i < track->chunk_count; i++) {
 		if (i != 0U && track->chunks[i].samples == track->chunks[i - 1U].samples)
 			continue;
+
+		/* A run of chunks of one count. */
 		bytes_put32(bytes, (uint32_t)i + 1U);
 		bytes_put32(bytes, track->chunks[i].samples);
 		bytes_put32(bytes, 1);
 		count++;
 	}
+
+	/* The number of runs. */
 	bytes_patch32(bytes, entries, count);
 	box_end(bytes, box);
 }
@@ -1241,6 +1356,8 @@ put_sound_entry(
 	rate = writer->config.sample_rate;
 	if (rate > UINT16_MAX)
 		rate = 0;
+
+	/* The sound's sample entry. */
 	entry = box_begin(bytes, "mp4a");
 	bytes_zero(bytes, 6);
 	bytes_put16(bytes, 1);
@@ -1307,6 +1424,8 @@ put_fragment_track(
 		box = full_box_begin(bytes, "tfhd", 0, MF_TFHD_BASE_IS_MOOF);
 		bytes_put32(bytes, id);
 	}
+
+	/* The track's header of the fragment. */
 	box_end(bytes, box);
 
 	/* The decoding time of the first of them. */
@@ -1319,6 +1438,8 @@ put_fragment_track(
 		box = full_box_begin(bytes, "trun", 0, MF_TRUN_DATA_OFFSET | MF_TRUN_SIZE);
 	else
 		box = full_box_begin(bytes, "trun", 0, MF_TRUN_DATA_OFFSET | MF_TRUN_DURATION | MF_TRUN_SIZE | MF_TRUN_FLAGS);
+
+	/* How many samples, and where they lie. */
 	bytes_put32(bytes, track->open_samples);
 	offset_at = bytes->size;
 	bytes_put32(bytes, 0);
@@ -1328,13 +1449,19 @@ put_fragment_track(
 			bytes_put32(bytes, sample->size);
 			continue;
 		}
+
+		/* A key picture or another. */
 		flags = WRITER_OTHER_FLAGS;
 		if (sample->key != 0U)
 			flags = WRITER_KEY_FLAGS;
+
+		/* Its time, size and flags. */
 		bytes_put32(bytes, sample->duration);
 		bytes_put32(bytes, sample->size);
 		bytes_put32(bytes, flags);
 	}
+
+	/* Succeeded: the run is written. */
 	box_end(bytes, box);
 	box_end(bytes, fragment);
 
@@ -1374,12 +1501,13 @@ write_header(
 
 	/* Written as one. */
 	status = writer->sink.write_at(writer->sink.context, 0, bytes.data, bytes.size);
-	if (status == 0)
-		writer->offset = bytes.size;
 	free(bytes.data);
+	if (status != 0)
+		return status;
 
-	/* Succeeded or the sink's error. */
-	return status;
+	/* Succeeded: the file ends after the head. */
+	writer->offset = bytes.size;
+	return 0;
 }
 
 /*
@@ -1412,6 +1540,8 @@ write_fragment(
 	status = track_chunk_room(picture);
 	if (status != 0)
 		return status;
+
+	/* The sound's table too. */
 	status = track_chunk_room(sound);
 	if (status != 0)
 		return status;
@@ -1426,6 +1556,8 @@ write_fragment(
 	sound_offset_at = 0;
 	if (sound->open_samples != 0U)
 		sound_offset_at = put_fragment_track(&head, sound, WRITER_SOUND_ID);
+
+	/* The movie fragment box is whole. */
 	box_end(&head, movie);
 	fragment_size = head.size;
 
@@ -1435,11 +1567,15 @@ write_fragment(
 		free(head.data);
 		return EFBIG;
 	}
+
+	/* The mdat's header and where each track's bytes lie. */
 	bytes_put32(&head, (uint32_t)length + 8U);
 	bytes_put(&head, "mdat", 4);
 	bytes_patch32(&head, picture_offset_at, (uint32_t)fragment_size + 8U);
 	if (sound->open_samples != 0U)
 		bytes_patch32(&head, sound_offset_at, (uint32_t)(fragment_size + 8U + picture->data.size));
+
+	/* A header that did not fit fails the fragment. */
 	if (head.error != 0) {
 		status = head.error;
 		free(head.data);
@@ -1453,9 +1589,13 @@ write_fragment(
 	free(head.data);
 	if (status != 0)
 		return status;
+
+	/* The pictures' bytes. */
 	status = writer->sink.write_at(writer->sink.context, at, picture->data.data, picture->data.size);
 	if (status != 0)
 		return status;
+
+	/* Then the sound's. */
 	at += picture->data.size;
 	if (sound->data.size != 0U) {
 		status = writer->sink.write_at(writer->sink.context, at, sound->data.data, sound->data.size);
@@ -1472,6 +1612,8 @@ write_fragment(
 		sound->chunks[sound->chunk_count].samples = sound->open_samples;
 		sound->chunk_count++;
 	}
+
+	/* The end of the file, and the next fragment's number. */
 	writer->offset = at + sound->data.size;
 	writer->sequence++;
 	sound->base += (uint64_t)sound->open_samples * WRITER_SOUND_SAMPLES;
@@ -1518,8 +1660,12 @@ write_index(
 	status = writer->sink.write_at(writer->sink.context, index, movie.data, movie.size);
 	if (status == 0)
 		status = writer->sink.sync(writer->sink.context);
+
+	/* The file's end with it. */
 	if (status == 0)
 		writer->offset = index + movie.size;
+
+	/* The movie box is in the file or not; its bytes go. */
 	free(movie.data);
 	if (status != 0)
 		return status;
@@ -1534,6 +1680,8 @@ write_index(
 		free(head.data);
 		return status;
 	}
+
+	/* The head, in one write. */
 	status = writer->sink.write_at(writer->sink.context, WRITER_HEAD_AT, head.data, WRITER_HEAD_BYTES);
 	free(head.data);
 	if (status != 0)
@@ -1541,5 +1689,9 @@ write_index(
 
 	/* Durable as an ordinary MP4. */
 	status = writer->sink.sync(writer->sink.context);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the file is finished. */
+	return 0;
 }
