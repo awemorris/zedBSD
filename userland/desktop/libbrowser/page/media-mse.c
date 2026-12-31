@@ -801,9 +801,13 @@ mse_reset(
 		container = MSE_CONTAINER_MP4;
 		if ((kinds & MEDIA_TYPE_WEBM) != 0U)
 			container = MSE_CONTAINER_WEBM;
+
+		/* The store reads it so; a failure changes nothing. */
 		error = mse_buffer_set_container(mse->buffers[slot].buffer, container);
 		if (error != 0)
 			return error;
+
+		/* The new type's kinds. */
 		mse->buffers[slot].kinds = kinds;
 		media_mse_unend(mse);
 		mse_buffer_change_type(mse->buffers[slot].buffer);
