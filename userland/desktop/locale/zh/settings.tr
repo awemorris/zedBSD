@@ -1848,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	请重试密
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	未发现 Wi-Fi 或有线连接。请按“下一步”继续；稍后可在“设置 > 以太网”或“Wi-Fi”中连接。
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	无法将欢迎界面标记为已完成；下次登录时将再次显示。请再次按以继续。
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	请输入 IPv4 地址，例如 192.168.1.20。
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	请输入子网掩码，例如 255.255.255.0。
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	该地址是子网本身或其广播地址，请选择其他地址。
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	路由器必须是同一子网中的另一个地址。
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	DNS 服务器 1 不是可访问的 IPv4 地址。
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	DNS 服务器 2 不是可访问的 IPv4 地址。
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	请先输入 DNS 服务器 1。
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	正在应用 {1} 的设置...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	{1} 的设置已应用并保存。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	仅 network 组成员可更改有线设置。
 # userland/desktop/settings/wired.c:255

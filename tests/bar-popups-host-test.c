@@ -16,6 +16,7 @@
 
 #include "glass.h"
 #include "ime.h"
+#include "record.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -269,6 +270,20 @@ kwl_cloud_dismiss(struct kwl_server *server, const char *via)
 {
 	(void)server;
 	(void)via;
+}
+
+/* Nothing is recorded, and the panel's row starts nothing. */
+unsigned
+kwl_record_phase(void)
+{
+	return KWL_RECORD_IDLE;
+}
+
+void
+kwl_record_toggle(struct kwl_server *server, const char *why)
+{
+	(void)server;
+	(void)why;
 }
 
 /* The screen recording's panel is never open here. */
@@ -590,6 +605,19 @@ const char *
 kl_tr(const char *msgid)
 {
 	return msgid;
+}
+
+const char *
+kl_trn(const char *singular, const char *plural, unsigned long count)
+{
+	return count == 1UL ? singular : plural;
+}
+
+int
+kl_tr_format(char *out, size_t size, const char *pattern, ...)
+{
+	/* The words themselves are not looked at here. */
+	return snprintf(out, size, "%s", pattern);
 }
 
 int

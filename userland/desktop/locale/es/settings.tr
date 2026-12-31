@@ -1848,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	Pruebe la cl
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	No se encontró conexión Wi-Fi ni por cable. Pulse Siguiente; Ajustes > Ethernet o Wi-Fi conecta después.
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	No se pudo marcar la bienvenida como completada; volverá a mostrarse al iniciar sesión. Pulse de nuevo para continuar.
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	Escriba una dirección IPv4 como 192.168.1.20.
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	Escriba una máscara de subred como 255.255.255.0.
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	Es la dirección de la propia subred o la de difusión; elija otra.
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	El router debe ser otra dirección de la misma subred.
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	El servidor DNS 1 no es una dirección IPv4 accesible.
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	El servidor DNS 2 no es una dirección IPv4 accesible.
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	Escriba primero el servidor DNS 1.
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	Aplicando la configuración de {1}...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	La configuración de {1} se ha aplicado y guardado.
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	Solo un miembro del grupo network puede cambiar los ajustes cableados.
 # userland/desktop/settings/wired.c:255

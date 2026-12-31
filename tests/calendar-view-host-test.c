@@ -116,6 +116,10 @@ static unsigned test_appearance = KL_APPEARANCE_LIGHT;
 static int test_long_right;
 static int test_long_cut;
 
+/* Where the line of a day with nothing was drawn last, and how often. */
+static int test_nothing_baseline;
+static unsigned test_nothing_count;
+
 /* The frame's time. */
 static uint64_t test_now = 1000000000U;
 static int test_menu_height = TEST_HEIGHT;
@@ -126,6 +130,9 @@ static int test_width = TEST_WIDTH;
 int main(int argc, char **argv);
 int __real_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
 int __wrap_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+int __real_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
+int __wrap_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
+static void test_day_card(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
 size_t __real_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
 size_t __wrap_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
 static void test_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language);
@@ -457,6 +464,9 @@ main(
 	(void)kl_ui_end(ui, test_now);
 	(void)test_save(&view, &short_canvas, argv[3], "short", 0);
 
+	/* Shorter still, a pixel at a time: the card of a day with nothing holds its line or is not drawn. */
+	test_day_card(&view, ui, &short_style);
+
 	/* On glass: the cards with the desktop between. */
 	cal_view_action(&view, CAL_ACTION_MOTION, test_now);
 	view.glass = 1;
@@ -756,6 +766,70 @@ test_cut(
 	/* A text of the program that does not fit. */
 	printf("  cut \"%s\" %d over %d\n", string, whole, width);
 	test_cuts++;
+}
+
+/* Draws the window ever shorter over a day with nothing: its line stays inside the card, until the card goes. */
+static void
+test_day_card(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style)
+{
+	struct cal_date kept;
+	unsigned shown;
+	unsigned hidden;
+	unsigned outside;
+	int height;
+
+	kept = view->selected;
+	view->selected.year += 3;
+	shown = 0U;
+	hidden = 0U;
+	outside = 0U;
+	for (height = TEST_SHORT_HEIGHT; height > TEST_SHORT_HEIGHT - 120; height--) {
+		test_nothing_count = 0U;
+		kl_ui_begin(ui, test_now);
+		cal_view_draw(view, ui, style, TEST_WIDTH, height, test_now);
+		(void)kl_ui_end(ui, test_now);
+		if (test_nothing_count == 0U) {
+			hidden++;
+			continue;
+		}
+
+		/* The letters reach about a third of their size under the baseline. */
+		shown++;
+		if (test_nothing_baseline + 4 > view->day_card.y + view->day_card.height)
+			outside++;
+	}
+
+	view->selected = kept;
+	printf("  day card: shown %u hidden %u outside %u\n", shown, hidden, outside);
+	test_expect("day-card-shown", shown != 0U && hidden != 0U);
+	test_expect("day-card-inside", outside == 0U);
+}
+
+/* kl_text_draw, watched for the line of a day with nothing. */
+int
+__wrap_kl_text_draw(
+	struct kl_text *text,
+	struct kl_canvas *canvas,
+	int x,
+	int baseline,
+	const char *string,
+	size_t length,
+	unsigned pixels,
+	int bold,
+	kl_color color)
+{
+	int drawn;
+
+	if (strcmp(string, "Nothing on this day.") == 0) {
+		test_nothing_baseline = baseline;
+		test_nothing_count++;
+	}
+
+	drawn = __real_kl_text_draw(text, canvas, x, baseline, string, length, pixels, bold, color);
+	return drawn;
 }
 
 /* kl_text_draw_fit, watched. */
