@@ -3865,7 +3865,10 @@ test_time_refused(void)
 	printf("the time refused: saved, with the time of the writing\n");
 }
 
-/* A write that fills the server writes a part of it: the file is still the change's own when room is made. */
+/*
+ * A write that fills the server writes a part of it, which is cut off again:
+ * the file is still the change's own when room is made.
+ */
 static void
 test_partial_room(void)
 {
@@ -3892,11 +3895,11 @@ test_partial_room(void)
 	rf_fake_set(world.host, &plan);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
-	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(wait_stopped(&world));
 	bytes = NULL;
 	length = 0;
 	CHECK(rf_fake_get(world.host, "a.txt", &bytes, &length) == 0);
-	CHECK(length == 3U * UNIT + 1000U);
+	CHECK(length == 2U * UNIT);
 	free(bytes);
 
 	/* Room is made and the program saves again. */
@@ -3912,7 +3915,7 @@ test_partial_room(void)
 	(void)close(descriptor);
 	content_close(&content);
 	world_close(&world);
-	printf("a write partly taken by a full server: sent whole when there is room\n");
+	printf("a write partly taken by a full server: cut off again, sent whole when there is room\n");
 }
 
 /*
