@@ -11,7 +11,8 @@
  * at login, keeps their children, and listens on the control socket.  It never
  * talks to a server or mounts anything itself.  It stays while a registration
  * is there, and ends 30 seconds after there is none, nobody is connected to it
- * and no child runs.
+ * and no child runs.  Its notifications are in the language the screen shows,
+ * and a click on one opens Remote Files' window.
  */
 
 #include "userland/desktop/remotefiles/daemon.h"
@@ -23,7 +24,9 @@
 #include "userland/desktop/remotefiles/servers.h"
 #include "userland/desktop/remotefiles/wire.h"
 
+#include <keiland/keiland_settings.h>
 #include <keiland/keiland_system.h>
+#include <keiland/keiland_tr.h>
 #include <wayland-client.h>
 
 #include <dirent.h>
@@ -42,6 +45,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -49,6 +53,10 @@
 #ifndef RF_TIME_DIV
 #define RF_TIME_DIV		1LL
 #endif
+
+/* The catalogs of the notifications, and the program a click on one opens. */
+#define DAEMON_CATALOG		"remotefiles"
+#define DAEMON_WINDOW		"/usr/bin/remotefiles"
 
 /* How long with nothing to do before the parent ends, and how long it still answers. */
 #define DAEMON_IDLE_MS		30000LL
@@ -124,6 +132,10 @@ static void daemon_child_question(void *context, const char *id, struct mj_value
 static void daemon_child_question_gone(void *context, const char *id, uint32_t number);
 static void daemon_child_result(void *context, const char *id, uint64_t token, struct mj_value *body);
 static void daemon_notify(void *context, const char *title, const char *body);
+static const char *daemon_words(void *context, const char *english);
+static void daemon_language(void);
+static void daemon_take_notifications(struct daemon_state *state);
+static void daemon_open_window(void);
 static void daemon_requests_hold(void *context);
 static int64_t daemon_clock_ms(clockid_t clock);
 
@@ -262,6 +274,7 @@ daemon_start(
 	sources.directory = state->directory;
 	memset(&request_calls, 0, sizeof(request_calls));
 	request_calls.notify = daemon_notify;
+	request_calls.words = daemon_words;
 	request_calls.hold = daemon_requests_hold;
 	request_calls.context = state;
 	error = rf_requests_open(&sources, &request_calls, &state->requests);
@@ -778,6 +791,9 @@ daemon_watch_network(
 		return;
 	}
 
+	/* A click on a notification opens the window. */
+	daemon_take_notifications(state);
+
 	/* Only a network that came back is told. */
 	memset(&network, 0, sizeof(network));
 	kl_system_network_get_state(state->system, &network);
@@ -958,11 +974,116 @@ daemon_notify(
 	state = context;
 	if (state->system == NULL)
 		return;
+
+	/* The app's name in the user's language; title and body are copies already. */
+	daemon_language();
 	memset(&notification, 0, sizeof(notification));
-	notification.app = "Remote Files";
+	notification.app = kl_tr("Remote Files");
 	notification.title = title;
 	notification.body = body;
+	notification.flags = KL_NOTIFY_ACTION;
 	(void)kl_system_notify(state->system, &notification, NULL);
+}
+
+/* Gives a notification's words in the language the screen shows, until the next notification is made. */
+static const char *
+daemon_words(
+	void *context,
+	const char *english)
+{
+	const char *words;
+
+	(void)context;
+
+	/* The language may have changed since the last one. */
+	daemon_language();
+	words = kl_tr(english);
+
+	/* Succeeded: the words. */
+	return words;
+}
+
+/* Reads the catalogs of the language the screen shows, English when it cannot be read. */
+static void
+daemon_language(
+	void)
+{
+	struct kl_settings *settings;
+	const char *language;
+	int setting;
+
+	/* The screen's language, as Settings keeps it. */
+	setting = 0;
+	settings = kl_settings_open(NULL, DAEMON_CATALOG);
+	if (settings != NULL) {
+		setting = kl_settings_get_int(settings, "ui.language", 0);
+		kl_settings_close(settings);
+	}
+	language = kl_tr_language_code(setting);
+	if (language == NULL)
+		language = "en";
+
+	/* A catalog that cannot be read leaves the English. */
+	(void)kl_tr_open(DAEMON_CATALOG, language);
+}
+
+/* Takes what the desktop tells of the notifications; a click on one opens the window. */
+static void
+daemon_take_notifications(
+	struct daemon_state *state)
+{
+	struct kl_notify_event event;
+	int taken;
+
+	/* One after another until none is left. */
+	for (;;) {
+		taken = kl_system_take_notify_event(state->system, &event);
+		if (taken == 0)
+			break;
+
+		/* The window itself picks the server that asks or failed. */
+		if (event.kind == KL_NOTIFY_ACTIVATED)
+			daemon_open_window();
+	}
+}
+
+/*
+ * Starts the window without waiting for it: a middle process starts it and
+ * ends at once, so that the window is no child of the parent's.
+ */
+static void
+daemon_open_window(
+	void)
+{
+	char *arguments[2];
+	pid_t middle;
+	pid_t window;
+	pid_t ended;
+	int status;
+
+	/* The middle process. */
+	middle = fork();
+	if (middle < 0)
+		return;
+	if (middle == 0) {
+		window = fork();
+		if (window == 0) {
+			arguments[0] = (char *)DAEMON_WINDOW;
+			arguments[1] = NULL;
+			(void)execvp(DAEMON_WINDOW, arguments);
+			_exit(127);
+		}
+		_exit(0);
+	}
+
+	/* The middle one ends at once; a signal only makes the wait start again. */
+	for (;;) {
+		ended = waitpid(middle, &status, 0);
+		if (ended == middle)
+			break;
+		if (ended < 0 && errno != EINTR)
+			break;
+	}
 }
 
 /* A registration was saved: the parent is to be kept. */

@@ -9,7 +9,7 @@
  * What remotefilesd (daemon-main.c) is linked with in
  * tests/remote-command-host-test.sh: the protocols are the fake server of
  * tests/remote-backend-fake.c behind questions, the secret store is a
- * directory of files, there is no compositor, and the number of files a mount
+ * directory of files, there is no compositor and no translation, and the number of files a mount
  * has open is read from $HOME/busy.  The kernel is tests/cloud-kernel-fake.c.
  *
  * Hosts:  open...    no question.
@@ -31,7 +31,9 @@
 #include "tests/remote-backend-fake.h"
 
 #include <keiland/keiland_secret.h>
+#include <keiland/keiland_settings.h>
 #include <keiland/keiland_system.h>
+#include <keiland/keiland_tr.h>
 #include <wayland-client.h>
 
 #include <errno.h>
@@ -377,6 +379,15 @@ struct kl_system *kl_system_open(struct wl_display *display) { (void)display; re
 void kl_system_close(struct kl_system *system) { (void)system; }
 int kl_system_dispatch(struct kl_system *system, unsigned *changed) { (void)system; (void)changed; return 0; }
 void kl_system_network_get_state(const struct kl_system *system, struct kl_network_state *state) { (void)system; memset(state, 0, sizeof(*state)); }
+int kl_system_take_notify_event(struct kl_system *system, struct kl_notify_event *event) { (void)system; (void)event; return 0; }
+
+/* English alone. */
+struct kl_settings *kl_settings_open(struct wl_display *display, const char *app) { (void)display; (void)app; return NULL; }
+void kl_settings_close(struct kl_settings *settings) { (void)settings; }
+int kl_settings_get_int(const struct kl_settings *settings, const char *key, int fallback) { (void)settings; (void)key; return fallback; }
+const char *kl_tr_language_code(int setting) { (void)setting; return "en"; }
+int kl_tr_open(const char *domain, const char *language) { (void)domain; (void)language; return 0; }
+const char *kl_tr(const char *english) { return english; }
 
 int
 kl_system_notify(
