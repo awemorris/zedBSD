@@ -57,9 +57,9 @@
       return v === 'hint' ? 'hint' : 'manual';
     }
     var HTML_FOCUS = UNCURRY(g.HTMLElement.prototype.focus);
-    var NODE_CONTAINS = UNCURRY(g.Node.prototype.contains), NODE_ROOT = UNCURRY(g.Node.prototype.getRootNode);
+    var NODE_ROOT = UNCURRY(g.Node.prototype.getRootNode);
     var ELEMENT_MATCHES = UNCURRY(g.Element.prototype.matches), ARRAY_SPLICE = UNCURRY(Array.prototype.splice);
-    var SHADOW_HOST = UNCURRY(Object.getOwnPropertyDescriptor(g.ShadowRoot.prototype, 'host').get), ARRAY_INDEX_OF = UNCURRY(Array.prototype.indexOf);
+    var ARRAY_INDEX_OF = UNCURRY(Array.prototype.indexOf);
     var BUTTON_FORM_DESC = g.HTMLButtonElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLButtonElement.prototype, 'form') : null;
     var BUTTON_FORM_GET = BUTTON_FORM_DESC && BUTTON_FORM_DESC.get ? UNCURRY(BUTTON_FORM_DESC.get) : null;
     var INPUT_FORM_DESC = g.HTMLInputElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'form') : null;
@@ -173,13 +173,10 @@
       if (ancestor !== pressed) return;
       closeUntil(ancestor);
     };
-    // The host of a shadow root, or null for what is none (a document, or the top of a tree taken out of one).  Only the browser's
-    // own getter is asked: a page may give any of those a host of its own.
-    function hostOf(root) { try { return SHADOW_HOST(root); } catch (e) { return null; } }
-    // Whether element is popover, or in it (through the hosts of the shadow trees it is in).
+    // Whether element is popover, or in it in the flat tree (through the slots and the hosts of the shadow trees it is in).
     function within(popover, element) {
-      for (; element; element = hostOf(NODE_ROOT(element)))
-        if (NODE_CONTAINS(popover, element)) return true;
+      for (; element; element = closeFlatParent(element))
+        if (element === popover) return true;
       return false;
     }
     // Closes those of the popovers listed above the last one stop accepts that wanted accepts, the last first.
