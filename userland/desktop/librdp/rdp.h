@@ -289,6 +289,9 @@ void rdp_client_failure(const struct rdp_client *client,
 int rdp_client_credentials_sent(const struct rdp_client *client);
 /* Returns 1 once the server has agreed to the graphics that on_gfx_frame needs. */
 int rdp_client_has_graphics(const struct rdp_client *client);
+/* During on_gfx_frame, the bounding rectangle of what changed (right and bottom outside it); 0 when nothing did. */
+int rdp_client_frame_damage(const struct rdp_client *client, uint32_t *left, uint32_t *top,
+			    uint32_t *right, uint32_t *bottom);
 int rdp_client_disconnect(struct rdp_client *client);
 
 /* Client input, acknowledgement, and resize requests. */

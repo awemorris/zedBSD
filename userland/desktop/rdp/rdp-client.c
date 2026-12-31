@@ -158,6 +158,12 @@ struct rdp_app_session {
 	size_t fb_cap;
 	uint32_t fb_w;
 	uint32_t fb_h;
+	uint32_t damage_left;		/* Under lock: the rectangle of fb changed since the window last took it, */
+	uint32_t damage_top;		/* its right and bottom edges outside it. */
+	uint32_t damage_right;
+	uint32_t damage_bottom;
+	int damage_any;			/* Under lock: the rectangle holds something. */
+	int damage_whole;		/* Under lock: all of fb is new to the window. */
 	uint32_t *scratch;
 	size_t scratch_cap;
 	int stop;
@@ -210,6 +216,7 @@ static void decoder_take_pictures(struct media_decoder *decoder, struct media_fr
 static struct media_frame *decoder_last_picture(struct media_decoder *decoder, const uint8_t *data, size_t len);
 static int session_grow_scratch(struct rdp_app_session *s, size_t need);
 static int session_store_frame(struct rdp_app_session *s, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+static void session_store_damage(struct rdp_app_session *s, const uint32_t *pixels, size_t stride, uint32_t left, uint32_t top, uint32_t right, uint32_t bottom);
 static void session_on_avc_frame(void *user, uint32_t frame_id, uint16_t codec_id, const struct rdp_avc_stream *avc);
 static int session_on_gfx_avc(void *user, uint16_t surface_id, const uint8_t *data, size_t len, uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
 static void session_on_gfx_avc_release(void *user, uint16_t surface_id);
@@ -498,6 +505,90 @@ rdp_app_session_copy_frame(
 
 	kl_mutex_unlock(&session->lock);
 	return copied;
+}
+
+/*
+ * Copies what is new of the latest picture since the last take into pixels
+ * (width x height, the picture from the top left): all of the picture's place
+ * when whole is not 0 or the picture is new as a whole.
+ *
+ * Returns RDP_APP_FRAME_WHOLE or RDP_APP_FRAME_PART with *part the rectangle
+ * copied, or RDP_APP_FRAME_NONE, with *part unchanged, when nothing new is
+ * inside the window.  What was taken is not told again, so the caller keeps
+ * what it could not show.
+ */
+int
+rdp_app_session_take_frame(
+	struct rdp_app_session *session,
+	uint32_t *pixels,
+	uint32_t width,
+	uint32_t height,
+	int whole,
+	struct kl_rect *part)
+{
+	uint32_t left;
+	uint32_t top;
+	uint32_t right;
+	uint32_t bottom;
+	uint32_t y;
+	size_t need;
+	int valid;
+	int kind;
+
+	/* A session, a place for the pixels and one for the rectangle. */
+	if (session == NULL || pixels == NULL || part == NULL || width == 0U || height == 0U)
+		return RDP_APP_FRAME_NONE;
+
+	/* The frame is shared with the protocol thread. */
+	kind = RDP_APP_FRAME_NONE;
+	left = 0U;
+	top = 0U;
+	right = 0U;
+	bottom = 0U;
+	kl_mutex_lock(&session->lock);
+	valid = session_size_valid(session->fb_w, session->fb_h);
+	if (session->fb != NULL && valid != 0) {
+		need = (size_t)session->fb_w * (size_t)session->fb_h;
+		if (session->fb_cap >= need) {
+			/* The part of the picture that the window shows. */
+			right = session->fb_w < width ? session->fb_w : width;
+			bottom = session->fb_h < height ? session->fb_h : height;
+			if (whole != 0 || session->damage_whole != 0) {
+				kind = RDP_APP_FRAME_WHOLE;
+			} else if (session->damage_any != 0) {
+				/* What changed, cut to the window. */
+				left = session->damage_left;
+				top = session->damage_top;
+				if (session->damage_right < right)
+					right = session->damage_right;
+				if (session->damage_bottom < bottom)
+					bottom = session->damage_bottom;
+				if (left < right && top < bottom)
+					kind = RDP_APP_FRAME_PART;
+			}
+		}
+	}
+
+	/* The rows of the rectangle, at the same place in the window's pixels. */
+	if (kind != RDP_APP_FRAME_NONE) {
+		for (y = top; y < bottom; y++) {
+			memcpy(pixels + (size_t)y * width + left,
+			       session->fb + (size_t)y * session->fb_w + left,
+			       (size_t)(right - left) * sizeof(*pixels));
+		}
+		part->x = (int)left;
+		part->y = (int)top;
+		part->width = (int)(right - left);
+		part->height = (int)(bottom - top);
+	}
+
+	/* Taken: only what changes from now on is told by the next take. */
+	session->damage_any = 0;
+	session->damage_whole = 0;
+	kl_mutex_unlock(&session->lock);
+
+	/* Succeeded: what was copied, if anything. */
+	return kind;
 }
 
 /*
@@ -1606,11 +1697,68 @@ session_store_frame(
 		       pixels + (size_t)y * stride,
 		       (size_t)width * sizeof(*s->fb));
 	}
+	s->damage_whole = 1;
 	kl_mutex_unlock(&s->lock);
 	(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
 
 	/* Succeeded: the window has the new frame. */
 	return 0;
+}
+
+/*
+ * Copies the changed rectangle of a picture of the frame's size into the
+ * frame that the window draws, adds it to what the window has not taken, and
+ * tells the window.
+ */
+static void
+session_store_damage(
+	struct rdp_app_session *s,
+	const uint32_t *pixels,
+	size_t stride,
+	uint32_t left,
+	uint32_t top,
+	uint32_t right,
+	uint32_t bottom)
+{
+	size_t length;
+	uint32_t y;
+
+	/* The rectangle never reaches outside the frame. */
+	if (right > s->fb_w)
+		right = s->fb_w;
+	if (bottom > s->fb_h)
+		bottom = s->fb_h;
+	if (left >= right || top >= bottom)
+		return;
+
+	/* Only the rectangle's rows change in the frame shared with the UI thread. */
+	length = (size_t)(right - left) * sizeof(*s->fb);
+	kl_mutex_lock(&s->lock);
+	for (y = top; y < bottom; y++) {
+		memcpy(s->fb + (size_t)y * s->fb_w + left,
+		       pixels + (size_t)y * stride + left,
+		       length);
+	}
+
+	/* What the window has not taken yet grows to hold this rectangle too. */
+	if (s->damage_any == 0) {
+		s->damage_left = left;
+		s->damage_top = top;
+		s->damage_right = right;
+		s->damage_bottom = bottom;
+		s->damage_any = 1;
+	} else {
+		if (left < s->damage_left)
+			s->damage_left = left;
+		if (top < s->damage_top)
+			s->damage_top = top;
+		if (right > s->damage_right)
+			s->damage_right = right;
+		if (bottom > s->damage_bottom)
+			s->damage_bottom = bottom;
+	}
+	kl_mutex_unlock(&s->lock);
+	(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
 }
 
 /* Decodes an incoming H.264 AVC frame via libmedia and notifies UI. */
@@ -1755,7 +1903,7 @@ session_on_gfx_avc_release(
 	}
 }
 
-/* Shows the whole screen at the end of a frame; the protocol acknowledges it. */
+/* Shows what changed of the screen at the end of a frame; the protocol acknowledges it. */
 static int
 session_on_gfx_frame(
 	void *user,
@@ -1766,18 +1914,35 @@ session_on_gfx_frame(
 	uint32_t height)
 {
 	struct rdp_app_session *s;
+	uint32_t left;
+	uint32_t top;
+	uint32_t right;
+	uint32_t bottom;
+	int changed;
 	int error;
 
-	/* An old picture is never kept on screen: without memory the session ends. */
+	/* The first picture, or one of another size, is taken whole (only this thread changes the frame). */
 	UNUSED_PARAMETER(frame_id);
 	s = (struct rdp_app_session *)user;
-	error = session_store_frame(s, pixels, stride, width, height);
-	if (error != 0) {
-		session_end(s, RDP_END_MEMORY, 0U, NULL);
-		return RDP_ERR_NOMEM;
+	if (s->fb == NULL || s->fb_w != width || s->fb_h != height) {
+		/* An old picture is never kept on screen: without memory the session ends. */
+		error = session_store_frame(s, pixels, stride, width, height);
+		if (error != 0) {
+			session_end(s, RDP_END_MEMORY, 0U, NULL);
+			return RDP_ERR_NOMEM;
+		}
+
+		/* Succeeded: the window has all of the new frame. */
+		return RDP_OK;
 	}
 
-	/* Succeeded: the window has the new frame. */
+	/* A frame that changed nothing leaves the window as it is. */
+	changed = rdp_client_frame_damage(s->client, &left, &top, &right, &bottom);
+	if (!changed)
+		return RDP_OK;
+
+	/* Succeeded: the window has what changed. */
+	session_store_damage(s, pixels, stride, left, top, right, bottom);
 	return RDP_OK;
 }
 

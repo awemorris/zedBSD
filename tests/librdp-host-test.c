@@ -78,6 +78,12 @@ struct gfx_record {
 	uint32_t height;
 	uint32_t *pixels;		/* the last frame's output, width by height */
 	int frame_error;		/* what on_gfx_frame returns */
+	struct rdp_client *client;	/* asked for the damage from on_gfx_frame */
+	int damaged;			/* what rdp_client_frame_damage returned in the last frame */
+	uint32_t left;			/* the rectangle it gave */
+	uint32_t top;
+	uint32_t right;
+	uint32_t bottom;
 	uint32_t avc_calls;
 	uint16_t avc_surface[4];
 	uint32_t avc_width[4];
@@ -133,6 +139,7 @@ struct gfx_session;
 static void scripted_connect(struct scripted *x, const struct rdp_callbacks *ccb);
 static void test_graphics_capabilities(void);
 static void test_graphics_frames(void);
+static void test_graphics_damage(void);
 static void test_graphics_codecs(void);
 static void test_graphics_fragments(void);
 static void test_graphics_failures(void);
@@ -281,6 +288,7 @@ main(
 	test_graphics_plain_client();
 	test_graphics_capabilities();
 	test_graphics_frames();
+	test_graphics_damage();
 	test_graphics_codecs();
 	test_graphics_fragments();
 	test_graphics_failures();
@@ -1602,6 +1610,8 @@ gfx_on_frame(
 	record = ((struct loopback_peer *)user)->gfx;
 	record->frames++;
 	record->frame_id = frame_id;
+	record->damaged = rdp_client_frame_damage(record->client, &record->left, &record->top,
+						  &record->right, &record->bottom);
 	record->width = width;
 	record->height = height;
 	record->pixels = (uint32_t *)realloc(record->pixels,
@@ -1689,6 +1699,7 @@ gfx_open(
 		ccb.on_gfx_avc = gfx_on_avc;
 	scripted_connect(&g->x, &ccb);
 	g->x.cp.gfx = &g->record;
+	g->record.client = g->x.c;
 	feed_demand_active(g->x.c, 1280U, 720U);
 	feed_font_map(g->x.c);
 	gfx_create(g);
@@ -2217,6 +2228,86 @@ test_graphics_frames(void)
 	assert(gfx_feed(&g, &pdus) == RDP_OK);
 	assert(g.record.resizes == 1U);
 	assert(g.x.cp.frame_count == 0U);
+
+	rdp_buf_free(&pdus);
+	gfx_close(&g);
+}
+
+/* Requires the last frame's damage to be the rectangle, right and bottom outside it. */
+static void
+expect_damage(
+	const struct gfx_session *g,
+	uint32_t left,
+	uint32_t top,
+	uint32_t right,
+	uint32_t bottom)
+{
+	assert(g->record.damaged == 1);
+	assert(g->record.left == left && g->record.top == top);
+	assert(g->record.right == right && g->record.bottom == bottom);
+}
+
+/* What on_gfx_frame is told changed: a fill, two surfaces, nothing, and a reset. */
+static void
+test_graphics_damage(void)
+{
+	struct gfx_session g;
+	struct rdp_buf pdus;
+	uint32_t left;
+	uint32_t top;
+	uint32_t right;
+	uint32_t bottom;
+
+	gfx_open(&g, 0);
+	rdp_buf_init(&pdus);
+	pdu_caps_confirm(&pdus);
+	pdu_reset(&pdus, 320U, 240U);
+	pdu_create(&pdus, 1U, 320U, 240U);
+	pdu_create(&pdus, 2U, 100U, 50U);
+	pdu_map(&pdus, 1U, 0U, 0U);
+	pdu_map(&pdus, 2U, 10U, 20U);
+	pdu_start(&pdus, 1U);
+	pdu_end(&pdus, 1U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	expect_damage(&g, 0U, 0U, 320U, 240U);
+
+	/* One fill of 50 by 30 on the surface at 10,20. */
+	rdp_buf_clear(&pdus);
+	pdu_start(&pdus, 2U);
+	pdu_fill(&pdus, 2U, 1U, 2U, 3U, 50U, 30U);
+	pdu_end(&pdus, 2U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	expect_damage(&g, 10U, 20U, 60U, 50U);
+
+	/* Two places: 0,0 to 8,16 and 10,20 to 110,70, given as the rectangle around both. */
+	rdp_buf_clear(&pdus);
+	pdu_start(&pdus, 3U);
+	pdu_fill(&pdus, 1U, 4U, 5U, 6U, 8U, 16U);
+	pdu_fill(&pdus, 2U, 7U, 8U, 9U, 100U, 50U);
+	pdu_end(&pdus, 3U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	expect_damage(&g, 0U, 0U, 110U, 70U);
+
+	/* A frame that changes nothing. */
+	rdp_buf_clear(&pdus);
+	pdu_start(&pdus, 4U);
+	pdu_end(&pdus, 4U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	assert(g.record.frames == 4U);
+	assert(g.record.damaged == 0);
+
+	/* A reset to the same size blacks the output, so the next frame changed all of it. */
+	rdp_buf_clear(&pdus);
+	pdu_delete(&pdus, 1U);
+	pdu_reset(&pdus, 320U, 240U);
+	pdu_start(&pdus, 5U);
+	pdu_end(&pdus, 5U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	expect_damage(&g, 0U, 0U, 320U, 240U);
+
+	/* Outside the callback there is nothing to give. */
+	assert(rdp_client_frame_damage(g.x.c, &left, &top, &right, &bottom) == 0);
+	assert(rdp_client_frame_damage(NULL, &left, &top, &right, &bottom) == 0);
 
 	rdp_buf_free(&pdus);
 	gfx_close(&g);
