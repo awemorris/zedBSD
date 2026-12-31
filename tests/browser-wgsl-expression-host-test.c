@@ -3215,6 +3215,7 @@ check_builtin_examples(void)
 	check_value("structs of two kinds in an array", "fn f(x: f32) { _ = ", "array(frexp(1.5), frexp(x))[0].exp", "; }",
 		    "i32 runtime");
 	check_accepted("struct in a var", "fn f(x: f32) { var r = frexp(1.5); r = frexp(x); _ = r.exp + 1i; }");
+	check_accepted("abstract struct assigned", "fn f() { var r = frexp(1.5); r = frexp(1.5); _ = r.fract + 1.0f; }");
 	check_accepted("struct thrown away", "fn f() { _ = frexp(1.5); _ = modf(vec3(1.5)); }");
 
 	check_taken("atomic value", "var<storage, read_write> a: array<atomic<u32>, 4>; fn f() { atomicAdd(&a[0], ", "1", "); }",
@@ -3753,7 +3754,7 @@ check_function_calls(void)
 	check_split("c16 bitcast", "fn g() { ", "bitcast<u32>(1)", "; }", MUST_USE);
 	check_split("c16 structure", "struct S { a: i32 } fn g() { ", "S(1)", "; }", MUST_USE);
 	check_split("c16 alias", "alias T = i32; fn g() { ", "T()", "; }", MUST_USE);
-	check_split("c16 unknown argument", "fn g() { ", "vec2f(abs(1), 2)", "; }", MUST_USE);
+	check_split("c16 built-in argument", "fn g() { ", "vec2f(abs(1), 2)", "; }", MUST_USE);
 	check_split("c16 must_use", "@must_use fn f() -> i32 { return 1; } fn g() { ", "f()", "; }", MUST_USE);
 	check_accepted("c16 result thrown away", "fn f() -> i32 { return 1; } fn g() { f(); }");
 	check_accepted("c16 no result", "fn f() {} fn g() { f(); }");

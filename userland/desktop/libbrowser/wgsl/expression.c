@@ -191,8 +191,7 @@ wgsl_expression_quiet(
 /*
  * Gives the type of a value that a parent takes: a reference's is loaded from.
  *
- * *type is 0 when the value is not known, and nothing else is then to be done
- * with the node.  What is no value and what cannot be read are refused.
+ * What is no value and what cannot be read are refused, and *type is then 0.
  */
 int
 wgsl_expression_value(
