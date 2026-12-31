@@ -181,6 +181,8 @@ enum motion_field_kind {
 	MOTION_FIELD_ROTATE,
 	MOTION_FIELD_SHAPE,
 	MOTION_FIELD_BORDER_IMAGE,
+	MOTION_FIELD_FONT_ADJUST,
+	MOTION_FIELD_CONTAIN_SIZE,
 	MOTION_FIELD_DISPLAY
 };
 
@@ -336,6 +338,9 @@ static const struct motion_field motion_fields[] = {
 	{ "border-image-slice", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_SLICE },
 	{ "border-image-width", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_WIDTH },
 	{ "border-image-outset", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_OUTSET },
+	{ "font-size-adjust", "font", MOTION_FIELD_FONT_ADJUST, 0 },
+	{ "contain-intrinsic-width", "contain-intrinsic-size", MOTION_FIELD_CONTAIN_SIZE, 0 },
+	{ "contain-intrinsic-height", "contain-intrinsic-size", MOTION_FIELD_CONTAIN_SIZE, 1 },
 	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
@@ -572,6 +577,7 @@ struct motion_buffer {
 	char *path_data;
 	struct css_shape shape;
 	struct css_shape_room room;
+	struct css_length positions[CSS_BACKGROUND_LAYERS];
 };
 
 /*
@@ -803,6 +809,15 @@ static struct css_length *motion_image_sides(struct css_border_image *image, int
 static int motion_image_alike(const struct motion_value *a, const struct motion_value *b, int which);
 static void motion_image_mix(const struct motion_value *a, const struct motion_value *b, float t, int which, struct css_calc_holder *holder, struct motion_value *out);
 static int motion_image_put(struct css_intern *intern, struct css_style *style, int which, const struct motion_value *value);
+static int motion_contain_alike(const struct motion_value *a, const struct motion_value *b);
+static void motion_contain_mix(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out);
+static int motion_mask_axis(int channel);
+static int motion_positions_count(const struct motion_value *a, const struct motion_value *b);
+static int motion_positions_same(const struct motion_value *a, const struct motion_value *b);
+static int motion_positions_alike(const struct motion_value *a, const struct motion_value *b);
+static void motion_positions_mix(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
+static int motion_positions_put(struct css_intern *intern, struct css_style *style, int axis, const struct motion_value *value);
+static int motion_mask_store(struct css_intern *intern, struct css_style *style, const struct css_mask_more *more);
 static int motion_names_same(const struct css_name_lines *a, const struct css_name_lines *b);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
@@ -946,6 +961,9 @@ motion_value_hold(
 		motion_length_hold(&value->ops[index].length[0], holder);
 		motion_length_hold(&value->ops[index].length[1], holder);
 	}
+	/* The only lists of lengths are a mask's positions. */
+	for (index = 0; value->item_size == sizeof(struct css_length) && index < value->item_count; index++)
+		motion_length_hold(&((const struct css_length *)value->items)[index], holder);
 	for (index = 0; index < value->track_count; index++) {
 		motion_length_hold(&value->tracks[index].size, holder);
 		motion_length_hold(&value->tracks[index].minimum, holder);
@@ -1521,6 +1539,16 @@ motion_get(
 				if (field->side == MOTION_IMAGE_SLICE)
 					value->whole = (double)image.fill;
 				break;
+			case MOTION_FIELD_FONT_ADJUST:
+				/* What it measures (none: 0) and the ratio. */
+				value->keyword = style->font_adjust_metric;
+				value->number = style->font_adjust;
+				break;
+			case MOTION_FIELD_CONTAIN_SIZE:
+				/* The width or the height, and whether auto goes before it. */
+				value->length = style->contain_intrinsic[field->side];
+				value->keyword = style->contain_intrinsic_auto[field->side];
+				break;
 			case MOTION_FIELD_CLIP:
 				/* auto (not a rectangle) changes at once. */
 				value->keyword = !style->clip_rect;
@@ -1538,12 +1566,19 @@ motion_get(
 				value->edges[1] = style->radius[field->side][1];
 				break;
 			case MOTION_FIELD_LAYER_POS:
-				/* Multi-layer masks and backgrounds keep their lists in *_more and do not transition here. */
+				/*
+				 * A mask's axis is every layer's position (its list may be longer than the images'); a background of several
+				 * layers keeps its lists in background_more and does not transition here.
+				 */
 				if (field->side < 2) {
-					if (style->mask_more != NULL)
-						value->keyword = 1;
-					else
-						value->length = style->mask_position[field->side];
+					if (style->mask_more != NULL) {
+						value->items = style->mask_more->position[field->side];
+						value->item_count = style->mask_more->count[CSS_MASK_LIST_POSITION_X + field->side];
+					} else {
+						value->items = &style->mask_position[field->side];
+						value->item_count = 1;
+					}
+					value->item_size = sizeof(struct css_length);
 				} else {
 					if (style->background_more != NULL)
 						value->keyword = 1;
@@ -1782,6 +1817,10 @@ motion_target(
 		break;
 	case MOTION_FIELD_FONT_WEIGHT:
 		value->number = style->text_target.font_weight;
+		break;
+	case MOTION_FIELD_FONT_ADJUST:
+		value->keyword = style->text_target.font_adjust_metric;
+		value->number = style->text_target.font_adjust;
 		break;
 	case MOTION_FIELD_PAINT:
 		if (value->keyword == 2)
@@ -2125,6 +2164,14 @@ motion_put(
 				if (error != 0)
 					return error;
 				break;
+			case MOTION_FIELD_FONT_ADJUST:
+				style->font_adjust_metric = value->keyword;
+				style->font_adjust = value->number;
+				break;
+			case MOTION_FIELD_CONTAIN_SIZE:
+				style->contain_intrinsic[field->side] = value->length;
+				style->contain_intrinsic_auto[field->side] = (uint8_t)value->keyword;
+				break;
 			case MOTION_FIELD_CLIP:
 				style->clip_rect = !value->keyword;
 				if (!value->keyword)
@@ -2138,12 +2185,15 @@ motion_put(
 				style->radius[field->side][1] = value->edges[1];
 				break;
 			case MOTION_FIELD_LAYER_POS:
+				if (field->side < 2) {
+					error = motion_positions_put(intern, style, field->side, value);
+					if (error != 0)
+						return error;
+					break;
+				}
 				if (value->keyword != 0)
 					break;
-				if (field->side < 2)
-					style->mask_position[field->side] = value->length;
-				else
-					style->background_position[field->side - 2] = value->length;
+				style->background_position[field->side - 2] = value->length;
 				break;
 			case MOTION_FIELD_LAYER_SIZE:
 				if (value->keyword < 0)
@@ -2469,6 +2519,13 @@ motion_equal(
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
 			return a->own == b->own && (a->own == 0 || memcmp(a->turn, b->turn, sizeof(a->turn)) == 0);
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE)
+			return a->keyword == b->keyword && a->length.unit == b->length.unit && a->length.value == b->length.value &&
+			    a->length.offset == b->length.offset;
+		if (motion_mask_axis(channel)) {
+			same = motion_positions_same(a, b);
+			return same;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
 			if (a->keyword != b->keyword)
 				return 0;
@@ -2640,6 +2697,254 @@ motion_image_put(
 	return 0;
 }
 
+/* Whether two values of contain-intrinsic-width or -height move: two lengths with the same auto (none does not move). */
+static int
+motion_contain_alike(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	int left_mixable;
+	int right_mixable;
+
+	if (a->keyword != b->keyword)
+		return 0;
+	left_mixable = motion_mixable_length(&a->length);
+	right_mixable = motion_mixable_length(&b->length);
+
+	/* Both lengths. */
+	return left_mixable && right_mixable;
+}
+
+/* Mixes two values of contain-intrinsic-width or -height, held at 0; values that do not move switch at the half. */
+static void
+motion_contain_mix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out)
+{
+	const struct motion_value *nearer;
+	int alike;
+
+	nearer = t < 0.5f ? a : b;
+	out->keyword = nearer->keyword;
+	out->length = nearer->length;
+	alike = motion_contain_alike(a, b);
+	if (!alike)
+		return;
+
+	/* A percentage with pixels added to it and a kept calculation are left to the layout. */
+	out->length = motion_mix_length_kept(&a->length, &b->length, t, 1, holder);
+	if (out->length.value < 0.0f &&
+	    (out->length.unit == CSS_UNIT_PX || (out->length.unit == CSS_UNIT_PERCENT && out->length.offset == 0.0f)))
+		out->length.value = 0.0f;
+}
+
+/* Whether a channel is one of the two axes of a mask's position, whose value is the list of every layer's. */
+static int
+motion_mask_axis(
+	int channel)
+{
+	if (motion_field_kind(channel) != MOTION_FIELD_LAYER_POS)
+		return 0;
+
+	/* The other two are the background's. */
+	return motion_fields[channel - MOTION_FIELD_FIRST].side < 2;
+}
+
+/* The least common multiple of two position lists' lengths, or 0 when it is more layers than a mask keeps. */
+static int
+motion_positions_count(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	int count;
+
+	if (a->item_count <= 0 || b->item_count <= 0)
+		return 0;
+	for (count = a->item_count; count <= CSS_BACKGROUND_LAYERS; count += a->item_count) {
+		if (count % b->item_count == 0)
+			return count;
+	}
+
+	/* Too many. */
+	return 0;
+}
+
+/* Whether two lists of a mask's positions are the same. */
+static int
+motion_positions_same(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	const struct css_length *left;
+	const struct css_length *right;
+	int index;
+
+	if (a->item_count != b->item_count)
+		return 0;
+	left = a->items;
+	right = b->items;
+
+	/* Layer by layer. */
+	for (index = 0; index < a->item_count; index++) {
+		if (left[index].unit != right[index].unit || left[index].value != right[index].value || left[index].offset != right[index].offset)
+			return 0;
+	}
+
+	/* Succeeded: the lists are the same. */
+	return 1;
+}
+
+/* Whether two lists of a mask's positions move: their common length fits and every position is a length. */
+static int
+motion_positions_alike(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	const struct css_length *left;
+	const struct css_length *right;
+	int mixable;
+	int count;
+	int index;
+
+	count = motion_positions_count(a, b);
+	if (count == 0)
+		return 0;
+	left = a->items;
+	right = b->items;
+
+	/* Every pair of the repeated lists. */
+	for (index = 0; index < count; index++) {
+		mixable = motion_mixable_length(&left[index % a->item_count]);
+		if (!mixable)
+			return 0;
+		mixable = motion_mixable_length(&right[index % b->item_count]);
+		if (!mixable)
+			return 0;
+	}
+
+	/* Succeeded: the lists move. */
+	return 1;
+}
+
+/* Mixes two lists of a mask's positions into the buffer; lists that do not move switch whole at the half. */
+static void
+motion_positions_mix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out,
+	struct motion_buffer *buffer)
+{
+	const struct motion_value *nearer;
+	const struct css_length *left;
+	const struct css_length *right;
+	int alike;
+	int count;
+	int index;
+
+	nearer = t < 0.5f ? a : b;
+	out->items = nearer->items;
+	out->item_count = nearer->item_count;
+	out->item_size = sizeof(struct css_length);
+	alike = motion_positions_alike(a, b);
+	if (!alike)
+		return;
+
+	/* The lists repeated to their common length, pair by pair. */
+	left = a->items;
+	right = b->items;
+	count = motion_positions_count(a, b);
+	for (index = 0; index < count; index++)
+		buffer->positions[index] = css_motion_length_mix(&left[index % a->item_count], &right[index % b->item_count], t, holder);
+	out->items = buffer->positions;
+	out->item_count = count;
+}
+
+/*
+ * Writes a mask's position axis into a style: the style's own field for one layer of a mask without lists, otherwise the style's
+ * lists with the axis replaced, which the shared table keeps.  Without the table the lists are left.
+ */
+static int
+motion_positions_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	int axis,
+	const struct motion_value *value)
+{
+	const struct css_length *positions;
+	struct css_mask_more more;
+	int index;
+	int error;
+
+	positions = value->items;
+	if (value->item_count <= 0)
+		return 0;
+	if (style->mask_more == NULL && value->item_count == 1) {
+		style->mask_position[axis] = positions[0];
+		return 0;
+	}
+	if (intern == NULL)
+		return 0;
+
+	/* The slots past the list are zero, as the cascade's mix leaves them. */
+	css_mask_lists(style, &more);
+	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++) {
+		memset(&more.position[axis][index], 0, sizeof(more.position[axis][index]));
+		if (index < value->item_count)
+			more.position[axis][index] = positions[index];
+	}
+	more.count[CSS_MASK_LIST_POSITION_X + axis] = value->item_count;
+	error = motion_mask_store(intern, style, &more);
+
+	/* What the store reported. */
+	return error;
+}
+
+/* Stores a mask's lists into a style: the first layer in its own fields, and the lists when the fields do not hold them all. */
+static int
+motion_mask_store(
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct css_mask_more *more)
+{
+	const struct css_mask_more *kept;
+	int plain;
+	int list;
+	int error;
+
+	/* Whether the style's own fields hold all of it, as the cascade decides. */
+	plain = more->origin[0] == 0 && more->clip[0] == 0 && more->composite[0] == 0 && more->mode[0] == 0;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if (more->count[list] > 1)
+			plain = 0;
+	}
+	kept = NULL;
+	if (!plain) {
+		error = css_intern_mask_layers(intern, more, &kept);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the style holds the lists. */
+	style->mask_more = kept;
+	style->mask_image = more->image[0];
+	style->mask_density = more->density[0];
+	style->mask_gradient = more->gradient[0];
+	style->mask_image_set = more->image_set[0];
+	style->mask_repeat = more->repeat[0];
+	style->mask_repeat_axes = more->repeat_axes[0];
+	style->mask_position[0] = more->position[0][0];
+	style->mask_position[1] = more->position[1][0];
+	style->mask_size_keyword = more->size_keyword[0];
+	style->mask_size[0] = more->size[0][0];
+	style->mask_size[1] = more->size[1][0];
+	return 0;
+}
+
 /* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
 static int
 motion_track_length(
@@ -2727,6 +3032,14 @@ motion_interpolable(
 		/* Any two rotations move (none is no turn about the other's axis). */
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
 			return 1;
+		/* font-size-adjust moves between two ratios of one measure; none does not. */
+		if (motion_field_kind(channel) == MOTION_FIELD_FONT_ADJUST)
+			return a->keyword == b->keyword && a->keyword != CSS_FONT_ADJUST_NONE;
+		/* contain-intrinsic-size moves between two lengths with the same auto. */
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			alike = motion_contain_alike(a, b);
+			return alike;
+		}
 		if (a->keyword || b->keyword)
 			return 0;
 		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
@@ -2759,7 +3072,12 @@ motion_interpolable(
 			if (!motion_track_length(&a->edges[index]) || !motion_track_length(&b->edges[index]))
 				return 0;
 		}
-		/* A single-layer mask or background position axis moves between mixable lengths. */
+		/* A mask's position axis moves between lists of mixable lengths, repeated to their common length. */
+		if (motion_mask_axis(channel)) {
+			alike = motion_positions_alike(a, b);
+			return alike;
+		}
+		/* A single-layer background position axis moves between mixable lengths. */
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS)
 			return motion_mixable_length(&a->length) && motion_mixable_length(&b->length);
 		/* Single-layer mask-size and background-size mix only when both are lengths and matching axes are auto or mixable. */
@@ -3527,6 +3845,18 @@ motion_mix(
 			}
 			break;
 		}
+		if (motion_field_kind(channel) == MOTION_FIELD_FONT_ADJUST) {
+			/* Ratios of one measure mix, held at 0; others switch at the half. */
+			out->keyword = t < 0.5f ? a->keyword : b->keyword;
+			out->number = t < 0.5f ? a->number : b->number;
+			if (a->keyword == b->keyword && a->keyword != CSS_FONT_ADJUST_NONE)
+				out->number = fmaxf(0.0f, motion_lerp(a->number, b->number, t));
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			motion_contain_mix(a, b, t, holder, out);
+			break;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE) {
 			motion_image_mix(a, b, t, motion_fields[channel - MOTION_FIELD_FIRST].side, holder, out);
 			break;
@@ -3550,6 +3880,10 @@ motion_mix(
 				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
 					out->edges[index].value = 0.0f;
 			}
+			break;
+		}
+		if (motion_mask_axis(channel)) {
+			motion_positions_mix(a, b, t, holder, out, buffer);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
@@ -4511,7 +4845,7 @@ motion_channel_apply(
 		smooth = motion_interpolable(kind, &from, &base);
 		if (eligible && !ticked && item->duration >= 0.0 && item->duration + item->delay > 0.0 && channel->moved &&
 		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
-		     motion_field_kind(kind) != MOTION_FIELD_LAYER_POS &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_LAYER_POS && !motion_mask_axis(kind)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_SHAPE && (from.keyword < 0 || base.keyword < 0)))) &&
@@ -4777,6 +5111,8 @@ motion_scale(
 	const struct motion_value *near,
 	struct css_calc_holder *holder)
 {
+	struct css_length *positions;
+	const struct css_length *near_positions;
 	const struct css_transform_op *other;
 	const struct css_track *near_track;
 	struct css_transform_op *ops;
@@ -4884,6 +5220,17 @@ motion_scale(
 					value->offset_path.at[index] = value->edges[index];
 				}
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			motion_scale_length(&value->length, ratio, near != NULL ? &near->length : NULL, holder);
+			break;
+		}
+		if (motion_mask_axis(channel)) {
+			positions = (struct css_length *)value->items;
+			near_positions = near != NULL && near->item_count == value->item_count ? near->items : NULL;
+			for (index = 0; index < value->item_count; index++)
+				motion_scale_length(&positions[index], ratio, near_positions != NULL ? &near_positions[index] : NULL, holder);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
@@ -8246,6 +8593,13 @@ css_motion_style_compose(
 				else if (above.edges[index].unit != CSS_UNIT_AUTO)
 					out.edges[index] = css_motion_length_add(&below.edges[index], &above.edges[index], holder);
 			}
+			break;
+		}
+		if (kind == MOTION_FIELD_FONT_ADJUST) {
+			/* Ratios of one measure add; otherwise the upper value stands alone. */
+			if (below.keyword != above.keyword || above.keyword == CSS_FONT_ADJUST_NONE)
+				return 0;
+			out.number = below.number + above.number;
 			break;
 		}
 		if (kind != MOTION_FIELD_ROTATE)

@@ -28,6 +28,7 @@
 #include "webgpu/group.h"
 #include "webgpu/layout-object.h"
 #include "webgpu/module.h"
+#include "webgpu/pipeline.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/stream.h"
@@ -76,6 +77,9 @@ enum webgpu_op {
 	WEBGPU_OP_COPY_TEXTURE,
 	WEBGPU_OP_RESOLVE_QUERIES,
 	WEBGPU_OP_WRITE_TEXTURE,
+	WEBGPU_OP_COMPUTE_PIPELINE,
+	WEBGPU_OP_COMPUTE_PIPELINE_ASYNC,
+	WEBGPU_OP_PIPELINE_GROUP_LAYOUT,
 	WEBGPU_OP_COUNT
 };
 
@@ -317,6 +321,27 @@ struct webgpu_command_write_texture {
 	struct webgpu_device *device;
 	struct webgpu_texture_write write;
 	struct webgpu_block data;
+};
+
+/*
+ * createComputePipeline and createComputePipelineAsync (promise 0 for the
+ * former); the stage's text and constants and the label are tails.  layout is
+ * NULL for "auto".
+ */
+struct webgpu_command_compute_pipeline {
+	struct webgpu_device *device;
+	struct webgpu_compute_pipeline *pipeline;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_stage_descriptor stage;
+	uint64_t promise;
+	const char *label;
+};
+
+/* getBindGroupLayout; the layout is the page's new handle. */
+struct webgpu_command_pipeline_group_layout {
+	struct webgpu_object *pipeline;
+	struct webgpu_group_layout *layout;
+	uint32_t index;
 };
 
 /*

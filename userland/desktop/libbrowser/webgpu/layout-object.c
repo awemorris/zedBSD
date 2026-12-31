@@ -47,7 +47,7 @@ static void webgpu_layout_slots_add(struct webgpu_layout_slots *slots, const str
 static int webgpu_layout_slots_check(const struct webgpu_layout_slots *slots, const struct webgpu_limits *limits, char *text, size_t room);
 static int webgpu_layout_entry_check(const struct webgpu_layout_entry *entry, uint32_t features, char *text, size_t room);
 static int webgpu_layout_storage_check(const struct webgpu_layout_entry *entry, uint32_t features, char *text, size_t room);
-static int webgpu_pipeline_layout_check(const struct webgpu_device *device, const struct webgpu_pipeline_layout_descriptor *descriptor, struct webgpu_group_layout **groups, uint32_t *count, char *text, size_t room);
+static int webgpu_pipeline_layout_check(const struct webgpu_device *device, const struct webgpu_pipeline_layout_descriptor *descriptor, uint64_t exclusive, struct webgpu_group_layout **groups, uint32_t *count, char *text, size_t room);
 static void webgpu_layout_refuse(struct webgpu_device *device, const struct webgpu_object *object, const char *refusal);
 
 /*
@@ -225,8 +225,32 @@ webgpu_pipeline_layout_create(
 	struct webgpu_pipeline_layout *layout,
 	const struct webgpu_pipeline_layout_descriptor *descriptor)
 {
-	struct webgpu_group_layout *groups[WEBGPU_BIND_GROUPS_MOST];
 	char text[WEBGPU_ERROR_ROOM];
+	int error;
+
+	/* Makes the layout, of no pipeline's default layouts. */
+	error = webgpu_pipeline_layout_make(device, layout, descriptor, 0, text, sizeof(text));
+	if (error != 0)
+		webgpu_layout_refuse(device, &layout->object, text);
+}
+
+/*
+ * Sets up a zeroed pipeline layout handle and fills it from the descriptor, by
+ * the rules of createPipelineLayout: 0, or EINVAL with a sentence in text.  The
+ * group layouts must be of the pipeline whose id is exclusive (0: of none); a
+ * pipeline makes its default layout with this.  A lost device only makes
+ * invalid layouts.
+ */
+int
+webgpu_pipeline_layout_make(
+	struct webgpu_device *device,
+	struct webgpu_pipeline_layout *layout,
+	const struct webgpu_pipeline_layout_descriptor *descriptor,
+	uint64_t exclusive,
+	char *text,
+	size_t room)
+{
+	struct webgpu_group_layout *groups[WEBGPU_BIND_GROUPS_MOST];
 	uint32_t count;
 	uint32_t index;
 	int error;
@@ -239,15 +263,14 @@ webgpu_pipeline_layout_create(
 	/* A lost device makes only invalid objects, and raises nothing. */
 	if (device->lost != 0) {
 		layout->object.invalid = 1;
-		return;
+		return 0;
 	}
 
 	/* The rules of createPipelineLayout. */
-	error = webgpu_pipeline_layout_check(device, descriptor, groups, &count, text, sizeof(text));
+	error = webgpu_pipeline_layout_check(device, descriptor, exclusive, groups, &count, text, room);
 	if (error != 0) {
 		layout->object.invalid = 1;
-		webgpu_layout_refuse(device, &layout->object, text);
-		return;
+		return error;
 	}
 
 	/* The group layouts stay while the pipeline layout does. */
@@ -261,6 +284,9 @@ webgpu_pipeline_layout_create(
 
 	layout->count = count;
 	layout->immediate_size = descriptor->immediate_size;
+
+	/* Succeeded: the layout can be used. */
+	return 0;
 }
 
 /*
@@ -663,6 +689,7 @@ static int
 webgpu_pipeline_layout_check(
 	const struct webgpu_device *device,
 	const struct webgpu_pipeline_layout_descriptor *descriptor,
+	uint64_t exclusive,
 	struct webgpu_group_layout **groups,
 	uint32_t *count,
 	char *text,
@@ -702,7 +729,7 @@ webgpu_pipeline_layout_check(
 		}
 
 		/* The default layout of a pipeline is only for that pipeline. */
-		if (group->exclusive != 0) {
+		if (group->exclusive != exclusive) {
 			snprintf(text, room, "bind group layout %u is the default one of a pipeline", (unsigned int)index);
 			return EINVAL;
 		}
