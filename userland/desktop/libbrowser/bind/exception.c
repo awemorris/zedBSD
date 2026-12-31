@@ -21,9 +21,10 @@
  * has the quota and the requested size too, or null when they are not
  * known.  new QuotaExceededError(message, options) makes one, and so does
  * the engine when it throws the name; new DOMException with that name makes
- * a plain DOMException.  DOMError, of retired APIs that pages still test
- * for, is a name and a message.  The interface objects of both are the
- * surface table's (bind/surface.c).
+ * a plain DOMException.  GPUPipelineError, WebGPU's, has the reason a
+ * pipeline was not made, "validation" or "internal".  DOMError, of retired
+ * APIs that pages still test for, is a name and a message.  The interface
+ * objects of all three are the surface table's (bind/surface.c).
  */
 
 #include "bind/internal.h"
@@ -36,7 +37,8 @@
 /*
  * The state of a DOMException: its name and message (strings) and its
  * code; for a QuotaExceededError (is_quota), the quota and the requested
- * size, each only when has_quota or has_requested says it is known.
+ * size, each only when has_quota or has_requested says it is known; for a
+ * GPUPipelineError (is_pipeline), whether its reason is "internal".
  */
 struct exception_state {
 	struct vm_cell cell;
@@ -48,6 +50,8 @@ struct exception_state {
 	int is_quota;
 	int has_quota;
 	int has_requested;
+	int is_pipeline;
+	int internal;
 	double quota;
 	double requested;
 };
@@ -361,6 +365,190 @@ bind_quota_exceeded_construct(
 
 	/* Succeeded: the exception is made. */
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Makes a GPUPipelineError from new GPUPipelineError(message, options),
+ * whose options name its reason.
+ */
+int
+bind_gpu_pipeline_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct exception_state *state;
+	struct vm_object *fallback;
+	struct vm_object *prototype;
+	struct vm_object *made;
+	struct vm_string *message;
+	struct vm_string *name;
+	struct vm_string *reason;
+	vm_value given;
+	vm_value options;
+	vm_value kept;
+	vm_value value;
+	int internal;
+	int matched;
+	int present;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	kept = VM_VALUE_UNDEFINED;
+	value = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &kept);
+	vm_pin_local(realm->heap, &value);
+
+	/* The message, empty when not given. */
+	given = js_argument(args, count, 0);
+	message = vm_atom_from_ascii(realm->heap, "");
+	if (message == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	if (given != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, given, &message);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+	kept = vm_value_cell(message);
+
+	/* The options, a dictionary whose reason is required. */
+	options = js_argument(args, count, 1);
+	if (options != VM_VALUE_UNDEFINED && options != VM_VALUE_NULL && !vm_value_is_object(options)) {
+		status = vm_throw_type_error(realm, "Failed to construct 'GPUPipelineError': The provided value is not of type 'GPUPipelineErrorInit'.");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	status = bind_get_option(realm, options, "reason", &present, &value);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (!present) {
+		status = vm_throw_type_error(realm, "Failed to construct 'GPUPipelineError': Failed to read the 'reason' property from 'GPUPipelineErrorInit': Required member is undefined.");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	status = bind_to_string(realm, value, &reason);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	internal = vm_string_equal_ascii(reason, "internal");
+	matched = internal || vm_string_equal_ascii(reason, "validation");
+	if (!matched) {
+		status = vm_throw_type_error(realm, "Failed to construct 'GPUPipelineError': The provided value is not a valid enum value of type GPUPipelineErrorReason.");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* The prototype, a class's that extends the interface or the interface's. */
+	window = bind_window_of(realm);
+	status = exception_surface_prototype(window, "GPUPipelineError", &fallback);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_construct_prototype(realm, realm->new_target, fallback, &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The exception, with its reason. */
+	name = vm_atom_from_ascii(realm->heap, "GPUPipelineError");
+	if (name == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	message = (struct vm_string *)vm_value_as_cell(kept);
+	status = exception_create(window, prototype, name, message, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	made = vm_object_of(*result);
+	state = (struct exception_state *)vm_value_as_cell(made->internal);
+	state->is_pipeline = 1;
+	state->internal = internal;
+
+	/* Succeeded: the exception is made. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Reports why a GPUPipelineError's pipeline was not made. */
+int
+bind_gpu_pipeline_reason(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct exception_state *state;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver must be a GPUPipelineError. */
+	state = exception_state_of(this_value);
+	if (state == NULL || !state->is_pipeline)
+		return bind_throw_illegal(realm);
+	status = bind_string(realm, state->internal ? "internal" : "validation", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the reason. */
+	return 0;
+}
+
+/*
+ * Makes the GPUPipelineError of a window that a promise of a pipeline is
+ * rejected with, its reason "internal" or "validation".  0, ENOMEM or
+ * VM_THROWN.
+ */
+int
+bind_gpu_pipeline_error(
+	struct bind_window *window,
+	int internal,
+	const char *message,
+	vm_value *value)
+{
+	struct exception_state *state;
+	struct vm_object *prototype;
+	struct vm_object *made;
+	struct vm_string *name;
+	struct vm_string *text;
+	struct vm_heap *heap;
+	vm_value kept;
+	vm_value parent;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	kept = VM_VALUE_UNDEFINED;
+	parent = VM_VALUE_UNDEFINED;
+	vm_pin_local(heap, &kept);
+	vm_pin_local(heap, &parent);
+
+	/* The strings and the prototype. */
+	text = vm_string_fixed_utf8(heap, message, strlen(message));
+	if (text == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	kept = vm_value_cell(text);
+	status = exception_surface_prototype(window, "GPUPipelineError", &prototype);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	parent = vm_value_cell(prototype);
+	name = vm_atom_from_ascii(heap, "GPUPipelineError");
+	if (name == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The exception, with its reason. */
+	status = exception_create(window, vm_object_of(parent), name, (struct vm_string *)vm_value_as_cell(kept), value);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	made = vm_object_of(*value);
+	state = (struct exception_state *)vm_value_as_cell(made->internal);
+	state->is_pipeline = 1;
+	state->internal = internal != 0;
+
+	/* Succeeded: the exception. */
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Reports a QuotaExceededError's quota, null when it is not known. */
@@ -794,6 +982,8 @@ exception_create(
 	state->is_quota = 0;
 	state->has_quota = 0;
 	state->has_requested = 0;
+	state->is_pipeline = 0;
+	state->internal = 0;
 
 	/* The object with the prototype. */
 	object = vm_object_create(window->realm->heap, prototype);

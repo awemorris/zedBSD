@@ -22,6 +22,7 @@
 
 #include "bind/internal.h"
 #include "bind/surface.h"
+#include "bind/webgpu.h"
 
 #include <errno.h>
 #include <math.h>
@@ -517,6 +518,57 @@ bind_surface_webgl_event(
 	status = bind_string(window->realm, message, &text);
 	if (status == 0)
 		status = surface_event_put(window, *event, "statusMessage", text);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the event is made. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * Makes a trusted GPUUncapturedErrorEvent of a window, uncapturederror, with
+ * its GPUError.  It does not bubble, and a listener may cancel it.  The caller
+ * keeps the slot of *value the event is put in alive (pinned), and the error;
+ * *event is the event's state, good while the value is.  Nothing is
+ * dispatched.
+ */
+int
+bind_surface_gpu_event(
+	struct bind_window *window,
+	vm_value error,
+	vm_value *value,
+	struct bind_event **event)
+{
+	struct vm_string *atom;
+	struct vm_heap *heap;
+	vm_value kept;
+	uint32_t number;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot the error, read after calls that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	kept = error;
+	vm_pin_argument(heap, &kept);
+
+	/* The interface the event is of, and its type. */
+	status = bind_surface_number("GPUUncapturedErrorEvent", &number);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, "uncapturederror");
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The Event the binding makes, then of the table's interface. */
+	status = bind_event_create(window, BIND_EVENT, atom, value, event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	(*event)->trusted = 1;
+	(*event)->cancelable = 1;
+	status = bind_surface_event_attach(window, number, *value, *event);
+	if (status == 0)
+		status = surface_event_put(window, *event, "error", kept);
 	if (status != 0)
 		return vm_pin_return(heap, mark, status);
 
@@ -1137,10 +1189,10 @@ surface_event_init_entry(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		if (!present) {
-			/* A TaskPriority, promise, AudioBuffer or double member of an init is a required one (the generator takes a
-			 * double of an event only when its member is required). */
+			/* A TaskPriority, promise, AudioBuffer, GPUError or double member of an init is a required one (the
+			 * generator takes a double of an event only when its member is required). */
 			if (next->idl == SURFACE_IDL_TASK_PRIORITY || next->idl == SURFACE_IDL_PROMISE || next->idl == SURFACE_IDL_AUDIO_BUFFER ||
-			    next->idl == SURFACE_IDL_DOUBLE) {
+			    next->idl == SURFACE_IDL_GPU_ERROR || next->idl == SURFACE_IDL_DOUBLE) {
 				snprintf(text, sizeof(text), "Failed to construct '%s': Failed to read the '%s' property from '%sInit': Required member is undefined.",
 				    entry->name, next->name, entry->name);
 				status = vm_throw_type_error(realm, text);
@@ -1223,6 +1275,14 @@ surface_event_convert(
 		flag = surface_event_audio_buffer(given);
 		if (!flag) {
 			status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'AudioBuffer'.");
+			return status;
+		}
+		*value = given;
+		break;
+	case SURFACE_IDL_GPU_ERROR:
+		flag = bind_webgpu_is_error(given);
+		if (!flag) {
+			status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'GPUError'.");
 			return status;
 		}
 		*value = given;
@@ -1393,6 +1453,7 @@ surface_event_default(
 		*value = VM_VALUE_UNDEFINED;
 		break;
 	case SURFACE_IDL_AUDIO_BUFFER:
+	case SURFACE_IDL_GPU_ERROR:
 		*value = VM_VALUE_NULL;
 		break;
 	default:
