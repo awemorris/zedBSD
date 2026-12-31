@@ -386,7 +386,8 @@ change_write(
 			if (first + index < change->unit_count)
 				change->units[first + index].length = 0;
 		}
-		change->server_size = CHANGE_UNKNOWN;
+		if (change->size_high < offset + length)
+			change->size_high = offset + length;
 		return error;
 	}
 
@@ -395,8 +396,10 @@ change_write(
 		if (first + index < change->unit_count)
 			change->units[first + index] = batch[index];
 	}
-	if (change->server_size != CHANGE_UNKNOWN && offset + length > change->server_size)
-		change->server_size = offset + length;
+	if (change->size_low < offset + length)
+		change->size_low = offset + length;
+	if (change->size_high < offset + length)
+		change->size_high = offset + length;
 
 	/* Succeeded: the run is on the server. */
 	return 0;
