@@ -381,6 +381,8 @@ msg	Checking...	確認しています...
 msg	Caps Lock is on.	Caps Lock がオンです。
 # userland/desktop/wayland/greeter.c:1866
 msg	Use your password	パスワードを使う
+# userland/desktop/wayland/greeter.c:1927
+msg	Use your recovery code	復旧コードを使う
 # userland/desktop/wayland/greeter.c:1868
 msg	Use your PIN	PIN を使う
 # userland/desktop/wayland/greeter.c:1870

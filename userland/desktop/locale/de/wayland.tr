@@ -381,6 +381,8 @@ msg	Checking...	Überprüfung...
 msg	Caps Lock is on.	Die Feststelltaste ist aktiviert.
 # userland/desktop/wayland/greeter.c:1866
 msg	Use your password	Passwort verwenden
+# userland/desktop/wayland/greeter.c:1927
+msg	Use your recovery code	Notfallcode verwenden
 # userland/desktop/wayland/greeter.c:1868
 msg	Use your PIN	PIN verwenden
 # userland/desktop/wayland/greeter.c:1870

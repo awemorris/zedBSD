@@ -381,6 +381,8 @@ msg	Checking...	正在检查...
 msg	Caps Lock is on.	大写锁定已开启。
 # userland/desktop/wayland/greeter.c:1866
 msg	Use your password	使用密码
+# userland/desktop/wayland/greeter.c:1927
+msg	Use your recovery code	使用恢复代码
 # userland/desktop/wayland/greeter.c:1868
 msg	Use your PIN	使用 PIN
 # userland/desktop/wayland/greeter.c:1870

@@ -381,6 +381,8 @@ msg	Checking...	Vérification...
 msg	Caps Lock is on.	Verr. Maj. est activé.
 # userland/desktop/wayland/greeter.c:1866
 msg	Use your password	Utiliser votre mot de passe
+# userland/desktop/wayland/greeter.c:1927
+msg	Use your recovery code	Utiliser votre code de secours
 # userland/desktop/wayland/greeter.c:1868
 msg	Use your PIN	Utiliser votre code PIN
 # userland/desktop/wayland/greeter.c:1870
