@@ -259,6 +259,7 @@ wasm_read_type(
 	case WASM_TYPE_F64:
 	case WASM_TYPE_FUNCREF:
 	case WASM_TYPE_EXTERNREF:
+	case WASM_TYPE_EXNREF:
 		break;
 	default:
 		status = wasm_reader_fail(reader, start, "unknown value type 0x%02x", (unsigned)byte);
@@ -268,6 +269,25 @@ wasm_read_type(
 	*type = byte;
 
 	/* Succeeded: the type is read. */
+	return 0;
+}
+
+/*
+ * Tells whether a type is one of references: funcref, externref or exnref.
+ */
+int
+wasm_type_is_reference(
+	uint8_t type)
+{
+	/* A function's reference, any value's or an exception's. */
+	if (type == WASM_TYPE_FUNCREF)
+		return 1;
+	if (type == WASM_TYPE_EXTERNREF)
+		return 1;
+	if (type == WASM_TYPE_EXNREF)
+		return 1;
+
+	/* It is a number's type. */
 	return 0;
 }
 

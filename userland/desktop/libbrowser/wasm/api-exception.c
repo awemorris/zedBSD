@@ -18,6 +18,7 @@
 #include "vm/core.h"
 #include "js/builtin.h"
 #include "wasm/api.h"
+#include "wasm/reader.h"
 #include "wasm/store.h"
 #include "userland/desktop/portable.h"
 
@@ -51,7 +52,6 @@ static int exception_options(struct vm_realm *realm, const vm_value *args, unsig
 static int exception_make(struct vm_realm *realm, const vm_value *tag, const vm_value *prototype, const struct wasm_function_type *type,
     const vm_value *held, const uint64_t *numbers, vm_value *result);
 static int exception_trace(struct vm_realm *realm, const vm_value *object);
-static int exception_is_reference(uint8_t type);
 static int exception_refused(struct vm_realm *realm, const char *who, int kind, const char *text);
 
 /* The class of the body that keeps the references read: it visits them and frees their array. */
@@ -366,7 +366,7 @@ exception_get_arg(
 	numbers = 0U;
 	references = 0U;
 	for (before = 0U; before < index; before++) {
-		is_reference = exception_is_reference(type.types[before]);
+		is_reference = wasm_type_is_reference(type.types[before]);
 		if (is_reference)
 			references++;
 		else if (type.types[before] == WASM_TYPE_V128)
@@ -377,7 +377,7 @@ exception_get_arg(
 
 	/* The bits or the reference, as the type says. */
 	bits = 0U;
-	is_reference = exception_is_reference(wanted);
+	is_reference = wasm_type_is_reference(wanted);
 	if (is_reference)
 		reference = wasm_exception_references(exception)[references];
 	else
@@ -571,7 +571,7 @@ exception_read(
 			return vm_pin_return(realm->heap, mark, status);
 
 		/* Where the value is kept. */
-		is_reference = exception_is_reference(wanted);
+		is_reference = wasm_type_is_reference(wanted);
 		if (is_reference)
 			vm_native_write(realm->heap, &body->native, &body->values[index], reference);
 		else
@@ -657,7 +657,7 @@ exception_make(
 	number_place = 0U;
 	reference_place = 0U;
 	for (index = 0U; index < type->parameters; index++) {
-		is_reference = exception_is_reference(type->types[index]);
+		is_reference = wasm_type_is_reference(type->types[index]);
 		if (is_reference) {
 			vm_native_write(realm->heap, &exception->native, &references[reference_place], body->values[index]);
 			reference_place++;
@@ -706,14 +706,6 @@ exception_trace(
 
 	/* Succeeded: the exception tells where it was made. */
 	return vm_pin_return(realm->heap, mark, 0);
-}
-
-/* Whether a parameter of a type is kept as a reference. */
-static int
-exception_is_reference(
-	uint8_t type)
-{
-	return type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXTERNREF || type == WASM_TYPE_EXNREF;
 }
 
 /* Throws the error of a kind with a member's heading and a text; VM_THROWN or an errno value. */
