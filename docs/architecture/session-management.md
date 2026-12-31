@@ -149,6 +149,10 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      reaps it; one that has not ended after 10 seconds is sent `SIGTERM`, and
      3 seconds later `SIGKILL`. A session that ends first, and `sessiond` when it
      stops, wait for it.
+   - A lock asked for on the login screen after `OK` (Super+L, the lid, a sleep)
+     is sent by the greeter as `LOCKED`. `sessiond` then writes `LOCK` to the
+     session before `GO`, so the session's first picture is its lock screen. A
+     session that has not said `READY` is told as well.
    - If the session fails to report readiness within 60 seconds, `sessiond` considers
      the startup failed and triggers fallback recovery.
 4. **Online Synchronization Daemons**:

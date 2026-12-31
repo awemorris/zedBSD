@@ -9,7 +9,8 @@
  * The host check of sessiond's hand-over of the display from the greeter to
  * a session (userland/desktop/sessiond/session.c, greeter.c, seat.c and the
  * line reading of main.c): the seat's requests answered while sessiond
- * waits, and the greeter left to end by itself and reaped later.
+ * waits, the greeter left to end by itself and reaped later, and a lock the
+ * greeter asked for passed on to the session before GO.
  *
  * The greeter and the session are children of this test on socket pairs.
  * kill and waitpid are replaced for the sources under test: session.c ends a
@@ -738,6 +739,103 @@ scenario_twice(
 }
 #endif
 
+/*
+ * The hand-over after a greeter that says LOCKED as play tells (or not at
+ * all), to a session that says READY (or closes its sending side first).
+ * The session is to hear wanted, the lines in order, and no more.
+ */
+static void
+lock_hand_over(
+	const struct greeter_play *play,
+	int ready,
+	const char *wanted_first,
+	const char *wanted_second,
+	int locked,
+	const char *name)
+{
+	struct sessiond daemon;
+	char line[128];
+	char what[160];
+	int mine;
+	int theirs;
+	int report;
+	int seat;
+
+	daemon_start(&daemon);
+	seat = seat_session();
+	control_pair(&mine, &theirs);
+	(void)greeter_play_start(&daemon, play, seat, &report);
+	if (ready) {
+		say(theirs, "READY\n");
+	} else {
+		(void)shutdown(theirs, SHUT_WR);
+	}
+	(void)snprintf(what, sizeof(what), "%s: the hand-over's answer", name);
+	check(session_handoff(&daemon, mine) == ready, what);
+	line[0] = '\0';
+	(void)heard_line(theirs, line, sizeof(line), 1000);
+	(void)snprintf(what, sizeof(what), "%s: the session hears %s first", name, wanted_first);
+	check(strcmp(line, wanted_first) == 0, what);
+	line[0] = '\0';
+	(void)heard_line(theirs, line, sizeof(line), 500);
+	(void)snprintf(what, sizeof(what), "%s: then %s", name, wanted_second[0] != '\0' ? wanted_second : "nothing");
+	check(strcmp(line, wanted_second) == 0, what);
+	(void)snprintf(what, sizeof(what), "%s: the session is kept as locked=%d", name, locked);
+	check(daemon.session_locked == locked, what);
+#if TEST_HAS_LEFT
+	sessiond_greeter_left_finish(&daemon);
+#else
+	sessiond_greeter_finish(&daemon);
+#endif
+}
+
+/* A LOCKED said after the shutdown, just before RELEASED, reaches the session before GO. */
+static void
+scenario_lock(
+	void)
+{
+	struct greeter_play play;
+
+	memset(&play, 0, sizeof(play));
+	play.locked_late = 1;
+	lock_hand_over(&play, 1, "LOCK", "GO", 1, "LOCKED before RELEASED");
+}
+
+/* A LOCKED said while the session was still starting waits in the socket and reaches it the same. */
+static void
+scenario_lock_early(
+	void)
+{
+	struct greeter_play play;
+
+	memset(&play, 0, sizeof(play));
+	play.locked_early = 1;
+	lock_hand_over(&play, 1, "LOCK", "GO", 1, "LOCKED sent early");
+}
+
+/* Without LOCKED there is no LOCK. */
+static void
+scenario_no_lock(
+	void)
+{
+	struct greeter_play play;
+
+	memset(&play, 0, sizeof(play));
+	lock_hand_over(&play, 1, "GO", "", 0, "no LOCKED");
+}
+
+/* A session that did not say READY is told LOCK all the same, and no GO. */
+static void
+scenario_lock_not_ready(
+	void)
+{
+	struct greeter_play play;
+
+	memset(&play, 0, sizeof(play));
+	play.locked_late = 1;
+	lock_hand_over(&play, 0, "LOCK", "", 1, "no READY");
+}
+
 /* The wait for a greeter's READY at a Log Out answers nothing on the seat (as before). */
 static void
 scenario_prepare(
@@ -806,6 +904,10 @@ main(void)
 	run(scenario_stuck, "stuck");
 	run(scenario_twice, "twice");
 #endif
+	run(scenario_lock, "lock");
+	run(scenario_lock_early, "lock-early");
+	run(scenario_no_lock, "no-lock");
+	run(scenario_lock_not_ready, "lock-not-ready");
 	run(scenario_prepare, "prepare");
 	printf("sessiond hand-over host test: %u scenarios failed\n", failures);
 	return failures != 0U;

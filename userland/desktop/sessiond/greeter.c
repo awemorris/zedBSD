@@ -22,6 +22,9 @@
  *   POWER suspend          sleeps it (sleep.c): SLEPT woke=…,
  *                          NOSLEEP …, ERROR busy or ERROR when it is done
  *   POWER cancel           stops a sleep before the kernel is asked; no answer
+ *   LOCKED                 after OK: the person asks for the session to start
+ *                          locked (Super+L, the lid); no answer
+ *                          (sessiond_greeter_release)
  *   ADMIN ...              refused: the login screen runs no admin action
  *                          (admin.c)
  *
@@ -353,6 +356,15 @@ sessiond_greeter_release(
 		got = sessiond_read_line_serving(daemon->greeter_socket, line, sizeof(line), GREETER_RELEASE_MS);
 		if (got <= 0)
 			break;
+
+		/* The person asked for the session to start locked, on the screen that is going. */
+		match = strcmp(line, "LOCKED");
+		if (match == 0) {
+			daemon->session_locked = 1;
+			sessiond_log("SESSIOND HANDOFF greeter lock");
+		}
+
+		/* The display is free. */
 		match = strcmp(line, "RELEASED");
 		if (match == 0)
 			released = 1;

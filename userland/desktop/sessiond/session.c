@@ -40,7 +40,9 @@
  * on the screen while the session starts; the compositor says READY when it
  * is about to take the display, sessiond then has the greeter give it back
  * and answers GO.  A session that never says READY (another script) has the
- * greeter ended after SESSION_READY_SECONDS.  The session's requests on the
+ * greeter ended after SESSION_READY_SECONDS.  Before GO, sessiond writes
+ * LOCK when the session is to start locked (asked for on the login screen,
+ * or kept from the session that crashed).  The session's requests on the
  * socket, one line each:
  *
  *   LOCKED, UNLOCKED the lock screen shows, or has gone; no answer.  A
@@ -464,7 +466,8 @@ sessiond_session_run(
  * compositors' requests for the input devices are answered while it waits,
  * so that the session reads its devices while the greeter still reads its
  * own, and the greeter's end is not waited for (the session's loop reaps
- * it).  Returns 1 when the session said READY.
+ * it).  A session to start locked hears LOCK before GO.  Returns 1 when the
+ * session said READY.
  */
 static int
 session_handoff(
@@ -501,6 +504,17 @@ session_handoff(
 	waited = sessiond_milliseconds() - started;
 	sessiond_log("SESSIOND HANDOFF session ready=%d waited_ms=%lld", ready, waited);
 	sessiond_greeter_release(daemon);
+
+	/*
+	 * A lock asked for on the login screen, or kept from the session that
+	 * crashed: the session hears of it before it may take the display, so
+	 * that its first picture is the lock screen.  A session that has not
+	 * said READY hears it too, and locks when it does take the display.
+	 */
+	if (daemon->session_locked) {
+		count = write(control, "LOCK\n", 5U);
+		sessiond_log("SESSIOND HANDOFF lock written=%ld", (long)count);
+	}
 
 	/* The session may take the display. */
 	if (ready) {
