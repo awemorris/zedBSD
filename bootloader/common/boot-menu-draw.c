@@ -8,7 +8,7 @@
 /*
  * Drawing the whole screen of the loader menu into a picture in memory.
  *
- * The screen is a panel in the middle of a black picture.  From its top: the
+ * The screen is a panel in the middle of a white picture.  From its top: the
  * title, the line under it, the rows (or the command line), the warning, the
  * settings line, the note and the guide to the keys.  The rows take what the
  * others leave.  When that is too little for four rows, the settings line
@@ -23,24 +23,24 @@
 #include "bootloader/common/boot-menu-draw.h"
 
 /* The colours of the screen. */
-#define COLOR_GROUND		0x000000U
-#define COLOR_INK		0xedf1f6U
-#define COLOR_SOFT		0x98a4b5U
-#define COLOR_WARNING		0xffd591U
-#define COLOR_WARNING_GROUND	0x33260fU
-#define COLOR_LINE_GROUND	0x161b23U
-#define COLOR_RULE		0x2b323dU
-#define COLOR_CURSOR		0x7fb2eaU
+#define COLOR_GROUND		0xffffffU
+#define COLOR_INK		0x1f2835U
+#define COLOR_SOFT		0x5d6a80U
+#define COLOR_WARNING		0x7a4b00U
+#define COLOR_WARNING_GROUND	0xfff2d4U
+#define COLOR_LINE_GROUND	0xeef1f5U
+#define COLOR_RULE		0xd3d9e1U
+#define COLOR_CURSOR		0x2f6fb7U
 
 /* The colours of a row: selected, unusable, and both. */
 #define COLOR_SELECTED_GROUND	0x2f6fb7U
 #define COLOR_SELECTED_NAME	0xffffffU
 #define COLOR_SELECTED_DETAIL	0xe3eefbU
-#define COLOR_OFF_NAME		0x6b6c6fU
-#define COLOR_OFF_DETAIL	0x444a51U
-#define COLOR_BOTH_GROUND	0x153252U
-#define COLOR_BOTH_NAME		0x737373U
-#define COLOR_BOTH_DETAIL	0x666b71U
+#define COLOR_OFF_NAME		0x868c95U
+#define COLOR_OFF_DETAIL	0x8f96a1U
+#define COLOR_BOTH_GROUND	0xd3e1f1U
+#define COLOR_BOTH_NAME		0x5b6778U
+#define COLOR_BOTH_DETAIL	0x6f7a89U
 
 /* The smallest size of any text. */
 #define TEXT_SMALLEST		16

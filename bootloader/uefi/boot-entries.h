@@ -11,7 +11,8 @@
  * the entry the firmware starts once at the next start.
  *
  * The variables BootCurrent, BootOrder and Boot#### are only read.  BootNext
- * is the only variable written, and only by zbl_uefi_entry_next_set().
+ * is the only variable written, and only by zbl_uefi_entry_next_set() and
+ * zbl_uefi_entry_next_clear().
  */
 
 #ifndef KERN_BOOTLOADER_UEFI_BOOT_ENTRIES_H
@@ -49,5 +50,8 @@ void zbl_uefi_entries_find(EFI_SYSTEM_TABLE *system, EFI_HANDLE image, struct zb
 
 /* Names the entry the firmware is to start once at the next start. */
 EFI_STATUS zbl_uefi_entry_next_set(EFI_SYSTEM_TABLE *system, uint16_t number);
+
+/* Takes back the entry named for the next start; a firmware that refuses is not told of. */
+void zbl_uefi_entry_next_clear(EFI_SYSTEM_TABLE *system);
 
 #endif

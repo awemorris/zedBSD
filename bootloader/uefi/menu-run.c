@@ -342,6 +342,9 @@ other_start(
 	used = words_add(words, used, sizeof(words), other->name);
 	(void)words_add(words, used, sizeof(words), TEXT_TO_OTHER_END);
 	machine_reset(run, pictures, ZBL_UEFI_RESET_RESTART, words);
+
+	/* The restart did not happen; a later one must not start the other system. */
+	zbl_uefi_entry_next_clear(run->system);
 }
 
 /* Appends a text to words, cut to their room; returns the words' new length. */
