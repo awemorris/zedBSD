@@ -3,7 +3,9 @@
 # page's own at the time a script sets, the animations of all five pseudo-elements, and that a view transition's name makes a stacking
 # context and flattens preserve-3d; that the pictures are where the viewport is on a scrolled page and hold the frames' documents, and that
 # no animation frame runs while the update callback does; that the pseudo-elements' @keyframes run as a page's own (every property, their
-# events, their order, a paused one holding the transition open, none left after it) and that their events wait with the rendering.
+# events, their order, a paused one holding the transition open, none left after it) and that their events wait with the rendering; that a
+# box split into columns ends the transition, and that what it captured is not hit where it stands while its pictures are; that a blurred
+# inline box in a captured box is blurred in its picture.
 # Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -28,6 +30,16 @@ html::view-transition-new(*) { animation: unset; opacity: 0; } html::view-transi
 NAMED = ''':root { view-transition-name: unset; } #a { position: absolute; left: 0; top: 0; width: 100px; height: 100px; background: #00f; view-transition-name: a; }
 html::view-transition-old(*), html::view-transition-new(*) { animation: unset; } '''
 ORDER = '::view-transition,::view-transition-group(a),::view-transition-image-pair(a),::view-transition-old(a),::view-transition-new(a)'
+# What is hit while a transition keeps a box's old picture to its right: under the box nothing of it, on the picture the root, and beside it the
+# element there.
+HITS = '''html::view-transition { pointer-events: none; } html::view-transition-group(*) { pointer-events: auto; }
+html::view-transition-group(a) { animation-delay: 300s; } html::view-transition-new(a) { display: none; } html::view-transition-old(a) { animation: unset; opacity: 1; }
+#a { position: relative; width: 100px; height: 100px; background: #ff0; view-transition-name: a; } #a.before { left: 200px; } #b { width: 100px; height: 50px; }'''
+HIT_BODY = '<div id=a class=before></div><div id=b></div>'
+HIT_CHANGE = 'document.getElementById("a").className = "";'
+HIT_READY = '''const at = (x, y) => { let e = document.elementFromPoint(x, y); return e.id || e.tagName; };
+requestAnimationFrame(() => console.log("hit " + at(20, 20) + " " + at(220, 20) + " " + at(20, 120) + " " +
+document.elementsFromPoint(20, 20).map(e => e.id || e.tagName).join()));'''
 # The page's name, its style, its body, what the change does, what is done at ready, the pixels looked at, and the lines of the console.
 CASES = [
     ('gradient', HOLD + 'html { overflow: hidden; background: #ffc0cb; } div { width: 400px; height: 400px; background: linear-gradient(45deg, transparent 75%, #000 75%) 0 0 / 200px 200px; }',
@@ -71,6 +83,14 @@ div div { background: #0f0; transform: translateZ(-500px); view-transition-name:
     ('blocked', '@keyframes s { from { opacity: 0; } }', '''<div id=a></div><script>let held = 1; onload = () => requestAnimationFrame(() => {
 document.startViewTransition(() => new Promise(r => setTimeout(() => { held = 0; r(); }, 150))); a.style.animation = "s 0.01s";
 a.onanimationend = () => console.log("end held " + held); });</script>''', None, '', [], 'end held 0'),
+    ('fragment', HOLD + '#c { width: 500px; height: 500px; } #a { width: 200px; height: 200px; background: #00f; view-transition-name: a; } #s { height: 950px; }',
+     '<div id=c><div id=s></div><div id=a></div></div>', '',
+     'requestAnimationFrame(() => document.getElementById("c").style.columns = 2); t.finished.then(() => console.log("finished " + document.documentElement.getAnimations({ subtree: true }).length));',
+     [], 'finished 0'),
+    ('hit', HITS + ':root { view-transition-name: none; }', HIT_BODY, HIT_CHANGE, HIT_READY, [], 'hit BODY HTML b BODY,HTML'),
+    ('hit-root', 'html::view-transition, html::view-transition-group(*) { pointer-events: none; } html::view-transition-group(*) { animation-duration: 300s; }'
+     + 'body { margin: 0; } div { width: 100px; height: 100px; }', '<div id=a></div>', '',
+     'console.log("at " + document.elementFromPoint(20, 20).tagName);', [], 'at HTML'),
 ]
 failed = 0
 for case, style, body, change, ready, points, line in CASES:
@@ -79,7 +99,9 @@ for case, style, body, change, ready, points, line in CASES:
         out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s</style></head><body>%s%s</body></html>'
                   % (style, body, '' if change is None else START % (change, ready)))
     picture = os.path.join(work, case + '.ppm')
-    ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture, page],
+    # The tree follows its boxes as the view draws it; a view of its own threads draws every frame.
+    options = ['--threads'] if case == 'fragment' else []
+    ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture] + options + [page],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
     lines = line if isinstance(line, list) else [line]
     if ran.returncode != 0 or any(want not in ran.stdout for want in lines):
@@ -94,6 +116,29 @@ for case, style, body, change, ready, points, line in CASES:
         if max(abs(a - b) for a, b in zip(got, bytes.fromhex(want))) > 2:
             failed = 1
             print('FAIL %s at %d,%d: %s, not %s' % (case, x, y, got.hex(), want))
+# A positioned inline box's blur inside a captured box is in its picture: held, it looks as the page without a transition does.
+BLURRED = '''#a { width: 100px; height: 100px; background: #808080; overflow-clip-margin: 40px; contain: paint; view-transition-name: a; }
+#c { position: relative; left: 100px; top: 100px; color: #90ee90; background: #006400; filter: blur(30px); }'''
+pictures = []
+for case, script in (('blur-still', ''), ('blur', START % ('document.getElementById("a").remove();', ''))):
+    page = os.path.join(work, case + '.html')
+    with open(page, 'w') as out:
+        out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s %s</style></head><body><div id=a><span id=c>INLINE</span></div>%s</body></html>'
+                  % (HOLD, BLURRED, script))
+    picture = os.path.join(work, case + '.ppm')
+    ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture, page],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
+    if ran.returncode != 0:
+        failed = 1
+        print('FAIL %s: status %d, %r' % (case, ran.returncode, ran.stdout[-300:]))
+        continue
+    with open(picture, 'rb') as data:
+        pictures.append(data.read()[-800 * 600 * 3:])
+if len(pictures) == 2:
+    differ = sum(1 for a, b in zip(*pictures) if abs(a - b) > 2)
+    if differ:
+        failed = 1
+        print('FAIL blur: %d values differ from the still page' % differ)
 sys.exit(failed)
 PY
 then

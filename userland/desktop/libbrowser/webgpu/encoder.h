@@ -36,6 +36,7 @@
 
 struct webgpu_compute_pipeline;
 struct webgpu_group;
+struct webgpu_pass_record;
 
 /* Where an encoder, a pass or a bundle encoder is in its life. */
 enum webgpu_recorder_state {
@@ -64,7 +65,15 @@ enum webgpu_step_kind {
 	WEBGPU_STEP_COPY_TEXTURE_BUFFER,
 	WEBGPU_STEP_COPY_TEXTURE,
 	WEBGPU_STEP_RESOLVE_QUERIES,
-	WEBGPU_STEP_DISPATCH
+	WEBGPU_STEP_DISPATCH,
+	WEBGPU_STEP_BEGIN_RENDER,
+	WEBGPU_STEP_END_RENDER,
+	WEBGPU_STEP_SET_VIEWPORT,
+	WEBGPU_STEP_SET_SCISSOR,
+	WEBGPU_STEP_SET_BLEND_CONSTANT,
+	WEBGPU_STEP_SET_STENCIL_REFERENCE,
+	WEBGPU_STEP_BEGIN_OCCLUSION,
+	WEBGPU_STEP_END_OCCLUSION
 };
 
 /*
@@ -106,6 +115,20 @@ struct webgpu_step {
 			struct webgpu_buffer *indirect;
 			uint64_t offset;		/* of the counts in indirect */
 		} dispatch;
+		struct {
+			struct webgpu_pass_record *record;	/* of render-pass.h; the list frees it and its scope */
+		} begin_render;
+		struct {
+			float x, y, width, height, min_depth, max_depth;
+		} viewport;
+		struct {
+			uint32_t x, y, width, height;
+		} scissor;
+		struct {
+			double color[4];
+		} blend;
+		uint32_t reference;		/* of the stencil */
+		uint32_t query;			/* the occlusion query that begins or ends */
 	} u;
 };
 
@@ -146,6 +169,7 @@ void webgpu_recorder_marker(struct webgpu_recorder *recorder);
 
 /* A list of commands (encoder.c). */
 void webgpu_steps_init(struct webgpu_steps *steps, uint64_t id);
+void webgpu_pass_record_free(struct webgpu_pass_record *record);
 void webgpu_steps_release(struct webgpu_steps *steps);
 int webgpu_steps_use(struct webgpu_steps *steps, struct webgpu_object *object);
 int webgpu_steps_add(struct webgpu_steps *steps, const struct webgpu_step *step);

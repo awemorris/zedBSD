@@ -218,6 +218,7 @@ struct zegl_surface {
 	 */
 	VkCommandPool pool;
 	VkCommandBuffer commands[ZEGL_SLOTS];
+	VkCommandBuffer preludes[ZEGL_SLOTS];
 	VkFence fences[ZEGL_SLOTS];
 	int pending[ZEGL_SLOTS];
 	VkSemaphore acquires[ZEGL_SLOTS];
@@ -242,6 +243,14 @@ struct zegl_surface {
 
 	/* Nonzero when commands were recorded since the frame's last submission. */
 	int recorded;
+
+	/*
+	 * Whether the slot's prelude records for the frame, and whether the
+	 * recording (the prelude or the frame's own buffer) holds copies into
+	 * textures that are not submitted yet (libGLESv2 sets it).
+	 */
+	int prelude;
+	int copies;
 
 	/* The swap interval (eglSwapInterval), and how many frames were presented. */
 	EGLint interval;
@@ -306,6 +315,14 @@ struct zegl_gles {
 
 	/* Called before the draw surface's frame is submitted by eglSwapBuffers, and by eglMakeCurrent for the context current so far; NULL until libGLESv2 sets it. */
 	void (*frame_closing)(struct zegl_context *context);
+
+	/*
+	 * Called by eglMakeCurrent, after frame_closing, when the context or
+	 * its draw surface is left (changes_surface nonzero when the draw
+	 * surface is), so that what was recorded stays ahead of what the next
+	 * one records; NULL until libGLESv2 sets it.
+	 */
+	void (*surface_leaving)(struct zegl_context *context, int changes_surface);
 };
 
 /*
@@ -342,6 +359,13 @@ EGLint zegl_frame_begin(struct zegl_surface *surface);
 void zegl_frame_pass(struct zegl_surface *surface, const VkClearValue *clear);
 void zegl_frame_leave_pass(struct zegl_surface *surface);
 EGLint zegl_frame_flush(struct zegl_surface *surface);
+
+/*
+ * The command buffer that runs before everything the open frame records,
+ * begun at its first use in a slot; VK_NULL_HANDLE without an open frame
+ * (vulkan.c).  What is recorded into it is submitted with the frame.
+ */
+VkCommandBuffer zegl_frame_prelude(struct zegl_surface *surface);
 
 /* Submits the recording of an unwaited surface without waiting and leaves the frame open in the other slot (vulkan.c). */
 EGLint zegl_frame_submit(struct zegl_surface *surface);

@@ -8,8 +8,8 @@
 # XML registries.
 #
 # Requires:
-#   VULKAN_REGISTRY_DIR  directory containing vk-1.3.269.xml, vk-1.4.309.xml
-#                        and video-1.4.309.xml
+#   VULKAN_REGISTRY_DIR  directory containing vk-1.3.269.xml, vk-1.4.309.xml,
+#                        video-1.4.309.xml, vk-1.4.317.xml and video-1.4.317.xml
 #   VULKAN_BASELINE      directory containing the baseline include/libc/vulkan
 #                        headers (or a git-archive tree containing
 #                        include/libc/vulkan/)
@@ -23,7 +23,7 @@ if [ -z "${VULKAN_REGISTRY_DIR:-}" ] || [ ! -d "${VULKAN_REGISTRY_DIR}" ]; then
 	exit 2
 fi
 
-for f in vk-1.3.269.xml vk-1.4.309.xml video-1.4.309.xml; do
+for f in vk-1.3.269.xml vk-1.4.309.xml video-1.4.309.xml vk-1.4.317.xml video-1.4.317.xml; do
 	if [ ! -f "${VULKAN_REGISTRY_DIR}/${f}" ]; then
 		echo "vulkan-registry-host-test: 未実施 (missing ${VULKAN_REGISTRY_DIR}/${f})" >&2
 		exit 2

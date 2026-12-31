@@ -1740,6 +1740,21 @@ int bind_origin_owns_response(const struct bind_origin *origin, const char *url,
 const struct bind_origin *bind_window_origin(const struct bind_window *window);
 /* Gives a window's document its origin (before its first script runs). */
 void bind_window_set_origin(struct bind_window *window, const struct bind_origin *origin);
+
+/* How a document with a fragment directive was loaded (text-target.c). */
+struct bind_text_arrival {
+	const char *directive;		/* NULL: none */
+	const char *initiator;		/* the origin of the document that started it, NULL for the program */
+	int user;			/* a user's activation, or the program, stands behind it */
+	int program;			/* the program's own (its address field, a bookmark) */
+	int history;			/* a traversal or a reload */
+	int alone;			/* no other window can reach this one */
+	int scrollable_type;		/* text/html or text/plain */
+};
+/* Gives the window the directive its document was loaded with, before any script of it runs.  Returns 0 or ENOMEM. */
+int bind_window_set_text_arrival(struct bind_window *window, const struct bind_text_arrival *arrival);
+/* Tells whether that directive may scroll the document to what it names. */
+int bind_text_target_allowed(const struct bind_window *window, const struct bind_text_arrival *arrival);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
 
@@ -1935,6 +1950,8 @@ void bind_window_start_background(struct bind_window *window);
 void bind_window_reveal_hold(struct bind_window *window);
 void bind_window_reveal_show(struct bind_window *window);
 void bind_window_reveal_arm(struct bind_window *window);
+/* Nonzero broken: a shown view transition cannot go on and is skipped once the next rendering update is done; 0: it has ended (timer.c). */
+void bind_window_view_transition_break(struct bind_window *window, int broken);
 /* Fires pageswap at a window about to be left for next's document (session.c). */
 int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
 int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
