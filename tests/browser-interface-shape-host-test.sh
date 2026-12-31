@@ -3,7 +3,10 @@
 # static method or a function of the window) cannot be constructed and has no
 # prototype property, an interface object's prototype is read-only, an
 # interface object inherits from the interface it extends as its prototype does,
-# and the members of Location are the location object's own.
+# the members of Location are the location object's own, and no interface object
+# or prototype has a member whose name starts with _ (a name inside the browser).
+# It also counts the own keys that Web IDL does not give the instances a script
+# can make (the line "OWN n"): a key that is not in the list below is a failure.
 # Last line: browser-interface-shape-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-interface-shape-host-test.sh [WORK_DIR]
 # Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib
@@ -21,10 +24,16 @@ cat > "$work/test.html" <<'HTML'
 <!DOCTYPE html><meta charset="utf-8"><title>shape</title>
 <script>
 var OWN = Object.prototype.hasOwnProperty, operations = 0, interfaces = 0, page = {}, constructed;
-// webkitURL is another name of the URL interface; the other is a name of the prelude's own, which still has the old shape.
-var KNOWN = /^(window\.webkitURL|Animation\.prototype\._finish) /;
-['OWN', 'operations', 'interfaces', 'page', 'KNOWN', 'constructed', 'kept', 'weak', 'check', 'members'].forEach(function (name) { page[name] = 1; });
+// webkitURL is another name of the URL interface.
+var KNOWN = /^window\.webkitURL /;
+['OWN', 'operations', 'interfaces', 'page', 'KNOWN', 'constructed', 'kept', 'weak', 'check', 'members', 'hidden'].forEach(function (name) { page[name] = 1; });
 function check(label, ok) { if (!ok && !KNOWN.test(label)) console.log('FAIL ' + label); return ok; }
+// The names that start with _ are the prelude's own; Object's (__proto__, __defineGetter__ and the rest) are ECMAScript's.
+function hidden(owner, object) {
+	Reflect.ownKeys(object).forEach(function (key) {
+		if (typeof key === 'string' && key.charAt(0) === '_') check(owner + '.' + key + ' is seen', false);
+	});
+}
 function members(owner, object) {
 	Reflect.ownKeys(object).forEach(function (key) {
 		var d = Object.getOwnPropertyDescriptor(object, key), label = owner + '.' + String(key);
@@ -37,6 +46,10 @@ Object.getOwnPropertyNames(window).forEach(function (name) {
 	var d = Object.getOwnPropertyDescriptor(window, name), value, p;
 	if (page[name] || typeof d.value !== 'function') return;
 	value = d.value;
+	if (/^[A-Z]/.test(name) && value !== Object) {
+		hidden(name, value);
+		if (value.prototype) hidden(name + '.prototype', value.prototype);
+	}
 	if (!/^[A-Z]/.test(name)) {
 		operations++;
 		check('window.' + name + ' has a prototype', !OWN.call(value, 'prototype'));
@@ -119,6 +132,141 @@ performance.mark('second');
 check('takeRecords', quiet.takeRecords().map(function (e) { return e.name; }).join() === 'second');
 quiet.disconnect();
 check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('mark') >= 0);
+// The own keys of the instances a script can make.  Web IDL gives a platform object none, but for the unforgeable members
+// (an event's isTrusted, a document's location); the rest below are the browser's own state, which a script should not see.
+(function () {
+	var doc = document, el = function (n) { return doc.createElement(n); };
+	var sheet = function (text) { var s = new CSSStyleSheet(); s.replaceSync(text); return s.cssRules[0]; };
+	var internals = function (name) { customElements.define(name, class extends HTMLElement {}); return new (customElements.get(name))().attachInternals(); };
+	var make = {};
+	// Interfaces made by their constructor with these arguments.
+	[['XMLHttpRequest'], ['FormData'], ['Headers'], ['URL', 'https://host.test/a?b'], ['URLSearchParams', 'a=1'], ['Request', 'https://host.test/'], ['Response', 'x'],
+	 ['Blob', ['x']], ['File', ['x'], 'f'], ['FileReader'], ['TextEncoder'], ['TextDecoder'], ['AbortController'], ['TaskController'], ['EventTarget'],
+	 ['Event', 'a'], ['CustomEvent', 'a'], ['UIEvent', 'a'], ['MouseEvent', 'a'], ['KeyboardEvent', 'a'], ['PointerEvent', 'a'], ['FocusEvent', 'a'],
+	 ['InputEvent', 'a'], ['CompositionEvent', 'a'], ['WheelEvent', 'a'], ['ProgressEvent', 'a'], ['ErrorEvent', 'a'], ['MessageEvent', 'a'], ['CloseEvent', 'a'],
+	 ['HashChangeEvent', 'a'], ['PopStateEvent', 'a'], ['PageTransitionEvent', 'a'], ['StorageEvent', 'a'], ['DragEvent', 'a'], ['ClipboardEvent', 'a'],
+	 ['AnimationEvent', 'a'], ['TransitionEvent', 'a'], ['PromiseRejectionEvent', 'a', { promise: Promise.resolve() }], ['SubmitEvent', 'a'],
+	 ['FormDataEvent', 'formdata', { formData: new FormData() }], ['ToggleEvent', 'a'], ['Animation'], ['KeyframeEffect', el('div'), [], 1], ['DocumentTimeline'],
+	 ['MutationObserver', function () {}], ['IntersectionObserver', function () {}], ['ResizeObserver', function () {}], ['PerformanceObserver', function () {}],
+	 ['DOMParser'], ['XMLSerializer'], ['XPathEvaluator'], ['Range'], ['StaticRange', { startContainer: doc, startOffset: 0, endContainer: doc, endOffset: 0 }],
+	 ['Document'], ['DocumentFragment'], ['Text', 'x'], ['Comment', 'x'], ['Image'], ['Audio'], ['Option'], ['OffscreenCanvas', 2, 2], ['ImageData', 1, 1], ['Path2D'],
+	 ['DOMMatrix'], ['DOMMatrixReadOnly'], ['DOMPoint'], ['DOMPointReadOnly'], ['DOMRect'], ['DOMRectReadOnly'], ['DOMQuad'], ['DOMException', 'm'],
+	 ['FontFace', 'f', 'url(data:,)'], ['CSSStyleSheet'], ['CSSUnitValue', 1, 'px'], ['DataTransfer'], ['MessageChannel'], ['BroadcastChannel', 'c'],
+	 ['ReadableStream'], ['WritableStream'], ['TransformStream'], ['TextEncoderStream'], ['TextDecoderStream'], ['CompressionStream', 'gzip'],
+	 ['DecompressionStream', 'gzip'], ['ByteLengthQueuingStrategy', { highWaterMark: 1 }], ['CountQueuingStrategy', { highWaterMark: 1 }],
+	 ['URLPattern', { pathname: '/a' }], ['Highlight'], ['MediaSource'], ['VTTCue', 0, 1, 'a']].forEach(function (entry) {
+		make[entry[0]] = function () { return Reflect.construct(window[entry[0]], entry.slice(1)); };
+	});
+	// The ones a method or an attribute gives.
+	Object.assign(make, {
+		XMLHttpRequestUpload: function () { return new XMLHttpRequest().upload; },
+		SearchParamsOfURL: function () { return new URL('https://host.test/a?b').searchParams; },
+		HeadersIterator: function () { return new Headers().entries(); },
+		SearchIterator: function () { return new URLSearchParams().keys(); },
+		AbortSignal: function () { return new AbortController().signal; },
+		AbortSignalAbort: function () { return AbortSignal.abort(); },
+		AbortSignalAny: function () { return AbortSignal.any([]); },
+		TaskSignal: function () { return new TaskController().signal; },
+		ElementAnimate: function () { return el('div').animate([], 1); },
+		Timeline: function () { return doc.timeline; },
+		Selection: function () { return getSelection(); },
+		TreeWalker: function () { return doc.createTreeWalker(doc); },
+		NodeIterator: function () { return doc.createNodeIterator(doc); },
+		HTMLDocument: function () { return doc.implementation.createHTMLDocument(''); },
+		Attr: function () { return doc.createAttribute('a'); },
+		ShadowRoot: function () { return el('div').attachShadow({ mode: 'open' }); },
+		ElementInternals: function () { return internals('x-own'); },
+		CustomStateSet: function () { return internals('x-own-state').states; },
+		CanvasRenderingContext2D: function () { return el('canvas').getContext('2d'); },
+		CSSStyleDeclaration: function () { return el('div').style; },
+		ComputedStyle: function () { return getComputedStyle(doc.documentElement); },
+		CSSStyleRule: function () { return sheet('a{}'); },
+		CSSMediaRule: function () { return sheet('@media screen{a{}}'); },
+		CSSKeyframesRule: function () { return sheet('@keyframes k{from{}}'); },
+		CSSKeyframeRule: function () { return sheet('@keyframes k{from{}}').cssRules[0]; },
+		CSSFontFaceRule: function () { return sheet('@font-face{font-family:a}'); },
+		CSSPositionTryRule: function () { return sheet('@position-try --a{top:0}'); },
+		CSSPositionTryDescriptors: function () { return sheet('@position-try --a{top:0}').style; },
+		CSSRuleList: function () { return new CSSStyleSheet().cssRules; },
+		MediaList: function () { return new CSSStyleSheet().media; },
+		CSSStyleValue: function () { return CSSStyleValue.parse('width', '1px'); },
+		StylePropertyMap: function () { return el('div').attributeStyleMap; },
+		DOMTokenList: function () { return el('div').classList; },
+		NamedNodeMap: function () { return el('div').attributes; },
+		HTMLCollection: function () { return doc.getElementsByTagName('nothing'); },
+		NodeList: function () { return doc.querySelectorAll('nothing'); },
+		FileList: function () { var i = el('input'); i.type = 'file'; return i.files; },
+		DataTransferItemList: function () { return new DataTransfer().items; },
+		DataTransferItem: function () { var d = new DataTransfer(); d.items.add('a', 'text/plain'); return d.items[0]; },
+		MessagePort: function () { return new MessageChannel().port1; },
+		ReadableStreamReader: function () { return new ReadableStream().getReader(); },
+		WritableStreamWriter: function () { return new WritableStream().getWriter(); },
+		MediaQueryList: function () { return matchMedia('screen'); },
+		TextTrack: function () { return el('video').addTextTrack('subtitles'); },
+		TextTrackList: function () { return el('video').textTracks; },
+		TimeRanges: function () { return el('video').buffered; },
+		ValidityState: function () { return el('input').validity; },
+		ViewTransition: function () { return doc.startViewTransition(); },
+		ImageBitmapPromise: function () { return createImageBitmap(new ImageData(1, 1)); },
+		WebSocket: function () { var w = new WebSocket('ws://127.0.0.1:9/'); w.close(); return w; },
+		EventSource: function () { var w = new EventSource('http://127.0.0.1:9/'); w.close(); return w; },
+		TrustedTypePolicy: function () { return trustedTypes.createPolicy('own', {}); },
+		History: function () { return history; },
+		Navigator: function () { return navigator; },
+		Performance: function () { return performance; },
+		Screen: function () { return screen; },
+		Storage: function () { return sessionStorage; },
+		Crypto: function () { return crypto; },
+		Clipboard: function () { return navigator.clipboard; },
+		CookieStore: function () { return cookieStore; },
+		Permissions: function () { return navigator.permissions; },
+		Scheduler: function () { return scheduler; },
+		VisualViewport: function () { return visualViewport; },
+		FontFaceSet: function () { return doc.fonts; },
+		CustomElementRegistry: function () { return customElements; }
+	});
+	['div', 'input', 'a', 'form', 'select', 'textarea', 'video', 'canvas', 'dialog', 'iframe', 'script', 'template'].forEach(function (name) {
+		make['element ' + name] = function () { return el(name); };
+	});
+	// The list as it is: these are still seen, and are to be taken out of it as they are hidden.
+	var animation = '_effect _timeline _state _ready _finished _told _queued _timer _start _hold _rate _pendingRate _pending _frameAsked _replace _nid _shownOn ' +
+		'_auto _rangeStart _rangeEnd _rs _re _rangeSample _retimed _offsetsKey _parked _sent _sentEdge _cssKind id';
+	var rule = '_kind _sheet _parent _src _prelude _commit _text _id';
+	var known = {
+		XMLHttpRequest: '_state _method _url _blob _async _headers _status _statusText _body _textCache _textEncoding _responseCache _responseHeaders ' +
+			'_responseUrl _responseType _timeout _withCredentials _id _sent _timer _mime _headed _chunks _received _contentLength _lastBeat _told _upload ' +
+			'_uploadLength _uploadTold _uploadBeat',
+		FormData: '_entries', Headers: '_list _index _guard', URL: '_r _sp', URLSearchParams: '_l _u', SearchParamsOfURL: '_l _u',
+		Request: '_url _blob _method _headers _body _used _stream _owned _cloned _abort _credentials _mode _cache _integrity _redirect _referrer _referrerPolicy _signal _keepalive',
+		Response: '_body _used _stream _owned _cloned _abort _live _status _statusText _headers _url _redirected _type',
+		Blob: '_bytes _type', File: '_bytes _type _name _modified _path', FileReader: '_state _result _error _run', AbortController: '_s', TaskController: '_s',
+		AnimationEvent: '_name _elapsed _pseudo', TransitionEvent: '_property _elapsed _pseudo', FormDataEvent: '_formData',
+		Animation: animation, ElementAnimate: animation, KeyframeEffect: '_target _keyframes _named _timing _composite _pseudo _anim',
+		DocumentTimeline: '_origin', Timeline: '_origin',
+		ReadableStream: '_state _reader _disturbed _storedError _bytes _controller', ReadableStreamReader: '_stream _requests _closedResolve _closedReject _closedPromise',
+		WritableStream: '_state _storedError _writer _writeRequests _inFlightWriteRequest _closeRequest _inFlightCloseRequest _pendingAbortRequest _backpressure _controller',
+		WritableStreamWriter: '_stream _ready _closed', TransformStream: '_controller _backpressure _bpChange _rc _writable _readable',
+		ByteLengthQueuingStrategy: '_hwm', CountQueuingStrategy: '_hwm', MediaSource: '_id _state _element _sb _active', TimeRanges: '_r',
+		ViewTransition: '_ready _done _finished _phase _held _types', History: '__zedHistory', CookieStore: 'addEventListener removeEventListener',
+		CSSStyleRule: rule + ' _children _declText', CSSMediaRule: rule + ' _children', CSSKeyframesRule: rule + ' _children _indexed',
+		CSSKeyframeRule: '_kind _sheet _parent _commit _text _prelude _declText', CSSFontFaceRule: rule + ' _rawList',
+		CSSPositionTryRule: rule + ' _tryDecls', CSSPositionTryDescriptors: '_rule _st'
+	};
+	var count = 0;
+	Object.keys(make).forEach(function (name) {
+		var object, allowed = (known[name] || '').split(' ');
+		try { object = make[name](); } catch (error) { check(name + ' cannot be made: ' + error, false); return; }
+		for (var p = Object.getPrototypeOf(object); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) hidden(name + ' prototype', p);
+		Reflect.ownKeys(object).forEach(function (key) {
+			if (typeof key === 'string' && /^\d+$/.test(key)) return;
+			if (key === 'isTrusted' && object instanceof Event) return;
+			if (key === 'location' && object instanceof Document) return;
+			count++;
+			check('own ' + name + '.' + String(key), allowed.indexOf(String(key)) >= 0);
+		});
+	});
+	console.log('OWN ' + count);
+})();
 check('few operations: ' + operations, operations > 1200);
 check('few interfaces: ' + interfaces, interfaces > 300);
 setTimeout(function () {
@@ -132,6 +280,7 @@ timeout 60 "$browser" --run --settle-ms=100 "$work/test.html" > "$work/out.txt" 
 grep '^FAIL' "$work/out.txt"
 failed=$(grep -c '^FAIL' "$work/out.txt")
 grep '^DONE' "$work/out.txt"
+grep '^OWN' "$work/out.txt"
 if [ "$failed" -eq 0 ] && grep -q '^DONE' "$work/out.txt"; then
 	echo "$name: PASS"
 	exit 0
