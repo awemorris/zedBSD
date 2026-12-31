@@ -3241,6 +3241,7 @@ execute_texture(
 		words.mipmap_mode = sampler->mipmap_mode;
 		words.min_lod = sampler->min_lod;
 		words.max_lod = sampler->max_lod;
+		words.lod_bias = sampler->lod_bias;
 		words.address_u = sampler->address_u;
 		words.address_v = sampler->address_v;
 		words.address_w = sampler->address_w;
