@@ -136,7 +136,7 @@ names that begin with `js.jit.`.
 | `vm/jit/baseline-control.c` | Templates of moves, constants, jumps, the loop head, call and return. |
 | `vm/jit/baseline-raw.c` | Templates of WebAssembly's moves, constants, branches, plain integer operations and comparisons, and the step that has the interpreter's code run any other of its instructions. |
 | `vm/jit/baseline-raw-number.c` | Templates of WebAssembly's integer multiplications, divisions, remainders, rotations and i64 shifts. |
-| `vm/jit/baseline-raw-float.c` | Templates of WebAssembly's floating-point arithmetic, square roots, comparisons, minimum, maximum, abs, neg and copysign. |
+| `vm/jit/baseline-raw-float.c` | Templates of WebAssembly's floating-point arithmetic, square roots, comparisons, minimum, maximum, abs, neg, copysign, roundings and conversions. |
 | `vm/jit/baseline-raw-memory.c` | Templates of WebAssembly's loads, stores, memory size and globals. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/baseline-property.c` | Templates of named property and global instructions. |
@@ -217,8 +217,10 @@ and xor, the wrap and the 32-bit extensions, `select`, `ref.null` and
 `ref.is_null` (`vm/jit/baseline-raw.c`), for the multiplications, divisions,
 remainders and rotations of i32 and i64 and the i64 shifts
 (`vm/jit/baseline-raw-number.c`), for the f32 and f64 arithmetic, `sqrt`,
-comparisons, `min`, `max`, `abs`, `neg` and `copysign`
-(`vm/jit/baseline-raw-float.c`), and for the loads and stores of 1, 4
+comparisons, `min`, `max`, `abs`, `neg`, `copysign`, `ceil`, `floor`,
+`trunc`, `nearest` and the conversions between f32, f64 and the integers,
+saturating truncations too (`vm/jit/baseline-raw-float.c`), and for the loads
+and stores of 1, 4
 and 8 bytes, `memory.size` and the globals of numbers
 (`vm/jit/baseline-raw-memory.c`). For every other instruction it calls a C
 function that runs that one instruction in the interpreter's loop
@@ -239,7 +241,10 @@ f64), whatever NaNs went in. This covers the arithmetic, `sqrt`, `min`, `max`,
 give the same bits. The templates do not build a NaN: an arithmetic result, or
 a `min` or `max` operand, that is a NaN sends the instruction to a cold path
 where the interpreter writes it. A comparison with a NaN is answered by the
-templates themselves.
+templates themselves. A truncation whose number its type does not hold, an
+int64 that the machine may have given for one out of range, an unsigned i64
+with its high bit set converted to a number, and a rounding of a number of 2^52
+or more, an infinity or a NaN go to the cold path too.
 
 A load or a store checks the whole access in 64 bits (the i32 address plus the
 unsigned offset) against the size the memory has at that moment, and reads the

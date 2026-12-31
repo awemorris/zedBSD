@@ -30,6 +30,13 @@
  * the type does not hold and every doubtful int64 go to the cold path, which
  * traps or saturates as the instruction says.  An unsigned i64 whose high bit
  * is set is converted to a number there too.
+ *
+ * A rounding to a whole number works on the f64 of the magnitude: a number
+ * below 2^52 is rounded to the nearest one by adding 2^52 and taking it away,
+ * or cut off by a conversion to an int64 and back, with 1 added when floor or
+ * ceil goes away from zero; the input's sign is put back, a zero's too.  A
+ * magnitude of 2^52 or more, which has no fraction, an infinity and a NaN go
+ * to the cold path.
  */
 
 #include "vm/jit/baseline.h"
@@ -38,6 +45,18 @@
 #include <stdint.h>
 
 #if VM_MASM_ARCH != VM_MASM_ARCH_NONE
+
+/* The roundings to a whole number: up, down, towards zero and to the nearest, ties to the even one. */
+enum raw_rounding {
+	RAW_CEIL,
+	RAW_FLOOR,
+	RAW_TRUNC,
+	RAW_NEAREST
+};
+
+/* The bits of 2^52, from which on an f64 has no fraction, and of 1. */
+#define RAW_NO_FRACTION		INT64_C(0x4330000000000000)
+#define RAW_ONE			INT64_C(0x3ff0000000000000)
 
 /* The condition of each comparison, in the order the operations of a format are in: EQ, NE, LT, GT, LE, GE. */
 static const enum vm_masm_fcond raw_fconditions[] = {
@@ -56,6 +75,7 @@ static void raw_whole(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, int
 static void raw_from_integer(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, int long_operand, int is_unsigned, int wide);
 static void raw_resize(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, int demote);
 static void raw_load_double(struct vm_jit_bl *bl, uint32_t index, int wide);
+static void raw_round(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, enum raw_rounding kind, int wide);
 static void raw_load_bits(struct vm_jit_bl *bl, enum vm_masm_reg dst, uint32_t index, int wide);
 
 /*
@@ -97,6 +117,30 @@ vm_jit_raw_float(
 		break;
 	case VM_RAW_F64_DIV:
 		raw_arithmetic(bl, pc, op, VM_MASM_FDIV, 1);
+		break;
+	case VM_RAW_F32_CEIL:
+		raw_round(bl, pc, op, RAW_CEIL, 0);
+		break;
+	case VM_RAW_F32_FLOOR:
+		raw_round(bl, pc, op, RAW_FLOOR, 0);
+		break;
+	case VM_RAW_F32_TRUNC:
+		raw_round(bl, pc, op, RAW_TRUNC, 0);
+		break;
+	case VM_RAW_F32_NEAREST:
+		raw_round(bl, pc, op, RAW_NEAREST, 0);
+		break;
+	case VM_RAW_F64_CEIL:
+		raw_round(bl, pc, op, RAW_CEIL, 1);
+		break;
+	case VM_RAW_F64_FLOOR:
+		raw_round(bl, pc, op, RAW_FLOOR, 1);
+		break;
+	case VM_RAW_F64_TRUNC:
+		raw_round(bl, pc, op, RAW_TRUNC, 1);
+		break;
+	case VM_RAW_F64_NEAREST:
+		raw_round(bl, pc, op, RAW_NEAREST, 1);
 		break;
 	case VM_RAW_F32_SQRT:
 		raw_root(bl, pc, op, 0);
@@ -587,6 +631,82 @@ raw_load_double(
 	raw_load_float(bl, VM_MASM_F0, index, wide);
 	if (!wide)
 		vm_masm_fpromote(&bl->masm, VM_MASM_F0, VM_MASM_F0);
+}
+
+/*
+ * Writes ceil, floor, trunc or nearest of an f32 or an f64 (wide), worked on
+ * the f64 of its magnitude as the head of this file says.
+ */
+static void
+raw_round(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	const uint32_t *op,
+	enum raw_rounding kind,
+	int wide)
+{
+	struct vm_masm *m;
+	vm_masm_label slow;
+	vm_masm_label done;
+
+	/* The value in F0, its bits, for the sign, in T0. */
+	m = &bl->masm;
+	slow = vm_jit_bl_slow(bl, pc);
+	raw_load_double(bl, op[1] & 0xFFFFU, wide);
+	vm_masm_fmov_to(m, VM_MASM_T0, VM_MASM_F0);
+
+	/* The magnitude in F0. */
+	vm_masm_shli(m, VM_MASM_T1, VM_MASM_T0, 1U);
+	vm_masm_shri(m, VM_MASM_T1, VM_MASM_T1, 1U);
+	vm_masm_fmov_from(m, VM_MASM_F0, VM_MASM_T1);
+
+	/* A number without a fraction, an infinity and a NaN go to the cold path. */
+	vm_masm_mov_imm(m, VM_MASM_T2, RAW_NO_FRACTION);
+	vm_masm_fmov_from(m, VM_MASM_F1, VM_MASM_T2);
+	vm_masm_fbranch(m, VM_MASM_FUNORD, VM_MASM_F0, VM_MASM_F1, slow);
+	vm_masm_fbranch(m, VM_MASM_FGE, VM_MASM_F0, VM_MASM_F1, slow);
+
+	/* The rounded magnitude in F1. */
+	if (kind == RAW_NEAREST) {
+		/* Adding 2^52 leaves no bit for a fraction, so the addition rounds as wanted. */
+		vm_masm_fadd(m, VM_MASM_F1, VM_MASM_F0, VM_MASM_F1);
+		vm_masm_fmov_from(m, VM_MASM_F2, VM_MASM_T2);
+		vm_masm_fsub(m, VM_MASM_F1, VM_MASM_F1, VM_MASM_F2);
+	} else {
+		/* The magnitude cut off. */
+		vm_masm_fcvt_to_i64(m, VM_MASM_T1, VM_MASM_F0);
+		vm_masm_fcvt_from_i64(m, VM_MASM_F1, VM_MASM_T1);
+
+		/* floor of a negative number and ceil of a positive one with a fraction go one away from zero. */
+		if (kind != RAW_TRUNC) {
+			done = vm_masm_label_new(m);
+			if (kind == RAW_FLOOR)
+				vm_masm_branch_imm(m, VM_MASM_GES, VM_MASM_T0, 0, done);
+			else
+				vm_masm_branch_imm(m, VM_MASM_LTS, VM_MASM_T0, 0, done);
+			vm_masm_fbranch(m, VM_MASM_FEQ, VM_MASM_F1, VM_MASM_F0, done);
+			vm_masm_mov_imm(m, VM_MASM_T1, RAW_ONE);
+			vm_masm_fmov_from(m, VM_MASM_F2, VM_MASM_T1);
+			vm_masm_fadd(m, VM_MASM_F1, VM_MASM_F1, VM_MASM_F2);
+			vm_masm_bind(m, done);
+		}
+	}
+
+	/* The result's bits in T1, an f32's in the low half, and the sign bit alone in T0. */
+	if (wide) {
+		vm_masm_fmov_to(m, VM_MASM_T1, VM_MASM_F1);
+		vm_masm_shri(m, VM_MASM_T0, VM_MASM_T0, 63U);
+		vm_masm_shli(m, VM_MASM_T0, VM_MASM_T0, 63U);
+	} else {
+		vm_masm_fdemote(m, VM_MASM_F1, VM_MASM_F1);
+		vm_masm_fmov32_to(m, VM_MASM_T1, VM_MASM_F1);
+		vm_masm_shri(m, VM_MASM_T0, VM_MASM_T0, 63U);
+		vm_masm_shli(m, VM_MASM_T0, VM_MASM_T0, 31U);
+	}
+
+	/* The input's sign, a zero's too, is the result's. */
+	vm_masm_or(m, VM_MASM_T0, VM_MASM_T0, VM_MASM_T1);
+	vm_jit_bl_store(bl, VM_MASM_T0, op[0] >> 16);
 }
 
 /* Reads the bits of the f32 or the f64 of a register into dst, an f32's with the upper half zero. */
