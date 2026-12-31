@@ -1983,7 +1983,11 @@ The views of an instance that run their own threads share a registry of their
 top-level windows (`view/opener.c`): a window is a number, and the pages of
 one see another (`window.open`, `window.opener`) as an object made of that
 number.  Messages and navigations wait in the receiver's row and are carried
-out by its script thread; `window.close` asks the program.  A document's
+out by its script thread; `window.close` asks the program.  A message port
+sent to another view's window is bridged: an end of the view's port registry
+stands for the other side, and the view's script thread carries what it
+receives through the registry (at most 1,024 bridges a view; a bridge ends
+with its ports, and a new document does not drop its messages).  A document's
 cross-origin opener policy gives its window a new number, apart from the
 others.  `BROWSER_POPUP_OPENER=0` keeps the pages of a view from reaching any
 other window.
