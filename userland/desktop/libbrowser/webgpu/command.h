@@ -23,6 +23,7 @@
 
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
+#include "webgpu/encoder.h"
 #include "webgpu/session.h"
 #include "webgpu/stream.h"
 
@@ -45,6 +46,14 @@ enum webgpu_op {
 	WEBGPU_OP_BUFFER_UNMAP,
 	WEBGPU_OP_BUFFER_DESTROY,
 	WEBGPU_OP_WRITE_BUFFER,
+	WEBGPU_OP_ENCODER,
+	WEBGPU_OP_ENCODER_FINISH,
+	WEBGPU_OP_COPY_BUFFER,
+	WEBGPU_OP_CLEAR_BUFFER,
+	WEBGPU_OP_DEBUG_PUSH,
+	WEBGPU_OP_DEBUG_POP,
+	WEBGPU_OP_DEBUG_MARKER,
+	WEBGPU_OP_SUBMIT,
 	WEBGPU_OP_COUNT
 };
 
@@ -128,6 +137,52 @@ struct webgpu_command_write_buffer {
 	struct webgpu_buffer *buffer;
 	uint64_t offset;
 	struct webgpu_block data;
+};
+
+/* createCommandEncoder; the label is a tail. */
+struct webgpu_command_encoder {
+	struct webgpu_device *device;
+	struct webgpu_encoder *encoder;
+	const char *label;
+};
+
+/* finish; the label of the command buffer is a tail. */
+struct webgpu_command_finish {
+	struct webgpu_encoder *encoder;
+	struct webgpu_commands *commands;
+	const char *label;
+};
+
+/* copyBufferToBuffer; has_size is 0 for a size left out. */
+struct webgpu_command_copy_buffer {
+	struct webgpu_encoder *encoder;
+	struct webgpu_buffer *source;
+	struct webgpu_buffer *target;
+	uint64_t source_offset;
+	uint64_t target_offset;
+	uint64_t size;
+	uint8_t has_size;
+};
+
+/* clearBuffer; has_size is 0 for a size left out. */
+struct webgpu_command_clear_buffer {
+	struct webgpu_encoder *encoder;
+	struct webgpu_buffer *target;
+	uint64_t offset;
+	uint64_t size;
+	uint8_t has_size;
+};
+
+/* pushDebugGroup, popDebugGroup and insertDebugMarker, of any recorder; the labels have no effect and are left out. */
+struct webgpu_command_debug {
+	struct webgpu_recorder *recorder;
+};
+
+/* submit; the handles of the command buffers are a tail. */
+struct webgpu_command_submit {
+	struct webgpu_device *device;
+	struct webgpu_commands *const *commands;
+	uint32_t count;
 };
 
 /*

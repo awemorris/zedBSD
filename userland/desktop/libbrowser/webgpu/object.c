@@ -15,6 +15,7 @@
 #include "webgpu/backend.h"
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
+#include "webgpu/encoder.h"
 #include "webgpu/session.h"
 
 #include <assert.h>
@@ -50,10 +51,10 @@ static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = 
 	{0, NULL, "ShaderModule"},
 	{0, NULL, "ComputePipeline"},
 	{0, NULL, "RenderPipeline"},
-	{0, NULL, "CommandEncoder"},
+	{sizeof(struct webgpu_encoder), webgpu_encoder_free, "CommandEncoder"},
 	{0, NULL, "ComputePassEncoder"},
 	{0, NULL, "RenderPassEncoder"},
-	{0, NULL, "CommandBuffer"},
+	{sizeof(struct webgpu_commands), webgpu_commands_free, "CommandBuffer"},
 	{0, NULL, "RenderBundleEncoder"},
 	{0, NULL, "RenderBundle"}
 };
