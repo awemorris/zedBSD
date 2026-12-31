@@ -2081,7 +2081,7 @@ frame_focus_leaves(
 	status = vm_heap_add_root(heap, (struct vm_cell **)&element);
 	if (status != 0)
 		return status;
-	status = window->host.focus(window->host.context, element, BIND_FOCUS_BLUR);
+	status = window->host.focus(window->host.context, element, BIND_FOCUS_LEAVE);
 	vm_heap_remove_root(heap, (struct vm_cell **)&element);
 
 	/* Reports a failure of the listeners' run. */

@@ -327,6 +327,7 @@ static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_restore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_removals(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_editing_call(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, vm_value *returned, int *called);
 static int prelude_editing_range(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, struct vm_cell **range);
 static int prelude_composition_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8305,6 +8306,31 @@ prelude_control_restore(
 		return status;
 
 	/* Succeeded: the control has the value, or takes none. */
+	return 0;
+}
+
+/* removals(element): a number that grows each time the element, or what it is in, is taken out of its document. */
+static int
+prelude_removals(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct dom_node *node;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element counts them. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* Succeeded: its count. */
+	*result = vm_value_number((double)((const struct dom_element *)node)->child_epoch);
 	return 0;
 }
 
@@ -18352,6 +18378,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlRestore", 8, prelude_control_restore, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "controlRestore", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "removals", 1, prelude_removals, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "removals", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)

@@ -1079,6 +1079,8 @@ struct bind_window {
 	/* The document's pagereveal is still to fire at a rendering update, and the view holds it until it shows the page. */
 	int reveal_due;
 	int reveal_held;
+	/* A view transition was carried to the document: its first rendering update runs though nothing hears pagereveal. */
+	int reveal_transition;
 	/* The shown view transition is to be skipped at the end of a rendering update. */
 	int transition_break_due;
 	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
@@ -1708,6 +1710,8 @@ int bind_javascript_url_run(struct bind_window *window, const uint16_t *source, 
 int bind_window_javascript_url(struct bind_window *source, struct bind_window *target, const char *url, struct wb_units *made, int *string, int *ran);
 /* bind_run_script_source for an inline script of the document that also gives the string it ended with (made: NULL when not wanted). */
 int bind_run_script_made(struct bind_window *window, const uint16_t *source, size_t length, const char *name, struct wb_units *made, int *string);
+/* A script array of a view transition's types (session.c). */
+int bind_type_list(struct bind_window *window, struct vm_string *const *types, size_t count, vm_value *out);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
     const char *base_url, struct bind_window **window);

@@ -12,6 +12,7 @@
  */
 
 #include "page/page.h"
+#include "base/os-time.h"
 
 #include <errno.h>
 #include <math.h>
@@ -42,6 +43,7 @@ struct transition_pseudo_args {
 };
 
 static void transition_end(struct page *page);
+static int transition_text_copy(const struct vm_string *string, uint16_t **units, size_t *length);
 static int transition_look_read(struct bind_window *window, struct dom_element *element, char **look, char **backdrop);
 static int transition_text_utf8(const struct wb_units *units, char **text);
 static int transition_rules_ascii(struct wb_units *out, const char *text);
@@ -69,6 +71,7 @@ transition_end(
 		(void)css_engine_set_transition_rules(page->css, NULL, 0U);
 	layout_transition_release(&page->transition);
 	page->transition_on = 0;
+	page->transition_arrived = 0;
 	if (page->transition_broken)
 		bind_window_view_transition_break(page->window, 0);
 	page->transition_broken = 0;
@@ -92,6 +95,28 @@ transition_layout(
 	if (error != 0)
 		return error;
 	return page_layout(page, page->viewport_width, page->viewport_height);
+}
+
+/* A copy of a string's text in memory of its own (freed by the caller).  0 or ENOMEM. */
+static int
+transition_text_copy(
+	const struct vm_string *string,
+	uint16_t **units,
+	size_t *length)
+{
+	uint16_t *copy;
+	size_t count;
+	size_t index;
+
+	count = string->length;
+	copy = malloc((count + 1U) * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	for (index = 0; index < count; index++)
+		copy[index] = vm_string_at(string, index);
+	*units = copy;
+	*length = count;
+	return 0;
 }
 
 /*
@@ -158,6 +183,235 @@ page_view_transition(
 	page->transition.show = 1;
 	page->transition_ticked = page->now;
 	page->transition_generation++;
+	return 1;
+}
+
+/*
+ * Reads what the document's @view-transition rule says of its navigations (css_engine_navigation_transition), its
+ * styles made anew first when a change of its sheets waits.  0 when it opts none in.
+ */
+int
+page_navigation_transition(
+	struct page *page,
+	struct vm_string **types,
+	size_t capacity,
+	size_t *count)
+{
+	int stale;
+	int error;
+
+	*count = 0;
+	stale = page->css == NULL || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document);
+	if (stale) {
+		error = page_update_styles(page);
+		if (error != 0 || page->css == NULL)
+			return 0;
+	}
+	return css_engine_navigation_transition(page->css, types, capacity, count);
+}
+
+/*
+ * Takes the page's transition, whose old state is taken, into a record that
+ * names nothing of the page's heap, and ends it.  Reports 0, ENOENT when the
+ * page has none or ENOMEM (the transition is ended too).
+ */
+int
+page_transition_carry(
+	struct page *page,
+	struct page_transition_carried **out)
+{
+	struct page_transition_carried *carried;
+	struct page_carried_name *name;
+	struct layout_transition_name *entry;
+	size_t index;
+	int error;
+
+	*out = NULL;
+	if (!page->transition_on)
+		return ENOENT;
+	carried = calloc(1, sizeof(*carried));
+	if (carried != NULL)
+		carried->names = calloc(page->transition.count + 1U, sizeof(*carried->names));
+	error = carried == NULL || carried->names == NULL ? ENOMEM : 0;
+
+	/* Each name of the old state, its text copied and what it holds moved. */
+	for (index = 0; error == 0 && index < page->transition.count; index++) {
+		entry = &page->transition.names[index];
+		if (!entry->has_old)
+			continue;
+		name = &carried->names[carried->count];
+		error = transition_text_copy(entry->name, &name->name, &name->name_length);
+		if (error == 0 && entry->classes != NULL)
+			error = transition_text_copy(entry->classes, &name->classes, &name->classes_length);
+		if (error != 0)
+			break;
+		name->is_root = entry->is_root;
+		name->old_rect = entry->old_rect;
+		memcpy(name->old_map, entry->old_map, sizeof(name->old_map));
+		name->look = entry->look;
+		name->old_backdrop = entry->old_backdrop;
+		name->old_image = entry->old_image;
+		entry->look = NULL;
+		entry->old_backdrop = NULL;
+		entry->old_image = NULL;
+		carried->count++;
+	}
+
+	/* The page's own ends; what was moved goes with the record. */
+	transition_end(page);
+	if (error != 0) {
+		page_transition_carried_release(carried);
+		return error;
+	}
+	carried->width = page->viewport_width;
+	carried->height = page->viewport_height;
+	*out = carried;
+	return 0;
+}
+
+/*
+ * Makes a carried transition the page's, in the state after its old one was
+ * taken: it waits for the page's first rendering update, which reveals it or
+ * ends it.  The record is released.  Reports 0 or ENOMEM.
+ */
+int
+page_transition_arrive(
+	struct page *page,
+	struct page_transition_carried *carried)
+{
+	struct page_carried_name *name;
+	struct layout_transition_name *entries;
+	struct layout_transition_name *entry;
+	size_t index;
+
+	transition_end(page);
+	entries = calloc(carried->count + 1U, sizeof(*entries));
+	if (entries == NULL) {
+		page_transition_carried_release(carried);
+		return ENOMEM;
+	}
+	page->transition.names = entries;
+	page->transition.capacity = carried->count + 1U;
+	page->transition.heap = page->heap;
+	page->transition.serials = &page->transition_serial;
+	page->transition_on = 1;
+
+	/* Each name, an atom of the page's heap, with what it holds moved to it. */
+	for (index = 0; index < carried->count; index++) {
+		name = &carried->names[index];
+		entry = &entries[page->transition.count];
+		entry->name = vm_atom_from_units(page->heap, name->name, name->name_length);
+		if (name->classes != NULL)
+			entry->classes = vm_atom_from_units(page->heap, name->classes, name->classes_length);
+		if (entry->name == NULL || (name->classes != NULL && entry->classes == NULL)) {
+			transition_end(page);
+			page_transition_carried_release(carried);
+			return ENOMEM;
+		}
+		entry->is_root = name->is_root;
+		entry->has_old = 1;
+		entry->old_rect = name->old_rect;
+		memcpy(entry->old_map, name->old_map, sizeof(entry->old_map));
+		entry->look = name->look;
+		entry->old_backdrop = name->old_backdrop;
+		entry->old_image = name->old_image;
+		name->look = NULL;
+		name->old_backdrop = NULL;
+		name->old_image = NULL;
+		page->transition.count++;
+	}
+	page->transition_arrived = 1;
+	page->transition_began = carried->began;
+	page->transition_width = carried->width;
+	page->transition_height = carried->height;
+	page->transition_generation++;
+	page_transition_carried_release(carried);
+
+	/* The first rendering update is to run even where nothing listens. */
+	if (page->window != NULL)
+		bind_window_reveal_transition(page->window);
+	return 0;
+}
+
+/* Releases a carried transition and what it still holds (NULL: nothing). */
+void
+page_transition_carried_release(
+	struct page_transition_carried *carried)
+{
+	size_t index;
+
+	if (carried == NULL)
+		return;
+	for (index = 0; carried->names != NULL && index < carried->count; index++) {
+		free(carried->names[index].name);
+		free(carried->names[index].classes);
+		free(carried->names[index].look);
+		free(carried->names[index].old_backdrop);
+		paint_picture_release(carried->names[index].old_image);
+	}
+	free(carried->names);
+	free(carried);
+}
+
+/*
+ * Decides at the page's first rendering update whether its carried
+ * transition is revealed: in time, in a viewport of the size its pictures
+ * were taken in, into a document that opts in.  1 with the types of its
+ * rule, or 0 and the transition ends.
+ */
+int
+page_transition_reveal(
+	void *context,
+	struct vm_string **types,
+	size_t capacity,
+	size_t *count)
+{
+	struct page *page;
+	uint64_t now;
+	int opted;
+
+	page = context;
+	*count = 0;
+	if (!page->transition_arrived || !page->transition_on || page->transition.show)
+		return 0;
+	now = wb_os_monotonic_ns() / 1000000U;
+	opted = page_navigation_transition(page, types, capacity, count);
+	if (now - page->transition_began >= PAGE_TRANSITION_REVEAL_MS || page->viewport_width != page->transition_width ||
+	    page->viewport_height != page->transition_height || !opted) {
+		(void)page_view_transition(page, 0);
+		return 0;
+	}
+	return 1;
+}
+
+/* The milliseconds left until a carried transition not revealed yet is given up (0: it is due), or -1 with none. */
+int
+page_transition_timeout(
+	const struct page *page)
+{
+	uint64_t now;
+	uint64_t passed;
+
+	if (!page->transition_arrived || !page->transition_on || page->transition.show)
+		return -1;
+	now = wb_os_monotonic_ns() / 1000000U;
+	passed = now - page->transition_began;
+	if (passed >= PAGE_TRANSITION_REVEAL_MS)
+		return 0;
+	return (int)(PAGE_TRANSITION_REVEAL_MS - passed);
+}
+
+/* Ends a carried transition not revealed in time: 1 when it has just ended. */
+int
+page_transition_expire(
+	struct page *page)
+{
+	int left;
+
+	left = page_transition_timeout(page);
+	if (left != 0)
+		return 0;
+	(void)page_view_transition(page, 0);
 	return 1;
 }
 
