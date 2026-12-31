@@ -22,6 +22,10 @@
 /* The work a module may ask for beyond one pass over its nodes. */
 #define WGSL_MAX_STEPS		(64U * 1024U * 1024U)
 
+/* What a function does with the memory its pointer parameters and the module's variables give (memory.c). */
+#define WGSL_MEMORY_READ	0x01U
+#define WGSL_MEMORY_WRITTEN	0x02U
+
 /* One run over a checked module. */
 struct wgsl_validator {
 	const struct wgsl_checked *checked;
@@ -29,6 +33,7 @@ struct wgsl_validator {
 	struct wgsl_validated *validated;
 	struct wgsl_error *error;
 	uint32_t steps;			/* how much of WGSL_MAX_STEPS is used */
+	uint8_t *parameter_uses;	/* by node: WGSL_MEMORY_* of a PARAMETER that is a pointer */
 };
 
 /* Refusing at a node or at a token, counting work, and noting (validate.c). */
@@ -45,6 +50,11 @@ int wgsl_flow_validate(struct wgsl_validator *validator);
 int wgsl_attributes_validate(struct wgsl_validator *validator);
 int wgsl_entries_validate(struct wgsl_validator *validator);
 int wgsl_uses_validate(struct wgsl_validator *validator);
+int wgsl_memory_validate(struct wgsl_validator *validator);
+int wgsl_handles_validate(struct wgsl_validator *validator);
+
+/* Whether the value of an expression of memory is loaded where it stands (memory.c). */
+int wgsl_memory_loaded(const struct wgsl_checked *checked, uint32_t node);
 
 /* A group, binding or location: a constant i32 or u32 that is not negative (attribute.c). */
 int wgsl_attribute_index(struct wgsl_validator *validator, uint32_t attribute, int64_t *value);

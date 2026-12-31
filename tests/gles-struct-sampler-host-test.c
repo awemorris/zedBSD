@@ -172,6 +172,96 @@ static const char *const unused_source =
 	"uniform M m;\n"
 	"void main() { gl_FragColor = texture2D(m.map, vec2(0.5)); }\n";
 
+/* The vertex shader of the desktop GLSL cases. */
+static const char *const vertex_source_desktop =
+	"#version 110\n"
+	"attribute vec2 position;\n"
+	"void main() { gl_Position = vec4(position, 0.0, 1.0); }\n";
+
+/* Two structs of two structs, each sampler and its data chosen by two loops' subscripts. */
+static const char *const rooms_source =
+	"precision mediump float;\n"
+	"struct Light { sampler2D map; vec3 tint; };\n"
+	"struct Room { Light lights[2]; };\n"
+	"uniform Room rooms[2];\n"
+	"uniform int room;\n"
+	"uniform int light;\n"
+	"void main() {\n"
+	"  vec4 c = vec4(0.0);\n"
+	"  for (int i = 0; i < 2; i++)\n"
+	"    for (int j = 0; j < 2; j++)\n"
+	"      if (i == room && j == light)\n"
+	"        c = texture2D(rooms[i].lights[j].map, vec2(0.5)) * vec4(rooms[i].lights[j].tint, 1.0);\n"
+	"  gl_FragColor = c;\n"
+	"}\n";
+
+/* Each element of each struct's member array, and a constant struct's computed one. */
+static const char *const members_source =
+	"precision mediump float;\n"
+	"struct Light { sampler2D maps[2]; };\n"
+	"uniform Light lights[2];\n"
+	"uniform int which;\n"
+	"vec4 given(sampler2D s) { return texture2D(s, vec2(0.5)); }\n"
+	"vec4 pick(Light l, int k) { vec4 r = vec4(0.0); for (int j = 0; j < 2; j++) if (j == k) r = given(l.maps[j]); return r; }\n"
+	"void main() {\n"
+	"  vec4 c = vec4(0.0);\n"
+	"  for (int i = 0; i < 2; i++) {\n"
+	"    for (int j = 0; j < 2; j++) {\n"
+	"      if (which == i * 2 + j)\n"
+	"        c = texture2D(lights[i].maps[j], vec2(0.5));\n"
+	"      if (which == 4 + i * 2 + j)\n"
+	"        c = given(lights[i].maps[j]);\n"
+	"    }\n"
+	"    if (which == 8 + i)\n"
+	"      c = pick(lights[i], 1);\n"
+	"    if (which == 10 + i)\n"
+	"      c = texture2D(lights[1].maps[i], vec2(0.5));\n"
+	"  }\n"
+	"  gl_FragColor = c;\n"
+	"}\n";
+
+/* A struct and a sampler given to a function by a computed subscript the function then changes. */
+static const char *const arguments_source =
+	"#version 110\n"
+	"struct Light { sampler2D map; vec3 tint; };\n"
+	"uniform Light lights[2];\n"
+	"uniform int which;\n"
+	"uniform int form;\n"
+	"vec4 given(sampler2D s, inout int n) { n = 1 - n; return texture2D(s, vec2(0.5)); }\n"
+	"vec4 read(Light l, inout int n) { n = 1 - n; return texture2D(l.map, vec2(0.5)) * vec4(l.tint, 1.0); }\n"
+	"vec4 passed(Light l, inout int n) { return read(l, n); }\n"
+	"void main() {\n"
+	"  int n = which;\n"
+	"  if (form == 0)\n"
+	"    gl_FragColor = read(lights[n], n);\n"
+	"  else if (form == 1)\n"
+	"    gl_FragColor = passed(lights[n], n);\n"
+	"  else\n"
+	"    gl_FragColor = given(lights[n].map, n);\n"
+	"}\n";
+
+/* Desktop subscripts outside the arrays read none of the samplers, not a neighbour's. */
+static const char *const outside_source =
+	"#version 110\n"
+	"struct Light { sampler2D map; };\n"
+	"struct Room { Light lights[2]; };\n"
+	"uniform Room rooms[2];\n"
+	"uniform int room;\n"
+	"uniform int light;\n"
+	"void main() { gl_FragColor = vec4(texture2D(rooms[room].lights[light].map, vec2(0.5)).rgb, 1.0); }\n";
+
+/* A subscript with a side effect runs once. */
+static const char *const effect_source =
+	"#version 110\n"
+	"struct Light { sampler2D map; };\n"
+	"uniform Light lights[2];\n"
+	"uniform int start;\n"
+	"void main() {\n"
+	"  int n = start;\n"
+	"  vec4 c = texture2D(lights[n++].map, vec2(0.5));\n"
+	"  gl_FragColor = vec4(c.rg, float(n - start) * 0.25, 1.0);\n"
+	"}\n";
+
 /* The textures' colours, unit by unit: orange, white, blue and purple. */
 static const unsigned char unit_colours[UNITS][4] = {
 	{ 255, 128, 0, 255 },
@@ -202,6 +292,9 @@ static void test_computed(struct session *session);
 static void test_names(struct session *session);
 static void test_functions(struct session *session);
 static void test_unused(struct session *session);
+static void test_choices(struct session *session);
+static void test_choice_arguments(struct session *session);
+static void test_outside(struct session *session);
 
 /*
  * Runs every case and reports whether all passed.
@@ -235,6 +328,9 @@ main(void)
 	test_names(&session);
 	test_functions(&session);
 	test_unused(&session);
+	test_choices(&session);
+	test_choice_arguments(&session);
+	test_outside(&session);
 
 	/* The textures and the session released, so the validation layer sees what was left. */
 	glDeleteTextures(UNITS, textures);
@@ -770,5 +866,175 @@ test_unused(
 	glUniform1i(glGetUniformLocation(program, "m.map"), 2);
 	check("the 2D member draws", draws(session, program, "position", blue));
 	check("unused: no error", glGetError() == GL_NO_ERROR);
+	glDeleteProgram(program);
+}
+
+/* Each sampler two loops' subscripts, or a member array's, can name is read from its own unit. */
+static void
+test_choices(
+	struct session *session)
+{
+	static const struct {
+		const char *name;
+		GLint room;
+		GLint light;
+		unsigned char wanted[4];
+	} rooms[] = {
+		{ "rooms[0].lights[0]", 0, 0, { 255, 128, 0, 255 } },
+		{ "rooms[0].lights[1] and its tint", 0, 1, { 0, 255, 0, 255 } },
+		{ "rooms[1].lights[0]", 1, 0, { 0, 0, 255, 255 } },
+		{ "rooms[1].lights[1]", 1, 1, { 128, 0, 255, 255 } },
+	};
+	static const struct {
+		const char *name;
+		GLint which;
+		unsigned char wanted[4];
+	} members[] = {
+		{ "lights[0].maps[0]", 0, { 0, 0, 255, 255 } },
+		{ "lights[0].maps[1]", 1, { 128, 0, 255, 255 } },
+		{ "lights[1].maps[0]", 2, { 255, 255, 255, 255 } },
+		{ "lights[1].maps[1]", 3, { 255, 128, 0, 255 } },
+		{ "a given lights[0].maps[0]", 4, { 0, 0, 255, 255 } },
+		{ "a given lights[0].maps[1]", 5, { 128, 0, 255, 255 } },
+		{ "a given lights[1].maps[0]", 6, { 255, 255, 255, 255 } },
+		{ "a given lights[1].maps[1]", 7, { 255, 128, 0, 255 } },
+		{ "a given lights[0]'s second map", 8, { 128, 0, 255, 255 } },
+		{ "a given lights[1]'s second map", 9, { 255, 128, 0, 255 } },
+		{ "lights[1].maps[0] at a computed element", 10, { 255, 255, 255, 255 } },
+		{ "lights[1].maps[1] at a computed element", 11, { 255, 128, 0, 255 } },
+	};
+	static const GLint first_units[2] = { 2, 3 };
+	static const GLint second_units[2] = { 1, 0 };
+	GLuint program;
+	unsigned index;
+
+	/* Two levels of structs. */
+	program = program_of(vertex_source, rooms_source, 1U);
+	check("subscripts of two struct arrays link", program != 0U);
+	if (program != 0U) {
+		glUseProgram(program);
+		glUniform1i(glGetUniformLocation(program, "rooms[0].lights[0].map"), 0);
+		glUniform1i(glGetUniformLocation(program, "rooms[0].lights[1].map"), 1);
+		glUniform1i(glGetUniformLocation(program, "rooms[1].lights[0].map"), 2);
+		glUniform1i(glGetUniformLocation(program, "rooms[1].lights[1].map"), 3);
+		glUniform3f(glGetUniformLocation(program, "rooms[0].lights[0].tint"), 1.0f, 1.0f, 1.0f);
+		glUniform3f(glGetUniformLocation(program, "rooms[0].lights[1].tint"), 0.0f, 1.0f, 0.0f);
+		glUniform3f(glGetUniformLocation(program, "rooms[1].lights[0].tint"), 1.0f, 1.0f, 1.0f);
+		glUniform3f(glGetUniformLocation(program, "rooms[1].lights[1].tint"), 1.0f, 1.0f, 1.0f);
+		for (index = 0U; index < sizeof(rooms) / sizeof(rooms[0]); index++) {
+			glUniform1i(glGetUniformLocation(program, "room"), rooms[index].room);
+			glUniform1i(glGetUniformLocation(program, "light"), rooms[index].light);
+			check(rooms[index].name, draws(session, program, "position", rooms[index].wanted));
+		}
+		glDeleteProgram(program);
+	}
+
+	/* Member arrays. */
+	program = program_of(vertex_source, members_source, 1U);
+	check("subscripts of member arrays link", program != 0U);
+	if (program == 0U)
+		return;
+	glUseProgram(program);
+	glUniform1iv(glGetUniformLocation(program, "lights[0].maps[0]"), 2, first_units);
+	glUniform1iv(glGetUniformLocation(program, "lights[1].maps[0]"), 2, second_units);
+	for (index = 0U; index < sizeof(members) / sizeof(members[0]); index++) {
+		glUniform1i(glGetUniformLocation(program, "which"), members[index].which);
+		check(members[index].name, draws(session, program, "position", members[index].wanted));
+	}
+	glDeleteProgram(program);
+}
+
+/* A function reads the sampler named when it was called, whatever its argument's subscript becomes. */
+static void
+test_choice_arguments(
+	struct session *session)
+{
+	static const struct {
+		const char *name;
+		GLint form;
+		GLint which;
+		unsigned char wanted[4];
+	} cases[] = {
+		{ "a struct given by lights[0]", 0, 0, { 255, 0, 0, 255 } },
+		{ "a struct given by lights[1]", 0, 1, { 0, 0, 255, 255 } },
+		{ "a struct passed on by lights[0]", 1, 0, { 255, 0, 0, 255 } },
+		{ "a struct passed on by lights[1]", 1, 1, { 0, 0, 255, 255 } },
+		{ "a sampler given by lights[0]", 2, 0, { 255, 255, 255, 255 } },
+		{ "a sampler given by lights[1]", 2, 1, { 0, 0, 255, 255 } },
+	};
+	GLuint program;
+	unsigned index;
+
+	/* The program. */
+	program = program_of(vertex_source_desktop, arguments_source, 0U);
+	check("computed arguments link", program != 0U);
+	if (program == 0U)
+		return;
+
+	/* White tinted red, and blue. */
+	glUseProgram(program);
+	glUniform1i(glGetUniformLocation(program, "lights[0].map"), 1);
+	glUniform1i(glGetUniformLocation(program, "lights[1].map"), 2);
+	glUniform3f(glGetUniformLocation(program, "lights[0].tint"), 1.0f, 0.0f, 0.0f);
+	glUniform3f(glGetUniformLocation(program, "lights[1].tint"), 1.0f, 1.0f, 1.0f);
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		glUniform1i(glGetUniformLocation(program, "form"), cases[index].form);
+		glUniform1i(glGetUniformLocation(program, "which"), cases[index].which);
+		check(cases[index].name, draws(session, program, "position", cases[index].wanted));
+	}
+	glDeleteProgram(program);
+}
+
+/* Desktop subscripts outside the arrays give zero, and a subscript with a side effect runs once. */
+static void
+test_outside(
+	struct session *session)
+{
+	static const struct {
+		const char *name;
+		GLint room;
+		GLint light;
+		unsigned char wanted[4];
+	} cases[] = {
+		{ "the last room's last light", 1, 1, { 128, 0, 255, 255 } },
+		{ "a light past the end reads none", 0, 2, { 0, 0, 0, 255 } },
+		{ "a room past the end reads none", 2, 0, { 0, 0, 0, 255 } },
+		{ "a negative light reads none", 1, -1, { 0, 0, 0, 255 } },
+		{ "a negative room reads none", -1, 0, { 0, 0, 0, 255 } },
+	};
+	static const unsigned char first[4] = { 255, 255, 64, 255 };
+	static const unsigned char second[4] = { 0, 0, 64, 255 };
+	GLuint program;
+	unsigned index;
+
+	/* Outside the arrays. */
+	program = program_of(vertex_source_desktop, outside_source, 0U);
+	check("desktop subscripts of struct arrays link", program != 0U);
+	if (program != 0U) {
+		glUseProgram(program);
+		glUniform1i(glGetUniformLocation(program, "rooms[0].lights[0].map"), 0);
+		glUniform1i(glGetUniformLocation(program, "rooms[0].lights[1].map"), 1);
+		glUniform1i(glGetUniformLocation(program, "rooms[1].lights[0].map"), 2);
+		glUniform1i(glGetUniformLocation(program, "rooms[1].lights[1].map"), 3);
+		for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+			glUniform1i(glGetUniformLocation(program, "room"), cases[index].room);
+			glUniform1i(glGetUniformLocation(program, "light"), cases[index].light);
+			check(cases[index].name, draws(session, program, "position", cases[index].wanted));
+		}
+		glDeleteProgram(program);
+	}
+
+	/* The subscript's increment. */
+	program = program_of(vertex_source_desktop, effect_source, 0U);
+	check("a subscript with a side effect links", program != 0U);
+	if (program == 0U)
+		return;
+	glUseProgram(program);
+	glUniform1i(glGetUniformLocation(program, "lights[0].map"), 1);
+	glUniform1i(glGetUniformLocation(program, "lights[1].map"), 2);
+	glUniform1i(glGetUniformLocation(program, "start"), 0);
+	check("lights[n++] reads the first once", draws(session, program, "position", first));
+	glUniform1i(glGetUniformLocation(program, "start"), 1);
+	check("lights[n++] reads the second once", draws(session, program, "position", second));
 	glDeleteProgram(program);
 }

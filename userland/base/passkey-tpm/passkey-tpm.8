@@ -4,7 +4,7 @@ passkey-tpm \- check and set up a PIN kept by the security chip
 .SH SYNOPSIS
 \fB/usr/libexec/passkey\-tpm\fR < \fIrequest\fR
 .SH DESCRIPTION
-\fBpasskey\-tpm\fR is the Secure PIN part of \fBpasskey\fR: a PIN of four to six digits that a key in the machine's TPM 2.0 checks, instead of a hash in a file. It is to be started by \fBpasskey\fR alone, with the same request on its standard input, and its answer goes to the standard output. It is not started by a user. It runs only as root, and reads nothing from its arguments or its environment.
+\fBpasskey\-tpm\fR is the Secure PIN part of \fBpasskey\fR: a PIN of four to six digits that a key in the machine's TPM 2.0 checks, instead of a hash in a file. It is started by \fBpasskey\fR alone, with the same request on its standard input, and its answer goes to the standard output. It is not started by a user. It runs only as root, and reads nothing from its arguments or its environment.
 .PP
 The root side reads the account and its line of \fB/etc/passkey\fR, makes a new challenge and checks the signature of it with the public key of that line. A helper process that runs as \fB_passkey\fR in an empty root holds the open node of the chip and speaks to it. Nothing is stored in the chip, and none of its settings is changed.
 .SH REQUEST
@@ -111,5 +111,3 @@ The hash of an earlier PIN of an account may remain in free blocks of the disk a
 .SH SEE ALSO
 .BR passkey (8),
 .BR security (4)
-.SH BUGS
-\fBpasskey\fR does not start this program yet, and no image has it.
