@@ -75,7 +75,7 @@
 
     // StaticRange, a range that is not kept up with the document.
     var ENDS = new SAFE_WEAK_MAP();
-    function StaticRange(init = undefined) {
+    function StaticRange(init) {
       if (new.target === undefined) throw new SAFE_TYPE_ERROR("Failed to construct 'StaticRange': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
       if (init === null || typeof init !== 'object' || init.startContainer === undefined || init.startOffset === undefined || init.endContainer === undefined || init.endOffset === undefined)
         throw new SAFE_TYPE_ERROR("Failed to construct 'StaticRange': the range's four members are required.");
@@ -84,6 +84,7 @@
       WEAK_MAP_SET(ENDS, this, [init.startContainer, init.startOffset >>> 0, init.endContainer, init.endOffset >>> 0]);
     }
     OBJECT_SET_PROTOTYPE_OF(StaticRange.prototype, AR);
+    OBJECT_SET_PROTOTYPE_OF(StaticRange, g.AbstractRange);
     function end(self) {
       var e = WEAK_MAP_GET(ENDS, self);
       if (!e) throw new SAFE_TYPE_ERROR('Illegal invocation');

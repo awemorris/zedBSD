@@ -1408,7 +1408,10 @@
         }
       }
     }
-    if (CSS_DECL_PROTO) OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors.prototype, CSS_DECL_PROTO);
+    if (CSS_DECL_PROTO) {
+      OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors.prototype, CSS_DECL_PROTO);
+      OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors, g.CSSStyleDeclaration);
+    }
     // The engine's accessors of the other properties do not take these objects: such a name is a plain property here. Done when the first one is made.
     var nativeCovered = !CSS_DECL_PROTO;
     function coverNativeNames() {
@@ -2471,6 +2474,8 @@
       if (options && typeof options === 'object' && options.disabled) sheet.disabled = true;
       return sheet;
     };
+    // It inherits from StyleSheet as the constructor it replaces does.
+    OBJECT_SET_PROTOTYPE_OF(C, REFLECT_GET_PROTOTYPE_OF(NativeSheet));
     OBJECT_DEFINE_PROPERTY(C, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
     OBJECT_DEFINE_PROPERTY(proto, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });
     def(g, 'CSSStyleSheet', C);

@@ -1195,7 +1195,8 @@ const struct bind_interface bind_performance_interface = {
 
 /*
  * The operations of Location (the parts are accessors added by
- * environment_install_location).  The table is constant for the life of
+ * environment_install_location; the prelude then makes each member the
+ * location object's own).  The table is constant for the life of
  * the program.
  */
 static const struct bind_operation environment_location_operations[] = {
@@ -2916,10 +2917,10 @@ static const char environment_structured_clone[] =
 	"  }\n"
 	"  // The session history's copy, which the window keeps out of the page's reach.\n"
 	"  native.keepStored(function (value, stored) { return clone(value, undefined, stored); });\n"
-	"  return function structuredClone(value) {\n"
+	"  return { structuredClone(value) {\n"
 	"    if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
 	"    return clone(value, arguments[1]);\n"
-	"  };\n"
+	"  } }.structuredClone;\n"
 	"})";
 
 /* detach(buffer): an ArrayBuffer that was transferred keeps no bytes. */

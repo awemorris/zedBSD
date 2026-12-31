@@ -91,6 +91,7 @@ static int draw_geometry_mode(const struct gles_program *program, GLenum mode);
 static int draw_patch_mode(const struct gles_program *program, GLenum mode);
 static void draw_base_vertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instances, GLint basevertex);
 static void draw_program(GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices, GLsizei instances, int flat);
+static int draw_reads_client_memory(const struct gles_state *state, GLenum type);
 static int draw_topology(GLenum mode, uint32_t *topology, int *strip);
 static GLenum draw_vertices(struct gles_state *state, uint32_t vertices, uint32_t instances, struct gles_vertex_layout *layout, VkBuffer *buffers, VkDeviceSize *offsets);
 static int draw_current(struct gles_state *state, const struct gles_attrib *attrib, GLenum attribute_type, VkBuffer *buffer, VkDeviceSize *offset, uint32_t *format);
@@ -1923,6 +1924,13 @@ draw_program(
 		return;
 	}
 
+	/* A context made without client arrays reads buffer objects alone, so nothing below reads the application's memory. */
+	status = draw_reads_client_memory(state, type);
+	if (status) {
+		gles_error(context, GL_INVALID_OPERATION);
+		return;
+	}
+
 	/* Nothing to draw. */
 	if (count == 0 || instances == 0)
 		return;
@@ -2184,6 +2192,37 @@ draw_program(
 		gles_feedback_record(context, state, &capture, first, instances, list, expanded);
 	}
 	free(list);
+}
+
+/*
+ * Returns whether a draw of a context made without client arrays
+ * (EGL_ANGLE_create_context_client_arrays) would read the application's
+ * memory: indices of a type without an element buffer, or an enabled array
+ * without a buffer object.
+ */
+static int
+draw_reads_client_memory(
+	const struct gles_state *state,
+	GLenum type)
+{
+	unsigned index;
+
+	/* A context with client arrays reads them. */
+	if (!state->context->no_client_arrays)
+		return 0;
+
+	/* Indices without an element buffer are a pointer of the application's. */
+	if (type != GL_NONE && state->element_buffer == NULL)
+		return 1;
+
+	/* So is the array of an attribute that is on without a buffer. */
+	for (index = 0U; index < GLES_ATTRIBS; index++) {
+		if (state->attribs[index].enabled && state->attribs[index].buffer == NULL)
+			return 1;
+	}
+
+	/* Succeeded: it reads buffer objects alone. */
+	return 0;
 }
 
 /*
