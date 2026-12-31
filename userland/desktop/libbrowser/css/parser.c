@@ -395,6 +395,8 @@ static const struct parser_space *parser_space_find(const uint16_t *prefix, size
 static void parser_space_take(struct css_simple *simple, const struct parser_space *space);
 static int parser_default_space(struct css_simple *simples, size_t *made, int nested);
 static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
+static int parser_keyframe_selector(const struct css_token *tokens, size_t end, int script, size_t *at, float *offset, unsigned char *range);
+static int parser_keyframe_list(const struct css_token *tokens, size_t start, size_t end, int script);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_initial_computed(struct wb_arena *arena, struct css_property_rule *rule);
@@ -813,6 +815,45 @@ css_sheet_create(
 	/* Of a document in standards mode. */
 	error = css_sheet_create_quirks(sheet, heap, units, length, 0);
 	return error;
+}
+
+/*
+ * Parses the keyframes of a script's animation into a sheet of its own, whose
+ * keyframe selectors may be any percentage.
+ */
+int
+css_sheet_create_script(
+	struct css_sheet **sheet,
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	struct css_sheet *made;
+	struct css_token *tokens;
+	size_t count;
+	int error;
+
+	/* Allocates the sheet. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Parses the text into it, as a script's once the front has set it up. */
+	error = parser_sheet_front(units, length, CSS_ORIGIN_AUTHOR, NULL, NULL, made, &tokens, &count);
+	if (error == 0) {
+		made->script = 1;
+		error = parser_sheet_back(heap, units, made, tokens, count);
+		wb_arena_loose_free(tokens);
+	}
+	if (error != 0) {
+		css_sheet_release(made);
+		free(made);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the sheet. */
+	*sheet = made;
+	return 0;
 }
 
 /*
@@ -2698,56 +2739,121 @@ parser_at_rule(
 	return 0;
 }
 
-/* Whether a token is a keyframe offset (from, to or a percentage from 0% to 100%), which is stored in *offset. */
+/*
+ * Reads the keyframe selector that begins at tokens[*at]: from, to, a percentage from 0% to 100% (any percentage in a
+ * sheet of a script's animation), or a timeline range name and a percentage (with the scroll timelines on).  Leaves *at
+ * past it and stores its offset and range name (CSS_RANGE_NORMAL without one).  Returns 0 when there is none.
+ * https://drafts.csswg.org/scroll-animations-1/#named-range-keyframes
+ */
 static int
-parser_keyframe_offset(
-	const struct css_token *token,
-	float *offset)
+parser_keyframe_selector(
+	const struct css_token *tokens,
+	size_t end,
+	int script,
+	size_t *at,
+	float *offset,
+	unsigned char *range)
 {
+	static const struct {
+		const char *word;
+		unsigned char name;
+	} names[] = {
+		{ "cover", CSS_RANGE_COVER },
+		{ "contain", CSS_RANGE_CONTAIN },
+		{ "entry", CSS_RANGE_ENTRY },
+		{ "exit", CSS_RANGE_EXIT },
+		{ "entry-crossing", CSS_RANGE_ENTRY_CROSSING },
+		{ "exit-crossing", CSS_RANGE_EXIT_CROSSING },
+		{ "scroll", CSS_RANGE_SCROLL }
+	};
+	const struct css_token *token;
+	size_t index;
+	size_t next;
+	int enabled;
+
+	token = &tokens[*at];
+	*range = CSS_RANGE_NORMAL;
+
+	/* The words from and to. */
 	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "from")) {
 		*offset = 0.0f;
+		*at += 1U;
 		return 1;
 	}
 	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "to")) {
 		*offset = 1.0f;
-		return 1;
-	}
-	if (token->type == CSS_TOKEN_PERCENTAGE && token->number >= 0 && token->number <= 100) {
-		*offset = (float)(token->number / 100.0);
+		*at += 1U;
 		return 1;
 	}
 
-	/* Anything else is no offset. */
-	return 0;
+	/* A percentage of the animation's range, which a script's may be past. */
+	if (token->type == CSS_TOKEN_PERCENTAGE && (script || (token->number >= 0 && token->number <= 100))) {
+		*offset = (float)(token->number / 100.0);
+		*at += 1U;
+		return 1;
+	}
+
+	/* A timeline range name, then a percentage of that part (below 0% and past 100% too). */
+	enabled = css_timelines_enabled();
+	if (token->type != CSS_TOKEN_IDENT || !enabled)
+		return 0;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (css_ident_equal(token, names[index].word))
+			break;
+	}
+	if (index == sizeof(names) / sizeof(names[0]))
+		return 0;
+	next = *at + 1U;
+	while (next < end && tokens[next].type == CSS_TOKEN_WHITESPACE)
+		next++;
+	if (next >= end || tokens[next].type != CSS_TOKEN_PERCENTAGE)
+		return 0;
+	*offset = (float)(tokens[next].number / 100.0);
+	*range = names[index].name;
+	*at = next + 1U;
+	return 1;
 }
 
-/* Whether tokens[start..end) is a list of keyframe offsets separated by commas. */
+/* Whether tokens[start..end) is a list of keyframe selectors separated by commas. */
 static int
 parser_keyframe_list(
 	const struct css_token *tokens,
 	size_t start,
-	size_t end)
+	size_t end,
+	int script)
 {
+	unsigned char range;
 	float offset;
 	size_t at;
+	int found;
 	int wanted;
 
-	/* An offset and a comma take turns, an offset first and last. */
+	/* A selector and a comma take turns, a selector first and last. */
 	wanted = 1;
-	for (at = start; at < end; at++) {
-		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+	at = start;
+	while (at < end) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE) {
+			at++;
 			continue;
-		if (wanted ? !parser_keyframe_offset(&tokens[at], &offset) : tokens[at].type != CSS_TOKEN_COMMA)
-			return 0;
+		}
+		if (wanted) {
+			found = parser_keyframe_selector(tokens, end, script, &at, &offset, &range);
+			if (!found)
+				return 0;
+		} else {
+			if (tokens[at].type != CSS_TOKEN_COMMA)
+				return 0;
+			at++;
+		}
 		wanted = !wanted;
 	}
 	return !wanted;
 }
 
 /*
- * Reads an @keyframes rule: its name (an identifier or a string) and its keyframes, each a list of offsets (from, to or
- * a percentage) with the declarations of its block (one keyframe a offset).  A keyframe whose list holds anything else
- * is dropped.
+ * Reads an @keyframes rule: its name (an identifier or a string) and its keyframes, each a list of selectors (from, to,
+ * a percentage, or a timeline range name and a percentage) with the declarations of its block (one keyframe a selector).
+ * A keyframe whose list holds anything else is dropped.
  */
 static int
 parser_keyframes(
@@ -2767,6 +2873,8 @@ parser_keyframes(
 	size_t open;
 	size_t end;
 	size_t at;
+	int script;
+	int found;
 	int error;
 
 	/* The name, alone. */
@@ -2788,6 +2896,7 @@ parser_keyframes(
 
 	/* Each keyframe rule: its offsets, then its block. */
 	wb_vector_init(&frames, sizeof(struct css_keyframe));
+	script = state->sheet->script;
 	index = 0;
 	error = 0;
 	while (index < body_count && error == 0) {
@@ -2797,7 +2906,8 @@ parser_keyframes(
 		if (open >= body_count)
 			break;
 		end = parser_skip_block(body, body_count, open);
-		if (!parser_keyframe_list(body, index, open)) {
+		found = parser_keyframe_list(body, index, open, script);
+		if (!found) {
 			index = end;
 			continue;
 		}
@@ -2810,13 +2920,21 @@ parser_keyframes(
 		if (error != 0)
 			break;
 
-		/* One keyframe for each offset of the list. */
-		for (at = index; at < open; at++) {
-			if (!parser_keyframe_offset(&body[at], &frame.offset))
+		/* One keyframe for each selector of the list. */
+		at = index;
+		while (at < open && error == 0) {
+			if (body[at].type == CSS_TOKEN_WHITESPACE || body[at].type == CSS_TOKEN_COMMA) {
+				at++;
 				continue;
+			}
+			found = parser_keyframe_selector(body, open, script, &at, &frame.offset, &frame.range);
+			if (!found) {
+				at++;
+				continue;
+			}
+			if (frame.range != CSS_RANGE_NORMAL)
+				rule.ranged = 1;
 			error = wb_vector_push(&frames, &frame);
-			if (error != 0)
-				break;
 		}
 		index = end;
 	}

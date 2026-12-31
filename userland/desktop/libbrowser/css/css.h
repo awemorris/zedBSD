@@ -3483,6 +3483,11 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
+/*
+ * A sheet of the keyframes of a script's animation: its keyframe selectors may be percentages below 0% or past 100%
+ * (the offsets of a timeline's range names, computed), which the text of a page may not.
+ */
+int css_sheet_create_script(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
 /* The same, of a document in quirks mode when quirks is nonzero; and whether a sheet was parsed so. */
 int css_sheet_create_quirks(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length, int quirks);
 int css_sheet_is_quirks(const struct css_sheet *sheet);
@@ -4245,6 +4250,8 @@ struct css_motion_listed {
 	double percent;
 	double edge_start;
 	double edge_end;
+	/* The timeline's active sample, which holds until the motions change (NULL without one). */
+	const struct css_timeline_state *sample;
 	/* animation-range's edges, and the layout pixels of each CSS pixel of their lengths. */
 	struct css_range_edge range[2];
 	double range_zoom;
@@ -4268,6 +4275,12 @@ int css_motions_timelines_changes(struct css_motions *motions, struct wb_vector 
 int css_motions_clock_progress(const struct css_motions *motions, const struct dom_element *element, int pseudo, int index);
 void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);
 int css_motions_animation_range(struct css_motions *motions, uint32_t serial, int end, const struct css_range_edge *edge);
+/*
+ * The keyframes with range names (css/motion.c): the sample an element's animation takes their offsets on (NULL: none,
+ * and they are left out), and an offset on it, a part of the animation's range (0 when the range has no length).
+ */
+const struct css_timeline_state *css_motions_timeline_offsets(struct css_motions *motions, struct dom_element *element, int pseudo, int index);
+int css_timeline_keyframe_offset(const struct css_timeline_state *state, int range, float fraction, double *offset);
 void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use, const struct css_range_edge *start, const struct css_range_edge *end);
 void css_motions_timelines_sample(struct css_motions *motions, int phase, css_timeline_measure_fn measure, void *context, uint32_t layout_serial, int *relayout);
 /* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order, appending to out. */
