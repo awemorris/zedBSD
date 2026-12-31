@@ -1283,7 +1283,10 @@ void
 wb_idb_database_release_checkpoint(
 	struct wb_idb_database *database)
 {
-	/* Its batch belongs to the layer below, which runs no done once closed. */
+	/*
+	 * A batch on its way belongs to the layer below: a database that is busy
+	 * is freed only when that layer is closed next, which runs no done.
+	 */
 	checkpoint_free(database);
 }
 

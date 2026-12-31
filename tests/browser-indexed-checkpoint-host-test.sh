@@ -83,7 +83,7 @@ export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 run asan
 
 echo "== Part 2: a database of 256 MiB"
-build large -DINDEXED_TEST_LARGE
+build large -DINDEXED_TEST_LARGE -Wno-unused-function
 run large
 
 echo "== Part 3: allocations of a checkpoint"

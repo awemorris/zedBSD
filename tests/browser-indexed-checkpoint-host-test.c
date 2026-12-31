@@ -141,9 +141,23 @@ struct answer {
 	enum wb_idb_result result;
 };
 
+/* The most records a check of the disk may be told to let stay. */
+#define STAY_MAX	128U
+
+/*
+ * The records that may stay on the disk though nothing names them: those whose
+ * removal failed (they go at the next open), and the values of a commit whose
+ * log record may be on the disk (they go after a later record).
+ */
+struct stay {
+	char names[STAY_MAX][WB_IDB_NAME_MAX];
+	size_t count;
+};
+
 /* The records on the disk, as a check counts them. */
 struct disk {
 	const struct wb_idb_manifest *manifest;
+	const struct stay *stay;	/* NULL: none may stay */
 	size_t leaves;		/* D records the manifest names */
 	size_t orphans;		/* D records it does not */
 	size_t values;		/* V records of the values it names */
@@ -205,6 +219,10 @@ static void test_one_record_rewrite(void);
 static void test_log_in_flight(void);
 static void test_failure_scenarios(void);
 static void scenario(int kind, size_t at, size_t *attempts);
+static int failed_changes(struct bench *bench, int kind, size_t at, struct stay *stay);
+static void stay_add(struct stay *stay, const char *name);
+static void wait_told(struct bench *bench, const struct answer *answer);
+static void check_values_there(struct bench *bench, const struct stay *stay);
 static void test_placed_manifest(void);
 static void test_stage_failures(void);
 static void test_cut_manifest(void);
@@ -242,7 +260,9 @@ static int store_matches(struct bench *bench, uint32_t store, const struct model
 static int database_matches(struct bench *bench, const struct model *model);
 static void check_model(struct bench *bench, const struct model *model);
 static void check_disk(struct bench *bench, int strict);
+static void check_disk_but(struct bench *bench, int strict, const struct stay *stay);
 static int disk_record(void *context, unsigned space, const char *key, const unsigned char *bytes, size_t length);
+static int stays(const struct stay *stay, const char *name);
 static size_t count_records(struct bench *bench, char kind);
 static int count_record(void *context, unsigned space, const char *key, const unsigned char *bytes, size_t length);
 static int drive_rounds(struct bench *bench, unsigned rounds);
@@ -275,26 +295,15 @@ main(void)
 #elif defined(INDEXED_TEST_LARGE)
 	test_local_write_during_large();
 #else
-	printf("DBG == test_random_checkpoints\n");
-	printf("DBG == test_one_record_rewrite\n");
-	printf("DBG == test_log_in_flight\n");
-	printf("DBG == test_failure_scenarios\n");
 	test_random_checkpoints();
-	printf("DBG == rewrite\n");
 	test_one_record_rewrite();
 	test_log_in_flight();
 	test_failure_scenarios();
-	printf("DBG == test_placed_manifest\n");
 	test_placed_manifest();
-	printf("DBG == test_stage_failures\n");
 	test_stage_failures();
-	printf("DBG == test_cut_manifest\n");
 	test_cut_manifest();
-	printf("DBG == test_bad_leaf\n");
 	test_bad_leaf();
-	printf("DBG == test_table_limit\n");
 	test_table_limit();
-	printf("DBG == test_due\n");
 	test_due();
 #endif
 
@@ -818,10 +827,8 @@ store_matches(
 		present = 0;
 		if (wb_idb_tree_find(&data, key.data, key.length, &seen, &present) != WB_IDB_OK)
 			same = 0;
-		if (same != 0 && present != (version != 0)) {
-			printf("DBG store %u key %u present %d version %u\n", store, at, present, version);
+		if (same != 0 && present != (version != 0))
 			same = 0;
-		}
 		if (same != 0 && present != 0) {
 			count++;
 			make_value(at, version, &expected);
@@ -847,10 +854,8 @@ store_matches(
 		}
 		wb_buffer_release(&key);
 	}
-	if (same != 0 && wb_idb_tree_count(&data) != count) {
-		printf("DBG store %u count %llu %llu\n", store, (unsigned long long)wb_idb_tree_count(&data), (unsigned long long)count);
+	if (same != 0 && wb_idb_tree_count(&data) != count)
 		same = 0;
-	}
 	if (same != 0 && store == STORE_A && (wb_idb_tree_count(&back) != count || wb_idb_tree_count(&index) != count * 2U))
 		same = 0;
 	wb_idb_seen_release(&seen);
@@ -876,8 +881,6 @@ database_matches(
 	if (wb_idb_transaction_open(bench->database, 0, &transaction) != WB_IDB_OK)
 		return 0;
 	next = wb_idb_transaction_next_key(transaction, STORE_B);
-	if (next != model->next_key)
-		printf("DBG next %llu %llu\n", (unsigned long long)next, (unsigned long long)model->next_key);
 	wb_idb_transaction_abort(transaction);
 	return next == model->next_key;
 }
@@ -902,6 +905,16 @@ static void
 check_disk(
 	struct bench *bench,
 	int strict)
+{
+	check_disk_but(bench, strict, NULL);
+}
+
+/* As check_disk, letting the records of stay be there though nothing names them. */
+static void
+check_disk_but(
+	struct bench *bench,
+	int strict,
+	const struct stay *stay)
 {
 	struct wb_idb_manifest manifest;
 	const struct wb_idb_manifest_store *store;
@@ -955,6 +968,7 @@ check_disk(
 	/* What is there. */
 	memset(&disk, 0, sizeof(disk));
 	disk.manifest = &manifest;
+	disk.stay = stay;
 	CHECK(wb_crash_store_foreach(bench->rig.store, BROWSER_STORAGE_INDEXED, disk_record, &disk) == 0);
 	CHECK(disk.orphans == 0);
 	CHECK(disk.leaves == leaves);
@@ -965,6 +979,23 @@ check_disk(
 		CHECK(disk.logs == 0);
 	}
 	wb_idb_manifest_release(&manifest);
+}
+
+/* Whether a record is one that may stay. */
+static int
+stays(
+	const struct stay *stay,
+	const char *name)
+{
+	size_t i;
+
+	if (stay == NULL)
+		return 0;
+	for (i = 0; i < stay->count; i++) {
+		if (strcmp(stay->names[i], name) == 0)
+			return 1;
+	}
+	return 0;
 }
 
 /* Sorts one record of the disk into the counts. */
@@ -995,6 +1026,8 @@ disk_record(
 	if (wb_idb_name_read(key, &name) != 0 || name.database != 1U)
 		return 0;
 	if (name.kind == 'a') {
+		if (stays(disk->stay, key) != 0)
+			return 0;
 		if (name.number < disk->manifest->log_start)
 			disk->old_logs++;
 		else
@@ -1028,16 +1061,12 @@ disk_record(
 	}
 	if (name.kind == 'd' && named != 0)
 		disk->leaves++;
-	if (name.kind == 'd' && named == 0) {
-		printf("DBG orphan %s\n", key);
+	if (name.kind == 'd' && named == 0 && stays(disk->stay, key) == 0)
 		disk->orphans++;
-	}
 	if (name.kind == 'e' && named != 0)
 		disk->values++;
-	if (name.kind == 'e' && named == 0) {
-		printf("DBG extra %s\n", key);
+	if (name.kind == 'e' && named == 0 && stays(disk->stay, key) == 0)
 		disk->extra++;
-	}
 	return 0;
 }
 
@@ -1122,8 +1151,6 @@ checkpoint_now(
 	wb_idb_checkpoint_start(bench->database);
 	drive(bench);
 	CHECK(bench->database->manifest.generation == generation + 1U);
-	if (bench->database->manifest.generation != generation + 1U)
-		printf("DBG gen %llu->%llu lost=%d delay=%u full=%d cp=%p log=%u/%zu\n", (unsigned long long)generation, (unsigned long long)bench->database->manifest.generation, bench->database->lost, bench->database->checkpoint_delay, bench->database->full, (void *)bench->database->checkpoint, bench->database->log_count, bench->database->log_bytes);
 }
 
 #if !defined(INDEXED_TEST_ALLOC_HOOK) && !defined(INDEXED_TEST_LARGE)
@@ -1164,12 +1191,15 @@ test_random_checkpoints(void)
 	unsigned failed;
 	unsigned checkpoints;
 	unsigned restarts;
+	unsigned beside;
+	int overlap;
 
 	bench_start(&bench, WB_IDB_LEAF_CACHE_BYTES);
 	model_start(&model, RANDOM_KEYS);
 	version = 0;
 	checkpoints = 0;
 	restarts = 0;
+	beside = 0;
 	failed = test_failures;
 	for (round = 0; round < RANDOM_ROUNDS && test_failures == failed; round++) {
 		/* The changes of one commit. */
@@ -1223,23 +1253,34 @@ test_random_checkpoints(void)
 			wb_idb_checkpoint_start(bench.database);
 			checkpoints++;
 		}
+		if (pick == 5U) {
+			wb_storage_queue_flush(bench.rig.queue);
+			wb_idb_io_pump(bench.rig.io);
+			wb_idb_checkpoint_start(bench.database);
+			checkpoints++;
+		}
 
 		/*
-		 * A second commit that goes while the checkpoint does.  Commits of the
-		 * same stores keep no order between them unless the first has no value
-		 * of its own to write, so then the second waits for it.
+		 * A second commit that goes while the checkpoint does.  The order of
+		 * the transactions, which the caller of the engine keeps: two that
+		 * write one store do not run at once, so on a store the first writes
+		 * the second starts only after the first is told; on the other store it
+		 * goes beside the first.
 		 */
-		for (i = 0; i < count; i++) {
-			if (ops[i].kind == OP_PUT && length_of(ops[i].version) == LONG_LENGTH) {
-				rig_settle(&bench.rig);
-				break;
-			}
-		}
 		memset(&extra, 0, sizeof(extra));
 		extra.kind = OP_PUT;
 		extra.store = 1U + random_below(2);
 		extra.key = 1U + random_below(RANDOM_KEYS - 1U);
 		extra.version = ++version;
+		overlap = 0;
+		for (i = 0; i < count; i++) {
+			if (ops[i].store == extra.store)
+				overlap = 1;
+		}
+		if (overlap != 0)
+			wait_told(&bench, &first);
+		if (first.told == 0)
+			beside++;
 		send(&bench, &extra, 1, &second);
 		model_apply(&model, &extra, 1);
 		rig_settle(&bench.rig);
@@ -1278,7 +1319,23 @@ test_random_checkpoints(void)
 	check_disk(&bench, 1);
 	check_model(&bench, &model);
 	bench_stop(&bench);
-	printf("random checkpoints: %u checkpoints, %u restarts\n", checkpoints, restarts);
+	CHECK(beside > 0);
+	printf("random checkpoints: %u checkpoints, %u restarts, %u commits beside another\n", checkpoints, restarts, beside);
+}
+
+/* Pumps until a commit is told, leaving a checkpoint that runs where it is. */
+static void
+wait_told(
+	struct bench *bench,
+	const struct answer *answer)
+{
+	unsigned round;
+
+	for (round = 0; round < 100000U && answer->told == 0; round++) {
+		wb_storage_queue_flush(bench->rig.queue);
+		wb_idb_io_pump(bench->rig.io);
+	}
+	CHECK(answer->told == 1);
 }
 
 /* The leaves of a tree that old does not list: the ones a checkpoint wrote. */
@@ -1382,8 +1439,9 @@ test_one_record_rewrite(void)
 
 /*
  * A log record still on its way when the changes are frozen is not part of the
- * checkpoint: its commit is there after the manifest and a power cut.  With a
- * value in V records, the log record is made after the freeze.
+ * checkpoint: its commit is there after the manifest and a power cut.  The
+ * record is given to the queue before the freeze, without and with a value in
+ * V records, or is made after it, once the V records are written.
  */
 static void
 test_log_in_flight(void)
@@ -1394,8 +1452,12 @@ test_log_in_flight(void)
 	struct bench bench;
 	uint64_t number;
 	uint32_t version;
+	unsigned which;
+	int written;
 
-	for (version = 3; version <= 5U; version += 2U) {
+	for (which = 0; which < 3U; which++) {
+		version = which == 0 ? 3U : 5U;
+		written = which < 2U;
 		bench_start(&bench, WB_IDB_LEAF_CACHE_BYTES);
 		model_start(&model, 16);
 		commit_range(&bench, &model, 1, 4, 1);
@@ -1407,6 +1469,14 @@ test_log_in_flight(void)
 		op.version = version;
 		number = bench.database->log_number;
 		send(&bench, &op, 1, &answer);
+		if (written != 0) {
+			/* The V records land, and the pump gives the log record to the queue. */
+			wb_storage_queue_flush(bench.rig.queue);
+			wb_idb_io_pump(bench.rig.io);
+			CHECK(bench.database->commits.writing != NULL);
+		} else {
+			CHECK(bench.database->commits.writing == NULL);
+		}
 		CHECK(answer.told == 0 && bench.database->log_number == number);
 		wb_idb_checkpoint_start(bench.database);
 		drive(&bench);
@@ -1488,6 +1558,7 @@ scenario(
 {
 	static struct model prefix[3];
 	static struct model told;
+	static struct stay stay;
 	struct op first[4];
 	struct op second[3];
 	struct answer answers[2];
@@ -1497,6 +1568,7 @@ scenario(
 	size_t confirmed;
 	size_t last;
 	int matched;
+	int kept;
 
 	memset(first, 0, sizeof(first));
 	first[0].kind = OP_PUT;
@@ -1542,6 +1614,8 @@ scenario(
 	if (attempts == NULL && kind == FAIL_PLACED)
 		wb_crash_store_fail_placed(bench.rig.store, base + at, EIO);
 
+	wb_crash_store_enable_log(bench.rig.store, 1);
+
 	/* The checkpoint, a commit before its leaves are done, another one after. */
 	wb_idb_checkpoint_start(bench.database);
 	send(&bench, first, 4, &answers[0]);
@@ -1581,6 +1655,10 @@ scenario(
 		checkpoint_now(&bench);
 		check_disk(&bench, 1);
 		check_model(&bench, &prefix[last]);
+		commit_range(&bench, &prefix[last], 100, 100, 1);
+		checkpoint_now(&bench);
+		check_disk(&bench, 1);
+		check_model(&bench, &prefix[last]);
 		bench_stop(&bench);
 		return;
 	}
@@ -1591,14 +1669,26 @@ scenario(
 		model_apply(&told, first, 4);
 	if (answers[1].result == WB_IDB_OK)
 		model_apply(&told, second, 3);
+	kept = failed_changes(&bench, kind, at, &stay);
+	wb_crash_store_enable_log(bench.rig.store, 0);
 	check_model(&bench, &told);
 	wb_crash_store_fail_at(bench.rig.store, 0, 0, 0);
 	wb_crash_store_fail_placed(bench.rig.store, 0, 0);
 	drive(&bench);
 	rig_advance(&bench.rig, 600000U);
 	checkpoint_now(&bench);
-	check_disk(&bench, 1);
+	check_disk_but(&bench, 1, &stay);
 	check_model(&bench, &told);
+	if (kept != 0 && answers[1].result != WB_IDB_OK)
+		check_values_there(&bench, &stay);
+
+	/* The values kept for a log record that may be on the disk go after a later one. */
+	if (kept != 0 && (answers[0].result != WB_IDB_OK || answers[1].result != WB_IDB_OK)) {
+		commit_range(&bench, &told, 101, 101, 1);
+		checkpoint_now(&bench);
+		check_disk(&bench, 1);
+		check_model(&bench, &told);
+	}
 	/* What the cut brought back goes with the next write; then nothing is left. */
 	bench_restart(&bench, 1);
 	check_model(&bench, &told);
@@ -1607,6 +1697,103 @@ scenario(
 	check_disk(&bench, 1);
 	check_model(&bench, &told);
 	bench_stop(&bench);
+}
+
+/*
+ * Reads from the store's log what the failures of a scenario hit, and gives in
+ * stay the records that may stay for it: the names whose removal failed, and,
+ * when a log record was placed and told failed, the values written.  Returns 1
+ * in that last case.
+ */
+static int
+failed_changes(
+	struct bench *bench,
+	int kind,
+	size_t at,
+	struct stay *stay)
+{
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	unsigned space;
+	size_t change;
+	size_t i;
+	char what;
+	int failed;
+	int kept;
+
+	stay->count = 0;
+	kept = 0;
+	change = 0;
+	for (i = 0; i < wb_crash_store_log_count(bench->rig.store); i++) {
+		what = 0;
+		if (wb_crash_store_log_entry(bench->rig.store, i, &what, &space, key, sizeof(key)) == 0)
+			continue;
+		if (what != 'W' && what != 'X')
+			continue;
+		failed = 0;
+		if (kind == FAIL_ONCE && change == at)
+			failed = 1;
+		if (kind == FAIL_LASTING && change >= at)
+			failed = 1;
+		if (failed != 0 && what == 'X')
+			stay_add(stay, key);
+		if (kind == FAIL_PLACED && change == at && what == 'W' && key[0] == 'a')
+			kept = 1;
+		change++;
+	}
+	if (kept == 0)
+		return 0;
+
+	/* The values of the commit whose record was placed. */
+	for (i = 0; i < wb_crash_store_log_count(bench->rig.store); i++) {
+		what = 0;
+		if (wb_crash_store_log_entry(bench->rig.store, i, &what, &space, key, sizeof(key)) == 0)
+			continue;
+		if (what == 'W' && key[0] == 'e')
+			stay_add(stay, key);
+	}
+	return 1;
+}
+
+/*
+ * Checks that every value of stay is on the disk: a log record that may be on
+ * the disk must never name a value that is not there, and no later record has
+ * taken its number yet.
+ */
+static void
+check_values_there(
+	struct bench *bench,
+	const struct stay *stay)
+{
+	size_t values;
+	size_t length;
+	size_t i;
+	int found;
+
+	rig_settle(&bench->rig);
+	values = 0;
+	for (i = 0; i < stay->count; i++) {
+		if (stay->names[i][0] != 'e')
+			continue;
+		values++;
+		found = 0;
+		length = 0;
+		CHECK(wb_crash_store_get(bench->rig.store, BROWSER_STORAGE_INDEXED, stay->names[i], NULL, &length, &found) == 0);
+		CHECK(found == 1);
+	}
+	CHECK(values > 0);
+}
+
+/* Adds a name to those that may stay. */
+static void
+stay_add(
+	struct stay *stay,
+	const char *name)
+{
+	CHECK(stay->count < STAY_MAX);
+	if (stay->count >= STAY_MAX)
+		return;
+	snprintf(stay->names[stay->count], sizeof(stay->names[0]), "%s", name);
+	stay->count++;
 }
 
 /* Each kind of failure at every change the checkpoint and its two commits make. */
@@ -1671,6 +1858,12 @@ test_placed_manifest(void)
 		commit_now(&bench, &model, &op, 1);
 		delay = wb_idb_database_wait_ms(bench.database);
 		CHECK(delay > 0 && delay <= expected);
+
+		/* No other checkpoint starts while this M waits. */
+		base = wb_crash_store_attempts(bench.rig.store);
+		wb_idb_checkpoint_start(bench.database);
+		rig_settle(&bench.rig);
+		CHECK(wb_crash_store_attempts(bench.rig.store) == base);
 		base = wb_crash_store_attempts(bench.rig.store);
 		wb_crash_store_fail_placed(bench.rig.store, base, EIO);
 		rig_advance(&bench.rig, delay);
@@ -1942,7 +2135,6 @@ test_table_limit(void)
 			/* Still failing: the next one is told at once. */
 			send_range(&bench, 1601, 2100, VERSION_BIG + 1U, &answer);
 			rig_settle(&bench.rig);
-			printf("DBG told %d %d delay %u held %d\n", answer.told, (int)answer.result, bench.database->checkpoint_delay, bench.database->held);
 			CHECK(answer.told == 1 && answer.result == WB_IDB_FULL);
 			check_model(&bench, &model);
 
@@ -2081,6 +2273,8 @@ test_local_write_during_large(void)
 	double start;
 	double elapsed;
 	uint64_t generation;
+	uint64_t first_leaf;
+	size_t done;
 	int written;
 
 	bench_start(&bench, WB_IDB_LEAF_CACHE_BYTES);
@@ -2103,13 +2297,21 @@ test_local_write_during_large(void)
 	commit_now(&bench, &model, ops, count);
 	generation = bench.database->manifest.generation;
 	wb_crash_store_set_delay(bench.rig.store, 2000);
+	done = wb_crash_store_completed(bench.rig.store);
+	first_leaf = bench.database->next_leaf;
 	wb_idb_checkpoint_start(bench.database);
 	for (i = 0; i < 3U; i++) {
 		wb_idb_io_pump(bench.rig.io);
 		wb_idb_database_run(bench.database);
 	}
+
+	/*
+	 * A leaf of the checkpoint is still on its way to the disk.  The queue
+	 * does not grow long: each old leaf the checkpoint reads waits for the
+	 * writes given before it.
+	 */
 	CHECK(bench.database->checkpoint != NULL);
-	CHECK(wb_idb_io_waiting(bench.rig.io) > 0);
+	CHECK(wb_crash_store_completed(bench.rig.store) - done < bench.database->next_leaf - first_leaf);
 	start = now_seconds();
 	CHECK(wb_storage_queue_write_then(bench.rig.queue, BROWSER_STORAGE_LOCAL, "0123abcd", local, sizeof(local), large_done, NULL) == 0);
 	written = 0;

@@ -22,6 +22,11 @@
  * the program.  The done of a commit comes from wb_idb_io_pump, or from the
  * commit itself when there is nothing to write.
  *
+ * The order of the transactions is the caller's to keep: while one that writes
+ * an object store is not yet told, no other whose scope has that store is
+ * opened.  Nothing here checks it, and a second writer of a store would not
+ * see what the first is committing.
+ *
  * Every function is called from the one thread of the engine; there is no
  * lock here.
  */
