@@ -85,34 +85,34 @@ SPLIT = r"'PUT\r\nContent-Length: 0\r\n\r\nPOST /second HTTP/1.1\r\nX-Added: 1\r
 COOKIE = r"'a=1\r\n\r\nPUT /second HTTP/1.1\r\nHost: h\r\nX-Added: 1\r\nContent-Length: 0\r\n\r\n'"
 
 
-def xhr(method, url, wait, body="'z'"):
-    """A request whose method is written into the object after open() has checked another."""
-    return ("var q=new XMLHttpRequest;q.open('POST',%s,%s);q._method=%s;try{q.send(%s)}catch(e){}" %
-            (url, wait, method, body))
+def xhr(method, url, wait):
+    """A request the page writes a method into after open() has checked another: the object holds no such thing."""
+    return ("var q=new XMLHttpRequest;q.open('POST',%s,%s);q._method=%s;try{q.send('z')}catch(e){}" %
+            (url, wait, method))
 
 
-# Each row: its name, its script, and the start of each request that must come, with bytes it must have.  None: any
-# request may come, or none, but none with what the page added outside a body, nor with a body it may not have.
+def opened(method, url, wait):
+    """A request opened with a method."""
+    return "var q=new XMLHttpRequest;q.open(%s,%s,%s);q.send('z')" % (method, url, wait)
+
+
+# Each row: its name, its script, and the start of each request that must come, with bytes it must have.
 ROWS = []
 for wait in ("true", "false"):
     for text, method in (("two lines", SPLIT), ("a space", "'GET /second HTTP/1.1'"), ("none", "''"), ("trace", "'TRACE'"),
                          ("a line feed", r"'GET\nX-Added: 1'"), ("a tab", r"'G\tT'")):
-        ROWS.append(("method, " + text + ", async " + wait, xhr(method, "'/x'", wait), []))
-        ROWS.append(("method to another origin, " + text + ", async " + wait, xhr(method, "OTHER+'/deny'", wait), []))
-    # A body given with a method that changes to one without a body once it was looked at.
+        ROWS.append(("method written, " + text + ", async " + wait, xhr(method, "'/x'", wait),
+                     [("A", b"POST /x HTTP/1.1\r\n", b"\r\n\r\nz")]))
+        ROWS.append(("method written to another origin, " + text + ", async " + wait, xhr(method, "OTHER+'/x'", wait),
+                     [("B", b"POST /x HTTP/1.1\r\n", b"\r\n\r\nz")]))
+    # A body given with a method that takes none is not sent.
     for method in ("GET", "HEAD", "get"):
-        for reads in range(4):
-            changing = ("var q=new XMLHttpRequest,n=0;q.open('POST',%%s,%s);Object.defineProperty(q,'_method',"
-                        "{get:function(){return n++<%d?'POST':'%s'}});try{q.send('PUT /second HTTP/1.1\\r\\nX-Added: 1\\r\\n\\r\\n')}catch(e){}"
-                        % (wait, reads, method))
-            ROWS.append(("%s with a body after %d reads, async %s" % (method, reads, wait), changing % "'/x'", None))
-            ROWS.append(("%s with a body to another origin after %d reads, async %s" % (method, reads, wait), changing % "OTHER+'/x'", None))
         if method != "get":
             ROWS.append(("a page's %s given a body, async %s" % (method, wait),
                          "var q=new XMLHttpRequest;q.open('%s','/x',%s);q.send('z')" % (method, wait),
                          [("A", method.encode() + b" /x HTTP/1.1\r\n", b"")]))
-    ROWS.append(("method as it is, async " + wait, xhr("'patch'", "'/x'", wait), [("A", b"patch /x HTTP/1.1\r\n", b"\r\n\r\nz")]))
-    ROWS.append(("preflight, async " + wait, xhr("'PUT'", "OTHER+'/yes'", wait),
+    ROWS.append(("method as it is, async " + wait, opened("'patch'", "'/x'", wait), [("A", b"patch /x HTTP/1.1\r\n", b"\r\n\r\nz")]))
+    ROWS.append(("preflight, async " + wait, opened("'PUT'", "OTHER+'/yes'", wait),
                  [("B", b"OPTIONS /yes HTTP/1.1\r\n", b"Access-Control-Request-Method: PUT\r\n"),
                   ("B", b"PUT /yes HTTP/1.1\r\n", b"\r\n\r\nz")]))
 ROWS += [
@@ -245,8 +245,8 @@ for flags in ([], ["--async"]):
         with LOCK:
             seen = [(place, data) for place, data in SEEN if not re.match(rb"GET /(favicon\.ico)? ", data)]
             shown = any(data.startswith(b"GET / ") for place, data in SEEN)
-        good = shown and done.returncode == 0 and (wanted is None or len(seen) == len(wanted))
-        for place, start, inside in wanted or []:
+        good = shown and done.returncode == 0 and len(seen) == len(wanted)
+        for place, start, inside in wanted:
             good = good and any(p == place and d.startswith(start) and inside in d for p, d in seen)
         for place, data in seen:
             # What a page added is in no request but as the body of one that may have one.

@@ -131,6 +131,31 @@ check('another window reads Headers, a FormData and a FileReader', other.Headers
 	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
 	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
 });
+var request = new other.XMLHttpRequest(), Sub = class extends XMLHttpRequest {}, sub = new Sub();
+XMLHttpRequest.prototype.open.call(request, 'GET', 'https://host.test/');
+sub.open('GET', 'https://host.test/');
+check('another window opens an XMLHttpRequest, and a subclass does', request.readyState === 1 && getter(XMLHttpRequest, 'readyState').call(request) === 1 &&
+	sub.readyState === 1 && sub.upload instanceof XMLHttpRequestUpload);
+[['XMLHttpRequest', function () { getter(XMLHttpRequest, 'status').call(Object.create(XMLHttpRequest.prototype)); }],
+ ['XMLHttpRequest open', function () { XMLHttpRequest.prototype.open.call({}, 'GET', '/'); }],
+ ['XMLHttpRequest send', function () { XMLHttpRequest.prototype.send.call(Object.create(XMLHttpRequest.prototype)); }],
+ ['XMLHttpRequest response', function () { getter(XMLHttpRequest, 'response').call(new XMLHttpRequest().upload); }]].forEach(function (entry) {
+	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
+	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
+});
+var blob = new other.Blob(['abc'], { type: 'Text/Plain' }), file = new File([blob, 'de'], 'n', { lastModified: 7 });
+check('another window reads a Blob, and a Blob of it is a part', getter(Blob, 'size').call(blob) === 3 && getter(Blob, 'type').call(blob) === 'text/plain' &&
+	Blob.prototype.slice.call(blob, 1).size === 2 && file.size === 5 && file.name === 'n' && file.lastModified === 7 &&
+	getter(other.File, 'name').call(file) === 'n' && structuredClone(file).name === 'n' && structuredClone(file).size === 5);
+[['Blob', function () { getter(Blob, 'size').call(Object.create(Blob.prototype)); }],
+ ['Blob slice', function () { Blob.prototype.slice.call({}); }],
+ ['File of a Blob', function () { getter(File, 'name').call(new Blob([])); }],
+ ['createObjectURL of a Blob', function () { URL.createObjectURL(Object.create(Blob.prototype)); }]].forEach(function (entry) {
+	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
+	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
+});
+Blob.prototype.text.call({}).then(function () { check('no Blob text', false); }, function (error) { check('no Blob text: ' + error.name, error.name === 'TypeError'); });
+check('a URL of another window\'s Blob', /^blob:/.test(URL.createObjectURL(blob)));
 var task = new TaskController();
 task.abort('done');
 check('a TaskController aborts its signal', task.signal.aborted && task.signal.reason === 'done' && task.signal instanceof TaskSignal);
@@ -261,12 +286,8 @@ check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('ma
 		'_auto _rangeStart _rangeEnd _rs _re _rangeSample _retimed _offsetsKey _parked _sent _sentEdge _cssKind id';
 	var rule = '_kind _sheet _parent _src _prelude _commit _text _id';
 	var known = {
-		XMLHttpRequest: '_state _method _url _blob _async _headers _status _statusText _body _textCache _textEncoding _responseCache _responseHeaders ' +
-			'_responseUrl _responseType _timeout _withCredentials _id _sent _timer _mime _headed _chunks _received _contentLength _lastBeat _told _upload ' +
-			'_uploadLength _uploadTold _uploadBeat',
 		Request: '_url _blob _method _headers _body _used _stream _owned _cloned _abort _credentials _mode _cache _integrity _redirect _referrer _referrerPolicy _signal _keepalive',
 		Response: '_body _used _stream _owned _cloned _abort _live _status _statusText _headers _url _redirected _type',
-		Blob: '_bytes _type', File: '_bytes _type _name _modified _path',
 		AnimationEvent: '_name _elapsed _pseudo', TransitionEvent: '_property _elapsed _pseudo', FormDataEvent: '_formData',
 		Animation: animation, ElementAnimate: animation, KeyframeEffect: '_target _keyframes _named _timing _composite _pseudo _anim',
 		DocumentTimeline: '_origin', Timeline: '_origin',
