@@ -459,6 +459,23 @@ struct gles_image_unit {
 	GLenum format;
 };
 
+/* How many ranges of a buffer of indices have their largest index kept. */
+#define GLES_INDEX_RANGES	8
+
+/*
+ * A range of a buffer's indices as a draw read it, with the largest of
+ * them, until the buffer's bytes change.
+ */
+struct gles_index_range {
+	GLenum type;
+	int restarts;		/* primitive restart was on, with the index below */
+	uint32_t restart;
+	GLsizei count;
+	size_t offset;
+	uint32_t largest;
+	int restarted;		/* one of them is the restart index */
+};
+
 /*
  * A buffer object: its bytes on the CPU, and the device buffer draws read.
  */
@@ -501,6 +518,11 @@ struct gles_buffer {
 	GLbitfield map_access;
 	size_t map_offset;
 	size_t map_length;
+
+	/* The index ranges read last, for draws that take the device copy as it is (the oldest gives way). */
+	struct gles_index_range ranges[GLES_INDEX_RANGES];
+	unsigned range_count;
+	unsigned range_next;
 };
 
 /*
@@ -2319,6 +2341,7 @@ int gles_buffer_sync(struct gles_state *state, struct gles_buffer *buffer);
 struct gles_buffer *gles_buffer_named(struct zegl_context *context, struct gles_state *state, GLuint name);
 void gles_buffer_free(struct gles_state *state, struct gles_buffer *buffer);
 int gles_buffer_writable(struct gles_state *state, struct gles_buffer *buffer);
+void gles_buffer_ranges_forget(struct gles_buffer *buffer);
 void gles_spares_release(struct gles_state *state);
 void gles_vertex_arrays_release(struct gles_state *state);
 int gles_upload_begin(struct gles_state *state);

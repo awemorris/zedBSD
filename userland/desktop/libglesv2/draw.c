@@ -83,6 +83,8 @@ static const char draw_clear_stencil_source[] =
 
 static void draw_primitives(GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices, GLsizei instances);
 static int draw_indices(struct zegl_context *context, GLsizei count, GLenum type, const void *indices, uint32_t **out, uint32_t *largest, int *restarted);
+static int draw_indices_direct(struct gles_state *state, GLsizei count, GLenum type, const void *indices, uint32_t *largest);
+static void draw_index_scan(const unsigned char *bytes, struct gles_index_range *range);
 static uint32_t *draw_restart(GLenum mode, const uint32_t *indices, GLsizei count, uint32_t restart, int rotate, uint32_t *expanded);
 static uint32_t draw_restart_index(const struct gles_state *state, GLenum type);
 static int draw_geometry_mode(const struct gles_program *program, GLenum mode);
@@ -1828,6 +1830,8 @@ draw_program(
 	VkDescriptorBufferInfo blocks[GLES_NAMED_BLOCKS];
 	VkBuffer index_buffer;
 	VkDeviceSize index_offset;
+	VkIndexType index_type;
+	struct gles_buffer *elements;
 	VkPipeline pipeline;
 	VkDescriptorSet set;
 	uint32_t dynamic_offset;
@@ -1851,6 +1855,7 @@ draw_program(
 	int strip;
 	int shaded;
 	int counted;
+	int direct;
 	int status;
 	GLenum refusal;
 
@@ -1917,11 +1922,16 @@ draw_program(
 	if (count == 0 || instances == 0)
 		return;
 
-	/* The indices: read for glDrawElements (whether the restart index splits them), the range for glDrawArrays. */
+	/* Indices of a form Vulkan draws as they stand come from the element buffer's device copy, without being read again. */
+	direct = 0;
+	largest = (uint32_t)first + (uint32_t)count - 1U;
+	if (type != GL_NONE && !strip && !flat && !capturing)
+		direct = draw_indices_direct(state, count, type, indices, &largest);
+
+	/* The other indices: read for glDrawElements (whether the restart index splits them), the range for glDrawArrays. */
 	read = NULL;
 	restarted = 0;
-	largest = (uint32_t)first + (uint32_t)count - 1U;
-	if (type != GL_NONE) {
+	if (type != GL_NONE && !direct) {
 		status = draw_indices(context, count, type, indices, &read, &largest, &restarted);
 		if (status != 0)
 			return;
@@ -1989,6 +1999,24 @@ draw_program(
 		free(list);
 		gles_error(context, refusal);
 		return;
+	}
+
+	/* Indices drawn as they stand: the element buffer's device copy, up to date and kept for the frame. */
+	index_type = VK_INDEX_TYPE_UINT32;
+	if (direct) {
+		elements = state->element_buffer;
+		status = gles_buffer_sync(state, elements);
+		if (status != 0) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return;
+		}
+
+		/* The draw of this frame reads it at the application's offset. */
+		elements->used = state->frame;
+		index_buffer = elements->buffer;
+		index_offset = (VkDeviceSize)(uintptr_t)indices;
+		if (type == GL_UNSIGNED_SHORT)
+			index_type = VK_INDEX_TYPE_UINT16;
 	}
 
 	/* The buffer ranges the named uniform blocks read. */
@@ -2108,7 +2136,7 @@ draw_program(
 
 	/* Indexed, or not. */
 	if (index_buffer != VK_NULL_HANDLE)
-		vkCmdBindIndexBuffer(target.command, index_buffer, index_offset, VK_INDEX_TYPE_UINT32);
+		vkCmdBindIndexBuffer(target.command, index_buffer, index_offset, index_type);
 	if (geometry) {
 		/* A capturing geometry shader's instances one at a time, each with its own area. */
 		for (instance = 0; instance < instances; instance++) {
@@ -2146,6 +2174,127 @@ draw_program(
 		gles_feedback_record(context, state, &capture, first, instances, list, expanded);
 	}
 	free(list);
+}
+
+/*
+ * Returns whether glDrawElements' indices can be drawn from the element
+ * buffer's device copy as they stand, giving their largest: 16-bit or
+ * 32-bit indices at an offset that is a multiple of their size, inside a
+ * buffer no mapping or device write holds, with no restart index among
+ * them and no base vertex to add.  The largest is read once and kept with
+ * the buffer until its bytes change.  Every other draw, and every error, is
+ * left to draw_indices.
+ */
+static int
+draw_indices_direct(
+	struct gles_state *state,
+	GLsizei count,
+	GLenum type,
+	const void *indices,
+	uint32_t *largest)
+{
+	struct gles_buffer *buffer;
+	struct gles_index_range *range;
+	struct gles_index_range *found;
+	size_t size;
+	size_t offset;
+	uint32_t restart;
+	unsigned index;
+	int restarts;
+
+	/* Indices Vulkan takes as they are (bytes become 32-bit ones). */
+	size = 0U;
+	if (type == GL_UNSIGNED_SHORT)
+		size = 2U;
+	if (type == GL_UNSIGNED_INT)
+		size = 4U;
+	buffer = state->element_buffer;
+	if (size == 0U || buffer == NULL || state->base_vertex != 0)
+		return 0;
+
+	/* A buffer the application has mapped is not drawn from, and one the device wrote differs from the CPU's bytes. */
+	if (buffer->map_active || buffer->gpu_written)
+		return 0;
+
+	/* The indices lie inside the buffer at a multiple of their size. */
+	offset = (size_t)(uintptr_t)indices;
+	if (offset % size != 0U || offset > buffer->size || (uint64_t)count * size > (uint64_t)(buffer->size - offset))
+		return 0;
+
+	/* The restart index, when restarts are on. */
+	restarts = 0;
+	if (state->primitive_restart || state->primitive_restart_any)
+		restarts = 1;
+	restart = draw_restart_index(state, type);
+
+	/* A range read before, unchanged since. */
+	found = NULL;
+	for (index = 0U; index < buffer->range_count; index++) {
+		range = &buffer->ranges[index];
+		if (range->type == type &&
+		    range->restarts == restarts &&
+		    range->restart == restart &&
+		    range->count == count &&
+		    range->offset == offset) {
+			found = range;
+			break;
+		}
+	}
+
+	/* One not read: read now, in place of the oldest kept. */
+	if (found == NULL) {
+		found = &buffer->ranges[buffer->range_next];
+		buffer->range_next = (buffer->range_next + 1U) % GLES_INDEX_RANGES;
+		if (buffer->range_count < GLES_INDEX_RANGES)
+			buffer->range_count++;
+		found->type = type;
+		found->restarts = restarts;
+		found->restart = restart;
+		found->count = count;
+		found->offset = offset;
+		draw_index_scan(buffer->data + offset, found);
+	}
+
+	/* Restarts are made into a list, and a largest the device cannot index is left to the list too. */
+	if (found->restarted || found->largest == UINT32_MAX || found->largest > state->limits.maxDrawIndexedIndexValue)
+		return 0;
+
+	/* Succeeded: drawn as they stand, up to the largest vertex. */
+	*largest = found->largest;
+	return 1;
+}
+
+/* Reads a range's indices for the largest of them and whether the restart index is among them. */
+static void
+draw_index_scan(
+	const unsigned char *bytes,
+	struct gles_index_range *range)
+{
+	uint32_t value;
+	uint16_t half;
+	GLsizei index;
+
+	/* Each one, as 32 bits. */
+	range->largest = 0U;
+	range->restarted = 0;
+	for (index = 0; index < range->count; index++) {
+		if (range->type == GL_UNSIGNED_SHORT) {
+			memcpy(&half, bytes + (size_t)index * 2U, 2U);
+			value = half;
+		} else {
+			memcpy(&value, bytes + (size_t)index * 4U, 4U);
+		}
+
+		/* The restart index names no vertex. */
+		if (range->restarts && value == range->restart) {
+			range->restarted = 1;
+			continue;
+		}
+
+		/* The largest so far. */
+		if (value > range->largest)
+			range->largest = value;
+	}
 }
 
 /*
@@ -5492,6 +5641,9 @@ draw_indirect_command(
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return -1;
 	}
+
+	/* They may differ from what an indexed draw read before. */
+	gles_buffer_ranges_forget(buffer);
 
 	/* Succeeded: the command's words. */
 	memcpy(command, buffer->data + offset, (size_t)words * 4U);
