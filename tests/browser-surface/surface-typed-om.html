@@ -261,8 +261,8 @@ is('parse-invalid', function () {
 }, []);
 throws('parse-none', function () { CSSNumericValue.parse(); }, TypeError,
   "Failed to execute 'parse' on 'CSSNumericValue': 1 argument required, but only 0 present.");
-is('parse-absent', function () { return [typeof CSSStyleValue.parse, typeof CSSStyleValue.parseAll, typeof CSSNumericValue.parse]; },
-  ['undefined', 'undefined', 'function']);
+is('parse-present', function () { return [typeof CSSStyleValue.parse, typeof CSSStyleValue.parseAll, typeof CSSNumericValue.parse]; },
+  ['function', 'function', 'function']);
 
 // Every member checks its receiver.
 function members(name, names, statics) {
@@ -289,7 +289,7 @@ function members(name, names, statics) {
     return [found.sort(), own];
   }, [names.slice().sort(), statics]);
 }
-members('CSSStyleValue', ['toString'], []);
+members('CSSStyleValue', ['toString'], ['parse', 'parseAll']);
 members('CSSNumericValue', ['add', 'sub', 'mul', 'div', 'min', 'max', 'equals', 'to', 'toSum', 'type'], ['parse']);
 members('CSSUnitValue', ['value', 'unit'], []);
 members('CSSMathValue', ['operator'], []);

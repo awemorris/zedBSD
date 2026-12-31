@@ -83,6 +83,13 @@ try {
   transform[1] = new CSSRotate(new CSSUnitValue(90, 'deg'));
   got.transform = '' + transform;
   got.matrix = '' + transform.toMatrix();
+  // Values parsed from a property's text: a transform, a position, a list, a variable reference and a keyword.
+  got.read = '' + CSSStyleValue.parse('transform', 'translate(1px) matrix(1,0,0,1,2,3)');
+  got.position = '' + CSSStyleValue.parse('object-position', 'left 1px top 2px');
+  var times = CSSStyleValue.parseAll('transition-duration', '1s, 2s');
+  got.times = times.length + ' ' + times[0] + ' ' + times[1];
+  got.reference = '' + CSSStyleValue.parse('--x', 'a var(--b, c)');
+  got.keyword = '' + CSSStyleValue.parse('display', 'Block');
 } catch (e) {
   error = e;
 }
@@ -127,6 +134,11 @@ if (error === null) {
   check('unparsed-items', got.items === '2dc', got.items);
   check('transform-text', got.transform === 'translate(1px, 2px) rotate(90deg)', got.transform);
   check('transform-matrix', got.matrix === 'matrix(0, 1, -1, 0, 1, 2)', got.matrix);
+  check('parse-transform', got.read === 'translate(1px, 0px) matrix(1, 0, 0, 1, 2, 3)', got.read);
+  check('parse-position', got.position === '1px 2px', got.position);
+  check('parse-list', got.times === '2 1s 2s', got.times);
+  check('parse-variable', got.reference === 'a var(--b, c)', got.reference);
+  check('parse-keyword', got.keyword === 'block', got.keyword);
 }
 console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
 </script>

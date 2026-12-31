@@ -334,15 +334,18 @@ typed_om_write_url(
 	static const uint16_t close = ')';
 	const struct css_token *address;
 	size_t at;
+	int function;
 	int status;
 
 	/* The address of one url(), with whitespace only around it. */
 	*found = 0;
 	address = NULL;
+	function = 0;
+	if (count >= 3U && tokens[0].type == CSS_TOKEN_FUNCTION)
+		function = typed_om_units_are(tokens[0].text, tokens[0].length, "url");
 	if (count == 1U && tokens[0].type == CSS_TOKEN_URL) {
 		address = &tokens[0];
-	} else if (count >= 3U && tokens[0].type == CSS_TOKEN_FUNCTION &&
-		   typed_om_units_are(tokens[0].text, tokens[0].length, "url")) {
+	} else if (function) {
 		at = 1;
 		while (at < count && tokens[at].type == CSS_TOKEN_WHITESPACE)
 			at++;
