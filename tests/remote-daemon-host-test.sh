@@ -35,7 +35,7 @@ build() {
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $sanitizer $INCLUDES "$ROOT/tests/remote-daemon-host-test.c" \
 		"$DIR/children.c" "$DIR/daemon.c" "$DIR/requests.c" "$DIR/words.c" "$DIR/servers.c" "$DIR/wire.c" "$DIR/names.c" \
-		"$ONLINE/json.c" "$ROOT/userland/desktop/mediastorage/json.c" "$OUT/control-$name.o" -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=strdup,--wrap=strndup -o "$OUT/remote-daemon-$name"
+		"$ONLINE/json.c" "$ROOT/userland/desktop/mediastorage/json.c" "$OUT/control-$name.o" -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=strdup,--wrap=strndup,--wrap=execvp -o "$OUT/remote-daemon-$name"
 }
 
 build asan "-fsanitize=address,undefined -fno-sanitize-recover=all"

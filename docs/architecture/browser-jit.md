@@ -134,7 +134,8 @@ names that begin with `js.jit.`.
 | `vm/jit/jit.c`, `jit.h` | Configuration, the per-heap and per-unit state, the budget, and `vm_jit_hot`, where a hot unit goes. |
 | `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
 | `vm/jit/baseline-control.c` | Templates of moves, constants, jumps, the loop head, call and return. |
-| `vm/jit/baseline-raw.c` | Templates of WebAssembly's moves, constants and branches, and the step that has the interpreter's code run any other of its instructions. |
+| `vm/jit/baseline-raw.c` | Templates of WebAssembly's moves, constants, branches, integer operations and comparisons, and the step that has the interpreter's code run any other of its instructions. |
+| `vm/jit/baseline-raw-memory.c` | Templates of WebAssembly's loads, stores, memory size and globals. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/baseline-property.c` | Templates of named property and global instructions. |
 | `vm/jit/property.c`, `property.h` | The short C functions those templates call: what the instruction's inline cache answers, else its cached read or write. |
@@ -207,13 +208,27 @@ code at the head of any instruction. A unit of more than 100,000 words
 the interpreter.
 
 The meaning of each instruction is in one place, `vm/raw.c`. Machine code has
-templates only for moves, constants and branches (`vm/jit/baseline-raw.c`).
-For every other instruction it calls a C function that runs that one
-instruction in the interpreter's loop (`vm_raw_one`). Machine code then goes
-on at the next one, or, after a branch table, a call, a return or a trap,
-leaves through the exit, and the dispatcher goes on wherever the run is. So
-machine code traps nothing itself: the C code decides when an operation traps
-and what its result is.
+templates for moves, constants and branches, for `ENTER` of up to 8
+registers, the i32 add, sub, and, or, xor and shifts (of two registers or with
+an immediate), the i32 and i64 comparisons and `eqz`, the i64 add, sub, and, or
+and xor, the wrap and the 32-bit extensions, `select`, `ref.null` and
+`ref.is_null` (`vm/jit/baseline-raw.c`), and for the loads and stores of 1, 4
+and 8 bytes, `memory.size` and the globals of numbers
+(`vm/jit/baseline-raw-memory.c`). For every other instruction it calls a C
+function that runs that one instruction in the interpreter's loop
+(`vm_raw_one`). Machine code then goes on at the next one, or, after a branch
+table, a call, a return or a trap, leaves through the exit, and the dispatcher
+goes on wherever the run is. So machine code traps nothing itself: the C code
+decides when an operation traps and what its result is.
+
+A load or a store checks the whole access in 64 bits (the i32 address plus the
+unsigned offset) against the size the memory has at that moment, and reads the
+memory's bytes anew, so a memory that grew, through this instance or another,
+needs nothing. An access that is not wholly in the memory, or, on riscv64, an
+address that is not a multiple of the width, goes to a cold path that has the
+interpreter run the instruction; nothing is written before the checks. The
+unit's constant table holds only addresses that never change while the
+instance lives: its memory's and its globals' places.
 
 The loop of `vm_raw_run` is compiled for three uses: the plain loop, which
 runs while the variable is unset and pays nothing for the others; the loop

@@ -6,11 +6,14 @@
  */
 
 /*
- * Host test of Settings' panes scrolled by a touch pad's two fingers: the
- * compositor's real touch pad layer (wayland/touchpad.c, pointer-accel.c)
+ * Host test of Settings' panes scrolled by a touch pad's two fingers and by
+ * a finger on the screen: the compositor's real touch pad layer (wayland/touchpad.c, pointer-accel.c)
  * turns reports of 8 ms into scrolling, Settings' real interface
  * (settings/ui.c) takes it as its window hands it over, and libkeiland's real
  * scroller flies.  Where Home's cards are drawn says where the page shows.
+ * The finger's events are handed over as Settings' window makes them from a
+ * touch screen's (a move and a press where it lands, moves every 8 ms, a
+ * release where it lifts).
  *
  * Settings' pages are little taller than their pane, so most throws reach an
  * end at once: what is seen of the throw is the pull past the end and the way
@@ -210,6 +213,291 @@ fly(int *least, int *most)
 	return moved;
 }
 
+/* A finger on the screen: hands Settings one of its events, as its window does. */
+static void
+finger(unsigned type, int x, int y, int pressed, int cancelled)
+{
+	struct se_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.type = type;
+	event.x = x;
+	event.y = y;
+	event.touch = 1;
+	event.time = now;
+	event.touch_us = now * 1000U;
+	event.cancelled = cancelled;
+	if (type == SE_EVENT_BUTTON) {
+		event.button = SE_BUTTON_LEFT;
+		event.pressed = pressed;
+	}
+	se_ui_event(&app, &event);
+}
+
+/* A finger lands: the pointer goes there and presses. */
+static void
+finger_down(int x, int y)
+{
+	finger(SE_EVENT_MOTION, x, y, 0, 0);
+	finger(SE_EVENT_BUTTON, x, y, 1, 0);
+}
+
+/* Moves a finger from a place down the window at a speed (units/s, below 0 up) for a number of reports; returns where it is. */
+static int
+finger_move(int x, int y, int speed, int reports)
+{
+	int step;
+	int place;
+
+	place = y;
+	for (step = 1; step <= reports; step++) {
+		tick();
+		place = y + speed * step * (int)REPORT_MS / 1000;
+		finger(SE_EVENT_MOTION, x, place, 0, 0);
+	}
+	return place;
+}
+
+/* The finger lifts where it is, a report's time after its last move. */
+static void
+finger_up(int x, int y)
+{
+	tick();
+	finger(SE_EVENT_BUTTON, x, y, 0, 0);
+	tick();
+}
+
+/* The compositor takes the finger away: a release outside the window. */
+static void
+finger_cancel(void)
+{
+	tick();
+	finger(SE_EVENT_BUTTON, -1, -1, 0, 1);
+	tick();
+}
+
+/* Shows a page at a scroll, at rest, after a long pause, and draws it. */
+static void
+rest(unsigned page, int scroll)
+{
+	now += 5000U;
+	se_ui_tick(&app, now);
+	if (app.page != page)
+		se_ui_go(&app, page);
+	app.look.writable = 1;
+	app.page_scroll = scroll;
+	app.dirty = 1;
+	se_ui_draw(&app, &canvas);
+}
+
+/* Gives the middle of the first tile of Home shown in the page pane, and its page; returns 0 when none shows. */
+static int
+tile_point(int *x, int *y, int *page)
+{
+	const struct kl_rect *pane;
+	const struct se_hit *hit;
+	int index;
+
+	pane = &app.layout.page;
+	for (index = 0; index < app.hit_count; index++) {
+		hit = &app.hits[index];
+		*x = hit->rect.x + hit->rect.width / 2;
+		*y = hit->rect.y + hit->rect.height / 2;
+		*page = hit->index;
+		if (hit->kind == SE_HIT_TILE && *y > pane->y && *y < pane->y + pane->height)
+			return 1;
+	}
+	return 0;
+}
+
+/* Gives the region of a page's control; returns 0 when it is not shown. */
+static int
+control_rect(int control, struct kl_rect *rect)
+{
+	int index;
+
+	for (index = 0; index < app.hit_count; index++) {
+		if (app.hits[index].kind == SE_HIT_CONTROL && app.hits[index].index == control) {
+			*rect = app.hits[index].rect;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* The finger's scenes on the panes. */
+static void
+finger_scenes(int limit)
+{
+	struct kl_rect rect;
+	int least;
+	int most;
+	int moved;
+	int before;
+	int held;
+	int row;
+	int x;
+	int y;
+	int tile_x;
+	int tile_y;
+	int tile_page;
+	int step;
+	int highest;
+
+	x = app.layout.page.x + 40;
+	y = app.layout.page.y + 700;
+
+	/* A quick swipe up glides on past the bottom and comes back. */
+	rest(SE_PAGE_HOME, 0);
+	finger_down(x, y);
+	held = finger_move(x, y, -2000, 6);
+	finger_up(x, held);
+	moved = fly(&least, &most);
+	printf("finger up 2000: moved %d ms, %d..%d\n", moved, least, most);
+	check(moved >= 250, "a swipe glides on after the lift (ms)", moved);
+	check(most > limit + 5, "a swipe glides past the bottom", most);
+	check(shown() == limit, "a swipe comes back to the bottom", shown());
+	check(app.page == SE_PAGE_HOME, "a swipe opens nothing", (int)app.page);
+
+	/* A slow swipe glides without reaching an end. */
+	rest(SE_PAGE_HOME, 0);
+	finger_down(x, y);
+	held = finger_move(x, y, -200, 12);
+	finger_up(x, held);
+	moved = fly(&least, &most);
+	printf("finger up 200: moved %d ms, %d..%d\n", moved, least, most);
+	check(moved >= 200, "a slow swipe glides on (ms)", moved);
+	check(most < limit, "a slow swipe stops before the bottom", most);
+
+	/* A finger held still before the lift throws nothing. */
+	rest(SE_PAGE_HOME, 0);
+	finger_down(x, y);
+	held = finger_move(x, y, -500, 10);
+	for (step = 0; step < 13; step++)
+		tick();
+	finger_up(x, held);
+	moved = fly(&least, &most);
+	check(moved == 0, "a resting finger throws nothing (ms)", moved);
+	check(shown() > 0 && shown() < limit, "a resting finger leaves the page where it dragged it", shown());
+
+	/* A pull past the bottom shows there, and comes back on the lift. */
+	rest(SE_PAGE_HOME, limit);
+	finger_down(x, y);
+	held = finger_move(x, y, -500, 25);
+	for (step = 0; step < 13; step++)
+		tick();
+	check(shown() > limit + 5, "a pull past the bottom shows there", shown());
+	finger_up(x, held);
+	(void)fly(&least, &most);
+	check(shown() == limit, "a pull past the bottom comes back", shown());
+
+	/* A touch of a gliding pane stops it and clicks nothing. */
+	rest(SE_PAGE_HOME, 0);
+	finger_down(x, y);
+	held = finger_move(x, y, -400, 12);
+	finger_up(x, held);
+	before = shown();
+	for (step = 0; step < 5; step++)
+		tick();
+	check(shown() > before, "the page glides before the catch", shown() - before);
+	tile_x = 0;
+	tile_y = 0;
+	tile_page = 0;
+	check(tile_point(&tile_x, &tile_y, &tile_page), "a tile shows during the glide", 0);
+	finger_down(tile_x, tile_y);
+	before = shown();
+	finger_up(tile_x, tile_y);
+	moved = fly(&least, &most);
+	check(app.page == SE_PAGE_HOME, "a catch opens no page", (int)app.page);
+	check(moved == 0 && shown() == before, "a catch stops the page", shown() - before);
+
+	/* A touch during the way back holds it past the end; the lift lets it come back. */
+	rest(SE_PAGE_HOME, limit);
+	finger_down(x, y);
+	held = finger_move(x, y, -2000, 6);
+	finger_up(x, held);
+	for (step = 0; step < 24; step++)
+		tick();
+	check(shown() > limit + 5, "on its way back after a swipe it is past the bottom", shown());
+	finger_down(app.layout.page.x + 8, app.layout.page.y + 8);
+	before = shown();
+	for (step = 0; step < 10; step++)
+		tick();
+	check(shown() == before && before > limit + 5, "a touch holds it past the bottom", shown());
+	finger_up(app.layout.page.x + 8, app.layout.page.y + 8);
+	(void)fly(&least, &most);
+	check(shown() == limit, "let go it comes back to the bottom", shown());
+	check(app.page == SE_PAGE_HOME, "the touch opened nothing", (int)app.page);
+
+	/* A taken finger throws nothing and clicks nothing. */
+	rest(SE_PAGE_HOME, 0);
+	finger_down(x, y);
+	(void)finger_move(x, y, -2000, 6);
+	finger_cancel();
+	moved = fly(&least, &most);
+	check(moved == 0, "a taken finger throws nothing (ms)", moved);
+	check(app.page == SE_PAGE_HOME, "a taken finger opens nothing", (int)app.page);
+	rest(SE_PAGE_HOME, limit);
+	finger_down(x, y);
+	(void)finger_move(x, y, -500, 25);
+	check(shown() > limit + 5, "pulled past the bottom before the finger is taken", shown());
+	finger_cancel();
+	(void)fly(&least, &most);
+	check(shown() == limit, "a taken finger's pull comes back", shown());
+
+	/* A tap on a tile opens its page. */
+	rest(SE_PAGE_HOME, 0);
+	check(tile_point(&tile_x, &tile_y, &tile_page), "a tile shows at rest", 0);
+	finger_down(tile_x, tile_y);
+	finger_up(tile_x, tile_y);
+	check((int)app.page == tile_page, "a tap opens the tile's page", (int)app.page);
+
+	/* The list swiped down glides past its top and comes back. */
+	rest(SE_PAGE_HOME, 0);
+	app.sidebar_scroll = 0;
+	app.dirty = 1;
+	se_ui_draw(&app, &canvas);
+	row = region_top(SE_HIT_PAGE_ROW);
+	x = app.layout.sidebar.x + 40;
+	y = app.layout.sidebar.y + 100;
+	finger_down(x, y);
+	held = finger_move(x, y, 2000, 6);
+	finger_up(x, held);
+	highest = region_top(SE_HIT_PAGE_ROW);
+	for (step = 0; step < 250; step++) {
+		tick();
+		if (region_top(SE_HIT_PAGE_ROW) > highest)
+			highest = region_top(SE_HIT_PAGE_ROW);
+	}
+	check(highest > row + 5, "a swiped list glides past its top", highest - row);
+	check(region_top(SE_HIT_PAGE_ROW) == row, "the swiped list comes back to its top", region_top(SE_HIT_PAGE_ROW) - row);
+	check(app.page == SE_PAGE_HOME, "a swiped list opens no page", (int)app.page);
+
+	/* On a page with sliders, a finger on another control scrolls the page. */
+	rest(SE_PAGE_KEYBOARD, 0);
+	check(control_rect(10, &rect), "the Keyboard page's switch shows", 0);
+	x = rect.x + rect.width / 2;
+	y = rect.y + rect.height / 2;
+	finger_down(x, y);
+	(void)finger_move(x, y, -500, 15);
+	check(app.page_scroll >= 40, "a drag from a switch scrolls the page", app.page_scroll);
+	finger_cancel();
+
+	/* A finger on a slider drags the slider, not the page. */
+	rest(SE_PAGE_KEYBOARD, 0);
+	check(control_rect(4, &rect), "the Keyboard page's repeat rate slider shows", 0);
+	app.look.repeat_rate = 1;
+	x = rect.x + rect.width - 14;
+	y = rect.y + rect.height / 2;
+	finger_down(x, y);
+	held = finger_move(x, y, -500, 15);
+	check(app.page_scroll == 0, "a drag from a slider leaves the page", app.page_scroll);
+	check(app.look.dragging == 1, "the slider is dragged", app.look.dragging);
+	check(app.look.repeat_rate > 1, "the slider takes the finger's place", app.look.repeat_rate);
+	finger_up(x, held);
+	check(app.look.dragging == 0, "the lift ends the slider's drag", app.look.dragging);
+}
+
 int
 main(void)
 {
@@ -326,6 +614,9 @@ main(void)
 	check(region_top(SE_HIT_PAGE_ROW) > row + 5, "the list shows past its top", region_top(SE_HIT_PAGE_ROW) - row);
 	(void)fly(&least, &most);
 	check(region_top(SE_HIT_PAGE_ROW) == row, "the list comes back to its top", region_top(SE_HIT_PAGE_ROW) - row);
+
+	/* A finger on the screen. */
+	finger_scenes(limit);
 
 	/* The result. */
 	se_ui_close(&app);

@@ -10,7 +10,7 @@
  * the right, each a card floating on the compositor's frosted glass; the
  * history of pages that the titlebar's Back, Forward, Home and breadcrumb
  * walk; the pointer, the wheel, the keys, and a finger's drag on the touch
- * screen, which scrolls the pane it holds.
+ * screen, which scrolls the pane it holds and throws it when it lifts.
  *
  * A frame is drawn whole whenever something changed.  Drawing records the
  * clickable regions, and the next input is matched against them.
@@ -85,14 +85,16 @@ static int ui_hit_at(struct se_app *app, int x, int y, unsigned *kind, int *inde
 static void ui_motion(struct se_app *app, const struct se_event *event);
 static void ui_button(struct se_app *app, const struct se_event *event);
 static void ui_click(struct se_app *app, unsigned kind, int index);
-static void ui_touch_press(struct se_app *app, const struct se_event *event, unsigned kind);
+static int ui_touch_press(struct se_app *app, const struct se_event *event, unsigned kind);
 static void ui_touch_move(struct se_app *app, const struct se_event *event);
-static int ui_touch_release(struct se_app *app);
-static const char *ui_touch_pane_word(unsigned pane);
+static int ui_touch_release(struct se_app *app, const struct se_event *event);
+static const char *ui_touch_pane_word(int pane);
+static int ui_hit_drags(const struct se_app *app, unsigned kind, int index);
 static void ui_scroll(struct se_app *app, const struct se_event *event);
 static void ui_scroll_rest(struct se_app *app, int pane, const struct se_event *event);
 static void ui_scroll_stop(struct se_app *app, const struct se_event *event);
 static int ui_scroll_by(struct se_app *app, int pane, int amount);
+static void ui_kinetic_take(struct se_app *app, int pane);
 static void ui_kinetic_step(struct se_app *app, uint64_t now);
 static void ui_kinetic_end(struct se_app *app, uint64_t now, const char *why);
 static void ui_kinetic_place(struct se_app *app, double position);
@@ -148,7 +150,7 @@ se_ui_init(
 	app->history_count = 1;
 	app->history_index = 0;
 
-	/* The scroller a touch pad's fingers scroll the panes with (none: they scroll without flying), and the text fields' input (none: no field draws). */
+	/* The panes' scroller (none: a touch pad's fingers scroll them without flying, a finger on the screen does not), and the text fields' input (none: no field draws). */
 	app->kinetic.scroller = kl_scroller_create();
 	(void)se_fields_open(text);
 
@@ -158,8 +160,8 @@ se_ui_init(
 }
 
 /*
- * Lets go of what the interface holds: the touch pad's scroller and the
- * text fields' input.
+ * Lets go of what the interface holds: the panes' scroller, a finger's
+ * motion and the text fields' input.
  */
 void
 se_ui_close(
@@ -171,6 +173,14 @@ se_ui_close(
 	app->kinetic.scroller = NULL;
 	app->kinetic.flying = 0;
 	app->kinetic.holding = 0;
+
+	/* The finger's motion, before the device it is of. */
+	if (app->kinetic.motion != NULL)
+		kl_motion_destroy(app->kinetic.motion);
+	app->kinetic.motion = NULL;
+	if (app->kinetic.device != NULL)
+		kl_motion_device_destroy(app->kinetic.device);
+	app->kinetic.device = NULL;
 
 	/* The text fields' input. */
 	se_fields_close();
@@ -187,8 +197,8 @@ se_ui_event(
 	/* The time of the input, for whatever measures time. */
 	app->now = event->time;
 
-	/* A press or a key may scroll the page itself: a flight ends there. */
-	if (event->type == SE_EVENT_BUTTON || event->type == SE_EVENT_KEY)
+	/* A press or a key may scroll the page itself: a flight ends there.  A finger on the screen takes care of its own (ui_button). */
+	if (event->type == SE_EVENT_KEY || (event->type == SE_EVENT_BUTTON && event->touch == 0))
 		ui_kinetic_end(app, event->time, "input");
 
 	/* Each kind of input. */
@@ -604,6 +614,7 @@ se_ui_hit(
 	app->hits[app->hit_count].index = index;
 	app->hits[app->hit_count].slider = 0;
 	app->hits[app->hit_count].knob = 0;
+	app->hits[app->hit_count].drags = 0;
 	app->hit_count++;
 }
 
@@ -1170,6 +1181,8 @@ ui_button(
 	unsigned kind;
 	int index;
 	int scrolled;
+	int caught;
+	int drags;
 
 	/* Only the left button does anything. */
 	if (event->button != SE_BUTTON_LEFT)
@@ -1184,6 +1197,10 @@ ui_button(
 
 	/* Under a popup a press holds its control down and a release over it clicks: no drag, no scroll. */
 	if (app->dialog.open != 0) {
+		/* A flight ends and a finger holds no pane. */
+		ui_kinetic_end(app, event->time, "input");
+		app->touch.held = 0;
+
 		if (event->pressed != 0) {
 			app->press_kind = kind;
 			app->press_index = index;
@@ -1199,28 +1216,42 @@ ui_button(
 		return;
 	}
 
-	/* A press holds the region down; a page's control that drags starts its drag (a finger on it drags the slider, not the page). */
+	/* A press holds the region down; a page's control that drags starts its drag (a finger on a slider drags it, not the page). */
 	page = &se_pages[app->page];
 	if (event->pressed != 0) {
+		/* A finger takes its pane first: the press that stops a gliding one presses nothing. */
+		if (event->touch != 0) {
+			caught = ui_touch_press(app, event, kind);
+			if (caught != 0) {
+				kind = SE_HIT_NONE;
+				index = -1;
+			}
+		}
+
+		/* What is held down. */
 		app->press_kind = kind;
 		app->press_index = index;
 		app->dirty = 1;
+
+		/* A pointer drags any control of a page that drags; a finger only one that moves. */
+		drags = 1;
+		if (event->touch != 0)
+			drags = ui_hit_drags(app, kind, index);
 		if (kind == SE_HIT_CONTROL &&
 		    page->drag != NULL &&
-		    app->search.active == 0) {
+		    app->search.active == 0 &&
+		    drags != 0) {
+			/* The control has the finger, not the pane. */
+			app->touch.held = 0;
+			ui_kinetic_end(app, event->time, "input");
 			app->drag_y = event->y;
 			page->drag(app, index, event->x, SE_DRAG_START);
-			return;
 		}
-
-		/* A finger held anywhere else may scroll its pane. */
-		if (event->touch != 0)
-			ui_touch_press(app, event, kind);
 		return;
 	}
 
-	/* A finger lifted after it scrolled its pane: the scroll ends. */
-	scrolled = ui_touch_release(app);
+	/* A finger lifted: its pane flies on, or comes back. */
+	scrolled = ui_touch_release(app, event);
 
 	/* The release ends a drag wherever it lands. */
 	if (app->press_kind == SE_HIT_CONTROL &&
@@ -1285,8 +1316,12 @@ ui_click(
 	}
 }
 
-/* Holds a pane under a finger just pressed: a drag of the finger will scroll it (the list's rows scroll the list). */
-static void
+/*
+ * A finger lands: it stops what flies and holds the pane under it, so that a
+ * drag of it scrolls that pane (the list's rows scroll the list).  Returns 1
+ * when it caught the pane gliding, a touch that presses nothing.
+ */
+static int
 ui_touch_press(
 	struct se_app *app,
 	const struct se_event *event,
@@ -1294,30 +1329,65 @@ ui_touch_press(
 {
 	const struct kl_rect *page;
 	struct se_touch_scroll *touch;
+	uint64_t now_us;
+	double x;
+	double y;
+	int pane;
+	int gliding;
+	int caught;
 
-	/* The pane under the finger: the list for its rows and its ground, else the page when the finger is on it. */
+	/* The pane under the finger: the list for its rows and its ground, else the page when the finger is on it, else none. */
 	touch = &app->touch;
 	page = &app->layout.page;
+	pane = SE_KINETIC_NONE;
 	if (kind == SE_HIT_PAGE_ROW || kind == SE_HIT_SIDEBAR) {
-		touch->pane = SE_HIT_SIDEBAR;
-		touch->start_scroll = app->sidebar_scroll;
+		pane = SE_KINETIC_SIDEBAR;
 	} else if (event->x >= page->x &&
 		   event->x < page->x + page->width &&
 		   event->y >= page->y &&
 		   event->y < page->y + page->height) {
-		touch->pane = SE_HIT_PAGE;
-		touch->start_scroll = app->page_scroll;
-	} else {
-		/* Outside both panes a finger only clicks. */
-		touch->held = 0;
-		return;
+		pane = SE_KINETIC_PAGE;
 	}
+
+	/* Whether this is the pane that flies, before the flight ends here. */
+	gliding = 0;
+	if (app->kinetic.flying != 0 && app->kinetic.pane == pane)
+		gliding = 1;
+	ui_kinetic_end(app, event->time, "input");
+	app->kinetic.holding = 0;
+	touch->held = 0;
+
+	/* Outside both panes a finger only clicks. */
+	if (pane == SE_KINETIC_NONE || app->kinetic.scroller == NULL)
+		return 0;
+
+	/* The scroller takes another pane than the one it flies from where that pane is; it holds its own already, past an end too. */
+	if (gliding == 0)
+		ui_kinetic_take(app, pane);
+
+	/* The press stops it, and the pane shows where the scroller has it. */
+	now_us = (uint64_t)event->time * 1000U;
+	caught = kl_scroller_press(app->kinetic.scroller, now_us);
+	(void)kl_scroller_step(app->kinetic.scroller, now_us, &x, &y);
+	ui_kinetic_place(app, y);
 
 	/* The finger is held where it touched, not yet a scroll. */
 	touch->held = 1;
 	touch->scrolling = 0;
 	touch->start_x = event->x;
 	touch->start_y = event->y;
+
+	/* Its moves are kept for its speed at the lift; the motion is made at the first finger. */
+	if (app->kinetic.motion == NULL) {
+		if (app->kinetic.device == NULL)
+			app->kinetic.device = kl_motion_device_create();
+		app->kinetic.motion = kl_motion_create(app->kinetic.device);
+	}
+	kl_motion_begin(app->kinetic.motion);
+	(void)kl_motion_add(app->kinetic.motion, event->touch_us, now_us, (double)event->x, (double)event->y);
+
+	/* Succeeded: whether the finger caught a gliding pane. */
+	return caught;
 }
 
 /* Follows a held finger: once it has moved far enough up or down, its pane scrolls with it and its press clicks nothing. */
@@ -1327,13 +1397,17 @@ ui_touch_move(
 	const struct se_event *event)
 {
 	struct se_touch_scroll *touch;
-	const struct kl_rect *pane;
+	uint64_t now_us;
+	double x;
+	double y;
 	int moved_x;
 	int moved_y;
 	int distance_x;
 	int distance_y;
-	int limit;
-	int scroll;
+
+	/* Every move counts toward the finger's speed, a small one too. */
+	now_us = (uint64_t)event->time * 1000U;
+	(void)kl_motion_add(app->kinetic.motion, event->touch_us, now_us, (double)event->x, (double)event->y);
 
 	/* How far the finger has moved since it touched. */
 	touch = &app->touch;
@@ -1355,36 +1429,34 @@ ui_touch_move(
 		app->press_index = -1;
 		app->hover_kind = SE_HIT_NONE;
 		app->hover_index = -1;
-		se_log("TOUCH scroll start pane=%s", ui_touch_pane_word(touch->pane));
+		se_log("TOUCH scroll start pane=%s", ui_touch_pane_word(app->kinetic.pane));
 	}
 
-	/* The content follows the finger: a finger moving up shows what is below, within the pane's extent. */
-	if (touch->pane == SE_HIT_SIDEBAR) {
-		pane = &app->layout.sidebar;
-		limit = app->sidebar_extent - pane->height;
-		scroll = ui_clamp(touch->start_scroll - moved_y, 0, limit);
-		if (scroll != app->sidebar_scroll) {
-			app->sidebar_scroll = scroll;
-			app->dirty = 1;
-		}
-	} else {
-		pane = &app->layout.page;
-		limit = app->page_extent - pane->height;
-		scroll = ui_clamp(touch->start_scroll - moved_y, 0, limit);
-		if (scroll != app->page_scroll) {
-			app->page_scroll = scroll;
-			app->dirty = 1;
-		}
-	}
+	/* The content follows the finger's whole way from where it touched, past an end too. */
+	kl_scroller_drag(app->kinetic.scroller, 0.0, (double)moved_y);
+	(void)kl_scroller_step(app->kinetic.scroller, now_us, &x, &y);
+	ui_kinetic_place(app, y);
 }
 
-/* Lets a held finger go.  Returns 1 when it had scrolled its pane (its release then clicks nothing), else 0. */
+/*
+ * Lets a held finger go: the pane it scrolled is thrown at its speed (not
+ * one the compositor took), and one past an end comes back to it.  Returns 1
+ * when the finger had scrolled its pane (its release then clicks nothing),
+ * else 0.
+ */
 static int
 ui_touch_release(
-	struct se_app *app)
+	struct se_app *app,
+	const struct se_event *event)
 {
 	struct se_touch_scroll *touch;
+	double vx;
+	double vy;
 	int scrolled;
+	int flung;
+	int scroll;
+	int limit;
+	int height;
 
 	/* No finger held, nothing scrolled. */
 	touch = &app->touch;
@@ -1396,28 +1468,80 @@ ui_touch_release(
 	touch->held = 0;
 	touch->scrolling = 0;
 
-	/* A scroll it made says where its pane stopped (the tests read it). */
-	if (scrolled != 0 && touch->pane == SE_HIT_SIDEBAR) {
-		se_log("TOUCH scroll end pane=list scroll=%d", app->sidebar_scroll);
-	} else if (scrolled != 0) {
-		se_log("TOUCH scroll end pane=page scroll=%d", app->page_scroll);
+	/* Its speed at the lift, when it scrolled and was not taken away. */
+	vx = 0.0;
+	vy = 0.0;
+	if (scrolled != 0 && event->cancelled == 0)
+		(void)kl_motion_velocity(app->kinetic.motion, event->touch_us, &vx, &vy);
+	kl_motion_end(app->kinetic.motion);
+
+	/* The pane flies on at that speed, or settles back from past an end; the ticks move it on. */
+	flung = kl_scroller_release(app->kinetic.scroller, (uint64_t)event->time * 1000U, 0.0, vy);
+	if (flung != 0 || app->kinetic.past != 0) {
+		app->kinetic.flying = 1;
+		app->kinetic.started = event->time;
+		app->kinetic.from = ui_pane_scroll(app, app->kinetic.pane, &limit, &height);
+		app->dirty = 1;
+	}
+
+	/* A scroll it made says where its pane was at the lift (the tests read it). */
+	if (scrolled != 0) {
+		scroll = ui_pane_scroll(app, app->kinetic.pane, &limit, &height);
+		se_log("TOUCH scroll end pane=%s scroll=%d velocity=%.0f", ui_touch_pane_word(app->kinetic.pane), scroll, vy);
 	}
 
 	/* Reports whether the finger scrolled. */
 	return scrolled;
 }
 
-/* Names a pane a finger scrolls, for the log. */
+/* Names a pane (SE_KINETIC_PAGE or SE_KINETIC_SIDEBAR), for the log. */
 static const char *
 ui_touch_pane_word(
-	unsigned pane)
+	int pane)
 {
 	/* The list of pages. */
-	if (pane == SE_HIT_SIDEBAR)
+	if (pane == SE_KINETIC_SIDEBAR)
 		return "list";
 
 	/* The page. */
 	return "page";
+}
+
+/* Tells whether the region a point is on (the latest recorded of its kind and index) is one a finger's drag moves. */
+static int
+ui_hit_drags(
+	const struct se_app *app,
+	unsigned kind,
+	int index)
+{
+	int found;
+
+	/* From the latest region back, the one ui_hit_at takes. */
+	for (found = app->hit_count - 1; found >= 0; found--) {
+		if (app->hits[found].kind != kind || app->hits[found].index != index)
+			continue;
+		return app->hits[found].drags;
+	}
+
+	/* No such region. */
+	return 0;
+}
+
+/* Gives a pane to the panes' scroller from where it is, within its ends. */
+static void
+ui_kinetic_take(
+	struct se_app *app,
+	int pane)
+{
+	int scroll;
+	int limit;
+	int height;
+
+	/* The scroller holds this pane from now on. */
+	app->kinetic.pane = pane;
+	scroll = ui_pane_scroll(app, pane, &limit, &height);
+	(void)kl_scroller_set_bounds(app->kinetic.scroller, 0.0, 0.0, 0.0, (double)limit, 1.0, (double)height);
+	kl_scroller_set_position(app->kinetic.scroller, 0.0, (double)scroll);
 }
 
 /*
@@ -1434,9 +1558,6 @@ ui_scroll(
 	double x;
 	double y;
 	int pane;
-	int scroll;
-	int limit;
-	int height;
 
 	/* Nothing scrolls under a popup. */
 	if (app->dialog.open != 0)
@@ -1465,13 +1586,11 @@ ui_scroll(
 		return;
 	}
 
-	/* The fingers' first move: the scroller takes the pane from where it is, within its ends. */
+	/* The fingers' first move: the scroller takes the pane from where it is, within its ends, and a finger on the screen lets it go. */
 	if (app->kinetic.holding == 0) {
 		app->kinetic.holding = 1;
-		app->kinetic.pane = pane;
-		scroll = ui_pane_scroll(app, pane, &limit, &height);
-		(void)kl_scroller_set_bounds(app->kinetic.scroller, 0.0, 0.0, 0.0, (double)limit, 1.0, (double)height);
-		kl_scroller_set_position(app->kinetic.scroller, 0.0, (double)scroll);
+		app->touch.held = 0;
+		ui_kinetic_take(app, pane);
 		se_log("KINETIC hold pane=%s", pane == SE_KINETIC_SIDEBAR ? "list" : "page");
 	}
 
@@ -1513,6 +1632,7 @@ ui_scroll_rest(
 
 	/* The scroller holds the pane from where it is; their moves go on from here. */
 	app->kinetic.holding = 1;
+	app->touch.held = 0;
 	(void)kl_scroller_axis(app->kinetic.scroller, 0.0, 0.0, (uint64_t)event->axis_ms * 1000U, (uint64_t)event->time * 1000U);
 	(void)kl_scroller_step(app->kinetic.scroller, (uint64_t)event->time * 1000U, &x, &y);
 	ui_kinetic_place(app, y);

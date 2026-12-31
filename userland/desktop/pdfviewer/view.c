@@ -133,6 +133,7 @@ static int sidebar_takes(const struct pv_app *app, const struct pv_event *event,
 static void sidebar_event(struct pv_app *app, const struct pv_event *event);
 static int thumbnail_at(const struct pv_app *app, int y, size_t *index);
 static void clamp_sidebar(struct pv_app *app);
+static double thumbnail_largest(const struct pv_app *app);
 static void reveal_thumbnail(struct pv_app *app, size_t index);
 static void ask_password(struct pv_app *app, const char *path, int wrong);
 static void password_event(struct pv_app *app, const struct pv_event *event);
@@ -230,6 +231,7 @@ pv_app_close_document(
 	pv_contents_end(app);
 	app->contents = 0;
 	app->contents_scroll = 0.0;
+	app->sidebar_pull = 0.0;
 	app->dirty = 1;
 
 	/* Nothing selected or found (the pages' words went with them), no page asked for and no print asked. */
@@ -1010,7 +1012,7 @@ pv_thumbnail_range(
 		return;
 
 	/* The slots across the view's top and its bottom, within the document. */
-	top = app->thumbnail_scroll - PV_THUMBNAIL_TOP;
+	top = app->thumbnail_scroll + app->sidebar_pull - PV_THUMBNAIL_TOP;
 	bottom = top + (double)(app->height - pv_contents_switch_height(app));
 	if (top < 0.0)
 		top = 0.0;
@@ -1051,7 +1053,7 @@ pv_thumbnail_place(
 	*height = (int)ceil(page->height * scale - 1e-6);
 
 	/* The box in the slot, under the slot's top space; the thumbnail centred across it, on its bottom. */
-	slot_top = pv_contents_switch_height(app) + PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - app->thumbnail_scroll;
+	slot_top = pv_contents_switch_height(app) + PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - (app->thumbnail_scroll + app->sidebar_pull);
 	*x = (PV_SIDEBAR_WIDTH - *width) / 2;
 	*y = (int)floor(slot_top) + 8 + (PV_THUMBNAIL_HEIGHT - *height);
 }
@@ -1088,6 +1090,39 @@ pv_password_layout(
 	/* In its middle. */
 	*x = (shown_width - *width) / 2;
 	*y = (shown_height - *height) / 2;
+}
+
+/*
+ * Gives the scroll of the column the sidebar shows: the table of contents'
+ * or the thumbnails'.
+ */
+double *
+pv_sidebar_scroll(
+	struct pv_app *app)
+{
+	int contents;
+
+	/* The column shown. */
+	contents = pv_contents_shown(app);
+	if (contents)
+		return &app->contents_scroll;
+	return &app->thumbnail_scroll;
+}
+
+/*
+ * Gives the furthest the column the sidebar shows scrolls.
+ */
+double
+pv_sidebar_largest(
+	const struct pv_app *app)
+{
+	int contents;
+
+	/* The column shown. */
+	contents = pv_contents_shown(app);
+	if (contents)
+		return pv_contents_largest(app);
+	return thumbnail_largest(app);
 }
 
 /*
@@ -2072,6 +2107,7 @@ open_document(
 	app->thumbnail_followed = 0;
 	app->contents = 0;
 	app->contents_scroll = 0.0;
+	app->sidebar_pull = 0.0;
 	pv_contents_start(app);
 	app->width = app->window_width - pv_app_sidebar_width(app);
 	clamp_view(app);
@@ -2116,6 +2152,7 @@ show_contents(
 	app->sidebar_asked = 0;
 
 	/* The other column when the contents are shown, else the contents, the sidebar open. */
+	app->sidebar_pull = 0.0;
 	sidebar = pv_app_sidebar_width(app);
 	if (sidebar > 0 && app->contents) {
 		app->contents = 0;
@@ -2224,6 +2261,7 @@ sidebar_event(
 		switch_height = pv_contents_switch_height(app);
 		if (event->y < switch_height) {
 			app->contents = event->x >= PV_SIDEBAR_WIDTH / 2;
+			app->sidebar_pull = 0.0;
 			clamp_sidebar(app);
 			app->dirty = 1;
 			pv_log("CONTENTS shown=%d", app->contents);
@@ -2282,7 +2320,7 @@ thumbnail_at(
 	double place;
 
 	/* The place in the column, under the switch and the space above the first slot. */
-	place = (double)(y - pv_contents_switch_height(app)) + app->thumbnail_scroll - PV_THUMBNAIL_TOP;
+	place = (double)(y - pv_contents_switch_height(app)) + app->thumbnail_scroll + app->sidebar_pull - PV_THUMBNAIL_TOP;
 	if (place < 0.0)
 		return 0;
 
@@ -2302,14 +2340,8 @@ clamp_sidebar(
 {
 	double largest;
 
-	/* The column's height, with the space above and below, less the view's below the switch. */
-	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)(app->height - pv_contents_switch_height(app));
-	if (!app->has_document)
-		largest = 0.0;
-	if (largest < 0.0)
-		largest = 0.0;
-
-	/* The view's top within it. */
+	/* The view's top within the column. */
+	largest = thumbnail_largest(app);
 	if (app->thumbnail_scroll > largest)
 		app->thumbnail_scroll = largest;
 	if (app->thumbnail_scroll < 0.0)
@@ -2317,6 +2349,22 @@ clamp_sidebar(
 
 	/* The contents' column too. */
 	pv_contents_clamp(app);
+}
+
+/* Gives the furthest the column of thumbnails scrolls. */
+static double
+thumbnail_largest(
+	const struct pv_app *app)
+{
+	double largest;
+
+	/* The column's height, with the space above and below, less the view's below the switch. */
+	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)(app->height - pv_contents_switch_height(app));
+	if (!app->has_document)
+		largest = 0.0;
+	if (largest < 0.0)
+		largest = 0.0;
+	return largest;
 }
 
 /* Scrolls the sidebar the least that shows a page's whole slot. */

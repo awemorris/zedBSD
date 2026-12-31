@@ -159,7 +159,7 @@ rf_command_main(
 
 	(void)signal(SIGPIPE, SIG_IGN);
 
-	/* Without a verb there is only the window, which is not here yet. */
+	/* Without a verb there is nothing to do: main opens the window then, and this is reached only without a desktop. */
 	if (argc < 2)
 		return command_usage();
 	verb = argv[1];

@@ -2937,6 +2937,7 @@ remote_tape_picture(
 	if (image != NULL) {
 		item->type = BIND_TAPE_BITMAP;
 		item->origin_clean = image->origin_clean;
+		item->straight = image->straight;
 		item->bitmap = calloc(1U, sizeof(*item->bitmap));
 		if (item->bitmap == NULL)
 			return ENOMEM;
@@ -2967,6 +2968,7 @@ remote_tape_object(
 	vm_value *value)
 {
 	struct bind_image_bitmap held;
+	struct bind_image_bitmap *made;
 	struct img_bitmap copy;
 	int status;
 
@@ -2979,7 +2981,12 @@ remote_tape_object(
 	status = bind_image_bitmap_picture(realm, &held, &copy);
 	if (status != 0)
 		return status;
-	return bind_image_bitmap_make(realm, &copy, item->origin_clean, value);
+	status = bind_image_bitmap_make(realm, &copy, item->origin_clean, value);
+	if (status != 0)
+		return status;
+	made = bind_image_bitmap_of(*value);
+	made->straight = item->straight;
+	return 0;
 }
 
 /* A window's origin, serialized. */

@@ -88,6 +88,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-raw.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-memory.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \
@@ -194,7 +195,9 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/handles.c \
 	$(LIBBROWSER_DIR)/wgsl/uniform.c \
 	$(LIBBROWSER_DIR)/wgsl/uniform-expression.c \
-	$(LIBBROWSER_DIR)/wgsl/uniform-statement.c
+	$(LIBBROWSER_DIR)/wgsl/uniform-statement.c \
+	userland/desktop/libglesv2/glsl/module.c \
+	userland/desktop/libglesv2/glsl/arena.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
@@ -640,6 +643,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgl-state.c \
 	$(LIBBROWSER_DIR)/bind/webgl-buffer.c \
 	$(LIBBROWSER_DIR)/bind/webgl-texture.c \
+	$(LIBBROWSER_DIR)/bind/webgl-picture.c \
 	$(LIBBROWSER_DIR)/bind/webgl-framebuffer.c \
 	$(LIBBROWSER_DIR)/bind/webgl-program.c \
 	$(LIBBROWSER_DIR)/bind/webgl-uniform.c

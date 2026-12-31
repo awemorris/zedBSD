@@ -145,7 +145,7 @@ struct webgl_call {
  *   P, p           a WebGLProgram, p also null
  *   C, A, R        a WebGLTexture, WebGLFramebuffer or WebGLRenderbuffer, or null
  *   V, v           an ArrayBufferView, v also null
- *   !              an image source, which is not taken: a TypeError
+ *   M              a picture: an element, an OffscreenCanvas, an ImageBitmap or an ImageData
  *   U, u           a uniform's place, u also null
  *   F, I           a Float32List, an Int32List
  *   Y, D           the bytes of a buffer source, or also null or a size
@@ -221,6 +221,15 @@ int bind_webgl_source_kept(const struct webgl_object *shader, const uint16_t **u
  * *answered is 0 when the running member is of another interface.
  */
 int bind_webgl_info_get(struct vm_realm *realm, vm_value this_value, int *answered, vm_value *result);
+
+/*
+ * The pictures texImage2D and texSubImage2D take (webgl-picture.c): check
+ * tells whether an argument is one; upload reads it (the last argument of the
+ * form called), throws SecurityError for one of another origin, and gives it
+ * to the layer.
+ */
+int bind_webgl_picture_check(struct webgl_call *call, size_t at, int *found);
+int bind_webgl_picture_upload(struct webgl_call *call, int sub);
 
 /* Tells the heap the bytes the object's store takes outside it, through the page's object. */
 void bind_webgl_weigh(struct vm_heap *heap, struct webgl_object *object, size_t bytes);

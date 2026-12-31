@@ -344,6 +344,7 @@ se_slider_draw(
 	if (app->hit_count > before) {
 		app->hits[before].slider = WIDGETS_SLIDER_STEPS;
 		app->hits[before].knob = x + (int)(fraction * (float)width + 0.5f);
+		app->hits[before].drags = 1;
 	}
 }
 

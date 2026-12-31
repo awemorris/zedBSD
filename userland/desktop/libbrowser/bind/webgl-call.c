@@ -75,6 +75,7 @@ static int webgl_name_read(struct webgl_call *call, size_t at);
 static int webgl_source_read(struct webgl_call *call, size_t at);
 static int webgl_data_read(struct webgl_call *call, size_t at);
 static int webgl_view_read(struct webgl_call *call, size_t at, int nullable);
+static int webgl_picture_read(struct webgl_call *call, size_t at);
 static void webgl_view_reach(struct webgl_call *call, size_t at);
 static int64_t webgl_offset(double number);
 static int webgl_argument_type(struct webgl_call *call, size_t at, const char *type);
@@ -487,8 +488,8 @@ webgl_argument_read(
 	case 'v':
 		status = webgl_view_read(call, at, 1);
 		break;
-	case '!':
-		status = webgl_argument_type(call, at, "TexImageSource");
+	case 'M':
+		status = webgl_picture_read(call, at);
 		break;
 	case 'F':
 		status = webgl_numbers_read(call, at, 0);
@@ -939,6 +940,28 @@ webgl_view_read(
 	call->forms[at] = WEBGL_FORM_VIEW;
 
 	/* Succeeded: a view. */
+	return 0;
+}
+
+/* Checks that an argument is a picture, which is read once every conversion is done. */
+static int
+webgl_picture_read(
+	struct webgl_call *call,
+	size_t at)
+{
+	int found;
+	int status;
+
+	/* A picture of the page's, or a TypeError. */
+	status = bind_webgl_picture_check(call, at, &found);
+	if (status != 0)
+		return status;
+	if (!found) {
+		status = webgl_argument_type(call, at, "TexImageSource");
+		return status;
+	}
+
+	/* Succeeded: a picture. */
 	return 0;
 }
 

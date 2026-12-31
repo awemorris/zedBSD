@@ -1,6 +1,6 @@
 # Remote Files
 
-Status: SFTP and SMB servers are shown read-only; writing and the window are to come
+Status: SFTP and SMB servers are shown read-only, in a window and from a terminal; writing is to come
 
 This document describes how Remote Files shows a place on a server (SFTP, SMB
 and later others) as a folder of the home, and where each part of that work
@@ -704,7 +704,13 @@ child is wiped before it is freed.
   is told as a change of the store of the account `test`.
 - A question nobody answers is only told by a notification, once per
   registration until it connects or is asked to connect again; so is a failure,
-  in the words of its error (`words.c`).
+  in the words of its error (`words.c`).  A connection the user gave up
+  (`canceled`) is not told.
+- A notification's words are in the language the screen shows, read when it is
+  made (`ui.language`, the catalog `remotefiles`), and the app is named by it;
+  the two notices about folders, which hold paths, are in English.  A click on
+  a notification starts `/usr/bin/remotefiles`, which shows the server that
+  asks or failed (a second start hands over to the window that runs).
 - Folders that could not be cleared, and folders of removed servers that are
   kept for their changes, are told by notifications; the second also in
   `kept` of `LIST`.
@@ -714,10 +720,41 @@ buffer go, on both sides of the socket, and `ol_json_parse` wipes its own copy
 of the text, so a password that passed through them does not stay on the heap.
 A client wipes what it built itself.
 
+## The window
+
+`remotefiles` without arguments opens the window (`window.c`; App Home's
+`Remote Files`), and a second start only brings it to the front.  It is a
+client of the parent like the command: it asks by `client.c`, never touches
+the network, the secret store or a path under a mount (a server that does not
+answer must not stop it), and leaves the connections as they are when it
+closes.
+
+- Two panels apart, the list of servers (`view-list.c`) and the one chosen
+  (`view-detail.c`, or the form of `form.c`); under 680 units wide one panel
+  at a time.  The width of the list is the user's (`remotefiles.pane.servers`,
+  "Panes whose widths the user chooses" in [keiland.md](keiland.md)).
+- What a frame chooses is returned as a wish, carried out by `act.c`.  When the
+  daemon did not start, the list and the detail say so, and the client looks
+  again by itself.
+- A question of a server is a card in its detail, a question of a test a card
+  in the form (`ask.c`); the window is never covered by one.  A password typed
+  is wiped once it was sent.
+- The form's `Connect` tests the server, leaves an old connection, saves and
+  connects (`apply.c`); a password typed once answers the test and the
+  connection, and only for the host and registration it was typed for.  An SMB
+  form without a shared folder shows the ones the test listed.
+- The words are translated (`userland/desktop/locale/*/remotefiles.tr`; the
+  reasons of `words.c` come from `remotefiles.keys`).  The command speaks
+  English.
+
+`tests/remotefiles-view-host-test.sh`, `-detail-`, `-form-`, `-apply-` and
+`-window-` check the window with a fake client, and
+`tests/remotefiles-pictures-host-test.sh` draws it in each language.
+
 ## The command
 
 `remotefiles` (`command.c`, over the client's side of the protocol in
-`client.c`) does from a terminal what the app does:
+`client.c`) does from a terminal what the window does:
 
 ```
 remotefiles add URL [--name NAME] [--key FILE] [--no-login] [--no-remember] [--no-connect] [--password-fd N]

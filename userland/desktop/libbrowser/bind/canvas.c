@@ -3881,6 +3881,99 @@ canvas_draw_image_method(
 }
 
 /*
+ * Finds the picture WebGL uploads from an element or an OffscreenCanvas, as
+ * bind_canvas_picture does, but one that is not there (an image not loaded or
+ * broken or with a side of zero, a video with no frame or one only a layer
+ * shows, a canvas without area or transferred) gives *ready 0 and throws
+ * nothing.  *bitmap NULL with *ready nonzero is a canvas with nothing drawn on
+ * it, which is transparent at its size.  *flags says whether the picture is of
+ * another origin, also for one that is not ready.  A failure to make a
+ * canvas's pixels is reported.
+ */
+int
+bind_canvas_upload_picture(
+	struct vm_realm *realm,
+	vm_value value,
+	const struct img_bitmap **bitmap,
+	unsigned *flags,
+	int *width,
+	int *height,
+	int *ready)
+{
+	struct canvas_picture_source source;
+	const struct img_bitmap *picture;
+	struct bind_window *window;
+	struct dom_element *element;
+	int known;
+	int skip;
+	int media;
+	int status;
+
+	/* Nothing yet. */
+	*bitmap = NULL;
+	*flags = 0;
+	*width = 0;
+	*height = 0;
+	*ready = 0;
+
+	/* The source; an ImageBitmap is its own picture and is not looked for here. */
+	known = canvas_picture_source_of(value, &source);
+	if (!known || source.image != NULL)
+		return 0;
+	element = source.element;
+
+	/* A canvas with no area, or one that was transferred, has no picture and is not drawn. */
+	if (source.offscreen != NULL) {
+		if (source.offscreen->detached || source.offscreen->width == 0U || source.offscreen->height == 0U)
+			return 0;
+		*width = canvas_offscreen_side(source.offscreen->width);
+		*height = canvas_offscreen_side(source.offscreen->height);
+	} else if (element->tag == DOM_TAG_CANVAS) {
+		*width = canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH);
+		*height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
+		if (*width == 0 || *height == 0)
+			return 0;
+	}
+
+	/* An image's or a video's picture is the host's, at its own size; one that is not there is told apart from a broken one. */
+	media = source.offscreen == NULL && element->tag != DOM_TAG_CANVAS;
+	if (media) {
+		window = bind_window_of(realm);
+		if (window->host.element_bitmap == NULL)
+			return 0;
+		picture = window->host.element_bitmap(window->host.context, element, flags);
+		if ((*flags & BIND_PICTURE_BROKEN) != 0U || picture == NULL)
+			return 0;
+		if (picture->pixels == NULL || picture->width <= 0 || picture->height <= 0)
+			return 0;
+		if (picture->has_natural && (picture->natural_width == 0 || picture->natural_height == 0))
+			return 0;
+		*bitmap = picture;
+		*width = picture->width;
+		*height = picture->height;
+		*ready = 1;
+		return 0;
+	}
+
+	/* A canvas's picture, as drawImage finds it; a renderer's or a placeholder's picture has a size of its own. */
+	status = canvas_draw_source(realm, &source, "'texImage2D' on 'WebGLRenderingContext'", bitmap, flags, &skip);
+	if (status != 0)
+		return status;
+	if (skip)
+		*bitmap = NULL;
+	if (*bitmap != NULL) {
+		if ((*bitmap)->pixels == NULL)
+			return 0;
+		*width = (*bitmap)->width;
+		*height = (*bitmap)->height;
+	}
+
+	/* Succeeded: the picture is ready. */
+	*ready = 1;
+	return 0;
+}
+
+/*
  * Finds the picture source a script value stands for: an <img>, <video> or
  * <canvas> element, an <image> of an svg, an OffscreenCanvas or an
  * ImageBitmap.  Returns nonzero when it is one.

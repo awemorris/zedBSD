@@ -7583,6 +7583,20 @@ remote_gesture(
 		return;
 	}
 
+	/* A gesture an open list holds moves the list, which does not move across. */
+	if (page->picker_gesture == entry->contact) {
+		if (entry->touch == REMOTE_SCROLL_END) {
+			page->scroll_gesture = 0U;
+			page->picker_gesture = 0U;
+			return;
+		}
+		(void)page_layout_current(page);
+		moved_y = page_picker_scroll_by(page, pointer->delta_y);
+		if (pointer->delta_x != 0.0 || !moved_y)
+			remote_gesture_stopped(remote, entry->contact, pointer->delta_x, moved_y ? 0.0 : pointer->delta_y);
+		return;
+	}
+
 	/* The rest is of the gesture that has a scroller here; without one, a move is at its end. */
 	if (page->scroll_gesture != entry->contact || page->scroll_latch == NULL) {
 		if (entry->touch == REMOTE_SCROLL_BY)
@@ -7620,12 +7634,12 @@ remote_gesture_move(
 }
 
 /*
- * The program's scroll gesture begins over a frame's page: the innermost scroller
- * under the place that can move toward its distance is the gesture's, or the
- * frame's document (not when the iframe keeps it still).  One that keeps the scroll
- * to itself (overscroll-behavior) is the gesture's too: it stays at its end, a move
- * back moves it, and nothing around it moves.  The view's agent is told only whether
- * there is one.
+ * The program's scroll gesture begins over a frame's page: an open list under the
+ * place that scrolls is the gesture's; else the innermost scroller under the place
+ * that can move toward its distance, or the frame's document (not when the iframe
+ * keeps it still).  One that keeps the scroll to itself (overscroll-behavior) is
+ * the gesture's too: it stays at its end, a move back moves it, and nothing around
+ * it moves.  The view's agent is told only whether there is one.
  */
 static void
 remote_gesture_begin(
@@ -7642,6 +7656,7 @@ remote_gesture_begin(
 	int offset_y;
 	int blank;
 	int moves;
+	int picks;
 	int there;
 	int error;
 
@@ -7650,8 +7665,12 @@ remote_gesture_begin(
 	scroller = NULL;
 	memset(&state, 0, sizeof(state));
 	(void)page_layout_current(page);
-	error = page_input_target_at(page, pointer->x, pointer->y, 0, &target, &blank);
-	if (error == 0) {
+	page->picker_gesture = 0U;
+	picks = page_picker_scroll_range(page, pointer, &state);
+	error = 0;
+	if (!picks)
+		error = page_input_target_at(page, pointer->x, pointer->y, 0, &target, &blank);
+	if (!picks && error == 0) {
 		if (target != NULL && dom_element_is(target, DOM_NS_HTML, DOM_TAG_AREA))
 			target = page_hit_node(page, pointer->x, pointer->y, &offset_x, &offset_y);
 		if (target != NULL)
@@ -7666,7 +7685,7 @@ remote_gesture_begin(
 	}
 
 	/* A root element that keeps the scroll makes the gesture the frame's, with its document unless the iframe keeps it still. */
-	there = scroller != NULL;
+	there = scroller != NULL || picks;
 	if (!there) {
 		there = page_scroll_root_kept(page, pointer->delta_x, pointer->delta_y);
 		if (there && !entry->still)
@@ -7674,6 +7693,7 @@ remote_gesture_begin(
 	}
 	page->scroll_latch = scroller;
 	page->scroll_gesture = there ? entry->contact : 0U;
+	page->picker_gesture = picks ? entry->contact : 0U;
 
 	/* The answer (without memory for it, the view stops waiting by itself). */
 	memset(&up, 0, sizeof(up));
