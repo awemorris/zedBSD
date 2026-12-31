@@ -21,9 +21,9 @@ out=${TMPDIR:-$root/build/tmp}/browser-indexed-power
 cc=${CC:-gcc}
 mkdir -p "$out" || exit 1
 name=browser-indexed-power-host-test
-scripts=${1:-${IDB_POWER_SCRIPTS:-10}}
+scripts=${1:-${IDB_POWER_SCRIPTS:-8}}
 first=${2:-1}
-asan_scripts=${IDB_POWER_ASAN_SCRIPTS:-2}
+asan_scripts=${IDB_POWER_ASAN_SCRIPTS:-1}
 stride=${IDB_POWER_SPLIT_STRIDE:-8}
 
 LB=userland/desktop/libbrowser

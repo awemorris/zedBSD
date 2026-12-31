@@ -203,6 +203,8 @@ static unsigned long long runs_total;
 static unsigned long long cuts_total;
 static unsigned long long opens_checked;
 static unsigned long long walk_operations;
+static unsigned long long stopped_opens;	/* opens a fault stopped, each checked to change nothing */
+static const char *program_name;		/* to say how a violation runs again */
 
 #define TRACE(...)	do { \
 	(void)snprintf(trace[trace_count % TRACE_LINES], sizeof(trace[0]), __VA_ARGS__); \
@@ -295,7 +297,7 @@ violation(
 		return;
 	violated = 1;
 	printf("VIOLATION: %s: %s\n", what, detail);
-	printf("replay: %s\n", replay_line);
+	printf("replay: %s %s\n", program_name, replay_line);
 	first = trace_count > TRACE_LINES ? trace_count - TRACE_LINES : 0U;
 	for (i = first; i < trace_count; i++)
 		printf("  op %s\n", trace[i % TRACE_LINES]);
@@ -2461,6 +2463,7 @@ fault_one(
 	int hurt;
 	int same_h;
 	int owner_site;
+	size_t changes;
 	int l_damaged;
 	int hurt_any;
 	const char *owner_key;
@@ -2563,9 +2566,13 @@ fault_one(
 				hurt = owner_site != 0 && owner_name != NULL && strcmp(owner_name, database_names[who % NAMES]) == 0;
 			}
 			image_save(bench, &before);
+			changes = bench->disk.changes;
 			came = look(bench, who, &seen);
 			wb_storage_queue_flush(bench->queue);
 			if (came == SEEN_STOPPED) {
+				stopped_opens++;
+				if (bench->disk.changes != changes)
+					violation(bench, "stopped open wrote or removed", line);
 				image_save(bench, &after);
 				for (i = 0; i < before.count; i++) {
 					at = image_find(&after, before.keys[i]);
@@ -2721,7 +2728,8 @@ faults_run(
 		image_release(&image);
 		bench_stop(&bench);
 	}
-	printf("faults: %llu runs with a fault over %lu scripts%s\n", faulty, seeds, violated != 0 ? " VIOLATION" : "");
+	printf("faults: %llu runs with a fault over %lu scripts, %llu opens stopped%s\n", faulty, seeds, stopped_opens,
+	    violated != 0 ? " VIOLATION" : "");
 }
 
 /* A long walk without failures or cuts, in sessions, checked against the table as it goes. */
@@ -2818,6 +2826,7 @@ main(
 		return 1;
 	}
 	setvbuf(stdout, NULL, _IONBF, 0);
+	program_name = argv[0];
 	setup_keys();
 
 	for (i = 1; i < argc; i++) {
