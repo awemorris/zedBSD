@@ -662,7 +662,9 @@ kwl_ime_key_early(
 		 * yet, so the input method has it then too.
 		 */
 		order = strcmp(ime->language, "ja");
-		if (order != 0 || ime->composing || ime->watching)
+		if (order != 0 ||
+		    ime->composing ||
+		    ime->watching)
 			return 0;
 
 		/* With a modifier held it is the input method's too. */
@@ -689,7 +691,8 @@ kwl_ime_key_early(
 		 * nothing with it.
 		 */
 		order = strcmp(ime->language, "ja");
-		if (order == 0 && (ime->composing || ime->watching) &&
+		if (order == 0 &&
+		    (ime->composing || ime->watching) &&
 		    (modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL)) != 0U &&
 		    (modifiers & (IME_MODIFIER_ALT | IME_MODIFIER_META)) == 0U)
 			return 0;
@@ -1406,7 +1409,9 @@ kwl_ime_mode(
 
 	/* No input method, one not heard yet or one passed by: keys go straight in. */
 	ime = server->ime;
-	if (ime == NULL || ime->status == NULL || ime->bypass)
+	if (ime == NULL ||
+	    ime->status == NULL ||
+	    ime->bypass)
 		return KWL_IME_MODE_DIRECT;
 
 	/* Only the text input it serves (not a secret field, nor one the compositor took the keyboard from). */

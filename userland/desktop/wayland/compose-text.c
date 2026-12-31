@@ -190,14 +190,18 @@ kwl_compose_text_draw(
 	 * kana input a block in the field's ink (turned over as the field's own
 	 * block is, so after the colours are no longer kept), else a bar.
 	 */
-	if (range->caret && range->begin >= first && range->begin <= stop) {
+	if (range->caret &&
+	    range->begin >= first &&
+	    range->begin <= stop) {
 		x = compose_width(server, place->size, text, first, range->begin, &character);
 		blocked = 0;
 		if (place->kana)
 			blocked = compose_block(server, command, place, text, range->begin, stop, used, x, ink, &character);
 
 		/* The bar, where no block stands: in the field's ink on no ground, else the ground's. */
-		if (!blocked && x <= place->room && range->bare) {
+		if (!blocked &&
+		    x <= place->room &&
+		    range->bare) {
 			glass_draw_solid(server, command, (float)(place->x + x), (float)(place->baseline - place->caret_above), COMPOSE_CARET_WIDTH, (float)place->caret_height, 0.0f, ink);
 		} else if (!blocked && x <= place->room) {
 			compose_colour(colors->ink, ink[3], colour);

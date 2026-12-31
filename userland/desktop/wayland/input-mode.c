@@ -160,7 +160,9 @@ kwl_input_mode_tick(
 
 	/* Each mode object whose text input lives. */
 	for (mode = modes; mode != NULL; mode = mode->next) {
-		if (mode->input == NULL || mode->object->dead || mode->object->client->fatal)
+		if (mode->input == NULL ||
+		    mode->object->dead ||
+		    mode->object->client->fatal)
 			continue;
 
 		/* Its mode now; an unchanged one is not told again. */

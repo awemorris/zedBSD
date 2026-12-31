@@ -165,11 +165,15 @@ ka_compose_range_of(
 		to = length;
 
 	/* On a character's first byte. */
-	while (from > 0U && from < length && ((unsigned char)text[from] & 0xc0U) == 0x80U)
+	while (from > 0U &&
+	       from < length &&
+	       ((unsigned char)text[from] & 0xc0U) == 0x80U)
 		from--;
 
 	/* The other end too. */
-	while (to > 0U && to < length && ((unsigned char)text[to] & 0xc0U) == 0x80U)
+	while (to > 0U &&
+	       to < length &&
+	       ((unsigned char)text[to] & 0xc0U) == 0x80U)
 		to--;
 
 	/* A segment being converted. */
