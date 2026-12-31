@@ -807,6 +807,27 @@ test_pictures(void)
 			write_picture(name);
 		}
 
+		/* A test's question in the form's card. */
+		for (at = 0U; at < sizeof(widths) / sizeof(widths[0]); at++) {
+			fake_reset();
+			view_start(widths[at], (enum look)look);
+			rf_view_show_new(view);
+			settle();
+			put(FORM_HOST, "files.example");
+			put(FORM_USER, "bob");
+			rf_form_busy(form, 1);
+			fake_client.question_count = 1U;
+			memset(&fake_client.questions[0], 0, sizeof(fake_client.questions[0]));
+			fake_client.questions[0].number = 1U;
+			(void)snprintf(fake_client.questions[0].name, sizeof(fake_client.questions[0].name), "files.example");
+			fake_client.questions[0].kind = RF_ASK_PASSWORD;
+			(void)snprintf(fake_client.questions[0].subject, sizeof(fake_client.questions[0].subject), "bob@files.example");
+			kl_ui_clear_focus(ui);
+			settle();
+			(void)snprintf(name, sizeof(name), "form-%d-%s-card", widths[at], looks[look]);
+			write_picture(name);
+		}
+
 		/* A kept SFTP server busy connecting, and the question about changes. */
 		memset(&entry, 0, sizeof(entry));
 		(void)snprintf(entry.id, sizeof(entry.id), "00000000000000a1");

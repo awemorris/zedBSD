@@ -18,7 +18,7 @@ files=$desktop/remotefiles
 # shellcheck disable=SC2086
 "$cc" $flags -o "$out/remotefiles-window-host-test" \
 	"$root/tests/remotefiles-window-host-test.c" "$files/act.c" "$files/view.c" "$files/view-list.c" \
-	"$files/view-detail.c" "$files/view-text.c" "$files/form.c" "$desktop/panes/panes-keep.c" \
+	"$files/view-detail.c" "$files/view-text.c" "$files/form.c" "$files/ask.c" "$files/apply.c" "$desktop/panes/panes-keep.c" \
 	$sources -lpthread -lm
 
 status=0

@@ -21,7 +21,7 @@ wrap=-Wl,--wrap=kl_button,--wrap=keiui_button,--wrap=kl_switch,--wrap=kl_text_dr
 # shellcheck disable=SC2086
 "$cc" $flags -o "$out/remotefiles-detail-host-test" $wrap \
 	"$root/tests/remotefiles-detail-host-test.c" "$files/act.c" "$files/view.c" "$files/view-list.c" "$files/view-detail.c" \
-	"$files/view-text.c" "$files/form.c" $sources -lpthread -lm
+	"$files/view-text.c" "$files/form.c" "$files/ask.c" "$files/apply.c" $sources -lpthread -lm
 
 status=0
 # shellcheck disable=SC2086

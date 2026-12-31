@@ -6,8 +6,7 @@
 #
 # passkey-tpm:
 # the Secure PIN's side of /usr/sbin/passkey, which speaks to the machine's
-# TPM 2.0.  Root only, mode 0500, in /usr/libexec (outside PATH); no
-# platform's list of programs names it yet.
+# TPM 2.0.  Root only, mode 0500, in /usr/libexec (outside PATH).
 #
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk

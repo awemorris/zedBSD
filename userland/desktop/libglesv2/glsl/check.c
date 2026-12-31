@@ -168,6 +168,8 @@ static struct glsl_function *check_overload(struct glsl_shader *shader, struct g
 static const struct glsl_type *check_builtin_call(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned count);
 static const struct glsl_type *check_field(struct glsl_shader *shader, struct glsl_node *node);
 static int check_sampler_member(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *field_type);
+static int check_sampler_arguments(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned count);
+static int check_sampler_reach(struct glsl_shader *shader, unsigned line, const struct glsl_node *expression);
 static int check_swizzle(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *type);
 static const struct glsl_type *check_index(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_length(struct glsl_shader *shader, struct glsl_node *node);
@@ -3904,6 +3906,7 @@ check_call(
 	int error;
 	int ambiguous;
 	int builtin_call;
+	int status;
 
 	/* A constructor. */
 	if ((node->flags & GLSL_NODE_CONSTRUCTOR) != 0U) {
@@ -3950,6 +3953,13 @@ check_call(
 	/* A user function of the name hides the built-ins; a variable of the name is not callable. */
 	if (symbol != NULL && symbol->kind == GLSL_SYMBOL_FUNCTION && !builtin_call) {
 		type = check_user_call(shader, node, symbol, types, count);
+		if (type->kind == GLSL_KIND_ERROR)
+			return type;
+
+		/* A struct with samplers is given by the subscripts its samplers allow. */
+		status = check_sampler_arguments(shader, node, types, count);
+		if (status != 0)
+			return glsl_type_error();
 		return type;
 	}
 
@@ -4804,9 +4814,7 @@ check_sampler_member(
 	const struct glsl_type *field_type)
 {
 	const struct glsl_type *element;
-	const struct glsl_node *object;
-	unsigned mask;
-	int computed;
+	int status;
 
 	/* Only a sampler or an array of samplers. */
 	element = field_type;
@@ -4815,9 +4823,70 @@ check_sampler_member(
 	if (element->kind != GLSL_KIND_SAMPLER)
 		return 0;
 
+	/* Succeeded: constant subscripts, or a version that takes computed ones. */
+	status = check_sampler_reach(shader, node->line, node->child[0]);
+	return status;
+}
+
+/*
+ * Refuses a struct with samplers given to a function through a computed
+ * subscript where the version does not let an array of samplers take one
+ * (the function's parameter would name samplers by it).  Returns 0, or -1
+ * when refused.
+ */
+static int
+check_sampler_arguments(
+	struct glsl_shader *shader,
+	struct glsl_node *node,
+	const struct glsl_type **types,
+	unsigned count)
+{
+	const struct glsl_type *element;
+	const struct glsl_node *argument;
+	unsigned index;
+	int contains;
+	int status;
+
+	/* Each argument of a struct, or an array of them, that holds a sampler. */
+	argument = node->child[1];
+	for (index = 0U; index < count && argument != NULL; index++, argument = argument->next) {
+		element = types[index];
+		if (element->kind == GLSL_KIND_ARRAY)
+			element = element->element;
+		if (element->kind != GLSL_KIND_STRUCT)
+			continue;
+		contains = glsl_type_contains_sampler(element);
+		if (!contains)
+			continue;
+
+		/* The subscripts on the way to it. */
+		status = check_sampler_reach(shader, argument->line, argument);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Succeeded: every argument passes. */
+	return 0;
+}
+
+/*
+ * Refuses an expression that names samplers through a computed subscript of
+ * an array of structs where the version wants a constant one.  Returns 0,
+ * or -1 when refused.
+ */
+static int
+check_sampler_reach(
+	struct glsl_shader *shader,
+	unsigned line,
+	const struct glsl_node *expression)
+{
+	const struct glsl_node *object;
+	unsigned mask;
+	int computed;
+
 	/* Whether any subscript on the way to it is computed. */
 	computed = 0;
-	for (object = node->child[0]; object->kind == GLSL_N_FIELD || object->kind == GLSL_N_INDEX; object = object->child[0]) {
+	for (object = expression; object->kind == GLSL_N_FIELD || object->kind == GLSL_N_INDEX; object = object->child[0]) {
 		if (object->kind == GLSL_N_INDEX && object->child[1]->constant == NULL)
 			computed = 1;
 	}
@@ -4829,17 +4898,17 @@ check_sampler_member(
 	/* The versions that refuse a computed index of an array of samplers. */
 	mask = glsl_version_mask(shader);
 	if ((mask & GLSL_IN_DESKTOP_130_UP) != 0U && (mask & GLSL_IN_SHADER5) == 0U) {
-		glsl_error(shader, node->line, "an array of samplers takes a constant index (GLSL 4.00 or GL_ARB_gpu_shader5 takes others)");
+		glsl_error(shader, line, "an array of samplers takes a constant index (GLSL 4.00 or GL_ARB_gpu_shader5 takes others)");
 		return -1;
 	}
 
 	/* OpenGL ES 3.00 and 3.10 refuse it too. */
 	if ((mask & GLSL_IN_ES300) != 0U) {
-		glsl_error(shader, node->line, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
+		glsl_error(shader, line, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
 		return -1;
 	}
 
-	/* Succeeded: the language lets it pass (the link decides whether it can). */
+	/* Succeeded: the language lets it pass (the code chooses among the samplers it can name). */
 	return 0;
 }
 

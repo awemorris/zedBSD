@@ -360,8 +360,9 @@ The graphical login screen and the lock screen accept three kinds of
 credential, called styles:
 
 - **password**: the account's password, as everywhere else;
-- **pin**: a PIN of four to six digits, for an account that has one (see
-  [The PIN](#the-pin));
+- **pin**: a PIN of four to six digits, for an account that has one, kept as a
+  hash ([The PIN](#the-pin)) or checked by the machine's security chip
+  ([The Secure PIN](#the-secure-pin));
 - **fido2**: a FIDO2 security key the user registers on the same page,
   touched (or tapped on an NFC reader) and unlocked with the key's own PIN,
   unless the account chose otherwise.
@@ -394,6 +395,9 @@ sessiond (root, resident)  -- chooses the style, counts failures, delays
         |  the device descriptors only
         v
 device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
+
+/usr/sbin/passkey also starts /usr/libexec/passkey-tpm for a Secure PIN
+([The Secure PIN](#the-secure-pin)).
 ```
 
 - **sessiond** never checks a credential itself. For each attempt it starts
@@ -407,8 +411,8 @@ device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
 - **`/usr/sbin/passkey`** is a base program, mode 0500, owned by root and not
   set-user-ID. It refuses to run unless its real user ID is 0. It reads one
   bounded request (4 KiB), does that one thing and exits. Nothing comes from
-  its command line or its environment. It checks passwords and PINs with
-  the C library's `crypt()` alone, so a password login never depends on
+  its command line or its environment. It checks passwords and hashed PINs
+  with the C library's `crypt()` alone, so a password login never depends on
   anything outside the base system.
 - **`/usr/libexec/passkey-fido2`** is passkey's companion for the security
   key style, started by passkey with the same request. It is the only part
@@ -440,11 +444,14 @@ NUL or another control character. Anything else is answered `bad-request`.
 | --- | --- |
 | `auth` | the style (`password`, `pin`, `fido2` or `recovery`); the password, the PIN, the key's PIN, or [the recovery code](#the-recovery-code) |
 | `auth-fido2` | `login`, `unlock` or `sudo`; the key's PIN (empty when the account asks none) |
-| `styles` | none: the styles the account has enrolled and may use now |
-| `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
-| `enroll-pin` | the current password; the new PIN |
+| `styles` | none: the styles the account has enrolled and may use now, with `secure-pin=1` before `styles=` when the PIN is a Secure PIN |
+| `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1|3` (none, a hashed PIN, a Secure PIN) `fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
+| `enroll-pin` | the current password; the new PIN. `tpm` and `recovery` lines go with the old PIN |
 | `set-pin` | the new PIN; the new password, or empty to leave it as it is (no current password: sessiond has confirmed the person; an account without a password, `*passkey`, must be given one). `tpm` and `recovery` lines go with the old PIN |
-| `remove-pin` | the current password |
+| `remove-pin` | the current password. The `pin` and `tpm` lines go |
+| `enroll-tpm` | the new PIN; `same`, or `changed` when the user was told that the chip is another one (no password: the caller has confirmed the person) |
+| `make-line` | a user ID; a PIN: answers the line of a Secure PIN without reading or changing any file, for an installer |
+| `chip-state` | none: what the security chip is and can do for the account |
 | `enroll-fido2` | the current password; a label; the key's PIN |
 | `remove-fido2` | the current password; the credential's ID, or its reference |
 | `set-options` | the current password; `key-pin` 0 or 1; `key-touch` 0 or 1 |
@@ -457,13 +464,17 @@ NUL or another control character. Anything else is answered `bad-request`.
 
 The answer is zero or more `status touch` lines (the user should touch or tap
 the key), then `ok uid=<user ID>` (with `id=<credential ID>` after
-`enroll-fido2`) or `fail <reason>`. A key's reference is the 64-bit FNV-1a
+`enroll-fido2`), `ok line=<line>` after `make-line`, the chip's fields after
+`chip-state` ([passkey-tpm(8)](../../userland/base/passkey-tpm/passkey-tpm.8)),
+or `fail <reason>`. A key's reference is the 64-bit FNV-1a
 hash of its credential ID's base64url text in 16 hexadecimal digits: a short
 name for one of an account's few keys, not a secret. sessiond compares the
 user ID with the account it asked about. The reasons are fixed words:
 `bad-secret`, `no-such-user`, `not-enrolled`, `locked-account`, `style-off`,
 `no-key`, `many-keys`, `timeout`, `canceled`, `device`, `cloned`,
-`bad-request`, `busy` and `internal`; for a key also `bad-key-pin`,
+`bad-request`, `busy` and `internal`; for a Secure PIN also `chip-gone`,
+`chip-changed`, `chip-locked`, `chip-owned`, `chip-unfit`, `chip-none` and
+`changed-meanwhile`; for a key also `bad-key-pin`,
 `key-locked`, `key-replug`, `no-pin`, `pin-required`, `pin-policy`, `pin-set`
 and `not-allowed`, and for `key-owner` `none` and `many-owners`. `pin-off` is
 passkey's answer while the account's PIN is off after wrong PINs in a row
@@ -517,8 +528,11 @@ mode 0700), a digit and a line end. passkey counts a try and flushes it to the
 disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
-computed. passkey's count starts again after a right PIN, an `auth` with the
-password, a security key or the recovery code, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
+computed. A Secure PIN's try is counted the same way; when the chip did not
+judge the PIN (`chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`,
+`device` or `busy`), passkey gives the try back. passkey's count starts again
+after a right PIN, an `auth` with the password, a security key or the recovery
+code, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`, `enroll-tpm`,
 `enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
 that ends well. A count that cannot be read, written or made sense of also
 answers `pin-off`; the password and the keys still sign in, and they repair a
@@ -540,23 +554,27 @@ like `/etc/shadow`.
 ```text
 # zedBSD passkey 1
 <name>:<uid>:pin:<SHA-512 crypt hash>
+<name>:<uid>:tpm:1:o:<parent key's digest>:<public part>:<private part>:<date>
 <name>:<uid>:recovery:<SHA-512 crypt hash>
 <name>:<uid>:fido2:<credential ID>:<COSE public key>:<signature count>:<relying party>:<label>:<date>
 ```
 
 A line counts only while both its name and its user ID match the account in
 `/etc/passwd`. The credential ID and the key are base64url. An account has at
-most one PIN, one recovery code and five security keys; a label has at most 32 characters, none
+most one PIN, one Secure PIN ([its line](#the-secure-pin)), one recovery code
+and five security keys; a label has at most 32 characters, none
 of them a control character or `:`. A line of a kind passkey does not know is
 kept as it is when the file is rewritten; a file whose first line names a
-later version is only read. A malformed line is ignored and logged once.
+later version is only read. A malformed line is ignored and logged once. The
+file is at most 65535 bytes: a change that would make it larger fails and
+leaves it as it was.
 
 When an account is removed, its lines go first, before its `/etc/shadow`,
 `/etc/passwd` and `/etc/group` entries; adding an account removes any line
 left for its name, and Settings' addition writes the PIN the administrator
 typed. Resetting a user's password through account
-administration removes the user's PIN and security keys too, since a reset
-often follows a lost or misused account.
+administration removes the user's PIN, Secure PIN and security keys too, since a
+reset often follows a lost or misused account.
 
 ### The PIN
 
@@ -590,8 +608,8 @@ large ones, O as 0, I and L as 1) and makes the line.
 `auth NAME recovery CODE` answers `ok` for a right code of such an account,
 and starts the count of wrong PINs again. The line stays: the code is not used
 up, so a person who signed in with it and lost power before choosing a new PIN
-still has it. A `set-pin`, the removal of the account and a password reset
-take the line away, and it signs in nobody once the account has a password.
+still has it. A `set-pin` or `enroll-pin`, the removal of the account and a
+password reset take the line away, and it signs in nobody once the account has a password.
 The account's sign-in methods do not turn it off. Wrong codes are not counted
 and passkey does not delay them: 100 bits cannot be guessed (the screens wait
 as after any wrong secret), and a count would let anybody shut the account's
@@ -600,13 +618,7 @@ last way in. `styles` and `enrolled` do not tell of it.
 No program makes a code yet, and the login and lock screens do not ask for
 one.
 
-### The Secure PIN (not used yet)
-
-**Not used yet.** `passkey-tpm` and `libsecurity` are in the tree, but
-`passkey` does not start the program yet, and no image has it. The program
-signs in with a key's line, makes new keys and their lines and answers what the
-chip is. This section is the design; it becomes the description as the parts
-are written.
+### The Secure PIN
 
 A Secure PIN is the same four to six digits, checked by a key in the machine's
 security chip (a TPM 2.0) instead of a hash in a file. `/etc/passkey` then
@@ -661,9 +673,9 @@ enrolment (`chip-unfit`).
 
 **Which failures count.** A wrong PIN, and any attempt whose answer was lost
 after the signature was asked for (`internal`), because dropping answers must
-not give free tries. Not counted, and answered without a delay, are the ones
-where the chip did not judge: `chip-gone`, `chip-changed`, `chip-locked`,
-`chip-owned`, `device` and `busy`. The boundary is the request for the
+not give free tries. passkey does not count the ones where the chip did not
+judge: `chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`, `device` and
+`busy`; it gives the try back. The boundary is the request for the
 signature: a failure before it costs no try, and once it was asked for, an
 outcome that nobody knows costs one. The password always remains a way in; it
 never opens the chip.
