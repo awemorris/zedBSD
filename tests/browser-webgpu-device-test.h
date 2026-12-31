@@ -65,5 +65,6 @@ void test_compute_cases(void);
 void test_vertex_cases(void);
 void test_render_cases(void);
 void test_render_pass_cases(void);
+void test_draw_cases(void);
 
 #endif

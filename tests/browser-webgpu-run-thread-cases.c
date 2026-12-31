@@ -250,6 +250,20 @@ page_device(
 	struct webgpu_run *run,
 	uint64_t token)
 {
+	struct webgpu_device *device;
+
+	device = page_device_with(run, token, 0U);
+
+	return device;
+}
+
+/* Asks for a device with these features. */
+struct webgpu_device *
+page_device_with(
+	struct webgpu_run *run,
+	uint64_t token,
+	uint32_t features)
+{
 	struct webgpu_device_descriptor descriptor;
 	struct webgpu_client *client;
 	struct webgpu_object *object;
@@ -263,6 +277,7 @@ page_device(
 		abort();
 	client = webgpu_run_client(run);
 	memset(&descriptor, 0, sizeof(descriptor));
+	descriptor.features = features;
 	promise = 0;
 	answered = webgpu_client_request_device(client, (struct webgpu_device *)object, token, &descriptor, &promise);
 	webgpu_client_flush(client);

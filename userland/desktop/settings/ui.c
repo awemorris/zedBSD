@@ -76,6 +76,9 @@
 /* How far a finger moves up or down before its press is a scroll rather than a tap, in pixels. */
 #define UI_TOUCH_SLOP		10
 
+/* How far a finger moves back or on before the control it drags moves with it: half of what a resting finger trembles. */
+#define UI_DRAG_STILL		1.5
+
 static void ui_layout(struct se_app *app);
 static void ui_draw_sidebar(struct se_app *app, struct kl_canvas *canvas);
 static void ui_reveal(struct se_app *app, const struct kl_rect *current);
@@ -88,6 +91,7 @@ static void ui_click(struct se_app *app, unsigned kind, int index);
 static int ui_touch_press(struct se_app *app, const struct se_event *event, unsigned kind);
 static void ui_touch_move(struct se_app *app, const struct se_event *event);
 static int ui_touch_release(struct se_app *app, const struct se_event *event);
+static int ui_drag_place(struct se_app *app, const struct se_event *event);
 static const char *ui_touch_pane_word(int pane);
 static int ui_hit_drags(const struct se_app *app, unsigned kind, int index);
 static void ui_scroll(struct se_app *app, const struct se_event *event);
@@ -1142,6 +1146,7 @@ ui_motion(
 	const struct se_page *page;
 	unsigned kind;
 	int index;
+	int x;
 
 	/* A finger held on a pane scrolls it once it has moved far enough. */
 	if (app->touch.held != 0 && event->touch != 0) {
@@ -1155,8 +1160,8 @@ ui_motion(
 	    page->drag != NULL &&
 	    app->search.active == 0 &&
 	    app->dialog.open == 0) {
-		app->drag_y = event->y;
-		page->drag(app, app->press_index, event->x, SE_DRAG_MOVE);
+		x = ui_drag_place(app, event);
+		page->drag(app, app->press_index, x, SE_DRAG_MOVE);
 		return;
 	}
 
@@ -1193,6 +1198,7 @@ ui_button(
 	int scrolled;
 	int caught;
 	int drags;
+	int x;
 
 	/* Only the left button does anything. */
 	if (event->button != SE_BUTTON_LEFT)
@@ -1254,8 +1260,8 @@ ui_button(
 			/* The control has the finger, not the pane. */
 			app->touch.held = 0;
 			ui_kinetic_end(app, event->time, "input");
-			app->drag_y = event->y;
-			page->drag(app, index, event->x, SE_DRAG_START);
+			x = ui_drag_place(app, event);
+			page->drag(app, index, x, SE_DRAG_START);
 		}
 		return;
 	}
@@ -1267,8 +1273,8 @@ ui_button(
 	if (app->press_kind == SE_HIT_CONTROL &&
 	    page->drag != NULL &&
 	    app->search.active == 0) {
-		app->drag_y = event->y;
-		page->drag(app, app->press_index, event->x, SE_DRAG_END);
+		x = ui_drag_place(app, event);
+		page->drag(app, app->press_index, x, SE_DRAG_END);
 	}
 
 	/* A release over the same region clicks it, unless the finger scrolled. */
@@ -1346,8 +1352,12 @@ ui_touch_press(
 	int gliding;
 	int caught;
 
-	/* The pane under the finger: the list for its rows and its ground, else the page when the finger is on it, else none. */
+	/* A control it drags starts where it lands. */
 	touch = &app->touch;
+	touch->drag_x = event->touch_x;
+	touch->drag_y = event->touch_y;
+
+	/* The pane under the finger: the list for its rows and its ground, else the page when the finger is on it, else none. */
 	page = &app->layout.page;
 	pane = SE_KINETIC_NONE;
 	if (kind == SE_HIT_PAGE_ROW || kind == SE_HIT_SIDEBAR) {
@@ -1384,8 +1394,8 @@ ui_touch_press(
 	/* The finger is held where it touched, not yet a scroll. */
 	touch->held = 1;
 	touch->scrolling = 0;
-	touch->start_x = event->x;
-	touch->start_y = event->y;
+	touch->start_x = event->touch_x;
+	touch->start_y = event->touch_y;
 
 	/* Its moves are kept for its speed at the lift; the motion is made at the first finger. */
 	if (app->kinetic.motion == NULL) {
@@ -1394,7 +1404,7 @@ ui_touch_press(
 		app->kinetic.motion = kl_motion_create(app->kinetic.device);
 	}
 	kl_motion_begin(app->kinetic.motion);
-	(void)kl_motion_add(app->kinetic.motion, event->touch_us, now_us, (double)event->x, (double)event->y);
+	(void)kl_motion_add(app->kinetic.motion, event->touch_us, now_us, event->touch_x, event->touch_y);
 
 	/* Succeeded: whether the finger caught a gliding pane. */
 	return caught;
@@ -1410,21 +1420,21 @@ ui_touch_move(
 	uint64_t now_us;
 	double x;
 	double y;
-	int moved_x;
-	int moved_y;
-	int distance_x;
-	int distance_y;
+	double moved_x;
+	double moved_y;
+	double distance_x;
+	double distance_y;
 
 	/* Every move counts toward the finger's speed, a small one too. */
 	now_us = (uint64_t)event->time * 1000U;
-	(void)kl_motion_add(app->kinetic.motion, event->touch_us, now_us, (double)event->x, (double)event->y);
+	(void)kl_motion_add(app->kinetic.motion, event->touch_us, now_us, event->touch_x, event->touch_y);
 
 	/* How far the finger has moved since it touched. */
 	touch = &app->touch;
-	moved_x = event->x - touch->start_x;
-	moved_y = event->y - touch->start_y;
-	distance_x = abs(moved_x);
-	distance_y = abs(moved_y);
+	moved_x = event->touch_x - touch->start_x;
+	moved_y = event->touch_y - touch->start_y;
+	distance_x = fabs(moved_x);
+	distance_y = fabs(moved_y);
 
 	/* A small move, or one more sideways than up or down, is still a tap. */
 	if (touch->scrolling == 0) {
@@ -1443,7 +1453,7 @@ ui_touch_move(
 	}
 
 	/* The content follows the finger's whole way from where it touched, past an end too. */
-	kl_scroller_drag(app->kinetic.scroller, 0.0, (double)moved_y);
+	kl_scroller_drag(app->kinetic.scroller, 0.0, moved_y);
 	(void)kl_scroller_step(app->kinetic.scroller, now_us, &x, &y);
 	ui_kinetic_place(app, y);
 }
@@ -1502,6 +1512,37 @@ ui_touch_release(
 
 	/* Reports whether the finger scrolled. */
 	return scrolled;
+}
+
+/*
+ * Gives where across the window a dragged control is to be, and sets where
+ * down it (drag_y).  It goes with the mouse's pointer, and behind a finger on
+ * a slack string, so that its value does not flicker under a finger that
+ * rests; where the finger's last move left it is where a lift leaves it.
+ */
+static int
+ui_drag_place(
+	struct se_app *app,
+	const struct se_event *event)
+{
+	struct se_touch_scroll *touch;
+
+	/* The mouse's pointer does not tremble. */
+	if (event->touch == 0) {
+		app->drag_y = event->y;
+		return event->x;
+	}
+
+	/* A finger's move pulls the place behind it once the slack is used up. */
+	touch = &app->touch;
+	if (event->type == SE_EVENT_MOTION) {
+		touch->drag_x = fmin(fmax(touch->drag_x, event->touch_x - UI_DRAG_STILL), event->touch_x + UI_DRAG_STILL);
+		touch->drag_y = fmin(fmax(touch->drag_y, event->touch_y - UI_DRAG_STILL), event->touch_y + UI_DRAG_STILL);
+	}
+
+	/* The whole units there. */
+	app->drag_y = (int)lround(touch->drag_y);
+	return (int)lround(touch->drag_x);
 }
 
 /* Names a pane (SE_KINETIC_PAGE or SE_KINETIC_SIDEBAR), for the log. */
