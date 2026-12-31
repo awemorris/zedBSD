@@ -49,7 +49,7 @@
 
 /* The configurations: of the installed system, of an image, and of the image medium. */
 #define SWAP_LINE "swap0=PARTUUID=" SWAP_UUID "\n"
-#define PARTITION_CFG "# the installed system\nkernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" ROOT_UUID "\n" SWAP_LINE "login=graphical\n"
+#define PARTITION_CFG "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" ROOT_UUID "\n" SWAP_LINE "login=graphical\n"
 #define IMAGE_CFG \
 	"menu.kernel=rootpart:/boot/vmunix\n" \
 	"menu.rootpart=PARTUUID=" ROOT_UUID "\n" \
@@ -687,10 +687,10 @@ test_lists(void)
 	expect(reads == 6, "no read for errors");
 
 	/* Another disk's partition is not marked until it is the root, and an image marks nothing. */
-	expect_output("setenv boot-device disk0:1,rootfs-UAT-35.img", "");
+	expect_output("setenv boot-device disk0:1,rootfs-UAT-35.img", "boot-device = disk0:1,rootfs-UAT-35.img\n");
 	expect_list("partitions", ZBL_OK_LIST_PARTITIONS, ZBL_OK_DISK_MAX, 0, ZBL_OK_PARTITION_MAX);
-	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "");
-	expect_output("setenv boot-device disk1:2", "");
+	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "boot-file = disk0:1,vmunix-UAT-35\n");
+	expect_output("setenv boot-device disk1:2", "boot-device = disk1:2\n");
 	expect_list("partitions", ZBL_OK_LIST_PARTITIONS, ZBL_OK_DISK_MAX, 0, 4);
 }
 
@@ -782,12 +782,12 @@ test_names(void)
 	expect_output("printenv boot-device", "boot-device = disk0:3\n");
 
 	/* The disk of the loader by its path, and a path to another disk. */
-	expect_output("setenv boot-device " NVME_PATH ":3", "");
+	expect_output("setenv boot-device " NVME_PATH ":3", "boot-device = disk0:3\n");
 	expect_output("printenv boot-device", "boot-device = disk0:3\n");
-	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "");
-	expect_output("setenv boot-device " STICK_PATH ":2", "");
+	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "boot-file = disk0:1,vmunix-UAT-35\n");
+	expect_output("setenv boot-device " STICK_PATH ":2", "boot-device = disk1:2\n");
 	expect_output("printenv boot-device", "boot-device = disk1:2\n");
-	expect_output("setenv boot-device disk0:3", "");
+	expect_output("setenv boot-device disk0:3", "boot-device = disk0:3\n");
 	expect_output("printenv boot-device", "boot-device = disk0:3\n");
 
 	/* A zedBSD partition of the loader's disk the loader cannot use. */
@@ -818,8 +818,8 @@ test_names(void)
 	machine.partuuid = "11111111-2222-4333-8444-555566667777";
 	open_cli();
 	expect_output("setenv boot-device disk0:2", "disk0 has no zedBSD partition 2.\n");
-	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "");
-	expect_output("setenv boot-device disk1:2", "");
+	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "boot-file = disk0:1,vmunix-UAT-35\n");
+	expect_output("setenv boot-device disk1:2", "boot-device = disk1:2\n");
 	expect_output("printenv boot-device", "boot-device = disk1:2\n");
 }
 
@@ -835,14 +835,14 @@ test_boot_other(void)
 	expect(expect_output("boot disk1:2 disk0:1,vmunix-UAT-35", line) == ZBL_MENU_BOOT, "with a kernel");
 	expect(reads == 1, "one read");
 	expect_made("the made text",
-		    "# the installed system\nkernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
+		    "kernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
 
 	/* A name of the loader's disk without its partition's. */
 	machine_reset(PARTITION_CFG);
 	open_cli();
 	expect(expect_output("boot disk1 vmunix-UAT-35", line) == ZBL_MENU_BOOT, "the only zedBSD partition");
 	expect_made("the made text",
-		    "# the installed system\nkernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
+		    "kernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
 
 	/* Without a kernel of the loader's disk it says how. */
 	machine_reset(PARTITION_CFG);
@@ -876,7 +876,7 @@ test_boot_other(void)
 	command(": other boot disk1:2 disk0:1,vmunix-UAT-35 kmsg=console ;");
 	expect(command("other") == ZBL_MENU_BOOT, "the word boots");
 	expect_made("with its words",
-		    "# the installed system\nkernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\nkmsg=console\n");
+		    "kernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\nkmsg=console\n");
 	zbl_menu_refuse(&menu, "No.");
 	expect_output("printenv boot-device", "boot-device = disk0:3\n");
 }
@@ -889,15 +889,15 @@ test_setenv_other(void)
 	open_cli();
 	expect_output("setenv boot-device disk1:2", "Choose a kernel of disk0:1 first: setenv boot-file disk0:1,NAME\n");
 	expect_output("printenv boot-device", "boot-device = disk0:3\n");
-	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "");
-	expect_output("setenv boot-device disk1:2", "");
+	expect_output("setenv boot-file disk0:1,vmunix-UAT-35", "boot-file = disk0:1,vmunix-UAT-35\n");
+	expect_output("setenv boot-device disk1:2", "boot-device = disk1:2\n");
 	expect_output("printenv boot-device", "boot-device = disk1:2\n");
 	expect_output("printenv boot-file", "boot-file = disk0:1,vmunix-UAT-35\n");
 	expect_output("setenv boot-file /boot/vmunix", "Only a kernel of disk0 can be started.\n");
 	expect(command("boot") == ZBL_MENU_BOOT, "boot");
 	expect_text("its line", output_after("boot"), folded("Boot device: disk1:2  File and args: disk0:1,/vmunix-UAT-35 " BOOT_ARGS "\n"));
 	expect_made("the made text",
-		    "# the installed system\nkernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
+		    "kernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
 
 	/* A saved root of another disk is named by its PARTUUID until the disks are read. */
 	machine_reset("kernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n");
@@ -910,8 +910,8 @@ test_setenv_other(void)
 	zbl_menu_refuse(&menu, "No.");
 	expect_list("partitions", ZBL_OK_LIST_PARTITIONS, ZBL_OK_DISK_MAX, 0, 4);
 	expect_output("printenv boot-device", "boot-device = disk1:2\n");
-	expect_output("setenv boot-device disk0:3", "");
-	expect_output("set-default boot-device", "");
+	expect_output("setenv boot-device disk0:3", "boot-device = disk0:3\n");
+	expect_output("set-default boot-device", "boot-device = disk1:2\n");
 	expect_output("printenv boot-device", "boot-device = disk1:2\n");
 
 	/* A disk that is gone is named by the PARTUUID that is still chosen. */
@@ -933,7 +933,7 @@ test_renumber(void)
 	expect_output("printenv boot-device", "boot-device = disk2:2\n");
 	expect(command("boot") == ZBL_MENU_BOOT, "boot");
 	expect_made("the same partition",
-		    "# the installed system\nkernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
+		    "kernel=vmunix-UAT-35\nrootpart=PARTUUID=" STICK_ROOT_UUID "\n" SWAP_LINE "login=graphical\n");
 }
 
 /* A medium that has no zedBSD partition of its own starts the system of the NVMe disk. */

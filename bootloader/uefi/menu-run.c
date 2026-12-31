@@ -125,6 +125,8 @@ zbl_uefi_menu_run(
 			break;
 		case ZBL_MENU_NONE:
 		case ZBL_MENU_RUN:
+		case ZBL_MENU_DISKS:
+		case ZBL_MENU_DIRECTORY:
 			break;
 		}
 
