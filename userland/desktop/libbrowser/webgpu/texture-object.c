@@ -184,6 +184,7 @@ webgpu_view_create(
 		return;
 	}
 
+	/* The view keeps the shape with no default left. */
 	view->shape = resolved;
 
 	/* A view that can be drawn into remembers the size of its level. */
@@ -229,6 +230,7 @@ webgpu_texture_view(
 	descriptor.shape.levels = WEBGPU_WHOLE;
 	descriptor.shape.layers = WEBGPU_WHOLE;
 
+	/* Makes it as createView does. */
 	view = (struct webgpu_view *)object;
 	webgpu_view_create(texture, view, &descriptor);
 

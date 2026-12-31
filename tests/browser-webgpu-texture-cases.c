@@ -369,7 +369,6 @@ check_refused(
 	struct webgpu_device *first;
 	struct webgpu_device *second;
 	struct webgpu_texture *texture;
-	struct webgpu_texture *other;
 	struct webgpu_view *view;
 	int usable_first;
 	int usable_second;
@@ -460,19 +459,18 @@ check_refused(
 		return;
 
 	view_descriptor = describe_view();
-	other = texture;
-	view = make_view(other, &view_descriptor);
+	view = make_view(texture, &view_descriptor);
 	if (view == NULL)
 		return;
 
-	usable_first = webgpu_object_usable(&other->object, first);
-	usable_second = webgpu_object_usable(&other->object, second);
+	usable_first = webgpu_object_usable(&texture->object, first);
+	usable_second = webgpu_object_usable(&texture->object, second);
 	test_check("a texture is of its device only", usable_first == 0 && usable_second == 1);
 	usable_first = webgpu_object_usable(&view->object, first);
 	usable_second = webgpu_object_usable(&view->object, second);
 	test_check("and so is its view", usable_first == 0 && usable_second == 1 && view->object.invalid == 0 && fixture.reply_count == 0);
 	webgpu_object_release(&view->object);
-	webgpu_object_release(&other->object);
+	webgpu_object_release(&texture->object);
 
 	/* A lost device makes invalid objects and raises nothing. */
 	webgpu_device_lose(first, 1, "destroyed");

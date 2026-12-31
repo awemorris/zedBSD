@@ -38,6 +38,8 @@ webgpu_sampler_create(
 
 	/* The sampler holds its device and has its number, even when it is refused. */
 	webgpu_object_begin(&sampler->object, device, descriptor->label);
+
+	/* Its values, and what they make of it. */
 	sampler->values = descriptor->values;
 	webgpu_sampler_marks(sampler);
 
