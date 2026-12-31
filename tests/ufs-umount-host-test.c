@@ -9,6 +9,7 @@
  *   told-unmount     an unmount whose own sync meets the stop is the one that fails
  *   told-busy        an unmount refused as busy has not told of the stop
  *   told-pages       a want of memory for the pages passes; their refusal tells
+ *   told-lost        content given up after the stop was told fails no second unmount
  *   told-private     a private mount, with nobody to tell, goes at once
  *   told-read-only   a read-only mount has not stopped
  *   left-written     what is left is written, but for the bad blocks, which are given up
@@ -26,6 +27,11 @@
  *   short-slow       the same when each write takes seconds to find no memory
  *   short-once       one write short of memory, at each place, loses nothing
  *   short-reseal     memory short for the closed transaction alone
+ *   snapshot-stopped  an active snapshot keeps no volume mounted that takes no writes
+ *   snapshot-refused  a volume whose unmount fails after its snapshot's disk went is used on
+ *   mount-fails      a mount that fails leaves no line behind
+ *   mount-fails-short  but for a want of memory
+ *   mount-fails-raw  and leaves what was there before it
  *
  * Build and run it with tests/ufs-umount-host-test.sh.  The last line of a
  * scenario that passes is "NAME: PASS".
@@ -34,6 +40,7 @@
  */
 
 #include "volume-host-harness.inc"
+#include <uapi/snapshot.h>
 
 /* The first block of the lines the scenarios write beside the file system, in its free space. */
 #define TEST_LINE		40000U
@@ -50,8 +57,22 @@ static unsigned told_said;
 static unsigned discarded_said;
 static unsigned memory_said;
 
+/* The file the lines written beside the volume are of, or 0 for the volume's own. */
+static uint64_t line_owner;
+
+/* The lines of the log that say that content was given up. */
+static unsigned given_up_said;
+
 /* Whether the volume stops as its inodes are let go, with new lines in the cache. */
 static int stop_late;
+
+/* The disk with a commit in its journal and not in its file system. */
+static uint8_t *sealed;
+
+/* The volume's own type, and one like it whose unmount fails after the volume prepared it. */
+static const struct filesystem_type *volume_type;
+static struct filesystem_type refusing_type;
+static int refusing_error;
 
 /* What the page phase of a stopped volume answers, once, and how often it ran. */
 static int pages_answer;
@@ -62,6 +83,7 @@ static void scenario_told_sync(void);
 static void scenario_told_unmount(void);
 static void scenario_told_busy(void);
 static void scenario_told_pages(void);
+static void scenario_told_lost(void);
 static void scenario_told_private(void);
 static void scenario_told_read_only(void);
 static void scenario_left_written(void);
@@ -79,6 +101,13 @@ static void scenario_short_mixed(void);
 static void scenario_short_slow(void);
 static void scenario_short_once(void);
 static void scenario_short_reseal(void);
+static void scenario_snapshot_stopped(void);
+static void scenario_snapshot_refused(void);
+static void refuse_unmount(int error);
+static int refused_unmount(struct mount *mountp);
+static void scenario_mount_fails(void);
+static void scenario_mount_fails_short(void);
+static void scenario_mount_fails_raw(void);
 static void late_flush(void);
 static void read_log(const char *line);
 static int volume_mount_error(int flags);
@@ -87,6 +116,8 @@ static unsigned lines_there(unsigned count, uint8_t value);
 static void memory_short(int is);
 static void nothing_left(uint64_t clean);
 static void fail_commit(void);
+static void change_file_system(void);
+static void keep_sealed(const struct bio *bio, int error);
 void __real_inode_cache_purge_mount(struct mount *mountp);
 void __wrap_inode_cache_purge_mount(struct mount *mountp);
 static void volume_mount(int flags);
@@ -102,6 +133,7 @@ static const struct scenario scenarios[] = {
 	{ "told-unmount", scenario_told_unmount },
 	{ "told-busy", scenario_told_busy },
 	{ "told-pages", scenario_told_pages },
+	{ "told-lost", scenario_told_lost },
 	{ "told-private", scenario_told_private },
 	{ "told-read-only", scenario_told_read_only },
 	{ "left-written", scenario_left_written },
@@ -118,7 +150,12 @@ static const struct scenario scenarios[] = {
 	{ "short-mixed", scenario_short_mixed },
 	{ "short-slow", scenario_short_slow },
 	{ "short-once", scenario_short_once },
-	{ "short-reseal", scenario_short_reseal }
+	{ "short-reseal", scenario_short_reseal },
+	{ "snapshot-stopped", scenario_snapshot_stopped },
+	{ "snapshot-refused", scenario_snapshot_refused },
+	{ "mount-fails", scenario_mount_fails },
+	{ "mount-fails-short", scenario_mount_fails_short },
+	{ "mount-fails-raw", scenario_mount_fails_raw }
 };
 
 /* Runs the scenario its first argument names on the image its second names. */
@@ -239,6 +276,39 @@ scenario_told_pages(void)
 	ANSWER(unmount("/vol", 0), EIO);
 	ANSWER(unmount("/vol", 0), 0);
 	CHECK(told_said == 1);
+}
+
+/*
+ * Between the unmount that told of the stop and the next one the background
+ * writer goes on, and gives up content of a bad block: the log names it, and
+ * the next unmount still ends.
+ */
+static void
+scenario_told_lost(void)
+{
+	uint64_t clean;
+	unsigned n;
+
+	clean = dirty_bytes();
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	ANSWER(mount_sync_all(), EIO);
+	line_owner = IO_CONTENT_UNKNOWN;
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	bad_sectors[TEST_LINE] = 1;
+	ANSWER(unmount("/vol", 0), EIO);
+	CHECK(told_said == 1);
+	for (n = 0; n < 4U; n++) {
+		ticks += kern_ms_to_ticks(10000);
+		ANSWER(mount_sync_backend(volume), 0);
+	}
+	CHECK(given_up_said == 1);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(told_said == 1);
+	bad_sectors[TEST_LINE] = 0;
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES - 1U);
+	nothing_left(clean);
 }
 
 /* A private mount whose sync told of the stop goes at once, and the log says nothing of its unmount. */
@@ -629,6 +699,171 @@ scenario_short_reseal(void)
 	ANSWER(unmount("/vol", 0), 0);
 }
 
+/*
+ * A snapshot keeps a volume that takes writes mounted until it is deleted.
+ * One that takes none cannot delete it: the unmount takes its disk away, and
+ * the snapshot is there again at the next mount.
+ */
+static void
+scenario_snapshot_stopped(void)
+{
+	struct snapshot_control request;
+
+	kern_memset(&request, 0, sizeof(request));
+	volume_mount(0);
+	request.command = KERN_SNAPSHOT_CREATE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	ANSWER(unmount("/vol", 0), EBUSY);
+	stop_volume();
+	request.command = KERN_SNAPSHOT_DELETE;
+	ANSWER(mount_snapshotctl(volume, &request), EROFS);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* The same for a volume mounted read-only. */
+	volume_mount(MOUNT_READ_ONLY);
+	request.command = KERN_SNAPSHOT_STATUS;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	CHECK((request.flags & KERN_SNAPSHOT_F_ACTIVE) != 0 && request.device[0] != '\0');
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* A writable mount deletes it. */
+	volume_mount(0);
+	request.command = KERN_SNAPSHOT_DELETE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * An unmount that fails after the snapshot's disk went leaves a volume that
+ * answers without that disk, stopped or mounted read-only, and that the next
+ * unmount ends.  No step of the file system fails there by itself.
+ */
+static void
+scenario_snapshot_refused(void)
+{
+	struct snapshot_control request;
+	unsigned turn;
+
+	kern_memset(&request, 0, sizeof(request));
+	volume_mount(0);
+	make_directory("kept");
+	request.command = KERN_SNAPSHOT_CREATE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+
+	/* The volume that stopped first, and then the one mounted read-only. */
+	stop_volume();
+	ANSWER(unmount("/vol", 0), EIO);
+	for (turn = 0; turn < 2U; turn++) {
+		if (turn == 1U)
+			volume_mount(MOUNT_READ_ONLY);
+		request.command = KERN_SNAPSHOT_STATUS;
+		ANSWER(mount_snapshotctl(volume, &request), 0);
+		CHECK(request.device[0] != '\0');
+
+		/* The unmount fails with the disk gone. */
+		refuse_unmount(turn == 0 ? EIO : EBUSY);
+		ANSWER(unmount("/vol", 0), turn == 0 ? EIO : EBUSY);
+		volume->m_type = volume_type;
+
+		/* The volume answers: its names, its snapshot's state, a sync. */
+		CHECK(have_directory("kept"));
+		CHECK(!have_directory("never"));
+		ANSWER(mount_snapshotctl(volume, &request), 0);
+		CHECK((request.flags & KERN_SNAPSHOT_F_ACTIVE) != 0 && request.device[0] == '\0');
+		request.command = KERN_SNAPSHOT_DELETE;
+		ANSWER(mount_snapshotctl(volume, &request), EROFS);
+		ANSWER(mount_sync_all(), 0);
+		ANSWER(unmount("/vol", 0), 0);
+	}
+
+	/* The snapshot is there again, and a writable mount deletes it. */
+	volume_mount(0);
+	CHECK(have_directory("kept"));
+	request.command = KERN_SNAPSHOT_STATUS;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	CHECK((request.flags & KERN_SNAPSHOT_F_ACTIVE) != 0 && request.device[0] != '\0');
+	request.command = KERN_SNAPSHOT_DELETE;
+	ANSWER(mount_snapshotctl(volume, &request), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* Makes the volume's next unmounts fail with an error after the volume prepared them. */
+static void
+refuse_unmount(
+	int error)
+{
+	volume_type = volume->m_type;
+	refusing_type = *volume_type;
+	refusing_type.prepare_unmount = refused_unmount;
+	refusing_error = error;
+	volume->m_type = &refusing_type;
+}
+
+/* Prepares an unmount as the volume does, and then fails it. */
+static int
+refused_unmount(
+	struct mount *mountp)
+{
+	int error;
+
+	error = volume_type->prepare_unmount(mountp);
+	CHECK(error == 0);
+	return refusing_error;
+}
+
+/* A mount whose replay cannot be written leaves nothing of it; the disk that works again is mounted whole. */
+static void
+scenario_mount_fails(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	change_file_system();
+	write_error = EIO;
+	CHECK(volume_mount_error(0) != 0);
+	CHECK(discarded_said == 1);
+	write_error = 0;
+	nothing_left(clean);
+	volume_mount(0);
+	CHECK(have_directory("kept"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The same for want of memory gives up nothing, and the lines are written later. */
+static void
+scenario_mount_fails_short(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	change_file_system();
+	memory_short(1);
+	CHECK(volume_mount_error(0) != 0);
+	CHECK(discarded_said == 0);
+	memory_short(0);
+	ANSWER(buf_sync(volume_disk), 0);
+	nothing_left(clean);
+	volume_mount(0);
+	CHECK(have_directory("kept"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* What somebody wrote to the disk itself, and it could not take, is not the failed mount's to give up. */
+static void
+scenario_mount_fails_raw(void)
+{
+	change_file_system();
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	write_error = EIO;
+	CHECK(volume_mount_error(0) != 0);
+	CHECK(discarded_said == 0);
+	write_error = 0;
+	ticks += kern_ms_to_ticks(60000);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES);
+}
+
 /* Dirties lines beside the volume while its last flush runs. */
 static void
 late_flush(void)
@@ -660,6 +895,8 @@ read_log(
 		discarded_said++;
 	if (strstr(line, "memory was short for the last writes") != NULL)
 		memory_said++;
+	if (strstr(line, "given up, as they could not be written") != NULL)
+		given_up_said++;
 }
 
 /* The page cache of a stopped volume, which answers what a scenario asked for, once. */
@@ -807,6 +1044,7 @@ dirty_lines(
 	before = dirty_bytes();
 	kern_memset(data, value, sizeof(data));
 	kern_memset(&context, 0, sizeof(context));
+	context.content_owner = line_owner;
 	for (n = 0; n < count; n++)
 		CHECK(disk_write_context(volume_disk, TEST_LINE + (uint64_t)n * TEST_LINE_BLOCKS, 1, data, &context) == 0);
 	CHECK(dirty_bytes() > before);
@@ -880,4 +1118,38 @@ fail_commit(void)
 	(void)mount_sync_backend(volume);
 	write_error = 0;
 	CHECK(stops_said == said + 1U);
+}
+
+/* Leaves a volume whose journal holds a directory its file system does not have yet. */
+static void
+change_file_system(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("kept");
+	each_request = keep_sealed;
+	ANSWER(mount_sync_all(), 0);
+	each_request = NULL;
+	CHECK(sealed != NULL);
+	ANSWER(unmount("/vol", 0), 0);
+	ANSWER(buf_invalidate_disk(volume_disk, BUF_INVALIDATE_DISCARD), 0);
+	kern_memcpy(image, sealed, image_bytes);
+}
+
+/* Keeps the disk as it is after a commit's second flush, which makes its record durable. */
+static void
+keep_sealed(
+	const struct bio *bio,
+	int error)
+{
+	static unsigned done;
+
+	if (bio->b_op != BIO_FLUSH || error != 0)
+		return;
+	done++;
+	if (done != 2)
+		return;
+	sealed = malloc(image_bytes);
+	CHECK(sealed != NULL);
+	kern_memcpy(sealed, image, image_bytes);
 }

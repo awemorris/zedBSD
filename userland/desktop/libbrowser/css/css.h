@@ -159,8 +159,6 @@ struct css_filter {
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
-/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
-#define CSS_VT_TRANSLATE_PENDING (-12345.5f)
 
 /*
  * The units a length can have after the cascade: pixels, a percentage of
@@ -2398,10 +2396,14 @@ enum css_table_layout {
 #define CSS_OWN_ROTATE 2
 #define CSS_OWN_SCALE 4
 
-/* The bits of color-scheme (css_style.color_scheme): the schemes the element supports, and only (which keeps a browser from forcing another). */
+/*
+ * The bits of color-scheme (css_style.color_scheme): the schemes the element supports, only (which keeps a browser from forcing
+ * another), and that dark is written before light (the computed value keeps the order).
+ */
 #define CSS_COLOR_SCHEME_LIGHT 1
 #define CSS_COLOR_SCHEME_DARK 2
 #define CSS_COLOR_SCHEME_ONLY 4
+#define CSS_COLOR_SCHEME_DARK_FIRST 8
 
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
 #define CSS_STYLE_HELD_BYTES 56
@@ -3992,6 +3994,11 @@ uint64_t css_engine_svg_epoch(const struct css_engine *engine);
 /* A value of the engine and its settings: it moves when the engine forgets every style, and no two engines give the same. */
 uint64_t css_engine_serial(const struct css_engine *engine);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
+/*
+ * The user agent's rules for the pseudo-elements of the view transition that is shown, as text (length 0: none), read again only when
+ * it changes.  They apply to those pseudo-elements alone (and their @keyframes are found), so no element's style is computed again.
+ */
+int css_engine_set_transition_rules(struct css_engine *engine, const uint16_t *units, size_t length);
 
 /* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's sets have a bit for each. */
 enum css_motion_kind {
@@ -4090,8 +4097,6 @@ void css_motions_forget_transition(struct css_motions *motions, const struct dom
  * tree out again at every frame, so their marks would only lay the whole page out again.
  */
 void css_motions_transition_framed(struct css_motions *motions);
-/* The time the first animation of an element's pseudo-element has run, in seconds; 0 (seconds untouched) when it has no clock. */
-int css_motions_pseudo_elapsed(const struct css_motions *motions, const struct dom_element *element, int pseudo, float *seconds);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -4533,8 +4538,6 @@ void css_engine_target_marked(struct css_engine *engine, int marked);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
-/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
-int css_engine_pseudo_elapsed(const struct css_engine *engine, const struct dom_element *element, int pseudo, float *seconds);
 /*
  * The style of a view transition's pseudo-element of an element (of a name and its classes, with the places it has among its siblings).
  * serial is the name's number (0 for ::view-transition); its animations run by the motions' clocks, but with -1 (the tree is not shown,

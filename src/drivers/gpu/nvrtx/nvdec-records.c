@@ -232,6 +232,25 @@
 #define RECORDS_HEVC_FILTER		0x588U
 
 /*
+ * The VP9 decode's methods: its codec in the application and the control
+ * word, and the buffers only it names.
+ *
+ * Values referenced: NVIDIA open-gpu-doc classes/video/clc5b0.h
+ * (NVC5B0_SET_APPLICATION_ID_ID_VP9, NVC5B0_SET_CONTROL_PARAMS_CODEC_TYPE_VP9,
+ * NVC5B0_VP9_SET_*).
+ */
+#define RECORDS_APPLICATION_VP9		9U
+#define RECORDS_CONTROL_CODEC_VP9	9U
+#define RECORDS_VP9_PROBABILITIES	0x5c0U
+#define RECORDS_VP9_COUNTS		0x5c4U
+#define RECORDS_VP9_MAP_READ		0x5c8U
+#define RECORDS_VP9_MAP_WRITE		0x5ccU
+#define RECORDS_VP9_TILES		0x5d0U
+#define RECORDS_VP9_MOTION_WRITE	0x5d4U
+#define RECORDS_VP9_MOTION_READ		0x5d8U
+#define RECORDS_VP9_FILTER		0x5dcU
+
+/*
  * Where the fields of the H.265 picture structure lie: byte offsets, and
  * the bit fields of the words at 64, 92, 96, 100, 108 and 212.
  *
@@ -803,6 +822,84 @@ nvrtx_nvdec_push_hevc(
 	for (index = 0U; index < NVRTX_NVDEC_HEVC_SURFACES; index++)
 		nvrtx_put32(push, at + (size_t)index * 4U, (uint32_t)(frame->chroma[index] >> 8));
 	at += (size_t)NVRTX_NVDEC_HEVC_SURFACES * 4U;
+
+	/* Starts the decode, without a notification. */
+	at = records_method(push, at, RECORDS_EXECUTE, 1U);
+	nvrtx_put32(push, at, 0U);
+	at += 4U;
+
+	/* Succeeded: the push buffer's length. */
+	return at;
+}
+
+/*
+ * Writes the push buffer of one VP9 picture's decode: the codec and its
+ * control word, the picture's number, the picture structure, the
+ * bitstream, the status, the probability and count tables, the two segment
+ * maps, the tile sizes, the two motion buffers and the filter buffer, the
+ * four surfaces' luma and chroma planes, then the start.  Of the frame only
+ * pic, bitstream, status, serial and the first four surfaces are read.
+ *
+ * Returns the length in bytes (at most NVRTX_NVDEC_DECODE_PUSH_BYTES).
+ */
+size_t
+nvrtx_nvdec_push_vp9(
+	uint8_t *push,
+	const struct nvrtx_nvdec_frame *frame,
+	const struct nvrtx_nvdec_vp9_frame *vp9)
+{
+	uint32_t control;
+	uint32_t index;
+	size_t at;
+
+	/* The codec. */
+	at = records_method(push, 0U, RECORDS_APPLICATION_ID, 1U);
+	nvrtx_put32(push, at, RECORDS_APPLICATION_VP9);
+	at += 4U;
+
+	/* The control word: VP9, errors concealed, the decoder's timer. */
+	control = RECORDS_CONTROL_CODEC_VP9;
+	control |= RECORDS_CONTROL_CONCEAL;
+	control |= RECORDS_CONTROL_GPTIMER;
+	at = records_method(push, at, RECORDS_CONTROL, 1U);
+	nvrtx_put32(push, at, control);
+	at += 4U;
+
+	/* The picture's number in the session. */
+	at = records_method(push, at, RECORDS_PICTURE_INDEX, 1U);
+	nvrtx_put32(push, at, frame->serial);
+	at += 4U;
+
+	/* The picture structure, the bitstream and the status. */
+	at = records_address(push, at, RECORDS_PIC_SETUP, frame->pic);
+	at = records_address(push, at, RECORDS_IN_BUFFER, frame->bitstream);
+	at = records_address(push, at, RECORDS_STATUS, frame->status);
+
+	/* The probabilities the decoder reads and the counts it returns. */
+	at = records_address(push, at, RECORDS_VP9_PROBABILITIES, vp9->probabilities);
+	at = records_address(push, at, RECORDS_VP9_COUNTS, vp9->counts);
+
+	/* The segment map read and the one written, and the tile sizes. */
+	at = records_address(push, at, RECORDS_VP9_MAP_READ, vp9->map_read);
+	at = records_address(push, at, RECORDS_VP9_MAP_WRITE, vp9->map_write);
+	at = records_address(push, at, RECORDS_VP9_TILES, vp9->tiles);
+
+	/* The motion vectors, the written buffer before the read one, and the filter buffer. */
+	at = records_address(push, at, RECORDS_VP9_MOTION_WRITE, vp9->motion_write);
+	at = records_address(push, at, RECORDS_VP9_MOTION_READ, vp9->motion_read);
+	at = records_address(push, at, RECORDS_VP9_FILTER, vp9->filter);
+
+	/* The four surfaces' luma planes. */
+	at = records_method(push, at, RECORDS_LUMA, NVRTX_NVDEC_VP9_SURFACES);
+	for (index = 0U; index < NVRTX_NVDEC_VP9_SURFACES; index++)
+		nvrtx_put32(push, at + (size_t)index * 4U, (uint32_t)(frame->luma[index] >> 8));
+	at += (size_t)NVRTX_NVDEC_VP9_SURFACES * 4U;
+
+	/* Their chroma planes. */
+	at = records_method(push, at, RECORDS_CHROMA, NVRTX_NVDEC_VP9_SURFACES);
+	for (index = 0U; index < NVRTX_NVDEC_VP9_SURFACES; index++)
+		nvrtx_put32(push, at + (size_t)index * 4U, (uint32_t)(frame->chroma[index] >> 8));
+	at += (size_t)NVRTX_NVDEC_VP9_SURFACES * 4U;
 
 	/* Starts the decode, without a notification. */
 	at = records_method(push, at, RECORDS_EXECUTE, 1U);
