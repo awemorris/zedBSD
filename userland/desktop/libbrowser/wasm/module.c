@@ -70,6 +70,7 @@ struct module_name {
 /* Where each section stands in the order of a module, by its number; the custom ones go anywhere. */
 static const uint8_t module_ranks[] = {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 11U, 12U, 10U};
 
+static int module_begin(struct wasm_reader *reader, const uint8_t *bytes, size_t size, struct wasm_error *error);
 static int module_read_header(struct wasm_reader *reader);
 static int module_read_sections(struct module_parse *parse, struct wasm_reader *reader);
 static int module_read_section(struct module_parse *parse, uint8_t id, struct wasm_reader *reader);
@@ -117,56 +118,76 @@ wasm_module_read(
 	struct wasm_error *error)
 {
 	struct wasm_reader reader;
+	uint8_t *copy;
+	int status;
+
+	/* A module too large or without the header is refused before it is copied. */
+	status = module_begin(&reader, bytes, size, error);
+	if (status != 0)
+		return status;
+
+	/* The copy, which the header check has shown to be at least eight bytes. */
+	copy = malloc(size);
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, bytes, size);
+
+	/* The module takes the copy. */
+	status = wasm_module_read_own(copy, size, module, error);
+	if (status != 0) {
+		free(copy);
+		return status;
+	}
+
+	/* Succeeded: the caller owns the module. */
+	return 0;
+}
+
+/*
+ * Reads a module from an allocation of the caller's, which the module takes
+ * on success; on failure the bytes stay the caller's and *module is not
+ * touched.
+ */
+int
+wasm_module_read_own(
+	uint8_t *bytes,
+	size_t size,
+	struct wasm_module **module,
+	struct wasm_error *error)
+{
+	struct wasm_reader reader;
 	struct module_parse parse;
 	struct wasm_module *result;
 	int status;
 
-	/* Starts a reader over the caller's bytes, with no error yet. */
-	memset(error, 0, sizeof(*error));
-	memset(&reader, 0, sizeof(reader));
-	reader.bytes = bytes;
-	reader.error = error;
-
-	/* Refuses a module larger than what this implementation takes. */
-	if (size > WASM_MAX_MODULE)
-		return wasm_reader_fail(&reader, 0U, "module is larger than %u bytes", (unsigned)WASM_MAX_MODULE);
-
-	/* Checks the magic and the version before anything is allocated. */
-	reader.end = (uint32_t)size;
-	status = module_read_header(&reader);
+	/* A module too large or without the header is refused before anything is allocated. */
+	status = module_begin(&reader, bytes, size, error);
 	if (status != 0)
 		return status;
 
-	/* Allocates the module. */
+	/* Allocates the module, whose bytes these are. */
 	result = calloc(1U, sizeof(*result));
 	if (result == NULL)
 		return ENOMEM;
-
-	/* Takes a copy of the bytes, which the header check has shown to be at least eight. */
-	result->bytes = malloc(size);
-	if (result->bytes == NULL) {
-		wasm_module_free(result);
-		return ENOMEM;
-	}
-
-	memcpy(result->bytes, bytes, size);
+	result->bytes = bytes;
 	result->size = (uint32_t)size;
 	result->start = WASM_NONE;
 
-	/* Reads the sections from the copy. */
+	/* Reads the sections. */
 	memset(&parse, 0, sizeof(parse));
 	parse.module = result;
 	parse.error = error;
-	reader.bytes = result->bytes;
 	status = module_read_sections(&parse, &reader);
 	if (status != 0) {
+		/* The bytes stay the caller's. */
+		result->bytes = NULL;
 		wasm_module_free(result);
 		return status;
 	}
 
 	*module = result;
 
-	/* Succeeded: the caller owns the module. */
+	/* Succeeded: the module owns the bytes. */
 	return 0;
 }
 
@@ -196,6 +217,38 @@ wasm_module_free(
 	free(module->customs);
 	free(module->bytes);
 	free(module);
+}
+
+/* Starts a reader over the bytes of a module, refusing one too large or without the header: 0, or EINVAL. */
+static int
+module_begin(
+	struct wasm_reader *reader,
+	const uint8_t *bytes,
+	size_t size,
+	struct wasm_error *error)
+{
+	int status;
+
+	/* A reader at the start, with no error yet. */
+	memset(error, 0, sizeof(*error));
+	memset(reader, 0, sizeof(*reader));
+	reader->bytes = bytes;
+	reader->error = error;
+
+	/* Refuses a module larger than what this implementation takes. */
+	if (size > WASM_MAX_MODULE) {
+		status = wasm_reader_fail(reader, 0U, "module is larger than %u bytes", (unsigned)WASM_MAX_MODULE);
+		return status;
+	}
+
+	/* Checks the magic and the version. */
+	reader->end = (uint32_t)size;
+	status = module_read_header(reader);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the reader is after the header. */
+	return 0;
 }
 
 /* Checks the magic and the version, leaving the reader at the first section. */

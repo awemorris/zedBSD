@@ -6243,6 +6243,7 @@ cluster_publish(
 	uint64_t now;
 	size_t requests;
 	size_t index;
+	int compiling;
 	int watched;
 
 	/* An animation frame that waits for a present: the present wakes the thread, and a settle sees work within a frame. */
@@ -6272,6 +6273,13 @@ cluster_publish(
 
 		/* A script that came and is being prepared is waited for as its request was. */
 		if (remote->own != NULL && page_scripts_preparing(remote->own))
+			requests++;
+
+		/* So is a module that compiles. */
+		compiling = 0;
+		if (remote->own != NULL)
+			compiling = bind_wasm_busy(remote->own);
+		if (compiling)
 			requests++;
 	}
 	cluster->due_ns = settle_ns;
@@ -6791,6 +6799,7 @@ remote_round_page(
 		page_media_process(remote->own);
 		bind_web_audio_process(remote->own);
 		bind_webgl_process(remote->own->heap);
+		bind_wasm_process(remote->own);
 	}
 
 	/* What a layout or a scroll brought under the mouse hears of it. */

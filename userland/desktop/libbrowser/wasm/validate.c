@@ -205,9 +205,32 @@ wasm_module_check(
 	const struct wasm_module *module,
 	struct wasm_error *error)
 {
+	int status;
+
+	/* Checks it all, with nothing to stop it. */
+	status = wasm_module_check_until(module, NULL, NULL, error);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the module is valid. */
+	return 0;
+}
+
+/*
+ * As wasm_module_check, but asks stop (NULL: none), given context, before
+ * each function, and ends with ECANCELED once it says so.
+ */
+int
+wasm_module_check_until(
+	const struct wasm_module *module,
+	wasm_check_stop stop,
+	void *context,
+	struct wasm_error *error)
+{
 	struct validator validator;
 	uint8_t *declared;
 	uint32_t function;
+	int stopped;
 	int status;
 
 	/* Starts with no error. */
@@ -237,6 +260,15 @@ wasm_module_check(
 
 	/* Checks each function, naming the one that is wrong. */
 	for (function = module->imported_functions; status == 0 && function < module->function_count; function++) {
+		/* Nothing may want the answer any more. */
+		stopped = 0;
+		if (stop != NULL)
+			stopped = stop(context);
+		if (stopped != 0) {
+			status = ECANCELED;
+			break;
+		}
+
 		status = wasm_function_check(module, function, declared, error);
 		if (status == EINVAL)
 			validate_name_function(error, function);

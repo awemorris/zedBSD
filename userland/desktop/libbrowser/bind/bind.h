@@ -2727,4 +2727,13 @@ int bind_web_audio_busy(void *host);
 int bind_web_audio_sounding(void *host);
 void bind_web_audio_leave(void *host);
 
+/*
+ * The WebAssembly modules scripts wait for while they are compiled away from the page's thread (wasm-compile.c).
+ * bind_wasm_process ends those done, bind_wasm_busy tells whether a script of the page waits for one, and
+ * bind_wasm_leave lets go of all of a page that goes, without a wait.  host is the page's (bind_host.context).
+ */
+void bind_wasm_process(void *host);
+int bind_wasm_busy(void *host);
+void bind_wasm_leave(void *host);
+
 #endif
