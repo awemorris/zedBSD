@@ -3247,6 +3247,8 @@ execute_texture(
 		words.unnormalized = sampler->unnormalized;
 		words.compare_enable = sampler->compare_enable;
 		words.compare_op = sampler->compare_op;
+		words.anisotropy_enable = sampler->anisotropy_enable;
+		words.max_anisotropy = sampler->max_anisotropy;
 		nvrtx_exec_sampler_words(sampler->words, &words);
 		sampler->words_made = true;
 	}
