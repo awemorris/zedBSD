@@ -4092,9 +4092,9 @@ i915_video_check_range(
 
 /*
  * Checks one picture of a decode: its
- * view's image must be NV12, large enough for the sequence, at a coded
- * offset and layer of zero, page-aligned, and, for a reference, laid out as
- * the output is.
+ * view's image must be NV12 in the Y tiles the decoder reads and writes,
+ * large enough for the sequence, at a coded offset and layer of zero,
+ * page-aligned, and, for a reference, laid out as the output is.
  */
 static const char *
 i915_video_check_picture(
@@ -4113,6 +4113,8 @@ i915_video_check_picture(
 		return "picture without a bound image";
 	if (image->format != I915_VIDEO_FORMAT_NV12 || image->planar == 0U)
 		return "picture not NV12";
+	if (image->linear != 0U)
+		return "picture not in Y tiles";
 
 	/* The whole picture from the image's origin. */
 	if (picture->x != 0 || picture->y != 0 || picture->layer != 0U)
@@ -4812,8 +4814,6 @@ i915_video_vp9_prepare(
 	reason = i915_video_check_picture(session, &command->destination, i915_video_mbs(picture->width), i915_video_mbs(picture->height), NULL);
 	if (reason != NULL)
 		return reason;
-	if (destination->linear != 0U)
-		return "picture not in Y tiles";
 	decode->output.address = i915_video_picture_address(session, command->destination.view);
 	decode->output.pitch = destination->pitch;
 	decode->output.chroma_rows = destination->chroma_rows;
@@ -4831,8 +4831,6 @@ i915_video_vp9_prepare(
 		if (reason != NULL)
 			return reason;
 		image = i915_video_view_image(session, bound->picture.view);
-		if (image->linear != 0U)
-			return "reference not in Y tiles";
 		surface = &decode->references[index];
 		surface->address = i915_video_picture_address(session, bound->picture.view);
 		surface->pitch = image->pitch;
