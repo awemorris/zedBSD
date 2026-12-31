@@ -95,6 +95,8 @@ media_opus_silk_resample(
 		doubled[MEDIA_OPUS_SILK_TAIL + 2U * index] = opus_silk_all_pass_chain(resampler->stage[0], opus_silk_all_pass[0], delayed[index]);
 		doubled[MEDIA_OPUS_SILK_TAIL + 2U * index + 1U] = opus_silk_all_pass_chain(resampler->stage[1], opus_silk_all_pass[1], delayed[index]);
 	}
+
+	/* Keeps the end of the doubled signal for the next call. */
 	memcpy(resampler->tail, doubled + 2U * count, sizeof(resampler->tail));
 
 	/* The interpolation at 48 kHz, stepping in twelfths of a doubled sample. */
@@ -109,6 +111,8 @@ media_opus_silk_resample(
 			sum += (int32_t)doubled[place + k] * opus_silk_interpolator[phase][k];
 			sum += (int32_t)doubled[place + 4U + k] * opus_silk_interpolator[OPUS_SILK_PHASES - 1U - phase][3U - k];
 		}
+
+		/* Rounds the sum to a 16-bit sample. */
 		sample = media_opus_silk_sample(media_opus_silk_floor((int64_t)sum + 16384, 15));
 		output[index * stride] = (float)sample / 32768.0f;
 	}
@@ -133,6 +137,8 @@ opus_silk_delayed(
 	length = 0;
 	if (rate == 12000U)
 		length = 4;
+
+	/* Takes the longer delay of 16 kHz. */
 	if (rate == 16000U)
 		length = 7;
 
@@ -155,6 +161,7 @@ opus_silk_all_pass_chain(
 	int32_t value;
 	int32_t change;
 	int32_t out;
+	int16_t rounded;
 	unsigned stage;
 
 	/* Each stage feeds the next. */
@@ -166,5 +173,9 @@ opus_silk_all_pass_chain(
 		value = out;
 	}
 
-	return media_opus_silk_sample(media_opus_silk_floor((int64_t)value + 512, 10));
+	/* Rounds the Q10 value to a sample. */
+	rounded = media_opus_silk_sample(media_opus_silk_floor((int64_t)value + 512, 10));
+
+	/* Reports the sample. */
+	return rounded;
 }

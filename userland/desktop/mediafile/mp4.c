@@ -399,6 +399,8 @@ mp4_seek(
 	wanted_us = time_us;
 	if (file->tracks[lead_index].codec == MEDIA_CODEC_OPUS)
 		wanted_us = time_us - MP4_OPUS_PREROLL_US;
+
+	/* The lead's sync sample to start from. */
 	chosen = 0;
 	for (i = 0; i < lead->count; i++) {
 		/* A sync sample not after the time. */
@@ -427,6 +429,8 @@ mp4_seek(
 		wanted_us = start_us;
 		if (file->tracks[t].codec == MEDIA_CODEC_OPUS)
 			wanted_us = start_us - MP4_OPUS_PREROLL_US;
+
+		/* The track's samples, read from the first. */
 		track = &state->tracks[t];
 		track->next = 0;
 		for (i = 0; i < track->count; i++) {

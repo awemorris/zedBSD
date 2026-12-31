@@ -127,6 +127,7 @@ media_opus_create(
 	struct media_opus *made;
 	int error;
 
+	/* Makes the decoder's memory, cleared; a refused one gives none. */
 	*opus = NULL;
 	made = calloc(1U, sizeof(*made));
 	if (made == NULL)
@@ -136,11 +137,14 @@ media_opus_create(
 	error = media_opus_silk_create(&made->silk);
 	if (error == 0)
 		error = media_opus_celt_create(&made->celt);
+
+	/* A layer that was not made leaves nothing behind. */
 	if (error != 0) {
 		media_opus_free(made);
 		return error;
 	}
 
+	/* Starts the decoder before the first frame and hands it out. */
 	media_opus_reset(made);
 	*opus = made;
 
@@ -155,8 +159,11 @@ void
 media_opus_free(
 	struct media_opus *opus)
 {
+	/* NULL is allowed. */
 	if (opus == NULL)
 		return;
+
+	/* Gives back both layers and the decoder. */
 	media_opus_silk_free(opus->silk);
 	media_opus_celt_free(opus->celt);
 	free(opus);
@@ -169,6 +176,7 @@ void
 media_opus_reset(
 	struct media_opus *opus)
 {
+	/* Starts both layers over and forgets the sound before. */
 	media_opus_silk_reset(opus->silk);
 	media_opus_celt_reset(opus->celt);
 	opus->mode = OPUS_FRAME_NONE;
@@ -198,6 +206,7 @@ media_opus_decode(
 	unsigned frame;
 	int error;
 
+	/* Nothing is decoded yet. */
 	*samples = 0;
 	if (range != NULL)
 		*range = 0;
@@ -207,6 +216,8 @@ media_opus_decode(
 	if (error != 0) {
 		if (opus->packet.samples_total == 0U)
 			return error;
+
+		/* Fills the packet's time, which no extra frame follows. */
 		opus_frame_conceal(opus, stereo, opus->packet.samples_total);
 		opus->last_tail = 0;
 		*samples = opus->packet.samples_total;
@@ -223,6 +234,7 @@ media_opus_decode(
 		at += opus->packet.samples;
 	}
 
+	/* Reports the samples and the last frame's final range. */
 	*samples = at;
 	if (range != NULL)
 		*range = last;
@@ -257,6 +269,7 @@ opus_frame_decode(
 	unsigned rate;
 	int bridge;
 
+	/* Takes the packet's description and what its frame is. */
 	packet = &opus->packet;
 	samples = packet->samples;
 	mode = packet->mode;
@@ -276,9 +289,13 @@ opus_frame_decode(
 	if (mode != MEDIA_OPUS_CELT) {
 		if (opus->mode == MEDIA_OPUS_CELT)
 			media_opus_silk_reset(opus->silk);
+
+		/* A SILK-only frame has its bandwidth's rate, a hybrid one 16 kHz. */
 		rate = 16000U;
 		if (mode == MEDIA_OPUS_SILK)
 			rate = opus_frame_rates[packet->bandwidth];
+
+		/* Reads and makes SILK's sound, then finds the extra frame after it. */
 		milliseconds = (unsigned)(samples / 48U);
 		media_opus_silk_decode(opus->silk, &coder, rate, packet->channels, milliseconds, stereo);
 		bytes = opus_frame_redundancy(&coder, mode, data, size, &redundancy);
@@ -287,11 +304,17 @@ opus_frame_decode(
 	/* A change of mode without an extra frame is bridged with sound made from the past. */
 	bridge = 0;
 	if (opus->mode != OPUS_FRAME_NONE && !redundancy.present) {
-		if (mode == MEDIA_OPUS_CELT && opus->mode != MEDIA_OPUS_CELT && !opus->last_tail)
+		if (mode == MEDIA_OPUS_CELT &&
+		    opus->mode != MEDIA_OPUS_CELT &&
+		    !opus->last_tail)
 			bridge = 1;
+
+		/* A change into SILK or hybrid from CELT is bridged too. */
 		if (mode != MEDIA_OPUS_CELT && opus->mode == MEDIA_OPUS_CELT)
 			bridge = 1;
 	}
+
+	/* Makes the bridge from the past before the layers change. */
 	if (bridge)
 		opus_frame_bridge(opus);
 
@@ -301,14 +324,23 @@ opus_frame_decode(
 
 	/* The CELT layer, or the tail of a hybrid frame's that dies away after it. */
 	if (mode != MEDIA_OPUS_SILK) {
-		if (opus->mode != OPUS_FRAME_NONE && opus->mode != mode && !opus->last_tail)
+		if (opus->mode != OPUS_FRAME_NONE &&
+		    opus->mode != mode &&
+		    !opus->last_tail)
 			media_opus_celt_reset(opus->celt);
+
+		/* Decodes the CELT layer. */
 		opus_frame_celt(opus, &coder, bytes, stereo);
-	} else if (opus->mode == MEDIA_OPUS_HYBRID && !(redundancy.present && redundancy.beginning && opus->last_tail)) {
+	} else if (opus->mode == MEDIA_OPUS_HYBRID &&
+	    !(redundancy.present &&
+	      redundancy.beginning &&
+	      opus->last_tail)) {
 		media_opus_celt_silence(opus->celt, 0, opus->layer);
 		for (index = 0; index < 2U * OPUS_FRAME_EIGHTH; index++)
 			stereo[index] += opus->layer[index];
 	}
+
+	/* The range decoder's final state is the frame's. */
 	*range = coder.range;
 
 	/* An extra frame at the end leads into the next frame's CELT. */
@@ -339,8 +371,14 @@ opus_frame_decode(
 	*range ^= redundancy.range;
 	if (bytes <= 1U)
 		*range = 0;
+
+	/* The mode, the loss and the sound heard are what the next frame looks at. */
 	opus->mode = mode;
-	opus->last_tail = redundancy.present && !redundancy.beginning;
+	opus->last_tail = 0;
+	if (redundancy.present && !redundancy.beginning)
+		opus->last_tail = 1;
+
+	/* A frame was decoded, so no loss is in progress. */
 	opus->lost = 0;
 	opus->heard = 1;
 	opus_frame_remember(opus, stereo, samples);
@@ -376,6 +414,8 @@ opus_frame_redundancy(
 	} else if (tell + 37 <= 8 * bytes) {
 		present = media_opus_range_bit(coder, 12U);
 	}
+
+	/* Without one the whole frame is left. */
 	if (!present)
 		return size;
 
@@ -421,6 +461,7 @@ opus_frame_extra(
 	struct media_opus_range coder;
 	unsigned end;
 
+	/* Takes the last band of the packet's bandwidth. */
 	packet = &opus->packet;
 	end = opus_frame_ends[packet->bandwidth];
 	media_opus_range_start(&coder, redundancy->data, redundancy->size);
@@ -444,10 +485,12 @@ opus_frame_celt(
 	unsigned shift;
 	unsigned end;
 
+	/* Takes the frame's size and the bands it codes. */
 	packet = &opus->packet;
 	shift = opus_frame_shift(packet->samples);
 	end = opus_frame_ends[packet->bandwidth];
 
+	/* A CELT-only frame is the whole sound. */
 	if (packet->mode == MEDIA_OPUS_CELT) {
 		media_opus_celt_decode(opus->celt, coder, size, shift, packet->channels, 0U, end, stereo);
 		return;
@@ -472,6 +515,7 @@ opus_frame_shift(
 			break;
 	}
 
+	/* Reports the shift. */
 	return shift;
 }
 
@@ -492,6 +536,7 @@ opus_frame_fade(
 	size_t index;
 	size_t sample;
 
+	/* Takes CELT's window and weighs the two by its square. */
 	window = media_opus_celt_window();
 	for (index = 0; index < 2U * OPUS_FRAME_EIGHTH; index++) {
 		sample = index / 2U;
@@ -523,12 +568,15 @@ opus_frame_conceal(
 		memcpy(opus->repeat, opus->history + 2U * (OPUS_FRAME_HISTORY - opus->period), 2U * opus->period * sizeof(opus->repeat[0]));
 	}
 
+	/* Repeats the period, fading. */
 	opus_frame_repeat(opus->repeat, opus->period, opus->lost, stereo, samples);
 
 	/* The place within the loss; past the fade everything is silent. */
 	opus->lost += samples;
 	if (opus->lost > OPUS_FRAME_FADE)
 		opus->lost = OPUS_FRAME_FADE;
+
+	/* The filled sound is now the past. */
 	opus_frame_remember(opus, stereo, samples);
 }
 
@@ -585,6 +633,8 @@ opus_frame_period(
 	energy = 0.0f;
 	for (index = 0; index < OPUS_FRAME_WINDOW; index++)
 		energy += last[index] * last[index];
+
+	/* A silent end takes the default period. */
 	chosen = OPUS_FRAME_LAG_DEFAULT;
 	if (energy < OPUS_FRAME_QUIET)
 		return 4U * chosen;
@@ -599,6 +649,8 @@ opus_frame_period(
 			cross += last[index] * earlier[index];
 			other += earlier[index] * earlier[index];
 		}
+
+		/* Scales the match by the two energies. */
 		norm = sqrtf(energy * other + 1.0e-9f);
 		match = cross / norm;
 		if (match > best) {
@@ -607,6 +659,7 @@ opus_frame_period(
 		}
 	}
 
+	/* Reports the lag in samples. */
 	return 4U * chosen;
 }
 
@@ -627,11 +680,14 @@ opus_frame_repeat(
 	size_t position;
 	size_t place;
 
+	/* Copies the period, fading with the place in the loss. */
 	for (index = 0; index < samples; index++) {
 		position = start + index;
 		gain = 0.0f;
 		if (position < OPUS_FRAME_FADE)
 			gain = 1.0f - (float)position / (float)OPUS_FRAME_FADE;
+
+		/* Takes the sample's place within the period. */
 		place = position % period;
 		stereo[2U * index] = gain * source[2U * place];
 		stereo[2U * index + 1U] = gain * source[2U * place + 1U];

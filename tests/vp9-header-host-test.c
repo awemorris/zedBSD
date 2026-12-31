@@ -154,8 +154,23 @@ main(
 	int argc,
 	char **argv)
 {
+	const char *which;
+	int unit_named;
+	int stream_named;
+	int damage_named;
+
+	/* The first argument names the cases; with none there is nothing to run. */
+	which = "";
+	if (argc >= 2)
+		which = argv[1];
+
+	/* Which of the three it is, if any. */
+	unit_named = strcmp(which, "unit");
+	stream_named = strcmp(which, "stream");
+	damage_named = strcmp(which, "damage");
+
 	/* The unit cases need nothing from outside. */
-	if (argc == 2 && strcmp(argv[1], "unit") == 0) {
+	if (argc == 2 && unit_named == 0) {
 		test_split();
 		test_key_frame();
 		test_inter_frames();
@@ -167,14 +182,15 @@ main(
 		test_segmentation();
 		test_tiles();
 		test_broken();
-	} else if (argc == 8 && strcmp(argv[1], "stream") == 0) {
+	} else if (argc == 8 && stream_named == 0) {
 		test_stream(argv);
-	} else if (argc == 3 && strcmp(argv[1], "damage") == 0) {
+	} else if (argc == 3 && damage_named == 0) {
 		test_damage(argv[2]);
 	} else {
 		return 2;
 	}
 
+	/* The tally. */
 	printf("%s: %lu checks, %lu failed\n", argv[1], test_checks, test_failures);
 	if (test_failures != 0U)
 		return 1;
@@ -220,9 +236,12 @@ test_put(
 {
 	unsigned i;
 
+	/* The most significant bit first. */
 	for (i = bits; i > 0U; i--) {
 		if (((value >> (i - 1U)) & 1U) != 0U)
 			writer->data[writer->at >> 3] |= (unsigned char)(0x80U >> (writer->at & 7U));
+
+		/* One bit written. */
 		writer->at++;
 	}
 }
@@ -237,12 +256,15 @@ test_put_signed(
 	unsigned sign;
 	unsigned magnitude;
 
+	/* The magnitude, then the sign bit. */
 	sign = 0U;
 	magnitude = (unsigned)value;
 	if (value < 0) {
 		sign = 1U;
 		magnitude = (unsigned)-value;
 	}
+
+	/* The magnitude first, the sign last. */
 	test_put(writer, magnitude, bits);
 	test_put(writer, sign, 1U);
 }
@@ -255,6 +277,8 @@ test_put_color(
 {
 	if (h->profile >= 2U)
 		test_put(writer, (unsigned)h->twelve, 1U);
+
+	/* color_space. */
 	test_put(writer, h->color_space, 3U);
 	if (h->color_space != 7U) {
 		test_put(writer, h->range, 1U);
@@ -288,6 +312,8 @@ test_put_render(
 		test_put(writer, 0U, 1U);
 		return;
 	}
+
+	/* The flag, then the size less one. */
 	test_put(writer, 1U, 1U);
 	test_put(writer, h->render_width - 1U, 16U);
 	test_put(writer, h->render_height - 1U, 16U);
@@ -304,9 +330,12 @@ test_write(
 	unsigned maximum;
 	unsigned i;
 	unsigned j;
+	size_t size;
+	int magnitude;
 	static const unsigned bits[4] = { 8U, 6U, 2U, 0U };
 	static const int with_sign[4] = { 1, 1, 0, 0 };
 
+	/* A packet of zeros, written from its start. */
 	memset(test_packet, 0, sizeof(test_packet));
 	writer.data = test_packet;
 	writer.at = 0U;
@@ -317,6 +346,8 @@ test_write(
 	test_put(&writer, h->profile >> 1, 1U);
 	if (h->profile == 3U)
 		test_put(&writer, 0U, 1U);
+
+	/* show_existing_frame. */
 	test_put(&writer, (unsigned)h->show_existing, 1U);
 	if (h->show_existing != 0) {
 		test_put(&writer, h->show_slot, 3U);
@@ -336,12 +367,18 @@ test_write(
 	} else {
 		if (h->hidden != 0)
 			test_put(&writer, (unsigned)h->intra_only, 1U);
+
+		/* reset_frame_context, unless error resilient. */
 		if (h->resilient == 0)
 			test_put(&writer, h->reset_context, 2U);
+
+		/* An intra-only frame carries its format and size; an inter frame names references. */
 		if (h->intra_only != 0) {
 			test_put(&writer, 0x498342U, 24U);
 			if (h->profile > 0U)
 				test_put_color(&writer, h);
+
+			/* refresh_frame_flags and the size. */
 			test_put(&writer, h->refresh, 8U);
 			test_put_size(&writer, h);
 			test_put_render(&writer, h);
@@ -351,13 +388,19 @@ test_write(
 				test_put(&writer, h->reference[i], 3U);
 				test_put(&writer, h->sign_bias[i], 1U);
 			}
+
+			/* The first reference of the same size, if any. */
 			for (i = 0U; i < 3U; i++) {
 				test_put(&writer, h->found == i, 1U);
 				if (h->found == i)
 					break;
 			}
+
+			/* Its own size when none is. */
 			if (h->found == TEST_NOT_FOUND)
 				test_put_size(&writer, h);
+
+			/* The render size and what the motion vectors need. */
 			test_put_render(&writer, h);
 			test_put(&writer, (unsigned)h->high_precision, 1U);
 			test_put(&writer, (unsigned)h->switchable, 1U);
@@ -365,10 +408,14 @@ test_write(
 				test_put(&writer, h->raw_filter, 2U);
 		}
 	}
+
+	/* refresh_frame_context and the parallel mode. */
 	if (h->resilient == 0) {
 		test_put(&writer, (unsigned)h->refresh_context, 1U);
 		test_put(&writer, (unsigned)h->parallel, 1U);
 	}
+
+	/* frame_context_idx. */
 	test_put(&writer, h->context, 2U);
 
 	/* loop_filter_params(). */
@@ -383,6 +430,8 @@ test_write(
 				if (((h->reference_mask >> i) & 1U) != 0U)
 					test_put_signed(&writer, h->reference_delta[i], 6U);
 			}
+
+			/* The mode deltas. */
 			for (i = 0U; i < 2U; i++) {
 				test_put(&writer, (h->mode_mask >> i) & 1U, 1U);
 				if (((h->mode_mask >> i) & 1U) != 0U)
@@ -396,9 +445,13 @@ test_write(
 	test_put(&writer, h->y_dc != 0, 1U);
 	if (h->y_dc != 0)
 		test_put_signed(&writer, h->y_dc, 4U);
+
+	/* The chroma DC delta. */
 	test_put(&writer, h->uv_dc != 0, 1U);
 	if (h->uv_dc != 0)
 		test_put_signed(&writer, h->uv_dc, 4U);
+
+	/* The chroma AC delta. */
 	test_put(&writer, h->uv_ac != 0, 1U);
 	if (h->uv_ac != 0)
 		test_put_signed(&writer, h->uv_ac, 4U);
@@ -413,6 +466,8 @@ test_write(
 				if (((h->tree_mask >> i) & 1U) != 0U)
 					test_put(&writer, h->tree[i], 8U);
 			}
+
+			/* temporal_update and the prediction probabilities. */
 			test_put(&writer, (unsigned)h->temporal, 1U);
 			if (h->temporal != 0) {
 				for (i = 0U; i < 3U; i++) {
@@ -422,6 +477,8 @@ test_write(
 				}
 			}
 		}
+
+		/* The segments' feature data. */
 		test_put(&writer, (unsigned)h->update_data, 1U);
 		if (h->update_data != 0) {
 			test_put(&writer, (unsigned)h->absolute, 1U);
@@ -430,7 +487,14 @@ test_write(
 					test_put(&writer, (h->enabled[i] >> j) & 1U, 1U);
 					if (((h->enabled[i] >> j) & 1U) == 0U)
 						continue;
-					test_put(&writer, (unsigned)(h->value[i][j] < 0 ? -h->value[i][j] : h->value[i][j]), bits[j]);
+
+					/* The size of the value, without its sign. */
+					magnitude = h->value[i][j];
+					if (magnitude < 0)
+						magnitude = -magnitude;
+
+					/* The magnitude, then the sign where the feature has one. */
+					test_put(&writer, (unsigned)magnitude, bits[j]);
 					if (with_sign[j] != 0)
 						test_put(&writer, h->value[i][j] < 0, 1U);
 				}
@@ -443,14 +507,22 @@ test_write(
 	minimum = 0U;
 	while ((64U << minimum) < superblocks)
 		minimum++;
+
+	/* The largest column count leaves at least four superblocks to a tile. */
 	maximum = 1U;
 	while ((superblocks >> maximum) >= 4U)
 		maximum++;
+
+	/* One step back from the first that is too many. */
 	maximum--;
 	for (i = minimum; i < h->columns_log2; i++)
 		test_put(&writer, 1U, 1U);
+
+	/* The increments end with a zero below the largest. */
 	if (h->columns_log2 < maximum)
 		test_put(&writer, 0U, 1U);
+
+	/* tile_rows_log2. */
 	test_put(&writer, h->rows_log2 != 0U, 1U);
 	if (h->rows_log2 != 0U)
 		test_put(&writer, h->rows_log2 - 1U, 1U);
@@ -459,7 +531,9 @@ test_write(
 	test_put(&writer, h->compressed, 16U);
 	test_header_bytes = (writer.at + 7U) / 8U;
 
-	return test_write_tiles(h, test_header_bytes);
+	/* Succeeded: the tiles end the frame, and give its size. */
+	size = test_write_tiles(h, test_header_bytes);
+	return size;
 }
 
 /* Writes the compressed header and the tiles after at, returning the frame's size. */
@@ -471,6 +545,7 @@ test_write_tiles(
 	unsigned i;
 	unsigned length;
 
+	/* The compressed header, then the tiles. */
 	memset(test_packet + at, 0xaa, h->compressed);
 	at += h->compressed;
 	test_tile_count = 1U << (h->columns_log2 + h->rows_log2);
@@ -483,6 +558,8 @@ test_write_tiles(
 			test_packet[at + 3U] = (unsigned char)length;
 			at += 4U;
 		}
+
+		/* Where this tile is, and its length. */
 		test_tile_offset[i] = at;
 		test_tile_size[i] = length;
 		memset(test_packet + at, 0x55, length);
@@ -501,6 +578,7 @@ test_key(
 {
 	struct test_header h;
 
+	/* Every field zero but what a key frame sets. */
 	memset(&h, 0, sizeof(h));
 	h.color_space = 2U;
 	h.width = width;
@@ -519,6 +597,7 @@ test_inter(
 {
 	struct test_header h;
 
+	/* A key frame's fields, made inter. */
 	h = test_key(width, height);
 	h.inter = 1;
 	h.found = 0U;
@@ -539,9 +618,12 @@ test_read(
 	unsigned char *copy;
 	int error;
 
+	/* An exact copy, so that a read past its end is caught. */
 	copy = malloc(size != 0U ? size : 1U);
 	if (copy == NULL)
 		exit(2);
+
+	/* The packet's bytes, and the stream as it was. */
 	memcpy(copy, test_packet, size);
 	memcpy(&before, stream, sizeof(before));
 	error = media_vp9_header_read(stream, copy, size, frame);
@@ -551,7 +633,11 @@ test_read(
 	free(copy);
 
 	/* Reports what the read reported. */
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the header was read. */
+	return 0;
 }
 
 /* Writes, reads and takes a frame into the stream, returning how many pictures were released. */
@@ -567,11 +653,14 @@ test_take(
 	unsigned count;
 	int error;
 
+	/* The packet, read as the next frame. */
 	size = test_write(h);
 	error = test_read(stream, size, frame);
 	test_check(error == 0, "take reads", error, 0);
 	if (error != 0)
 		return -1;
+
+	/* The frame is taken into the stream. */
 	media_vp9_stream_advance(stream, frame, picture, released, &count);
 
 	/* Reports the number released. */
@@ -617,6 +706,8 @@ test_split(void)
 	data[at++] = 0xc7U;
 	for (i = 0U; i < 8U; i++)
 		data[at++] = 1U;
+
+	/* The marker ends the index as it began it. */
 	data[at++] = 0xc7U;
 	error = media_vp9_split(data, at, pieces, &count);
 	test_check(error == 0 && count == 8U && pieces[7].offset == 7U, "split eight", count, 8);
@@ -666,6 +757,7 @@ test_key_frame(void)
 	uint32_t released[MEDIA_VP9_SLOTS];
 	int count;
 
+	/* A key frame of 352x288 with a smaller render size. */
 	media_vp9_stream_reset(&stream);
 	h = test_key(352U, 288U);
 	h.render_width = 320U;
@@ -725,6 +817,7 @@ test_inter_frames(void)
 	uint32_t released[MEDIA_VP9_SLOTS];
 	int count;
 
+	/* A key frame that sets the loop filter's deltas. */
 	media_vp9_stream_reset(&stream);
 	h = test_key(352U, 288U);
 	h.delta = 1;
@@ -735,6 +828,7 @@ test_inter_frames(void)
 	h.mode_delta[0] = 9;
 	test_take(&stream, &h, 1U, &frame, released);
 
+	/* An inter frame after it. */
 	h = test_inter(352U, 288U);
 	h.refresh = 0x01U;
 	h.reference[0] = 0U;
@@ -803,6 +897,7 @@ test_filters(void)
 	uint32_t released[MEDIA_VP9_SLOTS];
 	unsigned i;
 
+	/* A key frame in every slot. */
 	media_vp9_stream_reset(&stream);
 	h = test_key(64U, 64U);
 	test_take(&stream, &h, 1U, &frame, released);
@@ -834,6 +929,7 @@ test_scaling(void)
 	unsigned i;
 	int error;
 
+	/* A key frame of 352x288 as the reference. */
 	media_vp9_stream_reset(&stream);
 	h = test_key(352U, 288U);
 	test_take(&stream, &h, 1U, &frame, released);
@@ -844,6 +940,8 @@ test_scaling(void)
 		/* Past 64 superblocks a frame has at least two columns. */
 		if (cases[i].width > 4096U)
 			h.columns_log2 = 1U;
+
+		/* Read, and refused or sized as the case says. */
 		error = test_read(&stream, test_write(&h), &frame);
 		test_check(error == cases[i].want, "scale range", error, cases[i].want);
 		if (error == 0)
@@ -911,6 +1009,7 @@ test_formats(void)
 	unsigned i;
 	int error;
 
+	/* Each profile and format from an empty stream. */
 	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		media_vp9_stream_reset(&stream);
 		h = test_key(128U, 128U);
@@ -1000,6 +1099,7 @@ test_empty_slots(void)
 	uint32_t released[MEDIA_VP9_SLOTS];
 	int error;
 
+	/* With empty slots an inter frame has no reference. */
 	media_vp9_stream_reset(&stream);
 	h = test_inter(64U, 64U);
 	h.found = TEST_NOT_FOUND;
@@ -1040,6 +1140,7 @@ test_show_existing(void)
 	size_t size;
 	int error;
 
+	/* A key frame fills every slot with picture 9. */
 	media_vp9_stream_reset(&stream);
 	h = test_key(64U, 64U);
 	test_take(&stream, &h, 9U, &frame, released);
@@ -1068,6 +1169,7 @@ test_segmentation(void)
 	struct test_header h;
 	uint32_t released[MEDIA_VP9_SLOTS];
 
+	/* A key frame with segmentation and its map. */
 	media_vp9_stream_reset(&stream);
 	h = test_key(64U, 64U);
 	h.segmentation = 1;
@@ -1152,6 +1254,7 @@ test_tiles(void)
 	size_t size;
 	int error;
 
+	/* Each width from an empty stream. */
 	media_vp9_stream_reset(&stream);
 	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		h = test_key(cases[i].width, 64U);
@@ -1162,10 +1265,14 @@ test_tiles(void)
 			/* The refused header's tiles were not written. */
 			size = test_header_bytes + 4U;
 		}
+
+		/* Read with the tiles the case asked for. */
 		error = test_read(&stream, size, &frame);
 		test_check(error == cases[i].want, "tile columns", error, cases[i].want);
 		if (error != 0)
 			continue;
+
+		/* The counts, then each tile's place. */
 		test_check(frame.tile_columns_log2 == cases[i].columns && frame.tile_rows_log2 == cases[i].rows, "tile counts", frame.tile_columns_log2, cases[i].columns);
 		for (t = 0U; t < test_tile_count; t++)
 			test_check(frame.tile_offset[t] == test_tile_offset[t] && frame.tile_size[t] == test_tile_size[t], "tile", (long long)frame.tile_offset[t], (long long)test_tile_offset[t]);
@@ -1184,6 +1291,7 @@ test_broken(void)
 	size_t last;
 	int error;
 
+	/* A frame of two tile rows, and where its last tile starts. */
 	media_vp9_stream_reset(&stream);
 	h = test_key(352U, 288U);
 	h.rows_log2 = 1U;
@@ -1233,9 +1341,12 @@ test_load(
 	FILE *input;
 	size_t size;
 
+	/* The whole file. */
 	input = fopen(path, "rb");
 	if (input == NULL)
 		exit(2);
+
+	/* One that fills the buffer is a failure too. */
 	size = fread(buffer, 1, TEST_FILE_MAX, input);
 	fclose(input);
 	if (size == 0U || size == TEST_FILE_MAX)
@@ -1265,6 +1376,8 @@ test_ivf_packets(
 		at += 12U;
 		if (bytes > size - at)
 			exit(2);
+
+		/* Where this packet lies. */
 		offset[count] = at;
 		length[count] = bytes;
 		count++;
@@ -1301,6 +1414,7 @@ test_stream(
 	unsigned i;
 	unsigned t;
 	unsigned n;
+	unsigned gap;
 	unsigned width;
 	unsigned height;
 	int key;
@@ -1308,10 +1422,13 @@ test_stream(
 	int error;
 	const unsigned char *data;
 
+	/* The stream, and ffprobe's list of its frames. */
 	size = test_load(argv[2], file);
 	probe = fopen(argv[3], "r");
 	if (probe == NULL)
 		exit(2);
+
+	/* Its packets, and an empty stream. */
 	packets = test_ivf_packets(file, size, offset, length);
 	media_vp9_stream_reset(&stream);
 	picture = 0U;
@@ -1327,12 +1444,30 @@ test_stream(
 			test_check(error == 0, "frame read", error, 0);
 			if (error != 0)
 				continue;
+
+			/* A coded frame is checked and taken into the stream. */
 			if (frame.show_existing == 0) {
 				n = 1U << (frame.tile_columns_log2 + frame.tile_rows_log2);
 				test_check(frame.tile_offset[n - 1U] + frame.tile_size[n - 1U] == pieces[i].size, "tiles fill the frame", (long long)(frame.tile_offset[n - 1U] + frame.tile_size[n - 1U]), (long long)pieces[i].size);
-				test_check(frame.tile_offset[0] == frame.header_size + frame.compressed_size + (n > 1U ? 4U : 0U), "first tile", (long long)frame.tile_offset[0], (long long)(frame.header_size + frame.compressed_size));
-				for (t = 1U; t < n; t++)
-					test_check(frame.tile_offset[t] == frame.tile_offset[t - 1U] + frame.tile_size[t - 1U] + (t + 1U < n ? 4U : 0U), "tiles follow", (long long)frame.tile_offset[t], 0);
+
+				/* Four bytes of size stand before every tile but the last. */
+				gap = 0U;
+				if (n > 1U)
+					gap = 4U;
+
+				/* The first tile starts after the headers. */
+				test_check(frame.tile_offset[0] == frame.header_size + frame.compressed_size + gap, "first tile", (long long)frame.tile_offset[0], (long long)(frame.header_size + frame.compressed_size));
+				for (t = 1U; t < n; t++) {
+					/* This tile starts after its size, where it has one. */
+					gap = 0U;
+					if (t + 1U < n)
+						gap = 4U;
+
+					/* It follows the one before. */
+					test_check(frame.tile_offset[t] == frame.tile_offset[t - 1U] + frame.tile_size[t - 1U] + gap, "tiles follow", (long long)frame.tile_offset[t], 0);
+				}
+
+				/* The format ffprobe gave. */
 				test_check(frame.profile == (unsigned)atoi(argv[4]) && frame.bit_depth == (unsigned)atoi(argv[5]), "stream format", frame.bit_depth, atoi(argv[5]));
 				test_check(frame.subsampling_x == (unsigned)atoi(argv[6]) && frame.subsampling_y == (unsigned)atoi(argv[7]), "stream subsampling", frame.subsampling_x, atoi(argv[6]));
 				picture++;
@@ -1342,6 +1477,8 @@ test_stream(
 					test_check(live[released[t]] == 1, "released a live picture", released[t], 1);
 					live[released[t]] = 0;
 				}
+
+				/* A hidden frame has no line in ffprobe's list. */
 				if (frame.show == 0) {
 					hidden++;
 					continue;
@@ -1354,11 +1491,15 @@ test_stream(
 			test_check(scanned == 3, "ffprobe has the frame", scanned, 3);
 			if (scanned != 3 || frame.show_existing != 0)
 				continue;
+
+			/* As ffprobe says. */
 			test_check(frame.width == width && frame.height == height, "size as ffprobe", frame.width, width);
 			test_check(frame.key == key, "key as ffprobe", frame.key, key);
 			keys += (unsigned)frame.key;
 		}
 	}
+
+	/* ffprobe's list is used up. */
 	scanned = fscanf(probe, "%d,%u,%u", &key, &width, &height);
 	test_check(scanned != 3, "no frame of ffprobe left", scanned, 0);
 	fclose(probe);
@@ -1384,6 +1525,8 @@ test_damage(
 	size_t size;
 	size_t bytes;
 	size_t at;
+	size_t span;
+	uint32_t draw;
 	unsigned packets;
 	unsigned count;
 	unsigned released_count;
@@ -1405,34 +1548,57 @@ test_damage(
 		error = media_vp9_split(file + offset[p], length[p], pieces, &count);
 		if (error != 0)
 			exit(2);
+
+		/* Each frame of the packet is kept and taken. */
 		for (i = 0U; i < count && frames < TEST_FRAMES; i++) {
 			piece_offset[frames] = offset[p] + pieces[i].offset;
 			piece_length[frames] = pieces[i].size;
 			error = media_vp9_header_read(&stream, file + piece_offset[frames], piece_length[frames], &frame);
 			if (error != 0)
 				exit(2);
+
+			/* Taken as the next picture. */
 			media_vp9_stream_advance(&stream, &frame, frames + 1U, released, &released_count);
 			frames++;
 		}
 	}
+
+	/* Copies cut short or with one byte changed. */
 	memset(results, 0, sizeof(results));
 	for (n = 0U; n < TEST_DAMAGED; n++) {
 		which = test_random() % frames;
 		bytes = piece_length[which];
 		if (n % 2U == 0U)
 			bytes = test_random() % (bytes + 1U);
+
+		/* An exact copy, so that a read past its end is caught. */
 		copy = malloc(bytes != 0U ? bytes : 1U);
 		if (copy == NULL)
 			exit(2);
+
+		/* The frame's bytes, in the copy. */
 		memcpy(copy, file + piece_offset[which], bytes);
 
 		/* Changes one byte, mostly in the header. */
 		if (n % 2U != 0U) {
 			at = test_random() % bytes;
-			if (test_random() % 4U != 0U)
-				at = test_random() % (bytes < 32U ? bytes : 32U);
+
+			/* Three times in four the byte is one of the first 32. */
+			draw = test_random();
+			if (draw % 4U != 0U) {
+				span = bytes;
+				if (span > 32U)
+					span = 32U;
+
+				/* A byte within that span. */
+				at = test_random() % span;
+			}
+
+			/* The byte is changed. */
 			copy[at] ^= (unsigned char)(1U + test_random() % 255U);
 		}
+
+		/* Read, damaged or not. */
 		error = media_vp9_header_read(&stream, copy, bytes, &frame);
 		test_check(error == 0 || error == EINVAL || error == ENOENT, "damaged result", error, 0);
 		if (error == 0)
@@ -1441,6 +1607,8 @@ test_damage(
 			results[1]++;
 		else
 			results[2]++;
+
+		/* A frame that was read keeps its tiles inside itself. */
 		if (error == 0 && frame.show_existing == 0) {
 			tiles = 1U << (frame.tile_columns_log2 + frame.tile_rows_log2);
 			test_check(tiles <= MEDIA_VP9_TILES, "tiles within the list", tiles, MEDIA_VP9_TILES);
@@ -1452,7 +1620,11 @@ test_damage(
 		error = media_vp9_split(copy, bytes, pieces, &count);
 		for (i = 0U; error == 0 && i < count; i++)
 			test_check(pieces[i].offset <= bytes && pieces[i].size <= bytes - pieces[i].offset, "piece inside the packet", (long long)pieces[i].offset, (long long)bytes);
+
+		/* The copy goes. */
 		free(copy);
 	}
+
+	/* The tally. */
 	printf("damage %s: %u read, %u damaged, %u missing\n", path, results[0], results[1], results[2]);
 }

@@ -154,6 +154,8 @@ media_webm_stream_create(
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+
+	/* It waits for an EBML header. */
 	made->mode = WEBM_HEADER;
 	made->level = WEBM_TOP;
 
@@ -179,6 +181,8 @@ media_webm_stream_append(
 	/* Refuses a missing parser or callbacks (the caller's mistake, not the stream's). */
 	if (parser == NULL || callbacks == NULL)
 		return EINVAL;
+
+	/* Both callbacks have to be there. */
 	if (callbacks->init == NULL || callbacks->frame == NULL)
 		return EINVAL;
 
@@ -304,6 +308,8 @@ webm_run(
 			error = webm_keep(parser, &cursor, &left, callbacks);
 		else
 			error = webm_header(parser, &cursor, &left, callbacks);
+
+		/* A step that failed ends the walk. */
 		if (error != 0)
 			return error;
 	}
@@ -348,6 +354,8 @@ webm_header(
 		take = want - parser->head_length;
 		if (take > *left)
 			take = *left;
+
+		/* They join the header. */
 		memcpy(parser->head + parser->head_length, *cursor, take);
 		parser->head_length += take;
 		*cursor += take;
@@ -359,14 +367,22 @@ webm_header(
 	error = mf_mkv_vint(parser->head, parser->head_length, &offset, &id, 1);
 	if (error != 0)
 		return EINVAL;
+
+	/* The size, without its marker. */
 	error = mf_mkv_vint(parser->head, parser->head_length, &offset, &size, 0);
 	if (error != 0)
 		return EINVAL;
+
+	/* The header is used up: the next one starts afresh. */
 	parser->head_length = 0;
 
 	/* What to do with the element where it is. */
 	error = webm_dispatch(parser, (uint32_t)id, size, offset, callbacks);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the header is read and acted on. */
+	return 0;
 }
 
 /*
@@ -393,6 +409,8 @@ webm_header_length(
 	first = head[0];
 	if (first < 0x10U)
 		return EINVAL;
+
+	/* Counts the ID's length from its marker. */
 	id_length = 1;
 	while ((first & (0x80U >> (id_length - 1U))) == 0U)
 		id_length++;
@@ -406,6 +424,8 @@ webm_header_length(
 	first = head[id_length];
 	if (first == 0U)
 		return EINVAL;
+
+	/* Counts the size's length from its marker. */
 	size_length = 1;
 	while ((first & (0x80U >> (size_length - 1U))) == 0U)
 		size_length++;
@@ -432,6 +452,8 @@ webm_dispatch(
 	if (parser->level == WEBM_TOP) {
 		if (id != MKV_EBML || size > WEBM_EBML_MAX)
 			return EINVAL;
+
+		/* Kept whole, to be read. */
 		error = webm_start_keep(parser, id, size, callbacks);
 		return error;
 	}
@@ -440,6 +462,8 @@ webm_dispatch(
 	if (parser->level == WEBM_OPENED) {
 		if (id != MKV_SEGMENT)
 			return EINVAL;
+
+		/* Its children are read next. */
 		error = webm_open_segment(parser, size);
 		return error;
 	}
@@ -449,7 +473,13 @@ webm_dispatch(
 		error = webm_segment_child(parser, id, size, header_length, callbacks);
 	else
 		error = webm_cluster_child(parser, id, size, header_length, callbacks);
-	return error;
+
+	/* A child that could not be taken ends the append. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the child is under way. */
+	return 0;
 }
 
 /*
@@ -496,20 +526,28 @@ webm_segment_child(
 	if (id == MKV_EBML) {
 		if (size > WEBM_EBML_MAX)
 			return EINVAL;
+
+		/* Kept whole, to be read. */
 		error = webm_start_keep(parser, id, size, callbacks);
 		return error;
 	}
 
-	/* A Segment never comes without an EBML header; only a Cluster's size may be unknown here. */
+	/* A Segment never comes without an EBML header. */
 	if (id == MKV_SEGMENT)
 		return EINVAL;
+
+	/* Only a Cluster's size may be unknown here. */
 	if (size == MKV_UNKNOWN_SIZE && id != MKV_CLUSTER)
 		return EINVAL;
 
 	/* While the initialization segment is read, the child fits a Segment of known size. */
-	if (parser->reading_init && parser->segment_known && size != MKV_UNKNOWN_SIZE) {
+	if (parser->reading_init &&
+	    parser->segment_known &&
+	    size != MKV_UNKNOWN_SIZE) {
 		if (header_length > parser->segment_left || size > parser->segment_left - header_length)
 			return EINVAL;
+
+		/* What is left of the Segment after this child. */
 		parser->segment_left -= header_length + size;
 	}
 
@@ -520,16 +558,23 @@ webm_segment_child(
 	}
 
 	/* The Info and the Tracks of the initialization segment being read, the Info first. */
-	if (parser->reading_init && (id == MKV_INFO || id == MKV_TRACKS)) {
+	if (parser->reading_init &&
+	    (id == MKV_INFO || id == MKV_TRACKS)) {
 		if (id == MKV_TRACKS && !parser->have_info)
 			return EINVAL;
+
+		/* Kept whole, to be read. */
 		error = webm_start_keep(parser, id, size, callbacks);
 		return error;
 	}
 
 	/* Every other element is passed over. */
 	error = webm_start_skip(parser, size);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the child is passed over. */
+	return 0;
 }
 
 /*
@@ -551,6 +596,8 @@ webm_cluster_child(
 	if (ends) {
 		if (parser->cluster_known)
 			return EINVAL;
+
+		/* The cluster is over: the element is a child of the Segment. */
 		parser->level = WEBM_SEGMENT;
 		error = webm_segment_child(parser, id, size, header_length, callbacks);
 		return error;
@@ -564,6 +611,8 @@ webm_cluster_child(
 	if (parser->cluster_known) {
 		if (header_length > parser->cluster_left || size > parser->cluster_left - header_length)
 			return EINVAL;
+
+		/* What is left of the cluster after this child. */
 		parser->cluster_left -= header_length + size;
 	}
 
@@ -571,6 +620,8 @@ webm_cluster_child(
 	if (id == MKV_TIMECODE) {
 		if (size > WEBM_TIMECODE_MAX)
 			return EINVAL;
+
+		/* Kept whole, to be read. */
 		error = webm_start_keep(parser, id, size, callbacks);
 		return error;
 	}
@@ -579,13 +630,19 @@ webm_cluster_child(
 	if (id == MKV_SIMPLEBLOCK || id == MKV_BLOCKGROUP) {
 		if (!parser->has_time)
 			return EINVAL;
+
+		/* Kept whole, to be read. */
 		error = webm_start_keep(parser, id, size, callbacks);
 		return error;
 	}
 
 	/* Every other element is passed over. */
 	error = webm_start_skip(parser, size);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the child is passed over. */
+	return 0;
 }
 
 /* Tells whether an element is of the Segment's level or above, which ends a cluster of unknown size. */
@@ -594,11 +651,22 @@ webm_ends_cluster(
 	uint32_t id)
 {
 	/* The elements of the Segment and above it. */
-	if (id == MKV_EBML || id == MKV_SEGMENT || id == MKV_CLUSTER)
+	if (id == MKV_EBML ||
+	    id == MKV_SEGMENT ||
+	    id == MKV_CLUSTER)
 		return 1;
-	if (id == MKV_INFO || id == MKV_TRACKS || id == MKV_SEEKHEAD || id == MKV_CUES)
+
+	/* And the elements of the initialization segment and of the index. */
+	if (id == MKV_INFO ||
+	    id == MKV_TRACKS ||
+	    id == MKV_SEEKHEAD ||
+	    id == MKV_CUES)
 		return 1;
-	if (id == MKV_CHAPTERS || id == MKV_TAGS || id == MKV_ATTACHMENTS)
+
+	/* And the other elements of the Segment's level. */
+	if (id == MKV_CHAPTERS ||
+	    id == MKV_TAGS ||
+	    id == MKV_ATTACHMENTS)
 		return 1;
 
 	/* A child of a cluster, or an element not known. */
@@ -617,13 +685,15 @@ webm_open_cluster(
 	if (parser->reading_init || !parser->has_init)
 		return EINVAL;
 
-	/* The cluster's size, and no time and block yet. */
+	/* The cluster's size, when it is known. */
 	parser->cluster_known = 0;
 	parser->cluster_left = 0;
 	if (size != MKV_UNKNOWN_SIZE) {
 		parser->cluster_known = 1;
 		parser->cluster_left = size;
 	}
+
+	/* No time and no block yet. */
 	parser->has_time = 0;
 	memset(parser->has_tick, 0, sizeof(parser->has_tick));
 	parser->level = WEBM_CLUSTER;
@@ -663,6 +733,8 @@ webm_start_keep(
 		error = webm_kept(parser, webm_nothing, 0, callbacks);
 		if (error != 0)
 			return error;
+
+		/* The element is over. */
 		webm_done(parser);
 	}
 
@@ -700,7 +772,9 @@ webm_done(
 	parser->mode = WEBM_HEADER;
 
 	/* The cluster ends with its last child. */
-	if (parser->level == WEBM_CLUSTER && parser->cluster_known && parser->cluster_left == 0U)
+	if (parser->level == WEBM_CLUSTER &&
+	    parser->cluster_known &&
+	    parser->cluster_left == 0U)
 		parser->level = WEBM_SEGMENT;
 }
 
@@ -719,6 +793,8 @@ webm_skip(
 	take = *left;
 	if ((uint64_t)take > parser->skip)
 		take = (size_t)parser->skip;
+
+	/* They are taken from the element and from the input. */
 	parser->skip -= take;
 	*cursor += take;
 	*left -= take;
@@ -755,7 +831,11 @@ webm_keep(
 		error = webm_kept(parser, data, parser->keep_size, callbacks);
 		if (error != 0)
 			return error;
+
+		/* The element is over. */
 		webm_done(parser);
+
+		/* Succeeded: the element is read where it lies. */
 		return 0;
 	}
 
@@ -763,9 +843,13 @@ webm_keep(
 	take = parser->keep_size - parser->buffer_length;
 	if (take > *left)
 		take = *left;
+
+	/* Makes room for them. */
 	error = webm_reserve(parser, parser->buffer_length + take);
 	if (error != 0)
 		return error;
+
+	/* They join the bytes kept. */
 	memcpy(parser->buffer + parser->buffer_length, *cursor, take);
 	parser->buffer_length += take;
 	*cursor += take;
@@ -780,6 +864,8 @@ webm_keep(
 	error = webm_kept(parser, parser->buffer, parser->keep_size, callbacks);
 	if (error != 0)
 		return error;
+
+	/* The element is over. */
 	webm_done(parser);
 
 	/* Succeeded: the element is read. */
@@ -808,10 +894,16 @@ webm_reserve(
 	room = parser->buffer_size;
 	if (room < WEBM_BUFFER_FIRST)
 		room = WEBM_BUFFER_FIRST;
+
+	/* Doubles until the bytes fit. */
 	while (room < size)
 		room *= 2U;
+
+	/* Holds it at the largest element. */
 	if (room > MEDIA_FRAGMENTS_BOX_MAX)
 		room = MEDIA_FRAGMENTS_BOX_MAX;
+
+	/* More than the largest element cannot be kept. */
 	if (room < size)
 		return EFBIG;
 
@@ -819,6 +911,8 @@ webm_reserve(
 	larger = realloc(parser->buffer, room);
 	if (larger == NULL)
 		return ENOMEM;
+
+	/* The buffer is the larger one from here on. */
 	parser->buffer = larger;
 	parser->buffer_size = room;
 
@@ -846,8 +940,12 @@ webm_kept(
 		doctype = mf_mkv_doctype(data, size);
 		if (doctype != MKV_DOCTYPE_WEBM)
 			return EINVAL;
+
+		/* A Segment has to follow. */
 		parser->reading_init = 0;
 		parser->level = WEBM_OPENED;
+
+		/* Succeeded: the header is a WebM one. */
 		return 0;
 	}
 
@@ -856,7 +954,11 @@ webm_kept(
 		error = mf_mkv_info(data, size, &parser->new_scale, &parser->new_duration_us);
 		if (error != 0)
 			return EINVAL;
+
+		/* The Tracks may follow. */
 		parser->have_info = 1;
+
+		/* Succeeded: the Info is read. */
 		return 0;
 	}
 
@@ -871,8 +973,12 @@ webm_kept(
 		ticks = mf_mkv_uint(data, size);
 		if (ticks > (uint64_t)INT64_MAX)
 			ticks = (uint64_t)INT64_MAX;
+
+		/* The cluster's blocks are timed from it. */
 		parser->cluster_time = (int64_t)ticks;
 		parser->has_time = 1;
+
+		/* Succeeded: the time is taken. */
 		return 0;
 	}
 
@@ -886,8 +992,14 @@ webm_kept(
 	mf_mkv_group(data, size, &group);
 	if (group.size == 0)
 		return 0;
+
+	/* Its block, with what the group says of it. */
 	error = webm_block(parser, data + group.start, group.size, &group, callbacks);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the element is read. */
+	return 0;
 }
 
 /*
@@ -913,10 +1025,15 @@ webm_init(
 	/* Whether it is the same as the latest: the tick, the duration and the Tracks' bytes. */
 	parser->reading_init = 0;
 	same = 0;
-	if (parser->has_init && parser->new_scale == parser->scale && parser->new_duration_us == parser->duration_us && parser->tracks_size == size) {
+	if (parser->has_init &&
+	    parser->new_scale == parser->scale &&
+	    parser->new_duration_us == parser->duration_us &&
+	    parser->tracks_size == size) {
 		compared = 0;
 		if (size != 0)
 			compared = memcmp(parser->tracks_copy, data, size);
+
+		/* Equal bytes make it the same. */
 		if (compared == 0)
 			same = 1;
 	}
@@ -938,6 +1055,8 @@ webm_init(
 		webm_free_entries(entries, count);
 		return ENOMEM;
 	}
+
+	/* The bytes of the Tracks. */
 	if (size != 0)
 		memcpy(copy, data, size);
 
@@ -951,6 +1070,8 @@ webm_init(
 		parser->tracks[slot].id = (uint32_t)entries[slot].number;
 		parser->tracks[slot].delay_us = entries[slot].delay_us;
 	}
+
+	/* The rest of the new segment. */
 	parser->track_count = count;
 	parser->scale = parser->new_scale;
 	parser->duration_us = parser->new_duration_us;
@@ -961,7 +1082,11 @@ webm_init(
 
 	/* The caller learns of the tracks. */
 	error = webm_announce(parser, callbacks);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the segment is the latest and the caller knows it. */
+	return 0;
 }
 
 /*
@@ -986,23 +1111,29 @@ webm_read_tracks(
 	*count = 0;
 	offset = 0;
 	for (;;) {
-		/* The next child; a damaged one is the stream's fault. */
+		/* The next child. */
 		error = mf_mkv_child(data, size, &offset, &id, &value, &length);
 		if (error == ENODATA)
 			break;
+
+		/* A damaged one is the stream's fault. */
 		if (error != 0) {
 			webm_free_entries(entries, *count);
 			return EINVAL;
 		}
+
+		/* Only the track entries matter. */
 		if (id != MKV_TRACKENTRY)
 			continue;
 
-		/* The entry; one without a number keeps nothing and is left out. */
+		/* The entry. */
 		error = mf_mkv_track_entry(value, length, &entry);
 		if (error != 0) {
 			webm_free_entries(entries, *count);
 			return error;
 		}
+
+		/* One without a number keeps nothing and is left out. */
 		if (entry.number == 0)
 			continue;
 
@@ -1018,6 +1149,8 @@ webm_read_tracks(
 			webm_free_entries(entries, *count);
 			return ENOTSUP;
 		}
+
+		/* The track is taken. */
 		entries[*count] = entry;
 		(*count)++;
 	}
@@ -1062,7 +1195,11 @@ webm_announce(
 	init.duration_us = parser->duration_us;
 	init.generation = parser->generation;
 	error = callbacks->init(callbacks->context, &init);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the tracks. */
+	return 0;
 }
 
 /*
@@ -1092,11 +1229,13 @@ webm_block(
 	if (error != 0)
 		return EINVAL;
 
-	/* The track it names; a block of another track is passed over. */
+	/* The track it names. */
 	for (slot = 0; slot < parser->track_count; slot++) {
 		if (parser->entries[slot].number == block->number)
 			break;
 	}
+
+	/* A block of another track is passed over. */
 	if (slot == parser->track_count)
 		return 0;
 
@@ -1108,8 +1247,12 @@ webm_block(
 	tick = mf_mkv_add(parser->cluster_time, block->relative);
 	if (parser->has_tick[slot] && tick < parser->tick[slot])
 		return EINVAL;
+
+	/* It is the track's latest block. */
 	parser->has_tick[slot] = 1;
 	parser->tick[slot] = tick;
+
+	/* The block's presentation time. */
 	error = mf_mkv_block_time(parser->scale, parser->cluster_time, block->relative, &time_us);
 	if (error != 0)
 		return EINVAL;
@@ -1122,7 +1265,9 @@ webm_block(
 			key = 1;
 	} else {
 		key = group->key;
-		if (group->has_duration && block->count == 1U && group->duration <= (uint64_t)INT64_MAX) {
+		if (group->has_duration &&
+		    block->count == 1U &&
+		    group->duration <= (uint64_t)INT64_MAX) {
 			duration_us = mf_mkv_ticks_us(parser->scale, (int64_t)group->duration);
 			if (duration_us <= WEBM_DURATION_MAX_US)
 				block_us = duration_us;
@@ -1131,7 +1276,11 @@ webm_block(
 
 	/* Each frame. */
 	error = webm_frames(parser, data, slot, key, time_us, block_us, callbacks);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every frame is handed out. */
+	return 0;
 }
 
 /*
@@ -1172,6 +1321,8 @@ webm_frames(
 			frame.duration_us = (int64_t)(frame_ns / 1000U);
 			if (block_us >= 0)
 				frame.duration_us = block_us;
+
+			/* The rest of the frame. */
 			frame.keyframe = key;
 			frame.data = bytes;
 			frame.size = size;
