@@ -33,9 +33,6 @@
 /* The first user ID of a person, whose account may sign in, as /usr/sbin/passkey has it. */
 #define STORE_UID_FIRST		1000
 
-/* The shadow field that stands for no password: such an account signs in with a key or a PIN. */
-#define STORE_SHADOW_NONE	"*passkey"
-
 /* The room for the copy of /etc/passkey; a file that fills it is too large. */
 #define STORE_FILE_MAX		65536U
 
@@ -461,7 +458,7 @@ store_usable(
 	const struct spwd *shadow,
 	uid_t uid)
 {
-	int passwordless;
+	enum account_kind kind;
 	int expired;
 
 	/* A person's account. */
@@ -473,20 +470,12 @@ store_usable(
 	if (expired != 0)
 		return 0;
 
-	/* "*passkey" stands for no password, though it starts as a locked one. */
-	passwordless = strcmp(shadow->sp_pwdp, STORE_SHADOW_NONE);
-	if (passwordless == 0)
-		return 1;
-
-	/* Locked, or without a password at all. */
-	if (shadow->sp_pwdp[0] == '!')
-		return 0;
-	if (shadow->sp_pwdp[0] == '*')
-		return 0;
-	if (shadow->sp_pwdp[0] == '\0')
+	/* A password, or "*passkey" in its place; not locked, and not without a password at all. */
+	kind = account_password_kind(shadow->sp_pwdp, strlen(shadow->sp_pwdp));
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;
 
-	/* It has a password. */
+	/* It may sign in. */
 	return 1;
 }
 

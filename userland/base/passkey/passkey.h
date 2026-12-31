@@ -96,9 +96,11 @@ struct passkey_options {
  * The login and locked screens offer and take only the methods of the
  * options line that the account has set up; when none of them is the
  * password or a key, the password is taken too (the PIN alone cannot be
- * the first sign-in after a start).  The console, su and SSH always take
- * the password; sudo does too, and asks passkey for a security key only
- * with --passkey.
+ * the first sign-in after a start).  An account without a password
+ * ("*passkey") is never given the password, and is given all it has when it
+ * has nothing of what it chose.  The console, su and SSH always take the
+ * password; sudo does too, and asks passkey for a security key only with
+ * --passkey.
  */
 #define PASSKEY_METHOD_PASSWORD	0x1U
 #define PASSKEY_METHOD_PIN	0x2U
@@ -112,7 +114,7 @@ int passkey_options_line(const char *name, uid_t uid, const struct passkey_optio
 int passkey_options_is_default(const struct passkey_options *options);
 int passkey_methods_parse(const char *text, unsigned *methods);
 void passkey_methods_text(unsigned methods, char *text, size_t size);
-unsigned passkey_methods_effective(unsigned methods, int pin_enrolled, int key_enrolled);
+unsigned passkey_methods_effective(unsigned methods, int has_password, int pin_enrolled, int key_enrolled);
 unsigned passkey_options_methods(const struct passkey_options *options);
 int passkey_is_pin(const char *text);
 void passkey_wipe(void *memory, size_t size);

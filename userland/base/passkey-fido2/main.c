@@ -386,7 +386,7 @@ main_account(
 
 /*
  * Tells whether an account may use a key: a person's (user ID 1000 and
- * up), its password neither locked nor expired.
+ * up), not expired, with a password or with "*passkey" in its place.
  */
 static int
 main_usable(
@@ -396,6 +396,7 @@ main_usable(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
+	enum account_kind kind;
 	int expired;
 	int usable;
 	int error;
@@ -410,9 +411,10 @@ main_usable(
 	if (error != 0 || found == NULL)
 		return 0;
 
-	/* Not locked, not expired. */
+	/* A password or "*passkey" (not locked, not empty), and not expired. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	usable = 1;
-	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		usable = 0;
 	expired = login_expired(&shadow);
 	if (expired != 0)
