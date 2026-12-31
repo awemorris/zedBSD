@@ -506,6 +506,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-room.c \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \

@@ -89,6 +89,7 @@ struct wb_idb_changes {
 };
 
 struct wb_idb_checkpoint;
+struct wb_idb_room;
 struct wb_idb_transaction;
 struct wb_idb_upgrade;
 
@@ -150,6 +151,9 @@ struct wb_idb_database {
 	int full;				/* the manifest would be too large for new items */
 	int held;				/* a commit waits for room in the tables */
 	struct wb_idb_upgrade *upgrade;		/* NULL while the version does not change (storage/indexed-upgrade.c) */
+	struct wb_idb_room *room;		/* of its site, NULL: no limit */
+	uint64_t counted;			/* of the database's bytes in the room's settled ones */
+	int pressed;				/* room is wanted: the next checkpoint does not wait */
 };
 
 /*
@@ -225,6 +229,20 @@ enum wb_idb_result wb_idb_database_open(struct wb_idb_io *io, struct wb_idb_leaf
 
 /* Frees a database; NULL does nothing. */
 void wb_idb_database_free(struct wb_idb_database *database);
+
+/*
+ * Gives the bytes a database takes: on disk the leaves and values its
+ * manifest names, the log records applied since and the values the live and
+ * frozen tables added and did not drop; in memory only its live table.  The
+ * values of commits not finished yet are not in it.
+ */
+uint64_t wb_idb_database_used(const struct wb_idb_database *database);
+
+/*
+ * Counts the database's bytes again and takes the difference into its room's
+ * settled ones; a database with no room is left alone.
+ */
+void wb_idb_database_recount(struct wb_idb_database *database);
 
 /*
  * Fills out with what a reader of one tree sees: the changes of own (NULL for
