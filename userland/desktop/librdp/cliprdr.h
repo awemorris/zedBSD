@@ -37,6 +37,7 @@ struct rdp_clip_ops {
 struct rdp_clip {
 	const struct rdp_clip_ops *ops;
 	void *ctx;
+	int server;		/* The server's side: it sends the start, and the client's first list makes it ready. */
 	int peer_caps;		/* The other side's capabilities came. */
 	int long_names;		/* Both sides use long format names. */
 	int ready;		/* The initialization is done: formats may be listed. */
@@ -47,6 +48,8 @@ struct rdp_clip {
 };
 
 void rdp_clip_init(struct rdp_clip *clip, const struct rdp_clip_ops *ops, void *ctx);
+/* The server's start: its capabilities and the monitor ready message. */
+int rdp_clip_start(struct rdp_clip *clip);
 /* cut: the message was longer than what was kept of it. */
 int rdp_clip_feed(struct rdp_clip *clip, const uint8_t *msg, size_t len, int cut);
 int rdp_clip_offer(struct rdp_clip *clip, int has_text);

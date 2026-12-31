@@ -3602,6 +3602,8 @@ struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_no
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
+/* The same, into a bitmap of exactly the size asked, which the caller bounds (svg.c). */
+int page_svg_decode_exact(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 /* The size an SVG document's root gives it, styled as an image of it is, with no pixels (svg.c). */
 int page_svg_measure_document(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap);
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
@@ -3635,6 +3637,7 @@ void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
+int page_element_vector_draw(void *context, struct dom_element *element, int width, int height, struct img_bitmap *drawn);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 

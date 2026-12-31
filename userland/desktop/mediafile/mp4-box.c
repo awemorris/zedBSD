@@ -27,6 +27,19 @@
 #define MF_OPUS_HEAD		19U
 #define MF_OPUS_HEAD_MAX	(MF_OPUS_HEAD + 2U + 255U)
 
+/*
+ * Where a track header's matrix starts in its payload, by the header's
+ * version, and its length: nine words, a b u c d v x y w (ISO/IEC
+ * 14496-12:2015, 8.3.2 and 6.2.2).
+ */
+#define MF_TKHD_MATRIX_0	40U
+#define MF_TKHD_MATRIX_1	52U
+#define MF_TKHD_MATRIX_SIZE	36U
+
+/* One and minus one in the matrix's 16.16 fixed point. */
+#define MF_MATRIX_ONE		0x00010000U
+#define MF_MATRIX_MINUS_ONE	0xffff0000U
+
 /* A sample entry's type and the codec it carries. */
 struct mf_entry_codec {
 	const char *type;
@@ -341,6 +354,67 @@ mf_mp4_track_id(
 
 	/* A header too short to hold an ID. */
 	return ENOENT;
+}
+
+/*
+ * Reads how a track's picture is turned from its header's matrix.
+ *
+ * The matrix (a, b, c, d) takes a stored point to a shown one; the four
+ * turns are the only ones read, the translation (x, y) being what keeps the
+ * turned picture in view.
+ */
+unsigned
+mf_mp4_track_turn(
+	const struct mf_box *trak)
+{
+	struct mf_box tkhd;
+	uint32_t a;
+	uint32_t b;
+	uint32_t c;
+	uint32_t d;
+	size_t start;
+	int error;
+
+	/* The track header; without one the picture is not turned. */
+	error = mf_box_find(trak->payload, trak->size, "tkhd", &tkhd);
+	if (error != 0)
+		return 0U;
+
+	/* Where the matrix is, by the header's version, which its first byte says. */
+	if (tkhd.size < 1U)
+		return 0U;
+	if (tkhd.payload[0] == 0U) {
+		start = MF_TKHD_MATRIX_0;
+	} else if (tkhd.payload[0] == 1U) {
+		start = MF_TKHD_MATRIX_1;
+	} else {
+		return 0U;
+	}
+
+	/* A header too short to hold the matrix. */
+	if (tkhd.size < start + MF_TKHD_MATRIX_SIZE)
+		return 0U;
+
+	/* Reads a, b, c and d: the words 0, 1, 3 and 4. */
+	a = mf_be32(tkhd.payload + start);
+	b = mf_be32(tkhd.payload + start + 4U);
+	c = mf_be32(tkhd.payload + start + 12U);
+	d = mf_be32(tkhd.payload + start + 16U);
+
+	/* A quarter turn clockwise: the width goes down, the height goes left. */
+	if (a == 0U && b == MF_MATRIX_ONE && c == MF_MATRIX_MINUS_ONE && d == 0U)
+		return 1U;
+
+	/* A half turn: both are reversed. */
+	if (a == MF_MATRIX_MINUS_ONE && b == 0U && c == 0U && d == MF_MATRIX_MINUS_ONE)
+		return 2U;
+
+	/* Three quarter turns: the width goes up, the height goes right. */
+	if (a == 0U && b == MF_MATRIX_MINUS_ONE && c == MF_MATRIX_ONE && d == 0U)
+		return 3U;
+
+	/* The identity, and every other matrix, which is not turned. */
+	return 0U;
 }
 
 /*

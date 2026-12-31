@@ -191,6 +191,8 @@ vp_media_open(
 	struct media_reader *reader;
 	struct kl_thread_options options;
 	int64_t length_us;
+	uint32_t shown_width;
+	uint32_t shown_height;
 	int error;
 
 	/* What was open goes; the sound is opened again when its service went or came. */
@@ -221,8 +223,9 @@ vp_media_open(
 	kl_mutex_lock(&media->lock);
 
 	(void)snprintf(media->path, sizeof(media->path), "%s", path);
-	media->width = (int)media_file_track(reader->file, reader->video_track)->width;
-	media->height = (int)media_file_track(reader->file, reader->video_track)->height;
+	media_track_shown_size(media_file_track(reader->file, reader->video_track), &shown_width, &shown_height);
+	media->width = (int)shown_width;
+	media->height = (int)shown_height;
 	media->duration = 0.0;
 	length_us = media_file_duration_us(reader->file);
 	if (length_us > 0)

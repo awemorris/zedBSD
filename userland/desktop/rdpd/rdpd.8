@@ -14,6 +14,8 @@ rdpd \- remote desktop server
 .PP
 Each session gets a new directory of its own in the user's runtime directory, made as the user. If a directory cannot be made, the one that is there is a link or belongs to someone else, or the input device of the session cannot be opened, no session is started, the connection is closed, and the reason is written to the system log.
 .PP
+Text copied on one side can be pasted on the other: what the client copies goes to the clipboard of the desktop, and what is copied on the desktop is offered to the client, up to 64 KiB of text. A copy marked as secret is not sent to the client. Only text is carried, and not on a connection of an extended display.
+.PP
 The certificate and the key are read from \fB/var/db/rdpd/cert.pem\fR and \fB/var/db/rdpd/key.pem\fR unless \fB\-c\fR and \fB\-k\fR name others; if they cannot be read, a self\-signed certificate (named \fBzedbsd\-rdpd\fR) is made and saved there.
 .PP
 A client that cannot verify the certificate by a certificate authority, as is the case for a self\-signed one, asks its user to compare its SHA\-256 fingerprint the first time, and remembers it. \fB\-\-fingerprint\fR shows the fingerprint to compare with. The saved certificate stays the same when the server is started again. When the certificate is replaced, for example because the files were removed or could not be read and a new one was made, \fBrdp\fR(1) warns that the certificate has changed, shows the ends of the old and the new fingerprint, and does not connect unless its user chooses to trust the new one.

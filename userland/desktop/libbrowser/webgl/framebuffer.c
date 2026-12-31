@@ -468,6 +468,32 @@ webgl_framebuffer_usable(
 }
 
 /*
+ * Tells whether the framebuffer in use has a stencil: the drawing buffer's
+ * when the page asked for one, a page's framebuffer's when something is in
+ * its stencil or its depth and stencil place.
+ */
+int
+webgl_framebuffer_has_stencil(
+	const struct webgl_context *context)
+{
+	const struct webgl_framebuffer *framebuffer;
+
+	/* The drawing buffer's was settled when the context was made. */
+	if (context->bindings.framebuffer == NULL)
+		return context->attributes.stencil;
+
+	/* The page's has one when either place that holds stencil is filled. */
+	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
+	if (framebuffer->places[WEBGL_PLACE_STENCIL].object != NULL)
+		return 1;
+	if (framebuffer->places[WEBGL_PLACE_DEPTH_STENCIL].object != NULL)
+		return 1;
+
+	/* Succeeded: none. */
+	return 0;
+}
+
+/*
  * Gives the size of what is drawn to and read now; 0 by 0 for a framebuffer
  * with nothing that has a size.
  */
