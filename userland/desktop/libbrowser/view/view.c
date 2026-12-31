@@ -11123,6 +11123,24 @@ view_commit_document(
 		if (error != 0)
 			page_destroy(page);
 	}
+
+	/* A parser that waits for a script goes on as a document parsed as it came does, all of its bytes there. */
+	if (error == 0 && finish == PAGE_LOAD_PARSING) {
+		view_parse_discard(view);
+		view->parsing_url = strdup(url);
+		if (view->parsing_url == NULL) {
+			page_destroy(page);
+			error = ENOMEM;
+		} else {
+			view->parsing = page;
+			view->parsing_pieces = 0;
+			view->source_complete = 1;
+			view->pending_step = step;
+			view->pending_index = history_index;
+			view->pending_path = path;
+			return;
+		}
+	}
 	if (error == 0 && finish) {
 		view->finishing_url = strdup(url);
 		if (view->finishing_url == NULL) {
@@ -12068,6 +12086,7 @@ view_parse_due(
 {
 	size_t cut;
 	int complete;
+	int blocked;
 
 	/* None parses, or a feed is under way. */
 	if (view->parsing == NULL || view->parsing_feeding != NULL)
@@ -12076,6 +12095,11 @@ view_parse_due(
 	/* An aborted parse has nothing more to wait for: its end is due. */
 	if (view->parsing->parse_aborted)
 		return 1;
+
+	/* One that waits for a script goes on when the script ran. */
+	blocked = page_parse_blocked(view->parsing);
+	if (blocked)
+		return 0;
 
 	/* Text that came and was not fed, or all of it fed and everything came. */
 	cut = view_parse_cut(view, &complete);
@@ -12100,6 +12124,7 @@ view_parse_advance(
 	size_t cut;
 	int complete;
 	int waiting;
+	int blocked;
 	int error;
 
 	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
@@ -12134,6 +12159,11 @@ view_parse_advance(
 			error = page_load_end(page);
 			break;
 		}
+
+		/* A parser that waits for a script is fed no more, and not ended, until the script ran. */
+		blocked = page_parse_blocked(page);
+		if (blocked)
+			break;
 		cut = view_parse_cut(view, &complete);
 		if (cut > page->parse_fed) {
 			error = page_load_feed(page, view_parse_piece(view, cut));

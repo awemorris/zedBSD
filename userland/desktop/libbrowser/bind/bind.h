@@ -1241,6 +1241,13 @@ struct bind_host {
 	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
 	/*
+	 * The page's own parser, which waits for a script as a script-created one does: it is unblocked just before the
+	 * script runs and resumed after it (NULL: it never waits).  A frame's window has neither.
+	 */
+	void (*parser_unblock)(void *context);
+	int (*parser_resume)(void *context);
+
+	/*
 	 * Whether the document's rendering is held back (no animation frame runs while it is; NULL: never), and what is
 	 * told after an attribute that may change that was changed (NULL: nothing).  A frame's window has neither.
 	 */

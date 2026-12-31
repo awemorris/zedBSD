@@ -1792,6 +1792,8 @@ bind_stream_script_begin(
 	window->document_parser_depth++;
 	if (window->document_parser != NULL)
 		html_parser_unblock(window->document_parser);
+	else if (window->host.parser_unblock != NULL)
+		window->host.parser_unblock(window->host.context);
 }
 
 /*
@@ -1806,10 +1808,12 @@ bind_stream_script_end(
 	int closable;
 	int status;
 
-	/* The parse goes on where the script left it. */
+	/* The parse goes on where the script left it: the script-created parser's, or else the page's own. */
 	status = 0;
 	if (window->document_parser != NULL && !window->detached)
 		status = html_parser_resume(window->document_parser);
+	else if (window->document_parser == NULL && !window->detached && window->host.parser_resume != NULL)
+		status = window->host.parser_resume(window->host.context);
 	window->document_parser_depth--;
 
 	/* Only the outer parse can finish EOF or discard a failed parser safely. */
@@ -1817,7 +1821,7 @@ bind_stream_script_end(
 		closable = document_stream_closable(window);
 		if (status == 0 && closable)
 			status = document_stream_finish(VM_COVER_NONE, window);
-		if (status != 0) {
+		if (status != 0 && window->document_parser != NULL) {
 			html_parser_destroy(window->document_parser);
 			window->document_parser = NULL;
 			window->document_parser_close = 0;

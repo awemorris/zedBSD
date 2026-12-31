@@ -1673,6 +1673,13 @@ environment_blocking_attribute(
 			return 1;
 	}
 
+	/* A script's mark, which may end its wait. */
+	if (element->tag == DOM_TAG_SCRIPT) {
+		matched = vm_string_equal_ascii(name, "blocking");
+		if (matched)
+			return 1;
+	}
+
 	/* A name an expect link may wait for. */
 	matched = vm_string_equal_ascii(name, "id") || vm_string_equal_ascii(name, "name");
 	if (!matched || window->host.render_blocked == NULL)
