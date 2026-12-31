@@ -300,6 +300,15 @@ socket_file_takes_pinned(
 	return 0;
 }
 
+/* No file here is a stream socket, whose reads go straight into the caller's memory. */
+int
+socket_file_takes_user_reads(
+	struct file *file)
+{
+	(void)file;
+	return 0;
+}
+
 /*
  * Pins a range of the caller's memory with the heap refused: two pages at
  * most fit in the pin.
