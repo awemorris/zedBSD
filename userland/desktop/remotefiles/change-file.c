@@ -35,10 +35,15 @@
  * what the file grew by was sent) cuts the file back to that size, after the
  * same look, through its own handle.
  *
- * Before the first write or cut of a round the handle must still show the
- * version the change knows, and what the server has then is kept in the marks
- * on this disk (edit-hash.h), durably, before the record says that the server
- * may hold a part.
+ * Before the first write or cut of a round what the server has is kept in the
+ * marks on this disk (edit-hash.h), durably, then the handle must still show
+ * the version the change knows, and only then does the record say that the
+ * server may hold a part.  Marks that cannot be made or kept are taken away;
+ * when that fails too, nothing is written yet.
+ *
+ * What the server is known to have holds on the connection it was learned on:
+ * on another one, while something may not be flushed, it is read or sent
+ * again, as the server may have lost it with its power.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -47,7 +52,8 @@
 #include <string.h>
 
 static int change_own(struct rf_change *change, const struct rf_info *info);
-static void change_keep_marks(struct rf_changes *changes, struct rf_change *change, uint64_t target);
+static int change_keep_marks(struct rf_changes *changes, struct rf_change *change, uint64_t target);
+static int change_write_marks(const char *directory, struct rf_change *change, uint64_t target);
 static int change_close_entered(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int *taken);
 
 /* The RF_CAN_* of the server. */
@@ -219,6 +225,10 @@ rf_change_open_file(
 			return error;
 		change->file = file;
 		change->readable = readable;
+
+		/* Another connection: the server may have lost what was not flushed on the last one. */
+		if (turn.generation != change->generation)
+			change->known = 0;
 		change->generation = turn.generation;
 		change->written = 0;
 
@@ -246,11 +256,12 @@ rf_change_open_file(
 }
 
 /*
- * Before a write or a cut of the server's file.  The first of a round finds the
- * open file still in the version the change knows, and keeps what it has in the
- * marks on this disk; then the record says that the server may hold a part.
- * target is how long the round leaves the file.  A round that has written goes
- * on, its file checked and kept already.
+ * Before a write or a cut of the server's file.  The first of a round keeps
+ * what the server has in the marks on this disk and then finds the open file
+ * still in the version the change knows, so that only the saving of the record
+ * is between that check and the write; then the record says that the server may
+ * hold a part.  target is how long the round leaves the file.  A round that has
+ * written goes on, its file checked and kept already.
  */
 int
 rf_change_begin_write(
@@ -261,10 +272,12 @@ rf_change_begin_write(
 	int error;
 
 	if (change->written == 0) {
+		error = change_keep_marks(changes, change, target);
+		if (error != 0)
+			return error;
 		error = rf_change_look_handle(changes, change);
 		if (error != 0)
 			return error;
-		change_keep_marks(changes, change, target);
 	}
 	error = rf_change_mark_sending(changes, change);
 	if (error != 0)
@@ -328,8 +341,11 @@ rf_change_resize_file(
 	error = rf_change_begin_write(changes, change, size);
 	if (error != 0)
 		return error;
-	if (in_unit != 0)
-		rf_change_keep_after(change, unit, 1U, &head);
+	if (in_unit != 0) {
+		error = rf_change_keep_after(change, unit, 1U, &head);
+		if (error != 0)
+			return error;
+	}
 
 	backend = rf_server_backend(changes->options.server);
 	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
@@ -707,27 +723,57 @@ rf_change_inherit(
 }
 
 /*
- * Keeps in the marks what the server has, before the first write of a round: the
- * record says that nothing of the change is on the server, so older marks say
- * nothing true any more and are made again; else those of the change are used,
- * or made when there are none.  The known units are written when the marks are
- * new or hashes were read since.  A failure closes the marks, and the sending
- * goes on without them.
+ * Keeps in the marks what the server has, before the first write of a round.
+ * Marks that cannot be made or kept are taken away, so that no older content
+ * stays beside a record that says something is there, and the sending goes on
+ * without them; when they cannot be taken away, CHANGE_DISK_FULL: nothing is
+ * written, and it is tried again.
  */
-static void
+static int
 change_keep_marks(
 	struct rf_changes *changes,
 	struct rf_change *change,
 	uint64_t target)
 {
 	const char *directory;
+	int error;
+
+	/* The marks of this round, in place of what was there. */
+	directory = rf_edits_directory(changes->options.edits);
+	error = change_write_marks(directory, change, target);
+	if (error == 0)
+		return 0;
+
+	/* Without them nothing of an older round may stay. */
+	rf_marks_close(change->marks);
+	change->marks = NULL;
+	error = rf_marks_discard(directory, change->edit->number);
+	if (error != 0)
+		return CHANGE_DISK_FULL;
+
+	/* Succeeded: there are no marks, and none that says anything old. */
+	return 0;
+}
+
+/*
+ * Writes the marks of a round and makes them durable: the record says that
+ * nothing of the change is on the server, so older marks say nothing true any
+ * more and are made again; else those of the change are used, or made when
+ * there are none.  The known units are written when the marks are new or hashes
+ * were read since.  Returns the errno that stopped it.
+ */
+static int
+change_write_marks(
+	const char *directory,
+	struct rf_change *change,
+	uint64_t target)
+{
 	uint64_t number;
 	uint64_t size;
 	uint64_t kept;
 	int wrote;
 	int error;
 
-	directory = rf_edits_directory(changes->options.edits);
 	number = change->edit->number;
 	wrote = 0;
 	if (change->edit->sending == 0) {
@@ -736,12 +782,12 @@ change_keep_marks(
 	} else if (change->marks == NULL) {
 		error = rf_marks_open(directory, number, &change->marks);
 		if (error != 0 && error != ENOENT && error != EINVAL)
-			return;
+			return error;
 	}
 	if (change->marks == NULL) {
 		error = rf_marks_make(directory, number, change->size_low, &change->marks);
 		if (error != 0)
-			return;
+			return error;
 		change->fresh = 1;
 		wrote = 1;
 	}
@@ -749,7 +795,7 @@ change_keep_marks(
 	if (change->fresh != 0) {
 		rf_change_keep_known(change);
 		if (change->marks == NULL)
-			return;
+			return EIO;
 		change->fresh = 0;
 		wrote = 1;
 	}
@@ -764,10 +810,11 @@ change_keep_marks(
 	}
 	if (error == 0 && wrote != 0)
 		error = rf_marks_sync(change->marks);
-	if (error != 0) {
-		rf_marks_close(change->marks);
-		change->marks = NULL;
-	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the marks say what the server has. */
+	return 0;
 }
 
 /*

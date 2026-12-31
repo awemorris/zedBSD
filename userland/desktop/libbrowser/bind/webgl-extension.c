@@ -196,7 +196,9 @@ static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_FLOAT] = { "OES_texture_float", "OESTextureFloat", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_FLOAT_LINEAR] = { "OES_texture_float_linear", "OESTextureFloatLinear", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_HALF_FLOAT] = { "OES_texture_half_float", "OESTextureHalfFloat", webgl_half_float_constants, webgl_no_methods },
-	[WEBGL_EXT_HALF_FLOAT_LINEAR] = { "OES_texture_half_float_linear", "OESTextureHalfFloatLinear", webgl_no_constants, webgl_no_methods }
+	[WEBGL_EXT_HALF_FLOAT_LINEAR] = { "OES_texture_half_float_linear", "OESTextureHalfFloatLinear", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_TEXTURE_LOD] = { "EXT_shader_texture_lod", "EXTShaderTextureLod", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_FRAG_DEPTH] = { "EXT_frag_depth", "EXTFragDepth", webgl_no_constants, webgl_no_methods }
 };
 
 /*

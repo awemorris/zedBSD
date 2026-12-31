@@ -1,0 +1,87 @@
+<!doctype html><meta charset=utf-8><title>acts</title>
+<a id=a1 target=named href="popup.html?p=4">one</a> <a id=a2 target=named rel=noopener href="popup.html?p=5">two</a>
+<script>
+// acts.html?s=<script>: each click runs the next step of it; what they see is told on the console after "L ".
+var q = new URLSearchParams(location.search), s = q.get('s'), IDP = q.get('idp'), to = q.get('to');
+var w = null, w2 = null, f = null;
+function log(x) { console.log('L ' + x); }
+function kind(x) { return x === null ? 'null' : typeof x; }
+function t(f) { try { return String(f()); } catch (e) { return e.name; } }
+addEventListener('message', function (e) {
+  if (e.data === 'moved') log('moved ' + t(function () { return e.source.location.search; }));
+  else log('message ' + e.data + ' ' + (e.source === w));
+});
+var SCRIPTS = {
+  open: [
+    function () { var a = open('popup.html'), b = open('popup.html'); log('two: ' + kind(a) + ' ' + (b === null)); },
+    function () { log('noopener: ' + (open('popup.html?n=1', '_blank', 'noopener') === null)); },
+    function () { log('noreferrer: ' + (open('popup.html?n=2', '_blank', 'noreferrer') === null)); },
+    function () { log('named: ' + (open('popup.html?n=3', 'kept', 'noopener') === null)); },
+    function () { var j = open('javascript:void(0)'); log('script: ' + (j === null)); }
+  ],
+  named: [
+    function () { w = open('popup.html?p=1', 'named'); log('first ' + kind(w)); },
+    function () { w2 = open('popup.html?p=2', 'named'); log('same ' + (w2 === w)); log('empty ' + (open('', 'named') === w)); var v = open('popup.html?p=3'); log('another ' + (v !== null && v !== w)); }
+  ],
+  reuse: [
+    function () { w = open('popup.html?p=1', 'named'); log('first ' + kind(w)); },
+    function () { w.close(); log('closed ' + w.closed); },
+    function () { w2 = open('popup.html?p=1', 'named'); log('new ' + (w2 !== null && w2 !== w)); }
+  ],
+  link: [
+    function () { w = open('popup.html?p=1', 'named'); log('first ' + kind(w)); },
+    function () { document.getElementById('a1').click(); log('clicked'); },
+    function () { document.getElementById('a2').click(); log('clicked'); }
+  ],
+  frame: [
+    function () { var r = open('popup.html?p=6', 'kid'); log('frame ' + (r !== null)); }
+  ],
+  leave: [
+    function () { w = open('popup.html?p=9', 'named'); log('first ' + kind(w)); },
+    function () { location.href = 'landing.html'; }
+  ],
+  to: [
+    function () { w = open(to, '_blank'); log('open ' + kind(w)); setTimeout(function () { log('closed ' + w.closed); }, 1500); }
+  ],
+  refused: [
+    function () { w = open('popup.html', 'x'); log('got ' + kind(w)); setTimeout(function () { log('closed ' + w.closed); }, 700); }
+  ],
+  visible: [
+    function () { w = open(to, 'v'); log('open ' + kind(w)); },
+    function () {
+      var allowed = ['window', 'self', 'location', 'close', 'closed', 'focus', 'blur', 'frames', 'length', 'top', 'opener', 'parent', 'postMessage'];
+      var barred = ['document', 'name', 'foo', 'localStorage', 'navigator', 'history'];
+      var seen = [], i;
+      for (i = 0; i < allowed.length; i++) seen.push(t(function () { w[allowed[i]]; return 'ok'; }));
+      log('allowed ' + seen.join());
+      seen = [];
+      for (i = 0; i < barred.length; i++) seen.push(t(function () { w[barred[i]]; return 'ok'; }));
+      log('barred ' + seen.join());
+      log('href ' + t(function () { return w.location.href; }));
+      log('same ' + (w.opener === window) + ' ' + (w.window === w) + ' ' + (w.self === w) + ' ' + (w.length === 0));
+    }
+  ],
+  push: [
+    function () { w = open('push.html', 'named'); log('first ' + kind(w)); }
+  ],
+  sandboxed: [
+    function () { w = open('popup.html?p=s'); log('open ' + kind(w)); }
+  ],
+  write: [
+    function () { w = open(''); log('write ' + t(function () { return w.document.write('x'); })); }
+  ]
+};
+var step = 0, running = false;
+onclick = function () {
+  var run;
+  if (running) return;
+  run = SCRIPTS[s][step++];
+  if (!run) return;
+  running = true;
+  try { run(); } catch (e) { log('threw ' + e.name); }
+  running = false;
+};
+if (s === 'open') log('load: ' + (open('popup.html') === null));
+if (s === 'frame') document.body.insertAdjacentHTML('beforeend', '<iframe name=kid src="popup.html?f=1"></iframe>');
+if (s === 'child') { document.body.innerHTML = '<iframe src="frame.html" style="position:absolute;left:0;top:0;width:440px;height:340px;border:0"></iframe>'; }
+</script>

@@ -61,6 +61,8 @@ webgl_extension_offered(
 	case WEBGL_EXT_VERTEX_ARRAY:
 	case WEBGL_EXT_INSTANCED:
 	case WEBGL_EXT_MINMAX:
+	case WEBGL_EXT_TEXTURE_LOD:
+	case WEBGL_EXT_FRAG_DEPTH:
 		return context->three;
 	default:
 		break;
@@ -112,6 +114,12 @@ webgl_extension_enable(
 		break;
 	case WEBGL_EXT_HALF_FLOAT_LINEAR:
 		context->half_linear = 1;
+		break;
+	case WEBGL_EXT_TEXTURE_LOD:
+		context->shader_extensions |= GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD;
+		break;
+	case WEBGL_EXT_FRAG_DEPTH:
+		context->shader_extensions |= GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD;
 		break;
 	default:
 		break;

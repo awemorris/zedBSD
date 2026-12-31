@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 //
-// WebAssembly.Exception, run by "browser --js" with BROWSER_WASM=1.  Each
+// WebAssembly.Exception, run by "browser --js".  Each
 // check prints "ok GROUP name" or "not ok GROUP name why"; the last line is
 // "DONE".  The groups are 1 the class, 2 what the constructor refuses, 3 the
 // values it takes, 4 is, 5 getArg, 6 the order of what is read, 7 stack, 8 a
