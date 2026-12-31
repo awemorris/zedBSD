@@ -211,14 +211,14 @@ memory_read(
 	case WGSL_TYPE_ARRAY:
 		/* The check refuses a whole run-time array and an atomic. */
 		if (found->detail != WGSL_COUNT_FIXED)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		count = found->count;
 		break;
 	case WGSL_TYPE_STRUCT:
 		count = found->member_count;
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 
 	/* The columns of a matrix, the elements of an array or the members of a structure, in order. */
@@ -294,14 +294,14 @@ memory_write(
 	case WGSL_TYPE_ARRAY:
 		/* The check refuses a whole run-time array and an atomic. */
 		if (found->detail != WGSL_COUNT_FIXED)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		count = found->count;
 		break;
 	case WGSL_TYPE_STRUCT:
 		count = found->member_count;
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 
 	/* The columns of a matrix, the elements of an array or the members of a structure, in order. */

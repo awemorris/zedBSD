@@ -400,6 +400,14 @@ layout_transition_measure(
 	if (error != 0)
 		return error;
 	transition_sort(tree, transition);
+
+	/* The names of the tree to be shown are numbered in its order, which their animations are listed in. */
+	if (!old_state && transition->serials != NULL) {
+		for (index = 0; index < transition->count; index++) {
+			*transition->serials = *transition->serials % CSS_PSEUDO_SERIAL_MAX + 1U;
+			transition->names[index].serial = *transition->serials;
+		}
+	}
 	return 0;
 }
 
@@ -485,17 +493,13 @@ transition_ease(
 	return css_timing_apply(css_timing_item(timing, 0), progress);
 }
 
-/* The seconds the animations of a name's pseudo-element (0 group, 1 pair, 2 old, 3 new) have run: none for a paused one (of a style that is known) no script has moved. */
+/* The seconds the pseudo-elements that have no clock of an animation have moved for (none for a paused one of a style that is known). */
 float
 layout_transition_elapsed(
 	const struct layout_transition *transition,
-	const struct layout_transition_name *name,
-	int kind,
 	const struct css_style *style)
 {
-	if (name != NULL && kind >= 0 && kind < 4 && name->elapsed_set[kind] != 0)
-		return name->elapsed[kind];
-	if (style != NULL && style->animation_paused && !transition->held)
+	if (style != NULL && style->animation_paused)
 		return 0.0f;
 	return transition->elapsed;
 }

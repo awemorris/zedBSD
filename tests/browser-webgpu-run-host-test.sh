@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks WebGPU's Vulkan code (libbrowser/webgpu/run*.c) on lavapipe with the
-# Khronos validation layer, whose messages have to be none.
+# Khronos validation layer and its synchronization checks, whose messages have to
+# be none.
 # With --tsan the same checks run under ThreadSanitizer, whose reports have to be none.
 # Last line: browser-webgpu-run-host-test: PASS, NOT RUN (no lavapipe or no layer) or FAIL.
 #   sh tests/browser-webgpu-run-host-test.sh [--tsan] [WORK_DIR]
@@ -49,11 +50,16 @@ tests/browser-webgpu-run-host-test.c
 tests/browser-webgpu-run-submit-cases.c
 tests/browser-webgpu-run-thread-cases.c
 $directory/webgpu/binder.c
+tests/browser-webgpu-run-sets-cases.c
+tests/browser-webgpu-run-compute-cases.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
 $directory/webgpu/compute-pass.c
+$directory/webgpu/render-attachment.c
+$directory/webgpu/render-pass.c
 $directory/webgpu/compute-pipeline.c
+$directory/webgpu/render-pipeline.c
 $directory/webgpu/layout-default.c
 $directory/webgpu/stage.c
 $directory/webgpu/device.c
@@ -83,6 +89,9 @@ $directory/webgpu/copy-query.c
 $directory/webgpu/copy-texture.c
 $directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
+$directory/webgpu/set-form.c
+$directory/webgpu/target.c
+$directory/webgpu/vertex.c
 $directory/wgsl/lexer.c
 $directory/wgsl/number.c
 $directory/wgsl/template.c
@@ -155,8 +164,11 @@ $directory/js/unicode-props-table.c
 $directory/webgpu/run-device.c
 $directory/webgpu/run-format.c
 $directory/webgpu/run-memory.c
+$directory/webgpu/run-pipeline.c
 $directory/webgpu/run-retire.c
+$directory/webgpu/run-sets.c
 $directory/webgpu/run-staging.c
+$directory/webgpu/run-steps.c
 $directory/webgpu/run-submit.c
 $directory/webgpu/format.c
 $directory/webgpu/limits.c
@@ -170,7 +182,7 @@ userland/tests/browser-threads/threads-posix.c
 "
 
 # The calls the test refuses or watches.
-wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer -Wl,--wrap=vkCmdFillBuffer"
+wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer -Wl,--wrap=vkCmdFillBuffer -Wl,--wrap=vkAllocateDescriptorSets -Wl,--wrap=vkCreateDescriptorPool -Wl,--wrap=vkCreateDescriptorSetLayout -Wl,--wrap=vkCreatePipelineLayout"
 
 # The lists of sources and wraps are split into words on purpose.
 # shellcheck disable=SC2086
@@ -183,7 +195,10 @@ VK_DRIVER_FILES=$icd
 VK_ICD_FILENAMES=$icd
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 VK_LAYER_REPORT_FLAGS=error,warn
-export VK_DRIVER_FILES VK_ICD_FILENAMES VK_INSTANCE_LAYERS VK_LAYER_REPORT_FLAGS
+# The accesses the barriers leave unordered too, which lavapipe would answer right all the same.
+VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+VK_LAYER_VALIDATE_SYNC=true
+export VK_DRIVER_FILES VK_ICD_FILENAMES VK_INSTANCE_LAYERS VK_LAYER_REPORT_FLAGS VK_LAYER_ENABLES VK_LAYER_VALIDATE_SYNC
 
 # The layer has to be watching: one mistake on purpose must be heard.
 timeout 600 "$work/test" --provoke > "$work/provoke.log" 2>&1 || {

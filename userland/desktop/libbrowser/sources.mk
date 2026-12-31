@@ -272,6 +272,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pass.c \
+	$(LIBBROWSER_DIR)/webgpu/render-attachment.c \
+	$(LIBBROWSER_DIR)/webgpu/render-pass.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
@@ -290,14 +292,18 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/module.c \
 	$(LIBBROWSER_DIR)/webgpu/module-needs.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/render-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/set-form.c \
 	$(LIBBROWSER_DIR)/webgpu/stage.c \
 	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/submit.c \
+	$(LIBBROWSER_DIR)/webgpu/target.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
 	$(LIBBROWSER_DIR)/webgpu/texture-object.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
+	$(LIBBROWSER_DIR)/webgpu/vertex.c \
 	$(LIBBROWSER_DIR)/webgpu/wait.c \
 	$(LIBBROWSER_DIR)/webgpu/write-texture.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
@@ -439,6 +445,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/html-input.c \
 	$(LIBBROWSER_DIR)/bind/html-textarea.c \
 	$(LIBBROWSER_DIR)/bind/text.c \
+	$(LIBBROWSER_DIR)/bind/text-target.c \
 	$(LIBBROWSER_DIR)/bind/xml.c \
 	$(LIBBROWSER_DIR)/bind/document.c \
 	$(LIBBROWSER_DIR)/bind/implementation.c \
@@ -513,6 +520,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/frame-load.c \
 	$(LIBBROWSER_DIR)/page/frame-policy.c \
 	$(LIBBROWSER_DIR)/page/script.c \
+	$(LIBBROWSER_DIR)/page/render-block.c \
 	$(LIBBROWSER_DIR)/page/socket.c \
 	$(LIBBROWSER_DIR)/page/integrity.c \
 	$(LIBBROWSER_DIR)/page/module.c \
@@ -676,8 +684,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/run-device.c \
 	$(LIBBROWSER_DIR)/webgpu/run-format.c \
 	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
+	$(LIBBROWSER_DIR)/webgpu/run-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/run-retire.c \
+	$(LIBBROWSER_DIR)/webgpu/run-sets.c \
 	$(LIBBROWSER_DIR)/webgpu/run-staging.c \
+	$(LIBBROWSER_DIR)/webgpu/run-steps.c \
 	$(LIBBROWSER_DIR)/webgpu/run-submit.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
@@ -706,6 +717,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
 	$(LIBBROWSER_DIR)/webgl/state.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \
+	$(LIBBROWSER_DIR)/webgl/extension.c \
 	$(LIBBROWSER_DIR)/webgl/object.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \

@@ -447,6 +447,14 @@ struct bind_scroll_pending {
  * are the window's Storage objects, made when a script first asks for them
  * (NULL until then).
  */
+/* The fragment directive of a window's document (text-target.c). */
+struct bind_text_target {
+	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
+	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
+	int pending;			/* it has not been put to the document yet */
+	int allowed;			/* it may scroll to what it names */
+};
+
 struct bind_window {
 	struct vm_realm *realm;
 	/*
@@ -908,6 +916,8 @@ struct bind_window {
 	int top_navigation_scripted;
 	/* Whether window.stop() was called and the program has not given up the load it may have started (bind_take_stop). */
 	int top_stop;
+	/* The fragment directive of the window's document (NULL: it never had one). */
+	struct bind_text_target *text_target;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
 	/* The rules that go with the navigation, which its redirects are asked of (NULL: none). */
@@ -1042,6 +1052,13 @@ struct bind_window {
 	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
 	 */
 	struct vm_cell *joint_hook;
+	/* The prelude's function of the events around a change of document (NULL until the prelude gives it). */
+	struct vm_cell *page_hook;
+	/* The document's pagereveal is still to fire at a rendering update, and the view holds it until it shows the page. */
+	int reveal_due;
+	int reveal_held;
+	/* The shown view transition is to be skipped at the end of a rendering update. */
+	int transition_break_due;
 	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
 	struct vm_cell *event_is_trusted;
 	/* The document of the frame's session history this window's document is (0 until it takes the history). */
@@ -2211,6 +2228,9 @@ int bind_environment_rendering(struct bind_window *window);
 int bind_environment_rendering_covered(struct vm_cover cover, struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
+void bind_window_reveal_request(struct bind_window *window);
+/* Tells whether the window has a listener or a handler of an event type (event.c). */
+int bind_window_listens(struct bind_window *window, const char *type);
 /* The same for a scroll: the update runs before the next present when none has run since the last (timer.c). */
 int bind_rendering_request_prompt(struct bind_window *window);
 /* Queues the task that tells the page whether the content of an element with content-visibility auto is skipped now (environment.c). */
@@ -2233,7 +2253,7 @@ int bind_mutation_custom(struct vm_realm *realm, vm_value observer, vm_value nam
 int bind_custom_concerns(const struct dom_element *element, const struct vm_string *name);
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
 int bind_mutation_moved(struct dom_node *node);
-int bind_mutation_made(struct dom_node *root);
+int bind_mutation_made(struct bind_window *caller, struct dom_node *root);
 int bind_custom_parsed(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
 int bind_mutation_forms_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *nodes, size_t count);
 int bind_mutation_forms_attribute(struct bind_window *window, struct dom_element *element, struct vm_string *name, int ns);
@@ -2441,6 +2461,12 @@ int bind_document_create_event(struct vm_realm *realm, vm_value this_value, cons
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
 int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *fragment, int stay, int *found);
 int bind_mark_fragment(struct bind_window *window, const struct wb_buffer *fragment, int *found);
+/* How a fragment names an element (bind_fragment_match). */
+#define BIND_FRAGMENT_NONE	0
+#define BIND_FRAGMENT_ID	1
+#define BIND_FRAGMENT_NAME	2
+int bind_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
+int bind_fragment_match(const struct dom_element *element, const char *bytes, size_t length, int *match);
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
@@ -2574,7 +2600,16 @@ int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct
 const char *bind_move_interface(const struct dom_node *parent);
 int bind_validate_move(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
-int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, struct dom_node **created);
+/*
+ * The registry a copy gives the nodes with the null custom element registry (DOM's fallback registry): a registry
+ * object or null, and whether the copy passes one at all (cloneNode passes none, and they keep the null one).
+ */
+struct clone_registry {
+	vm_value fallback;
+	int given;
+};
+int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, const struct clone_registry *registry, struct dom_node **created);
+int bind_document_import(struct vm_realm *realm, struct dom_document *document, vm_value node, int deep, const struct clone_registry *registry, vm_value *result);
 int bind_template_inert(const struct dom_node *node);
 int bind_images_adopted(struct dom_node *node);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
@@ -2685,6 +2720,9 @@ int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message
 int bind_dom_exception(struct bind_window *window, struct vm_string *name, struct vm_string *message, vm_value *exception);
 int bind_navigation_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The directive to be put to a window's document (text-target.c): sets it (NULL: takes the marks away), and releases the record. */
+int bind_window_set_text_directive(struct bind_window *window, const char *directive, int allowed);
+void bind_window_release_text_target(struct bind_window *window);
 /* The natives of cookieStore (document.c): the cookies of the window's document, and one written to it. */
 int bind_cookie_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_cookie_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -21,6 +21,7 @@
 #include "webgpu/layout-object.h"
 #include "webgpu/module.h"
 #include "webgpu/pipeline.h"
+#include "webgpu/render-pass.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/texture-object.h"
@@ -57,10 +58,10 @@ static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = 
 	{sizeof(struct webgpu_group), webgpu_group_free, "BindGroup"},
 	{sizeof(struct webgpu_module), webgpu_module_free, "ShaderModule"},
 	{sizeof(struct webgpu_compute_pipeline), webgpu_compute_pipeline_free, "ComputePipeline"},
-	{0, NULL, "RenderPipeline"},
+	{sizeof(struct webgpu_render_pipeline), webgpu_render_pipeline_free, "RenderPipeline"},
 	{sizeof(struct webgpu_encoder), webgpu_encoder_free, "CommandEncoder"},
 	{sizeof(struct webgpu_compute_pass), webgpu_compute_pass_free, "ComputePassEncoder"},
-	{0, NULL, "RenderPassEncoder"},
+	{sizeof(struct webgpu_render_pass), webgpu_render_pass_free, "RenderPassEncoder"},
 	{sizeof(struct webgpu_commands), webgpu_commands_free, "CommandBuffer"},
 	{0, NULL, "RenderBundleEncoder"},
 	{0, NULL, "RenderBundle"}

@@ -707,6 +707,7 @@ webgl_hint(
 	GLenum mode)
 {
 	GLenum *kept;
+	int derivatives;
 	int ready;
 	int lost;
 
@@ -715,11 +716,12 @@ webgl_hint(
 	if (lost)
 		return;
 
-	/* The mipmap hint, and in WebGL 2 the derivative hint. */
+	/* The mipmap hint, and in WebGL 2 or with the extension the derivative hint. */
+	derivatives = webgl_derivative_hint_exists(context);
 	kept = NULL;
 	if (target == GL_GENERATE_MIPMAP_HINT)
 		kept = &context->state.generate_mipmap_hint;
-	else if (target == GL_FRAGMENT_SHADER_DERIVATIVE_HINT && context->version == 2U)
+	else if (target == GL_FRAGMENT_SHADER_DERIVATIVE_HINT && derivatives)
 		kept = &context->state.fragment_derivative_hint;
 	if (kept == NULL) {
 		webgl_error(context, "hint", GL_INVALID_ENUM, "target is not a hint");
@@ -1496,7 +1498,7 @@ state_stencil_operation(
 	return 0;
 }
 
-/* Whether a name is a blend equation: the minimum and maximum are WebGL 2's. */
+/* Whether a name is a blend equation: the minimum and maximum are WebGL 2's and EXT_blend_minmax's. */
 static int
 state_blend_mode(
 	const struct webgl_context *context,
@@ -1509,7 +1511,7 @@ state_blend_mode(
 		return 1;
 
 	/* The two WebGL 2 adds. */
-	if (context->version == 2U && (mode == GL_MIN || mode == GL_MAX))
+	if ((context->version == 2U || context->blend_minmax) && (mode == GL_MIN || mode == GL_MAX))
 		return 1;
 
 	/* No equation. */

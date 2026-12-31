@@ -1001,7 +1001,7 @@
     get ok() { return this._status >= 200 && this._status < 300; }
     get statusText() { return this._statusText; }
     get headers() { return this._headers; }
-    get url() { return this._url; }
+    get url() { return shownURL(this._url); }
     get redirected() { return this._redirected; }
     get type() { return this._type; }
     clone() {
@@ -1277,6 +1277,11 @@
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
+  }
+  // A response's URL as a script sees it: without its fragment.
+  function shownURL(url) {
+    var at = STRING_INDEX_OF(url, '#');
+    return at < 0 ? url : STRING_SLICE(url, 0, at);
   }
   function networkError() { return new TypeError('Failed to fetch'); }
   // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL
@@ -2112,7 +2117,7 @@
     get readyState() { return this._state; }
     get status() { return this._status; }
     get statusText() { return this._statusText; }
-    get responseURL() { return this._responseUrl; }
+    get responseURL() { return shownURL(this._responseUrl); }
     get upload() { return this._upload; }
     get withCredentials() { return this._withCredentials; }
     set withCredentials(v) { this._withCredentials = !!v; }

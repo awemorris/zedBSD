@@ -113,7 +113,10 @@ dom_registry_of(
 /*
  * Gives a document, an element or a shadow root a registry of its own, which
  * may be NULL (the null registry).  With keep, the null registry stays with
- * the node wherever it moves.
+ * the node wherever it moves.  The global registry of the node's window is
+ * what an element or a shadow root without one of its own has, so it keeps
+ * none, and follows the node to another document: a registry a node holds of
+ * its own is always a scoped one.
  */
 void
 dom_registry_set(
@@ -124,6 +127,14 @@ dom_registry_set(
 	struct dom_element *element;
 	struct dom_shadow_root *root;
 	struct dom_document *document;
+	int global;
+
+	/* The global registry of the node's window is left to the document. */
+	global = 0;
+	if (registry != NULL && node->type != DOM_DOCUMENT && node->document->registry_global && node->document->registry != NULL)
+		global = vm_same_object(vm_value_cell(node->document->registry), vm_value_cell(registry));
+	if (global)
+		registry = NULL;
 
 	/* Stores the registry where the node's kind holds it. */
 	if (node->type == DOM_ELEMENT) {
@@ -139,12 +150,77 @@ dom_registry_set(
 		root->registry = registry;
 	}
 
-	/* Marks that the node has a registry of its own, and whether it keeps a null one. */
-	node->flags |= DOM_NODE_REGISTRY_OWN;
-	node->flags &= ~DOM_NODE_REGISTRY_KEEP;
-	if (keep)
+	/* Marks that the node has a registry of its own, and whether it keeps a null one; the global one is no registry of its own. */
+	node->flags &= ~(DOM_NODE_REGISTRY_OWN | DOM_NODE_REGISTRY_KEEP);
+	if (!global)
+		node->flags |= DOM_NODE_REGISTRY_OWN;
+	if (keep && !global)
 		node->flags |= DOM_NODE_REGISTRY_KEEP;
 
 	/* The node's heap remembers that the node holds the object. */
 	dom_node_barrier(node, registry);
+}
+
+/*
+ * Gives a node that is about to be adopted into another document the registry
+ * it has there (DOM's adopting steps).  It is called before the node's
+ * document changes, after the node's parent has been given its own, and
+ * allocates nothing.
+ *
+ * A scoped registry and a kept null one stay with the node, and the global
+ * one is that of the new document.  A node with the null registry takes the
+ * new document's global one when it is a shadow root or stands at the top of
+ * what is adopted (or right in a document fragment); under an element or a
+ * shadow root it takes its parent's when that is a global one, and keeps the
+ * null registry otherwise.
+ */
+void
+dom_registry_adopt(
+	struct dom_node *node)
+{
+	struct dom_element *element;
+	struct dom_shadow_root *root;
+	const struct dom_shadow_root *parent_root;
+	struct dom_node *parent;
+	struct vm_object **field;
+	int under;
+
+	/* Only elements and shadow roots have registries. */
+	if (node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)node;
+		field = &element->registry;
+	} else {
+		root = dom_shadow_of(node);
+		if (root == NULL)
+			return;
+		field = &root->registry;
+	}
+
+	/* A scoped registry and a kept null one go with the node. */
+	if ((node->flags & DOM_NODE_REGISTRY_OWN) != 0U) {
+		if (*field != NULL || (node->flags & DOM_NODE_REGISTRY_KEEP) != 0U)
+			return;
+	} else if (node->document->registry_global) {
+		/* The global registry: the node goes on keeping none, and has the new document's. */
+		return;
+	}
+
+	/* The node has the null registry.  An element under an element or a shadow root looks at that. */
+	parent = node->parent;
+	under = 0;
+	if (node->type == DOM_ELEMENT && parent != NULL) {
+		parent_root = dom_shadow_of(parent);
+		if (parent->type == DOM_ELEMENT || parent_root != NULL)
+			under = 1;
+	}
+
+	/* Under one with a scoped or the null registry, it keeps the null registry. */
+	if (under && (parent->flags & DOM_NODE_REGISTRY_OWN) != 0U) {
+		dom_registry_set(node, NULL, 0);
+		return;
+	}
+
+	/* Everywhere else it holds none, which gives it the new document's global one, or null without a window. */
+	node->flags &= ~(DOM_NODE_REGISTRY_OWN | DOM_NODE_REGISTRY_KEEP);
+	*field = NULL;
 }

@@ -90,7 +90,7 @@ static int timer_run(struct vm_cover cover, struct bind_window *window, const st
 static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
-static int timer_hook(struct vm_cover cover, struct bind_window *window, struct vm_cell *function, const char *what);
+static int timer_hook(struct vm_cover cover, struct bind_window *window, struct vm_cell *function, vm_value argument, const char *what);
 static int timer_run_frame(struct vm_cover cover, struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
@@ -1310,6 +1310,75 @@ bind_rendering_request(
 	return 0;
 }
 
+/* Holds the document's pagereveal until its view shows it (bind_window_reveal_show). */
+void
+bind_window_reveal_hold(
+	struct bind_window *window)
+{
+	window->reveal_held = 1;
+}
+
+/*
+ * The view shows the page (or a frame's document has loaded): the pagereveal
+ * that is due fires at the next rendering update, which is asked for when
+ * something would hear it; else it has passed.
+ */
+void
+bind_window_reveal_show(
+	struct bind_window *window)
+{
+	int listens;
+
+	window->reveal_held = 0;
+	if (!window->reveal_due || window->hidden)
+		return;
+
+	/* Nothing hears it: a listener added later gets none. */
+	listens = bind_window_listens(window, "pagereveal");
+	if (!listens) {
+		window->reveal_due = 0;
+		return;
+	}
+	(void)bind_rendering_request(window);
+}
+
+/* The document becomes visible: a pagereveal that waited for that gets its rendering update. */
+void
+bind_window_reveal_request(
+	struct bind_window *window)
+{
+	int listens;
+
+	if (!window->reveal_due || window->reveal_held || window->hidden)
+		return;
+	listens = bind_window_listens(window, "pagereveal");
+	if (listens)
+		(void)bind_rendering_request(window);
+}
+
+/* The page comes back out of the back/forward cache: its pagereveal is due again. */
+void
+bind_window_reveal_arm(
+	struct bind_window *window)
+{
+	window->reveal_due = 1;
+}
+
+/*
+ * Nonzero broken: a shown view transition cannot go on, and the next rendering
+ * update has the script side skip it.  0: the transition has ended, so that
+ * what was due for it does not skip the one after it.
+ */
+void
+bind_window_view_transition_break(
+	struct bind_window *window,
+	int broken)
+{
+	window->transition_break_due = broken;
+	if (broken)
+		(void)bind_rendering_request(window);
+}
+
 /*
  * Asks for a rendering update for a scroll: as bind_rendering_request does, but when no update has run since the
  * last present the update is due at once instead of with the next present, so that what the scroll brought into
@@ -1958,6 +2027,7 @@ timer_run_frame(
 	int status;
 	size_t mark;
 	int rest;
+	int listens;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -2002,7 +2072,25 @@ timer_run_frame(
 			window->scroll_motion_wanted = 1;
 	}
 	steps_from = window->next_sequence;
-	steps_to = steps_from;
+
+	/* The reveal step: the document's first rendering update fires pagereveal, before the scroll steps and the callbacks. */
+	if (window->reveal_due && !window->reveal_held && !window->hidden) {
+		window->reveal_due = 0;
+		listens = bind_window_listens(window, "pagereveal");
+		if (listens && window->page_hook != NULL) {
+			unit = bind_unit_begin(window, 0);
+			status = timer_hook(cover, window, window->page_hook, vm_value_int32(1), "pagereveal");
+			bind_unit_end(unit);
+			if (status != 0) {
+				if (!window->detached)
+					(void)timer_frame_keep(window, first);
+				return vm_pin_return(window->realm->heap, mark, status);
+			}
+			if (window->detached)
+				return vm_pin_return(window->realm->heap, mark, 0);
+		}
+	}
+	steps_to = window->next_sequence;
 	if (window->scroll_pending.count != 0) {
 		unit = bind_unit_begin(window, 0);
 		status = bind_scroll_steps(window);
@@ -2089,7 +2177,7 @@ timer_run_frame(
 	if (window->video_frames && window->video_frame_hook != NULL && !window->detached) {
 		window->video_frames = 0;
 		unit = bind_unit_begin(window, 0);
-		status = timer_hook(cover, window, window->video_frame_hook, "a video frame callback");
+		status = timer_hook(cover, window, window->video_frame_hook, vm_value_number(window->now), "a video frame callback");
 		bind_unit_end(unit);
 	}
 
@@ -2158,12 +2246,20 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 
+	/* A view transition that cannot go on (the update split a box it shows) is skipped; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->transition_break_due && window->page_hook != NULL) {
+		window->transition_break_due = 0;
+		unit = bind_unit_begin(window, 0);
+		status = timer_hook(cover, window, window->page_hook, vm_value_int32(2), "a view transition");
+		bind_unit_end(unit);
+	}
+
 	/* A view transition that waits for the end of an update captures what this one shows; a unit of work of its own. */
 	if (status == 0 && !window->detached && window->rendering_end != NULL) {
 		unit = bind_unit_begin(window, 0);
 		ending = window->rendering_end;
 		window->rendering_end = NULL;
-		status = timer_hook(cover, window, ending, "a view transition");
+		status = timer_hook(cover, window, ending, vm_value_number(window->now), "a view transition");
 		bind_unit_end(unit);
 	}
 
@@ -2191,20 +2287,20 @@ timer_run_frame(
 }
 
 /*
- * Calls a function of the prelude that waits for a rendering update with the
- * update's time (the videos with a new picture call their
- * requestVideoFrameCallback callbacks, a view transition captures the old
- * state), then runs the microtasks it queued.  Returns 0, ENOMEM or
- * VM_TERMINATED.
+ * Calls a function of the prelude that waits for a rendering update with one
+ * argument (the videos with a new picture call their requestVideoFrameCallback
+ * callbacks and a view transition captures the old state with the update's
+ * time, pagereveal fires with its operation), then runs the microtasks it
+ * queued.  Returns 0, ENOMEM or VM_TERMINATED.
  */
 static int
 timer_hook(
 	struct vm_cover cover,
 	struct bind_window *window,
 	struct vm_cell *function,
+	vm_value argument,
 	const char *what)
 {
-	vm_value now;
 	vm_value returned;
 	size_t mark;
 	int status;
@@ -2214,8 +2310,7 @@ timer_hook(
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The call; an exception of the hook is reported like a callback's. */
-	now = vm_value_number(window->now);
-	status = vm_call(window->realm, vm_value_cell(function), VM_VALUE_UNDEFINED, &now, 1, &returned);
+	status = vm_call(window->realm, vm_value_cell(function), VM_VALUE_UNDEFINED, &argument, 1, &returned);
 	status = bind_callback_status(window, status, what);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
@@ -2283,10 +2378,18 @@ timer_waits_frame(
 {
 	uint64_t presented;
 	int counted;
+	int blocked;
 
 	/* A window whose rendering waits has no animation frame. */
 	if (timer->animation && window->frames_suppressed)
 		return 1;
+
+	/* Nor has one whose document's render-blocking elements are still waited for. */
+	if (timer->animation && window->host.render_blocked != NULL) {
+		blocked = window->host.render_blocked(window->host.context);
+		if (blocked)
+			return 1;
+	}
 
 	/* Only an animation frame of presented frames waits. */
 	if (timer->frame == 0U || window->host.frame_count == NULL)

@@ -10,7 +10,8 @@
  * the level judged from fake limits and features (the values come from the
  * limits of the specification), the device that opens, its formats, its
  * memory, and (in browser-webgpu-run-submit-cases.c) its batches, staging
- * memory and retiring.  With --provoke it makes one mistake against Vulkan, so that the
+ * memory and retiring, and (in browser-webgpu-run-sets-cases.c) its descriptor
+ * sets.  With --provoke it makes one mistake against Vulkan, so that the
  * script sees the validation layer watching.
  */
 
@@ -183,6 +184,8 @@ main(
 	/* The batches, the staging memory and the retiring. */
 	run_submit_checks();
 	run_thread_checks();
+	run_sets_checks();
+	run_compute_checks();
 
 	/* The GPU. */
 	memset(&options, 0, sizeof(options));

@@ -277,7 +277,6 @@ static int sheets_import_href(const char *location, struct wb_buffer *href);
 static int sheets_readable(const struct page_sheet *entry, const struct dom_document *document);
 static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
 static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, struct dom_element *owner, struct bind_window *window, size_t depth, int *failed);
-static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
 static int sheets_external_entry(struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, int policy, uint64_t owner_window, uint64_t governed, size_t policies, int admitted_by_nonce, int refused, int violated, const char *rules_text, int own_page, struct bind_window *window, struct dom_element *element, const char *initiator, int blocking, struct page_sheet **found);
 static int sheets_external(struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, int policy, struct bind_window *window, struct dom_element *element, const char *initiator, int blocking, struct page_sheet **found);
 static void sheets_link_judge_free(void *ptr);
@@ -871,7 +870,7 @@ sheets_add_style(
 		return 0;
 
 	/* The element's media list. */
-	error = sheets_element_media(page->css, element, chain);
+	error = page_sheets_element_media(page->css, element, chain);
 	if (error != 0)
 		return error;
 
@@ -1677,7 +1676,7 @@ sheets_add_link(
 	blocking = 0;
 	if (error == 0 && is_sheet) {
 		/* The link's media list; a parser's link whose media hold makes the sheet block the parser's scripts. */
-		error = sheets_element_media(page->css, element, chain);
+		error = page_sheets_element_media(page->css, element, chain);
 		if (error == 0 && (element->node.flags & DOM_NODE_PARSER_CREATED) != 0U && css_engine_media_holds(page->css, chain[0]))
 			blocking = 1;
 	}
@@ -1871,8 +1870,8 @@ page_word_in(
  * Reads the media of a <style> or <link> into chain[0] (NULL without
  * one: the sheet applies to every medium).
  */
-static int
-sheets_element_media(
+int
+page_sheets_element_media(
 	struct css_engine *engine,
 	const struct dom_element *element,
 	const struct css_media **chain)
@@ -4820,6 +4819,9 @@ page_sheets_fire_links(
 			}
 			vm_pin_leave(page->heap, mark);
 		}
+
+		/* The sheet came or failed: the rendering waits for it no more (the address alone is looked up). */
+		page_render_block_done(page, event.element);
 		free(event.url);
 		free(event.asked);
 		free(event.nonce);
@@ -4956,7 +4958,7 @@ sheets_frame_add_style(
 	if (error == 0 && entry == NULL)
 		return ENOENT;
 	if (error == 0)
-		error = sheets_element_media(engine, element, chain);
+		error = page_sheets_element_media(engine, element, chain);
 	first = css_engine_sheet_count(engine);
 	if (error == 0)
 		error = sheets_add_loaded(page, engine, entry, NULL, element, chain, 1, 0, 0, waits, (struct bind_style_sheet *)element->style_sheet, sheets_element_window(page, element));
@@ -5013,7 +5015,7 @@ page_sheets_link(
 		return error;
 
 	/* The link's media list (the frame's viewport decides it), then the sheet after its imports. */
-	error = sheets_element_media(engine, element, chain);
+	error = page_sheets_element_media(engine, element, chain);
 	if (error != 0)
 		return error;
 	first = css_engine_sheet_count(engine);
@@ -5492,7 +5494,7 @@ sheets_frame_media_holds(
 	error = bind_window_child_styles(document->view, &engine, &viewport_width, &viewport_height);
 	if (error != 0 || engine == NULL)
 		return 1;
-	error = sheets_element_media(engine, element, chain);
+	error = page_sheets_element_media(engine, element, chain);
 	if (error != 0)
 		return 1;
 

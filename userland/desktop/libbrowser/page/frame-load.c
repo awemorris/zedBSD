@@ -113,6 +113,8 @@ struct frame_load {
 	int referrer_policy;
 	/* A form's POST brought the response. */
 	int posted;
+	/* What followed ":~:" in the response's URL, which the document's URL is without (allocated; NULL: none). */
+	char *text_directive;
 	/* How the document is reached, for its navigation entry ("navigate", "reload" or "back_forward"). */
 	const char *navigation_type;
 	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
@@ -284,7 +286,7 @@ static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_save(struct frame_load *load);
 static int frame_load_object_failed(struct frame_load *load);
-static int frame_load_leave(struct frame_load *load, int *gone);
+static int frame_load_leave(struct frame_load *load, int swap, int *gone);
 static int frame_load_object_leave(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document, struct page_document_choice *choice);
@@ -1858,6 +1860,7 @@ frame_load_release(
 	free(load->referrer);
 	free(load->made_base);
 	free(load->made_referrer);
+	free(load->text_directive);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -4137,19 +4140,23 @@ frame_load_unshown(
 }
 
 /*
- * Leaves for good the document an element shows: pagehide (not persisted), visibilitychange to hidden and unload on it,
- * then on the documents of its frames.  *gone says a later attempt took the frame meanwhile.
+ * Leaves for good the document an element shows: pageswap when the response of a navigation replaces it (swap nonzero),
+ * pagehide (not persisted), visibilitychange to hidden and unload on it, then on the documents of its frames.  *gone says a
+ * later attempt took the frame meanwhile.
  */
 static int
 frame_load_leave(
 	struct frame_load *load,
+	int swap,
 	int *gone)
 {
 	struct bind_window *leaving;
 	struct vm_realm *realm;
 	struct vm_cell *root;
+	const char *url;
 	int canceled;
 	int current;
+	int shared;
 	int error;
 
 	/* An element with no context shows nothing to leave. */
@@ -4166,9 +4173,21 @@ frame_load_leave(
 		return error;
 
 	/* Each step only while the frame is still this attempt's. */
-	bind_window_set_unloading(leaving);
-	error = bind_fire_page_transition(leaving, "pagehide", 0);
-	current = error == 0 && frame_load_current(load);
+	error = 0;
+	current = 1;
+	if (swap) {
+		url = wb_buffer_string(&load->response.url);
+		shared = bind_origin_owns_response(bind_window_origin(leaving), url, load->response.origin_changes);
+		error = bind_fire_frame_page_swap(leaving, url, shared);
+		current = error == 0 && frame_load_current(load);
+	}
+
+	/* The document is being left from here on. */
+	if (current) {
+		bind_window_set_unloading(leaving);
+		error = bind_fire_page_transition(leaving, "pagehide", 0);
+		current = error == 0 && frame_load_current(load);
+	}
 
 	/* The document left is hidden, as a page left is. */
 	if (current) {
@@ -4211,7 +4230,7 @@ frame_load_object_leave(
 		return 0;
 
 	/* Its listeners may give the element another source or remove it: that attempt then has the frame. */
-	error = frame_load_leave(load, &gone);
+	error = frame_load_leave(load, 0, &gone);
 	if (error != 0 || gone)
 		return error;
 	parent = element->node.document->view;
@@ -4596,7 +4615,9 @@ frame_load_activate(
 	int picture;
 	enum dom_document_content content;
 	struct page_document_choice choice;
+	struct bind_text_arrival arrival;
 	const char *decided;
+	char *directive;
 	struct wb_buffer held;
 	const char *kept;
 	int differs;
@@ -4847,6 +4868,19 @@ frame_load_activate(
 		}
 	}
 
+	/* The document's URL is the response's without its fragment directive, which its window is given. */
+	directive = NULL;
+	if (load->response.url.data != NULL && !load->blank && !load->srcdoc && !load->made) {
+		error = net_url_take_directive((char *)load->response.url.data, &directive);
+		if (error != 0)
+			return error;
+		load->response.url.length = strlen((const char *)load->response.url.data);
+	}
+	if (directive != NULL) {
+		free(load->text_directive);
+		load->text_directive = directive;
+	}
+
 	/* Protect a not-yet-published Document, the executing realm, and its parent realm across every VM allocation. */
 	roots[0] = NULL;
 	roots[1] = NULL;
@@ -5024,7 +5058,7 @@ frame_load_activate(
 			/* A document generated from a javascript: URL replaces the current history entry instead of pushing. */
 			if (load->made)
 				bind_session_ask(load->element, 1);
-			error = frame_load_leave(load, &gone);
+			error = frame_load_leave(load, 1, &gone);
 			if (error != 0 || gone)
 				goto release_roots;
 		}
@@ -5045,6 +5079,15 @@ frame_load_activate(
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
+
+		/* The directive of its URL, before its scripts run (a framed document is never scrolled by it). */
+		if (load->text_directive != NULL) {
+			memset(&arrival, 0, sizeof(arrival));
+			arrival.directive = load->text_directive;
+			error = bind_window_set_text_arrival(window, &arrival);
+			if (error != 0)
+				goto release_roots;
+		}
 
 		/* The history entry the document took keeps whether a form's POST brought it. */
 		bind_session_set_posted(window, load->posted);
@@ -5244,7 +5287,7 @@ frame_load_remote(
 	parent = load->element->node.document->view;
 
 	/* The document that is left (an initial about:blank one too) is unloaded, then its frames', unless a later attempt took the frame meanwhile. */
-	error = frame_load_leave(load, &gone);
+	error = frame_load_leave(load, 1, &gone);
 	if (error != 0 || gone)
 		return error;
 
@@ -6717,6 +6760,7 @@ frame_load_pageshow(
 	error = bind_fire_page_transition_covered(cover, window, "pageshow", 0);
 	vm_cover_task_end(load->page->heap, cover);
 	window->in_pageshow = 0;
+	bind_window_reveal_show(window);
 	vm_heap_remove_root(load->page->heap, &root);
 	if (error != 0)
 		return error;
@@ -9738,6 +9782,9 @@ frame_view_transition_held(
 				page_frames_settle(page, entry->document);
 				entry->document = NULL;
 			}
+			window = bind_frame_child(&element->node);
+			if (window != NULL && window->motions_state != NULL)
+				page_view_transition_forget(window->motions_state->motions, window->document);
 			layout_transition_release(&entry->transition);
 			entry->on = 0;
 			entry->generation++;
@@ -9767,6 +9814,7 @@ frame_view_transition_held(
 		entry->on = 1;
 		entry->transition.framed = 1;
 		entry->transition.heap = page->heap;
+		entry->transition.serials = &page->transition_serial;
 		error = layout_transition_measure(tree, &entry->transition, 1);
 		for (index = 0; error == 0 && index < entry->transition.count; index++) {
 			name = &entry->transition.names[index];
@@ -9830,40 +9878,22 @@ page_frame_view_transition(
 	return result;
 }
 
-/* The milliseconds the animations of a frame's shown transition tree run in all, the cache held. */
-static double
-frame_view_transition_duration_held(
+/* The view transition of a frame's document (NULL: it has none, or the document is no frame's). */
+const struct layout_transition *
+page_frame_transition(
 	struct page *page,
-	struct dom_element *element)
+	const struct dom_document *document)
 {
+	struct bind_window *window;
 	struct frame_cache_entry *entry;
-	struct page_child_tree *record;
-	double longest;
 
-	entry = frame_cache_find(page, element);
-	if (entry == NULL || !entry->on || entry->epoch != element->child_loaded_epoch)
-		return 0.0;
-	if (frame_tree(page, element, 0, 0, 0.0f, &entry->transition, 0, &record) != 0 || record == NULL)
-		return 0.0;
-	longest = record->tree.root != NULL ? page_transition_longest(record->tree.root, 0) * 1000.0 : 0.0;
-	page_child_tree_unref(record);
-	return longest;
-}
-
-/* The milliseconds the animations of a frame's shown transition tree run in all. */
-double
-page_frame_view_transition_duration(
-	void *context,
-	struct dom_element *element)
-{
-	struct page *page;
-	double result;
-
-	page = context;
-	page->frame_cache_busy++;
-	result = frame_view_transition_duration_held(page, element);
-	page->frame_cache_busy--;
-	return result;
+	window = page_frame_window(document);
+	if (window == NULL || window->frame == NULL)
+		return NULL;
+	entry = frame_cache_find(page, window->frame);
+	if (entry == NULL || !entry->on)
+		return NULL;
+	return &entry->transition;
 }
 
 /* Tells whether the page holds no frame at all (none of its own agent's, none of another's), so that nothing below it needs a look. */

@@ -129,6 +129,11 @@
 
 /* How long the handlers of a page put away for the history may run in a view of its own threads, in milliseconds. */
 #define VIEW_UNLOAD_MS		1000U
+/* The session history's navigation types pageswap tells of (the prelude's order). */
+#define VIEW_SWAP_PUSH		0
+#define VIEW_SWAP_REPLACE	1
+#define VIEW_SWAP_RELOAD	2
+#define VIEW_SWAP_TRAVERSE	3
 
 /* How long a parsed document waits for its style sheets before it is shown without the ones still on their way, in milliseconds. */
 #define VIEW_SHEETS_WAIT_MS	30000U
@@ -509,6 +514,9 @@ struct browser_view {
 	struct view_left pending_left;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* Whether it is the program's own (a location typed, a bookmark), and how the load in flight was started, for its directive. */
+	int navigation_program;
+	struct page_text_arrival pending_text_arrival;
 	/*
 	 * The page_serial of the page shown while the navigation being started is one its script or a link of it asked for
 	 * (0: it is not), and that of the load in flight: a window.stop() of that page gives the load up.
@@ -887,7 +895,10 @@ static void view_kept_remove(struct browser_view *view, size_t slot, int destroy
 static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
 static int view_paint_follow_asked(void);
-static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
+static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, const char *initiator, struct page **page);
+static void view_note_text_arrival(const struct browser_view *view, int step, const char *initiator, struct page_text_arrival *arrival);
+static int view_url_plain(const char *url, char **plain);
+static void view_tell_load(struct browser_view *view, int status, const char *url, int error, const char *reason);
 static const char *view_navigation_type(int step, int revalidate);
 static int view_load_blob(struct browser_view *view, struct page *page, const char *location, int step);
 static int view_blob_opened(const struct browser_view *view, const char *path, int step);
@@ -954,9 +965,10 @@ static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
-static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops);
+static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
 static void view_opener_publish(struct browser_view *view, struct page *page);
 static void view_opener_shown(struct browser_view *view);
+static void view_page_swap(struct browser_view *view, struct page *next, int type);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
@@ -1540,7 +1552,9 @@ browser_view_load(
 	if (error == 0) {
 		view_drop_refresh(view);
 		view_before_unload(view);
+		view->navigation_program = 1;
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL, NULL);
+		view->navigation_program = 0;
 	}
 	wb_buffer_release(&path);
 	if (error != 0)
@@ -1606,8 +1620,10 @@ view_follow(
 
 	/* Its page, as a new step of the history. */
 	view_before_unload(view);
+	view->navigation_program = !from_page;
 	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy,
 	    from_page && view->page != NULL ? (initiator != NULL ? initiator : page_cookie_initiator(view->page)) : NULL, post);
+	view->navigation_program = 0;
 	wb_buffer_release(&path);
 	wb_buffer_release(&referrer);
 	if (error != 0)
@@ -8815,7 +8831,7 @@ view_navigate(
 
 	/* Any other page is read at once, and shown. */
 	view_stop_load(view, 0);
-	error = view_open_page(view, path, step, history_index, &page);
+	error = view_open_page(view, path, step, history_index, initiator, &page);
 	if (error != 0)
 		return error;
 	error = view_show_page(view, page, path, step, history_index);
@@ -8917,6 +8933,9 @@ view_make_page(
 	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
 		bind_window_follow_page_clock(made->window);
+
+	/* Its pagereveal waits until the view shows it. */
+	bind_window_reveal_hold(made->window);
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
@@ -9074,25 +9093,35 @@ view_open_page(
 	const char *path,
 	int step,
 	size_t history_index,
+	const char *initiator,
 	struct page **page)
 {
 	struct page *loaded;
+	char *plain;
 	int remote;
 	int error;
 
-	/* The page. */
+	/* The page, and the location the history compares it by, which has no fragment directive. */
 	*page = NULL;
-	error = view_make_page(view, 0, &loaded);
+	plain = NULL;
+	error = view_url_plain(path, &plain);
+	if (error == 0)
+		error = view_make_page(view, 0, &loaded);
 	if (error != 0) {
 		view_failed(view, path, error, "");
+		free(plain);
 		return error;
 	}
+
+	/* How the load was started, for the directive of the document it brings. */
+	view_note_text_arrival(view, step, initiator, &loaded->text_arrival);
 
 	/* On a reload the place of the page shown, then the entries around the document in the history, for its scripts. */
 	/* This way gives before the load, so the origin an http or https redirect ends at is not known yet. */
 	remote = page_net_is_remote(path);
-	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index, !remote, view->navigation_entry);
+	view_restore_give(view, loaded, view->navigation_reload, plain, step, history_index, !remote, view->navigation_entry);
 	view_history_give(view, loaded, step, history_index);
+	free(plain);
 
 	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
@@ -9112,8 +9141,8 @@ view_open_page(
 		error = page_load_location(loaded, path);
 	if (error != 0) {
 		/* A load that became a download is no failure. */
-		if (view->blob_downloaded && view->callbacks.load != NULL)
-			view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+		if (view->blob_downloaded)
+			view_tell_load(view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
 		else if (!view->blob_downloaded)
 			view_failed(view, path, error, page_failure_reason(loaded));
 		page_destroy(loaded);
@@ -9661,6 +9690,51 @@ view_page_visible(
 }
 
 /*
+ * Fires pageswap at the page shown before it is left for next, of session
+ * history type VIEW_SWAP_*; in a view of its own threads its handlers have the
+ * time its pagehide has.
+ */
+static void
+view_page_swap(
+	struct browser_view *view,
+	struct page *next,
+	int type)
+{
+	const struct bind_origin *from;
+	const struct bind_origin *to;
+	struct vm_agent *began;
+	int shared;
+	int error;
+
+	/* No page is left. */
+	if (view->page == NULL || view->page == next || view->page->window == NULL)
+		return;
+
+	/* The new page is told of only when it is of the same origin and no other one was on the way. */
+	from = bind_window_origin(view->page->window);
+	to = bind_window_origin(next->window);
+	shared = bind_origin_same(from, to) && !next->opener.cross_redirected;
+
+	/* The event, with the deadline set inside a task, as view_keep does for pagehide. */
+	began = NULL;
+	if (view->front != NULL) {
+		began = vm_agent_unit_begin(view_front_agent(view->front), 0);
+		vm_agent_set_deadline(view_front_agent(view->front), VIEW_UNLOAD_MS);
+	}
+	error = page_page_swap(view->page, next, type, shared);
+	if (view->front != NULL) {
+		vm_agent_clear_deadline(view_front_agent(view->front));
+		vm_agent_unit_end(began);
+	}
+
+	/* A script stopped for taking too long is no error of the view; the page is then not kept. */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+}
+
+/*
  * Makes a loaded page the one shown, from its top, as a new step of the
  * history or one already in it; the committed callback hears of it.
  */
@@ -9684,6 +9758,7 @@ view_show_page(
 	int touched;
 	int leaves;
 	int split;
+	int swap;
 	int error;
 
 	/* The page's own location (a URL's after its redirects) is kept for the history and for resolving links. */
@@ -9788,6 +9863,16 @@ view_show_page(
 	replaced_touched = 0;
 	if (split || (page->history_reloaded && !leaves))
 		replaced_touched = view_history_touched(view);
+
+	/* The page left hears where the navigation goes before it is put away or unloaded. */
+	swap = VIEW_SWAP_TRAVERSE;
+	if (page->history_reloaded || (step == VIEW_STEP_KEEP && history_index == view->history_index))
+		swap = VIEW_SWAP_RELOAD;
+	else if (step == VIEW_STEP_NEW)
+		swap = VIEW_SWAP_PUSH;
+	else if (step == VIEW_STEP_REPLACE)
+		swap = VIEW_SWAP_REPLACE;
+	view_page_swap(view, page, swap);
 
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
@@ -9909,6 +9994,9 @@ view_show_page(
 	if (view->callbacks.committed != NULL)
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
+
+	/* The page is shown: its first rendering update reveals it. */
+	bind_window_reveal_show(view->page->window);
 
 	/* Succeeded: the page is the one shown. */
 	return 0;
@@ -10052,8 +10140,8 @@ view_start_request(
 	view->pending_starter = view->navigation_starter;
 	view->pending_entry = view->navigation_entry;
 	view->pending_revalidate = view->navigation_revalidate;
-	if (view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STARTED, path, 0, "");
+	view_note_text_arrival(view, step, initiator, &view->pending_text_arrival);
+	view_tell_load(view, BROWSER_LOAD_STARTED, path, 0, "");
 	return 0;
 }
 
@@ -10179,7 +10267,7 @@ view_document_arrived(
 	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 	view_opener_note(view, (const char *)response->headers.data, response->headers.length, url,
-	    response->redirects, response->opener_policy_hops);
+	    response->redirects, response->opener_policy_hops, response->origin_changes);
 
 	/* The headers are kept for the page: its policies are read when it is made. */
 	free(view->arrived_headers);
@@ -10255,8 +10343,8 @@ view_document_none(
 	/* With no page to leave shown (a view's first), the load says why the view shows none. */
 	if (view->page == NULL)
 		view_failed(view, path, error, reason);
-	else if (view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
+	else
+		view_tell_load(view, BROWSER_LOAD_STOPPED, path, 0, "");
 	free(path);
 }
 
@@ -10271,8 +10359,7 @@ view_document_downloaded(
 	path = view_document_drop(view);
 
 	/* Says the load became a download. */
-	if (view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+	view_tell_load(view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
 	free(path);
 }
 
@@ -10425,7 +10512,8 @@ view_arrival_head(
 	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = progress->status;
 	view->arrived_sandbox = page_policy_sandbox(headers, length);
-	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops);
+	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops,
+	    progress->origin_changes);
 
 	/* The bytes that follow tell the rest. */
 	view->arrival = VIEW_ARRIVAL_HEAD;
@@ -10886,7 +10974,8 @@ view_opener_note(
 	size_t length,
 	const char *url,
 	int redirects,
-	int hops)
+	int hops,
+	int origin_changes)
 {
 	struct net_url parsed;
 	int secure;
@@ -10910,6 +10999,9 @@ view_opener_note(
 	view->arrived_opener.hop_policy = 0;
 	if (hops != 0)
 		view->arrived_opener.hop_policy = 1;
+	view->arrived_opener.cross_redirected = 0;
+	if (origin_changes != 0)
+		view->arrived_opener.cross_redirected = 1;
 }
 
 /* Publishes a new page to the window registry before its first script runs. */
@@ -10922,7 +11014,8 @@ view_opener_publish(
 	struct view_frames *frames;
 	int sandboxed;
 
-	/* Only own-thread views join the registry. */
+	/* Only own-thread views join the registry; a view outside it has no other window that reaches its page. */
+	page->text_arrival.alone = 1;
 	if (view->front == NULL)
 		return;
 
@@ -10955,6 +11048,9 @@ view_opener_publish(
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
 	opener_publish(view->instance->openers, frames, &arrival);
+
+	/* Whether the window stands alone now, which the directive of its document asks. */
+	page->text_arrival.alone = opener_alone(view->instance->openers, frames);
 }
 
 /* Marks the published page as shown in the window registry so delivery resumes. */
@@ -10997,6 +11093,7 @@ view_commit_document(
 {
 	struct page *page;
 	char *path;
+	char *plain;
 	size_t history_index;
 	int finish;
 	int step;
@@ -11009,27 +11106,31 @@ view_commit_document(
 	view->pending_path = NULL;
 
 	/* A new page, which knows whether its document may be kept, in the sandbox the document's headers set. */
-	error = view_make_page(view, view->pending_began_us, &page);
+	plain = NULL;
+	error = view_url_plain(url, &plain);
+	if (error == 0)
+		error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
 		page->opener = view->arrived_opener;
+		page->text_arrival = view->pending_text_arrival;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
 		if (pdf == NULL)
-			error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+			error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, plain);
 
 		/* A PDF's viewer reads its own fragment, so only a document takes what the one before it kept. */
 		if (pdf == NULL)
-			view_restore_give(view, page, view->pending_reload, url, step, history_index, 1, view->pending_entry);
+			view_restore_give(view, page, view->pending_reload, plain, step, history_index, 1, view->pending_entry);
 		view_history_give(view, page, step, history_index);
 		if (error == 0) {
-			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
+			page_navigation_timing(page->window, plain, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
 			    view_navigation_type(step, view->pending_revalidate));
 		}
 		if (error == 0)
-			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
+			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error != 0)
 			page_destroy(page);
 	}
@@ -11038,6 +11139,7 @@ view_commit_document(
 	view->arrived_headers_length = 0;
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
+	free(plain);
 
 	/* The document, at its final URL: a PDF's viewer, or the parse (an HTML one waits for its style sheets without blocking). */
 	finish = 0;
@@ -11304,6 +11406,10 @@ view_restore(
 	if (view->page != NULL)
 		page_files_abandon(view->page);
 	view_history_mark(view, 0);
+
+	/* A page kept for back and forward comes without a redirect this time, which the pageswap of the page left goes by. */
+	kept.page->opener.cross_redirected = 0;
+	view_page_swap(view, kept.page, VIEW_SWAP_TRAVERSE);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -11352,6 +11458,7 @@ view_restore(
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
+	bind_window_reveal_show(view->page->window);
 	page_bring_back(view->page);
 	view_clipboard_resume(&view->clipboard, view->page);
 
@@ -11684,28 +11791,33 @@ view_prefetch_page(
 {
 	struct page *page;
 	char *copy;
+	char *plain;
 	int pieces;
 	int error;
 
 	/* The page, and its parse. */
 	page = NULL;
 	copy = NULL;
+	plain = NULL;
 	pieces = 0;
-	error = view_make_page(view, view->pending_began_us, &page);
+	error = view_url_plain(url, &plain);
+	if (error == 0)
+		error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
 		page->opener = view->arrived_opener;
+		page->text_arrival = view->pending_text_arrival;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
-		view_restore_give(view, page, view->pending_reload, url, view->pending_step, view->pending_index, 1, view->pending_entry);
+		view_restore_give(view, page, view->pending_reload, plain, view->pending_step, view->pending_index, 1, view->pending_entry);
 		view_history_give(view, page, view->pending_step, view->pending_index);
-		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, plain);
 		if (error == 0)
-			view_navigation_timing(view, page, url, mime, mime_length, length);
+			view_navigation_timing(view, page, plain, mime, mime_length, length);
 		if (error == 0)
-			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
+			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error == 0) {
 			view_opener_publish(view, page);
 			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
@@ -11713,6 +11825,7 @@ view_prefetch_page(
 		if (error != 0)
 			page_destroy(page);
 	}
+	free(plain);
 	if (error == 0) {
 		copy = strdup(url);
 		if (copy == NULL) {
@@ -12466,8 +12579,8 @@ view_stop_load(
 	view->pending = NULL;
 	view_prefetch_clear(view);
 	view_parse_discard(view);
-	if (report && view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
+	if (report)
+		view_tell_load(view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
 
 	/* The location and the referrer kept for it go too. */
 	free(view->pending_path);
@@ -13112,9 +13225,87 @@ view_failed(
 	int error,
 	const char *reason)
 {
+	view_tell_load(view, BROWSER_LOAD_FAILED, url, error, reason);
+}
+
+/*
+ * Tells the caller what a load of url came to, with the URL as the document is
+ * at it: without its fragment directive.
+ */
+static void
+view_tell_load(
+	struct browser_view *view,
+	int status,
+	const char *url,
+	int error,
+	const char *reason)
+{
+	char *plain;
+	int failed;
+
 	/* The callback, when there is one. */
-	if (view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_FAILED, url, error, reason);
+	if (view->callbacks.load == NULL)
+		return;
+
+	/* The URL as given is told when no memory is left for its copy. */
+	plain = NULL;
+	failed = view_url_plain(url, &plain);
+	view->callbacks.load(view->callbacks.context, view, status, failed == 0 ? plain : url, error, reason);
+	free(plain);
+}
+
+/* Makes a copy of a URL without its fragment directive (*plain, the caller's to free).  Returns 0 or ENOMEM. */
+static int
+view_url_plain(
+	const char *url,
+	char **plain)
+{
+	char *copy;
+	char *directive;
+	int error;
+
+	/* Nothing is made when the copy cannot be. */
+	*plain = NULL;
+	copy = strdup(url);
+	if (copy == NULL)
+		return ENOMEM;
+
+	/* The directive comes off the copy, and is let go here (the page's own load keeps it). */
+	error = net_url_take_directive(copy, &directive);
+	free(directive);
+	if (error != 0) {
+		free(copy);
+		return error;
+	}
+
+	/* Succeeded: the caller has the URL. */
+	*plain = copy;
+	return 0;
+}
+
+/*
+ * Notes how a load is started, for the directive of the document it brings:
+ * the URL may scroll that document only when the program or a user's
+ * activation stands behind it.
+ */
+static void
+view_note_text_arrival(
+	const struct browser_view *view,
+	int step,
+	const char *initiator,
+	struct page_text_arrival *arrival)
+{
+	/* The origin of the document that started it, when one did. */
+	memset(arrival, 0, sizeof(*arrival));
+	if (initiator != NULL) {
+		(void)snprintf(arrival->initiator, sizeof(arrival->initiator), "%s", initiator);
+		arrival->has_initiator = 1;
+	}
+
+	/* A script without a user's activation has none; the program's own has all; a step gone to or a reload only marks. */
+	arrival->user = !view->navigation_scripted;
+	arrival->program = view->navigation_program;
+	arrival->history = (step != VIEW_STEP_NEW && step != VIEW_STEP_REPLACE) || view->navigation_reload;
 }
 
 /* Whether the program has authenticators: its callback (the view's own, or the front's for a view of its own threads). */

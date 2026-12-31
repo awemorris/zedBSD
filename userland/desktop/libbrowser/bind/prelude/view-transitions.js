@@ -67,6 +67,7 @@
     function hold(t, on) {
       if (t._held === on) return;
       t._held = on;
+      renderingHeld = on;
       native.renderingHold(on ? 1 : 0);
     }
     function skip(t, reason) {
@@ -103,14 +104,11 @@
         return;
       }
       t._ready.resolve(undefined);
-      // The animations run by the page's clock from now, a frame each; the transition ends at the frame they all have
-      // (one a script paused does not end; the engine tells their length once a layout has the tree).
-      var shown = null, length = -1;
-      var frame = function (now) {
+      // The animations of the pseudo-elements run by the page's clock from now, a frame each; the transition ends at the frame they all have
+      // finished (one paused, or infinite, does not).
+      var frame = function () {
         if (t._phase === 'done') return;
-        if (shown === null) shown = now;
-        if (length < 0) length = native.viewTransitionDuration();
-        if (length < 0 || now - shown < length || (vtAnimationsHook !== null && vtAnimationsHook() > 0) || (vtPausedHook !== null && vtPausedHook())) {
+        if (vtUnfinishedHook !== null && vtUnfinishedHook()) {
           REQUEST_ANIMATION_FRAME(frame);
           return;
         }
@@ -168,4 +166,56 @@
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });
     def(g, 'ViewTransition', ViewTransition);
     def(g, 'ViewTransitionTypeSet', ViewTransitionTypeSet);
+
+    // The events a navigation fires around a change of document (https://drafts.csswg.org/css-view-transitions-2/).
+    var ACTIVATION = g.NavigationActivation;
+    // A member of an event's init dictionary that is an object of an interface, or null.
+    function eventMember(init, name, Interface, interfaceName, event) {
+      var value = init === undefined || init === null ? null : init[name];
+      if (value === undefined || value === null) return null;
+      if (!(value instanceof Interface)) {
+        throw new TypeError("Failed to construct '" + event + "': Failed to read the '" + name + "' property from '" + event +
+          "Init': Failed to convert value to '" + interfaceName + "'.");
+      }
+      return value;
+    }
+    class PageSwapEvent extends SAFE_EVENT {
+      constructor(type, init = undefined) {
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'PageSwapEvent': 1 argument required, but only 0 present.");
+        super(type, init);
+        hidden(this, '_activation', eventMember(init, 'activation', ACTIVATION, 'NavigationActivation', 'PageSwapEvent'));
+        hidden(this, '_viewTransition', eventMember(init, 'viewTransition', ViewTransition, 'ViewTransition', 'PageSwapEvent'));
+      }
+      get activation() { return this._activation; }
+      get viewTransition() { return this._viewTransition; }
+    }
+    tag(PageSwapEvent, 'PageSwapEvent');
+    class PageRevealEvent extends SAFE_EVENT {
+      constructor(type, init = undefined) {
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'PageRevealEvent': 1 argument required, but only 0 present.");
+        super(type, init);
+        hidden(this, '_viewTransition', eventMember(init, 'viewTransition', ViewTransition, 'ViewTransition', 'PageRevealEvent'));
+      }
+      get viewTransition() { return this._viewTransition; }
+    }
+    tag(PageRevealEvent, 'PageRevealEvent');
+    def(g, 'PageSwapEvent', PageSwapEvent);
+    def(g, 'PageRevealEvent', PageRevealEvent);
+    // The engine's calls around a change of document: (0, entry, type) before the page leaves, pageswap, and (1) at a
+    // document's first rendering update, pagereveal.  (2) The shown transition cannot go on: it is skipped.
+    if (typeof native.setPageHook === 'function') {
+      native.setPageHook(function (op, record, type) {
+        var activation;
+        if (op === 1) {
+          native.fire(g, new PageRevealEvent('pagereveal'), 'pagereveal');
+          return;
+        }
+        if (op === 2) {
+          if (current) skip(current, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
+          return;
+        }
+        activation = PAGE_SWAP_ACTIVATION === null ? null : PAGE_SWAP_ACTIVATION(record, type);
+        native.fire(g, new PageSwapEvent('pageswap', { __proto__: null, activation: activation }), 'pageswap');
+      });
+    }
   })();
